@@ -1,7 +1,7 @@
 //! Known NVN procedures use stable native host callback identities.
 #![allow(non_snake_case)]
 
-use super::{native_backend, run, sdk};
+use super::{native_backend, sdk};
 use crate::fault::BootFault;
 use std::collections::BTreeMap;
 
@@ -36,7 +36,7 @@ macro_rules! procedures {
     ($($name:ident),* $(,)?) => {
             $(extern "C" fn $name(cpu: *mut cpu::Cpu) {
                 const META: native_backend::ProcMeta = native_backend::proc_meta(stringify!($name));
-                run(cpu, |cpu| native_backend::invoke(&META, cpu));
+                native_backend::entry(&META, cpu);
             })*
             // Registration and recorder admission must read the same callback identities.
             static PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];

@@ -1,22 +1,168 @@
 //! The original live SDK pool map and buffer-wrapper transaction owners.
 use super::*;
 use platform::fast_hash::FastHashMap;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-#[derive(Clone, Default)]
-pub(super) struct Entries(Arc<RwLock<FastHashMap<u64, Arc<Pool>>>>);
+static NEXT_ENTRIES_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Immutable metadata fields of a live `Pool` needed by buffer wrapper and
+/// recorder pool-range queries without cloning `Arc<Pool>` or locking `RwLock`.
+#[derive(Clone, Copy)]
+struct PoolMeta {
+    serial: u64,
+    address: u64,
+    size: u64,
+    flags: u32,
+    cpu: Option<u64>,
+}
+
+impl PoolMeta {
+    const EMPTY: Self = Self {
+        serial: 0,
+        address: 0,
+        size: 0,
+        flags: 0,
+        cpu: None,
+    };
+
+    #[inline]
+    fn from_pool(pool: &Pool) -> Self {
+        Self {
+            serial: pool.serial,
+            address: pool.address,
+            size: pool.size,
+            flags: pool.flags,
+            cpu: pool.cpu(),
+        }
+    }
+
+    #[inline]
+    fn range(self, offset: u64, size: u64) -> Result<u64, BootFault> {
+        fit(offset, size, self.size)?;
+        add(self.address, offset)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CachedPool {
+    object: u64,
+    meta: PoolMeta,
+}
+
+impl CachedPool {
+    const EMPTY: Self = Self {
+        object: 0,
+        meta: PoolMeta::EMPTY,
+    };
+}
+
+const POOL_CACHE_LEN: usize = 8;
+
+#[derive(Clone, Copy)]
+struct ThreadPoolCache {
+    entries_id: u64,
+    generation: u64,
+    next_slot: usize,
+    slots: [CachedPool; POOL_CACHE_LEN],
+}
+
+impl ThreadPoolCache {
+    const EMPTY: Self = Self {
+        entries_id: 0,
+        generation: 0,
+        next_slot: 0,
+        slots: [CachedPool::EMPTY; POOL_CACHE_LEN],
+    };
+}
+
+thread_local! {
+    static POOL_CACHE: Cell<ThreadPoolCache> = const { Cell::new(ThreadPoolCache::EMPTY) };
+}
+
+struct EntriesInner {
+    id: u64,
+    /// Seqlock-style generation: even when quiescent, odd while `insert`/`remove`
+    /// mutates `map`. Invalidates per-thread `POOL_CACHE` with a single Acquire load.
+    generation: AtomicU64,
+    map: RwLock<FastHashMap<u64, Arc<Pool>>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Entries(Arc<EntriesInner>);
+
+impl Default for Entries {
+    fn default() -> Self {
+        Self(Arc::new(EntriesInner {
+            id: NEXT_ENTRIES_ID.fetch_add(1, Ordering::Relaxed),
+            generation: AtomicU64::new(2),
+            map: RwLock::new(FastHashMap::default()),
+        }))
+    }
+}
 
 impl Entries {
     fn read(&self) -> Result<RwLockReadGuard<'_, FastHashMap<u64, Arc<Pool>>>, BootFault> {
         self.0
+            .map
             .read()
             .map_err(|_| fault(("NVN read owner poisoned", "pool_objects")))
     }
 
     fn write(&self) -> Result<RwLockWriteGuard<'_, FastHashMap<u64, Arc<Pool>>>, BootFault> {
         self.0
+            .map
             .write()
             .map_err(|_| fault(("NVN read owner poisoned", "pool_objects")))
+    }
+
+    #[inline]
+    fn require_meta(&self, object: u64) -> Result<PoolMeta, BootFault> {
+        let id = self.0.id;
+        let generation = self.0.generation.load(Ordering::Acquire);
+        if generation & 1 == 0
+            && object != 0
+            && let Ok(Some(meta)) = POOL_CACHE.try_with(|cell| {
+                let cache = cell.get();
+                if cache.entries_id == id && cache.generation == generation {
+                    for slot in &cache.slots {
+                        if slot.object == object {
+                            return Some(slot.meta);
+                        }
+                    }
+                }
+                None
+            })
+        {
+            return Ok(meta);
+        }
+        let (meta, gen_snapshot) = {
+            let map = self.read()?;
+            let pool = map
+                .get(&object)
+                .ok_or_else(|| fault(("unknown NVN memory pool", object)))?;
+            let gen_snapshot = self.0.generation.load(Ordering::Acquire);
+            (PoolMeta::from_pool(pool), gen_snapshot)
+        };
+        if gen_snapshot & 1 == 0 && object != 0 {
+            let _ = POOL_CACHE.try_with(|cell| {
+                let mut cache = cell.get();
+                if cache.entries_id != id || cache.generation != gen_snapshot {
+                    cache = ThreadPoolCache {
+                        entries_id: id,
+                        generation: gen_snapshot,
+                        next_slot: 0,
+                        slots: [CachedPool::EMPTY; POOL_CACHE_LEN],
+                    };
+                }
+                let slot_idx = cache.next_slot & (POOL_CACHE_LEN - 1);
+                cache.slots[slot_idx] = CachedPool { object, meta };
+                cache.next_slot = slot_idx + 1;
+                cell.set(cache);
+            });
+        }
+        Ok(meta)
     }
 
     pub(super) fn get(&self, object: u64) -> Result<Option<Arc<Pool>>, BootFault> {
@@ -33,12 +179,19 @@ impl Entries {
     }
 
     pub(super) fn insert(&self, object: u64, pool: Arc<Pool>) -> Result<(), BootFault> {
-        self.write()?.insert(object, pool);
+        let mut map = self.write()?;
+        self.0.generation.fetch_add(1, Ordering::Release);
+        map.insert(object, pool);
+        self.0.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
     pub(super) fn remove(&self, object: u64) -> Result<Option<Arc<Pool>>, BootFault> {
-        Ok(self.write()?.remove(&object))
+        let mut map = self.write()?;
+        self.0.generation.fetch_add(1, Ordering::Release);
+        let removed = map.remove(&object);
+        self.0.generation.fetch_add(1, Ordering::Release);
+        Ok(removed)
     }
 }
 
@@ -57,7 +210,7 @@ impl BufferObjects {
         offset: u64,
         size: u64,
     ) -> Result<u64, BootFault> {
-        let p = self.pools.require(object)?;
+        let p = self.pools.require_meta(object)?;
         if p.flags & GPU_NO_ACCESS != 0 {
             return Err(fault(("NVN pool is not GPU accessible", object)));
         }
@@ -70,7 +223,7 @@ impl BufferObjects {
         offset: u64,
         size: u64,
     ) -> Result<u64, BootFault> {
-        let p = self.pools.require(object)?;
+        let p = self.pools.require_meta(object)?;
         fit(offset, size, p.size)?;
         Ok(p.size - offset)
     }
@@ -127,21 +280,22 @@ impl BufferObjects {
         Ok(true)
     }
 
-    pub(in crate::graphics) fn invoke(
+    #[inline]
+    pub(in crate::graphics) fn invoke_op(
         &self,
         call: &mut Call<'_>,
-        name: &str,
+        op: BufferOp,
     ) -> Result<(), BootFault> {
         let x = call.cpu.x;
         let obj = x[0];
-        match name {
-            "nvnBufferInitialize" => {
+        match op {
+            BufferOp::Initialize => {
                 let b = call.read_array::<32>(x[1])?;
                 let object = u64_at(&b, 8);
                 // The current object map lends this exact incarnation. Its
                 // guard is gone before directory edits; the metadata lease
                 // prevents retirement between lookup and publication.
-                let pool = self.pools.require(object)?;
+                let pool = self.pools.require_meta(object)?;
                 let offset = u64_at(&b, 16);
                 let size = u64_at(&b, 24);
                 pool.range(offset, size)?;
@@ -155,32 +309,31 @@ impl BufferObjects {
                 call.write(obj, &bytes)?;
                 call.cpu.x[0] = 1;
             }
-            "nvnBufferFinalize" => {
+            BufferOp::Finalize => {
                 call.write(obj, &[0; 4])?;
             }
-            "nvnBufferGetAddress"
-            | "nvnBufferMap"
-            | "nvnBufferGetSize"
-            | "nvnBufferGetMemoryPool"
-            | "nvnBufferGetMemoryOffset"
-            | "nvnBufferGetDebugID" => {
+            BufferOp::GetAddress
+            | BufferOp::Map
+            | BufferOp::GetSize
+            | BufferOp::GetMemoryPool
+            | BufferOp::GetMemoryOffset
+            | BufferOp::GetDebugID => {
                 let buf = Buffer::read(call, obj)?;
-                let live = self.pools.require(buf.object)?;
+                let live = self.pools.require_meta(buf.object)?;
                 if live.serial != buf.pool_serial {
                     return Err(fault(("NVN buffer backing has been replaced", obj)));
                 }
-                call.cpu.x[0] = match name {
-                    "nvnBufferGetAddress" => live.range(buf.offset, buf.size)?,
-                    "nvnBufferGetSize" => buf.size,
-                    "nvnBufferGetMemoryPool" => buf.object,
-                    "nvnBufferGetMemoryOffset" => buf.offset,
-                    "nvnBufferGetDebugID" => obj,
-                    "nvnBufferMap" => live.cpu().map_or(0, |a| a + buf.offset),
+                call.cpu.x[0] = match op {
+                    BufferOp::GetAddress => live.range(buf.offset, buf.size)?,
+                    BufferOp::GetSize => buf.size,
+                    BufferOp::GetMemoryPool => buf.object,
+                    BufferOp::GetMemoryOffset => buf.offset,
+                    BufferOp::GetDebugID => obj,
+                    BufferOp::Map => live.cpu.map_or(0, |a| a + buf.offset),
                     _ => unreachable!(),
                 };
             }
-            "nvnBufferSetDebugLabel" => {}
-            _ => return Err(unsupported(name, "buffer wrapper operation")),
+            BufferOp::SetDebugLabel => {}
         }
         Ok(())
     }

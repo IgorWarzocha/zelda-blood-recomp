@@ -243,15 +243,52 @@ fn empty_holes() -> Arc<[nvn::MapVacancy]> {
     THREAD_PUBLICATION.with(|cell| cell.borrow_mut().empty_holes())
 }
 
-fn with_thread_windows<R>(
+fn with_thread_windows_for_device<R>(
+    device: &Device,
     f: impl FnOnce(&mut windows::ThreadWindows, &mut banks::ThreadSpans, &Arc<[nvn::MapVacancy]>) -> R,
 ) -> R {
-    THREAD_PUBLICATION.with(|cell| {
+    let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+    let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
+    let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
+    let result = THREAD_PUBLICATION.with(|cell| {
         let mut tl = cell.borrow_mut();
+        tl.ensure_device(
+            device,
+            &mut cleared_guests,
+            &mut dropped_uses,
+            &mut dropped_resolved,
+        );
         let empty = tl.empty_holes();
         let ThreadPublication { windows, spans, .. } = &mut *tl;
         f(windows, spans, &empty)
-    })
+    });
+    drop(cleared_guests);
+    drop(dropped_uses);
+    drop(dropped_resolved);
+    result
+}
+
+fn with_thread_spans_for_device<R>(
+    device: &Device,
+    f: impl FnOnce(&mut banks::ThreadSpans) -> R,
+) -> R {
+    let mut cleared_guests: Vec<MaterializedGuestBank> = Vec::new();
+    let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
+    let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
+    let result = THREAD_PUBLICATION.with(|cell| {
+        let mut tl = cell.borrow_mut();
+        tl.ensure_device(
+            device,
+            &mut cleared_guests,
+            &mut dropped_uses,
+            &mut dropped_resolved,
+        );
+        f(&mut tl.spans)
+    });
+    drop(cleared_guests);
+    drop(dropped_uses);
+    drop(dropped_resolved);
+    result
 }
 
 fn with_thread_spans<R>(f: impl FnOnce(&mut banks::ThreadSpans) -> R) -> R {
@@ -398,6 +435,8 @@ struct MaterializedGuestBank {
 struct ThreadMaterializedGuestBanks {
     rev: u64,
     populated: bool,
+    /// Compact 32 KB L1-resident SoA tags parallel to `entries` (`0` = empty).
+    tags: Vec<u64>,
     entries: Vec<Option<MaterializedGuestBank>>,
 }
 
@@ -406,6 +445,7 @@ impl ThreadMaterializedGuestBanks {
         Self {
             rev: 0,
             populated: false,
+            tags: Vec::new(),
             entries: Vec::new(),
         }
     }
@@ -413,12 +453,26 @@ impl ThreadMaterializedGuestBanks {
     #[inline]
     fn ensure_init(&mut self) {
         if self.entries.is_empty() {
+            self.tags.resize(THREAD_MAT_GUEST_LEN, 0);
             self.entries.resize_with(THREAD_MAT_GUEST_LEN, || None);
+        }
+    }
+
+    fn clear(&mut self, cleared: &mut Vec<MaterializedGuestBank>) {
+        self.populated = false;
+        self.tags.fill(0);
+        for slot in &mut self.entries {
+            if let Some(evicted) = slot.take() {
+                cleared.push(evicted);
+            }
         }
     }
 }
 
 struct ThreadPublication {
+    /// Live weak page-table anchor preventing ABA address reuse so one pointer
+    /// compare proves all thread-local physical uses belong to `device`.
+    device_page_table: std::sync::Weak<nvn::PageTable>,
     packets: ThreadPackets,
     guest_banks: ThreadMaterializedGuestBanks,
     windows: windows::ThreadWindows,
@@ -430,6 +484,7 @@ struct ThreadPublication {
 impl ThreadPublication {
     const fn new() -> Self {
         Self {
+            device_page_table: std::sync::Weak::new(),
             packets: ThreadPackets::new(),
             guest_banks: ThreadMaterializedGuestBanks::new(),
             windows: windows::ThreadWindows::new(),
@@ -437,6 +492,24 @@ impl ThreadPublication {
             empty_holes: None,
             empty_null_checks: None,
         }
+    }
+
+    #[inline]
+    fn ensure_device(
+        &mut self,
+        device: &Device,
+        cleared_guests: &mut Vec<MaterializedGuestBank>,
+        dropped_uses: &mut Vec<nvn::PhysicalInputs>,
+        dropped_resolved: &mut Vec<Arc<windows::Resolved>>,
+    ) {
+        let pt = device.page_table();
+        if std::ptr::eq(self.device_page_table.as_ptr(), Arc::as_ptr(pt)) {
+            return;
+        }
+        self.guest_banks.clear(cleared_guests);
+        self.windows.clear(dropped_uses, dropped_resolved);
+        self.spans.clear();
+        self.device_page_table = Arc::downgrade(pt);
     }
 
     #[inline]
@@ -460,12 +533,21 @@ thread_local! {
 }
 
 #[inline]
-fn guest_bank_set(range: Range, native_prefix: usize, fixed_ptr: usize) -> usize {
+fn guest_bank_hash(range: Range, native_prefix: usize, fixed_ptr: usize) -> u64 {
     let mut h = range.address.wrapping_mul(0x517c_c1b7_2722_0a95);
     h ^= (fixed_ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     h ^= (native_prefix as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h ^= range.size;
-    (((h ^ (h >> 32)) as usize) & (THREAD_MAT_GUEST_SETS - 1)) * THREAD_MAT_GUEST_WAYS
+    h ^ (h >> 32)
+}
+
+#[inline]
+fn guest_bank_set_and_tag(range: Range, native_prefix: usize, fixed_ptr: usize) -> (usize, u64) {
+    let h = guest_bank_hash(range, native_prefix, fixed_ptr);
+    (
+        ((h as usize) & (THREAD_MAT_GUEST_SETS - 1)) * THREAD_MAT_GUEST_WAYS,
+        h.max(1),
+    )
 }
 
 fn cache_thread_packet_in(
@@ -526,6 +608,12 @@ impl TemplateCache {
         let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
         let tls_result = THREAD_PUBLICATION.with(|cell| {
             let mut tl = cell.borrow_mut();
+            tl.ensure_device(
+                device,
+                &mut cleared_guests,
+                &mut dropped_uses,
+                &mut dropped_resolved,
+            );
             let empty_holes = tl.empty_holes();
             let empty_null_checks = tl.empty_null_checks();
             let ThreadPublication {
@@ -590,6 +678,12 @@ impl TemplateCache {
         let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
         let packet = THREAD_PUBLICATION.with(|cell| {
             let mut tl = cell.borrow_mut();
+            tl.ensure_device(
+                device,
+                &mut cleared_guests,
+                &mut dropped_uses,
+                &mut dropped_resolved,
+            );
             let empty_holes = tl.empty_holes();
             let empty_null_checks = tl.empty_null_checks();
             let ThreadPublication {
@@ -925,11 +1019,12 @@ impl CachedPacket {
         if !self.guest_spans.is_empty() {
             if guest_banks.populated && mapping_revision.wrapping_sub(guest_banks.rev) >= 64 {
                 guest_banks.rev = mapping_revision;
-                for slot in &mut guest_banks.entries {
+                for (idx, slot) in guest_banks.entries.iter_mut().enumerate() {
                     if let Some(entry) = slot {
                         if entry.uses.iter().all(|u| u.range.mappings_current()) {
                             entry.checked_revision = mapping_revision;
                         } else if let Some(evicted) = slot.take() {
+                            guest_banks.tags[idx] = 0;
                             cleared_guests.push(evicted);
                         }
                     }
@@ -944,11 +1039,14 @@ impl CachedPacket {
                     .fixed
                     .as_ref()
                     .map_or((0, 0), |f| (Arc::as_ptr(f) as *const () as usize, f.len()));
-                let base = guest_bank_set(range, spec.native_prefix, fixed_ptr);
+                let (base, tag) = guest_bank_set_and_tag(range, spec.native_prefix, fixed_ptr);
                 let mut hit = None;
                 if guest_banks.populated {
                     for way in 0..THREAD_MAT_GUEST_WAYS {
                         let idx = base + way;
+                        if guest_banks.tags[idx] != tag {
+                            continue;
+                        }
                         let mut stale = false;
                         if let Some(e) = &mut guest_banks.entries[idx]
                             && e.range == range
@@ -957,10 +1055,6 @@ impl CachedPacket {
                             && e.fixed_len == fixed_len
                             && e.cut.0 <= cut.0
                             && e.cut.1 <= cut.1
-                            && e.uses
-                                .iter()
-                                .next()
-                                .is_some_and(|u| device.owns_physical(&u.range))
                         {
                             if e.checked_revision == mapping_revision
                                 || e.uses.iter().all(|u| u.range.mappings_current())
@@ -972,12 +1066,14 @@ impl CachedPacket {
                             stale = true;
                         }
                         if stale && let Some(evicted) = guest_banks.entries[idx].take() {
+                            guest_banks.tags[idx] = 0;
                             cleared_guests.push(evicted);
                         }
                     }
                 }
                 if let Some((way, bank, bank_uses)) = hit {
                     if way != 0 {
+                        guest_banks.tags.swap(base, base + way);
                         guest_banks.entries.swap(base, base + way);
                     }
                     let at = n::ROOT_CBUF_WORD as usize + slot * 4;
@@ -1041,7 +1137,9 @@ impl CachedPacket {
                     {
                         cleared_guests.push(evicted);
                     }
+                    guest_banks.tags[base..base + THREAD_MAT_GUEST_WAYS].rotate_right(1);
                     guest_banks.entries[base..base + THREAD_MAT_GUEST_WAYS].rotate_right(1);
+                    guest_banks.tags[base] = tag;
                     guest_banks.entries[base] = Some(MaterializedGuestBank {
                         range,
                         native_prefix: spec.native_prefix,
@@ -1261,6 +1359,12 @@ impl Publication {
             let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
             let packet = THREAD_PUBLICATION.with(|cell| {
                 let mut tl = cell.borrow_mut();
+                tl.ensure_device(
+                    device,
+                    &mut cleared_guests,
+                    &mut dropped_uses,
+                    &mut dropped_resolved,
+                );
                 let empty_holes = tl.empty_holes();
                 let empty_null_checks = tl.empty_null_checks();
                 let ThreadPublication {
@@ -1321,6 +1425,12 @@ impl Publication {
         let mut dropped_resolved: Vec<Arc<windows::Resolved>> = Vec::new();
         let packet = THREAD_PUBLICATION.with(|cell| {
             let mut tl = cell.borrow_mut();
+            tl.ensure_device(
+                device,
+                &mut cleared_guests,
+                &mut dropped_uses,
+                &mut dropped_resolved,
+            );
             let empty_holes = tl.empty_holes();
             let empty_null_checks = tl.empty_null_checks();
             let ThreadPublication {

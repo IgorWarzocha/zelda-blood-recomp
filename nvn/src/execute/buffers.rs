@@ -45,7 +45,36 @@ fn inputs(packet: &ShaderPacket) -> impl Iterator<Item = &crate::PhysicalInputs>
 pub(super) fn groups(
     packet: &ShaderPacket,
 ) -> impl Iterator<Item = &std::sync::Arc<crate::physical::InputGroup>> + Clone {
-    inputs(packet).flat_map(crate::PhysicalInputs::groups)
+    inputs(packet).flat_map(|input| {
+        let (a, b) = input.group_slices();
+        a.iter().chain(b)
+    })
+}
+
+#[inline]
+pub(super) fn visit_groups(
+    packet: &ShaderPacket,
+    mut visit: impl FnMut(&crate::physical::InputGroup),
+) {
+    for product in packet.uses.products() {
+        let (a, b) = product.group_slices();
+        for group in a {
+            visit(group);
+        }
+        for group in b {
+            visit(group);
+        }
+    }
+    for material in &packet.materials {
+        let Some(material) = material else { continue };
+        let (a, b) = material.buffers().group_slices();
+        for group in a {
+            visit(group);
+        }
+        for group in b {
+            visit(group);
+        }
+    }
 }
 
 pub(super) fn admit(
@@ -64,7 +93,20 @@ pub(super) fn admit(
         writes: false,
         any_access: false,
     };
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn admit_group_fallback(
+        recorder: &mut Recorder<'_>,
+        group: &crate::physical::InputGroup,
+        effects: &mut crate::physical::InputEffects,
+    ) -> Result<(), Error> {
+        for input in &group.rows {
+            recorder.admit_physical(&input.range, true, input.write, false)?;
+            effects.join(crate::physical::InputEffects::of(input));
+        }
+        Ok(())
+    }
+    #[inline(always)]
     fn admit_group(
         recorder: &mut Recorder<'_>,
         group: &std::sync::Arc<crate::physical::InputGroup>,
@@ -74,10 +116,7 @@ pub(super) fn admit(
         if let Some(scope) = group.admit(recorder)? {
             effects.join(scope);
         } else {
-            for input in &group.rows {
-                recorder.admit_physical(&input.range, true, input.write, false)?;
-                effects.join(crate::physical::InputEffects::of(input));
-            }
+            admit_group_fallback(recorder, group, effects)?;
         }
         if group.has_guest_access() {
             summary.any_access = true;
@@ -99,18 +138,26 @@ pub(super) fn admit(
         Ok(())
     }
     for product in packet.uses.products() {
-        for slab in product.private_slabs().iter().flatten() {
+        for slab in product.private_slabs() {
             if !std::sync::Arc::ptr_eq(recorder.ctx, &slab.ctx) {
                 return Err(Error::WrongDevice);
             }
         }
-        for group in product.groups() {
+        let (a, b) = product.group_slices();
+        for group in a {
+            admit_group(recorder, group, &mut effects, &mut summary)?;
+        }
+        for group in b {
             admit_group(recorder, group, &mut effects, &mut summary)?;
         }
     }
     for material in &packet.materials {
         let Some(material) = material else { continue };
-        for group in material.buffers().groups() {
+        let (a, b) = material.buffers().group_slices();
+        for group in a {
+            admit_group(recorder, group, &mut effects, &mut summary)?;
+        }
+        for group in b {
             admit_group(recorder, group, &mut effects, &mut summary)?;
         }
     }
@@ -149,7 +196,8 @@ pub(super) fn try_visit_uses<B>(
     let read_scope = shader_scope(stages, false);
     let write_scope = shader_scope(stages, true);
     for product in packet.uses.products() {
-        for group in product.groups() {
+        let (a, b) = product.group_slices();
+        for group in a.iter().chain(b) {
             group.try_visit_effect_rows(|span, write| {
                 visit(UseRef {
                     span,
@@ -160,7 +208,8 @@ pub(super) fn try_visit_uses<B>(
     }
     for material in &packet.materials {
         let Some(material) = material else { continue };
-        for group in material.buffers().groups() {
+        let (a, b) = material.buffers().group_slices();
+        for group in a.iter().chain(b) {
             group.try_visit_effect_rows(|span, write| {
                 visit(UseRef {
                     span,

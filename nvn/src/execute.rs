@@ -3,7 +3,10 @@ use crate::{
     ShaderPacket, commands::Op, descriptor::Bound,
 };
 use ash::vk;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 mod buffers;
 mod dispatch {
     //! An ordinary dispatch can be a fixed command in a mixed tape. Only the
@@ -174,6 +177,7 @@ pub(crate) struct Launch {
     buffer_scope: crate::hazards::BufferScope,
     buffer_operands: smallvec::SmallVec<[crate::hazards::Use; 4]>,
     guest_summary: GuestSummary,
+    clean_accepted_gen: AtomicU64,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
     generated: std::sync::OnceLock<Result<crate::generated::Shape, &'static str>>,
@@ -183,6 +187,14 @@ impl Launch {
     #[inline]
     pub(crate) fn guest_summary(&self) -> GuestSummary {
         self.guest_summary
+    }
+    #[inline]
+    pub(crate) fn clean_accepted_gen(&self) -> u64 {
+        self.clean_accepted_gen.load(Ordering::Relaxed)
+    }
+    #[inline]
+    pub(crate) fn mark_clean_accepted(&self, generation: u64) {
+        self.clean_accepted_gen.store(generation, Ordering::Relaxed);
     }
     pub(crate) fn kind(&self) -> &'static str {
         match self.action {
@@ -264,6 +276,7 @@ impl Launch {
             buffer_scope: self.buffer_scope,
             buffer_operands: self.buffer_operands.clone(),
             guest_summary,
+            clean_accepted_gen: AtomicU64::new(0),
         }))
     }
     pub(crate) fn local_accesses(&self) -> Option<crate::TextureEffectRows<'_>> {
@@ -313,6 +326,10 @@ impl Launch {
         &self,
     ) -> impl Iterator<Item = &crate::physical::InputGroup> + Clone {
         buffers::groups(&self.packet).map(Arc::as_ref)
+    }
+    #[inline]
+    pub(crate) fn visit_input_groups(&self, visit: impl FnMut(&crate::physical::InputGroup)) {
+        buffers::visit_groups(&self.packet, visit);
     }
     #[inline]
     pub(crate) fn buffer_operands(&self) -> &[crate::hazards::Use] {
@@ -497,6 +514,7 @@ impl Recorder<'_> {
             buffer_scope,
             buffer_operands: operands,
             guest_summary,
+            clean_accepted_gen: AtomicU64::new(0),
         });
         self.ops.push(Op::Launch(launch));
         if !p.installed()

@@ -150,10 +150,25 @@ impl std::hash::Hash for Key {
     }
 }
 
+pub(super) struct WideTemplate {
+    pub scaffold: crate::graphics::guest_shaders::descriptors::WideScaffold,
+    pub qualify: Option<Arc<resident::QualificationPlan>>,
+    pub stable_witnesses: Arc<[DescriptorWitness]>,
+    pub class_mask: u16,
+}
+
+pub(super) struct BuiltSelection {
+    pub material: resident::Material,
+    pub witnesses: Vec<DescriptorWitness>,
+    pub class_witnesses: Option<smallvec::SmallVec<[DescriptorWitness; 4]>>,
+    pub wide_template: Option<Arc<WideTemplate>>,
+}
+
 struct Entry {
     material: DescriptorCached<Selected>,
     charge: Charge,
     position: u64,
+    uses_wide_template: bool,
 }
 
 pub(super) struct Selected {
@@ -411,6 +426,7 @@ fn remember_thread_selection(
 #[derive(Default)]
 struct Shard {
     entries: FastMap<Arc<Key>, Entry>,
+    wide_templates: FastMap<Arc<Key>, DescriptorCached<Arc<WideTemplate>>>,
     order: BTreeMap<u64, Arc<Key>>,
     next_position: u64,
     retained: Retention,
@@ -451,9 +467,8 @@ impl Selections {
         &self,
         key: Key,
         scope: &Arc<DescriptorScope>,
-        build: impl FnOnce(
-            &[Option<u32>],
-        ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
+        try_refresh: impl FnOnce(&WideTemplate) -> Result<Option<BuiltSelection>, BootFault>,
+        build: impl FnOnce(&[Option<u32>]) -> Result<BuiltSelection, BootFault>,
     ) -> Result<Selected, BootFault> {
         use std::sync::atomic::Ordering::Relaxed;
         let self_ptr = self as *const Self as usize;
@@ -472,9 +487,14 @@ impl Selections {
             return Ok(hit);
         }
         let shard_lock = &self.shards[key.shard()];
-        {
+        let wide_template = {
             let shard = shard_lock.read().unwrap();
             if let Some(entry) = shard.entries.get(&key)
+                && (!entry.uses_wide_template
+                    || shard
+                        .wide_templates
+                        .get(&key)
+                        .is_some_and(|t| t.is_current(scope)))
                 && let Some(hit) = entry.material.clone_for_metadata(scope)
             {
                 hit.touch();
@@ -492,10 +512,28 @@ impl Selections {
                 remember_thread_selection(self_ptr, key_hash, &hit, scope);
                 return Ok(hit);
             }
-        }
+            shard
+                .wide_templates
+                .get(&key)
+                .and_then(|t| t.clone_for_metadata(scope))
+        };
         // Build outside the shard lock so concurrent draws on other shards
         // or the same shard never stall on descriptor selection.
-        let (material, witnesses) = build(&key.words)?;
+        let built = if let Some(template) = wide_template.as_deref() {
+            if let Some(refreshed) = try_refresh(template)? {
+                refreshed
+            } else {
+                build(&key.words)?
+            }
+        } else {
+            build(&key.words)?
+        };
+        let BuiltSelection {
+            material,
+            witnesses,
+            class_witnesses,
+            wide_template: new_template,
+        } = built;
         let exact = witnesses.iter().all(|witness| {
             matches!(
                 witness.identity(),
@@ -518,7 +556,12 @@ impl Selections {
         let mut dropped = Vec::new();
         {
             let mut shard = shard_lock.write().unwrap();
+            let template_current = shard
+                .wide_templates
+                .get(&key)
+                .is_some_and(|t| t.is_current(scope));
             if let Some(entry) = shard.entries.get_mut(&key)
+                && (!entry.uses_wide_template || template_current)
                 && let Some(hit) = entry.material.clone_in_scope(scope)
             {
                 hit.touch();
@@ -543,8 +586,16 @@ impl Selections {
             }
             let (key, position) = match shard.entries.get_key_value(&key) {
                 Some((key, entry)) => (key.clone(), Some(entry.position)),
-                None => (Arc::new(key), None),
+                None => match shard.wide_templates.get_key_value(&key) {
+                    Some((key, _)) => (key.clone(), None),
+                    None => (Arc::new(key), None),
+                },
             };
+            if let Some(template) = new_template {
+                let cached_template =
+                    DescriptorCached::new(template.clone(), &*template.stable_witnesses, scope);
+                shard.wide_templates.insert(key.clone(), cached_template);
+            }
             shard.builds += 1;
             shard.built_rows += rows as u64;
             let selected = Selected {
@@ -560,7 +611,19 @@ impl Selections {
             };
             let mut cached = selected.clone();
             cached._retirement = Some(shard.retirements.watch(&key, &selected.material));
-            let cached = DescriptorCached::new(cached, &*selected.witnesses, scope);
+            let (cached, uses_wide_template) = if let Some(ref cw) = class_witnesses
+                && shard
+                    .wide_templates
+                    .get(&key)
+                    .is_some_and(|t| t.is_current(scope))
+            {
+                (DescriptorCached::new(cached, cw.as_slice(), scope), true)
+            } else {
+                (
+                    DescriptorCached::new(cached, &*selected.witnesses, scope),
+                    false,
+                )
+            };
             let charge = Charge::from_material(
                 &selected.material,
                 &key,
@@ -576,6 +639,7 @@ impl Selections {
                 material: cached,
                 charge,
                 position: position.unwrap_or_else(|| shard.place(key.clone())),
+                uses_wide_template,
             };
             if shard.entries.is_empty() {
                 shard.entries.reserve(64);
@@ -586,8 +650,11 @@ impl Selections {
                 dropped.push(revoked.material);
             }
             shard.maintenance_ticks = shard.maintenance_ticks.wrapping_add(1);
-            let sweep_stale = shard.maintenance_ticks.is_multiple_of(1024);
-            if sweep_stale || shard.entries.len() > SHARD_MAX_ENTRIES {
+            let sweep_stale = shard.maintenance_ticks.is_multiple_of(4096);
+            if sweep_stale
+                || shard.entries.len() > SHARD_MAX_ENTRIES
+                || shard.wide_templates.len() > SHARD_MAX_ENTRIES
+            {
                 shard.trim(scope, &mut dropped, sweep_stale);
             }
             drop(shard);
@@ -724,7 +791,7 @@ impl Shard {
         self.retained.release(&entry.charge);
         entry.charge = charge;
         self.maintenance_ticks = self.maintenance_ticks.wrapping_add(1);
-        let sweep_stale = self.maintenance_ticks.is_multiple_of(1024);
+        let sweep_stale = self.maintenance_ticks.is_multiple_of(4096);
         if sweep_stale || self.over_budget() {
             self.trim(scope, dropped, sweep_stale);
         }
@@ -754,13 +821,29 @@ impl Shard {
         sweep_stale: bool,
     ) {
         self.release_retired();
+        if sweep_stale || self.wide_templates.len() > SHARD_MAX_ENTRIES {
+            self.wide_templates.retain(|_, t| t.is_current(scope));
+            if self.wide_templates.len() > SHARD_MAX_ENTRIES {
+                let entries = &self.entries;
+                self.wide_templates.retain(|k, _| entries.contains_key(k));
+                if self.wide_templates.len() > SHARD_MAX_ENTRIES {
+                    self.wide_templates.clear();
+                }
+            }
+        }
         if sweep_stale {
             // Periodically drop entries whose descriptor witnesses were already
             // revoked by pool updates without subscribing live entries to `scope`
             // or re-hashing every key from `self.order`.
             let mut stale = Vec::new();
             for (key, entry) in &self.entries {
-                if !entry.material.is_current(scope) {
+                let current = entry.material.is_current(scope)
+                    && (!entry.uses_wide_template
+                        || self
+                            .wide_templates
+                            .get(key)
+                            .is_some_and(|t| t.is_current(scope)));
+                if !current {
                     stale.push((entry.position, key.clone()));
                 }
             }
@@ -791,7 +874,12 @@ impl Shard {
                         .swap(false, std::sync::atomic::Ordering::Relaxed)
                 })
                 .unwrap_or(false)
-                && entry.material.is_current(scope);
+                && entry.material.is_current(scope)
+                && (!entry.uses_wide_template
+                    || self
+                        .wide_templates
+                        .get(&key)
+                        .is_some_and(|t| t.is_current(scope)));
             self.retained
                 .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
             if keep {

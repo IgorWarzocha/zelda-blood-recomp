@@ -254,71 +254,60 @@ const fn match_object_prefix(bytes: &[u8]) -> Option<(u64, &[u8])> {
     None
 }
 
+#[inline]
 pub(super) fn prepare(cpu: &mut cpu::Cpu, kind: SdkInput) -> Result<(), BootFault> {
     use SdkInput as S;
-    if matches!(kind, S::None) {
-        return Ok(());
-    }
     let x = &cpu.x;
-    let mut reads = [(0, 0); 6];
-    let mut writes = [(0, 0); 6];
-    let (nr, nw) = match kind {
+    match kind {
         S::None => return Ok(()),
         S::Shader(shader) => return shaders::prepare(cpu, shader),
-        S::QueueSubmitCommands => {
-            reads[0] = (x[2], array_bytes(x[1], 65536, 8));
-            (1, 0)
+        S::Object {
+            bytes,
+            is_set,
+            extra: ObjectExtra::None,
+        } => {
+            return if is_set {
+                admit_cpu_rw_same(cpu, x[0], bytes)
+            } else {
+                admit_cpu_1(cpu, x[0], bytes, false)
+            };
         }
         S::InitPair {
             read_bytes,
             write_bytes,
-        } => {
-            reads[0] = (x[1], read_bytes);
-            writes[0] = (x[0], write_bytes);
-            (1, 1)
-        }
-        S::WriteArg0(bytes) => {
-            writes[0] = (x[0], bytes);
-            (0, 1)
-        }
-        S::WriteArg1(bytes) => {
-            writes[0] = (x[1], bytes);
-            (0, 1)
-        }
-        S::WriteArg2(bytes) => {
-            writes[0] = (x[2], bytes);
-            (0, 1)
-        }
-        S::MemoryPoolFinalize => {
-            reads[0] = (x[0], 56);
-            writes[0] = (x[0], 56);
-            (1, 1)
-        }
-        S::MemoryPoolMapVirtual => {
-            reads[0] = (x[2], array_bytes(x[1], i32::MAX as usize, 40));
-            (1, 0)
-        }
+        } => return admit_cpu_rw(cpu, (x[1], read_bytes), (x[0], write_bytes)),
+        S::WriteArg0(bytes) => return admit_cpu_1(cpu, x[0], bytes, true),
+        S::WriteArg1(bytes) => return admit_cpu_1(cpu, x[1], bytes, true),
+        S::WriteArg2(bytes) => return admit_cpu_1(cpu, x[2], bytes, true),
         S::ReadArg0Offset { offset, len } => {
-            reads[0] = (x[0].saturating_add(offset), len);
-            (1, 0)
+            return admit_cpu_1(cpu, x[0].saturating_add(offset), len, false);
         }
-        S::ReadArg2(bytes) => {
-            reads[0] = (x[2], bytes);
-            (1, 0)
+        S::ReadArg2(bytes) => return admit_cpu_1(cpu, x[2], bytes, false),
+        S::ReadArg3(bytes) => return admit_cpu_1(cpu, x[3], bytes, false),
+        S::QueueSubmitCommands => {
+            return admit_cpu_1(cpu, x[2], array_bytes(x[1], 65536, 8), false);
         }
-        S::ReadArg3(bytes) => {
-            reads[0] = (x[3], bytes);
-            (1, 0)
+        S::MemoryPoolFinalize => return admit_cpu_rw_same(cpu, x[0], 56),
+        S::MemoryPoolMapVirtual => {
+            return admit_cpu_1(cpu, x[2], array_bytes(x[1], i32::MAX as usize, 40), false);
         }
+        S::TextureTexels => return admit_cpu_2_reads(cpu, (x[1], 16), (x[2], 24)),
+        _ => {}
+    }
+    prepare_multi(cpu, kind)
+}
+
+fn prepare_multi(cpu: &mut cpu::Cpu, kind: SdkInput) -> Result<(), BootFault> {
+    use SdkInput as S;
+    let x = &cpu.x;
+    let mut reads = [(0, 0); 6];
+    let mut writes = [(0, 0); 6];
+    let (nr, nw) = match kind {
         S::TextureGetSwizzle => {
             for i in 1..=4 {
                 writes[i - 1] = (x[i], 4);
             }
             (0, 4)
-        }
-        S::TextureTexels => {
-            reads[..2].copy_from_slice(&[(x[1], 16), (x[2], 24)]);
-            (2, 0)
         }
         S::EventBuilderGetStorage => {
             reads[0] = (x[0], 16);
@@ -401,6 +390,7 @@ pub(super) fn prepare(cpu: &mut cpu::Cpu, kind: SdkInput) -> Result<(), BootFaul
             };
             (1, nw)
         }
+        _ => unreachable!(),
     };
     admit_cpu_access(cpu, &reads[..nr], &writes[..nw])
 }

@@ -228,7 +228,7 @@ impl Draw {
                     .map(|v| attachment(v, AttachmentSlot::Color(slot), clear))
                     .unwrap_or_default()
             })
-            .collect::<Vec<_>>();
+            .collect::<smallvec::SmallVec<[vk::RenderingAttachmentInfo<'_>; 8]>>();
         let depth_clear = clears.and_then(|c| c.depth).map(|depth| vk::ClearValue {
             depth_stencil: vk::ClearDepthStencilValue { depth, stencil: 0 },
         });

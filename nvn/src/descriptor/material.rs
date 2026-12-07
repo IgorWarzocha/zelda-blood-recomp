@@ -45,9 +45,9 @@ mod charge {
     fn private(m: &Arc<Material>) -> usize {
         let mut bytes = arc(m)
             + size_of_val(m.descriptors.as_ref())
-            + size_of_val(m.binding_ids.as_ref())
-            + size_of_val(m.samplers.as_ref())
-            + size_of_val(m.arrays.as_ref())
+            + size_of_val(m.binding_ids.as_slice())
+            + size_of_val(m.samplers.as_slice())
+            + size_of_val(m.arrays.as_slice())
             + size_of_val(m.heap_arrays.as_ref())
             + m.textures.private_bytes()
             + arc(&m.surfaces)
@@ -235,13 +235,13 @@ impl WeakMaterial {
 
 struct Material {
     descriptors: Box<[Descriptor]>,
-    binding_ids: Box<[u32]>,
+    binding_ids: smallvec::SmallVec<[u32; 8]>,
     logical_count: usize,
     products: products::Products,
     measurement: std::sync::OnceLock<charge::Measurement>,
     launch_key: std::sync::OnceLock<u64>,
-    samplers: Box<[SamplerGroup]>,
-    arrays: Box<[SampledBinding]>,
+    samplers: smallvec::SmallVec<[SamplerGroup; 2]>,
+    arrays: smallvec::SmallVec<[SampledBinding; 2]>,
     heap_arrays: heap::Arrays,
     textures: effects::Effects,
     surfaces: Arc<[Surface]>,

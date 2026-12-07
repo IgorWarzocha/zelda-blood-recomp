@@ -24,12 +24,17 @@ const THREAD_QUALIFIED_MEMO_WAYS: usize = 4;
 const THREAD_QUALIFIED_MEMO_LEN: usize = THREAD_QUALIFIED_MEMO_SETS * THREAD_QUALIFIED_MEMO_WAYS;
 const MAPPED_CACHE_LEN: usize = 16;
 
+const EMPTY_SPAN_BOUND: (u64, u64) = (u64::MAX, 0);
+
 struct ThreadSpanEntry {
     span: nvn::BindingSpan,
     /// Cached `(phys_address - guest_address) & 3 == 0` proof for this span so
     /// `user_banks_qualified` verifies liveness via `span.current(device)`
     /// without cloning and immediately dropping a `PhysicalSlice` (`Arc<Buffer>` + `Arc<Mapping>`).
     base_aligned_4: Option<bool>,
+    checked_page_table: u64,
+    checked_cut: (u64, u64),
+    checked_revision: u64,
 }
 
 struct QualifiedBanksMemo {
@@ -42,24 +47,51 @@ struct QualifiedBanksMemo {
     mask: u32,
 }
 
+#[inline]
+fn qualified_memo_tag(banks_ptr: usize, extents_ptr: usize) -> u64 {
+    let mut h = (banks_ptr as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    h ^= (extents_ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (h ^ (h >> 32)).max(1)
+}
+
 pub(super) struct ThreadSpans {
+    /// Compact L1-hot `(start, end)` bounds parallel to `spans` (`EMPTY_SPAN_BOUND`
+    /// when empty) so span scans never chase `Arc` pointers inside `BindingSpan`.
+    bounds: [(u64, u64); THREAD_SPAN_CACHE_LEN],
     spans: [Option<ThreadSpanEntry>; THREAD_SPAN_CACHE_LEN],
     len: usize,
+    /// Compact L1-hot 8 KB SoA tag array parallel to `qualified_memo` (`0` = empty).
+    memo_tags: Vec<u64>,
     qualified_memo: Vec<Option<QualifiedBanksMemo>>,
 }
 
 impl ThreadSpans {
     pub(super) const fn new() -> Self {
         Self {
+            bounds: [EMPTY_SPAN_BOUND; THREAD_SPAN_CACHE_LEN],
             spans: [const { None }; THREAD_SPAN_CACHE_LEN],
             len: 0,
+            memo_tags: Vec::new(),
             qualified_memo: Vec::new(),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        for i in 0..self.len {
+            self.bounds[i] = EMPTY_SPAN_BOUND;
+            self.spans[i] = None;
+        }
+        self.len = 0;
+        self.memo_tags.fill(0);
+        for slot in &mut self.qualified_memo {
+            *slot = None;
         }
     }
 
     #[inline]
     fn ensure_memo(&mut self) {
         if self.qualified_memo.is_empty() {
+            self.memo_tags.resize(THREAD_QUALIFIED_MEMO_LEN, 0);
             self.qualified_memo
                 .resize_with(THREAD_QUALIFIED_MEMO_LEN, || None);
         }
@@ -71,8 +103,10 @@ impl ThreadSpans {
             return;
         }
         if i <= 3 {
+            self.bounds[..=i].rotate_right(1);
             self.spans[..=i].rotate_right(1);
         } else {
+            self.bounds.swap(0, i);
             self.spans.swap(0, i);
         }
     }
@@ -89,29 +123,36 @@ impl ThreadSpans {
         let fresh = ThreadSpanEntry {
             span,
             base_aligned_4: None,
+            checked_page_table: 0,
+            checked_cut: (0, u64::MAX),
+            checked_revision: u64::MAX,
         };
         let len = self.len;
-        if let Some(pos) = self.spans[..len].iter().position(|entry| {
-            entry
-                .as_ref()
-                .is_some_and(|e| e.span.start() == start && e.span.end() == end)
-        }) {
+        if let Some(pos) = self.bounds[..len]
+            .iter()
+            .position(|&(s, e)| s == start && e == end)
+        {
+            self.bounds[pos] = (start, end);
             self.spans[pos] = Some(fresh);
             self.promote(pos);
             return;
         }
         if let Some(empty) = self.spans[..len].iter().position(Option::is_none) {
+            self.bounds[empty] = (start, end);
             self.spans[empty] = Some(fresh);
             self.promote(empty);
             return;
         }
         if len < THREAD_SPAN_CACHE_LEN {
+            self.bounds[len] = (start, end);
             self.spans[len] = Some(fresh);
             self.len = len + 1;
             self.promote(len);
             return;
         }
+        self.bounds.rotate_right(1);
         self.spans.rotate_right(1);
+        self.bounds[0] = (start, end);
         self.spans[0] = Some(fresh);
     }
 
@@ -123,10 +164,8 @@ impl ThreadSpans {
         let end = range.address.checked_add(range.size)?;
         let len = self.len;
         for i in 0..len {
-            let matches = self.spans[i]
-                .as_ref()
-                .is_some_and(|e| range.address >= e.span.start() && end <= e.span.end());
-            if !matches {
+            let (start, bound_end) = self.bounds[i];
+            if range.address < start || end > bound_end {
                 continue;
             }
             let entry = self.spans[i].as_mut().unwrap();
@@ -139,6 +178,7 @@ impl ThreadSpans {
                 self.promote(i);
                 return Some((cloned, slice));
             }
+            self.bounds[i] = EMPTY_SPAN_BOUND;
             self.spans[i] = None;
             if i + 1 == self.len {
                 self.compact_tail();
@@ -147,22 +187,27 @@ impl ThreadSpans {
         None
     }
 
-    fn insert_memo(&mut self, memo_base: usize, fresh: QualifiedBanksMemo) {
+    fn insert_memo(&mut self, memo_base: usize, tag: u64, fresh: QualifiedBanksMemo) {
         self.ensure_memo();
         for way in 0..THREAD_QUALIFIED_MEMO_WAYS {
             let idx = memo_base + way;
-            if self.qualified_memo[idx]
-                .as_ref()
-                .is_none_or(|m| m.banks.strong_count() == 0)
+            if self.memo_tags[idx] == 0
+                || self.qualified_memo[idx]
+                    .as_ref()
+                    .is_none_or(|m| m.banks.strong_count() == 0)
             {
+                self.memo_tags[idx] = tag;
                 self.qualified_memo[idx] = Some(fresh);
                 if way != 0 {
+                    self.memo_tags.swap(memo_base, idx);
                     self.qualified_memo.swap(memo_base, idx);
                 }
                 return;
             }
         }
+        self.memo_tags[memo_base..memo_base + THREAD_QUALIFIED_MEMO_WAYS].rotate_right(1);
         self.qualified_memo[memo_base..memo_base + THREAD_QUALIFIED_MEMO_WAYS].rotate_right(1);
+        self.memo_tags[memo_base] = tag;
         self.qualified_memo[memo_base] = Some(fresh);
     }
 }
@@ -193,12 +238,16 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
     let cut = device.mapping_cut();
     let revision = device.mapping_revision();
     let memo_base = qualified_memo_set(banks_ptr as usize, extents_ptr);
+    let memo_tag = qualified_memo_tag(banks_ptr as usize, extents_ptr);
     let mut mask = 0u32;
     let mut misses: smallvec::SmallVec<[(u8, Range, u64); 8]> = smallvec::SmallVec::new();
-    let memo_hit = super::with_thread_spans(|cache| {
-        if !cache.qualified_memo.is_empty() {
+    let memo_hit = super::with_thread_spans_for_device(device, |cache| {
+        if !cache.memo_tags.is_empty() {
             for way in 0..THREAD_QUALIFIED_MEMO_WAYS {
                 let idx = memo_base + way;
+                if cache.memo_tags[idx] != memo_tag {
+                    continue;
+                }
                 if let Some(m) = &cache.qualified_memo[idx]
                     && m.banks.as_ptr() == banks_ptr
                     && m.extents_ptr == extents_ptr
@@ -209,6 +258,7 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                 {
                     let hit = m.mask;
                     if way != 0 {
+                        cache.memo_tags.swap(memo_base, idx);
                         cache.qualified_memo.swap(memo_base, idx);
                     }
                     return Some(hit);
@@ -228,15 +278,25 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                     let mut found = None;
                     let len = cache.len;
                     for i in 0..len {
-                        let matches = cache.spans[i].as_ref().is_some_and(|e| {
-                            range.address >= e.span.start() && end <= e.span.end()
-                        });
-                        if !matches {
+                        let (start, bound_end) = cache.bounds[i];
+                        if range.address < start || end > bound_end {
                             continue;
                         }
                         let entry = cache.spans[i].as_mut().unwrap();
                         if let Some(aligned) = entry.base_aligned_4 {
-                            if entry.span.current(device) {
+                            let current = (entry.checked_revision == revision
+                                && entry.checked_page_table == page_table
+                                && entry.checked_cut.0 == cut.0
+                                && entry.checked_cut.1 <= cut.1)
+                                || if entry.span.current(device) {
+                                    entry.checked_page_table = page_table;
+                                    entry.checked_cut = cut;
+                                    entry.checked_revision = revision;
+                                    true
+                                } else {
+                                    false
+                                };
+                            if current {
                                 cache.promote(i);
                                 found = Some(aligned);
                                 break;
@@ -246,11 +306,15 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                         {
                             let base_aligned = slice.address().wrapping_sub(range.address) & 3 == 0;
                             entry.base_aligned_4 = Some(base_aligned);
+                            entry.checked_page_table = page_table;
+                            entry.checked_cut = cut;
+                            entry.checked_revision = revision;
                             let ok = slice.size() >= min && slice.address().is_multiple_of(4);
                             cache.promote(i);
                             found = Some(ok);
                             break;
                         }
+                        cache.bounds[i] = EMPTY_SPAN_BOUND;
                         cache.spans[i] = None;
                         if i + 1 == cache.len {
                             cache.compact_tail();
@@ -278,6 +342,7 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
         if misses.is_empty() {
             cache.insert_memo(
                 memo_base,
+                memo_tag,
                 QualifiedBanksMemo {
                     banks: Arc::downgrade(banks),
                     extents_ptr,
@@ -312,12 +377,13 @@ pub(in crate::graphics::guest_shaders) fn user_banks_qualified(
                 mask |= 1u32 << slot;
             }
         }
-        super::with_thread_spans(|cache| {
+        super::with_thread_spans_for_device(device, |cache| {
             for span in discovered {
                 cache.remember(span);
             }
             cache.insert_memo(
                 memo_base,
+                memo_tag,
                 QualifiedBanksMemo {
                     banks: Arc::downgrade(banks),
                     extents_ptr,

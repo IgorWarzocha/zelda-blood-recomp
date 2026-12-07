@@ -581,7 +581,7 @@ fn compile_term(deps: &[BankWord], expr: &n::ScalarExpr, expr_id: Option<u32>) -
     }
 }
 
-pub(super) struct Plan {
+pub(in crate::graphics::guest_shaders) struct Plan {
     id: u64,
     fixed: BTreeMap<usize, BTreeSet<u32>>,
     whole: BTreeSet<usize>,

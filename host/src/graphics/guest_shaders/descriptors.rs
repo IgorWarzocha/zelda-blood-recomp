@@ -73,6 +73,27 @@ impl ImageClass {
                 | (7, Cube, true)
         )
     }
+    fn accepts(self, usage: n::ImageUse) -> Option<Self> {
+        if !self.matches(usage) {
+            return None;
+        }
+        let grouped = self.group(usage.kind);
+        let spec = n::ImageBinding {
+            binding: 0,
+            count: 0,
+            kind: usage.kind,
+            shape: grouped.shape,
+            component: grouped.component,
+            arrayed: grouped.arrayed,
+            multisampled: grouped.multisampled,
+            depth: grouped.depth,
+            format: grouped.format,
+            access: 0,
+            instructions: Vec::new(),
+            texel_swizzle: grouped.texel_swizzle,
+        };
+        usage.accepts_binding(&spec).then_some(grouped)
+    }
 }
 
 pub(super) struct Group<V> {
@@ -90,9 +111,157 @@ pub(super) struct Descriptors<V> {
     sampler_uses: sampler_uses::Uses,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct QueryRow {
     pub words: [u32; 4],
     pub null_slot: Option<u64>,
+}
+
+const MAX_CANONICAL_LAYOUTS: usize = 4096;
+
+fn canonical_layout_cached(
+    source_id: [u8; 32],
+    analysis: &n::Analysis,
+    domain: n::CanonicalSampledDomain,
+) -> Option<Arc<n::CanonicalSampledLayout>> {
+    use std::sync::{OnceLock, RwLock};
+    static CACHE: OnceLock<
+        RwLock<FastHashMap<([u8; 32], u8), Option<Arc<n::CanonicalSampledLayout>>>>,
+    > = OnceLock::new();
+    let domain_key = match domain {
+        n::CanonicalSampledDomain::Float => 0u8,
+        n::CanonicalSampledDomain::FloatAndUint2D => 1u8,
+    };
+    let key = (source_id, domain_key);
+    let cache = CACHE.get_or_init(|| RwLock::new(FastHashMap::default()));
+    {
+        let map = cache.read().unwrap();
+        if let Some(hit) = map.get(&key) {
+            return hit.clone();
+        }
+    }
+    let computed = n::CanonicalSampledLayout::for_domain(analysis, domain).map(Arc::new);
+    let mut map = cache.write().unwrap();
+    if map.len() >= MAX_CANONICAL_LAYOUTS {
+        map.clear();
+    }
+    map.insert(key, computed.clone());
+    computed
+}
+
+pub(in crate::graphics::guest_shaders) struct WideScaffold {
+    base: Descriptors<CheckedView>,
+    wide_groups: SmallVec<[(usize, ViewRequest, ImageClass); 4]>,
+    opaque_usages: SmallVec<[(n::ImageUse, ViewRequest); 8]>,
+    matched_classes: SmallVec<[(ViewRequest, ImageClass); 8]>,
+    canonical_limit: Option<u32>,
+}
+
+impl WideScaffold {
+    pub(in crate::graphics::guest_shaders) fn refresh(
+        &self,
+        directory: &Pools<'_>,
+        catalogues: &Catalogues,
+        texture_witness: Option<&DescriptorWitness>,
+    ) -> Result<Option<Descriptors<CheckedView>>, BootFault> {
+        let mut wide_sampled: Option<Arc<[super::pools::WideGroup]>> = None;
+        let mut wide_array2d: Option<Arc<[super::pools::WideGroup]>> = None;
+        for &(_, request) in &self.opaque_usages {
+            match request {
+                ViewRequest::Sampled if wide_sampled.is_none() => {
+                    wide_sampled = Some(directory.wide_sampled(
+                        catalogues,
+                        texture_witness,
+                        ViewRequest::Sampled,
+                    )?);
+                }
+                ViewRequest::SampledArray2D if wide_array2d.is_none() => {
+                    wide_array2d = Some(directory.wide_sampled(
+                        catalogues,
+                        texture_witness,
+                        ViewRequest::SampledArray2D,
+                    )?);
+                }
+                _ => {}
+            }
+        }
+        let lookup_wide = |request: ViewRequest| -> &[super::pools::WideGroup] {
+            match request {
+                ViewRequest::Sampled => wide_sampled.as_deref().unwrap_or(&[]),
+                ViewRequest::SampledArray2D => wide_array2d.as_deref().unwrap_or(&[]),
+                ViewRequest::Storage => &[],
+            }
+        };
+        for &(usage, request) in &self.opaque_usages {
+            for wide in lookup_wide(request) {
+                let Some(grouped) = wide.class.accepts(usage) else {
+                    continue;
+                };
+                if !self.matched_classes.contains(&(request, grouped)) {
+                    return Ok(None);
+                }
+            }
+        }
+        let mut fresh_rows: SmallVec<[Arc<CatalogueRows<CheckedView>>; 4]> =
+            SmallVec::with_capacity(self.wide_groups.len());
+        for &(_, request, grouped_class) in &self.wide_groups {
+            let Some(wide) = lookup_wide(request)
+                .iter()
+                .find(|w| w.class.group(n::ImageKind::Sampled) == grouped_class)
+            else {
+                return Ok(None);
+            };
+            fresh_rows.push(wide.rows.clone());
+        }
+        if let Some(limit) = self.canonical_limit {
+            let mut sampled_total = 0u64;
+            for (idx, group) in self.base.images.iter().enumerate() {
+                if group.declaration.kind != n::ImageKind::Sampled {
+                    continue;
+                }
+                if let Some(slot) = self.wide_groups.iter().position(|&(g, ..)| g == idx) {
+                    sampled_total += fresh_rows[slot].entries.len() as u64;
+                } else {
+                    sampled_total += u64::from(group.declaration.count);
+                }
+            }
+            if sampled_total > u64::from(limit) {
+                return Ok(None);
+            }
+        }
+        let mut images = Vec::with_capacity(self.base.images.len());
+        for group in &self.base.images {
+            let elements = match &group.elements {
+                Rows::Direct(entries) => Rows::Direct(entries.clone()),
+                Rows::Catalogue(rows) => Rows::Catalogue(rows.clone()),
+            };
+            images.push(Group {
+                declaration: group.declaration.clone(),
+                elements,
+                class: group.class,
+                null: group.null,
+                sampler_views: std::sync::OnceLock::new(),
+            });
+        }
+        let mut fresh = Descriptors {
+            images,
+            samplers: self.base.samplers.clone(),
+            queries: self.base.queries.clone(),
+            sampler_uses: self.base.sampler_uses.clone_unqualified(),
+        };
+        for (slot, &(group_idx, _, _)) in self.wide_groups.iter().enumerate() {
+            let rows = fresh_rows[slot].clone();
+            let len = rows.entries.len();
+            catalogues.lend(len);
+            let group = &mut fresh.images[group_idx];
+            group.elements = Rows::Catalogue(rows);
+            group.declaration.count = len as u32;
+            if fresh.sampler_uses.has_wide(group_idx) {
+                group.sampler_views();
+            }
+        }
+        Ok(Some(fresh))
+    }
 }
 
 enum ViewCache {
@@ -178,6 +347,7 @@ impl Descriptors<CheckedView> {
     }
 
     pub fn select(
+        source_id: [u8; 32],
         analysis: &n::Analysis,
         words: &[Option<u32>],
         directory: &Pools<'_>,
@@ -186,6 +356,31 @@ impl Descriptors<CheckedView> {
         null_supported: bool,
         sampled_limit: u32,
     ) -> Result<Self, BootFault> {
+        let (descriptors, _) = Self::select_with_scaffold(
+            source_id,
+            analysis,
+            words,
+            directory,
+            catalogues,
+            witnesses,
+            null_supported,
+            sampled_limit,
+            false,
+        )?;
+        Ok(descriptors)
+    }
+
+    pub fn select_with_scaffold(
+        source_id: [u8; 32],
+        analysis: &n::Analysis,
+        words: &[Option<u32>],
+        directory: &Pools<'_>,
+        catalogues: &Catalogues,
+        witnesses: &[Option<DescriptorWitness>; 2],
+        null_supported: bool,
+        sampled_limit: u32,
+        build_scaffold: bool,
+    ) -> Result<(Self, Option<WideScaffold>), BootFault> {
         if !analysis.metadata_queries.is_empty() && analysis.images.len() != words.len() {
             return Err(fault("incomplete selector words for native TXQ rows"));
         }
@@ -205,6 +400,11 @@ impl Descriptors<CheckedView> {
         let mut views = std::array::from_fn::<ViewCache, 3, _>(|_| ViewCache::default());
         let texture_witness = witnesses[0].as_ref();
         let mut queries = analysis.metadata_queries.iter().copied().peekable();
+        let mut scaffold_ok =
+            build_scaffold && !directory.is_compile_only() && analysis.images.len() == words.len();
+        let mut opaque_usages: SmallVec<[(n::ImageUse, ViewRequest); 8]> = SmallVec::new();
+        let mut matched_classes: SmallVec<[(ViewRequest, ImageClass); 8]> = SmallVec::new();
+        let mut wide_class_requests: SmallVec<[(ImageClass, ViewRequest); 8]> = SmallVec::new();
         for (&usage, &word) in analysis.images.iter().zip(words) {
             if queries.next_if_eq(&usage.instruction).is_some() {
                 let word =
@@ -236,6 +436,9 @@ impl Descriptors<CheckedView> {
                 && usage.kind == n::ImageKind::Sampled
                 && usage.access == n::ACCESS_READ
             {
+                if scaffold_ok {
+                    opaque_usages.push((usage, request));
+                }
                 for wide in directory
                     .wide_sampled(catalogues, texture_witness, request)?
                     .iter()
@@ -250,11 +453,33 @@ impl Descriptors<CheckedView> {
                     } else if group.elements.cover(&wide.rows, CheckedView::same) {
                         catalogues.lend(group.elements.len());
                     }
+                    if scaffold_ok {
+                        if group.elements.catalogue().is_none() {
+                            scaffold_ok = false;
+                        } else {
+                            let grouped = wide.class.group(n::ImageKind::Sampled);
+                            if !matched_classes.contains(&(request, grouped)) {
+                                matched_classes.push((request, grouped));
+                            }
+                            if let Some(&(_, prev_req)) =
+                                wide_class_requests.iter().find(|&&(c, _)| c == grouped)
+                            {
+                                if prev_req != request {
+                                    scaffold_ok = false;
+                                }
+                            } else {
+                                wide_class_requests.push((grouped, request));
+                            }
+                        }
+                    }
                     group.declaration.count = group.elements.len() as u32;
                     opaque_samplers |=
                         wide.class.shape != n::ImageShape::Buffer && consumes_sampler(usage);
                 }
                 continue;
+            }
+            if word.is_none() {
+                scaffold_ok = false;
             }
             let direct = word.map(|word| word & TIC_MASK);
             let kind = usize::from(usage.kind == n::ImageKind::Storage);
@@ -419,7 +644,7 @@ impl Descriptors<CheckedView> {
             })
             .flatten();
         let layout = domain
-            .and_then(|domain| n::CanonicalSampledLayout::for_domain(analysis, domain))
+            .and_then(|domain| canonical_layout_cached(source_id, analysis, domain))
             // A comparison fallback can alias an existing TIC in a different
             // class, where changing binding order could affect an observer.
             .filter(|layout| !layout.preserve_site_membership || !comparison_fallback);
@@ -432,13 +657,74 @@ impl Descriptors<CheckedView> {
             // order, not the extra unreachable branches in the executable.
             result.capture_sampler_uses(analysis, words)?;
         }
-        if let Some(layout) = layout {
-            result.align_canonical_sampled(analysis, words, sampled_limit, layout);
-        }
+        let had_layout = layout.is_some();
+        let aligned = if let Some(layout) = &layout {
+            result.align_canonical_sampled(analysis, words, sampled_limit, layout)
+        } else {
+            false
+        };
         if !preserve_sites && capture {
             result.capture_sampler_uses(analysis, words)?;
         }
-        Ok(result)
+        let scaffold = if scaffold_ok
+            && !opaque_usages.is_empty()
+            && !matched_classes.is_empty()
+            && (!had_layout || aligned)
+        {
+            let mut wide_groups: SmallVec<[(usize, ViewRequest, ImageClass); 4]> = SmallVec::new();
+            let mut all_mapped = true;
+            for (idx, group) in result.images.iter().enumerate() {
+                if group.elements.catalogue().is_some() {
+                    let grouped = group.class.group(n::ImageKind::Sampled);
+                    if let Some(&(_, request)) =
+                        wide_class_requests.iter().find(|&&(c, _)| c == grouped)
+                    {
+                        wide_groups.push((idx, request, grouped));
+                    } else {
+                        all_mapped = false;
+                        break;
+                    }
+                }
+            }
+            if all_mapped && wide_groups.len() == matched_classes.len() {
+                let mut base_images = Vec::with_capacity(result.images.len());
+                for (idx, group) in result.images.iter().enumerate() {
+                    let is_wide = wide_groups.iter().any(|&(g, ..)| g == idx);
+                    let elements = if is_wide {
+                        Rows::narrow()
+                    } else {
+                        match &group.elements {
+                            Rows::Direct(entries) => Rows::Direct(entries.clone()),
+                            Rows::Catalogue(rows) => Rows::Catalogue(rows.clone()),
+                        }
+                    };
+                    base_images.push(Group {
+                        declaration: group.declaration.clone(),
+                        elements,
+                        class: group.class,
+                        null: group.null,
+                        sampler_views: std::sync::OnceLock::new(),
+                    });
+                }
+                Some(WideScaffold {
+                    base: Descriptors {
+                        images: base_images,
+                        samplers: result.samplers.clone(),
+                        queries: result.queries.clone(),
+                        sampler_uses: result.sampler_uses.clone_unqualified(),
+                    },
+                    wide_groups,
+                    opaque_usages,
+                    matched_classes,
+                    canonical_limit: aligned.then_some(sampled_limit),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok((result, scaffold))
     }
 
     /// Align sampled runtime arrays to one source-owned layout for the live
@@ -453,8 +739,8 @@ impl Descriptors<CheckedView> {
         analysis: &n::Analysis,
         words: &[Option<u32>],
         sampled_limit: u32,
-        canonical: n::CanonicalSampledLayout,
-    ) {
+        canonical: &n::CanonicalSampledLayout,
+    ) -> bool {
         let split = canonical
             .images
             .iter()
@@ -462,7 +748,7 @@ impl Descriptors<CheckedView> {
         let mut slots: Vec<Option<Group<CheckedView>>> =
             (0..canonical.images.len()).map(|_| None).collect();
         if split && !self.storage_slots(analysis, words, &canonical.images, &mut slots) {
-            return;
+            return false;
         }
         let slot = |g: &Group<CheckedView>| {
             canonical.slot_index(
@@ -511,7 +797,7 @@ impl Descriptors<CheckedView> {
                     .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7))
         });
         if !images_compatible || !samplers_compatible {
-            return;
+            return false;
         }
         if canonical.preserve_site_membership
             && self.images.iter().any(|group| {
@@ -537,7 +823,7 @@ impl Descriptors<CheckedView> {
                     })
             })
         {
-            return;
+            return false;
         }
         // Each absent type uses one null descriptor. Do not let adding
         // these slots take the same draw onto the non-runtime-array path.
@@ -558,7 +844,7 @@ impl Descriptors<CheckedView> {
                     .filter(|g| g.declaration.kind == n::ImageKind::Sampled)
                     .count()) as u64;
         if projected_count > u64::from(sampled_limit) {
-            return;
+            return false;
         }
         self.sampler_uses
             .reindex_groups(|index| slot(&self.images[index]).unwrap());
@@ -574,7 +860,7 @@ impl Descriptors<CheckedView> {
         }
         self.images = canonical
             .images
-            .into_iter()
+            .iter()
             .zip(slots)
             .map(|(decl, existing)| {
                 if let Some(group) = existing {
@@ -595,7 +881,7 @@ impl Descriptors<CheckedView> {
                     // real handle (0..=0xfffff), preserves exact fault path.
                     elements.insert(u32::MAX, n::ACCESS_READ, &CheckedView::NullSlot(0));
                     Group {
-                        declaration: decl,
+                        declaration: decl.clone(),
                         elements,
                         class,
                         null: false,
@@ -605,7 +891,7 @@ impl Descriptors<CheckedView> {
             })
             .collect();
         if self.samplers.is_none()
-            && let Some(sampler) = canonical.sampler
+            && let Some(sampler) = &canonical.sampler
         {
             let mut params = [0u8; 44];
             params[2..5].fill(7);
@@ -615,6 +901,7 @@ impl Descriptors<CheckedView> {
             let rows = Arc::new(SamplerRows::direct(entries, vec![[7; 3]]));
             self.samplers = Some((sampler.binding, rows));
         }
+        true
     }
 }
 

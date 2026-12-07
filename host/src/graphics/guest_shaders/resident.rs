@@ -179,11 +179,13 @@ mod mappings {
 }
 mod material;
 mod qualification;
-pub(super) use qualification::{Program as QualificationProgram, WrittenSsbos};
+pub(super) use qualification::{
+    Plan as QualificationPlan, Program as QualificationProgram, WrittenSsbos,
+};
 mod publication;
 pub(super) use material::Material;
-pub(super) use publication::{Publication, TemplateCache};
 pub(in crate::graphics::guest_shaders) use publication::user_banks_qualified;
+pub(super) use publication::{Publication, TemplateCache};
 
 mod cache;
 pub(super) use cache::{NativeCache, NativeRows, StableCache};

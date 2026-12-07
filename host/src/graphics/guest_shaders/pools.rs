@@ -19,15 +19,46 @@ mod receipts {
     use smallvec::SmallVec;
 
     impl Pools<'_> {
+        pub(in crate::graphics::guest_shaders) fn class_witnesses(
+            &self,
+            class_mask: u16,
+        ) -> Result<Option<SmallVec<[DescriptorWitness; 4]>>, BootFault> {
+            let Some(pool) = self.textures else {
+                return Ok(None);
+            };
+            let mut out: SmallVec<[DescriptorWitness; 4]> = SmallVec::new();
+            let mut mask = class_mask;
+            while mask != 0 {
+                let class = mask.trailing_zeros() as u8;
+                mask &= mask - 1;
+                if let Some(w) = self.resources.descriptor_class_witness(pool, class)? {
+                    out.push(w);
+                } else {
+                    return Ok(None);
+                }
+            }
+            Ok((!out.is_empty()).then_some(out))
+        }
+
         pub(in crate::graphics::guest_shaders) fn selection_witnesses(
             &self,
             analysis: &n::Analysis,
             words: &[Option<u32>],
             selected: &Descriptors<CheckedView>,
             directories: &[Option<DescriptorWitness>; 2],
-        ) -> Result<Vec<DescriptorWitness>, BootFault> {
+        ) -> Result<
+            (
+                Vec<DescriptorWitness>,
+                Option<(
+                    SmallVec<[DescriptorWitness; 4]>,
+                    Vec<DescriptorWitness>,
+                    u16,
+                )>,
+            ),
+            BootFault,
+        > {
             if analysis.images.len() != words.len() {
-                return Ok(directories.iter().flatten().cloned().collect());
+                return Ok((directories.iter().flatten().cloned().collect(), None));
             }
             let mut tex_dir = false;
             let mut tex_classes = 0u16;
@@ -75,8 +106,11 @@ mod receipts {
                 samp_slots.dedup();
             }
 
-            let mut witnesses =
-                Vec::with_capacity(tex_slots.len() + samp_slots.len() + tex_classes.count_ones() as usize);
+            let mut witnesses = Vec::with_capacity(
+                tex_slots.len() + samp_slots.len() + tex_classes.count_ones() as usize,
+            );
+            let mut class_witnesses: SmallVec<[DescriptorWitness; 4]> = SmallVec::new();
+            let mut split_class_mask = 0u16;
 
             // Texture pool witnesses.
             if tex_dir {
@@ -91,6 +125,7 @@ mod receipts {
                     let class = mask.trailing_zeros() as u8;
                     mask &= mask - 1;
                     if let Some(w) = self.resources.descriptor_class_witness(pool, class)? {
+                        class_witnesses.push(w.clone());
                         witnesses.push(w);
                     } else {
                         fallback = true;
@@ -123,9 +158,12 @@ mod receipts {
                 }
                 if fallback || (!analysis.images.is_empty() && witnesses.is_empty()) {
                     witnesses.clear();
+                    class_witnesses.clear();
                     if let Some(dir) = &directories[0] {
                         witnesses.push(dir.clone());
                     }
+                } else if !class_witnesses.is_empty() {
+                    split_class_mask = tex_classes;
                 }
             }
 
@@ -168,7 +206,13 @@ mod receipts {
                 }
             }
 
-            Ok(witnesses)
+            let split = if split_class_mask != 0 && !class_witnesses.is_empty() {
+                let stable = witnesses[class_witnesses.len()..].to_vec();
+                Some((class_witnesses, stable, split_class_mask))
+            } else {
+                None
+            };
+            Ok((witnesses, split))
         }
     }
 }
@@ -285,7 +329,10 @@ impl<'a> Pools<'a> {
         let Some(pool) = self.textures.filter(|p| id < p.count()) else {
             return Ok(false);
         };
-        Ok(self.resources.texture_descriptor(pool, id, false)?.is_some())
+        Ok(self
+            .resources
+            .texture_descriptor(pool, id, false)?
+            .is_some())
     }
 
     pub fn null_sample(

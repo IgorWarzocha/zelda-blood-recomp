@@ -13,18 +13,26 @@ pub(in crate::graphics::guest_commands) struct DrawSources<'a> {
 }
 
 impl<'a> DrawSources<'a> {
+    #[inline]
+    pub fn activity(draw: Draw, operands: &LaunchOperands<'a>) -> (bool, Option<Condition>) {
+        if draw.empty() {
+            return (false, None);
+        }
+        let mode = operands.graphics().render_mode();
+        if mode == Some(RenderMode::Disabled) {
+            (false, None)
+        } else {
+            (true, mode.and_then(RenderMode::condition))
+        }
+    }
+
     pub fn new(draw: Draw, operands: &LaunchOperands<'a>) -> Self {
         let mesh = draw.topology.is_none();
-        let mode = operands.graphics().render_mode();
-        let active = !draw.empty() && mode != Some(RenderMode::Disabled);
+        let (active, condition) = Self::activity(draw, operands);
         Self {
             draw,
             active,
-            condition: if active {
-                mode.and_then(RenderMode::condition)
-            } else {
-                None
-            },
+            condition,
             programs: [
                 (!mesh).then(|| operands.source(0)).flatten(),
                 operands.source(1),

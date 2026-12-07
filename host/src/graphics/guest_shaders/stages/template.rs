@@ -74,6 +74,7 @@ mod fragment_lead {
             let witnesses = stamps.map(|stamp| stamp.map(|stamp| stamp.witness()));
             let caps = startup::ShaderCaps::from(gpu);
             let Ok(layout) = Descriptors::select(
+                source.identity(),
                 analysis,
                 &words,
                 &pools,

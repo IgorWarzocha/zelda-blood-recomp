@@ -14,10 +14,93 @@ use std::{
 mod plan;
 use plan::Plan;
 
+struct PrivateSlabs {
+    buf: [MaybeUninit<Arc<crate::allocation::Buffer>>; 3],
+    len: u8,
+}
+
+impl Default for PrivateSlabs {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            buf: [const { MaybeUninit::uninit() }; 3],
+            len: 0,
+        }
+    }
+}
+
+impl PrivateSlabs {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[Arc<crate::allocation::Buffer>] {
+        if self.len == 0 {
+            return &[];
+        }
+        unsafe {
+            std::slice::from_raw_parts(
+                self.buf.as_ptr().cast::<Arc<crate::allocation::Buffer>>(),
+                usize::from(self.len),
+            )
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        let len = usize::from(self.len);
+        self.len = 0;
+        for slot in &mut self.buf[..len] {
+            unsafe { slot.assume_init_drop() };
+        }
+    }
+
+    #[inline]
+    fn push_unique(&mut self, buf: &Arc<crate::allocation::Buffer>) -> bool {
+        for existing in self.as_slice() {
+            if Arc::ptr_eq(existing, buf) {
+                return true;
+            }
+        }
+        let idx = usize::from(self.len);
+        if idx == 3 {
+            return false;
+        }
+        self.buf[idx].write(buf.clone());
+        self.len = (idx + 1) as u8;
+        true
+    }
+}
+
+impl Clone for PrivateSlabs {
+    #[inline]
+    fn clone(&self) -> Self {
+        let mut out = Self::default();
+        if self.len != 0 {
+            for (dst, src) in out.buf.iter_mut().zip(self.as_slice()) {
+                dst.write(src.clone());
+            }
+            out.len = self.len;
+        }
+        out
+    }
+}
+
+impl Drop for PrivateSlabs {
+    #[inline]
+    fn drop(&mut self) {
+        if self.len != 0 {
+            self.clear();
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct PhysicalInputs {
     groups: Inputs,
-    private_slabs: [Option<Arc<crate::allocation::Buffer>>; 3],
+    private_slabs: PrivateSlabs,
 }
 
 /// A launch lends each completed stage's groups in original order instead of
@@ -121,6 +204,10 @@ enum Inputs {
     One(Arc<Group>),
     Inline(InlineGroups),
     Joined(Arc<[Arc<Group>]>, usize),
+    Split {
+        base: Arc<[Arc<Group>]>,
+        tail: InlineGroups,
+    },
 }
 
 pub(crate) enum GroupRows {
@@ -168,21 +255,39 @@ impl<'a> IntoIterator for &'a GroupRows {
     }
 }
 
+const FLAG_PURE_PRIVATE: u8 = 1 << 0;
+const FLAG_HAS_GUEST_ACCESS: u8 = 1 << 1;
+const FLAG_HAS_GUEST_WRITES: u8 = 1 << 2;
+const FLAG_HAS_FAST_ADMIT: u8 = 1 << 3;
+const FLAG_HAS_ENVELOPE: u8 = 1 << 4;
+const FLAG_POOLS_COMPLETE: u8 = 1 << 5;
+const FLAG_HAS_PLAN: u8 = 1 << 6;
+const FLAG_SINGLE_ROW: u8 = 1 << 7;
+
+pub(crate) struct AliasQuery<'a> {
+    pub accepted_gen: u64,
+    pub accepted_buckets: [u64; 4],
+    pub pending_buckets: [u64; 4],
+    pub accepted_pools: Option<&'a [u32]>,
+    pub pending_pools: Option<&'a [u32]>,
+    pub has_pending: bool,
+}
+
+/// Hot admission & alias metadata sit in the first two cache lines so hit-path
+/// `admit_group` and clean `visit_alias_rows` never chase `Box<Plan>` or `rows`.
 pub(crate) struct Group {
-    pub rows: GroupRows,
-    plan: Option<Box<Plan>>,
-    guest_span: Option<(Range<u64>, bool)>,
-    guest_envelope: Option<Range<u64>>,
-    guest_buckets: [u64; 4],
-    guest_chunks: smallvec::SmallVec<[(u64, u64); 4]>,
-    guest_pools: [u64; 4],
+    flags: u8,
     guest_pools_len: u8,
-    guest_pools_complete: bool,
-    clean_image_gen: AtomicU64,
+    scope: Effects,
     ctx_ptr: usize,
-    single_effects: Effects,
-    has_guest_access: bool,
-    pure_private: bool,
+    clean_image_gen: AtomicU64,
+    guest_min: u64,
+    guest_max: u64,
+    guest_buckets: [u64; 4],
+    guest_pools: [u64; 4],
+    plan: Option<Box<Plan>>,
+    pub rows: GroupRows,
+    guest_chunks: smallvec::SmallVec<[(u64, u64); 4]>,
 }
 
 /// 2 MiB chunk granularity (`1 << 21`), packed 64 chunks (128 MiB) per `u64` segment.
@@ -387,40 +492,75 @@ impl Effects {
 }
 
 impl Group {
+    #[inline]
+    pub(crate) fn is_pure_private(&self) -> bool {
+        (self.flags & FLAG_PURE_PRIVATE) != 0
+    }
+
+    #[inline]
+    fn has_plan(&self) -> bool {
+        (self.flags & FLAG_HAS_PLAN) != 0
+    }
+
+    #[inline]
+    fn is_single_row(&self) -> bool {
+        (self.flags & FLAG_SINGLE_ROW) != 0
+    }
+
+    #[inline]
+    fn has_envelope(&self) -> bool {
+        (self.flags & FLAG_HAS_ENVELOPE) != 0
+    }
+
+    #[inline]
+    fn pools_complete(&self) -> bool {
+        (self.flags & FLAG_POOLS_COMPLETE) != 0
+    }
+
     /// A successful loan retains the effects from the original admission walk.
+    /// Cache-hit path reads only hot cache line 0 without touching `Box<Plan>`.
     #[inline]
     pub fn admit(
         self: &Arc<Self>,
         recorder: &mut crate::Recorder<'_>,
     ) -> Result<Option<Effects>, crate::Error> {
-        if self.pure_private {
+        if (self.flags & FLAG_PURE_PRIVATE) != 0 {
             if self.ctx_ptr != Arc::as_ptr(recorder.ctx) as usize {
                 return Err(crate::Error::WrongDevice);
             }
             return Ok(Some(Effects::default()));
         }
-        if let GroupRows::One(row) = &self.rows {
-            if !recorder.footprint.has_group(self) {
-                recorder.admit_physical(&row.range, true, row.write, false)?;
-                self.remember(recorder);
-            }
-            return Ok(Some(self.single_effects));
-        }
-        let Some(plan) = self.plan.as_deref() else {
+        if (self.flags & FLAG_HAS_FAST_ADMIT) == 0 {
             return Ok(None);
-        };
+        }
         if !recorder.footprint.has_group(self) {
-            plan.admit(recorder)?;
+            self.admit_miss(recorder)?;
+        }
+        Ok(Some(self.scope))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn admit_miss(
+        self: &Arc<Self>,
+        recorder: &mut crate::Recorder<'_>,
+    ) -> Result<(), crate::Error> {
+        if let GroupRows::One(row) = &self.rows {
+            recorder.admit_physical(&row.range, true, row.write, false)?;
             self.remember(recorder);
-            if !plan.logical.is_empty() {
-                if let Some(journal) = recorder.detached.as_deref_mut() {
-                    journal.uses.push(LogicalUse::Group(self.clone()));
-                } else {
-                    self.apply_logical(recorder.footprint);
-                }
+            return Ok(());
+        }
+        let plan = self.plan.as_deref().expect("fast-admit plan");
+        plan.admit(recorder)?;
+        self.remember(recorder);
+        if !plan.logical.is_empty() {
+            if let Some(journal) = recorder.detached.as_deref_mut() {
+                journal.uses.push(LogicalUse::Group(self.clone()));
+            } else {
+                self.apply_logical(recorder.footprint);
             }
         }
-        Ok(Some(plan.scope))
+        Ok(())
     }
 
     fn remember(self: &Arc<Self>, recorder: &mut crate::Recorder<'_>) {
@@ -438,7 +578,7 @@ impl Group {
     }
 
     pub fn effect_rows(&self) -> impl Iterator<Item = (&crate::allocation::Span, bool)> + Clone {
-        let (effects, rows): (&[plan::Effect], &[PhysicalUse]) = if self.pure_private {
+        let (effects, rows): (&[plan::Effect], &[PhysicalUse]) = if self.is_pure_private() {
             (&[], &[])
         } else {
             match self.plan.as_deref() {
@@ -461,7 +601,7 @@ impl Group {
         &self,
         mut visit: impl FnMut(&crate::allocation::Span, bool) -> std::ops::ControlFlow<B>,
     ) -> std::ops::ControlFlow<B> {
-        if self.pure_private {
+        if self.is_pure_private() {
             return std::ops::ControlFlow::Continue(());
         }
         if let Some(plan) = self.plan.as_deref() {
@@ -481,14 +621,7 @@ impl Group {
     pub(crate) fn guest_write_rows(
         &self,
     ) -> impl Iterator<Item = &crate::allocation::Span> + Clone {
-        let may_write = if let Some(plan) = self.plan.as_deref() {
-            plan.guest_writes
-        } else if self.rows.len() == 1 {
-            self.guest_span.as_ref().is_some_and(|(_, write)| *write)
-        } else {
-            true
-        };
-        may_write
+        self.has_guest_writes()
             .then(|| self.effect_rows())
             .into_iter()
             .flatten()
@@ -499,14 +632,13 @@ impl Group {
 
     #[inline]
     pub(crate) fn has_guest_access(&self) -> bool {
-        self.has_guest_access
+        (self.flags & FLAG_HAS_GUEST_ACCESS) != 0
     }
 
     #[inline]
-    pub(crate) fn guest_envelope(&self) -> Option<&Range<u64>> {
-        self.guest_envelope
-            .as_ref()
-            .or_else(|| self.guest_span.as_ref().map(|(span, _)| span))
+    pub(crate) fn guest_envelope(&self) -> Option<Range<u64>> {
+        self.has_envelope()
+            .then_some(self.guest_min..self.guest_max)
     }
 
     #[inline]
@@ -529,19 +661,13 @@ impl Group {
 
     #[inline]
     pub(crate) fn guest_pools(&self) -> Option<&[u64]> {
-        self.guest_pools_complete
+        self.pools_complete()
             .then_some(&self.guest_pools[..usize::from(self.guest_pools_len)])
     }
 
     #[inline]
     pub(crate) fn has_guest_writes(&self) -> bool {
-        if let Some(plan) = self.plan.as_deref() {
-            plan.guest_writes
-        } else if self.rows.len() == 1 {
-            self.guest_span.as_ref().is_some_and(|(_, write)| *write)
-        } else {
-            self.has_guest_access
-        }
+        (self.flags & FLAG_HAS_GUEST_WRITES) != 0
     }
 
     #[inline]
@@ -549,85 +675,133 @@ impl Group {
         let Some(counts) = pool_counts else {
             return false;
         };
-        self.guest_pools_complete
-            && self.guest_pools[..usize::from(self.guest_pools_len)]
-                .iter()
-                .all(|&serial| counts.get(serial as usize).copied().unwrap_or(0) == 0)
+        if !self.pools_complete() {
+            return false;
+        }
+        let len = usize::from(self.guest_pools_len);
+        for &serial in &self.guest_pools[..len] {
+            if counts.get(serial as usize).copied().unwrap_or(0) != 0 {
+                return false;
+            }
+        }
+        true
     }
 
     /// An envelope can prove there is no representation bridge, never that
     /// bytes are covered or that a guest pool is still registered.
+    /// Returns `true` if any span may bridge with `accepted` images.
+    #[inline]
     pub(crate) fn visit_alias_rows(
         &self,
-        accepted_gen: u64,
-        accepted_buckets: [u64; 4],
-        pending_buckets: [u64; 4],
-        accepted_pools: Option<&[u32]>,
-        pending_pools: Option<&[u32]>,
+        query: &AliasQuery<'_>,
         accepted_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
         pending_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
-        mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
-    ) {
-        if !self.has_guest_access {
-            return;
+        visit: &mut impl FnMut(&crate::allocation::Span, bool, bool),
+    ) -> bool {
+        if !self.has_guest_access() {
+            return false;
         }
+        let has_known_layout = self.has_plan() || self.is_single_row();
+        if !has_known_layout {
+            return self.visit_alias_rows_rejected(visit);
+        }
+        let read_only = !self.has_guest_writes();
+        let accepted_clean = query.accepted_gen == 0
+            || self.clean_image_gen.load(Ordering::Relaxed) == query.accepted_gen
+            || self.pools_clean(query.accepted_pools)
+            || (!buckets_intersect(self.guest_buckets, query.accepted_buckets) && {
+                self.clean_image_gen
+                    .store(query.accepted_gen, Ordering::Relaxed);
+                true
+            });
+        let pending_clean = !query.has_pending
+            || !buckets_intersect(self.guest_buckets, query.pending_buckets)
+            || self.pools_clean(query.pending_pools);
+        if read_only && accepted_clean && pending_clean {
+            return false;
+        }
+        self.visit_alias_rows_slow(
+            query,
+            accepted_clean,
+            pending_clean,
+            accepted_may_bridge,
+            pending_may_bridge,
+            visit,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn visit_alias_rows_rejected(
+        &self,
+        visit: &mut impl FnMut(&crate::allocation::Span, bool, bool),
+    ) -> bool {
+        // Diagnostic and rejected multi-row plans keep the exact visit.
+        for row in self.rows.as_slice() {
+            if plan::effect(row) {
+                visit(&row.range.span, row.write, true);
+            }
+        }
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn visit_alias_rows_slow(
+        &self,
+        query: &AliasQuery<'_>,
+        mut accepted_clean: bool,
+        pending_clean: bool,
+        accepted_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
+        pending_may_bridge: &mut impl FnMut(Range<u64>) -> bool,
+        visit: &mut impl FnMut(&crate::allocation::Span, bool, bool),
+    ) -> bool {
+        let read_only = !self.has_guest_writes();
         if let Some(plan) = self.plan.as_deref() {
             let spans = plan.guest_spans.as_ref();
             if spans.is_empty() {
-                return;
+                return false;
             }
-            let read_only = !plan.guest_writes;
-            let mut accepted_clean = accepted_gen == 0
-                || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen)
-                || self.pools_clean(accepted_pools);
-            if !accepted_clean && !buckets_intersect(self.guest_buckets, accepted_buckets) {
-                if read_only {
-                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
-                }
-                accepted_clean = true;
-            }
-            let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets)
-                || self.pools_clean(pending_pools);
             if accepted_clean && pending_clean {
-                if !read_only {
-                    for effect in &plan.effects {
-                        if effect.guest_span != u32::MAX && effect.write {
-                            visit(&effect.span, true, false);
-                        }
+                for effect in &plan.effects {
+                    if effect.guest_span != u32::MAX && effect.write {
+                        visit(&effect.span, true, false);
                     }
                 }
-                return;
+                return false;
             }
             if spans.len() == 1 {
                 let span = &spans[0];
                 let accepted_hit = !accepted_clean && accepted_may_bridge(span.clone());
-                if !accepted_clean && !accepted_hit && read_only {
-                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+                if !accepted_clean && !accepted_hit && query.accepted_gen != 0 {
+                    self.clean_image_gen
+                        .store(query.accepted_gen, Ordering::Relaxed);
                 }
                 let bridge = accepted_hit || (!pending_clean && pending_may_bridge(span.clone()));
                 if !bridge && read_only {
-                    return;
+                    return accepted_hit;
                 }
                 for effect in &plan.effects {
                     if effect.guest_span != u32::MAX && (bridge || effect.write) {
                         visit(&effect.span, effect.write, bridge);
                     }
                 }
-                return;
+                return accepted_hit;
             }
-            if let Some(envelope) = &self.guest_envelope
+            if self.has_envelope()
                 && !accepted_clean
-                && !accepted_may_bridge(envelope.clone())
+                && !accepted_may_bridge(self.guest_min..self.guest_max)
             {
-                if read_only {
-                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+                if query.accepted_gen != 0 {
+                    self.clean_image_gen
+                        .store(query.accepted_gen, Ordering::Relaxed);
                 }
                 accepted_clean = true;
             }
             let mut pending_active = !pending_clean;
             if pending_active
-                && let Some(envelope) = &self.guest_envelope
-                && !pending_may_bridge(envelope.clone())
+                && self.has_envelope()
+                && !pending_may_bridge(self.guest_min..self.guest_max)
             {
                 pending_active = false;
             }
@@ -639,7 +813,7 @@ impl Group {
                         }
                     }
                 }
-                return;
+                return false;
             }
             let mut any_accepted_hit = false;
             let mut any_bridge = false;
@@ -649,12 +823,12 @@ impl Group {
                 for (i, span) in spans.iter().enumerate() {
                     let span_buckets = range_buckets(span.start, span.end);
                     let acc_hit = !accepted_clean
-                        && buckets_intersect(span_buckets, accepted_buckets)
+                        && buckets_intersect(span_buckets, query.accepted_buckets)
                         && accepted_may_bridge(span.clone());
                     any_accepted_hit |= acc_hit;
                     let hit = acc_hit
                         || (pending_active
-                            && buckets_intersect(span_buckets, pending_buckets)
+                            && buckets_intersect(span_buckets, query.pending_buckets)
                             && pending_may_bridge(span.clone()));
                     if hit {
                         mask |= 1u64 << i;
@@ -666,12 +840,12 @@ impl Group {
                 for (i, span) in spans.iter().enumerate() {
                     let span_buckets = range_buckets(span.start, span.end);
                     let acc_hit = !accepted_clean
-                        && buckets_intersect(span_buckets, accepted_buckets)
+                        && buckets_intersect(span_buckets, query.accepted_buckets)
                         && accepted_may_bridge(span.clone());
                     any_accepted_hit |= acc_hit;
                     let hit = acc_hit
                         || (pending_active
-                            && buckets_intersect(span_buckets, pending_buckets)
+                            && buckets_intersect(span_buckets, query.pending_buckets)
                             && pending_may_bridge(span.clone()));
                     if hit {
                         overflow[i] = true;
@@ -679,11 +853,12 @@ impl Group {
                     }
                 }
             }
-            if !accepted_clean && !any_accepted_hit && read_only {
-                self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
+            if !accepted_clean && !any_accepted_hit && query.accepted_gen != 0 {
+                self.clean_image_gen
+                    .store(query.accepted_gen, Ordering::Relaxed);
             }
             if !any_bridge && read_only {
-                return;
+                return any_accepted_hit;
             }
             for effect in &plan.effects {
                 let idx = effect.guest_span as usize;
@@ -699,36 +874,22 @@ impl Group {
                     visit(&effect.span, effect.write, bridge);
                 }
             }
-        } else if let [row] = self.rows.as_slice() {
-            if let Some((span, write)) = &self.guest_span {
-                let read_only = !*write;
-                let mut accepted_clean = accepted_gen == 0
-                    || (read_only && self.clean_image_gen.load(Ordering::Relaxed) == accepted_gen)
-                    || self.pools_clean(accepted_pools);
-                if !accepted_clean && !buckets_intersect(self.guest_buckets, accepted_buckets) {
-                    if read_only {
-                        self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
-                    }
-                    accepted_clean = true;
-                }
-                let pending_clean = !buckets_intersect(self.guest_buckets, pending_buckets)
-                    || self.pools_clean(pending_pools);
-                let accepted_hit = !accepted_clean && accepted_may_bridge(span.clone());
-                if !accepted_clean && !accepted_hit && read_only {
-                    self.clean_image_gen.store(accepted_gen, Ordering::Relaxed);
-                }
-                let bridge = accepted_hit || (!pending_clean && pending_may_bridge(span.clone()));
-                if bridge || *write {
-                    visit(&row.range.span, *write, bridge);
-                }
+            any_accepted_hit
+        } else if let GroupRows::One(row) = &self.rows {
+            let write = !read_only;
+            let span = self.guest_min..self.guest_max;
+            let accepted_hit = !accepted_clean && accepted_may_bridge(span.clone());
+            if !accepted_clean && !accepted_hit && query.accepted_gen != 0 {
+                self.clean_image_gen
+                    .store(query.accepted_gen, Ordering::Relaxed);
             }
+            let bridge = accepted_hit || (!pending_clean && pending_may_bridge(span));
+            if bridge || write {
+                visit(&row.range.span, write, bridge);
+            }
+            accepted_hit
         } else {
-            // Diagnostic and rejected multi-row plans keep the exact visit.
-            for row in self.rows.as_slice() {
-                if plan::effect(row) {
-                    visit(&row.range.span, row.write, true);
-                }
-            }
+            false
         }
     }
 }
@@ -758,29 +919,36 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
             .all(|row| is_pure_private(row) && Arc::ptr_eq(&row.range.span.buffer.ctx, first_ctx))
         {
             return Self::from_groups(Inputs::One(Arc::new(Group {
-                rows: GroupRows::Many(rows),
-                plan: None,
-                guest_span: None,
-                guest_envelope: None,
-                guest_buckets: [0; 4],
-                guest_chunks: smallvec::SmallVec::new(),
-                guest_pools: [0; 4],
+                flags: FLAG_PURE_PRIVATE | FLAG_HAS_FAST_ADMIT | FLAG_POOLS_COMPLETE,
                 guest_pools_len: 0,
-                guest_pools_complete: true,
-                clean_image_gen: AtomicU64::new(0),
+                scope: Effects::default(),
                 ctx_ptr,
-                single_effects: Effects::default(),
-                has_guest_access: false,
-                pure_private: true,
+                clean_image_gen: AtomicU64::new(0),
+                guest_min: 0,
+                guest_max: 0,
+                guest_buckets: [0; 4],
+                guest_pools: [0; 4],
+                plan: None,
+                rows: GroupRows::Many(rows),
+                guest_chunks: smallvec::SmallVec::new(),
             })));
         }
         let plan = Plan::new(&rows).map(Box::new);
-        let (guest_envelope, guest_buckets, guest_chunks, has_guest_access) = match &plan {
+        let (
+            guest_envelope,
+            guest_buckets,
+            guest_chunks,
+            has_guest_access,
+            has_guest_writes,
+            scope,
+        ) = match &plan {
             Some(plan) => (
                 spans_envelope(&plan.guest_spans),
                 spans_buckets(&plan.guest_spans),
                 spans_guest_chunks(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
+                plan.guest_writes,
+                plan.scope,
             ),
             None => {
                 let has = rows.iter().any(|row| {
@@ -791,7 +959,7 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
                 } else {
                     smallvec::SmallVec::new()
                 };
-                (None, [u64::MAX; 4], chunks, has)
+                (None, [u64::MAX; 4], chunks, has, has, Effects::default())
             }
         };
         let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
@@ -799,21 +967,39 @@ impl From<Vec<PhysicalUse>> for PhysicalInputs {
         } else {
             ([0; 4], 0, true)
         };
+        let mut flags = 0u8;
+        if has_guest_access {
+            flags |= FLAG_HAS_GUEST_ACCESS;
+        }
+        if has_guest_writes {
+            flags |= FLAG_HAS_GUEST_WRITES;
+        }
+        if plan.is_some() {
+            flags |= FLAG_HAS_PLAN | FLAG_HAS_FAST_ADMIT;
+        }
+        if guest_pools_complete {
+            flags |= FLAG_POOLS_COMPLETE;
+        }
+        let (guest_min, guest_max) = match guest_envelope {
+            Some(env) => {
+                flags |= FLAG_HAS_ENVELOPE;
+                (env.start, env.end)
+            }
+            None => (0, 0),
+        };
         Self::from_groups(Inputs::One(Arc::new(Group {
-            rows: GroupRows::Many(rows),
-            plan,
-            guest_span: None,
-            guest_envelope,
-            guest_buckets,
-            guest_chunks,
-            guest_pools,
+            flags,
             guest_pools_len,
-            guest_pools_complete,
-            clean_image_gen: AtomicU64::new(0),
+            scope,
             ctx_ptr,
-            single_effects: Effects::default(),
-            has_guest_access,
-            pure_private: false,
+            clean_image_gen: AtomicU64::new(0),
+            guest_min,
+            guest_max,
+            guest_buckets,
+            guest_pools,
+            plan,
+            rows: GroupRows::Many(rows),
+            guest_chunks,
         })))
     }
 }
@@ -828,22 +1014,23 @@ impl PhysicalInputs {
     fn from_groups(groups: Inputs) -> Self {
         Self {
             groups,
-            private_slabs: Default::default(),
+            private_slabs: PrivateSlabs::default(),
         }
     }
 
-    pub(crate) fn private_slabs(&self) -> &[Option<Arc<crate::allocation::Buffer>>; 3] {
-        &self.private_slabs
+    #[inline]
+    pub(crate) fn private_slabs(&self) -> &[Arc<crate::allocation::Buffer>] {
+        self.private_slabs.as_slice()
     }
 
     /// Attach transient pure-private ReBAR slices inline without heap allocation.
     pub fn with_private_slices(base: &Self, slices: &[PhysicalSlice]) -> Self {
         let mut out = base.clone();
-        'outer: for slice in slices {
+        for slice in slices {
             let pure = !slice.writable
                 && slice.is_private_data()
                 && matches!(slice.origin, super::Origin::Anonymous);
-            if !pure {
+            if !pure || !out.private_slabs.push_unique(&slice.span.buffer) {
                 let tail: Self = slices
                     .iter()
                     .cloned()
@@ -855,27 +1042,6 @@ impl PhysicalInputs {
                     .collect();
                 return Self::append(base, tail);
             }
-            let buf = &slice.span.buffer;
-            for slot in &mut out.private_slabs {
-                match slot {
-                    Some(existing) if Arc::ptr_eq(existing, buf) => continue 'outer,
-                    Some(_) => {}
-                    None => {
-                        *slot = Some(buf.clone());
-                        continue 'outer;
-                    }
-                }
-            }
-            let tail: Self = slices
-                .iter()
-                .cloned()
-                .map(|range| PhysicalUse {
-                    range,
-                    write: false,
-                    read_role: super::PhysicalReadRole::Private,
-                })
-                .collect();
-            return Self::append(base, tail);
         }
         out
     }
@@ -892,7 +1058,6 @@ impl PhysicalInputs {
         } else {
             None
         };
-        let guest_envelope = guest_span.as_ref().map(|(span, _)| span.clone());
         let guest_buckets = guest_span
             .as_ref()
             .map_or([0; 4], |(span, _)| range_buckets(span.start, span.end));
@@ -917,93 +1082,140 @@ impl PhysicalInputs {
             ([0; 4], 0, true)
         };
         let ctx_ptr = Arc::as_ptr(&row.range.span.buffer.ctx) as usize;
-        let single_effects = Effects::of(&row);
+        let scope = if pure_private {
+            Effects::default()
+        } else {
+            Effects::of(&row)
+        };
+        let mut flags = FLAG_HAS_FAST_ADMIT | FLAG_SINGLE_ROW;
+        if pure_private {
+            flags |= FLAG_PURE_PRIVATE;
+        }
+        if guest_pools_complete {
+            flags |= FLAG_POOLS_COMPLETE;
+        }
+        let (guest_min, guest_max) = match guest_span {
+            Some((span, write)) => {
+                flags |= FLAG_HAS_GUEST_ACCESS | FLAG_HAS_ENVELOPE;
+                if write {
+                    flags |= FLAG_HAS_GUEST_WRITES;
+                }
+                (span.start, span.end)
+            }
+            None => (0, 0),
+        };
         Self::from_groups(Inputs::One(Arc::new(Group {
-            rows: GroupRows::One(row),
-            plan: None,
-            guest_span,
-            guest_envelope,
-            guest_buckets,
-            guest_chunks,
-            guest_pools,
+            flags,
             guest_pools_len,
-            guest_pools_complete,
-            clean_image_gen: AtomicU64::new(0),
+            scope,
             ctx_ptr,
-            single_effects,
-            has_guest_access,
-            pure_private,
+            clean_image_gen: AtomicU64::new(0),
+            guest_min,
+            guest_max,
+            guest_buckets,
+            guest_pools,
+            plan: None,
+            rows: GroupRows::One(row),
+            guest_chunks,
         })))
     }
 
-    /// Construct read-only sub-slice uses of ONE `PhysicalSlice`. When `fixed_reads`
-    /// is already sorted and non-overlapping (the common shader-analysis case),
-    /// builds `Group` + `Plan` directly without hashing, `Footprint`, or sorting.
+    /// Construct read-only sub-slice uses of ONE `PhysicalSlice`. Adjacent or
+    /// overlapping sorted reads coalesce before cloning `slice`, avoiding
+    /// intermediate `Vec` / `Box<Plan>` / `PhysicalSlice` churn.
     pub fn from_single_slice_reads(
         slice: &PhysicalSlice,
         fixed_reads: &[Range<u32>],
         read_role: PhysicalReadRole,
     ) -> Result<Self, crate::Error> {
         let slice_size = slice.size();
-        let mut rows = Vec::with_capacity(fixed_reads.len());
+        let mut ranges: smallvec::SmallVec<[Range<u64>; 8]> = smallvec::SmallVec::new();
         let mut sorted_disjoint = true;
-        let mut prev_end = 0u64;
         for r in fixed_reads {
             let start = u64::from(r.start);
             let end = u64::from(r.end).min(slice_size);
-            if start < end {
-                if start < prev_end {
-                    sorted_disjoint = false;
-                }
-                prev_end = prev_end.max(end);
-                let range = if start == 0 && end == slice_size {
-                    slice.clone()
-                } else {
-                    slice.slice(start, end - start)?
-                };
-                rows.push(PhysicalUse {
-                    range,
-                    write: false,
-                    read_role,
-                });
+            if start >= end {
+                continue;
             }
+            if let Some(last) = ranges.last_mut() {
+                if start < last.start {
+                    sorted_disjoint = false;
+                } else if start <= last.end {
+                    last.end = last.end.max(end);
+                    continue;
+                }
+            }
+            ranges.push(start..end);
         }
-        if rows.is_empty() {
+        if ranges.is_empty() {
             return Ok(Self::default());
         }
-        if rows.len() == 1 {
-            return Ok(Self::single(rows.pop().unwrap()));
-        }
         if !sorted_disjoint {
-            return Ok(Self::from(rows));
+            ranges.sort_unstable_by_key(|r| r.start);
+            let mut write = 0usize;
+            for read in 1..ranges.len() {
+                let r = ranges[read].clone();
+                if r.start <= ranges[write].end {
+                    ranges[write].end = ranges[write].end.max(r.end);
+                } else {
+                    write += 1;
+                    ranges[write] = r;
+                }
+            }
+            ranges.truncate(write + 1);
+        }
+        if ranges.len() == 1 {
+            let r = &ranges[0];
+            let range = if r.start == 0 && r.end == slice_size {
+                slice.clone()
+            } else {
+                slice.slice(r.start, r.end - r.start)?
+            };
+            return Ok(Self::single(PhysicalUse {
+                range,
+                write: false,
+                read_role,
+            }));
+        }
+        let mut rows = Vec::with_capacity(ranges.len());
+        for r in &ranges {
+            let range = if r.start == 0 && r.end == slice_size {
+                slice.clone()
+            } else {
+                slice.slice(r.start, r.end - r.start)?
+            };
+            rows.push(PhysicalUse {
+                range,
+                write: false,
+                read_role,
+            });
         }
         let rows = rows.into_boxed_slice();
         let ctx_ptr = Arc::as_ptr(&slice.span.buffer.ctx) as usize;
         if is_pure_private(&rows[0]) {
             return Ok(Self::from_groups(Inputs::One(Arc::new(Group {
-                rows: GroupRows::Many(rows),
-                plan: None,
-                guest_span: None,
-                guest_envelope: None,
-                guest_buckets: [0; 4],
-                guest_chunks: smallvec::SmallVec::new(),
-                guest_pools: [0; 4],
+                flags: FLAG_PURE_PRIVATE | FLAG_HAS_FAST_ADMIT | FLAG_POOLS_COMPLETE,
                 guest_pools_len: 0,
-                guest_pools_complete: true,
-                clean_image_gen: AtomicU64::new(0),
+                scope: Effects::default(),
                 ctx_ptr,
-                single_effects: Effects::default(),
-                has_guest_access: false,
-                pure_private: true,
+                clean_image_gen: AtomicU64::new(0),
+                guest_min: 0,
+                guest_max: 0,
+                guest_buckets: [0; 4],
+                guest_pools: [0; 4],
+                plan: None,
+                rows: GroupRows::Many(rows),
+                guest_chunks: smallvec::SmallVec::new(),
             }))));
         }
         let plan = Plan::from_single_slice_reads(slice, &rows).map(Box::new);
-        let (guest_envelope, guest_buckets, guest_chunks, has_guest_access) = match &plan {
+        let (guest_envelope, guest_buckets, guest_chunks, has_guest_access, scope) = match &plan {
             Some(plan) => (
                 spans_envelope(&plan.guest_spans),
                 spans_buckets(&plan.guest_spans),
                 spans_guest_chunks(&plan.guest_spans),
                 !plan.guest_spans.is_empty(),
+                plan.scope,
             ),
             None => {
                 let has = rows.iter().any(|row| {
@@ -1014,7 +1226,7 @@ impl PhysicalInputs {
                 } else {
                     smallvec::SmallVec::new()
                 };
-                (None, [u64::MAX; 4], chunks, has)
+                (None, [u64::MAX; 4], chunks, has, Effects::default())
             }
         };
         let (guest_pools, guest_pools_len, guest_pools_complete) = if has_guest_access {
@@ -1031,21 +1243,36 @@ impl PhysicalInputs {
         } else {
             ([0; 4], 0, true)
         };
+        let mut flags = 0u8;
+        if has_guest_access {
+            flags |= FLAG_HAS_GUEST_ACCESS;
+        }
+        if plan.is_some() {
+            flags |= FLAG_HAS_PLAN | FLAG_HAS_FAST_ADMIT;
+        }
+        if guest_pools_complete {
+            flags |= FLAG_POOLS_COMPLETE;
+        }
+        let (guest_min, guest_max) = match guest_envelope {
+            Some(env) => {
+                flags |= FLAG_HAS_ENVELOPE;
+                (env.start, env.end)
+            }
+            None => (0, 0),
+        };
         Ok(Self::from_groups(Inputs::One(Arc::new(Group {
-            rows: GroupRows::Many(rows),
-            plan,
-            guest_span: None,
-            guest_envelope,
-            guest_buckets,
-            guest_chunks,
-            guest_pools,
+            flags,
             guest_pools_len,
-            guest_pools_complete,
-            clean_image_gen: AtomicU64::new(0),
+            scope,
             ctx_ptr,
-            single_effects: Effects::default(),
-            has_guest_access,
-            pure_private: false,
+            clean_image_gen: AtomicU64::new(0),
+            guest_min,
+            guest_max,
+            guest_buckets,
+            guest_pools,
+            plan,
+            rows: GroupRows::Many(rows),
+            guest_chunks,
         }))))
     }
 
@@ -1075,6 +1302,18 @@ impl PhysicalInputs {
                     *pos += 1;
                 }
             }
+            Inputs::Split { base, mut tail } => {
+                for g in base.iter() {
+                    dst[*pos].write(g.clone());
+                    *pos += 1;
+                }
+                let len = usize::from(tail.len);
+                tail.len = 0;
+                for slot in &tail.buf[..len] {
+                    dst[*pos].write(unsafe { slot.assume_init_read() });
+                    *pos += 1;
+                }
+            }
         }
     }
 
@@ -1091,6 +1330,14 @@ impl PhysicalInputs {
                 }
             }
             Inputs::Joined(groups, _) => out.extend(groups.iter().cloned()),
+            Inputs::Split { base, mut tail } => {
+                out.extend(base.iter().cloned());
+                let len = usize::from(tail.len);
+                tail.len = 0;
+                for slot in &tail.buf[..len] {
+                    out.push(unsafe { slot.assume_init_read() });
+                }
+            }
         }
     }
 
@@ -1111,12 +1358,24 @@ impl PhysicalInputs {
                     out.push(g.clone());
                 }
             }
+            Inputs::Split { base, mut tail } => {
+                for g in base.iter() {
+                    out.push(g.clone());
+                }
+                let len = usize::from(tail.len);
+                tail.len = 0;
+                for slot in &tail.buf[..len] {
+                    out.push(unsafe { slot.assume_init_read() });
+                }
+            }
         }
     }
 
     /// Join `base` (borrowed) with owned `dynamic` items and attach transient
-    /// pure-private slices inline in one pass, avoiding intermediate clones,
-    /// stack zeroing, and heap allocations for up to `INLINE_GROUPS` (12) groups.
+    /// pure-private slices inline in one pass. When `base` is a shared
+    /// `Inputs::Joined` template, borrows its `Arc<[Arc<Group>]>` with 1 atomic
+    /// increment (`Inputs::Split`) instead of cloning every base `Arc<Group>`
+    /// or allocating a per-draw `Arc<[Arc<Group>]>`.
     pub fn join_with_private_slices(
         base: &Self,
         dynamic: &mut [Self],
@@ -1127,33 +1386,72 @@ impl PhysicalInputs {
         } else if base.is_empty() && dynamic.len() == 1 {
             std::mem::take(&mut dynamic[0])
         } else {
-            let mut total_groups = base.groups().len();
-            let mut total_len = base.len();
+            let mut dyn_groups = 0usize;
+            let mut dyn_len = 0usize;
             for item in dynamic.iter() {
                 if !item.is_empty() {
-                    debug_assert!(item.private_slabs[0].is_none());
-                    total_groups += item.groups().len();
-                    total_len += item.len();
+                    debug_assert!(item.private_slabs.is_empty());
+                    dyn_groups += item.group_count();
+                    dyn_len += item.len();
                 }
             }
-            if total_groups == 0 {
+            let base_groups = base.group_count();
+            let total_groups = base_groups + dyn_groups;
+            let total_len = base.len() + dyn_len;
+            if dyn_groups == 0 {
+                base.clone()
+            } else if total_groups == 0 {
                 Self::default()
             } else if total_groups == 1 {
-                if let [g] = base.groups() {
-                    Self::from_groups(Inputs::One(g.clone()))
-                } else {
-                    let mut single = None;
-                    for item in dynamic.iter_mut() {
-                        if !item.is_empty() {
-                            single = Some(std::mem::replace(&mut item.groups, Inputs::Empty));
-                            break;
-                        }
+                let mut single = None;
+                for item in dynamic.iter_mut() {
+                    if !item.is_empty() {
+                        single = Some(std::mem::replace(&mut item.groups, Inputs::Empty));
+                        break;
                     }
-                    Self::from_groups(single.unwrap_or(Inputs::Empty))
                 }
+                Self::from_groups(single.unwrap_or(Inputs::Empty))
+            } else if let Inputs::Joined(base_arc, _) = &base.groups
+                && dyn_groups <= INLINE_GROUPS
+                && total_len <= u32::MAX as usize
+            {
+                let mut tail = InlineGroups::empty(total_len as u32);
+                for item in dynamic.iter_mut() {
+                    if !item.is_empty() {
+                        let taken = std::mem::replace(&mut item.groups, Inputs::Empty);
+                        Self::move_groups_into_inline(taken, &mut tail);
+                    }
+                }
+                debug_assert_eq!(usize::from(tail.len), dyn_groups);
+                Self::from_groups(Inputs::Split {
+                    base: base_arc.clone(),
+                    tail,
+                })
+            } else if let Inputs::Split {
+                base: base_arc,
+                tail: base_tail,
+            } = &base.groups
+                && usize::from(base_tail.len) + dyn_groups <= INLINE_GROUPS
+                && total_len <= u32::MAX as usize
+            {
+                let mut tail = InlineGroups::empty(total_len as u32);
+                for g in base_tail.as_slice() {
+                    tail.push(g.clone());
+                }
+                for item in dynamic.iter_mut() {
+                    if !item.is_empty() {
+                        let taken = std::mem::replace(&mut item.groups, Inputs::Empty);
+                        Self::move_groups_into_inline(taken, &mut tail);
+                    }
+                }
+                Self::from_groups(Inputs::Split {
+                    base: base_arc.clone(),
+                    tail,
+                })
             } else if total_groups <= INLINE_GROUPS && total_len <= u32::MAX as usize {
                 let mut inline = InlineGroups::empty(total_len as u32);
-                for g in base.groups() {
+                let (a, b) = base.group_slices();
+                for g in a.iter().chain(b) {
                     inline.push(g.clone());
                 }
                 for item in dynamic.iter_mut() {
@@ -1168,7 +1466,8 @@ impl PhysicalInputs {
                 let mut uninit = Arc::<[Arc<Group>]>::new_uninit_slice(total_groups);
                 let dst = Arc::get_mut(&mut uninit).unwrap();
                 let mut pos = 0usize;
-                for g in base.groups() {
+                let (a, b) = base.group_slices();
+                for g in a.iter().chain(b) {
                     dst[pos].write(g.clone());
                     pos += 1;
                 }
@@ -1186,11 +1485,11 @@ impl PhysicalInputs {
         if transient_slices.is_empty() {
             return out;
         }
-        'outer: for slice in transient_slices {
+        for slice in transient_slices {
             let pure = !slice.writable
                 && slice.is_private_data()
                 && matches!(slice.origin, super::Origin::Anonymous);
-            if !pure {
+            if !pure || !out.private_slabs.push_unique(&slice.span.buffer) {
                 let tail: Self = transient_slices
                     .iter()
                     .cloned()
@@ -1200,36 +1499,15 @@ impl PhysicalInputs {
                         read_role: super::PhysicalReadRole::Private,
                     })
                     .collect();
-                out.private_slabs = Default::default();
+                out.private_slabs.clear();
                 return Self::append(&out, tail);
             }
-            let buf = &slice.span.buffer;
-            for slot in &mut out.private_slabs {
-                match slot {
-                    Some(existing) if Arc::ptr_eq(existing, buf) => continue 'outer,
-                    Some(_) => {}
-                    None => {
-                        *slot = Some(buf.clone());
-                        continue 'outer;
-                    }
-                }
-            }
-            let tail: Self = transient_slices
-                .iter()
-                .cloned()
-                .map(|range| PhysicalUse {
-                    range,
-                    write: false,
-                    read_role: super::PhysicalReadRole::Private,
-                })
-                .collect();
-            out.private_slabs = Default::default();
-            return Self::append(&out, tail);
         }
         out
     }
 
-    /// Append `tail` to `base` without heap allocation for <= `INLINE_GROUPS` (12) groups.
+    /// Append `tail` to `base` without heap allocation when `base` is shared
+    /// (`Inputs::Split`) or `total_groups <= INLINE_GROUPS`.
     pub fn append(base: &Self, tail: Self) -> Self {
         if tail.is_empty() {
             return base.clone();
@@ -1237,13 +1515,42 @@ impl PhysicalInputs {
         if base.is_empty() {
             return tail;
         }
-        debug_assert!(base.private_slabs[0].is_none() && tail.private_slabs[0].is_none());
-        let base_groups = base.groups();
-        let total_groups = base_groups.len() + tail.groups().len();
+        debug_assert!(base.private_slabs.is_empty() && tail.private_slabs.is_empty());
+        let tail_groups = tail.group_count();
+        let total_groups = base.group_count() + tail_groups;
         let total_len = base.len() + tail.len();
+        if let Inputs::Joined(base_arc, _) = &base.groups
+            && tail_groups <= INLINE_GROUPS
+            && total_len <= u32::MAX as usize
+        {
+            let mut inline = InlineGroups::empty(total_len as u32);
+            Self::move_groups_into_inline(tail.groups, &mut inline);
+            return Self::from_groups(Inputs::Split {
+                base: base_arc.clone(),
+                tail: inline,
+            });
+        }
+        if let Inputs::Split {
+            base: base_arc,
+            tail: base_tail,
+        } = &base.groups
+            && usize::from(base_tail.len) + tail_groups <= INLINE_GROUPS
+            && total_len <= u32::MAX as usize
+        {
+            let mut inline = InlineGroups::empty(total_len as u32);
+            for g in base_tail.as_slice() {
+                inline.push(g.clone());
+            }
+            Self::move_groups_into_inline(tail.groups, &mut inline);
+            return Self::from_groups(Inputs::Split {
+                base: base_arc.clone(),
+                tail: inline,
+            });
+        }
         if total_groups <= INLINE_GROUPS && total_len <= u32::MAX as usize {
             let mut inline = InlineGroups::empty(total_len as u32);
-            for g in base_groups {
+            let (a, b) = base.group_slices();
+            for g in a.iter().chain(b) {
                 inline.push(g.clone());
             }
             Self::move_groups_into_inline(tail.groups, &mut inline);
@@ -1253,7 +1560,8 @@ impl PhysicalInputs {
         let mut uninit = Arc::<[Arc<Group>]>::new_uninit_slice(total_groups);
         let dst = Arc::get_mut(&mut uninit).unwrap();
         let mut pos = 0usize;
-        for g in base_groups {
+        let (a, b) = base.group_slices();
+        for g in a.iter().chain(b) {
             dst[pos].write(g.clone());
             pos += 1;
         }
@@ -1263,8 +1571,9 @@ impl PhysicalInputs {
         Self::from_groups(Inputs::Joined(joined, total_len))
     }
 
-    /// Retain each original group in operand order. No row, mapping, upload
-    /// owner or canonical effect is rebuilt when another stage is appended.
+    /// Retain each original group in operand order. Multi-group templates store
+    /// a single shared `Arc<[Arc<Group>]>` so per-draw clones & `Split` joins
+    /// pay 1 atomic refcount bump instead of cloning every member group.
     pub fn join(inputs: impl IntoIterator<Item = Self>) -> Self {
         let mut inline = InlineGroups::empty(0);
         let mut vec_groups: Option<Vec<Arc<Group>>> = None;
@@ -1273,17 +1582,15 @@ impl PhysicalInputs {
             if input.is_empty() {
                 continue;
             }
-            debug_assert!(input.private_slabs[0].is_none());
+            debug_assert!(input.private_slabs.is_empty());
             total_len += input.len();
             if let Some(groups) = &mut vec_groups {
                 Self::push_owned_groups(input.groups, groups);
-            } else if usize::from(inline.len) + input.groups().len() <= INLINE_GROUPS
-                && total_len <= u32::MAX as usize
-            {
+            } else if usize::from(inline.len) + input.group_count() <= INLINE_GROUPS {
                 Self::move_groups_into_inline(input.groups, &mut inline);
             } else {
                 let mut groups = Vec::with_capacity(
-                    (usize::from(inline.len) + input.groups().len()).max(INLINE_GROUPS + 4),
+                    (usize::from(inline.len) + input.group_count()).max(INLINE_GROUPS + 4),
                 );
                 let len = usize::from(inline.len);
                 inline.len = 0;
@@ -1303,9 +1610,16 @@ impl PhysicalInputs {
                 inline.len = 0;
                 Self::from_groups(Inputs::One(unsafe { inline.buf[0].assume_init_read() }))
             }
-            _ => {
-                inline.rows = total_len as u32;
-                Self::from_groups(Inputs::Inline(inline))
+            len => {
+                let count = usize::from(len);
+                inline.len = 0;
+                let mut uninit = Arc::<[Arc<Group>]>::new_uninit_slice(count);
+                let dst = Arc::get_mut(&mut uninit).unwrap();
+                for i in 0..count {
+                    dst[i].write(unsafe { inline.buf[i].assume_init_read() });
+                }
+                let joined = unsafe { uninit.assume_init() };
+                Self::from_groups(Inputs::Joined(joined, total_len))
             }
         }
     }
@@ -1316,27 +1630,38 @@ impl PhysicalInputs {
             Inputs::One(group) => group.rows.len(),
             Inputs::Inline(inline) => inline.rows as usize,
             Inputs::Joined(_, len) => *len,
+            Inputs::Split { tail, .. } => tail.rows as usize,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0 && self.private_slabs[0].is_none()
+        self.len() == 0 && self.private_slabs.is_empty()
     }
 
     pub fn last(&self) -> Option<&PhysicalUse> {
-        self.groups().last()?.rows.last()
+        let (a, b) = self.group_slices();
+        b.last().or_else(|| a.last())?.rows.last()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
-        self.groups().iter().flat_map(|group| group.rows.iter())
+        let (a, b) = self.group_slices();
+        a.iter().chain(b).flat_map(|group| group.rows.iter())
     }
 
-    pub(crate) fn groups(&self) -> &[Arc<Group>] {
+    #[inline]
+    pub(crate) fn group_count(&self) -> usize {
+        let (a, b) = self.group_slices();
+        a.len() + b.len()
+    }
+
+    #[inline]
+    pub(crate) fn group_slices(&self) -> (&[Arc<Group>], &[Arc<Group>]) {
         match &self.groups {
-            Inputs::Empty => &[],
-            Inputs::One(group) => std::slice::from_ref(group),
-            Inputs::Inline(inline) => inline.as_slice(),
-            Inputs::Joined(groups, _) => groups,
+            Inputs::Empty => (&[], &[]),
+            Inputs::One(group) => (std::slice::from_ref(group), &[]),
+            Inputs::Inline(inline) => (inline.as_slice(), &[]),
+            Inputs::Joined(groups, _) => (groups, &[]),
+            Inputs::Split { base, tail } => (base, tail.as_slice()),
         }
     }
 
@@ -1344,15 +1669,15 @@ impl PhysicalInputs {
     /// Compositions share their child groups rather than duplicating rows.
     pub(crate) fn metadata_bytes(&self) -> usize {
         let joined = match &self.groups {
-            Inputs::Joined(groups, _) => {
+            Inputs::Joined(groups, _) | Inputs::Split { base: groups, .. } => {
                 2 * std::mem::size_of::<usize>() + std::mem::size_of_val(groups.as_ref())
             }
             _ => 0,
         };
+        let (a, b) = self.group_slices();
         joined
-            + self
-                .groups()
-                .iter()
+            + a.iter()
+                .chain(b)
                 .map(|group| {
                     std::mem::size_of::<Group>()
                         + 2 * std::mem::size_of::<usize>()

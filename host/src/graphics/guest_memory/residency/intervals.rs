@@ -358,6 +358,7 @@ impl<T: Clone + PartialEq> Intervals<T> {
             Backing::Chunked(c) => c.len(),
         };
         if len <= 32 || len.saturating_mul(4) <= self_len {
+            let mut removed_any = false;
             for (cut, _) in written.ranges() {
                 if cut.end <= self.min {
                     continue;
@@ -365,10 +366,18 @@ impl<T: Clone + PartialEq> Intervals<T> {
                 if cut.start >= self.max {
                     break;
                 }
-                self.remove(cut);
-                if !self.any() {
-                    return;
+                if cut.is_empty() {
+                    continue;
                 }
+                removed_any = true;
+                match &mut self.backing {
+                    Backing::Flat(v) => flat::remove(v, cut),
+                    Backing::Chunked(c) => c.remove(cut),
+                }
+            }
+            if removed_any {
+                self.maybe_promote();
+                self.note_remove();
             }
             return;
         }

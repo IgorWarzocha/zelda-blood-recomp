@@ -188,6 +188,50 @@ pub(crate) fn write_guest(addr: u64, data: &[u8]) -> Result<(), memory::Error> {
     with_space(|space| space.write(memory::GuestAddr::new(addr), data))
 }
 
+/// Raw pointer to the thread's immutable `Owners` allocation, valid for the
+/// lifetime of the active `Boot` frame without bouncing `Arc<Owners>` refcounts.
+#[inline(always)]
+pub(crate) fn native_graphics_ptr() -> *const crate::graphics::native_backend::Owners {
+    let boot = current();
+    // SAFETY: `install` holds `Boot` for this thread for the entire callback,
+    // and `rest.native_graphics` is never replaced or dropped while active.
+    // Dereferencing accesses the heap `Owners` allocation, disjoint from `Rest`.
+    unsafe { Arc::as_ptr(&(*boot).rest.native_graphics) }
+}
+
+/// Lock-free guarded-page check for a single guest range on the active thread.
+#[inline(always)]
+pub(crate) fn overlaps_guarded_fast(addr: u64, bytes: u64) -> bool {
+    if bytes == 0 {
+        return false;
+    }
+    let boot = current();
+    // SAFETY: `install` holds `Boot` for this thread; borrow ends immediately.
+    unsafe {
+        (*boot)
+            .rest
+            .cpu_guard
+            .as_ref()
+            .is_some_and(|guard| guard.overlaps_fast(addr, bytes))
+    }
+}
+
+/// Lock-free guarded-page check for two guest ranges in a single TLS lookup.
+#[inline(always)]
+pub(crate) fn overlaps_guarded_fast_2(a: (u64, u64), b: (u64, u64)) -> bool {
+    if a.1 == 0 && b.1 == 0 {
+        return false;
+    }
+    let boot = current();
+    // SAFETY: `install` holds `Boot` for this thread; borrow ends immediately.
+    unsafe {
+        (*boot).rest.cpu_guard.as_ref().is_some_and(|guard| {
+            (a.1 != 0 && guard.overlaps_fast(a.0, a.1))
+                || (b.1 != 0 && guard.overlaps_fast(b.0, b.1))
+        })
+    }
+}
+
 #[inline(always)]
 fn current() -> *mut Boot {
     ACTIVE.with(|slot| {

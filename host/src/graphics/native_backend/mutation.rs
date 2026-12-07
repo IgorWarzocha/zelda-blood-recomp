@@ -62,7 +62,7 @@ pub(super) const fn required(owner: Owner, name: &str) -> bool {
 
 pub(super) fn invoke(
     cpu: &mut cpu::Cpu,
-    device: &SharedDevice,
+    device: &Owners,
     owner: Owner,
     name: &str,
     can_retry: bool,
@@ -71,16 +71,11 @@ pub(super) fn invoke(
         if let Some(_metadata) = device.metadata.try_write()? {
             // The outer host-owner scope keeps this lease ahead of restoration,
             // including a contended nested owner or a dispatch failure.
-            return admit_gpu(
-                cpu,
-                device,
-                can_retry,
-                |gpu, call| {
-                    let result = gpu.dispatch(owner, name, call);
-                    device.note_closing_pools(gpu.resources.has_closing_pools());
-                    result
-                },
-            );
+            return admit_gpu(cpu, device, can_retry, |gpu, call| {
+                let result = gpu.dispatch(owner, name, call);
+                device.note_closing_pools(gpu.resources.has_closing_pools());
+                result
+            });
         }
         // Only the ABI register payload crosses the wait. Copying Cpu ownership
         // links would alias the live thread/fiber state used by wait_host_once.

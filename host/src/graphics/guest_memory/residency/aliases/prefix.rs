@@ -424,10 +424,7 @@ impl AliasPrefix {
                             true
                         } else if summary.raw_pools_complete
                             && !accepted_current.has_unmapped_images()
-                            && summary
-                                .raw_pools
-                                .iter()
-                                .all(|&serial| accepted_current.pool_live_image_count(serial) == 0)
+                            && accepted_current.pools_have_no_live_images(&summary.raw_pools)
                         {
                             true
                         } else if summary.raw_spans_complete {
@@ -463,10 +460,7 @@ impl AliasPrefix {
                     true
                 } else if summary.raw_pools_complete
                     && !pending_current.has_unmapped_images()
-                    && summary
-                        .raw_pools
-                        .iter()
-                        .all(|&serial| pending_current.pool_live_image_count(serial) == 0)
+                    && pending_current.pools_have_no_live_images(&summary.raw_pools)
                 {
                     true
                 } else if summary.raw_spans_complete {

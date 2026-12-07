@@ -51,15 +51,14 @@ const ENTRY_CHARGE: usize = (4 * (size_of::<(Key, Entry)>() + size_of::<usize>()
 
 pub(super) struct Group {
     pub class: ImageClass,
+    pub grouped: ImageClass,
     rows: Vec<Arc<RowPage<CheckedView>>>,
 }
 impl Group {
-    pub fn new(class: ImageClass) -> Self {
-        Self::with_capacity(class, 0)
-    }
-    pub fn with_capacity(class: ImageClass, capacity: usize) -> Self {
+    pub fn with_capacity(class: ImageClass, grouped: ImageClass, capacity: usize) -> Self {
         Self {
             class,
+            grouped,
             rows: Vec::with_capacity(capacity),
         }
     }
@@ -84,6 +83,7 @@ impl Count {
 pub(super) struct Products {
     entries: FastHashMap<Key, Entry>,
     order: VecDeque<Key>,
+    recent_rows: Vec<(u64, ImageClass, Weak<Rows>)>,
     built: Count,
     absent: Count,
     unpublished: Count,
@@ -94,8 +94,37 @@ pub(super) struct Products {
     checks_ns: u64,
 }
 
+#[inline]
+fn pages_identity_hash(pages: &[Arc<RowPage<CheckedView>>]) -> u64 {
+    let mut h = (pages.len() as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    for page in pages {
+        h = (h ^ (Arc::as_ptr(page) as usize as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    h ^ (h >> 32)
+}
+
 impl Products {
     pub fn select(&mut self, group: Group) -> Arc<Rows> {
+        let pages_hash = pages_identity_hash(&group.rows);
+        for (idx, (h, class, weak)) in self.recent_rows.iter().enumerate() {
+            if *h == pages_hash
+                && *class == group.class
+                && let Some(existing) = weak.upgrade()
+                && existing.entries.pages.len() == group.rows.len()
+                && existing
+                    .entries
+                    .pages
+                    .iter()
+                    .zip(&group.rows)
+                    .all(|(a, b)| Arc::ptr_eq(a, b))
+            {
+                if idx != 0 {
+                    self.recent_rows.swap(0, idx);
+                }
+                self.reused.add(existing.entries.len());
+                return existing;
+            }
+        }
         let count = group.rows.iter().map(|page| page.entries.len()).sum();
         self.built.add(count);
         // The directory composes original typed pages. Only the resource-free
@@ -161,6 +190,13 @@ impl Products {
             self.order.push_back(key);
         }
         self.entries.insert(key, entry);
+        self.recent_rows
+            .retain(|(_, _, weak)| weak.strong_count() > 0);
+        if self.recent_rows.len() >= 64 {
+            self.recent_rows.pop();
+        }
+        self.recent_rows
+            .push((pages_hash, group.class, Arc::downgrade(&rows)));
         rows
     }
 }

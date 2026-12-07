@@ -17,9 +17,33 @@ pub(super) struct EffectRows {
     pub missing_surfaces: Arc<[u64]>,
 }
 
+/// Shared per-material read-only readiness cache.
+/// Only attached when every `Effect` in `MaterialRows::effects` is read-only
+/// (`writers.is_empty()`) and has no `cpu_inputs`. Validated against
+/// `(replicas.owner_identity(), replicas.damage_epoch())`.
+#[derive(Default)]
+pub(super) struct MaterialReadCache {
+    pub(super) owner: AtomicU64,
+    pub(super) epoch: AtomicU64,
+}
+
+impl MaterialReadCache {
+    #[inline]
+    pub(super) fn for_effects(effects: &[Arc<Effect>]) -> Option<Arc<Self>> {
+        if effects.is_empty() {
+            return None;
+        }
+        let eligible = effects
+            .iter()
+            .all(|eff| rows::Group::new(eff).read_only() && eff.cpu_inputs.is_empty());
+        eligible.then(|| Arc::new(Self::default()))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct MaterialRows {
     pub effects: Arc<[Arc<Effect>]>,
+    pub read_cache: Option<Arc<MaterialReadCache>>,
     pub mapping: MappingProof,
     pub missing: bool,
     pub missing_writer: bool,
@@ -192,8 +216,11 @@ impl Entries {
         }
         missing_surfaces.sort_unstable();
         missing_surfaces.dedup();
+        let effects = rows::material(effects);
+        let read_cache = MaterialReadCache::for_effects(&effects);
         let product = MaterialRows {
-            effects: rows::material(effects),
+            effects,
+            read_cache,
             mapping: MappingProof::join(mappings),
             missing,
             missing_writer,

@@ -87,87 +87,50 @@ pub(in crate::graphics::native_backend) const fn classify(name: &str) -> Recorde
     }
 }
 
+#[inline]
 pub(super) fn prepare(cpu: &mut cpu::Cpu, kind: RecorderInput) -> Result<(), BootFault> {
     use RecorderInput as R;
-    if matches!(kind, R::None) {
-        return Ok(());
-    }
     let x = &cpu.x;
-    let mut reads = [(0, 0); 5];
-    let mut writes = [(0, 0); 2];
-    let (nr, nw) = match kind {
-        R::None => return Ok(()),
+    match kind {
+        R::None => Ok(()),
         R::UpdateUniformBuffer => {
-            reads[0] = (x[5], if x[4] <= 16 << 20 { x[4] } else { 0 });
-            (1, 0)
+            admit_cpu_1(cpu, x[5], if x[4] <= 16 << 20 { x[4] } else { 0 }, false)
         }
         R::BindBuffers { limit } => {
-            reads[0] = (x[4], slots_bytes(x[2], x[3], limit, 16));
-            (1, 0)
+            admit_cpu_1(cpu, x[4], slots_bytes(x[2], x[3], limit, 16), false)
         }
         R::BindDescriptors { limit } => {
-            reads[0] = (x[4], slots_bytes(x[2], x[3], limit, 8));
-            (1, 0)
+            admit_cpu_1(cpu, x[4], slots_bytes(x[2], x[3], limit, 8), false)
         }
-        R::PushConstants => {
-            reads[0] = (x[4], slots_bytes(x[2], x[3], 256, 1));
-            (1, 0)
-        }
+        R::PushConstants => admit_cpu_1(cpu, x[4], slots_bytes(x[2], x[3], 256, 1), false),
         R::BindVertexState { stride } => {
-            reads[0] = (x[2], array_bytes(x[1], 16, stride));
-            (1, 0)
+            admit_cpu_1(cpu, x[2], array_bytes(x[1], 16, stride), false)
         }
-        R::BindVertexBuffers => {
-            reads[0] = (x[3], slots_bytes(x[1], x[2], 16, 16));
-            (1, 0)
-        }
-        R::SetViewportsOrScissors => {
-            reads[0] = (x[3], if x[1] == 0 && x[2] == 1 { 16 } else { 0 });
-            (1, 0)
-        }
+        R::BindVertexBuffers => admit_cpu_1(cpu, x[3], slots_bytes(x[1], x[2], 16, 16), false),
+        R::SetViewportsOrScissors => admit_cpu_1(
+            cpu,
+            x[3],
+            if x[1] == 0 && x[2] == 1 { 16 } else { 0 },
+            false,
+        ),
         R::SetDepthRanges => {
-            reads[0] = (x[3], if x[1] == 0 && x[2] == 1 { 8 } else { 0 });
-            (1, 0)
+            admit_cpu_1(cpu, x[3], if x[1] == 0 && x[2] == 1 { 8 } else { 0 }, false)
         }
-        R::ShadingRateImagePalette => {
-            reads[0] = (x[3], array_bytes(x[2], 16, 4));
-            (1, 0)
-        }
-        R::ReadArg1(bytes) => {
-            reads[0] = (x[1], bytes);
-            (1, 0)
-        }
-        R::ClearTexture => {
-            reads[..3].copy_from_slice(&[(x[2], 16), (x[3], 24), (x[4], 16)]);
-            (3, 0)
-        }
-        R::CopyBufferToTexture => {
-            reads[..2].copy_from_slice(&[(x[3], 16), (x[4], 24)]);
-            (2, 0)
-        }
-        R::CopyTextureToBuffer => {
-            reads[..2].copy_from_slice(&[(x[2], 16), (x[3], 24)]);
-            (2, 0)
-        }
+        R::ShadingRateImagePalette => admit_cpu_1(cpu, x[3], array_bytes(x[2], 16, 4), false),
+        R::ReadArg1(bytes) => admit_cpu_1(cpu, x[1], bytes, false),
+        R::CopyBufferToTexture => admit_cpu_2_reads(cpu, (x[3], 16), (x[4], 24)),
+        R::CopyTextureToBuffer => admit_cpu_2_reads(cpu, (x[2], 16), (x[3], 24)),
+        R::ClearTexture => admit_cpu_access(cpu, &[(x[2], 16), (x[3], 24), (x[4], 16)], &[]),
         R::CopyTextureToTexture => {
-            reads[..4].copy_from_slice(&[(x[2], 16), (x[3], 24), (x[5], 16), (x[6], 24)]);
-            (4, 0)
+            admit_cpu_access(cpu, &[(x[2], 16), (x[3], 24), (x[5], 16), (x[6], 24)], &[])
         }
-        R::SetRenderTargets => return targets(cpu),
-        R::BindShadingRateImage => {
-            reads[0] = (x[2], 16);
-            (1, 0)
-        }
-        R::CallOrCopyCommands => {
-            reads[0] = (x[2], array_bytes(x[1], 65536, 8));
-            (1, 0)
-        }
+        R::SetRenderTargets => targets(cpu),
+        R::BindShadingRateImage => admit_cpu_1(cpu, x[2], 16, false),
+        R::CallOrCopyCommands => admit_cpu_1(cpu, x[2], array_bytes(x[1], 65536, 8), false),
         R::WriteObjectOffset { offset, len } => {
-            writes[0] = (x[0].saturating_add(offset), len);
-            (0, 1)
+            admit_cpu_1(cpu, x[0].saturating_add(offset), len, true)
         }
-    };
-    admit_cpu_access(cpu, &reads[..nr], &writes[..nw])
+    }
 }
 
 fn targets(cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
@@ -184,19 +147,24 @@ fn targets(cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     if bytes == 0 || addresses == 0 || views == 0 {
         return Ok(());
     }
-    let (Ok(addresses), Ok(views)) = (read(addresses, bytes as usize), read(views, bytes as usize))
-    else {
+    let len = bytes as usize;
+    let mut addr_buf = [0u8; 64];
+    let mut view_buf = [0u8; 64];
+    if active::read_guest(addresses, &mut addr_buf[..len]).is_err()
+        || active::read_guest(views, &mut view_buf[..len]).is_err()
+    {
         return Ok(());
-    };
+    }
     let mut ranges = [(0, 0); 8];
-    for ((address, view), range) in addresses
+    let mut count_ranges = 0usize;
+    for (address, view) in addr_buf[..len]
         .chunks_exact(8)
-        .zip(views.chunks_exact(8))
-        .zip(&mut ranges)
+        .zip(view_buf[..len].chunks_exact(8))
     {
         if u64::from_le_bytes(address.try_into().unwrap()) != 0 {
-            *range = (u64::from_le_bytes(view.try_into().unwrap()), 16);
+            ranges[count_ranges] = (u64::from_le_bytes(view.try_into().unwrap()), 16);
+            count_ranges += 1;
         }
     }
-    admit_cpu_ranges(cpu, &ranges)
+    admit_cpu_ranges(cpu, &ranges[..count_ranges])
 }

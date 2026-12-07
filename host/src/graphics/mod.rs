@@ -296,6 +296,7 @@ pub(super) fn fault(detail: impl std::fmt::Debug) -> BootFault {
     }
 }
 
+#[inline]
 pub(super) fn run(cpu: *mut cpu::Cpu, body: impl FnOnce(&mut cpu::Cpu) -> Result<(), BootFault>) {
     if cpu.is_null() {
         return;
@@ -316,6 +317,7 @@ pub(super) fn read(address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
     Ok(bytes)
 }
 
+#[inline]
 pub(super) fn write(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
     active::write_guest(address, bytes).map_err(|detail| BootFault::Memory { detail })
 }

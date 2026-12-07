@@ -149,7 +149,11 @@ struct SparseWindowEntry {
 pub(super) struct ThreadWindows {
     swept_revision: u64,
     rows: Rows,
+    /// Compact 16 KB L1-resident SoA tags parallel to `single` (`0` = empty).
+    single_tags: Vec<u64>,
     single: Vec<Option<SingleWindowEntry>>,
+    /// Compact 2 KB L1-resident SoA pointer tags parallel to `recent_dense` (`0` = empty).
+    dense_tags: Vec<usize>,
     recent_dense: Vec<Option<DenseWindowEntry>>,
     /// 2-hit admission filter for `recent_dense`: prevents 1-shot per-object
     /// `Arc<[Window]>` slices from allocating `PhysicalInputs::join` and
@@ -163,11 +167,37 @@ impl ThreadWindows {
         Self {
             swept_revision: 0,
             rows: Rows::new(),
+            single_tags: Vec::new(),
             single: Vec::new(),
+            dense_tags: Vec::new(),
             recent_dense: Vec::new(),
             seen_dense: [0; THREAD_DENSE_SEEN_LEN],
             sparse: smallvec::SmallVec::new_const(),
         }
+    }
+
+    pub(super) fn clear(
+        &mut self,
+        dropped_uses: &mut Vec<nvn::PhysicalInputs>,
+        dropped_resolved: &mut Vec<Arc<Resolved>>,
+    ) {
+        self.single_tags.fill(0);
+        for slot in &mut self.single {
+            if let Some(evicted) = slot.take() {
+                dropped_uses.push(evicted.uses);
+            }
+        }
+        self.dense_tags.fill(0);
+        for slot in &mut self.recent_dense {
+            if let Some(evicted) = slot.take() {
+                dropped_uses.push(evicted.uses);
+            }
+        }
+        self.seen_dense.fill(0);
+        for entry in self.sparse.drain(..) {
+            dropped_resolved.push(entry.resolved);
+        }
+        self.rows = Rows::new();
     }
 
     #[inline]
@@ -190,6 +220,7 @@ impl ThreadWindows {
     #[inline]
     fn ensure_single(&mut self) {
         if self.single.is_empty() {
+            self.single_tags.resize(THREAD_SINGLE_LEN, 0);
             self.single.resize_with(THREAD_SINGLE_LEN, || None);
         }
     }
@@ -197,9 +228,18 @@ impl ThreadWindows {
     #[inline]
     fn ensure_dense(&mut self) {
         if self.recent_dense.is_empty() {
+            self.dense_tags.resize(THREAD_DENSE_LEN, 0);
             self.recent_dense.resize_with(THREAD_DENSE_LEN, || None);
         }
     }
+}
+
+#[inline]
+fn single_window_tag(range: Range, write: bool) -> u64 {
+    let mut h = range.address.wrapping_mul(0x517c_c1b7_2722_0a95);
+    h ^= range.size.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= u64::from(write).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (h ^ (h >> 32)).max(1)
 }
 
 #[inline]
@@ -235,22 +275,24 @@ impl ThreadWindows {
         dropped_uses: &mut Vec<nvn::PhysicalInputs>,
         dropped_resolved: &mut Vec<Arc<Resolved>>,
     ) {
-        for slot in &mut self.single {
+        for (idx, slot) in self.single.iter_mut().enumerate() {
             if let Some(entry) = slot {
                 if entry.uses.iter().all(|u| u.range.mappings_current()) {
                     entry.checked_revision = revision;
                 } else if let Some(evicted) = slot.take() {
+                    self.single_tags[idx] = 0;
                     dropped_uses.push(evicted.uses);
                 }
             }
         }
-        for slot in &mut self.recent_dense {
+        for (idx, slot) in self.recent_dense.iter_mut().enumerate() {
             if let Some(entry) = slot {
                 if entry.input.strong_count() != 0
                     && entry.uses.iter().all(|u| u.range.mappings_current())
                 {
                     entry.checked_revision = revision;
                 } else if let Some(evicted) = slot.take() {
+                    self.dense_tags[idx] = 0;
                     dropped_uses.push(evicted.uses);
                 }
             }
@@ -280,6 +322,7 @@ impl ThreadWindows {
     fn insert_single(
         &mut self,
         base: usize,
+        tag: u64,
         entry: SingleWindowEntry,
         dropped_uses: &mut Vec<nvn::PhysicalInputs>,
     ) {
@@ -287,26 +330,33 @@ impl ThreadWindows {
         if let Some(evicted) = self.single[base + THREAD_SINGLE_WAYS - 1].take() {
             dropped_uses.push(evicted.uses);
         }
+        self.single_tags[base..base + THREAD_SINGLE_WAYS].rotate_right(1);
         self.single[base..base + THREAD_SINGLE_WAYS].rotate_right(1);
+        self.single_tags[base] = tag;
         self.single[base] = Some(entry);
     }
 
     fn insert_dense(
         &mut self,
         base: usize,
+        input_ptr_usize: usize,
         entry: DenseWindowEntry,
         dropped_uses: &mut Vec<nvn::PhysicalInputs>,
     ) {
         self.ensure_dense();
-        if self.recent_dense[base]
-            .as_ref()
-            .is_none_or(|e| e.input.strong_count() == 0)
+        if self.dense_tags[base] == 0
+            || self.recent_dense[base]
+                .as_ref()
+                .is_none_or(|e| e.input.strong_count() == 0)
         {
+            self.dense_tags[base] = input_ptr_usize;
             if let Some(old) = self.recent_dense[base].replace(entry) {
                 dropped_uses.push(old.uses);
             }
             return;
         }
+        let old_tag = std::mem::replace(&mut self.dense_tags[base], input_ptr_usize);
+        self.dense_tags[base + 1] = old_tag;
         let old_mru = self.recent_dense[base].replace(entry);
         if let Some(evicted) = std::mem::replace(&mut self.recent_dense[base + 1], old_mru) {
             dropped_uses.push(evicted.uses);
@@ -327,19 +377,12 @@ impl ThreadWindows {
                     i += 1;
                     continue;
                 }
-                if entry
-                    .resolved
-                    .uses
-                    .iter()
-                    .next()
-                    .is_none_or(|u| device.owns_physical(&u.range))
-                    && entry.proof.current(
-                        device,
-                        entry.resolved.uses.iter(),
-                        &[],
-                        &entry.resolved.holes,
-                    )
-                {
+                if entry.proof.current(
+                    device,
+                    entry.resolved.uses.iter(),
+                    &[],
+                    &entry.resolved.holes,
+                ) {
                     let hit = entry.resolved.clone();
                     if i != 0 {
                         self.sparse[..=i].rotate_right(1);
@@ -565,18 +608,17 @@ pub(super) fn resolve_dynamic_in(
     let input_ptr_usize = input_ptr as *const () as usize;
     let dense_hash = dense_window_hash(input_ptr_usize);
     let dense_base = (dense_hash & (THREAD_DENSE_SETS - 1)) * THREAD_DENSE_WAYS;
-    if !tl.recent_dense.is_empty() {
+    if !tl.dense_tags.is_empty() {
         for way in 0..THREAD_DENSE_WAYS {
             let idx = dense_base + way;
+            if tl.dense_tags[idx] != input_ptr_usize {
+                continue;
+            }
             let mut stale = false;
             if let Some(e) = &mut tl.recent_dense[idx]
                 && std::ptr::eq(e.input.as_ptr(), input_ptr)
                 && e.cut.0 <= cut.0
                 && e.cut.1 <= cut.1
-                && e.uses
-                    .iter()
-                    .next()
-                    .is_none_or(|u| device.owns_physical(&u.range))
             {
                 if e.checked_revision == revision
                     || e.uses.iter().all(|u| u.range.mappings_current())
@@ -587,6 +629,7 @@ pub(super) fn resolve_dynamic_in(
                         *out_count = super::pack_ssbo_hints(slots, &e.ssbo_dense, out_words);
                     }
                     if way != 0 {
+                        tl.dense_tags.swap(dense_base, idx);
                         tl.recent_dense.swap(dense_base, idx);
                     }
                     work.product_lends += 1;
@@ -595,6 +638,7 @@ pub(super) fn resolve_dynamic_in(
                 stale = true;
             }
             if stale && let Some(evicted) = tl.recent_dense[idx].take() {
+                tl.dense_tags[idx] = 0;
                 dropped_uses.push(evicted.uses);
             }
         }
@@ -640,11 +684,15 @@ pub(super) fn resolve_dynamic_in(
         );
         &single_entry
     } else {
+        let mut seen_mask = 0u64;
         for w in input.iter() {
             let write = w.access & n::ACCESS_WRITE != 0;
             let is_ssbo = w.ssbo_slot < 16;
             any_ssbo |= is_ssbo;
-            if let Some(existing) = unique_buf.iter_mut().find(|(r, ..)| *r == w.range) {
+            let bit = 1u64 << (((w.range.address >> 6) ^ (w.range.address >> 14)) & 63);
+            if (seen_mask & bit) != 0
+                && let Some(existing) = unique_buf.iter_mut().find(|(r, ..)| *r == w.range)
+            {
                 existing.1 |= write;
                 if is_ssbo {
                     if existing.2 == u8::MAX {
@@ -657,6 +705,7 @@ pub(super) fn resolve_dynamic_in(
                     }
                 }
             } else {
+                seen_mask |= bit;
                 unique_buf.push((w.range, write, w.ssbo_slot, w.access));
             }
         }
@@ -676,20 +725,20 @@ pub(super) fn resolve_dynamic_in(
 
     for &(range, write, ssbo_slot, access) in unique {
         let set_base = single_window_set(range, write) * THREAD_SINGLE_WAYS;
+        let single_tag = single_window_tag(range, write);
         let mut hit = None;
-        if !tl.single.is_empty() {
+        if !tl.single_tags.is_empty() {
             for way in 0..THREAD_SINGLE_WAYS {
                 let idx = set_base + way;
+                if tl.single_tags[idx] != single_tag {
+                    continue;
+                }
                 let mut stale = false;
                 if let Some(e) = &mut tl.single[idx]
                     && e.range == range
                     && e.write == write
                     && e.cut.0 <= cut.0
                     && e.cut.1 <= cut.1
-                    && e.uses
-                        .iter()
-                        .next()
-                        .is_some_and(|u| device.owns_physical(&u.range))
                 {
                     if e.checked_revision == revision
                         || e.uses.iter().all(|u| u.range.mappings_current())
@@ -701,12 +750,14 @@ pub(super) fn resolve_dynamic_in(
                     stale = true;
                 }
                 if stale && let Some(evicted) = tl.single[idx].take() {
+                    tl.single_tags[idx] = 0;
                     dropped_uses.push(evicted.uses);
                 }
             }
         }
         if let Some((way, uses)) = hit {
             if way != 0 {
+                tl.single_tags.swap(set_base, set_base + way);
                 tl.single.swap(set_base, set_base + way);
             }
             if collect_hints
@@ -800,6 +851,7 @@ pub(super) fn resolve_dynamic_in(
         });
         tl.insert_single(
             set_base,
+            single_tag,
             SingleWindowEntry {
                 range,
                 write,
@@ -839,6 +891,7 @@ pub(super) fn resolve_dynamic_in(
         };
         tl.insert_dense(
             dense_base,
+            input_ptr_usize,
             DenseWindowEntry {
                 input: Arc::downgrade(input),
                 cut,
@@ -870,7 +923,7 @@ pub(super) fn resolve_dynamic(
     let cut = device.mapping_cut();
     let mut dropped_uses: Vec<nvn::PhysicalInputs> = Vec::new();
     let mut dropped_resolved: Vec<Arc<Resolved>> = Vec::new();
-    let result = super::with_thread_windows(|tl, spans, empty_holes| {
+    let result = super::with_thread_windows_for_device(device, |tl, spans, empty_holes| {
         resolve_dynamic_in(
             tl,
             spans,
@@ -892,7 +945,7 @@ pub(super) fn resolve_dynamic(
 }
 
 fn remember_thread_window_span(span: nvn::BindingSpan, device: &Device) {
-    super::with_thread_windows(|tl, _, _| tl.remember_span(span, device));
+    super::with_thread_windows_for_device(device, |tl, _, _| tl.remember_span(span, device));
 }
 
 enum RangeDedup {

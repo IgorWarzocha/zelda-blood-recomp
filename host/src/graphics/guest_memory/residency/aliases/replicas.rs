@@ -33,14 +33,18 @@ struct SizeClass {
     /// Sorted by `(start, id)`, storing `(start, end, id)` inline so
     /// non-overlapping candidates are rejected before touching `ready`.
     entries: Vec<(u64, u64, usize)>,
+    chunks: planes::ImageChunkMap,
     min_start: u64,
     max_end: u64,
 }
 
 impl SizeClass {
     fn new(start: u64, end: u64, id: usize) -> Self {
+        let mut chunks = planes::ImageChunkMap::default();
+        chunks.mark_range(start, end);
         Self {
             entries: vec![(start, end, id)],
+            chunks,
             min_start: start,
             max_end: end,
         }
@@ -269,6 +273,20 @@ impl Replicas {
             self.min_start = first.start;
             self.max_end = last.end;
         }
+        let mut mask = self.classes_mask;
+        while mask != 0 {
+            let power = mask.trailing_zeros();
+            mask &= mask - 1;
+            if let Some(bucket) = self.classes[power as usize].as_mut() {
+                bucket.chunks.clear();
+                let mut max_end = 0u64;
+                for &(s, e, _) in &bucket.entries {
+                    bucket.chunks.mark_range(s, e);
+                    max_end = max_end.max(e);
+                }
+                bucket.max_end = max_end;
+            }
+        }
     }
 
     #[inline]
@@ -290,7 +308,10 @@ impl Replicas {
             let power = mask.trailing_zeros();
             mask &= mask - 1;
             let bucket = self.classes[power as usize].as_ref().unwrap();
-            if range.end <= bucket.min_start || range.start >= bucket.max_end {
+            if range.end <= bucket.min_start
+                || range.start >= bucket.max_end
+                || !bucket.chunks.may_overlap_range(range.start, range.end)
+            {
                 continue;
             }
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
@@ -313,12 +334,30 @@ impl Replicas {
     /// Old replicas are invalidated even if the canonical owner can remain in
     /// place. An exclusive producer has already invalidated every foreign reader.
     pub(super) fn begin_write(&mut self, image: &Image) -> bool {
-        let producer = self.entry(image).map_or(Producer::None, |r| r.producer);
-        if producer == Producer::Exclusive {
-            return true;
-        }
-        self.invalidate_ranges(&image.geometry.ranges, Some(image), false);
         let id = Arc::as_ptr(&image.geometry) as usize;
+        let surface = image.surface.identity();
+        let (producer, solo_in_pool) = match self.ready.get(&id).filter(|r| r.surface == surface) {
+            Some(r) => {
+                if r.producer == Producer::Exclusive {
+                    return true;
+                }
+                let solo = r.pool_serial.is_some_and(|s| {
+                    self.pool_replica_counts
+                        .get(s as usize)
+                        .copied()
+                        .unwrap_or(0)
+                        <= 1
+                        && (self.unmapped_replica_count == 0
+                            || r.bounds.end <= self.unmapped_min_start
+                            || r.bounds.start >= self.unmapped_max_end)
+                });
+                (r.producer, solo)
+            }
+            None => (Producer::None, false),
+        };
+        if !solo_in_pool {
+            self.invalidate_ranges(&image.geometry.ranges, Some(image), false);
+        }
         let ready = self
             .ready
             .get_mut(&id)
@@ -354,6 +393,7 @@ impl Replicas {
             {
                 bucket.entries.insert(pos, (span.start, span.end, id));
             }
+            bucket.chunks.mark_range(span.start, span.end);
             bucket.min_start = bucket.min_start.min(span.start);
             bucket.max_end = bucket.max_end.max(span.end);
         } else {
@@ -430,12 +470,18 @@ impl Replicas {
             )
         });
         let writing_surface = writing.map(|(surface, _)| surface);
+        let writing_id = writing.map(|(_, id)| id);
         let mut mask = self.classes_mask;
         while mask != 0 {
             let power = mask.trailing_zeros();
             mask &= mask - 1;
             let bucket = self.classes[power as usize].as_ref().unwrap();
-            if envelope.end <= bucket.min_start || envelope.start >= bucket.max_end {
+            if envelope.end <= bucket.min_start
+                || envelope.start >= bucket.max_end
+                || !bucket
+                    .chunks
+                    .may_overlap_range(envelope.start, envelope.end)
+            {
                 continue;
             }
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
@@ -446,6 +492,9 @@ impl Replicas {
                     break;
                 }
                 if e <= envelope.start {
+                    continue;
+                }
+                if writing_id == Some(id) {
                     continue;
                 }
                 let r = self.ready.get_mut(&id).unwrap();

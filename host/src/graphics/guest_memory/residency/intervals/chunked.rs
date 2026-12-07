@@ -92,14 +92,24 @@ impl<T: Clone + PartialEq> Chunked<T> {
             return true;
         };
         let mut c = self.ends.partition_point(|&e| e <= first.start);
-        for range in ranges {
-            while c < self.ends.len() && self.ends[c] <= range.start {
+        let mut i = 0;
+        while i < ranges.len() {
+            while c < self.ends.len() && self.ends[c] <= ranges[i].start {
                 c += 1;
             }
             let Some(chunk) = self.chunks.get(c) else {
                 return false;
             };
-            if !flat::covers(chunk, range, value) {
+            let chunk_end = self.ends[c];
+            let start_i = i;
+            while i < ranges.len() && ranges[i].start < chunk_end {
+                if ranges[i].end > chunk_end {
+                    return false;
+                }
+                i += 1;
+            }
+            let mut cur = chunk.ends.partition_point(|&e| e <= ranges[start_i].start);
+            if !flat::covers_disjoint_cursor(chunk, &ranges[start_i..i], value, &mut cur) {
                 return false;
             }
         }
@@ -240,18 +250,26 @@ impl<T: Clone + PartialEq> Chunked<T> {
                 span_of(&self.starts, &self.ends, ranges[i].start, ranges[i].end);
             let batch_start = i;
             i += 1;
-            while i < total_ranges {
-                if ranges[i].is_empty() {
+            if chunk_hi == self.chunks.len() {
+                i = total_ranges;
+            } else {
+                while i < total_ranges {
+                    if ranges[i].is_empty() {
+                        i += 1;
+                        continue;
+                    }
+                    if ranges[i].start > self.ends[chunk_hi - 1] {
+                        break;
+                    }
+                    let next_end = ranges[i].end;
+                    while chunk_hi < self.starts.len() && self.starts[chunk_hi] <= next_end {
+                        chunk_hi += 1;
+                    }
                     i += 1;
-                    continue;
-                }
-                let (next_lo, next_hi) =
-                    span_of(&self.starts, &self.ends, ranges[i].start, ranges[i].end);
-                if next_lo < chunk_hi {
-                    chunk_hi = chunk_hi.max(next_hi);
-                    i += 1;
-                } else {
-                    break;
+                    if chunk_hi == self.chunks.len() {
+                        i = total_ranges;
+                        break;
+                    }
                 }
             }
             let batch = &ranges[batch_start..i];
@@ -357,13 +375,22 @@ impl<T: Clone + PartialEq> Chunked<T> {
                 span_of(&self.starts, &self.ends, o_starts[i], o_ends[i]);
             let batch_start = i;
             i += 1;
-            while i < total_overlay {
-                let (next_lo, next_hi) = span_of(&self.starts, &self.ends, o_starts[i], o_ends[i]);
-                if next_lo < chunk_hi {
-                    chunk_hi = chunk_hi.max(next_hi);
+            if chunk_hi == self.chunks.len() {
+                i = total_overlay;
+            } else {
+                while i < total_overlay {
+                    if o_starts[i] > self.ends[chunk_hi - 1] {
+                        break;
+                    }
+                    let next_end = o_ends[i];
+                    while chunk_hi < self.starts.len() && self.starts[chunk_hi] <= next_end {
+                        chunk_hi += 1;
+                    }
                     i += 1;
-                } else {
-                    break;
+                    if chunk_hi == self.chunks.len() {
+                        i = total_overlay;
+                        break;
+                    }
                 }
             }
             let batch_len = i - batch_start;

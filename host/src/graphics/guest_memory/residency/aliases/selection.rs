@@ -67,10 +67,11 @@ mod materials {
                         return Ok(None);
                     };
                     let surfaces = binding.selected_surfaces();
-                    let (replacement, filtered) =
+                    let (replacement, read_cache, filtered) =
                         images.resolve(binding.material(), surfaces.as_deref())?;
                     groups.push(Operands::Ordered {
                         replacement,
+                        read_cache,
                         surfaces: (!filtered).then_some(surfaces).flatten(),
                     });
                     bindings.push(binding);
@@ -100,6 +101,7 @@ use super::rows::{Effect, Group};
 pub(super) struct Bound {
     pub material: nvn::DescriptorMaterial,
     pub effects: Arc<[Arc<Effect>]>,
+    pub read_cache: Option<Arc<material::MaterialReadCache>>,
     pub qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
 }
 
@@ -198,7 +200,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) writers: Option<replicas::WriterProof>,
     pub(super) selector_writers: OnceLock<ImageWriters>,
     pub(super) raw_buckets: [u64; 4],
-    pub(super) raw_pools: smallvec::SmallVec<[u64; 4]>,
+    pub(super) raw_pools: planes::PoolSet,
     pub(super) raw_chunks: planes::ImageChunkMap,
     pub(super) raw_pools_complete: bool,
     pub(super) has_raw_writes: bool,
@@ -212,6 +214,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
 struct CachedMaterial {
     source: std::sync::Weak<dyn Send + Sync>,
     effects: Arc<[Arc<Effect>]>,
+    read_cache: Option<Arc<material::MaterialReadCache>>,
     mapping: MappingProof,
     has_missing: bool,
     checked_epoch: (u64, u64),
@@ -293,34 +296,49 @@ impl<'a> LinkImages<'a> {
         &mut self,
         material: &nvn::DescriptorMaterial,
         selected_surfaces: Option<&[u64]>,
-    ) -> Result<(Arc<[Arc<Effect>]>, bool), BootFault> {
+    ) -> Result<
+        (
+            Arc<[Arc<Effect>]>,
+            Option<Arc<material::MaterialReadCache>>,
+            bool,
+        ),
+        BootFault,
+    > {
         if selected_surfaces == Some(&[]) {
-            return Ok((Arc::from([]), true));
+            return Ok((Arc::from([]), None, true));
         }
         let epoch = (
             self.registry.install_epoch(),
             self.pools.descriptor_map_revision(),
         );
         let cache = self.cache.get_mut();
-        if selected_surfaces.is_none()
-            && let Some(full) = cache.effects.get_mut(&material.identity())
+        if let Some(full) = cache.effects.get_mut(&material.identity())
             && full.source.strong_count() != 0
             && (full.checked_epoch == epoch || (!full.has_missing && full.mapping.current()))
         {
             full.checked_epoch = epoch;
-            return Ok((full.effects.clone(), false));
+            return Ok((full.effects.clone(), full.read_cache.clone(), false));
         }
         let writers_only = material.ordered_count() != 0;
         let mut matched = Vec::new();
         let mut missing = Vec::new();
         let mut full_mappings = Vec::new();
         let mut full_has_missing = false;
+        let surf_bounds = selected_surfaces.and_then(|s| Some((s[0], *s.last()?)));
         for source_effect in material.texture_effects() {
-            if let Some(surfaces) = selected_surfaces {
+            if let (Some(surfaces), Some((min_id, max_id))) = (selected_surfaces, surf_bounds) {
                 let Some(first) = source_effect.accesses().first() else {
                     continue;
                 };
-                if surfaces.binary_search(&first.surface.identity()).is_err() {
+                let sid = first.surface.identity();
+                if sid < min_id || sid > max_id {
+                    continue;
+                }
+                if surfaces.len() == 1 {
+                    if sid != min_id {
+                        continue;
+                    }
+                } else if surfaces.binary_search(&sid).is_err() {
                     continue;
                 }
             }
@@ -369,20 +387,22 @@ impl<'a> LinkImages<'a> {
             }
         }
         let result = rows::material(matched);
+        let read_cache = material::MaterialReadCache::for_effects(&result);
         if selected_surfaces.is_none() {
             cache.effects.insert(
                 material.identity(),
                 CachedMaterial {
                     source: material.lifetime_key().1,
                     effects: result.clone(),
+                    read_cache: read_cache.clone(),
                     mapping: MappingProof::join(full_mappings),
                     has_missing: full_has_missing,
                     checked_epoch: epoch,
                 },
             );
-            Ok((result, false))
+            Ok((result, read_cache, false))
         } else {
-            Ok((result, true))
+            Ok((result, read_cache, true))
         }
     }
 }
@@ -395,6 +415,7 @@ pub(super) struct Prepared {
 pub(super) enum Operands {
     Ordered {
         replacement: Arc<[Arc<Effect>]>,
+        read_cache: Option<Arc<material::MaterialReadCache>>,
         // Predicate admission moves the native bindings into LaunchMaterials
         // before applying the selected alias effects.
         surfaces: Option<Arc<[u64]>>,
@@ -734,8 +755,10 @@ impl AliasPoint {
                     break;
                 }
                 let replacement = rows::material(matched);
+                let read_cache = material::MaterialReadCache::for_effects(&replacement);
                 groups.push(Operands::Ordered {
                     replacement,
+                    read_cache,
                     surfaces: (!filtered).then_some(surfaces).flatten(),
                 });
                 bindings.push(binding);
@@ -959,6 +982,66 @@ impl AliasPoint {
         });
     }
 
+    /// Fast group visitor for `Cut::operation_with`: skips an entire immutable
+    /// read-only material in 2 atomic loads when its shared `MaterialReadCache`
+    /// already proved every effect `group_ready` at `(owner, epoch)`.
+    pub(super) fn visit_groups_cached<'a>(
+        &'a self,
+        selected: Option<&'a Prepared>,
+        replicas: &replicas::Replicas,
+        mut visit: impl FnMut(Group<'a>) -> bool,
+    ) {
+        let owner = replicas.owner_identity();
+        let epoch = replicas.damage_epoch();
+        let selected_groups = selected.map(|p| p.groups.as_ref());
+        for (index, group) in self.materials().iter().enumerate() {
+            let (effects, surfaces, read_cache) = match selected_groups.map(|g| &g[index]) {
+                Some(Operands::Ordered {
+                    replacement,
+                    read_cache,
+                    surfaces,
+                }) => (
+                    replacement.as_ref(),
+                    surfaces.as_deref(),
+                    surfaces
+                        .is_none()
+                        .then_some(read_cache.as_deref())
+                        .flatten(),
+                ),
+                Some(Operands::Existing(surfaces)) => (
+                    group.effects.as_ref(),
+                    surfaces.as_deref(),
+                    surfaces
+                        .is_none()
+                        .then_some(group.read_cache.as_deref())
+                        .flatten(),
+                ),
+                None => (group.effects.as_ref(), None, group.read_cache.as_deref()),
+            };
+            if let Some(rc) = read_cache
+                && owner != 0
+                && rc.owner.load(Ordering::Relaxed) == owner
+                && rc.epoch.load(Ordering::Relaxed) == epoch
+            {
+                continue;
+            }
+            let mut all_ready = true;
+            rows::visit_selected_arcs(effects, surfaces, |effect| {
+                all_ready &= visit(Group::new(effect));
+            });
+            if all_ready
+                && owner != 0
+                && let Some(rc) = read_cache
+            {
+                rc.owner.store(owner, Ordering::Relaxed);
+                rc.epoch.store(epoch, Ordering::Relaxed);
+            }
+        }
+        if let Some(effect) = &self.images {
+            let _ = visit(Group::new(effect));
+        }
+    }
+
     pub(super) fn visit_effect_arcs<'a>(
         &'a self,
         selected_groups: Option<&'a [Operands]>,
@@ -969,6 +1052,7 @@ impl AliasPoint {
                 Some(Operands::Ordered {
                     replacement,
                     surfaces,
+                    ..
                 }) => (replacement.as_ref(), surfaces.as_deref()),
                 Some(Operands::Existing(surfaces)) => (group.effects.as_ref(), surfaces.as_deref()),
                 None => (group.effects.as_ref(), None),
@@ -1135,20 +1219,12 @@ impl Cut<'_> {
         }
         let accepted_words = &self.accepted.words;
         let pending_words = &self.state.pending.words;
-        for &(phys, step, count) in &summary.preselected_strided {
-            if !accepted_words.visit_direct_strided(pending_words, phys, step, count, None) {
-                return false;
-            }
-        }
-        for &(bda, expected) in &summary.preselected_words {
-            let Ok((actual, _)) = accepted_words.read_checked(pending_words, loan, bda) else {
-                return false;
-            };
-            if actual != expected {
-                return false;
-            }
-        }
-        true
+        accepted_words.verify_words_and_strided(
+            pending_words,
+            loan,
+            &summary.preselected_strided,
+            &summary.preselected_words,
+        )
     }
 
     pub(super) fn try_take_preselected(

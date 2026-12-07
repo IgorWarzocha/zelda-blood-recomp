@@ -77,7 +77,7 @@ impl ViewClass {
 }
 
 impl Group<CheckedView> {
-    fn sampler_views(&self) -> &Arc<[ViewClass]> {
+    pub(super) fn sampler_views(&self) -> &Arc<[ViewClass]> {
         self.sampler_views
             .get_or_init(|| match self.elements.catalogue() {
                 Some(rows) => rows
@@ -132,6 +132,19 @@ pub(super) struct Uses {
 }
 
 impl Uses {
+    pub(super) fn clone_unqualified(&self) -> Self {
+        Self {
+            stages: self.stages,
+            wide: self.wide.clone(),
+            direct: self.direct.clone(),
+            qualified: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(super) fn has_wide(&self, group: usize) -> bool {
+        self.wide.iter().any(|&(id, _)| id == group)
+    }
+
     pub(super) fn reindex_groups(&mut self, index: impl Fn(usize) -> usize) {
         for (group, _) in &mut self.wide {
             *group = index(*group);

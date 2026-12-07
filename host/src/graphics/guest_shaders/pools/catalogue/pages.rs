@@ -9,6 +9,7 @@ use std::{collections::VecDeque, fmt};
 
 struct Group {
     class: ImageClass,
+    grouped: ImageClass,
     rows: Arc<RowPage<CheckedView>>,
 }
 struct Entry {
@@ -84,13 +85,11 @@ impl Pages {
             for group in groups.iter() {
                 let position = combined
                     .iter()
-                    .position(|current| {
-                        current.class.group(n::ImageKind::Sampled)
-                            == group.class.group(n::ImageKind::Sampled)
-                    })
+                    .position(|current| current.grouped == group.grouped)
                     .unwrap_or_else(|| {
                         combined.push(products::Group::with_capacity(
                             group.class,
+                            group.grouped,
                             pages.len().min(64),
                         ));
                         combined.len() - 1
@@ -122,7 +121,7 @@ fn count(groups: &[Group]) -> usize {
 }
 fn classify(page: &TexturePage, request: ViewRequest) -> Result<Arc<[Group]>, BootFault> {
     let array = request == ViewRequest::SampledArray2D;
-    let mut groups = Vec::<(ImageClass, Vec<(u32, (CheckedView, u32))>)>::new();
+    let mut groups = Vec::<(ImageClass, ImageClass, Vec<(u32, (CheckedView, u32))>)>::new();
     for (id, texture) in page.textures() {
         let Some((class, view)) = checked_image(&texture, request)? else {
             continue;
@@ -130,21 +129,21 @@ fn classify(page: &TexturePage, request: ViewRequest) -> Result<Arc<[Group]>, Bo
         if array && !(class.shape == n::ImageShape::D2 && class.arrayed) {
             continue;
         }
+        let grouped = class.group(n::ImageKind::Sampled);
         let index = groups
             .iter()
-            .position(|(other, _)| {
-                other.group(n::ImageKind::Sampled) == class.group(n::ImageKind::Sampled)
-            })
+            .position(|(_, other_grouped, _)| *other_grouped == grouped)
             .unwrap_or_else(|| {
-                groups.push((class, Vec::new()));
+                groups.push((class, grouped, Vec::new()));
                 groups.len() - 1
             });
-        groups[index].1.push((id, (view, n::ACCESS_READ)));
+        groups[index].2.push((id, (view, n::ACCESS_READ)));
     }
     Ok(groups
         .into_iter()
-        .map(|(class, entries)| Group {
+        .map(|(class, grouped, entries)| Group {
             class,
+            grouped,
             rows: Arc::new(RowPage::new(entries)),
         })
         .collect())

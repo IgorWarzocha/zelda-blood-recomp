@@ -10,7 +10,7 @@ struct Segment {
 }
 #[derive(Default)]
 pub(super) struct Effects {
-    segments: Box<[Segment]>,
+    segments: smallvec::SmallVec<[Segment; 4]>,
     rows: usize,
     writers: usize,
 }
@@ -76,7 +76,7 @@ impl Builder {
         if self.views == 0 {
             return Effects::default();
         }
-        let mut segments = Vec::with_capacity(self.views);
+        let mut segments = smallvec::SmallVec::<[Segment; 4]>::with_capacity(self.views);
         for group in self.groups {
             let merge = group.overlaps();
             let views = std::iter::once(group.first).chain(group.more);
@@ -103,7 +103,7 @@ impl Builder {
         Effects {
             rows: segments.iter().map(|s| s.effects.rows().len()).sum(),
             writers: segments.iter().map(|s| s.effects.writes()).sum(),
-            segments: segments.into_boxed_slice(),
+            segments,
         }
     }
 }
@@ -150,7 +150,7 @@ impl Effects {
         }
     }
     pub fn private_bytes(&self) -> usize {
-        size_of_val(self.segments.as_ref())
+        size_of_val(self.segments.as_slice())
             + self
                 .segments
                 .iter()

@@ -5,9 +5,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use window::Window;
 
 const PARALLEL_MIN_DRAWS: usize = 20;
-const CHUNK_TARGET_DRAWS: usize = 64;
-const CHUNK_MAX_DRAWS: usize = 112;
 const MAX_BUFFERED_SLOTS: usize = 32;
+
+#[inline]
+fn chunk_draw_limits(chunk_index: usize) -> (usize, usize) {
+    match chunk_index {
+        0 => (12, 20),
+        1 => (16, 28),
+        2 => (24, 36),
+        _ => (32, 48),
+    }
+}
 
 struct ActiveChunkGuard(Arc<AtomicUsize>);
 
@@ -902,13 +910,12 @@ fn is_parallel_step(
     engine: Option<u8>,
 ) -> bool {
     match step {
-        Step::Draw { draw, local, .. } => {
+        Step::Draw { local, .. } => {
             if !runtime.scene_enabled {
                 return true;
             }
             let operands = LaunchOperands::new(local, incoming, runtime.values);
-            let sources = render::DrawSources::new(*draw, &operands);
-            matches!(scene_boundary(sources.original(1), true), Ok(false))
+            matches!(scene_boundary(operands.source(1), true), Ok(false))
         }
         Step::Dispatch { local, .. } => {
             if !runtime.scene_enabled {
@@ -954,8 +961,7 @@ fn slice_chunks(
         let step_draw = match &steps[idx] {
             Step::Draw { draw, local, .. } => {
                 let operands = LaunchOperands::new(local, incoming, values);
-                let sources = render::DrawSources::new(*draw, &operands);
-                Some((sources.active, sources.condition))
+                Some(render::DrawSources::activity(*draw, &operands))
             }
             _ => None,
         };
@@ -963,11 +969,12 @@ fn slice_chunks(
             continue;
         }
         let step_condition = step_draw.and_then(|(_, condition)| condition);
+        let (target_draws, max_draws) = chunk_draw_limits(chunks.len());
         if !samples_open
-            && chunk_draws >= CHUNK_TARGET_DRAWS
+            && chunk_draws >= target_draws
             && (open_condition.is_none()
                 || step_condition != open_condition
-                || chunk_draws >= CHUNK_MAX_DRAWS)
+                || chunk_draws >= max_draws)
         {
             chunks.push(Chunk {
                 range: chunk_start..idx,

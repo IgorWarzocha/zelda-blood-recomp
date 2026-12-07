@@ -180,7 +180,7 @@ pub struct SampledGroup {
     rows: Arc<SampledRows>,
     binding: u32,
     first: usize,
-    exceptions: Box<[usize]>,
+    exceptions: smallvec::SmallVec<[usize; 4]>,
     // Sorted indices into `rows.surfaces` whose every occurrence is excepted.
     // The shared catalogue may retain their old physical views, but this group
     // cannot execute them or import their backing.
@@ -213,7 +213,7 @@ impl SampledGroup {
             rows,
             binding,
             first,
-            exceptions: exceptions.into_boxed_slice(),
+            exceptions: exceptions.into_iter().collect(),
         })
     }
 
@@ -312,7 +312,7 @@ impl SampledRows {
 }
 impl SampledGroup {
     pub(super) fn private_bytes(&self) -> usize {
-        std::mem::size_of_val(self.exceptions.as_ref())
+        std::mem::size_of_val(self.exceptions.as_slice())
             + self
                 .excluded_surfaces
                 .as_ref()

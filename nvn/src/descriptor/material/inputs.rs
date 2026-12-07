@@ -291,8 +291,8 @@ impl DescriptorMaterial {
             products: Default::default(),
             measurement: Default::default(),
             launch_key: Default::default(),
-            samplers: samplers.into_boxed_slice(),
-            arrays: arrays.into_boxed_slice(),
+            samplers: samplers.into_iter().collect(),
+            arrays: arrays.into_iter().collect(),
             heap_arrays,
             textures,
             surfaces: surfaces

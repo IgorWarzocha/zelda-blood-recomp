@@ -359,6 +359,13 @@ impl Material {
         words: &[Option<u32>],
     ) -> Self {
         let qualify = program.bind(&descriptors, words).map(Arc::new);
+        Self::from_prepared_plan(descriptors, qualify)
+    }
+
+    pub(in crate::graphics::guest_shaders) fn from_prepared_plan(
+        descriptors: Descriptors<CheckedView>,
+        qualify: Option<Arc<qualification::Plan>>,
+    ) -> Self {
         Self {
             descriptors,
             qualify,
@@ -370,6 +377,12 @@ impl Material {
             executables: Default::default(),
             metadata_revision: Default::default(),
         }
+    }
+
+    pub(in crate::graphics::guest_shaders) fn qualification_plan(
+        &self,
+    ) -> Option<Arc<qualification::Plan>> {
+        self.qualify.clone()
     }
 
     pub(in crate::graphics::guest_shaders) async fn admit_inputs_ordered(

@@ -78,20 +78,32 @@ impl Cut<'_> {
         }
         let is_raw = matches!(plane, OwnerPlane::Raw);
         let admit_gen = self.state.replicas.admit_gen();
-        if is_raw && invalidate_words {
-            let mru = &mut self.state.last_raw_writes;
-            if let Some(pos) = mru
-                .iter()
-                .position(|&(lo, hi, g)| g == admit_gen && lo <= range.start && range.end <= hi)
-            {
-                if pos > 0 {
-                    mru[..=pos].rotate_right(1);
-                }
+        let rw_epoch = if is_raw && invalidate_words {
+            let epoch = self.state.raw_write_epoch_for(admit_gen);
+            let set_idx = (((range.start >> 12) ^ (range.start >> 21)) as usize) & 31;
+            let set = &mut self.state.raw_write_cache[set_idx];
+            if set[0].2 == epoch && set[0].0 <= range.start && range.end <= set[0].1 {
                 return;
             }
-        } else if !is_raw {
-            self.state.clear_raw_write_mru();
-        }
+            if set[1].2 == epoch && set[1].0 <= range.start && range.end <= set[1].1 {
+                set.swap(0, 1);
+                return;
+            }
+            let spans = &mut self.state.raw_write_spans;
+            if spans[0].2 == epoch && spans[0].0 <= range.start && range.end <= spans[0].1 {
+                return;
+            }
+            if spans[1].2 == epoch && spans[1].0 <= range.start && range.end <= spans[1].1 {
+                spans.swap(0, 1);
+                return;
+            }
+            epoch
+        } else {
+            if !is_raw {
+                self.state.clear_raw_write_mru();
+            }
+            0
+        };
         let pool_serial = self.accepted.pool_index.serial_for_range_cached(
             &mut self.state.last_pool,
             range.start,
@@ -122,27 +134,37 @@ impl Cut<'_> {
                 if pool_serial.is_some_and(|s| self.accepted.current.pool_covers_raw(s, &range)) {
                     true
                 } else {
-                    let mru = &mut self.state.accepted_covers_raw_mru;
-                    if let Some(pos) = mru.iter().position(|&(lo, hi, cov)| {
-                        lo < hi
-                            && if cov {
-                                lo <= range.start && range.end <= hi
-                            } else {
-                                lo == range.start && hi == range.end
-                            }
-                    }) {
-                        let entry = mru[pos];
+                    let slot_idx = (((range.start >> 12) ^ (range.start >> 21)) as usize) & 63;
+                    let slot = self.state.accepted_raw_cache[slot_idx];
+                    if slot.2 == 1 && slot.0 <= range.start && range.end <= slot.1 {
+                        true
+                    } else if slot.2 == 2 && slot.0 == range.start && slot.1 == range.end {
+                        false
+                    } else if let Some(pos) = self
+                        .state
+                        .accepted_raw_spans
+                        .iter()
+                        .position(|&(lo, hi)| lo < hi && lo <= range.start && range.end <= hi)
+                    {
                         if pos > 0 {
-                            mru[..=pos].rotate_right(1);
+                            self.state.accepted_raw_spans.swap(0, pos);
                         }
-                        entry.2
+                        true
                     } else {
-                        let (lo, hi, covered) = match self.accepted.current.at_covering(&range) {
+                        let (lo, hi, covered) = match self.accepted.current.at_covering_fast(&range)
+                        {
                             Some((span, OwnerPlane::Raw)) => (span.start, span.end, true),
                             _ => (range.start, range.end, false),
                         };
-                        mru.rotate_right(1);
-                        mru[0] = (lo, hi, covered);
+                        self.state.accepted_raw_cache[slot_idx] =
+                            (lo, hi, if covered { 1 } else { 2 });
+                        if covered {
+                            let spans = &mut self.state.accepted_raw_spans;
+                            spans[3] = spans[2];
+                            spans[2] = spans[1];
+                            spans[1] = spans[0];
+                            spans[0] = (lo, hi);
+                        }
                         covered
                     }
                 }
@@ -179,9 +201,19 @@ impl Cut<'_> {
             );
         }
         if is_raw && invalidate_words {
-            let mru = &mut self.state.last_raw_writes;
-            mru.rotate_right(1);
-            mru[0] = (rec_start, rec_end, admit_gen);
+            let set_idx = (((rec_start >> 12) ^ (rec_start >> 21)) as usize) & 31;
+            let set = &mut self.state.raw_write_cache[set_idx];
+            set[1] = set[0];
+            set[0] = (rec_start, rec_end, rw_epoch);
+            let spans = &mut self.state.raw_write_spans;
+            if rec_end - rec_start >= 4096 || spans[0].2 != rw_epoch {
+                spans[1] = spans[0];
+                spans[0] = (rec_start, rec_end, rw_epoch);
+            }
+            self.state.raw_write_buckets = planes::buckets_or(
+                self.state.raw_write_buckets,
+                planes::range_buckets(rec_start, rec_end),
+            );
         }
     }
 
@@ -266,9 +298,10 @@ impl Cut<'_> {
                                     )
                                     || (point.raw_pools_complete
                                         && !self.accepted.current.has_unmapped_images()
-                                        && point.raw_pools.iter().all(|&serial| {
-                                            self.accepted.current.pool_live_image_count(serial) == 0
-                                        }))
+                                        && self
+                                            .accepted
+                                            .current
+                                            .pools_have_no_live_images(&point.raw_pools))
                                     || point.raw_envelope.as_ref().is_some_and(|env| {
                                         !self.accepted.current.may_have_image(env)
                                     });
@@ -292,9 +325,11 @@ impl Cut<'_> {
                             )
                             || (point.raw_pools_complete
                                 && !self.state.pending.current.has_unmapped_images()
-                                && point.raw_pools.iter().all(|&serial| {
-                                    self.state.pending.current.pool_live_image_count(serial) == 0
-                                }))
+                                && self
+                                    .state
+                                    .pending
+                                    .current
+                                    .pools_have_no_live_images(&point.raw_pools))
                             || point
                                 .raw_envelope
                                 .as_ref()
@@ -451,16 +486,17 @@ impl Cut<'_> {
         let allow_exclusive_skip = raw_writes.is_empty() || writers.is_some();
         match images {
             Images::Point(point, selected) => {
-                point.visit_groups(selected, |group| {
+                point.visit_groups_cached(selected, &self.state.replicas, |group| {
                     cpu_inputs.extend(&group.effect.cpu_inputs);
                     if self.state.replicas.group_ready(group) {
-                        return;
+                        return true;
                     }
                     if allow_exclusive_skip && self.state.replicas.group_exclusive_ready(group) {
                         exclusive_skipped.push(group);
-                        return;
+                        return false;
                     }
                     unready.push(group);
+                    false
                 });
             }
             Images::Single(group) => {
@@ -767,7 +803,14 @@ impl Cut<'_> {
                 if *program_raw_clean && program_summary.is_none_or(|s| s.overlaps_any(ranges)) {
                     *program_raw_clean = false;
                 }
-                self.state.clear_raw_write_mru();
+                if let (Some(first), Some(last)) = (ranges.first(), ranges.last())
+                    && planes::buckets_intersect(
+                        self.state.raw_write_buckets,
+                        planes::range_buckets(first.start, last.end),
+                    )
+                {
+                    self.state.clear_raw_write_mru();
+                }
                 self.state.pending.current.set_disjoint(
                     ranges,
                     OwnerPlane::Image(Arc::new(access.image.clone())),

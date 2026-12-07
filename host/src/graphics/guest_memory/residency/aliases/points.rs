@@ -18,7 +18,7 @@ const SPLIT_THRESHOLD: u64 = 2 * 1024 * 1024;
 pub(super) struct ProgramRawSummary {
     pub raw_buckets: [u64; 4],
     pub raw_chunks: planes::ImageChunkMap,
-    pub raw_pools: smallvec::SmallVec<[u64; 8]>,
+    pub raw_pools: planes::PoolSet,
     pub raw_pools_complete: bool,
     pub has_raw_writes: bool,
     pub raw_envelope: Option<Range<u64>>,
@@ -113,7 +113,7 @@ impl Default for ProgramRawSummary {
         Self {
             raw_buckets: [0; 4],
             raw_chunks: planes::ImageChunkMap::default(),
-            raw_pools: smallvec::SmallVec::new(),
+            raw_pools: planes::PoolSet::default(),
             raw_pools_complete: true,
             has_raw_writes: false,
             raw_envelope: None,
@@ -277,7 +277,7 @@ impl AliasPoints {
         let mut selectors = false;
         let mut program_raw_buckets = [0u64; 4];
         let mut program_raw_chunks = planes::ImageChunkMap::default();
-        let mut program_raw_pools: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::new();
+        let mut program_raw_pools = planes::PoolSet::default();
         let mut program_raw_pools_complete = true;
         let mut program_has_raw_writes = false;
         let mut program_min_addr = u64::MAX;
@@ -331,11 +331,7 @@ impl AliasPoints {
             if !derived.raw_pools_complete {
                 program_raw_pools_complete = false;
             } else if program_raw_pools_complete {
-                for &serial in &derived.raw_pools {
-                    if !program_raw_pools.contains(&serial) {
-                        program_raw_pools.push(serial);
-                    }
-                }
+                program_raw_pools.union_from(&derived.raw_pools);
             }
             has_any_selection |= derived.selection;
             if !has_raw_producers && filtered.raw_producer(derived.index).is_some() {
@@ -532,11 +528,12 @@ impl AliasPoints {
         let access_points = program.access_points();
         let mut rows = Vec::with_capacity(access_points.len());
         let mut selectors = false;
-        let mut meta_iter = metadata.points.into_iter().peekable();
+        let mut meta_points = metadata.points;
+        let mut meta_idx = 0usize;
         let mut last_pool: (u64, u64, u64) = (0, 0, 0);
         let mut program_raw_buckets = [0u64; 4];
         let mut program_raw_chunks = planes::ImageChunkMap::default();
-        let mut program_raw_pools: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::new();
+        let mut program_raw_pools = planes::PoolSet::default();
         let mut program_raw_pools_complete = true;
         let mut program_has_raw_writes = false;
         let mut program_min_addr = u64::MAX;
@@ -548,12 +545,16 @@ impl AliasPoints {
         let mut all_writers_proved = true;
         let mut last_writer_proof: Option<(usize, replicas::WriterProof)> = None;
         for (source_point, point) in access_points.iter().enumerate() {
-            let (point_images, materials, writers_complete) = if meta_iter
-                .peek()
-                .is_some_and(|m| m.source_point == source_point)
+            let (point_images, materials, writers_complete) = if meta_idx < meta_points.len()
+                && meta_points[meta_idx].source_point == source_point
             {
-                let m = meta_iter.next().unwrap();
-                (m.images, m.materials, m.writers_complete)
+                let m = &mut meta_points[meta_idx];
+                meta_idx += 1;
+                (
+                    m.images.take(),
+                    std::mem::take(&mut m.materials),
+                    m.writers_complete,
+                )
             } else {
                 (None, Vec::new(), true)
             };
@@ -565,7 +566,7 @@ impl AliasPoints {
                         .any(|group| group.material.ordered_count() != 0);
                 selectors |= word_selectors;
                 let mut raw_buckets = [0u64; 4];
-                let mut raw_pools: smallvec::SmallVec<[u64; 4]> = smallvec::SmallVec::new();
+                let mut raw_pools = planes::PoolSet::default();
                 let mut raw_chunks = planes::ImageChunkMap::default();
                 let mut raw_pools_complete = true;
                 let mut has_raw_writes = false;
@@ -617,9 +618,7 @@ impl AliasPoints {
                                 if let Some(serial) =
                                     lookup_pool(pool_phys, &mut last_pool, start, end)
                                 {
-                                    if !raw_pools.contains(&serial) {
-                                        raw_pools.push(serial);
-                                    }
+                                    raw_pools.insert(serial);
                                 } else {
                                     raw_pools_complete = false;
                                 }
@@ -638,11 +637,7 @@ impl AliasPoints {
                 if !raw_pools_complete {
                     program_raw_pools_complete = false;
                 } else if program_raw_pools_complete {
-                    for &serial in &raw_pools {
-                        if !program_raw_pools.contains(&serial) {
-                            program_raw_pools.push(serial);
-                        }
-                    }
+                    program_raw_pools.union_from(&raw_pools);
                 }
                 let raw_envelope = (min_addr < max_addr).then_some(min_addr..max_addr);
                 let mut derived = AliasPoint {
@@ -1151,21 +1146,19 @@ fn collect_launch_raw_footprint(
     pool_phys: &[(u64, u64, u64)],
     last_pool: &mut (u64, u64, u64),
     raw_chunks: &mut planes::ImageChunkMap,
-    raw_pools: &mut smallvec::SmallVec<[u64; 4]>,
+    raw_pools: &mut planes::PoolSet,
     raw_pools_complete: &mut bool,
     program_raw_spans: &mut smallvec::SmallVec<[Range<u64>; 8]>,
     program_raw_spans_complete: &mut bool,
 ) {
     let mut pools_resolved = physical.visit_launch_pool_serials(|serial| {
-        if !raw_pools.contains(&serial) {
-            raw_pools.push(serial);
-        }
+        raw_pools.insert(serial);
         true
     });
     if !pools_resolved {
         raw_pools.clear();
         if let Some(serial) = lookup_pool(pool_phys, last_pool, env.start, env.end) {
-            raw_pools.push(serial);
+            raw_pools.insert(serial);
             pools_resolved = true;
         }
     }
@@ -1217,9 +1210,7 @@ fn collect_launch_raw_footprint(
             let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) else {
                 return false;
             };
-            if !raw_pools.contains(&serial) {
-                raw_pools.push(serial);
-            }
+            raw_pools.insert(serial);
             if *program_raw_spans_complete {
                 if end.saturating_sub(start) > SPLIT_THRESHOLD {
                     *program_raw_spans_complete = false;
@@ -1261,9 +1252,7 @@ fn collect_launch_raw_footprint(
         }
         if !pools_resolved && *raw_pools_complete {
             if let Some(serial) = lookup_pool(pool_phys, last_pool, start, end) {
-                if !raw_pools.contains(&serial) {
-                    raw_pools.push(serial);
-                }
+                raw_pools.insert(serial);
             } else {
                 *raw_pools_complete = false;
             }
@@ -1357,6 +1346,7 @@ impl Entries {
                     materials.push(Bound {
                         material: dir.clone(),
                         effects: product.effects,
+                        read_cache: product.read_cache,
                         qualifier,
                     });
                 }

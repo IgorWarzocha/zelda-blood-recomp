@@ -79,35 +79,50 @@ mod abi {
 }
 mod buffers {
     //! Buffer wrappers and queries use the buffer directory independently of queue issue.
-    use super::{Call, Deferred, Owners};
+    use super::{Call, Deferred, Owners, guest_memory::BufferOp};
     use crate::{active, fault::BootFault};
 
-    pub(super) fn invoke(
+    #[inline]
+    pub(super) fn invoke_op(
         cpu: &mut cpu::Cpu,
         owners: &Owners,
-        name: &str,
+        op: BufferOp,
         can_retry: bool,
     ) -> Result<Option<Deferred>, BootFault> {
-        if name == "nvnBufferSetDebugLabel" {
-            return Ok(None);
+        // Pool retirement/remapping retains the original writer. Keep this short
+        // read lease through the wrapper transaction; uncontended fast path stays
+        // completely lock-free on this thread's cache-line-padded metadata shard.
+        if let Some(_metadata) = owners.metadata.try_read_ref()? {
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry,
+            };
+            owners.buffers.invoke_op(&mut call, op)?;
+            return Ok(call.deferred);
         }
+        invoke_op_contended(cpu, owners, op, can_retry)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invoke_op_contended(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        op: BufferOp,
+        can_retry: bool,
+    ) -> Result<Option<Deferred>, BootFault> {
         crate::native_threads::with_host_owners(cpu, |cpu| {
-            // Pool retirement/remapping retains the original writer. Keep this short
-            // read lease through the wrapper transaction, including owner acquisition.
-            // A contended writer or directory releases the original vCPU grant.
-            let _metadata = match owners.metadata.try_read()? {
-                Some(read) => read,
-                None => {
-                    let workers = active::with_rest(|rest| rest.workers.clone());
-                    workers.wait_host_once(cpu, || owners.metadata.read())?
-                }
+            let _metadata = {
+                let workers = active::with_rest(|rest| rest.workers.clone());
+                workers.wait_host_once(cpu, || owners.metadata.read())?
             };
             let mut call = Call {
                 cpu,
                 deferred: None,
                 can_retry,
             };
-            owners.buffers.invoke(&mut call, name)?;
+            owners.buffers.invoke_op(&mut call, op)?;
             Ok(call.deferred)
         })
     }
@@ -176,14 +191,7 @@ mod descriptors {
             debug_assert!(handled);
             return Ok(call.deferred);
         }
-        let fast = crate::native_threads::with_host_owners(cpu, |cpu| {
-            let _metadata = match owners.metadata.try_read()? {
-                Some(read) => read,
-                None => {
-                    let workers = active::with_rest(|rest| rest.workers.clone());
-                    workers.wait_host_once(cpu, || owners.metadata.read())?
-                }
-            };
+        let fast = if let Some(_metadata) = owners.metadata.try_read_ref()? {
             let mut call = Call {
                 cpu,
                 deferred: None,
@@ -193,8 +201,27 @@ mod descriptors {
                 owners
                     .descriptors
                     .try_invoke(&owners.pools, &owners.textures, &mut call, name)?;
-            Ok(handled.then_some(call.deferred))
-        })?;
+            handled.then_some(call.deferred)
+        } else {
+            crate::native_threads::with_host_owners(cpu, |cpu| {
+                let _metadata = {
+                    let workers = active::with_rest(|rest| rest.workers.clone());
+                    workers.wait_host_once(cpu, || owners.metadata.read())?
+                };
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry,
+                };
+                let handled = owners.descriptors.try_invoke(
+                    &owners.pools,
+                    &owners.textures,
+                    &mut call,
+                    name,
+                )?;
+                Ok(handled.then_some(call.deferred))
+            })?
+        };
         match fast {
             Some(deferred) => Ok(deferred),
             None => admit_gpu(cpu, owners, can_retry, |gpu, call| {
@@ -402,7 +429,7 @@ mod texture_initialization {
 
     pub(super) fn invoke(
         cpu: &mut cpu::Cpu,
-        device: &SharedDevice,
+        device: &Owners,
         can_retry: bool,
     ) -> Result<Option<Deferred>, BootFault> {
         let builder = guest_memory::UnpackagedTexture::capture(&Call {
@@ -422,13 +449,19 @@ mod texture_initialization {
         // Consume the exact builder whose missing package was established above.
         // Unpackaged initialization reads only PoolObjects and publishes to
         // TextureObjects under a short metadata read lease, off owners.gpu.
+        if let Some(_metadata) = device.metadata.try_read_ref()? {
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry,
+            };
+            builder.initialize_shared(&device.pools, &device.textures, &mut call)?;
+            return Ok(call.deferred);
+        }
         crate::native_threads::with_host_owners(cpu, |cpu| {
-            let _metadata = match device.metadata.try_read()? {
-                Some(read) => read,
-                None => {
-                    let workers = active::with_rest(|rest| rest.workers.clone());
-                    workers.wait_host_once(cpu, || device.metadata.read())?
-                }
+            let _metadata = {
+                let workers = active::with_rest(|rest| rest.workers.clone());
+                workers.wait_host_once(cpu, || device.metadata.read())?
             };
             let mut call = Call {
                 cpu,
@@ -733,136 +766,204 @@ fn with_memory<T>(
     active::with_space(body).map_err(|detail| BootFault::Memory { detail })
 }
 
+#[inline]
+fn sdk_trace_configured() -> bool {
+    static CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CONFIGURED.get_or_init(platform::frame_trace::configured)
+}
+
+pub(super) fn entry(meta: &'static ProcMeta, cpu: *mut cpu::Cpu) {
+    super::run(cpu, |cpu| invoke(meta, cpu));
+}
+
 pub(super) fn invoke(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-    let _call =
-        platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={}", meta.name));
-    invoke_checked(meta, cpu).map_err(|error| match error {
+    let result = if sdk_trace_configured() {
+        let _call =
+            platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={}", meta.name));
+        invoke_checked(meta, cpu)
+    } else {
+        invoke_checked(meta, cpu)
+    };
+    if let Err(error) = result {
+        return Err(format_sdk_error(meta.name, cpu, error));
+    }
+    Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn format_sdk_error(name: &'static str, cpu: &cpu::Cpu, error: BootFault) -> BootFault {
+    match error {
         BootFault::Graphics { detail } => BootFault::Graphics {
             detail: format!(
                 "nvn::{}, lr={:#x}, x0..x7={:#x?}: {detail}",
-                meta.name,
+                name,
                 cpu.x[30],
                 &cpu.x[..8],
             ),
         },
         other => other,
-    })
+    }
 }
 
 fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     let owner = meta.owner;
     let name = meta.name;
     cpu_inputs::prepare_sdk(cpu, meta.sdk_input)?;
-    if matches!(
-        owner,
-        Owner::Device | Owner::Sampler | Owner::StateObject | Owner::ResourceAbi
-    ) {
-        let mut call = Call {
-            cpu,
-            deferred: None,
-            can_retry: false,
-        };
-        let handled = match owner {
-            Owner::Device => abi::invoke(name, &mut call)?,
-            Owner::Sampler => guest_shaders::invoke_sampler(&mut call, name)?,
-            Owner::StateObject => guest_commands::invoke_state_object(&mut call, name)?,
-            Owner::ResourceAbi => guest_memory::invoke_abi(&mut call, name)?,
-            _ => unreachable!(),
-        };
-        return handled.then_some(()).ok_or_else(unsupported);
-    }
-    if matches!(owner, Owner::Unsupported) {
-        return Err(unsupported());
-    }
-    let device = active::with_rest(|rest| rest.native_graphics.clone());
-    if meta.special == SpecialProc::QueueSubmitCommands {
-        let address = cpu.x[0];
-        let selected = guest_commands::Prepared::select(
-            &device.lists,
-            &Call {
-                cpu,
-                deferred: None,
-                can_retry: false,
-            },
-        )?;
-        // Resolving a GPU-guarded operand may require the device worker.
-        // Retain the selected lists but hold neither SDK owner while reading.
-        let prepared = selected.snapshot(&mut Call {
-            cpu,
-            deferred: None,
-            can_retry: false,
-        })?;
-        return submission::accept(cpu, &device, prepared, address);
-    }
-    if matches!(
-        name,
-        "nvnMemoryPoolFlushMappedRange"
-            | "nvnMemoryPoolInvalidateMappedRange"
-            | "nvnBufferFlushMappedRange"
-            | "nvnBufferInvalidateMappedRange"
-    ) {
-        let handled = crate::native_threads::with_host_owners(cpu, |cpu| {
-            let _metadata = match device.metadata.try_read()? {
-                Some(read) => read,
-                None => {
-                    let workers = active::with_rest(|rest| rest.workers.clone());
-                    workers.wait_host_once(cpu, || device.metadata.read())?
-                }
-            };
+    match owner {
+        Owner::ResourceAbi => {
             let mut call = Call {
                 cpu,
                 deferred: None,
                 can_retry: false,
             };
-            device.buffers.try_mapped_range(&mut call, name)
-        })?;
-        if handled {
-            return Ok(());
+            return guest_memory::invoke_abi_op(&mut call, meta.abi_op, name)?
+                .then_some(())
+                .ok_or_else(unsupported);
         }
-    }
-    if matches!(
-        name,
-        "nvnEventBuilderSetDefaults"
-            | "nvnEventBuilderSetStorage"
-            | "nvnEventBuilderGetMemoryPool"
-            | "nvnEventBuilderGetMemoryOffset"
-            | "nvnEventBuilderGetStorage"
-            | "nvnEventGetMemoryPool"
-            | "nvnEventGetMemoryOffset"
-            | "nvnEventGetValue"
-            | "nvnEventSignal"
-    ) {
-        let handled = crate::native_threads::with_host_owners(cpu, |cpu| {
-            let _metadata = match device.metadata.try_read()? {
-                Some(read) => read,
-                None => {
-                    let workers = active::with_rest(|rest| rest.workers.clone());
-                    workers.wait_host_once(cpu, || device.metadata.read())?
-                }
+        Owner::BufferObject => {
+            if let Some(op) = meta.buffer_op {
+                return match op {
+                    guest_memory::BufferOp::SetDebugLabel => Ok(()),
+                    guest_memory::BufferOp::Finalize => write(cpu.x[0], &[0; 4]),
+                    _ => {
+                        // SAFETY: `Owners` heap allocation outlives the active `Boot` frame.
+                        let device = unsafe { &*active::native_graphics_ptr() };
+                        let deferred = buffers::invoke_op(cpu, device, op, true)?;
+                        debug_assert!(deferred.is_none());
+                        Ok(())
+                    }
+                };
+            }
+        }
+        Owner::Recorder => {
+            // SAFETY: `Owners` heap allocation outlives the active `Boot` frame.
+            let device = unsafe { &*active::native_graphics_ptr() };
+            let Some(deferred) = recording::invoke(cpu, device, meta, true)? else {
+                return Ok(());
             };
+            return finish_deferred(meta, cpu, device, deferred);
+        }
+        Owner::StateObject => {
             let mut call = Call {
                 cpu,
                 deferred: None,
                 can_retry: false,
             };
-            guest_commands::try_fast_event(&device.events, &device.queue_wake, &mut call, name)
-        })?;
-        if handled {
-            return Ok(());
+            return guest_commands::invoke_state_object(&mut call, name)?
+                .then_some(())
+                .ok_or_else(unsupported);
         }
+        Owner::Device => {
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry: false,
+            };
+            return abi::invoke(name, &mut call)?
+                .then_some(())
+                .ok_or_else(unsupported);
+        }
+        Owner::Sampler => {
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry: false,
+            };
+            return guest_shaders::invoke_sampler(&mut call, name)?
+                .then_some(())
+                .ok_or_else(unsupported);
+        }
+        Owner::Unsupported => return Err(unsupported()),
+        _ => {}
+    }
+    // SAFETY: `Owners` heap allocation outlives the active `Boot` frame.
+    let device = unsafe { &*active::native_graphics_ptr() };
+    match meta.special {
+        SpecialProc::QueueSubmitCommands => {
+            let shared = active::with_rest(|rest| rest.native_graphics.clone());
+            let address = cpu.x[0];
+            let selected = guest_commands::Prepared::select(
+                &shared.lists,
+                &Call {
+                    cpu,
+                    deferred: None,
+                    can_retry: false,
+                },
+            )?;
+            // Resolving a GPU-guarded operand may require the device worker.
+            // Retain the selected lists but hold neither SDK owner while reading.
+            let prepared = selected.snapshot(&mut Call {
+                cpu,
+                deferred: None,
+                can_retry: false,
+            })?;
+            return submission::accept(cpu, &shared, prepared, address);
+        }
+        SpecialProc::MappedRange => {
+            let handled = if let Some(_metadata) = device.metadata.try_read_ref()? {
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry: false,
+                };
+                device.buffers.try_mapped_range(&mut call, name)?
+            } else {
+                crate::native_threads::with_host_owners(cpu, |cpu| {
+                    let _metadata = {
+                        let workers = active::with_rest(|rest| rest.workers.clone());
+                        workers.wait_host_once(cpu, || device.metadata.read())?
+                    };
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry: false,
+                    };
+                    device.buffers.try_mapped_range(&mut call, name)
+                })?
+            };
+            if handled {
+                return Ok(());
+            }
+        }
+        SpecialProc::FastEvent => {
+            let handled = if let Some(_metadata) = device.metadata.try_read_ref()? {
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry: false,
+                };
+                guest_commands::try_fast_event(&device.events, &device.queue_wake, &mut call, name)?
+            } else {
+                crate::native_threads::with_host_owners(cpu, |cpu| {
+                    let _metadata = {
+                        let workers = active::with_rest(|rest| rest.workers.clone());
+                        workers.wait_host_once(cpu, || device.metadata.read())?
+                    };
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry: false,
+                    };
+                    guest_commands::try_fast_event(
+                        &device.events,
+                        &device.queue_wake,
+                        &mut call,
+                        name,
+                    )
+                })?
+            };
+            if handled {
+                return Ok(());
+            }
+        }
+        _ => {}
     }
     let mut retry = false;
     loop {
-        let deferred = if name == "nvnQueuePresentTexture" {
+        let deferred = if meta.special == SpecialProc::QueuePresentTexture {
             let progress = active::with_rest(|rest| rest.workers.graphics_progress().clone());
-            let fast = crate::native_threads::with_host_owners(cpu, |cpu| {
-                let _metadata = match device.metadata.try_read()? {
-                    Some(read) => read,
-                    None => {
-                        let workers = active::with_rest(|rest| rest.workers.clone());
-                        workers.wait_host_once(cpu, || device.metadata.read())?
-                    }
-                };
+            let fast = if let Some(_metadata) = device.metadata.try_read_ref()? {
                 let mut call = Call {
                     cpu,
                     deferred: None,
@@ -877,75 +978,110 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
                     &mut call,
                     &progress,
                 )?;
-                Ok(handled.then_some(call.deferred))
-            })?;
+                handled.then_some(call.deferred)
+            } else {
+                crate::native_threads::with_host_owners(cpu, |cpu| {
+                    let _metadata = {
+                        let workers = active::with_rest(|rest| rest.workers.clone());
+                        workers.wait_host_once(cpu, || device.metadata.read())?
+                    };
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry: !retry,
+                    };
+                    let handled = native_window::try_enqueue_shared(
+                        &device.windows,
+                        &device.present_pending,
+                        &device.present_inbox,
+                        &device.queue_wake,
+                        device.has_closing_pools.load(Ordering::Acquire),
+                        &mut call,
+                        &progress,
+                    )?;
+                    Ok(handled.then_some(call.deferred))
+                })?
+            };
             match fast {
                 Some(deferred) => deferred,
-                None => admit_gpu(cpu, &device, !retry, |gpu, call| {
+                None => admit_gpu(cpu, device, !retry, |gpu, call| {
                     gpu.dispatch(owner, name, call)
                 })?,
             }
-        } else if matches!(owner, Owner::Recorder) {
-            recording::invoke(cpu, &device, meta, !retry)?
         } else if matches!(owner, Owner::NativeRecorder) {
-            recording::invoke_native(cpu, &device, meta, !retry)?
-        } else if matches!(owner, Owner::BufferObject) {
-            buffers::invoke(cpu, &device, name, !retry)?
+            recording::invoke_native(cpu, device, meta, !retry)?
         } else if matches!(owner, Owner::TextureObject) {
-            textures::invoke(cpu, &device, name, !retry)?
+            textures::invoke(cpu, device, name, !retry)?
         } else if matches!(owner, Owner::DescriptorPool) {
-            descriptors::invoke(cpu, &device, name, !retry)?
+            descriptors::invoke(cpu, device, name, !retry)?
         } else if meta.special == SpecialProc::TextureInitialize {
-            texture_initialization::invoke(cpu, &device, !retry)?
+            texture_initialization::invoke(cpu, device, !retry)?
         } else if meta.mutation_required {
-            mutation::invoke(cpu, &device, owner, name, !retry)?
+            mutation::invoke(cpu, device, owner, name, !retry)?
         } else {
-            admit_gpu(cpu, &device, !retry, |gpu, call| {
+            admit_gpu(cpu, device, !retry, |gpu, call| {
                 gpu.dispatch(owner, name, call)
             })?
         };
-        match deferred {
+        if !run_deferred(cpu, deferred)? {
+            return Ok(());
+        }
+        retry = true;
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn finish_deferred(
+    meta: &'static ProcMeta,
+    cpu: &mut cpu::Cpu,
+    device: &Owners,
+    mut deferred: Deferred,
+) -> Result<(), BootFault> {
+    loop {
+        if !run_deferred(cpu, Some(deferred))? {
+            return Ok(());
+        }
+        match recording::invoke(cpu, device, meta, false)? {
             None => return Ok(()),
-            Some(Deferred::Callback {
-                address,
-                args,
-                retry: again,
-            }) => {
-                let (x, v) = (cpu.x, cpu.v);
-                crate::enter::call_guest(cpu, address, &args)?;
-                // NVN's callback calling convention is not the outer SDK call's.
-                cpu.x = x;
-                cpu.v = v;
-                if !again {
-                    return Ok(());
-                }
-                retry = true;
+            Some(next) => deferred = next,
+        }
+    }
+}
+
+fn run_deferred(cpu: &mut cpu::Cpu, deferred: Option<Deferred>) -> Result<bool, BootFault> {
+    match deferred {
+        None => Ok(false),
+        Some(Deferred::Callback {
+            address,
+            args,
+            retry: again,
+        }) => {
+            let (x, v) = (cpu.x, cpu.v);
+            crate::enter::call_guest(cpu, address, &args)?;
+            // NVN's callback calling convention is not the outer SDK call's.
+            cpu.x = x;
+            cpu.v = v;
+            Ok(again)
+        }
+        Some(Deferred::Host { body, retry: again }) => {
+            let workers = active::with_rest(|rest| rest.workers.clone());
+            if let Some(result) = workers.wait_host_once(cpu, body)? {
+                cpu.x[0] = result;
             }
-            Some(Deferred::Host { body, retry: again }) => {
-                let workers = active::with_rest(|rest| rest.workers.clone());
-                if let Some(result) = workers.wait_host_once(cpu, body)? {
-                    cpu.x[0] = result;
-                }
-                if !again {
-                    return Ok(());
-                }
-                retry = true;
+            Ok(again)
+        }
+        Some(Deferred::Poll {
+            body,
+            deadline,
+            retry: again,
+        }) => {
+            let workers = active::with_rest(|rest| rest.workers.clone());
+            let result = workers.wait_host_notified(cpu, deadline, body)?;
+            if !again && let Some(result) = result {
+                cpu.x[0] = result;
             }
-            Some(Deferred::Poll {
-                body,
-                deadline,
-                retry: again,
-            }) => {
-                let workers = active::with_rest(|rest| rest.workers.clone());
-                let result = workers.wait_host_notified(cpu, deadline, body)?;
-                if !again {
-                    if let Some(result) = result {
-                        cpu.x[0] = result;
-                    }
-                    return Ok(());
-                }
-                retry = true;
-            }
+            Ok(again)
         }
     }
 }
@@ -988,7 +1124,7 @@ pub(in crate::graphics) fn lock_worker_device(
 }
 
 pub(super) fn lock_gpu_fair(
-    owner: &SharedDevice,
+    owner: &Owners,
 ) -> Result<std::sync::MutexGuard<'_, GuestDevice>, BootFault> {
     owner.gpu_fairness.lock(&owner.gpu)
 }

@@ -40,16 +40,57 @@ mod direct_coherent {
         receipt: nvn::Submission,
         min_start: u64,
         max_end: u64,
+        buckets: [u64; 4],
         ranges: Vec<Range<u64>>,
     }
 
     #[derive(Default)]
     struct Registry {
-        pools: BTreeMap<u64, DirectPool>,
+        /// Sorted by `phys_start` for cache-friendly lookup without `BTreeMap` pointer chasing.
+        pools: Vec<(u64, DirectPool)>,
         /// CPU guest_start -> (guest_end, phys_start) for O(log P) CPU-address queries.
         cpu_pools: BTreeMap<u64, (u64, u64)>,
         image_shadows: Intervals<()>,
+        image_shadow_buckets: [u64; 4],
         in_flight: Vec<InFlightShadow>,
+        in_flight_min: u64,
+        in_flight_max: u64,
+        in_flight_buckets: [u64; 4],
+    }
+
+    #[inline]
+    fn range_buckets(start: u64, end: u64) -> [u64; 4] {
+        if start >= end {
+            return [0; 4];
+        }
+        const SHIFT: u32 = 24;
+        let first = start >> SHIFT;
+        let last = (end - 1) >> SHIFT;
+        if first == last {
+            let idx = (first & 255) as usize;
+            let mut mask = [0u64; 4];
+            mask[idx >> 6] = 1u64 << (idx & 63);
+            return mask;
+        }
+        if last - first >= 255 {
+            return [u64::MAX; 4];
+        }
+        let mut mask = [0u64; 4];
+        for b in first..=last {
+            let idx = (b & 255) as usize;
+            mask[idx >> 6] |= 1u64 << (idx & 63);
+        }
+        mask
+    }
+
+    #[inline]
+    fn buckets_or(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+        [a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]]
+    }
+
+    #[inline]
+    fn buckets_intersect(a: [u64; 4], b: [u64; 4]) -> bool {
+        ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0
     }
 
     static POOL_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -94,7 +135,45 @@ mod direct_coherent {
 
     impl Registry {
         #[inline]
-        fn sync_shadow_count(&self) {
+        fn find_pool(&self, bda: u64) -> Option<(u64, &DirectPool)> {
+            let slice = self.pools.as_slice();
+            if slice.is_empty() {
+                return None;
+            }
+            let pos = if slice.len() <= 8 {
+                let mut idx = 0;
+                while idx < slice.len() && slice[idx].0 <= bda {
+                    idx += 1;
+                }
+                idx
+            } else {
+                slice.partition_point(|&(start, _)| start <= bda)
+            };
+            let idx = pos.checked_sub(1)?;
+            let (start, ref pool) = slice[idx];
+            Some((start, pool))
+        }
+
+        fn rebuild_in_flight_summary(&mut self) {
+            let mut min = u64::MAX;
+            let mut max = 0u64;
+            let mut buckets = [0u64; 4];
+            for b in &self.in_flight {
+                min = min.min(b.min_start);
+                max = max.max(b.max_end);
+                buckets = buckets_or(buckets, b.buckets);
+            }
+            self.in_flight_min = min;
+            self.in_flight_max = max;
+            self.in_flight_buckets = buckets;
+        }
+
+        #[inline]
+        fn sync_shadow_count(&mut self) {
+            if !self.image_shadows.any() {
+                self.image_shadow_buckets = [0; 4];
+            }
+            self.rebuild_in_flight_summary();
             let has_in_flight = !self.in_flight.is_empty();
             IN_FLIGHT_COUNT.store(usize::from(has_in_flight), Ordering::Release);
             SHADOW_COUNT.store(
@@ -179,17 +258,20 @@ mod direct_coherent {
         let guest_end = guest_start.saturating_add(size);
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.remove_range(&(phys_start..phys_end));
-        if let Some(old) = guard.pools.insert(
-            phys_start,
-            DirectPool {
-                phys_end,
-                guest_start,
-                view,
-            },
-        ) {
-            guard.cpu_pools.remove(&old.guest_start);
-        } else {
-            POOL_COUNT.fetch_add(1, Ordering::Release);
+        let pool = DirectPool {
+            phys_end,
+            guest_start,
+            view,
+        };
+        match guard.pools.binary_search_by_key(&phys_start, |&(s, _)| s) {
+            Ok(idx) => {
+                let old = std::mem::replace(&mut guard.pools[idx].1, pool);
+                guard.cpu_pools.remove(&old.guest_start);
+            }
+            Err(idx) => {
+                guard.pools.insert(idx, (phys_start, pool));
+                POOL_COUNT.fetch_add(1, Ordering::Release);
+            }
         }
         guard.cpu_pools.insert(guest_start, (guest_end, phys_start));
     }
@@ -200,7 +282,11 @@ mod direct_coherent {
         }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.remove_range(&phys_range);
-        if let Some(old) = guard.pools.remove(&phys_range.start) {
+        if let Ok(idx) = guard
+            .pools
+            .binary_search_by_key(&phys_range.start, |&(s, _)| s)
+        {
+            let (_, old) = guard.pools.remove(idx);
             guard.cpu_pools.remove(&old.guest_start);
             POOL_COUNT.fetch_sub(1, Ordering::Release);
         }
@@ -219,10 +305,15 @@ mod direct_coherent {
         }
         let min_start = ranges.first().unwrap().start;
         let max_end = ranges.last().unwrap().end;
+        let mut buckets = [0u64; 4];
+        for r in ranges.iter() {
+            buckets = buckets_or(buckets, range_buckets(r.start, r.end));
+        }
         let batch = InFlightShadow {
             receipt,
             min_start,
             max_end,
+            buckets,
             ranges: std::mem::take(ranges),
         };
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
@@ -241,8 +332,13 @@ mod direct_coherent {
         if ranges.is_empty() {
             return;
         }
+        let mut buckets = [0u64; 4];
+        for r in ranges.iter() {
+            buckets = buckets_or(buckets, range_buckets(r.start, r.end));
+        }
         let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
         guard.image_shadows.set_disjoint(ranges, ());
+        guard.image_shadow_buckets = buckets_or(guard.image_shadow_buckets, buckets);
         guard.sync_shadow_count();
     }
 
@@ -303,9 +399,7 @@ mod direct_coherent {
         };
         let guard = registry().read().unwrap_or_else(|e| e.into_inner());
         guard
-            .pools
-            .range(..=bda)
-            .next_back()
+            .find_pool(bda)
             .is_some_and(|(_, pool)| end <= pool.phys_end)
     }
 
@@ -371,9 +465,20 @@ mod direct_coherent {
         in_flight
     }
 
+    #[inline]
     fn shadowed(guard: &Registry, range: Range<u64>) -> (bool, bool) {
-        if guard.image_shadows.any_overlap(range.clone()) {
+        let q_buckets = range_buckets(range.start, range.end);
+        if buckets_intersect(guard.image_shadow_buckets, q_buckets)
+            && guard.image_shadows.any_overlap(range.clone())
+        {
             return (true, false);
+        }
+        if guard.in_flight.is_empty()
+            || range.end <= guard.in_flight_min
+            || range.start >= guard.in_flight_max
+            || !buckets_intersect(guard.in_flight_buckets, q_buckets)
+        {
+            return (false, false);
         }
         let mut saw_completed = false;
         for batch in guard.in_flight.iter().rev() {
@@ -383,6 +488,7 @@ mod direct_coherent {
             }
             if range.end > batch.min_start
                 && range.start < batch.max_end
+                && buckets_intersect(batch.buckets, q_buckets)
                 && overlaps_sorted(&batch.ranges, &range)
             {
                 if batch.receipt.completed().unwrap_or(false) {
@@ -403,7 +509,7 @@ mod direct_coherent {
         let mut saw_completed = false;
         let word = {
             let guard = registry().read().unwrap_or_else(|e| e.into_inner());
-            let (&start, pool) = guard.pools.range(..=bda).next_back()?;
+            let (start, pool) = guard.find_pool(bda)?;
             if end > pool.phys_end {
                 return None;
             }
@@ -432,7 +538,7 @@ mod direct_coherent {
         let mut saw_completed = false;
         let ok = {
             let guard = registry().read().unwrap_or_else(|e| e.into_inner());
-            let Some((&start, pool)) = guard.pools.range(..=bda).next_back() else {
+            let Some((start, pool)) = guard.find_pool(bda) else {
                 return false;
             };
             if end > pool.phys_end {
@@ -451,6 +557,123 @@ mod direct_coherent {
             guard.prune_completed();
         }
         ok
+    }
+
+    /// Batch-verify strided direct-coherent spans and expected `(bda, word)` pairs
+    /// under a single `registry().read()` lock acquisition. Returns:
+    /// - `Some(true)` if all checked entries matched directly
+    /// - `Some(false)` if any strided span failed or any direct-read word mismatched
+    /// - `None` if any word was shadowed or outside direct pools (caller falls back to `read_checked`).
+    pub(super) fn verify_direct_batch(
+        pending_words: &Intervals<Option<super::View>>,
+        strided: &[(u64, u32, u64)],
+        words: &[(u64, u32)],
+    ) -> Option<bool> {
+        if POOL_COUNT.load(Ordering::Acquire) == 0 {
+            return strided
+                .is_empty()
+                .then_some(words.is_empty())
+                .and_then(|ok| ok.then_some(true));
+        }
+        let check_shadow = SHADOW_COUNT.load(Ordering::Acquire) != 0;
+        let mut saw_completed = false;
+        let result = {
+            let guard = registry().read().unwrap_or_else(|e| e.into_inner());
+            let mut last_pool: Option<(u64, &DirectPool)> = None;
+            let mut lookup = |addr: u64, end: u64| -> Option<(u64, &DirectPool)> {
+                if let Some((s, p)) = last_pool
+                    && addr >= s
+                    && end <= p.phys_end
+                {
+                    return Some((s, p));
+                }
+                let found = guard.find_pool(addr)?;
+                if end > found.1.phys_end {
+                    return None;
+                }
+                last_pool = Some(found);
+                Some(found)
+            };
+            let mut outcome = Some(true);
+            for &(physical, step, count) in strided {
+                if count == 0 {
+                    continue;
+                }
+                let Some(last_off) = (count - 1).checked_mul(u64::from(step)) else {
+                    outcome = Some(false);
+                    break;
+                };
+                let Some(end) = physical
+                    .checked_add(last_off)
+                    .and_then(|v| v.checked_add(4))
+                else {
+                    outcome = Some(false);
+                    break;
+                };
+                if pending_words.any_overlap(physical..end) {
+                    outcome = Some(false);
+                    break;
+                }
+                let Some((start, pool)) = lookup(physical, end) else {
+                    outcome = Some(false);
+                    break;
+                };
+                let base_off = physical - start;
+                if base_off
+                    .checked_add(last_off)
+                    .and_then(|v| v.checked_add(4))
+                    .is_none_or(|v| v > pool.view.size())
+                {
+                    outcome = Some(false);
+                    break;
+                }
+                if check_shadow {
+                    let (is_shadowed, completed) = shadowed(&guard, physical..end);
+                    saw_completed |= completed;
+                    if is_shadowed {
+                        outcome = Some(false);
+                        break;
+                    }
+                }
+            }
+            if outcome == Some(true) {
+                for &(bda, expected) in words {
+                    let Some(end) = bda.checked_add(4) else {
+                        outcome = Some(false);
+                        break;
+                    };
+                    if pending_words.any_overlap(bda..end) {
+                        outcome = None;
+                        break;
+                    }
+                    let Some((start, pool)) = lookup(bda, end) else {
+                        outcome = None;
+                        break;
+                    };
+                    if check_shadow {
+                        let (is_shadowed, completed) = shadowed(&guard, bda..end);
+                        saw_completed |= completed;
+                        if is_shadowed {
+                            outcome = None;
+                            break;
+                        }
+                    }
+                    let Some(actual) = pool.view.read_u32(bda - start) else {
+                        outcome = None;
+                        break;
+                    };
+                    if actual != expected {
+                        outcome = Some(false);
+                        break;
+                    }
+                }
+            }
+            outcome
+        };
+        if saw_completed && let Ok(mut guard) = registry().try_write() {
+            guard.prune_completed();
+        }
+        result
     }
 
     pub(super) fn visit_direct_strided(
@@ -477,7 +700,7 @@ mod direct_coherent {
         let mut saw_completed = false;
         let ok = {
             let guard = registry().read().unwrap_or_else(|e| e.into_inner());
-            let Some((&start, pool)) = guard.pools.range(..=physical).next_back() else {
+            let Some((start, pool)) = guard.find_pool(physical) else {
                 return false;
             };
             if end > pool.phys_end {
@@ -1042,6 +1265,35 @@ impl SeedRange {
 }
 
 impl Words {
+    /// Batch-verify strided spans and expected `(bda, word)` pairs under one
+    /// `direct_coherent` read-lock acquisition, falling back to `read_checked`
+    /// only when a word is pending, shadowed, or outside direct-coherent pools.
+    pub fn verify_words_and_strided(
+        &self,
+        pending: &Self,
+        loan: &mut WordLoan<'_>,
+        strided: &[(u64, u32, u64)],
+        words: &[(u64, u32)],
+    ) -> bool {
+        if let Some(ok) = direct_coherent::verify_direct_batch(&pending.0, strided, words) {
+            return ok;
+        }
+        for &(phys, step, count) in strided {
+            if !self.visit_direct_strided(pending, phys, step, count, None) {
+                return false;
+            }
+        }
+        for &(bda, expected) in words {
+            let Ok((actual, _)) = self.read_checked(pending, loan, bda) else {
+                return false;
+            };
+            if actual != expected {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Bulk fast path for contiguous strided reads in a direct-coherent pool
     /// with no pending or in-flight/image shadows overlapping `physical..end`.
     /// Returns `false` without invoking `accept` to fall back to `read_checked`.

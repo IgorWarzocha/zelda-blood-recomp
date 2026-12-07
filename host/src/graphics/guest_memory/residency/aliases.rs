@@ -248,7 +248,6 @@ mod state {
     //! Owned ordered effects survive prefix publication without borrowing Resources.
     use super::*;
 
-    #[derive(Default)]
     pub(super) struct CutState {
         pub(super) pending: Pending,
         // Planner-local knowledge of which image representations can be reused
@@ -263,15 +262,45 @@ mod state {
         pub(super) accepted_gap_mru: [(u64, u64); 8],
         pub(super) pending_gap_mru: [(u64, u64); 8],
         pub(super) pending_gap_gen: u64,
-        // 16-entry MRU of `(start, end, covered)` for `accepted.current.covers(&range, &Raw)`.
-        pub(super) accepted_covers_raw_mru: [(u64, u64, bool); 16],
-        // 16-entry MRU of `(start, end, replica_admit_gen)` for already-applied
-        // `OwnerPlane::Raw` + `pending.words = None` writes in this cut.
-        // Cleared whenever any non-Raw plane or non-None word is written to `pending`.
-        pub(super) last_raw_writes: [(u64, u64, u64); 16],
+        // O(1) 64-entry direct-mapped cache + 4-entry large-span MRU for
+        // `accepted.current.covers(&range, &Raw)` (tag: 0=empty, 1=covered, 2=not-covered).
+        pub(super) accepted_raw_cache: [(u64, u64, u8); 64],
+        pub(super) accepted_raw_spans: [(u64, u64); 4],
+        // O(1) 2-way set-associative (32x2 = 64 entries) cache + 2-entry large-span MRU
+        // of `(start, end, epoch)` for already-applied `OwnerPlane::Raw` + `pending.words = None`
+        // writes in this cut. `raw_write_epoch` bumps in O(1) on invalidation or `admit_gen` change.
+        pub(super) raw_write_cache: [[(u64, u64, u64); 2]; 32],
+        pub(super) raw_write_spans: [(u64, u64, u64); 2],
+        pub(super) raw_write_epoch: u64,
+        pub(super) raw_write_admit_gen: u64,
+        pub(super) raw_write_buckets: [u64; 4],
         // 1-entry MRU `(phys_start, phys_end, pool_serial)` for `accepted.pool_index`.
         pub(super) last_pool: (u64, u64, u64),
         pub(super) diag: diag::BridgeDiag,
+    }
+
+    impl Default for CutState {
+        fn default() -> Self {
+            Self {
+                pending: Pending::default(),
+                replicas: replicas::Replicas::default(),
+                words_gen: 0,
+                invalidated_words_overflow: false,
+                invalidated_words_ranges: smallvec::SmallVec::new(),
+                accepted_gap_mru: [(0, 0); 8],
+                pending_gap_mru: [(0, 0); 8],
+                pending_gap_gen: 0,
+                accepted_raw_cache: [(0, 0, 0); 64],
+                accepted_raw_spans: [(0, 0); 4],
+                raw_write_cache: [[(0, 0, 0); 2]; 32],
+                raw_write_spans: [(0, 0, 0); 2],
+                raw_write_epoch: 1,
+                raw_write_admit_gen: 0,
+                raw_write_buckets: [0; 4],
+                last_pool: (0, 0, 0),
+                diag: diag::BridgeDiag::default(),
+            }
+        }
     }
 
     pub(super) struct Cut<'a> {
@@ -314,7 +343,18 @@ mod state {
 
         #[inline]
         pub(super) fn clear_raw_write_mru(&mut self) {
-            self.last_raw_writes = [(0, 0, 0); 16];
+            self.raw_write_epoch = self.raw_write_epoch.wrapping_add(1).max(1);
+            self.raw_write_buckets = [0; 4];
+        }
+
+        #[inline]
+        pub(super) fn raw_write_epoch_for(&mut self, admit_gen: u64) -> u64 {
+            if self.raw_write_admit_gen != admit_gen {
+                self.raw_write_admit_gen = admit_gen;
+                self.raw_write_epoch = self.raw_write_epoch.wrapping_add(1).max(1);
+                self.raw_write_buckets = [0; 4];
+            }
+            self.raw_write_epoch
         }
 
         pub(super) fn finish(mut self) -> (Pending, replicas::Replicas) {

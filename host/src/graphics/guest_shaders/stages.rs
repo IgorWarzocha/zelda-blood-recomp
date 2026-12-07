@@ -118,20 +118,50 @@ impl Cache {
         caps: &nvn::GpuCaps,
         program: Option<&resident::QualificationProgram>,
     ) -> Result<materials::Selected, BootFault> {
+        let source_id = source.identity();
         let key = materials::Key::new_with_words_hash(
-            source.identity(),
+            source_id,
             directory.identities(descriptor_usage),
             words,
             words_hash,
             caps.null_descriptor,
         );
         let catalogues = &self.catalogues;
-        self.selections
-            .select(key, directory.resources.descriptor_scope(), |words| {
+        self.selections.select(
+            key,
+            directory.resources.descriptor_scope(),
+            |template| {
+                let stamps = directory.stamps([descriptor_usage[0], false])?;
+                let texture_witness = stamps[0].as_ref().map(|stamp| stamp.witness());
+                let Some(descriptors) =
+                    template
+                        .scaffold
+                        .refresh(directory, catalogues, texture_witness.as_ref())?
+                else {
+                    return Ok(None);
+                };
+                let Some(class_witnesses) = directory.class_witnesses(template.class_mask)? else {
+                    return Ok(None);
+                };
+                let mut witnesses =
+                    Vec::with_capacity(class_witnesses.len() + template.stable_witnesses.len());
+                witnesses.extend(class_witnesses.iter().cloned());
+                witnesses.extend(template.stable_witnesses.iter().cloned());
+                let material =
+                    resident::Material::from_prepared_plan(descriptors, template.qualify.clone());
+                Ok(Some(materials::BuiltSelection {
+                    material,
+                    witnesses,
+                    class_witnesses: Some(class_witnesses),
+                    wide_template: None,
+                }))
+            },
+            |words| {
                 let witnesses = directory
                     .stamps(descriptor_usage)?
                     .map(|stamp| stamp.map(|stamp| stamp.witness()));
-                let descriptors = Descriptors::select(
+                let (descriptors, scaffold) = Descriptors::select_with_scaffold(
+                    source_id,
                     analysis,
                     words,
                     directory,
@@ -139,15 +169,34 @@ impl Cache {
                     &witnesses,
                     caps.null_descriptor,
                     startup::ShaderCaps::from(caps).sampled_limit,
+                    true,
                 )?;
-                let witnesses =
+                let (witnesses, split) =
                     directory.selection_witnesses(analysis, words, &descriptors, &witnesses)?;
                 let material = match program {
                     Some(program) => resident::Material::new_prepared(descriptors, program, words),
                     None => resident::Material::new(source, descriptors, analysis, words),
                 };
-                Ok((material, witnesses))
-            })
+                let (class_witnesses, wide_template) = match (scaffold, split) {
+                    (Some(scaffold), Some((class_witnesses, stable, class_mask))) => (
+                        Some(class_witnesses),
+                        Some(Arc::new(materials::WideTemplate {
+                            scaffold,
+                            qualify: material.qualification_plan(),
+                            stable_witnesses: stable.into(),
+                            class_mask,
+                        })),
+                    ),
+                    _ => (None, None),
+                };
+                Ok(materials::BuiltSelection {
+                    material,
+                    witnesses,
+                    class_witnesses,
+                    wide_template,
+                })
+            },
+        )
     }
 
     /// Bounded aggregate receipts for ordered stage preparation.

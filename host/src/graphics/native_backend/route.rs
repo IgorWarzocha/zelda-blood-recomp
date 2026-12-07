@@ -1,5 +1,5 @@
 //! Each generated native callback has one SDK owner and compile-time dispatch metadata.
-use super::{cpu_inputs, guest_commands, mutation};
+use super::{cpu_inputs, guest_commands, guest_memory, mutation};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Owner {
@@ -24,6 +24,9 @@ pub(crate) enum Owner {
 pub(crate) enum SpecialProc {
     None,
     QueueSubmitCommands,
+    QueuePresentTexture,
+    MappedRange,
+    FastEvent,
     TextureInitialize,
     DeviceFinalizeCommandHandle,
     CommandBufferInitialize,
@@ -39,6 +42,8 @@ pub(crate) struct ProcMeta {
     pub sdk_input: cpu_inputs::SdkInput,
     pub recorder_input: cpu_inputs::RecorderInput,
     pub special: SpecialProc,
+    pub abi_op: guest_memory::ResourceAbiOp,
+    pub buffer_op: Option<guest_memory::BufferOp>,
     pub recorder_resources: bool,
     pub recorder_event: bool,
     pub recorder_texture: bool,
@@ -50,6 +55,20 @@ pub(crate) const fn proc_meta(name: &'static str) -> ProcMeta {
     let owner = owner(name);
     let special = match name.as_bytes() {
         b"nvnQueueSubmitCommands" => SpecialProc::QueueSubmitCommands,
+        b"nvnQueuePresentTexture" => SpecialProc::QueuePresentTexture,
+        b"nvnMemoryPoolFlushMappedRange"
+        | b"nvnMemoryPoolInvalidateMappedRange"
+        | b"nvnBufferFlushMappedRange"
+        | b"nvnBufferInvalidateMappedRange" => SpecialProc::MappedRange,
+        b"nvnEventBuilderSetDefaults"
+        | b"nvnEventBuilderSetStorage"
+        | b"nvnEventBuilderGetMemoryPool"
+        | b"nvnEventBuilderGetMemoryOffset"
+        | b"nvnEventBuilderGetStorage"
+        | b"nvnEventGetMemoryPool"
+        | b"nvnEventGetMemoryOffset"
+        | b"nvnEventGetValue"
+        | b"nvnEventSignal" => SpecialProc::FastEvent,
         b"nvnTextureInitialize" => SpecialProc::TextureInitialize,
         b"nvnDeviceFinalizeCommandHandle" => SpecialProc::DeviceFinalizeCommandHandle,
         b"nvnCommandBufferInitialize" => SpecialProc::CommandBufferInitialize,
@@ -71,6 +90,14 @@ pub(crate) const fn proc_meta(name: &'static str) -> ProcMeta {
             _ => cpu_inputs::RecorderInput::None,
         },
         special,
+        abi_op: match owner {
+            Owner::ResourceAbi => guest_memory::classify_abi(name),
+            _ => guest_memory::ResourceAbiOp::Unknown,
+        },
+        buffer_op: match owner {
+            Owner::BufferObject => guest_memory::BufferOp::named(name),
+            _ => None,
+        },
         recorder_resources: guest_commands::RecorderResources::owns(name),
         recorder_event: guest_commands::RecorderEvent::owns(name),
         recorder_texture: guest_commands::RecorderOwner::owns_texture(name),

@@ -106,12 +106,85 @@ pub(crate) fn admit_svc_cpu_ranges(
 }
 
 #[track_caller]
+#[inline]
 fn admit_cpu_access(
     cpu: &mut cpu::Cpu,
     reads: &[(u64, u64)],
     writes: &[(u64, u64)],
 ) -> Result<(), BootFault> {
-    admit_wanted(cpu, wanted_ranges(reads, writes)?)
+    if reads.is_empty() && writes.is_empty() {
+        return Ok(());
+    }
+    let may_hit = active::with_rest(|rest| {
+        let Some(guard) = rest.cpu_guard.as_ref() else {
+            return false;
+        };
+        reads
+            .iter()
+            .chain(writes.iter())
+            .any(|&(address, bytes)| bytes != 0 && guard.overlaps_fast(address, bytes))
+    });
+    if !may_hit {
+        return Ok(());
+    }
+    admit_cpu_access_slow(cpu, reads, writes)
+}
+
+#[track_caller]
+#[inline]
+fn admit_cpu_1(cpu: &mut cpu::Cpu, addr: u64, bytes: u64, write: bool) -> Result<(), BootFault> {
+    if !active::overlaps_guarded_fast(addr, bytes) {
+        return Ok(());
+    }
+    if write {
+        admit_cpu_access_slow(cpu, &[], &[(addr, bytes)])
+    } else {
+        admit_cpu_access_slow(cpu, &[(addr, bytes)], &[])
+    }
+}
+
+#[track_caller]
+#[inline]
+fn admit_cpu_rw_same(cpu: &mut cpu::Cpu, addr: u64, bytes: u64) -> Result<(), BootFault> {
+    if !active::overlaps_guarded_fast(addr, bytes) {
+        return Ok(());
+    }
+    admit_cpu_access_slow(cpu, &[(addr, bytes)], &[(addr, bytes)])
+}
+
+#[track_caller]
+#[inline]
+fn admit_cpu_rw(
+    cpu: &mut cpu::Cpu,
+    read_range: (u64, u64),
+    write_range: (u64, u64),
+) -> Result<(), BootFault> {
+    if !active::overlaps_guarded_fast_2(read_range, write_range) {
+        return Ok(());
+    }
+    admit_cpu_access_slow(cpu, &[read_range], &[write_range])
+}
+
+#[track_caller]
+#[inline]
+fn admit_cpu_2_reads(cpu: &mut cpu::Cpu, r0: (u64, u64), r1: (u64, u64)) -> Result<(), BootFault> {
+    if !active::overlaps_guarded_fast_2(r0, r1) {
+        return Ok(());
+    }
+    admit_cpu_access_slow(cpu, &[r0, r1], &[])
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn admit_cpu_access_slow(
+    cpu: &mut cpu::Cpu,
+    reads: &[(u64, u64)],
+    writes: &[(u64, u64)],
+) -> Result<(), BootFault> {
+    let wanted = active::with_space(|memory| Ok(wanted_ranges_in(memory, reads, writes)))
+        .map_err(|detail| BootFault::Memory { detail })?;
+    admit_wanted(cpu, wanted)
 }
 
 /// Capture only after the original SDK owner and argument validation. The
@@ -119,8 +192,20 @@ fn admit_cpu_access(
 pub(super) struct PendingRead(Vec<(u64, u64)>);
 
 impl PendingRead {
+    #[inline]
     pub(super) fn capture(address: u64, bytes: u64) -> Result<Option<Self>, BootFault> {
-        let wanted = wanted_ranges(&[(address, bytes)], &[])?;
+        if !active::overlaps_guarded_fast(address, bytes) {
+            return Ok(None);
+        }
+        Self::capture_slow(address, bytes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn capture_slow(address: u64, bytes: u64) -> Result<Option<Self>, BootFault> {
+        let wanted =
+            active::with_space(|memory| Ok(wanted_ranges_in(memory, &[(address, bytes)], &[])))
+                .map_err(|detail| BootFault::Memory { detail })?;
         Ok((!wanted.is_empty()).then_some(Self(wanted)))
     }
 

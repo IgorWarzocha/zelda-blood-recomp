@@ -281,15 +281,20 @@ impl PhysicalAccesses {
             let mut launch_accepted_buckets = accepted_buckets;
             let mut launch_pending_buckets = pending_buckets;
             if summary.known_complete {
-                if launch_accepted_gen != 0
-                    && (!crate::physical::inputs::buckets_intersect(
+                if launch_accepted_gen != 0 {
+                    if launch.clean_accepted_gen() == launch_accepted_gen {
+                        launch_accepted_gen = 0;
+                        launch_accepted_buckets = [0; 4];
+                    } else if !crate::physical::inputs::buckets_intersect(
                         summary.buckets,
                         launch_accepted_buckets,
                     ) || (summary.has_envelope
-                        && !accepted_may_bridge(summary.min_addr..summary.max_addr)))
-                {
-                    launch_accepted_gen = 0;
-                    launch_accepted_buckets = [0; 4];
+                        && !accepted_may_bridge(summary.min_addr..summary.max_addr))
+                    {
+                        launch.mark_clean_accepted(launch_accepted_gen);
+                        launch_accepted_gen = 0;
+                        launch_accepted_buckets = [0; 4];
+                    }
                 }
                 if launch_pending_buckets != [0; 4]
                     && (!crate::physical::inputs::buckets_intersect(
@@ -304,6 +309,16 @@ impl PhysicalAccesses {
                     return;
                 }
             }
+            let has_pending = launch_pending_buckets != [0; 4];
+            let has_accepted = launch_accepted_gen != 0;
+            let query = crate::physical::inputs::AliasQuery {
+                accepted_gen: launch_accepted_gen,
+                accepted_buckets: launch_accepted_buckets,
+                pending_buckets: launch_pending_buckets,
+                accepted_pools,
+                pending_pools,
+                has_pending,
+            };
             let mut live = |span: &Span, write, bridge| {
                 if let Some(origin) = span.buffer.guest_origin.get() {
                     let value = launch_access(span, write);
@@ -312,20 +327,15 @@ impl PhysicalAccesses {
                     }
                 }
             };
-            for group in launch.input_groups() {
-                group.visit_alias_rows(
-                    launch_accepted_gen,
-                    launch_accepted_buckets,
-                    launch_pending_buckets,
-                    accepted_pools,
-                    pending_pools,
+            let mut any_accepted_hit = false;
+            launch.visit_input_groups(|group| {
+                any_accepted_hit |= group.visit_alias_rows(
+                    &query,
                     &mut accepted_may_bridge,
                     &mut pending_may_bridge,
                     &mut live,
                 );
-            }
-            let has_pending = launch_pending_buckets != [0; 4];
-            let has_accepted = launch_accepted_gen != 0;
+            });
             for operand in launch.buffer_operands() {
                 if let Some(origin) = operand.span.buffer.guest_origin.get() {
                     let write = operand.scope.write;
@@ -349,18 +359,20 @@ impl PhysicalAccesses {
                         let bridge = if operand_accepted || operand_pending {
                             let op_buckets =
                                 crate::physical::inputs::range_buckets(value.address, end);
-                            (operand_pending
+                            let pend_hit = operand_pending
                                 && crate::physical::inputs::buckets_intersect(
                                     op_buckets,
                                     launch_pending_buckets,
                                 )
-                                && pending_may_bridge(value.address..end))
-                                || (operand_accepted
-                                    && crate::physical::inputs::buckets_intersect(
-                                        op_buckets,
-                                        launch_accepted_buckets,
-                                    )
-                                    && accepted_may_bridge(value.address..end))
+                                && pending_may_bridge(value.address..end);
+                            let acc_hit = operand_accepted
+                                && crate::physical::inputs::buckets_intersect(
+                                    op_buckets,
+                                    launch_accepted_buckets,
+                                )
+                                && accepted_may_bridge(value.address..end);
+                            any_accepted_hit |= acc_hit;
+                            pend_hit || acc_hit
                         } else {
                             false
                         };
@@ -369,6 +381,9 @@ impl PhysicalAccesses {
                         }
                     }
                 }
+            }
+            if summary.known_complete && has_accepted && !any_accepted_hit {
+                launch.mark_clean_accepted(launch_accepted_gen);
             }
         } else {
             let has_pending = pending_buckets != [0; 4];
