@@ -31,6 +31,7 @@ impl UnpackagedTexture {
         if offset % geom.alignment != 0 {
             return Err(fault(("unaligned NVN texture", offset, geom.alignment)));
         }
+        pool.ensure_backed(offset, geom.size)?;
         let serial = textures.next_serial()?;
         let external_epoch = textures.external_epoch.load(Ordering::Acquire);
         let space = crate::active::with_rest(|r| r.space.clone());
@@ -137,6 +138,7 @@ impl Resources {
         if offset % geom.alignment != 0 {
             return Err(fault(("unaligned NVN texture", offset, geom.alignment)));
         }
+        pool.ensure_backed(offset, geom.size)?;
         let packaged = u64_at(b, 80);
         let initial = if packaged == 0 {
             None

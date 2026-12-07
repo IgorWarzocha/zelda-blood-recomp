@@ -254,6 +254,7 @@ impl BufferObjects {
         if pool.cpu().is_none() || pool.native.is_none() || x[2] == 0 {
             return Ok(true);
         }
+        pool.ensure_backed(offset + x[1], x[2])?;
         let start = pool.range(offset + x[1], x[2])?;
         if name.contains("Invalidate") {
             let lazy = crate::active::with_rest(|rest| rest.cpu_guard.is_some());

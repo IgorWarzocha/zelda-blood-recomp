@@ -582,6 +582,8 @@ impl SubmitWorker {
                 .collect();
             self.pending_pass_timings = (!timings.is_empty()).then_some(timings);
         }
+        crate::device::submit::ensure_host_import_writes_backed(&samples.programs)?;
+        crate::allocation::host_import::sync_sparse_pools(&self.ctx)?;
         let result = self.enqueue_seed_consumer(
             buffers,
             seed_acquire,

@@ -92,17 +92,13 @@ impl Resources {
                 };
                 fit(x[1], x[2], size)?;
                 if pool.cpu().is_some() && pool.native.is_some() && x[2] != 0 {
+                    pool.ensure_backed(offset + x[1], x[2])?;
                     let start = pool.range(offset + x[1], x[2])?;
                     if name.contains("Invalidate") {
                         self.invalidate_cpu_range(call, start, x[2])?;
                     } else {
-                        self.coherence.upload(
-                            &mut self.aliases,
-                            device,
-                            &pool,
-                            start,
-                            x[2],
-                        )?;
+                        self.coherence
+                            .upload(&mut self.aliases, device, &pool, start, x[2])?;
                     }
                 }
                 None

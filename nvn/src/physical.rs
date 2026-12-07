@@ -208,7 +208,7 @@ impl Pool {
         Ok(PhysicalSlice {
             span: Span {
                 buffer: self.0.clone(),
-                offset,
+                offset: self.0.base_offset + offset,
                 len: size,
             },
             origin: Origin::Anonymous,

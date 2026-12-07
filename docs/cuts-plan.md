@@ -1,7 +1,7 @@
 # Codebase Simplification and Cuts Plan
 
 > **How to use this document in a fresh session**
-> Read `AGENTS.md` and `tools/AGENTS.md` first, then follow the commits in order below. Each commit is self-contained, names the exact files to change or remove, defines its acceptance gate, and must update the [Completed Cuts Ledger](#completed-cuts-ledger) with measured numbers before moving on. Never bundle multiple cuts into one commit, and never start Phase 2 deletions until Phase 1 (`ZELDA_BACKEND=direct`) passes the full Forest visual and FPS gate.
+> Read `AGENTS.md` and `tools/AGENTS.md` first, then follow the commits in order below. Each commit is self-contained, replaces its target subsystem **in-place** (no dual-backend toggle; `legacy-nvn-v1` / git history is the sole rollback), defines its acceptance gate, and must update the [Completed Cuts Ledger](#completed-cuts-ledger) with measured numbers before moving on. Never bundle multiple cuts into one commit.
 
 ---
 
@@ -76,9 +76,9 @@ git tag -a legacy-nvn-v1 -m "Last untouched commit before direct-NVN simplificat
 
 ### Stop / Escalation Rules (for any session executing this plan)
 Stop and report to Igor instead of improvising workarounds if:
-- Any Phase 0 or Phase 2 cut breaks visuals, introduces live shader compiles (`stage_compiles > 0` or `live_pso > 0`), or regresses untraced Forest FPS by `> 2%`.
+- Any commit breaks visuals, introduces live shader compiles (`stage_compiles > 0` or `live_pso > 0`), or regresses untraced Forest FPS by `> 2%` (once a commit lands on `main`).
 - Any pruned stub fires during title, movie, loading, or Forest gameplay.
-- Phase 1 (`ZELDA_BACKEND=direct`) hits a GPU time regression (e.g., from explicit gradients under runtime `tsc_policy`) that exceeds `1.5 ms/f` — measure and report before moving to Phase 2.
+- A change hits a GPU time regression exceeding `1.5 ms/f` — measure and report before proceeding.
 
 ---
 
@@ -127,96 +127,54 @@ Land these first while the current stack is untouched. Each is small, isolated, 
 
 ---
 
-### Phase 1 — Direct Backend Bring-Up (Clean-Slate Alongside Legacy)
+### Direct-NVN Replacement & In-Place Cuts (Commits 4–8)
 
-Build the replacement backend behind `ZELDA_BACKEND=direct` (default remains legacy until Commit 6 passes acceptance). Reuse `vk/`, `ampere-spirv/`, `nvn/{page_table,astc,pipeline,scene,descriptor/sampler}`, `native_window/`, `vi.rs`, and `fsr/`. Keep new direct code cleanly grouped (e.g. `host/src/graphics/direct/` + minimal `nvn` helpers) so Phase 2 can delete legacy directories cleanly.
+Every commit below replaces its subsystem **in-place** and deletes obsolete code immediately (`legacy-nvn-v1` tag / git history is the sole rollback; never carry a dual-backend compatibility flag). Keep `vk/`, `ampere-spirv/`, `nvn/{page_table,astc,pipeline,scene,descriptor/sampler}`, `native_window/`, `vi.rs`, and `fsr/`.
 
 #### Commit 4: `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy`
-- **Current state**: `ABI_VERSION = 4` (`ampere-spirv/src/interface.rs`) already uses BDA for all buffers (`RootState` + 64 B push constants + 1-level GPU page table) and `VK_EXT_descriptor_heap` (`vk/src/gpu/descriptor_heap/mapping.rs`), but double-indirects through per-material `ImageMapSlice` + `VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_INDIRECT_INDEX_ARRAY_EXT`.
-- **Implementation**:
-  - Bump to `ABI_VERSION = 5` (selectable or unified once verified; keep ABI v4 only if needed for A/B comparison during Phase 1).
-  - Map fixed typed `OpTypeImage` runtime arrays (`2D_f32/u32/i32/depth`, `2DArray`, `3D`, `Cube`, `CubeArray`, `1D`, `2DMS`, `Buffer`, `Storage*`, `StorageR32ui/i` for atomics) directly onto the same global resource heap range via `VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT` / `PUSH_INDEX` (all RADV image descriptors share identical `props.image_size`).
-  - Index directly by `tic_id = handle & 0xfffff` and `tsc_id = handle >> 20` plus per-pool base offset in `RootState`.
-  - Emit GPU sideband reads:
-    - `tic_meta[tic_id]` (16 B/TIC): scalar type tag, `TXQ` `[width, height, depth_or_layers, levels]`, texel-buffer 4×3-bit swizzle, valid bit.
-    - `tsc_policy[tsc_id]` (4 B/TSC): NVN wrap modes `0`/`2`/`4`.
-    - Handle 1-layer `2D` sampled as `2D_ARRAY` via a parallel `2D_ARRAY` heap slice (`heap_2d_array_base + tic_id * image_size`) and float/int custom border colors via 2 sampler slots per `tsc_id` (`2*tsc + 0` float, `2*tsc + 1` int).
-  - Unify GPL layouts (`nvn/src/pipeline/gpl.rs`) and `shader-prep/` onto this single fixed global layout (eliminating `CanonicalSampledLayout`, `MixedSampled`, `SplitSampledSlots`).
-- **RDNA 4 check**: Benchmark `OpImageSampleImplicitLod` vs explicit `OpDPdx`/`OpDPdy` under runtime `tsc_policy` (prefer guarding `OpImageSampleImplicitLod` on the common non-wrap-4 path if explicit gradients add GPU cost).
-- **Gate**: Offline shader prewarm completes cleanly under ABI v5 with zero live compiles.
+- **Completed (`d2409e07a`)**: Bumped to ABI v5 only, mapped fixed typed `OpTypeImage` runtime arrays directly onto the global `VK_EXT_descriptor_heap`, added `tic_meta` + `tsc_policy` + per-frame-slot `SceneDirectPool`, flipped FSR `Native` AA (`1920×1080`) as default, fixed `else-if` texture/image decode chains (`−2.45 ms/f` GPU busy).
 
-#### Commit 5: `direct(memory): chunked zero-copy udmabuf pools and flat per-pool image alias registry`
-- **Implementation**:
-  - Replace per-pool whole-slice `UDMABUF_CREATE` (`nvn/src/allocation/host_import.rs`, `vk/src/gpu/logical/dma_buf/payload.rs`) with coalesced, demand-chunked `udmabuf` slabs (removing both the `MAX_HOST_IMPORT_BOS = 192` ReBAR fallback spill, the `320 KiB` floor that stranded the 45 KiB boot pool, and the `5.71 GB` eager pinning of untouched `memfd` pages).
-  - Keep `nvn/src/page_table.rs` (624 LOC) and 64 KiB `nvnMemoryPoolMapVirtual` resolution to `(physical_pool, physical_offset)`.
-  - Eagerly realize registered textures at `nvnTexturePoolRegisterTexture` / `CopyBufferToTexture` / dirty `FlushMappedRange` (running `nvn/src/astc/` for ASTC LDR and stripped GOB compute for tiled CPU bytes) and write descriptors + `tic_meta` directly into the global heap (pre-filled with RADV `nullDescriptor` for unregistered slots).
-  - Maintain a **flat per-pool list of live GPU-writable `VkImage`s** (~100–180 total). Check overlaps **only** on RT bind, storage-image bind, image copy, or `nvnMemoryPoolFlushMappedRange` — **never** on raw UBO/VBO/IBO/SSBO accesses.
-    - Same layout + compatible format (`maintenance8` D32↔R32 / D16↔R16): `vkCmdCopyImage`.
-    - Incompatible layout / sub-slice (e.g. `B10G11R11` sub-mip/slice): stripped GOB tile/detile compute (`nvn/src/tiling/`).
-    - `nvnMemoryPoolFlushMappedRange`: mark overlapping live textures `cpu_dirty` (covers dynamic CPU-repainted R8 glyph atlases).
-  - Zero `userfaultfd` GPU guards: GPU→CPU visibility uses `HOST_READ` barriers + timeline waits on `nvnSyncWait`, `nvnQueueFinish`, and `nvnMemoryPoolInvalidateMappedRange`.
-- **Gate**: Memory footprint drops sharply from `14.6 GB` GPU / `17.6 GB` RAM; load-time ASTC/compressed textures, R8 glyphs, and Forest RT aliases render cleanly.
+#### Commit 5: `direct(memory): chunked sparse zero-copy udmabuf pools`
+- **Implementation (in-place)**:
+  - Simplify `memory` `host_import_lease` (drop `slab_size` / 64 MiB contiguous `ST_RW` expansion; return exact `Shared` `memfd` geometry).
+  - Replace `SLAB_SIZE=64 MiB` / `MIN_HOST_IMPORT_BYTES=320 KiB` / `MAX_HOST_IMPORT_BOS=192` ReBAR spill (`nvn/src/allocation/host_import.rs`) with one unified **`8 MiB` `ChunkTable`** (`HostImportChunk` keyed by `(device_id, memfd, chunk_index)`):
+    - Single-chunk pools (`first_chunk == last_chunk`, including the 45 KiB boot pool) bind sub-ranges onto their shared `8 MiB` DMA-BUF BO.
+    - Multi-chunk / large sparse pools (`> 1` chunk) create a `VK_BUFFER_CREATE_SPARSE_BINDING_BIT | SPARSE_RESIDENCY | SPARSE_ALIASED` `VkBuffer` and use `lseek(SEEK_DATA)` + `vkQueueBindSparse` to back only resident non-hole chunks at init and on demand (GPU write ops, dirty `SEEK_DATA` flush before submit, `FlushMappedRange`/`InvalidateMappedRange`, `nvnEventInitialize`, `nvnTextureInitialize`).
+  - Zero ReBAR fallback spill for large/mid CPU-accessible pools and zero `5.71 GB` eager pinning of untouched `2.55 GB` `memfd` holes.
+- **Gate**: Zero `cap_hit` or ReBAR shadowed-allocation fallback, sharp drop in GPU `VRAM+GTT` and peak cgroup RAM, zero live compiles, Forest visuals + FPS clean.
 
-#### Commit 6: `direct(commands): flat POD command capture and 1-stage direct VkCommandBuffer recording`
-- **Implementation**:
-  - Guest `nvnCommandBuffer*` appends compact POD tokens directly into a per-command-buffer flat ring (zero `Arc`, zero `SmallVec`, zero global lock, zero destructor thread). Preserve `AddCommandMemory`/`AddControlMemory`, refill callbacks (`defer_retry`), and `CallCommands`/`CopyCommands`.
-  - At `nvnQueueSubmitCommands`:
-    - Dereference `*Deferred` bindings.
-    - Schedule the 6 logical NVN queues around cross-queue `SignalEvent`/`WaitEvent` edges (`SET`/`ADD`, `EQUAL`/`GEQUAL_WRAP`) — either splitting submits at cross-queue edges or running Queue 2 on RADV's async compute queue with timeline semaphores so Queue 1 ↔ Queue 2 never deadlocks.
-    - Walk the flat POD stream **once** and emit `vkCmd*` directly into `VkCommandBuffer` using `dynamic_rendering` (lightweight active-RP tracker), `extended_dynamic_state3`, `vertex_input_dynamic_state`, GPL fast-linked pipelines, and bump-allocated per-frame ReBAR ring buffers for `RootState` + small inline UBO updates (`vkCmdPushDataEXT`).
-    - Assign `SamplePolicy::Binary` (non-`PRECISE`) for predicate-only occlusion queries, respect the 16-byte `{ count, timestamp }` stride, and handle the `VK_EXT_conditional_rendering` copy/fill quirk.
-    - Batch naturally to ~2–4 submits/f instead of 14 artificial watermark submits/f, cutting RP splits (`126 → ~55–65`) and barriers (`663 → <150`).
-  - Wire `native_window/` (`MAILBOX`), `vi.rs`, `native_scene/` (FSR 4.1.2), and AV1 movie output directly.
-- **Gate (Phase 1 Acceptance)**:
-  - Full title → movie → Forest → 360° pan under `ZELDA_BACKEND=direct`.
-  - Pixel verification (`window-*.webp` + short video clip) matches Switch 2 references and legacy oracle with zero regressions.
-  - Zero live compiles (`stage_compiles=0`, `live_pso=0`).
-  - Decisive win over Wave 21B baseline (`27.7 FPS` Forest, `23.2 FPS` pan, `18.1 ms` GPU, `14.6 GB` GPU mem, `17.6 GB` peak RAM).
-
----
-
-### Phase 2 — Legacy Demolition (One Clean Commit per Removed Subsystem)
-
-Only start Phase 2 after Commit 6 passes the Phase 1 Acceptance gate. Make `direct` the sole backend, then remove each legacy subsystem in its own commit so git history remains cleanly searchable.
-
-#### Commit 7: `cut(shaders): remove legacy CPU shader qualification, packet publication & descriptor catalogues`
-- **Remove**:
-  - `host/src/graphics/guest_shaders/resident/{qualification*,material*,cache,publication*}` (~8,800 LOC)
-  - `host/src/graphics/guest_shaders/descriptors*` (3,463 LOC)
-  - `host/src/graphics/guest_shaders/stages/{materials*,template*}` (~4,400 LOC)
-  - `nvn/src/descriptor/{material*,heap*,layout*}` (~3,500 LOC; keep `sampler.rs`)
-  - `ampere-spirv/src/interface/images/{canonical,generic,runtime}*` & `emit/native/images/{lookup,runtime,cache}*` (~1,500 LOC)
-  - `vk/src/gpu/game/graphics/retained_heap/{indexed,array,binding_array,product,snapshot}*` (~1,000 LOC)
+#### Commit 6: `direct(shaders): eager direct-heap registration and remove legacy CPU shader qualification, packet publication & descriptor catalogues`
+- **Implementation & Removal (in-place)**:
+  - Eagerly realize registered textures at `nvnTexturePoolRegisterTexture` / `CopyBufferToTexture` / dirty `FlushMappedRange` (using `nvn/src/astc/` and `nvn/src/tiling/` GOB compute; set `VK_IMAGE_USAGE_STORAGE_BIT` only when used as storage) and write descriptors + `tic_meta` directly into the global heap (pre-filled with RADV `nullDescriptor`).
+  - Remove legacy qualification/publication/catalogue layers:
+    - `host/src/graphics/guest_shaders/resident/{qualification*,material*,cache,publication*}` (~8,800 LOC)
+    - `host/src/graphics/guest_shaders/descriptors*` (3,463 LOC)
+    - `host/src/graphics/guest_shaders/stages/{materials*,template*}` (~4,400 LOC)
+    - `nvn/src/descriptor/{material*,heap*,layout*}` (~3,500 LOC; keep `sampler.rs`)
+    - `ampere-spirv/src/interface/images/{canonical,generic,runtime}*` & `emit/native/images/{lookup,runtime,cache}*` (~1,500 LOC)
+    - `vk/src/gpu/game/graphics/retained_heap/{indexed,array,binding_array,product,snapshot}*` (~1,000 LOC)
 - **Expected delta**: `-21,000 to -23,000 LOC`.
-- **Gate**: Build + Forest capture matches Commit 6.
+- **Gate**: Build + Forest capture, zero live compiles, clean pixels & FPS win.
 
-#### Commit 8: `cut(memory): remove legacy alias theorem prover, shadowed coherency, raw_words & uffd guards`
-- **Remove**:
-  - `host/src/graphics/guest_memory/residency/aliases*` (9,943 LOC)
-  - `host/src/graphics/guest_memory/residency/intervals*` (2,628 LOC)
-  - `host/src/graphics/guest_memory/raw_words*` (1,774 LOC)
-  - `host/src/graphics/guest_memory/coherency*` (~7,200 LOC)
-  - `host/src/graphics/guest_memory/predicate.rs` (738 LOC) & COW `sampled_history` (~800 LOC)
+#### Commit 7: `direct(commands): flat POD command capture, direct VkCommandBuffer recording, flat per-pool alias registry, and remove legacy 5-IR/coherency/UFFD/worker stack`
+- **Implementation (in-place)**:
+  - Guest `nvnCommandBuffer*` appends compact POD tokens into a per-CB flat ring (zero `Arc`, zero `SmallVec`, zero global lock, zero destructor threads), preserving `AddCommandMemory`/`AddControlMemory`, refill callbacks (`defer_retry`), and `CallCommands`/`CopyCommands`.
+  - At `nvnQueueSubmitCommands`: dereference `*Deferred` bindings, schedule the 6 NVN queues across bidirectional `SignalEvent`/`WaitEvent` edges without deadlock, walk the POD stream **once** into `VkCommandBuffer` (`dynamic_rendering`, `extended_dynamic_state3`, `vertex_input_dynamic_state`, GPL fast-linked pipelines, per-frame bump ReBAR rings + `vkCmdPushDataEXT`, `SamplePolicy::Binary` where predicate-only, 16 B occlusion stride + conditional copy/fill handling), batch naturally (~2–4 submits/f, ~55–65 RPs/f, <150 barriers/f).
+  - Replace theorem-prover alias/coherency engine with a **flat per-pool list of live GPU-writable `VkImage`s** (~100–180 total) checked ONLY on RT bind, storage bind, image copy, or `nvnMemoryPoolFlushMappedRange` (`cpu_dirty` R8 glyph re-uploads; same-layout `vkCmdCopyImage`; incompatible-layout GOB compute), plus `HOST_READ` barriers on `nvnSyncWait`/`nvnQueueFinish`/`InvalidateMappedRange` (zero `userfaultfd` GPU guards).
+  - Wire `native_window/` (`MAILBOX`), `vi.rs`, `native_scene/` (FSR 4.1.2), and AV1 movie output directly.
+- **Remove in the same commit**:
+  - `host/src/graphics/guest_memory/residency/{aliases*,intervals*}` (~12,571 LOC), `raw_words*` (1,774 LOC), `coherency*` (~7,200 LOC), `predicate.rs` (738 LOC) & `sampled_history` (~800 LOC)
   - `memory/src/host/{guard*,cpu_watch*,synchronous*,native_watch*}` (~6,800 LOC; keep canonical `memfd` mapping, `cpu_io`, `protect`)
-  - `nvn/src/physical*` (2,179 LOC)
-  - Unused `nvn/src/tiling/{islands,window,capture,seed}*` (~2,400 LOC; keep core GOB tile/detile kernel)
-- **Expected delta**: `-34,000 to -36,000 LOC`.
-- **Gate**: Build + Forest capture matches Commit 6.
+  - `nvn/src/physical*` (2,179 LOC), unused `nvn/src/tiling/{islands,window,capture,seed}*` (~2,400 LOC; keep core GOB kernel)
+  - `nvn/src/program*` (~14,300 LOC), `nvn/src/execute*` (3,955 LOC), legacy `host/src/graphics/guest_commands/{list*,render*,schedule*,queue*,buffer*,bindings*,worker*}` (~18,000 LOC)
+  - Legacy `nvn-record-0..11`, `nvn-prepare-q*`, `nvn-retired-dro`, and `nvn-reclaim` thread pools.
+- **Expected delta**: `-70,000 to -76,000 LOC`.
+- **Gate**: Full title → movie → Forest → 360° pan pixel + video check, zero live compiles, ≥55–60 FPS target.
 
-#### Commit 9: `cut(commands): remove legacy 5-IR guest_commands, nvn/program, nvn/execute & worker pools`
-- **Remove**:
-  - `nvn/src/program*` (~14,300 remaining LOC)
-  - `nvn/src/execute*` (3,955 LOC)
-  - Legacy `host/src/graphics/guest_commands/{list*,render*,schedule*,queue*,buffer*,bindings*,worker*}` (~18,000 LOC)
-  - Legacy `nvn-record-0..11`, `nvn-prepare-q*`, `nvn-retired-dro`, and `nvn-reclaim` thread pools
-  - Remove `ZELDA_BACKEND` switch now that `direct` is the sole backend.
-- **Expected delta**: `-36,000 to -40,000 LOC`.
-- **Gate**: Full Forest + 360° pan capture + pixel & video check.
-
-#### Commit 10: `cut(nvn-abi): prune unreferenced NVN/DLSS/RT proc tables and inherited DKB/unused stubs`
+#### Commit 8: `cut(nvn-abi): prune unreferenced NVN/DLSS/RT proc tables and inherited DKB/FSR411 legacy aliases`
 - **Change**:
   - Replace the 361 unreferenced NVN/NVN2/DLSS/ray-tracing stubs in `host/src/graphics/procs.rs` with a loud catch-all that logs/faults with the exact proc name if ever invoked in a later area of OOT.
-  - Prune verified unused `DKB_` (Bananza) config/input aliases (`cfg/`, `input/`).
+  - Prune verified unused `DKB_` (Bananza) and legacy `FSR411` config/input aliases (`cfg/`, `input/`).
   - Verify against OOT's full shader archive before touching `ampere-spirv/src/emit/native/mesh/` + `mesh_info.rs` (~725 LOC), `ipc/offline_network.rs` (638 LOC), or `audio/src/vp9_decode.rs` (240 LOC) — only cut items proven 0-use across the full OOT image.
 - **Expected delta**: `-1,500 to -3,000 LOC`.
 - **Gate**: Full Forest + 360° pan capture + clean `git status`.
@@ -254,10 +212,8 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` — reverted by `b90b2228d` | `8534559ef` | 0 | 28.44 | 18.66 | 19.43 ms | 13.57 GB | `20261207T120045.450923Z-performance` |
 | Commit 3 | `cut(tools): remove unreferenced capture, coverage, offset, and hot-text scripts` | `969c3c058` | −243 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
 | Commit 3b | `cut(tools): remove obsolete server-offload shader prep brokers and UI` | `fb2049466` | −2,398 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` (runtime untouched) |
-| Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *this commit* | +1,631 | 28.79 (Quality) / 27.60 (Native pan) | 27.60 | 16.42 ms | 13.25 GB | `20261207T154313.239200Z-performance` (Native AA) + `20261207T160536.237480Z-performance` (Quality) |
-| Commit 5 | `direct(memory): chunked zero-copy udmabuf pools and flat per-pool image alias registry` | *pending* | | | | | | |
-| Commit 6 | `direct(commands): flat POD command capture and 1-stage direct VkCommandBuffer recording` | *pending* | | | | | | |
-| Commit 7 | `cut(shaders): remove legacy CPU shader qualification, packet publication & descriptor catalogues` | *pending* | | | | | | |
-| Commit 8 | `cut(memory): remove legacy alias theorem prover, shadowed coherency, raw_words & uffd guards` | *pending* | | | | | | |
-| Commit 9 | `cut(commands): remove legacy 5-IR guest_commands, nvn/program, nvn/execute & worker pools` | *pending* | | | | | | |
-| Commit 10 | `cut(nvn-abi): prune unreferenced NVN/DLSS/RT proc tables and inherited DKB/unused stubs` | *pending* | | | | | | |
+| Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | `d2409e07a` | +1,631 | 28.79 (Quality) / 27.60 (Native pan) | 27.60 | 16.42 ms | 13.25 GB | `20261207T154313.239200Z-performance` (Native AA) + `20261207T160536.237480Z-performance` (Quality) |
+| Commit 5 | `direct(memory): chunked sparse zero-copy udmabuf pools` | `HEAD` | +726 | 28.72 (Native pan) | 28.72 | 16.50 ms | 11.67 GB | `20261207T164312.685360Z-performance` (cap_hit=False, 548 BOs) |
+| Commit 6 | `direct(shaders): eager direct-heap registration and remove legacy CPU shader qualification, packet publication & descriptor catalogues` | *pending* | | | | | | |
+| Commit 7 | `direct(commands): flat POD command capture, direct VkCommandBuffer recording, flat per-pool alias registry, and remove legacy 5-IR/coherency/UFFD/worker stack` | *pending* | | | | | | |
+| Commit 8 | `cut(nvn-abi): prune unreferenced NVN/DLSS/RT proc tables and inherited DKB/FSR411 legacy aliases` | *pending* | | | | | | |

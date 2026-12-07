@@ -104,7 +104,9 @@ impl EventWord {
         }
         .map(|()| {
             if self.pool.is_direct_coherent() {
-                raw_words::clear_direct_shadows(&(self.physical_address..self.physical_address + 4));
+                raw_words::clear_direct_shadows(
+                    &(self.physical_address..self.physical_address + 4),
+                );
             }
             Some(())
         })
@@ -140,6 +142,7 @@ impl Resources {
         if mapping.address() != physical_address || mapping.mapping_witnesses().next().is_none() {
             return Ok(None);
         }
+        pool.ensure_backed(offset, 4)?;
         Ok(Some(EventWord {
             pool,
             address,

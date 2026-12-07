@@ -219,6 +219,13 @@ impl Pool {
             .is_some_and(nvn::Pool::is_host_imported)
     }
 
+    pub(super) fn ensure_backed(&self, offset: u64, size: u64) -> Result<(), BootFault> {
+        if let Some(native) = &self.native {
+            native.ensure_backed(offset, size).map_err(fault)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn canonical_view(&self) -> Option<&memory::CanonicalView> {
         self.canonical.as_ref()
     }
@@ -404,29 +411,27 @@ impl Pools {
                 && guest % align == 0
                 && size % align == 0
             {
-                let slab_size = device.host_import_slab_size();
                 let lease = crate::active::with_space(|s| {
-                    Ok(s.host_import_lease(memory::GuestAddr::new(guest), size, align, slab_size))
+                    Ok(s.host_import_lease(memory::GuestAddr::new(guest), size, align))
                 })
                 .map_err(fault)?;
                 if let Some(lease) = lease {
                     let view = lease.view();
                     let memfd = lease.memfd();
                     let file_offset = lease.file_offset();
-                    let slab_file_offset = lease.slab_file_offset();
-                    let discard_epoch = lease.discard_epoch();
-                    let (canon_ptr, len, slab_ptr, slab_size, _offset, slab_owner, pool_pin) =
+                    let chunk_live_exports = lease.chunk_live_exports();
+                    let (canon_base, canon_ptr, memfd_len, len, chunk_epochs, slab_owner, pool_pin) =
                         lease.into_owners();
                     match device
                         .pool_host_imported(
+                            canon_base,
                             canon_ptr,
+                            memfd_len,
                             len,
-                            slab_ptr,
-                            slab_size,
                             memfd,
                             file_offset,
-                            slab_file_offset,
-                            discard_epoch,
+                            chunk_epochs,
+                            chunk_live_exports,
                             slab_owner,
                             pool_pin,
                         )

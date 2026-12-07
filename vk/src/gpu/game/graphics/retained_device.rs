@@ -278,6 +278,15 @@ impl RetainedDevice {
         }
     }
 
+    /// Create a sparse `vk::Buffer` for demand-backed `DMA_BUF` chunk binding.
+    pub fn create_sparse_host_buffer(
+        &self,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<vk::Buffer, vk::Result> {
+        buffer::create_sparse_host_import_buffer(self.device(), size, usage)
+    }
+
     /// Create a `vk::Buffer` bound at `memory_offset` within a shared [`HostImportedMemory`].
     /// Multiple pools inside one slab BO reuse the same `VkDeviceMemory`.
     pub fn bind_host_buffer(

@@ -6,7 +6,7 @@ use std::os::fd::RawFd;
 use std::ptr::NonNull;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, AtomicU32, Ordering},
+    atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 /// Safe, bounds-checked reader into a pinned `Shared::canonical` guest range.
@@ -71,15 +71,14 @@ impl CanonicalView {
 /// `decommit`/`protect(None)`/`fallocate(PUNCH_HOLE)` without locking `AddressSpace`
 /// on drop.
 pub struct HostImportLease {
+    canonical_base: NonNull<u8>,
     canonical_ptr: NonNull<u8>,
+    memfd_len: u64,
     size: u64,
-    slab_ptr: NonNull<u8>,
-    slab_size: u64,
-    slab_offset: u64,
     memfd: RawFd,
     file_offset: u64,
-    slab_file_offset: u64,
-    discard_epoch: u64,
+    chunk_epochs: Arc<[AtomicU64]>,
+    chunk_live_exports: Arc<[AtomicUsize]>,
     slab_owner: Arc<dyn Any + Send + Sync>,
     pool_pin: Arc<dyn Any + Send + Sync>,
 }
@@ -88,24 +87,20 @@ unsafe impl Send for HostImportLease {}
 unsafe impl Sync for HostImportLease {}
 
 impl HostImportLease {
+    pub fn canonical_base(&self) -> NonNull<u8> {
+        self.canonical_base
+    }
+
     pub fn canonical_ptr(&self) -> NonNull<u8> {
         self.canonical_ptr
     }
 
+    pub fn memfd_len(&self) -> u64 {
+        self.memfd_len
+    }
+
     pub fn size(&self) -> u64 {
         self.size
-    }
-
-    pub fn slab_ptr(&self) -> NonNull<u8> {
-        self.slab_ptr
-    }
-
-    pub fn slab_size(&self) -> u64 {
-        self.slab_size
-    }
-
-    pub fn slab_offset(&self) -> u64 {
-        self.slab_offset
     }
 
     /// Raw file descriptor of the `F_SEAL_SHRINK`-sealed `Shared` `memfd`.
@@ -119,14 +114,14 @@ impl HostImportLease {
         self.file_offset
     }
 
-    /// Page-aligned byte offset into `memfd` corresponding to `slab_ptr`.
-    pub fn slab_file_offset(&self) -> u64 {
-        self.slab_file_offset
+    /// Per-8 MiB-chunk punch-hole epochs for this `Shared` `memfd`.
+    pub fn chunk_epochs(&self) -> Arc<[AtomicU64]> {
+        self.chunk_epochs.clone()
     }
 
-    /// Monotonic punch-hole epoch on this `Shared` `memfd` when `pool_pin` was acquired.
-    pub fn discard_epoch(&self) -> u64 {
-        self.discard_epoch
+    /// Per-8 MiB-chunk live DMA-BUF export counts for this `Shared` `memfd`.
+    pub fn chunk_live_exports(&self) -> Arc<[AtomicUsize]> {
+        self.chunk_live_exports.clone()
     }
 
     pub fn view(&self) -> CanonicalView {
@@ -141,19 +136,19 @@ impl HostImportLease {
         self,
     ) -> (
         NonNull<u8>,
-        u64,
         NonNull<u8>,
         u64,
         u64,
+        Arc<[AtomicU64]>,
         Arc<dyn Any + Send + Sync>,
         Arc<dyn Any + Send + Sync>,
     ) {
         (
+            self.canonical_base,
             self.canonical_ptr,
+            self.memfd_len,
             self.size,
-            self.slab_ptr,
-            self.slab_size,
-            self.slab_offset,
+            self.chunk_epochs,
             self.slab_owner,
             self.pool_pin,
         )
@@ -339,15 +334,11 @@ impl HostMap {
     ///
     /// Returns `None` when the range is not aligned to `alignment`, not backed by a
     /// `Shared` canonical alias (never imports guest VA), or not fully committed `ST_RW`.
-    /// When `slab_size != 0 && len < slab_size` and the range lies within one `slab_size`
-    /// window, expands the suggested slab window only across contiguous committed `ST_RW`
-    /// pages (never uncommitted sparse `memfd` holes).
     pub(crate) fn host_import_lease(
         &mut self,
         addr: u64,
         len: u64,
         alignment: u64,
-        slab_size: u64,
     ) -> Option<HostImportLease> {
         if len == 0
             || !alignment.is_power_of_two()
@@ -363,89 +354,29 @@ impl HostMap {
         }
         let shared = self.maps[index].shared.as_ref()?.clone();
         let map_addr = self.maps[index].addr;
-        let map_end = map_addr + self.maps[index].len;
-        let (slab_addr, slab_end) = if slab_size != 0
-            && slab_size.is_power_of_two()
-            && slab_size >= alignment
-            && len < slab_size
-        {
-            let win_lo = addr & !(slab_size - 1);
-            let win_hi = end.checked_next_multiple_of(slab_size);
-            let (bound_lo, bound_hi) = if win_hi == win_lo.checked_add(slab_size) {
-                (
-                    win_lo.max(map_addr),
-                    win_lo.saturating_add(slab_size).min(map_end),
-                )
-            } else {
-                // Pool straddles a `slab_size` alignment boundary: center a sliding
-                // `slab_size` arena around `[addr, end)` instead of emitting a tiny BO.
-                let pad = (slab_size - len) / 2;
-                let lo = addr.saturating_sub(pad).max(map_addr) & !(alignment - 1);
-                let hi = lo.saturating_add(slab_size).min(map_end).max(end);
-                (lo.min(addr), hi)
-            };
-            let state = &self.maps[index].state;
-            let mut lo_page = first;
-            let min_page = ((bound_lo - map_addr) / PAGE_SIZE) as usize;
-            // Expand downward strictly across contiguous committed ST_RW pages
-            // (never pinning uncommitted sparse memfd holes into GTT).
-            for &stride in &[2048usize, 256, 32, 1] {
-                while lo_page >= min_page + stride {
-                    if state.allow(lo_page - stride, stride, true) {
-                        lo_page -= stride;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            let mut hi_page = first + count;
-            let max_page = ((bound_hi - map_addr) / PAGE_SIZE) as usize;
-            for &stride in &[2048usize, 256, 32, 1] {
-                while hi_page + stride <= max_page {
-                    if state.allow(hi_page, stride, true) {
-                        hi_page += stride;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            let mut s_lo = map_addr + (lo_page as u64) * PAGE_SIZE;
-            let mut s_hi = map_addr + (hi_page as u64) * PAGE_SIZE;
-            if alignment > PAGE_SIZE {
-                s_lo = s_lo.checked_next_multiple_of(alignment)?.min(addr);
-                s_hi = (s_hi & !(alignment - 1)).max(end);
-            }
-            (s_lo, s_hi)
-        } else {
-            (addr, end)
-        };
         let file_offset = addr - map_addr;
-        let slab_file_offset = slab_addr - map_addr;
-        let slab_len = slab_end - slab_addr;
-        if file_offset & (alignment - 1) != 0
-            || slab_file_offset & (alignment - 1) != 0
-            || slab_len & (alignment - 1) != 0
-        {
+        if file_offset & (alignment - 1) != 0 {
             return None;
         }
         let _ = self.preserve_cpu_generations(addr, len);
         self.invalidate_source_receipts_for(addr, end, "host-import-lease");
+        let canonical_base = NonNull::new(shared.address(0) as *mut u8)?;
         let canonical_ptr = NonNull::new(shared.address(file_offset) as *mut u8)?;
-        let slab_ptr = NonNull::new(shared.address(slab_file_offset) as *mut u8)?;
+        let memfd_len = shared.len();
         let memfd = shared.fd();
         let pool_pin: Arc<dyn Any + Send + Sync> = Arc::new(shared.pin_range(file_offset, len));
-        let discard_epoch = shared.discard_epoch();
+        let chunk_epochs = shared.chunk_discard_epochs();
+        let chunk_live_exports = shared.chunk_live_exports();
         let slab_owner: Arc<dyn Any + Send + Sync> = shared;
         Some(HostImportLease {
+            canonical_base,
             canonical_ptr,
+            memfd_len,
             size: len,
-            slab_ptr,
-            slab_size: slab_len,
-            slab_offset: addr - slab_addr,
             memfd,
             file_offset,
-            slab_file_offset,
-            discard_epoch,
+            chunk_epochs,
+            chunk_live_exports,
             slab_owner,
             pool_pin,
         })

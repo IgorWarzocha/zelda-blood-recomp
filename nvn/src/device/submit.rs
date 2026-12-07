@@ -397,3 +397,76 @@ fn writes_host_imported(lists: &[Program]) -> bool {
     }
     lists.iter().any(|p| writes_host_imported_ops(p.0.ops()))
 }
+
+pub(crate) fn ensure_host_import_writes_backed(lists: &[Program]) -> Result<(), Error> {
+    use crate::allocation::{Span, host_import};
+    use crate::commands::Op;
+    use std::ops::ControlFlow;
+    if !host_import::has_unbacked_sparse_pools() {
+        return Ok(());
+    }
+    let ensure_span = |span: &Span| -> Result<(), Error> {
+        if !span.buffer.memory.owns_buffer_handle() {
+            return Ok(());
+        }
+        host_import::ensure_buffer_backed(&span.buffer, span.offset, span.len)
+    };
+    for program in lists {
+        for op in program.0.ops() {
+            match op {
+                Op::Compare(c) => ensure_span(c.result())?,
+                Op::EventSignal(s) => ensure_span(&s.destination)?,
+                Op::Timestamp(r) | Op::SampleReport(_, r) => ensure_span(&r.dst)?,
+                Op::TileTransfer(t) if !t.to_image() => {
+                    let mut err = None;
+                    t.visit_raw(|span| {
+                        if err.is_none() {
+                            err = ensure_span(span).err();
+                        }
+                    });
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                }
+                Op::ReadBlocks(b) => ensure_span(&b.target)?,
+                Op::Regions(r) if r.read => {
+                    let mut err = None;
+                    r.buffer_spans(|span| {
+                        if err.is_none() {
+                            err = ensure_span(span).err();
+                        }
+                    });
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                }
+                Op::Copy { dst, .. } | Op::Fill { dst, .. } => ensure_span(dst)?,
+                Op::CopyRegions(c) => {
+                    let mut err = None;
+                    c.visit(|_, dst| {
+                        if err.is_none() {
+                            err = ensure_span(dst).err();
+                        }
+                    });
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                }
+                Op::Launch(launch) if launch.shader_storage_writes() => {
+                    if let ControlFlow::Break(e) = launch.try_visit_buffer_uses(|u| {
+                        if u.scope.write
+                            && let Err(e) = ensure_span(&u.span)
+                        {
+                            return ControlFlow::Break(e);
+                        }
+                        ControlFlow::Continue(())
+                    }) {
+                        return Err(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}

@@ -114,10 +114,8 @@ impl super::AddressSpace {
         address: GuestAddr,
         size: u64,
         alignment: u64,
-        slab_size: u64,
     ) -> Option<crate::HostImportLease> {
         self.ready().ok()?;
-        self.host
-            .host_import_lease(address.get(), size, alignment, slab_size)
+        self.host.host_import_lease(address.get(), size, alignment)
     }
 }

@@ -103,16 +103,21 @@ impl Pool {
 }
 impl Pool {
     pub fn address(&self) -> u64 {
-        self.0.address
+        self.0.address + self.0.base_offset
     }
 
     pub fn size(&self) -> u64 {
-        self.0.size
+        self.0.pool_size
     }
 
     /// Exact lease bytes, not reservation or physical residency.
     pub fn allocation_bytes(&self) -> u64 {
         self.0.memory.bytes
+    }
+
+    /// Ensure `[offset, offset + len)` of this pool has physical backing chunks bound.
+    pub fn ensure_backed(&self, offset: u64, len: u64) -> Result<(), Error> {
+        host_import::ensure_buffer_backed(&self.0, self.0.base_offset + offset, len)
     }
 }
 
@@ -123,7 +128,9 @@ pub(crate) struct Buffer {
     pub handle: vk::Buffer,
     pub(crate) memory: Memory,
     pub size: u64,
+    pub(crate) pool_size: u64,
     pub address: u64,
+    pub(crate) base_offset: u64,
     pub(crate) conditional: bool,
     host: bool,
     pub(crate) raw_host: Option<usize>,
@@ -445,7 +452,9 @@ impl Buffer {
             handle,
             memory,
             size,
+            pool_size: size,
             address,
+            base_offset: 0,
             conditional: placement == Placement::Predicate,
             host,
             raw_host,
@@ -513,8 +522,10 @@ impl Buffer {
 }
 impl Drop for Buffer {
     fn drop(&mut self) {
-        unsafe {
-            self.ctx.vk.destroy_buffer(self.handle, None);
+        if !self.memory.owns_buffer_handle() {
+            unsafe {
+                self.ctx.vk.destroy_buffer(self.handle, None);
+            }
         }
         // Memory returns its exact lease after the resource is destroyed.
     }

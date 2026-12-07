@@ -23,25 +23,50 @@ enum Backing {
         #[cfg(target_os = "linux")]
         _credit: Option<super::dma_buf::Credit>,
     },
-    /// Direct-coherent `VK_EXT_external_memory_host` pool backing.
-    /// `_slab` drops BEFORE `_pool_pin` so `vkFreeMemory` runs before unpinning.
+    /// Direct-coherent `VK_EXT_external_memory_dma_buf` pool backing for a single-chunk pool.
+    /// `_chunk` drops BEFORE `_pool_pin` so `vkFreeMemory` runs before unpinning.
     HostImported {
-        _slab: Arc<super::host_import::HostImportSlab>,
+        _chunk: Arc<super::host_import::HostImportChunk>,
         _pool_pin: Arc<dyn std::any::Any + Send + Sync>,
+    },
+    /// Sparse demand-chunked `VK_EXT_external_memory_dma_buf` pool backing (`VK_BUFFER_CREATE_SPARSE_BINDING_BIT`).
+    /// `sparse` owns the `vk::Buffer`, bound chunks, `memfd` pin, and `Shared` owner in strict drop order.
+    HostImportedSparse {
+        sparse: Arc<super::host_import::SparseHostPool>,
     },
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        if let Backing::Imported { device, raw, .. } = &self.backing {
-            unsafe { device.free_memory(*raw, None) };
+        match &self.backing {
+            Backing::Imported { device, raw, .. } => {
+                unsafe { device.free_memory(*raw, None) };
+            }
+            Backing::HostImportedSparse { sparse } => {
+                sparse.mark_retired();
+            }
+            Backing::Vma { .. } | Backing::HostImported { .. } => {}
         }
     }
 }
 
 impl Memory {
     pub(crate) fn is_host_imported(&self) -> bool {
-        matches!(self.backing, Backing::HostImported { .. })
+        matches!(
+            self.backing,
+            Backing::HostImported { .. } | Backing::HostImportedSparse { .. }
+        )
+    }
+
+    pub(crate) fn owns_buffer_handle(&self) -> bool {
+        matches!(self.backing, Backing::HostImportedSparse { .. })
+    }
+
+    pub(crate) fn sparse_host_pool(&self) -> Option<&Arc<super::host_import::SparseHostPool>> {
+        match &self.backing {
+            Backing::HostImportedSparse { sparse } => Some(sparse),
+            _ => None,
+        }
     }
 
     pub(crate) fn imported_readonly(&self) -> bool {
@@ -51,7 +76,9 @@ impl Memory {
     pub(crate) fn imported_memory(&self) -> Option<vk::DeviceMemory> {
         match self.backing {
             Backing::Imported { raw, .. } => Some(raw),
-            Backing::Vma { .. } | Backing::HostImported { .. } => None,
+            Backing::Vma { .. }
+            | Backing::HostImported { .. }
+            | Backing::HostImportedSparse { .. } => None,
         }
     }
 
@@ -116,21 +143,38 @@ impl Memory {
 
     pub(super) fn host_imported(
         ctx: &Context,
-        slab: Arc<super::host_import::HostImportSlab>,
+        chunk: Arc<super::host_import::HostImportChunk>,
         pool_pin: Arc<dyn std::any::Any + Send + Sync>,
         canonical_ptr: NonNull<u8>,
         bytes: u64,
     ) -> Self {
-        let flags = slab.flags();
+        let flags = chunk.flags();
         Self {
             bytes,
             host_cached: flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
             flags,
             mapped: Some(canonical_ptr.as_ptr() as usize),
             backing: Backing::HostImported {
-                _slab: slab,
+                _chunk: chunk,
                 _pool_pin: pool_pin,
             },
+            _device: ctx.renderer.allocation_owner(),
+        }
+    }
+
+    pub(super) fn host_imported_sparse(
+        ctx: &Context,
+        sparse: Arc<super::host_import::SparseHostPool>,
+        canonical_ptr: NonNull<u8>,
+        bytes: u64,
+    ) -> Self {
+        let flags = sparse.flags();
+        Self {
+            bytes,
+            host_cached: flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
+            flags,
+            mapped: Some(canonical_ptr.as_ptr() as usize),
+            backing: Backing::HostImportedSparse { sparse },
             _device: ctx.renderer.allocation_owner(),
         }
     }

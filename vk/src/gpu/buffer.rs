@@ -201,3 +201,24 @@ pub(in crate::gpu) fn create_host_import_buffer(
         .push_next(&mut external);
     unsafe { device.create_buffer(&info, None) }
 }
+
+/// Create a sparse `vk::Buffer` declared compatible with `VK_EXT_external_memory_dma_buf`.
+pub(in crate::gpu) fn create_sparse_host_import_buffer(
+    device: &ash::Device,
+    size: vk::DeviceSize,
+    usage: vk::BufferUsageFlags,
+) -> Result<vk::Buffer, vk::Result> {
+    let mut external = vk::ExternalMemoryBufferCreateInfo::default()
+        .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let info = vk::BufferCreateInfo::default()
+        .flags(
+            vk::BufferCreateFlags::SPARSE_BINDING
+                | vk::BufferCreateFlags::SPARSE_RESIDENCY
+                | vk::BufferCreateFlags::SPARSE_ALIASED,
+        )
+        .size(size)
+        .usage(usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .push_next(&mut external);
+    unsafe { device.create_buffer(&info, None) }
+}

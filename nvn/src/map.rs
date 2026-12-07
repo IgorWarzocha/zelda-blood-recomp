@@ -182,10 +182,10 @@ impl Index {
                     .0
                     .guest_origin
                     .get()
-                    .and_then(|origin| origin.cpu_window(pool.0.address + offset, len)),
+                    .and_then(|origin| origin.cpu_window(pool.address() + offset, len)),
                 buffer: Span {
                     buffer: pool.0.clone(),
-                    offset,
+                    offset: pool.0.base_offset + offset,
                     len,
                 },
             }),
