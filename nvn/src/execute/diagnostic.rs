@@ -204,14 +204,6 @@ impl Launch {
                 output.surface.identity(),
             );
         }
-        for (tic, result) in self.execution_guards() {
-            let _ = write!(
-                details,
-                " tic=0x{:x}:ordinal_word=0x{:x}",
-                tic.address(),
-                result.address()
-            );
-        }
         eprintln!(
             "nvn.rgp_execution phase=record id={id:016x} cmd=0x{:x} pso={} pipeline=0x{:x} kind={} statistic_stage={:?}{}",
             cmd.as_raw(),
@@ -229,15 +221,6 @@ impl Launch {
             stage,
             statistics: None,
         })
-    }
-
-    pub(crate) fn execution_guards(
-        &self,
-    ) -> impl Iterator<Item = (&crate::PhysicalSlice, &crate::PhysicalSlice)> {
-        self.packet
-            .null_checks
-            .iter()
-            .flat_map(|checks| checks.iter().map(crate::NullCheck::diagnostic_operands))
     }
 }
 

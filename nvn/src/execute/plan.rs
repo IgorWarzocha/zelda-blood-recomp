@@ -33,7 +33,6 @@ impl WeakPlan {
 
 #[derive(Default)]
 struct State {
-    generated: VecDeque<Weak<super::GeneratedIdentity>>,
     bindings: VecDeque<Weak<Ready>>,
     local: Weak<Local>,
 }
@@ -75,33 +74,6 @@ impl LaunchPlan {
 
     pub(super) fn downgrade(&self) -> WeakPlan {
         WeakPlan(Arc::downgrade(&self.0))
-    }
-
-    pub(super) fn generated_state(
-        &self,
-        launch: &super::Launch,
-    ) -> Option<Arc<super::GeneratedIdentity>> {
-        let mut state = self.0.lock().unwrap();
-        state.generated.retain(|row| row.strong_count() != 0);
-        if let Some((at, identity)) = state
-            .generated
-            .iter()
-            .enumerate()
-            .filter_map(|(at, row)| Some((at, row.upgrade()?)))
-            .find(|(_, identity)| identity.matches(launch))
-        {
-            state.generated.remove(at);
-            state.generated.push_back(Arc::downgrade(&identity));
-            return Some(identity);
-        }
-        let found = Arc::new(super::GeneratedIdentity::capture(launch)?);
-        // The original plan nominates the proof. Tapes and invocations own
-        // its actual native views and account for that ownership.
-        if state.generated.len() == 4 {
-            state.generated.pop_front();
-        }
-        state.generated.push_back(Arc::downgrade(&found));
-        Some(found)
     }
 
     pub(super) fn prepare(

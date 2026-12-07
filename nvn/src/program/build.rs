@@ -79,7 +79,6 @@ impl Compiled {
             Box::default(),
             revision,
             clock,
-            None,
         )
     }
 
@@ -88,7 +87,6 @@ impl Compiled {
         source: Arc<Source>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
-        tapes: Option<&Arc<tapes::Cache>>,
         defer_tail_outputs: bool,
     ) -> Result<Program, Error> {
         let entry_mode = if fusion::source_is_readonly_buffers(&source) {
@@ -110,7 +108,6 @@ impl Compiled {
                     Box::default(),
                     revision,
                     clock,
-                    tapes,
                 )
             });
         result
@@ -149,8 +146,6 @@ impl Compiled {
                 work,
                 samples: Arc::default(),
                 pass_timing: None,
-                _tapes: Vec::new(),
-                last_generated_use: AtomicU64::new(0),
                 has_host_reset_queries: false,
                 last_query_use: AtomicU64::new(0),
                 queries_dirty: AtomicBool::new(false),
@@ -163,7 +158,6 @@ impl Compiled {
                 timestamps: timestamps::Batches::default(),
                 slots: commands.slots,
                 commands: commands.handles,
-                generated_commands: commands.generated,
                 writes: Vec::new(),
                 seed_images: Vec::new(),
             }),
@@ -179,7 +173,6 @@ impl Compiled {
         tail: Box<[fusion::Fragment]>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
-        tapes: Option<&Arc<tapes::Cache>>,
     ) -> Result<Program, Error> {
         let fusion::Fragment {
             source,
@@ -196,45 +189,12 @@ impl Compiled {
             report_cuts: &report_cuts,
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
-        let mut tape_work = [0; tapes::WORK];
-        let preparation = tapes
-            .map(|cache| {
-                ctx.allocate_required("tape", || {
-                    tape_work.fill(0);
-                    cache.prepare(ctx, streams.clone(), clock, &mut tape_work)
-                })
-            })
-            .transpose()?;
-        let (commands, recorded, timestamps) = if let Some(tapes::Preparation::Retained(product)) =
-            preparation
-        {
-            let handles = product
-                .preprocess
-                .into_iter()
-                .chain([product.command])
-                .collect::<Vec<_>>();
-            let commands = stream::commands::Commands {
-                slots: Vec::new(),
-                generated: handles.clone(),
-                handles,
-            };
-            let mut recorded = product.recorded;
-            recorded.tapes.push(product.lease);
-            (commands, recorded, product.timestamps)
-        } else {
-            let prepared = match preparation {
-                Some(tapes::Preparation::Ordinary(prepared)) => prepared,
-                None => stream::Prepared::new(streams.clone(), true),
-                Some(tapes::Preparation::Retained(_)) => unreachable!(),
-            };
-            let timestamps = timestamps::Batches::new(
-                std::iter::once(&*source).chain(tail.iter().map(|f| &*f.source)),
-                clock,
-            )?;
-            let (commands, recorded) =
-                stream::record_owned(ctx, streams, prepared, &timestamps, tapes, &mut tape_work)?;
-            (commands, recorded, timestamps)
-        };
+        let prepared = stream::Prepared::new(streams.clone(), true);
+        let timestamps = timestamps::Batches::new(
+            std::iter::once(&*source).chain(tail.iter().map(|f| &*f.source)),
+            clock,
+        )?;
+        let (commands, recorded) = stream::record_owned(ctx, streams, prepared, &timestamps)?;
         let has_host_reset_queries = crate::timestamp::host_query_reset(ctx)
             && (!recorded.samples.slots.is_empty() || !timestamps.is_empty());
         Ok(Program(Arc::new(Self {
@@ -249,8 +209,6 @@ impl Compiled {
                 work: WorkSummary::from_recorded(&recorded),
                 samples: recorded.samples,
                 pass_timing: recorded.pass_timing,
-                _tapes: recorded.tapes,
-                last_generated_use: AtomicU64::new(0),
                 has_host_reset_queries,
                 last_query_use: AtomicU64::new(0),
                 queries_dirty: AtomicBool::new(false),
@@ -263,7 +221,6 @@ impl Compiled {
                 timestamps,
                 slots: commands.slots,
                 commands: commands.handles,
-                generated_commands: commands.generated,
                 writes: recorded.writes,
                 seed_images: recorded.seed_images,
             }),
@@ -300,8 +257,6 @@ impl Compiled {
                 work,
                 samples: Arc::default(),
                 pass_timing: None,
-                _tapes: Vec::new(),
-                last_generated_use: AtomicU64::new(0),
                 has_host_reset_queries: false,
                 last_query_use: AtomicU64::new(0),
                 queries_dirty: AtomicBool::new(false),
@@ -314,7 +269,6 @@ impl Compiled {
                 timestamps: timestamps::Batches::default(),
                 slots: commands.slots,
                 commands: commands.handles,
-                generated_commands: commands.generated,
                 writes: Vec::new(),
                 seed_images: Vec::new(),
             }),

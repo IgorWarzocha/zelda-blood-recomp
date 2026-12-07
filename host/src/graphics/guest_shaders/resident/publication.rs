@@ -19,33 +19,25 @@ mod lookup {
             input: &PacketInputs<'_>,
             cache: &NativeCache,
             device: &mut Device,
-        ) -> Result<((u64, u32), u64, nvn::PhysicalInputs, Arc<[nvn::NullCheck]>), BootFault>
-        {
+        ) -> Result<((u64, u32), u64, nvn::PhysicalInputs), BootFault> {
             if let Some((image, query, uses)) =
                 input.material.cached_lookup_entry(input.runtime_directory)
             {
-                return Ok((image, query, uses.clone(), empty_null_checks()));
+                return Ok((image, query, uses.clone()));
             }
             let mut uses: smallvec::SmallVec<[PhysicalUse; 8]> = smallvec::SmallVec::new();
-            let mut checks: smallvec::SmallVec<[nvn::NullCheck; 4]> = smallvec::SmallVec::new();
             let (image, query) = input.material.lookup(
                 input.runtime_directory,
                 &cache.directories,
                 device,
                 &mut uses,
-                &mut checks,
             )?;
             let uses = match uses.len() {
                 0 => nvn::PhysicalInputs::default(),
                 1 => nvn::PhysicalInputs::single(uses.pop().unwrap()),
                 _ => uses.into_vec().into(),
             };
-            let checks = if checks.is_empty() {
-                empty_null_checks()
-            } else {
-                checks.into_vec().into()
-            };
-            Ok((image, query, uses, checks))
+            Ok((image, query, uses))
         }
     }
 }
@@ -94,7 +86,6 @@ mod proof {
             cut: (u64, u64),
             revision: u64,
             uses: impl Iterator<Item = &'a PhysicalUse>,
-            checks: &[nvn::NullCheck],
             holes: &[nvn::MapVacancy],
         ) -> bool {
             if self.cut.0 > cut.0 || self.cut.1 > cut.1 {
@@ -103,9 +94,7 @@ mod proof {
             let prev = self
                 .checked_revision
                 .load(std::sync::atomic::Ordering::Relaxed);
-            if (prev == revision
-                || (uses.into_iter().all(|usage| usage.range.mappings_current())
-                    && checks.iter().all(nvn::NullCheck::mappings_current)))
+            if (prev == revision || uses.into_iter().all(|usage| usage.range.mappings_current()))
                 && holes.iter().all(nvn::MapVacancy::current)
             {
                 if prev != revision {
@@ -122,12 +111,10 @@ mod proof {
             &self,
             device: &Device,
             uses: impl Iterator<Item = &'a PhysicalUse>,
-            checks: &[nvn::NullCheck],
             holes: &[nvn::MapVacancy],
         ) -> bool {
             self.current_with(device, holes, || {
                 uses.into_iter().all(|usage| usage.range.mappings_current())
-                    && checks.iter().all(nvn::NullCheck::mappings_current)
             })
         }
 
@@ -232,11 +219,6 @@ pub(super) use windows::SharedWindows;
 const CACHED_PACKET_LRU: usize = 2;
 const SHARED_TEMPLATE_LIMIT: usize = 1024;
 const TEMPLATE_BUCKET_LIMIT: usize = 4;
-
-#[inline]
-fn empty_null_checks() -> Arc<[nvn::NullCheck]> {
-    THREAD_PUBLICATION.with(|cell| cell.borrow_mut().empty_null_checks())
-}
 
 #[inline]
 fn empty_holes() -> Arc<[nvn::MapVacancy]> {
@@ -482,7 +464,6 @@ struct ThreadPublication {
     windows: windows::ThreadWindows,
     spans: banks::ThreadSpans,
     empty_holes: Option<Arc<[nvn::MapVacancy]>>,
-    empty_null_checks: Option<Arc<[nvn::NullCheck]>>,
 }
 
 impl ThreadPublication {
@@ -494,7 +475,6 @@ impl ThreadPublication {
             windows: windows::ThreadWindows::new(),
             spans: banks::ThreadSpans::new(),
             empty_holes: None,
-            empty_null_checks: None,
         }
     }
 
@@ -519,13 +499,6 @@ impl ThreadPublication {
     #[inline]
     fn empty_holes(&mut self) -> Arc<[nvn::MapVacancy]> {
         self.empty_holes
-            .get_or_insert_with(|| Arc::from([]))
-            .clone()
-    }
-
-    #[inline]
-    fn empty_null_checks(&mut self) -> Arc<[nvn::NullCheck]> {
-        self.empty_null_checks
             .get_or_insert_with(|| Arc::from([]))
             .clone()
     }
@@ -624,7 +597,6 @@ impl TemplateCache {
                 &mut dropped_resolved,
             );
             let empty_holes = tl.empty_holes();
-            let empty_null_checks = tl.empty_null_checks();
             let ThreadPublication {
                 packets,
                 guest_banks,
@@ -657,7 +629,6 @@ impl TemplateCache {
                         windows,
                         spans,
                         &empty_holes,
-                        &empty_null_checks,
                         &mut cleared_guests,
                         &mut dropped_uses,
                         &mut dropped_resolved,
@@ -699,7 +670,6 @@ impl TemplateCache {
                 &mut dropped_resolved,
             );
             let empty_holes = tl.empty_holes();
-            let empty_null_checks = tl.empty_null_checks();
             let ThreadPublication {
                 packets,
                 guest_banks,
@@ -719,7 +689,6 @@ impl TemplateCache {
                 windows,
                 spans,
                 &empty_holes,
-                &empty_null_checks,
                 &mut cleared_guests,
                 &mut dropped_uses,
                 &mut dropped_resolved,
@@ -881,7 +850,6 @@ struct CachedPacket {
     runtime_directory: bool,
     partial_descriptors: bool,
     proof: MappingProof,
-    null_checks: Arc<[nvn::NullCheck]>,
     holes: Arc<[nvn::MapVacancy]>,
     artifact: Arc<n::Artifact>,
     defer_material: bool,
@@ -938,7 +906,6 @@ impl CachedPacket {
             || self.runtime_directory != input.runtime_directory
             || self.partial_descriptors != device.caps().partial_descriptors
             || self.emit_immutable_root
-                != (device.generated_commands_enabled() && input.graphics_request.is_some())
             || self.base_state.memory_address != device.page_table_bda()
             || self.base_state.memory_count != device.page_table_entries()
         {
@@ -956,13 +923,9 @@ impl CachedPacket {
     }
 
     fn mappings_current_at(&self, device: &Device, cut: (u64, u64), revision: u64) -> bool {
-        self.proof.current_at(
-            cut,
-            revision,
-            self.static_uses.iter(),
-            &self.null_checks,
-            &self.holes,
-        ) && self.guest_spans.iter().all(|g| g.span.current(device))
+        self.proof
+            .current_at(cut, revision, self.static_uses.iter(), &self.holes)
+            && self.guest_spans.iter().all(|g| g.span.current(device))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -978,7 +941,6 @@ impl CachedPacket {
         windows: &mut windows::ThreadWindows,
         spans: &mut banks::ThreadSpans,
         empty_holes: &Arc<[nvn::MapVacancy]>,
-        empty_null_checks: &Arc<[nvn::NullCheck]>,
         cleared_guests: &mut Vec<MaterializedGuestBank>,
         dropped_uses: &mut Vec<nvn::PhysicalInputs>,
         dropped_resolved: &mut Vec<Arc<windows::Resolved>>,
@@ -991,30 +953,18 @@ impl CachedPacket {
         let mut transient_slices: smallvec::SmallVec<[PhysicalSlice; 4]> =
             smallvec::SmallVec::new();
         let mut dynamic_uses: windows::DynamicUses = smallvec::SmallVec::new();
-        let null_checks = if self.borrow_material_lookup {
+        if self.borrow_material_lookup {
             let lookup_uses = input
                 .material
                 .cached_lookup_inputs(self.runtime_directory)?;
             if !lookup_uses.is_empty() {
                 dynamic_uses.push(lookup_uses.clone());
             }
-            if self.null_checks.is_empty() {
-                empty_null_checks.clone()
-            } else {
-                self.null_checks.clone()
-            }
         } else {
             let mut lookup_uses: smallvec::SmallVec<[PhysicalUse; 8]> = smallvec::SmallVec::new();
-            let mut lookup_checks: smallvec::SmallVec<[nvn::NullCheck; 4]> =
-                smallvec::SmallVec::new();
             let (image, query) = input
                 .material
-                .bind_cached_guarded_lookup(
-                    self.runtime_directory,
-                    device,
-                    &mut lookup_uses,
-                    &mut lookup_checks,
-                )?
+                .bind_cached_guarded_lookup(self.runtime_directory, device, &mut lookup_uses)?
                 .ok()?;
             root_words[2] = image.1;
             root_words[n::ROOT_IMAGES_WORD as usize] = image.0 as u32;
@@ -1025,11 +975,6 @@ impl CachedPacket {
                 0 => {}
                 1 => dynamic_uses.push(nvn::PhysicalInputs::single(lookup_uses.pop().unwrap())),
                 _ => dynamic_uses.push(lookup_uses.into_vec().into()),
-            }
-            if lookup_checks.is_empty() {
-                empty_null_checks.clone()
-            } else {
-                lookup_checks.into_vec().into()
             }
         };
         if !self.guest_spans.is_empty() {
@@ -1298,7 +1243,6 @@ impl CachedPacket {
         Some(Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             diagnostic_source: None,
-            null_checks,
             holes,
             artifact: self.artifact.clone(),
             graphics_request: input.graphics_request.cloned(),
@@ -1382,7 +1326,6 @@ impl Publication {
                     &mut dropped_resolved,
                 );
                 let empty_holes = tl.empty_holes();
-                let empty_null_checks = tl.empty_null_checks();
                 let ThreadPublication {
                     packets,
                     guest_banks,
@@ -1402,7 +1345,6 @@ impl Publication {
                     windows,
                     spans,
                     &empty_holes,
-                    &empty_null_checks,
                     &mut cleared_guests,
                     &mut dropped_uses,
                     &mut dropped_resolved,
@@ -1448,7 +1390,6 @@ impl Publication {
                 &mut dropped_resolved,
             );
             let empty_holes = tl.empty_holes();
-            let empty_null_checks = tl.empty_null_checks();
             let ThreadPublication {
                 packets,
                 guest_banks,
@@ -1468,7 +1409,6 @@ impl Publication {
                 windows,
                 spans,
                 &empty_holes,
-                &empty_null_checks,
                 &mut cleared_guests,
                 &mut dropped_uses,
                 &mut dropped_resolved,
@@ -1688,12 +1628,11 @@ impl Publication {
             groups[n::CBUF_COUNT] = windows.uses.clone();
             (scene_windows, windows.holes.clone())
         };
-        let (image, query, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
+        let (image, query, lookup_uses) = self.lookup.bind(input, cache, device)?;
         groups[n::CBUF_COUNT + 1] = lookup_uses;
         let memory = (device.page_table_bda(), device.page_table_entries());
         let mut state = roots::state(constants, memory, image, query, facts.fault, input.words);
-        let emit_immutable_root =
-            device.generated_commands_enabled() && input.graphics_request.is_some() && can_cache;
+        let emit_immutable_root = false;
         let (root, immutable_root) = if input.patch_first_group {
             if let Some(count) = hint_count {
                 let hint_words = unsafe {
@@ -1782,7 +1721,7 @@ impl Publication {
                 .is_some();
         // Guarded NullSlot materials allocate fresh per-call `retained_private_data`
         // + `retained_constant` lookup slices. Keep them OUT of `CachedPacket::static_uses`
-        // and `CachedPacket::null_checks` so dead `CachedPacket`s never pin upload_arena
+        // so dead `CachedPacket`s never pin upload_arena
         // ReBAR pages, and re-materialize the guarded lookup on hit when `!borrow_material_lookup`.
         let cache_packet = can_cache;
         let (static_uses, uses) = if cache_packet {
@@ -1899,11 +1838,6 @@ impl Publication {
                 runtime_directory: input.runtime_directory,
                 partial_descriptors,
                 proof,
-                null_checks: if borrow_material_lookup {
-                    null_checks.clone()
-                } else {
-                    empty_null_checks()
-                },
                 holes: static_holes,
                 artifact: input.artifact.clone(),
                 defer_material: defer,
@@ -1932,7 +1866,6 @@ impl Publication {
         let packet = Arc::new(StagePacket {
             witnesses: input.witnesses.clone(),
             diagnostic_source: facts.tagged.then(|| Arc::new(input.source.identity())),
-            null_checks,
             holes,
             artifact: input.artifact.clone(),
             graphics_request: input.graphics_request.cloned(),

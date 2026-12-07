@@ -7,7 +7,6 @@ use crate::{
     commands::Op,
     context::Context,
     hazards::{Hazards, Scope, Use},
-    program::tapes::data::{self, Patch, Table},
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
@@ -25,8 +24,7 @@ pub(super) struct Batch {
     pub pointers: Vec<u64>,
     pub copies: Vec<copies::Copy>,
     uses: Vec<Use>,
-    pub patches: Vec<Patch>,
-    // Counter identity is fixed by the original sample owner, including tapes.
+    // Counter identity is fixed by the original sample owner.
     pub reset: Option<Span>,
     // Direct 1:1 query -> counter overwrite destination when reset=true & count=1.
     pub direct_counter: Option<Span>,
@@ -36,7 +34,6 @@ pub(super) struct Batch {
 
 pub(super) enum Target<'a> {
     Ordinary(&'a mut Hazards),
-    Retained(&'a Arc<Context>, P),
     Deferred(P),
 }
 
@@ -58,16 +55,6 @@ impl Target<'_> {
                 }),
                 None,
             ),
-            Self::Retained(_, stages) => (
-                Default::default(),
-                Some(
-                    vk::MemoryBarrier2::default()
-                        .src_stage_mask(*stages)
-                        .src_access_mask(A::MEMORY_WRITE)
-                        .dst_stage_mask(P::COMPUTE_SHADER)
-                        .dst_access_mask(A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE),
-                ),
-            ),
             Self::Deferred(stages) => (
                 Default::default(),
                 Some(
@@ -83,14 +70,8 @@ impl Target<'_> {
     }
 }
 
-pub(in crate::program) struct Compare {
-    pub entry: usize,
-    pub words: [u64; 8],
-}
-
 pub(super) enum Comparison<'a> {
     Ordinary(&'a Op, [u64; 8]),
-    Retained(Compare),
 }
 
 impl Batch {
@@ -132,7 +113,6 @@ impl Batch {
         self.pointers.extend(other.pointers);
         self.copies.extend(other.copies);
         self.uses.extend(other.uses);
-        self.patches.extend(other.patches);
         self.reset = None;
         self.dense = false;
         self.direct_counter = None;
@@ -161,19 +141,8 @@ impl Batch {
                     let dependencies = seen.access(|visit| visit(&reset, scope));
                     synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
                 }
-                Target::Retained(_, stages) => {
-                    data::memory(
-                        ctx,
-                        cmd,
-                        *stages,
-                        A::MEMORY_WRITE,
-                        scope.stages,
-                        scope.access,
-                    );
-                    buffer_work[1] += 1;
-                }
                 Target::Deferred(stages) => {
-                    data::memory(
+                    memory_barrier(
                         ctx,
                         cmd,
                         *stages,
@@ -211,19 +180,8 @@ impl Batch {
                         let dependencies = seen.access(|visit| visit(&counter, scope));
                         synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
                     }
-                    Target::Retained(_, stages) => {
-                        data::memory(
-                            ctx,
-                            cmd,
-                            *stages,
-                            A::MEMORY_WRITE,
-                            scope.stages,
-                            scope.access,
-                        );
-                        buffer_work[1] += 1;
-                    }
                     Target::Deferred(stages) => {
-                        data::memory(
+                        memory_barrier(
                             ctx,
                             cmd,
                             *stages,
@@ -282,19 +240,8 @@ impl Batch {
             }
         }
         if let Some(comparison) = comparison {
-            let words = match comparison {
-                Comparison::Ordinary(op, words) => {
-                    super::buffers::visit(op, |span, scope| self.use_buffer(span, scope));
-                    words
-                }
-                Comparison::Retained(compare) => {
-                    self.patches.push(Patch::Compare {
-                        entry: compare.entry,
-                        word: self.words.len() + 1,
-                    });
-                    compare.words
-                }
-            };
+            let Comparison::Ordinary(op, words) = comparison;
+            super::buffers::visit(op, |span, scope| self.use_buffer(span, scope));
             self.words.extend(words);
         }
         self.words.extend(self.pointers);
@@ -305,20 +252,9 @@ impl Batch {
             .as_ref()
             .map_or([0; 3], |plan| plan.work(&self.words));
         let bytes = self.words.len() as u64 * 8;
-        let address = match target {
-            Target::Ordinary(_) | Target::Deferred(_) => {
-                let table = engine.report_data(&self.words)?;
-                let address = table.buffer.address + table.offset;
-                pending.reports.push(table);
-                address
-            }
-            Target::Retained(owner, _) => {
-                let table = Table::capture(owner, self.words, self.patches, cohort)?;
-                let address = table.address();
-                pending.tables.push(table);
-                address
-            }
-        };
+        let table = engine.report_data(&self.words)?;
+        let address = table.buffer.address + table.offset;
+        pending.reports.push(table);
         // Admit all rows together before replacing any prior writer history.
         // Retained guest addresses stay patched shader operands, so only their
         // admitted access domains belong to the reusable native dependency.
@@ -335,5 +271,24 @@ impl Batch {
             *sum += value;
         }
         Ok(compared)
+    }
+}
+
+fn memory_barrier(
+    ctx: &Context,
+    cmd: vk::CommandBuffer,
+    src: P,
+    src_access: A,
+    dst: P,
+    dst_access: A,
+) {
+    let memory = [vk::MemoryBarrier2::default()
+        .src_stage_mask(src)
+        .src_access_mask(src_access)
+        .dst_stage_mask(dst)
+        .dst_access_mask(dst_access)];
+    unsafe {
+        ctx.vk
+            .cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&memory));
     }
 }

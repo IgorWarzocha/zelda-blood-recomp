@@ -1,5 +1,5 @@
 //! Record the original ordered stream into its physical command chain.
-use super::{Prepared, Recorded, Stream, commands, commands::Chain, tapes, tiling};
+use super::{Prepared, Recorded, Stream, commands, commands::Chain, tiling};
 use crate::{
     Error,
     commands::Op,
@@ -595,17 +595,12 @@ fn plan_rp_clear_fusion<'a>(
 pub(in crate::program) fn record_owned<'a>(
     ctx: &Arc<Context>,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
-    mut prepared: Prepared<'a>,
+    prepared: Prepared<'a>,
     timestamps: &Batches,
-    cache: Option<&Arc<tapes::Cache>>,
-    tape_work: &mut [u64; tapes::WORK],
 ) -> Result<(commands::Commands, Recorded), Error> {
-    if let Some(cache) = cache {
-        prepared.retain(ctx, cache, tape_work)?;
-    }
     let flags = if prepared.one_time {
         vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-    } else if prepared.native.is_empty() && !pass_timing::active() {
+    } else if !pass_timing::active() {
         vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
     } else {
         vk::CommandBufferUsageFlags::empty()
@@ -616,7 +611,6 @@ pub(in crate::program) fn record_owned<'a>(
 }
 
 enum Boundary {
-    Retained,
     Report(super::super::observation::PlannedReport),
 }
 
@@ -629,10 +623,7 @@ fn record_prepared<'a>(
 ) -> Result<Recorded, Error> {
     let Prepared {
         entries,
-        native,
         report_cuts: planned,
-        declined,
-        refusals,
         ..
     } = prepared;
     let mut planned = planned.into_iter().peekable();
@@ -646,7 +637,6 @@ fn record_prepared<'a>(
     let mut scene = Vec::new();
     let mut execution_bytes = Vec::new();
     let mut at = 0;
-    let mut retained = native.iter().peekable();
     let mut buffers = BufferScope::default();
     let mut host_write_stages = vk::PipelineStageFlags2::empty();
     let mut host_write_access = vk::AccessFlags2::empty();
@@ -662,21 +652,6 @@ fn record_prepared<'a>(
     }
     let query_owners = std::iter::from_fn(|| {
         while at < entries.len() {
-            if let Some((range, product)) = retained.next_if(|(range, _)| range.start == at) {
-                if product.secondary {
-                    // Secondary draw islands execute inside this primary CB without
-                    // their own entry barrier, so fold their read scopes into the
-                    // primary's single BufferScope::entry barrier.
-                    for entry in &entries[range.clone()] {
-                        buffers.join(buffers::scope(entry.op, entry.gate));
-                        if let Some(use_) = entry.gate.and_then(|gate| gate.read_for(entry.op)) {
-                            buffers.add(&use_.span, use_.scope);
-                        }
-                    }
-                }
-                at = range.end;
-                continue;
-            }
             let entry = entries[at];
             at += 1;
             has_shaders |= entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op);
@@ -756,9 +731,6 @@ fn record_prepared<'a>(
     } else {
         crate::samples::Recording::new(query_owners, None)?
     };
-    let mut leases = Vec::with_capacity(native.len());
-    let mut executed_secondaries = Vec::new();
-    let mut native = native.into_iter().peekable();
     let mut outputs = outputs::Pending::default();
     let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::scratch();
@@ -768,13 +740,12 @@ fn record_prepared<'a>(
     let mut images = Images::scratch();
     let mut rendering = Rendering::ordinary(true);
     if pass_timing::active()
-        && (!native.peek().is_none()
-            || entries.iter().any(|e| {
-                matches!(
-                    e.op,
-                    Op::Launch(_) | Op::TileTransfer(_) | Op::CopyImage(_) | Op::Scene(_)
-                )
-            }))
+        && entries.iter().any(|e| {
+            matches!(
+                e.op,
+                Op::Launch(_) | Op::TileTransfer(_) | Op::CopyImage(_) | Op::Scene(_)
+            )
+        })
         && let Some(recorder) = pass_timing::PassTimingRecorder::new(ctx)?
     {
         rendering.install_pass_timing(recorder);
@@ -787,9 +758,6 @@ fn record_prepared<'a>(
     let mut report_cuts = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
-    let mut native_work = [0; 10];
-    native_work[5] = u64::from(native.peek().is_none());
-    let mut generated_work = declined;
     // External visibility needs only the admitted consumer domains. Exact
     // ranges still govern every internal hazard and original report cut.
     let enc_opts = current_encoding_options();
@@ -829,164 +797,6 @@ fn record_prepared<'a>(
                 let entry = entries[entry_index];
                 let op = entry.op;
                 let timestamps = timestamps.for_source(entry.source);
-                if let Some((range, product_ref)) =
-                    native.peek().filter(|(r, _)| r.start == entry_index)
-                {
-                    let is_secondary = product_ref.secondary;
-                    let range = range.clone();
-                    samples.end_draw(cmd);
-                    let draws = &entries[range.clone()];
-                    if let Some(cause) = draws
-                        .iter()
-                        .find_map(|entry| outputs.before(entry.op, entry.gate))
-                    {
-                        outputs.flush(
-                            ctx,
-                            cmd,
-                            &mut seen,
-                            &mut rendering,
-                            &mut buffer_work,
-                            cause,
-                            None,
-                        )?;
-                    }
-                    dependencies.before(op, ctx, cmd, &mut rendering);
-                    rendering.end(ctx, cmd, Cut::Command(Command::IslandEntry));
-                    if is_secondary {
-                        // Emit exact in-CB buffer hazards before executing the
-                        // reusable secondary CB inline (zero primary CB split).
-                        let mut deps = smallvec::SmallVec::new();
-                        for entry in draws {
-                            let Op::Launch(launch) = entry.op else {
-                                unreachable!()
-                            };
-                            launch.visit_buffer_uses(|use_| {
-                                seen.read_only_span(use_.span, use_.scope, &mut deps);
-                            });
-                            if let Some(gate) = entry.gate {
-                                seen.read_only_span(
-                                    &gate.read().span,
-                                    crate::hazards::Scope::new(
-                                        vk::PipelineStageFlags2::COMPUTE_SHADER,
-                                        vk::AccessFlags2::SHADER_STORAGE_READ,
-                                        false,
-                                    ),
-                                    &mut deps,
-                                );
-                            }
-                        }
-                        super::super::encode::synchronize_buffers(
-                            ctx,
-                            cmd,
-                            &deps,
-                            &mut buffer_work,
-                        );
-                        for entry in draws {
-                            let Op::Launch(launch) = entry.op else {
-                                unreachable!()
-                            };
-                            images.launch(
-                                cmd,
-                                launch
-                                    .image_uses()
-                                    .iter()
-                                    .filter(|use_| !use_.attachment_only),
-                                false,
-                            );
-                        }
-                        let (_, product) = native.next().unwrap();
-                        let island_timing = rendering.begin_op_timing(ctx, cmd);
-                        unsafe { ctx.vk.cmd_execute_commands(cmd, &[product.command]) };
-                        if let Some(start_q) = island_timing {
-                            let label = draws
-                                .first()
-                                .and_then(|e| match e.op {
-                                    Op::Launch(l) => l.draw().map(|d| {
-                                        let mut s = pass_timing::format_draw_target(d);
-                                        s.push(':');
-                                        pass_timing::append_hex8(&mut s, l.graphics_fingerprint());
-                                        s
-                                    }),
-                                    _ => None,
-                                })
-                                .unwrap_or_else(|| "island".to_owned());
-                            rendering.end_op_timing(
-                                ctx,
-                                cmd,
-                                start_q,
-                                "rp_island",
-                                label,
-                                draws.len() as u32,
-                            );
-                        }
-                        executed_secondaries.push(product.command);
-                        let recorded = product.recorded;
-                        samples.adopt(&recorded.samples)?;
-                        for surface in &recorded.writes {
-                            images.initialize(surface);
-                        }
-                        for surface in &recorded.seed_images {
-                            images.seed(surface);
-                        }
-                        has_shaders |= recorded.has_shaders;
-                        for (sum, value) in native_work.iter_mut().zip(recorded.native_work) {
-                            *sum += value;
-                        }
-                        for (sum, value) in generated_work.iter_mut().zip(recorded.generated_work) {
-                            *sum += value;
-                        }
-                        for (sum, value) in rendering.work.iter_mut().zip(recorded.rendering_work) {
-                            *sum += value;
-                        }
-                        for (sum, value) in rendering.cuts.iter_mut().zip(recorded.rendering_cuts) {
-                            *sum += value;
-                        }
-                        for (sum, value) in buffer_work.iter_mut().zip(recorded.buffer_work) {
-                            *sum += value;
-                        }
-                        published_reads += recorded.published_reads;
-                        rendering.finished_region();
-                        leases.push(product.lease);
-                        dependencies.record(op);
-                        entry_index = range.end;
-                        continue;
-                    }
-                    // The tape's retained entry barrier publishes these exact
-                    // read stages. Keep their original ranges for subsequent
-                    // write-after-read hazards, without rebuilding barriers.
-                    for entry in draws {
-                        let Op::Launch(launch) = entry.op else {
-                            unreachable!()
-                        };
-                        launch.visit_buffer_uses(|use_| {
-                            seen.acquired_read(use_.span, use_.scope);
-                        });
-                        if let Some(gate) = entry.gate {
-                            seen.acquired_read(
-                                &gate.read().span,
-                                crate::hazards::Scope::new(
-                                    vk::PipelineStageFlags2::COMPUTE_SHADER,
-                                    vk::AccessFlags2::SHADER_STORAGE_READ,
-                                    false,
-                                ),
-                            );
-                        }
-                        // Changing shader images can follow an opaque writer
-                        // in this outer stream. Fixed attachment effects and
-                        // all internal transitions belong to the tape body.
-                        images.launch(
-                            cmd,
-                            launch
-                                .image_uses()
-                                .iter()
-                                .filter(|use_| !use_.attachment_only),
-                            false,
-                        );
-                    }
-                    dependencies.record(op);
-                    entry_index = range.end;
-                    return Ok(Some(Boundary::Retained));
-                }
                 if let Some(batch) = batches.next_if(|batch| batch.head == entry_index) {
                     samples.end_draw(cmd);
                     dependencies.before(op, ctx, cmd, &mut rendering);
@@ -1048,7 +858,7 @@ fn record_prepared<'a>(
                     dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
                 } else if semantic {
                     samples.end_draw(cmd);
-                    outputs.queue(cmd, op, timestamps, &mut samples, None)?;
+                    outputs.queue(cmd, op, timestamps, &mut samples)?;
                 } else {
                     if let Some(cause) = outputs.before(op, entry.gate) {
                         samples.end_draw(cmd);
@@ -1094,7 +904,7 @@ fn record_prepared<'a>(
                     }
                     if matches!(op, Op::SampleReduce(_)) {
                         samples.end_draw(cmd);
-                        outputs.queue(cmd, op, None, &mut samples, None)?;
+                        outputs.queue(cmd, op, None, &mut samples)?;
                         // Issued slots must be copied before a following native
                         // command resets them, even without a counter reader.
                         outputs.flush(
@@ -1130,9 +940,6 @@ fn record_prepared<'a>(
                             };
                         if let Some(first_clear) = first_fusable_clear {
                             let mut stop = entries.len().min(cur_index + 64);
-                            if let Some((r, _)) = native.peek() {
-                                stop = stop.min(r.start);
-                            }
                             if let Some(b) = batches.peek() {
                                 stop = stop.min(b.head);
                             }
@@ -1159,9 +966,6 @@ fn record_prepared<'a>(
                             && !head_launch.shader_storage_writes()
                         {
                             let mut stop = entries.len().min(cur_index + 256);
-                            if let Some((r, _)) = native.peek() {
-                                stop = stop.min(r.start);
-                            }
                             if let Some(b) = batches.peek() {
                                 stop = stop.min(b.head);
                             }
@@ -1289,9 +1093,6 @@ fn record_prepared<'a>(
                             && matches!(op, Op::Launch(l) if l.draw().is_some())
                         {
                             let mut stop = entries.len().min(cur_index + 256);
-                            if let Some((r, _)) = native.peek() {
-                                stop = stop.min(r.start);
-                            }
                             if let Some(b) = batches.peek() {
                                 stop = stop.min(b.head);
                             }
@@ -1400,41 +1201,7 @@ fn record_prepared<'a>(
                 report_cuts.push(cut.recorded(chain.command_count()));
                 continue;
             }
-            Some(Boundary::Retained) => {}
         }
-        let (_, product) = native.next().unwrap();
-        chain.retained(&product);
-        let recorded = product.recorded;
-        samples.adopt(&recorded.samples)?;
-        for surface in &recorded.writes {
-            images.initialize(surface);
-        }
-        for surface in &recorded.seed_images {
-            images.seed(surface);
-        }
-        has_shaders |= recorded.has_shaders;
-        for (sum, value) in native_work.iter_mut().zip(recorded.native_work) {
-            *sum += value;
-        }
-        for (sum, value) in generated_work.iter_mut().zip(recorded.generated_work) {
-            *sum += value;
-        }
-        for (sum, value) in rendering.work.iter_mut().zip(recorded.rendering_work) {
-            *sum += value;
-        }
-        for (sum, value) in rendering.cuts.iter_mut().zip(recorded.rendering_cuts) {
-            *sum += value;
-        }
-        for (sum, value) in buffer_work.iter_mut().zip(recorded.buffer_work) {
-            *sum += value;
-        }
-        published_reads += recorded.published_reads;
-        reader_releases += recorded.reader_releases;
-        rendering.finished_region();
-        leases.push(product.lease);
-    }
-    for cmd in executed_secondaries {
-        chain.track_secondary(cmd);
     }
     let (writes, seed_images) = images.finish_vecs();
     let samples = Arc::new(samples.finish()?);
@@ -1443,10 +1210,7 @@ fn record_prepared<'a>(
         samples,
         pass_timing,
         execution_bytes,
-        tapes: leases,
-        generated_work,
-        generated_refusals: refusals,
-        native_work,
+        native_work: [0; 10],
         rendering_work: rendering.work,
         rendering_cuts: rendering.cuts,
         draw_commands_removed: rendering.draw_commands_removed,

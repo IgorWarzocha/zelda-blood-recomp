@@ -63,7 +63,6 @@ impl Group {
         prep: &crate::preparation::Shared,
         revision: u64,
         clock: Option<&std::sync::Arc<crate::timestamp::Engine>>,
-        tapes: Option<&std::sync::Arc<crate::program::tapes::Cache>>,
     ) -> Result<Program, Error> {
         let first = self.first.resolve(prep)?;
         let tail = self
@@ -72,7 +71,7 @@ impl Group {
             .into_iter()
             .map(|spec| spec.resolve(prep))
             .collect::<Result<Box<[_]>, _>>()?;
-        Compiled::build_streams(&prep.ctx, first, tail, revision, clock, tapes)
+        Compiled::build_streams(&prep.ctx, first, tail, revision, clock)
     }
 
     fn record(
@@ -93,7 +92,6 @@ impl Group {
                         &device.preparation.0,
                         device.maps.revision(),
                         device.timestamp_engine.as_ref(),
-                        Some(&device.native_tapes),
                     )
                 })
             },
@@ -150,8 +148,7 @@ enum Output {
 fn publish(publication: Publication, program: &Program) -> Result<(), Error> {
     if let Some((source, key)) = publication {
         let encoding = program.0.encoding()?;
-        if encoding.generated_use().is_none()
-            && encoding.execution_bytes.is_none()
+        if encoding.execution_bytes.is_none()
             && encoding.samples.has_no_trailing()
             && let crate::program::Product::Linking(Some(cache)) = &source.0.product
         {
@@ -247,7 +244,6 @@ impl Ordered {
         let count = 1 + group.tail.len();
         let prep = device.preparation.0.clone();
         let clock = device.timestamp_engine.clone();
-        let tapes = device.native_tapes.clone();
         let revision = device.maps.revision();
         let tail_host_release = required && publication.is_none();
         // Ordered encoding is always on the live submission critical path; give it
@@ -259,7 +255,7 @@ impl Ordered {
                 entry_mode,
                 || {
                     encode(group, trace, |group| {
-                        group.resolve_and_build(&prep, revision, clock.as_ref(), Some(&tapes))
+                        group.resolve_and_build(&prep, revision, clock.as_ref())
                     })
                 },
             )

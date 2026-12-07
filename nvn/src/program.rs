@@ -99,7 +99,6 @@ pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;
 mod stream;
-pub(crate) mod tapes;
 mod timestamps;
 use crate::surface::Surface;
 use crate::{
@@ -137,24 +136,15 @@ impl Program {
     /// Called only after the accepted physical receipt has completed. Shared
     /// logical Programs keep their executable; an exclusive owner cannot escape
     /// the opaque retired wrapper and may return its private tape immediately.
-    pub(crate) fn retire_physical(
-        mut self,
-        receipt: (u64, u64),
-        completed: u64,
-        returns: &mut tapes::Returns,
-    ) -> RetiredProgram {
+    pub(crate) fn retire_physical(mut self, receipt: (u64, u64), completed: u64) -> RetiredProgram {
         if let Product::Ready(encoding) = &self.0.product
             && let Some(captures) = &encoding.execution_bytes
         {
             captures.retire(receipt);
         }
-        if let Some(compiled) = Arc::get_mut(&mut self.0) {
-            if let Product::Ready(encoding) = &mut compiled.product {
-                for tape in &mut encoding._tapes {
-                    returns.collect(tape);
-                }
-            }
-        } else if let Product::Ready(encoding) = &self.0.product {
+        if Arc::get_mut(&mut self.0).is_none()
+            && let Product::Ready(encoding) = &self.0.product
+        {
             // A shared/cached program will not drop here; host-reset its
             // retired query slots so any later replay sees clean slots.
             encoding.retire_host_reset_queries(completed);
@@ -625,8 +615,6 @@ impl WorkSummary {
 pub(crate) struct Encoding {
     pub(crate) samples: Arc<crate::samples::Effects>,
     pub(crate) pass_timing: Option<Arc<pass_timing::PassTimings>>,
-    _tapes: Vec<tapes::Lease>,
-    last_generated_use: AtomicU64,
     has_host_reset_queries: bool,
     last_query_use: AtomicU64,
     queries_dirty: AtomicBool,
@@ -639,7 +627,6 @@ pub(crate) struct Encoding {
     timestamps: timestamps::Batches,
     slots: Vec<storage::Slot>,
     commands: Vec<vk::CommandBuffer>,
-    generated_commands: Vec<vk::CommandBuffer>,
     writes: Vec<Surface>,
     pub(crate) seed_images: Vec<Surface>,
     pub(crate) work: WorkSummary,
@@ -648,7 +635,6 @@ impl Drop for Compiled {
     fn drop(&mut self) {
         if let Product::Ready(encoding) = &mut self.product {
             // Return native structure before destroying the current source graph.
-            encoding._tapes.clear();
             for slot in encoding.slots.drain(..) {
                 self.ctx.retire_program_storage(slot);
             }
@@ -678,17 +664,8 @@ impl Encoding {
         self.commands.len()
     }
 
-    pub(crate) fn generated_commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
-        self.generated_commands.iter().copied()
-    }
-
     pub fn has_timestamps(&self) -> bool {
         !self.timestamps.is_empty()
-    }
-
-    pub(crate) fn generated_use(&self) -> Option<u64> {
-        (!self.generated_commands.is_empty())
-            .then(|| self.last_generated_use.load(Ordering::Acquire))
     }
 
     pub(crate) fn pending_host_query_reset(&self) -> Option<u64> {
@@ -730,9 +707,6 @@ impl Encoding {
         let value = receipt.value();
         if let Some(captures) = &self.execution_bytes {
             captures.accept(value, index);
-        }
-        if !self.generated_commands.is_empty() {
-            self.last_generated_use.store(value, Ordering::Release);
         }
         if self.has_host_reset_queries {
             self.last_query_use.store(value, Ordering::Release);
@@ -814,7 +788,6 @@ impl Compiled {
         };
         if !encoding.report_cuts.is_empty()
             || encoding.has_scene()
-            || encoding.generated_use().is_some()
             || encoding.work.query_flushes != 0
             || !encoding.samples.has_no_trailing()
         {

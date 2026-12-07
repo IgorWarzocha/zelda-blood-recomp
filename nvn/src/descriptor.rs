@@ -37,7 +37,6 @@ pub struct Descriptor {
 pub struct ShaderPacket {
     /// Exact selected guest sources, absent outside bounded source diagnostics.
     pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
-    pub null_checks: Vec<Arc<[crate::NullCheck]>>,
     pub roots: [u64; 8],
     /// Graphics reads a packed rate palette from the otherwise compute-only
     /// root lane. Even an all-zero operand must reach the shader.

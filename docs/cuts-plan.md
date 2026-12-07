@@ -93,7 +93,7 @@ Land these first while the current stack is untouched. Each is small, isolated, 
   - `nvn/src/program/tapes/` (~1,850 LOC) — `0%` reuse in Forest (`reused=true: 0`).
   - `nvn/src/generated/` (~1,344 LOC) — DGC disabled (`generated_commands=0`).
   - `nvn/src/null_slot/` (~138 LOC) — redundant with `VK_EXT_robustness2` `null_descriptor`.
-  - `nvn/src/tiling/repair.rs` (~460 LOC) — verify zero live callers via `rg` before removing.
+  - `nvn/src/tiling/repair.rs` (~460 LOC) — verify zero live callers via `rg` before removing. **Kept:** `rg` found live `DepthRepair` callers in the D32 alias path (`aliases/copies.rs`, `tiling/mod.rs`).
 - **Also prune**: dead call sites/wiring into those 4 modules in `nvn/src/program/`, `nvn/src/device/`, `host/src/graphics/`.
 - **Expected delta**: `-3,500 to -4,000 LOC`.
 - **Gate**: Build + Forest capture; zero visual/FPS regression; `stage_compiles=0`.
@@ -241,7 +241,7 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Step | Commit Title | SHA | Net LOC | Forest FPS | Pan FPS | GPU Busy | VRAM+GTT | Capture Dir |
 |---|---|---|---:|---:|---:|---:|---:|---|
 | Baseline | Wave 21B (`legacy-nvn-v1` tag target) | `6719eab1d` | — | 27.71 | 23.16 | 18.06 ms | 14.56 GB | `20261207T040330.928965Z-performance` |
-| Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, null_slot & tiling repair` | *pending* | | | | | | |
+| Commit 1 | `cut(nvn): remove dead program tapes, DGC generated commands, and null_slot` | *this commit* | −6,990 | 30.77 | 23.79 | 18.87 ms | 13.82 GB | `20261207T113230.021414Z-performance` |
 | Commit 2 | `cut(graphics): drop duplicate GFX12 storage_surface VkImage split` | *pending* | | | | | | |
 | Commit 3 | `cut(tools): remove obsolete server-offload preparation brokers and unreferenced scripts` | *pending* | | | | | | |
 | Commit 4 | `direct(shaders): global direct VK_EXT_descriptor_heap ABI v5 with tic_meta and tsc_policy` | *pending* | | | | | | |

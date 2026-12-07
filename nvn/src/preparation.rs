@@ -99,7 +99,6 @@ pub(crate) struct Shared {
     pub shader_data: crate::upload_arena::Uploads,
     pub publications: Arc<crate::publication::Store>,
     pub fault: Arc<Bank>,
-    pub null_pipeline: Mutex<Option<crate::Pipeline>>,
     pub samplers: RwLock<crate::descriptor::sampler::Cache>,
     pub rates: Mutex<crate::rate::Rates>,
     pub tiling: crate::tiling::Cache,
@@ -132,7 +131,6 @@ impl Preparation {
                 uploads: Default::default(),
                 shader_data: crate::upload_arena::Uploads::shader_data(),
                 publications: Default::default(),
-                null_pipeline: Default::default(),
                 samplers: Default::default(),
                 rates: Default::default(),
                 tiling: Default::default(),
@@ -172,10 +170,6 @@ impl Preparation {
 
     pub fn caps(&self) -> &crate::GpuCaps {
         &self.0.ctx.caps
-    }
-
-    pub fn generated_commands_enabled(&self) -> bool {
-        self.0.ctx.generated.is_some()
     }
 
     /// Read-only invalidation receipt. This does not grant address resolution.

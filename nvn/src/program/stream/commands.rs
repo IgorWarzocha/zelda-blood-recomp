@@ -6,7 +6,6 @@ use ash::vk;
 pub(in crate::program) struct Commands {
     pub slots: Vec<storage::Slot>,
     pub handles: Vec<vk::CommandBuffer>,
-    pub generated: Vec<vk::CommandBuffer>,
 }
 
 pub(in crate::program) struct Chain<'a> {
@@ -16,7 +15,6 @@ pub(in crate::program) struct Chain<'a> {
     flags: vk::CommandBufferUsageFlags,
     slots: Vec<storage::Slot>,
     handles: Vec<vk::CommandBuffer>,
-    generated: Vec<vk::CommandBuffer>,
 }
 
 impl<'a> Chain<'a> {
@@ -32,7 +30,6 @@ impl<'a> Chain<'a> {
             flags,
             slots: Vec::new(),
             handles: Vec::new(),
-            generated: Vec::new(),
         }
     }
 
@@ -76,24 +73,10 @@ impl<'a> Chain<'a> {
         self.handles.len()
     }
 
-    pub fn retained(&mut self, product: &super::super::tapes::Product) {
-        for cmd in product.preprocess.into_iter().chain([product.command]) {
-            self.handles.push(cmd);
-            self.generated.push(cmd);
-        }
-    }
-
-    /// Secondary draw-island CBs execute inside an existing primary CB via
-    /// `vkCmdExecuteCommands`; track exclusivity without pushing to `handles`.
-    pub fn track_secondary(&mut self, cmd: vk::CommandBuffer) {
-        self.generated.push(cmd);
-    }
-
     pub fn finish(mut self) -> Commands {
         Commands {
             slots: std::mem::take(&mut self.slots),
             handles: std::mem::take(&mut self.handles),
-            generated: std::mem::take(&mut self.generated),
         }
     }
 }

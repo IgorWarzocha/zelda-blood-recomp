@@ -18,12 +18,6 @@ mod assembly {
             let selector = rate::selector(&stages);
             let mut material_owners = stages.iter().flatten().filter_map(|s| s.material.clone());
             let materials = std::array::from_fn(|_| material_owners.next());
-            let null_checks = stages
-                .iter()
-                .flatten()
-                .filter(|stage| !stage.null_checks.is_empty())
-                .map(|stage| stage.null_checks.clone())
-                .collect();
             let qualifiers = stages
                 .iter()
                 .flatten()
@@ -64,7 +58,6 @@ mod assembly {
                 stages,
                 packet: ShaderPacket {
                     diagnostic_sources,
-                    null_checks,
                     rate_palette_push,
                     roots,
                     immutable_roots: if all_immutable && !immutable_roots.is_empty() {

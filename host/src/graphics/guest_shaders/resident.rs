@@ -193,7 +193,6 @@ pub(super) use cache::{NativeCache, NativeRows, StableCache};
 pub(crate) struct StagePacket {
     witnesses: Arc<[DescriptorWitness]>,
     pub diagnostic_source: Option<Arc<[u8; 32]>>,
-    pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<GraphicsRequestLink>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
@@ -241,10 +240,6 @@ impl StagePacket {
                 .diagnostic_source
                 .as_ref()
                 .map(|source| Arc::from([**source])),
-            null_checks: (!self.null_checks.is_empty())
-                .then(|| self.null_checks.clone())
-                .into_iter()
-                .collect(),
             roots,
             rate_palette_push: false,
             immutable_roots: Default::default(),

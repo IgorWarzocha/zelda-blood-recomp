@@ -53,7 +53,6 @@ mod tape_reclaim {
                 return result;
             }
             let begin = platform::frame_trace::now_ns();
-            let mut retries = 0;
             let mut owner_retries = 0;
             // Already-completed sources and detached tape owners can release
             // storage without evicting another native product. Bound this retry
@@ -69,31 +68,11 @@ mod tape_reclaim {
                     }
                 }
             }
-            // An advisory cohort may already be reclaiming only part of the
-            // idle cache. Permit one further cut for this allocation's own
-            // demand; never wait for in-flight GPU work or future cohorts.
-            if let Some(cache) = self.tape_retirement.get().and_then(Weak::upgrade) {
-                for _ in 0..2 {
-                    if !oom(&result) {
-                        break;
-                    }
-                    let Some(mut ticket) = cache.reclaim_for_allocation()? else {
-                        break;
-                    };
-                    while oom(&result) && cache.wait_reclaim_step(&mut ticket)? {
-                        retries += 1;
-                        result = allocate();
-                        if oom(&result) && self.reclaim_idle_capacity(role, true) {
-                            result = allocate();
-                        }
-                    }
-                }
-            }
-            if owner_retries != 0 || retries != 0 {
+            if owner_retries != 0 {
                 platform::frame_trace::event(
                     "nvn_tape_reclaim_allocation",
                     format_args!(
-                        "role={role} retries={retries} owner_retries={owner_retries} success={} begin_ns={begin} end_ns={}",
+                        "role={role} retries=0 owner_retries={owner_retries} success={} begin_ns={begin} end_ns={}",
                         result.is_ok(),
                         platform::frame_trace::now_ns(),
                     ),
@@ -149,15 +128,12 @@ pub(crate) struct Context {
     pub(crate) color_pipelines: crate::color_clear::Cache,
     pub(crate) stencil_pipelines: crate::pipeline::StencilCache,
     pub(crate) gpl: crate::pipeline::gpl::GplCache,
-    pub tape_commands: Arc<crate::program::tapes::CommandRecycler>,
-    pub tape_retirement: std::sync::OnceLock<std::sync::Weak<crate::program::tapes::Cache>>,
     pub owner_retirement: std::sync::OnceLock<std::sync::Weak<crate::retirement::Progress>>,
     pub upload_arenas: crate::upload_arena::Registry,
     pub publication_pools: crate::publication::Registry,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
     pub launch_cache: std::sync::OnceLock<std::sync::Weak<crate::execute::plan::Cache>>,
-    pub generated: Option<crate::generated::Engine>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
     pub vk: ash::Device,
@@ -187,15 +163,12 @@ impl Context {
             color_pipelines: Default::default(),
             stencil_pipelines: Default::default(),
             gpl: Default::default(),
-            tape_commands: Default::default(),
-            tape_retirement: Default::default(),
             owner_retirement: Default::default(),
             upload_arenas: Default::default(),
             publication_pools: Default::default(),
             artifacts: Default::default(),
             heap_plans: Default::default(),
             launch_cache: Default::default(),
-            generated: crate::generated::Engine::load(&lease),
             timestamps: crate::timestamp::Support::load(
                 lease.entry(),
                 &instance,

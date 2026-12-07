@@ -5,7 +5,6 @@ use crate::{
     Error, Samples,
     commands::Op,
     hazards::Scope,
-    program::tapes::data::Patch,
     samples::{Boundary, Recording, query::Query},
     timestamp::{Batch, Report},
 };
@@ -19,21 +18,10 @@ impl Pending {
         op: &Op,
         timestamp: Option<&Batch>,
         samples: &mut Recording,
-        entry: Option<usize>,
     ) -> Result<(), Error> {
-        if entry.is_some()
-            && matches!(op, Op::Timestamp(_) | Op::SampleReport(..))
-            && timestamp.is_some_and(|batch| {
-                self.engine
-                    .as_ref()
-                    .is_none_or(|engine| !Arc::ptr_eq(batch.engine(), engine))
-            })
-        {
-            return Err(Error::Invalid("native tape timestamp engine"));
-        }
         if let Op::SampleReduce(queries) = op {
             if let Some(query) = queries.first() {
-                self.append(op, Some(query.owner()), None, None, queries, false, entry);
+                self.append(op, Some(query.owner()), None, None, queries, false);
             }
             return Ok(());
         }
@@ -73,7 +61,7 @@ impl Pending {
             Vec::new()
         };
         if reset || report.is_some() || !queries.is_empty() {
-            self.append(op, counter, report, timestamp, &queries, reset, entry);
+            self.append(op, counter, report, timestamp, &queries, reset);
         }
         Ok(())
     }
@@ -86,7 +74,6 @@ impl Pending {
         timestamp: Option<&Batch>,
         mut queries: &[Query],
         mut reset: bool,
-        entry: Option<usize>,
     ) {
         if !reset && self.last_reset.is_some() && counter.map(Samples::identity) == self.last_reset
         {
@@ -102,16 +89,14 @@ impl Pending {
         };
         self.items += 1;
         self.work[4] = self.work[4].max(self.items as u64);
-        if entry.is_none() {
-            self.writes.record(op);
-            self.engine.get_or_insert_with(|| {
-                timestamp
-                    .map(Batch::engine)
-                    .or_else(|| counter.map(Samples::engine))
-                    .unwrap()
-                    .clone()
-            });
-        }
+        self.writes.record(op);
+        self.engine.get_or_insert_with(|| {
+            timestamp
+                .map(Batch::engine)
+                .or_else(|| counter.map(Samples::engine))
+                .unwrap()
+                .clone()
+        });
         loop {
             let split = queries.len() + usize::from(report.is_some()) > batch::MAX_QUERY_VALUES;
             let (chunk, rest) = queries.split_at(if split {
@@ -140,16 +125,14 @@ impl Pending {
             };
             let counter_address = counter.map_or(0, |owner| {
                 let span = owner.words();
-                if entry.is_none() {
-                    batch.use_buffer(
-                        span,
-                        Scope::new(
-                            P::COMPUTE_SHADER,
-                            A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-                            true,
-                        ),
-                    );
-                }
+                batch.use_buffer(
+                    span,
+                    Scope::new(
+                        P::COMPUTE_SHADER,
+                        A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                        true,
+                    ),
+                );
                 span.buffer.address + span.offset
             });
             let (dst, epoch, tick) = report.map_or((0, 0, 0), |report| {
@@ -161,17 +144,10 @@ impl Pending {
                     timestamp: true,
                     raw,
                 });
-                if let Some(entry) = entry {
-                    batch.patches.push(Patch::Report {
-                        entry,
-                        word: batch.words.len() + 2,
-                    });
-                } else {
-                    batch.use_buffer(
-                        &report.dst,
-                        Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true),
-                    );
-                }
+                batch.use_buffer(
+                    &report.dst,
+                    Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true),
+                );
                 (report.dst.buffer.address + report.dst.offset, epoch, tick)
             });
             // One precise value fits in the row itself. Only a genuine

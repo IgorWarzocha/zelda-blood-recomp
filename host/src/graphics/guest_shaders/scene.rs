@@ -224,10 +224,6 @@ impl StagePacket {
                 .diagnostic_source
                 .as_ref()
                 .map(|source| Arc::from([**source])),
-            null_checks: (!self.null_checks.is_empty())
-                .then(|| self.null_checks.clone())
-                .into_iter()
-                .collect(),
             roots,
             rate_palette_push: false,
             immutable_roots: Default::default(),

@@ -166,24 +166,7 @@ impl Capture {
             end: ExecutionStatistics::BYTES,
             align: 8,
         };
-        let mut guards = Vec::new();
-        for (i, (tic, ordinal)) in launch.execution_guards().enumerate() {
-            // The private ordinal is the original GPU guard verdict read by
-            // this action. The TIC is the adjacent consumer-time snapshot,
-            // not a second observation of an earlier shader instruction.
-            for (src, len, role) in [(tic, 32, "tic-at-consumer"), (ordinal, 4, "guard-ordinal")] {
-                if src.size() != len || src.span.offset % 4 != 0 {
-                    return Err(Error::Invalid("null guard copy operands"));
-                }
-                let bytes = layout.add(
-                    format!("{role}-{i}"),
-                    format!("bda={:#x}", src.address()),
-                    len,
-                    4,
-                )?;
-                guards.push((src.clone(), bytes));
-            }
-        }
+        let guards = Vec::new();
         let mut images = Vec::new();
         let mut declined_images = 0;
         launch.execution_outputs(|view, attachment, role| {

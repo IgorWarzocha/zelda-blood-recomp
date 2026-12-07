@@ -133,19 +133,11 @@ impl QueryLookup {
         &self,
         device: &Device,
         uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
-        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
     ) -> Result<u64, BootFault> {
         let slice = match self {
             Self::Empty => return Ok(0),
             Self::Resident(slice) => slice.clone(),
-            Self::Guarded { bytes, guards } => {
-                let slice = device.retained_private_data(bytes).map_err(fault)?;
-                for &(at, offset) in guards {
-                    let tic = slice.slice(offset, 4).map_err(fault)?;
-                    checks.push(device.null_check(at, tic).map_err(fault)?);
-                }
-                slice
-            }
+            Self::Guarded { bytes, .. } => device.retained_private_data(bytes).map_err(fault)?,
         };
         let address = slice.address();
         uses.push(PhysicalUse {
@@ -181,26 +173,24 @@ impl Material {
         runtime: bool,
         device: &Device,
         uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
-        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
     ) -> Option<Result<((u64, u32), u64), BootFault>> {
         let lookup = self.directory[usize::from(runtime)].get()?;
-        Some(Self::bind_lookup_entry(lookup, device, uses, checks))
+        Some(Self::bind_lookup_entry(lookup, device, uses))
     }
 
     fn bind_lookup_entry(
         lookup: &Lookup,
         device: &Device,
         uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
-        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
     ) -> Result<((u64, u32), u64), BootFault> {
-        let query = lookup.query.bind(device, uses, checks)?;
+        let query = lookup.query.bind(device, uses)?;
         let slice = if let Some(slice) = &lookup.resident {
             slice.clone()
         } else if lookup.guards.is_empty() {
             return Ok(((0, 0), query));
         } else if lookup.segmented_null {
             // Each NullSlot group gets a 1-entry direct table (`base=0, len=1`)
-            // in one private buffer patched by `null_slot/check.comp`.
+            // filled with the absent sentinel. A null descriptor covers that miss.
             let null_len = lookup.guards.len() * 4;
             let null_stack = [0xffu8; 64];
             let null_heap;
@@ -213,7 +203,7 @@ impl Material {
             let null_table = device.retained_private_data(null_bytes).map_err(fault)?;
             let mut header: smallvec::SmallVec<[u8; 256]> =
                 smallvec::SmallVec::from_slice(&lookup.template);
-            for (idx, &(at, group_index)) in lookup.guards.iter().enumerate() {
+            for (idx, &(_, group_index)) in lookup.guards.iter().enumerate() {
                 let elem_offset = (idx * 4) as u64;
                 let elem_slice = null_table.slice(elem_offset, 4).map_err(fault)?;
                 let words = n::ImageMapSlice {
@@ -226,7 +216,6 @@ impl Material {
                 for (w, word) in words.into_iter().enumerate() {
                     header[dst + w * 4..dst + (w + 1) * 4].copy_from_slice(&word.to_le_bytes());
                 }
-                checks.push(device.null_check(at, elem_slice).map_err(fault)?);
             }
             uses.push(PhysicalUse {
                 range: null_table,
@@ -239,13 +228,6 @@ impl Material {
             let slice = device
                 .retained_private_data(&lookup.template)
                 .map_err(fault)?;
-            for &(at, offset) in &lookup.guards {
-                checks.push(
-                    device
-                        .null_check(at, slice.slice(offset, 4).map_err(fault)?)
-                        .map_err(fault)?,
-                );
-            }
             slice
         };
         // Row buffers are ordinary immutable physical reads with their original
@@ -473,7 +455,6 @@ impl Material {
         directories: &cache::DirectoriesLock,
         device: &mut Device,
         uses: &mut smallvec::SmallVec<[PhysicalUse; 8]>,
-        checks: &mut smallvec::SmallVec<[nvn::NullCheck; 4]>,
     ) -> Result<((u64, u32), u64), BootFault> {
         let cell = &self.directory[usize::from(runtime)];
         let build = cell
@@ -641,7 +622,7 @@ impl Material {
         }
         drop(build);
         let lookup = cell.get().unwrap();
-        Self::bind_lookup_entry(lookup, device, uses, checks)
+        Self::bind_lookup_entry(lookup, device, uses)
     }
 
     pub(super) fn native(

@@ -149,8 +149,7 @@ mod texture_lane;
 pub(crate) mod texture_producer;
 
 pub struct Device {
-    pub(crate) native_tapes: Arc<crate::program::tapes::Cache>,
-    last_tape_budget: Option<Instant>,
+    last_host_budget: Option<Instant>,
     pub(crate) preparation: Preparation,
     pub(crate) page_table: Arc<crate::PageTable>,
     pub(crate) timestamp_engine: Option<Arc<crate::timestamp::Engine>>,
@@ -211,10 +210,6 @@ impl Device {
             page_table.clone(),
         )?;
         let retirement = crate::retirement::Retirement::start()?;
-        let native_tapes = Arc::new(crate::program::tapes::Cache::new(
-            retirement.tape_capacity.queue.clone(),
-        ));
-        let _ = ctx.tape_retirement.set(Arc::downgrade(&native_tapes));
         let _ = ctx
             .owner_retirement
             .set(Arc::downgrade(&retirement.progress));
@@ -227,8 +222,7 @@ impl Device {
             retirement.progress.clone(),
         )?;
         Ok(Self {
-            native_tapes,
-            last_tape_budget: None,
+            last_host_budget: None,
             preparation,
             page_table,
             timestamp_engine: None,
@@ -529,13 +523,11 @@ impl Device {
         self.submit_lane.retire_async();
         let launch_cache = &self.preparation.0.launch_cache;
         if self
-            .last_tape_budget
+            .last_host_budget
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
         {
-            self.last_tape_budget = Some(Instant::now());
-            let (local, host) = self.ctx.renderer.runtime_memory_capacity();
-            self.native_tapes
-                .refresh(local, host.map(|sample| sample.available_bytes))?;
+            self.last_host_budget = Some(Instant::now());
+            let (_local, host) = self.ctx.renderer.runtime_memory_capacity();
             launch_cache.refresh_host_budget(host);
         }
         // Sampling headroom and working down the resulting debt are

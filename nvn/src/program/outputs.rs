@@ -150,14 +150,13 @@ mod cut {
         }
     }
 }
-pub(super) use batch::{Compare, ReportBatch};
+pub(super) use batch::ReportBatch;
 pub(super) use cut::{Cause, FUSED_COMPARE, Work, Writes};
 
 pub(super) type ReportWork = [u64; 11];
 pub(super) const COHORT_WORK: std::ops::Range<usize> = 7..10;
 pub(super) const TIMESTAMP_COPIES: usize = 10;
 
-use super::tapes::data::Table;
 use super::{
     buffers,
     encode::synchronize_buffers,
@@ -261,7 +260,6 @@ pub(super) struct Pending {
     items: usize,
     last_reset: Option<usize>,
     engine: Option<Arc<Engine>>,
-    retained: vk::PipelineStageFlags2,
     writes: Writes,
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
     pub work: Work,
@@ -269,18 +267,9 @@ pub(super) struct Pending {
     // splits, parallel chunks and lanes, ordered chunks due to aliasing, timestamp WAIT copies.
     pub report_work: ReportWork,
     pub reports: Vec<ReportBatch>,
-    pub tables: Vec<Table>,
 }
 
 impl Pending {
-    pub fn retained(engine: Option<&Arc<Engine>>, stages: vk::PipelineStageFlags2) -> Self {
-        Self {
-            engine: engine.cloned(),
-            retained: stages,
-            ..Self::default()
-        }
-    }
-
     pub fn before(&self, op: &Op, gate: Option<&crate::predicate::Gate>) -> Option<Cause> {
         if self.items == 0 {
             return None;
@@ -407,26 +396,6 @@ impl Pending {
         )
     }
 
-    pub fn flush_retained(
-        &mut self,
-        ctx: &Arc<Context>,
-        cmd: vk::CommandBuffer,
-        rendering: &mut Rendering<'_>,
-        buffer_work: &mut [u64; 4],
-        cause: Cause,
-        compare: Option<Compare>,
-    ) -> Result<bool, Error> {
-        self.resolve(
-            ctx,
-            cmd,
-            Target::Retained(ctx, self.retained),
-            rendering,
-            buffer_work,
-            cause,
-            compare.map(Comparison::Retained),
-        )
-    }
-
     fn resolve(
         &mut self,
         ctx: &Context,
@@ -461,9 +430,7 @@ impl Pending {
             )?;
         }
         self.writes.clear();
-        if matches!(target, Target::Ordinary(_) | Target::Deferred(_)) {
-            self.engine = None;
-        }
+        self.engine = None;
         self.work[FUSED_COMPARE] += u64::from(compared);
         Ok(compared)
     }

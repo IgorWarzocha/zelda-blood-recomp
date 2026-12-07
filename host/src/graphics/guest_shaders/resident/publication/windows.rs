@@ -380,12 +380,10 @@ impl ThreadWindows {
                     i += 1;
                     continue;
                 }
-                if entry.proof.current(
-                    device,
-                    entry.resolved.uses.iter(),
-                    &[],
-                    &entry.resolved.holes,
-                ) {
+                if entry
+                    .proof
+                    .current(device, entry.resolved.uses.iter(), &entry.resolved.holes)
+                {
                     let hit = entry.resolved.clone();
                     if i != 0 {
                         self.sparse[..=i].rotate_right(1);
@@ -461,7 +459,6 @@ impl ThreadWindows {
                     && entry.proof.current(
                         device,
                         entry.resolved.uses.iter(),
-                        &[],
                         &entry.resolved.holes,
                     )
                 {
@@ -1071,7 +1068,7 @@ impl Windows {
             && (Arc::ptr_eq(&current.input, input) || current.input.as_ref() == input.as_ref())
             && self
                 .proof
-                .current(device, current.uses.iter(), &[], &current.holes)
+                .current(device, current.uses.iter(), &current.holes)
         {
             work.product_lends = 1;
             return Ok(current.clone());
@@ -1263,7 +1260,7 @@ impl SharedWindows {
                 .is_none_or(|usage| device.owns_physical(&usage.range))
                 && product
                     .proof
-                    .current(device, resolved.uses.iter(), &[], &resolved.holes)
+                    .current(device, resolved.uses.iter(), &resolved.holes)
             {
                 product.last_used = tick;
                 Some((resolved.clone(), product.proof.clone()))

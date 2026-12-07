@@ -8,79 +8,10 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 mod buffers;
-mod dispatch {
-    //! An ordinary dispatch can be a fixed command in a mixed tape. Only the
-    //! command arguments and native binding must match: indirect contents are
-    //! read from the original device producer at execution, not at tape admission.
-    use super::*;
-    use crate::{allocation::Buffer, pipeline::Installed};
-    use std::sync::Weak;
-
-    pub(crate) struct DispatchIdentity {
-        pipeline: Weak<Installed>,
-        binding: Weak<plan::Binding>,
-        roots: [u64; 8],
-        arguments: Arguments,
-    }
-
-    enum Arguments {
-        Direct([u32; 3]),
-        Indirect(Weak<Buffer>, u64),
-    }
-
-    impl DispatchIdentity {
-        pub(crate) fn capture(launch: &Launch) -> Option<Self> {
-            let arguments = match launch.action {
-                Action::Dispatch(groups, _) => Arguments::Direct(groups),
-                Action::Indirect(ref slice, _) => {
-                    Arguments::Indirect(Arc::downgrade(&slice.span.buffer), slice.span.offset)
-                }
-                Action::Draw(_) => return None,
-            };
-            Some(Self {
-                pipeline: Arc::downgrade(&launch.pipeline.0),
-                binding: Arc::downgrade(launch.resources.binding()?),
-                roots: launch.packet.roots,
-                arguments,
-            })
-        }
-
-        pub(crate) fn live(&self) -> bool {
-            self.pipeline.strong_count() != 0
-                && self.binding.strong_count() != 0
-                && match &self.arguments {
-                    Arguments::Direct(_) => true,
-                    Arguments::Indirect(buffer, _) => buffer.strong_count() != 0,
-                }
-        }
-
-        pub(crate) fn matches(&self, launch: &Launch) -> bool {
-            self.pipeline.as_ptr() == Arc::as_ptr(&launch.pipeline.0)
-                && launch
-                    .resources
-                    .binding()
-                    .is_some_and(|binding| self.binding.as_ptr() == Arc::as_ptr(binding))
-                && self.roots == launch.packet.roots
-                && match (&self.arguments, &launch.action) {
-                    (Arguments::Direct(old), Action::Dispatch(new, _)) => old == new,
-                    (Arguments::Indirect(buffer, offset), Action::Indirect(slice, _)) => {
-                        buffer.as_ptr() == Arc::as_ptr(&slice.span.buffer)
-                            && *offset == slice.span.offset
-                    }
-                    _ => false,
-                }
-        }
-    }
-}
 mod diagnostic;
 pub(crate) use diagnostic::{ExecutionProbe, ExecutionStatistics};
 mod encode;
-pub(crate) use dispatch::DispatchIdentity;
-mod generated;
-pub(crate) use generated::GeneratedIdentity;
 mod images;
-mod native_draw;
-pub(crate) use native_draw::NativeDrawIdentity;
 pub(crate) mod plan;
 pub(crate) use images::{ImageRole, ImageUse};
 pub use plan::LaunchPlan;
@@ -207,8 +138,6 @@ pub(crate) struct Launch {
     clean_accepted_gen: AtomicU64,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
-    generated: std::sync::OnceLock<Result<crate::generated::Shape, &'static str>>,
-    native_state: std::sync::OnceLock<Option<Arc<GeneratedIdentity>>>,
 }
 impl Launch {
     #[inline]
@@ -295,8 +224,6 @@ impl Launch {
         Ok(Arc::new(Self {
             resources,
             plan: self.plan.clone(),
-            generated: Default::default(),
-            native_state: Default::default(),
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
             packet,
@@ -493,9 +420,6 @@ impl Recorder<'_> {
         if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
-        for check in packet.null_checks.iter().flat_map(|checks| checks.iter()) {
-            check.record(self)?;
-        }
         let (buffer_stages, buffer_writes, mut buffer_scope, mut guest_summary) =
             buffers::admit(self, &packet, p, graphics)?;
         let mut operands: smallvec::SmallVec<[crate::hazards::Use; 4]> = smallvec::SmallVec::new();
@@ -536,8 +460,6 @@ impl Recorder<'_> {
         let launch = Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
-            generated: Default::default(),
-            native_state: Default::default(),
             samples: samples.cloned(),
             pipeline: p.clone(),
             packet,

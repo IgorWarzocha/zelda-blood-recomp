@@ -1,7 +1,6 @@
 //! Destruction follows issue or physical retirement. Only real outstanding
 //! debt or a required allocation failure may put reclamation on the caller.
 use crate::Error;
-pub(crate) mod pressure;
 mod progress;
 pub(crate) use progress::Progress;
 use std::{
@@ -16,7 +15,6 @@ const COHORT_LIMIT: usize = 32;
 pub(super) const RETURN_TAPE_DEBT: u64 = 64 << 20;
 
 pub(crate) struct Retirement {
-    pub(crate) tape_capacity: pressure::Worker,
     pub(crate) progress: Arc<Progress>,
     worker: Option<JoinHandle<()>>,
 }
@@ -46,7 +44,6 @@ struct Cohort {
 
 impl Retirement {
     pub(crate) fn start() -> Result<Self, Error> {
-        let tape_capacity = pressure::Worker::start()?;
         let progress = Arc::<Progress>::default();
         let worker_progress = progress.clone();
         let worker = thread::Builder::new()
@@ -62,7 +59,6 @@ impl Retirement {
             })
             .map_err(|e| Error::Resource(e.to_string()))?;
         Ok(Self {
-            tape_capacity,
             progress,
             worker: Some(worker),
         })

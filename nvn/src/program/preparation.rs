@@ -413,15 +413,7 @@ impl Preparation {
             && chunk_can_preencode(&source)
             && source.uploads_ready()?;
         let program = if eligible {
-            let tapes = ctx.tape_retirement.get().and_then(Weak::upgrade);
-            Compiled::build_chunk_ready(
-                &ctx,
-                source,
-                revision,
-                self.0.clock.get(),
-                tapes.as_ref(),
-                !retain,
-            )?
+            Compiled::build_chunk_ready(&ctx, source, revision, self.0.clock.get(), !retain)?
         } else {
             Compiled::unencoded(
                 source,

@@ -28,7 +28,7 @@ use crate::{
 use ash::vk;
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -400,7 +400,6 @@ impl SubmitWorker {
         let mut shaders = false;
         let mut timestamps = false;
         let mut scene = false;
-        let mut exclusive = HashSet::new();
         let mut completed = None;
         for p in &lists {
             if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
@@ -411,30 +410,6 @@ impl SubmitWorker {
                 return Err(Error::Invalid("issuing uninitialized native shader data"));
             }
             let encoding = p.0.encoding()?;
-            if let Some(prior) = encoding.generated_use() {
-                for command in encoding.generated_commands() {
-                    if !exclusive.insert(command) {
-                        return Err(Error::Invalid(
-                            "duplicate generated command buffer in submission",
-                        ));
-                    }
-                }
-                if prior != 0 {
-                    let progress = match completed {
-                        Some(value) => value,
-                        None => {
-                            let value = self.timeline.completed()?;
-                            completed = Some(value);
-                            value
-                        }
-                    };
-                    if prior > progress {
-                        return Err(Error::Invalid(
-                            "generated command buffer is still executing",
-                        ));
-                    }
-                }
-            }
             if let Some(prior) = encoding.pending_host_query_reset() {
                 if prior != 0 {
                     let progress = match completed {
@@ -671,9 +646,8 @@ impl SubmitWorker {
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(
-                "batch={value} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands=0 host_point_commands={host_point_commands} timeline={} accepted_ns={trace_accepted_ns}",
+                "batch={value} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands=0 probe_commands=0 host_point_commands={host_point_commands} timeline={} accepted_ns={trace_accepted_ns}",
                 lists.len(),
-                exclusive.len(),
                 self.timeline.trace_id,
             ),
         );
@@ -1249,37 +1223,24 @@ impl SubmitWorker {
                 ),
             );
             let begin = trace::event_enabled("nvn_retirement").then(trace::now_ns);
-            let mut returns = crate::program::tapes::Returns::default();
             let timeline = self.timeline.trace_id;
             let completed = self
                 .pending
                 .drain(..count)
-                .map(|(receipt, program)| {
-                    program.retire_physical((timeline, receipt), value, &mut returns)
-                })
+                .map(|(receipt, program)| program.retire_physical((timeline, receipt), value))
                 .collect::<Vec<_>>();
             let detached = begin.map(|_| trace::now_ns());
-            let discarded = returns.publish();
             if let Some((begin, detached)) = begin.zip(detached) {
                 trace::event(
                     "nvn_retirement",
                     format_args!(
-                        "kind=physical-prepare route=submit-worker programs={count} completed={value} detached_ns={detached} begin_ns={begin} end_ns={} discarded_tapes={} tape_bytes={}",
+                        "kind=physical-prepare route=submit-worker programs={count} completed={value} detached_ns={detached} begin_ns={begin} end_ns={} discarded_tapes=0 tape_bytes=0",
                         trace::now_ns(),
-                        discarded.owners,
-                        discarded.tape_bytes,
                     ),
                 );
             }
-            let debt = Debt::new(count + discarded.owners, discarded.tape_bytes);
-            release_on(
-                &self.retirement,
-                "physical",
-                count,
-                value,
-                debt,
-                (discarded, completed),
-            );
+            let debt = Debt::new(count, 0);
+            release_on(&self.retirement, "physical", count, value, debt, completed);
         }
         self.host_points.retire(value);
         self.batch_timestamps.retire(value);

@@ -112,7 +112,6 @@ mod event;
 mod execute;
 pub use execute::LaunchPlan;
 mod fault;
-mod generated;
 mod rate;
 mod region;
 mod stencil_clear;
@@ -202,10 +201,8 @@ mod kernel {
     }
 }
 mod map;
-mod null_slot;
 mod output;
 pub mod page_table;
-pub use null_slot::NullCheck;
 pub use page_table::PageTable;
 pub mod metadata {
     //! Cache accounting for owned allocations; never memory-access authority.

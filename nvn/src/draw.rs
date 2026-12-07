@@ -74,7 +74,6 @@ mod color_targets {
     }
 }
 mod encode;
-mod generated;
 mod raster_values;
 mod vertex_input;
 pub use color_targets::ColorTargets;
@@ -82,7 +81,6 @@ pub(crate) use color_targets::WeakColorTargets;
 pub(crate) use encode::DynamicStateCache;
 pub(crate) use raster_values::RasterDeclaration;
 pub use raster_values::RasterValues;
-pub(crate) use vertex_input::VertexDeclaration;
 pub use vertex_input::VertexInput;
 #[derive(Clone)]
 pub enum DrawArgs {

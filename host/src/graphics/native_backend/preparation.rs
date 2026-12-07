@@ -174,15 +174,6 @@ impl Preparation {
         Ok(result)
     }
 
-    pub fn null_check(
-        &self,
-        at: u64,
-        element: nvn::PhysicalSlice,
-    ) -> Result<nvn::NullCheck, nvn::Error> {
-        self.native
-            .null_check_physical(self.binding(at, 32)?, element)
-    }
-
     pub fn barrier_program_scoped(
         &self,
         barrier: nvn::Barrier,
