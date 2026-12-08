@@ -20,8 +20,8 @@ pub(super) struct Header {
 
 #[derive(Clone, Copy)]
 pub(super) enum Count {
-    Exact(u32),
-    Runtime { maximum: u32 },
+    Exact,
+    Runtime,
 }
 
 impl Range {
@@ -33,7 +33,7 @@ impl Range {
         matches!(
             self.header,
             Some(Header {
-                count: Count::Runtime { .. },
+                count: Count::Runtime,
                 ..
             })
         )
@@ -60,7 +60,7 @@ pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Erro
     let directory = spec.runtime_image_directory();
     if directory {
         let groups = u32::try_from(counts.len()).map_err(|_| Error::ImageBinding { binding: 0 })?;
-        for (index, (binding, count)) in counts.into_iter().enumerate() {
+        for (index, (binding, _)) in counts.into_iter().enumerate() {
             let is_sampler = spec
                 .samplers
                 .iter()
@@ -72,14 +72,10 @@ pub(super) fn ranges(spec: &Specialization) -> Result<BTreeMap<u32, Range>, Erro
                 .samplers
                 .iter()
                 .any(|sampler| sampler.binding == binding && sampler.runtime_array(directory));
-            let count = if runtime_image {
-                Count::Runtime { maximum: 1 << 20 }
-            } else if runtime_sampler {
-                Count::Runtime {
-                    maximum: MAX_RUNTIME_SAMPLER_COUNT,
-                }
+            let count = if runtime_image || runtime_sampler {
+                Count::Runtime
             } else {
-                Count::Exact(count)
+                Count::Exact
             };
             ranges.insert(
                 binding,

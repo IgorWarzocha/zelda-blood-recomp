@@ -10,13 +10,11 @@ use super::{
     fault,
     graphics::{GraphicsRead, Stream},
     raster,
-    state_objects::COLOR,
     vertices::Vertices,
 };
 use crate::graphics::{
-    guest_memory::Resources,
-    guest_shaders::{GraphicsInterface, Launch, StagePacket},
-    native_backend::{DeviceModes, Preparation as Device},
+    guest_shaders::{GraphicsInterface, StagePacket},
+    native_backend::DeviceModes,
     native_scene::Marker,
 };
 use nvn::{BindingLayout, Pipeline, SamplePolicy, ShaderPacket, abi as vk, direct::DirectRecorder};
@@ -30,26 +28,17 @@ pub(in crate::graphics::guest_commands) use geometry::{
     Geometry, OriginOperands, collect_indirect_patches,
 };
 pub(in crate::graphics) use pipelines::AuthoredTarget;
-pub(in crate::graphics::guest_commands) use pipelines::Demand;
 pub(in crate::graphics::guest_commands) use pipelines::StageSet;
 pub(in crate::graphics::guest_commands) use rate::Rates;
 
 #[derive(Default)]
 pub(super) struct Cache {
-    pub(super) pipelines: pipelines::Cache,
+    pipelines: pipelines::Cache,
     vertex_layouts: RwLock<FastHashMap<VertexKey, Arc<VertexLayout>>>,
     fragment_interfaces: RwLock<HashMap<(Arc<[vk::Format]>, bool), Arc<GraphicsInterface>>>,
 }
 
 impl Cache {
-    pub(super) fn cancel_preparation(&self) {
-        self.pipelines.cancel();
-    }
-
-    pub(super) fn demand(&self) -> Demand {
-        self.pipelines.demand()
-    }
-
     pub(super) fn fragment_interface<'a>(
         &self,
         targets: &'a Attachments,
@@ -268,7 +257,6 @@ impl Cache {
         rates: &mut Rates,
     ) -> Result<PreparedDraw, BootFault> {
         let Geometry {
-            next: _,
             topology,
             attachments,
             area,

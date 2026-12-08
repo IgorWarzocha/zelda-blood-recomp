@@ -45,13 +45,6 @@ impl SceneOp {
         }
     }
 
-    pub(crate) fn phase_name(&self) -> &'static str {
-        match self.phase {
-            Phase::Capture => "capture",
-            Phase::Resolve => "resolve",
-        }
-    }
-
     pub(crate) fn spans(&self, mut add: impl FnMut(&Span)) {
         if matches!(self.phase, Phase::Capture) {
             add(&self.frame.origin.camera.span);

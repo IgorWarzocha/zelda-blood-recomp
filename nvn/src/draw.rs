@@ -6,11 +6,7 @@ use ash::vk;
 use std::sync::Arc;
 mod color_targets {
     use crate::TextureView;
-    use std::{
-        hash::{DefaultHasher, Hash, Hasher},
-        ops::Deref,
-        sync::{Arc, Weak},
-    };
+    use std::{ops::Deref, sync::Arc};
 
     type Slots = [Option<TextureView>];
 
@@ -18,27 +14,13 @@ mod color_targets {
     #[derive(Clone)]
     pub struct ColorTargets {
         slots: Arc<Slots>,
-        key: u64,
     }
 
     impl ColorTargets {
         pub fn new(slots: Vec<Option<TextureView>>) -> Self {
-            let mut hash = DefaultHasher::new();
-            slots.len().hash(&mut hash);
-            for slot in &slots {
-                slot.as_ref()
-                    .map(|view| Arc::as_ptr(&view.0))
-                    .hash(&mut hash);
-            }
             Self {
                 slots: slots.into(),
-                key: hash.finish(),
             }
-        }
-
-        /// A lookup nomination only: distinct slot owners can share this key.
-        pub(crate) fn key(&self) -> u64 {
-            self.key
         }
 
         pub(crate) fn same_slots_by(
@@ -50,10 +32,6 @@ mod color_targets {
                 || (self.len() == other.len()
                     && self.iter().zip(other.iter()).all(|(a, b)| same(a, b)))
         }
-
-        pub(crate) fn downgrade(&self) -> WeakColorTargets {
-            WeakColorTargets(Arc::downgrade(&self.slots))
-        }
     }
 
     impl Deref for ColorTargets {
@@ -61,15 +39,6 @@ mod color_targets {
 
         fn deref(&self) -> &Self::Target {
             &self.slots
-        }
-    }
-
-    pub(crate) struct WeakColorTargets(Weak<Slots>);
-
-    impl WeakColorTargets {
-        pub(crate) fn is_owner_of(&self, live: &ColorTargets) -> bool {
-            // The weak reference reserves allocation identity but owns no views.
-            std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&live.slots))
         }
     }
 }
@@ -103,22 +72,6 @@ pub(crate) struct AttachmentClears {
     pub(crate) colors: [Option<vk::ClearValue>; 8],
     pub(crate) depth: Option<f32>,
     pub(crate) stencil: Option<u32>,
-}
-
-impl AttachmentClears {
-    pub(crate) fn apply_to_stores(&self, stores: &mut AttachmentStores) {
-        for (slot, clear) in self.colors.iter().enumerate() {
-            if clear.is_some() {
-                stores.clear_slot(AttachmentSlot::Color(slot));
-            }
-        }
-        if self.depth.is_some() {
-            stores.clear_slot(AttachmentSlot::Depth);
-        }
-        if self.stencil.is_some() {
-            stores.clear_slot(AttachmentSlot::Stencil);
-        }
-    }
 }
 
 #[derive(Clone)]

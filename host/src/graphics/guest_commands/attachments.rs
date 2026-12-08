@@ -6,7 +6,6 @@ use super::{
 };
 use crate::graphics::guest_memory::{PreparedTextureView, TextureBinding, TextureUsage};
 use crate::graphics::guest_shaders::GraphicsInterface;
-use crate::graphics::native_backend::Preparation as Device;
 use nvn::{TextureView, abi as vk};
 use std::sync::{Arc, OnceLock};
 
@@ -34,23 +33,6 @@ impl Attachments {
         } else {
             self.fragment_interface.get_or_init(classify)
         }
-    }
-
-    /// A shader format classification is not a native attachment or a byte
-    /// observation. Leave all actual attachment faults at ordered geometry.
-    pub(super) fn shader_formats(targets: &Targets) -> Result<Vec<vk::Format>, BootFault> {
-        let mut bounds = None;
-        targets
-            .colors
-            .iter()
-            .map(|binding| {
-                binding
-                    .as_ref()
-                    .map_or(Ok(vk::Format::UNDEFINED), |binding| {
-                        Ok(prepare_color(binding, &mut bounds)?.info().format)
-                    })
-            })
-            .collect()
     }
 
     pub fn get(device: &nvn::Preparation, targets: &Targets) -> Result<Arc<Self>, BootFault> {

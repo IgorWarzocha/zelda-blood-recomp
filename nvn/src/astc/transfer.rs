@@ -4,7 +4,6 @@ use crate::{Error, PhysicalSlice, allocation::Span, context::Context};
 use std::sync::Arc;
 
 pub(crate) struct Read {
-    pub image: Surface,
     pub region: TextureRegion,
     pub target: Span,
     copy: encoded::Copy,
@@ -39,7 +38,6 @@ impl Read {
         let span = dst.span;
         Ok((
             Self {
-                image: image.clone(),
                 region,
                 target: span.clone(),
                 copy,

@@ -6,10 +6,7 @@ use crate::{
     fault::Bank,
     map::{Epoch, Maps},
 };
-use std::sync::{
-    Arc, Mutex, OnceLock, RwLock,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 mod data;
 mod mappings {
@@ -73,7 +70,6 @@ pub(crate) struct Shared {
     pub seeds: crate::device::texture_producer::Seeds,
     pub astc: crate::astc::Decoder,
     pub clock: OnceLock<Arc<crate::timestamp::Engine>>,
-    window_extent: AtomicU64,
 }
 
 impl Preparation {
@@ -100,7 +96,6 @@ impl Preparation {
                 seeds,
                 astc: Default::default(),
                 clock: Default::default(),
-                window_extent: Default::default(),
             }),
             maps,
         ))
@@ -187,23 +182,5 @@ impl Preparation {
 
     pub(crate) fn context(&self) -> &Arc<Context> {
         &self.0.ctx
-    }
-
-    pub(crate) fn set_window_extent(&self, extent: [u32; 2]) {
-        self.0.window_extent.store(
-            u64::from(extent[0]) | (u64::from(extent[1]) << 32),
-            Ordering::Release,
-        );
-    }
-
-    pub(crate) fn window_extent(&self) -> Option<[u32; 2]> {
-        self.0.window_extent()
-    }
-}
-
-impl Shared {
-    fn window_extent(&self) -> Option<[u32; 2]> {
-        let packed = self.window_extent.load(Ordering::Acquire);
-        (packed != 0).then_some([packed as u32, (packed >> 32) as u32])
     }
 }

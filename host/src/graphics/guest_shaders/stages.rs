@@ -6,10 +6,7 @@ use super::{
     startup::ShaderCaps,
     *,
 };
-use crate::graphics::{
-    guest_memory::{DescriptorPool, ReadOwners, TextureUsage},
-    native_backend::Preparation,
-};
+use crate::graphics::guest_memory::{DescriptorPool, ReadOwners, TextureUsage};
 use nvn::abi as vk;
 use smallvec::SmallVec;
 use std::sync::{Arc, RwLock, Weak, atomic::Ordering::Relaxed};
@@ -157,29 +154,6 @@ pub(in crate::graphics) struct StageTemplate {
 }
 
 impl StageTemplate {
-    fn qualifies(
-        &self,
-        source: &Arc<n::Source>,
-        graphics: Option<&Arc<GraphicsInterface>>,
-    ) -> bool {
-        Arc::ptr_eq(&self.source, source)
-            && match (&self.graphics, graphics) {
-                (None, None) => true,
-                (Some(a), Some(b)) => {
-                    Arc::ptr_eq(a, b) || a.same_stage(b, self.program.analysis.program.stage)
-                }
-                _ => false,
-            }
-    }
-
-    pub(in crate::graphics) fn scene_origin_reader(&self) -> bool {
-        self.program.scene_origin_reader
-    }
-
-    pub(in crate::graphics) fn has_scene_stage(&self) -> bool {
-        self.program.scene_stage.is_some()
-    }
-
     pub(super) fn promote(
         &self,
         pending: &Arc<Pending>,
@@ -691,36 +665,12 @@ impl State {
         self.recipes.template(source, graphics)
     }
 
-    pub(in crate::graphics) fn has_scene_marker(&self, source: &n::Source) -> Result<bool, BootFault> {
+    pub(in crate::graphics) fn has_scene_marker(
+        &self,
+        source: &n::Source,
+    ) -> Result<bool, BootFault> {
         Ok(source.scene_postprocess_stage().map_err(fault)?.is_some()
             || source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE)
-    }
-
-    pub(in crate::graphics) fn has_fragment_product(&self, source: &n::Source) -> bool {
-        let identity = source.identity();
-        thread_local! {
-            static KNOWN_COMPILED: std::cell::RefCell<platform::fast_hash::FastHashSet<[u8; 32]>> =
-                std::cell::RefCell::new(platform::fast_hash::FastHashSet::default());
-        }
-        if KNOWN_COMPILED.with(|cell| cell.borrow().contains(&identity)) {
-            return true;
-        }
-        let compilation = self.compilation.lock().unwrap();
-        let has = compilation.products.get(&identity).is_some_and(|products| {
-            products
-                .iter()
-                .any(|product| product.artifact.strong_count() != 0)
-        });
-        drop(compilation);
-        if has {
-            KNOWN_COMPILED.with(|cell| {
-                let mut set = cell.borrow_mut();
-                if set.len() < 4096 {
-                    set.insert(identity);
-                }
-            });
-        }
-        has
     }
 
     pub(in crate::graphics) fn capture_stage(
@@ -750,11 +700,11 @@ impl State {
 
         let (selection, spec, storage) = if let Some((executable, spec, storage_slots)) = template
             .canonical_executable(
-                &self.compilation,
-                &self.artifact_touch_epoch,
-                constant_policy,
-                device.caps(),
-            )? {
+            &self.compilation,
+            &self.artifact_touch_epoch,
+            constant_policy,
+            device.caps(),
+        )? {
             let storage = if program.has_storage_images {
                 capture_storage_bindings(
                     &template.source,

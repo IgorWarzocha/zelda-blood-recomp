@@ -187,17 +187,17 @@ When returning after Phase 2 to judge whether the cuts were good or bad, compare
 
 | Metric | Wave 21B (`6719eab1d`) | Target | Post-Cuts Result | Verdict |
 |---|---:|---:|---:|---|
-| Graphics + coherency LOC | ~162,000 | ~30,000–36,000 | *fill* | |
-| Total tracked LOC | 337,524 | ~200,000–210,000 | *fill* | |
-| Clean incremental build time (`--build`) | ~65 s | <25 s | *fill* | |
-| Untraced Forest FPS (60s avg) | 27.71 FPS | ≥55–60 FPS | *fill* | |
-| 360° Pan FPS | 23.16 FPS | ≥50–60 FPS | *fill* | |
-| GPU busy / bubbles (`frame-causal.tsv`) | 18.06 / 21.79 ms | <14 / <3 ms | *fill* | |
-| Submits / RPs / Barriers per frame | 14 / 126 / 664 | 2–4 / ~55–65 / <150 | *fill* | |
-| Peak GPU memory (VRAM + GTT) | 14.56 GB | <5–6 GB | *fill* | |
-| Peak cgroup RAM | 17.68 GB | <8–10 GB | *fill* | |
-| Live compiles (`stage_compiles` / `live_pso`) | 0 / 0 | 0 / 0 | *fill* | |
-| Visual fidelity vs. Switch 2 references | baseline | match or better | *fill* | |
+| Graphics + coherency LOC | ~162,000 | ~30,000–36,000 | 131,938 `.rs` (`135,524` w/ `memory/`) | Reduced (−30k); Phase 2 cuts incomplete |
+| Total tracked LOC | 337,524 | ~200,000–210,000 | 211,023 `.rs` (~233.5k all text) | Hit `.rs` target |
+| Clean incremental build time (`--build`) | ~65 s | <25 s | `not separately timed` (`cargo check --release` 6.98 s) | Unmeasured |
+| Untraced Forest FPS (60s avg) | 27.71 FPS | ≥55–60 FPS | 36.01 FPS (37.06 last-10s; 34.77 traced) | +30% vs baseline; below 60 FPS target |
+| 360° Pan FPS | 23.16 FPS | ≥50–60 FPS | 36.01 FPS (`--pan-360`) | +55% vs baseline; below 50–60 FPS target |
+| GPU busy / bubbles (`frame-causal.tsv`) | 18.06 / 21.79 ms | <14 / <3 ms | 16.97 ms/f busy (`61.1%` fdinfo util; bubbles not computed) | −1.09 ms/f busy |
+| Submits / RPs / Barriers per frame | 14 / 126 / 664 | 2–4 / ~55–65 / <150 | `not re-measured` | Unmeasured in current analyzer output |
+| Peak GPU memory (VRAM + GTT) | 14.56 GB | <5–6 GB | 13.76 GiB (`8128028` VRAM + `6295656` GTT KiB) | −0.8 GB; well above 5–6 GB target |
+| Peak cgroup RAM | 17.68 GB | <8–10 GB | 9.81 GiB (`VmHWM 10289100 kB`) | Hit <10 GB target |
+| Live compiles (`stage_compiles` / `live_pso`) | 0 / 0 | 0 / 0 | 0 / 0 (`cache_links=546`, `disk_hits=726`) | Pass |
+| Visual fidelity vs. Switch 2 references | baseline | match or better | match (`window-63.webp`, `window-170.webp` verified) | Pass |
 
 ---
 
@@ -217,5 +217,6 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Commit 5b | `cut(memory): remove obsolete read-only DMA-BUF pilot, adaptive source-watch, and shadow-pool fallback` | `d22265f37` | −2,264 | 29.41 (Native pan) | 29.41 | 16.74 ms | 12.14 GB | `20261207T170105.848138Z-performance` (cap_hit=False, 544 BOs) |
 | Commit 6 | `direct(shaders): eager direct-heap registration and remove legacy CPU shader qualification, packet publication & descriptor catalogues` | `3b9b676ce` | −25,475 | 32.35 (Native pan) | 32.35 | 17.91 ms | 13.88 GB | `20261207T190348.493838Z-performance` (`stage_compiles=0`, 541 BOs; `ampere-spirv/` kept untouched to preserve ABI v5 cache) |
 | Commit 6.5 | `cut(ampere-spirv): remove obsolete qualification analysis, scalar offset evaluator, and legacy image-lookup compiler paths` | `8ae25da02` | −7,153 | 36.51 (Native pan) | 36.51 | 16.87 ms | 13.59 GB | `20261207T194214.180004Z-performance` (`stage_compiles=0`, `live_pso=0`, fresh `3cfad507049c8b11` cache, 536 BOs) |
-| Commit 7 | `direct(commands): flat POD command capture, direct VkCommandBuffer recording, flat per-pool alias registry, and remove legacy 5-IR/coherency/UFFD/worker stack` | `HEAD` | −64,341 | 31.96 (31.33 traced) | 31.96 | 17.71 ms | 13.71 GB | `20261208T015507.342029Z-performance` (`stage_compiles=0`, `live_pso=0`, `cap_hit=False`, 576 BOs) |
-| Commit 8 | `cut(nvn-abi): prune unreferenced NVN/DLSS/RT proc tables and inherited DKB/FSR411 legacy aliases` | *pending* | | | | | | |
+| Commit 7 | `direct(commands): flat POD command capture, direct VkCommandBuffer recording, flat per-pool alias registry, and remove legacy 5-IR/coherency/UFFD/worker stack` | `b0bc36741` | −64,341 | 31.96 (31.33 traced) | 31.96 | 17.71 ms | 13.71 GB | `20261208T015507.342029Z-performance` (`stage_compiles=0`, `live_pso=0`, `cap_hit=False`, 576 BOs) |
+| Commit 8 | `cut(nvn-abi): prune unreferenced NVN/DLSS/RT proc tables and inherited DKB/FSR411 legacy aliases` | `2c209a967` | −222 | 36.01 (34.77 traced) | 36.01 | 16.97 ms | 13.76 GiB | `20261208T022604.419998Z-performance` (combined gate w/ Commit 8b; `stage_compiles=0`, `live_pso=0`, `cap_hit=False`, zero `nvn.unimplemented` traps) |
+| Commit 8b | `cut(dead-code): remove dead code and eliminate all workspace compiler warnings` | `HEAD` | −3,717 | 36.01 (34.77 traced) | 36.01 | 16.97 ms | 13.76 GiB | `20261208T022604.419998Z-performance` (`0` workspace warnings, fresh `7c18808d7ed2a573` cache, `stage_compiles=0`, `live_pso=0`, `cap_hit=False`, 580 BOs) |

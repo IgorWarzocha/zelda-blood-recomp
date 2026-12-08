@@ -180,21 +180,9 @@ impl Slots {
         }
         Ok(evicted)
     }
-
-    fn take(&mut self, owner: &Samples) -> Result<(Query, Option<Arc<Page>>), Error> {
-        let mut out = Vec::with_capacity(1);
-        let evicted = self.take_contiguous(owner, 1, &mut out)?;
-        Ok((out.pop().unwrap(), evicted))
-    }
 }
 
 impl Query {
-    pub(crate) fn take_one(owner: &Samples) -> Result<Self, Error> {
-        let (query, evicted) = owner.0.slots.lock().unwrap().take(owner)?;
-        drop(evicted);
-        Ok(query)
-    }
-
     pub(crate) fn append(owner: &Samples, count: usize, out: &mut Vec<Self>) -> Result<(), Error> {
         let mut evicted = Vec::new();
         {
@@ -212,44 +200,8 @@ impl Query {
         Ok(())
     }
 
-    pub(crate) fn owner(&self) -> &Samples {
-        &self.0.owner
-    }
-
-    pub(super) fn host_reset_supported(&self) -> bool {
-        self.0.page.host_reset
-    }
-
-    pub(super) fn host_reset_run(&self, count: u32) {
-        let _guard = self.0.owner.0.slots.lock().unwrap();
-        let (pool, index) = self.location();
-        unsafe {
-            self.0
-                .page
-                .device
-                .device()
-                .reset_query_pool(pool, index, count)
-        };
-    }
-
-    pub(super) fn identity(&self) -> usize {
-        // Every use of one cached native command keeps this original lease.
-        Arc::as_ptr(&self.0) as usize
-    }
-
     pub(super) fn location(&self) -> (vk::QueryPool, u32) {
         (self.0.page.pool, self.0.index)
-    }
-
-    /// The original query lease owns its exact result slot through every reader.
-    pub(crate) fn result(&self) -> (vk::QueryPool, u32, crate::allocation::Span) {
-        let (pool, index) = self.location();
-        let span = crate::allocation::Span {
-            buffer: self.0.page.raw.clone(),
-            offset: u64::from(index) * 8,
-            len: 8,
-        };
-        (pool, index, span)
     }
 
     /// Raw query pool, slot index, buffer handle, device address, and byte offset without cloning `Arc<Buffer>`.
@@ -264,17 +216,6 @@ impl Query {
             self.0.page.raw.address,
             offset,
         )
-    }
-
-    pub(super) fn reset_run(&self, cmd: vk::CommandBuffer, count: u32) {
-        let (pool, index) = self.location();
-        unsafe {
-            self.0
-                .page
-                .device
-                .device()
-                .cmd_reset_query_pool(cmd, pool, index, count)
-        };
     }
 
     pub(crate) fn begin(&self, cmd: vk::CommandBuffer, precise: bool) {

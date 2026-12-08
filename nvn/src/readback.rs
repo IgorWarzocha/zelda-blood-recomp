@@ -187,24 +187,6 @@ impl PublishedReadback {
     }
 }
 
-/// The command stream retains the arena loan, even if the CPU drops its
-/// ticket before completion. Explicit diagnostic readbacks still own their
-/// separate staging through their existing retained-present callback.
-#[derive(Clone)]
-pub(crate) enum Release {
-    Leased(Slice),
-    Diagnostic(Span),
-}
-
-impl Release {
-    pub(crate) fn span(&self) -> &Span {
-        match self {
-            Self::Leased(slice) => slice.span(),
-            Self::Diagnostic(span) => span,
-        }
-    }
-}
-
 pub(crate) struct DiagnosticReadback {
     stage: Arc<Buffer>,
     data: std::ptr::NonNull<u8>,

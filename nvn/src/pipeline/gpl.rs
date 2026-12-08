@@ -193,13 +193,13 @@ pub(crate) struct GplCache {
     logged: AtomicBool,
 }
 
-pub(super) struct Linked {
+pub(crate) struct Linked {
     pub executable: vk::Pipeline,
     pub libraries: Libraries,
 }
 
 /// These objects are owned by the device GPL cache for its lifetime.
-pub(super) struct Libraries {
+pub(crate) struct Libraries {
     pub pre_raster: vk::Pipeline,
     pub fragment: [vk::Pipeline; 2],
 }

@@ -8,7 +8,6 @@ pub(super) struct Graph<'a> {
     pub starts: Vec<usize>,
     pub block_at: Vec<usize>,
     pub unknown_indirect: bool,
-    calls: Option<&'a BTreeMap<usize, blocks::Call>>,
     returns: BTreeMap<usize, Vec<usize>>,
     constant_targets: Option<&'a blocks::ConstantTargets>,
 }
@@ -54,19 +53,8 @@ impl<'a> Graph<'a> {
             starts,
             block_at,
             unknown_indirect,
-            calls,
             returns,
             constant_targets: dispatch.constant_targets.as_ref(),
-        }
-    }
-
-    pub(super) fn loop_header(&self, index: usize, instruction: &Inst) -> Option<usize> {
-        if self.unknown_indirect || self.calls.is_some_and(|calls| calls.contains_key(&index)) {
-            return None;
-        }
-        match instruction {
-            Inst::Branch { target, .. } if *target <= index => Some(self.block_at[*target]),
-            _ => None,
         }
     }
 

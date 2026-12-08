@@ -1,6 +1,5 @@
 //! Declared buffer owners and root-table state for page-table-backed shaders.
 use super::*;
-use std::sync::OnceLock;
 
 const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
 
@@ -21,14 +20,8 @@ enum Bound {
     Storage(usize, u32),
 }
 
-pub(in crate::graphics::guest_shaders) fn empty_windows() -> Arc<[Window]> {
-    static EMPTY: OnceLock<Arc<[Window]>> = OnceLock::new();
-    EMPTY.get_or_init(|| Arc::from([])).clone()
-}
-
 pub(in crate::graphics::guest_shaders) struct AccessProgram {
     bounds: Box<[Bound]>,
-    mask: u64,
 }
 
 impl AccessProgram {
@@ -43,17 +36,7 @@ impl AccessProgram {
                     .map(|i| Bound::Storage(i, access)),
             )
             .collect();
-        let mask = bounds.iter().fold(0, |mask, bound| {
-            mask | match *bound {
-                Bound::Uniform(i, _) => 1u64 << i,
-                Bound::Storage(i, _) => 1u64 << (32 + i),
-            }
-        });
-        Self { bounds, mask }
-    }
-
-    pub fn owner_mask(&self) -> u64 {
-        self.mask
+        Self { bounds }
     }
 
     /// Capture the declared windows into `windows` without allocating.

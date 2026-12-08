@@ -5,7 +5,6 @@ use super::{
     graphics::{GraphicsRead, Stream},
 };
 use crate::graphics::guest_shaders::GraphicsInterface;
-use crate::graphics::native_backend::Preparation as Device;
 use nvn::{PhysicalSlice, abi as vk};
 use std::sync::Arc;
 

@@ -420,40 +420,25 @@ impl Resources {
 
 /// Submission-time choices plus the original mutable CPU authority owner.
 pub(in crate::graphics) struct ReadOwners {
-    pub(in crate::graphics) pools: pool::ReadPools,
-    pub(in crate::graphics) descriptors: std::sync::Arc<descriptor::Book>,
-    pub(in crate::graphics) aliases: aliases::Registry,
-    pub(in crate::graphics) storage_generation: u64,
-}
-
-impl ReadOwners {
-    pub(in crate::graphics) fn scene_image_key(
-        &self,
-        surface: &nvn::Surface,
-    ) -> Result<Option<SceneImageKey>, BootFault> {
-        self.aliases.scene_identity(self.pools.geometry(), surface)
-    }
+    pools: pool::ReadPools,
+    descriptors: std::sync::Arc<descriptor::Book>,
 }
 
 impl Resources {
     pub(in crate::graphics) fn read_owners(&self) -> Result<ReadOwners, BootFault> {
-        let (descriptors, storage_generation) = self.descriptors.reader()?;
+        let (descriptors, _) = self.descriptors.reader()?;
         Ok(ReadOwners {
             pools: self.pools.reader(),
             descriptors,
-            aliases: self.aliases.clone(),
-            storage_generation,
         })
     }
 }
 
 pub(super) use aliases::SceneImageKey;
 pub(in crate::graphics) use descriptor::Descriptors;
-pub(super) use descriptor::{
-    DescriptorObjects, DescriptorPool, DescriptorTexture, lookup_descriptor_pool,
-};
+pub(super) use descriptor::{DescriptorObjects, DescriptorPool, lookup_descriptor_pool};
 pub(super) use pool::EventWord;
-pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects, PoolObjects};
+pub(in crate::graphics) use pool::{BufferObjects, PoolObjects};
 pub(super) use texture::{
     ClearRegion, PreparedTextureView, TextureBinding, TextureUsage, encode_tic_meta,
 };

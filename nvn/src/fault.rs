@@ -1,6 +1,5 @@
 //! Per-producer snapshots of the device's sticky, shader-written fault bank.
 mod bank;
-mod prefix;
 use crate::{Error, allocation::Buffer, context::Context};
 use ash::vk;
 pub(crate) use bank::Bank;
@@ -323,25 +322,16 @@ pub(crate) struct Snapshot {
     backing: Backing,
     lanes: usize,
     verdict: OnceLock<Verdict>,
-    diagnostic: Option<Arc<crate::predicate::diagnostic::Readback>>,
 }
 
 impl Snapshot {
     fn published(&self) -> Verdict {
-        *self.verdict.get_or_init(|| {
-            let verdict = match &self.backing {
-                Backing::Direct { bank, mapped, .. } => {
-                    fence_direct_read();
-                    read_verdict(bank, *mapped, self.lanes, self.value)
-                }
-                Backing::Staging(slot) => {
-                    read_verdict(&slot.bank, slot.mapped, self.lanes, self.value)
-                }
-            };
-            if let Some(diagnostic) = &self.diagnostic {
-                diagnostic.report(self.value, matches!(verdict, Verdict::Clean));
+        *self.verdict.get_or_init(|| match &self.backing {
+            Backing::Direct { bank, mapped, .. } => {
+                fence_direct_read();
+                read_verdict(bank, *mapped, self.lanes, self.value)
             }
-            verdict
+            Backing::Staging(slot) => read_verdict(&slot.bank, slot.mapped, self.lanes, self.value),
         })
     }
 
@@ -359,7 +349,6 @@ impl Snapshot {
 pub(crate) struct Prepared {
     backing: Backing,
     lanes: usize,
-    diagnostic: Option<Arc<crate::predicate::diagnostic::Readback>>,
 }
 
 impl Prepared {
@@ -369,21 +358,7 @@ impl Prepared {
             backing: self.backing,
             lanes: self.lanes,
             verdict: OnceLock::new(),
-            diagnostic: self.diagnostic,
         })
-    }
-
-    pub fn diagnostic_command(&self) -> Option<vk::CommandBuffer> {
-        self.diagnostic.as_ref().map(|d| d.command())
-    }
-
-    /// Returns `Some(cmd)` only when the staging fallback requires an explicit
-    /// GPU copy command buffer. Direct ReBAR snapshots emit zero copy CBs.
-    pub fn copy_command(&self) -> Option<vk::CommandBuffer> {
-        match &self.backing {
-            Backing::Direct { .. } => None,
-            Backing::Staging(slot) => Some(slot.command),
-        }
     }
 
     pub fn command(&self) -> vk::CommandBuffer {
@@ -406,12 +381,7 @@ pub(crate) struct Faults {
 }
 
 impl Faults {
-    pub fn prepare(
-        &mut self,
-        bank: &Arc<Bank>,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<Prepared, Error> {
-        let diagnostic = crate::predicate::diagnostic::Readback::new(diagnostics)?.map(Arc::new);
+    pub fn prepare(&mut self, bank: &Arc<Bank>) -> Result<Prepared, Error> {
         let (lanes, size) = bank.snapshot_shape()?;
         if let Some(mapped) = bank.direct_mapped() {
             let noop = match &self.noop {
@@ -429,7 +399,6 @@ impl Faults {
                     noop,
                 },
                 lanes,
-                diagnostic,
             });
         }
         if self.size_class != size {
@@ -444,28 +413,12 @@ impl Faults {
         Ok(Prepared {
             backing: Backing::Staging(slot),
             lanes,
-            diagnostic,
         })
-    }
-
-    pub fn accept(&mut self, value: u64, prepared: Prepared) {
-        let snapshot = prepared.into_snapshot(value);
-        self.accept_snapshot(snapshot);
     }
 
     pub fn accept_snapshot(&mut self, snapshot: Arc<Snapshot>) {
         self.last = Some(snapshot.clone());
         self.pending.push_back(snapshot);
-    }
-
-    pub fn cancel_snapshot(&mut self, snapshot: Arc<Snapshot>, lost: bool) {
-        if lost {
-            self.pending.push_back(snapshot);
-        } else if let Ok(snapshot) = Arc::try_unwrap(snapshot)
-            && let Backing::Staging(slot) = snapshot.backing
-        {
-            self.recycle(slot);
-        }
     }
 
     pub fn cancel(&mut self, prepared: Prepared, lost: bool) {
@@ -481,13 +434,6 @@ impl Faults {
         if slot.staging.size == self.size_class {
             self.free.push(slot);
         }
-    }
-
-    pub fn status(&self) -> Result<(), Error> {
-        self.failure
-            .map(|(_, verdict)| verdict)
-            .or_else(|| self.last.as_ref()?.verdict.get().copied())
-            .map_or(Ok(()), Verdict::check)
     }
 
     pub fn retire(&mut self, value: u64) -> Result<(), Error> {

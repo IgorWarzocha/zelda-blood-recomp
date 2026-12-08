@@ -89,7 +89,7 @@ use std::{
 };
 
 use banks::Banks;
-pub(super) use banks::{BindingTable, Bindings, Launch, Range};
+pub(super) use banks::{Bindings, Launch, Range};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
 pub(super) use program::Program;
@@ -97,7 +97,6 @@ pub(super) use resident::StagePacket;
 pub(super) use sampler::{
     invoke as invoke_sampler, native as sampler_native, parameters as sampler_parameters,
 };
-pub(super) use scene::scene_boundary;
 pub(super) use scene::{SceneCompaction, SceneDirectPool, SceneImage, ScenePatch};
 pub(super) use stages::{RootWords, StageTemplate};
 pub(super) use startup::{archive_target, device_stage, hex, stage_layout};
@@ -221,25 +220,6 @@ fn rate_selector(artifact: &n::Artifact) -> nvn::graphics::rate_palette::Selecto
 }
 
 impl State {
-    /// Stop admission without joining under the preparation or SDK owner.
-    /// Normal destruction joins active compiler owners after borrowers retire.
-    pub(in crate::graphics) fn cancel_compilation(&self) {
-        let compilation = self.compilation.lock().unwrap_or_else(|e| e.into_inner());
-        compilation.cancelled.stop();
-        if let Some(workers) = &compilation.workers {
-            workers.cancel();
-        }
-    }
-
-    pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
-        // SDK source installation keeps its original book. Only the preparation
-        // actor consumes and shares these compiled products.
-        let programs = std::mem::take(&mut self.programs);
-        let preparation = std::mem::take(self);
-        self.programs = programs;
-        preparation
-    }
-
     pub(crate) fn set_directory(&mut self, directory: &Path) {
         self.compilation
             .get_mut()

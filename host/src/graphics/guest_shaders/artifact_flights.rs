@@ -5,12 +5,11 @@ use std::{
         Condvar, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Poll, Waker},
     thread::JoinHandle,
 };
 
 mod queue;
-pub(super) use queue::{Demand, Predictions};
+pub(super) use queue::Demand;
 use queue::{Inbox, Job};
 
 type Key = [u8; 32];
@@ -49,13 +48,6 @@ impl Flights {
         self.claim_owned(request, false)
     }
 
-    pub fn claim_prediction(
-        &self,
-        request: &n::ExecutableRequest,
-    ) -> (Arc<Flight>, Option<Producer>) {
-        self.claim_owned(request, true)
-    }
-
     fn claim_owned(
         &self,
         request: &n::ExecutableRequest,
@@ -89,16 +81,10 @@ impl Flights {
 #[derive(Default)]
 pub(super) struct Flight {
     result: OnceLock<Result>,
-    waiters: Mutex<Waiters>,
+    waiters: Mutex<()>,
     changed: Condvar,
     required: AtomicBool,
     predicted: bool,
-}
-
-#[derive(Default)]
-struct Waiters {
-    heads: Vec<Waker>,
-    captures: Vec<Waker>,
 }
 
 impl Flight {
@@ -116,31 +102,6 @@ impl Flight {
         self.result.get()
     }
 
-    pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
-        if self.get().is_some() {
-            return Poll::Ready(());
-        }
-        let mut waiters = self.waiters.lock().unwrap();
-        if self.get().is_some() {
-            return Poll::Ready(());
-        }
-        if !waiters.heads.iter().any(|old| old.will_wake(cx.waker())) {
-            waiters.heads.push(cx.waker().clone());
-        }
-        Poll::Pending
-    }
-
-    /// A captured cohort registers once on its current unresolved stage.
-    /// Return true if publication has already occurred.
-    pub fn subscribe_capture(&self, waker: &Waker) -> bool {
-        let mut waiters = self.waiters.lock().unwrap();
-        if self.get().is_some() {
-            return true;
-        }
-        waiters.captures.push(waker.clone());
-        false
-    }
-
     pub fn wait(&self) -> Result {
         if let Some(result) = self.get() {
             return result.clone();
@@ -155,14 +116,10 @@ impl Flight {
     }
 
     fn publish(&self, result: Result) {
-        let mut waiters = self.waiters.lock().unwrap();
+        let waiters = self.waiters.lock().unwrap();
         assert!(self.result.set(result).is_ok(), "one compiler producer");
-        let wake = std::mem::take(&mut *waiters);
         drop(waiters);
         self.changed.notify_all();
-        for waiter in wake.heads.into_iter().chain(wake.captures) {
-            waiter.wake();
-        }
     }
 }
 
@@ -282,10 +239,6 @@ impl Workers {
 
     pub fn cancel(&self) {
         self.inbox.cancel();
-    }
-
-    pub fn predictions(&self) -> Option<Predictions> {
-        (self.lanes.len() > 1).then(|| Predictions::new(&self.inbox))
     }
 
     pub fn submit(&self, request: Arc<n::ExecutableRequest>, producer: Producer) {

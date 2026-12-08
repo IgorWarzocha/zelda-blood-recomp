@@ -25,7 +25,7 @@ use crate::{
     tiling::{AliasOp, Transfer},
     timestamp,
 };
-use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
+use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use platform::fast_hash::FastHashSet;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -125,30 +125,6 @@ impl BatchRetained {
         self.vertex_inputs.clear();
         self.vi_ptrs.clear();
         self.readback_leases.clear();
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.pipelines.is_empty()
-            && self.bounds.is_empty()
-            && self.surfaces.is_empty()
-            && self.write_surfaces.is_empty()
-            && self.scene_ops.is_empty()
-            && self.views.is_empty()
-            && self.rates.is_empty()
-            && self.astc_decodes.is_empty()
-            && self.astc_reads.is_empty()
-            && self.tiling_transfers.is_empty()
-            && self.color_masks.is_empty()
-            && self.stencil_masks.is_empty()
-            && self.slices.is_empty()
-            && self.buffers.is_empty()
-            && self.initials.is_empty()
-            && self.queries.is_empty()
-            && self.timestamp_batches.is_empty()
-            && self.gates.is_empty()
-            && self.raster_values.is_empty()
-            && self.vertex_inputs.is_empty()
-            && self.readback_leases.is_empty()
     }
 
     #[inline]
@@ -316,10 +292,6 @@ impl<'a> DirectRecorder<'a> {
             events,
             timestamp_engine,
         }
-    }
-
-    pub fn context(&self) -> &Arc<Context> {
-        &self.ctx
     }
 
     pub(crate) fn retain_readback(&mut self, lease: crate::readback::Slice) {
@@ -2419,20 +2391,10 @@ impl<'a> DirectRecorder<'a> {
         if items.is_empty() {
             return Ok(SmallVec::new());
         }
-        let tracing = self.preparation.0.fault.tracing();
         let mut comparisons: SmallVec<[predicate::Comparison; 16]> =
             SmallVec::with_capacity(items.len());
-        for (operands, not_equal, guest_address) in items {
-            comparisons.push(admission.compare(
-                &self.ctx,
-                tracing,
-                Vec::new(),
-                0,
-                operands,
-                not_equal,
-                guest_address,
-                None,
-            )?);
+        for (operands, not_equal, _) in items {
+            comparisons.push(admission.compare(&self.ctx, operands, not_equal)?);
         }
         let needs_query_flush = self.queries.has_pending_reports()
             && comparisons

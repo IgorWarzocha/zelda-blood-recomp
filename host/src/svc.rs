@@ -387,7 +387,7 @@ pub(crate) mod ipc_svc {
     }
 
     fn connect(regs: &mut Registers) -> Result<(), BootFault> {
-        let name = port_name(regs.pc, regs.x[1])?;
+        let name = port_name(regs.x[1])?;
         let name = std::str::from_utf8(&name).map_err(|_| BootFault::Ipc {
             detail: ipc::Error::Malformed("port name is not UTF-8"),
         })?;
@@ -397,7 +397,7 @@ pub(crate) mod ipc_svc {
         Ok(())
     }
 
-    fn port_name(pc: u64, addr: u64) -> Result<Vec<u8>, BootFault> {
+    fn port_name(addr: u64) -> Result<Vec<u8>, BootFault> {
         let invalid = || BootFault::Memory {
             detail: memory::Error::Unreadable {
                 addr,

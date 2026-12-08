@@ -123,10 +123,6 @@ impl Bank {
         Ok((self.buffer.address + lane as u64 * BYTES, verbose))
     }
 
-    pub fn tracing(&self) -> bool {
-        !self.selected.is_empty()
-    }
-
     pub fn traced(&self, key: &[u8; 32]) -> bool {
         self.selected.contains(key)
     }

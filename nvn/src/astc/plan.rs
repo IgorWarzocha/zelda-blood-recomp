@@ -287,11 +287,6 @@ impl Plan {
         })
     }
 
-    pub fn packed(&self) -> bool {
-        (self.rows == 1 || self.pitch == self.row)
-            && (self.region.extent[2] == 1 || self.slice == self.row * u64::from(self.rows))
-    }
-
     pub fn rows(&self) -> u64 {
         self.rows.into()
     }

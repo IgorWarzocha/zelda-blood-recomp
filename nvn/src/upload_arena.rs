@@ -237,26 +237,8 @@ pub enum UploadMiss {
 }
 
 impl UploadWitness {
-    pub(crate) fn transfer(span: &Span) -> Option<Self> {
-        let mapped = span.buffer.arena.get()?;
-        if !mapped.transfer_source {
-            return None;
-        }
-        Some(Self {
-            owner: Arc::downgrade(&span.buffer),
-            epoch: *mapped.epoch.try_read().ok()?,
-            offset: span.offset,
-            size: span.len,
-            address: span.buffer.address + span.offset,
-        })
-    }
-
     pub fn source_address(&self) -> u64 {
         self.address
-    }
-
-    pub(crate) fn generation(&self) -> u64 {
-        self.epoch
     }
 
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), UploadMiss> {
@@ -279,31 +261,6 @@ impl UploadWitness {
 }
 
 impl Mapped {
-    pub(crate) fn initialize_zeroed(
-        span: &Span,
-        write: impl FnOnce(u64, &mut [u8]) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let mapped = span.buffer.arena.get().unwrap();
-        let _generation = mapped.epoch.read().unwrap();
-        // A live reservation pins this page, covers a disjoint interval and
-        // is not made available to a reader until this producer completes.
-        let len = span.len as usize;
-        let bytes = unsafe {
-            let dst = mapped.pointer.as_ptr().add(span.offset as usize);
-            dst.write_bytes(0, len);
-            std::slice::from_raw_parts_mut(dst, len)
-        };
-        write(span.buffer.address + span.offset, bytes)
-    }
-
-    pub(crate) fn immutable_word(span: &Span, offset: u64) -> Option<u32> {
-        let mapped = span.buffer.arena.get()?;
-        let _generation = mapped.epoch.try_read().ok()?;
-        let mut word = [0; 4];
-        mapped.read(span.offset, span.len, offset, &mut word)?;
-        Some(u32::from_le_bytes(word))
-    }
-
     fn read(&self, base: u64, size: u64, offset: u64, out: &mut [u8]) -> Option<()> {
         if offset.checked_add(out.len() as u64)? > size {
             return None;

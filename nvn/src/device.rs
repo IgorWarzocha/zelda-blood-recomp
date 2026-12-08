@@ -141,10 +141,6 @@ impl Device {
         self.context().renderer.device_memory_budget()
     }
 
-    pub(crate) fn observed_completion(&self) -> u64 {
-        self.timeline.observed()
-    }
-
     pub fn preparation(&self) -> Preparation {
         self.preparation.clone()
     }
@@ -369,7 +365,6 @@ impl Device {
         Some(Submission {
             timeline: self.timeline.clone(),
             value: last.value,
-            trace_accepted_ns: 0,
             verdict: Some(VerdictSlot::Ready(last)),
         })
     }

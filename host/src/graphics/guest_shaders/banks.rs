@@ -126,17 +126,6 @@ impl Payload {
             }
         }
     }
-
-    pub(super) fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Dense(a), Self::Dense(b)) => a == b,
-            (
-                Self::Sparse { len: la, words: wa },
-                Self::Sparse { len: lb, words: wb },
-            ) => la == lb && wa == wb,
-            _ => self.dense() == other.dense(),
-        }
-    }
 }
 
 static NEXT_TABLE_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -229,13 +218,6 @@ impl<T, const N: usize> Table<T, N> {
         Self(None)
     }
 
-    // A capture pins only this monotonic version. Mutating a uniquely writable
-    // table advances its version without cloning its inline values or allocating.
-    #[inline]
-    fn version(&self) -> u64 {
-        self.0.as_ref().map_or(0, |t| t.version)
-    }
-
     #[inline]
     pub(crate) fn same_ptr(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -320,11 +302,6 @@ impl<T, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> 
     }
 
     #[inline]
-    fn version(&self) -> u64 {
-        self.version
-    }
-
-    #[inline]
     pub(crate) fn same_chunk(&self, other: &Self, chunk: usize) -> bool {
         match (&self.chunks[chunk], &other.chunks[chunk]) {
             (None, None) => true,
@@ -377,51 +354,6 @@ impl<T: Copy + PartialEq + EmptyArray<CHUNK>, const CHUNK: usize, const CHUNKS: 
         if changed {
             self.version = next_table_version();
         }
-    }
-
-    /// Merge masked slots of `chunk` from `other` with at most one COW fork.
-    /// Returns `true` if any slot in this chunk changed.
-    #[inline]
-    pub(crate) fn merge_chunk_bits(&mut self, chunk: usize, bits: u32, other: &Self) -> bool {
-        if bits == 0 || self.same_chunk(other, chunk) {
-            return false;
-        }
-        if bits == u32::MAX {
-            if self.chunk_slice(chunk) == other.chunk_slice(chunk) {
-                return false;
-            }
-            self.chunks[chunk] = other.chunks[chunk].clone();
-            return true;
-        }
-        let src = other.chunk_slice(chunk);
-        let cur = self.chunk_slice(chunk);
-        let mut rem = bits;
-        let mut first_diff = None;
-        while rem != 0 {
-            let idx = rem.trailing_zeros() as usize;
-            rem &= rem - 1;
-            if cur[idx] != src[idx] {
-                first_diff = Some((idx, rem));
-                break;
-            }
-        }
-        let Some((idx, mut rem)) = first_diff else {
-            return false;
-        };
-        let arc = self.chunks[chunk].get_or_insert_with(|| Arc::new(*T::EMPTY));
-        let dst = Arc::make_mut(arc);
-        dst[idx] = src[idx];
-        while rem != 0 {
-            let i = rem.trailing_zeros() as usize;
-            rem &= rem - 1;
-            dst[i] = src[i];
-        }
-        true
-    }
-
-    #[inline]
-    pub(crate) fn bump_version(&mut self) {
-        self.version = next_table_version();
     }
 }
 
@@ -502,27 +434,6 @@ pub(super) enum Bank {
 #[derive(Clone)]
 pub(super) struct Banks {
     pub banks: [Bank; n::CBUF_COUNT],
-}
-
-impl Bank {
-    pub(super) fn same_owner(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Empty, Self::Empty) => true,
-            (Self::Guest(a), Self::Guest(b)) => a == b,
-            (Self::Source { offset: a, len: x }, Self::Source { offset: b, len: y }) => {
-                a == b && x == y
-            }
-            (Self::Bytes(a), Self::Bytes(b)) => a.same(b),
-            _ => false,
-        }
-    }
-
-    pub(super) fn same_value(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Bytes(a), Self::Bytes(b)) => a.same(b),
-            _ => self.same_owner(other),
-        }
-    }
 }
 
 pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {

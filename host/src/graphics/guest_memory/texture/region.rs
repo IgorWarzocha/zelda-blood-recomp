@@ -363,29 +363,6 @@ impl Region {
     }
 }
 
-pub(in crate::graphics::guest_memory) fn native_raw_layout(
-    desc: &TexDesc,
-    layout: &Layout,
-    native: nvn::TextureRegion,
-) -> Result<(Vec<Run>, usize), BootFault> {
-    let block = layout::block_geometry(desc.format).map_err(fault)?;
-    let row = u64::from(native.extent[0].div_ceil(block.width)) * u64::from(block.bytes);
-    let rows = native.extent[1].div_ceil(block.height);
-    let region = Region {
-        level: native.level,
-        layer: native.layer,
-        offset: native.offset,
-        extent: native.extent,
-        volume: desc.target == 2,
-        block,
-        row,
-        rows,
-        packed_image: mul(row, rows.into())?,
-    };
-    let bytes = length(mul(region.packed_image, u64::from(region.extent[2]))?)?;
-    Ok((region.raw_geometry(desc, layout)?, bytes))
-}
-
 fn mul(a: u64, b: u64) -> Result<u64, BootFault> {
     a.checked_mul(b)
         .ok_or_else(|| fault("NVN texel region size overflow"))

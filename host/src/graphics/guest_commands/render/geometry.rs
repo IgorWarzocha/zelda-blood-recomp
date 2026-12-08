@@ -77,7 +77,6 @@ fn remember_thread_vertex_layout(layout: &Arc<VertexLayout>) {
 }
 
 pub(in crate::graphics::guest_commands) struct Geometry {
-    pub next: Draw,
     pub topology: vk::PrimitiveTopology,
     pub attachments: Arc<Attachments>,
     pub area: vk::Rect2D,
@@ -157,7 +156,6 @@ impl Cache {
         let mut mesh_words = None;
         let (args, index) = physical_args(device, next.command, &mut mesh_words)?;
         Ok(Geometry {
-            next,
             topology,
             attachments,
             area,

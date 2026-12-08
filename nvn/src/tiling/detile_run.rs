@@ -1,11 +1,8 @@
 //! Seed-free imports share one conversion/copy boundary.
-use super::{Dispatch, Target, Transfer, record::buffer, region::SCRATCH, workspace::Workspace};
+use super::{Dispatch, Target, Transfer, record::buffer, workspace::Workspace};
 use ash::vk;
-use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
-const MAX_TRANSFERS: usize = 32;
-const MAX_REGIONS: usize = 128;
 const GENERAL: A = A::from_raw(A::MEMORY_READ.as_raw() | A::MEMORY_WRITE.as_raw());
 const COMPUTE: P = P::COMPUTE_SHADER;
 const COPY: P = P::COPY;
@@ -15,110 +12,10 @@ const SW: A = A::SHADER_STORAGE_WRITE;
 const CR: A = A::TRANSFER_READ;
 const CW: A = A::TRANSFER_WRITE;
 
-pub(crate) const WORK_NAMES: [&str; 5] = [
-    "detile_runs",
-    "detile_grouped",
-    "detile_cohort_regions",
-    "detile_cohort_shared_conversions",
-    "detile_cohort_shared_bytes",
-];
-pub(crate) type Work = [u64; WORK_NAMES.len()];
-
 struct Member<'a> {
     transfer: &'a Transfer,
     offset: u64,
     shared: bool,
-}
-
-pub(crate) struct DetileRun<'a> {
-    workspace: &'a Arc<Workspace>,
-    members: Vec<Member<'a>>,
-    end: u64,
-    regions: usize,
-}
-
-impl<'a> DetileRun<'a> {
-    pub(crate) fn start(first: &'a Transfer, second: &'a Transfer) -> Option<Self> {
-        let end = footprint(first)?;
-        footprint(second)?;
-        if !independent(first, second) {
-            return None;
-        }
-        let mut run = Self {
-            workspace: &first.workspace,
-            members: Vec::with_capacity(8),
-            end,
-            regions: first.chunks.len(),
-        };
-        run.members.push(Member {
-            transfer: first,
-            offset: 0,
-            shared: false,
-        });
-        run.push(second).then_some(run)
-    }
-
-    pub(crate) fn push(&mut self, transfer: &'a Transfer) -> bool {
-        let Some(size) = footprint(transfer) else {
-            return false;
-        };
-        if self.members.len() == MAX_TRANSFERS
-            || self.regions + transfer.chunks.len() > MAX_REGIONS
-            || !Arc::ptr_eq(&transfer.workspace, self.workspace)
-            || self
-                .members
-                .iter()
-                .any(|m| Arc::ptr_eq(&transfer.image.0, &m.transfer.image.0))
-        {
-            return false;
-        }
-        let source = self
-            .members
-            .iter()
-            .find(|m| !m.shared && same_conversion(m.transfer, transfer));
-        let (offset, shared) = if let Some(m) = source {
-            (m.offset, true)
-        } else {
-            let offset = self.end.next_multiple_of(transfer.copy_alignment);
-            let end = offset + size;
-            if end > SCRATCH {
-                return false;
-            }
-            self.end = end;
-            (offset, false)
-        };
-        self.members.push(Member {
-            transfer,
-            offset,
-            shared,
-        });
-        self.regions += transfer.chunks.len();
-        true
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.members.len()
-    }
-
-    pub(crate) fn transfers(&self) -> impl Iterator<Item = (&'a Transfer, bool)> + '_ {
-        self.members.iter().map(|m| (m.transfer, !m.shared))
-    }
-
-    pub(crate) fn record(&self, cmd: vk::CommandBuffer, work: &mut Work) {
-        encode(self.workspace, &self.members, self.end, cmd);
-        work[0] += 1;
-        work[1] += self.len() as u64;
-        work[2] += self.regions as u64;
-        for member in self.members.iter().filter(|m| m.shared) {
-            work[3] += member.transfer.chunks.len() as u64;
-            work[4] += member
-                .transfer
-                .chunks
-                .iter()
-                .map(|c| u64::from(c.size))
-                .sum::<u64>();
-        }
-    }
 }
 
 pub(super) fn record_packed(transfer: &Transfer, cmd: vk::CommandBuffer) {
@@ -259,43 +156,9 @@ fn encode(workspace: &Workspace, members: &[Member<'_>], end: u64, cmd: vk::Comm
     }
 }
 
-fn footprint(transfer: &Transfer) -> Option<u64> {
-    if transfer.reverse || transfer._mask.is_some() || transfer.image.0.astc.is_some() {
-        return None;
-    }
-    let end = match transfer.chunks.as_slice() {
-        [chunk] => u64::from(chunk.size),
-        _ if transfer.packed_end != 0 => transfer.packed_end,
-        _ => return None,
-    };
-    Some(end.next_multiple_of(4))
-}
-
-fn independent(a: &Transfer, b: &Transfer) -> bool {
-    Arc::ptr_eq(&a.workspace, &b.workspace) && !Arc::ptr_eq(&a.image.0, &b.image.0)
-}
-
 fn copy(chunk: &Dispatch) -> vk::BufferImageCopy {
     match chunk.target {
         Target::Copy(copy) => copy,
         Target::Encoded { .. } => unreachable!(),
     }
-}
-
-// Consecutive imports cannot mutate raw backing. Share only the exact same
-// shader reads and dense product, never just a repeated rectangle or address.
-fn same_conversion(a: &Transfer, b: &Transfer) -> bool {
-    Arc::ptr_eq(&a.raw.buffer, &b.raw.buffer)
-        && a.raw.offset == b.raw.offset
-        && a.raw.len == b.raw.len
-        && a.copy_alignment == b.copy_alignment
-        && a.chunks.len() == b.chunks.len()
-        && footprint(a) == footprint(b)
-        && a.chunks.iter().zip(&b.chunks).all(|(a, b)| {
-            a.raw_address == b.raw_address
-                && a.size == b.size
-                && a.push == b.push
-                && copy(a).buffer_offset == copy(b).buffer_offset
-        })
-        && a.raw_runs == b.raw_runs
 }

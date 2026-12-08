@@ -928,10 +928,7 @@ pub(in crate::graphics) use super::{
 };
 use super::write;
 use crate::{active, fault::BootFault};
-use std::sync::{
-    Arc, Mutex, TryLockError,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::sync::{Arc, Mutex, atomic::AtomicUsize};
 use std::time::Instant;
 
 pub(super) use devices::{DeviceModes, DeviceRef};
@@ -957,7 +954,6 @@ pub(crate) struct Owners {
     programs: guest_shaders::SharedPrograms,
     descriptor_objects: guest_memory::DescriptorObjects,
     metadata: Arc<metadata::Metadata>,
-    admitting: Mutex<()>,
     recorder_operations: std::sync::OnceLock<Arc<recorder_service::Operations>>,
 }
 
@@ -983,7 +979,6 @@ impl Owners {
             gpu: Mutex::new(gpu),
             gpu_fairness: GpuFairness::default(),
             metadata: Arc::default(),
-            admitting: Mutex::new(()),
             recorder_operations: std::sync::OnceLock::new(),
         }))
     }
@@ -1082,10 +1077,6 @@ enum Deferred {
 }
 
 impl Call<'_> {
-    pub(super) fn can_retry(&self) -> bool {
-        self.can_retry
-    }
-
     pub(crate) fn read(&self, address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
         read(address, size)
     }
@@ -1135,21 +1126,6 @@ impl Call<'_> {
         })
     }
 
-    /// Preserve the original register file and re-run admission once, before
-    /// any SDK mutation. Useful when publication owns a detached readback.
-    pub(crate) fn defer_host_retry(
-        &mut self,
-        body: impl FnOnce() -> Result<(), BootFault> + 'static,
-    ) -> Result<(), BootFault> {
-        if !self.can_retry {
-            return Err(fault("native host wait did not satisfy NVN retry"));
-        }
-        self.defer(Deferred::Host {
-            body: Box::new(move || body().map(|()| None)),
-            retry: true,
-        })
-    }
-
     /// Poll a retained issue or completion receipt without a vCPU grant or
     /// device lock. The predicate decides the SDK result at deadline expiry.
     /// Retry is only for admission that has not mutated guest or queue state.
@@ -1189,12 +1165,6 @@ impl Call<'_> {
         self.deferred = Some(op);
         Ok(())
     }
-}
-
-fn with_memory<T>(
-    body: impl FnOnce(&mut memory::AddressSpace) -> Result<T, memory::Error>,
-) -> Result<T, BootFault> {
-    active::with_space(body).map_err(|detail| BootFault::Memory { detail })
 }
 
 #[inline]
@@ -1534,29 +1504,6 @@ pub(super) fn lock_gpu_fair(
     owner: &Owners,
 ) -> Result<std::sync::MutexGuard<'_, GuestDevice>, BootFault> {
     owner.gpu_fairness.lock(&owner.gpu)
-}
-
-/// Trace only contention: normal preparation boundaries keep the original owner.
-pub(in crate::graphics) fn lock_preparation_device<'a>(
-    owner: &'a SharedDevice,
-    role: &'static str,
-) -> Result<std::sync::MutexGuard<'a, GuestDevice>, BootFault> {
-    if !platform::frame_trace::event_enabled("nvn_preparation_owner_wait") {
-        return lock_device(owner);
-    }
-    match owner.gpu.try_lock() {
-        Ok(guest) => Ok(guest),
-        Err(TryLockError::Poisoned(_)) => Err(BootFault::Poisoned {
-            what: "native NVN device",
-        }),
-        Err(TryLockError::WouldBlock) => {
-            let _span = platform::frame_trace::Span::begin(
-                "nvn_preparation_owner_wait",
-                format_args!("role={role}"),
-            );
-            lock_device(owner)
-        }
-    }
 }
 
 fn admit_gpu(

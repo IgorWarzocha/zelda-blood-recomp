@@ -4,7 +4,7 @@ mod query;
 mod storage;
 
 use crate::{
-    Device, Error, PhysicalSlice,
+    Device, Error,
     allocation::{Buffer, Span},
     context::Context,
 };
@@ -73,19 +73,6 @@ impl Support {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct Report {
-    pub dst: Span,
-    slot: u32,
-    top: bool,
-}
-
-impl Report {
-    pub(crate) fn position(&self) -> (u32, bool) {
-        (self.slot, self.top)
-    }
-}
-
 impl Device {
     pub fn set_timestamp_clock(&mut self, now: fn() -> u64, hz: u64) -> Result<(), Error> {
         if self.has_timestamp_clock() || hz == 0 {
@@ -106,20 +93,6 @@ impl Device {
             .map_err(|_| Error::Invalid("NVN preparation clock already installed"))?;
         self.install_timestamp_clock(clock);
         Ok(())
-    }
-}
-
-impl Report {
-    pub(crate) fn prepare(dst: &PhysicalSlice, slot: u32, top: bool) -> Result<Self, Error> {
-        let dst = dst.slice(0, 16)?;
-        if dst.address() % 16 != 0 {
-            return Err(Error::Invalid("unaligned NVN timestamp record"));
-        }
-        Ok(Self {
-            dst: dst.span,
-            slot,
-            top,
-        })
     }
 }
 
@@ -194,18 +167,6 @@ impl Engine {
 
     pub(crate) fn report_commands_address(&self, cmd: vk::CommandBuffer, address: u64, count: u32) {
         self.commands(cmd, &[address, u64::from(count), 0]);
-    }
-
-    pub(crate) fn sum_commands(
-        &self,
-        cmd: vk::CommandBuffer,
-        counter: u64,
-        source: u64,
-        count: u32,
-        reset: bool,
-    ) {
-        let mode = if reset { 2u64 } else { 1u64 };
-        self.commands(cmd, &[counter, u64::from(count) | mode << 32, source]);
     }
 
     fn commands(&self, cmd: vk::CommandBuffer, words: &[u64]) {

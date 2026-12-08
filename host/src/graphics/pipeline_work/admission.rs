@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -34,9 +34,7 @@ type Admitted = (Work, CompilationPermit);
 
 #[derive(Default)]
 struct Queue {
-    urgent: VecDeque<Request>,
     discovered: VecDeque<Request>,
-    selected: Option<(usize, bool, Kind)>,
 }
 
 #[derive(Default)]
@@ -52,20 +50,8 @@ pub(super) struct Pool {
     threads: Vec<JoinHandle<()>>,
 }
 
-/// Issue priority is independent of the preparation cache owner.
-#[derive(Clone, Default)]
-pub(in crate::graphics) struct Demand(Arc<OnceLock<Weak<Inbox>>>);
-
-impl Demand {
-    pub(in crate::graphics) fn pipeline(&self, pso: usize) {
-        if let Some(inbox) = self.0.get().and_then(Weak::upgrade) {
-            inbox.demand(pso);
-        }
-    }
-}
-
 impl Pool {
-    pub fn start(wake: &Arc<Wake>, demand: &Demand) -> Result<Self, BootFault> {
+    pub fn start(wake: &Arc<Wake>) -> Result<Self, BootFault> {
         let (send, recv) = mpsc::channel::<Admitted>();
         let recv = Arc::new(Mutex::new(recv));
         let mut pool = Self {
@@ -73,7 +59,6 @@ impl Pool {
             ceiling: guest_shaders::startup_workers(max_workers()).max(1),
             threads: Vec::new(),
         };
-        let _ = demand.0.set(Arc::downgrade(&pool.inbox));
         for i in 0..pool.ceiling {
             let recv = recv.clone();
             let wake = wake.clone();
@@ -127,10 +112,6 @@ impl Pool {
         Ok(pool)
     }
 
-    pub fn cancel(&self) {
-        self.inbox.close();
-    }
-
     pub fn enqueue(&self, job: Work) -> Result<(), BootFault> {
         let mut queue = self.inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
         if self.inbox.stop.load(Ordering::Acquire) {
@@ -145,29 +126,6 @@ impl Pool {
         queue.discovered.push_back(Request { job, admission });
         self.inbox.ready.notify_one();
         Ok(())
-    }
-}
-
-impl Inbox {
-    fn demand(&self, pso: usize) {
-        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let kind = if let Some((_, urgent, kind)) =
-            queue.selected.as_mut().filter(|(id, _, _)| *id == pso)
-        {
-            *urgent = true;
-            *kind
-        } else if let Some(index) = queue.discovered.iter().position(|r| r.id() == pso) {
-            let request = queue.discovered.remove(index).unwrap();
-            let kind = request.job.kind();
-            queue.urgent.push_back(request);
-            kind
-        } else {
-            return;
-        };
-        drop(queue);
-        event("issue_priority", pso, kind);
-        self.ready.notify_one();
-        CompilationPermit::wake_waiters();
     }
 }
 
@@ -187,12 +145,11 @@ impl Inbox {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         self.stop.store(true, Ordering::Release);
         let discovered = std::mem::take(&mut queue.discovered);
-        let urgent = std::mem::take(&mut queue.urgent);
         self.ready.notify_all();
         drop(queue);
         // Terminal publication and admission-ticket release run outside the
         // queue owner. Active calls keep their own request and physical credit.
-        for request in urgent.into_iter().chain(discovered) {
+        for request in discovered {
             cancel(request.job, "cancelled_before_admission");
         }
         CompilationPermit::wake_waiters();
@@ -204,13 +161,7 @@ impl Inbox {
             if self.stop.load(Ordering::Acquire) {
                 return None;
             }
-            let urgent = !queue.urgent.is_empty();
-            if let Some(request) = queue
-                .urgent
-                .pop_front()
-                .or_else(|| queue.discovered.pop_front())
-            {
-                queue.selected = Some((request.id(), urgent, request.job.kind()));
+            if let Some(request) = queue.discovered.pop_front() {
                 return Some(request);
             }
             queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -224,18 +175,8 @@ impl Inbox {
             event("admission", pso, kind);
             request.admission.set_required(true);
             loop {
-                {
-                    let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                    if queue.issue_ahead() {
-                        queue.park(request);
-                        drop(queue);
-                        event("admission_yield", pso, kind);
-                        break;
-                    }
-                }
                 let error = match request.admission.poll(&self.stop) {
                     Ok(DriverAdmission::Granted(permit)) => {
-                        self.clear_selected();
                         if self.stop.load(Ordering::Acquire)
                             || send.send((request.job, permit)).is_err()
                         {
@@ -244,14 +185,6 @@ impl Inbox {
                         break;
                     }
                     Ok(DriverAdmission::Waiting(wait)) => {
-                        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                        if queue.issue_ahead() {
-                            queue.park(request);
-                            drop(queue);
-                            event("admission_yield", pso, kind);
-                            break;
-                        }
-                        drop(queue);
                         if wait.active == 0 && wait.ordered {
                             nvn::Error::DriverAdmission(format!(
                                 "live native pipeline PSO cannot fit after active driver work drained: available={} required={}",
@@ -267,34 +200,12 @@ impl Inbox {
                     }
                     Err(error) => nvn::Error::DriverAdmission(error.to_string()),
                 };
-                self.clear_selected();
                 request.job.reject(error);
                 event("admission_failed", pso, kind);
                 wake.notify();
                 break;
             }
         }
-    }
-
-    fn clear_selected(&self) {
-        self.queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .selected = None;
-    }
-}
-
-impl Queue {
-    fn issue_ahead(&self) -> bool {
-        !self.selected.unwrap().1 && !self.urgent.is_empty()
-    }
-
-    fn park(&mut self, mut request: Request) {
-        // Withdraw the displaced ticket, not the request or its reclaim
-        // history. The issue head still needs a fresh authoritative poll.
-        request.admission.set_required(false);
-        self.discovered.push_front(request);
-        self.selected = None;
     }
 }
 

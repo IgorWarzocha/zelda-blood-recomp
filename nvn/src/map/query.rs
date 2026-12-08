@@ -125,30 +125,3 @@ fn scan(
     }
     visit(Segment::Vacant(at, vacancy_start, u64::MAX))
 }
-
-pub(super) fn resolve(
-    rows: &Rows,
-    start: u64,
-    len: u64,
-    used: &mut platform::fast_hash::FastHashMap<u64, Arc<Mapping>>,
-) -> Result<Vec<Span>, Error> {
-    let mut spans: Vec<Span> = Vec::new();
-    scan(rows, start, len, |part| {
-        let (row, lo, hi) = match part {
-            Segment::Mapped(row, lo, hi) => (row, lo, hi),
-            Segment::Vacant(at, _, _) => return Err(Error::Address(at)),
-        };
-        used.entry(row.start).or_insert_with(|| row.clone());
-        let part = row.buffer.slice(lo - row.start, hi - lo);
-        if let Some(last) = spans.last_mut()
-            && Arc::ptr_eq(&last.buffer, &part.buffer)
-            && last.offset + last.len == part.offset
-        {
-            last.len += part.len;
-        } else {
-            spans.push(part);
-        }
-        Ok(())
-    })?;
-    Ok(spans)
-}

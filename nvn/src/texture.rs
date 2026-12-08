@@ -5,8 +5,8 @@ pub(crate) mod initial;
 pub(crate) mod packed;
 mod retained {
     //! A cached image-view handle owns its device, never a current Surface or Context.
-    use super::{TextureView, TextureViewInfo, views::Publication};
-    use crate::{Surface, WeakSurface};
+    use super::{TextureViewInfo, views::Publication};
+    use crate::Surface;
     use ash::vk;
     use native_vk::graphics::{HeapDescriptor, RetainedDevice};
     use std::sync::Arc;
@@ -18,7 +18,6 @@ mod retained {
         pub handle: vk::ImageView,
         pub info: TextureViewInfo,
         pub heap: [Option<HeapDescriptor>; 2],
-        image: WeakSurface,
         device: RetainedDevice,
         // The original Image nominates this cell weakly; it nominates us weakly.
         _publication: Arc<Publication>,
@@ -36,7 +35,6 @@ mod retained {
                 handle,
                 info,
                 heap,
-                image: surface.downgrade(),
                 device: surface.0.ctx.renderer.clone(),
                 _publication: publication,
             }))
@@ -46,28 +44,6 @@ mod retained {
         }
         pub(crate) fn handle(&self) -> vk::ImageView {
             self.0.handle
-        }
-        /// A nomination only: the current invocation still owns the matched Surface.
-        pub(crate) fn live(&self) -> bool {
-            self.0.image.is_live()
-        }
-        pub(crate) fn matches(&self, view: &TextureView) -> bool {
-            Arc::ptr_eq(&self.0, &view.0.physical.0) && self.0.image.matches(view.surface())
-        }
-        pub(crate) fn retained_bytes(&self) -> u64 {
-            // Vulkan exposes no image-view allocation size. The reserve bounds
-            // native handle overhead; shared descriptor heaps have their own budget.
-            const NATIVE_VIEW_RESERVE: usize = 4096;
-            (NATIVE_VIEW_RESERVE
-                + std::mem::size_of::<Physical>()
-                + std::mem::size_of::<Publication>()
-                + self
-                    .0
-                    .heap
-                    .iter()
-                    .flatten()
-                    .map(HeapDescriptor::metadata_bytes)
-                    .sum::<usize>()) as u64
         }
     }
 
@@ -216,9 +192,7 @@ impl Preparation {
     /// Layout transitions for newly created images share the next queue submission.
     pub fn create_texture(&self, info: TextureInfo) -> Result<Surface, Error> {
         let ctx = self.context();
-        let surface = ctx.allocate_required("texture-image", || Image::allocate(ctx, info))?;
-        ctx.push_new_image(&surface);
-        Ok(surface)
+        ctx.allocate_required("texture-image", || Image::allocate(ctx, info))
     }
 
     pub fn formatless_storage_view_supported(

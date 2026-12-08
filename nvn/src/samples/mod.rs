@@ -8,12 +8,6 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) const BATCH_QUERIES: usize = 4096;
 
-#[derive(Clone, Copy)]
-pub(crate) enum Boundary {
-    Report,
-    Reset,
-}
-
 #[derive(Clone)]
 pub struct Samples(Arc<Inner>);
 

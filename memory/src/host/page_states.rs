@@ -117,49 +117,4 @@ impl PageStates {
             }
         }
     }
-
-    pub(super) fn visit_runs(&self, mut visit: impl FnMut(usize, usize, u8)) {
-        match &self.runs {
-            Runs::Uniform(state) => visit(0, self.pages, *state),
-            Runs::Chunks(chunks) => {
-                let mut cur_start = 0usize;
-                let mut cur_end = 0usize;
-                let mut cur_state = 0u8;
-                let mut emit = |s: usize, e: usize, st: u8| {
-                    if cur_end == s && cur_state == st {
-                        cur_end = e;
-                    } else {
-                        if cur_start < cur_end {
-                            visit(cur_start, cur_end, cur_state);
-                        }
-                        cur_start = s;
-                        cur_end = e;
-                        cur_state = st;
-                    }
-                };
-                for (c, chunk) in chunks.iter().enumerate() {
-                    let base = c << CHUNK_SHIFT;
-                    let len = (self.pages - base).min(CHUNK_PAGES);
-                    match chunk {
-                        Chunk::Uniform(st) => emit(base, base + len, *st),
-                        Chunk::Pages(pages) => {
-                            let mut i = 0;
-                            while i < len {
-                                let st = pages[i];
-                                let mut j = i + 1;
-                                while j < len && pages[j] == st {
-                                    j += 1;
-                                }
-                                emit(base + i, base + j, st);
-                                i = j;
-                            }
-                        }
-                    }
-                }
-                if cur_start < cur_end {
-                    visit(cur_start, cur_end, cur_state);
-                }
-            }
-        }
-    }
 }

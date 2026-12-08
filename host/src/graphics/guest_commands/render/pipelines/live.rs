@@ -1,6 +1,5 @@
 //! Drive exact first-use graphics creates without borrowing guest/device state.
 use super::*;
-pub(in crate::graphics::guest_commands) use crate::graphics::pipeline_work::Demand;
 use crate::graphics::pipeline_work::{DriverWork, Job};
 
 #[derive(Default)]
@@ -11,14 +10,6 @@ pub(super) struct Compiler {
 impl Compiler {
     pub fn bind_work(&mut self, work: DriverWork) {
         self.work = work;
-    }
-
-    pub fn cancel(&self) {
-        self.work.cancel();
-    }
-
-    pub fn demand(&self) -> Demand {
-        self.work.demand()
     }
 
     pub fn start(

@@ -34,20 +34,6 @@ pub(crate) mod access {
         pub(crate) scope: Scope,
     }
 
-    #[derive(Clone, Copy)]
-    pub(crate) struct UseRef<'a> {
-        pub(crate) span: &'a Span,
-        pub(crate) scope: Scope,
-    }
-    impl Use {
-        pub(crate) fn borrow(&self) -> UseRef<'_> {
-            UseRef {
-                span: &self.span,
-                scope: self.scope,
-            }
-        }
-    }
-
     pub(crate) fn barrier(
         handle: vk::Buffer,
         a: u64,
@@ -68,100 +54,6 @@ pub(crate) mod access {
     }
 }
 mod buffers;
-mod scope {
-    //! Original admitted buffer consumers lend the entry dependency's scalar scope.
-    //! Exact spans remain with the operation for aliases and in-stream hazards.
-    use super::Scope;
-    use crate::{GpuCaps, allocation::Span};
-    use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
-
-    #[derive(Clone, Copy, Default, PartialEq, Eq)]
-    pub(crate) struct BufferScope {
-        pub scope: Scope,
-        pub conditional_write: bool,
-    }
-
-    impl BufferScope {
-        pub fn add(&mut self, span: &Span, scope: Scope) {
-            if span.len != 0 && !scope.stages.is_empty() {
-                self.scope.join(scope);
-                self.conditional_write |= scope.write && span.buffer.conditional;
-            }
-        }
-
-        pub fn from_scope(scope: Scope) -> Self {
-            Self {
-                scope,
-                conditional_write: false,
-            }
-        }
-
-        pub fn join(&mut self, other: Self) {
-            self.scope.join(other.scope);
-            self.conditional_write |= other.conditional_write;
-        }
-
-        pub fn covers(self, current: Self) -> bool {
-            (current.scope.stages & !self.scope.stages).is_empty()
-                && (current.scope.access & !self.scope.access).is_empty()
-                && (!current.scope.write || self.scope.write)
-                && (!current.conditional_write || self.conditional_write)
-        }
-
-        pub fn readonly_all(caps: &GpuCaps) -> Self {
-            Self::from_scope(Scope::new(
-                crate::texture::shader_stages(caps)
-                    | P::VERTEX_ATTRIBUTE_INPUT
-                    | P::INDEX_INPUT
-                    | P::DRAW_INDIRECT
-                    | P::CONDITIONAL_RENDERING_EXT,
-                A::SHADER_READ
-                    | A::UNIFORM_READ
-                    | A::VERTEX_ATTRIBUTE_READ
-                    | A::INDEX_READ
-                    | A::INDIRECT_COMMAND_READ
-                    | A::CONDITIONAL_RENDERING_READ_EXT,
-                false,
-            ))
-        }
-
-        pub fn entry(self, caps: &GpuCaps) -> Option<vk::MemoryBarrier2<'static>> {
-            if self.scope.stages.is_empty() {
-                return None;
-            }
-            let mut stages =
-                P::VERTEX_SHADER | P::FRAGMENT_SHADER | P::COMPUTE_SHADER | P::ALL_TRANSFER;
-            if caps.core.geometry_shader != 0 {
-                stages |= P::GEOMETRY_SHADER;
-            }
-            if caps.core.tessellation_shader != 0 {
-                stages |= P::TESSELLATION_CONTROL_SHADER | P::TESSELLATION_EVALUATION_SHADER;
-            }
-            if caps.mesh_shader {
-                stages |= P::MESH_SHADER_EXT;
-            }
-            if caps.task_shader {
-                stages |= P::TASK_SHADER_EXT;
-            }
-            // Only buffer-writing accesses need availability here (never CB/DB
-            // attachment caches, and Vulkan WAR never uses read flags in srcAccess).
-            let access = A::SHADER_WRITE | A::TRANSFER_WRITE;
-            if self.scope.write {
-                stages |= P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
-            }
-            if self.conditional_write {
-                stages |= P::CONDITIONAL_RENDERING_EXT;
-            }
-            Some(
-                vk::MemoryBarrier2::default()
-                    .src_stage_mask(stages)
-                    .src_access_mask(access)
-                    .dst_stage_mask(self.scope.stages)
-                    .dst_access_mask(self.scope.access),
-            )
-        }
-    }
-}
 pub(crate) use access::{Scope, Use};
 pub(crate) use buffers::Hazards;
 
@@ -200,53 +92,8 @@ impl Ranges {
 
     /// Linear O(N + M) gap emission for already-sorted, non-overlapping `(start, end)` ranges.
     #[inline]
-    pub(crate) fn gaps_sorted(&self, sorted: &[(u64, u64)], mut missing: impl FnMut(u64, u64)) {
-        let ov = self.0.as_slice();
-        if ov.is_empty() {
-            for &(a, b) in sorted {
-                if a < b {
-                    missing(a, b);
-                }
-            }
-            return;
-        }
-        let mut idx = 0usize;
-        for &(mut a, b) in sorted {
-            if a >= b {
-                continue;
-            }
-            while idx < ov.len() && ov[idx].1 <= a {
-                idx += 1;
-            }
-            let mut cur = idx;
-            while cur < ov.len() {
-                let (l, r) = ov[cur];
-                if l >= b {
-                    break;
-                }
-                if a < l {
-                    missing(a, l);
-                }
-                if r >= b {
-                    a = b;
-                    break;
-                }
-                a = r;
-                cur += 1;
-            }
-            if a < b {
-                missing(a, b);
-            }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn overlaps(&self, a: u64, b: u64) -> bool {
-        if a >= b || self.0.is_empty() {
-            return false;
-        }
-        let idx = self.0.partition_point(|&(_, end)| end <= a);
-        self.0.get(idx).is_some_and(|&(start, _)| start < b)
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
+        self.0.iter().map(|&(start, end)| start..end)
     }
 
     #[inline]
@@ -263,16 +110,6 @@ impl Ranges {
         self.0
             .get(idx)
             .is_some_and(|&(start, end)| start <= a && end >= b)
-    }
-
-    pub(crate) fn ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
-        self.0.iter().map(|&(start, end)| start..end)
-    }
-
-    pub(crate) fn bounds(&self) -> Option<std::ops::Range<u64>> {
-        let &(start, _) = self.0.first()?;
-        let &(_, end) = self.0.last()?;
-        Some(start..end)
     }
 
     #[inline]

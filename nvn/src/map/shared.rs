@@ -113,10 +113,6 @@ impl Maps {
         )
     }
 
-    pub fn current(&self, receipt: &Arc<Mapping>) -> bool {
-        receipt.current()
-    }
-
     fn poisoned<T>(_: T) -> Error {
         Error::Invalid("native mapping index poisoned")
     }
@@ -161,17 +157,5 @@ impl Maps {
             return Err(Error::Invalid("mapping mutation through admitted reader"));
         }
         self.lock()?.unmap(base)
-    }
-
-    pub fn resolve(
-        &self,
-        start: u64,
-        len: u64,
-        used: &mut platform::fast_hash::FastHashMap<u64, Arc<Mapping>>,
-    ) -> Result<Vec<Span>, Error> {
-        if let Some(admitted) = &self.admitted {
-            return query::resolve(&admitted.rows, start, len, used);
-        }
-        self.lock()?.resolve(start, len, used)
     }
 }

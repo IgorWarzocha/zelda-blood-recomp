@@ -468,19 +468,6 @@ struct Upload {
 }
 
 impl Decode {
-    pub fn image(&self) -> &Surface {
-        &self.image
-    }
-
-    pub fn spans(&self, mut visit: impl FnMut(&Span)) {
-        for upload in &self.payload.uploads {
-            visit(&upload.source);
-            if let Some(c) = &upload.capture {
-                visit(&c.source);
-            }
-        }
-    }
-
     pub fn regions(&self) -> impl Iterator<Item = TextureRegion> + '_ {
         self.payload.uploads.iter().map(|u| u.region)
     }

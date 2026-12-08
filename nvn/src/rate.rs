@@ -9,22 +9,6 @@ use std::{
 
 #[derive(Clone)]
 pub struct RateBinding(Arc<Plan>);
-pub(crate) struct RateIdentity(Arc<Physical>);
-
-impl RateIdentity {
-    pub(crate) fn live(&self) -> bool {
-        self.0.source.live()
-    }
-
-    pub(crate) fn matches(&self, binding: &RateBinding) -> bool {
-        Arc::ptr_eq(&self.0, &binding.0.physical)
-    }
-
-    pub(crate) fn charges(&self, out: &mut Vec<(usize, u64)>) {
-        out.push((Arc::as_ptr(&self.0) as usize, self.0.pass.retained_bytes()));
-        out.push((self.0.source.identity(), self.0.source.retained_bytes()));
-    }
-}
 
 struct Plan {
     physical: Arc<Physical>,
@@ -34,7 +18,7 @@ struct Plan {
 // neither object keeps the source Surface, its Context or its byte authority.
 struct Physical {
     pass: RatePass,
-    source: RetainedView,
+    _source: RetainedView,
 }
 #[derive(Default)]
 pub(crate) struct Rates {
@@ -101,7 +85,7 @@ impl Preparation {
         FIRST.call_once(||eprintln!("nvn: prepared GPU palette lookup; render area={extent:?} flip_y={flip_y} attachment palette={rates:?}"));
         let physical = Arc::new(Physical {
             pass,
-            source: retained,
+            _source: retained,
         });
         if cache.plans.len() >= 128 && cache.plans.len() % 64 == 0 {
             cache.plans.retain(|_, p| p.strong_count() != 0);
@@ -111,10 +95,6 @@ impl Preparation {
     }
 }
 impl RateBinding {
-    pub(crate) fn identity(&self) -> RateIdentity {
-        RateIdentity(self.0.physical.clone())
-    }
-
     // The plan fixes both views and conversion parameters, not source pixels.
     pub(crate) fn same_plan(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0.physical, &other.0.physical)

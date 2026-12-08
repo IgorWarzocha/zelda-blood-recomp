@@ -1,45 +1,9 @@
 //! Full regions share disjoint scratch slots and one image transfer.
-use super::{Target, Transfer, record::buffer, region::SCRATCH};
+use super::{Target, Transfer, record::buffer};
 use ash::vk;
-use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 impl Transfer {
-    pub(super) fn append_full(&mut self, next: &mut Self) -> bool {
-        if self.reverse
-            || self.packed_end == 0
-            || !Arc::ptr_eq(&self.image.0, &next.image.0)
-            || !Arc::ptr_eq(&self.raw.buffer, &next.raw.buffer)
-        {
-            return false;
-        }
-        let previous = self.chunks.last().unwrap().region;
-        let c = &mut next.chunks[0];
-        if (previous.level, previous.layer) >= (c.region.level, c.region.layer) {
-            return false;
-        }
-        // Both the storage-word address and the Vulkan texel-block offset
-        // must be aligned, including non-power-of-two texel sizes.
-        let at = self.packed_end.next_multiple_of(next.copy_alignment);
-        let end = at + u64::from(c.size);
-        if end.next_multiple_of(4) > SCRATCH {
-            return false;
-        }
-        let Target::Copy(copy) = &mut c.target else {
-            unreachable!()
-        };
-        copy.buffer_offset = at;
-        self.packed_end = end;
-        self.append_raw_hazards(next);
-        if !next.route_ids.is_empty() {
-            let mut ids = std::mem::take(&mut self.route_ids).into_vec();
-            ids.extend_from_slice(&next.route_ids);
-            self.route_ids = ids.into_boxed_slice();
-        }
-        self.chunks.append(&mut next.chunks);
-        true
-    }
-
     pub(super) fn record_packed(&self, cmd: vk::CommandBuffer) {
         if !self.reverse {
             return super::detile_run::record_packed(self, cmd);

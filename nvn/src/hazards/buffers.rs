@@ -3,10 +3,8 @@
 use super::{Ranges, Scope, access::barrier};
 use crate::allocation::Span;
 use ash::vk;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::ops::{Deref, DerefMut};
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 #[derive(Default)]
@@ -74,85 +72,16 @@ impl Buffer {
 pub(crate) struct Hazards {
     buffers: HashMap<vk::Buffer, Buffer, BuildHasherDefault<HandleHasher>>,
     has_writers: bool,
-    read_only_stream: bool,
-}
-
-thread_local! {
-    static TLS_HAZARDS: RefCell<Option<Hazards>> = const { RefCell::new(None) };
-}
-
-pub(crate) struct ScratchHazards(Option<Hazards>);
-
-impl Deref for ScratchHazards {
-    type Target = Hazards;
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref().unwrap()
-    }
-}
-
-impl DerefMut for ScratchHazards {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0.as_mut().unwrap()
-    }
-}
-
-impl Drop for ScratchHazards {
-    fn drop(&mut self) {
-        if let Some(mut h) = self.0.take() {
-            h.clear();
-            let _ = TLS_HAZARDS.try_with(|cell| {
-                if let Ok(mut slot) = cell.try_borrow_mut() {
-                    if slot.is_none() {
-                        *slot = Some(h);
-                    }
-                }
-            });
-        }
-    }
 }
 
 pub(crate) type BufferBarriers = smallvec::SmallVec<[vk::BufferMemoryBarrier2<'static>; 4]>;
 
 impl Hazards {
-    pub(crate) fn scratch() -> ScratchHazards {
-        let existing = TLS_HAZARDS
-            .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
-            .ok()
-            .flatten();
-        ScratchHazards(Some(existing.unwrap_or_default()))
-    }
-
-    #[inline]
-    pub(crate) fn has_writers(&self) -> bool {
-        self.has_writers
-    }
-
-    #[inline]
-    pub(crate) fn set_read_only_stream(&mut self, read_only: bool) {
-        self.read_only_stream = read_only;
-    }
-
-    #[inline]
-    pub(crate) fn is_read_only_stream(&self) -> bool {
-        self.read_only_stream
-    }
-
     pub(crate) fn access(
         &mut self,
         visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
     ) -> BufferBarriers {
         self.access_inner::<false>(visit)
-    }
-
-    /// No current buffer writer can depend on the readers admitted in this
-    /// visit. Publish their visibility and reader history together.
-    pub(crate) fn read_only(
-        &mut self,
-        visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
-    ) -> BufferBarriers {
-        self.access_inner::<true>(visit)
     }
 
     /// Direct read-only span check without `&mut dyn FnMut` indirection.
@@ -164,7 +93,7 @@ impl Hazards {
         barriers: &mut BufferBarriers,
     ) {
         debug_assert!(!scope.write);
-        if self.read_only_stream || span.len == 0 {
+        if span.len == 0 {
             return;
         }
         let prior = self.buffers.entry(span.buffer.handle).or_default();
@@ -329,20 +258,6 @@ impl Hazards {
         barriers
     }
 
-    /// An original helper already emitted the acquire for this exact read.
-    pub(crate) fn acquired_read(&mut self, span: &Span, scope: Scope) {
-        debug_assert!(!scope.write);
-        if self.read_only_stream || span.len == 0 {
-            return;
-        }
-        let prior = self.buffers.entry(span.buffer.handle).or_default();
-        let (a, b) = (span.offset, span.offset + span.len);
-        if !prior.writers.is_empty() {
-            get_or_insert(&mut prior.visible, scope.stages).insert(a, b);
-        }
-        get_or_insert(&mut prior.readers, scope).insert(a, b);
-    }
-
     pub(crate) fn mark_transfer_writes_visible(&mut self, dst_stages: P) {
         if !self.has_writers {
             return;
@@ -371,6 +286,5 @@ impl Hazards {
     pub(crate) fn clear(&mut self) {
         self.buffers.clear();
         self.has_writers = false;
-        self.read_only_stream = false;
     }
 }

@@ -1,66 +1,6 @@
 use super::*;
-use std::ops::Range;
-
-impl Pool {
-    pub fn physical_range(&self) -> Option<Range<u64>> {
-        let span = self.native.as_ref()?.slice(0, self.size).ok()?;
-        let start = span.address();
-        Some(start..start + self.size)
-    }
-}
 
 impl Index {
-    /// The original registration belongs to this book. Pool registrations
-    /// never overlap in the address index, so a current owner has unchanged
-    /// predecessor precedence throughout its originally admitted extent.
-    pub fn cpu_projection_owner(&self, receipt: &nvn::CpuPool) -> Result<Arc<Pool>, BootFault> {
-        receipt
-            .live_owner::<Pool>()
-            .filter(|pool| {
-                Arc::ptr_eq(&self.book, &pool.book)
-                    && pool.is_live()
-                    && pool.serial <= self.serial
-                    && pool.serial == receipt.serial()
-                    && pool.source == Some(pool.address)
-            })
-            .ok_or_else(|| fault(("retired native CPU projection", receipt.serial())))
-    }
-
-    /// Keep mapped physical pieces. An incomplete or non-affine
-    /// texture can still collide with a raw consumer of any of these bytes.
-    pub fn device_backings(&self, pool: &Arc<Pool>, start: u64, size: u64) -> Vec<StorageSpan> {
-        if !pool.is_virtual() {
-            return self
-                .contiguous_storage(pool, start, size)
-                .filter(|span| span.pool.native.is_some())
-                .into_iter()
-                .collect();
-        }
-        let end = start + size;
-        let mut spans: Vec<StorageSpan> = Vec::new();
-        let mut next = start;
-        for (&va, (backing, offset)) in self.pages.range((start & !(PAGE - 1))..end) {
-            let begin = va.max(start);
-            let stop = end.min(va + PAGE);
-            let offset = offset + begin - va;
-            if let Some(last) = spans.last_mut()
-                && next == begin
-                && last.pool.serial == backing.serial
-                && last.offset + last.bytes == offset
-            {
-                last.bytes += stop - begin;
-            } else {
-                spans.push(StorageSpan {
-                    pool: backing.clone(),
-                    offset,
-                    bytes: stop - begin,
-                });
-            }
-            next = stop;
-        }
-        spans
-    }
-
     /// The texture owner already proved the logical allocation interval.
     /// This lookup proves the distinct fact that it is one affine physical span.
     pub fn contiguous_storage(
@@ -129,39 +69,6 @@ impl Index {
         }
         Ok(spans)
     }
-    /// Native validation establishes complete mappings, including virtual
-    /// aliases. Coherency only selects independently CPU-backed intersections.
-    pub fn cpu_aliases(
-        &self,
-        start: u64,
-        end: u64,
-        mut visit: impl FnMut(&Arc<Pool>, u64, u64, u64),
-    ) {
-        let from = self
-            .addresses
-            .range(..=start)
-            .next_back()
-            .map_or(start, |(&a, _)| a);
-        for (_, pool) in self.addresses.range(from..end) {
-            let lo = start.max(pool.address);
-            let hi = end.min(pool.address + pool.size);
-            if lo >= hi {
-                continue;
-            }
-            if pool.is_virtual() {
-                for &va in self.cpu_pages.range((lo & !(PAGE - 1))..hi) {
-                    let (backing, offset) = &self.pages[&va];
-                    let start = lo.max(va);
-                    let end = hi.min(va + PAGE);
-                    let cpu = backing.source.unwrap() + offset + start - va;
-                    visit(backing, start, end, cpu);
-                }
-            } else if pool.source.is_some() && pool.directly_mapped {
-                visit(pool, lo, hi, lo);
-            }
-        }
-    }
-
     /// Descriptor slots alias by physical backing identity, never a wrapper address.
     pub fn slot(&self, address: u64) -> Result<(u64, u64), BootFault> {
         let p = self.lookup(address, 32)?;
@@ -175,11 +82,5 @@ impl Index {
         } else {
             Ok((p.serial, address - p.address))
         }
-    }
-}
-
-impl Pools {
-    pub fn descriptor_map_revision(&self) -> u64 {
-        self.descriptor_map
     }
 }

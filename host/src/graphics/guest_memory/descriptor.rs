@@ -567,10 +567,6 @@ impl Descriptors {
 }
 
 impl DescriptorPool {
-    pub fn identity(&self) -> u64 {
-        self.0.identity
-    }
-
     pub fn count(&self) -> u32 {
         self.0.count
     }

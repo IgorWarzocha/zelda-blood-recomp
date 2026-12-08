@@ -53,13 +53,6 @@ impl GuestOrigin {
         base.checked_add(offset)
     }
 
-    pub(crate) fn contains(&self, address: u64, bytes: u64) -> bool {
-        self.state.load(Ordering::Acquire) == PUBLISHED
-            && address
-                .checked_sub(self.address)
-                .is_some_and(|offset| offset <= self.bytes && bytes <= self.bytes - offset)
-    }
-
     pub(crate) fn pool_serial(&self) -> Option<u64> {
         self.cpu.get().map(|(pool, _)| *pool)
     }

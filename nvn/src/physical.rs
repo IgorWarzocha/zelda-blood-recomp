@@ -105,11 +105,6 @@ impl PhysicalSlice {
             writable: true,
         }
     }
-    pub(crate) fn same_range(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.span.buffer, &other.span.buffer)
-            && self.span.offset == other.span.offset
-            && self.span.len == other.span.len
-    }
     pub fn address(&self) -> u64 {
         self.span.buffer.address + self.span.offset
     }
@@ -119,13 +114,11 @@ impl PhysicalSlice {
     pub fn diagnostic_guest_address(&self) -> Option<u64> {
         self.origin.mappings().first()?.guest_at(self.span.offset)
     }
+
     pub fn is_private_data(&self) -> bool {
         self.private_data
     }
 
-    pub(crate) fn is_pool_slice(&self) -> bool {
-        matches!(&self.origin, Origin::Anonymous) && !self.private_data
-    }
     pub fn size(&self) -> u64 {
         self.span.len
     }

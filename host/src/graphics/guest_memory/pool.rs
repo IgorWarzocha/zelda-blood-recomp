@@ -6,7 +6,6 @@ mod ownership {
     //! The live mapping owner maintains reverse physical-page membership.
     //! Admitted immutable Index snapshots do not copy this retirement index.
     use super::*;
-    use std::ops::Range;
 
     impl Pools {
         pub(super) fn insert_page(&mut self, va: u64, pool: Arc<Pool>, offset: u64) {
@@ -42,28 +41,6 @@ mod ownership {
                 )
                 .collect()
         }
-
-        pub(in crate::graphics::guest_memory) fn backing_ranges(
-            &self,
-            serial: u64,
-        ) -> impl Iterator<Item = Range<u64>> {
-            let mut pages = self
-                .mapped_pages
-                .get(&serial)
-                .into_iter()
-                .flatten()
-                .copied()
-                .peekable();
-            std::iter::from_fn(move || {
-                let start = pages.next()?;
-                let mut end = start + PAGE;
-                while pages.peek() == Some(&end) {
-                    pages.next();
-                    end += PAGE;
-                }
-                Some(start..end)
-            })
-        }
     }
 }
 mod read {
@@ -73,7 +50,6 @@ mod read {
     #[derive(Clone)]
     pub(in crate::graphics::guest_memory) struct ReadPools {
         index: Arc<Index>,
-        pub(in crate::graphics::guest_memory) revision: u64,
     }
 
     impl std::ops::Deref for ReadPools {
@@ -91,15 +67,6 @@ mod read {
         pub revision: u64,
     }
 
-    impl ReadPools {
-        pub fn geometry(&self) -> GeometryPools<'_> {
-            GeometryPools {
-                index: self,
-                revision: self.revision,
-            }
-        }
-    }
-
     impl Pools {
         pub fn geometry(&self) -> GeometryPools<'_> {
             GeometryPools {
@@ -111,14 +78,12 @@ mod read {
         pub(in crate::graphics::guest_memory) fn reader(&self) -> ReadPools {
             ReadPools {
                 index: self.index.clone(),
-                revision: self.descriptor_map,
             }
         }
     }
 }
 mod storage;
 use buffers::Buffer;
-pub(in crate::graphics) use buffers::Directory as BufferDirectory;
 pub(in crate::graphics) use event::EventWord;
 pub(in crate::graphics) use objects::BufferObjects;
 pub(super) use read::{GeometryPools, ReadPools};
@@ -161,7 +126,6 @@ const PHYSICAL: u32 = 0x100;
 const VIRTUAL: u32 = 0x200;
 
 pub(super) struct Pool {
-    book: Arc<()>,
     pub serial: u64,
     pub address: u64,
     pub size: u64,
@@ -170,7 +134,7 @@ pub(super) struct Pool {
     pub source: Option<u64>,
     physical_registration: Option<nvn::GuestRegistration>,
     pub(super) native: Option<nvn::Pool>,
-    canonical: Option<memory::CanonicalView>,
+    _canonical: Option<memory::CanonicalView>,
     directly_mapped: bool,
     live: AtomicBool,
 }
@@ -182,21 +146,6 @@ pub(super) struct StorageSpan {
 }
 
 impl Pool {
-    pub(super) fn direct_publication(&self, single_page: bool) -> bool {
-        // A CPU fault needs one page now. Let the transfer engine bring
-        // bulk SDK observations into cacheable memory instead of reading
-        // an entire uncached Vulkan mapping under the publication lock.
-        self.native
-            .as_ref()
-            .is_some_and(|p| p.has_raw_host_mapping() && (single_page || !p.raw_reads_prefer_dma()))
-    }
-
-    pub(super) fn has_mapped_raw(&self) -> bool {
-        self.native
-            .as_ref()
-            .is_some_and(nvn::Pool::has_raw_host_mapping)
-    }
-
     pub fn is_virtual(&self) -> bool {
         self.flags & VIRTUAL != 0
     }
@@ -216,10 +165,6 @@ impl Pool {
             native.ensure_backed(offset, size).map_err(fault)?;
         }
         Ok(())
-    }
-
-    pub(super) fn canonical_view(&self) -> Option<&memory::CanonicalView> {
-        self.canonical.as_ref()
     }
 
     pub fn range(&self, offset: u64, size: u64) -> Result<u64, BootFault> {
@@ -245,17 +190,6 @@ impl Pool {
             .ok_or_else(|| fault(("NVN pool has no CPU storage", self.serial)))?;
         self.physical(start - base, size)
     }
-
-    pub(super) fn cpu_physical_range(
-        &self,
-        range: &std::ops::Range<u64>,
-    ) -> Option<std::ops::Range<u64>> {
-        let base = self.source?;
-        let phys = self.native.as_ref()?.address();
-        let start = phys + (range.start - base);
-        let end = phys + (range.end - base);
-        Some(start..end)
-    }
 }
 
 #[derive(Default)]
@@ -272,12 +206,9 @@ pub(super) struct Pools {
 /// publish a new index; remapping and retirement retain the metadata write lease.
 #[derive(Clone, Default)]
 pub(super) struct Index {
-    book: Arc<()>,
     addresses: BTreeMap<u64, Arc<Pool>>,
     pages: BTreeMap<u64, (Arc<Pool>, u64)>,
     cpu_pages: BTreeSet<u64>,
-    physical_ranges: Vec<(u64, u64, u64)>,
-    physical_ranges_rev: u64,
     pub(super) serial: u64,
 }
 
@@ -310,16 +241,6 @@ impl Index {
     pub fn lookup(&self, address: u64, size: u64) -> Result<&Arc<Pool>, BootFault> {
         self.find(address, size)
             .ok_or_else(|| fault(("NVN GPU address outside a live pool", address, size)))
-    }
-
-    #[inline]
-    pub(in crate::graphics::guest_memory) fn physical_ranges(&self) -> &[(u64, u64, u64)] {
-        &self.physical_ranges
-    }
-
-    #[inline]
-    pub(in crate::graphics::guest_memory) fn physical_ranges_rev(&self) -> u64 {
-        self.physical_ranges_rev
     }
 }
 
@@ -508,7 +429,6 @@ impl Pools {
             return Err(error);
         }
         let pool = Arc::new(Pool {
-            book: self.book.clone(),
             serial,
             address,
             size,
@@ -516,7 +436,7 @@ impl Pools {
             source,
             physical_registration,
             native,
-            canonical,
+            _canonical: canonical,
             directly_mapped,
             live: AtomicBool::new(true),
         });
@@ -525,14 +445,6 @@ impl Pools {
             self.next_va = end;
         }
         self.addresses.insert(address, pool.clone());
-        if let Some(range) = pool.physical_range() {
-            let pos = self
-                .physical_ranges
-                .partition_point(|&(s, _, _)| s < range.start);
-            self.physical_ranges
-                .insert(pos, (range.start, range.end, pool.serial));
-            self.physical_ranges_rev = self.physical_ranges_rev.wrapping_add(1);
-        }
         if let Some(registration) = &pool.physical_registration {
             registration.publish(&pool);
         }
@@ -571,13 +483,6 @@ impl Pools {
             let _ = device.retire();
         }
         self.addresses.remove(&pool.address);
-        if pool.physical_range().is_some() {
-            let before = self.physical_ranges.len();
-            self.physical_ranges.retain(|&(_, _, s)| s != pool.serial);
-            if self.physical_ranges.len() != before {
-                self.physical_ranges_rev = self.physical_ranges_rev.wrapping_add(1);
-            }
-        }
         if let Some(registration) = &pool.physical_registration {
             registration.retire();
         }

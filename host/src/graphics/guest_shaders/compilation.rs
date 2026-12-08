@@ -3,10 +3,7 @@ use super::{
     artifact_flights::{Demand, Flight},
     *,
 };
-use std::{
-    sync::OnceLock,
-    task::{Context, Poll},
-};
+use std::sync::OnceLock;
 
 type ProductLink = (Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>);
 
@@ -30,23 +27,10 @@ impl Pending {
         self.request.identity()
     }
 
-    pub fn ready(&self) -> bool {
-        self.flight.get().is_some()
-    }
-
-    pub fn subscribe_capture(&self, waker: &std::task::Waker) -> bool {
-        self.flight.subscribe_capture(waker)
-    }
-
     pub fn require(&self) {
         if let Some(demand) = &self.demand {
             self.flight.require(demand, self.executable_key());
         }
-    }
-
-    pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
-        self.require();
-        self.flight.poll(cx)
     }
 
     pub fn wait_blocking(&self) {

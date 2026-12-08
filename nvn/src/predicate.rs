@@ -3,14 +3,10 @@ use crate::{
     Error, PhysicalSlice,
     allocation::Span,
     context::Context,
-    hazards::{Scope, Use, access::barrier},
+    hazards::{Scope, Use},
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
-pub(crate) mod diagnostic;
+use std::sync::Arc;
 pub(crate) mod transfer {
     //! Exact buffer actions implemented by a conditional compute dispatch.
     //! Vulkan copy/fill commands themselves ignore conditional rendering.
@@ -152,14 +148,6 @@ mod values {
         }
     }
 }
-#[derive(Debug, Default)]
-pub struct PredicateLineage {
-    pub tail: Option<u64>,
-    pub cpu: [u64; 2],
-    pub pools: [u64; 2],
-    pub pending: [Option<(usize, u64)>; 2],
-}
-
 #[derive(Clone)]
 pub enum PredicateOperand {
     Immediate(u64),
@@ -180,8 +168,6 @@ pub(crate) struct Engine {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     api: ash::ext::conditional_rendering::Device,
-    tracing: bool,
-    trace_count: AtomicUsize,
 }
 
 pub struct Gate {
@@ -190,10 +176,6 @@ pub struct Gate {
 }
 
 impl Gate {
-    pub(crate) fn engine(&self) -> &Arc<Engine> {
-        &self.engine
-    }
-
     pub(crate) fn read(&self) -> &Use {
         &self.read
     }
@@ -219,25 +201,19 @@ pub(crate) struct Comparison {
     // Original slices retain mapping incarnations and private upload owners.
     words: [u64; 4],
     reads: [Option<PhysicalSlice>; 2],
-    pub(crate) diagnostic: Option<Arc<diagnostic::Snapshot>>,
 }
 
 impl Admission {
     pub(crate) fn compare(
         &mut self,
         ctx: &Arc<Context>,
-        tracing: bool,
-        diagnostic_sources: Vec<[u8; 32]>,
-        body: u64,
         operands: [PredicateOperand; 2],
         not_equal: bool,
-        guest_address: u64,
-        lineage: Option<PredicateLineage>,
     ) -> Result<Comparison, Error> {
         let engine = match &self.engine {
             Some(engine) => engine.clone(),
             None => {
-                let engine = Arc::new(Engine::new(ctx, tracing)?);
+                let engine = Arc::new(Engine::new(ctx)?);
                 self.engine = Some(engine.clone());
                 engine
             }
@@ -254,30 +230,6 @@ impl Admission {
                 ),
             },
         });
-        let diagnostic = if engine.tracing && !diagnostic_sources.is_empty() {
-            let ordinal = engine.trace_count.fetch_add(1, Ordering::Relaxed);
-            if ordinal < diagnostic::MAX_SNAPSHOTS {
-                Some(Arc::new(diagnostic::Snapshot::new(
-                    ctx,
-                    diagnostic_sources,
-                    body,
-                    guest_address,
-                    not_equal,
-                    &operands,
-                    lineage.unwrap_or_default(),
-                )?))
-            } else {
-                if ordinal == diagnostic::MAX_SNAPSHOTS {
-                    eprintln!(
-                        "nvn.predicate_snapshot capacity exhausted after {} selected bodies",
-                        diagnostic::MAX_SNAPSHOTS
-                    );
-                }
-                None
-            }
-        } else {
-            None
-        };
         let address = gate.read.span.buffer.address + gate.read.span.offset;
         let mut words = [u64::from(not_equal) << 2, 0, 0, address];
         let mut reads = [None, None];
@@ -301,30 +253,12 @@ impl Admission {
                 }
             };
         }
-        Ok(Comparison {
-            gate,
-            words,
-            reads,
-            diagnostic,
-        })
+        Ok(Comparison { gate, words, reads })
     }
 }
 
 impl Engine {
-    pub(crate) fn new_copy_engine(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
-        Ok(Arc::new(Self::new(ctx, false)?))
-    }
-
-    pub(crate) fn record_copy_table(&self, cmd: vk::CommandBuffer, entry_bda: u64, words: u32) {
-        self.dispatch(
-            cmd,
-            [entry_bda, u64::from(words), 0],
-            64,
-            words.div_ceil(32),
-        );
-    }
-
-    fn new(ctx: &Arc<Context>, tracing: bool) -> Result<Self, Error> {
+    fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
         let range = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
             .size(28)];
@@ -340,8 +274,6 @@ impl Engine {
             layout,
             pipeline: vk::Pipeline::null(),
             api: ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk),
-            tracing,
-            trace_count: AtomicUsize::new(0),
         };
         let spirv = include_bytes!("predicate/compare.comp.spv")
             .chunks_exact(4)
@@ -416,20 +348,12 @@ impl Engine {
 }
 
 impl Comparison {
-    pub(crate) fn gate_identity(&self) -> usize {
-        self.gate() as *const Gate as usize
-    }
-
     pub(crate) fn engine(&self) -> &Arc<Engine> {
         &self.gate().engine
     }
 
     pub(crate) fn batchable(&self) -> bool {
-        self.diagnostic.is_none()
-    }
-
-    pub(crate) fn operands(&self) -> &[u64; 4] {
-        &self.words
+        true
     }
 
     pub(crate) fn table_words(&self, mirror: u64) -> [u64; 8] {
@@ -449,48 +373,17 @@ impl Comparison {
         &self.gate
     }
     pub(crate) fn result_scope(&self) -> Scope {
-        let mut scope = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true);
-        if self.diagnostic.is_some() {
-            scope.stages |= P::COPY;
-            scope.access |= A::TRANSFER_READ;
-        }
-        scope
+        Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true)
     }
     pub(crate) fn read_scope(&self) -> Scope {
-        let mut scope = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false);
-        if self.diagnostic.is_some() {
-            scope.stages |= P::COPY;
-            scope.access |= A::TRANSFER_READ;
-        }
-        scope
+        Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false)
     }
     pub fn record(&self, cmd: vk::CommandBuffer) {
         let engine = self.engine();
-        let vk = &engine.ctx.vk;
-        let result = self.result();
         let [mask, first, second, dst] = self.words;
-        if let Some(snapshot) = &self.diagnostic {
-            snapshot.inputs(cmd, self);
-        }
         // Normal range hazards own result production, conditional consumption
         // and genuine replay. Distinct words introduce no scratch reuse edge.
         engine.dispatch(cmd, [first, second, dst], mask as u32, 1);
-        if let Some(snapshot) = &self.diagnostic {
-            let dependency = [barrier(
-                result.buffer.handle,
-                result.offset,
-                result.offset + 4,
-                Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true),
-                Scope::new(P::COPY, A::TRANSFER_READ, false),
-            )];
-            unsafe {
-                vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().buffer_memory_barriers(&dependency),
-                );
-            }
-            snapshot.result(cmd, result);
-        }
     }
 }
 

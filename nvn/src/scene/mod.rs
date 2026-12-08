@@ -49,7 +49,6 @@ struct Shared {
     context: Arc<Context>,
     fault_bank: Arc<Buffer>,
     input: [u32; 2],
-    capture_color: bool,
     history: Mutex<History>,
 }
 
@@ -156,7 +155,6 @@ impl Scene {
                 context,
                 fault_bank: device.preparation.0.fault.buffer.clone(),
                 input,
-                capture_color,
                 history: Mutex::new(History {
                     gpu,
                     slots: slots

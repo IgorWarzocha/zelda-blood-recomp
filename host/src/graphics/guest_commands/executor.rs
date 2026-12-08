@@ -1,20 +1,20 @@
 //! Single-walk execution of frozen `RecordedList` command streams directly onto
 //! `nvn::Device` (`DirectRecorder`).
 use super::{
-    BootFault, GuestDevice, add,
+    BootFault, GuestDevice,
     capture::{Cmd, DeferredKind, RecordedList},
     events, fault,
     graphics::{Condition, Graphics, GraphicsRead, RenderMode, Stream, make_targets},
     prep_pool::{DrawPrepTask, PrepBatchCtx},
     queue::Queue,
-    render::{self, OriginOperands},
+    render::{self},
     state_objects::COLOR,
     sync::Issue,
 };
 use crate::{
     graphics::{
         guest_memory::{DescriptorPool, Resources},
-        guest_shaders::{self, Launch, RootWords, StagePacket, StageTemplate},
+        guest_shaders::{self, Launch, RootWords, StageTemplate},
         native_backend::DeviceModes,
         native_scene::{Marker, PreparedMarker},
     },
@@ -635,7 +635,7 @@ pub(super) enum StepOutcome {
     SignalYield,
     WaiterYield,
     WaitEvent,
-    WaitSync(Issue),
+    WaitSync,
     WaitSubmission(nvn::Submission),
     CameraPending {
         receipt: nvn::Submission,
@@ -1347,7 +1347,7 @@ pub(super) fn execute_cursor(
                                 guest.commands.pending_issues.iter().any(|p| p.same(&issue));
                             if !same_open {
                                 cursor.rewind_one();
-                                return Ok(StepOutcome::WaitSync(issue));
+                                return Ok(StepOutcome::WaitSync);
                             }
                         }
                     }

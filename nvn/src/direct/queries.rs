@@ -1,8 +1,8 @@
 //! Direct occlusion queries and timestamp reporting for single-pass recording.
 use super::barriers::DirectBarriers;
 use crate::{
-    Error, PhysicalSlice, Samples, allocation::Span, context::Context, hazards::Scope,
-    samples::query::Query, timestamp,
+    Error, Samples, allocation::Span, context::Context, hazards::Scope, samples::query::Query,
+    timestamp,
 };
 use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
 use smallvec::SmallVec;
@@ -192,10 +192,6 @@ impl DirectQueries {
         self.pending_dst_ranges
             .iter()
             .any(|&(buf, lo, hi)| buf == span.buffer.handle && span.offset < hi && lo < end)
-    }
-
-    pub(crate) fn overlaps_any_slice(&self, slices: &[PhysicalSlice]) -> bool {
-        !self.pending_dst_ranges.is_empty() && slices.iter().any(|s| self.overlaps_span(&s.span))
     }
 
     pub(crate) fn should_flush_before_append(
@@ -424,16 +420,6 @@ impl DirectQueries {
             queries,
         });
         Ok(())
-    }
-
-    pub(crate) fn queue_timestamp_report(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        engine: &Arc<timestamp::Engine>,
-        dst: &Span,
-        top: bool,
-    ) -> Result<(), Error> {
-        self.queue_timestamp_report_ref(cmd, engine, &dst.buffer, dst.offset, dst.len, top)
     }
 
     pub(crate) fn queue_timestamp_report_ref(

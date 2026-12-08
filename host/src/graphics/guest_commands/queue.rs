@@ -8,11 +8,7 @@ use super::{
 };
 use crate::{
     active,
-    graphics::{
-        native_backend::SharedDevice,
-        native_scene::Marker,
-        native_window::PresentJob,
-    },
+    graphics::{native_backend::SharedDevice, native_scene::Marker, native_window::PresentJob},
     map::SharedSpace,
 };
 use platform::fast_hash::{FastHashMap, FastHashSet};
@@ -98,7 +94,6 @@ impl Work {
 
 pub(super) struct Queue {
     pub samples: Option<nvn::Samples>,
-    pub address: u64,
     pub device: DeviceRef,
     pub identity: u32,
     pub tail: Option<nvn::Submission>,
@@ -151,7 +146,9 @@ pub(in crate::graphics) fn enqueue_submit(
     let mut ctrl_bytes = 0u64;
     for list in &lists {
         if !queue.device.same_device(&list.device) {
-            return Err(fault("NVN submitted command list belongs to another device"));
+            return Err(fault(
+                "NVN submitted command list belongs to another device",
+            ));
         }
         cmd_bytes = add(cmd_bytes, list.command_bytes)?;
         if list.control.is_some() {
@@ -190,10 +187,7 @@ pub(super) fn pump_queues(
     if guest.resources.aliases().has_linear_r8()
         && guest.commands.queues.values().any(|q| !q.work.is_empty())
     {
-        let uploads = guest
-            .resources
-            .aliases()
-            .collect_changed_linear_r8(space)?;
+        let uploads = guest.resources.aliases().collect_changed_linear_r8(space)?;
         if !uploads.is_empty() {
             guest
                 .device
@@ -253,11 +247,8 @@ pub(super) fn pump_queues(
                             )? {
                                 StepOutcome::Done => {
                                     round_progress = true;
-                                    let present = guest
-                                        .commands
-                                        .pending_issues
-                                        .iter()
-                                        .any(|p| p.same(&end));
+                                    let present =
+                                        guest.commands.pending_issues.iter().any(|p| p.same(&end));
                                     if !present {
                                         guest.commands.pending_issues.push(end);
                                     }
@@ -312,7 +303,7 @@ pub(super) fn pump_queues(
                                     gpu_or_event = true;
                                     break;
                                 }
-                                StepOutcome::WaitSync(_) => {
+                                StepOutcome::WaitSync => {
                                     queue.work.push_front(Work::Submit {
                                         cursor,
                                         deferred,
@@ -367,11 +358,8 @@ pub(super) fn pump_queues(
                         Work::Wait { source, end } => match source.receipt()? {
                             Some(None) => {
                                 round_progress = true;
-                                let present = guest
-                                    .commands
-                                    .pending_issues
-                                    .iter()
-                                    .any(|p| p.same(&end));
+                                let present =
+                                    guest.commands.pending_issues.iter().any(|p| p.same(&end));
                                 if !present {
                                     guest.commands.pending_issues.push(end);
                                 }
@@ -381,11 +369,8 @@ pub(super) fn pump_queues(
                                 if !sub.completed().map_err(fault)? {
                                     guest.device.defer_graphics_wait(&sub).map_err(fault)?;
                                 }
-                                let present = guest
-                                    .commands
-                                    .pending_issues
-                                    .iter()
-                                    .any(|p| p.same(&end));
+                                let present =
+                                    guest.commands.pending_issues.iter().any(|p| p.same(&end));
                                 if !present {
                                     guest.commands.pending_issues.push(end);
                                 }
@@ -398,11 +383,8 @@ pub(super) fn pump_queues(
                                     .any(|p| p.same(&source));
                                 if same_open {
                                     round_progress = true;
-                                    let present = guest
-                                        .commands
-                                        .pending_issues
-                                        .iter()
-                                        .any(|p| p.same(&end));
+                                    let present =
+                                        guest.commands.pending_issues.iter().any(|p| p.same(&end));
                                     if !present {
                                         guest.commands.pending_issues.push(end);
                                     }
@@ -452,9 +434,7 @@ pub(super) fn pump_queues(
     if !yielded {
         let _ = guest.commands.flush_open_batch(&mut guest.device)?;
     }
-    if yielded
-        || (!any_waiting && guest.commands.queues.values().any(|q| !q.work.is_empty()))
-    {
+    if yielded || (!any_waiting && guest.commands.queues.values().any(|q| !q.work.is_empty())) {
         return Ok(PumpStatus::Yielded);
     }
     if any_waiting {
@@ -539,7 +519,6 @@ pub(super) fn invoke(
                 x[0],
                 Queue {
                     samples,
-                    address: x[0],
                     device: owner,
                     identity,
                     tail: None,
@@ -621,7 +600,8 @@ pub(super) fn invoke(
             }
         }
         "nvnQueueSubmitCommands" => {
-            let (selected, deferred) = submit_shared(&guest.commands.recorders.lock().unwrap().lists, call)?;
+            let (selected, deferred) =
+                submit_shared(&guest.commands.recorders.lock().unwrap().lists, call)?;
             enqueue_submit(guest, x[0], selected, deferred)?;
         }
         "nvnQueueGetTotalCommandMemoryUsed" => {
@@ -656,12 +636,7 @@ pub(super) fn invoke(
             if let Some(target) = &issue
                 && target.receipt()?.is_none()
             {
-                if guest
-                    .commands
-                    .pending_issues
-                    .iter()
-                    .any(|p| p.same(target))
-                {
+                if guest.commands.pending_issues.iter().any(|p| p.same(target)) {
                     let _ = guest.commands.flush_open_batch(&mut guest.device)?;
                 } else {
                     guest.commands.wake.notify();

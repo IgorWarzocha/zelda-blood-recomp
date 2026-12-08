@@ -87,19 +87,6 @@ pub(crate) struct TransferRegions {
     pub regions: Vec<vk::BufferImageCopy>,
 }
 impl TransferRegions {
-    pub fn buffer_spans(&self, mut visit: impl FnMut(&Span)) {
-        if self.ranges.is_empty() {
-            visit(&self.buffer);
-        } else {
-            let mut span = self.buffer.clone();
-            for range in &self.ranges {
-                span.offset = self.buffer.offset + range.start;
-                span.len = range.end - range.start;
-                visit(&span);
-            }
-        }
-    }
-
     /// Callers build runs in byte order while qualifying the copy. Adjacent
     /// rows/slices share one hazard span, with padding left unclaimed.
     pub fn push_run(runs: &mut Vec<Range<u64>>, start: u64, end: u64) {

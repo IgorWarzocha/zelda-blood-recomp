@@ -49,7 +49,6 @@ pub(crate) struct Installed {
     pub layout: vk::PipelineLayout,
     pub set: vk::DescriptorSetLayout,
     pub bindings: BTreeMap<u32, BindingLayout>,
-    pub reads_sampled_images: bool,
     pub sampled_stages: vk::PipelineStageFlags2,
     pub point: vk::PipelineBindPoint,
     pub stages: vk::ShaderStageFlags,
@@ -182,20 +181,6 @@ impl PipelineCompiler {
         self.0.artifacts.get()
     }
 
-    pub(crate) fn install(
-        &self,
-        bindings: &[BindingLayout],
-        point: vk::PipelineBindPoint,
-        stages: vk::ShaderStageFlags,
-        output: Option<crate::output::Output>,
-        create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
-    ) -> Result<Pipeline, Error> {
-        let pipeline = self.layout(bindings, point, stages, output, false, false, None)?;
-        let handle = create(pipeline.0.layout)?;
-        pipeline.0.executable.set(Ok(handle)).unwrap();
-        Ok(pipeline)
-    }
-
     fn layout(
         &self,
         bindings: &[BindingLayout],
@@ -263,7 +248,6 @@ impl PipelineCompiler {
             }
         }
         sampled_stages &= all_shaders;
-        let reads_sampled_images = !sampled_stages.is_empty();
         Ok(Pipeline(Arc::new(Installed {
             heap,
             ctx: ctx.clone(),
@@ -271,7 +255,6 @@ impl PipelineCompiler {
             layout,
             set,
             bindings: slots,
-            reads_sampled_images,
             sampled_stages,
             point,
             stages,

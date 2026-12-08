@@ -134,9 +134,19 @@ impl Draw {
                     {
                         *slot_entry = (buf_handle, buf_off, stride_key);
                     }
-                    if run_len > 0 && (slot != run_first + run_len as u32 || is_dyn != run_dyn || run_len == 16)
+                    if run_len > 0
+                        && (slot != run_first + run_len as u32
+                            || is_dyn != run_dyn
+                            || run_len == 16)
                     {
-                        flush_run(&mut run_len, run_first, run_dyn, &handles, &offsets, &strides);
+                        flush_run(
+                            &mut run_len,
+                            run_first,
+                            run_dyn,
+                            &handles,
+                            &offsets,
+                            &strides,
+                        );
                     }
                     if run_len == 0 {
                         run_first = slot;
@@ -147,7 +157,14 @@ impl Draw {
                     strides[run_len] = stride_opt.unwrap_or(0);
                     run_len += 1;
                 }
-                flush_run(&mut run_len, run_first, run_dyn, &handles, &offsets, &strides);
+                flush_run(
+                    &mut run_len,
+                    run_first,
+                    run_dyn,
+                    &handles,
+                    &offsets,
+                    &strides,
+                );
                 if any_vb_bound && let Some(cache) = state.as_deref_mut() {
                     cache.vertices_dynamic_stride = dynamic_vertex_input;
                 }
@@ -224,41 +241,6 @@ impl Draw {
                 0
             },
             u64::from(same_index),
-        ]
-    }
-    pub(crate) fn encode_fixed(
-        &self,
-        ctx: &crate::context::Context,
-        cmd: vk::CommandBuffer,
-        dynamic_vertex_input: bool,
-        prior: Option<&Draw>,
-    ) -> [u64; 3] {
-        let same_viewport =
-            prior.is_some_and(|p| viewport_bits(&p.viewport) == viewport_bits(&self.viewport));
-        let same_scissor = prior.is_some_and(|p| p.scissor == self.scissor);
-        let same_input = dynamic_vertex_input
-            && prior.is_some_and(|p| {
-                p.vertex_input
-                    .as_ref()
-                    .zip(self.vertex_input.as_ref())
-                    .is_some_and(|(a, b)| a.same_declaration(b))
-            });
-        let device = &ctx.vk;
-        unsafe {
-            if !same_viewport {
-                device.cmd_set_viewport(cmd, 0, &[self.viewport]);
-            }
-            if !same_scissor {
-                device.cmd_set_scissor(cmd, 0, &[self.scissor]);
-            }
-            if dynamic_vertex_input && !same_input {
-                self.vertex_input.as_ref().unwrap().encode(ctx, cmd);
-            }
-        }
-        [
-            u64::from(same_viewport),
-            u64::from(same_scissor),
-            u64::from(same_input),
         ]
     }
 }

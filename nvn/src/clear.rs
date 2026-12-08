@@ -9,48 +9,6 @@ pub(crate) struct TextureClear {
     pub(crate) value: vk::ClearValue,
 }
 impl TextureClear {
-    pub(crate) fn matches_attachment_view(&self, view: &TextureView, area: vk::Rect2D) -> bool {
-        let info = view.info();
-        let img = &self.surface.0;
-        self.region.extent[2] == 1
-            && self.region.offset == [0; 3]
-            && view.surface().0.handle == img.handle
-            && info.format == img.info.format
-            && info.swizzle == [vk::ComponentSwizzle::IDENTITY; 4]
-            && info.levels.len() == 1
-            && info.levels.start == self.region.level
-            && info.layers.len() == 1
-            && info.layers.start == self.region.layer
-            && view.compressed_attachment_scale().is_none()
-            && area.offset.x == 0
-            && area.offset.y == 0
-            && area.extent.width == self.region.extent[0]
-            && area.extent.height == self.region.extent[1]
-    }
-
-    pub(crate) fn attachment_destination(&self) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
-        use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
-        if self.region.aspects == vk::ImageAspectFlags::COLOR {
-            (P::COLOR_ATTACHMENT_OUTPUT, A::COLOR_ATTACHMENT_WRITE)
-        } else {
-            (
-                P::EARLY_FRAGMENT_TESTS | P::LATE_FRAGMENT_TESTS,
-                A::DEPTH_STENCIL_ATTACHMENT_READ | A::DEPTH_STENCIL_ATTACHMENT_WRITE,
-            )
-        }
-    }
-
-    pub(crate) fn window_trace(&self) -> String {
-        format!(
-            " level={} layer={} extent={:?} aspects={:?} rgba_words={:08x?}",
-            self.region.level,
-            self.region.layer,
-            self.region.extent,
-            self.region.aspects,
-            (self.region.aspects == vk::ImageAspectFlags::COLOR)
-                .then(|| unsafe { self.value.color.uint32 }),
-        )
-    }
     pub(crate) fn encode(&self, cmd: vk::CommandBuffer) {
         let image = &self.surface.0;
         let range = vk::ImageSubresourceRange::default()
@@ -207,16 +165,6 @@ impl Clear {
         }))
     }
 
-    pub(crate) fn window_trace(&self) -> String {
-        format!(
-            " area={:?} layers={} aspects={:?} rgba_words={:08x?}",
-            self.area,
-            self.layers,
-            self.aspects,
-            (self.aspects == vk::ImageAspectFlags::COLOR)
-                .then(|| unsafe { self.value.color.uint32 }),
-        )
-    }
     pub(crate) fn destination(
         &self,
         predicated: bool,

@@ -1,6 +1,6 @@
 //! Per-CB physical buffer and image barrier tracker for direct Vulkan recording.
 use crate::{
-    Error, GpuCaps, PhysicalSlice, Surface, TextureRegion,
+    Error, PhysicalSlice, Surface, TextureRegion,
     allocation::{Buffer, Span, host_import},
     context::Context,
     hazards::{Hazards, Scope},
@@ -155,10 +155,6 @@ impl DirectBarriers {
         }
     }
 
-    pub(crate) fn caps(&self) -> &GpuCaps {
-        &self.ctx.caps
-    }
-
     pub(crate) fn note_global_write(&mut self, stages: P) {
         self.dirty_storage_bits = ALL_ORDER_BITS;
         for d in &mut self.dirty_domains {
@@ -272,10 +268,6 @@ impl DirectBarriers {
         if host_import::has_live_slabs() {
             self.writes_host_imported = true;
         }
-    }
-
-    pub(crate) fn drain_sparse_writes(&mut self) -> Vec<SparseWrite> {
-        std::mem::take(&mut self.sparse_writes)
     }
 
     pub(crate) fn ensure_sparse_backed_and_sync(&mut self) -> Result<(), Error> {

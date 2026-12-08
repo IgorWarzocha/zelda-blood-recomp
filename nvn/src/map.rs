@@ -46,10 +46,6 @@ pub(crate) struct Resident {
     pub owners: Owners,
 }
 impl Mapping {
-    pub(crate) fn contains(&self, address: u64) -> bool {
-        self.start <= address && address < self.end
-    }
-
     pub(crate) fn end(&self) -> u64 {
         self.end
     }
@@ -255,14 +251,5 @@ impl Index {
 
     pub fn tail(&self, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
         query::tail(&self.rows, va)
-    }
-
-    pub fn resolve(
-        &self,
-        start: u64,
-        len: u64,
-        used: &mut platform::fast_hash::FastHashMap<u64, Arc<Mapping>>,
-    ) -> Result<Vec<Span>, Error> {
-        query::resolve(&self.rows, start, len, used)
     }
 }

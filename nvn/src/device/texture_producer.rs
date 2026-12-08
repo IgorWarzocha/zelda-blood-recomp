@@ -103,7 +103,7 @@ use ash::vk::{self, PipelineStageFlags2 as P};
 use source::{IDLE_CAPTURES, Input, Source};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, TryLockError, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 const BASE_SLOTS: usize = 16;
@@ -168,20 +168,6 @@ impl Seeds {
             graphics,
             lane: Default::default(),
         })
-    }
-
-    pub(super) fn retire(&self) -> Result<(), Error> {
-        // Issue may release existing graphics products while an unrelated
-        // producer is encoding. Producer admission also reclaims its slots.
-        let mut state = match self.lane.try_lock() {
-            Ok(state) => state,
-            Err(TryLockError::WouldBlock) => return Ok(()),
-            Err(TryLockError::Poisoned(_)) => return Err(Error::Invalid("texture producer lock")),
-        };
-        if let Some(lane) = &mut state.active {
-            lane.retire(&self.timeline, self.family)?;
-        }
-        Ok(())
     }
 
     pub(super) fn close(&self) {

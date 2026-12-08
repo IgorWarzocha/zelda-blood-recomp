@@ -90,7 +90,7 @@ impl Gen {
             .clone();
         let exact: Vec<_> = runtime_headers
             .into_iter()
-            .filter(|(_, header)| !matches!(header.count, lookup::Count::Runtime { .. }))
+            .filter(|(_, header)| !matches!(header.count, lookup::Count::Runtime))
             .collect();
         if !exact.is_empty() {
             self.native_direct_directory_open(&exact);

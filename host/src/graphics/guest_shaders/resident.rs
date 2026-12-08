@@ -103,10 +103,6 @@ pub(crate) struct StagePacket {
 }
 
 impl StagePacket {
-    pub fn has_scene(&self) -> bool {
-        self.scene.is_some()
-    }
-
     pub fn graphics_request(&self) -> Option<&GraphicsRequestLink> {
         self.graphics_request.as_ref()
     }

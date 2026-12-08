@@ -10,7 +10,7 @@ mod origin {
     use crate::graphics::{
         guest_memory::{DescriptorPool, ReadOwners as Resources, TextureUsage},
         guest_shaders::Range,
-        native_backend::{DeviceModes, Preparation as Device},
+        native_backend::DeviceModes,
     };
     use nvn::{
         Draw,

@@ -8,10 +8,6 @@ mod arguments {
         Count(u64, usize),
         Overflow,
         UniformSize,
-        BufferSlot,
-        DescriptorSlot,
-        VertexSlot,
-        PatchSize,
     }
 
     impl Invalid {
@@ -20,10 +16,6 @@ mod arguments {
                 Self::Count(raw, max) => fault(("invalid NVN entry count", raw, max)),
                 Self::Overflow => fault("NVN address overflow"),
                 Self::UniformSize => fault("NVN uniform buffer exceeds the 64 KiB limit"),
-                Self::BufferSlot => fault("invalid NVN buffer slot"),
-                Self::DescriptorSlot => fault("invalid NVN descriptor slot"),
-                Self::VertexSlot => fault("invalid NVN vertex buffer slot"),
-                Self::PatchSize => fault("NVN tessellation patch must contain vertices"),
             }
         }
     }
@@ -75,7 +67,7 @@ mod worker;
 
 use super::{
     BootFault, fault,
-    native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
+    native_backend::{Call, DeviceRef, GuestDevice},
 };
 pub(in crate::graphics) use capture::RecordedList;
 pub(in crate::graphics) use capture::{
@@ -90,7 +82,6 @@ pub(crate) use scalar::Decline as RecorderDecline;
 pub(in crate::graphics) use scalar::ScalarOperation;
 pub(super) use state_objects::{StateObjectOp, invoke_op as invoke_state_object_op};
 pub(super) use sync::Issue as QueueIssue;
-pub(in crate::graphics) use vertices::vertex_format;
 pub(crate) use worker::Worker;
 
 use std::{
@@ -135,11 +126,6 @@ impl ListMap {
     }
 
     #[inline]
-    fn contains(&self, handle: u64) -> bool {
-        self.shard(handle).0.read().unwrap().contains_key(&handle)
-    }
-
-    #[inline]
     fn insert(&self, handle: u64, list: Arc<RecordedList>) {
         self.shard(handle).0.write().unwrap().insert(handle, list);
     }
@@ -147,10 +133,6 @@ impl ListMap {
     #[inline]
     fn remove(&self, handle: u64) -> Option<Arc<RecordedList>> {
         self.shard(handle).0.write().unwrap().remove(&handle)
-    }
-
-    fn len(&self) -> usize {
-        self.0.iter().map(|s| s.0.read().unwrap().len()).sum()
     }
 }
 
@@ -183,22 +165,6 @@ impl Recorders {
             .get(&address)
             .cloned()
             .ok_or_else(|| fault(("invalid NVN command buffer", address)))
-    }
-
-    pub(in crate::graphics) fn trace(&self) {
-        platform::frame_trace::event(
-            "nvn_recording_owners",
-            format_args!(
-                "registry_calls={} registry_waits={} {} sealed_handles={} retired_handles={} buffers={} lists={}",
-                self.registry_calls,
-                self.registry_waits,
-                self.recording,
-                self.sealed_handles,
-                self.retired_handles,
-                self.buffers.len(),
-                self.lists.len(),
-            ),
-        );
     }
 
     pub(in crate::graphics) fn finalize_handle(
@@ -249,19 +215,19 @@ impl State {
         self.wake.clone()
     }
 
-    pub(super) fn queue(&self, address: u64) -> Result<&queue::Queue, BootFault> {
+    fn queue(&self, address: u64) -> Result<&queue::Queue, BootFault> {
         self.queues
             .get(&address)
             .ok_or_else(|| fault(("invalid NVN queue", address)))
     }
 
-    pub(super) fn queue_mut(&mut self, address: u64) -> Result<&mut queue::Queue, BootFault> {
+    fn queue_mut(&mut self, address: u64) -> Result<&mut queue::Queue, BootFault> {
         self.queues
             .get_mut(&address)
             .ok_or_else(|| fault(("invalid NVN queue", address)))
     }
 
-    pub(super) fn sync(&self, address: u64) -> Result<&sync::SyncPoint, BootFault> {
+    fn sync(&self, address: u64) -> Result<&sync::SyncPoint, BootFault> {
         self.syncs
             .get(&address)
             .ok_or_else(|| fault(("invalid NVN sync", address)))
@@ -344,13 +310,6 @@ impl State {
         Ok(false)
     }
 
-    pub(in crate::graphics) fn cancel_preparation(&self) {
-        self.render.cancel_preparation();
-    }
-
-    pub(in crate::graphics) fn trace(&self) {
-        self.recorders.lock().unwrap().trace();
-    }
 }
 
 pub(crate) fn invoke(
@@ -383,20 +342,6 @@ fn effective_buffer(
     arguments::buffer(address, size, uniform).map_err(arguments::Invalid::fault)
 }
 
-pub(in crate::graphics) fn validate_handles(
-    state: &Recorders,
-    call: &Call<'_>,
-) -> Result<(), BootFault> {
-    with_handle_ids(call, |ids| {
-        for &handle in ids {
-            if !state.lists.contains(handle) {
-                return Err(fault(("invalid NVN command handle", handle)));
-            }
-        }
-        Ok(())
-    })
-}
-
 fn handles_from_map(
     lists: &ListMap,
     call: &Call<'_>,
@@ -424,14 +369,6 @@ fn handles_from_map(
         }
         Ok(out)
     })
-}
-
-fn with_handle_ids<T>(
-    call: &Call<'_>,
-    f: impl FnOnce(&[u64]) -> Result<T, BootFault>,
-) -> Result<T, BootFault> {
-    let n = count(call.cpu.x[1], 65536)?;
-    with_handle_ids_n(call, n, f)
 }
 
 fn with_handle_ids_n<T>(

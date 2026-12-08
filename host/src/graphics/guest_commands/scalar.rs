@@ -1,7 +1,7 @@
 //! Fast lock-free scalar command decoding shared between `recorder_service`
 //! (without acquiring `owners.gpu`) and the ordinary SDK command recorder.
 use super::{
-    BootFault, add,
+    BootFault,
     capture::{Buffer, Cmd, DeferredKind, RecorderOwner},
     count,
     graphics::{Condition, RenderMode},

@@ -5,8 +5,7 @@ mod linear;
 mod packed;
 mod raw {
     //! Physical raw buffer effects; the guest byte-authority mask is separate.
-    use super::{Transfer, region::merge};
-    use crate::allocation::Span;
+    use super::Transfer;
     use std::ops::Range;
 
     impl Transfer {
@@ -16,32 +15,6 @@ mod raw {
                 .then(|| self.raw.offset..self.raw.offset + self.raw.len)
                 .into_iter()
                 .chain(self.raw_runs.iter().cloned())
-        }
-
-        pub(crate) fn visit_raw(&self, mut visit: impl FnMut(&Span)) {
-            if self.raw_runs.is_empty() {
-                visit(&self.raw);
-            } else {
-                let mut span = self.raw.clone();
-                for range in &self.raw_runs {
-                    span.offset = range.start;
-                    span.len = range.end - range.start;
-                    visit(&span);
-                }
-            }
-        }
-
-        pub(super) fn append_raw_hazards(&mut self, next: &Self) {
-            let ranges = self.hazard_ranges().chain(next.hazard_ranges()).collect();
-            let ranges = merge(ranges);
-            let end = (self.raw.offset + self.raw.len).max(next.raw.offset + next.raw.len);
-            self.raw.offset = self.raw.offset.min(next.raw.offset);
-            self.raw.len = end - self.raw.offset;
-            self.raw_runs = if (2..=MAX_RAW_HAZARDS).contains(&ranges.len()) {
-                ranges
-            } else {
-                Vec::new()
-            };
         }
     }
 
@@ -105,8 +78,6 @@ pub(crate) struct Transfer {
     image: Surface,
     raw: Span,
     raw_runs: Vec<Range<u64>>,
-    route_ids: Box<[u64]>,
-    copy_alignment: u64,
     packed_end: u64,
     _mask: Option<Span>,
     chunks: Vec<Dispatch>,
@@ -322,8 +293,6 @@ impl Transfer {
                 len: end - aligned,
             },
             raw_runs: raw::word_runs(exact, raw.span.offset),
-            route_ids: Box::default(),
-            copy_alignment: u64::from(b.bytes) * 4,
             packed_end,
             _mask: masks,
             chunks,

@@ -29,7 +29,7 @@ impl Gen {
                 return elem;
             }
         }
-        let result = if matches!(header.count, lookup::Count::Runtime { .. }) {
+        let result = if matches!(header.count, lookup::Count::Runtime) {
             self.native_direct_index(header.sampler, binding, handle)
         } else {
             let group = self

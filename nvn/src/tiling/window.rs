@@ -187,18 +187,14 @@ fn covered_bytes(ranges: &[Range<u64>], mask: &[Range<u64>]) -> u64 {
 /// Select the conversion windows before acquiring shader masks or device scratch.
 pub(super) struct Windows {
     pub rects: Vec<(Window, bool)>,
-    pub island_envelope: u32,
     pub full_fallbacks: usize,
-    pub decline: &'static str,
 }
 
 impl Windows {
     pub(crate) fn new(region: &Region, exact: &[Range<u64>], masked: bool) -> Self {
         let mut plan = Self {
             rects: Vec::with_capacity(region.chunks.len()),
-            island_envelope: 0,
             full_fallbacks: 0,
-            decline: "none",
         };
         for chunk in &region.chunks {
             let Some((window, partial)) = Window::select(region, chunk, exact, masked) else {

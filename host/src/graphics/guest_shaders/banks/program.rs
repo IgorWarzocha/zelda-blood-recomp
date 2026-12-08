@@ -147,7 +147,6 @@ pub(in crate::graphics::guest_shaders) struct Program {
     compute: bool,
     packet: PacketPlan,
     runs: usize,
-    guest_uniforms: u128,
 }
 
 /// The source-owned set of admitted logical banks. Each physical component
@@ -205,10 +204,6 @@ impl Program {
         Ok(Self {
             policy: Policy::new(analysis),
             packet: PacketPlan::new(&operations),
-            guest_uniforms: operations.iter().fold(0, |mask, (_, op)| match op {
-                Operation::Guest(index) => mask | (1 << index),
-                _ => mask,
-            }),
             runs: operations
                 .iter()
                 .map(|(_, op)| match op {
@@ -243,28 +238,24 @@ impl Program {
                     if bytes.sparse {
                         let mut literal_emitted = false;
                         let mut launch_cursor = 0usize;
-                        let emit_before = |out: &mut Output,
-                                           limit: usize,
-                                           literal_emitted: &mut bool,
-                                           launch_cursor: &mut usize| {
-                            if bytes.driver_literal && !*literal_emitted && 0x610 < limit {
-                                out.word(0x610, 2047f32.to_bits());
-                                *literal_emitted = true;
-                            }
-                            while let Some(&at) = bytes.launch.get(*launch_cursor)
-                                && at < limit
-                            {
-                                out.word(at, launch_words[*launch_cursor]);
-                                *launch_cursor += 1;
-                            }
-                        };
+                        let emit_before =
+                            |out: &mut Output,
+                             limit: usize,
+                             literal_emitted: &mut bool,
+                             launch_cursor: &mut usize| {
+                                if bytes.driver_literal && !*literal_emitted && 0x610 < limit {
+                                    out.word(0x610, 2047f32.to_bits());
+                                    *literal_emitted = true;
+                                }
+                                while let Some(&at) = bytes.launch.get(*launch_cursor)
+                                    && at < limit
+                                {
+                                    out.word(at, launch_words[*launch_cursor]);
+                                    *launch_cursor += 1;
+                                }
+                            };
                         for run in bytes.runs.iter() {
-                            emit_before(
-                                &mut out,
-                                run.at,
-                                &mut literal_emitted,
-                                &mut launch_cursor,
-                            );
+                            emit_before(&mut out, run.at, &mut literal_emitted, &mut launch_cursor);
                             run.write(&mut out, bindings)?;
                         }
                         emit_before(

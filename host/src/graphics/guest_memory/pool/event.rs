@@ -15,24 +15,8 @@ pub(in crate::graphics) struct EventWord {
 }
 
 impl EventWord {
-    pub fn backing_serial(&self) -> u64 {
-        self.pool.serial
-    }
-
     pub fn address(&self) -> u64 {
         self.address
-    }
-
-    pub fn physical_address(&self) -> u64 {
-        self.physical_address
-    }
-
-    pub fn raw_mapping(&self) -> Option<&nvn::PhysicalSlice> {
-        self.mapping.has_raw_host_mapping().then_some(&self.mapping)
-    }
-
-    pub fn is_direct_coherent(&self) -> bool {
-        self.pool.is_direct_coherent()
     }
 
     pub fn signal_storage(

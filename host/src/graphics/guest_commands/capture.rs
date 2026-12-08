@@ -178,21 +178,20 @@ pub(in crate::graphics::guest_commands) enum Cmd {
 }
 
 pub(in crate::graphics) struct RecordedList {
-    pub id: u64,
     pub device: DeviceRef,
     pub control: Option<u64>,
     pub command_bytes: u64,
-    pub cmds: Box<[Cmd]>,
+    pub(super) cmds: Box<[Cmd]>,
     pub bytes: Box<[u8]>,
     pub ranges: Box<[Range]>,
     pub handles: Box<[u64]>,
     pub opt_textures: Box<[Option<TextureBinding>]>,
     pub programs: Box<[Option<Arc<Program>>]>,
     pub pools: Box<[DescriptorPool]>,
-    pub clears: Box<[Clear]>,
-    pub tex_copies: Box<[Box<TextureCopy>]>,
-    pub syncs: Box<[SyncPoint]>,
-    pub events: Box<[EventAction]>,
+    pub(super) clears: Box<[Clear]>,
+    pub(super) tex_copies: Box<[Box<TextureCopy>]>,
+    pub(super) syncs: Box<[SyncPoint]>,
+    pub(super) events: Box<[EventAction]>,
     pub lists: Box<[Arc<RecordedList>]>,
     pub deferred_addrs: Box<[u64]>,
     pub first_sample_op: u8,
@@ -230,7 +229,7 @@ impl Draft {
         off
     }
 
-    fn finish(self, id: u64, device: DeviceRef, control: Option<u64>) -> RecordedList {
+    fn finish(self, device: DeviceRef, control: Option<u64>) -> RecordedList {
         let mut first_sample_op = 0u8;
         for cmd in &self.cmds {
             match *cmd {
@@ -253,7 +252,6 @@ impl Draft {
             }
         }
         RecordedList {
-            id,
             device,
             control,
             command_bytes: self.command_bytes,
@@ -1233,7 +1231,7 @@ pub(in crate::graphics) fn record_local(
                     let draft = buffer.open.take().unwrap();
                     state
                         .lists
-                        .insert(id, Arc::new(draft.finish(id, buffer.device.clone(), owner)));
+                        .insert(id, Arc::new(draft.finish(buffer.device.clone(), owner)));
                     state.recording.include(std::mem::take(counts));
                     state.sealed_handles += 1;
                     Ok(id)

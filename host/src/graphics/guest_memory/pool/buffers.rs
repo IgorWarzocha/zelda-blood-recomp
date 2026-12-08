@@ -47,26 +47,7 @@ impl Buffer {
 }
 
 #[derive(Clone, Default)]
-pub(in crate::graphics) struct Directory;
-
-impl Directory {
-    pub(in crate::graphics) fn generation(&self) -> u64 {
-        0
-    }
-
-    pub(in crate::graphics) fn len(&self) -> usize {
-        0
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Shared(Arc<Directory>);
-
-impl Default for Shared {
-    fn default() -> Self {
-        Self(Arc::new(Directory))
-    }
-}
+pub(super) struct Shared;
 
 impl Shared {
     pub(super) fn lookup(
@@ -79,15 +60,5 @@ impl Shared {
             .map_err(|detail| BootFault::Memory { detail })?;
         let buf = Buffer::decode(obj, &bytes)?;
         Ok((buf.object, buf.pool_serial, buf.offset, buf.size))
-    }
-
-    pub(super) fn snapshot(&self) -> Result<Arc<Directory>, BootFault> {
-        Ok(self.0.clone())
-    }
-}
-
-impl Resources {
-    pub(in crate::graphics) fn buffer_snapshot(&self) -> Result<Arc<Directory>, BootFault> {
-        self.pools.buffers.snapshot()
     }
 }

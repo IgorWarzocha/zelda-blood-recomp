@@ -105,7 +105,6 @@ pub(crate) struct Image {
     allocation_bytes: u64,
     pub extent: vk::Extent3D,
     pub format: vk::Format,
-    pub bytes: u64,
     pub info: crate::TextureInfo,
     pub writer: std::sync::atomic::AtomicU64,
     pub seed: std::sync::atomic::AtomicU64,
@@ -365,17 +364,6 @@ impl Image {
             writer: 0.into(),
             seed: 0.into(),
             initial: Default::default(),
-            bytes: if desc.samples == 1
-                && desc.layers == 1
-                && desc.levels == 1
-                && matches!(
-                    desc.format,
-                    vk::Format::R8G8B8A8_UNORM | vk::Format::B10G11R11_UFLOAT_PACK32
-                ) {
-                u64::from(width) * u64::from(height) * u64::from(depth) * 4
-            } else {
-                0
-            },
         })))
     }
 }
@@ -407,7 +395,6 @@ impl Drop for Image {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Transfer {
     Initialise,
-    Write,
     Read,
 }
 

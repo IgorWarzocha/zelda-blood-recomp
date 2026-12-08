@@ -5,12 +5,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
-
 pub(crate) struct Timeline {
     pub ctx: Arc<Context>,
     pub semaphore: vk::Semaphore,
-    pub trace_id: u64,
     lost: AtomicBool,
     observed: AtomicU64,
     submit_error: OnceLock<Error>,
@@ -28,11 +25,6 @@ impl Timeline {
         Ok(Arc::new(Self {
             ctx: ctx.clone(),
             semaphore,
-            trace_id: if platform::frame_trace::configured() {
-                NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed)
-            } else {
-                0
-            },
             lost: AtomicBool::new(false),
             observed: AtomicU64::new(0),
             submit_error: OnceLock::new(),
@@ -78,24 +70,6 @@ impl Timeline {
     }
     pub(crate) fn observed(&self) -> u64 {
         self.observed.load(Ordering::Acquire)
-    }
-    pub(crate) fn wait_value(&self, value: u64) -> Result<(), Error> {
-        if self.known_complete(value)? {
-            return Ok(());
-        }
-        let sem = [self.semaphore];
-        let values = [value];
-        let info = vk::SemaphoreWaitInfo::default()
-            .semaphores(&sem)
-            .values(&values);
-        match unsafe { self.ctx.vk.wait_semaphores(&info, u64::MAX) } {
-            Ok(()) => {
-                self.check_alive_strict()?;
-                self.remember(value);
-                Ok(())
-            }
-            Err(err) => self.track(Err(err.into())),
-        }
     }
     #[inline]
     pub fn check_alive_fast(&self) -> Result<(), Error> {
@@ -174,9 +148,6 @@ impl VerdictSlot {
 pub struct Submission {
     pub(crate) timeline: Arc<Timeline>,
     pub(crate) value: u64,
-    // Monotonic NVN acceptance of the original queue call. Zero for untraced
-    // submissions and derived wait receipts without their own queue call.
-    pub(crate) trace_accepted_ns: u64,
     pub(crate) verdict: Option<VerdictSlot>,
 }
 impl Submission {

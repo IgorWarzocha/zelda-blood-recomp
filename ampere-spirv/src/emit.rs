@@ -150,8 +150,8 @@ fn module_inner(
     )?;
     let forward = &prepared.flow.0;
     let dispatch = &prepared.dispatch;
-    let admitted_forward = prepared.flow.2.as_ref().is_some_and(|qualified| {
-        specialization.is_some_and(|spec| {
+    let admitted_forward = prepared.flow.2.is_some()
+        && specialization.is_some_and(|spec| {
             let mut required = 0u32;
             for usage in &analysis.native_constants {
                 if usage.minimum_bytes != 0
@@ -164,8 +164,7 @@ fn module_inner(
                 required |= 1u32 << 1;
             }
             (spec.qualified_constant_banks & required) == required
-        })
-    });
+        });
     let control_flow = if (forward.is_some() && prepared.flow.1.is_empty()) || admitted_forward {
         crate::interface::ControlFlow::Structured
     } else if dispatch.instruction_dispatch {

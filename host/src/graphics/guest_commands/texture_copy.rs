@@ -1,6 +1,6 @@
 //! GPU texture copies consume the same qualified NVN regions as CPU texel APIs.
 use super::{BootFault, Call, fault, texture_clear::ClearTexture};
-use crate::graphics::guest_memory::{aliases, TextureBinding, TextureObjects};
+use crate::graphics::guest_memory::{TextureBinding, TextureObjects};
 use nvn::Preparation as Device;
 use nvn::{PhysicalSlice, Surface, TextureRegion, direct::DirectRecorder};
 
@@ -8,13 +8,6 @@ use nvn::{PhysicalSlice, Surface, TextureRegion, direct::DirectRecorder};
 pub(super) struct Strides {
     pub row: Option<u64>,
     pub image: Option<u64>,
-}
-
-impl Strides {
-    pub fn merge(&mut self, other: Self) {
-        self.row = other.row.or(self.row);
-        self.image = other.image.or(self.image);
-    }
 }
 
 pub(super) enum Transfer {
@@ -86,13 +79,6 @@ impl Transfer {
             }
             _ => return Ok(None),
         }))
-    }
-
-    pub fn needs_strides(&self) -> bool {
-        matches!(
-            self,
-            Self::TextureToBuffer { .. } | Self::BufferToTexture { .. }
-        )
     }
 
     pub fn encode(
@@ -224,9 +210,7 @@ fn copy_buffer(
         let rows = if start == 0 {
             buffer.clone()
         } else {
-            buffer
-                .slice(start, buffer.size() - start)
-                .map_err(fault)?
+            buffer.slice(start, buffer.size() - start).map_err(fault)?
         };
         if to_texture {
             recorder

@@ -1,6 +1,6 @@
 //! Exact preview requests share the live compiler owner and retain promotion.
 //! Discovery never waits for a cold compilation to read the next nomination.
-use super::{Flights, Key, Producer, n};
+use super::{Key, Producer, n};
 use platform::memory::CompilationPermit;
 use std::{
     collections::VecDeque,
@@ -9,8 +9,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-
-const MAX_PREDICTIONS: usize = 96;
 
 pub(super) struct Job {
     pub request: Arc<n::ExecutableRequest>,
@@ -80,43 +78,6 @@ impl Demand {
     }
 }
 
-/// A weak submission capability cannot keep compiler workers alive.
-#[derive(Clone)]
-pub(in super::super) struct Predictions(Weak<Inbox>);
-
-impl Predictions {
-    pub(super) fn new(inbox: &Arc<Inbox>) -> Self {
-        Self(Arc::downgrade(inbox))
-    }
-
-    /// Admission failure has no flight or error for a later real consumer to
-    /// inherit. A joined flight retains its original producer and priority.
-    pub(in super::super) fn submit(
-        &self,
-        request: Arc<n::ExecutableRequest>,
-        flights: &Flights,
-        origin: &'static str,
-    ) -> Option<bool> {
-        let inbox = self.0.upgrade()?;
-        let mut queue = inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if queue.closed || inbox.cancelled.stopped() || queue.predicted.len() >= MAX_PREDICTIONS {
-            return None;
-        }
-        let (_, producer) = flights.claim_prediction(&request);
-        let Some(producer) = producer else {
-            return Some(false);
-        };
-        queue.predicted.push_back(Job {
-            request,
-            producer,
-            prediction: Some(origin),
-        });
-        drop(queue);
-        inbox.ready.notify_all();
-        Some(true)
-    }
-}
-
 impl Inbox {
     pub(super) fn submit(&self, request: Arc<n::ExecutableRequest>, producer: Producer) {
         let job = Job {
@@ -144,10 +105,7 @@ impl Inbox {
         self.ready.notify_all();
     }
 
-    pub(super) fn next(
-        &self,
-        preview_lane: bool,
-    ) -> Option<(Job, Option<CompilationPermit>)> {
+    pub(super) fn next(&self, preview_lane: bool) -> Option<(Job, Option<CompilationPermit>)> {
         static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         loop {

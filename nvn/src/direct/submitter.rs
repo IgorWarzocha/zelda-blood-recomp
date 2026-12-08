@@ -100,14 +100,6 @@ impl DirectSubmitter {
         })
     }
 
-    pub(crate) fn timeline(&self) -> &Arc<Timeline> {
-        &self.timeline
-    }
-
-    pub(crate) fn submitted_value(&self) -> u64 {
-        self.submitted
-    }
-
     pub(crate) fn last_verdict(&self) -> Option<Arc<fault::Snapshot>> {
         self.last_verdict.clone()
     }
@@ -416,7 +408,7 @@ impl DirectSubmitter {
         };
 
         // Fault snapshot at batch boundary.
-        let fault_prepared = self.faults.prepare(&preparation.0.fault, Vec::new())?;
+        let fault_prepared = self.faults.prepare(&preparation.0.fault)?;
         let fault_cmd = fault_prepared.command();
 
         let next_value = self
@@ -485,15 +477,9 @@ impl DirectSubmitter {
         self.faults.accept_snapshot(snapshot.clone());
         self.last_verdict = Some(snapshot.clone());
 
-        let trace_accepted_ns = if self.timeline.trace_id != 0 {
-            platform::frame_trace::now_ns()
-        } else {
-            0
-        };
         let receipt = Submission {
             timeline: self.timeline.clone(),
             value: next_value,
-            trace_accepted_ns,
             verdict: Some(VerdictSlot::Ready(snapshot)),
         };
         for surface in &batch.retained.write_surfaces {
@@ -558,15 +544,9 @@ impl DirectSubmitter {
             value: next_value,
             retained: BatchRetained::default(),
         });
-        let trace_accepted_ns = if self.timeline.trace_id != 0 {
-            platform::frame_trace::now_ns()
-        } else {
-            0
-        };
         Ok(Submission {
             timeline: self.timeline.clone(),
             value: next_value,
-            trace_accepted_ns,
             verdict: self
                 .last_verdict
                 .as_ref()

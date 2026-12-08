@@ -3,8 +3,6 @@ mod authored;
 mod live;
 mod startup;
 pub(in crate::graphics) use authored::AuthoredTarget;
-pub(in crate::graphics::guest_commands) use live::Demand;
-
 use super::{
     Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, VertexLayout, fault, raster,
 };
@@ -33,16 +31,6 @@ pub(super) struct Cache {
     installed: RwLock<FastHashMap<Key, Installed>>,
     root: Option<PathBuf>,
     live: live::Compiler,
-}
-
-impl Cache {
-    pub(super) fn cancel(&self) {
-        self.live.cancel();
-    }
-
-    pub(super) fn demand(&self) -> Demand {
-        self.live.demand()
-    }
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -266,40 +254,6 @@ fn normalize_fixed(fixed: &mut Fixed, colors_len: usize) {
         } else {
             *blend = raster::blend_equation(fixed.color & (1 << slot) != 0, *blend);
         }
-    }
-}
-
-/// A draw procedure retains its original installed executable directly.
-#[derive(Default)]
-pub(super) struct Retained {
-    last: Option<(Key, Pipeline)>,
-}
-
-impl Retained {
-    #[inline]
-    fn matches_borrowed(
-        &self,
-        stages: &StageSet<[u8; 32]>,
-        descriptors: &Arc<[BindingLayout]>,
-        fetch: Option<&Arc<Fetch>>,
-        colors: &Arc<[vk::Format]>,
-        fixed: &Fixed,
-    ) -> Option<&Pipeline> {
-        let (old, pipeline) = self.last.as_ref()?;
-        (old.stages == *stages
-            && old.fixed == *fixed
-            && (Arc::ptr_eq(&old.descriptors, descriptors) || old.descriptors == *descriptors)
-            && (Arc::ptr_eq(&old.colors, colors) || old.colors == *colors)
-            && match (&old.fetch, fetch) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
-                (None, None) => true,
-                _ => false,
-            })
-        .then_some(pipeline)
-    }
-
-    fn install(&mut self, key: Key, pipeline: Pipeline) {
-        self.last = Some((key, pipeline));
     }
 }
 

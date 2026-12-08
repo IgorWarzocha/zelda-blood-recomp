@@ -11,20 +11,6 @@ mod stores {
         Stencil,
     }
 
-    impl AttachmentSlot {
-        pub(crate) fn aspect(self) -> vk::ImageAspectFlags {
-            match self {
-                Self::Color(_) => vk::ImageAspectFlags::COLOR,
-                Self::Depth => vk::ImageAspectFlags::DEPTH,
-                Self::Stencil => vk::ImageAspectFlags::STENCIL,
-            }
-        }
-
-        pub(crate) fn represented(self) -> bool {
-            !matches!(self, Self::Color(slot) if slot >= u64::BITS as usize)
-        }
-    }
-
     /// Default is STORE. NONE is installed only after all physical aliases of the
     /// admitted launch have been merged and no writer can touch the target image.
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -61,30 +47,11 @@ mod stores {
             }
         }
 
-        pub(crate) fn none_counts(self) -> [u64; 3] {
-            [
-                u64::from(self.colors_none.count_ones()),
-                u64::from(self.depth_none),
-                u64::from(self.stencil_none),
-            ]
-        }
-
         pub(crate) fn intersect(self, other: Self) -> Self {
             Self {
                 colors_none: self.colors_none & other.colors_none,
                 depth_none: self.depth_none && other.depth_none,
                 stencil_none: self.stencil_none && other.stencil_none,
-            }
-        }
-
-        pub(crate) fn clear_slot(&mut self, slot: AttachmentSlot) {
-            match slot {
-                AttachmentSlot::Color(slot) if slot < u64::BITS as usize => {
-                    self.colors_none &= !(1u64 << slot);
-                }
-                AttachmentSlot::Depth => self.depth_none = false,
-                AttachmentSlot::Stencil => self.stencil_none = false,
-                _ => {}
             }
         }
 
@@ -99,7 +66,6 @@ mod stores {
 pub(crate) use stores::{AttachmentSlot, AttachmentStores};
 pub(crate) struct Output {
     baked_roles: Roles,
-    baked_primitive_restart: bool,
 }
 
 /// Effective attachment write roles, independent of shader and raster executable identity.
@@ -135,10 +101,6 @@ impl Roles {
         slot < self.color_count as usize
             && (slot >= u64::BITS as usize || self.colors & (1u64 << slot) != 0)
     }
-
-    pub(crate) const fn bytes(self) -> usize {
-        std::mem::size_of::<Self>()
-    }
 }
 
 impl Output {
@@ -147,14 +109,6 @@ impl Output {
             rv.output_roles(self.baked_roles.color_count())
         } else {
             self.baked_roles
-        }
-    }
-
-    pub(crate) fn primitive_restart_for(&self, d: &Draw) -> bool {
-        if let Some(rv) = &d.raster_values {
-            rv.primitive_restart
-        } else {
-            self.baked_primitive_restart
         }
     }
 
@@ -173,7 +127,6 @@ impl Output {
             }
         }
         Self {
-            baked_primitive_restart: r.primitive_restart,
             baked_roles: Roles {
                 colors,
                 color_count: r.colors.len() as u8,
@@ -192,16 +145,6 @@ impl Output {
             DrawArgs::Indirect { count, .. } => count != 0,
             DrawArgs::MeshIndirect { .. } => true,
         }
-    }
-    pub(crate) fn color_writes(&self, d: &Draw, slot: usize) -> bool {
-        self.roles_for(d).color_writes(slot) && Self::runs(d)
-    }
-    pub fn attachments(
-        &self,
-        d: &Draw,
-        mut f: impl FnMut(&TextureView, vk::ImageAspectFlags, bool),
-    ) {
-        self.attachment_slots(d, |slot, view, write| f(view, slot.aspect(), write));
     }
     pub(crate) fn attachment_slots(
         &self,
