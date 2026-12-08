@@ -3,12 +3,13 @@ name: overlap-runtime-work
 description: "Use when independent runtime work is serialised by discovery, locks, waits, batching or delayed progress notifications."
 ---
 
-Maximize parallel worker utilization and eliminate lock/park stalls between guest, `nvn-prepare`, `nvn-queue-progr`, and `nvn-record-*` workers.
+Maximize parallel worker utilization and eliminate lock/park stalls between guest threads, `nvn-prep-*`, `nvn-queue-progr`, and `nvn-drop`.
 
+- **Snapshot immutable mappings with `Preparation::admit_mappings()` before fanning out:** passing an unadmitted `Preparation` causes all `nvn-prep-*` workers to contend on `Maps::lock()` (`nvn_preparation_owner_wait`); one `admit_mappings()` per draw chunk makes worker and recorder address lookups lock-free.
+- **Scope lock-free event/sync fast paths to the target address:** gating `nvnEventGetValue` on a global `has_open_signals()` flag stalls unrelated guest reads on `owners.gpu` and forces premature tiny batch flushes; check per-address `has_open_signal_for(addr)` after an atomic zero-check.
 - **Kill global exclusive locks on hot read paths:** replace `Mutex<VecDeque>` + linear search (like sampler/pipeline caches) with `RwLock<FastHashMap>` (shared read lock on hit) or `OnceLock` slots on the immutable owner.
-- **Move CPU preparation off the 1-core critical path onto idle workers:** offload `Plan::build` and independent draw capture/packet work onto `nvn-record-*` in **coarse batches** rather than thousands of tiny per-draw jobs or serial loops on `nvn-prepare`.
-- **Keep submit, pre-encoding, and cross-list streaming decoupled:** hand sealed `BatchRecording` directly to the FIFO `nvn-submit` thread (`submit_recording_after_releasing_seeded`) so `drain()`, `compile_deferred()`, `vkQueueSubmit2`, and `retire()` run off `nvn-queue-progr`. Pre-encode eligible chunks inline on `nvn-record-*` (`finish_chunk_inline`), flatten non-retained `Step::Call`s, and share one submission-scoped `OrderedStream` across lists and serial cuts so workers stay fed.
-- **Stream ready prefixes eagerly in guest order:** publish completed prefixes without waiting for an entire frame or unrelated job. Keep `prefix-watermark` and `gpu-idle-kick` tight so holding ready prefixes never starves an idle GPU.
-- **Balance chunk size and worker count against the serial issuer:** keep `ordered_encoding` prioritized (`WorkQueue::required`) on `RecordingPool` and size chunks to avoid both oversized straggler tails (head-of-line blocking `nvn-queue-progr`) and undersized serial/render-pass multiplication.
-- **Trace stalls from `nvn_host_park` and `nvn_native_page_admit`:** distinguish waiting for the guest (`word=false`) vs waiting for queue/fault progress (`word=true`), and bound adaptive guest-word backoff (too-short initial polls multiply recheck churn without cutting real stalls).
+- **Move CPU preparation and bulk drops off the 1-core recorder:** prepare draws, shader captures, `validate_draw`, and target/rate keys on `nvn-prep-*`, and offload completed chunk/slab drops to `nvn-drop`.
+- **Ramp sub-chunk size and avoid short chunk-drain caps:** start with a small first sub-chunk (`4`) for low time-to-first-draw, then ramp (`6 → 8 → 16`) with a high chunk draw cap (`512`) so workers stay continuously fed across long draw runs with minimal `Arc<(Mutex, Condvar)>` and `futex` overhead.
+- **Publish ready prefixes at natural boundaries:** flush open batches at RP boundaries or high draw watermarks so an idle GPU is fed without splitting open render passes mid-flight.
+- **Trace stalls from `nvn_host_park`, `nvn_preparation_owner_wait`, and `nvn_sdk` intervals:** distinguish guest waits from queue/lock contention, and bound adaptive guest-word backoff.
 - **Preserve fault and lock safety:** release broad locks before slow work, revalidate mutable facts at publication, and preserve exact guest scheduling and first-fault ordering.
