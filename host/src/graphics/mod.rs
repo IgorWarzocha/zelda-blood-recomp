@@ -90,7 +90,7 @@ mod bootstrap {
             let mut guest = native_backend::lock_device(&self.device)?;
             let guest = &mut *guest;
             crate::presentation::observe_native_work(&guest.device)?;
-            let root = initialize(guest, cache)?;
+            initialize(guest, cache)?;
             if platform::replay_cache_only() {
                 eprintln!(
                     "replay.cache_only active scope=native_guest compiler={}",
@@ -161,7 +161,12 @@ mod sdk {
         }
         let mut bytes = [0; 128];
         let procedure = name(address, &mut bytes, cpu)?;
-        cpu.x[0] = active::with_rest(|rest| rest.procedures.get(procedure).copied().unwrap_or(0));
+        cpu.x[0] = active::with_rest(|rest| {
+            rest.procedures
+                .get(procedure)
+                .copied()
+                .unwrap_or_else(|| super::procs::unimplemented_trap(procedure))
+        });
         Ok(())
     }
 
@@ -243,7 +248,7 @@ mod vi;
 
 use crate::{active, fault::BootFault};
 
-pub(crate) use procs::{Procedures, register_procs};
+pub(crate) use procs::{Procedures, register_procs, unimplemented_proc_name};
 pub(crate) use table::OVERRIDES;
 
 pub(crate) struct State {

@@ -143,21 +143,8 @@ pub(crate) fn prefixed(key: &str) -> String {
     name
 }
 
-fn dkb_name(name: &str) -> Option<String> {
-    let suffix = name.strip_prefix("TOTK_")?;
-    if name.len() >= 95 {
-        return None;
-    }
-    Some(format!("DKB_{suffix}"))
-}
-
 impl Inner {
     pub(crate) fn env_of(&self, name: &str) -> Option<String> {
-        if let Some(alias) = dkb_name(name) {
-            if let Some(value) = self.getenv(&alias) {
-                return Some(value);
-            }
-        }
         self.getenv(name)
     }
 
@@ -212,8 +199,6 @@ pub(crate) static KNOWN: &[&str] = &[
     "FOV",
     "FPS60",
     "FPS_LIMIT",
-    "FSR411",
-    "FSR411_ASSETS",
     "FSR411_PRESET",
     "FULLSCREEN",
     "GPU",

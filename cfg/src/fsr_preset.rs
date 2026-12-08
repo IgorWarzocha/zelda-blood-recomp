@@ -16,34 +16,14 @@ impl FsrPreset {
         let configured = settings
             .get("TOTK_FSR411_PRESET")?
             .filter(|value| !value.is_empty());
-        let explicit = configured.is_some();
-        let preset = match configured.as_deref() {
-            None => Self::DEFAULT,
-            Some("off") => Self::Off,
-            Some("native" | "native_aa" | "native-aa") => Self::Native,
-            Some("quality") => Self::Quality,
-            Some("balanced") => Self::Balanced,
-            Some("performance") => Self::Performance,
-            _ => return Err(Error::FsrPreset),
-        };
-        let legacy = settings
-            .get("TOTK_FSR411")?
-            .filter(|value| !value.is_empty());
-        let Some(legacy) = legacy else {
-            return Ok(preset);
-        };
-        let enabled = match legacy.as_str() {
-            "0" => false,
-            "1" => true,
-            _ => return Err(Error::FsrPreset),
-        };
-        if explicit {
-            if enabled != preset.enabled() {
-                return Err(Error::FsrConflict);
-            }
-            Ok(preset)
-        } else {
-            Ok(if enabled { Self::DEFAULT } else { Self::Off })
+        match configured.as_deref() {
+            None => Ok(Self::DEFAULT),
+            Some("off") => Ok(Self::Off),
+            Some("native" | "native_aa" | "native-aa") => Ok(Self::Native),
+            Some("quality") => Ok(Self::Quality),
+            Some("balanced") => Ok(Self::Balanced),
+            Some("performance") => Ok(Self::Performance),
+            _ => Err(Error::FsrPreset),
         }
     }
 

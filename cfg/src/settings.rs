@@ -1,9 +1,8 @@
 //! `TOTK_*` environment variables and `totk.ini`.
 //!
-//! The environment wins over the file. A `DKB_` alias wins over the same `TOTK_`
-//! name. The device profile sits below both and above the menu default. An empty
-//! value counts as unset. [`Settings::load`] replaces the table; nothing else
-//! should call [`Settings::get`] while it runs.
+//! The environment wins over the file. The device profile sits below both and
+//! above the menu default. An empty value counts as unset. [`Settings::load`]
+//! replaces the table; nothing else should call [`Settings::get`] while it runs.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -18,7 +17,6 @@ pub use crate::profile::DeviceProfile;
 pub use crate::sections::Section;
 
 pub const ENV_PREFIX: &str = "TOTK_";
-pub const ENV_ALIAS_PREFIX: &str = "DKB_";
 
 /// Deck defaults, below the environment and `totk.ini` and above the menu table.
 ///

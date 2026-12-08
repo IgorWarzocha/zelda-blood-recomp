@@ -1,11 +1,11 @@
 //! Settings this crate reads for itself.
 //!
-//! `DKB_` wins over `TOTK_`. An in-memory overlay wins over both, so F11 can
-//! change fullscreen for this process. `totk.ini` stays with the settings
-//! crate; a key that exists only there is not visible here. Unset keys use the
-//! same defaults as the C settings table. On a Steam Deck (`SteamDeck=1`, or
-//! `TOTK_DEVICE_PROFILE=deck`) fullscreen and the window size use the Deck row
-//! when the player has not set them.
+//! `TOTK_` environment variables win over defaults, and an in-memory overlay wins
+//! over both, so F11 can change fullscreen for this process. `totk.ini` stays with
+//! the settings crate; a key that exists only there is not visible here. Unset
+//! keys use the same defaults as the C settings table. On a Steam Deck
+//! (`SteamDeck=1`, or `TOTK_DEVICE_PROFILE=deck`) fullscreen and the window size
+//! use the Deck row when the player has not set them.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -22,20 +22,14 @@ fn with_overlay<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
 
 fn bare(name: &str) -> String {
     name.strip_prefix("TOTK_")
-        .or_else(|| name.strip_prefix("DKB_"))
         .unwrap_or(name)
         .to_ascii_uppercase()
 }
 
 fn env_value(key: &str) -> Option<String> {
-    std::env::var(format!("DKB_{key}"))
+    std::env::var(format!("TOTK_{key}"))
         .ok()
         .filter(|value| !value.is_empty())
-        .or_else(|| {
-            std::env::var(format!("TOTK_{key}"))
-                .ok()
-                .filter(|value| !value.is_empty())
-        })
 }
 
 fn on_deck() -> bool {

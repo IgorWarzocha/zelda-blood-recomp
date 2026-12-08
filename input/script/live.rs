@@ -1,4 +1,4 @@
-//! `DKB_LIVE_INPUT`: one line of held buttons, reread every sixth poll.
+//! `TOTK_LIVE_INPUT`: one line of held buttons, reread every sixth poll.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -9,7 +9,7 @@ pub fn live_apply(buttons: &mut NpadButtons, left: &mut Stick, right: &mut Stick
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     static HELD: Mutex<(NpadButtons, Stick, Stick)> =
         Mutex::new((NpadButtons(0), Stick::NEUTRAL, Stick::NEUTRAL));
-    let Some(path) = PATH.get_or_init(|| std::env::var("DKB_LIVE_INPUT").ok()) else {
+    let Some(path) = PATH.get_or_init(|| std::env::var("TOTK_LIVE_INPUT").ok()) else {
         return;
     };
     if CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6 == 0 {

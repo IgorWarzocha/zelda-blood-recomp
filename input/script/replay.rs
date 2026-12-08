@@ -65,7 +65,7 @@ pub(crate) fn owner() -> Option<&'static Mutex<Replay>> {
     static OWNER: OnceLock<Option<Mutex<Replay>>> = OnceLock::new();
     OWNER
         .get_or_init(|| {
-            std::env::var_os("DKB_INPUT_REPLAY").map(|path| {
+            std::env::var_os("TOTK_INPUT_REPLAY").map(|path| {
                 let spool = PathBuf::from(path);
                 let trace = File::create_new(spool.with_file_name("hid-replay.tsv"));
                 let mut replay = Replay {
@@ -74,7 +74,7 @@ pub(crate) fn owner() -> Option<&'static Mutex<Replay>> {
                     leg: None,
                     trace: None,
                     trace_rows: 0,
-                    trace_each_poll: std::env::var_os("DKB_INPUT_REPLAY_OBSERVED").is_some(),
+                    trace_each_poll: std::env::var_os("TOTK_INPUT_REPLAY_OBSERVED").is_some(),
                     failed: false,
                 };
                 match trace {

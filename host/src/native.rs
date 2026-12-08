@@ -409,6 +409,19 @@ impl Callbacks {
         let called = if let Some(slot) = slot {
             slot.invoke(cpu);
             Ok(())
+        } else if let Some(name) = crate::graphics::unimplemented_proc_name(address) {
+            eprintln!(
+                "nvn.unimplemented: proc={name} lr={:#x} x0..x7={:#x?}",
+                cpu.x[30],
+                &cpu.x[..8]
+            );
+            Err(BootFault::Graphics {
+                detail: format!(
+                    "unimplemented NVN procedure {name}, lr={:#x}, x0..x7={:#x?}",
+                    cpu.x[30],
+                    &cpu.x[..8]
+                ),
+            })
         } else {
             self.registry.dispatch(cpu).map_err(BootFault::Host)
         };

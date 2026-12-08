@@ -412,8 +412,8 @@ def main():
         if args.pan_360:
             pan = CameraPan(live_input, frames=args.pan_360_frames,
                             delay=args.pan_360_delay, stick_x=args.pan_360_stick)
-        env["DKB_LIVE_INPUT"] = str(live_input)
-    observed_input = Path(env["DKB_LIVE_INPUT"]) if env.get("DKB_LIVE_INPUT") else None
+        env["TOTK_LIVE_INPUT"] = str(live_input)
+    observed_input = Path(env["TOTK_LIVE_INPUT"]) if env.get("TOTK_LIVE_INPUT") else None
     if args.build:
         jobs = max(1, int(manifest["cpu_budget"]["available_cpus"] * min(args.cpu_limit, 75) / 100))
         build_start = time.monotonic()
@@ -497,7 +497,7 @@ def main():
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
                     input_route="timed" if route else None,
                     memory_gib=args.memory_gib, command=command,
-                    live_input=env.get("DKB_LIVE_INPUT"),
+                    live_input=env.get("TOTK_LIVE_INPUT"),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     scoped = ["systemd-run", "--user", "--scope", "--slice=" + run_resources.current_slice()]

@@ -39,8 +39,6 @@ pub(crate) static SECTIONS: &[(&str, Section)] = &[
     ("SHARPNESS", Section::Display),
     ("ASPECT", Section::Display),
     ("FOV", Section::Display),
-    ("FSR411", Section::Display),
-    ("FSR411_ASSETS", Section::Display),
     ("FSR411_PRESET", Section::Display),
     ("DEVICE_PROFILE", Section::Display),
     ("ASSUME_FOCUS", Section::Display),
