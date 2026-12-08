@@ -119,7 +119,7 @@ impl RateBinding {
     pub(crate) fn same_plan(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0.physical, &other.0.physical)
     }
-    pub(crate) fn source(&self) -> &TextureView {
+    pub fn source(&self) -> &TextureView {
         &self.0.source
     }
     pub(crate) fn convert(&self, cmd: vk::CommandBuffer) {

@@ -4,9 +4,8 @@ mod query;
 mod storage;
 
 use crate::{
-    Device, Error, PhysicalSlice, Recorder,
+    Device, Error, PhysicalSlice,
     allocation::{Buffer, Span},
-    commands::Op,
     context::Context,
 };
 use ash::{ext, vk};
@@ -14,7 +13,6 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) use epoch::Clock;
 pub(crate) use query::Batch;
-pub(crate) use storage::POOLED_SLOTS;
 
 /// Matches `vk/src/gpu/logical/policy.rs`: Vulkan 1.2 `hostQueryReset` is
 /// enabled whenever the physical device supports it.
@@ -89,17 +87,8 @@ impl Report {
 }
 
 impl Device {
-    pub(crate) fn report_engine(&mut self) -> Result<Arc<Engine>, Error> {
-        if let Some(engine) = &self.report_executor {
-            return Ok(engine.clone());
-        }
-        let engine = Arc::new(Engine::new(self.context())?);
-        self.report_executor = Some(engine.clone());
-        Ok(engine)
-    }
-
     pub fn set_timestamp_clock(&mut self, now: fn() -> u64, hz: u64) -> Result<(), Error> {
-        if self.timestamp_engine.is_some() || hz == 0 {
+        if self.has_timestamp_clock() || hz == 0 {
             return Err(Error::Invalid(
                 "already installed or invalid NVN timestamp clock",
             ));
@@ -115,36 +104,18 @@ impl Device {
             .clock
             .set(clock.engine.clone())
             .map_err(|_| Error::Invalid("NVN preparation clock already installed"))?;
-        self.install_timestamp_clock(clock)?;
+        self.install_timestamp_clock(clock);
         Ok(())
     }
 }
 
-impl Recorder<'_> {
-    pub fn report_timestamp(&mut self, dst: &PhysicalSlice, top: bool) -> Result<(), Error> {
-        let report = self.timestamp_report(dst, top)?;
-        self.ops.push(Op::Timestamp(report));
-        Ok(())
-    }
-
-    pub(crate) fn timestamp_report(
-        &mut self,
-        dst: &PhysicalSlice,
-        top: bool,
-    ) -> Result<Report, Error> {
-        if !self.timestamp_ready {
-            return Err(Error::Invalid("NVN timestamp clock not installed"));
-        }
+impl Report {
+    pub(crate) fn prepare(dst: &PhysicalSlice, slot: u32, top: bool) -> Result<Self, Error> {
         let dst = dst.slice(0, 16)?;
         if dst.address() % 16 != 0 {
             return Err(Error::Invalid("unaligned NVN timestamp record"));
         }
-        self.attach(&dst, false, true, true)?;
-        let slot = *self.timestamp_count;
-        *self.timestamp_count = slot
-            .checked_add(1)
-            .ok_or(Error::Invalid("too many timestamps"))?;
-        Ok(Report {
+        Ok(Self {
             dst: dst.span,
             slot,
             top,
@@ -162,7 +133,7 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
-    fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
+    pub(crate) fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
         let epoch = Buffer::new(ctx, epoch::BYTES, false)?;
         let push = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
@@ -208,6 +179,10 @@ impl Engine {
 }
 
 impl Engine {
+    pub(crate) fn epoch_address(&self) -> u64 {
+        self.epoch.address
+    }
+
     pub(crate) fn report_data(&self, words: &[u64]) -> Result<Span, Error> {
         // Fully initialised u64 words have no padding. This borrows the same
         // native-endian representation previously copied with to_ne_bytes.

@@ -1,4 +1,5 @@
 use super::*;
+use memory::GuestAddr;
 
 impl Resources {
     pub(in crate::graphics::guest_memory) fn pool_call(
@@ -24,37 +25,16 @@ impl Resources {
                 )?;
                 if installed {
                     self.descriptors.install_backing(self.pools.serial);
-                    if let Some(range) = self.pools.get(obj)?.physical_range() {
-                        // A native program can retain the old allocation
-                        // after SDK retirement. A reused BDA starts clean.
-                        self.aliases.retire_pool(range);
-                    }
                 }
                 Some(installed as u64)
             }
             "nvnMemoryPoolFinalize" => {
-                if let Some(p) = self.pools.entries.get(obj)?
-                    && self.observe(call, [(p.address, p.size)], true)?
+                let _ = device.flush_direct_if_pending().map_err(fault)?;
+                if let Some(p) =
+                    self.pools
+                        .remove(device, call, obj, &mut self.descriptors)?
                 {
-                    return Ok(true);
-                }
-                if let Some(pool) = self.pools.entries.get(obj)? {
-                    self.retire_launch_plans(&pool)?;
-                }
-                if let Some(p) = self
-                    .pools
-                    .remove(device, call, obj, &mut self.descriptors)?
-                {
-                    self.coherence.retire(p.serial)?;
-                    if p.is_direct_coherent() {
-                        self.coherence
-                            .authority
-                            .clear_direct_writes(p.address..add(p.address, p.size)?)?;
-                    }
-                    self.images.retire_imports(p.serial)?;
-                    if let Some(range) = p.physical_range() {
-                        self.aliases.retire_pool(range);
-                    }
+                    self.aliases.retire_pool(p.serial);
                 }
                 None
             }
@@ -68,7 +48,7 @@ impl Resources {
             "nvnMemoryPoolMapVirtual" => {
                 Some(
                     self.pools
-                        .map_virtual(device, call, obj, x[2], x[1], &self.images)?
+                        .map_virtual(device, call, obj, x[2], x[1], &self.aliases)?
                         as u64,
                 )
             }
@@ -94,11 +74,44 @@ impl Resources {
                 if pool.cpu().is_some() && pool.native.is_some() && x[2] != 0 {
                     pool.ensure_backed(offset + x[1], x[2])?;
                     let start = pool.range(offset + x[1], x[2])?;
+                    let local_offset = start - pool.address;
+                    let local_range = local_offset..local_offset + x[2];
                     if name.contains("Invalidate") {
-                        self.invalidate_cpu_range(call, start, x[2])?;
+                        let aliases = &self.aliases;
+                        let synced = device
+                            .record_direct(|r| {
+                                aliases
+                                    .sync_pool_range_to_raw(r, pool.serial, local_range.clone())
+                                    .map_err(|e| nvn::Error::Invalid(Box::leak(e.to_string().into_boxed_str())))
+                            })
+                            .map_err(fault)?;
+                        if synced || !pool.is_direct_coherent() {
+                            if let Some(sub) = device.flush_direct_if_pending().map_err(fault)? {
+                                device.wait(&sub).map_err(fault)?;
+                            }
+                            if !pool.is_direct_coherent() {
+                                let slice = pool.physical(local_offset, x[2])?;
+                                let bytes = device
+                                    .begin_read_physical_ranges(&[slice])
+                                    .map_err(fault)?
+                                    .finish()
+                                    .map_err(fault)?;
+                                crate::active::with_space(|s| s.write(GuestAddr::new(start), &bytes))
+                                    .map_err(|detail| BootFault::Memory { detail })?;
+                            }
+                        }
+                    } else if pool.is_direct_coherent() {
+                        self.aliases.mark_cpu_flush(pool.serial, local_range);
                     } else {
-                        self.coherence
-                            .upload(&mut self.aliases, device, &pool, start, x[2])?;
+                        let mut bytes = vec![0u8; length(x[2])?];
+                        crate::active::with_space(|s| s.read(GuestAddr::new(start), &mut bytes))
+                            .map_err(|detail| BootFault::Memory { detail })?;
+                        let slice = pool.physical(local_offset, x[2])?;
+                        device
+                            .record_direct(|r| r.upload_physical(&slice, &bytes))
+                            .map_err(fault)?;
+                        device.flush_direct().map_err(fault)?;
+                        self.aliases.mark_cpu_flush(pool.serial, local_range);
                     }
                 }
                 None

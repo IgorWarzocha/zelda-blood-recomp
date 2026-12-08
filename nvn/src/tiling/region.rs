@@ -17,7 +17,6 @@ pub struct Region {
     pub(super) image: TextureRegion,
     pub(super) chunks: Vec<Chunk>,
     ranges: Vec<Range<u64>>,
-    pub(super) repair_cache: std::sync::Mutex<super::repair::RepairCache>,
 }
 
 pub(super) struct Chunk {
@@ -142,7 +141,6 @@ impl Region {
             image,
             chunks,
             ranges: merge(all),
-            repair_cache: std::sync::Mutex::new(super::repair::RepairCache::default()),
         })
     }
 

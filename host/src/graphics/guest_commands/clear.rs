@@ -6,10 +6,10 @@ use super::{
     texture_clear::{Number, native_number, plain_color_mask},
 };
 use crate::graphics::{
-    guest_memory::{TextureBinding, TextureUsage},
-    native_backend::{DeviceModes, Preparation as Device},
+    guest_memory::{TextureBinding, TextureUsage, aliases},
+    native_backend::DeviceModes,
 };
-use nvn::{Recording, abi as vk};
+use nvn::{Preparation as Device, abi as vk, direct::DirectRecorder};
 
 #[derive(Clone, Copy)]
 pub(super) enum Clear {
@@ -67,8 +67,9 @@ impl Clear {
         self,
         graphics: &dyn GraphicsRead,
         modes: DeviceModes,
-        device: &mut Device,
-        recording: &mut Recording,
+        device: &Device,
+        aliases: &aliases::Registry,
+        recorder: &mut DirectRecorder<'_>,
     ) -> Result<(), BootFault> {
         if graphics.render_disabled() {
             return Ok(());
@@ -103,7 +104,8 @@ impl Clear {
                         graphics,
                         modes,
                         device,
-                        recording,
+                        aliases,
+                        recorder,
                     );
                 }
                 (
@@ -128,6 +130,15 @@ impl Clear {
                     let Some(covered) = coverage(binding, graphics, modes, device)? else {
                         return Ok(());
                     };
+                    let surf = covered.view.surface().clone();
+                    let full_overwrite = write_depth
+                        && !covered
+                            .view
+                            .info()
+                            .aspects
+                            .contains(vk::ImageAspectFlags::STENCIL)
+                        && is_whole_clear(&covered, vk::ImageAspectFlags::DEPTH);
+                    aliases.prepare_image_use(recorder, &surf, full_overwrite)?;
                     if write_depth {
                         clear_covered(
                             &covered,
@@ -135,8 +146,7 @@ impl Clear {
                             vk::ClearValue {
                                 depth_stencil: vk::ClearDepthStencilValue { depth, stencil },
                             },
-                            device,
-                            recording,
+                            recorder,
                         )?;
                     }
                     if covered
@@ -146,19 +156,18 @@ impl Clear {
                         .contains(vk::ImageAspectFlags::STENCIL)
                     {
                         for view in layer_views(&covered.view, device)? {
-                            device
-                                .record(recording, |record| {
-                                    record.clear_stencil_masked(
-                                        &view,
-                                        covered.area,
-                                        1,
-                                        stencil,
-                                        u32::from(stencil_mask),
-                                    )
-                                })
+                            recorder
+                                .clear_stencil_masked(
+                                    &view,
+                                    covered.area,
+                                    1,
+                                    stencil,
+                                    u32::from(stencil_mask),
+                                )
                                 .map_err(fault)?;
                         }
                     }
+                    aliases.note_image_write(&surf);
                     return Ok(());
                 }
                 let mut aspects = vk::ImageAspectFlags::empty();
@@ -180,21 +189,35 @@ impl Clear {
         let Some(covered) = coverage(binding, graphics, modes, device)? else {
             return Ok(());
         };
-        clear_covered(&covered, aspects, value, device, recording)
+        let surf = covered.view.surface().clone();
+        let full_overwrite = is_whole_clear(&covered, aspects);
+        aliases.prepare_image_use(recorder, &surf, full_overwrite)?;
+        clear_covered(&covered, aspects, value, recorder)?;
+        aliases.note_image_write(&surf);
+        Ok(())
     }
 }
 
 struct Covered {
     view: nvn::TextureView,
     area: vk::Rect2D,
+    extent: [u32; 2],
     layers: u32,
+}
+
+fn is_whole_clear(covered: &Covered, aspects: vk::ImageAspectFlags) -> bool {
+    covered.area.offset.x == 0
+        && covered.area.offset.y == 0
+        && covered.area.extent.width == covered.extent[0]
+        && covered.area.extent.height == covered.extent[1]
+        && aspects.contains(covered.view.info().aspects)
 }
 
 fn coverage(
     binding: &TextureBinding,
     graphics: &dyn GraphicsRead,
     modes: DeviceModes,
-    device: &mut Device,
+    device: &Device,
 ) -> Result<Option<Covered>, BootFault> {
     let prepared = binding.prepare_view(TextureUsage::Attachment)?;
     let info = prepared.info();
@@ -206,6 +229,7 @@ fn coverage(
     Ok(Some(Covered {
         view: prepared.realize_prepared(device)?,
         area,
+        extent: prepared.extent,
         layers,
     }))
 }
@@ -216,30 +240,31 @@ fn record_masked_color(
     (number, value): (Number, vk::ClearColorValue),
     graphics: &dyn GraphicsRead,
     modes: DeviceModes,
-    device: &mut Device,
-    recording: &mut Recording,
+    device: &Device,
+    aliases: &aliases::Registry,
+    recorder: &mut DirectRecorder<'_>,
 ) -> Result<(), BootFault> {
     let Some(covered) = coverage(binding, graphics, modes, device)? else {
         return Ok(());
     };
+    let surf = covered.view.surface().clone();
+    aliases.prepare_image_use(recorder, &surf, false)?;
     let complete = complete_color_mask(binding, &covered.view, mask, number, value);
     if complete {
         clear_covered(
             &covered,
             vk::ImageAspectFlags::COLOR,
             vk::ClearValue { color: value },
-            device,
-            recording,
+            recorder,
         )?;
     } else {
         for view in layer_views(&covered.view, device)? {
-            device
-                .record(recording, |record| {
-                    record.clear_color_masked(&view, covered.area, 1, mask, value)
-                })
+            recorder
+                .clear_color_masked(&view, covered.area, 1, mask, value)
                 .map_err(fault)?;
         }
     }
+    aliases.note_image_write(&surf);
     if platform::frame_trace::event_enabled("nvn_masked_color_clear") {
         platform::frame_trace::event(
             "nvn_masked_color_clear",
@@ -311,7 +336,7 @@ fn complete_color_mask(
 /// single-layer view for every layer the attachment clear would have covered.
 fn layer_views(
     full: &nvn::TextureView,
-    device: &mut Device,
+    device: &Device,
 ) -> Result<Vec<nvn::TextureView>, BootFault> {
     let info = full.info();
     if info.layers.len() <= 1 {
@@ -338,12 +363,9 @@ fn clear_covered(
     covered: &Covered,
     aspects: vk::ImageAspectFlags,
     value: vk::ClearValue,
-    device: &mut Device,
-    recording: &mut Recording,
+    recorder: &mut DirectRecorder<'_>,
 ) -> Result<(), BootFault> {
-    device
-        .record(recording, |record| {
-            record.clear_attachment(&covered.view, covered.area, covered.layers, aspects, value)
-        })
+    recorder
+        .clear_attachment(&covered.view, covered.area, covered.layers, aspects, value)
         .map_err(fault)
 }

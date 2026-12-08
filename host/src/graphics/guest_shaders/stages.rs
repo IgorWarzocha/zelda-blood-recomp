@@ -1,6 +1,5 @@
-//! Prepare ABI v5 direct-heap native stages from ordered procedure invocations.
+//! Prepare ABI v5 direct-heap native stages directly from resolved bindings.
 use super::{
-    banks::{BufferOwners, BufferProof},
     compilation::{Pending, Selection},
     resident::{CapturedStorage, Operands, SceneSlot},
     roots,
@@ -8,15 +7,12 @@ use super::{
     *,
 };
 use crate::graphics::{
-    guest_memory::{DescriptorPool, ReadResources, TextureUsage},
+    guest_memory::{DescriptorPool, ReadOwners, TextureUsage},
     native_backend::Preparation,
 };
 use nvn::abi as vk;
 use smallvec::SmallVec;
-use std::sync::{Arc, Mutex, RwLock, Weak, atomic::Ordering::Relaxed};
-
-mod packets;
-pub(in crate::graphics) use packets::{StageInvocation, StageInvocationRequest, StagePackets};
+use std::sync::{Arc, RwLock, Weak, atomic::Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RootWords {
@@ -180,6 +176,10 @@ impl StageTemplate {
         self.program.scene_origin_reader
     }
 
+    pub(in crate::graphics) fn has_scene_stage(&self) -> bool {
+        self.program.scene_stage.is_some()
+    }
+
     pub(super) fn promote(
         &self,
         pending: &Arc<Pending>,
@@ -326,8 +326,8 @@ fn capture_storage_bindings(
     banks: &Banks,
     launch: Launch,
     textures: Option<&DescriptorPool>,
-    resources: &ReadResources,
-    device: &mut Preparation,
+    resources: &ReadOwners,
+    device: &nvn::Preparation,
 ) -> Result<SmallVec<[CapturedStorage; 4]>, BootFault> {
     let mut out = SmallVec::new();
     if slots.is_empty() {
@@ -361,8 +361,8 @@ fn capture_scene_slots(
     launch: Launch,
     storage: &[CapturedStorage],
     textures: Option<&DescriptorPool>,
-    resources: &ReadResources,
-    device: &mut Preparation,
+    resources: &ReadOwners,
+    device: &nvn::Preparation,
 ) -> Result<Box<[SceneSlot]>, BootFault> {
     let mut slots: Vec<SceneSlot> = Vec::new();
     let mut seen: SmallVec<[(u32, u32, bool); 16]> = SmallVec::new();
@@ -441,14 +441,14 @@ fn capture_scene_slots(
 
 fn fallback_noncanonical(
     template: &StageTemplate,
-    compilation: &Mutex<Compilation>,
+    compilation: &std::sync::Mutex<Compilation>,
     touch_epoch: &AtomicU64,
     constant_policy: (u32, u32),
     banks: &Banks,
     launch: Launch,
     textures: Option<&DescriptorPool>,
-    resources: &ReadResources,
-    device: &mut Preparation,
+    resources: &ReadOwners,
+    device: &nvn::Preparation,
 ) -> Result<
     (
         Selection,
@@ -494,7 +494,7 @@ fn fallback_noncanonical(
             TextureUsage::Sampled
         };
         let prepared = texture.prepare_view(tex_usage)?;
-        let view = prepared.realize_prepared(device)?;
+        let view = prepared.realize_prepared(&*device)?;
         let info = prepared.info();
         use n::ImageShape as I;
         use vk::ImageViewType as V;
@@ -599,121 +599,6 @@ fn fallback_noncanonical(
     Ok((selected, spec, storage))
 }
 
-#[derive(Default)]
-struct SiteState {
-    banks: banks::program::CapturedBanks,
-    buffer_proof: Option<BufferProof>,
-    windows: Option<Arc<[roots::Window]>>,
-    window_buf: roots::WindowBuf,
-}
-
-#[derive(Clone, Default)]
-pub(in crate::graphics) struct StageSite(Arc<Mutex<SiteState>>);
-
-impl StageSite {
-    fn capture(
-        &self,
-        program: &StageProgram,
-        bindings: &dyn BindingRead,
-        launch: Launch,
-    ) -> Result<(Arc<Banks>, Arc<[roots::Window]>), BootFault> {
-        let mut state = self.0.lock().unwrap();
-        let (banks, _) = state.banks.capture(&program.banks, bindings, launch)?;
-        let windows = if program.windows.owner_mask() == 0 {
-            roots::empty_windows()
-        } else {
-            let owners = BufferOwners::new(bindings, program.windows.owner_mask());
-            if let (Some(proof), Some(retained)) = (&state.buffer_proof, &state.windows)
-                && owners.matches(proof)
-            {
-                retained.clone()
-            } else {
-                let SiteState {
-                    buffer_proof,
-                    windows,
-                    window_buf,
-                    ..
-                } = &mut *state;
-                if let Some(proof) = buffer_proof {
-                    owners.retain_into(proof);
-                } else {
-                    *buffer_proof = Some(owners.retain());
-                }
-                program.windows.capture_windows(&owners, window_buf);
-                let captured = if let Some(prev) = windows.as_ref()
-                    && prev.as_ref() == window_buf.as_slice()
-                {
-                    prev.clone()
-                } else if window_buf.is_empty() {
-                    let empty = roots::empty_windows();
-                    *windows = Some(empty.clone());
-                    empty
-                } else {
-                    let next: Arc<[roots::Window]> = Arc::from(window_buf.as_slice());
-                    *windows = Some(next.clone());
-                    next
-                };
-                captured
-            }
-        };
-        Ok((banks, windows))
-    }
-}
-
-pub(in crate::graphics) struct StageProcedure {
-    pub program: Arc<StageTemplate>,
-    pub site: StageSite,
-}
-
-#[derive(Default)]
-pub(in crate::graphics) struct StageProcedures {
-    entries: SmallVec<[Arc<StageProcedure>; 4]>,
-}
-
-impl StageProcedures {
-    pub(in crate::graphics) fn lend(
-        &self,
-        source: &Arc<n::Source>,
-        graphics: Option<&Arc<GraphicsInterface>>,
-    ) -> Option<Arc<StageProcedure>> {
-        self.entries
-            .iter()
-            .find(|entry| entry.program.qualifies(source, graphics))
-            .cloned()
-    }
-
-    pub(in crate::graphics) fn install(
-        &mut self,
-        program: Arc<StageTemplate>,
-        _shaders: &State,
-    ) -> (Arc<StageProcedure>, Option<Arc<StageProcedure>>) {
-        if let Some(existing) = self
-            .entries
-            .iter()
-            .find(|entry| Arc::ptr_eq(&entry.program, &program))
-        {
-            return (existing.clone(), None);
-        }
-        let installed = Arc::new(StageProcedure {
-            program,
-            site: StageSite::default(),
-        });
-        let retired = if self.entries.len() >= 8 {
-            self.entries.pop()
-        } else {
-            None
-        };
-        self.entries.insert(0, installed.clone());
-        (installed, retired)
-    }
-
-    pub(in crate::graphics) fn knows_source(&self, source: &Arc<n::Source>) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| Arc::ptr_eq(&entry.program.source, source))
-    }
-}
-
 struct RegistrySource {
     owner: Weak<n::Source>,
     program: Weak<StageProgram>,
@@ -806,6 +691,11 @@ impl State {
         self.recipes.template(source, graphics)
     }
 
+    pub(in crate::graphics) fn has_scene_marker(&self, source: &n::Source) -> Result<bool, BootFault> {
+        Ok(source.scene_postprocess_stage().map_err(fault)?.is_some()
+            || source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE)
+    }
+
     pub(in crate::graphics) fn has_fragment_product(&self, source: &n::Source) -> bool {
         let identity = source.identity();
         thread_local! {
@@ -833,51 +723,22 @@ impl State {
         has
     }
 
-    pub(in crate::graphics) fn preview_fragment(
-        &self,
-        procedure: &StageProcedure,
-        launch: Launch,
-        gpu: &nvn::GpuCaps,
-    ) {
-        let template = &procedure.program;
-        let program = &template.program;
-        let analysis = &program.analysis;
-        if analysis.program.stage != n::Stage::Fragment {
-            return;
-        }
-        let caps = ShaderCaps::from(gpu);
-        let sampled_limit = if gpu.null_descriptor {
-            caps.sampled_limit
-        } else {
-            0
-        };
-        let Ok(Some(mut spec)) = canonical_spec(analysis, sampled_limit) else {
-            return;
-        };
-        let (readonly, qualified) = program.banks.policy.project(launch, gpu);
-        spec.readonly_constant_banks = readonly;
-        spec.qualified_constant_banks = qualified;
-        if let Some(interface) = &template.graphics {
-            interface.specialize(n::Stage::Fragment, &mut spec);
-        }
-        let Ok(spec) = caps.specialize(&template.source, spec) else {
-            return;
-        };
-        if let Ok(request) = n::ExecutableRequest::new(template.source.clone(), spec) {
-            self.shader_lead.fragment(request);
-        }
-    }
-
-    pub(in crate::graphics) fn capture_template(
+    pub(in crate::graphics) fn capture_stage(
         &self,
         template: &Arc<StageTemplate>,
-        device: &mut Preparation,
-        resources: &ReadResources,
-        input: StageInvocationRequest<'_>,
-    ) -> Result<StageInvocation, BootFault> {
+        device: &nvn::Preparation,
+        resources: &ReadOwners,
+        bindings: &Bindings,
+        launch: Launch,
+        textures: Option<&DescriptorPool>,
+        words: RootWords,
+    ) -> Result<Arc<StagePacket>, BootFault> {
         let program = &template.program;
-        let (banks, windows) = input.site.capture(program, input.bindings, input.launch)?;
-        let (readonly, base_qualified) = program.banks.policy.project(input.launch, device.caps());
+        let banks = program.banks.build_banks(bindings, launch)?;
+        let mut window_buf = roots::WindowBuf::new();
+        program.windows.capture_windows(bindings, &mut window_buf);
+        let windows = window_buf.as_slice();
+        let (readonly, base_qualified) = program.banks.policy.project(launch, device.caps());
         let user_mask = program.user_cbuf_mask;
         let valid_users = if base_qualified & user_mask != 0 {
             resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device)
@@ -887,7 +748,7 @@ impl State {
         let qualified = (base_qualified & !user_mask) | (base_qualified & valid_users);
         let constant_policy = (readonly, qualified);
 
-        let (executable, spec, storage) = if let Some((executable, spec, storage_slots)) = template
+        let (selection, spec, storage) = if let Some((executable, spec, storage_slots)) = template
             .canonical_executable(
                 &self.compilation,
                 &self.artifact_touch_epoch,
@@ -899,8 +760,8 @@ impl State {
                     &template.source,
                     &storage_slots,
                     &banks,
-                    input.launch,
-                    input.textures,
+                    launch,
+                    textures,
                     resources,
                     device,
                 )?
@@ -915,11 +776,28 @@ impl State {
                 &self.artifact_touch_epoch,
                 constant_policy,
                 &banks,
-                input.launch,
-                input.textures,
+                launch,
+                textures,
                 resources,
                 device,
             )?
+        };
+
+        let (artifact, link, _) = match selection {
+            Selection::Ready(ready) => ready,
+            Selection::Pending(pending) => {
+                pending.wait_blocking();
+                let (artifact, link, receipt) = pending.resolve(device.caps())?;
+                pending.install(&self.compilation, &self.artifact_touch_epoch);
+                template.promote(
+                    &pending,
+                    &artifact,
+                    &link,
+                    receipt,
+                    self.artifact_touch_epoch.load(Relaxed),
+                );
+                (artifact, link, receipt)
+            }
         };
 
         let scene_slots = if program.scene_stage.is_some() {
@@ -928,9 +806,9 @@ impl State {
                 &program.analysis,
                 &spec,
                 &banks,
-                input.launch,
+                launch,
                 &storage,
-                input.textures,
+                textures,
                 resources,
                 device,
             )?)
@@ -938,18 +816,39 @@ impl State {
             None
         };
 
-        Ok(StageInvocation::new(
-            template.clone(),
-            executable,
-            Operands {
-                banks,
-                windows,
-                storage,
-                scene_slots,
+        let driver_patch = launch.driver_patch();
+        let patch_first_group = matches!(
+            launch,
+            Launch::MeshIndirect {
+                first_in_root: true,
+                ..
+            }
+        );
+        let operands = Operands {
+            banks: &banks,
+            windows,
+            storage: &storage,
+            scene_slots: scene_slots.as_deref(),
+        };
+        resident::materialize(
+            &resident::PacketInputs {
+                source: &template.source,
+                analysis: &program.analysis,
+                artifact: &artifact,
+                layout: &link.layout,
+                graphics_request: link.graphics_request.as_ref(),
+                rate_selector: link.rate_selector,
+                runtime_directory: link.runtime_directory,
+                scene_stage: program.scene_stage,
+                scene_origin_reader: program.scene_origin_reader,
+                operands: &operands,
+                words,
+                driver_patch,
+                patch_first_group,
+                active_slots: program.banks.packet_plan().slots,
             },
-            input.words,
-            input.launch,
-            program.banks.packet_plan().slots,
-        ))
+            &self.stable.native,
+            device,
+        )
     }
 }

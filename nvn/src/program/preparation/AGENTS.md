@@ -1,2 +1,0 @@
-- Owned preparation receives immutable captured operands. Promote or run the exact blocking producer rather than wait for a window to fill or for children queued behind their parent. Preserve first failure and account every admitted result. Drain entered jobs and cancel only unentered work at teardown.
-- A result slot may be claimed once. Preserve credit through completed preparation or cancellation acknowledgement. Neither ready metadata nor capacity grants byte authority or physical completion.

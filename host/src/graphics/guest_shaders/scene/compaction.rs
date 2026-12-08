@@ -1,7 +1,9 @@
 //! The scene slot owns two access views of its private compaction storage.
 //! Neither view borrows guest-byte authority or another execution's arguments.
 use super::*;
+use nvn::PhysicalSlice;
 use nvn::page_table::{LARGE_PAGE_SIZE, PAGE_SIZE, PTE_READ, PTE_WRITE};
+use smallvec::SmallVec;
 
 const LIST: u64 = 0x0;
 
@@ -13,8 +15,7 @@ pub(crate) struct SceneCompaction {
 
 struct Directory {
     table: Arc<nvn::PageTable>,
-    table_uses: Vec<PhysicalUse>,
-    slots: [PhysicalUse; 2],
+    retained: Vec<PhysicalSlice>,
 }
 
 impl SceneCompaction {
@@ -49,17 +50,11 @@ impl SceneCompaction {
                     ],
                 )
                 .map_err(fault)?;
-            let table_uses = table.physical_uses();
-            let slots = [list, counter];
-            Ok(Directory {
-                table,
-                table_uses,
-                slots: std::array::from_fn(|index| PhysicalUse {
-                    range: slots[index].clone(),
-                    write: perms[index] & PTE_WRITE != 0,
-                    read_role: nvn::PhysicalReadRole::Private,
-                }),
-            })
+            let mut retained: Vec<PhysicalSlice> =
+                table.physical_uses().into_iter().map(|u| u.range).collect();
+            retained.push(list.clone());
+            retained.push(counter.clone());
+            Ok(Directory { table, retained })
         };
         Ok(Self {
             counter_va,
@@ -73,7 +68,7 @@ impl SceneCompaction {
         stage: Stage,
         driver: &mut [u8],
         root: &mut n::RootState,
-        uses: &mut Vec<PhysicalUse>,
+        retained: &mut SmallVec<[PhysicalSlice; 4]>,
     ) -> Result<(), BootFault> {
         let (directory, offsets) = match stage {
             Stage::TileClassify => (&self.classify, [0x110, 0x120]),
@@ -90,13 +85,7 @@ impl SceneCompaction {
         root.memory_count = directory.table.page_count();
         root.hint_address = 0;
         root.hint_count = 0;
-        uses.extend(
-            directory
-                .slots
-                .iter()
-                .chain(directory.table_uses.iter())
-                .cloned(),
-        );
+        retained.extend(directory.retained.iter().cloned());
         Ok(())
     }
 }

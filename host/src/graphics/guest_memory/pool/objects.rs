@@ -200,7 +200,7 @@ impl Entries {
 #[derive(Clone)]
 pub(in crate::graphics) struct BufferObjects {
     pools: Entries,
-    pending_direct_flushes: super::super::coherency::PendingDirectFlushes,
+    aliases: super::super::aliases::Registry,
 }
 
 impl BufferObjects {
@@ -256,28 +256,20 @@ impl BufferObjects {
         }
         pool.ensure_backed(offset + x[1], x[2])?;
         let start = pool.range(offset + x[1], x[2])?;
+        let local_offset = start - pool.address;
+        let local_range = local_offset..local_offset + x[2];
         if name.contains("Invalidate") {
-            let lazy = crate::active::with_rest(|rest| rest.cpu_guard.is_some());
-            if !lazy {
+            if !pool.is_direct_coherent()
+                || self.aliases.has_dirty_images_in_range(pool.serial, local_range)
+            {
                 return Ok(false);
             }
-            platform::frame_trace::event(
-                "nvn_mapped_invalidate",
-                format_args!("address={start} bytes={} lazy=true", x[2]),
-            );
             return Ok(true);
         }
         if !pool.is_direct_coherent() {
             return Ok(false);
         }
-        let _flush = platform::frame_trace::Span::begin(
-            "nvn_mapped_flush",
-            format_args!("bytes={} direct=true", x[2]),
-        );
-        self.pending_direct_flushes
-            .push(super::super::coherency::DirectFlush::new(
-                &pool, start, x[2],
-            )?);
+        self.aliases.mark_cpu_flush(pool.serial, local_range);
         Ok(true)
     }
 
@@ -344,7 +336,7 @@ impl Resources {
     pub(in crate::graphics) fn buffer_objects(&self) -> BufferObjects {
         BufferObjects {
             pools: self.pools.entries.clone(),
-            pending_direct_flushes: self.pending_direct_flushes.clone(),
+            aliases: self.aliases.clone(),
         }
     }
 }

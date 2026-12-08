@@ -2,8 +2,8 @@
 //! unselected bits survive only when a covered draw replaces through the write
 //! mask. This is not a guest launch: an open samples-passed query stays closed.
 use crate::{
-    Error, Pipeline, Recorder, TextureView,
-    commands::Op,
+    Error, Pipeline, TextureView,
+    context::Context,
     graphics::{DepthState, DeviceShaderStage, GraphicsRecipe, RasterState},
     pipeline::PipelineCompiler,
 };
@@ -21,27 +21,6 @@ pub(crate) struct StencilMask {
 }
 
 impl StencilMask {
-    pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
-        if self.depth {
-            f.view(
-                &self.view,
-                Some(self.area),
-                self.layers,
-                vk::ImageAspectFlags::DEPTH,
-                false,
-                false,
-            );
-        }
-        f.view(
-            &self.view,
-            Some(self.area),
-            self.layers,
-            vk::ImageAspectFlags::STENCIL,
-            true,
-            false,
-        );
-    }
-
     pub(crate) fn encode(&self, cmd: vk::CommandBuffer, gate: Option<&crate::predicate::Gate>) {
         let image = &self.view.surface().0;
         let attachment = vk::RenderingAttachmentInfo::default()
@@ -87,23 +66,17 @@ impl StencilMask {
             device.cmd_end_rendering(cmd);
         }
     }
-}
 
-impl Recorder<'_> {
-    /// Replace `mask` bits of stencil inside `area`. Other stencil bits and depth stay.
-    ///
-    /// `view` covers one array layer. The draw does not write a layer index,
-    /// so `layers` must be 1.
-    pub fn clear_stencil_masked(
-        &mut self,
+    pub(crate) fn prepare(
+        ctx: &Arc<Context>,
         view: &TextureView,
         area: vk::Rect2D,
         layers: u32,
         value: u32,
         mask: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Self>, Error> {
         let image = &view.surface().0;
-        if !Arc::ptr_eq(self.ctx, &image.ctx) {
+        if !Arc::ptr_eq(ctx, &image.ctx) {
             return Err(Error::WrongDevice);
         }
         let info = view.info();
@@ -130,10 +103,10 @@ impl Recorder<'_> {
             }
         }
         if area.extent.width == 0 || area.extent.height == 0 {
-            return Ok(());
+            return Ok(None);
         }
         let depth = info.aspects.contains(vk::ImageAspectFlags::DEPTH);
-        let pipeline = PipelineCompiler::on(self.ctx).stencil_mask(
+        let pipeline = PipelineCompiler::on(ctx).stencil_mask(
             if depth {
                 info.format
             } else {
@@ -142,7 +115,7 @@ impl Recorder<'_> {
             info.format,
             vk::SampleCountFlags::from_raw(image.info.samples),
         )?;
-        self.ops.push(Op::StencilMask(Arc::new(StencilMask {
+        Ok(Some(Self {
             view: view.clone(),
             area,
             layers,
@@ -150,8 +123,7 @@ impl Recorder<'_> {
             mask,
             pipeline,
             depth,
-        })));
-        Ok(())
+        }))
     }
 }
 

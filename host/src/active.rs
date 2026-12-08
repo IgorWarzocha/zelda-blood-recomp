@@ -29,7 +29,7 @@ pub(crate) struct Boot {
 #[derive(Clone)]
 pub(crate) struct Rest {
     pub space: SharedSpace,
-    pub cpu_guard: Option<memory::CpuGuard>,
+    pub fast_regions: memory::FastRegions,
     pub kernel: Arc<Mutex<Kernel>>,
     pub thread: ThreadId,
     pub modules: Vec<ModuleInit>,
@@ -145,7 +145,7 @@ pub(crate) fn with_space<R>(
 }
 
 /// Fast-path guest read bypassing the global `SharedSpace` mutex via
-/// `CpuGuard::try_fast_read` when unguarded and covered by a committed region.
+/// `FastRegions::try_fast_read` when covered by a committed region.
 #[inline]
 pub(crate) fn read_guest(addr: u64, out: &mut [u8]) -> Result<(), memory::Error> {
     if out.is_empty() {
@@ -154,20 +154,14 @@ pub(crate) fn read_guest(addr: u64, out: &mut [u8]) -> Result<(), memory::Error>
     let boot = current();
     // SAFETY: `install` holds the exclusive `Boot` for this thread; reference
     // ends before any fallback `with_space` call.
-    if unsafe {
-        (*boot)
-            .rest
-            .cpu_guard
-            .as_ref()
-            .is_some_and(|guard| guard.try_fast_read(addr, out))
-    } {
+    if unsafe { (*boot).rest.fast_regions.try_fast_read(addr, out) } {
         return Ok(());
     }
     with_space(|space| space.read(memory::GuestAddr::new(addr), out))
 }
 
-/// Fast-path guest write bypassing the global `SharedSpace` mutex and
-/// `HostMap::record_write_pages` when unguarded and outside watched ranges.
+/// Fast-path guest write bypassing the global `SharedSpace` mutex when
+/// covered by a writable committed region.
 #[inline]
 pub(crate) fn write_guest(addr: u64, data: &[u8]) -> Result<(), memory::Error> {
     if data.is_empty() {
@@ -176,20 +170,14 @@ pub(crate) fn write_guest(addr: u64, data: &[u8]) -> Result<(), memory::Error> {
     let boot = current();
     // SAFETY: `install` holds the exclusive `Boot` for this thread; reference
     // ends before any fallback `with_space` call.
-    if unsafe {
-        (*boot)
-            .rest
-            .cpu_guard
-            .as_ref()
-            .is_some_and(|guard| guard.try_fast_write(addr, data))
-    } {
+    if unsafe { (*boot).rest.fast_regions.try_fast_write(addr, data) } {
         return Ok(());
     }
     with_space(|space| space.write(memory::GuestAddr::new(addr), data))
 }
 
 /// Fast-path guest little-endian read-modify-write (`width <= 8`) bypassing
-/// `SharedSpace` via a single `CpuGuard::try_fast_update_le` RCU lookup.
+/// `SharedSpace` via a single `FastRegions::try_fast_update_le` RCU lookup.
 #[inline]
 pub(crate) fn update_guest_le(
     addr: u64,
@@ -204,9 +192,10 @@ pub(crate) fn update_guest_le(
     // SAFETY: `install` holds the exclusive `Boot` for this thread; reference
     // ends before any fallback `with_space` call.
     if unsafe {
-        (*boot).rest.cpu_guard.as_ref().is_some_and(|guard| {
-            guard.try_fast_update_le(addr, width, |word| update.take().unwrap()(word))
-        })
+        (*boot)
+            .rest
+            .fast_regions
+            .try_fast_update_le(addr, width, |word| update.take().unwrap()(word))
     } {
         return Ok(());
     }
@@ -229,39 +218,6 @@ pub(crate) fn native_graphics_ptr() -> *const crate::graphics::native_backend::O
     // and `rest.native_graphics` is never replaced or dropped while active.
     // Dereferencing accesses the heap `Owners` allocation, disjoint from `Rest`.
     unsafe { Arc::as_ptr(&(*boot).rest.native_graphics) }
-}
-
-/// Lock-free guarded-page check for a single guest range on the active thread.
-#[inline(always)]
-pub(crate) fn overlaps_guarded_fast(addr: u64, bytes: u64) -> bool {
-    if bytes == 0 {
-        return false;
-    }
-    let boot = current();
-    // SAFETY: `install` holds `Boot` for this thread; borrow ends immediately.
-    unsafe {
-        (*boot)
-            .rest
-            .cpu_guard
-            .as_ref()
-            .is_some_and(|guard| guard.overlaps_fast(addr, bytes))
-    }
-}
-
-/// Lock-free guarded-page check for two guest ranges in a single TLS lookup.
-#[inline(always)]
-pub(crate) fn overlaps_guarded_fast_2(a: (u64, u64), b: (u64, u64)) -> bool {
-    if a.1 == 0 && b.1 == 0 {
-        return false;
-    }
-    let boot = current();
-    // SAFETY: `install` holds `Boot` for this thread; borrow ends immediately.
-    unsafe {
-        (*boot).rest.cpu_guard.as_ref().is_some_and(|guard| {
-            (a.1 != 0 && guard.overlaps_fast(a.0, a.1))
-                || (b.1 != 0 && guard.overlaps_fast(b.0, b.1))
-        })
-    }
 }
 
 #[inline(always)]

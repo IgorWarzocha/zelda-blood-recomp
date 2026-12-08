@@ -22,11 +22,8 @@ use std::{
 
 const SLAB_SIZE: usize = 1024 * 1024;
 const MAX_SUBALLOC: usize = 64 * 1024;
-/// Cap on idle + tracked in-flight slabs retained by the pool (at most 128 * 1 MiB = 128 MiB).
-const MAX_RETAINED_SLABS: usize = {
-    let budget = (crate::CommandCapacity::current().publication_charge as usize) / SLAB_SIZE;
-    if budget < 128 { budget } else { 128 }
-};
+/// Cap on idle + tracked in-flight slabs retained by the pool (128 MiB).
+const MAX_RETAINED_SLABS: usize = 128;
 
 static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
 

@@ -1,12 +1,9 @@
 //! Immutable, one-shot initialization known before a texture is published.
-//! Keep command storage and its inputs until physical graphics retirement.
 use super::{TextureInfo, packed::Packed};
 use crate::{
     Error, Preparation, Surface,
     allocation::Span,
-    context::Context,
     guest_layout::{Layout, TexDesc},
-    program::storage::Slot,
     surface::Image,
     tiling::{PackedSeed, capture},
 };
@@ -14,9 +11,7 @@ use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
 
 pub(crate) struct Initial {
-    ctx: Arc<Context>,
-    slot: Option<Slot>,
-    _payload: Payload,
+    payload: Payload,
 }
 
 enum Payload {
@@ -29,16 +24,8 @@ enum Payload {
 }
 
 impl Initial {
-    pub(crate) fn command(&self) -> vk::CommandBuffer {
-        self.slot.as_ref().unwrap().command()
-    }
-}
-
-impl Drop for Initial {
-    fn drop(&mut self) {
-        // Reset the unsubmitted or physically retired slot before dropping
-        // staging, decoder state and the original buffer leases it references.
-        self.ctx.retire_program_storage(self.slot.take().unwrap());
+    pub(crate) fn record(&self, surface: &Surface, cmd: vk::CommandBuffer) {
+        self.payload.record(surface, cmd);
     }
 }
 
@@ -97,23 +84,7 @@ impl Preparation {
         } else {
             (Payload::linear(&surface, &packed)?, "image-transfer")
         };
-        let recorded = Initial {
-            ctx: ctx.clone(),
-            slot: Some(ctx.program_storage()?),
-            _payload: initial,
-        };
-        recorded.slot.as_ref().unwrap().record(|cmd| {
-            unsafe {
-                ctx.vk.begin_command_buffer(
-                    cmd,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )?;
-            }
-            recorded._payload.record(&surface, cmd);
-            unsafe { ctx.vk.end_command_buffer(cmd)? };
-            Ok(())
-        })?;
+        let recorded = Initial { payload: initial };
         packed.trace(&surface, info.format, route);
         surface.arm_initial(recorded);
         Ok(surface)

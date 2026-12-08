@@ -93,7 +93,6 @@ fn decode_cpu(cpu: &mut cpu::Cpu) -> Result<u64, String> {
         return Ok(invalid);
     }
     let (media, space) = active::with_rest(|rest| (rest.media.clone(), rest.space.clone()));
-    crate::graphics::admit_cpu_ranges(cpu, &[(x[5], 8)]).map_err(|e| e.to_string())?;
     let mut header = [0; 8];
     space
         .lock()
@@ -104,8 +103,6 @@ fn decode_cpu(cpu: &mut cpu::Cpu) -> Result<u64, String> {
     if payload as u64 > x[6] - 8 || payload > i32::MAX as usize {
         return Ok(invalid);
     }
-    crate::graphics::admit_cpu_ranges(cpu, &[(x[5], payload as u64 + 8)])
-        .map_err(|e| e.to_string())?;
     let (bytes, consumed, samples) = {
         let mut state = media
             .lock()
@@ -143,13 +140,6 @@ fn decode_cpu(cpu: &mut cpu::Cpu) -> Result<u64, String> {
             .collect();
         (bytes, consumed, samples)
     };
-    // Retain the actual result across the visibility wait. Replaying decode
-    // would advance its history twice; no media/decoder/Space lock may be held.
-    crate::graphics::admit_cpu_write_ranges(
-        cpu,
-        &[(x[3], bytes.len() as u64), (x[1], 8), (x[2], 4)],
-    )
-    .map_err(|e| e.to_string())?;
     let mut space = space
         .lock()
         .map_err(|_| "guest memory lock poisoned".to_string())?;

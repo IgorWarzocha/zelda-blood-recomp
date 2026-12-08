@@ -96,6 +96,69 @@ impl Batch {
         }
     }
 
+    pub(crate) fn sample_slot(
+        &self,
+        cmd: vk::CommandBuffer,
+        slot: u32,
+        top: bool,
+    ) -> (vk::QueryPool, u32, Span) {
+        let owner = &self.owner;
+        debug_assert!(slot < self.count);
+        let abs_slot = self.first + slot;
+        unsafe {
+            owner.engine.ctx.vk.cmd_write_timestamp2(
+                cmd,
+                if top {
+                    P::TOP_OF_PIPE
+                } else {
+                    P::BOTTOM_OF_PIPE
+                },
+                owner.lease.page.pool,
+                abs_slot,
+            );
+        }
+        (
+            owner.lease.page.pool,
+            abs_slot,
+            Span {
+                buffer: owner.lease.page.raw.clone(),
+                offset: u64::from(abs_slot) * 8,
+                len: 8,
+            },
+        )
+    }
+
+    pub(crate) fn sample_slot_raw(
+        &self,
+        cmd: vk::CommandBuffer,
+        slot: u32,
+        top: bool,
+    ) -> (vk::QueryPool, u32, vk::Buffer, u64, u64) {
+        let owner = &self.owner;
+        debug_assert!(slot < self.count);
+        let abs_slot = self.first + slot;
+        unsafe {
+            owner.engine.ctx.vk.cmd_write_timestamp2(
+                cmd,
+                if top {
+                    P::TOP_OF_PIPE
+                } else {
+                    P::BOTTOM_OF_PIPE
+                },
+                owner.lease.page.pool,
+                abs_slot,
+            );
+        }
+        let offset = u64::from(abs_slot) * 8;
+        (
+            owner.lease.page.pool,
+            abs_slot,
+            owner.lease.page.raw.handle,
+            offset,
+            owner.lease.page.raw.address + offset,
+        )
+    }
+
     pub fn result(&self, op: &Report) -> (vk::QueryPool, u32, Span, u64) {
         let owner = &self.owner;
         debug_assert!(op.slot < self.count);

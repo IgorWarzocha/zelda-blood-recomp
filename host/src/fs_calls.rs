@@ -152,7 +152,7 @@ fn mem_writable(addr: u64, size: u64) -> Result<()> {
     .map_err(mem_fault)
 }
 
-fn mem_read(cpu: &mut cpu::Cpu, addr: u64, size: usize) -> Result<Vec<u8>> {
+fn mem_read(_cpu: &mut cpu::Cpu, addr: u64, size: usize) -> Result<Vec<u8>> {
     if size > 256 * 1024 * 1024 {
         return Err(mem_fault(memory::Error::Host {
             what: "filesystem write staging exceeds 256 MiB limit",
@@ -160,7 +160,6 @@ fn mem_read(cpu: &mut cpu::Cpu, addr: u64, size: usize) -> Result<Vec<u8>> {
             size: size as u64,
         }));
     }
-    crate::graphics::admit_cpu_ranges(cpu, &[(addr, size as u64)])?;
     active::with_space(|space| {
         if !space.readable(GuestAddr::new(addr), size as u64) {
             return Err(memory::Error::Unreadable {
@@ -183,8 +182,7 @@ fn mem_read(cpu: &mut cpu::Cpu, addr: u64, size: usize) -> Result<Vec<u8>> {
     .map_err(mem_fault)
 }
 
-fn mem_write(cpu: &mut cpu::Cpu, addr: u64, bytes: &[u8]) -> Result<()> {
-    crate::graphics::admit_cpu_write_ranges(cpu, &[(addr, bytes.len() as u64)])?;
+fn mem_write(_cpu: &mut cpu::Cpu, addr: u64, bytes: &[u8]) -> Result<()> {
     active::with_space(|space| space.write(GuestAddr::new(addr), bytes)).map_err(mem_fault)
 }
 
@@ -199,11 +197,7 @@ fn mem_string(cpu: &mut cpu::Cpu, addr: u64) -> Result<String> {
         let page_left = (memory::PAGE_SIZE - (at & (memory::PAGE_SIZE - 1))) as usize;
         let want = chunk.len().min(page_left).min(fs::host::PATH_CAP - offset);
         let bulk = active::with_space(|space| {
-            if !space.readable(GuestAddr::new(at), want as u64)
-                || space
-                    .cpu_guard()
-                    .is_some_and(|guard| guard.overlaps(at, want as u64))
-            {
+            if !space.readable(GuestAddr::new(at), want as u64) {
                 return Ok(false);
             }
             space.read(GuestAddr::new(at), &mut chunk[..want])?;

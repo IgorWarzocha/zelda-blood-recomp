@@ -1,9 +1,10 @@
 //! Typed image clear; attachment position and ambient raster state do not apply.
 use super::{BootFault, Call, fault, graphics::words};
-use crate::graphics::guest_memory::{ClearRegion, TextureBinding, TextureObjects, TextureUsage};
-use crate::graphics::native_backend::Preparation as Device;
+use crate::graphics::guest_memory::{aliases, ClearRegion, TextureBinding, TextureObjects, TextureUsage};
+use nvn::Preparation as Device;
 use nvn::{
-    Recording, TextureViewInfo, abi as vk,
+    TextureViewInfo, abi as vk,
+    direct::DirectRecorder,
     guest_layout::{FormatInfo, format_info},
 };
 
@@ -77,31 +78,39 @@ impl ClearTexture {
         })
     }
 
-    pub fn encode(&self, device: &mut Device, recording: &mut Recording) -> Result<(), BootFault> {
+    pub fn encode(
+        &self,
+        device: &Device,
+        aliases: &aliases::Registry,
+        recorder: &mut DirectRecorder<'_>,
+    ) -> Result<(), BootFault> {
         let Some(value) = self.value else {
             return Ok(());
         };
         let surface = self.texture.surface_prepared(device)?;
+        aliases.prepare_image_use(
+            recorder,
+            &surface,
+            self.transfer
+                && self.rectangle.whole
+                && self.texture.desc.level_count() == 1
+                && self.texture.layout.layers == 1,
+        )?;
         let r = self.rectangle.native;
         let layers = self.rectangle.layers.clone();
         let volume = self.texture.desc.target == 2;
         if self.transfer {
-            return device
-                .record(recording, |record| {
-                    if volume {
-                        record.clear_texture(&surface, r, value)?;
-                    } else {
-                        for layer in layers {
-                            record.clear_texture(
-                                &surface,
-                                nvn::TextureRegion { layer, ..r },
-                                value,
-                            )?;
-                        }
-                    }
-                    Ok(())
-                })
-                .map_err(fault);
+            if volume {
+                recorder.clear_texture(&surface, r, value).map_err(fault)?;
+            } else {
+                for layer in layers {
+                    recorder
+                        .clear_texture(&surface, nvn::TextureRegion { layer, ..r }, value)
+                        .map_err(fault)?;
+                }
+            }
+            aliases.note_image_write(&surface);
+            return Ok(());
         }
         let layer_count = u32::try_from(layers.len()).map_err(fault)?;
         let mut view = self.view.clone();
@@ -114,8 +123,6 @@ impl ClearTexture {
             (false, false) => vk::ImageViewType::TYPE_2D_ARRAY,
         };
         let view = device.texture_view(&surface, view).map_err(fault)?;
-        // The validated SDK rectangle names compressed-parent texels.
-        // Vulkan's integer attachment instead addresses one texel per block.
         let [bw, bh] = view.compressed_attachment_scale().unwrap_or([1, 1]);
         let area = vk::Rect2D {
             offset: vk::Offset2D {
@@ -127,11 +134,11 @@ impl ClearTexture {
                 height: r.extent[1].div_ceil(bh),
             },
         };
-        device
-            .record(recording, |record| {
-                record.clear_attachment(&view, area, layer_count, r.aspects, value)
-            })
-            .map_err(fault)
+        recorder
+            .clear_attachment(&view, area, layer_count, r.aspects, value)
+            .map_err(fault)?;
+        aliases.note_image_write(&surface);
+        Ok(())
     }
 }
 

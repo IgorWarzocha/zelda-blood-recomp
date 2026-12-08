@@ -8,21 +8,12 @@
 mod access;
 mod backing;
 mod canonical;
-mod cpu_copy;
-mod cpu_generation;
-mod cpu_source;
-mod cpu_watch;
 mod heap;
 mod image;
 mod kernel;
 mod map;
-mod pinned;
 mod place;
 mod query;
-
-pub use cpu_copy::CpuMemoryCopy;
-pub use cpu_generation::CpuReadGeneration;
-pub use pinned::PinnedHostRange;
 
 use crate::host::HostMap;
 use crate::{

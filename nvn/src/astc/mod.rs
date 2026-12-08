@@ -119,8 +119,8 @@ mod workspace {
     }
 }
 use crate::{
-    Error, PhysicalSlice, Recorder, Surface, TextureRegion, TextureRegionUpload, allocation::Span,
-    commands::Op, texture::packed::Packed,
+    Error, PhysicalSlice, Surface, TextureRegion, TextureRegionUpload, allocation::Span,
+    context::Context, texture::packed::Packed,
 };
 use ash::vk;
 pub(crate) use encoded::{Blocks, Plane};
@@ -486,64 +486,61 @@ impl Decode {
     }
 }
 
-impl Recorder<'_> {
-    fn astc_target(&self, image: &Surface) -> Result<Format, Error> {
-        if !Arc::ptr_eq(self.ctx, &image.0.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        image
-            .0
-            .astc
-            .ok_or(Error::Invalid("target is not a decoded ASTC image"))
+pub(super) fn astc_target(ctx: &Arc<Context>, image: &Surface) -> Result<Format, Error> {
+    if !Arc::ptr_eq(ctx, &image.0.ctx) {
+        return Err(Error::WrongDevice);
     }
+    image
+        .0
+        .astc
+        .ok_or(Error::Invalid("target is not a decoded ASTC image"))
+}
 
-    pub(crate) fn decode_astc_regions(
-        &mut self,
+impl Decode {
+    pub(crate) fn prepare_regions(
+        ctx: &Arc<Context>,
+        astc: &Decoder,
+        uploads_arena: &crate::upload_arena::Uploads,
         image: &Surface,
         uploads: &[TextureRegionUpload<'_>],
-    ) -> Result<(), Error> {
-        let format = self.astc_target(image)?;
+    ) -> Result<Option<Self>, Error> {
+        let format = astc_target(ctx, image)?;
         if uploads.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
-        let payload = self.astc.capture(image, format, self.uploads, uploads)?;
-        self.ops.push(Op::Astc(Arc::new(Decode {
+        let payload = astc.capture(image, format, uploads_arena, uploads)?;
+        Ok(Some(Self {
             image: image.clone(),
             payload,
-        })));
-        Ok(())
+        }))
     }
 
     /// Decode GPU-resident ASTC blocks without making them CPU-visible.
-    pub(crate) fn decode_astc_buffer(
-        &mut self,
+    pub(crate) fn prepare_buffer(
+        ctx: &Arc<Context>,
+        astc: &Decoder,
         image: &Surface,
         region: TextureRegion,
         source: &PhysicalSlice,
         row_bytes: u64,
         image_bytes: u64,
-    ) -> Result<(), Error> {
-        let format = self.astc_target(image)?;
+    ) -> Result<(Self, Span), Error> {
+        let format = astc_target(ctx, image)?;
         let plan = plan::Plan::new(image, format, region, row_bytes, image_bytes)?;
         let source = source.slice(0, plan.bytes)?;
-        if plan.packed() {
-            self.attach(&source, true, false, false)?;
-        } else {
-            for (offset, size) in plan.row_ranges() {
-                self.attach(&source.slice(offset, size)?, true, false, false)?;
-            }
-        }
-        let workspace = self.astc.workspace(image)?;
-        let upload = plan.capture(image, format, source.span)?;
-        self.ops.push(Op::Astc(Arc::new(Decode {
-            image: image.clone(),
-            payload: Payload {
-                workspace,
-                format,
-                uploads: vec![upload],
-                layers: Vec::new(),
+        let workspace = astc.workspace(image)?;
+        let upload = plan.capture(image, format, source.span.clone())?;
+        Ok((
+            Self {
+                image: image.clone(),
+                payload: Payload {
+                    workspace,
+                    format,
+                    uploads: vec![upload],
+                    layers: Vec::new(),
+                },
             },
-        })));
-        Ok(())
+            source.span,
+        ))
     }
 }

@@ -1,8 +1,7 @@
 //! An ordered comparison and a result lease owned by its original draw condition.
 use crate::{
-    Device, Error, PhysicalSlice, Program,
+    Error, PhysicalSlice,
     allocation::Span,
-    commands::Op,
     context::Context,
     hazards::{Scope, Use, access::barrier},
 };
@@ -11,39 +10,23 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-mod binding;
 pub(crate) mod diagnostic;
 pub(crate) mod transfer {
     //! Exact buffer actions implemented by a conditional compute dispatch.
     //! Vulkan copy/fill commands themselves ignore conditional rendering.
     use super::{Gate, Span};
-    use crate::commands::{CopyOrigin, Op};
     use ash::vk;
 
     const COPY: u32 = 16;
     const FILL: u32 = 32;
     const LANES: u32 = 32;
 
-    /// DrawOperand is a private preparation copy qualified by its sole consuming
-    /// indirect draw. It remains unconditional, including in retained tapes.
-    pub(crate) fn is_action(op: &Op) -> bool {
-        match op {
-            Op::Copy { origin, .. } => !matches!(origin, CopyOrigin::DrawOperand),
-            Op::Fill { .. } => true,
-            _ => false,
-        }
+    pub(crate) fn supported_copy(src: &Span, dst: &Span) -> bool {
+        word_span(src) && word_span(dst) && src.len == dst.len && !src.overlaps(dst)
     }
 
-    /// Retain exact 32-bit accesses. No widened loads, read/modify/write edges or
-    /// new alignment requirements are imposed on bodies left to the CPU path.
-    pub(crate) fn supported(op: &Op) -> bool {
-        match op {
-            Op::Copy { src, dst, .. } if is_action(op) => {
-                word_span(src) && word_span(dst) && src.len == dst.len && !src.overlaps(dst)
-            }
-            Op::Fill { dst, .. } => word_span(dst),
-            _ => false,
-        }
+    pub(crate) fn supported_fill(dst: &Span) -> bool {
+        word_span(dst)
     }
 
     fn word_span(span: &Span) -> bool {
@@ -51,17 +34,17 @@ pub(crate) mod transfer {
     }
 
     impl Gate {
-        /// Admission has already qualified these immutable spans. Every invocation
-        /// keeps their original owners and the private verdict alive through issue.
-        pub(crate) fn transfer(&self, cmd: vk::CommandBuffer, op: &Op) -> bool {
-            let (source, dst, mode) = match op {
-                Op::Copy { src, dst, .. } if is_action(op) => {
-                    (src.buffer.address + src.offset, dst, COPY)
-                }
-                Op::Fill { dst, word } => (u64::from(*word), dst, FILL),
-                _ => return false,
-            };
-            debug_assert!(supported(op));
+        pub(crate) fn dispatch_copy(&self, cmd: vk::CommandBuffer, src: &Span, dst: &Span) {
+            debug_assert!(supported_copy(src, dst));
+            self.dispatch_transfer(cmd, src.buffer.address + src.offset, dst, COPY);
+        }
+
+        pub(crate) fn dispatch_fill(&self, cmd: vk::CommandBuffer, dst: &Span, word: u32) {
+            debug_assert!(supported_fill(dst));
+            self.dispatch_transfer(cmd, u64::from(word), dst, FILL);
+        }
+
+        fn dispatch_transfer(&self, cmd: vk::CommandBuffer, source: u64, dst: &Span, mode: u32) {
             let groups =
                 self.engine.ctx.caps.limits.max_compute_work_group_count[0].min(u32::MAX / LANES);
             let max_words = u64::from(groups) * u64::from(LANES);
@@ -86,7 +69,6 @@ pub(crate) mod transfer {
                 });
                 offset += words * 4;
             }
-            true
         }
     }
 }
@@ -170,19 +152,6 @@ mod values {
         }
     }
 }
-pub(crate) use binding::{Binding, Gates};
-
-pub enum OpPredicate {
-    Run,
-    Skip,
-    Device {
-        operands: [PredicateOperand; 2],
-        not_equal: bool,
-        guest_address: u64,
-        inline: bool,
-    },
-}
-
 #[derive(Debug, Default)]
 pub struct PredicateLineage {
     pub tail: Option<u64>,
@@ -196,15 +165,11 @@ pub enum PredicateOperand {
     Immediate(u64),
     Device(PhysicalSlice),
 }
-pub struct PredicateDraw {
-    pub(crate) original: Program,
-    pub(crate) launches: Vec<Op>,
-}
 
 /// Only ordered Device admission leases new result words. Recorders and
 /// retired programs keep individual result buffers and the executable only.
 #[derive(Default)]
-pub(crate) struct Admission {
+pub struct Admission {
     values: values::Arena,
     engine: Option<Arc<Engine>>,
 }
@@ -219,7 +184,7 @@ pub(crate) struct Engine {
     trace_count: AtomicUsize,
 }
 
-pub(crate) struct Gate {
+pub struct Gate {
     engine: Arc<Engine>,
     read: Use,
 }
@@ -232,15 +197,7 @@ impl Gate {
     pub(crate) fn read(&self) -> &Use {
         &self.read
     }
-    pub(crate) fn read_for(&self, op: &Op) -> Option<&Use> {
-        match op {
-            Op::Clear(_) | Op::ColorMask(_) | Op::StencilMask(_) | Op::Launch(_) => {
-                Some(&self.read)
-            }
-            op if transfer::is_action(op) => Some(&self.read),
-            _ => None,
-        }
-    }
+
     pub fn execute(&self, cmd: vk::CommandBuffer, action: impl FnOnce()) {
         let result = &self.read.span;
         unsafe {
@@ -257,7 +214,7 @@ impl Gate {
 }
 
 pub(crate) struct Comparison {
-    gate: ResultOwner,
+    pub(crate) gate: Arc<Gate>,
     // Original admitted native operands: mask, first, second, result address.
     // Original slices retain mapping incarnations and private upload owners.
     words: [u64; 4],
@@ -265,74 +222,28 @@ pub(crate) struct Comparison {
     pub(crate) diagnostic: Option<Arc<diagnostic::Snapshot>>,
 }
 
-enum ResultOwner {
-    // The producer and every consumer lend this same immutable comparison.
-    // A separate gate owner is needed only when they are separate programs.
-    Inline(Gate),
-    Split(Arc<Gate>),
-}
-
-impl Device {
-    /// Inline only when the ordered caller has admitted the original reads
-    /// without a representation bridge or intervening preservation copy.
-    /// Otherwise keep the comparison programme at its original position.
-    pub fn predicate_program(
+impl Admission {
+    pub(crate) fn compare(
         &mut self,
-        draw: PredicateDraw,
+        ctx: &Arc<Context>,
+        tracing: bool,
+        diagnostic_sources: Vec<[u8; 32]>,
+        body: u64,
         operands: [PredicateOperand; 2],
         not_equal: bool,
         guest_address: u64,
-        inline: bool,
-        lineage: impl FnOnce() -> PredicateLineage,
-    ) -> Result<(Program, Option<Program>), Error> {
-        let comparison =
-            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, inline)?;
-        if inline {
-            return Ok((draw.with_gpu_gate(Binding::inline(comparison)), None));
-        }
-        let mut recording = self.begin_recording();
-        self.record(&mut recording, |r| {
-            let result = PhysicalSlice::private(comparison.result().clone(), true);
-            r.attach(&result, false, true, false)?;
-            for read in comparison.reads.iter().flatten() {
-                r.attach(read, true, false, false)?;
-            }
-            r.ops.push(Op::Compare(comparison.clone()));
-            Ok(())
-        })?;
-        let prelude = self.finish_linkable(recording)?;
-        let ResultOwner::Split(gate) = &comparison.gate else {
-            unreachable!("standalone compare must retain an independent gate")
-        };
-        let gated = draw.with_gpu_gate(Binding::Separate(gate.clone()));
-        Ok((gated, Some(prelude)))
-    }
-
-    fn draw_comparison(
-        &mut self,
-        draw: &PredicateDraw,
-        operands: [PredicateOperand; 2],
-        not_equal: bool,
-        guest_address: u64,
-        lineage: impl FnOnce() -> PredicateLineage,
-        inline: bool,
-    ) -> Result<Arc<Comparison>, Error> {
-        if !Arc::ptr_eq(self.context(), &draw.original.0.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        let engine = match &self.predicates.engine {
+        lineage: Option<PredicateLineage>,
+    ) -> Result<Comparison, Error> {
+        let engine = match &self.engine {
             Some(engine) => engine.clone(),
             None => {
-                let engine = Arc::new(Engine::new(
-                    self.context(),
-                    self.preparation.0.fault.tracing(),
-                )?);
-                self.predicates.engine = Some(engine.clone());
+                let engine = Arc::new(Engine::new(ctx, tracing)?);
+                self.engine = Some(engine.clone());
                 engine
             }
         };
-        let result = self.predicates.values.lease(&engine.ctx)?;
-        let gate = Gate {
+        let result = self.values.lease(&engine.ctx)?;
+        let gate = Arc::new(Gate {
             engine: engine.clone(),
             read: Use {
                 span: result,
@@ -342,31 +253,26 @@ impl Device {
                     false,
                 ),
             },
-        };
-        let diagnostic = if engine.tracing {
-            let sources = draw.original.diagnostic_sources();
-            if !sources.is_empty() {
-                let ordinal = engine.trace_count.fetch_add(1, Ordering::Relaxed);
-                if ordinal < diagnostic::MAX_SNAPSHOTS {
-                    Some(Arc::new(diagnostic::Snapshot::new(
-                        self.context(),
-                        sources,
-                        draw.original.lifetime_key().0,
-                        guest_address,
-                        not_equal,
-                        &operands,
-                        lineage(),
-                    )?))
-                } else {
-                    if ordinal == diagnostic::MAX_SNAPSHOTS {
-                        eprintln!(
-                            "nvn.predicate_snapshot capacity exhausted after {} selected bodies",
-                            diagnostic::MAX_SNAPSHOTS
-                        );
-                    }
-                    None
-                }
+        });
+        let diagnostic = if engine.tracing && !diagnostic_sources.is_empty() {
+            let ordinal = engine.trace_count.fetch_add(1, Ordering::Relaxed);
+            if ordinal < diagnostic::MAX_SNAPSHOTS {
+                Some(Arc::new(diagnostic::Snapshot::new(
+                    ctx,
+                    diagnostic_sources,
+                    body,
+                    guest_address,
+                    not_equal,
+                    &operands,
+                    lineage.unwrap_or_default(),
+                )?))
             } else {
+                if ordinal == diagnostic::MAX_SNAPSHOTS {
+                    eprintln!(
+                        "nvn.predicate_snapshot capacity exhausted after {} selected bodies",
+                        diagnostic::MAX_SNAPSHOTS
+                    );
+                }
                 None
             }
         } else {
@@ -382,11 +288,8 @@ impl Device {
                     if slice.size() != 8 || slice.address() % 8 != 0 {
                         return Err(Error::Invalid("unaligned render predicate operand"));
                     }
-                    if !Arc::ptr_eq(self.context(), &slice.span.buffer.ctx) {
+                    if !Arc::ptr_eq(ctx, &slice.span.buffer.ctx) {
                         return Err(Error::WrongDevice);
-                    }
-                    if inline && !slice.guest_mapped() {
-                        return Err(Error::Invalid("inline predicate requires mapped operands"));
                     }
                     if !slice.mappings_current() {
                         return Err(Error::StaleMapping);
@@ -398,16 +301,12 @@ impl Device {
                 }
             };
         }
-        Ok(Arc::new(Comparison {
-            gate: if inline {
-                ResultOwner::Inline(gate)
-            } else {
-                ResultOwner::Split(Arc::new(gate))
-            },
+        Ok(Comparison {
+            gate,
             words,
             reads,
             diagnostic,
-        }))
+        })
     }
 }
 
@@ -547,10 +446,7 @@ impl Comparison {
     }
 
     pub(crate) fn gate(&self) -> &Gate {
-        match &self.gate {
-            ResultOwner::Inline(gate) => gate,
-            ResultOwner::Split(gate) => gate,
-        }
+        &self.gate
     }
     pub(crate) fn result_scope(&self) -> Scope {
         let mut scope = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true);

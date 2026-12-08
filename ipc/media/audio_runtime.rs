@@ -24,7 +24,6 @@ struct Shared {
     memory: Arc<Mutex<AddressSpace>>,
     signal: Signal,
     close: Close,
-    visibility: audio::CpuVisibility,
     renderers: Mutex<Vec<Weak<Runtime>>>,
     volume: AtomicU32,
 }
@@ -40,13 +39,11 @@ pub fn register(
     memory: Arc<Mutex<AddressSpace>>,
     signal: Signal,
     close: Close,
-    visibility: audio::CpuVisibility,
 ) -> Result<(), Error> {
     let shared = Arc::new(Shared {
         memory,
         signal,
         close,
-        visibility,
         renderers: Mutex::new(Vec::new()),
         volume: AtomicU32::new(1f32.to_bits()),
     });
@@ -109,8 +106,7 @@ impl Service for Manager {
                 let signal = self.0.signal.clone();
                 let runtime = match Runtime::open(
                     parameter,
-                    audio::GuestMemory::new(self.0.memory.clone())
-                        .with_visibility(self.0.visibility.clone()),
+                    audio::GuestMemory::new(self.0.memory.clone()),
                     move || signal(id),
                 ) {
                     Ok(runtime) => Arc::new(runtime),

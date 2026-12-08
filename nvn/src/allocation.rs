@@ -120,7 +120,6 @@ impl Pool {
 }
 
 pub(crate) struct Buffer {
-    pub(crate) plans: crate::execute::plan::lifetime::Links,
     pub(crate) guest_origin: std::sync::OnceLock<Arc<GuestOrigin>>,
     pub ctx: Arc<Context>,
     pub handle: vk::Buffer,
@@ -444,7 +443,6 @@ impl Buffer {
             return Err(Error::Invalid("unaligned 4 KiB buffer device address"));
         }
         Ok(Some(Arc::new(Self {
-            plans: Default::default(),
             guest_origin: Default::default(),
             ctx: ctx.clone(),
             handle,

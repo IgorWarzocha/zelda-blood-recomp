@@ -376,7 +376,7 @@ impl Uploads {
     ) -> Result<Span, E> {
         let span = self.reserve(ctx, len).map_err(&error)?;
         let mapped = span.buffer.arena.get().unwrap();
-        let _generation = mapped.epoch.read().unwrap();
+        let _generation = mapped.transfer_source.then(|| mapped.epoch.read().unwrap());
         let dst = unsafe { mapped.pointer.as_ptr().add(span.offset as usize) };
         let initialized = fill(unsafe { std::slice::from_raw_parts_mut(dst.cast(), len) })?;
         if initialized.as_ptr() != dst || initialized.len() != len {
@@ -400,13 +400,15 @@ impl Uploads {
         if n == 0 {
             return Err(Error::Invalid("empty native data"));
         }
-        let align = 256u64
-            .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
-            .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
+        let align = if self.shader_data {
+            64
+        } else {
+            256u64
+                .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
+                .max(ctx.caps.limits.min_uniform_buffer_offset_alignment)
+        };
         let (current, page_size) = lifetime.page(n, align);
         let exact = matches!(lifetime, Lifetime::Retained).then_some(page_size);
-        self.registered
-            .get_or_init(|| ctx.upload_arenas.register(&self.pages));
         let mut slot = self
             .pages
             .lock()
@@ -488,6 +490,8 @@ impl Uploads {
                     })
                     .is_ok()
             );
+            self.registered
+                .get_or_init(|| ctx.upload_arenas.register(&self.pages));
             slot.created_pages += 1;
             slot.install(current, Page { buffer, used: 0 }, self.idle_limit);
             break 0;

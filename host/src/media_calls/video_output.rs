@@ -5,9 +5,6 @@ use std::sync::{Arc, Mutex};
 use super::video::{fault, store};
 use crate::fault::BootFault;
 
-mod receipt;
-use receipt::Receipt;
-
 pub(super) struct Output {
     pub decoder: u64,
     pub movie_source: u64,
@@ -16,7 +13,7 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub(super) fn copy(&self, a: &[u64], cpu: &mut cpu::Cpu) -> Result<u64, BootFault> {
+    pub(super) fn copy(&self, a: &[u64], _cpu: &mut cpu::Cpu) -> Result<u64, BootFault> {
         let Self {
             decoder,
             movie_source,
@@ -53,40 +50,19 @@ impl Output {
                 size: a[11],
             },
         ];
-        let mut receipt = Receipt::begin(self, &planes, x, y);
-        if let Some(receipt) = &mut receipt {
-            receipt.admit(cpu)?;
-        } else {
-            let ranges = preview(&planes, |_| {})?;
-            crate::graphics::admit_cpu_write_ranges(cpu, &ranges)?;
-        }
-        // Serialise deliveries only after physical visibility waits. The
-        // original stores still check guards and never replay a partial copy.
+        preview(&planes, |_| {})?;
         let _delivery = delivery
             .lock()
             .map_err(|_| fault("video picture delivery lock poisoned"))?;
-        let mut luma = (0usize, 0usize);
-        let mut chroma = (0usize, 0usize);
-        let copied = (|| {
-            let _trace = platform::frame_trace::Span::begin(
-                "video_plane_copy",
-                format_args!(
-                    "decoder={decoder} sequence={} pts_ns={} width={cols} height={rows}",
-                    slot.sequence, slot.pts_ns
-                ),
-            );
-            if let Some(receipt) = &mut receipt {
-                luma = receipt.copy_plane(0)?;
-                chroma = receipt.copy_plane(1)?;
-                receipt.complete();
-            } else {
-                luma = planes[0].copy(store)?;
-                chroma = planes[1].copy(store)?;
-            }
-            Ok(())
-        })();
-        drop(receipt);
-        copied?;
+        let _trace = platform::frame_trace::Span::begin(
+            "video_plane_copy",
+            format_args!(
+                "decoder={decoder} sequence={} pts_ns={} width={cols} height={rows}",
+                slot.sequence, slot.pts_ns
+            ),
+        );
+        let luma = planes[0].copy(store)?;
+        let chroma = planes[1].copy(store)?;
         let delivered_cols = luma.0.min((chroma.0 / 2 * 2).saturating_sub(x % 2));
         let delivered_rows = luma.1.min((chroma.1 * 2).saturating_sub(y % 2));
         if delivered_cols > 0 && delivered_rows > 0 {

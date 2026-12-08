@@ -1,7 +1,5 @@
-//! Guest command-buffer and queue lifetimes. Finished handles own native work;
-//! the queue never walks guest draw/state commands.
+//! Guest NVN command-buffer capture, queue execution, syncs, and events.
 mod arguments {
-    //! Integer argument qualification shared by ordinary and retained SDK routes.
     use super::{BootFault, fault};
     use crate::graphics::guest_shaders::Range;
 
@@ -55,379 +53,55 @@ mod arguments {
         Ok(Range { address, size })
     }
 }
+
 mod attachments;
-mod bindings;
-mod buffer;
+mod capture;
 mod clear;
-mod compute;
-mod context_inputs {
-    //! Inherited operands qualifying native variants of draw-free lists.
-    use super::{
-        bindings::{ComputeNeeds, Registers},
-        graphics::Graphics,
-        list::Context,
-        texture_copy::Strides,
-    };
-    use std::sync::Arc;
-
-    #[derive(Default)]
-    pub(super) struct Inputs {
-        clear: ClearNeeds,
-        compute: ComputeNeeds,
-        rows: bool,
-        images: bool,
-    }
-
-    impl Inputs {
-        pub fn note_strides(&mut self, local: Strides) {
-            self.rows |= local.row.is_none();
-            self.images |= local.image.is_none();
-        }
-
-        pub fn note_clear(&mut self, local: &Graphics) {
-            self.clear.0 |= ClearNeeds::ALL.without(local).0;
-        }
-
-        pub fn note_compute(&mut self, local: &Registers) {
-            self.compute.note(&local.patch);
-        }
-
-        pub fn include(&mut self, child: &Self, prefix: &Context) {
-            self.clear.0 |= child.clear.without(&prefix.graphics).0;
-            self.compute
-                .include(&child.compute, &prefix.registers.patch);
-            self.rows |= child.rows && prefix.strides.row.is_none();
-            self.images |= child.images && prefix.strides.image.is_none();
-        }
-
-        pub fn equal(&self, a: &Context, b: &Context) -> bool {
-            (!self.rows || a.strides.row == b.strides.row)
-                && (!self.images || a.strides.image == b.strides.image)
-                && (Arc::ptr_eq(&a.graphics, &b.graphics)
-                    || self.clear.equal(&a.graphics, &b.graphics))
-                && (Arc::ptr_eq(&a.registers, &b.registers)
-                    || self.compute.equal(&a.registers, &b.registers))
-        }
-    }
-
-    #[derive(Default, Clone, Copy)]
-    struct ClearNeeds(u8);
-
-    impl ClearNeeds {
-        const SCISSOR: u8 = 1;
-        const RENDER: u8 = 2;
-        const TARGETS: u8 = 4;
-        const ALL: Self = Self(Self::SCISSOR | Self::RENDER | Self::TARGETS);
-
-        fn without(self, local: &Graphics) -> Self {
-            let overwritten = u8::from(local.scissor.is_some()) * Self::SCISSOR
-                | u8::from(local.render_mode.is_some()) * Self::RENDER
-                | u8::from(local.targets.is_some()) * Self::TARGETS;
-            Self(self.0 & !overwritten)
-        }
-
-        fn equal(self, a: &Graphics, b: &Graphics) -> bool {
-            let target = |state: &Graphics| state.targets.as_ref().map(Arc::as_ptr);
-            (self.0 & Self::SCISSOR == 0 || a.scissor == b.scissor)
-                && (self.0 & Self::RENDER == 0 || a.render_mode == b.render_mode)
-                && (self.0 & Self::TARGETS == 0 || target(a) == target(b))
-        }
-    }
-}
-mod counter {
-    //! NVN timestamp selectors are GPU execution markers in the guest counter
-    //! domain. Timestamp resets do not reset or sample the device clock.
-    use super::{BootFault, Call, fault};
-    use nvn::{Device, Recording};
-
-    pub(super) enum Counter {
-        Samples(Option<u64>),
-        ResetTimestamp,
-        Timestamp { address: u64, top: bool },
-    }
-
-    impl Counter {
-        pub fn command_bytes(&self) -> u64 {
-            match self {
-                Self::ResetTimestamp | Self::Samples(None) => 16,
-                Self::Timestamp { .. } | Self::Samples(Some(_)) => 24,
-            }
-        }
-
-        pub fn decode(call: &Call<'_>, name: &str) -> Result<Option<Self>, BootFault> {
-            let [_, selector, address, ..] = call.cpu.x;
-            let selector = selector as u32;
-            Ok(Some(match name {
-                "nvnCommandBufferResetCounter" => match selector {
-                    0 | 16 => Self::ResetTimestamp,
-                    1 => Self::Samples(None),
-                    _ => {
-                        return Err(fault((
-                            "NVN graphics counter reset is not qualified",
-                            selector,
-                        )));
-                    }
-                },
-                "nvnCommandBufferReportCounter" => {
-                    if !matches!(selector, 0 | 1 | 16) {
-                        return Err(fault((
-                            "NVN graphics counter report is not qualified",
-                            selector,
-                        )));
-                    }
-                    if address % 16 != 0 {
-                        return Err(fault(("unaligned NVN timestamp report", address)));
-                    }
-                    if selector == 1 {
-                        Self::Samples(Some(address))
-                    } else {
-                        Self::Timestamp {
-                            address,
-                            top: selector == 16,
-                        }
-                    }
-                }
-                _ => return Ok(None),
-            }))
-        }
-
-        pub fn record(
-            self,
-            device: &Device,
-            list: &mut Option<Recording>,
-        ) -> Result<(), BootFault> {
-            if matches!(self, Self::Samples(_)) {
-                return Err(fault("sample counter requires logical queue"));
-            }
-            if let Self::Timestamp { address, top } = self {
-                let target = device.binding(address, 16).map_err(fault)?;
-                let list = list.get_or_insert_with(|| device.begin_recording());
-                device
-                    .record(list, |recorder| recorder.report_timestamp(&target, top))
-                    .map_err(fault)?;
-            }
-            Ok(())
-        }
-    }
-}
 mod draw_args;
 mod events;
+mod executor;
 mod graphics;
-mod list;
-mod predicate;
+mod prep_pool;
 mod queue;
 mod raster;
 mod render;
-pub(in crate::graphics) use render::AuthoredTarget;
-mod requirements;
-mod schedule;
-pub(in crate::graphics) use schedule::PoolIssue;
+mod scalar;
 mod state_objects;
 mod sync;
-pub(super) use sync::Issue as QueueIssue;
 mod texture_clear;
 mod texture_copy;
-mod transfer {
-    //! Transfer operands become native list inputs, not guest pointers to reread.
-    use super::{BootFault, Call, add, fault};
-
-    pub(super) enum Transfer {
-        Copy {
-            source: u64,
-            destination: u64,
-            size: u64,
-        },
-        Fill {
-            destination: u64,
-            size: u64,
-            word: u32,
-        },
-        Upload {
-            destination: u64,
-            bytes: Vec<u8>,
-        },
-    }
-
-    impl Transfer {
-        pub(super) fn decode(call: &Call<'_>, name: &str) -> Result<Option<Self>, BootFault> {
-            let x = call.cpu.x;
-            Ok(Some(match name {
-                "nvnCommandBufferCopyBufferToBuffer" => Self::Copy {
-                    source: x[1],
-                    destination: x[2],
-                    size: x[3],
-                },
-                "nvnCommandBufferClearBuffer" => Self::Fill {
-                    destination: x[1],
-                    size: x[2],
-                    word: x[3] as u32,
-                },
-                "nvnCommandBufferReportValue" => Self::Fill {
-                    destination: x[2],
-                    size: 4,
-                    word: x[1] as u32,
-                },
-                "nvnCommandBufferUpdateUniformBuffer" => {
-                    if x[4] > (16 << 20) || add(x[3], x[4])? > x[2] {
-                        return Err(fault("invalid uniform buffer update range"));
-                    }
-                    Self::Upload {
-                        destination: add(x[1], x[3])?,
-                        bytes: if x[4] == 0 {
-                            Vec::new()
-                        } else {
-                            call.read(x[5], x[4] as usize)?
-                        },
-                    }
-                }
-                _ => return Ok(None),
-            }))
-        }
-
-        pub(super) fn decode_deferred(
-            call: &Call<'_>,
-            name: &str,
-        ) -> Result<Option<Self>, BootFault> {
-            let x = call.cpu.x;
-            Ok(Some(match name {
-                "nvnCommandBufferClearBuffer" => {
-                    if x[1] % 4 != 0 || x[2] % 4 != 0 {
-                        return Err(fault(nvn::Error::Invalid("unaligned clear")));
-                    }
-                    Self::Fill {
-                        destination: x[1],
-                        size: x[2],
-                        word: x[3] as u32,
-                    }
-                }
-                "nvnCommandBufferReportValue" => {
-                    if x[2] % 4 != 0 {
-                        return Err(fault(nvn::Error::Invalid("unaligned clear")));
-                    }
-                    Self::Fill {
-                        destination: x[2],
-                        size: 4,
-                        word: x[1] as u32,
-                    }
-                }
-                "nvnCommandBufferUpdateUniformBuffer" => {
-                    if x[4] > (16 << 20) || add(x[3], x[4])? > x[2] {
-                        return Err(fault("invalid uniform buffer update range"));
-                    }
-                    Self::Upload {
-                        destination: add(x[1], x[3])?,
-                        bytes: if x[4] == 0 {
-                            Vec::new()
-                        } else {
-                            call.read(x[5], x[4] as usize)?
-                        },
-                    }
-                }
-                _ => return Ok(None),
-            }))
-        }
-
-        pub(super) fn encode_prepared(
-            &self,
-            device: &crate::graphics::native_backend::Preparation,
-            recording: &mut nvn::Recording,
-        ) -> Result<(), BootFault> {
-            match self {
-                &Self::Fill {
-                    destination,
-                    size,
-                    word,
-                } => {
-                    if size == 0 {
-                        return Ok(());
-                    }
-                    let mut missing = Vec::new();
-                    let coverage = device
-                        .binding_coverage(destination, size, &mut missing)
-                        .map_err(fault)?;
-                    if !missing.is_empty() {
-                        return Err(fault(nvn::Error::Address(destination)));
-                    }
-                    device
-                        .record(recording, |recorder| {
-                            for (_, slice) in coverage.slices() {
-                                recorder.clear_physical(slice, word)?;
-                            }
-                            Ok(())
-                        })
-                        .map_err(fault)
-                }
-                Self::Upload { destination, bytes } => {
-                    if bytes.is_empty() {
-                        return Ok(());
-                    }
-                    let mut missing = Vec::new();
-                    let coverage = device
-                        .binding_coverage(*destination, bytes.len() as u64, &mut missing)
-                        .map_err(fault)?;
-                    if !missing.is_empty() {
-                        return Err(fault(nvn::Error::Address(*destination)));
-                    }
-                    device
-                        .record(recording, |recorder| {
-                            for (guest, slice) in coverage.slices() {
-                                let off = (*guest - *destination) as usize;
-                                let len = slice.size() as usize;
-                                recorder.upload_physical(slice, &bytes[off..off + len])?;
-                            }
-                            Ok(())
-                        })
-                        .map_err(fault)
-                }
-                Self::Copy { .. } => unreachable!("buffer copy uses live native map"),
-            }
-        }
-
-        pub(super) fn encode(&self, recorder: &mut nvn::Recorder<'_>) -> Result<(), nvn::Error> {
-            match self {
-                &Self::Copy {
-                    source,
-                    destination,
-                    size,
-                } => recorder.copy_buffer(source, destination, size),
-                &Self::Fill {
-                    destination,
-                    size,
-                    word,
-                } => recorder.clear_buffer(destination, size, word),
-                Self::Upload { destination, bytes } => recorder.upload(*destination, bytes),
-            }
-        }
-    }
-}
 mod vertices;
-pub(super) use vertices::vertex_format;
 mod worker;
 
 use super::{
     BootFault, fault,
     native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
-pub(crate) use buffer::Decline as RecorderDecline;
-pub(in crate::graphics) use buffer::{
-    RecorderEvent, RecorderOwner, RecorderResources, ScalarOperation, cached_recorder,
-    record_event, record_native, retain_recorder,
+pub(in crate::graphics) use capture::RecordedList;
+pub(in crate::graphics) use capture::{
+    LocalOp, RecorderEvent, RecorderOwner, RecorderResources, cached_recorder,
+    initialize_native_shared, offload_drop, record_event, record_local, record_native,
+    retain_recorder,
 };
 pub(in crate::graphics) use events::{SharedEvents, try_fast_event};
-use list::List;
-pub(super) async fn yield_realizer() {
-    list::yield_owner().await;
-}
-pub(in crate::graphics) use queue::PresentInbox;
-pub(super) use queue::{Accepted, Admission, Cancellation, PreparationActor, Prepared};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+pub(in crate::graphics) use queue::{PresentInbox, enqueue_submit, submit_shared};
+pub(in crate::graphics) use render::AuthoredTarget;
+pub(crate) use scalar::Decline as RecorderDecline;
+pub(in crate::graphics) use scalar::ScalarOperation;
+pub(super) use state_objects::{StateObjectOp, invoke_op as invoke_state_object_op};
+pub(super) use sync::Issue as QueueIssue;
+pub(in crate::graphics) use vertices::vertex_format;
 pub(crate) use worker::Worker;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const LIST_SHARDS: usize = 64;
 
 #[repr(align(64))]
-struct ListShard(std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<List>>>);
+struct ListShard(std::sync::RwLock<platform::fast_hash::FastHashMap<u64, Arc<RecordedList>>>);
 
 impl Default for ListShard {
     fn default() -> Self {
@@ -438,8 +112,8 @@ impl Default for ListShard {
 }
 
 /// 64-way cache-line-padded sharded command-list map so concurrent guest
-/// `CallCommands` / `EndRecording` / `AddControlMemory` threads avoid global
-/// RwLock contention.
+/// `CallCommands` / `EndRecording` / `AddControlMemory` / `SubmitCommands`
+/// threads avoid global RwLock contention.
 #[derive(Clone)]
 pub(in crate::graphics) struct ListMap(Arc<[ListShard; LIST_SHARDS]>);
 
@@ -456,7 +130,7 @@ impl ListMap {
     }
 
     #[inline]
-    fn get(&self, handle: u64) -> Option<Arc<List>> {
+    fn get(&self, handle: u64) -> Option<Arc<RecordedList>> {
         self.shard(handle).0.read().unwrap().get(&handle).cloned()
     }
 
@@ -466,12 +140,12 @@ impl ListMap {
     }
 
     #[inline]
-    fn insert(&self, handle: u64, list: Arc<List>) {
+    fn insert(&self, handle: u64, list: Arc<RecordedList>) {
         self.shard(handle).0.write().unwrap().insert(handle, list);
     }
 
     #[inline]
-    fn remove(&self, handle: u64) -> Option<Arc<List>> {
+    fn remove(&self, handle: u64) -> Option<Arc<RecordedList>> {
         self.shard(handle).0.write().unwrap().remove(&handle)
     }
 
@@ -485,79 +159,12 @@ pub(crate) struct Recorders {
     buffers: BTreeMap<u64, Arc<RecorderOwner>>,
     registry_calls: u64,
     registry_waits: u64,
-    recording: buffer::Counts,
+    recording: capture::Counts,
     sealed_handles: u64,
     retired_handles: u64,
     pub(in crate::graphics) lists: ListMap,
     control_owners: BTreeMap<u64, BTreeSet<u64>>,
-    procedures: list::procedures::Registry,
     next_handle: u64,
-}
-
-#[derive(Default)]
-pub(crate) struct State {
-    pub(super) recorders: Arc<std::sync::Mutex<Recorders>>,
-    queues: BTreeMap<u64, queue::Queue>,
-    queue_identities: BTreeMap<u32, u64>,
-    next_queue_identity: u32,
-    syncs: BTreeMap<u64, sync::SyncPoint>,
-    events: BTreeMap<u64, events::Event>,
-    pub(in crate::graphics) shared_events: events::SharedEvents,
-    event_demands: schedule::EventDemands,
-    batch: schedule::Ready,
-    render: render::Cache,
-    render_demand: render::Demand,
-    recording_pool: Option<Arc<nvn::RecordingPool>>,
-    pending: BTreeSet<u64>,
-    wake: Arc<crate::native_threads::Wake>,
-    pub(in crate::graphics) present_inbox: queue::PresentInbox,
-}
-
-#[derive(Clone)]
-enum Point {
-    // These commands apply at a specific queue position, not at record time.
-    Fence(sync::SyncPoint),
-    Wait(sync::SyncPoint),
-    Engine(u8),
-    Event(events::Action),
-    Scene(Arc<super::native_scene::Marker>),
-    Conditional {
-        test: predicate::Condition,
-        programs: usize,
-        points: usize,
-        scene_window_reference: bool,
-        input_plan: Option<super::guest_memory::IssuePlan>,
-    },
-    ConditionalBatch {
-        gates: Arc<[(std::ops::Range<usize>, predicate::Condition)]>,
-        input_plan: Option<super::guest_memory::IssuePlan>,
-    },
-    Failure(Arc<BootFault>),
-}
-
-pub(crate) fn invoke(
-    guest: &mut GuestDevice,
-    call: &mut Call<'_>,
-    name: &str,
-) -> Result<bool, BootFault> {
-    if name.starts_with("nvnQueue") || name.starts_with("nvnSync") {
-        return queue::invoke(guest, call, name);
-    }
-    if name.starts_with("nvnEvent") {
-        return events::invoke(guest, call, name);
-    }
-
-    Ok(false)
-}
-
-pub(super) use state_objects::{StateObjectOp, invoke_op as invoke_state_object_op};
-
-pub(super) use buffer::{LocalOp, record_local};
-pub(in crate::graphics) use buffer::{initialize_native_shared, offload_drop};
-
-pub(in crate::graphics) struct RetiredHandle {
-    _list: Arc<List>,
-    _procedure: list::procedures::Retirement,
 }
 
 impl Recorders {
@@ -582,7 +189,7 @@ impl Recorders {
         platform::frame_trace::event(
             "nvn_recording_owners",
             format_args!(
-                "registry_calls={} registry_waits={} {} sealed_handles={} retired_handles={} buffers={} lists={} {}",
+                "registry_calls={} registry_waits={} {} sealed_handles={} retired_handles={} buffers={} lists={}",
                 self.registry_calls,
                 self.registry_waits,
                 self.recording,
@@ -590,7 +197,6 @@ impl Recorders {
                 self.retired_handles,
                 self.buffers.len(),
                 self.lists.len(),
-                self.procedures,
             ),
         );
     }
@@ -614,16 +220,167 @@ impl Recorders {
             }
         }
         self.retired_handles += 1;
-        let retired = self.procedures.retire(id, &list);
-        Ok(RetiredHandle {
-            _list: list,
-            _procedure: retired,
-        })
+        Ok(RetiredHandle { _list: list })
     }
+}
+
+pub(in crate::graphics) struct RetiredHandle {
+    _list: Arc<RecordedList>,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub(super) recorders: Arc<std::sync::Mutex<Recorders>>,
+    queues: BTreeMap<u64, queue::Queue>,
+    queue_identities: BTreeMap<u32, u64>,
+    next_queue_identity: u32,
+    syncs: BTreeMap<u64, sync::SyncPoint>,
+    events: BTreeMap<u64, events::Event>,
+    pub(in crate::graphics) shared_events: events::SharedEvents,
+    pending_issues: Vec<QueueIssue>,
+    render: Arc<render::Cache>,
+    prep_pool: prep_pool::DrawPrepPool,
+    wake: Arc<crate::native_threads::Wake>,
+    pub(in crate::graphics) present_inbox: queue::PresentInbox,
+}
+
+impl State {
+    pub(in crate::graphics) fn wake_handle(&self) -> Arc<crate::native_threads::Wake> {
+        self.wake.clone()
+    }
+
+    pub(super) fn queue(&self, address: u64) -> Result<&queue::Queue, BootFault> {
+        self.queues
+            .get(&address)
+            .ok_or_else(|| fault(("invalid NVN queue", address)))
+    }
+
+    pub(super) fn queue_mut(&mut self, address: u64) -> Result<&mut queue::Queue, BootFault> {
+        self.queues
+            .get_mut(&address)
+            .ok_or_else(|| fault(("invalid NVN queue", address)))
+    }
+
+    pub(super) fn sync(&self, address: u64) -> Result<&sync::SyncPoint, BootFault> {
+        self.syncs
+            .get(&address)
+            .ok_or_else(|| fault(("invalid NVN sync", address)))
+    }
+
+    pub(super) fn flush_open_batch(
+        &mut self,
+        device: &mut nvn::Device,
+    ) -> Result<Option<nvn::Submission>, BootFault> {
+        let receipt = device.flush_direct_if_pending().map_err(fault)?;
+        self.shared_events.promote_open_signals(receipt.as_ref());
+        if let Some(sub) = &receipt {
+            for queue in self.queues.values_mut() {
+                if !queue.work.is_empty() || queue.tail.is_none() {
+                    queue.tail = Some(sub.clone());
+                }
+            }
+        }
+        for issue in self.pending_issues.drain(..) {
+            let _ = issue.publish(receipt.clone())?;
+        }
+        Ok(receipt)
+    }
+
+    pub(in crate::graphics) fn queue_tail(
+        &self,
+        address: u64,
+    ) -> Result<Option<nvn::Submission>, BootFault> {
+        Ok(self.queue(address)?.tail.clone())
+    }
+
+    pub(in crate::graphics) fn record_present_copy(
+        &mut self,
+        address: u64,
+        copy: nvn::Submission,
+    ) -> Result<(), BootFault> {
+        self.queue_mut(address)?.tail = Some(copy);
+        Ok(())
+    }
+
+    pub(in crate::graphics) fn drain_present_inbox(&mut self) -> Result<(), BootFault> {
+        for (address, job, end) in self.present_inbox.take_all() {
+            if let Err(err) = self.enqueue_present(address, job, end.clone()) {
+                let _ = end.publish(None);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::graphics) fn enqueue_present(
+        &mut self,
+        address: u64,
+        job: super::native_window::PresentJob,
+        end: QueueIssue,
+    ) -> Result<(), BootFault> {
+        let queue = self.queue_mut(address)?;
+        queue.work.push_back(queue::Work::Present { job, end });
+        self.wake.notify();
+        Ok(())
+    }
+
+    pub(in crate::graphics) fn sync_fence(
+        &mut self,
+        address: u64,
+        issue: QueueIssue,
+    ) -> Result<(), BootFault> {
+        self.sync(address)?.fence(issue)
+    }
+
+    pub(in crate::graphics) fn defer_queue_issue(
+        &mut self,
+        call: &mut Call<'_>,
+        address: u64,
+    ) -> Result<bool, BootFault> {
+        if let Some(end) = self.queue(address)?.work.iter().rev().find_map(queue::Work::end) {
+            end.defer_issue(call)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(in crate::graphics) fn cancel_preparation(&self) {
+        self.render.cancel_preparation();
+    }
+
+    pub(in crate::graphics) fn trace(&self) {
+        self.recorders.lock().unwrap().trace();
+    }
+}
+
+pub(crate) fn invoke(
+    guest: &mut GuestDevice,
+    call: &mut Call<'_>,
+    name: &str,
+) -> Result<bool, BootFault> {
+    if name.starts_with("nvnQueue") || name.starts_with("nvnSync") {
+        return queue::invoke(guest, call, name);
+    }
+    if name.starts_with("nvnEvent") {
+        return events::invoke(guest, call, name);
+    }
+    Ok(false)
 }
 
 fn count(raw: u64, max: usize) -> Result<usize, BootFault> {
     arguments::count(raw, max).map_err(arguments::Invalid::fault)
+}
+
+fn add(address: u64, offset: u64) -> Result<u64, BootFault> {
+    arguments::add(address, offset).map_err(arguments::Invalid::fault)
+}
+
+fn effective_buffer(
+    address: u64,
+    size: u64,
+    uniform: bool,
+) -> Result<crate::graphics::guest_shaders::Range, BootFault> {
+    arguments::buffer(address, size, uniform).map_err(arguments::Invalid::fault)
 }
 
 pub(in crate::graphics) fn validate_handles(
@@ -643,7 +400,7 @@ pub(in crate::graphics) fn validate_handles(
 fn handles_from_map(
     lists: &ListMap,
     call: &Call<'_>,
-) -> Result<smallvec::SmallVec<[Arc<List>; 8]>, BootFault> {
+) -> Result<smallvec::SmallVec<[Arc<RecordedList>; 8]>, BootFault> {
     let n = count(call.cpu.x[1], 65536)?;
     if n == 0 {
         return Ok(smallvec::SmallVec::new());
@@ -671,44 +428,33 @@ fn handles_from_map(
 
 fn with_handle_ids<T>(
     call: &Call<'_>,
-    body: impl FnOnce(&[u64]) -> Result<T, BootFault>,
+    f: impl FnOnce(&[u64]) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
     let n = count(call.cpu.x[1], 65536)?;
-    if n == 0 {
-        return body(&[]);
-    }
-    if n == 1 {
-        let single = [u64::from_le_bytes(call.read_array::<8>(call.cpu.x[2])?)];
-        return body(&single);
-    }
-    with_handle_ids_n(call, n, body)
+    with_handle_ids_n(call, n, f)
 }
 
 fn with_handle_ids_n<T>(
     call: &Call<'_>,
     n: usize,
-    body: impl FnOnce(&[u64]) -> Result<T, BootFault>,
+    f: impl FnOnce(&[u64]) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
-    let mut stack = [0u64; 8];
-    let heap;
-    let ids: &[u64] = if n <= stack.len() {
-        let mut raw = [0u8; 64];
+    if n == 0 {
+        return f(&[]);
+    }
+    let mut stack = [0u64; 32];
+    if n <= stack.len() {
+        let mut raw = [0u8; 32 * 8];
         call.read_into(call.cpu.x[2], &mut raw[..n * 8])?;
-        for (slot, chunk) in stack[..n].iter_mut().zip(raw[..n * 8].chunks_exact(8)) {
-            *slot = u64::from_le_bytes(chunk.try_into().unwrap());
+        for (dst, chunk) in stack[..n].iter_mut().zip(raw[..n * 8].chunks_exact(8)) {
+            *dst = u64::from_le_bytes(chunk.try_into().unwrap());
         }
-        &stack[..n]
-    } else {
-        let raw = call.read(call.cpu.x[2], n * 8)?;
-        heap = raw
-            .chunks_exact(8)
-            .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
-            .collect::<Vec<_>>();
-        &heap
-    };
-    body(ids)
-}
-
-fn add(address: u64, offset: u64) -> Result<u64, BootFault> {
-    arguments::add(address, offset).map_err(arguments::Invalid::fault)
+        return f(&stack[..n]);
+    }
+    let raw = call.read(call.cpu.x[2], n * 8)?;
+    let heap: Vec<u64> = raw
+        .chunks_exact(8)
+        .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap()))
+        .collect();
+    f(&heap)
 }

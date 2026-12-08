@@ -1,7 +1,7 @@
 use crate::{
-    Device, Error, Readback, Recorder, Surface,
+    Device, Error, Readback, Surface,
     allocation::Span,
-    commands::Op,
+    context::Context,
     texture::{aspects, block_geometry},
 };
 use ash::vk;
@@ -145,16 +145,14 @@ impl TransferRegions {
         }
     }
 }
-impl Recorder<'_> {
-    pub fn upload_texture_regions(
-        &mut self,
+impl TransferRegions {
+    pub(crate) fn prepare_uploads(
+        ctx: &Arc<Context>,
+        uploads_arena: &crate::upload_arena::Uploads,
         image: &Surface,
         uploads: &[TextureRegionUpload<'_>],
-    ) -> Result<(), Error> {
-        if image.0.astc.is_some() {
-            return self.decode_astc_regions(image, uploads);
-        }
-        if !Arc::ptr_eq(self.ctx, &image.0.ctx) {
+    ) -> Result<Vec<Self>, Error> {
+        if !Arc::ptr_eq(ctx, &image.0.ctx) {
             return Err(Error::WrongDevice);
         }
         if image.0.info.samples != 1
@@ -166,21 +164,22 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("image not uploadable"));
         }
+        let mut out = Vec::with_capacity(uploads.len());
         for u in uploads {
             let r = u.region.prepare(image)?;
             if u.bytes.len() as u64 != r.size {
                 return Err(Error::Invalid("texture upload length"));
             }
-            let buffer = self.uploads.capture(self.ctx, u.bytes)?;
-            self.ops.push(Op::Regions(TransferRegions {
+            let buffer = uploads_arena.capture(ctx, u.bytes)?;
+            out.push(TransferRegions {
                 image: image.clone(),
                 regions: vec![r.copy.buffer_offset(buffer.offset)],
                 read: false,
                 ranges: Vec::new(),
                 buffer,
-            }));
+            });
         }
-        Ok(())
+        Ok(out)
     }
 }
 impl Device {

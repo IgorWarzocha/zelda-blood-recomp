@@ -4,65 +4,10 @@
 //! words, handle lists, or thread-local buffers are copied into kernel shadows.
 
 mod operands {
-    //! Immediate CPU operands are admitted before the kernel takes its owner.
-    //!
-    //! This does not retain a memory-validity proof or shadow synchronization words.
-    //! The kernel still performs every read, atomic operation, and original error.
-    //! Retained waiter/scheduler words keep their existing ownership mechanism; an
-    //! earlier CPU admission does not cover a later GPU write to those words.
-
     use crate::fault::BootFault;
-    use crate::graphics::native_backend::{admit_cpu_ranges, admit_cpu_write_ranges};
 
-    pub(super) fn prepare(cpu: &mut cpu::Cpu, imm: u32) -> Result<(), BootFault> {
-        let (x0, x1, x2) = (cpu.x[0], cpu.x[1], cpu.x[2]);
-        match imm {
-            0x18 => {
-                let count = x2 as i32;
-                // Invalid counts and null nonempty lists return BadState first.
-                if count > 0 && count as usize <= kernel::WAIT_SYNC_MAX && x1 != 0 {
-                    admit_cpu_ranges(cpu, &[(x1, count as u64 * 4)])?;
-                }
-            }
-            0x1a if x1 & 3 == 0 => admit_cpu_ranges(cpu, &[(x1, 4)])?,
-            0x1b | 0x1d if x0 & 3 == 0 => {
-                admit_cpu_write_ranges(cpu, &[(x0, 4)])?;
-            }
-            0x1c => {
-                // WaitKey publishes the key before handing off the mutex. An
-                // invalid first store must retain its fault before any mutex work.
-                if x1 & 3 == 0 && writable(x1, 4)? {
-                    admit_cpu_write_ranges(cpu, &[(x1, 4)])?;
-                    if x0 & 3 == 0 {
-                        admit_cpu_write_ranges(cpu, &[(x0, 4)])?;
-                    }
-                }
-            }
-            0x27 if x1 > 0 && x1 <= 65536 => admit_cpu_ranges(cpu, &[(x0, x1)])?,
-            0x34 => {
-                let kind = x1 as i32;
-                let bytes = if kind == 3 { 8 } else { 4 };
-                // Alignment and enum validation precede the original memory read.
-                if (0..=3).contains(&kind) && x0 & (bytes - 1) == 0 {
-                    admit_cpu_ranges(cpu, &[(x0, bytes)])?;
-                }
-            }
-            0x35 if matches!(x1 as i32, 1 | 2) && x0 & 3 == 0 => {
-                // Wake-only signalling does not access the address at all.
-                admit_cpu_write_ranges(cpu, &[(x0, 4)])?;
-            }
-            // Break's optional diagnostic word remains best effort. In particular,
-            // a failed diagnostic read must not replace the requested guest break.
-            _ => {}
-        }
+    pub(super) fn prepare(_cpu: &mut cpu::Cpu, _imm: u32) -> Result<(), BootFault> {
         Ok(())
-    }
-
-    fn writable(address: u64, bytes: u64) -> Result<bool, BootFault> {
-        crate::active::with_space(
-            |space| Ok(space.writable(memory::GuestAddr::new(address), bytes)),
-        )
-        .map_err(|detail| BootFault::Memory { detail })
     }
 }
 use kernel::{Registers, SvcHandled, SvcOwner, SvcStep};
@@ -201,7 +146,6 @@ pub(crate) mod query_svc {
             info.attr = memory::MemoryAttr::NONE;
         }
         if info_out != 0 {
-            crate::graphics::admit_svc_cpu_ranges(regs.pc, &[(info_out, 0x28)], true)?;
             active::with_space(|space| space.write(GuestAddr::new(info_out), &record(&info)))
                 .map_err(|detail| BootFault::Memory { detail })?;
         }
@@ -466,9 +410,6 @@ pub(crate) mod ipc_svc {
                 .checked_add(offset as u64)
                 .filter(|&at| at < ADDRESS_LIMIT)
                 .ok_or_else(invalid)?;
-            // Only reached bytes are observed. NUL before another page or an
-            // invalid suffix retains its original first-fault precedence.
-            crate::graphics::admit_svc_cpu_ranges(pc, &[(at, 1)], false)?;
             let byte = active::with_space(|space| {
                 let mut byte = [0];
                 space.read(GuestAddr::new(at), &mut byte)?;
@@ -487,11 +428,9 @@ pub(crate) mod ipc_svc {
         let mut message = [0; ipc::IPC_MSG_BYTES];
         active::with_space(|space| validate_writable(space, addr, message.len() as u64))
             .map_err(|detail| BootFault::Memory { detail })?;
-        crate::graphics::admit_svc_cpu_ranges(regs.pc, &[(addr, message.len() as u64)], false)?;
         active::with_space(|space| space.read(GuestAddr::new(addr), &mut message))
             .map_err(|detail| BootFault::Memory { detail })?;
         let result = send_sync(handle, &mut message, regs.pc)?;
-        crate::graphics::admit_svc_cpu_ranges(regs.pc, &[(addr, message.len() as u64)], true)?;
         active::with_space(|space| space.write(GuestAddr::new(addr), &message))
             .map_err(|detail| BootFault::Memory { detail })?;
         regs.x[0] = u64::from(result.0);

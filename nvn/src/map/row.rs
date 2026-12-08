@@ -76,6 +76,26 @@ impl BindingSpan {
         }
     }
 
+    /// Return the resolved physical device address for `[guest, guest + size)`
+    /// without cloning mapping owners or constructing a `PhysicalSlice`.
+    pub fn address(&self, device: &Preparation, guest: u64, size: u64) -> Option<u64> {
+        if size == 0
+            || guest < self.start()
+            || guest.checked_add(size)? > self.end()
+            || !self.current(device)
+        {
+            return None;
+        }
+        Some(match &self.0 {
+            Geometry::Row(row) => {
+                row.buffer.buffer.address + row.buffer.offset + (guest - row.start)
+            }
+            Geometry::Run(run) => {
+                run.slice.span.buffer.address + run.slice.span.offset + (guest - run.start)
+            }
+        })
+    }
+
     /// A fresh requested interval borrows the original affine backing span.
     /// Refusal is not a fault: callers retain their original coverage path.
     pub fn bind(&self, device: &Preparation, guest: u64, size: u64) -> Option<PhysicalSlice> {
@@ -93,5 +113,26 @@ impl BindingSpan {
             )),
             Geometry::Run(run) => run.slice.slice(guest - run.start, size).ok(),
         }
+    }
+
+    pub(crate) fn resolve_span_ref(
+        &self,
+        device: &Preparation,
+        guest: u64,
+        size: u64,
+    ) -> Option<(&Arc<crate::allocation::Buffer>, u64)> {
+        if size == 0
+            || guest < self.start()
+            || guest.checked_add(size)? > self.end()
+            || !self.current(device)
+        {
+            return None;
+        }
+        Some(match &self.0 {
+            Geometry::Row(row) => (&row.buffer.buffer, row.buffer.offset + (guest - row.start)),
+            Geometry::Run(run) => {
+                (&run.slice.span.buffer, run.slice.span.offset + (guest - run.start))
+            }
+        })
     }
 }

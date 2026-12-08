@@ -261,7 +261,8 @@ impl TextureBinding {
         } else {
             None
         };
-        if let Some((key, _)) = &key_witnesses
+        if self.owner.pool.source.is_none()
+            && let Some((key, _)) = &key_witnesses
             && let Some(sharing::Shared::Surface(hit)) =
                 self.owner.shared.lock().map_err(fault)?.reuse(*key, None)
         {
@@ -269,7 +270,7 @@ impl TextureBinding {
             return Ok(hit);
         }
         let surface = device.create_texture(native).map_err(fault)?;
-        self.install_surface(&surface, false, None)?;
+        self.install_surface(&surface)?;
         if let Some((key, witnesses)) = key_witnesses {
             self.owner
                 .shared
@@ -295,7 +296,7 @@ impl TextureBinding {
         }
         let want_storage = self.is_storage();
         let (native, info) = self.native_texture_with_storage(want_storage)?;
-        let guarded = self.owner.pool.source.is_some()
+        let _ = self.owner.pool.source.is_some()
             && state.initial.is_none()
             && !complete_overwrite
             && !self.capture_cpu(device, state)?;
@@ -308,7 +309,8 @@ impl TextureBinding {
             } else {
                 None
             };
-        if let Some((key, _)) = &key_witnesses
+        if self.owner.pool.source.is_none()
+            && let Some((key, _)) = &key_witnesses
             && let Some(sharing::Shared::Surface(hit)) =
                 self.owner.shared.lock().map_err(fault)?.reuse(*key, None)
         {
@@ -327,7 +329,7 @@ impl TextureBinding {
                 }
                 _ => device.create_texture(native).map_err(fault)?,
             };
-            self.install_surface(&surface, guarded, None)?;
+            self.install_surface(&surface)?;
             (surface, want_storage)
         };
         if let Some((key, witnesses)) = key_witnesses {
@@ -384,37 +386,26 @@ impl TextureBinding {
         Ok((native, info))
     }
 
-    fn install_surface(
-        &self,
-        surface: &nvn::Surface,
-        guarded: bool,
-        linear: Option<Arc<residency::LinearInput>>,
-    ) -> Result<(), BootFault> {
-        self.owner.registry.install(
+    fn install_surface(&self, surface: &nvn::Surface) -> Result<(), BootFault> {
+        self.owner.aliases.install(
             surface,
             self.desc,
             self.layout,
             self.storage,
             self.owner.pool.clone(),
-            guarded,
-            linear,
         )
     }
 }
 
 impl TextureBinding {
-    pub(in crate::graphics) fn present_storage(&self) -> Result<nvn::ImageStorage, BootFault> {
+    pub(in crate::graphics) fn present_storage(&self) -> Result<(), BootFault> {
         if !self.owner.pool.is_live() {
             return Err(fault("NVN present texture backing has retired"));
         }
         if !self.owner.single_window_image || self.view != View::default() {
             return Err(unsupported("nvnQueuePresentTexture", "non-2D window image"));
         }
-        Ok(nvn::ImageStorage {
-            pool: self.owner.pool.serial,
-            address: self.storage,
-            bytes: self.layout.size,
-        })
+        Ok(())
     }
 
     pub(in crate::graphics) fn present_source(&self) -> Result<nvn::Surface, BootFault> {

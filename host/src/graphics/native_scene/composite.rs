@@ -108,7 +108,7 @@ pub(super) fn plan(
     if effects.depth_or_stencil
         || effects.color_reads_destination
         || effects.shader_writes
-        || shader.uses.iter().any(|item| item.write)
+        || shader.storage_images.iter().any(|item| item.write)
     {
         return Ok(None);
     }

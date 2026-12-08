@@ -1,7 +1,7 @@
 //! Qualified scene operations are emitted once for one live epoch. The core
 //! retains them inline with ordinary native queue programs.
 use super::{Frame, SceneFrame, scene_error};
-use crate::{Error, Recorder, Surface, TextureRegion, allocation::Span, commands::Op};
+use crate::{Error, Surface, TextureRegion, allocation::Span, context::Context};
 use ash::vk;
 use native_vk::scene::DepthCamera;
 use std::sync::{
@@ -21,31 +21,22 @@ pub(crate) struct SceneOp {
     submitted: AtomicU64,
 }
 
-impl Recorder<'_> {
-    pub fn capture_scene(&mut self, frame: &SceneFrame) -> Result<(), Error> {
-        let capture = &frame.0;
-        if !Arc::ptr_eq(self.ctx, &capture.owner.context) {
-            return Err(Error::WrongDevice);
-        }
-        self.attach(&capture.origin.camera, true, false, false)?;
-        self.ops
-            .push(Op::Scene(Arc::new(SceneOp::new(capture, Phase::Capture))));
-        Ok(())
-    }
-
-    /// Place immediately before the qualified full-canvas companion composite;
-    /// all original in-place HDR effects precede this exact read.
-    pub fn reconstruct_scene(&mut self, frame: &SceneFrame) -> Result<(), Error> {
-        if !Arc::ptr_eq(self.ctx, &frame.0.owner.context) {
-            return Err(Error::WrongDevice);
-        }
-        self.ops
-            .push(Op::Scene(Arc::new(SceneOp::new(&frame.0, Phase::Resolve))));
-        Ok(())
-    }
-}
-
 impl SceneOp {
+    pub(crate) fn prepare_capture(ctx: &Arc<Context>, frame: &SceneFrame) -> Result<Self, Error> {
+        let capture = &frame.0;
+        if !Arc::ptr_eq(ctx, &capture.owner.context) {
+            return Err(Error::WrongDevice);
+        }
+        Ok(Self::new(capture, Phase::Capture))
+    }
+
+    pub(crate) fn prepare_resolve(ctx: &Arc<Context>, frame: &SceneFrame) -> Result<Self, Error> {
+        if !Arc::ptr_eq(ctx, &frame.0.owner.context) {
+            return Err(Error::WrongDevice);
+        }
+        Ok(Self::new(&frame.0, Phase::Resolve))
+    }
+
     fn new(frame: &Arc<Frame>, phase: Phase) -> Self {
         Self {
             frame: frame.clone(),

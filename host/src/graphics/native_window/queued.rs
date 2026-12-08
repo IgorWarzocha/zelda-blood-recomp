@@ -37,7 +37,6 @@ impl Drop for Credit {
 
 pub(in crate::graphics) struct PresentJob {
     binding: TextureBinding,
-    storage: nvn::ImageStorage,
     window: u64,
     crop: Option<[u32; 4]>,
     interval: u32,
@@ -46,18 +45,14 @@ pub(in crate::graphics) struct PresentJob {
 
 impl PresentJob {
     pub(super) fn new(window: u64, owner: &Window, slot: &TextureSlot) -> Result<Self, BootFault> {
+        let _ = slot.binding.present_storage()?;
         Ok(Self {
             binding: slot.binding.clone(),
-            storage: slot.binding.present_storage()?,
             window,
             crop: owner.crop,
             interval: owner.interval,
             credit: None,
         })
-    }
-
-    pub(in crate::graphics) fn refers_to(&self, pool: &impl nvn::ResourceQuery) -> bool {
-        pool.storage(self.storage)
     }
 
     pub(in crate::graphics) fn issue(
@@ -137,15 +132,11 @@ pub(in crate::graphics) fn try_enqueue_shared(
     present_pending: &Arc<AtomicUsize>,
     present_inbox: &crate::graphics::guest_commands::PresentInbox,
     wake: &Arc<crate::native_threads::Wake>,
-    has_closing_pools: bool,
     call: &mut Call<'_>,
     progress: &Progress,
 ) -> Result<bool, BootFault> {
     if GameWindow::attached().close_requested() {
         return Err(window_closed(call.cpu.pc));
-    }
-    if has_closing_pools {
-        return Ok(false);
     }
     let [queue, window, index] = call.cpu.x[..3].try_into().unwrap();
     let pending = present_pending.clone();
@@ -175,7 +166,7 @@ pub(in crate::graphics) fn try_enqueue_shared(
         ),
     );
     let end = QueueIssue::pending();
-    present_inbox.push(queue, job, end.clone())?;
+    present_inbox.push(queue, job, end.clone());
     accept_present_in(&mut map, window, index, end);
     drop(map);
     wake.notify();
@@ -214,15 +205,6 @@ pub(super) fn enqueue(
             format_args!("edge=fallback reason=virtual-storage"),
         );
     }
-    guest.resources.for_closing(|pool| {
-        if job.refers_to(pool) {
-            return Err(fault((
-                "NVN present uses pool already closing",
-                pool.serial(),
-            )));
-        }
-        Ok(())
-    })?;
     // Each accepted intent owns one bounded transport slot until its actual
     // display callback or failure. A prior display attempt does not prevent
     // the next independently acquired texture from entering its own queue.

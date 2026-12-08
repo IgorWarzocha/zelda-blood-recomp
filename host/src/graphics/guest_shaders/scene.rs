@@ -5,7 +5,8 @@ use super::{
     roots, *,
 };
 use n::ScenePostprocessStage as Stage;
-use nvn::{Device, PhysicalSlice, PhysicalUse, ShaderPacket, StorageImageBinding, TextureView};
+use nvn::{Device, PhysicalSlice, ShaderPacket, StorageImageBinding, TextureView};
+use smallvec::SmallVec;
 use std::collections::BTreeMap;
 mod compaction;
 pub(crate) use compaction::SceneCompaction;
@@ -146,9 +147,8 @@ pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
     pub(super) slots: Box<[SceneSlot]>,
-    driver: Option<Arc<[u8]>>,
-    driver_use: Option<usize>,
-    global_uses: std::ops::Range<usize>,
+    driver: Option<Vec<u8>>,
+    driver_slice: Option<PhysicalSlice>,
 }
 
 impl Original {
@@ -157,8 +157,7 @@ impl Original {
         banks: &Banks,
         slots: Box<[SceneSlot]>,
         root: n::RootState,
-        driver_use: Option<usize>,
-        global_uses: std::ops::Range<usize>,
+        driver_slice: Option<PhysicalSlice>,
     ) -> Box<Self> {
         let driver = match &banks.banks[0] {
             Bank::Bytes(bytes) => Some(bytes.dense()),
@@ -169,8 +168,7 @@ impl Original {
             root,
             slots,
             driver,
-            driver_use,
-            global_uses,
+            driver_slice,
         })
     }
 
@@ -299,8 +297,7 @@ impl StagePacket {
             .constant(&roots::words(root.words()))
             .map_err(fault)?;
         shaders.roots[self.artifact.stage.native_index()] = slice.address();
-        shaders.immutable_roots = Default::default();
-        shaders.uses = shaders.uses.with_private_slice(1, slice);
+        shaders.retained.push(slice);
         Ok(())
     }
 
@@ -317,37 +314,18 @@ impl StagePacket {
             .ok_or_else(|| fault("native scene fork source identity"))?;
         let mut root = original.root.clone();
         let mut driver = overlay(original, &request)?;
-        // The checked originals have these complete global call sites:
-        // Classify: two atomics (C0+120) and four STGs (C0+110);
-        // Resolve: two loads (C0+130/+1c0). Both roots are replaced.
-        // Pack has no global sites; Neural still reads its weight table.
-        let replaces_globals = matches!(
-            request.stage,
-            Stage::TileClassify | Stage::TileResolve | Stage::Pack
-        );
-        let inputs = self
-            .uses
-            .len()
-            .checked_sub(1)
-            .ok_or_else(|| fault("native scene source root has no physical lease"))?;
-        let skipped = if replaces_globals {
-            original.global_uses.clone()
-        } else {
-            inputs..inputs
-        };
-        assert!(skipped.start <= skipped.end && skipped.end <= inputs);
-        let mut uses = Vec::with_capacity(inputs - skipped.len() + 5);
-        for (index, use_) in self.uses.iter().take(inputs).enumerate() {
-            if skipped.contains(&index) || driver.is_some() && original.driver_use == Some(index) {
-                continue;
-            }
-            if use_.write {
-                return Err(fault(
-                    "native scene fork retains an unqualified original writer",
-                ));
-            }
-            uses.push(use_.clone());
-        }
+        let mut retained: SmallVec<[PhysicalSlice; 4]> = self
+            .retained
+            .iter()
+            .filter(|s| {
+                driver.is_none()
+                    || original
+                        .driver_slice
+                        .as_ref()
+                        .is_none_or(|ds| ds.address() != s.address())
+            })
+            .cloned()
+            .collect();
         let (storage_images, sampled_entries) = replace_images(self, original, &request)?;
         if original.root.image_pool_count > 0
             && original.root.tic_meta != 0
@@ -367,7 +345,7 @@ impl StagePacket {
                         .as_deref_mut()
                         .ok_or_else(|| fault("FSR compaction has no private C0"))?,
                     &mut root,
-                    &mut uses,
+                    &mut retained,
                 )?;
             }
             (Stage::Pack, None) => {
@@ -391,22 +369,14 @@ impl StagePacket {
         if let Some(bytes) = driver {
             let slice = device.constant(&bytes).map_err(fault)?;
             root.constants[0].address = slice.address();
-            uses.push(PhysicalUse {
-                range: slice,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            });
+            retained.push(slice);
         }
         let slice = device
             .constant(&roots::words(root.words()))
             .map_err(fault)?;
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = slice.address();
-        uses.push(PhysicalUse {
-            range: slice,
-            write: false,
-            read_role: nvn::PhysicalReadRole::Private,
-        });
+        retained.push(slice);
         Ok(ShaderPacket {
             diagnostic_sources: self
                 .diagnostic_source
@@ -414,11 +384,11 @@ impl StagePacket {
                 .map(|source| Arc::from([**source])),
             roots,
             rate_palette_push: false,
-            immutable_roots: Default::default(),
-            uses: uses.into(),
             storage_images,
             global_writes: request.stage != Stage::Pack
                 && self.artifact.interface.global_access & n::ACCESS_WRITE != 0,
+            storage_reads: self.storage_reads,
+            retained,
         })
     }
 }

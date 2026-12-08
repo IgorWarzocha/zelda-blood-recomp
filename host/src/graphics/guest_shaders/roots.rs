@@ -1,6 +1,5 @@
 //! Declared buffer owners and root-table state for page-table-backed shaders.
 use super::*;
-use crate::graphics::guest_shaders::banks::BufferOwners;
 use std::sync::OnceLock;
 
 const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
@@ -46,8 +45,8 @@ impl AccessProgram {
             .collect();
         let mask = bounds.iter().fold(0, |mask, bound| {
             mask | match *bound {
-                Bound::Uniform(i, _) => BufferOwners::uniform_bit(i),
-                Bound::Storage(i, _) => BufferOwners::storage_bit(i),
+                Bound::Uniform(i, _) => 1u64 << i,
+                Bound::Storage(i, _) => 1u64 << (32 + i),
             }
         });
         Self { bounds, mask }
@@ -57,16 +56,15 @@ impl AccessProgram {
         self.mask
     }
 
-    /// Capture the declared windows into `windows` without allocating; the
-    /// caller retains a shared slice only when the captured windows change.
-    pub fn capture_windows(&self, owners: &BufferOwners<'_>, windows: &mut WindowBuf) {
+    /// Capture the declared windows into `windows` without allocating.
+    pub fn capture_windows(&self, bindings: &Bindings, windows: &mut WindowBuf) {
         windows.clear();
         for bound in &self.bounds {
             let (range, access, ssbo_slot) = match *bound {
-                Bound::Uniform(i, access) => (owners.uniform(i), access, u8::MAX),
+                Bound::Uniform(i, access) => (bindings.ubo[i], access, u8::MAX),
                 Bound::Storage(i, access) => {
                     let slot = if i < 16 { i as u8 } else { u8::MAX };
-                    (owners.storage(i), access, slot)
+                    (bindings.ssbo[i], access, slot)
                 }
             };
             if access != 0 && range.address != 0 && range.size != 0 {

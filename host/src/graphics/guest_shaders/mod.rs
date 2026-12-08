@@ -5,7 +5,6 @@ mod banks;
 mod cold_startup;
 mod compilation;
 mod graphics;
-mod prediction;
 mod program;
 mod resident;
 mod roots;
@@ -90,12 +89,9 @@ use std::{
 };
 
 use banks::Banks;
-pub(super) use banks::{
-    BindingRead, BindingTable, Bindings, DeferredHandles, Launch, Range, TableSources,
-};
+pub(super) use banks::{BindingTable, Bindings, Launch, Range};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
-pub(in crate::graphics) use prediction::Nomination as ShaderLead;
 pub(super) use program::Program;
 pub(super) use resident::StagePacket;
 pub(super) use sampler::{
@@ -103,10 +99,7 @@ pub(super) use sampler::{
 };
 pub(super) use scene::scene_boundary;
 pub(super) use scene::{SceneCompaction, SceneDirectPool, SceneImage, ScenePatch};
-pub(super) use stages::{
-    RootWords, StageInvocation, StageInvocationRequest, StagePackets, StageProcedure,
-    StageProcedures, StageSite, StageTemplate,
-};
+pub(super) use stages::{RootWords, StageTemplate};
 pub(super) use startup::{archive_target, device_stage, hex, stage_layout};
 pub(super) use startup_graphics::{GraphicsStartupProduct, GraphicsStartupWorker};
 pub(super) use startup_work::{drive_startup, startup_workers};
@@ -134,7 +127,6 @@ pub(crate) struct State {
     recipes: stages::Cache,
     stable: resident::StableCache,
     mesh_pairs: RwLock<HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>>,
-    shader_lead: prediction::Nomination,
 }
 
 #[derive(Default)]
@@ -145,7 +137,6 @@ struct Compilation {
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
     flights: Arc<artifact_flights::Flights>,
     workers: Option<artifact_flights::Workers>,
-    lead: Option<prediction::Worker>,
     cancelled: Arc<n::OptimizerCancellation>,
 }
 
@@ -238,9 +229,6 @@ impl State {
         if let Some(workers) = &compilation.workers {
             workers.cancel();
         }
-        if let Some(lead) = &compilation.lead {
-            lead.close();
-        }
     }
 
     pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
@@ -249,7 +237,6 @@ impl State {
         let programs = std::mem::take(&mut self.programs);
         let preparation = std::mem::take(self);
         self.programs = programs;
-        self.shader_lead = preparation.shader_lead.clone();
         preparation
     }
 
@@ -259,10 +246,6 @@ impl State {
             .unwrap()
             .compiler
             .set_directory(directory);
-    }
-
-    pub(in crate::graphics) fn shader_lead(&self) -> ShaderLead {
-        self.shader_lead.clone()
     }
 
     pub(in crate::graphics) fn shared_programs(&self) -> SharedPrograms {
@@ -395,5 +378,5 @@ pub(super) fn invoke(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
-    program::invoke(&mut guest.shaders, call, name)
+    program::invoke(&guest.shaders, call, name)
 }

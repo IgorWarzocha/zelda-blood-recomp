@@ -36,7 +36,7 @@ mod svc;
 #[allow(unsafe_code)]
 mod system_calls;
 
-pub(crate) use boot::{bindings, callbacks, copy_calls, profile_owner, report, schedule, ticks};
+pub(crate) use boot::{bindings, callbacks, profile_owner, report, schedule, ticks};
 pub(crate) use loader::{content, ctors, exefs, map, native_load, npdm, place, plan};
 pub(crate) use svc::{ipc_svc, memory_svc, query_svc};
 
@@ -201,7 +201,6 @@ fn run(
     let space = map::reserve(&layout)?;
     let native = Arc::new(native);
     let mut entries = Vec::new();
-    entries.extend_from_slice(copy_calls::OVERRIDES);
     entries.extend_from_slice(fs_calls::OVERRIDES);
     entries.extend_from_slice(media_calls::OVERRIDES);
     entries.extend_from_slice(media_calls::VIDEO_OVERRIDES);

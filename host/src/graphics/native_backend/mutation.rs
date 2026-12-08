@@ -72,9 +72,7 @@ pub(super) fn invoke(
             // The outer host-owner scope keeps this lease ahead of restoration,
             // including a contended nested owner or a dispatch failure.
             return admit_gpu(cpu, device, can_retry, |gpu, call| {
-                let result = gpu.dispatch(owner, name, call);
-                device.note_closing_pools(gpu.resources.has_closing_pools());
-                result
+                gpu.dispatch(owner, name, call)
             });
         }
         // Only the ABI register payload crosses the wait. Copying Cpu ownership
@@ -99,7 +97,6 @@ pub(super) fn invoke(
                 can_retry,
             };
             let result = gpu.dispatch(owner, name, &mut call);
-            device.note_closing_pools(gpu.resources.has_closing_pools());
             result?;
             Ok(call.deferred)
         });

@@ -74,10 +74,10 @@ mod bootstrap {
             .device
             .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
             .map_err(fault)?;
-        guest.shaders.initialize_live(&root, guest.device.caps())?;
-        guest
-            .commands
-            .initialize_pipelines(&mut guest.shaders, &root);
+        let shaders = std::sync::Arc::get_mut(&mut guest.shaders)
+            .expect("shaders shared before initialization");
+        shaders.initialize_live(&root, guest.device.caps())?;
+        guest.commands.initialize_pipelines(shaders, &root);
         Ok(root)
     }
 
@@ -97,7 +97,6 @@ mod bootstrap {
                     shader::native::compiler_identity()
                 );
             }
-            guest.shaders.start_shader_lead(&root, guest.device.caps());
             if let Some(scene) = scene {
                 guest.scene = Some(native_scene::State::new(
                     &mut guest.device,
@@ -121,8 +120,6 @@ mod guest_commands;
 mod guest_memory;
 mod guest_shaders;
 pub(crate) mod native_backend;
-pub(crate) mod native_guard;
-pub(crate) use native_backend::{admit_cpu_ranges, admit_cpu_write_ranges, admit_svc_cpu_ranges};
 mod native_scene;
 mod native_window;
 mod progress {
@@ -145,7 +142,6 @@ use access::state;
 mod procs;
 pub(crate) use guest_commands::Worker as NativeQueueWorker;
 pub(crate) use guest_shaders::startup_shader_worker;
-pub(crate) use native_backend::admit_host_cpu_ranges;
 pub(crate) use progress::Progress;
 mod sdk {
     use super::{fault, name, run, state};
@@ -328,18 +324,15 @@ pub(super) fn write(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
 fn name<'a>(
     address: u64,
     bytes: &'a mut [u8; 128],
-    cpu: &mut cpu::Cpu,
+    _cpu: &mut cpu::Cpu,
 ) -> Result<&'a str, BootFault> {
     let mut offset = 0;
     while offset < bytes.len() {
         let Some(position) = address.checked_add(offset as u64) else {
             break;
         };
-        // Read only the reached page. The procedure lookup owns no SDK state
-        // while visibility is published, and never observes a page beyond NUL.
         let page_left = memory::PAGE_SIZE - (position % memory::PAGE_SIZE);
         let end = (offset + page_left as usize).min(bytes.len());
-        admit_cpu_ranges(cpu, &[(position, (end - offset) as u64)])?;
         let chunk = &mut bytes[offset..end];
         active::with_space(|space| space.read(memory::GuestAddr::new(position), chunk))
             .map_err(|detail| BootFault::Memory { detail })?;

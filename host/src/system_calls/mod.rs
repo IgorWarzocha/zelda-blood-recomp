@@ -126,10 +126,9 @@ mod mem {
     use memory::GuestAddr;
 
     pub(super) fn read<const N: usize>(
-        cpu: &mut cpu::Cpu,
+        _cpu: &mut cpu::Cpu,
         addr: u64,
     ) -> Result<[u8; N], BootFault> {
-        crate::graphics::admit_cpu_ranges(cpu, &[(addr, N as u64)])?;
         active::with_space(|space| {
             let mut bytes = [0; N];
             space.read(GuestAddr::new(addr), &mut bytes)?;
@@ -149,8 +148,7 @@ mod mem {
         .map_err(|detail| BootFault::Memory { detail })
     }
 
-    pub(super) fn write(cpu: &mut cpu::Cpu, addr: u64, bytes: &[u8]) -> Result<(), BootFault> {
-        crate::graphics::admit_cpu_write_ranges(cpu, &[(addr, bytes.len() as u64)])?;
+    pub(super) fn write(_cpu: &mut cpu::Cpu, addr: u64, bytes: &[u8]) -> Result<(), BootFault> {
         active::with_space(|space| space.write(GuestAddr::new(addr), bytes))
             .map_err(|detail| BootFault::Memory { detail })
     }

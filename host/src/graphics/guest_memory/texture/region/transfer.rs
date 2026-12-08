@@ -112,7 +112,22 @@ impl Raw {
         let readback = if sources.is_empty() {
             None
         } else {
-            resources.prepare_texel_read(device, &sources, None)?;
+            let aliases = &resources.aliases;
+            device
+                .record_direct(|r| {
+                    for s in &self.spans {
+                        if s.pool.source.is_none() {
+                            aliases
+                                .sync_pool_range_to_raw(r, s.pool.serial, s.offset..s.offset + s.bytes)
+                                .map_err(|_| nvn::Error::Address(s.offset))?;
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(fault)?;
+            if let Some(sub) = device.flush_direct_if_pending().map_err(fault)? {
+                device.wait(&sub).map_err(fault)?;
+            }
             Some(device.begin_read_physical_ranges(&sources).map_err(fault)?)
         };
         Ok(RawRead {
@@ -174,13 +189,6 @@ impl Resources {
         let raw = needs_raw
             .then(|| Raw::resolve(self, &texture, &region))
             .transpose()?;
-        let operands = raw
-            .iter()
-            .flat_map(|r| r.cpu_ranges())
-            .chain(rows.iter().copied());
-        if self.observe_spans(call, operands, true)? {
-            return Ok(());
-        }
         if write {
             let packed = read_cpu_rows(&rows, region.bytes()?)?;
             let raw = raw.unwrap();
@@ -188,8 +196,8 @@ impl Resources {
             let gpu = raw.device_writes(&sorted)?;
             let surface = texture.texel_destination(device, region.covers_all(&texture))?;
             let uploads = uploads(&region, aspects, &packed)?;
-            let work = device
-                .compile(|r| {
+            device
+                .record_direct(|r| {
                     for (range, bytes) in &gpu {
                         r.upload_physical(range, bytes)?;
                     }
@@ -197,11 +205,22 @@ impl Resources {
                 })
                 .map_err(fault)?;
             raw.write_cpu(&sorted)?;
-            self.submit_texels(device, work)?;
+            device.flush_direct().map_err(fault)?;
+            self.aliases.note_image_write(&surface);
         } else if read {
             if let Some(surface) = surface {
                 let regions = region.regions(aspects);
-                self.prepare_texel_read(device, &[], Some((&surface, &regions)))?;
+                let aliases = &self.aliases;
+                device
+                    .record_direct(|r| {
+                        aliases
+                            .prepare_image_use(r, &surface, false)
+                            .map_err(|_| nvn::Error::Address(0))
+                    })
+                    .map_err(fault)?;
+                if let Some(sub) = device.flush_direct_if_pending().map_err(fault)? {
+                    device.wait(&sub).map_err(fault)?;
+                }
                 let readback = device
                     .begin_read_texture_regions(&surface, &regions)
                     .map_err(fault)?;
@@ -225,15 +244,23 @@ impl Resources {
             }
         } else {
             let raw = raw.unwrap();
-            // Cache operations have no CPU observer if the selected backing
-            // has no CPU mapping. Reading through ReadTexels remains supported.
             if raw.cpu_ranges().next().is_none() {
                 return Ok(());
             }
             if inverse {
                 if let Some(surface) = surface {
                     let regions = region.regions(aspects);
-                    self.prepare_texel_read(device, &[], Some((&surface, &regions)))?;
+                    let aliases = &self.aliases;
+                    device
+                        .record_direct(|r| {
+                            aliases
+                                .prepare_image_use(r, &surface, false)
+                                .map_err(|_| nvn::Error::Address(0))
+                        })
+                        .map_err(fault)?;
+                    if let Some(sub) = device.flush_direct_if_pending().map_err(fault)? {
+                        device.wait(&sub).map_err(fault)?;
+                    }
                     let readback = device
                         .begin_read_texture_regions(&surface, &regions)
                         .map_err(fault)?;
@@ -254,10 +281,11 @@ impl Resources {
                 let packed = raw.decode(&staged.sorted);
                 let surface = texture.texel_destination(device, region.covers_all(&texture))?;
                 let uploads = uploads(&region, aspects, &packed)?;
-                let work = device
-                    .compile(|r| r.upload_texture_regions(&surface, &uploads))
+                device
+                    .record_direct(|r| r.upload_texture_regions(&surface, &uploads))
                     .map_err(fault)?;
-                self.submit_texels(device, work)?;
+                device.flush_direct().map_err(fault)?;
+                self.aliases.note_image_write(&surface);
             }
         }
         Ok(())

@@ -50,6 +50,7 @@ pub(crate) struct Installed {
     pub set: vk::DescriptorSetLayout,
     pub bindings: BTreeMap<u32, BindingLayout>,
     pub reads_sampled_images: bool,
+    pub sampled_stages: vk::PipelineStageFlags2,
     pub point: vk::PipelineBindPoint,
     pub stages: vk::ShaderStageFlags,
     pub dynamic_vertex_input: bool,
@@ -84,6 +85,21 @@ impl Pipeline {
     /// pending or failed; the consumer must observe the original verdict.
     pub fn installed(&self) -> bool {
         matches!(self.0.executable.get(), Some(Ok(_)))
+    }
+
+    /// Pre-validate `draw` against this graphics pipeline on preparation workers.
+    pub fn validate_draw(&self, draw: &crate::Draw) -> Result<(), Error> {
+        let installed = &self.0;
+        let output = installed
+            .output
+            .as_ref()
+            .ok_or(Error::Invalid("graphics draw requires graphics pipeline"))?;
+        draw.check()?;
+        output.check(draw, installed)?;
+        if let Some((decl, values)) = installed.raster_values.zip(draw.raster_values.as_ref()) {
+            decl.check(values, &installed.ctx.caps)?;
+        }
+        Ok(())
     }
 }
 impl Device {
@@ -211,9 +227,43 @@ impl PipelineCompiler {
         } else {
             sets_layout(ctx, &slots, stages)?
         };
-        let reads_sampled_images = slots
+        let mut sampled_stages = vk::PipelineStageFlags2::empty();
+        let all_shaders = crate::texture::shader_stages(&ctx.caps);
+        let stage_map = [
+            (vk::ShaderStageFlags::VERTEX, vk::PipelineStageFlags2::VERTEX_SHADER),
+            (
+                vk::ShaderStageFlags::TESSELLATION_CONTROL,
+                vk::PipelineStageFlags2::TESSELLATION_CONTROL_SHADER,
+            ),
+            (
+                vk::ShaderStageFlags::TESSELLATION_EVALUATION,
+                vk::PipelineStageFlags2::TESSELLATION_EVALUATION_SHADER,
+            ),
+            (vk::ShaderStageFlags::GEOMETRY, vk::PipelineStageFlags2::GEOMETRY_SHADER),
+            (vk::ShaderStageFlags::FRAGMENT, vk::PipelineStageFlags2::FRAGMENT_SHADER),
+            (vk::ShaderStageFlags::COMPUTE, vk::PipelineStageFlags2::COMPUTE_SHADER),
+            (vk::ShaderStageFlags::TASK_EXT, vk::PipelineStageFlags2::TASK_SHADER_EXT),
+            (vk::ShaderStageFlags::MESH_EXT, vk::PipelineStageFlags2::MESH_SHADER_EXT),
+        ];
+        for b in slots
             .values()
-            .any(|b| b.kind == vk::DescriptorType::SAMPLED_IMAGE);
+            .filter(|b| b.kind == vk::DescriptorType::SAMPLED_IMAGE)
+        {
+            if b.stages.contains(vk::ShaderStageFlags::ALL) {
+                sampled_stages |= all_shaders;
+            } else {
+                if b.stages.contains(vk::ShaderStageFlags::ALL_GRAPHICS) {
+                    sampled_stages |= all_shaders & !vk::PipelineStageFlags2::COMPUTE_SHADER;
+                }
+                for &(src, dst) in &stage_map {
+                    if b.stages.contains(src) {
+                        sampled_stages |= dst;
+                    }
+                }
+            }
+        }
+        sampled_stages &= all_shaders;
+        let reads_sampled_images = !sampled_stages.is_empty();
         Ok(Pipeline(Arc::new(Installed {
             heap,
             ctx: ctx.clone(),
@@ -222,6 +272,7 @@ impl PipelineCompiler {
             set,
             bindings: slots,
             reads_sampled_images,
+            sampled_stages,
             point,
             stages,
             dynamic_vertex_input,

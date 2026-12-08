@@ -12,23 +12,11 @@ impl super::HostMap {
     }
 
     pub fn decommit(&mut self, addr: u64, len: u64) -> Result<(), Fail> {
-        if self.guarded(addr, len) {
-            return Err(Fail { addr, size: len });
-        }
         if self.pinned_overlap(addr, len) {
             return Err(Fail { addr, size: len });
         }
         let (index, start, count) = self.find_span(addr, len)?;
-        self.preserve_cpu_generations(addr, len)?;
-        self.maps[index].change_cpu_topology();
-        self.harvest(index, addr, len)?;
-        // MADV_DONTNEED can discard bytes even if the following mprotect
-        // fails. Invalidate observations before that first destructive call.
-        self.maps[index].cpu_written_range(start, count);
-        // Drain/exclude fast readers before fallocate/madvise/mprotect.
-        if let Some(guard) = self.cpu_guard() {
-            guard.remove_fast_region(addr, addr + len);
-        }
+        self.fast_regions.remove_region(addr, addr + len);
         let ptr = addr as *mut c_void;
         let bytes = len as usize;
         if let Some(backing) = &self.maps[index].shared {
@@ -36,14 +24,11 @@ impl super::HostMap {
                 .discard(addr - self.maps[index].addr, len)
                 .map_err(|_| Fail { addr, size: len })?;
         }
-        // `madvise` then `mprotect`, and skip the protect when the advice fails.
         let advice = unsafe { madvise(ptr, bytes, MADV_DONTNEED) };
         if advice != 0 || unsafe { mprotect(ptr, bytes, PROT_NONE) } != 0 {
             return Err(Fail { addr, size: len });
         }
-        let mapping = &mut self.maps[index];
-        mapping.state.set(start, count, ST_RESERVED);
-        mapping.set_dirty(start, count, false);
+        self.maps[index].state.set(start, count, ST_RESERVED);
         Ok(())
     }
 
@@ -60,41 +45,39 @@ impl super::HostMap {
         if len == 0 {
             return Ok(());
         }
-        if self.guarded(addr, len) {
-            return Err(Fail { addr, size: len });
-        }
         if state != ST_RW && self.pinned_overlap(addr, len) {
             return Err(Fail { addr, size: len });
         }
         let (index, start, count) = self.find_span(addr, len)?;
-        self.maps[index].change_cpu_topology();
-        self.harvest(index, addr, len)?;
-        if state != ST_RW
-            && let Some(guard) = self.cpu_guard()
-        {
-            guard.remove_fast_region(addr, addr + len);
+        if state != ST_RW {
+            self.fast_regions.remove_region(addr, addr + len);
         }
         if unsafe { mprotect(addr as *mut c_void, len as usize, prot) } != 0 {
             return Err(Fail { addr, size: len });
         }
         self.maps[index].state.set(start, count, state);
         self.sync_fast_region_state(index, addr, len, state);
-        // Permission/remap changes invalidate old observations, even if the
-        // bytes happen to be unchanged. Account stores before re-arming so a
-        // native store racing this transition cannot resurrect an old stamp.
-        self.mark_cpu_dirty(addr, len);
-        if self.maps[index].native {
-            self.native_watch
-                .as_ref()
-                .expect("registered native write watch")
-                .arm(addr, len)
-                .map_err(|error| {
-                    let mapping = &mut self.maps[index];
-                    mapping.watch_failed = true;
-                    eprintln!("memory: write watch re-arm {addr:#x}+{len:#x} failed: {error}");
-                    Fail { addr, size: len }
-                })?;
-        }
         Ok(())
+    }
+
+    pub(crate) fn pinned_overlap(&self, addr: u64, len: u64) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let Some(end) = addr.checked_add(len) else {
+            return true;
+        };
+        for index in self.overlapping_maps(addr, end) {
+            let mapping = &self.maps[index];
+            let Some(shared) = &mapping.shared else {
+                continue;
+            };
+            let lo = addr.max(mapping.addr);
+            let hi = end.min(mapping.addr + mapping.len);
+            if lo < hi && shared.pinned_overlap(lo - mapping.addr, hi - lo) {
+                return true;
+            }
+        }
+        false
     }
 }

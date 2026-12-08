@@ -4,7 +4,6 @@ mod prefix;
 use crate::{Error, allocation::Buffer, context::Context};
 use ash::vk;
 pub(crate) use bank::Bank;
-pub(crate) use prefix::{Prefix, Prefixes};
 use std::{
     collections::VecDeque,
     ptr::NonNull,

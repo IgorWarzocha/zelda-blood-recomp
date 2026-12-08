@@ -17,14 +17,14 @@ impl Default for Primitive {
         }
     }
 }
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Key {
     rows: [u64; 16],
     selector: Selector,
     samples: vk::SampleCountFlags,
     mask: bool,
 }
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(in crate::graphics::guest_commands) struct Rates {
     last: Option<(Key, Primitive, [u32; 16])>,
 }
@@ -35,7 +35,7 @@ pub(super) fn selector(stages: &pipelines::StageSet<Arc<StagePacket>>) -> Select
 impl Rates {
     pub(super) fn prepare(
         &mut self,
-        device: &mut Device,
+        device: &nvn::Preparation,
         graphics: &dyn GraphicsRead,
         assembly: &Assembly,
         samples: vk::SampleCountFlags,

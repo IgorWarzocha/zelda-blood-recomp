@@ -33,8 +33,6 @@ fn identity(cpu: &mut cpu::Cpu, index: usize) -> Result<(), BootFault> {
         cpu.x[0] = 0xf601;
         return Ok(());
     }
-    let output = cpu.x[0];
-    super::admit_cpu_write_ranges(cpu, &[(output, 8)])?;
     write(cpu.x[0], &identities[index].to_le_bytes())?;
     cpu.x[0] = 0;
     Ok(())
@@ -88,8 +86,6 @@ pub(super) extern "C" fn vsync(cpu: *mut cpu::Cpu) {
 pub(super) extern "C" fn hdr_status(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         if cpu.x[0] != 0 {
-            let output = cpu.x[0];
-            super::admit_cpu_write_ranges(cpu, &[(output, 1)])?;
             write(cpu.x[0], &[0])?;
         }
         cpu.x[0] = 0;
@@ -99,8 +95,6 @@ pub(super) extern "C" fn hdr_status(cpu: *mut cpu::Cpu) {
 pub(super) extern "C" fn paper_white(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         if cpu.x[0] != 0 {
-            let output = cpu.x[0];
-            super::admit_cpu_write_ranges(cpu, &[(output, 2)])?;
             write(cpu.x[0], &203u16.to_le_bytes())?;
         }
         cpu.x[0] = 0;

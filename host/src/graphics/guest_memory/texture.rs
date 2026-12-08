@@ -5,7 +5,7 @@ mod region;
 mod sharing;
 pub(super) mod view;
 
-use super::{pool::Pool, residency, *};
+use super::{aliases, pool::Pool, *};
 use nvn::guest_layout::{self as layout, Layout, TexDesc};
 use std::sync::{
     Arc,
@@ -129,7 +129,7 @@ pub(in crate::graphics) struct TextureObjects {
     shared: Arc<std::sync::Mutex<sharing::Cache>>,
     serial: Arc<AtomicU64>,
     external_epoch: Arc<AtomicU64>,
-    registry: residency::Registry,
+    aliases: aliases::Registry,
 }
 
 impl TextureObjects {
@@ -138,14 +138,14 @@ impl TextureObjects {
         shared: Arc<std::sync::Mutex<sharing::Cache>>,
         serial: Arc<AtomicU64>,
         external_epoch: Arc<AtomicU64>,
-        registry: residency::Registry,
+        aliases: aliases::Registry,
     ) -> Self {
         Self {
             objects,
             shared,
             serial,
             external_epoch,
-            registry,
+            aliases,
         }
     }
 
@@ -210,7 +210,7 @@ struct Texture {
     external_epoch: u64,
     needs_storage: AtomicBool,
     image: std::sync::Mutex<image::State>,
-    registry: residency::Registry,
+    aliases: aliases::Registry,
 }
 
 #[derive(Clone)]
@@ -252,8 +252,8 @@ impl TextureBinding {
         self.owner.pool.serial
     }
 
-    pub(super) fn registry(&self) -> &residency::Registry {
-        &self.owner.registry
+    pub(super) fn aliases(&self) -> &aliases::Registry {
+        &self.owner.aliases
     }
 
     pub(super) fn same_descriptor(&self, other: &Self) -> bool {
@@ -287,7 +287,7 @@ impl Resources {
             self.textures.shared.clone(),
             self.textures.serial.clone(),
             self.textures.external_epoch.clone(),
-            self.images.clone(),
+            self.aliases.clone(),
         )
     }
 

@@ -6,9 +6,9 @@ pub(in crate::graphics) use authored::AuthoredTarget;
 pub(in crate::graphics::guest_commands) use live::Demand;
 
 use super::{
-    Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, VertexLayout, fault,
-    guest_shaders, raster,
+    Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, VertexLayout, fault, raster,
 };
+use crate::graphics::guest_shaders;
 use crate::graphics::pipeline_work::Words;
 use nvn::{
     BindingLayout, Device, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler, abi as vk,
@@ -26,7 +26,7 @@ use std::{
 
 /// Retained executable slots: vertex, fragment, task, mesh. Unlike guest
 /// registers these contain only stages actually consumed by the launch.
-pub(super) type StageSet<T> = [Option<T>; 4];
+pub(in crate::graphics::guest_commands) type StageSet<T> = [Option<T>; 4];
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -525,7 +525,7 @@ impl Cache {
     #[allow(clippy::too_many_arguments)]
     pub fn live(
         &self,
-        device: &crate::graphics::native_backend::Preparation,
+        device: &nvn::Preparation,
         graphics: &dyn GraphicsRead,
         modes: DeviceModes,
         topology: vk::PrimitiveTopology,
@@ -535,7 +535,6 @@ impl Cache {
         assembly: &Assembly,
         scene_enabled: bool,
         rate: vk::FragmentShadingRateCombinerOpKHR,
-        template_state: Option<&std::sync::Mutex<super::template::State>>,
     ) -> Result<DrawPipeline, BootFault> {
         let artifacts = assembly
             .stages
@@ -608,35 +607,6 @@ impl Cache {
                 original: pipeline,
                 composite,
             });
-        }
-        if let Some(state_lock) = template_state {
-            let guard = state_lock.lock().unwrap();
-            if let Some(pipeline) = guard.pipeline.matches_borrowed(
-                &stages,
-                &assembly.schema,
-                fetch,
-                &attachments.formats,
-                &fixed,
-            ) {
-                let hit = pipeline.clone();
-                let key = guard.pipeline.last.as_ref().unwrap().0.clone();
-                drop(guard);
-                THREAD_PIPELINES.with(|cell| {
-                    let mut cache = cell.borrow_mut();
-                    cache.ensure_init();
-                    let old = cache.entries[base].replace(ThreadPipelineEntry {
-                        cache_ptr,
-                        hash,
-                        key,
-                        pipeline: hit.clone(),
-                    });
-                    cache.entries[base + 1] = old;
-                });
-                return Ok(DrawPipeline {
-                    original: hit,
-                    composite,
-                });
-            }
         }
         let key = Key {
             stages,
@@ -716,13 +686,6 @@ impl Cache {
             }
             installed.pipeline.clone()
         };
-        if let Some(state_lock) = template_state {
-            state_lock
-                .lock()
-                .unwrap()
-                .pipeline
-                .install(key.clone(), pipeline.clone());
-        }
         THREAD_PIPELINES.with(|cell| {
             let mut cache = cell.borrow_mut();
             cache.ensure_init();

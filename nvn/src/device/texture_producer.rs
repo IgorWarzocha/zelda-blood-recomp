@@ -152,6 +152,14 @@ struct Lane {
 }
 
 impl Seeds {
+    pub(crate) fn family(&self) -> u32 {
+        self.family
+    }
+
+    pub(crate) fn timeline_semaphore(&self) -> vk::Semaphore {
+        self.timeline.semaphore
+    }
+
     pub(crate) fn new(ctx: &Arc<Context>, graphics: Arc<Timeline>) -> Result<Self, Error> {
         Ok(Self {
             packed: capture::Bank::default(),

@@ -27,23 +27,6 @@ impl Preparation {
         ))
     }
 
-    pub fn prepare_shader_data(
-        &self,
-        len: usize,
-        writable: bool,
-        pool: Option<&crate::RecordingPool>,
-        produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
-    ) -> Result<PhysicalSlice, Error> {
-        let span = self.0.shader_data.reserve(self.context(), len)?;
-        let prepared = if let Some(pool) = pool {
-            pool.data(span.clone(), produce)?
-        } else {
-            crate::program::shader_data::initialize(&span, produce)?;
-            None
-        };
-        Ok(PhysicalSlice::prepared(span, writable, prepared))
-    }
-
     pub fn capture_upload<E>(
         &self,
         len: usize,
@@ -78,6 +61,18 @@ impl Preparation {
         Ok(PhysicalSlice::draw_operand(
             self.0.shader_data.capture(self.context(), bytes)?,
         ))
+    }
+
+    pub fn fill_draw_operand<E>(
+        &self,
+        len: usize,
+        error: impl Fn(Error) -> E,
+        fill: impl for<'a> FnOnce(&'a mut [std::mem::MaybeUninit<u8>]) -> Result<&'a [u8], E>,
+    ) -> Result<PhysicalSlice, E> {
+        self.0
+            .shader_data
+            .fill(self.context(), len, error, fill)
+            .map(PhysicalSlice::draw_operand)
     }
 
     /// Assign a lane only for an actual retained packet, never for prediction.

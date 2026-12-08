@@ -1,79 +1,31 @@
+//! Six logical NVN queues backed by one native Vulkan device queue.
 use super::{
-    BootFault, Call, DeviceRef, GuestDevice, List, State, add, fault,
-    list::Context,
-    schedule::{self, Work},
+    BootFault, Call, DeviceRef, GuestDevice, State, add,
+    capture::RecordedList,
+    executor::{self, Cursor, ExecState, StepOutcome},
+    fault,
     sync::{self, Issue, SyncPoint},
 };
-use crate::active;
+use crate::{
+    active,
+    graphics::{
+        native_backend::SharedDevice,
+        native_scene::Marker,
+        native_window::PresentJob,
+    },
+    map::SharedSpace,
+};
+use platform::fast_hash::{FastHashMap, FastHashSet};
+use smallvec::SmallVec;
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
-mod actor {
-    //! Queue continuations borrow the same reusable products for runnable actions.
-    use super::super::list::Caches;
-    use super::*;
-    use crate::graphics::native_backend::{SharedDevice, lock_preparation_device};
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[derive(Clone)]
-    pub(in crate::graphics) struct PreparationActor {
-        pub(in crate::graphics::guest_commands) caches: Arc<Caches>,
-        pub(super) records: Arc<nvn::RecordingPool>,
-        pub(super) scene_enabled: bool,
-        frozen: Arc<AtomicBool>,
-    }
-
-    impl PreparationActor {
-        pub(in crate::graphics) fn new(
-            owner: &SharedDevice,
-            frozen: Arc<AtomicBool>,
-        ) -> Result<Self, BootFault> {
-            let mut guest = lock_preparation_device(owner, "prepare_start")?;
-            let scene_enabled = guest.scene.is_some();
-            let preparation = guest.device.preparation();
-            let state = &mut guest.commands;
-            if state.recording_pool.is_none() {
-                let wake = state.wake.clone();
-                state.recording_pool = Some(Arc::new(
-                    nvn::RecordingPool::start(&preparation, move || wake.notify())
-                        .map_err(fault)?,
-                ));
-            }
-            let records = state.recording_pool.as_ref().unwrap().clone();
-            state.render_demand = state.render.demand();
-            let render = std::mem::take(&mut state.render);
-            let shaders = guest.shaders.take_preparation();
-            Ok(Self {
-                caches: Arc::new(Caches { render, shaders }),
-                records,
-                scene_enabled,
-                frozen,
-            })
-        }
-
-        pub(in crate::graphics) fn frozen(&self) -> bool {
-            self.frozen.load(Ordering::Acquire)
-        }
-
-        /// Nonjoining close after native issue retires. Original owner drops join
-        /// entered jobs after suspended continuations release their receipts.
-        pub(in crate::graphics) fn cancel(&self) {
-            self.caches.shaders.cancel_compilation();
-            self.caches.render.cancel_preparation();
-        }
-    }
-}
-pub(in crate::graphics) use actor::PreparationActor;
-mod reservation;
-mod stream;
-pub(super) use reservation::{IssueSpan, Published, ReadyRun, Reservation};
-pub(in crate::graphics) use stream::{Accepted, Cancellation};
 
 #[derive(Clone, Default)]
 pub(in crate::graphics) struct PresentInbox {
-    entries: Arc<Mutex<Vec<(u64, super::super::native_window::PresentJob, Issue)>>>,
-    live_queues: Arc<std::sync::RwLock<platform::fast_hash::FastHashSet<u64>>>,
+    entries: Arc<Mutex<Vec<(u64, PresentJob, Issue)>>>,
+    live_queues: Arc<RwLock<FastHashSet<u64>>>,
 }
 
 impl PresentInbox {
@@ -84,172 +36,457 @@ impl PresentInbox {
             .contains(&address)
     }
 
-    pub(in crate::graphics) fn push(
-        &self,
-        address: u64,
-        job: super::super::native_window::PresentJob,
-        end: Issue,
-    ) -> Result<(), BootFault> {
+    pub(in crate::graphics) fn push(&self, address: u64, job: PresentJob, end: Issue) {
         self.entries
             .lock()
-            .map_err(|_| fault("NVN present inbox poisoned"))?
+            .unwrap_or_else(|e| e.into_inner())
             .push((address, job, end));
-        Ok(())
     }
 
-    fn register_queue(&self, address: u64) {
+    pub(super) fn register_queue(&self, address: u64) {
         self.live_queues
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(address);
     }
 
-    fn unregister_queue(&self, address: u64) {
+    pub(super) fn unregister_queue(&self, address: u64) {
         self.live_queues
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&address);
     }
 
-    fn take(
-        &self,
-    ) -> Result<Vec<(u64, super::super::native_window::PresentJob, Issue)>, BootFault> {
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| fault("NVN present inbox poisoned"))?;
-        if entries.is_empty() {
-            return Ok(Vec::new());
+    pub(super) fn take_all(&self) -> Vec<(u64, PresentJob, Issue)> {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *entries)
+    }
+}
+
+pub(super) enum Work {
+    Submit {
+        cursor: Cursor,
+        deferred: FastHashMap<u64, u64>,
+        end: Issue,
+    },
+    PostMarker {
+        marker: Marker,
+    },
+    Wait {
+        source: Issue,
+        end: Issue,
+    },
+    WaitHost {
+        receipt: nvn::Submission,
+    },
+    Present {
+        job: PresentJob,
+        end: Issue,
+    },
+}
+
+impl Work {
+    pub(super) fn end(&self) -> Option<&Issue> {
+        match self {
+            Self::Submit { end, .. } | Self::Wait { end, .. } | Self::Present { end, .. } => {
+                Some(end)
+            }
+            Self::PostMarker { .. } | Self::WaitHost { .. } => None,
         }
-        Ok(std::mem::take(&mut *entries))
     }
 }
 
 pub(super) struct Queue {
-    samples: Option<nvn::Samples>,
-    pub(super) address: u64,
-    pub(super) tail: Option<nvn::Submission>,
-    pub(super) identity: u32,
-    device: DeviceRef,
-    command_bytes: u64,
-    control_bytes: u64,
-    context: Arc<Mutex<Context>>,
-    pub(super) engine: u8,
-    pub(super) work: VecDeque<Work>,
-    pub(super) event_wait: schedule::DelayedWait,
-}
-
-/// A weak original context owner distinguishes queue incarnations without
-/// retaining the queued work or treating a diagnostic number as permission.
-pub(super) struct SelectedQueue(std::sync::Weak<Mutex<Context>>);
-
-impl Queue {
-    pub(super) fn selection(&self) -> SelectedQueue {
-        SelectedQueue(Arc::downgrade(&self.context))
-    }
-
-    pub(super) fn selected_by(&self, selected: &SelectedQueue) -> bool {
-        std::ptr::eq(Arc::as_ptr(&self.context), selected.0.as_ptr())
-    }
-}
-
-impl State {
-    fn queue(&self, queue: u64) -> Result<&Queue, BootFault> {
-        self.queues
-            .get(&queue)
-            .ok_or_else(|| fault(("invalid NVN queue", queue)))
-    }
-    fn sync(&self, sync: u64) -> Result<&SyncPoint, BootFault> {
-        self.syncs
-            .get(&sync)
-            .ok_or_else(|| fault(("invalid NVN sync", sync)))
-    }
-    pub(in crate::graphics) fn drain_present_inbox(&mut self) -> Result<(), BootFault> {
-        let entries = self.present_inbox.take()?;
-        for (address, job, end) in entries {
-            self.enqueue_present(address, job, end)?;
-        }
-        Ok(())
-    }
-
-    pub(in crate::graphics) fn wake_handle(&self) -> Arc<crate::native_threads::Wake> {
-        self.wake.clone()
-    }
-
-    pub(crate) fn queue_tail(&self, queue: u64) -> Result<Option<nvn::Submission>, BootFault> {
-        let q = self.queue(queue)?;
-        if !q.work.is_empty() || self.batch.has_queue(queue) {
-            return Err(fault("NVN queue has an unissued logical suffix"));
-        }
-        Ok(q.tail.clone())
-    }
-
-    pub(crate) fn record_present_copy(
-        &mut self,
-        queue: u64,
-        copy: nvn::Submission,
-    ) -> Result<(), BootFault> {
-        self.drain_present_inbox()?;
-        let has_batch = self.batch.has_queue(queue);
-        let q = self
-            .queues
-            .get_mut(&queue)
-            .ok_or_else(|| fault("invalid NVN present queue"))?;
-        if !q.work.is_empty() || has_batch {
-            return Err(fault("NVN present before unissued commands"));
-        }
-        q.tail = Some(copy);
-        Ok(())
-    }
-
-    pub(crate) fn sync_fence(&mut self, sync: u64, issue: Issue) -> Result<(), BootFault> {
-        self.sync(sync)?.fence(issue)
-    }
-
-    pub(in crate::graphics) fn enqueue_present(
-        &mut self,
-        address: u64,
-        job: super::super::native_window::PresentJob,
-        end: Issue,
-    ) -> Result<(), BootFault> {
-        let queue = self
-            .queues
-            .get_mut(&address)
-            .ok_or_else(|| fault(("invalid NVN present queue", address)))?;
-        platform::frame_trace::event(
-            "nvn_queued_present",
-            format_args!(
-                "edge=admit queue_identity={} issue={} predecessors={}",
-                queue.identity,
-                end.trace_key(),
-                queue.work.len()
-            ),
-        );
-        queue.work.push_back(Work::Present {
-            job: Some(Box::new(job)),
-            end,
-        });
-        self.pending.insert(address);
-        self.wake.notify();
-        Ok(())
-    }
-
-    pub(crate) fn defer_queue_issue(
-        &self,
-        call: &mut Call<'_>,
-        address: u64,
-    ) -> Result<bool, BootFault> {
-        if let Some(work) = self.queue(address)?.work.back() {
-            work.end().defer_issue(call)?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
+    pub samples: Option<nvn::Samples>,
+    pub address: u64,
+    pub device: DeviceRef,
+    pub identity: u32,
+    pub tail: Option<nvn::Submission>,
+    pub command_bytes: u64,
+    pub control_bytes: u64,
+    pub exec: ExecState,
+    pub work: VecDeque<Work>,
 }
 
 pub(super) fn fence_parameters(condition: u64, flags: u64) -> Result<(), BootFault> {
     if condition > 1 || flags & !1 != 0 {
-        return Err(fault(("invalid NVN fence parameters", condition, flags)));
+        return Err(fault((
+            "unsupported NVN fence sync parameters",
+            condition,
+            flags,
+        )));
+    }
+    Ok(())
+}
+
+/// Resolve submitted command list handles and snapshot `*Deferred` pointers
+/// outside `owners.gpu`.
+pub(in crate::graphics) fn submit_shared(
+    lists: &super::ListMap,
+    call: &Call<'_>,
+) -> Result<(SmallVec<[Arc<RecordedList>; 8]>, FastHashMap<u64, u64>), BootFault> {
+    let selected = super::handles_from_map(lists, call)?;
+    let mut deferred = FastHashMap::default();
+    for list in &selected {
+        for &addr in &list.deferred_addrs {
+            deferred.entry(addr).or_insert_with(|| 0);
+        }
+    }
+    if !deferred.is_empty() {
+        for (addr, dst) in &mut deferred {
+            *dst = u64::from_le_bytes(call.read_array::<8>(*addr)?);
+        }
+    }
+    Ok((selected, deferred))
+}
+
+pub(in crate::graphics) fn enqueue_submit(
+    guest: &mut GuestDevice,
+    queue_addr: u64,
+    lists: SmallVec<[Arc<RecordedList>; 8]>,
+    deferred: FastHashMap<u64, u64>,
+) -> Result<(), BootFault> {
+    let queue = guest.commands.queue_mut(queue_addr)?;
+    let mut cmd_bytes = 0u64;
+    let mut ctrl_bytes = 0u64;
+    for list in &lists {
+        if !queue.device.same_device(&list.device) {
+            return Err(fault("NVN submitted command list belongs to another device"));
+        }
+        cmd_bytes = add(cmd_bytes, list.command_bytes)?;
+        if list.control.is_some() {
+            ctrl_bytes = add(ctrl_bytes, 64)?;
+        }
+    }
+    queue.command_bytes = add(queue.command_bytes, cmd_bytes)?;
+    queue.control_bytes = add(queue.control_bytes, ctrl_bytes)?;
+    if !lists.is_empty() {
+        let end = Issue::pending();
+        queue.work.push_back(Work::Submit {
+            cursor: Cursor::new(lists),
+            deferred,
+            end,
+        });
+        guest.commands.wake.notify();
+    }
+    Ok(())
+}
+
+pub(super) enum PumpStatus {
+    Drained,
+    Waiting {
+        gpu_or_event: bool,
+        wait_receipt: Option<nvn::Submission>,
+    },
+    Yielded,
+}
+
+pub(super) fn pump_queues(
+    guest: &mut GuestDevice,
+    space: &SharedSpace,
+    owner: Option<&SharedDevice>,
+) -> Result<PumpStatus, BootFault> {
+    guest.commands.drain_present_inbox()?;
+    if guest.resources.aliases().has_linear_r8()
+        && guest.commands.queues.values().any(|q| !q.work.is_empty())
+    {
+        let uploads = guest
+            .resources
+            .aliases()
+            .collect_changed_linear_r8(space)?;
+        if !uploads.is_empty() {
+            guest
+                .device
+                .record_direct(|rec| {
+                    for (surface, region, bytes) in &uploads {
+                        rec.upload_texture_regions(
+                            surface,
+                            &[nvn::TextureRegionUpload {
+                                region: *region,
+                                bytes,
+                            }],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .map_err(fault)?;
+        }
+    }
+    let addrs: SmallVec<[u64; 8]> = guest.commands.queues.keys().copied().collect();
+    let mut any_waiting = false;
+    let mut gpu_or_event = false;
+    let mut wait_receipt: Option<nvn::Submission> = None;
+
+    for _round in 0..64usize {
+        let mut round_progress = false;
+        any_waiting = false;
+        gpu_or_event = false;
+        wait_receipt = None;
+
+        for &addr in &addrs {
+            if owner.is_some_and(|o| o.has_gpu_waiters()) {
+                return Ok(PumpStatus::Yielded);
+            }
+            let Some(mut queue) = guest.commands.queues.remove(&addr) else {
+                continue;
+            };
+            let step_result: Result<(), BootFault> = (|| {
+                while let Some(front) = queue.work.pop_front() {
+                    if owner.is_some_and(|o| o.has_gpu_waiters()) {
+                        queue.work.push_front(front);
+                        return Ok(());
+                    }
+                    match front {
+                        Work::Submit {
+                            mut cursor,
+                            deferred,
+                            end,
+                        } => {
+                            queue.exec.next_sample_is_reset = None;
+                            match executor::execute_cursor(
+                                &mut cursor,
+                                guest,
+                                &mut queue,
+                                &deferred,
+                                space,
+                                owner,
+                            )? {
+                                StepOutcome::Done => {
+                                    round_progress = true;
+                                    let present = guest
+                                        .commands
+                                        .pending_issues
+                                        .iter()
+                                        .any(|p| p.same(&end));
+                                    if !present {
+                                        guest.commands.pending_issues.push(end);
+                                    }
+                                }
+                                StepOutcome::SignalYield => {
+                                    round_progress = true;
+                                    if cursor.peek_ref().is_none() {
+                                        let present = guest
+                                            .commands
+                                            .pending_issues
+                                            .iter()
+                                            .any(|p| p.same(&end));
+                                        if !present {
+                                            guest.commands.pending_issues.push(end);
+                                        }
+                                    } else {
+                                        queue.work.push_front(Work::Submit {
+                                            cursor,
+                                            deferred,
+                                            end,
+                                        });
+                                    }
+                                    break;
+                                }
+                                StepOutcome::WaiterYield => {
+                                    round_progress = true;
+                                    if cursor.peek_ref().is_none() {
+                                        let present = guest
+                                            .commands
+                                            .pending_issues
+                                            .iter()
+                                            .any(|p| p.same(&end));
+                                        if !present {
+                                            guest.commands.pending_issues.push(end);
+                                        }
+                                    } else {
+                                        queue.work.push_front(Work::Submit {
+                                            cursor,
+                                            deferred,
+                                            end,
+                                        });
+                                    }
+                                    return Ok(());
+                                }
+                                StepOutcome::WaitEvent => {
+                                    queue.work.push_front(Work::Submit {
+                                        cursor,
+                                        deferred,
+                                        end,
+                                    });
+                                    any_waiting = true;
+                                    gpu_or_event = true;
+                                    break;
+                                }
+                                StepOutcome::WaitSync(_) => {
+                                    queue.work.push_front(Work::Submit {
+                                        cursor,
+                                        deferred,
+                                        end,
+                                    });
+                                    any_waiting = true;
+                                    break;
+                                }
+                                StepOutcome::WaitSubmission(receipt) => {
+                                    queue.work.push_front(Work::Submit {
+                                        cursor,
+                                        deferred,
+                                        end,
+                                    });
+                                    queue.work.push_front(Work::WaitHost { receipt });
+                                }
+                                StepOutcome::CameraPending { receipt, marker } => {
+                                    round_progress = true;
+                                    queue.work.push_front(Work::Submit {
+                                        cursor,
+                                        deferred,
+                                        end,
+                                    });
+                                    queue.work.push_front(Work::PostMarker { marker });
+                                    queue.work.push_front(Work::WaitHost { receipt });
+                                }
+                            }
+                        }
+                        Work::PostMarker { marker } => {
+                            round_progress = true;
+                            if let Some(StepOutcome::CameraPending { receipt, marker }) =
+                                executor::run_post_marker(marker, guest, space)?
+                            {
+                                queue.work.push_front(Work::PostMarker { marker });
+                                queue.work.push_front(Work::WaitHost { receipt });
+                            }
+                        }
+                        Work::WaitHost { receipt } => {
+                            guest.device.retire().map_err(fault)?;
+                            if receipt.completed().map_err(fault)? {
+                                round_progress = true;
+                            } else {
+                                if wait_receipt.is_none() {
+                                    wait_receipt = Some(receipt.clone());
+                                }
+                                queue.work.push_front(Work::WaitHost { receipt });
+                                any_waiting = true;
+                                gpu_or_event = true;
+                                break;
+                            }
+                        }
+                        Work::Wait { source, end } => match source.receipt()? {
+                            Some(None) => {
+                                round_progress = true;
+                                let present = guest
+                                    .commands
+                                    .pending_issues
+                                    .iter()
+                                    .any(|p| p.same(&end));
+                                if !present {
+                                    guest.commands.pending_issues.push(end);
+                                }
+                            }
+                            Some(Some(sub)) => {
+                                round_progress = true;
+                                if !sub.completed().map_err(fault)? {
+                                    guest.device.defer_graphics_wait(&sub).map_err(fault)?;
+                                }
+                                let present = guest
+                                    .commands
+                                    .pending_issues
+                                    .iter()
+                                    .any(|p| p.same(&end));
+                                if !present {
+                                    guest.commands.pending_issues.push(end);
+                                }
+                            }
+                            None => {
+                                let same_open = guest
+                                    .commands
+                                    .pending_issues
+                                    .iter()
+                                    .any(|p| p.same(&source));
+                                if same_open {
+                                    round_progress = true;
+                                    let present = guest
+                                        .commands
+                                        .pending_issues
+                                        .iter()
+                                        .any(|p| p.same(&end));
+                                    if !present {
+                                        guest.commands.pending_issues.push(end);
+                                    }
+                                } else {
+                                    queue.work.push_front(Work::Wait { source, end });
+                                    any_waiting = true;
+                                    break;
+                                }
+                            }
+                        },
+                        Work::Present { job, end } => {
+                            round_progress = true;
+                            let _ = guest.commands.flush_open_batch(&mut guest.device)?;
+                            let copy = job.issue(
+                                &mut guest.device,
+                                &mut guest.renderer,
+                                &mut guest.scene,
+                                &mut guest.resources,
+                                &mut guest.window,
+                            )?;
+                            if let Some(copy) = copy {
+                                queue.tail = Some(copy.clone());
+                                let _ = end.publish(Some(copy))?;
+                            } else {
+                                let _ = end.publish(None)?;
+                                return Err(super::BootFault::Stopped {
+                                    pc: 0,
+                                    stop: kernel::Stop::Process(0),
+                                });
+                            }
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            guest.commands.queues.insert(addr, queue);
+            step_result?;
+        }
+
+        if !round_progress {
+            break;
+        }
+    }
+
+    let yielded = owner.is_some_and(|o| o.has_gpu_waiters());
+    if !yielded {
+        let _ = guest.commands.flush_open_batch(&mut guest.device)?;
+    }
+    if yielded
+        || (!any_waiting && guest.commands.queues.values().any(|q| !q.work.is_empty()))
+    {
+        return Ok(PumpStatus::Yielded);
+    }
+    if any_waiting {
+        Ok(PumpStatus::Waiting {
+            gpu_or_event,
+            wait_receipt,
+        })
+    } else {
+        Ok(PumpStatus::Drained)
+    }
+}
+
+pub(super) fn flush_queue_sync(
+    guest: &mut GuestDevice,
+    space: &SharedSpace,
+    queue_addr: u64,
+) -> Result<(), BootFault> {
+    loop {
+        match pump_queues(guest, space, None)? {
+            PumpStatus::Drained => break,
+            PumpStatus::Yielded | PumpStatus::Waiting { .. } => {
+                if guest
+                    .commands
+                    .queues
+                    .get(&queue_addr)
+                    .is_none_or(|q| q.work.is_empty())
+                {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        }
     }
     Ok(())
 }
@@ -259,47 +496,46 @@ pub(super) fn invoke(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
-    let state = &mut guest.commands;
-    let device = &mut guest.device;
     let x = call.cpu.x;
     if name.starts_with("nvnQueueBuilder") {
-        return builder(state, call, name);
+        return builder(&guest.commands, call, name);
     }
+    let space = active::with_rest(|rest| rest.space.clone());
     match name {
         "nvnQueueInitialize" => {
-            if state.queues.contains_key(&x[0]) {
+            if guest.commands.queues.contains_key(&x[0]) {
                 return Err(fault(("NVN queue already initialized", x[0])));
             }
-            let builder: [u8; 16] = call.read_array(x[1])?;
-            let device_object = u64::from_le_bytes(builder[..8].try_into().unwrap());
+            let builder_bytes: [u8; 16] = call.read_array(x[1])?;
+            let device_object = u64::from_le_bytes(builder_bytes[..8].try_into().unwrap());
             let owner = guest.device_abi.reference(device_object)?;
-            let affinity = u32::from_le_bytes(builder[12..16].try_into().unwrap());
+            let affinity = u32::from_le_bytes(builder_bytes[12..16].try_into().unwrap());
             if affinity != 0
-                && state
+                && guest
+                    .commands
                     .queue_identities
                     .get(&affinity)
-                    .is_none_or(|&queue| !state.queues[&queue].device.same_device(&owner))
+                    .is_none_or(|&q| !guest.commands.queues[&q].device.same_device(&owner))
             {
                 return Err(fault(
                     "NVN primary queue was retired or belongs to another device",
                 ));
             }
-            // Each admitted affinity resolves to the same physical Vulkan queue.
-            // The logical queue still owns independent state and a separate tail.
-            let identity = state
+            let identity = guest
+                .commands
                 .next_queue_identity
                 .checked_add(1)
                 .ok_or_else(|| fault("NVN queue identities exhausted"))?;
             let mut object = [0; 40];
-            let samples = device.sample_counter().map_err(fault)?;
+            let samples = guest.device.sample_counter().map_err(fault)?;
             object[..4].copy_from_slice(b"QUEU");
             object[8..16].copy_from_slice(&device_object.to_le_bytes());
             object[32..40].copy_from_slice(&u64::from(identity).to_le_bytes());
             call.write(x[0], &object)?;
-            state.next_queue_identity = identity;
-            state.queue_identities.insert(identity, x[0]);
-            state.present_inbox.register_queue(x[0]);
-            state.queues.insert(
+            guest.commands.next_queue_identity = identity;
+            guest.commands.queue_identities.insert(identity, x[0]);
+            guest.commands.present_inbox.register_queue(x[0]);
+            guest.commands.queues.insert(
                 x[0],
                 Queue {
                     samples,
@@ -309,79 +545,69 @@ pub(super) fn invoke(
                     tail: None,
                     command_bytes: 0,
                     control_bytes: 0,
-                    context: Arc::default(),
-                    engine: 0,
+                    exec: ExecState::default(),
                     work: VecDeque::new(),
-                    event_wait: schedule::DelayedWait::default(),
                 },
             );
             call.cpu.x[0] = 1;
         }
         "nvnQueueFinalize" | "nvnQueueFinish" => {
-            state.drain_present_inbox()?;
-            if let Some(work) = state.queue(x[0])?.work.back() {
-                if name.ends_with("Finalize") {
-                    work.end().defer_issue(call)?;
-                } else {
-                    work.end().defer_completion(call)?;
-                }
-                return Ok(true);
-            }
-            if state.batch.has_queue(x[0]) {
-                let (space, progress) = active::with_rest(|rest| {
-                    (rest.space.clone(), rest.workers.graphics_progress().clone())
-                });
-                schedule::flush_queue(guest, &space, &progress, x[0], "queue-finish")?;
-            }
-            let state = &mut guest.commands;
-            if let Some(tail) = state.queue_tail(x[0])? {
-                if !tail.completed().map_err(fault)? {
-                    sync::defer_wait(call, tail, u64::MAX, false)?;
+            guest.commands.drain_present_inbox()?;
+            flush_queue_sync(guest, &space, x[0])?;
+            let tail = guest.commands.queue_tail(x[0])?;
+            if let Some(tail) = tail
+                && !tail.completed().map_err(fault)?
+            {
+                sync::defer_wait(call, tail, u64::MAX, false)?;
+                if name.ends_with("Finish") {
+                    return Ok(true);
                 }
             }
             if name.ends_with("Finalize") {
                 call.write(x[0], &[0; 4])?;
-                let retired = state
+                let retired = guest
+                    .commands
                     .queues
                     .remove(&x[0])
                     .expect("finalizing validated queue");
-                state.present_inbox.unregister_queue(x[0]);
-                state.queue_identities.remove(&retired.identity);
-                state.event_demands.clear(retired.identity);
+                guest.commands.present_inbox.unregister_queue(x[0]);
+                guest.commands.queue_identities.remove(&retired.identity);
             }
         }
         "nvnQueueFlush" => {
-            state.drain_present_inbox()?;
-            if state.batch.has_queue(x[0]) {
-                let (space, progress) = active::with_rest(|rest| {
-                    (rest.space.clone(), rest.workers.graphics_progress().clone())
-                });
-                schedule::flush_queue(guest, &space, &progress, x[0], "queue-flush")?;
+            guest.commands.drain_present_inbox()?;
+            if guest
+                .commands
+                .queues
+                .get(&x[0])
+                .is_some_and(|q| !q.work.is_empty())
+            {
+                guest.commands.wake.notify();
+            } else {
+                let _ = guest.commands.flush_open_batch(&mut guest.device)?;
             }
-            // Submission already reserved its logical order. Reap completed
-            // physical work without draining a pending preparation or event.
             guest.device.retire().map_err(fault)?;
         }
         "nvnQueueFenceSync" => {
             fence_parameters(x[2], x[3])?;
-            state.drain_present_inbox()?;
-            let has_batch = state.batch.has_queue(x[0]);
-            let queue = state.queue(x[0])?;
-            let issue = if let Some(work) = queue.work.back() {
-                work.end().clone()
-            } else if has_batch {
+            guest.commands.drain_present_inbox()?;
+            let queue = guest.commands.queue(x[0])?;
+            let issue = if let Some(end) = queue.work.iter().rev().find_map(Work::end) {
+                end.clone()
+            } else if !guest.commands.pending_issues.is_empty() {
                 let pending = Issue::pending();
-                state.batch.push_observed_end(x[0], pending.clone());
+                guest.commands.pending_issues.push(pending.clone());
                 pending
             } else {
                 Issue::issued(queue.tail.clone())
             };
-            state.sync(x[1])?.fence(issue)?;
+            guest.commands.sync(x[1])?.fence(issue)?;
         }
         "nvnQueueWaitSync" => {
-            state.drain_present_inbox()?;
-            let issue = state.sync(x[1])?.issue()?;
-            let queue = state
+            guest.commands.drain_present_inbox()?;
+            let issue = guest.commands.sync(x[1])?.issue()?;
+            let queue = guest
+                .commands
                 .queues
                 .get_mut(&x[0])
                 .ok_or_else(|| fault(("invalid NVN queue", x[0])))?;
@@ -391,42 +617,55 @@ pub(super) fn invoke(
                     source,
                     end: Issue::pending(),
                 });
-                wake_queue(guest, x[0])?;
+                guest.commands.wake.notify();
             }
         }
-        "nvnQueueGetTotalCommandMemoryUsed" => call.cpu.x[0] = state.queue(x[0])?.command_bytes,
-        "nvnQueueGetTotalControlMemoryUsed" => call.cpu.x[0] = state.queue(x[0])?.control_bytes,
+        "nvnQueueSubmitCommands" => {
+            let (selected, deferred) = submit_shared(&guest.commands.recorders.lock().unwrap().lists, call)?;
+            enqueue_submit(guest, x[0], selected, deferred)?;
+        }
+        "nvnQueueGetTotalCommandMemoryUsed" => {
+            call.cpu.x[0] = guest.commands.queue(x[0])?.command_bytes;
+        }
+        "nvnQueueGetTotalControlMemoryUsed" => {
+            call.cpu.x[0] = guest.commands.queue(x[0])?.control_bytes;
+        }
         "nvnQueueResetMemoryUsageCounts" => {
-            state.queue(x[0])?;
-            let queue = state.queues.get_mut(&x[0]).unwrap();
+            let queue = guest.commands.queue_mut(x[0])?;
             queue.command_bytes = 0;
             queue.control_bytes = 0;
         }
         "nvnSyncInitialize" => {
-            if state.syncs.contains_key(&x[0]) {
+            if guest.commands.syncs.contains_key(&x[0]) {
                 return Err(fault(("NVN sync already initialized", x[0])));
             }
             let mut object = [0; 16];
             object[..4].copy_from_slice(b"SYNC");
             call.write(x[0], &object)?;
-            state.syncs.insert(x[0], SyncPoint::default());
+            guest.commands.syncs.insert(x[0], SyncPoint::default());
             call.cpu.x[0] = 1;
         }
         "nvnSyncFinalize" => {
-            let sync = state.sync(x[0])?;
+            let sync = guest.commands.sync(x[0])?;
             call.write(x[0], &[0; 4])?;
             sync.retire()?;
-            state.syncs.remove(&x[0]);
+            guest.commands.syncs.remove(&x[0]);
         }
         "nvnSyncWait" => {
-            let issue = state.sync(x[0])?.issue()?;
+            let issue = guest.commands.sync(x[0])?.issue()?;
             if let Some(target) = &issue
                 && target.receipt()?.is_none()
             {
-                let (space, progress) = active::with_rest(|rest| {
-                    (rest.space.clone(), rest.workers.graphics_progress().clone())
-                });
-                schedule::flush_for_issue(guest, &space, &progress, target)?;
+                if guest
+                    .commands
+                    .pending_issues
+                    .iter()
+                    .any(|p| p.same(target))
+                {
+                    let _ = guest.commands.flush_open_batch(&mut guest.device)?;
+                } else {
+                    guest.commands.wake.notify();
+                }
             }
             sync::sync_wait(call, issue, x[1])?;
         }
@@ -512,71 +751,4 @@ fn builder(state: &State, call: &mut Call<'_>, name: &str) -> Result<bool, BootF
         call.cpu.x[0] = result;
     }
     Ok(true)
-}
-
-pub(in crate::graphics) struct Prepared {
-    lists: smallvec::SmallVec<[Arc<List>; 8]>,
-    values: std::collections::BTreeMap<u64, u64>,
-}
-
-pub(in crate::graphics) struct SelectedLists(smallvec::SmallVec<[Arc<List>; 8]>);
-
-/// A capacity decline preserves the original captured input without reserving
-/// queue position, synchronisation or native resource owners.
-pub(in crate::graphics) enum Admission<C, W> {
-    Accepted(Accepted, C),
-    Pending(Prepared, W),
-}
-
-impl Prepared {
-    pub(in crate::graphics) fn select(
-        lists: &super::ListMap,
-        call: &Call<'_>,
-    ) -> Result<SelectedLists, BootFault> {
-        super::handles_from_map(lists, call).map(SelectedLists)
-    }
-
-    pub(in crate::graphics) fn admit<C, W>(
-        self,
-        owner: &crate::graphics::native_backend::SharedDevice,
-        address: u64,
-        reserve: impl FnOnce(u32) -> Result<Result<C, W>, BootFault>,
-    ) -> Result<Admission<C, W>, BootFault> {
-        stream::admit(self, owner, address, reserve)
-    }
-}
-
-impl SelectedLists {
-    pub(in crate::graphics) fn snapshot(self, call: &mut Call<'_>) -> Result<Prepared, BootFault> {
-        // Recording collects every deferred symbol and includes each retained
-        // child's source set. Keep these original reads, even if a later
-        // binding shadows the value. Only this completed snapshot admits work.
-        let mut values = std::collections::BTreeMap::new();
-        for list in &self.0 {
-            for &at in &*list.sources {
-                if let std::collections::btree_map::Entry::Vacant(e) = values.entry(at) {
-                    e.insert(u64::from_le_bytes(call.observe_array(at)?));
-                }
-            }
-        }
-        Ok(Prepared {
-            lists: self.0,
-            values,
-        })
-    }
-}
-
-fn wake_queue(guest: &mut GuestDevice, address: u64) -> Result<(), BootFault> {
-    if guest.commands.pending.insert(address) {
-        let (space, progress) = active::with_rest(|rest| {
-            (rest.space.clone(), rest.workers.graphics_progress().clone())
-        });
-        // Ready work is issued directly; a blocked suffix stays owned by the
-        // queue worker. Never hold a guest CPU call behind an event predicate.
-        schedule::pump_one(guest, &space, &progress, address)?;
-        if guest.commands.pending.contains(&address) {
-            guest.commands.wake.notify();
-        }
-    }
-    Ok(())
 }

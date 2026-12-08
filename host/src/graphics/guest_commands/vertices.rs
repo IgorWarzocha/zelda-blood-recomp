@@ -78,7 +78,7 @@ impl Vertices {
     pub fn resolve(
         &self,
         graphics: &dyn GraphicsRead,
-        device: &Device,
+        device: &nvn::Preparation,
     ) -> Result<Arc<[(u32, PhysicalSlice)]>, BootFault> {
         self.bindings
             .iter()

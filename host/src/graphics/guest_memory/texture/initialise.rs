@@ -38,7 +38,7 @@ impl UnpackagedTexture {
         publish_texture(
             &textures.objects,
             &textures.shared,
-            &textures.registry,
+            &textures.aliases,
             space,
             pool,
             pool_obj,
@@ -60,7 +60,7 @@ impl UnpackagedTexture {
 fn publish_texture(
     objects: &TextureMap,
     shared: &Arc<std::sync::Mutex<sharing::Cache>>,
-    registry: &residency::Registry,
+    aliases: &aliases::Registry,
     space: crate::map::SharedSpace,
     pool: Arc<Pool>,
     pool_obj: u64,
@@ -114,7 +114,7 @@ fn publish_texture(
             external_epoch,
             needs_storage: AtomicBool::new(false),
             image: std::sync::Mutex::new(image::State::new(initial)),
-            registry: registry.clone(),
+            aliases: aliases.clone(),
         }),
     )?;
     call.cpu.x[0] = 1;
@@ -143,12 +143,18 @@ impl Resources {
         let initial = if packaged == 0 {
             None
         } else {
-            if self.observe(call, [(storage, geom.size), (packaged, geom.size)], true)? {
-                return Ok(());
-            }
             let bytes = call.read(packaged, length(geom.size)?)?;
             if let Some(source) = pool.source {
                 call.write(add(source, offset)?, &bytes)?;
+                if pool.native.is_some() && !pool.is_direct_coherent() {
+                    let slice = pool.physical(offset, geom.size)?;
+                    device
+                        .record_direct(|r| r.upload_physical(&slice, &bytes))
+                        .map_err(fault)?;
+                    device.flush_direct().map_err(fault)?;
+                }
+                self.aliases
+                    .mark_raw_write(pool.serial, offset..offset + geom.size);
                 None
             } else {
                 self.textures
@@ -157,10 +163,27 @@ impl Resources {
                     .map_err(fault)?
                     .external_seed()?;
                 self.textures.external_epoch.fetch_add(1, Ordering::Release);
-                let work = device
-                    .compile(|r| r.upload(storage, &bytes))
+                let spans = self.pools.storage_spans(storage, geom.size)?;
+                device
+                    .record_direct(|r| {
+                        let mut cursor = 0usize;
+                        for span in &spans {
+                            let end = cursor + span.bytes as usize;
+                            let slice = span
+                                .pool
+                                .physical(span.offset, span.bytes)
+                                .map_err(|_| nvn::Error::Address(span.offset))?;
+                            r.upload_physical(&slice, &bytes[cursor..end])?;
+                            cursor = end;
+                        }
+                        Ok(())
+                    })
                     .map_err(fault)?;
-                self.submit_texels(device, work)?;
+                device.flush_direct().map_err(fault)?;
+                for span in &spans {
+                    self.aliases
+                        .mark_raw_write(span.pool.serial, span.offset..span.offset + span.bytes);
+                }
                 Some(bytes)
             }
         };
@@ -173,7 +196,7 @@ impl Resources {
         publish_texture(
             &self.textures.objects,
             &self.textures.shared,
-            &self.images,
+            &self.aliases,
             space,
             pool,
             pool_obj,

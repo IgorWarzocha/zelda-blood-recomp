@@ -135,19 +135,17 @@ fn writable(address: u64, size: usize) -> bool {
             .unwrap_or(false)
 }
 
-fn read(address: u64, bytes: &mut [u8], cpu: &mut cpu::Cpu) -> Result<bool, BootFault> {
+fn read(address: u64, bytes: &mut [u8], _cpu: &mut cpu::Cpu) -> Result<bool, BootFault> {
     if !readable(address, bytes.len()) {
         return Ok(false);
     }
-    crate::graphics::admit_cpu_ranges(cpu, &[(address, bytes.len() as u64)])?;
     Ok(active::with_space(|space| space.read(GuestAddr::new(address), bytes)).is_ok())
 }
 
-fn write(address: u64, bytes: &[u8], cpu: &mut cpu::Cpu) -> Result<bool, BootFault> {
+fn write(address: u64, bytes: &[u8], _cpu: &mut cpu::Cpu) -> Result<bool, BootFault> {
     if !writable(address, bytes.len()) {
         return Ok(false);
     }
-    crate::graphics::admit_cpu_write_ranges(cpu, &[(address, bytes.len() as u64)])?;
     Ok(active::with_space(|space| space.write(GuestAddr::new(address), bytes)).is_ok())
 }
 

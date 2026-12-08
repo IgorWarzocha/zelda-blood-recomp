@@ -9,6 +9,10 @@ impl Program {
     pub(crate) fn source(&self, nvn_slot: usize) -> Option<Arc<n::Source>> {
         self.stages.get(nvn_slot)?.clone()
     }
+
+    pub(crate) fn source_ref(&self, nvn_slot: usize) -> Option<&Arc<n::Source>> {
+        self.stages.get(nvn_slot)?.as_ref()
+    }
 }
 
 const SIZE: usize = 0x78;
@@ -73,7 +77,7 @@ fn source(call: &Call<'_>, code: u64, control: u64) -> Result<Arc<n::Source>, Bo
     Ok(n::Source::shared(&control, &code, None))
 }
 
-fn install(state: &mut State, call: &Call<'_>, address: u64, data: &[u8]) -> Result<(), BootFault> {
+fn install(state: &State, call: &Call<'_>, address: u64, data: &[u8]) -> Result<(), BootFault> {
     let mut program = Program::default();
     for entry in data.chunks_exact(16) {
         let source = source(call, pointer(entry, 0), pointer(entry, 8))?;
@@ -91,17 +95,12 @@ fn install(state: &mut State, call: &Call<'_>, address: u64, data: &[u8]) -> Res
     object[4..8].copy_from_slice(&((data.len() / 16) as u32).to_le_bytes());
     object[8..8 + data.len()].copy_from_slice(data);
     call.write(address, &object)?;
-    for source in program.stages.iter().flatten() {
-        // Installation can revisit observed declarations; the binding and
-        // sealed launch select which unseen source work can start early.
-        state.shader_lead.source(source);
-    }
     state.programs.write().unwrap().insert(address, Arc::new(program));
     Ok(())
 }
 
 pub(super) fn invoke(
-    state: &mut State,
+    state: &State,
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {

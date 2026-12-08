@@ -8,7 +8,7 @@ mod origin {
     //! slot-ten descriptor and GPU-visible UBO at that command's ordered position.
     use super::{BootFault, Marker, fault};
     use crate::graphics::{
-        guest_memory::{DescriptorPool, ReadResources as Resources, TextureUsage},
+        guest_memory::{DescriptorPool, ReadOwners as Resources, TextureUsage},
         guest_shaders::Range,
         native_backend::{DeviceModes, Preparation as Device},
     };
@@ -19,7 +19,7 @@ mod origin {
 
     impl Marker {
         pub(crate) fn origin(
-            device: &mut Device,
+            device: &nvn::Preparation,
             resources: &Resources,
             draw: &Draw,
             fragment_texture: u64,
@@ -67,7 +67,8 @@ mod postprocess;
 use super::{BootFault, fault};
 use crate::graphics::guest_shaders::{SceneDirectPool, StagePacket};
 use nvn::{
-    Device, Draw, Pipeline, Recording, ShaderPacket, Submission, Surface, TextureView,
+    Device, Draw, Pipeline, SamplePolicy, ShaderPacket, Submission, Surface, TextureView,
+    direct::DirectRecorder,
     scene::{FRAME_SLOTS, Scene, SceneAdmission, SceneFrame, SceneOrigin, SceneSettings},
 };
 use shader::native::ScenePostprocessStage as Stage;
@@ -75,7 +76,7 @@ use shader::native::ScenePostprocessStage as Stage;
 pub(super) use super::guest_memory::SceneImageKey as ImageKey;
 pub(crate) use buffers::Dispatch;
 pub(crate) use composite::Effects;
-pub(crate) use marker::{Marker, Materialize};
+pub(crate) use marker::{Marker, PreparedMarker};
 pub(crate) use postprocess::Compute;
 
 pub(crate) struct State {
@@ -121,15 +122,12 @@ pub(crate) struct Composite {
 impl Composite {
     pub(crate) fn encode(
         &self,
-        device: &Device,
-        recording: &mut Recording,
+        recorder: &mut DirectRecorder<'_>,
         pipeline: &Pipeline,
     ) -> Result<(), BootFault> {
-        device
-            .record(recording, |recorder| {
-                recorder.reconstruct_scene(&self.frame)?;
-                recorder.draw(pipeline, &self.shaders, &self.draw)
-            })
+        recorder.reconstruct_scene(&self.frame).map_err(fault)?;
+        recorder
+            .draw(pipeline, &self.shaders, &self.draw, SamplePolicy::Skip)
             .map_err(fault)
     }
 }

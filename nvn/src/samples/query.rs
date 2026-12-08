@@ -189,13 +189,13 @@ impl Slots {
 }
 
 impl Query {
-    pub(super) fn take_one(owner: &Samples) -> Result<Self, Error> {
+    pub(crate) fn take_one(owner: &Samples) -> Result<Self, Error> {
         let (query, evicted) = owner.0.slots.lock().unwrap().take(owner)?;
         drop(evicted);
         Ok(query)
     }
 
-    pub(super) fn append(owner: &Samples, count: usize, out: &mut Vec<Self>) -> Result<(), Error> {
+    pub(crate) fn append(owner: &Samples, count: usize, out: &mut Vec<Self>) -> Result<(), Error> {
         let mut evicted = Vec::new();
         {
             let mut slots = owner.0.slots.lock().unwrap();
@@ -250,6 +250,20 @@ impl Query {
             len: 8,
         };
         (pool, index, span)
+    }
+
+    /// Raw query pool, slot index, buffer handle, device address, and byte offset without cloning `Arc<Buffer>`.
+    #[inline]
+    pub(crate) fn result_raw(&self) -> (vk::QueryPool, u32, vk::Buffer, u64, u64) {
+        let (pool, index) = self.location();
+        let offset = u64::from(index) * 8;
+        (
+            pool,
+            index,
+            self.0.page.raw.handle,
+            self.0.page.raw.address,
+            offset,
+        )
     }
 
     pub(super) fn reset_run(&self, cmd: vk::CommandBuffer, count: u32) {

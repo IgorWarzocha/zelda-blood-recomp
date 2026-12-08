@@ -50,6 +50,9 @@ impl WeakSurface {
     }
 }
 impl Surface {
+    pub fn identity(&self) -> u64 {
+        Arc::as_ptr(&self.0) as u64
+    }
     pub fn downgrade(&self) -> WeakSurface {
         WeakSurface(Arc::downgrade(&self.0))
     }
@@ -87,16 +90,11 @@ impl Surface {
         self.0.ctx.push_direct_seed(self);
     }
 
-    pub(crate) fn initial_command(&self) -> vk::CommandBuffer {
-        self.0.initial.lock().unwrap().as_ref().unwrap().command()
-    }
-
-    pub(crate) fn take_initial(&self) -> Initial {
-        self.0.initial.lock().unwrap().take().unwrap()
+    pub(crate) fn take_initial(&self) -> Option<Initial> {
+        self.0.initial.lock().unwrap().take()
     }
 }
 pub(crate) struct Image {
-    pub(crate) plans: crate::execute::plan::lifetime::Links,
     pub(crate) views: crate::texture::Views,
     pub astc: Option<crate::astc::Format>,
     pub(crate) storage_seed: bool,
@@ -353,7 +351,6 @@ impl Image {
             }
         };
         Ok(Surface(Arc::new(Self {
-            plans: Default::default(),
             views: Default::default(),
             ctx: ctx.clone(),
             handle,

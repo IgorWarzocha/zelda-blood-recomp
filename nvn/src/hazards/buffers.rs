@@ -343,6 +343,31 @@ impl Hazards {
         get_or_insert(&mut prior.readers, scope).insert(a, b);
     }
 
+    pub(crate) fn mark_transfer_writes_visible(&mut self, dst_stages: P) {
+        if !self.has_writers {
+            return;
+        }
+        let pure_transfer = |s: Scope| {
+            s.access == A::TRANSFER_WRITE
+                && (s.stages & !(P::COPY | P::CLEAR | P::BLIT | P::ALL_TRANSFER)).is_empty()
+        };
+        for buf in self.buffers.values_mut() {
+            if buf.writers.is_empty() || !buf.writers.iter().all(|&(s, _)| pure_transfer(s)) {
+                continue;
+            }
+            let mut merged: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
+            for (_, ranges) in &buf.writers {
+                for r in ranges.ranges() {
+                    merged.push((r.start, r.end));
+                }
+            }
+            let vis = get_or_insert(&mut buf.visible, dst_stages);
+            for (a, b) in merged {
+                vis.insert(a, b);
+            }
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.buffers.clear();
         self.has_writers = false;

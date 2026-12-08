@@ -1,20 +1,16 @@
 //! Retained device addresses. A guest-derived address carries its original mapping incarnation.
 use crate::{
-    Device, Error, Pool, Recorder,
+    Device, Error, Pool,
     allocation::Span,
     map::{Mapping, Owners},
 };
-use std::sync::{Arc, Weak};
-pub(crate) mod inputs;
-pub(crate) use inputs::Effects as InputEffects;
-pub(crate) use inputs::Group as InputGroup;
-pub use inputs::{PhysicalInputs, ShaderInputs};
+use std::sync::Arc;
+
 #[derive(Clone)]
 enum Origin {
     Anonymous,
     Row(Arc<Mapping>),
     Affine(Arc<Vec<Arc<Mapping>>>),
-    Prepared(Arc<crate::program::shader_data::Receipt>),
 }
 
 impl Origin {
@@ -22,27 +18,8 @@ impl Origin {
         match self {
             Self::Row(row) => std::slice::from_ref(row),
             Self::Affine(rows) => rows.as_slice(),
-            _ => &[],
+            Self::Anonymous => &[],
         }
-    }
-}
-
-/// All slices of one buffer share its exact lease. A weak owner charges that
-/// lease without retaining it, other leases in its block, or byte authority.
-#[derive(Clone)]
-pub struct AllocationWitness {
-    owner: Weak<crate::allocation::Buffer>,
-    bytes: u64,
-}
-impl AllocationWitness {
-    pub fn identity(&self) -> usize {
-        self.owner.as_ptr() as usize
-    }
-    pub fn bytes(&self) -> u64 {
-        self.bytes
-    }
-    pub fn has_owner(&self) -> bool {
-        self.owner.strong_count() != 0
     }
 }
 
@@ -55,13 +32,6 @@ pub struct PhysicalSlice {
     pub(crate) writable: bool,
 }
 impl PhysicalSlice {
-    pub fn allocation_witness(&self) -> AllocationWitness {
-        AllocationWitness {
-            owner: Arc::downgrade(&self.span.buffer),
-            bytes: self.span.buffer.memory.bytes,
-        }
-    }
-
     pub(crate) fn bound(span: Span, owners: Owners) -> Self {
         Self {
             origin: match owners {
@@ -116,36 +86,23 @@ impl PhysicalSlice {
             .all(|mapping| mapping.current())
     }
 
-    pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
-        query.physical(self.address(), self.size())
-            || self
-                .origin
-                .mappings()
-                .iter()
-                .any(|mapping| mapping.referred_by(query))
-    }
-
     pub(crate) fn private(span: Span, writable: bool) -> Self {
-        Self::prepared(span, writable, None)
-    }
-
-    pub(crate) fn draw_operand(span: Span) -> Self {
-        let mut slice = Self::private(span, true);
-        slice.draw_operand = true;
-        slice
-    }
-
-    pub(crate) fn prepared(
-        span: Span,
-        writable: bool,
-        prepared: Option<Arc<crate::program::shader_data::Receipt>>,
-    ) -> Self {
         Self {
             span,
-            origin: prepared.map_or(Origin::Anonymous, Origin::Prepared),
+            origin: Origin::Anonymous,
             private_data: true,
             draw_operand: false,
             writable,
+        }
+    }
+
+    pub(crate) fn draw_operand(span: Span) -> Self {
+        Self {
+            span,
+            origin: Origin::Anonymous,
+            private_data: true,
+            draw_operand: true,
+            writable: true,
         }
     }
     pub(crate) fn same_range(&self, other: &Self) -> bool {
@@ -166,21 +123,6 @@ impl PhysicalSlice {
         self.private_data
     }
 
-    pub fn immutable_word(&self, offset: u64) -> Option<u32> {
-        if !self.private_data
-            || self.writable
-            || matches!(&self.origin, Origin::Prepared(state) if state.ready().ok() != Some(true))
-        {
-            return None;
-        }
-        crate::upload_arena::Mapped::immutable_word(&self.span, offset)
-    }
-    pub fn upload_witness(&self) -> Option<crate::UploadWitness> {
-        if !self.private_data || self.writable {
-            return None;
-        }
-        crate::UploadWitness::transfer(&self.span)
-    }
     pub(crate) fn is_pool_slice(&self) -> bool {
         matches!(&self.origin, Origin::Anonymous) && !self.private_data
     }
@@ -233,16 +175,6 @@ impl Device {
     pub fn constant(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
         self.preparation.constant(bytes)
     }
-    pub fn prepare_shader_data(
-        &self,
-        len: usize,
-        writable: bool,
-        pool: Option<&crate::RecordingPool>,
-        produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
-    ) -> Result<PhysicalSlice, Error> {
-        self.preparation
-            .prepare_shader_data(len, writable, pool, produce)
-    }
     pub fn capture_upload<E>(
         &self,
         len: usize,
@@ -282,216 +214,4 @@ pub enum PhysicalReadRole {
     Uniform,
     Storage,
     DescriptorBuffer(u32),
-}
-impl Recorder<'_> {
-    pub(crate) fn admit_upload(&mut self, upload: &Arc<crate::program::shader_data::Receipt>) {
-        if self.upload_ids.capacity() == 0 {
-            self.upload_ids.reserve(32);
-        }
-        if self.upload_ids.insert(Arc::as_ptr(upload) as usize) {
-            self.prepared_uploads.push(upload.clone());
-        }
-    }
-
-    #[inline]
-    pub(crate) fn admit_mapping(&mut self, mapping: &Arc<Mapping>) -> Result<(), Error> {
-        let ptr = Arc::as_ptr(mapping) as usize;
-        if self.recent_mappings.contains(ptr) {
-            return Ok(());
-        }
-        self.admit_mapping_slow(mapping, ptr)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn admit_mapping_slow(&mut self, mapping: &Arc<Mapping>, ptr: usize) -> Result<(), Error> {
-        if self.used.capacity() == 0 {
-            self.used.reserve(32);
-        }
-        use std::collections::hash_map::Entry;
-        match self.used.entry(mapping.start) {
-            Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), mapping) => {
-                self.recent_mappings.remember(ptr);
-            }
-            Entry::Vacant(entry) if mapping.current() => {
-                entry.insert(mapping.clone());
-                self.recent_mappings.remember(ptr);
-                if let Some(journal) = &mut self.detached {
-                    journal.new_mappings.push(mapping.start);
-                }
-            }
-            _ => return Err(Error::StaleMapping),
-        }
-        Ok(())
-    }
-
-    pub fn clear_physical(&mut self, s: &PhysicalSlice, word: u32) -> Result<(), Error> {
-        if s.span.offset % 4 != 0 || s.size() % 4 != 0 {
-            return Err(Error::Invalid("unaligned physical fill"));
-        }
-        self.attach(s, false, true, true)?;
-        self.ops.push(crate::commands::Op::Fill {
-            dst: s.span.clone(),
-            word,
-        });
-        Ok(())
-    }
-    pub fn upload_physical(
-        &mut self,
-        destination: &PhysicalSlice,
-        bytes: &[u8],
-    ) -> Result<(), Error> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let dst = destination.slice(0, bytes.len() as u64)?;
-        self.attach(&dst, false, true, true)?;
-        self.ops.push(crate::commands::Op::Copy {
-            origin: crate::commands::CopyOrigin::Upload,
-            src: self.uploads.capture(self.ctx, bytes)?,
-            dst: dst.span,
-        });
-        Ok(())
-    }
-    pub(crate) fn attach(
-        &mut self,
-        s: &PhysicalSlice,
-        read: bool,
-        write: bool,
-        overwrite: bool,
-    ) -> Result<(), Error> {
-        self.attach_at(s, self.ops.len(), read, write, overwrite)
-    }
-
-    pub(crate) fn attach_at(
-        &mut self,
-        s: &PhysicalSlice,
-        index: usize,
-        read: bool,
-        write: bool,
-        overwrite: bool,
-    ) -> Result<(), Error> {
-        self.admit_physical(s, read, write, overwrite)?;
-        if !s.private_data {
-            crate::program::note(self.physical, index, &s.span, read, write, overwrite);
-        }
-        Ok(())
-    }
-
-    /// Mapping, permissions and uploads are qualified on the original slice.
-    /// Launches publish their physical byte effects from their canonical uses.
-    pub(crate) fn admit_physical(
-        &mut self,
-        s: &PhysicalSlice,
-        read: bool,
-        write: bool,
-        overwrite: bool,
-    ) -> Result<(), Error> {
-        self.admit_physical_subslice(s, 0, s.size(), read, write, overwrite)
-    }
-
-    /// Admit a validated sub-range `[sub_offset .. sub_offset + sub_len]` of `s`
-    /// without cloning and dropping a throwaway `PhysicalSlice` (`Arc<Buffer>` + `Origin`).
-    #[inline]
-    pub(crate) fn admit_physical_subslice(
-        &mut self,
-        s: &PhysicalSlice,
-        sub_offset: u64,
-        sub_len: u64,
-        read: bool,
-        write: bool,
-        overwrite: bool,
-    ) -> Result<(), Error> {
-        if !Arc::ptr_eq(self.ctx, &s.span.buffer.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        if write && !s.writable {
-            return Err(Error::Invalid("write to immutable GPU data"));
-        }
-        let first = match &s.origin {
-            Origin::Anonymous => return Ok(()),
-            Origin::Prepared(prepared) => {
-                self.admit_upload(prepared);
-                return Ok(());
-            }
-            Origin::Row(m) => {
-                self.admit_mapping(m)?;
-                m
-            }
-            Origin::Affine(rows) => {
-                let Some(first) = rows.first() else {
-                    return Ok(());
-                };
-                for m in rows.iter() {
-                    self.admit_mapping(m)?;
-                }
-                first
-            }
-        };
-        let va = first
-            .guest_at(s.span.offset + sub_offset)
-            .ok_or(Error::Invalid("affine mapping origin"))?;
-        if let Some(journal) = &mut self.detached {
-            journal.uses.push(crate::commands::LogicalUse::Operand(
-                va,
-                va + sub_len,
-                read,
-                write,
-                overwrite,
-            ));
-        } else {
-            self.footprint
-                .use_operand(va, va + sub_len, read, write, overwrite);
-        }
-        Ok(())
-    }
-    pub fn copy_physical(
-        &mut self,
-        src: &PhysicalSlice,
-        dst: &PhysicalSlice,
-        size: u64,
-    ) -> Result<(), Error> {
-        self.copy_physical_origin(src, dst, size, crate::commands::CopyOrigin::Operand)
-    }
-
-    /// Patch one fresh indirect draw input. Its allocation is neither guest
-    /// mapped nor a retained payload; only the owning draw may observe it.
-    pub fn patch_draw_operand(
-        &mut self,
-        src: &PhysicalSlice,
-        dst: &PhysicalSlice,
-        size: u64,
-    ) -> Result<(), Error> {
-        if !dst.draw_operand {
-            return Err(Error::Invalid(
-                "indirect draw patch lacks private operand owner",
-            ));
-        }
-        self.copy_physical_origin(src, dst, size, crate::commands::CopyOrigin::DrawOperand)
-    }
-
-    fn copy_physical_origin(
-        &mut self,
-        src: &PhysicalSlice,
-        dst: &PhysicalSlice,
-        size: u64,
-        origin: crate::commands::CopyOrigin,
-    ) -> Result<(), Error> {
-        if size == 0 {
-            return Ok(());
-        }
-        let src = src.slice(0, size)?;
-        let dst = dst.slice(0, size)?;
-        self.attach(&src, true, false, false)?;
-        self.attach(&dst, false, true, true)?;
-        if src.span.overlaps(&dst.span) {
-            return Err(Error::Invalid("overlapping direct physical copy"));
-        }
-        self.ops.push(crate::commands::Op::Copy {
-            src: src.span,
-            dst: dst.span,
-            origin,
-        });
-        Ok(())
-    }
 }

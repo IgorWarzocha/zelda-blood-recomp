@@ -1,6 +1,6 @@
 //! Detached texture/view realization directly on `nvn::Preparation`, off `owners.gpu`.
 use super::*;
-use crate::graphics::native_backend::Preparation;
+use nvn::Preparation;
 
 impl PreparedTextureView {
     pub(in crate::graphics) fn realize_prepared(

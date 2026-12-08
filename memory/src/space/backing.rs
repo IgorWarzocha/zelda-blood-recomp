@@ -48,13 +48,6 @@ impl super::AddressSpace {
                 size: len,
             })
     }
-
-    pub(super) fn watched(&self, addr: u64, size: u64) -> bool {
-        let low = self.layout.aslr.base.get();
-        let alias = self.layout.alias.base.get();
-        contains(low, self.block_size, addr, size)
-            || contains(alias, self.layout.alias.size, addr, size)
-    }
 }
 
 impl super::AddressSpace {

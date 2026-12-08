@@ -77,7 +77,6 @@ mod encode;
 mod raster_values;
 mod vertex_input;
 pub use color_targets::ColorTargets;
-pub(crate) use color_targets::WeakColorTargets;
 pub(crate) use encode::DynamicStateCache;
 pub(crate) use raster_values::RasterDeclaration;
 pub use raster_values::RasterValues;
@@ -139,7 +138,7 @@ pub struct Draw {
     pub args: DrawArgs,
 }
 impl Draw {
-    pub(crate) fn inputs(&self) -> impl Iterator<Item = &PhysicalSlice> {
+    pub fn inputs(&self) -> impl Iterator<Item = &PhysicalSlice> {
         self.vertices
             .iter()
             .map(|(_, s)| s)

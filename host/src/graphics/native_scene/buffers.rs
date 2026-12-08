@@ -2,7 +2,7 @@
 //! dispatch words remain authoritative for the untouched original operation.
 use super::{BootFault, fault};
 use crate::graphics::guest_shaders::SceneCompaction;
-use nvn::{Device, Error, PhysicalSlice, Recorder};
+use nvn::{Device, Error, PhysicalSlice, direct::DirectRecorder};
 use std::sync::Arc;
 
 pub(super) struct Compaction {
@@ -114,7 +114,7 @@ impl Compaction {
 }
 
 impl Prelude {
-    pub(super) fn encode(&self, recorder: &mut Recorder<'_>) -> Result<(), Error> {
+    pub(super) fn encode(&self, recorder: &mut DirectRecorder<'_>) -> Result<(), Error> {
         match self {
             Self::None => Ok(()),
             Self::Reset(counter) => recorder.clear_physical(counter, 0),

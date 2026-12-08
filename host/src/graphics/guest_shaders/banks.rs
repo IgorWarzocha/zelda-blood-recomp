@@ -1,6 +1,5 @@
 //! Queue binding state and the native compiler's NVN2 constant banks.
 use super::*;
-mod payload;
 mod policy {
     //! Native bank proofs use source-declared storage kinds and extents, not
     //! invocation word values. A launch patch only changes policy if this
@@ -60,13 +59,85 @@ mod policy {
 }
 pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
-mod read;
-mod tables;
-pub(super) use payload::Payload;
-pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
-pub(in crate::graphics) use tables::{BindingTable, DeferredHandles, TableSources};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::graphics) enum BindingTable {
+    Uniform,
+    Storage,
+    Texture,
+    Sampler,
+    Image,
+    Root(usize),
+}
+
+#[derive(Clone)]
+pub(super) enum Payload {
+    Dense(Box<[u8]>),
+    Sparse {
+        len: usize,
+        words: Box<[(u16, u32)]>,
+    },
+}
+
+impl Payload {
+    pub(super) fn from_sparse(len: usize, words: Vec<(u16, u32)>) -> Self {
+        Self::Sparse {
+            len,
+            words: words.into_boxed_slice(),
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Dense(bytes) => bytes.len(),
+            Self::Sparse { len, .. } => *len,
+        }
+    }
+
+    pub(super) fn word(&self, at: usize) -> Option<u32> {
+        match self {
+            Self::Dense(bytes) => bytes
+                .get(at..at.checked_add(4)?)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap())),
+            Self::Sparse { len, words } => {
+                if at.checked_add(4)? > *len {
+                    return None;
+                }
+                let idx = words.binary_search_by_key(&(at as u16), |&(pos, _)| pos);
+                Some(idx.map_or(0, |i| words[i].1))
+            }
+        }
+    }
+
+    pub(super) fn dense(&self) -> Vec<u8> {
+        match self {
+            Self::Dense(bytes) => bytes.to_vec(),
+            Self::Sparse { len, words } => {
+                let mut out = vec![0u8; *len];
+                for &(at, value) in words.iter() {
+                    let at = usize::from(at);
+                    if at + 4 <= *len {
+                        word(&mut out, at, value);
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    pub(super) fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Dense(a), Self::Dense(b)) => a == b,
+            (
+                Self::Sparse { len: la, words: wa },
+                Self::Sparse { len: lb, words: wb },
+            ) => la == lb && wa == wb,
+            _ => self.dense() == other.dense(),
+        }
+    }
+}
 
 static NEXT_TABLE_VERSION: AtomicU64 = AtomicU64::new(1);
 
@@ -195,6 +266,23 @@ impl<T: EmptyArray<N>, const N: usize> std::ops::Deref for Table<T, N> {
         match &self.0 {
             Some(table) => &table.values,
             None => T::EMPTY,
+        }
+    }
+}
+
+impl<T: Clone + PartialEq + EmptyArray<N>, const N: usize> Table<T, N> {
+    #[inline]
+    pub(crate) fn set(&mut self, index: usize, value: T) {
+        if self[index] != value {
+            (&mut **self)[index] = value;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_slice(&mut self, first: usize, values: &[T]) {
+        let end = first + values.len();
+        if &self[first..end] != values {
+            (&mut **self)[first..end].clone_from_slice(values);
         }
     }
 }
@@ -424,7 +512,7 @@ impl Bank {
             (Self::Source { offset: a, len: x }, Self::Source { offset: b, len: y }) => {
                 a == b && x == y
             }
-            (Self::Bytes(a), Self::Bytes(b)) => a.same_owner(b),
+            (Self::Bytes(a), Self::Bytes(b)) => a.same(b),
             _ => false,
         }
     }

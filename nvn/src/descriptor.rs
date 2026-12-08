@@ -30,13 +30,15 @@ pub struct ShaderPacket {
     /// Graphics reads a packed rate palette from the otherwise compute-only
     /// root lane. Even an all-zero operand must reach the shader.
     pub rate_palette_push: bool,
-    pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
-    pub uses: crate::ShaderInputs,
     /// Fixed storage-image bindings (empty for all sampled-only graphics/compute launches).
     pub storage_images: smallvec::SmallVec<[StorageImageBinding; 4]>,
     /// Any shader stage in this launch emits global memory writes (`STG`/`ATOM`)
-    /// through the 2-level page table.
+    /// through the 1-level page table.
     pub global_writes: bool,
+    /// True if any stage reads/writes storage buffers (SSBOs).
+    pub storage_reads: bool,
+    /// Transient `upload_arena` / `shader_data` slices retained until the GPU batch completes.
+    pub retained: smallvec::SmallVec<[crate::PhysicalSlice; 4]>,
 }
 
 #[derive(Default)]

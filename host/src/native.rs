@@ -188,9 +188,8 @@ impl Callbacks {
 }
 
 impl Host for Callbacks {
-    fn try_zero_pair(&mut self, address: u64) -> Result<bool, CallbackError> {
-        crate::graphics::native_backend::try_zero_pair(address)
-            .map_err(|error| CallbackError::Fault(error.to_string()))
+    fn try_zero_pair(&mut self, _address: u64) -> Result<bool, CallbackError> {
+        Ok(false)
     }
 
     fn lease_service(&self) -> Option<compiled_guest::LeaseService> {

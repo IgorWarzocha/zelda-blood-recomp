@@ -82,34 +82,12 @@ impl EventWord {
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "memory" })?;
         let at = GuestAddr::new(self.address);
-        if memory
-            .cpu_guard()
-            .is_some_and(|guard| guard.overlaps(self.address, 4))
-        {
-            return if memory.writable(at, 4) {
-                Ok(None)
-            } else {
-                Err(BootFault::Memory {
-                    detail: memory::Error::NotWritable {
-                        addr: self.address,
-                        size: 4,
-                    },
-                })
-            };
-        }
         if add {
             memory.atomic_add_u32(at, value).map(|_| ())
         } else {
             memory.atomic_store_u32(at, value)
         }
-        .map(|()| {
-            if self.pool.is_direct_coherent() {
-                raw_words::clear_direct_shadows(
-                    &(self.physical_address..self.physical_address + 4),
-                );
-            }
-            Some(())
-        })
+        .map(|()| Some(()))
         .map_err(|detail| BootFault::Memory { detail })
     }
 }

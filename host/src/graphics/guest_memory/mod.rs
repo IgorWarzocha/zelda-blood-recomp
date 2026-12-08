@@ -361,46 +361,9 @@ impl BufferOp {
 }
 
 pub(super) use abi::{ResourceAbiOp, classify as classify_abi, invoke_op as invoke_abi_op};
-mod coherency;
+pub(in crate::graphics) mod aliases;
 mod descriptor;
 mod pool;
-mod predicate;
-mod preparation;
-mod raw_words;
-mod read_owner {
-    //! Only the actual read-proof owner participates in these short acquisitions.
-    use super::*;
-    use std::sync::{Mutex, MutexGuard, TryLockError};
-
-    pub(super) fn lock<'a, T>(
-        owner: &'a Mutex<T>,
-        role: &'static str,
-    ) -> Result<MutexGuard<'a, T>, BootFault> {
-        if !platform::frame_trace::event_enabled("nvn_preparation_owner_wait") {
-            return owner
-                .lock()
-                .map_err(|_| fault(("NVN read owner poisoned", role)));
-        }
-        match owner.try_lock() {
-            Ok(owner) => Ok(owner),
-            Err(TryLockError::Poisoned(_)) => Err(fault(("NVN read owner poisoned", role))),
-            Err(TryLockError::WouldBlock) => {
-                let _span = platform::frame_trace::Span::begin(
-                    "nvn_preparation_owner_wait",
-                    format_args!("role={role}"),
-                );
-                owner
-                    .lock()
-                    .map_err(|_| fault(("NVN read owner poisoned", role)))
-            }
-        }
-    }
-}
-pub(super) use predicate::{DeviceWords, Operand, Ordered as OrderedPredicate, PredicatePrefix};
-pub(in crate::graphics) use preparation::ReadResources;
-mod residency;
-mod retirement;
-pub(in crate::graphics) use retirement::PoolUse;
 mod texture;
 
 use super::{
@@ -408,24 +371,29 @@ use super::{
     native_backend::{Call, GuestDevice},
 };
 
-#[derive(Default)]
 pub(super) struct Resources {
     pools: pool::Pools,
     space: Option<crate::map::SharedSpace>,
-    coherence: coherency::Coherence,
     textures: texture::Textures,
     descriptors: descriptor::Descriptors,
-    images: residency::Registry,
-    aliases: residency::Aliases,
-    pending_direct_flushes: coherency::PendingDirectFlushes,
+    aliases: aliases::Registry,
+}
+
+impl Default for Resources {
+    fn default() -> Self {
+        let pools = pool::Pools::default();
+        let aliases = aliases::Registry::new(pools.reader());
+        Self {
+            pools,
+            space: None,
+            textures: texture::Textures::default(),
+            descriptors: descriptor::Descriptors::default(),
+            aliases,
+        }
+    }
 }
 
 impl Resources {
-    pub(in crate::graphics) fn drain_pending_alias_retires(&mut self) {
-        self.pending_direct_flushes
-            .drain(&self.coherence.authority, &mut self.aliases);
-    }
-
     pub(in crate::graphics) fn attach_preparation(&self, prep: nvn::Preparation) {
         self.descriptors.attach_preparation(prep);
     }
@@ -437,14 +405,34 @@ impl Resources {
     pub(in crate::graphics) fn descriptors(&self) -> descriptor::Descriptors {
         self.descriptors.clone()
     }
+
+    pub(in crate::graphics) fn aliases(&self) -> &aliases::Registry {
+        &self.aliases
+    }
+
+    pub(in crate::graphics) fn scene_image_key(
+        &self,
+        surface: &nvn::Surface,
+    ) -> Result<Option<SceneImageKey>, BootFault> {
+        self.aliases.scene_identity(self.pools.geometry(), surface)
+    }
 }
 
 /// Submission-time choices plus the original mutable CPU authority owner.
 pub(in crate::graphics) struct ReadOwners {
-    pools: pool::ReadPools,
-    descriptors: std::sync::Arc<descriptor::Book>,
-    images: residency::Registry,
-    storage_generation: u64,
+    pub(in crate::graphics) pools: pool::ReadPools,
+    pub(in crate::graphics) descriptors: std::sync::Arc<descriptor::Book>,
+    pub(in crate::graphics) aliases: aliases::Registry,
+    pub(in crate::graphics) storage_generation: u64,
+}
+
+impl ReadOwners {
+    pub(in crate::graphics) fn scene_image_key(
+        &self,
+        surface: &nvn::Surface,
+    ) -> Result<Option<SceneImageKey>, BootFault> {
+        self.aliases.scene_identity(self.pools.geometry(), surface)
+    }
 }
 
 impl Resources {
@@ -453,24 +441,19 @@ impl Resources {
         Ok(ReadOwners {
             pools: self.pools.reader(),
             descriptors,
-            images: self.images.clone(),
+            aliases: self.aliases.clone(),
             storage_generation,
         })
     }
 }
 
-pub(in crate::graphics) use coherency::{
-    BoundGate, EventValue, FaultCutLoan, IssuePlan, IssuePreparation, NativeRawPage,
-    NativeRawPublication, PagePublication, PlanProjection, PreparedIssue, Sample,
-};
+pub(super) use aliases::SceneImageKey;
 pub(in crate::graphics) use descriptor::Descriptors;
 pub(super) use descriptor::{
     DescriptorObjects, DescriptorPool, DescriptorTexture, lookup_descriptor_pool,
 };
 pub(super) use pool::EventWord;
 pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects, PoolObjects};
-pub(in crate::graphics) use raw_words::has_in_flight_direct_cpu_write;
-pub(super) use residency::SceneImageKey;
 pub(super) use texture::{
     ClearRegion, PreparedTextureView, TextureBinding, TextureUsage, encode_tic_meta,
 };
@@ -481,9 +464,6 @@ pub(super) fn invoke(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
-    if name == "nvnMemoryPoolFinalize" && retirement::begin(guest, call)? {
-        return Ok(true);
-    }
     let state = &mut guest.resources;
     if state.pool_call(&mut guest.device, call, name)? {
         return Ok(true);

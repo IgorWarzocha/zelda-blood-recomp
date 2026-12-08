@@ -1,56 +1,107 @@
-//! A logical fence is published at acceptance, then binds exactly one native
-//! receipt at the position where its producer prefix is physically issued.
+//! A logical fence is published at acceptance, then binds one native
+//! `Submission` receipt when the open `DirectRecorder` batch flushes.
 use super::{BootFault, Call, fault};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-mod plan;
-mod point;
-pub(super) use plan::{SyncAction, SyncPlan};
-pub(super) use point::SyncPoint;
+#[derive(Default)]
+enum Value {
+    #[default]
+    Unfenced,
+    Fenced(Issue),
+    Retired,
+}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Fence,
-    Wait,
+#[derive(Default)]
+struct Sync {
+    next: u64,
+    published: u64,
+    value: Value,
+}
+
+impl Sync {
+    fn fence_live(&self) -> Result<(), BootFault> {
+        if matches!(self.value, Value::Retired) {
+            return Err(fault("NVN command fences a finalized sync"));
+        }
+        Ok(())
+    }
+
+    fn reserve(&mut self) -> Result<u64, BootFault> {
+        self.fence_live()?;
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| fault("NVN sync order exhausted"))?;
+        Ok(self.next)
+    }
+
+    fn publish(&mut self, order: u64, issue: Issue) -> Result<(), BootFault> {
+        self.fence_live()?;
+        if order > self.published {
+            self.published = order;
+            self.value = Value::Fenced(issue);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+pub(in crate::graphics::guest_commands) struct SyncPoint(Arc<Mutex<Sync>>);
+
+impl SyncPoint {
+    pub fn issue(&self) -> Result<Option<Issue>, BootFault> {
+        match &self.0.lock().map_err(|_| fault("poisoned NVN sync"))?.value {
+            Value::Unfenced => Ok(None),
+            Value::Fenced(issue) => Ok(Some(issue.clone())),
+            Value::Retired => Err(fault("NVN command refers to a finalized sync")),
+        }
+    }
+
+    pub fn fence(&self, issue: Issue) -> Result<(), BootFault> {
+        let mut sync = self.0.lock().map_err(|_| fault("poisoned NVN sync"))?;
+        let order = sync.reserve()?;
+        sync.publish(order, issue)
+    }
+
+    pub fn retire(&self) -> Result<(), BootFault> {
+        self.0.lock().map_err(|_| fault("poisoned NVN sync"))?.value = Value::Retired;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
 pub(in crate::graphics) struct Issue(Arc<Mutex<Option<Option<nvn::Submission>>>>);
 
 impl Issue {
-    pub(super) fn trace_key(&self) -> usize {
-        Arc::as_ptr(&self.0) as usize
-    }
-
     pub fn pending() -> Self {
         Self(Arc::new(Mutex::new(None)))
     }
+
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn issued(receipt: Option<nvn::Submission>) -> Self {
         Self(Arc::new(Mutex::new(Some(receipt))))
     }
+
     pub fn receipt(&self) -> Result<Option<Option<nvn::Submission>>, BootFault> {
         self.0
             .lock()
             .map(|receipt| receipt.clone())
             .map_err(|_| fault("poisoned NVN issue"))
     }
+
     pub fn publish(&self, receipt: Option<nvn::Submission>) -> Result<bool, BootFault> {
         let mut issue = self.0.lock().map_err(|_| fault("poisoned NVN issue"))?;
         if issue.is_some() {
             return Err(fault("duplicate native NVN receipt"));
         }
         *issue = Some(receipt);
-        // New observers acquire the SDK owner before cloning the issue. With
-        // that owner held, an issue with no outside owner cannot have a waiter.
         Ok(Arc::strong_count(&self.0) > 1)
-    }
-    /// Called under the SDK owner, which excludes new observers while ready
-    /// prefixes are combined. Existing external ownership keeps its exact cut.
-    pub(super) fn has_observers(&self) -> bool {
-        Arc::strong_count(&self.0) > 1
     }
 
     pub fn defer_issue(&self, call: &mut Call<'_>) -> Result<(), BootFault> {

@@ -10,9 +10,8 @@ use crate::graphics::guest_shaders::{
     SceneCompaction, SceneDirectPool, SceneImage, ScenePatch, StagePacket,
 };
 use nvn::{
-    Device, Pipeline, Recording, Surface, TextureInfo, TextureRegion, TextureView, TextureViewInfo,
-    abi as vk,
-    scene::{SceneFrame, whole_2d_extent},
+    Device, Pipeline, ShaderPacket, Surface, TextureInfo, TextureRegion, TextureView,
+    TextureViewInfo, abi as vk, direct::DirectRecorder, scene::{SceneFrame, whole_2d_extent},
 };
 use shader::{
     native::ScenePostprocessStage as Stage,
@@ -281,21 +280,18 @@ impl Lineage {
 }
 
 impl Compute {
-    /// Record after the original stage. The fork uses that stage's actual
-    /// immutable roots and unchanged pipeline, not a hand-built substitute.
-    pub(crate) fn encode(
+    /// Prepare the patched companion `ShaderPacket` before entering `DirectRecorder`.
+    pub(crate) fn prepare_fork(
         &self,
         device: &Device,
-        recording: &mut Recording,
         original: &StagePacket,
-        pipeline: &Pipeline,
         direct: &mut SceneDirectPool,
-    ) -> Result<(), BootFault> {
+    ) -> Result<ShaderPacket, BootFault> {
         let groups = match &self.dispatch {
             Dispatch::Direct(groups) => Some(*groups),
             _ => None,
         };
-        let fork = original.fork_scene(
+        original.fork_scene(
             device,
             direct,
             ScenePatch {
@@ -306,25 +302,34 @@ impl Compute {
                 groups,
                 canonical_output: self.canvas.is_some(),
             },
-        )?;
-        device
-            .record(recording, |r| {
-                if let Some((surface, region)) = &self.initialize {
-                    r.clear_texture(
-                        surface,
-                        *region,
-                        vk::ClearValue {
-                            color: vk::ClearColorValue { uint32: [0; 4] },
-                        },
-                    )?;
-                }
-                self.prelude.encode(r)?;
-                match &self.dispatch {
-                    Dispatch::Direct(groups) => r.dispatch(pipeline, &fork, *groups),
-                    Dispatch::Indirect(args) => r.dispatch_indirect(pipeline, &fork, args),
-                }
-            })
-            .map_err(fault)
+        )
+    }
+
+    /// Record after the original stage. The fork uses that stage's actual
+    /// immutable roots and unchanged pipeline, not a hand-built substitute.
+    pub(crate) fn encode(
+        &self,
+        recorder: &mut DirectRecorder<'_>,
+        fork: &ShaderPacket,
+        pipeline: &Pipeline,
+    ) -> Result<(), BootFault> {
+        if let Some((surface, region)) = &self.initialize {
+            recorder
+                .clear_texture(
+                    surface,
+                    *region,
+                    vk::ClearValue {
+                        color: vk::ClearColorValue { uint32: [0; 4] },
+                    },
+                )
+                .map_err(fault)?;
+        }
+        self.prelude.encode(recorder).map_err(fault)?;
+        match &self.dispatch {
+            Dispatch::Direct(groups) => recorder.dispatch(pipeline, fork, *groups),
+            Dispatch::Indirect(args) => recorder.dispatch_indirect(pipeline, fork, args),
+        }
+        .map_err(fault)
     }
 }
 

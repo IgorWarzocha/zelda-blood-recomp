@@ -1,4 +1,4 @@
-use crate::{Error, Recorder, Surface, TextureRegion, TextureView, commands::Op, texture::aspects};
+use crate::{Error, Surface, TextureRegion, TextureView, context::Context, texture::aspects};
 use ash::vk;
 use std::sync::Arc;
 
@@ -51,23 +51,6 @@ impl TextureClear {
                 .then(|| unsafe { self.value.color.uint32 }),
         )
     }
-    pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
-        use vk::ImageAspectFlags as A;
-        for aspect in [A::COLOR, A::DEPTH, A::STENCIL] {
-            if self.region.aspects.contains(aspect) {
-                f.add(
-                    &self.surface,
-                    TextureRegion {
-                        aspects: aspect,
-                        ..self.region
-                    },
-                    false,
-                    true,
-                    true,
-                );
-            }
-        }
-    }
     pub(crate) fn encode(&self, cmd: vk::CommandBuffer) {
         let image = &self.surface.0;
         let range = vk::ImageSubresourceRange::default()
@@ -115,18 +98,16 @@ pub(crate) struct Clear {
     pub(crate) aspects: vk::ImageAspectFlags,
     pub(crate) value: vk::ClearValue,
 }
-impl Recorder<'_> {
-    /// Transfer clear on the image's native format; view reinterpretation and
-    /// rectangles must use the corresponding attachment instead.
-    pub fn clear_texture(
-        &mut self,
+impl TextureClear {
+    pub(crate) fn prepare(
+        ctx: &Arc<Context>,
         surface: &Surface,
         region: TextureRegion,
         value: vk::ClearValue,
-    ) -> Result<(), Error> {
+    ) -> Result<Self, Error> {
         let i = &surface.0;
         let desc = i.info;
-        if !Arc::ptr_eq(self.ctx, &i.ctx) {
+        if !Arc::ptr_eq(ctx, &i.ctx) {
             return Err(Error::WrongDevice);
         }
         if region.level >= desc.levels
@@ -163,25 +144,25 @@ impl Recorder<'_> {
         } else {
             value
         };
-        self.ops.push(Op::ClearTexture(TextureClear {
+        Ok(Self {
             surface: surface.clone(),
             region,
             value,
-        }));
-        Ok(())
+        })
     }
+}
 
-    /// Clear a selected attachment rectangle, preserving pixels outside it.
-    pub fn clear_attachment(
-        &mut self,
+impl Clear {
+    pub(crate) fn prepare(
+        ctx: &Arc<Context>,
         view: &TextureView,
         area: vk::Rect2D,
         layers: u32,
         aspects: vk::ImageAspectFlags,
         value: vk::ClearValue,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Self>, Error> {
         let image = &view.surface().0;
-        if !Arc::ptr_eq(self.ctx, &image.ctx) {
+        if !Arc::ptr_eq(ctx, &image.ctx) {
             return Err(Error::WrongDevice);
         }
         let info = view.info();
@@ -214,19 +195,18 @@ impl Recorder<'_> {
                 return Err(Error::Invalid("clear rectangle outside attachment"));
             }
         }
-        if area.extent.width != 0 && area.extent.height != 0 {
-            self.ops.push(Op::Clear(Arc::new(Clear {
-                view: view.clone(),
-                area,
-                layers,
-                aspects,
-                value,
-            })))
+        if area.extent.width == 0 || area.extent.height == 0 {
+            return Ok(None);
         }
-        Ok(())
+        Ok(Some(Self {
+            view: view.clone(),
+            area,
+            layers,
+            aspects,
+            value,
+        }))
     }
-}
-impl Clear {
+
     pub(crate) fn window_trace(&self) -> String {
         format!(
             " area={:?} layers={} aspects={:?} rgba_words={:08x?}",
@@ -235,16 +215,6 @@ impl Clear {
             self.aspects,
             (self.aspects == vk::ImageAspectFlags::COLOR)
                 .then(|| unsafe { self.value.color.uint32 }),
-        )
-    }
-    pub(crate) fn footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
-        f.view(
-            &self.view,
-            Some(self.area),
-            self.layers,
-            self.aspects,
-            true,
-            true,
         )
     }
     pub(crate) fn destination(

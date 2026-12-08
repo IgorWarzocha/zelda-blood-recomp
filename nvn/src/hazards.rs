@@ -162,9 +162,8 @@ mod scope {
         }
     }
 }
-pub(crate) use access::{Scope, Use, UseRef};
-pub(crate) use buffers::{BufferBarriers, Hazards};
-pub(crate) use scope::BufferScope;
+pub(crate) use access::{Scope, Use};
+pub(crate) use buffers::Hazards;
 
 #[derive(Default)]
 pub(crate) struct Ranges(smallvec::SmallVec<[(u64, u64); 8]>);

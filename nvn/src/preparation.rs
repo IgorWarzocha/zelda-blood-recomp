@@ -18,23 +18,9 @@ mod mappings {
     //! directly; only an actually vacant part needs a new absence receipt.
     use super::Preparation;
     use crate::{
-        Error, MapVacancy, PhysicalSlice,
+        Error, PhysicalSlice,
         map::{Owners, Parts, Resident},
     };
-
-    pub enum BindingCoverage {
-        Dense((u64, PhysicalSlice)),
-        Sparse(Vec<(u64, PhysicalSlice)>),
-    }
-
-    impl BindingCoverage {
-        pub fn slices(&self) -> &[(u64, PhysicalSlice)] {
-            match self {
-                Self::Dense(slice) => std::slice::from_ref(slice),
-                Self::Sparse(slices) => slices,
-            }
-        }
-    }
 
     fn bind(part: Resident) -> (u64, PhysicalSlice) {
         (part.guest, PhysicalSlice::bound(part.span, part.owners))
@@ -53,35 +39,20 @@ mod mappings {
             Ok(PhysicalSlice::bound(span, Owners::One(row)))
         }
 
-        /// Resident pieces and live vacancy receipts share one mapping cut.
-        /// An aperture does not prove the guest will access all resident bytes.
-        pub fn binding_coverage(
-            &self,
-            guest: u64,
-            size: u64,
-            missing: &mut Vec<MapVacancy>,
-        ) -> Result<BindingCoverage, Error> {
-            Ok(match self.1.covered(guest, size, missing)? {
-                Parts::One(part) if part.guest == guest && part.span.len == size => {
-                    BindingCoverage::Dense(bind(part))
-                }
-                Parts::One(part) => BindingCoverage::Sparse(vec![bind(part)]),
-                Parts::Many(parts) => {
-                    BindingCoverage::Sparse(parts.into_iter().map(bind).collect())
-                }
-                Parts::Empty => BindingCoverage::Sparse(Vec::new()),
-            })
-        }
-
         pub fn binding(&self, guest: u64, size: u64) -> Result<PhysicalSlice, Error> {
             self.1.required(guest, size).map(|part| bind(part).1)
         }
+
+        pub fn binding_parts(&self, guest: u64, size: u64) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
+            let mut missing = Vec::new();
+            Ok(match self.1.covered(guest, size, &mut missing)? {
+                Parts::One(part) => vec![bind(part)],
+                Parts::Many(parts) => parts.into_iter().map(bind).collect(),
+                Parts::Empty => Vec::new(),
+            })
+        }
     }
 }
-pub use mappings::BindingCoverage;
-mod recording;
-pub use recording::Sealing;
-pub(crate) use recording::recycle_used_map;
 
 /// Cloneable preparation capability. Every clone uses the same arenas and
 /// helper caches. Only `Device` changes mappings or accepts guest queue work.
@@ -91,10 +62,7 @@ pub struct Preparation(pub(crate) Arc<Shared>, pub(crate) Maps);
 pub(crate) struct Shared {
     pub ctx: Arc<Context>,
     pub(crate) page_table: Arc<crate::PageTable>,
-    pub(crate) launch_cache: Arc<crate::execute::plan::Cache>,
     pub mappings: Epoch,
-    pub barrier: Mutex<Option<crate::Program>>,
-    pub scoped_barriers: Mutex<std::collections::VecDeque<(crate::Barrier, crate::Program)>>,
     pub uploads: crate::upload_arena::Uploads,
     pub shader_data: crate::upload_arena::Uploads,
     pub publications: Arc<crate::publication::Store>,
@@ -117,16 +85,11 @@ impl Preparation {
     ) -> Result<Self, Error> {
         let fault = Bank::new(&ctx)?;
         let seeds = crate::device::texture_producer::Seeds::new(&ctx, graphics)?;
-        let launch_cache = Arc::<crate::execute::plan::Cache>::default();
-        let _ = ctx.launch_cache.set(Arc::downgrade(&launch_cache));
         Ok(Self(
             Arc::new(Shared {
                 ctx,
                 page_table,
-                launch_cache,
                 mappings: maps.epoch.clone(),
-                barrier: Default::default(),
-                scoped_barriers: Default::default(),
                 fault,
                 uploads: Default::default(),
                 shader_data: crate::upload_arena::Uploads::shader_data(),

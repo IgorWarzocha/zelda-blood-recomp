@@ -1,7 +1,5 @@
 //! Owned audren render thread. The service supplies its real kernel event signal.
 
-mod operands;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -15,8 +13,6 @@ struct State {
     renderer: Renderer,
     closing: bool,
     failure: Option<Error>,
-    mutation: u64,
-    operands: Option<Arc<operands::Operands>>,
 }
 
 struct Shared {
@@ -59,8 +55,6 @@ impl std::ops::Deref for ClientGuard<'_> {
 }
 impl std::ops::DerefMut for ClientGuard<'_> {
     fn deref_mut(&mut self) -> &mut State {
-        self.state.mutation = self.state.mutation.wrapping_add(1);
-        self.state.operands = None;
         &mut self.state
     }
 }
@@ -87,8 +81,6 @@ impl Runtime {
                 renderer,
                 closing: false,
                 failure: None,
-                mutation: 0,
-                operands: None,
             }),
             wake: Condvar::new(),
             clients: AtomicUsize::new(0),
@@ -194,7 +186,7 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
         state.renderer.sample_count() as u64 * 1_000_000_000 / state.renderer.sample_rate() as u64,
     );
     let mut next = Instant::now();
-    'ticks: while !state.closing {
+    while !state.closing {
         if shared.clients.load(Ordering::Acquire) != 0 {
             state = shared
                 .wake
@@ -247,38 +239,6 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
                 next += Duration::from_nanos(scaled);
             }
             _ => {}
-        }
-        while memory.observes_cpu() && state.renderer.phase() == RendererPhase::Started {
-            if state.operands.is_none() {
-                state.operands = Some(Arc::new(operands::Operands::of(&state.renderer)));
-            }
-            let operands = state.operands.as_ref().unwrap().clone();
-            let mutation = state.mutation;
-            drop(state);
-            let visible = memory
-                .admit(&operands.reads, false)
-                .and_then(|()| memory.admit(&operands.writes, true));
-            state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(error) = visible {
-                state.failure = Some(error);
-                drop(state);
-                signal();
-                return;
-            }
-            if shared.clients.load(Ordering::Acquire) != 0 {
-                state = shared
-                    .wake
-                    .wait_while(state, |_| shared.clients.load(Ordering::Acquire) != 0)
-                    .unwrap_or_else(|e| e.into_inner());
-            }
-            if state.closing {
-                break 'ticks;
-            }
-            if state.mutation == mutation {
-                break;
-            }
-            // A service changed the producer recipe while publication waited.
-            // Re-admit that recipe before executing the original mix exactly once.
         }
         if let Err(error) = state.renderer.mix(&mut memory) {
             state.failure = Some(error);

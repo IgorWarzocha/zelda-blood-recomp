@@ -19,16 +19,8 @@ mod space;
 
 pub use addr::GuestAddr;
 pub use error::Error;
-pub use host::{
-    CanonicalView, CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress,
-    CpuGuardWake, CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus,
-    CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp, HostImportLease,
-};
-pub use space::{AddressSpace, CpuMemoryCopy, CpuReadGeneration, PinnedHostRange};
-
-/// Combined ceiling for optional synchronous native watch registration.
-/// Retirement returns credit only for pages actually restored to async watch.
-pub const CPU_SYNC_WATCH_BUDGET_BYTES: u64 = 2 << 30;
+pub use host::{CanonicalView, FastRegions, HostImportLease};
+pub use space::AddressSpace;
 
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39).
 pub const ADDRESS_LIMIT: u64 = 1 << 39;

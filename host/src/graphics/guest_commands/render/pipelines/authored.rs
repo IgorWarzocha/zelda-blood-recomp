@@ -232,7 +232,7 @@ impl State {
         self.render
             .pipelines
             .installed
-            .get_mut()
+            .write()
             .unwrap()
             .entry(key)
             .or_insert_with(|| Installed {

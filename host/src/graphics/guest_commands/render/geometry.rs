@@ -1,5 +1,8 @@
 //! Capture draw operands while retaining the immutable vertex declaration.
 use super::*;
+use crate::graphics::guest_commands::draw_args::Command;
+use crate::graphics::guest_shaders;
+use nvn::DrawArgs;
 use std::hash::{Hash, Hasher};
 
 const THREAD_VERTEX_SETS: usize = 64;
@@ -73,7 +76,7 @@ fn remember_thread_vertex_layout(layout: &Arc<VertexLayout>) {
     });
 }
 
-pub(super) struct Geometry {
+pub(in crate::graphics::guest_commands) struct Geometry {
     pub next: Draw,
     pub topology: vk::PrimitiveTopology,
     pub attachments: Arc<Attachments>,
@@ -85,7 +88,7 @@ pub(super) struct Geometry {
     pub mesh_words: Option<nvn::PhysicalSlice>,
 }
 
-pub(super) struct OriginOperands<'a> {
+pub(in crate::graphics::guest_commands) struct OriginOperands<'a> {
     pub texture: u64,
     pub camera: guest_shaders::Range,
     pub directory: Option<&'a crate::graphics::guest_memory::DescriptorPool>,
@@ -110,7 +113,7 @@ impl Cache {
     pub(super) fn resolve_vertex_layout(
         &self,
         key: VertexKey,
-        device: &Device,
+        device: &nvn::Preparation,
     ) -> Result<Arc<VertexLayout>, BootFault> {
         if let Some(inputs) = self.vertex_layouts.read().unwrap().get(&key).cloned() {
             remember_thread_vertex_layout(&inputs);
@@ -126,11 +129,11 @@ impl Cache {
         Ok(layout)
     }
 
-    pub(super) fn geometry(
+    pub(in crate::graphics::guest_commands) fn geometry(
         &self,
         next: Draw,
         graphics: &dyn GraphicsRead,
-        device: &mut Device,
+        device: &nvn::Preparation,
         retained: Option<&Arc<VertexLayout>>,
     ) -> Result<Geometry, BootFault> {
         let mesh = next.topology.is_none();
@@ -152,7 +155,7 @@ impl Cache {
             self.resolve_vertex_layout(key, device)?
         };
         let mut mesh_words = None;
-        let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;
+        let (args, index) = physical_args(device, next.command, &mut mesh_words)?;
         Ok(Geometry {
             next,
             topology,
@@ -167,8 +170,151 @@ impl Cache {
     }
 }
 
+fn physical_args(
+    device: &nvn::Preparation,
+    command: Command,
+    mesh_words: &mut Option<nvn::PhysicalSlice>,
+) -> Result<(DrawArgs, Option<(nvn::PhysicalSlice, vk::IndexType)>), BootFault> {
+    Ok(match command {
+        Command::Direct {
+            count,
+            instances,
+            first,
+            first_instance,
+        } => (
+            DrawArgs::Direct(vk::DrawIndirectCommand {
+                vertex_count: count,
+                instance_count: instances,
+                first_vertex: first,
+                first_instance,
+            }),
+            None,
+        ),
+        Command::Indexed {
+            index,
+            count,
+            instances,
+            first_instance,
+            vertex_offset,
+        } => {
+            let indices = device
+                .binding(index.address, index.bytes * u64::from(count))
+                .map_err(fault)?;
+            (
+                DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
+                    index_count: count,
+                    instance_count: instances,
+                    first_index: 0,
+                    vertex_offset,
+                    first_instance,
+                }),
+                Some((indices, index.format)),
+            )
+        }
+        Command::Indirect { arguments, index } => {
+            let size = if index.is_some() { 20 } else { 16 };
+            let source = device.binding(arguments, size).map_err(fault)?;
+            let index = index
+                .map(|index| {
+                    device
+                        .binding_tail(index.address)
+                        .map(|span| (span, index.format))
+                })
+                .transpose()
+                .map_err(fault)?;
+            (
+                DrawArgs::Indirect {
+                    source,
+                    indexed: index.is_some(),
+                    count: 1,
+                    stride: size as u32,
+                },
+                index,
+            )
+        }
+        Command::Mesh { groups, .. } => (DrawArgs::Mesh { groups }, None),
+        Command::MeshIndirect {
+            arguments,
+            one_dimensional: false,
+        } => (
+            DrawArgs::MeshIndirect {
+                source: device.binding(arguments, 12).map_err(fault)?,
+            },
+            None,
+        ),
+        Command::MeshIndirect {
+            arguments,
+            one_dimensional: true,
+        } => {
+            *mesh_words = Some(device.binding(arguments, 8).map_err(fault)?);
+            // The NVN 1D ABI is {count, first}. Vulkan instead reads
+            // {x, y, z}; first is delivered through the stage inputs below.
+            let dims = device
+                .draw_operand_data(&[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+                .map_err(fault)?;
+            (DrawArgs::MeshIndirect { source: dims }, None)
+        }
+    })
+}
+
+pub(in crate::graphics::guest_commands) fn collect_indirect_patches(
+    args: &DrawArgs,
+    stages: &pipelines::StageSet<Arc<StagePacket>>,
+    mesh_words: Option<&nvn::PhysicalSlice>,
+) -> Result<smallvec::SmallVec<[(nvn::PhysicalSlice, nvn::PhysicalSlice, u64); 2]>, nvn::Error> {
+    let mut patches = smallvec::SmallVec::new();
+    let (source, len) = match args {
+        DrawArgs::Indirect {
+            source, indexed, ..
+        } => (source.slice(if *indexed { 16 } else { 12 }, 4)?, 4),
+        DrawArgs::MeshIndirect { source } => {
+            if let Some(words) = mesh_words {
+                patches.push((words.clone(), source.clone(), 4));
+                let first = words.slice(4, 4)?;
+                for stage in stages.iter().flatten() {
+                    if let Some(root) = &stage.indirect_first_group {
+                        patches.push((first.clone(), root.clone(), 4));
+                    }
+                }
+                if let Some(bank) = stages[2]
+                    .as_ref()
+                    .or(stages[3].as_ref())
+                    .filter(|initial| initial.driver_copy_words & 8 != 0)
+                    .and_then(|initial| initial.indirect_driver.as_ref())
+                {
+                    patches.push((first, bank.slice(16, 4)?, 4));
+                }
+            }
+            (source.clone(), 12)
+        }
+        _ => return Ok(patches),
+    };
+    for stage in stages.iter().flatten() {
+        if let Some(input) = &stage.indirect_driver {
+            if len == 12 {
+                // In the mesh ABI only three dimension words are adjacent.
+                // The optional first group at +16 was handled separately.
+                let words = stage.driver_copy_words & 7;
+                if words != 0 {
+                    let first = u64::from(words.trailing_zeros());
+                    let last = u64::from(u8::BITS - words.leading_zeros());
+                    let bytes = (last - first) * 4;
+                    patches.push((
+                        source.slice(first * 4, bytes)?,
+                        input.slice(first * 4, bytes)?,
+                        bytes,
+                    ));
+                }
+            } else {
+                patches.push((source.clone(), input.clone(), len));
+            }
+        }
+    }
+    Ok(patches)
+}
+
 impl VertexLayout {
-    fn new(key: VertexKey, device: &Device) -> Result<Self, BootFault> {
+    fn new(key: VertexKey, device: &nvn::Preparation) -> Result<Self, BootFault> {
         let canonical = device.caps().canonical_vertex_inputs();
         let mut interface = GraphicsInterface {
             canonical_vertex_inputs: canonical,

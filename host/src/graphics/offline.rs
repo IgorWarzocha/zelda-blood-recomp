@@ -87,14 +87,16 @@ pub(crate) fn prepare(
         "nvn: offline pipeline preparation PREPARING native=true compiler={} scope={scope} policy={policy}",
         shader::native::compiler_identity()
     );
-    let compute = guest.shaders.prepare_startup(
+    let shaders = std::sync::Arc::get_mut(&mut guest.shaders)
+        .expect("shaders shared before offline prep");
+    let compute = shaders.prepare_startup(
         &mut guest.device,
         &root,
         selected.as_ref().map(|s| s.0.as_slice()),
         |_, phase, done, total| screen.show(renderer, phase, done, total),
     )?;
     let graphics = guest.commands.prepare_graphics_startup(
-        &mut guest.shaders,
+        shaders,
         &mut guest.device,
         &root,
         selected.as_ref().map(|s| s.1.as_slice()),

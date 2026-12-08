@@ -655,7 +655,6 @@ impl Buffer {
             }
             let memory = Memory::host_imported(ctx, chunk, pool_pin, canonical_ptr, size);
             let buffer = Arc::new(Self {
-                plans: Default::default(),
                 guest_origin: Default::default(),
                 ctx: ctx.clone(),
                 handle,
@@ -832,7 +831,6 @@ impl Buffer {
         let memory = Memory::host_imported_sparse(ctx, sparse, canonical_ptr, size);
         let pool_bda = address + base_offset;
         let buffer = Arc::new(Self {
-            plans: Default::default(),
             guest_origin: Default::default(),
             ctx: ctx.clone(),
             handle,

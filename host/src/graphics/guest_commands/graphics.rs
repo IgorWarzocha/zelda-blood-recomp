@@ -1,9 +1,27 @@
 //! NVN's fixed and dynamic graphics settings are command-list state, not
 //! driver commands. Keep only each final override across list boundaries.
-use super::{BootFault, Call, count, fault, predicate::Condition};
+use super::{BootFault, Call, count, fault};
 use crate::graphics::guest_memory::{TextureBinding, TextureObjects};
 use crate::graphics::guest_shaders::Range;
 use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Condition {
+    pub address: u64,
+    pub not_equal: bool,
+}
+
+impl Condition {
+    pub fn new(compare: u32, address: u64) -> Result<Self, BootFault> {
+        if compare > 1 || address % 8 != 0 {
+            return Err(fault(("invalid render predicate", compare, address)));
+        }
+        Ok(Self {
+            address,
+            not_equal: compare == 1,
+        })
+    }
+}
 
 mod read {
     //! Read only the fields consumed by a draw, directly from its original owners.
@@ -77,8 +95,23 @@ mod read {
         streams: [Stream; 16],
     }
 }
-pub(super) mod scalar;
 pub(super) use read::GraphicsRead;
+impl RateImage {
+    pub(super) fn new(binding: TextureBinding) -> Self {
+        Self(Arc::new(binding))
+    }
+}
+
+pub(super) fn make_targets(
+    colors: Vec<Option<TextureBinding>>,
+    depth: Option<TextureBinding>,
+) -> Arc<Targets> {
+    Arc::new(Targets {
+        colors: colors.into_boxed_slice(),
+        depth,
+        native: OnceLock::new(),
+    })
+}
 pub(super) mod shading_rate {
     //! Palette writes are independent of the texture binding and take effect at draw.
     use super::*;
@@ -86,7 +119,7 @@ pub(super) mod shading_rate {
     const FULL: u64 = 0x5555_5555_5555_5555;
 
     #[derive(Clone)]
-    pub(crate) struct RateImage(Arc<TextureBinding>);
+    pub(crate) struct RateImage(pub(super) Arc<TextureBinding>);
 
     impl RateImage {
         pub(in crate::graphics::guest_commands) fn source(&self) -> &TextureBinding {
@@ -112,7 +145,7 @@ pub(super) mod shading_rate {
             Ok(())
         }
 
-        pub(super) fn decode_palette(call: &Call<'_>) -> Result<(usize, u64), BootFault> {
+        pub(in crate::graphics::guest_commands) fn decode_palette(call: &Call<'_>) -> Result<(usize, u64), BootFault> {
             let x = &call.cpu.x;
             let index = count(x[1] as u32 as u64, 15)?;
             let mut word = FULL;
@@ -134,7 +167,7 @@ pub(super) mod shading_rate {
         }
     }
 }
-use shading_rate::RateImage;
+pub(in crate::graphics::guest_commands) use shading_rate::RateImage;
 
 pub(super) struct Targets {
     pub colors: Box<[Option<TextureBinding>]>,

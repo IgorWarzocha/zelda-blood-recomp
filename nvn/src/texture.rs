@@ -1,7 +1,6 @@
 use crate::{Device, Error, Preparation, Surface, surface::Image};
 use ash::vk;
 use std::{ops::Range, sync::Arc};
-mod effects;
 pub(crate) mod initial;
 pub(crate) mod packed;
 mod retained {
@@ -81,7 +80,6 @@ mod retained {
     }
 }
 mod views;
-pub use effects::{TextureEffectRows, TextureEffects};
 pub(crate) use retained::RetainedView;
 pub(crate) use views::Views;
 
@@ -158,6 +156,26 @@ impl TextureView {
             && info.swizzle == [vk::ComponentSwizzle::IDENTITY; 4]
             && info.format == image.format
             && image.astc.is_none()
+    }
+
+    pub fn compressed_attachment_scale(&self) -> Option<[u32; 2]> {
+        let image = &self.surface().0;
+        let color = vk::ImageAspectFlags::COLOR;
+        if !image
+            .info
+            .flags
+            .contains(vk::ImageCreateFlags::BLOCK_TEXEL_VIEW_COMPATIBLE)
+            || !self
+                .info()
+                .usage
+                .contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+        {
+            return None;
+        }
+        let (bytes, bw, bh) = block_geometry(image.format, color).ok()?;
+        (block_geometry(self.info().format, color).ok() == Some((bytes, 1, 1))
+            && (bw > 1 || bh > 1))
+            .then_some([bw, bh])
     }
 }
 pub struct TextureUpload<'a> {

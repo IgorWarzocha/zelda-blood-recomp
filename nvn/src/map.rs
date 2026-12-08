@@ -72,10 +72,6 @@ impl Mapping {
         self.start
             .checked_add(offset.checked_sub(self.buffer.offset)?)
     }
-
-    pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
-        query.logical(self.start, self.end - self.start)
-    }
 }
 
 /// Read-only lifetime of one admitted guest mapping incarnation. Keeping the

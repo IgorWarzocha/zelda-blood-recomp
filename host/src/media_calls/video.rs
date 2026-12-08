@@ -179,8 +179,7 @@ pub(super) fn state<T>(
     body(&mut state)
 }
 
-pub(super) fn read(address: u64, size: usize, cpu: &mut cpu::Cpu) -> Result<Vec<u8>, BootFault> {
-    crate::graphics::admit_cpu_ranges(cpu, &[(address, size as u64)])?;
+pub(super) fn read(address: u64, size: usize, _cpu: &mut cpu::Cpu) -> Result<Vec<u8>, BootFault> {
     active::with_space(|space| {
         if !space.readable(GuestAddr::new(address), size as u64) {
             return Err(memory::Error::Unreadable {
@@ -195,8 +194,7 @@ pub(super) fn read(address: u64, size: usize, cpu: &mut cpu::Cpu) -> Result<Vec<
     .map_err(|detail| BootFault::Memory { detail })
 }
 
-pub(super) fn write(address: u64, bytes: &[u8], cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-    crate::graphics::admit_cpu_write_ranges(cpu, &[(address, bytes.len() as u64)])?;
+pub(super) fn write(address: u64, bytes: &[u8], _cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     store(address, bytes)
 }
 

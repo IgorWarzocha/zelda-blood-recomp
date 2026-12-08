@@ -1,8 +1,6 @@
-//! Source-owned bank layout. Capture writes only invocation values at compiled offsets.
+//! Source-owned bank layout. Build banks directly from resolved bindings at execution time.
 use super::policy::Policy;
 use super::*;
-mod capture;
-pub(in crate::graphics::guest_shaders) use capture::CapturedBanks;
 
 struct Run {
     at: usize,
@@ -21,55 +19,42 @@ impl Run {
         }
     }
 
-    fn write(
-        &self,
-        out: &mut Output,
-        sources: &TableSources<'_>,
-        resolved_symbols: Option<&[(usize, u64)]>,
-    ) -> Result<(), BootFault> {
+    fn write(&self, out: &mut Output, bindings: &Bindings) -> Result<(), BootFault> {
         let at = |i| self.at + i * usize::from(self.stride);
+        let count = usize::from(self.count);
         match self.input {
             BindingTable::Uniform => {
-                sources.visit(|i, bindings, _| out.range(at(i), bindings.ubo[i]))
+                for i in 0..count {
+                    out.range(at(i), bindings.ubo[i])?;
+                }
             }
             BindingTable::Storage => {
-                sources.visit(|i, bindings, _| out.range(at(i), bindings.ssbo[i]))
+                for i in 0..count {
+                    out.range(at(i), bindings.ssbo[i])?;
+                }
             }
-            BindingTable::Root(bank) => sources.visit(|i, bindings, _| {
-                out.word(at(i), bindings.roots[bank][i]);
-                Ok(())
-            }),
-            table => {
-                let values = sources.values();
-                sources.visit(|i, bindings, deferred| {
-                    let word = if let Some((deferred, values)) = deferred.zip(values) {
-                        if let Some(&(_, word)) =
-                            resolved_symbols.and_then(|syms| syms.iter().find(|&&(s, _)| s == i))
-                        {
-                            word
-                        } else if let Some(word) = deferred.resolve_handle(table, i, values)? {
-                            word
-                        } else {
-                            match table {
-                                BindingTable::Texture => bindings.textures[i],
-                                BindingTable::Sampler => bindings.samplers[i],
-                                BindingTable::Image => bindings.images[i],
-                                _ => unreachable!(),
-                            }
-                        }
-                    } else {
-                        match table {
-                            BindingTable::Texture => bindings.textures[i],
-                            BindingTable::Sampler => bindings.samplers[i],
-                            BindingTable::Image => bindings.images[i],
-                            _ => unreachable!(),
-                        }
-                    };
-                    out.long(at(i), word);
-                    Ok(())
-                })
+            BindingTable::Root(bank) => {
+                for i in 0..count {
+                    out.word(at(i), bindings.roots[bank][i]);
+                }
+            }
+            BindingTable::Texture => {
+                for i in 0..count {
+                    out.long(at(i), bindings.textures[i]);
+                }
+            }
+            BindingTable::Sampler => {
+                for i in 0..count {
+                    out.long(at(i), bindings.samplers[i]);
+                }
+            }
+            BindingTable::Image => {
+                for i in 0..count {
+                    out.long(at(i), bindings.images[i]);
+                }
             }
         }
+        Ok(())
     }
 }
 
@@ -146,9 +131,7 @@ impl Output {
     fn finish(self, len: usize) -> Payload {
         match self {
             Self::Dense(bytes) => Payload::Dense(bytes.into()),
-            Self::Sparse(words) => {
-                Payload::Sparse(nvn::SparseData::new_prevalidated_sorted(len, words))
-            }
+            Self::Sparse(words) => Payload::from_sparse(len, words),
         }
     }
 }
@@ -240,6 +223,77 @@ impl Program {
 
     pub fn packet_plan(&self) -> PacketPlan {
         self.packet
+    }
+
+    pub(in crate::graphics::guest_shaders) fn build_banks(
+        &self,
+        bindings: &Bindings,
+        launch: Launch,
+    ) -> Result<Banks, BootFault> {
+        let mut banks: [Bank; n::CBUF_COUNT] = std::array::from_fn(|_| Bank::Empty);
+        for &(slot, ref op) in self.operations.iter() {
+            banks[slot] = match op {
+                Operation::Bytes(bytes) => {
+                    let launch_words = self.launch_words(launch)?;
+                    let mut out = if bytes.sparse {
+                        Output::Sparse(Vec::with_capacity(self.runs * 4))
+                    } else {
+                        Output::Dense(vec![0u8; bytes.len])
+                    };
+                    if bytes.sparse {
+                        let mut literal_emitted = false;
+                        let mut launch_cursor = 0usize;
+                        let emit_before = |out: &mut Output,
+                                           limit: usize,
+                                           literal_emitted: &mut bool,
+                                           launch_cursor: &mut usize| {
+                            if bytes.driver_literal && !*literal_emitted && 0x610 < limit {
+                                out.word(0x610, 2047f32.to_bits());
+                                *literal_emitted = true;
+                            }
+                            while let Some(&at) = bytes.launch.get(*launch_cursor)
+                                && at < limit
+                            {
+                                out.word(at, launch_words[*launch_cursor]);
+                                *launch_cursor += 1;
+                            }
+                        };
+                        for run in bytes.runs.iter() {
+                            emit_before(
+                                &mut out,
+                                run.at,
+                                &mut literal_emitted,
+                                &mut launch_cursor,
+                            );
+                            run.write(&mut out, bindings)?;
+                        }
+                        emit_before(
+                            &mut out,
+                            usize::MAX,
+                            &mut literal_emitted,
+                            &mut launch_cursor,
+                        );
+                    } else {
+                        for run in bytes.runs.iter() {
+                            run.write(&mut out, bindings)?;
+                        }
+                        if bytes.driver_literal {
+                            out.word(0x610, 2047f32.to_bits());
+                        }
+                        for (&at, &val) in bytes.launch.iter().zip(launch_words.iter()) {
+                            out.word(at, val);
+                        }
+                    }
+                    Bank::Bytes(out.finish(bytes.len))
+                }
+                Operation::Source { offset, len } => Bank::Source {
+                    offset: *offset,
+                    len: *len,
+                },
+                Operation::Guest(index) => Bank::Guest(bindings.ubo[*index]),
+            };
+        }
+        Ok(Banks { banks })
     }
 
     fn launch_words(&self, launch: Launch) -> Result<[u32; 6], BootFault> {

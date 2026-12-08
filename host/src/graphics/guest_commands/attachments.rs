@@ -53,7 +53,7 @@ impl Attachments {
             .collect()
     }
 
-    pub fn get(device: &mut Device, targets: &Targets) -> Result<Arc<Self>, BootFault> {
+    pub fn get(device: &nvn::Preparation, targets: &Targets) -> Result<Arc<Self>, BootFault> {
         if let Some(hit) = targets.native.get() {
             return Ok(hit.clone());
         }
@@ -63,7 +63,7 @@ impl Attachments {
         Ok(result)
     }
 
-    fn realize(device: &mut Device, attachments: &Targets) -> Result<Self, BootFault> {
+    fn realize(device: &nvn::Preparation, attachments: &Targets) -> Result<Self, BootFault> {
         let mut bounds = None;
         let mut formats = Vec::with_capacity(attachments.colors.len());
         let mut colors = Vec::with_capacity(attachments.colors.len());

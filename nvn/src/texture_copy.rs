@@ -1,29 +1,43 @@
 use crate::{
-    Error, PhysicalSlice, Recorder, Surface, TextureRegion,
-    commands::Op,
+    Error, PhysicalSlice, Surface, TextureRegion,
+    allocation::Span,
+    context::Context,
     region::TransferRegions,
     texture::{aspects, block_geometry},
 };
 use ash::vk;
 use std::sync::Arc;
-impl Recorder<'_> {
-    fn buffer_region(
-        &mut self,
+
+pub(crate) enum CopyBufferOp {
+    Regions(TransferRegions),
+    AstcRead(crate::astc::Read),
+    AstcDecode(crate::astc::Decode),
+}
+
+impl ImageCopy {
+    pub(crate) fn prepare_buffer_copy(
+        ctx: &Arc<Context>,
+        astc: &crate::astc::Decoder,
         image: &Surface,
         region: TextureRegion,
         buffer: &PhysicalSlice,
         row_bytes: u64,
         image_bytes: u64,
         download: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(CopyBufferOp, Vec<Span>), Error> {
         let i = &image.0;
         if i.astc.is_some() {
             if download {
-                return self.export_astc(image, region, buffer, row_bytes, image_bytes);
+                let (read, span) =
+                    crate::astc::Read::prepare(ctx, image, region, buffer, row_bytes, image_bytes)?;
+                return Ok((CopyBufferOp::AstcRead(read), vec![span]));
             }
-            return self.decode_astc_buffer(image, region, buffer, row_bytes, image_bytes);
+            let (decode, span) = crate::astc::Decode::prepare_buffer(
+                ctx, astc, image, region, buffer, row_bytes, image_bytes,
+            )?;
+            return Ok((CopyBufferOp::AstcDecode(decode), vec![span]));
         }
-        if !Arc::ptr_eq(self.ctx, &i.ctx) {
+        if !Arc::ptr_eq(ctx, &i.ctx) {
             return Err(Error::WrongDevice);
         }
         let usage = if download {
@@ -71,62 +85,46 @@ impl Recorder<'_> {
                 .ok_or(Error::Invalid("Vulkan image height overflow"))?;
         }
         let mut ranges = Vec::new();
+        let mut spans = Vec::new();
         if row == tight && pitch == dense {
-            self.attach(&source, !download, download, download)?;
+            spans.push(source.span.clone());
         } else {
-            // GPU never accesses the row/slice padding. Do not transfer guest CPU ownership of those holes.
             for z in 0..u64::from(deep) {
                 for y in 0..rows {
                     let offset = z * pitch + y * row;
                     TransferRegions::push_run(&mut ranges, offset, offset + tight);
-                    self.attach(&source.slice(offset, tight)?, !download, download, download)?
+                    spans.push(source.span.slice(offset, tight));
                 }
             }
         }
         r.copy.buffer_offset = source.span.offset;
-        self.ops.push(Op::Regions(TransferRegions {
-            image: image.clone(),
-            buffer: source.span,
-            ranges,
-            read: download,
-            regions: vec![r.copy],
-        }));
-        Ok(())
+        Ok((
+            CopyBufferOp::Regions(TransferRegions {
+                image: image.clone(),
+                buffer: source.span,
+                ranges,
+                read: download,
+                regions: vec![r.copy],
+            }),
+            spans,
+        ))
     }
-    pub fn copy_buffer_to_texture(
-        &mut self,
-        src: &PhysicalSlice,
-        dst: &Surface,
-        region: TextureRegion,
-        row_bytes: u64,
-        image_bytes: u64,
-    ) -> Result<(), Error> {
-        self.buffer_region(dst, region, src, row_bytes, image_bytes, false)
-    }
-    pub fn copy_texture_to_buffer(
-        &mut self,
-        src: &Surface,
-        region: TextureRegion,
-        dst: &PhysicalSlice,
-        row_bytes: u64,
-        image_bytes: u64,
-    ) -> Result<(), Error> {
-        self.buffer_region(src, region, dst, row_bytes, image_bytes, true)
-    }
-    pub fn copy_texture(
-        &mut self,
+
+    pub(crate) fn prepare_image_copy(
+        ctx: &Arc<Context>,
+        astc: &crate::astc::Decoder,
         src: &Surface,
         from: TextureRegion,
         dst: &Surface,
         to: TextureRegion,
-    ) -> Result<(), Error> {
-        if !Arc::ptr_eq(self.ctx, &src.0.ctx) || !Arc::ptr_eq(self.ctx, &dst.0.ctx) {
+    ) -> Result<Self, Error> {
+        if !Arc::ptr_eq(ctx, &src.0.ctx) || !Arc::ptr_eq(ctx, &dst.0.ctx) {
             return Err(Error::WrongDevice);
         }
         let a = from.prepare(src)?.copy;
         let b = to.prepare(dst)?.copy;
-        let astc = src.0.astc.is_some() || dst.0.astc.is_some();
-        let same_format = if astc {
+        let astc_flag = src.0.astc.is_some() || dst.0.astc.is_some();
+        let same_format = if astc_flag {
             src.0.astc.is_some() && dst.0.astc.is_some() && src.0.info.format == dst.0.info.format
         } else {
             src.0.format == dst.0.format
@@ -150,9 +148,9 @@ impl Recorder<'_> {
             return Err(Error::Invalid("overlapping image copy"));
         }
         let command = if let (Some(src_format), Some(dst_format)) = (src.0.astc, dst.0.astc) {
-            Command::Blocks(Arc::new(
-                self.move_astc(src, from, src_format, dst, to, dst_format)?,
-            ))
+            Command::Blocks(Arc::new(crate::astc::Read::move_astc(
+                ctx, astc, src, from, src_format, dst, to, dst_format,
+            )?))
         } else if from.extent == to.extent {
             Command::Copy(
                 vk::ImageCopy::default()
@@ -164,9 +162,8 @@ impl Recorder<'_> {
             )
         } else {
             let features = unsafe {
-                self.ctx
-                    .instance
-                    .get_physical_device_format_properties(self.ctx.physical, src.0.format)
+                ctx.instance
+                    .get_physical_device_format_properties(ctx.physical, src.0.format)
             }
             .optimal_tiling_features;
             if src.0.info.samples != 1
@@ -184,14 +181,13 @@ impl Recorder<'_> {
                     .dst_offsets(offsets(to)?),
             )
         };
-        self.ops.push(Op::CopyImage(ImageCopy {
+        Ok(Self {
             src: src.clone(),
             dst: dst.clone(),
             from,
             to,
             command,
-        }));
-        Ok(())
+        })
     }
 }
 fn offsets(r: TextureRegion) -> Result<[vk::Offset3D; 2], Error> {
@@ -344,15 +340,19 @@ impl ImageReplica {
         }))
     }
 
-    pub(crate) fn operation(&self, ctx: &Arc<crate::context::Context>) -> Result<Op, Error> {
-        if !Arc::ptr_eq(ctx, &self.0.src.0.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        Ok(Op::CopyImage(self.0.clone()))
+    pub(crate) fn copy(&self) -> &ImageCopy {
+        &self.0
     }
 }
 
 impl ImageCopy {
+    pub(crate) fn replica_region(&self) -> Option<vk::ImageCopy> {
+        match self.command {
+            Command::Replica(region) => Some(region),
+            _ => None,
+        }
+    }
+
     pub(crate) fn retained_replica(&self) -> bool {
         matches!(self.command, Command::Replica(_))
     }

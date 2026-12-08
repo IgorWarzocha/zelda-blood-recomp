@@ -32,7 +32,7 @@ mod abi {
                 let ticks = if name == "nvnDeviceGetCurrentTimestampInNanoseconds" {
                     crate::ticks::now()
                 } else {
-                    let data = call.observe_timestamp(arg)?;
+                    let data: [u8; 16] = call.read_array(arg)?;
                     u64::from_le_bytes(data[8..].try_into().unwrap())
                 };
                 Some(
@@ -230,13 +230,7 @@ mod descriptors {
         }
     }
 }
-mod cpu_inputs;
-pub(crate) use cpu_inputs::{
-    admit_cpu_ranges, admit_cpu_write_ranges, admit_host_cpu_ranges, admit_svc_cpu_ranges,
-    observe_cpu_write_admission,
-};
 mod devices;
-mod operand;
 mod ownership {
     //! SDK guards drop before any nested wait can restore guest execution.
     use super::{GuestDevice, Owners};
@@ -327,7 +321,7 @@ mod ownership {
         }
     }
 
-    pub(super) fn with_owner_marked<T, S>(
+    pub(in crate::graphics) fn with_owner_marked<T, S>(
         cpu: &mut cpu::Cpu,
         device: &Mutex<S>,
         what: &'static str,
@@ -415,12 +409,11 @@ mod ownership {
         }
     }
 }
-use ownership::{GpuFairness, with_gpu_marked, with_owner_marked};
-mod preparation;
-pub(in crate::graphics) use preparation::{Counts as PreparationCounts, Preparation};
+use ownership::{GpuFairness, with_gpu_marked};
+pub(in crate::graphics) use ownership::with_owner_marked;
+pub(in crate::graphics) type Preparation = nvn::Device;
 mod metadata;
 mod mutation;
-mod submission;
 mod texture_initialization {
     //! Texture object lookup ends at command recording or descriptor registration.
     //! Existing consumers own their TextureBinding incarnation. Only packaged
@@ -473,16 +466,467 @@ mod texture_initialization {
         })
     }
 }
-pub(super) use operand::try_lock_publication;
-pub(crate) use operand::try_zero_pair;
-pub(crate) use submission::Worker as SubmissionWorker;
 pub(crate) mod recorder_service;
-mod recording;
-mod route;
 
-use super::{
-    fault, guest_commands, guest_memory, guest_shaders, native_scene, native_window, read, write,
+mod route {
+    use super::{guest_commands, guest_memory, mutation};
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum Owner {
+        Device,
+        DeviceObject,
+        Command,
+        Recorder,
+        NativeRecorder,
+        StateObject,
+        Resource,
+        ResourceAbi,
+        BufferObject,
+        TextureObject,
+        DescriptorPool,
+        Shader,
+        Sampler,
+        Window,
+        Unsupported,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum SpecialProc {
+        None,
+        QueueSubmitCommands,
+        QueuePresentTexture,
+        MappedRange,
+        FastEvent,
+        TextureInitialize,
+        DeviceFinalizeCommandHandle,
+        CommandBufferInitialize,
+        CallOrCopyCommands,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct ProcMeta {
+        pub name: &'static str,
+        pub owner: Owner,
+        pub mutation_required: bool,
+        pub special: SpecialProc,
+        pub abi_op: guest_memory::ResourceAbiOp,
+        pub buffer_op: Option<guest_memory::BufferOp>,
+        pub state_op: Option<guest_commands::StateObjectOp>,
+        pub local_op: guest_commands::LocalOp,
+        pub recorder_resources: bool,
+        pub recorder_event: bool,
+        pub recorder_texture: bool,
+        pub recorder_transfer: bool,
+        pub scalar: Option<guest_commands::ScalarOperation>,
+    }
+
+    pub(crate) const fn proc_meta(name: &'static str) -> ProcMeta {
+        let owner = owner(name);
+        let special = match name.as_bytes() {
+            b"nvnQueueSubmitCommands" => SpecialProc::QueueSubmitCommands,
+            b"nvnQueuePresentTexture" => SpecialProc::QueuePresentTexture,
+            b"nvnMemoryPoolFlushMappedRange"
+            | b"nvnMemoryPoolInvalidateMappedRange"
+            | b"nvnBufferFlushMappedRange"
+            | b"nvnBufferInvalidateMappedRange" => SpecialProc::MappedRange,
+            b"nvnEventBuilderSetDefaults"
+            | b"nvnEventBuilderSetStorage"
+            | b"nvnEventBuilderGetMemoryPool"
+            | b"nvnEventBuilderGetMemoryOffset"
+            | b"nvnEventBuilderGetStorage"
+            | b"nvnEventGetMemoryPool"
+            | b"nvnEventGetMemoryOffset"
+            | b"nvnEventGetValue"
+            | b"nvnEventSignal" => SpecialProc::FastEvent,
+            b"nvnTextureInitialize" => SpecialProc::TextureInitialize,
+            b"nvnDeviceFinalizeCommandHandle" => SpecialProc::DeviceFinalizeCommandHandle,
+            b"nvnCommandBufferInitialize" => SpecialProc::CommandBufferInitialize,
+            b"nvnCommandBufferCallCommands" | b"nvnCommandBufferCopyCommands" => {
+                SpecialProc::CallOrCopyCommands
+            }
+            _ => SpecialProc::None,
+        };
+        ProcMeta {
+            name,
+            owner,
+            mutation_required: mutation::required(owner, name),
+            special,
+            abi_op: match owner {
+                Owner::ResourceAbi => guest_memory::classify_abi(name),
+                _ => guest_memory::ResourceAbiOp::Unknown,
+            },
+            buffer_op: match owner {
+                Owner::BufferObject => guest_memory::BufferOp::named(name),
+                _ => None,
+            },
+            state_op: match owner {
+                Owner::StateObject => guest_commands::StateObjectOp::named(name),
+                _ => None,
+            },
+            local_op: match owner {
+                Owner::Recorder => guest_commands::LocalOp::named(name),
+                _ => guest_commands::LocalOp::Other,
+            },
+            recorder_resources: guest_commands::RecorderResources::owns(name),
+            recorder_event: guest_commands::RecorderEvent::owns(name),
+            recorder_texture: guest_commands::RecorderOwner::owns_texture(name),
+            recorder_transfer: guest_commands::RecorderOwner::owns_transfer(name),
+            scalar: guest_commands::ScalarOperation::named(name),
+        }
+    }
+
+    pub(crate) const fn owner(name: &str) -> Owner {
+        let name = name.as_bytes();
+        match name {
+            b"nvnQueuePresentTexture" => return Owner::Window,
+            b"nvnBufferInitialize"
+            | b"nvnBufferFinalize"
+            | b"nvnBufferGetAddress"
+            | b"nvnBufferMap"
+            | b"nvnBufferGetSize"
+            | b"nvnBufferGetMemoryPool"
+            | b"nvnBufferGetMemoryOffset"
+            | b"nvnBufferGetDebugID"
+            | b"nvnBufferSetDebugLabel" => return Owner::BufferObject,
+            b"nvnTextureFinalize" | b"nvnTextureSetDebugLabel" | b"nvnTextureCompare" => {
+                return Owner::TextureObject;
+            }
+            b"nvnMemoryPoolGetSize" | b"nvnMemoryPoolGetBufferAddress" | b"nvnMemoryPoolGetFlags" => {
+                return Owner::ResourceAbi;
+            }
+            b"nvnCommandBufferClearColor"
+            | b"nvnCommandBufferClearColori"
+            | b"nvnCommandBufferClearColorui"
+            | b"nvnCommandBufferClearDepthStencil"
+            | b"nvnCommandBufferDispatchCompute"
+            | b"nvnCommandBufferDispatchComputeIndirect"
+            | b"nvnCommandBufferDrawArrays"
+            | b"nvnCommandBufferDrawArraysInstanced"
+            | b"nvnCommandBufferDrawElements"
+            | b"nvnCommandBufferDrawElementsBaseVertex"
+            | b"nvnCommandBufferDrawElementsInstanced"
+            | b"nvnCommandBufferDrawArraysIndirect"
+            | b"nvnCommandBufferDrawElementsIndirect"
+            | b"nvnCommandBufferDrawMeshTasks"
+            | b"nvnCommandBufferDrawMeshTasks3D"
+            | b"nvnCommandBufferDrawMeshTasksIndirect"
+            | b"nvnCommandBufferDrawMeshTasks3DIndirect" => return Owner::Recorder,
+            b"nvnDeviceFinalizeCommandHandle"
+            | b"nvnCommandBufferShadingRateImagePalette"
+            | b"nvnCommandBufferBarrier"
+            | b"nvnCommandBufferBeginRecording"
+            | b"nvnCommandBufferEndRecording"
+            | b"nvnCommandBufferCallCommands"
+            | b"nvnCommandBufferCopyCommands"
+            | b"nvnCommandBufferAddCommandMemory"
+            | b"nvnCommandBufferAddControlMemory"
+            | b"nvnCommandBufferFinalize"
+            | b"nvnCommandBufferIsRecording" => return Owner::Recorder,
+            b"nvnCommandBufferBindProgram"
+            | b"nvnCommandBufferSetTexturePool"
+            | b"nvnCommandBufferSetSamplerPool"
+            | b"nvnCommandBufferSetRecordingMode"
+            | b"nvnCommandBufferSetShaderScratchMemory"
+            | b"nvnCommandBufferSetComputeOverlapMode"
+            | b"nvnCommandBufferSetComputeWorkloadPriority"
+            | b"nvnCommandBufferSetConservativeRasterEnable"
+            | b"nvnCommandBufferSetConservativeRasterDilate"
+            | b"nvnCommandBufferResetCounter"
+            | b"nvnCommandBufferReportCounter" => return Owner::Recorder,
+            b"nvnCommandBufferBindShadingRateImage" | b"nvnCommandBufferSetRenderTargets" => {
+                return Owner::NativeRecorder;
+            }
+            b"nvnDeviceInitialize"
+            | b"nvnDeviceFinalize"
+            | b"nvnDeviceGetFlags"
+            | b"nvnDeviceGetWindowOriginMode"
+            | b"nvnDeviceGetDepthMode"
+            | b"nvnDeviceSetWindowOriginMode"
+            | b"nvnDeviceSetDepthMode"
+            | b"nvnDeviceInstallDebugCallback" => return Owner::DeviceObject,
+            b"nvnDeviceGetImageHandle"
+            | b"nvnDeviceGetSeparateSamplerHandle"
+            | b"nvnDeviceGetSeparateTextureHandle"
+            | b"nvnDeviceGetTexelFetchHandle"
+            | b"nvnDeviceGetTextureHandle" => return Owner::Sampler,
+            _ => {}
+        }
+        if prefix(name, b"nvnCommandBufferBind")
+            || prefix(name, b"nvnCommandBufferSet")
+            || prefix(name, b"nvnCommandBufferGet")
+            || prefix(name, b"nvnCommandBufferPush")
+        {
+            Owner::Recorder
+        } else if prefix(name, b"nvnDevice") {
+            Owner::Device
+        } else if prefix(name, b"nvnWindow") {
+            Owner::Window
+        } else if prefix(name, b"nvnCommandBuffer") {
+            Owner::NativeRecorder
+        } else if prefix(name, b"nvnQueue") || prefix(name, b"nvnSync") || prefix(name, b"nvnEvent") {
+            Owner::Command
+        } else if prefix(name, b"nvnBlendState")
+            || prefix(name, b"nvnChannelMaskState")
+            || prefix(name, b"nvnColorState")
+            || prefix(name, b"nvnDepthStencilState")
+            || prefix(name, b"nvnMultisampleState")
+            || prefix(name, b"nvnPolygonState")
+            || prefix(name, b"nvnVertexAttribState")
+            || prefix(name, b"nvnVertexStreamState")
+        {
+            Owner::StateObject
+        } else if prefix(name, b"nvnMemoryPoolBuilder")
+            || prefix(name, b"nvnBufferBuilder")
+            || prefix(name, b"nvnTextureView")
+            || prefix(name, b"nvnTextureBuilder")
+        {
+            Owner::ResourceAbi
+        } else if prefix(name, b"nvnTexturePool") || prefix(name, b"nvnSamplerPool") {
+            Owner::DescriptorPool
+        } else if prefix(name, b"nvnTextureGet") {
+            Owner::TextureObject
+        } else if prefix(name, b"nvnMemoryPool")
+            || prefix(name, b"nvnBuffer")
+            || prefix(name, b"nvnTexture")
+        {
+            Owner::Resource
+        } else if prefix(name, b"nvnProgram") {
+            Owner::Shader
+        } else if prefix(name, b"nvnSampler") {
+            Owner::Sampler
+        } else {
+            Owner::Unsupported
+        }
+    }
+
+    pub(super) const fn prefix(name: &[u8], start: &[u8]) -> bool {
+        if start.len() > name.len() {
+            return false;
+        }
+        let mut index = 0;
+        while index < start.len() {
+            if name[index] != start[index] {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
+}
+
+mod recording {
+    use super::{
+        Call, Deferred, Owners, ProcMeta, SpecialProc, guest_commands, ownership::with_native_owner,
+        with_owner_marked,
+    };
+    use crate::fault::BootFault;
+    use std::sync::Arc;
+
+    fn select(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        can_retry: bool,
+    ) -> Result<(Arc<guest_commands::RecorderOwner>, bool), BootFault> {
+        let address = cpu.x[0];
+        if let Some(recorder) = guest_commands::cached_recorder(&owners.recorders, address) {
+            return Ok((recorder, true));
+        }
+        let recorder = with_owner_marked(
+            cpu,
+            &owners.recorders,
+            "NVN recorder registry",
+            |book, _, waited| book.recorder(address, waited),
+        )?;
+        let _ = can_retry;
+        guest_commands::retain_recorder(&owners.recorders, address, &recorder);
+        Ok((recorder, false))
+    }
+
+    pub(super) fn invoke_native(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        meta: &'static ProcMeta,
+        can_retry: bool,
+    ) -> Result<Option<Deferred>, BootFault> {
+        if meta.special == SpecialProc::CommandBufferInitialize {
+            let device_ref = super::devices::lookup_shared(&owners.device_abi, cpu.x[1])?;
+            return with_owner_marked(
+                cpu,
+                &owners.recorders,
+                "NVN recorder registry",
+                |book, cpu, waited| {
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry,
+                    };
+                    guest_commands::initialize_native_shared(device_ref, book, &mut call, waited)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
+        if meta.recorder_event {
+            let event = guest_commands::RecorderEvent::capture_shared(
+                &owners.events,
+                &Call {
+                    cpu,
+                    deferred: None,
+                    can_retry,
+                },
+                meta.name,
+            )?;
+            let (recorder, hit) = select(cpu, owners, can_retry)?;
+            return with_owner_marked(
+                cpu,
+                recorder.state(),
+                "NVN command buffer",
+                |state, cpu, waited| {
+                    state.note_local(waited, hit);
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry,
+                    };
+                    guest_commands::record_event(state, &mut call, event)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
+        if meta.recorder_texture {
+            let (recorder, hit) = select(cpu, owners, can_retry)?;
+            return with_owner_marked(
+                cpu,
+                recorder.state(),
+                "NVN command buffer",
+                |state, cpu, waited| {
+                    state.note_local(waited, hit);
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry,
+                    };
+                    state.record_texture(&owners.textures, &mut call, meta.name)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
+        if meta.recorder_transfer {
+            let (recorder, hit) = select(cpu, owners, can_retry)?;
+            return with_owner_marked(
+                cpu,
+                recorder.state(),
+                "NVN command buffer",
+                |state, cpu, waited| {
+                    state.note_local(waited, hit);
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry,
+                    };
+                    state.record_transfer(&mut call, meta.name)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
+        let event = guest_commands::RecorderEvent::empty();
+        let (recorder, hit) = select(cpu, owners, can_retry)?;
+        with_native_owner(
+            cpu,
+            owners,
+            recorder.state(),
+            "NVN command buffer",
+            |gpu, state, cpu, waited| {
+                state.note_native(waited, hit);
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry,
+                };
+                if !guest_commands::record_native(gpu, state, &mut call, meta.name, event)? {
+                    return Err(super::unsupported());
+                }
+                Ok(call.deferred)
+            },
+        )
+    }
+
+    pub(super) fn invoke(
+        cpu: &mut cpu::Cpu,
+        owners: &Owners,
+        meta: &'static ProcMeta,
+        can_retry: bool,
+    ) -> Result<Option<Deferred>, BootFault> {
+        if meta.special == SpecialProc::DeviceFinalizeCommandHandle {
+            let handle = cpu.x[1];
+            let retired = with_owner_marked(
+                cpu,
+                &owners.recorders,
+                "NVN recorder registry",
+                |book, _, waited| {
+                    book.note_registry(waited);
+                    book.finalize_handle(handle)
+                },
+            )?;
+            drop(retired);
+            return Ok(None);
+        }
+        let (recorder, hit) = select(cpu, owners, can_retry)?;
+        if meta.recorder_resources {
+            let inputs = guest_commands::RecorderResources::capture_shared(
+                &owners.buffers,
+                &owners.programs,
+                &owners.descriptor_objects,
+                &cpu.x,
+                meta.name,
+            );
+            return with_owner_marked(
+                cpu,
+                recorder.state(),
+                "NVN command buffer",
+                |state, cpu, waited| {
+                    state.note_local(waited, hit);
+                    let mut call = Call {
+                        cpu,
+                        deferred: None,
+                        can_retry,
+                    };
+                    inputs.record(state, &mut call)?;
+                    Ok(call.deferred)
+                },
+            );
+        }
+        with_owner_marked(
+            cpu,
+            recorder.state(),
+            "NVN command buffer",
+            |state, cpu, waited| {
+                state.note_local(waited, hit);
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry,
+                };
+                guest_commands::record_local(
+                    state,
+                    &owners.recorders,
+                    &owners.lists,
+                    &recorder,
+                    &mut call,
+                    meta.name,
+                    meta.scalar,
+                    meta.local_op,
+                )?;
+                Ok(call.deferred)
+            },
+        )
+    }
+}
+
+pub(in crate::graphics) use super::{
+    fault, guest_commands, guest_memory, guest_shaders, native_scene, native_window, read,
+    write as write_guest,
 };
+use super::write;
 use crate::{active, fault::BootFault};
 use std::sync::{
     Arc, Mutex, TryLockError,
@@ -509,14 +953,9 @@ pub(crate) struct Owners {
     present_inbox: guest_commands::PresentInbox,
     windows: native_window::SharedWindows,
     present_pending: Arc<AtomicUsize>,
-    has_closing_pools: AtomicBool,
     device_abi: devices::SharedDevices,
-    sealing: nvn::Sealing,
     programs: guest_shaders::SharedPrograms,
     descriptor_objects: guest_memory::DescriptorObjects,
-    // The preparation worker owns the metadata read lease from accepted
-    // reservation through realization. Visibility and queue progress stay free.
-    submissions: std::sync::OnceLock<submission::Inbox>,
     metadata: Arc<metadata::Metadata>,
     admitting: Mutex<()>,
     recorder_operations: std::sync::OnceLock<Arc<recorder_service::Operations>>,
@@ -538,14 +977,11 @@ impl Owners {
             present_inbox: gpu.commands.present_inbox.clone(),
             windows: gpu.window.shared_windows(),
             present_pending: gpu.window.present_pending(),
-            has_closing_pools: AtomicBool::new(false),
             device_abi: gpu.device_abi.shared(),
-            sealing: gpu.device.sealing(),
             programs: gpu.shaders.shared_programs(),
             descriptor_objects: gpu.resources.descriptor_objects(),
             gpu: Mutex::new(gpu),
             gpu_fairness: GpuFairness::default(),
-            submissions: std::sync::OnceLock::new(),
             metadata: Arc::default(),
             admitting: Mutex::new(()),
             recorder_operations: std::sync::OnceLock::new(),
@@ -559,10 +995,6 @@ impl Owners {
     pub(in crate::graphics) fn yield_to_gpu_waiters(&self) {
         self.gpu_fairness.yield_to_waiters();
     }
-
-    pub(super) fn note_closing_pools(&self, has_closing: bool) {
-        self.has_closing_pools.store(has_closing, Ordering::Release);
-    }
 }
 
 pub(crate) struct GuestDevice {
@@ -571,7 +1003,7 @@ pub(crate) struct GuestDevice {
     pub(super) device_abi: devices::Devices,
     pub(super) resources: guest_memory::Resources,
     pub(super) commands: guest_commands::State,
-    pub(super) shaders: guest_shaders::State,
+    pub(super) shaders: Arc<guest_shaders::State>,
     pub(super) window: native_window::State,
     pub(super) scene: Option<native_scene::State>,
 }
@@ -603,7 +1035,6 @@ impl GuestDevice {
     }
 
     fn dispatch(&mut self, owner: Owner, name: &str, call: &mut Call<'_>) -> Result<(), BootFault> {
-        self.resources.drain_pending_alias_retires();
         let handled = match owner {
             Owner::DeviceObject => self.device_abi.invoke(name, call)?,
             Owner::Command => guest_commands::invoke(self, call, name)?,
@@ -809,7 +1240,6 @@ fn format_sdk_error(name: &'static str, cpu: &cpu::Cpu, error: BootFault) -> Boo
 fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
     let owner = meta.owner;
     let name = meta.name;
-    cpu_inputs::prepare_sdk(cpu, meta.sdk_input)?;
     match owner {
         Owner::ResourceAbi => {
             let mut call = Call {
@@ -882,24 +1312,19 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
     let device = unsafe { &*active::native_graphics_ptr() };
     match meta.special {
         SpecialProc::QueueSubmitCommands => {
-            let shared = active::with_rest(|rest| rest.native_graphics.clone());
             let address = cpu.x[0];
-            let selected = guest_commands::Prepared::select(
-                &shared.lists,
+            let (selected, deferred) = guest_commands::submit_shared(
+                &device.lists,
                 &Call {
                     cpu,
                     deferred: None,
                     can_retry: false,
                 },
             )?;
-            // Resolving a GPU-guarded operand may require the device worker.
-            // Retain the selected lists but hold neither SDK owner while reading.
-            let prepared = selected.snapshot(&mut Call {
-                cpu,
-                deferred: None,
-                can_retry: false,
+            with_gpu_marked(cpu, device, |guest, _, _| {
+                guest_commands::enqueue_submit(guest, address, selected, deferred)
             })?;
-            return submission::accept(cpu, &shared, prepared, address);
+            return Ok(());
         }
         SpecialProc::MappedRange => {
             let handled = if let Some(_metadata) = device.metadata.try_read_ref()? {
@@ -975,7 +1400,6 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
                     &device.present_pending,
                     &device.present_inbox,
                     &device.queue_wake,
-                    device.has_closing_pools.load(Ordering::Acquire),
                     &mut call,
                     &progress,
                 )?;
@@ -996,7 +1420,6 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
                         &device.present_pending,
                         &device.present_inbox,
                         &device.queue_wake,
-                        device.has_closing_pools.load(Ordering::Acquire),
                         &mut call,
                         &progress,
                     )?;
@@ -1091,23 +1514,6 @@ fn unsupported() -> BootFault {
     BootFault::Graphics {
         detail: "unsupported native NVN operation".into(),
     }
-}
-
-#[track_caller]
-pub(super) fn publish_native_cpu_range(address: u64, size: u64) -> Result<(), BootFault> {
-    let (space, device) =
-        active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
-    let work = {
-        let mut guest = lock_device(&device)?;
-        let GuestDevice {
-            resources, device, ..
-        } = &mut *guest;
-        resources.begin_cpu_range(device, &space, address, size)?
-    };
-    if let Some(work) = work {
-        guest_memory::Resources::finish_cpu_publication(work, &device, &space, address, size)?;
-    }
-    Ok(())
 }
 
 pub(super) fn lock_device(

@@ -169,7 +169,7 @@ pub(super) struct Pool {
     /// A GPU-only physical allocation retains no CPU alias.
     pub source: Option<u64>,
     physical_registration: Option<nvn::GuestRegistration>,
-    native: Option<nvn::Pool>,
+    pub(super) native: Option<nvn::Pool>,
     canonical: Option<memory::CanonicalView>,
     directly_mapped: bool,
     live: AtomicBool,
@@ -182,12 +182,6 @@ pub(super) struct StorageSpan {
 }
 
 impl Pool {
-    pub(super) fn retire_launch_plans(&self) {
-        if let Some(native) = &self.native {
-            native.retire_launch_plans();
-        }
-    }
-
     pub(super) fn direct_publication(&self, single_page: bool) -> bool {
         // A CPU fault needs one page now. Let the transfer engine bring
         // bulk SDK observations into cacheable memory instead of reading
@@ -267,12 +261,10 @@ impl Pool {
 #[derive(Default)]
 pub(super) struct Pools {
     entries: objects::Entries,
-    pub(super) closing: BTreeMap<u64, super::retirement::Closing>,
     buffers: buffers::Shared,
     mapped_pages: BTreeMap<u64, BTreeSet<u64>>,
     index: Arc<Index>,
     next_va: u64,
-    shadow_cpu_pools: usize,
     pub(super) descriptor_map: u64,
 }
 
@@ -332,10 +324,6 @@ impl Index {
 }
 
 impl Pools {
-    pub fn has_shadow_cpu_pools(&self) -> bool {
-        self.shadow_cpu_pools != 0
-    }
-
     pub fn get(&self, object: u64) -> Result<Arc<Pool>, BootFault> {
         self.entries.require(object)
     }
@@ -396,57 +384,82 @@ impl Pools {
         let serial = add(self.serial, 1)?;
         let directly_mapped = !virtual_ && flags & GPU_NO_ACCESS == 0;
         let mut canonical = None;
-        let native = if directly_mapped && !gpu_only && !physical {
-            let align = device
-                .host_import_alignment()
-                .ok_or_else(|| fault("direct host import unavailable for CPU-accessible pool"))?;
-            if guest % align != 0 || size % align != 0 {
-                return Err(fault((
-                    "CPU-accessible NVN pool violates direct host import alignment",
-                    guest,
-                    size,
-                )));
+        let native = if !virtual_ && !gpu_only {
+            let mut imported = None;
+            let align = device.host_import_alignment();
+            if align.is_none() && !physical {
+                return Err(fault("direct host import unavailable for CPU-accessible pool"));
             }
-            let lease = crate::active::with_space(|s| {
-                Ok(s.host_import_lease(memory::GuestAddr::new(guest), size, align))
-            })
-            .map_err(fault)?
-            .ok_or_else(|| {
-                fault((
-                    "CPU-accessible NVN pool lacks shared memfd backing",
-                    guest,
-                    size,
-                ))
-            })?;
-            let view = lease.view();
-            let memfd = lease.memfd();
-            let file_offset = lease.file_offset();
-            let chunk_live_exports = lease.chunk_live_exports();
-            let (canon_base, canon_ptr, memfd_len, len, chunk_epochs, slab_owner, pool_pin) =
-                lease.into_owners();
-            let pool = device
-                .pool_host_imported(
-                    canon_base,
-                    canon_ptr,
-                    memfd_len,
-                    len,
-                    memfd,
-                    file_offset,
-                    chunk_epochs,
-                    chunk_live_exports,
-                    slab_owner,
-                    pool_pin,
-                )
-                .map_err(fault)?
-                .ok_or_else(|| {
-                    fault((
-                        "CPU-accessible NVN pool direct host import declined",
+            if let Some(align) = align {
+                let aligned = guest % align == 0 && size % align == 0;
+                if !aligned && !physical {
+                    return Err(fault((
+                        "CPU-accessible NVN pool violates direct host import alignment",
                         guest,
                         size,
-                    ))
-                })?;
-            canonical = Some(view);
-            Some(pool)
+                    )));
+                }
+                if aligned {
+                    let lease = crate::active::with_space(|s| {
+                        Ok(s.host_import_lease(memory::GuestAddr::new(guest), size, align))
+                    })
+                    .map_err(fault)?;
+                    if lease.is_none() && !physical {
+                        return Err(fault((
+                            "CPU-accessible NVN pool lacks shared memfd backing",
+                            guest,
+                            size,
+                        )));
+                    }
+                    if let Some(lease) = lease {
+                        let view = lease.view();
+                        let memfd = lease.memfd();
+                        let file_offset = lease.file_offset();
+                        let chunk_live_exports = lease.chunk_live_exports();
+                        let (
+                            canon_base,
+                            canon_ptr,
+                            memfd_len,
+                            len,
+                            chunk_epochs,
+                            slab_owner,
+                            pool_pin,
+                        ) = lease.into_owners();
+                        let pool = device
+                            .pool_host_imported(
+                                canon_base,
+                                canon_ptr,
+                                memfd_len,
+                                len,
+                                memfd,
+                                file_offset,
+                                chunk_epochs,
+                                chunk_live_exports,
+                                slab_owner,
+                                pool_pin,
+                            )
+                            .map_err(fault)?;
+                        if pool.is_none() && !physical {
+                            return Err(fault((
+                                "CPU-accessible NVN pool direct host import declined",
+                                guest,
+                                size,
+                            )));
+                        }
+                        if let Some(pool) = pool {
+                            canonical = Some(view);
+                            imported = Some(pool);
+                        }
+                    }
+                }
+            }
+            match imported {
+                Some(pool) => Some(pool),
+                None => (physical || directly_mapped)
+                    .then(|| device.pool(size, true))
+                    .transpose()
+                    .map_err(fault)?,
+            }
         } else {
             (physical || directly_mapped)
                 .then(|| device.pool(size, !gpu_only))
@@ -473,12 +486,18 @@ impl Pools {
                 .map_err(fault)?;
         }
         let write = (|| {
-            if physical && gpu_only {
-                let range = native.as_ref().unwrap().slice(0, size).map_err(fault)?;
-                let clear = device
-                    .compile(|r| r.clear_physical(&range, 0))
-                    .map_err(fault)?;
-                device.submit(&[clear]).map_err(fault)?;
+            if let Some(pool_native) = &native {
+                if physical && gpu_only {
+                    let range = pool_native.slice(0, size).map_err(fault)?;
+                    device
+                        .record_direct(|r| r.clear_physical(&range, 0))
+                        .map_err(fault)?;
+                    device.flush_direct().map_err(fault)?;
+                } else if canonical.is_none()
+                    && let Some(src_guest) = source
+                {
+                    upload_initial_pool_ram(device, pool_native, src_guest, size)?;
+                }
             }
             call.write(object, &bytes)
         })();
@@ -501,11 +520,6 @@ impl Pools {
             directly_mapped,
             live: AtomicBool::new(true),
         });
-        if let (Some(native), Some(view)) = (&pool.native, &pool.canonical) {
-            raw_words::register_direct_pool(native.address(), pool.address, view.clone());
-        } else if pool.source.is_some() && pool.native.is_some() {
-            self.shadow_cpu_pools += 1;
-        }
         self.serial = serial;
         if address >= GPU_BASE {
             self.next_va = end;
@@ -554,12 +568,7 @@ impl Pools {
             device.unmap(pool.address).map_err(fault)?;
         }
         if pool.is_direct_coherent() {
-            if let Some(range) = pool.physical_range() {
-                raw_words::unregister_direct_pool(range);
-            }
             let _ = device.retire();
-        } else if pool.source.is_some() && pool.native.is_some() {
-            self.shadow_cpu_pools = self.shadow_cpu_pools.saturating_sub(1);
         }
         self.addresses.remove(&pool.address);
         if pool.physical_range().is_some() {
@@ -572,7 +581,6 @@ impl Pools {
         if let Some(registration) = &pool.physical_registration {
             registration.retire();
         }
-        self.closing.remove(&pool.serial);
         self.entries.remove(object)
     }
 
@@ -583,7 +591,7 @@ impl Pools {
         object: u64,
         address: u64,
         count: u64,
-        images: &residency::Registry,
+        aliases: &aliases::Registry,
     ) -> Result<bool, BootFault> {
         let target = self.get(object)?;
         if target.flags & VIRTUAL == 0 || count > i32::MAX as u64 || (count != 0 && address == 0) {
@@ -629,14 +637,14 @@ impl Pools {
                     {
                         continue;
                     }
-                    images.mapping_changed(va..va + PAGE)?;
+                    aliases.mapping_changed(va..va + PAGE)?;
                     device.unmap(va).map_err(fault)?;
                     self.remove_page(va);
                     // A failed replacement still removed the old page.
                     self.descriptor_map = next;
                 }
                 if let Some(p) = &source {
-                    images.mapping_changed(va..va + PAGE)?;
+                    aliases.mapping_changed(va..va + PAGE)?;
                     device
                         .map(va, p.native.as_ref().unwrap(), at, PAGE)
                         .map_err(fault)?;
@@ -645,6 +653,7 @@ impl Pools {
                 self.descriptor_map = next;
             }
         }
+        aliases.update_pools(self.reader())?;
         Ok(true)
     }
 }
@@ -666,4 +675,96 @@ impl Resources {
         }
         p.range(offset, size)
     }
+
+    pub(in crate::graphics) fn pool_range_for_address(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Option<(u64, std::ops::Range<u64>)> {
+        let pool = self.pools.find(address, size)?;
+        if pool.is_virtual() {
+            let span = self.pools.contiguous_storage(&pool, address, size)?;
+            return Some((span.pool.serial, span.offset..span.offset + span.bytes));
+        }
+        let off = address - pool.address;
+        Some((pool.serial, off..off + size))
+    }
+
+    pub(in crate::graphics) fn pool_extent_for_address(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> Option<(u64, u64, u64, std::ops::Range<u64>, bool)> {
+        let pool = self.pools.find(address, size)?;
+        if pool.is_virtual() {
+            let span = self.pools.contiguous_storage(&pool, address, size)?;
+            return Some((
+                address,
+                address.saturating_add(size),
+                span.pool.serial,
+                span.offset..span.offset + span.bytes,
+                true,
+            ));
+        }
+        let off = address - pool.address;
+        Some((
+            pool.address,
+            pool.address.saturating_add(pool.size),
+            pool.serial,
+            off..off + size,
+            false,
+        ))
+    }
+}
+
+fn upload_initial_pool_ram(
+    device: &mut nvn::Device,
+    native: &nvn::Pool,
+    guest: u64,
+    size: u64,
+) -> Result<(), BootFault> {
+    let full = native.slice(0, size).map_err(fault)?;
+    device
+        .record_direct(|r| r.clear_physical(&full, 0))
+        .map_err(fault)?;
+    const CHUNK: u64 = 1 << 20;
+    const SUBPAGE: usize = 4096;
+    let mut scratch = vec![0u8; CHUNK.min(size) as usize];
+    let mut offset = 0u64;
+    while offset < size {
+        let len = CHUNK.min(size - offset) as usize;
+        crate::active::with_space(|s| s.read(memory::GuestAddr::new(guest + offset), &mut scratch[..len]))
+            .map_err(|detail| BootFault::Memory { detail })?;
+        let mut cursor = 0usize;
+        while cursor < len {
+            while cursor < len {
+                let end = (cursor + SUBPAGE).min(len);
+                if scratch[cursor..end].iter().any(|&b| b != 0) {
+                    break;
+                }
+                cursor = end;
+            }
+            if cursor >= len {
+                break;
+            }
+            let run_start = cursor;
+            while cursor < len {
+                let end = (cursor + SUBPAGE).min(len);
+                if !scratch[cursor..end].iter().any(|&b| b != 0) {
+                    break;
+                }
+                cursor = end;
+            }
+            let slice = native
+                .slice(offset + run_start as u64, (cursor - run_start) as u64)
+                .map_err(fault)?;
+            let bytes = &scratch[run_start..cursor];
+            device
+                .record_direct(|r| r.upload_physical(&slice, bytes))
+                .map_err(fault)?;
+        }
+        offset += len as u64;
+    }
+    device.flush_direct().map_err(fault)?;
+    Ok(())
 }

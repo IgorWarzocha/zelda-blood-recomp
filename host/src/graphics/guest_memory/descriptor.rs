@@ -1,5 +1,5 @@
 //! Eager direct-heap descriptor registration for guest texture and sampler pools.
-use super::{pool::Pool, residency::DirectSurfaceRegistration, *};
+use super::{aliases::DirectSurfaceRegistration, pool::Pool, *};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -448,8 +448,8 @@ impl Descriptors {
                 } else {
                     direct_reg = Some(
                         texture
-                            .registry()
-                            .register_direct_surface(view.surface(), prepared.regions())?,
+                            .aliases()
+                            .register_direct_surface(view.surface(), &prepared.regions())?,
                     );
                     let _ = views.sampled.set(prepared);
                 }

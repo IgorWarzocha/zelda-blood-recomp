@@ -64,7 +64,7 @@ impl Timeline {
             Ok(completed)
         }
     }
-    fn remember(&self, value: u64) -> u64 {
+    pub(crate) fn remember(&self, value: u64) -> u64 {
         let observed = self.observed.load(Ordering::Acquire);
         if observed < value {
             self.observed.fetch_max(value, Ordering::AcqRel).max(value)
@@ -147,12 +147,10 @@ impl Drop for Timeline {
     }
 }
 
-/// Fault verdict slot for a submission. Either already resolved synchronously or
-/// populated by `nvn-submit` strictly before `vkQueueSubmit2` signals `value`.
+/// Fault verdict slot for a submission.
 #[derive(Clone)]
 pub(crate) enum VerdictSlot {
     Ready(Arc<Snapshot>),
-    Deferred(Arc<OnceLock<Option<Arc<Snapshot>>>>),
 }
 
 impl VerdictSlot {
@@ -160,7 +158,6 @@ impl VerdictSlot {
     fn get(&self) -> Option<&Arc<Snapshot>> {
         match self {
             Self::Ready(snapshot) => Some(snapshot),
-            Self::Deferred(cell) => cell.get().and_then(Option::as_ref),
         }
     }
 
@@ -168,27 +165,7 @@ impl VerdictSlot {
     fn is_verified_clean(&self) -> bool {
         match self {
             Self::Ready(snapshot) => snapshot.is_verified_clean(),
-            Self::Deferred(cell) => match cell.get() {
-                Some(Some(snapshot)) => snapshot.is_verified_clean(),
-                Some(None) => true,
-                None => false,
-            },
         }
-    }
-}
-
-/// Host observation points slot for a submission. Populated by `nvn-submit`
-/// before `vkQueueSubmit2`; while still unset, observers safely fall back to
-/// the whole-batch `Submission`.
-#[derive(Clone)]
-pub(crate) struct HostPointsSlot(
-    pub(crate) Arc<OnceLock<Arc<[Arc<crate::host_observation::Point>]>>>,
-);
-
-impl HostPointsSlot {
-    #[inline]
-    pub(crate) fn as_slice(&self) -> Option<&[Arc<crate::host_observation::Point>]> {
-        self.0.get().map(|points| &**points)
     }
 }
 
@@ -201,21 +178,10 @@ pub struct Submission {
     // submissions and derived wait receipts without their own queue call.
     pub(crate) trace_accepted_ns: u64,
     pub(crate) verdict: Option<VerdictSlot>,
-    pub(crate) released_timestamps: Option<Arc<[u64]>>,
-    pub(crate) host_points: Option<HostPointsSlot>,
-    // Latest original event signal for each exact physical word. The
-    // individual receipts have no nested event map or whole-tail ownership.
-    pub(crate) event_points: Option<Arc<std::collections::BTreeMap<u64, Submission>>>,
 }
 impl Submission {
     pub fn value(&self) -> u64 {
         self.value
-    }
-
-    /// The original accepted event command's completion, not the batch tail.
-    /// The alias owner still qualifies current bytes and backing incarnation.
-    pub fn event_receipt(&self, address: u64) -> Option<&Self> {
-        self.event_points.as_ref()?.get(&address)
     }
 
     /// Timeline values only order receipts from their original queue.
@@ -223,15 +189,6 @@ impl Submission {
         Arc::ptr_eq(&self.timeline, &other.timeline)
     }
 
-    /// Exact mapped report releases recorded in this physical batch. The
-    /// alias owner must still establish current raw authority before use.
-    pub fn released_timestamps(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
-        self.released_timestamps
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .map(|&start| start..start + 16)
-    }
     /// Lock-free check that this receipt was already observed complete with no fault or verdict.
     #[inline]
     pub fn is_known_complete(&self) -> bool {

@@ -97,12 +97,6 @@ impl SceneOrigin {
         self.camera.mapping_witnesses()
     }
 
-    pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
-        query.surface(self.hdr.surface())
-            || query.surface(self.depth.surface())
-            || self.camera.referred_by(query)
-    }
-
     pub fn new(hdr: SceneHdr, depth: TextureView, camera: PhysicalSlice) -> Result<Self, Error> {
         qualified(
             &depth,

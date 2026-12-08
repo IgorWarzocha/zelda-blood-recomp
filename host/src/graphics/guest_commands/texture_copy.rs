@@ -1,8 +1,8 @@
 //! GPU texture copies consume the same qualified NVN regions as CPU texel APIs.
 use super::{BootFault, Call, fault, texture_clear::ClearTexture};
-use crate::graphics::guest_memory::{TextureBinding, TextureObjects};
-use crate::graphics::native_backend::Preparation as Device;
-use nvn::{PhysicalSlice, Recording, Surface, TextureRegion};
+use crate::graphics::guest_memory::{aliases, TextureBinding, TextureObjects};
+use nvn::Preparation as Device;
+use nvn::{PhysicalSlice, Surface, TextureRegion, direct::DirectRecorder};
 
 #[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
 pub(super) struct Strides {
@@ -97,18 +97,46 @@ impl Transfer {
 
     pub fn encode(
         &self,
-        device: &mut Device,
-        recording: &mut Recording,
+        device: &Device,
+        resources: &crate::graphics::guest_memory::Resources,
+        recorder: &mut DirectRecorder<'_>,
         strides: Strides,
     ) -> Result<(), BootFault> {
+        let aliases = resources.aliases();
         match self {
-            Self::Clear(clear) => clear.encode(device, recording)?,
+            Self::Clear(clear) => clear.encode(device, aliases, recorder)?,
             Self::BufferToTexture {
                 address,
                 binding,
                 region,
+            } => {
+                let regions = binding.copy_regions(
+                    region,
+                    strides.row.unwrap_or_default(),
+                    strides.image.unwrap_or_default(),
+                )?;
+                let buffer = device
+                    .binding(*address, regions.span_bytes)
+                    .map_err(fault)?;
+                if let Some((pool, range)) =
+                    resources.pool_range_for_address(*address, regions.span_bytes)
+                {
+                    aliases.sync_pool_range_to_raw(recorder, pool, range)?;
+                }
+                let surface = binding.surface_prepared(device)?;
+                aliases.prepare_image_use(recorder, &surface, false)?;
+                copy_buffer(
+                    recorder,
+                    &buffer,
+                    &surface,
+                    &regions.regions,
+                    regions.row_bytes,
+                    regions.image_bytes,
+                    true,
+                )?;
+                aliases.note_image_write(&surface);
             }
-            | Self::TextureToBuffer {
+            Self::TextureToBuffer {
                 address,
                 binding,
                 region,
@@ -122,16 +150,21 @@ impl Transfer {
                     .binding(*address, regions.span_bytes)
                     .map_err(fault)?;
                 let surface = binding.surface_prepared(device)?;
+                aliases.prepare_image_use(recorder, &surface, false)?;
                 copy_buffer(
-                    device,
-                    recording,
+                    recorder,
                     &buffer,
                     &surface,
                     &regions.regions,
                     regions.row_bytes,
                     regions.image_bytes,
-                    matches!(self, Self::BufferToTexture { .. }),
+                    false,
                 )?;
+                if let Some((pool, range)) =
+                    resources.pool_range_for_address(*address, regions.span_bytes)
+                {
+                    aliases.mark_raw_write(pool, range);
+                }
             }
             Self::TextureToTexture {
                 source,
@@ -149,21 +182,16 @@ impl Transfer {
                 }
                 let source = source.surface_prepared(device)?;
                 let destination = destination.surface_prepared(device)?;
-                device
-                    .record(recording, |record| {
-                        for (source_region, destination_region) in
-                            source_regions.into_iter().zip(destination_regions)
-                        {
-                            record.copy_texture(
-                                &source,
-                                source_region,
-                                &destination,
-                                destination_region,
-                            )?;
-                        }
-                        Ok(())
-                    })
-                    .map_err(fault)?;
+                aliases.prepare_image_use(recorder, &source, false)?;
+                aliases.prepare_image_use(recorder, &destination, false)?;
+                for (source_region, destination_region) in
+                    source_regions.into_iter().zip(destination_regions)
+                {
+                    recorder
+                        .copy_texture(&source, source_region, &destination, destination_region)
+                        .map_err(fault)?;
+                }
+                aliases.note_image_write(&destination);
             }
         }
         Ok(())
@@ -183,8 +211,7 @@ fn flags(bits: u64) -> Result<(), BootFault> {
 }
 
 fn copy_buffer(
-    device: &Device,
-    recording: &mut Recording,
+    recorder: &mut DirectRecorder<'_>,
     buffer: &PhysicalSlice,
     surface: &Surface,
     regions: &[TextureRegion],
@@ -192,34 +219,24 @@ fn copy_buffer(
     image_bytes: u64,
     to_texture: bool,
 ) -> Result<(), BootFault> {
-    device
-        .record(recording, |record| {
-            for (index, &region) in regions.iter().enumerate() {
-                let start = index as u64 * image_bytes;
-                let rows = if start == 0 {
-                    buffer.clone()
-                } else {
-                    buffer.slice(start, buffer.size() - start)?
-                };
-                if to_texture {
-                    record.copy_buffer_to_texture(
-                        &rows,
-                        surface,
-                        region,
-                        row_bytes,
-                        image_bytes,
-                    )?;
-                } else {
-                    record.copy_texture_to_buffer(
-                        surface,
-                        region,
-                        &rows,
-                        row_bytes,
-                        image_bytes,
-                    )?;
-                }
-            }
-            Ok(())
-        })
-        .map_err(fault)
+    for (index, &region) in regions.iter().enumerate() {
+        let start = index as u64 * image_bytes;
+        let rows = if start == 0 {
+            buffer.clone()
+        } else {
+            buffer
+                .slice(start, buffer.size() - start)
+                .map_err(fault)?
+        };
+        if to_texture {
+            recorder
+                .copy_buffer_to_texture(&rows, surface, region, row_bytes, image_bytes)
+                .map_err(fault)?;
+        } else {
+            recorder
+                .copy_texture_to_buffer(surface, region, &rows, row_bytes, image_bytes)
+                .map_err(fault)?;
+        }
+    }
+    Ok(())
 }

@@ -74,8 +74,10 @@ impl State {
         root: &Path,
     ) {
         let work = crate::graphics::pipeline_work::DriverWork::new(self.wake.clone());
-        self.render.pipelines.root = Some(root.to_path_buf());
-        self.render.pipelines.live.bind_work(work.clone());
+        let render = Arc::get_mut(&mut self.render)
+            .expect("render cache shared before pipeline init");
+        render.pipelines.root = Some(root.to_path_buf());
+        render.pipelines.live.bind_work(work.clone());
         shaders.bind_pipeline_work(work);
     }
 
@@ -180,7 +182,7 @@ impl State {
                         Ok(reply) => dispatch.receive(
                             reply,
                             shaders,
-                            self.render.pipelines.installed.get_mut().unwrap(),
+                            &mut self.render.pipelines.installed.write().unwrap(),
                             &mut residency,
                             device,
                         )?,

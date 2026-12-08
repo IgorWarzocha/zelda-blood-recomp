@@ -2,7 +2,6 @@
 use super::{Fail, HostMap};
 use crate::PAGE_SIZE;
 use std::ffi::c_void;
-use std::mem::MaybeUninit;
 use std::os::raw::{c_int, c_ulong};
 use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 
@@ -32,11 +31,6 @@ struct IoVec {
     iov_len: usize,
 }
 
-// Below Linux IOV_MAX, with bounded temporary metadata and retained pages.
-pub(super) const READ_BATCH_LIMIT: usize = 64;
-
-/// Race-free relaxed copy from a verified committed, unguarded canonical or
-/// unwatched guest mapping without constructing a Rust slice over guest RAM.
 #[inline]
 pub(super) unsafe fn atomic_read_bytes(mut src: u64, mut dst: &mut [u8]) {
     while !dst.is_empty() && (src & 7) != 0 {
@@ -56,31 +50,6 @@ pub(super) unsafe fn atomic_read_bytes(mut src: u64, mut dst: &mut [u8]) {
     }
 }
 
-/// Race-free relaxed copy into uninitialized host memory from a verified
-/// committed, unguarded canonical or unwatched guest mapping.
-#[inline]
-unsafe fn atomic_read_uninit(mut src: u64, dst: &mut [MaybeUninit<u8>]) -> &[u8] {
-    let mut rest = &mut *dst;
-    while !rest.is_empty() && (src & 7) != 0 {
-        rest[0].write(unsafe { &*(src as *const AtomicU8) }.load(Ordering::Relaxed));
-        src += 1;
-        rest = &mut rest[1..];
-    }
-    while rest.len() >= 8 {
-        let word = unsafe { &*(src as *const AtomicU64) }.load(Ordering::Relaxed);
-        rest[..8].write_copy_of_slice(&word.to_ne_bytes());
-        src += 8;
-        rest = &mut rest[8..];
-    }
-    for byte in rest {
-        byte.write(unsafe { &*(src as *const AtomicU8) }.load(Ordering::Relaxed));
-        src += 1;
-    }
-    unsafe { std::slice::from_raw_parts(dst.as_ptr().cast(), dst.len()) }
-}
-
-/// Race-free relaxed store to a verified committed, writable, unguarded
-/// canonical or unwatched guest mapping.
 #[inline]
 pub(super) unsafe fn atomic_write_bytes(mut dst: u64, mut src: &[u8]) {
     while !src.is_empty() && (dst & 7) != 0 {
@@ -101,66 +70,7 @@ pub(super) unsafe fn atomic_write_bytes(mut dst: u64, mut src: &[u8]) {
 }
 
 impl HostMap {
-    /// Read caller-owned canonical sources without granting CPU admission.
-    /// The caller retains history ownership and COW protection for the batch.
-    pub(super) fn read_many(parts: &mut [(u64, &mut [MaybeUninit<u8>])]) -> std::io::Result<()> {
-        use std::io::{Error, ErrorKind};
-        if parts.is_empty() {
-            return Ok(());
-        }
-        if parts.len() > READ_BATCH_LIMIT {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "canonical read batch size",
-            ));
-        }
-        let bytes = parts
-            .iter()
-            .try_fold(0usize, |total, (_, out)| {
-                total
-                    .checked_add(out.len())
-                    .filter(|&sum| sum <= isize::MAX as usize)
-            })
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "canonical read batch overflow"))?;
-        let local: Vec<_> = parts
-            .iter_mut()
-            .map(|(_, out)| IoVec {
-                iov_base: out.as_mut_ptr().cast(),
-                iov_len: out.len(),
-            })
-            .collect();
-        let remote: Vec<_> = parts
-            .iter()
-            .map(|(addr, out)| IoVec {
-                iov_base: *addr as *mut c_void,
-                iov_len: out.len(),
-            })
-            .collect();
-        let copied = unsafe {
-            process_vm_readv(
-                current_pid(),
-                local.as_ptr(),
-                local.len() as _,
-                remote.as_ptr(),
-                remote.len() as _,
-                0,
-            )
-        };
-        if copied < 0 {
-            return Err(Error::last_os_error());
-        }
-        if copied as usize != bytes {
-            return Err(Error::new(
-                ErrorKind::UnexpectedEof,
-                format!("canonical read batch copied {copied} of {bytes} bytes"),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Verified readable, unguarded guest read under the address-space lock.
-    /// Uses the canonical memfd alias or unwatched direct mapping to avoid
-    /// kernel syscalls and uffd broker waits while preserving exact guards.
+    /// Verified readable guest read under the address-space lock.
     pub(crate) fn read_guest(&self, addr: u64, out: &mut [u8]) -> Result<(), crate::Error> {
         if out.is_empty() {
             return Ok(());
@@ -179,35 +89,16 @@ impl HostMap {
                 if !mapping.state.allow(slot, count, false) {
                     return Err(crate::Error::Unreadable { addr, size });
                 }
-                if mapping.native {
-                    let guard = self.cpu_guard();
-                    if guard.as_ref().is_some_and(|g| g.overlaps(addr, size)) {
-                        return Err(crate::Error::Host {
-                            what: "CPU read requires GPU page admission",
-                            addr,
-                            size,
-                        });
-                    }
-                    if let Some(view) = &mapping.shared {
-                        unsafe { atomic_read_bytes(view.address(addr - mapping.addr), out) };
-                        return Ok(());
-                    }
-                    return Self::read_cpu(guard.as_ref(), addr, out);
-                }
-                unsafe { atomic_read_bytes(addr, out) };
+                let src = mapping
+                    .shared
+                    .as_ref()
+                    .map_or(addr, |view| view.address(addr - mapping.addr));
+                unsafe { atomic_read_bytes(src, out) };
                 return Ok(());
             }
         }
         if !self.is_readable(addr, size) {
             return Err(crate::Error::Unreadable { addr, size });
-        }
-        let guard = self.cpu_guard();
-        if guard.as_ref().is_some_and(|g| g.overlaps(addr, size)) {
-            return Err(crate::Error::Host {
-                what: "CPU read requires GPU page admission",
-                addr,
-                size,
-            });
         }
         let mut cursor = addr;
         let mut dst = out;
@@ -218,49 +109,18 @@ impl HostMap {
             let mapping = &self.maps[index];
             let seg_len = (mapping.addr + mapping.len - cursor).min(dst.len() as u64);
             let (part, rest) = dst.split_at_mut(seg_len as usize);
-            if let Some(view) = &mapping.shared {
-                unsafe { atomic_read_bytes(view.address(cursor - mapping.addr), part) };
-            } else if !mapping.native {
-                unsafe { atomic_read_bytes(cursor, part) };
-            } else {
-                Self::read_cpu(guard.as_ref(), cursor, part)?;
-            }
+            let src = mapping
+                .shared
+                .as_ref()
+                .map_or(cursor, |view| view.address(cursor - mapping.addr));
+            unsafe { atomic_read_bytes(src, part) };
             cursor += seg_len;
             dst = rest;
         }
         Ok(())
     }
 
-    /// Direct relaxed read from a caller-verified canonical alias or unwatched mapping.
-    pub(crate) fn read_direct(addr: u64, out: &mut [u8]) {
-        if !out.is_empty() {
-            unsafe { atomic_read_bytes(addr, out) };
-        }
-    }
-
-    /// Direct relaxed read into spare capacity from a caller-verified canonical alias.
-    pub(crate) fn read_uninit_direct(addr: u64, out: &mut [MaybeUninit<u8>]) -> &[u8] {
-        unsafe { atomic_read_uninit(addr, out) }
-    }
-
-    pub(crate) fn read_append_direct(addr: u64, size: usize, out: &mut Vec<u8>) -> bool {
-        if size == 0 {
-            return true;
-        }
-        let Some(end) = out.len().checked_add(size) else {
-            return false;
-        };
-        if out.try_reserve(size).is_err() {
-            return false;
-        }
-        unsafe { atomic_read_uninit(addr, &mut out.spare_capacity_mut()[..size]) };
-        unsafe { out.set_len(end) };
-        true
-    }
-
-    /// USER_MODE_ONLY turns an unresolved kernel access into a short copy,
-    /// never a broker wait while the caller owns the address-space lock.
-    /// Permission/ownership checks and dirty accounting belong to the caller.
+    /// Permission checks belong to the caller.
     pub(super) fn store_cpu(&self, addr: u64, data: &[u8]) -> Result<(), Fail> {
         if data.is_empty() {
             return Ok(());
@@ -270,94 +130,34 @@ impl HostMap {
         if let Some((index, _)) = self.locate(addr) {
             let mapping = &self.maps[index];
             if end <= mapping.addr + mapping.len {
-                if !mapping.native {
-                    unsafe { atomic_write_bytes(addr, data) };
-                    return Ok(());
-                }
-                let guard = self.cpu_guard();
-                if guard
+                let dst = mapping
+                    .shared
                     .as_ref()
-                    .is_some_and(|guard| guard.overlaps(addr, size))
-                {
-                    return Err(Fail { addr, size });
-                }
-                self.preserve_cpu_generations(addr, size)?;
-                if let Some(view) = &mapping.shared {
-                    unsafe { atomic_write_bytes(view.address(addr - mapping.addr), data) };
-                    return Ok(());
-                }
-            }
-        }
-        let guard = self.cpu_guard();
-        if guard
-            .as_ref()
-            .is_some_and(|guard| guard.overlaps(addr, size))
-        {
-            return Err(Fail { addr, size });
-        }
-        self.preserve_cpu_generations(addr, size)?;
-        let store = || {
-            let local = IoVec {
-                iov_base: data.as_ptr() as *mut c_void,
-                iov_len: data.len(),
-            };
-            let remote = IoVec {
-                iov_base: addr as *mut c_void,
-                iov_len: data.len(),
-            };
-            (unsafe { process_vm_writev(current_pid(), &local, 1, &remote, 1, 0) })
-                == data.len() as isize
-        };
-        if store() {
-            return Ok(());
-        }
-        if let Some(guard) = guard {
-            guard
-                .prepare_cpu_write(addr, size)
-                .map_err(|_| Fail { addr, size })?;
-            if store() {
+                    .map_or(addr, |view| view.address(addr - mapping.addr));
+                unsafe { atomic_write_bytes(dst, data) };
                 return Ok(());
             }
+        }
+        let local = IoVec {
+            iov_base: data.as_ptr() as *mut c_void,
+            iov_len: data.len(),
+        };
+        let remote = IoVec {
+            iov_base: addr as *mut c_void,
+            iov_len: data.len(),
+        };
+        if (unsafe { process_vm_writev(current_pid(), &local, 1, &remote, 1, 0) })
+            == data.len() as isize
+        {
+            return Ok(());
         }
         Err(Fail { addr, size })
     }
 
-    /// A kernel copy cannot service USER_MODE_ONLY minor faults. Retry that
-    /// copy after installing only unguarded guest PTEs, never through an alias.
-    pub(crate) fn read_cpu(
-        guard: Option<&super::CpuGuard>,
-        addr: u64,
-        out: &mut [u8],
-    ) -> Result<(), crate::Error> {
+    pub(crate) fn read_cpu(addr: u64, out: &mut [u8]) -> Result<(), crate::Error> {
         let size = out.len() as u64;
-        if out.is_empty() {
+        if out.is_empty() || Self::read(addr, out) {
             return Ok(());
-        }
-        if guard.is_some_and(|guard| guard.overlaps(addr, size)) {
-            return Err(crate::Error::Host {
-                what: "CPU read requires GPU page admission",
-                addr,
-                size,
-            });
-        }
-        if Self::read(addr, out) {
-            return Ok(());
-        }
-        if let Some(guard) = guard {
-            guard
-                .prepare_cpu_read(addr, size)
-                .map_err(|error| crate::Error::Host {
-                    what: if error.kind() == std::io::ErrorKind::WouldBlock {
-                        "CPU read raced GPU page admission"
-                    } else {
-                        "CPU read guest PTE preparation"
-                    },
-                    addr,
-                    size,
-                })?;
-            if Self::read(addr, out) {
-                return Ok(());
-            }
         }
         Err(crate::Error::Host {
             what: "CPU read process_vm_readv copy",
@@ -378,42 +178,6 @@ impl HostMap {
                 iov_len: out.len(),
             },
         )
-    }
-
-    /// Fill owned spare capacity without exposing a partially copied suffix.
-    pub(crate) fn read_uninit(addr: u64, out: &mut [std::mem::MaybeUninit<u8>]) -> Option<&[u8]> {
-        (out.is_empty()
-            || read_into(
-                addr,
-                IoVec {
-                    iov_base: out.as_mut_ptr().cast(),
-                    iov_len: out.len(),
-                },
-            ))
-        .then(|| {
-            // A full synchronous kernel copy initialized exactly this slice.
-            unsafe { std::slice::from_raw_parts(out.as_ptr().cast(), out.len()) }
-        })
-    }
-
-    pub(crate) fn read_append(addr: u64, size: usize, out: &mut Vec<u8>) -> bool {
-        if size == 0 {
-            return true;
-        }
-        let Some(end) = out.len().checked_add(size) else {
-            return false;
-        };
-        if out.try_reserve(size).is_err() {
-            return false;
-        }
-        if Self::read_uninit(addr, &mut out.spare_capacity_mut()[..size]).is_none() {
-            return false;
-        }
-        // SAFETY: reserve retained at least size writable spare bytes. The
-        // synchronous syscall reported that every byte was initialized. No
-        // u8 slice covered the spare capacity, and failures keep the old len.
-        unsafe { out.set_len(end) };
-        true
     }
 }
 

@@ -74,43 +74,30 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     let close = workers.notifier();
     let signal: ipc::media::audio_runtime::Signal = Arc::new(move |id| signal.signal(id));
     let close: ipc::media::audio_runtime::Close = Arc::new(move |handle| close.close(handle));
-    let audio_space = space.clone();
-    let audio_native = native_graphics.clone();
-    let audio_visibility: audio::CpuVisibility = Arc::new(move |ranges, writes| {
-        crate::graphics::admit_host_cpu_ranges(&audio_space, &audio_native, ranges, writes).map_err(
-            |error| {
-                eprintln!("audio: CPU visibility publication failed: {error}");
-                audio::Error::Rejected("audio CPU visibility publication failed")
-            },
-        )
-    });
     ipc::media::audio_runtime::register(
         &mut ipc,
         space.clone(),
         signal.clone(),
         close.clone(),
-        audio_visibility,
     )
     .map_err(|detail| BootFault::Ipc { detail })?;
     ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
         .map_err(|detail| BootFault::Ipc { detail })?;
-    let page_broker =
-        crate::graphics::native_guard::start_native(space.clone(), native_graphics.clone())?;
     let native_queue = crate::graphics::NativeQueueWorker::start(
         native_graphics.clone(),
         space.clone(),
         workers.failure.clone(),
         workers.graphics_progress().clone(),
     )?;
-    let cpu_guard = space
+    let fast_regions = space
         .lock()
-        .ok()
-        .and_then(|memory| memory.cpu_guard());
+        .map_err(|_| BootFault::Poisoned { what: "memory" })?
+        .fast_regions();
     let mut boot = Boot {
         registry: Arc::new(registry),
         rest: Rest {
             space,
-            cpu_guard,
+            fast_regions,
             kernel: Arc::new(Mutex::new(kernel)),
             thread: main,
             modules: plan.modules,
@@ -136,7 +123,6 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     };
     let start = boot.rest.start;
     let _guard = active::install(&mut boot);
-    let preparation = crate::graphics::native_backend::SubmissionWorker::start()?;
     let call = crate::native::call(
         &mut cpu,
         start,
@@ -149,25 +135,11 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         "host.shutdown phase=guest-workers-joined elapsed_ms={}",
         shutdown.elapsed().as_millis(),
     );
-    // No native instruction can fault after main and workers return. Freeze
-    // unused preparation, then let the issuer leave its current pump with the
-    // original pipelines and recording workers still alive. Missing originals
-    // are polled, never completed by shutdown. Only then cancel unissued work.
-    preparation.freeze();
     drop(native_queue);
     eprintln!(
         "host.shutdown phase=issuer-joined elapsed_ms={}",
         shutdown.elapsed().as_millis(),
     );
-    preparation.cancel_and_join();
-    let mapped_uploads = boot.rest.native_graphics.drain_mapped_uploads();
-    eprintln!(
-        "host.shutdown phase=preparation-drained elapsed_ms={}",
-        shutdown.elapsed().as_millis(),
-    );
-    drop(page_broker);
-    // Service destruction joins audio producers. Keep the kernel alive, but
-    // hold neither its lock nor the session-store lock across those joins.
     let (services, ipc_poisoned) = {
         let (mut ipc, poisoned) = match boot.rest.ipc.lock() {
             Ok(ipc) => (ipc, false),
@@ -186,7 +158,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         Some(BootFault::Stopped {
             stop: kernel::Stop::Process(0),
             ..
-        }) => mapped_uploads,
+        }) => Ok(()),
         Some(error) => Err(error),
         None => Err(BootFault::StartReturned),
     };

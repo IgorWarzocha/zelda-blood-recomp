@@ -1,13 +1,10 @@
-use crate::GpuCaps;
 use ash::vk;
 use std::sync::Arc;
 mod tape_reclaim {
-    //! Restart a required allocation after physical reclamation, at its owner
-    //! boundary rather than inside allocator, query-page or resource locks.
+    //! Restart a required allocation after physical reclamation.
     use super::Context;
     use crate::Error;
     use ash::vk;
-    use std::sync::Weak;
 
     impl Context {
         /// A reclaim hint is not a memory reservation. Drop arena-owned idle
@@ -35,8 +32,6 @@ mod tape_reclaim {
             }
         }
 
-        /// The operation owns only fresh, unsubmitted products. On failure it
-        /// must unwind every lock that a tape destructor can need before retry.
         pub(crate) fn allocate_required<T>(
             &self,
             role: &'static str,
@@ -48,35 +43,6 @@ mod tape_reclaim {
             }
             if self.reclaim_idle_capacity(role, true) {
                 result = allocate();
-            }
-            if !oom(&result) {
-                return result;
-            }
-            let begin = platform::frame_trace::now_ns();
-            let mut owner_retries = 0;
-            // Already-completed sources and detached tape owners can release
-            // storage without evicting another native product. Bound this retry
-            // by the FIFO prefix present at the real allocation failure.
-            if let Some(progress) = self.owner_retirement.get().and_then(Weak::upgrade)
-                && let Some(mut ticket) = progress.ticket()?
-            {
-                while oom(&result) && progress.wait_step(&mut ticket)? {
-                    owner_retries += 1;
-                    result = allocate();
-                    if oom(&result) && self.reclaim_idle_capacity(role, true) {
-                        result = allocate();
-                    }
-                }
-            }
-            if owner_retries != 0 {
-                platform::frame_trace::event(
-                    "nvn_tape_reclaim_allocation",
-                    format_args!(
-                        "role={role} retries=0 owner_retries={owner_retries} success={} begin_ns={begin} end_ns={}",
-                        result.is_ok(),
-                        platform::frame_trace::now_ns(),
-                    ),
-                );
             }
             result
         }
@@ -123,17 +89,13 @@ pub(crate) mod work {
 }
 pub(crate) struct Context {
     pub work: Arc<work::WorkProgress>,
-    // Drop idle native recording pages before the retained Vulkan device.
-    pub programs: crate::program::storage::Storage,
     pub(crate) color_pipelines: crate::color_clear::Cache,
     pub(crate) stencil_pipelines: crate::pipeline::StencilCache,
     pub(crate) gpl: crate::pipeline::gpl::GplCache,
-    pub owner_retirement: std::sync::OnceLock<std::sync::Weak<crate::retirement::Progress>>,
     pub upload_arenas: crate::upload_arena::Registry,
     pub publication_pools: crate::publication::Registry,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
-    pub launch_cache: std::sync::OnceLock<std::sync::Weak<crate::execute::plan::Cache>>,
     pub new_images: std::sync::Mutex<Vec<std::sync::Weak<crate::surface::Image>>>,
     pub pending_direct_seeds: std::sync::Mutex<Vec<std::sync::Weak<crate::surface::Image>>>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
@@ -144,7 +106,7 @@ pub(crate) struct Context {
     pub heaps: vk::PhysicalDeviceMemoryProperties,
     pub name: String,
     pub is_radv: bool,
-    pub caps: GpuCaps,
+    pub caps: crate::GpuCaps,
     pub physical: vk::PhysicalDevice,
     pub instance: ash::Instance,
     pub renderer: native_vk::graphics::RetainedDevice,
@@ -161,16 +123,13 @@ impl Context {
         let is_radv = driver.driver_id == vk::DriverId::MESA_RADV;
         Arc::new(Self {
             work: Default::default(),
-            programs: Default::default(),
             color_pipelines: Default::default(),
             stencil_pipelines: Default::default(),
             gpl: Default::default(),
-            owner_retirement: Default::default(),
             upload_arenas: Default::default(),
             publication_pools: Default::default(),
             artifacts: Default::default(),
             heap_plans: Default::default(),
-            launch_cache: Default::default(),
             new_images: Default::default(),
             pending_direct_seeds: Default::default(),
             timestamps: crate::timestamp::Support::load(
