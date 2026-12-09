@@ -108,7 +108,12 @@ def update_roster(run, profile):
         except FileNotFoundError:
             previous, prev = b"", []
         # Uncapped: evicting observations made prepared coverage revolve instead of converge.
-        accepted = list(dict.fromkeys([*latest, *prev]))
+        # Drop stale graphics rows whose request file no longer exists on disk.
+        requests_dir = path.parent / "native-graphics-requests"
+        def live_row(line):
+            _, kind, record = line.split("\t")
+            return kind != "graphics" or (requests_dir / f"{record}.request").is_file()
+        accepted = [line for line in dict.fromkeys([*latest, *prev]) if live_row(line)]
         value = ("\n".join(accepted) + "\n").encode("ascii")
         if value == previous:
             return

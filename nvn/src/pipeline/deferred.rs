@@ -193,18 +193,16 @@ impl<S: AsRef<[u32]>> GraphicsJob<S> {
         self.pipeline
             .0
             .executable
-            .set(result)
-            .expect("one graphics producer");
+            .publish(result, "one graphics producer");
     }
 }
 
 impl<S> Drop for GraphicsJob<S> {
     fn drop(&mut self) {
         // Cancellation/unwind must never leave a live consumer parked forever.
-        let _ = self
-            .pipeline
+        self.pipeline
             .0
             .executable
-            .set(Err(Error::Invalid("graphics creation abandoned")));
+            .publish_if_unset(Err(Error::Invalid("graphics creation abandoned")));
     }
 }

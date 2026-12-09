@@ -1,13 +1,16 @@
 //! Pipeline installation owns the shader ABI; recorded commands retain the installed object.
 use crate::{Device, Error, Preparation, context::Context};
-use ash::vk;
+use ash::vk::{self, Handle};
 use native_vk::graphics::{
     DeviceGraphicsOptions, DeviceShaderStage, GraphicsRecipe, create_device_compute_artifact,
     create_device_graphics,
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 pub(crate) type StencilCache =
@@ -41,11 +44,103 @@ pub struct Pipeline(pub(crate) Arc<Installed>);
 /// mappings or window. A worker owns its creation call and the returned PSO.
 #[derive(Clone)]
 pub struct PipelineCompiler(Arc<Context>);
+/// Waitable single-producer executable slot. The steady-state hit path is a
+/// single Acquire load with no locking; live misses block until the background
+/// driver compiler publishes the real handle or error.
+pub(crate) struct ExecutableSlot {
+    handle: AtomicU64,
+    state: Mutex<Option<Result<vk::Pipeline, Error>>>,
+    ready: Condvar,
+}
+
+impl ExecutableSlot {
+    fn new() -> Self {
+        Self {
+            handle: AtomicU64::new(0),
+            state: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn publish(&self, result: Result<vk::Pipeline, Error>, producer: &str) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(guard.is_none(), "{producer}");
+        if let Ok(handle) = &result {
+            let raw = handle.as_raw();
+            if raw != 0 {
+                self.handle.store(raw, Ordering::Release);
+            }
+        }
+        *guard = Some(result);
+        self.ready.notify_all();
+    }
+
+    pub(crate) fn publish_if_unset(&self, result: Result<vk::Pipeline, Error>) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        if let Ok(handle) = &result {
+            let raw = handle.as_raw();
+            if raw != 0 {
+                self.handle.store(raw, Ordering::Release);
+            }
+        }
+        *guard = Some(result);
+        self.ready.notify_all();
+    }
+
+    fn get(&self) -> Result<Option<vk::Pipeline>, Error> {
+        let raw = self.handle.load(Ordering::Acquire);
+        if raw != 0 {
+            return Ok(Some(vk::Pipeline::from_raw(raw)));
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .transpose()
+    }
+
+    fn wait(&self, pso: usize) -> Result<vk::Pipeline, Error> {
+        let raw = self.handle.load(Ordering::Acquire);
+        if raw != 0 {
+            return Ok(vk::Pipeline::from_raw(raw));
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(result) = guard.as_ref() {
+            return result.clone();
+        }
+        let _span = platform::frame_trace::Span::begin("pipeline_wait", format_args!("pso={pso}"));
+        loop {
+            if let Some(result) = guard.as_ref() {
+                return result.clone();
+            }
+            guard = self.ready.wait(guard).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    fn is_installed(&self) -> bool {
+        self.handle.load(Ordering::Acquire) != 0
+    }
+
+    fn take_handle(&mut self) -> Option<vk::Pipeline> {
+        let raw = self.handle.swap(0, Ordering::AcqRel);
+        if raw != 0 {
+            return Some(vk::Pipeline::from_raw(raw));
+        }
+        match self.state.get_mut().unwrap_or_else(|p| p.into_inner()).take() {
+            Some(Ok(handle)) if handle != vk::Pipeline::null() => Some(handle),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Installed {
     pub heap: Option<Arc<crate::descriptor::HeapPlan>>,
     pub output: Option<crate::output::Output>,
     pub ctx: Arc<Context>,
-    executable: OnceLock<Result<vk::Pipeline, Error>>,
+    executable: ExecutableSlot,
     pub layout: vk::PipelineLayout,
     pub set: vk::DescriptorSetLayout,
     pub bindings: BTreeMap<u32, BindingLayout>,
@@ -61,8 +156,8 @@ pub(crate) struct Installed {
 impl Drop for Installed {
     fn drop(&mut self) {
         unsafe {
-            if let Some(Ok(handle)) = self.executable.get() {
-                self.ctx.vk.destroy_pipeline(*handle, None);
+            if let Some(handle) = self.executable.take_handle() {
+                self.ctx.vk.destroy_pipeline(handle, None);
             }
             if self.heap.is_none() {
                 self.ctx.vk.destroy_pipeline_layout(self.layout, None);
@@ -77,13 +172,17 @@ impl Pipeline {
     }
 
     pub(crate) fn executable(&self) -> Result<Option<vk::Pipeline>, Error> {
-        self.0.executable.get().cloned().transpose()
+        self.0.executable.get()
+    }
+
+    pub(crate) fn wait_executable(&self) -> Result<vk::Pipeline, Error> {
+        self.0.executable.wait(self.identity())
     }
 
     /// Successful installation is permanent. A false result may still be
     /// pending or failed; the consumer must observe the original verdict.
     pub fn installed(&self) -> bool {
-        matches!(self.0.executable.get(), Some(Ok(_)))
+        self.0.executable.is_installed()
     }
 
     /// Pre-validate `draw` against this graphics pipeline on preparation workers.
@@ -251,7 +350,7 @@ impl PipelineCompiler {
         Ok(Pipeline(Arc::new(Installed {
             heap,
             ctx: ctx.clone(),
-            executable: OnceLock::new(),
+            executable: ExecutableSlot::new(),
             layout,
             set,
             bindings: slots,
@@ -544,7 +643,10 @@ impl PipelineCompiler {
             "monolithic"
         };
         pipeline.trace_execution_create(result, route, cache_only);
-        pipeline.0.executable.set(Ok(result)).unwrap();
+        pipeline
+            .0
+            .executable
+            .publish(Ok(result), "one graphics producer");
         Ok((pipeline, parts))
     }
 
@@ -583,7 +685,13 @@ impl PipelineCompiler {
             Some(crate::output::Output::new(recipe, samples)),
             guest && !mesh && self.caps().dynamic_vertex_input,
             guest && self.caps().graphics_descriptor_heap,
-            guest.then(|| crate::draw::RasterDeclaration::new(mesh, self.caps().dynamic_state3)),
+            guest.then(|| {
+                crate::draw::RasterDeclaration::new(
+                    mesh,
+                    self.caps().dynamic_state3,
+                    self.caps().fragment_rates.is_some(),
+                )
+            }),
         )
     }
 }
@@ -605,6 +713,8 @@ fn graphics_options(
         } else {
             native_vk::graphics::DynamicState3Caps::default()
         },
+        dynamic_fragment_shading_rate: pipeline.0.raster_values.is_some()
+            && pipeline.0.ctx.caps.fragment_rates.is_some(),
         trace_id: Some(pipeline.identity()),
         capture: pipeline.graphics_capture(),
         layout: pipeline.0.layout,

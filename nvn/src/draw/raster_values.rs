@@ -41,6 +41,7 @@ pub struct RasterValues {
     pub(crate) alpha_to_coverage: bool,
     pub(crate) logic_op_enable: bool,
     pub(crate) logic_op: u8,
+    pub(crate) rate_op: u8,
     pub(crate) provoking_vertex_last: bool,
     pub(crate) negative_one_to_one: bool,
 }
@@ -110,6 +111,7 @@ impl RasterValues {
         color_blend_enable: u8,
         color_write_masks: [u8; 8],
         color_blend_equations: [[u8; 6]; 8],
+        rate_op: vk::FragmentShadingRateCombinerOpKHR,
     ) -> Self {
         let (depth_bounds_enable, bounds) = match bounds {
             Some(b) => (true, b.map(f32::to_bits)),
@@ -149,6 +151,7 @@ impl RasterValues {
             alpha_to_coverage,
             logic_op_enable,
             logic_op: logic_op.as_raw() as u8,
+            rate_op: rate_op.as_raw() as u8,
             provoking_vertex_last,
             negative_one_to_one,
         }
@@ -230,6 +233,11 @@ impl RasterValues {
     }
 
     #[inline]
+    fn rate_op(&self) -> vk::FragmentShadingRateCombinerOpKHR {
+        vk::FragmentShadingRateCombinerOpKHR::from_raw(i32::from(self.rate_op))
+    }
+
+    #[inline]
     fn blend_equation(&self, slot: usize) -> vk::ColorBlendEquationEXT {
         let [sc, dc, oc, sa, da, oa] = self.color_blend_equations[slot];
         vk::ColorBlendEquationEXT::default()
@@ -247,11 +255,20 @@ impl RasterValues {
 pub(crate) struct RasterDeclaration {
     mesh: bool,
     eds3: DynamicState3Caps,
+    dynamic_fragment_shading_rate: bool,
 }
 
 impl RasterDeclaration {
-    pub(crate) fn new(mesh: bool, eds3: DynamicState3Caps) -> Self {
-        Self { mesh, eds3 }
+    pub(crate) fn new(
+        mesh: bool,
+        eds3: DynamicState3Caps,
+        dynamic_fragment_shading_rate: bool,
+    ) -> Self {
+        Self {
+            mesh,
+            eds3,
+            dynamic_fragment_shading_rate,
+        }
     }
 
     pub(crate) fn check(&self, values: &RasterValues, caps: &GpuCaps) -> Result<(), Error> {
@@ -309,6 +326,27 @@ impl RasterDeclaration {
             return Err(Error::Invalid(
                 "Vulkan primitive restart requires strip or fan topology",
             ));
+        }
+        if self.dynamic_fragment_shading_rate {
+            let op = values.rate_op();
+            if op != vk::FragmentShadingRateCombinerOpKHR::KEEP {
+                let rates = caps
+                    .fragment_rates
+                    .as_ref()
+                    .ok_or(Error::Invalid("fragment shading rate not enabled"))?;
+                if op != vk::FragmentShadingRateCombinerOpKHR::REPLACE
+                    && (!rates.nontrivial_combiners
+                        || !matches!(
+                            op,
+                            vk::FragmentShadingRateCombinerOpKHR::MIN
+                                | vk::FragmentShadingRateCombinerOpKHR::MAX
+                        ))
+                {
+                    return Err(Error::Invalid(
+                        "unsupported dynamic fragment shading rate combiner op",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -588,6 +626,36 @@ impl RasterDeclaration {
                         values.negative_one_to_one,
                     );
                 }
+            }
+
+            if self.dynamic_fragment_shading_rate
+                && let Some(fsr) = ctx.renderer.fragment_shading_rate()
+                && p.is_none_or(|p| p.rate_op != values.rate_op)
+            {
+                let op = values.rate_op();
+                let combiners = if op == vk::FragmentShadingRateCombinerOpKHR::KEEP {
+                    [
+                        vk::FragmentShadingRateCombinerOpKHR::KEEP,
+                        vk::FragmentShadingRateCombinerOpKHR::KEEP,
+                    ]
+                } else {
+                    let first = if ctx
+                        .caps
+                        .fragment_rates
+                        .as_ref()
+                        .is_some_and(|r| r.primitive)
+                    {
+                        vk::FragmentShadingRateCombinerOpKHR::REPLACE
+                    } else {
+                        vk::FragmentShadingRateCombinerOpKHR::KEEP
+                    };
+                    [first, op]
+                };
+                let size = vk::Extent2D {
+                    width: 1,
+                    height: 1,
+                };
+                (fsr.fp().cmd_set_fragment_shading_rate_khr)(command, &size, &combiners);
             }
         }
     }

@@ -156,6 +156,7 @@ struct FsKey {
     stage: Option<StageKey>,
     bindings: Box<[BindingLayout]>,
     rate_op: Option<i32>,
+    rate_attachment: bool,
     samples: u32,
     sample_shading: bool,
     sample_mask: u32,
@@ -272,7 +273,11 @@ impl GplCache {
         let pre_key = PreRasterKey {
             stages: pre_keys.into_boxed_slice(),
             bindings: pre_bindings,
-            rate_op: options.rate_op.map(|op| op.as_raw()),
+            rate_op: if options.dynamic_fragment_shading_rate {
+                None
+            } else {
+                options.rate_op.map(|op| op.as_raw())
+            },
             patch_control_points: options.patch_control_points,
             depth_clamp: if eds3.depth_clamp_enable {
                 false
@@ -298,7 +303,12 @@ impl GplCache {
         let fs_key = FsKey {
             stage: fs_key,
             bindings: fs_bindings,
-            rate_op: options.rate_op.map(|op| op.as_raw()),
+            rate_op: if options.dynamic_fragment_shading_rate {
+                None
+            } else {
+                options.rate_op.map(|op| op.as_raw())
+            },
+            rate_attachment: options.dynamic_fragment_shading_rate && options.rate_op.is_some(),
             samples: if eds3.rasterization_samples {
                 vk::SampleCountFlags::TYPE_1.as_raw()
             } else {
@@ -343,6 +353,16 @@ impl GplCache {
                         ctx.artifacts.get(),
                     )
                 }
+            })
+            .inspect_err(|&err| {
+                if cache_only && err == vk::Result::PIPELINE_COMPILE_REQUIRED {
+                    eprintln!(
+                        "nvn.gpl_miss part=pre_raster pso={} rate_op={:?} stages={:?}",
+                        std::ptr::from_ref(pipeline) as usize,
+                        options.rate_op,
+                        pipeline.stages,
+                    );
+                }
             })?;
         self.record_stage_hit(pre_hit);
 
@@ -350,9 +370,12 @@ impl GplCache {
             Some(s) => std::slice::from_ref(s),
             None => &[],
         };
+        // A depth-only fragment library has zero shader stages, so creating it
+        // performs no shader compilation and must not fail cache-only probes.
+        let fs_cache_only = cache_only && !fs_stage_slice.is_empty();
         let (fs_lib, fs_hit) = self
             .fragment_shader
-            .get_or_create(fs_key, cache_only, |probe| {
+            .get_or_create(fs_key, fs_cache_only, |probe| {
                 let plan = ctx
                     .heap_plans
                     .get(ctx, &fs_slots)
@@ -374,6 +397,16 @@ impl GplCache {
                         &fs_opts,
                         ctx.artifacts.get(),
                     )
+                }
+            })
+            .inspect_err(|&err| {
+                if cache_only && err == vk::Result::PIPELINE_COMPILE_REQUIRED {
+                    eprintln!(
+                        "nvn.gpl_miss part=fragment_shader pso={} rate_op={:?} stages={:?}",
+                        std::ptr::from_ref(pipeline) as usize,
+                        options.rate_op,
+                        pipeline.stages,
+                    );
                 }
             })?;
         if !fs_stage_slice.is_empty() {
@@ -429,33 +462,44 @@ impl GplCache {
             },
         };
         let fo_bucket = fixed_bucket(b"gpl-fo01", &fo_key);
-        let (fo_lib, fo_hit) = self
-            .fragment_output
-            .get_or_create(fo_key, cache_only, |probe| {
-                let fo_opts = DeviceGraphicsOptions {
-                    cache_only: probe,
-                    capture: None,
-                    trace_id: None,
-                    ..*options
-                };
-                unsafe {
-                    create_device_graphics_fixed_library(
-                        &ctx.vk,
-                        GraphicsLibraryPart::FragmentOutput,
-                        recipe,
-                        &fo_opts,
-                        ctx.artifacts.get(),
-                        &fo_bucket,
-                    )
-                }
-            })?;
+        // Fragment-output libraries carry no shader stages; creating one never
+        // invokes the shader compiler, while RADV rejects uncached fixed libs
+        // under FAIL_ON_PIPELINE_COMPILE_REQUIRED.
+        let (fo_lib, fo_hit) = self.fragment_output.get_or_create(fo_key, false, |probe| {
+            let fo_opts = DeviceGraphicsOptions {
+                cache_only: probe,
+                capture: None,
+                trace_id: None,
+                ..*options
+            };
+            unsafe {
+                create_device_graphics_fixed_library(
+                    &ctx.vk,
+                    GraphicsLibraryPart::FragmentOutput,
+                    recipe,
+                    &fo_opts,
+                    ctx.artifacts.get(),
+                    &fo_bucket,
+                )
+            }
+        })?;
         if !matches!(fo_hit, HitKind::Memory) {
             self.fo_built.fetch_add(1, Ordering::Relaxed);
         }
 
         let link = |libs: &[vk::Pipeline], vi_hit: Option<HitKind>| {
             let executable =
-                unsafe { link_device_graphics_libraries(&ctx.vk, libs, true, cache_only) }?;
+                unsafe { link_device_graphics_libraries(&ctx.vk, libs, true, cache_only) }
+                    .inspect_err(|&err| {
+                        if cache_only && err == vk::Result::PIPELINE_COMPILE_REQUIRED {
+                            eprintln!(
+                                "nvn.gpl_miss part=link pso={} rate_op={:?} stages={:?}",
+                                std::ptr::from_ref(pipeline) as usize,
+                                options.rate_op,
+                                pipeline.stages,
+                            );
+                        }
+                    })?;
             if ctx.renderer.execution_labels().is_some()
                 && fingerprints
                     .iter()
@@ -525,7 +569,9 @@ impl GplCache {
             topology: vk::PrimitiveTopology::from_raw(vi_key.topology),
             ..*recipe
         };
-        let (vi_lib, vi_hit) = self.vi.get_or_create(vi_key, cache_only, |probe| {
+        // Vertex-input libraries carry no shader stages; build directly instead
+        // of failing cache-only probes on new fixed-function state.
+        let (vi_lib, vi_hit) = self.vi.get_or_create(vi_key, false, |probe| {
             let vi_opts = DeviceGraphicsOptions {
                 cache_only: probe,
                 capture: None,
@@ -659,14 +705,21 @@ impl GplCache {
             alpha_to_coverage: false,
             negative_one_to_one: false,
         };
+        let dynamic_fragment_shading_rate = ctx.caps.fragment_rates.is_some();
+        let effective_rate_op = if dynamic_fragment_shading_rate {
+            None
+        } else {
+            rate_op
+        };
         let options = DeviceGraphicsOptions {
             cache_only: false,
             dynamic_vertex_input,
             dynamic_raster_values: true,
             dynamic_state3: eds3,
+            dynamic_fragment_shading_rate,
             trace_id: None,
             capture: None,
-            rate_op,
+            rate_op: effective_rate_op,
             layout: vk::PipelineLayout::null(),
             heap: Some(&plan.vk),
             samples: vk::SampleCountFlags::TYPE_1,
@@ -706,7 +759,7 @@ impl GplCache {
                     let key = PreRasterKey {
                         stages: vec![StageKey::from_stage(stage, fingerprint)].into_boxed_slice(),
                         bindings: sorted_bindings,
-                        rate_op: rate_op.map(|op| op.as_raw()),
+                        rate_op: effective_rate_op.map(|op| op.as_raw()),
                         patch_control_points: 0,
                         depth_clamp: false,
                         polygon: vk::PolygonMode::FILL.as_raw(),
@@ -719,7 +772,8 @@ impl GplCache {
                     let key = FsKey {
                         stage: Some(StageKey::from_stage(stage, fingerprint)),
                         bindings: sorted_bindings,
-                        rate_op: rate_op.map(|op| op.as_raw()),
+                        rate_op: effective_rate_op.map(|op| op.as_raw()),
+                        rate_attachment: false,
                         samples: vk::SampleCountFlags::TYPE_1.as_raw(),
                         sample_shading: false,
                         sample_mask: u32::MAX,

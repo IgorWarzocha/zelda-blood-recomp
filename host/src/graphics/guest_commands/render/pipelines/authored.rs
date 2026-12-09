@@ -183,6 +183,7 @@ impl State {
             absent,
             !mesh && fs.interface.inputs.iter().any(|io| io.flat),
             false,
+            vk::FragmentShadingRateCombinerOpKHR::KEEP,
         )?;
         let executable = Executable {
             artifacts,

@@ -40,8 +40,7 @@ struct Report {
     failed: usize,
 }
 
-use nvn::{StageLibrary, abi::FragmentShadingRateCombinerOpKHR as Op};
-type RateResult = (Op, Result<StageLibrary, nvn::Error>);
+use nvn::StageLibrary;
 
 impl Report {
     fn tally(&mut self, result: StageLibrary) {
@@ -102,7 +101,6 @@ impl State {
         template.set_directory(root);
         let workers = startup_workers(jobs.len());
         let mut reports = [Report::default(), Report::default()];
-        let mut rates: [Report; 3] = std::array::from_fn(|_| Report::default());
         let mut done = 0;
         progress(LABEL, 0, jobs.len())?;
         drive_startup(
@@ -145,7 +143,7 @@ impl State {
                     Job::Pair(_) => false,
                 };
                 if !compatible {
-                    return Ok((Some(Skipped), Vec::<RateResult>::new()));
+                    return Ok(Some(Skipped));
                 }
                 let schema = BindingLayout::graphics_schema(&layout, caps);
                 let stages: Vec<_> = pair_or_solo
@@ -158,42 +156,14 @@ impl State {
                         "nvn: archive driver GPL deferred oversized {} words={total_words} (limit={MAX_OFFLINE_GPL_SPIRV_WORDS}); live compilation remains available if ever drawn",
                         job.identity(),
                     );
-                    return Ok((None, Vec::new()));
+                    return Ok(None);
                 }
-                let rate_ops: Vec<Op> = if let Job::Independent(..) = job
-                    && let [artifact] = pair_or_solo.as_slice()
-                    && artifact.interface.writes_shading_rate
-                    && let Some(caps) = &caps.fragment_rates
-                {
-                    let selector = super::super::rate_selector(artifact);
-                    nvn::graphics::rate_palette::attachment_combiners(
-                        selector,
-                        caps.nontrivial_combiners,
-                    )
-                    .to_vec()
-                } else {
-                    Vec::new()
-                };
+                // Dynamic fragment shading rate makes every combiner op share
+                // this single stage library (for both pre-raster and fragment).
                 // Fast lock-free disk-cache probe before entering memory admission:
                 // already-cached stages allocate negligible RAM and bypass cohort waits.
                 if let Ok(Some(base)) = driver.probe_graphics_stage_cache(&stages, &schema, None) {
-                    if base == Skipped || rate_ops.is_empty() {
-                        return Ok((Some(base), Vec::new()));
-                    }
-                    let mut cached_rates = Vec::with_capacity(rate_ops.len());
-                    let mut all_rates_cached = true;
-                    for &op in &rate_ops {
-                        match driver.probe_graphics_stage_cache(&stages, &schema, Some(op)) {
-                            Ok(Some(hit)) => cached_rates.push((op, Ok(hit))),
-                            _ => {
-                                all_rates_cached = false;
-                                break;
-                            }
-                        }
-                    }
-                    if all_rates_cached {
-                        return Ok((Some(base), cached_rates));
-                    }
+                    return Ok(Some(base));
                 }
                 let mut request = DriverAdmissionRequest::for_pipeline(
                     total_words,
@@ -207,21 +177,12 @@ impl State {
                         DriverAdmission::Waiting(wait) if wait.active != 0 || !wait.ordered => {
                             request.wait_for_change(cancel).map_err(fault)?;
                         }
-                        DriverAdmission::Waiting(_) => return Ok((Some(Skipped), Vec::new())),
+                        DriverAdmission::Waiting(_) => return Ok(Some(Skipped)),
                     }
                 };
-                let create = |op| driver.prepare_graphics_stage_cache(&stages, &schema, op);
-                let result = create(None).map(|base| {
-                    let mut active = Vec::new();
-                    if base != Skipped {
-                        for &op in &rate_ops {
-                            active.push((op, create(Some(op))));
-                        }
-                    }
-                    (Some(base), active)
-                });
+                let result = driver.prepare_graphics_stage_cache(&stages, &schema, None);
                 permit.driver_completed();
-                result.map_err(fault)
+                result.map(Some).map_err(fault)
             },
             |result| {
                 if sampled.elapsed().as_millis() >= 50
@@ -235,29 +196,11 @@ impl State {
                     let report = &mut reports[usize::from(matches!(job, Job::Pair(_)))];
                     done += 1;
                     match result {
-                        Ok((None, _)) => {
+                        Ok(None) => {
                             report.deferred_oversized += 1;
                         }
-                        Ok((Some(base), active)) => {
+                        Ok(Some(base)) => {
                             report.tally(base);
-                            for (op, result) in active {
-                                let rate = &mut rates[match op {
-                                    Op::REPLACE => 0,
-                                    Op::MIN => 1,
-                                    Op::MAX => 2,
-                                    _ => unreachable!("checked attachment combiner"),
-                                }];
-                                if rate.restored + rate.created + rate.declined + rate.failed < 8 {
-                                    eprintln!(
-                                        "nvn: archive driver GPL rate {} op={op:?} result={result:?}",
-                                        job.identity()
-                                    );
-                                }
-                                match result {
-                                    Ok(stage) => rate.tally(stage),
-                                    Err(_) => rate.failed += 1,
-                                }
-                            }
                         }
                         Err(error) => {
                             report.failed += 1;
@@ -313,21 +256,6 @@ impl State {
             pair_report.declined,
             pair_report.failed,
         );
-        for (op, rate) in [Op::REPLACE, Op::MIN, Op::MAX].into_iter().zip(&rates) {
-            eprintln!(
-                "nvn: archive driver GPL rate op={op:?} cache_only_accepted={} created={} \
-                 declined={} failed={} nontrivial_supported={} attachment_operands_unqualified=true",
-                rate.restored,
-                rate.created,
-                rate.declined,
-                rate.failed,
-                driver
-                    .caps()
-                    .fragment_rates
-                    .as_ref()
-                    .is_some_and(|caps| caps.nontrivial_combiners),
-            );
-        }
-        Ok(report.complete() && pair_report.complete() && rates.iter().all(Report::complete))
+        Ok(report.complete() && pair_report.complete())
     }
 }

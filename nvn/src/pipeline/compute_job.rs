@@ -137,18 +137,16 @@ impl<S: AsRef<[u32]>> ComputeJob<S> {
         self.pipeline
             .0
             .executable
-            .set(result)
-            .expect("one compute producer");
+            .publish(result, "one compute producer");
     }
 }
 
 impl<S> Drop for ComputeJob<S> {
     fn drop(&mut self) {
         // Pending ordered consumers must observe a terminal verdict on unwind.
-        let _ = self
-            .pipeline
+        self.pipeline
             .0
             .executable
-            .set(Err(Error::Invalid("compute creation abandoned")));
+            .publish_if_unset(Err(Error::Invalid("compute creation abandoned")));
     }
 }

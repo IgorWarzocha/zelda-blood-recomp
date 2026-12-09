@@ -24,6 +24,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) vertex_divisors: super::vertex_input::VertexDivisorCaps,
     pub(in crate::gpu) extended_dynamic_state2: Option<ash::ext::extended_dynamic_state2::Device>,
     pub(in crate::gpu) extended_dynamic_state3: Option<ash::ext::extended_dynamic_state3::Device>,
+    pub(in crate::gpu) fragment_shading_rate: Option<ash::khr::fragment_shading_rate::Device>,
     pub(in crate::gpu) dynamic_state3: super::dynamic_state3::DynamicState3Caps,
     pub(in crate::gpu) graphics_pipeline_library: bool,
     pub(in crate::gpu) dynamic_rendering_local_read: bool,

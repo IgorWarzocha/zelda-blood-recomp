@@ -425,6 +425,7 @@ impl Job {
             record.fixed.stencil,
             provoking_last,
             record.negative,
+            vk::FragmentShadingRateCombinerOpKHR::KEEP,
         )
         .map_err(InstallError::State)?;
         let profile = nvn::FragmentOutputProfile {

@@ -329,6 +329,7 @@ impl Cache {
             attachments.stencil_format,
             provoking_vertex_last,
             modes.negative_one_to_one,
+            primitive.op,
         )?;
         let draw = nvn::Draw {
             rate,

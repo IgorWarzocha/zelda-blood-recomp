@@ -334,6 +334,10 @@ impl RetainedDevice {
         self.owner.logical.extended_dynamic_state3.as_ref()
     }
 
+    pub fn fragment_shading_rate(&self) -> Option<&ash::khr::fragment_shading_rate::Device> {
+        self.owner.logical.fragment_shading_rate.as_ref()
+    }
+
     /// An immutable format fact on this enabled device, independent of widths.
     pub fn vertex_format_supported(&self, format: vk::Format) -> bool {
         self.owner

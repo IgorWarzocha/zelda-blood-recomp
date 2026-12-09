@@ -75,6 +75,8 @@ pub struct DeviceGraphicsOptions<'a> {
     pub dynamic_raster_values: bool,
     /// Enabled VK_EXT_extended_dynamic_state3 features for guest pipelines.
     pub dynamic_state3: super::DynamicState3Caps,
+    /// Fragment shading rate size and combiner ops are supplied dynamically per draw.
+    pub dynamic_fragment_shading_rate: bool,
     pub trace_id: Option<usize>,
     /// Bounded diagnostics selected by the original recipe and device owner.
     pub capture: Option<super::DeviceGraphicsCapture<'a>>,
@@ -98,6 +100,7 @@ impl Default for DeviceGraphicsOptions<'_> {
             dynamic_vertex_input: false,
             dynamic_raster_values: false,
             dynamic_state3: super::DynamicState3Caps::default(),
+            dynamic_fragment_shading_rate: false,
             trace_id: None,
             capture: None,
             rate_op: None,
@@ -243,6 +246,11 @@ fn collect_dynamic_states(
             if eds3.depth_clip_negative_one_to_one {
                 dynamic.push(vk::DynamicState::DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT);
             }
+        }
+        if options.dynamic_fragment_shading_rate
+            && (include(Part::PreRaster) || include(Part::FragmentShader))
+        {
+            dynamic.push(vk::DynamicState::FRAGMENT_SHADING_RATE_KHR);
         }
         if include(Part::FragmentShader) {
             dynamic.extend([
@@ -480,7 +488,13 @@ unsafe fn create_graphics_inner(
             width: 1,
             height: 1,
         });
-    if let Some(op) = options.rate_op
+    if options.dynamic_fragment_shading_rate {
+        if options.rate_op.is_some()
+            && part.is_none_or(|p| p == GraphicsLibraryPart::FragmentShader)
+        {
+            info.flags |= vk::PipelineCreateFlags::RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_KHR;
+        }
+    } else if let Some(op) = options.rate_op
         && part.is_none_or(|p| {
             matches!(
                 p,

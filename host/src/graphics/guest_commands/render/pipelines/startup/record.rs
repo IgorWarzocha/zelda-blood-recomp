@@ -218,7 +218,13 @@ impl Record {
             caps,
             mesh,
         );
-        fixed.rate = rate;
+        fixed.rate = if caps.fragment_rates.is_some()
+            && rate != vk::FragmentShadingRateCombinerOpKHR::KEEP
+        {
+            vk::FragmentShadingRateCombinerOpKHR::REPLACE
+        } else {
+            rate
+        };
         let result = Self {
             identity: header[8..].try_into().unwrap(),
             mesh,

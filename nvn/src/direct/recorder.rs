@@ -574,9 +574,7 @@ impl<'a> DirectRecorder<'a> {
             return Err(Error::WrongDevice);
         }
         let installed = &pipeline.0;
-        let handle = pipeline
-            .executable()?
-            .ok_or(Error::Invalid("graphics pipeline executable not ready"))?;
+        let handle = pipeline.wait_executable()?;
         let output = installed
             .output
             .as_ref()
@@ -968,9 +966,7 @@ impl<'a> DirectRecorder<'a> {
         if pipeline.0.point != vk::PipelineBindPoint::COMPUTE {
             return Err(Error::Invalid("dispatch requires compute pipeline"));
         }
-        let handle = pipeline
-            .executable()?
-            .ok_or(Error::Invalid("compute pipeline executable not ready"))?;
+        let handle = pipeline.wait_executable()?;
         if self.rp.is_some() {
             self.stats.end_rp_other += 1;
             self.end_rp();
@@ -1040,9 +1036,7 @@ impl<'a> DirectRecorder<'a> {
                 "dispatch_indirect requires compute pipeline",
             ));
         }
-        let handle = pipeline
-            .executable()?
-            .ok_or(Error::Invalid("compute pipeline executable not ready"))?;
+        let handle = pipeline.wait_executable()?;
         if self.rp.is_some() {
             self.stats.end_rp_other += 1;
             self.end_rp();

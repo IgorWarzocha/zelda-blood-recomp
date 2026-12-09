@@ -133,6 +133,7 @@ pub(super) fn values(
     stencil_format: vk::Format,
     provoking_vertex_last: bool,
     negative_one_to_one: bool,
+    rate_op: vk::FragmentShadingRateCombinerOpKHR,
 ) -> Result<nvn::RasterValues, BootFault> {
     let polygon = state.polygon().unwrap_or(POLYGON);
     let mode = (polygon >> 3) & 3;
@@ -253,6 +254,7 @@ pub(super) fn values(
         color_blend_enable,
         color_write_masks,
         color_blend_equations,
+        rate_op,
     ))
 }
 

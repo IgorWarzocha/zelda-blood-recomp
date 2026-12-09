@@ -269,7 +269,14 @@ fn roster_graphics_requests(
                 }
             }
         }
-        if valid && !covered.contains(&key) && seen.insert(key) {
+        if valid
+            && !covered.contains(&key)
+            && seen.insert(key)
+            && root
+                .join("native-graphics-requests")
+                .join(format!("{hex}.request"))
+                .is_file()
+        {
             keys.push(key);
         }
     }

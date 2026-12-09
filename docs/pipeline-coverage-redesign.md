@@ -1,35 +1,29 @@
-# Pipeline coverage redesign
+# Pipeline coverage redesign (resolved)
 
-Goal from `AGENTS.md`: an unvisited area must never make the player wait for compilation, and a missing pipeline must never crash the game. This is a starting brief for a fresh session, not a settled design.
+Goal from `AGENTS.md`: an unvisited area must never make the player wait for compilation, and a missing pipeline must never crash the game.
 
-## Where things stand (9 Dec 2026)
+## Root causes found
 
-- **Shader stages are fully prepared offline.** Prewarm compiles every archive shader source (56,393 sources) and every run reports `stage_compiles=0`.
-- **Whole graphics pipelines are learned by observation.** A pipeline is a stage set plus fixed-function state (vertex layout, render-target formats, blend, depth). Runs log `native.live_request` and `native.live_graphics_pso` receipts; `tools/observed_shader_selection.py` merges them into `build/profile-rust/shader-cache/native-source/observed-shader-roster.tsv`; the prewarm retained pass (`--prepare-pipelines`) builds them, and `prewarm_stage_libraries` in `host/src/graphics/guest_commands/render/pipelines/startup.rs` builds GPL stage libraries for roster entries.
-- **The roster cap is gone (commit after `dab6f3565`).** It was 4096 rows and 8 per source, and it was full, so each run evicted older observations. Prewarm receipts already include the roster digest, so new observations get prepared before the next launch.
-- **GPL fast-linking is live but cache-only.** `nvn/src/pipeline/gpl.rs` links four-part libraries; Forest runs show `fast_links == cache_only_links` (about 550). When a cache-only link misses, `host/src/graphics/pipeline_work.rs` enqueues a background driver compile and logs `native.live_graphics_pso`.
-- **A live miss kills the frame loop.** `nvn/src/direct/recorder.rs` `draw_inner` fails with `graphics pipeline executable not ready` when the draw arrives before that compile finishes. Present stalls about 70 s and the game exits. Introduced with direct recording (`b0bc36741`); reproduces on every pan benchmark.
+1. **Non-blocking executable lookup crashed live misses.** `nvn::Pipeline` stored `executable` in a `OnceLock` and `DirectRecorder` (`draw_inner`, `dispatch`, `dispatch_indirect`) failed immediately with `graphics pipeline executable not ready` whenever `DriverWork` queued a background compile.
+2. **Shader-less GPL parts failed cache-only probes.** RADV checks `VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT` against the pipeline cache even for 0-shader `VertexInput`, `FragmentOutput`, and depth-only `FragmentShader` libraries. Passing `cache_only = true` to those parts turned new fixed-function state into false live misses even though creating them compiles no shaders.
+3. **Static fragment shading rate broke archive fragment-shader coverage.** Every single live miss during a 360° Forest pan (25/25) was `part=fragment_shader` with `rate_op=Some(MIN)`. Archive prewarm prepared all ~51.5k base graphics stages (and 3×36.5k extra `rate_op` variants for `writes_shading_rate` pre-raster shaders), never fragment shaders with `rate_op != KEEP`. In RADV, `radv_graphics_state_key` only tracks a 1-bit `vrs_may_be_enabled` flag (set whenever `VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR` is enabled) and does **not** hash `VK_PIPELINE_CREATE_2_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR` into the shader binary cache key.
+4. **Stale roster entries.** `observed-shader-roster.tsv` kept ~2,010 graphics rows whose `.request` files no longer existed on disk, causing `prewarm_stage_libraries` to report `errors=2010`.
 
-## Why not enumerate everything
+## Implemented architecture
 
-Enumerating every stage combination times every state combination is the explosion Igor remembers (millions of candidates, hours of compiling, never finishing). The space is a product of independent axes, and almost all of it is never drawn. Any design must keep the prepared set proportional to what the game actually draws, or factor the product so each axis is prepared separately.
-
-## Options
-
-1. **Fix the miss path first (required by every option).** A pipeline that is not ready must not fail the draw. Either wait for the real compile result at the recorder (one visible hitch, correct output) or link an unoptimised GPL pipeline immediately and replace it with the optimised one when it lands. Report the event (`native.live_graphics_pso`, counted in the `zelda` verdict) instead of erroring.
-2. **Fast-link on miss instead of cache-only.** GPL exists to make the product cheap: libraries are prepared per part (vertex input, pre-rasterisation, fragment shader, fragment output), so the prepared count is a sum over parts, not a product. On RADV an unoptimised fast-link of already-built libraries is sub-millisecond. First question for the new session: why does `gpl.rs` link with `cache_only = true`, and what does a non-cache-only fast-link cost on RADV 9070 XT for a Forest pipeline? If it is cheap, misses become free and only library coverage matters.
-3. **Prepare libraries per part from archive data.** Pre-rasterisation and fragment-shader libraries depend only on stages plus a few state bits, so they can be built from archive inventory without observing the game. Vertex-input and fragment-output libraries are small fixed-function objects whose variety (formats, blend states) can be harvested from real runs cheaply.
-4. **Converge the observed roster.** With the cap removed, record real routes (pan, walk, menus, cutscenes) so the roster approaches the full set for visited areas. Keep it keyed by exact receipts, never inferred hashes.
-5. **Shader objects (`VK_EXT_shader_object`).** Removes pipelines entirely; all state is dynamic. Check RADV support and performance on RDNA 4 before considering; it would be a large rework of `nvn/src/pipeline` and the recorder.
-
-## Suggested order for the new session
-
-1. Fix the recorder miss path (option 1) and validate with `zelda bench` (pan on). Acceptance: no crash, the verdict lists the live compiles, FPS window clean.
-2. Measure option 2: count misses, time a non-cache-only fast-link, decide whether misses can be served by fast-link immediately.
-3. Decide between converging the roster (option 4) and per-part archive preparation (option 3) from what option 2 shows.
+- **Waitable executable slot (`nvn/src/pipeline.rs`, `nvn/src/direct/recorder.rs`).** Replaced `OnceLock` with `ExecutableSlot`: a single `Acquire` atomic load on the hit fast path, and a `Condvar` wait (with a `pipeline_wait` trace span) on live misses or cancellation/error publication. Live misses never crash the frame loop.
+- **Direct creation for shader-less GPL parts (`nvn/src/pipeline/gpl.rs`).** `VertexInput`, `FragmentOutput`, and depth-only `FragmentShader` libraries build directly (`cache_only = false`, while `replay_cache_only` stays enforced inside `device_pipeline.rs`). GPL fast-linking (`link_device_graphics_libraries`) already skips compilation in RADV whenever all stage libraries carry binaries (`radv_skip_graphics_pipeline_compile`).
+- **Dynamic fragment shading rate (`vk/`, `nvn/`, `host/`).** Enabled `VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR` on guest `PreRaster` and `FragmentShader` libraries and emitted `vkCmdSetFragmentShadingRateKHR` from `RasterDeclaration::encode` on changes.
+  - `PreRasterKey` drops `rate_op`; `FsKey` tracks only `rate_attachment: bool` (so non-VRS passes retain GFX12 `walk_align8` and VRS passes stay Vulkan-spec valid), while both `rate_attachment` states hit the exact same single prewarmed RADV disk-cache binary.
+  - `archive_libraries.rs` removes the 3× `rate_ops` multiplier (~109k redundant pre-raster compiles) while every prewarmed archive fragment shader now covers both VRS and non-VRS passes.
+  - `host` pipeline keys canonicalize `rate_op` to attachment-present vs absent.
+- **Roster pruning (`tools/observed_shader_selection.py`, `host/.../pipelines/startup.rs`).** Prune/skip graphics roster rows whose backing `.request` file no longer exists.
 
 ## Verification
 
-- `zelda bench` with the pan must finish `RESULT OK` or `DEGRADED` for live compiles only, never `FAILED`.
-- `zelda verdict` `Compiles` line: live pipelines should trend to zero across repeated pan runs once coverage converges.
-- Read `zelda look` after each change; pipeline substitutions must not change pixels.
+- Pan benchmark (`20261209T173230.963009Z-performance`, pinned as baseline):
+  - `RESULT OK` (exit 0), `35.90 ±0.3 FPS` over 47 s clean window, 360° pan completed in **2.81 s** (82 frames, zero stall).
+  - `Compiles: 0 live (stage 0 pso 0 artifact 0 driver 0)`.
+  - `nvn.gpl_stats: fast_links=653 stage_compiles=0 stage_mem_hits=460 stage_disk_hits=846 vi=2 fo=28 cache_only_links=653`.
+  - `prewarm/retained.err`: `observed=1214 compiled=0 cached=1210 skipped=4 errors=0`.
+  - Visuals verified against Switch 2 references via `zelda look`.

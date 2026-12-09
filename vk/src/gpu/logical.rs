@@ -506,6 +506,9 @@ impl Logical {
             extended_dynamic_state3: dynamic_state3.enabled().then(|| {
                 ash::ext::extended_dynamic_state3::Device::new(loaded.instance(), &device)
             }),
+            fragment_shading_rate: shading_rate.is_some().then(|| {
+                ash::khr::fragment_shading_rate::Device::new(loaded.instance(), &device)
+            }),
             dynamic_state3: dynamic_state3_caps,
             graphics_pipeline_library,
             dynamic_rendering_local_read,

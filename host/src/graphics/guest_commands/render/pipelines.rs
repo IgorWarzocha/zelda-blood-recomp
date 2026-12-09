@@ -497,8 +497,15 @@ impl Cache {
         let stages = artifacts.map(|stage| stage.map(|a| a.fingerprint));
         let fetch =
             (!device.caps().dynamic_vertex_input && artifacts[0].is_some()).then(|| inputs.fetch());
+        let canonical_rate = if device.caps().fragment_rates.is_some()
+            && rate != vk::FragmentShadingRateCombinerOpKHR::KEEP
+        {
+            vk::FragmentShadingRateCombinerOpKHR::REPLACE
+        } else {
+            rate
+        };
         let mut fixed = Fixed {
-            rate,
+            rate: canonical_rate,
             ..Fixed::key(
                 graphics,
                 topology,
