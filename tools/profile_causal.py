@@ -355,6 +355,7 @@ def main():
                   for name, arguments in configurations]
     pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence or args.whole_run else None
     runner_returncode = None
+    failure = None
     try:
         if not load_mode:
             for recording in recordings:
@@ -465,7 +466,10 @@ def main():
             evidence["status"] = "recorded; actual sample/causal overlap awaits verification"
     except BaseException as error:
         evidence.update(status="failed", error=str(error))
-        raise
+        # A launched bench still owes its verdict; the runner is drained below.
+        if runner is None or not isinstance(error, Exception):
+            raise
+        failure = error
     finally:
         try:
             if pressure:
@@ -493,16 +497,23 @@ def main():
                     evidence.update(export_status="exporting after target closure",
                                     export_begin_ns=time.monotonic_ns())
                     save()
-                    export_recordings(recordings, decoder)
+                    try:
+                        export_recordings(recordings, decoder)
+                    except Exception as error:
+                        evidence["export_error"] = str(error)
                     evidence.update(export_status="export attempted; inspect per-recording results",
                                     export_end_ns=time.monotonic_ns())
                     save()
+    verdict_code = None
     if runner is not None:
         try:
             import zelda_report
             print("\n" + "=" * 72, flush=True)
             summary = zelda_report.summarize(run)
+            if failure is not None:
+                summary["warnings"].append(f"profiler: {failure}")
             print(zelda_report.write(run, summary), flush=True)
+            verdict_code = zelda_report.exit_code(summary)
             base = zelda_report.baseline()
             if base is not None and base != run:
                 print("\n--- against pinned baseline ---", flush=True)
@@ -512,7 +523,9 @@ def main():
             print(f"Benchmark summary unavailable: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     print(metadata, flush=True)
     if runner is not None:
-        raise SystemExit(runner_returncode)
+        if verdict_code is None:
+            verdict_code = 1 if failure is not None or runner_returncode else 0
+        raise SystemExit(verdict_code)
 
 
 if __name__ == "__main__":

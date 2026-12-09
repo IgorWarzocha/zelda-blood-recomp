@@ -171,8 +171,6 @@ def summarize(run: Path) -> dict:
         display=manifest.get("display"), pan_requested=manifest.get("camera_pan_360") is not None,
         seconds=manifest.get("seconds"), host_sha=(manifest.get("executable") or {}).get("sha256", "")[:12],
         flags=flags)
-    if s["config"]["dirty"]:
-        warnings.append("build had uncommitted changes (see run.json dirty)")
 
     # Runner elapsed -> monotonic, anchored on the receipt that carries both.
     anchor = next((c for c in checkpoints if "monotonic_ns" in c and "elapsed" in c), None)
@@ -232,6 +230,16 @@ def summarize(run: Path) -> dict:
         s["trace"] = zelda_trace.frame_summary(zelda_trace.frames(trace))
         s["trace"]["schema"] = trace.version
     s["bound"] = bound(s)
+    result = read_json(run / "result.json") or {}
+    s["run_status"] = result.get("status", "unfinished")
+    failures = []
+    if s["run_status"] != "ended":
+        failures.append(f"run {s['run_status']}")
+    failures += [w for w in warnings if "STALLED" in w]
+    if not s["fps"]:
+        failures.append("no clean steady window")
+    s["result"] = "FAILED" if failures else "DEGRADED" if warnings else "OK"
+    s["reasons"] = failures or warnings
     windows = sorted(run.glob("window-*.webp"), key=lambda p: int(re.search(r"(\d+)", p.stem)[1]))
     s["screenshot"] = str(windows[-1]) if windows else None
     return s
@@ -383,7 +391,8 @@ def fmt(value, spec=".1f", none="n/a"):
 
 def verdict_text(s):
     c, f, g, m = s["config"], s["fps"], s.get("gpu") or {}, s.get("memory") or {}
-    lines = [f"{s['name']}  rev {c['revision']}{' (dirty)' if c['dirty'] else ''}  {c['display']}  "
+    head = f"RESULT {s['result']}" + (": " + "; ".join(s["reasons"]) if s["reasons"] else "")
+    lines = [head, f"{s['name']}  rev {c['revision']}{' (dirty)' if c['dirty'] else ''}  {c['display']}  "
              f"pan {'yes' if s['pan']['executed'] else 'NO'}  host {c['host_sha']}"]
     if f:
         noise = f" ±{2 * f['se']:.1f}" if f.get("se") else ""
@@ -430,6 +439,14 @@ def verdict_text(s):
     return "\n".join(lines)
 
 
+EXIT = dict(OK=0, DEGRADED=3, FAILED=1)
+
+
+def exit_code(s):
+    """0 clean measurement, 3 usable but flagged, 1 broken run or measurement."""
+    return EXIT[s["result"]]
+
+
 def write(run, s):
     (run / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
     text = verdict_text(s)
@@ -461,7 +478,7 @@ def compare_text(a, b, force=False):
     if problems:
         lines.append("CONFIG MISMATCH: " + "; ".join(problems))
         if not force:
-            lines.append("Refusing to compare unlike runs; pass --force to see numbers anyway.")
+            lines.insert(0, "RESULT NOT COMPARABLE: config mismatch (" + "; ".join(problems) + ")")
             return "\n".join(lines), False
 
     def row(label, va, vb, unit, better=None, noise=None, threshold=None):
@@ -481,6 +498,16 @@ def compare_text(a, b, force=False):
 
     fa, fb = a["fps"], b["fps"]
     noise = (2 * math.hypot(fa["se"], fb["se"])) if fa.get("se") and fb.get("se") else None
+    if b["result"] == "FAILED" or a["result"] == "FAILED":
+        lines.insert(0, "RESULT NOT COMPARABLE: " + ("candidate" if b["result"] == "FAILED" else "baseline")
+                     + " run FAILED (" + "; ".join((b if b["result"] == "FAILED" else a)["reasons"]) + ")")
+        return "\n".join(lines), False
+    if fa.get("mean") and fb.get("mean"):
+        delta = fb["mean"] - fa["mean"]
+        verdict = ("no significant FPS change" if noise is not None and abs(delta) <= noise
+                   else "FPS better" if delta > 0 else "FPS WORSE")
+        lines.insert(0, f"RESULT {verdict}: {fa['mean']:.2f} -> {fb['mean']:.2f} fps ({delta:+.2f}"
+                     + (f", noise ±{noise:.2f})" if noise is not None else ", noise unknown)"))
     row("FPS (clean mean)", fa.get("mean"), fb.get("mean"), "fps", "higher", noise)
     row("FPS p10", fa.get("p10"), fb.get("p10"), "fps")
     frame_noise = (1000 * noise / (fa["mean"] * fb["mean"])) if noise and fa.get("mean") and fb.get("mean") else None

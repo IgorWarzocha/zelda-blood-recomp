@@ -18,6 +18,8 @@
   zelda runs                    recent benchmark runs
 
 RUN is a directory, a unique name prefix, `latest` (default) or `baseline`.
+Every report starts with a RESULT line. Exit codes: 0 OK, 3 DEGRADED (usable, read the
+WARNING lines), 1 FAILED (run or measurement broken), 2 NOT COMPARABLE (compare only).
 Agents launch `zelda bench` through Herdr: `hc run --bg -- zelda bench`.
 """
 import os
@@ -73,7 +75,7 @@ def main(argv):
         run = report.resolve(positional(args, 1)[0])
         summary = report.summarize(run)
         print(report.write(run, summary))
-        return 0
+        return report.exit_code(summary)
     if command == "compare":
         first, second = positional(args, 2)
         base = report.resolve(first if second else None, default="baseline")
