@@ -1,3 +1,4 @@
 - Bound opt-in captures by duration and record count. Manual whole capture starts at the observed guest-present boundary, not the marker writer, timer or host redraw. Preserve GPU result drain, report preexisting work and record the actual activation edge.
-- Early texture lead opens the same capture, not a second run. Events that predate filter widening or activation are unavailable. Do not infer zero work or producer edges from their absence.
+- One admission rule serves bounded and whole captures: per-SVC guest scheduler and address telemetry is opt-in (`ZELDA_FRAME_CAUSAL_GUEST_DETAIL=1`) because it dominates row volume. Events that predate activation are unavailable. Do not infer zero work or producer edges from their absence.
+- `tools/zelda_trace.py` parses this format. Bump the header version when the row contract changes, and update the parser's required kinds in the same change as any rename of a kind it depends on.
 - Single-thread release-edge diagnosis joins original wait sequence/deadline, wake, admission and committed event without changing scheduling. Trace timestamps are not correctness or display acceptance.
