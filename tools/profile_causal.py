@@ -15,6 +15,10 @@ from profile_recording import Pressure, Recording, decoder_configuration, export
 
 
 LOAD_EDGE_SLACK_SECONDS = 2
+# Forest layout after the third A press: load (~15 s), pan, one contiguous clean
+# steady window, then the profiled/traced window last so it cannot dent the FPS.
+FOREST_SECONDS = 95
+FOREST_PROFILE_AFTER_LOAD = 78.0
 
 
 def default_perf_decoder():
@@ -35,7 +39,7 @@ def forest_launch_command(extra, *, causal=True):
     if static_only:
         extra = [arg for arg in extra if arg != "--static"]
     command = [sys.executable, str(Path(__file__).with_name("run-game.py")),
-               "performance", "--build", "--private-display", "--seconds", "125"]
+               "performance", "--build", "--private-display", "--seconds", str(FOREST_SECONDS)]
     if not static_only and "--pan-360" not in extra:
         command.append("--pan-360")
     if causal:
@@ -189,7 +193,7 @@ def main():
         if args.run or args.pid:
             parser.error("--forest launches run-game.py and cannot be combined with run/pid")
         if args.after_load is None:
-            args.after_load = 60.0
+            args.after_load = FOREST_PROFILE_AFTER_LOAD
         if args.sample_seconds is None:
             args.sample_seconds = 10.0
         args.launch = forest_launch_command(
@@ -495,14 +499,17 @@ def main():
                     save()
     if runner is not None:
         try:
-            import analyze_run
+            import zelda_report
             print("\n" + "=" * 72, flush=True)
-            summary = analyze_run.summarize(run)
-            analyze_run.print_single(summary)
-            analyze_run.analyze_cpu(run, summary["tid_names"], decode_unknown=False)
+            summary = zelda_report.summarize(run)
+            print(zelda_report.write(run, summary), flush=True)
+            base = zelda_report.baseline()
+            if base is not None and base != run:
+                print("\n--- against pinned baseline ---", flush=True)
+                print(zelda_report.compare_text(zelda_report.summarize(base), summary)[0], flush=True)
             print("=" * 72, flush=True)
         except Exception as error:
-            print(f"Benchmark summary unavailable: {error}", file=sys.stderr, flush=True)
+            print(f"Benchmark summary unavailable: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     print(metadata, flush=True)
     if runner is not None:
         raise SystemExit(runner_returncode)

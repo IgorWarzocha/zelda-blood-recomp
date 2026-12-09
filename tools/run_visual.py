@@ -115,12 +115,13 @@ class VisualGate:
                     self.visible_source_at = elapsed
         for match in re.finditer(r"video: picture progress [^\n]*elapsed_ns=(\d+)", text):
             self.media_seconds = int(match[1]) / 1e9
+        # Presented-frame progress drives camera routes and timed input, with or without menus.
+        bridge = re.search(r"present\.clock_bridge: private_ns=(\d+) monotonic_before_ns=(\d+)", text)
+        if bridge:
+            self.present_origin_ns = int(bridge[2]) - int(bridge[1])
+        for match in re.finditer(r"present\.counter: frames=(\d+) last_present_ns=(\d+)", text):
+            self.present_frame, self.present_private_ns = map(int, match.groups())
         if self.menu_route:
-            bridge = re.search(r"present\.clock_bridge: private_ns=(\d+) monotonic_before_ns=(\d+)", text)
-            if bridge:
-                self.present_origin_ns = int(bridge[2]) - int(bridge[1])
-            for match in re.finditer(r"present\.counter: frames=(\d+) last_present_ns=(\d+)", text):
-                self.present_frame, self.present_private_ns = map(int, match.groups())
             for match in re.finditer(r"video: movie lifecycle source=(\d+) state=(\w+)", text):
                 source = int(match[1])
                 if match[2] in ("Active", "Draining"):

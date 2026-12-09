@@ -59,16 +59,12 @@ git tag -a legacy-nvn-v1 -m "Last untouched commit before direct-NVN simplificat
 ### Standard Validation Loop (via Herdr, never shell sleep/poll)
 1. **Build + Forest capture**:
    ```sh
-   hc run --bg -- python3 tools/profile_causal.py --forest --build -- --pan-360
+   hc run --bg -- zelda bench
    hc wait <task-id>
    ```
-   (For quick smoke checks without perf sampling, use `python3 tools/run-game.py --build --private-display --seconds 125 performance`.)
-2. **Analyze**:
-   ```sh
-   LATEST=$(ls -dt build/diagnostics/*-performance | head -n 1)
-   python3 tools/analyze_run.py "$LATEST"
-   ```
-3. **Visual check**: Inspect `$LATEST/window-201.webp` (or latest gameplay `window-*.webp`) against `build/references/` before accepting any rendering change. Check `pgrep -af 'target/release/host|run-game.py'` is clean if any run was killed.
+   The output ends with the verdict (also saved as `summary.txt` / `summary.json` in the run dir) and the comparison against the pinned baseline.
+2. **Analyze**: `zelda verdict`, `zelda compare`, `zelda frames`, `zelda sql` (see `zelda help`).
+3. **Visual check**: `zelda look`, then read the sheet it prints before accepting any rendering change. Check `pgrep -af 'target/release/host|run-game.py'` is clean if any run was killed.
 4. **Commit hygiene**:
    - Stage only owned paths (`git commit --only ...`), never build artifacts.
    - Use the exact commit title prefix (`cut(<scope>): ...` or `direct(<scope>): ...`).
@@ -219,4 +215,4 @@ Updated by each commit as it lands. To recover any removed code later, run `git 
 | Commit 6.5 | `cut(ampere-spirv): remove obsolete qualification analysis, scalar offset evaluator, and legacy image-lookup compiler paths` | `8ae25da02` | −7,153 | 36.51 (Native pan) | 36.51 | 16.87 ms | 13.59 GB | `20261207T194214.180004Z-performance` (`stage_compiles=0`, `live_pso=0`, fresh `3cfad507049c8b11` cache, 536 BOs) |
 | Commit 7 | `direct(commands): flat POD command capture, direct VkCommandBuffer recording, flat per-pool alias registry, and remove legacy 5-IR/coherency/UFFD/worker stack` | `b0bc36741` | −64,341 | 31.96 (31.33 traced) | 31.96 | 17.71 ms | 13.71 GB | `20261208T015507.342029Z-performance` (`stage_compiles=0`, `live_pso=0`, `cap_hit=False`, 576 BOs) |
 | Commit 8 | `cut(nvn-abi): prune unreferenced NVN/DLSS/RT proc tables and inherited DKB/FSR411 legacy aliases` | `2c209a967` | −222 | 36.01 (34.77 traced) | 36.01 | 16.97 ms | 13.76 GiB | `20261208T022604.419998Z-performance` (combined gate w/ Commit 8b; `stage_compiles=0`, `live_pso=0`, `cap_hit=False`, zero `nvn.unimplemented` traps) |
-| Commit 8b | `cut(dead-code): remove dead code and eliminate all workspace compiler warnings` | `HEAD` | −3,717 | 36.01 (34.77 traced) | 36.01 | 16.97 ms | 13.76 GiB | `20261208T022604.419998Z-performance` (`0` workspace warnings, fresh `7c18808d7ed2a573` cache, `stage_compiles=0`, `live_pso=0`, `cap_hit=False`, 580 BOs) |
+| Commit 8b | `cut(dead-code): remove dead code and eliminate all workspace compiler warnings` | `2344abcf0` | −3,717 | 36.01 (34.77 traced) | 36.01 | 16.97 ms | 13.76 GiB | `20261208T022604.419998Z-performance` (`0` workspace warnings, fresh `7c18808d7ed2a573` cache, `stage_compiles=0`, `live_pso=0`, `cap_hit=False`, 580 BOs) |

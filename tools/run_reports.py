@@ -7,9 +7,12 @@ import re
 import subprocess
 import sys
 
-from diagnostics import collect, scopes
 from diagnostics._shared import captures, read_json
 from run_evidence import verification
+
+
+def scopes():
+    return ("verdict",)
 
 
 def destination(value):
@@ -45,29 +48,20 @@ def report(out, role, phase):
             latest = read_json(images[-1])
             lines.append(f"Latest capture: {images[-1].name}, elapsed={latest['elapsed']:.1f}s")
         lines.append("No gameplay/visual acceptance inferred from counters or process exit.")
-    count = 0
-    try:
-        for detail in collect(role, out, phase):
-            if count == 16:
-                lines.append("Diagnostic output truncated at 16 entries; inspect raw evidence.")
-                break
-            lines.append(str(detail)[:900])
-            count += 1
-    except Exception as error:
-        lines.append(f"DIAGNOSTIC FAILED: {type(error).__name__}: {error}; raw evidence retained.")
-    if count == 0:
-        lines.append("No area diagnostics collected; do not infer area success.")
+    if phase == "exit":
+        try:
+            import zelda_report
+            lines.append(zelda_report.verdict_text(zelda_report.summarize(out)))
+        except Exception as error:
+            lines.append(f"VERDICT FAILED: {type(error).__name__}: {error}; raw evidence retained.")
     lines.append(f"Full evidence: {out} (report is selective, not a complete diagnosis)")
     return "\n".join(lines) + "\n"
 
 
 def publish(out, destinations, phase):
-    """Write frame_causal report only when a causal trace exists or delivery is requested."""
+    """Write and deliver reports only for requested destinations."""
     verification(out)
-    requested = {role for role, _ in destinations}
-    if phase == "exit" and (out / "frame-causal.tsv").is_file() and "frame_causal" in scopes():
-        requested.add("frame_causal")
-    selected = sorted(requested)
+    selected = sorted({role for role, _ in destinations})
     reports = {}
     for role in selected:
         reports[role] = report(out, role, phase)

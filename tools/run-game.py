@@ -56,6 +56,33 @@ def memory_snapshot(pid):
         return dict(unavailable=str(error))
 
 
+def gpu_sample(pid):
+    """Engine busy time and residency summed over this process's DRM clients."""
+    root = Path(f"/proc/{pid}")
+    clients = {}
+    try:
+        for fd in (root / "fdinfo").iterdir():
+            try:
+                text = fd.read_text()
+            except OSError:
+                continue
+            if "drm-client-id" not in text:
+                continue
+            fields = dict(line.split(":", 1) for line in text.splitlines() if line.startswith("drm-"))
+            clients[fields.get("drm-pdev", "").strip() + fields["drm-client-id"].strip()] = fields
+        status = (root / "status").read_text()
+    except OSError:
+        return None
+
+    def total(name):
+        return sum(int(f.get(name, "0").split()[0] or 0) for f in clients.values())
+    hwm = re.search(r"VmHWM:\s+(\d+)", status)
+    rss = re.search(r"VmRSS:\s+(\d+)", status)
+    return dict(gfx_ns=total("drm-engine-gfx"), compute_ns=total("drm-engine-compute"),
+                vram_kib=total("drm-memory-vram"), gtt_kib=total("drm-memory-gtt"),
+                rss_kib=int(rss[1]) if rss else 0, hwm_kib=int(hwm[1]) if hwm else 0)
+
+
 def resident_vram_kib(snapshot):
     clients = snapshot.get("drm", {})
     values = [re.fullmatch(r"(\d+) KiB", fields.get("drm-resident-vram", ""))
@@ -401,7 +428,7 @@ def main():
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
                     native_code=native_identity,
-                    flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
+                    flags={k: v for k, v in env.items() if k.startswith(("ZELDA_", "TOTK_"))})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     live_input = out / "live-input.txt" if args.input_pulses else None
     route = None
@@ -498,7 +525,7 @@ def main():
                     input_route="timed" if route else None,
                     memory_gib=args.memory_gib, command=command,
                     live_input=env.get("TOTK_LIVE_INPUT"),
-                    flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
+                    flags={k: v for k, v in env.items() if k.startswith(("ZELDA_", "TOTK_"))})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     scoped = ["systemd-run", "--user", "--scope", "--slice=" + run_resources.current_slice()]
     if args.memory_gib is not None:
@@ -534,6 +561,8 @@ def main():
             else None
         )
         previous_memory = None
+        gpu_log = cleanup.enter_context((out / "gpu-samples.jsonl").open("x"))
+        next_gpu_sample = 0.0
         timed_out = False
         interrupted = False
         budget_stopped = False
@@ -586,6 +615,12 @@ def main():
                     gate.checkpoint("frame-causal-triggered", elapsed, trigger=str(causal_trigger))
                     causal_trigger = None
                 memory = window_capture.observe(pid, elapsed, gate, stderr, memory_snapshot, route)
+                if pid and gate.present_at is not None and elapsed >= next_gpu_sample:
+                    next_gpu_sample = elapsed + 1.0
+                    if (sample := gpu_sample(pid)) is not None:
+                        gpu_log.write(json.dumps(dict(monotonic_ns=time.monotonic_ns(), elapsed=round(elapsed, 3),
+                                                      **sample)) + "\n")
+                        gpu_log.flush()
                 if video_capture is not None:
                     video_capture.observe(pid, elapsed, gate, stderr)
                 if memory is not None:

@@ -89,7 +89,16 @@ def receipt_path(profile: Path) -> Path:
     return profile.resolve() / "shader-cache" / RECEIPT_NAME
 
 
-def expected_receipt_key(host: dict, game_root: Path, env: dict[str, str]) -> dict:
+def observed_roster_digest(profile: Path) -> str | None:
+    """Pipelines observed live since the last prewarm must be prepared before the next launch."""
+    try:
+        return hashlib.sha256((profile.resolve() / "shader-cache/native-source/observed-shader-roster.tsv")
+                              .read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def expected_receipt_key(host: dict, game_root: Path, env: dict[str, str], profile: Path) -> dict:
     romfs = (game_root / "oot-update/romfs").resolve()
     exefs_main = (game_root / "oot-update/exefs/main").resolve()
     return dict(
@@ -98,6 +107,7 @@ def expected_receipt_key(host: dict, game_root: Path, env: dict[str, str]) -> di
         radv_cooperative_matrix2_nv=env.get("radv_cooperative_matrix2_nv", "true"),
         romfs=str(romfs),
         exefs_main=str(exefs_main),
+        observed_roster=observed_roster_digest(profile),
     )
 
 
@@ -109,7 +119,7 @@ def read_matching_receipt(profile: Path, host: dict, game_root: Path, env: dict[
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
-    expected = expected_receipt_key(host, game_root, env)
+    expected = expected_receipt_key(host, game_root, env, profile)
     if not all(data.get(key) == value for key, value in expected.items()):
         return None
     if not data.get("archive_ready"):
@@ -437,7 +447,7 @@ def prepare_full(
         result["binary_unchanged"] = same_host
         if archive_ready and shadow_ready and retained_ready and same_host and "identity_error" not in state:
             receipt = dict(
-                **expected_receipt_key(host, game_root, env),
+                **expected_receipt_key(host, game_root, env, profile),
                 archive_ready=True,
                 authored_shadow_ready=True,
                 retained_ready=True,

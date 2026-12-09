@@ -3,23 +3,27 @@ name: zelda-runtime-performance
 description: "Read before investigating Zelda runtime performance or integrating performance PRs."
 ---
 
-## Standard Forest validation command (Herdr only)
-Launch builds and runs via Herdr (`hc run --bg`, `hc wait`, `hc read`, `hc get`, `hc ls`), never shell waits or polling. Check `pgrep -af "target/release/host|gamescope"` is clean after any interrupted run. Batch `ampere-spirv` edits into dedicated compiler waves so local shader/pipeline prep runs once per wave.
+## Standard Forest validation (Herdr only)
+Launch builds and runs via Herdr (`hc run --bg`, `hc wait`, `hc read`, `hc ls`), never shell waits or polling. Check `pgrep -af "target/release/host|gamescope"` is clean after any interrupted run. Batch `ampere-spirv` edits into dedicated compiler waves so local shader/pipeline prep runs once per wave.
 
-`tools/run-game.py` defaults to `radv_cooperative_matrix2_nv=true` and uncapped gameplay CPU (`--cpu-limit 100`), and `tools/profile_causal.py` defaults to unprivileged sampling with auto-detected `~/.local/bin/perf-zelda-unwind` (`libunwind`). Standard Forest launch:
+`tools/zelda.py` (installed as `zelda`) is the single entry point; `zelda help` lists commands. Standard loop:
 
 ```bash
-ADDR=$(hc run --bg -- python3 tools/profile_causal.py --forest | python3 -c "import sys,json; print(json.load(sys.stdin)['address'])") && echo "Launched $ADDR" && hc wait --timeout 300 "$ADDR"
+hc run --bg -- zelda bench          # build, Forest on the private display, pan, clean window, then profile + trace last
+hc wait <id>                        # output ends with the verdict and, if pinned, the comparison against the baseline
+zelda look                          # one contact sheet: candidate vs baseline vs Switch 2 references (read it)
+zelda pin                           # only after accepting a run as the new reference
 ```
 
-Pass extra runner flags via `--launch` / `--` (e.g. `--gpu-memory-audit` for 5s VMA site snapshots in `game.err`, or `--record-video 12 --record-video-delay 5`). Use the qualified default native guest unless A/B testing a candidate. Watch for physical gamepad stick drift on headless runs when comparing static vs walking VRAM/FPS.
+Runner flags go after `zelda bench --` (e.g. `--gpu-memory-audit`, `--record-video 12 --record-video-delay 5`); `--static`, `--no-build`, `--guest-detail`, `--switch-events` are bench options. Use the qualified default native guest unless A/B testing a candidate. Igor plays with plain `zelda` on his current workspace; benchmarks always use the private display.
 
-Always check after each run:
-1. Untraced steady-state FPS (`game.err` `present.counter` deltas for `t >= 105s`, 10s buckets) — watch whether `perf record` overlaps the middle 30s of the 60s window and dips those buckets.
-2. Traced FPS + spans (`report-exit-frame_causal.txt` + `frame-causal.tsv` span totals) and **matched camera angle / draw count** (`rp_cont` + minimap heading in `window-*.webp`): `profile_causal.py --forest` can finish the 360° pan facing the Kokiri House vs the open Forest valley with very different draw counts; never compare unmatched angles.
-3. Latest steady-state screenshot (`window-*.webp` via `read_file`) to confirm crisp rendering. When diagnosing visual/motion artifacts after Forest load, pass `-- --record-video 12 --record-video-delay 5` and inspect `gameplay.mp4` directly via `read_file`.
-4. `cpu-profile-private/samples.txt` per-role leaf and inclusive breakdown.
-5. For any `ampere-spirv` wave, run `spirv-val --target-env vulkan1.3 --scalar-block-layout` on compiled `TKNSPV03` blobs in `native-products.sqlite` and verify the target execution mode / opcode (`EarlyFragmentTests`, zero `OpAtomicIAdd`/`OpKill`) actually activated in live shaders before assuming the optimization fired.
+Reading results:
+1. `zelda verdict` / `RUN/summary.txt` is the authority: clean-window FPS (mean ± 2 SE, p10), GPU gfx ms/f from the same window, per-thread user-CPU ms/f and on-CPU %, the `Bound` line, memory, live compiles, trace frame stats and warnings. Never hand-compute FPS from `game.err`, mix traced and untraced FPS, or compare runs the tool refuses as mismatched.
+2. `zelda compare` judges deltas against the noise band and lists CPU role and leaf movers. A refusal means unlike configs (display, pan, flags); fix the run, don't `--force` it into a conclusion.
+3. `zelda frames` gives the per-frame waterfall of the 120-frame traced window (wall, nvn GPU busy envelope, batches, waits by thread role); `zelda sql RUN "…"` answers anything else over normalised tables (`zelda sql` prints the schema). Prefer adding a column or query there over one-off parsers.
+4. Read the `zelda look` sheet before accepting any batch. When diagnosing motion artifacts, record video and inspect `gameplay.mp4` via `read_file`.
+5. Treat any `WARNING` line (schema drift, pan not executed, sparse GPU source, dropped records, live compiles) as a broken measurement until explained. When an emitter changes trace kinds, update `tools/zelda_trace.py` in the same change.
+6. For any `ampere-spirv` wave, run `spirv-val --target-env vulkan1.3 --scalar-block-layout` on compiled `TKNSPV03` blobs in `native-products.sqlite` and verify the target execution mode / opcode (`EarlyFragmentTests`, zero `OpAtomicIAdd`/`OpKill`) actually activated in live shaders before assuming the optimization fired.
 
 ## Regression & correctness guards
 - **VRAM / GTT residency:** run `--gpu-memory-audit` (`ZELDA_GPU_MEMORY_AUDIT=1`) immediately if VRAM climbs during movement/camera pans instead of guessing.
