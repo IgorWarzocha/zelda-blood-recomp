@@ -1,5 +1,6 @@
 //! One private, bounded causal capture; never an execution or completion proof.
 use std::{
+    cell::Cell,
     fmt::Arguments,
     fs::OpenOptions,
     io::{BufWriter, Write},
@@ -17,8 +18,8 @@ const ARMED: u8 = 0;
 const ACTIVE: u8 = 1;
 const DRAINING: u8 = 2;
 const CLOSED: u8 = 3;
-const FRAMES: u64 = 8;
-const CAP: Duration = Duration::from_secs(2);
+const FRAMES: u64 = 120;
+const CAP: Duration = Duration::from_secs(5);
 const RECORDS: usize = 262144;
 mod whole;
 
@@ -35,6 +36,7 @@ struct Trace {
     trigger: Option<PathBuf>,
     whole: Option<Duration>,
     whole_on_trigger: bool,
+    guest_detail: bool,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -57,9 +59,10 @@ fn trace() -> Option<&'static Trace> {
             Ok(enabled) => enabled,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
-        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits");
+        let guest_detail = std::env::var_os("ZELDA_FRAME_CAUSAL_GUEST_DETAIL").is_some_and(|v| v == "1");
+        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} guest_detail={guest_detail} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s={}; whole mode starts first present unless explicitly on-trigger; per-SVC guest scheduler events need ZELDA_FRAME_CAUSAL_GUEST_DETAIL=1; private opt-in timing capture, no added waits", CAP.as_secs());
         Some(Trace {
-            path: path.into(), trigger, whole, whole_on_trigger, state: AtomicU8::new(ARMED),
+            path: path.into(), trigger, whole, whole_on_trigger, guest_detail, state: AtomicU8::new(ARMED),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -83,6 +86,34 @@ pub fn now_ns() -> u64 {
         .saturating_add(time.tv_nsec as u64)
 }
 
+/// Per-SVC guest scheduler and address telemetry dominates row volume; it is
+/// opt-in so default captures hold enough frames for slow-frame statistics.
+fn guest_detail_kind(kind: &str) -> bool {
+    (kind.starts_with("guest_") && !kind.starts_with("guest_present_"))
+        || kind.starts_with("address_")
+}
+
+impl Trace {
+    fn admits(&self, kind: &str) -> bool {
+        self.guest_detail || !guest_detail_kind(kind)
+    }
+}
+
+/// The kernel thread name (as perf reports it), once per thread per capture.
+fn thread_name_line(tid: libc::c_long) -> Option<String> {
+    thread_local! { static NAMED: Cell<bool> = const { Cell::new(false) }; }
+    if NAMED.replace(true) {
+        return None;
+    }
+    let mut name = [0u8; 16];
+    if unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let name = String::from_utf8_lossy(&name[..end]).replace(['\t', '\n', ' '], "_");
+    Some(format!("{}\t{tid}\tthread_name\tname={name}\n", now_ns()))
+}
+
 /// An armed capture may need to track owner history before event collection.
 pub fn configured() -> bool {
     trace().is_some()
@@ -95,10 +126,7 @@ pub fn active() -> bool {
 /// Check the event filter before gathering costly diagnostic details. Sending
 /// still rechecks capture state, so this observation never keeps a capture open.
 pub fn event_enabled(kind: &'static str) -> bool {
-    trace().is_some_and(|trace| {
-        trace.state.load(Ordering::Acquire) == ACTIVE
-            && (trace.whole.is_none() || whole::event(kind))
-    })
+    trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE && trace.admits(kind))
 }
 
 #[inline]
@@ -117,11 +145,11 @@ pub fn thread_cpu_ns() -> Option<u64> {
 }
 
 fn send(trace: &Trace, kind: &str, detail: Arguments<'_>, tail: bool) {
-    if trace.whole.is_some() && !whole::event(kind) {
-        return;
-    }
     let state = trace.state.load(Ordering::Acquire);
     if state != ACTIVE && !(tail && state == DRAINING) {
+        return;
+    }
+    if !trace.admits(kind) {
         return;
     }
     let limit = if trace.whole.is_some() {
@@ -142,13 +170,13 @@ fn send(trace: &Trace, kind: &str, detail: Arguments<'_>, tail: bool) {
         detail.truncate(end);
         detail.push_str(" [detail_truncated]");
     }
-    let line = format!(
-        "{}\t{}\t{}\t{}\n",
-        now_ns(),
-        unsafe { libc::syscall(libc::SYS_gettid) },
-        kind,
-        detail
-    );
+    let tid = unsafe { libc::syscall(libc::SYS_gettid) };
+    if let Some(name) = thread_name_line(tid)
+        && let Some(sender) = trace.sender.get()
+    {
+        let _ = sender.try_send(name);
+    }
+    let line = format!("{}\t{tid}\t{kind}\t{detail}\n", now_ns());
     if trace
         .sender
         .get()
@@ -176,10 +204,7 @@ pub struct Span {
 impl Span {
     pub fn begin(kind: &'static str, detail: Arguments<'_>) -> Self {
         let id = trace()
-            .filter(|t| {
-                t.state.load(Ordering::Acquire) == ACTIVE
-                    && (t.whole.is_none() || whole::span(kind))
-            })
+            .filter(|t| t.state.load(Ordering::Acquire) == ACTIVE && t.admits(kind))
             .map_or(0, |t| t.ids.fetch_add(1, Ordering::Relaxed));
         if id != 0 {
             event("span_begin", format_args!("id={id} kind={kind} {detail}"));
@@ -375,9 +400,10 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v3 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} guest_detail={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
             trace.whole_on_trigger,
+            trace.guest_detail,
             cap.as_nanos()
         )?;
         loop {

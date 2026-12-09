@@ -28,6 +28,17 @@ struct InFlight {
     slot: Slot,
     value: u64,
     retained: BatchRetained,
+    trace_query: Option<u32>,
+}
+
+/// Opt-in per-batch GPU envelopes while a frame-causal capture is active.
+const TRACE_QUERIES: u32 = 1024;
+struct GpuTrace {
+    pool: vk::QueryPool,
+    next: u32,
+    free: Vec<u32>,
+    period: f64,
+    bits: u32,
 }
 
 struct OpenBatch {
@@ -43,6 +54,8 @@ struct OpenBatch {
     stats: DirectStats,
     has_scene: bool,
     has_ops: bool,
+    trace_query: Option<u32>,
+    opened_ns: u64,
 }
 
 pub(crate) struct DirectSubmitter {
@@ -64,6 +77,7 @@ pub(crate) struct DirectSubmitter {
     faults: fault::Faults,
     last_verdict: Option<Arc<fault::Snapshot>>,
     pending_waits: Vec<(vk::Semaphore, u64, P)>,
+    gpu_trace: Option<GpuTrace>,
 }
 
 impl DirectSubmitter {
@@ -97,6 +111,7 @@ impl DirectSubmitter {
             faults: fault::Faults::default(),
             last_verdict: None,
             pending_waits: Vec::new(),
+            gpu_trace: None,
         })
     }
 
@@ -147,6 +162,101 @@ impl DirectSubmitter {
         Ok(Slot { cmd, fence })
     }
 
+    fn trace_begin(&mut self, cmd: vk::CommandBuffer) -> Option<u32> {
+        if !platform::frame_trace::active() {
+            return None;
+        }
+        if self.gpu_trace.is_none() {
+            let support = self.ctx.timestamps.as_ref();
+            let pool = support
+                .and_then(|_| unsafe {
+                    self.ctx
+                        .vk
+                        .create_query_pool(
+                            &vk::QueryPoolCreateInfo::default()
+                                .query_type(vk::QueryType::TIMESTAMP)
+                                .query_count(TRACE_QUERIES),
+                            None,
+                        )
+                        .ok()
+                })
+                .unwrap_or_default();
+            if pool == vk::QueryPool::null() {
+                platform::frame_trace::event(
+                    "missing_edge",
+                    format_args!("kind=nvn_batch_gpu timestamps={}", support.is_some()),
+                );
+            }
+            self.ctx.renderer.trace_clock();
+            self.gpu_trace = Some(GpuTrace {
+                pool,
+                next: 0,
+                free: Vec::new(),
+                period: support.map_or(0.0, |s| s.period),
+                bits: support.map_or(0, |s| s.mask.count_ones()),
+            });
+        }
+        let trace = self.gpu_trace.as_mut()?;
+        if trace.pool == vk::QueryPool::null() {
+            return None;
+        }
+        let first = trace.free.pop().or_else(|| {
+            (trace.next + 2 <= TRACE_QUERIES).then(|| {
+                trace.next += 2;
+                trace.next - 2
+            })
+        })?;
+        if !platform::frame_trace::gpu_pending() {
+            trace.free.push(first);
+            return None;
+        }
+        unsafe {
+            self.ctx.vk.cmd_reset_query_pool(cmd, trace.pool, first, 2);
+            self.ctx
+                .vk
+                .cmd_write_timestamp2(cmd, P::TOP_OF_PIPE, trace.pool, first);
+        }
+        Some(first)
+    }
+
+    fn trace_retire(&mut self, value: u64, query: u32) {
+        let Some(trace) = self.gpu_trace.as_mut() else {
+            return;
+        };
+        let mut ticks = [0u64; 2];
+        let result = unsafe {
+            self.ctx.vk.get_query_pool_results(
+                trace.pool,
+                query,
+                &mut ticks,
+                vk::QueryResultFlags::TYPE_64,
+            )
+        };
+        platform::frame_trace::gpu_done(format_args!(
+            "owner={} generation={value} label=nvn_batch query={query} ticks_begin={} ticks_end={} period_ns={} valid_bits={} result={result:?}",
+            self.ctx.renderer.trace_owner(),
+            ticks[0],
+            ticks[1],
+            trace.period,
+            trace.bits
+        ));
+        if result.is_ok() {
+            trace.free.push(query);
+        }
+    }
+
+    /// A traced batch that never reached the queue still owes its pending result.
+    fn trace_abandon(&mut self, query: Option<u32>) {
+        let (Some(query), Some(trace)) = (query, self.gpu_trace.as_mut()) else {
+            return;
+        };
+        trace.free.push(query);
+        platform::frame_trace::gpu_done(format_args!(
+            "owner={} label=nvn_batch query={query} result=abandoned",
+            self.ctx.renderer.trace_owner()
+        ));
+    }
+
     fn begin_open(&mut self) -> Result<&mut OpenBatch, Error> {
         if self.open.is_none() {
             let slot = self.take_slot()?;
@@ -158,6 +268,12 @@ impl DirectSubmitter {
                 )?;
             }
             let retained = self.free_retained.pop().unwrap_or_default();
+            let trace_query = self.trace_begin(slot.cmd);
+            let opened_ns = if trace_query.is_some() {
+                platform::frame_trace::now_ns()
+            } else {
+                0
+            };
             self.open = Some(OpenBatch {
                 slot,
                 state: DynamicStateCache::default(),
@@ -171,6 +287,8 @@ impl DirectSubmitter {
                 stats: DirectStats::default(),
                 has_scene: false,
                 has_ops: false,
+                trace_query,
+                opened_ns,
             });
         }
         Ok(self.open.as_mut().unwrap())
@@ -270,6 +388,7 @@ impl DirectSubmitter {
             self.barriers.reset();
             self.recycle_retained(batch.retained);
             self.free_slots.push(batch.slot);
+            self.trace_abandon(batch.trace_query);
             return Ok(None);
         }
 
@@ -284,6 +403,7 @@ impl DirectSubmitter {
             self.barriers.reset();
             self.recycle_retained(batch.retained);
             self.free_slots.push(batch.slot);
+            self.trace_abandon(batch.trace_query);
             return Err(err);
         }
 
@@ -360,13 +480,25 @@ impl DirectSubmitter {
         }
         self.barriers.finish_batch(batch.slot.cmd);
         self.barriers.reset();
+        if let (Some(query), Some(trace)) = (batch.trace_query, &self.gpu_trace) {
+            unsafe {
+                self.ctx.vk.cmd_write_timestamp2(
+                    batch.slot.cmd,
+                    P::BOTTOM_OF_PIPE,
+                    trace.pool,
+                    query + 1,
+                );
+            }
+        }
         unsafe { self.ctx.vk.end_command_buffer(batch.slot.cmd) }?;
         if platform::frame_trace::active() {
             let s = batch.stats;
             platform::frame_trace::event(
                 "nvn_direct_batch",
                 format_args!(
-                    "draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_other={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={}",
+                    "batch={} opened_ns={} draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_other={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={}",
+                    self.submitted + 1,
+                    batch.opened_ns,
                     s.draws,
                     s.dispatches,
                     s.rps_opened,
@@ -462,6 +594,7 @@ impl DirectSubmitter {
                 clock.cancel(slot, lost);
             }
             self.faults.cancel(fault_prepared, lost);
+            self.trace_abandon(batch.trace_query);
             let err = Error::Vulkan(vk_err);
             self.timeline.record_submit_error(err.clone());
             return Err(err);
@@ -495,6 +628,7 @@ impl DirectSubmitter {
             slot: batch.slot,
             value: next_value,
             retained: batch.retained,
+            trace_query: batch.trace_query,
         });
         self.ctx
             .work
@@ -543,6 +677,7 @@ impl DirectSubmitter {
             slot,
             value: next_value,
             retained: BatchRetained::default(),
+            trace_query: None,
         });
         Ok(Submission {
             timeline: self.timeline.clone(),
@@ -573,6 +708,9 @@ impl DirectSubmitter {
             }
             self.recycle_retained(finished.retained);
             self.free_slots.push(finished.slot);
+            if let Some(query) = finished.trace_query {
+                self.trace_retire(finished.value, query);
+            }
         }
         if completed > self.timeline.observed() {
             self.timeline.remember(completed);
@@ -661,6 +799,11 @@ impl Drop for DirectSubmitter {
         }
         for slot in self.free_slots.drain(..) {
             unsafe { self.ctx.vk.destroy_fence(slot.fence, None) };
+        }
+        if let Some(trace) = self.gpu_trace.take()
+            && trace.pool != vk::QueryPool::null()
+        {
+            unsafe { self.ctx.vk.destroy_query_pool(trace.pool, None) };
         }
         unsafe { self.ctx.vk.destroy_command_pool(self.pool, None) };
     }
