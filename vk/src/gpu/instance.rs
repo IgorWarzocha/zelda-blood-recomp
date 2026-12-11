@@ -11,42 +11,30 @@ use crate::error::Error;
 pub(super) const API_VERSION: u32 = vk::make_api_version(0, 1, 4, 0);
 pub(super) const EXECUTION_STAGES: &str = "ZELDA_RGP_EXECUTION_STAGES";
 
-/// RADV's on-disk shader cache defaults to about 1 GB and evicts past that,
-/// so a full cache drops compiled stages and the game builds them again.
-/// 10 GiB is a cap, not reserved space.
-///
-/// A value already in the environment is left unchanged.
+/// Set process-local Mesa defaults before loading the ICD. Respect user overrides.
 ///
 /// # Safety
 ///
-/// The first call must happen before any other thread in this process can
-/// read or write the environment. `set_var` is not synchronized with other
-/// threads. `Once` only serializes calls to this function; it does not make
-/// a later first call safe.
-pub unsafe fn reserve_shader_disk_cache() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        match std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE") {
-            Some(value) => {
-                eprintln!("vk: MESA_SHADER_CACHE_MAX_SIZE={}", value.to_string_lossy());
-            }
+/// Call at process entry, before any other thread can access the environment.
+pub unsafe fn configure_driver() {
+    for (name, default) in [
+        // Retain the title's pipelines beyond Mesa's default 1 GB cache.
+        ("MESA_SHADER_CACHE_MAX_SIZE", "10G"),
+        // Mesa's assisted timeline queues can submit to the kernel while we
+        // record. Mesa owns ordering and errors; we still retire on completion.
+        ("MESA_VK_ENABLE_SUBMIT_THREAD", "true"),
+        // RADV 26.3+ opt-in for VK_NV_cooperative_matrix2 (RDNA4 FP8 FSR).
+        ("radv_cooperative_matrix2_nv", "true"),
+    ] {
+        match std::env::var_os(name) {
+            Some(value) => eprintln!("vk: {name}={}", value.to_string_lossy()),
             None => {
-                // SAFETY: the caller promised no other thread can observe the
-                // environment yet. Nothing else writes this name.
-                unsafe { std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "10G") };
-                eprintln!(
-                    "vk: MESA_SHADER_CACHE_MAX_SIZE=10G (unset; RADV evicts its shader disk cache past about 1 GB)"
-                );
+                // SAFETY: single-threaded process startup before Vulkan ICD load.
+                unsafe { std::env::set_var(name, default) };
+                eprintln!("vk: {name}={default} (default)");
             }
         }
-        // Stock RADV 26.3+ requires this opt-in to advertise VK_NV_cooperative_matrix2
-        // for RDNA4 FP8 FSR 4.1.2. Enable by default unless explicitly overridden.
-        if std::env::var_os("radv_cooperative_matrix2_nv").is_none() {
-            // SAFETY: single-threaded process startup before Vulkan ICD load.
-            unsafe { std::env::set_var("radv_cooperative_matrix2_nv", "true") };
-            eprintln!("vk: radv_cooperative_matrix2_nv=true (default for RDNA4 FP8 FSR)");
-        }
-    });
+    }
 }
 
 pub(super) struct Loaded {

@@ -77,16 +77,16 @@ fn verify_jemalloc() {
 }
 
 #[allow(unsafe_code)]
-fn reserve_shader_disk_cache() {
+fn configure_driver() {
     // SAFETY: process entry, before this process starts a thread or reads the
     // environment for the Vulkan loader. A value already set by the user, or
     // inherited from the parent, is left unchanged.
-    unsafe { vk::reserve_shader_disk_cache() }
+    unsafe { vk::configure_driver() }
 }
 
 fn main() -> ExitCode {
     verify_jemalloc();
-    reserve_shader_disk_cache();
+    configure_driver();
     if let Some(status) = graphics::startup_shader_worker() {
         return status;
     }
