@@ -1,10 +1,9 @@
 """Ensure full archive + authored + retained shader/driver prewarm is current.
 
-Every gameplay and benchmark launch runs through `ensure_ready` so cold archive
-RADV GPL or compute compilations never slip into play or measurements.
-When the verification receipt in `<profile>/shader-cache/.prewarm-ready.json`
-matches the exact host binary SHA-256, compiler ID, RADV cooperative-matrix
-setting, and RomFS path, readiness is verified in milliseconds with zero work.
+Gameplay and benchmarks call `ensure_ready` before launch. Reuse the receipt
+when the compiler ID, RADV cooperative-matrix setting, game input paths and
+observed shader roster match and the selected driver still has its verified
+domains. The host digest checks that the binary stayed unchanged during preparation.
 """
 from __future__ import annotations
 
@@ -28,7 +27,7 @@ DEFAULT_PROFILE = ROOT / "build/profile-rust"
 DEFAULT_HOST = ROOT / "target/release/host"
 DEFAULT_GAME_ROOT = ROOT.parent / "zelda_pc/build"
 RECEIPT_NAME = ".prewarm-ready.json"
-RECEIPT_SCHEMA = 1
+RECEIPT_SCHEMA = 2
 
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 FIELDS = re.compile(r"\b([a-zA-Z0-9_]+)=([^\s;]+)")
@@ -120,9 +119,22 @@ def read_matching_receipt(profile: Path, host: dict, game_root: Path, env: dict[
     except (OSError, json.JSONDecodeError):
         return None
     expected = expected_receipt_key(host, game_root, env, profile)
-    if not all(data.get(key) == value for key, value in expected.items()):
+    if not isinstance(data, dict) or not all(data.get(key) == value for key, value in expected.items()):
         return None
-    if not data.get("archive_ready"):
+    if not all(data.get(key) is True for key in ("archive_ready", "authored_shadow_ready", "retained_ready")):
+        return None
+    domains = data.get("driver_domains")
+    if not isinstance(domains, dict) or domains.keys() != {"compute", "gpl"}:
+        return None
+    if not all(isinstance(key, str) and HEX.fullmatch(key) for key in domains.values()):
+        return None
+    checked = subprocess.run(
+        [host["path"], "--check-driver-domains", str(profile), *domains.values()],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+    )
+    if checked.returncode:
+        if checked.returncode != 2:
+            print(f"Prewarm: driver receipt check failed: {checked.stderr.strip()}", file=sys.stderr)
         return None
     return data
 
@@ -168,6 +180,8 @@ def parse_log_summaries(path: Path) -> tuple[dict, bool]:
                     reused_domains.append(domain)
                 if fields.get("persisted") is True:
                     persisted_domains.append(domain)
+                if fields.get("reused") is True or fields.get("persisted") is True:
+                    result.setdefault("driver_domains", {})[domain] = fields.get("key")
             for kind, marker in markers.items():
                 if line.startswith(marker):
                     # Skip the initial PREPARING banner for archive preparation.
@@ -264,7 +278,8 @@ def prepare_full(
 ) -> dict:
     """Ensure archive + authored static depth + retained driver pipelines are warm.
 
-    Returns a structured result dict with `ok: bool`, `status: str`, `reused: bool`.
+    A reusable receipt qualifies the launch, not necessarily full coverage.
+    Exit 2 from a preparation pass means that some requested work is uncovered.
     """
     profile = profile.resolve()
     executable = executable.resolve()
@@ -277,15 +292,16 @@ def prepare_full(
     if not force:
         existing = read_matching_receipt(profile, host, game_root, env)
         if existing is not None:
+            complete = existing.get("coverage_complete") is True
             print(
-                f"Prewarm: ready (reused verified archive+retained receipt for "
+                f"Prewarm: reusing receipt (coverage={'complete' if complete else 'incomplete'} "
                 f"compiler={host['compiler'][:12]} host={host['sha256'][:12]})",
                 flush=True,
             )
             return dict(
                 schema=RECEIPT_SCHEMA,
-                ok=True,
-                status="ready-reused",
+                ok=complete,
+                status="complete" if complete else "coverage-incomplete",
                 reused=True,
                 profile=str(profile),
                 host=host,
@@ -446,19 +462,25 @@ def prepare_full(
         same_host = digest(executable) == host["sha256"]
         result["binary_unchanged"] = same_host
         if archive_ready and shadow_ready and retained_ready and same_host and "identity_error" not in state:
+            complete = retained_complete and all(
+                phase["host_returncode"] == 0 for phase in (archive_pass, shadow_pass)
+            )
             receipt = dict(
                 **expected_receipt_key(host, game_root, env, profile),
                 archive_ready=True,
+                driver_domains=archive_pass["observed"].get("driver_domains"),
                 authored_shadow_ready=True,
                 retained_ready=True,
                 retained_complete=retained_complete,
+                coverage_complete=complete,
                 verified_at_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 evidence_dir=str(out),
             )
             rpath = receipt_path(profile)
             rpath.parent.mkdir(parents=True, exist_ok=True)
             write_json(rpath, receipt)
-            result.update(ok=True, status="complete", receipt=receipt)
+            result.update(ok=complete, status="complete" if complete else "coverage-incomplete",
+                          receipt=receipt)
         else:
             result["error"] = "one or more prewarm verification checks did not qualify"
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -504,7 +526,10 @@ def ensure_ready(
             lock.unlink(missing_ok=True)
     if lock_dir is not None:
         write_json(lock_dir / "prewarm-result.json", result)
-    if not result.get("ok"):
+    if result["status"] == "coverage-incomplete" and result.get("receipt"):
+        print("Prewarm: coverage incomplete. Uncovered pipelines may compile during play.",
+              file=sys.stderr, flush=True)
+    elif not result.get("ok"):
         raise RuntimeError(
             f"shader/pipeline prewarm failed ({result.get('status')}): "
             f"{result.get('error') or 'see prewarm evidence'}"

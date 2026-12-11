@@ -18,6 +18,31 @@ pub struct DeviceArtifacts {
 }
 
 impl DeviceArtifacts {
+    /// Check the selected driver's own receipts without creating a logical
+    /// device, opening the cache for writes or walking the shader inventory.
+    pub fn check_domains(dir: &Path, keys: &[[u8; 32]]) -> io::Result<bool> {
+        let loaded =
+            Loaded::open_extensions(&[]).map_err(|e| io::Error::other(format!("{e:?}")))?;
+        let adapter = crate::gpu::adapter::select(&loaded, vk::SurfaceKHR::null())
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        // SAFETY: selection returned a physical device from this instance.
+        let (name, properties, _) = unsafe { cache_identity(loaded.instance(), adapter.physical) };
+        let mut store = store::Store::new(
+            dir.join(name).with_extension("artifacts.sqlite3"),
+            properties,
+        );
+        store.read_only = true;
+        if !store.path.try_exists()? {
+            return Ok(false);
+        }
+        for key in keys {
+            if store.verified(key)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(!keys.is_empty())
+    }
+
     /// # Safety
     /// `physical` must belong to `instance`. Use with its logical device.
     pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, dir: &Path) -> Self {

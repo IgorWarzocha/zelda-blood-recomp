@@ -113,7 +113,9 @@ def update_roster(run, profile):
         def live_row(line):
             _, kind, record = line.split("\t")
             return kind != "graphics" or (requests_dir / f"{record}.request").is_file()
-        accepted = [line for line in dict.fromkeys([*latest, *prev]) if live_row(line)]
+        # Keep first-seen order. A different encounter order for the same
+        # declarations must not invalidate the prewarm receipt.
+        accepted = [line for line in dict.fromkeys([*prev, *latest]) if live_row(line)]
         value = ("\n".join(accepted) + "\n").encode("ascii")
         if value == previous:
             return

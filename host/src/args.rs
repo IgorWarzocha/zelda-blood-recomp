@@ -11,6 +11,7 @@ Usage: host <exefs-dir> <romfs-dir> <fsr-assets> [--native-code <library.so>] [-
        host --prepare-pipelines <profile-directory> [--cancel-file <path>] [--selection <path> | --archive-romfs <romfs-dir> [--authored-main <exefs-main>] | --authored-main <exefs-main>]
        host --prepare-pipelines <profile-directory> --authored-shadow-main <exefs-main> --archive-romfs <romfs-dir> [--cancel-file <path>]
        host --compiler-id
+       host --check-driver-domains <profile-directory> <domain-key>...
 
 exefs-dir contains prepared main, subsdk0, and sdk.
 romfs-dir contains index.json and romfs.bin. The image may be a link.
@@ -26,6 +27,7 @@ Unsupported runtime or graphics operations stop with a named error.
 pub enum Command {
     Help,
     CompilerId,
+    CheckDriverDomains(PathBuf, Vec<[u8; 32]>),
     PreparationUi(PathBuf),
     PreparePipelines {
         profile: PathBuf,
@@ -61,6 +63,25 @@ where
     let args: Vec<OsString> = args.into_iter().collect();
     if args.len() == 1 && args[0] == "--compiler-id" {
         return Ok(Command::CompilerId);
+    }
+    if args.len() >= 3 && args[0] == "--check-driver-domains" && !args[1].is_empty() {
+        let mut domains = Vec::new();
+        for arg in &args[2..] {
+            let text = arg
+                .to_str()
+                .filter(|s| s.len() == 64 && s.is_ascii())
+                .ok_or(Error::Usage)?;
+            let mut key = [0; 32];
+            for (i, byte) in key.iter_mut().enumerate() {
+                *byte =
+                    u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|_| Error::Usage)?;
+            }
+            domains.push(key);
+        }
+        return Ok(Command::CheckDriverDomains(
+            PathBuf::from(&args[1]),
+            domains,
+        ));
     }
     if args.len() == 2 && args[0] == "--preparation-ui" && !args[1].is_empty() {
         return Ok(Command::PreparationUi(PathBuf::from(&args[1])));

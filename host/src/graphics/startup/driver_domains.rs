@@ -129,12 +129,14 @@ fn prepare_domain(
 ) -> Result<Coverage, BootFault> {
     let started = Instant::now();
     let owner = driver.driver_artifacts().zip(key);
+    let receipt = |key: &[u8; 32]| key.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if let Some((owner, key)) = &owner {
         match owner.verified_domain(key) {
             Ok(Some(app_hits)) => {
                 eprintln!(
-                    "native.startup driver domain={name} reused=true application_hits={app_hits} \
+                    "native.startup driver domain={name} reused=true key={} application_hits={app_hits} \
                      driver_creations=0 check_us={} per_device_residency=false",
+                    receipt(key),
                     started.elapsed().as_micros()
                 );
                 return Ok(Coverage {
@@ -155,8 +157,9 @@ fn prepare_domain(
                     match verification.seal(&key, ready) {
                         Ok(Some(app_hits)) => {
                             eprintln!(
-                                "native.startup driver domain={name} persisted=true application_hits={app_hits} \
+                                "native.startup driver domain={name} persisted=true key={} application_hits={app_hits} \
                                  elapsed_ms={} per_device_residency=false",
+                                receipt(&key),
                                 started.elapsed().as_millis(),
                             );
                             true

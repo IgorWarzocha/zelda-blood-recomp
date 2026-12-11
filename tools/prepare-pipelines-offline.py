@@ -12,8 +12,8 @@ Auto-reads the host's `--compiler-id` and prepares:
   2. Authored static depth / shadow pipelines (`--authored-shadow-main`).
   3. Retained observed runtime-specialized pipelines.
 
-When verified, writes `<profile>/shader-cache/.prewarm-ready.json` so subsequent
-launches skip preparation in milliseconds until the host binary or compiler changes.
+A reusable launch receipt in `<profile>/shader-cache/.prewarm-ready.json` can
+still have incomplete coverage. In that case this command exits with code 2.
 Pass `--from-run <run_dir>` for targeted diagnostic preparation of a single run.
 """
 import argparse
@@ -184,7 +184,7 @@ def main():
     parser.add_argument(
         "--force",
         action="store_true",
-        help="run preparation passes even if .prewarm-ready.json already matches this host",
+        help="run preparation passes even if the receipt matches the current inputs",
     )
     parser.add_argument("--cpu-limit", type=int, default=100)
     args = parser.parse_args()
@@ -209,7 +209,7 @@ def main():
             on_evidence_dir=run_resources.register_evidence,
         )
         print(json.dumps(result, indent=2), flush=True)
-        return 0 if result["ok"] else 1
+        return 0 if result["ok"] else 2 if result["status"] == "coverage-incomplete" else 1
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
 

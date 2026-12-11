@@ -98,6 +98,17 @@ fn main() -> ExitCode {
             println!("{}", shader::native::compiler_identity());
             ExitCode::SUCCESS
         }
+        Ok(args::Command::CheckDriverDomains(profile, keys)) => {
+            let directory = profile.join("shader-cache/vulkan-pipelines");
+            match vk::graphics::DeviceArtifacts::check_domains(&directory, &keys) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(2),
+                Err(error) => {
+                    eprintln!("driver receipt check: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Ok(args::Command::Help) => {
             print!("{}", args::USAGE);
             ExitCode::SUCCESS
