@@ -193,6 +193,33 @@ pub(crate) struct Bindings {
     pub roots: Table<Table<u32, 64>, 8>,
 }
 
+// Move the captured tables into the draw. Only a later uniform upload
+// considered for hoisting needs to enumerate these guest ranges.
+pub(crate) struct BufferReads {
+    ubo: Table<Range, 18>,
+    ssbo: Table<Range, 16>,
+}
+
+impl From<Bindings> for BufferReads {
+    fn from(bindings: Bindings) -> Self {
+        Self {
+            ubo: bindings.ubo,
+            ssbo: bindings.ssbo,
+        }
+    }
+}
+
+impl BufferReads {
+    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
+        self.ubo.iter().chain(self.ssbo.iter()).any(|r| {
+            r.address != 0
+                && r.size != 0
+                && r.address < end
+                && start < r.address.saturating_add(r.size)
+        })
+    }
+}
+
 // Recorded launches retain snapshots. `None` represents the immutable all-zero
 // version-0 table with zero heap allocations and zero refcount traffic on clone
 // or drop; mutating forks only the touched table.

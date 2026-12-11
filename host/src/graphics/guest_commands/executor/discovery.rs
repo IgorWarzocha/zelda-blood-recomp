@@ -8,9 +8,9 @@ use super::super::{
 };
 use super::{
     BootFault, COLOR, ChunkOp, Cursor, DRAW_WINDOW, DeviceModes, ExecState, FastHashMap,
-    GraphicsRead, GuestDevice, PrepBatchCtx, Queue, SamplePolicy, SharedSpace, StepOutcome,
-    apply_state_cmd, maybe_publish_prefix, record_prefix, scan_next_sample_is_reset,
-    source_may_write_global,
+    GraphicsRead, GuestDevice, PrepBatchCtx, Queue, Report, SamplePolicy, SharedSpace, StepOutcome,
+    apply_state_cmd, maybe_publish_prefix, record_prefix, resolve_binding,
+    scan_next_sample_is_reset, source_may_write_global,
 };
 use std::{
     collections::VecDeque,
@@ -38,6 +38,33 @@ struct Plan {
     ops: Vec<ChunkOp>,
     draws: usize,
     has_hoistable: bool,
+    compare_cut: usize,
+}
+
+impl Plan {
+    // Only actual consumers ask for comparisons. Independent reads share one
+    // dispatch after the last possible source write or ordering command.
+    fn compare(&mut self, item: nvn::Comparison) {
+        // A query report is a write, but only to its own 16 bytes. Check
+        // both physical source words, including aliases of the guest range.
+        if self.ops[self.compare_cut..]
+            .iter()
+            .any(|op| matches!(op, ChunkOp::Report { dst, .. } if item.reads_from(dst)))
+        {
+            self.compare_cut = self.ops.len();
+        }
+        if let Some(ChunkOp::Compare(items)) = self.ops.get_mut(self.compare_cut) {
+            items.push(item);
+        } else {
+            self.ops
+                .insert(self.compare_cut, ChunkOp::Compare(vec![item]));
+        }
+    }
+
+    fn ordered(&mut self, op: ChunkOp) {
+        self.ops.push(op);
+        self.compare_cut = self.ops.len();
+    }
 }
 
 pub(super) struct Prefix {
@@ -54,12 +81,10 @@ impl Walk<'_> {
         submitter: &mut ChunkSubmitter<'_>,
         plan: &mut Plan,
     ) -> Result<bool, BootFault> {
-        let gate = self
-            .exec
-            .ensure_gate(self.cursor, self.work, &self.ctx.prep, |items| {
-                plan.ops.push(ChunkOp::Compare(items));
-                Ok(())
-            })?;
+        let gate = self.exec.ensure_gate(&self.ctx.prep, |item| {
+            plan.compare(item);
+            Ok(())
+        })?;
         let sample_policy = if self.samples {
             let skip = *self
                 .exec
@@ -141,6 +166,7 @@ impl Walk<'_> {
             indirect,
         });
         if writes_global {
+            plan.compare_cut = plan.ops.len();
             self.exec.invalidate_gates_all();
         }
         Ok(scene_stop)
@@ -199,7 +225,7 @@ impl Walk<'_> {
                         self.exec.invalidate_gates_range(dst, u64::from(len));
                         if let Some(list) = list {
                             prefix.has_hoistable = true;
-                            prefix.ops.push(ChunkOp::UploadUniform {
+                            prefix.ordered(ChunkOp::UploadUniform {
                                 dst,
                                 list,
                                 bytes_off,
@@ -212,7 +238,7 @@ impl Walk<'_> {
                         if barrier.guest_bits().unwrap_or(0) & (0x08 | 0x20) != 0 {
                             self.exec.invalidate_gates_all();
                         }
-                        prefix.ops.push(ChunkOp::Barrier(barrier));
+                        prefix.ordered(ChunkOp::Barrier(barrier));
                     }
                     Cmd::CounterSamplesReset => {
                         self.cursor.advance();
@@ -223,12 +249,34 @@ impl Walk<'_> {
                         self.cursor.advance();
                         self.exec.next_sample_is_reset = None;
                         self.exec.invalidate_gates_range(addr, 16);
-                        prefix.ops.push(ChunkOp::SampleReport(addr));
+                        if self.samples {
+                            let dst = resolve_binding(
+                                &mut self.exec.span_cache,
+                                &self.ctx.prep,
+                                addr,
+                                16,
+                            )?;
+                            prefix.ops.push(ChunkOp::Report {
+                                address: addr,
+                                dst,
+                                kind: Report::Samples,
+                            });
+                        }
                     }
                     Cmd::CounterTimestamp { address, top } => {
                         self.cursor.advance();
                         self.exec.invalidate_gates_range(address, 16);
-                        prefix.ops.push(ChunkOp::Timestamp { address, top });
+                        let dst = resolve_binding(
+                            &mut self.exec.span_cache,
+                            &self.ctx.prep,
+                            address,
+                            16,
+                        )?;
+                        prefix.ops.push(ChunkOp::Report {
+                            address,
+                            dst,
+                            kind: Report::Timestamp { top },
+                        });
                     }
                     _ => break,
                 }

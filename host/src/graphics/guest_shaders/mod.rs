@@ -89,7 +89,7 @@ use std::{
 };
 
 use banks::Banks;
-pub(super) use banks::{Bindings, Launch, Range};
+pub(super) use banks::{Bindings, BufferReads, Launch, Range};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
 pub(super) use program::Program;

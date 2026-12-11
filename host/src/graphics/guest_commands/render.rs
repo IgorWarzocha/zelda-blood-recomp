@@ -218,7 +218,7 @@ pub(super) struct PreparedDraw {
     pub targets: smallvec::SmallVec<[u64; 10]>,
     pub rate_id: u64,
     pub patches: smallvec::SmallVec<[(nvn::PhysicalSlice, nvn::PhysicalSlice, u64); 2]>,
-    pub read_guest_ranges: smallvec::SmallVec<[(u64, u64); 8]>,
+    pub buffer_reads: StageSet<crate::graphics::guest_shaders::BufferReads>,
     pub origin: Option<Box<Marker>>,
     pub composite: Option<Box<Marker>>,
 }
@@ -402,7 +402,7 @@ impl Cache {
             targets,
             rate_id,
             patches,
-            read_guest_ranges: smallvec::SmallVec::new(),
+            buffer_reads: Default::default(),
             origin,
             composite,
         })

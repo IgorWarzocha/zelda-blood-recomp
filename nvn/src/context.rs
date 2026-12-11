@@ -1,5 +1,8 @@
 use ash::vk;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 mod tape_reclaim {
     //! Restart a required allocation after physical reclamation.
     use super::Context;
@@ -96,7 +99,8 @@ pub(crate) struct Context {
     pub publication_pools: crate::publication::Registry,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
-    pub pending_direct_seeds: std::sync::Mutex<Vec<std::sync::Weak<crate::surface::Image>>>,
+    pending_direct_seeds: std::sync::Mutex<Vec<std::sync::Weak<crate::surface::Image>>>,
+    has_direct_seeds: AtomicBool,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
     pub vk: ash::Device,
@@ -125,6 +129,7 @@ impl Context {
             artifacts: Default::default(),
             heap_plans: Default::default(),
             pending_direct_seeds: Default::default(),
+            has_direct_seeds: AtomicBool::new(false),
             timestamps: crate::timestamp::Support::load(
                 lease.entry(),
                 &instance,
@@ -149,19 +154,26 @@ impl Context {
     }
 
     pub(crate) fn push_direct_seed(&self, surface: &crate::Surface) {
-        self.pending_direct_seeds
+        let mut pending = self
+            .pending_direct_seeds
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(Arc::downgrade(&surface.0));
+            .unwrap_or_else(|p| p.into_inner());
+        pending.push(Arc::downgrade(&surface.0));
+        self.has_direct_seeds.store(true, Ordering::Release);
     }
 
     pub(crate) fn take_direct_seeds(&self) -> Vec<crate::Surface> {
-        let pending = std::mem::take(
-            &mut *self
+        if !self.has_direct_seeds.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let pending = {
+            let mut pending = self
                 .pending_direct_seeds
                 .lock()
-                .unwrap_or_else(|p| p.into_inner()),
-        );
+                .unwrap_or_else(|p| p.into_inner());
+            self.has_direct_seeds.store(false, Ordering::Release);
+            std::mem::take(&mut *pending)
+        };
         pending
             .into_iter()
             .filter_map(|w| w.upgrade().map(crate::Surface))

@@ -384,10 +384,8 @@ impl ExecState {
 
     fn ensure_gate(
         &mut self,
-        cursor: &Cursor,
-        work: &std::collections::VecDeque<super::queue::Work>,
         prep: &nvn::Preparation,
-        issue: impl FnOnce(Vec<nvn::Comparison>) -> Result<(), BootFault>,
+        issue: impl FnOnce(nvn::Comparison) -> Result<(), BootFault>,
     ) -> Result<Option<Arc<Gate>>, BootFault> {
         let Some(cond) = self.predicate else {
             return Ok(None);
@@ -400,177 +398,26 @@ impl ExecState {
             return Ok(Some(gate.clone()));
         }
 
-        let mut to_compare: SmallVec<[Condition; 64]> = SmallVec::new();
-        to_compare.push(cond);
-        let mut seen_compare: Option<platform::fast_hash::FastHashSet<(u64, bool)>> = None;
-        let has_global_writer = [0usize, 1, 6, 7]
-            .into_iter()
-            .filter_map(|s| self.sources[s].as_ref())
-            .any(|src| source_may_write_global(src));
-        if !has_global_writer {
-            let mut scan_stack: SmallVec<[(&RecordedList, usize); 8]> =
-                cursor.stack.iter().map(|(l, i)| (&**l, *i)).collect();
-            let mut work_iter = work.iter();
-            let mut written: SmallVec<[(u64, u64); 64]> = SmallVec::new();
-            let mut written_min = u64::MAX;
-            let mut written_max = 0u64;
-            let mut scanned = 0usize;
-            loop {
-                let Some(&(list, idx)) = scan_stack.last() else {
-                    if let Some(super::queue::Work::Submit {
-                        cursor: next_cur, ..
-                    }) = work_iter.next()
-                    {
-                        scan_stack.extend(next_cur.stack.iter().map(|(l, i)| (&**l, *i)));
-                        continue;
-                    }
-                    break;
-                };
-                if idx >= list.cmds.len() {
-                    scan_stack.pop();
-                    continue;
-                }
-                let cmd = list.cmds[idx];
-                scan_stack.last_mut().unwrap().1 = idx + 1;
-                scanned += 1;
-                if scanned > 8192 {
-                    break;
-                }
-                match cmd {
-                    Cmd::SetRenderMode(RenderMode::Conditional(c)) => {
-                        let c_end = c.address.saturating_add(24);
-                        if c.address < written_max
-                            && written_min < c_end
-                            && written.iter().any(|&(s, e)| c.address < e && s < c_end)
-                        {
-                            break;
-                        }
-                        if !self.gate_cache.contains_key(&(c.address, c.not_equal)) {
-                            let is_new = if let Some(seen) = seen_compare.as_mut() {
-                                seen.insert((c.address, c.not_equal))
-                            } else if !to_compare.contains(&c) {
-                                if to_compare.len() >= 16 {
-                                    let mut set = platform::fast_hash::FastHashSet::default();
-                                    set.reserve(64);
-                                    for item in &to_compare {
-                                        set.insert((item.address, item.not_equal));
-                                    }
-                                    set.insert((c.address, c.not_equal));
-                                    seen_compare = Some(set);
-                                }
-                                true
-                            } else {
-                                false
-                            };
-                            if is_new {
-                                to_compare.push(c);
-                                if to_compare.len() >= 1024 {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Cmd::CounterSamplesReport(a) | Cmd::CounterTimestamp { address: a, .. } => {
-                        if written.len() >= 512 {
-                            break;
-                        }
-                        let end = a.saturating_add(16);
-                        written_min = written_min.min(a);
-                        written_max = written_max.max(end);
-                        written.push((a, end));
-                    }
-                    Cmd::UploadUniform { dst, len, .. } => {
-                        if written.len() >= 512 {
-                            break;
-                        }
-                        let end = dst.saturating_add(u64::from(len));
-                        written_min = written_min.min(dst);
-                        written_max = written_max.max(end);
-                        written.push((dst, end));
-                    }
-                    Cmd::ClearBuffer { dst, size, .. } | Cmd::CopyBuffer { dst, size, .. } => {
-                        if written.len() >= 512 {
-                            break;
-                        }
-                        let end = dst.saturating_add(size);
-                        written_min = written_min.min(dst);
-                        written_max = written_max.max(end);
-                        written.push((dst, end));
-                    }
-                    Cmd::CallList(i) => {
-                        if scan_stack.len() < 8 {
-                            scan_stack.push((&list.lists[i as usize], 0));
-                        } else {
-                            break;
-                        }
-                    }
-                    Cmd::BindProgram { mask, program_idx } if program_idx != u32::MAX => {
-                        if let Some(prog) = list.programs[program_idx as usize].as_ref() {
-                            let mut stop = false;
-                            for stage in [0usize, 1, 6, 7] {
-                                if (mask & (1u8 << stage)) != 0
-                                    && let Some(src) = prog.source_ref(stage)
-                                    && source_may_write_global(src)
-                                {
-                                    stop = true;
-                                    break;
-                                }
-                            }
-                            if stop {
-                                break;
-                            }
-                        }
-                    }
-                    Cmd::Dispatch(_)
-                    | Cmd::DispatchIndirect(_)
-                    | Cmd::EventSignal(_)
-                    | Cmd::EventWait(_)
-                    | Cmd::WaitSync(_) => {
-                        break;
-                    }
-                    Cmd::Barrier(b) if b.global_scope() => {
-                        break;
-                    }
-                    _ => {}
-                }
-            }
+        let addr = cond.address;
+        let second = addr
+            .checked_add(16)
+            .ok_or_else(|| fault("NVN address overflow"))?;
+        let a = resolve_binding(&mut self.span_cache, prep, addr, 8)?;
+        let b = resolve_binding(&mut self.span_cache, prep, second, 8)?;
+        let item = self
+            .predicates
+            .compare(prep, [a, b], cond.not_equal)
+            .map_err(fault)?;
+        let gate = item.result_gate();
+        issue(item)?;
+        if self.gate_cache.len() >= 2048 {
+            self.invalidate_gates_all();
         }
-
-        let mut items = Vec::with_capacity(to_compare.len());
-        for (i, &c) in to_compare.iter().enumerate() {
-            let mut prepare = || {
-                let addr1 = c
-                    .address
-                    .checked_add(16)
-                    .ok_or_else(|| fault("NVN address overflow"))?;
-                let a = resolve_binding(&mut self.span_cache, prep, c.address, 8)?;
-                let b = resolve_binding(&mut self.span_cache, prep, addr1, 8)?;
-                self.predicates
-                    .compare(prep, [a, b], c.not_equal)
-                    .map_err(fault)
-            };
-            match prepare() {
-                Ok(item) => items.push(item),
-                Err(err) if i == 0 => return Err(err),
-                // An unresolved lookahead is not a guest fault at this draw.
-                Err(_) => break,
-            }
-        }
-        if self.gate_cache.len() > 2048 {
-            self.gate_cache.clear();
-            self.gate_addr_min = u64::MAX;
-            self.gate_addr_max = 0;
-        }
-        let first_gate = items[0].result_gate();
-        for (c, item) in to_compare.into_iter().zip(&items) {
-            self.gate_addr_min = self.gate_addr_min.min(c.address);
-            self.gate_addr_max = self.gate_addr_max.max(c.address.saturating_add(24));
-            self.gate_cache
-                .insert((c.address, c.not_equal), item.result_gate());
-        }
-        issue(items)?;
-        self.gate = Some(first_gate.clone());
-        Ok(Some(first_gate))
+        self.gate_addr_min = self.gate_addr_min.min(addr);
+        self.gate_addr_max = self.gate_addr_max.max(addr.saturating_add(24));
+        self.gate_cache.insert((addr, cond.not_equal), gate.clone());
+        self.gate = Some(gate.clone());
+        Ok(Some(gate))
     }
 }
 
@@ -645,6 +492,11 @@ pub(super) enum StepOutcome {
     },
 }
 
+enum Report {
+    Samples,
+    Timestamp { top: bool },
+}
+
 enum ChunkOp {
     Compare(Vec<nvn::Comparison>),
     Draw {
@@ -661,10 +513,10 @@ enum ChunkOp {
     },
     Barrier(nvn::Barrier),
     SampleReset,
-    SampleReport(u64),
-    Timestamp {
+    Report {
         address: u64,
-        top: bool,
+        dst: nvn::PhysicalSlice,
+        kind: Report,
     },
     MaybePublish,
 }
@@ -1268,14 +1120,12 @@ pub(super) fn execute_cursor(
             Cmd::Clear(idx) => {
                 if !queue.exec.render_disabled {
                     let prep = guest.device.preparation();
-                    let gate = queue
-                        .exec
-                        .ensure_gate(cursor, &queue.work, &prep, |items| {
-                            guest
-                                .device
-                                .record_direct(|rec| rec.compare_predicates_batch(&items))
-                                .map_err(fault)
-                        })?;
+                    let gate = queue.exec.ensure_gate(&prep, |item| {
+                        guest
+                            .device
+                            .record_direct(|rec| rec.compare_predicates_batch(&[item]))
+                            .map_err(fault)
+                    })?;
                     let clear = list.clears[idx as usize];
                     let graphics = queue.exec.graphics.as_ref();
                     let aliases = guest.resources.aliases();
@@ -1491,7 +1341,7 @@ fn try_hoist_rp_prefix(
                 has_candidate = true;
                 break;
             }
-            ChunkOp::SampleReset | ChunkOp::SampleReport(_) | ChunkOp::Timestamp { .. } => {}
+            ChunkOp::SampleReset | ChunkOp::Report { .. } => {}
             ChunkOp::Compare(_) | ChunkOp::Barrier(_) | ChunkOp::MaybePublish => break,
         }
     }
@@ -1506,9 +1356,6 @@ fn try_hoist_rp_prefix(
     let mut prior_writes: SmallVec<[(u64, u64); 8]> = SmallVec::new();
     let mut prior_write_min = u64::MAX;
     let mut prior_write_max = 0u64;
-    let mut prior_guest_reads: SmallVec<[(u64, u64); 32]> = SmallVec::new();
-    let mut prior_guest_read_min = u64::MAX;
-    let mut prior_guest_read_max = 0u64;
     let mut prior_guest_writes: SmallVec<[(u64, u64); 8]> = SmallVec::new();
     let mut prior_guest_write_min = u64::MAX;
     let mut prior_guest_write_max = 0u64;
@@ -1598,14 +1445,6 @@ fn try_hoist_rp_prefix(
                         slice_range(s),
                     );
                 }
-                for &(a, b) in &p.read_guest_ranges {
-                    push_bounded(
-                        &mut prior_guest_reads,
-                        &mut prior_guest_read_min,
-                        &mut prior_guest_read_max,
-                        (a, b),
-                    );
-                }
             }
             ChunkOp::UploadUniform {
                 dst,
@@ -1619,9 +1458,17 @@ fn try_hoist_rp_prefix(
                     continue;
                 }
                 let end = dst.saturating_add(len_u64);
-                let hit_guest_read = *dst < prior_guest_read_max
-                    && prior_guest_read_min < end
-                    && ranges_overlap(*dst, end, &prior_guest_reads);
+                let hit_guest_read = ops[start_op..j].iter().any(|prior| {
+                    let ChunkOp::Draw { draw_idx, .. } = prior else {
+                        return false;
+                    };
+                    chunk.get_ok(*draw_idx).is_none_or(|draw| {
+                        draw.buffer_reads
+                            .iter()
+                            .flatten()
+                            .any(|reads| reads.overlaps(*dst, end))
+                    })
+                });
                 let hit_guest_write = *dst < prior_guest_write_max
                     && prior_guest_write_min < end
                     && ranges_overlap(*dst, end, &prior_guest_writes);
@@ -1679,15 +1526,13 @@ fn try_hoist_rp_prefix(
                 hoisted[j] = true;
             }
             ChunkOp::SampleReset => {}
-            ChunkOp::SampleReport(addr) => {
+            ChunkOp::Report { address, dst, .. } => {
                 push_bounded_8(
-                    &mut prior_guest_writes,
-                    &mut prior_guest_write_min,
-                    &mut prior_guest_write_max,
-                    (*addr, addr.saturating_add(16)),
+                    &mut prior_writes,
+                    &mut prior_write_min,
+                    &mut prior_write_max,
+                    slice_range(dst),
                 );
-            }
-            ChunkOp::Timestamp { address, .. } => {
                 push_bounded_8(
                     &mut prior_guest_writes,
                     &mut prior_guest_write_min,
@@ -1919,17 +1764,12 @@ fn record_prefix(
                             rec.sample_reset(s)?;
                         }
                     }
-                    ChunkOp::SampleReport(addr) => {
-                        if let Some(s) = &samples {
-                            if let Err(e) = record.record_sample_report_fast(prep, rec, s, *addr) {
-                                return Ok(Err(e));
+                    ChunkOp::Report { address, dst, kind } => {
+                        match kind {
+                            Report::Samples => {
+                                rec.sample_report(samples.expect("admitted sample report"), dst)?
                             }
-                            record.note_raw_write_cached(prep, resources, *addr, 16);
-                        }
-                    }
-                    ChunkOp::Timestamp { address, top } => {
-                        if let Err(e) = record.record_timestamp_fast(prep, rec, *address, *top) {
-                            return Ok(Err(e));
+                            Report::Timestamp { top } => rec.report_timestamp(dst, *top)?,
                         }
                         record.note_raw_write_cached(prep, resources, *address, 16);
                     }

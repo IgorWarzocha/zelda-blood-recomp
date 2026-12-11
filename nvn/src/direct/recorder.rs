@@ -26,7 +26,6 @@ use crate::{
     timestamp,
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
-use platform::fast_hash::FastHashSet;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -54,8 +53,7 @@ pub(crate) struct BatchRetained {
     recent_buf_ptrs: [usize; 64],
     pub(crate) queries: Vec<crate::samples::query::Query>,
     pub(crate) timestamp_batches: Vec<timestamp::Batch>,
-    gates: Vec<Arc<Gate>>,
-    gate_ptrs: FastHashSet<usize>,
+    predicate_engines: SmallVec<[Arc<predicate::Engine>; 1]>,
     raster_values: Vec<crate::RasterValues>,
     vertex_inputs: Vec<Arc<crate::VertexInput>>,
     vi_ptrs: SmallVec<[usize; 32]>,
@@ -86,8 +84,7 @@ impl Default for BatchRetained {
             recent_buf_ptrs: [0; 64],
             queries: Vec::new(),
             timestamp_batches: Vec::new(),
-            gates: Vec::new(),
-            gate_ptrs: FastHashSet::default(),
+            predicate_engines: SmallVec::new(),
             raster_values: Vec::new(),
             vertex_inputs: Vec::new(),
             vi_ptrs: SmallVec::new(),
@@ -119,8 +116,7 @@ impl BatchRetained {
         self.initials.clear();
         self.queries.clear();
         self.timestamp_batches.clear();
-        self.gates.clear();
-        self.gate_ptrs.clear();
+        self.predicate_engines.clear();
         self.raster_values.clear();
         self.vertex_inputs.clear();
         self.vi_ptrs.clear();
@@ -166,9 +162,13 @@ impl BatchRetained {
     }
 
     #[inline]
-    pub(crate) fn retain_gate(&mut self, g: &Arc<Gate>) {
-        if self.gate_ptrs.insert(Arc::as_ptr(g) as usize) {
-            self.gates.push(g.clone());
+    fn retain_predicate_engine(&mut self, engine: &Arc<predicate::Engine>) {
+        if !self
+            .predicate_engines
+            .iter()
+            .any(|e| Arc::ptr_eq(e, engine))
+        {
+            self.predicate_engines.push(engine.clone());
         }
     }
 
@@ -320,7 +320,10 @@ impl<'a> DirectRecorder<'a> {
             return;
         }
         if let Some(g) = gate {
-            self.retained.retain_gate(g);
+            // The arena recycles only whole unreferenced buffers. Recording
+            // needs the pipeline and page, not a lease object per word.
+            self.retained.retain_predicate_engine(&g.engine);
+            self.retained.retain_buffer(&g.read().span.buffer);
             *self.active_predicate = Some(g.clone());
         } else {
             *self.active_predicate = None;
@@ -2494,9 +2497,7 @@ impl<'a> DirectRecorder<'a> {
         for s in &result_spans {
             self.retained.retain_buffer(&s.buffer);
         }
-        for c in comparisons {
-            self.retained.retain_gate(&c.gate);
-        }
+        self.retained.retain_predicate_engine(first.engine());
         self.stats.compare_batches += 1;
         self.stats.compare_items += comparisons.len() as u32;
         Ok(())

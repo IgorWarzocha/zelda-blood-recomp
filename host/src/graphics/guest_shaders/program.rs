@@ -9,10 +9,6 @@ impl Program {
     pub(crate) fn source(&self, nvn_slot: usize) -> Option<Arc<n::Source>> {
         self.stages.get(nvn_slot)?.clone()
     }
-
-    pub(crate) fn source_ref(&self, nvn_slot: usize) -> Option<&Arc<n::Source>> {
-        self.stages.get(nvn_slot)?.as_ref()
-    }
 }
 
 const SIZE: usize = 0x78;

@@ -159,8 +159,12 @@ impl PreparedChunk {
                 .expect("PreparedChunk exhausted before ChunkOp draws");
             let (lock, cv) = &*slot;
             let mut guard = lock.lock().unwrap();
-            while guard.is_none() {
-                guard = cv.wait(guard).unwrap();
+            if guard.is_none() {
+                let _wait = platform::frame_trace::Span::begin(
+                    "nvn_draw_prepare_wait",
+                    format_args!("draw={idx}"),
+                );
+                guard = cv.wait_while(guard, |output| output.is_none()).unwrap();
             }
             let output = guard.take().unwrap();
             let count = output.prepared.len();
@@ -438,19 +442,6 @@ fn prepare_one(
         ctx.scene_enabled,
         rates,
     )?;
-    for b in bindings.iter().flatten() {
-        for r in b.ubo.iter().chain(b.ssbo.iter()) {
-            if r.size != 0 && r.address != 0 {
-                let end = r.address.saturating_add(r.size);
-                if !prepared
-                    .read_guest_ranges
-                    .iter()
-                    .any(|&(a, e)| a == r.address && e == end)
-                {
-                    prepared.read_guest_ranges.push((r.address, end));
-                }
-            }
-        }
-    }
+    prepared.buffer_reads = bindings.map(|stage| stage.map(guest_shaders::BufferReads::from));
     Ok(prepared)
 }

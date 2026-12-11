@@ -396,7 +396,15 @@ impl DirectSubmitter {
             return Err(err);
         }
 
-        // Drain any remaining un-claimed direct seeds if batch wasn't empty.
+        // Preparation can publish a seed after the final draw. Its transfer
+        // or ownership barrier needs to be outside dynamic rendering.
+        if let Some(rp) = batch.rp.take() {
+            self.queries.close_active(batch.slot.cmd);
+            unsafe { self.ctx.vk.cmd_end_rendering(batch.slot.cmd) };
+            self.barriers.release_rp_writes(&rp.written);
+        }
+        self.queries.close_active(batch.slot.cmd);
+
         let leftover_seeds = self.ctx.take_direct_seeds();
         for s in leftover_seeds {
             if let Some(acquired) = claim_seed(&s, preparation.0.seeds.family()) {
@@ -435,12 +443,6 @@ impl DirectSubmitter {
             }
         }
 
-        if let Some(rp) = batch.rp.take() {
-            self.queries.close_active(batch.slot.cmd);
-            unsafe { self.ctx.vk.cmd_end_rendering(batch.slot.cmd) };
-            self.barriers.release_rp_writes(&rp.written);
-        }
-        self.queries.close_active(batch.slot.cmd);
         let _ = self
             .queries
             .flush_pending(&self.ctx, batch.slot.cmd, &mut self.barriers)?;

@@ -165,7 +165,7 @@ pub(crate) struct Engine {
 }
 
 pub struct Gate {
-    engine: Arc<Engine>,
+    pub(crate) engine: Arc<Engine>,
     read: Use,
 }
 
@@ -337,6 +337,10 @@ impl Engine {
 }
 
 impl Comparison {
+    pub fn reads_from(&self, dst: &PhysicalSlice) -> bool {
+        self.reads().any(|read| read.overlaps(&dst.span))
+    }
+
     pub(crate) fn engine(&self) -> &Arc<Engine> {
         &self.gate().engine
     }
@@ -348,6 +352,7 @@ impl Comparison {
     pub fn result_gate(&self) -> Arc<Gate> {
         self.gate.clone()
     }
+
     pub(crate) fn table_words(&self, mirror: u64) -> [u64; 8] {
         let [mask, first, second, dst] = self.words;
         [4, mask, first, second, dst, mirror, 0, 0]
@@ -356,6 +361,7 @@ impl Comparison {
     pub(crate) fn reads(&self) -> impl Iterator<Item = &Span> {
         self.reads.iter().map(|slice| &slice.span)
     }
+
     pub(crate) fn result(&self) -> &Span {
         &self.gate().read.span
     }
