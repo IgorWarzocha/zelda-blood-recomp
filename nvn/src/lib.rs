@@ -195,7 +195,7 @@ mod pipeline;
 mod predicate;
 mod preparation;
 mod publication;
-pub use predicate::{Admission, Gate, PredicateOperand};
+pub use predicate::{Admission, Comparison, Gate};
 pub use preparation::Preparation;
 pub use publication::DataPublication;
 mod upload_arena;

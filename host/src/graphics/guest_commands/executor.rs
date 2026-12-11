@@ -5,7 +5,7 @@ use super::{
     capture::{Cmd, DeferredKind, RecordedList},
     events, fault,
     graphics::{Condition, Graphics, GraphicsRead, RenderMode, Stream, make_targets},
-    prep_pool::{DrawPrepTask, PrepBatchCtx},
+    prep_pool::PrepBatchCtx,
     queue::Queue,
     render::{self},
     state_objects::COLOR,
@@ -20,7 +20,9 @@ use crate::{
     },
     map::SharedSpace,
 };
-use nvn::{Gate, PredicateOperand, SamplePolicy, ShaderPacket};
+mod discovery;
+use discovery::execute_draw_chunk;
+use nvn::{Gate, SamplePolicy, ShaderPacket};
 use platform::fast_hash::FastHashMap;
 use shader::native as n;
 use smallvec::SmallVec;
@@ -55,6 +57,12 @@ pub(super) struct ExecState {
     templates: FastHashMap<(usize, usize), Arc<StageTemplate>>,
     cached_vertex_layout: Option<Arc<super::render::VertexLayout>>,
     cached_pool_words: Option<(u32, u32, RootWords)>,
+    predicates: nvn::Admission,
+    span_cache: SmallVec<[nvn::BindingSpan; 4]>,
+}
+
+#[derive(Default)]
+pub(super) struct RecordState {
     span_cache: SmallVec<[nvn::BindingSpan; 4]>,
     raw_write_pool_cache: SmallVec<[RawWritePoolCache; 2]>,
     last_targets: SmallVec<[u64; 10]>,
@@ -82,10 +90,8 @@ impl Default for ExecState {
             templates: FastHashMap::default(),
             cached_vertex_layout: None,
             cached_pool_words: None,
+            predicates: nvn::Admission::default(),
             span_cache: SmallVec::new(),
-            raw_write_pool_cache: SmallVec::new(),
-            last_targets: SmallVec::new(),
-            last_rate_id: 0,
         }
     }
 }
@@ -209,31 +215,33 @@ impl ExecState {
         self.cached_pool_words = Some((tex_id, samp_id, words));
         Ok(words)
     }
+}
 
-    fn resolve_binding(
-        &mut self,
-        prep: &nvn::Preparation,
-        addr: u64,
-        size: u64,
-    ) -> Result<nvn::PhysicalSlice, BootFault> {
-        for i in 0..self.span_cache.len() {
-            if let Some(slice) = self.span_cache[i].bind(prep, addr, size) {
-                if i != 0 {
-                    self.span_cache[..=i].rotate_right(1);
-                }
-                return Ok(slice);
+fn resolve_binding(
+    span_cache: &mut SmallVec<[nvn::BindingSpan; 4]>,
+    prep: &nvn::Preparation,
+    addr: u64,
+    size: u64,
+) -> Result<nvn::PhysicalSlice, BootFault> {
+    for i in 0..span_cache.len() {
+        if let Some(slice) = span_cache[i].bind(prep, addr, size) {
+            if i != 0 {
+                span_cache[..=i].rotate_right(1);
             }
+            return Ok(slice);
         }
-        let slice = prep.binding(addr, size).map_err(fault)?;
-        if let Some(span) = slice.binding_span() {
-            if self.span_cache.len() == 4 {
-                self.span_cache.pop();
-            }
-            self.span_cache.insert(0, span);
-        }
-        Ok(slice)
     }
+    let slice = prep.binding(addr, size).map_err(fault)?;
+    if let Some(span) = slice.binding_span() {
+        if span_cache.len() == 4 {
+            span_cache.pop();
+        }
+        span_cache.insert(0, span);
+    }
+    Ok(slice)
+}
 
+impl RecordState {
     fn record_sample_report_fast(
         &mut self,
         prep: &nvn::Preparation,
@@ -252,7 +260,7 @@ impl ExecState {
                 return Ok(());
             }
         }
-        let dst = self.resolve_binding(prep, addr, 16)?;
+        let dst = resolve_binding(&mut self.span_cache, prep, addr, 16)?;
         rec.sample_report(samples, &dst).map_err(fault)
     }
 
@@ -274,7 +282,7 @@ impl ExecState {
                 return Ok(());
             }
         }
-        let dst = self.resolve_binding(prep, addr, 16)?;
+        let dst = resolve_binding(&mut self.span_cache, prep, addr, 16)?;
         rec.report_timestamp(&dst, top).map_err(fault)
     }
 
@@ -334,7 +342,9 @@ impl ExecState {
             aliases.mark_raw_write(serial, range);
         }
     }
+}
 
+impl ExecState {
     fn invalidate_gates_all(&mut self) {
         self.gate_cache.clear();
         self.gate_addr_min = u64::MAX;
@@ -376,7 +386,8 @@ impl ExecState {
         &mut self,
         cursor: &Cursor,
         work: &std::collections::VecDeque<super::queue::Work>,
-        device: &mut nvn::Device,
+        prep: &nvn::Preparation,
+        issue: impl FnOnce(Vec<nvn::Comparison>) -> Result<(), BootFault>,
     ) -> Result<Option<Arc<Gate>>, BootFault> {
         let Some(cond) = self.predicate else {
             return Ok(None);
@@ -525,52 +536,39 @@ impl ExecState {
             }
         }
 
-        let prep = device.preparation().admit_mappings().map_err(fault)?;
-        let mut items: Vec<([PredicateOperand; 2], bool, u64)> =
-            Vec::with_capacity(to_compare.len());
+        let mut items = Vec::with_capacity(to_compare.len());
         for (i, &c) in to_compare.iter().enumerate() {
-            let (op0, op1) = if i == 0 {
+            let mut prepare = || {
                 let addr1 = c
                     .address
                     .checked_add(16)
                     .ok_or_else(|| fault("NVN address overflow"))?;
-                (
-                    self.resolve_binding(&prep, c.address, 8)?,
-                    self.resolve_binding(&prep, addr1, 8)?,
-                )
-            } else {
-                let Some(addr1) = c.address.checked_add(16) else {
-                    break;
-                };
-                let Ok(b0) = self.resolve_binding(&prep, c.address, 8) else {
-                    break;
-                };
-                let Ok(b1) = self.resolve_binding(&prep, addr1, 8) else {
-                    break;
-                };
-                (b0, b1)
+                let a = resolve_binding(&mut self.span_cache, prep, c.address, 8)?;
+                let b = resolve_binding(&mut self.span_cache, prep, addr1, 8)?;
+                self.predicates
+                    .compare(prep, [a, b], c.not_equal)
+                    .map_err(fault)
             };
-            items.push((
-                [PredicateOperand::Device(op0), PredicateOperand::Device(op1)],
-                c.not_equal,
-                c.address,
-            ));
+            match prepare() {
+                Ok(item) => items.push(item),
+                Err(err) if i == 0 => return Err(err),
+                // An unresolved lookahead is not a guest fault at this draw.
+                Err(_) => break,
+            }
         }
-
-        let gates = device
-            .record_with_predicate(|rec, adm| rec.compare_predicates_batch(adm, items))
-            .map_err(fault)?;
         if self.gate_cache.len() > 2048 {
             self.gate_cache.clear();
             self.gate_addr_min = u64::MAX;
             self.gate_addr_max = 0;
         }
-        let first_gate = gates[0].clone();
-        for (c, gate) in to_compare.into_iter().zip(gates) {
+        let first_gate = items[0].result_gate();
+        for (c, item) in to_compare.into_iter().zip(&items) {
             self.gate_addr_min = self.gate_addr_min.min(c.address);
             self.gate_addr_max = self.gate_addr_max.max(c.address.saturating_add(24));
-            self.gate_cache.insert((c.address, c.not_equal), gate);
+            self.gate_cache
+                .insert((c.address, c.not_equal), item.result_gate());
         }
+        issue(items)?;
         self.gate = Some(first_gate.clone());
         Ok(Some(first_gate))
     }
@@ -648,6 +646,7 @@ pub(super) enum StepOutcome {
 }
 
 enum ChunkOp {
+    Compare(Vec<nvn::Comparison>),
     Draw {
         draw_idx: usize,
         gate: Option<Arc<Gate>>,
@@ -1069,7 +1068,7 @@ fn exec_sample_report(
 ) -> Result<(), BootFault> {
     if let Some(samples) = &queue.samples {
         let prep = guest.device.preparation();
-        let exec = &mut queue.exec;
+        let exec = &mut queue.record;
         guest
             .device
             .record_direct(|rec| {
@@ -1078,7 +1077,7 @@ fn exec_sample_report(
             })
             .map_err(fault)?;
         queue
-            .exec
+            .record
             .note_raw_write_cached(&prep, &guest.resources, addr, 16);
     }
     Ok(())
@@ -1091,7 +1090,7 @@ fn exec_timestamp(
     guest: &mut GuestDevice,
 ) -> Result<(), BootFault> {
     let prep = guest.device.preparation();
-    let exec = &mut queue.exec;
+    let exec = &mut queue.record;
     guest
         .device
         .record_direct(|rec| {
@@ -1100,7 +1099,7 @@ fn exec_timestamp(
         })
         .map_err(fault)?;
     queue
-        .exec
+        .record
         .note_raw_write_cached(&prep, &guest.resources, address, 16);
     Ok(())
 }
@@ -1132,11 +1131,10 @@ fn exec_upload_uniform(
         })
         .map_err(fault)?;
     queue
-        .exec
+        .record
         .note_raw_write_cached(&prep, &guest.resources, dst, u64::from(len));
     Ok(())
 }
-
 pub(super) fn execute_cursor(
     cursor: &mut Cursor,
     guest: &mut GuestDevice,
@@ -1269,9 +1267,15 @@ pub(super) fn execute_cursor(
             }
             Cmd::Clear(idx) => {
                 if !queue.exec.render_disabled {
+                    let prep = guest.device.preparation();
                     let gate = queue
                         .exec
-                        .ensure_gate(cursor, &queue.work, &mut guest.device)?;
+                        .ensure_gate(cursor, &queue.work, &prep, |items| {
+                            guest
+                                .device
+                                .record_direct(|rec| rec.compare_predicates_batch(&items))
+                                .map_err(fault)
+                        })?;
                     let clear = list.clears[idx as usize];
                     let graphics = queue.exec.graphics.as_ref();
                     let aliases = guest.resources.aliases();
@@ -1470,7 +1474,7 @@ fn try_hoist_rp_prefix(
     start_op: usize,
     hoisted: &mut [bool],
     chunk: &mut super::prep_pool::PreparedChunk,
-    queue: &mut Queue,
+    record: &mut RecordState,
     prep: &nvn::Preparation,
     guest: &mut GuestDevice,
 ) -> Result<(), BootFault> {
@@ -1488,7 +1492,7 @@ fn try_hoist_rp_prefix(
                 break;
             }
             ChunkOp::SampleReset | ChunkOp::SampleReport(_) | ChunkOp::Timestamp { .. } => {}
-            ChunkOp::Barrier(_) | ChunkOp::MaybePublish => break,
+            ChunkOp::Compare(_) | ChunkOp::Barrier(_) | ChunkOp::MaybePublish => break,
         }
     }
     if !has_candidate {
@@ -1650,9 +1654,7 @@ fn try_hoist_rp_prefix(
                         Ok(())
                     })
                     .map_err(fault)?;
-                queue
-                    .exec
-                    .note_raw_write_cached(&prep, &guest.resources, *dst, len_u64);
+                record.note_raw_write_cached(&prep, &guest.resources, *dst, len_u64);
                 push_bounded_8(
                     &mut prior_guest_writes,
                     &mut prior_guest_write_min,
@@ -1693,247 +1695,38 @@ fn try_hoist_rp_prefix(
                     (*address, address.saturating_add(16)),
                 );
             }
-            ChunkOp::Barrier(_) | ChunkOp::MaybePublish => break,
+            ChunkOp::Compare(_) | ChunkOp::Barrier(_) | ChunkOp::MaybePublish => break,
         }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_draw_task(
-    draw: super::draw_args::Draw,
-    cursor: &Cursor,
-    device: &mut nvn::Device,
-    shaders: &guest_shaders::State,
-    scene_enabled: bool,
-    queue: &mut Queue,
-    submitter: &mut super::prep_pool::ChunkSubmitter<'_>,
-    draw_count: &mut usize,
-    ops: &mut Vec<ChunkOp>,
-    has_hoistable: &mut bool,
-) -> Result<bool, BootFault> {
-    let prep = device.preparation();
-    let gate = queue.exec.ensure_gate(cursor, &queue.work, device)?;
-    let sample_policy = if queue.samples.is_some() {
-        let skip = *queue
-            .exec
-            .next_sample_is_reset
-            .get_or_insert_with(|| scan_next_sample_is_reset(cursor, &queue.work));
-        if skip {
-            SamplePolicy::Skip
-        } else {
-            SamplePolicy::Precise
-        }
-    } else {
-        SamplePolicy::Skip
-    };
-
-    let indirect = matches!(
-        draw.command,
-        super::draw_args::Command::Indirect { .. } | super::draw_args::Command::MeshIndirect { .. }
-    );
-    *has_hoistable |= indirect;
-
-    let mesh = draw.topology.is_none();
-    let task_src = (mesh && queue.exec.graphics.geometry_mode() == Some(1))
-        .then(|| queue.exec.sources[6].as_ref())
-        .flatten()
-        .cloned();
-    let mesh_src = mesh
-        .then(|| queue.exec.sources[7].as_ref())
-        .flatten()
-        .cloned();
-    let vert_src = (!mesh)
-        .then(|| queue.exec.sources[0].as_ref())
-        .flatten()
-        .cloned();
-    let frag_src = queue.exec.sources[1].clone();
-    let initial = if task_src.is_some() { 6 } else { 7 };
-
-    let alpha_flags = (queue.exec.graphics.color().unwrap_or(COLOR) >> 12) & 15;
-    let alpha_test = !matches!(alpha_flags, 0 | 8);
-    let alpha_reference = queue
-        .exec
-        .graphics
-        .alpha_ref()
-        .unwrap_or_default()
-        .to_bits();
-    let mut base_words = queue.exec.pool_words(&prep)?;
-    base_words.flags = alpha_flags;
-    base_words.alpha_reference = alpha_reference;
-
-    let writes_global = [&vert_src, &frag_src, &task_src, &mesh_src]
-        .into_iter()
-        .flatten()
-        .any(|s| source_may_write_global(s));
-    let scene_stop = scene_enabled
-        && (frag_src
-            .as_ref()
-            .is_some_and(|s| shaders.has_scene_marker(s).unwrap_or(false))
-            || vert_src
-                .as_ref()
-                .is_some_and(|s| s.scene_postprocess_stage().is_ok_and(|p| p.is_some())));
-
-    let bindings = [
-        vert_src.is_some().then(|| queue.exec.bindings[0].clone()),
-        frag_src.is_some().then(|| queue.exec.bindings[1].clone()),
-        task_src.is_some().then(|| queue.exec.bindings[6].clone()),
-        mesh_src.is_some().then(|| queue.exec.bindings[7].clone()),
-    ];
-    let draw_idx = *draw_count;
-    *draw_count += 1;
-    submitter.push(DrawPrepTask {
-        draw,
-        graphics: queue.exec.graphics.clone(),
-        sources: [vert_src, frag_src, task_src, mesh_src],
-        bindings,
-        texture_pool: queue.exec.texture_pool.clone(),
-        base_words,
-        alpha_test,
-        initial,
-        mesh,
-    });
-    ops.push(ChunkOp::Draw {
-        draw_idx,
-        gate,
-        sample_policy,
-        indirect,
-    });
-    if writes_global {
-        queue.exec.invalidate_gates_all();
-    }
-    Ok(scene_stop)
-}
-
-fn execute_draw_chunk(
-    first_draw: super::draw_args::Draw,
-    modes: DeviceModes,
-    cursor: &mut Cursor,
+fn record_prefix(
+    prefix: discovery::Prefix,
+    admitted_prep: &nvn::Preparation,
+    record: &mut RecordState,
+    samples: Option<&nvn::Samples>,
     guest: &mut GuestDevice,
-    queue: &mut Queue,
-    deferred: &FastHashMap<u64, u64>,
     space: &SharedSpace,
 ) -> Result<Option<StepOutcome>, BootFault> {
-    let admitted_prep = guest.device.preparation().admit_mappings().map_err(fault)?;
-    let ctx = Arc::new(PrepBatchCtx {
-        shaders: guest.shaders.clone(),
-        render: guest.commands.render.clone(),
-        prep: admitted_prep.clone(),
-        read_owners: Arc::new(guest.resources.read_owners()?),
-        modes,
-        scene_enabled: guest.scene.is_some(),
-    });
-    let mut submitter = guest.commands.prep_pool.begin_chunk(ctx);
-    let mut draw_count = 0usize;
-    let mut ops = Vec::with_capacity(256);
-    let mut has_hoistable = false;
-    let mut stop_after_draw = push_draw_task(
-        first_draw,
-        cursor,
-        &mut guest.device,
-        &guest.shaders,
-        guest.scene.is_some(),
-        queue,
-        &mut submitter,
-        &mut draw_count,
-        &mut ops,
-        &mut has_hoistable,
-    )?;
-
-    while !stop_after_draw && draw_count < DRAW_WINDOW {
-        let Some((list_ref, cmd)) = cursor.peek_ref() else {
-            break;
-        };
-        if let Some(rp_boundary) = apply_state_cmd(list_ref, cmd, &mut queue.exec, deferred) {
-            cursor.advance();
-            if rp_boundary {
-                ops.push(ChunkOp::MaybePublish);
-            }
-            continue;
-        }
-        match cmd {
-            Cmd::CallList(idx) => {
-                let called = list_ref.lists[idx as usize].clone();
-                cursor.advance();
-                cursor.push_call(called);
-            }
-            Cmd::Draw(draw) => {
-                cursor.advance();
-                if !draw.empty() && !queue.exec.render_disabled {
-                    stop_after_draw = push_draw_task(
-                        draw,
-                        cursor,
-                        &mut guest.device,
-                        &guest.shaders,
-                        guest.scene.is_some(),
-                        queue,
-                        &mut submitter,
-                        &mut draw_count,
-                        &mut ops,
-                        &mut has_hoistable,
-                    )?;
-                }
-            }
-            Cmd::UploadUniform {
-                dst,
-                bytes_off,
-                len,
-            } => {
-                let list = (len != 0).then(|| list_ref.clone());
-                cursor.advance();
-                queue.exec.invalidate_gates_range(dst, u64::from(len));
-                if let Some(list) = list {
-                    has_hoistable = true;
-                    ops.push(ChunkOp::UploadUniform {
-                        dst,
-                        list,
-                        bytes_off,
-                        len,
-                    });
-                }
-            }
-            Cmd::Barrier(barrier) if !barrier.global_scope() => {
-                cursor.advance();
-                if barrier.guest_bits().unwrap_or(0) & (0x08 | 0x20) != 0 {
-                    queue.exec.invalidate_gates_all();
-                }
-                ops.push(ChunkOp::Barrier(barrier));
-            }
-            Cmd::CounterSamplesReset => {
-                cursor.advance();
-                queue.exec.next_sample_is_reset = None;
-                ops.push(ChunkOp::SampleReset);
-            }
-            Cmd::CounterSamplesReport(addr) => {
-                cursor.advance();
-                queue.exec.next_sample_is_reset = None;
-                queue.exec.invalidate_gates_range(addr, 16);
-                ops.push(ChunkOp::SampleReport(addr));
-            }
-            Cmd::CounterTimestamp { address, top } => {
-                cursor.advance();
-                queue.exec.invalidate_gates_range(address, 16);
-                ops.push(ChunkOp::Timestamp { address, top });
-            }
-            _ => break,
-        }
-    }
-
-    let mut prepared_chunk = submitter.finish(
-        &mut queue.exec.templates,
-        &mut queue.exec.cached_vertex_layout,
-        &mut queue.exec.rates,
-    );
-    // Predicate compares recorded during capture can close the preceding
-    // pass. Publish it before waiting for the first prepared draw.
-    if !guest.device.in_rp() {
-        maybe_publish_prefix(guest, false)?;
-    }
+    let discovery::Prefix {
+        ops,
+        prepared: mut prepared_chunk,
+        has_hoistable,
+        fault: discovery_fault,
+    } = prefix;
     let mut hoisted: SmallVec<[bool; 128]> = smallvec::smallvec![false; ops.len()];
-    let samples = queue.samples.clone();
-
     let mut op_idx = 0usize;
     while op_idx < ops.len() {
+        if let ChunkOp::Compare(items) = &ops[op_idx] {
+            guest
+                .device
+                .record_direct(|rec| rec.compare_predicates_batch(items))
+                .map_err(fault)?;
+            maybe_publish_prefix(guest, false)?;
+            op_idx += 1;
+            continue;
+        }
         if matches!(ops[op_idx], ChunkOp::MaybePublish) {
             maybe_publish_prefix(guest, true)?;
             op_idx += 1;
@@ -1959,8 +1752,8 @@ fn execute_draw_chunk(
             let has_composite = prepared.composite.is_some();
             let same_targets_as_prev = !has_origin
                 && guest.device.in_rp()
-                && queue.exec.last_targets.as_slice() == prepared.targets.as_slice()
-                && queue.exec.last_rate_id == prepared.rate_id;
+                && record.last_targets.as_slice() == prepared.targets.as_slice()
+                && record.last_rate_id == prepared.rate_id;
             let needs_special = (has_hoistable && !same_targets_as_prev && !has_origin)
                 || has_origin
                 || has_composite;
@@ -1973,8 +1766,8 @@ fn execute_draw_chunk(
                         op_idx,
                         &mut hoisted,
                         &mut prepared_chunk,
-                        queue,
-                        &admitted_prep,
+                        record,
+                        admitted_prep,
                         guest,
                     )?;
                 }
@@ -2014,7 +1807,7 @@ fn execute_draw_chunk(
                 guest
                     .device
                     .record_direct(|rec| {
-                        rec.set_samples(samples.as_ref());
+                        rec.set_samples(samples);
                         rec.set_predicate(gate.as_ref());
                         render::Cache::encode_draw(
                             prepared,
@@ -2028,9 +1821,9 @@ fn execute_draw_chunk(
                     })
                     .map_err(fault)?;
                 if !same_targets_as_prev {
-                    queue.exec.last_targets.clear();
-                    queue.exec.last_targets.extend_from_slice(&prepared.targets);
-                    queue.exec.last_rate_id = prepared.rate_id;
+                    record.last_targets.clear();
+                    record.last_targets.extend_from_slice(&prepared.targets);
+                    record.last_rate_id = prepared.rate_id;
                 }
 
                 if let Some(marker) = prepared_chunk.take_composite(draw_idx) {
@@ -2048,7 +1841,7 @@ fn execute_draw_chunk(
             }
         }
 
-        let prep = &admitted_prep;
+        let prep = admitted_prep;
         let dev = &mut guest.device;
         let resources = &guest.resources;
         let aliases = resources.aliases();
@@ -2068,15 +1861,15 @@ fn execute_draw_chunk(
                         };
                         let same_targets_as_prev = prepared.origin.is_none()
                             && rec.in_rp()
-                            && queue.exec.last_targets.as_slice() == prepared.targets.as_slice()
-                            && queue.exec.last_rate_id == prepared.rate_id;
+                            && record.last_targets.as_slice() == prepared.targets.as_slice()
+                            && record.last_rate_id == prepared.rate_id;
                         if (has_hoistable && !same_targets_as_prev && prepared.origin.is_none())
                             || prepared.origin.is_some()
                             || prepared.composite.is_some()
                         {
                             break;
                         }
-                        rec.set_samples(samples.as_ref());
+                        rec.set_samples(samples);
                         rec.set_predicate(gate.as_ref());
                         if let Err(e) = render::Cache::encode_draw(
                             prepared,
@@ -2089,9 +1882,9 @@ fn execute_draw_chunk(
                             return Ok(Err(e));
                         }
                         if !same_targets_as_prev {
-                            queue.exec.last_targets.clear();
-                            queue.exec.last_targets.extend_from_slice(&prepared.targets);
-                            queue.exec.last_rate_id = prepared.rate_id;
+                            record.last_targets.clear();
+                            record.last_targets.extend_from_slice(&prepared.targets);
+                            record.last_rate_id = prepared.rate_id;
                         }
                     }
                     ChunkOp::UploadUniform {
@@ -2110,12 +1903,7 @@ fn execute_draw_chunk(
                                 rec.upload_physical(slice, &bytes[pos..pos + n])?;
                                 pos += n;
                             }
-                            queue.exec.note_raw_write_cached(
-                                prep,
-                                resources,
-                                *dst,
-                                u64::from(*len),
-                            );
+                            record.note_raw_write_cached(prep, resources, *dst, u64::from(*len));
                         }
                     }
                     ChunkOp::Barrier(barrier) => {
@@ -2133,24 +1921,19 @@ fn execute_draw_chunk(
                     }
                     ChunkOp::SampleReport(addr) => {
                         if let Some(s) = &samples {
-                            if let Err(e) =
-                                queue.exec.record_sample_report_fast(prep, rec, s, *addr)
-                            {
+                            if let Err(e) = record.record_sample_report_fast(prep, rec, s, *addr) {
                                 return Ok(Err(e));
                             }
-                            queue.exec.note_raw_write_cached(prep, resources, *addr, 16);
+                            record.note_raw_write_cached(prep, resources, *addr, 16);
                         }
                     }
                     ChunkOp::Timestamp { address, top } => {
-                        if let Err(e) = queue.exec.record_timestamp_fast(prep, rec, *address, *top)
-                        {
+                        if let Err(e) = record.record_timestamp_fast(prep, rec, *address, *top) {
                             return Ok(Err(e));
                         }
-                        queue
-                            .exec
-                            .note_raw_write_cached(prep, resources, *address, 16);
+                        record.note_raw_write_cached(prep, resources, *address, 16);
                     }
-                    ChunkOp::MaybePublish => break,
+                    ChunkOp::Compare(_) | ChunkOp::MaybePublish => break,
                 }
                 op_idx += 1;
             }
@@ -2160,7 +1943,9 @@ fn execute_draw_chunk(
     }
 
     super::offload_drop((prepared_chunk, ops));
-    maybe_publish_prefix(guest, false)?;
+    if let Some(err) = discovery_fault {
+        return Err(err);
+    }
     Ok(None)
 }
 

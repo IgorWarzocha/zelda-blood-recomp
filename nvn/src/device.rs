@@ -263,14 +263,6 @@ impl Device {
         self.submitter.record_raw(prep, |rec| f(prep, rec))
     }
 
-    /// Record commands with predicate comparison admission access.
-    pub fn record_with_predicate<T>(
-        &mut self,
-        f: impl FnOnce(&mut DirectRecorder<'_>, &mut crate::predicate::Admission) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        self.submitter.with_recorder(&self.preparation, f)
-    }
-
     /// Flush open primary command buffer (or empty wait batch) to `vkQueueSubmit2` and return receipt.
     pub fn flush_direct(&mut self) -> Result<Submission, Error> {
         if let Some(sub) = self.submitter.flush(&self.preparation)? {

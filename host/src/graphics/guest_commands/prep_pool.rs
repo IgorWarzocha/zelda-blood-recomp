@@ -70,6 +70,7 @@ struct PoolQueue {
 }
 
 pub(super) struct DrawPrepPool {
+    pub discovery: rayon_core::ThreadPool,
     shared: Arc<(Mutex<PoolQueue>, Condvar)>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -86,7 +87,16 @@ impl Default for DrawPrepPool {
                 .expect("spawn nvn-prep worker");
             workers.push(handle);
         }
-        Self { shared, workers }
+        let discovery = rayon_core::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "nvn-discovery".into())
+            .build()
+            .expect("spawn nvn-discovery worker");
+        Self {
+            discovery,
+            shared,
+            workers,
+        }
     }
 }
 

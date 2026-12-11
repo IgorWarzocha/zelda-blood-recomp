@@ -10,7 +10,7 @@ use crate::{
     device::texture_lane::{AcquiredSeed, claim_seed},
     draw::DynamicStateCache,
     event, fault,
-    predicate::{self, Gate},
+    predicate::Gate,
     timeline::{Timeline, VerdictSlot},
     timestamp,
 };
@@ -70,7 +70,6 @@ pub(crate) struct DirectSubmitter {
     queries: DirectQueries,
     submitted: u64,
     pub(crate) events: Arc<event::Engine>,
-    pub(crate) predicates: predicate::Admission,
     pub(crate) timestamp_engine: Option<Arc<timestamp::Engine>>,
     pub(crate) clock: Option<timestamp::Clock>,
     faults: fault::Faults,
@@ -104,7 +103,6 @@ impl DirectSubmitter {
             queries: DirectQueries::default(),
             submitted: 0,
             events,
-            predicates: predicate::Admission::default(),
             timestamp_engine: None,
             clock: None,
             faults: fault::Faults::default(),
@@ -300,10 +298,10 @@ impl DirectSubmitter {
         }
     }
 
-    pub(crate) fn with_recorder<T>(
+    pub(crate) fn record_raw<T>(
         &mut self,
         preparation: &Preparation,
-        f: impl FnOnce(&mut DirectRecorder<'_>, &mut predicate::Admission) -> Result<T, Error>,
+        f: impl FnOnce(&mut DirectRecorder<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.timeline.check_alive()?;
         let _ = self.begin_open()?;
@@ -328,18 +326,10 @@ impl DirectSubmitter {
             Some(&self.events),
             self.timestamp_engine.as_ref(),
         );
-        let result = f(&mut recorder, &mut self.predicates);
+        let result = f(&mut recorder);
         open.has_ops = true;
         open.active_predicate = None;
         result
-    }
-
-    pub(crate) fn record_raw<T>(
-        &mut self,
-        preparation: &Preparation,
-        f: impl FnOnce(&mut DirectRecorder<'_>) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        self.with_recorder(preparation, |r, _| f(r))
     }
 
     pub(crate) fn add_wait(&mut self, semaphore: vk::Semaphore, value: u64, stages: P) {

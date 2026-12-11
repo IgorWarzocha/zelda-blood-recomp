@@ -100,6 +100,7 @@ pub(super) struct Queue {
     pub command_bytes: u64,
     pub control_bytes: u64,
     pub exec: ExecState,
+    pub record: executor::RecordState,
     pub work: VecDeque<Work>,
 }
 
@@ -525,6 +526,7 @@ pub(super) fn invoke(
                     command_bytes: 0,
                     control_bytes: 0,
                     exec: ExecState::default(),
+                    record: executor::RecordState::default(),
                     work: VecDeque::new(),
                 },
             );

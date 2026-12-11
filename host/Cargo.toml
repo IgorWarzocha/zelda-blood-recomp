@@ -28,3 +28,4 @@ rt-module = { path = "../rt-module" }
 shader = { path = "../shader" }
 shader-prep = { path = "../shader-prep" }
 smallvec = "1"
+rayon-core = "1.13"

@@ -148,14 +148,8 @@ mod values {
         }
     }
 }
-#[derive(Clone)]
-pub enum PredicateOperand {
-    Immediate(u64),
-    Device(PhysicalSlice),
-}
-
-/// Only ordered Device admission leases new result words. Recorders and
-/// retired programs keep individual result buffers and the executable only.
+/// The queue's command walker leases words in order. The recorder and
+/// in-flight submissions retain individual buffers, never the allocator.
 #[derive(Default)]
 pub struct Admission {
     values: values::Arena,
@@ -195,23 +189,34 @@ impl Gate {
     }
 }
 
-pub(crate) struct Comparison {
+pub struct Comparison {
     pub(crate) gate: Arc<Gate>,
-    // Original admitted native operands: mask, first, second, result address.
-    // Original slices retain mapping incarnations and private upload owners.
     words: [u64; 4],
-    reads: [Option<PhysicalSlice>; 2],
+    reads: [PhysicalSlice; 2],
 }
 
 impl Admission {
-    pub(crate) fn compare(
+    pub fn compare(
         &mut self,
-        ctx: &Arc<Context>,
-        operands: [PredicateOperand; 2],
+        prep: &crate::Preparation,
+        reads: [PhysicalSlice; 2],
         not_equal: bool,
     ) -> Result<Comparison, Error> {
+        let ctx = prep.context();
+        for slice in &reads {
+            if slice.size() != 8 || slice.address() % 8 != 0 {
+                return Err(Error::Invalid("unaligned render predicate operand"));
+            }
+            if !Arc::ptr_eq(ctx, &slice.span.buffer.ctx) {
+                return Err(Error::WrongDevice);
+            }
+            if !slice.mappings_current() {
+                return Err(Error::StaleMapping);
+            }
+        }
         let engine = match &self.engine {
-            Some(engine) => engine.clone(),
+            Some(engine) if Arc::ptr_eq(&engine.ctx, ctx) => engine.clone(),
+            Some(_) => return Err(Error::WrongDevice),
             None => {
                 let engine = Arc::new(Engine::new(ctx)?);
                 self.engine = Some(engine.clone());
@@ -231,28 +236,12 @@ impl Admission {
             },
         });
         let address = gate.read.span.buffer.address + gate.read.span.offset;
-        let mut words = [u64::from(not_equal) << 2, 0, 0, address];
-        let mut reads = [None, None];
-        for (index, operand) in operands.into_iter().enumerate() {
-            words[index + 1] = match operand {
-                PredicateOperand::Immediate(value) => value,
-                PredicateOperand::Device(slice) => {
-                    if slice.size() != 8 || slice.address() % 8 != 0 {
-                        return Err(Error::Invalid("unaligned render predicate operand"));
-                    }
-                    if !Arc::ptr_eq(ctx, &slice.span.buffer.ctx) {
-                        return Err(Error::WrongDevice);
-                    }
-                    if !slice.mappings_current() {
-                        return Err(Error::StaleMapping);
-                    }
-                    words[0] |= 1 << index;
-                    let address = slice.address();
-                    reads[index] = Some(slice);
-                    address
-                }
-            };
-        }
+        let words = [
+            3 | (u64::from(not_equal) << 2),
+            reads[0].address(),
+            reads[1].address(),
+            address,
+        ];
         Ok(Comparison { gate, words, reads })
     }
 }
@@ -352,19 +341,21 @@ impl Comparison {
         &self.gate().engine
     }
 
-    pub(crate) fn batchable(&self) -> bool {
-        true
+    pub(crate) fn context(&self) -> &Arc<Context> {
+        &self.engine().ctx
     }
 
+    pub fn result_gate(&self) -> Arc<Gate> {
+        self.gate.clone()
+    }
     pub(crate) fn table_words(&self, mirror: u64) -> [u64; 8] {
         let [mask, first, second, dst] = self.words;
         [4, mask, first, second, dst, mirror, 0, 0]
     }
 
     pub(crate) fn reads(&self) -> impl Iterator<Item = &Span> {
-        self.reads.iter().flatten().map(|slice| &slice.span)
+        self.reads.iter().map(|slice| &slice.span)
     }
-
     pub(crate) fn result(&self) -> &Span {
         &self.gate().read.span
     }

@@ -2379,16 +2379,16 @@ impl<'a> DirectRecorder<'a> {
 
     pub fn compare_predicates_batch(
         &mut self,
-        admission: &mut predicate::Admission,
-        items: Vec<([predicate::PredicateOperand; 2], bool, u64)>,
-    ) -> Result<SmallVec<[Arc<Gate>; 16]>, Error> {
-        if items.is_empty() {
-            return Ok(SmallVec::new());
-        }
-        let mut comparisons: SmallVec<[predicate::Comparison; 16]> =
-            SmallVec::with_capacity(items.len());
-        for (operands, not_equal, _) in items {
-            comparisons.push(admission.compare(&self.ctx, operands, not_equal)?);
+        comparisons: &[predicate::Comparison],
+    ) -> Result<(), Error> {
+        let Some(first) = comparisons.first() else {
+            return Ok(());
+        };
+        if comparisons
+            .iter()
+            .any(|c| !Arc::ptr_eq(&self.ctx, c.context()))
+        {
+            return Err(Error::WrongDevice);
         }
         let needs_query_flush = self.queries.has_pending_reports()
             && comparisons
@@ -2409,10 +2409,9 @@ impl<'a> DirectRecorder<'a> {
         let mut result_spans: SmallVec<[Span; 4]> = SmallVec::new();
         let mut read_spans: SmallVec<[Span; 16]> = SmallVec::new();
         let mut unique_read_bufs: SmallVec<[&Arc<Buffer>; 4]> = SmallVec::new();
-        let all_batchable = comparisons.iter().all(|c| c.batchable());
-        if all_batchable {
+        {
             let mut raw_reads: Vec<(u16, u64, u64)> = Vec::with_capacity(comparisons.len() * 2);
-            for c in &comparisons {
+            for c in comparisons {
                 let res = c.result();
                 if let Some(last) = result_spans.last_mut()
                     && Arc::ptr_eq(&last.buffer, &res.buffer)
@@ -2468,17 +2467,8 @@ impl<'a> DirectRecorder<'a> {
                     add(s, rd_scope);
                 }
             });
-        } else {
-            self.barriers.buffer_batch(self.cmd, |add| {
-                for c in &comparisons {
-                    add(c.result(), c.result_scope());
-                    for r in c.reads() {
-                        add(r, c.read_scope());
-                    }
-                }
-            });
         }
-        if comparisons.len() > 1 && all_batchable {
+        if comparisons.len() > 1 {
             let engine = comparisons[0].engine().clone();
             let table = engine.batch_data(comparisons.iter().map(|c| c.table_words(0)))?;
             engine.record_batch(
@@ -2488,60 +2478,27 @@ impl<'a> DirectRecorder<'a> {
             );
             self.retained.retain_buffer(&table.buffer);
         } else {
-            for c in &comparisons {
-                c.record(self.cmd);
-            }
+            first.record(self.cmd);
         }
         let mut pub_barriers = SmallVec::new();
-        if all_batchable {
-            let pub_scope = comparisons[0].gate().read().scope;
-            for s in &result_spans {
-                self.barriers
-                    .read_only_span(s, pub_scope, &mut pub_barriers);
-            }
-        } else {
-            for c in &comparisons {
-                let read = c.gate().read();
-                self.barriers
-                    .read_only_span(&read.span, read.scope, &mut pub_barriers);
-            }
+        let pub_scope = first.gate().read().scope;
+        for s in &result_spans {
+            self.barriers
+                .read_only_span(s, pub_scope, &mut pub_barriers);
         }
         self.barriers.emit_buffer_barriers(self.cmd, &pub_barriers);
         *self.resident_heap_bound = None;
-        if all_batchable {
-            for buf in &unique_read_bufs {
-                self.retained.retain_buffer(buf);
-            }
-            for s in &result_spans {
-                self.retained.retain_buffer(&s.buffer);
-            }
+        for buf in unique_read_bufs {
+            self.retained.retain_buffer(buf);
         }
-        drop(unique_read_bufs);
-        let mut gates = SmallVec::with_capacity(comparisons.len());
+        for s in &result_spans {
+            self.retained.retain_buffer(&s.buffer);
+        }
         for c in comparisons {
-            if !all_batchable {
-                for r in c.reads() {
-                    self.retained.retain_buffer(&r.buffer);
-                }
-                self.retained.retain_buffer(&c.result().buffer);
-            }
             self.retained.retain_gate(&c.gate);
-            gates.push(c.gate);
         }
         self.stats.compare_batches += 1;
-        self.stats.compare_items += gates.len() as u32;
-        Ok(gates)
-    }
-
-    pub fn compare_predicate(
-        &mut self,
-        admission: &mut predicate::Admission,
-        operands: [predicate::PredicateOperand; 2],
-        not_equal: bool,
-        guest_address: u64,
-    ) -> Result<Arc<Gate>, Error> {
-        let mut gates =
-            self.compare_predicates_batch(admission, vec![(operands, not_equal, guest_address)])?;
-        Ok(gates.pop().unwrap())
+        self.stats.compare_items += comparisons.len() as u32;
+        Ok(())
     }
 }
