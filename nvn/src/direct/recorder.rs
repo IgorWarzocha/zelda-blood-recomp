@@ -2067,7 +2067,9 @@ impl<'a> DirectRecorder<'a> {
         if !samples.valid_on(&self.ctx) {
             return Err(Error::WrongDevice);
         }
-        let dst = dst.slice(0, 16)?;
+        if dst.size() != 16 {
+            return Err(Error::Invalid("expected a 16-byte NVN report destination"));
+        }
         if dst.address() % 16 != 0 {
             return Err(Error::Invalid("unaligned NVN timestamp record"));
         }
@@ -2089,7 +2091,7 @@ impl<'a> DirectRecorder<'a> {
             samples,
             &dst.span,
         )?;
-        self.retained.retain_slice_buffer(&dst);
+        self.retained.retain_slice_buffer(dst);
         Ok(())
     }
 
@@ -2097,88 +2099,19 @@ impl<'a> DirectRecorder<'a> {
         let Some(engine) = self.timestamp_engine else {
             return Err(Error::Invalid("NVN timestamp clock not installed"));
         };
-        let dst = dst.slice(0, 16)?;
+        if dst.size() != 16 {
+            return Err(Error::Invalid("expected a 16-byte NVN report destination"));
+        }
         if dst.address() % 16 != 0 {
             return Err(Error::Invalid("unaligned NVN timestamp record"));
         }
         if self.queries.should_flush_before_append(&self.ctx, 1, true) {
             self.flush_pending_queries()?;
         }
-        self.queries.queue_timestamp_report_ref(
-            self.cmd,
-            engine,
-            &dst.span.buffer,
-            dst.span.offset,
-            dst.span.len,
-            top,
-        )?;
-        self.retained.retain_slice_buffer(&dst);
-        Ok(())
-    }
-
-    pub fn sample_report_span(
-        &mut self,
-        samples: &Samples,
-        span: &crate::BindingSpan,
-        guest: u64,
-    ) -> Result<bool, Error> {
-        let Some((buf, offset)) = span.resolve_span_ref(self.preparation, guest, 16) else {
-            return Ok(false);
-        };
-        if !samples.valid_on(&self.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        let addr = buf.address + offset;
-        if addr % 16 != 0 {
-            return Err(Error::Invalid("unaligned NVN timestamp record"));
-        }
-        let w = samples.words();
-        if w.buffer.handle == buf.handle && w.offset < offset + 16 && offset < w.offset + w.len {
-            return Err(Error::Invalid("overlapping sample report destination"));
-        }
-        let extra =
-            self.queries.pending_sample_count(samples) + usize::from(self.ctx.timestamps.is_some());
-        if self
-            .queries
-            .should_flush_before_append(&self.ctx, extra, self.ctx.timestamps.is_some())
-        {
-            self.flush_pending_queries()?;
-        }
-        self.queries.queue_sample_report_ref(
-            &self.ctx,
-            self.cmd,
-            samples.engine(),
-            samples,
-            buf,
-            offset,
-            16,
-        )?;
-        self.retained.retain_buffer(buf);
-        Ok(true)
-    }
-
-    pub fn report_timestamp_span(
-        &mut self,
-        span: &crate::BindingSpan,
-        guest: u64,
-        top: bool,
-    ) -> Result<bool, Error> {
-        let Some((buf, offset)) = span.resolve_span_ref(self.preparation, guest, 16) else {
-            return Ok(false);
-        };
-        let Some(engine) = self.timestamp_engine else {
-            return Err(Error::Invalid("NVN timestamp clock not installed"));
-        };
-        if (buf.address + offset) % 16 != 0 {
-            return Err(Error::Invalid("unaligned NVN timestamp record"));
-        }
-        if self.queries.should_flush_before_append(&self.ctx, 1, true) {
-            self.flush_pending_queries()?;
-        }
         self.queries
-            .queue_timestamp_report_ref(self.cmd, engine, buf, offset, 16, top)?;
-        self.retained.retain_buffer(buf);
-        Ok(true)
+            .queue_timestamp_report(self.cmd, engine, &dst.span, top)?;
+        self.retained.retain_slice_buffer(dst);
+        Ok(())
     }
 
     pub fn capture_scene(&mut self, frame: &crate::scene::SceneFrame) -> Result<(), Error> {

@@ -63,7 +63,6 @@ pub(super) struct ExecState {
 
 #[derive(Default)]
 pub(super) struct RecordState {
-    span_cache: SmallVec<[nvn::BindingSpan; 4]>,
     raw_write_pool_cache: SmallVec<[RawWritePoolCache; 2]>,
     last_targets: SmallVec<[u64; 10]>,
     last_rate_id: u64,
@@ -242,50 +241,6 @@ fn resolve_binding(
 }
 
 impl RecordState {
-    fn record_sample_report_fast(
-        &mut self,
-        prep: &nvn::Preparation,
-        rec: &mut nvn::direct::DirectRecorder<'_>,
-        samples: &nvn::Samples,
-        addr: u64,
-    ) -> Result<(), BootFault> {
-        for i in 0..self.span_cache.len() {
-            if rec
-                .sample_report_span(samples, &self.span_cache[i], addr)
-                .map_err(fault)?
-            {
-                if i != 0 {
-                    self.span_cache[..=i].rotate_right(1);
-                }
-                return Ok(());
-            }
-        }
-        let dst = resolve_binding(&mut self.span_cache, prep, addr, 16)?;
-        rec.sample_report(samples, &dst).map_err(fault)
-    }
-
-    fn record_timestamp_fast(
-        &mut self,
-        prep: &nvn::Preparation,
-        rec: &mut nvn::direct::DirectRecorder<'_>,
-        addr: u64,
-        top: bool,
-    ) -> Result<(), BootFault> {
-        for i in 0..self.span_cache.len() {
-            if rec
-                .report_timestamp_span(&self.span_cache[i], addr, top)
-                .map_err(fault)?
-            {
-                if i != 0 {
-                    self.span_cache[..=i].rotate_right(1);
-                }
-                return Ok(());
-            }
-        }
-        let dst = resolve_binding(&mut self.span_cache, prep, addr, 16)?;
-        rec.report_timestamp(&dst, top).map_err(fault)
-    }
-
     fn note_raw_write_cached(
         &mut self,
         prep: &nvn::Preparation,
@@ -920,13 +875,10 @@ fn exec_sample_report(
 ) -> Result<(), BootFault> {
     if let Some(samples) = &queue.samples {
         let prep = guest.device.preparation();
-        let exec = &mut queue.record;
+        let dst = resolve_binding(&mut queue.exec.span_cache, &prep, addr, 16)?;
         guest
             .device
-            .record_direct(|rec| {
-                exec.record_sample_report_fast(&prep, rec, samples, addr)
-                    .map_err(|e| nvn::Error::Loader(format!("{e:?}")))
-            })
+            .record_direct(|rec| rec.sample_report(samples, &dst))
             .map_err(fault)?;
         queue
             .record
@@ -942,13 +894,10 @@ fn exec_timestamp(
     guest: &mut GuestDevice,
 ) -> Result<(), BootFault> {
     let prep = guest.device.preparation();
-    let exec = &mut queue.record;
+    let dst = resolve_binding(&mut queue.exec.span_cache, &prep, address, 16)?;
     guest
         .device
-        .record_direct(|rec| {
-            exec.record_timestamp_fast(&prep, rec, address, top)
-                .map_err(|e| nvn::Error::Loader(format!("{e:?}")))
-        })
+        .record_direct(|rec| rec.report_timestamp(&dst, top))
         .map_err(fault)?;
     queue
         .record

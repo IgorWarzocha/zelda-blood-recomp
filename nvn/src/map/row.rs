@@ -114,25 +114,4 @@ impl BindingSpan {
             Geometry::Run(run) => run.slice.slice(guest - run.start, size).ok(),
         }
     }
-
-    pub(crate) fn resolve_span_ref(
-        &self,
-        device: &Preparation,
-        guest: u64,
-        size: u64,
-    ) -> Option<(&Arc<crate::allocation::Buffer>, u64)> {
-        if size == 0
-            || guest < self.start()
-            || guest.checked_add(size)? > self.end()
-            || !self.current(device)
-        {
-            return None;
-        }
-        Some(match &self.0 {
-            Geometry::Row(row) => (&row.buffer.buffer, row.buffer.offset + (guest - row.start)),
-            Geometry::Run(run) => {
-                (&run.slice.span.buffer, run.slice.span.offset + (guest - run.start))
-            }
-        })
-    }
 }
