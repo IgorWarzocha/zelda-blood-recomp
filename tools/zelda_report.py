@@ -502,6 +502,17 @@ def compare_text(a, b, force=False):
         lines.insert(0, "RESULT NOT COMPARABLE: " + ("candidate" if b["result"] == "FAILED" else "baseline")
                      + " run FAILED (" + "; ".join((b if b["result"] == "FAILED" else a)["reasons"]) + ")")
         return "\n".join(lines), False
+    # The pan releases on a one-second heartbeat. Identical input settings can
+    # leave the camera facing a different scene for the entire clean window.
+    ta, tb = a.get("trace") or {}, b.get("trace") or {}
+    if (a["pan"]["executed"] and b["pan"]["executed"]
+            and "min_draws" in ta and "min_draws" in tb
+            and max(ta["min_draws"], tb["min_draws"]) > min(ta["max_draws"], tb["max_draws"])):
+        reason = (f"post-pan draws/frame do not overlap: {ta['min_draws']}–{ta['max_draws']} vs "
+                  f"{tb['min_draws']}–{tb['max_draws']}. Check the camera with zelda look.")
+        if not force:
+            return "\n".join(["RESULT NOT COMPARABLE: " + reason, *lines]), False
+        lines.append("WARNING  " + reason)
     if fa.get("mean") and fb.get("mean"):
         delta = fb["mean"] - fa["mean"]
         verdict = ("no significant FPS change" if noise is not None and abs(delta) <= noise
@@ -515,7 +526,6 @@ def compare_text(a, b, force=False):
     ga, gb = a.get("gpu") or {}, b.get("gpu") or {}
     row("GPU gfx busy", ga.get("busy_ms_f"), gb.get("busy_ms_f"), "ms/f", "lower", threshold=3)
     row("GPU util", (ga.get("util") or 0) * 100 or None, (gb.get("util") or 0) * 100 or None, "%")
-    ta, tb = a.get("trace") or {}, b.get("trace") or {}
     row("trace nvn GPU idle", ta.get("gpu_idle_ms_f"), tb.get("gpu_idle_ms_f"), "ms/f")
     row("trace p90 frame", ta.get("p90_ms"), tb.get("p90_ms"), "ms")
     row("batches / frame", ta.get("batches_f"), tb.get("batches_f"), "")

@@ -175,6 +175,7 @@ def frame_summary(rows):
     if not rows:
         return {}
     ms = sorted(r["ms"] for r in rows)
+    draws = [r["draws"] for r in rows]
     busy = [r["gpu_busy_ms"] for r in rows if r["gpu_busy_ms"] is not None]
     waits = {}
     for row in rows:
@@ -185,7 +186,7 @@ def frame_summary(rows):
                p90_ms=ms[min(len(ms) - 1, int(len(ms) * 0.9))], max_ms=ms[-1],
                fps=1000.0 * len(rows) / sum(ms),
                batches_f=statistics.fmean(r["batches"] for r in rows),
-               draws_f=statistics.fmean(r["draws"] for r in rows),
+               draws_f=statistics.fmean(draws), min_draws=min(draws), max_draws=max(draws),
                waits_ms_f=dict(sorted(waits.items(), key=lambda kv: -kv[1])[:6]))
     if busy:
         out["gpu_busy_ms_f"] = statistics.fmean(busy)
