@@ -33,7 +33,7 @@ impl Store {
     }
 
     fn open(&self) -> io::Result<Mutex<Connection>> {
-        let db = if self.read_only {
+        let mut db = if self.read_only {
             // Opening the merged path RW would copy the lower DB into the upper.
             fs::metadata(&self.path)?;
             Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -60,22 +60,42 @@ impl Store {
         {
             prune_old_identities(parent, active);
         }
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=FULL;
-             CREATE TABLE IF NOT EXISTS bucket (
+        Self::init_schema(&mut db).map_err(io::Error::other)?;
+        Ok(Mutex::new(db))
+    }
+
+    fn init_schema(db: &mut Connection) -> rusqlite::Result<()> {
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The old domain cascade checked every member against the multi-GiB
+        // bucket tree on a single live shader replacement. Keep the exact
+        // reverse index, but retire stale links only at offline seal.
+        let migrate = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('member'))",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if migrate {
+            tx.execute_batch(
+                "DROP TRIGGER IF EXISTS bucket_replaced;
+                 DROP TRIGGER IF EXISTS bucket_removed;
+                 DROP INDEX IF EXISTS member_domain;
+                 ALTER TABLE member RENAME TO previous_member;",
+            )?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS bucket (
                  key BLOB PRIMARY KEY NOT NULL CHECK (length(key) = 32),
                  checksum INTEGER NOT NULL,
                  payload BLOB NOT NULL
              ) WITHOUT ROWID;
-             PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS domain (
                  key BLOB PRIMARY KEY NOT NULL CHECK (length(key) = 32),
                  hits INTEGER NOT NULL CHECK (hits > 0)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS member (
-                 bucket_key BLOB NOT NULL REFERENCES bucket(key),
-                 domain_key BLOB NOT NULL REFERENCES domain(key) ON DELETE CASCADE,
+                 bucket_key BLOB NOT NULL,
+                 domain_key BLOB NOT NULL,
                  PRIMARY KEY (bucket_key, domain_key)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS member_domain ON member (domain_key);
@@ -89,9 +109,14 @@ impl Store {
                      SELECT domain_key FROM member WHERE bucket_key = OLD.key
                  );
              END;",
-        )
-        .map_err(io::Error::other)?;
-        Ok(Mutex::new(db))
+        )?;
+        if migrate {
+            tx.execute_batch(
+                "INSERT INTO member SELECT bucket_key, domain_key FROM previous_member;
+                 DROP TABLE previous_member;",
+            )?;
+        }
+        tx.commit()
     }
 
     fn db(&self) -> io::Result<std::sync::MutexGuard<'_, Connection>> {
@@ -191,6 +216,15 @@ impl Store {
             .map_err(io::Error::other)?;
         tx.execute("DELETE FROM domain WHERE key = ?1", [domain.as_slice()])
             .map_err(io::Error::other)?;
+        // Only the domain row grants reuse. Remove old links before
+        // republishing, along with links invalidated by other bucket edits.
+        tx.execute(
+            "DELETE FROM member WHERE domain_key IN (
+                 SELECT domain_key FROM member EXCEPT SELECT key FROM domain
+             )",
+            [],
+        )
+        .map_err(io::Error::other)?;
         let hits = i64::try_from(hits).map_err(io::Error::other)?;
         tx.execute(
             "INSERT INTO domain VALUES (?1, ?2)",
