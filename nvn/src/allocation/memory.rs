@@ -21,7 +21,7 @@ enum Backing {
     /// `_chunk` drops BEFORE `_pool_pin` so `vkFreeMemory` runs before unpinning.
     HostImported {
         _chunk: Arc<super::host_import::HostImportChunk>,
-        _pool_pin: Arc<dyn std::any::Any + Send + Sync>,
+        _pool_pin: memory::HostImportLease,
     },
     /// Sparse demand-chunked `VK_EXT_external_memory_dma_buf` pool backing (`VK_BUFFER_CREATE_SPARSE_BINDING_BIT`).
     /// `sparse` owns the `vk::Buffer`, bound chunks, `memfd` pin, and `Shared` owner in strict drop order.
@@ -96,16 +96,14 @@ impl Memory {
     pub(super) fn host_imported(
         ctx: &Context,
         chunk: Arc<super::host_import::HostImportChunk>,
-        pool_pin: Arc<dyn std::any::Any + Send + Sync>,
-        canonical_ptr: NonNull<u8>,
-        bytes: u64,
+        pool_pin: memory::HostImportLease,
     ) -> Self {
         let flags = chunk.flags();
         Self {
-            bytes,
+            bytes: pool_pin.size(),
             host_cached: flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
             flags,
-            mapped: Some(canonical_ptr.as_ptr() as usize),
+            mapped: Some(pool_pin.canonical_ptr().as_ptr() as usize),
             backing: Backing::HostImported {
                 _chunk: chunk,
                 _pool_pin: pool_pin,

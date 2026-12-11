@@ -16,7 +16,8 @@ const MFD_CLOEXEC: u32 = 1;
 const MFD_ALLOW_SEALING: u32 = 2;
 const F_ADD_SEALS: c_int = 1033;
 const F_SEAL_SHRINK: c_int = 2;
-const DISCARD_CHUNK_SIZE: u64 = 8 << 20;
+// Trade DMA-BUF list length at every submission against pinning unused holes.
+pub(super) const EXPORT_BYTES: u64 = 16 << 20;
 unsafe extern "C" {
     fn memfd_create(name: *const u8, flags: u32) -> c_int;
     fn ftruncate(fd: c_int, length: i64) -> c_int;
@@ -28,8 +29,7 @@ pub(super) struct Shared {
     fd: File,
     canonical: u64,
     len: u64,
-    chunk_discard_epochs: Arc<[AtomicU64]>,
-    chunk_live_exports: Arc<[AtomicUsize]>,
+    exports: Box<[Mutex<usize>]>,
     pin_count: AtomicUsize,
     next_pin: AtomicU64,
     pins: Mutex<Vec<(u64, u64, u64)>>,
@@ -39,8 +39,20 @@ pub(super) struct Shared {
 /// Dropping this lease never locks `AddressSpace`, avoiding lock inversions when
 /// GPU allocations retire, while keeping `canonical` mapped until `Arc<Shared>` drops.
 pub(super) struct SharedPinLease {
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     id: u64,
+}
+
+/// Held by the imported memory itself, independently of any one pool pin.
+struct Export {
+    shared: Arc<Shared>,
+    index: usize,
+}
+
+impl Drop for Export {
+    fn drop(&mut self) {
+        *self.shared.exports[self.index].lock().unwrap() -= 1;
+    }
 }
 
 impl Drop for SharedPinLease {
@@ -95,21 +107,13 @@ impl Shared {
             unsafe { munmap(view, len as usize) };
             return Err(error);
         }
-        let chunks = len.div_ceil(DISCARD_CHUNK_SIZE) as usize;
-        let chunk_discard_epochs: Arc<[AtomicU64]> = (0..chunks)
-            .map(|_| AtomicU64::new(0))
-            .collect::<Vec<_>>()
-            .into();
-        let chunk_live_exports: Arc<[AtomicUsize]> = (0..chunks)
-            .map(|_| AtomicUsize::new(0))
-            .collect::<Vec<_>>()
-            .into();
         Ok(Arc::new(Self {
             fd,
             canonical: view as u64,
             len,
-            chunk_discard_epochs,
-            chunk_live_exports,
+            exports: (0..len.div_ceil(EXPORT_BYTES))
+                .map(|_| Mutex::new(0))
+                .collect(),
             pin_count: AtomicUsize::new(0),
             next_pin: AtomicU64::new(1),
             pins: Mutex::new(Vec::new()),
@@ -124,12 +128,17 @@ impl Shared {
         self.len
     }
 
-    pub fn chunk_discard_epochs(&self) -> Arc<[AtomicU64]> {
-        self.chunk_discard_epochs.clone()
-    }
-
-    pub fn chunk_live_exports(&self) -> Arc<[AtomicUsize]> {
-        self.chunk_live_exports.clone()
+    pub(super) fn export(
+        self: &Arc<Self>,
+        index: usize,
+    ) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        // Serialize only with hole punching, never with a Vulkan call. A live
+        // export excludes physical replacement through vkFreeMemory.
+        *self.exports.get(index)?.lock().unwrap() += 1;
+        Some(Arc::new(Export {
+            shared: self.clone(),
+            index,
+        }))
     }
 
     pub fn address(&self, offset: u64) -> u64 {
@@ -165,75 +174,22 @@ impl Shared {
     /// chunks; chunks with live DMA-BUF exports stay resident and zero in-place
     /// so physical pages pinned by udmabuf are not orphaned and duplicated.
     pub fn discard(&self, offset: u64, len: u64) -> io::Result<()> {
-        if len == 0 {
-            return Ok(());
-        }
-        if self.chunk_discard_epochs.is_empty() {
-            if unsafe { fallocate(self.fd(), 3, offset as i64, len as i64) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            return Ok(());
-        }
-        struct OddEpochGuard<'a>(&'a AtomicU64);
-        impl Drop for OddEpochGuard<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Release);
-            }
-        }
         let end = offset.saturating_add(len).min(self.len);
-        if end <= offset {
-            return Ok(());
-        }
-        let max_idx = self.chunk_discard_epochs.len() - 1;
-        let first = ((offset / DISCARD_CHUNK_SIZE) as usize).min(max_idx);
-        let last = (((end - 1) / DISCARD_CHUNK_SIZE) as usize).min(max_idx);
-        for chunk_idx in first..=last {
-            let chunk_lo = (chunk_idx as u64) * DISCARD_CHUNK_SIZE;
-            let chunk_hi = chunk_lo + DISCARD_CHUNK_SIZE;
-            let seg_lo = chunk_lo.max(offset);
-            let seg_hi = chunk_hi.min(end);
-            if seg_hi <= seg_lo {
-                continue;
-            }
-            let seg_len = seg_hi - seg_lo;
-            if self.chunk_live_exports[chunk_idx].load(Ordering::Acquire) != 0 {
+        let mut lo = offset;
+        while lo < end {
+            let index = lo / EXPORT_BYTES;
+            let hi = ((index + 1) * EXPORT_BYTES).min(end);
+            let exports = self.exports[index as usize].lock().unwrap();
+            if *exports == 0 {
+                if unsafe { fallocate(self.fd(), 3, lo as i64, (hi - lo) as i64) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            } else {
                 unsafe {
-                    std::ptr::write_bytes(
-                        (self.canonical + seg_lo) as *mut u8,
-                        0,
-                        seg_len as usize,
-                    );
-                }
-                continue;
+                    std::ptr::write_bytes(self.address(lo) as *mut u8, 0, (hi - lo) as usize)
+                };
             }
-            let epoch_slot = &self.chunk_discard_epochs[chunk_idx];
-            loop {
-                let epoch = epoch_slot.load(Ordering::Acquire);
-                if epoch & 1 != 0 {
-                    std::hint::spin_loop();
-                    continue;
-                }
-                if epoch_slot
-                    .compare_exchange_weak(epoch, epoch + 1, Ordering::SeqCst, Ordering::Acquire)
-                    .is_ok()
-                {
-                    break;
-                }
-            }
-            let _guard = OddEpochGuard(epoch_slot);
-            if self.chunk_live_exports[chunk_idx].load(Ordering::SeqCst) != 0 {
-                unsafe {
-                    std::ptr::write_bytes(
-                        (self.canonical + seg_lo) as *mut u8,
-                        0,
-                        seg_len as usize,
-                    );
-                }
-                continue;
-            }
-            if unsafe { fallocate(self.fd(), 3, seg_lo as i64, seg_len as i64) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            lo = hi;
         }
         Ok(())
     }

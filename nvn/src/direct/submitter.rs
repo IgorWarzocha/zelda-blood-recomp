@@ -6,7 +6,6 @@ use super::{
 };
 use crate::{
     Draw, Error, Preparation, RateBinding, Samples, Submission, Surface,
-    allocation::host_import,
     context::Context,
     device::texture_lane::{AcquiredSeed, claim_seed},
     draw::DynamicStateCache,
@@ -634,7 +633,6 @@ impl DirectSubmitter {
             .work
             .submitted
             .store(next_value, std::sync::atomic::Ordering::Release);
-        let _ = host_import::has_live_slabs();
         Ok(Some(receipt))
     }
 

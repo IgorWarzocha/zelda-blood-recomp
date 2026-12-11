@@ -334,32 +334,7 @@ impl Pools {
                     }
                     if let Some(lease) = lease {
                         let view = lease.view();
-                        let memfd = lease.memfd();
-                        let file_offset = lease.file_offset();
-                        let chunk_live_exports = lease.chunk_live_exports();
-                        let (
-                            canon_base,
-                            canon_ptr,
-                            memfd_len,
-                            len,
-                            chunk_epochs,
-                            slab_owner,
-                            pool_pin,
-                        ) = lease.into_owners();
-                        let pool = device
-                            .pool_host_imported(
-                                canon_base,
-                                canon_ptr,
-                                memfd_len,
-                                len,
-                                memfd,
-                                file_offset,
-                                chunk_epochs,
-                                chunk_live_exports,
-                                slab_owner,
-                                pool_pin,
-                            )
-                            .map_err(fault)?;
+                        let pool = device.pool_host_imported(lease).map_err(fault)?;
                         if pool.is_none() && !physical {
                             return Err(fault((
                                 "CPU-accessible NVN pool direct host import declined",

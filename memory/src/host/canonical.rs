@@ -1,11 +1,14 @@
 //! Explicit internal access to shared bytes and DMA-BUF host import leases.
-use super::HostMap;
+use super::{
+    HostMap,
+    shared::{EXPORT_BYTES, SharedPinLease},
+};
 use std::any::Any;
 use std::os::fd::RawFd;
 use std::ptr::NonNull;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU8, AtomicU32, Ordering},
 };
 
 /// Safe, bounds-checked reader into a pinned `Shared::canonical` guest range.
@@ -15,7 +18,7 @@ use std::sync::{
 pub struct CanonicalView {
     base: u64,
     size: u64,
-    _pin: Arc<dyn Any + Send + Sync>,
+    _pin: Arc<SharedPinLease>,
 }
 
 impl CanonicalView {
@@ -63,94 +66,52 @@ impl CanonicalView {
     }
 }
 
-/// Owned host-import lease for a committed `Shared` (`memfd`) canonical range.
-///
-/// `slab_owner` retains `Arc<Shared>` so `shared.canonical` cannot unmap until
-/// after `vkFreeMemory`. `pool_pin` pins the exact pool range against guest
-/// `decommit`/`protect(None)`/`fallocate(PUNCH_HOLE)` without locking `AddressSpace`
-/// on drop.
+/// Exact pool pin. Shared DMA-BUF exports retain the backing independently
+/// so sharing an export never pins another pool's guest range.
 pub struct HostImportLease {
-    canonical_base: NonNull<u8>,
-    canonical_ptr: NonNull<u8>,
-    memfd_len: u64,
-    size: u64,
-    memfd: RawFd,
+    pin: Arc<SharedPinLease>,
     file_offset: u64,
-    chunk_epochs: Arc<[AtomicU64]>,
-    chunk_live_exports: Arc<[AtomicUsize]>,
-    slab_owner: Arc<dyn Any + Send + Sync>,
-    pool_pin: Arc<dyn Any + Send + Sync>,
+    size: u64,
 }
 
-unsafe impl Send for HostImportLease {}
-unsafe impl Sync for HostImportLease {}
-
 impl HostImportLease {
+    pub const CHUNK_SIZE: u64 = EXPORT_BYTES;
+
     pub fn canonical_base(&self) -> NonNull<u8> {
-        self.canonical_base
+        NonNull::new(self.pin.shared.address(0) as *mut u8).unwrap()
     }
 
     pub fn canonical_ptr(&self) -> NonNull<u8> {
-        self.canonical_ptr
+        NonNull::new(self.pin.shared.address(self.file_offset) as *mut u8).unwrap()
     }
 
     pub fn memfd_len(&self) -> u64 {
-        self.memfd_len
+        self.pin.shared.len()
     }
 
     pub fn size(&self) -> u64 {
         self.size
     }
 
-    /// Raw file descriptor of the `F_SEAL_SHRINK`-sealed `Shared` `memfd`.
-    /// Valid for as long as `slab_owner` (or this lease) stays alive.
     pub fn memfd(&self) -> RawFd {
-        self.memfd
+        self.pin.shared.fd()
     }
 
-    /// Page-aligned byte offset into `memfd` corresponding to `canonical_ptr`.
     pub fn file_offset(&self) -> u64 {
         self.file_offset
     }
 
-    /// Per-8 MiB-chunk punch-hole epochs for this `Shared` `memfd`.
-    pub fn chunk_epochs(&self) -> Arc<[AtomicU64]> {
-        self.chunk_epochs.clone()
-    }
-
-    /// Per-8 MiB-chunk live DMA-BUF export counts for this `Shared` `memfd`.
-    pub fn chunk_live_exports(&self) -> Arc<[AtomicUsize]> {
-        self.chunk_live_exports.clone()
+    /// Acquire before exporting a chunk and retain through physical release.
+    pub fn export_chunk(&self, index: u64) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.pin.shared.export(usize::try_from(index).ok()?)
     }
 
     pub fn view(&self) -> CanonicalView {
         CanonicalView {
-            base: self.canonical_ptr.as_ptr() as u64,
+            base: self.pin.shared.address(self.file_offset),
             size: self.size,
-            _pin: self.pool_pin.clone(),
+            _pin: self.pin.clone(),
         }
-    }
-
-    pub fn into_owners(
-        self,
-    ) -> (
-        NonNull<u8>,
-        NonNull<u8>,
-        u64,
-        u64,
-        Arc<[AtomicU64]>,
-        Arc<dyn Any + Send + Sync>,
-        Arc<dyn Any + Send + Sync>,
-    ) {
-        (
-            self.canonical_base,
-            self.canonical_ptr,
-            self.memfd_len,
-            self.size,
-            self.chunk_epochs,
-            self.slab_owner,
-            self.pool_pin,
-        )
     }
 }
 
@@ -183,25 +144,12 @@ impl HostMap {
         if file_offset & (alignment - 1) != 0 {
             return None;
         }
-        let canonical_base = NonNull::new(shared.address(0) as *mut u8)?;
-        let canonical_ptr = NonNull::new(shared.address(file_offset) as *mut u8)?;
-        let memfd_len = shared.len();
-        let memfd = shared.fd();
-        let pool_pin: Arc<dyn Any + Send + Sync> = Arc::new(shared.pin_range(file_offset, len));
-        let chunk_epochs = shared.chunk_discard_epochs();
-        let chunk_live_exports = shared.chunk_live_exports();
-        let slab_owner: Arc<dyn Any + Send + Sync> = shared;
+        NonNull::new(shared.address(0) as *mut u8)?;
+        NonNull::new(shared.address(file_offset) as *mut u8)?;
         Some(HostImportLease {
-            canonical_base,
-            canonical_ptr,
-            memfd_len,
-            size: len,
-            memfd,
+            pin: Arc::new(shared.pin_range(file_offset, len)),
             file_offset,
-            chunk_epochs,
-            chunk_live_exports,
-            slab_owner,
-            pool_pin,
+            size: len,
         })
     }
 }
