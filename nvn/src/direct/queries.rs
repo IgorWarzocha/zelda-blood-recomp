@@ -4,40 +4,44 @@ use crate::{
     Error, Samples, allocation::Span, context::Context, hazards::Scope, samples::query::Query,
     timestamp,
 };
-use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
+use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
+use platform::fast_hash::FastHashMap;
 use smallvec::SmallVec;
-use std::{
-    collections::HashMap,
-    hash::{BuildHasherDefault, Hasher},
-    sync::Arc,
-};
+use std::sync::Arc;
 
-#[derive(Default)]
-struct FastKeyHasher(u64);
-
-impl Hasher for FastKeyHasher {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks_exact(8) {
-            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
-            self.0 = (self.0 ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        }
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-    #[inline]
-    fn write_usize(&mut self, i: usize) {
-        self.0 = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
+struct CopyRun {
+    pool: vk::QueryPool,
+    first: u32,
+    count: u32,
+    buffer: vk::Buffer,
+    offset: u64,
 }
 
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastKeyHasher>>;
+#[derive(Default)]
+struct QueryCopies(SmallVec<[CopyRun; 4]>);
+
+impl QueryCopies {
+    // Each allocator hands out consecutive slots. Keep occlusion and timestamp
+    // streams separate so their interleaving never requires sorting every slot.
+    fn push(&mut self, pool: vk::QueryPool, index: u32, buffer: vk::Buffer, offset: u64) {
+        if let Some(run) = self.0.last_mut()
+            && run.pool == pool
+            && run.first + run.count == index
+            && run.buffer == buffer
+            && run.offset + u64::from(run.count) * 8 == offset
+        {
+            run.count += 1;
+        } else {
+            self.0.push(CopyRun {
+                pool,
+                first: index,
+                count: 1,
+                buffer,
+                offset,
+            });
+        }
+    }
+}
 
 const TS_SLAB_SLOTS: u32 = 256;
 const MAX_PENDING_ROWS: usize = 1024;
@@ -61,7 +65,6 @@ struct PendingRow {
     counter_idx: u8,
     dst_buf_idx: u8,
     dst_offset: u64,
-    dst_len: u64,
     epoch_bda: u64,
     tick_copy: Option<(vk::QueryPool, u32, vk::Buffer, u64, u64)>,
     queries: SmallVec<[Query; 2]>,
@@ -71,7 +74,7 @@ struct PendingRow {
 pub(crate) struct DirectQueries {
     active: Option<ActiveQuery>,
     pending_single: Option<(usize, SmallVec<[Query; 2]>)>,
-    pending_extra: FastMap<usize, SmallVec<[Query; 2]>>,
+    pending_extra: FastHashMap<usize, SmallVec<[Query; 2]>>,
     pub(crate) consumed_queries: Vec<Query>,
     active_ts_slab: Option<(timestamp::Batch, u32)>,
     query_cache: Option<(usize, Vec<Query>)>,
@@ -80,7 +83,7 @@ pub(crate) struct DirectQueries {
     pending_counters: SmallVec<[Span; 2]>,
     pending_dst_buffers: SmallVec<[Arc<crate::allocation::Buffer>; 4]>,
     pending_rows: Vec<PendingRow>,
-    pending_dst_ranges: Vec<(vk::Buffer, u64, u64)>,
+    pending_dst_ranges: Vec<(u8, u64, u64)>,
     pending_dst_bounds: SmallVec<[(vk::Buffer, u64, u64); 4]>,
     pending_copies_count: usize,
     pending_engine: Option<Arc<timestamp::Engine>>,
@@ -155,8 +158,12 @@ impl DirectQueries {
         self.pending_extra.get(&id).map_or(0, SmallVec::len)
     }
 
-    fn record_pending_dst_raw(&mut self, buf: vk::Buffer, lo: u64, hi: u64) {
-        self.pending_dst_ranges.push((buf, lo, hi));
+    fn record_pending_dst(&mut self, index: u8, lo: u64, hi: u64) {
+        if lo == hi {
+            return;
+        }
+        let buf = self.pending_dst_buffers[usize::from(index)].handle;
+        self.pending_dst_ranges.push((index, lo, hi));
         if let Some((_, bound_lo, bound_hi)) = self
             .pending_dst_bounds
             .iter_mut()
@@ -189,9 +196,11 @@ impl DirectQueries {
             return false;
         }
         let end = span.offset + span.len;
-        self.pending_dst_ranges
-            .iter()
-            .any(|&(buf, lo, hi)| buf == span.buffer.handle && span.offset < hi && lo < end)
+        self.pending_dst_ranges.iter().any(|&(index, lo, hi)| {
+            span.offset < hi
+                && lo < end
+                && self.pending_dst_buffers[usize::from(index)].handle == span.buffer.handle
+        })
     }
 
     pub(crate) fn should_flush_before_append(
@@ -359,7 +368,6 @@ impl DirectQueries {
             counter_idx,
             dst_buf_idx: u8::MAX,
             dst_offset: 0,
-            dst_len: 0,
             epoch_bda: 0,
             tick_copy: None,
             queries: SmallVec::new(),
@@ -406,15 +414,14 @@ impl DirectQueries {
             self.pending_engine = Some(engine.clone());
         }
         self.pending_copies_count += queries.len() + usize::from(tick_copy.is_some());
-        self.record_pending_dst_raw(dst_buf.handle, dst_offset, dst_offset + dst_len);
         let counter_idx = self.intern_counter(samples.words());
         let dst_buf_idx = self.intern_dst_buffer(dst_buf);
+        self.record_pending_dst(dst_buf_idx, dst_offset, dst_offset + dst_len);
         self.pending_rows.push(PendingRow {
             kind: 3,
             counter_idx,
             dst_buf_idx,
             dst_offset,
-            dst_len,
             epoch_bda,
             tick_copy,
             queries,
@@ -437,14 +444,13 @@ impl DirectQueries {
             self.pending_engine = Some(engine.clone());
         }
         self.pending_copies_count += 1;
-        self.record_pending_dst_raw(dst_buf.handle, dst_offset, dst_offset + dst_len);
         let dst_buf_idx = self.intern_dst_buffer(dst_buf);
+        self.record_pending_dst(dst_buf_idx, dst_offset, dst_offset + dst_len);
         self.pending_rows.push(PendingRow {
             kind: 2,
             counter_idx: u8::MAX,
             dst_buf_idx,
             dst_offset,
-            dst_len,
             epoch_bda: engine.epoch_address(),
             tick_copy: Some(tick_copy),
             queries: SmallVec::new(),
@@ -464,10 +470,9 @@ impl DirectQueries {
         if self.pending_rows.is_empty() {
             return Ok(false);
         }
-        let rows = std::mem::take(&mut self.pending_rows);
+        let rows = &mut self.pending_rows;
         let counters = std::mem::take(&mut self.pending_counters);
         let dst_buffers = std::mem::take(&mut self.pending_dst_buffers);
-        self.pending_dst_ranges.clear();
         self.pending_dst_bounds.clear();
         self.pending_copies_count = 0;
         let engine = self
@@ -478,6 +483,7 @@ impl DirectQueries {
         // Isolated counter reset with no reports: plain vkCmdFillBuffer without compute dispatch.
         if rows.len() == 1 && rows[0].kind == 0 && rows[0].counter_idx != u8::MAX {
             let counter = &counters[usize::from(rows[0].counter_idx)];
+            rows.clear();
             barriers.buffer_access(
                 cmd,
                 counter,
@@ -491,20 +497,19 @@ impl DirectQueries {
             return Ok(false);
         }
 
-        // Collect all occlusion and timestamp query copies in this flush.
-        let mut copy_items: Vec<(vk::QueryPool, u32, vk::Buffer, u64)> =
-            Vec::with_capacity(rows.len() * 2);
-        for row in &rows {
+        let mut samples = QueryCopies::default();
+        let mut ticks = QueryCopies::default();
+        for row in rows.iter() {
             for q in &row.queries {
                 let (pool, idx, buf, _, off) = q.result_raw();
-                copy_items.push((pool, idx, buf, off));
+                samples.push(pool, idx, buf, off);
             }
             if let Some((pool, slot, buf, off, _)) = row.tick_copy {
-                copy_items.push((pool, slot, buf, off));
+                ticks.push(pool, slot, buf, off);
             }
         }
 
-        if !copy_items.is_empty() {
+        if !samples.0.is_empty() || !ticks.0.is_empty() {
             if self.sum_compute_ran {
                 let mem = [vk::MemoryBarrier2::default()
                     .src_stage_mask(P::COMPUTE_SHADER)
@@ -519,39 +524,27 @@ impl DirectQueries {
                 }
                 self.sum_compute_ran = false;
             }
-            copy_items.sort_unstable_by_key(|&(pool, idx, _, _)| (pool.as_raw(), idx));
-            let mut runs: SmallVec<[(vk::QueryPool, u32, u32, vk::Buffer, u64); 8]> =
-                SmallVec::new();
-            for (pool, idx, buf, off) in copy_items {
-                if let Some(last) = runs.last_mut()
-                    && last.0 == pool
-                    && last.1 + last.2 == idx
-                    && last.3 == buf
-                    && last.4 + u64::from(last.2) * 8 == off
-                {
-                    last.2 += 1;
-                } else {
-                    runs.push((pool, idx, 1, buf, off));
-                }
-            }
             let mut copy_barriers: SmallVec<[vk::BufferMemoryBarrier2<'static>; 8]> =
-                SmallVec::with_capacity(runs.len());
-            for (r_idx, &(pool, first, count, buf, off)) in runs.iter().enumerate() {
-                let flags = vk::QueryResultFlags::TYPE_64
-                    | if r_idx == 0 || !ctx.is_radv {
-                        vk::QueryResultFlags::WAIT
-                    } else {
-                        vk::QueryResultFlags::empty()
-                    };
+                SmallVec::with_capacity(samples.0.len() + ticks.0.len());
+            for run in samples.0.iter().chain(&ticks.0) {
+                // WAIT covers only the named queries, not a different pool or run.
                 unsafe {
-                    ctx.vk
-                        .cmd_copy_query_pool_results(cmd, pool, first, count, buf, off, 8, flags);
+                    ctx.vk.cmd_copy_query_pool_results(
+                        cmd,
+                        run.pool,
+                        run.first,
+                        run.count,
+                        run.buffer,
+                        run.offset,
+                        8,
+                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                    );
                 }
                 copy_barriers.push(
                     vk::BufferMemoryBarrier2::default()
-                        .buffer(buf)
-                        .offset(off)
-                        .size(u64::from(count) * 8)
+                        .buffer(run.buffer)
+                        .offset(run.offset)
+                        .size(u64::from(run.count) * 8)
                         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                         .src_stage_mask(P::COPY)
@@ -570,30 +563,19 @@ impl DirectQueries {
 
         // Synchronize deduplicated counters & coalesced guest destination spans in one barrier batch.
         {
-            let mut dst_intervals: Vec<(u64, u64, u64, usize)> = Vec::with_capacity(rows.len());
-            for row in &rows {
-                if row.dst_len != 0 && row.dst_buf_idx != u8::MAX {
-                    let b_idx = usize::from(row.dst_buf_idx);
-                    dst_intervals.push((
-                        dst_buffers[b_idx].handle.as_raw(),
-                        row.dst_offset,
-                        row.dst_offset + row.dst_len,
-                        b_idx,
-                    ));
-                }
-            }
-            dst_intervals.sort_unstable_by_key(|&(h, s, _, _)| (h, s));
-            let mut coalesced_dsts: Vec<Span> = Vec::with_capacity(dst_intervals.len().min(32));
-            for (h, s, e, b_idx) in dst_intervals {
+            self.pending_dst_ranges.sort_unstable();
+            let mut coalesced_dsts: SmallVec<[Span; 8]> = SmallVec::new();
+            for (index, s, e) in self.pending_dst_ranges.drain(..) {
+                let buf = &dst_buffers[usize::from(index)];
                 if let Some(last) = coalesced_dsts.last_mut()
-                    && last.buffer.handle.as_raw() == h
+                    && last.buffer.handle == buf.handle
                     && s <= last.offset + last.len
                 {
                     let end = (last.offset + last.len).max(e);
                     last.len = end - last.offset;
                 } else {
                     coalesced_dsts.push(Span {
-                        buffer: dst_buffers[b_idx].clone(),
+                        buffer: buf.clone(),
                         offset: s,
                         len: e - s,
                     });
@@ -625,7 +607,7 @@ impl DirectQueries {
         let mut pointers: Vec<u64> = Vec::with_capacity(extra_ptrs);
         let pointer_base = (row_count * 8) as u64;
 
-        for mut row in rows {
+        for mut row in rows.drain(..) {
             let counter_bda = if row.counter_idx != u8::MAX {
                 let s = &counters[usize::from(row.counter_idx)];
                 s.buffer.address + s.offset

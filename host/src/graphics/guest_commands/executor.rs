@@ -140,13 +140,17 @@ fn scan_next_sample_is_reset(
     false
 }
 
+const DRAW_WINDOW: usize = 512;
+
 fn maybe_publish_prefix(guest: &mut GuestDevice, rp_boundary: bool) -> Result<(), BootFault> {
     let open_draws = guest.device.open_draws();
-    let can_flush_early = rp_boundary || !guest.device.in_rp();
+    let boundary = rp_boundary || !guest.device.in_rp();
+    // A whole captured window can occupy the recorder for longer than the
+    // previous submission. Only cut a running pass early if the GPU drained.
     if open_draws >= 768
-        || (can_flush_early
-            && (open_draws >= 256
-                || (open_draws >= 96 && guest.device.gpu_idle().map_err(fault)?)))
+        || (boundary && open_draws >= 256)
+        || ((open_draws >= DRAW_WINDOW as u32 || (boundary && open_draws >= 96))
+            && guest.device.gpu_idle().map_err(fault)?)
     {
         let _ = guest.commands.flush_open_batch(&mut guest.device)?;
     }
@@ -1836,7 +1840,7 @@ fn execute_draw_chunk(
         &mut has_hoistable,
     )?;
 
-    while !stop_after_draw && draw_count < 512 {
+    while !stop_after_draw && draw_count < DRAW_WINDOW {
         let Some((list_ref, cmd)) = cursor.peek_ref() else {
             break;
         };
@@ -1920,6 +1924,11 @@ fn execute_draw_chunk(
         &mut queue.exec.cached_vertex_layout,
         &mut queue.exec.rates,
     );
+    // Predicate compares recorded during capture can close the preceding
+    // pass. Publish it before waiting for the first prepared draw.
+    if !guest.device.in_rp() {
+        maybe_publish_prefix(guest, false)?;
+    }
     let mut hoisted: SmallVec<[bool; 128]> = smallvec::smallvec![false; ops.len()];
     let samples = queue.samples.clone();
 
