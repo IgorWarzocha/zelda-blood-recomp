@@ -92,10 +92,7 @@ pub(super) use state_objects::{StateObjectOp, invoke_op as invoke_state_object_o
 pub(super) use sync::Issue as QueueIssue;
 pub(crate) use worker::Worker;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 const LIST_SHARDS: usize = 64;
 
@@ -160,7 +157,8 @@ pub(crate) struct Recorders {
     sealed_handles: u64,
     retired_handles: u64,
     pub(in crate::graphics) lists: ListMap,
-    control_owners: BTreeMap<u64, BTreeSet<u64>>,
+    // Handles are published in strictly increasing order under this lock.
+    control_owners: BTreeMap<u64, smallvec::SmallVec<[u64; 1]>>,
     next_handle: u64,
 }
 
@@ -195,7 +193,10 @@ impl Recorders {
                 .control_owners
                 .get_mut(&control)
                 .expect("published control owner");
-            entries.remove(&id);
+            let index = entries
+                .binary_search(&id)
+                .expect("published control handle");
+            entries.remove(index);
             if entries.is_empty() {
                 self.control_owners.remove(&control);
             }

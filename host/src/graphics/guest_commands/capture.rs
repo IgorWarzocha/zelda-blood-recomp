@@ -1,4 +1,4 @@
-//! Flat POD command capture into `Draft` -> `RecordedList`.
+//! Build one command list under its recorder, then share it unchanged.
 //! Recording touches only the per-buffer `Recorder` lock and read-mostly
 //! resource mirrors (`ListMap`, `DescriptorObjects`, `SharedPrograms`, `TextureObjects`).
 use super::{
@@ -20,7 +20,6 @@ use crate::graphics::{
 };
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -181,46 +180,45 @@ pub(in crate::graphics) struct RecordedList {
     pub device: DeviceRef,
     pub control: Option<u64>,
     pub command_bytes: u64,
-    pub(super) cmds: Box<[Cmd]>,
-    pub bytes: Box<[u8]>,
-    pub ranges: Box<[Range]>,
-    pub handles: Box<[u64]>,
-    pub opt_textures: Box<[Option<TextureBinding>]>,
-    pub programs: Box<[Option<Arc<Program>>]>,
-    pub pools: Box<[DescriptorPool]>,
-    pub(super) clears: Box<[Clear]>,
-    pub(super) tex_copies: Box<[Box<TextureCopy>]>,
-    pub(super) syncs: Box<[SyncPoint]>,
-    pub(super) events: Box<[EventAction]>,
-    pub lists: Box<[Arc<RecordedList>]>,
-    pub deferred_addrs: Box<[u64]>,
+    pub(super) cmds: Vec<Cmd>,
+    pub bytes: Vec<u8>,
+    pub ranges: Vec<Range>,
+    pub handles: Vec<u64>,
+    pub opt_textures: Vec<Option<TextureBinding>>,
+    pub programs: Vec<Option<Arc<Program>>>,
+    pub pools: Vec<DescriptorPool>,
+    pub(super) clears: Vec<Clear>,
+    pub(super) tex_copies: Vec<Box<TextureCopy>>,
+    pub(super) syncs: Vec<SyncPoint>,
+    pub(super) events: Vec<EventAction>,
+    pub lists: Vec<Arc<RecordedList>>,
+    pub deferred_addrs: Vec<u64>,
     pub first_sample_op: u8,
 }
 
-#[derive(Default)]
-pub(super) struct Draft {
-    pub(super) cmds: Vec<Cmd>,
-    bytes: Vec<u8>,
-    ranges: Vec<Range>,
-    handles: Vec<u64>,
-    opt_textures: Vec<Option<TextureBinding>>,
-    programs: Vec<Option<Arc<Program>>>,
-    pools: Vec<DescriptorPool>,
-    clears: Vec<Clear>,
-    tex_copies: Vec<Box<TextureCopy>>,
-    syncs: Vec<SyncPoint>,
-    events: Vec<EventAction>,
-    lists: Vec<Arc<RecordedList>>,
-    deferred_addrs: BTreeSet<u64>,
-    pub(super) command_bytes: u64,
-}
-
-impl Draft {
-    fn new(engine: u8) -> Self {
-        let mut draft = Self::default();
-        draft.cmds.reserve(64);
-        draft.cmds.push(Cmd::Engine(engine));
-        draft
+impl RecordedList {
+    fn new(device: DeviceRef, engine: u8) -> Self {
+        let mut cmds = Vec::with_capacity(64);
+        cmds.push(Cmd::Engine(engine));
+        Self {
+            device,
+            control: None,
+            command_bytes: 0,
+            cmds,
+            bytes: Vec::new(),
+            ranges: Vec::new(),
+            handles: Vec::new(),
+            opt_textures: Vec::new(),
+            programs: Vec::new(),
+            pools: Vec::new(),
+            clears: Vec::new(),
+            tex_copies: Vec::new(),
+            syncs: Vec::new(),
+            events: Vec::new(),
+            lists: Vec::new(),
+            deferred_addrs: Vec::new(),
+            first_sample_op: 0,
+        }
     }
 
     fn push_bytes(&mut self, slice: &[u8]) -> u32 {
@@ -230,14 +228,17 @@ impl Draft {
     }
 
     fn link(&mut self, list: Arc<RecordedList>) {
-        self.deferred_addrs
-            .extend(list.deferred_addrs.iter().copied());
+        self.deferred_addrs.extend_from_slice(&list.deferred_addrs);
         let idx = self.lists.len() as u32;
         self.lists.push(list);
         self.cmds.push(Cmd::CallList(idx));
     }
 
-    fn finish(self, device: DeviceRef, control: Option<u64>) -> RecordedList {
+    // Only the recording itself is needed here, not the registry. Preserve
+    // the sorted, unique order going into the submission's address snapshot.
+    fn prepare_to_seal(&mut self) {
+        self.deferred_addrs.sort_unstable();
+        self.deferred_addrs.dedup();
         let mut first_sample_op = 0u8;
         for cmd in &self.cmds {
             match *cmd {
@@ -259,25 +260,7 @@ impl Draft {
                 _ => {}
             }
         }
-        RecordedList {
-            device,
-            control,
-            command_bytes: self.command_bytes,
-            cmds: self.cmds.into_boxed_slice(),
-            bytes: self.bytes.into_boxed_slice(),
-            ranges: self.ranges.into_boxed_slice(),
-            handles: self.handles.into_boxed_slice(),
-            opt_textures: self.opt_textures.into_boxed_slice(),
-            programs: self.programs.into_boxed_slice(),
-            pools: self.pools.into_boxed_slice(),
-            clears: self.clears.into_boxed_slice(),
-            tex_copies: self.tex_copies.into_boxed_slice(),
-            syncs: self.syncs.into_boxed_slice(),
-            events: self.events.into_boxed_slice(),
-            lists: self.lists.into_boxed_slice(),
-            deferred_addrs: self.deferred_addrs.into_iter().collect(),
-            first_sample_op,
-        }
+        self.first_sample_op = first_sample_op;
     }
 }
 
@@ -402,7 +385,7 @@ pub(super) struct Buffer {
     control_base: u64,
     control_size: u64,
     control_used: u64,
-    pub(super) open: Option<Draft>,
+    pub(super) open: Option<RecordedList>,
 }
 
 impl Buffer {
@@ -424,7 +407,7 @@ impl Buffer {
         }
     }
 
-    pub(super) fn draft(&mut self) -> Result<&mut Draft, BootFault> {
+    pub(super) fn draft(&mut self) -> Result<&mut RecordedList, BootFault> {
         self.open
             .as_mut()
             .ok_or_else(|| fault("NVN command buffer is not recording"))
@@ -1154,7 +1137,7 @@ pub(in crate::graphics) fn record_local(
             if n > 0 {
                 let draft = buffer.draft()?;
                 for index in 0..n {
-                    draft.deferred_addrs.insert(x[4] + (index * 8) as u64);
+                    draft.deferred_addrs.push(x[4] + (index * 8) as u64);
                 }
                 draft.cmds.push(Cmd::BindHandlesDeferred {
                     stage,
@@ -1216,6 +1199,7 @@ pub(in crate::graphics) fn record_local(
                 call.defer_retry(buffer.callback, buffer.callback_args(address, true))?;
                 return Ok(());
             }
+            buffer.draft()?.prepare_to_seal();
             let id = crate::graphics::native_backend::with_owner_marked(
                 call.cpu,
                 book,
@@ -1239,13 +1223,12 @@ pub(in crate::graphics) fn record_local(
                     let _ = cpu;
                     state.next_handle = id;
                     if let Some(owner) = owner {
-                        state.control_owners.entry(owner).or_default().insert(id);
+                        state.control_owners.entry(owner).or_default().push(id);
                     }
                     buffer.control_used = used;
-                    let draft = buffer.open.take().unwrap();
-                    state
-                        .lists
-                        .insert(id, Arc::new(draft.finish(buffer.device.clone(), owner)));
+                    let mut list = buffer.open.take().unwrap();
+                    list.control = owner;
+                    state.lists.insert(id, Arc::new(list));
                     state.recording.include(std::mem::take(counts));
                     state.sealed_handles += 1;
                     Ok(id)
@@ -1260,7 +1243,7 @@ pub(in crate::graphics) fn record_local(
                 return Err(fault(("NVN command buffer is already recording", address)));
             }
             call.write(add(address, 4)?, &1u32.to_le_bytes())?;
-            buffer.open = Some(Draft::new(buffer.engine));
+            buffer.open = Some(RecordedList::new(buffer.device.clone(), buffer.engine));
             if buffer.command_size == 0 && buffer.command_callback && buffer.callback != 0 {
                 call.defer_callback(buffer.callback, buffer.callback_args(address, false))?;
             }
@@ -1319,14 +1302,11 @@ pub(in crate::graphics) fn record_local(
                         "NVN recorder registry",
                         |state, _, waited| {
                             state.note_registry(waited);
-                            let keys: Vec<_> = state
-                                .control_owners
-                                .range(base..end)
-                                .map(|(&key, _)| key)
-                                .collect();
                             let mut retired = Vec::new();
-                            for key in keys {
-                                for handle in state.control_owners.remove(&key).unwrap() {
+                            for (_, handles) in
+                                state.control_owners.extract_if(base..end, |_, _| true)
+                            {
+                                for handle in handles {
                                     if let Some(list) = state.lists.remove(handle) {
                                         state.retired_handles += 1;
                                         retired.push(list);
