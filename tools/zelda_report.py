@@ -99,6 +99,19 @@ def game_log(run):
                 match = re.search(r"frames=(\d+) last_present_ns=(\d+)", line)
                 if match and int(match[2]):
                     counter.append((int(match[1]), int(match[2])))
+            elif line.startswith("present.times:"):
+                times = stats.setdefault("present_times", [])
+                try:
+                    header, values = line.split(" ns=", 1)
+                    frames = int(header.split("frames=")[1])
+                    batch = json.loads(values)
+                    if not isinstance(batch, list) or not all(type(t) is int for t in batch):
+                        raise ValueError
+                    times.extend(batch)
+                    if len(times) != frames or (frames and counter[-1] != (frames, times[-1])):
+                        raise ValueError
+                except (ValueError, IndexError):
+                    stats["bad_times"] = True
             elif origin is None and "present.clock_bridge:" in line:
                 match = re.search(r"private_ns=(\d+) monotonic_before_ns=(\d+)", line)
                 if match:
@@ -207,6 +220,17 @@ def summarize(run: Path) -> dict:
         warnings.append("no clean steady window (missing visual return, clock bridge or too short)")
     s["fps"] = fps_stats(mono, window)
     s["frame_ms"] = 1000 / s["fps"]["mean"] if s["fps"].get("mean") else None
+    if "present_times" in log and mono:
+        times = log["present_times"]
+        if (log.get("bad_times") or len(times) != mono[-1][0]
+                or any(b <= a for a, b in zip(times, times[1:]))):
+            warnings.append("incomplete or inconsistent present timestamps; pacing unavailable")
+        else:
+            presents = [origin + t for t in times]
+            if window:
+                s["pacing"] = pacing_stats(presents, *window)
+            if pan_start and pan_end:
+                s["pan"]["pacing"] = pacing_stats(presents, pan_start, pan_end)
 
     s["gpu"] = gpu_stats(run, mono, window, warnings)
     s["memory"] = memory_stats(run)
@@ -264,6 +288,18 @@ def fps_stats(mono, window):
     return dict(mean=mean, median=ordered[len(ordered) // 2], p10=ordered[int(len(ordered) * 0.1)],
                 min=ordered[0], seconds=(points[-1][1] - points[0][1]) / 1e9, se=se,
                 window_ns=[int(lo), int(hi)])
+
+
+def pacing_stats(presents, lo, hi):
+    """Complete guest WSI intervals inside the window, not scanout or 1 Hz samples."""
+    gaps = sorted((b - a) / 1e6 for a, b in zip(presents, presents[1:]) if lo <= a and b <= hi)
+    if not gaps:
+        return {}
+    n = len(gaps)
+    return dict(intervals=n, fps=1000 * n / sum(gaps), p50_ms=gaps[n // 2],
+                p95_ms=gaps[math.ceil(n * .95) - 1], p99_ms=gaps[math.ceil(n * .99) - 1],
+                max_ms=gaps[-1], over_budget=sum(g > TARGET_MS for g in gaps),
+                over_18ms=sum(g > 18 for g in gaps), over_25ms=sum(g > 25 for g in gaps))
 
 
 def gpu_stats(run, mono, window, warnings):
@@ -404,6 +440,11 @@ def verdict_text(s):
                      f" | {f['seconds']:.0f}s clean window  -> {s['frame_ms']:.1f} ms/f (target {TARGET_MS:.1f})")
     else:
         lines.append("FPS       unavailable (no clean window)")
+    for label, p in (("Steady", s.get("pacing")), ("Pan", s["pan"].get("pacing"))):
+        if p:
+            lines.append(f"{label:10s}{p['intervals']} intervals {p['fps']:.1f} fps | p50 {p['p50_ms']:.2f} "
+                         f"p95 {p['p95_ms']:.2f} p99 {p['p99_ms']:.2f} max {p['max_ms']:.1f} ms"
+                         f" | >18 ms {p['over_18ms']} | >25 ms {p['over_25ms']}")
     if g:
         lines.append(f"GPU       gfx {fmt(g.get('busy_ms_f'))} ms/f busy ({g['util']:.0%})"
                      + (f" | compute {fmt(g.get('compute_ms_f'), '.2f')} ms/f" if "compute_ms_f" in g else "")

@@ -29,6 +29,7 @@ pub struct Session {
     held: Held,
     frame: u64,
     last_present_ns: u64,
+    present_times: Option<Vec<u64>>,
     fsr_assets: PathBuf,
     fsr_preset: cfg::FsrPreset,
     notice: Option<String>,
@@ -55,6 +56,8 @@ impl Session {
             held: Held::default(),
             frame: 0,
             last_present_ns: 0,
+            present_times: std::env::var_os("ZELDA_FRAME_CAUSAL_TRACE")
+                .map(|_| Vec::with_capacity(256)),
             fsr_assets,
             fsr_preset,
             notice: None,
@@ -119,6 +122,13 @@ impl Session {
                     "present.counter: frames={} last_present_ns={}",
                     self.frame, self.last_present_ns
                 );
+                if let Some(times) = &mut self.present_times {
+                    // Use the same completed presents as the counter. Batch the
+                    // samples here, never read a clock or log on the present path.
+                    let line = format!("present.times: frames={} ns={times:?}", self.frame);
+                    eprintln!("{line}");
+                    times.clear();
+                }
             }
         }
         let mut overlay = overlay::text(&self.timing, &self.rate, &self.metrics);
@@ -159,6 +169,9 @@ impl Session {
         };
         self.last_present_ns = now_ns;
         self.frame = self.frame.saturating_add(1);
+        if let Some(times) = &mut self.present_times {
+            times.push(now_ns);
+        }
         Sampler::new().set_present_frame(self.frame);
         if self.frame == 1 {
             eprintln!("player: first guest presentation completed");
