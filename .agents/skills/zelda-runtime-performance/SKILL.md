@@ -30,6 +30,6 @@ Use `zelda bench --static` on both revisions for a repeatable Forest comparison.
 
 ## Regression & correctness guards
 - **Startup:** zero live compiles only describes the visited route. Check prewarm coverage separately. A reused receipt can still report incomplete coverage.
-- **Residency:** if VRAM climbs during movement, repeat the pan with `--gpu-memory-audit`. Compare live bytes and counts by site and memory type before and after the rise. Rising total allocations alone show churn. `total_vma_live` spans memory types and is not resident VRAM. Verify the plateau or continued growth in `gpu-samples.jsonl`.
+- **Memory:** optimise for frame time, not low RAM or VRAM usage. On the 16 GiB card, a rise during a pan with ample headroom needs no extra run. Use `--gpu-memory-audit` for actual pressure, allocation failures, sustained growth across repeated work or stalls linked to residency. Compare live bytes by site and memory type with `gpu-samples.jsonl`. `total_vma_live` spans memory types and is not resident VRAM.
 - **Visual regression guard:** verify crisp Switch 2-faithful Kokiri Forest lighting, solid static geometry, zero 64×64 swapchain checkerboard tiles, and zero white grass before accepting batches. Verify unusual fog/haze (like Kokiri Forest's authored drifting ground mist) against Switch 2 reference footage before blaming texture transcoding.
 - Keep existing correctness contracts intact: real guest faults, exact byte visibility, original failure precedence, and physical retirement before storage reuse.
