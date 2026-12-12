@@ -89,10 +89,76 @@ fn eval(fpcr: u64, slot: &FpValueSlot, code: u32, wide: bool, lanes: u32) -> [u6
         };
         [evaluate(0), if lanes == 2 { evaluate(1) } else { 0 }]
     } else {
+        #[cfg(target_arch = "x86_64")]
+        if lanes == 4
+            && fpcr == cpu::FPCR_FZ
+            && matches!(op, Fop::Add | Fop::Sub | Fop::Mul)
+            && let Some(result) = canonical_nan_4s(op, a, b)
+        {
+            return result;
+        }
         pack_singles(lanes, |word, shift| {
             let value = |operand: &[u64; 2]| f32::from_bits((operand[word] >> shift) as u32);
             cpu::op_s_fpcr(fpcr, op, value(a), value(b), value(c)).to_bits()
         })
+    }
+}
+
+// The value helper stays in the bridge's guest MXCSR (nearest, FTZ + DAZ
+// for this FPCR). Rescue rejected vectors without relying on x86 NaN priority.
+#[cfg(target_arch = "x86_64")]
+fn canonical_nan_4s(op: Fop, a: &[u64; 2], b: &[u64; 2]) -> Option<[u64; 2]> {
+    use std::arch::x86_64::*;
+
+    // SSE2 is baseline on x86-64. Each active slot operand is 16 bytes,
+    // but the slot guarantees only 8-byte alignment.
+    unsafe {
+        let a = _mm_loadu_si128(a.as_ptr().cast());
+        let b = _mm_loadu_si128(b.as_ptr().cast());
+        let canonical = _mm_set1_epi32(0x7fc0_0000);
+        let magnitude = _mm_set1_epi32(i32::MAX);
+        let classify = |bits| {
+            let nan = _mm_cmpeq_epi32(bits, canonical);
+            let mag = _mm_and_si128(bits, magnitude);
+            let zero = _mm_cmpeq_epi32(mag, _mm_setzero_si128());
+            let normal = _mm_and_si128(
+                _mm_cmpgt_epi32(mag, _mm_set1_epi32(0x007f_ffff)),
+                _mm_cmpgt_epi32(_mm_set1_epi32(0x7f80_0000), mag),
+            );
+            (nan, _mm_or_si128(nan, _mm_or_si128(zero, normal)))
+        };
+        let (nan_a, valid_a) = classify(a);
+        let (nan_b, valid_b) = classify(b);
+        let nan = _mm_or_si128(nan_a, nan_b);
+        if _mm_movemask_epi8(nan) == 0
+            || _mm_movemask_epi8(_mm_and_si128(valid_a, valid_b)) != 0xffff
+        {
+            return None;
+        }
+
+        // Check both inputs before masking: a signaling NaN in the other
+        // operand takes precedence over a canonical quiet NaN.
+        let a = _mm_castsi128_ps(_mm_andnot_si128(nan, a));
+        let b = _mm_castsi128_ps(_mm_andnot_si128(nan, b));
+        let value = _mm_castps_si128(match op {
+            Fop::Add => _mm_add_ps(a, b),
+            Fop::Sub => _mm_sub_ps(a, b),
+            Fop::Mul => _mm_mul_ps(a, b),
+            _ => return None,
+        });
+        // ARM flushes before rounding. A tiny product can round up to
+        // min_normal on x86, so the scalar helper must resolve that boundary.
+        if op == Fop::Mul {
+            let mag = _mm_and_si128(value, magnitude);
+            let boundary = _mm_cmpeq_epi32(mag, _mm_set1_epi32(0x0080_0000));
+            if _mm_movemask_epi8(boundary) != 0 {
+                return None;
+            }
+        }
+        let bits = _mm_or_si128(_mm_andnot_si128(nan, value), _mm_and_si128(nan, canonical));
+        let mut result = [0; 2];
+        _mm_storeu_si128(result.as_mut_ptr().cast(), bits);
+        Some(result)
     }
 }
 
