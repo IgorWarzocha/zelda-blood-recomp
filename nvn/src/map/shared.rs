@@ -61,6 +61,14 @@ impl Maps {
         query::required(&self.lock()?.rows, start, len)
     }
 
+    pub fn required_parts(&self, start: u64, len: u64) -> Result<Parts, Error> {
+        let reject = |at, _, _| Err(Error::Address(at));
+        if let Some(admitted) = &self.admitted {
+            return query::covered(&admitted.rows, start, len, reject);
+        }
+        query::covered(&self.lock()?.rows, start, len, reject)
+    }
+
     pub fn covered(
         &self,
         start: u64,

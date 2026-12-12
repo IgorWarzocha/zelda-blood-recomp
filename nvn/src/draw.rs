@@ -90,6 +90,44 @@ pub struct Draw {
     pub index: Option<(PhysicalSlice, vk::IndexType)>,
     pub args: DrawArgs,
 }
+/// State that can outlive a draw when continuing or reopening rendering.
+/// Vertex streams, argument buffers and raster values belong to the draw.
+pub(crate) struct RenderTargets {
+    pub rate: Option<crate::RateBinding>,
+    pub colors: ColorTargets,
+    pub depth: Option<TextureView>,
+    pub stencil: Option<TextureView>,
+    pub area: vk::Rect2D,
+}
+
+impl RenderTargets {
+    pub(crate) fn new(draw: &Draw) -> Self {
+        Self {
+            rate: draw.rate.clone(),
+            colors: draw.colors.clone(),
+            depth: draw.depth.clone(),
+            stencil: draw.stencil.clone(),
+            area: draw.area,
+        }
+    }
+
+    pub(crate) fn same_target(&self, other: &Draw) -> bool {
+        let same_view = |x: &Option<TextureView>, y: &Option<TextureView>| {
+            x.as_ref().map(TextureView::handle_key) == y.as_ref().map(TextureView::handle_key)
+        };
+        let same_rate = match (&self.rate, &other.rate) {
+            (None, None) => true,
+            (Some(x), Some(y)) => x.same_plan(y),
+            _ => false,
+        };
+        same_rate
+            && self.area == other.area
+            && self.colors.same_slots_by(&other.colors, same_view)
+            && same_view(&self.depth, &other.depth)
+            && same_view(&self.stencil, &other.stencil)
+    }
+}
+
 impl Draw {
     pub fn inputs(&self) -> impl Iterator<Item = &PhysicalSlice> {
         self.vertices
@@ -103,22 +141,6 @@ impl Draw {
                 _ => None,
             })
     }
-    pub(crate) fn same_target(&self, other: &Self) -> bool {
-        let same_view = |x: &Option<TextureView>, y: &Option<TextureView>| {
-            x.as_ref().map(|v| v.0.handle) == y.as_ref().map(|v| v.0.handle)
-        };
-        let same_rate = match (&self.rate, &other.rate) {
-            (None, None) => true,
-            (Some(x), Some(y)) => x.same_plan(y),
-            _ => false,
-        };
-        same_rate
-            && self.area == other.area
-            && self.colors.same_slots_by(&other.colors, same_view)
-            && same_view(&self.depth, &other.depth)
-            && same_view(&self.stencil, &other.stencil)
-    }
-
     pub(crate) fn targets(&self) -> impl Iterator<Item = &TextureView> {
         self.colors
             .iter()

@@ -205,7 +205,7 @@ pub(crate) struct State {
     pub(in crate::graphics) shared_events: events::SharedEvents,
     pending_issues: Vec<QueueIssue>,
     render: Arc<render::Cache>,
-    prep_pool: Arc<prep_pool::DrawPrepPool>,
+    prep_pool: Arc<prep_pool::PrepPool>,
     wake: Arc<crate::native_threads::Wake>,
     pub(in crate::graphics) present_inbox: queue::PresentInbox,
 }

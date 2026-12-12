@@ -5,7 +5,7 @@ use super::{
     capture::{Cmd, DeferredKind, RecordedList},
     events, fault,
     graphics::{Condition, Graphics, GraphicsRead, RenderMode, Stream, make_targets},
-    prep_pool::PrepBatchCtx,
+    prep_pool::{PrepBatchCtx, PreparedDispatch},
     queue::Queue,
     render::{self},
     state_objects::COLOR,
@@ -16,13 +16,13 @@ use crate::{
         guest_memory::{DescriptorPool, Resources},
         guest_shaders::{self, Launch, RootWords, StageTemplate},
         native_backend::DeviceModes,
-        native_scene::{Marker, PreparedMarker},
+        native_scene::{Dispatch, Marker, PreparedMarker},
     },
     map::SharedSpace,
 };
 mod discovery;
-use discovery::execute_draw_chunk;
-use nvn::{Gate, SamplePolicy, ShaderPacket};
+use discovery::execute_launch_window;
+use nvn::{Gate, SamplePolicy};
 use platform::fast_hash::FastHashMap;
 use shader::native as n;
 use smallvec::SmallVec;
@@ -145,16 +145,17 @@ fn scan_next_sample_is_reset(
     false
 }
 
-const DRAW_WINDOW: usize = 512;
+const LAUNCH_WINDOW: usize = 512;
 
 fn maybe_publish_prefix(guest: &mut GuestDevice, rp_boundary: bool) -> Result<(), BootFault> {
-    let open_draws = guest.device.open_draws();
+    // A long compute prefix can leave the GPU waiting as long as graphics work.
+    let launches = guest.device.open_draws() + guest.device.open_dispatches();
     let boundary = rp_boundary || !guest.device.in_rp();
     // A whole captured window can occupy the recorder for longer than the
     // previous submission. Only cut a running pass early if the GPU drained.
-    if open_draws >= 768
-        || (boundary && open_draws >= 256)
-        || ((open_draws >= DRAW_WINDOW as u32 || (boundary && open_draws >= 96))
+    if launches >= 768
+        || (boundary && launches >= 256)
+        || ((launches >= LAUNCH_WINDOW as u32 || (boundary && launches >= 96))
             && guest.device.gpu_idle().map_err(fault)?)
     {
         let _ = guest.commands.flush_open_batch(&mut guest.device)?;
@@ -420,9 +421,8 @@ impl Cursor {
         while let Some((list, idx)) = self.stack.last_mut() {
             if *idx < list.cmds.len() {
                 *idx += 1;
-                if *idx == list.cmds.len() {
-                    self.stack.pop();
-                }
+                // Keep the last command available until consumed: a scene
+                // marker may need to retry even at the end of a called list.
                 return;
             }
             self.stack.pop();
@@ -454,6 +454,7 @@ enum Report {
 
 enum ChunkOp {
     Compare(Vec<nvn::Comparison>),
+    Dispatch(usize),
     Draw {
         draw_idx: usize,
         gate: Option<Arc<Gate>>,
@@ -467,6 +468,27 @@ enum ChunkOp {
         len: u32,
     },
     Barrier(nvn::Barrier),
+    ClearBuffer {
+        dst: u64,
+        size: u64,
+        word: u32,
+    },
+    CopyBuffer {
+        src: u64,
+        dst: u64,
+        size: u64,
+    },
+    Clear {
+        clear: super::clear::Clear,
+        graphics: Arc<Graphics>,
+        modes: DeviceModes,
+        gate: Option<Arc<Gate>>,
+    },
+    TextureCopy {
+        list: Arc<RecordedList>,
+        index: u32,
+        strides: super::texture_copy::Strides,
+    },
     SampleReset,
     Report {
         address: u64,
@@ -841,101 +863,6 @@ fn apply_state_cmd(
     Some(false)
 }
 
-fn exec_barrier(barrier: nvn::Barrier, guest: &mut GuestDevice) -> Result<(), BootFault> {
-    let global = barrier.global_scope();
-    let aliases = guest.resources.aliases();
-    guest
-        .device
-        .record_direct(|rec| {
-            if global {
-                aliases
-                    .flush_direct_uses(rec, &[])
-                    .map_err(|e| nvn::Error::Loader(format!("{e:?}")))?;
-            }
-            rec.barrier(barrier)?;
-            Ok(())
-        })
-        .map_err(fault)
-}
-
-fn exec_sample_reset(queue: &Queue, guest: &mut GuestDevice) -> Result<(), BootFault> {
-    if let Some(samples) = &queue.samples {
-        guest
-            .device
-            .record_direct(|rec| rec.sample_reset(samples))
-            .map_err(fault)?;
-    }
-    Ok(())
-}
-
-fn exec_sample_report(
-    addr: u64,
-    queue: &mut Queue,
-    guest: &mut GuestDevice,
-) -> Result<(), BootFault> {
-    if let Some(samples) = &queue.samples {
-        let prep = guest.device.preparation();
-        let dst = resolve_binding(&mut queue.exec.span_cache, &prep, addr, 16)?;
-        guest
-            .device
-            .record_direct(|rec| rec.sample_report(samples, &dst))
-            .map_err(fault)?;
-        queue
-            .record
-            .note_raw_write_cached(&prep, &guest.resources, addr, 16);
-    }
-    Ok(())
-}
-
-fn exec_timestamp(
-    address: u64,
-    top: bool,
-    queue: &mut Queue,
-    guest: &mut GuestDevice,
-) -> Result<(), BootFault> {
-    let prep = guest.device.preparation();
-    let dst = resolve_binding(&mut queue.exec.span_cache, &prep, address, 16)?;
-    guest
-        .device
-        .record_direct(|rec| rec.report_timestamp(&dst, top))
-        .map_err(fault)?;
-    queue
-        .record
-        .note_raw_write_cached(&prep, &guest.resources, address, 16);
-    Ok(())
-}
-
-fn exec_upload_uniform(
-    list: &RecordedList,
-    dst: u64,
-    bytes_off: u32,
-    len: u32,
-    queue: &mut Queue,
-    guest: &mut GuestDevice,
-) -> Result<(), BootFault> {
-    if len == 0 {
-        return Ok(());
-    }
-    let bytes = &list.bytes[bytes_off as usize..bytes_off as usize + len as usize];
-    let prep = guest.device.preparation();
-    let slices = prep.binding_parts(dst, u64::from(len)).map_err(fault)?;
-    guest
-        .device
-        .record_direct(|rec| {
-            let mut pos = 0usize;
-            for (_, slice) in &slices {
-                let n = slice.size() as usize;
-                rec.upload_physical(slice, &bytes[pos..pos + n])?;
-                pos += n;
-            }
-            Ok(())
-        })
-        .map_err(fault)?;
-    queue
-        .record
-        .note_raw_write_cached(&prep, &guest.resources, dst, u64::from(len));
-    Ok(())
-}
 pub(super) fn execute_cursor(
     cursor: &mut Cursor,
     guest: &mut GuestDevice,
@@ -962,175 +889,28 @@ pub(super) fn execute_cursor(
             continue;
         }
         match cmd {
-            Cmd::Barrier(barrier) => {
-                if barrier.global_scope() || barrier.guest_bits().unwrap_or(0) & (0x08 | 0x20) != 0
+            Cmd::Barrier(_)
+            | Cmd::CounterSamplesReset
+            | Cmd::CounterSamplesReport(_)
+            | Cmd::CounterTimestamp { .. }
+            | Cmd::ClearBuffer { .. }
+            | Cmd::CopyBuffer { .. }
+            | Cmd::UploadUniform { .. }
+            | Cmd::Clear(_)
+            | Cmd::TextureCopy(_)
+            | Cmd::Draw(_)
+            | Cmd::Dispatch(_)
+            | Cmd::DispatchIndirect(_) => {
+                check_yield = true;
+                cursor.rewind_one();
+                if let Some(outcome) =
+                    execute_launch_window(modes, cursor, guest, queue, deferred, space)?
                 {
-                    queue.exec.invalidate_gates_all();
-                }
-                exec_barrier(barrier, guest)?;
-            }
-            Cmd::CounterSamplesReset => {
-                queue.exec.next_sample_is_reset = None;
-                exec_sample_reset(queue, guest)?;
-            }
-            Cmd::CounterSamplesReport(addr) => {
-                queue.exec.next_sample_is_reset = None;
-                queue.exec.invalidate_gates_range(addr, 16);
-                exec_sample_report(addr, queue, guest)?;
-            }
-            Cmd::CounterTimestamp { address, top } => {
-                queue.exec.invalidate_gates_range(address, 16);
-                exec_timestamp(address, top, queue, guest)?;
-            }
-            Cmd::ClearBuffer { dst, size, word } => {
-                queue.exec.invalidate_gates_range(dst, size);
-                if size != 0 {
-                    let slices = guest
-                        .device
-                        .preparation()
-                        .binding_parts(dst, size)
-                        .map_err(fault)?;
-                    let aliases = guest.resources.aliases();
-                    guest
-                        .device
-                        .record_direct(|rec| {
-                            for (_, slice) in &slices {
-                                rec.clear_physical(slice, word)?;
-                            }
-                            Ok(())
-                        })
-                        .map_err(fault)?;
-                    if let Some((pool, range)) = guest.resources.pool_range_for_address(dst, size) {
-                        aliases.mark_raw_write(pool, range);
+                    if matches!(outcome, StepOutcome::WaitSubmission(_)) {
+                        cursor.rewind_one();
                     }
+                    return Ok(outcome);
                 }
-            }
-            Cmd::CopyBuffer { src, dst, size } => {
-                queue.exec.invalidate_gates_range(dst, size);
-                if size != 0 {
-                    let prep = guest.device.preparation();
-                    let src_parts = prep.binding_parts(src, size).map_err(fault)?;
-                    let dst_parts = prep.binding_parts(dst, size).map_err(fault)?;
-                    let src_range = guest.resources.pool_range_for_address(src, size);
-                    let dst_range = guest.resources.pool_range_for_address(dst, size);
-                    let aliases = guest.resources.aliases();
-                    guest
-                        .device
-                        .record_direct(|rec| {
-                            if let Some((pool, range)) = &src_range {
-                                let _ = aliases.sync_pool_range_to_raw(rec, *pool, range.clone());
-                            }
-                            if src_parts.len() == 1 && dst_parts.len() == 1 {
-                                rec.copy_physical(&src_parts[0].1, &dst_parts[0].1, size)?;
-                            } else {
-                                let mut s_off = 0u64;
-                                let mut d_off = 0u64;
-                                let mut si = 0usize;
-                                let mut di = 0usize;
-                                let mut rem = size;
-                                while rem > 0 {
-                                    let (_, sp) = &src_parts[si];
-                                    let (_, dp) = &dst_parts[di];
-                                    let chunk = rem.min(sp.size() - s_off).min(dp.size() - d_off);
-                                    rec.copy_physical(
-                                        &sp.slice(s_off, chunk)?,
-                                        &dp.slice(d_off, chunk)?,
-                                        chunk,
-                                    )?;
-                                    rem -= chunk;
-                                    s_off += chunk;
-                                    d_off += chunk;
-                                    if s_off == sp.size() {
-                                        si += 1;
-                                        s_off = 0;
-                                    }
-                                    if d_off == dp.size() {
-                                        di += 1;
-                                        d_off = 0;
-                                    }
-                                }
-                            }
-                            Ok(())
-                        })
-                        .map_err(fault)?;
-                    if let Some((pool, range)) = dst_range {
-                        aliases.mark_raw_write(pool, range);
-                    }
-                }
-            }
-            Cmd::UploadUniform {
-                dst,
-                bytes_off,
-                len,
-            } => {
-                queue.exec.invalidate_gates_range(dst, u64::from(len));
-                exec_upload_uniform(&list, dst, bytes_off, len, queue, guest)?;
-            }
-            Cmd::Clear(idx) => {
-                if !queue.exec.render_disabled {
-                    let prep = guest.device.preparation();
-                    let gate = queue.exec.ensure_gate(&prep, |item| {
-                        guest
-                            .device
-                            .record_direct(|rec| rec.compare_predicates_batch(&[item]))
-                            .map_err(fault)
-                    })?;
-                    let clear = list.clears[idx as usize];
-                    let graphics = queue.exec.graphics.as_ref();
-                    let aliases = guest.resources.aliases();
-                    guest
-                        .device
-                        .prep_and_record(|prep, rec| {
-                            rec.set_predicate(gate.as_ref());
-                            clear
-                                .record(graphics, modes, prep, aliases, rec)
-                                .map_err(|e| nvn::Error::Loader(format!("{e:?}")))
-                        })
-                        .map_err(fault)?;
-                }
-            }
-            Cmd::TextureCopy(idx) => {
-                let copy = &list.tex_copies[idx as usize];
-                let strides = queue.exec.strides;
-                let resources = &guest.resources;
-                guest
-                    .device
-                    .prep_and_record(|prep, rec| {
-                        copy.encode(prep, resources, rec, strides)
-                            .map_err(|e| nvn::Error::Loader(format!("{e:?}")))
-                    })
-                    .map_err(fault)?;
-            }
-            Cmd::Draw(draw) => {
-                check_yield = true;
-                if !draw.empty() && !queue.exec.render_disabled {
-                    if let Some(outcome) =
-                        execute_draw_chunk(draw, modes, cursor, guest, queue, deferred, space)?
-                    {
-                        match outcome {
-                            StepOutcome::WaitSubmission(receipt) => {
-                                cursor.rewind_one();
-                                return Ok(StepOutcome::WaitSubmission(receipt));
-                            }
-                            StepOutcome::CameraPending { receipt, marker } => {
-                                return Ok(StepOutcome::CameraPending { receipt, marker });
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            Cmd::Dispatch(groups) => {
-                check_yield = true;
-                queue.exec.invalidate_gates_all();
-                execute_dispatch(Some(groups), None, guest, queue, space)?;
-                maybe_publish_prefix(guest, false)?;
-            }
-            Cmd::DispatchIndirect(addr) => {
-                check_yield = true;
-                queue.exec.invalidate_gates_all();
-                execute_dispatch(None, Some(addr), guest, queue, space)?;
-                maybe_publish_prefix(guest, false)?;
             }
             Cmd::FenceSync(idx) => {
                 let sync = &list.syncs[idx as usize];
@@ -1291,7 +1071,14 @@ fn try_hoist_rp_prefix(
                 break;
             }
             ChunkOp::SampleReset | ChunkOp::Report { .. } => {}
-            ChunkOp::Compare(_) | ChunkOp::Barrier(_) | ChunkOp::MaybePublish => break,
+            ChunkOp::Compare(_)
+            | ChunkOp::Dispatch(_)
+            | ChunkOp::Barrier(_)
+            | ChunkOp::ClearBuffer { .. }
+            | ChunkOp::CopyBuffer { .. }
+            | ChunkOp::Clear { .. }
+            | ChunkOp::TextureCopy { .. }
+            | ChunkOp::MaybePublish => break,
         }
     }
     if !has_candidate {
@@ -1330,7 +1117,7 @@ fn try_hoist_rp_prefix(
         let j = start_op + rel;
         match op {
             ChunkOp::Draw { draw_idx, .. } => {
-                let Some(p) = chunk.get_ok(*draw_idx) else {
+                let Some(p) = chunk.peek_draw(*draw_idx) else {
                     break;
                 };
                 if p.origin.is_some() || p.composite.is_some() {
@@ -1411,7 +1198,7 @@ fn try_hoist_rp_prefix(
                     let ChunkOp::Draw { draw_idx, .. } = prior else {
                         return false;
                     };
-                    chunk.get_ok(*draw_idx).is_none_or(|draw| {
+                    chunk.peek_draw(*draw_idx).is_none_or(|draw| {
                         draw.buffer_reads
                             .iter()
                             .flatten()
@@ -1424,8 +1211,12 @@ fn try_hoist_rp_prefix(
                 if hit_guest_read || hit_guest_write {
                     break;
                 }
-                let slices = prep.binding_parts(*dst, len_u64).map_err(fault)?;
-                if slices.iter().any(|(_, s)| {
+                // Speculative hoisting must not report a later mapping fault
+                // before the intervening draws. Retry at the ordered upload.
+                let Ok(slices) = prep.transfer_parts(*dst, len_u64) else {
+                    break;
+                };
+                if slices.iter().any(|s| {
                     let (lo, hi) = slice_range(s);
                     let hit_span = lo < prior_span_max
                         && prior_span_min < hi
@@ -1442,7 +1233,7 @@ fn try_hoist_rp_prefix(
                     .device
                     .record_direct(|rec| {
                         let mut pos = 0usize;
-                        for (_, slice) in &slices {
+                        for slice in &slices {
                             let n = slice.size() as usize;
                             rec.upload_physical(slice, &bytes[pos..pos + n])?;
                             pos += n;
@@ -1457,7 +1248,7 @@ fn try_hoist_rp_prefix(
                     &mut prior_guest_write_max,
                     (*dst, end),
                 );
-                for (_, slice) in &slices {
+                for slice in &slices {
                     let entry = slice_range(slice);
                     push_bounded_8(
                         &mut prior_writes,
@@ -1489,7 +1280,14 @@ fn try_hoist_rp_prefix(
                     (*address, address.saturating_add(16)),
                 );
             }
-            ChunkOp::Compare(_) | ChunkOp::Barrier(_) | ChunkOp::MaybePublish => break,
+            ChunkOp::Compare(_)
+            | ChunkOp::Dispatch(_)
+            | ChunkOp::Barrier(_)
+            | ChunkOp::ClearBuffer { .. }
+            | ChunkOp::CopyBuffer { .. }
+            | ChunkOp::Clear { .. }
+            | ChunkOp::TextureCopy { .. }
+            | ChunkOp::MaybePublish => break,
         }
     }
     Ok(())
@@ -1521,6 +1319,16 @@ fn record_prefix(
             op_idx += 1;
             continue;
         }
+        if let ChunkOp::Dispatch(idx) = ops[op_idx] {
+            let dispatch = prepared_chunk.dispatch(idx)?;
+            if let Some(outcome) = record_dispatch(dispatch, guest, space)? {
+                super::offload_drop((prepared_chunk, ops));
+                return Ok(Some(outcome));
+            }
+            maybe_publish_prefix(guest, false)?;
+            op_idx += 1;
+            continue;
+        }
         if matches!(ops[op_idx], ChunkOp::MaybePublish) {
             maybe_publish_prefix(guest, true)?;
             op_idx += 1;
@@ -1535,7 +1343,7 @@ fn record_prefix(
         } = &ops[op_idx]
         {
             let draw_idx = *draw_idx;
-            let prepared = match prepared_chunk.get_or_take_err(draw_idx) {
+            let prepared = match prepared_chunk.draw(draw_idx) {
                 Ok(p) => p,
                 Err(e) => {
                     super::offload_drop((prepared_chunk, ops));
@@ -1565,7 +1373,7 @@ fn record_prefix(
                         guest,
                     )?;
                 }
-                let prepared = match prepared_chunk.get_or_take_err(draw_idx) {
+                let prepared = match prepared_chunk.draw(draw_idx) {
                     Ok(p) => p,
                     Err(e) => {
                         super::offload_drop((prepared_chunk, ops));
@@ -1649,7 +1457,7 @@ fn record_prefix(
                         indirect: _,
                     } => {
                         let draw_idx = *draw_idx;
-                        let prepared = match prepared_chunk.get_or_take_err(draw_idx) {
+                        let prepared = match prepared_chunk.draw(draw_idx) {
                             Ok(p) => p,
                             Err(e) => return Ok(Err(e)),
                         };
@@ -1690,15 +1498,75 @@ fn record_prefix(
                         if !hoisted[op_idx] && *len != 0 {
                             let bytes = &list.bytes
                                 [*bytes_off as usize..*bytes_off as usize + *len as usize];
-                            let slices = prep.binding_parts(*dst, u64::from(*len))?;
+                            let slices = prep.transfer_parts(*dst, u64::from(*len))?;
                             let mut pos = 0usize;
-                            for (_, slice) in &slices {
+                            for slice in &slices {
                                 let n = slice.size() as usize;
                                 rec.upload_physical(slice, &bytes[pos..pos + n])?;
                                 pos += n;
                             }
                             record.note_raw_write_cached(prep, resources, *dst, u64::from(*len));
                         }
+                    }
+                    ChunkOp::ClearBuffer { dst, size, word } => {
+                        for slice in prep.transfer_parts(*dst, *size)? {
+                            rec.clear_physical(&slice, *word)?;
+                        }
+                        record.note_raw_write_cached(prep, resources, *dst, *size);
+                    }
+                    ChunkOp::CopyBuffer { src, dst, size } => {
+                        let from = prep.transfer_parts(*src, *size)?;
+                        let to = prep.transfer_parts(*dst, *size)?;
+                        if let Some((pool, range)) = resources.pool_range_for_address(*src, *size)
+                            && let Err(err) = aliases.sync_pool_range_to_raw(rec, pool, range)
+                        {
+                            return Ok(Err(err));
+                        }
+                        if let ([src], [dst]) = (from.as_slice(), to.as_slice()) {
+                            rec.copy_physical(src, dst, *size)?;
+                        } else {
+                            let mut si = 0;
+                            let mut offset = 0;
+                            for dst in &to {
+                                let mut written = 0;
+                                while written < dst.size() {
+                                    let src = &from[si];
+                                    let len = (src.size() - offset).min(dst.size() - written);
+                                    rec.copy_physical(
+                                        &src.slice(offset, len)?,
+                                        &dst.slice(written, len)?,
+                                        len,
+                                    )?;
+                                    written += len;
+                                    offset += len;
+                                    if offset == src.size() {
+                                        offset = 0;
+                                        si += 1;
+                                    }
+                                }
+                            }
+                        }
+                        record.note_raw_write_cached(prep, resources, *dst, *size);
+                    }
+                    ChunkOp::Clear {
+                        clear,
+                        graphics,
+                        modes,
+                        gate,
+                    } => {
+                        rec.set_predicate(gate.as_ref());
+                        clear
+                            .record(graphics.as_ref(), *modes, prep, aliases, rec)
+                            .map_err(|e| nvn::Error::Loader(format!("{e:?}")))?;
+                    }
+                    ChunkOp::TextureCopy {
+                        list,
+                        index,
+                        strides,
+                    } => {
+                        list.tex_copies[*index as usize]
+                            .encode(prep, resources, rec, *strides)
+                            .map_err(|e| nvn::Error::Loader(format!("{e:?}")))?;
                     }
                     ChunkOp::Barrier(barrier) => {
                         if barrier.global_scope()
@@ -1722,7 +1590,7 @@ fn record_prefix(
                         }
                         record.note_raw_write_cached(prep, resources, *address, 16);
                     }
-                    ChunkOp::Compare(_) | ChunkOp::MaybePublish => break,
+                    ChunkOp::Compare(_) | ChunkOp::Dispatch(_) | ChunkOp::MaybePublish => break,
                 }
                 op_idx += 1;
             }
@@ -1785,37 +1653,16 @@ pub(super) fn run_post_marker(
     Ok(None)
 }
 
-fn execute_dispatch(
-    direct_groups: Option<[u32; 3]>,
-    indirect_addr: Option<u64>,
+fn record_dispatch(
+    PreparedDispatch {
+        stage: prepared,
+        pipeline,
+        packet,
+        args,
+    }: &PreparedDispatch,
     guest: &mut GuestDevice,
-    queue: &mut Queue,
     space: &SharedSpace,
-) -> Result<(), BootFault> {
-    let source = queue.exec.sources[5]
-        .clone()
-        .ok_or_else(|| fault("NVN dispatch has no compute program in its resolved queue state"))?;
-    let launch = match direct_groups {
-        Some(groups) => Launch::Compute(groups),
-        None => Launch::ComputeIndirect,
-    };
-    let tmpl = queue.exec.stage_template(&guest.shaders, &source, None)?;
-    let words = queue.exec.pool_words(&guest.device.preparation())?;
-    let read_owners = guest.resources.read_owners()?;
-    let prepared = guest.shaders.capture_stage(
-        &tmpl,
-        &guest.device.preparation(),
-        &read_owners,
-        &queue.exec.bindings[5],
-        launch,
-        queue.exec.texture_pool.as_ref(),
-        words,
-    )?;
-    let pipeline = guest.shaders.compute_pipeline(&guest.device, &prepared)?;
-    let packet: ShaderPacket = prepared.single_stage();
-    let indirect = indirect_addr
-        .map(|addr| guest.device.binding(addr, 12).map_err(fault))
-        .transpose()?;
+) -> Result<Option<StepOutcome>, BootFault> {
     let aliases = guest.resources.aliases();
     guest
         .device
@@ -1828,26 +1675,27 @@ fn execute_dispatch(
             aliases
                 .flush_direct_uses(rec, &[])
                 .map_err(|e| nvn::Error::Loader(format!("{e:?}")))?;
-            if let Some(arguments) = indirect.as_ref() {
-                if let Some(driver) = &prepared.indirect_driver {
-                    let words = prepared.driver_copy_words;
-                    if matches!(words, 0 | 0b111 | 0b101) {
-                        rec.copy_physical(arguments, driver, 12)?;
-                    } else {
-                        let first = words.trailing_zeros();
-                        let last = u8::BITS - words.leading_zeros();
-                        let offset = u64::from(first) * 4;
-                        let bytes = u64::from(last - first) * 4;
-                        rec.copy_physical(
-                            &arguments.slice(offset, bytes)?,
-                            &driver.slice(offset, bytes)?,
-                            bytes,
-                        )?;
+            match args {
+                Dispatch::Indirect(arguments) => {
+                    if let Some(driver) = &prepared.indirect_driver {
+                        let words = prepared.driver_copy_words;
+                        if matches!(words, 0 | 0b111 | 0b101) {
+                            rec.copy_physical(arguments, driver, 12)?;
+                        } else {
+                            let first = words.trailing_zeros();
+                            let last = u8::BITS - words.leading_zeros();
+                            let offset = u64::from(first) * 4;
+                            let bytes = u64::from(last - first) * 4;
+                            rec.copy_physical(
+                                &arguments.slice(offset, bytes)?,
+                                &driver.slice(offset, bytes)?,
+                                bytes,
+                            )?;
+                        }
                     }
+                    rec.dispatch_indirect(pipeline, packet, arguments)?;
                 }
-                rec.dispatch_indirect(&pipeline, &packet, arguments)?;
-            } else {
-                rec.dispatch(&pipeline, &packet, direct_groups.unwrap())?;
+                Dispatch::Direct(groups) => rec.dispatch(pipeline, packet, *groups)?,
             }
             for image in &packet.storage_images {
                 if image.write {
@@ -1863,14 +1711,11 @@ fn execute_dispatch(
     {
         let marker = Marker::Compute {
             stage,
-            packet: prepared,
-            pipeline,
-            dispatch: match indirect {
-                Some(args) => crate::graphics::native_scene::Dispatch::Indirect(args),
-                None => crate::graphics::native_scene::Dispatch::Direct(direct_groups.unwrap()),
-            },
+            packet: prepared.clone(),
+            pipeline: pipeline.clone(),
+            dispatch: args.clone(),
         };
-        let _ = run_post_marker(marker, guest, space)?;
+        return run_post_marker(marker, guest, space);
     }
-    Ok(())
+    Ok(None)
 }

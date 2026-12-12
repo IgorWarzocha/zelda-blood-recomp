@@ -40,7 +40,25 @@ mod mappings {
             self.1.required(guest, size).map(|part| bind(part).1)
         }
 
-        pub fn binding_parts(&self, guest: u64, size: u64) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
+        /// Transfers may cross physical rows but must never compact a guest
+        /// hole into the byte stream. Keep a single contiguous span inline.
+        pub fn transfer_parts(
+            &self,
+            guest: u64,
+            size: u64,
+        ) -> Result<smallvec::SmallVec<[PhysicalSlice; 1]>, Error> {
+            Ok(match self.1.required_parts(guest, size)? {
+                Parts::One(part) => smallvec::smallvec![bind(part).1],
+                Parts::Many(parts) => parts.into_iter().map(|part| bind(part).1).collect(),
+                Parts::Empty => smallvec::SmallVec::new(),
+            })
+        }
+
+        pub fn binding_parts(
+            &self,
+            guest: u64,
+            size: u64,
+        ) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
             let mut missing = Vec::new();
             Ok(match self.1.covered(guest, size, &mut missing)? {
                 Parts::One(part) => vec![bind(part)],

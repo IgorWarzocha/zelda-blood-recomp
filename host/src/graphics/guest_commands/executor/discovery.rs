@@ -3,13 +3,13 @@
 use super::super::{
     capture::Cmd,
     draw_args::{Command, Draw},
-    prep_pool::{ChunkSubmitter, DrawPrepPool, DrawPrepTask, PreparedChunk},
+    prep_pool::{ChunkSubmitter, DispatchArgs, DrawPrepTask, PrepPool, PreparedChunk, Task},
     queue::Work,
 };
 use super::{
-    BootFault, COLOR, ChunkOp, Cursor, DRAW_WINDOW, DeviceModes, ExecState, FastHashMap,
-    GraphicsRead, GuestDevice, PrepBatchCtx, Queue, Report, SamplePolicy, SharedSpace, StepOutcome,
-    apply_state_cmd, maybe_publish_prefix, record_prefix, resolve_binding,
+    BootFault, COLOR, ChunkOp, Cursor, DeviceModes, ExecState, FastHashMap, GraphicsRead,
+    GuestDevice, LAUNCH_WINDOW, PrepBatchCtx, Queue, Report, SamplePolicy, SharedSpace,
+    StepOutcome, apply_state_cmd, maybe_publish_prefix, record_prefix, resolve_binding,
     scan_next_sample_is_reset, source_may_write_global,
 };
 use std::{
@@ -29,14 +29,14 @@ struct Walk<'a> {
     deferred: &'a FastHashMap<u64, u64>,
     samples: bool,
     ctx: Arc<PrepBatchCtx>,
-    pool: &'a DrawPrepPool,
+    pool: &'a PrepPool,
     remaining: usize,
 }
 
 #[derive(Default)]
 struct Plan {
     ops: Vec<ChunkOp>,
-    draws: usize,
+    jobs: usize,
     has_hoistable: bool,
     compare_cut: usize,
 }
@@ -146,9 +146,9 @@ impl Walk<'_> {
             task_src.is_some().then(|| self.exec.bindings[6].clone()),
             mesh_src.is_some().then(|| self.exec.bindings[7].clone()),
         ];
-        let draw_idx = plan.draws;
-        plan.draws += 1;
-        submitter.push(DrawPrepTask {
+        let draw_idx = plan.jobs;
+        plan.jobs += 1;
+        submitter.push(Task::Draw(DrawPrepTask {
             draw,
             graphics: self.exec.graphics.clone(),
             sources: [vert_src, frag_src, task_src, mesh_src],
@@ -158,7 +158,7 @@ impl Walk<'_> {
             alpha_test,
             initial,
             mesh,
-        });
+        }));
         plan.ops.push(ChunkOp::Draw {
             draw_idx,
             gate,
@@ -172,11 +172,9 @@ impl Walk<'_> {
         Ok(scene_stop)
     }
 
-    fn next_prefix(&mut self, first: Option<Draw>) -> Prefix {
-        let limit = self
-            .remaining
-            .min(if first.is_some() { FIRST } else { STEADY });
-        let mut submitter = self.pool.begin_chunk(self.ctx.clone());
+    fn next_prefix(&mut self, first: bool) -> Prefix {
+        let limit = self.remaining.min(if first { FIRST } else { STEADY });
+        let mut submitter = self.pool.begin_chunk(self.ctx.clone(), first);
         let mut prefix = Plan {
             ops: Vec::with_capacity(limit * 2),
             ..Plan::default()
@@ -184,12 +182,7 @@ impl Walk<'_> {
         // Deliver any discovery fault *behind* earlier draws, including
         // preparation faults not yet available when the walk stopped.
         let result = (|| -> Result<bool, BootFault> {
-            if let Some(draw) = first
-                && self.push_draw(draw, &mut submitter, &mut prefix)?
-            {
-                return Ok(false);
-            }
-            while prefix.draws < limit {
+            while prefix.jobs < limit && prefix.ops.len() < STEADY * 4 {
                 let Some((list_ref, cmd)) = self.cursor.peek_ref() else {
                     break;
                 };
@@ -215,6 +208,51 @@ impl Walk<'_> {
                             }
                         }
                     }
+                    Cmd::Dispatch(_) | Cmd::DispatchIndirect(_) => {
+                        self.cursor.advance();
+                        self.exec.invalidate_gates_all();
+                        let args = match cmd {
+                            Cmd::Dispatch(groups) => DispatchArgs::Direct(groups),
+                            Cmd::DispatchIndirect(addr) => DispatchArgs::Indirect(addr),
+                            _ => unreachable!(),
+                        };
+                        let source = self.exec.sources[5].clone().ok_or_else(|| {
+                            super::fault(
+                                "NVN dispatch has no compute program in its resolved queue state",
+                            )
+                        })?;
+                        let template =
+                            self.exec.stage_template(&self.ctx.shaders, &source, None)?;
+                        let words = self.exec.pool_words(&self.ctx.prep)?;
+                        submitter.push(Task::Dispatch {
+                            template,
+                            bindings: self.exec.bindings[5].clone(),
+                            texture_pool: self.exec.texture_pool.clone(),
+                            words,
+                            args,
+                        });
+                        prefix.ordered(ChunkOp::Dispatch(prefix.jobs));
+                        prefix.jobs += 1;
+                        if self.ctx.scene_enabled
+                            && !matches!(source.scene_postprocess_stage(), Ok(None))
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    Cmd::ClearBuffer { dst, size, word } => {
+                        self.cursor.advance();
+                        if size != 0 {
+                            self.exec.invalidate_gates_range(dst, size);
+                            prefix.ordered(ChunkOp::ClearBuffer { dst, size, word });
+                        }
+                    }
+                    Cmd::CopyBuffer { src, dst, size } => {
+                        self.cursor.advance();
+                        if size != 0 {
+                            self.exec.invalidate_gates_range(dst, size);
+                            prefix.ordered(ChunkOp::CopyBuffer { src, dst, size });
+                        }
+                    }
                     Cmd::UploadUniform {
                         dst,
                         bytes_off,
@@ -233,9 +271,44 @@ impl Walk<'_> {
                             });
                         }
                     }
-                    Cmd::Barrier(barrier) if !barrier.global_scope() => {
+                    // Only the queue applies attachment and alias effects. The
+                    // walk can keep capturing immutable operands across them.
+                    Cmd::Clear(idx) => {
+                        let clear = list_ref.clears[idx as usize];
                         self.cursor.advance();
-                        if barrier.guest_bits().unwrap_or(0) & (0x08 | 0x20) != 0 {
+                        if !self.exec.render_disabled {
+                            let gate = self.exec.ensure_gate(&self.ctx.prep, |item| {
+                                prefix.compare(item);
+                                Ok(())
+                            })?;
+                            prefix.ordered(ChunkOp::Clear {
+                                clear,
+                                graphics: self.exec.graphics.clone(),
+                                modes: self.ctx.modes,
+                                gate,
+                            });
+                        }
+                    }
+                    Cmd::TextureCopy(index) => {
+                        let list = list_ref.clone();
+                        self.cursor.advance();
+                        if matches!(
+                            *list.tex_copies[index as usize],
+                            super::super::texture_copy::Transfer::TextureToBuffer { .. }
+                        ) {
+                            self.exec.invalidate_gates_all();
+                        }
+                        prefix.ordered(ChunkOp::TextureCopy {
+                            list,
+                            index,
+                            strides: self.exec.strides,
+                        });
+                    }
+                    Cmd::Barrier(barrier) => {
+                        self.cursor.advance();
+                        if barrier.global_scope()
+                            || barrier.guest_bits().unwrap_or(0) & (0x08 | 0x20) != 0
+                        {
                             self.exec.invalidate_gates_all();
                         }
                         prefix.ordered(ChunkOp::Barrier(barrier));
@@ -243,7 +316,9 @@ impl Walk<'_> {
                     Cmd::CounterSamplesReset => {
                         self.cursor.advance();
                         self.exec.next_sample_is_reset = None;
-                        prefix.ops.push(ChunkOp::SampleReset);
+                        if self.samples {
+                            prefix.ops.push(ChunkOp::SampleReset);
+                        }
                     }
                     Cmd::CounterSamplesReport(addr) => {
                         self.cursor.advance();
@@ -282,10 +357,10 @@ impl Walk<'_> {
                 }
             }
 
-            Ok(prefix.draws == limit)
+            Ok(prefix.jobs == limit)
         })();
         self.remaining = if matches!(result, Ok(true)) {
-            self.remaining - prefix.draws
+            self.remaining - prefix.jobs
         } else {
             0
         };
@@ -303,8 +378,7 @@ impl Walk<'_> {
     }
 }
 
-pub(super) fn execute_draw_chunk(
-    first_draw: Draw,
+pub(super) fn execute_launch_window(
     modes: DeviceModes,
     cursor: &mut Cursor,
     guest: &mut GuestDevice,
@@ -325,7 +399,7 @@ pub(super) fn execute_draw_chunk(
         deferred,
         samples: queue.samples.is_some(),
         pool: &pool,
-        remaining: DRAW_WINDOW,
+        remaining: LAUNCH_WINDOW,
         ctx: Arc::new(PrepBatchCtx {
             shaders: guest.shaders.clone(),
             render: guest.commands.render.clone(),
@@ -335,7 +409,7 @@ pub(super) fn execute_draw_chunk(
             scene_enabled: guest.scene.is_some(),
         }),
     };
-    let first = walk.next_prefix(Some(first_draw));
+    let first = walk.next_prefix(true);
     let mut record = |prefix| {
         record_prefix(
             prefix,
@@ -350,12 +424,12 @@ pub(super) fn execute_draw_chunk(
         record(first)?
     } else {
         pool.discovery.in_place_scope(|scope| {
-            // At most one draw window can be outstanding. The scope joins
+            // At most one launch window can be outstanding. The scope joins
             // before the cursor, queue or admitted mappings can change hands.
             let (tx, rx) = mpsc::channel();
             scope.spawn(move |_| {
                 while walk.remaining != 0 {
-                    let next = walk.next_prefix(None);
+                    let next = walk.next_prefix(false);
                     if tx.send(next).is_err() {
                         break;
                     }

@@ -12,7 +12,7 @@ use crate::{
     context::Context,
     descriptor::Bound,
     device::texture_lane::{AcquiredSeed, claim_seed},
-    draw::DynamicStateCache,
+    draw::{DynamicStateCache, RenderTargets},
     event,
     hazards::Scope,
     output::{AttachmentSlot, AttachmentStores},
@@ -213,7 +213,7 @@ pub(crate) struct DirectStats {
 }
 
 pub(crate) struct ActiveRenderPass {
-    pub(crate) draw: Draw,
+    pub(crate) targets: RenderTargets,
     pub(crate) stores: AttachmentStores,
     pub(crate) written: SmallVec<[super::barriers::RpWrittenAttachment; 10]>,
 }
@@ -241,7 +241,7 @@ pub struct DirectRecorder<'a> {
     pub(crate) pending_waits: &'a mut Vec<(vk::Semaphore, u64, P)>,
     pub(crate) has_scene: &'a mut bool,
     pub(crate) rp: &'a mut Option<ActiveRenderPass>,
-    pub(crate) last_rp_draw: &'a mut Option<Draw>,
+    pub(crate) last_targets: &'a mut Option<RenderTargets>,
     pub(crate) last_rate: &'a mut Option<(crate::RateBinding, vk::Rect2D)>,
     pub(crate) active_samples: &'a mut Option<Samples>,
     pub(crate) active_predicate: &'a mut Option<Arc<Gate>>,
@@ -264,7 +264,7 @@ impl<'a> DirectRecorder<'a> {
         pending_waits: &'a mut Vec<(vk::Semaphore, u64, P)>,
         has_scene: &'a mut bool,
         rp: &'a mut Option<ActiveRenderPass>,
-        last_rp_draw: &'a mut Option<Draw>,
+        last_targets: &'a mut Option<RenderTargets>,
         last_rate: &'a mut Option<(crate::RateBinding, vk::Rect2D)>,
         active_samples: &'a mut Option<Samples>,
         active_predicate: &'a mut Option<Arc<Gate>>,
@@ -284,7 +284,7 @@ impl<'a> DirectRecorder<'a> {
             pending_waits,
             has_scene,
             rp,
-            last_rp_draw,
+            last_targets,
             last_rate,
             active_samples,
             active_predicate,
@@ -339,7 +339,7 @@ impl<'a> DirectRecorder<'a> {
             self.queries.close_active(self.cmd);
             unsafe { self.ctx.vk.cmd_end_rendering(self.cmd) };
             self.barriers.release_rp_writes(&rp.written);
-            *self.last_rp_draw = Some(rp.draw);
+            *self.last_targets = Some(rp.targets);
         }
     }
 
@@ -704,10 +704,10 @@ impl<'a> DirectRecorder<'a> {
             || self
                 .rp
                 .as_ref()
-                .is_some_and(|rp| !rp.draw.same_target(draw) || !rp.stores.allows(draw_stores));
+                .is_some_and(|rp| !rp.targets.same_target(draw) || !rp.stores.allows(draw_stores));
         if need_rp_break {
             if let Some(rp) = &self.rp {
-                if !rp.draw.same_target(draw) {
+                if !rp.targets.same_target(draw) {
                     self.stats.end_rp_target += 1;
                 } else if !rp.stores.allows(draw_stores) {
                     self.stats.end_rp_store += 1;
@@ -736,7 +736,7 @@ impl<'a> DirectRecorder<'a> {
 
         if self.rp.is_none() {
             let reopening_same_target = self
-                .last_rp_draw
+                .last_targets
                 .as_ref()
                 .is_some_and(|prev| prev.same_target(draw));
             let mut exclude_write_imgs: SmallVec<[vk::Image; 10]> = SmallVec::new();
@@ -832,36 +832,20 @@ impl<'a> DirectRecorder<'a> {
             }
             draw.begin(&self.ctx, self.cmd, draw_stores);
             *self.rp = Some(ActiveRenderPass {
-                draw: draw.clone(),
+                targets: RenderTargets::new(draw),
                 stores: draw_stores,
                 written: rp_written,
             });
-            *self.last_rp_draw = None;
+            *self.last_targets = None;
             self.stats.rps_opened += 1;
             self.retained.views.extend(draw.targets().cloned());
             if let Some(rate) = &draw.rate {
                 self.retained.rates.push(rate.clone());
             }
-        } else if let Some(rp) = self.rp.as_mut() {
-            // Track attachment writes in ongoing RP (ordered in rasterization order).
-            let retained = &mut *self.retained;
-            output.attachment_slots(draw, |slot, view, writes| {
-                if writes {
-                    let (stages, access) = match slot {
-                        AttachmentSlot::Color(_) => {
-                            (P::COLOR_ATTACHMENT_OUTPUT, A::COLOR_ATTACHMENT_WRITE)
-                        }
-                        AttachmentSlot::Depth | AttachmentSlot::Stencil => (
-                            P::EARLY_FRAGMENT_TESTS | P::LATE_FRAGMENT_TESTS,
-                            A::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                        ),
-                    };
-                    let surface = view.surface();
-                    rp.note_written((surface.0.handle, aspects(surface.0.format), stages, access));
-                    Self::note_retained_write(retained, surface);
-                }
-            });
         }
+        // A continuing pass has the same views and surface owners. Its store
+        // policy only admits a subset of the opening draw's writes, already
+        // retained and listed for release at end_rp.
 
         // Occlusion query (coalesced per draw inside RP).
         if sample_policy == SamplePolicy::Skip {
@@ -892,7 +876,7 @@ impl<'a> DirectRecorder<'a> {
             self.retained.retain_pipeline(pipeline);
         }
         if let (Some(decl), Some(values)) = (installed.raster_values, draw.raster_values.as_ref()) {
-            let color_count = output.roles_for(draw).color_count();
+            let color_count = draw.colors.len();
             let prior = self
                 .state
                 .raster
@@ -974,7 +958,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         self.flush_pending_queries()?;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1044,7 +1028,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         self.flush_pending_queries()?;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1112,7 +1096,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1149,16 +1133,16 @@ impl<'a> DirectRecorder<'a> {
         // Check inline vkCmdClearAttachments eligibility inside open RP.
         let inline_slot = if layers == 1
             && let Some(rp) = &self.rp
-            && area.offset.x >= rp.draw.area.offset.x
-            && area.offset.y >= rp.draw.area.offset.y
+            && area.offset.x >= rp.targets.area.offset.x
+            && area.offset.y >= rp.targets.area.offset.y
             && area.offset.x + area.extent.width as i32
-                <= rp.draw.area.offset.x + rp.draw.area.extent.width as i32
+                <= rp.targets.area.offset.x + rp.targets.area.extent.width as i32
             && area.offset.y + area.extent.height as i32
-                <= rp.draw.area.offset.y + rp.draw.area.extent.height as i32
+                <= rp.targets.area.offset.y + rp.targets.area.extent.height as i32
         {
             // Confirm matching view and STORE_OP_STORE for the cleared aspect(s).
             if clear_aspects == vk::ImageAspectFlags::COLOR {
-                rp.draw.colors.iter().enumerate().find_map(|(i, c)| {
+                rp.targets.colors.iter().enumerate().find_map(|(i, c)| {
                     c.as_ref()
                         .filter(|v| {
                             v.0.handle == view.0.handle
@@ -1169,12 +1153,12 @@ impl<'a> DirectRecorder<'a> {
                 })
             } else {
                 let d_ok = !clear_aspects.contains(vk::ImageAspectFlags::DEPTH)
-                    || rp.draw.depth.as_ref().is_some_and(|v| {
+                    || rp.targets.depth.as_ref().is_some_and(|v| {
                         v.0.handle == view.0.handle
                             && rp.stores.op(AttachmentSlot::Depth) == vk::AttachmentStoreOp::STORE
                     });
                 let s_ok = !clear_aspects.contains(vk::ImageAspectFlags::STENCIL)
-                    || rp.draw.stencil.as_ref().is_some_and(|v| {
+                    || rp.targets.stencil.as_ref().is_some_and(|v| {
                         v.0.handle == view.0.handle
                             && rp.stores.op(AttachmentSlot::Stencil) == vk::AttachmentStoreOp::STORE
                     });
@@ -1585,7 +1569,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1723,7 +1707,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1740,7 +1724,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_alias += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1780,7 +1764,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_alias += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1862,7 +1846,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1911,7 +1895,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_alias += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -2043,7 +2027,7 @@ impl<'a> DirectRecorder<'a> {
             if self.rp.is_some() {
                 self.stats.end_rp_barrier += 1;
                 self.end_rp();
-                *self.last_rp_draw = None;
+                *self.last_targets = None;
             }
             if self.barriers.nvn_barrier(self.cmd, barrier, false) {
                 self.stats.nvn_barriers_emitted += 1;
@@ -2120,7 +2104,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -2165,7 +2149,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -2212,7 +2196,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -2248,7 +2232,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -2285,7 +2269,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        *self.last_rp_draw = None;
+        *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }

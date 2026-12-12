@@ -254,15 +254,6 @@ impl Device {
         self.submitter.record_raw(&self.preparation, f)
     }
 
-    /// Record commands directly while also passing `&Preparation` for lazy view/slice preparation.
-    pub fn prep_and_record<T>(
-        &mut self,
-        f: impl FnOnce(&Preparation, &mut DirectRecorder<'_>) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        let prep = &self.preparation;
-        self.submitter.record_raw(prep, |rec| f(prep, rec))
-    }
-
     /// Flush open primary command buffer (or empty wait batch) to `vkQueueSubmit2` and return receipt.
     pub fn flush_direct(&mut self) -> Result<Submission, Error> {
         if let Some(sub) = self.submitter.flush(&self.preparation)? {

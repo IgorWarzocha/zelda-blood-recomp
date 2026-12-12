@@ -1,4 +1,4 @@
-//! Persistent worker pool that overlaps multi-draw CPU preparation with
+//! Persistent worker pool that overlaps draw and dispatch preparation with
 //! sequential direct `VkCommandBuffer` encoding.
 use super::{
     BootFault,
@@ -12,6 +12,7 @@ use crate::graphics::{
     guest_memory::{DescriptorPool, ReadOwners},
     guest_shaders::{self, RootWords, StagePacket, StageTemplate},
     native_backend::DeviceModes,
+    native_scene::Dispatch,
 };
 use platform::fast_hash::FastHashMap;
 use shader::native as n;
@@ -44,15 +45,42 @@ pub(super) struct PrepBatchCtx {
     pub scene_enabled: bool,
 }
 
-pub(super) struct SubChunkOutput {
-    pub prepared: Vec<Result<PreparedDraw, BootFault>>,
+pub(super) enum Task {
+    Draw(DrawPrepTask),
+    Dispatch {
+        template: Arc<StageTemplate>,
+        bindings: guest_shaders::Bindings,
+        texture_pool: Option<DescriptorPool>,
+        words: RootWords,
+        args: DispatchArgs,
+    },
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum DispatchArgs {
+    Direct([u32; 3]),
+    Indirect(u64),
+}
+
+pub(super) struct PreparedDispatch {
+    pub stage: Arc<StagePacket>,
+    pub pipeline: nvn::Pipeline,
+    pub packet: nvn::ShaderPacket,
+    pub args: Dispatch,
+}
+
+enum Prepared {
+    Draw(PreparedDraw),
+    Dispatch(PreparedDispatch),
+}
+
+type SubChunkOutput = Vec<Result<Prepared, BootFault>>;
 
 type SlotResult = Arc<(Mutex<Option<SubChunkOutput>>, Condvar)>;
 
 struct SubChunkJob {
     ctx: Arc<PrepBatchCtx>,
-    tasks: Vec<DrawPrepTask>,
+    tasks: Vec<Task>,
     slot: SlotResult,
 }
 
@@ -69,13 +97,13 @@ struct PoolQueue {
     shutdown: bool,
 }
 
-pub(super) struct DrawPrepPool {
+pub(super) struct PrepPool {
     pub discovery: rayon_core::ThreadPool,
     shared: Arc<(Mutex<PoolQueue>, Condvar)>,
     workers: Vec<JoinHandle<()>>,
 }
 
-impl Default for DrawPrepPool {
+impl Default for PrepPool {
     fn default() -> Self {
         let shared = Arc::new((Mutex::new(PoolQueue::default()), Condvar::new()));
         let mut workers = Vec::with_capacity(PREP_WORKERS);
@@ -100,7 +128,7 @@ impl Default for DrawPrepPool {
     }
 }
 
-impl Drop for DrawPrepPool {
+impl Drop for PrepPool {
     fn drop(&mut self) {
         {
             let (lock, cv) = &*self.shared;
@@ -138,13 +166,13 @@ fn worker_loop(shared: Arc<(Mutex<PoolQueue>, Condvar)>) {
             &mut cache.rates,
         );
         let (slot_lock, slot_cv) = &*job.slot;
-        *slot_lock.lock().unwrap() = Some(SubChunkOutput { prepared });
+        *slot_lock.lock().unwrap() = Some(prepared);
         slot_cv.notify_all();
     }
 }
 
 pub(super) struct PreparedChunk {
-    slabs: Vec<(usize, Vec<Result<PreparedDraw, BootFault>>)>,
+    slabs: Vec<(usize, SubChunkOutput)>,
     loaded: usize,
     last_slab: usize,
     rest: VecDeque<SlotResult>,
@@ -156,7 +184,7 @@ impl PreparedChunk {
             let slot = self
                 .rest
                 .pop_front()
-                .expect("PreparedChunk exhausted before ChunkOp draws");
+                .expect("PreparedChunk exhausted before launch");
             let (lock, cv) = &*slot;
             let mut guard = lock.lock().unwrap();
             if guard.is_none() {
@@ -167,9 +195,9 @@ impl PreparedChunk {
                 guard = cv.wait_while(guard, |output| output.is_none()).unwrap();
             }
             let output = guard.take().unwrap();
-            let count = output.prepared.len();
+            let count = output.len();
             if count != 0 {
-                self.slabs.push((self.loaded, output.prepared));
+                self.slabs.push((self.loaded, output));
                 self.loaded += count;
             }
         }
@@ -193,26 +221,39 @@ impl PreparedChunk {
         (s, idx - self.slabs[s].0)
     }
 
-    pub(super) fn get_ok(&mut self, idx: usize) -> Option<&PreparedDraw> {
+    pub(super) fn peek_draw(&mut self, idx: usize) -> Option<&PreparedDraw> {
         self.ensure_loaded(idx);
         let (s, local) = self.locate(idx);
-        self.slabs[s].1[local].as_ref().ok()
+        match self.slabs[s].1[local].as_ref().ok()? {
+            Prepared::Draw(draw) => Some(draw),
+            Prepared::Dispatch(_) => None,
+        }
     }
 
-    pub(super) fn get_or_take_err(&mut self, idx: usize) -> Result<&PreparedDraw, BootFault> {
+    pub(super) fn draw(&mut self, idx: usize) -> Result<&PreparedDraw, BootFault> {
+        let Prepared::Draw(draw) = self.result(idx)? else {
+            unreachable!()
+        };
+        Ok(draw)
+    }
+
+    pub(super) fn dispatch(&mut self, idx: usize) -> Result<&PreparedDispatch, BootFault> {
+        let Prepared::Dispatch(dispatch) = self.result(idx)? else {
+            unreachable!()
+        };
+        Ok(dispatch)
+    }
+
+    fn result(&mut self, idx: usize) -> Result<&Prepared, BootFault> {
         self.ensure_loaded(idx);
         let (s, local) = self.locate(idx);
-        if matches!(self.slabs[s].1[local], Ok(_)) {
-            return match self.slabs[s].1[local].as_ref() {
-                Ok(p) => Ok(p),
-                Err(_) => unreachable!(),
-            };
+        match &mut self.slabs[s].1[local] {
+            Ok(prepared) => Ok(prepared),
+            Err(err) => Err(std::mem::replace(
+                err,
+                fault("preparation fault already consumed"),
+            )),
         }
-        let err = std::mem::replace(
-            &mut self.slabs[s].1[local],
-            Err(fault("prepared draw error already consumed")),
-        );
-        Err(err.err().unwrap())
     }
 
     pub(super) fn take_composite(
@@ -221,19 +262,19 @@ impl PreparedChunk {
     ) -> Option<Box<crate::graphics::native_scene::Marker>> {
         self.ensure_loaded(idx);
         let (s, local) = self.locate(idx);
-        self.slabs[s].1[local]
-            .as_mut()
-            .ok()
-            .and_then(|p| p.composite.take())
+        self.slabs[s].1[local].as_mut().ok().and_then(|p| match p {
+            Prepared::Draw(draw) => draw.composite.take(),
+            Prepared::Dispatch(_) => unreachable!(),
+        })
     }
 }
 
 pub(super) struct ChunkSubmitter<'a> {
-    pool: &'a DrawPrepPool,
+    pool: &'a PrepPool,
     ctx: Arc<PrepBatchCtx>,
-    buf: Vec<DrawPrepTask>,
+    buf: Vec<Task>,
     slots: VecDeque<SlotResult>,
-    sub_chunks_pushed: u32,
+    job_size: usize,
 }
 
 impl<'a> ChunkSubmitter<'a> {
@@ -251,24 +292,13 @@ impl<'a> ChunkSubmitter<'a> {
             });
         }
         cv.notify_one();
-        self.sub_chunks_pushed += 1;
+        self.job_size = next_cap;
     }
 
-    pub(super) fn push(&mut self, task: DrawPrepTask) {
+    pub(super) fn push(&mut self, task: Task) {
         self.buf.push(task);
-        let limit = match self.sub_chunks_pushed {
-            0 => 4,
-            1 => 6,
-            2 => 8,
-            _ => 16,
-        };
-        if self.buf.len() >= limit {
-            let next_cap = match self.sub_chunks_pushed {
-                0 => 6,
-                1 => 8,
-                _ => 16,
-            };
-            self.submit_buf(next_cap);
+        if self.buf.len() == self.job_size {
+            self.submit_buf((self.job_size + 2).min(12));
         }
     }
 
@@ -278,7 +308,7 @@ impl<'a> ChunkSubmitter<'a> {
         inline_layout: &mut Option<Arc<VertexLayout>>,
         inline_rates: &mut Rates,
     ) -> PreparedChunk {
-        if self.sub_chunks_pushed == 0 && self.buf.len() <= 2 {
+        if self.slots.is_empty() && self.buf.len() <= 2 {
             let prepared = prepare_sub_chunk(
                 &self.ctx,
                 self.buf,
@@ -310,28 +340,70 @@ impl<'a> ChunkSubmitter<'a> {
     }
 }
 
-impl DrawPrepPool {
-    pub(super) fn begin_chunk(&self, ctx: Arc<PrepBatchCtx>) -> ChunkSubmitter<'_> {
+impl PrepPool {
+    pub(super) fn begin_chunk(&self, ctx: Arc<PrepBatchCtx>, first: bool) -> ChunkSubmitter<'_> {
+        // Start the first jobs early. Later prefixes already have a full
+        // recorder backlog and need not pay for another series of tiny jobs.
+        let job_size = if first { 3 } else { 12 };
         ChunkSubmitter {
             pool: self,
             ctx,
-            buf: Vec::with_capacity(4),
+            buf: Vec::with_capacity(job_size),
             slots: VecDeque::new(),
-            sub_chunks_pushed: 0,
+            job_size,
         }
     }
 }
 
 fn prepare_sub_chunk(
     ctx: &PrepBatchCtx,
-    tasks: Vec<DrawPrepTask>,
+    tasks: Vec<Task>,
     templates: &mut FastHashMap<(usize, usize), Arc<StageTemplate>>,
     cached_layout: &mut Option<Arc<VertexLayout>>,
     rates: &mut Rates,
-) -> Vec<Result<PreparedDraw, BootFault>> {
+) -> SubChunkOutput {
     tasks
         .into_iter()
-        .map(|task| prepare_one(ctx, task, templates, cached_layout, rates))
+        .map(|task| match task {
+            Task::Draw(draw) => {
+                prepare_one(ctx, draw, templates, cached_layout, rates).map(Prepared::Draw)
+            }
+            Task::Dispatch {
+                template,
+                bindings,
+                texture_pool,
+                words,
+                args,
+            } => {
+                let launch = match args {
+                    DispatchArgs::Direct(groups) => guest_shaders::Launch::Compute(groups),
+                    DispatchArgs::Indirect(_) => guest_shaders::Launch::ComputeIndirect,
+                };
+                let stage = ctx.shaders.capture_stage(
+                    &template,
+                    &ctx.prep,
+                    &ctx.read_owners,
+                    &bindings,
+                    launch,
+                    texture_pool.as_ref(),
+                    words,
+                )?;
+                let pipeline = ctx.shaders.compute_pipeline(&ctx.prep, &stage)?;
+                let packet = stage.single_stage();
+                let args = match args {
+                    DispatchArgs::Direct(groups) => Dispatch::Direct(groups),
+                    DispatchArgs::Indirect(addr) => {
+                        Dispatch::Indirect(ctx.prep.binding(addr, 12).map_err(fault)?)
+                    }
+                };
+                Ok(Prepared::Dispatch(PreparedDispatch {
+                    stage,
+                    pipeline,
+                    packet,
+                    args,
+                }))
+            }
+        })
         .collect()
 }
 

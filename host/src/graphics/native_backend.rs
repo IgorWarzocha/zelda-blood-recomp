@@ -411,7 +411,6 @@ mod ownership {
 }
 use ownership::{GpuFairness, with_gpu_marked};
 pub(in crate::graphics) use ownership::with_owner_marked;
-pub(in crate::graphics) type Preparation = nvn::Device;
 mod metadata;
 mod mutation;
 mod texture_initialization {

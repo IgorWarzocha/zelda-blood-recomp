@@ -258,7 +258,7 @@ impl State {
 
     pub(super) fn compute_pipeline(
         &self,
-        device: &super::native_backend::Preparation,
+        device: &nvn::Preparation,
         stage: &StagePacket,
     ) -> Result<nvn::Pipeline, BootFault> {
         self.stable
