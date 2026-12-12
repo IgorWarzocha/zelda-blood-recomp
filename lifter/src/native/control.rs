@@ -77,7 +77,13 @@ impl Continuations {
     }
 
     pub(super) fn has_special(&self) -> bool {
-        self.has_indirect()
+        self.has_indirect() || self.opaque_edges()
+    }
+
+    // Finite case tables are ordinary joins plus the existing external
+    // fallback. Other variants have extra observers or entry points.
+    pub(super) fn opaque_edges(&self) -> bool {
+        self.entire_entry()
             || !self.setjmp.is_empty()
             || !self.longjmp.is_empty()
             || !self.spins.is_empty()

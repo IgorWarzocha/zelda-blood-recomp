@@ -46,9 +46,7 @@ pub(super) fn define(
     setjmp_sites: u32,
     selected_entry: Option<u32>,
 ) -> Result<(), String> {
-    // xor esi,esi; lea core(%rip), %r11; jmp cg_native_entry. The private
-    // ancestor chain starts empty at every public GuestFn entry.
-    // No frame exists to retain
+    // lea core(%rip), %r11; jmp cg_native_entry. No frame is retained
     // when the core returns an external tail target in Cpu.pc.
     let mut bytes = Vec::with_capacity(20);
     if setjmp_sites != 0 {
@@ -62,10 +60,10 @@ pub(super) fn define(
         bytes.extend(offset.to_le_bytes());
     }
     let prefix = bytes.len() as u32;
-    bytes.extend([0x31, 0xf6, 0x4c, 0x8d, 0x1d, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0]);
+    bytes.extend([0x4c, 0x8d, 0x1d, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0]);
     let relocs = [
-        (5, core, Reloc::X86PCRel4),
-        (10, trampoline, Reloc::X86CallPCRel4),
+        (3, core, Reloc::X86PCRel4),
+        (8, trampoline, Reloc::X86CallPCRel4),
     ]
     .map(|(offset, target, kind)| ModuleReloc {
         offset: offset + prefix,

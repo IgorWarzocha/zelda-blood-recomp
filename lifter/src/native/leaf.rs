@@ -1,62 +1,32 @@
-//! Effects of native entries that cannot cross a host or dispatch boundary.
+//! Original entries proved to return directly, without external tails.
 use super::a64::ir::{Control, Insn, Stmt};
-use super::{
-    register_effects::{used_by, written_fields},
-    writeback::CpuFields,
-};
 use cranelift_codegen::ir::FuncRef;
 use cranelift_module::FuncId;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
-pub(super) struct Fields {
-    pub used: CpuFields,
-    pub written: CpuFields,
-    pub leaf: bool,
-    pub depth: usize,
-}
-
-impl Fields {
-    pub fn new(insns: &BTreeMap<u64, Insn>) -> Self {
-        Self {
-            used: used_by(insns.values()),
-            written: insns
-                .values()
-                .flat_map(|insn| &insn.stmts)
-                .flat_map(written_fields)
-                .collect(),
-            leaf: is_leaf(insns),
-            depth: 0,
-        }
-    }
-
-    pub fn closed(insns: &BTreeMap<u64, Insn>, defined: &BTreeMap<u64, Leaf>) -> Option<Self> {
-        if !closed_body(insns) {
-            return None;
-        }
-        let mut fields = Self::new(insns);
-        for target in direct_call_targets(insns) {
-            let callee = defined.get(&target)?;
-            fields.include(&callee.fields);
-        }
-        (fields.depth <= super::call_graph::MAX_DEPTH).then_some(fields)
-    }
-
-    pub fn include(&mut self, callee: &Self) {
-        self.used.union(callee.used);
-        self.written.union(callee.written);
-        self.depth = self.depth.max(callee.depth + 1);
-    }
-}
-
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(super) struct Leaf {
     pub function: FuncId,
-    pub fields: Arc<Fields>,
+    pub depth: usize,
 }
 
 pub(super) struct LeafCall {
     pub function: FuncRef,
-    pub fields: Arc<Fields>,
+    pub leaf: bool,
+}
+
+pub(super) fn closed_depth(
+    insns: &BTreeMap<u64, Insn>,
+    defined: &BTreeMap<u64, Leaf>,
+) -> Option<usize> {
+    if !closed_body(insns) {
+        return None;
+    }
+    let mut depth = 0;
+    for target in direct_call_targets(insns) {
+        depth = depth.max(defined.get(&target)?.depth + 1);
+    }
+    (depth <= super::call_graph::MAX_DEPTH).then_some(depth)
 }
 
 /// A leaf has no callbacks or dispatch exits, including external fallthrough.

@@ -19,8 +19,6 @@ pub(super) type Temps = [Option<Value>; 256];
 pub(super) struct Emitter<'a, 'b> {
     pub b: &'a mut FunctionBuilder<'b>,
     pub cpu: Value,
-    pub context: Value,
-    pub suspended: Option<ir::StackSlot>,
     pub(super) fp_slow_slot: Option<ir::StackSlot>,
     pub(super) registers: Registers,
     pub(super) cmp: [cranelift_frontend::Variable; 3],
@@ -47,7 +45,6 @@ pub(super) fn function(
     b.append_block_params_for_function_params(head);
     b.switch_to_block(head);
     let cpu = b.block_params(head)[0];
-    let context = b.block_params(head)[1];
     let variants = || insns.values().chain(patches.values().flatten());
     let mut fields = used_by(variants());
     let projection_fields = continuations.projection.as_ref().map(projection_fields);
@@ -55,34 +52,24 @@ pub(super) fn function(
         fields.extend(reads);
         fields.extend(writes);
     }
-    let registers = Registers::from_fields(b, cpu, fields, packed_inputs(variants()));
-    let special_control = continuations.has_special();
-    let indirect_dirty: CpuFields = if special_control {
-        variants()
+    let registers = Registers::from_values(b, fields, packed_inputs(variants()));
+    let plan = (!continuations.opaque_edges())
+        .then(|| writeback::Plan::new(insns, continuations, procedure));
+    let mut conservative = writeback::State::default();
+    if plan.is_none() {
+        registers.reload(b, cpu);
+        conservative.resident = fields;
+        conservative.dirty = variants()
             .flat_map(|i| &i.stmts)
             .flat_map(written_fields)
-            .chain(
-                leaves
-                    .values()
-                    .flat_map(|callee| callee.fields.written.iter()),
-            )
             .chain(projection_fields.into_iter().flat_map(|(_, writes)| writes))
-            .collect()
-    } else {
-        CpuFields::default()
-    };
-    let incoming = (!special_control).then(|| writeback::incoming(insns, leaves, procedure));
-    // A guarded seam can observe dirty registers outside ordinary call
-    // liveness. Keep the complete reacquisition after real calls here.
-    let reload = incoming
-        .as_ref()
-        .filter(|_| procedure.is_none())
-        .map(|dirty| super::reload::after_calls(insns, leaves, dirty));
+            .collect();
+    }
     let entries = procedure.map_or(&[][..], Procedure::entries);
-    let compares = (!special_control).then(|| super::compare::incoming(insns, entries));
-    let incoming = |pc: u64| match &incoming {
-        Some(states) => &states[&pc],
-        None => &indirect_dirty,
+    let compares = (!continuations.has_special()).then(|| super::compare::incoming(insns, entries));
+    let incoming = |pc: u64| {
+        plan.as_ref()
+            .map_or(conservative, |plan| plan.incoming[&pc])
     };
     let cmp = std::array::from_fn(|_| b.declare_var(types::I64));
     let blocks: BTreeMap<_, _> = insns.keys().map(|pc| (*pc, b.create_block())).collect();
@@ -90,8 +77,6 @@ pub(super) fn function(
     let mut e = Emitter {
         b,
         cpu,
-        context,
-        suspended: None,
         fp_slow_slot: None,
         registers,
         cmp,
@@ -130,12 +115,25 @@ pub(super) fn function(
         .flat_map(Procedure::seam_targets)
         .map(|pc| (pc, e.b.create_block()))
         .collect();
-    let route = |source, target| {
+    let destination = |source, target| {
         if procedure.is_some_and(|p| p.is_seam(source, target)) {
             guarded[&target]
         } else {
             edges[&target]
         }
+    };
+    // Split only edges that owe a store. In particular, a taken branch
+    // must not publish a value on its fallthrough (or vice versa).
+    let publish: BTreeMap<_, _> = plan
+        .iter()
+        .flat_map(|p| &p.publish)
+        .map(|(&edge, _)| (edge, e.b.create_block()))
+        .collect();
+    let route = |source, target| {
+        publish
+            .get(&(source, target))
+            .copied()
+            .unwrap_or_else(|| destination(source, target))
     };
     if let Some(procedure) = procedure {
         procedure.enter(&mut e, resume.unwrap(), &blocks);
@@ -162,11 +160,10 @@ pub(super) fn function(
         leaves,
         thunks,
         bound,
-        blocks: &blocks,
         route: &route,
         procedure,
         entire_entry,
-        reload: reload.as_ref(),
+        eager: plan.is_none(),
     };
     for (pc, insn) in insns {
         e.b.switch_to_block(blocks[pc]);
@@ -215,6 +212,13 @@ pub(super) fn function(
         }
     }
     e.b.set_srcloc(ir::SourceLoc::default());
+    if let Some(plan) = &plan {
+        for (&(source, target), fields) in &plan.publish {
+            e.b.switch_to_block(publish[&(source, target)]);
+            e.registers.flush(e.b, e.cpu, fields);
+            e.b.ins().jump(destination(source, target), &[]);
+        }
+    }
     // A target can occur in both the BL map and an exit edge. Setjmp's
     // continuation trampoline only consumes action codes, never a GuestFn.
     let tail_bindings = bound.filter(|_| resume.is_none() || procedure.is_some());
@@ -223,7 +227,7 @@ pub(super) fn function(
         e.guarded_continuation(
             target,
             blocks[&target],
-            incoming(target),
+            &incoming(target).dirty,
             leaf_admit,
             tail_bindings,
         );
@@ -234,14 +238,14 @@ pub(super) fn function(
             let value = e.iconst(target);
             e.tail_exit(
                 value,
-                incoming(target),
+                &incoming(target).dirty,
                 tail_bindings.and_then(|r| r.entries.get(&target).copied()),
             );
         }
     }
     if let Some((block, address)) = entire_entry {
         e.b.switch_to_block(block);
-        e.indirect(address, blocks, &indirect_dirty, None);
+        e.indirect(address, blocks, &conservative.dirty, None);
     }
 }
 

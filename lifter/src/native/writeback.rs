@@ -1,16 +1,16 @@
-//! Private Cpu fields that may differ from memory at each region edge.
+//! Keep private Cpu fields in SSA until an actual observer or a mixed join.
 use super::Procedure;
-use super::a64::ir::{Control, Insn, Stmt};
-use super::leaf::LeafCall;
-use super::register_effects::written_fields;
+use super::a64::ir::{Insn, Stmt};
+use super::control::{self, Continuations};
+use super::register_effects::{read_fields, written_fields};
 use std::collections::{BTreeMap, VecDeque};
 
 const FIELD_BYTES: usize = 8;
-pub(super) const FIELD_WORDS: usize = size_of::<cpu::Cpu>().div_ceil(64 * FIELD_BYTES);
+const FIELD_WORDS: usize = size_of::<cpu::Cpu>().div_ceil(64 * FIELD_BYTES);
 
 /// Offsets belong to the immutable Cpu ABI, not a per-entry catalogue.
 /// Preserve ascending publication order and independent vector halves.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct CpuFields([u64; FIELD_WORDS]);
 
 impl CpuFields {
@@ -35,14 +35,6 @@ impl CpuFields {
         self.0[word] &= !bit;
     }
 
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn words(self) -> [u64; FIELD_WORDS] {
-        self.0
-    }
-
     pub fn iter(self) -> impl Iterator<Item = usize> {
         self.0
             .into_iter()
@@ -59,14 +51,10 @@ impl CpuFields {
             })
     }
 
-    pub fn union(&mut self, other: Self) -> bool {
-        let mut changed = false;
+    pub fn union(&mut self, other: Self) {
         for (a, b) in self.0.iter_mut().zip(other.0) {
-            let merged = *a | b;
-            changed |= merged != *a;
-            *a = merged;
+            *a |= b;
         }
-        changed
     }
 
     pub fn intersection(self, other: Self) -> Self {
@@ -94,124 +82,161 @@ impl FromIterator<usize> for CpuFields {
     }
 }
 
-/// One transfer per original instruction, independent of how often a
-/// loop grows its input. out = (in - kill) | writes.
-struct Transfer {
-    kill: CpuFields,
-    writes: CpuFields,
-    successors: [Option<usize>; 2],
+/// A cached field can serve reads; a dirty field additionally owes a store.
+/// Both facts must hold on every incoming edge. When only some paths owe a
+/// store we publish on those edges, not on the next call after the join.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct State {
+    pub resident: CpuFields,
+    pub dirty: CpuFields,
 }
 
-impl Transfer {
-    fn new(insn: &Insn, leaves: &BTreeMap<u64, LeafCall>, successors: [Option<usize>; 2]) -> Self {
-        let mut kill = CpuFields::default();
-        let mut writes = CpuFields::default();
-        for stmt in &insn.stmts {
-            writes.extend(written_fields(stmt));
-            match stmt {
-                Stmt::Call(target) if leaves.contains_key(target) => {
-                    let observed = leaves[target].fields.used;
-                    kill.union(observed);
-                    writes = writes.difference(observed);
-                }
-                Stmt::Call(_)
+pub(super) struct Access {
+    pub load: CpuFields,
+    pub dirty: CpuFields,
+    pub boundary: bool,
+}
+
+impl State {
+    pub fn advance(&mut self, stmt: &Stmt) -> Access {
+        let reads = read_fields(stmt);
+        let load = reads.difference(self.resident);
+        self.dirty.extend(written_fields(stmt));
+        self.resident.union(reads);
+        self.resident.union(self.dirty);
+        let dirty = self.dirty;
+        let boundary = matches!(
+            stmt,
+            Stmt::Call(_)
                 | Stmt::CallIndirect(_)
                 | Stmt::Svc(_)
                 | Stmt::CpuOp(_)
-                | Stmt::Service { .. } => {
-                    // The original complete boundary returns current
-                    // memory for every used register.
-                    kill = CpuFields([u64::MAX; FIELD_WORDS]);
-                    writes.clear();
-                }
-                _ => {}
-            }
+                | Stmt::Service { .. }
+        );
+        if boundary {
+            // Even an admitted closed call can take the ordinary dispatch
+            // arm. Its continuation starts with memory authoritative.
+            *self = Self::default();
         }
-        Self {
-            kill,
-            writes,
-            successors,
+        Access {
+            load,
+            dirty,
+            boundary,
         }
     }
 
-    fn output(&self, incoming: CpuFields) -> CpuFields {
-        let mut result = incoming.difference(self.kill);
-        result.union(self.writes);
+    fn meet(self, other: Self) -> Self {
+        Self {
+            resident: self.resident.intersection(other.resident),
+            dirty: self.dirty.intersection(other.dirty),
+        }
+    }
+}
+
+/// Compose the statement transfers once, outside the loop fixed point.
+struct Transfer {
+    reset: bool,
+    generated: State,
+    edges: std::ops::Range<usize>,
+}
+
+impl Transfer {
+    fn output(&self, incoming: State) -> State {
+        let mut result = self.generated;
+        if !self.reset {
+            result.resident.union(incoming.resident);
+            result.dirty.union(incoming.dirty);
+        }
         result
     }
 }
 
-pub(super) fn incoming(
-    insns: &BTreeMap<u64, Insn>,
-    leaves: &BTreeMap<u64, LeafCall>,
-    procedure: Option<&Procedure>,
-) -> BTreeMap<u64, CpuFields> {
-    let mut ordinals: BTreeMap<_, _> = insns
-        .keys()
-        .enumerate()
-        .map(|(index, &pc)| (pc, index))
-        .collect();
-    // External continuations share a merged state at their actual exit
-    // edge. They have no transfer of their own inside this entry.
-    let mut total = ordinals.len();
-    let transfers: Vec<_> = insns
-        .values()
-        .map(|insn| {
-            let successors = writeback_targets(insn).map(|pc| {
-                pc.map(|pc| {
-                    *ordinals.entry(pc).or_insert_with(|| {
-                        let index = total;
-                        total += 1;
-                        index
-                    })
-                })
-            });
-            Transfer::new(insn, leaves, successors)
-        })
-        .collect();
-    let mut states = vec![CpuFields::default(); total];
-    let indirect: BTreeMap<_, Vec<_>> = procedure
-        .into_iter()
-        .flat_map(|owner| {
-            insns
-                .keys()
-                .map(move |&pc| (pc, owner.indirect_candidates(pc)))
-        })
-        .filter(|(_, targets)| !targets.is_empty())
-        .map(|(pc, targets)| {
-            (
-                ordinals[&pc],
-                targets.iter().map(|target| ordinals[target]).collect(),
-            )
-        })
-        .collect();
-    let mut pending: VecDeque<_> = (0..transfers.len()).collect();
-    let mut queued = vec![true; transfers.len()];
-    while let Some(i) = pending.pop_front() {
-        queued[i] = false;
-        let transfer = &transfers[i];
-        let out = transfer.output(states[i]);
-        let local = indirect.get(&i).into_iter().flatten().copied();
-        for target in transfer.successors.into_iter().flatten().chain(local) {
-            if states[target].union(out) && target < transfers.len() && !queued[target] {
-                queued[target] = true;
-                pending.push_back(target);
-            }
-        }
-    }
-    ordinals
-        .into_iter()
-        .map(|(pc, index)| (pc, states[index]))
-        .collect()
+pub(super) struct Plan {
+    pub incoming: BTreeMap<u64, State>,
+    pub publish: BTreeMap<(u64, u64), CpuFields>,
 }
 
-fn writeback_targets(insn: &Insn) -> [Option<u64>; 2] {
-    match insn.control() {
-        Control::Jump(target) => [Some(target), None],
-        Control::JumpIf(target) => [Some(target), Some(insn.next())],
-        Control::Fallthrough | Control::Call(_) | Control::CallIndirect => {
-            [Some(insn.next()), None]
+impl Plan {
+    pub fn new(
+        insns: &BTreeMap<u64, Insn>,
+        continuations: &Continuations,
+        procedure: Option<&Procedure>,
+    ) -> Self {
+        // External tails share a single exit block per destination. Include
+        // those joins in the meet, but they have no transfer of their own.
+        let mut pcs: Vec<_> = insns.keys().copied().collect();
+        let mut ids: BTreeMap<_, _> = pcs.iter().enumerate().map(|(i, &pc)| (pc, i)).collect();
+        let mut edges = Vec::new();
+        let mut transfers = Vec::with_capacity(insns.len());
+        for insn in insns.values() {
+            let start = edges.len();
+            let mut add = |target| {
+                edges.push(*ids.entry(target).or_insert_with(|| {
+                    pcs.push(target);
+                    pcs.len() - 1
+                }));
+            };
+            control::successors(insn, continuations).for_each(&mut add);
+            if let Some(owner) = procedure {
+                owner
+                    .indirect_candidates(insn.addr)
+                    .iter()
+                    .copied()
+                    .for_each(add);
+            }
+            let mut generated = State::default();
+            let mut reset = false;
+            for stmt in &insn.stmts {
+                reset |= generated.advance(stmt).boundary;
+            }
+            transfers.push(Transfer {
+                reset,
+                generated,
+                edges: start..edges.len(),
+            });
         }
-        _ => [None, None],
+
+        // An unseen predecessor is not a clean predecessor. Seed only real
+        // public entrances; arriving on a backedge can only remove facts.
+        let mut states = vec![None; pcs.len()];
+        let mut pending = VecDeque::new();
+        let mut queued = vec![false; pcs.len()];
+        for &entry in procedure.map_or(&pcs[..1], Procedure::entries) {
+            let i = ids[&entry];
+            states[i] = Some(State::default());
+            pending.push_back(i);
+            queued[i] = true;
+        }
+        while let Some(i) = pending.pop_front() {
+            queued[i] = false;
+            let transfer = &transfers[i];
+            let out = transfer.output(states[i].unwrap());
+            for &target in &edges[transfer.edges.clone()] {
+                let next = states[target].map_or(out, |old| old.meet(out));
+                if states[target] != Some(next) {
+                    states[target] = Some(next);
+                    if target < transfers.len() && !queued[target] {
+                        pending.push_back(target);
+                        queued[target] = true;
+                    }
+                }
+            }
+        }
+
+        let mut publish = BTreeMap::new();
+        for (i, transfer) in transfers.iter().enumerate() {
+            let out = transfer.output(states[i].unwrap());
+            for &target in &edges[transfer.edges.clone()] {
+                let spill = out.dirty.difference(states[target].unwrap().dirty);
+                if spill != CpuFields::default() {
+                    publish.insert((pcs[i], pcs[target]), spill);
+                }
+            }
+        }
+        let incoming = ids
+            .into_iter()
+            .map(|(pc, i)| (pc, states[i].unwrap()))
+            .collect();
+        Self { incoming, publish }
     }
 }

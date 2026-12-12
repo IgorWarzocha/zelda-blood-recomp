@@ -93,7 +93,7 @@ impl<M: Module> NativeCompiler<M> {
                     function: self
                         .module
                         .declare_func_in_func(leaf.function, &mut self.ctx.func),
-                    fields: Arc::clone(&leaf.fields),
+                    leaf: leaf.depth == 0,
                 });
             }
         }
@@ -165,22 +165,22 @@ impl<M: Module> NativeCompiler<M> {
         // can never satisfy this proof.
         if !strict
             && !continuations.has_special()
-            && let Some(fields) = leaf::Fields::closed(insns, &self.leaves)
+            && let Some(depth) = leaf::closed_depth(insns, &self.leaves)
         {
             Arc::make_mut(&mut self.leaves).insert(
                 entry,
                 leaf::Leaf {
                     function: core,
-                    fields: Arc::new(fields),
+                    depth,
                 },
             );
         }
         let mut coverage = coverage::inventory(insns);
         coverage.direct_leaf_calls = direct_call_targets(insns)
-            .filter(|target| leaves.get(target).is_some_and(|callee| callee.fields.leaf))
+            .filter(|target| leaves.get(target).is_some_and(|callee| callee.leaf))
             .count();
         coverage.direct_summary_calls = direct_call_targets(insns)
-            .filter(|target| leaves.get(target).is_some_and(|callee| !callee.fields.leaf))
+            .filter(|target| leaves.get(target).is_some_and(|callee| !callee.leaf))
             .count();
         coverage.direct_public_calls = insns
             .values()

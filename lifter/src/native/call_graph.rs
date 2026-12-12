@@ -6,35 +6,26 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub(super) const MAX_DEPTH: usize = 32;
 
 #[derive(Default)]
-pub struct CallGraph {
-    calls: BTreeMap<u64, Option<BTreeSet<u64>>>,
+pub(super) struct CallGraph {
+    calls: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 impl CallGraph {
-    pub fn insert(&mut self, entry: u64, insns: &BTreeMap<u64, Insn>) {
-        self.calls.insert(
-            entry,
-            closed_body(insns).then(|| direct_call_targets(insns).collect()),
-        );
-    }
-
-    pub(super) fn insert_closed(&mut self, entry: u64, calls: BTreeSet<u64>) {
-        self.calls.insert(entry, Some(calls));
-    }
-
-    pub(super) fn targets(&self, entry: u64) -> impl Iterator<Item = u64> + '_ {
-        self.calls[&entry].iter().flatten().copied()
+    pub fn consider(&mut self, entry: u64, insns: &BTreeMap<u64, Insn>) {
+        if closed_body(insns) {
+            self.calls
+                .insert(entry, direct_call_targets(insns).collect());
+        }
     }
 
     /// Definitions precede all their summarized callers. Missing targets and
     /// call cycles never drain, so cannot acquire a transitive summary.
-    pub fn closed_order(&self) -> Vec<u64> {
+    pub fn closed_order(&self) -> Vec<(u64, usize)> {
         let mut remaining = BTreeMap::new();
         let mut parents: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         let mut ready = VecDeque::new();
         let mut depths = BTreeMap::new();
         for (&entry, calls) in &self.calls {
-            let Some(calls) = calls else { continue };
             remaining.insert(entry, calls.len());
             depths.insert(entry, 0);
             if calls.is_empty() {
@@ -46,7 +37,7 @@ impl CallGraph {
         }
         let mut order = Vec::new();
         while let Some(entry) = ready.pop_front() {
-            order.push(entry);
+            order.push((entry, depths[&entry]));
             if let Some(callers) = parents.get(&entry) {
                 for caller in callers {
                     let depth = depths[&entry] + 1;

@@ -56,7 +56,7 @@ impl IndirectThunk {
 
 impl Emitter<'_, '_> {
     /// The caller has already published the thunk PC, LR and dirty state.
-    /// Both edges share its ordinary dispatch and full reload: the selected
+    /// Both edges share its ordinary dispatch and continuation: the selected
     /// PC is either the admitted thunk's live target or the untouched thunk.
     pub(super) fn select_thunk_target(
         &mut self,

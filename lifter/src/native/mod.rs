@@ -24,11 +24,9 @@ mod patch;
 mod procedure;
 mod register_effects;
 mod registers;
-mod reload;
 mod routes;
 mod shim;
 mod strict_summaries;
-mod suspended;
 mod validate;
 mod vector_int_emit;
 mod vector_lane;
@@ -37,7 +35,7 @@ mod worker;
 mod workers;
 mod writeback;
 pub use admitted::{NativeRegion, NativeUnit};
-pub use call_graph::CallGraph;
+use call_graph::CallGraph;
 pub use control::{Continuations, IndirectTargets};
 pub use coverage::RegionCoverage;
 pub use discover::{CodeSpace, discover, discover_continuations};
@@ -65,7 +63,7 @@ pub struct NativeCompiler<M = ObjectModule> {
     strict: Option<Arc<routes::StrictRoutes>>,
     leaf_admit: FuncId,
     leaves: Arc<BTreeMap<u64, leaf::Leaf>>,
-    summaries: strict_summaries::Summaries,
+    summaries: CallGraph,
     thunks: Arc<BTreeMap<u64, IndirectThunk>>,
     thunk_sites: Vec<(u64, u64, u64)>,
     source_map: Vec<NativeSourceRange>,

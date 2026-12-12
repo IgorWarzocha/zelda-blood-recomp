@@ -13,21 +13,6 @@ pub(super) struct Registers {
 }
 
 impl Registers {
-    pub fn field_count(&self) -> usize {
-        self.vars.len() + self.packed.len() * 2
-    }
-
-    pub fn from_fields(
-        b: &mut FunctionBuilder<'_>,
-        cpu: Value,
-        used: CpuFields,
-        candidates: CpuFields,
-    ) -> Self {
-        let cache = Self::from_values(b, used, candidates);
-        cache.reload(b, cpu);
-        cache
-    }
-
     pub(super) fn from_values(
         b: &mut FunctionBuilder<'_>,
         mut used: CpuFields,
@@ -153,25 +138,13 @@ impl Registers {
     }
 
     pub fn reload(&self, b: &mut FunctionBuilder<'_>, cpu: Value) {
-        self.resume(b, cpu, None);
-    }
-
-    pub fn resume(&self, b: &mut FunctionBuilder<'_>, cpu: Value, live: Option<CpuFields>) {
-        // A callback can change any register. Declining a load requires
-        // proving the native continuation won't consume its old value.
         for (&off, var) in &self.vars {
-            if live.is_some_and(|live| !live.contains(off)) {
-                continue;
-            }
             let value = b
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), cpu, off as i32);
             b.def_var(*var, value);
         }
         for (&off, &var) in &self.packed {
-            if live.is_some_and(|live| !live.contains(off) && !live.contains(off + 8)) {
-                continue;
-            }
             let value = b
                 .ins()
                 .load(types::I64X2, MemFlagsData::trusted(), cpu, off as i32);

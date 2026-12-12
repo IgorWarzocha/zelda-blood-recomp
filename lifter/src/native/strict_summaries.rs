@@ -1,43 +1,17 @@
 //! Complete production inventory lets summaries refer to same-object cores
 //! before their definitions. Diagnostic emission only proves defined cores.
-use super::{CallGraph, NativeCompiler, a64::ir::Insn, leaf};
+use super::{NativeCompiler, leaf};
 use cranelift_codegen::ir::{AbiParam, Signature, types};
 use cranelift_module::{FuncId, Linkage, Module};
-use std::{collections::BTreeMap, sync::Arc};
-
-#[derive(Default)]
-pub(super) struct Summaries {
-    graph: CallGraph,
-    local: BTreeMap<u64, leaf::Fields>,
-}
-
-impl Summaries {
-    pub fn consider(&mut self, entry: u64, insns: &BTreeMap<u64, Insn>) {
-        if leaf::closed_body(insns) {
-            self.graph
-                .insert_closed(entry, leaf::direct_call_targets(insns).collect());
-            self.local.insert(entry, leaf::Fields::new(insns));
-        }
-    }
-}
+use std::sync::Arc;
 
 impl<M: Module> NativeCompiler<M> {
     pub fn close_game_summaries(&mut self) -> Result<(), String> {
-        let Summaries { graph, mut local } = std::mem::take(&mut self.summaries);
-        for entry in graph.closed_order() {
-            let mut fields = local.remove(&entry).unwrap();
-            for target in graph.targets(entry) {
-                fields.include(&self.leaves[&target].fields);
-            }
+        let graph = std::mem::take(&mut self.summaries);
+        for (entry, depth) in graph.closed_order() {
             let sig = core_signature(&self.module, true, false);
             let function = declare_core(&mut self.module, entry, &sig)?;
-            Arc::make_mut(&mut self.leaves).insert(
-                entry,
-                leaf::Leaf {
-                    function,
-                    fields: Arc::new(fields),
-                },
-            );
+            Arc::make_mut(&mut self.leaves).insert(entry, leaf::Leaf { function, depth });
         }
         Ok(())
     }
@@ -45,8 +19,10 @@ impl<M: Module> NativeCompiler<M> {
 
 pub(super) fn core_signature(module: &impl Module, strict: bool, resumable: bool) -> Signature {
     let mut sig = module.make_signature();
+    // Resumable shims and the return-twice trampoline pass their selector
+    // in EDX/RDX. Ordinary closed and public calls only pass Cpu*.
     sig.params
-        .resize(if resumable { 3 } else { 2 }, AbiParam::new(types::I64));
+        .resize(if resumable { 3 } else { 1 }, AbiParam::new(types::I64));
     sig.returns
         .push(AbiParam::new(if strict { types::I64 } else { types::I32 }));
     sig

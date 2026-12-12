@@ -5,10 +5,9 @@ use super::emit::{Emitter, int_type, user_trap};
 use super::imports::{Runtime, Special};
 use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
-use super::register_effects::written_fields;
 use super::registers::{clear_upper, tls_offset, vector_offset};
 use super::routes::BoundRoutes;
-use super::writeback::CpuFields;
+use super::writeback::{Access, State};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use std::{collections::BTreeMap, mem::offset_of};
 
@@ -22,15 +21,14 @@ pub(super) struct Lowering<'a> {
     pub leaves: &'a BTreeMap<u64, LeafCall>,
     pub thunks: &'a BTreeMap<u64, IndirectThunk>,
     pub bound: Option<&'a BoundRoutes>,
-    pub blocks: &'a BTreeMap<u64, ir::Block>,
     pub route: &'a dyn Fn(u64, u64) -> ir::Block,
     pub procedure: Option<&'a Procedure>,
-    pub reload: Option<&'a BTreeMap<u64, CpuFields>>,
+    pub eager: bool,
     pub entire_entry: Option<(ir::Block, Value)>,
 }
 
 impl Lowering<'_> {
-    pub fn lower(&self, e: &mut Emitter<'_, '_>, insn: &Insn, incoming: &CpuFields) {
+    pub fn lower(&self, e: &mut Emitter<'_, '_>, insn: &Insn, mut state: State) {
         let Self {
             continuations,
             special,
@@ -41,24 +39,23 @@ impl Lowering<'_> {
             leaves,
             thunks,
             bound,
-            blocks,
             route,
             procedure,
             entire_entry,
-            reload,
+            eager,
         } = *self;
         let pc = &insn.addr;
         let mut temps = [None; 256];
         let mut packed = None;
-        let mut dirty = *incoming;
-        let reload = reload.and_then(|m| m.get(pc)).copied();
-        for (i, stmt) in insn.stmts.iter().enumerate() {
-            let reload = if i + 1 == insn.stmts.len() {
-                reload
-            } else {
-                None
-            };
-            dirty.extend(written_fields(stmt));
+        for stmt in &insn.stmts {
+            let Access {
+                load,
+                dirty,
+                boundary,
+            } = state.advance(stmt);
+            if !eager {
+                e.registers.reload_fields(e.b, e.cpu, &load);
+            }
             match stmt {
                 Stmt::Let(n, expr) => temps[*n as usize] = Some(e.expr(expr, &temps)),
                 Stmt::SetReg(n, expr) => {
@@ -125,28 +122,18 @@ impl Lowering<'_> {
                     } else {
                         let binding = bound
                             .and_then(|r| r.entries.get(target).map(|&entry| (r.gateway, entry)));
+                        e.registers.flush(e.b, e.cpu, &dirty);
                         if let Some(leaf) = leaves.get(target) {
-                            e.leaf_call(
-                                address, leaf, leaf_admit, binding, dispatch, &mut dirty, reload,
-                            );
+                            e.admitted_call(address, leaf.function, binding, leaf_admit, dispatch);
+                        } else if let Some(thunk) = thunks.get(target) {
+                            e.select_thunk_target(address, *thunk, leaf_admit);
+                            // The thunk may replace Cpu.pc. Resolve that live
+                            // target instead of invoking its original binding.
+                            e.dispatch_call(dispatch, binding, address);
+                        } else if let Some((_, entry)) = binding {
+                            e.admitted_call(address, entry, binding, leaf_admit, dispatch);
                         } else {
-                            // A closed caller cannot reach an unsummarized callee
-                            // with an unpublished ancestor chain.
-                            e.registers.flush(e.b, e.cpu, &dirty);
-                            dirty.clear();
-                            if let Some(thunk) = thunks.get(target) {
-                                e.select_thunk_target(address, *thunk, leaf_admit);
-                                // The thunk may replace Cpu.pc. Resolve that live
-                                // target instead of invoking its original binding.
-                                e.dispatch_call(dispatch, binding, address);
-                            } else if let Some((gateway, entry)) = binding {
-                                e.admitted_public_call(
-                                    address, entry, gateway, leaf_admit, dispatch,
-                                );
-                            } else {
-                                e.dispatch_call(dispatch, None, address);
-                            }
-                            e.registers.resume(e.b, e.cpu, reload);
+                            e.dispatch_call(dispatch, None, address);
                         }
                     }
                 }
@@ -154,26 +141,20 @@ impl Lowering<'_> {
                     let target = e.expr(target, &temps);
                     e.store_cpu(offset_of!(cpu::Cpu, pc), target);
                     e.registers.flush(e.b, e.cpu, &dirty);
-                    dirty.clear();
                     e.b.ins().call(dispatch, &[e.cpu]);
-                    e.registers.resume(e.b, e.cpu, reload);
                 }
                 Stmt::Svc(imm) => {
                     let imm = e.b.ins().iconst(types::I32, i64::from(*imm));
                     let at = e.iconst(*pc);
                     e.registers.flush(e.b, e.cpu, &dirty);
-                    dirty.clear();
                     e.b.ins().call(svc, &[e.cpu, imm, at]);
-                    e.registers.resume(e.b, e.cpu, reload);
                 }
                 Stmt::CpuOp(op) => {
                     e.registers.flush(e.b, e.cpu, &dirty);
-                    dirty.clear();
                     let id = e.b.ins().iconst(types::I32, *op as i64);
                     let word = e.b.ins().iconst(types::I32, i64::from(insn.word));
                     e.b.ins()
                         .call(runtime.as_ref().unwrap().cpu_op, &[e.cpu, id, word]);
-                    e.registers.resume(e.b, e.cpu, reload);
                     e.cmp_kind = None;
                 }
                 Stmt::FpCompare(plan) => e.fp_set_flags(*plan, &temps),
@@ -241,7 +222,6 @@ impl Lowering<'_> {
                         args.iter().map(|x| e.expr(x, &temps)).collect()
                     };
                     e.registers.flush(e.b, e.cpu, &dirty);
-                    dirty.clear();
                     let call = e.b.ins().call(f, &args);
                     if let Some(temp) = result {
                         let value = e.b.inst_results(call)[0];
@@ -251,7 +231,6 @@ impl Lowering<'_> {
                             value
                         });
                     }
-                    e.registers.reload(e.b, e.cpu);
                     e.cmp_kind = None;
                 }
                 Stmt::Fence => {
@@ -288,7 +267,7 @@ impl Lowering<'_> {
                     match continuations.at(*pc) {
                         Some(IndirectTargets::Cases(cases)) => e.indirect(
                             target,
-                            cases.iter().map(|pc| (*pc, blocks[pc])),
+                            cases.iter().map(|&target| (target, route(*pc, target))),
                             &dirty,
                             entire_entry.map(|(block, _)| block),
                         ),
@@ -325,6 +304,9 @@ impl Lowering<'_> {
                     }
                 }
                 _ => unreachable!("validated native region"),
+            }
+            if eager && boundary && continuations.setjmp_target(*pc).is_none() {
+                e.registers.reload(e.b, e.cpu);
             }
         }
     }

@@ -93,7 +93,7 @@ impl NativeCompiler {
             strict: None,
             leaf_admit,
             leaves: Arc::default(),
-            summaries: strict_summaries::Summaries::default(),
+            summaries: CallGraph::default(),
             thunks: Arc::default(),
             thunk_sites: Vec::new(),
             source_map: Vec::new(),

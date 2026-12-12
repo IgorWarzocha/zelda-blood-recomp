@@ -59,7 +59,7 @@ impl WorkerPlan {
             leaf_admit: self.leaf_admit,
             leaves: Arc::clone(&self.leaves),
             thunks: Arc::clone(&self.thunks),
-            summaries: strict_summaries::Summaries::default(),
+            summaries: CallGraph::default(),
             thunk_sites: Vec::new(),
             source_map: Vec::new(),
         }
