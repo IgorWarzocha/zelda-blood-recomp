@@ -160,7 +160,7 @@ impl Original {
         driver_slice: Option<PhysicalSlice>,
     ) -> Box<Self> {
         let driver = match &banks.banks[0] {
-            Bank::Bytes(bytes) => Some(bytes.dense()),
+            Bank::Bytes(bytes) => Some(bytes.to_vec()),
             _ => None,
         };
         Box::new(Self {
@@ -304,6 +304,7 @@ impl StagePacket {
     pub fn fork_scene(
         &self,
         device: &Device,
+        packet: &ShaderPacket,
         direct: &mut SceneDirectPool,
         request: ScenePatch<'_>,
     ) -> Result<ShaderPacket, BootFault> {
@@ -314,7 +315,7 @@ impl StagePacket {
             .ok_or_else(|| fault("native scene fork source identity"))?;
         let mut root = original.root.clone();
         let mut driver = overlay(original, &request)?;
-        let mut retained: SmallVec<[PhysicalSlice; 4]> = self
+        let mut retained: SmallVec<[PhysicalSlice; 4]> = packet
             .retained
             .iter()
             .filter(|s| {
@@ -326,7 +327,7 @@ impl StagePacket {
             })
             .cloned()
             .collect();
-        let (storage_images, sampled_entries) = replace_images(self, original, &request)?;
+        let (storage_images, sampled_entries) = replace_images(packet, original, &request)?;
         if original.root.image_pool_count > 0
             && original.root.tic_meta != 0
             && !sampled_entries.is_empty()
@@ -378,16 +379,13 @@ impl StagePacket {
         roots[self.artifact.stage.native_index()] = slice.address();
         retained.push(slice);
         Ok(ShaderPacket {
-            diagnostic_sources: self
-                .diagnostic_source
-                .as_ref()
-                .map(|source| Arc::from([**source])),
+            diagnostic_sources: packet.diagnostic_sources.clone(),
             roots,
             rate_palette_push: false,
             storage_images,
             global_writes: request.stage != Stage::Pack
                 && self.artifact.interface.global_access & n::ACCESS_WRITE != 0,
-            storage_reads: self.storage_reads,
+            storage_reads: packet.storage_reads,
             retained,
         })
     }
@@ -426,7 +424,7 @@ fn overlay(original: &Original, request: &ScenePatch<'_>) -> Result<Option<Vec<u
 }
 
 fn replace_images<'a>(
-    packet: &'a StagePacket,
+    packet: &'a ShaderPacket,
     original: &'a Original,
     request: &'a ScenePatch<'a>,
 ) -> Result<
@@ -451,9 +449,7 @@ fn replace_images<'a>(
         .filter(|desc| desc.write)
         .count();
     if request.canonical_output
-        && (request.stage != Stage::Neural
-            || writers != 1
-            || packet.artifact.interface.global_access & n::ACCESS_WRITE != 0)
+        && (request.stage != Stage::Neural || writers != 1 || packet.global_writes)
     {
         return Err(fault(
             "native scene canonical writer is not qualified Neural",

@@ -34,6 +34,7 @@ pub(super) struct DrawPrepTask {
     pub alpha_test: bool,
     pub initial: usize,
     pub mesh: bool,
+    pub retain_storage: bool,
 }
 
 pub(super) struct PrepBatchCtx {
@@ -379,6 +380,7 @@ fn prepare_sub_chunk(
                     DispatchArgs::Direct(groups) => guest_shaders::Launch::Compute(groups),
                     DispatchArgs::Indirect(_) => guest_shaders::Launch::ComputeIndirect,
                 };
+                let mut packet = nvn::ShaderPacket::default();
                 let stage = ctx.shaders.capture_stage(
                     &template,
                     &ctx.prep,
@@ -387,9 +389,10 @@ fn prepare_sub_chunk(
                     launch,
                     texture_pool.as_ref(),
                     words,
+                    true,
+                    &mut packet,
                 )?;
                 let pipeline = ctx.shaders.compute_pipeline(&ctx.prep, &stage)?;
-                let packet = stage.single_stage();
                 let args = match args {
                     DispatchArgs::Direct(groups) => Dispatch::Direct(groups),
                     DispatchArgs::Indirect(addr) => {
@@ -431,6 +434,7 @@ fn prepare_one(
         .fragment_interface(&geometry.attachments, task.alpha_test)
         .clone();
     let mut stages: StageSet<Arc<StagePacket>> = Default::default();
+    let mut packet = nvn::ShaderPacket::default();
     let DrawPrepTask {
         draw,
         graphics,
@@ -441,6 +445,7 @@ fn prepare_one(
         alpha_test: _,
         initial,
         mesh,
+        retain_storage,
     } = task;
     let [vert_src, frag_src, task_src, mesh_src] = sources;
     let paired_mesh = mesh_src.map(|m| ctx.shaders.pair_mesh(&m, task_src.as_ref()));
@@ -479,7 +484,7 @@ fn prepare_one(
             first_mesh_group,
             ..base_words
         };
-        let packet = ctx.shaders.capture_stage(
+        let stage = ctx.shaders.capture_stage(
             &tmpl,
             &ctx.prep,
             &ctx.read_owners,
@@ -487,8 +492,10 @@ fn prepare_one(
             launch,
             texture_pool.as_ref(),
             words,
+            retain_storage,
+            &mut packet,
         )?;
-        stages[output] = Some(packet);
+        stages[output] = Some(stage);
     }
     let origin_operands =
         if ctx.scene_enabled && stages[1].as_ref().is_some_and(|s| s.scene_origin_reader()) {
@@ -506,6 +513,7 @@ fn prepare_one(
     let mut prepared = ctx.render.prepare_draw(
         geometry,
         stages,
+        packet,
         graphics.as_ref(),
         origin_operands,
         ctx.modes,

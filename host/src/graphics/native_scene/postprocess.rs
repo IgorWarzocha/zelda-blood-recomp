@@ -285,6 +285,7 @@ impl Compute {
         &self,
         device: &Device,
         original: &StagePacket,
+        shaders: &ShaderPacket,
         direct: &mut SceneDirectPool,
     ) -> Result<ShaderPacket, BootFault> {
         let groups = match &self.dispatch {
@@ -293,6 +294,7 @@ impl Compute {
         };
         original.fork_scene(
             device,
+            shaders,
             direct,
             ScenePatch {
                 stage: self.stage,

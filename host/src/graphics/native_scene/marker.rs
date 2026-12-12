@@ -22,6 +22,7 @@ pub(crate) enum Marker {
     Compute {
         stage: Stage,
         packet: Arc<StagePacket>,
+        shaders: ShaderPacket,
         pipeline: Pipeline,
         dispatch: Dispatch,
     },
@@ -85,6 +86,7 @@ impl Marker {
             Self::Compute {
                 stage,
                 packet,
+                shaders,
                 pipeline,
                 dispatch,
             } => {
@@ -95,7 +97,8 @@ impl Marker {
                 else {
                     return Ok(PreparedMarker::Unrelated);
                 };
-                let fork = companion.prepare_fork(device, packet, scene.direct_pool_mut()?)?;
+                let fork =
+                    companion.prepare_fork(device, packet, shaders, scene.direct_pool_mut()?)?;
                 Ok(PreparedMarker::Compute {
                     stage: *stage,
                     companion,

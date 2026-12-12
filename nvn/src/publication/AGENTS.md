@@ -1,3 +1,2 @@
-- Publications stream immutable payloads into thread-local 256 KiB ReBAR slabs. Assemble sparse or masked banks in L1 RAM and write with one sequential WC memcpy; never read from WC slab memory.
-- Slabs recycle only after `Arc::strong_count == 1` with an Acquire fence proving physical GPU completion. Never retain publication `PhysicalSlice`s in long-lived caches (`CachedPacket`, `StageSite`, `Windows`, `Hints`).
-- Sparse banks preserve omitted zeros and original logical words. Oversized payloads (> 64 KiB) use a dedicated buffer outside the 256 KiB slab pool.
+- Assemble immutable shader banks in CPU memory, including omitted zeros. Stream the consumed prefix into write-combined ReBAR memory once. Never read or patch the mapped destination.
+- Keep publication slices out of long-lived caches. Slab reuse relies on every GPU consumer retaining the buffer through physical completion, then observing `Arc::strong_count == 1` with an Acquire fence.

@@ -1712,6 +1712,7 @@ fn record_dispatch(
         let marker = Marker::Compute {
             stage,
             packet: prepared.clone(),
+            shaders: packet.clone(),
             pipeline: pipeline.clone(),
             dispatch: args.clone(),
         };

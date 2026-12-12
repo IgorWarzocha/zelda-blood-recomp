@@ -59,8 +59,6 @@ mod policy {
 }
 pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
-use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::graphics) enum BindingTable {
@@ -70,81 +68,6 @@ pub(in crate::graphics) enum BindingTable {
     Sampler,
     Image,
     Root(usize),
-}
-
-#[derive(Clone)]
-pub(super) enum Payload {
-    Dense(Box<[u8]>),
-    Sparse {
-        len: usize,
-        words: Box<[(u16, u32)]>,
-    },
-}
-
-impl Payload {
-    pub(super) fn from_sparse(len: usize, words: Vec<(u16, u32)>) -> Self {
-        Self::Sparse {
-            len,
-            words: words.into_boxed_slice(),
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        match self {
-            Self::Dense(bytes) => bytes.len(),
-            Self::Sparse { len, .. } => *len,
-        }
-    }
-
-    pub(super) fn word(&self, at: usize) -> Option<u32> {
-        match self {
-            Self::Dense(bytes) => bytes
-                .get(at..at.checked_add(4)?)
-                .map(|w| u32::from_le_bytes(w.try_into().unwrap())),
-            Self::Sparse { len, words } => {
-                if at.checked_add(4)? > *len {
-                    return None;
-                }
-                let idx = words.binary_search_by_key(&(at as u16), |&(pos, _)| pos);
-                Some(idx.map_or(0, |i| words[i].1))
-            }
-        }
-    }
-
-    pub(super) fn dense(&self) -> Vec<u8> {
-        match self {
-            Self::Dense(bytes) => bytes.to_vec(),
-            Self::Sparse { len, words } => {
-                let mut out = vec![0u8; *len];
-                for &(at, value) in words.iter() {
-                    let at = usize::from(at);
-                    if at + 4 <= *len {
-                        word(&mut out, at, value);
-                    }
-                }
-                out
-            }
-        }
-    }
-}
-
-static NEXT_TABLE_VERSION: AtomicU64 = AtomicU64::new(1);
-
-#[inline]
-fn next_table_version() -> u64 {
-    const BLOCK: u64 = 1 << 16;
-    thread_local! {
-        static RANGE: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    }
-    RANGE.with(|cell| {
-        let (mut cur, mut end) = cell.get();
-        if cur == end {
-            cur = NEXT_TABLE_VERSION.fetch_add(BLOCK, Ordering::Relaxed);
-            end = cur + BLOCK;
-        }
-        cell.set((cur + 1, end));
-        cur
-    })
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -221,24 +144,10 @@ impl BufferReads {
 }
 
 // Recorded launches retain snapshots. `None` represents the immutable all-zero
-// version-0 table with zero heap allocations and zero refcount traffic on clone
+// table with zero heap allocations and zero refcount traffic on clone
 // or drop; mutating forks only the touched table.
 #[derive(Clone)]
-pub(crate) struct Table<T, const N: usize>(Option<Arc<TableData<T, N>>>);
-
-struct TableData<T, const N: usize> {
-    values: [T; N],
-    version: u64,
-}
-
-impl<T: Clone, const N: usize> Clone for TableData<T, N> {
-    fn clone(&self) -> Self {
-        Self {
-            values: self.values.clone(),
-            version: self.version,
-        }
-    }
-}
+pub(crate) struct Table<T, const N: usize>(Option<Arc<[T; N]>>);
 
 impl<T, const N: usize> Table<T, N> {
     pub(crate) const fn empty() -> Self {
@@ -272,10 +181,7 @@ impl<T: EmptyArray<N>, const N: usize> std::ops::Deref for Table<T, N> {
     type Target = [T; N];
     #[inline]
     fn deref(&self) -> &Self::Target {
-        match &self.0 {
-            Some(table) => &table.values,
-            None => T::EMPTY,
-        }
+        self.0.as_deref().unwrap_or(T::EMPTY)
     }
 }
 
@@ -299,32 +205,22 @@ impl<T: Clone + PartialEq + EmptyArray<N>, const N: usize> Table<T, N> {
 impl<T: Clone + EmptyArray<N>, const N: usize> std::ops::DerefMut for Table<T, N> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        let arc = self.0.get_or_insert_with(|| {
-            Arc::new(TableData {
-                values: T::EMPTY.clone(),
-                version: 0,
-            })
-        });
-        let table = Arc::make_mut(arc);
-        table.version = next_table_version();
-        &mut table.values
+        Arc::make_mut(self.0.get_or_insert_with(|| Arc::new(T::EMPTY.clone())))
     }
 }
 
 /// 2-level COW table for 128-entry descriptor tables (4 chunks × 32 entries =
-/// 256 bytes per COW copy instead of 1032 bytes). Untouched chunks stay `None`
+/// 256 bytes per COW copy instead of 1024 bytes). Untouched chunks stay `None`
 /// so Stage clone/drop avoids bouncing global empty-chunk Arc refcounts.
 #[derive(Clone)]
 pub(crate) struct ChunkedTable<T, const CHUNK: usize, const CHUNKS: usize> {
     chunks: [Option<Arc<[T; CHUNK]>>; CHUNKS],
-    version: u64,
 }
 
 impl<T, const CHUNK: usize, const CHUNKS: usize> ChunkedTable<T, CHUNK, CHUNKS> {
     pub(crate) const fn empty() -> Self {
         Self {
             chunks: [const { None }; CHUNKS],
-            version: 0,
         }
     }
 
@@ -355,14 +251,11 @@ impl<T: Copy + PartialEq + EmptyArray<CHUNK>, const CHUNK: usize, const CHUNKS: 
         if self.chunk_slice(chunk)[offset] != value {
             let arc = self.chunks[chunk].get_or_insert_with(|| Arc::new(*T::EMPTY));
             Arc::make_mut(arc)[offset] = value;
-            self.version = next_table_version();
         }
     }
 
-    /// Write a contiguous slice of slots, forking each touched chunk at most
-    /// once and advancing the monotonic table version once if any slot changed.
+    /// Write a contiguous slice of slots, forking each changed chunk at most once.
     pub(crate) fn set_slice(&mut self, first: usize, values: &[T]) {
-        let mut changed = false;
         let mut cursor = first;
         let mut remaining = values;
         while !remaining.is_empty() {
@@ -373,13 +266,9 @@ impl<T: Copy + PartialEq + EmptyArray<CHUNK>, const CHUNK: usize, const CHUNKS: 
             if &self.chunk_slice(chunk)[offset..offset + take] != slice {
                 let arc = self.chunks[chunk].get_or_insert_with(|| Arc::new(*T::EMPTY));
                 Arc::make_mut(arc)[offset..offset + take].copy_from_slice(slice);
-                changed = true;
             }
             cursor += take;
             remaining = &remaining[take..];
-        }
-        if changed {
-            self.version = next_table_version();
         }
     }
 }
@@ -446,21 +335,23 @@ impl Launch {
     }
 }
 
-#[derive(Clone)]
-pub(super) enum Bank {
+#[derive(Clone, Copy)]
+pub(super) enum Bank<'a> {
     Empty,
-    Bytes(Payload),
+    Bytes(&'a [u8]),
     /// Reuse the retained source allocation instead of copying C1 per draw.
     Source {
         offset: usize,
         len: usize,
     },
-    Guest(Range),
+    Guest {
+        range: Range,
+        resolved: Option<u64>,
+    },
 }
 
-#[derive(Clone)]
-pub(super) struct Banks {
-    pub banks: [Bank; n::CBUF_COUNT],
+pub(super) struct Banks<'a> {
+    pub banks: [Bank<'a>; n::CBUF_COUNT],
 }
 
 pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {
@@ -478,7 +369,7 @@ pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {
     Ok(())
 }
 
-impl Banks {
+impl Banks<'_> {
     pub(crate) fn word(
         &self,
         source: &n::Source,
@@ -505,8 +396,8 @@ impl Banks {
             }
         }
         let bytes = match self.banks.get(usize::from(bank))? {
-            Bank::Empty | Bank::Guest(_) => return None,
-            Bank::Bytes(bytes) => return bytes.word(byte as usize),
+            Bank::Empty | Bank::Guest { .. } => return None,
+            Bank::Bytes(bytes) => *bytes,
             Bank::Source { offset, len } => {
                 source.code().get(*offset..offset.checked_add(*len)?)?
             }

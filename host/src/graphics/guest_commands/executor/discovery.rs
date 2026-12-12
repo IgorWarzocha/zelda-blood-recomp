@@ -151,6 +151,7 @@ impl Walk<'_> {
         submitter.push(Task::Draw(DrawPrepTask {
             draw,
             graphics: self.exec.graphics.clone(),
+            retain_storage: writes_global || scene_stop,
             sources: [vert_src, frag_src, task_src, mesh_src],
             bindings,
             texture_pool: self.exec.texture_pool.clone(),

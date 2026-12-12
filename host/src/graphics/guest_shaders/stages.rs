@@ -682,16 +682,19 @@ impl State {
         launch: Launch,
         textures: Option<&DescriptorPool>,
         words: RootWords,
+        retain_storage: bool,
+        packet: &mut nvn::ShaderPacket,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let program = &template.program;
-        let banks = program.banks.build_banks(bindings, launch)?;
+        let mut scratch = [0; banks::program::SCRATCH];
+        let mut banks = program.banks.build_banks(bindings, launch, &mut scratch)?;
         let mut window_buf = roots::WindowBuf::new();
         program.windows.capture_windows(bindings, &mut window_buf);
         let windows = window_buf.as_slice();
         let (readonly, base_qualified) = program.banks.policy.project(launch, device.caps());
         let user_mask = program.user_cbuf_mask;
         let valid_users = if base_qualified & user_mask != 0 {
-            resident::user_banks_qualified(&banks, &program.user_cbuf_extents, device)
+            resident::user_banks_qualified(&mut banks, &program.user_cbuf_extents, device)
         } else {
             0
         };
@@ -796,9 +799,11 @@ impl State {
                 driver_patch,
                 patch_first_group,
                 active_slots: program.banks.packet_plan().slots,
+                retain_storage,
             },
             &self.stable.native,
             device,
+            packet,
         )
     }
 }

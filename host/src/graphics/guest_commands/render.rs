@@ -154,58 +154,21 @@ fn cached_graphics_combination(
 }
 
 impl Assembly {
-    pub(super) fn new(stages: StageSet<Arc<StagePacket>>, caps: &nvn::GpuCaps) -> Self {
+    pub(super) fn new(
+        stages: StageSet<Arc<StagePacket>>,
+        mut packet: ShaderPacket,
+        caps: &nvn::GpuCaps,
+    ) -> Self {
         let schema = cached_graphics_combination(&stages, caps);
         let selector = rate::selector(&stages);
-        let storage_images = if stages.iter().flatten().any(|s| !s.storage_images.is_empty()) {
-            stages
-                .iter()
-                .flatten()
-                .flat_map(|s| s.storage_images.iter().cloned())
-                .collect()
-        } else {
-            smallvec::SmallVec::new()
-        };
-        let diagnostic_sources = if stages.iter().flatten().any(|s| s.diagnostic_source.is_some()) {
-            Some(
-                stages
-                    .iter()
-                    .flatten()
-                    .filter_map(|s| s.diagnostic_source.as_deref().copied())
-                    .collect(),
-            )
-        } else {
-            None
-        };
-        let mut roots = [0; 8];
-        let mut retained = smallvec::SmallVec::new();
-        let mut storage_reads = false;
-        for stage in stages.iter().flatten() {
-            let slot = stage.artifact.stage.native_index();
-            roots[slot] = stage.root;
-            retained.extend(stage.retained.iter().cloned());
-            storage_reads |= stage.storage_reads;
-        }
-        let global_writes = stages
-            .iter()
-            .flatten()
-            .any(|s| s.artifact.interface.global_access & shader::native::ACCESS_WRITE != 0);
-        let rate_palette_push = stages[3]
+        packet.rate_palette_push = stages[3]
             .as_ref()
             .or(stages[0].as_ref())
             .is_some_and(|s| s.artifact.interface.writes_shading_rate);
         Self {
             selector,
             stages,
-            packet: ShaderPacket {
-                diagnostic_sources,
-                roots,
-                rate_palette_push,
-                storage_images,
-                global_writes,
-                storage_reads,
-                retained,
-            },
+            packet,
             schema,
         }
     }
@@ -248,6 +211,7 @@ impl Cache {
         &self,
         geometry: Geometry,
         stages: StageSet<Arc<StagePacket>>,
+        packet: ShaderPacket,
         graphics: &dyn GraphicsRead,
         origin: Option<OriginOperands<'_>>,
         modes: DeviceModes,
@@ -266,7 +230,7 @@ impl Cache {
             index,
             mesh_words,
         } = geometry;
-        let mut assembly = Assembly::new(stages, device.caps());
+        let mut assembly = Assembly::new(stages, packet, device.caps());
         let restart = if let Some(index_value) = graphics.restart().flatten() {
             let expected = match index.as_ref().map(|(_, format)| *format) {
                 Some(vk::IndexType::UINT8_EXT) => u8::MAX.into(),

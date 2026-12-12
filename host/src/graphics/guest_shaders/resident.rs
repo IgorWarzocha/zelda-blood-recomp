@@ -29,7 +29,7 @@ pub(super) struct CapturedStorage {
 }
 
 pub(super) struct Operands<'a> {
-    pub banks: &'a Banks,
+    pub banks: &'a Banks<'a>,
     pub windows: &'a [roots::Window],
     pub storage: &'a [CapturedStorage],
     pub scene_slots: Option<&'a [SceneSlot]>,
@@ -50,6 +50,7 @@ pub(super) struct PacketInputs<'a> {
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
     pub active_slots: u32,
+    pub retain_storage: bool,
 }
 
 impl PacketInputs<'_> {
@@ -85,15 +86,10 @@ impl PacketInputs<'_> {
 }
 
 pub(crate) struct StagePacket {
-    pub diagnostic_source: Option<Arc<[u8; 32]>>,
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<GraphicsRequestLink>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
-    pub root: u64,
-    pub retained: SmallVec<[PhysicalSlice; 4]>,
-    pub storage_reads: bool,
     pub layout: Arc<[BindingLayout]>,
-    pub storage_images: SmallVec<[StorageImageBinding; 4]>,
     pub indirect_driver: Option<PhysicalSlice>,
     pub driver_copy_words: u8,
     pub indirect_first_group: Option<PhysicalSlice>,
@@ -109,23 +105,6 @@ impl StagePacket {
 
     pub fn scene_images(&self) -> &[SceneSlot] {
         self.scene.as_deref().map_or(&[], |scene| &scene.slots)
-    }
-
-    pub fn single_stage(&self) -> nvn::ShaderPacket {
-        let mut roots = [0; n::STAGE_COUNT];
-        roots[self.artifact.stage.native_index()] = self.root;
-        nvn::ShaderPacket {
-            diagnostic_sources: self
-                .diagnostic_source
-                .as_ref()
-                .map(|source| Arc::from([**source])),
-            roots,
-            rate_palette_push: false,
-            storage_images: self.storage_images.clone(),
-            global_writes: self.artifact.interface.global_access & n::ACCESS_WRITE != 0,
-            storage_reads: self.storage_reads,
-            retained: self.retained.clone(),
-        }
     }
 
     pub fn stage(&self) -> nvn::graphics::DeviceShaderStage<'_> {
@@ -145,7 +124,6 @@ struct SpanEntry {
     start: u64,
     end: u64,
     span: nvn::BindingSpan,
-    base_aligned_4: Option<bool>,
 }
 
 struct ThreadSpans {
@@ -209,38 +187,18 @@ impl ThreadSpans {
         None
     }
 
-    fn check_aligned_4(&mut self, device: &Device, range: Range) -> Option<bool> {
-        let end = range.address.checked_add(range.size)?;
-        let mut i = 0;
-        while i < self.entries.len() {
-            if range.address >= self.entries[i].start && end <= self.entries[i].end {
-                if let Some(aligned) = self.entries[i].base_aligned_4 {
-                    if self.entries[i].span.current(device) {
-                        if i != 0 {
-                            self.entries[..=i].rotate_right(1);
-                        }
-                        return Some(aligned && range.address.is_multiple_of(4));
-                    }
-                } else if let Some(slice) =
-                    self.entries[i].span.bind(device, range.address, range.size)
-                {
-                    let base_aligned = slice.address().wrapping_sub(range.address) & 3 == 0;
-                    self.entries[i].base_aligned_4 = Some(base_aligned);
-                    let ok = slice.address().is_multiple_of(4);
-                    if i != 0 {
-                        self.entries[..=i].rotate_right(1);
-                    }
-                    return Some(ok);
-                }
-                self.entries.swap_remove(i);
-                continue;
-            }
-            i += 1;
+    fn resolve(&mut self, device: &Device, range: Range) -> Result<u64, nvn::Error> {
+        if let Some(address) = self.address(device, range) {
+            return Ok(address);
         }
-        None
+        let slice = device.binding(range.address, range.size)?;
+        if let Some(span) = slice.binding_span() {
+            self.remember(span);
+        }
+        Ok(slice.address())
     }
 
-    fn remember(&mut self, span: nvn::BindingSpan, base_aligned_4: Option<bool>) {
+    fn remember(&mut self, span: nvn::BindingSpan) {
         let start = span.start();
         let end = span.end();
         if let Some(pos) = self
@@ -249,9 +207,6 @@ impl ThreadSpans {
             .position(|e| e.start == start && e.end == end)
         {
             self.entries[pos].span = span;
-            if base_aligned_4.is_some() {
-                self.entries[pos].base_aligned_4 = base_aligned_4;
-            }
             if pos != 0 {
                 self.entries[..=pos].rotate_right(1);
             }
@@ -260,15 +215,7 @@ impl ThreadSpans {
         if self.entries.len() >= SPAN_CACHE_LEN {
             self.entries.pop();
         }
-        self.entries.insert(
-            0,
-            SpanEntry {
-                start,
-                end,
-                span,
-                base_aligned_4,
-            },
-        );
+        self.entries.insert(0, SpanEntry { start, end, span });
     }
 }
 
@@ -277,60 +224,42 @@ thread_local! {
         const { std::cell::RefCell::new(ThreadSpans::new()) };
 }
 
-pub(super) fn user_banks_qualified(banks: &Banks, extents: &[(u8, u32)], device: &Device) -> u32 {
-    if extents.is_empty() {
-        return 0;
-    }
-    let mut mask = 0u32;
-    let mut misses: SmallVec<[(u8, Range, u64); 6]> = SmallVec::new();
+// Only carry successful resolutions through this stage's admitted mapping
+// cut. A miss is not a fault here: materialization still resolves it at the
+// original bank position and checks fragmented mappings in order.
+pub(super) fn user_banks_qualified(
+    banks: &mut Banks<'_>,
+    extents: &[(u8, u32)],
+    device: &Device,
+) -> u32 {
     THREAD_SPANS.with(|cell| {
         let mut cache = cell.borrow_mut();
         cache.ensure_device(device);
+        let mut mask = 0u32;
         for &(slot, min_bytes) in extents {
-            let min = u64::from(min_bytes);
-            match &banks.banks[usize::from(slot)] {
-                Bank::Guest(range) => {
-                    if range.address == 0 || range.size < min || !range.address.is_multiple_of(4) {
+            let valid = match &mut banks.banks[usize::from(slot)] {
+                Bank::Guest { range, resolved } => {
+                    if range.address == 0
+                        || range.size < u64::from(min_bytes)
+                        || !range.address.is_multiple_of(4)
+                    {
                         continue;
                     }
-                    match cache.check_aligned_4(device, *range) {
-                        Some(true) => mask |= 1u32 << slot,
-                        Some(false) => {}
-                        None => misses.push((slot, *range, min)),
+                    if resolved.is_none() {
+                        *resolved = cache.resolve(device, *range).ok();
                     }
+                    resolved.is_some_and(|addr| addr.is_multiple_of(4))
                 }
-                Bank::Bytes(payload) => {
-                    if payload.len() >= min_bytes as usize {
-                        mask |= 1u32 << slot;
-                    }
-                }
-                Bank::Source { len, .. } => {
-                    if *len >= min_bytes as usize {
-                        mask |= 1u32 << slot;
-                    }
-                }
-                Bank::Empty => {}
+                Bank::Bytes(payload) => payload.len() >= min_bytes as usize,
+                Bank::Source { len, .. } => *len >= min_bytes as usize,
+                Bank::Empty => false,
+            };
+            if valid {
+                mask |= 1u32 << slot;
             }
         }
-    });
-    if !misses.is_empty() {
-        for (slot, range, min) in misses {
-            if let Ok(slice) = device.binding(range.address, range.size) {
-                let base_aligned = slice.address().wrapping_sub(range.address) & 3 == 0;
-                if let Some(span) = slice.binding_span() {
-                    THREAD_SPANS.with(|cell| {
-                        let mut cache = cell.borrow_mut();
-                        cache.ensure_device(device);
-                        cache.remember(span, Some(base_aligned));
-                    });
-                }
-                if slice.size() >= min && slice.address().is_multiple_of(4) {
-                    mask |= 1u32 << slot;
-                }
-            }
-        }
-    }
-    mask
+        mask
+    })
 }
 
 fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
@@ -346,26 +275,6 @@ fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
         });
     }
     prefixes
-}
-
-fn upload_payload_prefix(
-    payload: &banks::Payload,
-    prefix: usize,
-    device: &nvn::Preparation,
-) -> Result<PhysicalSlice, BootFault> {
-    match payload {
-        banks::Payload::Dense(bytes) => {
-            nvn::DataPublication::publish_bytes(device, &bytes[..prefix]).map_err(fault)
-        }
-        banks::Payload::Sparse { words, .. } => {
-            if prefix <= 0x1000 {
-                nvn::DataPublication::publish_zeroed_sparse(device, prefix, words).map_err(fault)
-            } else {
-                let dense = payload.dense();
-                nvn::DataPublication::publish_bytes(device, &dense[..prefix]).map_err(fault)
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -495,6 +404,7 @@ pub(super) fn materialize(
     input: &PacketInputs<'_>,
     cache: &NativeCache,
     device: &Device,
+    packet: &mut nvn::ShaderPacket,
 ) -> Result<Arc<StagePacket>, BootFault> {
     let (fault_address, tagged) = device.fault_lane(&input.source.identity()).map_err(fault)?;
     let prefixes = read_prefixes(&input.artifact.interface.constants);
@@ -503,7 +413,7 @@ pub(super) fn materialize(
     let extra_consumer = tagged || input.scene_origin_reader || input.scene_stage.is_some();
 
     let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
-    let mut retained: SmallVec<[PhysicalSlice; 4]> = SmallVec::new();
+    let retained = &mut packet.retained;
     let mut indirect_driver = None;
     let mut scene_c0_slice = None;
 
@@ -520,17 +430,16 @@ pub(super) fn materialize(
                 retained.push(slice);
             }
             Bank::Bytes(payload) => {
-                if payload.len() == 0 {
+                if payload.is_empty() {
                     continue;
                 }
                 if slot == 0
                     && let Some((offset, size)) = physical_driver_patch
                 {
-                    let bytes = payload.dense();
                     let slice = if input.artifact.stage == n::Stage::Compute {
-                        device.private_data(&bytes)
+                        device.private_data(payload)
                     } else {
-                        device.draw_operand_data(&bytes)
+                        device.draw_operand_data(payload)
                     }
                     .map_err(fault)?;
                     indirect_driver = Some(slice.slice(offset, size).map_err(fault)?);
@@ -554,97 +463,95 @@ pub(super) fn materialize(
                 } else {
                     native_prefix.min(payload.len()).next_multiple_of(4)
                 };
-                let slice = upload_payload_prefix(payload, prefix, device)?;
+                let slice = nvn::DataPublication::publish_bytes(device, &payload[..prefix])
+                    .map_err(fault)?;
                 constants[slot] = immutable_constant(slice.address(), slice.size())?;
                 if slot == 0 && input.scene_stage.is_some() {
                     scene_c0_slice = Some(slice.clone());
                 }
                 retained.push(slice);
             }
-            Bank::Guest(range) if range.address == 0 || range.size == 0 => {}
-            Bank::Guest(range) => {
-                let addr = THREAD_SPANS.with(|cell| {
-                    let mut cache = cell.borrow_mut();
-                    cache.ensure_device(device);
-                    cache.address(device, *range)
+            Bank::Guest { range, .. } if range.address == 0 || range.size == 0 => {}
+            Bank::Guest { range, resolved } => {
+                let address = resolved.map(Ok).unwrap_or_else(|| {
+                    THREAD_SPANS.with(|cell| {
+                        let mut cache = cell.borrow_mut();
+                        cache.ensure_device(device);
+                        cache.resolve(device, *range)
+                    })
                 });
-                let addr = match addr {
-                    Some(addr) => Some(addr),
-                    None => match device.binding(range.address, range.size) {
-                        Ok(slice) => {
-                            let addr = slice.address();
-                            if let Some(span) = slice.binding_span() {
-                                THREAD_SPANS.with(|cell| {
-                                    let mut cache = cell.borrow_mut();
-                                    cache.ensure_device(device);
-                                    cache.remember(span, None);
-                                });
-                            }
-                            Some(addr)
+                match address {
+                    Ok(addr) => constants[slot] = constant(addr, range.size)?,
+                    Err(nvn::Error::Address(_)) => {}
+                    Err(nvn::Error::DiscontiguousBinding) => {
+                        if !device
+                            .binding_parts(range.address, range.size)
+                            .map_err(fault)?
+                            .is_empty()
+                        {
+                            return Err(fault((
+                                "fragmented NVN shader constant bank",
+                                slot,
+                                *range,
+                            )));
                         }
-                        Err(nvn::Error::Address(_)) => None,
-                        Err(nvn::Error::DiscontiguousBinding) => {
-                            let parts = device.binding_parts(range.address, range.size).map_err(fault)?;
-                            if parts.is_empty() {
-                                None
-                            } else {
-                                return Err(fault((
-                                    "fragmented NVN shader constant bank",
-                                    slot,
-                                    *range,
-                                )));
-                            }
-                        }
-                        Err(e) => return Err(fault(e)),
-                    },
-                };
-                if let Some(addr) = addr {
-                    constants[slot] = constant(addr, range.size)?;
+                    }
+                    Err(e) => return Err(fault(e)),
                 }
             }
         }
     }
 
-    let wants_ssbo_hints = !input.analysis.ssbo_hint_slots.is_empty() && !tagged;
+    let hints = &input.analysis.ssbo_hint_slots;
+    let wants_ssbo_hints = !hints.is_empty() && !tagged;
     let pt_limit = u64::from(device.page_table_entries()) << 24;
     let mut dense_ssbos: SmallVec<[CompactSsboHint; 8]> = SmallVec::new();
-    let mut storage_reads = input.analysis.program.driver.storage_buffers != 0
+    packet.storage_reads |= input.analysis.program.driver.storage_buffers != 0
         || !input.operands.windows.is_empty()
         || (input.analysis.global_access & n::ACCESS_READ != 0);
+    packet.global_writes |= input.artifact.interface.global_access & n::ACCESS_WRITE != 0;
 
-    for w in input.operands.windows.iter() {
-        storage_reads = true;
-        if !wants_ssbo_hints || w.ssbo_slot >= 16 {
-            continue;
-        }
-        let cached = THREAD_SPANS.with(|cell| {
+    if wants_ssbo_hints {
+        THREAD_SPANS.with(|cell| {
             let mut cache = cell.borrow_mut();
             cache.ensure_device(device);
-            cache.bind(device, w.range)
+            for w in input.operands.windows {
+                if w.ssbo_slot >= 16 {
+                    continue;
+                }
+                let address = if input.retain_storage {
+                    // A writing launch needs every declared physical window
+                    // for sparse backing, not just the compiler's hint slots.
+                    let slice = cache.bind(device, w.range).or_else(|| {
+                        let slice = device.binding(w.range.address, w.range.size).ok()?;
+                        if let Some(span) = slice.binding_span() {
+                            cache.remember(span);
+                        }
+                        Some(slice)
+                    });
+                    let Some(slice) = slice else { continue };
+                    let address = slice.address();
+                    retained.push(slice);
+                    address
+                } else {
+                    // As for guest CBUFs, the admitted map owns these reads
+                    // during preparation and Device::unmap drains its uses.
+                    if !hints.contains(&w.ssbo_slot) {
+                        continue;
+                    }
+                    let Ok(address) = cache.resolve(device, w.range) else {
+                        continue;
+                    };
+                    address
+                };
+                if let Some(hint) = CompactSsboHint::from_window(w, address, pt_limit) {
+                    dense_ssbos.push(hint);
+                }
+            }
         });
-        if let Some(slice) = cached {
-            if let Some(hint) = CompactSsboHint::from_window(w, slice.address(), pt_limit) {
-                dense_ssbos.push(hint);
-            }
-            retained.push(slice);
-            continue;
-        }
-        if let Ok(slice) = device.binding(w.range.address, w.range.size) {
-            if let Some(span) = slice.binding_span() {
-                THREAD_SPANS.with(|cell| {
-                    let mut cache = cell.borrow_mut();
-                    cache.ensure_device(device);
-                    cache.remember(span, None);
-                });
-            }
-            if let Some(hint) = CompactSsboHint::from_window(w, slice.address(), pt_limit) {
-                dense_ssbos.push(hint);
-            }
-            retained.push(slice);
-        }
     }
 
-    let image = build_storage_directory(input, cache, device, &mut retained)?;
+    let image = build_storage_directory(input, cache, device, retained)?;
     let memory = (device.page_table_bda(), device.page_table_entries());
     let mut state = roots::state(constants, memory, image, 0, fault_address, input.words);
 
@@ -697,21 +604,30 @@ pub(super) fn materialize(
         .then(|| root.slice(83 * 4, 4))
         .transpose()
         .map_err(fault)?;
-    let root_address = root.address();
+    packet.roots[input.artifact.stage.native_index()] = root.address();
     retained.push(root);
-
-    let mut storage_images: SmallVec<[StorageImageBinding; 4]> = input
-        .operands
-        .storage
-        .iter()
-        .map(|s| StorageImageBinding {
+    if tagged {
+        let sources = packet.diagnostic_sources.take();
+        packet.diagnostic_sources = Some(
+            sources
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .chain(std::iter::once(input.source.identity()))
+                .collect(),
+        );
+    }
+    let first_image = packet.storage_images.len();
+    packet
+        .storage_images
+        .extend(input.operands.storage.iter().map(|s| StorageImageBinding {
             binding: s.binding,
             element: 0,
             view: s.view.clone(),
             write: s.write,
             overwrite: false,
-        })
-        .collect();
+        }));
 
     let scene = input.scene_stage.map(|stage| {
         let slots: Box<[SceneSlot]> = input
@@ -727,7 +643,7 @@ pub(super) fn materialize(
         )
     });
     if let Some(scene) = &scene {
-        scene.apply_pack_overwrites(&mut storage_images);
+        scene.apply_pack_overwrites(&mut packet.storage_images[first_image..]);
     }
 
     let subgroup32 = super::startup::ShaderCaps::from(device.caps()).pins_subgroup32(
@@ -736,15 +652,10 @@ pub(super) fn materialize(
     );
 
     Ok(Arc::new(StagePacket {
-        diagnostic_source: tagged.then(|| Arc::new(input.source.identity())),
         artifact: input.artifact.clone(),
         graphics_request: input.graphics_request.cloned(),
         rate_selector: input.rate_selector,
-        root: root_address,
-        retained,
-        storage_reads,
         layout: input.layout.clone(),
-        storage_images,
         indirect_driver,
         driver_copy_words,
         indirect_first_group,
