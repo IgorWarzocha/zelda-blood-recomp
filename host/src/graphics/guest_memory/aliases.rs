@@ -440,8 +440,8 @@ impl Inner {
         if let Some(e) = self.owners.get_mut(&id) {
             e.downstream_aliases.clear();
         }
-        if let Some(ids) = self.by_backing_pool.get(&backing_serial).cloned() {
-            for other_id in ids {
+        if let Some(ids) = self.by_backing_pool.get(&backing_serial) {
+            for &other_id in ids {
                 if other_id != id
                     && let Some(other) = self.owners.get_mut(&other_id)
                 {
@@ -451,14 +451,21 @@ impl Inner {
         }
     }
 
-    fn link_aliases_for(&mut self, id: u64, backing_serial: u64) {
-        let Some((src_range, src_meta)) = self
-            .owners
-            .get(&id)
-            .and_then(|e| Some((e.backing.as_ref()?.range(), e.meta)))
-        else {
-            return;
-        };
+    fn link_aliases_for(
+        &mut self,
+        id: u64,
+        backing_serial: u64,
+        eligible: impl Fn(&ImageEntry) -> bool,
+    ) -> Option<(u64, u64)> {
+        let owner = self.owners.get(&id)?;
+        let src_meta = owner.meta;
+        // Compressed images cannot participate in either direction of a
+        // direct image alias. Raw byte visibility still uses by_backing_pool.
+        if src_meta.compressed {
+            return None;
+        }
+        let src_range = owner.backing.as_ref()?.range();
+        let mut best_writer = None;
         let mut to_dst: SmallVec<[u64; 4]> = SmallVec::new();
         let mut from_src: SmallVec<[u64; 4]> = SmallVec::new();
         if let Some(ids) = self.by_backing_pool.get(&backing_serial) {
@@ -478,6 +485,9 @@ impl Inner {
                 }
                 if alias_qualifies(&dst_range, &other.meta, &src_range, &src_meta) {
                     from_src.push(other_id);
+                    if eligible(other) && best_writer.is_none_or(|(_, g)| other.written_gen > g) {
+                        best_writer = Some((other_id, other.written_gen));
+                    }
                 }
             }
         }
@@ -495,6 +505,7 @@ impl Inner {
                 other.downstream_aliases.push(id);
             }
         }
+        best_writer
     }
 
     fn note_recent_writer(&mut self, id: u64) {
@@ -511,7 +522,9 @@ impl Inner {
             return;
         };
         if let Some(backing) = &entry.backing {
-            self.unlink_aliases_for(id, backing.pool_serial);
+            if !entry.meta.compressed {
+                self.unlink_aliases_for(id, backing.pool_serial);
+            }
             self.remove_from_backing_pool(backing.pool_serial, id);
             self.remove_unflushed(backing.pool_serial, id);
         }
@@ -617,7 +630,9 @@ impl Registry {
                 (old_serial, new_backing)
             };
             if let Some(old_s) = old_serial {
-                inner.unlink_aliases_for(id, old_s);
+                if !inner.owners[&id].meta.compressed {
+                    inner.unlink_aliases_for(id, old_s);
+                }
                 if new_backing.as_ref().map(|b| b.pool_serial) != Some(old_s) {
                     inner.remove_from_backing_pool(old_s, id);
                     inner.remove_unflushed(old_s, id);
@@ -626,35 +641,14 @@ impl Registry {
             if let Some(b) = new_backing {
                 let serial = b.pool_serial;
                 inner.add_to_backing_pool(serial, id);
-                inner.link_aliases_for(id, serial);
-                let range = b.range();
-                let meta = inner.owners[&id].meta;
                 let written_gen = inner.owners[&id].written_gen;
                 let synced_gen = inner.owners[&id].synced_gen;
                 if written_gen > inner.owners[&id].image_to_raw_synced_gen {
                     inner.insert_unflushed(serial, id);
                 }
-                let mut best_writer: Option<(u64, u64)> = None;
-                if let Some(ids) = inner.by_backing_pool.get(&serial) {
-                    for &other_id in ids {
-                        if other_id == id {
-                            continue;
-                        }
-                        let Some(other) = inner.owners.get(&other_id) else {
-                            continue;
-                        };
-                        let Some(other_b) = &other.backing else {
-                            continue;
-                        };
-                        if other.written_gen > written_gen
-                            && other.written_gen > synced_gen
-                            && alias_qualifies(&other_b.range(), &other.meta, &range, &meta)
-                            && best_writer.is_none_or(|(_, g)| other.written_gen > g)
-                        {
-                            best_writer = Some((other_id, other.written_gen));
-                        }
-                    }
-                }
+                let best_writer = inner.link_aliases_for(id, serial, |other| {
+                    other.written_gen > written_gen && other.written_gen > synced_gen
+                });
                 if let Some((src_id, src_gen)) = best_writer {
                     if let Some(entry) = inner.owners.get_mut(&id) {
                         entry.pending_from = Some((src_id, src_gen));
@@ -750,26 +744,9 @@ impl Registry {
             let serial = b.pool_serial;
             let dst_range = b.range();
             inner.add_to_backing_pool(serial, id);
-            inner.link_aliases_for(id, serial);
-            let mut best_writer: Option<(u64, u64)> = None;
-            for &other_id in inner.by_backing_pool[&serial].iter() {
-                if other_id == id {
-                    continue;
-                }
-                let Some(other) = inner.owners.get(&other_id) else {
-                    continue;
-                };
-                let Some(other_b) = &other.backing else {
-                    continue;
-                };
-                if other.written_gen > 0
-                    && other.pool.is_live()
-                    && alias_qualifies(&other_b.range(), &other.meta, &dst_range, &meta)
-                    && best_writer.is_none_or(|(_, g)| other.written_gen > g)
-                {
-                    best_writer = Some((other_id, other.written_gen));
-                }
-            }
+            let best_writer = inner.link_aliases_for(id, serial, |other| {
+                other.written_gen > 0 && other.pool.is_live()
+            });
             if let Some((src_id, src_gen)) = best_writer {
                 if let Some(e) = inner.owners.get_mut(&id) {
                     e.pending_from = Some((src_id, src_gen));
