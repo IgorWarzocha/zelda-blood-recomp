@@ -13,6 +13,7 @@ Attack the actual bottleneck holding displayed FPS down, not local micro-metrics
 - Before building a host workaround, check what the enabled hardware and installed Mesa RADV already do. Verify the loaded driver, the device feature and the live consumer. A faster camera angle or a special case for Forest does not qualify a runtime change.
 
 ## 2. Decode stripped `[unknown]` and multiplier buckets
+- Count leaves from the `samples` table in `zelda sql` (`ips.txt`). Some `samples.txt` records contain only a TID and timestamp. Join on both fields for callers. Check stack coverage by role before comparing inclusive costs. Dropping empty stacks can make host work look disproportionately expensive.
 - Never skip `[unknown]` buckets in `libc.so.6`, `libdrm_amdgpu`, `libvulkan_radeon`, or `[vdso]`. Map raw offsets with `objdump -d` / `nm -D` and trace callers from `samples.txt`.
 - Hunt structural multipliers that show up across threads:
   - **Allocator churn / arena locks:** prefer `libjemalloc.so.2` linked *ahead* of `libc.so.6` in `DT_NEEDED` and remove per-draw heap allocs (`thread_local!` scratch, `SmallVec`, flat arrays).
