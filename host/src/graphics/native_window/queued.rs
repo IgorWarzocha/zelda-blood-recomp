@@ -3,28 +3,17 @@ use super::*;
 use crate::graphics::{
     Progress, guest_commands::QueueIssue, guest_memory::Resources, native_scene,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 pub(super) struct Credit {
     pending: Arc<AtomicUsize>,
     wake: Arc<crate::native_threads::Wake>,
-}
-
-impl Credit {
-    fn claim(pending: &Arc<AtomicUsize>, wake: &Arc<crate::native_threads::Wake>) -> Option<Self> {
-        pending
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < vk::MAX_PRESENTS_IN_FLIGHT).then(|| count + 1)
-            })
-            .ok()?;
-        Some(Self {
-            pending: pending.clone(),
-            wake: wake.clone(),
-        })
-    }
 }
 
 impl Drop for Credit {
@@ -40,23 +29,75 @@ pub(in crate::graphics) struct PresentJob {
     window: u64,
     crop: Option<[u32; 4]>,
     interval: u32,
-    credit: Option<Credit>,
+    credit: Credit,
 }
 
 impl PresentJob {
-    pub(super) fn new(window: u64, owner: &Window, slot: &TextureSlot) -> Result<Self, BootFault> {
-        let _ = slot.binding.present_storage()?;
-        Ok(Self {
+    fn paced(interval: u32) -> bool {
+        // MAILBOX does not enforce the guest's one-refresh interval.
+        interval > 1 || (interval == 1 && !*UNCAPPED)
+    }
+
+    fn capacity(interval: u32) -> usize {
+        // The guest can prepare its next image while this one waits for
+        // display. Filling every physical WSI slot here adds input latency.
+        if Self::paced(interval) {
+            1
+        } else {
+            vk::MAX_PRESENTS_IN_FLIGHT
+        }
+    }
+
+    fn admit(
+        window: u64,
+        owner: &Window,
+        slot: &TextureSlot,
+        pending: &Arc<AtomicUsize>,
+        call: &mut Call<'_>,
+        progress: &Progress,
+    ) -> Result<Option<Self>, BootFault> {
+        let limit = Self::capacity(owner.interval);
+        if pending
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < limit).then(|| count + 1)
+            })
+            .is_err()
+        {
+            let pending = pending.clone();
+            call.defer_present_credit(move || {
+                Ok((pending.load(Ordering::Acquire) < limit).then_some(None))
+            })?;
+            return Ok(None);
+        }
+        let credit = Credit {
+            pending: pending.clone(),
+            wake: progress.guest.clone(),
+        };
+        slot.binding.present_storage()?;
+        Ok(Some(Self {
             binding: slot.binding.clone(),
             window,
             crop: owner.crop,
             interval: owner.interval,
-            credit: None,
-        })
+            credit,
+        }))
+    }
+
+    fn trace_admission(&self, call: &Call<'_>) {
+        platform::frame_trace::event(
+            "nvn_queued_present",
+            format_args!(
+                "edge=admitted pending={} capacity={} interval={} lr={:#x}",
+                self.credit.pending.load(Ordering::Acquire),
+                Self::capacity(self.interval),
+                self.interval,
+                call.cpu.x[30],
+            ),
+        );
     }
 
     pub(in crate::graphics) fn issue(
-        mut self,
+        self,
         device: &mut nvn::Device,
         renderer: &mut vk::GameRenderer,
         scene: &mut Option<native_scene::State>,
@@ -80,8 +121,12 @@ impl PresentJob {
             &source,
             self.window,
             self.crop,
-            self.interval,
-            self.credit.take(),
+            if Self::paced(self.interval) {
+                Duration::from_nanos(u64::from(self.interval) * 1_000_000_000 / 60)
+            } else {
+                Duration::ZERO
+            },
+            self.credit,
         )?;
         if let Some(scene) = scene {
             scene.after_present();
@@ -123,7 +168,7 @@ pub(super) fn window_closed(pc: u64) -> BootFault {
     }
 }
 
-/// Lock-free `nvnQueuePresentTexture` admission off `owners.gpu` when storage
+/// Admit `nvnQueuePresentTexture` without `owners.gpu` when storage
 /// is fixed and no memory pool is closing. Caller holds a `metadata` read lease.
 /// Returns `Ok(true)` if admitted or deferred for credit, `Ok(false)` to fall
 /// back to `owners.gpu`.
@@ -139,32 +184,19 @@ pub(in crate::graphics) fn try_enqueue_shared(
         return Err(window_closed(call.cpu.pc));
     }
     let [queue, window, index] = call.cpu.x[..3].try_into().unwrap();
-    let pending = present_pending.clone();
-    let Some(credit) = Credit::claim(&pending, &progress.guest) else {
-        call.defer_present_credit(move || {
-            Ok((pending.load(Ordering::Acquire) < vk::MAX_PRESENTS_IN_FLIGHT).then_some(None))
-        })?;
-        return Ok(true);
-    };
     let mut map = windows.lock()?;
     let (owner, slot) = present_slot_in(&map, window, index)?;
-    let mut job = PresentJob::new(window, owner, slot)?;
     if !slot.binding.present_storage_is_fixed() {
-        // Virtual storage falls back to inline presentation under owners.gpu.
+        // Inline issue owns admission for virtual storage.
         return Ok(false);
     }
+    let Some(job) = PresentJob::admit(window, owner, slot, present_pending, call, progress)? else {
+        return Ok(true);
+    };
     if !present_inbox.has_queue(queue) {
         return Err(fault(("invalid NVN present queue", queue)));
     }
-    job.credit = Some(credit);
-    platform::frame_trace::event(
-        "nvn_queued_present",
-        format_args!(
-            "edge=admitted pending={} capacity={}",
-            pending.load(Ordering::Acquire),
-            vk::MAX_PRESENTS_IN_FLIGHT,
-        ),
-    );
+    job.trace_admission(call);
     let end = QueueIssue::pending();
     present_inbox.push(queue, job, end.clone());
     accept_present_in(&mut map, window, index, end);
@@ -182,16 +214,20 @@ pub(super) fn enqueue(
         return Err(window_closed(call.cpu.pc));
     }
     let [queue, window, index] = call.cpu.x[..3].try_into().unwrap();
-    let pending = guest.window.present_pending.clone();
-    let Some(credit) = Credit::claim(&pending, &progress.guest) else {
-        return call.defer_present_credit(move || {
-            Ok((pending.load(Ordering::Acquire) < vk::MAX_PRESENTS_IN_FLIGHT).then_some(None))
-        });
-    };
-    let (mut job, fixed) = {
+    let (job, fixed) = {
         let windows = guest.window.windows.lock()?;
         let (owner, slot) = present_slot_in(&windows, window, index)?;
-        let job = PresentJob::new(window, owner, slot)?;
+        let Some(job) = PresentJob::admit(
+            window,
+            owner,
+            slot,
+            &guest.window.present_pending,
+            call,
+            progress,
+        )?
+        else {
+            return Ok(());
+        };
         let fixed = slot.binding.present_storage_is_fixed();
         (job, fixed)
     };
@@ -205,18 +241,7 @@ pub(super) fn enqueue(
             format_args!("edge=fallback reason=virtual-storage"),
         );
     }
-    // Each accepted intent owns one bounded transport slot until its actual
-    // display callback or failure. A prior display attempt does not prevent
-    // the next independently acquired texture from entering its own queue.
-    job.credit = Some(credit);
-    platform::frame_trace::event(
-        "nvn_queued_present",
-        format_args!(
-            "edge=admitted pending={} capacity={}",
-            pending.load(Ordering::Acquire),
-            vk::MAX_PRESENTS_IN_FLIGHT,
-        ),
-    );
+    job.trace_admission(call);
     if !fixed {
         return job.issue_inline(guest, queue, index, call.cpu.pc);
     }

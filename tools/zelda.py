@@ -3,7 +3,8 @@
 
   zelda                         play on the current workspace (no logging, zero overhead)
   zelda play [run-game flags]   same, with options such as --log, --build, --visible-gamescope
-  zelda bench [options]         Forest benchmark on the private display, then verdict (+ compare vs baseline)
+  zelda bench [options]         uncapped Forest throughput on the private display, then verdict
+      --paced                   honour the game's present interval as in normal play
       --static                  no 360-degree camera pan
       --no-build                reuse target/release/host instead of rebuilding
       --guest-detail            also trace per-SVC guest scheduler events (fewer frames fit)
@@ -41,6 +42,11 @@ def bench(args):
     if "--" in args:
         split = args.index("--")
         args, runner = args[:split], args[split + 1:]
+    if "--paced" in args:
+        args.remove("--paced")
+        os.environ.pop("ZELDA_UNCAPPED_PRESENT", None)
+    else:
+        os.environ["ZELDA_UNCAPPED_PRESENT"] = "1"
     for arg in args:
         if arg == "--static":
             runner.append("--static")

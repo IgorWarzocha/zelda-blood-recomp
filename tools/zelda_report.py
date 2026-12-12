@@ -103,6 +103,8 @@ def game_log(run):
                 match = re.search(r"private_ns=(\d+) monotonic_before_ns=(\d+)", line)
                 if match:
                     origin = int(match[2]) - int(match[1])
+            elif line.startswith("nvn.window interval=") and "uncapped=" in line:
+                stats["pacing"] = "uncapped" if "uncapped=true" in line else "guest-paced"
             elif "nvn.gpl_stats" in line:
                 stats["gpl"] = line.strip()
             elif "nvn.host_import:" in line:
@@ -166,11 +168,13 @@ def summarize(run: Path) -> dict:
     s = dict(run=str(run), name=run.name, warnings=warnings)
 
     flags = {k: v for k, v in (manifest.get("flags") or {}).items() if "/" not in str(v)}
+    # Report the loaded host's policy, not just the launcher's request.
+    flags.pop("ZELDA_UNCAPPED_PRESENT", None)
     s["config"] = dict(
         revision=(manifest.get("revision") or "")[:10], dirty=bool((manifest.get("dirty") or "").strip()),
         display=manifest.get("display"), pan_requested=manifest.get("camera_pan_360") is not None,
         seconds=manifest.get("seconds"), host_sha=(manifest.get("executable") or {}).get("sha256", "")[:12],
-        flags=flags)
+        pacing=log.get("pacing", "unreported"), flags=flags)
 
     # Runner elapsed -> monotonic, anchored on the receipt that carries both.
     anchor = next((c for c in checkpoints if "monotonic_ns" in c and "elapsed" in c), None)
@@ -393,7 +397,7 @@ def verdict_text(s):
     c, f, g, m = s["config"], s["fps"], s.get("gpu") or {}, s.get("memory") or {}
     head = f"RESULT {s['result']}" + (": " + "; ".join(s["reasons"]) if s["reasons"] else "")
     lines = [head, f"{s['name']}  rev {c['revision']}{' (dirty)' if c['dirty'] else ''}  {c['display']}  "
-             f"pan {'yes' if s['pan']['executed'] else 'NO'}  host {c['host_sha']}"]
+             f"pan {'yes' if s['pan']['executed'] else 'NO'}  {c['pacing']}  host {c['host_sha']}"]
     if f:
         noise = f" ±{2 * f['se']:.1f}" if f.get("se") else ""
         lines.append(f"FPS       {f['mean']:.2f}{noise} mean | median {f['median']:.1f} | p10 {f['p10']:.1f} | min {f['min']:.1f}"
@@ -459,7 +463,7 @@ def write(run, s):
 def mismatches(a, b):
     out = []
     ca, cb = a["config"], b["config"]
-    for key in ("display",):
+    for key in ("display", "pacing"):
         if ca.get(key) != cb.get(key):
             out.append(f"{key}: {ca.get(key)} vs {cb.get(key)}")
     if a["pan"]["executed"] != b["pan"]["executed"]:

@@ -23,19 +23,14 @@ mod frames {
             source: &nvn::Surface,
             guest_window: u64,
             crop: Option<[u32; 4]>,
-            interval: u32,
-            credit: Option<super::queued::Credit>,
+            spacing: Duration,
+            credit: super::queued::Credit,
         ) -> Result<nvn::Submission, BootFault> {
             let window = GameWindow::attached();
             let overlay = crate::presentation::before().map_err(fault)?;
             let frames = self.frames.clone();
             let id = source.identity();
             let writer = source.last_write_value();
-            let spacing = if interval > 1 {
-                Duration::from_nanos(u64::from(interval) * 1_000_000_000 / 60)
-            } else {
-                Duration::ZERO
-            };
             device
             .present_attachment(
                 renderer,
@@ -164,7 +159,10 @@ use super::{
 use crate::fault::BootFault;
 use input::window::{GameWindow, GraphicsPtr};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, atomic::AtomicUsize};
+use std::sync::{Arc, LazyLock, Mutex, atomic::AtomicUsize};
+
+static UNCAPPED: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("ZELDA_UNCAPPED_PRESENT").is_some_and(|s| s == "1"));
 
 #[derive(Clone, Default)]
 pub(in crate::graphics) struct SharedWindows(Arc<Mutex<BTreeMap<u64, Window>>>);
@@ -272,6 +270,13 @@ pub(super) fn invoke(
             return Err(fault(("NVN window already initialized", x[0])));
         }
         call.write(x[0], b"WIND")?;
+        eprintln!(
+            "nvn.window interval={} active={} textures={} uncapped={}",
+            w.interval,
+            w.active,
+            w.textures.len(),
+            *UNCAPPED
+        );
         windows.insert(x[0], w);
         call.cpu.x[0] = 1;
         return Ok(true);

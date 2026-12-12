@@ -46,22 +46,23 @@ pub(super) fn run(
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
             }
-            // Only the WSI owner paces guest presents. Respect the host UI
-            // deadline even when a requested interval delays the next image.
-            if pending.is_some() && Instant::now() < next_guest {
-                std::thread::sleep(
-                    next_guest
-                        .min(next)
-                        .saturating_duration_since(Instant::now()),
-                );
-            }
-            if let Some(frame) = pending.as_ref()
-                && Instant::now() >= next_guest
+            if pending.is_some() && next_guest > next {
+                // A delayed guest image must not starve a retained UI redraw.
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            } else if let Some(frame) = pending.as_ref()
                 && frame.producer.ready_within(
                     frame.submitted,
                     next.saturating_duration_since(Instant::now()),
                 )?
             {
+                // Keep phase when the image is early, not when the producer
+                // missed its deadline. A stall must not bank catch-up frames.
+                let ready = Instant::now();
+                let pace = next_guest.saturating_duration_since(ready);
+                if !pace.is_zero() {
+                    std::thread::sleep(pace);
+                }
+                next_guest = next_guest.max(ready) + frame.spacing;
                 if let Some(check) = pending.as_mut().and_then(|f| f.validate.take()) {
                     check()?;
                 }
@@ -79,7 +80,6 @@ pub(super) fn run(
                     overlay: frame.overlay,
                     needs_redraw: true,
                 });
-                next_guest = Instant::now() + frame.spacing;
                 let mut trace = platform::frame_trace::event_enabled(GUEST_DISPOSITION)
                     .then(GuestAcquireTrace::default);
                 let outcome = renderer.present_host_image_overlay(
@@ -109,13 +109,14 @@ pub(super) fn run(
                     platform::frame_trace::tail(
                         GUEST_DISPOSITION,
                         format_args!(
-                            "host_owner={} producer={:?} probes={} first_unavailable={:?} acquire_end={:?} acquire_ns={} outcome={:?} reply={reply:?}",
+                            "host_owner={} producer={:?} probes={} first_unavailable={:?} acquire_end={:?} acquire_ns={} pace_request_ns={} outcome={:?} reply={reply:?}",
                             renderer.lifetime.owner,
                             frame.submitted,
                             trace.probes,
                             trace.first_unavailable,
                             trace.end,
                             trace.elapsed_ns,
+                            pace.as_nanos(),
                             outcome.map(|o| o.map(|_| ())),
                         ),
                     );
