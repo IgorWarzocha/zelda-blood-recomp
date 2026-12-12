@@ -150,7 +150,7 @@ unsafe fn rebind(fiber: *mut Fiber) {
     let root = (*fiber).root;
     if !root.is_null() {
         (*root).checkpoint_after_ns = 0;
-        (*root).override_cache.fill(frame::Override::EMPTY);
+        (*root).first_override = (*base).first_override;
         (*root).fused = (*base).fused;
         (*root).lease = (*base).lease;
         (*root).recorder = (*base).recorder;

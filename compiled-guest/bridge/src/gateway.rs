@@ -1,6 +1,6 @@
 use crate::{
     checkpoint, dispatch, fiber,
-    frame::Frame,
+    frame::{Frame, current},
     jump::{self, Jump},
     services::{self, Control, Step},
 };
@@ -101,9 +101,9 @@ macro_rules! gate {
 gate!(returned(cpu) => services::returned(cpu));
 gate!(callback(cpu, tag: u32, a: u64, b: u64) => services::callback(cpu, tag, a, b));
 gate!(stop!() => services::stop_check().map(|()| 0));
-gate!(poll(cpu) => checkpoint::checkpoint(cpu).map(|_| 0));
+gate!(poll(cpu) => checkpoint::checkpoint(current(), cpu).map(|_| 0));
 gate!(checkpoint_host(cpu, address: u64) =>
-    checkpoint::host_call(cpu, address, services::host_slot(address)).map(u64::from)
+    checkpoint::host_call(current(), cpu, address, services::host_slot(address)).map(u64::from)
 );
 gate!(try_service(cpu, imm: u32) => checkpoint::try_service(cpu, imm).map(u64::from));
 gate!(svc(cpu, imm: u32, pc: u64) => checkpoint::try_service(cpu, imm).and_then(|done| {

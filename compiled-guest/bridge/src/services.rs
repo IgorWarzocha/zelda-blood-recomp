@@ -2,7 +2,7 @@ use crate::{
     abi::{Dispatch, Reply},
     fiber::{self, Fiber},
     fp,
-    frame::{RET_HOST, current},
+    frame::{Frame, RET_HOST, current},
     jump::Jump,
 };
 use cpu::Cpu;
@@ -15,15 +15,19 @@ pub enum Control {
 pub type Step<T> = Result<T, Control>;
 
 #[inline]
-pub unsafe fn stop_value() -> u32 {
-    (*(*(*current()).call).stop).load(Ordering::Relaxed)
+pub unsafe fn stop_value(frame: *mut Frame) -> u32 {
+    (*(*(*frame).call).stop).load(Ordering::Relaxed)
 }
 
 #[inline]
 pub unsafe fn stop_check() -> Step<()> {
-    let code = stop_value();
+    stop_check_in(current())
+}
+
+#[inline]
+pub unsafe fn stop_check_in(frame: *mut Frame) -> Step<()> {
+    let code = stop_value(frame);
     if code != 0 {
-        let frame = current();
         let call = (*frame).call;
         (*call).reply.kind = 1;
         (*call).reply.code = code;
@@ -46,8 +50,8 @@ pub unsafe fn fault(message: fmt::Arguments<'_>) -> Control {
 }
 
 pub unsafe fn callback(c: *mut Cpu, tag: u32, a: u64, b: u64) -> Step<u64> {
-    stop_check()?;
     let frame = current();
+    stop_check_in(frame)?;
     match tag {
         1 => (*frame).counters.host_calls += 1,
         2 => (*frame).counters.svc += 1,
@@ -102,7 +106,7 @@ pub unsafe fn ticks() -> Step<u64> {
     let call = (*frame).call;
     (*frame).counters.ticks += 1;
     if let Some(service) = (*call).ticks {
-        crate::checkpoint::checkpoint((*call).cpu)?;
+        crate::checkpoint::checkpoint(frame, (*call).cpu)?;
         Ok(service())
     } else {
         callback((*call).cpu, 4, 0, 0)
@@ -115,7 +119,7 @@ pub unsafe fn tick_hz() -> Step<u64> {
     (*frame).counters.tick_hz += 1;
     let cpu = (*call).cpu;
     let hz = if let Some(service) = (*call).tick_hz {
-        crate::checkpoint::checkpoint(cpu)?;
+        crate::checkpoint::checkpoint(frame, cpu)?;
         u64::from(service())
     } else {
         callback(cpu, 5, 0, 0)?
@@ -131,7 +135,7 @@ pub unsafe fn pacga(data: u64, modifier: u64) -> Step<u64> {
     let call = (*frame).call;
     (*frame).counters.pacga += 1;
     if let Some(service) = (*call).pacga {
-        crate::checkpoint::checkpoint((*call).cpu)?;
+        crate::checkpoint::checkpoint(frame, (*call).cpu)?;
         Ok(service(data, modifier))
     } else {
         callback((*call).cpu, 6, data, modifier)

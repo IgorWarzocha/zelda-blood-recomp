@@ -2,8 +2,8 @@ use crate::{
     abi::Dispatch,
     dispatch::overridden_in,
     fp,
-    frame::current,
-    services::{Step, callback, fault, reserved_leaf, stop_check, stop_value},
+    frame::{Frame, current},
+    services::{Step, callback, fault, reserved_leaf, stop_check_in, stop_value},
 };
 use cpu::Cpu;
 use std::mem::{MaybeUninit, take};
@@ -32,10 +32,7 @@ fn monotonic_ns() -> Option<u64> {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
     let frame = current();
-    if (*(*(*frame).call).stop).load(std::sync::atomic::Ordering::Relaxed) != 0
-        || (*frame).checkpoint_after_ns == 0
-        || (*frame).leaf_clock_failed
-    {
+    if stop_value(frame) != 0 || (*frame).checkpoint_after_ns == 0 || (*frame).leaf_clock_failed {
         return 0;
     }
     if reserved_leaf(pc) || overridden_in(frame, pc) {
@@ -56,9 +53,8 @@ unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
     1
 }
 
-unsafe fn checkpoint_clock() -> Step<(bool, u64)> {
-    stop_check()?;
-    let frame = current();
+unsafe fn checkpoint_clock(frame: *mut Frame) -> Step<(bool, u64)> {
+    stop_check_in(frame)?;
     (*frame).counters.requested += 1;
     if (*frame).leaf_clock_failed {
         return Err(fault(format_args!("cooperative checkpoint clock failed")));
@@ -92,7 +88,7 @@ pub unsafe fn try_service(cpu: *mut Cpu, imm: u32) -> Step<bool> {
     let Some(service) = (*frame).lease.filter(|_| imm == 0x0b || imm == 0x10) else {
         return Ok(false);
     };
-    stop_check()?;
+    stop_check_in(frame)?;
     if (*frame).leaf_clock_failed {
         return Ok(false);
     }
@@ -132,14 +128,19 @@ pub unsafe fn try_service(cpu: *mut Cpu, imm: u32) -> Step<bool> {
 }
 
 /// True when control entered the host and prior frame-local facts are stale.
-pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<bool> {
-    stop_check()?;
-    let frame = current();
+#[inline]
+pub unsafe fn checkpoint(frame: *mut Frame, cpu: *mut Cpu) -> Step<bool> {
+    stop_check_in(frame)?;
     let req = (*frame).counters.requested;
     (*frame).counters.requested = req + 1;
     if !(*frame).leaf_clock_failed && (*frame).checkpoint_after_ns != 0 && (req & 127) != 0 {
         return Ok(false);
     }
+    checkpoint_due(frame, cpu)
+}
+
+#[inline(never)]
+unsafe fn checkpoint_due(frame: *mut Frame, cpu: *mut Cpu) -> Step<bool> {
     if (*frame).leaf_clock_failed {
         return Err(fault(format_args!("cooperative checkpoint clock failed")));
     }
@@ -182,14 +183,18 @@ unsafe extern "C" fn prepare_host_call(dispatch: *mut Dispatch) -> u32 {
     } else {
         0
     };
-    let stop = stop_value();
+    let stop = stop_value(frame);
     fp::host();
     stop
 }
 
-pub unsafe fn host_call(cpu: *mut Cpu, address: u64, slot: Option<usize>) -> Step<bool> {
-    let (due, start) = checkpoint_clock()?;
-    let frame = current();
+pub unsafe fn host_call(
+    frame: *mut Frame,
+    cpu: *mut Cpu,
+    address: u64,
+    slot: Option<usize>,
+) -> Step<bool> {
+    let (due, start) = checkpoint_clock(frame)?;
     if !due {
         let resolved = slot.and_then(|index| {
             let service = (*frame).recorder.as_ref()?;
@@ -229,7 +234,7 @@ pub unsafe fn host_call(cpu: *mut Cpu, address: u64, slot: Option<usize>) -> Ste
 
 unsafe fn complete_recorder(
     cpu: *mut Cpu,
-    frame: *mut crate::frame::Frame,
+    frame: *mut Frame,
     start: u64,
     receipt: crate::recorder_service::RecorderReceipt,
 ) -> Step<bool> {

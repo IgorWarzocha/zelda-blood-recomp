@@ -9,17 +9,6 @@ use std::{cell::Cell, ptr};
 
 pub const RET_HOST: u64 = 0x70200ff000;
 
-#[derive(Clone, Copy)]
-pub struct Override {
-    pub pc: u64,
-    /// Zero is empty, one is ordinary guest code, two is a host override.
-    pub kind: u8,
-}
-
-impl Override {
-    pub const EMPTY: Self = Self { pc: 0, kind: 0 };
-}
-
 #[repr(C)]
 pub struct Frame {
     pub stop: Jump,
@@ -30,7 +19,7 @@ pub struct Frame {
     pub last_clock_ns: u64,
     pub clock_stride: u32,
     pub counters: Counters,
-    pub override_cache: [Override; 64],
+    pub first_override: u64,
     pub fused: bool,
     pub lease: Option<Lease>,
     pub recorder: *const RecorderService,
@@ -80,7 +69,11 @@ unsafe extern "C" fn bridge_enter_begin(
         last_clock_ns: 0,
         clock_stride: 0,
         counters: Counters::default(),
-        override_cache: [Override::EMPTY; 64],
+        first_override: if (*call).override_count == 0 {
+            u64::MAX
+        } else {
+            *(*call).overrides
+        },
         fused: fused != 0,
         lease,
         recorder,
