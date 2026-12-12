@@ -12,6 +12,7 @@ use nvn::{
     BindingLayout, Device, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler, abi as vk,
     graphics::GraphicsRecipe,
 };
+use once_cell::sync::OnceCell;
 use platform::fast_hash::FastHashMap;
 use shader::native as n;
 use std::{
@@ -26,9 +27,11 @@ use std::{
 /// registers these contain only stages actually consumed by the launch.
 pub(in crate::graphics::guest_commands) type StageSet<T> = [Option<T>; 4];
 
+type Pipelines = FastHashMap<Key, Arc<OnceCell<Installed>>>;
+
 #[derive(Default)]
 pub(super) struct Cache {
-    installed: RwLock<FastHashMap<Key, Installed>>,
+    installed: RwLock<Pipelines>,
     root: Option<PathBuf>,
     live: live::Compiler,
 }
@@ -576,77 +579,63 @@ impl Cache {
             colors: attachments.formats.clone(),
             fixed,
         };
-        let hit = {
-            let guard = self.installed.read().unwrap();
-            guard.get(&key).map(|installed| {
-                if installed.prepared.load(Relaxed) && installed.prepared.swap(false, Relaxed) {
-                    platform::frame_trace::event(
-                        "nvn_graphics_pso",
-                        format_args!(
-                            "phase=resident_selected pso={}",
-                            installed.pipeline.identity(),
-                        ),
-                    );
-                }
-                installed.pipeline.clone()
-            })
-        };
-        let pipeline = if let Some(hit) = hit {
-            hit
-        } else {
-            let mut guard = self.installed.write().unwrap();
-            let installed = match guard.entry(key.clone()) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let key = e.key();
-                    let root = self.root.as_deref();
-                    let installed = self.live.start(
-                        key,
-                        &device.pipeline_compiler(),
-                        Executable {
-                            artifacts,
-                            bindings: &inputs.vertices.bindings,
-                            attributes: &inputs.vertices.attributes,
+        // One producer per executable. A first use can block on a driver
+        // lookup or recipe I/O; neither needs the entire pipeline index.
+        let found = self.installed.read().unwrap().get(&key).cloned();
+        let slot = found.unwrap_or_else(|| {
+            self.installed
+                .write()
+                .unwrap()
+                .entry(key.clone())
+                .or_default()
+                .clone()
+        });
+        let installed = slot.get_or_try_init(|| {
+            let root = self.root.as_deref();
+            self.live.start(
+                &key,
+                &device.pipeline_compiler(),
+                Executable {
+                    artifacts,
+                    bindings: &inputs.vertices.bindings,
+                    attributes: &inputs.vertices.attributes,
+                    graphics,
+                },
+                || {
+                    if let Some(root) = root
+                        && let Some(links) = assembly
+                            .stages
+                            .iter()
+                            .flatten()
+                            .map(|s| s.graphics_request())
+                            .collect::<Option<Vec<_>>>()
+                    {
+                        return startup::record::publish(
+                            root,
+                            &links,
+                            &key,
+                            inputs.fetch(),
                             graphics,
-                        },
-                        || {
-                            if let Some(root) = root
-                                && let Some(links) = assembly
-                                    .stages
-                                    .iter()
-                                    .flatten()
-                                    .map(|s| s.graphics_request())
-                                    .collect::<Option<Vec<_>>>()
-                            {
-                                return startup::record::publish(
-                                    root,
-                                    &links,
-                                    key,
-                                    inputs.fetch(),
-                                    graphics,
-                                    topology,
-                                    restart,
-                                    attachments.samples,
-                                    modes.negative_one_to_one,
-                                );
-                            }
-                            Ok(None)
-                        },
-                    )?;
-                    e.insert(installed)
-                }
-            };
-            if installed.prepared.load(Relaxed) && installed.prepared.swap(false, Relaxed) {
-                platform::frame_trace::event(
-                    "nvn_graphics_pso",
-                    format_args!(
-                        "phase=resident_selected pso={}",
-                        installed.pipeline.identity(),
-                    ),
-                );
-            }
-            installed.pipeline.clone()
-        };
+                            topology,
+                            restart,
+                            attachments.samples,
+                            modes.negative_one_to_one,
+                        );
+                    }
+                    Ok(None)
+                },
+            )
+        })?;
+        if installed.prepared.load(Relaxed) && installed.prepared.swap(false, Relaxed) {
+            platform::frame_trace::event(
+                "nvn_graphics_pso",
+                format_args!(
+                    "phase=resident_selected pso={}",
+                    installed.pipeline.identity()
+                ),
+            );
+        }
+        let pipeline = installed.pipeline.clone();
         THREAD_PIPELINES.with(|cell| {
             let mut cache = cell.borrow_mut();
             cache.ensure_init();

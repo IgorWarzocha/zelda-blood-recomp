@@ -15,6 +15,7 @@ pub struct DeviceArtifacts {
     verify: AtomicBool,
     witnesses: Mutex<Option<Arc<Mutex<qualification::Witnesses>>>>,
     driver: vk::DriverId,
+    driver_first: bool,
 }
 
 impl DeviceArtifacts {
@@ -45,7 +46,12 @@ impl DeviceArtifacts {
 
     /// # Safety
     /// `physical` must belong to `instance`. Use with its logical device.
-    pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, dir: &Path) -> Self {
+    pub unsafe fn new(
+        instance: &ash::Instance,
+        physical: vk::PhysicalDevice,
+        dir: &Path,
+        play: bool,
+    ) -> Self {
         let (name, p, driver) = unsafe { cache_identity(instance, physical) };
         Self {
             store: Arc::new(store::Store::new(
@@ -56,7 +62,14 @@ impl DeviceArtifacts {
             verify: Default::default(),
             witnesses: Default::default(),
             driver,
+            driver_first: play
+                && driver == vk::DriverId::MESA_RADV
+                && !platform::replay_cache_only(),
         }
+    }
+
+    pub(in crate::gpu) fn driver_first(&self) -> bool {
+        self.driver_first && !self.verify.load(Ordering::Acquire)
     }
 
     pub fn verified_domain(&self, domain: &[u8; 32]) -> io::Result<Option<usize>> {

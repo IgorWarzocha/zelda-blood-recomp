@@ -65,6 +65,7 @@ mod bootstrap {
     pub(super) fn initialize(
         guest: &mut native_backend::GuestDevice,
         cache: &Path,
+        play: bool,
     ) -> Result<PathBuf, BootFault> {
         let root = cache.join("native-source");
         guest
@@ -72,7 +73,7 @@ mod bootstrap {
             .attach_preparation(guest.device.preparation());
         guest
             .device
-            .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
+            .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"), play)
             .map_err(fault)?;
         let shaders = std::sync::Arc::get_mut(&mut guest.shaders)
             .expect("shaders shared before initialization");
@@ -90,7 +91,7 @@ mod bootstrap {
             let mut guest = native_backend::lock_device(&self.device)?;
             let guest = &mut *guest;
             crate::presentation::observe_native_work(&guest.device)?;
-            initialize(guest, cache)?;
+            initialize(guest, cache, true)?;
             if platform::replay_cache_only() {
                 eprintln!(
                     "replay.cache_only active scope=native_guest compiler={}",

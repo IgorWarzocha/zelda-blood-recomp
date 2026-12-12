@@ -166,6 +166,29 @@ fn pipeline_result(
     }
 }
 
+// RADV looks in its own cache with a null VkPipelineCache. A live hit
+// supplies the real handle without opening or decoding the application
+// bucket. Only COMPILE_REQUIRED permits another lookup. Neither this path
+// nor a private hit can certify a durable startup domain.
+fn from_caches(
+    artifacts: Option<&super::DeviceArtifacts>,
+    cache_only: bool,
+    kind: &'static str,
+    create: impl Fn(Option<&super::DeviceArtifacts>) -> Result<vk::Pipeline, vk::Result>,
+) -> Result<vk::Pipeline, vk::Result> {
+    if cache_only && artifacts.is_some_and(super::DeviceArtifacts::driver_first) {
+        let result = create(None);
+        platform::frame_trace::event(
+            kind,
+            format_args!("phase=internal result={:?}", result.as_ref().map(|_| ())),
+        );
+        if !matches!(result, Err(vk::Result::PIPELINE_COMPILE_REQUIRED)) {
+            return result;
+        }
+    }
+    create(artifacts)
+}
+
 fn replay_pipeline_result(
     result: Result<vk::Pipeline, vk::Result>,
     owner: &str,
@@ -572,7 +595,14 @@ pub unsafe fn create_device_graphics(
     options: &DeviceGraphicsOptions<'_>,
     artifacts: Option<&super::DeviceArtifacts>,
 ) -> Result<vk::Pipeline, vk::Result> {
-    unsafe { create_graphics_inner(device, None, recipe, stages, options, artifacts, None) }
+    from_caches(
+        artifacts,
+        options.cache_only,
+        "nvn_graphics_pso",
+        |artifacts| unsafe {
+            create_graphics_inner(device, None, recipe, stages, options, artifacts, None)
+        },
+    )
 }
 
 /// Create one graphics pipeline library subset (`VI`, `PreRaster`, `FragmentShader`,
@@ -589,7 +619,14 @@ pub unsafe fn create_device_graphics_library(
     options: &DeviceGraphicsOptions<'_>,
     artifacts: Option<&super::DeviceArtifacts>,
 ) -> Result<vk::Pipeline, vk::Result> {
-    unsafe { create_graphics_inner(device, Some(part), recipe, stages, options, artifacts, None) }
+    from_caches(
+        artifacts,
+        options.cache_only,
+        "nvn_graphics_pso",
+        |artifacts| unsafe {
+            create_graphics_inner(device, Some(part), recipe, stages, options, artifacts, None)
+        },
+    )
 }
 
 /// Create a shader-independent VI or FO library. Its bucket is shared by
@@ -676,18 +713,25 @@ pub unsafe fn create_device_compute_artifact(
     if let Some(plan) = heap {
         plan.check_pipeline(device, std::slice::from_ref(shader))?;
     }
-    let shard = artifact.map(|(a, k)| a.job(device, k)).transpose()?;
-    unsafe {
-        create_device_compute(
-            device,
-            layout,
-            shader,
-            heap,
-            shard.as_ref().map(|job| job.cache()),
-            cache_only,
-            capture,
-        )
-    }
+    let Some((artifacts, key)) = artifact else {
+        return unsafe {
+            create_device_compute(device, layout, shader, heap, None, cache_only, capture)
+        };
+    };
+    from_caches(Some(artifacts), cache_only, "nvn_compute_pso", |owner| {
+        let shard = owner.map(|a| a.job(device, key)).transpose()?;
+        unsafe {
+            create_device_compute(
+                device,
+                layout,
+                shader,
+                heap,
+                shard.as_ref().map(|job| job.cache()),
+                cache_only,
+                capture,
+            )
+        }
+    })
 }
 
 pub(super) unsafe fn create_device_compute(

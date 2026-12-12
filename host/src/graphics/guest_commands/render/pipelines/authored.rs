@@ -236,7 +236,8 @@ impl State {
             .write()
             .unwrap()
             .entry(key)
-            .or_insert_with(|| Installed {
+            .or_default()
+            .get_or_init(|| Installed {
                 pipeline,
                 prepared: AtomicBool::new(true),
             });

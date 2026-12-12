@@ -34,7 +34,7 @@ pub(crate) fn prepare(
     };
     let _window = input::GameWindow::open();
     let mut guest = GuestDevice::open(&cache)?;
-    let root = bootstrap::initialize(&mut guest, &cache)?;
+    let root = bootstrap::initialize(&mut guest, &cache, false)?;
     if let PreparationInput::Archive { romfs, main } = input {
         return startup::prepare(&mut guest, romfs, main.as_deref(), &cache, &root, cancel);
     }

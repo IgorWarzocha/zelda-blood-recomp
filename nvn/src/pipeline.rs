@@ -235,10 +235,15 @@ impl Device {
         )
     }
 
-    pub fn set_pipeline_cache_directory(&mut self, path: &std::path::Path) -> Result<(), Error> {
+    pub fn set_pipeline_cache_directory(
+        &mut self,
+        path: &std::path::Path,
+        play: bool,
+    ) -> Result<(), Error> {
         let ctx = self.context();
-        let artifacts =
-            unsafe { native_vk::graphics::DeviceArtifacts::new(&ctx.instance, ctx.physical, path) };
+        let artifacts = unsafe {
+            native_vk::graphics::DeviceArtifacts::new(&ctx.instance, ctx.physical, path, play)
+        };
         ctx.artifacts
             .set(artifacts)
             .map_err(|_| Error::Invalid("pipeline cache directory already installed"))

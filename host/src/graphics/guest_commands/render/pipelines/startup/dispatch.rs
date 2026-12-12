@@ -276,7 +276,7 @@ impl<'a> Dispatcher<'a> {
         &mut self,
         reply: Reply,
         shaders: &mut guest_shaders::State,
-        cache: &mut FastHashMap<Key, Installed>,
+        cache: &mut Pipelines,
         residency: &mut residency::Residency,
         device: &Device,
     ) -> Result<(), BootFault> {
@@ -325,7 +325,7 @@ impl<'a> Dispatcher<'a> {
                     Ok(Install::Created(pipeline)) if resident => {
                         self.covered_requests
                             .extend(job.record.requests.iter().copied());
-                        cache.insert(job.key, pipeline);
+                        cache.insert(job.key, Arc::new(OnceCell::with_value(pipeline)));
                         self.totals.installed += 1;
                     }
                     Ok(Install::Created(_)) => {
