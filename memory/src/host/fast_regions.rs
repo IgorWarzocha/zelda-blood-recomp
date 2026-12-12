@@ -16,7 +16,6 @@ const MAX_READER_SLOTS: usize = 256;
 const SLOT_WORDS: usize = MAX_READER_SLOTS / 64;
 
 static USED_SLOTS: [AtomicU64; SLOT_WORDS] = [const { AtomicU64::new(0) }; SLOT_WORDS];
-static NEXT_TABLE_ID: AtomicU64 = AtomicU64::new(1);
 
 struct ThreadSlot(Option<usize>);
 
@@ -51,30 +50,11 @@ impl Drop for ThreadSlot {
     }
 }
 
-#[derive(Clone, Copy)]
-struct CachedRegion {
-    table_id: u64,
-    regions_epoch: u64,
-    region: FastRegion,
-}
-
-impl CachedRegion {
-    const EMPTY: Self = Self {
-        table_id: 0,
-        regions_epoch: 0,
-        region: FastRegion {
-            start: 0,
-            end: 0,
-            canonical: None,
-            readable: false,
-            writable: false,
-        },
-    };
-}
-
 thread_local! {
     static READER_SLOT: ThreadSlot = ThreadSlot::acquire();
-    static REGION_CACHE: Cell<[CachedRegion; 2]> = const { Cell::new([CachedRegion::EMPTY; 2]) };
+    // Hints are positions only. Permissions and the canonical alias always
+    // come from the current reader's protected, disjoint region table.
+    static RECENT: Cell<[usize; 2]> = const { Cell::new([0, 1]) };
 }
 
 #[repr(align(64))]
@@ -86,82 +66,46 @@ impl ReaderSlot {
     }
 }
 
+#[derive(Default)]
 struct FastSnapshot {
-    regions_epoch: u64,
-    regions: Arc<[FastRegion]>,
-}
-
-impl Default for FastSnapshot {
-    fn default() -> Self {
-        Self {
-            regions_epoch: 1,
-            regions: Arc::from([]),
-        }
-    }
+    regions: Box<[FastRegion]>,
 }
 
 impl FastSnapshot {
     #[inline]
-    fn find_region_cached(&self, table_id: u64, start: u64, end: u64) -> Option<FastRegion> {
-        let epoch = self.regions_epoch;
-        if let Ok(Some(region)) = REGION_CACHE.try_with(|cell| {
-            let cache = cell.get();
-            if cache[0].table_id == table_id
-                && cache[0].regions_epoch == epoch
-                && cache[0].region.start <= start
-                && end <= cache[0].region.end
-            {
-                return Some(cache[0].region);
-            }
-            if cache[1].table_id == table_id
-                && cache[1].regions_epoch == epoch
-                && cache[1].region.start <= start
-                && end <= cache[1].region.end
-            {
-                cell.set([cache[1], cache[0]]);
-                return Some(cache[1].region);
-            }
-            None
-        }) {
-            return Some(region);
-        }
-        let region = self.find_region(start, end)?;
-        let _ = REGION_CACHE.try_with(|cell| {
-            let prev = cell.get()[0];
-            cell.set([
-                CachedRegion {
-                    table_id,
-                    regions_epoch: epoch,
-                    region,
-                },
-                prev,
-            ]);
-        });
-        Some(region)
+    fn covering(&self, index: usize, start: u64, end: u64) -> Option<&FastRegion> {
+        self.regions
+            .get(index)
+            .filter(|r| r.start <= start && end <= r.end)
     }
 
     #[inline]
-    fn find_region(&self, start: u64, end: u64) -> Option<FastRegion> {
-        let idx = self.regions.partition_point(|r| r.end <= start);
-        let region = *self.regions.get(idx)?;
-        (region.start <= start && end <= region.end).then_some(region)
+    fn find_region(&self, start: u64, end: u64) -> Option<&FastRegion> {
+        let [first, second] = RECENT.get();
+        if let Some(region) = self.covering(first, start, end) {
+            return Some(region);
+        }
+        if let Some(region) = self.covering(second, start, end) {
+            RECENT.set([second, first]);
+            return Some(region);
+        }
+        let index = self.regions.partition_point(|r| r.end <= start);
+        let region = self.covering(index, start, end)?;
+        RECENT.set([index, first]);
+        Some(region)
     }
 }
 
 struct FastWriter {
     epoch: u64,
-    regions_epoch: u64,
     regions: Vec<FastRegion>,
-    regions_arc: Arc<[FastRegion]>,
 }
 
 impl Default for FastWriter {
     fn default() -> Self {
         Self {
             epoch: 1,
-            regions_epoch: 1,
             regions: Vec::new(),
-            regions_arc: Arc::from([]),
         }
     }
 }
@@ -169,8 +113,7 @@ impl Default for FastWriter {
 impl FastWriter {
     fn snapshot(&self) -> Box<FastSnapshot> {
         Box::new(FastSnapshot {
-            regions_epoch: self.regions_epoch,
-            regions: self.regions_arc.clone(),
+            regions: self.regions.as_slice().into(),
         })
     }
 
@@ -221,11 +164,6 @@ impl FastWriter {
         }
     }
 
-    fn commit_regions(&mut self) {
-        self.regions_epoch = self.regions_epoch.wrapping_add(1).max(1);
-        self.regions_arc = Arc::from(self.regions.as_slice());
-    }
-
     fn can_merge(left: FastRegion, right: FastRegion) -> bool {
         left.end == right.start
             && left.readable == right.readable
@@ -251,7 +189,6 @@ impl Drop for FastReadGuard<'_> {
 }
 
 struct Inner {
-    table_id: u64,
     writer: Mutex<FastWriter>,
     current: AtomicPtr<FastSnapshot>,
     epoch: AtomicU64,
@@ -285,7 +222,6 @@ impl FastRegions {
     pub fn new() -> Self {
         let initial = Box::into_raw(Box::new(FastSnapshot::default()));
         Self(Arc::new(Inner {
-            table_id: NEXT_TABLE_ID.fetch_add(1, Ordering::Relaxed),
             writer: Mutex::new(FastWriter::default()),
             current: AtomicPtr::new(initial),
             epoch: AtomicU64::new(1),
@@ -349,21 +285,18 @@ impl FastRegions {
     pub(super) fn set_region(&self, region: FastRegion) {
         let mut writer = self.0.writer.lock().unwrap_or_else(|e| e.into_inner());
         writer.set_region(region);
-        writer.commit_regions();
         self.publish_snapshot(&mut writer);
     }
 
     pub(super) fn remove_region(&self, start: u64, end: u64) {
         let mut writer = self.0.writer.lock().unwrap_or_else(|e| e.into_inner());
         writer.remove_region(start, end);
-        writer.commit_regions();
         self.publish_snapshot(&mut writer);
     }
 
     pub(super) fn clear(&self) {
         let mut writer = self.0.writer.lock().unwrap_or_else(|e| e.into_inner());
         writer.regions.clear();
-        writer.commit_regions();
         self.publish_snapshot(&mut writer);
     }
 
@@ -379,7 +312,7 @@ impl FastRegions {
         let Some(guard) = self.enter_fast_read() else {
             return false;
         };
-        let Some(region) = guard.snap.find_region_cached(self.0.table_id, address, end) else {
+        let Some(region) = guard.snap.find_region(address, end) else {
             return false;
         };
         if !region.readable {
@@ -404,7 +337,7 @@ impl FastRegions {
         let Some(guard) = self.enter_fast_read() else {
             return false;
         };
-        let Some(region) = guard.snap.find_region_cached(self.0.table_id, address, end) else {
+        let Some(region) = guard.snap.find_region(address, end) else {
             return false;
         };
         if !region.writable {
@@ -437,7 +370,7 @@ impl FastRegions {
         let Some(guard) = self.enter_fast_read() else {
             return false;
         };
-        let Some(region) = guard.snap.find_region_cached(self.0.table_id, address, end) else {
+        let Some(region) = guard.snap.find_region(address, end) else {
             return false;
         };
         if !region.readable || !region.writable {
