@@ -1,11 +1,11 @@
-//! Direct occlusion queries and timestamp reporting for single-pass recording.
-use super::barriers::DirectBarriers;
-use crate::{
-    Error, Samples, allocation::Span, context::Context, hazards::Scope, samples::query::Query,
-    timestamp,
-};
+//! Direct occlusion queries and timestamp reports in guest order.
+mod pages;
+
+use super::{barriers::DirectBarriers, recorder::BatchRetained};
+use crate::{Error, Samples, allocation::Span, context::Context, hazards::Scope, timestamp};
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
-use platform::fast_hash::FastHashMap;
+pub(crate) use pages::Page;
+use pages::{Pins, Pools};
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -21,29 +21,28 @@ struct CopyRun {
 struct QueryCopies(SmallVec<[CopyRun; 4]>);
 
 impl QueryCopies {
-    // Each allocator hands out consecutive slots. Keep occlusion and timestamp
-    // streams separate so their interleaving never requires sorting every slot.
-    fn push(&mut self, pool: vk::QueryPool, index: u32, buffer: vk::Buffer, offset: u64) {
+    // Interleaved timestamp and occlusion streams can each coalesce in issue order.
+    fn push(&mut self, page: &Page, index: u32) -> u64 {
+        let offset = u64::from(index) * 8;
         if let Some(run) = self.0.last_mut()
-            && run.pool == pool
+            && run.pool == page.pool
             && run.first + run.count == index
-            && run.buffer == buffer
-            && run.offset + u64::from(run.count) * 8 == offset
         {
             run.count += 1;
         } else {
             self.0.push(CopyRun {
-                pool,
+                pool: page.pool,
                 first: index,
                 count: 1,
-                buffer,
+                buffer: page.raw.handle,
                 offset,
             });
         }
+        page.raw.address + offset
     }
 }
 
-const TS_SLAB_SLOTS: u32 = 256;
+const ROW: usize = 8;
 const MAX_PENDING_ROWS: usize = 1024;
 const MAX_PENDING_COPIES: usize = 2048;
 
@@ -54,113 +53,74 @@ pub enum SamplePolicy {
     Precise,
 }
 
-pub(crate) struct ActiveQuery {
-    pub owner_id: usize,
-    pub query: Query,
-    pub precise: bool,
+struct Query {
+    page: usize,
+    slot: u32,
 }
 
-struct PendingRow {
-    kind: u64,
-    counter_idx: u8,
-    dst_buf_idx: u8,
-    dst_offset: u64,
-    epoch_bda: u64,
-    tick_copy: Option<(vk::QueryPool, u32, vk::Buffer, u64, u64)>,
-    queries: SmallVec<[Query; 2]>,
+struct ActiveQuery {
+    owner: usize,
+    query: Query,
+    precise: bool,
 }
+
+type Pending = SmallVec<[Query; 1]>;
 
 #[derive(Default)]
 pub(crate) struct DirectQueries {
+    pools: Pools,
+    pins: Pins,
     active: Option<ActiveQuery>,
-    pending_single: Option<(usize, SmallVec<[Query; 2]>)>,
-    pending_extra: FastHashMap<usize, SmallVec<[Query; 2]>>,
-    pub(crate) consumed_queries: Vec<Query>,
-    active_ts_slab: Option<(timestamp::Batch, u32)>,
-    query_cache: Option<(usize, Vec<Query>)>,
-    pub(crate) timestamp_batches: Vec<timestamp::Batch>,
-    pub(crate) report_tables: Vec<Arc<crate::allocation::Buffer>>,
+    // These counters can outlive any number of batch boundaries.
+    pending: SmallVec<[(Samples, Pending); 1]>,
+    samples: QueryCopies,
+    ticks: QueryCopies,
+    report_buffers: Vec<Arc<crate::allocation::Buffer>>,
     pending_counters: SmallVec<[Span; 2]>,
     pending_dst_buffers: SmallVec<[Arc<crate::allocation::Buffer>; 4]>,
-    pending_rows: Vec<PendingRow>,
-    // Reports are always 16 bytes. Keep one ordered index for both
-    // predicate overlap and the final coalesced buffer barriers.
+    // Build the final reports.comp rows at issue. Only multi-query lists
+    // need a fixup once the end of the row array is known.
+    table: Vec<u64>,
+    pointers: Vec<u64>,
+    fixups: SmallVec<[usize; 4]>,
     pending_dst_ranges: Vec<(u8, u64)>,
     pending_dst_bounds: SmallVec<[(u64, u64); 4]>,
     pending_copies_count: usize,
     pending_engine: Option<Arc<timestamp::Engine>>,
-    has_timestamps_in_batch: bool,
-    sum_compute_ran: bool,
+    epoch: Option<Span>,
 }
 
 impl DirectQueries {
-    pub(crate) fn reset_batch(&mut self) {
-        debug_assert!(self.active.is_none());
-        debug_assert!(self.pending_rows.is_empty());
-        if let Some((slab, _)) = self.active_ts_slab.take() {
-            self.timestamp_batches.push(slab);
+    pub(crate) fn finish_batch(&mut self, batch: &mut BatchRetained) -> Option<Span> {
+        debug_assert!(self.active.is_none() && self.table.is_empty());
+        debug_assert!(batch.query_pages.is_empty());
+        std::mem::swap(&mut batch.query_pages, &mut self.pins.0);
+        // Slots are local indices, not owners. Carry only unresolved ones
+        // across the cut, pinning their original pages in the new batch
+        // before the issuing submission can retire.
+        self.pending.retain(|(_, list)| !list.is_empty());
+        for (_, list) in &mut self.pending {
+            for query in list {
+                query.page = self.pins.retain(&batch.query_pages[query.page]);
+            }
         }
-        self.consumed_queries.clear();
-        self.timestamp_batches.clear();
-        self.report_tables.clear();
-        self.pending_counters.clear();
-        self.pending_dst_buffers.clear();
-        self.pending_rows.clear();
-        self.pending_dst_ranges.clear();
-        self.pending_dst_bounds.clear();
-        self.pending_copies_count = 0;
-        self.pending_engine = None;
-        self.has_timestamps_in_batch = false;
-        self.sum_compute_ran = false;
-    }
-
-    pub(crate) fn finish_active_slab(&mut self) {
-        if let Some((slab, _)) = self.active_ts_slab.take() {
-            self.timestamp_batches.push(slab);
-        }
-    }
-
-    pub(crate) fn has_timestamps(&self) -> bool {
-        self.has_timestamps_in_batch
+        batch.buffers.append(&mut self.report_buffers);
+        self.epoch.take()
     }
 
     pub(crate) fn has_pending_reports(&self) -> bool {
-        !self.pending_rows.is_empty()
+        !self.table.is_empty()
     }
 
-    fn push_pending_query(&mut self, id: usize, query: Query) {
-        if let Some((single_id, list)) = &mut self.pending_single {
-            if *single_id == id {
-                list.push(query);
-                return;
-            }
-            self.pending_extra.entry(id).or_default().push(query);
-        } else {
-            self.pending_single = Some((id, smallvec::smallvec![query]));
-        }
+    fn take_pending(&mut self, samples: &Samples) -> Pending {
+        self.pending
+            .iter_mut()
+            .find(|(s, _)| s.same(samples))
+            .map(|(_, list)| std::mem::take(list))
+            .unwrap_or_default()
     }
 
-    fn take_pending_queries(&mut self, id: usize) -> Option<SmallVec<[Query; 2]>> {
-        if self
-            .pending_single
-            .as_ref()
-            .is_some_and(|(single_id, _)| *single_id == id)
-        {
-            return self.pending_single.take().map(|(_, list)| list);
-        }
-        self.pending_extra.remove(&id)
-    }
-
-    fn pending_len(&self, id: usize) -> usize {
-        if let Some((single_id, list)) = &self.pending_single
-            && *single_id == id
-        {
-            return list.len();
-        }
-        self.pending_extra.get(&id).map_or(0, SmallVec::len)
-    }
-
-    fn record_pending_dst(&mut self, dst: &Span) -> u8 {
+    fn record_pending_dst(&mut self, dst: &Span) -> u64 {
         let index = self.intern_dst_buffer(&dst.buffer);
         let lo = dst.offset;
         let hi = lo + 16;
@@ -170,14 +130,8 @@ impl DirectQueries {
         } else {
             self.pending_dst_bounds.push((lo, hi));
         }
-        let key = (index, lo);
-        let ranges = &mut self.pending_dst_ranges;
-        if ranges.last().is_none_or(|last| *last < key) {
-            ranges.push(key);
-        } else if let Err(pos) = ranges.binary_search(&key) {
-            ranges.insert(pos, key);
-        }
-        index
+        self.pending_dst_ranges.push((index, lo));
+        dst.buffer.address + dst.offset
     }
 
     pub(crate) fn overlaps_span(&self, span: &Span) -> bool {
@@ -190,45 +144,47 @@ impl DirectQueries {
             if span.offset >= hi || end <= lo {
                 return false;
             }
-            // Only the last report starting before the read ends can reach
-            // farther than any earlier report in this buffer.
-            let key = (i as u8, end);
-            let pos = self.pending_dst_ranges.partition_point(|r| *r < key);
-            pos != 0 && {
-                let (index, start) = self.pending_dst_ranges[pos - 1];
-                index == key.0 && start + 16 > span.offset
-            }
+            // The bounds reject unrelated reads without sorting. Exact
+            // overlap is still required for holes between destinations.
+            self.pending_dst_ranges.iter().rev().any(|&(index, start)| {
+                usize::from(index) == i && start < end && span.offset < start + 16
+            })
         })
     }
 
-    pub(crate) fn should_flush_before_append(
-        &self,
-        ctx: &Context,
-        extra_copies: usize,
-        needs_ts: bool,
-    ) -> bool {
-        if self.pending_rows.len() >= MAX_PENDING_ROWS
+    pub(crate) fn should_flush_before_append(&self, extra_copies: usize) -> bool {
+        self.table.len() >= MAX_PENDING_ROWS * ROW
             || self.pending_copies_count + extra_copies > MAX_PENDING_COPIES
             || self.pending_counters.len() >= 250
             || self.pending_dst_buffers.len() >= 250
-        {
-            return true;
-        }
-        needs_ts
-            && !timestamp::host_query_reset(ctx)
-            && self
-                .active_ts_slab
-                .as_ref()
-                .is_none_or(|(_, next)| *next >= TS_SLAB_SLOTS)
     }
 
     pub(crate) fn pending_sample_count(&self, samples: &Samples) -> usize {
-        self.pending_len(samples.identity())
+        self.pending
+            .iter()
+            .find(|(s, _)| s.same(samples))
+            .map_or(0, |(_, qs)| qs.len())
             + usize::from(
                 self.active
                     .as_ref()
-                    .is_some_and(|a| a.owner_id == samples.identity()),
+                    .is_some_and(|a| self.pending[a.owner].0.same(samples)),
             )
+    }
+
+    pub(crate) fn needs_sample_page(&self) -> bool {
+        self.pools.samples.full()
+    }
+
+    pub(crate) fn needs_tick_page(&self) -> bool {
+        self.pools.ticks.full()
+    }
+
+    pub(crate) fn open_sample_page(
+        &mut self,
+        ctx: &Arc<Context>,
+        cmd: vk::CommandBuffer,
+    ) -> Result<(), Error> {
+        self.pools.samples.rotate(ctx, cmd)
     }
 
     pub(crate) fn begin_draw(
@@ -236,80 +192,60 @@ impl DirectQueries {
         cmd: vk::CommandBuffer,
         samples: Option<&Samples>,
         policy: SamplePolicy,
-    ) -> Result<(), Error> {
-        let Some(owner) = samples else {
+    ) {
+        let Some(owner) = samples.filter(|_| policy != SamplePolicy::Skip) else {
             self.close_active(cmd);
-            return Ok(());
+            return;
         };
-        if policy == SamplePolicy::Skip {
-            self.close_active(cmd);
-            return Ok(());
-        }
-        let owner_id = owner.identity();
         let precise = policy == SamplePolicy::Precise;
         if let Some(active) = &self.active {
-            if active.owner_id == owner_id && active.precise == precise {
-                return Ok(());
+            if self.pending[active.owner].0.same(owner) && active.precise == precise {
+                return;
             }
             self.close_active(cmd);
         }
-        let query = self.take_query(owner)?;
-        query.begin(cmd, precise);
+        let owner = self
+            .pending
+            .iter()
+            .position(|(s, _)| s.same(owner))
+            .unwrap_or_else(|| {
+                let index = self.pending.len();
+                self.pending.push((owner.clone(), Pending::new()));
+                index
+            });
+        let (page, pin, slot) = self.pools.samples.take(&mut self.pins);
+        let flags = if precise {
+            vk::QueryControlFlags::PRECISE
+        } else {
+            vk::QueryControlFlags::empty()
+        };
+        unsafe { page.raw.ctx.vk.cmd_begin_query(cmd, page.pool, slot, flags) };
         self.active = Some(ActiveQuery {
-            owner_id,
-            query,
+            owner,
+            query: Query { page: pin, slot },
             precise,
         });
-        Ok(())
-    }
-
-    fn take_query(&mut self, owner: &Samples) -> Result<Query, Error> {
-        let owner_id = owner.identity();
-        if let Some((cached_id, cache)) = &mut self.query_cache {
-            if *cached_id == owner_id
-                && let Some(query) = cache.pop()
-            {
-                return Ok(query);
-            }
-            if *cached_id != owner_id {
-                cache.clear();
-                *cached_id = owner_id;
-            }
-            Query::append(owner, 64, cache)?;
-            cache.reverse();
-            return cache
-                .pop()
-                .ok_or(Error::Invalid("query allocation returned empty batch"));
-        }
-        let mut cache = Vec::with_capacity(64);
-        Query::append(owner, 64, &mut cache)?;
-        cache.reverse();
-        let query = cache
-            .pop()
-            .ok_or(Error::Invalid("query allocation returned empty batch"))?;
-        self.query_cache = Some((owner_id, cache));
-        Ok(query)
     }
 
     pub(crate) fn close_active(&mut self, cmd: vk::CommandBuffer) {
-        if let Some(active) = self.active.take() {
-            active.query.end(cmd);
-            self.push_pending_query(active.owner_id, active.query);
-        }
+        let Some(ActiveQuery { owner, query, .. }) = self.active.take() else {
+            return;
+        };
+        let page = &self.pins.0[query.page];
+        unsafe { page.raw.ctx.vk.cmd_end_query(cmd, page.pool, query.slot) };
+        self.pending[owner].1.push(query);
     }
 
-    fn intern_counter(&mut self, counter: &Span) -> u8 {
-        if let Some(idx) = self.pending_counters.iter().position(|c| {
-            Arc::ptr_eq(&c.buffer, &counter.buffer)
-                && c.offset == counter.offset
-                && c.len == counter.len
-        }) {
-            return idx as u8;
+    fn counter(&mut self, samples: &Samples) -> u64 {
+        let counter = samples.words();
+        if !self
+            .pending_counters
+            .iter()
+            .any(|c| Arc::ptr_eq(&c.buffer, &counter.buffer) && c.offset == counter.offset)
+        {
+            self.pending_counters.push(counter.clone());
         }
-        let idx = self.pending_counters.len();
-        debug_assert!(idx < usize::from(u8::MAX));
-        self.pending_counters.push(counter.clone());
-        idx as u8
+        counter.buffer.address + counter.offset
     }
 
     fn intern_dst_buffer(&mut self, buf: &Arc<crate::allocation::Buffer>) -> u8 {
@@ -328,113 +264,94 @@ impl DirectQueries {
 
     fn alloc_timestamp(
         &mut self,
+        ctx: &Arc<Context>,
         cmd: vk::CommandBuffer,
         engine: &Arc<timestamp::Engine>,
         top: bool,
-    ) -> Result<(vk::QueryPool, u32, vk::Buffer, u64, u64), Error> {
-        let needs_new = self
-            .active_ts_slab
-            .as_ref()
-            .is_none_or(|(_, next)| *next >= TS_SLAB_SLOTS);
-        if needs_new {
-            if let Some((old, _)) = self.active_ts_slab.take() {
-                self.timestamp_batches.push(old);
-            }
-            let batch = timestamp::Batch::new(engine, TS_SLAB_SLOTS)?;
-            batch.reset_run(cmd, TS_SLAB_SLOTS);
-            self.active_ts_slab = Some((batch, 0));
+    ) -> Result<(u64, u64), Error> {
+        if self.epoch.is_none() {
+            self.epoch = Some(engine.reserve_epoch()?);
         }
-        let (batch, next) = self.active_ts_slab.as_mut().unwrap();
-        let slot = *next;
-        *next += 1;
-        let res = batch.sample_slot_raw(cmd, slot, top);
-        self.has_timestamps_in_batch = true;
-        Ok(res)
+        let epoch = self.epoch.as_ref().unwrap();
+        if self.pools.ticks.full() {
+            self.pools.ticks.rotate(ctx, cmd)?;
+        }
+        let (page, _, slot) = self.pools.ticks.take(&mut self.pins);
+        let stage = if top {
+            P::TOP_OF_PIPE
+        } else {
+            P::BOTTOM_OF_PIPE
+        };
+        unsafe { ctx.vk.cmd_write_timestamp2(cmd, stage, page.pool, slot) };
+        self.pending_copies_count += 1;
+        Ok((
+            epoch.buffer.address + epoch.offset,
+            self.ticks.push(page, slot),
+        ))
     }
 
     pub(crate) fn queue_sample_reset(&mut self, cmd: vk::CommandBuffer, samples: &Samples) {
         self.close_active(cmd);
-        if let Some(old) = self.take_pending_queries(samples.identity()) {
-            self.consumed_queries.extend(old);
-        }
-        if self.pending_engine.is_none() {
-            self.pending_engine = Some(samples.engine().clone());
-        }
-        let counter_idx = self.intern_counter(samples.words());
-        self.pending_rows.push(PendingRow {
-            kind: 0,
-            counter_idx,
-            dst_buf_idx: u8::MAX,
-            dst_offset: 0,
-            epoch_bda: 0,
-            tick_copy: None,
-            queries: SmallVec::new(),
-        });
+        self.take_pending(samples);
+        self.pending_engine
+            .get_or_insert_with(|| samples.engine().clone());
+        let counter = self.counter(samples);
+        self.table
+            .extend_from_slice(&[0, counter, 0, 0, 0, 0, 0, 0]);
     }
 
     pub(crate) fn queue_sample_report(
         &mut self,
         ctx: &Arc<Context>,
         cmd: vk::CommandBuffer,
-        engine: &Arc<timestamp::Engine>,
         samples: &Samples,
         dst: &Span,
     ) -> Result<(), Error> {
         self.close_active(cmd);
-        let queries = self
-            .take_pending_queries(samples.identity())
-            .unwrap_or_default();
-        let tick_copy = if ctx.timestamps.is_some() {
-            Some(self.alloc_timestamp(cmd, engine, false)?)
+        let engine = samples.engine();
+        let (epoch, tick) = if ctx.timestamps.is_some() {
+            self.alloc_timestamp(ctx, cmd, engine, false)?
         } else {
-            None
+            (0, 0)
         };
-        let epoch_bda = if ctx.timestamps.is_some() {
-            engine.epoch_address()
-        } else {
-            0
-        };
-        if self.pending_engine.is_none() {
-            self.pending_engine = Some(engine.clone());
+        self.pending_engine.get_or_insert_with(|| engine.clone());
+        let queries = self.take_pending(samples);
+        self.pending_copies_count += queries.len();
+        let counter = self.counter(samples);
+        let dst = self.record_pending_dst(dst);
+        let count = queries.len();
+        let mut source = 0;
+        if count > 1 {
+            self.fixups.push(self.table.len() + 5);
+            source = self.pointers.len() as u64;
         }
-        self.pending_copies_count += queries.len() + usize::from(tick_copy.is_some());
-        let counter_idx = self.intern_counter(samples.words());
-        let dst_buf_idx = self.record_pending_dst(dst);
-        self.pending_rows.push(PendingRow {
-            kind: 3,
-            counter_idx,
-            dst_buf_idx,
-            dst_offset: dst.offset,
-            epoch_bda,
-            tick_copy,
-            queries,
-        });
+        for query in queries {
+            let address = self.samples.push(&self.pins.0[query.page], query.slot);
+            if count > 1 {
+                self.pointers.push(address);
+            } else {
+                source = address;
+            }
+        }
+        self.table
+            .extend_from_slice(&[3, counter, dst, epoch, tick, source, count as u64, 0]);
         Ok(())
     }
 
     pub(crate) fn queue_timestamp_report(
         &mut self,
+        ctx: &Arc<Context>,
         cmd: vk::CommandBuffer,
         engine: &Arc<timestamp::Engine>,
         dst: &Span,
         top: bool,
     ) -> Result<(), Error> {
         self.close_active(cmd);
-        let tick_copy = self.alloc_timestamp(cmd, engine, top)?;
-        if self.pending_engine.is_none() {
-            self.pending_engine = Some(engine.clone());
-        }
-        self.pending_copies_count += 1;
-        let dst_buf_idx = self.record_pending_dst(dst);
-        self.pending_rows.push(PendingRow {
-            kind: 2,
-            counter_idx: u8::MAX,
-            dst_buf_idx,
-            dst_offset: dst.offset,
-            epoch_bda: engine.epoch_address(),
-            tick_copy: Some(tick_copy),
-            queries: SmallVec::new(),
-        });
+        let (epoch, tick) = self.alloc_timestamp(ctx, cmd, engine, top)?;
+        self.pending_engine.get_or_insert_with(|| engine.clone());
+        let dst = self.record_pending_dst(dst);
+        self.table
+            .extend_from_slice(&[2, 0, dst, epoch, tick, 0, 0, 0]);
         Ok(())
     }
 
@@ -447,10 +364,9 @@ impl DirectQueries {
         cmd: vk::CommandBuffer,
         barriers: &mut DirectBarriers,
     ) -> Result<bool, Error> {
-        if self.pending_rows.is_empty() {
+        if self.table.is_empty() {
             return Ok(false);
         }
-        let rows = &mut self.pending_rows;
         let counters = std::mem::take(&mut self.pending_counters);
         let dst_buffers = std::mem::take(&mut self.pending_dst_buffers);
         self.pending_dst_bounds.clear();
@@ -459,11 +375,13 @@ impl DirectQueries {
             .pending_engine
             .take()
             .ok_or(Error::Invalid("missing report engine"))?;
+        self.report_buffers
+            .extend(counters.iter().map(|c| c.buffer.clone()));
 
-        // Isolated counter reset with no reports: plain vkCmdFillBuffer without compute dispatch.
-        if rows.len() == 1 && rows[0].kind == 0 && rows[0].counter_idx != u8::MAX {
-            let counter = &counters[usize::from(rows[0].counter_idx)];
-            rows.clear();
+        // Isolated reset has no report and needs no compute dispatch.
+        if self.table.len() == ROW && self.table[0] == 0 {
+            let counter = &counters[0];
+            self.table.clear();
             barriers.buffer_access(
                 cmd,
                 counter,
@@ -477,33 +395,13 @@ impl DirectQueries {
             return Ok(false);
         }
 
-        let mut samples = QueryCopies::default();
-        let mut ticks = QueryCopies::default();
-        for row in rows.iter() {
-            for q in &row.queries {
-                let (pool, idx, buf, _, off) = q.result_raw();
-                samples.push(pool, idx, buf, off);
-            }
-            if let Some((pool, slot, buf, off, _)) = row.tick_copy {
-                ticks.push(pool, slot, buf, off);
-            }
-        }
-
+        let samples = &mut self.samples;
+        let ticks = &mut self.ticks;
         if !samples.0.is_empty() || !ticks.0.is_empty() {
-            if self.sum_compute_ran {
-                let mem = [vk::MemoryBarrier2::default()
-                    .src_stage_mask(P::COMPUTE_SHADER)
-                    .src_access_mask(A::SHADER_STORAGE_READ)
-                    .dst_stage_mask(P::COPY)
-                    .dst_access_mask(A::TRANSFER_WRITE)];
-                unsafe {
-                    ctx.vk.cmd_pipeline_barrier2(
-                        cmd,
-                        &vk::DependencyInfo::default().memory_barriers(&mem),
-                    );
-                }
-                self.sum_compute_ran = false;
-            }
+            // Each query has a disjoint private resolve word and stays
+            // live through physical completion. A later copy cannot overwrite
+            // an earlier dispatch's inputs. Guest destinations and counters
+            // are ordered separately below.
             let mut copy_barriers: SmallVec<[vk::BufferMemoryBarrier2<'static>; 8]> =
                 SmallVec::with_capacity(samples.0.len() + ticks.0.len());
             for run in samples.0.iter().chain(&ticks.0) {
@@ -541,9 +439,13 @@ impl DirectQueries {
             }
         }
 
+        samples.0.clear();
+        ticks.0.clear();
+
         // Synchronize deduplicated counters & coalesced guest destination spans in one barrier batch.
         {
             let mut coalesced_dsts: SmallVec<[Span; 8]> = SmallVec::new();
+            self.pending_dst_ranges.sort_unstable();
             for (index, s) in self.pending_dst_ranges.drain(..) {
                 let e = s + 16;
                 let buf = &dst_buffers[usize::from(index)];
@@ -577,68 +479,22 @@ impl DirectQueries {
             });
         }
 
-        let row_count = rows.len();
-        let extra_ptrs: usize = rows
-            .iter()
-            .filter(|r| r.queries.len() > 1)
-            .map(|r| r.queries.len())
-            .sum();
-        let mut table: Vec<u64> = Vec::with_capacity(row_count * 8 + extra_ptrs);
-        let mut pointers: Vec<u64> = Vec::with_capacity(extra_ptrs);
-        let pointer_base = (row_count * 8) as u64;
-
-        for mut row in rows.drain(..) {
-            let counter_bda = if row.counter_idx != u8::MAX {
-                let s = &counters[usize::from(row.counter_idx)];
-                s.buffer.address + s.offset
-            } else {
-                0
-            };
-            let dst_bda = if row.dst_buf_idx != u8::MAX {
-                dst_buffers[usize::from(row.dst_buf_idx)].address + row.dst_offset
-            } else {
-                0
-            };
-            let tick_bda = row.tick_copy.map_or(0, |(_, _, _, _, bda)| bda);
-            let qcount = row.queries.len() as u64;
-            let src_word = match row.queries.len() {
-                0 => 0,
-                1 => {
-                    let (_, _, _, addr, off) = row.queries[0].result_raw();
-                    addr + off
-                }
-                _ => {
-                    let base = pointer_base + pointers.len() as u64;
-                    for q in &row.queries {
-                        let (_, _, _, addr, off) = q.result_raw();
-                        pointers.push(addr + off);
-                    }
-                    base
-                }
-            };
-            table.extend_from_slice(&[
-                row.kind,
-                counter_bda,
-                dst_bda,
-                row.epoch_bda,
-                tick_bda,
-                src_word,
-                qcount,
-                0,
-            ]);
-            self.consumed_queries.extend(row.queries.drain(..));
+        let words = self.table.len();
+        let row_count = words / ROW;
+        for fixup in self.fixups.drain(..) {
+            self.table[fixup] += words as u64;
         }
-        table.extend(pointers);
-        append_cohort_directory(&mut table, row_count);
+        self.table.append(&mut self.pointers);
+        append_cohort_directory(&mut self.table, row_count);
 
-        let table_span = engine.report_data(&table)?;
+        let table_span = engine.report_data(&self.table)?;
+        self.table.clear();
         engine.report_commands_address(
             cmd,
             table_span.buffer.address + table_span.offset,
             row_count as u32,
         );
-        self.report_tables.push(table_span.buffer);
-        self.sum_compute_ran = true;
+        self.report_buffers.push(table_span.buffer);
         Ok(true)
     }
 }
@@ -647,7 +503,6 @@ impl DirectQueries {
 /// start from a counter reset (or contain only timestamps) and all counter and
 /// destination spans are mutually disjoint.
 fn append_cohort_directory(words: &mut Vec<u64>, count: usize) {
-    const ROW: usize = 8;
     const DIRECTORY: usize = 7;
     if count < 2 {
         return;

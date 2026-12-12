@@ -76,6 +76,7 @@ pub(crate) struct DirectSubmitter {
     pub(crate) timestamp_engine: Option<Arc<timestamp::Engine>>,
     pub(crate) clock: Option<timestamp::Clock>,
     faults: fault::Faults,
+    failed_retained: Option<Box<BatchRetained>>,
     last_verdict: Option<Arc<fault::Snapshot>>,
     pending_waits: Vec<(vk::Semaphore, u64, P)>,
     gpu_trace: Option<GpuTrace>,
@@ -110,6 +111,7 @@ impl DirectSubmitter {
             timestamp_engine: None,
             clock: None,
             faults: fault::Faults::default(),
+            failed_retained: None,
             last_verdict: None,
             pending_waits: Vec::new(),
             gpu_trace: None,
@@ -451,21 +453,7 @@ impl DirectSubmitter {
         let _ = self
             .queries
             .flush_pending(&self.ctx, batch.slot.cmd, &mut self.barriers)?;
-        self.queries.finish_active_slab();
-        batch
-            .retained
-            .queries
-            .append(&mut self.queries.consumed_queries);
-        batch
-            .retained
-            .timestamp_batches
-            .append(&mut self.queries.timestamp_batches);
-        batch
-            .retained
-            .buffers
-            .append(&mut self.queries.report_tables);
-        let has_timestamps = self.queries.has_timestamps();
-        self.queries.reset_batch();
+        let epoch = self.queries.finish_batch(&mut batch.retained);
 
         if self.barriers.flush_all_pending_order(batch.slot.cmd, false) {
             batch.stats.nvn_barriers_emitted += 1;
@@ -492,7 +480,7 @@ impl DirectSubmitter {
             platform::frame_trace::event(
                 "nvn_direct_batch",
                 format_args!(
-                    "batch={} opened_ns={} draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_other={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={}",
+                    "batch={} opened_ns={} draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_other={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={} query_pages={}",
                     self.submitted + 1,
                     batch.opened_ns,
                     s.draws,
@@ -521,23 +509,23 @@ impl DirectSubmitter {
                     s.sampled_flushes_emitted,
                     s.sample_skip,
                     s.sample_precise,
+                    batch.retained.query_pages.len(),
                 ),
             );
         }
 
-        // Prepare calibrated timestamp slot if timestamps are recorded in this batch.
-        let mut clock_slot = if has_timestamps {
+        if let Some(epoch) = epoch {
             self.clock
-                .as_mut()
-                .map(timestamp::Clock::prepare)
-                .transpose()?
-        } else {
-            None
-        };
+                .as_ref()
+                .ok_or(Error::Invalid(
+                    "timestamp report without an installed clock",
+                ))?
+                .install(&epoch)?;
+            batch.retained.buffers.push(epoch.buffer);
+        }
 
         // Fault snapshot at batch boundary.
         let fault_prepared = self.faults.prepare(&preparation.0.fault)?;
-        let fault_cmd = fault_prepared.command();
 
         let next_value = self
             .submitted
@@ -558,12 +546,9 @@ impl DirectSubmitter {
             );
         }
 
-        let mut cmd_infos: SmallVec<[vk::CommandBufferSubmitInfo<'static>; 3]> = SmallVec::new();
-        if let Some(slot) = &clock_slot {
-            cmd_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command));
-        }
+        let mut cmd_infos: SmallVec<[vk::CommandBufferSubmitInfo<'static>; 2]> = SmallVec::new();
         cmd_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(batch.slot.cmd));
-        if fault_cmd != vk::CommandBuffer::null() {
+        if let Some(fault_cmd) = fault_prepared.copy_command() {
             cmd_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(fault_cmd));
         }
 
@@ -584,10 +569,9 @@ impl DirectSubmitter {
         };
         if let Err(vk_err) = submit_res {
             let lost = matches!(vk_err, vk::Result::ERROR_DEVICE_LOST);
-            if let Some(slot) = clock_slot.take()
-                && let Some(clock) = &mut self.clock
-            {
-                clock.cancel(slot, lost);
+            if lost {
+                // A lost submission is not proof that its reads never began.
+                self.failed_retained = Some(Box::new(batch.retained));
             }
             self.faults.cancel(fault_prepared, lost);
             self.trace_abandon(batch.trace_query);
@@ -597,11 +581,6 @@ impl DirectSubmitter {
         }
 
         self.submitted = next_value;
-        if let Some(slot) = clock_slot.take()
-            && let Some(clock) = &mut self.clock
-        {
-            clock.accept(next_value, slot);
-        }
         let snapshot = fault_prepared.into_snapshot(next_value);
         self.faults.accept_snapshot(snapshot.clone());
         self.last_verdict = Some(snapshot.clone());
@@ -723,9 +702,6 @@ impl DirectSubmitter {
             self.timeline.remember(completed);
         }
         let _ = self.faults.retire(completed)?;
-        if let Some(clock) = &mut self.clock {
-            clock.retire(completed);
-        }
         Ok(completed)
     }
 
@@ -779,7 +755,6 @@ impl Drop for DirectSubmitter {
             if open.rp.take().is_some() {
                 unsafe { self.ctx.vk.cmd_end_rendering(open.slot.cmd) };
             }
-            self.queries.reset_batch();
             unsafe {
                 let _ = self.ctx.vk.end_command_buffer(open.slot.cmd);
                 let _ = self

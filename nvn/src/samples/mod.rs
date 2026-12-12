@@ -1,12 +1,6 @@
-//! Precise occlusion counts stay in query slots until an actual observer,
-//! query-slot reuse or bounded maintenance needs their sum.
-pub(crate) mod query;
+//! The queue owns its persistent counter; the recorder owns hardware queries.
 use crate::{Device, Error, PhysicalSlice, context::Context};
-use ash::vk;
-use query::Slots;
-use std::sync::{Arc, Mutex};
-
-pub(crate) const BATCH_QUERIES: usize = 4096;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Samples(Arc<Inner>);
@@ -14,7 +8,6 @@ pub struct Samples(Arc<Inner>);
 struct Inner {
     ctx: Arc<Context>,
     words: PhysicalSlice,
-    slots: Mutex<Slots>,
     engine: Arc<crate::timestamp::Engine>,
 }
 
@@ -28,7 +21,6 @@ impl Device {
         let inner = Inner {
             ctx: ctx.clone(),
             words: pool.slice(0, 8)?,
-            slots: Default::default(),
             engine: self.report_engine()?,
         };
         self.clear_physical_immediate(&inner.words, 0)?;
@@ -43,10 +35,6 @@ impl Samples {
 
     pub(crate) fn words(&self) -> &crate::allocation::Span {
         &self.0.words.span
-    }
-
-    pub(crate) fn identity(&self) -> usize {
-        Arc::as_ptr(&self.0) as usize
     }
 
     pub(crate) fn valid_on(&self, ctx: &Arc<Context>) -> bool {

@@ -25,6 +25,7 @@ pub struct GeneratedCommandsCaps {
 #[derive(Clone, Debug)]
 pub struct GpuCaps {
     pub core: vk::PhysicalDeviceFeatures,
+    pub host_query_reset: bool,
     pub limits: vk::PhysicalDeviceLimits,
     pub max_buffer_allocation_bytes: u64,
     pub subgroup_size: u32,
@@ -118,6 +119,7 @@ impl GameRenderer {
             name: self.adapter.name.clone(),
             caps: GpuCaps {
                 core: l.core_features,
+                host_query_reset: l.host_query_reset,
                 limits: l.limits,
                 max_buffer_allocation_bytes: l.max_readback_size,
                 subgroup_size: l.native_subgroup_size,

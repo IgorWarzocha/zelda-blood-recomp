@@ -53,8 +53,7 @@ pub(crate) struct BatchRetained {
     pub(crate) buffers: Vec<Arc<Buffer>>,
     buffer_ptrs: SmallVec<[usize; 32]>,
     recent_buf_ptrs: [usize; 64],
-    pub(crate) queries: Vec<crate::samples::query::Query>,
-    pub(crate) timestamp_batches: Vec<timestamp::Batch>,
+    pub(crate) query_pages: Vec<Arc<super::queries::Page>>,
     predicate_engines: SmallVec<[Arc<predicate::Engine>; 1]>,
     raster_values: Vec<crate::RasterValues>,
     vertex_inputs: Vec<Arc<crate::VertexInput>>,
@@ -86,8 +85,7 @@ impl Default for BatchRetained {
             buffers: Vec::new(),
             buffer_ptrs: SmallVec::new(),
             recent_buf_ptrs: [0; 64],
-            queries: Vec::new(),
-            timestamp_batches: Vec::new(),
+            query_pages: Vec::new(),
             predicate_engines: SmallVec::new(),
             raster_values: Vec::new(),
             vertex_inputs: Vec::new(),
@@ -120,8 +118,7 @@ impl BatchRetained {
         self.buffer_ptrs.clear();
         self.recent_buf_ptrs.fill(0);
         self.initials.clear();
-        self.queries.clear();
-        self.timestamp_batches.clear();
+        self.query_pages.clear();
         self.predicate_engines.clear();
         self.raster_values.clear();
         self.vertex_inputs.clear();
@@ -752,6 +749,17 @@ impl<'a> DirectRecorder<'a> {
             }
         }
 
+        if sample_policy != SamplePolicy::Skip
+            && self.active_samples.is_some()
+            && self.queries.needs_sample_page()
+        {
+            if !self.ctx.caps.host_query_reset && self.rp.is_some() {
+                self.stats.end_rp_query_flush += 1;
+                self.end_rp();
+            }
+            self.queries.open_sample_page(self.ctx, self.cmd)?;
+        }
+
         if self.rp.is_none() {
             let reopening_same_target = self
                 .last_targets
@@ -872,7 +880,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.sample_precise += 1;
         }
         self.queries
-            .begin_draw(self.cmd, self.active_samples.as_ref(), sample_policy)?;
+            .begin_draw(self.cmd, self.active_samples.as_ref(), sample_policy);
 
         // Bind pipeline + raster values + descriptors.
         let same_pipeline = self
@@ -2068,13 +2076,28 @@ impl<'a> DirectRecorder<'a> {
         Ok(())
     }
 
+    fn prepare_report(&mut self, copies: usize, timed: bool) -> Result<(), Error> {
+        if self.queries.should_flush_before_append(copies) {
+            self.flush_pending_queries()?;
+        }
+        // Even the very first timestamp can need a device reset. Flushing
+        // an empty report table would not close an active render pass.
+        if timed
+            && !self.ctx.caps.host_query_reset
+            && self.queries.needs_tick_page()
+            && self.rp.is_some()
+        {
+            self.stats.end_rp_query_flush += 1;
+            self.end_rp();
+        }
+        Ok(())
+    }
+
     pub fn sample_reset(&mut self, samples: &Samples) -> Result<(), Error> {
         if !samples.valid_on(&self.ctx) {
             return Err(Error::WrongDevice);
         }
-        if self.queries.should_flush_before_append(&self.ctx, 0, false) {
-            self.flush_pending_queries()?;
-        }
+        self.prepare_report(0, false)?;
         self.queries.queue_sample_reset(self.cmd, samples);
         Ok(())
     }
@@ -2094,19 +2117,9 @@ impl<'a> DirectRecorder<'a> {
         }
         let extra =
             self.queries.pending_sample_count(samples) + usize::from(self.ctx.timestamps.is_some());
-        if self
-            .queries
-            .should_flush_before_append(&self.ctx, extra, self.ctx.timestamps.is_some())
-        {
-            self.flush_pending_queries()?;
-        }
-        self.queries.queue_sample_report(
-            &self.ctx,
-            self.cmd,
-            samples.engine(),
-            samples,
-            &dst.span,
-        )?;
+        self.prepare_report(extra, self.ctx.timestamps.is_some())?;
+        self.queries
+            .queue_sample_report(self.ctx, self.cmd, samples, &dst.span)?;
         self.retained.retain_slice_buffer(dst);
         Ok(())
     }
@@ -2121,11 +2134,9 @@ impl<'a> DirectRecorder<'a> {
         if dst.address() % 16 != 0 {
             return Err(Error::Invalid("unaligned NVN timestamp record"));
         }
-        if self.queries.should_flush_before_append(&self.ctx, 1, true) {
-            self.flush_pending_queries()?;
-        }
+        self.prepare_report(1, true)?;
         self.queries
-            .queue_timestamp_report(self.cmd, engine, &dst.span, top)?;
+            .queue_timestamp_report(self.ctx, self.cmd, engine, &dst.span, top)?;
         self.retained.retain_slice_buffer(dst);
         Ok(())
     }

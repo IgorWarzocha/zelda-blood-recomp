@@ -10,6 +10,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) max_readback_size: u64,
     pub(in crate::gpu) max_compute_subgroups: u32,
     pub(in crate::gpu) core_features: vk::PhysicalDeviceFeatures,
+    pub(in crate::gpu) host_query_reset: bool,
     pub(in crate::gpu) shader_float16: bool,
     pub(in crate::gpu) preserved_float16: bool,
     pub(in crate::gpu) shader_fma_float16: bool,

@@ -247,69 +247,10 @@ pub(super) fn fence_direct_read() {
     }
 }
 
-/// Shared empty primary command buffer used only for seamless `event_points.rs`
-/// compatibility when ReBAR direct reads eliminate the fault-snapshot copy CB.
-struct NoopCommand {
-    device: native_vk::graphics::RetainedDevice,
-    pool: vk::CommandPool,
-    command: vk::CommandBuffer,
-}
-
-unsafe impl Send for NoopCommand {}
-unsafe impl Sync for NoopCommand {}
-
-impl NoopCommand {
-    fn new(ctx: &Context) -> Result<Self, Error> {
-        let pool = unsafe {
-            ctx.vk.create_command_pool(
-                &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
-                None,
-            )
-        }?;
-        let init = || -> Result<vk::CommandBuffer, Error> {
-            let command = unsafe {
-                ctx.vk.allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(pool)
-                        .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(1),
-                )
-            }?[0];
-            unsafe {
-                ctx.vk.begin_command_buffer(
-                    command,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::SIMULTANEOUS_USE),
-                )?;
-                ctx.vk.end_command_buffer(command)?;
-            }
-            Ok(command)
-        };
-        match init() {
-            Ok(command) => Ok(Self {
-                device: ctx.renderer.clone(),
-                pool,
-                command,
-            }),
-            Err(error) => {
-                unsafe { ctx.vk.destroy_command_pool(pool, None) };
-                Err(error)
-            }
-        }
-    }
-}
-
-impl Drop for NoopCommand {
-    fn drop(&mut self) {
-        unsafe { self.device.device().destroy_command_pool(self.pool, None) };
-    }
-}
-
 enum Backing {
     Direct {
         bank: Arc<Bank>,
         mapped: NonNull<u32>,
-        noop: Arc<NoopCommand>,
     },
     Staging(Arc<Slot>),
 }
@@ -327,7 +268,7 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     fn published(&self) -> Verdict {
         *self.verdict.get_or_init(|| match &self.backing {
-            Backing::Direct { bank, mapped, .. } => {
+            Backing::Direct { bank, mapped } => {
                 fence_direct_read();
                 read_verdict(bank, *mapped, self.lanes, self.value)
             }
@@ -361,10 +302,10 @@ impl Prepared {
         })
     }
 
-    pub fn command(&self) -> vk::CommandBuffer {
+    pub fn copy_command(&self) -> Option<vk::CommandBuffer> {
         match &self.backing {
-            Backing::Direct { noop, .. } => noop.command,
-            Backing::Staging(slot) => slot.command,
+            Backing::Direct { .. } => None,
+            Backing::Staging(slot) => Some(slot.command),
         }
     }
 }
@@ -372,7 +313,6 @@ impl Prepared {
 #[derive(Default)]
 pub(crate) struct Faults {
     free: Vec<Arc<Slot>>,
-    noop: Option<Arc<NoopCommand>>,
     size_class: u64,
     pending: VecDeque<Arc<Snapshot>>,
     pub last: Option<Arc<Snapshot>>,
@@ -384,19 +324,10 @@ impl Faults {
     pub fn prepare(&mut self, bank: &Arc<Bank>) -> Result<Prepared, Error> {
         let (lanes, size) = bank.snapshot_shape()?;
         if let Some(mapped) = bank.direct_mapped() {
-            let noop = match &self.noop {
-                Some(noop) => noop.clone(),
-                None => {
-                    let noop = Arc::new(NoopCommand::new(&bank.buffer.ctx)?);
-                    self.noop = Some(noop.clone());
-                    noop
-                }
-            };
             return Ok(Prepared {
                 backing: Backing::Direct {
                     bank: bank.clone(),
                     mapped,
-                    noop,
                 },
                 lanes,
             });

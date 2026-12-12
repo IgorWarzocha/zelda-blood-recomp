@@ -1,39 +1,8 @@
 //! Physical query timestamps, converted into guest ticks before GPU/CPU use.
-mod epoch;
-mod query;
-mod storage;
 
-use crate::{
-    Device, Error,
-    allocation::{Buffer, Span},
-    context::Context,
-};
+use crate::{Device, Error, allocation::Span, context::Context};
 use ash::{ext, vk};
-use std::sync::{Arc, OnceLock};
-
-pub(crate) use epoch::Clock;
-pub(crate) use query::Batch;
-
-/// Matches `vk/src/gpu/logical/policy.rs`: Vulkan 1.2 `hostQueryReset` is
-/// enabled whenever the physical device supports it.
-pub(crate) fn host_query_reset(ctx: &Context) -> bool {
-    static CACHED: OnceLock<(vk::PhysicalDevice, bool)> = OnceLock::new();
-    let query = || {
-        let mut v12 = vk::PhysicalDeviceVulkan12Features::default();
-        let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut v12);
-        unsafe {
-            ctx.instance
-                .get_physical_device_features2(ctx.physical, &mut features2);
-        }
-        v12.host_query_reset != 0
-    };
-    let &(physical, supported) = CACHED.get_or_init(|| (ctx.physical, query()));
-    if physical == ctx.physical {
-        supported
-    } else {
-        query()
-    }
-}
+use std::sync::Arc;
 
 pub(crate) struct Support {
     pub api: ext::calibrated_timestamps::Device,
@@ -98,16 +67,13 @@ impl Device {
 
 pub(crate) struct Engine {
     ctx: Arc<Context>,
-    queries: std::sync::Mutex<storage::Storage>,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
-    epoch: Arc<Buffer>,
     reports: crate::upload_arena::Uploads,
 }
 
 impl Engine {
     pub(crate) fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
-        let epoch = Buffer::new(ctx, epoch::BYTES, false)?;
         let push = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
             .size(24)];
@@ -119,10 +85,8 @@ impl Engine {
         }?;
         let mut result = Self {
             ctx: ctx.clone(),
-            queries: Default::default(),
             pipeline: vk::Pipeline::null(),
             layout,
-            epoch,
             reports: crate::upload_arena::Uploads::shader_data(),
         };
         // Exact counters do not require a clock or Float64. Both capability
@@ -152,8 +116,8 @@ impl Engine {
 }
 
 impl Engine {
-    pub(crate) fn epoch_address(&self) -> u64 {
-        self.epoch.address
+    pub(crate) fn reserve_epoch(&self) -> Result<Span, Error> {
+        self.reports.reserve(&self.ctx, EPOCH_BYTES)
     }
 
     pub(crate) fn report_data(&self, words: &[u64]) -> Result<Span, Error> {
@@ -200,11 +164,44 @@ impl Drop for Engine {
     }
 }
 
-fn buffer_barrier(buffer: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryBarrier2<'static> {
-    vk::BufferMemoryBarrier2::default()
-        .buffer(buffer)
-        .offset(offset)
-        .size(size)
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+// Report tables name a private coherent epoch in the same upload arena.
+// Fill it at submission, not at recording, and retire it with its readers.
+const EPOCH_BYTES: usize = 4 * size_of::<u64>();
+
+pub(crate) struct Clock {
+    pub engine: Arc<Engine>,
+    now: fn() -> u64,
+    hz: u64,
+    scale: f64,
+}
+
+impl Clock {
+    fn new(engine: Arc<Engine>, now: fn() -> u64, hz: u64) -> Self {
+        let support = engine
+            .ctx
+            .timestamps
+            .as_ref()
+            .expect("qualified timestamp clock");
+        let scale = support.period * hz as f64 / 1_000_000_000.0;
+        Self {
+            engine,
+            now,
+            hz,
+            scale,
+        }
+    }
+
+    pub fn install(&self, epoch: &Span) -> Result<(), Error> {
+        let support = self
+            .engine
+            .ctx
+            .timestamps
+            .as_ref()
+            .expect("qualified timestamp clock");
+        let sample =
+            unsafe { native_vk::timestamp_calibration::sample(&support.api, self.now, self.hz) }?;
+        let words = [sample.gpu, sample.guest, support.mask, self.scale.to_bits()];
+        let bytes: [u8; EPOCH_BYTES] = std::array::from_fn(|i| words[i / 8].to_ne_bytes()[i % 8]);
+        crate::upload_arena::Mapped::initialize(epoch, &bytes)
+    }
 }

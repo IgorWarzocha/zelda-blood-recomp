@@ -485,6 +485,7 @@ impl Logical {
             max_readback_size,
             max_compute_subgroups: subgroup_control.max_compute_workgroup_subgroups,
             core_features: supported,
+            host_query_reset: timeline.host_query_reset != 0,
             device_fault,
             shader_float16: supported12.shader_float16 != 0,
             preserved_float16: floats.preserved_float16,
