@@ -82,7 +82,7 @@ mod buffers {
     use super::{Call, Deferred, Owners, guest_memory::BufferOp};
     use crate::{active, fault::BootFault};
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn invoke_op(
         cpu: &mut cpu::Cpu,
         owners: &Owners,
@@ -1167,17 +1167,12 @@ impl Call<'_> {
 }
 
 #[inline]
-fn sdk_trace_configured() -> bool {
-    static CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CONFIGURED.get_or_init(platform::frame_trace::configured)
-}
-
 pub(super) fn entry(meta: &'static ProcMeta, cpu: *mut cpu::Cpu) {
     super::run(cpu, |cpu| invoke(meta, cpu));
 }
 
 pub(super) fn invoke(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
-    let result = if sdk_trace_configured() {
+    let result = if platform::frame_trace::active() {
         let _call =
             platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={}", meta.name));
         invoke_checked(meta, cpu)

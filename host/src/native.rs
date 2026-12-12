@@ -144,10 +144,16 @@ impl Callbacks {
         Ok(())
     }
 
+    #[inline]
     fn current_grant(&mut self, pc: u64) -> Result<Option<u64>, BootFault> {
         if let Some(ns) = self.grant_remaining() {
             return Ok(Some(ns));
         }
+        self.acquire_grant(pc)
+    }
+
+    #[inline(never)]
+    fn acquire_grant(&mut self, pc: u64) -> Result<Option<u64>, BootFault> {
         let start = Instant::now();
         let remaining = active::with_rest(|r| {
             r.dispatch_lease
@@ -170,6 +176,7 @@ impl Callbacks {
         Ok(Some(remaining))
     }
 
+    #[inline]
     fn drive_if_due(&mut self, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
         if self.current_grant(cpu.pc)?.is_none() {
             self.drive(cpu)?;
@@ -227,112 +234,130 @@ impl Host for Callbacks {
 }
 
 impl Callbacks {
+    // Specialise the resolved call at its ABI entry instead of carrying
+    // a general Event through the SDK fast path.
+    #[inline(always)]
     fn callback_with_slot(
         &mut self,
         event: Event,
         cpu: &mut cpu::Cpu,
         slot: Option<&host_cb::RegisteredCall>,
     ) -> Result<u64, CallbackError> {
-        let result = (|| {
-            if input::GameWindow::attached().close_requested() {
-                return Err(BootFault::Stopped {
-                    pc: cpu.pc,
-                    stop: kernel::Stop::Process(0),
-                });
-            }
+        let result = if input::GameWindow::attached().close_requested() {
+            Err(BootFault::Stopped {
+                pc: cpu.pc,
+                stop: kernel::Stop::Process(0),
+            })
+        } else {
             if !self.nnmain_entered && cpu.pc == self.nnmain {
                 self.nnmain_entered = true;
                 active::with_rest(|rest| rest.nnmain_entered = true);
             }
-            // The island anchors this remainder at its pre-callback timestamp.
-            // Returning it skips another drive while that budget is still live.
-            if let Event::Checkpoint = event {
-                if let Some(remaining) = self.current_grant(cpu.pc)? {
-                    return Ok(remaining);
-                }
+            if let (Event::HostCall { address }, Some(slot)) = (event, slot) {
+                self.host_call(cpu, address, Some(slot))
+            } else {
+                self.service(event, cpu)
             }
-            match event {
-                Event::HostCall { address } => self.host_call(cpu, address, slot),
-                Event::Svc { imm, pc } => {
-                    if matches!(imm, 0x0b | 0x10) {
-                        let start = Instant::now();
-                        let service = active::with_rest(|r| {
-                            r.dispatch_lease
-                                .as_ref()?
-                                .service(imm, cpu.x[0], self.workers.now())
-                        });
-                        if let Some((value, remaining)) = service {
-                            self.workers.check_stop(pc)?;
-                            cpu.x[0] = value;
-                            self.last_now = start;
-                            self.set_remaining(remaining.min(GRANT_NS));
-                            if platform::frame_trace::event_enabled("guest_core_service") {
-                                platform::frame_trace::event(
-                                    "guest_core_service",
-                                    format_args!("svc={imm}"),
-                                );
-                            }
-                            return Ok(value);
-                        }
-                    }
-                    crate::svc::execute(cpu, pc, imm)?;
-                    // execute already retained the core, or drove after a routed
-                    // service. Non-blocking calls may share that result.
-                    self.cover();
-                    Ok(cpu.x[0])
-                }
-                Event::Spin { head } => self.spin(cpu, head),
-                Event::Ticks => {
-                    self.drive_if_due(cpu)?;
-                    Ok(crate::ticks::now())
-                }
-                Event::TickHz => {
-                    self.drive_if_due(cpu)?;
-                    Ok(crate::ticks::HZ)
-                }
-                Event::Pacga { data, modifier } => {
-                    self.drive_if_due(cpu)?;
-                    Ok(compiled_guest::pacga(data, modifier))
-                }
-                Event::Checkpoint => {
-                    if platform::frame_trace::event_enabled("guest_cpu_checkpoint") {
-                        let thread = active::with_rest(|rest| rest.thread);
-                        platform::frame_trace::event(
-                            "guest_cpu_checkpoint",
-                            format_args!(
-                                "guest={} register_pc={} register_lr={} cpu_ns={:?} registers_not_instruction_sample=true",
-                                thread.raw(),
-                                cpu.pc,
-                                cpu.x[30],
-                                platform::frame_trace::thread_cpu_ns()
-                            ),
-                        );
-                    }
-                    self.drive(cpu)?;
-                    Ok(GRANT_NS)
-                }
-                Event::RecorderCompleted => {
-                    // The setter committed once on the negotiated path. Its
-                    // expired post-call proof requires a drive, never replay.
-                    self.drive(cpu)?;
-                    Ok(GRANT_NS)
-                }
-                Event::FiberReturned { address, next } => {
-                    self.drive_if_due(cpu)?;
-                    crate::native_fibers::returned(address, next)?;
-                    Ok(0)
-                }
-            }
-        })();
-        let error = match result {
-            Ok(value) => {
-                return match crate::native_fibers::take_switch() {
-                    Some(target) => Err(CallbackError::Switch(target)),
-                    None => Ok(value),
-                };
-            }
-            Err(error) => error,
         };
+        match result {
+            Ok(value) => match crate::native_fibers::take_switch() {
+                Some(target) => Err(CallbackError::Switch(target)),
+                None => Ok(value),
+            },
+            Err(error) => self.failed(cpu, event, error),
+        }
+    }
+
+    #[inline(never)]
+    fn service(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, BootFault> {
+        // The island anchors this remainder at its pre-callback timestamp.
+        // Returning it skips another drive while that budget is still live.
+        if let Event::Checkpoint = event {
+            if let Some(remaining) = self.current_grant(cpu.pc)? {
+                return Ok(remaining);
+            }
+        }
+        match event {
+            Event::HostCall { address } => self.host_call(cpu, address, None),
+            Event::Svc { imm, pc } => {
+                if matches!(imm, 0x0b | 0x10) {
+                    let start = Instant::now();
+                    let service = active::with_rest(|r| {
+                        r.dispatch_lease
+                            .as_ref()?
+                            .service(imm, cpu.x[0], self.workers.now())
+                    });
+                    if let Some((value, remaining)) = service {
+                        self.workers.check_stop(pc)?;
+                        cpu.x[0] = value;
+                        self.last_now = start;
+                        self.set_remaining(remaining.min(GRANT_NS));
+                        if platform::frame_trace::event_enabled("guest_core_service") {
+                            platform::frame_trace::event(
+                                "guest_core_service",
+                                format_args!("svc={imm}"),
+                            );
+                        }
+                        return Ok(value);
+                    }
+                }
+                crate::svc::execute(cpu, pc, imm)?;
+                // execute already retained the core, or drove after a routed
+                // service. Non-blocking calls may share that result.
+                self.cover();
+                Ok(cpu.x[0])
+            }
+            Event::Spin { head } => self.spin(cpu, head),
+            Event::Ticks => {
+                self.drive_if_due(cpu)?;
+                Ok(crate::ticks::now())
+            }
+            Event::TickHz => {
+                self.drive_if_due(cpu)?;
+                Ok(crate::ticks::HZ)
+            }
+            Event::Pacga { data, modifier } => {
+                self.drive_if_due(cpu)?;
+                Ok(compiled_guest::pacga(data, modifier))
+            }
+            Event::Checkpoint => {
+                if platform::frame_trace::event_enabled("guest_cpu_checkpoint") {
+                    let thread = active::with_rest(|rest| rest.thread);
+                    platform::frame_trace::event(
+                        "guest_cpu_checkpoint",
+                        format_args!(
+                            "guest={} register_pc={} register_lr={} cpu_ns={:?} registers_not_instruction_sample=true",
+                            thread.raw(),
+                            cpu.pc,
+                            cpu.x[30],
+                            platform::frame_trace::thread_cpu_ns()
+                        ),
+                    );
+                }
+                self.drive(cpu)?;
+                Ok(GRANT_NS)
+            }
+            Event::RecorderCompleted => {
+                // The setter committed once on the negotiated path. Its
+                // expired post-call proof requires a drive, never replay.
+                self.drive(cpu)?;
+                Ok(GRANT_NS)
+            }
+            Event::FiberReturned { address, next } => {
+                self.drive_if_due(cpu)?;
+                crate::native_fibers::returned(address, next)?;
+                Ok(0)
+            }
+        }
+    }
+
+    #[cold]
+    fn failed(
+        &self,
+        cpu: &mut cpu::Cpu,
+        event: Event,
+        error: BootFault,
+    ) -> Result<u64, CallbackError> {
         crate::native_fibers::cancel_switch();
         if !matches!(error, BootFault::Stopped { .. }) {
             self.workers
@@ -362,6 +387,7 @@ impl Callbacks {
 }
 
 impl Callbacks {
+    #[inline(always)]
     fn host_call(
         &mut self,
         cpu: &mut cpu::Cpu,
