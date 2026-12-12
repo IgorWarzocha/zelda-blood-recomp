@@ -56,6 +56,26 @@ def memory_snapshot(pid):
         return dict(unavailable=str(error))
 
 
+def gpu_clocks(clients):
+    """Spot clocks from the same AMD GPU as the host's DRM counters."""
+    devices = {f.get("drm-pdev", "").strip() for f in clients.values()}
+    if len(devices) != 1 or any(f.get("drm-driver", "").strip() != "amdgpu" for f in clients.values()):
+        return {}
+    device = devices.pop()
+    if not re.fullmatch(r"[\da-f]{4}:[\da-f]{2}:[\da-f]{2}\.\d", device):
+        return {}
+    clocks = {}
+    for label in Path(f"/sys/bus/pci/devices/{device}/hwmon").glob("hwmon*/freq*_label"):
+        try:
+            name = label.read_text().strip()
+            if name in ("mclk", "sclk"):
+                hz = int(label.with_name(label.name.replace("_label", "_input")).read_text())
+                clocks[name + "_mhz"] = hz / 1e6
+        except (OSError, ValueError):
+            continue
+    return clocks
+
+
 def gpu_sample(pid):
     """Engine busy time and residency summed over this process's DRM clients."""
     root = Path(f"/proc/{pid}")
@@ -80,7 +100,8 @@ def gpu_sample(pid):
     rss = re.search(r"VmRSS:\s+(\d+)", status)
     return dict(gfx_ns=total("drm-engine-gfx"), compute_ns=total("drm-engine-compute"),
                 vram_kib=total("drm-memory-vram"), gtt_kib=total("drm-memory-gtt"),
-                rss_kib=int(rss[1]) if rss else 0, hwm_kib=int(hwm[1]) if hwm else 0)
+                rss_kib=int(rss[1]) if rss else 0, hwm_kib=int(hwm[1]) if hwm else 0,
+                **gpu_clocks(clients))
 
 
 def resident_vram_kib(snapshot):

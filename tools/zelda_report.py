@@ -316,6 +316,10 @@ def gpu_stats(run, mono, window, warnings):
             if frames:
                 out["busy_ms_f"] = (b["gfx_ns"] - a["gfx_ns"]) / 1e6 / frames
                 out["compute_ms_f"] = (b["compute_ns"] - a["compute_ns"]) / 1e6 / frames
+            for key in ("mclk_mhz", "sclk_mhz"):
+                readings = [x[key] for x in inside if key in x]
+                if readings:
+                    out[key] = statistics.median(readings)
             return out
     warnings.append("GPU busy from sparse screenshot fdinfo (pre-zelda run): window differs from FPS window")
     shots = sorted(run.glob("window-*.json"), key=lambda p: int(re.search(r"(\d+)", p.stem)[1]))
@@ -448,6 +452,7 @@ def verdict_text(s):
     if g:
         lines.append(f"GPU       gfx {fmt(g.get('busy_ms_f'))} ms/f busy ({g['util']:.0%})"
                      + (f" | compute {fmt(g.get('compute_ms_f'), '.2f')} ms/f" if "compute_ms_f" in g else "")
+                     + "".join(f" | {k} median {g[k + '_mhz']:.0f} MHz" for k in ("mclk", "sclk") if k + "_mhz" in g)
                      + f" | source {g['source']}")
     cpu = s.get("cpu") or {}
     if cpu:
@@ -571,6 +576,9 @@ def compare_text(a, b, force=False):
     ga, gb = a.get("gpu") or {}, b.get("gpu") or {}
     row("GPU gfx busy", ga.get("busy_ms_f"), gb.get("busy_ms_f"), "ms/f", "lower", threshold=3)
     row("GPU util", (ga.get("util") or 0) * 100 or None, (gb.get("util") or 0) * 100 or None, "%")
+    for key in ("mclk", "sclk"):
+        if key + "_mhz" in ga and key + "_mhz" in gb:
+            row(f"GPU {key} median", ga[key + "_mhz"], gb[key + "_mhz"], "MHz")
     row("trace nvn GPU idle", ta.get("gpu_idle_ms_f"), tb.get("gpu_idle_ms_f"), "ms/f")
     row("trace p90 frame", ta.get("p90_ms"), tb.get("p90_ms"), "ms")
     row("batches / frame", ta.get("batches_f"), tb.get("batches_f"), "")
