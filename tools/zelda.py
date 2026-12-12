@@ -107,6 +107,7 @@ def main(argv):
             print(f"{r['index']:5d} {r['ms']:6.1f} {report.fmt(r['gpu_busy_ms'], '6.1f'):>6} {r['batches']:5d} {r['draws']:6d}  {waits}")
         return 0
     if command == "sql":
+        import sqlite3
         import zelda_trace
         values = [a for a in args if not a.startswith("--")]
         run, query = None, None
@@ -121,7 +122,20 @@ def main(argv):
         trace = zelda_trace.load(run)
         names = report.thread_names(run, trace)
         db = zelda_trace.database(run, trace, names)
-        cursor = db.execute(query)
+        try:
+            cursor = db.execute(query)
+        except sqlite3.OperationalError as exc:
+            # Switch exports can exceed a million rows. Load only on demand.
+            if str(exc).lower() not in ("no such table: cpu_slices", "no such table: main.cpu_slices"):
+                raise
+            sync = report.read_json(run / "cpu-profile-private/synchronization.json") or {}
+            if sync.get("recordings", {}).get("perf", {}).get("switches.txt_returncode") != 0:
+                raise SystemExit("cpu_slices requires a completed zelda bench --switch-events export")
+            try:
+                zelda_trace.add_cpu_slices(db, run)
+            except (OSError, ValueError) as error:
+                raise SystemExit(f"cpu_slices unavailable: {error}") from error
+            cursor = db.execute(query)
         print("\t".join(d[0] for d in cursor.description or []))
         for count, row in enumerate(cursor):
             if count == 500:

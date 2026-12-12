@@ -24,4 +24,6 @@ zelda sql RUN "select cast(substr(detail,instr(detail,'draw=')+5) as int) as slo
 
 ## Locate the actual waiter
 
+For a shifting hot core, use `zelda bench --switch-events` and join `cpu_slices` to `threads` by TID in `zelda sql`. Clip complete on-CPU intervals to GPU gaps. Separate time before `batches.opened_ns` from recording and submission. The recorder may already be working on the next batch after `batches.ts`. To distinguish sleeping from waiting for a CPU, compare the same live thread's `/proc/PID/task/TID/schedstat` deltas: runtime first, runnable delay second, both in ns. Migrations alone don't measure lost time.
+
 Use `zelda frames` to separate `host_park` and `nvn_sdk` intervals from `nvn_cpu_gpu_wait` spans. Follow the thread that can unblock the next present. Parked guest workers are often idle. For `nvnEventGetValue`, check `has_open_signal_for(addr)` after the atomic zero check. An unrelated pending signal must not force a GPU lock or flush. Keep slow work outside broad locks and recheck only mutable facts that could change before publication.

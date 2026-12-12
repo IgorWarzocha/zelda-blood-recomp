@@ -210,6 +210,34 @@ def ips(run: Path):
     return rows
 
 
+def cpu_slices(run: Path):
+    """Only complete on-CPU intervals. The capture may start or end mid-slice."""
+    previous = {}
+    paired = False
+    with (run / "cpu-profile-private/switches.txt").open() as stream:
+        for line in stream:
+            if "PERF_RECORD_LOST" in line:
+                raise ValueError("lost perf records in switches.txt")
+            if "PERF_RECORD_SWITCH" not in line:
+                continue
+            tid, stamp, kind, action, *flags = line.split()
+            if kind != "PERF_RECORD_SWITCH" or action not in ("IN", "OUT"):
+                raise ValueError(f"unexpected switch record: {line.strip()}")
+            tid = int(tid)
+            seconds, fraction = stamp.removesuffix(":").split(".")
+            ts = int(seconds) * 1_000_000_000 + int(fraction.ljust(9, "0")[:9])
+            if tid in previous:
+                last, edge = previous[tid]
+                if last > ts or edge == action:
+                    raise ValueError(f"discontinuous switch records for tid {tid} at {stamp}")
+                if action == "OUT":
+                    paired = True
+                    yield tid, last, ts, "preempt" in flags
+            previous[tid] = ts, action
+    if not paired:
+        raise ValueError("no complete thread switches recorded")
+
+
 TABLES = """
 threads(tid, name)
 frames(idx, begin_ns, end_ns, ms, gpu_busy_ms, batches, draws)
@@ -219,6 +247,7 @@ intervals(tid, kind, begin_ns, end_ns, name)   -- host stalls >= 100 us (nvn_sdk
 gpu(owner, label, generation, begin_ns, end_ns)  -- label nvn_batch = direct NVN batch envelope
 batches(ts, tid, batch, opened_ns, draws, dispatches, rps)
 samples(ts, tid, sym, dso)              -- perf direct-IP samples (cpu-clock:u)
+cpu_slices(tid, begin_ns, end_ns, preempted)   -- complete IN/OUT pairs, requires --switch-events
 """.strip()
 
 
@@ -246,3 +275,9 @@ def database(run: Path, trace: Trace | None, names: dict):
         db.executemany("insert into batches values (?, ?, ?, ?, ?, ?, ?)", trace.batches)
     db.executemany("insert into samples values (?, ?, ?, ?)", ips(run))
     return db
+
+
+def add_cpu_slices(db, run: Path):
+    db.execute("create table cpu_slices(tid integer, begin_ns integer, end_ns integer, preempted integer)")
+    db.executemany("insert into cpu_slices values (?, ?, ?, ?)", cpu_slices(run))
+    db.execute("create index slices_by_thread on cpu_slices(tid, begin_ns)")
