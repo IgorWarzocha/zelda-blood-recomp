@@ -613,6 +613,8 @@ impl Cache {
                 }
             }
         }
+        // Join only this source's decode, never under the registry writer.
+        let analysis = source.prepared_analysis().map_err(fault)?;
         let mut inner = self.inner.write().unwrap();
         inner.inserted += 1;
         if inner.inserted >= 64 {
@@ -640,7 +642,6 @@ impl Cache {
         let program = if let Some(program) = slot.program.upgrade() {
             program
         } else {
-            let analysis = source.prepared_analysis().map_err(fault)?;
             let product = Arc::new(StageProgram::new(&source, analysis)?);
             slot.program = Arc::downgrade(&product);
             product

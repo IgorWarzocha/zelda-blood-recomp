@@ -532,11 +532,7 @@ fn apply_state_cmd(
                 .flatten();
             for stage in 0..8usize {
                 if mask & (1u8 << stage) != 0 {
-                    let source = prog.and_then(|p| p.source(stage));
-                    if let Some(s) = &source {
-                        s.queue_analysis();
-                    }
-                    exec.sources[stage] = source;
+                    exec.sources[stage] = prog.and_then(|p| p.source(stage));
                 }
             }
         }

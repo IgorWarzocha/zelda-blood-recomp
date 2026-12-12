@@ -652,6 +652,7 @@ impl RecorderResources {
                 let draft = buffer.draft()?;
                 let program_idx = match program {
                     Some(program) => {
+                        program.nominate(mask);
                         let idx = draft.programs.len() as u32;
                         draft.programs.push(Some(program));
                         idx

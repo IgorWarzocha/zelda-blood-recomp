@@ -1,11 +1,30 @@
 use super::*;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Default)]
 pub(crate) struct Program {
     stages: [Option<Arc<n::Source>>; n::STAGE_COUNT],
+    nominated: AtomicU8,
 }
 
 impl Program {
+    /// Nominate immutable source bytes once, at the first recorded bind of
+    /// each installed stage. The optional queue may decline or evict the job;
+    /// only the launch consumes the analysis, including any failure.
+    pub(in crate::graphics) fn nominate(&self, mask: u8) {
+        if mask & !self.nominated.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut new = mask & !self.nominated.fetch_or(mask, Ordering::Relaxed);
+        while new != 0 {
+            let stage = new.trailing_zeros() as usize;
+            new &= new - 1;
+            if let Some(source) = &self.stages[stage] {
+                source.queue_analysis();
+            }
+        }
+    }
+
     pub(crate) fn source(&self, nvn_slot: usize) -> Option<Arc<n::Source>> {
         self.stages.get(nvn_slot)?.clone()
     }
