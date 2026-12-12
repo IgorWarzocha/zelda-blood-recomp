@@ -1,14 +1,10 @@
 //! The negotiated entry borrows an original SDK recorder under the live grant.
 use crate::active;
 use compiled_guest::{HostCallSlot, RecorderReceipt, RecorderResult, RecorderService};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn remaining(callbacks: &super::Callbacks, at: Instant) -> u64 {
-    let host = callbacks
-        .covered_until
-        .saturating_duration_since(at)
-        .as_nanos()
-        .min(u128::from(super::GRANT_NS)) as u64;
+    let host = callbacks.remaining_ns;
     if host == 0 {
         return 0;
     }
@@ -49,12 +45,7 @@ pub(super) fn service(slots: &[HostCallSlot]) -> RecorderService {
         } else {
             // A newly narrowed owner/timer deadline also narrows the host memo.
             // The bridge anchors the receipt earlier and clips its old grant.
-            callbacks.covered_until = callbacks
-                .covered_until
-                .min(at + Duration::from_nanos(remaining_ns));
-            if remaining_ns <= 24_000 {
-                callbacks.clock_stride = 0;
-            }
+            callbacks.set_remaining(remaining_ns);
             RecorderResult::Completed
         };
         RecorderReceipt {

@@ -1,7 +1,6 @@
 //! The C island can consume an already published scheduler answer directly.
 use crate::active;
 use compiled_guest::{LeaseService, ServiceLease};
-use std::time::Duration;
 
 pub(super) fn service() -> LeaseService {
     unsafe extern "C" fn invoke(
@@ -35,10 +34,7 @@ pub(super) fn service() -> LeaseService {
         };
         // Match the original successful SVC path. A shortened live horizon
         // must also replace the Host's older memo before a later callback.
-        callbacks.covered_until = start + Duration::from_nanos(remaining_ns);
-        if remaining_ns <= 24_000 {
-            callbacks.clock_stride = 0;
-        }
+        callbacks.set_remaining(remaining_ns);
         ServiceLease {
             value,
             remaining_ns,
