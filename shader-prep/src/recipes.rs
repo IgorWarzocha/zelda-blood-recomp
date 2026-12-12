@@ -68,11 +68,18 @@ pub(super) fn load(root: &Path, selected: Option<&[PathBuf]>) -> Result<Vec<Reci
                 identity,
                 spec,
                 payload,
+                legacy_storage_array,
             } = compute::load(&root.join(&file))?;
             let name = format!("{:016x}.compute", compute::fingerprint(&payload));
             if file.file_name().is_none_or(|part| part != name.as_str()) {
                 return Err(format!(
                     "retained compute request filename mismatch: {}",
+                    file.display()
+                ));
+            }
+            if legacy_storage_array {
+                return Err(format!(
+                    "incompatible legacy storage array: {}",
                     file.display()
                 ));
             }

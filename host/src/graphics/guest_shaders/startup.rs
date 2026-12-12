@@ -222,6 +222,8 @@ impl State {
         let mut jobs = Vec::new();
         let mut known = HashSet::new();
         let mut sources = HashMap::<[u8; 32], Arc<n::Source>>::new();
+        let mut incompatible = 0;
+        let mut need_singletons = HashMap::<[u8; 32], HashSet<u32>>::new();
         let (mut errors, mut unsupported, mut missing, mut duplicates) = (0, 0, 0, 0);
         progress(device, "Known compute shaders", 0, 0)?;
         for path in files {
@@ -254,6 +256,21 @@ impl State {
                 eprintln!(
                     "native.startup compute unsupported texel-buffer source={}",
                     hex(request.identity)
+                );
+                continue;
+            }
+            // Storage-only programs have no runtime image directory. The
+            // current ABI binds one image per slot, never an array by format.
+            if request.legacy_storage_array {
+                incompatible += 1;
+                let sites = need_singletons.entry(request.identity).or_default();
+                for image in &request.spec.images {
+                    sites.extend(&image.instructions);
+                }
+                eprintln!(
+                    "native.startup compute incompatible storage array source={} path={}",
+                    hex(request.identity),
+                    path.display()
                 );
                 continue;
             }
@@ -336,6 +353,21 @@ impl State {
                     let (source, spec, key, _) = &jobs[nth];
                     match result {
                         Ok((hit, artifact, layout, outcome)) => {
+                            // A replacement must cover all observed storage
+                            // instructions in one qualified specialization.
+                            if let Some(sites) = need_singletons.get(&source.identity())
+                                && !sites.is_empty()
+                                && spec.images.iter().all(|image| {
+                                    image.kind == n::ImageKind::Storage && image.count == 1
+                                })
+                                && sites.iter().all(|pc| {
+                                    spec.images
+                                        .iter()
+                                        .any(|image| image.instructions.contains(pc))
+                                })
+                            {
+                                need_singletons.remove(&source.identity());
+                            }
                             if source.task().is_none() {
                                 qualified_sources.insert(source.identity());
                             }
@@ -439,8 +471,15 @@ impl State {
                 },
             )?;
         }
+        for identity in need_singletons.into_keys() {
+            missing += 1;
+            eprintln!(
+                "native.startup compute missing singleton recipe source={}",
+                hex(identity)
+            );
+        }
         eprintln!(
-            "native.startup compute observed={} selected={total} workers={workers} cache_hits={cached} compiled={built} installed={pipelines} shared_psos={shared} driver_cache_only={driver_cache_only} driver_deferred={driver_deferred} unsupported={unsupported} missing={missing} duplicates={duplicates} failed={errors} elapsed_ms={} compiler={}",
+            "native.startup compute observed={} selected={total} workers={workers} cache_hits={cached} compiled={built} installed={pipelines} shared_psos={shared} driver_cache_only={driver_cache_only} driver_deferred={driver_deferred} unsupported={unsupported} incompatible={incompatible} missing={missing} duplicates={duplicates} failed={errors} elapsed_ms={} compiler={}",
             files.len(),
             started.elapsed().as_millis(),
             n::compiler_identity()
@@ -455,7 +494,11 @@ impl State {
                     .map(|(source, _, _, _)| source)
                     .filter(|source| qualified_sources.remove(&source.identity())),
             );
-        Ok(errors == 0 && unsupported == 0 && missing == 0 && driver_deferred == 0)
+        Ok(errors == 0
+            && unsupported == 0
+            && missing == 0
+            && driver_deferred == 0
+            && (selected.is_none() || incompatible == 0))
     }
 }
 

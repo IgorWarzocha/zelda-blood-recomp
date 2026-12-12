@@ -16,6 +16,8 @@ const MAX_BYTES: u64 = 1024 * 1024;
 pub struct Recipe {
     pub identity: [u8; 32],
     pub spec: n::Specialization,
+    /// V1/V2 could group several storage handles under one typed binding.
+    pub legacy_storage_array: bool,
     /// Validated bytes in their original schema, preserving observed keys.
     pub payload: Vec<u8>,
 }
@@ -256,11 +258,19 @@ fn decode_schema(bytes: &[u8], schema: u8) -> Result<Recipe, &'static str> {
     if !r.0.is_empty() {
         return Err("invalid native compute recipe field");
     }
+    let legacy_storage_array = schema <= 2
+        && spec.samplers.is_empty()
+        && spec
+            .images
+            .iter()
+            .all(|image| image.kind == n::ImageKind::Storage && image.count != 0)
+        && spec.images.iter().any(|image| image.count > 1);
     Ok(Recipe {
         identity: identity
             .try_into()
             .map_err(|_| "invalid native compute recipe field")?,
         spec,
+        legacy_storage_array,
         payload: bytes.to_vec(),
     })
 }
