@@ -733,6 +733,7 @@ dependencies = [
  "lifter",
  "memory",
  "nvn",
+ "once_cell",
  "platform",
  "player",
  "rayon-core",

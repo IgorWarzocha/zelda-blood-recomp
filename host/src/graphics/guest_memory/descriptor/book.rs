@@ -16,8 +16,12 @@ impl Slots {
         self.0.get(&Self::chunk(*slot))?.get(slot)
     }
 
-    pub(super) fn insert(&mut self, slot: Slot, value: Arc<RegisteredSlot>) {
-        Arc::make_mut(self.0.entry(Self::chunk(slot)).or_default()).insert(slot, value);
+    pub(super) fn insert(
+        &mut self,
+        slot: Slot,
+        value: Arc<RegisteredSlot>,
+    ) -> Option<Arc<RegisteredSlot>> {
+        Arc::make_mut(self.0.entry(Self::chunk(slot)).or_default()).insert(slot, value)
     }
 
     pub(super) fn remove(&mut self, slot: Slot) {

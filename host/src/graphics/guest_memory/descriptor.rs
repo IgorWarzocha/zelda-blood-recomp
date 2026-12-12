@@ -20,29 +20,45 @@ mod retirement {
     }
 
     impl Index {
-        fn dependencies(slot: Slot, value: &Registered) -> impl Iterator<Item = u64> {
-            let texture = match value {
+        pub(super) fn external(slot: Slot, value: &Registered) -> Option<u64> {
+            match value {
                 Registered::Texture { binding, .. } => Some(binding.backing_serial()),
                 Registered::Sampler { .. } => None,
-            };
-            std::iter::once(slot.0).chain(texture.filter(|&serial| serial != slot.0))
-        }
-
-        pub(super) fn insert(&mut self, slot: Slot, value: &Registered) {
-            for serial in Self::dependencies(slot, value) {
-                self.dependents.entry(serial).or_default().insert(slot);
             }
-            self.slots += 1;
+            .filter(|&serial| serial != slot.0)
         }
 
-        pub(super) fn remove(&mut self, slot: Slot, value: &Registered) {
-            for serial in Self::dependencies(slot, value) {
-                if let Some(slots) = self.dependents.get_mut(&serial) {
-                    slots.remove(&slot);
-                    if slots.is_empty() {
-                        self.dependents.remove(&serial);
-                    }
+        fn unlink(&mut self, serial: u64, slot: Slot) {
+            if let Some(slots) = self.dependents.get_mut(&serial) {
+                slots.remove(&slot);
+                if slots.is_empty() {
+                    self.dependents.remove(&serial);
                 }
+            }
+        }
+
+        pub(super) fn install(&mut self, slot: Slot, old: Option<&Registered>, next: Option<u64>) {
+            // The descriptor backing is a property of the slot, not the
+            // occupant. Only a change of texture pool changes its other edge.
+            if old.is_none() {
+                self.dependents.entry(slot.0).or_default().insert(slot);
+                self.slots += 1;
+            }
+            let previous = old.and_then(|v| Self::external(slot, v));
+            if previous != next {
+                if let Some(serial) = previous {
+                    self.unlink(serial, slot);
+                }
+                if let Some(serial) = next {
+                    self.dependents.entry(serial).or_default().insert(slot);
+                }
+            }
+        }
+
+        fn remove(&mut self, slot: Slot, value: &Registered) {
+            self.unlink(slot.0, slot);
+            if let Some(serial) = Self::external(slot, value) {
+                self.unlink(serial, slot);
             }
             self.slots -= 1;
         }
@@ -261,12 +277,10 @@ impl DescriptorsInner {
         slot: Slot,
         entry: Arc<RegisteredSlot>,
     ) -> Option<Arc<RegisteredSlot>> {
-        let replaced = self.book.slots.get(&slot).cloned();
-        if let Some(old) = replaced.as_ref() {
-            self.retiring.remove(slot, &old.value);
-        }
-        self.retiring.insert(slot, &entry.value);
-        Arc::make_mut(&mut self.book).slots.insert(slot, entry);
+        let next = retirement::Index::external(slot, &entry.value);
+        let replaced = Arc::make_mut(&mut self.book).slots.insert(slot, entry);
+        self.retiring
+            .install(slot, replaced.as_ref().map(|entry| &entry.value), next);
         replaced
     }
 }
@@ -442,7 +456,7 @@ impl Descriptors {
             };
             if let Ok(prepared) = texture.prepare_view(usage) {
                 let prepared = Arc::new(prepared);
-                let view = prepared.realize_on_preparation(prep)?;
+                let view = prepared.realize_prepared(prep)?;
                 if is_image {
                     let _ = views.storage.set(prepared);
                 } else {

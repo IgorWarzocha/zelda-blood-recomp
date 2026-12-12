@@ -54,7 +54,6 @@ pub(in crate::gpu::game) struct ResidentHeap {
     pub(super) empty_indices: u64,
     arenas: Mutex<[Arena; 2]>,
     direct_origin: [u64; 2],
-    direct_limit: Mutex<[u64; 2]>,
     null_bytes: Mutex<[Option<Arc<[u8]>>; 2]>,
     sidebands: Mutex<BTreeMap<(u8, u32), Sideband>>,
     retired_sidebands: Mutex<Vec<Buffer>>,
@@ -218,7 +217,6 @@ impl ResidentHeap {
                 free: Vec::new(),
             })),
             direct_origin: [0; 2],
-            direct_limit: Mutex::new([0; 2]),
             null_bytes: Mutex::new([None, None]),
             sidebands: Mutex::new(BTreeMap::new()),
             retired_sidebands: Mutex::new(Vec::new()),
@@ -268,7 +266,6 @@ impl ResidentHeap {
                 free: Vec::new(),
             };
             heap.direct_origin[i] = origin;
-            heap.direct_limit.get_mut().unwrap()[i] = origin;
         }
         Ok(Arc::new(heap))
     }
@@ -382,7 +379,7 @@ impl ResidentHeap {
             let Some(pattern) = pattern else {
                 continue;
             };
-            let (from, to) = {
+            {
                 let mut arenas = self.arenas.lock().unwrap_or_else(|p| p.into_inner());
                 let arena = &mut arenas[i];
                 let origin = self.direct_origin[i];
@@ -396,17 +393,13 @@ impl ResidentHeap {
                 if want > arena.bump {
                     return Err(Error::Memory);
                 }
-                let mut limit = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner());
-                if want <= arena.floor {
-                    limit[i] = arena.floor;
-                    continue;
+                // Do not admit a write until this range is initialised.
+                // Otherwise a concurrent null fill can erase a live slot.
+                if want > arena.floor {
+                    self.null_fill(i, arena.floor, want, &pattern)?;
+                    arena.floor = want;
                 }
-                let from = arena.floor;
-                arena.floor = want;
-                limit[i] = want;
-                (from, want)
-            };
-            self.null_fill(i, from, to, &pattern)?;
+            }
         }
         Ok(())
     }
@@ -437,17 +430,16 @@ impl ResidentHeap {
     fn write_direct_bytes(&self, sampler: bool, index: u32, bytes: &[u8]) -> Result<(), Error> {
         let i = usize::from(sampler);
         let origin = self.direct_origin[i];
-        let stride = {
+        let (stride, mut end) = {
             let arenas = self.arenas.lock().unwrap_or_else(|p| p.into_inner());
-            arenas[i].stride
+            (arenas[i].stride, arenas[i].floor)
         };
         let byte = origin
             .checked_add(u64::from(index).checked_mul(stride).ok_or(Error::Memory)?)
             .ok_or(Error::Memory)?;
-        let mut end = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner())[i];
         if byte + stride > end {
             self.extend_direct()?;
-            end = self.direct_limit.lock().unwrap_or_else(|p| p.into_inner())[i];
+            end = self.arenas.lock().unwrap_or_else(|p| p.into_inner())[i].floor;
         }
         if byte + stride > end {
             eprintln!(
@@ -478,19 +470,30 @@ impl ResidentHeap {
         self.write_direct_bytes(sampler, index, &pattern)
     }
 
-    pub fn direct_sideband(
+    fn direct_sideband(
         &self,
         device: &RetainedDevice,
         sampler: bool,
         base: u32,
         bytes: u64,
     ) -> Result<u64, Error> {
+        self.with_sideband(device, sampler, base, bytes, |band| Ok(band.address))
+    }
+
+    fn with_sideband<T>(
+        &self,
+        device: &RetainedDevice,
+        sampler: bool,
+        base: u32,
+        bytes: u64,
+        use_band: impl FnOnce(&Sideband) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let key = (u8::from(sampler), base);
         let mut bands = self.sidebands.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(band) = bands.get(&key)
             && band.size >= bytes
         {
-            return Ok(band.address);
+            return use_band(band);
         }
         let size = bytes.max(256);
         let allocation = size.checked_add(16).ok_or(Error::Memory)?;
@@ -524,10 +527,10 @@ impl ResidentHeap {
                 .unwrap_or_else(|p| p.into_inner())
                 .push(buffer);
         }
-        Ok(address)
+        use_band(&bands[&key])
     }
 
-    pub fn direct_sideband_write(
+    fn direct_sideband_write(
         &self,
         device: &RetainedDevice,
         sampler: bool,
@@ -538,13 +541,12 @@ impl ResidentHeap {
         let need = offset
             .checked_add(bytes.len() as u64)
             .ok_or(Error::Memory)?;
-        self.direct_sideband(device, sampler, base, need)?;
-        let bands = self.sidebands.lock().unwrap_or_else(|p| p.into_inner());
-        let band = bands.get(&(u8::from(sampler), base)).ok_or(Error::Memory)?;
-        band.buffer
-            .as_ref()
-            .unwrap()
-            .upload(band.base_offset + offset, bytes)
+        self.with_sideband(device, sampler, base, need, |band| {
+            band.buffer
+                .as_ref()
+                .unwrap()
+                .upload(band.base_offset + offset, bytes)
+        })
     }
 }
 

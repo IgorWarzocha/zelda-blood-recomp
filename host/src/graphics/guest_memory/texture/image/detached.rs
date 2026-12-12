@@ -2,15 +2,6 @@
 use super::*;
 use nvn::Preparation;
 
-impl PreparedTextureView {
-    pub(in crate::graphics) fn realize_prepared(
-        &self,
-        device: &Preparation,
-    ) -> Result<nvn::TextureView, BootFault> {
-        self.realize_on_preparation(device)
-    }
-}
-
 impl TextureBinding {
     pub(in crate::graphics) fn surface_prepared(
         &self,

@@ -4,14 +4,12 @@
 use super::{RetainedView, TextureView, TextureViewInfo, View, aspects, retained::Physical};
 use crate::{Error, Preparation, Surface};
 use ash::vk;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, Weak},
-};
+use platform::fast_hash::FastHashMap;
+use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Default)]
 pub(crate) struct Views {
-    cells: Mutex<HashMap<TextureViewInfo, Weak<Publication>>>,
+    cells: Mutex<FastHashMap<TextureViewInfo, Weak<Publication>>>,
 }
 #[derive(Default)]
 pub(super) struct Publication {

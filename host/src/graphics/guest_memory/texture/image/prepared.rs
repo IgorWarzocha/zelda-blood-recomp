@@ -4,9 +4,8 @@ pub(in crate::graphics) struct PreparedTextureView {
     pub(super) binding: TextureBinding,
     pub(super) usage: TextureUsage,
     pub(super) info: nvn::TextureViewInfo,
-    pub(super) realized: std::sync::OnceLock<nvn::TextureView>,
+    pub(super) realized: once_cell::sync::OnceCell<nvn::TextureView>,
     pub(in crate::graphics) extent: [u32; 2],
-    pub(super) published: std::sync::atomic::AtomicBool,
 }
 
 impl PreparedTextureView {
@@ -49,91 +48,71 @@ impl PreparedTextureView {
         }
     }
 
-    pub(in crate::graphics) fn sampled_array_view(&self) -> Option<Self> {
-        if self.usage != TextureUsage::Sampled
-            || self.info.kind != vk::ImageViewType::TYPE_2D
-            || self.info.layers.len() != 1
-        {
-            return None;
-        }
-        // A sampled 2D array declaration can name a one-layer 2D image.
-        // Keep its format, swizzle and full guest-selected subresource range.
-        let mut info = self.info.clone();
-        info.kind = vk::ImageViewType::TYPE_2D_ARRAY;
-        Some(Self {
-            binding: self.binding.clone(),
-            usage: self.usage,
-            info,
-            realized: Default::default(),
-            extent: self.extent,
-            published: std::sync::atomic::AtomicBool::new(false),
-        })
-    }
-
-    pub(in crate::graphics) fn realize_on_preparation(
+    pub(in crate::graphics) fn realize_prepared(
         &self,
         device: &nvn::Preparation,
     ) -> Result<nvn::TextureView, BootFault> {
-        if let Some(view) = self.realized.get() {
-            publish_direct(self, view, device)?;
-            return Ok(view.clone());
-        }
-        let view = self
-            .binding
-            .view_on_preparation(device, self.usage, &self.info)?;
-        let view = self.realized.get_or_init(|| view).clone();
-        publish_direct(self, &view, device)?;
-        if let Some(array) = self.sampled_array_view() {
-            let _ = array.realize_on_preparation(device)?;
-        }
-        Ok(view)
+        self.realized
+            .get_or_try_init(|| {
+                let native = self
+                    .binding
+                    .view_on_preparation(device, self.usage, &self.info)?;
+                self.publish_direct(&native, device)?;
+                Ok(native)
+            })
+            .cloned()
     }
-}
 
-fn publish_direct(
-    view: &PreparedTextureView,
-    native: &nvn::TextureView,
-    device: &nvn::Preparation,
-) -> Result<(), BootFault> {
-    use std::sync::atomic::Ordering::Acquire;
-    if view.published.load(Acquire) {
-        return Ok(());
-    }
-    let Some((base, count, tic)) = view.binding.direct_ids() else {
-        return Ok(());
-    };
-    if tic >= count {
-        return Ok(());
-    }
-    let storage = view.usage == TextureUsage::Storage;
-    let arrayed = matches!(
-        view.info.kind,
-        vk::ImageViewType::TYPE_1D_ARRAY
-            | vk::ImageViewType::TYPE_2D_ARRAY
-            | vk::ImageViewType::CUBE_ARRAY
-    );
-    let slice = if storage {
-        2
-    } else if arrayed {
-        1
-    } else {
-        0
-    };
-    device
-        .place_direct_image(base + slice * count + tic, native, storage)
-        .map_err(fault)?;
-    if !storage {
-        let bytes = encode_tic_meta(&view.info, view.query_lod0());
+    fn publish_direct(
+        &self,
+        native: &nvn::TextureView,
+        device: &nvn::Preparation,
+    ) -> Result<(), BootFault> {
+        let Some((base, count, tic)) = self.binding.direct_ids() else {
+            return Ok(());
+        };
+        if tic >= count {
+            return Ok(());
+        }
+        let storage = self.usage == TextureUsage::Storage;
+        let arrayed = matches!(
+            self.info.kind,
+            vk::ImageViewType::TYPE_1D_ARRAY
+                | vk::ImageViewType::TYPE_2D_ARRAY
+                | vk::ImageViewType::CUBE_ARRAY
+        );
+        let slice = if storage { 2 } else { u32::from(arrayed) };
+        device
+            .place_direct_image(base + slice * count + tic, native, storage)
+            .map_err(fault)?;
+        if storage {
+            return Ok(());
+        }
+        let bytes = encode_tic_meta(&self.info, self.query_lod0());
         device
             .direct_sideband(false, base, u64::from(count) * 16)
             .map_err(fault)?;
         device
             .direct_sideband_write(false, base, u64::from(tic) * 16, &bytes)
             .map_err(fault)?;
+
+        // The array declaration needs its own native descriptor, but a
+        // one-layer 2D array has exactly the same TIC shape and LOD0 extent.
+        if self.usage == TextureUsage::Sampled
+            && self.info.kind == vk::ImageViewType::TYPE_2D
+            && self.info.layers.len() == 1
+        {
+            let mut info = self.info.clone();
+            info.kind = vk::ImageViewType::TYPE_2D_ARRAY;
+            let array = self
+                .binding
+                .view_on_preparation(device, self.usage, &info)?;
+            device
+                .place_direct_image(base + count + tic, &array, false)
+                .map_err(fault)?;
+        }
+        Ok(())
     }
-    view.published
-        .store(true, std::sync::atomic::Ordering::Release);
-    Ok(())
 }
 
 pub(in crate::graphics) fn encode_tic_meta(

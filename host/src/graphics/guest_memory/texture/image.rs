@@ -1,6 +1,6 @@
 use super::*;
 use nvn::abi as vk;
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
 mod detached;
 mod initial;
 mod prepared;
@@ -21,7 +21,7 @@ pub(super) struct State {
     surface: Option<nvn::Surface>,
     surface_has_storage: bool,
     storage_surface: Option<nvn::Surface>,
-    views: HashMap<(View, TextureUsage, vk::ImageViewType), nvn::TextureView>,
+    views: FastHashMap<(View, TextureUsage, vk::ImageViewType), nvn::TextureView>,
 }
 
 impl State {
@@ -32,7 +32,7 @@ impl State {
             surface: None,
             surface_has_storage: false,
             storage_surface: None,
-            views: HashMap::new(),
+            views: FastHashMap::default(),
         }
     }
 }
@@ -232,7 +232,6 @@ impl TextureBinding {
             info,
             realized: Default::default(),
             extent: [w, h],
-            published: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
