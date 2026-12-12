@@ -150,6 +150,7 @@ unsafe fn rebind(fiber: *mut Fiber) {
     (*fiber).call.pacga = (*call).pacga;
     let root = (*fiber).root;
     if !root.is_null() {
+        (*root).caller_fp = (*base).caller_fp;
         (*root).stop_word = stop_word;
         (*root).checkpoint_after_ns = 0;
         (*root).first_override = (*base).first_override;

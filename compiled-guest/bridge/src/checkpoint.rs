@@ -3,7 +3,7 @@ use crate::{
     dispatch::overridden_in,
     fp,
     frame::{Frame, current},
-    services::{Step, callback, fault, reserved_leaf, stop_check_in, stop_value},
+    services::{Step, callback, callback_in, fault, reserved_leaf, stop_check_in, stop_value},
 };
 use cpu::Cpu;
 use std::mem::{MaybeUninit, take};
@@ -210,9 +210,14 @@ pub unsafe fn host_call(
                 }
             }
         }
-        callback(cpu, 1, address, ordinary)?;
+        callback_in(frame, cpu, 1, address, ordinary)?;
         return Ok(true);
     }
+    dispatch_due(frame, cpu, address, start)
+}
+
+#[inline(never)]
+unsafe fn dispatch_due(frame: *mut Frame, cpu: *mut Cpu, address: u64, start: u64) -> Step<bool> {
     (*frame).counters.actual += 1;
     let mut dispatch = Dispatch {
         counters: take(&mut (*frame).counters),

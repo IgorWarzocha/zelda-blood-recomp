@@ -1,4 +1,4 @@
-use crate::frame::{base, current};
+use crate::frame::current;
 use cpu::Cpu;
 use std::arch::asm;
 
@@ -66,18 +66,6 @@ impl Env {
     }
 }
 
-pub unsafe fn host_from(cur: u32) {
-    unsafe {
-        let frame = current();
-        let host = if !(*frame).previous.is_null() || base().is_null() {
-            frame
-        } else {
-            base()
-        };
-        (*host).caller_fp.restore_from(cur);
-    }
-}
-
 pub unsafe fn reset(cpu: *const Cpu) {
     let flush = unsafe {
         if (*cpu).fpcr & (1 << 24) != 0 {
@@ -118,15 +106,7 @@ pub unsafe fn sync(cpu: *const Cpu) {
 }
 
 pub unsafe fn host() {
-    unsafe {
-        let frame = current();
-        let host = if !(*frame).previous.is_null() || base().is_null() {
-            frame
-        } else {
-            base()
-        };
-        (*host).caller_fp.restore();
-    }
+    unsafe { (*current()).caller_fp.restore() };
 }
 
 /// Native code calls this after publishing a write to Cpu.fpcr.

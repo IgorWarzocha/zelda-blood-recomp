@@ -1,5 +1,5 @@
 use crate::{
-    abi::{Dispatch, Reply},
+    abi::Dispatch,
     fiber::{self, Fiber},
     fp,
     frame::{Frame, RET_HOST, current},
@@ -50,7 +50,11 @@ pub unsafe fn fault(message: fmt::Arguments<'_>) -> Control {
 }
 
 pub unsafe fn callback(c: *mut Cpu, tag: u32, a: u64, b: u64) -> Step<u64> {
-    let frame = current();
+    callback_in(current(), c, tag, a, b)
+}
+
+#[inline(always)]
+pub unsafe fn callback_in(frame: *mut Frame, c: *mut Cpu, tag: u32, a: u64, b: u64) -> Step<u64> {
     stop_check_in(frame)?;
     match tag {
         1 => (*frame).counters.host_calls += 1,
@@ -62,10 +66,12 @@ pub unsafe fn callback(c: *mut Cpu, tag: u32, a: u64, b: u64) -> Step<u64> {
     let Some(invoke) = (*call).callback else {
         return Err(fault(format_args!("guest call has no callback")));
     };
-    let mut reply = Reply::EMPTY;
+    // Each entry (including reentry and fibre roots) owns an initialized
+    // reply. Success only writes value. Fault and stop terminate this entry.
+    let reply = &raw mut (*call).reply;
     let guest_fp = fp::Env::capture();
-    fp::host_from(guest_fp.raw());
-    invoke((*call).context, c, tag, a, b, &mut reply);
+    (*frame).caller_fp.restore_from(guest_fp.raw());
+    invoke((*call).context, c, tag, a, b, reply);
     guest_fp.restore_and_sync(c);
 
     let dispatched = if tag == 9 {
@@ -82,8 +88,11 @@ pub unsafe fn callback(c: *mut Cpu, tag: u32, a: u64, b: u64) -> Step<u64> {
     } else {
         false
     };
-    if reply.kind == 3 {
-        let target = reply.value as *mut Fiber;
+    if (*reply).kind == 3 {
+        let target = (*reply).value as *mut Fiber;
+        // The switch is a command, not an exit status. Consume it before
+        // resumption can inspect this entry's reply on another worker.
+        (*reply).kind = 0;
         if tag != 1 && tag != 8 && !dispatched {
             if !target.is_null() {
                 fiber::cg_fiber_release(target);
@@ -94,11 +103,10 @@ pub unsafe fn callback(c: *mut Cpu, tag: u32, a: u64, b: u64) -> Step<u64> {
         }
         return Err(Control::Switch(target));
     }
-    if reply.kind != 0 {
-        (*call).reply = reply;
+    if (*reply).kind != 0 {
         return Err(Control::Jump(&raw mut (*frame).stop));
     }
-    Ok(reply.value)
+    Ok((*reply).value)
 }
 
 pub unsafe fn ticks() -> Step<u64> {

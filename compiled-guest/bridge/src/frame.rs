@@ -62,11 +62,19 @@ unsafe extern "C" fn bridge_enter_begin(
 ) -> *mut Cpu {
     let c = (*call).cpu;
     let previous = current();
+    let saved_base = base();
+    // A new fibre starts with guest FP state. Its host is the receiving
+    // worker's base, not the environment installed on the new stack.
+    let caller_fp = if previous.is_null() && !saved_base.is_null() {
+        (*saved_base).caller_fp
+    } else {
+        fp::Env::capture()
+    };
     frame.write(Frame {
         stop: Jump::EMPTY,
         call,
         previous,
-        caller_fp: fp::Env::capture(),
+        caller_fp,
         checkpoint_after_ns: 0,
         last_clock_ns: 0,
         clock_stride: 0,
@@ -81,7 +89,7 @@ unsafe extern "C" fn bridge_enter_begin(
         lease,
         recorder,
         stop_word: (*call).stop,
-        saved_base: base(),
+        saved_base,
         saved_pc: (*c).pc,
         saved_lr: (*c).x[30],
         saved_jumps: (*c).guest_jumps,
@@ -109,14 +117,7 @@ unsafe extern "C" fn bridge_enter_end(frame: *mut Frame) {
     (*c).guest_jumps = (*frame).saved_jumps;
     (*c).pc = (*frame).saved_pc;
     (*c).x[30] = (*frame).saved_lr;
-    // A fibre root's exit may take place on a different worker. The old
-    // caller environment belongs to its original worker; only base and
-    // nested entries restore a caller on their own stack.
-    if (*frame).previous.is_null() && !fiber::current().is_null() {
-        fp::host();
-    } else {
-        (*frame).caller_fp.restore();
-    }
+    (*frame).caller_fp.restore();
     set_current((*frame).previous);
     if base() == frame {
         BASE.set((*frame).saved_base);
