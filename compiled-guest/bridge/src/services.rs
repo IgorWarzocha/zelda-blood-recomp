@@ -16,7 +16,7 @@ pub type Step<T> = Result<T, Control>;
 
 #[inline]
 pub unsafe fn stop_value(frame: *mut Frame) -> u32 {
-    (*(*(*frame).call).stop).load(Ordering::Relaxed)
+    (*(*frame).stop_word).load(Ordering::Relaxed)
 }
 
 #[inline]

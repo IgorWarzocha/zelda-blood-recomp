@@ -5,7 +5,7 @@ use crate::{
     recorder_service::RecorderService,
 };
 use cpu::{Cpu, RtGuestJump};
-use std::{cell::Cell, ptr};
+use std::{cell::Cell, ptr, sync::atomic::AtomicU32};
 
 pub const RET_HOST: u64 = 0x70200ff000;
 
@@ -21,9 +21,11 @@ pub struct Frame {
     pub counters: Counters,
     pub first_override: u64,
     pub fused: bool,
+    pub leaf_clock_failed: bool,
     pub lease: Option<Lease>,
     pub recorder: *const RecorderService,
-    pub leaf_clock_failed: bool,
+    // Borrowed from the active Call; refresh suspended roots before resuming.
+    pub stop_word: *const AtomicU32,
     saved_base: *mut Frame,
     saved_pc: u64,
     saved_lr: u64,
@@ -75,9 +77,10 @@ unsafe extern "C" fn bridge_enter_begin(
             *(*call).overrides
         },
         fused: fused != 0,
+        leaf_clock_failed: false,
         lease,
         recorder,
-        leaf_clock_failed: false,
+        stop_word: (*call).stop,
         saved_base: base(),
         saved_pc: (*c).pc,
         saved_lr: (*c).x[30],

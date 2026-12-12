@@ -139,9 +139,10 @@ unsafe extern "C" fn bridge_resumed(cpu: *mut Cpu) -> Action {
 unsafe fn rebind(fiber: *mut Fiber) {
     let base = frame::base();
     let call = (*base).call;
+    let stop_word = (*call).stop;
     (*fiber).call.overrides = (*call).overrides;
     (*fiber).call.override_count = (*call).override_count;
-    (*fiber).call.stop = (*call).stop;
+    (*fiber).call.stop = stop_word;
     (*fiber).call.context = (*call).context;
     (*fiber).call.callback = (*call).callback;
     (*fiber).call.ticks = (*call).ticks;
@@ -149,6 +150,7 @@ unsafe fn rebind(fiber: *mut Fiber) {
     (*fiber).call.pacga = (*call).pacga;
     let root = (*fiber).root;
     if !root.is_null() {
+        (*root).stop_word = stop_word;
         (*root).checkpoint_after_ns = 0;
         (*root).first_override = (*base).first_override;
         (*root).fused = (*base).fused;
