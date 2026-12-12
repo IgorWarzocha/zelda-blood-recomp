@@ -17,7 +17,7 @@ const MFD_ALLOW_SEALING: u32 = 2;
 const F_ADD_SEALS: c_int = 1033;
 const F_SEAL_SHRINK: c_int = 2;
 // Trade DMA-BUF list length at every submission against pinning unused holes.
-pub(super) const EXPORT_BYTES: u64 = 16 << 20;
+pub(super) const EXPORT_BYTES: u64 = 64 << 20;
 unsafe extern "C" {
     fn memfd_create(name: *const u8, flags: u32) -> c_int;
     fn ftruncate(fd: c_int, length: i64) -> c_int;
