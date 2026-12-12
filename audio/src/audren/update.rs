@@ -1,6 +1,6 @@
 //! One `RequestUpdate`. Section checks and the status reply follow `request_update`.
 
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 
 use super::{
     BEHAVIOR_OUT_BYTES, BiquadFloat, ChannelIn, EffectIn, PoolIn, PoolOut, PoolState,
@@ -131,13 +131,19 @@ fn take<'a>(
 
 fn apply_channels(renderer: &mut Renderer, bytes: &[u8]) -> Result<(), Error> {
     let stride = size_of::<ChannelIn>();
-    let limit = renderer.parameter.voice_count as u32 * 6;
-    for chunk in bytes.chunks(stride) {
+    // The SDK addresses channel resources by row. An unused row publishes
+    // only in_use; its ID and gains can still belong to an earlier update.
+    for (index, chunk) in bytes.chunks_exact(stride).enumerate() {
         let channel: ChannelIn = read_wire(chunk)?;
-        if channel.id >= limit || channel.id as usize >= renderer.channels.len() {
-            return Err(Error::Rejected("channel resource id"));
+        let slot = renderer
+            .channels
+            .get_mut(index)
+            .ok_or(Error::Rejected("channel resource index"))?;
+        if channel.in_use == 0 {
+            slot.in_use = 0;
+        } else {
+            *slot = channel;
         }
-        renderer.channels[channel.id as usize] = channel;
     }
     Ok(())
 }
@@ -148,14 +154,22 @@ fn apply_voices(
     stride: usize,
     float_voices: bool,
 ) -> Result<(), Error> {
-    for (index, chunk) in bytes.chunks(stride).enumerate() {
-        let (voice, biquads) = voice_record(chunk, float_voices)?;
-        if voice.id as usize >= renderer.voices.len()
-            || index >= renderer.parameter.voice_count as usize
-        {
-            return Err(Error::Rejected("voice id out of range"));
+    for (index, chunk) in bytes.chunks_exact(stride).enumerate() {
+        // Only a live voice supplies an ID. The SDK clears an unused slot by
+        // row, without writing its other fields (often a stale ID of zero).
+        if chunk[offset_of!(VoiceIn, in_use)] & 1 == 0 {
+            let slot = renderer
+                .voices
+                .get_mut(index)
+                .ok_or(Error::Rejected("voice index out of range"))?;
+            slot.input.in_use = 0;
+            continue;
         }
-        let slot = &mut renderer.voices[voice.id as usize];
+        let (voice, biquads) = voice_record(chunk, float_voices)?;
+        let slot = renderer
+            .voices
+            .get_mut(voice.id as usize)
+            .ok_or(Error::Rejected("voice id out of range"))?;
         voice::apply(slot, voice)?;
         slot.use_float_biquads = float_voices;
         if float_voices {

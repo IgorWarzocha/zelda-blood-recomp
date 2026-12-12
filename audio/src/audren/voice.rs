@@ -151,14 +151,11 @@ fn reset(voice: &mut ServerVoice) {
 }
 
 pub(super) fn apply(voice: &mut ServerVoice, input: VoiceIn) -> Result<(), crate::Error> {
-    if input.is_new != 0 || input.in_use == 0 {
+    if input.is_new != 0 {
         reset(voice);
     }
     voice.input = input;
     voice.use_float_biquads = false;
-    if input.in_use == 0 {
-        return Ok(());
-    }
     if input.wave_buffer_index as usize >= WAVE_BUFFERS {
         return Err(crate::Error::Rejected("wave buffer index"));
     }
