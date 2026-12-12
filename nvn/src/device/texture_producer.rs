@@ -290,14 +290,14 @@ impl Lane {
                         used.saturating_add(bytes) < limit.saturating_sub(limit / 5)
                     })
             };
-            // Keep permanent compressed ASTC block archives out of DEVICE_LOCAL VRAM
-            // whenever the async texture queue can store them in system memory with
-            // comfortable host headroom; the decoded RGBA8 image still lives in VRAM.
-            archive = plan.encoded != 0
+            // The GPU writes and decodes these blocks. Growing system backing
+            // during streaming can stall unrelated graphics submissions.
+            let local = fits(extra_local);
+            archive = !local
+                && plan.encoded != 0
                 && family != ctx.family
                 && fits(expansion)
                 && host.is_some_and(|bytes| bytes > (4 << 30) + plan.encoded);
-            let local = !archive && fits(extra_local);
             if !local && !archive {
                 let reason = if plan.encoded != 0 {
                     "encoded-local-budget"
