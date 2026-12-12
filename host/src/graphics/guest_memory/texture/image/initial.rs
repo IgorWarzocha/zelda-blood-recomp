@@ -1,144 +1,143 @@
-//! A CPU texture seed owns the same packed bytes the eager path would read.
+//! The image lock owns the original packed contents until installation succeeds.
 use super::*;
 use memory::GuestAddr;
-use std::sync::Mutex;
 
-pub(in crate::graphics::guest_memory::texture) struct CpuSeed {
-    mapped_storage: bool,
-    state: Mutex<SeedState>,
-}
-
-enum SeedState {
-    Packed(Packed),
-    Image(nvn::Surface, bool),
-}
-
-enum Packed {
+pub(super) enum CpuSeed {
     Ram(Vec<u8>),
-    Mapped(nvn::tiling::PackedSeed),
+    Mapped(Box<nvn::tiling::PackedSeed>, bool),
+    Zero,
 }
 
-impl Packed {
-    fn source_len(&self) -> u64 {
-        match self {
-            Self::Ram(bytes) => bytes.len() as u64,
-            Self::Mapped(seed) => seed.bytes().len() as u64,
+const CHUNK: usize = 64 * 1024;
+
+// Keep a zero prefix implicit. A nonzero chunk expands that prefix and
+// captures the remaining suffix without ever rereading a guest byte.
+fn capture_sparse(
+    memory: &memory::AddressSpace,
+    base: u64,
+    len: usize,
+) -> Result<CpuSeed, BootFault> {
+    let size = len as u64;
+    if !memory.readable(GuestAddr::new(base), size) {
+        return Err(BootFault::Memory {
+            detail: memory::Error::Unreadable { addr: base, size },
+        });
+    }
+    let read = |offset: usize, out: &mut [u8]| {
+        memory
+            .read(GuestAddr::new(base + offset as u64), out)
+            .map_err(|detail| BootFault::Memory { detail })
+    };
+    const ZERO: [u8; CHUNK] = [0; CHUNK];
+    let mut scratch = vec![0; CHUNK];
+    for offset in (0..len).step_by(CHUNK) {
+        let n = CHUNK.min(len - offset);
+        read(offset, &mut scratch[..n])?;
+        if scratch[..n] != ZERO[..n] {
+            let mut bytes = vec![0; len];
+            bytes[offset..offset + n].copy_from_slice(&scratch[..n]);
+            read(offset + n, &mut bytes[offset + n..])?;
+            return Ok(CpuSeed::Ram(bytes));
         }
     }
-}
-
-impl CpuSeed {
-    pub(super) fn realize(
-        self: &Arc<Self>,
-        owner: &TextureBinding,
-        device: &nvn::Preparation,
-    ) -> Result<(nvn::Surface, bool), BootFault> {
-        let mut state = self.state.lock().map_err(fault)?;
-        let packed = match &*state {
-            SeedState::Packed(packed) => packed,
-            SeedState::Image(surface, has_storage) => return Ok((surface.clone(), *has_storage)),
-        };
-        let _span = platform::frame_trace::Span::begin(
-            "nvn_prepare_image_seed_producer",
-            format_args!("packed_bytes={}", packed.source_len()),
-        );
-        let (surface, has_storage) = match packed {
-            Packed::Ram(bytes) => {
-                let want_storage = owner.is_storage();
-                let (native, info) = owner.native_texture_with_storage(want_storage)?;
-                (
-                    owner.prepare_initial_surface(device, native, bytes, info)?,
-                    want_storage,
-                )
-            }
-            Packed::Mapped(seed) => (mapped_surface(device, seed)?, self.mapped_storage),
-        };
-        owner.install_surface(&surface)?;
-        *state = SeedState::Image(surface.clone(), has_storage);
-        Ok((surface, has_storage))
-    }
-}
-
-fn mapped_surface(
-    device: &nvn::Preparation,
-    seed: &nvn::tiling::PackedSeed,
-) -> Result<nvn::Surface, BootFault> {
-    if let Some(surface) = device.create_captured_texture_seed(seed).map_err(fault)? {
-        return Ok(surface);
-    }
-    device.prepare_initial_captured_texture(seed).map_err(fault)
+    Ok(CpuSeed::Zero)
 }
 
 impl TextureBinding {
     pub(super) fn capture_cpu(
         &self,
         device: &nvn::Preparation,
-        state: &mut State,
-    ) -> Result<bool, BootFault> {
-        if state.captured.is_some() || state.surface.is_some() {
-            return Ok(true);
-        }
-        let Some(source) = self.owner.pool.source else {
-            return Err(fault("NVN CPU image capture without CPU storage"));
-        };
+        source: u64,
+        native: nvn::TextureInfo,
+        info: layout::FormatInfo,
+        want_storage: bool,
+    ) -> Result<CpuSeed, BootFault> {
         let base = add(source, self.storage - self.owner.pool.address)?;
-        let size = self.layout.size;
-        let want_storage = self.is_storage();
-        let mut reservation = (|| {
-            if self.owner.pool.is_virtual() {
-                return Err("virtual");
-            }
-            let (native, _) = self
-                .native_texture_with_storage(want_storage)
-                .map_err(|_| "geometry")?;
-            device.reserve_packed_texture_seed(
-                native,
-                &self.desc,
-                &self.layout,
-                usize::try_from(size).map_err(|_| "size")?,
-            )
-        })()
-        .map(Some);
+        let len = length(self.layout.size)?;
+        // The pool policy selects a capture strategy, never the contents.
+        let sparse = len >= CHUNK
+            && self.owner.pool.cpu().is_none()
+            && info.block.width == 1
+            && !info.stencil
+            && !info.expand_rgb
+            && info.conversion == layout::Conversion::None
+            && native.samples == 1;
+        let mut reservation = if sparse || self.owner.pool.is_virtual() {
+            None
+        } else {
+            device
+                .reserve_packed_texture_seed(native, &self.desc, &self.layout, len)
+                .ok()
+        };
         let memory = self
             .owner
             .space
             .lock()
             .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+        if sparse {
+            return capture_sparse(&memory, base, len);
+        }
         let addr = GuestAddr::new(base);
-        let len = length(size)?;
-        let mut mapped = None;
-        if let Ok(Some(slot)) = reservation.as_mut().map(Option::take) {
+        if let Some(slot) = reservation.take() {
             match slot.capture(|out| {
                 let bytes = unsafe {
                     std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), out.len())
                 };
                 memory.read(addr, bytes).ok().map(|()| &*bytes)
             }) {
-                Ok(seed) => mapped = Some(seed),
-                Err(slot) => reservation = Ok(Some(slot)),
+                Ok(seed) => return Ok(CpuSeed::Mapped(Box::new(seed), want_storage)),
+                Err(slot) => reservation = Some(slot),
             }
         }
-        let packed = if let Some(mapped) = mapped {
-            Packed::Mapped(mapped)
-        } else {
-            let mut bytes = vec![0; len];
-            memory
-                .read(addr, &mut bytes)
-                .map_err(|detail| BootFault::Memory { detail })?;
-            Packed::Ram(bytes)
-        };
+        let mut bytes = vec![0; len];
+        memory
+            .read(addr, &mut bytes)
+            .map_err(|detail| BootFault::Memory { detail })?;
         drop(memory);
         drop(reservation);
-        state.captured = Some(Arc::new(CpuSeed {
-            mapped_storage: want_storage,
-            state: Mutex::new(SeedState::Packed(packed)),
-        }));
-        Ok(true)
+        Ok(CpuSeed::Ram(bytes))
     }
-}
 
-impl TextureBinding {
-    pub(super) fn prepare_initial_surface(
+    pub(super) fn realize_seed(
+        &self,
+        device: &nvn::Preparation,
+        seed: &CpuSeed,
+        native: nvn::TextureInfo,
+        info: layout::FormatInfo,
+        want_storage: bool,
+    ) -> Result<(nvn::Surface, bool), BootFault> {
+        let _span = platform::frame_trace::Span::begin(
+            "nvn_prepare_image_seed_producer",
+            format_args!("packed_bytes={}", self.layout.size),
+        );
+        let surface = match seed {
+            CpuSeed::Ram(bytes) => self.prepare_initial_surface(device, native, bytes, info)?,
+            CpuSeed::Mapped(seed, storage) => {
+                let surface = match device.create_captured_texture_seed(seed).map_err(fault)? {
+                    Some(surface) => surface,
+                    None => device
+                        .prepare_initial_captured_texture(seed)
+                        .map_err(fault)?,
+                };
+                return Ok((surface, *storage));
+            }
+            CpuSeed::Zero => match device
+                .prepare_initial_zero_texture(native, &self.desc, &self.layout)
+                .map_err(fault)?
+            {
+                Some(surface) => surface,
+                None => self.prepare_initial_surface(
+                    device,
+                    native,
+                    &vec![0; length(self.layout.size)?],
+                    info,
+                )?,
+            },
+        };
+        Ok((surface, want_storage))
+    }
+
+    fn prepare_initial_surface(
         &self,
         device: &nvn::Preparation,
         native: nvn::TextureInfo,

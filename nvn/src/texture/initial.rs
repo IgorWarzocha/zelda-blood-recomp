@@ -5,7 +5,7 @@ use crate::{
     allocation::Span,
     guest_layout::{Layout, TexDesc},
     surface::Image,
-    tiling::{PackedSeed, capture},
+    tiling::{PackedSeed, capture, seed::Geometry},
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ pub(crate) struct Initial {
 }
 
 enum Payload {
+    Zero,
     Astc(crate::astc::InitialSeed),
     Linear {
         source: Span,
@@ -30,6 +31,61 @@ impl Initial {
 }
 
 impl Preparation {
+    /// An exact all-zero packed snapshot. Swizzling and row padding cannot
+    /// change a zero bit, but conversions and encoded formats can.
+    pub fn prepare_initial_zero_texture(
+        &self,
+        info: TextureInfo,
+        desc: &TexDesc,
+        layout: &Layout,
+    ) -> Result<Option<Surface>, Error> {
+        let decline = |reason: &'static str| {
+            platform::frame_trace::event(
+                "nvn_texture_lane_decline",
+                format_args!(
+                    "route=zero-clear reason={reason} format={}",
+                    info.format.as_raw()
+                ),
+            );
+            Ok(None)
+        };
+        // Ordinary scalar/packed color through B10G11R11 and plain depth.
+        // Shared exponents, compressed data and stencil stay on the byte path.
+        if !(1..=vk::Format::B10G11R11_UFLOAT_PACK32.as_raw()).contains(&info.format.as_raw())
+            && !matches!(info.format, vk::Format::D16_UNORM | vk::Format::D32_SFLOAT)
+        {
+            return decline("clear-format");
+        }
+        let geometry = match Geometry::admit(info, desc, layout, layout.size as usize, false)? {
+            Ok(geometry) => geometry,
+            Err(reason) => return decline(reason),
+        };
+        let plan = match geometry.plan()? {
+            Ok(plan) => plan,
+            Err(reason) => return decline(reason),
+        };
+        let ctx = self.context();
+        let surface = ctx.allocate_required("texture-initial-image", || {
+            Image::allocate_initial(ctx, info)
+        })?;
+        surface.arm_initial(Initial {
+            payload: Payload::Zero,
+        });
+        platform::frame_trace::event(
+            "nvn_texture_initial_prepared",
+            format_args!(
+                "image={:x} format={} astc=false bytes={} route=zero-clear packed_bytes={} dense_bytes={} parts={} conversion=false",
+                surface.identity(),
+                info.format.as_raw(),
+                surface.allocation_bytes(),
+                layout.size,
+                plan.dense_bytes,
+                u64::from(info.layers) * u64::from(info.levels),
+            ),
+        );
+        Ok(Some(surface))
+    }
+
     pub fn prepare_initial_packed_texture(
         &self,
         info: TextureInfo,
@@ -108,11 +164,13 @@ impl Payload {
     fn record(&self, surface: &Surface, cmd: vk::CommandBuffer) {
         let image = &surface.0;
         let (stage, access) = match self {
+            Self::Zero => (P::CLEAR, A::TRANSFER_WRITE),
             Self::Astc(decode) => decode.write_scope(),
             Self::Linear { .. } => (P::COPY, A::TRANSFER_WRITE),
         };
         image.barrier(cmd, true, stage, access);
         match self {
+            Self::Zero => image.clear_range(cmd, image.full_range(), &vk::ClearValue::default()),
             Self::Astc(decode) => decode.record(surface, cmd),
             Self::Linear {
                 source, regions, ..

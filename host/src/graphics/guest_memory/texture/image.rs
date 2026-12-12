@@ -4,7 +4,7 @@ use platform::fast_hash::FastHashMap;
 mod detached;
 mod initial;
 mod prepared;
-pub(super) use initial::CpuSeed;
+use initial::CpuSeed;
 pub(in crate::graphics) use prepared::{PreparedTextureView, encode_tic_meta};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -16,8 +16,7 @@ pub(in crate::graphics) enum TextureUsage {
 }
 
 pub(super) struct State {
-    initial: Option<Vec<u8>>,
-    captured: Option<Arc<CpuSeed>>,
+    initial: Option<CpuSeed>,
     surface: Option<nvn::Surface>,
     surface_has_storage: bool,
     storage_surface: Option<nvn::Surface>,
@@ -27,8 +26,7 @@ pub(super) struct State {
 impl State {
     pub fn new(initial: Option<Vec<u8>>) -> Self {
         Self {
-            initial,
-            captured: None,
+            initial: initial.map(CpuSeed::Ram),
             surface: None,
             surface_has_storage: false,
             storage_surface: None,
@@ -295,12 +293,11 @@ impl TextureBinding {
         }
         let want_storage = self.is_storage();
         let (native, info) = self.native_texture_with_storage(want_storage)?;
-        let _ = self.owner.pool.source.is_some()
+        if !complete_overwrite
             && state.initial.is_none()
-            && !complete_overwrite
-            && !self.capture_cpu(device, state)?;
-        if let Some(surface) = &state.surface {
-            return Ok(surface.clone());
+            && let Some(source) = self.owner.pool.source
+        {
+            state.initial = Some(self.capture_cpu(device, source, native, info, want_storage)?);
         }
         let key_witnesses =
             if self.owner.pool.source.is_none() && !complete_overwrite && state.initial.is_none() {
@@ -317,20 +314,15 @@ impl TextureBinding {
             state.surface_has_storage = want_storage;
             return Ok(hit);
         }
-        let (surface, has_storage) = if let Some(captured) = &state.captured {
-            // A later SDK overwrite still follows earlier sampled users of
-            // this checked image. Keep their original CPU contents first.
-            captured.realize(self, device)?
-        } else {
-            let surface = match state.initial.as_deref() {
-                Some(bytes) if !complete_overwrite => {
-                    self.prepare_initial_surface(device, native, bytes, info)?
-                }
-                _ => device.create_texture(native).map_err(fault)?,
-            };
-            self.install_surface(&surface)?;
-            (surface, want_storage)
+        // Only builder data can be superseded here. A capture for an
+        // earlier user survives a failed realization and a later overwrite.
+        let (surface, has_storage) = match &state.initial {
+            Some(seed) if !complete_overwrite || !self.owner.packaged => {
+                self.realize_seed(device, seed, native, info, want_storage)?
+            }
+            _ => (device.create_texture(native).map_err(fault)?, want_storage),
         };
+        self.install_surface(&surface)?;
         if let Some((key, witnesses)) = key_witnesses {
             self.owner
                 .shared
@@ -339,7 +331,6 @@ impl TextureBinding {
                 .install_device(key, witnesses, &surface);
         }
         state.initial = None;
-        state.captured = None;
         state.surface = Some(surface.clone());
         state.surface_has_storage = has_storage;
         Ok(surface)

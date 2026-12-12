@@ -613,27 +613,25 @@ fn upload_initial_pool_ram(
     let mut offset = 0u64;
     while offset < size {
         let len = CHUNK.min(size - offset) as usize;
-        crate::active::with_space(|s| s.read(memory::GuestAddr::new(guest + offset), &mut scratch[..len]))
-            .map_err(|detail| BootFault::Memory { detail })?;
+        crate::active::with_space(|s| {
+            s.read(memory::GuestAddr::new(guest + offset), &mut scratch[..len])
+        })
+        .map_err(|detail| BootFault::Memory { detail })?;
+        const ZERO: [u8; SUBPAGE] = [0; SUBPAGE];
+        let populated = |start: usize| {
+            let end = (start + SUBPAGE).min(len);
+            scratch[start..end] != ZERO[..end - start]
+        };
         let mut cursor = 0usize;
         while cursor < len {
-            while cursor < len {
-                let end = (cursor + SUBPAGE).min(len);
-                if scratch[cursor..end].iter().any(|&b| b != 0) {
-                    break;
-                }
-                cursor = end;
-            }
-            if cursor >= len {
-                break;
+            if !populated(cursor) {
+                cursor += SUBPAGE;
+                continue;
             }
             let run_start = cursor;
-            while cursor < len {
-                let end = (cursor + SUBPAGE).min(len);
-                if !scratch[cursor..end].iter().any(|&b| b != 0) {
-                    break;
-                }
-                cursor = end;
+            cursor = (cursor + SUBPAGE).min(len);
+            while cursor < len && populated(cursor) {
+                cursor = (cursor + SUBPAGE).min(len);
             }
             let slice = native
                 .slice(offset + run_start as u64, (cursor - run_start) as u64)

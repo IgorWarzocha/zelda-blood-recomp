@@ -26,22 +26,29 @@ impl TextureClear {
             vk::AccessFlags2::TRANSFER_WRITE,
             range.aspect_mask(aspects(image.format)),
         );
+        image.clear_range(cmd, range, &self.value);
+    }
+}
+
+impl crate::surface::Image {
+    pub(crate) fn clear_range(
+        &self,
+        cmd: vk::CommandBuffer,
+        range: vk::ImageSubresourceRange,
+        value: &vk::ClearValue,
+    ) {
         let layout = vk::ImageLayout::GENERAL;
         unsafe {
-            if self.region.aspects == vk::ImageAspectFlags::COLOR {
-                image.ctx.vk.cmd_clear_color_image(
-                    cmd,
-                    image.handle,
-                    layout,
-                    &self.value.color,
-                    &[range],
-                );
+            if range.aspect_mask == vk::ImageAspectFlags::COLOR {
+                self.ctx
+                    .vk
+                    .cmd_clear_color_image(cmd, self.handle, layout, &value.color, &[range]);
             } else {
-                image.ctx.vk.cmd_clear_depth_stencil_image(
+                self.ctx.vk.cmd_clear_depth_stencil_image(
                     cmd,
-                    image.handle,
+                    self.handle,
                     layout,
-                    &self.value.depth_stencil,
+                    &value.depth_stencil,
                     &[range],
                 );
             }
