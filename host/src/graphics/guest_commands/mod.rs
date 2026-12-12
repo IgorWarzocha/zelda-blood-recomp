@@ -8,6 +8,9 @@ mod arguments {
         Count(u64, usize),
         Overflow,
         UniformSize,
+        Scalar(&'static str),
+        Counter(&'static str, u64),
+        Predicate(u32, u64),
     }
 
     impl Invalid {
@@ -16,6 +19,11 @@ mod arguments {
                 Self::Count(raw, max) => fault(("invalid NVN entry count", raw, max)),
                 Self::Overflow => fault("NVN address overflow"),
                 Self::UniformSize => fault("NVN uniform buffer exceeds the 64 KiB limit"),
+                Self::Scalar(reason) => fault(reason),
+                Self::Counter(reason, value) => fault((reason, value)),
+                Self::Predicate(compare, address) => {
+                    fault(("invalid render predicate", compare, address))
+                }
             }
         }
     }
@@ -123,6 +131,13 @@ impl ListMap {
     #[inline]
     fn get(&self, handle: u64) -> Option<Arc<RecordedList>> {
         self.shard(handle).0.read().unwrap().get(&handle).cloned()
+    }
+
+    #[inline]
+    fn single(&self, call: &Call<'_>) -> Result<Arc<RecordedList>, BootFault> {
+        let handle = u64::from_le_bytes(call.read_array::<8>(call.cpu.x[2])?);
+        self.get(handle)
+            .ok_or_else(|| fault(("invalid NVN command handle", handle)))
     }
 
     #[inline]
@@ -351,12 +366,8 @@ fn handles_from_map(
         return Ok(smallvec::SmallVec::new());
     }
     if n == 1 {
-        let handle = u64::from_le_bytes(call.read_array::<8>(call.cpu.x[2])?);
-        let list = lists
-            .get(handle)
-            .ok_or_else(|| fault(("invalid NVN command handle", handle)))?;
         let mut out = smallvec::SmallVec::new();
-        out.push(list);
+        out.push(lists.single(call)?);
         return Ok(out);
     }
     with_handle_ids_n(call, n, |ids| {

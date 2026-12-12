@@ -11,18 +11,6 @@ pub(super) struct Condition {
     pub not_equal: bool,
 }
 
-impl Condition {
-    pub fn new(compare: u32, address: u64) -> Result<Self, BootFault> {
-        if compare > 1 || address % 8 != 0 {
-            return Err(fault(("invalid render predicate", compare, address)));
-        }
-        Ok(Self {
-            address,
-            not_equal: compare == 1,
-        })
-    }
-}
-
 mod read {
     //! Read only the fields consumed by a draw, directly from its original owners.
     use super::{Graphics, Range, RateImage, RenderMode, Stream, Targets, TextureBinding};

@@ -9,7 +9,7 @@ use super::{
     effective_buffer,
     events::{self, Action as EventAction},
     fault,
-    graphics::{Condition, RenderMode, Stream},
+    graphics::{RenderMode, Stream},
     sync::SyncPoint,
     texture_copy::Transfer as TextureCopy,
 };
@@ -229,6 +229,14 @@ impl Draft {
         off
     }
 
+    fn link(&mut self, list: Arc<RecordedList>) {
+        self.deferred_addrs
+            .extend(list.deferred_addrs.iter().copied());
+        let idx = self.lists.len() as u32;
+        self.lists.push(list);
+        self.cmds.push(Cmd::CallList(idx));
+    }
+
     fn finish(self, device: DeviceRef, control: Option<u64>) -> RecordedList {
         let mut first_sample_op = 0u8;
         for cmd in &self.cmds {
@@ -290,7 +298,7 @@ impl RecorderOwner {
         &self.state
     }
 
-    pub(super) fn registered(&self) -> bool {
+    pub(in crate::graphics) fn registered(&self) -> bool {
         self.registered.load(Ordering::Acquire)
     }
 
@@ -416,7 +424,7 @@ impl Buffer {
         }
     }
 
-    fn draft(&mut self) -> Result<&mut Draft, BootFault> {
+    pub(super) fn draft(&mut self) -> Result<&mut Draft, BootFault> {
         self.open
             .as_mut()
             .ok_or_else(|| fault("NVN command buffer is not recording"))
@@ -1024,7 +1032,6 @@ impl LocalOp {
             | b"nvnCommandBufferSetStencilValueMask"
             | b"nvnCommandBufferSetStencilMask"
             | b"nvnCommandBufferSetStencilRef"
-            | b"nvnCommandBufferSetRenderEnableConditional"
             | b"nvnCommandBufferShadingRateImagePalette" => O::GraphicsLocal,
             b"nvnCommandBufferBindTexturesDeferred"
             | b"nvnCommandBufferBindImagesDeferred"
@@ -1053,7 +1060,7 @@ pub(in crate::graphics) fn record_local(
     if let Some(operation) = scalar {
         return operation.record(recorder.buffer(call.cpu.x[0])?, call);
     }
-    let x = call.cpu.x;
+    let x = &call.cpu.x;
     let address = x[0];
     match local_op {
         LocalOp::RegisterLocal => {
@@ -1160,6 +1167,18 @@ pub(in crate::graphics) fn record_local(
             return Ok(());
         }
         LocalOp::CallOrCopy => {
+            // A call retains the original list without charging a copy.
+            if x[1] as i32 == 1 && name == "nvnCommandBufferCallCommands" {
+                let list = lists.single(call)?;
+                let buffer = recorder.buffer(address)?;
+                let same_device = buffer.device.same_device(&list.device);
+                let draft = buffer.draft()?;
+                if !same_device {
+                    return Err(fault("NVN called command list belongs to another device"));
+                }
+                draft.link(list);
+                return Ok(());
+            }
             let called = super::handles_from_map(lists, call)?;
             let buffer = recorder.buffer(address)?;
             buffer.draft()?;
@@ -1182,12 +1201,7 @@ pub(in crate::graphics) fn record_local(
                 }
                 let draft = buffer.draft()?;
                 for list in called {
-                    draft
-                        .deferred_addrs
-                        .extend(list.deferred_addrs.iter().copied());
-                    let idx = draft.lists.len() as u32;
-                    draft.lists.push(list);
-                    draft.cmds.push(Cmd::CallList(idx));
+                    draft.link(list);
                 }
             }
             return Ok(());
@@ -1297,7 +1311,8 @@ pub(in crate::graphics) fn record_local(
                 }
                 "nvnCommandBufferAddControlMemory" => {
                     let buffer = recorder.buffer(address)?;
-                    let end = add(x[1], x[2])?;
+                    let (base, size) = (x[1], x[2]);
+                    let end = add(base, size)?;
                     let retired = crate::graphics::native_backend::with_owner_marked(
                         call.cpu,
                         book,
@@ -1306,7 +1321,7 @@ pub(in crate::graphics) fn record_local(
                             state.note_registry(waited);
                             let keys: Vec<_> = state
                                 .control_owners
-                                .range(x[1]..end)
+                                .range(base..end)
                                 .map(|(&key, _)| key)
                                 .collect();
                             let mut retired = Vec::new();
@@ -1321,8 +1336,8 @@ pub(in crate::graphics) fn record_local(
                             Ok(retired)
                         },
                     )?;
-                    buffer.control_base = x[1];
-                    buffer.control_size = x[2];
+                    buffer.control_base = base;
+                    buffer.control_size = size;
                     buffer.control_used = 0;
                     if !retired.is_empty() {
                         offload_drop(retired);
@@ -1373,54 +1388,6 @@ pub(in crate::graphics) fn record_local(
                 return buffer.refill_command(call, 16);
             }
             buffer.charge(16)?;
-            None
-        }
-        "ResetCounter" | "ReportCounter" => {
-            buffer.draft()?;
-            let selector = x[1] as u32;
-            let addr = x[2];
-            let (bytes, cmd) = match op {
-                "ResetCounter" => match selector {
-                    0 | 16 => (16u64, None),
-                    1 => (16, Some(Cmd::CounterSamplesReset)),
-                    _ => {
-                        return Err(fault((
-                            "NVN graphics counter reset is not qualified",
-                            selector,
-                        )));
-                    }
-                },
-                "ReportCounter" => {
-                    if !matches!(selector, 0 | 1 | 16) {
-                        return Err(fault((
-                            "NVN graphics counter report is not qualified",
-                            selector,
-                        )));
-                    }
-                    if addr % 16 != 0 {
-                        return Err(fault(("unaligned NVN timestamp report", addr)));
-                    }
-                    (
-                        24,
-                        Some(if selector == 1 {
-                            Cmd::CounterSamplesReport(addr)
-                        } else {
-                            Cmd::CounterTimestamp {
-                                address: addr,
-                                top: selector == 16,
-                            }
-                        }),
-                    )
-                }
-                _ => unreachable!(),
-            };
-            if !buffer.can_charge(bytes) {
-                return buffer.refill_command(call, bytes);
-            }
-            buffer.charge(bytes)?;
-            if let Some(cmd) = cmd {
-                buffer.push_cmd(cmd)?;
-            }
             None
         }
         "SetTiledCacheAction" | "SetTiledCacheTileSize" => {
@@ -1737,9 +1704,6 @@ fn record_graphics_op(buffer: &mut Buffer, call: &Call<'_>, op: &str) -> Result<
                 f32::from_le_bytes(raw[..4].try_into().unwrap()),
                 f32::from_le_bytes(raw[4..].try_into().unwrap()),
             ])
-        }
-        "SetRenderEnableConditional" => {
-            Cmd::SetRenderMode(RenderMode::Conditional(Condition::new(x[1] as u32, x[2])?))
         }
         "ShadingRateImagePalette" => {
             let (index, word) = super::graphics::Graphics::decode_palette(call)?;

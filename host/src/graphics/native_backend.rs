@@ -1277,6 +1277,15 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
         Owner::Unsupported => return Err(unsupported()),
         _ => {}
     }
+    invoke_device(meta, cpu)
+}
+
+// Queue and resource operations can suspend, take metadata and GPU leases,
+// and run continuations. Keep that frame off local command and ABI calls.
+#[inline(never)]
+fn invoke_device(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    let owner = meta.owner;
+    let name = meta.name;
     // SAFETY: `Owners` heap allocation outlives the active `Boot` frame.
     let device = unsafe { &*active::native_graphics_ptr() };
     match meta.special {

@@ -103,14 +103,16 @@ impl Service {
     /// Ordinary SDK completion establishes the exact original book/address
     /// selection. Retired graphs and replaced strong selections drop here.
     pub(crate) fn refresh(&mut self, address: u64) {
-        let selected = guest_commands::cached_recorder(&self.owners.recorders, address);
-        if let (Some(current), Some(selected)) = (&self.current, &selected)
-            && current.address == address
-            && Arc::ptr_eq(&current.owner, selected)
+        // An owner is tombstoned before its address can be reused. The
+        // integer entry checks that same tombstone under the recorder lock.
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|c| c.address == address && c.owner.registered())
         {
             return;
         }
-        if let Some(owner) = selected {
+        if let Some(owner) = guest_commands::cached_recorder(&self.owners.recorders, address) {
             self.current = Some(Current { address, owner });
         }
         // An unrelated callback does not revoke the last admitted recorder.

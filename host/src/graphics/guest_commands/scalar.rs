@@ -1,9 +1,9 @@
-//! Fast lock-free scalar command decoding shared between `recorder_service`
+//! Allocation-free scalar command decoding shared between `recorder_service`
 //! (without acquiring `owners.gpu`) and the ordinary SDK command recorder.
 use super::{
     BootFault,
+    arguments::{self, Invalid, count},
     capture::{Buffer, Cmd, DeferredKind, RecorderOwner},
-    count,
     graphics::{Condition, RenderMode},
 };
 use crate::graphics::{guest_shaders::Range, native_backend::Call};
@@ -30,6 +30,9 @@ pub(in crate::graphics) enum ScalarOp {
     Image,
     Scissor,
     RenderEnable,
+    Conditional,
+    ResetCounter,
+    ReportCounter,
     RasterDiscard,
     DepthClamp,
     RateViewport,
@@ -54,6 +57,9 @@ impl ScalarOperation {
             b"nvnCommandBufferBindImage" => S::Image,
             b"nvnCommandBufferSetScissor" => S::Scissor,
             b"nvnCommandBufferSetRenderEnable" => S::RenderEnable,
+            b"nvnCommandBufferSetRenderEnableConditional" => S::Conditional,
+            b"nvnCommandBufferResetCounter" => S::ResetCounter,
+            b"nvnCommandBufferReportCounter" => S::ReportCounter,
             b"nvnCommandBufferSetRasterizerDiscard" => S::RasterDiscard,
             b"nvnCommandBufferSetDepthClamp" => S::DepthClamp,
             b"nvnCommandBufferSetShadingRatePaletteMode" => S::RateViewport,
@@ -66,18 +72,28 @@ impl ScalarOperation {
         }))
     }
 
-    pub(super) fn decode(self, x: &[u64; 32]) -> Result<Cmd, BootFault> {
+    fn charge(self) -> u64 {
+        if matches!(self.0, ScalarOp::ReportCounter) {
+            24
+        } else {
+            16
+        }
+    }
+
+    // Declines in the guest FP environment must not allocate a diagnostic.
+    // The ordinary SDK path formats the original fault after restoring host FP.
+    fn decode(self, x: &[u64; 32]) -> Result<Option<Cmd>, Invalid> {
         use ScalarOp as S;
-        Ok(match self.0 {
+        Ok(Some(match self.0 {
             S::Uniform | S::Storage => {
                 let stage = count(x[1], 7)? as u8;
                 let uniform = matches!(self.0, S::Uniform);
                 let limit = if uniform { 18 } else { 16 };
                 let slot = count(x[2], limit)?;
                 if slot == limit {
-                    return Err(super::fault("invalid NVN buffer slot"));
+                    return Err(Invalid::Scalar("invalid NVN buffer slot"));
                 }
-                let range = super::effective_buffer(x[3], x[4], uniform)?;
+                let range = arguments::buffer(x[3], x[4], uniform)?;
                 if uniform {
                     Cmd::BindUniform1 {
                         stage,
@@ -102,7 +118,7 @@ impl ScalarOperation {
                 };
                 let slot = count(x[2], limit)?;
                 if slot == limit {
-                    return Err(super::fault("invalid NVN descriptor slot"));
+                    return Err(Invalid::Scalar("invalid NVN descriptor slot"));
                 }
                 Cmd::BindHandle1 {
                     stage,
@@ -117,6 +133,46 @@ impl ScalarOperation {
             } else {
                 RenderMode::Disabled
             }),
+            S::Conditional => {
+                let (compare, address) = (x[1] as u32, x[2]);
+                if compare > 1 || address % 8 != 0 {
+                    return Err(Invalid::Predicate(compare, address));
+                }
+                Cmd::SetRenderMode(RenderMode::Conditional(Condition {
+                    address,
+                    not_equal: compare == 1,
+                }))
+            }
+            S::ResetCounter => match x[1] as u32 {
+                0 | 16 => return Ok(None),
+                1 => Cmd::CounterSamplesReset,
+                selector => {
+                    return Err(Invalid::Counter(
+                        "NVN graphics counter reset is not qualified",
+                        selector.into(),
+                    ));
+                }
+            },
+            S::ReportCounter => {
+                let (selector, address) = (x[1] as u32, x[2]);
+                if !matches!(selector, 0 | 1 | 16) {
+                    return Err(Invalid::Counter(
+                        "NVN graphics counter report is not qualified",
+                        selector.into(),
+                    ));
+                }
+                if address % 16 != 0 {
+                    return Err(Invalid::Counter("unaligned NVN timestamp report", address));
+                }
+                if selector == 1 {
+                    Cmd::CounterSamplesReport(address)
+                } else {
+                    Cmd::CounterTimestamp {
+                        address,
+                        top: selector == 16,
+                    }
+                }
+            }
             S::RasterDiscard => Cmd::SetRasterDiscard(x[1] as u8 != 0),
             S::DepthClamp => Cmd::SetDepthClamp(x[1] as u8 != 0),
             S::RateViewport => Cmd::SetRateViewport(x[1] as u32 == 1),
@@ -126,17 +182,18 @@ impl ScalarOperation {
             S::PatchSize => {
                 let size = count(x[1], 32)? as u32;
                 if size == 0 {
-                    return Err(super::fault("NVN tessellation patch must contain vertices"));
+                    return Err(Invalid::Scalar(
+                        "NVN tessellation patch must contain vertices",
+                    ));
                 }
                 Cmd::SetPatchSize(size)
             }
             S::Vertex => {
                 let slot = count(x[1], 16)?;
                 if slot == 16 {
-                    return Err(super::fault("invalid NVN vertex buffer slot"));
+                    return Err(Invalid::Scalar("invalid NVN vertex buffer slot"));
                 }
-                x[2].checked_add(x[3])
-                    .ok_or_else(|| super::fault("NVN address overflow"))?;
+                arguments::add(x[2], x[3])?;
                 Cmd::BindVertexBuffer1 {
                     slot: slot as u8,
                     range: Range {
@@ -145,16 +202,30 @@ impl ScalarOperation {
                     },
                 }
             }
-        })
+        }))
     }
 
     pub(super) fn record(self, buffer: &mut Buffer, call: &mut Call<'_>) -> Result<(), BootFault> {
-        let cmd = self.decode(&call.cpu.x)?;
-        if !buffer.can_charge(16) {
-            return buffer.refill_command(call, 16);
+        let bytes = self.charge();
+        // Counter commands require an open draft before decode. The graphics
+        // setter also asks for a refill before inspecting its predicate.
+        if matches!(
+            self.0,
+            ScalarOp::Conditional | ScalarOp::ReportCounter | ScalarOp::ResetCounter
+        ) {
+            buffer.draft()?;
+            if matches!(self.0, ScalarOp::Conditional) && !buffer.can_charge(bytes) {
+                return buffer.refill_command(call, bytes);
+            }
         }
-        buffer.charge(16)?;
-        buffer.push_cmd(cmd)?;
+        let cmd = self.decode(&call.cpu.x).map_err(Invalid::fault)?;
+        if !buffer.can_charge(bytes) {
+            return buffer.refill_command(call, bytes);
+        }
+        buffer.charge(bytes)?;
+        if let Some(cmd) = cmd {
+            buffer.push_cmd(cmd)?;
+        }
         Ok(())
     }
 
@@ -166,7 +237,7 @@ impl ScalarOperation {
         owner: &RecorderOwner,
         x: &[u64; 32],
     ) -> Result<(), Decline> {
-        const BYTES: u64 = 16;
+        let bytes = self.charge();
         let mut recorder = match owner.state().try_lock() {
             Ok(recorder) => recorder,
             Err(TryLockError::WouldBlock | TryLockError::Poisoned(_)) => {
@@ -177,12 +248,12 @@ impl ScalarOperation {
             return Err(Decline::Retired);
         }
         let buffer = recorder.buffer.as_mut().ok_or(Decline::Retired)?;
-        if !buffer.can_charge(BYTES) {
+        if !buffer.can_charge(bytes) {
             return Err(Decline::Capacity);
         }
         let used = buffer
             .command_used
-            .checked_add(BYTES)
+            .checked_add(bytes)
             .ok_or(Decline::Capacity)?;
         let draft = buffer.open.as_mut().ok_or(Decline::Closed)?;
         if draft.cmds.len() == draft.cmds.capacity() {
@@ -190,15 +261,14 @@ impl ScalarOperation {
         }
         let list_bytes = draft
             .command_bytes
-            .checked_add(BYTES)
+            .checked_add(bytes)
             .ok_or(Decline::Capacity)?;
-        let cmd = self.decode(x).map_err(|_| Decline::Arguments)?;
-        draft.cmds.push(cmd);
+        if let Some(cmd) = self.decode(x).map_err(|_| Decline::Arguments)? {
+            draft.cmds.push(cmd);
+        }
         draft.command_bytes = list_bytes;
         buffer.command_used = used;
         recorder.note_local(false, true);
         Ok(())
     }
 }
-
-pub(super) fn _keep_condition_used(_: Condition) {}
