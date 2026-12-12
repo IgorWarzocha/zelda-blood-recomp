@@ -1,5 +1,5 @@
 //! Original sealed callback slots and the receiving callback's current recorder.
-use super::{Owners, SharedDevice, guest_commands};
+use super::{Owners, ProcMeta, SharedDevice, guest_commands, recording};
 use compiled_guest::HostCallSlot;
 use host_cb::{HostRegistry, RegisteredCall};
 use std::sync::Arc;
@@ -9,7 +9,7 @@ pub(crate) use guest_commands::RecorderDecline as Decline;
 pub(super) struct Operations {
     registry: Arc<HostRegistry>,
     slots: Box<[HostCallSlot]>,
-    _recorders: Box<[guest_commands::ScalarOperation]>,
+    procedures: Box<[Option<&'static ProcMeta>]>,
 }
 
 impl Operations {
@@ -24,7 +24,9 @@ impl Operations {
                 recorder: 0,
             })
             .collect();
-        let (mut recorders, mut indices) = (Vec::new(), Vec::new());
+        let mut procedures = vec![None; calls.len()].into_boxed_slice();
+        let mut admitted = 0;
+        let mut scalar = 0;
         let mut candidates = 0;
         let mut policy_declines = 0;
         let mut identity_declines = 0;
@@ -32,7 +34,7 @@ impl Operations {
             // register_procs installs the catalogue's original bare names.
             // The bootstrap's separate prefixed name is not its namespace.
             let name = original.name();
-            let Some(operation) = guest_commands::ScalarOperation::named(name) else {
+            let Some((meta, expected)) = crate::graphics::procs::original_proc(name) else {
                 continue;
             };
             candidates += 1;
@@ -42,37 +44,27 @@ impl Operations {
             }
             // The name chooses a candidate only. The actual immutable callback
             // must be the original SDK procedure, not an observer or redirect.
-            let Some(expected) = crate::graphics::procs::original_callback(name) else {
-                identity_declines += 1;
-                continue;
-            };
             if !std::ptr::fn_addr_eq(original.function(), expected) {
                 identity_declines += 1;
                 continue;
             }
-            indices.push(index);
-            recorders.push(operation);
-        }
-        let recorders = recorders.into_boxed_slice();
-        for (index, operation) in indices.into_iter().zip(recorders.iter()) {
-            slots[index].recorder = std::ptr::from_ref(operation).expose_provenance() as u64;
+            procedures[index] = Some(meta);
+            admitted += 1;
+            if let Some(operation) = &meta.scalar {
+                slots[index].recorder = std::ptr::from_ref(operation).expose_provenance() as u64;
+                scalar += 1;
+            }
         }
         eprintln!(
-            "native.recorder_operations slots={} candidates={candidates} admitted={} policy_declines={policy_declines} identity_declines={identity_declines}",
+            "native.recorder_operations slots={} candidates={candidates} admitted={admitted} scalar={scalar} policy_declines={policy_declines} identity_declines={identity_declines}",
             slots.len(),
-            recorders.len(),
         );
         Self {
             registry,
             slots,
-            _recorders: recorders,
+            procedures,
         }
     }
-}
-
-struct Current {
-    address: u64,
-    owner: Arc<guest_commands::RecorderOwner>,
 }
 
 /// Construct, refresh and drop only while the original host FP environment is
@@ -80,7 +72,7 @@ struct Current {
 pub(crate) struct Service {
     owners: SharedDevice,
     operations: Option<Arc<Operations>>,
-    current: Option<Current>,
+    selection: recording::Selection,
 }
 
 impl Service {
@@ -89,7 +81,7 @@ impl Service {
         Self {
             owners,
             operations,
-            current: None,
+            selection: recording::Selection::default(),
         }
     }
 
@@ -100,24 +92,22 @@ impl Service {
         Arc::ptr_eq(&operations.registry, registry).then(|| operations.clone())
     }
 
-    /// Ordinary SDK completion establishes the exact original book/address
-    /// selection. Retired graphs and replaced strong selections drop here.
-    pub(crate) fn refresh(&mut self, address: u64) {
-        // An owner is tombstoned before its address can be reused. The
-        // integer entry checks that same tombstone under the recorder lock.
-        if self
-            .current
+    // The resolved registration and the procedure row come from the same
+    // sealed table. Only original SDK entries can borrow this selection.
+    #[inline]
+    pub(crate) fn invoke(&mut self, slot: &RegisteredCall, cpu: &mut cpu::Cpu) {
+        let index = (slot.address().get() - host_cb::HOSTFN_BASE.get()) / host_cb::HOSTFN_STRIDE;
+        if let Some(meta) = self
+            .operations
             .as_ref()
-            .is_some_and(|c| c.address == address && c.owner.registered())
+            .and_then(|ops| ops.procedures[index as usize])
         {
-            return;
+            crate::graphics::run(cpu, |cpu| {
+                super::invoke(meta, cpu, &self.owners, &mut self.selection)
+            });
+        } else {
+            slot.invoke(cpu);
         }
-        if let Some(owner) = guest_commands::cached_recorder(&self.owners.recorders, address) {
-            self.current = Some(Current { address, owner });
-        }
-        // An unrelated callback does not revoke the last admitted recorder.
-        // Keep only this original owner; its mutex and tombstone qualify use.
-        // Finalize empties the buffer graph even while this capability survives.
     }
 
     pub(crate) fn slots(&self) -> Option<&[HostCallSlot]> {
@@ -131,16 +121,13 @@ impl Service {
         slot: HostCallSlot,
         cpu: &mut cpu::Cpu,
     ) -> Result<(), Decline> {
-        let current = self.current.as_ref().ok_or(Decline::NoCurrent)?;
-        if current.address != cpu.x[0] {
-            return Err(Decline::DifferentCurrent);
-        }
+        let owner = self.selection.owner(cpu.x[0])?;
         let operation = unsafe {
             *std::ptr::with_exposed_provenance::<guest_commands::ScalarOperation>(
                 slot.recorder as usize,
             )
         };
-        operation.apply(&current.owner, &cpu.x)?;
+        operation.apply(owner, &cpu.x)?;
         // Match dispatch's original logical call and PC. No SDK call is replayed
         // if the post-write scheduler proof expires after this commit.
         let original = unsafe {

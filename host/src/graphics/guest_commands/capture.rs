@@ -18,13 +18,10 @@ use crate::graphics::{
     guest_shaders::{self, Program, Range},
     native_backend::DeviceRef,
 };
-use std::{
-    cell::RefCell,
-    sync::{
-        Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
 };
 
 const COMMAND_MIN: u64 = 512;
@@ -462,45 +459,6 @@ impl Buffer {
             self.callback_data,
         ]
     }
-}
-
-struct Current {
-    book: Weak<Mutex<Recorders>>,
-    address: u64,
-    recorder: Weak<RecorderOwner>,
-}
-
-thread_local! {
-    static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
-}
-
-pub(in crate::graphics) fn cached_recorder(
-    book: &Arc<Mutex<Recorders>>,
-    address: u64,
-) -> Option<Arc<RecorderOwner>> {
-    CURRENT.with(|current| {
-        let current = current.borrow();
-        let current = current.as_ref()?;
-        if current.address != address || current.book.as_ptr() != Arc::as_ptr(book) {
-            return None;
-        }
-        let recorder = current.recorder.upgrade()?;
-        recorder.registered().then_some(recorder)
-    })
-}
-
-pub(in crate::graphics) fn retain_recorder(
-    book: &Arc<Mutex<Recorders>>,
-    address: u64,
-    recorder: &Arc<RecorderOwner>,
-) {
-    CURRENT.with(|current| {
-        *current.borrow_mut() = Some(Current {
-            book: Arc::downgrade(book),
-            address,
-            recorder: Arc::downgrade(recorder),
-        });
-    });
 }
 
 pub(in crate::graphics) fn initialize_native_shared(

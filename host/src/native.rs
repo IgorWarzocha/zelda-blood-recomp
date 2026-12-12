@@ -422,9 +422,8 @@ impl Callbacks {
         } else {
             None
         };
-        let recorder_address = cpu.x[0];
         let called = if let Some(slot) = slot {
-            slot.invoke(cpu);
+            self.recorder.invoke(slot, cpu);
             Ok(())
         } else if let Some(name) = crate::graphics::unimplemented_proc_name(address) {
             eprintln!(
@@ -442,9 +441,6 @@ impl Callbacks {
         } else {
             self.registry.dispatch(cpu).map_err(BootFault::Host)
         };
-        if slot.is_none_or(|slot| slot.name().as_bytes().starts_with(b"nvnCommandBuffer")) {
-            self.recorder.refresh(recorder_address);
-        }
         let resumed = if let Some(thread) = away_thread {
             active::with_kernel(|kernel| {
                 kernel

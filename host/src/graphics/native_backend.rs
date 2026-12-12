@@ -721,30 +721,49 @@ mod recording {
     use crate::fault::BootFault;
     use std::sync::Arc;
 
-    fn select(
-        cpu: &mut cpu::Cpu,
-        owners: &Owners,
-        can_retry: bool,
-    ) -> Result<(Arc<guest_commands::RecorderOwner>, bool), BootFault> {
-        let address = cpu.x[0];
-        if let Some(recorder) = guest_commands::cached_recorder(&owners.recorders, address) {
-            return Ok((recorder, true));
+    /// One receiving callback owns the selection for its exact Owners.
+    /// Finalize tombstones the owner under its lock before address reuse.
+    #[derive(Default)]
+    pub(super) struct Selection(Option<(u64, Arc<guest_commands::RecorderOwner>)>);
+
+    impl Selection {
+        pub(super) fn owner(
+            &self,
+            address: u64,
+        ) -> Result<&Arc<guest_commands::RecorderOwner>, guest_commands::RecorderDecline> {
+            use guest_commands::RecorderDecline as Decline;
+            let (active, owner) = self.0.as_ref().ok_or(Decline::NoCurrent)?;
+            if *active != address {
+                return Err(Decline::DifferentCurrent);
+            }
+            Ok(owner)
         }
-        let recorder = with_owner_marked(
-            cpu,
-            &owners.recorders,
-            "NVN recorder registry",
-            |book, _, waited| book.recorder(address, waited),
-        )?;
-        let _ = can_retry;
-        guest_commands::retain_recorder(&owners.recorders, address, &recorder);
-        Ok((recorder, false))
+
+        fn select(
+            &mut self,
+            cpu: &mut cpu::Cpu,
+            owners: &Owners,
+        ) -> Result<(&Arc<guest_commands::RecorderOwner>, bool), BootFault> {
+            let address = cpu.x[0];
+            let hit = self.owner(address).is_ok_and(|owner| owner.registered());
+            if !hit {
+                let recorder = with_owner_marked(
+                    cpu,
+                    &owners.recorders,
+                    "NVN recorder registry",
+                    |book, _, waited| book.recorder(address, waited),
+                )?;
+                self.0 = Some((address, recorder));
+            }
+            Ok((&self.0.as_ref().unwrap().1, hit))
+        }
     }
 
     pub(super) fn invoke_native(
         cpu: &mut cpu::Cpu,
         owners: &Owners,
         meta: &'static ProcMeta,
+        selection: &mut Selection,
         can_retry: bool,
     ) -> Result<Option<Deferred>, BootFault> {
         if meta.special == SpecialProc::CommandBufferInitialize {
@@ -774,7 +793,7 @@ mod recording {
                 },
                 meta.name,
             )?;
-            let (recorder, hit) = select(cpu, owners, can_retry)?;
+            let (recorder, hit) = selection.select(cpu, owners)?;
             return with_owner_marked(
                 cpu,
                 recorder.state(),
@@ -792,7 +811,7 @@ mod recording {
             );
         }
         if meta.recorder_texture {
-            let (recorder, hit) = select(cpu, owners, can_retry)?;
+            let (recorder, hit) = selection.select(cpu, owners)?;
             return with_owner_marked(
                 cpu,
                 recorder.state(),
@@ -810,7 +829,7 @@ mod recording {
             );
         }
         if meta.recorder_transfer {
-            let (recorder, hit) = select(cpu, owners, can_retry)?;
+            let (recorder, hit) = selection.select(cpu, owners)?;
             return with_owner_marked(
                 cpu,
                 recorder.state(),
@@ -828,7 +847,7 @@ mod recording {
             );
         }
         let event = guest_commands::RecorderEvent::empty();
-        let (recorder, hit) = select(cpu, owners, can_retry)?;
+        let (recorder, hit) = selection.select(cpu, owners)?;
         with_native_owner(
             cpu,
             owners,
@@ -853,6 +872,7 @@ mod recording {
         cpu: &mut cpu::Cpu,
         owners: &Owners,
         meta: &'static ProcMeta,
+        selection: &mut Selection,
         can_retry: bool,
     ) -> Result<Option<Deferred>, BootFault> {
         if meta.special == SpecialProc::DeviceFinalizeCommandHandle {
@@ -869,7 +889,7 @@ mod recording {
             drop(retired);
             return Ok(None);
         }
-        let (recorder, hit) = select(cpu, owners, can_retry)?;
+        let (recorder, hit) = selection.select(cpu, owners)?;
         if meta.recorder_resources {
             let inputs = guest_commands::RecorderResources::capture_shared(
                 &owners.buffers,
@@ -909,7 +929,7 @@ mod recording {
                     state,
                     &owners.recorders,
                     &owners.lists,
-                    &recorder,
+                    recorder,
                     &mut call,
                     meta.name,
                     meta.scalar,
@@ -1168,16 +1188,26 @@ impl Call<'_> {
 
 #[inline]
 pub(super) fn entry(meta: &'static ProcMeta, cpu: *mut cpu::Cpu) {
-    super::run(cpu, |cpu| invoke(meta, cpu));
+    super::run(cpu, |cpu| {
+        // Unresolved, legacy or observed calls do not carry a selection.
+        // SAFETY: the active Boot retains this allocation across reentry.
+        let device = unsafe { &*active::native_graphics_ptr() };
+        invoke(meta, cpu, device, &mut recording::Selection::default())
+    });
 }
 
-pub(super) fn invoke(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+fn invoke(
+    meta: &'static ProcMeta,
+    cpu: &mut cpu::Cpu,
+    device: &Owners,
+    selection: &mut recording::Selection,
+) -> Result<(), BootFault> {
     let result = if platform::frame_trace::active() {
         let _call =
             platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={}", meta.name));
-        invoke_checked(meta, cpu)
+        invoke_checked(meta, cpu, device, selection)
     } else {
-        invoke_checked(meta, cpu)
+        invoke_checked(meta, cpu, device, selection)
     };
     if let Err(error) = result {
         return Err(format_sdk_error(meta.name, cpu, error));
@@ -1201,7 +1231,12 @@ fn format_sdk_error(name: &'static str, cpu: &cpu::Cpu, error: BootFault) -> Boo
     }
 }
 
-fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+fn invoke_checked(
+    meta: &'static ProcMeta,
+    cpu: &mut cpu::Cpu,
+    device: &Owners,
+    selection: &mut recording::Selection,
+) -> Result<(), BootFault> {
     let owner = meta.owner;
     let name = meta.name;
     match owner {
@@ -1221,8 +1256,6 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
                     guest_memory::BufferOp::SetDebugLabel => Ok(()),
                     guest_memory::BufferOp::Finalize => write(cpu.x[0], &[0; 4]),
                     _ => {
-                        // SAFETY: `Owners` heap allocation outlives the active `Boot` frame.
-                        let device = unsafe { &*active::native_graphics_ptr() };
                         let deferred = buffers::invoke_op(cpu, device, op, true)?;
                         debug_assert!(deferred.is_none());
                         Ok(())
@@ -1231,12 +1264,10 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
             }
         }
         Owner::Recorder => {
-            // SAFETY: `Owners` heap allocation outlives the active `Boot` frame.
-            let device = unsafe { &*active::native_graphics_ptr() };
-            let Some(deferred) = recording::invoke(cpu, device, meta, true)? else {
+            let Some(deferred) = recording::invoke(cpu, device, meta, selection, true)? else {
                 return Ok(());
             };
-            return finish_deferred(meta, cpu, device, deferred);
+            return finish_deferred(meta, cpu, device, selection, deferred);
         }
         Owner::StateObject => {
             let Some(op) = meta.state_op else {
@@ -1272,17 +1303,20 @@ fn invoke_checked(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boo
         Owner::Unsupported => return Err(unsupported()),
         _ => {}
     }
-    invoke_device(meta, cpu)
+    invoke_device(meta, cpu, device, selection)
 }
 
 // Queue and resource operations can suspend, take metadata and GPU leases,
 // and run continuations. Keep that frame off local command and ABI calls.
 #[inline(never)]
-fn invoke_device(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+fn invoke_device(
+    meta: &'static ProcMeta,
+    cpu: &mut cpu::Cpu,
+    device: &Owners,
+    selection: &mut recording::Selection,
+) -> Result<(), BootFault> {
     let owner = meta.owner;
     let name = meta.name;
-    // SAFETY: `Owners` heap allocation outlives the active `Boot` frame.
-    let device = unsafe { &*active::native_graphics_ptr() };
     match meta.special {
         SpecialProc::QueueSubmitCommands => {
             let address = cpu.x[0];
@@ -1406,7 +1440,7 @@ fn invoke_device(meta: &'static ProcMeta, cpu: &mut cpu::Cpu) -> Result<(), Boot
                 })?,
             }
         } else if matches!(owner, Owner::NativeRecorder) {
-            recording::invoke_native(cpu, device, meta, !retry)?
+            recording::invoke_native(cpu, device, meta, selection, !retry)?
         } else if matches!(owner, Owner::TextureObject) {
             textures::invoke(cpu, device, name, !retry)?
         } else if matches!(owner, Owner::DescriptorPool) {
@@ -1433,13 +1467,14 @@ fn finish_deferred(
     meta: &'static ProcMeta,
     cpu: &mut cpu::Cpu,
     device: &Owners,
+    selection: &mut recording::Selection,
     mut deferred: Deferred,
 ) -> Result<(), BootFault> {
     loop {
         if !run_deferred(cpu, Some(deferred))? {
             return Ok(());
         }
-        match recording::invoke(cpu, device, meta, false)? {
+        match recording::invoke(cpu, device, meta, selection, false)? {
             None => return Ok(()),
             Some(next) => deferred = next,
         }

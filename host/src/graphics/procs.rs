@@ -57,7 +57,8 @@ pub(crate) fn unimplemented_proc_name(address: u64) -> Option<String> {
 
 pub(crate) fn register_procs(registry: &host_cb::HostRegistry) -> Result<Procedures, BootFault> {
     let mut table = BTreeMap::new();
-    for &(name, function) in PROCEDURES {
+    for &(meta, function) in PROCEDURES {
+        let name = meta.name;
         let address = registry
             .register(name, function)
             .map_err(BootFault::Host)?
@@ -74,10 +75,13 @@ pub(crate) fn register_procs(registry: &host_cb::HostRegistry) -> Result<Procedu
     Ok(table)
 }
 
-pub(super) fn original_callback(name: &str) -> Option<cpu::GuestFn> {
+pub(super) fn original_proc(
+    name: &str,
+) -> Option<(&'static native_backend::ProcMeta, cpu::GuestFn)> {
     PROCEDURES
         .iter()
-        .find_map(|(n, f)| (*n == name).then_some(*f))
+        .copied()
+        .find(|(meta, _)| meta.name == name)
 }
 
 macro_rules! procedures {
@@ -87,7 +91,9 @@ macro_rules! procedures {
                 native_backend::entry(&META, cpu);
             })*
             // Registration and recorder admission must read the same callback identities.
-            static PROCEDURES: &[(&str, cpu::GuestFn)] = &[$((stringify!($name), $name)),*];
+            static PROCEDURES: &[(&native_backend::ProcMeta, cpu::GuestFn)] = &[
+                $((&native_backend::proc_meta(stringify!($name)), $name)),*
+            ];
     };
 }
 

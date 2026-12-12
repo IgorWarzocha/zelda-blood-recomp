@@ -79,9 +79,8 @@ use super::{
 };
 pub(in crate::graphics) use capture::RecordedList;
 pub(in crate::graphics) use capture::{
-    LocalOp, RecorderEvent, RecorderOwner, RecorderResources, cached_recorder,
-    initialize_native_shared, offload_drop, record_event, record_local, record_native,
-    retain_recorder,
+    LocalOp, RecorderEvent, RecorderOwner, RecorderResources, initialize_native_shared,
+    offload_drop, record_event, record_local, record_native,
 };
 pub(in crate::graphics) use events::{SharedEvents, try_fast_event};
 pub(in crate::graphics) use queue::{PresentInbox, enqueue_submit, submit_shared};
