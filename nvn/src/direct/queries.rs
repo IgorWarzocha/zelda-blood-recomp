@@ -418,7 +418,8 @@ impl DirectQueries {
         ticks.0.clear();
 
         // Synchronize deduplicated counters & coalesced guest destination spans in one barrier batch.
-        {
+        let bytes = {
+            let single = self.destinations.len() == 1;
             let mut coalesced_dsts: SmallVec<[Span; 8]> = SmallVec::new();
             for (buffer, ranges) in self.destinations.drain(..) {
                 for (start, end) in ranges.into_iter() {
@@ -443,7 +444,12 @@ impl DirectQueries {
                     add(dst, dst_scope);
                 }
             });
-        }
+            if single {
+                coalesced_dsts.iter().map(|span| span.len).sum()
+            } else {
+                report_bytes(&coalesced_dsts)
+            }
+        };
 
         let words = self.table.len();
         let row_count = words / ROW;
@@ -451,7 +457,7 @@ impl DirectQueries {
             self.table[fixup] += words as u64;
         }
         self.table.append(&mut self.pointers);
-        append_cohort_directory(&mut self.table, row_count);
+        let groups = append_cohort_directory(&mut self.table, row_count, bytes);
 
         let table_span = engine.report_data(&self.table)?;
         self.table.clear();
@@ -459,69 +465,100 @@ impl DirectQueries {
             cmd,
             table_span.buffer.address + table_span.offset,
             row_count as u32,
+            groups,
         );
         self.report_buffers.push(table_span.buffer);
         Ok(true)
     }
 }
 
-/// Append a 32-lane parallel cohort directory at `words[7]` when all phases
-/// start from a counter reset (or contain only timestamps) and all counter and
-/// destination spans are mutually disjoint.
-fn append_cohort_directory(words: &mut Vec<u64>, count: usize) {
-    const DIRECTORY: usize = 7;
-    if count < 2 {
-        return;
+// Samples owns a private allocation per counter. Reports are 16 bytes
+// each: if their exact union is shorter, writes overlap and must stay in
+// issue order. Distinct imported buffers can alias the same shared pages.
+fn report_bytes(spans: &[Span]) -> u64 {
+    let mut imported = Ranges::default();
+    let mut bytes = 0;
+    for span in spans {
+        if span.buffer.memory.is_host_imported() {
+            let base = span.buffer.raw_host.expect("imported pool is mapped") as u64;
+            let start = base + span.offset;
+            imported.insert(start, start + span.len);
+        } else {
+            bytes += span.len;
+        }
     }
-    let mut phases: SmallVec<[(usize, u64); 16]> = SmallVec::new();
-    let mut report_words: SmallVec<[usize; 64]> = SmallVec::new();
-    let mut last: SmallVec<[(u64, usize); 8]> = SmallVec::new();
-    for (row, step) in words[..count * ROW].chunks_exact(ROW).enumerate() {
+    bytes + imported.ranges().map(|r| r.end - r.start).sum::<u64>()
+}
+
+// Each reset starts an independent phase. A cut may leave reports of
+// the old total before the first reset. Give those rows to the same
+// invocation that publishes this counter's final phase: no other lane
+// reads or writes the counter. Interleaved owners stay on the ordered path.
+fn append_cohort_directory(words: &mut Vec<u64>, count: usize, bytes: u64) -> u32 {
+    if bytes < 32 {
+        return 1;
+    }
+    let rows = words[..count * ROW].chunks_exact(ROW);
+    let mut prefix = 0;
+    let mut carried = None;
+    for step in rows.clone().take_while(|step| step[0] != 0) {
+        if step[0] == 3 && *carried.get_or_insert(step[1]) != step[1] {
+            return 1;
+        }
+        prefix += 1;
+    }
+    if carried.is_none() {
+        prefix = 0;
+    }
+
+    let mut starts: SmallVec<[usize; 16]> = SmallVec::with_capacity(count);
+    let mut last: SmallVec<[(u64, usize); 2]> = SmallVec::new();
+    let mut active = None;
+    let mut reports = prefix;
+    for (row, step) in rows.enumerate().skip(prefix) {
         let counter = step[1];
         match step[0] {
             0 => {
-                phases.push((row, counter));
+                active = Some(counter);
+                let lane = starts.len();
+                starts.push(row);
                 match last.iter_mut().find(|(address, _)| *address == counter) {
-                    Some((_, phase)) => *phase = phases.len() - 1,
-                    None => last.push((counter, phases.len() - 1)),
+                    Some((_, phase)) => *phase = lane,
+                    None => last.push((counter, lane)),
                 }
             }
             2 => {
-                if phases.last().is_none_or(|&(_, owner)| owner == 0) {
-                    phases.push((row, 0));
+                if active.is_none() {
+                    starts.push(row);
                 }
+                reports += 1;
             }
-            1 | 3 if phases.last().is_some_and(|&(_, owner)| owner == counter) => {}
-            _ => return,
-        }
-        if step[2] != 0 {
-            report_words.push(row * ROW + 2);
+            3 if active == Some(counter) => reports += 1,
+            _ => return 1,
         }
     }
-    if phases.len() < 2 || report_words.len() < 2 {
-        return;
+    let lanes = starts.len();
+    if lanes < 2 || bytes != reports as u64 * 16 {
+        return 1;
     }
-    let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(last.len() + report_words.len());
-    for &(address, _) in &last {
-        ranges.push((address, address + 8));
+    if let Some(address) = carried
+        && !last.iter().any(|&(counter, _)| counter == address)
+    {
+        return 1;
     }
-    for &word in &report_words {
-        let address = words[word];
-        ranges.push((address, address + 16));
-    }
-    ranges.sort_unstable();
-    if !ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0) {
-        return;
-    }
+
+    // Each u64: first:16, end:16, publish:1, leading row count:31.
     let directory = words.len();
-    let lanes = phases.len();
-    let mut publish: SmallVec<[bool; 16]> = smallvec::smallvec![false; lanes];
-    for &(_, phase) in &last {
-        publish[phase] = true;
+    for (lane, &first) in starts.iter().enumerate() {
+        let end = starts.get(lane + 1).copied().unwrap_or(count);
+        words.push(first as u64 | (end as u64) << 16);
     }
-    for (lane, &(first, _)) in phases.iter().enumerate() {
-        let end = phases.get(lane + 1).map_or(count, |&(row, _)| row);
-        words.push(first as u64 | (end as u64) << 16 | u64::from(publish[lane]) << 32);
+    for (counter, lane) in last {
+        words[directory + lane] |= 1 << 32;
+        if carried == Some(counter) {
+            words[directory + lane] |= (prefix as u64) << 33;
+        }
     }
-    words[DIRECTORY] = directory as u64 | (lanes as u64) << 32;
+    words[7] = directory as u64 | (lanes as u64) << 32;
+    (lanes as u32).div_ceil(32)
 }

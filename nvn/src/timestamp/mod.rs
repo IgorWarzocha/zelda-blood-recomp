@@ -76,7 +76,7 @@ impl Engine {
     pub(crate) fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
         let push = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .size(24)];
+            .size(16)];
         let layout = unsafe {
             ctx.vk.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
@@ -129,13 +129,14 @@ impl Engine {
         self.reports.capture(&self.ctx, bytes)
     }
 
-    pub(crate) fn report_commands_address(&self, cmd: vk::CommandBuffer, address: u64, count: u32) {
-        self.commands(cmd, &[address, u64::from(count), 0]);
-    }
-
-    fn commands(&self, cmd: vk::CommandBuffer, words: &[u64]) {
-        // The shared pipeline accepts the original fixed counter/result
-        // addresses directly or the existing table and its dynamic patches.
+    pub(crate) fn report_commands_address(
+        &self,
+        cmd: vk::CommandBuffer,
+        address: u64,
+        count: u32,
+        groups: u32,
+    ) {
+        let words = &[address, u64::from(count)];
         let push = unsafe {
             std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words))
         };
@@ -150,7 +151,7 @@ impl Engine {
                 0,
                 push,
             );
-            self.ctx.vk.cmd_dispatch(cmd, 1, 1, 1);
+            self.ctx.vk.cmd_dispatch(cmd, groups, 1, 1);
         }
     }
 }
