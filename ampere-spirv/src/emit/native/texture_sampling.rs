@@ -44,6 +44,25 @@ impl Gen {
             .cloned()
             .collect();
         candidates.sort_by_key(|i| i.binding.depth);
+        // Runtime TIC tags do not distinguish depth. For ordinary TEX the
+        // same float slice therefore wins or misses identically on both
+        // arms. Keep the first match and any intervening integer choice.
+        if ordinary
+            && !use_.comparison
+            && let [sampler] = n.samplers.as_slice()
+            && sampler.lookup.runtime()
+            && let [first, .., last] = candidates.as_slice()
+            && first.lookup.runtime()
+            && last.lookup.runtime()
+            && !first.binding.depth
+            && last.binding.depth
+            && first.binding.component == Scalar::Float
+            && last.binding.component == Scalar::Float
+            && first.binding.shape == last.binding.shape
+            && first.binding.arrayed == last.binding.arrayed
+        {
+            candidates.pop();
+        }
         let samplers = if candidates.is_empty() {
             Vec::new()
         } else {
