@@ -65,8 +65,6 @@ pub(super) fn function(
             .chain(projection_fields.into_iter().flat_map(|(_, writes)| writes))
             .collect();
     }
-    let entries = procedure.map_or(&[][..], Procedure::entries);
-    let compares = (!continuations.has_special()).then(|| super::compare::incoming(insns, entries));
     let incoming = |pc: u64| {
         plan.as_ref()
             .map_or(conservative, |plan| plan.incoming[&pc])
@@ -170,11 +168,6 @@ pub(super) fn function(
         e.b.set_srcloc(ir::SourceLoc::new(
             (*pc - insns.first_key_value().unwrap().0) as u32,
         ));
-        e.cmp_kind = compares
-            .as_ref()
-            .and_then(|states| states.get(pc))
-            .copied()
-            .flatten();
         if let Some(replacements) = patches.get(pc) {
             let on = e.b.create_block();
             let off = e.b.create_block();

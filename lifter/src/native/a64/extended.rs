@@ -72,18 +72,11 @@ fn simd_immediate(w: u32) -> Option<Vec<Stmt>> {
             c(imm)
         }
     };
-    Some(vec![
-        Stmt::SetV {
-            reg: d as u8,
-            hi: false,
-            value: half(false),
-        },
-        Stmt::SetV {
-            reg: d as u8,
-            hi: true,
-            value: if q == 0 { c(0) } else { half(true) },
-        },
-    ])
+    Some(vec![Stmt::SetV {
+        reg: d as u8,
+        lo: half(false),
+        hi: if q == 0 { c(0) } else { half(true) },
+    }])
 }
 
 fn system(w: u32) -> Option<Vec<Stmt>> {

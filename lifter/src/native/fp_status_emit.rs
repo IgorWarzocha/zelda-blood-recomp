@@ -32,19 +32,21 @@ impl Emitter<'_, '_> {
         } else {
             self.fp_compare_flags(plan)
         };
-        self.cmp_kind = None;
         self.store_cpu(offset_of!(cpu::Cpu, nzcv), result);
     }
 
     fn fp_compare_flags(&mut self, p: Compare) -> Value {
-        let left = self.fp_compare_operand(p.n, p.wide);
-        let right = if let Some(reg) = p.m {
-            self.fp_compare_operand(reg, p.wide)
-        } else if p.wide {
-            self.b.ins().f64const(0.0)
-        } else {
-            self.b.ins().f32const(0.0)
+        let left = self.load_cpu(vector_offset(p.n, false));
+        let right = match p.m {
+            Some(m) => self.load_cpu(vector_offset(m, false)),
+            None => self.iconst(0),
         };
+        if p.conditional.is_none() {
+            self.b.def_var(self.cmp[0], left);
+            self.b.def_var(self.cmp[1], right);
+        }
+        let left = self.fp_scalar(left, p.wide);
+        let right = self.fp_scalar(right, p.wide);
         // No conversion or exception on the untaken FCCMP arm. Scalar
         // ordered/unordered predicates preserve quiet UCOMI behaviour;
         // DAZ implements architectural FZ on this worker.
@@ -62,8 +64,7 @@ impl Emitter<'_, '_> {
         self.b.ins().select(lt, n, ge_or_un)
     }
 
-    fn fp_compare_operand(&mut self, reg: u8, wide: bool) -> Value {
-        let bits = self.load_cpu(vector_offset(reg, false));
+    pub(super) fn fp_scalar(&mut self, bits: Value, wide: bool) -> Value {
         if wide {
             self.little_bitcast(F64, bits)
         } else {
@@ -77,7 +78,8 @@ impl Emitter<'_, '_> {
         let value = if p.count == 1 {
             // An XZR destination discards all bits but the original conversion
             // can still raise masked status, which is not exposed to guest FPSR.
-            let input = self.fp_compare_operand(p.source, p.source_wide);
+            let bits = self.load_cpu(vector_offset(p.source, false));
+            let input = self.fp_scalar(bits, p.source_wide);
             self.fp_saturating_cast(p, ty, input)
         } else {
             let values = self.vector_i64(p.source, p.uses_high());

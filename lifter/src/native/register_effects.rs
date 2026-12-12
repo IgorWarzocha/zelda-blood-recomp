@@ -26,11 +26,15 @@ pub(super) fn read_fields(stmt: &Stmt) -> CpuFields {
         | Stmt::SetSp(e)
         | Stmt::SetNzcv(e)
         | Stmt::SetSysReg(_, e)
-        | Stmt::SetV { value: e, .. }
+        | Stmt::SetVHalf { value: e, .. }
         | Stmt::JumpIf(e, _)
         | Stmt::JumpIndirect(e)
         | Stmt::CallIndirect(e)
         | Stmt::Return(e) => reads(e, &mut used),
+        Stmt::SetV { lo, hi, .. } => {
+            reads(lo, &mut used);
+            reads(hi, &mut used);
+        }
         Stmt::Store { addr, value, .. } | Stmt::AtomicStore { addr, value, .. } => {
             reads(addr, &mut used);
             reads(value, &mut used);
@@ -139,11 +143,11 @@ pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
         Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
         Stmt::SetNzcv(_) | Stmt::FpCompare(_) => Some(offset_of!(cpu::Cpu, nzcv)),
         Stmt::SetSysReg(reg, _) => Some(tls_offset(*reg)),
-        Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
+        Stmt::SetVHalf { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
         Stmt::VectorLaneCopy {
             dst, d_index, size, ..
         } => Some(vector_offset(*dst, (u16::from(*d_index) << *size) >= 8)),
-        Stmt::SetPackedV { reg, .. } => Some(vector_offset(*reg, true)),
+        Stmt::SetV { reg, .. } | Stmt::SetPackedV { reg, .. } => Some(vector_offset(*reg, true)),
         Stmt::FpToInt(plan) => match plan.destination {
             Destination::General(n) if n != 31 => {
                 Some(offset_of!(cpu::Cpu, x) + usize::from(n) * 8)
@@ -156,7 +160,9 @@ pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
     primary
         .into_iter()
         .chain(match stmt {
-            Stmt::SetPackedV { reg, upper: false } => Some(vector_offset(*reg, false)),
+            Stmt::SetV { reg, .. } | Stmt::SetPackedV { reg, upper: false } => {
+                Some(vector_offset(*reg, false))
+            }
             Stmt::FpToInt(plan) => match plan.destination {
                 Destination::Vector(n) => Some(vector_offset(n, false)),
                 _ => None,

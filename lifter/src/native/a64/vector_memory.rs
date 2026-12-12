@@ -121,29 +121,17 @@ pub(in crate::native) fn lift(pc: u64, word: u32) -> Option<Insn> {
 // Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../../LICENSE-Kirikae.
 fn load_v(out: &mut Vec<Stmt>, rt: u32, bytes: u8, addr: Expr) {
-    if bytes == 16 {
-        out.push(Stmt::SetV {
-            reg: rt as u8,
-            hi: false,
-            value: load(8, addr.clone()),
-        });
-        out.push(Stmt::SetV {
-            reg: rt as u8,
-            hi: true,
-            value: load(8, op2(Op::Add, addr, c(8))),
-        });
+    let (lo, hi) = if bytes == 16 {
+        // Keep the two original faultable accesses, not a wider host load.
+        (load(8, addr.clone()), load(8, op2(Op::Add, addr, c(8))))
     } else {
-        out.push(Stmt::SetV {
-            reg: rt as u8,
-            hi: false,
-            value: load(bytes, addr),
-        });
-        out.push(Stmt::SetV {
-            reg: rt as u8,
-            hi: true,
-            value: c(0),
-        });
-    }
+        (load(bytes, addr), c(0))
+    };
+    out.push(Stmt::SetV {
+        reg: rt as u8,
+        lo,
+        hi,
+    });
 }
 
 fn store_v(out: &mut Vec<Stmt>, rt: u32, bytes: u8, addr: Expr) {

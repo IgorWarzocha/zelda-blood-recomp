@@ -19,18 +19,11 @@ pub(in crate::native) fn lift(pc: u64, word: u32) -> Option<Insn> {
 }
 
 fn output(d: u32, lo: Expr, hi: Expr) -> Vec<Stmt> {
-    vec![
-        Stmt::SetV {
-            reg: d as u8,
-            hi: false,
-            value: lo,
-        },
-        Stmt::SetV {
-            reg: d as u8,
-            hi: true,
-            value: hi,
-        },
-    ]
+    vec![Stmt::SetV {
+        reg: d as u8,
+        lo,
+        hi,
+    }]
 }
 
 fn extract(n: u32, size: u32, lane: u32) -> Expr {
@@ -185,7 +178,7 @@ fn advsimd(w: u32, kind: Kind) -> Option<Vec<Stmt>> {
                     op2(Op::Lsl64, src, c(shift.into())),
                 )
             };
-            vec![Stmt::SetV {
+            vec![Stmt::SetVHalf {
                 reg: d as u8,
                 hi,
                 value,
@@ -237,20 +230,15 @@ pub(super) fn fmov(w: u32) -> Option<Vec<Stmt>> {
         // GPR 31 is ZR, while vector 31 is an ordinary vector register.
         let value = if high { vhi(source) } else { vlo(source) };
         wz(&mut out, destination, width(value, sf));
-    } else {
-        out.push(Stmt::SetV {
+    } else if high {
+        // FMOV to D[1] preserves D[0].
+        out.push(Stmt::SetVHalf {
             reg: destination as u8,
-            hi: high,
-            value: width(rz(source), sf),
+            hi: true,
+            value: rz(source),
         });
-        if !high {
-            // Scalar writes clear the rest of V; a D[1] write preserves D[0].
-            out.push(Stmt::SetV {
-                reg: destination as u8,
-                hi: true,
-                value: c(0),
-            });
-        }
+    } else {
+        return Some(output(destination, width(rz(source), sf), c(0)));
     }
     Some(out)
 }

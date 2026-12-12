@@ -1,22 +1,29 @@
-//! Keep CMP and guarded CCMP operands across native CFG joins. Packed NZCV remains the
+//! Keep CMP, CCMP and FCMP operands across native CFG joins. Packed NZCV remains the
 //! architectural value for publication and for consumers without a proof.
-use super::a64::{
-    ir::{Control, Expr, Insn, Stmt},
-    ops::Op,
-};
+use super::a64::{ir::Expr, ops::Op};
 use super::emit::{Emitter, Temps};
-use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC};
-use std::collections::{BTreeMap, VecDeque};
+use cranelift_codegen::ir::{
+    InstBuilder, Value,
+    condcodes::{FloatCC, IntCC},
+};
 use std::mem::offset_of;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Kind {
-    narrow: bool,
-    fallback: Option<u8>,
+pub(super) enum Kind {
+    Integer { narrow: bool, fallback: Option<u8> },
+    Float { wide: bool },
+}
+
+pub(super) fn integer(expr: &Expr) -> Option<Kind> {
+    definition(expr).map(|d| Kind::Integer {
+        narrow: d.narrow,
+        fallback: d.fallback,
+    })
 }
 
 struct Definition<'a> {
-    kind: Kind,
+    narrow: bool,
+    fallback: Option<u8>,
     a: &'a Expr,
     b: &'a Expr,
     guard: Option<&'a Expr>,
@@ -59,10 +66,8 @@ fn definition(expr: &Expr) -> Option<Definition<'_>> {
         return None;
     }
     Some(Definition {
-        kind: Kind {
-            narrow: *op == Op::FlagsAdd32,
-            fallback,
-        },
+        narrow: *op == Op::FlagsAdd32,
+        fallback,
         a,
         b,
         guard,
@@ -80,37 +85,42 @@ impl Emitter<'_, '_> {
                 let b = self.expr(d.b, temps);
                 self.b.def_var(self.cmp[0], a);
                 self.b.def_var(self.cmp[1], b);
-                let packed = self.flags_sub(a, b, d.kind.narrow);
-                self.cmp_kind = Some(d.kind);
+                let packed = self.flags_sub(a, b, d.narrow);
                 if let Some(guard) = guard {
                     self.b.def_var(self.cmp[2], guard);
-                    let fallback = self.iconst(u64::from(d.kind.fallback.unwrap()) << 28);
+                    let fallback = self.iconst(u64::from(d.fallback.unwrap()) << 28);
                     self.b.ins().select(guard, packed, fallback)
                 } else {
                     packed
                 }
             }
-            None => {
-                let flags = self.expr(expr, temps);
-                self.cmp_kind = None;
-                flags
-            }
+            None => self.expr(expr, temps),
         };
         self.store_cpu(offset_of!(cpu::Cpu, nzcv), packed);
     }
 
     pub(super) fn comparison_condition(&mut self, cc: u64) -> Option<Value> {
         let kind = self.cmp_kind?;
-        let (code, cond) = condition(cc)?;
         let mut a = self.b.use_var(self.cmp[0]);
         let mut b = self.b.use_var(self.cmp[1]);
-        if kind.narrow {
+        let (narrow, fallback) = match kind {
+            Kind::Float { wide } => {
+                let code = float_condition(cc)?;
+                let a = self.fp_scalar(a, wide);
+                let b = self.fp_scalar(b, wide);
+                let pred = self.b.ins().fcmp(code, a, b);
+                return Some(self.bool64(pred));
+            }
+            Kind::Integer { narrow, fallback } => (narrow, fallback),
+        };
+        let (code, cond) = condition(cc)?;
+        if narrow {
             a = self.r32(a);
             b = self.r32(b);
         }
         let pred = self.b.ins().icmp(code, a, b);
         let pred = self.bool64(pred);
-        Some(if let Some(literal) = kind.fallback {
+        Some(if let Some(literal) = fallback {
             let guard = self.b.use_var(self.cmp[2]);
             if cond.eval_packed(u64::from(literal) << 28) {
                 let skipped = self.b.ins().bxor_imm_u(guard, 1);
@@ -124,60 +134,24 @@ impl Emitter<'_, '_> {
     }
 }
 
-// None is packed/unknown; absent entries have no reachable predecessor yet.
-pub(super) fn incoming(
-    insns: &BTreeMap<u64, Insn>,
-    entries: &[u64],
-) -> BTreeMap<u64, Option<Kind>> {
-    let root = [*insns.first_key_value().unwrap().0];
-    let entries = if entries.is_empty() {
-        &root[..]
-    } else {
-        entries
-    };
-    let mut state = entries
-        .iter()
-        .map(|&pc| (pc, None))
-        .collect::<BTreeMap<_, _>>();
-    let mut queue = entries.iter().copied().collect::<VecDeque<_>>();
-    while let Some(pc) = queue.pop_front() {
-        let insn = &insns[&pc];
-        let mut out = state[&pc];
-        for stmt in &insn.stmts {
-            match stmt {
-                Stmt::SetNzcv(e) => out = definition(e).map(|proof| proof.kind),
-                Stmt::FpCompare(_)
-                | Stmt::Call(_)
-                | Stmt::CallIndirect(_)
-                | Stmt::Svc(_)
-                | Stmt::CpuOp(_)
-                | Stmt::Service { .. } => out = None,
-                _ => {}
-            }
-        }
-        let edges = match insn.control() {
-            Control::Jump(t) => [Some(t), None],
-            Control::JumpIf(t) => [Some(t), Some(insn.next())],
-            Control::Fallthrough | Control::Call(_) | Control::CallIndirect => {
-                [Some(insn.next()), None]
-            }
-            _ => [None, None],
-        };
-        for target in edges
-            .into_iter()
-            .flatten()
-            .filter(|t| insns.contains_key(t))
-        {
-            let merged = match state.get(&target) {
-                Some(old) if *old != out => None,
-                _ => out,
-            };
-            if state.insert(target, merged) != Some(merged) {
-                queue.push_back(target);
-            }
-        }
-    }
-    state
+// FCMP yields NZCV = 1000 (LT), 0110 (EQ), 0010 (GT), or 0011 (unordered).
+fn float_condition(cc: u64) -> Option<FloatCC> {
+    use FloatCC::*;
+    Some(match cc {
+        0 => Equal,
+        1 => NotEqual,
+        2 | 5 => UnorderedOrGreaterThanOrEqual,
+        3 | 4 => LessThan,
+        6 => Unordered,
+        7 => Ordered,
+        8 => UnorderedOrGreaterThan,
+        9 => LessThanOrEqual,
+        10 => GreaterThanOrEqual,
+        11 => UnorderedOrLessThan,
+        12 => GreaterThan,
+        13 => UnorderedOrLessThanOrEqual,
+        _ => return None,
+    })
 }
 
 fn condition(cc: u64) -> Option<(IntCC, cpu::Cond)> {

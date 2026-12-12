@@ -1,5 +1,5 @@
 use super::Procedure;
-use super::a64::ir::{Insn, Service, Stmt, Trap};
+use super::a64::ir::{Expr, Insn, Service, Stmt, Trap};
 use super::control::{Continuations, IndirectTargets};
 use super::emit::{Emitter, int_type, user_trap};
 use super::imports::{Runtime, Special};
@@ -48,6 +48,7 @@ impl Lowering<'_> {
         let mut temps = [None; 256];
         let mut packed = None;
         for stmt in &insn.stmts {
+            e.cmp_kind = state.comparison;
             let Access {
                 load,
                 dirty,
@@ -73,7 +74,22 @@ impl Lowering<'_> {
                     let v = e.expr(expr, &temps);
                     e.store_cpu(tls_offset(*reg), v);
                 }
-                Stmt::SetV { reg, hi, value } => {
+                Stmt::SetV { reg, lo, hi } => {
+                    let lo = e.expr(lo, &temps);
+                    if e.registers.is_packed(*reg) {
+                        let mut bits = e.b.ins().scalar_to_vector(types::I64X2, lo);
+                        if !matches!(hi, Expr::Const(0)) {
+                            let hi = e.expr(hi, &temps);
+                            bits = e.b.ins().insertlane(bits, hi, 1);
+                        }
+                        e.registers.write_vector(e.b, *reg, false, bits);
+                    } else {
+                        let hi = e.expr(hi, &temps);
+                        e.store_cpu(vector_offset(*reg, false), lo);
+                        e.store_cpu(vector_offset(*reg, true), hi);
+                    }
+                }
+                Stmt::SetVHalf { reg, hi, value } => {
                     let v = e.expr(value, &temps);
                     e.store_cpu(vector_offset(*reg, *hi), v);
                 }
@@ -155,7 +171,6 @@ impl Lowering<'_> {
                     let word = e.b.ins().iconst(types::I32, i64::from(insn.word));
                     e.b.ins()
                         .call(runtime.as_ref().unwrap().cpu_op, &[e.cpu, id, word]);
-                    e.cmp_kind = None;
                 }
                 Stmt::FpCompare(plan) => e.fp_set_flags(*plan, &temps),
                 Stmt::FpToInt(plan) => e.fp_to_integer(*plan),
@@ -231,7 +246,6 @@ impl Lowering<'_> {
                             value
                         });
                     }
-                    e.cmp_kind = None;
                 }
                 Stmt::Fence => {
                     e.b.ins().fence();

@@ -1,9 +1,11 @@
 //! Keep private Cpu fields in SSA until an actual observer or a mixed join.
 use super::Procedure;
-use super::a64::ir::{Insn, Stmt};
+use super::a64::ir::{Insn, Stmt, SysReg};
+use super::compare;
 use super::control::{self, Continuations};
 use super::register_effects::{read_fields, written_fields};
 use std::collections::{BTreeMap, VecDeque};
+use std::mem::offset_of;
 
 const FIELD_BYTES: usize = 8;
 const FIELD_WORDS: usize = size_of::<cpu::Cpu>().div_ceil(64 * FIELD_BYTES);
@@ -89,6 +91,7 @@ impl FromIterator<usize> for CpuFields {
 pub(super) struct State {
     pub resident: CpuFields,
     pub dirty: CpuFields,
+    pub comparison: Option<compare::Kind>,
 }
 
 pub(super) struct Access {
@@ -113,6 +116,18 @@ impl State {
                 | Stmt::CpuOp(_)
                 | Stmt::Service { .. }
         );
+        match stmt {
+            Stmt::SetNzcv(expr) => self.comparison = compare::integer(expr),
+            Stmt::FpCompare(plan) => {
+                self.comparison = plan
+                    .conditional
+                    .is_none()
+                    .then_some(compare::Kind::Float { wide: plan.wide });
+            }
+            // Replaying FCMP after DAZ changes would compare different operands.
+            Stmt::SetSysReg(SysReg::Fpcr, _) => self.comparison = None,
+            _ => {}
+        }
         if boundary {
             // Even an admitted closed call can take the ordinary dispatch
             // arm. Its continuation starts with memory authoritative.
@@ -129,6 +144,9 @@ impl State {
         Self {
             resident: self.resident.intersection(other.resident),
             dirty: self.dirty.intersection(other.dirty),
+            comparison: self
+                .comparison
+                .filter(|&kind| Some(kind) == other.comparison),
         }
     }
 }
@@ -144,6 +162,11 @@ impl Transfer {
     fn output(&self, incoming: State) -> State {
         let mut result = self.generated;
         if !self.reset {
+            if !result.dirty.contains(offset_of!(cpu::Cpu, nzcv))
+                && !result.dirty.contains(offset_of!(cpu::Cpu, fpcr))
+            {
+                result.comparison = incoming.comparison;
+            }
             result.resident.union(incoming.resident);
             result.dirty.union(incoming.dirty);
         }

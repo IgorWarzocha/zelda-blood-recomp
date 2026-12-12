@@ -26,22 +26,10 @@ struct Source {
 impl Emitter<'_, '_> {
     pub(super) fn fp_arithmetic(&mut self, plan: &Arithmetic, fallback: FuncRef) -> Value {
         let scalar = plan.lanes == 1;
-        let (i, iv, fv, exp, sign) = if plan.wide {
-            (
-                I64,
-                if scalar { I64 } else { I64X2 },
-                if scalar { F64 } else { F64X2 },
-                0x7ff0_0000_0000_0000i64,
-                i64::MIN,
-            )
+        let (i, fv, vector) = if plan.wide {
+            (I64, if scalar { F64 } else { F64X2 }, F64X2)
         } else {
-            (
-                I32,
-                if scalar { I32 } else { I32X4 },
-                if scalar { F32 } else { F32X4 },
-                0x7f80_0000,
-                0x8000_0000,
-            )
+            (I32, if scalar { F32 } else { F32X4 }, F32X4)
         };
         let fpcr = self.load_cpu(tls_offset(SysReg::Fpcr));
         let shape = i64::from(plan.wide) << 8 | i64::from(plan.lanes) << 9;
@@ -55,21 +43,7 @@ impl Emitter<'_, '_> {
                 return self.fp_exact(fallback, fpcr, recipe, &[value]);
             }
         };
-        // The bridge installs x86 MXCSR FTZ+DAZ whenever FPCR.FZ=1, matching
-        // ARM64 subnormal input flushing identically. For Add/Sub/Abd/Sqrt/Recps
-        // and normal-input Max/Min/Maxnm/Minnm, x86 output flushing also matches
-        // bit-for-bit. For Mul/Mulx/Nmul/Madd/Div/Rsqrts, the sole discrepancy
-        // between ARM pre-rounding FZ and x86 post-rounding FTZ occurs when an
-        // exact subnormal rounds up to `min_normal`; a 3-instruction post-check
-        // on `|v| == min_normal` routes that boundary to `slow`.
-        let mode_mask = cpu::FPCR_RM;
-        let mode = self.b.ins().band_imm_u(fpcr, mode_mask as i64);
-        let bad_mode = self.b.ins().icmp_imm_u(IntCC::NotEqual, mode, 0);
-        let lanes = usize::from(plan.lanes);
         let mut args = Vec::new();
-        let mut bad_lanes = None;
-        let mut product_exp = [None; 2];
-        let exp_mask = self.fp_mask(iv, exp);
         for (index, operand) in plan.operands.iter().enumerate() {
             if operand[0].is_none() {
                 break;
@@ -83,72 +57,8 @@ impl Emitter<'_, '_> {
             } else {
                 0
             };
-            let value = self.fp_operand(operand, plan, i, pad);
-            if matches!(op, Fop::Max | Fop::Min | Fop::Maxnm | Fop::Minnm) {
-                // Leave host-flag / signed-zero subnormal comparison behaviour
-                // to the owning helper; normal finite inputs never underflow.
-                let magnitude = self.fp_mask(iv, !sign);
-                let magnitude = self.b.ins().band(value, magnitude);
-                let min_normal = self.fp_mask(iv, if plan.wide { 1 << 52 } else { 1 << 23 });
-                let tiny = self
-                    .b
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThan, magnitude, min_normal);
-                let zero = self.fp_mask(iv, 0);
-                let nonzero = self.b.ins().icmp(IntCC::NotEqual, magnitude, zero);
-                let denormal = self.b.ins().band(tiny, nonzero);
-                bad_lanes = Some(self.merge_fp_reject(bad_lanes, denormal));
-            }
-            let exponent = self.b.ins().band(value, exp_mask);
-            if op == Fop::Rsqrts {
-                product_exp[index] = Some(exponent);
-            }
-            let nonfinite = self.b.ins().icmp(IntCC::Equal, exponent, exp_mask);
-            bad_lanes = Some(self.merge_fp_reject(bad_lanes, nonfinite));
-            args.push(value);
+            args.push(self.fp_operand(operand, plan, i, pad));
         }
-        if op == Fop::Div {
-            let mag = self.fp_mask(iv, !sign);
-            let den = self.b.ins().band(args[1], mag);
-            let zero = self.fp_mask(iv, 0);
-            let invalid = self.b.ins().icmp(IntCC::Equal, den, zero);
-            bad_lanes = Some(self.merge_fp_reject(bad_lanes, invalid));
-        }
-        if op == Fop::Sqrt {
-            // Negative zero is legal, but the exact arm already preserves it.
-            let zero = self.fp_mask(iv, 0);
-            let invalid = self.b.ins().icmp(IntCC::SignedLessThan, args[0], zero);
-            bad_lanes = Some(self.merge_fp_reject(bad_lanes, invalid));
-        }
-        if op == Fop::Rsqrts {
-            // The gradual nearest path first forms a*b+3. Admit only a
-            // product bounded below overflow, before executing that FMA.
-            // Other modes and possible overflow keep the rescaled helper.
-            let [ea, eb] = product_exp.map(Option::unwrap);
-            let bound = if plan.wide {
-                3066u64 << 52
-            } else {
-                378u64 << 23
-            };
-            let bound = self.fp_mask(iv, bound as i64);
-            let sum = self.b.ins().iadd(ea, eb);
-            let too_large = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sum, bound);
-            bad_lanes = Some(self.merge_fp_reject(bad_lanes, too_large));
-        }
-        let bad_lanes = bad_lanes.unwrap();
-        let bad_value = if scalar {
-            bad_lanes
-        } else {
-            self.b.ins().vany_true(bad_lanes)
-        };
-        let reject = self.b.ins().bor(bad_mode, bad_value);
-        let fast = self.b.create_block();
-        let slow = self.b.create_block();
-        let join = self.b.create_block();
-        let result = self.b.append_block_param(join, I64X2);
-        self.b.set_cold_block(slow);
-        self.b.ins().brif(reject, slow, &[], fast, &[]);
-        self.b.switch_to_block(fast);
         let floats: Vec<_> = args
             .iter()
             .map(|&a| self.b.ins().bitcast(fv, MemFlagsData::new(), a))
@@ -180,59 +90,41 @@ impl Emitter<'_, '_> {
                 let step = self.b.ins().fma(a, b, three);
                 self.b.ins().fmul(step, half)
             }
-            Fop::Max | Fop::Maxnm | Fop::Min | Fop::Minnm => {
-                let max = matches!(op, Fop::Max | Fop::Maxnm);
-                let earlier = self.b.ins().fcmp(
-                    if max {
-                        FloatCC::GreaterThan
-                    } else {
-                        FloatCC::LessThan
-                    },
-                    a,
-                    b,
-                );
-                let equal = self.b.ins().fcmp(FloatCC::Equal, a, b);
-                let tied = if max {
-                    self.b.ins().band(args[0], args[1])
-                } else {
-                    self.b.ins().bor(args[0], args[1])
-                };
-                let picked = self.fp_select(earlier, args[0], args[1], scalar);
-                let v = self.fp_select(equal, tied, picked, scalar);
-                self.b.ins().bitcast(fv, MemFlagsData::new(), v)
-            }
+            Fop::Max | Fop::Maxnm => self.b.ins().fmax(a, b),
+            Fop::Min | Fop::Minnm => self.b.ins().fmin(a, b),
         };
-        if matches!(
-            op,
-            Fop::Mul | Fop::Mulx | Fop::Nmul | Fop::Madd | Fop::Div | Fop::Rsqrts
-        ) {
-            let v_bits = self.b.ins().bitcast(iv, MemFlagsData::new(), v);
-            let mag_mask = self.fp_mask(iv, !sign);
-            let mag = self.b.ins().band(v_bits, mag_mask);
-            let min_norm = self.fp_mask(iv, if plan.wide { 1i64 << 52 } else { 1i64 << 23 });
-            let at_boundary = self.b.ins().icmp(IntCC::Equal, mag, min_norm);
-            let any_boundary = if scalar {
-                at_boundary
-            } else {
-                self.b.ins().vany_true(at_boundary)
-            };
-            let ok_block = self.b.create_block();
-            self.b.ins().brif(any_boundary, slow, &[], ok_block, &[]);
-            self.b.switch_to_block(ok_block);
-        }
-        let packed = if scalar {
-            let lo = self.b.ins().bitcast(i, MemFlagsData::new(), v);
-            let lo = if plan.wide { lo } else { self.z64(lo) };
-            self.b.ins().scalar_to_vector(I64X2, lo)
+
+        // The bridge masks host exceptions and installs nearest + guest FZ
+        // (FTZ/DAZ). Guest FPSR is separate. As in cpu::fp_arith, only the
+        // accepted result is observable; redo exceptions from the original bits.
+        let bad = self.fp_reject(op, v, &args);
+        let mode = self.b.ins().band_imm_u(fpcr, cpu::FPCR_RM as i64);
+        let reject = if scalar {
+            let directed = self.b.ins().icmp_imm_u(IntCC::NotEqual, mode, 0);
+            self.b.ins().bor(directed, bad)
         } else {
-            let bits = self.little_bitcast(I64X2, v);
-            if lanes * (if plan.wide { 64 } else { 32 }) == 128 {
-                bits
-            } else {
-                clear_upper(self.b, bits)
-            }
+            // Keep the entire rejection test in SIMD through the branch.
+            let mode = self.b.ins().scalar_to_vector(I64X2, mode);
+            let bad = self.little_bitcast(I64X2, bad);
+            let any = self.b.ins().bor(mode, bad);
+            self.b.ins().vany_true(any)
         };
-        self.b.ins().jump(join, &[packed.into()]);
+        let slow = self.b.create_block();
+        let join = self.b.create_block();
+        let result = self.b.append_block_param(join, I64X2);
+        self.b.set_cold_block(slow);
+        let vector = if scalar {
+            self.b.ins().scalar_to_vector(vector, v)
+        } else {
+            v
+        };
+        let bits = self.little_bitcast(I64X2, vector);
+        let packed = if !plan.wide && plan.lanes == 2 {
+            clear_upper(self.b, bits)
+        } else {
+            bits
+        };
+        self.b.ins().brif(reject, slow, &[], join, &[packed.into()]);
         self.b.switch_to_block(slow);
         let recipe = shape | op as i64;
         let args: Vec<_> = args
@@ -243,6 +135,65 @@ impl Emitter<'_, '_> {
         self.b.ins().jump(join, &[packed.into()]);
         self.b.switch_to_block(join);
         result
+    }
+
+    fn fp_reject(&mut self, op: Fop, v: Value, args: &[Value]) -> Value {
+        let ty = self.b.func.dfg.value_type(v);
+        let min = if ty.lane_type() == F64 {
+            f64::MIN_POSITIVE
+        } else {
+            f64::from(f32::MIN_POSITIVE)
+        };
+        match op {
+            Fop::Mul | Fop::Mulx | Fop::Nmul | Fop::Madd | Fop::Div | Fop::Rsqrts => {
+                // ARM flushes before rounding. A tiny result can round up to
+                // min_normal on x86, so leave that boundary to the helper.
+                let magnitude = self.b.ins().fabs(v);
+                let boundary = self.fp_constant(ty, min);
+                if !ty.is_vector() && op != Fop::Rsqrts {
+                    return self
+                        .b
+                        .ins()
+                        .fcmp(FloatCC::UnorderedOrEqual, magnitude, boundary);
+                }
+                // x64 CLIF has no vector unordered-or-equal predicate.
+                let tiny = self.b.ins().fcmp(FloatCC::Equal, magnitude, boundary);
+                let bad = if op == Fop::Rsqrts {
+                    // The unscaled FMA can overflow before the final halving.
+                    // The exact path can instead halve one input first.
+                    let inf = self.fp_constant(ty, f64::INFINITY);
+                    self.b
+                        .ins()
+                        .fcmp(FloatCC::UnorderedOrGreaterThanOrEqual, magnitude, inf)
+                } else {
+                    self.b.ins().fcmp(FloatCC::Unordered, v, v)
+                };
+                self.b.ins().bor(tiny, bad)
+            }
+            Fop::Max | Fop::Maxnm | Fop::Min | Fop::Minnm => {
+                // CLIF min/max propagate NaN and handle signed zero. Keep
+                // subnormal inputs in the helper: a tie can use raw bits
+                // that DAZ interpreted as zero but did not overwrite.
+                let mut bad = self.b.ins().fcmp(FloatCC::Unordered, v, v);
+                let iv = self.b.func.dfg.value_type(args[0]);
+                let limit = if iv.lane_type() == I64 {
+                    1 << 52
+                } else {
+                    1 << 23
+                };
+                let limit = self.fp_mask(iv, limit - 1);
+                let mask = self.fp_mask(iv, !(1i64 << (iv.lane_bits() - 1)));
+                let one = self.fp_mask(iv, 1);
+                for &arg in args {
+                    let mag = self.b.ins().band(arg, mask);
+                    let below = self.b.ins().isub(mag, one);
+                    let denormal = self.b.ins().icmp(IntCC::UnsignedLessThan, below, limit);
+                    bad = self.b.ins().bor(bad, denormal);
+                }
+                bad
+            }
+            _ => self.b.ins().fcmp(FloatCC::Unordered, v, v),
+        }
     }
 
     pub(super) fn fp_packed_bits(&mut self, input: Value) -> Value {
@@ -364,18 +315,6 @@ impl Emitter<'_, '_> {
             self.b.ins().splat(ty, lane)
         } else {
             lane
-        }
-    }
-
-    fn merge_fp_reject(&mut self, previous: Option<Value>, lanes: Value) -> Value {
-        previous.map_or(lanes, |old| self.b.ins().bor(old, lanes))
-    }
-
-    fn fp_select(&mut self, mask: Value, a: Value, b: Value, scalar: bool) -> Value {
-        if scalar {
-            self.b.ins().select(mask, a, b)
-        } else {
-            self.b.ins().bitselect(mask, a, b)
         }
     }
 

@@ -27,11 +27,15 @@ pub fn instruction(insn: &Insn) -> Result<(), String> {
             | Stmt::SetSp(e)
             | Stmt::SetNzcv(e)
             | Stmt::SetSysReg(SysReg::TpidrEl0, e)
-            | Stmt::SetV { value: e, .. }
+            | Stmt::SetVHalf { value: e, .. }
             | Stmt::JumpIf(e, _)
             | Stmt::JumpIndirect(e)
             | Stmt::CallIndirect(e)
             | Stmt::Return(e) => expr(e)?,
+            Stmt::SetV { lo, hi, .. } => {
+                expr(lo)?;
+                expr(hi)?;
+            }
             Stmt::Store { size, addr, value } | Stmt::AtomicStore { size, addr, value }
                 if matches!(size, 1 | 2 | 4 | 8) =>
             {

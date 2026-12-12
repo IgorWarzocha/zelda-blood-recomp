@@ -71,7 +71,13 @@ pub enum Stmt {
     SetSp(Expr),
     SetNzcv(Expr),
     SetSysReg(SysReg, Expr),
+    /// Write a whole register, evaluating the original halves in order.
     SetV {
+        reg: u8,
+        lo: Expr,
+        hi: Expr,
+    },
+    SetVHalf {
         reg: u8,
         hi: bool,
         value: Expr,
