@@ -64,6 +64,9 @@ pub(crate) struct DirectSubmitter {
     free_slots: Vec<Slot>,
     free_retained: Vec<BatchRetained>,
     in_flight: VecDeque<InFlight>,
+    // Earlier direct-heap readers may still be executing if recording or
+    // submit fails. Only transfer these owners to an accepted fence.
+    retiring_images: Vec<crate::surface::Image>,
     open: Option<OpenBatch>,
     barriers: DirectBarriers,
     last_rate: Option<(RateBinding, vk::Rect2D)>,
@@ -97,6 +100,7 @@ impl DirectSubmitter {
             free_slots: Vec::with_capacity(8),
             free_retained: Vec::with_capacity(8),
             in_flight: VecDeque::with_capacity(16),
+            retiring_images: Vec::new(),
             open: None,
             barriers,
             last_rate: None,
@@ -315,6 +319,7 @@ impl DirectSubmitter {
             &mut open.state,
             &mut open.resident_heap_bound,
             &mut open.retained,
+            &mut self.retiring_images,
             &mut open.pending_waits,
             &mut open.has_scene,
             &mut open.rp,
@@ -612,8 +617,20 @@ impl DirectSubmitter {
                 .writer
                 .fetch_max(next_value, std::sync::atomic::Ordering::AcqRel);
         }
+        for surface in &batch.retained.cleared_surfaces {
+            surface
+                .0
+                .clear_writer
+                .store(next_value, std::sync::atomic::Ordering::Release);
+        }
         for scene_op in &batch.retained.scene_ops {
             scene_op.accepted(&receipt);
+        }
+        if !self.retiring_images.is_empty() {
+            std::mem::swap(
+                &mut batch.retained.retired_images,
+                &mut self.retiring_images,
+            );
         }
         self.in_flight.push_back(InFlight {
             slot: batch.slot,

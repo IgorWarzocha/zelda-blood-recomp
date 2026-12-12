@@ -39,6 +39,8 @@ pub(crate) struct BatchRetained {
     pub(crate) initials: Vec<crate::texture::initial::Initial>,
     pub(crate) surfaces: Vec<Surface>,
     pub(crate) write_surfaces: Vec<Surface>,
+    pub(crate) cleared_surfaces: Vec<Surface>,
+    pub(crate) retired_images: Vec<crate::surface::Image>,
     pub(crate) scene_ops: Vec<SceneOp>,
     views: Vec<TextureView>,
     rates: Vec<crate::RateBinding>,
@@ -70,6 +72,8 @@ impl Default for BatchRetained {
             initials: Vec::new(),
             surfaces: Vec::new(),
             write_surfaces: Vec::new(),
+            cleared_surfaces: Vec::new(),
+            retired_images: Vec::new(),
             scene_ops: Vec::new(),
             views: Vec::new(),
             rates: Vec::new(),
@@ -101,6 +105,8 @@ impl BatchRetained {
         self.bound_ptrs.clear();
         self.surfaces.clear();
         self.write_surfaces.clear();
+        self.cleared_surfaces.clear();
+        self.retired_images.clear();
         self.scene_ops.clear();
         self.views.clear();
         self.rates.clear();
@@ -238,6 +244,7 @@ pub struct DirectRecorder<'a> {
     pub(crate) state: &'a mut DynamicStateCache,
     pub(crate) resident_heap_bound: &'a mut Option<usize>,
     pub(crate) retained: &'a mut BatchRetained,
+    retiring_images: &'a mut Vec<crate::surface::Image>,
     pub(crate) pending_waits: &'a mut Vec<(vk::Semaphore, u64, P)>,
     pub(crate) has_scene: &'a mut bool,
     pub(crate) rp: &'a mut Option<ActiveRenderPass>,
@@ -261,6 +268,7 @@ impl<'a> DirectRecorder<'a> {
         state: &'a mut DynamicStateCache,
         resident_heap_bound: &'a mut Option<usize>,
         retained: &'a mut BatchRetained,
+        retiring_images: &'a mut Vec<crate::surface::Image>,
         pending_waits: &'a mut Vec<(vk::Semaphore, u64, P)>,
         has_scene: &'a mut bool,
         rp: &'a mut Option<ActiveRenderPass>,
@@ -281,6 +289,7 @@ impl<'a> DirectRecorder<'a> {
             state,
             resident_heap_bound,
             retained,
+            retiring_images,
             pending_waits,
             has_scene,
             rp,
@@ -328,6 +337,15 @@ impl<'a> DirectRecorder<'a> {
         } else {
             *self.active_predicate = None;
         }
+    }
+
+    /// Revoke weak cache hits atomically with taking the last owner. The
+    /// direct heap can still be sampled by earlier commands, so destroy the
+    /// physical image only when this batch has completed and reset.
+    pub fn retire_if_unshared(&mut self, surface: Surface) -> Result<(), Surface> {
+        let image = Arc::try_unwrap(surface.0).map_err(Surface)?;
+        self.retiring_images.push(image);
+        Ok(())
     }
 
     pub fn in_rp(&self) -> bool {
@@ -1130,6 +1148,20 @@ impl<'a> DirectRecorder<'a> {
             return Ok(());
         };
         let gate = self.active_predicate.clone();
+        // Both inline and standalone clears below store the selected
+        // aspects. A predicated, partial or reinterpreted clear never proves
+        // that the guest's original bytes were replaced.
+        let image = &view.surface().0;
+        let whole = image.info.levels == 1
+            && image.info.layers == 1
+            && image.info.samples == 1
+            && image.info.extent == [area.extent.width, area.extent.height, 1]
+            && area.offset == vk::Offset2D::default()
+            && view.info().format == image.format
+            && clear_aspects.contains(aspects(image.format));
+        if gate.is_none() && whole {
+            self.retained.cleared_surfaces.push(view.surface().clone());
+        }
         // Check inline vkCmdClearAttachments eligibility inside open RP.
         let inline_slot = if layers == 1
             && let Some(rp) = &self.rp

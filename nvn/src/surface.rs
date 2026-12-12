@@ -66,6 +66,12 @@ impl Surface {
             .map(|v| v.get())
     }
 
+    /// Last accepted unpredicated whole-image attachment clear, not a
+    /// completion receipt. Equal timeline values give no within-batch order.
+    pub fn last_clear_value(&self) -> u64 {
+        self.0.clear_writer.load(Ordering::Acquire)
+    }
+
     /// The image has an accepted writer or a real private initializer. An
     /// inline initializer must execute before the first physical consumer.
     /// Neither its presence nor a writer value is a completion receipt.
@@ -107,6 +113,7 @@ pub(crate) struct Image {
     pub format: vk::Format,
     pub info: crate::TextureInfo,
     pub writer: std::sync::atomic::AtomicU64,
+    pub clear_writer: std::sync::atomic::AtomicU64,
     pub seed: std::sync::atomic::AtomicU64,
     initial: Mutex<Option<Initial>>,
 }
@@ -362,6 +369,7 @@ impl Image {
             format,
             info: desc,
             writer: 0.into(),
+            clear_writer: 0.into(),
             seed: 0.into(),
             initial: Default::default(),
         })))

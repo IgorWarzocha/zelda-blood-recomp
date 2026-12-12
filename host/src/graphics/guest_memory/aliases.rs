@@ -1,4 +1,5 @@
 //! Flat per-pool alias and image-residency tracking for direct execution.
+mod retirement;
 use super::{
     pool::{Pool, ReadPools},
     *,
@@ -229,6 +230,7 @@ struct ImageEntry {
     raw_dirty: bool,
     tiling_regions: Option<SmallVec<[Arc<nvn::tiling::Region>; 1]>>,
     written_gen: u64,
+    remapped: bool,
     synced_gen: u64,
     cpu_raw_synced_gen: u64,
     image_to_raw_synced_gen: u64,
@@ -350,6 +352,7 @@ struct Inner {
     unflushed_to_raw: FastHashMap<u64, SmallVec<[u64; 8]>>,
     pending_direct_images: FastHashSet<(u64, u64)>,
     pending_direct_raw: FastHashSet<u64>,
+    new_virtual_bytes: u64,
 }
 
 impl Default for Inner {
@@ -370,6 +373,7 @@ impl Default for Inner {
             unflushed_to_raw: FastHashMap::default(),
             pending_direct_images: FastHashSet::default(),
             pending_direct_raw: FastHashSet::default(),
+            new_virtual_bytes: 0,
         }
     }
 }
@@ -719,6 +723,7 @@ impl Registry {
             raw_dirty: false,
             tiling_regions: None,
             written_gen: 0,
+            remapped: false,
             synced_gen: 0,
             cpu_raw_synced_gen: 0,
             image_to_raw_synced_gen: 0,
@@ -731,6 +736,9 @@ impl Registry {
         let is_linear_r8 = entry.linear_r8.is_some();
         if is_virtual {
             inner.virtual_ids.push(id);
+            inner.new_virtual_bytes = inner
+                .new_virtual_bytes
+                .saturating_add(surface.allocation_bytes());
         }
         if is_linear_r8 {
             inner.linear_r8_ids.push(id);
@@ -1110,6 +1118,9 @@ impl Registry {
         let mut inner = self.inner.lock().map_err(fault)?;
         inner.recent_writers.clear();
         if full_overwrite {
+            if inner.new_virtual_bytes >= 512 * 1024 * 1024 {
+                inner.retire_overwritten(rec);
+            }
             let gen_id = inner.next_gen();
             let backing_serial = if let Some(entry) = inner.owners.get_mut(&id) {
                 entry.written_gen = gen_id;
@@ -1648,6 +1659,7 @@ impl Registry {
                 let end = start.saturating_add(entry.layout.size);
                 if start < va_range.end && va_range.start < end {
                     entry.scene_key = None;
+                    entry.remapped = true;
                     true
                 } else {
                     false
