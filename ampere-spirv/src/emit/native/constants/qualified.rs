@@ -143,7 +143,7 @@ impl Gen {
         Some(self.native_cbuf_scalar_read(bank, address, bytes))
     }
 
-    pub(super) fn native_cbuf_proved_offset(
+    pub(in crate::emit::native) fn native_cbuf_proved_offset(
         &self,
         bank: u32,
         byte: u32,

@@ -116,6 +116,7 @@ pub(super) struct State {
     matrix_layouts: Vec<MatrixLayoutIds>,
     pub(super) vertex_stage: Option<vertex_stages::State>,
     images: Vec<images::Declaration>,
+    c2_read_prefix: u32,
     metadata_queries: Vec<u32>,
     samplers: Vec<images::Sampler>,
     image_cache: images::Cache,
@@ -279,6 +280,11 @@ impl State {
             fragment_alpha: guest.info.fragment_mask & 8 != 0,
             alpha_test: spec.alpha_test,
             images,
+            c2_read_prefix: analysis
+                .native_constants
+                .iter()
+                .find(|usage| usage.bank == 2)
+                .map_or(0, |usage| usage.minimum_bytes),
             metadata_queries: analysis.metadata_queries.clone(),
             samplers,
             image_cache,
@@ -372,7 +378,7 @@ impl Gen {
             }
             0x923 | 0x927 => self.native_stage_buffer(word),
             0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c => {
-                self.native_texture(word)
+                self.native_texture(word, None)
             }
             0xb66 | 0xf66 | 0x367 | 0xb6f | 0x370 | 0xb97 | 0xb9b | 0x593 | 0x59f => {
                 self.native_image_operation(word)

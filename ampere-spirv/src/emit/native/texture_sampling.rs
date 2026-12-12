@@ -8,7 +8,11 @@ use rspirv2::core::operands::ImageOperands;
 use rspirv2::operand::IdRef;
 
 impl Gen {
-    pub(super) fn native_texture(&mut self, word: Word) -> Result<(), Error> {
+    pub(super) fn native_texture(
+        &mut self,
+        word: Word,
+        c2_handle: Option<u32>,
+    ) -> Result<(), Error> {
         let operands = crate::texture::operands(word);
         let lod_mode = word.bits(87, 3);
         let ordinary = matches!(word.opcode(), 0xb60 | 0xf60 | 0x361);
@@ -22,7 +26,7 @@ impl Gen {
         }
         let use_ = crate::analysis::image_use(word, self.native.as_ref().unwrap().site).unwrap();
         let non_uniform = !self.native_image_handle_uniform(use_);
-        let handle = self.native_image_handle(use_);
+        let handle = c2_handle.unwrap_or_else(|| self.native_image_handle(use_));
         let mask = self.uconst(0xfffff);
         let texture = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, handle, mask);
         let shift = self.uconst(20);
@@ -353,6 +357,67 @@ impl Gen {
             self.module.label_id(merge);
         }
         Ok(())
+    }
+
+    /// Only the two private handle words move together. Each TEX still owns
+    /// its original coordinates, gradients, guarded TIC read and result.
+    pub(in crate::emit) fn native_texture_pair(
+        &mut self,
+        instructions: &[Inst],
+        start: usize,
+    ) -> Result<bool, Error> {
+        let Some(n) = &self.native else {
+            return Ok(false);
+        };
+        if n.fault_reporting
+            || n.readonly_constant_banks & n.qualified_constant_banks & (1 << 2) == 0
+        {
+            return Ok(false);
+        }
+        let candidate = |at: usize| {
+            let Inst::Native { word, guard } = instructions[at] else {
+                return None;
+            };
+            if word.opcode() != 0xb60
+                || !guard.is_always()
+                || !matches!(word.bits(87, 3), 0 | 1 | 3)
+                || word.bits(76, 3) != 0
+                || self.shared_load_barrier.contains(&at)
+                || self.shared_branch_barrier.contains(&at)
+            {
+                return None;
+            }
+            let usage = crate::analysis::image_use(word, at as u32 * 16)?;
+            let ImageHandle::Constant { bank: 2, byte } = usage.handle else {
+                return None;
+            };
+            // The host may publish only Interface.constants' consumed prefix,
+            // not the full C2 layout granted by the static domain.
+            (byte.checked_add(4)? <= n.c2_read_prefix).then_some((word, byte))
+        };
+        let (Some((a, x)), Some((b, y))) = (candidate(start), candidate(start + 1)) else {
+            return Ok(false);
+        };
+        if x == y {
+            return Ok(false);
+        }
+        let bank = self.uconst(2);
+        let offsets = [self.uconst(x), self.uconst(y)];
+        if offsets
+            .iter()
+            .any(|&byte| self.native_cbuf_proved_offset(bank, byte, 4, 4).is_none())
+        {
+            return Ok(false);
+        }
+        let first = self.native_cbuf(bank, offsets[0], start as u32 * 16);
+        let next_site = (start + 1) as u32 * 16;
+        let second = self.native_cbuf(bank, offsets[1], next_site);
+        self.native_texture(a, Some(first))?;
+        let n = self.native.as_mut().unwrap();
+        n.site = next_site;
+        n.instruction = Some(b);
+        self.native_texture(b, Some(second))?;
+        Ok(true)
     }
 
     fn native_sample(

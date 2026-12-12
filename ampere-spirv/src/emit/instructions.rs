@@ -4,7 +4,7 @@ use rspirv2::core::inst::OpMemoryBarrier;
 use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope};
 
 impl Gen {
-    /// Emit one instruction or a native HMMA region. The caller supplies
+    /// Emit one instruction or a native region. The caller supplies
     /// the contiguous instruction count within the same legal-entry region.
     pub(super) fn guest_instruction(
         &mut self,
@@ -19,6 +19,13 @@ impl Gen {
         }
         if self.shared_load_barrier.contains(&index) {
             self.subgroup_shared_barrier();
+        }
+        if self.fragment_uniform_entry
+            && available >= 2
+            && guest.words[index].opcode() == 0xb60
+            && self.native_texture_pair(instructions, index)?
+        {
+            return Ok(2);
         }
         if guest.stage == Stage::Vertex && guest.words[index].opcode() == 0x3c2 && available > 1 {
             let consumed = self.native_vertex_r2ur_region(instructions, index, available);
