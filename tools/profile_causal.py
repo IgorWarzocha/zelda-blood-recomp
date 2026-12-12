@@ -169,8 +169,10 @@ def main():
                         help="seconds after first guest present before capture (default: 10)")
     parser.add_argument("--after-load", type=float, metavar="SECONDS",
                         help="arm after the verified third automatic A press, not first present")
+    parser.add_argument("--play-now", action="store_true",
+                        help="attach immediately to a running zelda play --log session")
     parser.add_argument("--sample-seconds", type=float, metavar="SECONDS",
-                        help="CPU sample duration with --after-load (default: whole causal duration + 8s)")
+                        help="CPU sample duration with --after-load or --play-now (1..120 seconds)")
     parser.add_argument("--no-causal-trigger", action="store_true",
                         help="with --after-load and --sample-seconds: sample CPU without causal instrumentation; omit runner causal flags")
     parser.add_argument("--guest-ips-only", action="store_true",
@@ -204,20 +206,24 @@ def main():
             not math.isfinite(args.after_present) or args.after_present < 0):
         parser.error("--after-present must be nonnegative")
     load_mode = args.after_load is not None
+    if args.play_now and (args.launch or load_mode or args.after_present is not None
+                          or args.whole_run or args.privileged or args.no_causal_trigger):
+        parser.error("--play-now requires direct unprivileged attachment without another trigger")
+    bounded = load_mode or args.play_now
     if load_mode and (not math.isfinite(args.after_load) or not 0 <= args.after_load <= 245
                       or args.after_present is not None or args.whole_run or args.wait_evidence
                       or (not args.perf_unprivileged and not args.no_causal_trigger)):
         parser.error("--after-load needs bounded unprivileged sampling or --no-causal-trigger; excludes --after-present")
     if args.sample_seconds is not None and (
-            not load_mode or not math.isfinite(args.sample_seconds)
+            not bounded or not math.isfinite(args.sample_seconds)
             or not 1 <= args.sample_seconds <= 120):
-        parser.error("--sample-seconds requires --after-load and 1..120 seconds")
+        parser.error("--sample-seconds requires --after-load or --play-now and 1..120 seconds")
     if args.no_causal_trigger and (not load_mode or args.sample_seconds is None):
         parser.error("--no-causal-trigger requires --after-load and explicit --sample-seconds")
     if args.guest_ips_only and (not args.no_causal_trigger or not args.perf_unprivileged
                                or args.perf_stack_bytes is not None):
         parser.error("--guest-ips-only needs unprivileged CPU-only Load sampling without stacks")
-    args.after_present = 10 if args.after_present is None and not load_mode else args.after_present
+    args.after_present = 10 if args.after_present is None and not bounded else args.after_present
     if args.whole_run and args.wait_evidence:
         parser.error("--whole-run and --wait-evidence are separate captures")
     if args.cpu_only and not args.whole_run:
@@ -243,6 +249,8 @@ def main():
         parser.error("provide run and pid, or --launch COMMAND...")
     run = args.run.resolve(strict=True)
     manifest = json.loads((run / "run.json").read_text())
+    if args.play_now != (manifest.get("mode") == "play"):
+        parser.error("interactive play logs require direct --play-now attachment")
     flags = manifest["flags"]
     whole_at_load = (flags.get("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER") == "1"
                      and flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"))
@@ -286,13 +294,13 @@ def main():
                       for line in (proc_root / "maps").read_text().splitlines())
     if live_hot_rx or (companion and b"ZELDA_GUEST_ORDINARY_RX=1" not in live_flags):
         parser.error("symbolized CPU profile requires a fresh run with ZELDA_GUEST_ORDINARY_RX=1")
-    if load_mode:
+    if bounded:
         process_start_ticks = int((proc_root / "stat").read_text().rsplit(")", 1)[1].split()[19])
         with (proc_root / "exe").open("rb") as executable:
             host_sha256 = hashlib.file_digest(executable, "sha256").hexdigest()
         if host_sha256 != manifest["executable"]["sha256"]:
             parser.error("live host differs from the recorded executable")
-        if f"TOTK_LIVE_INPUT={args.run / 'live-input.txt'}".encode() not in live_flags:
+        if load_mode and f"TOTK_LIVE_INPUT={args.run / 'live-input.txt'}".encode() not in live_flags:
             parser.error("live host does not own the runner's automatic input route")
     output = run / "cpu-profile-private"
     output.mkdir(mode=0o700, exist_ok=True)
@@ -316,12 +324,12 @@ def main():
         from profile_maps import snapshot_host
         evidence["host_snapshot"] = snapshot_host(proc_root, output, manifest["executable"]["sha256"])
     duration = int(whole_at_load) if whole_at_load else 4
-    if load_mode:
+    if bounded:
         duration = args.sample_seconds or (min(120, int(whole_at_load) + 8)
                                            if whole_at_load else duration)
         evidence.update(host_sha256=host_sha256, after_load_seconds=args.after_load,
                         sample_seconds=duration, process_start_ticks=process_start_ticks,
-                        attachment_policy="sampling-edge",
+                        attachment_policy="play-now" if args.play_now else "sampling-edge",
                         sampling_scope="host threads and children forked after attachment")
 
     def save():
@@ -329,7 +337,7 @@ def main():
 
     save()
     configurations = [("perf", ["-p", str(args.pid), "-e", cpu_event,
-                                 "-F", "199" if args.whole_run or load_mode else "999"])]
+                                 "-F", "199" if args.whole_run or bounded else "999"])]
     if args.perf_switch_events:
         configurations[0][1].append("--switch-events")
     if not args.guest_ips_only:
@@ -357,14 +365,17 @@ def main():
     runner_returncode = None
     failure = None
     try:
-        if not load_mode:
+        if not bounded:
             for recording in recordings:
                 recording.start()
         if args.whole_run:
             pressure.start()
             for recording in reversed(recordings):
                 recording.control("enable")
-        deadline, ready_at = time.monotonic() + float(manifest["preparation_seconds"]), None
+        if args.play_now:
+            deadline = ready_at = time.monotonic()
+        else:
+            deadline, ready_at = time.monotonic() + float(manifest["preparation_seconds"]), None
         if load_mode:
             deadline += float(manifest["input_delay"]) + 30
         while ready_at is None or time.monotonic() < ready_at:
@@ -389,14 +400,15 @@ def main():
         # Record its actual interval, without racing a causal trigger deadline.
         attach_slack = 8 if args.guest_ips_only else LOAD_EDGE_SLACK_SECONDS
         attach_deadline = ready_at + attach_slack if load_mode else None
-        if load_mode:
+        if bounded:
             # Synthesize existing tasks/maps at the measured phase. The normal
             # ping and enable acknowledgements still precede the causal trigger.
             current_start = int((proc_root / "stat").read_text().rsplit(")", 1)[1].split()[19])
             if current_start != process_start_ticks:
                 raise RuntimeError("host incarnation changed before sampling attachment")
             evidence["attach_begin_ns"] = time.monotonic_ns()
-            evidence["attach_deadline_ns"] = round(attach_deadline * 1e9)
+            if attach_deadline is not None:
+                evidence["attach_deadline_ns"] = round(attach_deadline * 1e9)
             for recording in recordings:
                 recording.start(deadline=attach_deadline)
             evidence["attach_ready_ns"] = time.monotonic_ns()
@@ -408,15 +420,15 @@ def main():
         evidence[maps_key] = capture_maps(
             args.pid, output, only_path=guest["path"] if args.guest_ips_only else None)
         save()
-        if load_mode and evidence[maps_key]["status"] != "captured":
-            raise RuntimeError("live map receipt unavailable at the requested Load window")
+        if bounded and evidence[maps_key]["status"] != "captured":
+            raise RuntimeError("live map receipt unavailable at the requested sampling window")
         if pressure and not args.whole_run:
             pressure.start()
         # Enable scheduler and wait evidence before CPU sampling and the trigger.
         if not args.whole_run:
             for recording in reversed(recordings):
                 recording.control("enable", deadline=attach_deadline)
-        if not load_mode:
+        if not bounded:
             time.sleep(0.1)
         if load_mode and time.monotonic() >= attach_deadline:
             raise RuntimeError("profiler missed the requested Load window before trigger")
@@ -436,13 +448,13 @@ def main():
                     evidence["profiler_ended_before_result"] = True
                     break
                 time.sleep(0.1)
-        elif load_mode:
+        elif bounded:
             sample_end = time.monotonic() + duration
             while (remaining := sample_end - time.monotonic()) > 0:
                 if not proc_root.exists() or (run / "result.json").exists():
-                    raise RuntimeError("owned game exited during Load sampling")
+                    raise RuntimeError("owned game exited during bounded sampling")
                 if any(r.process is not None and r.process.poll() is not None for r in recordings):
-                    raise RuntimeError("profiler exited during Load sampling")
+                    raise RuntimeError("profiler exited during bounded sampling")
                 if args.no_causal_trigger and (trigger.exists() or trace.exists()):
                     raise RuntimeError("causal capture started during CPU-only sampling")
                 time.sleep(min(0.1, remaining))
