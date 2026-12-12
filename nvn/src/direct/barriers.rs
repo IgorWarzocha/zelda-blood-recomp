@@ -1,7 +1,7 @@
 //! Per-CB physical buffer and image barrier tracker for direct Vulkan recording.
 use crate::{
     Error, PhysicalSlice, Surface, TextureRegion,
-    allocation::{Buffer, Span, host_import},
+    allocation::{Span, host_import},
     context::Context,
     hazards::{Hazards, Scope},
     readback,
@@ -65,11 +65,24 @@ struct ImageState {
     sampled_visible_stages: P,
 }
 
-#[derive(Clone)]
-pub(crate) struct SparseWrite {
-    pub buffer: Arc<Buffer>,
-    pub offset: u64,
-    pub len: u64,
+#[derive(Default)]
+struct HostWrites {
+    imported: bool,
+    sparse: Vec<Span>,
+}
+
+impl HostWrites {
+    fn include(&mut self, span: &Span) {
+        if span.len == 0 {
+            return;
+        }
+        if span.buffer.memory.is_host_imported() || span.buffer.raw_host.is_some() {
+            self.imported = true;
+        }
+        if host_import::has_unbacked_sparse_pools() && span.buffer.memory.owns_buffer_handle() {
+            self.sparse.push(span.clone());
+        }
+    }
 }
 
 pub(crate) struct DirectBarriers {
@@ -82,10 +95,9 @@ pub(crate) struct DirectBarriers {
     dirty_storage_bits: u32,
     external_ordered: u32,
     transfer_writes: bool,
-    writes_host_imported: bool,
+    host_writes: HostWrites,
     has_unreleased_sampled: bool,
     has_unflushed_fb_write: bool,
-    sparse_writes: Vec<SparseWrite>,
 }
 
 impl DirectBarriers {
@@ -101,10 +113,9 @@ impl DirectBarriers {
             dirty_storage_bits: 0,
             external_ordered: 0,
             transfer_writes: false,
-            writes_host_imported: false,
+            host_writes: HostWrites::default(),
             has_unreleased_sampled: false,
             has_unflushed_fb_write: false,
-            sparse_writes: Vec::new(),
         }
     }
 
@@ -116,10 +127,10 @@ impl DirectBarriers {
         self.dirty_storage_bits = 0;
         self.external_ordered = 0;
         self.transfer_writes = false;
-        self.writes_host_imported = false;
+        self.host_writes.imported = false;
         self.has_unreleased_sampled = false;
         self.has_unflushed_fb_write = false;
-        self.sparse_writes.clear();
+        self.host_writes.sparse.clear();
     }
 
     pub(crate) fn has_unreleased_sampled_for(&self, need_stages: P) -> bool {
@@ -249,96 +260,48 @@ impl DirectBarriers {
     }
 
     pub(crate) fn record_write_span(&mut self, span: &Span) {
-        if span.len == 0 {
-            return;
-        }
-        if span.buffer.memory.is_host_imported() || span.buffer.raw_host.is_some() {
-            self.writes_host_imported = true;
-        }
-        if host_import::has_unbacked_sparse_pools() && span.buffer.memory.owns_buffer_handle() {
-            self.sparse_writes.push(SparseWrite {
-                buffer: span.buffer.clone(),
-                offset: span.offset,
-                len: span.len,
-            });
-        }
+        self.host_writes.include(span);
     }
 
     pub(crate) fn note_writes_host_imported(&mut self) {
         if host_import::has_live_slabs() {
-            self.writes_host_imported = true;
+            self.host_writes.imported = true;
         }
     }
 
     pub(crate) fn ensure_sparse_backed_and_sync(&mut self) -> Result<(), Error> {
-        let writes = std::mem::take(&mut self.sparse_writes);
+        let writes = &mut self.host_writes.sparse;
         if writes.is_empty() && !host_import::has_unbacked_sparse_pools() {
             return Ok(());
         }
-        for w in writes {
+        for w in writes.drain(..) {
             host_import::ensure_buffer_backed(&w.buffer, w.offset, w.len)?;
         }
         host_import::sync_sparse_pools(&self.ctx)
     }
 
     pub(crate) fn finish_batch(&mut self, cmd: vk::CommandBuffer) {
-        if self.writes_host_imported {
+        if self.host_writes.imported {
             readback::raw_visibility(&self.ctx, cmd);
-            self.writes_host_imported = false;
+            self.host_writes.imported = false;
         }
     }
 
-    pub(crate) fn buffer_access(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        span: &Span,
-        scope: Scope,
-        overwrite: bool,
-    ) {
-        if span.len == 0 {
-            return;
-        }
-        if scope.write {
-            self.record_write_span(span);
-        }
-        let barriers = self.hazards.access(|add| add(span, scope));
-        let _ = overwrite;
-        if !barriers.is_empty() {
-            unsafe {
-                self.ctx.vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
-                );
-            }
+    pub(crate) fn buffer_access(&mut self, cmd: vk::CommandBuffer, span: &Span, scope: Scope) {
+        if span.len != 0 {
+            self.buffer_batch(cmd, |add| add(span, scope));
         }
     }
 
     pub(crate) fn buffer_batch(
         &mut self,
         cmd: vk::CommandBuffer,
-        mut visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
+        visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
     ) {
-        let mut writes: SmallVec<[Span; 4]> = SmallVec::new();
-        let mut barriers = self.hazards.access(|add| {
-            visit(&mut |span, scope| {
-                if scope.write && span.len != 0 {
-                    writes.push(span.clone());
-                }
-                add(span, scope);
-            });
-        });
-        for sp in &writes {
-            self.record_write_span(sp);
-        }
-        if !barriers.is_empty() {
-            unsafe {
-                self.ctx.vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
-                );
-            }
-            barriers.clear();
-        }
+        let barriers = self
+            .hazards
+            .access(visit, |span| self.host_writes.include(span));
+        self.emit_buffer_barriers(cmd, &barriers);
     }
 
     pub(crate) fn read_only_span(

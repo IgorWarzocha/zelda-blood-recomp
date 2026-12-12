@@ -77,13 +77,6 @@ pub(crate) struct Hazards {
 pub(crate) type BufferBarriers = smallvec::SmallVec<[vk::BufferMemoryBarrier2<'static>; 4]>;
 
 impl Hazards {
-    pub(crate) fn access(
-        &mut self,
-        visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
-    ) -> BufferBarriers {
-        self.access_inner::<false>(visit)
-    }
-
     /// Direct read-only span check without `&mut dyn FnMut` indirection.
     #[inline]
     pub(crate) fn read_only_span(
@@ -180,13 +173,15 @@ impl Hazards {
         }
     }
 
-    fn access_inner<const READ_ONLY: bool>(
+    // Replay the projection to acquire, invalidate, then install. Only
+    // installation reports writes to the host visibility / sparse owner.
+    pub(crate) fn access(
         &mut self,
         mut visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
+        mut on_write: impl FnMut(&Span),
     ) -> BufferBarriers {
         let mut barriers = BufferBarriers::new();
         visit(&mut |span, scope| {
-            debug_assert!(!READ_ONLY || !scope.write);
             if span.len == 0 {
                 return;
             }
@@ -194,9 +189,6 @@ impl Hazards {
             let (a, b) = (span.offset, span.offset + span.len);
             if !scope.write {
                 if prior.writers.is_empty() {
-                    if READ_ONLY {
-                        get_or_insert(&mut prior.readers, scope).insert(a, b);
-                    }
                     return;
                 }
                 Self::check_read_with_writers(
@@ -205,7 +197,7 @@ impl Hazards {
                     a,
                     b,
                     scope,
-                    READ_ONLY,
+                    false,
                     &mut barriers,
                 );
                 return;
@@ -230,9 +222,6 @@ impl Hazards {
                     .map(|(a, b)| barrier(span.buffer.handle, a, b, source, scope)),
             );
         });
-        if READ_ONLY {
-            return barriers;
-        }
         // Clear old history and visibility for the complete current write set.
         // No current writer may discard another current writer or read scope.
         visit(&mut |span, scope| {
@@ -247,6 +236,7 @@ impl Hazards {
             if span.len != 0 {
                 let prior = self.buffers.get_mut(&span.buffer.handle).unwrap();
                 let ranges = if scope.write {
+                    on_write(span);
                     self.has_writers = true;
                     &mut prior.writers
                 } else {

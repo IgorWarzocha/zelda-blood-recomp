@@ -102,6 +102,19 @@ impl Ranges {
     }
 
     #[inline]
+    pub(crate) fn overlaps(&self, a: u64, b: u64) -> bool {
+        let ranges = self.0.as_slice();
+        let Some(&(lo, _)) = ranges.first() else {
+            return false;
+        };
+        if a >= b || b <= lo || a >= ranges.last().unwrap().1 {
+            return false;
+        }
+        let first = ranges.partition_point(|&(_, end)| end <= a);
+        ranges[first].0 < b
+    }
+
+    #[inline]
     pub(crate) fn covers(&self, a: u64, b: u64) -> bool {
         if a >= b {
             return true;

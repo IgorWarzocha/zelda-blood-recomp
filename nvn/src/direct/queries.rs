@@ -2,7 +2,13 @@
 mod pages;
 
 use super::{barriers::DirectBarriers, recorder::BatchRetained};
-use crate::{Error, Samples, allocation::Span, context::Context, hazards::Scope, timestamp};
+use crate::{
+    Error, Samples,
+    allocation::Span,
+    context::Context,
+    hazards::{Ranges, Scope},
+    timestamp,
+};
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 pub(crate) use pages::Page;
 use pages::{Pins, Pools};
@@ -77,14 +83,13 @@ pub(crate) struct DirectQueries {
     ticks: QueryCopies,
     report_buffers: Vec<Arc<crate::allocation::Buffer>>,
     pending_counters: SmallVec<[Span; 2]>,
-    pending_dst_buffers: SmallVec<[Arc<crate::allocation::Buffer>; 4]>,
+    // The exact write union also supplies the barrier ranges at flush.
+    destinations: SmallVec<[(Arc<crate::allocation::Buffer>, Ranges); 2]>,
     // Build the final reports.comp rows at issue. Only multi-query lists
     // need a fixup once the end of the row array is known.
     table: Vec<u64>,
     pointers: Vec<u64>,
     fixups: SmallVec<[usize; 4]>,
-    pending_dst_ranges: Vec<(u8, u64)>,
-    pending_dst_bounds: SmallVec<[(u64, u64); 4]>,
     pending_copies_count: usize,
     pending_engine: Option<Arc<timestamp::Engine>>,
     epoch: Option<Span>,
@@ -121,34 +126,25 @@ impl DirectQueries {
     }
 
     fn record_pending_dst(&mut self, dst: &Span) -> u64 {
-        let index = self.intern_dst_buffer(&dst.buffer);
-        let lo = dst.offset;
-        let hi = lo + 16;
-        if let Some((start, end)) = self.pending_dst_bounds.get_mut(usize::from(index)) {
-            *start = (*start).min(lo);
-            *end = (*end).max(hi);
-        } else {
-            self.pending_dst_bounds.push((lo, hi));
-        }
-        self.pending_dst_ranges.push((index, lo));
+        let index = self
+            .destinations
+            .iter()
+            .position(|(buffer, _)| Arc::ptr_eq(buffer, &dst.buffer))
+            .unwrap_or_else(|| {
+                self.destinations
+                    .push((dst.buffer.clone(), Ranges::default()));
+                self.destinations.len() - 1
+            });
+        self.destinations[index]
+            .1
+            .insert(dst.offset, dst.offset + dst.len);
         dst.buffer.address + dst.offset
     }
 
     pub(crate) fn overlaps_span(&self, span: &Span) -> bool {
-        let end = span.offset + span.len;
-        self.pending_dst_buffers.iter().enumerate().any(|(i, buf)| {
-            if buf.handle != span.buffer.handle {
-                return false;
-            }
-            let (lo, hi) = self.pending_dst_bounds[i];
-            if span.offset >= hi || end <= lo {
-                return false;
-            }
-            // The bounds reject unrelated reads without sorting. Exact
-            // overlap is still required for holes between destinations.
-            self.pending_dst_ranges.iter().rev().any(|&(index, start)| {
-                usize::from(index) == i && start < end && span.offset < start + 16
-            })
+        self.destinations.iter().any(|(buffer, ranges)| {
+            buffer.handle == span.buffer.handle
+                && ranges.overlaps(span.offset, span.offset + span.len)
         })
     }
 
@@ -156,7 +152,7 @@ impl DirectQueries {
         self.table.len() >= MAX_PENDING_ROWS * ROW
             || self.pending_copies_count + extra_copies > MAX_PENDING_COPIES
             || self.pending_counters.len() >= 250
-            || self.pending_dst_buffers.len() >= 250
+            || self.destinations.len() >= 250
     }
 
     pub(crate) fn pending_sample_count(&self, samples: &Samples) -> usize {
@@ -246,20 +242,6 @@ impl DirectQueries {
             self.pending_counters.push(counter.clone());
         }
         counter.buffer.address + counter.offset
-    }
-
-    fn intern_dst_buffer(&mut self, buf: &Arc<crate::allocation::Buffer>) -> u8 {
-        if let Some(idx) = self
-            .pending_dst_buffers
-            .iter()
-            .position(|b| Arc::ptr_eq(b, buf))
-        {
-            return idx as u8;
-        }
-        let idx = self.pending_dst_buffers.len();
-        debug_assert!(idx < usize::from(u8::MAX));
-        self.pending_dst_buffers.push(buf.clone());
-        idx as u8
     }
 
     fn alloc_timestamp(
@@ -368,8 +350,6 @@ impl DirectQueries {
             return Ok(false);
         }
         let counters = std::mem::take(&mut self.pending_counters);
-        let dst_buffers = std::mem::take(&mut self.pending_dst_buffers);
-        self.pending_dst_bounds.clear();
         self.pending_copies_count = 0;
         let engine = self
             .pending_engine
@@ -382,12 +362,7 @@ impl DirectQueries {
         if self.table.len() == ROW && self.table[0] == 0 {
             let counter = &counters[0];
             self.table.clear();
-            barriers.buffer_access(
-                cmd,
-                counter,
-                Scope::new(P::CLEAR, A::TRANSFER_WRITE, true),
-                true,
-            );
+            barriers.buffer_access(cmd, counter, Scope::new(P::CLEAR, A::TRANSFER_WRITE, true));
             unsafe {
                 ctx.vk
                     .cmd_fill_buffer(cmd, counter.buffer.handle, counter.offset, counter.len, 0);
@@ -445,21 +420,12 @@ impl DirectQueries {
         // Synchronize deduplicated counters & coalesced guest destination spans in one barrier batch.
         {
             let mut coalesced_dsts: SmallVec<[Span; 8]> = SmallVec::new();
-            self.pending_dst_ranges.sort_unstable();
-            for (index, s) in self.pending_dst_ranges.drain(..) {
-                let e = s + 16;
-                let buf = &dst_buffers[usize::from(index)];
-                if let Some(last) = coalesced_dsts.last_mut()
-                    && last.buffer.handle == buf.handle
-                    && s <= last.offset + last.len
-                {
-                    let end = (last.offset + last.len).max(e);
-                    last.len = end - last.offset;
-                } else {
+            for (buffer, ranges) in self.destinations.drain(..) {
+                for (start, end) in ranges.into_iter() {
                     coalesced_dsts.push(Span {
-                        buffer: buf.clone(),
-                        offset: s,
-                        len: e - s,
+                        buffer: buffer.clone(),
+                        offset: start,
+                        len: end - start,
                     });
                 }
             }

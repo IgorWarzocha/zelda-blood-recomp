@@ -1428,7 +1428,6 @@ impl<'a> DirectRecorder<'a> {
                 );
                 add(&gate.read().span, gate.read().scope);
             });
-            self.barriers.record_write_span(&dst.span);
             gate.dispatch_copy(self.cmd, &src.span, &dst.span);
             *self.resident_heap_bound = None;
             self.retained.slices.push(src);
@@ -1493,7 +1492,6 @@ impl<'a> DirectRecorder<'a> {
                 );
                 add(&gate.read().span, gate.read().scope);
             });
-            self.barriers.record_write_span(&dst.span);
             gate.dispatch_fill(self.cmd, &dst.span, word);
             *self.resident_heap_bound = None;
             self.retained.slices.push(dst.clone());
@@ -1503,7 +1501,6 @@ impl<'a> DirectRecorder<'a> {
             self.cmd,
             &dst.span,
             Scope::new(P::CLEAR, A::TRANSFER_WRITE, true),
-            true,
         );
         self.barriers.note_transfer_write();
         unsafe {
@@ -1639,7 +1636,6 @@ impl<'a> DirectRecorder<'a> {
                         self.cmd,
                         sp,
                         Scope::new(P::COPY, A::TRANSFER_WRITE, true),
-                        true,
                     );
                 }
                 self.barriers.image_region_access(
@@ -1660,7 +1656,6 @@ impl<'a> DirectRecorder<'a> {
                         self.cmd,
                         sp,
                         Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false),
-                        false,
                     );
                 }
                 self.barriers.image_region_access(
@@ -1691,12 +1686,8 @@ impl<'a> DirectRecorder<'a> {
             A::TRANSFER_READ
         };
         if reg.ranges.is_empty() {
-            self.barriers.buffer_access(
-                self.cmd,
-                &reg.buffer,
-                Scope::new(stage, access, reg.read),
-                reg.read,
-            );
+            self.barriers
+                .buffer_access(self.cmd, &reg.buffer, Scope::new(stage, access, reg.read));
         } else {
             self.barriers.buffer_batch(self.cmd, |add| {
                 for r in &reg.ranges {
@@ -1706,9 +1697,6 @@ impl<'a> DirectRecorder<'a> {
                     );
                 }
             });
-            if reg.read {
-                self.barriers.record_write_span(&reg.buffer);
-            }
         }
         if let Some(first) = reg.regions.first() {
             let level = first.image_subresource.mip_level;
@@ -2051,7 +2039,6 @@ impl<'a> DirectRecorder<'a> {
                 A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
                 true,
             ),
-            !add,
         );
         engine.record_signal(self.cmd, &dst.span, add, value);
         *self.resident_heap_bound = None;
@@ -2248,7 +2235,6 @@ impl<'a> DirectRecorder<'a> {
             self.cmd,
             &read.target,
             Scope::new(P::COPY, A::TRANSFER_WRITE, true),
-            true,
         );
         self.barriers.image_region_access(
             self.cmd,
