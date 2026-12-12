@@ -3,13 +3,25 @@ name: overlap-runtime-work
 description: "Use when independent runtime work is serialised by discovery, locks, waits, batching or delayed progress notifications."
 ---
 
-Maximize parallel worker utilization and eliminate lock/park stalls between guest threads, `nvn-prep-*`, `nvn-queue-progr`, and `nvn-drop`.
+Group `nvn_draw_prepare_wait` by the requested slot before changing worker count or job size:
 
-- **Snapshot immutable mappings with `Preparation::admit_mappings()` before fanning out:** passing an unadmitted `Preparation` causes all `nvn-prep-*` workers to contend on `Maps::lock()` (`nvn_preparation_owner_wait`); one `admit_mappings()` per draw chunk makes worker and recorder address lookups lock-free.
-- **Scope lock-free event/sync fast paths to the target address:** gating `nvnEventGetValue` on a global `has_open_signals()` flag stalls unrelated guest reads on `owners.gpu` and forces premature tiny batch flushes; check per-address `has_open_signal_for(addr)` after an atomic zero-check.
-- **Kill global exclusive locks on hot read paths:** replace `Mutex<VecDeque>` + linear search (like sampler/pipeline caches) with `RwLock<FastHashMap>` (shared read lock on hit) or `OnceLock` slots on the immutable owner.
-- **Move CPU preparation and bulk drops off the 1-core recorder:** prepare draws, shader captures, `validate_draw`, and target/rate keys on `nvn-prep-*`, and offload completed chunk/slab drops to `nvn-drop`.
-- **Ramp sub-chunk size and avoid short chunk-drain caps:** start with a small first sub-chunk (`4`) for low time-to-first-draw, then ramp (`6 → 8 → 16`) with a high chunk draw cap (`512`) so workers stay continuously fed across long draw runs with minimal `Arc<(Mutex, Condvar)>` and `futex` overhead.
-- **Publish ready prefixes at natural boundaries:** flush open batches at RP boundaries or high draw watermarks so an idle GPU is fed without splitting open render passes mid-flight.
-- **Trace stalls from `host_park`, `nvn_preparation_owner_wait`, `nvn_cpu_gpu_wait` and `nvn_sdk` intervals (`zelda frames`, by thread role):** distinguish guest waits from queue/lock contention, and bound adaptive guest-word backoff. Parked guest workers are mostly idle; the main guest thread (`host`) waiting is the signal.
-- **Preserve fault and lock safety:** release broad locks before slow work, revalidate mutable facts at publication, and preserve exact guest scheduling and first-fault ordering.
+```sh
+zelda sql RUN "select cast(substr(detail,instr(detail,'draw=')+5) as int) as slot,
+ count(*) as waits, round(sum(end_ns-begin_ns)/1e6,2) as ms
+ from spans where kind='nvn_draw_prepare_wait' and instr(detail,'draw=')>0
+ group by slot order by ms desc limit 8"
+```
+
+`draw=` indexes a draw **or dispatch** within one prefix, not a frame. Slot zero recurs at every handoff. Check how often discovery restarts before blaming slow shaders. Later peaks at job boundaries can mean the recorder is waiting for a whole slab. Compare total wait per traced frame with recorder CPU and GPU idle time.
+
+## Keep discovery ahead of recording
+
+- In `execute_launch_window`, admit mappings once for the bounded window. Share that reader across discovery, workers and recorder. `nvn_preparation_owner_wait role=mapping_index` points to contention on the live map. Admission freezes mappings, not bytes.
+- Start small only when the recorder has no backlog. Keep short runs inline. Once recording overlaps discovery, send full jobs and consume ready prefixes in guest order. A worker job, a discovery prefix and a Vulkan submission have different boundaries.
+- Keep independent draw and dispatch preparation on `nvn-prep-*` and bulk drops on `nvn-drop`. Capture immutable operands across clears, copies, reports and barriers. Leave their effects, alias handling and Vulkan recording on the queue. Stop discovery at a wait or scene command that can yield or retry. Keep the retrying command reachable even at the end of a called list.
+- Deliver discovery faults after earlier commands, including unfinished preparation. If speculative upload hoisting fails to resolve a mapping, retry at the ordered upload. Never raise that fault ahead of intervening draws.
+- Feed an idle GPU at natural pass boundaries. Count dispatches as well as draws in `maybe_publish_prefix`. A CPU handoff alone never requires ending a render pass.
+
+## Locate the actual waiter
+
+Use `zelda frames` to separate `host_park` and `nvn_sdk` intervals from `nvn_cpu_gpu_wait` spans. Follow the thread that can unblock the next present. Parked guest workers are often idle. For `nvnEventGetValue`, check `has_open_signal_for(addr)` after the atomic zero check. An unrelated pending signal must not force a GPU lock or flush. Keep slow work outside broad locks and recheck only mutable facts that could change before publication.

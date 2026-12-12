@@ -17,15 +17,19 @@ zelda pin                           # only after accepting a run as the new refe
 
 Runner flags go after `zelda bench --` (e.g. `--gpu-memory-audit`, `--record-video 12 --record-video-delay 5`); `--static`, `--no-build`, `--guest-detail`, `--switch-events` are bench options. Use the qualified default native guest unless A/B testing a candidate. Igor plays with plain `zelda` on his current workspace; benchmarks always use the private display.
 
-Reading results:
-1. Every `zelda` report opens with a `RESULT` line, and the exit code matches it: 0 OK, 3 DEGRADED (usable, read the warnings), 1 FAILED (run or measurement broken; fix it before any comparison), 2 NOT COMPARABLE. `zelda verdict` / `RUN/summary.txt` is the authority: clean-window FPS (mean ± 2 SE, p10), GPU gfx ms/f from the same window, per-thread user-CPU ms/f and on-CPU %, the `Bound` line, memory, live compiles, trace frame stats and warnings. Never hand-compute FPS from `game.err`, mix traced and untraced FPS, or compare runs the tool refuses as mismatched.
-2. `zelda compare` judges deltas against the noise band and lists CPU role and leaf movers. A refusal means unlike configs (display, pan, flags); fix the run, don't `--force` it into a conclusion.
-3. `zelda frames` gives the per-frame waterfall of the 120-frame traced window (wall, nvn GPU busy envelope, batches, waits by thread role); `zelda sql RUN "…"` answers anything else over normalised tables (`zelda sql` prints the schema). Prefer adding a column or query there over one-off parsers.
-4. Read the `zelda look` sheet before accepting any batch. When diagnosing motion artifacts, record video and inspect `gameplay.mp4` via `read_file`.
+## Match the workload
+
+Use `zelda bench --static` on both revisions for a repeatable Forest comparison. Run the pan separately for movement, residency and visual checks. The clean window starts **after** the pan settles. Two completed pans can leave different scenery on screen. Check draws per frame and `zelda look CAND --vs BASE` even when the ranges overlap.
+
+1. Read `zelda verdict RUN` or `RUN/summary.txt`: 0 OK, 3 DEGRADED (inspect warnings), 1 FAILED. Use clean-window FPS and GPU gfx ms/f for throughput. CPU samples and traced waits explain the work in their own windows. Never derive FPS from `game.err`.
+2. Run `zelda compare BASE CAND`. Exit 2 means not comparable. Match the display, flags and camera workload rather than using `--force`. If the mean moves within noise or p10 worsens, repeat the candidate and refresh the baseline under the same conditions. Check host hashes. Report work removed separately from FPS and pacing. The p10 is for sampled FPS intervals, not individual frame times.
+3. `zelda frames RUN` shows the slowest traced frames. Add `--all` to compare them with steady frames. Use `zelda sql RUN` for the schema and extend `tools/zelda_trace.py` before adding a separate parser.
+4. Inspect the contact sheet before accepting a batch. For motion, inspect `gameplay.mp4` directly or decode a sequence of frames inside the run directory. Check `effective_fps` in `video-capture.json`. A sparse capture can reveal broken geometry but cannot establish smooth pacing.
 5. Treat any `WARNING` line (schema drift, pan not executed, sparse GPU source, dropped records, live compiles) as a broken measurement until explained. When an emitter changes trace kinds, update `tools/zelda_trace.py` in the same change.
 6. For any `ampere-spirv` wave, run `spirv-val --target-env vulkan1.3 --scalar-block-layout` on compiled `TKNSPV03` blobs in `native-products.sqlite` and verify the target execution mode / opcode (`EarlyFragmentTests`, zero `OpAtomicIAdd`/`OpKill`) actually activated in live shaders before assuming the optimization fired.
 
 ## Regression & correctness guards
-- **VRAM / GTT residency:** run `--gpu-memory-audit` (`ZELDA_GPU_MEMORY_AUDIT=1`) immediately if VRAM climbs during movement/camera pans instead of guessing.
+- **Startup:** zero live compiles only describes the visited route. Check prewarm coverage separately. A reused receipt can still report incomplete coverage.
+- **Residency:** if VRAM climbs during movement, repeat the pan with `--gpu-memory-audit`. Compare live bytes and counts by site and memory type before and after the rise. Rising total allocations alone show churn. `total_vma_live` spans memory types and is not resident VRAM. Verify the plateau or continued growth in `gpu-samples.jsonl`.
 - **Visual regression guard:** verify crisp Switch 2-faithful Kokiri Forest lighting, solid static geometry, zero 64×64 swapchain checkerboard tiles, and zero white grass before accepting batches. Verify unusual fog/haze (like Kokiri Forest's authored drifting ground mist) against Switch 2 reference footage before blaming texture transcoding.
 - Keep existing correctness contracts intact: real guest faults, exact byte visibility, original failure precedence, and physical retirement before storage reuse.
