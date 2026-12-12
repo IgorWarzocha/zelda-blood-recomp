@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from native_workers import worker_budget
+from native_workers import available_workers, worker_budget
 
 SOURCE_MAP = b'ZCLIFPC\x01'
 SOURCE_ROW_BYTES = 24
@@ -25,18 +25,20 @@ def write_json(path, data):
         f.write('\n')
 
 
-def source_identity():
-    paths = [SOURCE_ROOT / path for path in ('Cargo.toml', 'Cargo.lock')]
-    for crate in ('cpu', 'lifter'):
-        base = SOURCE_ROOT / crate
-        paths.append(base / 'Cargo.toml')
-        paths.extend(path for path in (base / 'src').rglob('*') if path.is_file())
-    exact = hashlib.sha256()
-    for path in sorted(paths):
-        exact.update(os.fsencode(path.relative_to(SOURCE_ROOT)))
-        exact.update(b'\0')
-        exact.update(bytes.fromhex(digest(path)))
-    return exact.hexdigest()
+def current_compiler(workers):
+    # Cargo owns dependency and feature resolution. A binary left at the old
+    # receipt path need not be the compiler today's sources would produce.
+    jobs = min(workers, max(1, available_workers() * 3 // 4))
+    messages = subprocess.check_output([
+        os.environ.get('CARGO', 'cargo'), 'build', '--release', '--locked', '--offline',
+        '--jobs', str(jobs), '-p', 'lifter', '--features', 'native', '--bin', 'native-guest',
+        '--message-format=json-render-diagnostics',
+    ], cwd=SOURCE_ROOT, text=True)
+    for row in map(json.loads, messages.splitlines()):
+        if (row['reason'] == 'compiler-artifact' and row['target']['name'] == 'native-guest'
+                and row['executable']):
+            return Path(row['executable'])
+    raise ValueError('Cargo did not report the native-guest executable')
 
 
 def emitted_identity(module, emitted):
@@ -96,7 +98,9 @@ def retain(args, modules, emitted, admission):
     prior = json.loads(stored.read_text())
     if (any(prior.get(key) != value for key, value in admission.items())
             or set(prior['modules']) != {module['name'] for module in modules}):
-        raise ValueError('frozen Rust emission has a different source or module inventory')
+        raise ValueError('frozen Rust emission has a different manifest, revision or module inventory')
+    if digest(current_compiler(args.native_workers)) != prior['compiler']['sha256']:
+        raise ValueError('native-guest compiler changed; use --native-compiler for fresh emission')
     original = stored.parent / 'native'
     for module in modules:
         name = module['name']
@@ -119,7 +123,6 @@ def native_products(args, work, manifest_sha):
     emitted.mkdir(mode=0o700)
     admission = {
         'schema': 1, 'manifest': manifest_sha, 'execution_revision': args.execution_revision,
-        'source_identity': source_identity(),
     }
     if args.reuse_native_emission:
         receipt = retain(args, modules, emitted, admission)

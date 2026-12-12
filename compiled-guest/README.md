@@ -8,7 +8,7 @@ controls.
 
 ## Build the normal library
 
-Use Rust 1.100.0 on x86-64 Linux, Clang and LLD. Generate the private execution
+Use Rust and Cargo 1.100.1 on x86-64 Linux, Clang and LLD. Generate the private execution
 manifest with the [bundled frontend](codegen/README.md), preserving the original
 image and optional patch definitions.
 
@@ -22,7 +22,7 @@ python3 compiled-guest/tools/link_guest.py \
   --image-tool target/release/guest-image \
   --native-compiler target/release/native-guest \
   --bridge target/release/libguest_bridge.a \
-  --rustc "$(command -v rustc)" \
+  --rustc "$(rustup which rustc)" \
   --tick-hz 31250000 \
   --execution-revision "$(git rev-parse HEAD)" \
   --out build/compiled-guest/current/oot-rust-native.so
@@ -32,7 +32,7 @@ Choose a new output path for each candidate. The linker refuses to replace an
 existing library. It checks the module layout and image patches, requires
 every declared guest entry, and rejects unresolved native symbols. The adjacent
 `oot-rust-native-objects` directory retains private source maps, module objects,
-and the exact compiler, source and linked ELF identities. `--native-jobs` bounds
+and the compiler, manifest and linked ELF identities. `--native-jobs` bounds
 concurrent module processes and defaults to three. `--native-workers` sets the
 total CPU budget shared by those processes. Its default respects CPU affinity
 and the build scope's cgroup quota, including the aggregate desktop envelope.
@@ -59,10 +59,10 @@ the target ELF. The runner resolves the symlink before checking them.
 A host rebuild alone does not update the guest library.
 
 For a bridge-only change, replace `--native-compiler` with
-`--reuse-native-emission /path/to/original/native-emission.json`. The original
-manifest, compiler sources and execution revision must still match. This reuses
-the admitted native objects and source maps while linking the changed bridge.
-Changed instruction lowering requires fresh emission.
+`--reuse-native-emission /path/to/original/native-emission.json`. Keep the original
+manifest and execution revision. The linker runs Cargo offline and compares the
+release build of `native-guest` with the original compiler digest. If the binary
+differs, emit fresh objects.
 
 ## Use a retained layout profile
 

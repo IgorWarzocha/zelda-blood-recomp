@@ -128,7 +128,7 @@ def main():
     recipe.add_argument('--native-compiler', type=lambda s: Path(s).resolve(),
                         help='Rust native-guest compiler; requires all declared guest entries')
     recipe.add_argument('--reuse-native-emission', type=lambda s: Path(s).resolve(),
-                        help='native-emission.json from matching sources on the same filesystem')
+                        help='reuse same-filesystem objects after Cargo verifies the native-guest build')
     parser.add_argument('--layout-profile', type=lambda s: Path(s).resolve(),
                         help='original bounded Rust-native run for same-object profile ordering')
     parser.add_argument('--layout-profile-dso', type=lambda s: Path(s).resolve(),
