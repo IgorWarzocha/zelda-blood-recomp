@@ -14,11 +14,6 @@ def output_paths(out):
 def validate_options(args, parser):
     if bool(args.layout_profile) != bool(args.layout_profile_dso):
         parser.error('layout requires both --layout-profile and --layout-profile-dso')
-    if not args.layout_profile:
-        return
-    if (args.frozen_mixed_link or args.native_capture
-            or getattr(args, 'original_call_observer', False)):
-        parser.error('native layout requires ordinary strict Rust-native execution objects')
     if not clean_outputs(args.out.absolute(), args.layout_profile_dso):
         parser.error('layout requires new ordered, unordered and adjacent hot-RX output paths')
 
