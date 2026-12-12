@@ -34,7 +34,6 @@ pub(super) struct Motion {
     depth: DepthCaptures,
     motion: Image,
     surfaces: [Image; 2],
-    evidence: Image,
     prepare: Pass,
     estimate: Pass,
     sampler: Sampler,
@@ -98,7 +97,6 @@ impl Motion {
                 sampled,
                 sampled,
                 storage,
-                storage,
                 vk::DescriptorType::UNIFORM_BUFFER,
             ],
             4,
@@ -141,13 +139,6 @@ impl Motion {
             )
         };
         let surfaces = [surface()?, surface()?];
-        let evidence = make(
-            width,
-            height,
-            vk::Format::R16G16B16A16_SFLOAT,
-            motion_usage,
-            color_aspect,
-        )?;
         let sources = Sources {
             device: device.clone(),
             views: [vk::ImageView::null(); SLOTS],
@@ -158,7 +149,6 @@ impl Motion {
             depth,
             motion,
             surfaces,
-            evidence,
             prepare,
             estimate,
             sampler,
@@ -250,7 +240,7 @@ impl Motion {
                 self.surfaces[self.bank ^ 1].view,
                 depth.view,
             ],
-            &[self.evidence.view, self.motion.view],
+            &[self.motion.view],
             Some(camera_uniform),
         );
         unsafe {
@@ -263,14 +253,14 @@ impl Motion {
             );
         }
         self.dispatch(command, &self.motion);
-        sync::compute(&self.device, command, &[&self.evidence, &self.motion]);
+        sync::compute(&self.device, command, &[&self.motion]);
         self.depth.consume(slot);
         self.bank ^= 1;
         Ok(())
     }
 
     fn images(&self) -> impl Iterator<Item = &Image> {
-        [&self.color, &self.motion, &self.evidence]
+        [&self.color, &self.motion]
             .into_iter()
             .chain(&self.surfaces)
     }

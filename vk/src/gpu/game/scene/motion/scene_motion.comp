@@ -6,9 +6,8 @@ layout(local_size_x=8, local_size_y=8) in;
 layout(set=0, binding=0) uniform sampler2D current_surface;
 layout(set=0, binding=1) uniform sampler2D previous_surface;
 layout(set=0, binding=2) uniform sampler2D current_depth;
-layout(rgba16f, set=0, binding=3) uniform writeonly image2D evidence_out;
-layout(rg16f, set=0, binding=4) uniform writeonly image2D motion_out;
-layout(std140, set=0, binding=5) uniform Camera {
+layout(rg16f, set=0, binding=3) uniform writeonly image2D motion_out;
+layout(std140, set=0, binding=4) uniform Camera {
     mat4 inverse_current;
     mat4 previous_clip;
     vec4 extent;
@@ -19,9 +18,7 @@ layout(std140, set=0, binding=5) uniform Camera {
 } camera;
 layout(push_constant) uniform History { uint reset; } history;
 
-uint visibility(ivec2 xy, ivec2 size, vec2 prev, float expected_z) {
-    if (any(lessThan(xy,ivec2(1))) || any(greaterThanEqual(xy,size-1))
-        || !all(greaterThanEqual(prev,vec2(1))) || !all(lessThan(prev,vec2(size)-2.0))) return 32u;
+bool compatible_surface(ivec2 xy, ivec2 size, vec2 prev, float expected_z) {
     // The filter must not cross an occluding edge in either image. The
     // interpolated centre additionally has to agree with projected depth,
     // with a tighter bound than the footprint's permitted surface slope.
@@ -29,27 +26,27 @@ uint visibility(ivec2 xy, ivec2 size, vec2 prev, float expected_z) {
     ivec2 anchor=ivec2(floor(prev));
     for(int y=-1;y<=2;y++) for(int x=-1;x<=2;x++) {
         float z=texelFetch(previous_surface,anchor+ivec2(x,y),0).g;
-        if (!(abs(z-expected_z)<max_spread)) return 8u;
+        if (!(abs(z-expected_z)<max_spread)) return false;
     }
     vec2 sizef=vec2(size);
     float old_z=textureLod(previous_surface,(prev+0.5)/sizef,0).g;
-    if (!(abs(old_z-expected_z)<max_depth_error)) return 8u;
+    if (!(abs(old_z-expected_z)<max_depth_error)) return false;
 
     vec2 center=texelFetch(current_surface,xy,0).rg;
     float error=0, contrast=0;
     for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
         ivec2 at=ivec2(x,y);
         vec2 here=texelFetch(current_surface,xy+at,0).rg;
-        if (!(abs(here.y-center.y)<max_spread)) return 8u;
+        if (!(abs(here.y-center.y)<max_spread)) return false;
         float there=textureLod(previous_surface,(prev+vec2(at)+0.5)/sizef,0).r;
         float residual=abs(here.x-there);
-        if (!(residual<0.025)) return 1u;
+        if (!(residual<0.025)) return false;
         error+=residual;
         contrast=max(contrast,abs(here.x-center.x));
     }
     // Fractional resampling of a changing subpixel raster is not identical
     // to integer texel fetch. Allow a bounded fraction of local contrast.
-    return error<9.0*(0.003+0.25*contrast) ? 0u : 1u;
+    return error<9.0*(0.003+0.25*contrast);
 }
 
 const float layer_depth_tolerance=0.006;
@@ -139,43 +136,29 @@ bool same_visible_layer(
         && residual<float(count)*(0.003+0.25*contrast);
 }
 
-void publish(ivec2 xy, vec2 raster_delta, uint reject, bool same_layer) {
+vec2 estimate_motion(ivec2 xy, ivec2 size) {
+    // An out-of-frame previous position disables FSR history.
     vec2 invalid=min(camera.extent.xy*4.0,vec2(60000.0));
-    imageStore(evidence_out,xy,vec4(raster_delta,reject==0 ? 1.0 : 0.0,
-        reject==0 ? (same_layer ? 128.0 : 64.0) : float(reject)));
-    // FSR history is unjittered. An out-of-frame previous position disables
-    // the actual AMD prepass history/recurrent sample, not just host confidence.
-    vec2 m=reject==0 ? raster_delta-camera.jitter.xy : invalid;
-    imageStore(motion_out,xy,vec4(m,0,0));
+    if (history.reset!=0 || camera.depth.z==0.0) return invalid;
+    float d=texelFetch(current_depth,xy,0).r;
+    if (!(d>=0.0 && d<1.0)) return invalid;
+    vec4 current=camera_point(xy,size,d);
+    vec4 world=camera.inverse_current*current;
+    if (abs(world.w)<1e-8 || any(isnan(world)) || any(isinf(world))) return invalid;
+    vec4 clip=camera.previous_clip*(world/world.w);
+    if (clip.w<=1e-8 || any(isnan(clip)) || any(isinf(clip))) return invalid;
+    vec2 prev=(vec2(clip.x,-clip.y)/clip.w*0.5+0.5)*vec2(size)-0.5;
+    // Both correspondence tests require an in-bounds neighborhood.
+    if (any(lessThan(xy,ivec2(1))) || any(greaterThanEqual(xy,size-1))
+        || !all(greaterThanEqual(prev,vec2(1))) || !all(lessThan(prev,vec2(size)-2.0))) return invalid;
+    if (!compatible_surface(xy,size,prev,log2(clip.w))
+        && !same_visible_layer(xy,size,prev,clip.w,current/world.w)) return invalid;
+    // FSR history is unjittered.
+    return prev-vec2(xy)-camera.jitter.xy;
 }
 
 void main() {
     ivec2 xy=ivec2(gl_GlobalInvocationID.xy), size=imageSize(motion_out);
     if (any(greaterThanEqual(xy,size))) return;
-    if (history.reset!=0 || camera.depth.z==0.0) {
-        publish(xy,vec2(0),16u,false);
-        return;
-    }
-    float d=texelFetch(current_depth,xy,0).r;
-    if (!(d>=0.0 && d<1.0)) {
-        publish(xy,vec2(0),32u,false);
-        return;
-    }
-    vec4 current=camera_point(xy,size,d);
-    vec4 world=camera.inverse_current*current;
-    if (abs(world.w)<1e-8 || any(isnan(world)) || any(isinf(world))) {
-        publish(xy,vec2(0),32u,false);
-        return;
-    }
-    vec4 clip=camera.previous_clip*(world/world.w);
-    if (clip.w<=1e-8 || any(isnan(clip)) || any(isinf(clip))) {
-        publish(xy,vec2(0),32u,false);
-        return;
-    }
-    vec2 prev=(vec2(clip.x,-clip.y)/clip.w*0.5+0.5)*vec2(size)-0.5;
-    uint reject=visibility(xy,size,prev,log2(clip.w));
-    bool same_layer=(reject==1u || reject==8u)
-        && same_visible_layer(xy,size,prev,clip.w,current/world.w);
-    if (same_layer) reject=0u;
-    publish(xy,reject==32u ? vec2(0) : prev-vec2(xy),reject,same_layer);
+    imageStore(motion_out,xy,vec4(estimate_motion(xy,size),0,0));
 }
