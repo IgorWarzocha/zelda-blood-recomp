@@ -151,8 +151,7 @@ pub(super) fn incoming(
                 | Stmt::CallIndirect(_)
                 | Stmt::Svc(_)
                 | Stmt::CpuOp(_)
-                | Stmt::Service { .. }
-                | Stmt::ZeroPair(_) => out = None,
+                | Stmt::Service { .. } => out = None,
                 _ => {}
             }
         }

@@ -4,7 +4,6 @@ use cranelift_codegen::ir::AtomicRmwOp;
 
 pub(in crate::native) fn lift(pc: u64, w: u32) -> Option<Insn> {
     let stmts = lse(w)
-        .or_else(|| zero_pair(pc, w))
         .or_else(|| tag_store(w))
         .or_else(|| simd_immediate(w))
         .or_else(|| system(w))?;
@@ -157,16 +156,6 @@ fn system(w: u32) -> Option<Vec<Stmt>> {
         )),
         _ => return None,
     }
-    Some(out)
-}
-
-fn zero_pair(pc: u64, w: u32) -> Option<Vec<Stmt>> {
-    if w & 0xfe40_7c1f != 0xa800_7c1f || field(w, 5, 5) == 31 {
-        return None;
-    }
-    let mut out = super::lift(pc, w)?.stmts;
-    let first = out.iter().position(|s| matches!(s, Stmt::Store { .. }))?;
-    out.splice(first..first + 2, [Stmt::ZeroPair(t(0))]);
     Some(out)
 }
 

@@ -71,11 +71,7 @@ pub(super) fn closed_body(insns: &BTreeMap<u64, Insn>) -> bool {
             if insn.stmts.iter().any(|stmt| {
                 matches!(
                     stmt,
-                    Stmt::CallIndirect(_)
-                        | Stmt::Svc(_)
-                        | Stmt::CpuOp(_)
-                        | Stmt::Service { .. }
-                        | Stmt::ZeroPair(_)
+                    Stmt::CallIndirect(_) | Stmt::Svc(_) | Stmt::CpuOp(_) | Stmt::Service { .. }
                 )
             }) {
                 return false;

@@ -36,7 +36,6 @@ pub(super) fn read_fields(stmt: &Stmt) -> CpuFields {
             reads(value, &mut used);
         }
         Stmt::Service { args, .. } => args.iter().for_each(|e| reads(e, &mut used)),
-        Stmt::ZeroPair(addr) => reads(addr, &mut used),
         Stmt::FpCompare(plan) => {
             if plan.conditional.is_some() {
                 used.insert(offset_of!(cpu::Cpu, nzcv));

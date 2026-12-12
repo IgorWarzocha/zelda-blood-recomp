@@ -254,11 +254,6 @@ impl Lowering<'_> {
                     e.registers.reload(e.b, e.cpu);
                     e.cmp_kind = None;
                 }
-                Stmt::ZeroPair(address) => {
-                    let address = e.expr(address, &temps);
-                    e.zero_pair(runtime.unwrap().zero_pair, address, &dirty);
-                    e.cmp_kind = None;
-                }
                 Stmt::Fence => {
                     e.b.ins().fence();
                 }
@@ -332,37 +327,5 @@ impl Lowering<'_> {
                 _ => unreachable!("validated native region"),
             }
         }
-    }
-}
-
-impl Emitter<'_, '_> {
-    fn zero_pair(&mut self, hook: ir::FuncRef, address: Value, dirty: &CpuFields) {
-        use ir::condcodes::IntCC;
-        let callback = self.b.create_block();
-        let stores = self.b.create_block();
-        let done = self.b.create_block();
-        let page = self.b.ins().load(
-            types::I64,
-            MemFlagsData::trusted(),
-            self.cpu,
-            offset_of!(cpu::Cpu, gpu_operand_page) as i32,
-        );
-        let target = self.b.ins().ushr_imm_u(address, 12);
-        let same = self.b.ins().icmp(IntCC::Equal, target, page);
-        let set = self.b.ins().icmp_imm_u(IntCC::NotEqual, page, 0);
-        let check = self.b.ins().band(same, set);
-        self.b.ins().brif(check, callback, &[], stores, &[]);
-        self.b.switch_to_block(callback);
-        self.registers.flush(self.b, self.cpu, dirty);
-        let call = self.b.ins().call(hook, &[self.cpu, address]);
-        let done_by_hook = self.b.inst_results(call)[0];
-        self.registers.reload(self.b, self.cpu);
-        self.b.ins().brif(done_by_hook, done, &[], stores, &[]);
-        self.b.switch_to_block(stores);
-        let zero = self.iconst(0);
-        self.b.ins().store(MemFlagsData::new(), zero, address, 0);
-        self.b.ins().store(MemFlagsData::new(), zero, address, 8);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
     }
 }

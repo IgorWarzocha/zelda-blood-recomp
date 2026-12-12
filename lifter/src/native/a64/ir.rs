@@ -141,7 +141,6 @@ pub enum Stmt {
         args: Vec<Expr>,
         result: Option<u8>,
     },
-    ZeroPair(Expr),
     Trap(Trap),
     Simd(u32),
     Jump(u64),

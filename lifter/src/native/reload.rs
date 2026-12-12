@@ -64,11 +64,7 @@ pub(super) fn after_calls(
             if complete
                 || matches!(
                     stmt,
-                    Stmt::Call(_)
-                        | Stmt::ZeroPair(_)
-                        | Stmt::Trap(_)
-                        | Stmt::Return(_)
-                        | Stmt::JumpIndirect(_)
+                    Stmt::Call(_) | Stmt::Trap(_) | Stmt::Return(_) | Stmt::JumpIndirect(_)
                 )
             {
                 reads.union(before);

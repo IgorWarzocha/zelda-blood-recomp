@@ -16,7 +16,6 @@ pub(super) struct Runtime {
     pub tick_hz: FuncRef,
     pub pacga: FuncRef,
     pub fpcr_sync: FuncRef,
-    pub zero_pair: FuncRef,
 }
 
 pub(super) struct Patches {
@@ -69,7 +68,6 @@ impl Runtime {
             tick_hz: import(m, f, "rt_tick_hz", &[], &[I32])?,
             pacga: import(m, f, "rt_pacga", &[I64, I64], &[I64])?,
             fpcr_sync: import(m, f, "cg_guest_fpcr_sync", &[I64], &[])?,
-            zero_pair: import(m, f, "rt_try_zero_pair", &[I64, I64], &[I32])?,
         })
     }
 }
