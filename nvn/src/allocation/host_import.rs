@@ -10,7 +10,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -119,9 +119,11 @@ fn acquire_chunk(
 ) -> Result<Option<Arc<HostImportChunk>>, Error> {
     // Both identities stay live in the imported memory until vkFreeMemory.
     let key = (ctx.renderer.trace_owner(), lease.memfd(), chunk_idx);
-    let mut guard = chunk_registry().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(chunk) = guard.get(&key).and_then(Weak::upgrade) {
-        return Ok(Some(chunk));
+    {
+        let guard = chunk_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(chunk) = guard.get(&key).and_then(Weak::upgrade) {
+            return Ok(Some(chunk));
+        }
     }
     let owner = lease
         .export_chunk(chunk_idx)
@@ -135,6 +137,8 @@ fn acquire_chunk(
             .wrapping_add(chunk_start as usize),
     )
     .ok_or(Error::Invalid("host import null pointer"))?;
+    // Import outside `chunk_registry()` so concurrent threads hitting cached
+    // chunks or importing disjoint chunks do not stall behind kernel DMA-BUF setup.
     // SAFETY: the export keeps this shared mapping live and excludes hole
     // punching across the entire chunk, even if the first pool retires.
     let memory = match unsafe {
@@ -159,26 +163,37 @@ fn acquire_chunk(
     };
     let memory_type = memory.memory_type;
     let _ = HOST_IMPORT_FLAGS.get_or_init(|| memory.flags);
-    let chunk = Arc::new(HostImportChunk {
-        memory,
-        file_offset: chunk_start,
-    });
-    if guard.len() > 256 {
-        guard.retain(|_, weak| weak.strong_count() != 0);
-    }
-    guard.insert(key, Arc::downgrade(&chunk));
-    let live = LIVE_BOS.fetch_add(1, Ordering::Relaxed) + 1;
-    let prev_peak = PEAK_BOS.fetch_max(live, Ordering::Relaxed);
-    if live > SOFT_BO_WARN_THRESHOLD && !SOFT_WARNED.swap(true, Ordering::Relaxed) {
-        eprintln!(
-            "nvn.host_import: WARNING live DMA-BUF chunks reached {live} (> soft threshold {SOFT_BO_WARN_THRESHOLD})"
-        );
-    }
-    if live <= 4 || (live > prev_peak && live % 16 == 0) {
-        eprintln!(
-            "nvn.host_import: placement=dmabuf-chunk chunk_bytes={chunk_size} file_offset={chunk_start:#x} memory_type={memory_type} live_dmabuf_bos={live}"
-        );
-    }
+    let mut duplicate = None;
+    let chunk = {
+        let mut guard = chunk_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+            duplicate = Some(memory);
+            existing
+        } else {
+            let chunk = Arc::new(HostImportChunk {
+                memory,
+                file_offset: chunk_start,
+            });
+            if guard.len() > 256 {
+                guard.retain(|_, weak| weak.strong_count() != 0);
+            }
+            guard.insert(key, Arc::downgrade(&chunk));
+            let live = LIVE_BOS.fetch_add(1, Ordering::Relaxed) + 1;
+            let prev_peak = PEAK_BOS.fetch_max(live, Ordering::Relaxed);
+            if live > SOFT_BO_WARN_THRESHOLD && !SOFT_WARNED.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "nvn.host_import: WARNING live DMA-BUF chunks reached {live} (> soft threshold {SOFT_BO_WARN_THRESHOLD})"
+                );
+            }
+            if live <= 4 || (live > prev_peak && live % 16 == 0) {
+                eprintln!(
+                    "nvn.host_import: placement=dmabuf-chunk chunk_bytes={chunk_size} file_offset={chunk_start:#x} memory_type={memory_type} live_dmabuf_bos={live}"
+                );
+            }
+            chunk
+        }
+    };
+    drop(duplicate);
     Ok(Some(chunk))
 }
 
@@ -187,11 +202,11 @@ struct SparseState {
     unbacked_chunks: Vec<u64>,
 }
 
-/// Destroy the buffer first, then release the bound imports, then the pool pin.
+/// Wait for pending sparse binds, destroy the buffer, then release bound imports and pool pin.
 pub(crate) struct SparseHostPool {
     ctx: Arc<Context>,
     buffer: vk::Buffer,
-    bind_fence: vk::Fence,
+    last_bind_value: AtomicU64,
     flags: vk::MemoryPropertyFlags,
     aligned_start: u64,
     aligned_end: u64,
@@ -204,9 +219,10 @@ pub(crate) struct SparseHostPool {
 impl Drop for SparseHostPool {
     fn drop(&mut self) {
         self.mark_retired();
+        let wait_val = self.last_bind_value.load(Ordering::Acquire);
+        self.ctx.sparse_bind.wait(&self.ctx, wait_val);
         unsafe {
             self.ctx.vk.destroy_buffer(self.buffer, None);
-            self.ctx.vk.destroy_fence(self.bind_fence, None);
         }
     }
 }
@@ -226,13 +242,12 @@ impl SparseHostPool {
     fn bind_chunk_list(
         ctx: &Context,
         buffer: vk::Buffer,
-        bind_fence: vk::Fence,
         aligned_start: u64,
         aligned_end: u64,
         chunks: &[(u64, Arc<HostImportChunk>)],
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         if chunks.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let mut binds = Vec::with_capacity(chunks.len());
         for &(_, ref chunk) in chunks {
@@ -251,19 +266,7 @@ impl SparseHostPool {
                     .memory_offset(seg_lo - chunk_start),
             );
         }
-        if binds.is_empty() {
-            return Ok(());
-        }
-        let buf_bind = [vk::SparseBufferMemoryBindInfo::default()
-            .buffer(buffer)
-            .binds(&binds)];
-        let info = [vk::BindSparseInfo::default().buffer_binds(&buf_bind)];
-        unsafe {
-            ctx.vk.reset_fences(&[bind_fence])?;
-            ctx.renderer.bind_sparse(&info, bind_fence)?;
-            ctx.vk.wait_for_fences(&[bind_fence], true, u64::MAX)?;
-        }
-        Ok(())
+        ctx.sparse_bind.submit_buffer_binds(ctx, buffer, &binds)
     }
 
     /// Ensure `[span_offset, span_offset + len)` (relative to `aligned_start`) is physically
@@ -286,21 +289,20 @@ impl SparseHostPool {
         let first_c = range_start / CHUNK_SIZE;
         let last_c = (range_end - 1) / CHUNK_SIZE;
 
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.live.load(Ordering::Acquire) || state.unbacked_chunks.is_empty() {
-            return Ok(());
-        }
-        let lo_idx = state.unbacked_chunks.partition_point(|&c| c < first_c);
-        let hi_idx = state.unbacked_chunks.partition_point(|&c| c <= last_c);
-        if lo_idx >= hi_idx {
-            return Ok(());
-        }
+        let needed: Vec<u64> = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.live.load(Ordering::Acquire) || state.unbacked_chunks.is_empty() {
+                return Ok(());
+            }
+            let lo_idx = state.unbacked_chunks.partition_point(|&c| c < first_c);
+            let hi_idx = state.unbacked_chunks.partition_point(|&c| c <= last_c);
+            if lo_idx >= hi_idx {
+                return Ok(());
+            }
+            state.unbacked_chunks[lo_idx..hi_idx].to_vec()
+        };
 
-        let chunks = self.bind_chunks(&state.unbacked_chunks[lo_idx..hi_idx])?;
-        state.backed.extend(chunks);
-        state.unbacked_chunks.drain(lo_idx..hi_idx);
-        self.update_unbacked(&state);
-        Ok(())
+        self.bind_needed_chunks(&needed)
     }
 
     fn update_unbacked(&self, state: &SparseState) {
@@ -309,25 +311,53 @@ impl SparseHostPool {
         }
     }
 
-    fn bind_chunks(
-        &self,
-        indices: &[u64],
-    ) -> Result<impl Iterator<Item = Arc<HostImportChunk>> + use<>, Error> {
-        let mut acquired = Vec::with_capacity(indices.len());
-        for &c in indices {
+    fn bind_needed_chunks(&self, needed: &[u64]) -> Result<(), Error> {
+        let mut acquired = Vec::with_capacity(needed.len());
+        for &c in needed {
             let chunk = acquire_chunk(&self.ctx, &self.lease, c)?
                 .ok_or_else(|| Error::Resource(format!("sparse chunk {c} import declined")))?;
             acquired.push((c, chunk));
         }
-        Self::bind_chunk_list(
+
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.live.load(Ordering::Acquire) || state.unbacked_chunks.is_empty() {
+            return Ok(());
+        }
+        acquired.retain(|(c, _)| state.unbacked_chunks.binary_search(c).is_ok());
+        if acquired.is_empty() {
+            return Ok(());
+        }
+
+        let bind_val = Self::bind_chunk_list(
             &self.ctx,
             self.buffer,
-            self.bind_fence,
             self.aligned_start,
             self.aligned_end,
             &acquired,
         )?;
-        Ok(acquired.into_iter().map(|(_, chunk)| chunk))
+        if bind_val != 0 {
+            self.last_bind_value.fetch_max(bind_val, Ordering::AcqRel);
+        }
+        let bound_indices: Vec<u64> = acquired.iter().map(|&(c, _)| c).collect();
+        state
+            .backed
+            .extend(acquired.into_iter().map(|(_, chunk)| chunk));
+        let mut bound_iter = bound_indices.into_iter().peekable();
+        state.unbacked_chunks.retain(|&c| {
+            while let Some(&b) = bound_iter.peek()
+                && b < c
+            {
+                bound_iter.next();
+            }
+            if bound_iter.peek() == Some(&c) {
+                bound_iter.next();
+                false
+            } else {
+                true
+            }
+        });
+        self.update_unbacked(&state);
+        Ok(())
     }
 
     /// Scan `unbacked_chunks` with `lseek(SEEK_DATA)` so any guest CPU-faulted pages
@@ -336,53 +366,41 @@ impl SparseHostPool {
         if !self.has_unbacked.load(Ordering::Acquire) || !self.live.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.live.load(Ordering::Acquire) || state.unbacked_chunks.is_empty() {
-            return Ok(());
-        }
-        let mut dirty_chunks = Vec::new();
-        let mut i = 0;
-        let len = state.unbacked_chunks.len();
-        while i < len {
-            let start_c = state.unbacked_chunks[i];
-            let mut end_c = start_c;
-            i += 1;
-            while i < len && state.unbacked_chunks[i] == end_c + 1 {
-                end_c = state.unbacked_chunks[i];
+        let dirty_chunks = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.live.load(Ordering::Acquire) || state.unbacked_chunks.is_empty() {
+                return Ok(());
+            }
+            let mut dirty_chunks = Vec::new();
+            let mut i = 0;
+            let len = state.unbacked_chunks.len();
+            while i < len {
+                let start_c = state.unbacked_chunks[i];
+                let mut end_c = start_c;
                 i += 1;
+                while i < len && state.unbacked_chunks[i] == end_c + 1 {
+                    end_c = state.unbacked_chunks[i];
+                    i += 1;
+                }
+                let run_lo = (start_c * CHUNK_SIZE).max(self.aligned_start);
+                let run_hi = ((end_c + 1) * CHUNK_SIZE).min(self.aligned_end);
+                let mut cursor = run_lo;
+                while cursor < run_hi {
+                    let Some(data_off) = range_first_data(self.lease.memfd(), cursor, run_hi)
+                    else {
+                        break;
+                    };
+                    let c = data_off / CHUNK_SIZE;
+                    dirty_chunks.push(c);
+                    cursor = ((c + 1) * CHUNK_SIZE).min(run_hi);
+                }
             }
-            let run_lo = (start_c * CHUNK_SIZE).max(self.aligned_start);
-            let run_hi = ((end_c + 1) * CHUNK_SIZE).min(self.aligned_end);
-            let mut cursor = run_lo;
-            while cursor < run_hi {
-                let Some(data_off) = range_first_data(self.lease.memfd(), cursor, run_hi) else {
-                    break;
-                };
-                let c = data_off / CHUNK_SIZE;
-                dirty_chunks.push(c);
-                cursor = ((c + 1) * CHUNK_SIZE).min(run_hi);
-            }
-        }
+            dirty_chunks
+        };
         if dirty_chunks.is_empty() {
             return Ok(());
         }
-        state.backed.extend(self.bind_chunks(&dirty_chunks)?);
-        let mut dirty_iter = dirty_chunks.into_iter().peekable();
-        state.unbacked_chunks.retain(|&c| {
-            while let Some(&d) = dirty_iter.peek()
-                && d < c
-            {
-                dirty_iter.next();
-            }
-            if dirty_iter.peek() == Some(&c) {
-                dirty_iter.next();
-                false
-            } else {
-                true
-            }
-        });
-        self.update_unbacked(&state);
-        Ok(())
+        self.bind_needed_chunks(&dirty_chunks)
     }
 }
 
@@ -541,14 +559,6 @@ impl Buffer {
             unsafe { ctx.vk.destroy_buffer(handle, None) };
             return Ok(None);
         }
-        let bind_fence = match unsafe { ctx.vk.create_fence(&vk::FenceCreateInfo::default(), None) }
-        {
-            Ok(fence) => fence,
-            Err(err) => {
-                unsafe { ctx.vk.destroy_buffer(handle, None) };
-                return Err(err.into());
-            }
-        };
 
         let device_id = ctx.renderer.trace_owner();
         let total_chunks = (last_chunk - first_chunk + 1) as usize;
@@ -585,23 +595,18 @@ impl Buffer {
             }
         }
 
-        if fallback
-            || SparseHostPool::bind_chunk_list(
-                ctx,
-                handle,
-                bind_fence,
-                aligned_start,
-                aligned_end,
-                &initial_bind,
-            )
-            .is_err()
-        {
+        let initial_bind_value = if fallback {
+            None
+        } else {
+            SparseHostPool::bind_chunk_list(ctx, handle, aligned_start, aligned_end, &initial_bind)
+                .ok()
+        };
+        let Some(initial_bind_value) = initial_bind_value else {
             unsafe {
                 ctx.vk.destroy_buffer(handle, None);
-                ctx.vk.destroy_fence(bind_fence, None);
             }
             return Ok(None);
-        }
+        };
 
         for (_, chunk) in initial_bind {
             backed.push(chunk);
@@ -615,7 +620,7 @@ impl Buffer {
         let sparse = Arc::new(SparseHostPool {
             ctx: ctx.clone(),
             buffer: handle,
-            bind_fence,
+            last_bind_value: AtomicU64::new(initial_bind_value),
             flags,
             aligned_start,
             aligned_end,

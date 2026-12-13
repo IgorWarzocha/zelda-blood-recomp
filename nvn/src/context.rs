@@ -1,7 +1,7 @@
 use ash::vk;
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 mod tape_reclaim {
     //! Restart a required allocation after physical reclamation.
@@ -90,8 +90,113 @@ pub(crate) mod work {
         }
     }
 }
+pub(crate) struct SparseBindSync {
+    semaphore: OnceLock<vk::Semaphore>,
+    serial: AtomicU64,
+    submit_lock: Mutex<()>,
+}
+
+impl Default for SparseBindSync {
+    fn default() -> Self {
+        Self {
+            semaphore: OnceLock::new(),
+            serial: AtomicU64::new(0),
+            submit_lock: Mutex::new(()),
+        }
+    }
+}
+
+impl SparseBindSync {
+    /// Submit sparse buffer bindings asynchronously, signaling the shared
+    /// timeline semaphore so later queue submissions order via GPU waits
+    /// instead of stalling the CPU behind in-flight graphics batches.
+    pub(crate) fn submit_buffer_binds(
+        &self,
+        ctx: &Context,
+        buffer: vk::Buffer,
+        binds: &[vk::SparseMemoryBind],
+    ) -> Result<u64, crate::Error> {
+        if binds.is_empty() {
+            return Ok(0);
+        }
+        let _guard = self.submit_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let sem = if let Some(&sem) = self.semaphore.get() {
+            sem
+        } else {
+            let mut kind =
+                vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+            let sem = unsafe {
+                ctx.vk.create_semaphore(
+                    &vk::SemaphoreCreateInfo::default().push_next(&mut kind),
+                    None,
+                )
+            }?;
+            let _ = self.semaphore.set(sem);
+            sem
+        };
+        let next = self
+            .serial
+            .load(Ordering::Relaxed)
+            .checked_add(1)
+            .ok_or(crate::Error::Invalid("sparse bind timeline exhausted"))?;
+        let buf_bind = [vk::SparseBufferMemoryBindInfo::default()
+            .buffer(buffer)
+            .binds(binds)];
+        let signal_sems = [sem];
+        let signal_values = [next];
+        let mut timeline_info =
+            vk::TimelineSemaphoreSubmitInfo::default().signal_semaphore_values(&signal_values);
+        let info = [vk::BindSparseInfo::default()
+            .buffer_binds(&buf_bind)
+            .signal_semaphores(&signal_sems)
+            .push_next(&mut timeline_info)];
+        unsafe {
+            ctx.renderer.bind_sparse(&info, vk::Fence::null())?;
+        }
+        self.serial.store(next, Ordering::Release);
+        Ok(next)
+    }
+
+    pub(crate) fn latest(&self) -> Option<(vk::Semaphore, u64)> {
+        let value = self.serial.load(Ordering::Acquire);
+        (value != 0).then(|| {
+            (
+                *self
+                    .semaphore
+                    .get()
+                    .expect("sparse bind semaphore initialized before serial"),
+                value,
+            )
+        })
+    }
+
+    /// Host-wait for `value` before destroying a sparse buffer or its bound
+    /// `vk::DeviceMemory` allocations.
+    pub(crate) fn wait(&self, ctx: &Context, value: u64) {
+        if value == 0 {
+            return;
+        }
+        let Some(&sem) = self.semaphore.get() else {
+            return;
+        };
+        let sems = [sem];
+        let values = [value];
+        let info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&sems)
+            .values(&values);
+        let _ = unsafe { ctx.vk.wait_semaphores(&info, u64::MAX) };
+    }
+
+    fn destroy(&mut self, vk: &ash::Device) {
+        if let Some(&sem) = self.semaphore.get() {
+            unsafe { vk.destroy_semaphore(sem, None) };
+        }
+    }
+}
+
 pub(crate) struct Context {
     pub work: Arc<work::WorkProgress>,
+    pub(crate) sparse_bind: SparseBindSync,
     pub(crate) color_pipelines: crate::color_clear::Cache,
     pub(crate) stencil_pipelines: crate::pipeline::StencilCache,
     pub(crate) gpl: crate::pipeline::gpl::GplCache,
@@ -121,6 +226,7 @@ impl Context {
         let vk = lease.device().clone();
         Arc::new(Self {
             work: Default::default(),
+            sparse_bind: Default::default(),
             color_pipelines: Default::default(),
             stencil_pipelines: Default::default(),
             gpl: Default::default(),
@@ -185,5 +291,6 @@ impl Context {
 impl Drop for Context {
     fn drop(&mut self) {
         self.gpl.destroy(&self.vk);
+        self.sparse_bind.destroy(&self.vk);
     }
 }

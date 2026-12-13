@@ -143,6 +143,7 @@ struct State {
 
 struct Lane {
     submitted: u64,
+    last_sparse_bind_waited: u64,
     commands: Commands,
     captures: Uploads,
     astc: Decoder,
@@ -195,6 +196,7 @@ impl Lane {
         );
         Ok(Self {
             submitted: 0,
+            last_sparse_bind_waited: 0,
             commands: Commands::new(ctx, family)?,
             captures: Uploads::with_idle_limit(IDLE_CAPTURES),
             astc: Decoder::default(),
@@ -384,11 +386,26 @@ impl Lane {
             }
         })?;
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+        let sparse_wait = ctx
+            .sparse_bind
+            .latest()
+            .filter(|&(_, val)| val > self.last_sparse_bind_waited);
+        let mut waits = [vk::SemaphoreSubmitInfo::default()];
+        let wait_count = if let Some((sem, val)) = sparse_wait {
+            waits[0] = vk::SemaphoreSubmitInfo::default()
+                .semaphore(sem)
+                .value(val)
+                .stage_mask(P::ALL_COMMANDS);
+            1
+        } else {
+            0
+        };
         let signals = [vk::SemaphoreSubmitInfo::default()
             .semaphore(timeline.semaphore)
             .value(value)
             .stage_mask(P::ALL_COMMANDS)];
         let submit = [vk::SubmitInfo2::default()
+            .wait_semaphore_infos(&waits[..wait_count])
             .command_buffer_infos(&commands)
             .signal_semaphore_infos(&signals)];
         let result = unsafe { ctx.renderer.submit_texture(&submit) };
@@ -409,6 +426,9 @@ impl Lane {
             return timeline.track(Err(error.into()));
         }
         self.submitted = value;
+        if let Some((_, val)) = sparse_wait {
+            self.last_sparse_bind_waited = val;
+        }
         self.live_bytes += live;
         image.0.seed.store(
             if family != ctx.family {

@@ -80,6 +80,7 @@ pub(crate) struct DirectSubmitter {
     failed_retained: Option<Box<BatchRetained>>,
     last_verdict: Option<Arc<fault::Snapshot>>,
     pending_waits: Vec<(vk::Semaphore, u64, P)>,
+    last_sparse_bind_waited: u64,
     gpu_trace: Option<GpuTrace>,
 }
 
@@ -115,6 +116,7 @@ impl DirectSubmitter {
             failed_retained: None,
             last_verdict: None,
             pending_waits: Vec::new(),
+            last_sparse_bind_waited: 0,
             gpu_trace: None,
         })
     }
@@ -562,6 +564,19 @@ impl DirectSubmitter {
             .ok_or(Error::Invalid("timeline exhausted"))?;
 
         let mut waits: SmallVec<[vk::SemaphoreSubmitInfo<'static>; 4]> = SmallVec::new();
+        let sparse_wait = self
+            .ctx
+            .sparse_bind
+            .latest()
+            .filter(|&(_, val)| val > self.last_sparse_bind_waited);
+        if let Some((sem, val)) = sparse_wait {
+            waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(sem)
+                    .value(val)
+                    .stage_mask(P::ALL_COMMANDS),
+            );
+        }
         for (sem, val, mask) in self
             .pending_waits
             .drain(..)
@@ -610,6 +625,9 @@ impl DirectSubmitter {
         }
 
         self.submitted = next_value;
+        if let Some((_, val)) = sparse_wait {
+            self.last_sparse_bind_waited = val;
+        }
         let snapshot = fault_prepared.into_snapshot(next_value);
         self.faults.accept_snapshot(snapshot.clone());
         self.last_verdict = Some(snapshot.clone());

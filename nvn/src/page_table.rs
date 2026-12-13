@@ -62,7 +62,7 @@ struct SparseBackend {
     buffer: vk::Buffer,
     zero_memory: vk::DeviceMemory,
     zero_ptr: NonNull<u8>,
-    bind_fence: vk::Fence,
+    last_bind_value: u64,
     slab_bytes: u64,
     slab_entries: usize,
     memory_type_index: u32,
@@ -151,15 +151,12 @@ fn alloc_mapped_device_memory(
 }
 
 impl SparseBackend {
-    fn submit_binds(&self, ctx: &Context, binds: &[vk::SparseMemoryBind]) -> Result<(), Error> {
-        let buf_bind = [vk::SparseBufferMemoryBindInfo::default()
-            .buffer(self.buffer)
-            .binds(binds)];
-        let info = [vk::BindSparseInfo::default().buffer_binds(&buf_bind)];
-        unsafe {
-            ctx.vk.reset_fences(&[self.bind_fence])?;
-            ctx.renderer.bind_sparse(&info, self.bind_fence)?;
-            ctx.vk.wait_for_fences(&[self.bind_fence], true, u64::MAX)?;
+    fn submit_binds(&mut self, ctx: &Context, binds: &[vk::SparseMemoryBind]) -> Result<(), Error> {
+        let val = ctx
+            .sparse_bind
+            .submit_buffer_binds(ctx, self.buffer, binds)?;
+        if val != 0 {
+            self.last_bind_value = self.last_bind_value.max(val);
         }
         Ok(())
     }
@@ -190,9 +187,9 @@ impl SparseBackend {
     }
 
     fn destroy(&mut self, ctx: &Context) {
+        ctx.sparse_bind.wait(ctx, self.last_bind_value);
         unsafe {
             ctx.vk.destroy_buffer(self.buffer, None);
-            ctx.vk.destroy_fence(self.bind_fence, None);
             ctx.vk.unmap_memory(self.zero_memory);
             ctx.vk.free_memory(self.zero_memory, None);
             for chunk in self.chunks.drain(..) {
@@ -273,24 +270,12 @@ impl PageTable {
                 }
             };
         flush_wc_writes();
-        let bind_fence = match unsafe { ctx.vk.create_fence(&vk::FenceCreateInfo::default(), None) }
-        {
-            Ok(f) => f,
-            Err(err) => {
-                unsafe {
-                    ctx.vk.unmap_memory(zero_memory);
-                    ctx.vk.free_memory(zero_memory, None);
-                    ctx.vk.destroy_buffer(buffer, None);
-                }
-                return Err(err.into());
-            }
-        };
 
         let mut sparse = SparseBackend {
             buffer,
             zero_memory,
             zero_ptr,
-            bind_fence,
+            last_bind_value: 0,
             slab_bytes,
             slab_entries,
             memory_type_index,
