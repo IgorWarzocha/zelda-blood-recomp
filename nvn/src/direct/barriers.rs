@@ -485,6 +485,30 @@ impl DirectBarriers {
         );
     }
 
+    pub(crate) fn storage_access_collect(
+        &mut self,
+        image: &crate::StorageImageBinding,
+        stages: P,
+        out: &mut SmallVec<[vk::ImageMemoryBarrier2<'static>; 16]>,
+    ) {
+        let access = if image.write {
+            A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE
+        } else {
+            A::SHADER_STORAGE_READ
+        };
+        self.image_access_collect(
+            image.view.surface(),
+            image.view.info().levels.start,
+            image.view.info().layers.start,
+            stages,
+            access,
+            image.write,
+            false,
+            false,
+            out,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn image_access_collect(
         &mut self,
@@ -509,19 +533,29 @@ impl DirectBarriers {
             read_stages: P::empty(),
             sampled_visible_stages: all_shaders,
         });
+        // Until the first local writer, direct-heap reads have no per-image
+        // record. A preceding batch released its writes for shader reads,
+        // not overwrites. Order both on the actual storage destination.
+        let first_store =
+            dst_access.contains(A::SHADER_STORAGE_WRITE) && entry.written_stages.is_empty();
         let need_sync = if write {
-            !entry.written_stages.is_empty() || !entry.read_stages.is_empty()
+            first_store || !entry.written_stages.is_empty() || !entry.read_stages.is_empty()
         } else {
             !entry.written_stages.is_empty() && !entry.read_stages.contains(dst_stages)
         };
         let mut by_region = false;
         if need_sync {
-            let src_stages = if entry.written_stages.is_empty() {
-                entry.read_stages
+            let (src_stages, src_access) = if first_store {
+                (
+                    image_all_stages(&self.ctx.caps),
+                    crate::texture::IMAGE_WRITE_ACCESS,
+                )
             } else {
-                entry.written_stages | entry.read_stages
+                (
+                    entry.written_stages | entry.read_stages,
+                    entry.written_access,
+                )
             };
-            let src_access = entry.written_access;
             by_region = in_rp
                 && self.ctx.caps.dynamic_rendering_local_read
                 && (src_stages & !FRAMEBUFFER_STAGES).is_empty()

@@ -413,24 +413,18 @@ impl<'a> DirectRecorder<'a> {
         Self::note_retained_write(self.retained, surface);
     }
 
-    fn prepare_storage_images(&mut self, storage_images: &[crate::StorageImageBinding], stages: P) {
+    // Collect sampled inputs first. Otherwise the barrier before this
+    // launch could mark its own storage writes visible to the next sampler.
+    fn prepare_storage_images(
+        &mut self,
+        storage_images: &[crate::StorageImageBinding],
+        stages: P,
+        barriers: &mut SmallVec<[vk::ImageMemoryBarrier2<'static>; 16]>,
+    ) {
         for img in storage_images {
             let surface = img.view.surface();
             self.acquire_seed(surface);
-            self.barriers.image_access(
-                self.cmd,
-                surface,
-                img.view.info().levels.start,
-                img.view.info().layers.start,
-                stages,
-                if img.write {
-                    A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE
-                } else {
-                    A::SHADER_STORAGE_READ
-                },
-                img.write,
-                false,
-            );
+            self.barriers.storage_access_collect(img, stages, barriers);
             self.retained.views.push(img.view.clone());
             if img.write {
                 self.note_surface_write(surface);
@@ -658,15 +652,9 @@ impl<'a> DirectRecorder<'a> {
         if let Some(rate) = &draw.rate {
             self.acquire_seed(rate.source().surface());
         }
-        if !packet.storage_images.is_empty() {
-            if self.rp.is_some() {
-                self.stats.end_rp_other += 1;
-                self.end_rp();
-            }
-            self.prepare_storage_images(
-                &packet.storage_images,
-                crate::texture::shader_stages(&self.ctx.caps),
-            );
+        if !packet.storage_images.is_empty() && self.rp.is_some() {
+            self.stats.end_rp_other += 1;
+            self.end_rp();
         }
 
         // Compute AttachmentStores for this draw from actual output write roles.
@@ -791,6 +779,13 @@ impl<'a> DirectRecorder<'a> {
                 .0
             {
                 self.stats.sampled_flushes_emitted += 1;
+            }
+            if !packet.storage_images.is_empty() {
+                self.prepare_storage_images(
+                    &packet.storage_images,
+                    crate::texture::shader_stages(&self.ctx.caps),
+                    &mut img_barriers,
+                );
             }
             // Prepare attachments before opening RP.
             let mut rp_written: SmallVec<[super::barriers::RpWrittenAttachment; 10]> =
@@ -967,6 +962,31 @@ impl<'a> DirectRecorder<'a> {
         Ok(())
     }
 
+    fn begin_dispatch(&mut self, packet: &ShaderPacket) -> Result<(), Error> {
+        if self.rp.is_some() {
+            self.stats.end_rp_other += 1;
+            self.end_rp();
+        }
+        *self.last_targets = None;
+        self.flush_pending_queries()?;
+        if self.barriers.flush_all_pending_order(self.cmd, false) {
+            self.stats.nvn_barriers_emitted += 1;
+        }
+        self.drain_seeds();
+        self.barriers.flush_transfer_writes(self.cmd);
+        let mut barriers = SmallVec::new();
+        if self
+            .barriers
+            .flush_sampled_writes_for_collect(false, P::COMPUTE_SHADER, &[], &mut barriers)
+            .0
+        {
+            self.stats.sampled_flushes_emitted += 1;
+        }
+        self.prepare_storage_images(&packet.storage_images, P::COMPUTE_SHADER, &mut barriers);
+        self.barriers.emit_image_barriers(self.cmd, &barriers);
+        Ok(())
+    }
+
     pub fn dispatch(
         &mut self,
         pipeline: &Pipeline,
@@ -980,24 +1000,7 @@ impl<'a> DirectRecorder<'a> {
             return Err(Error::Invalid("dispatch requires compute pipeline"));
         }
         let handle = pipeline.wait_executable()?;
-        if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
-            self.end_rp();
-        }
-        *self.last_targets = None;
-        self.flush_pending_queries()?;
-        if self.barriers.flush_all_pending_order(self.cmd, false) {
-            self.stats.nvn_barriers_emitted += 1;
-        }
-        self.drain_seeds();
-        self.prepare_storage_images(&packet.storage_images, P::COMPUTE_SHADER);
-        self.barriers.flush_transfer_writes(self.cmd);
-        if self
-            .barriers
-            .flush_sampled_writes_for(self.cmd, false, P::COMPUTE_SHADER, &[])
-        {
-            self.stats.sampled_flushes_emitted += 1;
-        }
+        self.begin_dispatch(packet)?;
 
         if let Some(gate) = &self.active_predicate {
             let mut b = SmallVec::new();
@@ -1050,24 +1053,7 @@ impl<'a> DirectRecorder<'a> {
             ));
         }
         let handle = pipeline.wait_executable()?;
-        if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
-            self.end_rp();
-        }
-        *self.last_targets = None;
-        self.flush_pending_queries()?;
-        if self.barriers.flush_all_pending_order(self.cmd, false) {
-            self.stats.nvn_barriers_emitted += 1;
-        }
-        self.drain_seeds();
-        self.prepare_storage_images(&packet.storage_images, P::COMPUTE_SHADER);
-        self.barriers.flush_transfer_writes(self.cmd);
-        if self
-            .barriers
-            .flush_sampled_writes_for(self.cmd, false, P::COMPUTE_SHADER, &[])
-        {
-            self.stats.sampled_flushes_emitted += 1;
-        }
+        self.begin_dispatch(packet)?;
 
         self.barriers.buffer_batch(self.cmd, |add| {
             add(

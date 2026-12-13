@@ -430,8 +430,7 @@ impl Descriptors {
         is_image: bool,
     ) -> Result<(), BootFault> {
         let d = &pool.0;
-        // Commit 2 invariant: NEVER set VK_IMAGE_USAGE_STORAGE_BIT on RegisterTexture.
-        // Only RegisterImage (and explicit compute storage bindings) mark storage usage.
+        // Track actual registrations separately from the builder's usage flags.
         if is_image {
             texture.mark_storage();
         }

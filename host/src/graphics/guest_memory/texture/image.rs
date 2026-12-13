@@ -291,8 +291,13 @@ impl TextureBinding {
         if let Some(surface) = &state.surface {
             return Ok(surface.clone());
         }
-        let want_storage = self.is_storage();
-        let (native, info) = self.native_texture_with_storage(want_storage)?;
+        // RegisterTexture can publish the sampled descriptor well before
+        // RegisterImage. Honour the builder's IMAGE usage at first allocation
+        // so both views see the same storage, including the original seed.
+        const IMAGE: u32 = 0x04;
+        let (native, info) =
+            self.native_texture_with_storage(self.is_storage() || self.desc.flags & IMAGE != 0)?;
+        let want_storage = native.usage.contains(vk::ImageUsageFlags::STORAGE);
         if !complete_overwrite
             && state.initial.is_none()
             && let Some(source) = self.owner.pool.source
@@ -357,8 +362,7 @@ impl TextureBinding {
             usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
         } else if info.block.width == 1 {
             usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
-            // Omit VK_IMAGE_USAGE_STORAGE_BIT on non-storage color render targets
-            // so RADV keeps full GFX12 DCC compression on 32-bit mutable targets.
+            // Non-image render targets retain RADV's attachment-only barrier paths.
             if desc.samples <= 1 && storage {
                 usage |= vk::ImageUsageFlags::STORAGE;
             }
