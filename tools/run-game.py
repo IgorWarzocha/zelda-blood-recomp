@@ -26,7 +26,7 @@ import run_gamescope
 import run_host_build
 import run_prewarm
 import run_resources
-from run_input_route import CameraPan, InputRoute, button
+from run_input_route import CameraPan, InputRoute, ShopLoop, button
 from run_video_capture import VideoCapture
 from run_window_capture import WindowCapture
 from run_owned_process import HostProcess, identity, stop_launch
@@ -76,6 +76,20 @@ def gpu_clocks(clients):
     return clocks
 
 
+def drm_kib(clients, key):
+    # DRM fdinfo can switch units between samples for exact multiples.
+    result = 0
+    for fields in clients.values():
+        value = fields.get(key, "0").strip()
+        if value == "0":
+            continue
+        match = re.fullmatch(r"(\d+) (KiB|MiB|GiB|B)", value)
+        if not match:
+            raise ValueError(f"unexpected {key}: {value!r}")
+        result += int(match[1]) * {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}[match[2]]
+    return result // 1024
+
+
 def gpu_sample(pid):
     """Engine busy time and residency summed over this process's DRM clients."""
     root = Path(f"/proc/{pid}")
@@ -95,22 +109,22 @@ def gpu_sample(pid):
         return None
 
     def total(name):
+        if not name.startswith("drm-engine-"):
+            return drm_kib(clients, name)
         return sum(int(f.get(name, "0").split()[0] or 0) for f in clients.values())
     hwm = re.search(r"VmHWM:\s+(\d+)", status)
     rss = re.search(r"VmRSS:\s+(\d+)", status)
     return dict(gfx_ns=total("drm-engine-gfx"), compute_ns=total("drm-engine-compute"),
                 vram_kib=total("drm-memory-vram"), gtt_kib=total("drm-memory-gtt"),
+                resident_vram_kib=total("drm-resident-vram"), resident_gtt_kib=total("drm-resident-gtt"),
+                total_vram_kib=total("drm-total-vram"), total_gtt_kib=total("drm-total-gtt"),
                 rss_kib=int(rss[1]) if rss else 0, hwm_kib=int(hwm[1]) if hwm else 0,
                 **gpu_clocks(clients))
 
 
 def resident_vram_kib(snapshot):
     clients = snapshot.get("drm", {})
-    values = [re.fullmatch(r"(\d+) KiB", fields.get("drm-resident-vram", ""))
-              for fields in clients.values()]
-    if not values or not all(values):
-        return None
-    return sum(int(value[1]) for value in values)
+    return drm_kib(clients, "drm-resident-vram") if clients else None
 
 
 def run_play(args, host_executable, profile, native_code, native_identity):
@@ -311,6 +325,8 @@ def main():
                         help="timed A presses after the title movie (default 3: Continue, save, Load)")
     inputs.add_argument("--movie-only", dest="input_pulses", action="store_const", const=None,
                         help="disable automatic input for movie-only or externally controlled runs")
+    parser.add_argument("--shop-loop", action="store_true",
+                        help="walk through the shop doorway three times from the shop-front save")
     parser.add_argument("--pan-360", action="store_true",
                         help="execute an automated 360-degree right-stick camera pan as soon as Forest loads")
     parser.add_argument("--pan-360-frames", type=int, default=64, metavar="FRAMES",
@@ -358,6 +374,8 @@ def main():
         parser.error("--input-delay must be finite and nonnegative")
     if args.input_pulses is not None and args.input_pulses < 1:
         parser.error("--input-pulses requires a positive count")
+    if args.shop_loop and (args.pan_360 or args.input_pulses != 3 or args.mode != "performance"):
+        parser.error("--shop-loop requires performance mode, three menu presses and no camera pan")
     if args.pan_360:
         if args.input_pulses is None:
             parser.error("--pan-360 cannot be combined with --movie-only")
@@ -448,18 +466,20 @@ def main():
                     cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
-                    native_code=native_identity,
+                    native_code=native_identity, shop_loop=args.shop_loop,
                     flags={k: v for k, v in env.items() if k.startswith(("ZELDA_", "TOTK_"))})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     live_input = out / "live-input.txt" if args.input_pulses else None
     route = None
-    pan = None
+    movement = None
     if live_input is not None:
         button(live_input, False)
         route = InputRoute(live_input, args.input_pulses, args.input_delay, args.mode)
-        if args.pan_360:
-            pan = CameraPan(live_input, frames=args.pan_360_frames,
-                            delay=args.pan_360_delay, stick_x=args.pan_360_stick)
+        if args.shop_loop:
+            movement = ShopLoop(live_input)
+        elif args.pan_360:
+            movement = CameraPan(live_input, frames=args.pan_360_frames,
+                                 delay=args.pan_360_delay, stick_x=args.pan_360_stick)
         env["TOTK_LIVE_INPUT"] = str(live_input)
     observed_input = Path(env["TOTK_LIVE_INPUT"]) if env.get("TOTK_LIVE_INPUT") else None
     if args.build:
@@ -627,8 +647,8 @@ def main():
                         print(f"{elapsed:.0f}s: interrupted game for actual all-thread GDB stall capture", flush=True)
                 if route is not None and not interrupted:
                     route.advance(gate, pid, elapsed, inputs)
-                if pan is not None and not interrupted and (route is None or (route.finished_at is not None and not route.held)):
-                    pan.advance(gate, pid, elapsed, inputs)
+                if movement is not None and not interrupted and route.finished_at is not None and not route.held:
+                    movement.advance(gate, pid, elapsed, inputs)
                 gate.observe_input(observed_input, elapsed)
                 if (causal_trigger is not None and route is not None and route.started_at is not None
                         and elapsed >= route.started_at + args.frame_causal_on_input):
@@ -682,10 +702,10 @@ def main():
                     checkpoint_reported = True
                     if args.checkpoint_to:
                         publish(out, [args.checkpoint_to], "checkpoint")
-                time.sleep(0.1 if (pan is not None and pan.active) else 0.4)
+                time.sleep(movement.poll_seconds if movement is not None and movement.active else 0.4)
         finally:
-            if pan is not None and pan.active:
-                pan.release(pid, time.monotonic() - start, inputs, gate, cleanup=True)
+            if movement is not None and movement.active:
+                movement.release(pid, time.monotonic() - start, inputs, gate, cleanup=True)
             if route is not None and route.held:
                 route.edge(False, pid, time.monotonic() - start, inputs, gate.present_frame, cleanup=True)
             elif live_input is not None:
@@ -707,7 +727,7 @@ def main():
         video_capture.encode()
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
                                interrupted, budget_stopped, kill_escalated,
-                               incomplete_route=False)
+                               incomplete_route=args.shop_loop and not movement.done)
     prune(out.parent, active=out)
     try:
         update_roster(out, profile)

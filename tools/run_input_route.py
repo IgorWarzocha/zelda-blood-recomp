@@ -178,8 +178,53 @@ class InputRoute:
             self.edge(True, pid, elapsed, log, gate.present_frame)
 
 
+class ShopLoop:
+    """Timed left-stick passes from the shop-front save, with an exterior recovery window."""
+
+    poll_seconds = 0.05
+    steps = (("enter", 32767, 1.75), ("inside", 0, 1.0),
+             ("exit", -32767, 2.05), ("outside", 0, 6.0)) * 3
+
+    def __init__(self, path):
+        self.path = path
+        self.active = False
+        self.done = False
+        self.remaining = iter(self.steps)
+        self.deadline = None
+
+    def advance(self, gate, pid, elapsed, log):
+        if self.done or not pid or gate.failure or gate.visual_return_at is None:
+            return
+        if self.deadline is None:
+            self.deadline = gate.visual_return_at + 3.0
+        if elapsed < self.deadline:
+            return
+        step = next(self.remaining, None)
+        if step is None:
+            self.release(pid, elapsed, log, gate)
+            return
+        phase, y, duration = step
+        write_live_input(self.path, f"LSTICK:0:{y}" if y else "")
+        self.active = True
+        self.deadline = elapsed + duration
+        self.edge(pid, log, gate, phase, y)
+
+    def edge(self, pid, log, gate, phase, y):
+        print(json.dumps(dict(monotonic_ns=time.monotonic_ns(), host_pid=pid,
+                              action="shop-loop", phase=phase, lstick=[0, y],
+                              present_frame=gate.present_frame)), file=log, flush=True)
+
+    def release(self, pid, elapsed, log, gate, *, cleanup=False):
+        write_live_input(self.path, "")
+        self.active = False
+        self.done = not cleanup
+        self.edge(pid, log, gate, "interrupted" if cleanup else "complete", 0)
+
+
 class CameraPan:
     """Opt-in right-stick 360-degree pan once Kokiri Forest visuals appear."""
+
+    poll_seconds = 0.1
 
     def __init__(self, path, *, frames=64, delay=1.5, stick_x=32767):
         self.path = path
