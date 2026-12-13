@@ -418,9 +418,9 @@ impl Lane {
             },
             Ordering::Release,
         );
-        if family != ctx.family {
-            ctx.push_direct_seed(&image);
-        }
+        // A private upload is not yet visible to a draw. Descriptor placement
+        // queues the acquire; explicit image consumers acquire the surface
+        // themselves. Keep the producer alive independently of either path.
         self.pending.push_back(Producer {
             value,
             cmd,

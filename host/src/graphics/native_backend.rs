@@ -1052,10 +1052,10 @@ impl GuestDevice {
             Owner::DeviceObject => self.device_abi.invoke(name, call)?,
             Owner::Command => guest_commands::invoke(self, call, name)?,
             Owner::Resource => guest_memory::invoke(self, call, name)?,
-            Owner::Shader => guest_shaders::invoke(self, call, name)?,
             Owner::Window => native_window::invoke(self, call, name)?,
             Owner::Unsupported => false,
             Owner::Device
+            | Owner::Shader
             | Owner::Sampler
             | Owner::StateObject
             | Owner::ResourceAbi
@@ -1286,6 +1286,16 @@ fn invoke_checked(
                 can_retry: false,
             };
             return abi::invoke(name, &mut call)?
+                .then_some(())
+                .ok_or_else(unsupported);
+        }
+        Owner::Shader => {
+            let mut call = Call {
+                cpu,
+                deferred: None,
+                can_retry: false,
+            };
+            return guest_shaders::invoke(&device.programs, &mut call, name)?
                 .then_some(())
                 .ok_or_else(unsupported);
         }

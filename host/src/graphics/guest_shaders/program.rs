@@ -92,7 +92,12 @@ fn source(call: &Call<'_>, code: u64, control: u64) -> Result<Arc<n::Source>, Bo
     Ok(n::Source::shared(&control, &code, None))
 }
 
-fn install(state: &State, call: &Call<'_>, address: u64, data: &[u8]) -> Result<(), BootFault> {
+fn install(
+    programs: &SharedPrograms,
+    call: &Call<'_>,
+    address: u64,
+    data: &[u8],
+) -> Result<(), BootFault> {
     let mut program = Program::default();
     for entry in data.chunks_exact(16) {
         let source = source(call, pointer(entry, 0), pointer(entry, 8))?;
@@ -110,12 +115,18 @@ fn install(state: &State, call: &Call<'_>, address: u64, data: &[u8]) -> Result<
     object[4..8].copy_from_slice(&((data.len() / 16) as u32).to_le_bytes());
     object[8..8 + data.len()].copy_from_slice(data);
     call.write(address, &object)?;
-    state.programs.write().unwrap().insert(address, Arc::new(program));
+    let replaced = {
+        let mut map = programs.write().map_err(|_| BootFault::Poisoned {
+            what: "NVN programs",
+        })?;
+        map.insert(address, Arc::new(program))
+    };
+    drop(replaced);
     Ok(())
 }
 
 pub(super) fn invoke(
-    state: &State,
+    programs: &SharedPrograms,
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
@@ -129,21 +140,27 @@ pub(super) fn invoke(
     let count = || usize::try_from(x[1] as i32).ok().filter(|n| *n <= SHADERS);
     match name {
         "nvnProgramInitialize" => {
-            install(state, call, address, &[])?;
+            install(programs, call, address, &[])?;
             call.cpu.x[0] = 1;
         }
         "nvnProgramFinalize" => {
             call.write(address, &[0; SIZE])?;
-            state.programs.write().unwrap().remove(&address);
+            let removed = {
+                let mut map = programs.write().map_err(|_| BootFault::Poisoned {
+                    what: "NVN programs",
+                })?;
+                map.remove(&address)
+            };
+            drop(removed);
         }
         "nvnProgramSetShaders" | "nvnProgramSetShadersExt" => {
             let Some(count) = count().filter(|n| *n == 0 || x[2] != 0) else {
                 call.cpu.x[0] = 0;
                 return Ok(true);
             };
-            state.program(address)?;
+            lookup_program(programs, address)?;
             let data = shader_data(call, x[2], count, name.ends_with("Ext"))?;
-            install(state, call, address, &data)?;
+            install(programs, call, address, &data)?;
             call.cpu.x[0] = 1;
         }
         "nvnProgramBuilderSetDefaults" => {
@@ -174,7 +191,7 @@ pub(super) fn invoke(
             if &builder[..4] != b"2NBP" || count > SHADERS {
                 return Err(fault("invalid NVN program builder"));
             }
-            install(state, call, address, &builder[16..16 + count * 16])?;
+            install(programs, call, address, &builder[16..16 + count * 16])?;
             call.cpu.x[0] = 1;
         }
         _ => return Ok(false),

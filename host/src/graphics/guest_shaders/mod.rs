@@ -79,7 +79,7 @@ mod startup_work {
         })
     }
 }
-use super::native_backend::{Call, GuestDevice};
+use super::native_backend::Call;
 use super::{BootFault, fault};
 use shader::native as n;
 use std::{
@@ -112,7 +112,9 @@ pub(in crate::graphics) fn lookup_program(
 ) -> Result<Arc<Program>, BootFault> {
     programs
         .read()
-        .unwrap()
+        .map_err(|_| BootFault::Poisoned {
+            what: "NVN programs",
+        })?
         .get(&address)
         .cloned()
         .ok_or_else(|| fault(format!("uninstalled NVN program {address:#x}")))
@@ -230,10 +232,6 @@ impl State {
 
     pub(in crate::graphics) fn shared_programs(&self) -> SharedPrograms {
         self.programs.clone()
-    }
-
-    pub(super) fn program(&self, address: u64) -> Result<Arc<Program>, BootFault> {
-        lookup_program(&self.programs, address)
     }
 
     pub(super) fn pair_mesh(
@@ -354,9 +352,9 @@ impl Compilation {
 }
 
 pub(super) fn invoke(
-    guest: &mut GuestDevice,
+    programs: &SharedPrograms,
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
-    program::invoke(&guest.shaders, call, name)
+    program::invoke(programs, call, name)
 }
