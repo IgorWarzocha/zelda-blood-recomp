@@ -428,9 +428,11 @@ impl Inner {
     fn unregister_direct_surface(&mut self, id: u64) {
         if let Some(entry) = self.owners.get_mut(&id) {
             entry.direct_count = entry.direct_count.saturating_sub(1);
-            if entry.direct_count == 0 {
-                entry.direct_regions.clear();
+            if entry.direct_count != 0 {
+                // Another TIC still needs the queued alias and raw updates.
+                return;
             }
+            entry.direct_regions.clear();
         }
         self.pending_direct_images.retain(|&(_, dst)| dst != id);
         self.pending_direct_raw.remove(&id);

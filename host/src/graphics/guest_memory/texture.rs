@@ -44,7 +44,9 @@ impl TextureMap {
         Ok(())
     }
 
-    fn remove(&self, object: u64) -> Result<(), BootFault> {
+    fn finalize(&self, call: &mut Call<'_>, descriptors: &Descriptors) -> Result<(), BootFault> {
+        let object = call.cpu.x[0];
+        call.write(object, &[0; 4])?;
         let removed = {
             let mut objects = self
                 .0
@@ -52,7 +54,11 @@ impl TextureMap {
                 .map_err(|_| fault("NVN texture objects poisoned"))?;
             objects.remove(&object)
         };
-        drop(removed);
+        if let Some(texture) = removed
+            && texture.pool.is_virtual()
+        {
+            descriptors.release_managed(call.cpu, texture.serial)?;
+        }
         Ok(())
     }
 
@@ -164,16 +170,13 @@ impl TextureObjects {
         &self,
         call: &mut Call<'_>,
         name: &str,
+        descriptors: &Descriptors,
     ) -> Result<(), BootFault> {
         let Some(op) = name.strip_prefix("nvnTexture") else {
             return Err(unsupported(name, "texture operation"));
         };
         match op {
-            "Finalize" => {
-                let obj = call.cpu.x[0];
-                call.write(obj, &[0; 4])?;
-                self.objects.remove(obj)?;
-            }
+            "Finalize" => self.objects.finalize(call, descriptors)?,
             "SetDebugLabel" => {}
             _ => self.objects.query(call, op)?,
         }
@@ -251,6 +254,14 @@ impl TextureBinding {
         self.owner.pool.serial
     }
 
+    pub(super) fn texture_serial(&self) -> u64 {
+        self.owner.serial
+    }
+
+    pub(super) fn virtual_backing(&self) -> bool {
+        self.owner.pool.is_virtual()
+    }
+
     pub(super) fn aliases(&self) -> &aliases::Registry {
         &self.owner.aliases
     }
@@ -317,10 +328,7 @@ impl Resources {
                 let builder = call.read_array::<88>(x[1])?;
                 self.initialize_texture(device, call, &builder)?;
             }
-            "Finalize" => {
-                call.write(obj, &[0; 4])?;
-                self.textures.objects.remove(obj)?;
-            }
+            "Finalize" => self.textures.objects.finalize(call, &self.descriptors)?,
             "SetDebugLabel" => {}
             "ReadTexels" | "ReadTexelsStrided" | "WriteTexels" | "WriteTexelsStrided"
             | "FlushTexels" | "InvalidateTexels" => self.texel_call(device, call, op)?,

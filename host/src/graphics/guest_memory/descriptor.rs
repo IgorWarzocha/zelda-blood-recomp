@@ -55,7 +55,7 @@ mod retirement {
             }
         }
 
-        fn remove(&mut self, slot: Slot, value: &Registered) {
+        pub(super) fn remove(&mut self, slot: Slot, value: &Registered) {
             self.unlink(slot.0, slot);
             if let Some(serial) = Self::external(slot, value) {
                 self.unlink(serial, slot);
@@ -81,6 +81,11 @@ mod retirement {
                     .get(&slot)
                     .expect("live descriptor membership");
                 dropped.push(entry.clone());
+                if let Some(manager_slot) = entry.manager_slot
+                    && self.managed.get(&manager_slot) == Some(&slot)
+                {
+                    self.managed.remove(&manager_slot);
+                }
                 if slot.0 != serial {
                     external += 1;
                 }
@@ -207,6 +212,7 @@ enum Registered {
 }
 
 struct RegisteredSlot {
+    manager_slot: Option<u64>,
     value: Registered,
     views: texture::Views,
     /// `(pool_serial, direct_base, count, index, is_sampler)` for null-clearing external retirees.
@@ -248,6 +254,7 @@ pub(in crate::graphics) fn lookup_descriptor_pool(
 struct DescriptorsInner {
     book: Arc<Book>,
     retiring: retirement::Index,
+    managed: platform::fast_hash::FastHashMap<u64, Slot>,
 }
 
 impl DescriptorsInner {
@@ -258,11 +265,17 @@ impl DescriptorsInner {
             .is_some_and(|entry| entry.value.same_sampler(params))
     }
 
-    fn same_texture(&self, slot: Slot, incoming: &TextureBinding, is_image: bool) -> bool {
+    fn same_texture(
+        &self,
+        slot: Slot,
+        incoming: &TextureBinding,
+        is_image: bool,
+        manager_slot: Option<u64>,
+    ) -> bool {
         let Some(entry) = self.book.slots.get(&slot) else {
             return false;
         };
-        if !entry.value.same_texture(incoming) {
+        if entry.manager_slot != manager_slot || !entry.value.same_texture(incoming) {
             return false;
         }
         if is_image {
@@ -278,7 +291,16 @@ impl DescriptorsInner {
         entry: Arc<RegisteredSlot>,
     ) -> Option<Arc<RegisteredSlot>> {
         let next = retirement::Index::external(slot, &entry.value);
+        let manager_slot = entry.manager_slot;
         let replaced = Arc::make_mut(&mut self.book).slots.insert(slot, entry);
+        if let Some(old) = replaced.as_ref().and_then(|v| v.manager_slot)
+            && self.managed.get(&old) == Some(&slot)
+        {
+            self.managed.remove(&old);
+        }
+        if let Some(address) = manager_slot {
+            self.managed.insert(address, slot);
+        }
         self.retiring
             .install(slot, replaced.as_ref().map(|entry| &entry.value), next);
         replaced
@@ -290,6 +312,7 @@ impl DescriptorsInner {
 /// Eagerly realizes and publishes descriptors into the global direct heap off `owners.gpu`.
 #[derive(Clone, Default)]
 pub(in crate::graphics) struct Descriptors {
+    known_manager: Arc<OnceLock<bool>>,
     pub(super) objects: DescriptorObjects,
     inner: Arc<std::sync::Mutex<DescriptorsInner>>,
     next_pool: Arc<AtomicU64>,
@@ -337,6 +360,73 @@ impl Descriptors {
     }
 
     pub fn install_backing(&mut self, _serial: u64) {}
+
+    // The dumped main's inlined RegisterTexture callers keep a pointer to
+    // the owning 40-byte TIC entry across the SDK call. These are return
+    // addresses, not call PCs. Other images use ordinary pool retirement.
+    fn manager_slot(&self, cpu: &cpu::Cpu) -> Option<u64> {
+        let address = match cpu.x[30] {
+            0x70_0004_4b7c => cpu.x[23],
+            0x70_0004_38c0 | 0x70_0004_501c => cpu.x[27],
+            0x70_0004_6780 => cpu.x[19],
+            _ => return None,
+        };
+        const MAIN: &str = "ca344998b12a1b9c98444162dde46f9f6a53326e6107434bc42dfae2bc4a5eb4";
+        let known = self.known_manager.get_or_init(|| {
+            crate::active::with_rest(|rest| {
+                rest.native
+                    .expected_hashes()
+                    .iter()
+                    .any(|h| h.name == "main" && h.sha256 == MAIN)
+            })
+        });
+        known.then_some(address)
+    }
+
+    // main+5374bc decrements the wrapper's final reference while draining
+    // the deferred TIC list. Only this manager's matching registration ends;
+    // ordinary TextureFinalize does not invalidate a hardware descriptor.
+    pub(super) fn release_managed(&self, cpu: &cpu::Cpu, serial: u64) -> Result<(), BootFault> {
+        if cpu.x[30] != 0x70_0053_74d4 || self.known_manager.get() != Some(&true) {
+            return Ok(());
+        }
+        // Only the frame flip at main+537388 drains after the bucket fence.
+        // Ring exhaustion also invokes this recycler, without that wait.
+        // Its prologue saves LR at fp+8. If unavailable, keep the slot.
+        let Some(saved_lr) = cpu.x[29].checked_add(8) else {
+            return Ok(());
+        };
+        let mut word = [0; 8];
+        if !crate::active::with_rest(|rest| rest.fast_regions.try_fast_read(saved_lr, &mut word))
+            || u64::from_le_bytes(word) != 0x70_0053_738c
+        {
+            return Ok(());
+        }
+        let address = cpu.x[26];
+        let removed = self.with_inner(None, |inner| {
+            let Some(&slot) = inner.managed.get(&address) else {
+                return Ok(None);
+            };
+            let Some(entry) = inner.book.slots.get(&slot) else {
+                return Ok(None);
+            };
+            if entry.manager_slot != Some(address)
+                || !matches!(&entry.value, Registered::Texture { binding, .. }
+                    if binding.texture_serial() == serial && !binding.is_storage())
+            {
+                return Ok(None);
+            }
+            let held = entry.clone();
+            inner.managed.remove(&address);
+            inner.retiring.remove(slot, &held.value);
+            Arc::make_mut(&mut inner.book).slots.remove(slot);
+            Ok(Some(held))
+        })?;
+        // No direct heap write. Old books keep their slots, and the alias
+        // registry still requires a later overwrite and GPU retirement.
+        drop(removed);
+        Ok(())
+    }
 
     pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
         let (dropped, touched_storage) = self.with_inner(None, |inner| inner.retire(serial))?;
@@ -407,6 +497,7 @@ impl Descriptors {
             (None, None)
         };
         let entry = Arc::new(RegisteredSlot {
+            manager_slot: None,
             value: Registered::Sampler {
                 params,
                 _float: float_sampler,
@@ -435,11 +526,14 @@ impl Descriptors {
             texture.mark_storage();
         }
         texture.note_direct(d.direct_base, d.count, index);
-        let unchanged =
-            self.with_inner(
-                cpu,
-                |inner| Ok(inner.same_texture(slot, &texture, is_image)),
-            )?;
+        let manager_slot = if !is_image && texture.virtual_backing() {
+            cpu.as_deref().and_then(|cpu| self.manager_slot(cpu))
+        } else {
+            None
+        };
+        let unchanged = self.with_inner(cpu, |inner| {
+            Ok(inner.same_texture(slot, &texture, is_image, manager_slot))
+        })?;
         if unchanged {
             return Ok(());
         }
@@ -472,6 +566,7 @@ impl Descriptors {
             self.storage_generation.fetch_add(1, Ordering::Release);
         }
         let entry = Arc::new(RegisteredSlot {
+            manager_slot,
             value: Registered::Texture {
                 binding: texture,
                 _direct: direct_reg,

@@ -128,8 +128,7 @@ mod buffers {
     }
 }
 mod textures {
-    //! Texture queries and finalization touch only the shared `TextureObjects`
-    //! RwLock and guest memory, completely off `owners.gpu`.
+    //! Texture objects and deferred descriptor release stay off `owners.gpu`.
     use super::{Call, Deferred, Owners};
     use crate::fault::BootFault;
 
@@ -147,7 +146,7 @@ mod textures {
             deferred: None,
             can_retry,
         };
-        owners.textures.invoke(&mut call, name)?;
+        owners.textures.invoke(&mut call, name, &owners.descriptors)?;
         Ok(call.deferred)
     }
 }
