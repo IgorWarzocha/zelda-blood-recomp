@@ -12,7 +12,7 @@ use crate::{
     context::Context,
     descriptor::Bound,
     device::texture_lane::{AcquiredSeed, claim_seed},
-    draw::{DynamicStateCache, RenderTargets},
+    draw::{AttachmentClears, DynamicStateCache, RenderTargets},
     event,
     hazards::Scope,
     output::{AttachmentSlot, AttachmentStores},
@@ -213,6 +213,11 @@ pub(crate) struct DirectStats {
     pub sampled_flushes_emitted: u32,
     pub sample_skip: u32,
     pub sample_precise: u32,
+    pub clears_folded: u32,
+}
+
+pub(crate) struct PendingClear {
+    pub(crate) op: Clear,
 }
 
 pub(crate) struct ActiveRenderPass {
@@ -249,6 +254,7 @@ pub struct DirectRecorder<'a> {
     pub(crate) last_rate: &'a mut Option<(crate::RateBinding, vk::Rect2D)>,
     pub(crate) active_samples: &'a mut Option<Samples>,
     pub(crate) active_predicate: &'a mut Option<Arc<Gate>>,
+    pub(crate) pending_clears: &'a mut SmallVec<[PendingClear; 4]>,
     pub(crate) stats: &'a mut DirectStats,
     events: Option<&'a Arc<event::Engine>>,
     timestamp_engine: Option<&'a Arc<timestamp::Engine>>,
@@ -273,6 +279,7 @@ impl<'a> DirectRecorder<'a> {
         last_rate: &'a mut Option<(crate::RateBinding, vk::Rect2D)>,
         active_samples: &'a mut Option<Samples>,
         active_predicate: &'a mut Option<Arc<Gate>>,
+        pending_clears: &'a mut SmallVec<[PendingClear; 4]>,
         stats: &'a mut DirectStats,
         events: Option<&'a Arc<event::Engine>>,
         timestamp_engine: Option<&'a Arc<timestamp::Engine>>,
@@ -294,9 +301,41 @@ impl<'a> DirectRecorder<'a> {
             last_rate,
             active_samples,
             active_predicate,
+            pending_clears,
             stats,
             events,
             timestamp_engine,
+        }
+    }
+
+    pub(crate) fn flush_pending_clears(&mut self) {
+        if self.pending_clears.is_empty() {
+            return;
+        }
+        let clears = std::mem::take(self.pending_clears);
+        self.emit_standalone_clears(clears);
+    }
+
+    fn emit_standalone_clears(&mut self, clears: SmallVec<[PendingClear; 4]>) {
+        for pc in clears {
+            if self.barriers.flush_all_pending_order(self.cmd, false) {
+                self.stats.nvn_barriers_emitted += 1;
+            }
+            self.acquire_seed(pc.op.view.surface());
+            let (stages, access) = pc.op.destination(false);
+            self.barriers.image_access(
+                self.cmd,
+                pc.op.view.surface(),
+                pc.op.view.info().levels.start,
+                pc.op.view.info().layers.start,
+                stages,
+                access,
+                true,
+                false,
+            );
+            pc.op.encode(self.cmd, None);
+            self.note_surface_write(pc.op.view.surface());
+            self.retained.views.push(pc.op.view);
         }
     }
 
@@ -652,15 +691,121 @@ impl<'a> DirectRecorder<'a> {
         if let Some(rate) = &draw.rate {
             self.acquire_seed(rate.source().surface());
         }
-        if !packet.storage_images.is_empty() && self.rp.is_some() {
+        let storage_stages = crate::texture::shader_stages(&self.ctx.caps);
+        if !packet.storage_images.is_empty()
+            && self.rp.is_some()
+            && self
+                .barriers
+                .storage_images_need_barrier(&packet.storage_images, storage_stages)
+        {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
 
+        // Fold any pending unpredicated single-layer clears that match this
+        // opening render pass into native LOAD_OP_CLEAR; flush unmatched clears
+        // before barrier/sampled-write resolution so ordering stays exact.
+        let mut folded_clears = AttachmentClears::default();
+        let mut folded_color_mask = 0u64;
+        let mut folded_depth = false;
+        let mut folded_stencil = false;
+        let mut folded_count = 0u32;
+        if !self.pending_clears.is_empty() {
+            debug_assert!(self.rp.is_none());
+            let pending = std::mem::take(self.pending_clears);
+            let mut matched: SmallVec<[(PendingClear, Option<usize>, bool, bool); 4]> =
+                SmallVec::new();
+            let mut unmatched: SmallVec<[PendingClear; 4]> = SmallVec::new();
+            for pc in pending {
+                let surface_handle = pc.op.view.surface().0.handle;
+                let storage_conflict = packet
+                    .storage_images
+                    .iter()
+                    .any(|si| si.view.surface().0.handle == surface_handle);
+                let rate_conflict = draw
+                    .rate
+                    .as_ref()
+                    .is_some_and(|r| r.source().surface().0.handle == surface_handle);
+                let can_fold = !storage_conflict
+                    && !rate_conflict
+                    && pc.op.layers == 1
+                    && pc.op.area == draw.area;
+                if can_fold && pc.op.aspects == vk::ImageAspectFlags::COLOR {
+                    if let Some(slot) = draw.colors.iter().position(|c| {
+                        c.as_ref()
+                            .is_some_and(|v| v.0.handle == pc.op.view.0.handle)
+                    }) {
+                        matched.push((pc, Some(slot), false, false));
+                        continue;
+                    }
+                } else if can_fold && pc.op.aspects != vk::ImageAspectFlags::COLOR {
+                    let has_d = pc.op.aspects.contains(vk::ImageAspectFlags::DEPTH);
+                    let has_s = pc.op.aspects.contains(vk::ImageAspectFlags::STENCIL);
+                    let d_ok = !has_d
+                        || draw
+                            .depth
+                            .as_ref()
+                            .is_some_and(|v| v.0.handle == pc.op.view.0.handle);
+                    let s_ok = !has_s
+                        || draw
+                            .stencil
+                            .as_ref()
+                            .is_some_and(|v| v.0.handle == pc.op.view.0.handle);
+                    if d_ok && s_ok && (has_d || has_s) {
+                        matched.push((pc, None, has_d, has_s));
+                        continue;
+                    }
+                }
+                unmatched.push(pc);
+            }
+            if !unmatched.is_empty() && !matched.is_empty() {
+                // Never reorder two clears on the same underlying VkImage.
+                let mut kept = SmallVec::new();
+                for item in matched {
+                    let h = item.0.op.view.surface().0.handle;
+                    if unmatched.iter().any(|u| u.op.view.surface().0.handle == h) {
+                        unmatched.push(item.0);
+                    } else {
+                        kept.push(item);
+                    }
+                }
+                matched = kept;
+            }
+            if !unmatched.is_empty() {
+                self.emit_standalone_clears(unmatched);
+            }
+            for (pc, color_slot, has_d, has_s) in matched {
+                if let Some(slot) = color_slot {
+                    if slot < 8 {
+                        folded_clears.colors[slot] = Some(pc.op.value);
+                        folded_color_mask |= 1u64 << slot;
+                        folded_count += 1;
+                    } else {
+                        self.emit_standalone_clears(smallvec::smallvec![pc]);
+                    }
+                } else {
+                    if has_d {
+                        folded_clears.depth = Some(unsafe { pc.op.value.depth_stencil.depth });
+                        folded_depth = true;
+                    }
+                    if has_s {
+                        folded_clears.stencil = Some(unsafe { pc.op.value.depth_stencil.stencil });
+                        folded_stencil = true;
+                    }
+                    folded_count += 1;
+                }
+            }
+        }
+        let slot_cleared = |slot: AttachmentSlot| match slot {
+            AttachmentSlot::Color(i) => i < 64 && (folded_color_mask & (1u64 << i)) != 0,
+            AttachmentSlot::Depth => folded_depth,
+            AttachmentSlot::Stencil => folded_stencil,
+        };
+
         // Compute AttachmentStores for this draw from actual output write roles.
         let mut draw_stores = AttachmentStores::default();
         output.attachment_slots(draw, |slot, _, writes| {
-            if !writes {
+            if !writes && !slot_cleared(slot) {
                 draw_stores.retain_readonly(slot);
             }
         });
@@ -791,6 +936,7 @@ impl<'a> DirectRecorder<'a> {
             let mut rp_written: SmallVec<[super::barriers::RpWrittenAttachment; 10]> =
                 SmallVec::new();
             output.attachment_slots(draw, |slot, view, writes| {
+                let writes = writes || slot_cleared(slot);
                 let (stages, access) = match slot {
                     AttachmentSlot::Color(_) => (
                         P::COLOR_ATTACHMENT_OUTPUT,
@@ -851,7 +997,13 @@ impl<'a> DirectRecorder<'a> {
             } else {
                 *self.last_rate = None;
             }
-            draw.begin(&self.ctx, self.cmd, draw_stores);
+            draw.begin_with_clears(
+                &self.ctx,
+                self.cmd,
+                draw_stores,
+                (folded_count != 0).then_some(&folded_clears),
+            );
+            self.stats.clears_folded += folded_count;
             *self.rp = Some(ActiveRenderPass {
                 targets: RenderTargets::new(draw),
                 stores: draw_stores,
@@ -862,6 +1014,12 @@ impl<'a> DirectRecorder<'a> {
             self.retained.views.extend(draw.targets().cloned());
             if let Some(rate) = &draw.rate {
                 self.retained.rates.push(rate.clone());
+            }
+        } else if !packet.storage_images.is_empty() {
+            self.barriers
+                .note_storage_reads(&packet.storage_images, storage_stages);
+            for img in &packet.storage_images {
+                self.retained.views.push(img.view.clone());
             }
         }
         // A continuing pass has the same views and surface owners. Its store
@@ -967,6 +1125,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         self.flush_pending_queries()?;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
@@ -1108,6 +1267,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1247,6 +1407,37 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        if gate.is_none() && layers == 1 {
+            let surface_handle = op.view.surface().0.handle;
+            let mut replaced = false;
+            let mut conflict = false;
+            for existing in self.pending_clears.iter_mut() {
+                if existing.op.view.surface().0.handle == surface_handle {
+                    if existing.op.view.0.handle == op.view.0.handle && existing.op.area == op.area
+                    {
+                        if existing.op.aspects == op.aspects {
+                            existing.op.value = op.value;
+                            replaced = true;
+                            break;
+                        } else if !(existing.op.aspects & op.aspects).is_empty() {
+                            conflict = true;
+                            break;
+                        }
+                    } else {
+                        conflict = true;
+                        break;
+                    }
+                }
+            }
+            if conflict {
+                self.flush_pending_clears();
+            }
+            if !replaced {
+                self.pending_clears.push(PendingClear { op });
+            }
+            return Ok(());
+        }
+        self.flush_pending_clears();
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1290,6 +1481,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1335,6 +1527,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
         }
@@ -1592,6 +1785,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1721,6 +1915,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1738,6 +1933,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_alias += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1778,6 +1974,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_alias += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1860,6 +2057,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -1909,6 +2107,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_alias += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -2012,6 +2211,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         self.flush_pending_queries()?;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -2033,6 +2233,12 @@ impl<'a> DirectRecorder<'a> {
     }
 
     pub fn barrier(&mut self, barrier: Barrier) -> Result<(), Error> {
+        let flushes_images = barrier.global_scope()
+            || (barrier.guest_bits().unwrap_or(0) & (0x10 | 0x20)) != 0
+            || matches!(barrier.tiled_action(), Some(2..=4));
+        if flushes_images {
+            self.flush_pending_clears();
+        }
         if self.queries.has_pending_reports() && barrier.global_scope() {
             self.flush_pending_queries()?;
         }
@@ -2120,6 +2326,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -2165,6 +2372,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -2212,6 +2420,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -2247,6 +2456,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;
@@ -2284,6 +2494,7 @@ impl<'a> DirectRecorder<'a> {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
+        self.flush_pending_clears();
         *self.last_targets = None;
         if self.barriers.flush_all_pending_order(self.cmd, false) {
             self.stats.nvn_barriers_emitted += 1;

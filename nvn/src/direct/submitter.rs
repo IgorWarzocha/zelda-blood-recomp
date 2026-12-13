@@ -2,7 +2,7 @@
 use super::{
     barriers::DirectBarriers,
     queries::DirectQueries,
-    recorder::{ActiveRenderPass, BatchRetained, DirectRecorder, DirectStats},
+    recorder::{ActiveRenderPass, BatchRetained, DirectRecorder, DirectStats, PendingClear},
 };
 use crate::{
     Error, Preparation, RateBinding, Samples, Submission, Surface,
@@ -50,6 +50,7 @@ struct OpenBatch {
     last_targets: Option<RenderTargets>,
     active_samples: Option<Samples>,
     active_predicate: Option<Arc<Gate>>,
+    pending_clears: SmallVec<[PendingClear; 4]>,
     stats: DirectStats,
     has_scene: bool,
     has_ops: bool,
@@ -287,6 +288,7 @@ impl DirectSubmitter {
                 last_targets: None,
                 active_samples: None,
                 active_predicate: None,
+                pending_clears: SmallVec::new(),
                 stats: DirectStats::default(),
                 has_scene: false,
                 has_ops: false,
@@ -329,6 +331,7 @@ impl DirectSubmitter {
             &mut self.last_rate,
             &mut open.active_samples,
             &mut open.active_predicate,
+            &mut open.pending_clears,
             &mut open.stats,
             Some(&self.events),
             self.timestamp_engine.as_ref(),
@@ -410,6 +413,31 @@ impl DirectSubmitter {
             unsafe { self.ctx.vk.cmd_end_rendering(batch.slot.cmd) };
             self.barriers.release_rp_writes(&rp.written);
         }
+        if !batch.pending_clears.is_empty() {
+            let mut recorder = DirectRecorder::new(
+                &self.ctx,
+                preparation,
+                batch.slot.cmd,
+                &mut self.barriers,
+                &mut self.queries,
+                &mut batch.state,
+                &mut batch.resident_heap_bound,
+                &mut batch.retained,
+                &mut self.retiring_images,
+                &mut batch.pending_waits,
+                &mut batch.has_scene,
+                &mut batch.rp,
+                &mut batch.last_targets,
+                &mut self.last_rate,
+                &mut batch.active_samples,
+                &mut batch.active_predicate,
+                &mut batch.pending_clears,
+                &mut batch.stats,
+                Some(&self.events),
+                self.timestamp_engine.as_ref(),
+            );
+            recorder.flush_pending_clears();
+        }
         self.queries.close_active(batch.slot.cmd);
 
         let leftover_seeds = self.ctx.take_direct_seeds();
@@ -480,7 +508,7 @@ impl DirectSubmitter {
             platform::frame_trace::event(
                 "nvn_direct_batch",
                 format_args!(
-                    "batch={} opened_ns={} draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_other={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={} query_pages={}",
+                    "batch={} opened_ns={} draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_other={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={} clears_folded={} query_pages={}",
                     self.submitted + 1,
                     batch.opened_ns,
                     s.draws,
@@ -509,6 +537,7 @@ impl DirectSubmitter {
                     s.sampled_flushes_emitted,
                     s.sample_skip,
                     s.sample_precise,
+                    s.clears_folded,
                     batch.retained.query_pages.len(),
                 ),
             );

@@ -485,6 +485,41 @@ impl DirectBarriers {
         );
     }
 
+    pub(crate) fn storage_images_need_barrier(
+        &self,
+        images: &[crate::StorageImageBinding],
+        stages: P,
+    ) -> bool {
+        images.iter().any(|img| {
+            let surface = img.view.surface();
+            if img.write || surface.pending_seed().is_some() {
+                return true;
+            }
+            let key = surface.0.handle.as_raw();
+            self.images
+                .get(&key)
+                .is_some_and(|e| !e.written_stages.is_empty() && !e.read_stages.contains(stages))
+        })
+    }
+
+    pub(crate) fn note_storage_reads(&mut self, images: &[crate::StorageImageBinding], stages: P) {
+        let all_shaders = self.all_shader_stages;
+        for img in images {
+            debug_assert!(!img.write);
+            let surface = img.view.surface();
+            let key = surface.0.handle.as_raw();
+            let entry = self.images.entry(key).or_insert(ImageState {
+                image: surface.0.handle,
+                format_aspects: aspects(surface.0.format),
+                written_stages: P::empty(),
+                written_access: A::empty(),
+                read_stages: P::empty(),
+                sampled_visible_stages: all_shaders,
+            });
+            entry.read_stages |= stages;
+        }
+    }
+
     pub(crate) fn storage_access_collect(
         &mut self,
         image: &crate::StorageImageBinding,

@@ -282,7 +282,7 @@ impl Walk<'_> {
                                 prefix.compare(item);
                                 Ok(())
                             })?;
-                            prefix.ordered(ChunkOp::Clear {
+                            prefix.ops.push(ChunkOp::Clear {
                                 clear,
                                 graphics: self.exec.graphics.clone(),
                                 modes: self.ctx.modes,
@@ -293,26 +293,34 @@ impl Walk<'_> {
                     Cmd::TextureCopy(index) => {
                         let list = list_ref.clone();
                         self.cursor.advance();
-                        if matches!(
+                        let writes_buffer = matches!(
                             *list.tex_copies[index as usize],
                             super::super::texture_copy::Transfer::TextureToBuffer { .. }
-                        ) {
+                        );
+                        if writes_buffer {
                             self.exec.invalidate_gates_all();
                         }
-                        prefix.ordered(ChunkOp::TextureCopy {
+                        let op = ChunkOp::TextureCopy {
                             list,
                             index,
                             strides: self.exec.strides,
-                        });
+                        };
+                        if writes_buffer {
+                            prefix.ordered(op);
+                        } else {
+                            prefix.ops.push(op);
+                        }
                     }
                     Cmd::Barrier(barrier) => {
                         self.cursor.advance();
-                        if barrier.global_scope()
-                            || barrier.guest_bits().unwrap_or(0) & (0x08 | 0x20) != 0
-                        {
+                        let orders_buffers = barrier.global_scope()
+                            || barrier.guest_bits().unwrap_or(0) & (0x08 | 0x20) != 0;
+                        if orders_buffers {
                             self.exec.invalidate_gates_all();
+                            prefix.ordered(ChunkOp::Barrier(barrier));
+                        } else {
+                            prefix.ops.push(ChunkOp::Barrier(barrier));
                         }
-                        prefix.ordered(ChunkOp::Barrier(barrier));
                     }
                     Cmd::CounterSamplesReset => {
                         self.cursor.advance();
