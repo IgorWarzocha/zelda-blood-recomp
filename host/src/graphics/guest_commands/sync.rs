@@ -73,11 +73,36 @@ impl SyncPoint {
 }
 
 #[derive(Clone)]
-pub(in crate::graphics) struct Issue(Arc<Mutex<Option<Option<nvn::Submission>>>>);
+pub(in crate::graphics) struct Issue(Arc<Mutex<Option<Option<nvn::Submission>>>>, u64);
 
 impl Issue {
     pub fn pending() -> Self {
-        Self(Arc::new(Mutex::new(None)))
+        Self(
+            Arc::new(Mutex::new(None)),
+            platform::frame_trace::queue_id(),
+        )
+    }
+
+    pub(super) fn trace_id(&self) -> u64 {
+        self.1
+    }
+
+    pub(super) fn trace_sync(&self, edge: &str, sync: u64, lr: u64) {
+        if platform::frame_trace::queue_detail() {
+            platform::frame_trace::event(
+                "nvn_sync",
+                format_args!("edge={edge} sync={sync} issue={} lr={lr:#x}", self.1),
+            );
+        }
+    }
+
+    fn trace_receipt(id: u64, receipt: Option<&nvn::Submission>) {
+        if id != 0 {
+            platform::frame_trace::event(
+                "nvn_receipt",
+                format_args!("issue={id} batch={}", receipt.map_or(0, |r| r.value())),
+            );
+        }
     }
 
     pub fn same(&self, other: &Self) -> bool {
@@ -85,7 +110,9 @@ impl Issue {
     }
 
     pub fn issued(receipt: Option<nvn::Submission>) -> Self {
-        Self(Arc::new(Mutex::new(Some(receipt))))
+        let id = platform::frame_trace::queue_id();
+        Self::trace_receipt(id, receipt.as_ref());
+        Self(Arc::new(Mutex::new(Some(receipt))), id)
     }
 
     pub fn receipt(&self) -> Result<Option<Option<nvn::Submission>>, BootFault> {
@@ -100,6 +127,7 @@ impl Issue {
         if issue.is_some() {
             return Err(fault("duplicate native NVN receipt"));
         }
+        Self::trace_receipt(self.1, receipt.as_ref());
         *issue = Some(receipt);
         Ok(Arc::strong_count(&self.0) > 1)
     }
@@ -117,7 +145,7 @@ impl Issue {
                     return Ok(None);
                 };
                 if let Some(receipt) = receipt
-                    && !receipt.wait_timeout(u64::MAX).map_err(fault)?
+                    && !wait_receipt(&receipt, u64::MAX)?
                 {
                     return Err(fault("NVN queue finish did not complete"));
                 }
@@ -166,9 +194,8 @@ pub(super) fn sync_wait(
                         .unwrap_or(u64::MAX)
                     });
                     if let Some(receipt) = issue.receipt()? {
-                        let ready = receipt.map_or(Ok(true), |receipt| {
-                            receipt.wait_timeout(remaining).map_err(fault)
-                        })?;
+                        let ready = receipt
+                            .map_or(Ok(true), |receipt| wait_receipt(&receipt, remaining))?;
                         Ok(Some(Some(if ready { 1 } else { 2 })))
                     } else {
                         Ok((remaining == 0).then_some(Some(2)))
@@ -182,6 +209,14 @@ pub(super) fn sync_wait(
     Ok(())
 }
 
+fn wait_receipt(receipt: &nvn::Submission, timeout: u64) -> Result<bool, BootFault> {
+    let _wait = platform::frame_trace::Span::begin(
+        "nvn_cpu_gpu_wait",
+        format_args!("batch={} timeout_ns={timeout}", receipt.value()),
+    );
+    receipt.wait_timeout(timeout).map_err(fault)
+}
+
 pub(super) fn defer_wait(
     call: &mut Call<'_>,
     receipt: nvn::Submission,
@@ -189,11 +224,7 @@ pub(super) fn defer_wait(
     returns_status: bool,
 ) -> Result<(), BootFault> {
     call.defer_host(move || {
-        let _wait = platform::frame_trace::Span::begin(
-            "nvn_cpu_gpu_wait",
-            format_args!("batch={} timeout_ns={timeout}", receipt.value()),
-        );
-        let completed = receipt.wait_timeout(timeout).map_err(fault)?;
+        let completed = wait_receipt(&receipt, timeout)?;
         if returns_status {
             Ok(Some(if completed { 1 } else { 2 }))
         } else if completed {

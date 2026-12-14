@@ -36,7 +36,7 @@ class Trace:
     presents: list = field(default_factory=list)          # completed_ns per guest frame
     events: list = field(default_factory=list)            # (ts, tid, kind, detail)
     spans: list = field(default_factory=list)             # (tid, kind, begin, end, detail)
-    intervals: list = field(default_factory=list)         # (tid, kind, begin, end, name)
+    intervals: list = field(default_factory=list)         # (tid, kind, begin, end, name, detail)
     gpu: list = field(default_factory=list)               # (owner, label, generation, begin_ns, end_ns)
     batches: list = field(default_factory=list)           # (ts, tid, batch, opened_ns, draws, dispatches, rps)
     threads: dict = field(default_factory=dict)           # tid -> name
@@ -98,7 +98,7 @@ def load(run: Path) -> Trace | None:
             elif kind == "host_interval":
                 fields = kv(detail)
                 trace.intervals.append((tid, fields.get("kind", "?"), int(fields.get("begin_ns", ts)),
-                                        int(fields.get("end_ns", ts)), fields.get("name", "")))
+                                        int(fields.get("end_ns", ts)), fields.get("name", ""), detail))
                 trace.kinds.add(fields.get("kind", "?"))
                 continue
             elif kind == "gpu_clock":
@@ -151,7 +151,7 @@ def frames(trace: Trace):
             if end > lo and begin < hi and kind not in ("wsi_acquire", "wsi_present", "native_enqueue"):
                 key = f"{kind}@{where(tid)}" if where(tid) else kind
                 waits[key] = waits.get(key, 0) + min(end, hi) - max(begin, lo)
-        for tid, kind, begin, end, name in trace.intervals:
+        for tid, kind, begin, end, name, _ in trace.intervals:
             if end > lo and begin < hi:
                 key = f"{kind}:{name}" if name else kind
                 key = f"{key}@{where(tid)}" if where(tid) else key
@@ -243,9 +243,11 @@ threads(tid, name)
 frames(idx, begin_ns, end_ns, ms, gpu_busy_ms, batches, draws)
 events(ts, tid, kind, detail)          -- every point event; detail is k=v text
 spans(tid, kind, begin_ns, end_ns, detail)
-intervals(tid, kind, begin_ns, end_ns, name)   -- host stalls >= 100 us (nvn_sdk, host_park, guest_gate)
+intervals(tid, kind, begin_ns, end_ns, name, detail)   -- host stalls >= 100 us (nvn_sdk, host_park, guest_gate)
 gpu(owner, label, generation, begin_ns, end_ns)  -- label nvn_batch = direct NVN batch envelope
 batches(ts, tid, batch, opened_ns, draws, dispatches, rps)
+submits(batch, begin_ns, end_ns)        -- accepted direct queue calls including the renderer lock
+field(detail, 'key')                   -- SQL function: first k=v token, NULL if missing
 samples(ts, tid, sym, dso)              -- perf direct-IP samples (cpu-clock:u)
 cpu_slices(tid, begin_ns, end_ns, preempted)   -- complete IN/OUT pairs, requires --switch-events
 """.strip()
@@ -253,14 +255,16 @@ cpu_slices(tid, begin_ns, end_ns, preempted)   -- complete IN/OUT pairs, require
 
 def database(run: Path, trace: Trace | None, names: dict):
     db = sqlite3.connect(":memory:")
+    db.create_function("field", 2, lambda detail, key: kv(detail or "").get(key), deterministic=True)
     db.executescript("""
         create table threads(tid integer primary key, name text);
         create table frames(idx integer, begin_ns integer, end_ns integer, ms real, gpu_busy_ms real, batches integer, draws integer);
         create table events(ts integer, tid integer, kind text, detail text);
         create table spans(tid integer, kind text, begin_ns integer, end_ns integer, detail text);
-        create table intervals(tid integer, kind text, begin_ns integer, end_ns integer, name text);
+        create table intervals(tid integer, kind text, begin_ns integer, end_ns integer, name text, detail text);
         create table gpu(owner text, label text, generation integer, begin_ns integer, end_ns integer);
         create table batches(ts integer, tid integer, batch integer, opened_ns integer, draws integer, dispatches integer, rps integer);
+        create table submits(batch integer, begin_ns integer, end_ns integer);
         create table samples(ts integer, tid integer, sym text, dso text);
     """)
     db.executemany("insert into threads values (?, ?)", names.items())
@@ -270,9 +274,14 @@ def database(run: Path, trace: Trace | None, names: dict):
                         for r in frames(trace)])
         db.executemany("insert into events values (?, ?, ?, ?)", trace.events)
         db.executemany("insert into spans values (?, ?, ?, ?, ?)", trace.spans)
-        db.executemany("insert into intervals values (?, ?, ?, ?, ?)", trace.intervals)
+        db.executemany("insert into intervals values (?, ?, ?, ?, ?, ?)", trace.intervals)
         db.executemany("insert into gpu values (?, ?, ?, ?, ?)", trace.gpu)
         db.executemany("insert into batches values (?, ?, ?, ?, ?, ?, ?)", trace.batches)
+        db.executemany("insert into submits values (?, ?, ?)", (
+            (row["batch"], row["begin_ns"], row["end_ns"])
+            for _, _, kind, detail in trace.events if kind == "nvn_direct_submit"
+            for row in (kv(detail),) if row.get("accepted") == "true"
+        ))
     db.executemany("insert into samples values (?, ?, ?, ?)", ips(run))
     return db
 

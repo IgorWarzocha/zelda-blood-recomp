@@ -201,7 +201,19 @@ pub(crate) struct DirectStats {
     pub end_rp_query_flush: u32,
     pub end_rp_barrier: u32,
     pub end_rp_alias: u32,
-    pub end_rp_other: u32,
+    pub end_rp_seed: u32,
+    pub end_rp_storage: u32,
+    pub end_rp_dispatch: u32,
+    pub end_rp_clear_texture: u32,
+    pub end_rp_clear_attachment: u32,
+    pub end_rp_clear_masked: u32,
+    pub end_rp_copy_buffer: u32,
+    pub end_rp_clear_buffer: u32,
+    pub end_rp_copy_texture: u32,
+    pub end_rp_upload_texture: u32,
+    pub end_rp_event: u32,
+    pub end_rp_scene: u32,
+    pub end_rp_readback: u32,
     pub compare_batches: u32,
     pub compare_items: u32,
     pub rate_converts: u32,
@@ -423,7 +435,7 @@ impl<'a> DirectRecorder<'a> {
         for s in seeds {
             if s.pending_seed().is_some() {
                 if self.rp.is_some() {
-                    self.stats.end_rp_other += 1;
+                    self.stats.end_rp_seed += 1;
                     self.end_rp();
                 }
                 self.acquire_seed(&s);
@@ -476,7 +488,7 @@ impl<'a> DirectRecorder<'a> {
             return;
         };
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_seed += 1;
             self.end_rp();
         }
         match acquired {
@@ -698,7 +710,7 @@ impl<'a> DirectRecorder<'a> {
                 .barriers
                 .storage_images_need_barrier(&packet.storage_images, storage_stages)
         {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_storage += 1;
             self.end_rp();
         }
 
@@ -1122,7 +1134,7 @@ impl<'a> DirectRecorder<'a> {
 
     fn begin_dispatch(&mut self, pipeline: &Pipeline, packet: &ShaderPacket) -> Result<(), Error> {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_dispatch += 1;
             self.end_rp();
         }
         let need_sampled = pipeline.0.sampled_stages & P::COMPUTE_SHADER;
@@ -1279,7 +1291,7 @@ impl<'a> DirectRecorder<'a> {
     ) -> Result<(), Error> {
         let op = TextureClear::prepare(&self.ctx, surface, region, value)?;
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_clear_texture += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -1419,7 +1431,7 @@ impl<'a> DirectRecorder<'a> {
         }
 
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_clear_attachment += 1;
             self.end_rp();
         }
         if gate.is_none() && layers == 1 {
@@ -1493,7 +1505,7 @@ impl<'a> DirectRecorder<'a> {
         };
         let gate = self.active_predicate.clone();
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_clear_masked += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -1539,7 +1551,7 @@ impl<'a> DirectRecorder<'a> {
         };
         let gate = self.active_predicate.clone();
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_clear_masked += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -1599,7 +1611,7 @@ impl<'a> DirectRecorder<'a> {
         }
         let (src, dst) = Self::prepare_physical_copy(src, dst, size)?;
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_copy_buffer += 1;
             self.end_rp();
         }
         if self.queries.overlaps_span(&src.span) || self.queries.overlaps_span(&dst.span) {
@@ -1667,7 +1679,7 @@ impl<'a> DirectRecorder<'a> {
             return Err(Error::Invalid("write to immutable GPU data"));
         }
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_clear_buffer += 1;
             self.end_rp();
         }
         if self.queries.overlaps_span(&dst.span) {
@@ -1737,7 +1749,7 @@ impl<'a> DirectRecorder<'a> {
             return Ok(());
         }
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_copy_buffer += 1;
             self.end_rp();
         }
         if self.barriers.flush_all_pending_order(self.cmd, false) {
@@ -1797,7 +1809,7 @@ impl<'a> DirectRecorder<'a> {
         download: bool,
     ) -> Result<(), Error> {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_copy_texture += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -1927,7 +1939,7 @@ impl<'a> DirectRecorder<'a> {
         to: TextureRegion,
     ) -> Result<(), Error> {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_copy_texture += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2069,7 +2081,7 @@ impl<'a> DirectRecorder<'a> {
         uploads: &[TextureRegionUpload<'_>],
     ) -> Result<(), Error> {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_upload_texture += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2223,7 +2235,7 @@ impl<'a> DirectRecorder<'a> {
             return Err(Error::Invalid("event engine not initialized"));
         };
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_event += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2338,7 +2350,7 @@ impl<'a> DirectRecorder<'a> {
     pub fn capture_scene(&mut self, frame: &crate::scene::SceneFrame) -> Result<(), Error> {
         let op = SceneOp::prepare_capture(&self.ctx, frame)?;
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_scene += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2384,7 +2396,7 @@ impl<'a> DirectRecorder<'a> {
     pub fn reconstruct_scene(&mut self, frame: &crate::scene::SceneFrame) -> Result<(), Error> {
         let op = SceneOp::prepare_resolve(&self.ctx, frame)?;
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_scene += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2432,7 +2444,7 @@ impl<'a> DirectRecorder<'a> {
         read: &crate::astc::Read,
     ) -> Result<(), Error> {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_readback += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2468,7 +2480,7 @@ impl<'a> DirectRecorder<'a> {
         copy: vk::BufferImageCopy,
     ) -> Result<(), Error> {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_readback += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2506,7 +2518,7 @@ impl<'a> DirectRecorder<'a> {
 
     pub(crate) fn init_surface_from_guest(&mut self, surface: &Surface, src: &Span) {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_upload_texture += 1;
             self.end_rp();
         }
         self.flush_pending_clears();
@@ -2527,7 +2539,7 @@ impl<'a> DirectRecorder<'a> {
 
     pub(crate) fn host_read_barrier(&mut self, span: &Span) -> Result<(), Error> {
         if self.rp.is_some() {
-            self.stats.end_rp_other += 1;
+            self.stats.end_rp_readback += 1;
             self.end_rp();
         }
         self.flush_pending_queries()?;

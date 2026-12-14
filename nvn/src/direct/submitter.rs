@@ -414,6 +414,7 @@ impl DirectSubmitter {
 
         // Preparation can publish a seed after the final draw. Its transfer
         // or ownership barrier needs to be outside dynamic rendering.
+        let end_rp_submit = batch.rp.is_some();
         if let Some(rp) = batch.rp.take() {
             self.queries.close_active(batch.slot.cmd);
             unsafe { self.ctx.vk.cmd_end_rendering(batch.slot.cmd) };
@@ -514,7 +515,7 @@ impl DirectSubmitter {
             platform::frame_trace::event(
                 "nvn_direct_batch",
                 format_args!(
-                    "batch={} opened_ns={} draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_other={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={} clears_folded={} query_pages={}",
+                    "batch={} opened_ns={} draws={} dispatches={} rps_opened={} end_rp_target={} end_rp_store={} end_rp_buf_barrier={} end_rp_sampled_flush={} end_rp_transfer_flush={} end_rp_compare={} end_rp_upload={} end_rp_patch={} end_rp_query_flush={} end_rp_barrier={} end_rp_alias={} end_rp_seed={} end_rp_storage={} end_rp_dispatch={} end_rp_clear_texture={} end_rp_clear_attachment={} end_rp_clear_masked={} end_rp_copy_buffer={} end_rp_clear_buffer={} end_rp_copy_texture={} end_rp_upload_texture={} end_rp_event={} end_rp_scene={} end_rp_readback={} end_rp_submit={} compare_batches={} compare_items={} rate_converts={} rate_reopens={} query_flushes={} alias_copies={} alias_tiled={} nvn_barriers={} sampled_flushes={} sample_skip={} sample_precise={} clears_folded={} query_pages={}",
                     self.submitted + 1,
                     batch.opened_ns,
                     s.draws,
@@ -531,7 +532,20 @@ impl DirectSubmitter {
                     s.end_rp_query_flush,
                     s.end_rp_barrier,
                     s.end_rp_alias,
-                    s.end_rp_other,
+                    s.end_rp_seed,
+                    s.end_rp_storage,
+                    s.end_rp_dispatch,
+                    s.end_rp_clear_texture,
+                    s.end_rp_clear_attachment,
+                    s.end_rp_clear_masked,
+                    s.end_rp_copy_buffer,
+                    s.end_rp_clear_buffer,
+                    s.end_rp_copy_texture,
+                    s.end_rp_upload_texture,
+                    s.end_rp_event,
+                    s.end_rp_scene,
+                    s.end_rp_readback,
+                    u32::from(end_rp_submit),
                     s.compare_batches,
                     s.compare_items,
                     s.rate_converts,
@@ -610,11 +624,22 @@ impl DirectSubmitter {
             .command_buffer_infos(&cmd_infos)
             .signal_semaphore_infos(&signal_infos)];
 
+        let submit_begin = batch.trace_query.map(|_| platform::frame_trace::now_ns());
         let submit_res = unsafe {
             self.ctx
                 .renderer
                 .submit(&submit_info, batch.slot.fence, next_value)
         };
+        if let Some(begin_ns) = submit_begin {
+            let end_ns = platform::frame_trace::now_ns();
+            platform::frame_trace::event(
+                "nvn_direct_submit",
+                format_args!(
+                    "batch={next_value} begin_ns={begin_ns} end_ns={end_ns} accepted={}",
+                    submit_res.is_ok()
+                ),
+            );
+        }
         if let Err(vk_err) = submit_res {
             let lost = matches!(vk_err, vk::Result::ERROR_DEVICE_LOST);
             if lost {

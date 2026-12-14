@@ -121,7 +121,9 @@ pub(in crate::graphics) fn submit_shared(
     lists: &super::ListMap,
     call: &Call<'_>,
 ) -> Result<(SmallVec<[Arc<RecordedList>; 8]>, FastHashMap<u64, u64>), BootFault> {
+    let begin = platform::frame_trace::queue_detail().then(platform::frame_trace::now_ns);
     let selected = super::handles_from_map(lists, call)?;
+    let selected_ns = begin.map(|_| platform::frame_trace::now_ns());
     let mut deferred = FastHashMap::default();
     for list in &selected {
         for &addr in &list.deferred_addrs {
@@ -132,6 +134,20 @@ pub(in crate::graphics) fn submit_shared(
         for (addr, dst) in &mut deferred {
             *dst = u64::from_le_bytes(call.read_array::<8>(*addr)?);
         }
+    }
+    if let (Some(begin_ns), Some(selected_ns)) = (begin, selected_ns) {
+        let resolved_ns = platform::frame_trace::now_ns();
+        platform::frame_trace::event(
+            "nvn_list_submit",
+            format_args!(
+                "queue={} lr={:#x} begin_ns={begin_ns} selected_ns={selected_ns} resolved_ns={resolved_ns} deferred={} count={} handles={}",
+                call.cpu.x[0],
+                call.cpu.x[30],
+                deferred.len(),
+                selected.len(),
+                super::capture::trace_handles(&selected)
+            ),
+        );
     }
     Ok((selected, deferred))
 }
@@ -160,6 +176,17 @@ pub(in crate::graphics) fn enqueue_submit(
     queue.control_bytes = add(queue.control_bytes, ctrl_bytes)?;
     if !lists.is_empty() {
         let end = Issue::pending();
+        if platform::frame_trace::queue_detail() {
+            platform::frame_trace::event(
+                "nvn_enqueue",
+                format_args!(
+                    "queue={queue_addr} issue={} first={} behind={}",
+                    end.trace_id(),
+                    lists[0].handle,
+                    queue.work.len()
+                ),
+            );
+        }
         queue.work.push_back(Work::Submit {
             cursor: Cursor::new(lists),
             deferred,
@@ -237,6 +264,16 @@ pub(super) fn pump_queues(
                             deferred,
                             end,
                         } => {
+                            if platform::frame_trace::queue_detail() {
+                                platform::frame_trace::event(
+                                    "nvn_execute",
+                                    format_args!(
+                                        "queue={addr} issue={} after_batch={}",
+                                        end.trace_id(),
+                                        guest.device.last_submitted()
+                                    ),
+                                );
+                            }
                             queue.exec.next_sample_is_reset = None;
                             match executor::execute_cursor(
                                 &mut cursor,
@@ -582,6 +619,7 @@ pub(super) fn invoke(
             } else {
                 Issue::issued(queue.tail.clone())
             };
+            issue.trace_sync("queue_fence", x[1], x[30]);
             guest.commands.sync(x[1])?.fence(issue)?;
         }
         "nvnQueueWaitSync" => {
@@ -594,6 +632,7 @@ pub(super) fn invoke(
                 .ok_or_else(|| fault(("invalid NVN queue", x[0])))?;
             call.cpu.x[0] = u64::from(issue.is_some());
             if let Some(source) = issue {
+                source.trace_sync("queue_wait", x[1], x[30]);
                 queue.work.push_back(Work::Wait {
                     source,
                     end: Issue::pending(),
@@ -635,6 +674,9 @@ pub(super) fn invoke(
         }
         "nvnSyncWait" => {
             let issue = guest.commands.sync(x[0])?.issue()?;
+            if let Some(target) = &issue {
+                target.trace_sync("cpu_wait", x[0], x[30]);
+            }
             if let Some(target) = &issue
                 && target.receipt()?.is_none()
             {

@@ -19,6 +19,8 @@ def arguments(parser):
                         help="with --frame-causal-manual and --frame-causal-whole-seconds: start overview at the first fault-checked guest present after the manual marker")
     parser.add_argument("--frame-causal-guest-detail", action="store_true",
                         help="also trace per-SVC guest scheduler and address events (dominates row volume)")
+    parser.add_argument("--frame-causal-queue-detail", action="store_true",
+                        help="link command lists, queue handoffs, syncs and events to GPU batches")
 
 
 def validate(parser, args):
@@ -42,12 +44,15 @@ def causal_environment(args, env, out):
     env.pop("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS", None)
     env.pop("ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER", None)
     env.pop("ZELDA_FRAME_CAUSAL_GUEST_DETAIL", None)
+    env.pop("ZELDA_FRAME_CAUSAL_QUEUE_DETAIL", None)
     if args.frame_causal_whole_seconds is not None:
         env["ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"] = str(args.frame_causal_whole_seconds)
     if args.frame_causal_whole_on_trigger:
         env["ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER"] = "1"
     if args.frame_causal_guest_detail:
         env["ZELDA_FRAME_CAUSAL_GUEST_DETAIL"] = "1"
+    if args.frame_causal_queue_detail:
+        env["ZELDA_FRAME_CAUSAL_QUEUE_DETAIL"] = "1"
     if args.frame_causal_movie:
         env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
         return None

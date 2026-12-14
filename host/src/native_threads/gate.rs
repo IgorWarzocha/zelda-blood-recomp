@@ -35,14 +35,9 @@ impl Workers {
         admission: Option<(&Wake, ReturnWait)>,
     ) -> Result<(SvcHandled, bool), BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
-        let _trace = platform::frame_trace::Interval::begin(
-            "guest_gate",
-            format_args!(
-                "guest={} pc={} missing_reason=use_prior_svc_on_same_tid",
-                thread.raw(),
-                regs.pc
-            ),
-        );
+        let (guest, pc, x0, lr) = (thread.raw(), regs.pc, regs.x[0], regs.x[30]);
+        let detail = format_args!("guest={guest} pc={pc} svc={imm} entry_x0={x0} entry_lr={lr}");
+        let _trace = platform::frame_trace::Interval::begin("guest_gate", detail);
         let late_wake;
         let (wake, mut ticket) = match admission {
             Some((wake, wait)) => {
@@ -235,12 +230,10 @@ impl Workers {
         if wake.snapshot() != observed {
             return;
         }
-        let _trace = platform::frame_trace::Interval::begin(
-            "host_park",
-            format_args!(
-                "wake_generation={observed} guest_deadline={guest_deadline:?} host_deadline={host_deadline:?}"
-            ),
+        let detail = format_args!(
+            "wake_generation={observed} guest_deadline={guest_deadline:?} host_deadline={host_deadline:?}"
         );
+        let _trace = platform::frame_trace::Interval::begin("host_park", detail);
         let timeout =
             if guest_deadline.is_some() || host_deadline.is_some() || self.run_limit_ms.is_some() {
                 let at = Instant::now();

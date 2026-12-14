@@ -8,6 +8,7 @@
       --static                  no 360-degree camera pan
       --no-build                reuse target/release/host instead of rebuilding
       --guest-detail            also trace per-SVC guest scheduler events (fewer frames fit)
+      --queue-detail            link sealed lists, queue waits and submissions to GPU batches
       --switch-events           record per-thread context switches beside CPU samples
       -- FLAGS...               anything else goes to tools/run-game.py
   zelda verdict [RUN]           headline numbers; also saved as RUN/summary.{txt,json}
@@ -54,6 +55,8 @@ def bench(args):
             runner.append("--no-build")
         elif arg == "--guest-detail":
             runner.append("--frame-causal-guest-detail")
+        elif arg == "--queue-detail":
+            runner.append("--frame-causal-queue-detail")
         elif arg == "--switch-events":
             profile.append("--perf-switch-events")
         else:

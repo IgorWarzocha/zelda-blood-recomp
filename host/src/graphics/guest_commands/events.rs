@@ -77,9 +77,15 @@ impl SharedEvents {
     pub(super) fn promote_open_signals(&self, receipt: Option<&nvn::Submission>) {
         self.pending_open_signals.store(0, Ordering::Release);
         let mut events = self.device_events.lock().unwrap_or_else(|e| e.into_inner());
-        events.retain(|_, entry| match entry {
+        events.retain(|&address, entry| match entry {
             DeviceEvent::Open(value) => {
                 if let Some(sub) = receipt {
+                    if platform::frame_trace::queue_detail() {
+                        platform::frame_trace::event(
+                            "nvn_event_submit",
+                            format_args!("address={address} value={value:?} batch={}", sub.value()),
+                        );
+                    }
                     *entry = DeviceEvent::InFlight {
                         value: *value,
                         receipt: sub.clone(),
@@ -235,6 +241,24 @@ pub(super) fn matches_wait(current: u32, expected: u32, wrap: bool) -> bool {
     }
 }
 
+fn trace_cpu_event(edge: &'static str, object: u64, address: u64, value: u32, lr: u64) {
+    if !platform::frame_trace::queue_detail() {
+        return;
+    }
+    // Preserve the first zero and the successful read, not every spin.
+    thread_local! {
+        static POLLING: std::cell::Cell<Option<(u64,u64,u64)>> = const { std::cell::Cell::new(None) };
+    }
+    let poll = (edge == "read" && value == 0).then_some((object, address, lr));
+    if POLLING.replace(poll) == poll && poll.is_some() {
+        return;
+    }
+    platform::frame_trace::event(
+        "nvn_cpu_event",
+        format_args!("edge={edge} object={object} address={address} value={value} lr={lr:#x}"),
+    );
+}
+
 fn load_u32(space: &SharedSpace, address: u64) -> Result<u32, BootFault> {
     let guard = space
         .lock()
@@ -344,6 +368,7 @@ pub(super) fn invoke(
                 guest.commands.flush_open_batch(&mut guest.device)?;
             }
             let value = load_u32(&space, word.address())?;
+            trace_cpu_event("read", x[0], word.address(), value, x[30]);
             call.cpu.x[0] = u64::from(value);
         }
         "nvnEventSignal" => {
@@ -377,6 +402,13 @@ pub(super) fn invoke(
                 .shared_events
                 .clear_device_event(word.address());
             word.signal(&space, add_mode, value)?;
+            trace_cpu_event(
+                if add_mode { "add" } else { "write" },
+                x[0],
+                word.address(),
+                value,
+                x[30],
+            );
             guest.commands.wake.notify();
         }
         _ => return Ok(false),
@@ -424,6 +456,7 @@ pub(in crate::graphics) fn try_fast_event(
             let value =
                 active::with_space(|memory| memory.atomic_load_u32(GuestAddr::new(address)))
                     .map_err(|detail| BootFault::Memory { detail })?;
+            trace_cpu_event("read", x[0], address, value, x[30]);
             call.cpu.x[0] = u64::from(value);
         }
         "nvnEventSignal" => {
@@ -435,6 +468,13 @@ pub(in crate::graphics) fn try_fast_event(
             }
             let space = active::with_rest(|rest| rest.space.clone());
             word.signal(&space, add_mode, value)?;
+            trace_cpu_event(
+                if add_mode { "add" } else { "write" },
+                x[0],
+                word.address(),
+                value,
+                x[30],
+            );
             wake.notify();
         }
         _ => return Ok(false),

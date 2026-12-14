@@ -1202,9 +1202,13 @@ fn invoke(
     selection: &mut recording::Selection,
 ) -> Result<(), BootFault> {
     let result = if platform::frame_trace::active() {
-        let _call =
-            platform::frame_trace::Interval::begin("nvn_sdk", format_args!("name={}", meta.name));
-        invoke_checked(meta, cpu, device, selection)
+        let detail = format_args!("name={}", meta.name);
+        let _call = platform::frame_trace::Interval::begin("nvn_sdk", detail);
+        let result = invoke_checked(meta, cpu, device, selection);
+        if meta.name == "nvnSyncWait" && result.is_ok() && platform::frame_trace::queue_detail() {
+            platform::frame_trace::event("nvn_sync_return", format_args!("lr={:#x} status={}", cpu.x[30], cpu.x[0]));
+        }
+        result
     } else {
         invoke_checked(meta, cpu, device, selection)
     };

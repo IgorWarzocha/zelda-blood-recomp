@@ -395,6 +395,18 @@ pub(super) fn execute_launch_window(
     deferred: &FastHashMap<u64, u64>,
     space: &SharedSpace,
 ) -> Result<Option<StepOutcome>, BootFault> {
+    if platform::frame_trace::queue_detail()
+        && let Some((list, _)) = cursor.peek_ref()
+    {
+        platform::frame_trace::event(
+            "nvn_prepare",
+            format_args!(
+                "handle={} after_batch={}",
+                list.handle,
+                guest.device.last_submitted()
+            ),
+        );
+    }
     let prep = guest
         .device
         .preparation()

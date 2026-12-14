@@ -37,6 +37,7 @@ struct Trace {
     whole: Option<Duration>,
     whole_on_trigger: bool,
     guest_detail: bool,
+    queue_detail: bool,
     state: AtomicU8,
     control: Mutex<Control>,
     sender: OnceLock<mpsc::SyncSender<String>>,
@@ -60,9 +61,10 @@ fn trace() -> Option<&'static Trace> {
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
         let guest_detail = std::env::var_os("ZELDA_FRAME_CAUSAL_GUEST_DETAIL").is_some_and(|v| v == "1");
+        let queue_detail = std::env::var_os("ZELDA_FRAME_CAUSAL_QUEUE_DETAIL").is_some_and(|v| v == "1");
         eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} guest_detail={guest_detail} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s={}; whole mode starts first present unless explicitly on-trigger; per-SVC guest scheduler events need ZELDA_FRAME_CAUSAL_GUEST_DETAIL=1; private opt-in timing capture, no added waits", CAP.as_secs());
         Some(Trace {
-            path: path.into(), trigger, whole, whole_on_trigger, guest_detail, state: AtomicU8::new(ARMED),
+            path: path.into(), trigger, whole, whole_on_trigger, guest_detail, queue_detail, state: AtomicU8::new(ARMED),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
             dropped: AtomicU64::new(0), pending_gpu: AtomicU64::new(0), ids: AtomicU64::new(1), records: AtomicU64::new(0),
@@ -95,7 +97,9 @@ fn guest_detail_kind(kind: &str) -> bool {
 
 impl Trace {
     fn admits(&self, kind: &str) -> bool {
-        self.guest_detail || !guest_detail_kind(kind)
+        self.guest_detail
+            || !guest_detail_kind(kind)
+            || (self.queue_detail && kind == "address_signal_result")
     }
 }
 
@@ -121,6 +125,18 @@ pub fn configured() -> bool {
 
 pub fn active() -> bool {
     trace().is_some_and(|trace| trace.state.load(Ordering::Acquire) == ACTIVE)
+}
+
+/// Opt-in ownership edges; do not collect list IDs or format operands in play.
+pub fn queue_detail() -> bool {
+    trace().is_some_and(|t| t.queue_detail && t.state.load(Ordering::Acquire) == ACTIVE)
+}
+
+/// IDs never alias on allocator reuse. Zero denotes an uncaptured origin.
+pub fn queue_id() -> u64 {
+    trace()
+        .filter(|t| t.queue_detail && t.state.load(Ordering::Acquire) == ACTIVE)
+        .map_or(0, |t| t.ids.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Check the event filter before gathering costly diagnostic details. Sending
@@ -242,29 +258,30 @@ pub fn gpu_done(detail: Arguments<'_>) {
 }
 
 /// Keep only real host stalls over 100 us; preserve both endpoints, not a sample.
-pub struct Interval {
+pub struct Interval<'a> {
     started: u64,
     kind: &'static str,
-    detail: String,
+    detail: Arguments<'a>,
 }
-impl Interval {
-    pub fn begin(kind: &'static str, detail: Arguments<'_>) -> Self {
-        if trace().is_some_and(|t| t.whole.is_none() && t.state.load(Ordering::Acquire) == ACTIVE) {
-            Self {
-                started: now_ns(),
-                kind,
-                detail: detail.to_string(),
-            }
+impl<'a> Interval<'a> {
+    pub fn begin(kind: &'static str, detail: Arguments<'a>) -> Self {
+        // Do not allocate a description for every sub-microsecond SDK call:
+        // that would delay the very list seal the trace is timing.
+        let started = if trace()
+            .is_some_and(|t| t.whole.is_none() && t.state.load(Ordering::Acquire) == ACTIVE)
+        {
+            now_ns()
         } else {
-            Self {
-                started: 0,
-                kind,
-                detail: String::new(),
-            }
+            0
+        };
+        Self {
+            started,
+            kind,
+            detail,
         }
     }
 }
-impl Drop for Interval {
+impl Drop for Interval<'_> {
     fn drop(&mut self) {
         if self.started == 0 {
             return;
@@ -400,10 +417,11 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v3 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} guest_detail={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v3 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} guest_detail={} queue_detail={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
             trace.whole_on_trigger,
             trace.guest_detail,
+            trace.queue_detail,
             cap.as_nanos()
         )?;
         loop {

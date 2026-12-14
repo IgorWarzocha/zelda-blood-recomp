@@ -174,6 +174,7 @@ pub(in crate::graphics::guest_commands) enum Cmd {
 }
 
 pub(in crate::graphics) struct RecordedList {
+    pub(super) handle: u64,
     pub device: DeviceRef,
     pub control: Option<u64>,
     pub command_bytes: u64,
@@ -186,11 +187,23 @@ pub(in crate::graphics) struct RecordedList {
     pub pools: Vec<DescriptorPool>,
     pub(super) clears: Vec<Clear>,
     pub(super) tex_copies: Vec<Box<TextureCopy>>,
-    pub(super) syncs: Vec<SyncPoint>,
+    pub(super) syncs: Vec<(u64, SyncPoint)>,
     pub(super) events: Vec<EventAction>,
     pub lists: Vec<Arc<RecordedList>>,
     pub deferred_addrs: Vec<u64>,
     pub first_sample_op: u8,
+}
+
+pub(super) fn trace_handles(lists: &[Arc<RecordedList>]) -> String {
+    use std::fmt::Write;
+    let mut ids = String::new();
+    for list in lists {
+        if !ids.is_empty() {
+            ids.push(',');
+        }
+        let _ = write!(ids, "{}", list.handle);
+    }
+    ids
 }
 
 impl RecordedList {
@@ -198,6 +211,7 @@ impl RecordedList {
         let mut cmds = Vec::with_capacity(64);
         cmds.push(Cmd::Engine(engine));
         Self {
+            handle: 0,
             device,
             control: None,
             command_bytes: 0,
@@ -1158,7 +1172,15 @@ pub(in crate::graphics) fn record_local(
                 call.defer_retry(buffer.callback, buffer.callback_args(address, true))?;
                 return Ok(());
             }
-            buffer.draft()?.prepare_to_seal();
+            let draft = buffer.draft()?;
+            draft.prepare_to_seal();
+            let detail = platform::frame_trace::queue_detail().then(|| {
+                (
+                    draft.cmds.len(),
+                    draft.deferred_addrs.len(),
+                    trace_handles(&draft.lists),
+                )
+            });
             let id = crate::graphics::native_backend::with_owner_marked(
                 call.cpu,
                 book,
@@ -1186,6 +1208,7 @@ pub(in crate::graphics) fn record_local(
                     }
                     buffer.control_used = used;
                     let mut list = buffer.open.take().unwrap();
+                    list.handle = id;
                     list.control = owner;
                     state.lists.insert(id, Arc::new(list));
                     state.recording.include(std::mem::take(counts));
@@ -1193,6 +1216,15 @@ pub(in crate::graphics) fn record_local(
                     Ok(id)
                 },
             )?;
+            if let Some((cmds, deferred, children)) = detail {
+                platform::frame_trace::event(
+                    "nvn_list_seal",
+                    format_args!(
+                        "handle={id} buffer={address} cmds={cmds} deferred={deferred} children={children} lr={:#x}",
+                        call.cpu.x[30]
+                    ),
+                );
+            }
             call.cpu.x[0] = id;
             return Ok(());
         }
@@ -1426,7 +1458,7 @@ pub(in crate::graphics) fn record_native(
             buffer.charge(16)?;
             let draft = buffer.draft()?;
             let idx = draft.syncs.len() as u32;
-            draft.syncs.push(sync);
+            draft.syncs.push((x[1], sync));
             draft.cmds.push(if name.ends_with("FenceSync") {
                 Cmd::FenceSync(idx)
             } else {

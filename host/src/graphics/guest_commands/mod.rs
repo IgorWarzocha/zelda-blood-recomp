@@ -310,6 +310,7 @@ impl State {
         address: u64,
         issue: QueueIssue,
     ) -> Result<(), BootFault> {
+        issue.trace_sync("acquire", address, 0);
         self.sync(address)?.fence(issue)
     }
 

@@ -284,6 +284,11 @@ impl Device {
         self.submitter.gpu_idle()
     }
 
+    /// Last accepted direct submission, not a completion or a prediction of the next batch.
+    pub fn last_submitted(&self) -> u64 {
+        self.submitter.submitted()
+    }
+
     pub(crate) fn clear_physical_immediate(
         &mut self,
         dst: &PhysicalSlice,

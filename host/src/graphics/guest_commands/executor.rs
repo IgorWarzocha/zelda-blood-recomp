@@ -151,6 +151,16 @@ fn maybe_publish_prefix(guest: &mut GuestDevice, rp_boundary: bool) -> Result<()
     // A long compute prefix can leave the GPU waiting as long as graphics work.
     let launches = guest.device.open_draws() + guest.device.open_dispatches();
     let boundary = rp_boundary || !guest.device.in_rp();
+    if rp_boundary && platform::frame_trace::queue_detail() {
+        platform::frame_trace::event(
+            "nvn_target",
+            format_args!(
+                "after_batch={} launches={launches} in_rp={}",
+                guest.device.last_submitted(),
+                guest.device.in_rp()
+            ),
+        );
+    }
     // A whole captured window can occupy the recorder for longer than the
     // previous submission. Only cut a running pass early if the GPU drained.
     if launches >= 768
@@ -909,15 +919,17 @@ pub(super) fn execute_cursor(
                 }
             }
             Cmd::FenceSync(idx) => {
-                let sync = &list.syncs[idx as usize];
+                let (address, sync) = &list.syncs[idx as usize];
                 let issue = Issue::pending();
+                issue.trace_sync("command_fence", *address, 0);
                 sync.fence(issue.clone())?;
                 guest.commands.pending_issues.push(issue);
             }
             Cmd::WaitSync(idx) => {
                 queue.exec.invalidate_gates_all();
-                let sync = &list.syncs[idx as usize];
+                let (address, sync) = &list.syncs[idx as usize];
                 if let Some(issue) = sync.issue()? {
+                    issue.trace_sync("command_wait", *address, 0);
                     match issue.receipt()? {
                         Some(None) => {}
                         Some(Some(sub)) => {
