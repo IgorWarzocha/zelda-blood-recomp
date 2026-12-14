@@ -1120,24 +1120,39 @@ impl<'a> DirectRecorder<'a> {
         Ok(())
     }
 
-    fn begin_dispatch(&mut self, packet: &ShaderPacket) -> Result<(), Error> {
+    fn begin_dispatch(&mut self, pipeline: &Pipeline, packet: &ShaderPacket) -> Result<(), Error> {
         if self.rp.is_some() {
             self.stats.end_rp_other += 1;
             self.end_rp();
         }
-        self.flush_pending_clears();
+        let need_sampled = pipeline.0.sampled_stages & P::COMPUTE_SHADER;
+        if !self.pending_clears.is_empty()
+            && (!need_sampled.is_empty()
+                || packet.storage_images.iter().any(|img| {
+                    let h = img.view.surface().0.handle;
+                    self.pending_clears
+                        .iter()
+                        .any(|pc| pc.op.view.surface().0.handle == h)
+                }))
+        {
+            self.flush_pending_clears();
+        }
         *self.last_targets = None;
         self.flush_pending_queries()?;
-        if self.barriers.flush_all_pending_order(self.cmd, false) {
+        if self
+            .barriers
+            .flush_compute_pending_order(self.cmd, need_sampled)
+        {
             self.stats.nvn_barriers_emitted += 1;
         }
         self.drain_seeds();
         self.barriers.flush_transfer_writes(self.cmd);
         let mut barriers = SmallVec::new();
-        if self
-            .barriers
-            .flush_sampled_writes_for_collect(false, P::COMPUTE_SHADER, &[], &mut barriers)
-            .0
+        if !need_sampled.is_empty()
+            && self
+                .barriers
+                .flush_sampled_writes_for_collect(false, need_sampled, &[], &mut barriers)
+                .0
         {
             self.stats.sampled_flushes_emitted += 1;
         }
@@ -1159,7 +1174,7 @@ impl<'a> DirectRecorder<'a> {
             return Err(Error::Invalid("dispatch requires compute pipeline"));
         }
         let handle = pipeline.wait_executable()?;
-        self.begin_dispatch(packet)?;
+        self.begin_dispatch(pipeline, packet)?;
 
         if let Some(gate) = &self.active_predicate {
             let mut b = SmallVec::new();
@@ -1212,7 +1227,7 @@ impl<'a> DirectRecorder<'a> {
             ));
         }
         let handle = pipeline.wait_executable()?;
-        self.begin_dispatch(packet)?;
+        self.begin_dispatch(pipeline, packet)?;
 
         self.barriers.buffer_batch(self.cmd, |add| {
             add(

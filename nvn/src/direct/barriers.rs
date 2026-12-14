@@ -925,6 +925,22 @@ impl DirectBarriers {
         self.emit_order_bits(cmd, bits, in_rp, P::empty(), &[])
     }
 
+    /// Flush only pending guest order bits relevant to compute dispatches
+    /// (leaving graphics-only framebuffer/depth bits `0x06`/`0x80` and
+    /// unused sampled-texture `0x10` for subsequent draws).
+    pub(crate) fn flush_compute_pending_order(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        need_sampled: P,
+    ) -> bool {
+        let mask = 0x01 | 0x08 | 0x20 | if need_sampled.is_empty() { 0 } else { 0x10 };
+        let bits = self.pending_order & mask;
+        if bits == 0 {
+            return false;
+        }
+        self.emit_order_bits(cmd, bits, false, need_sampled, &[])
+    }
+
     pub(crate) fn flush_fb_pending_order(&mut self, cmd: vk::CommandBuffer, in_rp: bool) -> bool {
         let bits = self.pending_order & (0x06 | 0x80);
         if bits == 0 {
