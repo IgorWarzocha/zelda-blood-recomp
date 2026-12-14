@@ -75,6 +75,33 @@ impl ShaderCaps {
         invocations <= 32u64.saturating_mul(u64::from(self.max_compute_workgroup_subgroups))
     }
 
+    /// Pin an artifact to Wave32 when its stage requires it, while letting
+    /// compact, structured Fragment shaders with zero guest warp instructions and
+    /// no uniform-register image handles run in RADV's native Wave64
+    /// (`ps_wave_size = 64`). Large high-VGPR branching fragment shaders stay
+    /// Wave32 to preserve RDNA 4 occupancy and limit 64-lane branch divergence.
+    pub(in crate::graphics::guest_shaders) fn pins_artifact_subgroup32(
+        self,
+        artifact: &n::Artifact,
+    ) -> bool {
+        const WAVE64_FRAGMENT_MAX_WORDS: usize = 24_000;
+        let stage = graphics::stage_flags(artifact.stage);
+        if !self.pins_subgroup32(stage, artifact.local_size) {
+            return false;
+        }
+        if artifact.stage == n::Stage::Fragment
+            && artifact.spirv.len() <= WAVE64_FRAGMENT_MAX_WORDS
+            && artifact.interface.required_subgroup.is_none()
+            && artifact.interface.control_flow == n::ControlFlow::Structured
+            && !artifact.interface.image_uses.iter().any(|u| {
+                matches!(u.handle, n::ImageHandle::Register { index, uniform: true } if index < 63)
+            })
+        {
+            return false;
+        }
+        true
+    }
+
     fn subgroup_for(self, stage: n::Stage, local_size: [u32; 3]) -> u32 {
         if self.pins_subgroup32(graphics::stage_flags(stage), local_size) {
             32

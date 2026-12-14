@@ -153,7 +153,9 @@ impl ThreadSpans {
         let mut i = 0;
         while i < self.entries.len() {
             if range.address >= self.entries[i].start && end <= self.entries[i].end {
-                if let Some(addr) = self.entries[i].span.address(device, range.address, range.size)
+                if let Some(addr) = self.entries[i]
+                    .span
+                    .address(device, range.address, range.size)
                 {
                     if i != 0 {
                         self.entries[..=i].rotate_right(1);
@@ -634,22 +636,14 @@ pub(super) fn materialize(
             .operands
             .scene_slots
             .map_or_else(|| Box::from([]), Box::from);
-        scene::Original::retain(
-            stage,
-            input.operands.banks,
-            slots,
-            state,
-            scene_c0_slice,
-        )
+        scene::Original::retain(stage, input.operands.banks, slots, state, scene_c0_slice)
     });
     if let Some(scene) = &scene {
         scene.apply_pack_overwrites(&mut packet.storage_images[first_image..]);
     }
 
-    let subgroup32 = super::startup::ShaderCaps::from(device.caps()).pins_subgroup32(
-        graphics::stage_flags(input.artifact.stage),
-        input.artifact.local_size,
-    );
+    let subgroup32 =
+        super::startup::ShaderCaps::from(device.caps()).pins_artifact_subgroup32(&input.artifact);
 
     Ok(Arc::new(StagePacket {
         artifact: input.artifact.clone(),
