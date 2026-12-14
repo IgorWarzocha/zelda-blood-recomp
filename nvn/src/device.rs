@@ -280,8 +280,9 @@ impl Device {
         self.submitter.in_rp()
     }
 
-    pub fn gpu_idle(&mut self) -> Result<bool, Error> {
-        self.submitter.gpu_idle()
+    /// Recording-pressure hint only. Completed work can still await retirement.
+    pub fn unretired_batches(&self) -> usize {
+        self.submitter.unretired_batches()
     }
 
     /// Last accepted direct submission, not a completion or a prediction of the next batch.

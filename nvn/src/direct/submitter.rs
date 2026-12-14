@@ -141,9 +141,8 @@ impl DirectSubmitter {
         self.open.as_ref().is_some_and(|b| b.rp.is_some())
     }
 
-    pub(crate) fn gpu_idle(&mut self) -> Result<bool, Error> {
-        self.retire_nonblocking()?;
-        Ok(self.in_flight.is_empty())
+    pub(crate) fn unretired_batches(&self) -> usize {
+        self.in_flight.len()
     }
 
     pub(crate) fn install_timestamp_clock(&mut self, clock: timestamp::Clock) {

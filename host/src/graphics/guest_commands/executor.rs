@@ -149,24 +149,27 @@ const LAUNCH_WINDOW: usize = 512;
 
 fn maybe_publish_prefix(guest: &mut GuestDevice, rp_boundary: bool) -> Result<(), BootFault> {
     // A long compute prefix can leave the GPU waiting as long as graphics work.
-    let launches = guest.device.open_draws() + guest.device.open_dispatches();
-    let boundary = rp_boundary || !guest.device.in_rp();
+    let dispatches = guest.device.open_dispatches();
+    let launches = guest.device.open_draws() + dispatches;
+    let closed = !guest.device.in_rp();
+    let depth = guest.device.unretired_batches();
     if rp_boundary && platform::frame_trace::queue_detail() {
         platform::frame_trace::event(
             "nvn_target",
             format_args!(
-                "after_batch={} launches={launches} in_rp={}",
+                "after_batch={} launches={launches} dispatches={dispatches} in_rp={} depth={depth}",
                 guest.device.last_submitted(),
-                guest.device.in_rp()
+                !closed
             ),
         );
     }
-    // A whole captured window can occupy the recorder for longer than the
-    // previous submission. Only cut a running pass early if the GPU drained.
+    // Slot acquisition already retires completed batches. When little work
+    // is ahead of us, publish compute before recording the next long pass
+    // instead of waiting for a fence poll to report starvation.
     if launches >= 768
-        || (boundary && launches >= 256)
-        || ((launches >= LAUNCH_WINDOW as u32 || (boundary && launches >= 96))
-            && guest.device.gpu_idle().map_err(fault)?)
+        || ((closed || rp_boundary) && launches >= 256)
+        || (closed && depth <= 1 && (launches >= 96 || dispatches >= 64))
+        || (depth == 0 && (launches >= LAUNCH_WINDOW as u32 || (rp_boundary && launches >= 96)))
     {
         let _ = guest.commands.flush_open_batch(&mut guest.device)?;
     }
