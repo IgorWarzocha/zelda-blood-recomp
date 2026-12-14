@@ -16,6 +16,7 @@ use crate::{
     Error, PhysicalReadRole, PhysicalSlice, PhysicalUse,
     allocation::{Buffer, Span},
     context::Context,
+    timeline::Timeline,
 };
 use ash::vk;
 use platform::fast_hash::FastHashMap;
@@ -62,6 +63,7 @@ struct SparseBackend {
     buffer: vk::Buffer,
     zero_memory: vk::DeviceMemory,
     zero_ptr: NonNull<u8>,
+    readers: Arc<Timeline>,
     last_bind_value: u64,
     slab_bytes: u64,
     slab_entries: usize,
@@ -151,13 +153,20 @@ fn alloc_mapped_device_memory(
 }
 
 impl SparseBackend {
-    fn submit_binds(&mut self, ctx: &Context, binds: &[vk::SparseMemoryBind]) -> Result<(), Error> {
-        let val = ctx
-            .sparse_bind
-            .submit_buffer_binds(ctx, self.buffer, binds)?;
-        if val != 0 {
-            self.last_bind_value = self.last_bind_value.max(val);
-        }
+    fn submit_binds(
+        &mut self,
+        ctx: &Context,
+        binds: &[vk::SparseMemoryBind],
+        submitted: u64,
+    ) -> Result<(), Error> {
+        // Only first promotion changes the binding. A previous shader may
+        // still be looking up an unmapped address in the zero slab. Retain
+        // its timeline through the last bind, even during device teardown.
+        let prior_reader =
+            (submitted > self.readers.observed()).then_some((self.readers.semaphore, submitted));
+        self.last_bind_value =
+            ctx.sparse_bind
+                .submit_buffer_binds(ctx, self.buffer, binds, prior_reader)?;
         Ok(())
     }
 
@@ -212,7 +221,7 @@ impl Drop for PageTable {
 }
 
 impl PageTable {
-    pub(crate) fn new(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
+    pub(crate) fn new(ctx: &Arc<Context>, readers: Arc<Timeline>) -> Result<Arc<Self>, Error> {
         let caps = &ctx.caps;
         let supports_sparse = caps.core.sparse_binding != 0
             && caps.core.sparse_residency_buffer != 0
@@ -275,6 +284,7 @@ impl PageTable {
             buffer,
             zero_memory,
             zero_ptr,
+            readers,
             last_bind_value: 0,
             slab_bytes,
             slab_entries,
@@ -295,7 +305,7 @@ impl PageTable {
                     .memory_offset(0)
             })
             .collect();
-        if let Err(err) = sparse.submit_binds(ctx, &binds) {
+        if let Err(err) = sparse.submit_binds(ctx, &binds, 0) {
             sparse.destroy(ctx);
             return Err(err);
         }
@@ -361,7 +371,7 @@ impl PageTable {
             })),
         });
         for &(guest, host_bda, size, perm_bits) in mappings {
-            table.map(guest, host_bda, size, perm_bits)?;
+            table.map(guest, host_bda, size, perm_bits, 0)?;
         }
         Ok(table)
     }
@@ -395,7 +405,14 @@ impl PageTable {
         }
     }
 
-    pub fn map(&self, guest: u64, host_bda: u64, size: u64, perm_bits: u64) -> Result<(), Error> {
+    pub(crate) fn map(
+        &self,
+        guest: u64,
+        host_bda: u64,
+        size: u64,
+        perm_bits: u64,
+        submitted: u64,
+    ) -> Result<(), Error> {
         assert_eq!(
             (guest | size) & 0xFFF,
             0,
@@ -436,6 +453,7 @@ impl PageTable {
                 let mut host = host_bda;
                 let mut rem = total_pages;
                 let mut pending_binds: Vec<vk::SparseMemoryBind> = Vec::new();
+                let mut new_slabs = Vec::new();
                 while rem > 0 {
                     let slab_idx = page / slab_entries;
                     let in_slab = page % slab_entries;
@@ -459,7 +477,7 @@ impl PageTable {
                                 (&*ptr.as_ptr().add(in_slab + k)).store(pte, Ordering::Relaxed);
                             }
                         }
-                        sparse.slabs.insert(slab_idx, SparseSlab { ptr, shadow });
+                        new_slabs.push((slab_idx, SparseSlab { ptr, shadow }));
                         pending_binds.push(
                             vk::SparseMemoryBind::default()
                                 .resource_offset((slab_idx as u64) * slab_bytes)
@@ -474,7 +492,10 @@ impl PageTable {
                 }
                 flush_wc_writes();
                 if !pending_binds.is_empty() {
-                    sparse.submit_binds(&self.ctx, &pending_binds)?;
+                    sparse.submit_binds(&self.ctx, &pending_binds, submitted)?;
+                    // A failed allocation or bind must not make a later map
+                    // treat an unbound slab as resident.
+                    sparse.slabs.extend(new_slabs);
                 }
             }
         }

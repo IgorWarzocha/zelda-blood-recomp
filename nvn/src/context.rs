@@ -115,6 +115,7 @@ impl SparseBindSync {
         ctx: &Context,
         buffer: vk::Buffer,
         binds: &[vk::SparseMemoryBind],
+        prior_reader: Option<(vk::Semaphore, u64)>,
     ) -> Result<u64, crate::Error> {
         if binds.is_empty() {
             return Ok(0);
@@ -134,19 +135,32 @@ impl SparseBindSync {
             let _ = self.semaphore.set(sem);
             sem
         };
-        let next = self
-            .serial
-            .load(Ordering::Relaxed)
+        // Sparse batches can finish out of order. Both submission lanes and
+        // destruction consume a single cumulative receipt, so chain the binds
+        // themselves, not just the signal values. In particular, a real PTE
+        // slab must replace the initial zero binding, never the reverse.
+        let previous = self.serial.load(Ordering::Relaxed);
+        let next = previous
             .checked_add(1)
             .ok_or(crate::Error::Invalid("sparse bind timeline exhausted"))?;
+        let mut waits = [sem; 2];
+        let mut values = [previous; 2];
+        let mut count = usize::from(previous != 0);
+        if let Some((reader, value)) = prior_reader {
+            waits[count] = reader;
+            values[count] = value;
+            count += 1;
+        }
         let buf_bind = [vk::SparseBufferMemoryBindInfo::default()
             .buffer(buffer)
             .binds(binds)];
         let signal_sems = [sem];
         let signal_values = [next];
-        let mut timeline_info =
-            vk::TimelineSemaphoreSubmitInfo::default().signal_semaphore_values(&signal_values);
+        let mut timeline_info = vk::TimelineSemaphoreSubmitInfo::default()
+            .wait_semaphore_values(&values[..count])
+            .signal_semaphore_values(&signal_values);
         let info = [vk::BindSparseInfo::default()
+            .wait_semaphores(&waits[..count])
             .buffer_binds(&buf_bind)
             .signal_semaphores(&signal_sems)
             .push_next(&mut timeline_info)];

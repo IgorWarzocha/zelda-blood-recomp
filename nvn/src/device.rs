@@ -154,7 +154,7 @@ impl Device {
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
         let maps = Maps::default();
-        let page_table = crate::PageTable::new(&ctx)?;
+        let page_table = crate::PageTable::new(&ctx, timeline.clone())?;
         let preparation = Preparation::new(
             ctx.clone(),
             maps.clone(),
@@ -223,6 +223,7 @@ impl Device {
             host_bda,
             size,
             crate::page_table::PTE_READ | crate::page_table::PTE_WRITE,
+            self.submitter.submitted(),
         ) {
             self.page_table.unmap(guest, size);
             let _ = self.maps.unmap(guest);

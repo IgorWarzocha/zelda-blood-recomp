@@ -266,7 +266,8 @@ impl SparseHostPool {
                     .memory_offset(seg_lo - chunk_start),
             );
         }
-        ctx.sparse_bind.submit_buffer_binds(ctx, buffer, &binds)
+        ctx.sparse_bind
+            .submit_buffer_binds(ctx, buffer, &binds, None)
     }
 
     /// Ensure `[span_offset, span_offset + len)` (relative to `aligned_start`) is physically

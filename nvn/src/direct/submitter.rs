@@ -125,6 +125,10 @@ impl DirectSubmitter {
         self.last_verdict.clone()
     }
 
+    pub(crate) fn submitted(&self) -> u64 {
+        self.submitted
+    }
+
     pub(crate) fn open_draws(&self) -> u32 {
         self.open.as_ref().map_or(0, |b| b.stats.draws)
     }
