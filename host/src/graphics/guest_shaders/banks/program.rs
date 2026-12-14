@@ -6,23 +6,23 @@ struct Run {
     at: usize,
     input: BindingTable,
     count: u8,
-    stride: u8,
 }
 
 impl Run {
-    const fn new(at: usize, input: BindingTable, count: u8, stride: u8) -> Self {
-        Self {
-            at,
-            input,
-            count,
-            stride,
-        }
+    const fn new(at: usize, input: BindingTable, count: u8) -> Self {
+        Self { at, input, count }
+    }
+
+    // The ABI fixes the width for each table. Keeping it static also lets
+    // LLVM copy whole handle chunks instead of calling memcpy per entry.
+    fn slots<'a, const N: usize>(&self, out: &'a mut [u8]) -> &'a mut [[u8; N]] {
+        out[self.at..self.at + usize::from(self.count) * N]
+            .as_chunks_mut::<N>()
+            .0
     }
 
     fn write(&self, out: &mut [u8], bindings: &Bindings) -> Result<(), BootFault> {
         let count = usize::from(self.count);
-        let stride = usize::from(self.stride);
-        let mut dst = out[self.at..self.at + count * stride].chunks_exact_mut(stride);
         match self.input {
             BindingTable::Uniform | BindingTable::Storage => {
                 let ranges = if self.input == BindingTable::Uniform {
@@ -30,7 +30,7 @@ impl Run {
                 } else {
                     &bindings.ssbo[..count]
                 };
-                for (bytes, range) in dst.zip(ranges) {
+                for (bytes, range) in self.slots::<16>(out).iter_mut().zip(ranges) {
                     let size = u32::try_from(range.size)
                         .map_err(|_| fault("NVN binding size exceeds driver ABI"))?;
                     bytes[..8].copy_from_slice(&range.address.to_le_bytes());
@@ -38,8 +38,12 @@ impl Run {
                 }
             }
             BindingTable::Root(bank) => {
-                for (bytes, value) in dst.zip(&bindings.roots[bank][..count]) {
-                    bytes.copy_from_slice(&value.to_le_bytes());
+                for (bytes, value) in self
+                    .slots(out)
+                    .iter_mut()
+                    .zip(&bindings.roots[bank][..count])
+                {
+                    *bytes = value.to_le_bytes();
                 }
             }
             BindingTable::Texture | BindingTable::Sampler => {
@@ -48,15 +52,15 @@ impl Run {
                 } else {
                     &bindings.samplers
                 };
-                for chunk in 0..count.div_ceil(32) {
-                    for (value, bytes) in table.chunk_slice(chunk).iter().zip(dst.by_ref()) {
-                        bytes.copy_from_slice(&value.to_le_bytes());
+                for (chunk, slots) in self.slots(out).chunks_mut(32).enumerate() {
+                    for (bytes, value) in slots.iter_mut().zip(table.chunk_slice(chunk)) {
+                        *bytes = value.to_le_bytes();
                     }
                 }
             }
             BindingTable::Image => {
-                for (bytes, value) in dst.zip(&bindings.images[..count]) {
-                    bytes.copy_from_slice(&value.to_le_bytes());
+                for (bytes, value) in self.slots(out).iter_mut().zip(&bindings.images[..count]) {
+                    *bytes = value.to_le_bytes();
                 }
             }
         }
@@ -131,7 +135,7 @@ impl Program {
                 2 => continue,
                 17 if info.stage != n::Stage::Geometry => Operation::Bytes(Bytes {
                     len: 256,
-                    runs: Box::new([Run::new(0, BindingTable::Root(0), 64, 4)]),
+                    runs: Box::new([Run::new(0, BindingTable::Root(0), 64)]),
                     launch: &[],
                     driver_literal: false,
                 }),
@@ -218,7 +222,7 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
         let mut at = 16;
         for (bank, count) in layout.roots.into_iter().enumerate() {
             if count != 0 {
-                runs.push(Run::new(at, BindingTable::Root(bank), count, 4));
+                runs.push(Run::new(at, BindingTable::Root(bank), count));
             }
             at += usize::from(count) * 4;
             at = at.div_ceil(16) * 16;
@@ -230,9 +234,9 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
             (BindingTable::Image, layout.images, 8),
         ] {
             if count != 0 {
-                runs.push(Run::new(at, read, count, stride));
+                runs.push(Run::new(at, read, count));
             }
-            at += usize::from(count) * usize::from(stride);
+            at += usize::from(count) * stride;
         }
         return Ok(Bytes {
             len: 0x800,
@@ -246,8 +250,8 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
     };
     let storage = storage_byte as usize;
     let mut runs = [
-        Run::new(0x210, BindingTable::Uniform, 16, 16),
-        Run::new(storage, BindingTable::Storage, 16, 16),
+        Run::new(0x210, BindingTable::Uniform, 16),
+        Run::new(storage, BindingTable::Storage, 16),
     ];
     if storage < 0x210 {
         runs.swap(0, 1);
@@ -264,9 +268,9 @@ fn handles() -> Bytes {
     Bytes {
         len: 0x568,
         runs: Box::new([
-            Run::new(0x20, BindingTable::Texture, 32, 8),
-            Run::new(0x120, BindingTable::Image, 9, 8),
-            Run::new(0x168, BindingTable::Sampler, 128, 8),
+            Run::new(0x20, BindingTable::Texture, 32),
+            Run::new(0x120, BindingTable::Image, 9),
+            Run::new(0x168, BindingTable::Sampler, 128),
         ]),
         launch: &[],
         driver_literal: false,
