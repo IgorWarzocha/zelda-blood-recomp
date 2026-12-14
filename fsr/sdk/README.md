@@ -14,7 +14,7 @@ cmake -S /tmp/ffx-vk-linux -B /tmp/ffx-vk-linux-build \
 cmake --build /tmp/ffx-vk-linux-build --target ffx_vk_linux -j
 ```
 
-Download AMD's [SDK 2.4.0 ZIP](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.4.0.zip). Place `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and the bridge build's `libffx_vk_linux.so` together in the trusted FSR assets directory. The default runner path is `../zelda_pc/build/fsr-sdk`. Zelda calls the bridge's exported SDK API directly.
+Download AMD's [SDK 2.4.0 ZIP](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.4.0.zip). Place `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and the bridge build's `libffx_vk_linux.so` together in the trusted FSR assets directory. The default runner path is `private-game/fsr-sdk`. Zelda calls the bridge's exported SDK API directly.
 
 The checked-in Rust FFI is generated from the pinned bridge headers. To regenerate it, run `bash fsr/sdk/generate-bindings.sh /tmp/ffx-vk-linux > fsr/src/sdk/abi.rs` with bindgen 0.73.2. Normal Rust builds do not need the generator or the SDK headers.
 

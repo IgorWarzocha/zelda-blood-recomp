@@ -25,7 +25,7 @@ from run_owned_process import HostProcess
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROFILE = ROOT / "build/profile-rust"
 DEFAULT_HOST = ROOT / "target/release/host"
-DEFAULT_GAME_ROOT = ROOT.parent / "zelda_pc/build"
+DEFAULT_GAME_ROOT = ROOT / "private-game"
 RECEIPT_NAME = ".prewarm-ready.json"
 RECEIPT_SCHEMA = 2
 

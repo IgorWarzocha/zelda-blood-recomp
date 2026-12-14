@@ -4,7 +4,7 @@
 Zero-flag default:
     python3 tools/prepare-pipelines-offline.py
 
-Defaults to `build/profile-rust`, `target/release/host`, `../zelda_pc/build`,
+Defaults to `build/profile-rust`, `target/release/host`, `private-game`,
 `radv_cooperative_matrix2_nv=true`, and uncapped CPU (`--cpu-limit 100`).
 Auto-reads the host's `--compiler-id` and prepares:
   1. Archive CPU SPIR-V (reused if warm) + all RADV archive compute & GPL stage
@@ -165,7 +165,7 @@ def main():
         "--game-root",
         type=Path,
         default=run_prewarm.DEFAULT_GAME_ROOT,
-        help="staged game root containing oot-update/exefs and oot-update/romfs (default: ../zelda_pc/build)",
+        help="staged game root containing oot-update/exefs and oot-update/romfs (default: private-game)",
     )
     parser.add_argument(
         "--expected-compiler-id",

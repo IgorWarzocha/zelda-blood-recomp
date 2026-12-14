@@ -343,7 +343,7 @@ def main():
                         help="target capture frame rate for --record-video (default 15)")
     parser.add_argument("--interrupt-at", type=int,
                         help="launch under GDB and interrupt at this wall-clock second for all-thread stacks")
-    parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
+    parser.add_argument("--game-root", type=Path, default=run_prewarm.DEFAULT_GAME_ROOT)
     parser.add_argument("--profile", type=Path, help="existing private game profile directory (default: build/profile-rust)")
     args = parser.parse_args()
     run_capture.validate(parser, args)

@@ -3,7 +3,7 @@ name: debug-zelda-visuals
 description: "Read before investigating Zelda visual, lighting, culling, or foliage rendering bugs with shader X-rays, .spv-cache overlays, or recorded route replays."
 ---
 
-Goal: isolate visual bugs to their true SASS/SPIR-V or NVN root cause against real Switch 2 references (`build/references/`), never `/home/igorw/Work/zelda-pc`.
+Goal: isolate visual bugs to their true SASS/SPIR-V or NVN root cause against real Switch 2 references (`build/references/`).
 
 ## 1. Visual verification discipline
 - Pair zoomed crops inspected via `read_file` with exact Python RGB / pixel-count measurements — never judge X-ray colors or shadow brightness by eyeballing alone.

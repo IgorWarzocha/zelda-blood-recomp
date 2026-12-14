@@ -1,4 +1,6 @@
 /target/
 /build/
+/private-game/
+*.nup
 /generated/
 __pycache__/
