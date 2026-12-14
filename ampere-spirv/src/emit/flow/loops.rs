@@ -264,12 +264,16 @@ impl Gen {
         index: usize,
         guard: BranchGuard,
         alternate: bool,
+        tail: Option<(usize, usize)>,
         exits: &mut LoopExits,
     ) -> Result<(), Error> {
         if self.shared_branch_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        if guard.is_always() && exits.selection.is_none() && (alternate || exits.epilogue.is_none())
+        if guard.is_always()
+            && exits.selection.is_none()
+            && tail.is_none()
+            && (alternate || exits.epilogue.is_none())
         {
             self.module.branch(exits.merge);
             return Ok(());
@@ -286,6 +290,11 @@ impl Gen {
             Some(keep)
         };
         self.module.label_id(run);
+        if let Some((start, end)) = tail
+            && start < end
+        {
+            self.guest_span(flow.guest, flow.instructions, start, end)?;
+        }
         if !alternate && let Some(tail) = exits.epilogue {
             self.guest_span(flow.guest, flow.instructions, tail.start, tail.end)?;
         }

@@ -35,7 +35,7 @@ pub(super) fn prove(
                 || (allow_inner_breaks
                     && word.opcode() == 0x942
                     && word.word(1) == 0
-                    && word.word(2) == 0x0380_0000));
+                    && word.word(2) & !0x0780_0000 == 0));
         let qualified_indirect = matches!(instruction, Inst::Indirect { guard, .. } if guard.is_always())
             && targets.and_then(|t| t.at(at)).is_some();
         let exit = matches!(instruction, Inst::Exit { .. });

@@ -211,6 +211,29 @@ pub(super) fn region(
                         index: at,
                         guard,
                         alternate: target != interval.end(),
+                        tail: None,
+                    });
+                    if guard.is_always() {
+                        return Some((nodes, false));
+                    }
+                    at += 1;
+                    continue;
+                }
+                if let Some(interval) = active
+                    && interval.scope
+                    && interval.epilogue.is_none()
+                    && interval.tails.is_none()
+                    && interval.outer_break.is_none()
+                    && target > end
+                    && target < interval.end()
+                    && let Some((tail_start, tail_end)) =
+                        prove_scope_tail(control, edges, target, interval.end())
+                {
+                    nodes.push(Node::Break {
+                        index: at,
+                        guard,
+                        alternate: false,
+                        tail: Some((tail_start, tail_end)),
                     });
                     if guard.is_always() {
                         return Some((nodes, false));
@@ -756,6 +779,51 @@ fn can_single_pass_scope(control: &Control<'_>, index: &Edges, start: usize, end
 
 fn register(operand: Operand) -> bool {
     matches!(operand.val, Val::Reg(_) | Val::Ur(_) | Val::Imm(_))
+}
+
+fn prove_scope_tail(
+    control: &Control<'_>,
+    edges: &BTreeMap<usize, Vec<usize>>,
+    start: usize,
+    scope_end: usize,
+) -> Option<(usize, usize)> {
+    let limit = (start + 8).min(scope_end);
+    for pc in start..limit {
+        if control.calls.contains_key(&pc) || control.islands.contains_key(&pc) {
+            return None;
+        }
+        if let Inst::Branch { target, guard } = control.instructions[pc] {
+            if guard.is_always() && target == scope_end {
+                return Some((start, pc));
+            }
+            return None;
+        }
+        if !scope_tail_scalar(&control.instructions[pc], control.words[pc])
+            || !edges
+                .get(&pc)
+                .is_some_and(|next| next.as_slice() == [pc + 1])
+        {
+            return None;
+        }
+        if pc + 1 == scope_end {
+            return Some((start, scope_end));
+        }
+    }
+    None
+}
+
+fn scope_tail_scalar(instruction: &Inst, word: crate::instruction::Word) -> bool {
+    scalar(instruction, word)
+        || matches!(
+            *instruction,
+            Inst::Native { word, .. } if matches!(
+                word.opcode(),
+                0x210 | 0x810 // register/immediate IADD3
+                | 0x212 | 0x812 // register/immediate LOP3
+                | 0x209 | 0x809 // register/immediate FMNMX
+                | 0x81c // PLOP3
+            )
+        )
 }
 
 fn scalar(instruction: &Inst, word: crate::instruction::Word) -> bool {

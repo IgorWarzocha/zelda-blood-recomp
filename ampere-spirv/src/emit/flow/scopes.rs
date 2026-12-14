@@ -59,7 +59,7 @@ pub(in crate::emit) fn prove(
                     Inst::Branch { target, .. } => {
                         word.opcode() != 0x947
                             || word.bits(32, 2) > 1
-                            || target <= at
+                            || target <= start
                             || target > scope.sync
                     }
                     Inst::Indirect { .. } | Inst::Kill { .. } => true,
@@ -70,7 +70,8 @@ pub(in crate::emit) fn prove(
         }
         let crossing = !broken_inners.is_empty()
             || branches.range(start + 1..scope.sync).any(|(&at, &target)| {
-                target < scope.sync
+                target > at + 1
+                    && target < scope.sync
                     && branches
                         .range(at + 1..target)
                         .any(|(_, &exit)| exit == scope.sync)

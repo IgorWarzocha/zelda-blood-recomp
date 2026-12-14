@@ -107,7 +107,7 @@ pub(in crate::emit) fn scopes(
                     // Only strictly nested inner tokens may be abandoned inside
                     // this lane-independent scope; the outer scope stays live.
                     if word.word(1) != 0
-                        || word.word(2) != 0x0380_0000
+                        || word.word(2) & !0x0780_0000 != 0
                         || !nested[1..].iter().any(|s| s.slot == word.bits(16, 8))
                     {
                         valid = false;
@@ -151,7 +151,7 @@ pub(in crate::emit) fn scopes(
 
 fn independent(instruction: &Inst, word: Word) -> bool {
     match *instruction {
-        Inst::Nop => matches!(word.opcode(), 0x918 | 0x941 | 0x942 | 0x945),
+        Inst::Nop => matches!(word.opcode(), 0x918 | 0x91a | 0x941 | 0x942 | 0x945),
         // Edge directions, legal entries and matching token ownership are
         // checked separately. These are never speculative instructions.
         Inst::Branch { .. } | Inst::Indirect { .. } | Inst::Exit { .. } => true,
@@ -168,6 +168,9 @@ fn independent(instruction: &Inst, word: Word) -> bool {
         | Inst::Local { .. }
         | Inst::Mem { store: false, .. } => true,
         Inst::Native { .. } => match word.opcode() {
+            0x91a => {
+                word.word(0) == 0x791a && word.word(2) == 0 && word.word(1) & !0x7fff == 0x8000
+            }
             0x381 | 0x981 => matches!(word.bits(77, 4), 0 | 4 | 5),
             // Register arithmetic, predicates, source/constant reads and
             // invocation-private local memory. Unknown effects stay in dispatch.

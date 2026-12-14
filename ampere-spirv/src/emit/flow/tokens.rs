@@ -104,20 +104,29 @@ pub(super) fn closed_with_breaks(
                 // `outer`, never abandoning `outer` itself. Require the inner
                 // token interval to have no barriers, collectives, or shared
                 // memory ops, and all branches inside it to stay within `outer`.
-                if active.len() <= 1 || words[at].word(1) != 0 || words[at].word(2) != 0x0380_0000 {
+                if active.len() <= 1
+                    || words[at].word(1) != 0
+                    || words[at].word(2) & !0x0780_0000 != 0
+                {
                     return None;
                 }
                 let slot = words[at].bits(16, 8);
-                let Some(&(inner_start, inner)) =
-                    active[1..].iter().rev().find(|(_, s)| s.slot == slot)
-                else {
+                let Some(pos) = active[1..].iter().rposition(|(_, s)| s.slot == slot) else {
                     return None;
                 };
+                let (inner_start, inner) = active[1 + pos];
                 if !inner_break_safe(words, instructions, inner_start, inner.sync, outer.sync) {
                     return None;
                 }
-                for &(anc_start, _) in &active[1..] {
-                    broken_inners.insert(anc_start);
+                let max_exit = edges
+                    .outgoing
+                    .query(inner_start + 1..inner.sync)
+                    .maximum()
+                    .unwrap_or(inner.sync);
+                for &(anc_start, anc) in &active[1..] {
+                    if anc_start >= inner_start || anc.sync < max_exit {
+                        broken_inners.insert(anc_start);
+                    }
                 }
             }
             _ => {}
@@ -149,7 +158,7 @@ fn inner_break_safe(
             Inst::Branch { target, .. } => {
                 word.opcode() == 0x947
                     && word.bits(32, 2) <= 1
-                    && target > pc
+                    && target > inner_start
                     && target <= outer_sync
             }
             Inst::Indirect { .. } | Inst::Kill { .. } => false,

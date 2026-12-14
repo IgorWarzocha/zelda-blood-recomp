@@ -302,6 +302,14 @@ fn shared_continuation(
             }) || shared_continuation(left, barriers, seen)
                 || shared_continuation(right, barriers, seen)
         }
+        Node::Break {
+            tail: Some((start, end)),
+            ..
+        } => {
+            *start < *end
+                && (barriers.0.intersects(*start, *end - 1)
+                    || barriers.1.intersects(*start, *end - 1))
+        }
         Node::Terminal { start, exit, .. } => {
             barriers.0.intersects(*start, *exit) || barriers.1.intersects(*start, *exit)
         }

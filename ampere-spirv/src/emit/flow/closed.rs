@@ -134,6 +134,7 @@ pub(super) fn independent(instruction: &Inst, word: Word) -> bool {
         // Stores, atomics, shared accesses, fences and participation-sensitive
         // operations cannot move behind this local join.
         Inst::Native { word, .. } => match word.opcode() {
+            0x91a => word.word(0) == 0x791a && word.word(2) == 0 && word.word(1) & !0x7fff == 0x8000,
             0x381 | 0x981 => matches!(word.bits(77, 4), 0 | 4 | 5),
             0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 // IADD3
             | 0x211 | 0x811 | 0xa11 | 0xc11 | 0x291 | 0x891 // LEA
@@ -149,7 +150,13 @@ pub(super) fn independent(instruction: &Inst, word: Word) -> bool {
             => true,
             _ => false,
         },
-        Inst::Nop => word.opcode() == 0x918,
+        Inst::Nop => {
+            word.opcode() == 0x918
+                || (word.opcode() == 0x91a
+                    && word.word(0) == 0x791a
+                    && word.word(2) == 0
+                    && word.word(1) & !0x7fff == 0x8000)
+        }
         Inst::Branch { .. } => word.opcode() == 0x947,
         Inst::Alu { op, .. } => !matches!(op, Alu::Redux),
         Inst::Mem { store: false, .. }

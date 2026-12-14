@@ -153,6 +153,7 @@ pub(super) enum Node {
         index: usize,
         guard: BranchGuard,
         alternate: bool,
+        tail: Option<(usize, usize)>,
     },
     Continue {
         index: usize,
@@ -405,9 +406,10 @@ impl Gen {
                     index,
                     guard,
                     alternate,
+                    tail,
                 } => {
                     let target = exits.as_deref_mut().ok_or(Error::Code)?;
-                    self.natural_loop_break(flow, *index, *guard, *alternate, target)?;
+                    self.natural_loop_break(flow, *index, *guard, *alternate, *tail, target)?;
                 }
                 Node::Continue { index, guard } => {
                     let target = exits.as_deref_mut().ok_or(Error::Code)?;

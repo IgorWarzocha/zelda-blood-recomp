@@ -165,7 +165,15 @@ fn module_inner(
             }
             (spec.qualified_constant_banks & required) == required
         });
-    let control_flow = if (forward.is_some() && prepared.flow.1.is_empty()) || admitted_forward {
+    let no_dispatch_islands = prepared.flow.1.values().all(|island| {
+        matches!(
+            island.body,
+            flow::IslandBody::Forward
+                | flow::IslandBody::BreakJoin(_)
+                | flow::IslandBody::Guarded { straight: true, .. }
+        )
+    });
+    let control_flow = if (forward.is_some() && no_dispatch_islands) || admitted_forward {
         crate::interface::ControlFlow::Structured
     } else if dispatch.instruction_dispatch {
         crate::interface::ControlFlow::InstructionDispatch

@@ -16,7 +16,9 @@ fn tail_exits(nodes: &[Node], tail: bool) -> bool {
             // No guest operand is skipped: this branch's taken and untaken
             // edges now both meet at the original token exit.
             Node::Break {
-                alternate: false, ..
+                alternate: false,
+                tail: None,
+                ..
             } => at_tail,
             Node::Switch { cases, .. } => {
                 at_tail && cases.iter().all(|case| tail_exits(&case.body, true))

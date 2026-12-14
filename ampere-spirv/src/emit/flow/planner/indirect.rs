@@ -17,39 +17,46 @@ pub(super) fn cases(
     if targets.is_empty() || targets.iter().any(|&target| target <= at || target >= end) {
         return None;
     }
-    let (join, owner, standalone) =
-        if let Some(owner) = active.filter(|owner| owner.scope && owner.end() == end) {
-            (end, owner, false)
-        } else {
-            // A uniform BRXU (or a lane-independent BRX) with a single forward
-            // join needs no enclosing BSSY/BSYNC token to form a structured switch.
-            let join = find_standalone_join(edges, targets, end)?;
-            if !uniform
-                && (targets[0]..join).any(|pc| {
-                    let word = control.words[pc];
-                    let inst = &control.instructions[pc];
-                    super::super::reconvergence::barrier(inst, word)
-                        || super::super::reconvergence::collective(inst)
-                        || super::super::reconvergence::observes_lane_order(inst, word)
-                        || matches!(word.opcode(), 0x941 | 0x942 | 0x945)
-                })
-            {
-                return None;
-            }
-            let owner = Loop {
-                header: at,
-                latch: join - 1,
-                continues: false,
-                tails: None,
-                epilogue: None,
-                outer_break: None,
-                scope: true,
-            };
-            (join, owner, true)
+    let (join, owner, standalone, case_end) = if let Some(owner) = active.filter(|owner| {
+        owner.scope
+            && (owner.end() == end
+                || matches!(
+                    control.instructions.get(end),
+                    Some(Inst::Branch { target, guard })
+                        if guard.is_always() && *target == owner.end()
+                ))
+    }) {
+        (owner.end(), owner, false, end)
+    } else {
+        // A uniform BRXU (or a lane-independent BRX) with a single forward
+        // join needs no enclosing BSSY/BSYNC token to form a structured switch.
+        let join = find_standalone_join(edges, targets, end)?;
+        if !uniform
+            && (targets[0]..join).any(|pc| {
+                let word = control.words[pc];
+                let inst = &control.instructions[pc];
+                super::super::reconvergence::barrier(inst, word)
+                    || super::super::reconvergence::collective(inst)
+                    || super::super::reconvergence::observes_lane_order(inst, word)
+                    || matches!(word.opcode(), 0x941 | 0x942 | 0x945)
+            })
+        {
+            return None;
+        }
+        let owner = Loop {
+            header: at,
+            latch: join - 1,
+            continues: false,
+            tails: None,
+            epilogue: None,
+            outer_break: None,
+            scope: true,
         };
+        (join, owner, true, join)
+    };
     let mut cases = Vec::with_capacity(targets.len());
     for (ordinal, &start) in targets.iter().enumerate() {
-        let limit = targets.get(ordinal + 1).copied().unwrap_or(join);
+        let limit = targets.get(ordinal + 1).copied().unwrap_or(case_end);
         // Only this switch may enter a case from outside it. No legal guest
         // entry, shared case tail or fallthrough into another case disappears.
         if edges.iter().any(|(&from, next)| {
@@ -59,7 +66,8 @@ pub(super) fn cases(
                     && !(from == at && to == start))
                     || ((start..limit).contains(&from)
                         && !(start..limit).contains(&to)
-                        && to != join)
+                        && to != join
+                        && !(limit == case_end && to == case_end))
             })
         }) {
             return None;
@@ -75,7 +83,7 @@ pub(super) fn cases(
             Some(owner),
             None,
         )?;
-        if falls && limit != join {
+        if falls && limit != case_end {
             return None;
         }
         cases.push(Case {
