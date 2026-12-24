@@ -86,6 +86,7 @@ fn configure_driver() {
 
 fn main() -> ExitCode {
     verify_jemalloc();
+    let _blood_abi = blood_ffi::abi_version();
     configure_driver();
     if let Some(status) = graphics::startup_shader_worker() {
         return status;

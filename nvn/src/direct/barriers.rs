@@ -313,6 +313,14 @@ impl DirectBarriers {
         self.hazards.read_only_span(span, scope, out);
     }
 
+    pub(crate) fn read_only_batch(
+        &mut self,
+        spans: &[blood_ffi::hazards::SpanScope],
+        out: &mut SmallVec<[vk::BufferMemoryBarrier2<'static>; 4]>,
+    ) {
+        self.hazards.read_only_batch(spans, out);
+    }
+
     pub(crate) fn emit_buffer_barriers(
         &self,
         cmd: vk::CommandBuffer,

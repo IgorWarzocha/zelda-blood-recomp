@@ -4,6 +4,7 @@ default-members = ["host"]
 members = [
     "ampere-spirv",
     "audio",
+    "blood-ffi",
     "cfg",
     "compiled-guest",
     "cpu",

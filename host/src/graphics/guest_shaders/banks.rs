@@ -70,11 +70,7 @@ pub(in crate::graphics) enum BindingTable {
     Root(usize),
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub(crate) struct Range {
-    pub address: u64,
-    pub size: u64,
-}
+pub(crate) use blood_ffi::shader_banks::Range;
 
 pub(crate) trait EmptyArray<const N: usize>: Sized + 'static {
     const EMPTY: &'static [Self; N];

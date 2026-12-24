@@ -78,12 +78,18 @@ pub fn sample(
             reads::SampleBytes::Frame(mut frame) => {
                 frame[0] &= 0x7f;
                 let start = [cursor.h1, cursor.h2];
-                let samples = gc_adpcm::Dsp {
-                    hist1: start[0],
-                    hist2: start[1],
-                    coefficients,
-                }
-                .decode_frame(frame);
+                let mut zb_cursor = blood_ffi::audio_dsp::AdpcmCursor {
+                    h1: start[0],
+                    h2: start[1],
+                    _pad: 0,
+                };
+                let mut samples = [0i16; 14];
+                blood_ffi::audio_dsp::adpcm_decode_frame(
+                    &mut zb_cursor,
+                    &frame,
+                    &coefficients,
+                    &mut samples,
+                );
                 let decoded = reads::Decoded {
                     buffer: cursor.buffer,
                     at,
@@ -136,18 +142,12 @@ fn step_nibble(
     coefficients: &[i16; 16],
     index: u64,
 ) {
-    // Only one sample was observed. A padded library call would decode
-    // thirteen unused samples for every narrow read.
-    let scale = 1_i64 << (predictor & 15);
-    let pair = ((predictor >> 4) & 7) as usize * 2;
-    let shift = if index & 1 == 1 { 0 } else { 4 };
-    let code = i64::from((packed >> shift) & 15);
-    let code = if code >= 8 { code - 16 } else { code };
-    let sum = code * scale * 2048
-        + 1024
-        + i64::from(coefficients[pair]) * i64::from(cursor.h1)
-        + i64::from(coefficients[pair + 1]) * i64::from(cursor.h2);
-    let decoded = (sum >> 11).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
-    cursor.h2 = cursor.h1;
-    cursor.h1 = decoded;
+    let mut zb_cursor = blood_ffi::audio_dsp::AdpcmCursor {
+        h1: cursor.h1,
+        h2: cursor.h2,
+        _pad: 0,
+    };
+    blood_ffi::audio_dsp::adpcm_step_nibble(&mut zb_cursor, predictor, packed, coefficients, index);
+    cursor.h1 = zb_cursor.h1;
+    cursor.h2 = zb_cursor.h2;
 }

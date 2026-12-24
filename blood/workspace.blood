@@ -1,0 +1,10 @@
+Workspace {
+    members: [
+        "hazards",
+        "audio_dsp",
+        "shader_banks",
+        "map_index",
+        "memory_regions",
+        "ffi"
+    ]
+}

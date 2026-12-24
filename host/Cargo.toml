@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 description = "Native compiled guest host with Rust services and Vulkan rendering."
 
 [dependencies]
+blood-ffi = { path = "../blood-ffi" }
 cpu = { path = "../cpu" }
 cfg = { path = "../cfg" }
 compiled-guest = { path = "../compiled-guest" }

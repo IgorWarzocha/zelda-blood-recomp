@@ -13,58 +13,21 @@ impl Run {
         Self { at, input, count }
     }
 
-    // The ABI fixes the width for each table. Keeping it static also lets
-    // LLVM copy whole handle chunks instead of calling memcpy per entry.
-    fn slots<'a, const N: usize>(&self, out: &'a mut [u8]) -> &'a mut [[u8; N]] {
-        out[self.at..self.at + usize::from(self.count) * N]
-            .as_chunks_mut::<N>()
-            .0
-    }
-
-    fn write(&self, out: &mut [u8], bindings: &Bindings) -> Result<(), BootFault> {
-        let count = usize::from(self.count);
-        match self.input {
-            BindingTable::Uniform | BindingTable::Storage => {
-                let ranges = if self.input == BindingTable::Uniform {
-                    &bindings.ubo[..count]
-                } else {
-                    &bindings.ssbo[..count]
-                };
-                for (bytes, range) in self.slots::<16>(out).iter_mut().zip(ranges) {
-                    let size = u32::try_from(range.size)
-                        .map_err(|_| fault("NVN binding size exceeds driver ABI"))?;
-                    bytes[..8].copy_from_slice(&range.address.to_le_bytes());
-                    bytes[8..12].copy_from_slice(&size.to_le_bytes());
-                }
-            }
-            BindingTable::Root(bank) => {
-                for (bytes, value) in self
-                    .slots(out)
-                    .iter_mut()
-                    .zip(&bindings.roots[bank][..count])
-                {
-                    *bytes = value.to_le_bytes();
-                }
-            }
-            BindingTable::Texture | BindingTable::Sampler => {
-                let table = if self.input == BindingTable::Texture {
-                    &bindings.textures
-                } else {
-                    &bindings.samplers
-                };
-                for (chunk, slots) in self.slots(out).chunks_mut(32).enumerate() {
-                    for (bytes, value) in slots.iter_mut().zip(table.chunk_slice(chunk)) {
-                        *bytes = value.to_le_bytes();
-                    }
-                }
-            }
-            BindingTable::Image => {
-                for (bytes, value) in self.slots(out).iter_mut().zip(&bindings.images[..count]) {
-                    *bytes = value.to_le_bytes();
-                }
-            }
+    fn as_zb(&self) -> blood_ffi::shader_banks::BankRun {
+        let table = match self.input {
+            BindingTable::Uniform => blood_ffi::shader_banks::TBL_UNIFORM,
+            BindingTable::Storage => blood_ffi::shader_banks::TBL_STORAGE,
+            BindingTable::Texture => blood_ffi::shader_banks::TBL_TEXTURE,
+            BindingTable::Sampler => blood_ffi::shader_banks::TBL_SAMPLER,
+            BindingTable::Image => blood_ffi::shader_banks::TBL_IMAGE,
+            BindingTable::Root(bank) => blood_ffi::shader_banks::TBL_ROOT_BASE + bank as u8,
+        };
+        blood_ffi::shader_banks::BankRun {
+            at: self.at as u32,
+            table,
+            count: self.count,
+            _pad: 0,
         }
-        Ok(())
     }
 }
 
@@ -72,11 +35,31 @@ impl Run {
 // C0, and a geometry shader's C17 is a guest buffer rather than a root table.
 pub(in crate::graphics::guest_shaders) const SCRATCH: usize = 0x1000 + 0x568 + 256;
 
+enum OpKind {
+    GraphicsC0 { storage_byte: u32 },
+    GraphicsC2,
+    GraphicsC17,
+    Generic(Box<[blood_ffi::shader_banks::BankRun]>),
+}
+
 struct Bytes {
     len: usize,
-    runs: Box<[Run]>,
+    kind: OpKind,
     launch: &'static [usize],
     driver_literal: bool,
+}
+
+impl Bytes {
+    fn new(len: usize, runs: Box<[Run]>, launch: &'static [usize], driver_literal: bool) -> Self {
+        let zb_runs: Box<[blood_ffi::shader_banks::BankRun]> =
+            runs.iter().map(Run::as_zb).collect();
+        Self {
+            len,
+            kind: OpKind::Generic(zb_runs),
+            launch,
+            driver_literal,
+        }
+    }
 }
 
 enum Operation {
@@ -135,7 +118,7 @@ impl Program {
                 2 => continue,
                 17 if info.stage != n::Stage::Geometry => Operation::Bytes(Bytes {
                     len: 256,
-                    runs: Box::new([Run::new(0, BindingTable::Root(0), 64)]),
+                    kind: OpKind::GraphicsC17,
                     launch: &[],
                     driver_literal: false,
                 }),
@@ -169,16 +152,79 @@ impl Program {
                     let launch_words = self.launch_words(launch)?;
                     // Generate the original layout once in zeroed CPU memory.
                     // Only the consumed prefix is copied to write-combined VRAM.
+                    // All offsets (0x1000, 0x568, 256) are multiples of 8 bytes.
                     let (dst, tail) = remaining.split_at_mut(bytes.len);
                     remaining = tail;
-                    for run in &bytes.runs {
-                        run.write(dst, bindings)?;
-                    }
-                    if bytes.driver_literal {
-                        word(dst, 0x610, 2047f32.to_bits());
-                    }
-                    for (&at, &val) in bytes.launch.iter().zip(launch_words.iter()) {
-                        word(dst, at, val);
+                    match &bytes.kind {
+                        OpKind::GraphicsC0 { storage_byte } => {
+                            if !blood_ffi::shader_banks::write_c0_graphics(
+                                dst,
+                                bindings.ubo.as_slice(),
+                                bindings.ssbo.as_slice(),
+                                *storage_byte,
+                                &launch_words,
+                            ) {
+                                return Err(fault("NVN binding size exceeds driver ABI"));
+                            }
+                        }
+                        OpKind::GraphicsC2 => {
+                            blood_ffi::shader_banks::write_c2_handles(
+                                dst,
+                                bindings.textures.chunk_slice(0),
+                                &bindings.images,
+                                [
+                                    bindings.samplers.chunk_slice(0),
+                                    bindings.samplers.chunk_slice(1),
+                                    bindings.samplers.chunk_slice(2),
+                                    bindings.samplers.chunk_slice(3),
+                                ],
+                            );
+                        }
+                        OpKind::GraphicsC17 => {
+                            blood_ffi::shader_banks::write_c17_roots(
+                                dst,
+                                &bindings.roots[0],
+                            );
+                        }
+                        OpKind::Generic(runs) => {
+                            if !blood_ffi::shader_banks::write_bank_runs(
+                                runs,
+                                dst,
+                                bindings.ubo.as_slice(),
+                                bindings.ssbo.as_slice(),
+                                [
+                                    bindings.textures.chunk_slice(0),
+                                    bindings.textures.chunk_slice(1),
+                                    bindings.textures.chunk_slice(2),
+                                    bindings.textures.chunk_slice(3),
+                                ],
+                                [
+                                    bindings.samplers.chunk_slice(0),
+                                    bindings.samplers.chunk_slice(1),
+                                    bindings.samplers.chunk_slice(2),
+                                    bindings.samplers.chunk_slice(3),
+                                ],
+                                bindings.images.as_slice(),
+                                [
+                                    bindings.roots[0].as_slice(),
+                                    bindings.roots[1].as_slice(),
+                                    bindings.roots[2].as_slice(),
+                                    bindings.roots[3].as_slice(),
+                                    bindings.roots[4].as_slice(),
+                                    bindings.roots[5].as_slice(),
+                                    bindings.roots[6].as_slice(),
+                                    bindings.roots[7].as_slice(),
+                                ],
+                            ) {
+                                return Err(fault("NVN binding size exceeds driver ABI"));
+                            }
+                            if bytes.driver_literal {
+                                word(dst, 0x610, 2047f32.to_bits());
+                            }
+                            for (&at, &val) in bytes.launch.iter().zip(launch_words.iter()) {
+                                word(dst, at, val);
+                            }
+                        }
                     }
                     Bank::Bytes(dst)
                 }
@@ -238,27 +284,19 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
             }
             at += usize::from(count) * stride;
         }
-        return Ok(Bytes {
-            len: 0x800,
-            runs: runs.into_boxed_slice(),
-            launch: &[4, 8, 12],
-            driver_literal: false,
-        });
+        return Ok(Bytes::new(
+            0x800,
+            runs.into_boxed_slice(),
+            &[4, 8, 12],
+            false,
+        ));
     }
     let n::DriverKind::Graphics { storage_byte } = info.driver.kind else {
         return Err(fault("invalid NVN graphics driver layout"));
     };
-    let storage = storage_byte as usize;
-    let mut runs = [
-        Run::new(0x210, BindingTable::Uniform, 16),
-        Run::new(storage, BindingTable::Storage, 16),
-    ];
-    if storage < 0x210 {
-        runs.swap(0, 1);
-    }
     Ok(Bytes {
         len: 0x1000,
-        runs: Box::new(runs),
+        kind: OpKind::GraphicsC0 { storage_byte },
         launch: &[0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0],
         driver_literal: true,
     })
@@ -267,11 +305,7 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
 fn handles() -> Bytes {
     Bytes {
         len: 0x568,
-        runs: Box::new([
-            Run::new(0x20, BindingTable::Texture, 32),
-            Run::new(0x120, BindingTable::Image, 9),
-            Run::new(0x168, BindingTable::Sampler, 128),
-        ]),
+        kind: OpKind::GraphicsC2,
         launch: &[],
         driver_literal: false,
     }

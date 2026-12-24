@@ -1,0 +1,321 @@
+/// C-ABI version exported by the Zelda Blood static library.
+@export("zb_abi_version")
+pub fn zb_abi_version() -> u32 {
+    1u32
+}
+
+// --- hazards ---
+
+/// Resets a flat `hazards.State` and its open-addressed slot table in place.
+@export("zb_hazards_reset")
+pub fn zb_hazards_reset(mut st: hazards.State, mut slots: [u32]) {
+    hazards.reset(mut st, mut slots)
+}
+
+/// Rebuilds the open-addressed hash slot table after backing growth.
+@export("zb_hazards_rehash")
+pub fn zb_hazards_rehash(
+    st: hazards.State,
+    mut slots: [u32],
+    buffers: [hazards.BufferEntry]
+) {
+    hazards.rehash(st, mut slots, buffers)
+}
+
+/// Batched read-only span hazard check. Returns emitted barrier count,
+/// or a negative `hazards.ERR_GROW_*` code if a backing slice needs growth.
+@export("zb_hazards_read_only_batch")
+pub fn zb_hazards_read_only_batch(
+    mut st: hazards.State,
+    mut slots: [u32],
+    mut buffers: [hazards.BufferEntry],
+    mut scopes: [hazards.ScopeRow],
+    mut intervals: [hazards.Interval],
+    spans: [hazards.SpanScope],
+    mut out: [hazards.Barrier]
+) -> i64 {
+    hazards.read_only_batch(
+        mut st,
+        mut slots,
+        mut buffers,
+        mut scopes,
+        mut intervals,
+        spans,
+        mut out
+    )
+}
+
+/// Batched read/write span hazard check and history update.
+@export("zb_hazards_access_batch")
+pub fn zb_hazards_access_batch(
+    mut st: hazards.State,
+    mut slots: [u32],
+    mut buffers: [hazards.BufferEntry],
+    mut scopes: [hazards.ScopeRow],
+    mut intervals: [hazards.Interval],
+    spans: [hazards.SpanScope],
+    mut out: [hazards.Barrier]
+) -> i64 {
+    hazards.access_batch(
+        mut st,
+        mut slots,
+        mut buffers,
+        mut scopes,
+        mut intervals,
+        spans,
+        mut out
+    )
+}
+
+/// Marks pure transfer writes visible to `dst_stages` across all active buffers.
+@export("zb_hazards_mark_transfer_visible")
+pub fn zb_hazards_mark_transfer_visible(
+    mut st: hazards.State,
+    mut buffers: [hazards.BufferEntry],
+    mut scopes: [hazards.ScopeRow],
+    mut intervals: [hazards.Interval],
+    dst_stages: u64
+) -> i64 {
+    hazards.mark_transfer_writes_visible(mut st, mut buffers, mut scopes, mut intervals, dst_stages)
+}
+
+// --- audio_dsp ---
+
+/// Decodes one DSP-ADPCM nibble and advances `cursor`.
+@export("zb_adpcm_step_nibble")
+pub fn zb_adpcm_step_nibble(
+    mut cursor: audio_dsp.AdpcmCursor,
+    predictor: u8,
+    packed: u8,
+    coeffs: [i16],
+    sample_index: u64
+) -> i16 {
+    audio_dsp.adpcm_step_nibble(mut cursor, predictor, packed, coeffs, sample_index)
+}
+
+/// Decodes one 8-byte DSP-ADPCM frame into 14 `i16` samples.
+@export("zb_adpcm_decode_frame")
+pub fn zb_adpcm_decode_frame(
+    mut cursor: audio_dsp.AdpcmCursor,
+    frame: [u8],
+    coeffs: [i16],
+    mut out: [i16]
+) {
+    audio_dsp.adpcm_decode_frame(mut cursor, frame, coeffs, mut out)
+}
+
+/// Applies Direct Form II Transposed biquad filter in place.
+@export("zb_biquad_apply_in_place")
+pub fn zb_biquad_apply_in_place(
+    mut state: audio_dsp.BiquadState,
+    coeffs: audio_dsp.BiquadCoeffs,
+    mut samples: [f32]
+) {
+    audio_dsp.biquad_apply_in_place(mut state, coeffs, mut samples)
+}
+
+/// Applies Direct Form II Transposed biquad filter from `input` into `output`.
+@export("zb_biquad_apply_into")
+pub fn zb_biquad_apply_into(
+    mut state: audio_dsp.BiquadState,
+    coeffs: audio_dsp.BiquadCoeffs,
+    input: [f32],
+    mut output: [f32]
+) {
+    audio_dsp.biquad_apply_into(mut state, coeffs, input, mut output)
+}
+
+/// Accumulates `dst[i] += src[i] * gain` with AVX2 `f32x8` SIMD.
+@export("zb_mix_accumulate_f32")
+pub fn zb_mix_accumulate_f32(mut dst: [f32], src: [f32], gain: f32) {
+    audio_dsp.mix_accumulate_f32(mut dst, src, gain)
+}
+
+/// Accumulates `src` into `bus_count` consecutive buses starting at `base_bus` in one call.
+@export("zb_mix_accumulate_buses_f32")
+pub fn zb_mix_accumulate_buses_f32(
+    mut buf: [f32],
+    src: [f32],
+    gains: [f32],
+    gain_scale: f32,
+    base_bus: u32,
+    bus_count: u32,
+    frame: u32,
+    nbuf: u32
+) {
+    audio_dsp.mix_accumulate_buses_f32(mut buf, src, gains, gain_scale, base_bus, bus_count, frame, nbuf)
+}
+
+// --- shader_banks ---
+
+/// Computes per-constant-bank minimum consumed byte prefixes into `out` (len >= 18).
+@export("zb_shader_read_prefixes")
+pub fn zb_shader_read_prefixes(uses: [shader_banks.ConstantUse], mut out: [u64]) {
+    shader_banks.read_prefixes(uses, mut out)
+}
+
+/// Packs ABI v5 `MemorySpan` hint words into `out_words` (len >= 16 * 8).
+@export("zb_shader_pack_ssbo_hints")
+pub fn zb_shader_pack_ssbo_hints(
+    slots: [u8],
+    dense: [shader_banks.SsboHint],
+    mut out_words: [u32]
+) -> u32 {
+    shader_banks.pack_ssbo_hints(slots, dense, mut out_words)
+}
+
+/// Packs sorted legacy storage directory `[tic, binding, 0, 0]` words.
+@export("zb_shader_pack_storage_dir_static")
+pub fn zb_shader_pack_storage_dir_static(
+    mut entries: [shader_banks.StorageEntry],
+    mut out_words: [u32]
+) -> i64 {
+    shader_banks.pack_storage_dir_static(mut entries, mut out_words)
+}
+
+/// Packs runtime storage directory header + `ImageMapSlice` words.
+@export("zb_shader_pack_storage_dir_runtime")
+pub fn zb_shader_pack_storage_dir_runtime(
+    mut bindings: [u32],
+    entries: [shader_banks.StorageEntry],
+    zero_addr: u64,
+    mut out_words: [u32]
+) -> i64 {
+    shader_banks.pack_storage_dir_runtime(mut bindings, entries, zero_addr, mut out_words)
+}
+
+/// Serializes ABI v5 `RootState` into `out_words` (len >= 98).
+@export("zb_shader_encode_root_words")
+pub fn zb_shader_encode_root_words(
+    inp: shader_banks.RootInputs,
+    constants: [shader_banks.ConstantBank],
+    mut out_words: [u32]
+) {
+    shader_banks.encode_root_words(inp, constants, mut out_words)
+}
+
+/// Writes graphics C0 bank directly into `dst_u32` (word-width stores, 4 slices).
+@export("zb_shader_write_c0_graphics")
+pub fn zb_shader_write_c0_graphics(
+    mut dst_u32: [u32],
+    ubo: [shader_banks.Range],
+    ssbo: [shader_banks.Range],
+    storage_byte: u32,
+    launch_words: [u32]
+) -> i64 {
+    shader_banks.write_c0_graphics(mut dst_u32, ubo, ssbo, storage_byte, launch_words)
+}
+
+/// Writes graphics C2 handle table directly into `dst_u64` (64-bit bulk copies).
+@export("zb_shader_write_c2_handles")
+pub fn zb_shader_write_c2_handles(
+    mut dst_u64: [u64],
+    tex0: [u64],
+    images: [u64],
+    samp0: [u64],
+    samp1: [u64],
+    samp2: [u64],
+    samp3: [u64]
+) {
+    shader_banks.write_c2_handles(mut dst_u64, tex0, images, samp0, samp1, samp2, samp3)
+}
+
+/// Writes graphics C17 root table (64 u32s) via bulk copy.
+@export("zb_shader_write_c17_roots")
+pub fn zb_shader_write_c17_roots(mut dst_u32: [u32], r0: [u32]) {
+    shader_banks.write_c17_roots(mut dst_u32, r0)
+}
+
+/// Executes compiled bank-layout copy runs directly into caller scratch `dst` (zero-copy).
+@export("zb_shader_write_bank_runs")
+pub fn zb_shader_write_bank_runs(
+    runs: [shader_banks.BankRun],
+    mut dst: [u8],
+    ubo: [shader_banks.Range],
+    ssbo: [shader_banks.Range],
+    tex0: [u64],
+    tex1: [u64],
+    tex2: [u64],
+    tex3: [u64],
+    samp0: [u64],
+    samp1: [u64],
+    samp2: [u64],
+    samp3: [u64],
+    images: [u64],
+    r0: [u32],
+    r1: [u32],
+    r2: [u32],
+    r3: [u32],
+    r4: [u32],
+    r5: [u32],
+    r6: [u32],
+    r7: [u32]
+) -> i64 {
+    shader_banks.write_bank_runs(
+        runs, mut dst, ubo, ssbo,
+        tex0, tex1, tex2, tex3,
+        samp0, samp1, samp2, samp3,
+        images,
+        r0, r1, r2, r3, r4, r5, r6, r7
+    )
+}
+
+// --- map_index ---
+
+/// Binary-searches sorted `rows` for the last row with `row.start <= va` covering `va`.
+@export("zb_map_find_covering")
+pub fn zb_map_find_covering(rows: [map_index.IntervalRow], va: u64) -> i64 {
+    map_index.find_covering(rows, va)
+}
+
+/// Binary-searches sorted `rows` for a single contiguous row covering `[start, start + len)`.
+@export("zb_map_find_covering_span")
+pub fn zb_map_find_covering_span(rows: [map_index.IntervalRow], start: u64, len: u64) -> i64 {
+    map_index.find_covering_span(rows, start, len)
+}
+
+/// Scans sorted `rows` and emits mapped/vacant segments covering `[start, start + len)`.
+@export("zb_map_scan_covered")
+pub fn zb_map_scan_covered(
+    rows: [map_index.IntervalRow],
+    start: u64,
+    len: u64,
+    mut out: [map_index.Segment]
+) -> i64 {
+    map_index.scan_covered(rows, start, len, mut out)
+}
+
+// --- memory_regions ---
+
+/// Finds region covering `[start, end)` with 2-slot MRU hints.
+@export("zb_mem_find_region")
+pub fn zb_mem_find_region(
+    regions: [memory_regions.FastRegion],
+    start: u64,
+    end: u64,
+    mut hint0: u64,
+    mut hint1: u64
+) -> i64 {
+    memory_regions.find_region(regions, start, end, mut hint0, mut hint1)
+}
+
+/// Removes `[start, end)` from `regions[0..len]` in place.
+@export("zb_mem_remove_region")
+pub fn zb_mem_remove_region(
+    mut regions: [memory_regions.FastRegion],
+    len: u64,
+    start: u64,
+    end: u64
+) -> i64 {
+    memory_regions.remove_region(mut regions, len, start, end)
+}
+
+/// Inserts and coalesces `reg` into `regions[0..len]` in place.
+@export("zb_mem_set_region")
+pub fn zb_mem_set_region(
+    mut regions: [memory_regions.FastRegion],
+    len: u64,
+    reg: memory_regions.FastRegion
+) -> i64 {
+    memory_regions.set_region(mut regions, len, reg)
+}

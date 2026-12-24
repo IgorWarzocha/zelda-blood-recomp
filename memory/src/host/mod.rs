@@ -156,15 +156,19 @@ impl HostMap {
         let end = addr + len;
         if state == ST_READ || state == ST_RW {
             let mapping = &self.maps[index];
+            let canon = mapping
+                .shared
+                .as_ref()
+                .map(|s| s.address(addr - mapping.addr));
             self.fast_regions.set_region(fast_regions::FastRegion {
                 start: addr,
                 end,
-                canonical: mapping
-                    .shared
-                    .as_ref()
-                    .map(|s| s.address(addr - mapping.addr)),
-                readable: true,
-                writable: state == ST_RW,
+                canonical: canon.unwrap_or(0),
+                has_canonical: u8::from(canon.is_some()),
+                readable: 1,
+                writable: u8::from(state == ST_RW),
+                _pad0: 0,
+                _pad1: 0,
             });
         } else {
             self.fast_regions.remove_region(addr, end);

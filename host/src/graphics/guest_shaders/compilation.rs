@@ -52,6 +52,7 @@ impl Pending {
                 let link = StageLink::with_selector(
                     self.request.source().identity(),
                     compiled.artifact.stage,
+                    &compiled.artifact.interface.constants,
                     self.request.specialization(),
                     compiled.rate,
                     self.observed_graphics,

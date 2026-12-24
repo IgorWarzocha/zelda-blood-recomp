@@ -687,8 +687,11 @@ impl State {
         packet: &mut nvn::ShaderPacket,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let program = &template.program;
-        let mut scratch = [0; banks::program::SCRATCH];
-        let mut banks = program.banks.build_banks(bindings, launch, &mut scratch)?;
+        #[repr(C, align(8))]
+        struct AlignedScratch([u8; banks::program::SCRATCH]);
+        let mut scratch_buf = AlignedScratch([0; banks::program::SCRATCH]);
+        let scratch = &mut scratch_buf.0;
+        let mut banks = program.banks.build_banks(bindings, launch, scratch)?;
         let mut window_buf = roots::WindowBuf::new();
         program.windows.capture_windows(bindings, &mut window_buf);
         let windows = window_buf.as_slice();
@@ -801,6 +804,7 @@ impl State {
                 patch_first_group,
                 active_slots: program.banks.packet_plan().slots,
                 retain_storage,
+                read_prefixes: link.read_prefixes,
             },
             &self.stable.native,
             device,

@@ -25,7 +25,8 @@ pub fn mix(
     reported: &mut u32,
 ) -> Result<(), Error> {
     let mut scratch = [[0.0; MAX_FRAME]; VOICE_CHANNELS];
-    let mut filtered = vec![0.0; frame];
+    let mut filtered = [0.0f32; MAX_FRAME];
+    let mut local = [0.0f32; MAX_FRAME];
     for voice in voices.iter_mut().take(voice_count.max(0) as usize) {
         if voice.input.in_use == 0
             || voice.state != VoiceRun::Started
@@ -74,7 +75,8 @@ pub fn mix(
                 submix_count,
                 &splits[voice.input.splitter_id as usize],
                 dests,
-                &mut filtered,
+                &mut filtered[..frame],
+                &mut local[..frame],
             )?;
         } else if route_ok(mixes, submix_count, voice.input.mix_id) {
             mix_channels(
@@ -159,6 +161,7 @@ fn mix_split(
     split: &SplitInfo,
     dests: &mut [SplitDest],
     filtered: &mut [f32],
+    local: &mut [f32],
 ) -> Result<(), Error> {
     for channel in 0..channels {
         let mut index = channel;
@@ -173,22 +176,22 @@ fn mix_split(
             }
             let gain = dests[id].volume;
             let dest_id = dests[id].destination;
-            let mut local = vec![0.0; frame];
-            {
+            let len = {
                 let source = route::filter(&mut dests[id], &scratch[channel][..frame], filtered);
                 local[..source.len()].copy_from_slice(source);
-            }
+                source.len()
+            };
             let buffers = mixes[dest_id as usize].buffer_count.min(MIX_BUSES as i32);
-            for bus in 0..buffers {
-                accumulate(
-                    buf,
-                    frame,
-                    nbuf,
-                    offset[dest_id as usize] + bus,
-                    &local,
-                    gain[bus as usize] * volume,
-                );
-            }
+            blood_ffi::audio_dsp::mix_accumulate_buses_f32(
+                buf,
+                &local[..len],
+                &gain,
+                volume,
+                offset[dest_id as usize],
+                buffers,
+                frame,
+                nbuf,
+            );
         }
     }
     Ok(())
@@ -212,16 +215,16 @@ fn mix_channels(
         if id < 0 || id >= voice_count * 6 || id as usize >= channels.len() {
             continue;
         }
-        for bus in 0..buffers {
-            accumulate(
-                buf,
-                frame,
-                nbuf,
-                offset[mix] + bus,
-                &scratch[channel][..frame],
-                channels[id as usize].mix[bus as usize] * voice.input.volume,
-            );
-        }
+        blood_ffi::audio_dsp::mix_accumulate_buses_f32(
+            buf,
+            &scratch[channel][..frame],
+            &channels[id as usize].mix,
+            voice.input.volume,
+            offset[mix],
+            buffers,
+            frame,
+            nbuf,
+        );
     }
     Ok(())
 }
@@ -235,7 +238,5 @@ pub fn accumulate(buf: &mut [f32], frame: usize, nbuf: i32, buffer: i32, src: &[
         return;
     }
     let start = buffer as usize * frame;
-    for (dst, sample) in buf[start..start + frame].iter_mut().zip(src) {
-        *dst += *sample * volume;
-    }
+    blood_ffi::audio_dsp::mix_accumulate_f32(&mut buf[start..start + frame], src, volume);
 }

@@ -1,0 +1,225 @@
+namespace hazards
+
+// Tests for `hazards`: interval math, RAW/WAR/WAW barriers, visibility supersets,
+// pure transfer visibility, reset reuse, and zero-heap-alloc steady-state verification.
+
+const ST_VERT: u64 = 0x80u64
+const ST_FRAG: u64 = 0x100u64
+const ST_COMPUTE: u64 = 0x800u64
+const ST_COPY: u64 = 0x100000000u64
+const AC_VERTEX_READ: u64 = 0x04u64
+const AC_INDEX_READ: u64 = 0x02u64
+const AC_SHADER_WRITE: u64 = 0x40u64
+const AC_TRANSFER_WRITE: u64 = 0x1000u64
+const AC_MEMORY_READ: u64 = 0x8000u64
+
+fn mk_span(buf: u64, off: u64, len: u64, stages: u64, access: u64, write: u8) -> SpanScope {
+    SpanScope {
+        buffer: buf
+        offset: off
+        len: len
+        stages: stages
+        access: access
+        write: write
+        _pad0: 0u8
+        _pad1: 0u16
+        _pad2: 0u32
+    }
+}
+
+fn empty_barrier() -> Barrier {
+    Barrier {
+        buffer: 0u64
+        offset: 0u64
+        size: 0u64
+        src_stages: 0u64
+        src_access: 0u64
+        dst_stages: 0u64
+        dst_access: 0u64
+    }
+}
+
+fn empty_scope() -> ScopeRow {
+    ScopeRow {
+        stages: 0u64
+        access: 0u64
+        iv_base: 0u32
+        iv_len: 0u32
+        iv_cap: 0u32
+        write: 0u8
+        _pad0: 0u8
+        _pad1: 0u16
+    }
+}
+
+fn make_slots(cap: u64) -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(cap)
+    for _ in 0u64..cap {
+        v.push(EMPTY_SLOT)
+    }
+    v
+}
+
+fn make_buffers(cap: u64) -> Vec<BufferEntry> {
+    let v = Vec.with_capacity<BufferEntry>(cap)
+    for _ in 0u64..cap {
+        v.push(empty_buffer(0u64))
+    }
+    v
+}
+
+fn make_scopes(cap: u64) -> Vec<ScopeRow> {
+    let v = Vec.with_capacity<ScopeRow>(cap)
+    for _ in 0u64..cap {
+        v.push(empty_scope())
+    }
+    v
+}
+
+fn make_intervals(cap: u64) -> Vec<Interval> {
+    let v = Vec.with_capacity<Interval>(cap)
+    for _ in 0u64..cap {
+        v.push(Interval { lo: 0u64, hi: 0u64 })
+    }
+    v
+}
+
+@budget(max_heap_allocs: 0)
+fn steady_read_only_zero_alloc(
+    mut st: State,
+    mut slots: [u32],
+    mut buffers: [BufferEntry],
+    mut scopes: [ScopeRow],
+    mut intervals: [Interval],
+    spans: [SpanScope],
+    mut out: [Barrier]
+) -> i64 {
+    read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, spans, mut out)
+}
+
+test "read-after-write barrier and visibility deduplication" {
+    let st = State.empty()
+    let slots = make_slots(64u64)
+    let buffers = make_buffers(32u64)
+    let scopes = make_scopes(128u64)
+    let intervals = make_intervals(512u64)
+    let out = [empty_barrier(); 8]
+
+    // Write [100, 200) on compute.
+    let w = [mk_span(42u64, 100u64, 100u64, ST_COMPUTE, AC_SHADER_WRITE, 1u8)]
+    let n0 = access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w, mut out)
+    assert(n0 == 0i64)
+
+    // Read [120, 160) on vertex -> emits RAW barrier [120, 160).
+    let r1 = [mk_span(42u64, 120u64, 40u64, ST_VERT, AC_VERTEX_READ, 0u8)]
+    let n1 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r1, mut out)
+    assert(n1 == 1i64)
+    assert(out[0u64].buffer == 42u64)
+    assert(out[0u64].offset == 120u64)
+    assert(out[0u64].size == 40u64)
+    assert(out[0u64].src_stages == ST_COMPUTE)
+    assert(out[0u64].src_access == AC_SHADER_WRITE)
+    assert(out[0u64].dst_stages == ST_VERT)
+    assert(out[0u64].dst_access == AC_MEMORY_READ)
+
+    // Second identical read on vertex -> already visible, zero barriers.
+    let n2 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r1, mut out)
+    assert(n2 == 0i64)
+
+    // Read overlapping [100, 180) -> emits only uncovered gaps [100, 120) and [160, 180).
+    let r2 = [mk_span(42u64, 100u64, 80u64, ST_VERT, AC_VERTEX_READ, 0u8)]
+    let n3 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r2, mut out)
+    assert(n3 == 2i64)
+    assert(out[0u64].offset == 100u64 && out[0u64].size == 20u64)
+    assert(out[1u64].offset == 160u64 && out[1u64].size == 20u64)
+
+    // Read [120, 160) on different stage (fragment) -> still needs barrier.
+    let r3 = [mk_span(42u64, 120u64, 40u64, ST_FRAG, AC_INDEX_READ, 0u8)]
+    let n4 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r3, mut out)
+    assert(n4 == 1i64)
+    assert(out[0u64].dst_stages == ST_FRAG)
+}
+
+test "same-operation overlapping writes preserve both" {
+    let st = State.empty()
+    let slots = make_slots(64u64)
+    let buffers = make_buffers(32u64)
+    let scopes = make_scopes(128u64)
+    let intervals = make_intervals(512u64)
+    let out = [empty_barrier(); 8]
+
+    // Two overlapping writes in one batch.
+    let w = [
+        mk_span(7u64, 0u64, 100u64, ST_COMPUTE, AC_SHADER_WRITE, 1u8),
+        mk_span(7u64, 50u64, 100u64, ST_COPY, AC_TRANSFER_WRITE, 1u8)
+    ]
+    let n0 = access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w, mut out)
+    assert(n0 == 0i64)
+
+    // Read across [0, 150) must depend on BOTH write scopes.
+    let r = [mk_span(7u64, 0u64, 150u64, ST_VERT, AC_VERTEX_READ, 0u8)]
+    let n1 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r, mut out)
+    assert(n1 == 1i64)
+    assert(out[0u64].offset == 0u64 && out[0u64].size == 150u64)
+    assert(out[0u64].src_stages == (ST_COMPUTE | ST_COPY))
+    assert(out[0u64].src_access == (AC_SHADER_WRITE | AC_TRANSFER_WRITE))
+}
+
+test "write invalidates prior visibility and mark_transfer_writes_visible works" {
+    let st = State.empty()
+    let slots = make_slots(64u64)
+    let buffers = make_buffers(32u64)
+    let scopes = make_scopes(128u64)
+    let intervals = make_intervals(512u64)
+    let out = [empty_barrier(); 8]
+
+    // Pure transfer write [0, 64).
+    let w = [mk_span(99u64, 0u64, 64u64, ST_COPY, AC_TRANSFER_WRITE, 1u8)]
+    assert(access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w, mut out) == 0i64)
+
+    // Mark visible to vertex + fragment.
+    assert(mark_transfer_writes_visible(mut st, mut buffers, mut scopes, mut intervals, ST_VERT | ST_FRAG) == OK)
+
+    // Read on vertex sees no barrier.
+    let rv = [mk_span(99u64, 0u64, 64u64, ST_VERT, AC_VERTEX_READ, 0u8)]
+    assert(read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, rv, mut out) == 0i64)
+
+    // Overwrite [16, 48) -> invalidates visibility on [16, 48) only, emitting WAW/WAR on [16, 48).
+    let w2 = [mk_span(99u64, 16u64, 32u64, ST_COMPUTE, AC_SHADER_WRITE, 1u8)]
+    let nw = access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w2, mut out)
+    assert(nw == 1i64)
+    assert(out[0u64].offset == 16u64 && out[0u64].size == 32u64)
+
+    // Re-read [0, 64) on vertex -> only [16, 48) needs a new barrier.
+    let nr = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, rv, mut out)
+    assert(nr == 1i64)
+    assert(out[0u64].offset == 16u64 && out[0u64].size == 32u64)
+}
+
+test "reset reuses backing slices with zero heap allocations in steady state" {
+    let st = State.empty()
+    let slots = make_slots(64u64)
+    let buffers = make_buffers(32u64)
+    let scopes = make_scopes(128u64)
+    let intervals = make_intervals(512u64)
+    let out = [empty_barrier(); 8]
+
+    let spans = [
+        mk_span(1u64, 0u64, 64u64, ST_VERT, AC_VERTEX_READ, 0u8),
+        mk_span(2u64, 128u64, 256u64, ST_VERT, AC_VERTEX_READ, 0u8),
+        mk_span(1u64, 64u64, 64u64, ST_VERT, AC_VERTEX_READ, 0u8),
+        mk_span(2u64, 128u64, 256u64, ST_VERT, AC_VERTEX_READ, 0u8)
+    ]
+    let n = steady_read_only_zero_alloc(mut st, mut slots, mut buffers, mut scopes, mut intervals, spans, mut out)
+    assert(n == 0i64)
+    assert(st.buffer_count == 2u32)
+
+    reset(mut st, mut slots)
+    assert(st.buffer_count == 0u32)
+    assert(st.scope_bump == 0u32)
+    assert(st.interval_bump == 0u32)
+
+    let n2 = steady_read_only_zero_alloc(mut st, mut slots, mut buffers, mut scopes, mut intervals, spans, mut out)
+    assert(n2 == 0i64)
+    assert(st.buffer_count == 2u32)
+}

@@ -3,14 +3,8 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy)]
-pub(super) struct FastRegion {
-    pub start: u64,
-    pub end: u64,
-    pub canonical: Option<u64>,
-    pub readable: bool,
-    pub writable: bool,
-}
+use blood_ffi::memory_regions as zb_mem;
+pub(super) use zb_mem::FastRegion;
 
 const MAX_READER_SLOTS: usize = 256;
 const SLOT_WORDS: usize = MAX_READER_SLOTS / 64;
@@ -54,7 +48,7 @@ thread_local! {
     static READER_SLOT: ThreadSlot = ThreadSlot::acquire();
     // Hints are positions only. Permissions and the canonical alias always
     // come from the current reader's protected, disjoint region table.
-    static RECENT: Cell<[usize; 2]> = const { Cell::new([0, 1]) };
+    static RECENT: Cell<[u64; 2]> = const { Cell::new([0, 1]) };
 }
 
 #[repr(align(64))]
@@ -73,26 +67,22 @@ struct FastSnapshot {
 
 impl FastSnapshot {
     #[inline]
-    fn covering(&self, index: usize, start: u64, end: u64) -> Option<&FastRegion> {
-        self.regions
-            .get(index)
-            .filter(|r| r.start <= start && end <= r.end)
-    }
-
-    #[inline]
     fn find_region(&self, start: u64, end: u64) -> Option<&FastRegion> {
-        let [first, second] = RECENT.get();
-        if let Some(region) = self.covering(first, start, end) {
-            return Some(region);
+        let [mut first, mut second] = RECENT.get();
+        if let Some(r) = self.regions.get(first as usize) {
+            if start >= r.start && end <= r.end {
+                return Some(r);
+            }
         }
-        if let Some(region) = self.covering(second, start, end) {
-            RECENT.set([second, first]);
-            return Some(region);
+        if let Some(r) = self.regions.get(second as usize) {
+            if start >= r.start && end <= r.end {
+                RECENT.set([second, first]);
+                return Some(r);
+            }
         }
-        let index = self.regions.partition_point(|r| r.end <= start);
-        let region = self.covering(index, start, end)?;
-        RECENT.set([index, first]);
-        Some(region)
+        let idx = zb_mem::find_region(&self.regions, start, end, &mut first, &mut second)?;
+        RECENT.set([first, second]);
+        self.regions.get(idx)
     }
 }
 
@@ -121,58 +111,25 @@ impl FastWriter {
         if start >= end || self.regions.is_empty() {
             return;
         }
-        let mut i = self.regions.partition_point(|r| r.end <= start);
-        while i < self.regions.len() && self.regions[i].start < end {
-            let r = self.regions[i];
-            if r.start < start && r.end > end {
-                let right = FastRegion {
-                    start: end,
-                    canonical: r.canonical.map(|c| c + (end - r.start)),
-                    ..r
-                };
-                self.regions[i].end = start;
-                self.regions.insert(i + 1, right);
-                break;
-            } else if r.start < start {
-                self.regions[i].end = start;
-                i += 1;
-            } else if r.end > end {
-                self.regions[i].canonical = r.canonical.map(|c| c + (end - r.start));
-                self.regions[i].start = end;
-                break;
-            } else {
-                self.regions.remove(i);
-            }
-        }
+        let len = self.regions.len();
+        self.regions.push(FastRegion::default());
+        let new_len = zb_mem::remove_region(&mut self.regions, len, start, end)
+            .expect("remove_region headroom");
+        self.regions.truncate(new_len);
     }
 
     fn set_region(&mut self, region: FastRegion) {
         if region.start >= region.end {
             return;
         }
-        self.remove_region(region.start, region.end);
-        let idx = self.regions.partition_point(|r| r.start < region.start);
-        self.regions.insert(idx, region);
-        if idx + 1 < self.regions.len() && Self::can_merge(self.regions[idx], self.regions[idx + 1])
-        {
-            self.regions[idx].end = self.regions[idx + 1].end;
-            self.regions.remove(idx + 1);
+        let len = self.regions.len();
+        let cap_need = len + 2;
+        if self.regions.len() < cap_need {
+            self.regions.resize(cap_need, FastRegion::default());
         }
-        if idx > 0 && Self::can_merge(self.regions[idx - 1], self.regions[idx]) {
-            self.regions[idx - 1].end = self.regions[idx].end;
-            self.regions.remove(idx);
-        }
-    }
-
-    fn can_merge(left: FastRegion, right: FastRegion) -> bool {
-        left.end == right.start
-            && left.readable == right.readable
-            && left.writable == right.writable
-            && match (left.canonical, right.canonical) {
-                (None, None) => true,
-                (Some(lc), Some(rc)) => lc + (left.end - left.start) == rc,
-                _ => false,
-            }
+        let new_len = zb_mem::set_region(&mut self.regions, len, region)
+            .expect("set_region headroom");
+        self.regions.truncate(new_len);
     }
 }
 
@@ -315,12 +272,14 @@ impl FastRegions {
         let Some(region) = guard.snap.find_region(address, end) else {
             return false;
         };
-        if !region.readable {
+        if region.readable == 0 {
             return false;
         }
-        let src = region
-            .canonical
-            .map_or(address, |canon| canon + (address - region.start));
+        let src = if region.has_canonical != 0 {
+            region.canonical + (address - region.start)
+        } else {
+            address
+        };
         unsafe { super::cpu_io::atomic_read_bytes(src, out) };
         true
     }
@@ -340,12 +299,14 @@ impl FastRegions {
         let Some(region) = guard.snap.find_region(address, end) else {
             return false;
         };
-        if !region.writable {
+        if region.writable == 0 {
             return false;
         }
-        let dst = region
-            .canonical
-            .map_or(address, |canon| canon + (address - region.start));
+        let dst = if region.has_canonical != 0 {
+            region.canonical + (address - region.start)
+        } else {
+            address
+        };
         unsafe { super::cpu_io::atomic_write_bytes(dst, data) };
         true
     }
@@ -373,12 +334,14 @@ impl FastRegions {
         let Some(region) = guard.snap.find_region(address, end) else {
             return false;
         };
-        if !region.readable || !region.writable {
+        if region.readable == 0 || region.writable == 0 {
             return false;
         }
-        let target = region
-            .canonical
-            .map_or(address, |canon| canon + (address - region.start));
+        let target = if region.has_canonical != 0 {
+            region.canonical + (address - region.start)
+        } else {
+            address
+        };
         let mut raw = [0u8; 8];
         unsafe { super::cpu_io::atomic_read_bytes(target, &mut raw[..width]) };
         let next = update(u64::from_le_bytes(raw)).to_le_bytes();

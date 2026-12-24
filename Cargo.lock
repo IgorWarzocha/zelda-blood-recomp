@@ -71,9 +71,9 @@ version = "0.0.0"
 dependencies = [
  "bindgen",
  "biquad",
+ "blood-ffi",
  "dasp_ring_buffer",
  "fundsp",
- "gc_adpcm",
  "memory",
  "rubato",
  "sdl3-sys",
@@ -173,6 +173,10 @@ checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array 0.14.7",
 ]
+
+[[package]]
+name = "blood-ffi"
+version = "0.0.0"
 
 [[package]]
 name = "bumpalo"
@@ -582,12 +586,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gc_adpcm"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6374b3afd793957393828f1dfb227f919db82e3b3f2cdcec8ff8408f1b373987"
-
-[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -722,6 +720,7 @@ name = "host"
 version = "0.0.0"
 dependencies = [
  "audio",
+ "blood-ffi",
  "cfg",
  "compiled-guest",
  "cpu",
@@ -899,6 +898,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "memory"
 version = "0.0.0"
+dependencies = [
+ "blood-ffi",
+]
 
 [[package]]
 name = "microfft"
@@ -970,6 +972,7 @@ name = "nvn"
 version = "0.0.0"
 dependencies = [
  "ash",
+ "blood-ffi",
  "memory",
  "platform",
  "smallvec",

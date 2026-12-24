@@ -1,7 +1,8 @@
-//! Resolve once against admitted immutable rows. A positive span does not
-//! require a visit to the live vacancy registry.
+//! Resolve once against admitted immutable rows via Blood's flat sorted interval
+//! lookup (`blood/map_index`), eliminating `BTreeMap` pointer chasing on hot paths.
 use super::{Error, Mapping, Owners, Resident, Rows, Span};
-use std::{ops::Bound, sync::Arc};
+use blood_ffi::map_index as zb;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) enum Parts {
@@ -52,18 +53,104 @@ pub(super) fn covered(
     len: u64,
     mut vacancy: impl FnMut(u64, u64, u64) -> Result<(), Error>,
 ) -> Result<Parts, Error> {
-    let mut parts = Parts::default();
-    scan(rows, start, len, |part| match part {
-        Segment::Mapped(row, lo, hi) => {
-            parts.push(row, lo, hi);
-            Ok(())
+    if len == 0 {
+        return Ok(Parts::Empty);
+    }
+    let mut stack = [zb::Segment::default(); 16];
+    let mut heap: Vec<zb::Segment>;
+    let segs: &[zb::Segment] = {
+        let rc = zb::scan_covered(&rows.flat, start, len, &mut stack);
+        if rc == zb::ERR_OVERFLOW {
+            return Err(Error::Address(start));
+        } else if rc >= 0 {
+            &stack[..rc as usize]
+        } else {
+            let mut cap = 64usize;
+            loop {
+                heap = vec![zb::Segment::default(); cap];
+                let rc2 = zb::scan_covered(&rows.flat, start, len, &mut heap);
+                if rc2 == zb::ERR_OVERFLOW {
+                    return Err(Error::Address(start));
+                } else if rc2 >= 0 {
+                    heap.truncate(rc2 as usize);
+                    break;
+                }
+                cap *= 2;
+            }
+            &heap
         }
-        Segment::Vacant(at, lo, hi) => vacancy(at, lo, hi),
-    })?;
+    };
+    let mut parts = Parts::default();
+    let mut prev_end = 0u64;
+    for seg in segs {
+        if seg.is_vacant != 0 {
+            vacancy(seg.lo, prev_end, seg.hi)?;
+        } else {
+            let row = &rows.owners[seg.owner_idx as usize];
+            parts.push(row, seg.lo, seg.hi);
+            prev_end = row.end;
+        }
+    }
     Ok(parts)
 }
 
+use std::cell::Cell;
+
+thread_local! {
+    // 2-slot MRU keyed by immutable `Rows::id` so hot `nvn-prep-*` hits skip
+    // both binary search and the Blood C-ABI trap-guard prologue.
+    static MRU: Cell<[(u64, u32); 2]> = const { Cell::new([(0, 0), (0, 0)]) };
+}
+
+#[inline]
+fn mru_hit(rows: &Rows, start: u64, end: u64) -> Option<usize> {
+    let [a, b] = MRU.get();
+    if a.0 == rows.id
+        && let Some(r) = rows.flat.get(a.1 as usize)
+        && r.start <= start
+        && end <= r.end
+    {
+        return Some(a.1 as usize);
+    }
+    if b.0 == rows.id
+        && let Some(r) = rows.flat.get(b.1 as usize)
+        && r.start <= start
+        && end <= r.end
+    {
+        MRU.set([b, a]);
+        return Some(b.1 as usize);
+    }
+    None
+}
+
+#[inline]
+fn mru_put(rows_id: u64, idx: usize) {
+    let [a, _] = MRU.get();
+    MRU.set([(rows_id, idx as u32), a]);
+}
+
 pub(super) fn required(rows: &Rows, start: u64, len: u64) -> Result<Resident, Error> {
+    if len != 0
+        && let Some(end) = start.checked_add(len)
+        && let Some(idx) = mru_hit(rows, start, end)
+    {
+        let row = &rows.owners[rows.flat[idx].owner_idx as usize];
+        return Ok(Resident {
+            guest: start,
+            span: row.buffer.slice(start - row.start, len),
+            owners: Owners::One(row.clone()),
+        });
+    }
+    // Fast single-mapping path: one Blood binary search, zero segment scan.
+    if let Ok(Some(idx)) = zb::find_covering_span(&rows.flat, start, len) {
+        mru_put(rows.id, idx);
+        let row = &rows.owners[rows.flat[idx].owner_idx as usize];
+        return Ok(Resident {
+            guest: start,
+            span: row.buffer.slice(start - row.start, len),
+            owners: Owners::One(row.clone()),
+        });
+    }
     match covered(rows, start, len, |at, _, _| Err(Error::Address(at)))? {
         Parts::One(part) => Ok(part),
         _ => Err(Error::DiscontiguousBinding),
@@ -71,57 +158,14 @@ pub(super) fn required(rows: &Rows, start: u64, len: u64) -> Result<Resident, Er
 }
 
 pub(super) fn tail(rows: &Rows, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
-    let row = at_or_before(rows, va)
-        .filter(|row| va < row.end)
-        .ok_or(Error::Address(va))?;
+    if let Some(end) = va.checked_add(1)
+        && let Some(idx) = mru_hit(rows, va, end)
+    {
+        let row = &rows.owners[rows.flat[idx].owner_idx as usize];
+        return Ok((row.clone(), row.buffer.slice(va - row.start, row.end - va)));
+    }
+    let idx = zb::find_covering(&rows.flat, va).ok_or(Error::Address(va))?;
+    mru_put(rows.id, idx);
+    let row = &rows.owners[rows.flat[idx].owner_idx as usize];
     Ok((row.clone(), row.buffer.slice(va - row.start, row.end - va)))
-}
-
-fn at_or_before(rows: &Rows, va: u64) -> Option<&Arc<Mapping>> {
-    rows.range(..=va).next_back().map(|(_, row)| row)
-}
-
-enum Segment<'a> {
-    Mapped(&'a Arc<Mapping>, u64, u64),
-    // First requested missing byte; then the full frozen vacancy boundary.
-    Vacant(u64, u64, u64),
-}
-
-fn scan(
-    rows: &Rows,
-    start: u64,
-    len: u64,
-    mut visit: impl FnMut(Segment<'_>) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let end = start.checked_add(len).ok_or(Error::Address(start))?;
-    if len == 0 {
-        return Ok(());
-    }
-    let previous = at_or_before(rows, start);
-    let mut vacancy_start = previous.map_or(0, |row| row.end);
-    let mut at = start;
-    if let Some(row) = previous.filter(|row| start < row.end) {
-        at = end.min(row.end);
-        visit(Segment::Mapped(row, start, at))?;
-        if at == end {
-            return Ok(());
-        }
-    }
-    for (_, row) in rows.range((Bound::Excluded(start), Bound::Unbounded)) {
-        if at < row.start {
-            visit(Segment::Vacant(at, vacancy_start, row.start))?;
-            if row.start >= end {
-                return Ok(());
-            }
-            at = row.start;
-        }
-        let stop = end.min(row.end);
-        visit(Segment::Mapped(row, at, stop))?;
-        at = stop;
-        if at == end {
-            return Ok(());
-        }
-        vacancy_start = row.end;
-    }
-    visit(Segment::Vacant(at, vacancy_start, u64::MAX))
 }

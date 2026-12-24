@@ -26,6 +26,8 @@ pub fn fold(
     reported: &mut u32,
 ) -> Result<(), Error> {
     let order = order(mixes, submix_count, splits, dests)?;
+    let mut input_scratch = [0.0f32; crate::voice::MAX_FRAME];
+    let mut gained_scratch = [0.0f32; crate::voice::MAX_FRAME];
     for mix_id in order {
         fx_run::apply(
             buf,
@@ -55,16 +57,25 @@ pub fn fold(
                 &splits[mix.dest_splitter_id as usize],
                 dests,
                 filtered,
+                &mut input_scratch[..frame],
+                &mut gained_scratch[..frame],
             )?;
         } else if route_ok(mixes, submix_count, mix.dest_mix_id) {
             let dest = mix.dest_mix_id as usize;
             let buffers = mix.buffer_count.min(MIX_BUSES as i32);
             let dest_buffers = mixes[dest].buffer_count.min(MIX_BUSES as i32);
             for channel in 0..buffers {
-                let input = channel_slice(buf, frame, source + channel);
+                copy_channel(buf, frame, source + channel, &mut input_scratch[..frame]);
                 for bus in 0..dest_buffers {
                     let gain = mix.mix[channel as usize][bus as usize] * mix.volume;
-                    accumulate(buf, frame, nbuf, offset[dest] + bus, &input, gain);
+                    accumulate(
+                        buf,
+                        frame,
+                        nbuf,
+                        offset[dest] + bus,
+                        &input_scratch[..frame],
+                        gain,
+                    );
                 }
             }
         }
@@ -84,6 +95,8 @@ fn fold_split(
     split: &SplitInfo,
     dests: &mut [SplitDest],
     filtered: &mut [f32],
+    input: &mut [f32],
+    gained: &mut [f32],
 ) -> Result<(), Error> {
     let buffers = mix.buffer_count.min(MIX_BUSES as i32) as usize;
     for channel in 0..buffers {
@@ -97,33 +110,32 @@ fn fold_split(
             {
                 continue;
             }
-            let input = channel_slice(buf, frame, source + channel as i32);
+            copy_channel(buf, frame, source + channel as i32, input);
             let dest_id = dests[id].destination;
-            let gained = {
-                let source = route::filter(&mut dests[id], &input, filtered);
-                let mut owned = vec![0.0; source.len()];
-                owned.copy_from_slice(source);
-                owned
+            let len = {
+                let source = route::filter(&mut dests[id], input, filtered);
+                gained[..source.len()].copy_from_slice(source);
+                source.len()
             };
             let dest_buffers = mixes[dest_id as usize].buffer_count.min(MIX_BUSES as i32);
-            for bus in 0..dest_buffers {
-                accumulate(
-                    buf,
-                    frame,
-                    nbuf,
-                    offset[dest_id as usize] + bus,
-                    &gained,
-                    dests[id].volume[bus as usize] * mix.volume,
-                );
-            }
+            blood_ffi::audio_dsp::mix_accumulate_buses_f32(
+                buf,
+                &gained[..len],
+                &dests[id].volume,
+                mix.volume,
+                offset[dest_id as usize],
+                dest_buffers,
+                frame,
+                nbuf,
+            );
         }
     }
     Ok(())
 }
 
-fn channel_slice(buf: &[f32], frame: usize, buffer: i32) -> Vec<f32> {
+fn copy_channel(buf: &[f32], frame: usize, buffer: i32, out: &mut [f32]) {
     let start = buffer.max(0) as usize * frame;
-    buf[start..start + frame].to_vec()
+    out.copy_from_slice(&buf[start..start + frame]);
 }
 
 fn order(

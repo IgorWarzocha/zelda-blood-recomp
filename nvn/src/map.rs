@@ -113,7 +113,61 @@ impl Epoch {
     }
 }
 
-type Rows = BTreeMap<u64, Arc<Mapping>>;
+static NEXT_ROWS_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_rows_id() -> u64 {
+    NEXT_ROWS_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) struct Rows {
+    pub id: u64,
+    pub tree: BTreeMap<u64, Arc<Mapping>>,
+    pub flat: Vec<blood_ffi::map_index::IntervalRow>,
+    pub owners: Vec<Arc<Mapping>>,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self {
+            id: next_rows_id(),
+            tree: BTreeMap::new(),
+            flat: Vec::new(),
+            owners: Vec::new(),
+        }
+    }
+}
+
+impl Clone for Rows {
+    fn clone(&self) -> Self {
+        Self {
+            id: next_rows_id(),
+            tree: self.tree.clone(),
+            flat: self.flat.clone(),
+            owners: self.owners.clone(),
+        }
+    }
+}
+
+impl Rows {
+    fn rebuild_flat(&mut self) {
+        self.id = next_rows_id();
+        self.flat.clear();
+        self.owners.clear();
+        self.flat.reserve(self.tree.len());
+        self.owners.reserve(self.tree.len());
+        for row in self.tree.values() {
+            let idx = self.owners.len() as u32;
+            self.owners.push(row.clone());
+            self.flat.push(blood_ffi::map_index::IntervalRow {
+                start: row.start,
+                end: row.end,
+                owner_idx: idx,
+                _pad: 0,
+            });
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Index {
@@ -143,6 +197,7 @@ impl Index {
             || len > pool.size() - offset
             || self
                 .rows
+                .tree
                 .range(..end)
                 .next_back()
                 .is_some_and(|(_, row)| row.end > start)
@@ -162,7 +217,8 @@ impl Index {
         {
             self.remove_hole(lo);
         }
-        Arc::make_mut(&mut self.rows).insert(
+        let rows = Arc::make_mut(&mut self.rows);
+        rows.tree.insert(
             start,
             Arc::new(Mapping {
                 live: AtomicBool::new(true),
@@ -182,28 +238,31 @@ impl Index {
                 },
             }),
         );
+        rows.rebuild_flat();
         self.epoch.0.inserted.store(inserted, Ordering::Release);
         Ok(())
     }
     pub fn unmap(&mut self, base: u64) -> Result<(), Error> {
-        if !self.rows.contains_key(&base) {
+        if !self.rows.tree.contains_key(&base) {
             return Err(Error::Address(base));
         }
         self.bump()?;
         // On removal the adjacent maximal holes merge. Forget both receipts
         // so one subsequent insertion still intersects at most one cached hole.
-        let end = self.rows[&base].end;
+        let end = self.rows.tree[&base].end;
         self.remove_hole(end);
         if let Some((&lo, (hi, _))) = self.holes.range(..base).next_back()
             && *hi == base
         {
             self.remove_hole(lo);
         }
-        Arc::make_mut(&mut self.rows)
+        let rows = Arc::make_mut(&mut self.rows);
+        rows.tree
             .remove(&base)
             .unwrap()
             .live
             .store(false, Ordering::Release);
+        rows.rebuild_flat();
         self.epoch.0.removed.store(self.revision, Ordering::Release);
         Ok(())
     }
@@ -226,6 +285,7 @@ impl Index {
     fn vacancy(&mut self, lo: u64, hi: u64) -> MapVacancy {
         if self
             .rows
+            .tree
             .range(..hi)
             .next_back()
             .is_some_and(|(_, row)| row.end > lo)
@@ -234,10 +294,11 @@ impl Index {
         }
         let begin = self
             .rows
+            .tree
             .range(..=lo)
             .next_back()
             .map_or(0, |(_, row)| row.end);
-        let end = self.rows.range(lo..).next().map_or(u64::MAX, |(&at, _)| at);
+        let end = self.rows.tree.range(lo..).next().map_or(u64::MAX, |(&at, _)| at);
         self.register_vacancy(begin, end)
     }
 

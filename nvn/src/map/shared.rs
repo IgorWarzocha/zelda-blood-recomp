@@ -155,6 +155,7 @@ impl Maps {
         let index = self.lock()?;
         index
             .rows
+            .tree
             .get(&base)
             .map(|row| row.end())
             .ok_or(Error::Address(base))

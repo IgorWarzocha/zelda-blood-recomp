@@ -1,0 +1,40 @@
+namespace memory_regions
+
+fn mk_reg(s: u64, e: u64, canon: u64, has_c: u8, r: u8, w: u8) -> FastRegion {
+    FastRegion {
+        start: s
+        end: e
+        canonical: canon
+        has_canonical: has_c
+        readable: r
+        writable: w
+        _pad0: 0u8
+        _pad1: 0u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn find_zero_alloc(regs: [FastRegion], s: u64, e: u64, mut h0: u64, mut h1: u64) -> i64 {
+    find_region(regs, s, e, mut h0, mut h1)
+}
+
+test "set_region merges adjacent compatible regions and splits on remove" {
+    let regs = [mk_reg(0u64, 0u64, 0u64, 0u8, 0u8, 0u8); 16]
+    let n: u64 = 0u64
+    let r1 = set_region(mut regs, n, mk_reg(0x1000u64, 0x2000u64, 0x5000u64, 1u8, 1u8, 1u8))
+    assert(r1 == 1i64)
+    let r2 = set_region(mut regs, r1.to_u64(), mk_reg(0x2000u64, 0x3000u64, 0x6000u64, 1u8, 1u8, 1u8))
+    assert(r2 == 1i64)
+    assert(regs[0u64].start == 0x1000u64 && regs[0u64].end == 0x3000u64)
+
+    let r3 = remove_region(mut regs, r2.to_u64(), 0x1800u64, 0x2200u64)
+    assert(r3 == 2i64)
+    assert(regs[0u64].end == 0x1800u64)
+    assert(regs[1u64].start == 0x2200u64 && regs[1u64].canonical == 0x6200u64)
+
+    let h0: u64 = 0u64
+    let h1: u64 = 1u64
+    assert(find_zero_alloc(regs[0u64..2u64], 0x2300u64, 0x2400u64, mut h0, mut h1) == 1i64)
+    assert(h0 == 1u64 && h1 == 0u64)
+    assert(find_zero_alloc(regs[0u64..2u64], 0x1900u64, 0x1a00u64, mut h0, mut h1) == NOT_FOUND)
+}

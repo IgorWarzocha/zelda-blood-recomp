@@ -1,0 +1,68 @@
+namespace audio_dsp
+
+// Tests for `audio_dsp`: ADPCM frame/nibble equivalence, biquad DF2T precision,
+// SIMD f32x8 accumulation, and zero-heap-alloc budgets.
+
+@budget(max_heap_allocs: 0)
+fn run_mix_zero_alloc(mut dst: [f32], src: [f32], gain: f32) {
+    mix_accumulate_f32(mut dst, src, gain)
+}
+
+@budget(max_heap_allocs: 0)
+fn run_adpcm_zero_alloc(mut c: AdpcmCursor, frame: [u8], coeffs: [i16], mut out: [i16]) {
+    adpcm_decode_frame(mut c, frame, coeffs, mut out)
+}
+
+test "adpcm_decode_frame matches step_nibble for all 14 samples" {
+    let coeffs = [2048i16, 0i16, 1536i16, -512i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16]
+    let frame = [0x92u8, 0x1fu8, 0x87u8, 0x3cu8, 0x05u8, 0xe2u8, 0x4au8, 0x90u8]
+    let c_frame = AdpcmCursor { h1: 120i16, h2: -45i16, _pad: 0i32 }
+    let c_step = AdpcmCursor { h1: 120i16, h2: -45i16, _pad: 0i32 }
+    let out = [0i16; 14]
+    run_adpcm_zero_alloc(mut c_frame, frame, coeffs, mut out)
+
+    let pred = frame[0u64] & 0x7fu8
+    for i in 0u64..14u64 {
+        let packed = frame[1u64 + (i / 2u64)]
+        let expected = adpcm_step_nibble(mut c_step, pred, packed, coeffs, i)
+        assert(out[i] == expected)
+    }
+    assert(c_frame.h1 == c_step.h1)
+    assert(c_frame.h2 == c_step.h2)
+}
+
+test "biquad DF2T in_place matches apply_into" {
+    let coeffs = BiquadCoeffs {
+        b0: 0.25f32
+        b1: 0.5f32
+        b2: 0.25f32
+        a1: -0.4f32
+        a2: 0.1f32
+        _pad: 0.0f32
+    }
+    let s_a = BiquadState { s1: 0.1f32, s2: -0.05f32 }
+    let s_b = BiquadState { s1: 0.1f32, s2: -0.05f32 }
+    let buf = [1.0f32, 0.5f32, -0.25f32, 0.75f32, -1.0f32, 0.0f32]
+    let input = [1.0f32, 0.5f32, -0.25f32, 0.75f32, -1.0f32, 0.0f32]
+    let out = [0.0f32; 6]
+    biquad_apply_in_place(mut s_a, coeffs, mut buf)
+    biquad_apply_into(mut s_b, coeffs, input, mut out)
+    for i in 0u64..6u64 {
+        assert(buf[i] == out[i])
+    }
+    assert(s_a.s1 == s_b.s1)
+    assert(s_a.s2 == s_b.s2)
+}
+
+test "mix_accumulate_f32 handles SIMD blocks and tail with zero allocs" {
+    let dst = [1.0f32; 19]
+    let src = [2.0f32; 19]
+    run_mix_zero_alloc(mut dst, src, 0.5f32)
+    for i in 0u64..19u64 {
+        assert(dst[i] == 2.0f32)
+    }
+    run_mix_zero_alloc(mut dst, src, 0.0f32)
+    for i in 0u64..19u64 {
+        assert(dst[i] == 2.0f32)
+    }
+}

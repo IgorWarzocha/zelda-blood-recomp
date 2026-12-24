@@ -1,0 +1,1248 @@
+namespace hazards
+
+// Exact byte unions and physical buffer hazard tracking for NVN direct Vulkan recording.
+//
+// Pattern A (flat caller-owned backing slices): zero Blood heap allocations,
+// zero cross-thread arena assumptions, 100% Send + Drop-safe on the Rust side.
+//
+// Mirrors every invariant of `nvn/src/hazards/AGENTS.md`:
+// - Exact `VkBuffer` handle (`u64`) and half-open byte intervals `[lo, hi)`.
+// - Exact holes, source/destination roles, and `(stages, access, write)` scopes.
+// - Per-destination-stage visibility tracking (never whole-buffer).
+// - Same-operation overlapping writes emit dependencies against prior history before
+//   replacing it, without discarding each other.
+
+// VkPipelineStageFlags2 transfer bits: COPY | CLEAR | BLIT | ALL_TRANSFER.
+const STAGE_COPY: u64 = 0x100000000u64
+const STAGE_CLEAR: u64 = 0x200000000u64
+const STAGE_BLIT: u64 = 0x400000000u64
+const STAGE_ALL_TRANSFER: u64 = 0x1000u64
+const PURE_TRANSFER_STAGE_MASK: u64 = STAGE_COPY | STAGE_CLEAR | STAGE_BLIT | STAGE_ALL_TRANSFER
+const ACCESS_TRANSFER_WRITE: u64 = 0x1000u64
+const ACCESS_MEMORY_READ: u64 = 0x8000u64
+
+pub const EMPTY_SLOT: u32 = std.u32.MAX
+pub const INIT_ROW_CAP: u32 = 4u32
+pub const INIT_IV_CAP: u32 = 8u32
+
+// Status codes returned as negative i64 when backing capacity must grow.
+pub const OK: i64 = 0i64
+pub const ERR_GROW_SLOTS: i64 = -1i64
+pub const ERR_GROW_BUFFERS: i64 = -2i64
+pub const ERR_GROW_SCOPES: i64 = -3i64
+pub const ERR_GROW_INTERVALS: i64 = -4i64
+
+/// Half-open byte interval `[lo, hi)`.
+@repr(C) @derive(Copy, Eq)
+pub struct Interval {
+    pub lo: u64
+    pub hi: u64
+}
+
+/// Flat C-ABI input describing one physical buffer span access.
+@repr(C) @derive(Copy)
+pub struct SpanScope {
+    pub buffer: u64
+    pub offset: u64
+    pub len: u64
+    pub stages: u64
+    pub access: u64
+    pub write: u8
+    pub _pad0: u8
+    pub _pad1: u16
+    pub _pad2: u32
+}
+
+/// Flat C-ABI output describing one emitted `VkBufferMemoryBarrier2`.
+@repr(C) @derive(Copy)
+pub struct Barrier {
+    pub buffer: u64
+    pub offset: u64
+    pub size: u64
+    pub src_stages: u64
+    pub src_access: u64
+    pub dst_stages: u64
+    pub dst_access: u64
+}
+
+/// Flat header describing active bump cursors in caller-owned backing slices.
+@repr(C) @derive(Copy)
+pub struct State {
+    pub buffer_count: u32
+    pub scope_bump: u32
+    pub interval_bump: u32
+    pub mru_idx: u32
+    pub mru_handle: u64
+    pub has_writers: u8
+    pub _pad0: u8
+    pub _pad1: u16
+    pub _pad2: u32
+}
+
+/// One active `VkBuffer` entry referencing contiguous slices in `scopes`,
+/// plus a compact 1-entry MRU reader interval cache (64B exact = 1 cache line!).
+@repr(C)
+pub struct BufferEntry {
+    pub handle: u64
+    pub writers_base: u32
+    pub writers_len: u32
+    pub writers_cap: u32
+    pub readers_base: u32
+    pub readers_len: u32
+    pub readers_cap: u32
+    pub visible_base: u32
+    pub visible_len: u32
+    pub visible_cap: u32
+    pub last_r_stages: u32
+    pub last_r_access: u32
+    pub last_r_lo: u64
+    pub last_r_size: u32
+    pub _pad: u32
+}
+
+/// One `(stages, access, write)` or `(stages)` row referencing contiguous `intervals`.
+@repr(C) @derive(Copy)
+pub struct ScopeRow {
+    pub stages: u64
+    pub access: u64
+    pub iv_base: u32
+    pub iv_len: u32
+    pub iv_cap: u32
+    pub write: u8
+    pub _pad0: u8
+    pub _pad1: u16
+}
+
+/// Returns an empty initialized `State`.
+pub fn State.empty() -> State {
+    State {
+        buffer_count: 0u32
+        scope_bump: 0u32
+        interval_bump: 0u32
+        mru_idx: EMPTY_SLOT
+        mru_handle: 0u64
+        has_writers: 0u8
+        _pad0: 0u8
+        _pad1: 0u16
+        _pad2: 0u32
+    }
+}
+
+/// Resets the hazard tracker in place without freeing caller backing buffers.
+pub fn reset(mut st: State, mut slots: [u32]) {
+    let n = slots.len()
+    if (st.buffer_count > 0u32) {
+        for i in 0u64..n {
+            slots[i] = EMPTY_SLOT
+        }
+    }
+    st.buffer_count = 0u32
+    st.scope_bump = 0u32
+    st.interval_bump = 0u32
+    st.mru_idx = EMPTY_SLOT
+    st.mru_handle = 0u64
+    st.has_writers = 0u8
+}
+
+@overflow(wrap)
+@inline
+fn hash_handle(handle: u64) -> u64 {
+    let h = handle * 0x9e3779b97f4a7c15u64
+    h ^ (h >> 32u64)
+}
+
+@inline
+fn is_pure_transfer_write(stages: u64, access: u64) -> bool {
+    access == ACCESS_TRANSFER_WRITE && (stages & (PURE_TRANSFER_STAGE_MASK ^ std.u64.MAX)) == 0u64
+}
+
+@inline
+fn empty_buffer(handle: u64) -> BufferEntry {
+    BufferEntry {
+        handle: handle
+        writers_base: 0u32
+        writers_len: 0u32
+        writers_cap: 0u32
+        readers_base: 0u32
+        readers_len: 0u32
+        readers_cap: 0u32
+        visible_base: 0u32
+        visible_len: 0u32
+        visible_cap: 0u32
+        last_r_stages: 0u32
+        last_r_access: 0u32
+        last_r_lo: 0u64
+        last_r_size: 0u32
+        _pad: 0u32
+    }
+}
+
+// --- Sorted disjoint interval operations over `intervals[base .. base + len)` ---
+
+@overflow(wrap)
+@inline
+fn iv_first_ending_after(intervals: [Interval], base: u64, len: u64, a: u64) -> u64 {
+    loop (lo: u64 = 0u64, hi: u64 = len) {
+        if (lo >= hi) {
+            break lo
+        }
+        let mid = lo + ((hi - lo) >> 1u64)
+        if (intervals[base + mid].hi <= a) {
+            continue(mid + 1u64, hi)
+        } else {
+            continue(lo, mid)
+        }
+    }
+}
+
+@overflow(wrap)
+@inline
+fn iv_first_ending_at_or_after(intervals: [Interval], base: u64, len: u64, a: u64) -> u64 {
+    loop (lo: u64 = 0u64, hi: u64 = len) {
+        if (lo >= hi) {
+            break lo
+        }
+        let mid = lo + ((hi - lo) >> 1u64)
+        if (intervals[base + mid].hi < a) {
+            continue(mid + 1u64, hi)
+        } else {
+            continue(lo, mid)
+        }
+    }
+}
+
+@overflow(wrap)
+@inline
+fn iv_covers(intervals: [Interval], base: u64, len: u64, a: u64, b: u64) -> bool {
+    if (a >= b) {
+        return true
+    }
+    if (len == 0u64) {
+        return false
+    }
+    let last = intervals[base + len - 1u64]
+    if (a < intervals[base].lo || b > last.hi) {
+        return false
+    }
+    if (a >= last.lo) {
+        return true
+    }
+    let idx = iv_first_ending_after(intervals, base, len, a)
+    if (idx >= len) {
+        return false
+    }
+    let r = intervals[base + idx]
+    r.lo <= a && r.hi >= b
+}
+
+// Ensures `row` has room for at least 1 more interval; returns false if `intervals` arena is full.
+@inline
+fn ensure_iv_room(
+    mut st: State,
+    mut intervals: [Interval],
+    mut row: ScopeRow
+) -> bool {
+    if (row.iv_len < row.iv_cap) {
+        return true
+    }
+    let new_cap = if (row.iv_cap == 0u32) { INIT_IV_CAP } else { row.iv_cap << 1u32 }
+    let bump = st.interval_bump.to_u64()
+    if (bump + new_cap.to_u64() > intervals.len()) {
+        return false
+    }
+    let old_base = row.iv_base.to_u64()
+    let old_len = row.iv_len.to_u64()
+    for i in 0u64..old_len {
+        intervals[bump + i] = intervals[old_base + i]
+    }
+    row.iv_base = bump.to_u32()
+    row.iv_cap = new_cap
+    st.interval_bump = (bump + new_cap.to_u64()).to_u32()
+    true
+}
+
+// Inserts `[a_in, b_in)` into `row`'s sorted coalesced interval slice.
+@overflow(wrap)
+@inline
+fn row_insert_iv(
+    mut st: State,
+    mut intervals: [Interval],
+    mut row: ScopeRow,
+    a_in: u64,
+    b_in: u64
+) -> i64 {
+    if (a_in >= b_in) {
+        return OK
+    }
+    let base = row.iv_base.to_u64()
+    let len = row.iv_len.to_u64()
+    if (len == 0u64) {
+        if (!ensure_iv_room(mut st, mut intervals, mut row)) {
+            return ERR_GROW_INTERVALS
+        }
+        intervals[row.iv_base.to_u64()] = Interval { lo: a_in, hi: b_in }
+        row.iv_len = 1u32
+        return OK
+    }
+    let last = intervals[base + len - 1u64]
+    if (a_in > last.hi) {
+        if (!ensure_iv_room(mut st, mut intervals, mut row)) {
+            return ERR_GROW_INTERVALS
+        }
+        intervals[row.iv_base.to_u64() + len] = Interval { lo: a_in, hi: b_in }
+        row.iv_len = (len + 1u64).to_u32()
+        return OK
+    }
+    if (a_in >= last.lo) {
+        if (b_in > last.hi) {
+            intervals[base + len - 1u64] = Interval { lo: last.lo, hi: b_in }
+        }
+        return OK
+    }
+    row_insert_iv_slow(mut st, mut intervals, mut row, a_in, b_in)
+}
+
+@overflow(wrap)
+@inline(never)
+fn row_insert_iv_slow(
+    mut st: State,
+    mut intervals: [Interval],
+    mut row: ScopeRow,
+    a_in: u64,
+    b_in: u64
+) -> i64 {
+    let base = row.iv_base.to_u64()
+    let len = row.iv_len.to_u64()
+    let idx = iv_first_ending_at_or_after(intervals, base, len, a_in)
+    if (idx < len && intervals[base + idx].lo <= b_in) {
+        let cur = intervals[base + idx]
+        if (cur.lo <= a_in && cur.hi >= b_in) {
+            return OK
+        }
+        let a = std.num.min(a_in, cur.lo)
+        let b0 = std.num.max(b_in, cur.hi)
+        let (end, b) = loop (e: u64 = idx + 1u64, cur_b: u64 = b0) {
+            if (e >= len || intervals[base + e].lo > cur_b) {
+                break (e, cur_b)
+            }
+            continue(e + 1u64, std.num.max(cur_b, intervals[base + e].hi))
+        }
+        intervals[base + idx] = Interval { lo: a, hi: b }
+        let remove_count = end - (idx + 1u64)
+        if (remove_count > 0u64) {
+            let new_len = len - remove_count
+            let dst = base + idx + 1u64
+            let src = base + end
+            for off in 0u64..(len - end) {
+                intervals[dst + off] = intervals[src + off]
+            }
+            row.iv_len = new_len.to_u32()
+        }
+        return OK
+    }
+    if (!ensure_iv_room(mut st, mut intervals, mut row)) {
+        return ERR_GROW_INTERVALS
+    }
+    let nb = row.iv_base.to_u64()
+    loop (pos: u64 = len) {
+        if (pos <= idx) {
+            break
+        }
+        intervals[nb + pos] = intervals[nb + pos - 1u64]
+        continue(pos - 1u64)
+    }
+    intervals[nb + idx] = Interval { lo: a_in, hi: b_in }
+    row.iv_len = (len + 1u64).to_u32()
+    OK
+}
+
+// Removes `[a, b)` from `row`'s interval slice.
+fn row_remove_iv(
+    mut st: State,
+    mut intervals: [Interval],
+    mut row: ScopeRow,
+    a: u64,
+    b: u64
+) -> i64 {
+    let base = row.iv_base.to_u64()
+    let len = row.iv_len.to_u64()
+    if (a >= b || len == 0u64) {
+        return OK
+    }
+    if (b <= intervals[base].lo || a >= intervals[base + len - 1u64].hi) {
+        return OK
+    }
+    let first = iv_first_ending_after(intervals, base, len, a)
+    if (first >= len || intervals[base + first].lo >= b) {
+        return OK
+    }
+    let first_iv = intervals[base + first]
+    if (first_iv.lo < a && first_iv.hi > b) {
+        if (!ensure_iv_room(mut st, mut intervals, mut row)) {
+            return ERR_GROW_INTERVALS
+        }
+        let nb = row.iv_base.to_u64()
+        intervals[nb + first] = Interval { lo: first_iv.lo, hi: a }
+        loop (pos: u64 = len) {
+            if (pos <= first + 1u64) {
+                break
+            }
+            intervals[nb + pos] = intervals[nb + pos - 1u64]
+            continue(pos - 1u64)
+        }
+        intervals[nb + first + 1u64] = Interval { lo: b, hi: first_iv.hi }
+        row.iv_len = (len + 1u64).to_u32()
+        return OK
+    }
+    let erase_start: u64 = first
+    if (first_iv.lo < a) {
+        intervals[base + first] = Interval { lo: first_iv.lo, hi: a }
+        erase_start = first + 1u64
+    }
+    let erase_end = loop (e: u64 = erase_start) {
+        if (e >= len || intervals[base + e].hi > b) {
+            break e
+        }
+        continue(e + 1u64)
+    }
+    if (erase_end < len && intervals[base + erase_end].lo < b) {
+        intervals[base + erase_end] = Interval { lo: b, hi: intervals[base + erase_end].hi }
+    }
+    let remove_count = erase_end - erase_start
+    if (remove_count > 0u64) {
+        for off in 0u64..(len - erase_end) {
+            intervals[base + erase_start + off] = intervals[base + erase_end + off]
+        }
+        row.iv_len = (len - remove_count).to_u32()
+    }
+    OK
+}
+
+// Appends gaps of `[a_in, b)` not covered by `intervals[row_base .. row_base + row_len)`
+// into `scratch[out_start ..]` starting at `out_len`. Returns new length or ERR_GROW_INTERVALS.
+fn append_gaps(
+    intervals: [Interval],
+    row_base: u64,
+    row_len: u64,
+    a_in: u64,
+    b: u64,
+    mut scratch: [Interval],
+    out_len: u64
+) -> i64 {
+    if (a_in >= b) {
+        return out_len.to_i64()
+    }
+    let cap = scratch.len()
+    if (row_len == 0u64) {
+        if (out_len >= cap) {
+            return ERR_GROW_INTERVALS
+        }
+        scratch[out_len] = Interval { lo: a_in, hi: b }
+        return (out_len + 1u64).to_i64()
+    }
+    let idx0 = iv_first_ending_after(intervals, row_base, row_len, a_in)
+    let cur_out: u64 = out_len
+    let a_rem = loop (idx: u64 = idx0, a: u64 = a_in) {
+        if (idx >= row_len) {
+            break a
+        }
+        let r = intervals[row_base + idx]
+        if (r.lo >= b) {
+            break a
+        }
+        if (a < r.lo) {
+            if (cur_out >= cap) {
+                return ERR_GROW_INTERVALS
+            }
+            scratch[cur_out] = Interval { lo: a, hi: r.lo }
+            cur_out += 1u64
+        }
+        if (r.hi >= b) {
+            break b
+        }
+        continue(idx + 1u64, r.hi)
+    }
+    if (a_rem < b) {
+        if (cur_out >= cap) {
+            return ERR_GROW_INTERVALS
+        }
+        scratch[cur_out] = Interval { lo: a_rem, hi: b }
+        cur_out += 1u64
+    }
+    cur_out.to_i64()
+}
+
+// --- Scope row arena helpers (writers, readers, visible lists per buffer) ---
+
+fn ensure_scope_list_room(
+    mut st: State,
+    mut scopes: [ScopeRow],
+    base: u32,
+    len: u32,
+    cap: u32
+) -> (i64, u32, u32) {
+    if (len < cap) {
+        return (OK, base, cap)
+    }
+    let new_cap = if (cap == 0u32) { INIT_ROW_CAP } else { cap << 1u32 }
+    let bump = st.scope_bump.to_u64()
+    if (bump + new_cap.to_u64() > scopes.len()) {
+        return (ERR_GROW_SCOPES, base, cap)
+    }
+    let ob = base.to_u64()
+    for i in 0u64..len.to_u64() {
+        scopes[bump + i] = scopes[ob + i]
+    }
+    st.scope_bump = (bump + new_cap.to_u64()).to_u32()
+    (OK, bump.to_u32(), new_cap)
+}
+
+@overflow(wrap)
+@inline
+fn insert_scoped_interval(
+    mut st: State,
+    mut scopes: [ScopeRow],
+    mut intervals: [Interval],
+    mut base: u32,
+    mut len: u32,
+    mut cap: u32,
+    stages: u64,
+    access: u64,
+    write: u8,
+    a: u64,
+    b: u64
+) -> i64 {
+    let b0 = base.to_u64()
+    let l0 = len.to_u64()
+    for i in 0u64..l0 {
+        let row = scopes[b0 + i]
+        if (row.stages == stages && row.access == access && row.write == write) {
+            let rc = row_insert_iv(mut st, mut intervals, mut row, a, b)
+            scopes[b0 + i] = row
+            return rc
+        }
+    }
+    let (rc, nb, nc) = ensure_scope_list_room(mut st, mut scopes, base, len, cap)
+    if (rc < 0i64) {
+        return rc
+    }
+    base = nb
+    cap = nc
+    let new_row = ScopeRow {
+        stages: stages
+        access: access
+        iv_base: 0u32
+        iv_len: 0u32
+        iv_cap: 0u32
+        write: write
+        _pad0: 0u8
+        _pad1: 0u16
+    }
+    let rc2 = row_insert_iv(mut st, mut intervals, mut new_row, a, b)
+    if (rc2 < 0i64) {
+        return rc2
+    }
+    scopes[base.to_u64() + len.to_u64()] = new_row
+    len = len + 1u32
+    OK
+}
+
+@overflow(wrap)
+fn discard_scope_list(
+    mut st: State,
+    mut scopes: [ScopeRow],
+    mut intervals: [Interval],
+    base: u32,
+    mut len: u32,
+    a: u64,
+    b: u64
+) -> i64 {
+    if (len == 0u32) {
+        return OK
+    }
+    let b0 = base.to_u64()
+    let i: u64 = 0u64
+    while (i < len.to_u64()) {
+        let row = scopes[b0 + i]
+        let rc = row_remove_iv(mut st, mut intervals, mut row, a, b)
+        if (rc < 0i64) {
+            return rc
+        }
+        if (row.iv_len == 0u32) {
+            let last = len.to_u64() - 1u64
+            if (i < last) {
+                scopes[b0 + i] = scopes[b0 + last]
+            }
+            len = len - 1u32
+        } else {
+            scopes[b0 + i] = row
+            i += 1u64
+        }
+    }
+    OK
+}
+
+// --- Open-addressed flat hash table for VkBuffer handle lookup ---
+
+@overflow(wrap)
+@inline
+fn find_or_insert_buffer(
+    mut st: State,
+    mut slots: [u32],
+    mut buffers: [BufferEntry],
+    handle: u64
+) -> i64 {
+    if (st.mru_idx != EMPTY_SLOT && st.mru_handle == handle) {
+        return st.mru_idx.to_i64()
+    }
+    let n_slots = slots.len()
+    if (n_slots == 0u64) {
+        return ERR_GROW_SLOTS
+    }
+    let mask = n_slots - 1u64
+    let start = hash_handle(handle) & mask
+    let found = loop (s: u64 = start) {
+        let entry = slots[s]
+        if (entry == EMPTY_SLOT) {
+            break (s, EMPTY_SLOT)
+        }
+        if (buffers[entry.to_u64()].handle == handle) {
+            break (s, entry)
+        }
+        continue((s + 1u64) & mask)
+    }
+    let slot_idx = found.0
+    let existing = found.1
+    if (existing != EMPTY_SLOT) {
+        st.mru_handle = handle
+        st.mru_idx = existing
+        return existing.to_i64()
+    }
+    let count = st.buffer_count.to_u64()
+    if ((count + 1u64) * 3u64 > n_slots * 2u64) {
+        return ERR_GROW_SLOTS
+    }
+    if (count >= buffers.len()) {
+        return ERR_GROW_BUFFERS
+    }
+    buffers[count] = empty_buffer(handle)
+    let idx = count.to_u32()
+    slots[slot_idx] = idx
+    st.buffer_count = (count + 1u64).to_u32()
+    st.mru_handle = handle
+    st.mru_idx = idx
+    idx.to_i64()
+}
+
+// Rebuilds the open-addressed slot table after Rust grows `slots`.
+pub fn rehash(st: State, mut slots: [u32], buffers: [BufferEntry]) {
+    let n_slots = slots.len()
+    for i in 0u64..n_slots {
+        slots[i] = EMPTY_SLOT
+    }
+    let mask = n_slots - 1u64
+    for i in 0u64..st.buffer_count.to_u64() {
+        let h = buffers[i].handle
+        let s = loop (pos: u64 = hash_handle(h) & mask) {
+            if (slots[pos] == EMPTY_SLOT) {
+                break pos
+            }
+            continue((pos + 1u64) & mask)
+        }
+        slots[s] = i.to_u32()
+    }
+}
+
+// Small stack-like inline conflict helper backed by tail of caller scratch array.
+fn conflict_insert(mut scratch: [Interval], mut len: u64, a_in: u64, b_in: u64) -> i64 {
+    if (a_in >= b_in) {
+        return OK
+    }
+    if (len == 0u64) {
+        if (scratch.len() == 0u64) {
+            return ERR_GROW_INTERVALS
+        }
+        scratch[0u64] = Interval { lo: a_in, hi: b_in }
+        len = 1u64
+        return OK
+    }
+    let last = scratch[len - 1u64]
+    if (a_in > last.hi) {
+        if (len >= scratch.len()) {
+            return ERR_GROW_INTERVALS
+        }
+        scratch[len] = Interval { lo: a_in, hi: b_in }
+        len = len + 1u64
+        return OK
+    }
+    if (a_in >= last.lo) {
+        if (b_in > last.hi) {
+            scratch[len - 1u64] = Interval { lo: last.lo, hi: b_in }
+        }
+        return OK
+    }
+    let idx = iv_first_ending_at_or_after(scratch, 0u64, len, a_in)
+    if (idx < len && scratch[idx].lo <= b_in) {
+        let cur = scratch[idx]
+        if (cur.lo <= a_in && cur.hi >= b_in) {
+            return OK
+        }
+        let a = std.num.min(a_in, cur.lo)
+        let b0 = std.num.max(b_in, cur.hi)
+        let (end, b) = loop (e: u64 = idx + 1u64, cur_b: u64 = b0) {
+            if (e >= len || scratch[e].lo > cur_b) {
+                break (e, cur_b)
+            }
+            continue(e + 1u64, std.num.max(cur_b, scratch[e].hi))
+        }
+        scratch[idx] = Interval { lo: a, hi: b }
+        let remove_count = end - (idx + 1u64)
+        if (remove_count > 0u64) {
+            for off in 0u64..(len - end) {
+                scratch[idx + 1u64 + off] = scratch[end + off]
+            }
+            len = len - remove_count
+        }
+        return OK
+    }
+    if (len >= scratch.len()) {
+        return ERR_GROW_INTERVALS
+    }
+    loop (pos: u64 = len) {
+        if (pos <= idx) {
+            break
+        }
+        scratch[pos] = scratch[pos - 1u64]
+        continue(pos - 1u64)
+    }
+    scratch[idx] = Interval { lo: a_in, hi: b_in }
+    len = len + 1u64
+    OK
+}
+
+@inline(never)
+fn check_read_with_writers(
+    mut st: State,
+    mut buffers: [BufferEntry],
+    mut scopes: [ScopeRow],
+    mut intervals: [Interval],
+    buf_idx: u64,
+    handle: u64,
+    a: u64,
+    b: u64,
+    dst_stages: u64,
+    dst_access: u64,
+    record_reader: bool,
+    mut out: [Barrier],
+    mut emitted: u64,
+    mut conflicts: [Interval],
+    mut vis_buf: [u32]
+) -> i64 {
+    let entry = buffers[buf_idx]
+    let vis_base = entry.visible_base.to_u64()
+    let vis_len = entry.visible_len.to_u64()
+    let vs_count: u64 = 0u64
+    let visible_read = loop (i: u64 = 0u64) {
+        if (i >= vis_len) {
+            break false
+        }
+        let vrow = scopes[vis_base + i]
+        if ((vrow.stages & dst_stages) == dst_stages) {
+            if (iv_covers(intervals, vrow.iv_base.to_u64(), vrow.iv_len.to_u64(), a, b)) {
+                break true
+            }
+            if (vs_count < vis_buf.len()) {
+                vis_buf[vs_count] = i.to_u32()
+                vs_count += 1u64
+            }
+        }
+        continue(i + 1u64)
+    }
+    if (!visible_read) {
+        let conf_len: u64 = 0u64
+        let src_stages: u64 = 0u64
+        let src_access: u64 = 0u64
+        let w_base = entry.writers_base.to_u64()
+        let w_len = entry.writers_len.to_u64()
+        for wi in 0u64..w_len {
+            let wrow = scopes[w_base + wi]
+            let wr_base = wrow.iv_base.to_u64()
+            let wr_len = wrow.iv_len.to_u64()
+            let idx0 = iv_first_ending_after(intervals, wr_base, wr_len, a)
+            for ii in idx0..wr_len {
+                let iv = intervals[wr_base + ii]
+                if (iv.lo >= b) {
+                    break
+                }
+                let ia = std.num.max(iv.lo, a)
+                let ib = std.num.min(iv.hi, b)
+                if (vs_count == 0u64) {
+                    src_stages = src_stages | wrow.stages
+                    src_access = src_access | wrow.access
+                    let rc = conflict_insert(mut conflicts, mut conf_len, ia, ib)
+                    if (rc < 0i64) {
+                        return rc
+                    }
+                } else {
+                    // Use upper half of `conflicts` as temporary gap ping-pong?
+                    // Simpler: reserve separate scratch partitions from `conflicts` (64 slots -> 32 conflicts, 16+16 gaps).
+                    let half = conflicts.len() >> 1u64
+                    let qtr = half >> 1u64
+                    let cur_off = half
+                    let nxt_off = half + qtr
+                    conflicts[cur_off] = Interval { lo: ia, hi: ib }
+                    let cur_len: u64 = 1u64
+                    for vi_pos in 0u64..vs_count {
+                        let vi = vis_buf[vi_pos].to_u64()
+                        let vrow = scopes[vis_base + vi]
+                        let vb = vrow.iv_base.to_u64()
+                        let vl = vrow.iv_len.to_u64()
+                        let nxt_len: u64 = 0u64
+                        for ui in 0u64..cur_len {
+                            let u = conflicts[cur_off + ui]
+                            let res = append_gaps(intervals, vb, vl, u.lo, u.hi, mut conflicts[nxt_off..(nxt_off + qtr)], nxt_len)
+                            if (res < 0i64) {
+                                return res
+                            }
+                            nxt_len = res.to_u64()
+                        }
+                        if (nxt_len == 0u64) {
+                            cur_len = 0u64
+                            break
+                        }
+                        for ci in 0u64..nxt_len {
+                            conflicts[cur_off + ci] = conflicts[nxt_off + ci]
+                        }
+                        cur_len = nxt_len
+                    }
+                    for gi in 0u64..cur_len {
+                        let g = conflicts[cur_off + gi]
+                        src_stages = src_stages | wrow.stages
+                        src_access = src_access | wrow.access
+                        let rc = conflict_insert(mut conflicts[0u64..half], mut conf_len, g.lo, g.hi)
+                        if (rc < 0i64) {
+                            return rc
+                        }
+                    }
+                }
+            }
+        }
+        for ci in 0u64..conf_len {
+            let c = conflicts[ci]
+            if (emitted < out.len()) {
+                out[emitted] = Barrier {
+                    buffer: handle
+                    offset: c.lo
+                    size: c.hi - c.lo
+                    src_stages: src_stages
+                    src_access: src_access
+                    dst_stages: dst_stages
+                    dst_access: ACCESS_MEMORY_READ
+                }
+            }
+            emitted += 1u64
+        }
+        let rc = insert_scoped_interval(
+            mut st,
+            mut scopes,
+            mut intervals,
+            mut entry.visible_base,
+            mut entry.visible_len,
+            mut entry.visible_cap,
+            dst_stages,
+            0u64,
+            0u8,
+            a,
+            b
+        )
+        if (rc < 0i64) {
+            buffers[buf_idx] = entry
+            return rc
+        }
+    }
+    if (record_reader) {
+        let rc = insert_scoped_interval(
+            mut st,
+            mut scopes,
+            mut intervals,
+            mut entry.readers_base,
+            mut entry.readers_len,
+            mut entry.readers_cap,
+            dst_stages,
+            dst_access,
+            0u8,
+            a,
+            b
+        )
+        if (rc < 0i64) {
+            buffers[buf_idx] = entry
+            return rc
+        }
+    }
+    buffers[buf_idx] = entry
+    emitted.to_i64()
+}
+
+/// Processes a batch of read-only spans, writing emitted barriers to `out`.
+/// Returns total barrier count (if `> out.len()`, caller resizes `out` and retries? No:
+/// caller should keep `out` sized or pass larger buffer on retry). Negative value means
+/// a backing arena needs growth (`ERR_GROW_*`).
+@overflow(wrap)
+pub fn read_only_batch(
+    mut st: State,
+    mut slots: [u32],
+    mut buffers: [BufferEntry],
+    mut scopes: [ScopeRow],
+    mut intervals: [Interval],
+    spans: [SpanScope],
+    mut out: [Barrier]
+) -> i64 {
+    let emitted: u64 = 0u64
+    let no_writers = st.has_writers == 0u8
+    let conflicts = [Interval { lo: 0u64, hi: 0u64 }; 64]
+    let vis_buf = [0u32; 32]
+    for i in 0u64..spans.len() {
+        let s = spans[i]
+        if (s.len == 0u64) {
+            continue
+        }
+        let bi_res = find_or_insert_buffer(mut st, mut slots, mut buffers, s.buffer)
+        if (bi_res < 0i64) {
+            return bi_res
+        }
+        let bi = bi_res.to_u64()
+        let a = s.offset
+        let b = a + s.len
+        let entry = buffers[bi]
+        if (no_writers || entry.writers_len == 0u32) {
+            // O(1) inline MRU fast path: skip scopes scan and binary search on subsumed/repeated reads.
+            let fits_u32 = s.stages <= std.u32.MAX.to_u64() && s.access <= std.u32.MAX.to_u64() && s.len <= std.u32.MAX.to_u64()
+            if (entry.last_r_size != 0u32
+                && fits_u32
+                && s.stages.to_u32() == entry.last_r_stages
+                && s.access.to_u32() == entry.last_r_access
+                && a >= entry.last_r_lo
+                && b <= entry.last_r_lo + entry.last_r_size.to_u64()) {
+                continue
+            }
+            let rc = insert_scoped_interval(
+                mut st,
+                mut scopes,
+                mut intervals,
+                mut entry.readers_base,
+                mut entry.readers_len,
+                mut entry.readers_cap,
+                s.stages,
+                s.access,
+                0u8,
+                a,
+                b
+            )
+            if (rc >= 0i64 && fits_u32) {
+                let st32 = s.stages.to_u32()
+                let ac32 = s.access.to_u32()
+                let cur_hi = entry.last_r_lo + entry.last_r_size.to_u64()
+                if (entry.last_r_size != 0u32 && st32 == entry.last_r_stages && ac32 == entry.last_r_access && a <= cur_hi && b >= entry.last_r_lo) {
+                    let nlo = std.num.min(entry.last_r_lo, a)
+                    let nhi = std.num.max(cur_hi, b)
+                    if (nhi - nlo <= std.u32.MAX.to_u64()) {
+                        entry.last_r_lo = nlo
+                        entry.last_r_size = (nhi - nlo).to_u32()
+                    }
+                } else {
+                    entry.last_r_stages = st32
+                    entry.last_r_access = ac32
+                    entry.last_r_lo = a
+                    entry.last_r_size = s.len.to_u32()
+                }
+            }
+            buffers[bi] = entry
+            if (rc < 0i64) {
+                return rc
+            }
+        } else {
+            let res = check_read_with_writers(
+                mut st,
+                mut buffers,
+                mut scopes,
+                mut intervals,
+                bi,
+                s.buffer,
+                a,
+                b,
+                s.stages,
+                s.access,
+                true,
+                mut out,
+                mut emitted,
+                mut conflicts,
+                mut vis_buf
+            )
+            if (res < 0i64) {
+                return res
+            }
+        }
+    }
+    emitted.to_i64()
+}
+
+/// Processes a batch of read/write spans with exact `nvn::hazards::Hazards::access` ordering:
+/// 1. Check all spans against prior history and emit barriers.
+/// 2. Discard history and visibility for all write spans.
+/// 3. Install all read/write spans into history.
+@overflow(wrap)
+pub fn access_batch(
+    mut st: State,
+    mut slots: [u32],
+    mut buffers: [BufferEntry],
+    mut scopes: [ScopeRow],
+    mut intervals: [Interval],
+    spans: [SpanScope],
+    mut out: [Barrier]
+) -> i64 {
+    let emitted: u64 = 0u64
+    let n = spans.len()
+    let conflicts = [Interval { lo: 0u64, hi: 0u64 }; 64]
+    let vis_buf = [0u32; 32]
+    // Phase 1: check against prior history.
+    for i in 0u64..n {
+        let s = spans[i]
+        if (s.len == 0u64) {
+            continue
+        }
+        let bi_res = find_or_insert_buffer(mut st, mut slots, mut buffers, s.buffer)
+        if (bi_res < 0i64) {
+            return bi_res
+        }
+        let bi = bi_res.to_u64()
+        let a = s.offset
+        let b = a + s.len
+        if (s.write == 0u8) {
+            if (buffers[bi].writers_len != 0u32) {
+                let res = check_read_with_writers(
+                    mut st,
+                    mut buffers,
+                    mut scopes,
+                    mut intervals,
+                    bi,
+                    s.buffer,
+                    a,
+                    b,
+                    s.stages,
+                    s.access,
+                    false,
+                    mut out,
+                    mut emitted,
+                    mut conflicts,
+                    mut vis_buf
+                )
+                if (res < 0i64) {
+                    return res
+                }
+            }
+        } else {
+            let entry = buffers[bi]
+            let src_stages: u64 = 0u64
+            let src_access: u64 = 0u64
+            let conf_len: u64 = 0u64
+            let wb = entry.writers_base.to_u64()
+            let wl = entry.writers_len.to_u64()
+            for wi in 0u64..wl {
+                let wrow = scopes[wb + wi]
+                let ibase = wrow.iv_base.to_u64()
+                let ilen = wrow.iv_len.to_u64()
+                let idx0 = iv_first_ending_after(intervals, ibase, ilen, a)
+                for ii in idx0..ilen {
+                    let iv = intervals[ibase + ii]
+                    if (iv.lo >= b) {
+                        break
+                    }
+                    src_stages = src_stages | wrow.stages
+                    src_access = src_access | wrow.access
+                    let rc = conflict_insert(mut conflicts, mut conf_len, std.num.max(iv.lo, a), std.num.min(iv.hi, b))
+                    if (rc < 0i64) {
+                        return rc
+                    }
+                }
+            }
+            let rb = entry.readers_base.to_u64()
+            let rl = entry.readers_len.to_u64()
+            for ri in 0u64..rl {
+                let rrow = scopes[rb + ri]
+                let ibase = rrow.iv_base.to_u64()
+                let ilen = rrow.iv_len.to_u64()
+                let idx0 = iv_first_ending_after(intervals, ibase, ilen, a)
+                for ii in idx0..ilen {
+                    let iv = intervals[ibase + ii]
+                    if (iv.lo >= b) {
+                        break
+                    }
+                    src_stages = src_stages | rrow.stages
+                    src_access = src_access | rrow.access
+                    let rc = conflict_insert(mut conflicts, mut conf_len, std.num.max(iv.lo, a), std.num.min(iv.hi, b))
+                    if (rc < 0i64) {
+                        return rc
+                    }
+                }
+            }
+            for ci in 0u64..conf_len {
+                let c = conflicts[ci]
+                if (emitted < out.len()) {
+                    out[emitted] = Barrier {
+                        buffer: s.buffer
+                        offset: c.lo
+                        size: c.hi - c.lo
+                        src_stages: src_stages
+                        src_access: src_access
+                        dst_stages: s.stages
+                        dst_access: s.access
+                    }
+                }
+                emitted += 1u64
+            }
+        }
+    }
+    // Phase 2: discard prior history and visibility for all write spans.
+    for i in 0u64..n {
+        let s = spans[i]
+        if (s.write != 0u8 && s.len != 0u64) {
+            let bi_res = find_or_insert_buffer(mut st, mut slots, mut buffers, s.buffer)
+            if (bi_res < 0i64) {
+                return bi_res
+            }
+            let bi = bi_res.to_u64()
+            let entry = buffers[bi]
+            let a = s.offset
+            let b = a + s.len
+            if (entry.last_r_size != 0u32 && a < entry.last_r_lo + entry.last_r_size.to_u64() && b > entry.last_r_lo) {
+                entry.last_r_size = 0u32
+            }
+            let rc1 = discard_scope_list(mut st, mut scopes, mut intervals, entry.writers_base, mut entry.writers_len, a, b)
+            if (rc1 < 0i64) {
+                buffers[bi] = entry
+                return rc1
+            }
+            let rc2 = discard_scope_list(mut st, mut scopes, mut intervals, entry.readers_base, mut entry.readers_len, a, b)
+            if (rc2 < 0i64) {
+                buffers[bi] = entry
+                return rc2
+            }
+            let rc3 = discard_scope_list(mut st, mut scopes, mut intervals, entry.visible_base, mut entry.visible_len, a, b)
+            buffers[bi] = entry
+            if (rc3 < 0i64) {
+                return rc3
+            }
+        }
+    }
+    // Phase 3: install all current spans.
+    for i in 0u64..n {
+        let s = spans[i]
+        if (s.len == 0u64) {
+            continue
+        }
+        let bi_res = find_or_insert_buffer(mut st, mut slots, mut buffers, s.buffer)
+        if (bi_res < 0i64) {
+            return bi_res
+        }
+        let bi = bi_res.to_u64()
+        let entry = buffers[bi]
+        let a = s.offset
+        let b = a + s.len
+        let rc = if (s.write != 0u8) {
+            st.has_writers = 1u8
+            insert_scoped_interval(
+                mut st,
+                mut scopes,
+                mut intervals,
+                mut entry.writers_base,
+                mut entry.writers_len,
+                mut entry.writers_cap,
+                s.stages,
+                s.access,
+                1u8,
+                a,
+                b
+            )
+        } else {
+            insert_scoped_interval(
+                mut st,
+                mut scopes,
+                mut intervals,
+                mut entry.readers_base,
+                mut entry.readers_len,
+                mut entry.readers_cap,
+                s.stages,
+                s.access,
+                0u8,
+                a,
+                b
+            )
+        }
+        buffers[bi] = entry
+        if (rc < 0i64) {
+            return rc
+        }
+    }
+    emitted.to_i64()
+}
+
+/// Marks pure transfer writes visible to `dst_stages` across all active buffers.
+pub fn mark_transfer_writes_visible(
+    mut st: State,
+    mut buffers: [BufferEntry],
+    mut scopes: [ScopeRow],
+    mut intervals: [Interval],
+    dst_stages: u64
+) -> i64 {
+    if (st.has_writers == 0u8) {
+        return OK
+    }
+    for bi in 0u64..st.buffer_count.to_u64() {
+        let entry = buffers[bi]
+        let wl = entry.writers_len.to_u64()
+        if (wl == 0u64) {
+            continue
+        }
+        let wb = entry.writers_base.to_u64()
+        let all_pure = loop (wi: u64 = 0u64) {
+            if (wi >= wl) {
+                break true
+            }
+            let wrow = scopes[wb + wi]
+            if (!is_pure_transfer_write(wrow.stages, wrow.access)) {
+                break false
+            }
+            continue(wi + 1u64)
+        }
+        if (!all_pure) {
+            continue
+        }
+        for wi in 0u64..wl {
+            let wrow = scopes[wb + wi]
+            let ib = wrow.iv_base.to_u64()
+            let il = wrow.iv_len.to_u64()
+            for ii in 0u64..il {
+                let iv = intervals[ib + ii]
+                let rc = insert_scoped_interval(
+                    mut st,
+                    mut scopes,
+                    mut intervals,
+                    mut entry.visible_base,
+                    mut entry.visible_len,
+                    mut entry.visible_cap,
+                    dst_stages,
+                    0u64,
+                    0u8,
+                    iv.lo,
+                    iv.hi
+                )
+                if (rc < 0i64) {
+                    buffers[bi] = entry
+                    return rc
+                }
+            }
+        }
+        buffers[bi] = entry
+    }
+    OK
+}

@@ -1,0 +1,529 @@
+namespace shader_banks
+
+// Pure Blood ABI v5 shader root-state packing, SSBO hint validation/packing,
+// read-prefix calculation, storage directory generation, and bank-layout byte emission.
+//
+// Zero heap allocations on every hot path: all outputs go straight into caller-owned
+// flat buffers so `nvn-prep-*` workers spend zero time in `malloc`/`free` or `roots::words`.
+
+pub const ABI_VERSION: u32 = 5u32
+pub const CBUF_COUNT: u64 = 18u64
+pub const ROOT_WORDS: u64 = 98u64
+pub const MEMORY_SPAN_WORDS: u64 = 8u64
+pub const ROOT_CBUF_WORD: u64 = 4u64
+pub const ROOT_MEMORY_WORD: u64 = 76u64
+pub const ROOT_IMAGES_WORD: u64 = 78u64
+pub const ROOT_FAULT_WORD: u64 = 80u64
+pub const ROOT_ALPHA_REF_WORD: u64 = 82u64
+pub const ROOT_FIRST_MESH_WORD: u64 = 83u64
+pub const ROOT_HINTS_WORD: u64 = 84u64
+pub const ROOT_HINT_COUNT_WORD: u64 = 86u64
+pub const ROOT_QUERY_WORD: u64 = 88u64
+pub const ROOT_IMAGE_POOL_WORD: u64 = 90u64
+pub const ROOT_IMAGE_POOL_COUNT_WORD: u64 = 91u64
+pub const ROOT_SAMPLER_POOL_WORD: u64 = 92u64
+pub const ROOT_SAMPLER_POOL_COUNT_WORD: u64 = 93u64
+pub const ROOT_TIC_META_WORD: u64 = 94u64
+pub const ROOT_TSC_POLICY_WORD: u64 = 96u64
+
+pub const IMAGE_MAP_MAGIC: u32 = 0x524f5753u32
+pub const IMAGE_MAP_VERSION: u32 = 4u32
+
+// Error codes
+pub const OK: i64 = 0i64
+pub const ERR_RANGE_OVERFLOW: i64 = -1i64
+pub const ERR_OUT_TOO_SMALL: i64 = -2i64
+
+// BindingTable tags matching `guest_shaders::banks::BindingTable`.
+pub const TBL_UNIFORM: u8 = 0u8
+pub const TBL_STORAGE: u8 = 1u8
+pub const TBL_TEXTURE: u8 = 2u8
+pub const TBL_SAMPLER: u8 = 3u8
+pub const TBL_IMAGE: u8 = 4u8
+pub const TBL_ROOT_BASE: u8 = 16u8 // 16 + bank (0..8)
+
+@repr(C) @derive(Copy, Eq)
+pub struct ConstantUse {
+    pub bank: u8
+    pub indexed: u8
+    pub _pad: u16
+    pub minimum_bytes: u32
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct ConstantBank {
+    pub address: u64
+    pub bytes: u32
+    pub flags: u32
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct Range {
+    pub address: u64
+    pub size: u64
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct SsboHint {
+    pub guest: u64
+    pub phys: u64
+    pub bytes: u32
+    pub access: u16
+    pub slot: u8
+    pub _pad: u8
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct StorageEntry {
+    pub binding: u32
+    pub tic: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct BankRun {
+    pub at: u32
+    pub table: u8
+    pub count: u8
+    pub _pad: u16
+}
+
+@repr(C)
+pub struct RootInputs {
+    pub flags: u32
+    pub memory_count: u32
+    pub memory_address: u64
+    pub image_count: u32
+    pub alpha_reference: u32
+    pub image_address: u64
+    pub fault_address: u64
+    pub hint_address: u64
+    pub query_address: u64
+    pub tic_meta: u64
+    pub tsc_policy: u64
+    pub first_mesh_group: u32
+    pub hint_count: u32
+    pub image_pool_base: u32
+    pub image_pool_count: u32
+    pub sampler_pool_base: u32
+    pub sampler_pool_count: u32
+}
+
+@inline
+fn write_u32_le(mut dst: [u8], at: u64, v: u32) {
+    dst[at] = (v & 0xffu32).to_u8()
+    dst[at + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    dst[at + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    dst[at + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+}
+
+@inline
+fn write_u64_le(mut dst: [u8], at: u64, v: u64) {
+    write_u32_le(mut dst, at, (v & 0xffffffffu64).to_u32())
+    write_u32_le(mut dst, at + 4u64, (v >> 32u64).to_u32())
+}
+
+/// Computes per-constant-bank minimum consumed byte prefixes into `out` (length >= 18).
+pub fn read_prefixes(uses: [ConstantUse], mut out: [u64]) {
+    for i in 0u64..CBUF_COUNT {
+        out[i] = 0u64
+    }
+    let n = uses.len()
+    for i in 0u64..n {
+        let u = uses[i]
+        let bank = u.bank.to_u64()
+        if (bank >= CBUF_COUNT) {
+            continue
+        }
+        let need = if (u.indexed != 0u8 || u.minimum_bytes == 0u32) {
+            std.u64.MAX
+        } else {
+            u.minimum_bytes.to_u64()
+        }
+        if (need > out[bank]) {
+            out[bank] = need
+        }
+    }
+}
+
+/// Packs ABI v5 `MemorySpan` hint words in `slots` order into `out_words` (length >= 16*8).
+/// Returns the hint count (`0` when no slot matched a valid dense hint).
+pub fn pack_ssbo_hints(
+    slots: [u8],
+    dense: [SsboHint],
+    mut out_words: [u32]
+) -> u32 {
+    let s_len = slots.len()
+    let d_len = dense.len()
+    if (s_len == 0u64 || d_len == 0u64) {
+        return 0u32
+    }
+    let count = std.num.min(s_len, 16u64)
+    let any_valid = false
+    for i in 0u64..count {
+        let slot = slots[i]
+        let at = i * MEMORY_SPAN_WORDS
+        let found = loop (j: u64 = 0u64) {
+            if (j >= d_len) {
+                break false
+            }
+            let h = dense[j]
+            if (h.slot == slot) {
+                out_words[at] = (h.guest & 0xffffffffu64).to_u32()
+                out_words[at + 1u64] = (h.guest >> 32u64).to_u32()
+                out_words[at + 2u64] = (h.phys & 0xffffffffu64).to_u32()
+                out_words[at + 3u64] = (h.phys >> 32u64).to_u32()
+                out_words[at + 4u64] = h.bytes
+                out_words[at + 5u64] = 0u32
+                out_words[at + 6u64] = h.access.to_u32()
+                out_words[at + 7u64] = 0u32
+                break true
+            }
+            continue(j + 1u64)
+        }
+        if (found) {
+            any_valid = true
+        } else {
+            for k in 0u64..MEMORY_SPAN_WORDS {
+                out_words[at + k] = 0u32
+            }
+        }
+    }
+    if (any_valid) { count.to_u32() } else { 0u32 }
+}
+
+/// In-place insertion sort + dedup for small `u32` binding arrays.
+fn sort_dedup_u32(mut xs: [u32]) -> u64 {
+    let n = xs.len()
+    if (n <= 1u64) {
+        return n
+    }
+    for i in 1u64..n {
+        let key = xs[i]
+        let pos = loop (j: u64 = i) {
+            if (j == 0u64 || xs[j - 1u64] <= key) {
+                break j
+            }
+            xs[j] = xs[j - 1u64]
+            continue(j - 1u64)
+        }
+        xs[pos] = key
+    }
+    let out: u64 = 1u64
+    for i in 1u64..n {
+        if (xs[i] != xs[out - 1u64]) {
+            xs[out] = xs[i]
+            out += 1u64
+        }
+    }
+    out
+}
+
+/// Packs legacy (non-runtime) storage directory words `[tic, binding, 0, 0]` sorted by binding.
+/// Mutates `entries` in place (insertion sort) with zero heap allocations.
+/// Returns number of `u32` words written (`entries.len() * 4`), or `ERR_OUT_TOO_SMALL`.
+pub fn pack_storage_dir_static(mut entries: [StorageEntry], mut out_words: [u32]) -> i64 {
+    let n = entries.len()
+    let need = n * 4u64
+    if (out_words.len() < need) {
+        return ERR_OUT_TOO_SMALL
+    }
+    for i in 1u64..n {
+        let key = entries[i]
+        let pos = loop (j: u64 = i) {
+            if (j == 0u64 || entries[j - 1u64].binding <= key.binding) {
+                break j
+            }
+            entries[j] = entries[j - 1u64]
+            continue(j - 1u64)
+        }
+        entries[pos] = key
+    }
+    for i in 0u64..n {
+        let e = entries[i]
+        let at = i * 4u64
+        out_words[at] = e.tic
+        out_words[at + 1u64] = e.binding
+        out_words[at + 2u64] = 0u32
+        out_words[at + 3u64] = 0u32
+    }
+    need.to_i64()
+}
+
+/// Packs runtime storage directory header + `ImageMapSlice` rows into `out_words`.
+/// Mutates `bindings` in place (sort + dedup). Returns `u32` words written or `ERR_OUT_TOO_SMALL`.
+pub fn pack_storage_dir_runtime(
+    mut bindings: [u32],
+    entries: [StorageEntry],
+    zero_addr: u64,
+    mut out_words: [u32]
+) -> i64 {
+    let groups = sort_dedup_u32(mut bindings)
+    let need = (groups + 1u64) * 4u64
+    if (out_words.len() < need) {
+        return ERR_OUT_TOO_SMALL
+    }
+    out_words[0u64] = IMAGE_MAP_MAGIC
+    out_words[1u64] = 0u32
+    out_words[2u64] = IMAGE_MAP_VERSION
+    out_words[3u64] = groups.to_u32()
+    let e_len = entries.len()
+    let zero_lo = (zero_addr & 0xffffffffu64).to_u32()
+    let zero_hi = (zero_addr >> 32u64).to_u32()
+    for gi in 0u64..groups {
+        let b = bindings[gi]
+        let at = (gi + 1u64) * 4u64
+        let matched = loop (ei: u64 = 0u64) {
+            if (ei >= e_len) {
+                break false
+            }
+            if (entries[ei].binding == b) {
+                out_words[at] = entries[ei].tic
+                out_words[at + 1u64] = 1u32
+                out_words[at + 2u64] = zero_lo
+                out_words[at + 3u64] = zero_hi
+                break true
+            }
+            continue(ei + 1u64)
+        }
+        if (!matched) {
+            out_words[at] = 0u32
+            out_words[at + 1u64] = 0u32
+            out_words[at + 2u64] = 0u32
+            out_words[at + 3u64] = 0u32
+        }
+    }
+    need.to_i64()
+}
+
+/// Serializes ABI v5 `RootState` into `out_words` (length >= 98) with zero allocations.
+pub fn encode_root_words(
+    inp: RootInputs,
+    constants: [ConstantBank],
+    mut out_words: [u32]
+) {
+    out_words[0u64] = ABI_VERSION
+    out_words[1u64] = inp.memory_count
+    out_words[2u64] = inp.image_count
+    out_words[3u64] = inp.flags
+    let c_len = std.num.min(constants.len(), CBUF_COUNT)
+    for i in 0u64..c_len {
+        let bank = constants[i]
+        let at = ROOT_CBUF_WORD + i * 4u64
+        out_words[at] = (bank.address & 0xffffffffu64).to_u32()
+        out_words[at + 1u64] = (bank.address >> 32u64).to_u32()
+        out_words[at + 2u64] = bank.bytes
+        out_words[at + 3u64] = bank.flags
+    }
+    out_words[ROOT_MEMORY_WORD] = (inp.memory_address & 0xffffffffu64).to_u32()
+    out_words[ROOT_MEMORY_WORD + 1u64] = (inp.memory_address >> 32u64).to_u32()
+    out_words[ROOT_IMAGES_WORD] = (inp.image_address & 0xffffffffu64).to_u32()
+    out_words[ROOT_IMAGES_WORD + 1u64] = (inp.image_address >> 32u64).to_u32()
+    out_words[ROOT_FAULT_WORD] = (inp.fault_address & 0xffffffffu64).to_u32()
+    out_words[ROOT_FAULT_WORD + 1u64] = (inp.fault_address >> 32u64).to_u32()
+    out_words[ROOT_ALPHA_REF_WORD] = inp.alpha_reference
+    out_words[ROOT_FIRST_MESH_WORD] = inp.first_mesh_group
+    out_words[ROOT_HINTS_WORD] = (inp.hint_address & 0xffffffffu64).to_u32()
+    out_words[ROOT_HINTS_WORD + 1u64] = (inp.hint_address >> 32u64).to_u32()
+    out_words[ROOT_HINT_COUNT_WORD] = inp.hint_count
+    out_words[ROOT_HINT_COUNT_WORD + 1u64] = 0u32
+    out_words[ROOT_QUERY_WORD] = (inp.query_address & 0xffffffffu64).to_u32()
+    out_words[ROOT_QUERY_WORD + 1u64] = (inp.query_address >> 32u64).to_u32()
+    out_words[ROOT_IMAGE_POOL_WORD] = inp.image_pool_base
+    out_words[ROOT_IMAGE_POOL_COUNT_WORD] = inp.image_pool_count
+    out_words[ROOT_SAMPLER_POOL_WORD] = inp.sampler_pool_base
+    out_words[ROOT_SAMPLER_POOL_COUNT_WORD] = inp.sampler_pool_count
+    out_words[ROOT_TIC_META_WORD] = (inp.tic_meta & 0xffffffffu64).to_u32()
+    out_words[ROOT_TIC_META_WORD + 1u64] = (inp.tic_meta >> 32u64).to_u32()
+    out_words[ROOT_TSC_POLICY_WORD] = (inp.tsc_policy & 0xffffffffu64).to_u32()
+    out_words[ROOT_TSC_POLICY_WORD + 1u64] = (inp.tsc_policy >> 32u64).to_u32()
+}
+
+/// Writes graphics C0 bank directly into `dst` (4 slices -> 3 overlap checks instead of 171!).
+/// Uses word-width `u32` destination slice so LLVM emits single 32-bit/64-bit stores instead of byte stores!
+@overflow(wrap)
+pub fn write_c0_graphics(
+    mut dst: [u32],
+    ubo: [Range],
+    ssbo: [Range],
+    storage_byte: u32,
+    launch_words: [u32]
+) -> i64 {
+    let sb = storage_byte.to_u64() >> 2u64
+    let ubo_base: u64 = 0x210u64 >> 2u64
+    for i in 0u64..16u64 {
+        let r = ubo[i]
+        if (r.size > std.u32.MAX.to_u64()) {
+            return ERR_RANGE_OVERFLOW
+        }
+        let at = ubo_base + i * 4u64
+        dst[at] = (r.address & 0xffffffffu64).to_u32()
+        dst[at + 1u64] = (r.address >> 32u64).to_u32()
+        dst[at + 2u64] = r.size.to_u32()
+    }
+    for i in 0u64..16u64 {
+        let r = ssbo[i]
+        if (r.size > std.u32.MAX.to_u64()) {
+            return ERR_RANGE_OVERFLOW
+        }
+        let at = sb + i * 4u64
+        dst[at] = (r.address & 0xffffffffu64).to_u32()
+        dst[at + 1u64] = (r.address >> 32u64).to_u32()
+        dst[at + 2u64] = r.size.to_u32()
+    }
+    // 2047.0f32 bit pattern = 0x44ffe000
+    dst[0x610u64 >> 2u64] = 0x44ffe000u32
+    dst[0x644u64 >> 2u64] = launch_words[0u64]
+    dst[0x648u64 >> 2u64] = launch_words[1u64]
+    dst[0x8e0u64 >> 2u64] = launch_words[2u64]
+    dst[0x8e4u64 >> 2u64] = launch_words[3u64]
+    dst[0x8e8u64 >> 2u64] = launch_words[4u64]
+    dst[0x8f0u64 >> 2u64] = launch_words[5u64]
+    OK
+}
+
+/// Writes graphics C17 root table (64 u32s) directly into `[u32]` destination slice!
+pub fn write_c17_roots(mut dst_u32: [u32], r0: [u32]) {
+    let _ = std.slice.copy_from(mut dst_u32[0u64..64u64], r0[0u64..64u64])
+}
+
+/// Writes graphics C2 handle table directly into a `u64`-aligned destination slice
+/// (offsets in u64 elements: tex0 @ 4 (32), images @ 36 (9), samplers @ 45 (128)).
+/// Single 64-bit stores replace 1,352 byte stores — zero byte-shift overhead!
+pub fn write_c2_handles(
+    mut dst_u64: [u64],
+    tex0: [u64],
+    images: [u64],
+    samp0: [u64],
+    samp1: [u64],
+    samp2: [u64],
+    samp3: [u64]
+) {
+    let _ = std.slice.copy_from(mut dst_u64[4u64..36u64], tex0[0u64..32u64])
+    let _ = std.slice.copy_from(mut dst_u64[36u64..45u64], images[0u64..9u64])
+    let _ = std.slice.copy_from(mut dst_u64[45u64..77u64], samp0[0u64..32u64])
+    let _ = std.slice.copy_from(mut dst_u64[77u64..109u64], samp1[0u64..32u64])
+    let _ = std.slice.copy_from(mut dst_u64[109u64..141u64], samp2[0u64..32u64])
+    let _ = std.slice.copy_from(mut dst_u64[141u64..173u64], samp3[0u64..32u64])
+}
+
+/// Executes a slice of `BankRun` descriptors directly into `dst`, matching
+/// `guest_shaders::banks::program::Run::write` at native ABI widths with ZERO
+/// intermediate caller buffers. Uses SIMD `u32x8` (32B/iter) for root copies.
+/// Returns `OK` or `ERR_RANGE_OVERFLOW` if any uniform/storage size exceeds `u32::MAX`.
+pub fn write_bank_runs(
+    runs: [BankRun],
+    mut dst: [u8],
+    ubo: [Range],
+    ssbo: [Range],
+    tex0: [u64],
+    tex1: [u64],
+    tex2: [u64],
+    tex3: [u64],
+    samp0: [u64],
+    samp1: [u64],
+    samp2: [u64],
+    samp3: [u64],
+    images: [u64],
+    r0: [u32],
+    r1: [u32],
+    r2: [u32],
+    r3: [u32],
+    r4: [u32],
+    r5: [u32],
+    r6: [u32],
+    r7: [u32]
+) -> i64 {
+    let n = runs.len()
+    for ri in 0u64..n {
+        let r = runs[ri]
+        let base = r.at.to_u64()
+        let count = r.count.to_u64()
+        if (r.table == TBL_UNIFORM || r.table == TBL_STORAGE) {
+            let src = if (r.table == TBL_UNIFORM) { ubo } else { ssbo }
+            for i in 0u64..count {
+                let rng = src[i]
+                if (rng.size > std.u32.MAX.to_u64()) {
+                    return ERR_RANGE_OVERFLOW
+                }
+                let at = base + i * 16u64
+                write_u64_le(mut dst, at, rng.address)
+                write_u32_le(mut dst, at + 8u64, rng.size.to_u32())
+            }
+        } else if (r.table == TBL_TEXTURE) {
+            write_chunked_u64(mut dst, base, count, tex0, tex1, tex2, tex3)
+        } else if (r.table == TBL_SAMPLER) {
+            write_chunked_u64(mut dst, base, count, samp0, samp1, samp2, samp3)
+        } else if (r.table == TBL_IMAGE) {
+            for i in 0u64..count {
+                write_u64_le(mut dst, base + i * 8u64, images[i])
+            }
+        } else if (r.table >= TBL_ROOT_BASE) {
+            let bank = r.table - TBL_ROOT_BASE
+            let src = if (bank == 0u8) { r0 }
+                else if (bank == 1u8) { r1 }
+                else if (bank == 2u8) { r2 }
+                else if (bank == 3u8) { r3 }
+                else if (bank == 4u8) { r4 }
+                else if (bank == 5u8) { r5 }
+                else if (bank == 6u8) { r6 }
+                else { r7 }
+            let simd_end = count & (7u64 ^ std.u64.MAX)
+            loop (i: u64 = 0u64) {
+                if (i >= simd_end) {
+                    break
+                }
+                let v = std.simd.u32x8.load_slice(src, i)
+                std.simd.u32x8.store(v, mut dst, base + i * 4u64)
+                continue(i + 8u64)
+            }
+            for i in simd_end..count {
+                write_u32_le(mut dst, base + i * 4u64, src[i])
+            }
+        }
+    }
+    OK
+}
+
+@inline
+fn write_chunked_u64(
+    mut dst: [u8],
+    base: u64,
+    count: u64,
+    c0: [u64],
+    c1: [u64],
+    c2: [u64],
+    c3: [u64]
+) {
+    let rem: u64 = count
+    let off: u64 = 0u64
+    if (rem > 0u64) {
+        let take = std.num.min(rem, 32u64)
+        for i in 0u64..take {
+            write_u64_le(mut dst, base + (off + i) * 8u64, c0[i])
+        }
+        off += take
+        rem -= take
+    }
+    if (rem > 0u64) {
+        let take = std.num.min(rem, 32u64)
+        for i in 0u64..take {
+            write_u64_le(mut dst, base + (off + i) * 8u64, c1[i])
+        }
+        off += take
+        rem -= take
+    }
+    if (rem > 0u64) {
+        let take = std.num.min(rem, 32u64)
+        for i in 0u64..take {
+            write_u64_le(mut dst, base + (off + i) * 8u64, c2[i])
+        }
+        off += take
+        rem -= take
+    }
+    if (rem > 0u64) {
+        let take = std.num.min(rem, 32u64)
+        for i in 0u64..take {
+            write_u64_le(mut dst, base + (off + i) * 8u64, c3[i])
+        }
+    }
+}

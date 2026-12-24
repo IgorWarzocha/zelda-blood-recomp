@@ -1,10 +1,9 @@
-//! Guest biquad via [`biquad::DirectForm2Transposed`].
+//! Guest biquad (Direct Form II Transposed) executed in Blood (`blood/audio_dsp`).
 //!
-//! The guest delay update adds the stored denominator coefficients. The crate's
-//! transfer function subtracts `a1` and `a2`, so those are the negated
-//! denominators. History stays in the caller's two delays.
+//! The guest delay update adds the stored denominator coefficients. The transfer
+//! function subtracts `a1` and `a2`, so those are the negated denominators.
 
-use biquad::{Biquad, Coefficients, DirectForm2Transposed};
+use biquad::Coefficients;
 
 #[inline(always)]
 pub fn coefficients(numerator: [f32; 3], denominator: [f32; 2]) -> Coefficients<f32> {
@@ -18,15 +17,26 @@ pub fn coefficients(numerator: [f32; 3], denominator: [f32; 2]) -> Coefficients<
 }
 
 #[inline(always)]
-pub fn apply_in_place(state: &mut [f32; 2], coefficients: Coefficients<f32>, samples: &mut [f32]) {
-    let mut filter = DirectForm2Transposed::new(coefficients);
-    filter.s1 = state[0];
-    filter.s2 = state[1];
-    for sample in samples {
-        *sample = filter.run(*sample);
+fn to_zb(c: Coefficients<f32>) -> blood_ffi::audio_dsp::BiquadCoeffs {
+    blood_ffi::audio_dsp::BiquadCoeffs {
+        b0: c.b0,
+        b1: c.b1,
+        b2: c.b2,
+        a1: c.a1,
+        a2: c.a2,
+        _pad: 0.0,
     }
-    state[0] = filter.s1;
-    state[1] = filter.s2;
+}
+
+#[inline(always)]
+pub fn apply_in_place(state: &mut [f32; 2], coefficients: Coefficients<f32>, samples: &mut [f32]) {
+    let mut zb_state = blood_ffi::audio_dsp::BiquadState {
+        s1: state[0],
+        s2: state[1],
+    };
+    blood_ffi::audio_dsp::biquad_apply_in_place(&mut zb_state, to_zb(coefficients), samples);
+    state[0] = zb_state.s1;
+    state[1] = zb_state.s2;
 }
 
 #[inline(always)]
@@ -36,12 +46,11 @@ pub fn apply_into(
     input: &[f32],
     output: &mut [f32],
 ) {
-    let mut filter = DirectForm2Transposed::new(coefficients);
-    filter.s1 = state[0];
-    filter.s2 = state[1];
-    for (out, sample) in output.iter_mut().zip(input) {
-        *out = filter.run(*sample);
-    }
-    state[0] = filter.s1;
-    state[1] = filter.s2;
+    let mut zb_state = blood_ffi::audio_dsp::BiquadState {
+        s1: state[0],
+        s2: state[1],
+    };
+    blood_ffi::audio_dsp::biquad_apply_into(&mut zb_state, to_zb(coefficients), input, output);
+    state[0] = zb_state.s1;
+    state[1] = zb_state.s2;
 }

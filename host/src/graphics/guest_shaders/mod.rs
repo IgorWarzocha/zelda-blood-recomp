@@ -156,6 +156,7 @@ struct StageLink {
     graphics_request: Option<GraphicsRequestLink>,
     runtime_directory: bool,
     rate_selector: nvn::graphics::rate_palette::Selector,
+    read_prefixes: [u64; n::CBUF_COUNT],
 }
 
 #[derive(Clone)]
@@ -183,6 +184,7 @@ impl StageLink {
         Self::with_selector(
             identity,
             artifact.stage,
+            &artifact.interface.constants,
             specialization,
             rate_selector(artifact),
             observed,
@@ -192,6 +194,7 @@ impl StageLink {
     fn with_selector(
         identity: [u8; 32],
         stage: n::Stage,
+        constants: &[n::ConstantUse],
         specialization: &n::Specialization,
         rate_selector: nvn::graphics::rate_palette::Selector,
         observed: Option<[u8; 32]>,
@@ -209,6 +212,7 @@ impl StageLink {
             ),
             runtime_directory: specialization.runtime_image_directory(),
             rate_selector,
+            read_prefixes: resident::read_prefixes(constants),
         })
     }
 }
@@ -327,14 +331,21 @@ impl Compilation {
             }
             if let Some(reused) = products.iter().find_map(|p| {
                 let link = p.link.as_ref()?;
-                (link.layout == target_layout).then(|| link.clone())
+                (p.artifact.as_ptr() == Arc::as_ptr(&hit) && link.layout == target_layout)
+                    .then(|| link.clone())
             }) {
                 return Ok(Some((hit, reused, artifact_use)));
             }
             // Same executable; a layout alias only needs disk evidence if a
             // new driver recipe actually consumes it.
-            let link =
-                StageLink::with_selector(identity, hit.stage, specialization, selector, None);
+            let link = StageLink::with_selector(
+                identity,
+                hit.stage,
+                &hit.interface.constants,
+                specialization,
+                selector,
+                None,
+            );
             if products.len() >= 16 {
                 products.remove(1);
             }

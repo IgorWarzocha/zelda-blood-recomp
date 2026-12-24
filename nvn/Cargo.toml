@@ -9,6 +9,7 @@ description = "Zelda native GPU command-list compiler."
 
 [dependencies]
 ash = "0.38"
+blood-ffi = { path = "../blood-ffi" }
 memory = { path = "../memory" }
 smallvec = "1"
 native_vk = { package = "vk", path = "../vk" }

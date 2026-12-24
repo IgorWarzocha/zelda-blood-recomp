@@ -51,6 +51,7 @@ pub(super) struct PacketInputs<'a> {
     pub patch_first_group: bool,
     pub active_slots: u32,
     pub retain_storage: bool,
+    pub read_prefixes: [u64; n::CBUF_COUNT],
 }
 
 impl PacketInputs<'_> {
@@ -264,18 +265,19 @@ pub(super) fn user_banks_qualified(
     })
 }
 
-fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
-    let mut prefixes = [0; n::CBUF_COUNT];
-    for used in uses {
-        let Some(prefix) = prefixes.get_mut(usize::from(used.bank)) else {
-            continue;
-        };
-        *prefix = (*prefix).max(if used.indexed || used.minimum_bytes == 0 {
-            usize::MAX
-        } else {
-            used.minimum_bytes as usize
+pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [u64; n::CBUF_COUNT] {
+    let mut zb_uses: SmallVec<[blood_ffi::shader_banks::ConstantUse; 16]> =
+        SmallVec::with_capacity(uses.len());
+    for u in uses {
+        zb_uses.push(blood_ffi::shader_banks::ConstantUse {
+            bank: u.bank,
+            indexed: u8::from(u.indexed),
+            _pad: 0,
+            minimum_bytes: u.minimum_bytes,
         });
     }
+    let mut prefixes = [0u64; n::CBUF_COUNT];
+    blood_ffi::shader_banks::read_prefixes(&zb_uses, &mut prefixes);
     prefixes
 }
 
@@ -323,25 +325,25 @@ fn pack_ssbo_hints(
     if slots.is_empty() || dense.is_empty() {
         return None;
     }
-    let count = slots.len().min(16);
-    let mut any_valid = false;
-    for (i, &slot) in slots[..count].iter().enumerate() {
-        let at = i * n::MEMORY_SPAN_WORDS;
-        let words = if let Some(h) = dense.iter().find(|h| h.slot == slot) {
-            any_valid = true;
-            n::MemorySpan {
-                guest: h.guest,
-                physical: h.phys,
-                bytes: u64::from(h.bytes),
-                access: u32::from(h.access),
-            }
-            .words()
-        } else {
-            [0u32; n::MEMORY_SPAN_WORDS]
-        };
-        out[at..at + n::MEMORY_SPAN_WORDS].copy_from_slice(&words);
+    let mut zb_dense: SmallVec<[blood_ffi::shader_banks::SsboHint; 16]> =
+        SmallVec::with_capacity(dense.len());
+    for h in dense {
+        zb_dense.push(blood_ffi::shader_banks::SsboHint {
+            guest: h.guest,
+            phys: h.phys,
+            bytes: h.bytes,
+            access: h.access,
+            slot: h.slot,
+            _pad: 0,
+        });
     }
-    any_valid.then_some(count as u32)
+    blood_ffi::shader_banks::pack_ssbo_hints(slots, &zb_dense, out)
+}
+
+#[inline(always)]
+fn words_as_bytes(words: &[u32]) -> &[u8] {
+    // SAFETY: Every `u32` is initialized and alignment of `u8` is 1.
+    unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words)) }
 }
 
 fn build_storage_directory(
@@ -354,52 +356,80 @@ fn build_storage_directory(
     if storage.is_empty() {
         return Ok((0, 0));
     }
+    let mut entries: SmallVec<[blood_ffi::shader_banks::StorageEntry; 16]> =
+        SmallVec::with_capacity(storage.len());
+    for s in *storage {
+        entries.push(blood_ffi::shader_banks::StorageEntry {
+            binding: s.binding,
+            tic: s.tic,
+        });
+    }
     if input.runtime_directory {
         let zero = cache.zero_word(device)?;
         let zero_addr = zero.address();
         let mut bindings: SmallVec<[u32; 16]> =
             input.layout.iter().map(|row| row.binding).collect();
-        bindings.sort_unstable();
-        bindings.dedup();
-        let groups = u32::try_from(bindings.len()).map_err(fault)?;
-        let mut words = Vec::with_capacity((bindings.len() + 1) * 4);
-        words.extend_from_slice(&n::ImageMapSlice::prefix(groups));
-        for &binding in &bindings {
-            if let Some(entry) = storage.iter().find(|s| s.binding == binding) {
-                words.extend_from_slice(
-                    &n::ImageMapSlice {
-                        base_handle: entry.tic,
-                        table_len: 1,
-                        address: zero_addr,
-                    }
-                    .words(),
-                );
-            } else {
-                words.extend_from_slice(&[0; 4]);
-            }
-        }
+        let mut words: SmallVec<[u32; 68]> = SmallVec::new();
+        words.resize((bindings.len() + 1) * 4, 0);
+        let written = blood_ffi::shader_banks::pack_storage_dir_runtime(
+            &mut bindings,
+            &entries,
+            zero_addr,
+            &mut words,
+        )
+        .ok_or_else(|| fault("storage directory overflow"))?;
+        let groups = u32::try_from(written / 4 - 1).map_err(fault)?;
         let slice = device
-            .draw_operand_data(&roots::words(words))
+            .draw_operand_data(words_as_bytes(&words[..written]))
             .map_err(fault)?;
         let address = slice.address();
         retained.push(zero);
         retained.push(slice);
         Ok((address, groups + 1))
     } else {
-        let mut sorted: SmallVec<[(u32, u32); 4]> =
-            storage.iter().map(|s| (s.binding, s.tic)).collect();
-        sorted.sort_unstable_by_key(|&(binding, _)| binding);
-        let mut words = Vec::with_capacity(sorted.len() * 4);
-        for &(binding, tic) in &sorted {
-            words.extend_from_slice(&[tic, binding, 0, 0]);
-        }
+        let mut words: SmallVec<[u32; 64]> = SmallVec::new();
+        words.resize(entries.len() * 4, 0);
+        let written = blood_ffi::shader_banks::pack_storage_dir_static(&mut entries, &mut words)
+            .ok_or_else(|| fault("storage directory overflow"))?;
         let slice = device
-            .draw_operand_data(&roots::words(words))
+            .draw_operand_data(words_as_bytes(&words[..written]))
             .map_err(fault)?;
         let address = slice.address();
         retained.push(slice);
-        Ok((address, sorted.len() as u32))
+        Ok((address, (written / 4) as u32))
     }
+}
+
+#[inline(always)]
+fn encode_root_words_via_blood(state: &n::RootState) -> [u32; n::ROOT_WORDS] {
+    let mut root_words = [0u32; n::ROOT_WORDS];
+    let mut zb_consts = [blood_ffi::shader_banks::ConstantBank::default(); n::CBUF_COUNT];
+    for (d, s) in zb_consts.iter_mut().zip(state.constants.iter()) {
+        d.address = s.address;
+        d.bytes = s.bytes;
+        d.flags = s.flags;
+    }
+    let root_inp = blood_ffi::shader_banks::RootInputs {
+        flags: state.flags,
+        memory_count: state.memory_count,
+        memory_address: state.memory_address,
+        image_count: state.image_count,
+        alpha_reference: state.alpha_reference,
+        image_address: state.image_address,
+        fault_address: state.fault_address,
+        hint_address: state.hint_address,
+        query_address: state.query_address,
+        tic_meta: state.tic_meta,
+        tsc_policy: state.tsc_policy,
+        first_mesh_group: state.first_mesh_group,
+        hint_count: state.hint_count,
+        image_pool_base: state.image_pool_base,
+        image_pool_count: state.image_pool_count,
+        sampler_pool_base: state.sampler_pool_base,
+        sampler_pool_count: state.sampler_pool_count,
+    };
+    blood_ffi::shader_banks::encode_root_words(&root_inp, &zb_consts, &mut root_words);
+    root_words
 }
 
 pub(super) fn materialize(
@@ -409,7 +439,7 @@ pub(super) fn materialize(
     packet: &mut nvn::ShaderPacket,
 ) -> Result<Arc<StagePacket>, BootFault> {
     let (fault_address, tagged) = device.fault_lane(&input.source.identity()).map_err(fault)?;
-    let prefixes = read_prefixes(&input.artifact.interface.constants);
+    let prefixes = input.read_prefixes;
     let driver_copy_words = input.driver_copy_words();
     let physical_driver_patch = input.physical_driver_patch(driver_copy_words);
     let extra_consumer = tagged || input.scene_origin_reader || input.scene_stage.is_some();
@@ -463,7 +493,7 @@ pub(super) fn materialize(
                 let prefix = if extra_consumer {
                     payload.len()
                 } else {
-                    native_prefix.min(payload.len()).next_multiple_of(4)
+                    (native_prefix.min(payload.len() as u64) as usize).next_multiple_of(4)
                 };
                 let slice = nvn::DataPublication::publish_bytes(device, &payload[..prefix])
                     .map_err(fault)?;
@@ -573,14 +603,16 @@ pub(super) fn materialize(
             state.hint_count = count;
             retained.push(slice);
         }
+        let root_words = encode_root_words_via_blood(&state);
         device
-            .draw_operand_data(&roots::words(state.words()))
+            .draw_operand_data(words_as_bytes(&root_words))
             .map_err(fault)?
     } else if let Some(count) = hint_count {
         let hint_words = &hint_buf[..count as usize * n::MEMORY_SPAN_WORDS];
+        let root_words = encode_root_words_via_blood(&state);
         nvn::DataPublication::publish_root_with_hints(
             device,
-            state.words(),
+            root_words,
             hint_words,
             n::ROOT_HINTS_WORD as usize,
             n::ROOT_HINT_COUNT_WORD as usize,
@@ -588,7 +620,8 @@ pub(super) fn materialize(
         )
         .map_err(fault)?
     } else {
-        nvn::DataPublication::publish_words_slice(device, &state.words()).map_err(fault)?
+        let root_words = encode_root_words_via_blood(&state);
+        nvn::DataPublication::publish_words_slice(device, &root_words).map_err(fault)?
     };
 
     if tagged {

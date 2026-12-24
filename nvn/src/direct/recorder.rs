@@ -822,35 +822,71 @@ impl<'a> DirectRecorder<'a> {
             }
         });
 
-        // Gather non-RP buffer hazards (vertex, index, indirect, predicate).
+        // Gather non-RP buffer hazards (vertex, index, indirect, predicate) in one Blood batch.
         let mut buf_barriers = SmallVec::new();
-        for (_, v) in draw.vertices.iter() {
-            self.barriers.read_only_span(
-                &v.span,
-                Scope::new(P::VERTEX_ATTRIBUTE_INPUT, A::VERTEX_ATTRIBUTE_READ, false),
-                &mut buf_barriers,
-            );
-        }
-        if let Some((idx, _)) = &draw.index {
-            self.barriers.read_only_span(
-                &idx.span,
-                Scope::new(P::INDEX_INPUT, A::INDEX_READ, false),
-                &mut buf_barriers,
-            );
-        }
-        match &draw.args {
-            DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
-                self.barriers.read_only_span(
-                    &source.span,
-                    Scope::new(P::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ, false),
-                    &mut buf_barriers,
-                );
+        {
+            let mut spans = [blood_ffi::hazards::SpanScope::default(); 20];
+            let mut n = 0usize;
+            for (_, v) in draw.vertices.iter() {
+                if v.span.len != 0 && n < spans.len() {
+                    spans[n] = blood_ffi::hazards::SpanScope::new(
+                        ash::vk::Handle::as_raw(v.span.buffer.handle),
+                        v.span.offset,
+                        v.span.len,
+                        P::VERTEX_ATTRIBUTE_INPUT.as_raw(),
+                        A::VERTEX_ATTRIBUTE_READ.as_raw(),
+                        false,
+                    );
+                    n += 1;
+                }
             }
-            _ => {}
-        }
-        if let Some(gate) = &self.active_predicate {
-            self.barriers
-                .read_only_span(&gate.read().span, gate.read().scope, &mut buf_barriers);
+            if let Some((idx, _)) = &draw.index
+                && idx.span.len != 0
+                && n < spans.len()
+            {
+                spans[n] = blood_ffi::hazards::SpanScope::new(
+                    ash::vk::Handle::as_raw(idx.span.buffer.handle),
+                    idx.span.offset,
+                    idx.span.len,
+                    P::INDEX_INPUT.as_raw(),
+                    A::INDEX_READ.as_raw(),
+                    false,
+                );
+                n += 1;
+            }
+            match &draw.args {
+                DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
+                    if source.span.len != 0 && n < spans.len() {
+                        spans[n] = blood_ffi::hazards::SpanScope::new(
+                            ash::vk::Handle::as_raw(source.span.buffer.handle),
+                            source.span.offset,
+                            source.span.len,
+                            P::DRAW_INDIRECT.as_raw(),
+                            A::INDIRECT_COMMAND_READ.as_raw(),
+                            false,
+                        );
+                        n += 1;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(gate) = &self.active_predicate {
+                let g = gate.read();
+                if g.span.len != 0 && n < spans.len() {
+                    spans[n] = blood_ffi::hazards::SpanScope::new(
+                        ash::vk::Handle::as_raw(g.span.buffer.handle),
+                        g.span.offset,
+                        g.span.len,
+                        g.scope.stages.as_raw(),
+                        g.scope.access.as_raw(),
+                        false,
+                    );
+                    n += 1;
+                }
+            }
+            if n != 0 {
+                self.barriers.read_only_batch(&spans[..n], &mut buf_barriers);
+            }
         }
 
         let need_sampled = pipeline.0.sampled_stages;

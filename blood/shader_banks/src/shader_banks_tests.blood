@@ -1,0 +1,184 @@
+namespace shader_banks
+
+// Tests for `shader_banks`: ABI v5 root encoding, SSBO hints, read prefixes,
+// static/runtime storage directories, and zero-alloc guarantees.
+
+@budget(max_heap_allocs: 0)
+fn run_root_zero_alloc(inp: RootInputs, banks: [ConstantBank], mut out: [u32]) {
+    encode_root_words(inp, banks, mut out)
+}
+
+@budget(max_heap_allocs: 0)
+fn run_prefixes_zero_alloc(uses: [ConstantUse], mut out: [u64]) {
+    read_prefixes(uses, mut out)
+}
+
+@budget(max_heap_allocs: 0)
+fn run_hints_zero_alloc(slots: [u8], dense: [SsboHint], mut out: [u32]) -> u32 {
+    pack_ssbo_hints(slots, dense, mut out)
+}
+
+test "read_prefixes merges fixed and indexed uses" {
+    let uses = [
+        ConstantUse { bank: 0u8, indexed: 0u8, _pad: 0u16, minimum_bytes: 64u32 },
+        ConstantUse { bank: 0u8, indexed: 0u8, _pad: 0u16, minimum_bytes: 128u32 },
+        ConstantUse { bank: 3u8, indexed: 1u8, _pad: 0u16, minimum_bytes: 16u32 },
+        ConstantUse { bank: 17u8, indexed: 0u8, _pad: 0u16, minimum_bytes: 0u32 }
+    ]
+    let out = [0u64; 18]
+    run_prefixes_zero_alloc(uses, mut out)
+    assert(out[0u64] == 128u64)
+    assert(out[1u64] == 0u64)
+    assert(out[3u64] == std.u64.MAX)
+    assert(out[17u64] == std.u64.MAX)
+}
+
+test "pack_ssbo_hints packs matching slots and zeroes misses" {
+    let slots = [2u8, 5u8, 1u8]
+    let dense = [
+        SsboHint { guest: 0x100000002u64, phys: 0x200000004u64, bytes: 256u32, access: 3u16, slot: 1u8, _pad: 0u8 },
+        SsboHint { guest: 0x300000006u64, phys: 0x400000008u64, bytes: 512u32, access: 1u16, slot: 2u8, _pad: 0u8 }
+    ]
+    let out = [0xdeadbeefu32; 128]
+    let count = run_hints_zero_alloc(slots, dense, mut out)
+    assert(count == 3u32)
+    // Slot 2 at index 0
+    assert(out[0u64] == 6u32 && out[1u64] == 3u32 && out[4u64] == 512u32 && out[6u64] == 1u32)
+    // Slot 5 missing -> zeroed
+    assert(out[8u64] == 0u32 && out[12u64] == 0u32)
+    // Slot 1 at index 2
+    assert(out[16u64] == 2u32 && out[17u64] == 1u32 && out[20u64] == 256u32 && out[22u64] == 3u32)
+}
+
+test "encode_root_words matches ABI v5 offsets" {
+    let banks = [ConstantBank { address: 0u64, bytes: 0u32, flags: 0u32 }; 18]
+    banks[0u64] = ConstantBank { address: 0x1122334455667788u64, bytes: 256u32, flags: 0x80000001u32 }
+    banks[17u64] = ConstantBank { address: 0x99u64, bytes: 64u32, flags: 1u32 }
+    let inp = RootInputs {
+        flags: 7u32
+        memory_count: 1024u32
+        memory_address: 0x0102030405060708u64
+        image_count: 12u32
+        alpha_reference: 0x3f000000u32
+        image_address: 0xaa00u64
+        fault_address: 0xbb00u64
+        hint_address: 0xcc00u64
+        query_address: 0xdd00u64
+        tic_meta: 0xee00u64
+        tsc_policy: 0xff00u64
+        first_mesh_group: 9u32
+        hint_count: 3u32
+        image_pool_base: 10u32
+        image_pool_count: 20u32
+        sampler_pool_base: 30u32
+        sampler_pool_count: 40u32
+    }
+    let words = [0u32; 98]
+    run_root_zero_alloc(inp, banks, mut words)
+    assert(words[0u64] == 5u32)
+    assert(words[1u64] == 1024u32)
+    assert(words[2u64] == 12u32)
+    assert(words[3u64] == 7u32)
+    assert(words[4u64] == 0x55667788u32 && words[5u64] == 0x11223344u32 && words[6u64] == 256u32 && words[7u64] == 0x80000001u32)
+    assert(words[72u64] == 0x99u32 && words[74u64] == 64u32)
+    assert(words[76u64] == 0x05060708u32 && words[77u64] == 0x01020304u32)
+    assert(words[82u64] == 0x3f000000u32 && words[83u64] == 9u32)
+    assert(words[84u64] == 0xcc00u32 && words[86u64] == 3u32)
+    assert(words[90u64] == 10u32 && words[91u64] == 20u32 && words[92u64] == 30u32 && words[93u64] == 40u32)
+    assert(words[94u64] == 0xee00u32 && words[96u64] == 0xff00u32)
+}
+
+test "pack_storage_dir_runtime sorts dedups and emits ROW header" {
+    let bindings = [5u32, 2u32, 5u32, 1u32]
+    let entries = [
+        StorageEntry { binding: 2u32, tic: 22u32 },
+        StorageEntry { binding: 5u32, tic: 55u32 }
+    ]
+    let out = [0u32; 16]
+    let words = pack_storage_dir_runtime(mut bindings, entries, 0x1234000000005678u64, mut out)
+    assert(words == 16i64)
+    assert(out[0u64] == IMAGE_MAP_MAGIC && out[2u64] == IMAGE_MAP_VERSION && out[3u64] == 3u32)
+    // binding 1 -> empty
+    assert(out[4u64] == 0u32 && out[5u64] == 0u32)
+    // binding 2 -> tic 22
+    assert(out[8u64] == 22u32 && out[9u64] == 1u32 && out[10u64] == 0x5678u32 && out[11u64] == 0x12340000u32)
+    // binding 5 -> tic 55
+    assert(out[12u64] == 55u32 && out[13u64] == 1u32)
+}
+
+@budget(max_heap_allocs: 0)
+fn run_bank_runs_zero_alloc(
+    runs: [BankRun],
+    mut dst: [u8],
+    ubo: [Range],
+    ssbo: [Range],
+    tex0: [u64],
+    tex1: [u64],
+    tex2: [u64],
+    tex3: [u64],
+    samp0: [u64],
+    samp1: [u64],
+    samp2: [u64],
+    samp3: [u64],
+    images: [u64],
+    r0: [u32],
+    r1: [u32],
+    r2: [u32],
+    r3: [u32],
+    r4: [u32],
+    r5: [u32],
+    r6: [u32],
+    r7: [u32]
+) -> i64 {
+    write_bank_runs(
+        runs, mut dst, ubo, ssbo,
+        tex0, tex1, tex2, tex3,
+        samp0, samp1, samp2, samp3,
+        images,
+        r0, r1, r2, r3, r4, r5, r6, r7
+    )
+}
+
+test "write_bank_runs copies UBO, SSBO, handles, and SIMD roots with zero allocs" {
+    let dst = [0u8; 256]
+    let ubo = [Range { address: 0x1122334455667788u64, size: 0x40u64 }; 18]
+    let ssbo = [Range { address: 0xaabbccddeeff0011u64, size: 0x80u64 }; 16]
+    let tex0 = [0x0102030405060708u64; 32]
+    let z64 = [0u64; 32]
+    let img = [0x99u64; 32]
+    let r0 = [0x12345678u32; 64]
+    let zr = [0u32; 64]
+    let runs = [
+        BankRun { at: 0u32, table: TBL_UNIFORM, count: 1u8, _pad: 0u16 },
+        BankRun { at: 16u32, table: TBL_STORAGE, count: 1u8, _pad: 0u16 },
+        BankRun { at: 32u32, table: TBL_TEXTURE, count: 1u8, _pad: 0u16 },
+        BankRun { at: 40u32, table: TBL_IMAGE, count: 1u8, _pad: 0u16 },
+        BankRun { at: 48u32, table: TBL_ROOT_BASE, count: 9u8, _pad: 0u16 }
+    ]
+    let rc = run_bank_runs_zero_alloc(
+        runs, mut dst, ubo, ssbo,
+        tex0, z64, z64, z64,
+        z64, z64, z64, z64,
+        img,
+        r0, zr, zr, zr, zr, zr, zr, zr
+    )
+    assert(rc == OK)
+    assert(dst[0u64] == 0x88u8 && dst[7u64] == 0x11u8 && dst[8u64] == 0x40u8)
+    assert(dst[16u64] == 0x11u8 && dst[23u64] == 0xaau8 && dst[24u64] == 0x80u8)
+    assert(dst[32u64] == 0x08u8 && dst[39u64] == 0x01u8)
+    assert(dst[40u64] == 0x99u8)
+    // SIMD lane 0..8 and scalar tail lane 8
+    assert(dst[48u64] == 0x78u8 && dst[51u64] == 0x12u8)
+    assert(dst[80u64] == 0x78u8 && dst[83u64] == 0x12u8)
+
+    // Overflow check
+    let bad_ubo = [Range { address: 0u64, size: 0x100000000u64 }; 18]
+    let rc_bad = run_bank_runs_zero_alloc(
+        runs, mut dst, bad_ubo, ssbo,
+        tex0, z64, z64, z64,
+        z64, z64, z64, z64,
+        img,
+        r0, zr, zr, zr, zr, zr, zr, zr
+    )
+    assert(rc_bad == ERR_RANGE_OVERFLOW)
+}

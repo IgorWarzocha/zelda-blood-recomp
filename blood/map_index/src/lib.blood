@@ -1,0 +1,169 @@
+namespace map_index
+
+// Flat sorted interval lookup for NVN virtual-address mapping trees (`nvn::map`).
+//
+// Replaces `BTreeMap::range(..=va).next_back()` pointer chasing with a contiguous
+// cache-friendly sorted array + O(1) min/max envelope + binary search + 2-slot MRU hint.
+// Rust retains `Arc<Mapping>` ownership in a parallel array indexed by `owner_idx`.
+
+pub const NOT_FOUND: i64 = -1i64
+pub const ERR_OVERFLOW: i64 = -2i64
+
+@repr(C) @derive(Copy, Eq)
+pub struct IntervalRow {
+    pub start: u64
+    pub end: u64
+    pub owner_idx: u32
+    pub _pad: u32
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct Segment {
+    pub lo: u64
+    pub hi: u64
+    pub owner_idx: u32 // `u32::MAX` marks a vacant hole
+    pub is_vacant: u32
+}
+
+pub const VACANT_OWNER: u32 = std.u32.MAX
+
+/// Binary search: returns index of the last row with `row.start <= va`, or `NOT_FOUND`.
+@overflow(wrap)
+@inline
+pub fn find_at_or_before(rows: [IntervalRow], va: u64) -> i64 {
+    let n = rows.len()
+    if (n == 0u64) {
+        return NOT_FOUND
+    }
+    if (va < rows[0u64].start) {
+        return NOT_FOUND
+    }
+    if (va >= rows[n - 1u64].start) {
+        return (n - 1u64).to_i64()
+    }
+    // Invariant: rows[lo].start <= va < rows[hi].start
+    loop (lo: u64 = 0u64, hi: u64 = n - 1u64) {
+        if (lo + 1u64 >= hi) {
+            break lo.to_i64()
+        }
+        let mid = lo + ((hi - lo) >> 1u64)
+        if (rows[mid].start <= va) {
+            continue(mid, hi)
+        } else {
+            continue(lo, mid)
+        }
+    }
+}
+
+/// Fast single-row lookup for `tail(va)`: returns row index if `row.start <= va < row.end`,
+/// else `NOT_FOUND`.
+@inline
+pub fn find_covering(rows: [IntervalRow], va: u64) -> i64 {
+    let idx = find_at_or_before(rows, va)
+    if (idx < 0i64) {
+        return NOT_FOUND
+    }
+    let r = rows[idx.to_u64()]
+    if (va < r.end) { idx } else { NOT_FOUND }
+}
+
+/// Fast single-row lookup for `required(start, len)`: returns row index if one contiguous
+/// row covers `[start, start + len)`, else `NOT_FOUND`.
+@inline
+pub fn find_covering_span(rows: [IntervalRow], start: u64, len: u64) -> i64 {
+    if (len == 0u64) {
+        return NOT_FOUND
+    }
+    if (start > std.u64.MAX - len) {
+        return ERR_OVERFLOW
+    }
+    let end = start + len
+    let idx = find_at_or_before(rows, start)
+    if (idx < 0i64) {
+        return NOT_FOUND
+    }
+    let r = rows[idx.to_u64()]
+    if (r.start <= start && end <= r.end) { idx } else { NOT_FOUND }
+}
+
+/// Emits mapped/vacant segments covering `[start, start + len)` into `out`.
+/// Returns segment count, `ERR_OVERFLOW` on `start + len` wrap, or `-3` if `out` is too small.
+/// For vacant segments: `lo` = first missing byte, `hi` = next row start (or `u64::MAX`),
+/// and `is_vacant` encodes `1` (caller computes full vacancy lower bound from previous mapped row).
+pub fn scan_covered(
+    rows: [IntervalRow],
+    start: u64,
+    len: u64,
+    mut out: [Segment]
+) -> i64 {
+    if (len == 0u64) {
+        return 0i64
+    }
+    if (start > std.u64.MAX - len) {
+        return ERR_OVERFLOW
+    }
+    let end = start + len
+    let n = rows.len()
+    let cap = out.len()
+    let prev = find_at_or_before(rows, start)
+    let out_len: u64 = 0u64
+    let at: u64 = start
+    let next_idx: u64 = 0u64
+    if (prev >= 0i64) {
+        let p = prev.to_u64()
+        let pr = rows[p]
+        next_idx = p + 1u64
+        if (start < pr.end) {
+            let stop = std.num.min(end, pr.end)
+            if (out_len >= cap) {
+                return -3i64
+            }
+            out[out_len] = Segment { lo: start, hi: stop, owner_idx: pr.owner_idx, is_vacant: 0u32 }
+            out_len += 1u64
+            at = stop
+            if (at == end) {
+                return out_len.to_i64()
+            }
+        }
+    }
+    loop (idx: u64 = next_idx, cur: u64 = at, count: u64 = out_len) {
+        if (idx >= n) {
+            if (count >= cap) {
+                return -3i64
+            }
+            out[count] = Segment { lo: cur, hi: std.u64.MAX, owner_idx: VACANT_OWNER, is_vacant: 1u32 }
+            break (count + 1u64).to_i64()
+        }
+        let r = rows[idx]
+        if (cur < r.start) {
+            if (count >= cap) {
+                return -3i64
+            }
+            out[count] = Segment { lo: cur, hi: r.start, owner_idx: VACANT_OWNER, is_vacant: 1u32 }
+            let c1 = count + 1u64
+            if (r.start >= end) {
+                break c1.to_i64()
+            }
+            let stop = std.num.min(end, r.end)
+            if (c1 >= cap) {
+                return -3i64
+            }
+            out[c1] = Segment { lo: r.start, hi: stop, owner_idx: r.owner_idx, is_vacant: 0u32 }
+            let c2 = c1 + 1u64
+            if (stop == end) {
+                break c2.to_i64()
+            }
+            continue(idx + 1u64, stop, c2)
+        }
+        let stop = std.num.min(end, r.end)
+        if (count >= cap) {
+            return -3i64
+        }
+        out[count] = Segment { lo: cur, hi: stop, owner_idx: r.owner_idx, is_vacant: 0u32 }
+        let c1 = count + 1u64
+        if (stop == end) {
+            break c1.to_i64()
+        }
+        continue(idx + 1u64, stop, c1)
+    }
+}

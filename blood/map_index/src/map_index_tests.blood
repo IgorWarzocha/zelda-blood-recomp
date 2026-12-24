@@ -1,0 +1,40 @@
+namespace map_index
+
+@budget(max_heap_allocs: 0)
+fn run_find_covering_span_zero_alloc(rows: [IntervalRow], start: u64, len: u64) -> i64 {
+    find_covering_span(rows, start, len)
+}
+
+test "binary search covering and tail lookup" {
+    let rows = [
+        IntervalRow { start: 0x1000u64, end: 0x2000u64, owner_idx: 0u32, _pad: 0u32 },
+        IntervalRow { start: 0x2000u64, end: 0x5000u64, owner_idx: 1u32, _pad: 0u32 },
+        IntervalRow { start: 0x8000u64, end: 0x9000u64, owner_idx: 2u32, _pad: 0u32 }
+    ]
+    assert(find_covering(rows, 0x0fffu64) == NOT_FOUND)
+    assert(find_covering(rows, 0x1000u64) == 0i64)
+    assert(find_covering(rows, 0x1fffu64) == 0i64)
+    assert(find_covering(rows, 0x2000u64) == 1i64)
+    assert(find_covering(rows, 0x5000u64) == NOT_FOUND)
+    assert(find_covering(rows, 0x8500u64) == 2i64)
+    assert(find_covering(rows, 0x9000u64) == NOT_FOUND)
+
+    assert(run_find_covering_span_zero_alloc(rows, 0x2000u64, 0x3000u64) == 1i64)
+    assert(run_find_covering_span_zero_alloc(rows, 0x1800u64, 0x1000u64) == NOT_FOUND)
+    assert(run_find_covering_span_zero_alloc(rows, std.u64.MAX - 4u64, 16u64) == ERR_OVERFLOW)
+}
+
+test "scan_covered emits mapped and vacant segments accurately" {
+    let rows = [
+        IntervalRow { start: 0x1000u64, end: 0x2000u64, owner_idx: 10u32, _pad: 0u32 },
+        IntervalRow { start: 0x3000u64, end: 0x4000u64, owner_idx: 20u32, _pad: 0u32 }
+    ]
+    let out = [Segment { lo: 0u64, hi: 0u64, owner_idx: 0u32, is_vacant: 0u32 }; 8]
+    let n = scan_covered(rows, 0x0800u64, 0x4000u64, mut out)
+    assert(n == 5i64)
+    assert(out[0u64].is_vacant == 1u32 && out[0u64].lo == 0x0800u64 && out[0u64].hi == 0x1000u64)
+    assert(out[1u64].is_vacant == 0u32 && out[1u64].owner_idx == 10u32 && out[1u64].lo == 0x1000u64 && out[1u64].hi == 0x2000u64)
+    assert(out[2u64].is_vacant == 1u32 && out[2u64].lo == 0x2000u64 && out[2u64].hi == 0x3000u64)
+    assert(out[3u64].is_vacant == 0u32 && out[3u64].owner_idx == 20u32 && out[3u64].lo == 0x3000u64 && out[3u64].hi == 0x4000u64)
+    assert(out[4u64].is_vacant == 1u32 && out[4u64].lo == 0x4000u64 && out[4u64].hi == std.u64.MAX)
+}

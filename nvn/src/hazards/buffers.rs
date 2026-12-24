@@ -1,83 +1,31 @@
-//! Keep every outstanding reader and writer until its overlapping successor.
-//! Visibility is remembered per destination stage set, never per whole buffer.
-use super::{Ranges, Scope, access::barrier};
+//! Exact byte hazard ledger backed by Blood (`blood/hazards`) over flat caller-owned slices.
+use super::Scope;
 use crate::allocation::Span;
 use ash::vk;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
+use blood_ffi::hazards::{Barrier as ZbBarrier, Hazards as ZbHazards, SpanScope as ZbSpanScope};
 
-#[derive(Default)]
-struct HandleHasher(u64);
-impl Hasher for HandleHasher {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks_exact(8) {
-            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
-            self.0 = (self.0 ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        }
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
-}
+pub(crate) type BufferBarriers = smallvec::SmallVec<[vk::BufferMemoryBarrier2<'static>; 4]>;
 
-#[inline]
-fn get_or_insert<K: PartialEq>(
-    rows: &mut smallvec::SmallVec<[(K, Ranges); 2]>,
-    key: K,
-) -> &mut Ranges {
-    if let Some(pos) = rows.iter().position(|(k, _)| *k == key) {
-        &mut rows[pos].1
-    } else {
-        rows.push((key, Ranges::default()));
-        &mut rows.last_mut().unwrap().1
-    }
-}
-
-#[inline]
-fn discard_ranges<K>(rows: &mut smallvec::SmallVec<[(K, Ranges); 2]>, a: u64, b: u64) {
-    let mut i = 0;
-    while i < rows.len() {
-        rows[i].1.remove(a, b);
-        if rows[i].1.is_empty() {
-            rows.swap_remove(i);
-        } else {
-            i += 1;
-        }
-    }
-}
-
-#[derive(Default)]
-struct Buffer {
-    writers: smallvec::SmallVec<[(Scope, Ranges); 2]>,
-    readers: smallvec::SmallVec<[(Scope, Ranges); 2]>,
-    visible: smallvec::SmallVec<[(P, Ranges); 2]>,
-}
-
-impl Buffer {
-    fn discard(&mut self, a: u64, b: u64) {
-        discard_ranges(&mut self.writers, a, b);
-        discard_ranges(&mut self.readers, a, b);
-        discard_ranges(&mut self.visible, a, b);
-    }
+#[inline(always)]
+fn to_vk_barrier(b: &ZbBarrier) -> vk::BufferMemoryBarrier2<'static> {
+    vk::BufferMemoryBarrier2::default()
+        .buffer(ash::vk::Handle::from_raw(b.buffer))
+        .offset(b.offset)
+        .size(b.size)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .src_stage_mask(vk::PipelineStageFlags2::from_raw(b.src_stages))
+        .src_access_mask(vk::AccessFlags2::from_raw(b.src_access))
+        .dst_stage_mask(vk::PipelineStageFlags2::from_raw(b.dst_stages))
+        .dst_access_mask(vk::AccessFlags2::from_raw(b.dst_access))
 }
 
 #[derive(Default)]
 pub(crate) struct Hazards {
-    buffers: HashMap<vk::Buffer, Buffer, BuildHasherDefault<HandleHasher>>,
-    has_writers: bool,
+    inner: ZbHazards,
 }
 
-pub(crate) type BufferBarriers = smallvec::SmallVec<[vk::BufferMemoryBarrier2<'static>; 4]>;
-
 impl Hazards {
-    /// Direct read-only span check without `&mut dyn FnMut` indirection.
     #[inline]
     pub(crate) fn read_only_span(
         &mut self,
@@ -89,87 +37,32 @@ impl Hazards {
         if span.len == 0 {
             return;
         }
-        let prior = self.buffers.entry(span.buffer.handle).or_default();
-        let (a, b) = (span.offset, span.offset + span.len);
-        if prior.writers.is_empty() {
-            get_or_insert(&mut prior.readers, scope).insert(a, b);
-            return;
+        let raw_span = [ZbSpanScope::new(
+            ash::vk::Handle::as_raw(span.buffer.handle),
+            span.offset,
+            span.len,
+            scope.stages.as_raw(),
+            scope.access.as_raw(),
+            false,
+        )];
+        let emitted = self.inner.read_only_batch(&raw_span);
+        if !emitted.is_empty() {
+            barriers.extend(emitted.iter().map(to_vk_barrier));
         }
-        Self::check_read_with_writers(prior, span.buffer.handle, a, b, scope, true, barriers);
     }
 
-    #[cold]
-    #[inline(never)]
-    fn check_read_with_writers(
-        prior: &mut Buffer,
-        handle: vk::Buffer,
-        a: u64,
-        b: u64,
-        scope: Scope,
-        record_reader: bool,
+    #[inline]
+    pub(crate) fn read_only_batch(
+        &mut self,
+        spans: &[ZbSpanScope],
         barriers: &mut BufferBarriers,
     ) {
-        let mut source = Scope::default();
-        let mut conflicts = Ranges::default();
-        let mut visible_supersets: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
-        let mut visible_read = false;
-        for (idx, (stages, ranges)) in prior.visible.iter().enumerate() {
-            if stages.contains(scope.stages) {
-                if ranges.covers(a, b) {
-                    visible_read = true;
-                    break;
-                }
-                visible_supersets.push(idx);
-            }
+        if spans.is_empty() {
+            return;
         }
-        if !visible_read {
-            let mut uncovered: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
-            let mut next_uncovered: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
-            for (writer, ranges) in &prior.writers {
-                ranges.intersections(a, b, |ia, ib| {
-                    if visible_supersets.is_empty() {
-                        source.join(*writer);
-                        conflicts.insert(ia, ib);
-                    } else if visible_supersets.len() == 1 {
-                        prior.visible[visible_supersets[0]]
-                            .1
-                            .gaps(ia, ib, |ga, gb| {
-                                source.join(*writer);
-                                conflicts.insert(ga, gb);
-                            });
-                    } else {
-                        uncovered.clear();
-                        uncovered.push((ia, ib));
-                        for &vi in &visible_supersets {
-                            next_uncovered.clear();
-                            let vis = &prior.visible[vi].1;
-                            for &(ua, ub) in &uncovered {
-                                vis.gaps(ua, ub, |ga, gb| next_uncovered.push((ga, gb)));
-                            }
-                            std::mem::swap(&mut uncovered, &mut next_uncovered);
-                            if uncovered.is_empty() {
-                                break;
-                            }
-                        }
-                        for &(ga, gb) in &uncovered {
-                            source.join(*writer);
-                            conflicts.insert(ga, gb);
-                        }
-                    }
-                });
-            }
-        }
-        let destination = Scope::new(scope.stages, A::MEMORY_READ, false);
-        barriers.extend(
-            conflicts
-                .into_iter()
-                .map(|(a, b)| barrier(handle, a, b, source, destination)),
-        );
-        if !visible_read {
-            get_or_insert(&mut prior.visible, scope.stages).insert(a, b);
-        }
-        if record_reader {
-            get_or_insert(&mut prior.readers, scope).insert(a, b);
+        let emitted = self.inner.read_only_batch(spans);
+        if !emitted.is_empty() {
+            barriers.extend(emitted.iter().map(to_vk_barrier));
         }
     }
 
@@ -180,101 +73,41 @@ impl Hazards {
         mut visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
         mut on_write: impl FnMut(&Span),
     ) -> BufferBarriers {
-        let mut barriers = BufferBarriers::new();
+        let mut raw_spans: smallvec::SmallVec<[ZbSpanScope; 16]> = smallvec::SmallVec::new();
         visit(&mut |span, scope| {
             if span.len == 0 {
                 return;
             }
-            let prior = self.buffers.entry(span.buffer.handle).or_default();
-            let (a, b) = (span.offset, span.offset + span.len);
-            if !scope.write {
-                if prior.writers.is_empty() {
-                    return;
-                }
-                Self::check_read_with_writers(
-                    prior,
-                    span.buffer.handle,
-                    a,
-                    b,
-                    scope,
-                    false,
-                    &mut barriers,
-                );
-                return;
+            if scope.write {
+                on_write(span);
             }
-            let mut source = Scope::default();
-            let mut conflicts = Ranges::default();
-            for (writer, ranges) in &prior.writers {
-                ranges.intersections(a, b, |ia, ib| {
-                    source.join(*writer);
-                    conflicts.insert(ia, ib);
-                });
-            }
-            for (reader, ranges) in &prior.readers {
-                ranges.intersections(a, b, |ia, ib| {
-                    source.join(*reader);
-                    conflicts.insert(ia, ib);
-                });
-            }
-            barriers.extend(
-                conflicts
-                    .into_iter()
-                    .map(|(a, b)| barrier(span.buffer.handle, a, b, source, scope)),
-            );
+            raw_spans.push(ZbSpanScope::new(
+                ash::vk::Handle::as_raw(span.buffer.handle),
+                span.offset,
+                span.len,
+                scope.stages.as_raw(),
+                scope.access.as_raw(),
+                scope.write,
+            ));
         });
-        // Clear old history and visibility for the complete current write set.
-        // No current writer may discard another current writer or read scope.
-        visit(&mut |span, scope| {
-            if scope.write && span.len != 0 {
-                self.buffers
-                    .get_mut(&span.buffer.handle)
-                    .unwrap()
-                    .discard(span.offset, span.offset + span.len);
-            }
-        });
-        visit(&mut |span, scope| {
-            if span.len != 0 {
-                let prior = self.buffers.get_mut(&span.buffer.handle).unwrap();
-                let ranges = if scope.write {
-                    on_write(span);
-                    self.has_writers = true;
-                    &mut prior.writers
-                } else {
-                    &mut prior.readers
-                };
-                get_or_insert(ranges, scope).insert(span.offset, span.offset + span.len);
-            }
-        });
+        let mut barriers = BufferBarriers::new();
+        if raw_spans.is_empty() {
+            return barriers;
+        }
+        let emitted = self.inner.access_batch(&raw_spans);
+        if !emitted.is_empty() {
+            barriers.extend(emitted.iter().map(to_vk_barrier));
+        }
         barriers
     }
 
-    pub(crate) fn mark_transfer_writes_visible(&mut self, dst_stages: P) {
-        if !self.has_writers {
-            return;
-        }
-        let pure_transfer = |s: Scope| {
-            s.access == A::TRANSFER_WRITE
-                && (s.stages & !(P::COPY | P::CLEAR | P::BLIT | P::ALL_TRANSFER)).is_empty()
-        };
-        for buf in self.buffers.values_mut() {
-            if buf.writers.is_empty() || !buf.writers.iter().all(|&(s, _)| pure_transfer(s)) {
-                continue;
-            }
-            let mut merged: smallvec::SmallVec<[(u64, u64); 4]> = smallvec::SmallVec::new();
-            for (_, ranges) in &buf.writers {
-                for r in ranges.ranges() {
-                    merged.push((r.start, r.end));
-                }
-            }
-            let vis = get_or_insert(&mut buf.visible, dst_stages);
-            for (a, b) in merged {
-                vis.insert(a, b);
-            }
-        }
+    #[inline]
+    pub(crate) fn mark_transfer_writes_visible(&mut self, dst_stages: vk::PipelineStageFlags2) {
+        self.inner.mark_transfer_writes_visible(dst_stages.as_raw());
     }
 
+    #[inline]
     pub(crate) fn clear(&mut self) {
-        self.buffers.clear();
-        self.has_writers = false;
+        self.inner.reset();
     }
 }
