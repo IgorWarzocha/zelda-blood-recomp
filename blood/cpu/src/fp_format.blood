@@ -1,0 +1,289 @@
+namespace cpu
+
+// Float format helpers used by the scalar FP operations, ported from `cpu/src/fp_format.rs`.
+// Bit layout is IEEE-754 binary32 (`_s`) and binary64 (`_d`).
+
+pub const SIGN_S: u64 = 1u64 << 31u64
+pub const EXP_MASK_S: u64 = 0x7f80_0000u64
+pub const QUIET_BIT_S: u64 = 1u64 << 22u64
+pub const MIN_NORMAL_S: u64 = 1u64 << 23u64
+pub const DEFAULT_NAN_S: u64 = 0x7fc0_0000u64
+pub const LANE_ONES_S: u64 = 0xffff_ffffu64
+
+pub const SIGN_D: u64 = 1u64 << 63u64
+pub const EXP_MASK_D: u64 = 0x7ff0_0000_0000_0000u64
+pub const QUIET_BIT_D: u64 = 1u64 << 51u64
+pub const MIN_NORMAL_D: u64 = 1u64 << 52u64
+pub const DEFAULT_NAN_D: u64 = 0x7ff8_0000_0000_0000u64
+pub const LANE_ONES_D: u64 = 0xffff_ffff_ffff_ffffu64
+
+@inline
+priv fn bits_s(v: f32) -> u64 {
+    v.to_bits().to_u64()
+}
+
+@inline
+@overflow(wrap)
+priv fn pack_s(bits: u64) -> f32 {
+    std.f32.from_bits((bits & 0xffff_ffffu64).to_u32())
+}
+
+@inline
+priv fn bits_d(v: f64) -> u64 {
+    v.to_bits()
+}
+
+@inline
+priv fn pack_d(bits: u64) -> f64 {
+    std.f64.from_bits(bits)
+}
+
+@inline
+priv fn fneg_s(v: f32) -> f32 {
+    std.f32.from_bits(v.to_bits() ^ 0x8000_0000u32)
+}
+
+@inline
+priv fn fabs_s(v: f32) -> f32 {
+    std.f32.from_bits(v.to_bits() & 0x7fff_ffffu32)
+}
+
+@inline
+priv fn fneg_d(v: f64) -> f64 {
+    std.f64.from_bits(v.to_bits() ^ SIGN_D)
+}
+
+@inline
+priv fn fabs_d(v: f64) -> f64 {
+    std.f64.from_bits(v.to_bits() & ~SIGN_D)
+}
+
+// Single-precision bit classification, flush-to-zero, and ARM NaN propagation.
+
+@inline
+priv fn mag_s(bits: u64) -> u64 {
+    bits & ~SIGN_S
+}
+
+@inline
+priv fn is_nan_bits_s(bits: u64) -> bool {
+    mag_s(bits) > EXP_MASK_S
+}
+
+@inline
+priv fn is_inf_bits_s(bits: u64) -> bool {
+    mag_s(bits) == EXP_MASK_S
+}
+
+@inline
+priv fn is_zero_bits_s(bits: u64) -> bool {
+    mag_s(bits) == 0u64
+}
+
+@inline
+priv fn is_denormal_s(bits: u64) -> bool {
+    (bits & EXP_MASK_S) == 0u64 && !is_zero_bits_s(bits)
+}
+
+@inline
+priv fn is_snan_s(bits: u64) -> bool {
+    is_nan_bits_s(bits) && (bits & QUIET_BIT_S) == 0u64
+}
+
+@inline
+priv fn is_qnan_s(bits: u64) -> bool {
+    is_nan_bits_s(bits) && (bits & QUIET_BIT_S) != 0u64
+}
+
+@inline
+priv fn flush_s(value: f32) -> f32 {
+    let bits = bits_s(value)
+    if is_denormal_s(bits) {
+        pack_s(bits & SIGN_S)
+    } else {
+        value
+    }
+}
+
+@inline
+priv fn fz_s(cpu: Cpu, value: f32) -> f32 {
+    if (cpu.fpcr & FPCR_FZ) != 0u64 {
+        flush_s(value)
+    } else {
+        value
+    }
+}
+
+@inline
+priv fn nan1_s(fpcr: u64, value: f32) -> f32 {
+    let bits = bits_s(value)
+    if (fpcr & FPCR_DN) == 0u64 && is_nan_bits_s(bits) {
+        pack_s(bits | QUIET_BIT_S)
+    } else {
+        pack_s(DEFAULT_NAN_S)
+    }
+}
+
+@inline
+priv fn nan2_s(fpcr: u64, a: f32, b: f32) -> f32 {
+    let x = bits_s(a)
+    let y = bits_s(b)
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_s(x) {
+            return pack_s(x | QUIET_BIT_S)
+        }
+        if is_snan_s(y) {
+            return pack_s(y | QUIET_BIT_S)
+        }
+        if is_nan_bits_s(x) {
+            return a
+        }
+        if is_nan_bits_s(y) {
+            return b
+        }
+    }
+    pack_s(DEFAULT_NAN_S)
+}
+
+@inline
+priv fn nan3_s(fpcr: u64, a: f32, b: f32, d: f32) -> f32 {
+    let x = bits_s(a)
+    let y = bits_s(b)
+    let z = bits_s(d)
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_s(x) {
+            return pack_s(x | QUIET_BIT_S)
+        }
+        if is_snan_s(y) {
+            return pack_s(y | QUIET_BIT_S)
+        }
+        if is_snan_s(z) {
+            return pack_s(z | QUIET_BIT_S)
+        }
+        if is_nan_bits_s(x) {
+            return a
+        }
+        if is_nan_bits_s(y) {
+            return b
+        }
+        if is_nan_bits_s(z) {
+            return d
+        }
+    }
+    pack_s(DEFAULT_NAN_S)
+}
+
+// Double-precision bit classification, flush-to-zero, and ARM NaN propagation.
+
+@inline
+priv fn mag_d(bits: u64) -> u64 {
+    bits & ~SIGN_D
+}
+
+@inline
+priv fn is_nan_bits_d(bits: u64) -> bool {
+    mag_d(bits) > EXP_MASK_D
+}
+
+@inline
+priv fn is_inf_bits_d(bits: u64) -> bool {
+    mag_d(bits) == EXP_MASK_D
+}
+
+@inline
+priv fn is_zero_bits_d(bits: u64) -> bool {
+    mag_d(bits) == 0u64
+}
+
+@inline
+priv fn is_denormal_d(bits: u64) -> bool {
+    (bits & EXP_MASK_D) == 0u64 && !is_zero_bits_d(bits)
+}
+
+@inline
+priv fn is_snan_d(bits: u64) -> bool {
+    is_nan_bits_d(bits) && (bits & QUIET_BIT_D) == 0u64
+}
+
+@inline
+priv fn is_qnan_d(bits: u64) -> bool {
+    is_nan_bits_d(bits) && (bits & QUIET_BIT_D) != 0u64
+}
+
+@inline
+priv fn flush_d(value: f64) -> f64 {
+    let bits = bits_d(value)
+    if is_denormal_d(bits) {
+        pack_d(bits & SIGN_D)
+    } else {
+        value
+    }
+}
+
+@inline
+priv fn fz_d(cpu: Cpu, value: f64) -> f64 {
+    if (cpu.fpcr & FPCR_FZ) != 0u64 {
+        flush_d(value)
+    } else {
+        value
+    }
+}
+
+@inline
+priv fn nan1_d(fpcr: u64, value: f64) -> f64 {
+    let bits = bits_d(value)
+    if (fpcr & FPCR_DN) == 0u64 && is_nan_bits_d(bits) {
+        pack_d(bits | QUIET_BIT_D)
+    } else {
+        pack_d(DEFAULT_NAN_D)
+    }
+}
+
+@inline
+priv fn nan2_d(fpcr: u64, a: f64, b: f64) -> f64 {
+    let x = bits_d(a)
+    let y = bits_d(b)
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_d(x) {
+            return pack_d(x | QUIET_BIT_D)
+        }
+        if is_snan_d(y) {
+            return pack_d(y | QUIET_BIT_D)
+        }
+        if is_nan_bits_d(x) {
+            return a
+        }
+        if is_nan_bits_d(y) {
+            return b
+        }
+    }
+    pack_d(DEFAULT_NAN_D)
+}
+
+@inline
+priv fn nan3_d(fpcr: u64, a: f64, b: f64, d: f64) -> f64 {
+    let x = bits_d(a)
+    let y = bits_d(b)
+    let z = bits_d(d)
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_d(x) {
+            return pack_d(x | QUIET_BIT_D)
+        }
+        if is_snan_d(y) {
+            return pack_d(y | QUIET_BIT_D)
+        }
+        if is_snan_d(z) {
+            return pack_d(z | QUIET_BIT_D)
+        }
+        if is_nan_bits_d(x) {
+            return a
+        }
+        if is_nan_bits_d(y) {
+            return b
+        }
+        if is_nan_bits_d(z) {
+            return d
+        }
+    }
+    pack_d(DEFAULT_NAN_D)
+}

@@ -1,0 +1,121 @@
+namespace cpu
+
+// Bit manipulation and integer division from `cpu/src/bits.rs`.
+//
+// Division by zero returns 0. Signed division of the minimum value by -1
+// returns the dividend. Both match the helpers the lifter emits.
+
+/// `clz64`. A zero input returns 64.
+@inline
+pub fn clz64(v: u64) -> u64 {
+    v.leading_zeros()
+}
+
+/// `clz32`. A zero input returns 32.
+@inline
+pub fn clz32(v: u32) -> u32 {
+    v.leading_zeros()
+}
+
+/// `cls64`. Leading sign bits, not counting the sign bit itself.
+@inline
+@overflow(wrap)
+pub fn cls64(v: u64) -> u64 {
+    clz64(v ^ (v.to_i64() >> 1i64).to_u64()) - 1u64
+}
+
+/// `cls32`.
+@inline
+@overflow(wrap)
+pub fn cls32(v: u32) -> u32 {
+    clz32(v ^ (v.to_i32() >> 1i32).to_u32()) - 1u32
+}
+
+/// `rbit64`.
+@inline
+pub fn rbit64(v: u64) -> u64 {
+    v.reverse_bits()
+}
+
+/// `rbit32`.
+@inline
+pub fn rbit32(v: u32) -> u32 {
+    v.reverse_bits()
+}
+
+/// `rev16_32`. Swap the bytes inside each 16-bit half of a 32-bit word.
+@inline
+@overflow(wrap)
+pub fn rev16_32(v: u32) -> u32 {
+    ((v & 0x00ff_00ffu32) << 8u32) | ((v >> 8u32) & 0x00ff_00ffu32)
+}
+
+/// `rev16_64`.
+@inline
+@overflow(wrap)
+pub fn rev16_64(v: u64) -> u64 {
+    ((v & 0x00ff_00ff_00ff_00ffu64) << 8u64) | ((v >> 8u64) & 0x00ff_00ff_00ff_00ffu64)
+}
+
+/// `rev32_64`. Byte-swap each 32-bit half. This is not a full 64-bit byte swap.
+@inline
+@overflow(wrap)
+pub fn rev32_64(v: u64) -> u64 {
+    let lo = (v & 0xffff_ffffu64).to_u32().swap_bytes().to_u64()
+    let hi = (v >> 32u64).to_u32().swap_bytes().to_u64()
+    lo | (hi << 32u64)
+}
+
+/// `ROR64`. The shift count is taken modulo 64.
+@inline
+@overflow(wrap)
+pub fn ror64(v: u64, r: u32) -> u64 {
+    v.rotate_right((r & 63u32).to_u64())
+}
+
+/// `ROR32`. The shift count is taken modulo 32.
+@inline
+@overflow(wrap)
+pub fn ror32(v: u32, r: u32) -> u32 {
+    v.rotate_right(r & 31u32)
+}
+
+/// `udiv64`. The divisor 0 returns 0.
+@inline
+pub fn udiv64(a: u64, b: u64) -> u64 {
+    if b == 0u64 { 0u64 } else { a / b }
+}
+
+/// `udiv32`. The divisor 0 returns 0.
+@inline
+pub fn udiv32(a: u32, b: u32) -> u32 {
+    if b == 0u32 { 0u32 } else { a / b }
+}
+
+/// `sdiv64`. Truncates toward zero. `i64::MIN / -1` returns `i64::MIN`.
+@inline
+pub fn sdiv64(a: u64, b: u64) -> u64 {
+    if b == 0u64 {
+        return 0u64
+    }
+    let sa = a.to_i64()
+    let sb = b.to_i64()
+    if sa == std.i64.MIN && sb == -1i64 {
+        return a
+    }
+    (sa / sb).to_u64()
+}
+
+/// `sdiv32`. Truncates toward zero. `i32::MIN / -1` returns `i32::MIN`.
+@inline
+pub fn sdiv32(a: u32, b: u32) -> u32 {
+    if b == 0u32 {
+        return 0u32
+    }
+    let sa = a.to_i32()
+    let sb = b.to_i32()
+    if sa == std.i32.MIN && sb == -1i32 {
+        return a
+    }
+    (sa / sb).to_u32()
+}

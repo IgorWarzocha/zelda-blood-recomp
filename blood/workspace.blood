@@ -10,6 +10,15 @@ Workspace {
         "cfg",
         "cpu_crypto",
         "cpu_fp",
+        "vulkan_sys",
+        "os_asm",
+        "sdl_sys",
+        "fsr_sys",
+        "platform",
+        "host_cb",
+        "media_codecs",
+        "fs",
+        "cpu",
         "ffi"
     ]
 }

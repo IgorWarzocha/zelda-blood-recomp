@@ -1,0 +1,666 @@
+namespace cpu
+
+// Scalar and vector FP arithmetic, including directed rounding and flush-to-zero,
+// ported from `cpu/src/fp_arith.rs`.
+//
+// Round-to-nearest uses host floats directly. Directed rounding modes switch the
+// x86-64 MXCSR rounding control via `os_asm.MxcsrGuard` and restore it on exit.
+
+/// Scalar FP / AdvSIMD arithmetic kind. Discriminants match `FOP_*` (0..14) in source order.
+@repr(i32)
+@derive(Copy, Eq, Show)
+pub enum Fop {
+    Add
+    Sub
+    Mul
+    Mulx
+    Nmul
+    Div
+    Abd
+    Sqrt
+    Madd
+    Recps
+    Rsqrts
+    Max
+    Min
+    Maxnm
+    Minnm
+}
+
+// Optimization barriers preventing LLVM from constant-folding or hoisting FP ops
+// across an MXCSR rounding-mode change. Only invoked on the directed-rounding path.
+@inline(never)
+priv fn barrier_f32(v: f32) -> f32 needs { os_asm.OsAsmRaw } {
+    if os_asm.read_mxcsr() == 0xffff_ffffu32 { 0.0f32 } else { v }
+}
+
+@inline(never)
+priv fn barrier_f64(v: f64) -> f64 needs { os_asm.OsAsmRaw } {
+    if os_asm.read_mxcsr() == 0xffff_ffffu32 { 0.0f64 } else { v }
+}
+
+@inline(never)
+priv fn barrier_u64(v: u64) -> u64 needs { os_asm.OsAsmRaw } {
+    if os_asm.read_mxcsr() == 0xffff_ffffu32 { 0u64 } else { v }
+}
+
+priv fn is_minmax(op: Fop) -> bool {
+    match op {
+        .Max | .Min | .Maxnm | .Minnm => true
+        _ => false
+    }
+}
+
+// --- Single precision ---
+
+priv fn rsqrts_s(a: f32, b: f32) -> f32 {
+    let threshold = pack_s(MIN_NORMAL_S << 1u64)
+    if fabs_s(a) >= threshold {
+        return std.f32.fma(a * 0.5f32, b, 1.5f32)
+    }
+    if fabs_s(b) >= threshold {
+        return std.f32.fma(a, b * 0.5f32, 1.5f32)
+    }
+    std.f32.fma(a, b, 3.0f32) * 0.5f32
+}
+
+priv fn fcalc_s(op: Fop, a: f32, b: f32, d: f32) -> f32 {
+    match op {
+        .Add => a + b
+        .Sub => a - b
+        .Mul | .Mulx => a * b
+        .Nmul => fneg_s(a * b)
+        .Div => a / b
+        .Abd => fabs_s(a - b)
+        .Sqrt => a.sqrt()
+        .Madd => std.f32.fma(b, d, a)
+        .Recps => std.f32.fma(a, b, 2.0f32)
+        .Rsqrts => std.f32.fma(a, b, 3.0f32) * 0.5f32
+        _ => a
+    }
+}
+
+priv fn bad_s(op: Fop, result: f32) -> bool {
+    if op == .Rsqrts {
+        result.is_nan() || fabs_s(result).is_infinite()
+    } else {
+        result.is_nan()
+    }
+}
+
+priv fn fix_s(fpcr: u64, op: Fop, a: f32, b: f32, d: f32) -> f32 {
+    let x = bits_s(a)
+    let y = bits_s(b)
+    let z = bits_s(d)
+    let nan = is_nan_bits_s(x) || is_nan_bits_s(y)
+    match op {
+        .Sqrt => nan1_s(fpcr, a)
+        .Madd => {
+            if is_nan_bits_s(x) || is_nan_bits_s(y) || is_nan_bits_s(z) {
+                let invalid_product = (is_inf_bits_s(y) && is_zero_bits_s(z))
+                    || (is_zero_bits_s(y) && is_inf_bits_s(z))
+                if is_qnan_s(x) && invalid_product {
+                    pack_s(DEFAULT_NAN_S)
+                } else {
+                    nan3_s(fpcr, a, b, d)
+                }
+            } else {
+                pack_s(DEFAULT_NAN_S)
+            }
+        }
+        .Mulx if !nan => pack_s(((x ^ y) & SIGN_S) | bits_s(2.0f32))
+        .Recps if !nan => 2.0f32
+        .Rsqrts if !nan => {
+            let cancelled = (is_inf_bits_s(x) && is_zero_bits_s(y))
+                || (is_zero_bits_s(x) && is_inf_bits_s(y))
+            if cancelled {
+                1.5f32
+            } else {
+                rsqrts_s(a, b)
+            }
+        }
+        .Nmul => fneg_s(nan2_s(fpcr, a, b))
+        .Abd => {
+            let quieted = nan2_s(fpcr, a, b)
+            pack_s(bits_s(quieted) & ~SIGN_S)
+        }
+        _ => nan2_s(fpcr, a, b)
+    }
+}
+
+priv fn minmax_s(fpcr: u64, op: Fop, a: f32, b: f32) -> f32 {
+    let x = bits_s(a)
+    let y = bits_s(b)
+    if is_nan_bits_s(x) || is_nan_bits_s(y) {
+        if op == .Maxnm || op == .Minnm {
+            if is_qnan_s(x) && !is_nan_bits_s(y) {
+                return b
+            }
+            if is_qnan_s(y) && !is_nan_bits_s(x) {
+                return a
+            }
+        }
+        return nan2_s(fpcr, a, b)
+    }
+    if op == .Max || op == .Maxnm {
+        if a == b {
+            pack_s(x & y)
+        } else if a > b {
+            a
+        } else {
+            b
+        }
+    } else if a == b {
+        pack_s(x | y)
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+priv fn round_eval_s(
+    rmode: u32,
+    op: Fop,
+    a: f32,
+    b: f32,
+    d: f32,
+    careful_rsqrts: bool
+) -> f32 needs { os_asm.OsAsmRaw } {
+    if rmode == 0u32 {
+        if careful_rsqrts && op == .Rsqrts {
+            rsqrts_s(a, b)
+        } else {
+            fcalc_s(op, a, b, d)
+        }
+    } else {
+        let g = os_asm.MxcsrGuard.enter_rounding(rmode)
+        defer os_asm.MxcsrGuard.restore(move g)
+        let ba = barrier_f32(a)
+        let bb = barrier_f32(b)
+        let bd = barrier_f32(d)
+        let res = if careful_rsqrts && op == .Rsqrts {
+            rsqrts_s(ba, bb)
+        } else {
+            fcalc_s(op, ba, bb, bd)
+        }
+        barrier_f32(res)
+    }
+}
+
+priv fn flush_tiny_s(op: Fop, a: f32, b: f32, d: f32, result: f32) -> f32 needs { os_asm.OsAsmRaw } {
+    let bits = bits_s(result)
+    let mag = mag_s(bits)
+    if mag == 0u64 || mag > MIN_NORMAL_S {
+        return result
+    }
+    if mag < MIN_NORMAL_S {
+        return pack_s(bits & SIGN_S)
+    }
+    let toward_zero = round_eval_s(3u32, op, a, b, d, false)
+    if mag_s(bits_s(toward_zero)) < MIN_NORMAL_S {
+        pack_s(bits & SIGN_S)
+    } else {
+        result
+    }
+}
+
+priv fn slow_s(fpcr: u64, op: Fop, a_in: f32, b_in: f32, d_in: f32) -> f32 needs { os_asm.OsAsmRaw } {
+    let a = if (fpcr & FPCR_FZ) != 0u64 { flush_s(a_in) } else { a_in }
+    let b = if (fpcr & FPCR_FZ) != 0u64 { flush_s(b_in) } else { b_in }
+    let d = if (fpcr & FPCR_FZ) != 0u64 { flush_s(d_in) } else { d_in }
+    if is_minmax(op) {
+        return minmax_s(fpcr, op, a, b)
+    }
+    let rmode = fpcr_rmode(fpcr)
+    let result = round_eval_s(rmode, op, a, b, d, true)
+    if bad_s(op, result) {
+        if rmode == 0u32 {
+            result = fix_s(fpcr, op, a, b, d)
+        } else {
+            let g = os_asm.MxcsrGuard.enter_rounding(rmode)
+            defer os_asm.MxcsrGuard.restore(move g)
+            result = barrier_f32(fix_s(fpcr, op, barrier_f32(a), barrier_f32(b), barrier_f32(d)))
+        }
+    }
+    if (fpcr & FPCR_FZ) != 0u64 {
+        result = flush_tiny_s(op, a, b, d, result)
+    }
+    result
+}
+
+priv fn op_f_s(fpcr: u64, op: Fop, a: f32, b: f32, d: f32) -> f32 needs { os_asm.OsAsmRaw } {
+    if (fpcr & (FPCR_RM | FPCR_FZ)) != 0u64 {
+        return slow_s(fpcr, op, a, b, d)
+    }
+    if is_minmax(op) {
+        return minmax_s(fpcr, op, a, b)
+    }
+    let result = fcalc_s(op, a, b, d)
+    if bad_s(op, result) {
+        fix_s(fpcr, op, a, b, d)
+    } else {
+        result
+    }
+}
+
+// --- Double precision ---
+
+priv fn rsqrts_d(a: f64, b: f64) -> f64 {
+    let threshold = pack_d(MIN_NORMAL_D << 1u64)
+    if fabs_d(a) >= threshold {
+        return std.f64.fma(a * 0.5f64, b, 1.5f64)
+    }
+    if fabs_d(b) >= threshold {
+        return std.f64.fma(a, b * 0.5f64, 1.5f64)
+    }
+    std.f64.fma(a, b, 3.0f64) * 0.5f64
+}
+
+priv fn fcalc_d(op: Fop, a: f64, b: f64, d: f64) -> f64 {
+    match op {
+        .Add => a + b
+        .Sub => a - b
+        .Mul | .Mulx => a * b
+        .Nmul => fneg_d(a * b)
+        .Div => a / b
+        .Abd => fabs_d(a - b)
+        .Sqrt => a.sqrt()
+        .Madd => std.f64.fma(b, d, a)
+        .Recps => std.f64.fma(a, b, 2.0f64)
+        .Rsqrts => std.f64.fma(a, b, 3.0f64) * 0.5f64
+        _ => a
+    }
+}
+
+priv fn bad_d(op: Fop, result: f64) -> bool {
+    if op == .Rsqrts {
+        result.is_nan() || fabs_d(result).is_infinite()
+    } else {
+        result.is_nan()
+    }
+}
+
+priv fn fix_d(fpcr: u64, op: Fop, a: f64, b: f64, d: f64) -> f64 {
+    let x = bits_d(a)
+    let y = bits_d(b)
+    let z = bits_d(d)
+    let nan = is_nan_bits_d(x) || is_nan_bits_d(y)
+    match op {
+        .Sqrt => nan1_d(fpcr, a)
+        .Madd => {
+            if is_nan_bits_d(x) || is_nan_bits_d(y) || is_nan_bits_d(z) {
+                let invalid_product = (is_inf_bits_d(y) && is_zero_bits_d(z))
+                    || (is_zero_bits_d(y) && is_inf_bits_d(z))
+                if is_qnan_d(x) && invalid_product {
+                    pack_d(DEFAULT_NAN_D)
+                } else {
+                    nan3_d(fpcr, a, b, d)
+                }
+            } else {
+                pack_d(DEFAULT_NAN_D)
+            }
+        }
+        .Mulx if !nan => pack_d(((x ^ y) & SIGN_D) | bits_d(2.0f64))
+        .Recps if !nan => 2.0f64
+        .Rsqrts if !nan => {
+            let cancelled = (is_inf_bits_d(x) && is_zero_bits_d(y))
+                || (is_zero_bits_d(x) && is_inf_bits_d(y))
+            if cancelled {
+                1.5f64
+            } else {
+                rsqrts_d(a, b)
+            }
+        }
+        .Nmul => fneg_d(nan2_d(fpcr, a, b))
+        .Abd => {
+            let quieted = nan2_d(fpcr, a, b)
+            pack_d(bits_d(quieted) & ~SIGN_D)
+        }
+        _ => nan2_d(fpcr, a, b)
+    }
+}
+
+priv fn minmax_d(fpcr: u64, op: Fop, a: f64, b: f64) -> f64 {
+    let x = bits_d(a)
+    let y = bits_d(b)
+    if is_nan_bits_d(x) || is_nan_bits_d(y) {
+        if op == .Maxnm || op == .Minnm {
+            if is_qnan_d(x) && !is_nan_bits_d(y) {
+                return b
+            }
+            if is_qnan_d(y) && !is_nan_bits_d(x) {
+                return a
+            }
+        }
+        return nan2_d(fpcr, a, b)
+    }
+    if op == .Max || op == .Maxnm {
+        if a == b {
+            pack_d(x & y)
+        } else if a > b {
+            a
+        } else {
+            b
+        }
+    } else if a == b {
+        pack_d(x | y)
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+priv fn round_eval_d(
+    rmode: u32,
+    op: Fop,
+    a: f64,
+    b: f64,
+    d: f64,
+    careful_rsqrts: bool
+) -> f64 needs { os_asm.OsAsmRaw } {
+    if rmode == 0u32 {
+        if careful_rsqrts && op == .Rsqrts {
+            rsqrts_d(a, b)
+        } else {
+            fcalc_d(op, a, b, d)
+        }
+    } else {
+        let g = os_asm.MxcsrGuard.enter_rounding(rmode)
+        defer os_asm.MxcsrGuard.restore(move g)
+        let ba = barrier_f64(a)
+        let bb = barrier_f64(b)
+        let bd = barrier_f64(d)
+        let res = if careful_rsqrts && op == .Rsqrts {
+            rsqrts_d(ba, bb)
+        } else {
+            fcalc_d(op, ba, bb, bd)
+        }
+        barrier_f64(res)
+    }
+}
+
+priv fn flush_tiny_d(op: Fop, a: f64, b: f64, d: f64, result: f64) -> f64 needs { os_asm.OsAsmRaw } {
+    let bits = bits_d(result)
+    let mag = mag_d(bits)
+    if mag == 0u64 || mag > MIN_NORMAL_D {
+        return result
+    }
+    if mag < MIN_NORMAL_D {
+        return pack_d(bits & SIGN_D)
+    }
+    let toward_zero = round_eval_d(3u32, op, a, b, d, false)
+    if mag_d(bits_d(toward_zero)) < MIN_NORMAL_D {
+        pack_d(bits & SIGN_D)
+    } else {
+        result
+    }
+}
+
+priv fn slow_d(fpcr: u64, op: Fop, a_in: f64, b_in: f64, d_in: f64) -> f64 needs { os_asm.OsAsmRaw } {
+    let a = if (fpcr & FPCR_FZ) != 0u64 { flush_d(a_in) } else { a_in }
+    let b = if (fpcr & FPCR_FZ) != 0u64 { flush_d(b_in) } else { b_in }
+    let d = if (fpcr & FPCR_FZ) != 0u64 { flush_d(d_in) } else { d_in }
+    if is_minmax(op) {
+        return minmax_d(fpcr, op, a, b)
+    }
+    let rmode = fpcr_rmode(fpcr)
+    let result = round_eval_d(rmode, op, a, b, d, true)
+    if bad_d(op, result) {
+        if rmode == 0u32 {
+            result = fix_d(fpcr, op, a, b, d)
+        } else {
+            let g = os_asm.MxcsrGuard.enter_rounding(rmode)
+            defer os_asm.MxcsrGuard.restore(move g)
+            result = barrier_f64(fix_d(fpcr, op, barrier_f64(a), barrier_f64(b), barrier_f64(d)))
+        }
+    }
+    if (fpcr & FPCR_FZ) != 0u64 {
+        result = flush_tiny_d(op, a, b, d, result)
+    }
+    result
+}
+
+priv fn op_f_d(fpcr: u64, op: Fop, a: f64, b: f64, d: f64) -> f64 needs { os_asm.OsAsmRaw } {
+    if (fpcr & (FPCR_RM | FPCR_FZ)) != 0u64 {
+        return slow_d(fpcr, op, a, b, d)
+    }
+    if is_minmax(op) {
+        return minmax_d(fpcr, op, a, b)
+    }
+    let result = fcalc_d(op, a, b, d)
+    if bad_d(op, result) {
+        fix_d(fpcr, op, a, b, d)
+    } else {
+        result
+    }
+}
+
+// --- Public scalar, vector, and register entry points ---
+
+/// `op_s`. `a` is the addend for `Fop.Madd`. RECPS and RSQRTS expect `a` already negated.
+pub fn op_s(cpu: Cpu, op: Fop, a: f32, b: f32, d: f32) -> f32 needs { os_asm.OsAsmRaw } {
+    op_f_s(cpu.fpcr, op, a, b, d)
+}
+
+/// `op_d`.
+pub fn op_d(cpu: Cpu, op: Fop, a: f64, b: f64, d: f64) -> f64 needs { os_asm.OsAsmRaw } {
+    op_f_d(cpu.fpcr, op, a, b, d)
+}
+
+/// Value-only single-precision arithmetic entry for SSA cores.
+pub fn op_s_fpcr(fpcr: u64, op: Fop, a: f32, b: f32, d: f32) -> f32 needs { os_asm.OsAsmRaw } {
+    op_f_s(fpcr, op, a, b, d)
+}
+
+/// Value-only double-precision arithmetic entry.
+pub fn op_d_fpcr(fpcr: u64, op: Fop, a: f64, b: f64, d: f64) -> f64 needs { os_asm.OsAsmRaw } {
+    op_f_d(fpcr, op, a, b, d)
+}
+
+/// `vop_s`.
+pub fn vop_s(cpu: Cpu, op: Fop, a: Vf32, b: Vf32, d: Vf32) -> Vf32 needs { os_asm.OsAsmRaw } {
+    Vf32.from_lanes([
+        op_s(cpu, op, a.lanes[0], b.lanes[0], d.lanes[0]),
+        op_s(cpu, op, a.lanes[1], b.lanes[1], d.lanes[1]),
+        op_s(cpu, op, a.lanes[2], b.lanes[2], d.lanes[2]),
+        op_s(cpu, op, a.lanes[3], b.lanes[3], d.lanes[3])
+    ])
+}
+
+/// `vop_d`.
+pub fn vop_d(cpu: Cpu, op: Fop, a: Vf64, b: Vf64, d: Vf64) -> Vf64 needs { os_asm.OsAsmRaw } {
+    Vf64.from_lanes([
+        op_d(cpu, op, a.lanes[0], b.lanes[0], d.lanes[0]),
+        op_d(cpu, op, a.lanes[1], b.lanes[1], d.lanes[1])
+    ])
+}
+
+/// `fp_op_s`. The result replaces register `d`.
+pub fn fp_op_s(mut cpu: Cpu, op: Fop, d: i32, n: i32, m: i32) needs { os_asm.OsAsmRaw } {
+    let result = op_s(cpu, op, cpu.vsf32(reg_index(n)), cpu.vsf32(reg_index(m)), 0.0f32)
+    cpu.fp_set_s(reg_index(d), result)
+}
+
+/// `fp_op_d`.
+pub fn fp_op_d(mut cpu: Cpu, op: Fop, d: i32, n: i32, m: i32) needs { os_asm.OsAsmRaw } {
+    let result = op_d(cpu, op, cpu.vsf64(reg_index(n)), cpu.vsf64(reg_index(m)), 0.0f64)
+    cpu.fp_set_d(reg_index(d), result)
+}
+
+/// Sign-negation flags for scalar FMA (`FMADD`, `FMSUB`, `FNMADD`, `FNMSUB`).
+@derive(Copy, Eq, Show)
+pub struct FmaSign {
+    pub neg_a: bool
+    pub neg_n: bool
+}
+
+/// `fp_fma_s`. `sign.neg_a` negates the addend and `sign.neg_n` negates the first factor.
+pub fn fp_fma_s(
+    mut cpu: Cpu,
+    sign: FmaSign,
+    d: i32,
+    n: i32,
+    m: i32,
+    a: i32
+) needs { os_asm.OsAsmRaw } {
+    let addend = cpu.vsf32(reg_index(a))
+    let factor = cpu.vsf32(reg_index(n))
+    if sign.neg_a {
+        addend = fneg_s(addend)
+    }
+    if sign.neg_n {
+        factor = fneg_s(factor)
+    }
+    let result = op_s(cpu, .Madd, addend, factor, cpu.vsf32(reg_index(m)))
+    cpu.fp_set_s(reg_index(d), result)
+}
+
+/// `fp_fma_d`.
+pub fn fp_fma_d(
+    mut cpu: Cpu,
+    sign: FmaSign,
+    d: i32,
+    n: i32,
+    m: i32,
+    a: i32
+) needs { os_asm.OsAsmRaw } {
+    let addend = cpu.vsf64(reg_index(a))
+    let factor = cpu.vsf64(reg_index(n))
+    if sign.neg_a {
+        addend = fneg_d(addend)
+    }
+    if sign.neg_n {
+        factor = fneg_d(factor)
+    }
+    let result = op_d(cpu, .Madd, addend, factor, cpu.vsf64(reg_index(m)))
+    cpu.fp_set_d(reg_index(d), result)
+}
+
+/// `cmp_s`. NZCV for FCMP: equal `Z|C`, less `N`, greater `C`, unordered `C|V`.
+pub fn cmp_s(cpu: Cpu, a_in: f32, b_in: f32) -> u64 {
+    let a = fz_s(cpu, a_in)
+    let b = fz_s(cpu, b_in)
+    if a == b {
+        0x6000_0000u64
+    } else if a < b {
+        0x8000_0000u64
+    } else if a > b {
+        0x2000_0000u64
+    } else {
+        0x3000_0000u64
+    }
+}
+
+/// `cmp_d`.
+pub fn cmp_d(cpu: Cpu, a_in: f64, b_in: f64) -> u64 {
+    let a = fz_d(cpu, a_in)
+    let b = fz_d(cpu, b_in)
+    if a == b {
+        0x6000_0000u64
+    } else if a < b {
+        0x8000_0000u64
+    } else if a > b {
+        0x2000_0000u64
+    } else {
+        0x3000_0000u64
+    }
+}
+
+priv fn cmp_lane_s(op: i32, a_in: f32, b_in: f32) -> u32 {
+    let a = if op >= 3i32 { fabs_s(a_in) } else { a_in }
+    let b = if op >= 3i32 { fabs_s(b_in) } else { b_in }
+    let hold = if op == 0i32 {
+        a == b
+    } else if op == 1i32 || op == 3i32 {
+        a >= b
+    } else {
+        a > b
+    }
+    if hold { 0xffff_ffffu32 } else { 0u32 }
+}
+
+priv fn cmp_lane_d(op: i32, a_in: f64, b_in: f64) -> u64 {
+    let a = if op >= 3i32 { fabs_d(a_in) } else { a_in }
+    let b = if op >= 3i32 { fabs_d(b_in) } else { b_in }
+    let hold = if op == 0i32 {
+        a == b
+    } else if op == 1i32 || op == 3i32 {
+        a >= b
+    } else {
+        a > b
+    }
+    if hold { LANE_ONES_D } else { 0u64 }
+}
+
+/// `vcmp_s`. `op` 0 eq, 1 ge, 2 gt, 3 abs-ge, 4 abs-gt. True lanes are all-ones.
+pub fn vcmp_s(cpu: Cpu, op: i32, a: Vf32, b: Vf32) -> Vu32 {
+    Vu32.from_lanes([
+        cmp_lane_s(op, fz_s(cpu, a.lanes[0]), fz_s(cpu, b.lanes[0])),
+        cmp_lane_s(op, fz_s(cpu, a.lanes[1]), fz_s(cpu, b.lanes[1])),
+        cmp_lane_s(op, fz_s(cpu, a.lanes[2]), fz_s(cpu, b.lanes[2])),
+        cmp_lane_s(op, fz_s(cpu, a.lanes[3]), fz_s(cpu, b.lanes[3]))
+    ])
+}
+
+/// `vcmp_d`.
+pub fn vcmp_d(cpu: Cpu, op: i32, a: Vf64, b: Vf64) -> Vu64 {
+    Vu64.from_lanes([
+        cmp_lane_d(op, fz_d(cpu, a.lanes[0]), fz_d(cpu, b.lanes[0])),
+        cmp_lane_d(op, fz_d(cpu, a.lanes[1]), fz_d(cpu, b.lanes[1]))
+    ])
+}
+
+/// `vneg_s`.
+pub fn vneg_s(value: Vf32) -> Vf32 {
+    Vf32.from_lanes([
+        fneg_s(value.lanes[0]),
+        fneg_s(value.lanes[1]),
+        fneg_s(value.lanes[2]),
+        fneg_s(value.lanes[3])
+    ])
+}
+
+/// `vneg_d`.
+pub fn vneg_d(value: Vf64) -> Vf64 {
+    Vf64.from_lanes([
+        fneg_d(value.lanes[0]),
+        fneg_d(value.lanes[1])
+    ])
+}
+
+/// `vsplat_s`. `q == false` clears the upper two lanes.
+pub fn vsplat_s(value: Vf32, index: u64, q: bool) -> Vf32 {
+    let lane = value.lanes[index & 3u64]
+    if q {
+        Vf32.from_lanes([lane, lane, lane, lane])
+    } else {
+        Vf32.from_lanes([lane, lane, 0.0f32, 0.0f32])
+    }
+}
+
+/// `vsplat_d`. Both lanes receive the selected value.
+pub fn vsplat_d(value: Vf64, index: u64) -> Vf64 {
+    let lane = value.lanes[index & 1u64]
+    Vf64.from_lanes([lane, lane])
+}
+
+/// `sv_fred_s`. Pairwise reduction of four single lanes into the low word of `d`.
+pub fn sv_fred_s(mut cpu: Cpu, op: Fop, d: i32, n: i32) needs { os_asm.OsAsmRaw } {
+    let value = Vf32.from_vreg(vreg_get(cpu, n))
+    let low = op_s(cpu, op, value.lanes[0], value.lanes[1], 0.0f32)
+    let high = op_s(cpu, op, value.lanes[2], value.lanes[3], 0.0f32)
+    let reduced = op_s(cpu, op, low, high, 0.0f32)
+    cpu.fp_set_s(reg_index(d), reduced)
+}
+
+/// `pair_s`.
+pub fn pair_s(cpu: Cpu, op: Fop, a: f32, b: f32) -> f32 needs { os_asm.OsAsmRaw } {
+    op_s(cpu, op, a, b, 0.0f32)
+}
+
+/// `pair_d`.
+pub fn pair_d(cpu: Cpu, op: Fop, a: f64, b: f64) -> f64 needs { os_asm.OsAsmRaw } {
+    op_d(cpu, op, a, b, 0.0f64)
+}
