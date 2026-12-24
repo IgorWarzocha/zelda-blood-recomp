@@ -1,0 +1,1530 @@
+namespace shader
+
+// Complete native shader artifact binary codec, `std.compress.zstd` compressed
+// `TKNSPV03` artifact & `TKNELG02` eligibility envelopes, `TKNDIR02` source links,
+// and `linear struct ArtifactStore` backed by `bsqlite.Database` (replacing `rusqlite`
+// and `zstd-sys`).
+// Mirrors Rust `shader/src/native/{artifact_codec,artifact_store,eligibility,persistence,preparation/product_files}.rs`.
+
+pub const NATIVE_PRODUCTS_LEGACY: str = "native-products.sqlite"
+pub const NATIVE_PRODUCTS_PREFIX: str = "native-products-"
+pub const NATIVE_PRODUCTS_SUFFIX: str = ".sqlite"
+pub const KEEP_PREVIOUS_NATIVE_PRODUCTS: u64 = 1
+
+pub const MAX_ARTIFACT_BYTES: u64 = 64u64 * 1024 * 1024
+pub const MAX_ELIGIBILITY_BYTES: u64 = 4096
+
+priv const ARTIFACT_MAGIC: [u8; 8] = [84, 75, 78, 83, 80, 86, 48, 51] // "TKNSPV03"
+priv const ELIGIBILITY_MAGIC: [u8; 8] = [84, 75, 78, 69, 76, 71, 48, 50] // "TKNELG02"
+priv const SOURCE_LINK_MAGIC: [u8; 8] = [84, 75, 78, 68, 73, 82, 48, 50] // "TKNDIR02"
+pub const SPIRV_MAGIC: u32 = 0x0723_0203
+
+@derive(Copy, Eq, Show)
+pub enum ProductKind {
+    Artifact
+    Eligibility
+}
+
+pub fn ProductKind.to_i64(k: ProductKind) -> i64 {
+    match k {
+        .Artifact => 0
+        .Eligibility => 1
+    }
+}
+
+pub fn ProductKind.limit(k: ProductKind) -> u64 {
+    match k {
+        .Artifact => MAX_ARTIFACT_BYTES
+        .Eligibility => MAX_ELIGIBILITY_BYTES
+    }
+}
+
+/// Successful source analysis reduced to archive preparation eligibility.
+@derive(Copy, Eq, Show)
+pub enum ArchiveEligibility {
+    Typed
+    Compute
+    Graphics
+}
+
+// ============================================================================
+// Binary Codec Writer & Reader (`artifact_codec.rs`)
+// ============================================================================
+
+pub struct CodecReader {
+    pub pos: u64
+}
+
+pub fn CodecReader.new() -> CodecReader {
+    CodecReader { pos: 0 }
+}
+
+pub fn CodecReader.remaining(r: CodecReader, data: [u8]) -> u64 {
+    if r.pos >= data.len() { 0 } else { data.len() - r.pos }
+}
+
+pub fn CodecReader.get_u8(mut r: CodecReader, data: [u8]) -> u8 fails { Error } {
+    if r.pos >= data.len() {
+        fail Error.Codec { detail: "truncated native artifact u8" }
+    }
+    let v = data[r.pos]
+    r.pos += 1
+    v
+}
+
+pub fn CodecReader.get_bool(mut r: CodecReader, data: [u8]) -> bool fails { Error } {
+    let b = r.get_u8(data)?
+    if b == 0 {
+        false
+    } else if b == 1 {
+        true
+    } else {
+        fail Error.Codec { detail: "invalid native boolean" }
+    }
+}
+
+pub fn CodecReader.get_u32(mut r: CodecReader, data: [u8]) -> u32 fails { Error } {
+    let v = read_u32_le(data, r.pos)?
+    r.pos += 4
+    v
+}
+
+pub fn CodecReader.get_digest(mut r: CodecReader, data: [u8]) -> [u8; 32] fails { Error } {
+    if r.pos + 32 > data.len() {
+        fail Error.Codec { detail: "truncated 32-byte digest" }
+    }
+    let d = slice_to_digest(data[r.pos..r.pos + 32])?
+    r.pos += 32
+    d
+}
+
+pub fn CodecReader.get_vec_len(mut r: CodecReader, data: [u8]) -> u64 fails { Error } {
+    let n = r.get_u32(data)?.to_u64()
+    if n > r.remaining(data) {
+        fail Error.Codec { detail: "native vector extent exceeds payload" }
+    }
+    n
+}
+
+priv fn put_bool(mut out: std.bytes.Bytes, v: bool) {
+    out.push_byte(if v { 1u8 } else { 0u8 })
+}
+
+priv fn put_stage(mut out: std.bytes.Bytes, s: ampere_spirv.Stage) {
+    out.push_byte(s.native_index().to_u8())
+}
+
+priv fn get_stage(mut r: CodecReader, data: [u8]) -> ampere_spirv.Stage fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Vertex
+        1 => .TessControl
+        2 => .TessEval
+        3 => .Geometry
+        4 => .Fragment
+        5 => .Compute
+        6 => .Task
+        7 => .Mesh
+        _ => fail Error.Codec { detail: "native Stage enum tag" }
+    }
+}
+
+priv fn put_scalar(mut out: std.bytes.Bytes, s: ampere_spirv.Scalar) {
+    let tag: u8 = match s {
+        .Float => 0
+        .Sint => 1
+        .Uint => 2
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_scalar(mut r: CodecReader, data: [u8]) -> ampere_spirv.Scalar fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Float
+        1 => .Sint
+        2 => .Uint
+        _ => fail Error.Codec { detail: "native Scalar enum tag" }
+    }
+}
+
+priv fn put_control_flow(mut out: std.bytes.Bytes, c: ampere_spirv.ControlFlow) {
+    let tag: u8 = match c {
+        .Structured => 0
+        .BlockDispatch => 1
+        .InstructionDispatch => 2
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_control_flow(mut r: CodecReader, data: [u8]) -> ampere_spirv.ControlFlow fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Structured
+        1 => .BlockDispatch
+        2 => .InstructionDispatch
+        _ => fail Error.Codec { detail: "native ControlFlow enum tag" }
+    }
+}
+
+priv fn put_image_shape(mut out: std.bytes.Bytes, s: ampere_spirv.ImageShape) {
+    let tag: u8 = match s {
+        .D1 => 0
+        .D2 => 1
+        .D3 => 2
+        .Cube => 3
+        .Buffer => 4
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_image_shape(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageShape fails { Error } {
+    match r.get_u8(data)? {
+        0 => .D1
+        1 => .D2
+        2 => .D3
+        3 => .Cube
+        4 => .Buffer
+        _ => fail Error.Codec { detail: "native ImageShape enum tag" }
+    }
+}
+
+priv fn put_image_kind(mut out: std.bytes.Bytes, k: ampere_spirv.ImageKind) {
+    let tag: u8 = match k {
+        .Sampled => 0
+        .Storage => 1
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_image_kind(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageKind fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Sampled
+        1 => .Storage
+        _ => fail Error.Codec { detail: "native ImageKind enum tag" }
+    }
+}
+
+priv fn put_geometry_input(mut out: std.bytes.Bytes, g: ampere_spirv.GeometryInput) {
+    let tag: u8 = match g {
+        .Points => 0
+        .Lines => 1
+        .LinesAdjacency => 2
+        .Triangles => 3
+        .TrianglesAdjacency => 4
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_geometry_input(mut r: CodecReader, data: [u8]) -> ampere_spirv.GeometryInput fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Points
+        1 => .Lines
+        2 => .LinesAdjacency
+        3 => .Triangles
+        4 => .TrianglesAdjacency
+        _ => fail Error.Codec { detail: "native GeometryInput enum tag" }
+    }
+}
+
+priv fn put_mesh_output(mut out: std.bytes.Bytes, m: ampere_spirv.MeshOutput) {
+    let tag: u8 = match m {
+        .Points => 0
+        .Lines => 1
+        .Triangles => 2
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_mesh_output(mut r: CodecReader, data: [u8]) -> ampere_spirv.MeshOutput fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Points
+        1 => .Lines
+        2 => .Triangles
+        _ => fail Error.Codec { detail: "native MeshOutput enum tag" }
+    }
+}
+
+priv fn put_tess_domain(mut out: std.bytes.Bytes, d: ampere_spirv.TessDomain) {
+    let tag: u8 = match d {
+        .Triangles => 0
+        .Quads => 1
+        .Isolines => 2
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_tess_domain(mut r: CodecReader, data: [u8]) -> ampere_spirv.TessDomain fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Triangles
+        1 => .Quads
+        2 => .Isolines
+        _ => fail Error.Codec { detail: "native TessDomain enum tag" }
+    }
+}
+
+priv fn put_tess_spacing(mut out: std.bytes.Bytes, s: ampere_spirv.TessSpacing) {
+    let tag: u8 = match s {
+        .Equal => 0
+        .FractionalEven => 1
+        .FractionalOdd => 2
+    }
+    out.push_byte(tag)
+}
+
+priv fn get_tess_spacing(mut r: CodecReader, data: [u8]) -> ampere_spirv.TessSpacing fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Equal
+        1 => .FractionalEven
+        2 => .FractionalOdd
+        _ => fail Error.Codec { detail: "native TessSpacing enum tag" }
+    }
+}
+
+priv fn put_driver_kind(mut out: std.bytes.Bytes, k: ampere_spirv.DriverKind) {
+    match k {
+        .Compute => out.push_byte(0u8)
+        .Graphics { storage_byte } => {
+            out.push_byte(1u8)
+            out.push_u32_le(storage_byte)
+        }
+    }
+}
+
+priv fn get_driver_kind(mut r: CodecReader, data: [u8]) -> ampere_spirv.DriverKind fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Compute
+        1 => .Graphics { storage_byte: r.get_u32(data)? }
+        _ => fail Error.Codec { detail: "native driver tag" }
+    }
+}
+
+priv fn put_image_handle(mut out: std.bytes.Bytes, h: ampere_spirv.ImageHandle) {
+    match h {
+        .Constant { bank, byte } => {
+            out.push_byte(0u8)
+            out.push_byte(bank)
+            out.push_u32_le(byte)
+        }
+        .Register { index, uniform } => {
+            out.push_byte(1u8)
+            out.push_byte(index)
+            put_bool(mut out, uniform)
+        }
+    }
+}
+
+priv fn get_image_handle(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageHandle fails { Error } {
+    match r.get_u8(data)? {
+        0 => .Constant { bank: r.get_u8(data)?, byte: r.get_u32(data)? }
+        1 => .Register { index: r.get_u8(data)?, uniform: r.get_bool(data)? }
+        _ => fail Error.Codec { detail: "native image handle tag" }
+    }
+}
+
+priv fn put_constant_use(mut out: std.bytes.Bytes, c: ampere_spirv.ConstantUse) {
+    out.push_byte(c.bank)
+    out.push_u32_le(c.minimum_bytes)
+    put_bool(mut out, c.indexed)
+}
+
+priv fn get_constant_use(mut r: CodecReader, data: [u8]) -> ampere_spirv.ConstantUse fails { Error } {
+    ampere_spirv.ConstantUse {
+        bank: r.get_u8(data)?
+        minimum_bytes: r.get_u32(data)?
+        indexed: r.get_bool(data)?
+    }
+}
+
+priv fn put_io(mut out: std.bytes.Bytes, io: ampere_spirv.Io) {
+    out.push_u32_le(io.location)
+    out.push_byte(io.component)
+    put_scalar(mut out, io.scalar)
+    put_bool(mut out, io.flat)
+    put_bool(mut out, io.per_primitive)
+}
+
+priv fn get_io(mut r: CodecReader, data: [u8]) -> ampere_spirv.Io fails { Error } {
+    ampere_spirv.Io {
+        location: r.get_u32(data)?
+        component: r.get_u8(data)?
+        scalar: get_scalar(mut r, data)?
+        flat: r.get_bool(data)?
+        per_primitive: r.get_bool(data)?
+    }
+}
+
+priv fn put_image_binding(mut out: std.bytes.Bytes, b: ampere_spirv.ImageBinding) {
+    out.push_u32_le(b.binding)
+    out.push_u32_le(b.count)
+    put_image_kind(mut out, b.kind)
+    put_image_shape(mut out, b.shape)
+    put_scalar(mut out, b.component)
+    put_bool(mut out, b.arrayed)
+    put_bool(mut out, b.multisampled)
+    put_bool(mut out, b.depth)
+    out.push_u32_le(b.format)
+    out.push_u32_le(b.access)
+    out.push_u32_le(b.instructions.len().to_u32())
+    for i in 0..b.instructions.len() {
+        out.push_u32_le(b.instructions[i])
+    }
+    out.push_bytes(b.texel_swizzle)
+}
+
+priv fn get_image_binding(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageBinding fails { Error } {
+    let binding = r.get_u32(data)?
+    let count = r.get_u32(data)?
+    let kind = get_image_kind(mut r, data)?
+    let shape = get_image_shape(mut r, data)?
+    let component = get_scalar(mut r, data)?
+    let arrayed = r.get_bool(data)?
+    let multisampled = r.get_bool(data)?
+    let depth = r.get_bool(data)?
+    let format = r.get_u32(data)?
+    let access = r.get_u32(data)?
+    let inst_len = r.get_vec_len(data)?
+    let instructions: Vec<u32> = Vec.with_capacity(inst_len)
+    for _ in 0..inst_len {
+        instructions.push(r.get_u32(data)?)
+    }
+    let swizzle: [u8; 4] = [
+        r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?
+    ]
+    ampere_spirv.ImageBinding {
+        binding
+        count
+        kind
+        shape
+        component
+        arrayed
+        multisampled
+        depth
+        format
+        access
+        instructions
+        texel_swizzle: swizzle
+    }
+}
+
+priv fn put_sampler_binding(mut out: std.bytes.Bytes, s: ampere_spirv.SamplerBinding) {
+    out.push_u32_le(s.binding)
+    out.push_u32_le(s.count)
+    out.push_u32_le(s.address_modes.len().to_u32())
+    for i in 0..s.address_modes.len() {
+        out.push_bytes(s.address_modes[i])
+    }
+}
+
+priv fn get_sampler_binding(mut r: CodecReader, data: [u8]) -> ampere_spirv.SamplerBinding fails { Error } {
+    let binding = r.get_u32(data)?
+    let count = r.get_u32(data)?
+    let mlen = r.get_vec_len(data)?
+    let modes: Vec<[u8; 3]> = Vec.with_capacity(mlen)
+    for _ in 0..mlen {
+        modes.push([r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?])
+    }
+    let sampler = ampere_spirv.SamplerBinding { binding, count, address_modes: modes }
+    if !sampler.valid_policy() {
+        fail Error.Codec { detail: "native sampler policy layout" }
+    }
+    sampler
+}
+
+priv fn put_image_use(mut out: std.bytes.Bytes, u: ampere_spirv.ImageUse) {
+    out.push_u32_le(u.instruction)
+    out.push_u32_le(u.opcode)
+    put_image_handle(mut out, u.handle)
+    put_image_kind(mut out, u.kind)
+    out.push_byte(u.dimension)
+    put_bool(mut out, u.comparison)
+    out.push_u32_le(u.access)
+}
+
+priv fn get_image_use(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageUse fails { Error } {
+    ampere_spirv.ImageUse {
+        instruction: r.get_u32(data)?
+        opcode: r.get_u32(data)?
+        handle: get_image_handle(mut r, data)?
+        kind: get_image_kind(mut r, data)?
+        dimension: r.get_u8(data)?
+        comparison: r.get_bool(data)?
+        access: r.get_u32(data)?
+    }
+}
+
+priv fn put_fma_features(mut out: std.bytes.Bytes, f: ampere_spirv.FmaFeatures) {
+    put_bool(mut out, f.float16)
+    put_bool(mut out, f.float32)
+}
+
+priv fn get_fma_features(mut r: CodecReader, data: [u8]) -> ampere_spirv.FmaFeatures fails { Error } {
+    ampere_spirv.FmaFeatures {
+        float16: r.get_bool(data)?
+        float32: r.get_bool(data)?
+    }
+}
+
+priv fn put_required_features(mut out: std.bytes.Bytes, f: ampere_spirv.RequiredFeatures) {
+    put_bool(mut out, f.cooperative_matrix)
+    put_bool(mut out, f.vulkan_memory_model)
+    put_bool(mut out, f.preserved_float16)
+    put_bool(mut out, f.denorm_flush_32)
+    put_bool(mut out, f.storage8)
+    put_bool(mut out, f.storage16)
+    put_bool(mut out, f.buffer_int64_atomics)
+    put_bool(mut out, f.shared_int64_atomics)
+    put_bool(mut out, f.storage_image_read_without_format)
+    put_bool(mut out, f.storage_image_write_without_format)
+    put_bool(mut out, f.runtime_descriptor_array)
+    put_fma_features(mut out, f.shader_fma)
+}
+
+priv fn get_required_features(mut r: CodecReader, data: [u8]) -> ampere_spirv.RequiredFeatures fails { Error } {
+    let cooperative_matrix = r.get_bool(data)?
+    let vulkan_memory_model = r.get_bool(data)?
+    let preserved_float16 = r.get_bool(data)?
+    let denorm_flush_32 = r.get_bool(data)?
+    let storage8 = r.get_bool(data)?
+    let storage16 = r.get_bool(data)?
+    let buffer_int64_atomics = r.get_bool(data)?
+    let shared_int64_atomics = r.get_bool(data)?
+    let storage_image_read_without_format = r.get_bool(data)?
+    let storage_image_write_without_format = r.get_bool(data)?
+    let runtime_descriptor_array = r.get_bool(data)?
+    let shader_fma = get_fma_features(mut r, data)?
+    ampere_spirv.RequiredFeatures {
+        cooperative_matrix
+        vulkan_memory_model
+        preserved_float16
+        shader_fma
+        denorm_flush_32
+        storage8
+        storage16
+        buffer_int64_atomics
+        shared_int64_atomics
+        storage_image_read_without_format
+        storage_image_write_without_format
+        runtime_descriptor_array
+    }
+}
+
+priv fn put_interface(mut out: std.bytes.Bytes, iface: ampere_spirv.Interface) {
+    put_control_flow(mut out, iface.control_flow)
+    out.push_u32_le(iface.constants.len().to_u32())
+    for i in 0..iface.constants.len() {
+        put_constant_use(mut out, iface.constants[i])
+    }
+    put_bool(mut out, iface.first_instance_constant)
+    out.push_u32_le(iface.images.len().to_u32())
+    for i in 0..iface.images.len() {
+        put_image_binding(mut out, iface.images[i])
+    }
+    out.push_u32_le(iface.samplers.len().to_u32())
+    for i in 0..iface.samplers.len() {
+        put_sampler_binding(mut out, iface.samplers[i])
+    }
+    out.push_u32_le(iface.image_uses.len().to_u32())
+    for i in 0..iface.image_uses.len() {
+        put_image_use(mut out, iface.image_uses[i])
+    }
+    out.push_u32_le(iface.inputs.len().to_u32())
+    for i in 0..iface.inputs.len() {
+        put_io(mut out, iface.inputs[i])
+    }
+    out.push_u32_le(iface.outputs.len().to_u32())
+    for i in 0..iface.outputs.len() {
+        put_io(mut out, iface.outputs[i])
+    }
+    out.push_u32_le(iface.global_access)
+    out.push_u32_le(iface.local_bytes)
+    out.push_u32_le(iface.shared_bytes)
+    match iface.required_subgroup {
+        .Some(sg) => {
+            put_bool(mut out, true)
+            out.push_u32_le(sg)
+        }
+        .None => put_bool(mut out, false)
+    }
+    put_bool(mut out, iface.writes_shading_rate)
+    put_required_features(mut out, iface.required_features)
+}
+
+priv fn get_interface(mut r: CodecReader, data: [u8]) -> ampere_spirv.Interface fails { Error } {
+    let control_flow = get_control_flow(mut r, data)?
+    let clen = r.get_vec_len(data)?
+    let constants: Vec<ampere_spirv.ConstantUse> = Vec.with_capacity(clen)
+    for _ in 0..clen { constants.push(get_constant_use(mut r, data)?) }
+    let first_instance_constant = r.get_bool(data)?
+    let ilen = r.get_vec_len(data)?
+    let images: Vec<ampere_spirv.ImageBinding> = Vec.with_capacity(ilen)
+    for _ in 0..ilen { images.push(get_image_binding(mut r, data)?) }
+    let slen = r.get_vec_len(data)?
+    let samplers: Vec<ampere_spirv.SamplerBinding> = Vec.with_capacity(slen)
+    for _ in 0..slen { samplers.push(get_sampler_binding(mut r, data)?) }
+    let ulen = r.get_vec_len(data)?
+    let image_uses: Vec<ampere_spirv.ImageUse> = Vec.with_capacity(ulen)
+    for _ in 0..ulen { image_uses.push(get_image_use(mut r, data)?) }
+    let in_len = r.get_vec_len(data)?
+    let inputs: Vec<ampere_spirv.Io> = Vec.with_capacity(in_len)
+    for _ in 0..in_len { inputs.push(get_io(mut r, data)?) }
+    let out_len = r.get_vec_len(data)?
+    let outputs: Vec<ampere_spirv.Io> = Vec.with_capacity(out_len)
+    for _ in 0..out_len { outputs.push(get_io(mut r, data)?) }
+    let global_access = r.get_u32(data)?
+    let local_bytes = r.get_u32(data)?
+    let shared_bytes = r.get_u32(data)?
+    let required_subgroup: Option<u32> = if r.get_bool(data)? { .Some(r.get_u32(data)?) } else { .None }
+    let writes_shading_rate = r.get_bool(data)?
+    let required_features = get_required_features(mut r, data)?
+    ampere_spirv.Interface {
+        control_flow
+        constants
+        first_instance_constant
+        images
+        samplers
+        image_uses
+        inputs
+        outputs
+        global_access
+        local_bytes
+        shared_bytes
+        required_subgroup
+        writes_shading_rate
+        required_features
+    }
+}
+
+pub fn put_program_info(mut out: std.bytes.Bytes, p: ampere_spirv.ProgramInfo) {
+    put_stage(mut out, p.stage)
+    out.push_u32_le(p.local_size[0])
+    out.push_u32_le(p.local_size[1])
+    out.push_u32_le(p.local_size[2])
+    out.push_u32_le(p.local_bytes)
+    out.push_u32_le(p.shared_bytes)
+    out.push_u32_le(p.constants_offset)
+    out.push_u32_le(p.constants_bytes)
+    put_driver_kind(mut out, p.driver.kind)
+    out.push_bytes(p.driver.roots)
+    out.push_byte(p.driver.uniform_buffers)
+    out.push_byte(p.driver.storage_buffers)
+    out.push_byte(p.driver.textures)
+    out.push_byte(p.driver.images)
+    out.push_u32_le(p.fragment_mask)
+    put_bool(mut out, p.fragment_depth)
+    put_bool(mut out, p.fragment_sample_mask)
+    out.push_u32_le(p.output_topology)
+    out.push_u32_le(p.max_output_vertices)
+    out.push_u32_le(p.invocations)
+}
+
+pub fn get_program_info(mut r: CodecReader, data: [u8]) -> ampere_spirv.ProgramInfo fails { Error } {
+    let stage = get_stage(mut r, data)?
+    let local_size: [u32; 3] = [r.get_u32(data)?, r.get_u32(data)?, r.get_u32(data)?]
+    let local_bytes = r.get_u32(data)?
+    let shared_bytes = r.get_u32(data)?
+    let constants_offset = r.get_u32(data)?
+    let constants_bytes = r.get_u32(data)?
+    let dkind = get_driver_kind(mut r, data)?
+    let roots: [u8; 8] = [
+        r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?,
+        r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?
+    ]
+    let driver = ampere_spirv.DriverLayout {
+        kind: dkind
+        roots
+        uniform_buffers: r.get_u8(data)?
+        storage_buffers: r.get_u8(data)?
+        textures: r.get_u8(data)?
+        images: r.get_u8(data)?
+    }
+    let fragment_mask = r.get_u32(data)?
+    let fragment_depth = r.get_bool(data)?
+    let fragment_sample_mask = r.get_bool(data)?
+    let output_topology = r.get_u32(data)?
+    let max_output_vertices = r.get_u32(data)?
+    let invocations = r.get_u32(data)?
+    ampere_spirv.ProgramInfo {
+        stage
+        local_size
+        local_bytes
+        shared_bytes
+        constants_offset
+        constants_bytes
+        driver
+        fragment_mask
+        fragment_depth
+        fragment_sample_mask
+        output_topology
+        max_output_vertices
+        invocations
+    }
+}
+
+pub fn put_artifact(mut out: std.bytes.Bytes, a: ampere_spirv.Artifact) {
+    out.push_bytes(a.fingerprint)
+    out.push_u32_le(a.abi_version)
+    put_stage(mut out, a.stage)
+    out.push_u32_le(a.spirv.len().to_u32())
+    for i in 0..a.spirv.len() {
+        out.push_u32_le(a.spirv[i])
+    }
+    put_interface(mut out, a.interface)
+    out.push_u32_le(a.local_size[0])
+    out.push_u32_le(a.local_size[1])
+    out.push_u32_le(a.local_size[2])
+    put_program_info(mut out, a.program)
+    match a.mesh_output {
+        .Some(mo) => {
+            put_bool(mut out, true)
+            put_mesh_output(mut out, mo)
+        }
+        .None => put_bool(mut out, false)
+    }
+}
+
+pub fn get_artifact(mut r: CodecReader, data: [u8]) -> ampere_spirv.Artifact fails { Error } {
+    let fingerprint = r.get_digest(data)?
+    let abi_version = r.get_u32(data)?
+    let stage = get_stage(mut r, data)?
+    let spv_len = r.get_vec_len(data)?
+    let spirv: Vec<u32> = Vec.with_capacity(spv_len)
+    for _ in 0..spv_len {
+        spirv.push(r.get_u32(data)?)
+    }
+    let iface = get_interface(mut r, data)?
+    let local_size: [u32; 3] = [r.get_u32(data)?, r.get_u32(data)?, r.get_u32(data)?]
+    let program = get_program_info(mut r, data)?
+    let mesh_output: Option<ampere_spirv.MeshOutput> = if r.get_bool(data)? {
+        .Some(get_mesh_output(mut r, data)?)
+    } else {
+        .None
+    }
+    ampere_spirv.Artifact {
+        fingerprint
+        abi_version
+        stage
+        spirv
+        interface: iface
+        local_size
+        program
+        mesh_output
+    }
+}
+
+priv fn put_tess_eval(mut out: std.bytes.Bytes, t: ampere_spirv.TessEval) {
+    put_tess_domain(mut out, t.domain)
+    put_tess_spacing(mut out, t.spacing)
+    put_bool(mut out, t.clockwise)
+    put_bool(mut out, t.point_mode)
+}
+
+priv fn get_tess_eval(mut r: CodecReader, data: [u8]) -> ampere_spirv.TessEval fails { Error } {
+    ampere_spirv.TessEval {
+        domain: get_tess_domain(mut r, data)?
+        spacing: get_tess_spacing(mut r, data)?
+        clockwise: r.get_bool(data)?
+        point_mode: r.get_bool(data)?
+    }
+}
+
+pub fn put_specialization(mut out: std.bytes.Bytes, s: ampere_spirv.Specialization) {
+    put_bool(mut out, s.fault_capture)
+    put_bool(mut out, s.cooperative_matrix)
+    put_bool(mut out, s.dynamic_texture_offsets)
+    out.push_u32_le(s.images.len().to_u32())
+    for i in 0..s.images.len() { put_image_binding(mut out, s.images[i]) }
+    out.push_u32_le(s.samplers.len().to_u32())
+    for i in 0..s.samplers.len() { put_sampler_binding(mut out, s.samplers[i]) }
+    out.push_u32_le(s.inputs.len().to_u32())
+    for i in 0..s.inputs.len() { put_io(mut out, s.inputs[i]) }
+    out.push_u32_le(s.fragment_outputs.len().to_u32())
+    for i in 0..s.fragment_outputs.len() { put_scalar(mut out, s.fragment_outputs[i]) }
+    out.push_u32_le(s.subgroup_size)
+    match s.geometry_input {
+        .Some(gi) => {
+            put_bool(mut out, true)
+            put_geometry_input(mut out, gi)
+        }
+        .None => put_bool(mut out, false)
+    }
+    out.push_u32_le(s.patch_vertices)
+    match s.tess_eval {
+        .Some(te) => {
+            put_bool(mut out, true)
+            put_tess_eval(mut out, te)
+        }
+        .None => put_bool(mut out, false)
+    }
+    put_bool(mut out, s.preserved_float16)
+    put_bool(mut out, s.denorm_flush_32)
+    put_bool(mut out, s.runtime_sampled_images)
+    put_bool(mut out, s.vulkan_memory_model)
+    out.push_u32_le(s.readonly_constant_banks)
+    out.push_u32_le(s.qualified_constant_banks)
+    put_fma_features(mut out, s.shader_fma)
+    put_bool(mut out, s.fault_reporting)
+    put_bool(mut out, s.alpha_test)
+}
+
+pub fn get_specialization(mut r: CodecReader, data: [u8]) -> ampere_spirv.Specialization fails { Error } {
+    let fault_capture = r.get_bool(data)?
+    let cooperative_matrix = r.get_bool(data)?
+    let dynamic_texture_offsets = r.get_bool(data)?
+    let ilen = r.get_vec_len(data)?
+    let images: Vec<ampere_spirv.ImageBinding> = Vec.with_capacity(ilen)
+    for _ in 0..ilen { images.push(get_image_binding(mut r, data)?) }
+    let slen = r.get_vec_len(data)?
+    let samplers: Vec<ampere_spirv.SamplerBinding> = Vec.with_capacity(slen)
+    for _ in 0..slen { samplers.push(get_sampler_binding(mut r, data)?) }
+    let in_len = r.get_vec_len(data)?
+    let inputs: Vec<ampere_spirv.Io> = Vec.with_capacity(in_len)
+    for _ in 0..in_len { inputs.push(get_io(mut r, data)?) }
+    let f_len = r.get_vec_len(data)?
+    let fragment_outputs: Vec<ampere_spirv.Scalar> = Vec.with_capacity(f_len)
+    for _ in 0..f_len { fragment_outputs.push(get_scalar(mut r, data)?) }
+    let subgroup_size = r.get_u32(data)?
+    let geometry_input: Option<ampere_spirv.GeometryInput> = if r.get_bool(data)? {
+        .Some(get_geometry_input(mut r, data)?)
+    } else {
+        .None
+    }
+    let patch_vertices = r.get_u32(data)?
+    let tess_eval: Option<ampere_spirv.TessEval> = if r.get_bool(data)? {
+        .Some(get_tess_eval(mut r, data)?)
+    } else {
+        .None
+    }
+    let preserved_float16 = r.get_bool(data)?
+    let denorm_flush_32 = r.get_bool(data)?
+    let runtime_sampled_images = r.get_bool(data)?
+    let vulkan_memory_model = r.get_bool(data)?
+    let readonly_constant_banks = r.get_u32(data)?
+    let qualified_constant_banks = r.get_u32(data)?
+    let shader_fma = get_fma_features(mut r, data)?
+    let fault_reporting = r.get_bool(data)?
+    let alpha_test = r.get_bool(data)?
+    ampere_spirv.Specialization {
+        fault_capture
+        fault_reporting
+        cooperative_matrix
+        vulkan_memory_model
+        preserved_float16
+        shader_fma
+        denorm_flush_32
+        dynamic_texture_offsets
+        runtime_sampled_images
+        readonly_constant_banks
+        qualified_constant_banks
+        images
+        samplers
+        inputs
+        alpha_test
+        fragment_outputs
+        subgroup_size
+        geometry_input
+        patch_vertices
+        tess_eval
+    }
+}
+
+/// Read historical graphics specialization schemas `1..=10`.
+pub fn get_graphics_specialization_legacy(
+    mut r: CodecReader,
+    data: [u8],
+    schema: u8
+) -> ampere_spirv.Specialization fails { Error } {
+    if schema < 1 || schema > 10 {
+        fail Error.Codec { detail: "legacy graphics request schema $schema" }
+    }
+    let fault_capture = r.get_bool(data)?
+    let cooperative_matrix = r.get_bool(data)?
+    let dynamic_texture_offsets = r.get_bool(data)?
+    let ilen = r.get_vec_len(data)?
+    let images: Vec<ampere_spirv.ImageBinding> = Vec.with_capacity(ilen)
+    for _ in 0..ilen { images.push(get_image_binding(mut r, data)?) }
+    let slen = r.get_vec_len(data)?
+    let samplers: Vec<ampere_spirv.SamplerBinding> = Vec.with_capacity(slen)
+    for _ in 0..slen { samplers.push(get_sampler_binding(mut r, data)?) }
+    let in_len = r.get_vec_len(data)?
+    let inputs: Vec<ampere_spirv.Io> = Vec.with_capacity(in_len)
+    for _ in 0..in_len { inputs.push(get_io(mut r, data)?) }
+    let f_len = r.get_vec_len(data)?
+    let fragment_outputs: Vec<ampere_spirv.Scalar> = Vec.with_capacity(f_len)
+    for _ in 0..f_len { fragment_outputs.push(get_scalar(mut r, data)?) }
+    let subgroup_size = r.get_u32(data)?
+    let geometry_input: Option<ampere_spirv.GeometryInput> = if r.get_bool(data)? {
+        .Some(get_geometry_input(mut r, data)?)
+    } else {
+        .None
+    }
+    let patch_vertices = r.get_u32(data)?
+    let tess_eval: Option<ampere_spirv.TessEval> = if r.get_bool(data)? {
+        .Some(get_tess_eval(mut r, data)?)
+    } else {
+        .None
+    }
+    let preserved_float16 = if schema >= 2 { r.get_bool(data)? } else { false }
+    let denorm_flush_32 = if schema >= 3 { r.get_bool(data)? } else { false }
+    let runtime_sampled_images = if schema >= 4 { r.get_bool(data)? } else { false }
+    let vulkan_memory_model = if schema >= 5 { r.get_bool(data)? } else { false }
+    let readonly_constant_banks: u32 = if schema >= 6 { r.get_u32(data)? } else { 0 }
+    let qualified_constant_banks: u32 = if schema >= 9 {
+        r.get_u32(data)?
+    } else {
+        if schema >= 7 {
+            let _ = r.get_bool(data)?
+        }
+        0
+    }
+    let shader_fma = if schema >= 8 {
+        get_fma_features(mut r, data)?
+    } else {
+        ampere_spirv.FmaFeatures.none()
+    }
+    let fault_reporting = if schema >= 10 { r.get_bool(data)? } else { false }
+    ampere_spirv.Specialization {
+        fault_capture
+        fault_reporting
+        cooperative_matrix
+        vulkan_memory_model
+        preserved_float16
+        shader_fma
+        denorm_flush_32
+        dynamic_texture_offsets
+        runtime_sampled_images
+        readonly_constant_banks
+        qualified_constant_banks
+        images
+        samplers
+        inputs
+        alpha_test: false
+        fragment_outputs
+        subgroup_size
+        geometry_input
+        patch_vertices
+        tess_eval
+    }
+}
+
+// ============================================================================
+// Zstd-compressed `TKNSPV03` artifact & `TKNELG02` eligibility envelopes
+// ============================================================================
+
+/// Encode an `ampere_spirv.Artifact` into a checksummed, `std.compress.zstd`-compressed `TKNSPV03` blob.
+pub fn encode_artifact_envelope(
+    key: [u8; 32],
+    artifact: ampere_spirv.Artifact
+) -> Vec<u8> fails { Error } {
+    let payload_buf = std.bytes.Bytes.new()
+    put_artifact(mut payload_buf, artifact)
+    let payload = std.bytes.Bytes.into_vec(move payload_buf)
+    if payload.len() > MAX_ARTIFACT_BYTES {
+        fail Error.Persistence { detail: "native artifact exceeds persistence limit" }
+    }
+    // Validate full typed roundtrip against the actual compiler product.
+    let rr = CodecReader.new()
+    let decoded = get_artifact(mut rr, payload.view_of())?
+    if decoded != artifact || rr.pos != payload.len() {
+        fail Error.Codec { detail: "native artifact codec roundtrip mismatch" }
+    }
+    let compressed = std.compress.zstd.compress(payload.view_of())
+    let out = std.bytes.Bytes.with_capacity(80 + compressed.len())
+    out.push_bytes(ARTIFACT_MAGIC)
+    out.push_bytes(key)
+    out.push_u64_le(payload.len())
+    out.push_bytes(compressed.view_of())
+    let cs = std.crypto.sha256(out.view_of())
+    out.push_bytes(cs)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decode and validate a `TKNSPV03` zstd-compressed artifact envelope against `key` and `expected_program`.
+pub fn decode_artifact_envelope(
+    bytes: [u8],
+    key: [u8; 32],
+    expected_program: ampere_spirv.ProgramInfo
+) -> Option<ampere_spirv.Artifact> fails { Error } {
+    if bytes.len() < 80
+        || bytes.len() > MAX_ARTIFACT_BYTES
+        || !bytes_eq(bytes[0..8], ARTIFACT_MAGIC)
+        || !bytes_eq(bytes[8..40], key)
+    {
+        fail Error.Persistence { detail: "native artifact header/key mismatch" }
+    }
+    let end = bytes.len() - 32
+    let actual_cs = std.crypto.sha256(bytes[0..end])
+    let stored_cs = slice_to_digest(bytes[end..bytes.len()])?
+    if !digest_eq(actual_cs, stored_cs) {
+        fail Error.Persistence { detail: "native artifact checksum mismatch" }
+    }
+    let declared = read_u64_le(bytes, 40)?
+    if declared > MAX_ARTIFACT_BYTES {
+        fail Error.Persistence { detail: "native artifact decompression limit" }
+    }
+    let payload = try {
+        std.compress.zstd.decompress(bytes[48..end], declared)?
+    } catch {
+        e => fail from_zstd_error(e, "native artifact zstd decompress")
+    }
+    if payload.len() != declared {
+        fail Error.Persistence { detail: "native artifact payload size mismatch" }
+    }
+    let r = CodecReader.new()
+    let parsed: Option<ampere_spirv.Artifact> = try {
+        .Some(get_artifact(mut r, payload.view_of())?)
+    } catch {
+        _ => .None
+    }
+    let .Some(artifact) = parsed else {
+        // Older product shape -> cache miss so caller recompiles.
+        return .None
+    }
+    if r.pos != payload.len()
+        || artifact.abi_version != ampere_spirv.ABI_VERSION
+        || artifact.program != expected_program
+        || artifact.stage != artifact.program.stage
+        || artifact.local_size != artifact.program.local_size
+        || artifact.spirv.len() < 5
+        || artifact.spirv[0] != SPIRV_MAGIC
+    {
+        fail Error.Persistence { detail: "native artifact complete interface/program mismatch" }
+    }
+    let content_fp = ampere_spirv.artifact_fingerprint(artifact.spirv.view_of(), artifact.stage)
+    if !digest_eq(content_fp, artifact.fingerprint) {
+        fail Error.Persistence { detail: "native artifact SPIR-V fingerprint mismatch" }
+    }
+    .Some(artifact)
+}
+
+pub fn eligibility_key(source_identity: [u8; 32]) -> [u8; 32] {
+    let store_id = eligibility_store_identity()
+    let buf = std.bytes.Bytes.with_capacity(8 + store_id.len() + 32)
+    buf.push_bytes(ELIGIBILITY_MAGIC)
+    buf.push_str(store_id)
+    buf.push_bytes(source_identity)
+    std.crypto.sha256(buf.view_of())
+}
+
+pub fn encode_eligibility_envelope(
+    key: [u8; 32],
+    program: ampere_spirv.ProgramInfo,
+    eligibility: ArchiveEligibility
+) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_bytes(ELIGIBILITY_MAGIC)
+    out.push_bytes(key)
+    put_program_info(mut out, program)
+    let tag: u8 = match eligibility {
+        .Typed => 0
+        .Compute => 1
+        .Graphics => 2
+    }
+    out.push_byte(tag)
+    let cs = std.crypto.sha256(out.view_of())
+    out.push_bytes(cs)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_eligibility_envelope(
+    bytes: [u8],
+    key: [u8; 32],
+    expected_program: ampere_spirv.ProgramInfo
+) -> ArchiveEligibility fails { Error } {
+    if bytes.len() < 73
+        || bytes.len() > MAX_ELIGIBILITY_BYTES
+        || !bytes_eq(bytes[0..8], ELIGIBILITY_MAGIC)
+        || !bytes_eq(bytes[8..40], key)
+    {
+        fail Error.Persistence { detail: "native eligibility header/key/extent mismatch" }
+    }
+    let end = bytes.len() - 32
+    let actual_cs = std.crypto.sha256(bytes[0..end])
+    let stored_cs = slice_to_digest(bytes[end..bytes.len()])?
+    if !digest_eq(actual_cs, stored_cs) {
+        fail Error.Persistence { detail: "native eligibility checksum mismatch" }
+    }
+    let body = bytes[40..end]
+    let r = CodecReader.new()
+    let program = get_program_info(mut r, body)?
+    if program != expected_program {
+        fail Error.Persistence { detail: "native eligibility program mismatch" }
+    }
+    if r.remaining(body) != 1 {
+        fail Error.Persistence { detail: "native eligibility trailing bytes mismatch" }
+    }
+    let tag = r.get_u8(body)?
+    if tag == 0 {
+        .Typed
+    } else if tag == 1 && program.stage == .Compute {
+        .Compute
+    } else if tag == 2 && (program.stage == .Vertex
+        || program.stage == .Fragment
+        || program.stage == .Task
+        || program.stage == .Mesh)
+    {
+        .Graphics
+    } else {
+        fail Error.Persistence { detail: "native eligibility classification mismatch" }
+    }
+}
+
+// ============================================================================
+// `TKNDIR02` native source link persistence (`shader/src/native/persistence.rs`)
+// ============================================================================
+
+pub fn encode_source_link(
+    source_id: [u8; 32],
+    original_id: [u8; 32],
+    task_id: [u8; 32]
+) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(136)
+    out.push_bytes(SOURCE_LINK_MAGIC)
+    out.push_bytes(source_id)
+    out.push_bytes(original_id)
+    out.push_bytes(task_id)
+    let cs = std.crypto.sha256(out.view_of())
+    out.push_bytes(cs)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_source_link(bytes: [u8], expected_source: [u8; 32]) -> ([u8; 32], [u8; 32]) fails { Error } {
+    if bytes.len() != 136
+        || !bytes_eq(bytes[0..8], SOURCE_LINK_MAGIC)
+        || !bytes_eq(bytes[8..40], expected_source)
+    {
+        fail Error.Persistence { detail: "native source link header/identity mismatch" }
+    }
+    let actual_cs = std.crypto.sha256(bytes[0..104])
+    let stored_cs = slice_to_digest(bytes[104..136])?
+    if !digest_eq(actual_cs, stored_cs) {
+        fail Error.Persistence { detail: "native source link checksum mismatch" }
+    }
+    let original = slice_to_digest(bytes[40..72])?
+    let task = slice_to_digest(bytes[72..104])?
+    (original, task)
+}
+
+pub fn source_link_path(root: str, identity: [u8; 32]) -> str {
+    let h = hex_encode(identity)
+    std.path.join(std.path.join(root, "native-direct"), "$h.origin")
+}
+
+pub fn read_source_link(root: str, identity: [u8; 32]) -> ([u8; 32], [u8; 32]) needs { std.sys.Fs } fails { Error } {
+    let bytes = read_bounded_file(source_link_path(root, identity), 256)?
+    decode_source_link(bytes.view_of(), identity)?
+}
+
+// ============================================================================
+// Compiler-versioned product database paths & `linear struct ArtifactStore`
+// ============================================================================
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        e => fail from_io_error(e, "stat native product")
+    }
+}
+
+/// Filename of the compiler-versioned native product store for `mode` (16 hex chars).
+pub fn native_products_filename_for_mode(mode: OptimizerMode) -> str {
+    let id = compiler_identity_for_mode(mode)
+    let tag = if id.len() >= 16 { id[0..16].clone() } else { id }
+    "$NATIVE_PRODUCTS_PREFIX$tag$NATIVE_PRODUCTS_SUFFIX"
+}
+
+pub fn native_products_filename() -> str {
+    native_products_filename_for_mode(.Direct)
+}
+
+/// Active native product database path under `root`. Prefers current compiler-versioned
+/// file when present; falls back to legacy unversioned `native-products.sqlite`.
+pub fn native_products_path_for_mode(root: str, mode: OptimizerMode) -> str needs { std.sys.Fs } fails { Error } {
+    let versioned = std.path.join(root, native_products_filename_for_mode(mode))
+    if path_exists(versioned)? {
+        return versioned
+    }
+    let legacy = std.path.join(root, NATIVE_PRODUCTS_LEGACY)
+    if path_exists(legacy)? {
+        return legacy
+    }
+    versioned
+}
+
+pub fn native_products_path(root: str) -> str needs { std.sys.Fs } fails { Error } {
+    native_products_path_for_mode(root, .Direct)?
+}
+
+pub fn artifact_loose_path(root: str, key: [u8; 32]) -> str {
+    let h = hex_encode(key)
+    std.path.join(std.path.join(root, "native-artifacts"), "$h.spv-cache")
+}
+
+pub fn eligibility_loose_path(root: str, key: [u8; 32]) -> str {
+    let h = hex_encode(key)
+    std.path.join(std.path.join(root, "native-eligibility"), "$h.eligibility")
+}
+
+/// Linear persistent shader artifact & eligibility store backed by Blood's native `bsqlite.Database`.
+/// Replaces Rust `rusqlite` and `zstd-sys` completely.
+/// Must be explicitly closed via `ArtifactStore.close(move store)`.
+pub linear struct ArtifactStore {
+    priv db: bsqlite.Database
+    pub root: str
+    pub path: str
+    pub read_only: bool
+}
+
+priv fn init_artifact_store_schema(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails { Error } {
+    try {
+        let _ = db.exec(
+            "CREATE TABLE IF NOT EXISTS products (
+                kind INTEGER NOT NULL,
+                digest BLOB NOT NULL,
+                payload BLOB NOT NULL,
+                PRIMARY KEY (kind, digest)
+            );"
+        )?
+    } catch {
+        e => fail from_bsqlite_error(e, "init native product schema")
+    }
+}
+
+/// Open (or create) a read-write `ArtifactStore` at `db_path` under `root`.
+pub fn ArtifactStore.open_rw_at(root: str, db_path: str) -> ArtifactStore needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.make_dir_all(root)?
+    } catch {
+        e => fail from_io_error(e, "create artifact store dir")
+    }
+    let db = try {
+        bsqlite.Database.open_rw(db_path)?
+    } catch {
+        e => fail from_bsqlite_error(e, "open artifact store rw")
+    }
+    try {
+        init_artifact_store_schema(mut db)?
+    } catch {
+        e => {
+            db.close()
+            fail e
+        }
+    }
+    ArtifactStore {
+        db: move db
+        root: root.clone()
+        path: db_path.clone()
+        read_only: false
+    }
+}
+
+/// Open (or create) the compiler-versioned read-write `ArtifactStore` under `root`.
+pub fn ArtifactStore.open_rw(root: str, mode: OptimizerMode) -> ArtifactStore needs { std.sys.Fs } fails { Error } {
+    let db_path = native_products_path_for_mode(root, mode)?
+    ArtifactStore.open_rw_at(root, db_path)?
+}
+
+/// Open an existing `ArtifactStore` in read-only mode.
+pub fn ArtifactStore.open_ro(root: str, mode: OptimizerMode) -> Option<ArtifactStore> needs { std.sys.Fs } fails { Error } {
+    let db_path = native_products_path_for_mode(root, mode)?
+    let stat_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(db_path)?)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        e => fail from_io_error(e, "stat artifact store")
+    }
+    let .Some(st) = stat_opt else {
+        return .None
+    }
+    if st.kind != .File {
+        fail Error.Persistence { detail: "native product backing is not a regular file" }
+    }
+    let db = try {
+        bsqlite.Database.open(db_path)?
+    } catch {
+        e => fail from_bsqlite_error(e, "open artifact store ro")
+    }
+    .Some(ArtifactStore {
+        db: move db
+        root: root.clone()
+        path: db_path
+        read_only: true
+    })
+}
+
+/// Raw product lookup (loose override file takes precedence over `bsqlite` row).
+pub fn ArtifactStore.load_product_bytes(
+    mut store: ArtifactStore,
+    kind: ProductKind,
+    key: [u8; 32]
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Error } {
+    let loose = match kind {
+        .Artifact => artifact_loose_path(store.root, key)
+        .Eligibility => eligibility_loose_path(store.root, key)
+    }
+    if read_bounded_file_optional(loose, kind.limit())? is .Some(bytes) {
+        return .Some(bytes)
+    }
+    let rows = try {
+        store.db.query_params(
+            "SELECT payload FROM products WHERE kind = ?1 AND digest = ?2",
+            [bsqlite.OwnedVal.Int(kind.to_i64()), bsqlite.OwnedVal.blob(key)]
+        )?
+    } catch {
+        e => fail from_bsqlite_error(e, "load product bytes")
+    }
+    if rows.is_empty() {
+        return .None
+    }
+    let .Some(cell) = rows.cell(0, 0) else { return .None }
+    let .Some(blob) = cell.as_blob() else { return .None }
+    if blob.len() > kind.limit() {
+        fail Error.Persistence { detail: "stored product exceeds persistence limit" }
+    }
+    .Some(copy_slice(blob))
+}
+
+/// Transactionally insert or update a product blob; replacing an existing differing row
+/// revokes `archive-stage-pass.receipt` first.
+pub fn ArtifactStore.save_product_bytes(
+    mut store: ArtifactStore,
+    kind: ProductKind,
+    key: [u8; 32],
+    payload: [u8]
+) -> () needs { std.sys.Fs } fails { Error } {
+    if payload.len() > kind.limit() {
+        fail Error.Persistence { detail: "native product exceeds persistence limit" }
+    }
+    let loose = match kind {
+        .Artifact => artifact_loose_path(store.root, key)
+        .Eligibility => eligibility_loose_path(store.root, key)
+    }
+    if store.read_only || path_exists(loose)? {
+        if store.read_only {
+            fail Error.Persistence { detail: "cannot write to read-only artifact store" }
+        }
+        publish_stage_product(store.root, loose, payload)?
+        return ()
+    }
+    let existing = try {
+        store.db.query_params(
+            "SELECT payload FROM products WHERE kind = ?1 AND digest = ?2",
+            [bsqlite.OwnedVal.Int(kind.to_i64()), bsqlite.OwnedVal.blob(key)]
+        )?
+    } catch {
+        e => fail from_bsqlite_error(e, "check existing product")
+    }
+    let replaced = false
+    if !existing.is_empty() {
+        if existing.cell(0, 0) is .Some(cell) {
+            if cell.as_blob() is .Some(old) {
+                if bytes_eq(old, payload) {
+                    return ()
+                }
+                replaced = true
+            }
+        }
+    }
+    if replaced {
+        invalidate_stage_pass(store.root)?
+    }
+    try {
+        store.db.transaction_immediate { mut db =>
+            if replaced {
+                let _ = db.exec_params(
+                    "UPDATE products SET payload = ?3 WHERE kind = ?1 AND digest = ?2",
+                    [
+                        bsqlite.OwnedVal.Int(kind.to_i64()),
+                        bsqlite.OwnedVal.blob(key),
+                        bsqlite.OwnedVal.blob(payload)
+                    ]
+                )?
+            } else {
+                let _ = db.exec_params(
+                    "INSERT INTO products (kind, digest, payload) VALUES (?1, ?2, ?3)",
+                    [
+                        bsqlite.OwnedVal.Int(kind.to_i64()),
+                        bsqlite.OwnedVal.blob(key),
+                        bsqlite.OwnedVal.blob(payload)
+                    ]
+                )?
+            }
+        }?
+    } catch {
+        e => fail from_bsqlite_error(e, "save product bytes")
+    }
+}
+
+/// Delete a product row by `(kind, key)` (returns true if a row was removed).
+pub fn ArtifactStore.delete_product(
+    mut store: ArtifactStore,
+    kind: ProductKind,
+    key: [u8; 32]
+) -> bool needs { std.sys.Fs } fails { Error } {
+    if store.read_only {
+        fail Error.Persistence { detail: "cannot delete from read-only artifact store" }
+    }
+    let changed = try {
+        store.db.exec_params(
+            "DELETE FROM products WHERE kind = ?1 AND digest = ?2",
+            [bsqlite.OwnedVal.Int(kind.to_i64()), bsqlite.OwnedVal.blob(key)]
+        )?
+    } catch {
+        e => fail from_bsqlite_error(e, "delete product")
+    }
+    changed > 0
+}
+
+/// Count persisted rows of `kind` in the store.
+pub fn ArtifactStore.count_products(
+    mut store: ArtifactStore,
+    kind: ProductKind
+) -> u64 needs { std.sys.Fs } fails { Error } {
+    let rows = try {
+        store.db.query_params(
+            "SELECT COUNT(*) FROM products WHERE kind = ?1",
+            [bsqlite.OwnedVal.Int(kind.to_i64())]
+        )?
+    } catch {
+        e => fail from_bsqlite_error(e, "count products")
+    }
+    if rows.is_empty() { return 0 }
+    let .Some(cell) = rows.cell(0, 0) else { return 0 }
+    let .Some(n) = cell.as_i64() else { return 0 }
+    if n < 0 { 0 } else { n.to_u64() }
+}
+
+/// Persist a zstd-compressed `ampere_spirv.Artifact` under `key`.
+pub fn ArtifactStore.save_artifact(
+    mut store: ArtifactStore,
+    key: [u8; 32],
+    artifact: ampere_spirv.Artifact
+) -> () needs { std.sys.Fs } fails { Error } {
+    let bytes = encode_artifact_envelope(key, artifact)?
+    store.save_product_bytes(.Artifact, key, bytes.view_of())?
+}
+
+/// Load, decompress (`std.compress.zstd`), and verify an `ampere_spirv.Artifact`.
+pub fn ArtifactStore.load_artifact(
+    mut store: ArtifactStore,
+    key: [u8; 32],
+    expected_program: ampere_spirv.ProgramInfo
+) -> Option<ampere_spirv.Artifact> needs { std.sys.Fs } fails { Error } {
+    let .Some(raw) = store.load_product_bytes(.Artifact, key)? else {
+        return .None
+    }
+    decode_artifact_envelope(raw.view_of(), key, expected_program)?
+}
+
+/// Persist an `ArchiveEligibility` receipt under `key`.
+pub fn ArtifactStore.save_eligibility(
+    mut store: ArtifactStore,
+    key: [u8; 32],
+    program: ampere_spirv.ProgramInfo,
+    eligibility: ArchiveEligibility
+) -> () needs { std.sys.Fs } fails { Error } {
+    let bytes = encode_eligibility_envelope(key, program, eligibility)
+    store.save_product_bytes(.Eligibility, key, bytes.view_of())?
+}
+
+/// Load and verify an `ArchiveEligibility` receipt.
+pub fn ArtifactStore.load_eligibility(
+    mut store: ArtifactStore,
+    key: [u8; 32],
+    expected_program: ampere_spirv.ProgramInfo
+) -> Option<ArchiveEligibility> needs { std.sys.Fs } fails { Error } {
+    let .Some(raw) = store.load_product_bytes(.Eligibility, key)? else {
+        return .None
+    }
+    .Some(decode_eligibility_envelope(raw.view_of(), key, expected_program)?)
+}
+
+/// Close the underlying `bsqlite.Database`, consuming the linear handle.
+pub fn ArtifactStore.close(move store: ArtifactStore) needs { std.sys.Fs } {
+    let ArtifactStore { db, .. } = move store
+    db.close()
+}
+
+/// Keep the active compiler store plus at most `KEEP_PREVIOUS_NATIVE_PRODUCTS`
+/// most recently modified older store; unlink superseded stores and sidecars.
+pub fn prune_old_native_products(root: str, active_name: str) -> u64 needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(root)?
+    } catch {
+        std.sys.IoError { .. } => return 0
+    }
+    let others: Vec<(i64, str)> = Vec.new()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.name == active_name || e.kind != .File {
+            continue
+        }
+        let is_store = e.name == NATIVE_PRODUCTS_LEGACY
+            || (e.name.starts_with(NATIVE_PRODUCTS_PREFIX) && e.name.ends_with(NATIVE_PRODUCTS_SUFFIX))
+        if !is_store {
+            continue
+        }
+        let mtime_ns: i64 = try {
+            std.sys.Fs.lstat(std.path.join(root, e.name))?.modified.ns
+        } catch {
+            std.sys.IoError { .. } => continue
+        }
+        others.push((mtime_ns, e.name.clone()))
+    }
+    if others.len() <= KEEP_PREVIOUS_NATIVE_PRODUCTS {
+        return 0
+    }
+    // Sort newest first so we keep the most recent previous stores.
+    others.sort_by { a, b =>
+        if a.0 > b.0 { .Less }
+        else if a.0 < b.0 { .Greater }
+        else if a.1 < b.1 { .Less }
+        else if a.1 > b.1 { .Greater }
+        else { .Equal }
+    }
+    let removed: u64 = 0
+    let suffixes: [str; 3] = ["", "-wal", "-shm"]
+    for i in KEEP_PREVIOUS_NATIVE_PRODUCTS..others.len() {
+        let old_name = others[i].1
+        for s in 0..3 {
+            let candidate = std.path.join(root, "$old_name${suffixes[s]}")
+            let did_remove = try {
+                std.sys.Fs.remove(candidate)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if did_remove && s == 0 {
+                removed += 1
+            }
+        }
+    }
+    removed
+}
+
+/// Ensure the compiler-versioned native product database exists and prune superseded stores.
+pub fn initialize_native_products_for_mode(root: str, mode: OptimizerMode) -> () needs { std.sys.Fs } fails { Error } {
+    let active_name = native_products_filename_for_mode(mode)
+    let target = std.path.join(root, active_name)
+    if !path_exists(target)? {
+        let store = ArtifactStore.open_rw_at(root, target)?
+        store.close()
+    }
+    let _ = prune_old_native_products(root, active_name)
+}
+
+pub fn initialize_native_products(root: str) -> () needs { std.sys.Fs } fails { Error } {
+    initialize_native_products_for_mode(root, .Direct)?
+}
+
+/// Seal the native product database before publishing a full stage pass receipt.
+pub fn seal_native_products_for_mode(root: str, mode: OptimizerMode) -> () needs { std.sys.Fs } fails { Error } {
+    let db_path = native_products_path_for_mode(root, mode)?
+    if !path_exists(db_path)? {
+        return ()
+    }
+    let store = ArtifactStore.open_rw_at(root, db_path)?
+    store.close()
+}
+
+pub fn seal_native_products(root: str) -> () needs { std.sys.Fs } fails { Error } {
+    seal_native_products_for_mode(root, .Direct)?
+}

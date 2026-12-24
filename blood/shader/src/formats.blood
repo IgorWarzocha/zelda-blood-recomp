@@ -1,0 +1,65 @@
+namespace shader
+
+// Captured descriptor format numbers retained by the native metadata ABI.
+// Mirrors Rust `shader/src/formats.rs`.
+
+pub const FMT_COUNT: u64 = 40
+
+pub fn format_name(code: u8) -> str {
+    match code {
+        0 => ""
+        1 => "R8Unorm"
+        2 => "R8Snorm"
+        3 => "R8Uint"
+        4 => "R8Sint"
+        5 => "R16Float"
+        6 => "R16Unorm"
+        7 => "R16Snorm"
+        8 => "R16Uint"
+        9 => "R16Sint"
+        10 => "R32Float"
+        11 => "R32Uint"
+        12 => "R32Sint"
+        13 => "R8G8Unorm"
+        14 => "R8G8Snorm"
+        15 => "R8G8Uint"
+        16 => "R8G8Sint"
+        17 => "R16G16Float"
+        18 => "R16G16Unorm"
+        19 => "R16G16Snorm"
+        20 => "R16G16Uint"
+        21 => "R16G16Sint"
+        22 => "R32G32Float"
+        23 => "R32G32Uint"
+        24 => "R32G32Sint"
+        25 => "R8G8B8A8Unorm"
+        26 => "R8G8B8A8Snorm"
+        27 => "R8G8B8A8Uint"
+        28 => "R8G8B8A8Sint"
+        29 => "R16G16B16A16Float"
+        30 => "R16G16B16A16Unorm"
+        31 => "R16G16B16A16Snorm"
+        32 => "R16G16B16A16Uint"
+        33 => "R16G16B16A16Sint"
+        34 => "R32G32B32A32Float"
+        35 => "R32G32B32A32Uint"
+        36 => "R32G32B32A32Sint"
+        37 => "R10G10B10A2Unorm"
+        38 => "R10G10B10A2Uint"
+        39 => "R11G11B10Float"
+        _ => ""
+    }
+}
+
+/// Numeric sampled component type emitted by the native translator.
+/// Unknown format is floating point, matching its TextureFormat contract.
+pub fn sampled_class_for_format(code: u8) -> SampleClass {
+    let name = format_name(code)
+    if name.ends_with("Uint") {
+        .Uint
+    } else if name.ends_with("Sint") {
+        .Sint
+    } else {
+        .Float
+    }
+}

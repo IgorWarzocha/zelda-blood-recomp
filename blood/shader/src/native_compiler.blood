@@ -1,0 +1,2469 @@
+namespace shader
+
+// Native Ampere source owner, scene postprocess contracts, compute & graphics requests,
+// vertex candidate analysis, optimizer policy, specialization canonicalization,
+// bounded in-memory + `bsqlite` ArtifactStore compiler, and analysis queue.
+// Mirrors Rust `shader/src/{scene,compute_requests,native}.rs` and
+// `shader/src/native/{cache,lowering,optimizer,prepared,scene,preparation/*}.rs`.
+
+// ============================================================================
+// Scene postprocess stage contracts (`shader/src/native/scene.rs` & `scene.rs`)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum ScenePostprocessStage {
+    Composite
+    TileClassify
+    TileResolve
+    Pack
+    Neural
+}
+
+@derive(Eq)
+pub struct SceneParameters {
+    pub words: Vec<(u64, u32)>
+    pub groups: Option<[u32; 3]>
+}
+
+priv fn is_composite_prologue(code: [u8]) -> bool {
+    if code.len() < 0x100 || code.len() > 0x1800 {
+        return false
+    }
+    let expected_ops: [u64; 8] = [0x326, 0x326, 0x326, 0x308, 0x220, 0x220, 0xb60, 0xb60]
+    for i in 0..8 {
+        let at = 0x80 + i * 16
+        let lo = try { read_u64_le(code, at)? } catch { _ => return false }
+        let hi = try { read_u64_le(code, at + 8)? } catch { _ => return false }
+        if (lo & 0xfff) != expected_ops[i] {
+            return false
+        }
+        if i < 3 && (hi & 0xff) != (0x1f + i) {
+            return false
+        }
+    }
+    is_tex2d_fetch(code, 6, 0x28) && is_tex2d_fetch(code, 7, 0x20)
+}
+
+priv fn is_tex2d_fetch(code: [u8], idx: u64, want_off: u64) -> bool {
+    let at = 0x80 + idx * 16
+    let lo = try { read_u64_le(code, at)? } catch { _ => return false }
+    let hi = try { read_u64_le(code, at + 8)? } catch { _ => return false }
+    let dim = (lo >> 61) & 0x7
+    let lod = (hi >> 23) & 0x7
+    let off = (lo >> 38) & 0xffff
+    dim == 1 && lod == 0 && off == want_off
+}
+
+priv fn div_ceil_u32(a: u32, b: u32) -> u32 {
+    if b == 0 { 0 } else { (a + b - 1) / b }
+}
+
+priv fn f32_to_bits(v: f32) -> u32 {
+    v.to_bits()
+}
+
+priv fn scene_expect_word(driver: [u8], at: u64, expected: u32) -> () fails { Error } {
+    let actual = read_u32_le(driver, at)?
+    if actual != expected {
+        fail Error.InvalidInput { detail: "scene root C0+$at mismatch: $actual != $expected" }
+    }
+}
+
+priv fn scene_model_k(input_h: u32, output_h: u32, ay: u32, u: u32, quarter: u32) -> Option<u32> {
+    if u == 0 {
+        return .None
+    }
+    let num_u64 = output_h.to_u64() * ay.to_u64()
+    if num_u64 == 0 || num_u64 > 0xffff_ffff {
+        return .None
+    }
+    let numerator = num_u64.to_u32()
+    let first_ceil = ((numerator - 1).to_u64() + u.to_u64()) / u.to_u64()
+    if first_ceil > input_h.to_u64() {
+        return .None
+    }
+    let k: u32 = 0
+    loop {
+        let sub = k.to_u64() * quarter.to_u64()
+        if sub >= u.to_u64() {
+            return .None
+        }
+        let denom = u - sub.to_u32()
+        let c = ((numerator - 1).to_u64() + denom.to_u64()) / denom.to_u64()
+        if c >= input_h.to_u64() {
+            return .Some(k)
+        }
+        if quarter == 0 {
+            return .None
+        }
+        k += 1
+    }
+}
+
+priv fn scene_model_tiles(q: [u32; 2], u: [u32; 2], k: u32) -> Option<Vec<(u64, u32)>> {
+    let words: Vec<(u64, u32)> = Vec.with_capacity(6)
+    for axis in 0..2 {
+        let sub = (q[axis] >> 2).to_u64() * k.to_u64()
+        if sub >= u[axis].to_u64() {
+            return .None
+        }
+        let stride = u[axis] - sub.to_u32()
+        if stride == 0 {
+            return .None
+        }
+        words.push((0x58 + axis * 4, stride))
+        let scale: f32 = u[axis].to_f32() / stride.to_f32()
+        words.push((0x60 + axis * 4, f32_to_bits(scale)))
+        let bias: f32 = scale * 0.5f32 - 0.5f32
+        words.push((0x68 + axis * 4, f32_to_bits(bias)))
+    }
+    .Some(words)
+}
+
+priv fn scene_neural_words(extent: [u32; 2], n: u32, m: u32) -> Vec<(u64, u32)> {
+    let words: Vec<(u64, u32)> = Vec.with_capacity(10)
+    for axis in 0..2 {
+        let size = extent[axis].to_f32()
+        let valid = (extent[axis] - 1).to_f32()
+        let ratio = valid / size
+        let nf = n.to_f32()
+        let mf = m.to_f32()
+        words.push((0x30 + axis * 4, f32_to_bits(1.0f32 / size)))
+        words.push((0x38 + axis * 4, f32_to_bits(nf / (size * mf))))
+        words.push((0x40 + axis * 4, f32_to_bits(nf / (valid * mf))))
+        words.push((0x48 + axis * 4, f32_to_bits(ratio)))
+        words.push((0x50 + axis * 4, f32_to_bits(0.5f32 / size)))
+    }
+    words
+}
+
+/// Compute runtime-qualified C0 root overlays for the high-resolution scene domain.
+pub fn scene_parameters(
+    stage: ScenePostprocessStage,
+    driver: [u8],
+    old_input: [u32; 2],
+    new_input: [u32; 2],
+    output: [u32; 2],
+    original_groups: [u32; 3]
+) -> SceneParameters fails { Error } {
+    let dims: [u32; 6] = [old_input[0], old_input[1], new_input[0], new_input[1], output[0], output[1]]
+    for i in 0..6 {
+        if dims[i] < 2 || dims[i] > 65535 {
+            fail Error.InvalidInput { detail: "scene root domain must be within 2..=65535" }
+        }
+    }
+    let words: Vec<(u64, u32)> = Vec.new()
+    match stage {
+        .Composite => fail Error.InvalidInput { detail: "fragment composite has no compute root overlay" }
+        .TileClassify => {
+            scene_expect_word(driver, 0x60, 0)?
+            scene_expect_word(driver, 0x64, 0)?
+            scene_expect_word(driver, 0x70, 0)?
+            scene_expect_word(driver, 0x74, 0)?
+            for axis in 0..2 {
+                scene_expect_word(driver, 0x68 + axis * 4, old_input[axis] - 1)?
+                words.push((0x68 + axis * 4, new_input[axis] - 1))
+                scene_expect_word(driver, 0x10 + axis * 4, f32_to_bits(1.0f32 / old_input[axis].to_f32()))?
+                words.push((0x10 + axis * 4, f32_to_bits(1.0f32 / new_input[axis].to_f32())))
+            }
+            SceneParameters {
+                words
+                groups: .Some([div_ceil_u32(new_input[0], 32), div_ceil_u32(new_input[1], 24), 1])
+            }
+        }
+        .TileResolve => {
+            scene_expect_word(driver, 0x60, 0)?
+            scene_expect_word(driver, 0x64, 0)?
+            scene_expect_word(driver, 0x70, 0)?
+            scene_expect_word(driver, 0x74, 0)?
+            for axis in 0..2 {
+                scene_expect_word(driver, 0x68 + axis * 4, old_input[axis] - 1)?
+                words.push((0x68 + axis * 4, new_input[axis] - 1))
+                scene_expect_word(driver, 0x10 + axis * 4, f32_to_bits(1.0f32 / old_input[axis].to_f32()))?
+                words.push((0x10 + axis * 4, f32_to_bits(1.0f32 / new_input[axis].to_f32())))
+            }
+            SceneParameters { words, groups: .None }
+        }
+        .Pack => {
+            scene_expect_word(driver, 0x60, 0)?
+            scene_expect_word(driver, 0x64, 0)?
+            scene_expect_word(driver, 0x70, 0)?
+            scene_expect_word(driver, 0x74, 0)?
+            for axis in 0..2 {
+                scene_expect_word(driver, 0x68 + axis * 4, old_input[axis] - 1)?
+                words.push((0x68 + axis * 4, new_input[axis] - 1))
+                scene_expect_word(driver, 0x10 + axis * 4, f32_to_bits(1.0f32 / old_input[axis].to_f32()))?
+                words.push((0x10 + axis * 4, f32_to_bits(1.0f32 / new_input[axis].to_f32())))
+            }
+            SceneParameters {
+                words
+                groups: .Some([div_ceil_u32(new_input[0], 16), div_ceil_u32(new_input[1], 16), 1])
+            }
+        }
+        .Neural => {
+            scene_expect_word(driver, 0x10, 0)?
+            scene_expect_word(driver, 0x14, 0)?
+            scene_expect_word(driver, 0x20, 0)?
+            scene_expect_word(driver, 0x24, 0)?
+            for axis in 0..2 {
+                scene_expect_word(driver, 0x18 + axis * 4, old_input[axis] - 1)?
+                scene_expect_word(driver, 0x28 + axis * 4, output[axis] - 1)?
+                scene_expect_word(driver, 0x70 + axis * 4, output[axis])?
+                scene_expect_word(driver, 0x78 + axis * 4, f32_to_bits(1.0f32 / output[axis].to_f32()))?
+            }
+            if original_groups[2] != 1 {
+                fail Error.InvalidInput { detail: "neural original dispatch Z is not one" }
+            }
+            let tile: [u32; 2] = [0, 0]
+            for axis in 0..2 {
+                let matches: u64 = 0
+                let matched_a: u32 = 0
+                for a in 1..=255 {
+                    if div_ceil_u32(old_input[axis], a.to_u32()) == original_groups[axis] {
+                        matches += 1
+                        matched_a = a.to_u32()
+                    }
+                }
+                if matches != 1 {
+                    fail Error.InvalidInput { detail: "neural dispatch does not uniquely identify model tile" }
+                }
+                tile[axis] = matched_a
+            }
+            let promoted: Option<Vec<(u64, u32)>> = .None
+            for n in 1..=16 {
+                for m in 1..=16 {
+                    let nu = n.to_u32()
+                    let mu = m.to_u32()
+                    let before = scene_neural_words(old_input, nu, mu)
+                    let ok = true
+                    for bi in 0..before.len() {
+                        let w = try { read_u32_le(driver, before[bi].0)? } catch { _ => { ok = false; 0 } }
+                        if w != before[bi].1 {
+                            ok = false
+                            break
+                        }
+                    }
+                    if !ok { continue }
+                    let q: [u32; 2] = [tile[0] / nu, tile[1] / nu]
+                    let u: [u32; 2] = [q[0] * mu, q[1] * mu]
+                    let .Some(old_k) = scene_model_k(old_input[1], output[1], tile[1], u[1], q[1] >> 2) else { continue }
+                    let .Some(old_tiles) = scene_model_tiles(q, u, old_k) else { continue }
+                    let tiles_ok = true
+                    for ti in 0..old_tiles.len() {
+                        let w = try { read_u32_le(driver, old_tiles[ti].0)? } catch { _ => { tiles_ok = false; 0 } }
+                        if w != old_tiles[ti].1 {
+                            tiles_ok = false
+                            break
+                        }
+                    }
+                    if !tiles_ok { continue }
+                    let .Some(new_k) = scene_model_k(new_input[1], output[1], tile[1], u[1], q[1] >> 2) else {
+                        fail Error.InvalidInput { detail: "original neural model cannot tile promoted domain" }
+                    }
+                    let .Some(new_tiles) = scene_model_tiles(q, u, new_k) else {
+                        fail Error.InvalidInput { detail: "original neural model has nonpositive promoted tile strides" }
+                    }
+                    let after = scene_neural_words(new_input, nu, mu)
+                    for ti in 0..new_tiles.len() {
+                        after.push(new_tiles[ti])
+                    }
+                    if promoted is .Some(prior) {
+                        if prior != after {
+                            fail Error.InvalidInput { detail: "neural model candidates disagree on promoted roots" }
+                        }
+                    } else {
+                        promoted = .Some(after)
+                    }
+                }
+            }
+            let .Some(final_words) = promoted else {
+                fail Error.InvalidInput { detail: "neural roots do not match original full-input writer" }
+            }
+            words.push((0x18, new_input[0] - 1))
+            words.push((0x1c, new_input[1] - 1))
+            for i in 0..final_words.len() {
+                words.push(final_words[i])
+            }
+            SceneParameters {
+                words
+                groups: .Some([div_ceil_u32(new_input[0], tile[0]), div_ceil_u32(new_input[1], tile[1]), 1])
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Native Ampere `Source` (`shader/src/native.rs` + `persistence.rs`)
+// ============================================================================
+
+/// Owned original Ampere shader source with optional paired Task producer.
+@derive(Eq)
+pub struct Source {
+    pub control: Vec<u8>
+    pub code: Vec<u8>
+    pub task_control: Option<Vec<u8>>
+    pub task_code: Option<Vec<u8>>
+    pub task_identity: Option<u64>
+    priv cached_identity: [u8; 32]
+}
+
+priv fn compute_source_identity(
+    control: [u8],
+    code: [u8],
+    task_control: Option<[u8]>,
+    task_code: Option<[u8]>,
+    task_identity: Option<u64>
+) -> [u8; 32] {
+    let out = std.bytes.Bytes.with_capacity(control.len() + code.len() + 96)
+    out.push_str("NATIVE-AMPERE-SOURCE-1")
+    out.push_u64_le(control.len())
+    out.push_bytes(control)
+    out.push_u64_le(code.len())
+    out.push_bytes(code)
+    if task_control is .Some(tc) {
+        let tcd: [u8] = match task_code {
+            .Some(b) => b
+            .None => tc[0..0]
+        }
+        let sub_id = compute_source_identity(tc, tcd, .None, .None, .None)
+        out.push_bytes(sub_id)
+        out.push_u64_le(task_identity ?? 0)
+    }
+    std.crypto.sha256(out.view_of())
+}
+
+pub fn Source.new(control: [u8], code: [u8]) -> Source {
+    let (ctrl_s, code_s) = try {
+        let (cl, cdl) = source_part_lens(control, code)?
+        (control[0..cl], code[0..cdl])
+    } catch {
+        _ => (control, code)
+    }
+    let id = compute_source_identity(ctrl_s, code_s, .None, .None, .None)
+    Source {
+        control: copy_slice(ctrl_s)
+        code: copy_slice(code_s)
+        task_control: .None
+        task_code: .None
+        task_identity: .None
+        cached_identity: id
+    }
+}
+
+pub fn Source.new_with_task(
+    control: [u8],
+    code: [u8],
+    task_ctrl: [u8],
+    task_code: [u8]
+) -> Source {
+    let (ctrl_s, code_s) = try {
+        let (cl, cdl) = source_part_lens(control, code)?
+        (control[0..cl], code[0..cdl])
+    } catch {
+        _ => (control, code)
+    }
+    let (tc_s, tcd_s) = try {
+        let (cl, cdl) = source_part_lens(task_ctrl, task_code)?
+        (task_ctrl[0..cl], task_code[0..cdl])
+    } catch {
+        _ => (task_ctrl, task_code)
+    }
+    let tid: Option<u64> = try {
+        .Some(source_fnv64(tc_s, tcd_s)?)
+    } catch {
+        _ => .None
+    }
+    let id = compute_source_identity(ctrl_s, code_s, .Some(tc_s), .Some(tcd_s), tid)
+    Source {
+        control: copy_slice(ctrl_s)
+        code: copy_slice(code_s)
+        task_control: .Some(copy_slice(tc_s))
+        task_code: .Some(copy_slice(tcd_s))
+        task_identity: tid
+        cached_identity: id
+    }
+}
+
+pub fn Source.identity(s: Source) -> [u8; 32] {
+    s.cached_identity
+}
+
+pub fn Source.has_task(s: Source) -> bool {
+    s.task_control.is_some()
+}
+
+pub fn Source.info(s: Source) -> ampere_spirv.ProgramInfo fails { Error } {
+    try {
+        ampere_spirv.inspect(s.control.view_of(), s.code.view_of())?
+    } catch {
+        e => fail Error.Shader { cause: e }
+    }
+}
+
+pub fn Source.analyze(s: Source) -> ampere_spirv.Analysis fails { Error } {
+    provide { std.mem.Arena } {
+        try {
+            ampere_spirv.analyze(s.control.view_of(), s.code.view_of())?
+        } catch {
+            e => fail Error.Shader { cause: e }
+        }
+    }
+}
+
+pub fn Source.original_identity(s: Source) -> u64 fails { Error } {
+    let _ = s.info()?
+    let (cl, cdl) = source_part_lens(s.control.view_of(), s.code.view_of())?
+    if cl > 0x10000 {
+        fail Error.Control { detail: "control exceeds 0x10000" }
+    }
+    let insts = read_u32_le(s.control.view_of(), 0x38)?.to_u64()
+    if cdl > 0x400000 || (cdl > insts && cdl - insts > 0x10000) {
+        fail Error.Code { detail: "code exceeds ingestion bounds" }
+    }
+    source_fnv64(s.control.view_of()[0..cl], s.code.view_of()[0..cdl])?
+}
+
+/// Match only declared compute instructions (opcode 0x23c = HMMA).
+pub fn Source.has_compute_hmma(s: Source) -> bool fails { Error } {
+    let info = s.info()?
+    if info.stage != .Compute {
+        return false
+    }
+    let end = read_u32_le(s.control.view_of(), 0x38)?.to_u64()
+    let limit = if end < s.code.len() { end } else { s.code.len() }
+    let at: u64 = 0
+    while at + 16 <= limit {
+        let op = (s.code[at].to_u16() | (s.code[at + 1].to_u16() << 8)) & 0x0fff
+        if op == 0x23c {
+            return true
+        }
+        at += 16
+    }
+    false
+}
+
+/// Match exact reviewed pre-UI scene postprocessing stages.
+pub fn Source.scene_postprocess_stage(s: Source) -> Option<ScenePostprocessStage> fails { Error } {
+    let info = s.info()?
+    if info.stage == .Fragment && info.local_size == [1, 1, 1] {
+        if is_composite_prologue(s.code.view_of()) {
+            return .Some(.Composite)
+        }
+        return .None
+    }
+    let h = hex_encode(s.identity())
+    let matched: Option<(ScenePostprocessStage, ampere_spirv.Stage, [u32; 3])> = if h == "fd01a0c0c38870fd6d6f323e29f42651fcfbe72ba58a517a97f20093cc4e6c81" {
+        .Some((.TileClassify, .Compute, [192, 1, 1]))
+    } else if h == "e56708812c5f7f49139149397d651cec85e3764b64e7a0d77fbb89e407eeabef" {
+        .Some((.TileResolve, .Compute, [96, 1, 1]))
+    } else if h == "b51d54fbe8782e381a1ee42a2723cc2d37b7325f726a1dd44132b0340eefc369" {
+        .Some((.Pack, .Compute, [128, 1, 1]))
+    } else if h == "a986cd4a1bd9ddea704e835cbd0101847353947b61cfafd02c5d619d396c1582" {
+        .Some((.Neural, .Compute, [128, 1, 1]))
+    } else {
+        .None
+    }
+    let .Some(tuple) = matched else { return .None }
+    if info.stage != tuple.1 || info.local_size != tuple.2 {
+        fail Error.Code { detail: "scene postprocess stage metadata mismatch" }
+    }
+    .Some(tuple.0)
+}
+
+pub fn Source.load_original(root: str, identity: [u8; 32]) -> Source needs { std.sys.Fs } fails { Error } {
+    let orig = load_original_record(root, identity)?
+    if orig.task_control is .Some(tc) {
+        let empty_code: Vec<u8> = []
+        let id = compute_source_identity(
+            orig.control.view_of(),
+            orig.code.view_of(),
+            .Some(tc.view_of()),
+            .Some(empty_code.view_of()),
+            .Some(orig.task_id)
+        )
+        Source {
+            control: orig.control
+            code: orig.code
+            task_control: .Some(tc)
+            task_code: .Some(empty_code)
+            task_identity: .Some(orig.task_id)
+            cached_identity: id
+        }
+    } else {
+        Source.new(orig.control.view_of(), orig.code.view_of())
+    }
+}
+
+pub fn Source.restore_original_task(s: Source, task: Source) -> Source fails { Error } {
+    let .Some(witness_ctrl) = s.task_control else {
+        fail Error.InvalidInput { detail: "mesh original has no task witness" }
+    }
+    let witness_code_empty = match s.task_code {
+        .Some(c) => c.is_empty()
+        .None => true
+    }
+    let s_info = s.info()?
+    let t_info = task.info()?
+    let t_orig_id = task.original_identity()?
+    if s_info.stage != .Mesh
+        || t_info.stage != .Task
+        || task.task_control.is_some()
+        || !witness_code_empty
+        || !bytes_eq(witness_ctrl.view_of(), task.control.view_of())
+        || s.task_identity != .Some(t_orig_id)
+    {
+        fail Error.InvalidInput { detail: "archive task does not match mesh original witness" }
+    }
+    Source.new_with_task(
+        s.control.view_of(),
+        s.code.view_of(),
+        task.control.view_of(),
+        task.code.view_of()
+    )
+}
+
+pub fn Source.load_native(root: str, identity: [u8; 32]) -> Source needs { std.sys.Fs } fails { Error } {
+    let (original_id, task_id) = read_source_link(root, identity)?
+    let src = Source.load_original(root, original_id)?
+    let final_src = if !digest_is_zero(task_id) {
+        let task = Source.load_native(root, task_id)?
+        Source.new_with_task(
+            src.control.view_of(),
+            src.code.view_of(),
+            task.control.view_of(),
+            task.code.view_of()
+        )
+    } else {
+        src
+    }
+    if !digest_eq(final_src.identity(), identity) {
+        fail Error.Persistence { detail: "native source rehydration identity mismatch" }
+    }
+    final_src
+}
+
+pub fn remember_native_source(root: str, source: Source) -> () needs { std.sys.Fs } fails { Error } {
+    let task_link_id: [u8; 32] = ZERO_DIGEST
+    if source.task_control is .Some(tc) {
+        if source.task_code is .Some(tcd) {
+            if !tcd.is_empty() {
+                let task_src = Source.new(tc.view_of(), tcd.view_of())
+                remember_native_source(root, task_src)?
+                task_link_id = task_src.identity()
+            }
+        }
+    }
+    let pair_ctrl: Option<[u8]> = match source.task_control {
+        .Some(tc) => .Some(tc.view_of())
+        .None => .None
+    }
+    let pair_id: u64 = source.task_identity ?? 0
+    if pair_ctrl.is_some() && source.task_identity.is_none() {
+        fail Error.Persistence { detail: "paired task source has no native identity" }
+    }
+    let orig_id = source_digest(source.control.view_of(), source.code.view_of(), pair_ctrl, pair_id)?
+    let (cl, cdl) = source_part_lens(source.control.view_of(), source.code.view_of())?
+    remember_original_record(
+        root,
+        orig_id,
+        source.control.view_of()[0..cl],
+        source.code.view_of()[0..cdl],
+        pair_ctrl,
+        pair_id
+    )?
+    let link_bytes = encode_source_link(source.identity(), orig_id, task_link_id)
+    let path = source_link_path(root, source.identity())
+    if read_bounded_file_optional(path, 256)? is .Some(old) {
+        if bytes_eq(old.view_of(), link_bytes.view_of()) {
+            return ()
+        }
+        fail Error.Persistence { detail: "native source identity conflict: $path" }
+    }
+    atomic_write(path, link_bytes.view_of())?
+}
+
+pub fn native_source_files(root: str, identity: [u8; 32]) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let _ = Source.load_native(root, identity)?
+    let files: Vec<str> = Vec.new()
+    let pending: Vec<[u8; 32]> = [identity]
+    while !pending.is_empty() {
+        let cur = try { pending.pop()? } catch { NotFound { .. } => break }
+        let (orig, task) = read_source_link(root, cur)?
+        files.push("native-direct/${hex_encode(cur)}.origin")
+        files.push("originals/${hex_encode(orig)}.source")
+        if !digest_is_zero(task) {
+            pending.push(task)
+        }
+    }
+    files.sort()
+    let dedup: Vec<str> = Vec.new()
+    for i in 0..files.len() {
+        if dedup.is_empty() || dedup[dedup.len() - 1] != files[i] {
+            dedup.push(files[i].clone())
+        }
+    }
+    dedup
+}
+
+pub fn cold_source_bytes(s: Source) -> u64 {
+    let task_len: u64 = match s.task_code {
+        .Some(tc) => tc.len()
+        .None => 0
+    }
+    s.code.len() + task_len
+}
+
+// ============================================================================
+// Compute requests (`NVNCOMP1..4` from `shader/src/compute_requests.rs`)
+// ============================================================================
+
+priv const COMP4_MAGIC: [u8; 8] = [78, 86, 78, 67, 79, 77, 80, 52] // "NVNCOMP4"
+priv const COMP3_MAGIC: [u8; 8] = [78, 86, 78, 67, 79, 77, 80, 51] // "NVNCOMP3"
+priv const COMP2_MAGIC: [u8; 8] = [78, 86, 78, 67, 79, 77, 80, 50] // "NVNCOMP2"
+priv const COMP1_MAGIC: [u8; 8] = [78, 86, 78, 67, 79, 77, 80, 49] // "NVNCOMP1"
+priv const MAX_REQUEST_BYTES: u64 = 1024u64 * 1024
+
+@derive(Eq)
+pub struct ComputeRecipe {
+    pub identity: [u8; 32]
+    pub spec: ampere_spirv.Specialization
+    pub legacy_storage_array: bool
+    pub payload: Vec<u8>
+}
+
+pub fn encode_compute_recipe(
+    identity: [u8; 32],
+    spec: ampere_spirv.Specialization
+) -> Vec<u8> fails { Error } {
+    if !spec.inputs.is_empty()
+        || !spec.fragment_outputs.is_empty()
+        || spec.geometry_input.is_some()
+        || spec.patch_vertices != 0
+        || spec.tess_eval.is_some()
+    {
+        fail Error.InvalidInput { detail: "non-compute facts in native compute recipe" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(identity)
+    out.push_u32_le(spec.images.len().to_u32())
+    for i in 0..spec.images.len() {
+        let img = spec.images[i]
+        out.push_u32_le(img.binding)
+        out.push_u32_le(img.count)
+        out.push_u32_le(if img.kind == .Sampled { 0u32 } else { 1u32 })
+        let shape_u32: u32 = match img.shape {
+            .D1 => 0
+            .D2 => 1
+            .D3 => 2
+            .Cube => 3
+            .Buffer => 4
+        }
+        out.push_u32_le(shape_u32)
+        let comp_u32: u32 = match img.component {
+            .Float => 0
+            .Sint => 1
+            .Uint => 2
+        }
+        out.push_u32_le(comp_u32)
+        out.push_u32_le(if img.arrayed { 1u32 } else { 0u32 })
+        out.push_u32_le(if img.multisampled { 1u32 } else { 0u32 })
+        out.push_u32_le(if img.depth { 1u32 } else { 0u32 })
+        out.push_u32_le(img.format)
+        out.push_u32_le(img.access)
+        out.push_bytes(img.texel_swizzle)
+        out.push_u32_le(img.instructions.len().to_u32())
+        for j in 0..img.instructions.len() {
+            out.push_u32_le(img.instructions[j])
+        }
+    }
+    out.push_u32_le(spec.samplers.len().to_u32())
+    for i in 0..spec.samplers.len() {
+        let s = spec.samplers[i]
+        out.push_u32_le(s.binding)
+        out.push_u32_le(s.count)
+        out.push_u32_le(s.address_modes.len().to_u32())
+        for j in 0..s.address_modes.len() {
+            let m = s.address_modes[j]
+            out.push_byte(m[0])
+            out.push_byte(m[1])
+            out.push_byte(m[2])
+            out.push_byte(0u8)
+        }
+    }
+    out.push_u32_le(spec.readonly_constant_banks)
+    out.push_u32_le(spec.qualified_constant_banks)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn next_recipe_count(mut rd: CodecReader, payload: [u8]) -> u64 fails { Error } {
+    let c = rd.get_u32(payload)?.to_u64()
+    if c > 65536 || c > rd.remaining(payload) / 4 {
+        fail Error.Codec { detail: "invalid native compute recipe count" }
+    }
+    c
+}
+
+priv fn next_recipe_bool(mut rd: CodecReader, payload: [u8]) -> bool fails { Error } {
+    match rd.get_u32(payload)? {
+        0 => false
+        1 => true
+        _ => fail Error.Codec { detail: "invalid native compute recipe bool" }
+    }
+}
+
+priv fn decode_compute_recipe_schema(bytes: [u8], schema: u8) -> ComputeRecipe fails { Error } {
+    if bytes.len() < 32 {
+        fail Error.Codec { detail: "invalid native compute recipe field" }
+    }
+    let identity = slice_to_digest(bytes[0..32])?
+    let payload = bytes[32..bytes.len()]
+    let r = CodecReader.new()
+    let spec = ampere_spirv.Specialization.empty()
+    let ic = next_recipe_count(mut r, payload)?
+    for _ in 0..ic {
+        let binding = r.get_u32(payload)?
+        let count = r.get_u32(payload)?
+        let kind: ampere_spirv.ImageKind = match r.get_u32(payload)? {
+            0 => .Sampled
+            1 => .Storage
+            _ => fail Error.Codec { detail: "invalid compute recipe image kind" }
+        }
+        let shape: ampere_spirv.ImageShape = match r.get_u32(payload)? {
+            0 => .D1
+            1 => .D2
+            2 => .D3
+            3 => .Cube
+            4 => .Buffer
+            _ => fail Error.Codec { detail: "invalid compute recipe image shape" }
+        }
+        let component: ampere_spirv.Scalar = match r.get_u32(payload)? {
+            0 => .Float
+            1 => .Sint
+            2 => .Uint
+            _ => fail Error.Codec { detail: "invalid compute recipe scalar" }
+        }
+        let arrayed = next_recipe_bool(mut r, payload)?
+        let multisampled = next_recipe_bool(mut r, payload)?
+        let depth = next_recipe_bool(mut r, payload)?
+        let format = r.get_u32(payload)?
+        let access = r.get_u32(payload)?
+        let sw_word = r.get_u32(payload)?
+        let texel_swizzle: [u8; 4] = [
+            (sw_word & 0xff).to_u8(),
+            ((sw_word >> 8) & 0xff).to_u8(),
+            ((sw_word >> 16) & 0xff).to_u8(),
+            ((sw_word >> 24) & 0xff).to_u8()
+        ]
+        let inst_c = next_recipe_count(mut r, payload)?
+        let instructions: Vec<u32> = Vec.with_capacity(inst_c)
+        for _ in 0..inst_c { instructions.push(r.get_u32(payload)?) }
+        spec.images.push(ampere_spirv.ImageBinding {
+            binding, count, kind, shape, component, arrayed, multisampled, depth,
+            format, access, instructions, texel_swizzle
+        })
+    }
+    let sc = next_recipe_count(mut r, payload)?
+    for _ in 0..sc {
+        let binding = r.get_u32(payload)?
+        let count = r.get_u32(payload)?
+        let mc = next_recipe_count(mut r, payload)?
+        let modes: Vec<[u8; 3]> = Vec.with_capacity(mc)
+        for _ in 0..mc {
+            let w = r.get_u32(payload)?
+            let pad = (w >> 24) & 0xff
+            if pad != 0 {
+                fail Error.Codec { detail: "invalid compute recipe sampler pad" }
+            }
+            modes.push([(w & 0xff).to_u8(), ((w >> 8) & 0xff).to_u8(), ((w >> 16) & 0xff).to_u8()])
+        }
+        if modes.len() != count.to_u64() {
+            fail Error.Codec { detail: "invalid compute recipe sampler mode count" }
+        }
+        spec.samplers.push(ampere_spirv.SamplerBinding { binding, count, address_modes: modes })
+    }
+    spec.readonly_constant_banks = if schema >= 2 { r.get_u32(payload)? } else { 0 }
+    spec.qualified_constant_banks = if schema >= 4 {
+        r.get_u32(payload)?
+    } else if schema == 3 {
+        let _ = next_recipe_bool(mut r, payload)?
+        0
+    } else {
+        0
+    }
+    if r.remaining(payload) != 0 {
+        fail Error.Codec { detail: "trailing bytes in compute recipe" }
+    }
+    let all_storage = true
+    let any_multi = false
+    for i in 0..spec.images.len() {
+        let img = spec.images[i]
+        if img.kind != .Storage || img.count == 0 {
+            all_storage = false
+        }
+        if img.count > 1 {
+            any_multi = true
+        }
+    }
+    let legacy_storage_array = schema <= 2 && spec.samplers.is_empty() && all_storage && any_multi
+    ComputeRecipe {
+        identity
+        spec
+        legacy_storage_array
+        payload: copy_slice(bytes)
+    }
+}
+
+pub fn decode_compute_recipe(bytes: [u8]) -> ComputeRecipe fails { Error } {
+    decode_compute_recipe_schema(bytes, 4)?
+}
+
+pub fn load_compute_recipe(path: str) -> ComputeRecipe needs { std.sys.Fs } fails { Error } {
+    let bytes = read_bounded_file(path, MAX_REQUEST_BYTES)?
+    if bytes.len() < 16 {
+        fail Error.Codec { detail: "invalid native compute request $path" }
+    }
+    let slice = bytes.view_of()
+    let schema: u8 = if bytes_eq(slice[0..8], COMP4_MAGIC) {
+        4
+    } else if bytes_eq(slice[0..8], COMP3_MAGIC) {
+        3
+    } else if bytes_eq(slice[0..8], COMP2_MAGIC) {
+        2
+    } else if bytes_eq(slice[0..8], COMP1_MAGIC) {
+        1
+    } else {
+        fail Error.Codec { detail: "invalid native compute request magic: $path" }
+    }
+    let stored_fp = read_u64_le(slice, 8)?
+    if stored_fp != fnv1a_64(slice[16..slice.len()]) {
+        fail Error.Codec { detail: "invalid native compute request checksum: $path" }
+    }
+    decode_compute_recipe_schema(slice[16..slice.len()], schema)?
+}
+
+priv fn u64_hex16(v: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(8)
+    buf.push_u64_be(v)
+    hex_encode(buf.view_of())
+}
+
+pub fn record_compute_recipe(
+    root: str,
+    identity: [u8; 32],
+    spec: ampere_spirv.Specialization
+) -> u64 needs { std.sys.Fs } fails { Error } {
+    let payload = encode_compute_recipe(identity, spec)?
+    let checksum = fnv1a_64(payload.view_of())
+    let fname = "${u64_hex16(checksum)}.compute"
+    let path = std.path.join(std.path.join(root, "native-direct"), fname)
+    let out = std.bytes.Bytes.with_capacity(16 + payload.len())
+    out.push_bytes(COMP4_MAGIC)
+    out.push_u64_le(checksum)
+    out.push_bytes(payload.view_of())
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    if read_bounded_file_optional(path, MAX_REQUEST_BYTES)? is .Some(existing) {
+        if bytes_eq(existing.view_of(), bytes.view_of()) {
+            return checksum
+        }
+        let ex = existing.view_of()
+        let is_legacy = ex.len() == bytes.len()
+            && bytes_eq(ex[8..ex.len()], bytes.view_of()[8..bytes.len()])
+            && (bytes_eq(ex[0..8], COMP3_MAGIC)
+                || bytes_eq(ex[0..8], COMP2_MAGIC)
+                || bytes_eq(ex[0..8], COMP1_MAGIC))
+        if !is_legacy {
+            fail Error.Persistence { detail: "compute request collision $path" }
+        }
+    }
+    atomic_write(path, bytes.view_of())?
+    checksum
+}
+
+pub fn observed_files(dir: str, extension: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return []
+        e => fail from_io_error(e, "list $dir")
+    }
+    let suffix = ".$extension"
+    let ordered: Vec<(i64, str)> = Vec.new()
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.name.ends_with(suffix) {
+            let full = std.path.join(dir, e.name)
+            let mtime: i64 = try {
+                std.sys.Fs.stat(full)?.modified.ns
+            } catch {
+                std.sys.IoError { .. } => 0
+            }
+            ordered.push((mtime, full))
+        }
+    }
+    ordered.sort_by { a, b =>
+        if a.0 < b.0 { .Less }
+        else if a.0 > b.0 { .Greater }
+        else if a.1 < b.1 { .Less }
+        else if a.1 > b.1 { .Greater }
+        else { .Equal }
+    }
+    let out: Vec<str> = Vec.with_capacity(ordered.len())
+    for i in 0..ordered.len() {
+        out.push(ordered[i].1.clone())
+    }
+    out
+}
+
+pub fn compute_recipe_inventory(root: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    observed_files(std.path.join(root, "native-direct"), "compute")?
+}
+
+// ============================================================================
+// Graphics requests (`TKNGFX01..11`) & Cold requests (`TKNJOB01`)
+// ============================================================================
+
+priv const GFX11_MAGIC: [u8; 8] = [84, 75, 78, 71, 70, 88, 49, 49] // "TKNGFX11"
+priv const JOB01_MAGIC: [u8; 8] = [84, 75, 78, 74, 79, 66, 48, 49] // "TKNJOB01"
+
+@derive(Eq)
+pub struct GraphicsRequest {
+    pub identity: [u8; 32]
+    pub source_identity: [u8; 32]
+    pub specialization: ampere_spirv.Specialization
+}
+
+pub fn graphics_request_path(root: str, identity: [u8; 32]) -> str {
+    let h = hex_encode(identity)
+    std.path.join(std.path.join(root, "native-graphics-requests"), "$h.request")
+}
+
+pub fn encode_graphics_request(
+    source_identity: [u8; 32],
+    spec: ampere_spirv.Specialization
+) -> ([u8; 32], Vec<u8>) {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(GFX11_MAGIC)
+    out.push_u32_le(ampere_spirv.ABI_VERSION)
+    out.push_bytes(source_identity)
+    put_specialization(mut out, spec)
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let id = std.crypto.sha256(bytes.view_of())
+    (id, bytes)
+}
+
+priv fn parse_gfx_schema(magic: [u8]) -> Option<u8> {
+    if magic.len() != 8 { return .None }
+    if magic[0] != 84 || magic[1] != 75 || magic[2] != 78 || magic[3] != 71 || magic[4] != 70 || magic[5] != 88 {
+        return .None
+    }
+    let d0 = magic[6]
+    let d1 = magic[7]
+    if d0 == 48 && d1 >= 49 && d1 <= 57 {
+        .Some(d1 - 48)
+    } else if d0 == 49 && d1 == 48 {
+        .Some(10)
+    } else if d0 == 49 && d1 == 49 {
+        .Some(11)
+    } else {
+        .None
+    }
+}
+
+pub fn decode_graphics_request(bytes: [u8], identity: [u8; 32]) -> GraphicsRequest fails { Error } {
+    if bytes.len() < 44 || bytes.len() > MAX_REQUEST_BYTES {
+        fail Error.Codec { detail: "graphics request size out of bounds" }
+    }
+    let .Some(schema) = parse_gfx_schema(bytes[0..8]) else {
+        fail Error.Codec { detail: "graphics request magic mismatch" }
+    }
+    if !digest_eq(std.crypto.sha256(bytes), identity) {
+        fail Error.Codec { detail: "graphics request checksum mismatch" }
+    }
+    let body = bytes[8..bytes.len()]
+    let r = CodecReader.new()
+    if r.get_u32(body)? != ampere_spirv.ABI_VERSION {
+        fail Error.Codec { detail: "graphics request ABI mismatch" }
+    }
+    let source_identity = r.get_digest(body)?
+    let specialization = if schema == 11 {
+        get_specialization(mut r, body)?
+    } else {
+        get_graphics_specialization_legacy(mut r, body, schema)?
+    }
+    if r.remaining(body) != 0 || specialization.fault_capture || specialization.fault_reporting {
+        fail Error.Codec { detail: "graphics request trailing bytes or diagnostic capture" }
+    }
+    GraphicsRequest { identity, source_identity, specialization }
+}
+
+pub fn GraphicsRequest.load(root: str, identity: [u8; 32]) -> GraphicsRequest needs { std.sys.Fs } fails { Error } {
+    let bytes = read_bounded_file(graphics_request_path(root, identity), MAX_REQUEST_BYTES)?
+    decode_graphics_request(bytes.view_of(), identity)?
+}
+
+pub fn GraphicsRequest.publish(
+    root: str,
+    source_identity: [u8; 32],
+    spec: ampere_spirv.Specialization
+) -> [u8; 32] needs { std.sys.Fs } fails { Error } {
+    let (id, bytes) = encode_graphics_request(source_identity, spec)
+    if bytes.len() > MAX_REQUEST_BYTES {
+        fail Error.Persistence { detail: "graphics request size" }
+    }
+    let path = graphics_request_path(root, id)
+    if path_exists(path)? {
+        let _ = GraphicsRequest.load(root, id)?
+    } else {
+        atomic_write(path, bytes.view_of())?
+    }
+    id
+}
+
+pub fn GraphicsRequest.for_device(
+    req: GraphicsRequest,
+    subgroup_size: u32,
+    dynamic_texture_offsets: bool,
+    cooperative_matrix: bool,
+    preserved_float16: bool,
+    shader_fma: ampere_spirv.FmaFeatures,
+    denorm_flush_32: bool
+) -> ampere_spirv.Specialization {
+    let spec = req.specialization.clone()
+    spec.subgroup_size = subgroup_size
+    spec.dynamic_texture_offsets = dynamic_texture_offsets
+    spec.cooperative_matrix = cooperative_matrix
+    spec.vulkan_memory_model = false
+    spec.preserved_float16 = preserved_float16
+    spec.shader_fma = shader_fma
+    spec.denorm_flush_32 = denorm_flush_32
+    spec.fault_capture = false
+    spec.fault_reporting = false
+    spec
+}
+
+@derive(Eq)
+pub struct ColdRequest {
+    pub source_identity: [u8; 32]
+    pub specialization: ampere_spirv.Specialization
+}
+
+pub fn cold_request_path(root: str, identity: [u8; 32], subdir: str) -> str {
+    let h = hex_encode(identity)
+    std.path.join(std.path.join(root, subdir), "$h.request")
+}
+
+pub fn ColdRequest.encode(
+    source: Source,
+    spec: ampere_spirv.Specialization,
+    mode: OptimizerMode
+) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(JOB01_MAGIC)
+    out.push_str(compiler_identity_for_mode(mode))
+    out.push_u32_le(ampere_spirv.ABI_VERSION)
+    out.push_byte(1u8)
+    out.push_bytes(source.identity())
+    put_specialization(mut out, spec)
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    if bytes.len() > MAX_REQUEST_BYTES {
+        fail Error.Persistence { detail: "cold request size" }
+    }
+    bytes
+}
+
+pub fn ColdRequest.decode(
+    bytes: [u8],
+    identity: [u8; 32],
+    mode: OptimizerMode
+) -> ColdRequest fails { Error } {
+    let cid = std.bytes.of_str(compiler_identity_for_mode(mode))
+    let header_len = 8 + cid.len()
+    if bytes.len() < header_len
+        || bytes.len() > MAX_REQUEST_BYTES
+        || !bytes_eq(bytes[0..8], JOB01_MAGIC)
+        || !bytes_eq(bytes[8..header_len], cid.view_of())
+        || !digest_eq(preparation_digest(bytes), identity)
+    {
+        fail Error.Codec { detail: "cold request compiler/header/checksum mismatch" }
+    }
+    let body = bytes[header_len..bytes.len()]
+    let r = CodecReader.new()
+    if r.get_u32(body)? != ampere_spirv.ABI_VERSION {
+        fail Error.Codec { detail: "cold request ABI mismatch" }
+    }
+    if !r.get_bool(body)? {
+        fail Error.Codec { detail: "unoptimized cold requests are no longer supported" }
+    }
+    let source_identity = r.get_digest(body)?
+    let specialization = get_specialization(mut r, body)?
+    if r.remaining(body) != 0 {
+        fail Error.Codec { detail: "cold request trailing bytes" }
+    }
+    ColdRequest { source_identity, specialization }
+}
+
+pub fn ColdRequest.load_from(
+    root: str,
+    identity: [u8; 32],
+    subdir: str,
+    mode: OptimizerMode
+) -> ColdRequest needs { std.sys.Fs } fails { Error } {
+    let bytes = read_bounded_file(cold_request_path(root, identity, subdir), MAX_REQUEST_BYTES)?
+    ColdRequest.decode(bytes.view_of(), identity, mode)?
+}
+
+pub fn ColdRequest.matches_source(req: ColdRequest, source: Source) -> bool {
+    digest_eq(req.source_identity, source.identity())
+}
+
+// ============================================================================
+// Asset vertex candidate source (`shader/src/native/preparation/vertex.rs`)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub struct VertexDevice {
+    pub subgroup_size: u32
+    pub dynamic_texture_offsets: bool
+    pub cooperative_matrix: bool
+    pub preserved_float16: bool
+    pub shader_fma: ampere_spirv.FmaFeatures
+    pub denorm_flush_32: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct AssetVertexInput {
+    pub location: u32
+    pub components: u8
+    pub scalar: ScalarType
+}
+
+@derive(Copy, Eq, Show)
+pub enum VertexCandidateError {
+    NotVertex
+    Images
+    NoStaticInputs
+    InvalidSubgroup { width: u32 }
+    InvalidInput { location: u32, components: u8 }
+    DuplicateLocation { location: u32 }
+    MissingLocation { location: u32, component: u8 }
+    UnsupportedAddressing { instruction: u32, opcode: u32 }
+    UnsupportedAttribute { instruction: u32, address: u32 }
+    Source { cause: ampere_spirv.Error }
+}
+
+pub struct AssetVertexSource {
+    pub required_inputs: Vec<(u32, u8)>
+    pub constant_policy: (u32, u32)
+    pub canonical_images: Option<ampere_spirv.CanonicalSampledLayout>
+}
+
+/// Static operand footprint of vertex attribute loads (opcodes 0x321/0x322; rejects 0x326).
+pub fn required_vertex_inputs(source: Source) -> Vec<(u32, u8)> fails { VertexCandidateError } {
+    let length: u64 = try {
+        read_u32_le(source.control.view_of(), 0x38)?.to_u64()
+    } catch {
+        _ => fail VertexCandidateError.Source { cause: .Control }
+    }
+    if length < 0x80 || length > source.code.len() {
+        fail VertexCandidateError.Source { cause: .Code }
+    }
+    let pairs: Vec<(u32, u8)> = Vec.new()
+    let seen: Set<u32> = Set.new()
+    let at: u64 = 0x80
+    let idx: u32 = 0
+    while at + 16 <= length {
+        let lo = try { read_u64_le(source.code.view_of(), at)? } catch { _ => fail VertexCandidateError.Source { cause: .Code } }
+        let hi = try { read_u64_le(source.code.view_of(), at + 8)? } catch { _ => fail VertexCandidateError.Source { cause: .Code } }
+        let opcode = (lo & 0xfff).to_u32()
+        let inst = idx * 16
+        if opcode == 0x326 {
+            fail VertexCandidateError.UnsupportedAddressing { instruction: inst, opcode }
+        }
+        if opcode == 0x321 || opcode == 0x322 {
+            let is_load = opcode == 0x321
+            let b76 = ((hi >> 12) & 1).to_u32()
+            let b79 = ((hi >> 15) & 1).to_u32()
+            let reg = if is_load { ((lo >> 32) & 0xff).to_u32() } else { (hi & 0xff).to_u32() }
+            if b76 != 0 || b79 != 0 || reg != 255 {
+                fail VertexCandidateError.UnsupportedAddressing { instruction: inst, opcode }
+            }
+            if is_load {
+                let lanes = ((hi >> 10) & 3).to_u32() + 1
+                let base_addr = ((lo >> 40) & 0x3ff).to_u32()
+                for lane in 0..lanes.to_u64() {
+                    let addr = base_addr + lane.to_u32() * 4
+                    if addr >= 0x80 && addr < 0x280 && addr % 4 == 0 {
+                        let loc = (addr - 0x80) / 16
+                        let comp = (((addr - 0x80) % 16) / 4).to_u8()
+                        let key = (loc << 4) | comp.to_u32()
+                        if seen.insert(key) {
+                            pairs.push((loc, comp))
+                        }
+                    } else if addr != 0x2f8 && addr != 0x2fc {
+                        fail VertexCandidateError.UnsupportedAttribute { instruction: inst, address: addr }
+                    }
+                }
+            }
+        }
+        at += 16
+        idx += 1
+    }
+    pairs.sort_by { a, b =>
+        if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater }
+        else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater }
+        else { .Equal }
+    }
+    pairs
+}
+
+pub fn AssetVertexSource.new(source: Source) -> AssetVertexSource fails { VertexCandidateError } {
+    let info = try {
+        source.info()?
+    } catch {
+        Error.Shader { cause } => fail VertexCandidateError.Source { cause }
+        _ => fail VertexCandidateError.Source { cause: .Control }
+    }
+    if info.stage != .Vertex {
+        fail VertexCandidateError.NotVertex
+    }
+    let analysis = try {
+        source.analyze()?
+    } catch {
+        Error.Shader { cause } => fail VertexCandidateError.Source { cause }
+        _ => fail VertexCandidateError.Source { cause: .Code }
+    }
+    let canonical_images: Option<ampere_spirv.CanonicalSampledLayout> = if !analysis.has_typed_images() {
+        .None
+    } else {
+        let .Some(layout) = ampere_spirv.CanonicalSampledLayout.for_analysis(analysis) else {
+            fail VertexCandidateError.Images
+        }
+        .Some(layout)
+    }
+    let constant_policy = static_constant_policy(analysis)
+    let required = required_vertex_inputs(source)?
+    if required.is_empty() {
+        fail VertexCandidateError.NoStaticInputs
+    }
+    AssetVertexSource {
+        required_inputs: required
+        constant_policy
+        canonical_images
+    }
+}
+
+pub fn AssetVertexSource.check_inputs(
+    avs: AssetVertexSource,
+    inputs: [AssetVertexInput]
+) -> [Option<ampere_spirv.Scalar>; 32] fails { VertexCandidateError } {
+    let n: Option<ampere_spirv.Scalar> = .None
+    let types: [Option<ampere_spirv.Scalar>; 32] = [
+        n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n,
+        n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n
+    ]
+    for i in 0..inputs.len() {
+        let inp = inputs[i]
+        if inp.location >= 32 || inp.components < 1 || inp.components > 4 {
+            fail VertexCandidateError.InvalidInput { location: inp.location, components: inp.components }
+        }
+        let loc_idx = inp.location.to_u64()
+        if types[loc_idx].is_some() {
+            fail VertexCandidateError.DuplicateLocation { location: inp.location }
+        }
+        types[loc_idx] = .Some(inp.scalar.to_ampere())
+    }
+    for i in 0..avs.required_inputs.len() {
+        let (loc, comp) = avs.required_inputs[i]
+        if types[loc.to_u64()].is_none() {
+            fail VertexCandidateError.MissingLocation { location: loc, component: comp }
+        }
+    }
+    types
+}
+
+pub fn AssetVertexSource.specialization(
+    avs: AssetVertexSource,
+    types: [Option<ampere_spirv.Scalar>; 32],
+    device: VertexDevice
+) -> ampere_spirv.Specialization fails { VertexCandidateError } {
+    if device.subgroup_size != 32 && device.subgroup_size != 64 && device.subgroup_size != 128 {
+        fail VertexCandidateError.InvalidSubgroup { width: device.subgroup_size }
+    }
+    let spec = ampere_spirv.Specialization.empty()
+    spec.subgroup_size = device.subgroup_size
+    spec.dynamic_texture_offsets = device.dynamic_texture_offsets
+    spec.cooperative_matrix = device.cooperative_matrix
+    spec.preserved_float16 = device.preserved_float16
+    spec.shader_fma = device.shader_fma
+    spec.denorm_flush_32 = device.denorm_flush_32
+    spec.readonly_constant_banks = avs.constant_policy.0
+    spec.qualified_constant_banks = avs.constant_policy.1
+    for loc in 0..32 {
+        if types[loc] is .Some(sc) {
+            for comp in 0..4 {
+                spec.inputs.push(ampere_spirv.Io {
+                    location: loc.to_u32()
+                    component: comp.to_u8()
+                    scalar: sc
+                    flat: false
+                    per_primitive: false
+                })
+            }
+        }
+    }
+    if avs.canonical_images is .Some(layout) {
+        layout.apply(mut spec)
+    }
+    spec
+}
+
+// ============================================================================
+// Constant bank policy, canonical sampled layouts, and device projection
+// ============================================================================
+
+/// Returns whether `analysis` requires sampled descriptors (non-storage typed image uses).
+pub fn analysis_needs_sampled_descriptors(analysis: ampere_spirv.Analysis) -> bool {
+    if !analysis.has_typed_images() {
+        return false
+    }
+    for i in 0..analysis.images.len() {
+        if analysis.images[i].kind == .Sampled {
+            return true
+        }
+    }
+    false
+}
+
+/// Static NVN2 constant-bank policy derived purely from `Analysis`:
+/// returns `(readonly_constant_banks, qualified_constant_banks)`.
+pub fn static_constant_policy(analysis: ampere_spirv.Analysis) -> (u32, u32) {
+    let info = analysis.program
+    let present: [bool; 18] = [
+        false, false, false, false, false, false, false, false, false,
+        false, false, false, false, false, false, false, false, false
+    ]
+    for i in 0..analysis.constants.len() {
+        let slot = analysis.constants[i].bank.to_u64()
+        if slot < ampere_spirv.CBUF_COUNT {
+            present[slot] = true
+        }
+    }
+    let user_cbuf_end: u64 = if info.stage == .Geometry { 18 } else { 17 }
+    let qualified: u32 = 0
+    for i in 0..analysis.native_constants.len() {
+        let used = analysis.native_constants[i]
+        let slot = used.bank.to_u64()
+        if slot >= ampere_spirv.CBUF_COUNT {
+            continue
+        }
+        let covers: bool = if slot >= 3 && slot < user_cbuf_end {
+            used.minimum_bytes != 0
+        } else if !present[slot] {
+            false
+        } else if slot == 0 {
+            let len: u32 = if info.stage == .Compute { 0x800 } else { 0x1000 }
+            len >= used.minimum_bytes
+        } else if slot == 1 {
+            info.constants_bytes != 0
+                && info.constants_offset % 4 == 0
+                && info.constants_bytes >= used.minimum_bytes
+        } else if slot == 2 {
+            info.stage != .Compute && 0x568 >= used.minimum_bytes
+        } else if slot == 17 {
+            info.stage != .Geometry && 256 >= used.minimum_bytes
+        } else {
+            false
+        }
+        if covers {
+            qualified |= 1u32 << slot.to_u32()
+        }
+    }
+    if analysis.qualified_constant_bytes is .Some(bytes) {
+        let c1_ok = present[1]
+            && info.constants_bytes != 0
+            && info.constants_offset % 4 == 0
+            && info.constants_bytes >= bytes
+        if c1_ok {
+            qualified |= 1u32 << 1
+        } else {
+            qualified &= 0xffff_fffdu32
+        }
+    }
+    let readonly: u32 = (1u32 << ampere_spirv.CBUF_COUNT.to_u32()) - 1
+    (readonly, qualified)
+}
+
+pub fn readonly_constant_banks(analysis: ampere_spirv.Analysis) -> u32 {
+    static_constant_policy(analysis).0
+}
+
+priv fn vertex_sampled_slot_split(
+    info: ampere_spirv.ProgramInfo,
+    uses: [ampere_spirv.ImageUse]
+) -> Option<[ampere_spirv.ImageHandle; 2]> {
+    if info.stage != .Vertex || uses.is_empty() {
+        return .None
+    }
+    if !(info.driver.kind is .Graphics { .. }) {
+        return .None
+    }
+    let first = uses[0].handle
+    let second: Option<ampere_spirv.ImageHandle> = .None
+    let start = info.driver.texture_start()
+    let end = info.driver.image_start()
+    let hbank = info.driver.handle_bank()
+    for i in 0..uses.len() {
+        let u = uses[i]
+        if u.opcode != 0xb60
+            || u.kind != .Sampled
+            || u.access != ampere_spirv.ACCESS_READ
+            || u.dimension != 1
+            || u.comparison
+        {
+            return .None
+        }
+        if u.handle is .Constant { bank, byte } {
+            if bank != hbank || byte < start || byte >= end || (byte - start) % 8 != 0 {
+                return .None
+            }
+        } else {
+            return .None
+        }
+        if u.handle != first {
+            match second {
+                .None => second = .Some(u.handle)
+                .Some(prev) => {
+                    if prev != u.handle {
+                        return .None
+                    }
+                }
+            }
+        }
+    }
+    match second {
+        .Some(s) => .Some([first, s])
+        .None => .None
+    }
+}
+
+pub fn has_vertex_sampled_slot_split(
+    info: ampere_spirv.ProgramInfo,
+    uses: [ampere_spirv.ImageUse]
+) -> bool {
+    vertex_sampled_slot_split(info, uses).is_some()
+}
+
+pub fn archive_shader_base_for_domain(
+    analysis: ampere_spirv.Analysis,
+    sampled_limit: u32,
+    domain: ampere_spirv.CanonicalSampledDomain
+) -> Option<ampere_spirv.Specialization> fails { Error } {
+    let (ro, qual) = static_constant_policy(analysis)
+    let spec = ampere_spirv.Specialization.empty()
+    spec.readonly_constant_banks = ro
+    spec.qualified_constant_banks = qual
+    if analysis.has_typed_images() {
+        if sampled_limit == 0 && analysis_needs_sampled_descriptors(analysis) {
+            fail Error.InvalidInput { detail: "device does not enable canonical sampled descriptor arrays" }
+        }
+        let .Some(layout) = ampere_spirv.CanonicalSampledLayout.for_domain(analysis, domain) else {
+            return .None
+        }
+        layout.apply(mut spec)
+    } else if domain != .Float {
+        return .None
+    }
+    .Some(spec)
+}
+
+pub fn archive_shader_fixed(
+    analysis: ampere_spirv.Analysis,
+    sampled_limit: u32
+) -> Option<ampere_spirv.Specialization> fails { Error } {
+    let has_uint = false
+    if analysis.program.stage == .Vertex || analysis.program.stage == .Fragment {
+        for i in 0..analysis.images.len() {
+            if analysis.images[i].supports_canonical_uint() {
+                has_uint = true
+                break
+            }
+        }
+    }
+    let domain: ampere_spirv.CanonicalSampledDomain = if has_uint { .FloatAndUint2D } else { .Float }
+    let .Some(spec) = archive_shader_base_for_domain(analysis, sampled_limit, domain)? else {
+        return .None
+    }
+    if sampled_limit >= 2 && !spec.images.is_empty() {
+        if vertex_sampled_slot_split(analysis.program, analysis.images.view_of()) is .Some(slots) {
+            let color = spec.images[0]
+            let split_imgs: Vec<ampere_spirv.ImageBinding> = Vec.with_capacity(2)
+            for idx in 0..2 {
+                let handle = slots[idx]
+                let insts: Vec<u32> = Vec.new()
+                for j in 0..analysis.images.len() {
+                    if analysis.images[j].handle == handle {
+                        insts.push(analysis.images[j].instruction)
+                    }
+                }
+                split_imgs.push(ampere_spirv.ImageBinding {
+                    binding: color.binding + idx.to_u32()
+                    count: color.count
+                    kind: color.kind
+                    shape: color.shape
+                    component: color.component
+                    arrayed: color.arrayed
+                    multisampled: color.multisampled
+                    depth: color.depth
+                    format: color.format
+                    access: color.access
+                    instructions: insts
+                    texel_swizzle: color.texel_swizzle
+                })
+            }
+            spec.images = split_imgs
+        }
+    }
+    .Some(spec)
+}
+
+pub fn archive_shader_base(
+    analysis: ampere_spirv.Analysis,
+    sampled_limit: u32
+) -> ampere_spirv.Specialization fails { Error } {
+    let .Some(spec) = archive_shader_fixed(analysis, sampled_limit)? else {
+        fail Error.InvalidInput { detail: "source image uses are not eligible for canonical sampled layout" }
+    }
+    spec
+}
+
+pub fn archive_vertex_sampled_slot_split(
+    analysis: ampere_spirv.Analysis,
+    sampled_limit: u32
+) -> Option<ampere_spirv.Specialization> fails { Error } {
+    let .Some(slots) = vertex_sampled_slot_split(analysis.program, analysis.images.view_of()) else {
+        return .None
+    }
+    if sampled_limit < 2 {
+        return .None
+    }
+    let .Some(spec) = archive_shader_base_for_domain(analysis, sampled_limit, .Float)? else {
+        fail Error.InvalidInput { detail: "source image uses are not eligible for canonical sampled layout" }
+    }
+    let color = spec.images[0]
+    let split_imgs: Vec<ampere_spirv.ImageBinding> = Vec.with_capacity(2)
+    for idx in 0..2 {
+        let handle = slots[idx]
+        let insts: Vec<u32> = Vec.new()
+        for j in 0..analysis.images.len() {
+            if analysis.images[j].handle == handle {
+                insts.push(analysis.images[j].instruction)
+            }
+        }
+        split_imgs.push(ampere_spirv.ImageBinding {
+            binding: color.binding + idx.to_u32()
+            count: color.count
+            kind: color.kind
+            shape: color.shape
+            component: color.component
+            arrayed: color.arrayed
+            multisampled: color.multisampled
+            depth: color.depth
+            format: color.format
+            access: color.access
+            instructions: insts
+            texel_swizzle: color.texel_swizzle
+        })
+    }
+    spec.images = split_imgs
+    .Some(spec)
+}
+
+@derive(Copy, Eq, Show)
+pub struct NativeDeviceSpecialization {
+    pub sampled_limit: u32
+    pub subgroup_size: u32
+    pub cooperative_matrix: bool
+    pub vulkan_memory_model: bool
+    pub preserved_float16: bool
+    pub shader_fma: ampere_spirv.FmaFeatures
+    pub denorm_flush_32: bool
+    pub dynamic_texture_offsets: bool
+    pub canonical_vertex_inputs: bool
+}
+
+pub fn NativeDeviceSpecialization.runtime_sampled_stage(stage: ampere_spirv.Stage) -> bool {
+    stage == .Vertex
+        || stage == .Fragment
+        || stage == .Task
+        || stage == .Mesh
+        || stage == .Compute
+}
+
+pub fn NativeDeviceSpecialization.project(
+    dev: NativeDeviceSpecialization,
+    source: Source,
+    spec: ampere_spirv.Specialization
+) -> ampere_spirv.Specialization fails { Error } {
+    let info = source.info()?
+    let out = spec.clone()
+    if info.stage == .Vertex && dev.canonical_vertex_inputs {
+        out.inputs.clear()
+    }
+    out.subgroup_size = dev.subgroup_size
+    out.preserved_float16 = dev.preserved_float16
+    out.shader_fma = dev.shader_fma
+    out.denorm_flush_32 = dev.denorm_flush_32
+    out.dynamic_texture_offsets = dev.dynamic_texture_offsets
+    let any_runtime = false
+    let sampled_sum: u64 = 0
+    for i in 0..out.images.len() {
+        let b = out.images[i]
+        if b.runtime_array(true) {
+            any_runtime = true
+        }
+        if b.kind == .Sampled {
+            sampled_sum += if b.count == ampere_spirv.RUNTIME_SAMPLED_COUNT { 1 } else { b.count.to_u64() }
+        }
+    }
+    out.runtime_sampled_images = dev.sampled_limit != 0
+        && NativeDeviceSpecialization.runtime_sampled_stage(info.stage)
+        && any_runtime
+        && sampled_sum <= dev.sampled_limit.to_u64()
+    out.fault_capture = false
+    out.fault_reporting = false
+    out.vulkan_memory_model = dev.vulkan_memory_model && info.stage == .Compute
+    out.cooperative_matrix = dev.cooperative_matrix
+        && dev.subgroup_size == 32
+        && info.stage == .Compute
+        && info.local_size[0] % 32 == 0
+        && source.has_compute_hmma()?
+    out
+}
+
+// ============================================================================
+// Specialization canonicalization, artifact keys, and optimizer policy
+// ============================================================================
+
+pub fn previous_specialization(
+    source: Source,
+    requested: ampere_spirv.Specialization
+) -> ampere_spirv.Specialization fails { Error } {
+    let info = source.info()?
+    let unused_outputs = info.stage != .Fragment
+    let out = requested.clone()
+    for i in 0..out.images.len() {
+        if out.images[i].kind == .Sampled && out.images[i].shape != .Buffer && out.images[i].format != 0 {
+            out.images[i].format = 0
+        }
+    }
+    if unused_outputs {
+        out.fragment_outputs.clear()
+    }
+    out
+}
+
+priv fn is_hardware_sampler(s: ampere_spirv.SamplerBinding) -> bool {
+    if s.address_modes.len() != s.count.to_u64() {
+        return false
+    }
+    for i in 0..s.address_modes.len() {
+        let m = s.address_modes[i]
+        for axis in 0..3 {
+            let v = m[axis]
+            if v != 1 && v != 3 && v != 5 && v != 6 && v != 7 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Collapse only specialization facts that emit identical SPIR-V and interface.
+pub fn canonicalize_specialization(
+    source: Source,
+    requested: ampere_spirv.Specialization
+) -> ampere_spirv.Specialization fails { Error } {
+    let info = source.info()?
+    let canonical = previous_specialization(source, requested)?
+    if canonical.runtime_sampled_images {
+        let dynamic = canonical.runtime_image_directory()
+        canonical.runtime_sampled_images = dynamic
+        for i in 0..canonical.images.len() {
+            if canonical.images[i].runtime_array(dynamic) {
+                canonical.images[i].count = ampere_spirv.RUNTIME_SAMPLED_COUNT
+            }
+        }
+    }
+    let directory = canonical.runtime_image_directory()
+    for i in 0..canonical.samplers.len() {
+        if is_hardware_sampler(canonical.samplers[i]) {
+            if canonical.samplers[i].runtime_array(directory) {
+                canonical.samplers[i].count = 2
+                canonical.samplers[i].address_modes = [[7, 7, 7], [7, 7, 7]]
+            } else {
+                for j in 0..canonical.samplers[i].address_modes.len() {
+                    canonical.samplers[i].address_modes[j] = [7, 7, 7]
+                }
+            }
+        }
+    }
+    if info.stage == .Vertex && !canonical.inputs.is_empty() {
+        let req_opt: Option<Vec<(u32, u8)>> = try {
+            .Some(required_vertex_inputs(source)?)
+        } catch {
+            _ => .None
+        }
+        if req_opt is .Some(req) {
+            let kept: Vec<ampere_spirv.Io> = Vec.with_capacity(canonical.inputs.len())
+            for i in 0..canonical.inputs.len() {
+                let io = canonical.inputs[i]
+                let used = false
+                for j in 0..req.len() {
+                    if req[j].0 == io.location && req[j].1 == io.component {
+                        used = true
+                        break
+                    }
+                }
+                if used {
+                    kept.push(io)
+                }
+            }
+            canonical.inputs = kept
+        }
+    }
+    let unique_inputs = true
+    let selectors: Set<u32> = Set.new()
+    for i in 0..canonical.inputs.len() {
+        let io = canonical.inputs[i]
+        let sel = ((io.location & 0xff) << 8) | io.component.to_u32()
+        if !selectors.insert(sel) {
+            unique_inputs = false
+            break
+        }
+    }
+    if unique_inputs {
+        let kept: Vec<ampere_spirv.Io> = Vec.with_capacity(canonical.inputs.len())
+        for i in 0..canonical.inputs.len() {
+            let io = canonical.inputs[i]
+            if io.scalar != .Float || io.flat {
+                kept.push(ampere_spirv.Io {
+                    location: io.location
+                    component: io.component
+                    scalar: io.scalar
+                    flat: io.flat
+                    per_primitive: false
+                })
+            }
+        }
+        canonical.inputs = kept
+    } else {
+        for i in 0..canonical.inputs.len() {
+            canonical.inputs[i].per_primitive = false
+        }
+    }
+    if info.stage == .Fragment {
+        let mask = info.fragment_mask
+        for loc in 0..canonical.fragment_outputs.len() {
+            let inactive = loc >= 8 || ((mask >> (loc.to_u32() * 4)) & 15) == 0
+            if inactive {
+                canonical.fragment_outputs[loc] = .Float
+            }
+        }
+        while !canonical.fragment_outputs.is_empty()
+            && canonical.fragment_outputs[canonical.fragment_outputs.len() - 1] == .Float
+        {
+            let _ = try { canonical.fragment_outputs.pop()? } catch { NotFound { .. } => .Float }
+        }
+    }
+    canonical
+}
+
+priv fn has_adjacent_r2ur(code: [u8]) -> bool {
+    let prev = false
+    let at: u64 = 0
+    while at + 16 <= code.len() {
+        let op = (code[at].to_u16() | (code[at + 1].to_u16() << 8)) & 0xfff
+        let cur = op == 0x3c2
+        if prev && cur {
+            return true
+        }
+        prev = cur
+        at += 16
+    }
+    false
+}
+
+/// Content-addressed artifact key binding compiler identity, optimizer mode, ABI v5,
+/// source identity, and canonical specialization.
+pub fn artifact_key(
+    source: Source,
+    spec: ampere_spirv.Specialization,
+    mode: OptimizerMode
+) -> [u8; 32] {
+    let is_vertex = try { source.info()?.stage == .Vertex } catch { _ => false }
+    let compiler_id = if spec.subgroup_size != 32 && is_vertex && has_adjacent_r2ur(source.code.view_of()) {
+        compiler_identity_for_mode(mode)
+    } else {
+        direct_compiler_base_identity()
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(ARTIFACT_MAGIC)
+    out.push_str(compiler_id)
+    out.push_byte(mode.artifact_tag())
+    out.push_u32_le(ampere_spirv.ABI_VERSION)
+    out.push_bytes(source.identity())
+    put_specialization(mut out, spec)
+    std.crypto.sha256(out.view_of())
+}
+
+// --- Optimizer bounded/large-CFG policy (`shader/src/native/optimizer/*`) ---
+
+pub const MAX_GLOBAL_CFG_BLOCKS: u64 = 8192
+
+/// Detect exceptionally large SPIR-V CFGs (> 8192 blocks in a single OpFunction).
+pub fn is_large_cfg(artifact: ampere_spirv.Artifact) -> bool {
+    let blocks: u64 = 0
+    let at: u64 = 5
+    while at < artifact.spirv.len() {
+        let word = artifact.spirv[at]
+        let size = (word >> 16).to_u64()
+        if size == 0 || at + size > artifact.spirv.len() {
+            return false
+        }
+        let op = word & 0xffff
+        if op == 54 {
+            blocks = 0
+        } else if op == 248 {
+            blocks += 1
+            if blocks > MAX_GLOBAL_CFG_BLOCKS {
+                return true
+            }
+        }
+        at += size
+    }
+    false
+}
+
+pub fn large_cfg_cache_key(normal: [u8; 32]) -> [u8; 32] {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(normal)
+    out.push_str(LARGE_CFG_POLICY_ID)
+    out.push_u64_le(MAX_GLOBAL_CFG_BLOCKS)
+    std.crypto.sha256(out.view_of())
+}
+
+pub fn bounded_fallback_key(normal: [u8; 32]) -> [u8; 32] {
+    let policy_hash = std.crypto.sha256(std.bytes.of_str(BOUNDED_POLICY_ID).view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(normal)
+    out.push_str("startup-allocation-fallback")
+    out.push_bytes(policy_hash)
+    std.crypto.sha256(out.view_of())
+}
+
+pub fn is_optimizer_allocation_exhausted(e: Error) -> bool {
+    if e is .Optimizer { detail } {
+        detail.contains("bad_alloc")
+            || detail.contains("Cannot allocate memory")
+            || detail.contains("memory allocation budget exhausted")
+            || detail.contains("out of memory")
+    } else {
+        false
+    }
+}
+
+pub fn validate_direct_spirv(artifact: ampere_spirv.Artifact) -> () fails { Error } {
+    if artifact.spirv.len() < 5 || artifact.spirv[0] != SPIRV_MAGIC {
+        fail Error.Optimizer { detail: "malformed direct SPIR-V module" }
+    }
+}
+
+pub fn compilation_identity(
+    source: Source,
+    spec: ampere_spirv.Specialization,
+    mode: OptimizerMode
+) -> [u8; 32] fails { Error } {
+    let canonical = canonicalize_specialization(source, spec)?
+    artifact_key(source, canonical, mode)
+}
+
+// ============================================================================
+// `ExecutableRequest`, bounded in-memory cache, and `linear struct NativeCompiler`
+// ============================================================================
+
+@derive(Copy, Eq)
+pub struct ArtifactKeys {
+    pub normal: [u8; 32]
+    pub large: [u8; 32]
+    pub bounded: [u8; 32]
+}
+
+pub fn ArtifactKeys.new(
+    source: Source,
+    canonical: ampere_spirv.Specialization,
+    mode: OptimizerMode
+) -> ArtifactKeys {
+    let normal = artifact_key(source, canonical, mode)
+    ArtifactKeys {
+        normal
+        large: large_cfg_cache_key(normal)
+        bounded: bounded_fallback_key(normal)
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ArtifactUse {
+    pub key: [u8; 32]
+}
+
+@derive(Eq)
+pub struct ExecutableRequest {
+    pub source: Source
+    pub exact: ampere_spirv.Specialization
+    pub canonical: ampere_spirv.Specialization
+    pub keys: ArtifactKeys
+}
+
+pub fn ExecutableRequest.new(
+    source: Source,
+    exact: ampere_spirv.Specialization,
+    mode: OptimizerMode
+) -> ExecutableRequest fails { Error } {
+    let canonical = canonicalize_specialization(source, exact)?
+    let keys = ArtifactKeys.new(source, canonical, mode)
+    ExecutableRequest { source: source.clone(), exact: exact.clone(), canonical, keys }
+}
+
+pub fn ExecutableRequest.identity(req: ExecutableRequest) -> [u8; 32] {
+    req.keys.normal
+}
+
+@derive(Copy, Eq, Show)
+pub struct ArchiveProgress {
+    pub cache_hits: u64
+    pub analyzed: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct OptimizerProgress {
+    pub active: u64
+    pub completed: u64
+    pub cache_hits: u64
+    pub input_bytes: u64
+    pub output_bytes: u64
+}
+
+pub const DEFAULT_CACHE_CAPACITY_BYTES: u64 = 256u64 * 1024 * 1024
+pub const MIN_ARTIFACT_CHARGE_BYTES: u64 = 64u64 * 1024
+
+priv struct CacheEntry {
+    pub artifact: ampere_spirv.Artifact
+    pub bytes: u64
+    pub referenced: bool
+}
+
+priv fn estimate_artifact_bytes(a: ampere_spirv.Artifact) -> u64 {
+    let bytes: u64 = a.spirv.len() * 4
+        + a.interface.constants.len() * 16
+        + a.interface.images.len() * 64
+        + a.interface.samplers.len() * 32
+        + a.interface.image_uses.len() * 32
+        + a.interface.inputs.len() * 16
+        + a.interface.outputs.len() * 16
+    if bytes < MIN_ARTIFACT_CHARGE_BYTES { MIN_ARTIFACT_CHARGE_BYTES } else { bytes }
+}
+
+/// Direct native Ampere -> SPIR-V compiler with bounded second-chance in-memory
+/// cache and `bsqlite.Database` + `std.compress.zstd` `ArtifactStore` persistence.
+/// Must be closed via `NativeCompiler.close(move compiler)`.
+pub linear struct NativeCompiler {
+    /// Zero or one element.
+    priv store: Vec<ArtifactStore>
+    priv directory: Option<str>
+    priv mode: OptimizerMode
+    priv cache: Map<Vec<u8>, CacheEntry>
+    priv cache_order: Vec<Vec<u8>>
+    priv retained_bytes: u64
+    priv ceiling_bytes: u64
+    priv evicted: u64
+    priv transient: bool
+    priv persisted_sources: Set<Vec<u8>>
+    priv graphics_requests: Set<Vec<u8>>
+    pub archive_progress: ArchiveProgress
+    pub optimizer_progress: OptimizerProgress
+}
+
+pub fn NativeCompiler.new(mode: OptimizerMode) -> NativeCompiler {
+    NativeCompiler {
+        store: Vec.new_linear<ArtifactStore>()
+        directory: .None
+        mode
+        cache: Map.new()
+        cache_order: []
+        retained_bytes: 0
+        ceiling_bytes: DEFAULT_CACHE_CAPACITY_BYTES
+        evicted: 0
+        transient: false
+        persisted_sources: Set.new()
+        graphics_requests: Set.new()
+        archive_progress: ArchiveProgress { cache_hits: 0, analyzed: 0 }
+        optimizer_progress: OptimizerProgress { active: 0, completed: 0, cache_hits: 0, input_bytes: 0, output_bytes: 0 }
+    }
+}
+
+pub fn NativeCompiler.open(directory: str, mode: OptimizerMode) -> NativeCompiler needs { std.sys.Fs } fails { Error } {
+    let opened = ArtifactStore.open_rw(directory, mode)?
+    let store = Vec.new_linear<ArtifactStore>()
+    store.push_linear(move opened)
+    NativeCompiler {
+        store: move store
+        directory: .Some(directory.clone())
+        mode
+        cache: Map.new()
+        cache_order: []
+        retained_bytes: 0
+        ceiling_bytes: DEFAULT_CACHE_CAPACITY_BYTES
+        evicted: 0
+        transient: false
+        persisted_sources: Set.new()
+        graphics_requests: Set.new()
+        archive_progress: ArchiveProgress { cache_hits: 0, analyzed: 0 }
+        optimizer_progress: OptimizerProgress { active: 0, completed: 0, cache_hits: 0, input_bytes: 0, output_bytes: 0 }
+    }
+}
+
+pub fn NativeCompiler.set_transient(mut c: NativeCompiler, transient: bool) {
+    c.transient = transient
+}
+
+pub fn NativeCompiler.set_ceiling_bytes(mut c: NativeCompiler, bytes: u64) {
+    c.ceiling_bytes = bytes
+}
+
+pub fn NativeCompiler.mode(c: NativeCompiler) -> OptimizerMode {
+    c.mode
+}
+
+pub fn NativeCompiler.directory(c: NativeCompiler) -> Option<str> {
+    c.directory.clone()
+}
+
+pub fn NativeCompiler.cache_len(c: NativeCompiler) -> u64 {
+    c.cache.len()
+}
+
+pub fn NativeCompiler.evicted_count(c: NativeCompiler) -> u64 {
+    c.evicted
+}
+
+priv fn NativeCompiler.cache_get(mut c: NativeCompiler, key: [u8; 32]) -> Option<ampere_spirv.Artifact> {
+    let kvec = digest_to_vec(key)
+    let .Some(entry) = c.cache.lookup(kvec) else {
+        return .None
+    }
+    let out = entry.artifact.clone()
+    if !entry.referenced {
+        c.cache.insert(move kvec, CacheEntry { artifact: out.clone(), bytes: entry.bytes, referenced: true })
+    }
+    .Some(out)
+}
+
+priv fn NativeCompiler.cache_insert(mut c: NativeCompiler, key: [u8; 32], artifact: ampere_spirv.Artifact) {
+    if c.transient {
+        return ()
+    }
+    let bytes = estimate_artifact_bytes(artifact)
+    if bytes > c.ceiling_bytes {
+        return ()
+    }
+    let kvec = digest_to_vec(key)
+    if c.cache.remove(kvec) is .Some(old) {
+        c.retained_bytes -= old.bytes
+        c.cache_order.retain { held => held != kvec }
+    }
+    c.cache.insert(kvec.clone(), CacheEntry { artifact: artifact.clone(), bytes, referenced: true })
+    c.cache_order.push(kvec)
+    c.retained_bytes += bytes
+
+    // Second-chance clock eviction.
+    while c.retained_bytes > c.ceiling_bytes && !c.cache_order.is_empty() {
+        let .Some(front) = c.cache_order.try_remove(0) else {
+            break
+        }
+        if c.cache.lookup(front) is .Some(ent) {
+            if ent.referenced {
+                c.cache.insert(front.clone(), CacheEntry { artifact: ent.artifact, bytes: ent.bytes, referenced: false })
+                c.cache_order.push(front)
+            } else {
+                let _ = c.cache.remove(front)
+                c.retained_bytes -= ent.bytes
+                c.evicted += 1
+            }
+        }
+    }
+}
+
+/// Persist the immutable original source and its `TKNDIR02` link.
+pub fn NativeCompiler.remember_source(mut c: NativeCompiler, source: Source) -> () needs { std.sys.Fs } fails { Error } {
+    let .Some(root) = c.directory else { return () }
+    let kvec = digest_to_vec(source.identity())
+    if c.persisted_sources.contains(kvec) {
+        return ()
+    }
+    remember_native_source(root, source)?
+    let _ = c.persisted_sources.insert(move kvec)
+}
+
+/// Persist an observed graphics specialization request (`TKNGFX11`).
+pub fn NativeCompiler.remember_graphics_request(
+    mut c: NativeCompiler,
+    source: Source,
+    spec: ampere_spirv.Specialization
+) -> Option<[u8; 32]> needs { std.sys.Fs } fails { Error } {
+    if c.transient || spec.fault_capture || spec.fault_reporting {
+        return .None
+    }
+    let info = source.info()?
+    if info.stage == .Compute {
+        return .None
+    }
+    let .Some(root) = c.directory else { return .None }
+    c.remember_source(source)?
+    let (id, _) = encode_graphics_request(source.identity(), spec)
+    let kvec = digest_to_vec(id)
+    if c.graphics_requests.contains(kvec) {
+        return .Some(id)
+    }
+    let published = GraphicsRequest.publish(root, source.identity(), spec)?
+    let _ = c.graphics_requests.insert(move kvec)
+    .Some(published)
+}
+
+/// Check only persisted eligibility without invoking analysis.
+pub fn NativeCompiler.retained_archive_eligibility(
+    mut c: NativeCompiler,
+    source: Source
+) -> Option<ArchiveEligibility> needs { std.sys.Fs } {
+    let info = try { source.info()? } catch { _ => return .None }
+    let key = eligibility_key(source.identity())
+    if !c.store.is_empty_linear() {
+        try {
+            c.store[0].load_eligibility(key, info)?
+        } catch {
+            _ => .None
+        }
+    } else {
+        .None
+    }
+}
+
+/// Analyze `source` (or reuse its checked `TKNELG02` receipt) and return `ArchiveEligibility`.
+pub fn NativeCompiler.archive_eligibility(
+    mut c: NativeCompiler,
+    source: Source
+) -> ArchiveEligibility needs { std.sys.Fs } fails { Error } {
+    let info = source.info()?
+    let key = eligibility_key(source.identity())
+    if !c.store.is_empty_linear() {
+        let cached: Option<ArchiveEligibility> = try {
+            c.store[0].load_eligibility(key, info)?
+        } catch {
+            _ => .None
+        }
+        if cached is .Some(elig) {
+            c.archive_progress.cache_hits += 1
+            return elig
+        }
+    }
+    c.archive_progress.analyzed += 1
+    let analysis = source.analyze()?
+    let canonical_images = !analysis.has_typed_images()
+        || ampere_spirv.CanonicalSampledLayout.for_analysis(analysis).is_some()
+    let elig: ArchiveEligibility = if analysis.program.stage == .Compute && canonical_images {
+        .Compute
+    } else if canonical_images && (analysis.program.stage == .Vertex
+        || analysis.program.stage == .Fragment
+        || analysis.program.stage == .Task
+        || analysis.program.stage == .Mesh)
+    {
+        .Graphics
+    } else {
+        .Typed
+    }
+    if !c.store.is_empty_linear() {
+        if !c.store[0].read_only {
+            c.store[0].save_eligibility(key, analysis.program, elig)?
+        }
+    }
+    elig
+}
+
+/// Load a prepared artifact from in-memory cache or `bsqlite` `ArtifactStore` without compiling.
+pub fn NativeCompiler.load_prepared(
+    mut c: NativeCompiler,
+    source: Source,
+    spec: ampere_spirv.Specialization
+) -> Option<([u8; 32], ampere_spirv.Artifact)> needs { std.sys.Fs } fails { Error } {
+    let canonical = canonicalize_specialization(source, spec)?
+    let keys = ArtifactKeys.new(source, canonical, c.mode)
+    c.load_prepared_keys(source, keys)?
+}
+
+priv fn NativeCompiler.load_prepared_keys(
+    mut c: NativeCompiler,
+    source: Source,
+    keys: ArtifactKeys
+) -> Option<([u8; 32], ampere_spirv.Artifact)> needs { std.sys.Fs } fails { Error } {
+    let info = source.info()?
+    let candidates: Vec<[u8; 32]> = if c.mode.uses_optimizer() {
+        [keys.large, keys.normal, keys.bounded]
+    } else {
+        [keys.normal]
+    }
+    for i in 0..candidates.len() {
+        let k = candidates[i]
+        if c.cache_get(k) is .Some(art) {
+            return .Some((k, art))
+        }
+    }
+    for i in 0..candidates.len() {
+        let k = candidates[i]
+        let loaded: Option<ampere_spirv.Artifact> = if !c.store.is_empty_linear() {
+            c.store[0].load_artifact(k, info)?
+        } else {
+            .None
+        }
+        if loaded is .Some(art) {
+            c.cache_insert(k, art)
+            return .Some((k, art))
+        }
+    }
+    .None
+}
+
+/// Lower `source` + `spec` directly through `ampere_spirv.compile` over `provide { std.mem.Arena }`.
+pub fn lower_source(
+    source: Source,
+    spec: ampere_spirv.Specialization
+) -> ampere_spirv.Artifact fails { Error } {
+    let task_opt: Option<[u8]> = match source.task_control {
+        .Some(tc) => .Some(tc.view_of())
+        .None => .None
+    }
+    provide { std.mem.Arena } {
+        try {
+            ampere_spirv.compile(source.control.view_of(), source.code.view_of(), task_opt, spec)?
+        } catch {
+            e => fail Error.Shader { cause: e }
+        }
+    }
+}
+
+/// Compile `source` + `spec`, reusing in-memory cache or `bsqlite` `ArtifactStore` when warm,
+/// and persisting new zstd-compressed SPIR-V artifacts on miss.
+pub fn NativeCompiler.compile_retained_source(
+    mut c: NativeCompiler,
+    source: Source,
+    spec: ampere_spirv.Specialization
+) -> (ArtifactUse, ampere_spirv.Artifact) needs { std.sys.Fs } fails { Error } {
+    let canonical = canonicalize_specialization(source, spec)?
+    let keys = ArtifactKeys.new(source, canonical, c.mode)
+    let hit: Option<([u8; 32], ampere_spirv.Artifact)> = try {
+        c.load_prepared_keys(source, keys)?
+    } catch {
+        _ => .None
+    }
+    if hit is .Some(pair) {
+        c.optimizer_progress.cache_hits += 1
+        return (ArtifactUse { key: pair.0 }, pair.1)
+    }
+
+    let artifact = lower_source(source, canonical)?
+    validate_direct_spirv(artifact)?
+    let large = c.mode.uses_optimizer() && is_large_cfg(artifact)
+    let key = if large { keys.large } else { keys.normal }
+    let bytes = artifact.spirv.len() * 4
+    c.optimizer_progress.completed += 1
+    c.optimizer_progress.input_bytes += bytes
+    c.optimizer_progress.output_bytes += bytes
+    if !c.store.is_empty_linear() {
+        if !c.store[0].read_only {
+            c.store[0].save_artifact(key, artifact)?
+        }
+    }
+    c.cache_insert(key, artifact)
+    (ArtifactUse { key }, artifact)
+}
+
+/// Persist the source provenance and compile it.
+pub fn NativeCompiler.compile(
+    mut c: NativeCompiler,
+    source: Source,
+    spec: ampere_spirv.Specialization
+) -> (ArtifactUse, ampere_spirv.Artifact) needs { std.sys.Fs } fails { Error } {
+    c.remember_source(source)?
+    c.compile_retained_source(source, spec)?
+}
+
+/// Compile an `ExecutableRequest` directly using its precomputed canonical spec and keys.
+pub fn NativeCompiler.compile_executable(
+    mut c: NativeCompiler,
+    req: ExecutableRequest
+) -> (ArtifactUse, ampere_spirv.Artifact) needs { std.sys.Fs } fails { Error } {
+    let hit: Option<([u8; 32], ampere_spirv.Artifact)> = try {
+        c.load_prepared_keys(req.source, req.keys)?
+    } catch {
+        _ => .None
+    }
+    if hit is .Some(pair) {
+        c.optimizer_progress.cache_hits += 1
+        return (ArtifactUse { key: pair.0 }, pair.1)
+    }
+    let artifact = lower_source(req.source, req.canonical)?
+    validate_direct_spirv(artifact)?
+    let large = c.mode.uses_optimizer() && is_large_cfg(artifact)
+    let key = if large { req.keys.large } else { req.keys.normal }
+    let bytes = artifact.spirv.len() * 4
+    c.optimizer_progress.completed += 1
+    c.optimizer_progress.input_bytes += bytes
+    c.optimizer_progress.output_bytes += bytes
+    if !c.store.is_empty_linear() {
+        if !c.store[0].read_only {
+            c.store[0].save_artifact(key, artifact)?
+        }
+    }
+    c.cache_insert(key, artifact)
+    (ArtifactUse { key }, artifact)
+}
+
+pub fn NativeCompiler.persist_cold_request(
+    mut c: NativeCompiler,
+    source: Source,
+    spec: ampere_spirv.Specialization,
+    subdir: str
+) -> (str, [u8; 32]) needs { std.sys.Fs } fails { Error } {
+    c.remember_source(source)?
+    let .Some(root) = c.directory else {
+        fail Error.Persistence { detail: "cold compilation requires a source directory" }
+    }
+    let bytes = ColdRequest.encode(source, spec, c.mode)?
+    let id = preparation_digest(bytes.view_of())
+    let path = cold_request_path(root, id, subdir)
+    if path_exists(path)? {
+        let _ = ColdRequest.load_from(root, id, subdir, c.mode)?
+    } else {
+        atomic_write(path, bytes.view_of())?
+    }
+    (root.clone(), id)
+}
+
+/// Close the compiler's `ArtifactStore` handle cleanly.
+pub fn NativeCompiler.close(move c: NativeCompiler) needs { std.sys.Fs } {
+    let NativeCompiler { store, .. } = move c
+    store.drain_with { move s => s.close() }
+}
+
+// ============================================================================
+// Bounded source analysis tracking (`preparation/source_analysis/*`)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub struct PacketSourceSample {
+    pub ordinal: u64
+    pub identity: [u8; 32]
+    pub begin_ns: u64
+    pub end_ns: u64
+    pub source_ready: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct SourceAnalysisProgress {
+    pub submitted: u64
+    pub completed: u64
+    pub coalesced: u64
+    pub superseded: u64
+    pub failures: u64
+    pub queued: u64
+    pub input_bytes: u64
+}
+
+pub const ANALYSIS_BACKLOG_LIMIT: u64 = 256
+pub const ANALYSIS_INPUT_BYTES_LIMIT: u64 = 8u64 * 1024 * 1024
+
+/// Bounded source analysis queue for recording and draining immutable source analyses.
+pub struct SourceAnalysisQueue {
+    priv pending: Vec<Source>
+    priv seen: Set<Vec<u8>>
+    priv ready: Map<Vec<u8>, ampere_spirv.Analysis>
+    pub progress: SourceAnalysisProgress
+}
+
+pub fn SourceAnalysisQueue.new() -> SourceAnalysisQueue {
+    SourceAnalysisQueue {
+        pending: []
+        seen: Set.new()
+        ready: Map.new()
+        progress: SourceAnalysisProgress {
+            submitted: 0
+            completed: 0
+            coalesced: 0
+            superseded: 0
+            failures: 0
+            queued: 0
+            input_bytes: 0
+        }
+    }
+}
+
+pub fn SourceAnalysisQueue.enqueue(mut q: SourceAnalysisQueue, source: Source) {
+    let kvec = digest_to_vec(source.identity())
+    if q.ready.contains(kvec) || q.seen.contains(kvec) {
+        q.progress.coalesced += 1
+        return ()
+    }
+    let bytes = source.control.len() + source.code.len()
+    if bytes > ANALYSIS_INPUT_BYTES_LIMIT {
+        return ()
+    }
+    while q.pending.len() >= ANALYSIS_BACKLOG_LIMIT
+        || (q.progress.input_bytes + bytes > ANALYSIS_INPUT_BYTES_LIMIT && !q.pending.is_empty())
+    {
+        let .Some(dropped) = q.pending.try_remove(0) else {
+            break
+        }
+        let dbytes = dropped.control.len() + dropped.code.len()
+        q.progress.input_bytes -= dbytes
+        let _ = q.seen.remove(digest_to_vec(dropped.identity()))
+        q.progress.superseded += 1
+    }
+    let _ = q.seen.insert(move kvec)
+    q.pending.push(source.clone())
+    q.progress.submitted += 1
+    q.progress.queued = q.pending.len()
+    q.progress.input_bytes += bytes
+}
+
+pub fn SourceAnalysisQueue.drain_next(mut q: SourceAnalysisQueue) -> Option<[u8; 32]> {
+    if q.pending.is_empty() {
+        return .None
+    }
+    let src = try { q.pending.pop()? } catch { NotFound { .. } => return .None }
+    let bytes = src.control.len() + src.code.len()
+    q.progress.input_bytes -= bytes
+    q.progress.queued = q.pending.len()
+    let id = src.identity()
+    let kvec = digest_to_vec(id)
+    let _ = q.seen.remove(kvec)
+    try {
+        let an = src.analyze()?
+        q.ready.insert(move kvec, an)
+    } catch {
+        _ => q.progress.failures += 1
+    }
+    q.progress.completed += 1
+    .Some(id)
+}
+
+pub fn SourceAnalysisQueue.get_ready(q: SourceAnalysisQueue, identity: [u8; 32]) -> Option<ampere_spirv.Analysis> {
+    q.ready.lookup(digest_to_vec(identity))
+}

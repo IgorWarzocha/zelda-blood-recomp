@@ -1,0 +1,1434 @@
+namespace shader
+
+// Asset-declared BFRES 10 / BFSHA 9 vertex profiles, Model depth-shadow variations,
+// and checked desktop asset-discovery plan persistence (`TKADP002`).
+// Mirrors Rust `shader/src/archive/vertex_profiles/{mod,bfres,bfsha,persistence,read}.rs`.
+
+pub const ASSET_PLAN_POINTER: str = "asset-discovery-plan.tsv"
+priv const ASSET_PLAN_MAGIC: [u8; 8] = [84, 75, 65, 68, 80, 48, 48, 50] // "TKADP002"
+priv const MAX_ASSET_PLAN_BYTES: u64 = 1024u64 * 1024 * 1024
+priv const FRES_MAGIC: [u8; 4] = [70, 82, 69, 83] // "FRES"
+priv const FMDL_MAGIC: [u8; 4] = [70, 77, 68, 76] // "FMDL"
+priv const FSHP_MAGIC: [u8; 4] = [70, 83, 72, 80] // "FSHP"
+priv const FMAT_MAGIC: [u8; 4] = [70, 77, 65, 84] // "FMAT"
+priv const FVTX_MAGIC: [u8; 4] = [70, 86, 84, 88] // "FVTX"
+
+// ============================================================================
+// Public vertex profile types
+// ============================================================================
+
+@derive(Eq)
+pub struct VertexDeclaration {
+    pub providers: Vec<str>
+    pub shader_archive: str
+    pub shader_model: str
+    pub digest: [u8; 32]
+    pub sources: Vec<[u8; 32]>
+}
+
+@derive(Eq, Show)
+pub struct VertexAttribute {
+    pub name: str
+    pub location: u32
+    pub components: u8
+    pub scalar: ScalarType
+}
+
+@derive(Copy, Eq, Show)
+pub struct FetchAttribute {
+    pub location: u32
+    pub bfres_format: u32
+    pub offset: u16
+}
+
+@derive(Eq)
+pub struct IndexedFetch {
+    pub stride: u32
+    pub attributes: Vec<FetchAttribute>
+}
+
+@derive(Eq)
+pub struct VertexProfile {
+    pub asset: str
+    pub shader_archive: str
+    pub shader_model: str
+    pub sources: Vec<[u8; 32]>
+    pub declaration: Option<u64>
+    pub inputs: Vec<VertexAttribute>
+    pub indexed_fetch: Option<IndexedFetch>
+    pub issues: Vec<str>
+    pub slot_issues: Vec<str>
+}
+
+@derive(Eq)
+pub struct VertexInventory {
+    pub declarations: Vec<VertexDeclaration>
+    pub profiles: Vec<VertexProfile>
+    pub issues: Vec<str>
+    pub identity: [u8; 32]
+}
+
+pub fn VertexInventory.empty() -> VertexInventory {
+    VertexInventory {
+        declarations: []
+        profiles: []
+        issues: []
+        identity: ZERO_DIGEST
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModelShadowAssignment {
+    DepthShadow
+    ZOnly
+}
+
+@derive(Eq, Show)
+pub struct ModelShadowVariation {
+    pub model: str
+    pub bnsh_offset: u64
+    pub variation: u64
+    pub assignment: ModelShadowAssignment
+    pub pass: u8
+    pub color_buffer: bool
+}
+
+/// Select actual RomFS entries relevant to BFRES/BFSHA vertex declarations.
+pub fn vertex_profile_selected(path: str) -> bool {
+    path.ends_with(".bfres")
+        || path.ends_with(".bfres.zs")
+        || path.ends_with(".bfsha")
+        || path.ends_with(".bfsha.zs")
+        || path.ends_with(".pack")
+        || path.ends_with(".pack.zs")
+        || path.ends_with(".sarc")
+        || path.ends_with(".sarc.zs")
+        || path.ends_with(".blarc")
+        || path.ends_with(".blarc.zs")
+}
+
+/// Decode a BFRES attribute format code into `(components, ScalarType)`.
+pub fn bfres_attribute_format(format: u32) -> Option<(u8, ScalarType)> {
+    let channel = format >> 8
+    let kind = format & 255
+    let components: u8 = match channel {
+        2 => 1
+        10 => 1
+        20 => 1
+        9 => 2
+        18 => 2
+        23 => 2
+        15 => 3
+        24 => 3
+        11 => 4
+        12 => 4
+        14 => 4
+        21 => 4
+        25 => 4
+        _ => return .None
+    }
+    let supported = match channel {
+        2 => (kind >= 1 && kind <= 4) || kind == 8 || kind == 9
+        9 => (kind >= 1 && kind <= 4) || kind == 8 || kind == 9
+        11 => (kind >= 1 && kind <= 4) || kind == 8 || kind == 9
+        10 => (kind >= 1 && kind <= 5) || kind == 8 || kind == 9
+        18 => (kind >= 1 && kind <= 5) || kind == 8 || kind == 9
+        21 => (kind >= 1 && kind <= 5) || kind == 8 || kind == 9
+        20 => kind >= 3 && kind <= 5
+        23 => kind >= 3 && kind <= 5
+        24 => kind >= 3 && kind <= 5
+        25 => kind >= 3 && kind <= 5
+        12 => kind == 1
+        14 => (kind >= 1 && kind <= 4) || kind == 8 || kind == 9
+        15 => kind == 5 || kind == 10
+        _ => false
+    }
+    if !supported {
+        return .None
+    }
+    let scalar: ScalarType = if kind == 3 {
+        .Uint
+    } else if kind == 4 {
+        .Sint
+    } else {
+        .Float
+    }
+    .Some((components, scalar))
+}
+
+// ============================================================================
+// Resource binary header/string/ResDict readers (`vertex_profiles/read.rs`)
+// ============================================================================
+
+priv fn res_string(data: [u8], at: u64) -> str fails { Error } {
+    if at == 0 {
+        fail Error.Archive { detail: "null resource string" }
+    }
+    let length = archive_u16(data, at)?.to_u64()
+    archive_span_check(data, at + 2, length + 1)?
+    if data[at + 2 + length] != 0 {
+        fail Error.Archive { detail: "resource string terminator" }
+    }
+    try {
+        std.text.from_utf8_slice(data[at + 2..at + 2 + length])?
+    } catch {
+        std.Malformed { .. } => fail Error.Archive { detail: "resource string encoding" }
+    }
+}
+
+priv fn res_name(data: [u8], at: u64) -> str fails { Error } {
+    res_string(data, archive_pointer(data, at)?)?
+}
+
+priv fn res_dictionary(data: [u8], at: u64) -> Vec<str> fails { Error } {
+    if at == 0 {
+        return []
+    }
+    if archive_u32(data, at)? != 0 {
+        fail Error.Archive { detail: "resource dictionary reserved word" }
+    }
+    let count = archive_u32(data, at + 4)?.to_u64()
+    if count > std.u64.MAX / 16 - 1 {
+        fail Error.Archive { detail: "resource dictionary count overflow" }
+    }
+    archive_span_check(data, at + 8, (count + 1) * 16)?
+    let result: Vec<str> = Vec.with_capacity(count)
+    let seen: Set<str> = Set.new()
+    for i in 0..count {
+        let nm = res_name(data, at + 8 + (i + 1) * 16 + 8)?
+        if !seen.insert(nm.clone()) {
+            fail Error.Archive { detail: "duplicate resource dictionary key" }
+        }
+        result.push(nm)
+    }
+    result
+}
+
+priv fn res_header(data: [u8], magic: [u8; 4], major: u16) -> () fails { Error } {
+    archive_span_check(data, 0, 0x20)?
+    if !bytes_eq(data[0..4], magic)
+        || data[12] != 0xff
+        || data[13] != 0xfe
+        || archive_u16(data, 10)? != major
+        || archive_u32(data, 0x1c)?.to_u64() != data.len()
+    {
+        fail Error.Archive { detail: "unsupported/malformed resource header" }
+    }
+}
+
+// ============================================================================
+// BFRES 10 parser (`vertex_profiles/bfres.rs`)
+// ============================================================================
+
+@derive(Copy, Eq)
+priv struct RawAttribute {
+    pub format: u32
+    pub offset: u16
+    pub stream: u8
+}
+
+priv struct ParsedMaterial {
+    pub asset: str
+    pub archive: str
+    pub model: str
+    pub attributes: Map<str, RawAttribute>
+    pub indexed_stride: Option<u32>
+}
+
+priv fn bfres_indexed_stride(data: [u8], shape: u64, vertex: [u8]) -> Option<u32> fails { Error } {
+    archive_span_check(data, shape + 0x5b, 1)?
+    let lods = data[shape + 0x5b].to_u64()
+    if (archive_u32(data, shape + 4)? & 0x10) != 0 || lods == 0 || vertex[0x4d] != 1 {
+        return .None
+    }
+    let meshes = archive_pointer(data, shape + 0x18)?
+    if meshes == 0 {
+        return .None
+    }
+    archive_span_check(data, meshes, lods * 0x38)?
+    for lod in 0..lods {
+        let mesh = meshes + lod * 0x38
+        if archive_u32(data, mesh + 0x24)? != 3
+            || archive_u32(data, mesh + 0x28)? != 1
+            || archive_u16(data, mesh + 0x34)? == 0
+        {
+            return .None
+        }
+    }
+    let stride_off = archive_pointer(vertex, 0x38)?
+    if stride_off == 0 {
+        return .None
+    }
+    archive_span_check(data, stride_off, 16)?
+    let stride = archive_u32(data, stride_off)?
+    if stride != 0 { .Some(stride) } else { .None }
+}
+
+priv fn parse_bfres(asset: str, data: [u8]) -> Vec<ParsedMaterial> fails { Error } {
+    res_header(data, FRES_MAGIC, 10)?
+    let models_off = archive_pointer(data, 0x28)?
+    let count = archive_u16(data, 0xdc)?.to_u64()
+    archive_span_check(data, models_off, count * 0x78)?
+    let result: Vec<ParsedMaterial> = Vec.new()
+    for i in 0..count {
+        let model = models_off + i * 0x78
+        if !bytes_eq(data[model..model + 4], FMDL_MAGIC) {
+            fail Error.Archive { detail: "FMDL array magic" }
+        }
+        let vertices = archive_pointer(data, model + 0x20)?
+        let shapes = archive_pointer(data, model + 0x28)?
+        let materials = archive_pointer(data, model + 0x38)?
+        let vertex_count = archive_u16(data, model + 0x68)?.to_u64()
+        let shape_count = archive_u16(data, model + 0x6a)?.to_u64()
+        let material_count = archive_u16(data, model + 0x6c)?.to_u64()
+        archive_span_check(data, shapes, shape_count * 0x60)?
+        archive_span_check(data, materials, material_count * 0xb0)?
+        archive_span_check(data, vertices, vertex_count * 0x58)?
+        let model_name = res_name(data, model + 8)?
+
+        for j in 0..shape_count {
+            let shape = shapes + j * 0x60
+            if !bytes_eq(data[shape..shape + 4], FSHP_MAGIC) {
+                fail Error.Archive { detail: "FSHP array magic" }
+            }
+            let mat_idx = archive_u16(data, shape + 0x52)?.to_u64()
+            let vtx_idx = archive_u16(data, shape + 0x56)?.to_u64()
+            if mat_idx >= material_count || vtx_idx >= vertex_count {
+                fail Error.Archive { detail: "shape material/vertex index outside declared model" }
+            }
+            let mat = materials + mat_idx * 0xb0
+            let vertex = vertices + vtx_idx * 0x58
+            let vertex_record = data[vertex..vertex + 0x58]
+            let empty_vertex = true
+            for b in 0..0x58 {
+                if vertex_record[b] != 0 {
+                    empty_vertex = false
+                    break
+                }
+            }
+            if !bytes_eq(data[mat..mat + 4], FMAT_MAGIC)
+                || (!bytes_eq(vertex_record[0..4], FVTX_MAGIC) && !empty_vertex)
+                || archive_pointer(data, shape + 0x10)? != vertex
+            {
+                fail Error.Archive { detail: "shape material/vertex ownership mismatch" }
+            }
+
+            let formats: Map<str, RawAttribute> = Map.new()
+            let attrs = archive_pointer(data, vertex + 8)?
+            let attr_count = data[vertex + 0x4c].to_u64()
+            archive_span_check(data, attrs, attr_count * 16)?
+            for k in 0..attr_count {
+                let at = attrs + k * 16
+                let attr = RawAttribute {
+                    format: archive_u32(data, at + 8)?
+                    offset: archive_u16(data, at + 12)?
+                    stream: data[at + 14]
+                }
+                let attr_name = res_name(data, at)?
+                if formats.contains(attr_name) {
+                    fail Error.Archive { detail: "duplicate FVTX attribute" }
+                }
+                formats.insert(attr_name, attr)
+            }
+
+            let variation = archive_pointer(data, mat + 0x10)?
+            archive_span_check(data, variation, 0x50)?
+            let reflection = archive_pointer(data, variation)?
+            archive_span_check(data, reflection, 0x58)?
+            let reflection_names = res_dictionary(data, archive_pointer(data, reflection + 0x30)?)?
+            let bindings = archive_pointer(data, variation + 8)?
+            let used = data[variation + 0x44].to_u64()
+            archive_span_check(data, bindings, used * 8)?
+            if used > reflection_names.len() {
+                fail Error.Archive { detail: "material attributes exceed reflection dictionary" }
+            }
+            let remap = archive_pointer(data, variation + 0x10)?
+            let indices: Vec<u64> = Vec.with_capacity(used)
+            if remap == 0 {
+                if used != reflection_names.len() {
+                    fail Error.Archive { detail: "identity material map excludes reflection entries" }
+                }
+                for k in 0..used {
+                    indices.push(k)
+                }
+            } else {
+                let table_len = used + reflection_names.len()
+                archive_span_check(data, remap, table_len)?
+                let table = data[remap..remap + table_len]
+                for k in 0..used {
+                    let target = table[k].to_u64()
+                    if target >= reflection_names.len() || table[used + target].to_u64() != k {
+                        fail Error.Archive { detail: "material attribute remap is not invertible" }
+                    }
+                    indices.push(target)
+                }
+                for idx in 0..reflection_names.len() {
+                    let rev = table[used + idx]
+                    if rev != 255 {
+                        let rk = rev.to_u64()
+                        if rk >= indices.len() || indices[rk] != idx {
+                            fail Error.Archive { detail: "material inverse attribute remap mismatch" }
+                        }
+                    }
+                }
+            }
+
+            let attributes: Map<str, RawAttribute> = Map.new()
+            for k in 0..indices.len() {
+                let binding_name = res_name(data, bindings + k * 8)?
+                if formats.lookup(binding_name) is .Some(fmt) {
+                    attributes.insert(reflection_names[indices[k]].clone(), fmt)
+                }
+            }
+            let archive_name = res_name(data, reflection)?
+            let stride: Option<u32> = if archive_name == "Model" {
+                bfres_indexed_stride(data, shape, vertex_record)?
+            } else {
+                .None
+            }
+            let shape_name = res_name(data, shape + 8)?
+            let mat_name = res_name(data, mat + 8)?
+            result.push(ParsedMaterial {
+                asset: "$asset/$model_name:$shape_name:$mat_name"
+                archive: archive_name
+                model: res_name(data, reflection + 8)?
+                attributes
+                indexed_stride: stride
+            })
+        }
+    }
+    result
+}
+
+// ============================================================================
+// BFSHA 9 parser & `model_shadow_variations` (`vertex_profiles/bfsha.rs`)
+// ============================================================================
+
+priv struct ParsedBfshaModel {
+    pub providers: Vec<str>
+    pub archive: str
+    pub name: str
+    pub locations: Map<str, u32>
+    pub sources: Vec<[u8; 32]>
+    pub digest: [u8; 32]
+}
+
+priv struct BfshaPrograms {
+    pub at: u64
+    pub bnsh_offset: u64
+    pub bnsh_len: u64
+    pub variants: u64
+    pub variant_count: u64
+    pub programs: u64
+    pub count: u64
+}
+
+priv fn bfsha_models_header(data: [u8]) -> (u64, Vec<str>) fails { Error } {
+    res_header(data, FSHA_MAGIC, 9)?
+    let models_off = archive_pointer(data, 0x48)?
+    let names = res_dictionary(data, archive_pointer(data, 0x50)?)?
+    let count = archive_u16(data, 0x78)?.to_u64()
+    if count != names.len() {
+        fail Error.Archive { detail: "FSHA model dictionary count" }
+    }
+    archive_span_check(data, models_off, count * 0x100)?
+    (models_off, names)
+}
+
+priv fn bfsha_read_programs(data: [u8], at: u64) -> BfshaPrograms fails { Error } {
+    let bnsh_offset = archive_pointer(data, at + 0xa8)?
+    archive_span_check(data, bnsh_offset, 0x88)?
+    if !bytes_eq(data[bnsh_offset..bnsh_offset + 8], BNSH_MAGIC) {
+        fail Error.Archive { detail: "FSHA model has no declared BNSH" }
+    }
+    let bnsh_len = archive_u32(data, bnsh_offset + 0x1c)?.to_u64()
+    archive_span_check(data, bnsh_offset, bnsh_len)?
+    let binary = data[bnsh_offset..bnsh_offset + bnsh_len]
+    let variants = archive_pointer(binary, 0x80)?
+    let variant_count = archive_u32(binary, 0x7c)?.to_u64()
+    if variant_count > std.u64.MAX / 0x40 {
+        fail Error.Archive { detail: "BNSH variant array overflow" }
+    }
+    archive_span_check(binary, variants, variant_count * 0x40)?
+    let programs = archive_pointer(data, at + 0x88)?
+    let count = archive_u16(data, at + 0xe8)?.to_u64()
+    archive_span_check(data, programs, count * 0x40)?
+    BfshaPrograms { at, bnsh_offset, bnsh_len, variants, variant_count, programs, count }
+}
+
+priv fn BfshaPrograms.variation(p: BfshaPrograms, data: [u8], j: u64) -> u64 fails { Error } {
+    let program = p.programs + j * 0x40
+    if archive_pointer(data, program + 0x28)? != p.at {
+        fail Error.Archive { detail: "FSHA program/model ownership mismatch" }
+    }
+    let var_abs = archive_pointer(data, program + 0x20)?
+    if var_abs < p.bnsh_offset {
+        fail Error.Archive { detail: "FSHA variation precedes its BNSH" }
+    }
+    let variation = var_abs - p.bnsh_offset
+    if variation < p.variants
+        || (variation - p.variants) % 0x40 != 0
+        || (variation - p.variants) / 0x40 >= p.variant_count
+    {
+        fail Error.Archive { detail: "FSHA program variation not in model BNSH table" }
+    }
+    variation
+}
+
+priv fn parse_bfsha(data: [u8]) -> Vec<ParsedBfshaModel> fails { Error } {
+    let (models_off, names) = bfsha_models_header(data)?
+    let archive_name = res_name(data, 0x38)?
+    let digest = std.crypto.sha256(data)
+    let result: Vec<ParsedBfshaModel> = Vec.with_capacity(names.len())
+    for i in 0..names.len() {
+        let model_name = names[i]
+        let at = models_off + i * 0x100
+        if res_name(data, at)? != model_name {
+            fail Error.Archive { detail: "FSHA model dictionary ownership" }
+        }
+        let attrs = archive_pointer(data, at + 0x28)?
+        let attr_names = res_dictionary(data, archive_pointer(data, at + 0x30)?)?
+        archive_span_check(data, at + 0xec, 1)?
+        if attr_names.len() != data[at + 0xec].to_u64() {
+            fail Error.Archive { detail: "FSHA attribute dictionary count" }
+        }
+        archive_span_check(data, attrs, attr_names.len() * 2)?
+        let locations: Map<str, u32> = Map.new()
+        let seen_locs: Set<u32> = Set.new()
+        for j in 0..attr_names.len() {
+            let loc_signed = data[attrs + j * 2 + 1].to_i8()
+            if loc_signed >= 0 {
+                let loc = loc_signed.to_u32()
+                if loc >= 32 || !seen_locs.insert(loc) {
+                    fail Error.Archive { detail: "FSHA duplicate/out-of-range attribute location" }
+                }
+                locations.insert(attr_names[j].clone(), loc)
+            }
+        }
+        let progs = bfsha_read_programs(data, at)?
+        let binary = data[progs.bnsh_offset..progs.bnsh_offset + progs.bnsh_len]
+        let sources: Vec<[u8; 32]> = Vec.new()
+        let seen_src: Set<Vec<u8>> = Set.new()
+        for j in 0..progs.count {
+            let variation = progs.variation(data, j)?
+            let native_prog = archive_pointer(binary, variation + 0x10)?
+            if native_prog == 0 {
+                continue
+            }
+            let vertex = archive_pointer(binary, native_prog + 8)?
+            if vertex == 0 {
+                continue
+            }
+            let st = parse_bnsh_descriptor(binary, vertex, 0)?
+            if is_native(st.control.view_of()) {
+                let dig = source_digest(st.control.view_of(), st.code.view_of(), .None, 0)?
+                if seen_src.insert(digest_to_vec(dig)) {
+                    sources.push(dig)
+                }
+            }
+        }
+        sources.sort_by { a, b => digest_cmp(a, b) }
+        result.push(ParsedBfshaModel {
+            providers: []
+            archive: archive_name.clone()
+            name: model_name.clone()
+            locations
+            sources
+            digest
+        })
+    }
+    result
+}
+
+priv struct BfshaOptionKey {
+    pub word: u64
+    pub shift: u8
+    pub mask: u32
+    pub choices: Vec<str>
+}
+
+priv fn count_trailing_zeros_u32(v: u32) -> u32 {
+    if v == 0 { return 32 }
+    let n: u32 = 0
+    let x = v
+    while (x & 1) == 0 {
+        x = x >> 1
+        n += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn is_power_of_two_minus_one(v: u32) -> bool {
+    v != 0 && (v & (v + 1)) == 0
+}
+
+priv fn bfsha_read_option_key(
+    data: [u8],
+    model: u64,
+    dynamic: bool,
+    word_lo: u64,
+    word_hi: u64,
+    option: str
+) -> BfshaOptionKey fails { Error } {
+    let rec_field: u64 = if dynamic { 0x18 } else { 0x08 }
+    let cnt_field: u64 = if dynamic { 0xe6 } else { 0xe4 }
+    let names = res_dictionary(data, archive_pointer(data, model + rec_field + 8)?)?
+    if names.len() != archive_u16(data, model + cnt_field)?.to_u64() {
+        fail Error.Archive { detail: "FSHA option dictionary count" }
+    }
+    let records = archive_pointer(data, model + rec_field)?
+    archive_span_check(data, records, names.len() * 0x28)?
+    let found_idx: Option<u64> = .None
+    for i in 0..names.len() {
+        if names[i] == option {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found_idx else {
+        fail Error.Archive { detail: "FSHA missing option $option" }
+    }
+    let at = records + idx * 0x28
+    if res_name(data, at)? != option {
+        fail Error.Archive { detail: "FSHA option dictionary owner: $option" }
+    }
+    let choices = res_dictionary(data, archive_pointer(data, at + 8)?)?
+    archive_span_check(data, at + 0x24, 2)?
+    let word_idx = data[at + 0x24].to_u64()
+    let shift = data[at + 0x25]
+    let mask = archive_u32(data, at + 0x20)?
+    let field: u32 = if shift < 32 { mask >> shift.to_u32() } else { 0 }
+    let expected_choices = archive_u16(data, at + 0x18)?.to_u64()
+    if word_idx < word_lo
+        || word_idx >= word_hi
+        || count_trailing_zeros_u32(mask) != shift.to_u32()
+        || !is_power_of_two_minus_one(field)
+        || choices.is_empty()
+        || choices.len() != expected_choices
+        || choices.len() - 1 > field.to_u64()
+    {
+        fail Error.Archive { detail: "invalid FSHA option packing: $option" }
+    }
+    BfshaOptionKey { word: word_idx, shift, mask, choices }
+}
+
+priv fn BfshaOptionKey.value(opt: BfshaOptionKey, key: [u8]) -> str fails { Error } {
+    let w = archive_u32(key, opt.word * 4)?
+    let idx = ((w & opt.mask) >> opt.shift.to_u32()).to_u64()
+    if idx >= opt.choices.len() {
+        fail Error.Archive { detail: "FSHA program key references unknown option choice" }
+    }
+    opt.choices[idx].clone()
+}
+
+/// Enumerate the declared Model archive variants used by the depth-shadow
+/// assignment and its Z-only fallback.
+pub fn model_shadow_variations(data: [u8]) -> Vec<ModelShadowVariation> fails { Error } {
+    let (models_off, names) = bfsha_models_header(data)?
+    if res_name(data, 0x38)? != "Model" {
+        fail Error.Archive { detail: "depth-shadow variants require the Model FSHA" }
+    }
+    let result: Vec<ModelShadowVariation> = Vec.new()
+    for idx in 0..names.len() {
+        let model_name = names[idx]
+        let at = models_off + idx * 0x100
+        if res_name(data, at)? != model_name {
+            fail Error.Archive { detail: "FSHA model dictionary ownership" }
+        }
+        let progs = bfsha_read_programs(data, at)?
+        archive_span_check(data, at + 0xea, 2)?
+        let static_words = data[at + 0xea].to_u64()
+        let dyn_words = data[at + 0xeb].to_u64()
+        let words = static_words + dyn_words
+        let assign = bfsha_read_option_key(data, at, true, static_words, words, "gsys_assign_type")?
+        let pass_opt = bfsha_read_option_key(data, at, false, 0, static_words, "gsys_pass")?
+        let color_opt = bfsha_read_option_key(data, at, false, 0, static_words, "gsys_enable_color_buffer")?
+        let keys_off = archive_pointer(data, at + 0x90)?
+        let key_stride = words * 4
+        archive_span_check(data, keys_off, progs.count * key_stride)?
+        for p in 0..progs.count {
+            let key = data[keys_off + p * key_stride..keys_off + (p + 1) * key_stride]
+            let assign_val = assign.value(key)?
+            let assignment: ModelShadowAssignment = if assign_val == "gsys_assign_depthshadow" {
+                .DepthShadow
+            } else if assign_val == "gsys_assign_zonly" {
+                .ZOnly
+            } else {
+                continue
+            }
+            let variation = progs.variation(data, p)?
+            let pass_str = pass_opt.value(key)?
+            let pass_u64 = try {
+                std.num.parse_u64(pass_str)?
+            } catch {
+                _ => fail Error.Archive { detail: "invalid FSHA gsys_pass choice" }
+            }
+            if pass_u64 > 255 {
+                fail Error.Archive { detail: "invalid FSHA gsys_pass choice" }
+            }
+            let color_str = color_opt.value(key)?
+            let color_buffer = if color_str == "0" {
+                false
+            } else if color_str == "1" {
+                true
+            } else {
+                fail Error.Archive { detail: "invalid FSHA color-buffer choice" }
+            }
+            result.push(ModelShadowVariation {
+                model: model_name.clone()
+                bnsh_offset: progs.bnsh_offset
+                variation: (variation - progs.variants) / 0x40
+                assignment
+                pass: pass_u64.to_u8()
+                color_buffer
+            })
+        }
+    }
+    result
+}
+
+// ============================================================================
+// VertexAssets collector (`vertex_profiles/mod.rs`)
+// ============================================================================
+
+pub struct VertexAssets {
+    priv dictionaries: Map<u32, Vec<u8>>
+    priv inputs: Map<str, [u8; 32]>
+    priv materials: Vec<ParsedMaterial>
+    priv models: Map<str, Vec<ParsedBfshaModel>>
+    priv issues: Vec<str>
+}
+
+pub fn VertexAssets.new() -> VertexAssets {
+    VertexAssets {
+        dictionaries: Map.new()
+        inputs: Map.new()
+        materials: []
+        models: Map.new()
+        issues: []
+    }
+}
+
+pub fn VertexAssets.dictionaries(mut a: VertexAssets, bytes: [u8]) -> () fails { Error } {
+    let _ = extract_zstd_dictionaries(bytes, mut a.dictionaries)?
+    a.inputs.insert("Pack/ZsDic.pack.zs", std.crypto.sha256(bytes))
+}
+
+pub fn VertexAssets.ingest(mut a: VertexAssets, name: str, bytes: [u8]) -> () fails { Error } {
+    a.ingest_with_progress(name, bytes, { => () })?
+}
+
+pub fn VertexAssets.ingest_with_progress(
+    mut a: VertexAssets,
+    name: str,
+    bytes: [u8],
+    pulse: () -> ()
+) -> () fails { Error } {
+    let digest = std.crypto.sha256(bytes)
+    if a.inputs.lookup(name) is .Some(old) {
+        if digest_eq(old, digest) {
+            return ()
+        }
+        fail Error.Archive { detail: "asset archive changed during discovery: $name" }
+    }
+    a.scan_asset(name, bytes, 0, pulse)?
+    a.inputs.insert(name.clone(), digest)
+}
+
+priv fn VertexAssets.scan_asset(
+    mut a: VertexAssets,
+    name: str,
+    bytes: [u8],
+    depth: u64,
+    pulse: () -> ()
+) -> () fails { Error } {
+    pulse()
+    if depth > 16 {
+        fail Error.Archive { detail: "asset archive nesting limit" }
+    }
+    let decoded_vec = decode_container(bytes, a.dictionaries)?
+    let data = decoded_vec.view_of()
+    if bytes_starts_with(data, SARC_MAGIC) {
+        let members = parse_sarc(data)?
+        for i in 0..members.len() {
+            let m = members[i]
+            a.scan_asset("$name/${m.name}", data[m.start..m.end], depth + 1, pulse)?
+        }
+    } else if bytes_starts_with(data, FRES_MAGIC) {
+        try {
+            let mats = parse_bfres(name, data)?
+            for i in 0..mats.len() {
+                a.materials.push(mats[i].clone())
+            }
+        } catch {
+            e => a.issues.push("$name: ${e.message()}")
+        }
+    } else if bytes_starts_with(data, FSHA_MAGIC) {
+        try {
+            let parsed = parse_bfsha(data)?
+            for i in 0..parsed.len() {
+                let model = parsed[i].clone()
+                let mkey = "${model.archive}\u{0000}${model.name}"
+                let group: Vec<ParsedBfshaModel> = match a.models.remove(mkey) {
+                    .Some(g) => g
+                    .None => []
+                }
+                let matched = false
+                for g in 0..group.len() {
+                    if digest_eq(group[g].digest, model.digest) {
+                        group[g].providers.push(name.clone())
+                        matched = true
+                        break
+                    }
+                }
+                if !matched {
+                    model.providers.push(name.clone())
+                    group.push(model)
+                }
+                a.models.insert(mkey, group)
+            }
+        } catch {
+            e => a.issues.push("$name: ${e.message()}")
+        }
+    }
+}
+
+priv struct OwnerEntry {
+    pub decl_index: u64
+    pub locations: Map<str, u32>
+}
+
+pub fn VertexAssets.finish(move a: VertexAssets) -> VertexInventory {
+    let declarations: Vec<VertexDeclaration> = Vec.new()
+    let owners: Map<str, Vec<OwnerEntry>> = Map.new()
+
+    let model_keys: Vec<str> = Vec.new()
+    let mkeys_view = a.models.keys_view()
+    for i in 0..mkeys_view.len() {
+        model_keys.push(mkeys_view[i].clone())
+    }
+    model_keys.sort()
+
+    for ki in 0..model_keys.len() {
+        let key = model_keys[ki]
+        if a.models.remove(key) is .Some(models_list) {
+            models_list.sort_by { x, y => digest_cmp(x.digest, y.digest) }
+            let entries: Vec<OwnerEntry> = Vec.with_capacity(models_list.len())
+            for mi in 0..models_list.len() {
+                let m = models_list[mi].clone()
+                m.providers.sort()
+                let dedup_provs: Vec<str> = Vec.new()
+                for pi in 0..m.providers.len() {
+                    if dedup_provs.is_empty() || dedup_provs[dedup_provs.len() - 1] != m.providers[pi] {
+                        dedup_provs.push(m.providers[pi].clone())
+                    }
+                }
+                let decl_idx = declarations.len()
+                declarations.push(VertexDeclaration {
+                    providers: dedup_provs
+                    shader_archive: m.archive
+                    shader_model: m.name
+                    digest: m.digest
+                    sources: m.sources
+                })
+                entries.push(OwnerEntry { decl_index: decl_idx, locations: m.locations })
+            }
+            owners.insert(key.clone(), entries)
+        }
+    }
+
+    let profiles: Vec<VertexProfile> = Vec.with_capacity(a.materials.len())
+    for i in 0..a.materials.len() {
+        let mat = a.materials[i]
+        let mkey = "${mat.archive}\u{0000}${mat.model}"
+        if owners.get_view(mkey) is .Some(owner_list) {
+            for oi in 0..owner_list.len() {
+                let entry = owner_list[oi]
+                let decl = declarations[entry.decl_index]
+                let inputs: Vec<VertexAttribute> = Vec.new()
+                let slot_issues: Vec<str> = Vec.new()
+                let fetch_ok = mat.indexed_stride.is_some()
+                let fetch_stride: u32 = mat.indexed_stride ?? 0
+                let fetch_attrs: Vec<FetchAttribute> = Vec.new()
+
+                let loc_names: Vec<str> = Vec.new()
+                let lview = entry.locations.keys_view()
+                for li in 0..lview.len() {
+                    loc_names.push(lview[li].clone())
+                }
+                loc_names.sort()
+
+                for li in 0..loc_names.len() {
+                    let aname = loc_names[li]
+                    let .Some(loc) = entry.locations.lookup(aname) else { continue }
+                    let raw_opt = mat.attributes.lookup(aname)
+                    if fetch_ok {
+                        if raw_opt is .Some(attr) {
+                            if attr.stream != 0 || loc >= 16 || attr.offset.to_u32() >= fetch_stride {
+                                fetch_ok = false
+                            } else {
+                                fetch_attrs.push(FetchAttribute {
+                                    location: loc
+                                    bfres_format: attr.format
+                                    offset: attr.offset
+                                })
+                            }
+                        }
+                    }
+                    let fmt_opt: Option<(u8, ScalarType)> = match raw_opt {
+                        .Some(attr) => bfres_attribute_format(attr.format)
+                        .None => .None
+                    }
+                    match fmt_opt {
+                        .Some(pair) => inputs.push(VertexAttribute {
+                            name: aname.clone()
+                            location: loc
+                            components: pair.0
+                            scalar: pair.1
+                        })
+                        .None => slot_issues.push("location=$loc name=$aname: absent or unsupported asset format")
+                    }
+                }
+                inputs.sort_by { x, y =>
+                    if x.location < y.location { .Less } else if x.location > y.location { .Greater } else { .Equal }
+                }
+                let indexed_fetch: Option<IndexedFetch> = if fetch_ok && !fetch_attrs.is_empty() {
+                    fetch_attrs.sort_by { x, y =>
+                        if x.location < y.location { .Less } else if x.location > y.location { .Greater } else { .Equal }
+                    }
+                    .Some(IndexedFetch { stride: fetch_stride, attributes: fetch_attrs })
+                } else {
+                    .None
+                }
+                profiles.push(VertexProfile {
+                    asset: mat.asset.clone()
+                    shader_archive: mat.archive.clone()
+                    shader_model: mat.model.clone()
+                    sources: decl.sources
+                    declaration: .Some(entry.decl_index)
+                    inputs
+                    indexed_fetch
+                    issues: []
+                    slot_issues
+                })
+            }
+        } else {
+            profiles.push(VertexProfile {
+                asset: mat.asset.clone()
+                shader_archive: mat.archive.clone()
+                shader_model: mat.model.clone()
+                sources: []
+                declaration: .None
+                inputs: []
+                indexed_fetch: .None
+                issues: ["missing ShaderModel archive declaration"]
+                slot_issues: []
+            })
+        }
+    }
+
+    profiles.sort_by { x, y =>
+        if x.asset < y.asset { .Less } else if x.asset > y.asset { .Greater } else { .Equal }
+    }
+    a.issues.sort()
+
+    let id_buf = std.bytes.Bytes.new()
+    id_buf.push_str(discovery_identity())
+    let input_keys: Vec<str> = Vec.new()
+    let ikview = a.inputs.keys_view()
+    for i in 0..ikview.len() {
+        input_keys.push(ikview[i].clone())
+    }
+    input_keys.sort()
+    for i in 0..input_keys.len() {
+        let k = input_keys[i]
+        if a.inputs.lookup(k) is .Some(dig) {
+            let kb = std.bytes.of_str(k)
+            id_buf.push_u64_le(kb.len())
+            id_buf.push_bytes(kb.view_of())
+            id_buf.push_bytes(dig)
+        }
+    }
+    VertexInventory {
+        declarations
+        profiles
+        issues: a.issues
+        identity: std.crypto.sha256(id_buf.view_of())
+    }
+}
+
+// ============================================================================
+// Asset Discovery Plan persistence (`TKADP002`, `asset-discovery-plan.tsv`)
+// ============================================================================
+
+@derive(Eq, Show)
+pub struct PreparedBacking {
+    pub index: str
+    pub image: str
+}
+
+priv fn stat_backing_file(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let st = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        e => fail from_io_error(e, "backing $path")
+    }
+    if st.kind != .File {
+        fail Error.Archive { detail: "prepared backing is not a regular file: $path" }
+    }
+    "${st.dev},${st.inode},${st.len},${st.modified.ns},${st.changed.ns}"
+}
+
+pub fn PreparedBacking.capture(romfs: str) -> PreparedBacking needs { std.sys.Fs } fails { Error } {
+    PreparedBacking {
+        index: stat_backing_file(std.path.join(romfs, "index.json"))?
+        image: stat_backing_file(std.path.join(romfs, "romfs.bin"))?
+    }
+}
+
+pub fn PreparedBacking.check(b: PreparedBacking, romfs: str) -> () needs { std.sys.Fs } fails { Error } {
+    let now = PreparedBacking.capture(romfs)?
+    if b != now {
+        fail Error.Archive { detail: "prepared RomFS backing changed" }
+    }
+}
+
+pub fn PreparedBacking.identity(b: PreparedBacking) -> [u8; 32] {
+    let text = "${b.index}\n${b.image}"
+    std.crypto.sha256(std.bytes.of_str(text).view_of())
+}
+
+priv fn originals_owner_stamp(root: str) -> str needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(root, ORIGINAL_STORE_FILE)
+    let st = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        e => fail from_io_error(e, "originals owner")
+    }
+    if st.kind != .File {
+        fail Error.Archive { detail: "originals owner is not a file" }
+    }
+    "${st.dev},${st.inode},${st.len},${st.modified.ns},${st.changed.ns}"
+}
+
+priv fn push_plan_str(mut out: std.bytes.Bytes, s: str) {
+    let b = std.bytes.of_str(s)
+    out.push_u32_le(b.len().to_u32())
+    out.push_bytes(b.view_of())
+}
+
+priv fn push_plan_strs(mut out: std.bytes.Bytes, ss: [str]) {
+    out.push_u32_le(ss.len().to_u32())
+    for i in 0..ss.len() {
+        push_plan_str(mut out, ss[i])
+    }
+}
+
+priv fn intern_sources(mut ids: Map<Vec<u8>, u32>, mut sets: Vec<Vec<[u8; 32]>>, srcs: Vec<[u8; 32]>) -> u32 {
+    let h = std.bytes.Bytes.with_capacity(srcs.len() * 32)
+    for i in 0..srcs.len() {
+        h.push_bytes(srcs[i])
+    }
+    let key = digest_to_vec(std.crypto.sha256(h.view_of()))
+    if ids.lookup(key) is .Some(id) {
+        return id
+    }
+    let id = sets.len().to_u32()
+    ids.insert(move key, id)
+    sets.push(srcs.clone())
+    id
+}
+
+pub fn encode_vertex_plan_payload(inv: VertexInventory) -> Vec<u8> fails { Error } {
+    // Deduplicate source sets by content hash.
+    let set_ids: Map<Vec<u8>, u32> = Map.new()
+    let sets: Vec<Vec<[u8; 32]>> = Vec.new()
+
+    let decl_set_ids: Vec<u32> = Vec.with_capacity(inv.declarations.len())
+    for i in 0..inv.declarations.len() {
+        decl_set_ids.push(intern_sources(mut set_ids, mut sets, inv.declarations[i].sources))
+    }
+    let prof_set_ids: Vec<u32> = Vec.with_capacity(inv.profiles.len())
+    for i in 0..inv.profiles.len() {
+        prof_set_ids.push(intern_sources(mut set_ids, mut sets, inv.profiles[i].sources))
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(inv.identity)
+    out.push_u32_le(sets.len().to_u32())
+    for i in 0..sets.len() {
+        let s = sets[i]
+        out.push_u32_le(s.len().to_u32())
+        for j in 0..s.len() {
+            out.push_bytes(s[j])
+        }
+    }
+    out.push_u32_le(inv.declarations.len().to_u32())
+    for i in 0..inv.declarations.len() {
+        let d = inv.declarations[i]
+        push_plan_strs(mut out, d.providers.view_of())
+        push_plan_str(mut out, d.shader_archive)
+        push_plan_str(mut out, d.shader_model)
+        out.push_bytes(d.digest)
+        out.push_u32_le(decl_set_ids[i])
+    }
+    out.push_u32_le(inv.profiles.len().to_u32())
+    for i in 0..inv.profiles.len() {
+        let p = inv.profiles[i]
+        push_plan_str(mut out, p.asset)
+        push_plan_str(mut out, p.shader_archive)
+        push_plan_str(mut out, p.shader_model)
+        let decl_u32: u32 = match p.declaration {
+            .Some(idx) => {
+                if idx >= inv.declarations.len() {
+                    fail Error.Archive { detail: "invalid declaration index" }
+                }
+                idx.to_u32()
+            }
+            .None => 0xffff_ffffu32
+        }
+        out.push_u32_le(decl_u32)
+        out.push_u32_le(prof_set_ids[i])
+        out.push_u32_le(p.inputs.len().to_u32())
+        for j in 0..p.inputs.len() {
+            let inp = p.inputs[j]
+            push_plan_str(mut out, inp.name)
+            out.push_u32_le(inp.location)
+            out.push_byte(inp.components)
+            out.push_byte(inp.scalar.to_u8())
+        }
+        match p.indexed_fetch {
+            .Some(f) => {
+                out.push_u32_le(f.stride)
+                out.push_u32_le(f.attributes.len().to_u32())
+                for j in 0..f.attributes.len() {
+                    let fa = f.attributes[j]
+                    out.push_u32_le(fa.location)
+                    out.push_u32_le(fa.bfres_format)
+                    out.push_u16_le(fa.offset)
+                }
+            }
+            .None => out.push_u32_le(0u32)
+        }
+        push_plan_strs(mut out, p.issues.view_of())
+        push_plan_strs(mut out, p.slot_issues.view_of())
+    }
+    push_plan_strs(mut out, inv.issues.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv struct PlanReader {
+    pub pos: u64
+}
+
+priv fn PlanReader.take_u32(mut r: PlanReader, data: [u8]) -> u32 fails { Error } {
+    let v = archive_u32(data, r.pos)?
+    r.pos += 4
+    v
+}
+
+priv fn PlanReader.take_count(mut r: PlanReader, data: [u8], min_width: u64) -> u64 fails { Error } {
+    let c = r.take_u32(data)?.to_u64()
+    let rem = data.len() - r.pos
+    if min_width > 0 && c > rem / min_width {
+        fail Error.Archive { detail: "invalid plan count" }
+    }
+    c
+}
+
+priv fn PlanReader.take_digest(mut r: PlanReader, data: [u8]) -> [u8; 32] fails { Error } {
+    archive_span_check(data, r.pos, 32)?
+    let d = slice_to_digest(data[r.pos..r.pos + 32])?
+    r.pos += 32
+    d
+}
+
+priv fn PlanReader.take_str(mut r: PlanReader, data: [u8]) -> str fails { Error } {
+    let len = r.take_count(data, 1)?
+    archive_span_check(data, r.pos, len)?
+    let s = try {
+        std.text.from_utf8_slice(data[r.pos..r.pos + len])?
+    } catch {
+        std.Malformed { .. } => fail Error.Archive { detail: "plan string encoding" }
+    }
+    r.pos += len
+    s
+}
+
+priv fn PlanReader.take_strs(mut r: PlanReader, data: [u8]) -> Vec<str> fails { Error } {
+    let n = r.take_count(data, 4)?
+    let out: Vec<str> = Vec.with_capacity(n)
+    for _ in 0..n {
+        out.push(r.take_str(data)?)
+    }
+    out
+}
+
+pub fn decode_vertex_plan_payload(data: [u8]) -> VertexInventory fails { Error } {
+    let r = PlanReader { pos: 0 }
+    let identity = r.take_digest(data)?
+    let set_count = r.take_count(data, 4)?
+    let sets: Vec<Vec<[u8; 32]>> = Vec.with_capacity(set_count)
+    for _ in 0..set_count {
+        let sc = r.take_count(data, 32)?
+        let srcs: Vec<[u8; 32]> = Vec.with_capacity(sc)
+        for _ in 0..sc {
+            srcs.push(r.take_digest(data)?)
+        }
+        sets.push(srcs)
+    }
+    let decl_count = r.take_count(data, 48)?
+    let declarations: Vec<VertexDeclaration> = Vec.with_capacity(decl_count)
+    for _ in 0..decl_count {
+        let providers = r.take_strs(data)?
+        let shader_archive = r.take_str(data)?
+        let shader_model = r.take_str(data)?
+        let digest = r.take_digest(data)?
+        let sid = r.take_u32(data)?.to_u64()
+        if sid >= sets.len() {
+            fail Error.Archive { detail: "invalid source set index" }
+        }
+        declarations.push(VertexDeclaration {
+            providers
+            shader_archive
+            shader_model
+            digest
+            sources: sets[sid].clone()
+        })
+    }
+    let prof_count = r.take_count(data, 32)?
+    let profiles: Vec<VertexProfile> = Vec.with_capacity(prof_count)
+    for _ in 0..prof_count {
+        let asset = r.take_str(data)?
+        let shader_archive = r.take_str(data)?
+        let shader_model = r.take_str(data)?
+        let decl_raw = r.take_u32(data)?
+        let declaration: Option<u64> = if decl_raw == 0xffff_ffffu32 {
+            .None
+        } else {
+            let idx = decl_raw.to_u64()
+            if idx >= declarations.len() {
+                fail Error.Archive { detail: "invalid declaration index" }
+            }
+            .Some(idx)
+        }
+        let sid = r.take_u32(data)?.to_u64()
+        if sid >= sets.len() {
+            fail Error.Archive { detail: "invalid source set index" }
+        }
+        let sources = sets[sid].clone()
+        let input_count = r.take_count(data, 10)?
+        let inputs: Vec<VertexAttribute> = Vec.with_capacity(input_count)
+        for _ in 0..input_count {
+            let name = r.take_str(data)?
+            let location = r.take_u32(data)?
+            archive_span_check(data, r.pos, 2)?
+            let components = data[r.pos]
+            let sc_byte = data[r.pos + 1]
+            r.pos += 2
+            if components < 1 || components > 4 {
+                fail Error.Archive { detail: "invalid input component count" }
+            }
+            let .Some(scalar) = ScalarType.from_u8(sc_byte) else {
+                fail Error.Archive { detail: "invalid input scalar" }
+            }
+            inputs.push(VertexAttribute { name, location, components, scalar })
+        }
+        let stride = r.take_u32(data)?
+        let indexed_fetch: Option<IndexedFetch> = if stride == 0 {
+            .None
+        } else {
+            let fc = r.take_count(data, 10)?
+            if fc < 1 || fc > 16 || declaration.is_none() || shader_archive != "Model" {
+                fail Error.Archive { detail: "invalid indexed fetch declaration" }
+            }
+            let attrs: Vec<FetchAttribute> = Vec.with_capacity(fc)
+            let last_loc: Option<u32> = .None
+            for _ in 0..fc {
+                let location = r.take_u32(data)?
+                let bfres_format = r.take_u32(data)?
+                archive_span_check(data, r.pos, 2)?
+                let offset = read_u16_le(data, r.pos)?
+                r.pos += 2
+                let order_bad = match last_loc {
+                    .Some(prev) => prev >= location
+                    .None => false
+                }
+                if location >= 16 || offset.to_u32() >= stride || order_bad {
+                    fail Error.Archive { detail: "invalid indexed fetch attribute" }
+                }
+                last_loc = .Some(location)
+                attrs.push(FetchAttribute { location, bfres_format, offset })
+            }
+            .Some(IndexedFetch { stride, attributes: attrs })
+        }
+        let issues = r.take_strs(data)?
+        let slot_issues = r.take_strs(data)?
+        profiles.push(VertexProfile {
+            asset
+            shader_archive
+            shader_model
+            sources
+            declaration
+            inputs
+            indexed_fetch
+            issues
+            slot_issues
+        })
+    }
+    let issues = r.take_strs(data)?
+    if r.pos != data.len() {
+        fail Error.Archive { detail: "trailing plan payload" }
+    }
+    VertexInventory { declarations, profiles, issues, identity }
+}
+
+priv fn source_inventory_digest(root: str) -> [u8; 32] needs { std.sys.Fs } fails { Error } {
+    let bytes = read_bounded_file(std.path.join(root, NATIVE_PROGRAMS_INVENTORY), MAX_ARCHIVE_RECEIPT_BYTES)?
+    std.crypto.sha256(bytes.view_of())
+}
+
+/// Publish the immutable `TKADP002` asset plan first, then its small atomic discovery pointer.
+pub fn write_asset_plan(
+    root: str,
+    inv: VertexInventory,
+    romfs: str,
+    before: PreparedBacking
+) -> str needs { std.sys.Fs } fails { Error } {
+    before.check(romfs)?
+    let payload = encode_vertex_plan_payload(inv)?
+    let payload_sha = std.crypto.sha256(payload.view_of())
+    let inventory_sha = source_inventory_digest(root)?
+    let out = std.bytes.Bytes.with_capacity(128 + payload.len())
+    out.push_bytes(ASSET_PLAN_MAGIC)
+    push_plan_str(mut out, discovery_identity())
+    out.push_bytes(inventory_sha)
+    out.push_bytes(payload_sha)
+    out.push_bytes(payload.view_of())
+    let plan_bytes = std.bytes.Bytes.into_vec(move out)
+    if plan_bytes.len() > MAX_ASSET_PLAN_BYTES {
+        fail Error.Archive { detail: "plan exceeds ingestion limit" }
+    }
+    let plan_sha = std.crypto.sha256(plan_bytes.view_of())
+    let plan_hex = hex_encode(plan_sha)
+    let relative = "asset-plans/$plan_hex.plan"
+    let plan_path = std.path.join(root, relative)
+    atomic_write(plan_path, plan_bytes.view_of())?
+
+    let parser = discovery_identity()
+    let payload_hex = hex_encode(payload_sha)
+    let inv_hex = hex_encode(inventory_sha)
+    let id_hex = hex_encode(inv.identity)
+    let orig_owner = originals_owner_stamp(root)?
+    let pointer = "version\t3\nparser\t$parser\nplan_sha256\t$plan_hex\npayload_sha256\t$payload_hex\ninventory_sha256\t$inv_hex\nassets_identity\t$id_hex\nplan\t$relative\nromfs_index\t${before.index}\nromfs_image\t${before.image}\noriginals_owner\t$orig_owner\n"
+    before.check(romfs)?
+    atomic_write(std.path.join(root, ASSET_PLAN_POINTER), std.bytes.of_str(pointer).view_of())?
+    plan_path
+}
+
+priv fn load_checked_asset_plan(
+    root: str,
+    path: str,
+    expected_sha: [u8; 32],
+    receipt: Option<([u8; 32], [u8; 32])>
+) -> VertexInventory needs { std.sys.Fs } fails { Error } {
+    let bytes = read_bounded_file(path, MAX_ASSET_PLAN_BYTES)?
+    if !digest_eq(std.crypto.sha256(bytes.view_of()), expected_sha) {
+        fail Error.Archive { detail: "asset discovery plan size/digest mismatch" }
+    }
+    let data = bytes.view_of()
+    if data.len() < 8 || !bytes_eq(data[0..8], ASSET_PLAN_MAGIC) {
+        fail Error.Archive { detail: "asset discovery plan magic mismatch" }
+    }
+    let r = PlanReader { pos: 8 }
+    let parser = r.take_str(data)?
+    if parser != discovery_identity() {
+        fail Error.Archive { detail: "asset discovery plan parser contract mismatch" }
+    }
+    let inventory_sha = r.take_digest(data)?
+    if !digest_eq(inventory_sha, source_inventory_digest(root)?) {
+        fail Error.Archive { detail: "asset discovery plan source inventory mismatch" }
+    }
+    let payload_sha = r.take_digest(data)?
+    if receipt is .Some(pair) {
+        if !digest_eq(pair.0, inventory_sha) || !digest_eq(pair.1, payload_sha) {
+            fail Error.Archive { detail: "pointer/plan checksum mismatch" }
+        }
+    }
+    let payload = data[r.pos..data.len()]
+    if !digest_eq(std.crypto.sha256(payload), payload_sha) {
+        fail Error.Archive { detail: "plan payload checksum mismatch" }
+    }
+    decode_vertex_plan_payload(payload)?
+}
+
+pub fn load_asset_plan(root: str, path: str, expected_sha: [u8; 32]) -> VertexInventory needs { std.sys.Fs } fails { Error } {
+    load_checked_asset_plan(root, path, expected_sha, .None)?
+}
+
+priv fn load_current_asset_plan(root: str, romfs: str) -> VertexInventory needs { std.sys.Fs } fails { Error } {
+    let before = PreparedBacking.capture(romfs)?
+    let pointer_text = try {
+        std.sys.Fs.read_text(std.path.join(root, ASSET_PLAN_POINTER))?
+    } catch {
+        std.sys.IoError { .. } => fail Error.Archive { detail: "pointer missing" }
+        std.Malformed { .. } => fail Error.Archive { detail: "pointer invalid utf8" }
+    }
+    let fields: Map<str, str> = Map.new()
+    let lines = pointer_text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.is_empty() {
+            continue
+        }
+        let parts = line.split("\t")
+        if parts.len() != 2 || parts[1].is_empty() || fields.contains(parts[0]) {
+            fail Error.Archive { detail: "duplicate/invalid pointer field" }
+        }
+        fields.insert(parts[0].clone(), parts[1].clone())
+    }
+    if fields.len() != 10 {
+        fail Error.Archive { detail: "pointer field count mismatch" }
+    }
+    let .Some(ver) = fields.lookup("version") else { fail Error.Archive { detail: "missing pointer version" } }
+    let .Some(parser) = fields.lookup("parser") else { fail Error.Archive { detail: "missing pointer parser" } }
+    let .Some(r_idx) = fields.lookup("romfs_index") else { fail Error.Archive { detail: "missing pointer romfs_index" } }
+    let .Some(r_img) = fields.lookup("romfs_image") else { fail Error.Archive { detail: "missing pointer romfs_image" } }
+    let .Some(orig) = fields.lookup("originals_owner") else { fail Error.Archive { detail: "missing pointer originals_owner" } }
+    if ver != "3"
+        || parser != discovery_identity()
+        || r_idx != before.index
+        || r_img != before.image
+        || orig != originals_owner_stamp(root)?
+    {
+        fail Error.Archive { detail: "pointer contract/backing identity mismatch" }
+    }
+    let .Some(plan_sha_hex) = fields.lookup("plan_sha256") else { fail Error.Archive { detail: "missing plan_sha256" } }
+    let .Some(plan_rel) = fields.lookup("plan") else { fail Error.Archive { detail: "missing plan path" } }
+    let .Some(inv_sha_hex) = fields.lookup("inventory_sha256") else { fail Error.Archive { detail: "missing inventory_sha256" } }
+    let .Some(pay_sha_hex) = fields.lookup("payload_sha256") else { fail Error.Archive { detail: "missing payload_sha256" } }
+    let .Some(assets_id_hex) = fields.lookup("assets_identity") else { fail Error.Archive { detail: "missing assets_identity" } }
+
+    let expected_sha = hex_decode_32(plan_sha_hex)?
+    let expected_rel = "asset-plans/${hex_encode(expected_sha)}.plan"
+    if plan_rel != expected_rel {
+        fail Error.Archive { detail: "pointer plan path mismatch" }
+    }
+    let receipt_pair = (hex_decode_32(inv_sha_hex)?, hex_decode_32(pay_sha_hex)?)
+    let inv = load_checked_asset_plan(root, std.path.join(root, expected_rel), expected_sha, .Some(receipt_pair))?
+    if !digest_eq(hex_decode_32(assets_id_hex)?, inv.identity) {
+        fail Error.Archive { detail: "pointer inventory identity mismatch" }
+    }
+    before.check(romfs)?
+    inv
+}
+
+/// Try loading a checked desktop asset discovery plan; returns `.None` if absent or stale.
+pub fn try_load_current_asset_plan(root: str, romfs: str) -> Option<VertexInventory> needs { std.sys.Fs } {
+    try {
+        .Some(load_current_asset_plan(root, romfs)?)
+    } catch {
+        _ => .None
+    }
+}
