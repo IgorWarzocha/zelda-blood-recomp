@@ -343,12 +343,16 @@ impl Cx {
                     "Self" => self.ty.clone(),
                     "Arc" | "Box" | "Rc" => args[0].clone(),
                     "Vec" | "Option" => format!("{n}<{}>", args.join(", ")),
-                    "BTreeMap" => format!("std.OrderedMap<{}>", args.join(", ")),
+                    "BTreeMap" => format!("std.BTreeMap<{}>", args.join(", ")),
                     "BTreeSet" | "HashSet" => format!("Set<{}>", args.join(", ")),
                     "Block" => "AcyclicBlock".into(),
                     "Case" => "FlowCase".into(),
                     "Plan" => "BlockPlan".into(),
                     "Token" => "SyncToken".into(),
+                    "Slot" => "AttributeSlot".into(),
+                    "Emitted" => "EmittedSpirv".into(),
+                    "Call" => "CallInfo".into(),
+                    "Flow" => "EmitFlow".into(),
                     "Edges" => "CfgEdges".into(),
                     "Info" => "MeshInfo".into(),
                     "Capability" | "Decoration" | "BuiltIn" | "StorageClass" | "Dim"
@@ -1547,7 +1551,7 @@ impl Cx {
                 }
                 .into());
             }
-            (Some("BTreeMap"), "new") => return Ok("std.OrderedMap.new()".into()),
+            (Some("BTreeMap"), "new") => return Ok("std.BTreeMap.new()".into()),
             (Some("Default"), "default") => return no("default", c),
             (Some("mem"), "take") => {
                 let Expr::Reference(r) = &c.args[0] else {
@@ -2138,6 +2142,7 @@ fn is_native(e: &Expr) -> bool {
 }
 fn local(module: &str, n: &str) -> String {
     match (module, n) {
+        ("attribute", "slot") => "attribute_slot".into(),
         ("decode", "source") => "decode_source".into(),
         ("decode", "half_source") => "decode_half_source".into(),
         ("texture", "destinations") => "tex_destinations".into(),
@@ -2375,7 +2380,7 @@ fn main() {
                     }
                     let k = last(&p.path);
                     cx.ty = cx.unique(None, &k);
-                    cx.me = cx.ty.chars().next().unwrap().to_lowercase().to_string();
+                    cx.me = if cx.ty == "Gen" { "g" } else { "this" }.into();
                     for x in &m.items {
                         if let syn::ImplItem::Fn(f) = x {
                             fun(&mut cx, &f.sig, &f.block, &f.attrs, f.sig.fn_token.span);

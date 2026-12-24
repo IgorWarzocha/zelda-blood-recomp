@@ -1,0 +1,915 @@
+namespace ampere_spirv
+
+// Module assembly, register allocation and declared state.
+// Mirrors Rust `emit.rs`, `emit/state.rs`, `emit/declarations.rs` and
+// `emit/native.rs` where the translator leaves functions out.
+
+priv fn is_attribute(inst: Inst) -> bool {
+    inst is .AttrLoad { .. } || inst is .AttrStore { .. }
+}
+
+/// Types and pointers every attribute declaration needs.
+@derive(Copy)
+struct SlotTypes {
+    out_float: u32
+    float_ty: u32
+    vec2: u32
+    vec4: u32
+    uint_ty: u32
+    bool_ty: u32
+}
+
+struct SlotMaps {
+    inputs: std.BTreeMap<AttributeSlot, u32>
+    outputs: std.BTreeMap<AttributeSlot, u32>
+    position: Option<u32>
+}
+
+fn Gen.prepare(
+    move module: Module,
+    glsl: u32,
+    prepared: Prepared,
+    spec: Specialization,
+    vulkan_memory_model: bool
+) -> Gen fails { Error } {
+    let guest = prepared.guest
+    let bool_ty = module.type_bool()
+    let uint_ty = module.type_int(32, 0)
+    let int_ty = module.type_int(32, 1)
+    let float_ty = module.type_float(32)
+    let vec2 = module.type_vector(float_ty, 2)
+    let vec3f = module.type_vector(float_ty, 3)
+    let vec3u = module.type_vector(uint_ty, 3)
+    let vec4 = module.type_vector(float_ty, 4)
+    let vec2u = module.type_vector(uint_ty, 2)
+    let vec4u = module.type_vector(uint_ty, 4)
+    let pair_ty = module.type_struct([uint_ty, uint_ty])
+    let void_ty = module.type_void()
+    let function_ty = module.type_function(void_ty, [])
+    let fn_uint = module.type_pointer(STORAGE_FUNCTION, uint_ty)
+    let fn_bool = module.type_pointer(STORAGE_FUNCTION, bool_ty)
+    let sb_uint = module.type_pointer(STORAGE_STORAGE_BUFFER, uint_ty)
+    let in_float = module.type_pointer(STORAGE_INPUT, float_ty)
+    let out_float = module.type_pointer(STORAGE_OUTPUT, float_ty)
+    let true_id = module.const_bool(bool_ty, true)
+    let false_id = module.const_bool(bool_ty, false)
+    let zero = module.constant(uint_ty, 0)
+    let one = module.constant(uint_ty, 1)
+    let _ = module.constant(uint_ty, 4096)
+    let native = NativeState.declare(mut module, guest, prepared.insts, prepared.analysis, spec, uint_ty)?
+    let types = SlotTypes { out_float, float_ty, vec2, vec4, uint_ty, bool_ty }
+    let maps = SlotMaps { inputs: std.BTreeMap.new(), outputs: std.BTreeMap.new(), position: .None }
+    let builtins: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    if guest.stage == .Vertex {
+        module.capability(CAP_DRAW_PARAMETERS)
+        builtin_var(mut module, mut maps.inputs, "base_instance", uint_ty, bool_ty, vec2, vec4, BUILTIN_BASE_INSTANCE, 1)
+    }
+    if guest.stage == .Compute {
+        let reads_bank_zero = for usage in prepared.analysis.constants {
+            if usage.bank == 0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if reads_bank_zero {
+            // The entry point already retains every declared builtin variable.
+            let pointer = module.type_pointer(STORAGE_INPUT, vec3u)
+            let variable = module.variable(pointer, STORAGE_INPUT)
+            module.decorate(variable, DEC_BUILT_IN, [BUILTIN_NUM_WORKGROUPS])
+            builtins.insert(BUILTIN_NUM_WORKGROUPS, variable)
+        }
+    }
+    if spec.fault_capture {
+        if guest.stage == .Fragment {
+            declare_builtin(mut module, mut builtins, uint_ty, vec3u, bool_ty, 19, true)
+            builtin_var(mut module, mut maps.inputs, "frag", uint_ty, bool_ty, vec2, vec4, BUILTIN_FRAG_COORD, 4)
+            builtin_var(mut module, mut maps.inputs, "front", uint_ty, bool_ty, vec2, vec4, BUILTIN_FRONT_FACING, 0)
+        } else {
+            declare_builtin(mut module, mut builtins, uint_ty, vec3u, bool_ty, 33, false)
+            declare_builtin(mut module, mut builtins, uint_ty, vec3u, bool_ty, 37, false)
+        }
+    }
+    declare_instruction_inputs(mut module, mut maps, mut builtins, prepared, spec, types, vec3u)?
+    let input_types: std.BTreeMap<AttributeSlot, u32> = std.BTreeMap.new()
+    for io in spec.inputs {
+        let ty = match io.scalar {
+            .Float => float_ty
+            .Sint => int_ty
+            .Uint => uint_ty
+        }
+        input_types.insert(.User { location: io.location.to_u8(), component: io.component }, ty)
+    }
+    if guest.stage == .Vertex && maps.position.is_none() {
+        maps.position = .Some(position_var(mut module, float_ty, vec4))
+    }
+    let entry_end: u64 = if prepared.dispatch.steps.len() == 0 { 0 } else { prepared.dispatch.steps.body_end[0] }
+    let varying_defaults = Gen.varying_defaults(mut module, mut maps.outputs, out_float, prepared.insts, guest.stage, entry_end)
+    let used = UsedRegisters.scan(guest, prepared.insts, native, spec.fault_capture)
+    let SlotMaps { inputs, outputs, position } = move maps
+    let generator = Gen {
+        module
+        glsl
+        uint_ty
+        int_ty
+        float_ty
+        bool_ty
+        vec2
+        vec2u
+        vec3f
+        vec3u
+        vec4
+        vec4u
+        pair_ty
+        void_ty
+        function_ty
+        fn_uint
+        fn_bool
+        sb_uint
+        true_id
+        false_id
+        // Used-slot flags until `open_function` allocates variables for the
+        // registers and predicates actually referenced.
+        regs: slot_flags(used.regs)
+        preds: slot_flags(used.preds)
+        upreds: slot_flags(used.upreds)
+        urs: slot_flags(used.urs)
+        pc: 0
+        cbuf: 0
+        memory: 0
+        local: 0
+        images: std.BTreeMap.new()
+        inputs
+        input_types
+        outputs
+        builtins
+        position
+        varying_defaults
+        stage: guest.stage
+        fragment_interpolation: guest.fragment_interpolation
+        out_float
+        in_float
+        zero
+        one
+        index0: zero
+        native
+        fma_rtz_helper: .None
+        shared_load_barrier: prepared.load_barriers.clone()
+        shared_branch_barrier: prepared.branch_barriers.clone()
+        guard_region: .None
+        fragment_uniform_entry: false
+        vulkan_memory_model
+        return_epilogue: .None
+        loop_depth: 0
+    }
+    generator.configure_interpolation(prepared.insts)
+    generator
+}
+
+priv fn slot_flags(used: [bool]) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(used.len())
+    for flag in used {
+        out.push(if flag { 1 } else { 0 })
+    }
+    out
+}
+
+priv fn declare_instruction_inputs(
+    mut module: Module,
+    mut maps: SlotMaps,
+    mut builtins: std.BTreeMap<u32, u32>,
+    prepared: Prepared,
+    spec: Specialization,
+    types: SlotTypes,
+    vec3u: u32
+) -> () fails { Error } {
+    let guest = prepared.guest
+    let fragment = guest.stage == .Fragment
+    let vertex_stage = guest.stage == .Geometry || guest.stage == .TessControl || guest.stage == .TessEval
+    for index in 0..prepared.insts.len() {
+        let inst = prepared.insts[index]
+        if is_attribute(inst) {
+            if vertex_stage {
+                continue
+            }
+            let word = guest.words[index]
+            let base: u32 = if word.opcode() == 0x321 { 32 } else { 64 }
+            if word.bits(76, 1) != 0 || word.bits(79, 1) != 0 || word.bits(base, 8) != 255 {
+                fail .Mode { index, opcode: word.opcode() }
+            }
+        }
+        match inst {
+            .AttrLoad { address, count, .. } => {
+                for lane in 0..count.to_u32() {
+                    declare_slot(mut module, mut maps, types, address + lane * 4, guest.stage, true, spec)?
+                }
+            }
+            .Ipa { address, index: indexed, .. } => {
+                declare_slot(mut module, mut maps, types, address, guest.stage, true, spec)?
+                if indexed.is_some() && fragment {
+                    for location in 0u32..32 {
+                        let modes = guest.fragment_interpolation[location.to_u64()].to_u32()
+                        for component in 0u32..4 {
+                            let slot = 0x80 + location * 16 + component * 4
+                            if ((modes >> (component * 2)) & 3) != 0 && slot >= address {
+                                declare_slot(mut module, mut maps, types, slot, guest.stage, true, spec)?
+                            }
+                        }
+                    }
+                }
+            }
+            .AttrStore { address, count, .. } => {
+                for lane in 0..count.to_u32() {
+                    declare_slot(mut module, mut maps, types, address + lane * 4, guest.stage, false, spec)?
+                }
+            }
+            .Transpose { .. } | .Native { .. } | .Vote { .. } | .Shuffle { .. } | .Match { .. } =>
+                declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, 0, fragment)
+            .Alu { op, .. } => {
+                if op is .Redux {
+                    declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, 0, fragment)
+                }
+            }
+            .Special { id, .. } =>
+                declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, id, fragment)
+            _ => {}
+        }
+    }
+}
+
+fn declare_slot(
+    mut module: Module,
+    mut maps: SlotMaps,
+    types: SlotTypes,
+    address: u32,
+    stage: Stage,
+    load: bool,
+    spec: Specialization
+) -> () fails { Error } {
+    let .Some(slot) = attribute_slot(address) else {
+        fail .Attribute { index: 0, address: (address & 0xffff).to_u16() }
+    }
+    if !load {
+        match slot {
+            .ShadingRate => {
+                module.extension("SPV_KHR_fragment_shading_rate")
+                module.capability(CAP_FRAGMENT_SHADING_RATE_KHR)
+                let pointer = module.type_pointer(STORAGE_OUTPUT, types.uint_ty)
+                let variable = module.variable(pointer, STORAGE_OUTPUT)
+                module.decorate(variable, DEC_BUILT_IN, [BUILTIN_PRIMITIVE_SHADING_RATE_KHR])
+                maps.outputs.insert(slot, variable)
+            }
+            .Position { .. } => {
+                if maps.position.is_none() {
+                    maps.position = .Some(position_var(mut module, types.float_ty, types.vec4))
+                }
+            }
+            .PointSize => {
+                if stage == .Vertex && !maps.outputs.contains(slot) {
+                    let variable = module.variable(types.out_float, STORAGE_OUTPUT)
+                    module.decorate(variable, DEC_BUILT_IN, [BUILTIN_POINT_SIZE])
+                    maps.outputs.insert(slot, variable)
+                }
+            }
+            .User { location, component } =>
+                scalar_io(mut module, mut maps.outputs, slot, types.out_float, STORAGE_OUTPUT, location, component)
+            _ => {}
+        }
+        return
+    }
+    let (name, builtin, width): (str, u32, u32) = match slot {
+        .Position { .. } => {
+            if stage != .Fragment {
+                return
+            }
+            ("frag", BUILTIN_FRAG_COORD, 4)
+        }
+        .User { location, component } => {
+            declare_user_input(mut module, mut maps, types, slot, location, component, stage, spec)
+            return
+        }
+        .VertexIndex => ("vertex", BUILTIN_VERTEX_INDEX, 1)
+        .InstanceIndex => {
+            module.capability(CAP_DRAW_PARAMETERS)
+            builtin_var(
+                mut module, mut maps.inputs, "instance", types.uint_ty, types.bool_ty, types.vec2, types.vec4,
+                BUILTIN_INSTANCE_INDEX, 1
+            )
+            ("base_instance", BUILTIN_BASE_INSTANCE, 1)
+        }
+        .FrontFacing => ("front", BUILTIN_FRONT_FACING, 0)
+        .PrimitiveId => ("prim", BUILTIN_PRIMITIVE_ID, 1)
+        .PointCoord { .. } => {
+            if stage != .Fragment {
+                return
+            }
+            ("point", BUILTIN_POINT_COORD, 2)
+        }
+        .FragCoord { .. } => ("frag", BUILTIN_FRAG_COORD, 4)
+        _ => return
+    }
+    builtin_var(mut module, mut maps.inputs, name, types.uint_ty, types.bool_ty, types.vec2, types.vec4, builtin, width)
+}
+
+priv fn declare_user_input(
+    mut module: Module,
+    mut maps: SlotMaps,
+    types: SlotTypes,
+    slot: AttributeSlot,
+    location: u8,
+    component: u8,
+    stage: Stage,
+    spec: Specialization
+) {
+    let fact: Option<Io> = for io in spec.inputs {
+        if io.location == location.to_u32() && io.component == component {
+            break Option.Some(io)
+        }
+    } else {
+        Option<Io>.None
+    }
+    let scalar: Scalar = if fact is .Some(io) { io.scalar } else { .Float }
+    let ty = match scalar {
+        .Sint => module.type_int(32, 1)
+        .Uint => types.uint_ty
+        .Float => types.float_ty
+    }
+    let pointer = module.type_pointer(STORAGE_INPUT, ty)
+    scalar_io(mut module, mut maps.inputs, slot, pointer, STORAGE_INPUT, location, component)
+    if fact is .Some(io) {
+        if io.flat || (stage == .Fragment && io.scalar != .Float) {
+            module.decorate(required(maps.inputs.get_cloned(slot)), DEC_FLAT, [])
+        }
+    }
+}
+
+fn UsedRegisters.reg(mut this: UsedRegisters, index: u32) {
+    if index < 255 {
+        this.regs[index.to_u64()] = true
+    }
+}
+
+priv fn Gen.open_slots(mut g: Gen, slots: Vec<u32>, pointer: u32) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(slots.len())
+    for slot in slots {
+        out.push(if slot != 0 { g.module.fn_var(pointer) } else { 0 })
+    }
+    out
+}
+
+priv fn Gen.clear_slots(mut g: Gen, slots: Vec<u32>, value: u32) {
+    for slot in slots {
+        if slot != 0 {
+            g.store(slot, value)
+        }
+    }
+}
+
+fn Gen.open_function(mut g: Gen, function: u32) {
+    g.module.function(function, g.void_ty, g.function_ty, CONTROL_NONE)
+    let _ = g.module.label()
+    g.regs = g.open_slots(g.regs.clone(), g.fn_uint)
+    g.preds = g.open_slots(g.preds.clone(), g.fn_bool)
+    g.upreds = g.open_slots(g.upreds.clone(), g.fn_bool)
+    g.urs = g.open_slots(g.urs.clone(), g.fn_uint)
+    g.pc = g.module.fn_var(g.fn_uint)
+    g.native.function_variables(mut g.module, g.uint_ty)
+    g.native_fault_latch_declare()
+    g.clear_slots(g.regs.clone(), g.zero)
+    g.clear_slots(g.urs.clone(), g.zero)
+    g.clear_slots(g.preds.clone(), g.false_id)
+    g.clear_slots(g.upreds.clone(), g.false_id)
+    g.store(g.pc, g.zero)
+    g.native_fault_latch_init()
+    g.native_open()
+    if g.stage == .Vertex && g.position is .Some(position) {
+        for component in 0u32..4 {
+            let value = g.fconst(if component == 3 { 0x3f80_0000 } else { 0 })
+            g.store_position(position, component, value)
+        }
+    }
+    for item in g.varying_defaults.clone() {
+        let (variable, component) = item
+        let value = g.fconst(if component == 3 { 0x3f80_0000 } else { 0 })
+        g.module.store(variable, value)
+    }
+}
+
+// --- Native state ---
+
+priv fn local_extent(guest: Guest) -> u32 {
+    let bytes = guest.info.local_bytes
+    for word in guest.words {
+        match word.opcode() {
+            0x387 | 0x983 | 0x987 => {
+                let width = word.bits(73, 3)
+                let size: u32 = if width < 2 { 1 } else if width < 4 { 2 } else { 4u32 << (width - 4) }
+                bytes = std.num.max(bytes, word.bits(40, 24).saturating_add(size))
+            }
+            _ => {}
+        }
+    }
+    bytes
+}
+
+priv fn writes_shading_rate(guest: Guest, insts: [Inst]) -> bool {
+    for inst in insts {
+        if inst is .AttrStore { address, .. } {
+            if address == 0x5c {
+                return true
+            }
+        }
+    }
+    if guest.mesh is .Some(mesh) { mesh.primitive_lines.contains(23) } else { false }
+}
+
+fn NativeState.declare(
+    mut module: Module,
+    guest: Guest,
+    insts: [Inst],
+    analysis: Analysis,
+    spec: Specialization,
+    uint: u32
+) -> NativeState fails { Error } {
+    if spec.fault_capture && guest.stage != .Compute && guest.stage != .Fragment {
+        fail .Mode { index: 0, opcode: 0 }
+    }
+    let uint64 = module.type_int(64, 0)
+    module.capability(CAP_INT8)
+    module.capability(CAP_INT16)
+    module.capability(CAP_STORAGE_BUFFER8_BIT_ACCESS)
+    module.extension("SPV_KHR_8bit_storage")
+    module.capability(CAP_STORAGE_BUFFER16_BIT_ACCESS)
+    let uint8 = module.type_int(8, 0)
+    let uint16 = module.type_int(16, 0)
+    let ptr8 = module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, uint8)
+    let ptr16 = module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, uint16)
+    let ptr32 = module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, uint)
+    let ptr64 = module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, uint64)
+    let stages = module.constant(uint, STAGE_COUNT.to_u32())
+    let array = module.type_array(uint64, stages)
+    module.decorate(array, DEC_ARRAY_STRIDE, [8])
+    let structure = module.type_struct([array])
+    module.decorate(structure, DEC_BLOCK, [])
+    module.member_decorate(structure, 0, DEC_OFFSET, [0])
+    let push_ty = module.type_pointer(STORAGE_PUSH_CONSTANT, structure)
+    let push64 = module.type_pointer(STORAGE_PUSH_CONSTANT, uint64)
+    let push = module.variable(push_ty, STORAGE_PUSH_CONSTANT)
+    let local_bytes = local_extent(guest)
+    let shared_bytes = guest.info.shared_bytes
+    let local_words = module.constant(uint, std.num.max(div_ceil(local_bytes, 4), 1))
+    let shared_words = module.constant(uint, std.num.max(div_ceil(shared_bytes, 4), 1))
+    let local_array = module.type_array(uint, local_words)
+    let shared_array = module.type_array(uint, shared_words)
+    let local_ty = module.type_pointer(STORAGE_PRIVATE, local_array)
+    let shared_ty = module.type_pointer(STORAGE_WORKGROUP, shared_array)
+    let local = module.variable(local_ty, STORAGE_PRIVATE)
+    let shared: u32 = if guest.stage == .Compute || guest.stage == .Task || guest.stage == .Mesh {
+        module.variable(shared_ty, STORAGE_WORKGROUP)
+    } else {
+        0
+    }
+    let local_pointer = module.type_pointer(STORAGE_PRIVATE, uint)
+    let shared_pointer = module.type_pointer(STORAGE_WORKGROUP, uint)
+    let (fragment_outputs, fragment_depth, fragment_mask) = fragment_declarations(mut module, guest, spec)
+    let (images, samplers) = images_declare(mut module, spec, uint)?
+    let image_cache = Cache.plan(guest, images, samplers)
+    let mesh: Option<MeshState> = if guest.mesh is .Some(info) {
+        Option.Some(MeshState.declare(mut module, info, uint)?)
+    } else {
+        .None
+    }
+    let vertex_stage = VertexStagesState.declare(mut module, guest, insts, spec, uint)?
+    let matrix = MatrixState.declare(mut module, guest, spec, uint)
+    let writes_rate = writes_shading_rate(guest, insts)
+    if writes_rate {
+        module.extension("SPV_KHR_fragment_shading_rate")
+        module.capability(CAP_FRAGMENT_SHADING_RATE_KHR)
+    }
+    let page_table_lookup: Option<Lookup> = if should_outline(guest) {
+        Option.Some(page_table_declare(mut module, uint, uint64))
+    } else {
+        .None
+    }
+    let constant_banks: u32 = 0
+    let c2_read_prefix: u32 = 0
+    for usage in analysis.native_constants {
+        constant_banks |= 1u32 << usage.bank.to_u32()
+        if usage.bank == 2 && c2_read_prefix == 0 {
+            c2_read_prefix = usage.minimum_bytes
+        }
+    }
+    let metadata = Readers.declare(mut module, uint, uint64)
+    let fault_capture: Option<Writer> = if spec.fault_capture {
+        Option.Some(declare_capture(mut module, uint, uint64))
+    } else {
+        .None
+    }
+    NativeState {
+        push
+        uint64
+        ptr32
+        ptr64
+        metadata
+        push64
+        root: 0
+        root_snapshot: Snapshot.empty()
+        cbuf_missing: [Option<u32>.None; 18]
+        constant_banks
+        packed_half: spec.preserved_float16
+        packed_half_used: false
+        denorm_flush_32: spec.denorm_flush_32 && module_flush_safe(guest, insts)
+        denorm_flush_used: false
+        warp32: spec.subgroup_size == 32
+        uniform_r2ur: uniform_broadcast_copies(guest.stage, insts, guest.words)
+        lo: 0
+        cb_result: 0
+        // C0/C2 are driver metadata and C1 is immutable source. C17 is driver
+        // data except in Geometry. Compute-layout uniforms use global pointers.
+        user_cbuf_end: if guest.info.driver.kind is .Graphics { .. } {
+            if guest.stage == .Geometry { 18 } else { 17 }
+        } else {
+            3
+        }
+        constant_loads: [Option<ConstantsOutlinedLoad>.None; 12]
+        global_access: analysis.global_access != 0
+        global_writes: (analysis.global_access & ACCESS_WRITE) != 0
+        readonly_constant_banks: spec.readonly_constant_banks
+        qualified_constant_banks: spec.qualified_constant_banks
+        constant_domain: .None
+        matrix_loads: [Option<MatrixLoadOutlinedLoad>.None; 2]
+        page_table_lookup
+        ssbo_hint_slots: analysis.ssbo_hint_slots.clone()
+        ssbo_direct_targets: analysis.ssbo_direct_targets.clone()
+        ssbo_hints: []
+        stage: guest.stage.native_index()
+        site: 0
+        instruction: .None
+        uint8
+        uint16
+        ptr8
+        ptr16
+        local
+        local_pointer
+        local_bytes
+        shared
+        shared_pointer
+        shared_bytes
+        cas_seen: 0
+        cas_seen64: 0
+        fragment_outputs
+        fragment_depth
+        fragment_mask
+        fragment_alpha: (guest.info.fragment_mask & 8) != 0
+        alpha_test: spec.alpha_test
+        images
+        c2_read_prefix
+        metadata_queries: analysis.metadata_queries.clone()
+        samplers
+        image_cache
+        image_lookup_block: 0
+        image_lookup_cache: []
+        mesh
+        matrix
+        matrix_layouts: []
+        vertex_stage
+        writes_rate
+        fault_reporting: spec.fault_reporting || spec.fault_capture
+        fault_capture
+        fault_report: .None
+        dynamic_texture_offsets: spec.dynamic_texture_offsets
+    }
+}
+
+fn NativeState.interface(this: NativeState) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for id in [this.push, this.local, this.shared] {
+        if id != 0 {
+            out.push(id)
+        }
+    }
+    for output in this.fragment_outputs {
+        out.push(output.variable)
+    }
+    if this.fragment_depth is .Some((variable, _)) {
+        out.push(variable)
+    }
+    if this.fragment_mask is .Some((variable, _)) {
+        out.push(variable)
+    }
+    for image in this.images {
+        out.push(image.variable)
+    }
+    for sampler in this.samplers {
+        out.push(sampler.variable)
+    }
+    if this.mesh is .Some(mesh) {
+        append(mut out, mesh.interface())
+    }
+    if this.vertex_stage is .Some(stage) {
+        append(mut out, stage.interface())
+    }
+    if this.matrix is .Some(matrix) {
+        for id in matrix.interface() {
+            out.push(id)
+        }
+    }
+    out
+}
+
+fn Gen.native_map_rate(mut g: Gen, value: u32) -> u32 fails { Error } {
+    if !g.native.writes_rate {
+        fail .Control
+    }
+    let slot = g.uconst(RATE_PALETTE_SLOT.to_u32())
+    let address = g.module.access_chain(g.native.push64, g.native.push, [g.index0, slot])
+    let palette = g.module.load(g.native.uint64, address)
+    let mask = g.uconst(15)
+    let selector = g.module.result(OP_BITWISE_AND, g.uint_ty, [value, mask])
+    let two = g.uconst(2)
+    let shift = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [selector, two])
+    let shifted = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.native.uint64, [palette, shift])
+    let low = g.module.result(OP_U_CONVERT, g.uint_ty, [shifted])
+    g.module.result(OP_BITWISE_AND, g.uint_ty, [low, mask])
+}
+
+// --- Image descriptor ranges ---
+
+/// Exact typed cardinalities, sorted by binding.
+fn lookup_ranges(spec: Specialization) -> std.BTreeMap<u32, Range> fails { Error } {
+    let counts: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for image in spec.images {
+        if image.count == 0 || counts.contains(image.binding) {
+            fail .ImageBinding { binding: image.binding }
+        }
+        counts.insert(image.binding, image.count)
+    }
+    for sampler in spec.samplers {
+        if sampler.count == 0 || counts.contains(sampler.binding) {
+            fail .ImageBinding { binding: sampler.binding }
+        }
+        counts.insert(sampler.binding, sampler.count)
+    }
+    let ranges: std.BTreeMap<u32, Range> = std.BTreeMap.new()
+    let entries = counts.entries_cloned()
+    if spec.runtime_image_directory() {
+        for index in 0..entries.len() {
+            let (binding, _) = entries[index]
+            let is_sampler = false
+            let runtime = false
+            for sampler in spec.samplers {
+                if sampler.binding == binding {
+                    is_sampler = true
+                    runtime = runtime || sampler.runtime_array(true)
+                }
+            }
+            for image in spec.images {
+                if image.binding == binding && image.runtime_array(spec.runtime_sampled_images) {
+                    runtime = true
+                }
+            }
+            let header = Header {
+                index: index.to_u32()
+                groups: entries.len().to_u32()
+                count: if runtime { .Runtime } else { .Exact }
+                sampler: is_sampler
+            }
+            ranges.insert(binding, Range { binding, first: 0, end: 0, total: 0, header: .Some(header) })
+        }
+        return ranges
+    }
+    let total = entries.len().to_u32()
+    for index in 0..entries.len() {
+        let (binding, count) = entries[index]
+        if count != 1 {
+            fail .ImageBinding { binding }
+        }
+        let first = index.to_u32()
+        ranges.insert(binding, Range { binding, first, end: first + 1, total, header: .None })
+    }
+    ranges
+}
+
+const MAX_IMAGE_GROUPS: u64 = 8
+
+priv fn samples_texture(word: Word) -> bool {
+    match word.opcode() {
+        0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c => true
+        _ => false
+    }
+}
+
+fn Cache.plan(guest: Guest, images: Vec<Declaration>, samplers: Vec<Sampler>) -> Cache {
+    let runtime_headers: Vec<(u32, Header)> = []
+    let groups: Vec<(u64, Range)> = []
+    let sampled: u64 = 0
+    for word in guest.words {
+        if samples_texture(word) {
+            sampled += 1
+        }
+    }
+    for image in images {
+        if image.lookup.header is .Some(header) {
+            runtime_headers.push((image.binding.binding, header))
+        } else if image.binding.instructions.len() > 1 && image.lookup.singleton() {
+            groups.push((image.binding.instructions.len(), image.lookup))
+        }
+    }
+    for sampler in samplers {
+        if sampler.lookup.header is .Some(header) {
+            runtime_headers.push((sampler.binding.binding, header))
+        } else if sampled > 1 && sampler.lookup.singleton() {
+            groups.push((sampled, sampler.lookup))
+        }
+    }
+    // Header indexes are unique, as are bindings, so both orders are total.
+    runtime_headers.sort_by { a, b => a.1.index.cmp(b.1.index) }
+    groups.sort_by { a, b =>
+        if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.binding.cmp(b.1.binding) }
+    }
+    let planned: Vec<Range> = []
+    for index in 0..std.num.min(groups.len(), MAX_IMAGE_GROUPS) {
+        planned.push(groups[index].1)
+    }
+    Cache { planned, entries: std.BTreeMap.new(), runtime_headers, direct: .None }
+}
+
+fn Gen.native_image_cache_open(mut g: Gen) {
+    g.native.image_cache.direct = .None
+    g.native.image_cache.entries.clear()
+    let exact: Vec<(u32, Header)> = []
+    for item in g.native.image_cache.runtime_headers {
+        if !(item.1.count is .Runtime) {
+            exact.push(item)
+        }
+    }
+    if !exact.is_empty() {
+        g.native_direct_directory_open(exact)
+    }
+    for range in g.native.image_cache.planned.clone() {
+        g.native_image_singleton_open(range)
+    }
+}
+
+// --- Module assembly ---
+
+priv fn uses_scoped_global(guest: Guest) -> bool {
+    for word in guest.words {
+        match word.opcode() {
+            0x381 | 0x981 | 0x386 | 0x986 => {
+                if word.bits(77, 4) == 5 {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Every bank the qualified plan reads is currently qualified.
+priv fn admits_qualified(prepared: Prepared, spec: Specialization) -> bool {
+    if prepared.flow.qualified.is_none() {
+        return false
+    }
+    let needed: u32 = 0
+    for usage in prepared.analysis.native_constants {
+        if usage.minimum_bytes != 0 && usage.bank.to_u64() < CBUF_COUNT {
+            needed |= 1u32 << usage.bank.to_u32()
+        }
+    }
+    if (prepared.analysis.qualified_constant_bytes ?? 0) != 0 {
+        needed |= 2
+    }
+    (spec.qualified_constant_banks & needed) == needed
+}
+
+priv fn reported_control_flow(prepared: Prepared, spec: Specialization) -> ControlFlow {
+    let needs_dispatch = for island in prepared.flow.islands.items {
+        let dispatched = match island.body {
+            .Forward | .BreakJoin { .. } => false
+            .Guarded { straight, .. } => !straight
+            .Closed => true
+        }
+        if dispatched {
+            break true
+        }
+    } else {
+        false
+    }
+    if (prepared.flow.structured.is_some() && !needs_dispatch) || admits_qualified(prepared, spec) {
+        .Structured
+    } else if prepared.dispatch.instruction_dispatch {
+        .InstructionDispatch
+    } else {
+        .BlockDispatch
+    }
+}
+
+fn emit_module(prepared: Prepared, spec: Specialization) -> (EmittedSpirv, ControlFlow) fails { Error } {
+    let guest = prepared.guest
+    let analysis = prepared.analysis
+    let module = Module.new()
+    module.enable_fma(spec.shader_fma)
+    for capability in [
+        CAP_SHADER, CAP_GEOMETRY, CAP_TESSELLATION, CAP_IMAGE_QUERY, CAP_GROUP_NON_UNIFORM,
+        CAP_GROUP_NON_UNIFORM_VOTE, CAP_GROUP_NON_UNIFORM_ARITHMETIC, CAP_GROUP_NON_UNIFORM_BALLOT,
+        CAP_GROUP_NON_UNIFORM_SHUFFLE, CAP_GROUP_NON_UNIFORM_CLUSTERED
+    ] {
+        module.capability(capability)
+    }
+    let glsl = module.import_glsl()
+    let vulkan = spec.cooperative_matrix
+        || (spec.vulkan_memory_model && guest.stage == .Compute && uses_scoped_global(guest))
+    module.physical_memory_model(vulkan)
+    let main = module.id()
+    let g = Gen.prepare(move module, glsl, prepared, spec, vulkan)?
+    let control_flow = reported_control_flow(prepared, spec)
+    g.open_function(main)
+    let epilogue = g.open_return_epilogue()
+    if prepared.flow.structured is .Some(plan) {
+        g.native_static_constant_domain_enter(guest, analysis.native_constants)
+        g.forward_flow(prepared, plan)?
+        if plan.main.falls {
+            if g.native_fault_reporting() {
+                let address = g.native_u64(prepared.insts.len() * 16)
+                g.native_fault(address, 16, ACCESS_EXECUTE, std.u32.MAX)
+            }
+            g.module.void(OP_RETURN, [])
+        }
+        g.native_constant_domain_leave()
+    } else if prepared.flow.qualified is .Some(qualified) {
+        g.qualified_source_flow(prepared, qualified)?
+    } else {
+        g.native_static_constant_domain_enter(guest, analysis.native_constants)
+        g.dispatch_flow(prepared)?
+        g.native_constant_domain_leave()
+    }
+    g.close_return_epilogue(epilogue)
+    g.module.void(OP_FUNCTION_END, [])
+    g.native_page_table_emit()
+    g.native_constant_loads_emit()
+    g.native_matrix_loads_emit()
+    g.native_fault_report_emit()
+    g.native_fault_capture_emit()
+    g.fma_rtz_emit()
+    let interface: Vec<u32> = []
+    for item in g.inputs.entries_cloned() {
+        interface.push(item.1)
+    }
+    for item in g.builtins.entries_cloned() {
+        interface.push(item.1)
+    }
+    for item in g.outputs.entries_cloned() {
+        interface.push(item.1)
+    }
+    if g.position is .Some(position) {
+        interface.push(position)
+    }
+    append(mut interface, g.native.interface())
+    let (model, function) = if guest.mesh.is_some() {
+        (if guest.stage == .Task { MODEL_TASK_EXT } else { MODEL_MESH_EXT }, g.native_mesh_entry(main)?)
+    } else {
+        (execution_model(guest.stage), main)
+    }
+    g.module.entry_point(model, function, interface)
+    if guest.stage == .Fragment {
+        g.fragment_modes(function, guest, analysis)
+    }
+    if guest.stage == .Compute || guest.stage == .Task || guest.stage == .Mesh {
+        g.module.execution_mode(function, MODE_LOCAL_SIZE, guest.local_size)
+    }
+    g.native_mesh_modes(function)
+    g.native_packed_half_modes(function)
+    g.native_denorm_flush_mode(function)
+    g.native_vertex_modes(function)
+    let Gen { module: finished, .. } = move g
+    (finished.finish()?, control_flow)
+}
+
+priv fn execution_model(stage: Stage) -> u32 {
+    match stage {
+        .Vertex => MODEL_VERTEX
+        .TessControl => MODEL_TESSELLATION_CONTROL
+        .TessEval => MODEL_TESSELLATION_EVALUATION
+        .Geometry => MODEL_GEOMETRY
+        .Fragment => MODEL_FRAGMENT
+        .Compute | .Task | .Mesh => MODEL_GL_COMPUTE
+    }
+}
+
+priv fn Gen.fragment_modes(mut g: Gen, function: u32, guest: Guest, analysis: Analysis) {
+    g.module.execution_mode(function, MODE_ORIGIN_UPPER_LEFT, [])
+    if guest.info.fragment_depth {
+        g.module.execution_mode(function, MODE_DEPTH_REPLACING, [])
+    }
+    let writes = g.native_fault_reporting() || (analysis.global_access & ACCESS_WRITE) != 0
+    for usage in analysis.images {
+        if (usage.access & ACCESS_WRITE) != 0 {
+            writes = true
+        }
+    }
+    if !g.module.has_discard && !guest.info.fragment_depth && !guest.info.fragment_sample_mask && !writes {
+        g.module.execution_mode(function, MODE_EARLY_FRAGMENT_TESTS, [])
+    }
+}
