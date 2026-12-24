@@ -2177,6 +2177,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let out = &a[0];
     let files = &a[1..];
+    std::fs::create_dir_all(out).unwrap();
     let mut cx = Cx::default();
     for f in ["switch_u32", "finish"] {
         cx.fallible.insert(f.into());
