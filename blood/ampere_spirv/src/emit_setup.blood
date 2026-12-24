@@ -725,7 +725,7 @@ fn Cache.plan(guest: Guest, images: Vec<Declaration>, samplers: Vec<Sampler>) ->
     }
     let planned: Vec<Range> = []
     for index in 0..std.num.min(groups.len(), MAX_IMAGE_GROUPS) {
-        planned.push(groups[index].1.clone())
+        planned.push(groups[index].1)
     }
     Cache { planned, entries: std.BTreeMap.new(), runtime_headers, direct: .None }
 }
@@ -736,7 +736,7 @@ fn Gen.native_image_cache_open(mut g: Gen) {
     let exact: Vec<(u32, Header)> = []
     for item in g.native.image_cache.runtime_headers {
         if !(item.1.count is .Runtime) {
-            exact.push((item.0, item.1.clone()))
+            exact.push((item.0, item.1))
         }
     }
     if !exact.is_empty() {

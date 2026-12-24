@@ -3,6 +3,7 @@ namespace ampere_scan
 // Recompiles a shard written by `tools/shader_corpus` and compares every
 // fingerprint with Rust's. A fingerprint covers the SPIR-V words, ABI and stage.
 
+@derive(Copy)
 struct Tally {
     identical: u64
     refused: u64

@@ -185,6 +185,7 @@ priv struct PcmRegion {
     bytes: Vec<u8>
 }
 
+@derive(Copy)
 priv struct PcmSpan {
     start: u64
     end: u64

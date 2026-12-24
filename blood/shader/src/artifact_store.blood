@@ -51,6 +51,7 @@ pub enum ArchiveEligibility {
 // Binary Codec Writer & Reader (`artifact_codec.rs`)
 // ============================================================================
 
+@derive(Copy)
 pub struct CodecReader {
     pub pos: u64
 }

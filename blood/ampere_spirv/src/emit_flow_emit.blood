@@ -277,6 +277,7 @@ fn Gen.report_wild_pc(mut g: Gen, pc: u32) {
     g.module.void(OP_RETURN, [])
 }
 
+@derive(Copy)
 enum BlockBranch {
     None
     Direct { target: u64, guard: BranchGuard, condition: u32 }

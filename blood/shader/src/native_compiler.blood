@@ -401,13 +401,11 @@ pub fn Source.info(s: Source) -> ampere_spirv.ProgramInfo fails { Error } {
 }
 
 pub fn Source.analyze(s: Source) -> ampere_spirv.Analysis fails { Error } {
-    provide { std.mem.Arena } {
-        try {
+    try {
             ampere_spirv.analyze(s.control.view_of(), s.code.view_of())?
         } catch {
             e => fail Error.Shader { cause: e }
         }
-    }
 }
 
 pub fn Source.original_identity(s: Source) -> u64 fails { Error } {
@@ -2250,13 +2248,11 @@ pub fn lower_source(
         .Some(tc) => .Some(tc.view_of())
         .None => .None
     }
-    provide { std.mem.Arena } {
-        try {
+    try {
             ampere_spirv.compile(source.control.view_of(), source.code.view_of(), task_opt, spec)?
         } catch {
             e => fail Error.Shader { cause: e }
         }
-    }
 }
 
 /// Compile `source` + `spec`, reusing in-memory cache or `bsqlite` `ArtifactStore` when warm,
