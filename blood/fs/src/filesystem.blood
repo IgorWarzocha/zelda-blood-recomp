@@ -1,0 +1,196 @@
+namespace fs
+
+// One owner and mount namespace for `nn::fs` host overrides,
+// plus Blood `service` and linear scoped handle abstractions.
+
+/// Effect service for guest `nn::fs` file & directory dispatch.
+pub service GuestFs {
+    fn open_file(path: str, mode: u32) -> Handle fails { CallError };
+    fn read(handle: Handle, offset: i64, mut bytes: [u8]) -> u64 fails { CallError };
+    fn file_size(handle: Handle) -> i64 fails { CallError };
+    fn close_file(handle: Handle) fails { CallError };
+    fn flush_file(handle: Handle) fails { CallError };
+    fn write(handle: Handle, offset: i64, bytes: [u8], option: WriteOption) fails { CallError };
+    fn set_file_size(handle: Handle, size: i64) fails { CallError };
+    fn entry_type(path: str) -> EntryKind fails { CallError };
+    fn open_directory(path: str, mode: u32) -> Handle fails { CallError };
+    fn read_directory(handle: Handle, max: i64) -> Vec<DirectoryEntry> fails { CallError };
+    fn directory_count(handle: Handle) -> i64 fails { CallError };
+    fn close_directory(handle: Handle) fails { CallError };
+}
+
+/// Linear wrapper for a guest file handle that must be closed against its owning `FileSystem`.
+pub linear struct ScopedFileHandle {
+    pub handle: Handle
+}
+
+/// Linear wrapper for a guest directory handle that must be closed against its owning `FileSystem`.
+pub linear struct ScopedDirectoryHandle {
+    pub handle: Handle
+}
+
+/// Unified host + RomFS mount namespace.
+pub struct FileSystem {
+    pub host: HostFs
+    pub rom: RomFs
+}
+
+pub fn FileSystem.new(move rom: RomFs, move host: HostFs) -> FileSystem {
+    FileSystem { host: move host, rom: move rom }
+}
+
+pub fn FileSystem.mount_rom(mut fs: FileSystem, name: str) fails { CallError } {
+    // Validate the loaded backend before publishing a mount.
+    if !fs.rom.loaded() {
+        fail .Host(.Romfs)
+    }
+    fs.host.mount_rom(name)?
+    fs.rom.mount(name)?
+}
+
+pub fn FileSystem.unmount(mut fs: FileSystem, name: str) needs { std.sys.Fs } fails { CallError } {
+    fs.host.unmount(name)?
+    if fs.rom.is_mounted(name) {
+        fs.rom.unmount(name)?
+    }
+}
+
+pub fn FileSystem.open_file(mut fs: FileSystem, path: str, mode: u32) -> Handle needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if fs.host.rom_prefix(path).is_some() {
+        if mode != OPEN_MODE_READ_BITS {
+            fail .Guest(FsResult.unsupported_open())
+        }
+        fs.rom.open(path, OpenMode.read())?
+    } else {
+        let .Some(parsed) = OpenMode.from_bits(mode) else { fail .Guest(FsResult.invalid_argument()) }
+        fs.host.open_file(path, parsed)?
+    }
+}
+
+pub fn FileSystem.open_scoped_file(
+    mut fs: FileSystem,
+    path: str,
+    mode: u32,
+) -> ScopedFileHandle needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let h = fs.open_file(path, mode)?
+    ScopedFileHandle { handle: h }
+}
+
+pub fn FileSystem.close_scoped_file(
+    mut fs: FileSystem,
+    move scoped: ScopedFileHandle,
+) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let ScopedFileHandle { handle } = move scoped
+    fs.close_file(handle)?
+}
+
+pub fn FileSystem.read(fs: FileSystem, handle: Handle, offset: i64, mut bytes: [u8]) -> u64 needs { std.sys.Fs } fails { CallError } {
+    if handle.is_romfs_file() {
+        fs.rom.read(handle, offset, mut bytes)?
+    } else {
+        fs.host.read(handle, offset, mut bytes)?
+    }
+}
+
+pub fn FileSystem.read_exact(fs: FileSystem, handle: Handle, offset: i64, mut bytes: [u8]) needs { std.sys.Fs } fails { CallError } {
+    let got = fs.read(handle, offset, mut bytes)?
+    if got != bytes.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+}
+
+pub fn FileSystem.file_size(fs: FileSystem, handle: Handle) -> i64 needs { std.sys.Fs } fails { CallError } {
+    if handle.is_romfs_file() {
+        fs.rom.size(handle)?
+    } else {
+        fs.host.file_size(handle)?
+    }
+}
+
+pub fn FileSystem.close_file(mut fs: FileSystem, handle: Handle) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if handle.is_romfs_file() {
+        fs.rom.close(handle)?
+    } else {
+        fs.host.close_file(handle)?
+    }
+}
+
+pub fn FileSystem.flush_file(fs: FileSystem, handle: Handle) needs { std.sys.Fs } fails { CallError } {
+    fs.host.flush_file(handle)?
+}
+
+pub fn FileSystem.write(
+    mut fs: FileSystem,
+    handle: Handle,
+    offset: i64,
+    bytes: [u8],
+    option: WriteOption,
+) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    fs.host.write(handle, offset, bytes, option)?
+}
+
+pub fn FileSystem.set_file_size(mut fs: FileSystem, handle: Handle, size: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    fs.host.set_file_size(handle, size)?
+}
+
+pub fn FileSystem.entry_type(fs: FileSystem, path: str) -> EntryKind needs { std.sys.Fs } fails { CallError } {
+    if fs.host.rom_prefix(path).is_some() {
+        fs.rom.entry_type(path)?
+    } else {
+        fs.host.entry_type(path)?
+    }
+}
+
+pub fn FileSystem.open_directory(mut fs: FileSystem, path: str, mode: u32) -> Handle needs { std.sys.Fs } fails { CallError } {
+    if fs.host.rom_prefix(path).is_some() {
+        fs.rom.open_directory(path, mode)?
+    } else {
+        fs.host.open_directory(path, mode)?
+    }
+}
+
+pub fn FileSystem.open_scoped_directory(
+    mut fs: FileSystem,
+    path: str,
+    mode: u32,
+) -> ScopedDirectoryHandle needs { std.sys.Fs } fails { CallError } {
+    let h = fs.open_directory(path, mode)?
+    ScopedDirectoryHandle { handle: h }
+}
+
+pub fn FileSystem.close_scoped_directory(
+    mut fs: FileSystem,
+    move scoped: ScopedDirectoryHandle,
+) fails { CallError } {
+    let ScopedDirectoryHandle { handle } = move scoped
+    fs.close_directory(handle)?
+}
+
+pub fn FileSystem.read_directory(mut fs: FileSystem, handle: Handle, max: i64) -> Vec<DirectoryEntry> fails { CallError } {
+    if handle.is_romfs_directory() {
+        fs.rom.read_directory(handle, max)?
+    } else {
+        fs.host.read_directory(handle, max)?
+    }
+}
+
+pub fn FileSystem.directory_count(fs: FileSystem, handle: Handle) -> i64 fails { CallError } {
+    if handle.is_romfs_directory() {
+        fs.rom.directory_count(handle)?
+    } else {
+        fs.host.directory_count(handle)?
+    }
+}
+
+pub fn FileSystem.close_directory(mut fs: FileSystem, handle: Handle) fails { CallError } {
+    if handle.is_romfs_directory() {
+        fs.rom.close_directory(handle)?
+    } else {
+        fs.host.close_directory(handle)?
+    }
+}
+
+pub fn FileSystem.close_all(mut fs: FileSystem) needs { std.sys.Fs } {
+    fs.host.close_all()
+    fs.rom.close_all()
+}

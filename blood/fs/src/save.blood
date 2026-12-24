@@ -1,0 +1,762 @@
+namespace fs
+
+// Journaled application save under the profile directory.
+//
+// `save/<uid>` is the committed save. The mount root is `save-tx/work`.
+// Commit copies that tree to `save-tx/new`, then renames it to `save-tx/ready-<n>`.
+// That rename is the commit point. Later steps move the previous save aside and
+// swap the ready directory in.
+
+/// A save file open for writing, or a dirty save younger than this, is busy.
+pub const BUSY_WINDOW_NS: u64 = 3_000_000_000
+
+/// Committed saves retained under `save-backup`.
+pub const BACKUPS_KEPT: u64 = 3
+
+pub const SAVE_MOVE_TRIES: u32 = 40
+pub const SAVE_SWAP_TRIES: u32 = 4
+
+/// Open writers and the last uncommitted change.
+@derive(Copy, Eq)
+pub struct SaveActivity {
+    pub writers: u32
+    pub dirty: bool
+    pub changed_at_ns: Option<u64>
+}
+
+pub fn SaveActivity.idle() -> SaveActivity {
+    SaveActivity {
+        writers: 0,
+        dirty: false,
+        changed_at_ns: .None,
+    }
+}
+
+@overflow(wrap)
+pub fn SaveActivity.is_busy(activity: SaveActivity, now_ns: u64) -> bool {
+    if activity.writers > 0 {
+        return true
+    }
+    match activity.changed_at_ns {
+        .Some(then) if activity.dirty => (now_ns - then) < BUSY_WINDOW_NS,
+        _ => false,
+    }
+}
+
+/// Profile-relative locations of one account's save journal.
+@derive(Eq)
+pub struct SaveLayout {
+    pub committed: str
+    pub transaction_root: str
+    pub working_copy: str
+    pub staging: str
+    pub retired: str
+    pub backup_root: str
+}
+
+pub fn SaveLayout.duplicate(layout: SaveLayout) -> SaveLayout {
+    SaveLayout {
+        committed: layout.committed.clone(),
+        transaction_root: layout.transaction_root.clone(),
+        working_copy: layout.working_copy.clone(),
+        staging: layout.staging.clone(),
+        retired: layout.retired.clone(),
+        backup_root: layout.backup_root.clone(),
+    }
+}
+
+pub fn SaveLayout.from_profile(profile: str, uid: AccountUid) -> SaveLayout {
+    let tx_root = std.path.join(profile, "save-tx")
+    let save_dir = std.path.join(profile, "save")
+    SaveLayout {
+        committed: std.path.join(save_dir, uid.directory_name()),
+        transaction_root: tx_root.clone(),
+        working_copy: std.path.join(tx_root, "work"),
+        staging: std.path.join(tx_root, "new"),
+        retired: std.path.join(tx_root, "old"),
+        backup_root: std.path.join(profile, "save-backup"),
+    }
+}
+
+priv fn push_dec_padded(mut out: std.bytes.Bytes, value: u64, width: u64) {
+    let digits = [0u8; 20]
+    let n: u64 = 0
+    let v = value
+    if v == 0 {
+        digits[0] = '0'
+        n = 1
+    } else {
+        let zero_ch: u8 = '0'
+        while v > 0 {
+            digits[n] = (zero_ch.to_u64() + (v % 10)).to_u8()
+            n += 1
+            v = v / 10
+        }
+    }
+    if n < width {
+        let pad = width - n
+        for _ in 0..pad {
+            out.push_byte('0')
+        }
+    }
+    for i in 0..n {
+        out.push_byte(digits[n - 1 - i])
+    }
+}
+
+/// `save-tx/ready-<seq>`, zero-padded to 10 digits.
+pub fn SaveLayout.ready(layout: SaveLayout, seq: u32) -> str {
+    let buf = std.bytes.Bytes.with_capacity(16)
+    buf.push_str("ready-")
+    push_dec_padded(mut buf, seq.to_u64(), 10)
+    let leaf = buf.to_str() ?? "ready-0000000000"
+    std.path.join(layout.transaction_root, leaf)
+}
+
+/// Ordered commit steps. `CommitStep.Finish` is the commit point.
+@derive(Copy, Eq)
+pub enum CommitStep {
+    Stage,
+    Finish,
+    RetireCommitted,
+    SwapIn,
+    Archive,
+}
+
+/// Stop after a step and leave the disk as a crash at that point would.
+@derive(Copy, Eq)
+pub enum CommitStop {
+    AfterStage,
+    AfterFinish,
+    AfterRetire,
+    AfterSwap,
+}
+
+@derive(Copy, Eq)
+pub enum CommitProgress {
+    Completed,
+    Stopped(CommitStop),
+}
+
+/// What startup did with a journal left behind by a crash.
+@derive(Copy, Eq)
+pub enum RecoveredCommit {
+    RolledBackStaging,
+    AdoptedStaging,
+    RolledForward,
+    RestoredRetired,
+    ArchivedRetired,
+    DiscardedWorkingCopy,
+    /// `ready-<n>` is still the newest save because replacing the committed save failed.
+    WaitingReady,
+}
+
+@derive(Copy)
+priv enum SwapStatus {
+    Done,
+    Waiting,
+    Stopped(CommitStop),
+}
+
+/// In-memory view of one save journal.
+pub struct SaveTransaction {
+    pub layout: SaveLayout
+    priv activity: SaveActivity
+    priv ready_seq: u32
+    priv ready: Option<str>
+    priv commit_pending: bool
+    priv backup_clock_ns: Option<u64>
+}
+
+pub fn SaveTransaction.new(move layout: SaveLayout) -> SaveTransaction {
+    SaveTransaction {
+        layout: move layout,
+        activity: SaveActivity.idle(),
+        ready_seq: 0,
+        ready: .None,
+        commit_pending: false,
+        backup_clock_ns: .None,
+    }
+}
+
+pub fn SaveTransaction.activity(tx: SaveTransaction) -> SaveActivity {
+    tx.activity
+}
+
+pub fn SaveTransaction.ready_seq(tx: SaveTransaction) -> u32 {
+    tx.ready_seq
+}
+
+pub fn SaveTransaction.commit_pending(tx: SaveTransaction) -> bool {
+    tx.commit_pending
+}
+
+pub fn SaveTransaction.is_busy(tx: SaveTransaction, now_ns: u64) -> bool {
+    tx.activity.is_busy(now_ns)
+}
+
+pub fn SaveTransaction.note_change(mut tx: SaveTransaction, now_ns: u64) {
+    tx.activity.dirty = true
+    tx.activity.changed_at_ns = .Some(now_ns)
+}
+
+pub fn SaveTransaction.begin_writer(mut tx: SaveTransaction, now_ns: u64) {
+    if tx.activity.writers < std.u32.MAX {
+        tx.activity.writers += 1
+    }
+    tx.note_change(now_ns)
+}
+
+pub fn SaveTransaction.end_writer(mut tx: SaveTransaction, now_ns: u64) {
+    tx.note_change(now_ns)
+    if tx.activity.writers > 0 {
+        tx.activity.writers -= 1
+    }
+}
+
+/// Fixed backup clock for tests. `.None` uses the system clock.
+pub fn SaveTransaction.set_backup_clock_ns(mut tx: SaveTransaction, ns: Option<u64>) {
+    tx.backup_clock_ns = ns
+}
+
+/// Commit has already finished on the caller. This is the wait point the
+/// runtime uses before exit and unmount.
+pub fn SaveTransaction.flush(tx: SaveTransaction) {
+    let _ = tx.commit_pending
+}
+
+priv fn tx_newest(tx: SaveTransaction) -> str {
+    match tx.ready {
+        .Some(path) => path.clone(),
+        .None => tx.layout.committed.clone(),
+    }
+}
+
+priv fn tx_backup_now(tx: SaveTransaction) -> u64 needs { std.sys.Clock } {
+    match tx.backup_clock_ns {
+        .Some(ns) => ns,
+        .None => disk_now_ns(),
+    }
+}
+
+priv fn remove_tree_best_effort(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        disk_remove_tree(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn sync_dir_best_effort(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        disk_sync_dir(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn existing_child(base: Option<str>, name: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(base_dir) = base else { return .None }
+    let child = std.path.join(base_dir, name)
+    let k = try { disk_kind(child)? } catch { std.sys.IoError { .. } => .Missing }
+    if k == .Missing { .None } else { .Some(child) }
+}
+
+/// Copy a save tree. Unchanged files become hard links to the newest save.
+/// Returns whether every copied file was linked to the base.
+pub fn save_copy_tree(
+    src: str,
+    dst: str,
+    base: Option<str>,
+    durable: bool,
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(dst)?
+    let all_linked = true
+    let items = disk_list_dir(src)?
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.kind == .Link {
+            continue
+        }
+        let from = std.path.join(src, item.name)
+        let to = std.path.join(dst, item.name)
+        let base_child = existing_child(base, item.name)
+        if item.kind == .Dir {
+            let sub = save_copy_tree(from, to, base_child, durable)?
+            if !sub {
+                all_linked = false
+            }
+            continue
+        }
+        let linked = match base_child {
+            .Some(base_file) => {
+                if disk_same_bytes(from, base_file) {
+                    try {
+                        disk_link_file(base_file, to)?
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            .None => false,
+        }
+        if !linked {
+            disk_copy_file(from, to, durable)?
+            all_linked = false
+        }
+    }
+    if durable {
+        let _ = sync_dir_best_effort(dst)
+    }
+    all_linked
+}
+
+pub fn save_same_tree(left: str, right: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left_items = disk_list_dir(left)?
+    let right_items = disk_list_dir(right)?
+    left_items.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    right_items.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    if left_items.len() != right_items.len() {
+        return false
+    }
+    for i in 0..left_items.len() {
+        let a = left_items[i]
+        let b = right_items[i]
+        if a.name != b.name || a.kind != b.kind || a.kind == .Link {
+            return false
+        }
+        let lp = std.path.join(left, a.name)
+        let rp = std.path.join(right, b.name)
+        let same = if a.kind == .Dir {
+            save_same_tree(lp, rp)?
+        } else {
+            disk_same_inode(lp, rp)
+        }
+        if !same {
+            return false
+        }
+    }
+    true
+}
+
+/// Mount a working copy of the newest save.
+pub fn SaveTransaction.create_working_copy(mut tx: SaveTransaction) needs { std.sys.Fs } fails { CallError } {
+    let source = tx_newest(tx)
+    let work = tx.layout.working_copy.clone()
+    try { disk_remove_tree(work)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    let ok = try {
+        let _ = save_copy_tree(source, work, .None, false)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok {
+        let _ = remove_tree_best_effort(work)
+        fail .Host(.SaveJournal)
+    }
+}
+
+/// Clear the dirty bit and remove the working copy (best-effort).
+pub fn SaveTransaction.discard_working_copy(mut tx: SaveTransaction) needs { std.sys.Fs } {
+    tx.activity.dirty = false
+    let _ = remove_tree_best_effort(tx.layout.working_copy)
+}
+
+priv fn div_euclid_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+priv fn civil_from_days(z_in: i64) -> (i32, u32, u32) {
+    let z = z_in + 719_468
+    let era = div_euclid_i64(z, 146_097)
+    let doe = (z - era * 146_097).to_u64()
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let year = yoe.to_i64() + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    if month <= 2 {
+        year += 1
+    }
+    (year.to_i32(), month.to_u32(), day.to_u32())
+}
+
+pub fn save_backup_stamp(ns: u64) -> str {
+    let seconds = ns / 1_000_000_000
+    let millis = (ns / 1_000_000) % 1000
+    let days = (seconds / 86_400).to_i64()
+    let time_of_day = seconds % 86_400
+    let (year, month, day) = civil_from_days(days)
+    let hour = time_of_day / 3600
+    let minute = (time_of_day % 3600) / 60
+    let second = time_of_day % 60
+    let buf = std.bytes.Bytes.with_capacity(24)
+    push_dec_padded(mut buf, if year < 0 { 0 } else { year.to_u64() }, 4)
+    push_dec_padded(mut buf, month.to_u64(), 2)
+    push_dec_padded(mut buf, day.to_u64(), 2)
+    buf.push_byte('-')
+    push_dec_padded(mut buf, hour, 2)
+    push_dec_padded(mut buf, minute, 2)
+    push_dec_padded(mut buf, second, 2)
+    buf.push_byte('-')
+    push_dec_padded(mut buf, millis, 3)
+    buf.to_str() ?? "00000000-000000-000"
+}
+
+priv fn backup_names(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = Vec.new<str>()
+    let items = disk_list_or_empty(root)?
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.kind != .Dir {
+            continue
+        }
+        if item.name.len() > 0 && item.name.len() < 48 && names.len() < 64 {
+            let b0 = item.name.byte(0)
+            if b0 >= '0' && b0 <= '9' {
+                names.push(item.name.clone())
+            }
+        }
+    }
+    names
+}
+
+priv fn next_backup_name(sorted_names: [str], ns: u64) -> str {
+    let stamp = save_backup_stamp(ns)
+    let slen = stamp.len()
+    let newest = if sorted_names.len() == 0 { "" } else { sorted_names[sorted_names.len() - 1] }
+    if std.text.cmp(stamp, newest) == .Greater || newest.len() < slen {
+        return stamp
+    }
+    let suffix: u32 = 0
+    if newest.len() > slen && newest.byte(slen) == '-' {
+        let p = slen + 1
+        let start = p
+        while p < newest.len() && newest.byte(p) >= '0' && newest.byte(p) <= '9' {
+            p += 1
+        }
+        if p > start {
+            let parsed = std.text.parse_u64(newest[start..p]) ?? 0
+            if parsed <= std.u32.MAX.to_u64() {
+                suffix = parsed.to_u32()
+            }
+        }
+    }
+    let prefix_len = if slen < newest.len() { slen } else { newest.len() }
+    let prefix = newest[0..prefix_len]
+    loop {
+        if suffix < std.u32.MAX {
+            suffix += 1
+        }
+        let buf = std.bytes.Bytes.with_capacity(prefix_len + 12)
+        buf.push_str(prefix)
+        buf.push_byte('-')
+        push_dec_padded(mut buf, suffix.to_u64(), 3)
+        let candidate = buf.to_str() ?? ""
+        if std.text.cmp(candidate, newest) == .Greater || suffix >= 100_000 {
+            break candidate
+        }
+    }
+}
+
+priv fn rotate_backup(mut tx: SaveTransaction) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let retired_kind = try { disk_kind(tx.layout.retired)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    if retired_kind == .Missing {
+        return
+    }
+    try { disk_ensure_dir_all(tx.layout.backup_root)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    let stamp_ns = tx_backup_now(tx)
+    let names = try { backup_names(tx.layout.backup_root)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    let name = next_backup_name(names.view_of(), stamp_ns)
+    let destination = std.path.join(tx.layout.backup_root, name)
+    let moved = try {
+        disk_move_dir(tx.layout.retired, destination, SAVE_MOVE_TRIES)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !moved {
+        let _ = remove_tree_best_effort(tx.layout.retired)
+    }
+    let after = try { backup_names(tx.layout.backup_root)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    after.sort_by { a, b => std.text.cmp(a, b) }
+    if after.len() > BACKUPS_KEPT {
+        let drop_count = after.len() - BACKUPS_KEPT
+        for i in 0..drop_count {
+            let _ = remove_tree_best_effort(std.path.join(tx.layout.backup_root, after[i]))
+        }
+    }
+}
+
+priv fn rotate_backup_best_effort(mut tx: SaveTransaction) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        rotate_backup(mut tx)?
+        true
+    } catch {
+        CallError.Guest(_) | CallError.Host(_) => false,
+    }
+}
+
+priv fn swap_in(mut tx: SaveTransaction, stop: Option<CommitStop>) -> SwapStatus needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(ready_path) = tx.ready else { return .Done }
+    let ready = ready_path.clone()
+    let _ = rotate_backup_best_effort(mut tx)
+    let committed = tx.layout.committed.clone()
+    let retired = tx.layout.retired.clone()
+    let committed_exists = try {
+        disk_kind(committed)? != .Missing
+    } catch {
+        std.sys.IoError { .. } => return .Waiting,
+    }
+    if committed_exists {
+        let retired_ok = try {
+            disk_move_dir(committed, retired, SAVE_SWAP_TRIES)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !retired_ok {
+            return .Waiting
+        }
+    }
+    if stop == .Some(.AfterRetire) {
+        return .Stopped(.AfterRetire)
+    }
+    let swapped = try {
+        disk_move_dir(ready, committed, SAVE_MOVE_TRIES)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !swapped {
+        let _ = try {
+            disk_move_dir(retired, committed, SAVE_MOVE_TRIES)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        return .Waiting
+    }
+    tx.ready = .None
+    if stop == .Some(.AfterSwap) {
+        return .Stopped(.AfterSwap)
+    }
+    let _ = rotate_backup_best_effort(mut tx)
+    .Done
+}
+
+priv fn finish_swap(mut tx: SaveTransaction, stop: Option<CommitStop>) -> CommitProgress needs { std.sys.Fs, std.sys.Clock } {
+    match swap_in(mut tx, stop) {
+        .Stopped(s) => .Stopped(s),
+        .Done | .Waiting => .Completed,
+    }
+}
+
+priv fn publish_ready(mut tx: SaveTransaction, staging: str, stop: Option<CommitStop>) -> CommitProgress needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if tx.ready_seq == std.u32.MAX {
+        fail .Host(.SaveJournal)
+    }
+    let seq = tx.ready_seq + 1
+    let ready = tx.layout.ready(seq)
+    let moved = try {
+        disk_move_dir(staging, ready, SAVE_MOVE_TRIES)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !moved {
+        let _ = remove_tree_best_effort(staging)
+        fail .Guest(FsResult.invalid_argument())
+    }
+    if tx.ready is .Some(old) {
+        let _ = remove_tree_best_effort(old)
+    }
+    tx.ready_seq = seq
+    tx.ready = .Some(ready)
+    tx.activity.dirty = false
+    if stop == .Some(.AfterFinish) {
+        return .Stopped(.AfterFinish)
+    }
+    finish_swap(mut tx, stop)
+}
+
+priv fn commit_steps(mut tx: SaveTransaction, stop: Option<CommitStop>) -> CommitProgress needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let work = tx.layout.working_copy.clone()
+    let staging = tx.layout.staging.clone()
+    let newest = tx_newest(tx)
+    let newest_kind = try { disk_kind(newest)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    let base: Option<str> = if newest_kind == .Missing { .None } else { .Some(newest) }
+    try { disk_remove_tree(staging)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    let copy_res: Option<bool> = try {
+        .Some(save_copy_tree(work, staging, base, true)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(all_linked) = copy_res else {
+        let _ = remove_tree_best_effort(staging)
+        fail .Guest(FsResult.invalid_argument())
+    }
+    if stop == .Some(.AfterStage) {
+        return .Stopped(.AfterStage)
+    }
+    let identical = if all_linked {
+        match base {
+            .Some(base_path) => try { save_same_tree(staging, base_path)? } catch { std.sys.IoError { .. } => false },
+            .None => false,
+        }
+    } else {
+        false
+    }
+    if identical {
+        let _ = remove_tree_best_effort(staging)
+        tx.activity.dirty = false
+        return finish_swap(mut tx, stop)
+    }
+    publish_ready(mut tx, staging, stop)?
+}
+
+priv fn commit_drive(mut tx: SaveTransaction, stop: Option<CommitStop>) -> CommitProgress needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if !tx.activity.dirty {
+        return .Completed
+    }
+    if tx.activity.writers < std.u32.MAX {
+        tx.activity.writers += 1
+    }
+    tx.commit_pending = true
+    let res = try {
+        let p = commit_steps(mut tx, stop)?
+        if tx.activity.writers > 0 {
+            tx.activity.writers -= 1
+        }
+        tx.commit_pending = false
+        p
+    } catch {
+        e => {
+            if tx.activity.writers > 0 {
+                tx.activity.writers -= 1
+            }
+            tx.commit_pending = false
+            fail e
+        }
+    }
+    res
+}
+
+pub fn SaveTransaction.commit(mut tx: SaveTransaction) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    match commit_drive(mut tx, .None)? {
+        .Completed => (),
+        .Stopped(_) => fail .Host(.SaveJournal),
+    }
+}
+
+pub fn SaveTransaction.commit_stopping(
+    mut tx: SaveTransaction,
+    stop: CommitStop,
+) -> CommitProgress needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    commit_drive(mut tx, .Some(stop))?
+}
+
+priv fn ready_number(name: str) -> u32 {
+    let rest = try { std.text.strip_prefix(name, "ready-")? } catch { NotFound => return 0 }
+    if rest.is_empty() {
+        return 0
+    }
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b < '0' || b > '9' {
+            return 0
+        }
+    }
+    let parsed = std.text.parse_u64(rest) ?? 0
+    if parsed > std.u32.MAX.to_u64() { 0 } else { parsed.to_u32() }
+}
+
+priv fn ready_scan(mut tx: SaveTransaction) needs { std.sys.Fs } fails { CallError } {
+    let items = try { disk_list_or_empty(tx.layout.transaction_root)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    let best: u32 = 0
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.kind == .Dir {
+            let num = ready_number(item.name)
+            if num > best {
+                best = num
+            }
+        }
+    }
+    let best_path: Option<str> = .None
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.kind != .Dir {
+            continue
+        }
+        let num = ready_number(item.name)
+        if num == 0 {
+            continue
+        }
+        let path = std.path.join(tx.layout.transaction_root, item.name)
+        if num == best {
+            best_path = .Some(path)
+        } else {
+            let _ = remove_tree_best_effort(path)
+        }
+    }
+    tx.ready_seq = best
+    tx.ready = best_path
+}
+
+priv fn path_present(path: str) -> bool needs { std.sys.Fs } fails { CallError } {
+    let k = try { disk_kind(path)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+    k != .Missing
+}
+
+priv fn move_or_journal_fault(from: str, to: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    try { disk_move_dir(from, to, SAVE_MOVE_TRIES)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+}
+
+pub fn SaveTransaction.recover(mut tx: SaveTransaction) -> Vec<RecoveredCommit> needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let events = Vec.new<RecoveredCommit>()
+    ready_scan(mut tx)?
+    let committed = tx.layout.committed.clone()
+    let staging = tx.layout.staging.clone()
+    let retired = tx.layout.retired.clone()
+    let work = tx.layout.working_copy.clone()
+    let has_save = path_present(committed)?
+    if path_present(staging)? && !has_save && tx.ready.is_none() {
+        move_or_journal_fault(staging, committed)?
+        events.push(.AdoptedStaging)
+        has_save = true
+    } else if path_present(staging)? {
+        try { disk_remove_tree(staging)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+        events.push(.RolledBackStaging)
+    }
+    if !has_save && tx.ready.is_none() && path_present(retired)? {
+        move_or_journal_fault(retired, committed)?
+        events.push(.RestoredRetired)
+    } else if path_present(retired)? {
+        events.push(.ArchivedRetired)
+    }
+    let _ = rotate_backup_best_effort(mut tx)
+    if tx.ready.is_some() {
+        let ev = match swap_in(mut tx, .None) {
+            .Waiting => RecoveredCommit.WaitingReady,
+            _ => RecoveredCommit.RolledForward,
+        }
+        events.push(ev)
+    }
+    if path_present(work)? {
+        try { disk_remove_tree(work)? } catch { std.sys.IoError { .. } => fail .Host(.SaveJournal) }
+        events.push(.DiscardedWorkingCopy)
+    }
+    tx.activity = SaveActivity.idle()
+    tx.commit_pending = false
+    events
+}

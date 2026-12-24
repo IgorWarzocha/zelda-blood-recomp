@@ -1,0 +1,331 @@
+namespace fs
+
+// On-disk file and directory operations over `std.sys.Fs` and `std.sys.Clock`.
+
+pub const DISK_CHUNK_SIZE: u64 = 65536
+priv const EBUSY_CODE: i32 = 16
+
+@derive(Copy, Eq)
+pub enum NodeKind {
+    Missing,
+    File,
+    Dir,
+    Link,
+}
+
+@derive(Eq)
+pub struct DirItem {
+    pub name: str
+    pub kind: NodeKind
+    pub size: u64
+}
+
+@derive(Copy, Eq)
+pub struct DiskId {
+    pub volume: u32
+    pub file_id: u64
+    pub size: u64
+    pub write_time: u64
+    pub create_time: u64
+}
+
+/// Linear wrapper around an open `std.os.Fd` ensuring every opened descriptor is closed.
+pub linear struct DiskFile {
+    pub fd: std.os.Fd
+}
+
+pub fn DiskFile.open(path: str, how: std.sys.OpenHow) -> DiskFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, how)?
+    DiskFile { fd: move fd }
+}
+
+pub fn DiskFile.close(move file: DiskFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let DiskFile { fd } = move file
+    std.sys.Fs.close(move fd)?
+}
+
+pub fn DiskFile.close_quiet(move file: DiskFile) needs { std.sys.Fs } {
+    let DiskFile { fd } = move file
+    std.sys.Fs.close_quiet(move fd)
+}
+
+pub fn DiskFile.identity(file: DiskFile) -> DiskId needs { std.sys.Fs } fails { std.sys.IoError } {
+    disk_identity(file.fd)?
+}
+
+pub fn DiskFile.size(file: DiskFile) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.size(file.fd)?
+}
+
+pub fn DiskFile.read_at(
+    file: DiskFile,
+    offset: u64,
+    len: u64,
+    mut into: std.bytes.Bytes,
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_at(file.fd, offset, len, mut into)?
+}
+
+pub fn DiskFile.write_at(
+    file: DiskFile,
+    offset: u64,
+    data: [u8],
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_at(file.fd, offset, data)?
+}
+
+pub fn DiskFile.truncate(file: DiskFile, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.truncate(file.fd, len)?
+}
+
+pub fn DiskFile.sync(file: DiskFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync(file.fd, .Stable)?
+}
+
+pub fn disk_now_ns() -> u64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns < 0 { 0 } else { ts.ns.to_u64() }
+}
+
+priv fn stamp_u64(ts: std.time.Timestamp) -> u64 {
+    if ts.ns < 0 { 0 } else { ts.ns.to_u64() }
+}
+
+priv fn kind_of_file_kind(fk: std.sys.FileKind) -> NodeKind {
+    match fk {
+        .Symlink => .Link,
+        .Dir => .Dir,
+        .File => .File,
+        .Other => .File,
+    }
+}
+
+pub fn disk_kind(path: str) -> NodeKind needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        kind_of_file_kind(st.kind)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Missing,
+        e => fail e,
+    }
+}
+
+pub fn disk_list_dir(path: str) -> Vec<DirItem> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.list(path)?
+    let items = Vec.with_capacity<DirItem>(raw.len())
+    for i in 0..raw.len() {
+        let entry = raw[i]
+        let child_path = std.path.join(path, entry.name)
+        match entry.kind {
+            .Symlink => {
+                let st = std.sys.Fs.stat(child_path)?
+                items.push(DirItem { name: entry.name.clone(), kind: .Link, size: st.len })
+            }
+            .Dir => {
+                items.push(DirItem { name: entry.name.clone(), kind: .Dir, size: 0 })
+            }
+            _ => {
+                let st = std.sys.Fs.stat(child_path)?
+                items.push(DirItem { name: entry.name.clone(), kind: .File, size: st.len })
+            }
+        }
+    }
+    items
+}
+
+pub fn disk_list_or_empty(path: str) -> Vec<DirItem> needs { std.sys.Fs } fails { std.sys.IoError } {
+    match disk_kind(path)? {
+        .Missing => Vec.new<DirItem>(),
+        .Dir => disk_list_dir(path)?,
+        _ => fail std.sys.io(.NotDir, path),
+    }
+}
+
+pub fn disk_ensure_dir_all(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+}
+
+pub fn disk_identity(fd: std.os.Fd) -> DiskId needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat_fd(fd)?
+    DiskId {
+        volume: (st.dev & 0xffff_ffffu64).to_u32(),
+        file_id: st.inode,
+        size: st.len,
+        write_time: stamp_u64(st.modified),
+        create_time: stamp_u64(st.changed),
+    }
+}
+
+pub fn disk_sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let os_path = std.path.OsPath.from_str(path)
+    std.sys.Fs.sync_dir_os(os_path)?
+}
+
+pub fn disk_sync_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { NotFound => return }
+    if parent.is_empty() {
+        return
+    }
+    disk_sync_dir(parent)?
+}
+
+priv fn sync_parent_best_effort(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        disk_sync_parent(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Busy rename. Linux `EBUSY` is retried. Other errors return at once.
+pub fn disk_move_dir(from: str, to: str, tries: u32) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let limit = if tries < 1 { 1u32 } else { tries }
+    for attempt in 0..limit.to_u64() {
+        let done = try {
+            std.sys.Fs.rename(from, to)?
+            let _ = sync_parent_best_effort(from)
+            let _ = sync_parent_best_effort(to)
+            true
+        } catch {
+            std.sys.IoError { kind: .Other { code }, .. } if code == EBUSY_CODE && attempt + 1 < limit.to_u64() => {
+                std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+                false
+            }
+            e => fail e,
+        }
+        if done {
+            return
+        }
+    }
+    fail std.sys.io(.Other { code: EBUSY_CODE }, from)
+}
+
+pub fn disk_rename_path(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(from, to)?
+}
+
+/// Removes a tree. A symbolic link is unlinked and not followed. Missing is success.
+pub fn disk_remove_tree(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match disk_kind(path)? {
+        .Missing => (),
+        .File | .Link => std.sys.Fs.remove(path)?,
+        .Dir => std.sys.Fs.remove_tree(path)?,
+    }
+}
+
+pub fn disk_link_file(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = std.path.OsPath.from_str(from)
+    let dst = std.path.OsPath.from_str(to)
+    std.sys.Fs.link_os(src, dst)?
+}
+
+pub fn disk_copy_file(src: str, dst: str, durable: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let input = std.sys.Fs.open(src, .Read)?
+    defer std.sys.Fs.close_quiet(move input)
+    let output = std.sys.Fs.open(dst, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move output)
+    let total = std.sys.Fs.size(input)?
+    let buf = std.bytes.Bytes.with_capacity(if total < DISK_CHUNK_SIZE { total } else { DISK_CHUNK_SIZE })
+    let done: u64 = 0
+    while done < total {
+        let rem = total - done
+        let want = if rem < DISK_CHUNK_SIZE { rem } else { DISK_CHUNK_SIZE }
+        buf.clear()
+        let got = std.sys.Fs.read_at(input, done, want, mut buf)?
+        if got == 0 {
+            fail std.sys.io(.UnexpectedEof, src)
+        }
+        std.sys.Fs.write_all(output, buf.view_of())?
+        done += got
+    }
+    if durable {
+        std.sys.Fs.sync(output, .Stable)?
+    }
+}
+
+priv fn slices_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_bytes_inner(left: str, right: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fa = std.sys.Fs.open(left, .Read)?
+    defer std.sys.Fs.close_quiet(move fa)
+    let fb = std.sys.Fs.open(right, .Read)?
+    defer std.sys.Fs.close_quiet(move fb)
+    let la = std.sys.Fs.size(fa)?
+    let lb = std.sys.Fs.size(fb)?
+    if la != lb {
+        return false
+    }
+    if la == 0 {
+        return true
+    }
+    let chunk = if la < DISK_CHUNK_SIZE { la } else { DISK_CHUNK_SIZE }
+    let ba = std.bytes.Bytes.with_capacity(chunk)
+    let bb = std.bytes.Bytes.with_capacity(chunk)
+    let at: u64 = 0
+    while at < la {
+        let rem = la - at
+        let want = if rem < chunk { rem } else { chunk }
+        ba.clear()
+        bb.clear()
+        let na = std.sys.Fs.read_at(fa, at, want, mut ba)?
+        let nb = std.sys.Fs.read_at(fb, at, want, mut bb)?
+        if na == 0 || na != nb || !slices_equal(ba.view_of(), bb.view_of()) {
+            return false
+        }
+        at += na
+    }
+    true
+}
+
+/// False when either file cannot be read. Callers treat that as "not the same".
+pub fn disk_same_bytes(left: str, right: str) -> bool needs { std.sys.Fs } {
+    try { same_bytes_inner(left, right)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn same_inode_inner(left: str, right: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fa = std.sys.Fs.open(left, .Read)?
+    defer std.sys.Fs.close_quiet(move fa)
+    let fb = std.sys.Fs.open(right, .Read)?
+    defer std.sys.Fs.close_quiet(move fb)
+    let ida = disk_identity(fa)?
+    let idb = disk_identity(fb)?
+    ida.volume == idb.volume && ida.file_id == idb.file_id
+}
+
+pub fn disk_same_inode(left: str, right: str) -> bool needs { std.sys.Fs } {
+    try { same_inode_inner(left, right)? } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn disk_hash_fd(fd: std.os.Fd, offset: u64, size: u64) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hasher = std.crypto.Sha256.new()
+    let cap = if size < DISK_CHUNK_SIZE { size } else { DISK_CHUNK_SIZE }
+    let buf = std.bytes.Bytes.with_capacity(if cap == 0 { 1 } else { cap })
+    let done: u64 = 0
+    while done < size {
+        if done > std.u64.MAX - offset {
+            fail std.sys.io(.Invalid, "")
+        }
+        let at = offset + done
+        let rem = size - done
+        let want = if rem < DISK_CHUNK_SIZE { rem } else { DISK_CHUNK_SIZE }
+        buf.clear()
+        let got = std.sys.Fs.read_at(fd, at, want, mut buf)?
+        if got == 0 {
+            fail std.sys.io(.UnexpectedEof, "")
+        }
+        hasher.update(buf.view_of())
+        done += got
+    }
+    hasher.finish()
+}

@@ -1,0 +1,59 @@
+namespace fs
+
+// Guest file and directory handles. The high 32 bits select the table.
+
+pub const ROMFS_FILE_BASE: u64 = 0x1_0000_0000
+pub const HOST_FILE_BASE: u64 = 0x2_0000_0000
+pub const HOST_DIRECTORY_BASE: u64 = 0x3_0000_0000
+pub const ROMFS_DIRECTORY_BASE: u64 = 0x4_0000_0000
+
+/// RomFS file slots. Slot 0 is never issued.
+pub const ROMFS_FILE_SLOTS: u64 = 65536
+pub const ROMFS_DIRECTORY_SLOTS: u64 = 256
+pub const HOST_FILE_SLOTS: u64 = 1024
+pub const HOST_DIRECTORY_SLOTS: u64 = 256
+
+/// Guest file or directory handle.
+@derive(Copy, Eq, Hash)
+pub struct Handle {
+    pub raw: u64
+}
+
+@derive(Copy, Eq)
+pub enum HandleClass {
+    RomfsFile { slot: u32 },
+    HostFile { slot: u32 },
+    HostDirectory { slot: u32 },
+    RomfsDirectory { slot: u32 },
+}
+
+pub fn Handle.from_raw(raw: u64) -> Handle {
+    Handle { raw: raw }
+}
+
+pub fn Handle.raw_value(handle: Handle) -> u64 {
+    handle.raw
+}
+
+pub fn Handle.classify(handle: Handle) -> Option<HandleClass> {
+    let h = handle.raw
+    if h > ROMFS_FILE_BASE && h < ROMFS_FILE_BASE + ROMFS_FILE_SLOTS {
+        .Some(.RomfsFile { slot: (h - ROMFS_FILE_BASE).to_u32() })
+    } else if h >= HOST_FILE_BASE && h < HOST_FILE_BASE + HOST_FILE_SLOTS {
+        .Some(.HostFile { slot: (h - HOST_FILE_BASE).to_u32() })
+    } else if h >= HOST_DIRECTORY_BASE && h < HOST_DIRECTORY_BASE + HOST_DIRECTORY_SLOTS {
+        .Some(.HostDirectory { slot: (h - HOST_DIRECTORY_BASE).to_u32() })
+    } else if h >= ROMFS_DIRECTORY_BASE && h < ROMFS_DIRECTORY_BASE + ROMFS_DIRECTORY_SLOTS {
+        .Some(.RomfsDirectory { slot: (h - ROMFS_DIRECTORY_BASE).to_u32() })
+    } else {
+        .None
+    }
+}
+
+pub fn Handle.is_romfs_file(handle: Handle) -> bool {
+    handle.classify() is .Some(.RomfsFile { .. })
+}
+
+pub fn Handle.is_romfs_directory(handle: Handle) -> bool {
+    handle.classify() is .Some(.RomfsDirectory { .. })
+}

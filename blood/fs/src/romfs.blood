@@ -1,0 +1,1084 @@
+namespace fs
+
+// Read-only game RomFS: `TOTKRFS1` index, overlays, mount-relative paths,
+// file handles, and directory listings.
+
+/// `QueryMountRomCacheSize` writes this. The host keeps no RomFS cache.
+pub const MOUNT_CACHE_SIZE: u64 = 0
+
+priv const DIRECTORY_PREFIX_CAP: u64 = 4096
+priv const INDEX_SIZE_LIMIT: u64 = 128 * 1024 * 1024
+priv const INDEX_FILE_COUNT_LIMIT: u64 = 1_000_000
+
+/// One row of the RomFS index. Layout is 24 bytes, matching `romfs.c`.
+@repr(C) @derive(Copy, Eq)
+pub struct IndexEntry {
+    pub offset: u64
+    pub size: u64
+    pub name: u32
+    pub len: u32
+}
+
+pub struct RawIndexEntry {
+    pub name: Vec<u8>
+    pub offset: u64
+    pub size: u64
+}
+
+/// RomFS-relative path: non-empty, no leading `/`, no `\`, no empty, `.`, or `..` component.
+/// A trailing slash is a directory form. An empty component before that slash is rejected.
+pub fn relative_ok(path: str) -> bool {
+    let n = path.len()
+    if n == 0 || path.byte(0) == '/' {
+        return false
+    }
+    for i in 0..n {
+        if path.byte(i) == '\\' {
+            return false
+        }
+    }
+    let pos: u64 = 0
+    while pos < n {
+        let start = pos
+        while pos < n && path.byte(pos) != '/' {
+            pos += 1
+        }
+        let part = path[start..pos]
+        if part.is_empty() || part == "." || part == ".." {
+            return false
+        }
+        if pos < n {
+            pos += 1
+        }
+    }
+    true
+}
+
+/// A RomFS mount name: one relative component, shorter than 32 bytes, no `:` or `/`.
+pub fn mount_name_ok(name: str) -> bool {
+    name.len() < 32 && !name.contains(":") && !name.contains("/") && relative_ok(name)
+}
+
+priv fn after_mount(mount: str, path: str) -> Option<str> {
+    if mount.is_empty() || !path.starts_with(mount) {
+        return .None
+    }
+    let mlen = mount.len()
+    if path.len() < mlen + 2 || path.byte(mlen) != ':' || path.byte(mlen + 1) != '/' {
+        return .None
+    }
+    let pos = mlen + 2
+    while pos < path.len() && path.byte(pos) == '/' {
+        pos += 1
+    }
+    .Some(path[pos..path.len()].clone())
+}
+
+/// `"<mount>:/<path>"` to the relative path.
+pub fn relative_path(mount: str, path: str) -> Option<str> {
+    let .Some(rel) = after_mount(mount, path) else { return .None }
+    if relative_ok(rel) { .Some(rel) } else { .None }
+}
+
+priv fn alias_len(aliases: [str], path: str) -> Option<u64> {
+    let colon = try { path.find(":")? } catch { NotFound => return .None }
+    if colon == 0 || colon >= 32 {
+        return .None
+    }
+    let name = path[0..colon]
+    for i in 0..aliases.len() {
+        if aliases[i] == name {
+            return .Some(colon)
+        }
+    }
+    .None
+}
+
+/// Normalize only mounted guest requests, bounded by the 4096-byte C path buffer.
+priv fn collapsed_request(aliases: [str], path: str) -> Option<str> {
+    let .Some(alen) = alias_len(aliases, path) else { return .None }
+    let .Some(body) = after_mount(path[0..alen], path) else { return .None }
+    let out = std.bytes.Bytes.with_capacity(body.len())
+    let prev_slash = false
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if b == '/' && prev_slash {
+            continue
+        }
+        if out.len() >= 4095 {
+            return .None
+        }
+        out.push_byte(b)
+        prev_slash = b == '/'
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed => .None }
+}
+
+priv fn file_relative(aliases: [str], path: str) -> Option<str> {
+    let .Some(rel) = collapsed_request(aliases, path) else { return .None }
+    if relative_ok(rel) { .Some(rel) } else { .None }
+}
+
+/// `TOTKRFS1` index: sorted paths, then a string table.
+pub struct ImageIndex {
+    priv bytes: Vec<u8>
+    priv file_count: u64
+    priv strings_offset: u64
+}
+
+priv fn read_u32_le(bytes: [u8], at: u64) -> Option<u32> {
+    if at + 4 > bytes.len() {
+        return .None
+    }
+    let b0 = bytes[at].to_u32()
+    let b1 = bytes[at + 1].to_u32() << 8
+    let b2 = bytes[at + 2].to_u32() << 16
+    let b3 = bytes[at + 3].to_u32() << 24
+    .Some(b0 | b1 | b2 | b3)
+}
+
+priv fn read_u64_le(bytes: [u8], at: u64) -> Option<u64> {
+    if at + 8 > bytes.len() {
+        return .None
+    }
+    let lo = read_u32_le(bytes, at) ?? 0
+    let hi = read_u32_le(bytes, at + 4) ?? 0
+    .Some(lo.to_u64() | (hi.to_u64() << 32))
+}
+
+priv fn read_index_row(bytes: [u8], index: u64) -> Option<IndexEntry> {
+    if index > (std.u64.MAX - 24) / 24 {
+        return .None
+    }
+    let start = 24 + index * 24
+    if start + 24 > bytes.len() {
+        return .None
+    }
+    .Some(IndexEntry {
+        offset: read_u64_le(bytes, start) ?? 0,
+        size: read_u64_le(bytes, start + 8) ?? 0,
+        name: read_u32_le(bytes, start + 16) ?? 0,
+        len: read_u32_le(bytes, start + 20) ?? 0,
+    })
+}
+
+priv fn cmp_bytes(a: [u8], b: [u8]) -> Ordering {
+    let common = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..common {
+        if a[i] < b[i] { return .Less }
+        if a[i] > b[i] { return .Greater }
+    }
+    if a.len() < b.len() {
+        .Less
+    } else if a.len() > b.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn bytes_starts_with(hay: [u8], prefix: [u8]) -> bool {
+    if hay.len() < prefix.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if hay[i] != prefix[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn name_bounds(bytes: [u8], strings_offset: u64, row: IndexEntry) -> (u64, u64) fails { LoadError } {
+    if bytes.len() < strings_offset {
+        fail .IndexLayout
+    }
+    let table = bytes.len() - strings_offset
+    let name_off = row.name.to_u64()
+    let name_len = row.len.to_u64()
+    if name_off >= table || name_len <= 1 || name_len > table - name_off {
+        fail .IndexLayout
+    }
+    let start = strings_offset + name_off
+    let end = start + name_len
+    if end > bytes.len() || bytes[end - 1] != 0 {
+        fail .IndexLayout
+    }
+    let payload_end = end - 1
+    for i in start..payload_end {
+        if bytes[i] == 0 {
+            fail .IndexLayout
+        }
+    }
+    (start, payload_end)
+}
+
+pub fn parse_index(bytes: [u8], expected: IndexExpectation) -> ImageIndex fails { LoadError } {
+    if bytes.len() < 24 || bytes.len() >= INDEX_SIZE_LIMIT {
+        fail .IndexSize
+    }
+    let magic = b"TOTKRFS1"
+    for i in 0..8 {
+        if bytes[i] != magic[i] {
+            fail .IndexFormat
+        }
+    }
+    let .Some(file_count) = read_u64_le(bytes, 8) else { fail .IndexLayout }
+    let .Some(strings_offset) = read_u64_le(bytes, 16) else { fail .IndexLayout }
+    if file_count != expected.file_count || file_count >= INDEX_FILE_COUNT_LIMIT {
+        fail .IndexLayout
+    }
+    let strings_at = 24 + file_count * 24
+    if strings_offset != strings_at || strings_offset >= bytes.len() {
+        fail .IndexLayout
+    }
+    let has_prev = false
+    let prev_start: u64 = 0
+    let prev_end: u64 = 0
+    for idx in 0..file_count {
+        let .Some(row) = read_index_row(bytes, idx) else { fail .IndexLayout }
+        if row.offset > expected.image_size || row.size > expected.image_size - row.offset {
+            fail .IndexLayout
+        }
+        let (ns, ne) = name_bounds(bytes, strings_offset, row)?
+        if has_prev {
+            if cmp_bytes(bytes[prev_start..prev_end], bytes[ns..ne]) != .Less {
+                fail .IndexLayout
+            }
+        }
+        has_prev = true
+        prev_start = ns
+        prev_end = ne
+    }
+    let owned = Vec.with_capacity<u8>(bytes.len())
+    for i in 0..bytes.len() {
+        owned.push(bytes[i])
+    }
+    ImageIndex {
+        bytes: owned,
+        file_count: file_count,
+        strings_offset: strings_offset,
+    }
+}
+
+pub fn encode_index(files: [RawIndexEntry]) -> Vec<u8> {
+    let count = files.len()
+    let strings = Vec.new<u8>()
+    let rows = Vec.with_capacity<IndexEntry>(count)
+    for i in 0..count {
+        let f = files[i]
+        let name_off = strings.len().to_u32()
+        for j in 0..f.name.len() {
+            strings.push(f.name[j])
+        }
+        strings.push(0)
+        rows.push(IndexEntry {
+            offset: f.offset,
+            size: f.size,
+            name: name_off,
+            len: (f.name.len() + 1).to_u32(),
+        })
+    }
+    let strings_offset = 24 + count * 24
+    let out = Vec.with_capacity<u8>(strings_offset + strings.len())
+    out.push_str("TOTKRFS1")
+    out.push_u64_le(count)
+    out.push_u64_le(strings_offset)
+    for i in 0..rows.len() {
+        let r = rows[i]
+        out.push_u64_le(r.offset)
+        out.push_u64_le(r.size)
+        out.push_u32_le(r.name)
+        out.push_u32_le(r.len)
+    }
+    for i in 0..strings.len() {
+        out.push(strings[i])
+    }
+    out
+}
+
+pub fn ImageIndex.file_count(idx: ImageIndex) -> u64 {
+    idx.file_count
+}
+
+pub fn ImageIndex.row(idx: ImageIndex, index: u64) -> IndexEntry {
+    read_index_row(idx.bytes.view_of(), index) ?? IndexEntry { offset: 0, size: 0, name: 0, len: 0 }
+}
+
+pub fn ImageIndex.name_slice(idx: ImageIndex, index: u64) -> [u8] {
+    let raw = idx.bytes.view_of()
+    let .Some(row) = read_index_row(raw, index) else { return raw[0..0] }
+    if row.len == 0 {
+        return raw[0..0]
+    }
+    let start = idx.strings_offset + row.name.to_u64()
+    let end = start + (row.len.to_u64() - 1)
+    if start > raw.len() || end > raw.len() || end < start {
+        return raw[0..0]
+    }
+    raw[start..end]
+}
+
+pub fn ImageIndex.lower(idx: ImageIndex, name: [u8]) -> u64 {
+    let lo: u64 = 0
+    let hi = idx.file_count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if cmp_bytes(idx.name_slice(mid), name) == .Less {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pub fn ImageIndex.find(idx: ImageIndex, name: str) -> Option<u64> {
+    let nb = std.bytes.of_str(name)
+    let pos = idx.lower(nb.view_of())
+    if pos < idx.file_count && cmp_bytes(idx.name_slice(pos), nb.view_of()) == .Equal {
+        .Some(pos)
+    } else {
+        .None
+    }
+}
+
+@derive(Copy)
+priv struct OpenRom {
+    size: u64
+    base: u64
+    overlay_fd: i32
+}
+
+priv struct RomDir {
+    entries: Vec<DirectoryEntry>
+    next: u64
+}
+
+priv struct LocatedRom {
+    size: u64
+    base: u64
+    has_overlay: bool
+    overlay_path: str
+    overlay_id: FileIdentity
+    overlay_digest: [u8; 32]
+}
+
+priv struct LoadPlan {
+    xbox_ready: bool
+    xbox: Option<str>
+    patches: Option<str>
+    fallback: Option<str>
+    mods: Option<str>
+}
+
+/// Loaded or empty RomFS. File slot 0 is never issued.
+pub struct RomFs {
+    priv index: Option<ImageIndex>
+    priv image_fd: i32
+    priv image_path: Option<str>
+    priv overlays: Vec<Overlay>
+    priv added: Vec<str>
+    priv aliases: Vec<str>
+    priv files: Vec<Option<OpenRom>>
+    priv directories: Vec<Option<RomDir>>
+    priv free_files: Vec<u32>
+    priv free_dirs: Vec<u32>
+    priv xbox_prompts_ready: bool
+    priv xbox_prompts_active: bool
+}
+
+pub fn RomFs.new() -> RomFs {
+    let files = Vec.new<Option<OpenRom>>()
+    files.push(.None)
+    RomFs {
+        index: .None,
+        image_fd: -1,
+        image_path: .None,
+        overlays: Vec.new<Overlay>(),
+        added: Vec.new<str>(),
+        aliases: Vec.new<str>(),
+        files: files,
+        directories: Vec.new<Option<RomDir>>(),
+        free_files: Vec.new<u32>(),
+        free_dirs: Vec.new<u32>(),
+        xbox_prompts_ready: false,
+        xbox_prompts_active: false,
+    }
+}
+
+priv fn has_manifest_file(dir: str) -> bool needs { std.sys.Fs } {
+    let p = std.path.OsPath.from_str(std.path.join(dir, "manifest.tsv"))
+    try {
+        let st = std.sys.Fs.stat_follow_os(p)?
+        st.kind == .File
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn build_load_plan(options: LoadOptions) -> LoadPlan needs { std.sys.Fs } {
+    let xbox_ready = match options.index_dir {
+        .Some(dir) => has_manifest_file(std.path.join(dir, "romfs-patches-xbox")),
+        .None => false,
+    }
+    let mods: Option<str> = match options.mods {
+        .Some(m) => .Some(m.clone()),
+        .None => .None,
+    }
+    match options.patches {
+        .Disabled => LoadPlan {
+            xbox_ready: xbox_ready,
+            xbox: .None,
+            patches: .None,
+            fallback: .None,
+            mods: mods,
+        },
+        .Dir(d) => LoadPlan {
+            xbox_ready: xbox_ready,
+            xbox: .None,
+            patches: .Some(d.clone()),
+            fallback: .None,
+            mods: mods,
+        },
+        .Unset => {
+            let .Some(index_dir) = options.index_dir else {
+                return LoadPlan {
+                    xbox_ready: false,
+                    xbox: .None,
+                    patches: .None,
+                    fallback: .None,
+                    mods: mods,
+                }
+            }
+            if options.wide is .Some((w, h)) {
+                let wide = std.path.join(index_dir, "romfs-patches-${w}x${h}")
+                if has_manifest_file(wide) {
+                    return LoadPlan {
+                        xbox_ready: xbox_ready,
+                        xbox: .None,
+                        patches: .Some(wide),
+                        fallback: .None,
+                        mods: mods,
+                    }
+                }
+            }
+            let xbox: Option<str> = if options.want_xbox && xbox_ready {
+                .Some(std.path.join(index_dir, "romfs-patches-xbox"))
+            } else {
+                .None
+            }
+            let fallback_dir = std.path.join(index_dir, "romfs-patches")
+            let fallback: Option<str> = if has_manifest_file(fallback_dir) { .Some(fallback_dir) } else { .None }
+            LoadPlan {
+                xbox_ready: xbox_ready,
+                xbox: xbox,
+                patches: .None,
+                fallback: fallback,
+                mods: mods,
+            }
+        }
+    }
+}
+
+priv fn open_image_fd(path: str, image_size: u64) -> i32 needs { std.sys.Fs } fails { LoadError } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => fail .ImageMissing }
+    let st = try { std.sys.Fs.stat_fd(fd)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .ImageMissing
+        }
+    }
+    if st.kind != .File {
+        std.sys.Fs.close_quiet(move fd)
+        fail .ImageMissing
+    }
+    if st.len != image_size {
+        std.sys.Fs.close_quiet(move fd)
+        fail .ImageSize
+    }
+    std.os.into_raw(move fd)
+}
+
+pub fn RomFs.load(options: LoadOptions) -> RomFs needs { std.sys.Fs } fails { LoadError } {
+    let index = parse_index(options.index.view_of(), options.expected)?
+    let image_fd = open_image_fd(options.image, options.expected.image_size)?
+    let res = try {
+        let plan = build_load_plan(options)
+        let drafts = Vec.new<OverlayDraft>()
+        let xbox_active = false
+        if plan.patches.is_none() {
+            if plan.xbox is .Some(dir) {
+                xbox_active = apply_manifest(dir, true, index, mut drafts)?
+            }
+        }
+        let main_patch: Option<str> = match plan.patches {
+            .Some(d) => .Some(d.clone()),
+            .None => if xbox_active { .None } else {
+                match plan.fallback {
+                    .Some(f) => .Some(f.clone()),
+                    .None => .None,
+                }
+            },
+        }
+        if main_patch is .Some(dir) {
+            let _ = apply_manifest(dir, false, index, mut drafts)?
+        }
+        if plan.mods is .Some(dir) {
+            let _ = apply_manifest(dir, false, index, mut drafts)?
+        }
+        let (overlays, added) = finish_overlays(move drafts, index.file_count())?
+        let rom = RomFs.new()
+        rom.index = .Some(index)
+        rom.image_fd = image_fd
+        rom.image_path = .Some(options.image.clone())
+        rom.overlays = overlays
+        rom.added = added
+        rom.xbox_prompts_ready = plan.xbox_ready
+        rom.xbox_prompts_active = xbox_active
+        rom
+    } catch {
+        e => {
+            std.sys.Fs.close_quiet(std.os.from_raw(image_fd))
+            fail e
+        }
+    }
+    res
+}
+
+/// Open `dir/index.json` and `dir/romfs.bin`.
+pub fn RomFs.open_prepared(dir: str) -> RomFs needs { std.sys.Fs } fails { LoadError } {
+    let listed = read_prepared_manifest(std.path.join(dir, "index.json"))?
+    let image = std.path.join(dir, "romfs.bin")
+    let file_count = listed.files.len()
+    let image_size = listed.image_size
+    let bytes = encode_prepared_index(move listed)?
+    let expected = IndexExpectation { file_count: file_count, image_size: image_size }
+    let opts = LoadOptions.image_only(move bytes, image, expected)
+    RomFs.load(opts)?
+}
+
+pub fn RomFs.image_path(rom: RomFs) -> Option<str> {
+    match rom.image_path {
+        .Some(p) => .Some(p.clone()),
+        .None => .None,
+    }
+}
+
+pub fn RomFs.file_count(rom: RomFs) -> u64 {
+    match rom.index {
+        .Some(idx) => idx.file_count(),
+        .None => 0,
+    }
+}
+
+pub fn RomFs.xbox_prompts_ready(rom: RomFs) -> bool {
+    rom.xbox_prompts_ready
+}
+
+pub fn RomFs.xbox_prompts_active(rom: RomFs) -> bool {
+    rom.xbox_prompts_active
+}
+
+pub fn RomFs.overlays(rom: RomFs) -> [Overlay] {
+    rom.overlays.view_of()
+}
+
+pub fn RomFs.query_mount_cache_size(rom: RomFs) -> u64 {
+    let _ = rom.file_count()
+    MOUNT_CACHE_SIZE
+}
+
+/// Path bytes, image offset, and size of one index row.
+pub fn RomFs.entry(rom: RomFs, index: u64) -> Option<(Vec<u8>, u64, u64)> {
+    let .Some(img) = rom.index else { return .None }
+    if index >= img.file_count() {
+        return .None
+    }
+    let row = img.row(index)
+    let slice = img.name_slice(index)
+    let name = Vec.with_capacity<u8>(slice.len())
+    for i in 0..slice.len() {
+        name.push(slice[i])
+    }
+    .Some((name, row.offset, row.size))
+}
+
+pub fn RomFs.mount(mut rom: RomFs, name: str) fails { CallError } {
+    if !mount_name_ok(name) {
+        fail .Guest(FsResult.invalid())
+    }
+    for i in 0..rom.aliases.len() {
+        if rom.aliases[i] == name {
+            return
+        }
+    }
+    rom.aliases.push(name.clone())
+}
+
+pub fn RomFs.unmount(mut rom: RomFs, name: str) fails { CallError } {
+    for i in 0..rom.aliases.len() {
+        if rom.aliases[i] == name {
+            let _ = rom.aliases.try_remove(i)
+            return
+        }
+    }
+    fail .Guest(FsResult.path_not_found())
+}
+
+pub fn RomFs.is_mounted(rom: RomFs, name: str) -> bool {
+    for i in 0..rom.aliases.len() {
+        if rom.aliases[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+pub fn RomFs.loaded(rom: RomFs) -> bool {
+    rom.index.is_some()
+}
+
+priv fn rom_locate(rom: RomFs, relative: str) -> Option<LocatedRom> {
+    let .Some(index) = rom.index else { return .None }
+    let file_index: u64 = match index.find(relative) {
+        .Some(found) => found,
+        .None => match find_added(rom.added.view_of(), relative) {
+            .Some(added) => index.file_count() + added,
+            .None => return .None,
+        },
+    }
+    if overlay_slot(rom.overlays.view_of(), file_index) is .Some(slot) {
+        let ov = rom.overlays[slot]
+        return .Some(LocatedRom {
+            size: ov.size,
+            base: 0,
+            has_overlay: true,
+            overlay_path: ov.host_path.clone(),
+            overlay_id: ov.identity,
+            overlay_digest: ov.digest,
+        })
+    }
+    if file_index >= index.file_count() {
+        return .None
+    }
+    let row = index.row(file_index)
+    .Some(LocatedRom {
+        size: row.size,
+        base: row.offset,
+        has_overlay: false,
+        overlay_path: "",
+        overlay_id: FileIdentity { volume: 0, pad: 0, file_id: 0, size: 0, write_time: 0, create_time: 0 },
+        overlay_digest: [0u8; 32],
+    })
+}
+
+priv fn open_overlay_fd(loc: LocatedRom) -> i32 needs { std.sys.Fs } fails { CallError } {
+    if !loc.has_overlay {
+        return -1
+    }
+    let fd = try { std.sys.Fs.open(loc.overlay_path, .Read)? } catch { std.sys.IoError { .. } => fail .Host(.OverlayChanged) }
+    let id = try { disk_identity(fd)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Host(.OverlayChanged)
+        }
+    }
+    if !same_file_identity(id, loc.overlay_id) {
+        std.sys.Fs.close_quiet(move fd)
+        fail .Host(.OverlayChanged)
+    }
+    let got = try { disk_hash_fd(fd, 0, id.size)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Host(.OverlayChanged)
+        }
+    }
+    if !digests_equal(got, loc.overlay_digest) {
+        std.sys.Fs.close_quiet(move fd)
+        fail .Host(.OverlayChanged)
+    }
+    std.os.into_raw(move fd)
+}
+
+priv fn rom_file_slot(handle: Handle) -> u64 fails { CallError } {
+    match handle.classify() {
+        .Some(.RomfsFile { slot }) if slot != 0 => slot.to_u64(),
+        _ => fail .Guest(FsResult.invalid()),
+    }
+}
+
+priv fn rom_alloc_file(mut files: Vec<Option<OpenRom>>, mut free: Vec<u32>) -> u64 fails { CallError } {
+    if !free.is_empty() {
+        let slot = try { free.pop()? } catch { NotFound => 0u32 }
+        return slot.to_u64()
+    }
+    if files.len() >= ROMFS_FILE_SLOTS {
+        fail .Host(.HandleTableFull)
+    }
+    let slot = files.len()
+    files.push(.None)
+    slot
+}
+
+pub fn RomFs.open(mut rom: RomFs, path: str, mode: OpenMode) -> Handle needs { std.sys.Fs } fails { CallError } {
+    if !mode.is_read_only() {
+        fail .Guest(FsResult.unsupported_open())
+    }
+    if !rom.loaded() {
+        fail .Host(.Romfs)
+    }
+    let .Some(relative) = file_relative(rom.aliases.view_of(), path) else { fail .Guest(FsResult.path_not_found()) }
+    let .Some(located) = rom_locate(rom, relative) else { fail .Guest(FsResult.path_not_found()) }
+    let overlay_fd = open_overlay_fd(located)?
+    let slot = try {
+        rom_alloc_file(mut rom.files, mut rom.free_files)?
+    } catch {
+        e => {
+            if overlay_fd >= 0 {
+                std.sys.Fs.close_quiet(std.os.from_raw(overlay_fd))
+            }
+            fail e
+        }
+    }
+    let _ = try {
+        rom.files.replace(slot, .Some(OpenRom {
+            size: located.size,
+            base: located.base,
+            overlay_fd: overlay_fd,
+        }))?
+    } catch {
+        NotFound => fail .Host(.HandleTableFull),
+    }
+    Handle.from_raw(ROMFS_FILE_BASE + slot)
+}
+
+priv fn raw_fd_read_exact_at(raw_fd: i32, offset: u64, mut out: [u8]) needs { std.sys.Fs } fails { CallError } {
+    let want = out.len()
+    if want == 0 {
+        return
+    }
+    let fd = std.os.from_raw(raw_fd)
+    let buf = std.bytes.Bytes.with_capacity(want)
+    let done: u64 = 0
+    while done < want {
+        buf.clear()
+        let got = try {
+            std.sys.Fs.read_at(fd, offset + done, want - done, mut buf)?
+        } catch {
+            std.sys.IoError { .. } => {
+                let _ = std.os.into_raw(move fd)
+                fail .Host(.Romfs)
+            }
+        }
+        if got == 0 {
+            let _ = std.os.into_raw(move fd)
+            fail .Host(.Romfs)
+        }
+        let view = buf.view_of()
+        for i in 0..got {
+            out[done + i] = view[i]
+        }
+        done += got
+    }
+    let _ = std.os.into_raw(move fd)
+}
+
+pub fn RomFs.read(rom: RomFs, handle: Handle, offset: i64, mut buffer: [u8]) -> u64 needs { std.sys.Fs } fails { CallError } {
+    let slot = rom_file_slot(handle)?
+    if slot >= rom.files.len() {
+        fail .Guest(FsResult.invalid())
+    }
+    let .Some(open) = rom.files[slot] else { fail .Guest(FsResult.invalid()) }
+    if offset < 0 {
+        fail .Guest(FsResult.invalid())
+    }
+    let start = offset.to_u64()
+    if start > open.size {
+        fail .Guest(FsResult.invalid())
+    }
+    let remaining = open.size - start
+    let want = if remaining < buffer.len() { remaining } else { buffer.len() }
+    if want == 0 {
+        return 0
+    }
+    if open.overlay_fd >= 0 {
+        raw_fd_read_exact_at(open.overlay_fd, start, mut buffer[0..want])?
+    } else {
+        if rom.image_fd < 0 || start > std.u64.MAX - open.base {
+            fail .Host(.Romfs)
+        }
+        raw_fd_read_exact_at(rom.image_fd, open.base + start, mut buffer[0..want])?
+    }
+    want
+}
+
+priv fn guest_file_size(size: u64) -> i64 {
+    size.to_i64()
+}
+
+pub fn RomFs.size(rom: RomFs, handle: Handle) -> i64 fails { CallError } {
+    let slot = rom_file_slot(handle)?
+    if slot >= rom.files.len() {
+        fail .Guest(FsResult.invalid())
+    }
+    let .Some(open) = rom.files[slot] else { fail .Guest(FsResult.invalid()) }
+    guest_file_size(open.size)
+}
+
+pub fn RomFs.close(mut rom: RomFs, handle: Handle) needs { std.sys.Fs } fails { CallError } {
+    let slot = rom_file_slot(handle)?
+    if slot >= rom.files.len() {
+        fail .Guest(FsResult.invalid())
+    }
+    let prev = try { rom.files.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid()) }
+    let .Some(open) = prev else { fail .Guest(FsResult.invalid()) }
+    if open.overlay_fd >= 0 {
+        std.sys.Fs.close_quiet(std.os.from_raw(open.overlay_fd))
+    }
+    if slot != 0 {
+        rom.free_files.push(slot.to_u32())
+    }
+}
+
+priv fn rom_folder_exists(rom: RomFs, prefix: str) -> bool {
+    let .Some(index) = rom.index else { return false }
+    let pb = std.bytes.of_str(prefix)
+    let at = index.lower(pb.view_of())
+    if at < index.file_count() && bytes_starts_with(index.name_slice(at), pb.view_of()) {
+        return true
+    }
+    let added = lower_added(rom.added.view_of(), prefix)
+    added < rom.added.len() && rom.added[added].starts_with(prefix)
+}
+
+priv fn rom_directory_prefix(rom: RomFs, path: str) -> Option<str> {
+    let .Some(rest) = collapsed_request(rom.aliases.view_of(), path) else { return .None }
+    if !rest.is_empty() && !relative_ok(rest) {
+        return .None
+    }
+    if rest.len() > DIRECTORY_PREFIX_CAP - 2 {
+        return .None
+    }
+    let prefix = rest.clone()
+    if !prefix.is_empty() && !prefix.ends_with("/") {
+        prefix.push("/")
+    }
+    if prefix.is_empty() || rom_folder_exists(rom, prefix) {
+        .Some(prefix)
+    } else {
+        .None
+    }
+}
+
+priv fn rom_entry_file_size(rom: RomFs, file_index: u64) -> i64 {
+    let sz: u64 = if overlay_slot(rom.overlays.view_of(), file_index) is .Some(slot) {
+        rom.overlays[slot].size
+    } else {
+        match rom.index {
+            .Some(idx) if file_index < idx.file_count() => idx.row(file_index).size,
+            _ => 0,
+        }
+    }
+    guest_file_size(sz)
+}
+
+priv fn push_dir_entry(
+    mut out: Vec<DirectoryEntry>,
+    name: [u8],
+    kind: EntryKind,
+    size: i64,
+) fails { CallError } {
+    let entry = DirectoryEntry.new(kind, size)
+    if !entry.set_name(name) {
+        fail .Host(.Romfs)
+    }
+    out.push(entry)
+}
+
+priv fn find_slash(bytes: [u8]) -> Option<u64> {
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn rom_collect_stream(
+    rom: RomFs,
+    prefix: str,
+    mode: DirectoryMode,
+    added_stream: bool,
+    mut out: Vec<DirectoryEntry>,
+) fails { CallError } {
+    let .Some(index) = rom.index else { fail .Host(.Romfs) }
+    let pb = std.bytes.of_str(prefix)
+    let pslice = pb.view_of()
+    let end = if added_stream { rom.added.len() } else { index.file_count() }
+    let start = if added_stream { lower_added(rom.added.view_of(), prefix) } else { index.lower(pslice) }
+    let prev: Option<Vec<u8>> = .None
+    for cursor in start..end {
+        let added_buf: Vec<u8> = if added_stream { std.bytes.of_str(rom.added[cursor]) } else { Vec.new<u8>() }
+        let path_bytes = if added_stream { added_buf.view_of() } else { index.name_slice(cursor) }
+        if !bytes_starts_with(path_bytes, pslice) {
+            break
+        }
+        let name = path_bytes[pslice.len()..path_bytes.len()]
+        if find_slash(name) is .Some(slash) {
+            if !mode.lists_directories() {
+                continue
+            }
+            let child = name[0..slash]
+            let same_prev = match prev {
+                .Some(p) => cmp_bytes(p.view_of(), child) == .Equal,
+                .None => false,
+            }
+            if same_prev {
+                continue
+            }
+            push_dir_entry(mut out, child, .Directory, 0)?
+            let saved = Vec.with_capacity<u8>(child.len())
+            for k in 0..child.len() {
+                saved.push(child[k])
+            }
+            prev = .Some(saved)
+        } else if mode.lists_files() {
+            let file_index = if added_stream { index.file_count() + cursor } else { cursor }
+            let sz = if mode.omits_file_size() { 0i64 } else { rom_entry_file_size(rom, file_index) }
+            push_dir_entry(mut out, name, .File, sz)?
+        }
+    }
+}
+
+priv fn rom_snapshot(rom: RomFs, prefix: str, mode: DirectoryMode) -> Vec<DirectoryEntry> fails { CallError } {
+    let raw = Vec.new<DirectoryEntry>()
+    rom_collect_stream(rom, prefix, mode, false, mut raw)?
+    rom_collect_stream(rom, prefix, mode, true, mut raw)?
+    raw.sort_by { l, r => DirectoryEntry.cmp_guest(l, r) }
+    let dedup = Vec.with_capacity<DirectoryEntry>(raw.len())
+    for i in 0..raw.len() {
+        let cur = raw[i]
+        if !dedup.is_empty() && DirectoryEntry.cmp_guest(dedup[dedup.len() - 1], cur) == .Equal {
+            continue
+        }
+        dedup.push(cur.duplicate())
+    }
+    dedup
+}
+
+pub fn RomFs.entry_type(rom: RomFs, path: str) -> EntryKind fails { CallError } {
+    if !rom.loaded() {
+        fail .Host(.Romfs)
+    }
+    if file_relative(rom.aliases.view_of(), path) is .Some(rel) {
+        if rom_locate(rom, rel).is_some() {
+            return .File
+        }
+    }
+    if rom_directory_prefix(rom, path).is_some() {
+        .Directory
+    } else {
+        fail .Guest(FsResult.path_not_found())
+    }
+}
+
+priv fn rom_dir_slot(handle: Handle) -> u64 fails { CallError } {
+    match handle.classify() {
+        .Some(.RomfsDirectory { slot }) => slot.to_u64(),
+        _ => fail .Guest(FsResult.invalid_argument()),
+    }
+}
+
+priv fn rom_alloc_dir(mut dirs: Vec<Option<RomDir>>, mut free: Vec<u32>) -> u64 fails { CallError } {
+    if !free.is_empty() {
+        let slot = try { free.pop()? } catch { NotFound => 0u32 }
+        return slot.to_u64()
+    }
+    if dirs.len() >= ROMFS_DIRECTORY_SLOTS {
+        fail .Host(.HandleTableFull)
+    }
+    let slot = dirs.len()
+    dirs.push(.None)
+    slot
+}
+
+pub fn RomFs.open_directory(mut rom: RomFs, path: str, mode_bits: u32) -> Handle fails { CallError } {
+    let .Some(mode) = DirectoryMode.from_bits(mode_bits) else { fail .Guest(FsResult.open_mode()) }
+    if !rom.loaded() {
+        fail .Host(.Romfs)
+    }
+    let .Some(prefix) = rom_directory_prefix(rom, path) else { fail .Guest(FsResult.path_not_found()) }
+    let entries = rom_snapshot(rom, prefix, mode)?
+    let slot = rom_alloc_dir(mut rom.directories, mut rom.free_dirs)?
+    let _ = try {
+        rom.directories.replace(slot, .Some(RomDir { entries: entries, next: 0 }))?
+    } catch {
+        NotFound => fail .Host(.HandleTableFull),
+    }
+    Handle.from_raw(ROMFS_DIRECTORY_BASE + slot)
+}
+
+pub fn RomFs.read_directory(mut rom: RomFs, handle: Handle, max: i64) -> Vec<DirectoryEntry> fails { CallError } {
+    if max < 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let slot = rom_dir_slot(handle)?
+    if slot >= rom.directories.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let prev = try { rom.directories.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid_argument()) }
+    let .Some(dir) = prev else { fail .Guest(FsResult.invalid_argument()) }
+    let take = max.to_u64()
+    let avail = dir.entries.len() - dir.next
+    let count = if take < avail { take } else { avail }
+    let out = Vec.with_capacity<DirectoryEntry>(count)
+    for i in 0..count {
+        out.push(dir.entries[dir.next + i].duplicate())
+    }
+    dir.next += count
+    let _ = try {
+        rom.directories.replace(slot, .Some(dir))?
+    } catch {
+        NotFound => fail .Guest(FsResult.invalid_argument()),
+    }
+    out
+}
+
+pub fn RomFs.directory_count(rom: RomFs, handle: Handle) -> i64 fails { CallError } {
+    let slot = rom_dir_slot(handle)?
+    if slot >= rom.directories.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let .Some(dir) = rom.directories[slot] else { fail .Guest(FsResult.invalid_argument()) }
+    dir.entries.len().to_i64()
+}
+
+pub fn RomFs.close_directory(mut rom: RomFs, handle: Handle) fails { CallError } {
+    let slot = rom_dir_slot(handle)?
+    if slot >= rom.directories.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let prev = try { rom.directories.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid_argument()) }
+    if prev.is_none() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    rom.free_dirs.push(slot.to_u32())
+}
+
+/// Close all open RomFS file descriptors and the image descriptor.
+pub fn RomFs.close_all(mut rom: RomFs) needs { std.sys.Fs } {
+    for i in 0..rom.files.len() {
+        let prev = try { rom.files.replace(i, .None)? } catch { NotFound => .None }
+        if prev is .Some(open) && open.overlay_fd >= 0 {
+            std.sys.Fs.close_quiet(std.os.from_raw(open.overlay_fd))
+        }
+    }
+    rom.free_files.clear()
+    rom.directories.clear()
+    rom.free_dirs.clear()
+    if rom.image_fd >= 0 {
+        std.sys.Fs.close_quiet(std.os.from_raw(rom.image_fd))
+        rom.image_fd = -1
+    }
+}

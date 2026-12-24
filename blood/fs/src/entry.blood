@@ -1,0 +1,113 @@
+namespace fs
+
+// Guest `nn::fs::DirectoryEntry`.
+// The name occupies 769 bytes with a trailing NUL. `kind` is at 0x304 and
+// `size` at 0x308. The whole record is 0x310 bytes.
+
+pub const DIRECTORY_ENTRY_NAME_CAP: u64 = 768
+pub const DIRECTORY_ENTRY_NAME_BUF: u64 = 769
+
+@repr(C)
+pub struct DirectoryEntry {
+    pub name: [u8; 769]
+    priv pad0: [u8; 3]
+    pub kind_raw: i8
+    priv pad1: [u8; 3]
+    pub size: i64
+}
+
+pub fn DirectoryEntry.new(kind: EntryKind, size: i64) -> DirectoryEntry {
+    DirectoryEntry {
+        name: [0u8; 769],
+        pad0: [0u8; 3],
+        kind_raw: kind.as_i8(),
+        pad1: [0u8; 3],
+        size: size,
+    }
+}
+
+pub fn DirectoryEntry.default_entry() -> DirectoryEntry {
+    DirectoryEntry.new(.File, 0)
+}
+
+pub fn DirectoryEntry.duplicate(entry: DirectoryEntry) -> DirectoryEntry {
+    let out = DirectoryEntry.new(entry.kind(), entry.size)
+    let n = entry.name_len()
+    for i in 0..n {
+        out.name[i] = entry.name[i]
+    }
+    out
+}
+
+pub fn DirectoryEntry.kind(entry: DirectoryEntry) -> EntryKind {
+    EntryKind.from_i8(entry.kind_raw)
+}
+
+pub fn DirectoryEntry.set_name(mut entry: DirectoryEntry, name: [u8]) -> bool {
+    let n = name.len()
+    if n > DIRECTORY_ENTRY_NAME_CAP {
+        return false
+    }
+    for i in 0..n {
+        if name[i] == 0 {
+            return false
+        }
+    }
+    entry.name = [0u8; 769]
+    for i in 0..n {
+        entry.name[i] = name[i]
+    }
+    true
+}
+
+pub fn DirectoryEntry.name_len(entry: DirectoryEntry) -> u64 {
+    loop (i: u64 = 0) {
+        if i >= DIRECTORY_ENTRY_NAME_BUF || entry.name[i] == 0 {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn DirectoryEntry.name_bytes(entry: DirectoryEntry) -> Vec<u8> {
+    let n = entry.name_len()
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        out.push(entry.name[i])
+    }
+    out
+}
+
+pub fn DirectoryEntry.name_str(entry: DirectoryEntry) -> str fails { std.Malformed } {
+    let bytes = entry.name_bytes()
+    bytes.into_str()?
+}
+
+pub fn DirectoryEntry.cmp_guest(left: DirectoryEntry, right: DirectoryEntry) -> Ordering {
+    if left.kind_raw < right.kind_raw {
+        return .Less
+    }
+    if left.kind_raw > right.kind_raw {
+        return .Greater
+    }
+    let ln = left.name_len()
+    let rn = right.name_len()
+    let common = if ln < rn { ln } else { rn }
+    for i in 0..common {
+        let a = left.name[i]
+        let b = right.name[i]
+        if a < b {
+            return .Less
+        }
+        if a > b {
+            return .Greater
+        }
+    }
+    if ln < rn {
+        .Less
+    } else if ln > rn {
+        .Greater
+    } else {
+        .Equal
+    }
+}

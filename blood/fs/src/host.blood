@@ -1,0 +1,1227 @@
+namespace fs
+
+// Writable profile storage: save, temporary, and cache mounts, plus RomFS alias names.
+
+pub const MOUNT_CAP: u64 = 16
+pub const FILE_CAP: u64 = 1024
+pub const DIRECTORY_CAP: u64 = 256
+pub const PATH_CAP: u64 = 1100
+pub const CACHE_LIST_CAP: u64 = 64
+
+@derive(Copy, Eq)
+pub enum ProfileError {
+    AlreadyInUse,
+    Empty,
+}
+
+/// `M_SAVE` is the working copy. `M_SAVE_RO` is the committed save and refuses writes.
+@derive(Copy, Eq)
+pub enum MountKind {
+    Save,
+    Temporary,
+    Cache,
+    SaveReadOnly,
+    Rom,
+}
+
+/// Mount name stored by the host table: non-empty, shorter than 32 bytes, no `:` or `/`.
+@derive(Eq)
+pub struct MountName {
+    pub value: str
+}
+
+pub fn MountName.parse(name: str) -> Option<MountName> {
+    if name.is_empty() || name.len() >= 32 || name.contains(":") || name.contains("/") {
+        .None
+    } else {
+        .Some(MountName { value: name.clone() })
+    }
+}
+
+pub fn MountName.as_str(name: MountName) -> str {
+    name.value.clone()
+}
+
+@derive(Eq)
+pub struct Mount {
+    pub kind: MountKind
+    pub name: MountName
+    /// Host directory for this mount. Empty for `MountKind.Rom`.
+    pub root: str
+}
+
+priv fn is_reserved_host_byte(b: u8) -> bool {
+    b < 32
+        || b == '\\'
+        || b == ':'
+        || b == '*'
+        || b == '?'
+        || b == '"'
+        || b == '<'
+        || b == '>'
+        || b == '|'
+}
+
+/// A host component: not empty, `.`, or `..`, no trailing dot or space, no reserved byte.
+pub fn path_component_ok(name: str) -> bool {
+    let n = name.len()
+    if n == 0 || name == "." || name == ".." {
+        return false
+    }
+    let last = name.byte(n - 1)
+    if last == '.' || last == ' ' {
+        return false
+    }
+    for i in 0..n {
+        if is_reserved_host_byte(name.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn rom_prefix(mounts: [Mount], path: str) -> Option<str> {
+    let colon = try { path.find(":")? } catch { NotFound => return .None }
+    if colon == 0 || colon >= 32 {
+        return .None
+    }
+    let name = path[0..colon]
+    for i in 0..mounts.len() {
+        if mounts[i].kind == .Rom && mounts[i].name.value == name {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
+priv fn join_host_path(root: str, rest: str) -> str fails { FsResult } {
+    let n = rest.len()
+    if n == 0 || rest.byte(0) != '/' {
+        fail FsResult.invalid_path()
+    }
+    let out = root.clone()
+    let index: u64 = 1
+    while index < n {
+        let start = index
+        while index < n && rest.byte(index) != '/' {
+            index += 1
+        }
+        let part = rest[start..index].clone()
+        let has_slash = index < n
+        if has_slash {
+            index += 1
+        }
+        if part.is_empty() && !has_slash {
+            break
+        }
+        if !path_component_ok(part) {
+            fail FsResult.invalid_path()
+        }
+        out = std.path.join(out, part)
+    }
+    if root.len() >= PATH_CAP || rest.len() >= PATH_CAP - root.len() {
+        fail FsResult.invalid_path()
+    }
+    out
+}
+
+/// `"name:/a/b"` against `mounts`. RomFS aliases are not host directories.
+pub fn resolve_host_path(mounts: [Mount], path: str) -> (MountKind, str) fails { FsResult } {
+    let colon = try { path.find(":")? } catch { NotFound => fail FsResult.invalid_path() }
+    if colon + 1 >= path.len() || path.byte(colon + 1) != '/' {
+        fail FsResult.invalid_path()
+    }
+    let name = path[0..colon]
+    let found_idx: Option<u64> = .None
+    for i in 0..mounts.len() {
+        if mounts[i].name.value == name {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(mi) = found_idx else { fail FsResult.path_not_found() }
+    let mount = mounts[mi]
+    if mount.kind == .Rom {
+        fail FsResult.unsupported_open()
+    }
+    let resolved = join_host_path(mount.root, path[(colon + 1)..path.len()])?
+    (mount.kind, resolved)
+}
+
+pub fn mount_label(path: str) -> str fails { FsResult } {
+    let colon = try { path.find(":")? } catch { NotFound => fail FsResult.invalid_path() }
+    if colon == 0 {
+        fail FsResult.invalid_path()
+    }
+    path[0..colon].clone()
+}
+
+@derive(Eq)
+pub struct ListedEntry {
+    pub name: str
+    pub kind: EntryKind
+    pub size: u64
+}
+
+/// Directory listing taken whole at open. `next` is the read cursor.
+@derive(Eq)
+pub struct HostDirectory {
+    pub handle: Handle
+    pub entries: Vec<ListedEntry>
+    pub next: u64
+    pub mode: DirectoryMode
+}
+
+/// One open host file, without its descriptor.
+@derive(Copy, Eq)
+pub struct HostFile {
+    pub handle: Handle
+    pub mode: OpenMode
+    pub on_save_mount: bool
+}
+
+@derive(Copy)
+priv struct OpenHost {
+    meta: HostFile
+    fd: i32
+}
+
+/// Guest `nn::fs::CacheStorageInfo`. `index` is the cache directory name.
+@repr(C) @derive(Copy, Eq)
+pub struct CacheStorageInfo {
+    pub index: i32
+    priv reserved: [u8; 28]
+}
+
+pub fn CacheStorageInfo.new(index: i32) -> CacheStorageInfo {
+    CacheStorageInfo { index: index, reserved: [0u8; 28] }
+}
+
+@derive(Eq)
+pub struct CacheList {
+    pub indexes: Vec<i32>
+    pub next: u64
+}
+
+/// Host filesystem for one profile directory.
+pub struct HostFs {
+    priv profile: Option<str>
+    priv account: Option<AccountUid>
+    priv storage_ready: bool
+    priv mounts: Vec<Mount>
+    priv files: Vec<Option<OpenHost>>
+    priv directories: Vec<Option<HostDirectory>>
+    priv cache_lists: Vec<Option<CacheList>>
+    priv save: Option<SaveTransaction>
+    priv save_mounts: u32
+    priv recovered: Vec<RecoveredCommit>
+}
+
+pub fn HostFs.new() -> HostFs {
+    HostFs {
+        profile: .None,
+        account: .None,
+        storage_ready: false,
+        mounts: Vec.new<Mount>(),
+        files: Vec.new<Option<OpenHost>>(),
+        directories: Vec.new<Option<HostDirectory>>(),
+        cache_lists: Vec.new<Option<CacheList>>(),
+        save: .None,
+        save_mounts: 0,
+        recovered: Vec.new<RecoveredCommit>(),
+    }
+}
+
+pub fn HostFs.profile(fs: HostFs) -> Option<str> {
+    match fs.profile {
+        .Some(p) => .Some(p.clone()),
+        .None => .None,
+    }
+}
+
+pub fn HostFs.storage_ready(fs: HostFs) -> bool {
+    fs.storage_ready
+}
+
+pub fn HostFs.mounts(fs: HostFs) -> [Mount] {
+    fs.mounts.view_of()
+}
+
+pub fn HostFs.save_activity(fs: HostFs) -> SaveActivity {
+    match fs.save {
+        .Some(tx) => tx.activity(),
+        .None => SaveActivity.idle(),
+    }
+}
+
+pub fn HostFs.recovery(fs: HostFs) -> [RecoveredCommit] {
+    fs.recovered.view_of()
+}
+
+pub fn HostFs.set_profile(mut fs: HostFs, dir: str) fails { ProfileError } {
+    if fs.storage_ready {
+        fail .AlreadyInUse
+    }
+    if dir.is_empty() {
+        fail .Empty
+    }
+    fs.profile = .Some(dir.clone())
+}
+
+pub fn HostFs.set_account(mut fs: HostFs, uid: AccountUid) fails { ProfileError } {
+    if fs.storage_ready {
+        fail .AlreadyInUse
+    }
+    fs.account = .Some(uid)
+}
+
+pub fn HostFs.rom_prefix(fs: HostFs, path: str) -> Option<str> {
+    rom_prefix(fs.mounts.view_of(), path)
+}
+
+/// `nn::fs::SetPriorityOnCurrentThread`. Host I/O is not ordered by this value.
+pub fn HostFs.set_priority(fs: HostFs, priority: i32) {
+    let _ = fs.storage_ready
+    let _ = priority
+}
+
+pub fn HostFs.set_backup_clock_ns(mut fs: HostFs, ns: Option<u64>) {
+    match std.mem.replace(mut fs.save, .None) {
+        .Some(tx) => {
+            tx.set_backup_clock_ns(ns)
+            fs.save = .Some(tx)
+        }
+        .None => (),
+    }
+}
+
+priv fn host_touch_save(mut fs: HostFs) needs { std.sys.Clock } {
+    let now = disk_now_ns()
+    match std.mem.replace(mut fs.save, .None) {
+        .Some(tx) => {
+            tx.note_change(now)
+            fs.save = .Some(tx)
+        }
+        .None => (),
+    }
+}
+
+priv fn host_begin_writer(mut fs: HostFs) needs { std.sys.Clock } {
+    let now = disk_now_ns()
+    match std.mem.replace(mut fs.save, .None) {
+        .Some(tx) => {
+            tx.begin_writer(now)
+            fs.save = .Some(tx)
+        }
+        .None => (),
+    }
+}
+
+priv fn host_end_writer(mut fs: HostFs) needs { std.sys.Clock } {
+    let now = disk_now_ns()
+    match std.mem.replace(mut fs.save, .None) {
+        .Some(tx) => {
+            tx.end_writer(now)
+            fs.save = .Some(tx)
+        }
+        .None => (),
+    }
+}
+
+priv fn host_mutate_path(mut fs: HostFs, path: str) -> str needs { std.sys.Clock } fails { CallError } {
+    let (kind, host_path) = try {
+        resolve_host_path(fs.mounts.view_of(), path)?
+    } catch {
+        code => fail .Guest(code),
+    }
+    if kind == .SaveReadOnly {
+        fail .Guest(FsResult.unsupported_open())
+    }
+    if kind == .Save {
+        host_touch_save(mut fs)
+    }
+    host_path
+}
+
+priv fn host_account_matches(fs: HostFs, uid: AccountUid) -> bool {
+    match fs.account {
+        .Some(a) => a == uid,
+        .None => false,
+    }
+}
+
+priv fn host_storage_init(mut fs: HostFs) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if fs.storage_ready {
+        return
+    }
+    let .Some(profile) = fs.profile else { fail .Host(.NoProfile) }
+    let .Some(account) = fs.account else { fail .Host(.NoAccount) }
+    if profile.len() >= 1024 {
+        fail .Host(.Storage)
+    }
+    try { disk_ensure_dir_all(profile)? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    try { disk_ensure_dir_all(std.path.join(profile, "save"))? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    let layout = SaveLayout.from_profile(profile, account)
+    try { disk_ensure_dir_all(layout.transaction_root)? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    try { disk_ensure_dir_all(layout.backup_root)? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    let save = SaveTransaction.new(move layout)
+    let recovered = save.recover()?
+    try { disk_ensure_dir_all(save.layout.committed)? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    let temp = std.path.join(profile, "temp")
+    try { disk_remove_tree(temp)? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    try { disk_ensure_dir_all(temp)? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    try { disk_ensure_dir_all(std.path.join(profile, "cache"))? } catch { std.sys.IoError { .. } => fail .Host(.Storage) }
+    fs.recovered = recovered
+    fs.save = .Some(save)
+    fs.storage_ready = true
+}
+
+priv fn parse_mount_name(name: str) -> MountName fails { CallError } {
+    let .Some(parsed) = MountName.parse(name) else { fail .Guest(FsResult.invalid_argument()) }
+    parsed
+}
+
+priv fn host_add_mount(mut fs: HostFs, move name: MountName, kind: MountKind, root: str) fails { CallError } {
+    for i in 0..fs.mounts.len() {
+        if fs.mounts[i].name.value == name.value {
+            fail .Guest(FsResult.already_exists())
+        }
+    }
+    if fs.mounts.len() >= MOUNT_CAP {
+        fail .Host(.MountTableFull)
+    }
+    fs.mounts.push(Mount { kind: kind, name: move name, root: root.clone() })
+}
+
+pub fn HostFs.mount_save(mut fs: HostFs, name: str, uid: AccountUid) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let parsed = parse_mount_name(name)?
+    if !host_account_matches(fs, uid) {
+        fail .Guest(FsResult.target_not_found())
+    }
+    host_storage_init(mut fs)?
+    if fs.save_mounts == 0 {
+        let .Some(tx) = std.mem.replace(mut fs.save, .None) else { fail .Host(.SaveJournal) }
+        let res: Result<(), CallError> = try {
+            tx.create_working_copy()?
+            .Ok(())
+        } catch {
+            e => .Err(e),
+        }
+        fs.save = .Some(tx)
+        if res is .Err(e) {
+            fail e
+        }
+    }
+    let root = match fs.save {
+        .Some(tx) => tx.layout.working_copy.clone(),
+        .None => fail .Host(.SaveJournal),
+    }
+    try {
+        host_add_mount(mut fs, move parsed, .Save, root)?
+        fs.save_mounts += 1
+    } catch {
+        e => {
+            if fs.save_mounts == 0 {
+                match std.mem.replace(mut fs.save, .None) {
+                    .Some(tx) => {
+                        tx.discard_working_copy()
+                        fs.save = .Some(tx)
+                    }
+                    .None => (),
+                }
+            }
+            fail e
+        }
+    }
+}
+
+pub fn HostFs.mount_save_read_only(
+    mut fs: HostFs,
+    name: str,
+    application: ApplicationId,
+    uid: AccountUid,
+) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let parsed = parse_mount_name(name)?
+    if application != APPLICATION_ID || !host_account_matches(fs, uid) {
+        fail .Guest(FsResult.target_not_found())
+    }
+    host_storage_init(mut fs)?
+    let root = match fs.save {
+        .Some(tx) => tx.layout.committed.clone(),
+        .None => fail .Host(.SaveJournal),
+    }
+    host_add_mount(mut fs, move parsed, .SaveReadOnly, root)?
+}
+
+pub fn HostFs.mount_temporary(mut fs: HostFs, name: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let parsed = parse_mount_name(name)?
+    host_storage_init(mut fs)?
+    let .Some(profile) = fs.profile else { fail .Host(.NoProfile) }
+    host_add_mount(mut fs, move parsed, .Temporary, std.path.join(profile, "temp"))?
+}
+
+pub fn HostFs.mount_rom(mut fs: HostFs, name: str) fails { CallError } {
+    if !mount_name_ok(name) {
+        fail .Guest(FsResult.invalid())
+    }
+    for i in 0..fs.mounts.len() {
+        if fs.mounts[i].kind == .Rom && fs.mounts[i].name.value == name {
+            return
+        }
+    }
+    let .Some(parsed) = MountName.parse(name) else { fail .Guest(FsResult.invalid()) }
+    host_add_mount(mut fs, move parsed, .Rom, "")?
+}
+
+pub fn HostFs.unmount(mut fs: HostFs, name: str) needs { std.sys.Fs } fails { CallError } {
+    if fs.save is .Some(tx) {
+        tx.flush()
+    }
+    let pos: Option<u64> = .None
+    for i in 0..fs.mounts.len() {
+        if fs.mounts[i].name.value == name {
+            pos = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = pos else { fail .Guest(FsResult.path_not_found()) }
+    let kind = fs.mounts[idx].kind
+    let _ = fs.mounts.try_remove(idx)
+    if kind == .Save {
+        if fs.save_mounts > 0 {
+            fs.save_mounts -= 1
+        }
+        if fs.save_mounts == 0 {
+            match std.mem.replace(mut fs.save, .None) {
+                .Some(tx) => {
+                    tx.discard_working_copy()
+                    fs.save = .Some(tx)
+                }
+                .None => (),
+            }
+        }
+    }
+}
+
+priv fn raw_fd_sync(raw_fd: i32) needs { std.sys.Fs } fails { CallError } {
+    let fd = std.os.from_raw(raw_fd)
+    let ok = try {
+        std.sys.Fs.sync(fd, .Stable)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move fd)
+    if !ok {
+        fail .Host(.Storage)
+    }
+}
+
+priv fn host_sync_open_writers(fs: HostFs) needs { std.sys.Fs } fails { CallError } {
+    for i in 0..fs.files.len() {
+        if fs.files[i] is .Some(open) && open.meta.mode.contains(OpenMode.write()) {
+            raw_fd_sync(open.fd)?
+        }
+    }
+}
+
+/// Exit wait point. This never publishes dirty work as an implicit commit.
+pub fn HostFs.flush_save(fs: HostFs) needs { std.sys.Fs } fails { CallError } {
+    host_sync_open_writers(fs)?
+    if fs.save is .Some(tx) {
+        tx.flush()
+    }
+}
+
+pub fn HostFs.commit(mut fs: HostFs, name: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let found_kind: Option<MountKind> = .None
+    for i in 0..fs.mounts.len() {
+        if fs.mounts[i].name.value == name {
+            found_kind = .Some(fs.mounts[i].kind)
+            break
+        }
+    }
+    let .Some(kind) = found_kind else { fail .Guest(FsResult.path_not_found()) }
+    match kind {
+        .Rom => fail .Guest(FsResult.unsupported_open()),
+        .Save => {
+            let .Some(tx) = std.mem.replace(mut fs.save, .None) else { fail .Host(.SaveJournal) }
+            let res: Result<(), CallError> = try {
+                tx.commit()?
+                .Ok(())
+            } catch {
+                e => .Err(e),
+            }
+            fs.save = .Some(tx)
+            if res is .Err(e) {
+                fail e
+            }
+        }
+        _ => host_sync_open_writers(fs)?,
+    }
+}
+
+pub fn HostFs.ensure_save_data(mut fs: HostFs, uid: AccountUid) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if !host_account_matches(fs, uid) {
+        fail .Guest(FsResult.target_not_found())
+    }
+    host_storage_init(mut fs)?
+}
+
+pub fn HostFs.save_data_exists(
+    mut fs: HostFs,
+    application: ApplicationId,
+    uid: AccountUid,
+) -> bool needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if application != APPLICATION_ID || !host_account_matches(fs, uid) {
+        return false
+    }
+    host_storage_init(mut fs)?
+    true
+}
+
+// --- Directories ---
+
+pub fn HostFs.open_directories(fs: HostFs) -> Vec<HostDirectory> {
+    let out = Vec.new<HostDirectory>()
+    for i in 0..fs.directories.len() {
+        if fs.directories[i] is .Some(d) {
+            let entries = Vec.with_capacity<ListedEntry>(d.entries.len())
+            for j in 0..d.entries.len() {
+                entries.push(ListedEntry {
+                    name: d.entries[j].name.clone(),
+                    kind: d.entries[j].kind,
+                    size: d.entries[j].size,
+                })
+            }
+            out.push(HostDirectory {
+                handle: d.handle,
+                entries: entries,
+                next: d.next,
+                mode: d.mode,
+            })
+        }
+    }
+    out
+}
+
+pub fn HostFs.entry_type(fs: HostFs, path: str) -> EntryKind needs { std.sys.Fs } fails { CallError } {
+    let (_, host_path) = try { resolve_host_path(fs.mounts.view_of(), path)? } catch { c => fail .Guest(c) }
+    let k = try { disk_kind(host_path)? } catch { e => fail map_io(e) }
+    match k {
+        .Missing => fail .Guest(FsResult.path_not_found()),
+        .Dir => .Directory,
+        .File | .Link => .File,
+    }
+}
+
+pub fn HostFs.create_directory(mut fs: HostFs, path: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let host_path = host_mutate_path(mut fs, path)?
+    try { std.sys.Fs.create_dir(host_path)? } catch { e => fail map_io(e) }
+}
+
+pub fn HostFs.delete_directory_recursively(mut fs: HostFs, path: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let host_path = host_mutate_path(mut fs, path)?
+    let k = try { disk_kind(host_path)? } catch { e => fail map_io(e) }
+    if k != .Dir {
+        fail .Guest(FsResult.path_not_found())
+    }
+    try { disk_remove_tree(host_path)? } catch { std.sys.IoError { .. } => fail .Guest(FsResult.invalid_argument()) }
+}
+
+priv fn snapshot_host_entry(item: DirItem) -> Option<ListedEntry> {
+    if item.name == "." || item.name == ".." {
+        return .None
+    }
+    let (kind, size) = match item.kind {
+        .Dir => (EntryKind.Directory, 0u64),
+        .File => (EntryKind.File, item.size),
+        .Link | .Missing => (EntryKind.File, 0u64),
+    }
+    .Some(ListedEntry { name: item.name.clone(), kind: kind, size: size })
+}
+
+priv fn host_entry_visible(entry: ListedEntry, mode: DirectoryMode) -> bool {
+    if entry.name.len() > DIRECTORY_ENTRY_NAME_CAP {
+        return false
+    }
+    match entry.kind {
+        .Directory => mode.lists_directories(),
+        .File => mode.lists_files(),
+    }
+}
+
+priv fn host_dir_slot(handle: Handle) -> u64 fails { CallError } {
+    match handle.classify() {
+        .Some(.HostDirectory { slot }) => slot.to_u64(),
+        _ => fail .Guest(FsResult.invalid_argument()),
+    }
+}
+
+priv fn host_alloc_dir(mut dirs: Vec<Option<HostDirectory>>) -> u64 fails { CallError } {
+    for i in 0..dirs.len() {
+        if dirs[i].is_none() {
+            return i
+        }
+    }
+    if dirs.len() >= DIRECTORY_CAP {
+        fail .Host(.HandleTableFull)
+    }
+    dirs.push(.None)
+    dirs.len() - 1
+}
+
+pub fn HostFs.open_directory(mut fs: HostFs, path: str, mode_bits: u32) -> Handle needs { std.sys.Fs } fails { CallError } {
+    let (_, host_path) = try { resolve_host_path(fs.mounts.view_of(), path)? } catch { c => fail .Guest(c) }
+    let .Some(mode) = DirectoryMode.from_bits(mode_bits) else { fail .Guest(FsResult.open_mode()) }
+    let k = try { disk_kind(host_path)? } catch { e => fail map_io(e) }
+    if k != .Dir {
+        fail .Guest(FsResult.path_not_found())
+    }
+    let listed = try { disk_list_dir(host_path)? } catch { e => fail map_io(e) }
+    let entries = Vec.with_capacity<ListedEntry>(listed.len())
+    for i in 0..listed.len() {
+        if snapshot_host_entry(listed[i]) is .Some(e) {
+            entries.push(e)
+        }
+    }
+    let slot = host_alloc_dir(mut fs.directories)?
+    let handle = Handle.from_raw(HOST_DIRECTORY_BASE + slot)
+    let _ = try {
+        fs.directories.replace(slot, .Some(HostDirectory {
+            handle: handle,
+            entries: entries,
+            next: 0,
+            mode: mode,
+        }))?
+    } catch {
+        NotFound => fail .Host(.HandleTableFull),
+    }
+    handle
+}
+
+pub fn HostFs.read_directory(mut fs: HostFs, handle: Handle, max: i64) -> Vec<DirectoryEntry> fails { CallError } {
+    if max < 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let slot = host_dir_slot(handle)?
+    if slot >= fs.directories.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let prev = try { fs.directories.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid_argument()) }
+    let .Some(dir) = prev else { fail .Guest(FsResult.invalid_argument()) }
+    let out = Vec.new<DirectoryEntry>()
+    let max_u64 = max.to_u64()
+    while out.len() < max_u64 && dir.next < dir.entries.len() {
+        let entry = dir.entries[dir.next]
+        dir.next += 1
+        if !host_entry_visible(entry, dir.mode) {
+            continue
+        }
+        let sz = if entry.kind == .Directory || dir.mode.omits_file_size() {
+            0i64
+        } else if entry.size <= std.i64.MAX.to_u64() {
+            entry.size.to_i64()
+        } else {
+            0i64
+        }
+        let guest = DirectoryEntry.new(entry.kind, sz)
+        let nb = std.bytes.of_str(entry.name)
+        if guest.set_name(nb.view_of()) {
+            out.push(guest)
+        }
+    }
+    let _ = try {
+        fs.directories.replace(slot, .Some(dir))?
+    } catch {
+        NotFound => fail .Guest(FsResult.invalid_argument()),
+    }
+    out
+}
+
+pub fn HostFs.directory_count(fs: HostFs, handle: Handle) -> i64 fails { CallError } {
+    let slot = host_dir_slot(handle)?
+    if slot >= fs.directories.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let .Some(dir) = fs.directories[slot] else { fail .Guest(FsResult.invalid_argument()) }
+    let count: i64 = 0
+    for i in 0..dir.entries.len() {
+        if host_entry_visible(dir.entries[i], dir.mode) {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn HostFs.close_directory(mut fs: HostFs, handle: Handle) fails { CallError } {
+    let slot = host_dir_slot(handle)?
+    if slot >= fs.directories.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let prev = try { fs.directories.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid_argument()) }
+    if prev.is_none() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+}
+
+// --- Files ---
+
+pub fn HostFs.open_files(fs: HostFs) -> Vec<HostFile> {
+    let out = Vec.new<HostFile>()
+    for i in 0..fs.files.len() {
+        if fs.files[i] is .Some(open) {
+            out.push(open.meta)
+        }
+    }
+    out
+}
+
+priv fn host_file_slot(handle: Handle) -> u64 fails { CallError } {
+    match handle.classify() {
+        .Some(.HostFile { slot }) => slot.to_u64(),
+        _ => fail .Guest(FsResult.invalid_argument()),
+    }
+}
+
+priv fn host_alloc_file(mut files: Vec<Option<OpenHost>>) -> u64 fails { CallError } {
+    for i in 0..files.len() {
+        if files[i].is_none() {
+            return i
+        }
+    }
+    if files.len() >= FILE_CAP {
+        fail .Host(.HandleTableFull)
+    }
+    files.push(.None)
+    files.len() - 1
+}
+
+priv fn open_how_for_mode(mode: OpenMode) -> std.sys.OpenHow {
+    let r = mode.contains(OpenMode.read())
+    let w = mode.contains(OpenMode.write())
+    if r && w {
+        .ReadWrite
+    } else if w {
+        .WriteOnly
+    } else {
+        .Read
+    }
+}
+
+pub fn HostFs.open_file(mut fs: HostFs, path: str, mode: OpenMode) -> Handle needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let (kind, host_path) = try { resolve_host_path(fs.mounts.view_of(), path)? } catch { c => fail .Guest(c) }
+    let st = try { std.sys.Fs.stat(host_path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .Guest(FsResult.path_not_found()),
+        e => fail map_io(e),
+    }
+    // Directories and symlinks are not files. A read-only save refuses a write only after that.
+    if st.kind == .Symlink || st.kind == .Dir {
+        fail .Guest(FsResult.path_not_found())
+    }
+    if kind == .SaveReadOnly && mode.contains(OpenMode.write()) {
+        fail .Guest(FsResult.unsupported_open())
+    }
+    if st.kind != .File {
+        fail .Guest(FsResult.path_not_found())
+    }
+    let fd = try { std.sys.Fs.open(host_path, open_how_for_mode(mode))? } catch { e => fail map_io(e) }
+    let raw_fd = std.os.into_raw(move fd)
+    let on_save = kind == .Save && mode.contains(OpenMode.write())
+    let slot = try {
+        host_alloc_file(mut fs.files)?
+    } catch {
+        e => {
+            std.sys.Fs.close_quiet(std.os.from_raw(raw_fd))
+            fail e
+        }
+    }
+    let handle = Handle.from_raw(HOST_FILE_BASE + slot)
+    let _ = try {
+        fs.files.replace(slot, .Some(OpenHost {
+            meta: HostFile { handle: handle, mode: mode, on_save_mount: on_save },
+            fd: raw_fd,
+        }))?
+    } catch {
+        NotFound => fail .Host(.HandleTableFull),
+    }
+    if on_save {
+        host_begin_writer(mut fs)
+    }
+    handle
+}
+
+pub fn HostFs.close_file(mut fs: HostFs, handle: Handle) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let slot = host_file_slot(handle)?
+    if slot >= fs.files.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let prev = try { fs.files.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid_argument()) }
+    let .Some(open) = prev else { fail .Guest(FsResult.invalid_argument()) }
+    std.sys.Fs.close_quiet(std.os.from_raw(open.fd))
+    if open.meta.on_save_mount {
+        host_end_writer(mut fs)
+    }
+}
+
+pub fn HostFs.create_file(mut fs: HostFs, path: str, size: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    // Path result and save dirty state are fixed before the size is checked.
+    let host_path = host_mutate_path(mut fs, path)?
+    if size < 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let fd = try { std.sys.Fs.open(host_path, .CreateNew)? } catch { e => fail map_io(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    if size > 0 {
+        try { std.sys.Fs.truncate(fd, size.to_u64())? } catch { e => fail map_io(e) }
+    }
+}
+
+pub fn HostFs.delete_file(mut fs: HostFs, path: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let host_path = host_mutate_path(mut fs, path)?
+    let k = try { disk_kind(host_path)? } catch { e => fail map_io(e) }
+    match k {
+        .Missing => fail .Guest(FsResult.path_not_found()),
+        .Dir => fail .Guest(FsResult.invalid_argument()),
+        .File | .Link => try { std.sys.Fs.remove(host_path)? } catch { e => fail map_io(e) },
+    }
+}
+
+pub fn HostFs.rename_file(mut fs: HostFs, from: str, to: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let from_host = host_mutate_path(mut fs, from)?
+    let (_, to_host) = try { resolve_host_path(fs.mounts.view_of(), to)? } catch { c => fail .Guest(c) }
+    let from_label = try { mount_label(from)? } catch { c => fail .Guest(c) }
+    let to_label = try { mount_label(to)? } catch { c => fail .Guest(c) }
+    if from_label != to_label {
+        fail .Guest(FsResult.invalid_path())
+    }
+    let tk = try { disk_kind(to_host)? } catch { e => fail map_io(e) }
+    if tk != .Missing {
+        fail .Guest(FsResult.already_exists())
+    }
+    try { disk_rename_path(from_host, to_host)? } catch { e => fail map_io(e) }
+}
+
+priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.sys.Fs } fails { CallError } {
+    let fd = std.os.from_raw(raw_fd)
+    let res: Result<u64, CallError> = try { .Ok(std.sys.Fs.size(fd)?) } catch { std.sys.IoError { .. } => .Err(CallError.Host(.Storage)) }
+    let _ = std.os.into_raw(move fd)
+    match res {
+        .Ok(sz) => sz,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn raw_fd_read_some(raw_fd: i32, offset: u64, mut buffer: [u8]) -> u64 needs { std.sys.Fs } fails { CallError } {
+    let want = buffer.len()
+    if want == 0 {
+        return 0
+    }
+    let fd = std.os.from_raw(raw_fd)
+    let scratch = std.bytes.Bytes.with_capacity(want)
+    let done: u64 = 0
+    while done < want {
+        if done > std.u64.MAX - offset {
+            let _ = std.os.into_raw(move fd)
+            fail .Guest(FsResult.invalid_argument())
+        }
+        scratch.clear()
+        let got = try {
+            std.sys.Fs.read_at(fd, offset + done, want - done, mut scratch)?
+        } catch {
+            std.sys.IoError { .. } => {
+                let _ = std.os.into_raw(move fd)
+                fail .Host(.Storage)
+            }
+        }
+        if got == 0 {
+            break
+        }
+        let view = scratch.view_of()
+        for i in 0..got {
+            buffer[done + i] = view[i]
+        }
+        done += got
+    }
+    let _ = std.os.into_raw(move fd)
+    done
+}
+
+priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.sys.Fs } fails { CallError } {
+    let fd = std.os.from_raw(raw_fd)
+    let ok = try {
+        let _ = std.sys.Fs.write_at(fd, offset, data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move fd)
+    if !ok {
+        fail .Host(.Storage)
+    }
+}
+
+priv fn raw_fd_truncate(raw_fd: i32, len: u64) needs { std.sys.Fs } fails { CallError } {
+    let fd = std.os.from_raw(raw_fd)
+    let res: Result<(), CallError> = try {
+        std.sys.Fs.truncate(fd, len)?
+        .Ok(())
+    } catch {
+        e => .Err(map_io(e)),
+    }
+    let _ = std.os.into_raw(move fd)
+    if res is .Err(e) {
+        fail e
+    }
+}
+
+pub fn HostFs.read(fs: HostFs, handle: Handle, offset: i64, mut buffer: [u8]) -> u64 needs { std.sys.Fs } fails { CallError } {
+    if offset < 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let slot = host_file_slot(handle)?
+    if slot >= fs.files.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let .Some(open) = fs.files[slot] else { fail .Guest(FsResult.invalid_argument()) }
+    if !open.meta.mode.contains(OpenMode.read()) {
+        fail .Guest(FsResult.open_mode())
+    }
+    raw_fd_read_some(open.fd, offset.to_u64(), mut buffer)?
+}
+
+pub fn HostFs.write(
+    mut fs: HostFs,
+    handle: Handle,
+    offset: i64,
+    data: [u8],
+    option: WriteOption,
+) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if offset < 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let slot = host_file_slot(handle)?
+    if slot >= fs.files.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let .Some(open) = fs.files[slot] else { fail .Guest(FsResult.invalid_argument()) }
+    let len = raw_fd_size(open.fd)?
+    if !open.meta.mode.contains(OpenMode.write()) {
+        fail .Guest(FsResult.open_mode())
+    }
+    let off = offset.to_u64()
+    if data.len() > std.u64.MAX - off {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let end = off + data.len()
+    if end > len && !open.meta.mode.contains(OpenMode.append()) {
+        fail .Guest(FsResult.append_required())
+    }
+    let on_save = open.meta.on_save_mount
+    let raw_fd = open.fd
+    if on_save {
+        host_touch_save(mut fs)
+    }
+    raw_fd_write_all_at(raw_fd, off, data)?
+    if option.flush() {
+        raw_fd_sync(raw_fd)?
+    }
+}
+
+pub fn HostFs.file_size(fs: HostFs, handle: Handle) -> i64 needs { std.sys.Fs } fails { CallError } {
+    let slot = host_file_slot(handle)?
+    if slot >= fs.files.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let .Some(open) = fs.files[slot] else { fail .Guest(FsResult.invalid_argument()) }
+    let len = raw_fd_size(open.fd)?
+    if len > std.i64.MAX.to_u64() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    len.to_i64()
+}
+
+pub fn HostFs.set_file_size(mut fs: HostFs, handle: Handle, size: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if size < 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let slot = host_file_slot(handle)?
+    if slot >= fs.files.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let .Some(open) = fs.files[slot] else { fail .Guest(FsResult.invalid_argument()) }
+    if !open.meta.mode.contains(OpenMode.write()) {
+        fail .Guest(FsResult.open_mode())
+    }
+    let on_save = open.meta.on_save_mount
+    let raw_fd = open.fd
+    if on_save {
+        host_touch_save(mut fs)
+    }
+    raw_fd_truncate(raw_fd, size.to_u64())?
+}
+
+pub fn HostFs.flush_file(fs: HostFs, handle: Handle) needs { std.sys.Fs } fails { CallError } {
+    let slot = host_file_slot(handle)?
+    if slot >= fs.files.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let .Some(open) = fs.files[slot] else { fail .Guest(FsResult.invalid_argument()) }
+    if open.meta.mode.contains(OpenMode.write()) {
+        raw_fd_sync(open.fd)?
+    }
+}
+
+// --- Cache storage ---
+
+priv fn host_cache_dir(fs: HostFs, index: i32) -> str fails { CallError } {
+    let .Some(profile) = fs.profile else { fail .Host(.NoProfile) }
+    std.path.join(std.path.join(profile, "cache"), "$index")
+}
+
+priv fn parse_cache_index(name: str) -> Option<i32> {
+    if name.is_empty() {
+        return .None
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+    }
+    let parsed = try { std.text.parse_u64(name)? } catch { std.Malformed | std.Overflow => return .None }
+    if parsed > std.i32.MAX.to_u64() {
+        .None
+    } else {
+        .Some(parsed.to_i32())
+    }
+}
+
+pub fn HostFs.cache_lists(fs: HostFs) -> Vec<CacheList> {
+    let out = Vec.new<CacheList>()
+    for i in 0..fs.cache_lists.len() {
+        if fs.cache_lists[i] is .Some(c) {
+            let idxs = Vec.with_capacity<i32>(c.indexes.len())
+            for j in 0..c.indexes.len() {
+                idxs.push(c.indexes[j])
+            }
+            out.push(CacheList { indexes: idxs, next: c.next })
+        }
+    }
+    out
+}
+
+/// The size and journal arguments are accepted and not enforced.
+pub fn HostFs.create_cache(mut fs: HostFs, index: i32, size: i64, journal: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    if index < 0 || size < 0 || journal < 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    host_storage_init(mut fs)?
+    let dir = host_cache_dir(fs, index)?
+    try { std.sys.Fs.create_dir(dir)? } catch { e => fail map_io(e) }
+}
+
+pub fn HostFs.delete_cache(mut fs: HostFs, index: i32) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    host_storage_init(mut fs)?
+    let dir = host_cache_dir(fs, index)?
+    try { disk_remove_tree(dir)? } catch { std.sys.IoError { .. } => fail .Guest(FsResult.target_not_found()) }
+}
+
+pub fn HostFs.mount_cache(mut fs: HostFs, name: str, index: i32) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    let parsed = parse_mount_name(name)?
+    host_storage_init(mut fs)?
+    let root = host_cache_dir(fs, index)?
+    let k = try { disk_kind(root)? } catch { e => fail map_io(e) }
+    if k != .Dir {
+        fail .Guest(FsResult.target_not_found())
+    }
+    host_add_mount(mut fs, move parsed, .Cache, root)?
+}
+
+pub fn HostFs.open_cache_list(mut fs: HostFs) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+    host_storage_init(mut fs)?
+    let .Some(profile) = fs.profile else { fail .Host(.NoProfile) }
+    let root = std.path.join(profile, "cache")
+    let listed = try { disk_list_dir(root)? } catch { e => fail map_io(e) }
+    let indexes = Vec.new<i32>()
+    for i in 0..listed.len() {
+        let item = listed[i]
+        if item.kind != .Dir {
+            continue
+        }
+        if parse_cache_index(item.name) is .Some(idx) && indexes.len() < CACHE_LIST_CAP {
+            indexes.push(idx)
+        }
+    }
+    let slot: Option<u64> = .None
+    for i in 0..fs.cache_lists.len() {
+        if fs.cache_lists[i].is_none() {
+            slot = .Some(i)
+            break
+        }
+    }
+    let place = match slot {
+        .Some(s) => s,
+        .None => {
+            fs.cache_lists.push(.None)
+            fs.cache_lists.len() - 1
+        }
+    }
+    let _ = try {
+        fs.cache_lists.replace(place, .Some(CacheList { indexes: indexes, next: 0 }))?
+    } catch {
+        NotFound => fail .Host(.HandleTableFull),
+    }
+    place + 1
+}
+
+pub fn HostFs.read_cache_list(mut fs: HostFs, handle: u64, max: i32) -> Vec<CacheStorageInfo> fails { CallError } {
+    if max < 0 || handle == 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let slot = handle - 1
+    if slot >= fs.cache_lists.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let prev = try { fs.cache_lists.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid_argument()) }
+    let .Some(list) = prev else { fail .Guest(FsResult.invalid_argument()) }
+    let out = Vec.new<CacheStorageInfo>()
+    let cap = max.to_u64()
+    while out.len() < cap && list.next < list.indexes.len() {
+        let idx = list.indexes[list.next]
+        list.next += 1
+        out.push(CacheStorageInfo.new(idx))
+    }
+    let _ = try {
+        fs.cache_lists.replace(slot, .Some(list))?
+    } catch {
+        NotFound => fail .Guest(FsResult.invalid_argument()),
+    }
+    out
+}
+
+pub fn HostFs.close_cache_list(mut fs: HostFs, handle: u64) fails { CallError } {
+    if handle == 0 {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let slot = handle - 1
+    if slot >= fs.cache_lists.len() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+    let prev = try { fs.cache_lists.replace(slot, .None)? } catch { NotFound => fail .Guest(FsResult.invalid_argument()) }
+    if prev.is_none() {
+        fail .Guest(FsResult.invalid_argument())
+    }
+}
+
+/// Close all open host file descriptors cleanly.
+pub fn HostFs.close_all(mut fs: HostFs) needs { std.sys.Fs } {
+    for i in 0..fs.files.len() {
+        let prev = try { fs.files.replace(i, .None)? } catch { NotFound => .None }
+        if prev is .Some(open) {
+            std.sys.Fs.close_quiet(std.os.from_raw(open.fd))
+        }
+    }
+    fs.directories.clear()
+    fs.cache_lists.clear()
+}

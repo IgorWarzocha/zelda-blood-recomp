@@ -1,0 +1,569 @@
+namespace fs
+
+// RomFS load errors, options, overlay manifests (`manifest.tsv`),
+// and prepared RomFS `index.json` parsing via `std.json.Pull`.
+
+pub const PREPARED_INDEX_LIMIT: u64 = 64 * 1024 * 1024
+pub const OVERLAY_MANIFEST_LIMIT: u64 = 16 * 1024 * 1024
+
+/// Why a RomFS image could not be loaded.
+@derive(Copy, Eq)
+pub enum LoadError {
+    IndexSize,
+    IndexFormat,
+    IndexLayout,
+    ImageMissing,
+    ImageSize,
+    Manifest,
+    OverlayPath,
+    OverlayMissing,
+    OverlaySize,
+    OverlayDigest,
+    OverlayDuplicate,
+    OverlayAdded,
+    /// `index.json` is missing or unreadable.
+    PreparedMissing,
+    /// `index.json` is not a verified file list for the image.
+    PreparedManifest,
+}
+
+pub fn LoadError.message(err: LoadError) -> str {
+    match err {
+        .IndexSize => "RomFS index has an unexpected size",
+        .IndexFormat => "RomFS index format is not TOTKRFS1",
+        .IndexLayout => "RomFS index layout is inconsistent",
+        .ImageMissing => "RomFS image is missing",
+        .ImageSize => "RomFS image size does not match the index",
+        .Manifest => "RomFS overlay manifest is unreadable",
+        .OverlayPath => "RomFS overlay path is not relative",
+        .OverlayMissing => "RomFS overlay names a file the index lacks",
+        .OverlaySize => "RomFS overlay size does not match its manifest",
+        .OverlayDigest => "RomFS overlay digest does not match its manifest",
+        .OverlayDuplicate => "RomFS overlays replace the same file",
+        .OverlayAdded => "RomFS overlay adds a path the index already has",
+        .PreparedMissing => "prepared RomFS index.json is missing",
+        .PreparedManifest => "prepared RomFS index.json is not a verified file list",
+    }
+}
+
+impl std.Show for LoadError {
+    fn show(err: LoadError, mut s: str) {
+        s.push(err.message())
+    }
+}
+
+@derive(Copy, Eq)
+pub struct IndexExpectation {
+    pub file_count: u64
+    pub image_size: u64
+}
+
+/// Where patch overlays come from. `Unset` looks beside the index directory.
+@derive(Eq)
+pub enum Patches {
+    Unset,
+    Disabled,
+    Dir(str),
+}
+
+pub struct LoadOptions {
+    pub index: Vec<u8>
+    pub image: str
+    pub expected: IndexExpectation
+    pub index_dir: Option<str>
+    pub patches: Patches
+    pub mods: Option<str>
+    pub wide: Option<(u32, u32)>
+    pub want_xbox: bool
+}
+
+pub fn LoadOptions.image_only(move index: Vec<u8>, image: str, expected: IndexExpectation) -> LoadOptions {
+    LoadOptions {
+        index: move index,
+        image: image.clone(),
+        expected: expected,
+        index_dir: .None,
+        patches: .Disabled,
+        mods: .None,
+        wide: .None,
+        want_xbox: false,
+    }
+}
+
+/// Identity recorded for an overlay file at load. `pad` keeps the record 40 bytes.
+@repr(C) @derive(Copy, Eq)
+pub struct FileIdentity {
+    pub volume: u32
+    pub pad: u32
+    pub file_id: u64
+    pub size: u64
+    pub write_time: u64
+    pub create_time: u64
+}
+
+/// A file served in place of an index row, or appended after the index.
+@derive(Eq)
+pub struct Overlay {
+    pub index: u64
+    pub size: u64
+    pub romfs_path: str
+    pub host_path: str
+    pub identity: FileIdentity
+    pub digest: [u8; 32]
+    pub added: bool
+}
+
+pub struct OverlayDraft {
+    pub index: u64
+    pub size: u64
+    pub romfs_path: str
+    pub host_path: str
+    pub identity: FileIdentity
+    pub digest: [u8; 32]
+    pub added: bool
+}
+
+pub fn to_file_identity(id: DiskId) -> FileIdentity {
+    FileIdentity {
+        volume: id.volume,
+        pad: 0,
+        file_id: id.file_id,
+        size: id.size,
+        write_time: id.write_time,
+        create_time: id.create_time,
+    }
+}
+
+pub fn same_file_identity(disk_id: DiskId, id: FileIdentity) -> bool {
+    disk_id.volume == id.volume
+        && disk_id.file_id == id.file_id
+        && disk_id.size == id.size
+        && disk_id.write_time == id.write_time
+        && disk_id.create_time == id.create_time
+}
+
+pub fn digests_equal(a: [u8; 32], b: [u8; 32]) -> bool {
+    for i in 0..32 {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn overlay_slot(overlays: [Overlay], index: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = overlays.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if overlays[mid].index < index {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo < overlays.len() && overlays[lo].index == index {
+        .Some(lo)
+    } else {
+        .None
+    }
+}
+
+pub fn lower_added(added: [str], name: str) -> u64 {
+    let lo: u64 = 0
+    let hi = added.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if std.text.cmp(added[mid], name) == .Less {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pub fn find_added(added: [str], name: str) -> Option<u64> {
+    let idx = lower_added(added, name)
+    if idx < added.len() && added[idx] == name {
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+pub fn finish_overlays(
+    move drafts: Vec<OverlayDraft>,
+    file_count: u64,
+) -> (Vec<Overlay>, Vec<str>) fails { LoadError } {
+    let added_indices = Vec.new<u64>()
+    for i in 0..drafts.len() {
+        if drafts[i].added {
+            added_indices.push(i)
+        }
+    }
+    added_indices.sort_by { l, r => std.text.cmp(drafts[l].romfs_path, drafts[r].romfs_path) }
+    if added_indices.len() >= 2 {
+        for i in 0..(added_indices.len() - 1) {
+            if drafts[added_indices[i]].romfs_path == drafts[added_indices[i + 1]].romfs_path {
+                fail .OverlayDuplicate
+            }
+        }
+    }
+    for order in 0..added_indices.len() {
+        let idx = added_indices[order]
+        let old = drafts[idx]
+        let _ = try {
+            drafts.replace(idx, OverlayDraft {
+                index: file_count + order,
+                size: old.size,
+                romfs_path: old.romfs_path.clone(),
+                host_path: old.host_path.clone(),
+                identity: old.identity,
+                digest: old.digest,
+                added: old.added,
+            })?
+        } catch {
+            NotFound => fail .IndexLayout,
+        }
+    }
+    drafts.sort_by { l, r =>
+        if l.index < r.index { .Less } else if l.index > r.index { .Greater } else { .Equal }
+    }
+    if drafts.len() >= 2 {
+        for i in 0..(drafts.len() - 1) {
+            if drafts[i].index == drafts[i + 1].index {
+                fail .OverlayDuplicate
+            }
+        }
+    }
+    let overlays = Vec.with_capacity<Overlay>(drafts.len())
+    let added_paths = Vec.new<str>()
+    for i in 0..drafts.len() {
+        let d = drafts[i]
+        if d.added {
+            added_paths.push(d.romfs_path.clone())
+        }
+        overlays.push(Overlay {
+            index: d.index,
+            size: d.size,
+            romfs_path: d.romfs_path.clone(),
+            host_path: d.host_path.clone(),
+            identity: d.identity,
+            digest: d.digest,
+            added: d.added,
+        })
+    }
+    (overlays, added_paths)
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else {
+        .None
+    }
+}
+
+/// Overlay digests use lowercase `%[0-9a-f]` only.
+pub fn parse_hex_digest(text: str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return .None
+    }
+    let out = [0u8; 32]
+    for i in 0..32 {
+        let .Some(hi) = hex_nibble(text.byte(i * 2)) else { return .None }
+        let .Some(lo) = hex_nibble(text.byte(i * 2 + 1)) else { return .None }
+        out[i] = (hi << 4) | lo
+    }
+    .Some(out)
+}
+
+priv fn parse_manifest_size(text: str) -> u64 fails { LoadError } {
+    if text.is_empty() {
+        fail .Manifest
+    }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' {
+            fail .Manifest
+        }
+    }
+    try { std.text.parse_u64(text)? } catch { std.Malformed | std.Overflow => fail .Manifest }
+}
+
+priv fn parse_manifest_line(
+    line: str,
+    dir: str,
+    index: ImageIndex,
+) -> OverlayDraft needs { std.sys.Fs } fails { LoadError } {
+    let parts = line.split("\t")
+    if parts.len() < 4 {
+        fail .Manifest
+    }
+    if parts.len() > 4 {
+        fail .OverlayPath
+    }
+    let name = parts[0]
+    let size_text = parts[1]
+    let sha_text = parts[2]
+    let orig_text = parts[3]
+    if name.len() > 4095 || !relative_ok(name) {
+        fail .OverlayPath
+    }
+    let size = parse_manifest_size(size_text)?
+    let .Some(digest) = parse_hex_digest(sha_text) else { fail .Manifest }
+    let added = orig_text == "-"
+    let found = index.find(name)
+    if added && found.is_some() {
+        fail .OverlayAdded
+    }
+    if !added && found.is_none() {
+        fail .OverlayMissing
+    }
+    let host = std.path.join(dir, name)
+    let fd = try { std.sys.Fs.open(host, .Read)? } catch { std.sys.IoError { .. } => fail .OverlayMissing }
+    defer std.sys.Fs.close_quiet(move fd)
+    let id = try { disk_identity(fd)? } catch { std.sys.IoError { .. } => fail .OverlaySize }
+    if id.size != size {
+        fail .OverlaySize
+    }
+    let got = try { disk_hash_fd(fd, 0, size)? } catch { std.sys.IoError { .. } => fail .OverlayDigest }
+    if !digests_equal(got, digest) {
+        fail .OverlayDigest
+    }
+    OverlayDraft {
+        index: match found { .Some(v) => v, .None => std.u64.MAX },
+        size: size,
+        romfs_path: name.clone(),
+        host_path: host,
+        identity: to_file_identity(id),
+        digest: digest,
+        added: added,
+    }
+}
+
+priv fn read_manifest_tsv(dir: str) -> Option<str> needs { std.sys.Fs } fails { LoadError } {
+    let path = std.path.join(dir, "manifest.tsv")
+    let raw: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        std.sys.IoError { .. } => fail .Manifest,
+    }
+    let .Some(bytes) = raw else { return .None }
+    if bytes.len() > OVERLAY_MANIFEST_LIMIT {
+        fail .Manifest
+    }
+    let text = try { bytes.into_str()? } catch { std.Malformed => fail .Manifest }
+    .Some(text)
+}
+
+priv fn parse_manifest_tsv(
+    text: str,
+    dir: str,
+    index: ImageIndex,
+) -> Vec<OverlayDraft> needs { std.sys.Fs } fails { LoadError } {
+    let drafts = Vec.new<OverlayDraft>()
+    let n = text.len()
+    let start: u64 = 0
+    while start < n {
+        let end = start
+        while end < n && text.byte(end) != '\n' {
+            end += 1
+        }
+        let line_end = end
+        while line_end > start && (text.byte(line_end - 1) == '\r' || text.byte(line_end - 1) == '\n') {
+            line_end -= 1
+        }
+        let line = text[start..line_end].clone()
+        if !line.is_empty() && line.byte(0) != '#' {
+            drafts.push(parse_manifest_line(line, dir, index)?)
+        }
+        start = if end < n { end + 1 } else { n }
+    }
+    drafts
+}
+
+pub fn apply_manifest(
+    dir: str,
+    optional: bool,
+    index: ImageIndex,
+    mut out: Vec<OverlayDraft>,
+) -> bool needs { std.sys.Fs } fails { LoadError } {
+    let maybe_text = try {
+        read_manifest_tsv(dir)?
+    } catch {
+        e => {
+            if optional { return false }
+            fail e
+        }
+    }
+    let .Some(text) = maybe_text else { return true }
+    let drafts = try {
+        parse_manifest_tsv(text, dir, index)?
+    } catch {
+        e => {
+            if optional { return false }
+            fail e
+        }
+    }
+    for i in 0..drafts.len() {
+        let d = drafts[i]
+        out.push(OverlayDraft {
+            index: d.index,
+            size: d.size,
+            romfs_path: d.romfs_path.clone(),
+            host_path: d.host_path.clone(),
+            identity: d.identity,
+            digest: d.digest,
+            added: d.added,
+        })
+    }
+    true
+}
+
+pub struct ManifestFileRow {
+    pub path: str
+    pub offset: u64
+    pub size: u64
+}
+
+pub struct ListedManifest {
+    pub image_size: u64
+    pub files: Vec<ManifestFileRow>
+}
+
+priv fn parse_file_row(mut pull: std.json.Pull, mut scratch: std.bytes.Bytes) -> ManifestFileRow fails { LoadError } {
+    let path: Option<str> = .None
+    let offset: Option<u64> = .None
+    let size: Option<u64> = .None
+    try {
+        pull.enter_object()?
+        loop {
+            scratch.clear()
+            let .Some(key) = pull.next_field_key_bytes(mut scratch)? else { break }
+            if std.json.key_eq(key, "path") {
+                path = .Some(pull.read_str()?)
+            } else if std.json.key_eq(key, "offset") {
+                offset = .Some(pull.read_u64()?)
+            } else if std.json.key_eq(key, "size") {
+                size = .Some(pull.read_u64()?)
+            } else {
+                pull.skip_value()?
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail .PreparedManifest,
+    }
+    let .Some(p) = path else { fail .PreparedManifest }
+    let .Some(off) = offset else { fail .PreparedManifest }
+    let .Some(sz) = size else { fail .PreparedManifest }
+    ManifestFileRow { path: p, offset: off, size: sz }
+}
+
+priv fn parse_listed_json(raw: [u8]) -> ListedManifest fails { LoadError } {
+    let pull = std.json.Pull.new(raw)
+    let scratch = std.bytes.Bytes.with_capacity(64)
+    let passed = false
+    let image_size: Option<u64> = .None
+    let files: Option<Vec<ManifestFileRow>> = .None
+    try {
+        pull.enter_object()?
+        loop {
+            scratch.clear()
+            let .Some(key) = pull.next_field_key_bytes(mut scratch)? else { break }
+            if std.json.key_eq(key, "status") {
+                let st = pull.read_str()?
+                passed = st == "pass"
+            } else if std.json.key_eq(key, "romfs_size") {
+                image_size = .Some(pull.read_u64()?)
+            } else if std.json.key_eq(key, "files") {
+                pull.enter_array()?
+                let rows = Vec.new<ManifestFileRow>()
+                loop {
+                    let .Some(_) = pull.next_elem_kind()? else { break }
+                    rows.push(parse_file_row(mut pull, mut scratch)?)
+                }
+                files = .Some(rows)
+            } else {
+                pull.skip_value()?
+            }
+        }
+        if !pull.at_end() {
+            let _ = pull.peek_kind()?
+        }
+    } catch {
+        std.json.Bad { .. } => fail .PreparedManifest,
+        LoadError.PreparedManifest => fail .PreparedManifest,
+        e => fail e,
+    }
+    if !passed {
+        fail .PreparedManifest
+    }
+    let .Some(sz) = image_size else { fail .PreparedManifest }
+    let .Some(rows) = files else { fail .PreparedManifest }
+    ListedManifest { image_size: sz, files: rows }
+}
+
+/// Read prepared RomFS `index.json`. Known keys keep their last value; other keys are skipped.
+pub fn read_prepared_manifest(path: str) -> ListedManifest needs { std.sys.Fs } fails { LoadError } {
+    let os_path = std.path.OsPath.from_str(path)
+    let st = try { std.sys.Fs.stat_follow_os(os_path)? } catch { std.sys.IoError { .. } => fail .PreparedMissing }
+    if st.kind != .File || st.len == 0 || st.len > PREPARED_INDEX_LIMIT {
+        fail .PreparedMissing
+    }
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail .PreparedMissing }
+    parse_listed_json(raw.view_of())?
+}
+
+priv fn str_bytes_has_bad_prepared_char(s: str) -> bool {
+    if s.is_empty() || s.byte(0) == '/' {
+        return true
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' || b == 0 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn encode_prepared_index(move listed: ListedManifest) -> Vec<u8> fails { LoadError } {
+    let files = listed.files
+    files.sort_by { l, r => std.text.cmp(l.path, r.path) }
+    let names_total: u64 = 0
+    for i in 0..files.len() {
+        let row = files[i]
+        if str_bytes_has_bad_prepared_char(row.path) {
+            fail .PreparedManifest
+        }
+        if i > 0 && std.text.cmp(files[i - 1].path, row.path) != .Less {
+            fail .PreparedManifest
+        }
+        if row.size > listed.image_size || row.offset > listed.image_size - row.size {
+            fail .PreparedManifest
+        }
+        let add = row.path.len() + 1
+        if add > std.u32.MAX.to_u64() - names_total {
+            fail .PreparedManifest
+        }
+        names_total += add
+    }
+    if files.is_empty() {
+        fail .PreparedManifest
+    }
+    let raw_rows = Vec.with_capacity<RawIndexEntry>(files.len())
+    for i in 0..files.len() {
+        let row = files[i]
+        raw_rows.push(RawIndexEntry {
+            name: std.bytes.of_str(row.path),
+            offset: row.offset,
+            size: row.size,
+        })
+    }
+    encode_index(raw_rows.view_of())
+}

@@ -1,0 +1,124 @@
+namespace fs
+
+// Guest open and directory modes (`nn::fs`).
+
+pub const OPEN_MODE_READ_BITS: u32 = 1
+pub const OPEN_MODE_WRITE_BITS: u32 = 2
+pub const OPEN_MODE_APPEND_BITS: u32 = 4
+
+/// `nn::fs::OpenMode`. Bits outside read, write, and append are rejected.
+@derive(Copy, Eq)
+pub struct OpenMode {
+    pub raw: u32
+}
+
+pub fn OpenMode.read() -> OpenMode {
+    OpenMode { raw: OPEN_MODE_READ_BITS }
+}
+
+pub fn OpenMode.write() -> OpenMode {
+    OpenMode { raw: OPEN_MODE_WRITE_BITS }
+}
+
+pub fn OpenMode.append() -> OpenMode {
+    OpenMode { raw: OPEN_MODE_APPEND_BITS }
+}
+
+pub fn OpenMode.from_bits(bits: u32) -> Option<OpenMode> {
+    if (bits & (OPEN_MODE_READ_BITS | OPEN_MODE_WRITE_BITS)) == 0 || (bits & ~7u32) != 0 {
+        .None
+    } else {
+        .Some(OpenMode { raw: bits })
+    }
+}
+
+pub fn OpenMode.bits(mode: OpenMode) -> u32 {
+    mode.raw
+}
+
+pub fn OpenMode.contains(mode: OpenMode, other: OpenMode) -> bool {
+    (mode.raw & other.raw) == other.raw
+}
+
+/// RomFS accepts this and no other mode.
+pub fn OpenMode.is_read_only(mode: OpenMode) -> bool {
+    mode.raw == OPEN_MODE_READ_BITS
+}
+
+pub const DIR_MODE_DIRECTORIES: u32 = 1
+pub const DIR_MODE_FILES: u32 = 2
+pub const DIR_MODE_NO_FILE_SIZE: u32 = 0x8000_0000
+
+/// `nn::fs::OpenDirectoryMode`, including the host `FS_DIR_NO_FILE_SIZE` flag.
+@derive(Copy, Eq)
+pub struct DirectoryMode {
+    pub raw: u32
+}
+
+pub fn DirectoryMode.from_bits(mode: u32) -> Option<DirectoryMode> {
+    if (mode & 3u32) != 0 && (mode & ~(3u32 | DIR_MODE_NO_FILE_SIZE)) == 0 {
+        .Some(DirectoryMode { raw: mode })
+    } else {
+        .None
+    }
+}
+
+pub fn DirectoryMode.bits(mode: DirectoryMode) -> u32 {
+    mode.raw
+}
+
+pub fn DirectoryMode.lists_directories(mode: DirectoryMode) -> bool {
+    (mode.raw & DIR_MODE_DIRECTORIES) != 0
+}
+
+pub fn DirectoryMode.lists_files(mode: DirectoryMode) -> bool {
+    (mode.raw & DIR_MODE_FILES) != 0
+}
+
+pub fn DirectoryMode.omits_file_size(mode: DirectoryMode) -> bool {
+    (mode.raw & DIR_MODE_NO_FILE_SIZE) != 0
+}
+
+/// `nn::fs::DirectoryEntryType`.
+@derive(Copy, Eq)
+pub enum EntryKind {
+    Directory,
+    File,
+}
+
+pub fn EntryKind.as_i8(kind: EntryKind) -> i8 {
+    match kind {
+        .Directory => 0,
+        .File => 1,
+    }
+}
+
+pub fn EntryKind.from_i8(raw: i8) -> EntryKind {
+    if raw == 0 { .Directory } else { .File }
+}
+
+/// Guest `nn::fs::WriteOption`. Bit 0 (`Flush`) asks for a durable write.
+@derive(Copy, Eq)
+pub struct WriteOption {
+    pub raw: i32
+}
+
+pub fn WriteOption.none() -> WriteOption {
+    WriteOption { raw: 0 }
+}
+
+pub fn WriteOption.flush_opt() -> WriteOption {
+    WriteOption { raw: 1 }
+}
+
+pub fn WriteOption.from_bits(bits: i32) -> WriteOption {
+    WriteOption { raw: bits }
+}
+
+pub fn WriteOption.bits(opt: WriteOption) -> i32 {
+    opt.raw
+}
+
+pub fn WriteOption.flush(opt: WriteOption) -> bool {
+    (opt.raw & 1i32) != 0
+}

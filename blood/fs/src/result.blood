@@ -1,0 +1,137 @@
+namespace fs
+
+// Guest `nn::fs` results and host failures that the guest runtime would abort on.
+
+pub const FS_SUCCESS: u32 = 0
+pub const FS_PATH_NOT_FOUND: u32 = 0x202
+pub const FS_ALREADY_EXISTS: u32 = 0x402
+pub const FS_NOT_EMPTY: u32 = 0x1002
+/// RomFS open with any mode other than read.
+pub const FS_UNSUPPORTED_OPEN: u32 = 0x6402
+/// RomFS rejected a handle, offset, or argument.
+pub const FS_INVALID: u32 = 0xe402
+pub const FS_TARGET_NOT_FOUND: u32 = 0x7d402
+pub const FS_INVALID_ARGUMENT: u32 = 0x2ee202
+pub const FS_INVALID_PATH: u32 = 0x2ee602
+pub const FS_OPEN_MODE: u32 = 0x307402
+pub const FS_APPEND_REQUIRED: u32 = 0x2f5e02
+
+/// Guest `nn::fs` result. Zero is success. Unknown codes stay intact.
+@derive(Copy, Eq)
+pub struct FsResult {
+    pub raw: u32
+}
+
+pub fn FsResult.from_code(code: u32) -> FsResult {
+    FsResult { raw: code }
+}
+
+pub fn FsResult.code(res: FsResult) -> u32 {
+    res.raw
+}
+
+pub fn FsResult.is_success(res: FsResult) -> bool {
+    res.raw == 0
+}
+
+pub fn FsResult.success() -> FsResult { FsResult { raw: FS_SUCCESS } }
+pub fn FsResult.path_not_found() -> FsResult { FsResult { raw: FS_PATH_NOT_FOUND } }
+pub fn FsResult.already_exists() -> FsResult { FsResult { raw: FS_ALREADY_EXISTS } }
+pub fn FsResult.not_empty() -> FsResult { FsResult { raw: FS_NOT_EMPTY } }
+pub fn FsResult.unsupported_open() -> FsResult { FsResult { raw: FS_UNSUPPORTED_OPEN } }
+pub fn FsResult.invalid() -> FsResult { FsResult { raw: FS_INVALID } }
+pub fn FsResult.target_not_found() -> FsResult { FsResult { raw: FS_TARGET_NOT_FOUND } }
+pub fn FsResult.invalid_argument() -> FsResult { FsResult { raw: FS_INVALID_ARGUMENT } }
+pub fn FsResult.invalid_path() -> FsResult { FsResult { raw: FS_INVALID_PATH } }
+pub fn FsResult.open_mode() -> FsResult { FsResult { raw: FS_OPEN_MODE } }
+pub fn FsResult.append_required() -> FsResult { FsResult { raw: FS_APPEND_REQUIRED } }
+
+/// Why a host operation stopped outside the guest result codes.
+@derive(Copy, Eq)
+pub enum HostFault {
+    NoProfile,
+    NoAccount,
+    Storage,
+    MountTableFull,
+    HandleTableFull,
+    Romfs,
+    OverlayChanged,
+    SaveJournal,
+}
+
+pub fn HostFault.message(fault: HostFault) -> str {
+    match fault {
+        .NoProfile => "profile directory is not set",
+        .NoAccount => "local account is not set",
+        .Storage => "profile storage could not be prepared",
+        .MountTableFull => "mount table is full",
+        .HandleTableFull => "handle table is full",
+        .Romfs => "RomFS image is not loaded",
+        .OverlayChanged => "RomFS overlay changed after the load check",
+        .SaveJournal => "save journal could not be updated",
+    }
+}
+
+impl std.Show for HostFault {
+    fn show(fault: HostFault, mut s: str) {
+        s.push(fault.message())
+    }
+}
+
+/// Failure of one `nn::fs` call.
+@derive(Copy, Eq)
+pub enum CallError {
+    Guest(FsResult),
+    Host(HostFault),
+}
+
+priv fn push_hex_u32(mut out: std.bytes.Bytes, value: u32) {
+    let hex = b"0123456789abcdef"
+    let started = false
+    for i in 0..8 {
+        let shift = (7 - i).to_u32() * 4
+        let nibble = ((value >> shift) & 0xfu32).to_u64()
+        if nibble != 0 || started || i == 7 {
+            started = true
+            out.push_byte(hex[nibble])
+        }
+    }
+}
+
+impl std.Show for CallError {
+    fn show(err: CallError, mut s: str) {
+        match err {
+            .Guest(result) => {
+                let buf = std.bytes.Bytes.with_capacity(24)
+                buf.push_str("nn::fs 0x")
+                push_hex_u32(mut buf, result.raw)
+                s.push(buf.to_str() ?? "nn::fs")
+            }
+            .Host(fault) => {
+                s.push("host filesystem ")
+                s.push(fault.message())
+            }
+        }
+    }
+}
+
+pub fn map_io(err: std.sys.IoError) -> CallError {
+    let guest = match err.kind {
+        .NotFound => FsResult.path_not_found(),
+        .Exists => FsResult.already_exists(),
+        .NotEmpty => FsResult.not_empty(),
+        .Other { code } => {
+            if code == 2 {
+                FsResult.path_not_found()
+            } else if code == 17 {
+                FsResult.already_exists()
+            } else if code == 39 {
+                FsResult.not_empty()
+            } else {
+                FsResult.invalid_argument()
+            }
+        }
+        _ => FsResult.invalid_argument(),
+    }
+    .Guest(guest)
+}
