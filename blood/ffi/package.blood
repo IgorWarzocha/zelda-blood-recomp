@@ -8,7 +8,8 @@ Package {
         Dep { name: "memory_regions", source: .Path { path: "../memory_regions" } },
         Dep { name: "tiling", source: .Path { path: "../tiling" } },
         Dep { name: "rt_module", source: .Path { path: "../rt_module" } },
-        Dep { name: "cfg", source: .Path { path: "../cfg" } }
+        Dep { name: "cfg", source: .Path { path: "../cfg" } },
+        Dep { name: "cpu_crypto", source: .Path { path: "../cpu_crypto" } }
     ]
     ffi: Ffi {
         symbols: [

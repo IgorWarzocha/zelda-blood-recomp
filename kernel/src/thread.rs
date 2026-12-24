@@ -5,7 +5,6 @@ use crate::handle::{Handle, HandleObject};
 use crate::id::{AffinityMask, Fault, FiberId, KernelError, Priority, ThreadId};
 use crate::phase::{After, Phase, Ready};
 use crate::syncwait::SyncWait;
-use platform::fast_hash::FastHashMap;
 
 /// Host stack reserved for each guest thread.
 pub const HOST_STACK_BYTES: u64 = 256 << 20;
@@ -168,10 +167,12 @@ pub struct GuestThread {
     pub(crate) sw_last: u64,
 }
 
+const EMPTY_SLOT: u32 = u32::MAX;
+
 #[derive(Clone, Debug)]
 pub struct ThreadSet {
     pub threads: Vec<GuestThread>,
-    indices: FastHashMap<ThreadId, usize>,
+    slots: Vec<u32>,
     pub next_id: ThreadId,
     pub created: u64,
     pub main: Option<ThreadId>,
@@ -182,7 +183,7 @@ impl ThreadSet {
     pub fn new() -> Self {
         Self {
             threads: Vec::new(),
-            indices: FastHashMap::default(),
+            slots: Vec::new(),
             next_id: ThreadId::from_raw(crate::id::FIRST_THREAD_ID),
             created: 0,
             main: None,
@@ -199,43 +200,49 @@ impl ThreadSet {
         self.threads.get_mut(index)
     }
 
-    fn index_of(&self, id: ThreadId) -> Option<usize> {
-        // IDs follow append order until reaping shifts records. Validate the
-        // direct slot; reaped/shifted records use their maintained live index.
-        if let Some(index) = id
-            .raw()
+    #[inline]
+    fn slot_offset(id: ThreadId) -> Option<usize> {
+        id.raw()
             .checked_sub(crate::id::FIRST_THREAD_ID)
-            .and_then(|index| usize::try_from(index).ok())
-        {
-            if self
-                .threads
-                .get(index)
-                .is_some_and(|thread| thread.id == id)
-            {
-                return Some(index);
-            }
-        }
-        self.indices.get(&id).copied()
+            .and_then(|off| usize::try_from(off).ok())
+    }
+
+    #[inline]
+    fn index_of(&self, id: ThreadId) -> Option<usize> {
+        let off = Self::slot_offset(id)?;
+        let slot = *self.slots.get(off)?;
+        (slot != EMPTY_SLOT).then_some(slot as usize)
     }
 
     pub(crate) fn insert(&mut self, thread: GuestThread) {
-        assert!(
-            self.indices.insert(thread.id, self.threads.len()).is_none(),
-            "duplicate guest thread id"
-        );
+        let off = Self::slot_offset(thread.id).expect("guest thread id below base");
+        if off >= self.slots.len() {
+            self.slots.resize(off + 1, EMPTY_SLOT);
+        }
+        assert!(self.slots[off] == EMPTY_SLOT, "duplicate guest thread id");
+        self.slots[off] = self.threads.len() as u32;
         self.created += 1;
         self.threads.push(thread);
     }
 
     pub(crate) fn remove(&mut self, id: ThreadId) {
-        let Some(index) = self.indices.remove(&id) else {
+        let Some(off) = Self::slot_offset(id) else {
             return;
         };
+        let Some(slot) = self.slots.get_mut(off) else {
+            return;
+        };
+        if *slot == EMPTY_SLOT {
+            return;
+        }
+        let index = *slot as usize;
+        *slot = EMPTY_SLOT;
         self.threads.remove(index);
         // Keep original iteration order: donation observation and waiter
         // processing must not be reordered by a teardown-time swap_remove.
         for (offset, thread) in self.threads[index..].iter().enumerate() {
-            *self.indices.get_mut(&thread.id).expect("live thread index") = index + offset;
+            let t_off = Self::slot_offset(thread.id).expect("live thread id");
+            self.slots[t_off] = (index + offset) as u32;
         }
     }
 }

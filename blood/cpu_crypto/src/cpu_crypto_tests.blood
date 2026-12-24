@@ -1,0 +1,37 @@
+namespace cpu_crypto
+
+test "crc32 and crc32c match IEEE and Castagnoli vectors" {
+    // IEEE CRC32("123456789") == 0xCBF43926
+    let acc: u32 = 0xffffffffu32
+    acc = crc32(acc, 0x3837363534333231u64, 8i32)
+    acc = crc32(acc, 0x39u64, 1i32)
+    assert((acc ^ 0xffffffffu32) == 0xcbf43926u32)
+
+    // Castagnoli CRC32C("123456789") == 0xE3069283
+    let cacc: u32 = 0xffffffffu32
+    cacc = crc32c(cacc, 0x3837363534333231u64, 8i32)
+    cacc = crc32c(cacc, 0x39u64, 1i32)
+    assert((cacc ^ 0xffffffffu32) == 0xe3069283u32)
+}
+
+test "aes mixcolumns and inverse roundtrip" {
+    let mc_lo: u64 = 0u64
+    let mc_hi: u64 = 0u64
+    let rt_lo: u64 = 0u64
+    let rt_hi: u64 = 0u64
+    aes(2i32, 0u64, 0u64, 0x0102030405060708u64, 0x1112131415161718u64, mut mc_lo, mut mc_hi)
+    aes(3i32, 0u64, 0u64, mc_lo, mc_hi, mut rt_lo, mut rt_hi)
+    assert(rt_lo == 0x0102030405060708u64)
+    assert(rt_hi == 0x1112131415161718u64)
+}
+
+test "sha1 and sha256 helpers execute cleanly" {
+    let olo: u64 = 0u64
+    let ohi: u64 = 0u64
+    sha1hash(0i32, 0xefcdab8967452301u64, 0x1032547698badcfeu64, 0xc3d2e1f0u32, 0u64, 0u64, mut olo, mut ohi)
+    assert(olo != 0u64 || ohi != 0u64)
+    sha256hash(1u32, 0xbb67ae856a09e667u64, 0xa54ff53a3c6ef372u64, 0x9b05688c510e527fu64, 0x5be0cd191f83d9abu64, 0u64, 0u64, mut olo, mut ohi)
+    assert(olo != 0u64 || ohi != 0u64)
+    sha_misc(4i32, 0u64, 0u64, 1u64, 0u64, 0u64, 0u64, mut olo, mut ohi)
+    assert(olo == (1u64 << 30u64) && ohi == 0u64)
+}

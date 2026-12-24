@@ -7,3 +7,4 @@ publish = false
 description = "Guest CPU core types for the Zelda recompilation."
 
 [dependencies]
+blood-ffi = { path = "../blood-ffi" }

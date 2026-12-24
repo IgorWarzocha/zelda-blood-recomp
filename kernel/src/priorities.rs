@@ -1,12 +1,12 @@
 //! Direct lock donations observed once for one scheduling decision.
-use std::collections::HashMap;
+use platform::fast_hash::FastHashMap;
 
 use crate::id::{Fault, KernelError, ThreadId, WAITERS_BIT, WaitKind};
 use crate::phase::Phase;
 
 pub(crate) struct Priorities {
-    values: HashMap<ThreadId, (u8, u32)>,
-    owners: HashMap<u32, u8>,
+    values: FastHashMap<ThreadId, (u8, u32)>,
+    owners: FastHashMap<u32, u8>,
 }
 
 impl Priorities {
@@ -25,8 +25,8 @@ impl crate::Kernel {
         ids: impl IntoIterator<Item = ThreadId>,
     ) -> Result<Priorities, KernelError> {
         let ids = ids.into_iter();
-        let mut values = HashMap::with_capacity(ids.size_hint().0);
-        let mut owners = HashMap::new();
+        let mut values = FastHashMap::with_capacity_and_hasher(ids.size_hint().0, Default::default());
+        let mut owners = FastHashMap::default();
         let mut counts = [0usize; 256];
         let mut highest = 0u8;
         for id in ids {
@@ -61,7 +61,7 @@ impl crate::Kernel {
         // This threshold only decreases, so maintaining it costs O(256) total.
         // Preserve creation-order first-touch observations without scanning
         // unrelated threads or retaining owner words across scheduling decisions.
-        let mut lock_owners = HashMap::new();
+        let mut lock_owners = FastHashMap::default();
         for id in self.lock_waiters.donors() {
             let donor = self.thread(id)?;
             let raw = donor.priority.raw();

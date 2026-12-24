@@ -97,36 +97,41 @@ pub(super) fn covered(
 use std::cell::Cell;
 
 thread_local! {
-    // 2-slot MRU keyed by immutable `Rows::id` so hot `nvn-prep-*` hits skip
-    // both binary search and the Blood C-ABI trap-guard prologue.
-    static MRU: Cell<[(u64, u32); 2]> = const { Cell::new([(0, 0), (0, 0)]) };
+    // 4-slot MRU keyed by immutable `Rows::id` so hot `nvn-prep-*` hits cycling
+    // across active pools skip both binary search and the Blood C-ABI prologue.
+    static MRU: Cell<[(u64, u32); 4]> = const { Cell::new([(0, 0); 4]) };
 }
 
 #[inline]
 fn mru_hit(rows: &Rows, start: u64, end: u64) -> Option<usize> {
-    let [a, b] = MRU.get();
-    if a.0 == rows.id
-        && let Some(r) = rows.flat.get(a.1 as usize)
-        && r.start <= start
-        && end <= r.end
-    {
-        return Some(a.1 as usize);
-    }
-    if b.0 == rows.id
-        && let Some(r) = rows.flat.get(b.1 as usize)
-        && r.start <= start
-        && end <= r.end
-    {
-        MRU.set([b, a]);
-        return Some(b.1 as usize);
+    let mut entries = MRU.get();
+    let id = rows.id;
+    let flat = rows.flat.as_slice();
+    for i in 0..4 {
+        let (rid, idx) = entries[i];
+        if rid == id
+            && let Some(r) = flat.get(idx as usize)
+            && r.start <= start
+            && end <= r.end
+        {
+            if i != 0 {
+                let hit = entries[i];
+                for j in (1..=i).rev() {
+                    entries[j] = entries[j - 1];
+                }
+                entries[0] = hit;
+                MRU.set(entries);
+            }
+            return Some(idx as usize);
+        }
     }
     None
 }
 
 #[inline]
 fn mru_put(rows_id: u64, idx: usize) {
-    let [a, _] = MRU.get();
-    MRU.set([(rows_id, idx as u32), a]);
+    let entries = MRU.get();
+    MRU.set([(rows_id, idx as u32), entries[0], entries[1], entries[2]]);
 }
 
 pub(super) fn required(rows: &Rows, start: u64, len: u64) -> Result<Resident, Error> {
