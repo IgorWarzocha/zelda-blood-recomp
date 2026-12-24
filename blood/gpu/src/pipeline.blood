@@ -1,0 +1,549 @@
+namespace gpu
+
+// Pipelines, all of which find their resources through the shared heap.
+//
+// The driver keeps compiled shaders on disk itself, so nothing here does.
+
+@derive(Copy)
+pub struct Constant {
+    pub id: u32
+    pub value: u32
+}
+
+/// SPIR-V with a `main` entry for one stage.
+pub struct ShaderStage {
+    /// A single `VK_SHADER_STAGE_*` bit.
+    pub stage: u32
+    pub spirv: Vec<u32>
+    pub constants: Vec<Constant>
+    /// Pin 32 invocations to a subgroup.
+    pub subgroup32: bool
+    pub full_subgroups: bool
+}
+
+/// One of the renderer's own compute shaders.
+pub fn ShaderStage.kernel(words: [u32]) -> ShaderStage {
+    let spirv: Vec<u32> = Vec.with_capacity(words.len())
+    for word in words {
+        spirv.push(word)
+    }
+    ShaderStage { stage: vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT, spirv, constants: [], subgroup32: false, full_subgroups: false }
+}
+
+@derive(Copy)
+pub struct Raster {
+    pub polygon: u32 = vulkan_sys.VK_POLYGON_MODE_FILL
+    pub cull: u32 = vulkan_sys.VK_CULL_MODE_NONE
+    pub front: u32 = vulkan_sys.VK_FRONT_FACE_COUNTER_CLOCKWISE
+    pub depth_clamp: bool = false
+    pub discard: bool = false
+    /// Constant factor, clamp and slope factor.
+    pub depth_bias: Option<[f32; 3]> = .None
+    pub line_width: f32 = 1.0
+    pub provoking_last: bool = false
+}
+
+@derive(Copy)
+pub struct Depth {
+    pub compares: bool
+    pub write: bool
+    pub compare: u32
+    pub stencil: bool
+    pub front: vulkan_sys.VkStencilOpState
+    pub back: vulkan_sys.VkStencilOpState
+}
+
+pub fn Depth.off() -> Depth {
+    let keep = vulkan_sys.VkStencilOpState.empty()
+    Depth { compares: false, write: false, compare: vulkan_sys.VK_COMPARE_OP_ALWAYS, stencil: false, front: keep, back: keep }
+}
+
+/// The fixed state of a graphics pipeline. Viewport and scissor are always set
+/// while recording.
+pub struct Recipe {
+    pub vertex_bindings: Vec<vulkan_sys.VkVertexInputBindingDescription>
+    pub vertex_attributes: Vec<vulkan_sys.VkVertexInputAttributeDescription>
+    pub topology: u32
+    pub primitive_restart: bool
+    pub raster: Raster
+    pub depth: Depth
+    pub depth_bounds: Option<[f32; 2]>
+    /// One of each per attachment, unused slots included.
+    pub color_formats: Vec<u32>
+    pub blends: Vec<vulkan_sys.VkPipelineColorBlendAttachmentState>
+    pub depth_format: u32
+    pub stencil_format: u32
+    pub logic_op: Option<u32>
+    pub blend_constants: [f32; 4]
+    pub sample_mask: u32
+    pub alpha_to_coverage: bool
+    pub negative_one_to_one: bool
+    pub samples: u32
+    pub sample_shading: bool
+    /// Zero without tessellation.
+    pub patch_control_points: u32
+}
+
+@derive(Copy)
+pub struct PipelineOptions {
+    /// Fail with `CompileRequired` rather than compile.
+    pub cache_only: bool = false
+    /// Vertex layout comes with the draw.
+    pub dynamic_vertices: bool = false
+    /// Raster, depth and blend state come with the draw, as far as the device allows.
+    pub dynamic_state: bool = false
+    pub dynamic_rate: bool = false
+    /// Stencil write mask and reference come with the draw.
+    pub dynamic_stencil: bool = false
+    /// How the rate attachment combines, for pipelines drawing with one.
+    pub rate_op: Option<u32> = .None
+}
+
+/// The four separately compiled pieces of a graphics pipeline.
+@derive(Copy, Eq, Show)
+pub enum Part {
+    VertexInput
+    PreRaster
+    FragmentShader
+    FragmentOutput
+}
+
+priv fn Part.bit(p: Part) -> u32 {
+    match p {
+        .VertexInput => vulkan_sys.VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT
+        .PreRaster => vulkan_sys.VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT
+        .FragmentShader => vulkan_sys.VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT
+        .FragmentOutput => vulkan_sys.VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT
+    }
+}
+
+priv const NO_STATE: DynamicState = DynamicState {
+    depth_clamp: false, polygon_mode: false, samples: false, sample_mask: false, alpha_to_coverage: false,
+    alpha_to_one: false, logic_op_enable: false, logic_op: false, color_blend: false, depth_clip: false,
+    provoking_vertex: false, depth_clip_range: false, any_topology: false
+}
+
+priv fn put_stage(
+    s: ShaderStage,
+    plan: HeapPlan,
+    mut a: vulkan_sys.CallArena
+) -> vulkan_sys.VkPipelineShaderStageCreateInfo needs { vulkan_sys.VulkanMemory } {
+    let chain: u64 = 0
+    let code = vulkan_sys.VkShaderModuleCreateInfo.empty()
+    code.p_code = a.put_u32s(s.spirv)
+    code.code_size = s.spirv.len() * 4
+    code.chain(mut a, mut chain)
+    let mappings = plan.mappings[s.stage.trailing_zeros().to_u64()]
+    if mappings.len() > 0 {
+        let info = vulkan_sys.VkShaderDescriptorSetAndBindingMappingInfoEXT.empty()
+        info.mapping_count = mappings.len().to_u32()
+        info.p_mappings = vulkan_sys.VkDescriptorSetAndBindingMappingEXT.put_all(mappings, mut a)
+        info.chain(mut a, mut chain)
+    }
+    if s.subgroup32 {
+        let size = vulkan_sys.VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.empty()
+        size.required_subgroup_size = 32
+        size.chain(mut a, mut chain)
+    }
+    let info = vulkan_sys.VkPipelineShaderStageCreateInfo.empty()
+    info.p_next = chain
+    info.stage = s.stage
+    info.p_name = a.put_text("main")
+    if s.full_subgroups {
+        info.flags = vulkan_sys.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT
+    }
+    if s.constants.len() > 0 {
+        let entries: Vec<vulkan_sys.VkSpecializationMapEntry> = []
+        let values: Vec<u32> = []
+        for i in 0..s.constants.len() {
+            entries.push(vulkan_sys.VkSpecializationMapEntry { constant_id: s.constants[i].id, offset: (i * 4).to_u32(), size: 4 })
+            values.push(s.constants[i].value)
+        }
+        let special = vulkan_sys.VkSpecializationInfo.empty()
+        special.map_entry_count = entries.len().to_u32()
+        special.p_map_entries = vulkan_sys.VkSpecializationMapEntry.put_all(entries, mut a)
+        special.data_size = values.len() * 4
+        special.p_data = a.put_u32s(values)
+        info.p_specialization_info = special.put(mut a)
+    }
+    info
+}
+
+/// What a draw sets for itself, for the pieces being built.
+priv fn dynamic_list(o: PipelineOptions, d: DynamicState, part: Option<Part>, mesh: bool) -> Vec<u32> {
+    let all = part.is_none()
+    let vertex = all || part == .Some(.VertexInput)
+    let raster = all || part == .Some(.PreRaster)
+    let fragment = all || part == .Some(.FragmentShader)
+    let output = all || part == .Some(.FragmentOutput)
+    let list: Vec<u32> = []
+    if raster {
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_VIEWPORT)
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_SCISSOR)
+    }
+    if vertex && o.dynamic_vertices {
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_VERTEX_INPUT_EXT)
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE)
+    }
+    if fragment && (o.dynamic_state || o.dynamic_stencil) {
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_STENCIL_WRITE_MASK)
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_STENCIL_REFERENCE)
+    }
+    if !o.dynamic_state {
+        return list
+    }
+    if vertex && !mesh {
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY)
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE)
+    }
+    if raster {
+        for state in [
+            vulkan_sys.VK_DYNAMIC_STATE_LINE_WIDTH, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_BIAS,
+            vulkan_sys.VK_DYNAMIC_STATE_CULL_MODE, vulkan_sys.VK_DYNAMIC_STATE_FRONT_FACE,
+            vulkan_sys.VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE
+        ] {
+            list.push(state)
+        }
+        add(mut list, d.depth_clamp, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT)
+        add(mut list, d.depth_clip, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_CLIP_ENABLE_EXT)
+        add(mut list, d.polygon_mode, vulkan_sys.VK_DYNAMIC_STATE_POLYGON_MODE_EXT)
+        add(mut list, d.provoking_vertex, vulkan_sys.VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT)
+        add(mut list, d.depth_clip_range, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT)
+    }
+    if o.dynamic_rate && (raster || fragment) {
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR)
+    }
+    if fragment {
+        for state in [
+            vulkan_sys.VK_DYNAMIC_STATE_DEPTH_BOUNDS, vulkan_sys.VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+            vulkan_sys.VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
+            vulkan_sys.VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE,
+            vulkan_sys.VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, vulkan_sys.VK_DYNAMIC_STATE_STENCIL_OP
+        ] {
+            list.push(state)
+        }
+    }
+    if fragment || output {
+        add(mut list, d.samples, vulkan_sys.VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT)
+        add(mut list, d.sample_mask, vulkan_sys.VK_DYNAMIC_STATE_SAMPLE_MASK_EXT)
+        add(mut list, d.alpha_to_coverage, vulkan_sys.VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT)
+        add(mut list, d.alpha_to_one, vulkan_sys.VK_DYNAMIC_STATE_ALPHA_TO_ONE_ENABLE_EXT)
+    }
+    if output {
+        list.push(vulkan_sys.VK_DYNAMIC_STATE_BLEND_CONSTANTS)
+        add(mut list, d.logic_op_enable, vulkan_sys.VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT)
+        add(mut list, d.logic_op, vulkan_sys.VK_DYNAMIC_STATE_LOGIC_OP_EXT)
+        if d.color_blend {
+            list.push(vulkan_sys.VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT)
+            list.push(vulkan_sys.VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT)
+            list.push(vulkan_sys.VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT)
+        }
+    }
+    list
+}
+
+priv fn add(mut list: Vec<u32>, when: bool, state: u32) {
+    if when {
+        list.push(state)
+    }
+}
+
+priv fn put_vertices(
+    r: Recipe,
+    o: PipelineOptions,
+    mut a: vulkan_sys.CallArena,
+    mut info: vulkan_sys.VkGraphicsPipelineCreateInfo
+) needs { vulkan_sys.VulkanMemory } {
+    let vertex = vulkan_sys.VkPipelineVertexInputStateCreateInfo.empty()
+    if !o.dynamic_vertices {
+        vertex.vertex_binding_description_count = r.vertex_bindings.len().to_u32()
+        vertex.p_vertex_binding_descriptions = vulkan_sys.VkVertexInputBindingDescription.put_all(r.vertex_bindings, mut a)
+        vertex.vertex_attribute_description_count = r.vertex_attributes.len().to_u32()
+        vertex.p_vertex_attribute_descriptions = vulkan_sys.VkVertexInputAttributeDescription.put_all(r.vertex_attributes, mut a)
+    }
+    info.p_vertex_input_state = vertex.put(mut a)
+    let assembly = vulkan_sys.VkPipelineInputAssemblyStateCreateInfo.empty()
+    assembly.topology = r.topology
+    assembly.primitive_restart_enable = on(r.primitive_restart && !o.dynamic_state)
+    info.p_input_assembly_state = assembly.put(mut a)
+}
+
+priv fn put_raster(
+    r: Recipe,
+    o: PipelineOptions,
+    d: DynamicState,
+    mut a: vulkan_sys.CallArena,
+    mut info: vulkan_sys.VkGraphicsPipelineCreateInfo
+) needs { vulkan_sys.VulkanMemory } {
+    let view = vulkan_sys.VkPipelineViewportStateCreateInfo.empty()
+    view.viewport_count = 1
+    view.scissor_count = 1
+    if r.negative_one_to_one && !d.depth_clip_range {
+        let clip = vulkan_sys.VkPipelineViewportDepthClipControlCreateInfoEXT.empty()
+        clip.negative_one_to_one = 1
+        view.p_next = clip.put(mut a)
+    }
+    info.p_viewport_state = view.put(mut a)
+    let raster = vulkan_sys.VkPipelineRasterizationStateCreateInfo.empty()
+    raster.line_width = 1.0
+    raster.depth_clamp_enable = on(r.raster.depth_clamp && !d.depth_clamp)
+    raster.polygon_mode = if d.polygon_mode { vulkan_sys.VK_POLYGON_MODE_FILL } else { r.raster.polygon }
+    if !o.dynamic_state {
+        raster.rasterizer_discard_enable = on(r.raster.discard)
+        raster.cull_mode = r.raster.cull
+        raster.front_face = r.raster.front
+        raster.line_width = r.raster.line_width
+        if r.raster.depth_bias is .Some(bias) {
+            raster.depth_bias_enable = 1
+            raster.depth_bias_constant_factor = bias[0]
+            raster.depth_bias_clamp = bias[1]
+            raster.depth_bias_slope_factor = bias[2]
+        }
+    }
+    if r.raster.provoking_last && !d.provoking_vertex {
+        let last = vulkan_sys.VkPipelineRasterizationProvokingVertexStateCreateInfoEXT.empty()
+        last.provoking_vertex_mode = vulkan_sys.VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT
+        raster.p_next = last.put(mut a)
+    }
+    info.p_rasterization_state = raster.put(mut a)
+}
+
+priv fn put_samples(
+    r: Recipe,
+    d: DynamicState,
+    mut a: vulkan_sys.CallArena,
+    mut info: vulkan_sys.VkGraphicsPipelineCreateInfo
+) needs { vulkan_sys.VulkanMemory } {
+    let samples = vulkan_sys.VkPipelineMultisampleStateCreateInfo.empty()
+    samples.rasterization_samples = if d.samples { 1 } else { r.samples }
+    samples.sample_shading_enable = on(r.sample_shading)
+    samples.min_sample_shading = if r.sample_shading { 1.0 } else { 0.0 }
+    let mask = if d.sample_mask { std.u32.MAX } else { r.sample_mask }
+    samples.p_sample_mask = a.put_u32s([mask, mask])
+    samples.alpha_to_coverage_enable = on(r.alpha_to_coverage && !d.alpha_to_coverage)
+    info.p_multisample_state = samples.put(mut a)
+}
+
+priv fn put_depth(
+    r: Recipe,
+    o: PipelineOptions,
+    mut a: vulkan_sys.CallArena,
+    mut info: vulkan_sys.VkGraphicsPipelineCreateInfo
+) needs { vulkan_sys.VulkanMemory } {
+    let state = if o.dynamic_state { Depth.off() } else { r.depth }
+    let depth = vulkan_sys.VkPipelineDepthStencilStateCreateInfo.empty()
+    depth.depth_test_enable = on(state.compares)
+    depth.depth_write_enable = on(state.write)
+    depth.depth_compare_op = state.compare
+    depth.stencil_test_enable = on(state.stencil)
+    depth.front = state.front
+    depth.back = state.back
+    depth.max_depth_bounds = 1.0
+    if !o.dynamic_state {
+        if r.depth_bounds is .Some(bounds) {
+            depth.depth_bounds_test_enable = 1
+            depth.min_depth_bounds = bounds[0]
+            depth.max_depth_bounds = bounds[1]
+        }
+    }
+    info.p_depth_stencil_state = depth.put(mut a)
+}
+
+priv fn put_blend(
+    r: Recipe,
+    o: PipelineOptions,
+    d: DynamicState,
+    mut a: vulkan_sys.CallArena,
+    mut info: vulkan_sys.VkGraphicsPipelineCreateInfo
+) needs { vulkan_sys.VulkanMemory } {
+    let blends = r.blends.clone()
+    if d.color_blend {
+        for blend in mut blends {
+            blend = vulkan_sys.VkPipelineColorBlendAttachmentState.empty()
+        }
+    }
+    let blend = vulkan_sys.VkPipelineColorBlendStateCreateInfo.empty()
+    blend.attachment_count = blends.len().to_u32()
+    blend.p_attachments = vulkan_sys.VkPipelineColorBlendAttachmentState.put_all(blends, mut a)
+    blend.logic_op = vulkan_sys.VK_LOGIC_OP_COPY
+    if r.logic_op is .Some(op) {
+        blend.logic_op_enable = on(!d.logic_op_enable)
+        if !d.logic_op {
+            blend.logic_op = op
+        }
+    }
+    if !o.dynamic_state {
+        blend.blend_constants = r.blend_constants
+    }
+    info.p_color_blend_state = blend.put(mut a)
+}
+
+priv fn created(result: i32, handle: u64, device: Device) -> u64 needs { vulkan_sys.VulkanRaw, std.sys.Stdio } fails { Error } {
+    if result == vulkan_sys.VK_SUCCESS {
+        return handle
+    }
+    if handle != 0 {
+        vulkan_sys.VulkanRaw.destroy_pipeline(device.raw, handle, 0)
+    }
+    if result == vulkan_sys.VK_PIPELINE_COMPILE_REQUIRED {
+        fail .CompileRequired
+    }
+    std.sys.Stdio.eprintln("vk: pipeline creation failed: $result")
+    fail .Pipeline { result }
+}
+
+/// Build a whole graphics pipeline, or one `part` of it to link later.
+pub fn create_graphics(
+    device: Device,
+    plan: HeapPlan,
+    part: Option<Part>,
+    r: Recipe,
+    stages: [ShaderStage],
+    o: PipelineOptions,
+    mut a: vulkan_sys.CallArena
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if r.blends.len() != r.color_formats.len() || (part.is_some() && !plan.stage_windows) {
+        fail .Mismatch
+    }
+    a.clear()
+    let all = part.is_none()
+    let raster = all || part == .Some(.PreRaster)
+    let fragment = all || part == .Some(.FragmentShader)
+    let output = all || part == .Some(.FragmentOutput)
+    let shaders = raster || fragment
+    let d = if o.dynamic_state { device.caps.dynamic } else { NO_STATE }
+    let info = vulkan_sys.VkGraphicsPipelineCreateInfo.empty()
+    let mesh = false
+    let have: u32 = 0
+    let infos: Vec<vulkan_sys.VkPipelineShaderStageCreateInfo> = []
+    for s in stages {
+        have |= s.stage
+        mesh = mesh || s.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT
+        infos.push(put_stage(s, plan, mut a))
+    }
+    if shaders && have & plan.stages != plan.stages {
+        fail .Mismatch
+    }
+    if shaders {
+        info.stage_count = infos.len().to_u32()
+        info.p_stages = vulkan_sys.VkPipelineShaderStageCreateInfo.put_all(infos, mut a)
+    }
+    if (all && !mesh) || part == .Some(.VertexInput) {
+        put_vertices(r, o, mut a, mut info)
+    }
+    if raster {
+        put_raster(r, o, d, mut a, mut info)
+        if !mesh && r.patch_control_points != 0 {
+            let patches = vulkan_sys.VkPipelineTessellationStateCreateInfo.empty()
+            patches.patch_control_points = r.patch_control_points
+            info.p_tessellation_state = patches.put(mut a)
+        }
+    }
+    if fragment || output {
+        put_samples(r, d, mut a, mut info)
+    }
+    if fragment {
+        put_depth(r, o, mut a, mut info)
+    }
+    if output {
+        put_blend(r, o, d, mut a, mut info)
+    }
+    let dynamic = vulkan_sys.VkPipelineDynamicStateCreateInfo.empty()
+    let list = dynamic_list(o, d, part, mesh)
+    dynamic.dynamic_state_count = list.len().to_u32()
+    dynamic.p_dynamic_states = a.put_u32s(list)
+    info.p_dynamic_state = dynamic.put(mut a)
+
+    let chain: u64 = 0
+    if shaders || output {
+        let rendering = vulkan_sys.VkPipelineRenderingCreateInfo.empty()
+        if output {
+            rendering.color_attachment_count = r.color_formats.len().to_u32()
+            rendering.p_color_attachment_formats = a.put_u32s(r.color_formats)
+            rendering.depth_attachment_format = r.depth_format
+            rendering.stencil_attachment_format = r.stencil_format
+        }
+        rendering.chain(mut a, mut chain)
+    }
+    let flags = vulkan_sys.VkPipelineCreateFlags2CreateInfo.empty()
+    flags.flags = vulkan_sys.VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT
+    if o.cache_only {
+        flags.flags |= vulkan_sys.VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT
+    }
+    if part is .Some(p) {
+        flags.flags |= vulkan_sys.VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR
+        let library = vulkan_sys.VkGraphicsPipelineLibraryCreateInfoEXT.empty()
+        library.flags = p.bit()
+        library.chain(mut a, mut chain)
+    }
+    if o.rate_op is .Some(op) {
+        let attachment = vulkan_sys.VK_PIPELINE_CREATE_2_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR
+        if o.dynamic_rate {
+            if fragment {
+                flags.flags |= attachment
+            }
+        } else if shaders {
+            flags.flags |= attachment
+            let rate = vulkan_sys.VkPipelineFragmentShadingRateStateCreateInfoKHR.empty()
+            rate.fragment_size.width = 1
+            rate.fragment_size.height = 1
+            rate.combiner_ops = [vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR, op]
+            rate.chain(mut a, mut chain)
+        }
+    }
+    flags.chain(mut a, mut chain)
+    info.p_next = chain
+    let out = a.put_u64(0)
+    let result = vulkan_sys.VulkanRaw.create_graphics_pipelines(device.raw, 0, 1, info.put(mut a), 0, out)
+    created(result, a.read_u64(out), device)?
+}
+
+/// Join the four pieces, which is quick because nothing is recompiled.
+pub fn link_graphics(
+    device: Device,
+    parts: [u64],
+    cache_only: bool,
+    mut a: vulkan_sys.CallArena
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    a.clear()
+    let chain: u64 = 0
+    let libraries = vulkan_sys.VkPipelineLibraryCreateInfoKHR.empty()
+    libraries.library_count = parts.len().to_u32()
+    libraries.p_libraries = a.put_u64s(parts)
+    libraries.chain(mut a, mut chain)
+    let flags = vulkan_sys.VkPipelineCreateFlags2CreateInfo.empty()
+    flags.flags = vulkan_sys.VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT
+    if cache_only {
+        flags.flags |= vulkan_sys.VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT
+    }
+    flags.chain(mut a, mut chain)
+    let info = vulkan_sys.VkGraphicsPipelineCreateInfo.empty()
+    info.p_next = chain
+    let out = a.put_u64(0)
+    let result = vulkan_sys.VulkanRaw.create_graphics_pipelines(device.raw, 0, 1, info.put(mut a), 0, out)
+    created(result, a.read_u64(out), device)?
+}
+
+pub fn create_compute(
+    device: Device,
+    plan: HeapPlan,
+    shader: ShaderStage,
+    cache_only: bool,
+    mut a: vulkan_sys.CallArena
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if shader.stage & plan.stages != plan.stages {
+        fail .Mismatch
+    }
+    a.clear()
+    let info = vulkan_sys.VkComputePipelineCreateInfo.empty()
+    info.stage = put_stage(shader, plan, mut a)
+    let flags = vulkan_sys.VkPipelineCreateFlags2CreateInfo.empty()
+    flags.flags = vulkan_sys.VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT
+    if cache_only {
+        flags.flags |= vulkan_sys.VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT
+    }
+    info.p_next = flags.put(mut a)
+    let out = a.put_u64(0)
+    let result = vulkan_sys.VulkanRaw.create_compute_pipelines(device.raw, 0, 1, info.put(mut a), 0, out)
+    created(result, a.read_u64(out), device)?
+}

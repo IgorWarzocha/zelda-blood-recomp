@@ -17,6 +17,8 @@ pub enum Error {
     Memory
     /// The window surface or swapchain is missing.
     Surface
+    /// The request does not match the pipeline or heap it is for.
+    Mismatch
     /// A shader module could not be created.
     Shader
     /// A pipeline could not be created; the driver's own result.

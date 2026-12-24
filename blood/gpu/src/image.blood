@@ -1,0 +1,211 @@
+namespace gpu
+
+// Images in the card's own memory.
+
+pub struct ImageSpec {
+    /// `VK_IMAGE_TYPE_*`.
+    pub kind: u32 = vulkan_sys.VK_IMAGE_TYPE_2D
+    pub format: u32
+    pub width: u32
+    pub height: u32
+    pub depth: u32 = 1
+    pub levels: u32 = 1
+    pub layers: u32 = 1
+    pub samples: u32 = 1
+    pub cube: bool = false
+    /// Copying in and out is always possible.
+    pub usage: u32
+    /// Other formats it will be viewed as.
+    pub view_formats: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Image {
+    pub raw: u64
+    pub kind: u32
+    pub format: u32
+    pub width: u32
+    pub height: u32
+    pub depth: u32
+    pub levels: u32
+    pub layers: u32
+    pub samples: u32
+    pub aspect: u32
+    /// What the driver agreed to, which can be less than was asked.
+    pub usage: u32
+    pub memory: Allocation
+}
+
+priv fn valid(s: ImageSpec) -> bool {
+    let largest = std.num.max(s.width, std.num.max(s.height, s.depth))
+    if s.width == 0 || s.height == 0 || s.depth == 0 || s.levels == 0 || s.layers == 0 || s.usage == 0 {
+        return false
+    }
+    if (largest >> (s.levels - 1)) == 0 || (s.samples > 1 && (s.levels != 1 || s.kind != vulkan_sys.VK_IMAGE_TYPE_2D)) {
+        return false
+    }
+    if s.cube && (s.width != s.height || s.layers % 6 != 0 || s.kind != vulkan_sys.VK_IMAGE_TYPE_2D) {
+        return false
+    }
+    for view in s.view_formats {
+        if !formats_alias(s.format, view) {
+            return false
+        }
+    }
+    match s.kind {
+        vulkan_sys.VK_IMAGE_TYPE_1D => s.height == 1 && s.depth == 1
+        vulkan_sys.VK_IMAGE_TYPE_2D => s.depth == 1
+        vulkan_sys.VK_IMAGE_TYPE_3D => s.layers == 1
+        _ => false
+    }
+}
+
+/// Whether the driver takes an image like this.
+priv fn supported(
+    device: Device,
+    info: vulkan_sys.VkImageCreateInfo,
+    usage: u32,
+    mut a: vulkan_sys.CallArena
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let out = vulkan_sys.VkImageFormatProperties.empty().put(mut a)
+    let result = vulkan_sys.VulkanRaw.get_physical_device_image_format_properties(
+        device.physical, info.format, info.image_type, info.tiling, usage, info.flags, out
+    )
+    if result != vulkan_sys.VK_SUCCESS {
+        return false
+    }
+    let limits = vulkan_sys.VkImageFormatProperties.read(a, out)
+    limits.sample_counts & info.samples != 0
+        && info.extent.width <= limits.max_extent.width
+        && info.extent.height <= limits.max_extent.height
+        && info.extent.depth <= limits.max_extent.depth
+        && info.mip_levels <= limits.max_mip_levels
+        && info.array_layers <= limits.max_array_layers
+}
+
+pub fn Image.new(
+    device: Device,
+    allocator: Allocator,
+    s: ImageSpec
+) -> Image needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if !valid(s) {
+        std.sys.Stdio.eprintln("vk: impossible image ${s.width}x${s.height}x${s.depth}, format ${s.format}, ${s.levels} levels, ${s.layers} layers")
+        fail .Unsupported
+    }
+    let color = vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    let blocks = false
+    for view in s.view_formats {
+        blocks = blocks || views_blocks(s.format, view)
+    }
+    let a = vulkan_sys.CallArena.new()
+    let info = vulkan_sys.VkImageCreateInfo.empty()
+    info.image_type = s.kind
+    info.format = s.format
+    info.extent.width = s.width
+    info.extent.height = s.height
+    info.extent.depth = s.depth
+    info.mip_levels = s.levels
+    info.array_layers = s.layers
+    info.samples = s.samples
+    if blocks {
+        info.flags |= vulkan_sys.VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT
+    }
+    // Lets a slice of a 3D image be drawn to.
+    if s.kind == vulkan_sys.VK_IMAGE_TYPE_3D && s.usage & color != 0 {
+        info.flags |= vulkan_sys.VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT
+    }
+    if s.cube {
+        info.flags |= vulkan_sys.VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT
+    }
+    if s.view_formats.len() > 0 || s.samples > 1 {
+        info.flags |= vulkan_sys.VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | vulkan_sys.VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
+        let formats = s.view_formats.clone()
+        if s.samples > 1 {
+            for n in 1..124 {
+                let other = n.to_u32()
+                if formats_alias(s.format, other) && !formats.contains(other) {
+                    formats.push(other)
+                }
+            }
+        }
+        if !formats.contains(s.format) {
+            formats.push(s.format)
+        }
+        let list = vulkan_sys.VkImageFormatListCreateInfo.empty()
+        list.view_format_count = formats.len().to_u32()
+        list.p_view_formats = a.put_u32s(formats)
+        info.p_next = list.put(mut a)
+    }
+    info.usage = s.usage | vulkan_sys.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vulkan_sys.VK_IMAGE_USAGE_TRANSFER_DST_BIT
+    let drawn = color | vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    if device.caps.feedback && !blocks && s.usage & vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT != 0 && s.usage & drawn != 0 {
+        info.usage |= vulkan_sys.VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT
+    }
+    // The question is about the compressed format, which nothing can draw to,
+    // though its plain block view may be.
+    let through_blocks = blocks && s.usage & color != 0
+    if !supported(device, info, info.usage, mut a)
+        && !(through_blocks && supported(device, info, info.usage & (std.u32.MAX ^ color), mut a)) {
+        std.sys.Stdio.eprintln("vk: no image of format ${s.format} with usage ${info.usage}, flags ${info.flags}, ${s.samples} samples")
+        fail .Unsupported
+    }
+    let out = a.put_u64(0)
+    let result = vulkan_sys.VulkanRaw.create_image(device.raw, info.put(mut a), 0, out)
+    if result == vulkan_sys.VK_ERROR_FORMAT_NOT_SUPPORTED && through_blocks {
+        info.usage = info.usage & (std.u32.MAX ^ color)
+        result = vulkan_sys.VulkanRaw.create_image(device.raw, info.put(mut a), 0, out)
+    }
+    succeed(result, "vkCreateImage")?
+    let raw = a.read_u64(out)
+    let memory = try {
+        allocator.back_image(raw, Request { required: DEVICE_LOCAL })?
+    } catch {
+        e => {
+            vulkan_sys.VulkanRaw.destroy_image(device.raw, raw, 0)
+            fail e
+        }
+    }
+    Image {
+        raw
+        kind: s.kind
+        format: s.format
+        width: s.width
+        height: s.height
+        depth: s.depth
+        levels: s.levels
+        layers: s.layers
+        samples: s.samples
+        aspect: format_aspect(s.format)
+        usage: info.usage
+        memory
+    }
+}
+
+/// Every part of the image.
+pub fn Image.whole(i: Image) -> vulkan_sys.VkImageSubresourceRange {
+    let range = vulkan_sys.VkImageSubresourceRange.empty()
+    range.aspect_mask = i.aspect
+    range.level_count = i.levels
+    range.layer_count = i.layers
+    range
+}
+
+/// Describe a view, to encode as a descriptor or to create for drawing.
+pub fn Image.view_info(i: Image, view_type: u32, format: u32) -> vulkan_sys.VkImageViewCreateInfo {
+    let info = vulkan_sys.VkImageViewCreateInfo.empty()
+    info.image = i.raw
+    info.view_type = view_type
+    info.format = format
+    info.subresource_range = i.whole()
+    info
+}
+
+/// The GPU must be finished with it.
+pub fn Image.destroy(
+    move i: Image,
+    device: Device,
+    allocator: Allocator
+) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    vulkan_sys.VulkanRaw.destroy_image(device.raw, i.raw, 0)
+    allocator.free(i.memory)
+}

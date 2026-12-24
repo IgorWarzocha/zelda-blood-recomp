@@ -320,6 +320,8 @@ TARGET_ENUMS = [
     "VkShaderFloatControlsIndependence",
     "VkStencilFaceFlagBits",
     "VkSubgroupFeatureFlagBits",
+    "VkDescriptorMappingSourceEXT",
+    "VkSpirvResourceTypeFlagBitsEXT",
 ]
 
 # Essential @repr(C) structs we want typed directly in Blood.

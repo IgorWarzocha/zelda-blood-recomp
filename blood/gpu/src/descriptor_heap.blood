@@ -1,0 +1,468 @@
+namespace gpu
+
+// One table of descriptors for the whole device.
+//
+// Shaders index it directly: images and samplers grow up from the bottom, and
+// the few fixed storage image cells grow down from the top. Slots are filled
+// with null descriptors before anything may point at them.
+
+/// Bytes at the start of push data that hold each stage's own addresses.
+pub const ROOT_BYTES: u32 = 64
+priv const RECORD_BYTES: u32 = 8
+priv const IMAGE_BYTES: u64 = 128 * 1024 * 1024
+priv const SAMPLER_BYTES: u64 = 16 * 1024 * 1024
+priv const STAGES: u64 = 8
+
+/// Descriptor bytes as the driver wrote them.
+pub struct Descriptor {
+    pub kind: u32
+    pub bytes: Vec<u8>
+}
+
+priv struct Area {
+    buffer: Buffer
+    /// Aligned start, for binding.
+    address: u64
+    /// Aligned start within the buffer, for writing.
+    base: u64
+    size: u64
+    reserved: u64
+    stride: u64
+    /// First slot shaders index from.
+    origin: u64
+    /// End of the initialised slots.
+    floor: u64
+    /// Start of the fixed cells.
+    top: u64
+    free: Vec<u32>
+    blank: Vec<u8>
+    slots: u64
+}
+
+priv struct Sideband {
+    sampler: bool
+    slot: u32
+    buffer: Buffer
+    address: u64
+    base: u64
+    size: u64
+}
+
+pub struct DescriptorHeap {
+    limits: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT
+    images: Area
+    samplers: Area
+    /// A zero word for index tables with nothing in them.
+    pub empty_indices: u64
+    sidebands: Vec<Sideband>
+    /// Replaced side tables that the GPU may still be reading.
+    retired: Vec<Buffer>
+}
+
+priv fn align(value: u64, alignment: u64) -> u64 {
+    (value + alignment - 1) & (std.u64.MAX ^ (alignment - 1))
+}
+
+priv fn image_stride(p: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT) -> u64 {
+    align(
+        std.num.max(p.image_descriptor_size, p.buffer_descriptor_size),
+        std.num.max(p.image_descriptor_alignment, p.buffer_descriptor_alignment)
+    )
+}
+
+/// Where slot zero is, and how far apart slots are.
+priv fn direct_map(p: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT, sampler: bool) -> (u64, u64) {
+    if sampler {
+        return (align(p.min_sampler_heap_reserved_range, p.sampler_descriptor_size), p.sampler_descriptor_size)
+    }
+    let stride = image_stride(p)
+    (align(align(p.min_resource_heap_reserved_range, 4) + 4, stride), stride)
+}
+
+/// Have the driver encode one resource descriptor. A null `info` address asks
+/// for its null descriptor.
+priv fn encode_resource(
+    device: Device,
+    kind: u32,
+    info: u64,
+    size: u64,
+    mut a: vulkan_sys.CallArena
+) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    let resource = vulkan_sys.VkResourceDescriptorInfoEXT.empty()
+    resource.v_type = kind
+    resource.data.words[0] = info
+    let range = vulkan_sys.VkHostAddressRangeEXT.empty()
+    range.address = a.reserve(size)
+    range.size = size
+    if vulkan_sys.VulkanRaw.write_resource_descriptors_ext(device.raw, 1, resource.put(mut a), range.put(mut a)) != vulkan_sys.VK_SUCCESS {
+        fail .Unsupported
+    }
+    Descriptor { kind, bytes: a.read_u8s(range.address, size) }
+}
+
+/// Encode a sampled or storage image from the `VkImageViewCreateInfo` at `view`.
+pub fn encode_image(
+    device: Device,
+    heap: DescriptorHeap,
+    kind: u32,
+    view: u64,
+    layout: u32,
+    mut a: vulkan_sys.CallArena
+) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    let image = vulkan_sys.VkImageDescriptorInfoEXT.empty()
+    image.p_view = view
+    image.layout = layout
+    encode_resource(device, kind, image.put(mut a), heap.limits.image_descriptor_size, mut a)?
+}
+
+/// Encode a sampler from the `VkSamplerCreateInfo` at `info`.
+pub fn encode_sampler(
+    device: Device,
+    size: u64,
+    info: u64,
+    mut a: vulkan_sys.CallArena
+) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    let range = vulkan_sys.VkHostAddressRangeEXT.empty()
+    range.address = a.reserve(size)
+    range.size = size
+    if vulkan_sys.VulkanRaw.write_sampler_descriptors_ext(device.raw, 1, info, range.put(mut a)) != vulkan_sys.VK_SUCCESS {
+        fail .Unsupported
+    }
+    Descriptor { kind: vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER, bytes: a.read_u8s(range.address, size) }
+}
+
+priv fn heap_buffer(
+    device: Device,
+    allocator: Allocator,
+    size: u64
+) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let usage = vulkan_sys.VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, preferred: DEVICE_LOCAL, map: true })?
+}
+
+priv fn Area.new(
+    device: Device,
+    allocator: Allocator,
+    size: u64,
+    alignment: u64,
+    reserved: u64,
+    map: (u64, u64),
+    move blank: Vec<u8>
+) -> Area needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let (origin, stride) = map
+    if origin + stride > size || size > std.u32.MAX.to_u64() {
+        fail .Memory
+    }
+    let buffer = heap_buffer(device, allocator, size + alignment - 1)?
+    let address = align(buffer.address, alignment)
+    Area {
+        buffer
+        address
+        base: address - buffer.address
+        size
+        reserved
+        stride
+        origin
+        floor: origin
+        top: size
+        free: []
+        blank
+        slots: 0
+    }
+}
+
+pub fn DescriptorHeap.new(
+    device: Device,
+    allocator: Allocator
+) -> DescriptorHeap needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    if !device.caps.descriptor_heap {
+        fail .Unsupported
+    }
+    let a = vulkan_sys.CallArena.new()
+    let chain: u64 = 0
+    let limits_at = vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT.empty().chain(mut a, mut chain)
+    vulkan_sys.VulkanRaw.get_physical_device_properties2(
+        device.physical,
+        vulkan_sys.VkPhysicalDeviceProperties2.empty().chain(mut a, mut chain)
+    )
+    let p = vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT.read(a, limits_at)
+    if p.sampler_descriptor_size == 0 || p.image_descriptor_size == 0 || p.buffer_descriptor_size == 0
+        || p.image_descriptor_size % p.image_descriptor_alignment != 0
+        || p.sampler_descriptor_size % p.sampler_descriptor_alignment != 0 {
+        fail .Unsupported
+    }
+    let no_image = encode_resource(device, vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0, p.image_descriptor_size, mut a)?
+    // Samplers have no null form, so an unused slot reads the nearest edge texel.
+    let edge = vulkan_sys.VkSamplerCreateInfo.empty()
+    edge.address_mode_u = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+    edge.address_mode_v = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+    edge.address_mode_w = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+    let no_sampler = encode_sampler(device, p.sampler_descriptor_size, edge.put(mut a), mut a)?
+    let images = Area.new(
+        device, allocator, std.num.min(IMAGE_BYTES, p.max_resource_heap_size), p.resource_heap_alignment,
+        p.min_resource_heap_reserved_range, direct_map(p, false), move no_image.bytes
+    )?
+    let samplers = Area.new(
+        device, allocator, std.num.min(SAMPLER_BYTES, p.max_sampler_heap_size), p.sampler_heap_alignment,
+        p.min_sampler_heap_reserved_range, direct_map(p, true), move no_sampler.bytes
+    )?
+    let empty = align(p.min_resource_heap_reserved_range, 4)
+    images.buffer.write(images.base + empty, [0, 0, 0, 0])?
+    DescriptorHeap {
+        limits: p
+        empty_indices: images.address + empty
+        images
+        samplers
+        sidebands: []
+        retired: []
+    }
+}
+
+/// Make `count` more slots usable and return the first.
+priv fn Area.reserve(mut h: Area, count: u32) -> u32 needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let first = h.slots
+    let end = h.origin + (h.slots + count.to_u64()) * h.stride
+    if end > h.top {
+        fail .Memory
+    }
+    let slot = Vec.filled(h.stride, 0u8)
+    for i in 0..h.blank.len() {
+        slot[i] = h.blank[i]
+    }
+    let chunk: Vec<u8> = []
+    let per_chunk = std.num.min(4096, count.to_u64())
+    for _ in 0..per_chunk {
+        for b in slot {
+            chunk.push(b)
+        }
+    }
+    while h.floor < end {
+        let n = std.num.min(chunk.len(), end - h.floor)
+        h.buffer.write(h.base + h.floor, chunk[0..n])?
+        h.floor += n
+    }
+    h.slots += count.to_u64()
+    first.to_u32()
+}
+
+/// Image slots for a pool: sampled, then array, then storage views.
+pub fn DescriptorHeap.reserve_image_pool(
+    mut h: DescriptorHeap,
+    count: u32
+) -> u32 needs { vulkan_sys.VulkanMemory } fails { Error } {
+    h.images.reserve(count * 3)?
+}
+
+pub fn DescriptorHeap.reserve_image_slots(
+    mut h: DescriptorHeap,
+    count: u32
+) -> u32 needs { vulkan_sys.VulkanMemory } fails { Error } {
+    h.images.reserve(count)?
+}
+
+/// Sampler slots for a pool: float, then integer.
+pub fn DescriptorHeap.reserve_sampler_pool(
+    mut h: DescriptorHeap,
+    count: u32
+) -> u32 needs { vulkan_sys.VulkanMemory } fails { Error } {
+    h.samplers.reserve(count * 2)?
+}
+
+priv fn Area.write(h: Area, index: u32, bytes: [u8]) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    if index.to_u64() >= h.slots {
+        fail .Memory
+    }
+    h.buffer.write(h.base + h.origin + index.to_u64() * h.stride, bytes)?
+}
+
+/// Put a descriptor in a reserved slot.
+pub fn DescriptorHeap.place(
+    h: DescriptorHeap,
+    index: u32,
+    d: Descriptor
+) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    if d.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER {
+        h.samplers.write(index, d.bytes)?
+    } else {
+        h.images.write(index, d.bytes)?
+    }
+}
+
+/// Make a slot null again.
+pub fn DescriptorHeap.clear_slot(
+    h: DescriptorHeap,
+    sampler: bool,
+    index: u32
+) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    if sampler {
+        h.samplers.write(index, h.samplers.blank)?
+    } else {
+        h.images.write(index, h.images.blank)?
+    }
+}
+
+/// Store a few bytes at the top of the image table, for fixed bindings: a
+/// descriptor, or the list of byte offsets that finds them.
+pub fn DescriptorHeap.take_cell(
+    mut h: DescriptorHeap,
+    bytes: [u8]
+) -> u32 needs { vulkan_sys.VulkanMemory } fails { Error } {
+    if bytes.len() > h.images.stride {
+        fail .Memory
+    }
+    let at = try {
+        h.images.free.pop()?
+    } catch {
+        std.NotFound { .. } => h.images.new_cell()?
+    }
+    h.images.buffer.write(h.images.base + at.to_u64(), bytes)?
+    at
+}
+
+priv fn Area.new_cell(mut h: Area) -> u32 fails { Error } {
+    if h.top - h.floor < h.stride {
+        fail .Memory
+    }
+    h.top = (h.top - h.stride) / h.stride * h.stride
+    if h.top < h.floor {
+        fail .Memory
+    }
+    h.top.to_u32()
+}
+
+/// Where the GPU finds a cell.
+pub fn DescriptorHeap.cell_address(h: DescriptorHeap, cell: u32) -> u64 {
+    h.images.address + cell.to_u64()
+}
+
+/// Every command buffer that used the cell must be finished.
+pub fn DescriptorHeap.give_cell(mut h: DescriptorHeap, cell: u32) {
+    h.images.free.push(cell)
+}
+
+/// Address of the table of extra facts shaders keep beside a pool, at least
+/// `bytes` long. Growing it moves it.
+pub fn DescriptorHeap.sideband(
+    mut h: DescriptorHeap,
+    device: Device,
+    allocator: Allocator,
+    sampler: bool,
+    slot: u32,
+    bytes: u64
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let i = h.sideband_index(device, allocator, sampler, slot, bytes)?
+    h.sidebands[i].address
+}
+
+priv fn DescriptorHeap.sideband_index(
+    mut h: DescriptorHeap,
+    device: Device,
+    allocator: Allocator,
+    sampler: bool,
+    slot: u32,
+    bytes: u64
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let at = h.sidebands.len()
+    for i in 0..h.sidebands.len() {
+        if h.sidebands[i].sampler == sampler && h.sidebands[i].slot == slot {
+            if h.sidebands[i].size >= bytes {
+                return i
+            }
+            at = i
+        }
+    }
+    let size = std.num.max(bytes, 256)
+    let buffer = heap_buffer(device, allocator, size + 16)?
+    let address = align(buffer.address, 16)
+    let base = address - buffer.address
+    buffer.write(base, Vec.filled(size, 0u8))?
+    let band = Sideband { sampler, slot, buffer, address, base, size }
+    if at == h.sidebands.len() {
+        h.sidebands.push(band)
+    } else {
+        h.retired.push(h.sidebands[at].buffer)
+        h.sidebands[at] = band
+    }
+    at
+}
+
+pub fn DescriptorHeap.write_sideband(
+    mut h: DescriptorHeap,
+    device: Device,
+    allocator: Allocator,
+    sampler: bool,
+    slot: u32,
+    offset: u64,
+    bytes: [u8]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let i = h.sideband_index(device, allocator, sampler, slot, offset + bytes.len())?
+    h.sidebands[i].buffer.write(h.sidebands[i].base + offset, bytes)?
+}
+
+/// Point a command buffer at both tables.
+pub fn DescriptorHeap.bind(
+    h: DescriptorHeap,
+    command: u64,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    vulkan_sys.VulkanRaw.cmd_bind_resource_heap_ext(command, h.images.bind_info().put(mut a))
+    vulkan_sys.VulkanRaw.cmd_bind_sampler_heap_ext(command, h.samplers.bind_info().put(mut a))
+}
+
+priv fn Area.bind_info(h: Area) -> vulkan_sys.VkBindHeapInfoEXT {
+    let info = vulkan_sys.VkBindHeapInfoEXT.empty()
+    info.heap_range.address = h.address
+    info.heap_range.size = h.size
+    info.reserved_range_size = h.reserved
+    info
+}
+
+priv fn push_from(
+    command: u64,
+    offset: u32,
+    address: u64,
+    bytes: u64,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let info = vulkan_sys.VkPushDataInfoEXT.empty()
+    info.offset = offset
+    info.data.address = address
+    info.data.size = bytes
+    vulkan_sys.VulkanRaw.cmd_push_data_ext(command, info.put(mut a))
+}
+
+/// Set push data from `offset`.
+pub fn push_words(
+    command: u64,
+    offset: u32,
+    words: [u32],
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    push_from(command, offset, a.put_u32s(words), words.len() * 4, mut a)
+}
+
+/// Set push data from `offset` to addresses.
+pub fn push_addresses(
+    command: u64,
+    offset: u32,
+    addresses: [u64],
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    push_from(command, offset, a.put_u64s(addresses), addresses.len() * 8, mut a)
+}
+
+/// The GPU must be finished with everything that used it.
+pub fn DescriptorHeap.destroy(
+    move h: DescriptorHeap,
+    device: Device,
+    allocator: Allocator
+) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    h.images.buffer.destroy(device, allocator)
+    h.samplers.buffer.destroy(device, allocator)
+    for band in h.sidebands {
+        band.buffer.destroy(device, allocator)
+    }
+    for buffer in h.retired {
+        buffer.destroy(device, allocator)
+    }
+}

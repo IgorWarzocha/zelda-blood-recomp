@@ -1,0 +1,259 @@
+namespace gpu
+
+// The open device: recording commands, and keeping what they use until the GPU
+// is done.
+
+priv const PAGE_BYTES: u64 = 4 * 1024 * 1024
+/// Upload this much before handing it over, so the GPU can start.
+priv const PREFIX_BYTES: u64 = 64 * 1024 * 1024
+priv const UPLOAD_ALIGNMENT: u64 = 256
+/// Finished upload pages kept for reuse.
+priv const SPARE_PAGES: u64 = 32
+
+/// Something to let go of once the commands using it have run.
+pub enum Garbage {
+    Buffer { buffer: Buffer }
+    Image { image: Image }
+    View { raw: u64 }
+    Pipeline { raw: u64 }
+    Binding { binding: HeapBinding }
+}
+
+/// Commands recorded together, and what they hold on to.
+priv struct Body {
+    /// Zero when nothing is being recorded.
+    command: u64
+    value: u64
+    pages: Vec<Buffer>
+    garbage: Vec<Garbage>
+}
+
+priv fn Body.none() -> Body {
+    Body { command: 0, value: 0, pages: [], garbage: [] }
+}
+
+pub struct Gpu {
+    pub device: Device
+    pub allocator: Allocator
+    pub heap: DescriptorHeap
+    pub timeline: Timeline
+    /// The GPU has finished everything up to here.
+    pub completed: u64
+    pool: u64
+    idle: Vec<u64>
+    open: Body
+    /// Bytes used of the open body's last upload page.
+    page_used: u64
+    sealed: Vec<Body>
+    running: Vec<Body>
+    spare: Vec<Buffer>
+    arena: vulkan_sys.CallArena
+}
+
+/// Bytes ready for the GPU to copy from.
+@derive(Copy)
+pub struct Staged {
+    pub buffer: u64
+    pub offset: u64
+}
+
+pub fn Gpu.open(
+    instance: u64,
+    adapter: Adapter
+) -> Gpu needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Env, std.sys.Stdio } fails { Error } {
+    let device = Device.open(adapter)?
+    let allocator = Allocator.new(instance, adapter, device)?
+    let heap = DescriptorHeap.new(device, allocator)?
+    let timeline = Timeline.new(device)?
+    let a = vulkan_sys.CallArena.new()
+    let info = vulkan_sys.VkCommandPoolCreateInfo.empty()
+    info.queue_family_index = device.family
+    info.flags = vulkan_sys.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_command_pool(device.raw, info.put(mut a), 0, out), "vkCreateCommandPool")?
+    Gpu {
+        device
+        allocator
+        heap
+        timeline
+        completed: 0
+        pool: a.read_u64(out)
+        idle: []
+        open: Body.none()
+        page_used: 0
+        sealed: []
+        running: []
+        spare: []
+        arena: a
+    }
+}
+
+/// The command buffer being recorded, started if there is none. The descriptor
+/// heap stays bound throughout.
+pub fn Gpu.command(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if g.open.command != 0 {
+        return g.open.command
+    }
+    g.arena.clear()
+    if g.idle.len() == 0 {
+        let info = vulkan_sys.VkCommandBufferAllocateInfo.empty()
+        info.command_pool = g.pool
+        info.level = vulkan_sys.VK_COMMAND_BUFFER_LEVEL_PRIMARY
+        info.command_buffer_count = 1
+        let out = g.arena.put_u64(0)
+        let at = info.put(mut g.arena)
+        succeed(vulkan_sys.VulkanRaw.allocate_command_buffers(g.device.raw, at, out), "vkAllocateCommandBuffers")?
+        g.idle.push(g.arena.read_u64(out))
+    }
+    let command = g.idle[g.idle.len() - 1]
+    let begin = vulkan_sys.VkCommandBufferBeginInfo.empty()
+    begin.flags = vulkan_sys.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    // Beginning also resets what a finished buffer recorded before.
+    succeed(vulkan_sys.VulkanRaw.begin_command_buffer(command, begin.put(mut g.arena)), "vkBeginCommandBuffer")?
+    g.idle.pop() ?? 0
+    g.heap.bind(command, mut g.arena)
+    g.page_used = 0
+    g.open.command = command
+    command
+}
+
+/// Copy bytes somewhere the GPU can read them until the current commands finish.
+pub fn Gpu.stage(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    g.command()?
+    let offset = align(g.page_used, UPLOAD_ALIGNMENT)
+    let page: Option<Buffer> = .None
+    let held: u64 = 0
+    for p in g.open.pages {
+        held += p.size
+    }
+    if g.open.pages.len() > 0 {
+        let last = g.open.pages[g.open.pages.len() - 1]
+        if offset <= last.size && bytes.len() <= last.size - offset {
+            page = .Some(last)
+        }
+    }
+    let .Some(found) = page else {
+        if held >= PREFIX_BYTES {
+            g.submit([], .None)?
+        }
+        g.collect()?
+        g.command()?
+        let fresh = g.take_page(bytes.len())?
+        g.open.pages.push(fresh)
+        fresh.write(0, bytes)?
+        g.page_used = bytes.len()
+        return Staged { buffer: fresh.raw, offset: 0 }
+    }
+    found.write(offset, bytes)?
+    g.page_used = offset + bytes.len()
+    Staged { buffer: found.raw, offset }
+}
+
+priv fn Gpu.take_page(mut g: Gpu, size: u64) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    if size <= PAGE_BYTES && g.spare.len() > 0 {
+        let page = g.spare[g.spare.len() - 1]
+        g.spare.pop() ?? page
+        return page
+    }
+    Buffer.staging(g.device, g.allocator, std.num.max(size, PAGE_BYTES))?
+}
+
+/// Let go of something when the commands recorded so far have finished.
+pub fn Gpu.retire(mut g: Gpu, move garbage: Garbage) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    g.command()?
+    g.open.garbage.push(garbage)
+}
+
+/// Finish the open commands without submitting them. They complete at the
+/// value returned.
+pub fn Gpu.seal(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, std.sys.Stdio } fails { Error } {
+    if g.open.command == 0 {
+        return g.timeline.signaled
+    }
+    succeed(vulkan_sys.VulkanRaw.end_command_buffer(g.open.command), "vkEndCommandBuffer")?
+    let body = std.mem.replace(mut g.open, Body.none())
+    body.value = g.timeline.next()
+    g.sealed.push(body)
+    g.timeline.signaled
+}
+
+/// Submit everything recorded and return the value it completes at. `ready` is
+/// signalled too, for presentation.
+pub fn Gpu.submit(mut g: Gpu, waits: [Wait], ready: Option<u64>) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let value = g.seal()?
+    if g.sealed.len() == 0 {
+        return value
+    }
+    let batches: Vec<Batch> = []
+    for body in g.sealed {
+        batches.push(Batch { commands: [body.command], value: body.value })
+    }
+    g.timeline.submit(mut g.arena, g.device.queue, batches, waits, ready)?
+    g.running.append_move(std.mem.replace(mut g.sealed, []))
+    value
+}
+
+/// Let go of whatever finished commands were using.
+pub fn Gpu.collect(mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    if g.running.len() == 0 {
+        return
+    }
+    g.completed = g.timeline.completed(mut g.arena, g.device)?
+    while g.running.len() > 0 && g.running[0].value <= g.completed {
+        let .Some(body) = g.running.try_remove(0) else {
+            return
+        }
+        g.idle.push(body.command)
+        for page in body.pages {
+            if page.size == PAGE_BYTES && g.spare.len() < SPARE_PAGES {
+                g.spare.push(page)
+            } else {
+                page.destroy(g.device, g.allocator)
+            }
+        }
+        body.garbage.drain_with { move item => item.release(g.device, g.allocator, mut g.heap) }
+    }
+}
+
+priv fn Garbage.release(
+    move item: Garbage,
+    device: Device,
+    allocator: Allocator,
+    mut heap: DescriptorHeap
+) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    match item {
+        .Buffer { buffer } => buffer.destroy(device, allocator)
+        .Image { image } => image.destroy(device, allocator)
+        .View { raw } => vulkan_sys.VulkanRaw.destroy_image_view(device.raw, raw, 0)
+        .Pipeline { raw } => vulkan_sys.VulkanRaw.destroy_pipeline(device.raw, raw, 0)
+        .Binding { binding } => binding.release(mut heap)
+    }
+}
+
+/// Wait for the GPU to reach `value`.
+pub fn Gpu.wait(mut g: Gpu, value: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    if value > g.completed {
+        g.timeline.wait(mut g.arena, g.device, value)?
+    }
+}
+
+/// Everything submitted must have finished. Commands never submitted are dropped.
+pub fn Gpu.close(move g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    let Gpu { device, allocator, heap, timeline, pool, running: bodies, sealed, open, spare, .. } = g
+    bodies.append_move(sealed)
+    bodies.push(open)
+    vulkan_sys.VulkanRaw.destroy_command_pool(device.raw, pool, 0)
+    bodies.drain_with { move body =>
+        for page in body.pages {
+            page.destroy(device, allocator)
+        }
+        body.garbage.drain_with { move item => item.release(device, allocator, mut heap) }
+    }
+    for page in spare {
+        page.destroy(device, allocator)
+    }
+    timeline.destroy(device)
+    heap.destroy(device, allocator)
+    allocator.close()
+    device.close()
+}

@@ -1,0 +1,278 @@
+namespace gpu
+
+// How a pipeline's bindings find their descriptors in the shared heap.
+//
+// Runtime arrays index the heap directly. A fixed binding goes through a list
+// of byte offsets whose address is in push data, after the stage roots.
+
+/// One binding as one stage declares it.
+@derive(Copy)
+pub struct HeapRow {
+    /// A single `VK_SHADER_STAGE_*` bit.
+    pub stage: u32
+    pub binding: u32
+    pub kind: u32
+    /// An unsized array.
+    pub runtime: bool
+}
+
+@derive(Copy)
+priv struct Slot {
+    binding: u32
+    kind: u32
+    users: u32
+    direct: bool
+    push: u32
+}
+
+pub struct HeapPlan {
+    /// Mappings for each stage, by its bit number.
+    pub mappings: Vec<Vec<vulkan_sys.VkDescriptorSetAndBindingMappingEXT>>
+    pub stages: u32
+    slots: Vec<Slot>
+    /// Bytes of push data the shaders use for themselves.
+    root_bytes: u32
+    /// Push data words after those.
+    push_words: u64
+    /// Each group of stages keeps its lists at a fixed place, so pipelines that
+    /// share a stage agree on it.
+    pub stage_windows: bool
+    pub has_indirect: bool
+}
+
+/// Fixed descriptors placed for one plan.
+pub struct HeapBinding {
+    cells: Vec<u32>
+    /// Address of each binding's list.
+    roots: Vec<u64>
+    root_bytes: u32
+}
+
+priv const WINDOW_SLOTS: [u32; 3] = [12, 8, 4]
+priv const WINDOW_START: [u32; 3] = [64, 160, 224]
+
+/// Fragment, pre-raster or task; none when stages from two groups share it.
+priv fn window(users: u32) -> Option<u64> {
+    let before_raster = vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT
+        | vulkan_sys.VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT
+        | vulkan_sys.VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+        | vulkan_sys.VK_SHADER_STAGE_GEOMETRY_BIT
+        | vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT
+    if users == vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT {
+        .Some(0)
+    } else if users == vulkan_sys.VK_SHADER_STAGE_TASK_BIT_EXT {
+        .Some(2)
+    } else if users & before_raster == users {
+        .Some(1)
+    } else {
+        .None
+    }
+}
+
+/// The SPIR-V resource kinds a descriptor type can back.
+priv fn resource_mask(kind: u32) -> u32 fails { Error } {
+    match kind {
+        vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER => 1
+        vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE => 2 | 4
+        vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE => 4 | 8
+        vulkan_sys.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER => 32
+        vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER => 64 | 128
+        _ => fail .Unsupported
+    }
+}
+
+priv fn collect(rows: [HeapRow]) -> Vec<Slot> fails { Error } {
+    let slots: Vec<Slot> = []
+    for row in rows {
+        if row.stage.popcount() != 1 || row.stage.trailing_zeros() >= 8 {
+            fail .Mismatch
+        }
+        let at = 0
+        while at < slots.len() && slots[at].binding < row.binding {
+            at += 1
+        }
+        if at < slots.len() && slots[at].binding == row.binding {
+            if slots[at].kind != row.kind || slots[at].users & row.stage != 0 {
+                fail .Mismatch
+            }
+            slots[at].users |= row.stage
+            slots[at].direct = slots[at].direct || row.runtime
+        } else {
+            slots.push(Slot { binding: row.binding, kind: row.kind, users: row.stage, direct: row.runtime, push: 0 })
+            let i = slots.len() - 1
+            while i > at {
+                let moved = slots[i - 1]
+                slots[i - 1] = slots[i]
+                slots[i] = moved
+                i -= 1
+            }
+        }
+    }
+    slots
+}
+
+/// Lists start after `root_bytes` of push data, a multiple of eight. Pipelines
+/// that draw use `ROOT_BYTES`.
+pub fn HeapPlan.new(h: DescriptorHeap, rows: [HeapRow], root_bytes: u32) -> HeapPlan fails { Error } {
+    if root_bytes % RECORD_BYTES != 0 {
+        fail .Mismatch
+    }
+    let slots = collect(rows)?
+    let stages: u32 = 0
+    let used: [u32; 3] = [0, 0, 0]
+    let windows = root_bytes == ROOT_BYTES
+    for s in slots {
+        stages |= s.users
+        if window(s.users) is .Some(w) {
+            used[w] += 1
+            windows = windows && used[w] <= WINDOW_SLOTS[w]
+        } else {
+            windows = false
+        }
+    }
+    let compute = vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT
+    if stages & compute != 0 && stages != compute {
+        fail .Mismatch
+    }
+    let end = root_bytes
+    let next = WINDOW_START
+    for i in 0..slots.len() {
+        slots[i].push = root_bytes + i.to_u32() * RECORD_BYTES
+        if windows {
+            if window(slots[i].users) is .Some(w) {
+                slots[i].push = next[w]
+                next[w] += RECORD_BYTES
+            }
+        }
+        end = std.num.max(end, slots[i].push + RECORD_BYTES)
+    }
+    if end.to_u64() > h.limits.max_push_data_size {
+        fail .Memory
+    }
+    let mappings: Vec<Vec<vulkan_sys.VkDescriptorSetAndBindingMappingEXT>> = []
+    for _ in 0..STAGES {
+        mappings.push([])
+    }
+    let has_indirect = false
+    for i in 0..slots.len() {
+        let s = slots[i]
+        let mask = resource_mask(s.kind)?
+        let sampler = s.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER
+        let image = s.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || s.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+        slots[i].direct = s.direct && (sampler || image)
+        let m = vulkan_sys.VkDescriptorSetAndBindingMappingEXT.empty()
+        m.first_binding = s.binding
+        m.binding_count = 1
+        m.resource_mask = mask
+        if slots[i].direct {
+            let (origin, stride) = direct_map(h.limits, sampler)
+            m.source = vulkan_sys.VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT
+            m.source_data.words[0] = origin | (stride << 32)
+        } else {
+            has_indirect = true
+            // The list holds byte offsets, so an index is worth one byte.
+            m.source = vulkan_sys.VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_INDIRECT_INDEX_ARRAY_EXT
+            m.source_data.words[0] = s.push.to_u64() << 32
+            m.source_data.words[1] = 1 << 32
+            m.source_data.words[4] = s.push.to_u64()
+            m.source_data.words[5] = 1
+        }
+        for stage in 0..STAGES {
+            if (s.users >> stage.to_u32()) & 1 != 0 {
+                mappings[stage].push(m)
+            }
+        }
+    }
+    HeapPlan {
+        mappings
+        stages
+        slots
+        root_bytes
+        push_words: ((end - root_bytes) / RECORD_BYTES).to_u64()
+        stage_windows: windows
+        has_indirect
+    }
+}
+
+/// One descriptor for an element of a fixed binding.
+pub struct FixedDescriptor {
+    pub binding: u32
+    pub element: u32
+    pub descriptor: Descriptor
+}
+
+/// Place the descriptors of a plan's fixed bindings.
+pub fn HeapPlan.place(
+    p: HeapPlan,
+    mut h: DescriptorHeap,
+    rows: [FixedDescriptor]
+) -> HeapBinding needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let placed = HeapBinding { cells: [], roots: Vec.filled(p.push_words, h.empty_indices), root_bytes: p.root_bytes }
+    try {
+        placed.fill(p, mut h, rows)?
+    } catch {
+        e => {
+            placed.release(mut h)
+            fail e
+        }
+    }
+    placed
+}
+
+priv fn HeapBinding.fill(
+    mut b: HeapBinding,
+    p: HeapPlan,
+    mut h: DescriptorHeap,
+    rows: [FixedDescriptor]
+) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let found: u64 = 0
+    for s in p.slots {
+        let list: Vec<u8> = []
+        let filled: Vec<u32> = []
+        for row in rows {
+            if row.binding != s.binding {
+                continue
+            }
+            if s.direct || row.descriptor.kind != s.kind || s.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER || filled.contains(row.element) {
+                fail .Mismatch
+            }
+            filled.push(row.element)
+            found += 1
+            let cell = h.take_cell(row.descriptor.bytes)?
+            b.cells.push(cell)
+            let at = row.element.to_u64() * 4
+            if list.len() < at + 4 {
+                list.resize_u8(at + 4, 0)
+            }
+            for i in 0..4 {
+                list[at + i] = (cell >> (i.to_u32() * 8) & 255).to_u8()
+            }
+        }
+        if list.len() > 0 {
+            let cell = h.take_cell(list)?
+            b.cells.push(cell)
+            b.roots[((s.push - p.root_bytes) / RECORD_BYTES).to_u64()] = h.cell_address(cell)
+        }
+    }
+    if found != rows.len() {
+        fail .Mismatch
+    }
+}
+
+/// Every command buffer that used it must be finished.
+pub fn HeapBinding.release(move b: HeapBinding, mut h: DescriptorHeap) {
+    for cell in b.cells {
+        h.give_cell(cell)
+    }
+}
+
+/// Set the list addresses, after the stage roots.
+pub fn HeapBinding.push(
+    b: HeapBinding,
+    command: u64,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if b.roots.len() > 0 {
+        push_addresses(command, b.root_bytes, b.roots, mut a)
+    }
+}

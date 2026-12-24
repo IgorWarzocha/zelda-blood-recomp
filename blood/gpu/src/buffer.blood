@@ -3,6 +3,7 @@ namespace gpu
 // Buffers, with their memory bound.
 
 /// Destroy with `Buffer.destroy` once the GPU is finished with it.
+@derive(Copy)
 pub struct Buffer {
     pub raw: u64
     pub size: u64
@@ -49,11 +50,11 @@ pub fn Buffer.staging(
     let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
     if allocator.system_types != 0 {
         let system = Request { required: HOST_COHERENT, map: true, type_bits: allocator.system_types }
-        try {
-            return Buffer.new(device, allocator, size, usage, system)?
+        return try {
+            Buffer.new(device, allocator, size, usage, system)?
         } catch {
             // The buffer cannot live in any of those types.
-            Error.Unsupported => {}
+            Error.Unsupported => Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, map: true })?
             e => fail e
         }
     }

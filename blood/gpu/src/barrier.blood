@@ -1,0 +1,64 @@
+namespace gpu
+
+// Ordering between commands.
+
+/// Work at these stages, touching memory this way.
+@derive(Copy)
+pub struct Use {
+    pub stages: u64
+    pub access: u64
+}
+
+pub const COPY_READ: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, access: vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT }
+pub const COPY_WRITE: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, access: vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT }
+pub const COMPUTE_READ: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access: vulkan_sys.VK_ACCESS_2_SHADER_READ_BIT }
+pub const COMPUTE_WRITE: Use = Use {
+    stages: vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+    access: vulkan_sys.VK_ACCESS_2_SHADER_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_WRITE_BIT
+}
+
+/// Make everything done before visible to what follows.
+pub fn order(
+    command: u64,
+    before: Use,
+    after: Use,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let barrier = vulkan_sys.VkMemoryBarrier2.empty()
+    barrier.src_stage_mask = before.stages
+    barrier.src_access_mask = before.access
+    barrier.dst_stage_mask = after.stages
+    barrier.dst_access_mask = after.access
+    let info = vulkan_sys.VkDependencyInfo.empty()
+    info.memory_barrier_count = 1
+    info.p_memory_barriers = barrier.put(mut a)
+    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
+}
+
+/// Order uses of a whole image and change its layout. Coming from
+/// `VK_IMAGE_LAYOUT_UNDEFINED` throws its contents away.
+pub fn Image.order(
+    i: Image,
+    command: u64,
+    before: Use,
+    after: Use,
+    from: u32,
+    to: u32,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let barrier = vulkan_sys.VkImageMemoryBarrier2.empty()
+    barrier.src_stage_mask = before.stages
+    barrier.src_access_mask = before.access
+    barrier.dst_stage_mask = after.stages
+    barrier.dst_access_mask = after.access
+    barrier.old_layout = from
+    barrier.new_layout = to
+    barrier.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+    barrier.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+    barrier.image = i.raw
+    barrier.subresource_range = i.whole()
+    let info = vulkan_sys.VkDependencyInfo.empty()
+    info.image_memory_barrier_count = 1
+    info.p_image_memory_barriers = barrier.put(mut a)
+    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
+}

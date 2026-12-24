@@ -16,6 +16,7 @@ pub struct Request {
 
 /// The device's allocator. Destroy it after everything allocated from it and
 /// before the device.
+@derive(Copy)
 pub struct Allocator {
     priv raw: u64
     priv budget: bool
@@ -24,6 +25,7 @@ pub struct Allocator {
 }
 
 /// A piece of device memory, given back with `Allocator.free`.
+@derive(Copy)
 pub struct Allocation {
     priv handle: u64
     pub memory: u64
