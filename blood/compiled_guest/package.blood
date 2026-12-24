@@ -1,0 +1,15 @@
+Package {
+    name: "compiled_guest"
+    deps: [
+        Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },
+        Dep { name: "platform", source: .Path { path: "../platform" }, allow_ffi: true },
+        Dep { name: "host_cb", source: .Path { path: "../host_cb" } }
+    ]
+    ffi: Ffi {
+        symbols: ["zcg_*"]
+        linux: Link {
+            c_sources: ["csrc/cg_loader.c"]
+            libs: ["dl"]
+        }
+    }
+}

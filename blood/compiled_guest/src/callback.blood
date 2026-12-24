@@ -1,0 +1,217 @@
+namespace compiled_guest
+
+// Guest bridge callback protocol, fused checkpoint+hostcall dispatch, and
+// host capability bridge matching `compiled-guest/src/callback.rs`.
+
+pub const EVENT_TAG_HOST_CALL: u32 = 1
+pub const EVENT_TAG_SVC: u32 = 2
+pub const EVENT_TAG_SPIN: u32 = 3
+pub const EVENT_TAG_TICKS: u32 = 4
+pub const EVENT_TAG_TICK_HZ: u32 = 5
+pub const EVENT_TAG_PACGA: u32 = 6
+pub const EVENT_TAG_CHECKPOINT: u32 = 7
+pub const EVENT_TAG_FIBER_RETURNED: u32 = 8
+pub const EVENT_TAG_FUSED_DISPATCH: u32 = 9
+pub const EVENT_TAG_TRY_ZERO_PAIR: u32 = 10
+pub const EVENT_TAG_RECORDER_COMPLETED: u32 = 11
+
+/// Guest bridge callback event.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    HostCall { address: u64 }
+    Svc { imm: u32, pc: u64 }
+    Spin { head: u64 }
+    Ticks
+    TickHz
+    Pacga { data: u64, modifier: u64 }
+    /// Scheduler rendezvous. Return zero to require every boundary, or at most
+    /// `250_000` remaining nanoseconds of cooperative batching budget.
+    Checkpoint
+    /// A negotiated scalar recorder operation already completed; run only the
+    /// ordinary post-call rendezvous and return its remaining grant.
+    RecorderCompleted
+    /// A completed fiber returned `next` (or zero for the worker's base thread).
+    FiberReturned { address: u64, next: u64 }
+}
+
+/// Outcome returned by a host callback.
+///
+/// Linear because `.Switch` carries a `FiberTarget` reservation that must be
+/// either consumed into `Reply` or explicitly released on invalid switch sites.
+pub linear enum CallbackOutcome {
+    Value { value: u64 }
+    Stop { code: u32 }
+    Fault { detail: str }
+    Switch { target: FiberTarget }
+}
+
+/// Releases any linear reservation held by a `CallbackOutcome`.
+pub fn CallbackOutcome.release(move out: CallbackOutcome) needs { CgSysRaw } {
+    match move out {
+        .Value { value: _ } => ()
+        .Stop { code: _ } => ()
+        .Fault { detail: _ } => ()
+        .Switch { target } => target.release()
+    }
+}
+
+/// Low-level C callback configuration passed to `NativeGuest.enter`.
+@derive(Eq)
+pub struct HostBridge {
+    pub context: u64
+    pub callback_fn: u64
+    pub integer_services: Option<IntegerServices>
+    pub lease_service: Option<LeaseService>
+    pub recorder_service: Option<RecorderService>
+}
+
+pub fn HostBridge.new(context: u64, callback_fn: u64) -> HostBridge {
+    HostBridge {
+        context,
+        callback_fn,
+        integer_services: .None,
+        lease_service: .None,
+        recorder_service: .None
+    }
+}
+
+/// High-level Blood host callback interface mirroring Rust `compiled_guest::Host`.
+pub trait Host {
+    fn callback(mut h: Self, event: Event, mut cpu_state: cpu.Cpu) -> CallbackOutcome
+    fn host_call_after_checkpoint(mut h: Self, address: u64, mut cpu_state: cpu.Cpu) -> CallbackOutcome
+    fn host_call_resolved(mut h: Self, address: u64, mut cpu_state: cpu.Cpu, token: u64) -> CallbackOutcome
+    fn try_zero_pair(mut h: Self, address: u64) -> CallbackOutcome
+}
+
+/// Validates ABI alignment and size of an ABI4 `CpuCounters` pointer.
+pub fn validate_cpu_counters_abi(address: u64, size: u64) -> Option<str> {
+    if address != 0 {
+        let expected = std.mem.size_of<CpuCounters>()
+        let align = std.mem.align_of<CpuCounters>()
+        if size != expected || (address % align) != 0 {
+            return .Some("invalid CPU statistics ABI")
+        }
+    }
+    .None
+}
+
+/// Validates ABI alignment and size of a fused `Dispatch` pointer.
+pub fn validate_fused_dispatch_abi(address: u64, size: u64) -> Option<str> {
+    let expected = std.mem.size_of<Dispatch>()
+    let align = std.mem.align_of<Dispatch>()
+    if address == 0 || size != expected || (address % align) != 0 {
+        .Some("invalid fused dispatch ABI")
+    } else {
+        .None
+    }
+}
+
+/// Executes the fused checkpoint + immediate host-call bridge transition.
+///
+/// Mirrors Rust `callback::invoke_fused_dispatch`: rejects fiber switches at
+/// checkpoints (releasing the linear reservation), enforces the 250_000 ns
+/// cooperative grant bound, invokes `dispatch.prepare`, checks stop, and
+/// dispatches `host_call_after_checkpoint`.
+pub fn invoke_fused_dispatch<H: Host>(
+    mut host: H,
+    mut cpu_state: cpu.Cpu,
+    mut dispatch: Dispatch,
+    dispatch_ptr: u64
+) -> CallbackOutcome needs { CgSysRaw } {
+    let remaining = match host.callback(.Checkpoint, mut cpu_state) {
+        .Value { value } => value
+        .Stop { code } => return CallbackOutcome.Stop { code }
+        .Fault { detail } => return CallbackOutcome.Fault { detail }
+        .Switch { target } => {
+            target.release()
+            return CallbackOutcome.Fault {
+                detail: "fiber switch requested outside SDK switch or fiber return"
+            }
+        }
+    }
+    if remaining > COOPERATIVE_GRANT_MAX_NS {
+        return CallbackOutcome.Fault { detail: "invalid cooperative checkpoint grant" }
+    }
+    dispatch.remaining_ns = remaining
+    if cpu_state.pc != dispatch.address {
+        return CallbackOutcome.Value { value: 0 }
+    }
+    let stop = CgSysRaw.dispatch_prepare(dispatch_ptr)
+    if stop != 0 {
+        return CallbackOutcome.Stop { code: stop }
+    }
+    dispatch.dispatched = 1
+    host.host_call_after_checkpoint(dispatch.address, mut cpu_state)
+}
+
+/// Encodes a `CallbackOutcome` into an ABI `Reply` struct, consuming any linear
+/// `FiberTarget` reservation into `out.value`.
+pub fn write_reply(mut out: Reply, move outcome: CallbackOutcome) needs { CgSysRaw } {
+    match move outcome {
+        .Value { value } => {
+            out.kind = REPLY_OK
+            out.code = 0
+            out.value = value
+        }
+        .Stop { code } => {
+            out.kind = REPLY_STOPPED
+            out.code = code
+        }
+        .Switch { target } => {
+            out.kind = REPLY_SWITCH
+            out.value = target.into_raw()
+        }
+        .Fault { detail } => {
+            out.kind = REPLY_FAULT
+            out.set_message(detail)
+        }
+    }
+}
+
+/// Dispatches one bridge callback tag (`1..=11`) against a Blood `Host`
+/// implementation and writes the C-ABI `Reply`.
+pub fn invoke_host<H: Host>(
+    mut host: H,
+    mut cpu_state: cpu.Cpu,
+    tag: u32,
+    a: u64,
+    b: u64,
+    mut out: Reply
+) needs { CgSysRaw } {
+    let outcome = if tag == EVENT_TAG_TRY_ZERO_PAIR {
+        host.try_zero_pair(a)
+    } else if tag == EVENT_TAG_FUSED_DISPATCH {
+        if validate_fused_dispatch_abi(a, b) is .Some(msg) {
+            CallbackOutcome.Fault { detail: msg }
+        } else {
+            CallbackOutcome.Fault { detail: "use invoke_fused_dispatch for fused tag 9" }
+        }
+    } else if tag == EVENT_TAG_CHECKPOINT {
+        if validate_cpu_counters_abi(a, b) is .Some(msg) {
+            CallbackOutcome.Fault { detail: msg }
+        } else {
+            host.callback(.Checkpoint, mut cpu_state)
+        }
+    } else if tag == EVENT_TAG_HOST_CALL && b != 0 {
+        host.host_call_resolved(a, mut cpu_state, b)
+    } else if tag == EVENT_TAG_HOST_CALL {
+        host.callback(.HostCall { address: a }, mut cpu_state)
+    } else if tag == EVENT_TAG_SVC {
+        host.callback(.Svc { imm: a.to_u32(), pc: b }, mut cpu_state)
+    } else if tag == EVENT_TAG_SPIN {
+        host.callback(.Spin { head: a }, mut cpu_state)
+    } else if tag == EVENT_TAG_TICKS {
+        host.callback(.Ticks, mut cpu_state)
+    } else if tag == EVENT_TAG_TICK_HZ {
+        host.callback(.TickHz, mut cpu_state)
+    } else if tag == EVENT_TAG_PACGA {
+        host.callback(.Pacga { data: a, modifier: b }, mut cpu_state)
+    } else if tag == EVENT_TAG_RECORDER_COMPLETED {
+        host.callback(.RecorderCompleted, mut cpu_state)
+    } else if tag == EVENT_TAG_FIBER_RETURNED {
+        host.callback(.FiberReturned { address: a, next: b }, mut cpu_state)
+    } else {
+        CallbackOutcome.Fault { detail: "unknown bridge event $tag" }
+    }
+    write_reply(mut out, move outcome)
+}

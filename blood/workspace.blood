@@ -22,6 +22,7 @@ Workspace {
         "memory",
         "vk",
         "ampere_spirv",
+        "compiled_guest",
         "ffi"
     ]
 }
