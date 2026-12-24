@@ -1,0 +1,259 @@
+namespace kernel
+
+// Mutex and process-wide condvar SVCs:
+// - ArbitrateLock (0x1A)
+// - ArbitrateUnlock (0x1B)
+// - WaitProcessWideKeyAtomic (0x1C)
+// - SignalProcessWideKey (0x1D)
+//
+// The condvar key is published before the lock is released.
+// A signalled waiter takes a free lock or becomes a lock waiter.
+// Mirrors `kernel/src/lock.rs`.
+
+/// Mutex waiters indexed by address and creation order for direct priority donation.
+@derive(Eq, Show)
+pub struct LockQueue {
+    priv addresses: AddressQueue
+    /// Sorted by `ThreadId.raw()` (creation order).
+    priv donors_sorted: Vec<u64>
+}
+
+pub fn LockQueue.new() -> LockQueue {
+    LockQueue {
+        addresses: AddressQueue.new()
+        donors_sorted: []
+    }
+}
+
+pub fn LockQueue.insert(mut lq: LockQueue, address: u64, id: ThreadId) {
+    let raw = id.raw()
+    let n = lq.donors_sorted.len()
+    let pos: u64 = loop (i: u64 = 0u64) {
+        if i >= n {
+            break n
+        }
+        if lq.donors_sorted[i] == raw {
+            // Already present; keep address queue consistent.
+            lq.addresses.insert(address, id)
+            return
+        }
+        if lq.donors_sorted[i] > raw {
+            break i
+        }
+        continue(i + 1u64)
+    }
+    lq.donors_sorted.push(raw)
+    let cur = lq.donors_sorted.len() - 1u64
+    while cur > pos {
+        lq.donors_sorted.swap(cur, cur - 1u64)
+        cur -= 1u64
+    }
+    lq.addresses.insert(address, id)
+}
+
+pub fn LockQueue.remove(mut lq: LockQueue, address: u64, id: ThreadId) {
+    lq.addresses.remove(address, id)
+    let raw = id.raw()
+    lq.donors_sorted.retain { donor => donor != raw }
+}
+
+pub fn LockQueue.is_empty(lq: LockQueue) -> bool {
+    lq.donors_sorted.is_empty()
+}
+
+pub fn LockQueue.len(lq: LockQueue, address: u64) -> u64 {
+    lq.addresses.len(address)
+}
+
+pub fn LockQueue.ids(lq: LockQueue, address: u64) -> Vec<ThreadId> {
+    lq.addresses.ids(address)
+}
+
+pub fn LockQueue.donors(lq: LockQueue) -> Vec<ThreadId> {
+    let out = Vec.with_capacity<ThreadId>(lq.donors_sorted.len())
+    for raw in lq.donors_sorted {
+        out.push(ThreadId.from_raw(raw))
+    }
+    out
+}
+
+pub fn Kernel.svc_mutex(
+    mut k: Kernel,
+    id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    match imm {
+        0x1Au32 => k.arbitrate_lock(id, mut regs)?
+        0x1Bu32 => k.arbitrate_unlock(mut regs)?
+        0x1Cu32 => k.wait_key(id, mut regs)?
+        0x1Du32 => k.signal_key(mut regs)?
+        _ => .Done { handled: .Kernel }
+    }
+}
+
+priv fn Kernel.arbitrate_lock(
+    mut k: Kernel,
+    id: ThreadId,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let owner = regs.x[0].to_u32()
+    let addr = regs.x[1]
+    if k.words.read_u32(addr)? != (owner | WAITERS_BIT) {
+        regs.x[0] = 0u64
+        return .Done { handled: .Kernel }
+    }
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].wait.address = addr
+    k.threads.threads[idx].wait.tag = regs.x[2].to_u32()
+    k.threads.threads[idx].wait.object = owner.to_u64()
+    k.finish_wait(id, .Lock, -1i64, mut regs)?
+}
+
+priv fn Kernel.arbitrate_unlock(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    k.lock_handoff(regs.x[0])?
+    regs.x[0] = 0u64
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.wait_key(
+    mut k: Kernel,
+    id: ThreadId,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let addr = regs.x[0]
+    let key = regs.x[1]
+    let tag = regs.x[2].to_u32()
+    let timeout = regs.x[3].cast_signed()
+    k.words.write_u32(key, 1u32)?
+    k.arm_condvar(id, addr, key, tag)?
+    k.lock_handoff(addr)?
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].wait.object = key
+    k.finish_wait(id, .Condvar, timeout, mut regs)?
+}
+
+priv fn Kernel.signal_key(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let key = regs.x[0]
+    let count = regs.x[1].to_u32().cast_signed()
+    if count == 1i32 {
+        let bucket = k.condvar_waiters.ids(key)
+        if k.best_of(bucket.view_of())? is .Some(wid) {
+            k.signal_condvar_waiter(wid)?
+        }
+    } else {
+        let bucket = k.condvar_waiters.ids(key)
+        let candidates = k.ordered_waiters(bucket.view_of())?
+        let limit: u64 = if count <= 0i32 {
+            candidates.len()
+        } else {
+            let c = count.to_u64()
+            if c < candidates.len() { c } else { candidates.len() }
+        }
+        for i in 0..limit {
+            k.signal_condvar_waiter(candidates[i].2)?
+        }
+    }
+    if k.condvar_waiters.len(key) == 0u64 {
+        k.words.write_u32(key, 0u32)?
+    }
+    regs.x[0] = 0u64
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.signal_condvar_waiter(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let addr = k.threads.threads[idx].wait.address
+    let tag = k.threads.threads[idx].wait.tag
+    k.lock_acquire_for(id, addr, tag)?
+}
+
+priv fn Kernel.arm_condvar(
+    mut k: Kernel,
+    id: ThreadId,
+    addr: u64,
+    key: u64,
+    tag: u32
+) -> () fails { KernelError } {
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].wait.key = key
+    k.threads.threads[idx].wait.address = addr
+    k.threads.threads[idx].wait.tag = tag
+}
+
+pub fn Kernel.lock_handoff(
+    mut k: Kernel,
+    addr: u64
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    let bucket = k.lock_waiters.ids(addr)
+    let .Some(wid) = k.best_of(bucket.view_of())? else {
+        k.words.write_u32(addr, 0u32)?
+        return
+    }
+    let more = k.lock_waiters.len(addr) > 1u64
+    let widx = k.thread_index(wid)?
+    let tag = k.threads.threads[widx].wait.tag
+    let word = if more { tag | WAITERS_BIT } else { tag }
+    k.words.write_u32(addr, word)?
+    k.wake(wid, 0u32)?
+}
+
+priv fn Kernel.lock_acquire_for(
+    mut k: Kernel,
+    id: ThreadId,
+    addr: u64,
+    tag: u32
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    let current = k.words.read_u32(addr)?
+    loop {
+        if current == 0u32 {
+            if k.words.cas_u32(addr, mut current, tag)? {
+                k.wake(id, 0u32)?
+                return
+            }
+            continue
+        }
+        let marked = current | WAITERS_BIT
+        if k.words.cas_u32(addr, mut current, marked)? {
+            break
+        }
+    }
+    let owner = current & ~WAITERS_BIT
+    let seq = k.bump_seq()
+    // Condvar membership ends here; thread stays blocked, now waiting on the mutex.
+    k.clear_wait_membership(id)?
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].sched = .Lock
+    k.threads.threads[idx].wait.kind = .Lock
+    k.threads.threads[idx].wait.address = addr
+    k.threads.threads[idx].wait.tag = tag
+    k.threads.threads[idx].wait.seq = seq
+    k.threads.threads[idx].wait.object = owner.to_u64()
+    k.lock_waiters.insert(addr, id)
+    k.core_kick()?
+}
+
+priv fn Kernel.finish_wait(
+    mut k: Kernel,
+    id: ThreadId,
+    kind: WaitKind,
+    ns: i64,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    match k.begin_wait(id, kind, ns)? {
+        .TimedOut => {
+            regs.x[0] = KernelResult.Timeout.code().to_u64()
+            .Done { handled: .Kernel }
+        }
+        .Parked => .Parked
+    }
+}

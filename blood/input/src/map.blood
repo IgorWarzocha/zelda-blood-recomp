@@ -1,0 +1,1061 @@
+namespace input
+
+// Platform-neutral key/pad IDs, Switch action name tables, default Zelda
+// control scheme, `TOTK_BIND_*` / `ZELDA_BIND_*` parsing & formatting, menu
+// remapping, deadzone/curve evaluation, and two-button chord gates
+// (porting `input/map/{action,bind,bits,eval,gate,key,model,pad,remap}.rs`).
+
+// ============================================================================
+// KeyId (0..96) & Key Name Table (`map/key.rs`)
+// ============================================================================
+
+pub const KEY_NONE: u8 = 0
+pub const KEY_A: u8 = 1
+pub const KEY_B: u8 = 2
+pub const KEY_C: u8 = 3
+pub const KEY_D: u8 = 4
+pub const KEY_E: u8 = 5
+pub const KEY_F: u8 = 6
+pub const KEY_G: u8 = 7
+pub const KEY_H: u8 = 8
+pub const KEY_I: u8 = 9
+pub const KEY_J: u8 = 10
+pub const KEY_K: u8 = 11
+pub const KEY_L: u8 = 12
+pub const KEY_M: u8 = 13
+pub const KEY_N: u8 = 14
+pub const KEY_O: u8 = 15
+pub const KEY_P: u8 = 16
+pub const KEY_Q: u8 = 17
+pub const KEY_R: u8 = 18
+pub const KEY_S: u8 = 19
+pub const KEY_T: u8 = 20
+pub const KEY_U: u8 = 21
+pub const KEY_V: u8 = 22
+pub const KEY_W: u8 = 23
+pub const KEY_X: u8 = 24
+pub const KEY_Y: u8 = 25
+pub const KEY_Z: u8 = 26
+pub const KEY_N0: u8 = 27
+pub const KEY_N1: u8 = 28
+pub const KEY_N2: u8 = 29
+pub const KEY_N3: u8 = 30
+pub const KEY_N4: u8 = 31
+pub const KEY_N5: u8 = 32
+pub const KEY_N6: u8 = 33
+pub const KEY_N7: u8 = 34
+pub const KEY_N8: u8 = 35
+pub const KEY_N9: u8 = 36
+pub const KEY_SPACE: u8 = 37
+pub const KEY_TAB: u8 = 38
+pub const KEY_LSHIFT: u8 = 39
+pub const KEY_LCTRL: u8 = 40
+pub const KEY_UP: u8 = 41
+pub const KEY_DOWN: u8 = 42
+pub const KEY_LEFT: u8 = 43
+pub const KEY_RIGHT: u8 = 44
+pub const KEY_MOUSE_L: u8 = 45
+pub const KEY_MOUSE_R: u8 = 46
+pub const KEY_MOUSE_M: u8 = 47
+pub const KEY_MOUSE_X1: u8 = 48
+pub const KEY_MOUSE_X2: u8 = 49
+pub const KEY_ENTER: u8 = 50
+pub const KEY_BACKSPACE: u8 = 51
+pub const KEY_RSHIFT: u8 = 52
+pub const KEY_RCTRL: u8 = 53
+pub const KEY_LALT: u8 = 54
+pub const KEY_CAPSLOCK: u8 = 55
+pub const KEY_INSERT: u8 = 56
+pub const KEY_DELETE: u8 = 57
+pub const KEY_HOME: u8 = 58
+pub const KEY_END: u8 = 59
+pub const KEY_PAGEUP: u8 = 60
+pub const KEY_PAGEDOWN: u8 = 61
+pub const KEY_F2: u8 = 62
+pub const KEY_F3: u8 = 63
+pub const KEY_F4: u8 = 64
+pub const KEY_F5: u8 = 65
+pub const KEY_F6: u8 = 66
+pub const KEY_F7: u8 = 67
+pub const KEY_F9: u8 = 68
+pub const KEY_F12: u8 = 69
+pub const KEY_NUM0: u8 = 70
+pub const KEY_NUM1: u8 = 71
+pub const KEY_NUM2: u8 = 72
+pub const KEY_NUM3: u8 = 73
+pub const KEY_NUM4: u8 = 74
+pub const KEY_NUM5: u8 = 75
+pub const KEY_NUM6: u8 = 76
+pub const KEY_NUM7: u8 = 77
+pub const KEY_NUM8: u8 = 78
+pub const KEY_NUM9: u8 = 79
+pub const KEY_NUM_ADD: u8 = 80
+pub const KEY_NUM_SUB: u8 = 81
+pub const KEY_NUM_MUL: u8 = 82
+pub const KEY_NUM_DIV: u8 = 83
+pub const KEY_NUM_DECIMAL: u8 = 84
+pub const KEY_MINUS: u8 = 85
+pub const KEY_EQUALS: u8 = 86
+pub const KEY_LBRACKET: u8 = 87
+pub const KEY_RBRACKET: u8 = 88
+pub const KEY_SEMICOLON: u8 = 89
+pub const KEY_APOSTROPHE: u8 = 90
+pub const KEY_COMMA: u8 = 91
+pub const KEY_PERIOD: u8 = 92
+pub const KEY_SLASH: u8 = 93
+pub const KEY_BACKSLASH: u8 = 94
+pub const KEY_GRAVE: u8 = 95
+pub const KEY_COUNT: u64 = 96
+
+/// Platform-neutral keyboard & mouse button ID (`0..KEY_COUNT`).
+/// F1, F8, F10, F11, and Esc are reserved and have no `KeyId`.
+@derive(Copy, Eq, Hash, Show)
+pub struct KeyId {
+    pub raw: u8
+}
+
+pub fn KeyId.none() -> KeyId {
+    KeyId { raw: KEY_NONE }
+}
+
+pub fn KeyId.from_raw(raw: u8) -> Option<KeyId> {
+    if raw.to_u64() < KEY_COUNT {
+        .Some(KeyId { raw })
+    } else {
+        .None
+    }
+}
+
+pub fn KeyId.index(k: KeyId) -> u64 {
+    k.raw.to_u64()
+}
+
+pub fn key_name(key: KeyId) -> Option<str> {
+    match key.raw {
+        1 => .Some("a")
+        2 => .Some("b")
+        3 => .Some("c")
+        4 => .Some("d")
+        5 => .Some("e")
+        6 => .Some("f")
+        7 => .Some("g")
+        8 => .Some("h")
+        9 => .Some("i")
+        10 => .Some("j")
+        11 => .Some("k")
+        12 => .Some("l")
+        13 => .Some("m")
+        14 => .Some("n")
+        15 => .Some("o")
+        16 => .Some("p")
+        17 => .Some("q")
+        18 => .Some("r")
+        19 => .Some("s")
+        20 => .Some("t")
+        21 => .Some("u")
+        22 => .Some("v")
+        23 => .Some("w")
+        24 => .Some("x")
+        25 => .Some("y")
+        26 => .Some("z")
+        27 => .Some("0")
+        28 => .Some("1")
+        29 => .Some("2")
+        30 => .Some("3")
+        31 => .Some("4")
+        32 => .Some("5")
+        33 => .Some("6")
+        34 => .Some("7")
+        35 => .Some("8")
+        36 => .Some("9")
+        37 => .Some("space")
+        38 => .Some("tab")
+        39 => .Some("lshift")
+        40 => .Some("lctrl")
+        41 => .Some("up")
+        42 => .Some("down")
+        43 => .Some("left")
+        44 => .Some("right")
+        45 => .Some("mouse_l")
+        46 => .Some("mouse_r")
+        47 => .Some("mouse_m")
+        48 => .Some("mouse_x1")
+        49 => .Some("mouse_x2")
+        50 => .Some("enter")
+        51 => .Some("backspace")
+        52 => .Some("rshift")
+        53 => .Some("rctrl")
+        54 => .Some("lalt")
+        55 => .Some("capslock")
+        56 => .Some("insert")
+        57 => .Some("delete")
+        58 => .Some("home")
+        59 => .Some("end")
+        60 => .Some("pageup")
+        61 => .Some("pagedown")
+        62 => .Some("f2")
+        63 => .Some("f3")
+        64 => .Some("f4")
+        65 => .Some("f5")
+        66 => .Some("f6")
+        67 => .Some("f7")
+        68 => .Some("f9")
+        69 => .Some("f12")
+        70 => .Some("num0")
+        71 => .Some("num1")
+        72 => .Some("num2")
+        73 => .Some("num3")
+        74 => .Some("num4")
+        75 => .Some("num5")
+        76 => .Some("num6")
+        77 => .Some("num7")
+        78 => .Some("num8")
+        79 => .Some("num9")
+        80 => .Some("num_add")
+        81 => .Some("num_sub")
+        82 => .Some("num_mul")
+        83 => .Some("num_div")
+        84 => .Some("num_decimal")
+        85 => .Some("minus")
+        86 => .Some("equals")
+        87 => .Some("lbracket")
+        88 => .Some("rbracket")
+        89 => .Some("semicolon")
+        90 => .Some("apostrophe")
+        91 => .Some("comma")
+        92 => .Some("period")
+        93 => .Some("slash")
+        94 => .Some("backslash")
+        95 => .Some("grave")
+        _ => .None
+    }
+}
+
+pub fn key_from_name(name: str) -> Option<KeyId> {
+    if name.is_empty() {
+        return .None
+    }
+    for raw in 1..KEY_COUNT {
+        let kid = KeyId { raw: raw.to_u8() }
+        if key_name(kid) is .Some(known) && eq_ignore_ascii_case(known, name) {
+            return .Some(kid)
+        }
+    }
+    .None
+}
+
+// ============================================================================
+// PadId (0..21), PadLayout, PadFaceLabel (`map/pad.rs`)
+// ============================================================================
+
+pub const PAD_NONE: u8 = 0
+pub const PAD_SOUTH: u8 = 1
+pub const PAD_EAST: u8 = 2
+pub const PAD_WEST: u8 = 3
+pub const PAD_NORTH: u8 = 4
+pub const PAD_LSTICK: u8 = 5
+pub const PAD_RSTICK: u8 = 6
+pub const PAD_L: u8 = 7
+pub const PAD_R: u8 = 8
+pub const PAD_START: u8 = 9
+pub const PAD_BACK: u8 = 10
+pub const PAD_DPAD_LEFT: u8 = 11
+pub const PAD_DPAD_UP: u8 = 12
+pub const PAD_DPAD_RIGHT: u8 = 13
+pub const PAD_DPAD_DOWN: u8 = 14
+pub const PAD_ZL: u8 = 15
+pub const PAD_ZR: u8 = 16
+pub const PAD_LPADDLE1: u8 = 17
+pub const PAD_RPADDLE1: u8 = 18
+pub const PAD_LPADDLE2: u8 = 19
+pub const PAD_RPADDLE2: u8 = 20
+pub const PAD_COUNT: u64 = 21
+pub const PAD_LAYOUT_COUNT: u64 = 2
+
+/// Physical gamepad control ID by position (`0..PAD_COUNT`).
+@derive(Copy, Eq, Hash, Show)
+pub struct PadId {
+    pub raw: u8
+}
+
+pub fn PadId.none() -> PadId {
+    PadId { raw: PAD_NONE }
+}
+
+pub fn PadId.from_raw(raw: u8) -> Option<PadId> {
+    if raw.to_u64() < PAD_COUNT {
+        .Some(PadId { raw })
+    } else {
+        .None
+    }
+}
+
+pub fn PadId.index(p: PadId) -> u64 {
+    p.raw.to_u64()
+}
+
+pub fn PadId.is_face(p: PadId) -> bool {
+    p.raw >= PAD_SOUTH && p.raw <= PAD_NORTH
+}
+
+/// Which physical face button maps to Switch A (`TOTK_PAD_LAYOUT`).
+@derive(Copy, Eq, Hash, Show)
+pub enum PadLayout {
+    /// East A, south B, west Y, north X.
+    Nintendo
+    /// South A, east B, west X, north Y.
+    Xbox
+}
+
+pub fn PadLayout.index(l: PadLayout) -> u64 {
+    match l {
+        .Nintendo => 0
+        .Xbox => 1
+    }
+}
+
+/// Face button glyph label reported by SDL.
+@derive(Copy, Eq, Hash, Show)
+pub enum PadFaceLabel {
+    None
+    A
+    B
+    X
+    Y
+    Cross
+    Circle
+    Square
+    Triangle
+}
+
+pub fn pad_name(pad: PadId) -> Option<str> {
+    match pad.raw {
+        1 => .Some("south")
+        2 => .Some("east")
+        3 => .Some("west")
+        4 => .Some("north")
+        5 => .Some("lstick")
+        6 => .Some("rstick")
+        7 => .Some("l")
+        8 => .Some("r")
+        9 => .Some("start")
+        10 => .Some("back")
+        11 => .Some("dpad_left")
+        12 => .Some("dpad_up")
+        13 => .Some("dpad_right")
+        14 => .Some("dpad_down")
+        15 => .Some("zl")
+        16 => .Some("zr")
+        17 => .Some("lpaddle1")
+        18 => .Some("rpaddle1")
+        19 => .Some("lpaddle2")
+        20 => .Some("rpaddle2")
+        _ => .None
+    }
+}
+
+pub fn pad_from_name(name: str) -> Option<PadId> {
+    if name.is_empty() {
+        return .None
+    }
+    for raw in 1..PAD_COUNT {
+        let pid = PadId { raw: raw.to_u8() }
+        if pad_name(pid) is .Some(known) && eq_ignore_ascii_case(known, name) {
+            return .Some(pid)
+        }
+    }
+    .None
+}
+
+/// `"nintendo"` and `"xbox_prompts"` select Nintendo; `"xbox"` selects Xbox;
+/// anything else follows `east_labelled_a`.
+pub fn pad_layout_pick(setting: Option<str>, east_labelled_a: bool) -> PadLayout {
+    if setting is .Some(s) {
+        let lo = to_ascii_lower(s)
+        if lo == "nintendo" || lo == "xbox_prompts" {
+            return .Nintendo
+        }
+        if lo == "xbox" {
+            return .Xbox
+        }
+    }
+    if east_labelled_a { .Nintendo } else { .Xbox }
+}
+
+// ============================================================================
+// Action Name Table (`map/action.rs`)
+// ============================================================================
+
+pub fn action_name(action: Action) -> Option<str> {
+    match action {
+        .A => .Some("A")
+        .B => .Some("B")
+        .X => .Some("X")
+        .Y => .Some("Y")
+        .StickL => .Some("LCLICK")
+        .StickR => .Some("RCLICK")
+        .L => .Some("L")
+        .R => .Some("R")
+        .Zl => .Some("ZL")
+        .Zr => .Some("ZR")
+        .Plus => .Some("PLUS")
+        .Minus => .Some("MINUS")
+        .Left => .Some("LEFT")
+        .Up => .Some("UP")
+        .Right => .Some("RIGHT")
+        .Down => .Some("DOWN")
+        .StickLLeft => .Some("LSTICK_LEFT")
+        .StickLUp => .Some("LSTICK_UP")
+        .StickLRight => .Some("LSTICK_RIGHT")
+        .StickLDown => .Some("LSTICK_DOWN")
+        .StickRLeft => .Some("RSTICK_LEFT")
+        .StickRUp => .Some("RSTICK_UP")
+        .StickRRight => .Some("RSTICK_RIGHT")
+        .StickRDown => .Some("RSTICK_DOWN")
+    }
+}
+
+pub fn action_from_name(name: str) -> Option<Action> {
+    for raw in 0..ACTION_COUNT {
+        if Action.from_raw(raw.to_u8()) is .Some(act) {
+            if action_name(act) is .Some(known) && eq_ignore_ascii_case(known, name) {
+                return .Some(act)
+            }
+        }
+    }
+    .None
+}
+
+// ============================================================================
+// Binding Model (`map/model.rs`)
+// ============================================================================
+
+pub const BINDING_MAX: u64 = 96
+pub const PAD_BINDING_MAX: u64 = 48
+
+@derive(Copy, Eq, Show)
+pub struct KeyBinding {
+    pub key: KeyId
+    pub action: Action
+}
+
+@derive(Copy, Eq, Show)
+pub struct PadBinding {
+    pub pad: PadId
+    pub action: Action
+}
+
+/// Keyboard/mouse bindings plus per-layout gamepad bindings (Nintendo & Xbox).
+@derive(Eq, Show)
+pub struct InputMap {
+    pub keys: Vec<KeyBinding>
+    pub pads_nintendo: Vec<PadBinding>
+    pub pads_xbox: Vec<PadBinding>
+}
+
+pub fn InputMap.empty() -> InputMap {
+    InputMap {
+        keys: []
+        pads_nintendo: []
+        pads_xbox: []
+    }
+}
+
+pub fn InputMap.duplicate(m: InputMap) -> InputMap {
+    InputMap {
+        keys: [k for k in m.keys]
+        pads_nintendo: [p for p in m.pads_nintendo]
+        pads_xbox: [p for p in m.pads_xbox]
+    }
+}
+
+pub fn keys_of(map: InputMap, action: Action) -> Vec<KeyId> {
+    [b.key for b in map.keys if b.action == action]
+}
+
+pub fn pads_of(map: InputMap, action: Action, layout: PadLayout) -> Vec<PadId> {
+    match layout {
+        .Nintendo => [b.pad for b in map.pads_nintendo if b.action == action]
+        .Xbox => [b.pad for b in map.pads_xbox if b.action == action]
+    }
+}
+
+pub fn put_keys(mut map: InputMap, action: Action, list: [KeyId]) {
+    let kept: Vec<KeyBinding> = [b for b in map.keys if b.action != action]
+    for k in list {
+        if kept.len() >= BINDING_MAX {
+            break
+        }
+        kept.push(KeyBinding { key: k, action })
+    }
+    map.keys = kept
+}
+
+pub fn put_pads(mut map: InputMap, layout: PadLayout, action: Action, list: [PadId]) {
+    let cur = match layout {
+        .Nintendo => map.pads_nintendo.view_of()
+        .Xbox => map.pads_xbox.view_of()
+    }
+    let kept: Vec<PadBinding> = [b for b in cur if b.action != action]
+    for p in list {
+        if kept.len() >= PAD_BINDING_MAX {
+            break
+        }
+        kept.push(PadBinding { pad: p, action })
+    }
+    match layout {
+        .Nintendo => map.pads_nintendo = kept
+        .Xbox => map.pads_xbox = kept
+    }
+}
+
+priv fn same_key_set(left: [KeyId], right: [KeyId]) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    for item in left {
+        let lc: u64 = 0
+        for c in left {
+            if c == item {
+                lc += 1
+            }
+        }
+        let rc: u64 = 0
+        for c in right {
+            if c == item {
+                rc += 1
+            }
+        }
+        if lc != rc {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_pad_set(left: [PadId], right: [PadId]) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    for item in left {
+        let lc: u64 = 0
+        for c in left {
+            if c == item {
+                lc += 1
+            }
+        }
+        let rc: u64 = 0
+        for c in right {
+            if c == item {
+                rc += 1
+            }
+        }
+        if lc != rc {
+            return false
+        }
+    }
+    true
+}
+
+// ============================================================================
+// Default Zelda Control Scheme & Bind Text Format (`map/bind.rs`)
+// ============================================================================
+
+priv fn make_layout_pads(south: Action, east: Action, west: Action, north: Action) -> Vec<PadBinding> {
+    [
+        PadBinding { pad: PadId { raw: PAD_SOUTH }, action: south },
+        PadBinding { pad: PadId { raw: PAD_EAST }, action: east },
+        PadBinding { pad: PadId { raw: PAD_WEST }, action: west },
+        PadBinding { pad: PadId { raw: PAD_NORTH }, action: north },
+        PadBinding { pad: PadId { raw: PAD_LSTICK }, action: .StickL },
+        PadBinding { pad: PadId { raw: PAD_RSTICK }, action: .StickR },
+        PadBinding { pad: PadId { raw: PAD_L }, action: .L },
+        PadBinding { pad: PadId { raw: PAD_R }, action: .R },
+        PadBinding { pad: PadId { raw: PAD_START }, action: .Plus },
+        PadBinding { pad: PadId { raw: PAD_BACK }, action: .Minus },
+        PadBinding { pad: PadId { raw: PAD_DPAD_LEFT }, action: .Left },
+        PadBinding { pad: PadId { raw: PAD_DPAD_UP }, action: .Up },
+        PadBinding { pad: PadId { raw: PAD_DPAD_RIGHT }, action: .Right },
+        PadBinding { pad: PadId { raw: PAD_DPAD_DOWN }, action: .Down },
+        PadBinding { pad: PadId { raw: PAD_ZL }, action: .Zl },
+        PadBinding { pad: PadId { raw: PAD_ZR }, action: .Zr }
+    ]
+}
+
+/// Default Zelda keyboard/mouse bindings and both gamepad layouts.
+pub fn default_input_map() -> InputMap {
+    let keys: Vec<KeyBinding> = [
+        KeyBinding { key: KeyId { raw: KEY_W }, action: .StickLUp },
+        KeyBinding { key: KeyId { raw: KEY_A }, action: .StickLLeft },
+        KeyBinding { key: KeyId { raw: KEY_S }, action: .StickLDown },
+        KeyBinding { key: KeyId { raw: KEY_D }, action: .StickLRight },
+        KeyBinding { key: KeyId { raw: KEY_UP }, action: .StickRUp },
+        KeyBinding { key: KeyId { raw: KEY_LEFT }, action: .StickRLeft },
+        KeyBinding { key: KeyId { raw: KEY_DOWN }, action: .StickRDown },
+        KeyBinding { key: KeyId { raw: KEY_RIGHT }, action: .StickRRight },
+        KeyBinding { key: KeyId { raw: KEY_MOUSE_L }, action: .Y },
+        KeyBinding { key: KeyId { raw: KEY_MOUSE_R }, action: .Zl },
+        KeyBinding { key: KeyId { raw: KEY_Z }, action: .Zl },
+        KeyBinding { key: KeyId { raw: KEY_F }, action: .Zr },
+        KeyBinding { key: KeyId { raw: KEY_X }, action: .Zr },
+        KeyBinding { key: KeyId { raw: KEY_SPACE }, action: .X },
+        KeyBinding { key: KeyId { raw: KEY_LSHIFT }, action: .B },
+        KeyBinding { key: KeyId { raw: KEY_E }, action: .A },
+        KeyBinding { key: KeyId { raw: KEY_Q }, action: .L },
+        KeyBinding { key: KeyId { raw: KEY_R }, action: .R },
+        KeyBinding { key: KeyId { raw: KEY_LCTRL }, action: .StickL },
+        KeyBinding { key: KeyId { raw: KEY_C }, action: .StickR },
+        KeyBinding { key: KeyId { raw: KEY_N1 }, action: .Left },
+        KeyBinding { key: KeyId { raw: KEY_N2 }, action: .Up },
+        KeyBinding { key: KeyId { raw: KEY_N3 }, action: .Right },
+        KeyBinding { key: KeyId { raw: KEY_N4 }, action: .Down },
+        KeyBinding { key: KeyId { raw: KEY_TAB }, action: .Plus },
+        KeyBinding { key: KeyId { raw: KEY_M }, action: .Minus }
+    ]
+    InputMap {
+        keys
+        pads_nintendo: make_layout_pads(.B, .A, .Y, .X)
+        pads_xbox: make_layout_pads(.A, .B, .X, .Y)
+    }
+}
+
+pub fn reset_input_map(mut map: InputMap) {
+    let base = default_input_map()
+    map.keys = base.keys
+    map.pads_nintendo = base.pads_nintendo
+    map.pads_xbox = base.pads_xbox
+}
+
+priv struct ParsedBind {
+    keys: Vec<KeyId>
+    pads: Vec<PadId>
+    none: bool
+    key_default: bool
+    pad_default: bool
+}
+
+priv fn strip_prefix_ci(token: str, head: str) -> Option<str> {
+    if !starts_with_ascii_ci(token, head) {
+        return .None
+    }
+    .Some(token[head.len()..token.len()].trim())
+}
+
+priv fn parse_bind_list(action: Action, list: str) -> ParsedBind {
+    let parsed = ParsedBind {
+        keys: []
+        pads: []
+        none: false
+        key_default: false
+        pad_default: false
+    }
+    let parts = list.split(",")
+    for raw in parts {
+        let token = raw.trim()
+        if token.is_empty() {
+            continue
+        }
+        if eq_ignore_ascii_case(token, "none") {
+            parsed.none = true
+            continue
+        }
+        if strip_prefix_ci(token, "pad:") is .Some(pname) {
+            if !action.is_stick_direction() {
+                if eq_ignore_ascii_case(pname, "default") {
+                    parsed.pad_default = true
+                } else if pad_from_name(pname) is .Some(pid) {
+                    parsed.pads.push(pid)
+                }
+            }
+            continue
+        }
+        if strip_prefix_ci(token, "key:") is .Some(kname) {
+            if eq_ignore_ascii_case(kname, "default") {
+                parsed.key_default = true
+            } else if key_from_name(kname) is .Some(kid) {
+                parsed.keys.push(kid)
+            }
+        }
+    }
+    parsed
+}
+
+/// Replaces bindings for the named action. Returns `true` when applied.
+pub fn bind_action(mut map: InputMap, button: str, list: str) -> bool {
+    let .Some(action) = action_from_name(button) else {
+        return false
+    }
+    let parsed = parse_bind_list(action, list)
+    if parsed.keys.is_empty()
+        && parsed.pads.is_empty()
+        && !parsed.none
+        && !parsed.key_default
+        && !parsed.pad_default
+    {
+        return false
+    }
+    let base = default_input_map()
+    let keys: Vec<KeyId> = if parsed.key_default {
+        keys_of(base, action)
+    } else {
+        []
+    }
+    for k in parsed.keys {
+        keys.push(k)
+    }
+    put_keys(mut map, action, keys.view_of())
+
+    let layouts: Vec<PadLayout> = [.Nintendo, .Xbox]
+    for layout in layouts {
+        let pads: Vec<PadId> = if parsed.pad_default {
+            pads_of(base, action, layout)
+        } else {
+            []
+        }
+        for p in parsed.pads {
+            pads.push(p)
+        }
+        put_pads(mut map, layout, action, pads.view_of())
+    }
+    true
+}
+
+/// Applies all `BIND_<ACTION>` settings from `env` over the defaults.
+pub fn configure_input_map(mut map: InputMap, env: EnvOverlay) {
+    reset_input_map(mut map)
+    for raw in 0..ACTION_COUNT {
+        if Action.from_raw(raw.to_u8()) is .Some(action) {
+            if action_name(action) is .Some(name) {
+                if env.get("BIND_$name") is .Some(val) {
+                    let _ = bind_action(mut map, name, val)
+                }
+            }
+        }
+    }
+}
+
+/// Formats a bind-line override string. Empty when the action matches defaults.
+pub fn bind_line(map: InputMap, action: Action) -> str {
+    let base = default_input_map()
+    let keys = keys_of(map, action)
+    let key_default = same_key_set(keys.view_of(), keys_of(base, action).view_of())
+    let pad_default = same_pad_set(
+        pads_of(map, action, .Nintendo).view_of(),
+        pads_of(base, action, .Nintendo).view_of()
+    ) && same_pad_set(
+        pads_of(map, action, .Xbox).view_of(),
+        pads_of(base, action, .Xbox).view_of()
+    )
+    if key_default && pad_default {
+        return ""
+    }
+    let parts: Vec<str> = []
+    if key_default {
+        parts.push("key:default")
+    } else {
+        for k in keys {
+            let kn = key_name(k) ?? ""
+            parts.push("key:$kn")
+        }
+    }
+    if pad_default && !action.is_stick_direction() {
+        parts.push("pad:default")
+    } else if !pad_default {
+        for p in pads_of(map, action, .Nintendo) {
+            let pn = pad_name(p) ?? ""
+            parts.push("pad:$pn")
+        }
+    }
+    if parts.is_empty() {
+        "none"
+    } else {
+        std.text.join(parts, ", ")
+    }
+}
+
+// ============================================================================
+// Menu Remapping (`map/remap.rs`)
+// ============================================================================
+
+priv fn owner_of_key(map: InputMap, action: Action, key: KeyId) -> Option<Action> {
+    for b in map.keys {
+        if b.key == key && b.action != action {
+            return .Some(b.action)
+        }
+    }
+    .None
+}
+
+priv fn owner_of_pad(map: InputMap, action: Action, layout: PadLayout, pad: PadId) -> Option<Action> {
+    if pad.raw == PAD_NONE {
+        return .None
+    }
+    let rows = match layout {
+        .Nintendo => map.pads_nintendo.view_of()
+        .Xbox => map.pads_xbox.view_of()
+    }
+    for b in rows {
+        if b.pad == pad && b.action != action {
+            return .Some(b.action)
+        }
+    }
+    .None
+}
+
+priv fn layout_is_default(map: InputMap, layout: PadLayout) -> bool {
+    let base = default_input_map()
+    for raw in 0..16u64 {
+        if Action.from_raw(raw.to_u8()) is .Some(action) {
+            if !same_pad_set(
+                pads_of(map, action, layout).view_of(),
+                pads_of(base, action, layout).view_of()
+            ) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn copy_pad_across(mut map: InputMap, layout: PadLayout, action: Action, other: Option<Action>) {
+    let pinned: Vec<Action> = [.A, .B, .X, .Y, action]
+    if other is .Some(oa) {
+        pinned.push(oa)
+    }
+    let other_layout = match layout {
+        .Nintendo => PadLayout.Xbox
+        .Xbox => PadLayout.Nintendo
+    }
+    for act in pinned {
+        let list = pads_of(map, act, layout)
+        put_pads(mut map, other_layout, act, list.view_of())
+    }
+}
+
+/// Remaps keyboard slot 0 or 1 for `action`. Returns the action that lost `key`.
+pub fn set_key_binding(mut map: InputMap, action: Action, slot: u8, key: KeyId) -> Option<Action> {
+    let list = keys_of(map, action)
+    let slot_idx = slot.to_u64()
+    if key.raw == KEY_NONE {
+        if slot_idx < list.len() {
+            let next: Vec<KeyId> = []
+            for i in 0..list.len() {
+                if i != slot_idx {
+                    next.push(list[i])
+                }
+            }
+            put_keys(mut map, action, next.view_of())
+        }
+        return .None
+    }
+    let previous = owner_of_key(map, action, key)
+    if previous is .Some(other) {
+        let kept: Vec<KeyId> = [k for k in keys_of(map, other) if k != key]
+        put_keys(mut map, other, kept.view_of())
+    }
+    let filtered: Vec<KeyId> = [k for k in list if k != key]
+    if slot_idx < filtered.len() {
+        filtered[slot_idx] = key
+    } else {
+        filtered.push(key)
+    }
+    put_keys(mut map, action, filtered.view_of())
+    previous
+}
+
+/// Remaps a physical gamepad button into every layout. Returns the swapped action.
+pub fn set_pad_binding(
+    mut map: InputMap,
+    action: Action,
+    layout: PadLayout,
+    pad: PadId
+) -> Option<Action> {
+    let mine = pads_of(map, action, layout)
+    let other = owner_of_pad(map, action, layout, pad)
+    if other is .Some(other_action) {
+        let kept: Vec<PadId> = [p for p in pads_of(map, other_action, layout) if p != pad]
+        if !mine.is_empty() && mine[0] != pad {
+            kept.push(mine[0])
+        }
+        put_pads(mut map, layout, other_action, kept.view_of())
+    }
+    let next: Vec<PadId> = if pad.raw == PAD_NONE { [] } else { [pad] }
+    put_pads(mut map, layout, action, next.view_of())
+    if layout_is_default(map, layout) {
+        let base = default_input_map()
+        map.pads_nintendo = base.pads_nintendo
+        map.pads_xbox = base.pads_xbox
+        return other
+    }
+    copy_pad_across(mut map, layout, action, other)
+    other
+}
+
+// ============================================================================
+// Evaluation: Buttons, Sticks, Deadzone, Curve, Mouse Camera (`map/eval.rs`)
+// ============================================================================
+
+pub const DIAGONAL_REACH: i32 = 23170
+pub const MOUSE_FULL_CPS: f64 = 3000.0
+
+priv fn round_ties_i32(val: f64) -> i32 {
+    std.f64.round_ties_even(val).to_i32()
+}
+
+pub fn eval_pad_buttons(map: InputMap, down: [bool], layout: PadLayout) -> NpadButtons {
+    let bits = NpadButtons.empty()
+    let rows = match layout {
+        .Nintendo => map.pads_nintendo.view_of()
+        .Xbox => map.pads_xbox.view_of()
+    }
+    for b in rows {
+        let idx = b.pad.index()
+        if idx < down.len() && down[idx] {
+            bits = bits.union(NpadButtons.bit(b.action))
+        }
+    }
+    bits
+}
+
+/// Evaluates keyboard/mouse button bits `0..15` (excluding stick directions).
+pub fn eval_key_buttons(map: InputMap, down: [bool]) -> NpadButtons {
+    let bits = NpadButtons.empty()
+    for b in map.keys {
+        let idx = b.key.index()
+        if !b.action.is_stick_direction() && idx < down.len() && down[idx] {
+            bits = bits.union(NpadButtons.bit(b.action))
+        }
+    }
+    bits
+}
+
+pub fn stick_from_keys(map: InputMap, down: [bool], side: StickSide) -> Stick {
+    let first: i32 = match side {
+        .Left => 16
+        .Right => 20
+    }
+    let dir0 = false
+    let dir1 = false
+    let dir2 = false
+    let dir3 = false
+    for b in map.keys {
+        let off = b.action.to_raw().to_i32() - first
+        let idx = b.key.index()
+        if off >= 0 && off < 4 && idx < down.len() && down[idx] {
+            if off == 0 {
+                dir0 = true
+            } else if off == 1 {
+                dir1 = true
+            } else if off == 2 {
+                dir2 = true
+            } else {
+                dir3 = true
+            }
+        }
+    }
+    let dx = (if dir2 { 1 } else { 0 }) - (if dir0 { 1 } else { 0 })
+    let dy = (if dir1 { 1 } else { 0 }) - (if dir3 { 1 } else { 0 })
+    let reach = if dx != 0 && dy != 0 { DIAGONAL_REACH } else { STICK_MAX }
+    Stick { x: dx * reach, y: dy * reach }
+}
+
+/// Full deflection is `3000 / sens` counts per second. Up (`dy < 0`) is `+y`.
+pub fn mouse_stick(dx: i32, dy: i32, dt_s: f64, sens: f32) -> Stick {
+    if !(dt_s > 0.0) || !(sens > 0.0) {
+        return Stick.neutral()
+    }
+    let max_f = STICK_MAX.to_f64()
+    let scale = max_f * sens.to_f64() / (MOUSE_FULL_CPS * dt_s)
+    let x = dx.to_f64() * scale
+    let y = -dy.to_f64() * scale
+    let length = std.f64.sqrt(x * x + y * y)
+    if length > max_f {
+        let clamp = max_f / length
+        x = x * clamp
+        y = y * clamp
+    }
+    Stick {
+        x: round_ties_i32(x)
+        y: round_ties_i32(y)
+    }
+}
+
+/// Circular deadzone as a fraction of full deflection (`0..1`). Inside the
+/// circle the stick returns neutral; outside it rescales linearly to `0..1`.
+pub fn pad_stick(x: i32, y: i32, dead: f32) -> Stick {
+    pad_stick_curved(x, y, dead, 1.0)
+}
+
+/// Circular deadzone with optional response curve exponent (`curve = 1.0` is linear).
+pub fn pad_stick_curved(x: i32, y: i32, dead: f32, curve: f32) -> Stick {
+    let max_f = STICK_MAX.to_f64()
+    let fx = x.to_f64() / max_f
+    let fy = y.to_f64() / max_f
+    let mag = std.f64.sqrt(fx * fx + fy * fy)
+    let d = dead.to_f64()
+    if !(d < 1.0) || mag <= d {
+        return Stick.neutral()
+    }
+    let clamped_mag = std.f64.min(mag, 1.0)
+    let norm = (clamped_mag - d) / (1.0 - d)
+    let shaped = if curve == 1.0 {
+        norm
+    } else {
+        std.f64.pow(norm, curve.to_f64())
+    }
+    let scale = shaped / mag
+    Stick {
+        x: round_ties_i32(std.f64.clamp(fx * scale, -1.0, 1.0) * max_f)
+        y: round_ties_i32(std.f64.clamp(fy * scale, -1.0, 1.0) * max_f)
+    }
+}
+
+// ============================================================================
+// Chord Gates (`map/gate.rs`)
+// ============================================================================
+
+/// Caller-owned latch for a two-button chord.
+@derive(Copy, Eq, Show)
+pub struct ChordLatch {
+    pub held: bool
+}
+
+pub fn ChordLatch.new() -> ChordLatch {
+    ChordLatch { held: false }
+}
+
+priv fn eval_chord(mut latch: ChordLatch, mut buttons: NpadButtons, combo: NpadButtons) -> bool {
+    let raw = buttons.bits & combo.bits
+    let edge = if latch.held {
+        latch.held = raw != 0
+        false
+    } else if raw == combo.bits {
+        latch.held = true
+        true
+    } else {
+        false
+    }
+    if latch.held {
+        buttons = buttons.difference(combo)
+    }
+    edge
+}
+
+/// Minus+Plus opens/closes the menu. Returns true on the rising edge and strips
+/// both bits while the chord remains latched.
+pub fn menu_gate(
+    mut latch: ChordLatch,
+    _menu_open: bool,
+    mut buttons: NpadButtons,
+    mut _left: Stick,
+    mut _right: Stick
+) -> bool {
+    let combo = NpadButtons.bit(.Minus).union(NpadButtons.bit(.Plus))
+    eval_chord(mut latch, mut buttons, combo)
+}
+
+/// L3+R3 steps the performance overlay and suppresses both stick clicks while held.
+pub fn overlay_gate(mut latch: ChordLatch, mut buttons: NpadButtons) -> bool {
+    let combo = NpadButtons.bit(.StickL).union(NpadButtons.bit(.StickR))
+    eval_chord(mut latch, mut buttons, combo)
+}

@@ -1,0 +1,393 @@
+namespace kernel
+
+// Identifiers, result codes, faults, priorities, 64-level priority bitsets,
+// virtual-core IDs, and affinity masks shared by threads, cores, and SVCs.
+
+/// Switch 2 application cores 0-5 (`NCORE`).
+pub const CORE_COUNT: u64 = 6
+
+/// GetInfo id 0. Bits 0-5.
+pub const CORE_MASK: u64 = 0x3f
+
+/// CreateThread and SetThreadPriority accept this inclusive range.
+pub const PRIORITY_MIN: u8 = 28
+pub const PRIORITY_MAX: u8 = 59
+
+/// Number of priority levels tracked by `PriorityBitset` (0..63).
+pub const PRIORITY_LEVELS: u64 = 64
+
+/// GetInfo id 1. Bits `PRIORITY_MIN` through `PRIORITY_MAX`.
+pub const PRIORITY_MASK: u64 = 0x0FFF_FFFF_F000_0000
+
+/// First guest thread id (`g_next_id`).
+pub const FIRST_THREAD_ID: u64 = 0x51
+
+/// Handle table slots (`MAX_H`). Slot 0 is never issued.
+pub const HANDLE_CAP: u64 = 4096
+
+/// `ArbitrateLock` sees this bit set in the lock word when waiters exist.
+pub const WAITERS_BIT: u32 = 0x4000_0000
+
+/// Horizon module-1 results used by `kernel.c` and `svc.c`.
+@derive(Copy, Eq, Hash, Show)
+pub enum KernelResult {
+    Ok
+    InvalidAddress
+    OutOfResource
+    InvalidStateMem
+    BadHandle
+    Timeout
+    Cancelled
+    InvalidEnum
+    BadState
+}
+
+pub fn KernelResult.code(r: KernelResult) -> u32 {
+    match r {
+        .Ok => 0u32
+        .InvalidAddress => 0xCC01u32
+        .OutOfResource => 0xCE01u32
+        .InvalidStateMem => 0xD401u32
+        .BadHandle => 0xE401u32
+        .Timeout => 0xEA01u32
+        .Cancelled => 0xEC01u32
+        .InvalidEnum => 0xF001u32
+        .BadState => 0xFA01u32
+    }
+}
+
+pub fn KernelResult.from_code(raw: u32) -> Option<KernelResult> {
+    match raw {
+        0u32 => .Some(.Ok)
+        0xCC01u32 => .Some(.InvalidAddress)
+        0xCE01u32 => .Some(.OutOfResource)
+        0xD401u32 => .Some(.InvalidStateMem)
+        0xE401u32 => .Some(.BadHandle)
+        0xEA01u32 => .Some(.Timeout)
+        0xEC01u32 => .Some(.Cancelled)
+        0xF001u32 => .Some(.InvalidEnum)
+        0xFA01u32 => .Some(.BadState)
+        _ => .None
+    }
+}
+
+pub fn KernelResult.is_ok(r: KernelResult) -> bool {
+    r == .Ok
+}
+
+/// Process-fatal condition. The runtime aborts for these.
+@derive(Eq, Show)
+pub enum Fault {
+    /// A guest load or store could not access the requested span.
+    Memory { addr: u64, size: u64, write: bool }
+    /// Another user panicked while holding the shared guest map.
+    MemoryPoisoned
+    /// The authoritative map refused a kernel-region allocation.
+    MemoryAllocation { size: u64, align: u64, source: memory.Error }
+    /// The authoritative map could not supply a GetInfo value.
+    MemoryInfo { id: u32, source: memory.Error }
+    HandleTableFull
+    NoGuestThread
+    NotRunning
+    Pending
+    EmptyCoreMask
+    MainExists
+    MainStack
+    FiberRunning
+    FiberMissing
+    FiberFinished
+    FiberLimit
+    GuestBreak {
+        reason: u64
+        info: u64
+        size: u64
+        result: Option<u32>
+        lr: u64
+    }
+    Svc { imm: u32 }
+}
+
+/// Scaffold failure. Guest-visible codes stay in `KernelResult`.
+@derive(Eq, Show)
+pub enum KernelError {
+    Unimplemented
+    Guest { result: KernelResult }
+    Fatal { fault: Fault }
+}
+
+pub fn KernelError.guest(result: KernelResult) -> KernelError {
+    .Guest { result }
+}
+
+pub fn KernelError.fatal(move fault: Fault) -> KernelError {
+    .Fatal { fault }
+}
+
+/// Horizon priority. A lower numeric value runs first.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Priority {
+    pub value: u8
+}
+
+pub fn Priority.main() -> Priority {
+    Priority { value: 44u8 }
+}
+
+pub fn Priority.new(raw: u8) -> Option<Priority> {
+    if raw >= PRIORITY_MIN && raw <= PRIORITY_MAX {
+        .Some(Priority { value: raw })
+    } else {
+        .None
+    }
+}
+
+pub fn Priority.raw(p: Priority) -> u8 {
+    p.value
+}
+
+/// 64-level priority bitset for O(1) highest/lowest priority lookup.
+/// Bit `p` corresponds to Horizon priority `p` (0 = highest, 63 = lowest).
+@derive(Copy, Eq, Hash, Show)
+pub struct PriorityBitset {
+    pub bits: u64
+}
+
+pub fn PriorityBitset.empty() -> PriorityBitset {
+    PriorityBitset { bits: 0u64 }
+}
+
+pub fn PriorityBitset.from_bits(bits: u64) -> PriorityBitset {
+    PriorityBitset { bits }
+}
+
+pub fn PriorityBitset.is_empty(b: PriorityBitset) -> bool {
+    b.bits == 0u64
+}
+
+pub fn PriorityBitset.count(b: PriorityBitset) -> u64 {
+    std.u64.popcount(b.bits)
+}
+
+pub fn PriorityBitset.contains(b: PriorityBitset, level: u8) -> bool {
+    let idx = level.to_u64()
+    if idx >= 64u64 {
+        false
+    } else {
+        (b.bits & (1u64 << idx)) != 0u64
+    }
+}
+
+pub fn PriorityBitset.set(mut b: PriorityBitset, level: u8) {
+    let idx = level.to_u64()
+    if idx < 64u64 {
+        b.bits = b.bits | (1u64 << idx)
+    }
+}
+
+pub fn PriorityBitset.clear(mut b: PriorityBitset, level: u8) {
+    let idx = level.to_u64()
+    if idx < 64u64 {
+        b.bits = b.bits & ~(1u64 << idx)
+    }
+}
+
+/// Returns the best (lowest numeric) priority present in the set.
+pub fn PriorityBitset.highest(b: PriorityBitset) -> Option<u8> {
+    if b.bits == 0u64 {
+        .None
+    } else {
+        .Some(std.u64.trailing_zeros(b.bits).to_u8())
+    }
+}
+
+/// Returns the worst (highest numeric) priority present in the set.
+pub fn PriorityBitset.lowest(b: PriorityBitset) -> Option<u8> {
+    if b.bits == 0u64 {
+        .None
+    } else {
+        .Some((63u64 - std.u64.leading_zeros(b.bits)).to_u8())
+    }
+}
+
+pub fn PriorityBitset.union(a: PriorityBitset, b: PriorityBitset) -> PriorityBitset {
+    PriorityBitset { bits: a.bits | b.bits }
+}
+
+pub fn PriorityBitset.intersect(a: PriorityBitset, b: PriorityBitset) -> PriorityBitset {
+    PriorityBitset { bits: a.bits & b.bits }
+}
+
+/// Virtual core index, `0..CORE_COUNT`.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct CoreId {
+    pub value: u8
+}
+
+pub fn CoreId.main() -> CoreId {
+    CoreId { value: 0u8 }
+}
+
+pub fn CoreId.new(raw: u8) -> Option<CoreId> {
+    if raw.to_u64() < CORE_COUNT {
+        .Some(CoreId { value: raw })
+    } else {
+        .None
+    }
+}
+
+pub fn CoreId.index(c: CoreId) -> u8 {
+    c.value
+}
+
+/// `CreateThread`'s ideal-core argument.
+///
+/// Horizon accepts a concrete core `0..=5`, or `-2` (`IdealCoreUseProcessValue`),
+/// which is this process's ideal core (`CoreId.main()`).
+@derive(Copy, Eq, Hash, Show)
+pub enum CreateCore {
+    /// `-2`. Ideal core is `CoreId.main()`.
+    ProcessIdeal
+    /// Concrete core. The affinity mask is that core alone.
+    Ideal { core: CoreId }
+}
+
+pub fn CreateCore.from_create_arg(raw: i32) -> Option<CreateCore> {
+    if raw == -2i32 {
+        .Some(.ProcessIdeal)
+    } else if raw >= 0i32 && raw.to_u64() < CORE_COUNT {
+        .Some(.Ideal { core: CoreId { value: raw.to_u8() } })
+    } else {
+        .None
+    }
+}
+
+pub fn CreateCore.initial_ideal(cc: CreateCore) -> CoreId {
+    match cc {
+        .Ideal { core } => core
+        .ProcessIdeal => CoreId.main()
+    }
+}
+
+pub fn CreateCore.initial_affinity(cc: CreateCore) -> AffinityMask {
+    AffinityMask.single(cc.initial_ideal())
+}
+
+/// Bit `c` set means the thread may run on core `c`.
+@derive(Copy, Eq, Hash, Show)
+pub struct AffinityMask {
+    pub raw: u64
+}
+
+pub fn AffinityMask.new(bits: u64) -> AffinityMask {
+    AffinityMask { raw: bits }
+}
+
+pub fn AffinityMask.bits(m: AffinityMask) -> u64 {
+    m.raw
+}
+
+pub fn AffinityMask.single(core: CoreId) -> AffinityMask {
+    AffinityMask { raw: 1u64 << core.index().to_u64() }
+}
+
+pub fn AffinityMask.all_cores() -> AffinityMask {
+    AffinityMask { raw: CORE_MASK }
+}
+
+pub fn AffinityMask.allows(m: AffinityMask, core: CoreId) -> bool {
+    ((m.raw >> core.index().to_u64()) & 1u64) == 1u64
+}
+
+pub fn AffinityMask.is_empty(m: AffinityMask) -> bool {
+    (m.raw & CORE_MASK) == 0u64
+}
+
+/// Unique guest thread identifier.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ThreadId {
+    pub value: u64
+}
+
+pub fn ThreadId.from_raw(raw: u64) -> ThreadId {
+    ThreadId { value: raw }
+}
+
+pub fn ThreadId.raw(id: ThreadId) -> u64 {
+    id.value
+}
+
+/// Why a thread sits on the wait list. Values match `KERN_WAIT_*`.
+@derive(Copy, Eq, Hash, Show)
+pub enum WaitKind {
+    None
+    Lock
+    Condvar
+    Address
+    Sync
+}
+
+pub fn WaitKind.raw(k: WaitKind) -> u8 {
+    match k {
+        .None => 0u8
+        .Lock => 1u8
+        .Condvar => 2u8
+        .Address => 3u8
+        .Sync => 4u8
+    }
+}
+
+/// Kernel event identifier.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct EventId {
+    pub value: u64
+}
+
+pub fn EventId.from_raw(raw: u64) -> EventId {
+    EventId { value: raw }
+}
+
+pub fn EventId.raw(id: EventId) -> u64 {
+    id.value
+}
+
+/// Guest fiber identifier.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct FiberId {
+    pub value: u64
+}
+
+pub fn FiberId.from_raw(raw: u64) -> FiberId {
+    FiberId { value: raw }
+}
+
+pub fn FiberId.raw(id: FiberId) -> u64 {
+    id.value
+}
+
+/// IPC owns the session; the kernel stores the id in the handle table.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct SessionId {
+    pub value: u64
+}
+
+pub fn SessionId.from_raw(raw: u64) -> SessionId {
+    SessionId { value: raw }
+}
+
+pub fn SessionId.raw(id: SessionId) -> u64 {
+    id.value
+}
+
+/// IPC owns the transfer memory; the kernel stores the id in the handle table.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct TransferMemoryId {
+    pub value: u64
+}
+
+pub fn TransferMemoryId.from_raw(raw: u64) -> TransferMemoryId {
+    TransferMemoryId { value: raw }
+}
+
+pub fn TransferMemoryId.raw(id: TransferMemoryId) -> u64 {
+    id.value
+}

@@ -1,0 +1,437 @@
+namespace input
+
+// Merged Switch pad sampler: combines physical gamepad, keyboard/mouse,
+// mouse camera, virtual/scripted pad, live input, replay, recorder, blocking
+// gates, and two-button chords (porting `input/sample/{mod,merge}.rs`).
+
+pub const STICK_DIR_THRESHOLD: i32 = 16384
+
+/// Gamepad subsystem operating mode (`window/pad.rs::Mode`).
+@derive(Copy, Eq, Show)
+pub enum PadMode {
+    Unstarted
+    Disabled
+    Keyboard
+    Gamepad
+}
+
+/// Snapshot of physical gamepad buttons and raw sticks (`window/pad.rs::Physical`).
+@derive(Eq, Show)
+pub struct PhysicalPad {
+    pub down: Vec<bool>
+    pub left_x: i32
+    pub left_y: i32
+    pub right_x: i32
+    pub right_y: i32
+    pub east_a: bool
+}
+
+pub fn PhysicalPad.neutral(east_a: bool) -> PhysicalPad {
+    let down = Vec.with_capacity<bool>(PAD_COUNT)
+    for _ in 0..PAD_COUNT {
+        down.push(false)
+    }
+    PhysicalPad {
+        down
+        left_x: 0
+        left_y: 0
+        right_x: 0
+        right_y: 0
+        east_a
+    }
+}
+
+/// Rising edge detected during menu key/pad capture (`sample/mod.rs::Capture`).
+@derive(Copy, Eq, Show)
+pub enum Capture {
+    None
+    Key { id: KeyId }
+    Pad { id: PadId }
+    Cancel
+}
+
+/// Shapes a motor amplitude (`0..1`) with power curve and strength into `0..65535`.
+pub fn rumble_motor(amplitude: f32, curve: f32, strength: f32) -> u16 {
+    if !(amplitude > 0.0) || !(strength > 0.0) {
+        return 0
+    }
+    let clamped = std.f32.min(amplitude, 1.0)
+    let shaped = std.f32.pow(clamped, curve) * strength * 65535.0 + 0.5
+    if shaped >= 65535.0 {
+        65535
+    } else if shaped <= 0.0 {
+        0
+    } else {
+        shaped.to_u16()
+    }
+}
+
+/// Selects the stick with larger squared deflection magnitude.
+pub fn pick_stronger_stick(current: Stick, candidate: Stick) -> Stick {
+    let have = current.x.to_i64() * current.x.to_i64() + current.y.to_i64() * current.y.to_i64()
+    let other = candidate.x.to_i64() * candidate.x.to_i64() + candidate.y.to_i64() * candidate.y.to_i64()
+    if other > have { candidate } else { current }
+}
+
+/// Derives host-menu stick direction bits (`16..23`) from analog stick axes.
+pub fn derive_stick_directions(buttons: NpadButtons, stick: Stick, side: StickSide) -> NpadButtons {
+    let base: u8 = match side {
+        .Left => 16
+        .Right => 20
+    }
+    let out = buttons
+    if stick.x < -STICK_DIR_THRESHOLD {
+        if Action.from_raw(base) is .Some(a) {
+            out = out.union(NpadButtons.bit(a))
+        }
+    }
+    if stick.y > STICK_DIR_THRESHOLD {
+        if Action.from_raw(base + 1) is .Some(a) {
+            out = out.union(NpadButtons.bit(a))
+        }
+    }
+    if stick.x > STICK_DIR_THRESHOLD {
+        if Action.from_raw(base + 2) is .Some(a) {
+            out = out.union(NpadButtons.bit(a))
+        }
+    }
+    if stick.y < -STICK_DIR_THRESHOLD {
+        if Action.from_raw(base + 3) is .Some(a) {
+            out = out.union(NpadButtons.bit(a))
+        }
+    }
+    out
+}
+
+/// Full sampler state merging gamepad, keyboard/mouse, scripts, replay, and chords.
+pub struct Sampler {
+    pub map: InputMap
+    priv binds_sig: str
+    pub layout: Option<PadLayout>
+    priv was_captured: bool
+    priv mouse_ignore: Vec<bool>
+    priv camera_frame: Option<u64>
+    priv camera_t0_ns: u64
+    priv camera_held: Stick
+    pub combo: ChordLatch
+    pub overlay: ChordLatch
+    pub menu_edge: bool
+    pub overlay_edge: bool
+    priv prev_keys: Vec<bool>
+    priv prev_pads: Vec<bool>
+    priv prev_esc: bool
+    pub script: ScriptPlayer
+    pub recorder: ScriptRecorder
+    pub replay: Option<ReplaySession>
+    pub live: LiveInputState
+}
+
+priv fn false_vec(n: u64) -> Vec<bool> {
+    let v = Vec.with_capacity<bool>(n)
+    for _ in 0..n {
+        v.push(false)
+    }
+    v
+}
+
+pub fn Sampler.new() -> Sampler {
+    Sampler {
+        map: default_input_map()
+        binds_sig: ""
+        layout: .None
+        was_captured: false
+        mouse_ignore: false_vec(KEY_COUNT)
+        camera_frame: .None
+        camera_t0_ns: 0
+        camera_held: Stick.neutral()
+        combo: ChordLatch.new()
+        overlay: ChordLatch.new()
+        menu_edge: false
+        overlay_edge: false
+        prev_keys: false_vec(KEY_COUNT)
+        prev_pads: false_vec(PAD_COUNT)
+        prev_esc: false
+        script: ScriptPlayer.new()
+        recorder: ScriptRecorder.new()
+        replay: .None
+        live: LiveInputState.new()
+    }
+}
+
+/// Rebuilds `map` whenever any `BIND_<ACTION>` entry in `env` changes.
+pub fn Sampler.refresh_binds(mut s: Sampler, env: EnvOverlay) {
+    let b = std.bytes.Bytes.new()
+    for raw in 0..ACTION_COUNT {
+        if Action.from_raw(raw.to_u8()) is .Some(act) {
+            if action_name(act) is .Some(name) {
+                if env.get("BIND_$name") is .Some(v) {
+                    b.push_str(v)
+                }
+                b.push_byte(10)
+            }
+        }
+    }
+    let sig = b.to_str() ?? ""
+    if sig != s.binds_sig {
+        s.binds_sig = sig
+        configure_input_map(mut s.map, env)
+    }
+}
+
+pub fn Sampler.snapshot(mut s: Sampler, env: EnvOverlay) -> InputMap {
+    s.refresh_binds(env)
+    s.map.duplicate()
+}
+
+pub fn Sampler.pad_layout(s: Sampler) -> Option<PadLayout> {
+    s.layout
+}
+
+pub fn Sampler.take_menu_edge(mut s: Sampler) -> bool {
+    let v = s.menu_edge
+    s.menu_edge = false
+    v
+}
+
+pub fn Sampler.take_overlay_edge(mut s: Sampler) -> bool {
+    let v = s.overlay_edge
+    s.overlay_edge = false
+    v
+}
+
+pub fn Sampler.set_block(mut hold: HoldState, mut km: KeyboardMouse, on: bool) {
+    hold.set_text(if on { .Blocked } else { .AwaitRelease })
+    km.cursor_update()
+}
+
+pub fn Sampler.set_menu(mut hold: HoldState, mut km: KeyboardMouse, open: bool) {
+    hold.set_menu(if open { .Blocked } else { .AwaitRelease })
+    if open {
+        km.cursor_update()
+    } else {
+        km.menu_closed()
+    }
+}
+
+priv fn Sampler.ignore_mouse(mut s: Sampler, mut down: Vec<bool>, captured: bool) {
+    let mouse_keys = [KEY_MOUSE_L, KEY_MOUSE_R, KEY_MOUSE_M, KEY_MOUSE_X1, KEY_MOUSE_X2]
+    for raw in mouse_keys {
+        let idx = raw.to_u64()
+        if captured && !s.was_captured {
+            s.mouse_ignore[idx] = down[idx]
+        }
+        if !down[idx] {
+            s.mouse_ignore[idx] = false
+        }
+        if !captured || s.mouse_ignore[idx] {
+            down[idx] = false
+        }
+    }
+    s.was_captured = captured
+}
+
+priv fn Sampler.mouse_camera(
+    mut s: Sampler,
+    mut km: KeyboardMouse,
+    present: Clock,
+    now_ns: u64,
+    env: EnvOverlay
+) -> Stick {
+    if !km.is_captured() {
+        let _ = km.take_mouse_delta()
+        s.camera_held = Stick.neutral()
+        s.camera_frame = .None
+        return Stick.neutral()
+    }
+    let age = if s.camera_frame.is_some() {
+        now_ns.saturating_sub(s.camera_t0_ns).to_f64() / 1e9
+    } else {
+        0.0
+    }
+    if s.camera_frame != .Some(present.frames) {
+        let dt = std.f64.clamp(age, 0.004, 0.1)
+        let delta = km.take_mouse_delta()
+        s.camera_held = mouse_stick(delta.x, delta.y, dt, env.mouse_sens())
+        s.camera_frame = .Some(present.frames)
+        s.camera_t0_ns = now_ns
+    } else if age > 0.1 {
+        s.camera_held = Stick.neutral()
+    }
+    s.camera_held
+}
+
+priv fn Sampler.merge_inputs(
+    mut s: Sampler,
+    mode: PadMode,
+    physical: Option<PhysicalPad>,
+    mut km: KeyboardMouse,
+    hold: HoldState,
+    present: Clock,
+    now_ns: u64,
+    env: EnvOverlay
+) -> NpadSample {
+    s.refresh_binds(env)
+    let buttons = NpadButtons.empty()
+    let left = Stick.neutral()
+    let right = Stick.neutral()
+
+    if physical is .Some(phys) {
+        let layout = pad_layout_pick(env.get("PAD_LAYOUT"), phys.east_a)
+        s.layout = .Some(layout)
+        let dead = env.stick_deadzone()
+        buttons = eval_pad_buttons(s.map, phys.down.view_of(), layout)
+        left = pad_stick(phys.left_x, phys.left_y, dead)
+        right = pad_stick(phys.right_x, phys.right_y, dead)
+    } else {
+        s.layout = .None
+    }
+
+    if mode == .Keyboard || mode == .Gamepad {
+        if km.foreground() {
+            let down = km.snapshot_keys()
+            s.ignore_mouse(mut down, km.is_captured())
+            buttons = buttons.union(eval_key_buttons(s.map, down.view_of()))
+            let kb_left = stick_from_keys(s.map, down.view_of(), .Left)
+            let kb_right = stick_from_keys(s.map, down.view_of(), .Right)
+            left = pick_stronger_stick(left, kb_left)
+            right = pick_stronger_stick(right, kb_right)
+            let cam = s.mouse_camera(mut km, present, now_ns, env)
+            right = pick_stronger_stick(right, cam)
+        }
+    }
+
+    s.script.apply(mut buttons, mut left, mut right, present)
+    s.recorder.note(buttons, left, right, present)
+
+    if menu_gate(mut s.combo, hold.menu == .Blocked, mut buttons, mut left, mut right) {
+        s.menu_edge = true
+    }
+    if overlay_gate(mut s.overlay, mut buttons) {
+        s.overlay_edge = true
+    }
+    NpadSample { buttons, left, right }
+}
+
+/// Polls one merged Npad sample (`block_game = true` for guest polls, `false` for UI).
+pub fn Sampler.poll(
+    mut s: Sampler,
+    block_game: bool,
+    mode: PadMode,
+    physical: Option<PhysicalPad>,
+    mut km: KeyboardMouse,
+    mut hold: HoldState,
+    present: Clock,
+    now_ns: u64,
+    env: EnvOverlay
+) -> NpadSample {
+    let taken_replay = std.mem.replace(mut s.replay, .None)
+    match move taken_replay {
+        .Some(rs) => {
+            if !block_game {
+                s.replay = .Some(move rs)
+                return NpadSample.neutral()
+            }
+            let value = rs.poll(now_ns, present.frames)
+            s.replay = .Some(move rs)
+            s.recorder.note(value.buttons, value.left, value.right, present)
+            return value
+        }
+        .None => {}
+    }
+
+    let sample = s.merge_inputs(mode, physical, mut km, hold, present, now_ns, env)
+    if block_game && hold.blocking_game(sample.buttons.bits) {
+        return NpadSample.neutral()
+    }
+    if !block_game {
+        sample.buttons = derive_stick_directions(sample.buttons, sample.left, .Left)
+        sample.buttons = derive_stick_directions(sample.buttons, sample.right, .Right)
+    }
+    sample
+}
+
+pub fn Sampler.poll_game(
+    mut s: Sampler,
+    mode: PadMode,
+    physical: Option<PhysicalPad>,
+    mut km: KeyboardMouse,
+    mut hold: HoldState,
+    present: Clock,
+    now_ns: u64,
+    env: EnvOverlay
+) -> NpadSample {
+    s.poll(true, mode, physical, mut km, mut hold, present, now_ns, env)
+}
+
+pub fn Sampler.poll_ui(
+    mut s: Sampler,
+    mode: PadMode,
+    physical: Option<PhysicalPad>,
+    mut km: KeyboardMouse,
+    mut hold: HoldState,
+    present: Clock,
+    now_ns: u64,
+    env: EnvOverlay
+) -> NpadSample {
+    s.poll(false, mode, physical, mut km, mut hold, present, now_ns, env)
+}
+
+pub fn Sampler.pad_read(
+    mut s: Sampler,
+    mode: PadMode,
+    physical: Option<PhysicalPad>,
+    mut km: KeyboardMouse,
+    mut hold: HoldState,
+    present: Clock,
+    now_ns: u64,
+    env: EnvOverlay
+) -> Option<PadRead> {
+    let sample = s.poll_ui(mode, physical, mut km, mut hold, present, now_ns, env)
+    if s.layout.is_some() {
+        .Some(PadRead { buttons: sample.buttons, left: sample.left })
+    } else {
+        .None
+    }
+}
+
+/// Detects the first rising edge of Esc, any `KeyId`, or any `PadId` for remapping.
+pub fn Sampler.capture(
+    mut s: Sampler,
+    reset: bool,
+    km: KeyboardMouse,
+    physical: Option<PhysicalPad>
+) -> Capture {
+    let foreground = km.foreground()
+    let keys = if foreground { km.snapshot_keys() } else { false_vec(KEY_COUNT) }
+    let escape = foreground && km.escape_down()
+    let pads = match physical {
+        .Some(p) => [b for b in p.down]
+        .None => false_vec(PAD_COUNT)
+    }
+    let found = if reset {
+        Capture.None
+    } else if escape && !s.prev_esc {
+        Capture.Cancel
+    } else {
+        let hit = Capture.None
+        for i in 1..KEY_COUNT {
+            if keys[i] && !s.prev_keys[i] {
+                hit = Capture.Key { id: KeyId { raw: i.to_u8() } }
+                break
+            }
+        }
+        if hit == .None {
+            for i in 1..PAD_COUNT {
+                if i < pads.len() && pads[i] && !s.prev_pads[i] {
+                    hit = Capture.Pad { id: PadId { raw: i.to_u8() } }
+                    break
+                }
+            }
+        }
+        hit
+    }
+    s.prev_keys = keys
+    s.prev_pads = pads
+    s.prev_esc = escape
+    found
+}

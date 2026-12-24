@@ -1,0 +1,319 @@
+namespace kernel
+
+// `WaitSynchronization` (0x18) and `CancelSynchronization` (0x19).
+//
+// Cancel is observed before the handle scan. A wake result other than timeout
+// scans again. Timeout zero does not release the core.
+// Admission records the readable object; a signal walks that bucket and rechecks
+// the live handle, so duplicates still match and recycled slots do not.
+// Mirrors `kernel/src/syncwait.rs`.
+
+@derive(Eq, Show)
+pub struct SyncWait {
+    pub handles: Vec<u32>
+    pub timeout: i64
+    pub start: u64
+}
+
+pub fn SyncWait.clone_sync(sw: SyncWait) -> SyncWait {
+    let copy = Vec.with_capacity<u32>(sw.handles.len())
+    for h in sw.handles {
+        copy.push(h)
+    }
+    SyncWait {
+        handles: copy
+        timeout: sw.timeout
+        start: sw.start
+    }
+}
+
+@derive(Copy)
+priv enum SignalState {
+    Yes
+    No
+    Bad
+}
+
+@derive(Copy)
+priv enum ScanResult {
+    Yes { index: u64, auto_reset_event: Option<EventId> }
+    No
+    Bad
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SyncObject {
+    Thread { id: ThreadId }
+    Event { id: EventId }
+}
+
+pub fn SyncObject.from_handle(object: HandleObject) -> Option<SyncObject> {
+    match object {
+        .Thread { id } => .Some(.Thread { id })
+        .Event { id, end: .Readable } => .Some(.Event { id })
+        _ => .None
+    }
+}
+
+/// Waitable object registry indexing blocked `WaitSynchronization` threads by target object.
+@derive(Eq, Show)
+pub struct SyncQueue {
+    priv objects: Map<SyncObject, Vec<ThreadId>>
+    priv links: Map<ThreadId, Vec<SyncObject>>
+}
+
+pub fn SyncQueue.new() -> SyncQueue {
+    SyncQueue {
+        objects: Map.new()
+        links: Map.new()
+    }
+}
+
+pub fn SyncQueue.insert(mut sq: SyncQueue, id: ThreadId, objects: Vec<SyncObject>) {
+    let copy = Vec.with_capacity<SyncObject>(objects.len())
+    for obj in objects {
+        copy.push(obj)
+    }
+    sq.links.insert(id, move copy)
+    for obj in objects {
+        match sq.objects.remove(obj) {
+            .Some(list) => {
+                if !list.contains(id) {
+                    list.push(id)
+                }
+                sq.objects.insert(obj, move list)
+            }
+            .None => {
+                let list: Vec<ThreadId> = [id]
+                sq.objects.insert(obj, move list)
+            }
+        }
+    }
+}
+
+pub fn SyncQueue.remove(mut sq: SyncQueue, id: ThreadId) {
+    let .Some(objects) = sq.links.remove(id) else {
+        return
+    }
+    for obj in objects {
+        let .Some(list) = sq.objects.remove(obj) else {
+            continue
+        }
+        list.retain { waiter => waiter != id }
+        if !list.is_empty() {
+            sq.objects.insert(obj, move list)
+        }
+    }
+}
+
+pub fn SyncQueue.ids(sq: SyncQueue, object: SyncObject) -> Vec<ThreadId> {
+    let out: Vec<ThreadId> = []
+    if sq.objects.get_view(object) is .Some(list) {
+        for i in 0..list.len() {
+            out.push(list[i])
+        }
+    }
+    out
+}
+
+/// Wakes every `WaitSynchronization` waiter watching `object`.
+pub fn Kernel.wake_sync_object(
+    mut k: Kernel,
+    object: HandleObject
+) -> () fails { KernelError } {
+    let .Some(key) = SyncObject.from_handle(object) else {
+        return
+    }
+    let ids = k.sync_waiters.ids(key)
+    // Preserve creation order across competing core grants.
+    ids.sort_unstable_by { a, b =>
+        if a.raw() < b.raw() {
+            .Less
+        } else if a.raw() > b.raw() {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    for id in ids {
+        if k.sync_targets(id, object)? {
+            k.wake(id, std.u32.MAX)?
+        }
+    }
+}
+
+pub fn Kernel.admit_sync(mut k: Kernel, id: ThreadId) -> () fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let objects: Vec<SyncObject> = []
+    if k.threads.threads[idx].sync is .Some(sw) {
+        for raw in sw.handles {
+            if raw == Handle.current_thread().raw() {
+                continue
+            }
+            let .Some(object) = k.handles.find(Handle.from_raw(raw)) else {
+                continue
+            }
+            let .Some(key) = SyncObject.from_handle(object) else {
+                continue
+            }
+            if !objects.contains(key) {
+                objects.push(key)
+            }
+        }
+    }
+    k.sync_waiters.insert(id, objects)
+}
+
+priv fn Kernel.sync_targets(k: Kernel, id: ThreadId, object: HandleObject) -> bool fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let .Some(sw) = k.threads.threads[idx].sync else {
+        return false
+    }
+    for raw in sw.handles {
+        if k.handles.find(Handle.from_raw(raw)) == .Some(object) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Kernel.svc_wait(
+    mut k: Kernel,
+    id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    if imm == 0x19u32 {
+        return k.cancel_sync(mut regs)?
+    }
+    let count = regs.x[2].to_u32().cast_signed()
+    if count < 0i32 || count.to_u64() > WAIT_SYNC_MAX || (count > 0i32 && regs.x[1] == 0u64) {
+        regs.x[0] = KernelResult.BadState.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let handles: Vec<u32> = if count == 0i32 {
+        []
+    } else {
+        k.words.read_u32s(regs.x[1], count.to_u64())?
+    }
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].sync = .Some(SyncWait {
+        handles
+        timeout: regs.x[3].cast_signed()
+        start: k.now_ns
+    })
+    k.sync_continue(id, .None, mut regs)?
+}
+
+priv fn Kernel.cancel_sync(mut k: Kernel, mut regs: Registers) -> Exec fails { KernelError } {
+    let .Some(id) = k.thread_id(Handle.from_raw(regs.x[0].to_u32())) else {
+        regs.x[0] = KernelResult.BadHandle.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].cancel_sync = true
+    if k.threads.threads[idx].phase == .Blocked && k.threads.threads[idx].wait.kind == .Sync {
+        k.wake(id, std.u32.MAX)?
+    }
+    regs.x[0] = 0u64
+    .Done { handled: .Kernel }
+}
+
+pub fn Kernel.sync_continue(
+    mut k: Kernel,
+    id: ThreadId,
+    resume: Option<u32>,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    if resume == .Some(KernelResult.Timeout.code()) {
+        return k.finish_sync(id, KernelResult.Timeout.code(), 0u64, mut regs)
+    }
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].cancel_sync {
+        k.threads.threads[idx].cancel_sync = false
+        return k.finish_sync(id, KernelResult.Cancelled.code(), 0u64, mut regs)
+    }
+    let sw_opt: Option<SyncWait> = match k.threads.threads[idx].sync {
+        .Some(sw) => .Some(sw.clone_sync())
+        .None => .None
+    }
+    let .Some(sync) = sw_opt else {
+        return k.finish_sync(id, KernelResult.BadState.code(), 0u64, mut regs)
+    }
+    match k.scan_sync_handles(sync.handles.view_of()) {
+        .Bad => return k.finish_sync(id, KernelResult.BadHandle.code(), 0u64, mut regs)
+        .Yes { index, auto_reset_event } => {
+            if auto_reset_event is .Some(eid) {
+                k.consume_event_if_auto_reset(eid)
+            }
+            return k.finish_sync(id, 0u32, index, mut regs)
+        }
+        .No => {}
+    }
+    let ns: i64 = if sync.timeout > 0i64 {
+        let spent = k.now_ns.saturating_sub(sync.start)
+        sync.timeout.cast_unsigned().saturating_sub(spent).cast_signed()
+    } else {
+        sync.timeout
+    }
+    match k.begin_wait(id, .Sync, ns)? {
+        .TimedOut => k.finish_sync(id, KernelResult.Timeout.code(), 0u64, mut regs)
+        .Parked => .Parked
+    }
+}
+
+priv fn Kernel.scan_sync_handles(k: Kernel, handles: [u32]) -> ScanResult {
+    let n = handles.len()
+    for i in 0..n {
+        let h = handles[i]
+        match k.handle_signaled(h) {
+            .Bad => return .Bad
+            .Yes => {
+                let auto_ev: Option<EventId> = match k.handles.find(Handle.from_raw(h)) {
+                    .Some(.Event { id, end: .Readable }) => .Some(id)
+                    _ => .None
+                }
+                return .Yes { index: i, auto_reset_event: auto_ev }
+            }
+            .No => {}
+        }
+    }
+    .No
+}
+
+priv fn Kernel.handle_signaled(k: Kernel, handle: u32) -> SignalState {
+    if handle == Handle.current_thread().raw() {
+        return .No
+    }
+    let .Some(object) = k.handles.find(Handle.from_raw(handle)) else {
+        return .Bad
+    }
+    match object {
+        .Thread { id } => {
+            let exited = match k.threads.index_of(id) {
+                .Some(tidx) => k.threads.threads[tidx].exited
+                .None => false
+            }
+            if exited { .Yes } else { .No }
+        }
+        .Event { id, end: .Readable } => {
+            if k.event_signaled(id) { .Yes } else { .No }
+        }
+        _ => .Bad
+    }
+}
+
+priv fn Kernel.finish_sync(
+    mut k: Kernel,
+    id: ThreadId,
+    code: u32,
+    index: u64,
+    mut regs: Registers
+) -> Exec {
+    if k.threads.index_of(id) is .Some(idx) {
+        k.threads.threads[idx].sync = .None
+    }
+    regs.x[0] = code.to_u64()
+    regs.x[1] = index
+    .Done { handled: .Kernel }
+}

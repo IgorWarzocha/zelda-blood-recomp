@@ -1,0 +1,271 @@
+namespace kernel
+
+// Deterministic timer min-heap and `KernelClock` service (`Live` / `Sim`).
+// Mirrors `kernel/src/timers.rs` with one retained timer per live guest thread.
+
+/// Monotonic nanosecond clock for kernel timeouts, sleeps, and system ticks.
+pub service KernelClock {
+    fn now_ns() -> u64
+}
+
+/// Deterministic virtual-clock controls provided by `KernelClock.Sim`.
+pub service KernelClock.SimControl {
+    fn set_ns(ns: u64)
+    fn advance_ns(delta: u64) -> u64
+    fn current_ns() -> u64
+}
+
+/// Live monotonic clock backed by `platform.monotonic_ns`.
+pub layer KernelClock.Live: KernelClock needs { platform.OsSysRaw } {
+    fn now_ns() -> u64 {
+        platform.monotonic_ns()
+    }
+}
+
+priv fn release_clock_atomic(move a: std.sync.Shared<std.sync.Atomic<u64>>) {
+    std.sync.Shared.release_atomic(move a)
+}
+
+/// Deterministic virtual-nanosecond clock for reproducible tests and verification.
+pub layer KernelClock.Sim: KernelClock, KernelClock.SimControl {
+    let clock_ns: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0u64)
+    defer release_clock_atomic(move clock_ns)
+
+    fn now_ns() -> u64 {
+        std.sync.Shared.with<std.sync.Atomic<u64>, u64>(clock_ns) { a =>
+            a.load(.Acquire)
+        }
+    }
+
+    fn set_ns(ns: u64) {
+        std.sync.Shared.with<std.sync.Atomic<u64>, ()>(clock_ns) { a =>
+            a.store(ns, .Release)
+        }
+    }
+
+    fn advance_ns(delta: u64) -> u64 {
+        std.sync.Shared.with<std.sync.Atomic<u64>, u64>(clock_ns) { a =>
+            let cur = a.load(.Acquire)
+            let next = cur.saturating_add(delta)
+            a.store(next, .Release)
+            next
+        }
+    }
+
+    fn current_ns() -> u64 {
+        std.sync.Shared.with<std.sync.Atomic<u64>, u64>(clock_ns) { a =>
+            a.load(.Acquire)
+        }
+    }
+}
+
+/// Distinguishes blocked-wait timeouts from `SleepThread` deadlines.
+@derive(Copy, Eq, Hash, Show)
+pub enum TimerKind {
+    Wait
+    Sleep
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv struct TimerNode {
+    deadline: u64
+    thread_raw: u64
+}
+
+priv fn node_less(a: TimerNode, b: TimerNode) -> bool {
+    a.deadline < b.deadline || (a.deadline == b.deadline && a.thread_raw < b.thread_raw)
+}
+
+/// Binary min-heap of `(deadline, thread_raw)` pairs.
+@derive(Eq, Show)
+priv struct TimerHeap {
+    items: Vec<TimerNode>
+}
+
+priv fn TimerHeap.new() -> TimerHeap {
+    TimerHeap { items: [] }
+}
+
+priv fn TimerHeap.peek(h: TimerHeap) -> Option<TimerNode> {
+    if h.items.is_empty() {
+        .None
+    } else {
+        .Some(h.items[0])
+    }
+}
+
+priv fn TimerHeap.sift_up(mut h: TimerHeap, start: u64) {
+    let idx = start
+    while idx > 0u64 {
+        let parent = (idx - 1u64) / 2u64
+        if node_less(h.items[idx], h.items[parent]) {
+            h.items.swap(idx, parent)
+            idx = parent
+        } else {
+            break
+        }
+    }
+}
+
+priv fn TimerHeap.sift_down(mut h: TimerHeap, start: u64) {
+    let n = h.items.len()
+    let idx = start
+    loop {
+        let left = idx * 2u64 + 1u64
+        if left >= n {
+            break
+        }
+        let right = left + 1u64
+        let best = if right < n && node_less(h.items[right], h.items[left]) {
+            right
+        } else {
+            left
+        }
+        if node_less(h.items[best], h.items[idx]) {
+            h.items.swap(idx, best)
+            idx = best
+        } else {
+            break
+        }
+    }
+}
+
+priv fn TimerHeap.push(mut h: TimerHeap, node: TimerNode) {
+    let idx = h.items.len()
+    h.items.push(node)
+    h.sift_up(idx)
+}
+
+priv fn TimerHeap.pop(mut h: TimerHeap) -> Option<TimerNode> {
+    if h.items.is_empty() {
+        return .None
+    }
+    let last = h.items.len() - 1u64
+    h.items.swap(0u64, last)
+    let out = h.items.try_pop()
+    if !h.items.is_empty() {
+        h.sift_down(0u64)
+    }
+    out
+}
+
+priv fn TimerHeap.remove_exact(mut h: TimerHeap, target: TimerNode) -> bool {
+    let n = h.items.len()
+    let found: Option<u64> = loop (i: u64 = 0u64) {
+        if i >= n {
+            break .None
+        }
+        if h.items[i] == target {
+            break .Some(i)
+        }
+        continue(i + 1u64)
+    }
+    let .Some(idx) = found else {
+        return false
+    }
+    let last = n - 1u64
+    if idx == last {
+        let _ = h.items.try_pop()
+        return true
+    }
+    h.items.swap(idx, last)
+    let _ = h.items.try_pop()
+    h.sift_up(idx)
+    h.sift_down(idx)
+    true
+}
+
+/// Exact pending deadlines, with at most one retained timer per live guest thread.
+@derive(Eq, Show)
+pub struct Timers {
+    priv waits: TimerHeap
+    priv sleeps: TimerHeap
+    priv armed: Map<ThreadId, (TimerKind, u64)>
+}
+
+pub fn Timers.new() -> Timers {
+    Timers {
+        waits: TimerHeap.new()
+        sleeps: TimerHeap.new()
+        armed: Map.new()
+    }
+}
+
+pub fn Timers.next_deadline(t: Timers) -> u64 {
+    let w = match t.waits.peek() {
+        .Some(n) => n.deadline
+        .None => std.u64.MAX
+    }
+    let s = match t.sleeps.peek() {
+        .Some(n) => n.deadline
+        .None => std.u64.MAX
+    }
+    if w < s { w } else { s }
+}
+
+pub fn Timers.len(t: Timers) -> u64 {
+    t.armed.len()
+}
+
+pub fn Timers.arm(mut t: Timers, id: ThreadId, kind: TimerKind, deadline: Option<u64>) {
+    t.cancel(id)
+    if deadline is .Some(dl) {
+        t.armed.insert(id, (kind, dl))
+        let node = TimerNode { deadline: dl, thread_raw: id.raw() }
+        match kind {
+            .Wait => t.waits.push(node)
+            .Sleep => t.sleeps.push(node)
+        }
+    }
+}
+
+pub fn Timers.cancel(mut t: Timers, id: ThreadId) {
+    if t.armed.remove(id) is .Some(entry) {
+        let node = TimerNode { deadline: entry.1, thread_raw: id.raw() }
+        let _ = match entry.0 {
+            .Wait => t.waits.remove_exact(node)
+            .Sleep => t.sleeps.remove_exact(node)
+        }
+    }
+}
+
+pub fn Timers.take_due(mut t: Timers, kind: TimerKind, now: u64) -> Vec<(ThreadId, u64)> {
+    let due: Vec<(ThreadId, u64)> = []
+    loop {
+        let next_opt = match kind {
+            .Wait => t.waits.peek()
+            .Sleep => t.sleeps.peek()
+        }
+        let .Some(node) = next_opt else {
+            break
+        }
+        if node.deadline > now {
+            break
+        }
+        let _ = match kind {
+            .Wait => t.waits.pop()
+            .Sleep => t.sleeps.pop()
+        }
+        let id = ThreadId.from_raw(node.thread_raw)
+        let _ = t.armed.remove(id)
+        due.push((id, node.deadline))
+    }
+    // Preserve creation-order processing for due entries regardless of deadline order.
+    due.sort_unstable_by { a, b =>
+        if a.0.raw() < b.0.raw() {
+            .Less
+        } else if a.0.raw() > b.0.raw() {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    due
+}
+
+/// Advances the kernel's clock from the active `KernelClock` service, expiring due timers.
+pub fn Kernel.sync_clock(mut k: Kernel) -> u64 needs { KernelClock, memory.GuestIo, platform.OsMem } fails { KernelError } {
+    let now = KernelClock.now_ns()
+    k.advance_to(now)?
+    k.now_ns
+}

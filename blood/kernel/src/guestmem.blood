@@ -1,0 +1,209 @@
+namespace kernel
+
+// Guest memory access through the shared 39-bit `memory.AddressSpace`.
+// Mirrors `kernel/src/guestmem.rs`.
+
+priv fn mem_fault(addr: u64, size: u64, write: bool) -> KernelError {
+    KernelError.fatal(.Memory { addr, size, write })
+}
+
+/// Shared handle to the authoritative guest `memory.AddressSpace`.
+/// Linear: must be explicitly closed or unwrapped via `GuestWords.close` / `into_shared`.
+pub linear struct GuestWords {
+    pub space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>
+}
+
+pub fn GuestWords.new(move space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>) -> GuestWords {
+    GuestWords { space }
+}
+
+pub fn GuestWords.share(gw: GuestWords) -> std.sync.Shared<std.sync.Mutex<memory.AddressSpace>> {
+    std.sync.Shared.share(gw.space)
+}
+
+pub fn GuestWords.into_shared(move gw: GuestWords) -> std.sync.Shared<std.sync.Mutex<memory.AddressSpace>> {
+    let GuestWords { space } = move gw
+    space
+}
+
+pub fn GuestWords.close(move gw: GuestWords) needs { platform.OsMem } {
+    let GuestWords { space } = move gw
+    std.sync.Shared.release_mutex_with<memory.AddressSpace>(move space) { move sp =>
+        memory.AddressSpace.close(move sp)
+    }
+}
+
+/// Live memory GetInfo values.
+pub fn GuestWords.info(gw: GuestWords, id: u32) -> Option<u64> fails { KernelError } {
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<Option<u64>, memory.Error>>(gw.space) { sp =>
+        try sp.info(id)
+    }
+    match res {
+        .Ok(val) => val
+        .Err(source) => fail KernelError.fatal(.MemoryInfo { id, source })
+    }
+}
+
+pub fn GuestWords.alloc(gw: GuestWords, size: u64, align: u64) -> u64 needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.GuestAddr, memory.Error>>(gw.space) { mut sp =>
+        try sp.kernel_alloc(size, align)
+    }
+    match res {
+        .Ok(addr) => addr.get()
+        .Err(source) => fail KernelError.fatal(.MemoryAllocation { size, align, source })
+    }
+}
+
+pub fn GuestWords.readable(gw: GuestWords, addr: u64, len: u64) -> bool {
+    if memory.checked_add_u64(addr, len).is_none() {
+        return false
+    }
+    std.sync.Shared.with_mutex<memory.AddressSpace, bool>(gw.space) { sp =>
+        sp.readable(memory.GuestAddr.new(addr), len)
+    }
+}
+
+pub fn GuestWords.read_bytes(gw: GuestWords, addr: u64, len: u64) -> Vec<u8> needs { memory.GuestIo } fails { KernelError } {
+    if memory.checked_add_u64(addr, len).is_none() {
+        fail mem_fault(addr, len, false)
+    }
+    let bytes = std.Vec.zeroed_u8(len)
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<(), memory.Error>>(gw.space) { sp =>
+        try sp.read(memory.GuestAddr.new(addr), mut bytes.view_of_mut())
+    }
+    match res {
+        .Ok(_) => bytes
+        .Err(_) => fail mem_fault(addr, len, false)
+    }
+}
+
+pub fn GuestWords.write_bytes(gw: GuestWords, addr: u64, bytes: [u8]) -> () needs { memory.GuestIo } fails { KernelError } {
+    let len = bytes.len()
+    if memory.checked_add_u64(addr, len).is_none() {
+        fail mem_fault(addr, len, true)
+    }
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<(), memory.Error>>(gw.space) { mut sp =>
+        try sp.write(memory.GuestAddr.new(addr), bytes)
+    }
+    match res {
+        .Ok(_) => ()
+        .Err(_) => fail mem_fault(addr, len, true)
+    }
+}
+
+/// Hardware CAS serializes against generated guest atomics.
+pub fn GuestWords.cas_u32(
+    gw: GuestWords,
+    addr: u64,
+    mut expected: u32,
+    new_val: u32
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    if memory.checked_add_u64(addr, 4u64).is_none() {
+        fail mem_fault(addr, 4u64, true)
+    }
+    let exp_in = expected
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<(bool, u32), memory.Error>>(gw.space) { mut sp =>
+        let cur = exp_in
+        try {
+            let ok = sp.compare_exchange_u32(memory.GuestAddr.new(addr), mut cur, new_val)?
+            Result<(bool, u32), memory.Error>.Ok((ok, cur))
+        } catch {
+            e => Result<(bool, u32), memory.Error>.Err(e)
+        }
+    }
+    match res {
+        .Ok(pair) => {
+            expected = pair.1
+            pair.0
+        }
+        .Err(_) => fail mem_fault(addr, 4u64, true)
+    }
+}
+
+pub fn GuestWords.read_u16(gw: GuestWords, addr: u64) -> u16 needs { memory.GuestIo } fails { KernelError } {
+    let bytes = gw.read_bytes(addr, 2u64)?
+    bytes[0].to_u16() | (bytes[1].to_u16() << 8u16)
+}
+
+pub fn GuestWords.write_u16(gw: GuestWords, addr: u64, value: u16) -> () needs { memory.GuestIo } fails { KernelError } {
+    let bytes = [(value & 0xffu16).to_u8(), ((value >> 8u16) & 0xffu16).to_u8()]
+    gw.write_bytes(addr, bytes)?
+}
+
+pub fn GuestWords.read_u32(gw: GuestWords, addr: u64) -> u32 needs { memory.GuestIo } fails { KernelError } {
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<u32, memory.Error>>(gw.space) { sp =>
+        try sp.atomic_load_u32(memory.GuestAddr.new(addr))
+    }
+    match res {
+        .Ok(v) => v
+        .Err(_) => fail mem_fault(addr, 4u64, false)
+    }
+}
+
+pub fn GuestWords.write_u32(gw: GuestWords, addr: u64, value: u32) -> () needs { memory.GuestIo } fails { KernelError } {
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<(), memory.Error>>(gw.space) { mut sp =>
+        try sp.atomic_store_u32(memory.GuestAddr.new(addr), value)
+    }
+    match res {
+        .Ok(_) => ()
+        .Err(_) => fail mem_fault(addr, 4u64, true)
+    }
+}
+
+pub fn GuestWords.read_u64(gw: GuestWords, addr: u64) -> u64 needs { memory.GuestIo } fails { KernelError } {
+    let bytes = gw.read_bytes(addr, 8u64)?
+    memory.read_le_u64(bytes.view_of())
+}
+
+pub fn GuestWords.write_u64(gw: GuestWords, addr: u64, value: u64) -> () needs { memory.GuestIo } fails { KernelError } {
+    let bytes = memory.write_le_u64(value)
+    gw.write_bytes(addr, bytes)?
+}
+
+pub fn GuestWords.read_u32s(gw: GuestWords, addr: u64, count: u64) -> Vec<u32> needs { memory.GuestIo } fails { KernelError } {
+    let len = try {
+        std.u64.checked_mul(count, 4u64)?
+    } catch {
+        std.Overflow { .. } => fail mem_fault(addr, std.u64.MAX, false)
+    }
+    let bytes = gw.read_bytes(addr, len)?
+    let out = Vec.with_capacity<u32>(count)
+    let raw = bytes.view_of()
+    for i in 0..count {
+        let base = i * 4u64
+        let word = raw[base].to_u32()
+            | (raw[base + 1u64].to_u32() << 8u32)
+            | (raw[base + 2u64].to_u32() << 16u32)
+            | (raw[base + 3u64].to_u32() << 24u32)
+        out.push(word)
+    }
+    out
+}
+
+pub fn Kernel.kalloc(k: Kernel, size: u64, align: u64) -> u64 needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    k.words.alloc(size, align)?
+}
+
+pub fn Kernel.read_bytes(k: Kernel, addr: u64, len: u64) -> Vec<u8> needs { memory.GuestIo } fails { KernelError } {
+    k.words.read_bytes(addr, len)?
+}
+
+pub fn Kernel.write_bytes(k: Kernel, addr: u64, bytes: [u8]) -> () needs { memory.GuestIo } fails { KernelError } {
+    k.words.write_bytes(addr, bytes)?
+}
+
+pub fn Kernel.read_u32(k: Kernel, addr: u64) -> u32 needs { memory.GuestIo } fails { KernelError } {
+    k.words.read_u32(addr)?
+}
+
+pub fn Kernel.write_u32(k: Kernel, addr: u64, value: u32) -> () needs { memory.GuestIo } fails { KernelError } {
+    k.words.write_u32(addr, value)?
+}
+
+pub fn Kernel.read_u64(k: Kernel, addr: u64) -> u64 needs { memory.GuestIo } fails { KernelError } {
+    k.words.read_u64(addr)?
+}
+
+pub fn Kernel.write_u64(k: Kernel, addr: u64, value: u64) -> () needs { memory.GuestIo } fails { KernelError } {
+    k.words.write_u64(addr, value)?
+}

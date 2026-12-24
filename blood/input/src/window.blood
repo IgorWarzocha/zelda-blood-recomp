@@ -1,0 +1,984 @@
+namespace input
+
+// SDL3 game window, event pump, gamepad scan/selection/read/rumble, Switch HD
+// rumble 10-byte packet encoder, Steam Input ignore-list filter, virtual test
+// pad, and Vulkan surface/size tracking — over `needs { sdl_sys.Sdl3 }`,
+// working identically on `Sdl3.Live` and deterministic `Sdl3.Headless`
+// (porting `input/window/{mod,api,frame,loading,pad,pad_devices,pad_read,pad_scan,slot,steam_pads,surface,switch_rumble,thread,virtual_pad}.rs`).
+
+// ============================================================================
+// SDL3 Gamepad Axis & Button Indices (`<SDL3/SDL_gamepad.h>`)
+// ============================================================================
+
+pub const SDL_GAMEPAD_BUTTON_SOUTH: i32 = 0
+pub const SDL_GAMEPAD_BUTTON_EAST: i32 = 1
+pub const SDL_GAMEPAD_BUTTON_WEST: i32 = 2
+pub const SDL_GAMEPAD_BUTTON_NORTH: i32 = 3
+pub const SDL_GAMEPAD_BUTTON_BACK: i32 = 4
+pub const SDL_GAMEPAD_BUTTON_GUIDE: i32 = 5
+pub const SDL_GAMEPAD_BUTTON_START: i32 = 6
+pub const SDL_GAMEPAD_BUTTON_LEFT_STICK: i32 = 7
+pub const SDL_GAMEPAD_BUTTON_RIGHT_STICK: i32 = 8
+pub const SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: i32 = 9
+pub const SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: i32 = 10
+pub const SDL_GAMEPAD_BUTTON_DPAD_UP: i32 = 11
+pub const SDL_GAMEPAD_BUTTON_DPAD_DOWN: i32 = 12
+pub const SDL_GAMEPAD_BUTTON_DPAD_LEFT: i32 = 13
+pub const SDL_GAMEPAD_BUTTON_DPAD_RIGHT: i32 = 14
+pub const SDL_GAMEPAD_BUTTON_MISC1: i32 = 15
+pub const SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: i32 = 16
+pub const SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: i32 = 17
+pub const SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: i32 = 18
+pub const SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: i32 = 19
+
+pub const SDL_GAMEPAD_AXIS_LEFTX: i32 = 0
+pub const SDL_GAMEPAD_AXIS_LEFTY: i32 = 1
+pub const SDL_GAMEPAD_AXIS_RIGHTX: i32 = 2
+pub const SDL_GAMEPAD_AXIS_RIGHTY: i32 = 3
+pub const SDL_GAMEPAD_AXIS_LEFT_TRIGGER: i32 = 4
+pub const SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: i32 = 5
+
+pub const SDL_SENSOR_ACCEL: i32 = 1
+pub const SDL_SENSOR_GYRO: i32 = 2
+
+pub const TRIGGER_ON: i32 = 16384
+pub const PAD_RESCAN_MS: u64 = 1000
+pub const GYRO_STILL_NS: u64 = 1_200_000_000
+pub const GYRO_REARM_GAP_NS: u64 = 3_000_000_000
+
+// ============================================================================
+// Public Window Types (`window/mod.rs`)
+// ============================================================================
+
+/// Drawable client size in pixels.
+@derive(Copy, Eq, Show)
+pub struct ClientSize {
+    pub width: i32
+    pub height: i32
+}
+
+/// Pixels per window unit. Host mouse positions are in window units.
+@derive(Copy, Show)
+pub struct PixelDensity {
+    pub scale: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Focus {
+    In
+    Out
+}
+
+/// Opaque Vulkan handle pointer (`0` = null).
+@derive(Copy, Eq, Show)
+pub struct GraphicsPtr {
+    pub raw: u64
+}
+
+pub fn GraphicsPtr.null() -> GraphicsPtr {
+    GraphicsPtr { raw: 0 }
+}
+
+pub fn GraphicsPtr.is_null(p: GraphicsPtr) -> bool {
+    p.raw == 0
+}
+
+/// Events emitted by `GameWindow.pump_events`.
+@derive(Copy, Eq, Show)
+pub enum WindowEvent {
+    Input { event: HostEvent }
+    PixelSizeChanged { width: i32, height: i32 }
+    Resized { width: i32, height: i32 }
+    Restored
+    DisplayChanged
+    FocusChanged { focus: Focus }
+    GamepadAdded { instance_id: u32 }
+    GamepadRemoved { instance_id: u32 }
+    Quit
+    CloseRequested
+}
+
+// ============================================================================
+// Switch HD Rumble 10-Byte Output Report Encoder (`window/switch_rumble.rs`)
+// ============================================================================
+
+// Amplitude tables from SDL 3.4 `SDL_hidapi_switch.c` (zlib license, Sam Lantinga / Valve).
+priv fn high_amp_lookup(amp: u16) -> u8 {
+    let thresholds: [u16; 101] = [
+        0, 514, 775, 921, 1096, 1303, 1550, 1843, 2192, 2606,
+        3100, 3686, 4383, 5213, 6199, 7372, 7698, 8039, 8395, 8767,
+        9155, 9560, 9984, 10426, 10887, 11369, 11873, 12398, 12947, 13520,
+        14119, 14744, 15067, 15397, 15734, 16079, 16431, 16790, 17158, 17534,
+        17918, 18310, 18711, 19121, 19540, 19967, 20405, 20851, 21308, 21775,
+        22251, 22739, 23236, 23745, 24265, 24797, 25340, 25894, 26462, 27041,
+        27633, 28238, 28856, 29488, 30134, 30794, 31468, 32157, 32861, 33581,
+        34316, 35068, 35836, 36620, 37422, 38242, 39079, 39935, 40809, 41703,
+        42616, 43549, 44503, 45477, 46473, 47491, 48531, 49593, 50679, 51789,
+        52923, 54082, 55266, 56476, 57713, 58977, 60268, 61588, 62936, 64315,
+        65535
+    ]
+    for i in 0..101u64 {
+        if amp <= thresholds[i] {
+            return (i * 2).to_u8()
+        }
+    }
+    0xc8
+}
+
+priv fn low_amp_lookup(amp: u16) -> u16 {
+    let thresholds: [u16; 101] = [
+        0, 514, 775, 921, 1096, 1303, 1550, 1843, 2192, 2606,
+        3100, 3686, 4383, 5213, 6199, 7372, 7698, 8039, 8395, 8767,
+        9155, 9560, 9984, 10426, 10887, 11369, 11873, 12398, 12947, 13520,
+        14119, 14744, 15067, 15397, 15734, 16079, 16431, 16790, 17158, 17534,
+        17918, 18310, 18711, 19121, 19540, 19967, 20405, 20851, 21308, 21775,
+        22251, 22739, 23236, 23745, 24265, 24797, 25340, 25894, 26462, 27041,
+        27633, 28238, 28856, 29488, 30134, 30794, 31468, 32157, 32861, 33581,
+        34316, 35068, 35836, 36620, 37422, 38242, 39079, 39935, 40809, 41703,
+        42616, 43549, 44503, 45477, 46473, 47491, 48531, 49593, 50679, 51789,
+        52923, 54082, 55266, 56476, 57713, 58977, 60268, 61588, 62936, 64315,
+        65535
+    ]
+    for i in 0..101u64 {
+        if amp <= thresholds[i] {
+            let base = (0x40 + (i / 2)).to_u16()
+            let hi = if (i & 1) != 0 { 0x8000u16 } else { 0u16 }
+            return base | hi
+        }
+    }
+    0x0072
+}
+
+priv fn hd_freq_code(hz: f32, lo: i32, hi: i32) -> i32 {
+    let clamped_hz = if hz > 1.0 { hz } else { 1.0 }
+    let code = std.f32.round(std.f32.log2(clamped_hz / 10.0) * 32.0).to_i32()
+    clamp_i32(code, lo, hi)
+}
+
+priv fn hd_unit(value: f32) -> f32 {
+    if value > 0.0 { std.f32.min(value, 1.0) } else { 0.0 }
+}
+
+priv fn hd_amp_code(unit_val: f32) -> u16 {
+    std.f32.round(unit_val * 65535.0).to_u16()
+}
+
+/// Encodes one side (`VibrationValue`) into its 4-byte Switch HD rumble block.
+pub fn switch_rumble_encode(side: VibrationValue) -> [u8; 4] {
+    let low = hd_unit(side.amp_low)
+    let high = hd_unit(side.amp_high)
+    let high_amp = high_amp_lookup(hd_amp_code(high))
+    let low_amp = low_amp_lookup(hd_amp_code(low))
+    if high_amp == 0 && low_amp == 0x0040 {
+        return [0x00, 0x01, 0x40, 0x40]
+    }
+    let high_freq = ((hd_freq_code(side.freq_high, 0x60, 0xdf) - 0x60) * 4).to_u16()
+    let low_freq = (hd_freq_code(side.freq_low, 0x40, 0xbf) - 0x40).to_u8()
+    [
+        (high_freq & 0xff).to_u8(),
+        high_amp | (((high_freq >> 8) & 0x01).to_u8()),
+        low_freq | (((low_amp >> 8) & 0x80).to_u8()),
+        (low_amp & 0xff).to_u8()
+    ]
+}
+
+/// Builds the 10-byte Switch HD rumble output report (`0x10`, counter `0`, left 4B, right 4B).
+pub fn switch_rumble_packet(left: VibrationValue, right: VibrationValue) -> [u8; 10] {
+    let l = switch_rumble_encode(left)
+    let r = switch_rumble_encode(right)
+    [0x10, 0, l[0], l[1], l[2], l[3], r[0], r[1], r[2], r[3]]
+}
+
+// ============================================================================
+// Steam Input Valve Ignore-List Filter (`window/steam_pads.rs`)
+// ============================================================================
+
+pub const STEAM_VALVE_VENDOR: u16 = 0x28de
+pub const STEAM_DECK_PRODUCT: u32 = 0x1205
+pub const STEAM_IGNORE_CAP: u64 = 4095
+
+/// Returns true when a real Valve controller sits beside a Steam Input stand-in
+/// so only its gyroscope is read.
+pub fn steam_motion_only(vendor: u16, steam_handle: u64, stand_in_open: bool) -> bool {
+    stand_in_open && vendor == STEAM_VALVE_VENDOR && steam_handle == 0
+}
+
+priv fn is_ascii_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+priv fn trim_leading_ws(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && (s.byte(i) == 32 || s.byte(i) == 9) {
+        i += 1
+    }
+    s[i..s.len()].clone()
+}
+
+priv fn split_hex_prefix(input: str) -> Option<(u32, str)> {
+    let off: u64 = if starts_with_ascii_ci(input, "0x") { 2 } else { 0 }
+    let i = off
+    while i < input.len() && is_ascii_hex(input.byte(i)) {
+        i += 1
+    }
+    if i == off {
+        return .None
+    }
+    let hex_str = input[off..i].clone()
+    let val = try {
+        std.num.parse_u64_radix(hex_str, 16)?
+    } catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if val > std.u32.MAX_U64 {
+        return .None
+    }
+    .Some((val.to_u32(), input[i..input.len()].clone()))
+}
+
+priv fn is_valve_not_deck(entry: str) -> bool {
+    let trimmed = trim_leading_ws(entry)
+    let .Some((vendor, rest)) = split_hex_prefix(trimmed) else {
+        return false
+    }
+    if vendor != STEAM_VALVE_VENDOR.to_u32() {
+        return false
+    }
+    let product: u32 = if rest.starts_with("/") {
+        match split_hex_prefix(rest[1..rest.len()].clone()) {
+            .Some((v, _)) => v
+            .None => 0
+        }
+    } else {
+        0
+    }
+    product != STEAM_DECK_PRODUCT
+}
+
+/// Filters `SDL_GAMECONTROLLER_IGNORE_DEVICES`, removing Valve controllers other
+/// than the Steam Deck so their gyroscopes stay visible. Returns `.None` if unchanged.
+pub fn steam_without_valve(list: str) -> Option<str> {
+    let trimmed = trim_leading_ws(list)
+    if trimmed.is_empty() || trimmed.starts_with("@") {
+        return .None
+    }
+    let kept: Vec<str> = []
+    let kept_len: u64 = 0
+    let dropped: u64 = 0
+    for entry in trimmed.split(",") {
+        if entry.is_empty() {
+            continue
+        }
+        if is_valve_not_deck(entry) {
+            dropped += 1
+            continue
+        }
+        let extra: u64 = if kept.is_empty() { 0 } else { 1 }
+        if kept_len + extra + entry.len() > STEAM_IGNORE_CAP {
+            return .None
+        }
+        kept_len += extra + entry.len()
+        kept.push(entry.clone())
+    }
+    if dropped > 0 {
+        .Some(std.text.join(kept, ","))
+    } else {
+        .None
+    }
+}
+
+// ============================================================================
+// Device Identity Cache & Selection (`window/pad_devices.rs`, `pad_scan.rs`)
+// ============================================================================
+
+@derive(Eq, Show)
+pub struct PadIdentity {
+    pub id: u32
+    pub key: str
+}
+
+/// Builds a stable gamepad identity key `<guid>:<fnv_name>:s<fnv_serial>` or `:n0`.
+pub fn pad_device_key(guid: str, name: str, serial: Option<str>) -> str {
+    let name_hash = hex_u64_16(fnv1a_str(name))
+    let base = "$guid:$name_hash"
+    if serial is .Some(ser) && !ser.is_empty() {
+        let ser_hash = hex_u64_16(fnv1a_str(ser))
+        "$base:s$ser_hash"
+    } else {
+        "$base:n0"
+    }
+}
+
+/// Assigns `:n1`, `:n2`, ... ordinals to provisional `:n0` pad keys.
+pub fn assign_pad_ordinals(mut rows: Vec<PadIdentity>) {
+    let n = rows.len()
+    for i in 0..n {
+        if rsplit_once_char(rows[i].key, 58) is .Some((stem, suffix)) {
+            if suffix == "n0" {
+                let candidate = loop (next: u32 = 1) {
+                    let cand = "$stem:n$next"
+                    let taken = for r in rows {
+                        if r.key == cand {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !taken {
+                        break cand
+                    }
+                    continue(next + 1)
+                }
+                rows[i].key = candidate
+            }
+        }
+    }
+}
+
+/// Button-pad selection policy across hotplug scans (`pad_scan.rs::Selection`).
+pub struct PadSelection {
+    priv seen: Vec<u32>
+    priv pending: u32
+    priv initialized: bool
+    priv preferred: str
+}
+
+pub fn PadSelection.new() -> PadSelection {
+    PadSelection {
+        seen: []
+        pending: 0
+        initialized: false
+        preferred: ""
+    }
+}
+
+priv fn pad_id_in_list(devices: [PadIdentity], id: u32) -> bool {
+    for d in devices {
+        if d.id == id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn PadSelection.baseline(mut sel: PadSelection, devices: [PadIdentity], preferred: str, current: u32) -> u32 {
+    let wanted: u32 = 0
+    for d in devices {
+        if d.key == preferred {
+            wanted = d.id
+            break
+        }
+    }
+    if wanted == 0 && !devices.is_empty() {
+        wanted = devices[0].id
+    }
+    sel.pending = if wanted != current { wanted } else { 0 }
+    sel.preferred = preferred.clone()
+    wanted
+}
+
+priv fn PadSelection.follow(mut sel: PadSelection, devices: [PadIdentity], current: u32) -> u32 {
+    if sel.pending == current || !pad_id_in_list(devices, sel.pending) {
+        sel.pending = 0
+    }
+    for d in devices {
+        if !sel.seen.contains(d.id) {
+            sel.pending = d.id
+        }
+    }
+    if sel.pending != 0 {
+        return sel.pending
+    }
+    if pad_id_in_list(devices, current) {
+        return current
+    }
+    if !devices.is_empty() { devices[0].id } else { 0 }
+}
+
+/// Chooses the target button-pad instance ID (`0` if none available).
+pub fn PadSelection.choose(
+    mut sel: PadSelection,
+    devices: [PadIdentity],
+    preferred: str,
+    current: u32
+) -> u32 {
+    let wanted = if !sel.initialized || preferred != sel.preferred {
+        sel.baseline(devices, preferred, current)
+    } else {
+        sel.follow(devices, current)
+    }
+    sel.seen.clear()
+    for d in devices {
+        sel.seen.push(d.id)
+    }
+    sel.initialized = true
+    wanted
+}
+
+// ============================================================================
+// Virtual Test Pad Parser (`window/virtual_pad.rs`)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub struct TestPadSticks {
+    pub lx: i16
+    pub ly: i16
+    pub rx: i16
+    pub ry: i16
+}
+
+/// Parses `TOTK_TEST_PAD=<lx>,<ly>,<rx>,<ry>` clamped to `i16`.
+pub fn parse_test_pad(text: str) -> Option<TestPadSticks> {
+    let parts = text.split(",")
+    if parts.len() != 4 {
+        return .None
+    }
+    let vals: [i32; 4] = [0, 0, 0, 0]
+    for i in 0..4u64 {
+        let v = try {
+            std.num.parse_i32(parts[i].trim())?
+        } catch {
+            std.Malformed { .. } => return .None
+            std.Overflow { .. } => return .None
+        }
+        vals[i] = clamp_i32(v, -32768, 32767)
+    }
+    .Some(TestPadSticks {
+        lx: vals[0].to_i16()
+        ly: vals[1].to_i16()
+        rx: vals[2].to_i16()
+        ry: vals[3].to_i16()
+    })
+}
+
+/// Validates a native loading-screen RGBA frame (`window/loading.rs`).
+pub fn validate_loading_frame(loading_active: bool, width: u32, height: u32, rgba_len: u64) -> bool {
+    loading_active
+        && width > 0
+        && height > 0
+        && width <= 8192
+        && height <= 8192
+        && rgba_len == width.to_u64() * height.to_u64() * 4
+}
+
+// ============================================================================
+// Linear GamePadManager over `needs { sdl_sys.Sdl3 }`
+// ============================================================================
+
+/// Linear manager owning live SDL3 gamepad handle(s), face labels, HD rumble
+/// deadline, and gyro stall watchdog. Must be closed with `GamePadManager.close`.
+pub linear struct GamePadManager {
+    pub mode: PadMode
+    priv active: Option<sdl_sys.GamepadHandle>
+    pub selection: PadSelection
+    pub east_a: bool
+    pub switch_pad: bool
+    pub rumble_supported: bool
+    pub labels: [PadFaceLabel; 4]
+    pub hd_until_ms: u64
+    pub last_hd_packet: [u8; 10]
+    pub sensors_on: bool
+    pub sensor_ok: bool
+    pub gyro_bits: [u32; 3]
+    pub gyro_same_since_ns: u64
+    pub gyro_rearm_at_ns: u64
+    pub gyro_rearms: u32
+}
+
+pub fn GamePadManager.new() -> GamePadManager {
+    GamePadManager {
+        mode: .Unstarted
+        active: .None
+        selection: PadSelection.new()
+        east_a: false
+        switch_pad: false
+        rumble_supported: true
+        labels: [.None, .None, .None, .None]
+        hd_until_ms: 0
+        last_hd_packet: [0x10, 0, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40]
+        sensors_on: false
+        sensor_ok: false
+        gyro_bits: [0, 0, 0]
+        gyro_same_since_ns: 0
+        gyro_rearm_at_ns: 0
+        gyro_rearms: 0
+    }
+}
+
+pub fn GamePadManager.has_pad(mgr: GamePadManager) -> bool {
+    mgr.active.is_some()
+}
+
+pub fn GamePadManager.active_instance_id(mgr: GamePadManager) -> Option<u32> {
+    match mgr.active {
+        .Some(g) => .Some(g.instance_id())
+        .None => .None
+    }
+}
+
+pub fn GamePadManager.face_label(mgr: GamePadManager, pad: PadId) -> PadFaceLabel {
+    if !pad.is_face() {
+        return .None
+    }
+    mgr.labels[pad.index() - PAD_SOUTH.to_u64()]
+}
+
+pub fn GamePadManager.ensure_init(mut mgr: GamePadManager, env: EnvOverlay) needs { sdl_sys.Sdl3 } {
+    if mgr.mode != .Unstarted {
+        return
+    }
+    if env.input_disabled() {
+        mgr.mode = .Disabled
+        return
+    }
+    let ok = try {
+        sdl_sys.Sdl3.init(sdl_sys.INIT_GAMEPAD)?
+        true
+    } catch {
+        sdl_sys.Error { .. } => false
+    }
+    mgr.mode = if ok { .Gamepad } else { .Keyboard }
+}
+
+/// Closes any currently open gamepad handle via `Sdl3.close_gamepad`.
+pub fn GamePadManager.disconnect_active(mut mgr: GamePadManager) needs { sdl_sys.Sdl3 } {
+    let old = std.mem.replace(mut mgr.active, .None)
+    match move old {
+        .Some(pad) => {
+            if mgr.rumble_supported {
+                // The pad is closing; an unplugged one cannot acknowledge the stop.
+                let _ = (try sdl_sys.Sdl3.gamepad_rumble(pad, 0, 0, 0)).is_ok()
+            }
+            sdl_sys.Sdl3.close_gamepad(move pad)
+        }
+        .None => {}
+    }
+    mgr.hd_until_ms = 0
+    mgr.sensors_on = false
+    mgr.sensor_ok = false
+    mgr.gyro_bits = [0, 0, 0]
+    mgr.gyro_same_since_ns = 0
+    mgr.gyro_rearm_at_ns = 0
+}
+
+/// Opens `instance_id` as the active gamepad (closing any previously open pad).
+pub fn GamePadManager.open_pad(
+    mut mgr: GamePadManager,
+    instance_id: u32
+) -> () needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    let handle = sdl_sys.Sdl3.open_gamepad(instance_id)?
+    let old = std.mem.replace(mut mgr.active, .Some(move handle))
+    match move old {
+        .Some(pad) => {
+            if mgr.rumble_supported {
+                // The pad is closing; an unplugged one cannot acknowledge the stop.
+                let _ = (try sdl_sys.Sdl3.gamepad_rumble(pad, 0, 0, 0)).is_ok()
+            }
+            sdl_sys.Sdl3.close_gamepad(move pad)
+        }
+        .None => {}
+    }
+    mgr.hd_until_ms = 0
+    mgr.sensors_on = false
+    mgr.sensor_ok = false
+    mgr.gyro_bits = [0, 0, 0]
+    mgr.gyro_same_since_ns = 0
+    mgr.gyro_rearm_at_ns = 0
+    if mgr.mode == .Unstarted {
+        mgr.mode = .Gamepad
+    }
+}
+
+/// Reads all 18 buttons, ZL/ZR triggers (`> 16384`), and both analog sticks
+/// (inverting SDL Y axis so Switch +Y is up) from the active SDL3 gamepad.
+pub fn GamePadManager.read_physical(
+    mut mgr: GamePadManager,
+    now_ms: u64
+) -> Option<PhysicalPad> needs { sdl_sys.Sdl3 } {
+    if mgr.hd_until_ms != 0 && now_ms >= mgr.hd_until_ms {
+        mgr.last_hd_packet = switch_rumble_packet(VibrationValue.neutral(), VibrationValue.neutral())
+        mgr.hd_until_ms = 0
+    }
+    let down = Vec.with_capacity<bool>(PAD_COUNT)
+    for _ in 0..PAD_COUNT {
+        down.push(false)
+    }
+    match mgr.active {
+        .Some(pad) => {
+            down[PAD_SOUTH.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_SOUTH)
+            down[PAD_EAST.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_EAST)
+            down[PAD_WEST.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_WEST)
+            down[PAD_NORTH.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_NORTH)
+            down[PAD_LSTICK.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)
+            down[PAD_RSTICK.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)
+            down[PAD_L.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
+            down[PAD_R.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
+            down[PAD_START.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_START)
+            down[PAD_BACK.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_BACK)
+            down[PAD_DPAD_LEFT.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)
+            down[PAD_DPAD_UP.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_DPAD_UP)
+            down[PAD_DPAD_RIGHT.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
+            down[PAD_DPAD_DOWN.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)
+            down[PAD_LPADDLE1.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1)
+            down[PAD_RPADDLE1.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1)
+            down[PAD_LPADDLE2.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2)
+            down[PAD_RPADDLE2.to_u64()] = sdl_sys.Sdl3.gamepad_button(pad, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2)
+            down[PAD_ZL.to_u64()] = sdl_sys.Sdl3.gamepad_axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER).to_i32() > TRIGGER_ON
+            down[PAD_ZR.to_u64()] = sdl_sys.Sdl3.gamepad_axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER).to_i32() > TRIGGER_ON
+
+            let lx = sdl_sys.Sdl3.gamepad_axis(pad, SDL_GAMEPAD_AXIS_LEFTX).to_i32()
+            let ly = -sdl_sys.Sdl3.gamepad_axis(pad, SDL_GAMEPAD_AXIS_LEFTY).to_i32()
+            let rx = sdl_sys.Sdl3.gamepad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTX).to_i32()
+            let ry = -sdl_sys.Sdl3.gamepad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTY).to_i32()
+            .Some(PhysicalPad {
+                down
+                left_x: lx
+                left_y: ly
+                right_x: rx
+                right_y: ry
+                east_a: mgr.east_a
+            })
+        }
+        .None => .None
+    }
+}
+
+/// Sends standard dual-motor rumble to the active SDL3 gamepad.
+pub fn GamePadManager.rumble(
+    mut mgr: GamePadManager,
+    low: u16,
+    high: u16,
+    duration_ms: u32
+) -> bool needs { sdl_sys.Sdl3 } {
+    if mgr.mode != .Gamepad || !mgr.rumble_supported {
+        return false
+    }
+    match mgr.active {
+        .Some(pad) => {
+            let ok = try {
+                sdl_sys.Sdl3.gamepad_rumble(pad, low, high, duration_ms)?
+                true
+            } catch {
+                sdl_sys.Error { .. } => false
+            }
+            if ok {
+                mgr.hd_until_ms = 0
+            }
+            ok
+        }
+        .None => false
+    }
+}
+
+/// Encodes and records a Switch HD rumble packet when a Switch pad is active.
+pub fn GamePadManager.rumble_hd(
+    mut mgr: GamePadManager,
+    left: VibrationValue,
+    right: VibrationValue,
+    duration_ms: u32,
+    now_ms: u64,
+    env: EnvOverlay
+) -> bool {
+    if mgr.mode != .Gamepad || !mgr.switch_pad || env.value("RUMBLE_HD") == "off" || mgr.active.is_none() {
+        return false
+    }
+    let pkt = if duration_ms == 0 {
+        switch_rumble_packet(VibrationValue.neutral(), VibrationValue.neutral())
+    } else {
+        switch_rumble_packet(left, right)
+    }
+    mgr.last_hd_packet = pkt
+    mgr.hd_until_ms = if duration_ms == 0 { 0 } else { now_ms.saturating_add(duration_ms.to_u64()) }
+    true
+}
+
+/// Dispatches a `PendingRumble` from `SdkVibration` via HD rumble or standard motors.
+pub fn GamePadManager.apply_pending_rumble(
+    mut mgr: GamePadManager,
+    pending: PendingRumble,
+    now_ms: u64,
+    env: EnvOverlay
+) -> bool needs { sdl_sys.Sdl3 } {
+    if mgr.rumble_hd(pending.hd_left, pending.hd_right, pending.duration_ms, now_ms, env) {
+        return true
+    }
+    mgr.rumble(pending.low, pending.high, pending.duration_ms)
+}
+
+/// Gyro stall watchdog (`pad_read.rs::watch_gyro`): triggers sensor re-arm when
+/// identical gyro bits repeat for longer than `GYRO_STILL_NS`.
+pub fn GamePadManager.watch_gyro(
+    mut mgr: GamePadManager,
+    gyro: [f32; 3],
+    now_ns: u64,
+    env: EnvOverlay
+) -> bool {
+    if !env.boolean("MOTION") {
+        mgr.gyro_same_since_ns = 0
+        return false
+    }
+    let b0 = std.f32.to_bits(gyro[0])
+    let b1 = std.f32.to_bits(gyro[1])
+    let b2 = std.f32.to_bits(gyro[2])
+    if b0 != mgr.gyro_bits[0] || b1 != mgr.gyro_bits[1] || b2 != mgr.gyro_bits[2] {
+        mgr.gyro_bits = [b0, b1, b2]
+        mgr.gyro_same_since_ns = 0
+        return false
+    }
+    if mgr.gyro_same_since_ns == 0 {
+        mgr.gyro_same_since_ns = now_ns
+        return false
+    }
+    if now_ns.saturating_sub(mgr.gyro_same_since_ns) > GYRO_STILL_NS && now_ns >= mgr.gyro_rearm_at_ns {
+        mgr.sensors_on = false
+        mgr.sensor_ok = false
+        mgr.gyro_same_since_ns = 0
+        mgr.gyro_rearm_at_ns = now_ns.saturating_add(GYRO_REARM_GAP_NS)
+        mgr.gyro_rearms += 1
+        return true
+    }
+    false
+}
+
+/// Consumes `GamePadManager`, closing any live SDL3 gamepad handles.
+pub fn GamePadManager.close(move mgr: GamePadManager) needs { sdl_sys.Sdl3 } {
+    let GamePadManager { active, .. } = move mgr
+    match move active {
+        .Some(pad) => sdl_sys.Sdl3.close_gamepad(move pad)
+        .None => {}
+    }
+}
+
+// ============================================================================
+// Linear GameWindow over `needs { sdl_sys.Sdl3 }`
+// ============================================================================
+
+/// Linear SDL3 game window owning the native `WindowHandle`, `GamePadManager`,
+/// `KeyboardMouse`, `InputView`, `HoldState`, and `MotionFusion`.
+/// Must be consumed via `GameWindow.close`.
+pub linear struct GameWindow {
+    priv handle: sdl_sys.WindowHandle
+    pub pads: GamePadManager
+    pub keyboard: KeyboardMouse
+    pub view: InputView
+    pub hold: HoldState
+    pub motion: MotionFusion
+    pub size: ClientSize
+    pub density: PixelDensity
+    pub fullscreen: bool
+    pub loading: bool
+    pub close_requested: bool
+    pub dirty: bool
+    pub refresh_hz: Option<f64>
+    priv pending_acc: [f32; 3]
+    priv pending_gyro: [f32; 3]
+    priv has_acc: bool
+}
+
+priv fn open_window_internal(
+    title: str,
+    env: EnvOverlay,
+    loading: bool
+) -> GameWindow needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    let init_flags = sdl_sys.INIT_VIDEO | sdl_sys.INIT_EVENTS | sdl_sys.INIT_GAMEPAD
+    sdl_sys.Sdl3.init(init_flags)?
+    let (w, h) = env.window_size()
+    let fullscreen = env.boolean("FULLSCREEN")
+    let base_flags = if loading {
+        sdl_sys.WINDOW_RESIZABLE | sdl_sys.WINDOW_HIGH_PIXEL_DENSITY
+    } else {
+        sdl_sys.WINDOW_VULKAN | sdl_sys.WINDOW_RESIZABLE | sdl_sys.WINDOW_HIGH_PIXEL_DENSITY
+    }
+    let flags = if fullscreen { base_flags | sdl_sys.WINDOW_FULLSCREEN } else { base_flags }
+    let cfg = sdl_sys.WindowConfig { width: w, height: h, flags }
+    let handle = sdl_sys.Sdl3.create_window(title, cfg)?
+    errdefer sdl_sys.Sdl3.destroy_window(move handle)
+
+    let px = sdl_sys.Sdl3.window_size_pixels(handle)?
+    let view = InputView.new()
+    view.set_focus(.Some(true))
+    let hold = HoldState.new()
+    let keyboard = KeyboardMouse.new()
+    keyboard.attach_window(view, hold, env)
+    let pads = GamePadManager.new()
+    pads.mode = if env.input_disabled() { .Disabled } else { .Gamepad }
+
+    GameWindow {
+        handle
+        pads
+        keyboard
+        view
+        hold
+        motion: MotionFusion.new()
+        size: ClientSize { width: px.width, height: px.height }
+        density: PixelDensity { scale: 1.0 }
+        fullscreen
+        loading
+        close_requested: false
+        dirty: false
+        refresh_hz: .None
+        pending_acc: [0.0, 9.80665, 0.0]
+        pending_gyro: [0.0, 0.0, 0.0]
+        has_acc: false
+    }
+}
+
+/// Opens a Vulkan-capable SDL3 game window.
+pub fn GameWindow.open(title: str, env: EnvOverlay) -> GameWindow needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    open_window_internal(title, env, false)?
+}
+
+/// Opens a software-rendered preparation/loading window.
+pub fn GameWindow.open_loading(title: str, env: EnvOverlay) -> GameWindow needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    open_window_internal(title, env, true)?
+}
+
+pub fn GameWindow.window_id(win: GameWindow) -> u32 {
+    win.handle.window_id()
+}
+
+pub fn GameWindow.raw_ptr(win: GameWindow) -> u64 {
+    win.handle.raw_ptr()
+}
+
+pub fn GameWindow.client_size(win: GameWindow) -> ClientSize {
+    win.size
+}
+
+pub fn GameWindow.refresh_client_size(mut win: GameWindow) -> ClientSize needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    let px = sdl_sys.Sdl3.window_size_pixels(win.handle)?
+    win.size = ClientSize { width: px.width, height: px.height }
+    win.size
+}
+
+pub fn GameWindow.set_title(win: GameWindow, title: str) -> () needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    sdl_sys.Sdl3.set_window_title(win.handle, title)?
+}
+
+pub fn GameWindow.show(win: GameWindow) -> () needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    sdl_sys.Sdl3.show_window(win.handle)?
+}
+
+pub fn GameWindow.raise(win: GameWindow) -> () needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    sdl_sys.Sdl3.raise_window(win.handle)?
+}
+
+pub fn GameWindow.vulkan_instance_extensions(_win: GameWindow) -> Vec<str> needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    sdl_sys.Sdl3.vulkan_instance_extensions()?
+}
+
+pub fn GameWindow.vulkan_create_surface(
+    win: GameWindow,
+    vk_instance: GraphicsPtr
+) -> GraphicsPtr needs { sdl_sys.Sdl3 } fails { sdl_sys.Error } {
+    if vk_instance.is_null() {
+        return GraphicsPtr.null()
+    }
+    let surf = sdl_sys.Sdl3.vulkan_create_surface(win.handle, vk_instance.raw)?
+    GraphicsPtr { raw: surf }
+}
+
+pub fn GameWindow.request_close(mut win: GameWindow) {
+    win.close_requested = true
+}
+
+pub fn GameWindow.reset_close_request(mut win: GameWindow) {
+    win.close_requested = false
+}
+
+pub fn GameWindow.take_dirty(mut win: GameWindow) -> bool {
+    let d = win.dirty
+    win.dirty = false
+    d
+}
+
+pub fn GameWindow.focus(win: GameWindow) -> Option<Focus> {
+    match win.view.focus {
+        .Some(true) => .Some(.In)
+        .Some(false) => .Some(.Out)
+        .None => .None
+    }
+}
+
+priv fn is_modifier_chord(mods: u16) -> bool {
+    let mask = SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI
+    (mods & mask) != 0
+}
+
+/// Drains all pending SDL3 events, routing keyboard/mouse, focus, resize,
+/// bare-F11 fullscreen toggle, gamepad hotplug, six-axis sensor updates, and
+/// close/quit events.
+pub fn GameWindow.pump_events(
+    mut win: GameWindow,
+    mut env: EnvOverlay,
+    now_ns: u64
+) -> Vec<WindowEvent> needs { sdl_sys.Sdl3 } {
+    let events: Vec<WindowEvent> = []
+    while sdl_sys.Sdl3.poll_event() is .Some(ev) {
+        if host_event_from_sdl(ev) is .Some(host) {
+            win.keyboard.handle(host, mut win.view, win.hold, env)
+            if host is .Key { scancode, down, repeat, mods } {
+                if down && !repeat && scancode == Scancode.f11() && !is_modifier_chord(mods) {
+                    win.fullscreen = !win.fullscreen
+                    env.set("FULLSCREEN", if win.fullscreen { "1" } else { "0" })
+                    win.dirty = true
+                }
+            }
+            events.push(.Input { event: host })
+            if host == .FocusGained {
+                events.push(.FocusChanged { focus: .In })
+            } else if host == .FocusLost {
+                events.push(.FocusChanged { focus: .Out })
+            }
+            continue
+        }
+        if ev.kind == sdl_sys.EVENT_WINDOW_PIXEL_SIZE_CHANGED {
+            win.size = ClientSize { width: ev.data1, height: ev.data2 }
+            win.dirty = true
+            events.push(.PixelSizeChanged { width: ev.data1, height: ev.data2 })
+        } else if ev.kind == sdl_sys.EVENT_WINDOW_RESIZED {
+            win.size = ClientSize { width: ev.data1, height: ev.data2 }
+            win.dirty = true
+            events.push(.Resized { width: ev.data1, height: ev.data2 })
+        } else if ev.kind == sdl_sys.EVENT_GAMEPAD_ADDED {
+            // A pad that cannot be opened stays listed but inactive.
+            let _ = (try win.pads.open_pad(ev.which)).is_ok()
+            events.push(.GamepadAdded { instance_id: ev.which })
+        } else if ev.kind == sdl_sys.EVENT_GAMEPAD_REMOVED {
+            if win.pads.active_instance_id() == .Some(ev.which) {
+                win.pads.disconnect_active()
+                win.motion.restart()
+            }
+            events.push(.GamepadRemoved { instance_id: ev.which })
+        } else if ev.kind == sdl_sys.EVENT_GAMEPAD_SENSOR_UPDATE {
+            let ts = if ev.sensor_timestamp_ns != 0 { ev.sensor_timestamp_ns } else { now_ns }
+            if ev.data1 == SDL_SENSOR_ACCEL {
+                win.pending_acc = [ev.sensor_x, ev.sensor_y, ev.sensor_z]
+                win.has_acc = true
+            } else if ev.data1 == SDL_SENSOR_GYRO {
+                win.pending_gyro = [ev.sensor_x, ev.sensor_y, ev.sensor_z]
+                let _ = win.pads.watch_gyro(win.pending_gyro, ts, env)
+                if env.boolean("MOTION") && win.has_acc {
+                    let axes = switch_frame_from_sdl(win.pending_acc, win.pending_gyro)
+                    win.motion.feed(axes.acc_g, axes.gyro_rad_s, ts)
+                }
+            }
+        } else if ev.kind == sdl_sys.EVENT_QUIT {
+            win.close_requested = true
+            events.push(.Quit)
+        } else if ev.kind == sdl_sys.EVENT_WINDOW_CLOSE_REQUESTED {
+            win.close_requested = true
+            events.push(.CloseRequested)
+        }
+    }
+    win.keyboard.idle(win.view, win.hold, env)
+    events
+}
+
+/// Consumes `GameWindow`, cleanly closing the SDL3 gamepad and destroying the window.
+pub fn GameWindow.close(move win: GameWindow) needs { sdl_sys.Sdl3 } {
+    let GameWindow { handle, pads, .. } = move win
+    GamePadManager.close(move pads)
+    sdl_sys.Sdl3.destroy_window(move handle)
+}

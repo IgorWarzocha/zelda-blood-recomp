@@ -1,0 +1,8 @@
+Package {
+    name: "input"
+    deps: [
+        Dep { name: "memory", source: .Path { path: "../memory" }, allow_ffi: true },
+        Dep { name: "platform", source: .Path { path: "../platform" }, allow_ffi: true },
+        Dep { name: "sdl_sys", source: .Path { path: "../sdl_sys" }, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,71 @@
+namespace kernel
+
+// `svc.c` adjustments around the main thread stack.
+//
+// `MapMemory` into the main stack is rejected here. `QueryMemory` is routed to
+// the memory owner; `clip_main_stack` applies the main-stack view adjustment.
+
+pub const STATE_FREE: u32 = 0u32
+pub const STATE_STACK: u32 = 0xBu32
+pub const PERM_READ_WRITE: u32 = 3u32
+
+@derive(Copy, Eq, Hash, Show)
+pub struct QueryView {
+    pub base: u64
+    pub size: u64
+    pub state: u32
+    pub perm: u32
+}
+
+pub fn overlaps_main_stack(addr: u64, len: u64, stack_base: u64, stack_size: u64) -> bool {
+    stack_size != 0u64
+        && addr < stack_base.wrapping_add(stack_size)
+        && stack_base < addr.wrapping_add(len)
+}
+
+/// Clips a free query to the main stack, or replaces it when `addr` lands inside.
+pub fn clip_main_stack(addr: u64, mut info: QueryView, stack_base: u64, stack_size: u64) {
+    if stack_size == 0u64 {
+        return
+    }
+    let end = stack_base.wrapping_add(stack_size)
+    if addr >= stack_base && addr < end {
+        info.base = stack_base
+        info.size = stack_size
+        info.state = STATE_STACK
+        info.perm = PERM_READ_WRITE
+        return
+    }
+    if info.state != STATE_FREE {
+        return
+    }
+    let lo = info.base
+    let hi = info.base.wrapping_add(info.size)
+    if end <= addr && end > lo {
+        lo = end
+    }
+    if stack_base > addr && stack_base < hi {
+        hi = stack_base
+    }
+    info.base = lo
+    info.size = hi.wrapping_sub(lo)
+}
+
+pub fn Kernel.main_stack(k: Kernel) -> Option<GuestSpan> {
+    k.threads.main_stack
+}
+
+pub fn Kernel.finish_query(k: Kernel, addr: u64, info: QueryView) -> QueryView {
+    let out = info
+    if k.main_stack() is .Some(stack) {
+        clip_main_stack(addr, mut out, stack.base, stack.size)
+    }
+    out
+}
+
+pub fn Kernel.overlaps_main(k: Kernel, addr: u64, len: u64) -> bool {
+    match k.main_stack() {
+        .Some(stack) => overlaps_main_stack(addr, len, stack.base, stack.size)
+        .None => false
+    }
+}

@@ -1,0 +1,235 @@
+namespace kernel
+
+// Scheduler, lock, condvar, arbiter and timer behaviour over simulated guest memory.
+
+const CREATE: u32 = 0x08
+const START: u32 = 0x09
+const SLEEP: u32 = 0x0B
+const LOCK: u32 = 0x1A
+const UNLOCK: u32 = 0x1B
+const WAIT_KEY: u32 = 0x1C
+const SIGNAL_KEY: u32 = 0x1D
+const WAIT_ADDRESS: u32 = 0x34
+const SIGNAL_ADDRESS: u32 = 0x35
+
+priv fn scratch_space() -> (memory.AddressSpace, memory.Range) needs { platform.OsMem } fails { memory.Error } {
+    let config = memory.LayoutConfig.compact()
+    config.stack_size = 0x0020_0000
+    config.heap_off = 0x0024_0000
+    config.low_size = 0x0040_0000
+    let sp = memory.AddressSpace.unreserved()
+    errdefer memory.AddressSpace.close(move sp)
+    let mods: Vec<memory.Range> = [memory.Range.new(memory.GuestAddr.new(0x4f00_0000), 0x1_0000)]
+    sp.reserve_with_config(config, mods.view_of(), .None, 0)?
+    let stack = sp.layout()?.stack
+    sp.commit_stack(stack.base, stack.size)?
+    (sp, stack)
+}
+
+priv fn boot() -> (Kernel, ThreadId, u64) needs { platform.OsMem, memory.GuestIo } fails { memory.Error, KernelError } {
+    let (sp, stack) = scratch_space()?
+    let k = Kernel.with_memory(move sp)
+    errdefer Kernel.close(move k)
+    // The low half of the region is scratch; the main stack is the top 1 MiB.
+    let main = k.spawn_main(stack.base.raw, stack.size)?
+    (k, main, stack.base.raw)
+}
+
+priv fn call(mut k: Kernel, id: ThreadId, imm: u32, args: [u64]) -> (SvcStep, u64, u64) needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let regs = Registers.zero()
+    for i in 0..args.len() {
+        regs.x[i] = args[i]
+    }
+    let step = k.call_svc(id, imm, mut regs)?
+    (step, regs.x[0], regs.x[1])
+}
+
+priv fn spawn(mut k: Kernel, main: ThreadId, scratch: u64, priority: u64, core: u64) -> (ThreadId, u64) needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let (_, code, handle) = call(mut k, main, CREATE, [0, 0x4f00_0000, 0, scratch + 0x8_0000, priority, core])?
+    let _ = code
+    let .Some(id) = k.thread_id(Handle.from_raw(handle.to_u32())) else {
+        fail KernelError.guest(.BadHandle)
+    }
+    (id, handle)
+}
+
+priv fn phase_of(k: Kernel, id: ThreadId) -> Phase fails { KernelError } {
+    k.threads.threads[k.thread_index(id)?].phase
+}
+
+/// No core has two owners, and an owner's own record names that core.
+priv fn cores_consistent(k: Kernel) -> bool {
+    for core in 0..k.cores.owners.len() {
+        if k.cores.owners[core] is .Some(owner) {
+            let .Some(idx) = k.threads.index_of(owner) else {
+                return false
+            }
+            let .Some(held) = k.threads.threads[idx].current_core else {
+                return false
+            }
+            if held.index().to_u64() != core {
+                return false
+            }
+        }
+    }
+    true
+}
+
+test "sleep parks the caller and the clock wakes it exactly at its deadline" {
+    provide { platform.OsMem.Sim, memory.GuestIo.OsMem } {
+        let (k, main, _) = boot()?
+        defer Kernel.close(move k)
+        let (step, _, _) = call(mut k, main, SLEEP, [1_000])?
+        assert step == .Parked
+        assert k.next_wake_ns(main) == .Some(1_000)
+        k.advance_to(999)?
+        assert phase_of(k, main)? == .Sleeping
+        k.advance_to(1_000)?
+        assert phase_of(k, main)? == .Running
+        assert cores_consistent(k)
+    }
+}
+
+test "unlock hands the mutex to the best priority waiter and keeps the waiters bit" {
+    provide { platform.OsMem.Sim, memory.GuestIo.OsMem } {
+        let (k, main, scratch) = boot()?
+        defer Kernel.close(move k)
+        let (low, low_tag) = spawn(mut k, main, scratch, 40, 1)?
+        let (high, high_tag) = spawn(mut k, main, scratch, 30, 2)?
+        let _ = call(mut k, main, START, [low_tag])?
+        let _ = call(mut k, main, START, [high_tag])?
+        assert phase_of(k, low)? == .Running
+        assert phase_of(k, high)? == .Running
+
+        let owner = k.threads.threads[k.thread_index(main)?].handle.raw()
+        k.write_u32(scratch, owner | WAITERS_BIT)?
+        assert call(mut k, low, LOCK, [owner.to_u64(), scratch, low_tag])?.0 == .Parked
+        assert call(mut k, high, LOCK, [owner.to_u64(), scratch, high_tag])?.0 == .Parked
+
+        let _ = call(mut k, main, UNLOCK, [scratch])?
+        assert k.read_u32(scratch)? == high_tag.to_u32() | WAITERS_BIT
+        assert phase_of(k, high)? == .Running
+        assert phase_of(k, low)? == .Blocked
+
+        let regs = Registers.zero()
+        let _ = k.poll(high, mut regs)?
+        assert regs.x[0] == 0
+        let _ = call(mut k, high, UNLOCK, [scratch])?
+        assert k.read_u32(scratch)? == low_tag.to_u32()
+        assert phase_of(k, low)? == .Running
+        assert cores_consistent(k)
+    }
+}
+
+test "address wait compares, times out, and is woken by a signal" {
+    provide { platform.OsMem.Sim, memory.GuestIo.OsMem } {
+        let (k, main, scratch) = boot()?
+        defer Kernel.close(move k)
+        let (waiter, handle) = spawn(mut k, main, scratch, 40, 1)?
+        let _ = call(mut k, main, START, [handle])?
+        k.write_u32(scratch, 7)?
+
+        // WaitIfEqual (2) with the wrong value returns at once.
+        let (miss, code, _) = call(mut k, waiter, WAIT_ADDRESS, [scratch, 2, 8, std.u64.MAX])?
+        assert miss != .Parked
+        assert code == KernelResult.BadState.code().to_u64()
+
+        assert call(mut k, waiter, WAIT_ADDRESS, [scratch, 2, 7, 500])?.0 == .Parked
+        k.advance_to(500)?
+        let regs = Registers.zero()
+        let _ = k.poll(waiter, mut regs)?
+        assert regs.x[0] == KernelResult.Timeout.code().to_u64()
+
+        assert call(mut k, waiter, WAIT_ADDRESS, [scratch, 2, 7, std.u64.MAX])?.0 == .Parked
+        let _ = call(mut k, main, SIGNAL_ADDRESS, [scratch, 0, 0, 1])?
+        let _ = k.poll(waiter, mut regs)?
+        assert regs.x[0] == 0
+        assert phase_of(k, waiter)? == .Running
+    }
+}
+
+// Random interleavings of condvar waits, signals, sleeps and unlocks. Whatever the
+// order, cores stay singly owned and a final drain leaves no thread blocked.
+test "random schedules keep single core ownership and lose no wakeups" (seed: u64) {
+    provide { platform.OsMem.Sim, memory.GuestIo.OsMem } {
+        let (k, main, scratch) = boot()?
+        defer Kernel.close(move k)
+        let mutex = scratch
+        let key = scratch + 4
+        let ids: Vec<ThreadId> = [main]
+        let tags: Vec<u64> = [k.threads.threads[k.thread_index(main)?].handle.raw().to_u64()]
+        for i in 0..5 {
+            // Two threads per core, so grants are contended.
+            let (id, tag) = spawn(mut k, main, scratch, 30 + i * 3, 1 + i % 3)?
+            let _ = call(mut k, main, START, [tag])?
+            ids.push(id)
+            tags.push(tag)
+        }
+        let state = seed * 2 + 0x9E37_79B9
+        for _ in 0..400 {
+            state = (state * 48_271) % 2_147_483_647
+            let pick = (state / 16) % ids.len()
+            let id = ids[pick]
+            if phase_of(k, id)? == .Running {
+                let regs = Registers.zero()
+                if k.threads.threads[k.thread_index(id)?].ready.is_some() {
+                    let _ = k.poll(id, mut regs)?
+                } else {
+                    let word = k.read_u32(mutex)?
+                    let owns = (word & ~WAITERS_BIT) == tags[pick].to_u32()
+                    match state % 4 {
+                        0 => { let _ = call(mut k, id, SLEEP, [state % 1_000 + 1])? }
+                        1 => { let _ = call(mut k, id, SIGNAL_KEY, [key, 1])? }
+                        2 => {
+                            if owns && pick != 0 {
+                                // Main never waits, so there is always a signaller left.
+                                let _ = call(mut k, id, WAIT_KEY, [mutex, key, tags[pick], std.u64.MAX])?
+                            } else if owns {
+                                let _ = call(mut k, id, UNLOCK, [mutex])?
+                            } else if word == 0 {
+                                k.write_u32(mutex, tags[pick].to_u32())?
+                            } else {
+                                k.write_u32(mutex, word | WAITERS_BIT)?
+                                let _ = call(mut k, id, LOCK, [(word & ~WAITERS_BIT).to_u64(), mutex, tags[pick]])?
+                            }
+                        }
+                        _ => {
+                            if owns {
+                                let _ = call(mut k, id, UNLOCK, [mutex])?
+                            }
+                        }
+                    }
+                }
+            }
+            k.advance_to(k.now() + 50)?
+            assert cores_consistent(k)
+        }
+
+        // Drain: wake every condvar waiter, then let each mutex owner release it.
+        for _ in 0..200 {
+            k.advance_to(k.now() + 10_000)?
+            for i in 0..ids.len() {
+                if phase_of(k, ids[i])? != .Running {
+                    continue
+                }
+                let regs = Registers.zero()
+                if k.threads.threads[k.thread_index(ids[i])?].ready.is_some() {
+                    let _ = k.poll(ids[i], mut regs)?
+                }
+                let _ = call(mut k, ids[i], SIGNAL_KEY, [key, std.u64.MAX])?
+                if phase_of(k, ids[i])? == .Running && (k.read_u32(mutex)? & ~WAITERS_BIT) == tags[i].to_u32() {
+                    let _ = call(mut k, ids[i], UNLOCK, [mutex])?
+                }
+                // Give the core to whichever peer is queued behind this thread.
+                if phase_of(k, ids[i])? == .Running {
+                    let _ = call(mut k, ids[i], SLEEP, [1])?
+                }
+            }
+        }
+        for id in ids {
+            assert phase_of(k, id)? != .Blocked
+        }
+        assert k.read_u32(mutex)? == 0
+        assert k.condvar_waiters.is_empty()
+    }
+}

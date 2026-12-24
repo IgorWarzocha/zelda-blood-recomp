@@ -1,0 +1,270 @@
+namespace kernel
+
+// Preemption of a virtual-core owner.
+//
+// A strictly better waiter marks the worst worse owner. The owner yields at its next
+// checkpoint unless `TLR+0x100` (`TLR_DISABLE_COUNT`) is non-zero: then `TLR+0x102`
+// (`TLR_INTERRUPT_FLAG`) is set and SVC 0x36 (`SynchronizePreemptionState`) performs
+// the switch. A waiter never takes a live owner's core itself.
+//
+// A remote `SetThreadCoreMask` removing the owner's core sets `affinity_handoff`,
+// independent of `prefix.preempt`.
+// Mirrors `kernel/src/preempt.rs`.
+
+pub fn Kernel.preemption_disabled(k: Kernel, id: ThreadId) -> bool needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let tlr = k.threads.threads[idx].tlr
+    k.words.read_u16(tlr + TLR_DISABLE_COUNT)? != 0u16
+}
+
+pub fn Kernel.better_waiter(
+    k: Kernel,
+    id: ThreadId,
+    core: CoreId
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    let _ = k.thread_index(id)?
+    let waiters = k.cores.eligible(core)
+    if waiters.is_empty() {
+        return false
+    }
+    let all = Vec.with_capacity<ThreadId>(waiters.len() + 1u64)
+    all.push(id)
+    for w in waiters {
+        all.push(w)
+    }
+    let prios = k.priorities(all.view_of())?
+    let mine = prios.get(id)?
+    for w in waiters {
+        if prios.get(w)? < mine {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Kernel.checkpoint(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].affinity_handoff {
+        k.finish_affinity_handoff(id)?
+    }
+    let idx2 = k.thread_index(id)?
+    if k.threads.threads[idx2].prefix.preempt == 0i32 {
+        return
+    }
+    let better = match k.threads.threads[idx2].current_core {
+        .Some(core) => k.better_waiter(id, core)?
+        .None => false
+    }
+    if better && k.preemption_disabled(id)? {
+        let idx3 = k.thread_index(id)?
+        let tlr = k.threads.threads[idx3].tlr
+        k.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1u16)?
+        k.threads.threads[idx3].prefix.preempt = 0i32
+        return
+    }
+    if better {
+        k.core_put(id)?
+        k.enqueue_core_wait(id)?
+        return
+    }
+    let idx4 = k.thread_index(id)?
+    k.threads.threads[idx4].prefix.preempt = 0i32
+}
+
+@derive(Copy)
+priv struct OwnerSnap {
+    present: bool
+    id: ThreadId
+    prio: u8
+    preempt: bool
+}
+
+@derive(Copy)
+priv struct WaiterSnap {
+    id: ThreadId
+    prio: u8
+    core_seq: u64
+    affinity: AffinityMask
+}
+
+/// One waiter claims the worst owner that is strictly worse than it.
+pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { KernelError } {
+    if k.cores.wait.is_empty() {
+        return
+    }
+    let all = Vec.with_capacity<ThreadId>(CORE_COUNT + k.cores.wait.len())
+    for i in 0..CORE_COUNT {
+        if k.cores.owners[i] is .Some(oid) {
+            all.push(oid)
+        }
+    }
+    for wid in k.cores.wait {
+        all.push(wid)
+    }
+    let prios = k.priorities(all.view_of())?
+
+    let empty_owner = OwnerSnap {
+        present: false
+        id: ThreadId.from_raw(0u64)
+        prio: 255u8
+        preempt: false
+    }
+    let owners = [empty_owner; 6]
+    for i in 0..CORE_COUNT {
+        if k.cores.owners[i] is .Some(oid) {
+            let oidx = k.thread_index(oid)?
+            owners[i] = OwnerSnap {
+                present: true
+                id: oid
+                prio: prios.get(oid)?
+                // Priority preemption only; affinity handoff stays separate.
+                preempt: k.threads.threads[oidx].prefix.preempt != 0i32
+            }
+        }
+    }
+
+    let waiters = Vec.with_capacity<WaiterSnap>(k.cores.wait.len())
+    for wid in k.cores.wait {
+        let widx = k.thread_index(wid)?
+        waiters.push(WaiterSnap {
+            id: wid
+            prio: prios.get(wid)?
+            core_seq: k.threads.threads[widx].core_seq
+            affinity: k.threads.threads[widx].affinity
+        })
+    }
+    waiters.sort_by { left, right =>
+        if left.prio < right.prio {
+            .Less
+        } else if left.prio > right.prio {
+            .Greater
+        } else if left.core_seq < right.core_seq {
+            .Less
+        } else if left.core_seq > right.core_seq {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let claimed: u32 = 0u32
+    let full_mask: u32 = (1u32 << CORE_COUNT.to_u32()) - 1u32
+    for waiter in waiters {
+        if claimed == full_mask {
+            break
+        }
+        let .Some(index) = kick_core(owners, waiter, claimed) else {
+            continue
+        }
+        claimed = claimed | (1u32 << index.to_u32())
+        let snap = owners[index]
+        let widx = k.thread_index(waiter.id)?
+        if k.threads.threads[widx].target != .Some(snap.id) {
+            k.threads.threads[widx].target = .Some(snap.id)
+            k.native_wake(waiter.id)
+        }
+        if snap.preempt {
+            continue
+        }
+        k.native_wake(waiter.id)
+        k.revoke_native_owner(snap.id)
+        k.revoke_native_return(snap.id)
+        let oidx = k.thread_index(snap.id)?
+        k.threads.threads[oidx].prefix.preempt = 1i32
+        owners[index] = OwnerSnap {
+            present: true
+            id: snap.id
+            prio: snap.prio
+            preempt: true
+        }
+    }
+}
+
+priv fn kick_core(owners: [OwnerSnap; 6], waiter: WaiterSnap, claimed: u32) -> Option<u64> {
+    let chosen: Option<u64> = .None
+    for index in 0..CORE_COUNT {
+        if (claimed & (1u32 << index.to_u32())) != 0u32 {
+            continue
+        }
+        let snap = owners[index]
+        if !snap.present {
+            continue
+        }
+        let core = CoreId { value: index.to_u8() }
+        if !waiter.affinity.allows(core) || snap.prio <= waiter.prio {
+            continue
+        }
+        let take = match chosen {
+            .None => true
+            .Some(other) => {
+                let other_snap = owners[other]
+                snap.prio > other_snap.prio
+                    || (snap.prio == other_snap.prio && snap.preempt && !other_snap.preempt)
+            }
+        }
+        if take {
+            chosen = .Some(index)
+        }
+    }
+    chosen
+}
+
+priv fn Kernel.disallowed_core(k: Kernel, id: ThreadId) -> bool fails { KernelError } {
+    let idx = k.thread_index(id)?
+    match k.threads.threads[idx].current_core {
+        .Some(core) => !k.threads.threads[idx].affinity.allows(core)
+        .None => false
+    }
+}
+
+/// Owner is still on a core that a remote `SetThreadCoreMask` removed.
+priv fn Kernel.finish_affinity_handoff(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    if !k.disallowed_core(id)? {
+        let idx = k.thread_index(id)?
+        k.threads.threads[idx].affinity_handoff = false
+        return
+    }
+    if k.preemption_disabled(id)? {
+        let idx = k.thread_index(id)?
+        let tlr = k.threads.threads[idx].tlr
+        k.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1u16)?
+        return
+    }
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].affinity_handoff = false
+    k.core_put(id)?
+    let _ = k.core_take(id)?
+}
+
+/// SVC 0x36 (`SynchronizePreemptionState`). Returns whether caller is running again.
+pub fn Kernel.ap_sync(
+    mut k: Kernel,
+    id: ThreadId
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let tlr = k.threads.threads[idx].tlr
+    k.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 0u16)?
+    if k.threads.threads[idx].affinity_handoff {
+        k.threads.threads[idx].affinity_handoff = false
+        if k.disallowed_core(id)? {
+            k.core_put(id)?
+            return k.core_take(id)?
+        }
+    }
+    let idx2 = k.thread_index(id)?
+    let .Some(core) = k.threads.threads[idx2].current_core else {
+        return true
+    }
+    if !k.better_waiter(id, core)? {
+        return true
+    }
+    k.core_put(id)?
+    k.enqueue_core_wait(id)?
+    false
+}

@@ -1,0 +1,453 @@
+namespace kernel
+
+// Single-consumer linear `ReturnTicket` for parked native SVCs, linear `DispatchLease`
+// for fast-path core ownership checks, and native cooperative checkpoints.
+// Mirrors `kernel/src/return_ticket.rs` and `kernel/src/native.rs`.
+
+priv struct ReturnSlotInner {
+    ready: Option<Ready>
+}
+
+/// Linear handle to a parked native SVC's return slot.
+/// Linearity guarantees at compile time that every armed ticket is explicitly retired.
+pub linear struct ReturnTicket {
+    priv slot: std.sync.Shared<std.sync.Mutex<ReturnSlotInner>>
+    priv waiting_for_core: std.sync.Shared<std.sync.Atomic<u8>>
+}
+
+pub fn ReturnTicket.new() -> ReturnTicket {
+    ReturnTicket {
+        slot: std.sync.Shared.new_mutex<ReturnSlotInner>(ReturnSlotInner { ready: .None })
+        waiting_for_core: std.sync.Shared.new_atomic<u8>(0u8)
+    }
+}
+
+pub fn ReturnTicket.share(ticket: ReturnTicket) -> ReturnTicket {
+    ReturnTicket {
+        slot: std.sync.Shared.share(ticket.slot)
+        waiting_for_core: std.sync.Shared.share(ticket.waiting_for_core)
+    }
+}
+
+/// Explicitly retires a `ReturnTicket`, releasing its shared handles.
+pub fn ReturnTicket.retire(move ticket: ReturnTicket) {
+    let ReturnTicket { slot, waiting_for_core } = move ticket
+    std.sync.Shared.release_mutex(move slot)
+    std.sync.Shared.release_atomic(move waiting_for_core)
+}
+
+priv fn ReturnTicket.set_core_wait(ticket: ReturnTicket, pending: bool) {
+    let want: u8 = if pending { 1u8 } else { 0u8 }
+    std.sync.Shared.with<std.sync.Atomic<u8>, ()>(ticket.waiting_for_core) { a =>
+        if a.load(.Relaxed) != want {
+            a.store(want, .Release)
+        }
+    }
+}
+
+priv fn ReturnTicket.is_core_wait(ticket: ReturnTicket) -> bool {
+    std.sync.Shared.with<std.sync.Atomic<u8>, bool>(ticket.waiting_for_core) { a =>
+        a.load(.Acquire) != 0u8
+    }
+}
+
+priv fn ReturnTicket.put_ready(ticket: ReturnTicket, value: Option<Ready>) {
+    std.sync.Shared.with_mutex<ReturnSlotInner, ()>(ticket.slot) { mut inner =>
+        inner.ready = value
+    }
+}
+
+priv fn ReturnTicket.take_ready(ticket: ReturnTicket) -> Option<Ready> {
+    std.sync.Shared.with_mutex<ReturnSlotInner, Option<Ready>>(ticket.slot) { mut inner =>
+        let taken = inner.ready
+        inner.ready = .None
+        taken
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum NativeReturnState {
+    Ready { handled: SvcHandled }
+    CoreWait
+    Poll
+}
+
+pub fn ReturnTicket.observe(ticket: ReturnTicket, mut regs: Registers) -> NativeReturnState {
+    if ticket.is_core_wait() {
+        .CoreWait
+    } else if ticket.take_ready() is .Some(ready) {
+        regs = ready.regs
+        .Ready { handled: ready.handled }
+    } else {
+        .Poll
+    }
+}
+
+/// Internal linear registry entry pairing a `ThreadId` with its kernel-side `ReturnTicket`.
+pub linear struct NativeReturnEntry {
+    pub id: ThreadId
+    pub ticket: ReturnTicket
+}
+
+pub fn NativeReturnEntry.close(move entry: NativeReturnEntry) {
+    let NativeReturnEntry { ticket, .. } = move entry
+    ReturnTicket.retire(move ticket)
+}
+
+/// Internal linear registry entry pairing a `ThreadId` with its native-owner atomic.
+pub linear struct NativeOwnerEntry {
+    pub id: ThreadId
+    pub owner: std.sync.Shared<std.sync.Atomic<u8>>
+}
+
+pub fn NativeOwnerEntry.close(move entry: NativeOwnerEntry) {
+    let NativeOwnerEntry { owner, .. } = move entry
+    std.sync.Shared.release_atomic(move owner)
+}
+
+priv fn find_return_entry(entries: Vec<NativeReturnEntry>, id: ThreadId) -> Option<u64> {
+    let n = Vec.len_linear(entries)
+    for i in 0..n {
+        if entries[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_owner_entry(entries: Vec<NativeOwnerEntry>, id: ThreadId) -> Option<u64> {
+    let n = Vec.len_linear(entries)
+    for i in 0..n {
+        if entries[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn remove_return_entry(mut entries: Vec<NativeReturnEntry>, id: ThreadId) {
+    let .Some(idx) = find_return_entry(entries, id) else {
+        return
+    }
+    let tail = Vec.new_linear<NativeReturnEntry>()
+    let target_len = idx + 1u64
+    while Vec.len_linear(entries) > target_len {
+        match move try Vec.pop_linear(mut entries) {
+            .Ok(e) => Vec.push_linear(mut tail, move e)
+            .Err(_) => break
+        }
+    }
+    match move try Vec.pop_linear(mut entries) {
+        .Ok(victim) => NativeReturnEntry.close(move victim)
+        .Err(_) => {}
+    }
+    while !Vec.is_empty_linear(tail) {
+        match move try Vec.pop_linear(mut tail) {
+            .Ok(e) => Vec.push_linear(mut entries, move e)
+            .Err(_) => break
+        }
+    }
+    Vec.drain_with(move tail) { move e =>
+        NativeReturnEntry.close(move e)
+    }
+}
+
+priv fn remove_owner_entry(mut entries: Vec<NativeOwnerEntry>, id: ThreadId) {
+    let .Some(idx) = find_owner_entry(entries, id) else {
+        return
+    }
+    let tail = Vec.new_linear<NativeOwnerEntry>()
+    let target_len = idx + 1u64
+    while Vec.len_linear(entries) > target_len {
+        match move try Vec.pop_linear(mut entries) {
+            .Ok(e) => Vec.push_linear(mut tail, move e)
+            .Err(_) => break
+        }
+    }
+    match move try Vec.pop_linear(mut entries) {
+        .Ok(victim) => NativeOwnerEntry.close(move victim)
+        .Err(_) => {}
+    }
+    while !Vec.is_empty_linear(tail) {
+        match move try Vec.pop_linear(mut tail) {
+            .Ok(e) => Vec.push_linear(mut entries, move e)
+            .Err(_) => break
+        }
+    }
+    Vec.drain_with(move tail) { move e =>
+        NativeOwnerEntry.close(move e)
+    }
+}
+
+pub fn Kernel.arm_native_return(mut k: Kernel, id: ThreadId) -> Option<ReturnTicket> {
+    let .Some(tidx) = k.threads.index_of(id) else {
+        return .None
+    }
+    k.threads.threads[tidx].native_return_armed = true
+    let waiting_for_core = k.threads.threads[tidx].phase == .CoreWait
+        && k.threads.threads[tidx].current_core.is_none()
+    if find_return_entry(k.native_returns, id) is .Some(eidx) {
+        k.native_returns[eidx].ticket.set_core_wait(waiting_for_core)
+        return .Some(k.native_returns[eidx].ticket.share())
+    }
+    let ticket = ReturnTicket.new()
+    ticket.set_core_wait(waiting_for_core)
+    let consumer = ticket.share()
+    Vec.push_linear(mut k.native_returns, NativeReturnEntry { id, ticket })
+    .Some(move consumer)
+}
+
+/// Called at the publication boundary after continuations run under the kernel guard.
+pub fn Kernel.publish_native_returns(mut k: Kernel, wakes: [ThreadId], healthy: bool) {
+    if k.process_exit.is_some() {
+        return
+    }
+    for id in wakes {
+        let .Some(tidx) = k.threads.index_of(id) else {
+            continue
+        }
+        if !k.threads.threads[tidx].native_return_armed {
+            continue
+        }
+        let .Some(eidx) = find_return_entry(k.native_returns, id) else {
+            continue
+        }
+        let waiting_for_core = healthy
+            && k.threads.threads[tidx].phase == .CoreWait
+            && k.threads.threads[tidx].current_core.is_none()
+        k.native_returns[eidx].ticket.set_core_wait(waiting_for_core)
+        let is_kernel_ready = match k.threads.threads[tidx].ready {
+            .Some(r) => r.handled == .Kernel
+            .None => false
+        }
+        if healthy
+            && k.threads.threads[tidx].phase == .Running
+            && k.threads.threads[tidx].current_core.is_some()
+            && k.threads.threads[tidx].prefix.preempt == 0i32
+            && is_kernel_ready
+        {
+            let taken = k.threads.threads[tidx].ready
+            k.threads.threads[tidx].ready = .None
+            k.native_returns[eidx].ticket.put_ready(taken)
+            k.confirm_native_owner(id)
+        }
+    }
+}
+
+pub fn Kernel.revoke_native_return(mut k: Kernel, id: ThreadId) {
+    let .Some(tidx) = k.threads.index_of(id) else {
+        return
+    }
+    if !k.threads.threads[tidx].native_return_armed {
+        return
+    }
+    k.threads.threads[tidx].native_return_armed = false
+    if find_return_entry(k.native_returns, id) is .Some(eidx) {
+        k.native_returns[eidx].ticket.set_core_wait(false)
+        if k.native_returns[eidx].ticket.take_ready() is .Some(ready) {
+            k.threads.threads[tidx].ready = .Some(ready)
+        }
+    }
+}
+
+pub fn Kernel.stop_native_returns(mut k: Kernel, code: u32) {
+    let n = k.threads.threads.len()
+    for i in 0..n {
+        k.threads.threads[i].native_return_armed = false
+    }
+    while !Vec.is_empty_linear(k.native_returns) {
+        match move try Vec.pop_linear(mut k.native_returns) {
+            .Ok(entry) => {
+                entry.ticket.set_core_wait(false)
+                let _ = entry.ticket.take_ready()
+                NativeReturnEntry.close(move entry)
+            }
+            .Err(_) => break
+        }
+    }
+    k.process_exit = .Some(code)
+}
+
+pub fn Kernel.cleanup_native_slots(mut k: Kernel, id: ThreadId) {
+    remove_return_entry(mut k.native_returns, id)
+    remove_owner_entry(mut k.native_owners, id)
+}
+
+// ============================================================================
+// Cooperative checkpoints and linear `DispatchLease` (`native.rs`)
+// ============================================================================
+
+/// Drains pending native wake notifications.
+pub fn Kernel.take_native_wakes(mut k: Kernel) -> Vec<ThreadId> {
+    let out = Vec.with_capacity<ThreadId>(k.native_wakes.len())
+    for id in k.native_wakes {
+        out.push(id)
+    }
+    k.native_wakes.clear()
+    out
+}
+
+pub fn Kernel.native_wake(mut k: Kernel, id: ThreadId) {
+    if !k.native_wakes.contains(id) {
+        k.native_wakes.push(id)
+    }
+}
+
+/// Absolute deadline for one continuation, never another thread's timeout.
+pub fn Kernel.next_wake_ns(k: Kernel, id: ThreadId) -> Option<u64> {
+    let .Some(idx) = k.threads.index_of(id) else {
+        return .None
+    }
+    match k.threads.threads[idx].phase {
+        .Sleeping => .Some(k.threads.threads[idx].sleep_until)
+        .Blocked => k.threads.threads[idx].deadline
+        _ => .None
+    }
+}
+
+/// Yields a preempted core without consuming a parked SVC's return registers.
+pub fn Kernel.native_checkpoint(
+    mut k: Kernel,
+    id: ThreadId
+) -> bool needs { memory.GuestIo, platform.OsMem } fails { KernelError } {
+    k.checkpoint(id)?
+    k.confirm_native_owner(id)
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].phase == .Running {
+        return true
+    }
+    k.settle()?
+    let idx2 = k.thread_index(id)?
+    k.threads.threads[idx2].phase == .Running
+}
+
+pub fn Kernel.process_exit_code(k: Kernel) -> Option<u32> {
+    k.process_exit
+}
+
+/// Linear scheduler view lease allowing lock-free answers to simple SVCs
+/// (`GetCurrentProcessorNumber`, uncontended yield `SleepThread`).
+pub linear struct DispatchLease {
+    priv owner: std.sync.Shared<std.sync.Atomic<u8>>
+    priv horizon: std.sync.Shared<std.sync.Atomic<u64>>
+    priv waiting: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+pub fn DispatchLease.release(move lease: DispatchLease) {
+    let DispatchLease { owner, horizon, waiting } = move lease
+    std.sync.Shared.release_atomic(move owner)
+    std.sync.Shared.release_atomic(move horizon)
+    std.sync.Shared.release_atomic(move waiting)
+}
+
+pub fn DispatchLease.remaining(lease: DispatchLease, now: u64) -> u64 {
+    let end = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.horizon) { a =>
+        a.load(.Acquire)
+    }
+    let owned = std.sync.Shared.with<std.sync.Atomic<u8>, u8>(lease.owner) { a =>
+        a.load(.Acquire)
+    }
+    if owned != 0u8 {
+        end.saturating_sub(now)
+    } else {
+        0u64
+    }
+}
+
+/// Services only SVCs fully answerable by this scheduler view.
+pub fn DispatchLease.service(lease: DispatchLease, imm: u32, x0: u64, now: u64) -> Option<(u64, u64)> {
+    let end = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.horizon) { a =>
+        a.load(.Acquire)
+    }
+    if end <= now {
+        return .None
+    }
+    let remaining = end - now
+    let owned = std.sync.Shared.with<std.sync.Atomic<u8>, u8>(lease.owner) { a =>
+        a.load(.Acquire)
+    }
+    if owned == 0u8 {
+        return .None
+    }
+    let core = (owned - 1u8).to_u64()
+    if imm == Svc.GetCurrentProcessorNumber.imm() {
+        return .Some((core, remaining))
+    }
+    let signed_x0 = x0.cast_signed()
+    if imm == Svc.SleepThread.imm() && signed_x0 >= -2i64 && signed_x0 <= 0i64 {
+        let mask = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.waiting) { a =>
+            a.load(.Acquire)
+        }
+        if (mask & (1u64 << core)) == 0u64 {
+            std.sync.fence(.SeqCst)
+            return .Some((x0, remaining))
+        }
+    }
+    .None
+}
+
+pub fn Kernel.dispatch_lease(mut k: Kernel, id: ThreadId) -> Option<DispatchLease> {
+    if !k.threads.contains(id) {
+        return .None
+    }
+    let owner_handle = if find_owner_entry(k.native_owners, id) is .Some(eidx) {
+        std.sync.Shared.share(k.native_owners[eidx].owner)
+    } else {
+        let atom = std.sync.Shared.new_atomic<u8>(0u8)
+        let copy = std.sync.Shared.share(atom)
+        Vec.push_linear(mut k.native_owners, NativeOwnerEntry { id, owner: move atom })
+        move copy
+    }
+    .Some(DispatchLease {
+        owner: move owner_handle
+        horizon: std.sync.Shared.share(k.native_horizon)
+        waiting: k.cores.waiting_mask_shared()
+    })
+}
+
+pub fn Kernel.confirm_native_owner(k: Kernel, id: ThreadId) {
+    let .Some(tidx) = k.threads.index_of(id) else {
+        return
+    }
+    let .Some(eidx) = find_owner_entry(k.native_owners, id) else {
+        return
+    }
+    let eligible = k.threads.threads[tidx].phase == .Running
+        && k.threads.threads[tidx].prefix.preempt == 0i32
+        && !k.threads.threads[tidx].affinity_handoff
+    let encoded: u8 = if eligible {
+        match k.threads.threads[tidx].current_core {
+            .Some(core) => core.index() + 1u8
+            .None => 0u8
+        }
+    } else {
+        0u8
+    }
+    std.sync.Shared.with<std.sync.Atomic<u8>, ()>(k.native_owners[eidx].owner) { a =>
+        a.store(encoded, .Release)
+    }
+}
+
+pub fn Kernel.revoke_native_owner(k: Kernel, id: ThreadId) {
+    if find_owner_entry(k.native_owners, id) is .Some(eidx) {
+        std.sync.Shared.with<std.sync.Atomic<u8>, ()>(k.native_owners[eidx].owner) { a =>
+            a.store(0u8, .Release)
+        }
+    }
+}
+
+/// Publishes the fast-path dispatch horizon based on the last actual scheduler drive.
+pub fn Kernel.publish_dispatch_horizon(k: Kernel, healthy: bool, quantum: u64) {
+    let horizon: u64 = if healthy && k.process_exit.is_none() && k.progress.is_empty() {
+        let next = k.now_ns.saturating_add(quantum)
+        let dl = k.timers.next_deadline()
+        if next < dl { next } else { dl }
+    } else {
+        0u64
+    }
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(k.native_horizon) { a =>
+        if a.load(.Relaxed) != horizon {
+            a.store(horizon, .Release)
+        }
+    }
+}

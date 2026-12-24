@@ -1,0 +1,351 @@
+namespace kernel
+
+// Guest thread record and `ThreadSet` container.
+// Mirrors `kernel/src/thread.rs`.
+
+/// Host stack reserved for each guest thread (256 MiB).
+pub const HOST_STACK_BYTES: u64 = 256u64 << 20
+/// Thread-local region the SDK addresses through `tpidrro_el0`.
+pub const TLR_BYTES: u64 = 0x200
+/// Bytes after the TLR holding the current-thread object (`TLR+0x1F8`).
+pub const THREAD_OBJECT_BYTES: u64 = 0x400
+pub const TLS_BYTES: u64 = 0x2000
+/// Main thread stack from `main.npdm` (1 MiB).
+pub const MAIN_STACK_BYTES: u64 = 1u64 << 20
+/// `WaitSynchronization` rejects a count above this.
+pub const WAIT_SYNC_MAX: u64 = 64
+
+pub const TLR_DISABLE_COUNT: u64 = 0x100
+pub const TLR_INTERRUPT_FLAG: u64 = 0x102
+pub const TLR_HANDLE: u64 = 0x110
+pub const TLR_THREAD_OBJECT: u64 = 0x1F8
+
+pub const SYM_INITIALIZE_FIBER: str = "_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi"
+pub const SYM_FINALIZE_FIBER: str = "_ZN2nn2os13FinalizeFiberEPNS0_9FiberTypeE"
+pub const SYM_SWITCH_TO_FIBER: str = "_ZN2nn2os13SwitchToFiberEPNS0_9FiberTypeE"
+pub const SYM_GET_CURRENT_FIBER: str = "_ZN2nn2os15GetCurrentFiberEv"
+
+/// First two words of a guest thread. Host dispatch reads them by offset.
+@derive(Copy, Eq, Hash, Show)
+pub struct ThreadPrefix {
+    pub preempt: i32
+    pub host_depth: i32
+}
+
+pub fn ThreadPrefix.zero() -> ThreadPrefix {
+    ThreadPrefix { preempt: 0i32, host_depth: 0i32 }
+}
+
+/// Scheduler accounting state (`S_*` in `kernel.c`).
+@derive(Copy, Eq, Hash, Show)
+pub enum SchedState {
+    Off
+    Run
+    Core
+    Host
+    Sleep
+    Sync
+    Condvar
+    Lock
+    Address
+}
+
+pub fn SchedState.name(s: SchedState) -> str {
+    match s {
+        .Off => "off"
+        .Run => "run"
+        .Core => "core"
+        .Host => "host"
+        .Sleep => "sleep"
+        .Sync => "sync"
+        .Condvar => "cv"
+        .Lock => "lock"
+        .Address => "addr"
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct GuestSpan {
+    pub base: u64
+    pub size: u64
+}
+
+/// Current wait state on a thread. `seq` is registration order.
+@derive(Copy, Eq, Show)
+pub struct Wait {
+    pub kind: WaitKind
+    pub address: u64
+    pub key: u64
+    pub tag: u32
+    pub result: u32
+    pub seq: u64
+    pub object: u64
+}
+
+pub fn Wait.empty() -> Wait {
+    Wait {
+        kind: .None
+        address: 0u64
+        key: 0u64
+        tag: 0u32
+        result: 0u32
+        seq: 0u64
+        object: 0u64
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct CreateThreadArgs {
+    pub entry: u64
+    pub arg: u64
+    pub stack_top: u64
+    pub priority: Priority
+    pub core: CreateCore
+}
+
+/// Answer for `thread_state`. Exited is the C sentinel 100.
+@derive(Copy, Eq, Hash, Show)
+pub enum ThreadStateQuery {
+    Waiting { kind: WaitKind }
+    Exited
+    BadHandle
+}
+
+/// One guest thread record.
+/// Native shared return slots and owner atomics live in linear registries on `Kernel`
+/// keyed by `ThreadId`, keeping `GuestThread` cleanly storable in `ThreadSet`.
+@derive(Eq, Show)
+pub struct GuestThread {
+    pub prefix: ThreadPrefix
+    pub handle: Handle
+    pub id: ThreadId
+    pub entry: u64
+    pub arg: u64
+    pub stack_top: u64
+    pub priority: Priority
+    /// Ideal core as stored. `SetThreadCoreMask` may write a value outside 0..5.
+    pub ideal_core: i32
+    pub affinity: AffinityMask
+    pub started: bool
+    pub exited: bool
+    pub closed: bool
+    pub cancel_sync: bool
+    pub is_main: bool
+    pub wait: Wait
+    pub sched: SchedState
+    pub current_core: Option<CoreId>
+    /// Remote `SetThreadCoreMask` left this owner on a core the new mask disallows.
+    /// Independent of `ThreadPrefix.preempt`.
+    pub affinity_handoff: bool
+    pub core_seq: u64
+    pub tlr: u64
+    pub tls: u64
+    pub fiber: Option<FiberId>
+    pub exit_pending: bool
+    pub phase: Phase
+    pub ctx: FiberRegs
+    pub after: After
+    pub ready: Option<Ready>
+    pub native_return_armed: bool
+    pub inflight: Option<Registers>
+    pub sync: Option<SyncWait>
+    pub deadline: Option<u64>
+    pub woke: bool
+    pub waker: u32
+    pub target: Option<ThreadId>
+    pub sleep_until: u64
+    pub in_svc: bool
+    pub sw_head: u64
+    pub sw_t0: u64
+    pub sw_last: u64
+}
+
+pub fn GuestThread.clone_thread(t: GuestThread) -> GuestThread {
+    let sync_copy: Option<SyncWait> = match t.sync {
+        .Some(sw) => .Some(sw.clone_sync())
+        .None => .None
+    }
+    GuestThread {
+        prefix: t.prefix
+        handle: t.handle
+        id: t.id
+        entry: t.entry
+        arg: t.arg
+        stack_top: t.stack_top
+        priority: t.priority
+        ideal_core: t.ideal_core
+        affinity: t.affinity
+        started: t.started
+        exited: t.exited
+        closed: t.closed
+        cancel_sync: t.cancel_sync
+        is_main: t.is_main
+        wait: t.wait
+        sched: t.sched
+        current_core: t.current_core
+        affinity_handoff: t.affinity_handoff
+        core_seq: t.core_seq
+        tlr: t.tlr
+        tls: t.tls
+        fiber: t.fiber
+        exit_pending: t.exit_pending
+        phase: t.phase
+        ctx: t.ctx
+        after: t.after
+        ready: t.ready
+        native_return_armed: t.native_return_armed
+        inflight: t.inflight
+        sync: sync_copy
+        deadline: t.deadline
+        woke: t.woke
+        waker: t.waker
+        target: t.target
+        sleep_until: t.sleep_until
+        in_svc: t.in_svc
+        sw_head: t.sw_head
+        sw_t0: t.sw_t0
+        sw_last: t.sw_last
+    }
+}
+
+priv const EMPTY_SLOT: u32 = 0xFFFF_FFFFu32
+
+/// Dense table of live guest threads with O(1) lookup by `ThreadId`.
+@derive(Eq, Show)
+pub struct ThreadSet {
+    pub threads: Vec<GuestThread>
+    priv slots: Vec<u32>
+    pub next_id: ThreadId
+    pub created: u64
+    pub main: Option<ThreadId>
+    pub main_stack: Option<GuestSpan>
+}
+
+pub fn ThreadSet.new() -> ThreadSet {
+    ThreadSet {
+        threads: []
+        slots: []
+        next_id: ThreadId.from_raw(FIRST_THREAD_ID)
+        created: 0u64
+        main: .None
+        main_stack: .None
+    }
+}
+
+priv fn slot_offset(id: ThreadId) -> Option<u64> {
+    if id.raw() < FIRST_THREAD_ID {
+        .None
+    } else {
+        .Some(id.raw() - FIRST_THREAD_ID)
+    }
+}
+
+pub fn ThreadSet.index_of(ts: ThreadSet, id: ThreadId) -> Option<u64> {
+    let .Some(off) = slot_offset(id) else {
+        return .None
+    }
+    if off >= ts.slots.len() {
+        return .None
+    }
+    let slot = ts.slots[off]
+    if slot == EMPTY_SLOT {
+        .None
+    } else {
+        .Some(slot.to_u64())
+    }
+}
+
+pub fn ThreadSet.contains(ts: ThreadSet, id: ThreadId) -> bool {
+    ts.index_of(id).is_some()
+}
+
+pub fn ThreadSet.len(ts: ThreadSet) -> u64 {
+    ts.threads.len()
+}
+
+pub fn ThreadSet.get(ts: ThreadSet, id: ThreadId) -> Option<GuestThread> {
+    let .Some(idx) = ts.index_of(id) else {
+        return .None
+    }
+    .Some(ts.threads[idx].clone_thread())
+}
+
+pub fn ThreadSet.insert(mut ts: ThreadSet, move thread: GuestThread) {
+    let .Some(off) = slot_offset(thread.id) else {
+        return
+    }
+    if ts.slots.len() <= off {
+        ts.slots.reserve(off + 1 - ts.slots.len())
+        for _ in ts.slots.len()..=off {
+            ts.slots.push(EMPTY_SLOT)
+        }
+    }
+    ts.slots[off] = ts.threads.len().to_u32()
+    ts.created += 1u64
+    ts.threads.push(move thread)
+}
+
+pub fn ThreadSet.remove(mut ts: ThreadSet, id: ThreadId) {
+    let .Some(off) = slot_offset(id) else {
+        return
+    }
+    if off >= ts.slots.len() {
+        return
+    }
+    let slot = ts.slots[off]
+    if slot == EMPTY_SLOT {
+        return
+    }
+    let index = slot.to_u64()
+    ts.slots[off] = EMPTY_SLOT
+    let _ = ts.threads.try_remove(index)
+    // Preserve creation order for donation observation and waiter processing.
+    let n = ts.threads.len()
+    for i in index..n {
+        if slot_offset(ts.threads[i].id) is .Some(t_off) {
+            ts.slots[t_off] = i.to_u32()
+        }
+    }
+}
+
+pub fn Kernel.thread_id(k: Kernel, handle: Handle) -> Option<ThreadId> {
+    if handle == Handle.current_thread() {
+        let .Some(actor) = k.acting else {
+            return .None
+        }
+        if k.threads.contains(actor) {
+            return .Some(actor)
+        }
+        return .None
+    }
+    match k.handles.find(handle) {
+        .Some(.Thread { id }) => .Some(id)
+        _ => .None
+    }
+}
+
+pub fn Kernel.thread_index(k: Kernel, id: ThreadId) -> u64 fails { KernelError } {
+    let .Some(idx) = k.threads.index_of(id) else {
+        fail KernelError.fatal(.NoGuestThread)
+    }
+    idx
+}
+
+pub fn Kernel.thread(k: Kernel, id: ThreadId) -> GuestThread fails { KernelError } {
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].clone_thread()
+}
+
+pub fn Kernel.thread_state(k: Kernel, handle: Handle) -> ThreadStateQuery {
+    let .Some(id) = k.thread_id(handle) else {
+        return .BadHandle
+    }
+    let .Some(idx) = k.threads.index_of(id) else {
+        return .BadHandle
+    }
+    if k.threads.threads[idx].exited {
+        .Exited
+    } else {
+        .Waiting { kind: k.threads.threads[idx].wait.kind }
+    }
+}

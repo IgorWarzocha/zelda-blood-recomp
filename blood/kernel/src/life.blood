@@ -1,0 +1,305 @@
+namespace kernel
+
+// Creating, starting, sleeping, yielding, exiting, and reaping guest threads.
+// Mirrors `kernel/src/life.rs`.
+
+@derive(Copy)
+pub struct NewThread {
+    pub entry: u64
+    pub arg: u64
+    pub stack_top: u64
+    pub priority: Priority
+    pub ideal: i32
+    pub affinity: AffinityMask
+    pub started: bool
+    pub is_main: bool
+}
+
+/// Spawns the initial main guest thread on core 0 with `MAIN_STACK_BYTES`.
+pub fn Kernel.spawn_main(
+    mut k: Kernel,
+    region_base: u64,
+    region_size: u64
+) -> ThreadId needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    if k.threads.main.is_some() {
+        fail KernelError.fatal(.MainExists)
+    }
+    if region_size < MAIN_STACK_BYTES {
+        fail KernelError.fatal(.MainStack)
+    }
+    let base = region_base + region_size - MAIN_STACK_BYTES
+    k.threads.main_stack = .Some(GuestSpan { base, size: MAIN_STACK_BYTES })
+    let id = k.insert_thread(NewThread {
+        entry: 0u64
+        arg: 0u64
+        stack_top: base + MAIN_STACK_BYTES
+        priority: Priority.main()
+        ideal: CoreId.main().index().to_i32()
+        // Horizon starts the main thread on its ideal core alone.
+        affinity: AffinityMask.single(CoreId.main())
+        started: true
+        is_main: true
+    })?
+    k.threads.main = .Some(id)
+    if !k.core_take(id)? {
+        fail KernelError.fatal(.EmptyCoreMask)
+    }
+    id
+}
+
+pub fn Kernel.svc_life(
+    mut k: Kernel,
+    id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    match imm {
+        0x08u32 => k.svc_create(mut regs)?
+        0x09u32 => k.svc_start(mut regs)?
+        0x0Au32 => k.svc_exit(id)?
+        _ => k.svc_sleep(id, mut regs)?
+    }
+}
+
+priv fn Kernel.svc_create(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let raw_prio = regs.x[4].to_u32()
+    let raw_core = regs.x[5].to_u32().cast_signed()
+    if raw_prio > 255u32 {
+        regs.x[0] = KernelResult.BadState.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let .Some(priority) = Priority.new(raw_prio.to_u8()) else {
+        regs.x[0] = KernelResult.BadState.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    if regs.x[1] == 0u64 || regs.x[3] == 0u64 {
+        regs.x[0] = KernelResult.BadState.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let .Some(core) = CreateCore.from_create_arg(raw_core) else {
+        regs.x[0] = KernelResult.BadState.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let id = k.insert_thread(NewThread {
+        entry: regs.x[1]
+        arg: regs.x[2]
+        stack_top: regs.x[3] & ~15u64
+        priority
+        ideal: core.initial_ideal().index().to_i32()
+        affinity: core.initial_affinity()
+        started: false
+        is_main: false
+    })?
+    let idx = k.thread_index(id)?
+    let handle = k.threads.threads[idx].handle.raw()
+    regs.x[0] = 0u64
+    regs.x[1] = handle.to_u64()
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.svc_start(mut k: Kernel, mut regs: Registers) -> Exec fails { KernelError } {
+    let .Some(id) = k.thread_id(Handle.from_raw(regs.x[0].to_u32())) else {
+        regs.x[0] = KernelResult.BadHandle.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].started = true
+    if k.threads.threads[idx].phase == .Created {
+        k.threads.threads[idx].phase = .NeedsCore
+    }
+    k.refresh_progress(id)
+    regs.x[0] = 0u64
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.svc_exit(
+    mut k: Kernel,
+    id: ThreadId
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].fiber.is_some() {
+        k.threads.threads[idx].exit_pending = true
+        let ctx = k.threads.threads[idx].ctx
+        let _ = k.switch_fiber(id, 0u64, ctx)?
+        return .Stop { stop: .Thread }
+    }
+    k.thread_finish(id)?
+    .Stop { stop: .Thread }
+}
+
+priv fn Kernel.svc_sleep(
+    mut k: Kernel,
+    id: ThreadId,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let ns = regs.x[0].cast_signed()
+    if ns > 0i64 {
+        k.core_put(id)?
+        let until = k.now_ns.saturating_add(ns.cast_unsigned())
+        let idx = k.thread_index(id)?
+        k.threads.threads[idx].phase = .Sleeping
+        k.threads.threads[idx].sched = .Sleep
+        k.threads.threads[idx].sleep_until = until
+        k.threads.threads[idx].after = .Finish { finish: Finish.empty() }
+        k.timers.arm(id, .Sleep, .Some(until))
+        k.refresh_progress(id)
+        return .Parked
+    }
+    if k.should_yield(id)? {
+        k.core_put(id)?
+        if !k.core_take(id)? {
+            let idx = k.thread_index(id)?
+            k.threads.threads[idx].after = .Finish { finish: Finish.empty() }
+            return .Parked
+        }
+    }
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.should_yield(
+    k: Kernel,
+    id: ThreadId
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let .Some(core) = k.threads.threads[idx].current_core else {
+        return false
+    }
+    let waiters = k.cores.eligible(core)
+    if waiters.is_empty() {
+        return false
+    }
+    let all = Vec.with_capacity<ThreadId>(waiters.len() + 1u64)
+    all.push(id)
+    for w in waiters {
+        all.push(w)
+    }
+    let prios = k.priorities(all.view_of())?
+    let mine = prios.get(id)?
+    for w in waiters {
+        if prios.get(w)? <= mine {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Kernel.wake_sleeps(mut k: Kernel) {
+    let due = k.timers.take_due(.Sleep, k.now_ns)
+    for pair in due {
+        let id = pair.0
+        let dl = pair.1
+        let woke = false
+        if k.threads.index_of(id) is .Some(idx) {
+            if k.threads.threads[idx].phase == .Sleeping && k.threads.threads[idx].sleep_until == dl {
+                k.threads.threads[idx].phase = .NeedsCore
+                woke = true
+            }
+        }
+        if woke {
+            k.native_wake(id)
+        }
+        k.refresh_progress(id)
+    }
+}
+
+pub fn Kernel.reap(mut k: Kernel, id: ThreadId) {
+    let remove = match k.threads.index_of(id) {
+        .Some(idx) => k.threads.threads[idx].exited && k.threads.threads[idx].closed
+        .None => false
+    }
+    if remove {
+        k.timers.cancel(id)
+        k.cores.dequeue(id)
+        k.progress.remove(id)
+        k.cleanup_native_slots(id)
+        k.threads.remove(id)
+    }
+}
+
+pub fn Kernel.thread_finish(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    k.clear_wait_membership(id)?
+    k.timers.cancel(id)
+    k.native_wake(id)
+    k.cores.dequeue(id)
+    k.core_put(id)?
+    if k.threads.index_of(id) is .Some(idx) {
+        k.threads.threads[idx].phase = .Exited
+        k.threads.threads[idx].sched = .Off
+        k.threads.threads[idx].exited = true
+        if k.threads.threads[idx].in_svc {
+            let depth = k.threads.threads[idx].prefix.host_depth
+            k.threads.threads[idx].prefix.host_depth = if depth > 0i32 { depth - 1i32 } else { 0i32 }
+            k.threads.threads[idx].in_svc = false
+        }
+    }
+    k.progress.remove(id)
+    k.wake_sync_object(.Thread { id })?
+    k.reap(id)
+}
+
+pub fn Kernel.insert_thread(
+    mut k: Kernel,
+    spec: NewThread
+) -> ThreadId needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let tlr = k.kalloc(TLR_BYTES + THREAD_OBJECT_BYTES, TLR_BYTES)?
+    let tls = k.kalloc(TLS_BYTES, 16u64)?
+    let id = k.threads.next_id
+    k.threads.next_id = ThreadId.from_raw(id.raw() + 1u64)
+    let handle = k.handles.insert(.Thread { id })?
+    k.words.write_u32(tlr + TLR_HANDLE, handle.raw())?
+    k.words.write_u64(tlr + TLR_THREAD_OBJECT, tlr + TLR_BYTES)?
+    k.threads.insert(GuestThread {
+        prefix: ThreadPrefix.zero()
+        handle
+        id
+        entry: spec.entry
+        arg: spec.arg
+        stack_top: spec.stack_top
+        priority: spec.priority
+        ideal_core: spec.ideal
+        affinity: spec.affinity
+        started: spec.started
+        exited: false
+        closed: false
+        cancel_sync: false
+        is_main: spec.is_main
+        wait: Wait.empty()
+        sched: .Off
+        current_core: .None
+        affinity_handoff: false
+        core_seq: 0u64
+        tlr
+        tls
+        fiber: .None
+        exit_pending: false
+        phase: .Created
+        ctx: FiberRegs {
+            sp: spec.stack_top
+            tpidr: tls
+            tpidrro: tlr
+            fpcr: 0u64
+            fpsr: 0u64
+        }
+        after: .None
+        ready: .None
+        native_return_armed: false
+        inflight: .None
+        sync: .None
+        deadline: .None
+        woke: false
+        waker: 0u32
+        target: .None
+        sleep_until: 0u64
+        in_svc: false
+        sw_head: 0u64
+        sw_t0: 0u64
+        sw_last: 0u64
+    })
+    id
+}

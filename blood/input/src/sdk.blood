@@ -1,0 +1,1240 @@
+namespace input
+
+// Horizon OS HID shared-memory wire layout (exact byte offsets for Npad common/
+// full-key/handheld/pro/joycon LIFO rings and six-axis sensor LIFO rings) plus
+// guest SDK `nn::hid` controller, vibration feedback, six-axis sensors, and
+// CPU operand range descriptors (porting `input/sdk.rs` & `input/sdk/*.rs`).
+
+// ============================================================================
+// Horizon OS HID SharedMemory Wire Layout (`nn::hid` 0x40000-byte shmem)
+// ============================================================================
+
+pub const HID_SHMEM_SIZE: u64 = 0x40000
+pub const HID_SHMEM_DEBUG_PAD_OFF: u64 = 0x00000
+pub const HID_SHMEM_TOUCH_OFF: u64 = 0x00400
+pub const HID_SHMEM_MOUSE_OFF: u64 = 0x03400
+pub const HID_SHMEM_KEYBOARD_OFF: u64 = 0x03800
+pub const HID_SHMEM_NPAD_OFF: u64 = 0x09A00
+pub const HID_SHMEM_NPAD_STRIDE: u64 = 0x05000
+pub const HID_SHMEM_NPAD_SLOTS: u64 = 10
+
+// Offsets inside each 0x5000-byte Npad internal state block:
+pub const NPAD_STYLE_TAG_OFF: u64 = 0x0000
+pub const NPAD_JOY_ASSIGN_OFF: u64 = 0x0004
+pub const NPAD_FULL_KEY_COLOR_OFF: u64 = 0x0008
+pub const NPAD_JOY_COLOR_OFF: u64 = 0x0018
+
+// Each Npad LIFO has a 0x20-byte header + 17 entries of 0x30 bytes = 0x350 bytes.
+pub const NPAD_LIFO_ENTRY_COUNT: u64 = 17
+pub const NPAD_LIFO_HEADER_SIZE: u64 = 0x20
+pub const NPAD_LIFO_ENTRY_SIZE: u64 = 0x30
+pub const NPAD_LIFO_TOTAL_SIZE: u64 = 0x350
+
+pub const NPAD_FULL_KEY_LIFO_OFF: u64 = 0x0030
+pub const NPAD_HANDHELD_LIFO_OFF: u64 = 0x0380
+pub const NPAD_JOY_DUAL_LIFO_OFF: u64 = 0x06D0
+pub const NPAD_JOY_LEFT_LIFO_OFF: u64 = 0x0A20
+pub const NPAD_JOY_RIGHT_LIFO_OFF: u64 = 0x0D70
+pub const NPAD_PALMA_LIFO_OFF: u64 = 0x10C0
+pub const NPAD_SYSTEM_EXT_LIFO_OFF: u64 = 0x1410
+
+// Each SixAxis LIFO has a 0x20-byte header + 17 entries of 0x68 bytes = 0x708 bytes.
+pub const SIX_AXIS_LIFO_ENTRY_SIZE: u64 = 0x68
+pub const SIX_AXIS_LIFO_TOTAL_SIZE: u64 = 0x708
+
+pub const NPAD_SIX_AXIS_FULL_KEY_OFF: u64 = 0x1760
+pub const NPAD_SIX_AXIS_HANDHELD_OFF: u64 = 0x1E68
+pub const NPAD_SIX_AXIS_JOY_DUAL_LEFT_OFF: u64 = 0x2570
+pub const NPAD_SIX_AXIS_JOY_DUAL_RIGHT_OFF: u64 = 0x2C78
+pub const NPAD_SIX_AXIS_JOY_LEFT_OFF: u64 = 0x3380
+pub const NPAD_SIX_AXIS_JOY_RIGHT_OFF: u64 = 0x3A88
+
+pub const NPAD_DEVICE_TYPE_OFF: u64 = 0x4190
+pub const NPAD_SYSTEM_PROPERTIES_OFF: u64 = 0x4198
+pub const NPAD_SYSTEM_BUTTON_PROPERTIES_OFF: u64 = 0x41A0
+pub const NPAD_BATTERY_FULL_KEY_OFF: u64 = 0x41A4
+pub const NPAD_BATTERY_LEFT_OFF: u64 = 0x41A8
+pub const NPAD_BATTERY_RIGHT_OFF: u64 = 0x41AC
+
+/// Target Npad LIFO ring selector inside an Npad internal state block.
+@derive(Copy, Eq, Show)
+pub enum NpadLifoKind {
+    FullKey
+    Handheld
+    JoyDual
+    JoyLeft
+    JoyRight
+    Palma
+    SystemExt
+}
+
+pub fn npad_lifo_offset(kind: NpadLifoKind) -> u64 {
+    match kind {
+        .FullKey => NPAD_FULL_KEY_LIFO_OFF
+        .Handheld => NPAD_HANDHELD_LIFO_OFF
+        .JoyDual => NPAD_JOY_DUAL_LIFO_OFF
+        .JoyLeft => NPAD_JOY_LEFT_LIFO_OFF
+        .JoyRight => NPAD_JOY_RIGHT_LIFO_OFF
+        .Palma => NPAD_PALMA_LIFO_OFF
+        .SystemExt => NPAD_SYSTEM_EXT_LIFO_OFF
+    }
+}
+
+/// Target six-axis LIFO ring selector inside an Npad internal state block.
+@derive(Copy, Eq, Show)
+pub enum SixAxisLifoKind {
+    FullKey
+    Handheld
+    JoyDualLeft
+    JoyDualRight
+    JoyLeft
+    JoyRight
+}
+
+pub fn six_axis_lifo_offset(kind: SixAxisLifoKind) -> u64 {
+    match kind {
+        .FullKey => NPAD_SIX_AXIS_FULL_KEY_OFF
+        .Handheld => NPAD_SIX_AXIS_HANDHELD_OFF
+        .JoyDualLeft => NPAD_SIX_AXIS_JOY_DUAL_LEFT_OFF
+        .JoyDualRight => NPAD_SIX_AXIS_JOY_DUAL_RIGHT_OFF
+        .JoyLeft => NPAD_SIX_AXIS_JOY_LEFT_OFF
+        .JoyRight => NPAD_SIX_AXIS_JOY_RIGHT_OFF
+    }
+}
+
+/// Serializes a 40-byte `nn::hid::NpadBaseState` (`sampling_number`, `buttons`,
+/// `analog_stick_l.{x,y}`, `analog_stick_r.{x,y}`, `attributes`, `reserved`).
+pub fn encode_npad_state(state: PadState) -> Vec<u8> {
+    let bytes = Vec.with_capacity<u8>(40)
+    for _ in 0..40 {
+        bytes.push(0u8)
+    }
+    put_le_i64(mut bytes, 0, state.sampling_number)
+    put_le_u64(mut bytes, 8, state.buttons.bits)
+    put_le_i32(mut bytes, 16, state.left.x)
+    put_le_i32(mut bytes, 20, state.left.y)
+    put_le_i32(mut bytes, 24, state.right.x)
+    put_le_i32(mut bytes, 28, state.right.y)
+    put_le_u32(mut bytes, 32, state.attributes)
+    put_le_u32(mut bytes, 36, 0)
+    bytes
+}
+
+/// Decodes a 40-byte `nn::hid::NpadBaseState`.
+pub fn decode_npad_state(bytes: [u8]) -> PadState {
+    PadState {
+        sampling_number: get_le_i64(bytes, 0)
+        buttons: NpadButtons.from_bits(get_le_u64(bytes, 8))
+        left: Stick { x: get_le_i32(bytes, 16), y: get_le_i32(bytes, 20) }
+        right: Stick { x: get_le_i32(bytes, 24), y: get_le_i32(bytes, 28) }
+        attributes: get_le_u32(bytes, 32)
+    }
+}
+
+/// Serializes a 96-byte (`0x60`) `nn::hid::SixAxisSensorState`.
+pub fn encode_motion_state(sample: SixAxisSample) -> Vec<u8> {
+    let bytes = Vec.with_capacity<u8>(96)
+    for _ in 0..96 {
+        bytes.push(0u8)
+    }
+    put_le_i64(mut bytes, 0, sample.delta_ns)
+    put_le_i64(mut bytes, 8, sample.sampling)
+    put_le_f32(mut bytes, 16, sample.acc[0])
+    put_le_f32(mut bytes, 20, sample.acc[1])
+    put_le_f32(mut bytes, 24, sample.acc[2])
+    put_le_f32(mut bytes, 28, sample.gyro[0])
+    put_le_f32(mut bytes, 32, sample.gyro[1])
+    put_le_f32(mut bytes, 36, sample.gyro[2])
+    put_le_f32(mut bytes, 40, sample.angle[0])
+    put_le_f32(mut bytes, 44, sample.angle[1])
+    put_le_f32(mut bytes, 48, sample.angle[2])
+    for i in 0..9u64 {
+        put_le_f32(mut bytes, 52 + i * 4, sample.direction[i])
+    }
+    put_le_u32(mut bytes, 88, sample.attributes)
+    put_le_u32(mut bytes, 92, sample.reserved)
+    bytes
+}
+
+/// Decodes a 96-byte `nn::hid::SixAxisSensorState`.
+pub fn decode_motion_state(bytes: [u8]) -> SixAxisSample {
+    SixAxisSample {
+        delta_ns: get_le_i64(bytes, 0)
+        sampling: get_le_i64(bytes, 8)
+        acc: [get_le_f32(bytes, 16), get_le_f32(bytes, 20), get_le_f32(bytes, 24)]
+        gyro: [get_le_f32(bytes, 28), get_le_f32(bytes, 32), get_le_f32(bytes, 36)]
+        angle: [get_le_f32(bytes, 40), get_le_f32(bytes, 44), get_le_f32(bytes, 48)]
+        direction: [
+            get_le_f32(bytes, 52),
+            get_le_f32(bytes, 56),
+            get_le_f32(bytes, 60),
+            get_le_f32(bytes, 64),
+            get_le_f32(bytes, 68),
+            get_le_f32(bytes, 72),
+            get_le_f32(bytes, 76),
+            get_le_f32(bytes, 80),
+            get_le_f32(bytes, 84)
+        ]
+        attributes: get_le_u32(bytes, 88)
+        reserved: get_le_u32(bytes, 92)
+    }
+}
+
+/// Publishes Switch Npad and six-axis LIFO rings into guest HID shared memory.
+pub struct HidShmemPublisher {
+    pub base: memory.GuestAddr
+    priv npad_tails: Vec<i64>
+    priv npad_counts: Vec<i64>
+    priv six_tails: Vec<i64>
+    priv six_counts: Vec<i64>
+}
+
+pub fn HidShmemPublisher.new(base: memory.GuestAddr) -> HidShmemPublisher {
+    let n_npad = HID_SHMEM_NPAD_SLOTS * 7
+    let npad_tails = Vec.with_capacity<i64>(n_npad)
+    let npad_counts = Vec.with_capacity<i64>(n_npad)
+    for _ in 0..n_npad {
+        npad_tails.push(-1)
+        npad_counts.push(0)
+    }
+    let n_six = HID_SHMEM_NPAD_SLOTS * 6
+    let six_tails = Vec.with_capacity<i64>(n_six)
+    let six_counts = Vec.with_capacity<i64>(n_six)
+    for _ in 0..n_six {
+        six_tails.push(-1)
+        six_counts.push(0)
+    }
+    HidShmemPublisher {
+        base
+        npad_tails
+        npad_counts
+        six_tails
+        six_counts
+    }
+}
+
+priv fn npad_lifo_kind_index(kind: NpadLifoKind) -> u64 {
+    match kind {
+        .FullKey => 0
+        .Handheld => 1
+        .JoyDual => 2
+        .JoyLeft => 3
+        .JoyRight => 4
+        .Palma => 5
+        .SystemExt => 6
+    }
+}
+
+priv fn six_axis_lifo_kind_index(kind: SixAxisLifoKind) -> u64 {
+    match kind {
+        .FullKey => 0
+        .Handheld => 1
+        .JoyDualLeft => 2
+        .JoyDualRight => 3
+        .JoyLeft => 4
+        .JoyRight => 5
+    }
+}
+
+/// Computes the guest address of an Npad slot's internal state block.
+pub fn HidShmemPublisher.npad_slot_addr(pub_st: HidShmemPublisher, npad_id: u32) -> memory.GuestAddr fails { SdkError } {
+    let .Some(slot) = npad_id_slot(npad_id) else {
+        fail SdkError.InvalidArgument { reason: "hid: invalid npad id for shmem slot" }
+    }
+    memory.GuestAddr.new(pub_st.base.raw + HID_SHMEM_NPAD_OFF + slot * HID_SHMEM_NPAD_STRIDE)
+}
+
+/// Writes style tag, assignment mode, device type, and full-battery defaults
+/// for an Npad slot in guest shared memory.
+pub fn HidShmemPublisher.publish_npad_common(
+    pub_st: HidShmemPublisher,
+    mut sp: memory.AddressSpace,
+    npad_id: u32,
+    style_tag: u32,
+    joy_assignment: u32,
+    device_type: u32
+) -> () needs { memory.GuestIo } fails { SdkError } {
+    let base = pub_st.npad_slot_addr(npad_id)?
+    let header = [0u8; 8]
+    put_le_u32(mut header, 0, style_tag)
+    put_le_u32(mut header, 4, joy_assignment)
+    write_guest_bytes(mut sp, base.raw + NPAD_STYLE_TAG_OFF, header)?
+
+    let tail_meta = [0u8; 32]
+    put_le_u32(mut tail_meta, 0, device_type)
+    put_le_u32(mut tail_meta, 20, 4) // battery full_key = full (4)
+    put_le_u32(mut tail_meta, 24, 4) // battery left = full (4)
+    put_le_u32(mut tail_meta, 28, 4) // battery right = full (4)
+    write_guest_bytes(mut sp, base.raw + NPAD_DEVICE_TYPE_OFF, tail_meta)?
+}
+
+/// Pushes one `PadState` into the specified Npad LIFO ring in guest shared memory.
+pub fn HidShmemPublisher.publish_npad_lifo(
+    mut pub_st: HidShmemPublisher,
+    mut sp: memory.AddressSpace,
+    npad_id: u32,
+    kind: NpadLifoKind,
+    state: PadState,
+    timestamp_ns: u64
+) -> () needs { memory.GuestIo } fails { SdkError } {
+    let .Some(slot) = npad_id_slot(npad_id) else {
+        fail SdkError.InvalidArgument { reason: "hid: invalid npad id" }
+    }
+    let idx = slot * 7 + npad_lifo_kind_index(kind)
+    let next_tail = (pub_st.npad_tails[idx] + 1) % NPAD_LIFO_ENTRY_COUNT.to_i64()
+    let next_count = if pub_st.npad_counts[idx] < NPAD_LIFO_ENTRY_COUNT.to_i64() {
+        pub_st.npad_counts[idx] + 1
+    } else {
+        NPAD_LIFO_ENTRY_COUNT.to_i64()
+    }
+    let lifo_base = pub_st.base.raw
+        + HID_SHMEM_NPAD_OFF
+        + slot * HID_SHMEM_NPAD_STRIDE
+        + npad_lifo_offset(kind)
+    let entry_addr = lifo_base + NPAD_LIFO_HEADER_SIZE + next_tail.to_u64() * NPAD_LIFO_ENTRY_SIZE
+
+    let entry = Vec.with_capacity<u8>(NPAD_LIFO_ENTRY_SIZE)
+    for _ in 0..NPAD_LIFO_ENTRY_SIZE {
+        entry.push(0u8)
+    }
+    put_le_i64(mut entry, 0, state.sampling_number)
+    let encoded = encode_npad_state(state)
+    for i in 0..40u64 {
+        entry[8 + i] = encoded[i]
+    }
+    write_guest_bytes(mut sp, entry_addr, entry.view_of())?
+
+    let hdr = [0u8; 32]
+    put_le_u64(mut hdr, 0, timestamp_ns)
+    put_le_i64(mut hdr, 8, NPAD_LIFO_ENTRY_COUNT.to_i64())
+    put_le_i64(mut hdr, 16, next_tail)
+    put_le_i64(mut hdr, 24, next_count)
+    write_guest_bytes(mut sp, lifo_base, hdr)?
+
+    pub_st.npad_tails[idx] = next_tail
+    pub_st.npad_counts[idx] = next_count
+}
+
+/// Pushes one `SixAxisSample` into the specified six-axis LIFO ring in guest shared memory.
+pub fn HidShmemPublisher.publish_six_axis_lifo(
+    mut pub_st: HidShmemPublisher,
+    mut sp: memory.AddressSpace,
+    npad_id: u32,
+    kind: SixAxisLifoKind,
+    sample: SixAxisSample,
+    timestamp_ns: u64
+) -> () needs { memory.GuestIo } fails { SdkError } {
+    let .Some(slot) = npad_id_slot(npad_id) else {
+        fail SdkError.InvalidArgument { reason: "hid: invalid npad id" }
+    }
+    let idx = slot * 6 + six_axis_lifo_kind_index(kind)
+    let next_tail = (pub_st.six_tails[idx] + 1) % NPAD_LIFO_ENTRY_COUNT.to_i64()
+    let next_count = if pub_st.six_counts[idx] < NPAD_LIFO_ENTRY_COUNT.to_i64() {
+        pub_st.six_counts[idx] + 1
+    } else {
+        NPAD_LIFO_ENTRY_COUNT.to_i64()
+    }
+    let lifo_base = pub_st.base.raw
+        + HID_SHMEM_NPAD_OFF
+        + slot * HID_SHMEM_NPAD_STRIDE
+        + six_axis_lifo_offset(kind)
+    let entry_addr = lifo_base + NPAD_LIFO_HEADER_SIZE + next_tail.to_u64() * SIX_AXIS_LIFO_ENTRY_SIZE
+
+    let entry = Vec.with_capacity<u8>(SIX_AXIS_LIFO_ENTRY_SIZE)
+    for _ in 0..SIX_AXIS_LIFO_ENTRY_SIZE {
+        entry.push(0u8)
+    }
+    put_le_i64(mut entry, 0, sample.sampling)
+    let encoded = encode_motion_state(sample)
+    for i in 0..96u64 {
+        entry[8 + i] = encoded[i]
+    }
+    write_guest_bytes(mut sp, entry_addr, entry.view_of())?
+
+    let hdr = [0u8; 32]
+    put_le_u64(mut hdr, 0, timestamp_ns)
+    put_le_i64(mut hdr, 8, NPAD_LIFO_ENTRY_COUNT.to_i64())
+    put_le_i64(mut hdr, 16, next_tail)
+    put_le_i64(mut hdr, 24, next_count)
+    write_guest_bytes(mut sp, lifo_base, hdr)?
+
+    pub_st.six_tails[idx] = next_tail
+    pub_st.six_counts[idx] = next_count
+}
+
+// ============================================================================
+// Guest SDK Operations & Errors (`sdk.rs`, `sdk/wire.rs`)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum SdkOperation {
+    Initialize
+    SupportedIds
+    SupportedStyles
+    StyleSet
+    FullKeyStates
+    HandheldStates
+    JoyDualStates
+    JoyLeftStates
+    JoyRightStates
+    HoldType
+    Disconnect
+    ControllerSupport
+    InitializeMouse
+    InitializeKeyboard
+    MouseStates
+    KeyboardState
+    InitializeTouch
+    TouchState
+    JoyAssignment
+    VibrationHandles
+    VibrationInitialize
+    VibrationSend
+    VibrationSendMany
+    VibrationActual
+    VibrationInfo
+    VibrationMounted
+    VibrationPermitted
+    VibrationPermit
+    SensorHandles
+    SensorStart
+    SensorStop
+    SensorStates
+    SensorState
+    SensorStatesPublic
+    SensorZeroDrift
+}
+
+@derive(Eq, Show)
+pub enum SdkError {
+    Memory { detail: str }
+    InvalidArgument { reason: str }
+    Unsupported { reason: str }
+}
+
+/// Result of the actual guest ID read and state publication.
+@derive(Eq, Show)
+pub enum NpadPublication {
+    IdReadFailed
+    Empty { selected: u32 }
+    WriteFailed { selected: u32 }
+    Published { selected: u32, bytes: Vec<u8> }
+}
+
+/// Pending rumble command produced by `SdkVibration` for dispatch to SDL3.
+@derive(Copy, Eq, Show)
+pub struct PendingRumble {
+    pub low: u16
+    pub high: u16
+    pub hd_left: VibrationValue
+    pub hd_right: VibrationValue
+    pub duration_ms: u32
+}
+
+priv fn read_guest_bytes(sp: memory.AddressSpace, addr: u64, len: u64) -> Vec<u8> needs { memory.GuestIo } fails { SdkError } {
+    let buf = Vec.with_capacity<u8>(len)
+    for _ in 0..len {
+        buf.push(0u8)
+    }
+    match try sp.read(memory.GuestAddr.new(addr), mut buf) {
+        .Ok(_) => buf
+        .Err(_) => fail SdkError.Memory { detail: "guest read failed at $addr" }
+    }
+}
+
+priv fn write_guest_bytes(mut sp: memory.AddressSpace, addr: u64, bytes: [u8]) -> () needs { memory.GuestIo } fails { SdkError } {
+    match try sp.write(memory.GuestAddr.new(addr), bytes) {
+        .Ok(_) => ()
+        .Err(_) => fail SdkError.Memory { detail: "guest write failed at $addr" }
+    }
+}
+
+priv fn read_guest_word(sp: memory.AddressSpace, addr: u64) -> u32 needs { memory.GuestIo } fails { SdkError } {
+    let bytes = read_guest_bytes(sp, addr, 4)?
+    get_le_u32(bytes.view_of(), 0)
+}
+
+priv fn checked_guest_addr(base: u64, offset: u64) -> u64 fails { SdkError } {
+    let .Some(res) = memory.GuestAddr.new(base).checked_add(offset) else {
+        fail SdkError.InvalidArgument { reason: "hid: guest address overflow" }
+    }
+    res.raw
+}
+
+pub fn sdk_pad_id(env: EnvOverlay) -> u32 {
+    if env.is_handheld_mode() { NPAD_ID_HANDHELD } else { NPAD_ID_NO1 }
+}
+
+pub fn sdk_style_index(env: EnvOverlay) -> u32 {
+    if sdk_pad_id(env) == NPAD_ID_HANDHELD { 4 } else { 3 }
+}
+
+priv fn write_device_handles(
+    mut sp: memory.AddressSpace,
+    out: u64,
+    max: i32,
+    id_ref: u64,
+    base: u32,
+    count: u32
+) -> u64 needs { memory.GuestIo } fails { SdkError } {
+    let id = read_guest_word(sp, id_ref)?
+    if out == 0 || max <= 0 || !is_valid_npad_id(id) {
+        fail SdkError.InvalidArgument { reason: "hid: invalid device handle arguments" }
+    }
+    let max_u = max.to_u32()
+    let n = if count < max_u { count } else { max_u }
+    let word_buf = [0u8; 4]
+    for i in 0..n {
+        let handle = (base | (id << 8)) + (i << 16)
+        put_le_u32(mut word_buf, 0, handle)
+        write_guest_bytes(mut sp, checked_guest_addr(out, i.to_u64() * 4)?, word_buf)?
+    }
+    n.to_u64()
+}
+
+// ============================================================================
+// SDK Vibration Feedback (`sdk/feedback.rs`)
+// ============================================================================
+
+priv fn clamp01(v: f32) -> f32 {
+    if v > 0.0 { std.f32.min(v, 1.0) } else { 0.0 }
+}
+
+priv fn light_band_weight(frequency: f32) -> f32 {
+    if frequency > 160.0 {
+        if frequency < 320.0 {
+            std.f32.log2(frequency / 160.0)
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    }
+}
+
+priv fn shaped_amp(amplitude: f32, curve: f32, strength: f32) -> f32 {
+    rumble_motor(amplitude, curve, strength).to_f32() / 65535.0
+}
+
+priv fn env_f32_setting(env: EnvOverlay, key: str, fallback: f32) -> f32 {
+    let .Some(v) = env.get(key) else {
+        return fallback
+    }
+    let parsed = try {
+        std.num.parse_f32(v)?
+    } catch {
+        std.Malformed { .. } => fallback
+    }
+    if std.f32.is_finite(parsed) { parsed } else { fallback }
+}
+
+/// Vibration handle base and count for a single-bit Npad style mask.
+pub fn vibration_handle_shape(style: u32, env: EnvOverlay) -> Option<(u32, u32)> {
+    if std.u32.popcount(style) != 1 {
+        return .None
+    }
+    let (base, count): (u32, u32) = if (style & (1u32 << 0)) != 0 {
+        (3, 2)
+    } else if (style & (1u32 << 1)) != 0 {
+        (4, 2)
+    } else if (style & (1u32 << 2)) != 0 {
+        (5, 2)
+    } else if (style & (1u32 << 3)) != 0 {
+        (6, 1)
+    } else if (style & (1u32 << 4)) != 0 {
+        (0x10007, 1)
+    } else if (style & (1u32 << 5)) != 0 {
+        (8, 1)
+    } else if (style & (1u32 << 8)) != 0 {
+        (4, 2)
+    } else if (style & (1u32 << 10)) != 0 {
+        (0xd, 1)
+    } else if (style & (1u32 << 29)) != 0 {
+        (0x20, 2)
+    } else if (style & (1u32 << 30)) != 0 {
+        (0x21, 2)
+    } else {
+        (0, 0)
+    }
+    let disabled = if env.get("RUMBLE") is .Some(v) { v == "0" } else { false }
+    .Some((base, if disabled { 0 } else { count }))
+}
+
+priv fn vibration_side(handle: u32, env: EnvOverlay) -> Option<u64> {
+    let side = (handle >> 16) & 0xff
+    if (handle & 0xff) == sdk_style_index(env)
+        && ((handle >> 8) & 0xff) == sdk_pad_id(env)
+        && side < 2
+    {
+        .Some(side.to_u64())
+    } else {
+        .None
+    }
+}
+
+pub struct SdkVibration {
+    pub last: [VibrationValue; 2]
+    pub at_ns: [Option<u64>; 2]
+    pub allowed: bool
+    pub sent_motors: [u16; 2]
+    pub sent_hd: [VibrationValue; 2]
+    pub sent_at_ns: Option<u64>
+    pub pending: Option<PendingRumble>
+}
+
+pub fn SdkVibration.new() -> SdkVibration {
+    SdkVibration {
+        last: [VibrationValue.neutral(), VibrationValue.neutral()]
+        at_ns: [.None, .None]
+        allowed: true
+        sent_motors: [0, 0]
+        sent_hd: [VibrationValue.neutral(), VibrationValue.neutral()]
+        sent_at_ns: .None
+        pending: .None
+    }
+}
+
+pub fn SdkVibration.take_pending(mut v: SdkVibration) -> Option<PendingRumble> {
+    let out = v.pending
+    v.pending = .None
+    out
+}
+
+priv fn SdkVibration.update(mut v: SdkVibration, now_ns: u64, env: EnvOverlay) {
+    let b0: f32 = 0.0
+    let b1: f32 = 0.0
+    let hd0 = VibrationValue.neutral()
+    let hd1 = VibrationValue.neutral()
+    let strength = std.f32.clamp(env_f32_setting(env, "RUMBLE_STRENGTH", 130.0), 0.0, 300.0) / 100.0
+    let curve = std.f32.clamp(env_f32_setting(env, "RUMBLE_CURVE", 0.6), 0.2, 1.5)
+
+    for side in 0..2u64 {
+        let fresh = match v.at_ns[side] {
+            .Some(t) => now_ns.saturating_sub(t) <= 250_000_000
+            .None => false
+        }
+        if !v.allowed || !fresh {
+            continue
+        }
+        let s = v.last[side]
+        let al = clamp01(s.amp_low)
+        let ah = clamp01(s.amp_high)
+        let sl = light_band_weight(s.freq_low)
+        let sh = light_band_weight(s.freq_high)
+        let low_part = al * (1.0 - sl)
+        let hi_low_part = ah * (1.0 - sh)
+        let lo_mag = std.f32.sqrt(low_part * low_part + hi_low_part * hi_low_part)
+        let hi_part1 = al * sl
+        let hi_part2 = ah * sh
+        let hi_mag = std.f32.sqrt(hi_part1 * hi_part1 + hi_part2 * hi_part2)
+        b0 = std.f32.max(b0, lo_mag)
+        b1 = std.f32.max(b1, hi_mag)
+        let shaped_v = VibrationValue {
+            amp_low: shaped_amp(al, curve, strength)
+            freq_low: s.freq_low
+            amp_high: shaped_amp(ah, curve, strength)
+            freq_high: s.freq_high
+        }
+        if side == 0 {
+            hd0 = shaped_v
+        } else {
+            hd1 = shaped_v
+        }
+    }
+
+    let m0 = rumble_motor(clamp01(b0), curve, strength)
+    let m1 = rumble_motor(clamp01(b1), curve, strength)
+    let on = m0 != 0 || m1 != 0
+    let changed = m0 != v.sent_motors[0]
+        || m1 != v.sent_motors[1]
+        || hd0 != v.sent_hd[0]
+        || hd1 != v.sent_hd[1]
+    let gap = match v.sent_at_ns {
+        .Some(at) => now_ns.saturating_sub(at)
+        .None => std.u64.MAX
+    }
+    let throttled = if changed {
+        on && gap < 10_000_000
+    } else {
+        !on || gap < 50_000_000
+    }
+    if throttled {
+        return
+    }
+    let duration_ms: u32 = if on { 250 } else { 0 }
+    v.sent_motors = [m0, m1]
+    v.sent_hd = [hd0, hd1]
+    v.sent_at_ns = .Some(now_ns)
+    v.pending = .Some(PendingRumble {
+        low: m0
+        high: m1
+        hd_left: hd0
+        hd_right: hd1
+        duration_ms
+    })
+}
+
+priv fn SdkVibration.send_one(
+    mut v: SdkVibration,
+    sp: memory.AddressSpace,
+    handle_addr: u64,
+    value_addr: u64,
+    now_ns: u64,
+    env: EnvOverlay
+) -> () needs { memory.GuestIo } fails { SdkError } {
+    let handle = read_guest_word(sp, handle_addr)?
+    let bytes = read_guest_bytes(sp, value_addr, 16)?
+    let .Some(side) = vibration_side(handle, env) else {
+        return
+    }
+    let sample = VibrationValue {
+        amp_low: get_le_f32(bytes.view_of(), 0)
+        freq_low: get_le_f32(bytes.view_of(), 4)
+        amp_high: get_le_f32(bytes.view_of(), 8)
+        freq_high: get_le_f32(bytes.view_of(), 12)
+    }
+    v.last[side] = if sample.is_finite() { sample } else { VibrationValue.neutral() }
+    v.at_ns[side] = .Some(now_ns)
+    v.update(now_ns, env)
+}
+
+pub fn SdkVibration.call(
+    mut v: SdkVibration,
+    op: SdkOperation,
+    a: [u64; 4],
+    mut sp: memory.AddressSpace,
+    now_ns: u64,
+    env: EnvOverlay
+) -> u64 needs { memory.GuestIo } fails { SdkError } {
+    match op {
+        .VibrationHandles => {
+            let .Some((base, count)) = vibration_handle_shape(a[3].to_u32(), env) else {
+                fail SdkError.InvalidArgument { reason: "hid: invalid vibration style set" }
+            }
+            return write_device_handles(mut sp, a[0], a[1].to_i32(), a[2], base, count)?
+        }
+        .VibrationInitialize => {
+            let _ = vibration_side(read_guest_word(sp, a[0])?, env)
+        }
+        .VibrationSend => v.send_one(sp, a[0], a[1], now_ns, env)?
+        .VibrationSendMany => {
+            let count = a[2].to_i32()
+            if count < 0 || (count != 0 && (a[0] == 0 || a[1] == 0)) {
+                fail SdkError.InvalidArgument { reason: "hid: invalid vibration batch" }
+            }
+            for i in 0..count.to_u64() {
+                v.send_one(
+                    sp,
+                    checked_guest_addr(a[0], i * 4)?,
+                    checked_guest_addr(a[1], i * 16)?,
+                    now_ns,
+                    env
+                )?
+            }
+        }
+        .VibrationActual => {
+            let val = match vibration_side(read_guest_word(sp, a[1])?, env) {
+                .Some(side) => v.last[side]
+                .None => VibrationValue.neutral()
+            }
+            let buf = [0u8; 16]
+            put_le_f32(mut buf, 0, val.amp_low)
+            put_le_f32(mut buf, 4, val.freq_low)
+            put_le_f32(mut buf, 8, val.amp_high)
+            put_le_f32(mut buf, 12, val.freq_high)
+            write_guest_bytes(mut sp, a[0], buf)?
+        }
+        .VibrationInfo => {
+            let pos = vibration_side(read_guest_word(sp, a[1])?, env)
+            let buf = [0u8; 8]
+            if pos is .Some(side) {
+                put_le_u32(mut buf, 0, 1)
+                put_le_u32(mut buf, 4, side.to_u32() + 1)
+            }
+            write_guest_bytes(mut sp, a[0], buf)?
+        }
+        .VibrationMounted => {
+            let mounted = vibration_side(read_guest_word(sp, a[1])?, env).is_some()
+            let buf = [if mounted { 1u8 } else { 0u8 }]
+            write_guest_bytes(mut sp, a[0], buf)?
+        }
+        .VibrationPermitted => {
+            let buf = [if v.allowed { 1u8 } else { 0u8 }]
+            write_guest_bytes(mut sp, a[0], buf)?
+        }
+        .VibrationPermit => {
+            v.allowed = (a[0] & 0xff) != 0
+            v.update(now_ns, env)
+        }
+        _ => fail SdkError.Unsupported { reason: "hid: unknown vibration operation" }
+    }
+    0
+}
+
+// ============================================================================
+// SDK Six-Axis Sensors (`sdk/sensors.rs`)
+// ============================================================================
+
+pub fn sensor_handle_shape(style: u32) -> (u32, u32) {
+    if (style & 1) != 0 {
+        (0x20003, 1)
+    } else if (style & 2) != 0 {
+        (0x20004, 1)
+    } else if (style & 4) != 0 {
+        (5, 2)
+    } else if (style & 8) != 0 {
+        (6, 1)
+    } else if (style & 0x10) != 0 {
+        (0x10007, 1)
+    } else if (style & 0x20) != 0 {
+        (0x20003, 1)
+    } else if (style & 0xe80) != 0 {
+        (0, 0)
+    } else if (style & 0x100) != 0 {
+        (0x20004, 1)
+    } else if (style & 0x60000040) == 0x40 {
+        (0x20003, 1)
+    } else {
+        (0, 0)
+    }
+}
+
+priv fn is_our_sensor_handle(handle: u32, env: EnvOverlay) -> bool {
+    (handle & 0xff) == sdk_style_index(env)
+        && ((handle >> 8) & 0xff) == sdk_pad_id(env)
+        && ((handle >> 16) & 0xff) == 2
+}
+
+@derive(Copy)
+pub struct SdkSensors {
+    pub running: bool
+}
+
+pub fn SdkSensors.new() -> SdkSensors {
+    SdkSensors { running: false }
+}
+
+priv fn SdkSensors.fill(
+    s: SdkSensors,
+    mut sp: memory.AddressSpace,
+    output: u64,
+    max: i32,
+    handle_addr: u64,
+    fusion: MotionFusion,
+    now_ns: u64,
+    env: EnvOverlay
+) -> i32 needs { memory.GuestIo } fails { SdkError } {
+    if max <= 0 {
+        return 0
+    }
+    let valid = is_our_sensor_handle(read_guest_word(sp, handle_addr)?, env)
+    let bytes = max.to_u64() * MOTION_STATE_BYTES
+    if !sp.writable(memory.GuestAddr.new(output), bytes) {
+        fail SdkError.InvalidArgument { reason: "hid: six-axis output is not writable" }
+    }
+    let samples: Vec<SixAxisSample> = if valid && s.running && env.boolean("MOTION") {
+        let cap = if max.to_u64() < MOTION_RING_LEN { max.to_u64() } else { MOTION_RING_LEN }
+        fusion.read(now_ns, cap)
+    } else {
+        []
+    }
+    let rest_sample = SixAxisSample.rest()
+    let count = samples.len()
+    for i in 0..max.to_u64() {
+        let chosen = if count == 0 {
+            rest_sample
+        } else {
+            let idx = if i < count { i } else { count - 1 }
+            samples[idx]
+        }
+        let encoded = encode_motion_state(chosen)
+        write_guest_bytes(mut sp, checked_guest_addr(output, i * MOTION_STATE_BYTES)?, encoded.view_of())?
+    }
+    max
+}
+
+pub fn SdkSensors.call(
+    mut s: SdkSensors,
+    op: SdkOperation,
+    a: [u64; 4],
+    mut sp: memory.AddressSpace,
+    mut fusion: MotionFusion,
+    motion_available: bool,
+    now_ns: u64,
+    env: EnvOverlay
+) -> u64 needs { memory.GuestIo } fails { SdkError } {
+    match op {
+        .SensorHandles => {
+            let (base, count) = sensor_handle_shape(a[3].to_u32())
+            return write_device_handles(mut sp, a[0], a[1].to_i32(), a[2], base, count)?
+        }
+        .SensorStart => {
+            if is_our_sensor_handle(read_guest_word(sp, a[0])?, env) {
+                fusion.restart()
+                s.running = true
+            }
+        }
+        .SensorStop => {
+            if is_our_sensor_handle(read_guest_word(sp, a[0])?, env) {
+                s.running = false
+            }
+        }
+        .SensorZeroDrift => {
+            let handle = read_guest_word(sp, a[0])?
+            if read_guest_word(sp, a[1])? > 2 {
+                fail SdkError.InvalidArgument { reason: "hid: invalid gyro zero-drift mode" }
+            }
+            if is_our_sensor_handle(handle, env) && env.boolean("MOTION") && motion_available {
+                fail SdkError.Unsupported {
+                    reason: "hid: zero-drift calibration for a live motion sensor is not implemented"
+                }
+            }
+        }
+        .SensorStates => {
+            let count = s.fill(mut sp, a[1], a[2].to_i32(), a[3], fusion, now_ns, env)?
+            let buf = [0u8; 4]
+            put_le_i32(mut buf, 0, count)
+            write_guest_bytes(mut sp, a[0], buf)?
+        }
+        .SensorState => {
+            let _ = s.fill(mut sp, a[0], 1, a[1], fusion, now_ns, env)?
+        }
+        .SensorStatesPublic => {
+            let count = s.fill(mut sp, a[0], a[1].to_i32(), a[2], fusion, now_ns, env)?
+            return count.to_u64()
+        }
+        _ => fail SdkError.Unsupported { reason: "hid: unknown sensor operation" }
+    }
+    0
+}
+
+// ============================================================================
+// Guest SDK Controller (`sdk.rs`, `sdk/operands.rs`)
+// ============================================================================
+
+/// Guest SDK `nn::hid` controller state handling all 35 HID override calls.
+pub struct SdkController {
+    pub enabled: bool
+    pub allowed: bool
+    pub styles: u32
+    pub sampling: i64
+    pub mouse_init: bool
+    pub keyboard_init: bool
+    pub touch_sampling: i64
+    pub vibration: SdkVibration
+    pub sensors: SdkSensors
+}
+
+pub fn SdkController.new() -> SdkController {
+    SdkController {
+        enabled: false
+        allowed: true
+        styles: NPAD_STYLE_FULL_KEY
+        sampling: 0
+        mouse_init: false
+        keyboard_init: false
+        touch_sampling: 0
+        vibration: SdkVibration.new()
+        sensors: SdkSensors.new()
+    }
+}
+
+/// Guest CPU read operand ranges `(addr, len)` for `op` before execution.
+pub fn sdk_cpu_read_ranges(op: SdkOperation, a: [u64; 4], env: EnvOverlay) -> [(u64, u64); 2] {
+    let none = (0u64, 0u64)
+    match op {
+        .SupportedIds => {
+            if a[1] <= 10 { [(a[0], a[1] * 4), none] } else { [none, none] }
+        }
+        .StyleSet | .Disconnect | .VibrationInitialize | .SensorStart | .SensorStop => {
+            [(a[0], 4), none]
+        }
+        .FullKeyStates | .HandheldStates | .JoyDualStates | .JoyLeftStates | .JoyRightStates => {
+            [(a[2], 4), none]
+        }
+        .VibrationSend => [(a[0], 4), (a[1], 16)]
+        .VibrationSendMany => {
+            let count = a[2].to_i32()
+            if count > 0 && a[0] != 0 && a[1] != 0 {
+                let c = count.to_u64()
+                [(a[0], c * 4), (a[1], c * 16)]
+            } else {
+                [none, none]
+            }
+        }
+        .VibrationActual | .VibrationInfo | .VibrationMounted => [(a[1], 4), none]
+        .VibrationHandles => {
+            if vibration_handle_shape(a[3].to_u32(), env).is_some() {
+                [(a[2], 4), none]
+            } else {
+                [none, none]
+            }
+        }
+        .SensorHandles => [(a[2], 4), none]
+        .SensorZeroDrift => [(a[0], 4), (a[1], 4)]
+        .SensorStates => if a[2].to_i32() > 0 { [(a[3], 4), none] } else { [none, none] }
+        .SensorState => [(a[1], 4), none]
+        .SensorStatesPublic => if a[1].to_i32() > 0 { [(a[2], 4), none] } else { [none, none] }
+        _ => [none, none]
+    }
+}
+
+priv fn try_guest_word(sp: memory.AddressSpace, addr: u64) -> Option<u32> needs { memory.GuestIo } {
+    let res = try { read_guest_word(sp, addr)? }
+    match res {
+        .Ok(w) => .Some(w)
+        .Err(_) => .None
+    }
+}
+
+priv fn sensor_write_range(
+    sp: memory.AddressSpace,
+    output: u64,
+    max: i32,
+    handle: u64
+) -> (u64, u64) needs { memory.GuestIo } {
+    if max <= 0 || try_guest_word(sp, handle).is_none() {
+        return (0, 0)
+    }
+    let bytes = max.to_u64() * MOTION_STATE_BYTES
+    if sp.writable(memory.GuestAddr.new(output), bytes) {
+        (output, bytes)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Guest CPU write operand ranges `(addr, len)` for `op`.
+pub fn SdkController.cpu_write_ranges(
+    ctrl: SdkController,
+    op: SdkOperation,
+    a: [u64; 4],
+    sp: memory.AddressSpace,
+    env: EnvOverlay
+) -> [(u64, u64); 2] needs { memory.GuestIo } {
+    let none = (0u64, 0u64)
+    let first: (u64, u64) = match op {
+        .FullKeyStates | .HandheldStates | .JoyDualStates | .JoyLeftStates | .JoyRightStates => {
+            if a[1].to_i32() > 0 && try_guest_word(sp, a[2]).is_some() {
+                (a[0], 40)
+            } else {
+                none
+            }
+        }
+        .ControllerSupport => if a[0] != 0 { (a[0], 8) } else { none }
+        .MouseStates => if ctrl.mouse_init && a[1].to_i32() > 0 { (a[0], 40) } else { none }
+        .KeyboardState => if ctrl.keyboard_init { (a[0], 48) } else { none }
+        .TouchState => (a[0], 0x38)
+        .VibrationActual => if try_guest_word(sp, a[1]).is_some() { (a[0], 16) } else { none }
+        .VibrationInfo => if try_guest_word(sp, a[1]).is_some() { (a[0], 8) } else { none }
+        .VibrationMounted => if try_guest_word(sp, a[1]).is_some() { (a[0], 1) } else { none }
+        .VibrationPermitted => (a[0], 1)
+        .VibrationHandles | .SensorHandles => {
+            let shape = if op == .VibrationHandles {
+                vibration_handle_shape(a[3].to_u32(), env)
+            } else {
+                Option.Some(sensor_handle_shape(a[3].to_u32()))
+            }
+            if shape is .Some((_, count)) && try_guest_word(sp, a[2]) is .Some(id) {
+                let max = a[1].to_i32()
+                if a[0] != 0 && max > 0 && is_valid_npad_id(id) {
+                    let max_u = max.to_u32()
+                    let n = if count < max_u { count } else { max_u }
+                    (a[0], n.to_u64() * 4)
+                } else {
+                    none
+                }
+            } else {
+                none
+            }
+        }
+        .SensorStates => {
+            let out = sensor_write_range(sp, a[1], a[2].to_i32(), a[3])
+            if a[2].to_i32() <= 0 || out.1 != 0 {
+                return [out, (a[0], 4)]
+            } else {
+                return [none, none]
+            }
+        }
+        .SensorState => sensor_write_range(sp, a[0], 1, a[1])
+        .SensorStatesPublic => sensor_write_range(sp, a[0], a[1].to_i32(), a[2])
+        _ => none
+    }
+    [first, none]
+}
+
+/// Executes one guest `nn::hid` SDK call against guest `AddressSpace`.
+pub fn SdkController.call(
+    mut ctrl: SdkController,
+    op: SdkOperation,
+    args: [u64; 4],
+    mut sp: memory.AddressSpace,
+    sample: NpadSample,
+    mut fusion: MotionFusion,
+    motion_available: bool,
+    now_ns: u64,
+    env: EnvOverlay,
+    mut publication: Option<NpadPublication>
+) -> u64 needs { memory.GuestIo } fails { SdkError } {
+    let handheld = env.is_handheld_mode()
+    let id = if handheld { NPAD_ID_HANDHELD } else { NPAD_ID_NO1 }
+    let style = if handheld { NPAD_STYLE_HANDHELD } else { NPAD_STYLE_FULL_KEY }
+
+    match op {
+        .Initialize => {
+            ctrl.enabled = true
+            0
+        }
+        .SupportedStyles => {
+            ctrl.styles = args[0].to_u32()
+            0
+        }
+        .SupportedIds => {
+            if args[1] > 10 {
+                fail SdkError.InvalidArgument { reason: "invalid npad id count" }
+            }
+            let count = args[1]
+            let found = false
+            if count != 0 {
+                let bytes = read_guest_bytes(sp, args[0], count * 4)?
+                for i in 0..count {
+                    if get_le_u32(bytes.view_of(), i * 4) == id {
+                        found = true
+                        break
+                    }
+                }
+            }
+            ctrl.allowed = found
+            0
+        }
+        .StyleSet => {
+            let selected = read_guest_word(sp, args[0])?
+            if ctrl.enabled && ctrl.allowed && selected == id {
+                (ctrl.styles & style).to_u64()
+            } else {
+                0
+            }
+        }
+        .FullKeyStates | .HandheldStates | .JoyDualStates | .JoyLeftStates | .JoyRightStates => {
+            let selected_res = try { read_guest_word(sp, args[2])? }
+            let selected = match selected_res {
+                .Ok(v) => v
+                .Err(e) => {
+                    publication = .Some(.IdReadFailed)
+                    fail e
+                }
+            }
+            if args[1].to_i32() <= 0 {
+                publication = .Some(.Empty { selected })
+                return 0
+            }
+            let want: u32 = match op {
+                .FullKeyStates => NPAD_STYLE_FULL_KEY
+                .HandheldStates => NPAD_STYLE_HANDHELD
+                _ => 0
+            }
+            let live = want != 0
+                && ctrl.enabled
+                && ctrl.allowed
+                && selected == id
+                && want == style
+                && (ctrl.styles & want) != 0
+            ctrl.sampling = ctrl.sampling.wrapping_add(1)
+            let state = if live {
+                PadState.from_sample(ctrl.sampling, sample, true)
+            } else {
+                PadState.neutral(ctrl.sampling)
+            }
+            let bytes = encode_npad_state(state)
+            let wres = try { write_guest_bytes(mut sp, args[0], bytes.view_of())? }
+            match wres {
+                .Ok(_) => {
+                    publication = .Some(.Published { selected, bytes })
+                    1
+                }
+                .Err(e) => {
+                    publication = .Some(.WriteFailed { selected })
+                    fail e
+                }
+            }
+        }
+        .HoldType => {
+            let ht = args[0].to_i32()
+            if ht < 0 || ht > 1 {
+                fail SdkError.InvalidArgument { reason: "invalid npad hold type" }
+            }
+            0
+        }
+        .Disconnect => {
+            if read_guest_word(sp, args[0])? == id {
+                ctrl.allowed = false
+            }
+            0
+        }
+        .ControllerSupport => {
+            if args[0] != 0 {
+                let bytes = [0u8; 8]
+                bytes[0] = 1
+                put_le_u32(mut bytes, 4, id)
+                write_guest_bytes(mut sp, args[0], bytes)?
+            }
+            0
+        }
+        .InitializeMouse => {
+            ctrl.mouse_init = true
+            0
+        }
+        .InitializeKeyboard => {
+            ctrl.keyboard_init = true
+            0
+        }
+        .MouseStates => {
+            if args[1].to_i32() <= 0 {
+                return 0
+            }
+            if !ctrl.mouse_init {
+                fail SdkError.InvalidArgument { reason: "hid: GetMouseStates before InitializeMouse" }
+            }
+            let bytes = [0u8; 40]
+            ctrl.sampling = ctrl.sampling.wrapping_add(1)
+            put_le_i64(mut bytes, 0, ctrl.sampling)
+            write_guest_bytes(mut sp, args[0], bytes)?
+            1
+        }
+        .KeyboardState => {
+            if !ctrl.keyboard_init {
+                fail SdkError.InvalidArgument { reason: "hid: GetKeyboardState before InitializeKeyboard" }
+            }
+            let bytes = [0u8; 48]
+            ctrl.sampling = ctrl.sampling.wrapping_add(1)
+            put_le_i64(mut bytes, 0, ctrl.sampling)
+            write_guest_bytes(mut sp, args[0], bytes)?
+            0
+        }
+        .InitializeTouch => 0
+        .TouchState => {
+            ctrl.touch_sampling = ctrl.touch_sampling.wrapping_add(1)
+            let bytes = [0u8; 0x38]
+            put_le_i64(mut bytes, 0, ctrl.touch_sampling)
+            write_guest_bytes(mut sp, args[0], bytes)?
+            0
+        }
+        .JoyAssignment => 0
+        .VibrationHandles
+        | .VibrationInitialize
+        | .VibrationSend
+        | .VibrationSendMany
+        | .VibrationActual
+        | .VibrationInfo
+        | .VibrationMounted
+        | .VibrationPermitted
+        | .VibrationPermit => ctrl.vibration.call(op, args, mut sp, now_ns, env)?
+        .SensorHandles
+        | .SensorStart
+        | .SensorStop
+        | .SensorStates
+        | .SensorState
+        | .SensorStatesPublic
+        | .SensorZeroDrift => ctrl.sensors.call(op, args, mut sp, mut fusion, motion_available, now_ns, env)?
+    }
+}

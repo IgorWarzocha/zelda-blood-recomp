@@ -1,0 +1,174 @@
+namespace kernel
+
+// Handle table. Slots start at 1. A handle is `0x1000 + slot`, matching `h_new`.
+
+/// A table entry or Horizon's current-thread / current-process pseudo-handle.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Handle {
+    pub value: u32
+}
+
+pub const HANDLE_CURRENT_THREAD_RAW: u32 = 0xFFFF_8000u32
+pub const HANDLE_CURRENT_PROCESS_RAW: u32 = 0xFFFF_8001u32
+
+pub fn Handle.current_thread() -> Handle {
+    Handle { value: HANDLE_CURRENT_THREAD_RAW }
+}
+
+pub fn Handle.current_process() -> Handle {
+    Handle { value: HANDLE_CURRENT_PROCESS_RAW }
+}
+
+pub fn Handle.from_raw(raw: u32) -> Handle {
+    Handle { value: raw }
+}
+
+pub fn Handle.raw(h: Handle) -> u32 {
+    h.value
+}
+
+/// Handle kinds. Session is 4 and transfer memory is 5, matching `host.h`.
+@derive(Copy, Eq, Hash, Show)
+pub enum HandleKind {
+    Free
+    Thread
+    EventReadable
+    EventWritable
+    Session
+    TransferMemory
+}
+
+pub fn HandleKind.raw(k: HandleKind) -> u8 {
+    match k {
+        .Free => 0u8
+        .Thread => 1u8
+        .EventReadable => 2u8
+        .EventWritable => 3u8
+        .Session => 4u8
+        .TransferMemory => 5u8
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum EventEnd {
+    Readable
+    Writable
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum HandleObject {
+    Thread { id: ThreadId }
+    Event { id: EventId, end: EventEnd }
+    Session { id: SessionId }
+    TransferMemory { id: TransferMemoryId }
+}
+
+pub fn HandleObject.kind(obj: HandleObject) -> HandleKind {
+    match obj {
+        .Thread { .. } => .Thread
+        .Event { end: .Readable, .. } => .EventReadable
+        .Event { end: .Writable, .. } => .EventWritable
+        .Session { .. } => .Session
+        .TransferMemory { .. } => .TransferMemory
+    }
+}
+
+/// Fixed handle table. Slot 0 is never issued.
+@derive(Eq, Show)
+pub struct HandleTable {
+    priv slots: Vec<Option<HandleObject>>
+    priv used: u64
+}
+
+pub fn HandleTable.new() -> HandleTable {
+    let slots = Vec.with_capacity<Option<HandleObject>>(HANDLE_CAP)
+    for _ in 0..HANDLE_CAP {
+        slots.push(.None)
+    }
+    HandleTable { slots, used: 0u64 }
+}
+
+pub fn HandleTable.capacity(ht: HandleTable) -> u64 {
+    ht.slots.len()
+}
+
+pub fn HandleTable.used_count(ht: HandleTable) -> u64 {
+    ht.used
+}
+
+pub fn HandleTable.get(ht: HandleTable, handle: Handle) -> Option<HandleObject> {
+    ht.find(handle)
+}
+
+pub fn HandleTable.insert(mut ht: HandleTable, object: HandleObject) -> Handle fails { KernelError } {
+    let n = ht.slots.len()
+    for index in 1..n {
+        if ht.slots[index].is_none() {
+            ht.slots[index] = .Some(object)
+            ht.used += 1u64
+            return Handle.from_raw(0x1000u32 + index.to_u32())
+        }
+    }
+    fail KernelError.fatal(.HandleTableFull)
+}
+
+pub fn HandleTable.find(ht: HandleTable, handle: Handle) -> Option<HandleObject> {
+    let index = handle.raw().wrapping_sub(0x1000u32).to_u64()
+    if index == 0u64 || index >= ht.slots.len() {
+        return .None
+    }
+    ht.slots[index]
+}
+
+pub fn HandleTable.take(mut ht: HandleTable, handle: Handle) -> Option<HandleObject> {
+    let index = handle.raw().wrapping_sub(0x1000u32).to_u64()
+    if index == 0u64 || index >= ht.slots.len() {
+        return .None
+    }
+    let existing = ht.slots[index]
+    if existing.is_some() {
+        ht.slots[index] = .None
+        ht.used = ht.used.saturating_sub(1u64)
+    }
+    existing
+}
+
+/// CloseHandle effects follow the retained object, not the reused slot.
+@derive(Copy, Eq, Hash, Show)
+pub enum IpcClosed {
+    Session { id: SessionId }
+    Transfer { id: TransferMemoryId }
+}
+
+pub fn Kernel.close_handle(mut k: Kernel, handle: Handle) -> u32 {
+    let .Some(object) = k.handles.take(handle) else {
+        return KernelResult.BadHandle.code()
+    }
+    match object {
+        .Thread { id } => {
+            if k.threads.index_of(id) is .Some(idx) {
+                k.threads.threads[idx].closed = true
+            }
+            k.reap(id)
+        }
+        .Event { id, .. } => k.decref_event(id)
+        .Session { id } => k.ipc_closed.push(.Session { id })
+        .TransferMemory { id } => k.ipc_closed.push(.Transfer { id })
+    }
+    KernelResult.Ok.code()
+}
+
+pub fn Kernel.take_ipc_closed(mut k: Kernel) -> Vec<IpcClosed> {
+    let out = Vec.with_capacity<IpcClosed>(k.ipc_closed.len())
+    for item in k.ipc_closed {
+        out.push(item)
+    }
+    k.ipc_closed.clear()
+    out
+}
+
+pub fn Kernel.svc_close(mut k: Kernel, mut regs: Registers) -> Exec {
+    let result = k.close_handle(Handle.from_raw(regs.x[0].to_u32()))
+    regs.x[0] = result.to_u64()
+    .Done { handled: .Kernel }
+}

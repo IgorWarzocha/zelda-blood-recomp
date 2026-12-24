@@ -23,6 +23,8 @@ Workspace {
         "vk",
         "ampere_spirv",
         "compiled_guest",
+        "kernel",
+        "input",
         "ffi"
     ]
 }

@@ -1,0 +1,515 @@
+namespace kernel
+
+// Core `Kernel` state, SVC entry/dispatch (`entry.rs`), and continuation driving
+// (`drive.rs`) after the acting SVC releases the scheduler.
+// Mirrors `kernel/src/lib.rs`, `kernel/src/entry.rs`, and `kernel/src/drive.rs`.
+
+/// Exact continuations that can advance through the scheduler, kept sorted in creation order.
+@derive(Eq, Show)
+pub struct ProgressQueue {
+    priv ids: Vec<u64>
+}
+
+pub fn ProgressQueue.new() -> ProgressQueue {
+    ProgressQueue { ids: [] }
+}
+
+pub fn ProgressQueue.is_empty(pq: ProgressQueue) -> bool {
+    pq.ids.is_empty()
+}
+
+pub fn ProgressQueue.insert(mut pq: ProgressQueue, id: ThreadId) {
+    let raw = id.raw()
+    let n = pq.ids.len()
+    let pos: u64 = loop (i: u64 = 0u64) {
+        if i >= n {
+            break n
+        }
+        if pq.ids[i] == raw {
+            return
+        }
+        if pq.ids[i] > raw {
+            break i
+        }
+        continue(i + 1u64)
+    }
+    pq.ids.push(raw)
+    let cur = pq.ids.len() - 1u64
+    while cur > pos {
+        pq.ids.swap(cur, cur - 1u64)
+        cur -= 1u64
+    }
+}
+
+pub fn ProgressQueue.remove(mut pq: ProgressQueue, id: ThreadId) {
+    let raw = id.raw()
+    pq.ids.retain { queued => queued != raw }
+}
+
+pub fn ProgressQueue.batch(pq: ProgressQueue) -> Vec<ThreadId> {
+    let out = Vec.with_capacity<ThreadId>(pq.ids.len())
+    for raw in pq.ids {
+        out.push(ThreadId.from_raw(raw))
+    }
+    out
+}
+
+/// Handle table, guest threads, fibers, virtual cores, wait queues, timers, and SVCs.
+/// Linear: must be explicitly released via `Kernel.close` or `Kernel.into_memory`.
+pub linear struct Kernel {
+    pub threads: ThreadSet
+    pub cores: VirtualCores
+    pub handles: HandleTable
+    pub fibers: FiberTable
+    pub words: GuestWords
+    pub now_ns: u64
+    pub native_horizon: std.sync.Shared<std.sync.Atomic<u64>>
+    pub native_wakes: Vec<ThreadId>
+    pub native_returns: Vec<NativeReturnEntry>
+    pub native_owners: Vec<NativeOwnerEntry>
+    pub timers: Timers
+    pub address_waiters: AddressQueue
+    pub lock_waiters: LockQueue
+    pub condvar_waiters: AddressQueue
+    pub sync_waiters: SyncQueue
+    pub progress: ProgressQueue
+    pub seq: u64
+    pub acting: Option<ThreadId>
+    pub events: Map<EventId, EventRec>
+    pub next_event: u64
+    pub process_exit: Option<u32>
+    pub entropy: u64
+    pub exception_page: Option<u64>
+    pub debug_text: Vec<Vec<u8>>
+    pub ipc_closed: Vec<IpcClosed>
+    pub last_break: Option<(u64, u32)>
+}
+
+/// Constructs a `Kernel` backed by a shared `memory.AddressSpace`.
+pub fn Kernel.with_shared_memory(
+    move space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>
+) -> Kernel {
+    Kernel {
+        threads: ThreadSet.new()
+        cores: VirtualCores.new()
+        handles: HandleTable.new()
+        fibers: FiberTable.new()
+        words: GuestWords.new(move space)
+        now_ns: 0u64
+        native_horizon: std.sync.Shared.new_atomic<u64>(0u64)
+        native_wakes: []
+        native_returns: Vec.new_linear<NativeReturnEntry>()
+        native_owners: Vec.new_linear<NativeOwnerEntry>()
+        timers: Timers.new()
+        address_waiters: AddressQueue.new()
+        lock_waiters: LockQueue.new()
+        condvar_waiters: AddressQueue.new()
+        sync_waiters: SyncQueue.new()
+        progress: ProgressQueue.new()
+        seq: 0u64
+        acting: .None
+        events: Map.new()
+        next_event: 1u64
+        process_exit: .None
+        entropy: 0u64
+        exception_page: .None
+        debug_text: []
+        ipc_closed: []
+        last_break: .None
+    }
+}
+
+/// Constructs a `Kernel` taking ownership of a `memory.AddressSpace`.
+pub fn Kernel.with_memory(move space: memory.AddressSpace) -> Kernel {
+    let shared = std.sync.Shared.new_mutex<memory.AddressSpace>(move space)
+    Kernel.with_shared_memory(move shared)
+}
+
+/// Returns another shared handle to the kernel's `memory.AddressSpace`.
+pub fn Kernel.shared_memory(k: Kernel) -> std.sync.Shared<std.sync.Mutex<memory.AddressSpace>> {
+    k.words.share()
+}
+
+/// Consumes `Kernel`, releasing all native slots, virtual-core atomics, and closing guest memory
+/// when this is the final reference.
+pub fn Kernel.close(move k: Kernel) needs { platform.OsMem } {
+    let Kernel { cores, words, native_horizon, native_returns, native_owners, .. } = move k
+    Vec.drain_with(move native_returns) { move entry =>
+        NativeReturnEntry.close(move entry)
+    }
+    Vec.drain_with(move native_owners) { move entry =>
+        NativeOwnerEntry.close(move entry)
+    }
+    std.sync.Shared.release_atomic(move native_horizon)
+    VirtualCores.close(move cores)
+    GuestWords.close(move words)
+}
+
+/// Consumes `Kernel`, releasing kernel-owned handles and returning the shared `AddressSpace`.
+pub fn Kernel.into_memory(move k: Kernel) -> std.sync.Shared<std.sync.Mutex<memory.AddressSpace>> {
+    let Kernel { cores, words, native_horizon, native_returns, native_owners, .. } = move k
+    Vec.drain_with(move native_returns) { move entry =>
+        NativeReturnEntry.close(move entry)
+    }
+    Vec.drain_with(move native_owners) { move entry =>
+        NativeOwnerEntry.close(move entry)
+    }
+    std.sync.Shared.release_atomic(move native_horizon)
+    VirtualCores.close(move cores)
+    GuestWords.into_shared(move words)
+}
+
+pub fn Kernel.now(k: Kernel) -> u64 {
+    k.now_ns
+}
+
+/// Guest 19.2 MHz ARMv8 system tick derived from the kernel clock (`GetSystemTick`).
+pub fn Kernel.system_tick(k: Kernel) -> u64 {
+    platform.ns_to_ticks(k.now_ns)
+}
+
+pub fn Kernel.threads_created(k: Kernel) -> u64 {
+    k.threads.created
+}
+
+// ============================================================================
+// SVC entry (`entry.rs`)
+// ============================================================================
+
+/// Runs one supervisor call: checkpoints preemption/affinity, executes the body,
+/// settles parked continuations, and returns whether the caller returned, parked, or stopped.
+pub fn Kernel.call_svc(
+    mut k: Kernel,
+    caller: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> SvcStep needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    if k.process_exit is .Some(code) {
+        return .Stopped { stop: .Process { code } }
+    }
+    k.revoke_native_return(caller)
+    let idx = k.thread_index(caller)?
+    if k.threads.threads[idx].ready.is_some() {
+        fail KernelError.fatal(.Pending)
+    }
+    if k.threads.threads[idx].phase != .Running {
+        fail KernelError.fatal(.NotRunning)
+    }
+    let previous = k.acting
+    k.acting = .Some(caller)
+    k.threads.threads[idx].inflight = .Some(regs)
+    k.checkpoint(caller)?
+    let idx2 = k.thread_index(caller)?
+    let parked = k.threads.threads[idx2].phase != .Running
+    let exec = if parked {
+        k.threads.threads[idx2].after = .Deferred { imm, regs }
+        Exec.Parked
+    } else {
+        k.exec(caller, imm, mut regs)?
+    }
+    k.settle()?
+    k.acting = previous
+    k.finish_call(caller, exec, mut regs)?
+}
+
+pub fn Kernel.exec(
+    mut k: Kernel,
+    id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    k.enter_body(id)
+    let result = k.dispatch(id, imm, mut regs)?
+    if result != .Parked {
+        k.leave_body(id)
+    }
+    result
+}
+
+priv fn Kernel.dispatch(
+    mut k: Kernel,
+    id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    match imm {
+        0x08u32 | 0x09u32 | 0x0Au32 | 0x0Bu32 => k.svc_life(id, imm, mut regs)?
+        0x0Cu32 | 0x0Du32 | 0x0Eu32 | 0x0Fu32 | 0x10u32 | 0x25u32 | 0x36u32 => {
+            k.svc_thread(id, imm, mut regs)?
+        }
+        0x1Au32 | 0x1Bu32 | 0x1Cu32 | 0x1Du32 => k.svc_mutex(id, imm, mut regs)?
+        0x34u32 | 0x35u32 => k.svc_address(id, imm, mut regs)?
+        0x11u32 | 0x12u32 | 0x17u32 | 0x45u32 => k.svc_event(imm, mut regs)?
+        0x18u32 | 0x19u32 => k.svc_wait(id, imm, mut regs)?
+        0x16u32 => k.svc_close(mut regs)
+        _ => k.svc_host(id, imm, mut regs)?
+    }
+}
+
+priv fn Kernel.enter_body(mut k: Kernel, id: ThreadId) {
+    let .Some(idx) = k.threads.index_of(id) else {
+        return
+    }
+    if k.threads.threads[idx].in_svc {
+        return
+    }
+    k.threads.threads[idx].prefix.host_depth += 1i32
+    k.threads.threads[idx].in_svc = true
+}
+
+priv fn Kernel.leave_body(mut k: Kernel, id: ThreadId) {
+    let .Some(idx) = k.threads.index_of(id) else {
+        return
+    }
+    if !k.threads.threads[idx].in_svc {
+        return
+    }
+    k.threads.threads[idx].prefix.host_depth -= 1i32
+    k.threads.threads[idx].in_svc = false
+    if k.threads.threads[idx].prefix.host_depth == 0i32 && k.threads.threads[idx].prefix.preempt != 0i32 {
+        let waiters: Vec<ThreadId> = []
+        for wid in k.cores.wait {
+            if k.threads.index_of(wid) is .Some(widx) {
+                if k.threads.threads[widx].target == .Some(id) {
+                    waiters.push(wid)
+                }
+            }
+        }
+        for wid in waiters {
+            k.native_wake(wid)
+        }
+    }
+}
+
+// ============================================================================
+// Continuation driving (`drive.rs`)
+// ============================================================================
+
+/// Polls a parked thread, settling ready continuations and observing its return state.
+pub fn Kernel.poll(
+    mut k: Kernel,
+    id: ThreadId,
+    mut regs: Registers
+) -> SvcStep needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let previous = k.acting
+    k.acting = .Some(id)
+    k.settle()?
+    k.acting = previous
+    k.revoke_native_return(id)
+    k.observe(id, mut regs)?
+}
+
+/// Advances kernel time monotonically to `now`, expiring waits/sleeps and settling continuations.
+pub fn Kernel.advance_to(
+    mut k: Kernel,
+    now: u64
+) -> () needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    if now > k.now_ns {
+        k.now_ns = now
+    }
+    k.expire_waits()?
+    k.wake_sleeps()
+    k.settle()?
+}
+
+pub fn Kernel.refresh_progress(mut k: Kernel, id: ThreadId) {
+    let ready = match k.threads.index_of(id) {
+        .Some(idx) => {
+            let ph = k.threads.threads[idx].phase
+            ph == .NeedsCore
+                || (ph == .CoreWait && k.threads.threads[idx].current_core.is_some())
+                || (ph == .Sleeping && k.threads.threads[idx].sleep_until <= k.now_ns)
+        }
+        .None => false
+    }
+    if ready {
+        k.progress.insert(id)
+    } else {
+        k.progress.remove(id)
+    }
+}
+
+pub fn Kernel.settle(mut k: Kernel) -> () needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    for _ in 0..64 {
+        let ids = k.progress.batch()
+        let moved = false
+        for id in ids {
+            if k.acting == .Some(id) {
+                continue
+            }
+            if k.try_progress(id)? {
+                moved = true
+            }
+            k.refresh_progress(id)
+        }
+        if !moved {
+            break
+        }
+    }
+}
+
+priv fn Kernel.try_progress(
+    mut k: Kernel,
+    id: ThreadId
+) -> bool needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let .Some(idx) = k.threads.index_of(id) else {
+        return false
+    }
+    let phase = k.threads.threads[idx].phase
+    let previous = k.acting
+    k.acting = .Some(id)
+    let moved = match phase {
+        .Sleeping => {
+            let until = k.threads.threads[idx].sleep_until
+            if k.now_ns < until {
+                false
+            } else {
+                k.threads.threads[idx].phase = .NeedsCore
+                k.continue_core(id)?
+            }
+        }
+        .NeedsCore | .CoreWait => k.continue_core(id)?
+        _ => false
+    }
+    k.acting = previous
+    moved
+}
+
+priv fn Kernel.continue_core(
+    mut k: Kernel,
+    id: ThreadId
+) -> bool needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let before = k.threads.threads[idx].phase
+    if !k.core_take(id)? {
+        return match k.threads.index_of(id) {
+            .Some(idx2) => k.threads.threads[idx2].phase != before
+            .None => false
+        }
+    }
+    k.finish_after(id)?
+    true
+}
+
+priv fn Kernel.finish_after(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let .Some(idx) = k.threads.index_of(id) else {
+        return
+    }
+    let after = k.threads.threads[idx].after
+    k.threads.threads[idx].after = .None
+    match after {
+        .None => ()
+        .Finish { finish } => k.deliver_finish(id, finish)
+        .Sync { code } => {
+            let regs = k.take_inflight(id)
+            let exec = k.sync_continue(id, .Some(code), mut regs)?
+            k.store_exec(id, exec, regs)
+        }
+        .Deferred { imm, regs } => {
+            let r = regs
+            let exec = k.exec(id, imm, mut r)?
+            k.store_exec(id, exec, r)
+        }
+    }
+}
+
+priv fn Kernel.deliver_finish(
+    mut k: Kernel,
+    id: ThreadId,
+    finish: Finish
+) {
+    let regs = k.take_inflight(id)
+    if finish.x0 is .Some(v) {
+        regs.x[0] = v
+    }
+    if finish.x1 is .Some(v) {
+        regs.x[1] = v
+    }
+    if finish.x2 is .Some(v) {
+        regs.x[2] = v
+    }
+    k.store_exec(id, .Done { handled: .Kernel }, regs)
+}
+
+priv fn Kernel.store_exec(
+    mut k: Kernel,
+    id: ThreadId,
+    exec: Exec,
+    regs: Registers
+) {
+    match exec {
+        .Done { handled } => {
+            if k.threads.index_of(id) is .Some(idx) {
+                k.threads.threads[idx].inflight = .None
+                k.threads.threads[idx].ready = .Some(Ready { handled, regs })
+            }
+        }
+        .Parked => {
+            if k.threads.index_of(id) is .Some(idx) {
+                k.threads.threads[idx].inflight = .Some(regs)
+            }
+        }
+        .Stop { stop: .Process { code } } => k.stop_native_returns(code)
+        .Stop { stop: .Thread } => {}
+    }
+}
+
+pub fn Kernel.take_inflight(mut k: Kernel, id: ThreadId) -> Registers {
+    let .Some(idx) = k.threads.index_of(id) else {
+        return Registers.zero()
+    }
+    let taken = k.threads.threads[idx].inflight
+    k.threads.threads[idx].inflight = .None
+    taken ?? Registers.zero()
+}
+
+priv fn Kernel.observe(
+    mut k: Kernel,
+    id: ThreadId,
+    mut regs: Registers
+) -> SvcStep fails { KernelError } {
+    if k.process_exit is .Some(code) {
+        return .Stopped { stop: .Process { code } }
+    }
+    let exited = match k.threads.index_of(id) {
+        .Some(idx) => k.threads.threads[idx].phase == .Exited
+        .None => true
+    }
+    if exited {
+        return .Stopped { stop: .Thread }
+    }
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].ready is .Some(ready) {
+        k.threads.threads[idx].ready = .None
+        regs = ready.regs
+        return .Returned { handled: ready.handled }
+    }
+    .Parked
+}
+
+priv fn Kernel.finish_call(
+    mut k: Kernel,
+    caller: ThreadId,
+    exec: Exec,
+    mut regs: Registers
+) -> SvcStep fails { KernelError } {
+    match exec {
+        .Stop { stop } => .Stopped { stop }
+        .Parked => {
+            let idx = k.thread_index(caller)?
+            if k.threads.threads[idx].ready is .Some(ready) {
+                k.threads.threads[idx].ready = .None
+                regs = ready.regs
+                return .Returned { handled: ready.handled }
+            }
+            if k.threads.threads[idx].phase == .Exited {
+                return .Stopped { stop: .Thread }
+            }
+            .Parked
+        }
+        .Done { handled } => .Returned { handled }
+    }
+}

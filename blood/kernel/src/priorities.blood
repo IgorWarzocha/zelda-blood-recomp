@@ -1,0 +1,116 @@
+namespace kernel
+
+// Direct lock priority donations observed once for one scheduling decision.
+// Uses a 64-level `PriorityBitset` to track the worst remaining candidate level in O(1).
+// Mirrors `kernel/src/priorities.rs`.
+
+pub struct Priorities {
+    priv values: Map<ThreadId, (u8, u32)>
+    priv owners: Map<u32, u8>
+}
+
+pub fn Priorities.get(p: Priorities, id: ThreadId) -> u8 fails { KernelError } {
+    let .Some(pair) = p.values.lookup(id) else {
+        fail KernelError.fatal(.NoGuestThread)
+    }
+    let raw = pair.0
+    let handle = pair.1
+    let donated = p.owners.lookup(handle) ?? raw
+    if raw < donated { raw } else { donated }
+}
+
+pub fn Kernel.priorities(k: Kernel, ids: [ThreadId]) -> Priorities needs { memory.GuestIo } fails { KernelError } {
+    let values: Map<ThreadId, (u8, u32)> = Map.new()
+    let owners: Map<u32, u8> = Map.new()
+    let counts = [0u64; 64]
+    let active = PriorityBitset.empty()
+    let highest: u8 = 0u8
+
+    for id in ids {
+        if values.contains(id) {
+            continue
+        }
+        let idx = k.thread_index(id)?
+        let raw = k.threads.threads[idx].priority.raw()
+        let handle = k.threads.threads[idx].handle.raw()
+        values.insert(id, (raw, handle))
+        // A closed running thread can retain a numeric handle reused by
+        // another live thread. Preserve donation to both original records.
+        // Each handle tracks the worst candidate, not just one thread id.
+        match owners.lookup(handle) {
+            .Some(old) => {
+                if raw > old {
+                    let old_idx = old.to_u64()
+                    let new_idx = raw.to_u64()
+                    counts[old_idx] -= 1u64
+                    if counts[old_idx] == 0u64 {
+                        active.clear(old)
+                    }
+                    counts[new_idx] += 1u64
+                    active.set(raw)
+                    owners.insert(handle, raw)
+                }
+            }
+            .None => {
+                let new_idx = raw.to_u64()
+                counts[new_idx] += 1u64
+                active.set(raw)
+                owners.insert(handle, raw)
+            }
+        }
+        if raw > highest {
+            highest = raw
+        }
+    }
+
+    if values.len() == 0u64 || highest == PRIORITY_MIN || k.lock_waiters.is_empty() {
+        return Priorities { values, owners }
+    }
+
+    // Once every candidate is at least as good as `highest`, remaining donors
+    // with priority >= `highest` cannot improve any candidate.
+    let lock_owners: Map<u64, u32> = Map.new()
+    let donor_ids = k.lock_waiters.donors()
+    for id in donor_ids {
+        let idx = k.thread_index(id)?
+        let donor_prio = k.threads.threads[idx].priority.raw()
+        let donor_phase = k.threads.threads[idx].phase
+        let donor_kind = k.threads.threads[idx].wait.kind
+        let donor_addr = k.threads.threads[idx].wait.address
+        if donor_phase != .Blocked
+            || donor_kind != .Lock
+            || donor_addr == 0u64
+            || donor_prio >= highest
+        {
+            continue
+        }
+        let handle = match lock_owners.lookup(donor_addr) {
+            .Some(h) => h
+            .None => {
+                let word = k.words.read_u32(donor_addr)?
+                let h = word & ~WAITERS_BIT
+                lock_owners.insert(donor_addr, h)
+                h
+            }
+        }
+        let .Some(best) = owners.lookup(handle) else {
+            continue
+        }
+        if donor_prio < best {
+            let old_idx = best.to_u64()
+            let new_idx = donor_prio.to_u64()
+            counts[old_idx] -= 1u64
+            if counts[old_idx] == 0u64 {
+                active.clear(best)
+            }
+            counts[new_idx] += 1u64
+            active.set(donor_prio)
+            owners.insert(handle, donor_prio)
+            highest = active.lowest() ?? 0u8
+        }
+    }
+
+    // No transitive donation and no persistent cache: native guest lock stores
+    // may change ownership before the next scheduling operation.
+    Priorities { values, owners }
+}

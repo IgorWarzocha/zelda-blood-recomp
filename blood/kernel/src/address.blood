@@ -1,0 +1,190 @@
+namespace kernel
+
+// Address-arbiter SVCs:
+// - WaitForAddress (0x34): IfLessThan (0), IfLessThanDecrement (1), IfEqual (2), IfEqual64 (3)
+// - SignalToAddress (0x35): Wake (0), IncrementIfEqual (1), ModifyByWaiters (2)
+// Mirrors `kernel/src/address.rs`.
+
+/// `WaitForAddress` arbitration type argument.
+@derive(Copy, Eq, Hash, Show)
+pub enum AddressWait {
+    IfLessThan
+    IfLessThanDecrement
+    IfEqual
+    IfEqual64
+}
+
+pub fn AddressWait.raw(w: AddressWait) -> i32 {
+    match w {
+        .IfLessThan => 0i32
+        .IfLessThanDecrement => 1i32
+        .IfEqual => 2i32
+        .IfEqual64 => 3i32
+    }
+}
+
+/// `SignalToAddress` signal type argument.
+@derive(Copy, Eq, Hash, Show)
+pub enum AddressSignal {
+    Wake
+    IncrementIfEqual
+    ModifyByWaiters
+}
+
+pub fn AddressSignal.raw(s: AddressSignal) -> i32 {
+    match s {
+        .Wake => 0i32
+        .IncrementIfEqual => 1i32
+        .ModifyByWaiters => 2i32
+    }
+}
+
+pub fn Kernel.svc_address(
+    mut k: Kernel,
+    id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    if imm == 0x34u32 {
+        k.wait_address(id, mut regs)?
+    } else {
+        k.signal_address(mut regs)?
+    }
+}
+
+priv fn Kernel.wait_address(
+    mut k: Kernel,
+    id: ThreadId,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let addr = regs.x[0]
+    let kind = regs.x[1].to_u32().cast_signed()
+    let value = regs.x[2].to_u32().cast_signed()
+    let align_mask: u64 = if kind == 3i32 { 7u64 } else { 3u64 }
+    if (addr & align_mask) != 0u64 {
+        regs.x[0] = KernelResult.InvalidAddress.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    if kind < 0i32 || kind > 3i32 {
+        regs.x[0] = KernelResult.InvalidEnum.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    if kind == 3i32 && (addr > std.u64.MAX - 8u64 || !k.words.readable(addr, 8u64)) {
+        regs.x[0] = KernelResult.InvalidStateMem.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    if !k.address_matches(addr, kind, value, regs.x[2])? {
+        regs.x[0] = KernelResult.BadState.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].wait.address = addr
+    k.threads.threads[idx].wait.object = addr
+    match k.begin_wait(id, .Address, regs.x[3].cast_signed())? {
+        .TimedOut => {
+            regs.x[0] = KernelResult.Timeout.code().to_u64()
+            .Done { handled: .Kernel }
+        }
+        .Parked => .Parked
+    }
+}
+
+priv fn Kernel.address_matches(
+    mut k: Kernel,
+    addr: u64,
+    kind: i32,
+    value: i32,
+    raw: u64
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    if kind == 3i32 {
+        return k.words.read_u64(addr)? == raw
+    }
+    let word = k.words.read_u32(addr)?
+    let ok = if kind == 2i32 {
+        word.cast_signed() == value
+    } else {
+        word.cast_signed() < value
+    }
+    if ok && kind == 1i32 {
+        loop {
+            let next = word.wrapping_sub(1u32)
+            if k.words.cas_u32(addr, mut word, next)? {
+                break
+            }
+            if word.cast_signed() >= value {
+                ok = false
+                break
+            }
+        }
+    }
+    ok
+}
+
+priv fn Kernel.signal_address(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let addr = regs.x[0]
+    let kind = regs.x[1].to_u32().cast_signed()
+    let value = regs.x[2].to_u32().cast_signed()
+    let count = regs.x[3].to_u32().cast_signed()
+    if kind < 0i32 || kind > 2i32 {
+        regs.x[0] = KernelResult.InvalidEnum.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let waiting = k.address_waiters.len(addr)
+    let failed = false
+    if kind != 0i32 {
+        let next = signal_value(kind, value, count, waiting)
+        let expected = value.cast_unsigned()
+        failed = !k.words.cas_u32(addr, mut expected, next.cast_unsigned())?
+    }
+    if !failed && waiting != 0u64 {
+        let bucket = k.address_waiters.ids(addr)
+        if waiting == 1u64 {
+            k.wake(bucket[0], 0u32)?
+        } else if count == 1i32 {
+            if k.best_of(bucket.view_of())? is .Some(wid) {
+                k.wake(wid, 0u32)?
+            }
+        } else {
+            let candidates = k.ordered_waiters(bucket.view_of())?
+            let limit: u64 = if count <= 0i32 {
+                waiting
+            } else {
+                let c = count.to_u64()
+                if c < candidates.len() { c } else { candidates.len() }
+            }
+            for i in 0..limit {
+                k.wake(candidates[i].2, 0u32)?
+            }
+        }
+    }
+    regs.x[0] = if failed {
+        KernelResult.BadState.code().to_u64()
+    } else {
+        0u64
+    }
+    .Done { handled: .Kernel }
+}
+
+@overflow(wrap)
+priv fn signal_value(kind: i32, value: i32, count: i32, waiting: u64) -> i32 {
+    if kind != 2i32 {
+        return value + 1i32
+    }
+    if count <= 0i32 {
+        return if waiting > 0u64 {
+            value - 1i32
+        } else {
+            value + 1i32
+        }
+    }
+    if waiting == 0u64 {
+        value + 1i32
+    } else if waiting <= count.to_u64() {
+        value - 1i32
+    } else {
+        value
+    }
+}

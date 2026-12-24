@@ -1,0 +1,201 @@
+namespace kernel
+
+// Kernel events (manual-reset HOS events and optional auto-reset events).
+// Signalling wakes only waiters referencing that readable object.
+// Mirrors `kernel/src/event.rs`.
+
+@derive(Copy, Eq, Show)
+pub struct EventRec {
+    pub signaled: bool
+    pub refs: u32
+    pub auto_reset: bool
+}
+
+pub fn Kernel.svc_event(
+    mut k: Kernel,
+    imm: u32,
+    mut regs: Registers
+) -> Exec fails { KernelError } {
+    if imm == 0x45u32 {
+        return k.create_event(mut regs)?
+    }
+    let handle = Handle.from_raw(regs.x[0].to_u32())
+    let result = KernelResult.Ok.code()
+    let ev = k.event_for(imm, handle)
+    match ev {
+        .None => {
+            let is_thread = imm == 0x17u32 && k.thread_id(handle).is_some()
+            result = if is_thread {
+                KernelResult.BadState.code()
+            } else {
+                KernelResult.BadHandle.code()
+            }
+        }
+        .Some(id) => {
+            let was_signaled = k.event_signaled(id)
+            if imm == 0x11u32 {
+                k.set_event_signaled(id, true)
+                if !was_signaled {
+                    k.wake_sync_object(.Event { id, end: .Readable })?
+                }
+            } else if imm == 0x17u32 && !was_signaled {
+                result = KernelResult.BadState.code()
+            } else {
+                k.set_event_signaled(id, false)
+            }
+        }
+    }
+    regs.x[0] = result.to_u64()
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.create_event(mut k: Kernel, mut regs: Registers) -> Exec fails { KernelError } {
+    let id = k.alloc_event(2u32, false)
+    let writable = k.handles.insert(.Event { id, end: .Writable })?
+    let readable = k.handles.insert(.Event { id, end: .Readable })?
+    regs.x[0] = 0u64
+    regs.x[1] = writable.raw().to_u64()
+    regs.x[2] = readable.raw().to_u64()
+    .Done { handled: .Kernel }
+}
+
+/// A readable event that is already signaled. IPC replies hand this to the guest.
+pub fn Kernel.signaled_readable(mut k: Kernel) -> u32 fails { KernelError } {
+    k.readable_event(true)?
+}
+
+/// A readable manual-reset event.
+pub fn Kernel.readable_event(mut k: Kernel, signaled: bool) -> u32 fails { KernelError } {
+    let id = k.alloc_event(1u32, false)
+    if signaled {
+        k.set_event_signaled(id, true)
+    }
+    let handle = k.handles.insert(.Event { id, end: .Readable })?
+    handle.raw()
+}
+
+/// Creates a writable/readable auto-reset event pair. When a `WaitSynchronization`
+/// satisfies on this event, its signal bit clears automatically.
+pub fn Kernel.create_auto_reset_event(mut k: Kernel, signaled: bool) -> (Handle, Handle) fails { KernelError } {
+    let id = k.alloc_event(2u32, true)
+    if signaled {
+        k.set_event_signaled(id, true)
+    }
+    let writable = k.handles.insert(.Event { id, end: .Writable })?
+    let readable = k.handles.insert(.Event { id, end: .Readable })?
+    (writable, readable)
+}
+
+/// Gives the guest a distinct readable reference while the service retains its own handle.
+pub fn Kernel.copy_readable_event(mut k: Kernel, id: EventId) -> u32 fails { KernelError } {
+    let .Some(rec) = k.events.lookup(id) else {
+        fail KernelError.guest(.BadHandle)
+    }
+    let refs = try {
+        std.u32.checked_add(rec.refs, 1u32)?
+    } catch {
+        std.Overflow { .. } => fail KernelError.guest(.OutOfResource)
+    }
+    let handle = k.handles.insert(.Event { id, end: .Readable })?
+    k.events.insert(id, EventRec {
+        signaled: rec.signaled
+        refs
+        auto_reset: rec.auto_reset
+    })
+    handle.raw()
+}
+
+/// Wakes guest waiters when a host producer completes work.
+pub fn Kernel.signal_event(mut k: Kernel, id: EventId) -> () fails { KernelError } {
+    let .Some(rec) = k.events.lookup(id) else {
+        fail KernelError.guest(.BadHandle)
+    }
+    if rec.signaled {
+        return
+    }
+    k.events.insert(id, EventRec {
+        signaled: true
+        refs: rec.refs
+        auto_reset: rec.auto_reset
+    })
+    k.wake_sync_object(.Event { id, end: .Readable })?
+}
+
+/// Clears an event's signal flag directly.
+pub fn Kernel.clear_event(mut k: Kernel, id: EventId) -> () fails { KernelError } {
+    let .Some(rec) = k.events.lookup(id) else {
+        fail KernelError.guest(.BadHandle)
+    }
+    k.events.insert(id, EventRec {
+        signaled: false
+        refs: rec.refs
+        auto_reset: rec.auto_reset
+    })
+}
+
+pub fn Kernel.alloc_event(mut k: Kernel, refs: u32, auto_reset: bool) -> EventId {
+    let id = EventId.from_raw(k.next_event)
+    k.next_event += 1u64
+    k.events.insert(id, EventRec {
+        signaled: false
+        refs
+        auto_reset
+    })
+    id
+}
+
+priv fn Kernel.event_for(k: Kernel, imm: u32, handle: Handle) -> Option<EventId> {
+    let .Some(object) = k.handles.find(handle) else {
+        return .None
+    }
+    match (imm, object) {
+        (0x11u32, .Event { id, end: .Writable }) => .Some(id)
+        (0x17u32, .Event { id, end: .Readable }) => .Some(id)
+        (0x12u32, .Event { id, .. }) => .Some(id)
+        _ => .None
+    }
+}
+
+priv fn Kernel.set_event_signaled(mut k: Kernel, id: EventId, signaled: bool) {
+    if k.events.lookup(id) is .Some(rec) {
+        k.events.insert(id, EventRec {
+            signaled
+            refs: rec.refs
+            auto_reset: rec.auto_reset
+        })
+    }
+}
+
+pub fn Kernel.event_signaled(k: Kernel, id: EventId) -> bool {
+    match k.events.lookup(id) {
+        .Some(rec) => rec.signaled
+        .None => false
+    }
+}
+
+pub fn Kernel.consume_event_if_auto_reset(mut k: Kernel, id: EventId) {
+    if k.events.lookup(id) is .Some(rec) {
+        if rec.auto_reset && rec.signaled {
+            k.events.insert(id, EventRec {
+                signaled: false
+                refs: rec.refs
+                auto_reset: true
+            })
+        }
+    }
+}
+
+pub fn Kernel.decref_event(mut k: Kernel, id: EventId) {
+    if k.events.lookup(id) is .Some(rec) {
+        let next_refs = rec.refs.saturating_sub(1u32)
+        if next_refs == 0u32 {
+            let _ = k.events.remove(id)
+        } else {
+            k.events.insert(id, EventRec {
+                signaled: rec.signaled
+                refs: next_refs
+                auto_reset: rec.auto_reset
+            })
+        }
+    }
+}

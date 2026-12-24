@@ -1,0 +1,304 @@
+namespace kernel
+
+// SVC entry cases from `svc.c` that are not core scheduler primitives:
+// - Memory SVC routing + main-stack overlap rejection + direct memory SVC helper
+// - IPC SVC routing
+// - ExitProcess (0x07), Break (0x26), OutputDebugString (0x27), GetInfo (0x29)
+// Mirrors `kernel/src/hostsvc.rs`.
+
+priv const PROGRAM_ID: u64 = 0x0400_4860_24de_c000u64
+priv const SYSTEM_RESOURCE_BUDGET: u64 = 32u64 << 20
+
+pub fn Kernel.debug_text_count(k: Kernel) -> u64 {
+    k.debug_text.len()
+}
+
+pub fn Kernel.take_debug_text(mut k: Kernel) -> Vec<Vec<u8>> {
+    let out = Vec.with_capacity<Vec<u8>>(k.debug_text.len())
+    for msg in k.debug_text {
+        let copy = Vec.with_capacity<u8>(msg.len())
+        for b in msg {
+            copy.push(b)
+        }
+        out.push(copy)
+    }
+    k.debug_text.clear()
+    out
+}
+
+pub fn Kernel.last_break(k: Kernel) -> Option<(u64, u32)> {
+    k.last_break
+}
+
+pub fn Kernel.svc_host(
+    mut k: Kernel,
+    _id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    if imm == 0x04u32 && k.overlaps_main(regs.x[0], regs.x[2]) {
+        regs.x[0] = KernelResult.InvalidStateMem.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    match imm {
+        0x01u32 | 0x02u32 | 0x03u32 | 0x04u32 | 0x05u32 | 0x06u32 | 0x2Cu32 | 0x2Du32 => {
+            .Done { handled: .Routed { owner: .Memory } }
+        }
+        0x15u32 | 0x1Fu32 | 0x21u32 | 0x22u32 => {
+            .Done { handled: .Routed { owner: .Ipc } }
+        }
+        0x26u32 => k.guest_break(mut regs)?
+        0x27u32 => k.debug_string(mut regs)?
+        0x29u32 => k.get_info(mut regs)?
+        0x07u32 => k.exit_process()
+        _ => fail KernelError.fatal(.Svc { imm })
+    }
+}
+
+/// Executes a routed Memory SVC (`0x01..=0x06`, `0x2C`, `0x2D`) directly against the
+/// kernel's shared `memory.AddressSpace`, applying main-stack adjustments on `QueryMemory`
+/// and `MapMemory`.
+pub fn Kernel.dispatch_memory_svc(
+    mut k: Kernel,
+    imm: u32,
+    mut regs: Registers
+) -> () needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    match imm {
+        0x01u32 => {
+            // SetHeapSize(size = x1) -> (result = x0, base = x1)
+            let size = regs.x[1]
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.GuestAddr, memory.Error>>(k.words.space) { mut sp =>
+                try sp.set_heap_size(size)
+            }
+            match res {
+                .Ok(base) => {
+                    regs.x[0] = 0u64
+                    regs.x[1] = base.get()
+                }
+                .Err(.HeapSize { result }) => {
+                    regs.x[0] = result.get().to_u64()
+                }
+                .Err(source) => {
+                    fail KernelError.fatal(.MemoryAllocation { size, align: memory.PAGE_SIZE, source })
+                }
+            }
+        }
+        0x02u32 => {
+            // SetMemoryPermission(addr = x0, size = x1, perm = x2)
+            let addr = memory.GuestAddr.new(regs.x[0])
+            let size = regs.x[1]
+            let perm = memory.Permission.from_raw(regs.x[2].to_u32())
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.SvcResult, memory.Error>>(k.words.space) { mut sp =>
+                try sp.set_permission(addr, size, perm)
+            }
+            match res {
+                .Ok(code) => regs.x[0] = code.get().to_u64()
+                .Err(_) => fail KernelError.fatal(.Memory { addr: regs.x[0], size, write: true })
+            }
+        }
+        0x03u32 => {
+            // SetMemoryAttribute(addr = x0, size = x1, mask = x2, attr = x3)
+            let addr = memory.GuestAddr.new(regs.x[0])
+            let size = regs.x[1]
+            let mask = memory.MemoryAttr.new(regs.x[2].to_u32())
+            let attr = memory.MemoryAttr.new(regs.x[3].to_u32())
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.SvcResult, memory.Error>>(k.words.space) { mut sp =>
+                try sp.set_attribute(addr, size, mask, attr)
+            }
+            match res {
+                .Ok(code) => regs.x[0] = code.get().to_u64()
+                .Err(_) => fail KernelError.fatal(.Memory { addr: regs.x[0], size, write: true })
+            }
+        }
+        0x04u32 => {
+            // MapMemory(dst = x0, src = x1, size = x2)
+            if k.overlaps_main(regs.x[0], regs.x[2]) {
+                regs.x[0] = KernelResult.InvalidStateMem.code().to_u64()
+                return
+            }
+            let dst = memory.GuestAddr.new(regs.x[0])
+            let src = memory.GuestAddr.new(regs.x[1])
+            let size = regs.x[2]
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.SvcResult, memory.Error>>(k.words.space) { mut sp =>
+                try sp.map(dst, src, size)
+            }
+            match res {
+                .Ok(code) => regs.x[0] = code.get().to_u64()
+                .Err(_) => fail KernelError.fatal(.Memory { addr: regs.x[0], size, write: true })
+            }
+        }
+        0x05u32 => {
+            // UnmapMemory(dst = x0, src = x1, size = x2)
+            let dst = memory.GuestAddr.new(regs.x[0])
+            let src = memory.GuestAddr.new(regs.x[1])
+            let size = regs.x[2]
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.SvcResult, memory.Error>>(k.words.space) { mut sp =>
+                try sp.unmap(dst, src, size)
+            }
+            match res {
+                .Ok(code) => regs.x[0] = code.get().to_u64()
+                .Err(_) => fail KernelError.fatal(.Memory { addr: regs.x[0], size, write: true })
+            }
+        }
+        0x06u32 => {
+            // QueryMemory(out_info_ptr = x0, page_info_out = x1, addr = x2) -> (result = x0, page_info = x1)
+            let out_ptr = regs.x[0]
+            let query_addr = regs.x[2]
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.MemoryInfo, memory.Error>>(k.words.space) { sp =>
+                try sp.query(memory.GuestAddr.new(query_addr))
+            }
+            let info = match res {
+                .Ok(mi) => mi
+                .Err(_) => fail KernelError.fatal(.Memory { addr: query_addr, size: 0u64, write: false })
+            }
+            let view = k.finish_query(query_addr, QueryView {
+                base: info.base.get()
+                size: info.size
+                state: info.state.raw()
+                perm: info.perm.raw()
+            })
+            // Horizon MemoryInfo layout (40 bytes): base(u64), size(u64), state(u32), attr(u32), perm(u32), ipc(u32), device(u32), pad(u32)
+            let buf = std.bytes.Bytes.with_capacity(40u64)
+            buf.push_u64_le(view.base)
+            buf.push_u64_le(view.size)
+            buf.push_u32_le(view.state)
+            buf.push_u32_le(info.attr.get())
+            buf.push_u32_le(view.perm)
+            buf.push_u32_le(info.ipc)
+            buf.push_u32_le(info.device)
+            buf.push_u32_le(0u32)
+            k.words.write_bytes(out_ptr, buf.view_of())?
+            regs.x[0] = 0u64
+            regs.x[1] = 0u64
+        }
+        0x2Cu32 => {
+            // MapPhysicalMemory(addr = x0, size = x1)
+            let addr = memory.GuestAddr.new(regs.x[0])
+            let size = regs.x[1]
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.SvcResult, memory.Error>>(k.words.space) { mut sp =>
+                try sp.map_physical(addr, size)
+            }
+            match res {
+                .Ok(code) => regs.x[0] = code.get().to_u64()
+                .Err(_) => fail KernelError.fatal(.Memory { addr: regs.x[0], size, write: true })
+            }
+        }
+        0x2Du32 => {
+            // UnmapPhysicalMemory(addr = x0, size = x1)
+            let addr = memory.GuestAddr.new(regs.x[0])
+            let size = regs.x[1]
+            let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<memory.SvcResult, memory.Error>>(k.words.space) { mut sp =>
+                try sp.unmap_physical(addr, size)
+            }
+            match res {
+                .Ok(code) => regs.x[0] = code.get().to_u64()
+                .Err(_) => fail KernelError.fatal(.Memory { addr: regs.x[0], size, write: true })
+            }
+        }
+        _ => fail KernelError.fatal(.Svc { imm })
+    }
+}
+
+priv fn Kernel.guest_break(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    // Break's payload is diagnostic, not an obligatory guest-memory load.
+    let result: Option<u32> = if regs.x[1] != 0u64 && regs.x[2] >= 4u64 {
+        match try k.words.read_u32(regs.x[1]) {
+            .Ok(v) => .Some(v)
+            .Err(_) => .None
+        }
+    } else {
+        .None
+    }
+    k.last_break = .Some((regs.x[0], result ?? 0u32))
+    if (regs.x[0] & 0x8000_0000u64) != 0u64 {
+        regs.x[0] = 0u64
+        return .Done { handled: .Entry }
+    }
+    fail KernelError.fatal(.GuestBreak {
+        reason: regs.x[0]
+        info: regs.x[1]
+        size: regs.x[2]
+        result
+        lr: regs.x[30]
+    })
+}
+
+priv fn Kernel.debug_string(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    if regs.x[1] > 65536u64 {
+        fail KernelError.fatal(.Svc { imm: 0x27u32 })
+    }
+    if regs.x[1] > 0u64 {
+        let msg = k.words.read_bytes(regs.x[0], regs.x[1])?
+        k.debug_text.push(msg)
+    }
+    regs.x[0] = 0u64
+    .Done { handled: .Entry }
+}
+
+priv fn Kernel.exit_process(mut k: Kernel) -> Exec {
+    k.stop_native_returns(0u32)
+    .Stop { stop: .Process { code: 0u32 } }
+}
+
+priv fn Kernel.get_info(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    let id = regs.x[1].to_u32()
+    let value: Option<u64> = if id == 20u32 {
+        .Some(k.exception_page()?)
+    } else {
+        match k.words.info(id)? {
+            .Some(v) => .Some(v)
+            .None => k.info_value(id)
+        }
+    }
+    let .Some(val) = value else {
+        fail KernelError.fatal(.Svc { imm: 0x29u32 })
+    }
+    regs.x[0] = 0u64
+    regs.x[1] = val
+    .Done { handled: .Entry }
+}
+
+priv fn Kernel.info_value(mut k: Kernel, id: u32) -> Option<u64> {
+    let value: u64 = match id {
+        0u32 => CORE_MASK
+        1u32 => PRIORITY_MASK
+        8u32 | 10u32 | 29u32 | 30u32 | 31u32 | 32u32 => 0u64
+        11u32 => k.entropy_word()
+        16u32 => SYSTEM_RESOURCE_BUDGET
+        18u32 => PROGRAM_ID
+        23u32 => 1u64
+        28u32 => 0u64
+        33u32 => 0x1000u64
+        _ => return .None
+    }
+    .Some(value)
+}
+
+@overflow(wrap)
+priv fn Kernel.entropy_word(mut k: Kernel) -> u64 {
+    k.entropy = k.entropy + 0x9E37_79B9_7F4A_7C15u64
+    let mixed = k.entropy
+    mixed = (mixed ^ (mixed >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    mixed = (mixed ^ (mixed >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    mixed ^ (mixed >> 31u64)
+}
+
+priv fn Kernel.exception_page(
+    mut k: Kernel
+) -> u64 needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    if k.exception_page is .Some(page) {
+        return page
+    }
+    let page = k.kalloc(0x1000u64, 0x1000u64)?
+    k.exception_page = .Some(page)
+    page
+}

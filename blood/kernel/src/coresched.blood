@@ -1,0 +1,416 @@
+namespace kernel
+
+// Virtual cores (0..CORE_COUNT) and cooperative core acquisition, release,
+// handoff, migration, host-away suspension, and spin-loop handoff.
+// Mirrors `kernel/src/core.rs` and `kernel/src/coresched.rs`.
+
+priv const SPIN_GAP_NS: u64 = 20000
+priv const SPIN_HANDOFF_NS: u64 = 50000
+
+/// `SetThreadCoreMask` ideal-core argument.
+@derive(Copy, Eq, Hash, Show)
+pub enum IdealCoreArg {
+    /// Non-negative ideal core, stored as given.
+    Index { core: u32 }
+    /// `-1` (`IdealCoreDontCare`). The kernel stores core 0.
+    ProcessDefault
+    /// `-2` (`IdealCoreUseProcessValue`). Ideal becomes core 0 and affinity is core 0 alone.
+    ProcessIdeal
+    /// `-3` (`IdealCoreNoUpdate`) and any other negative. Ideal core stays unchanged.
+    Keep
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct CoreMaskUpdate {
+    pub ideal: IdealCoreArg
+    /// Guest affinity. Zero keeps the current mask.
+    pub affinity: u64
+}
+
+pub fn CoreMaskUpdate.from_guest(ideal: i32, affinity: u64) -> CoreMaskUpdate {
+    let arg: IdealCoreArg = if ideal >= 0i32 {
+        .Index { core: ideal.cast_unsigned() }
+    } else if ideal == -1i32 {
+        .ProcessDefault
+    } else if ideal == -2i32 {
+        .ProcessIdeal
+    } else {
+        .Keep
+    }
+    CoreMaskUpdate { ideal: arg, affinity }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct CoreStats {
+    pub held_now: u64
+    pub held_max: u32
+}
+
+priv fn vec_insert_tid(mut v: Vec<ThreadId>, at: u64, id: ThreadId) {
+    v.push(id)
+    let cur = v.len() - 1u64
+    while cur > at {
+        v.swap(cur, cur - 1u64)
+        cur -= 1u64
+    }
+}
+
+priv fn vec_remove_tid(mut v: Vec<ThreadId>, target: ThreadId) -> bool {
+    let before = v.len()
+    v.retain { id => id != target }
+    v.len() != before
+}
+
+/// Owners of virtual cores 0..5, plus threads waiting for a core.
+/// Linear because it owns the shared `waiting_mask` atomic.
+pub linear struct VirtualCores {
+    pub owners: [Option<ThreadId>; 6]
+    /// Core-wait order (`cseq`).
+    pub wait: Vec<ThreadId>
+    priv eligible: Vec<Vec<ThreadId>>
+    priv waiting_mask: std.sync.Shared<std.sync.Atomic<u64>>
+    pub held_max: u32
+}
+
+pub fn VirtualCores.new() -> VirtualCores {
+    let eligible = Vec.with_capacity<Vec<ThreadId>>(CORE_COUNT)
+    for _ in 0..CORE_COUNT {
+        eligible.push([])
+    }
+    VirtualCores {
+        owners: [.None; 6]
+        wait: []
+        eligible
+        waiting_mask: std.sync.Shared.new_atomic<u64>(0u64)
+        held_max: 0u32
+    }
+}
+
+pub fn VirtualCores.close(move vc: VirtualCores) {
+    let VirtualCores { waiting_mask, .. } = move vc
+    std.sync.Shared.release_atomic(move waiting_mask)
+}
+
+pub fn VirtualCores.waiting_mask_shared(vc: VirtualCores) -> std.sync.Shared<std.sync.Atomic<u64>> {
+    std.sync.Shared.share(vc.waiting_mask)
+}
+
+pub fn VirtualCores.stats(vc: VirtualCores) -> CoreStats {
+    let held: u64 = 0u64
+    for i in 0..CORE_COUNT {
+        if vc.owners[i].is_some() {
+            held += 1u64
+        }
+    }
+    CoreStats { held_now: held, held_max: vc.held_max }
+}
+
+pub fn VirtualCores.assign(mut vc: VirtualCores, core: CoreId, thread: ThreadId) {
+    vc.owners[core.index().to_u64()] = .Some(thread)
+    let held: u32 = 0u32
+    for i in 0..CORE_COUNT {
+        if vc.owners[i].is_some() {
+            held += 1u32
+        }
+    }
+    if held > vc.held_max {
+        vc.held_max = held
+    }
+}
+
+pub fn VirtualCores.clear(mut vc: VirtualCores, core: CoreId) {
+    vc.owners[core.index().to_u64()] = .None
+}
+
+/// Free core: the ideal core when allowed and idle, else the lowest idle allowed core.
+pub fn VirtualCores.find_free(vc: VirtualCores, ideal: i32, affinity: AffinityMask) -> Option<CoreId> {
+    if ideal >= 0i32 && ideal.to_u64() < CORE_COUNT {
+        let idx = ideal.to_u64()
+        let core = CoreId { value: ideal.to_u8() }
+        if affinity.allows(core) && vc.owners[idx].is_none() {
+            return .Some(core)
+        }
+    }
+    for i in 0..CORE_COUNT {
+        let core = CoreId { value: i.to_u8() }
+        if affinity.allows(core) && vc.owners[i].is_none() {
+            return .Some(core)
+        }
+    }
+    .None
+}
+
+pub fn VirtualCores.eligible(vc: VirtualCores, core: CoreId) -> Vec<ThreadId> {
+    let idx = core.index().to_u64()
+    let out = Vec.with_capacity<ThreadId>(vc.eligible[idx].len())
+    for id in vc.eligible[idx] {
+        out.push(id)
+    }
+    out
+}
+
+pub fn VirtualCores.enqueue(mut vc: VirtualCores, thread: ThreadId, mask: AffinityMask) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(vc.waiting_mask) { a =>
+        let _ = a.fetch_or(mask.bits(), .Release)
+    }
+    vec_insert_tid(mut vc.wait, 0u64, thread)
+    for i in 0..CORE_COUNT {
+        if (mask.bits() & (1u64 << i)) != 0u64 {
+            vec_insert_tid(mut vc.eligible[i], 0u64, thread)
+        }
+    }
+}
+
+/// An affinity change does not re-enqueue a waiter or change its `core_seq`.
+pub fn VirtualCores.reindex(mut vc: VirtualCores, thread: ThreadId, old_mask: AffinityMask, new_mask: AffinityMask) {
+    if old_mask == new_mask || !vc.wait.contains(thread) {
+        return
+    }
+    for i in 0..CORE_COUNT {
+        let bit = 1u64 << i
+        if ((old_mask.bits() ^ new_mask.bits()) & bit) == 0u64 {
+            continue
+        }
+        if (new_mask.bits() & bit) == 0u64 {
+            let _ = vec_remove_tid(mut vc.eligible[i], thread)
+        } else {
+            let at: u64 = 0u64
+            for wid in vc.wait {
+                if wid == thread {
+                    break
+                }
+                if vc.eligible[i].contains(wid) {
+                    at += 1u64
+                }
+            }
+            vec_insert_tid(mut vc.eligible[i], at, thread)
+        }
+    }
+    vc.publish_waiters()
+}
+
+pub fn VirtualCores.dequeue(mut vc: VirtualCores, thread: ThreadId) {
+    if vec_remove_tid(mut vc.wait, thread) {
+        for i in 0..CORE_COUNT {
+            let _ = vec_remove_tid(mut vc.eligible[i], thread)
+        }
+        vc.publish_waiters()
+    }
+}
+
+priv fn VirtualCores.publish_waiters(vc: VirtualCores) {
+    let mask: u64 = 0u64
+    for i in 0..CORE_COUNT {
+        if !vc.eligible[i].is_empty() {
+            mask = mask | (1u64 << i)
+        }
+    }
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(vc.waiting_mask) { a =>
+        a.store(mask, .Release)
+    }
+}
+
+// ============================================================================
+// Virtual-core scheduler transitions on `Kernel` (`coresched.rs`)
+// ============================================================================
+
+pub fn Kernel.bump_seq(mut k: Kernel) -> u64 {
+    k.seq += 1u64
+    k.seq
+}
+
+pub fn Kernel.mark_running(mut k: Kernel, id: ThreadId) -> () fails { KernelError } {
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].phase != .Running {
+        k.native_wake(id)
+    }
+    k.cores.dequeue(id)
+    k.threads.threads[idx].phase = .Running
+    k.threads.threads[idx].sched = .Run
+    k.progress.remove(id)
+}
+
+pub fn Kernel.core_put(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    k.revoke_native_owner(id)
+    k.revoke_native_return(id)
+    let idx = k.thread_index(id)?
+    let .Some(core) = k.threads.threads[idx].current_core else {
+        return
+    }
+    k.threads.threads[idx].current_core = .None
+    k.threads.threads[idx].prefix.preempt = 0i32
+    k.cores.clear(core)
+    k.core_grant(core)?
+}
+
+pub fn Kernel.core_grant(
+    mut k: Kernel,
+    core: CoreId
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    let candidates = k.cores.eligible(core)
+    if candidates.is_empty() {
+        return
+    }
+    let chosen = if candidates.len() == 1u64 {
+        candidates[0]
+    } else {
+        let prios = k.priorities(candidates.view_of())?
+        let has_best = false
+        let best_prio: u8 = 255u8
+        let best_seq: u64 = 0u64
+        let best_id = candidates[0]
+        for cid in candidates {
+            let prio = prios.get(cid)?
+            let cidx = k.thread_index(cid)?
+            let seq = k.threads.threads[cidx].core_seq
+            let win = if !has_best {
+                true
+            } else {
+                prio < best_prio || (prio == best_prio && seq < best_seq)
+            }
+            if win {
+                has_best = true
+                best_prio = prio
+                best_seq = seq
+                best_id = cid
+            }
+        }
+        best_id
+    }
+    k.native_wake(chosen)
+    k.cores.dequeue(chosen)
+    k.cores.assign(core, chosen)
+    let widx = k.thread_index(chosen)?
+    k.threads.threads[widx].current_core = .Some(core)
+    k.refresh_progress(chosen)
+}
+
+/// Returns `true` when the thread may run immediately; queued waiters stay queued until `core_grant`.
+pub fn Kernel.core_take(
+    mut k: Kernel,
+    id: ThreadId
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].current_core.is_some() {
+        k.mark_running(id)?
+        return true
+    }
+    if k.threads.threads[idx].phase == .CoreWait {
+        return false
+    }
+    let affinity = k.threads.threads[idx].affinity
+    if (affinity.bits() & CORE_MASK) == 0u64 {
+        fail KernelError.fatal(.EmptyCoreMask)
+    }
+    let ideal = k.threads.threads[idx].ideal_core
+    if k.cores.find_free(ideal, affinity) is .Some(core) {
+        k.cores.assign(core, id)
+        k.threads.threads[idx].current_core = .Some(core)
+        k.mark_running(id)?
+        return true
+    }
+    k.enqueue_core_wait(id)?
+    false
+}
+
+/// Parks the thread in `Phase.CoreWait` without seizing a free core.
+pub fn Kernel.enqueue_core_wait(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo } fails { KernelError } {
+    let seq = k.bump_seq()
+    let idx = k.thread_index(id)?
+    k.threads.threads[idx].phase = .CoreWait
+    k.threads.threads[idx].sched = .Core
+    k.threads.threads[idx].current_core = .None
+    k.threads.threads[idx].core_seq = seq
+    k.threads.threads[idx].target = .None
+    k.threads.threads[idx].prefix.preempt = 0i32
+    let affinity = k.threads.threads[idx].affinity
+    k.cores.enqueue(id, affinity)
+    k.refresh_progress(id)
+    k.core_kick()?
+}
+
+/// Releases the virtual core around a blocking host call (suspend from cores).
+pub fn Kernel.core_away(
+    mut k: Kernel,
+    id: ThreadId
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].current_core.is_none() {
+        return false
+    }
+    k.core_put(id)?
+    let idx2 = k.thread_index(id)?
+    k.threads.threads[idx2].phase = .HostAway
+    k.threads.threads[idx2].sched = .Host
+    k.progress.remove(id)
+    true
+}
+
+/// Resumes a thread previously suspended via `core_away`.
+pub fn Kernel.core_back(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo, platform.OsMem } fails { KernelError } {
+    let idx = k.thread_index(id)?
+    if k.threads.threads[idx].phase != .HostAway {
+        return
+    }
+    k.threads.threads[idx].phase = .NeedsCore
+    k.refresh_progress(id)
+    let _ = k.core_take(id)?
+    k.settle()?
+}
+
+/// Explicit thread suspend/resume helpers layered over `core_away`/`core_back`.
+pub fn Kernel.suspend_thread(
+    mut k: Kernel,
+    id: ThreadId
+) -> bool needs { memory.GuestIo } fails { KernelError } {
+    k.core_away(id)?
+}
+
+pub fn Kernel.resume_thread(
+    mut k: Kernel,
+    id: ThreadId
+) -> () needs { memory.GuestIo, platform.OsMem } fails { KernelError } {
+    k.core_back(id)?
+}
+
+/// One pass of a guest spin loop. Hands the core to any waiter after the threshold.
+pub fn Kernel.spin_gate(
+    mut k: Kernel,
+    id: ThreadId,
+    head: u64
+) -> () needs { memory.GuestIo, platform.OsMem } fails { KernelError } {
+    let now = k.now_ns
+    let idx = k.thread_index(id)?
+    let previous = k.threads.threads[idx].sw_head
+    let last = k.threads.threads[idx].sw_last
+    let started0 = k.threads.threads[idx].sw_t0
+    let core = k.threads.threads[idx].current_core
+    let fresh = head != previous || now.saturating_sub(last) > SPIN_GAP_NS
+    if fresh {
+        k.threads.threads[idx].sw_head = head
+        k.threads.threads[idx].sw_t0 = now
+    }
+    k.threads.threads[idx].sw_last = now
+    let started = if fresh { now } else { started0 }
+    if core.is_none() || now.saturating_sub(started) < SPIN_HANDOFF_NS {
+        return
+    }
+    if k.cores.wait.is_empty() {
+        return
+    }
+    if k.core_away(id)? {
+        k.core_back(id)?
+    }
+    if k.threads.index_of(id) is .Some(idx2) {
+        k.threads.threads[idx2].sw_last = k.now_ns
+    }
+}

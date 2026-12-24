@@ -1,0 +1,168 @@
+namespace kernel
+
+// Thread priority, core mask, thread ID, processor number, and preemption-sync SVCs:
+// - GetThreadPriority (0x0C)
+// - SetThreadPriority (0x0D)
+// - GetThreadCoreMask (0x0E)
+// - SetThreadCoreMask (0x0F)
+// - GetCurrentProcessorNumber (0x10)
+// - GetThreadId (0x25)
+// - SynchronizePreemptionState (0x36)
+// Mirrors `kernel/src/thread_svc.rs`.
+
+pub fn Kernel.svc_thread(
+    mut k: Kernel,
+    id: ThreadId,
+    imm: u32,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    match imm {
+        0x0Cu32 => k.get_priority(mut regs)?
+        0x0Du32 => k.set_priority(mut regs)?
+        0x0Eu32 => k.get_mask(mut regs)?
+        0x0Fu32 => k.set_mask(id, mut regs)?
+        0x10u32 => k.current_core(id, mut regs)?
+        0x25u32 => k.get_thread_id(mut regs)?
+        _ => k.sync_preemption(id, mut regs)?
+    }
+}
+
+priv fn Kernel.get_priority(k: Kernel, mut regs: Registers) -> Exec fails { KernelError } {
+    match k.thread_id(Handle.from_raw(regs.x[1].to_u32())) {
+        .Some(id) => {
+            let idx = k.thread_index(id)?
+            regs.x[0] = 0u64
+            regs.x[1] = k.threads.threads[idx].priority.raw().to_u64()
+        }
+        .None => regs.x[0] = KernelResult.BadHandle.code().to_u64()
+    }
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.set_priority(
+    mut k: Kernel,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let raw = regs.x[1].to_u32()
+    if raw < PRIORITY_MIN.to_u32() || raw > PRIORITY_MAX.to_u32() {
+        regs.x[0] = KernelResult.BadState.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let .Some(id) = k.thread_id(Handle.from_raw(regs.x[0].to_u32())) else {
+        regs.x[0] = KernelResult.BadHandle.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    if Priority.new(raw.to_u8()) is .Some(prio) {
+        let idx = k.thread_index(id)?
+        k.threads.threads[idx].priority = prio
+        k.core_kick()?
+    }
+    regs.x[0] = 0u64
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.get_mask(k: Kernel, mut regs: Registers) -> Exec fails { KernelError } {
+    let .Some(id) = k.thread_id(Handle.from_raw(regs.x[2].to_u32())) else {
+        regs.x[0] = KernelResult.BadHandle.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let idx = k.thread_index(id)?
+    regs.x[0] = 0u64
+    regs.x[1] = k.threads.threads[idx].ideal_core.cast_unsigned().to_u64()
+    regs.x[2] = k.threads.threads[idx].affinity.bits()
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.set_mask(
+    mut k: Kernel,
+    caller: ThreadId,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    let .Some(id) = k.thread_id(Handle.from_raw(regs.x[0].to_u32())) else {
+        regs.x[0] = KernelResult.BadHandle.code().to_u64()
+        return .Done { handled: .Kernel }
+    }
+    let update = CoreMaskUpdate.from_guest(regs.x[1].to_u32().cast_signed(), regs.x[2])
+    let idx = k.thread_index(id)?
+    let before = k.threads.threads[idx].affinity
+    let is_process_ideal = match update.ideal {
+        .Index { core } => {
+            k.threads.threads[idx].ideal_core = core.cast_signed()
+            false
+        }
+        .ProcessDefault => {
+            k.threads.threads[idx].ideal_core = CoreId.main().index().to_i32()
+            false
+        }
+        .ProcessIdeal => {
+            k.threads.threads[idx].ideal_core = CoreId.main().index().to_i32()
+            k.threads.threads[idx].affinity = AffinityMask.single(CoreId.main())
+            true
+        }
+        .Keep => false
+    }
+    if !is_process_ideal && update.affinity != 0u64 {
+        k.threads.threads[idx].affinity = AffinityMask.new(update.affinity)
+    }
+    let after_mask = k.threads.threads[idx].affinity
+    k.cores.reindex(id, before, after_mask)
+
+    let off_core = match k.threads.threads[idx].current_core {
+        .Some(core) => !after_mask.allows(core)
+        .None => false
+    }
+    // Caller migrates immediately; any other owner yields at its own checkpoint.
+    if off_core && id == caller {
+        k.threads.threads[idx].affinity_handoff = false
+        k.core_put(id)?
+        if !k.core_take(id)? {
+            k.park_result(id, 0u32)?
+            return .Parked
+        }
+    } else if off_core {
+        k.revoke_native_owner(id)
+        k.revoke_native_return(id)
+        k.threads.threads[idx].affinity_handoff = true
+        k.native_wake(id)
+    } else if k.threads.threads[idx].affinity_handoff {
+        k.threads.threads[idx].affinity_handoff = false
+    }
+    k.core_kick()?
+    regs.x[0] = 0u64
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.current_core(k: Kernel, id: ThreadId, mut regs: Registers) -> Exec fails { KernelError } {
+    let idx = k.thread_index(id)?
+    let .Some(core) = k.threads.threads[idx].current_core else {
+        fail KernelError.fatal(.NotRunning)
+    }
+    regs.x[0] = core.index().to_u64()
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.get_thread_id(k: Kernel, mut regs: Registers) -> Exec fails { KernelError } {
+    match k.thread_id(Handle.from_raw(regs.x[1].to_u32())) {
+        .Some(id) => {
+            let idx = k.thread_index(id)?
+            regs.x[0] = 0u64
+            regs.x[1] = k.threads.threads[idx].id.raw()
+        }
+        .None => regs.x[0] = KernelResult.BadHandle.code().to_u64()
+    }
+    .Done { handled: .Kernel }
+}
+
+priv fn Kernel.sync_preemption(
+    mut k: Kernel,
+    id: ThreadId,
+    mut regs: Registers
+) -> Exec needs { memory.GuestIo } fails { KernelError } {
+    if !k.ap_sync(id)? {
+        let idx = k.thread_index(id)?
+        k.threads.threads[idx].after = .Finish { finish: Finish.with_x0(0u64) }
+        return .Parked
+    }
+    regs.x[0] = 0u64
+    .Done { handled: .Kernel }
+}
