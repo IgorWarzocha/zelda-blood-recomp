@@ -1,0 +1,442 @@
+namespace vk
+
+// Linear GPU resource wrappers (`DeviceBuffer`, `DeviceImage`, `UploadLease`,
+// `FenceReceipt`) built over `vulkan_sys` linear leases so dropping any resource
+// without explicit physical retirement is a compile-time error.
+
+/// Linear GPU buffer owning both its `vulkan_sys.BufferLease` and its `AllocationLease`.
+/// Must be destroyed via `DeviceBuffer.destroy(move buf, mut alloc)`.
+pub linear struct DeviceBuffer {
+    priv lease: vulkan_sys.BufferLease
+    priv alloc: AllocationLease
+    pub device_raw: u64
+    pub size: u64
+    pub usage: u32
+    pub device_address: u64
+}
+
+pub fn DeviceBuffer.raw(b: DeviceBuffer) -> u64 {
+    b.lease.raw()
+}
+
+pub fn DeviceBuffer.memory_raw(b: DeviceBuffer) -> u64 {
+    b.alloc.memory_raw()
+}
+
+pub fn DeviceBuffer.memory_offset(b: DeviceBuffer) -> u64 {
+    b.alloc.offset
+}
+
+pub fn DeviceBuffer.mapped_ptr(b: DeviceBuffer) -> u64 {
+    b.alloc.mapped_ptr
+}
+
+pub fn DeviceBuffer.is_host_visible(b: DeviceBuffer) -> bool {
+    b.alloc.is_host_visible()
+}
+
+/// Creates and binds a `DeviceBuffer` using `alloc` and `vulkan_sys.Vulkan`.
+pub fn DeviceBuffer.create(
+    device_raw: u64,
+    mut alloc: DeviceAllocator,
+    size: u64,
+    usage: u32,
+    required_flags: u32,
+    preferred_flags: u32,
+    preferred_type_bits: u32,
+    dedicated: bool
+) -> DeviceBuffer needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    if size == 0 {
+        fail Error.Memory { detail: "cannot create zero-sized DeviceBuffer" }
+    }
+    let lease = try {
+        vulkan_sys.Vulkan.create_buffer(device_raw, size, usage)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    let reqs = VkRuntime.get_buffer_memory_reqs(device_raw, lease.raw())
+    let alloc_size = if reqs.size > size { reqs.size } else { size }
+    let align = if reqs.alignment > 0 { reqs.alignment } else { 256 }
+    let type_bits = if preferred_type_bits != 0 && (reqs.memory_type_bits & preferred_type_bits) != 0 {
+        reqs.memory_type_bits & preferred_type_bits
+    } else if reqs.memory_type_bits != 0 {
+        reqs.memory_type_bits
+    } else {
+        0xffff_ffffu32
+    }
+    let host_vis = (required_flags & vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0
+
+    let mem_lease = try {
+        alloc.allocate(AllocationRequest {
+            size: alloc_size,
+            alignment: align,
+            memory_type_bits: type_bits,
+            required_flags,
+            preferred_flags,
+            dedicated,
+            host_visible: host_vis
+        })?
+    } catch {
+        e => {
+            vulkan_sys.Vulkan.destroy_buffer(device_raw, move lease)
+            fail e
+        }
+    }
+
+    // Bind buffer to backing memory allocation.
+    try {
+        VkRuntime.bind_buffer_memory(device_raw, lease.raw(), mem_lease.memory_raw(), mem_lease.offset)?
+    } catch {
+        e => {
+            vulkan_sys.Vulkan.destroy_buffer(device_raw, move lease)
+            alloc.free(move mem_lease)
+            fail e
+        }
+    }
+
+    let bda = if (usage & vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 {
+        VkRuntime.get_buffer_device_address(device_raw, lease.raw())
+    } else {
+        0
+    }
+
+    DeviceBuffer {
+        lease: move lease,
+        alloc: move mem_lease,
+        device_raw,
+        size,
+        usage,
+        device_address: bda
+    }
+}
+
+/// Creates a device-local GPU buffer (e.g. vertex, index, storage, or uniform buffer).
+pub fn DeviceBuffer.create_device_local(
+    device_raw: u64,
+    mut alloc: DeviceAllocator,
+    size: u64,
+    usage: u32
+) -> DeviceBuffer needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    DeviceBuffer.create(
+        device_raw,
+        mut alloc,
+        size,
+        usage,
+        vulkan_sys.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        0,
+        0,
+        false
+    )?
+}
+
+/// Creates a host-visible coherent staging buffer in system RAM for GPU uploads.
+pub fn DeviceBuffer.create_upload_staging(
+    device_raw: u64,
+    mut alloc: DeviceAllocator,
+    size: u64
+) -> DeviceBuffer needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    let sys_bits = alloc.coherent_system_bits()
+    DeviceBuffer.create(
+        device_raw,
+        mut alloc,
+        size,
+        vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        0,
+        sys_bits,
+        false
+    )?
+}
+
+/// Creates a host-visible cached staging buffer for GPU-to-CPU readbacks.
+pub fn DeviceBuffer.create_readback(
+    device_raw: u64,
+    mut alloc: DeviceAllocator,
+    size: u64
+) -> DeviceBuffer needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    let sys_bits = alloc.coherent_system_bits()
+    DeviceBuffer.create(
+        device_raw,
+        mut alloc,
+        size,
+        vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        vulkan_sys.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+        sys_bits,
+        false
+    )?
+}
+
+/// Copies host bytes into a mapped `DeviceBuffer` at `offset`.
+pub fn DeviceBuffer.upload_bytes(buf: DeviceBuffer, offset: u64, bytes: [u8]) -> () needs { VkRuntime } fails { Error } {
+    if !buf.is_host_visible() || buf.mapped_ptr() == 0 {
+        fail Error.Memory { detail: "buffer is not host-mapped" }
+    }
+    if offset > buf.size || bytes.len() > (buf.size - offset) {
+        fail Error.Memory { detail: "buffer upload out of bounds" }
+    }
+    if bytes.is_empty() {
+        return ()
+    }
+    VkRuntime.copy_to_mapped(buf.mapped_ptr(), offset, bytes)
+}
+
+/// Explicitly destroys the `VkBuffer` BEFORE freeing its backing `AllocationLease`.
+pub fn DeviceBuffer.destroy(
+    move buf: DeviceBuffer,
+    mut alloc: DeviceAllocator
+) needs { vulkan_sys.Vulkan, VkRuntime } {
+    let DeviceBuffer { lease, alloc: mem_lease, device_raw, .. } = move buf
+    vulkan_sys.Vulkan.destroy_buffer(device_raw, move lease)
+    alloc.free(move mem_lease)
+}
+
+/// Linear 2D GPU image owning its `vulkan_sys.ImageLease`, `AllocationLease`, and optional `VkImageView`.
+/// Must be explicitly destroyed via `DeviceImage.destroy(move img, mut alloc)`.
+pub linear struct DeviceImage {
+    priv lease: vulkan_sys.ImageLease
+    priv alloc: AllocationLease
+    pub device_raw: u64
+    pub view_raw: u64
+    pub width: u32
+    pub height: u32
+    pub format: u32
+    pub usage: u32
+}
+
+pub fn DeviceImage.raw(img: DeviceImage) -> u64 {
+    img.lease.raw()
+}
+
+/// Creates a 2D device-local image, allocates and binds its backing memory, and optionally creates a 2D view.
+pub fn DeviceImage.create_2d(
+    device_raw: u64,
+    mut alloc: DeviceAllocator,
+    width: u32,
+    height: u32,
+    format: u32,
+    usage: u32,
+    aspect_mask: u32,
+    create_view: bool
+) -> DeviceImage needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    if width == 0 || height == 0 {
+        fail Error.Memory { detail: "cannot create zero-extent DeviceImage" }
+    }
+    let lease = try {
+        vulkan_sys.Vulkan.create_image_2d(device_raw, width, height, format, usage)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    let reqs = VkRuntime.get_image_memory_reqs(device_raw, lease.raw())
+    let alloc_size = if reqs.size > 0 { reqs.size } else { width.to_u64() * height.to_u64() * 4 }
+    let align = if reqs.alignment > 0 { reqs.alignment } else { 4096 }
+    let mem_lease = try {
+        alloc.allocate(AllocationRequest {
+            size: alloc_size,
+            alignment: align,
+            memory_type_bits: reqs.memory_type_bits,
+            required_flags: vulkan_sys.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            preferred_flags: 0,
+            dedicated: false,
+            host_visible: false
+        })?
+    } catch {
+        e => {
+            vulkan_sys.Vulkan.destroy_image(device_raw, move lease)
+            fail e
+        }
+    }
+
+    try {
+        VkRuntime.bind_image_memory(device_raw, lease.raw(), mem_lease.memory_raw(), mem_lease.offset)?
+    } catch {
+        e => {
+            vulkan_sys.Vulkan.destroy_image(device_raw, move lease)
+            alloc.free(move mem_lease)
+            fail e
+        }
+    }
+
+    let view_raw: u64 = if create_view {
+        try {
+            VkRuntime.create_image_view_2d(device_raw, lease.raw(), format, aspect_mask)?
+        } catch {
+            e => {
+                vulkan_sys.Vulkan.destroy_image(device_raw, move lease)
+                alloc.free(move mem_lease)
+                fail e
+            }
+        }
+    } else {
+        0
+    }
+
+    DeviceImage {
+        lease: move lease,
+        alloc: move mem_lease,
+        device_raw,
+        view_raw,
+        width,
+        height,
+        format,
+        usage
+    }
+}
+
+/// Explicitly destroys the image view, image, and backing memory allocation in reverse creation order.
+pub fn DeviceImage.destroy(
+    move img: DeviceImage,
+    mut alloc: DeviceAllocator
+) needs { vulkan_sys.Vulkan, VkRuntime } {
+    let DeviceImage { lease, alloc: mem_lease, device_raw, view_raw, .. } = move img
+    if view_raw != 0 {
+        VkRuntime.destroy_image_view(device_raw, view_raw)
+    }
+    vulkan_sys.Vulkan.destroy_image(device_raw, move lease)
+    alloc.free(move mem_lease)
+}
+
+/// Linear upload staging slice lease wrapping `vulkan_sys.UploadSliceLease`.
+/// Must be explicitly retired after the submission referencing it reaches physical completion.
+pub linear struct UploadLease {
+    priv slice: vulkan_sys.UploadSliceLease
+    pub mapped_ptr: u64
+    pub offset: u64
+    pub len: u64
+    pub generation: u64
+}
+
+pub fn UploadLease.buffer_raw(u: UploadLease) -> u64 {
+    u.slice.buffer_raw()
+}
+
+/// Writes `bytes` into this upload staging slice.
+pub fn UploadLease.write_bytes(u: UploadLease, bytes: [u8]) -> () needs { VkRuntime } fails { Error } {
+    if bytes.len() > u.len {
+        fail Error.Memory { detail: "upload slice write exceeds slice length" }
+    }
+    if u.mapped_ptr != 0 && !bytes.is_empty() {
+        VkRuntime.copy_to_mapped(u.mapped_ptr, 0, bytes)
+    }
+}
+
+/// Explicitly retires an `UploadLease` after GPU completion, returning its generation.
+pub fn UploadLease.retire(move u: UploadLease) -> u64 {
+    let UploadLease { slice, .. } = move u
+    vulkan_sys.retire_upload_slice(move slice)
+}
+
+/// Linear bump-allocated upload staging ring backed by a host-visible `DeviceBuffer`.
+pub linear struct UploadRing {
+    priv buffer: DeviceBuffer
+    priv write_head: u64
+    priv active_bytes: u64
+}
+
+pub fn UploadRing.create(
+    device_raw: u64,
+    mut alloc: DeviceAllocator,
+    capacity: u64
+) -> UploadRing needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    let buf = DeviceBuffer.create_upload_staging(device_raw, mut alloc, capacity)?
+    UploadRing {
+        buffer: move buf,
+        write_head: 0,
+        active_bytes: 0
+    }
+}
+
+pub fn UploadRing.capacity(ring: UploadRing) -> u64 {
+    ring.buffer.size
+}
+
+pub fn UploadRing.active_bytes(ring: UploadRing) -> u64 {
+    ring.active_bytes
+}
+
+/// Reserves an aligned slice from the upload ring and mints a linear `UploadLease`.
+pub fn UploadRing.reserve(
+    mut ring: UploadRing,
+    len: u64,
+    alignment: u64,
+    generation: u64
+) -> UploadLease fails { Error } {
+    let cap = ring.buffer.size
+    if len == 0 || len > cap {
+        fail Error.PacketTooLarge
+    }
+    let align = if alignment == 0 { 16u64 } else { alignment }
+    let off = align_up(ring.write_head, align)
+    let start = if off + len <= cap { off } else { 0u64 }
+    if ring.active_bytes + len > cap {
+        fail Error.RingFull
+    }
+    ring.write_head = start + len
+    ring.active_bytes += len
+    let slice = vulkan_sys.mint_upload_slice(ring.buffer.raw(), start, len, generation)
+    let ptr = if ring.buffer.mapped_ptr() != 0 { ring.buffer.mapped_ptr() + start } else { 0 }
+    UploadLease {
+        slice: move slice,
+        mapped_ptr: ptr,
+        offset: start,
+        len,
+        generation
+    }
+}
+
+/// Physically reclaims an `UploadLease` back into the ring once its GPU work is complete.
+pub fn UploadRing.reclaim(mut ring: UploadRing, move lease: UploadLease) -> u64 {
+    let len = lease.len
+    let gen = lease.retire()
+    if ring.active_bytes >= len {
+        ring.active_bytes -= len
+    } else {
+        ring.active_bytes = 0
+    }
+    gen
+}
+
+/// Destroys the upload ring, requiring all active leases to be reclaimed first.
+pub fn UploadRing.destroy(
+    move ring: UploadRing,
+    mut alloc: DeviceAllocator
+) needs { vulkan_sys.Vulkan, VkRuntime } {
+    let UploadRing { buffer, active_bytes, .. } = move ring
+    assert active_bytes == 0
+    buffer.destroy(mut alloc)
+}
+
+/// Linear fence receipt wrapper enforcing explicit wait/destruction over `vulkan_sys.FenceReceipt`.
+pub linear struct FenceReceipt {
+    priv inner: vulkan_sys.FenceReceipt
+    pub device_raw: u64
+    pub submit_seq: u64
+}
+
+pub fn FenceReceipt.raw(f: FenceReceipt) -> u64 {
+    f.inner.raw()
+}
+
+pub fn FenceReceipt.create(device_raw: u64, signaled: bool, submit_seq: u64) -> FenceReceipt needs { vulkan_sys.Vulkan } fails { Error } {
+    let inner = try {
+        vulkan_sys.Vulkan.create_fence(device_raw, signaled)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    FenceReceipt { inner: move inner, device_raw, submit_seq }
+}
+
+/// Polls or waits on the hardware fence up to `timeout_ns`. Returns `true` when signaled.
+pub fn FenceReceipt.wait(f: FenceReceipt, timeout_ns: u64) -> bool needs { vulkan_sys.Vulkan } fails { Error } {
+    try {
+        vulkan_sys.Vulkan.wait_fence(f.device_raw, f.inner, timeout_ns)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+}
+
+/// Explicitly destroys the fence receipt, consuming the linear handle.
+pub fn FenceReceipt.destroy(move f: FenceReceipt) needs { vulkan_sys.Vulkan } {
+    let FenceReceipt { inner, device_raw, .. } = move f
+    vulkan_sys.Vulkan.destroy_fence(device_raw, move inner)
+}

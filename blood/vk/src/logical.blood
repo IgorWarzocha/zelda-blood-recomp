@@ -1,0 +1,559 @@
+namespace vk
+
+// Logical device, queue handles, pre-allocated command buffer ring, timeline
+// submission, physical retirement queue, and zero-allocation hot-path helpers.
+// Mirrors Rust `vk/src/gpu/logical.rs`, `fence.rs`, and `game/submission/retirement.rs`.
+
+pub const DEFAULT_FENCE_WAIT_NS: u64 = 5_000_000_000
+pub const CMD_RING_CAPACITY: u64 = 16
+
+/// Linear handle to a live Vulkan logical device and its discovered queues.
+/// Must be explicitly destroyed via `LogicalDevice.destroy(move dev)`.
+pub linear struct LogicalDevice {
+    priv raw: u64
+    pub physical_raw: u64
+    pub graphics_family: u32
+    pub graphics_queue: u64
+    pub host_queue: u64
+    pub compute_family: Option<u32>
+    pub compute_queue: u64
+    pub features: DeviceFeatures
+    pub memory_props: RawMemoryProps
+}
+
+pub fn LogicalDevice.raw(dev: LogicalDevice) -> u64 {
+    dev.raw
+}
+
+/// Builds a `RawDeviceCreateSpec` enabling every supported Zelda runtime feature on `adapter`.
+pub fn build_device_create_spec(adapter: AdapterInfo, enable_swapchain: bool) -> RawDeviceCreateSpec {
+    let f = adapter.features
+    let has_comp = adapter.queues.compute.is_some()
+    let comp_fam = adapter.queues.compute ?? 0u32
+    RawDeviceCreateSpec {
+        graphics_family: adapter.queues.graphics,
+        graphics_queue_count: adapter.queues.graphics_queue_count,
+        compute_family: comp_fam,
+        has_compute_family: if has_comp { 1 } else { 0 },
+        enable_swapchain: if enable_swapchain && f.swapchain { 1 } else { 0 },
+        enable_bda: if f.buffer_device_address { 1 } else { 0 },
+        enable_timeline_semaphore: if f.timeline_semaphore { 1 } else { 0 },
+        enable_dynamic_rendering: if f.dynamic_rendering { 1 } else { 0 },
+        enable_maintenance8: if f.maintenance8 { 1 } else { 0 },
+        enable_descriptor_heap: if f.descriptor_heap && f.maintenance5 { 1 } else { 0 },
+        enable_device_fault_khr: if f.device_fault_khr { 1 } else { 0 },
+        enable_device_fault_ext: if f.device_fault_ext && !f.device_fault_khr { 1 } else { 0 },
+        enable_shading_rate: if f.shading_rate { 1 } else { 0 },
+        enable_extended_dynamic_state3: if f.dynamic_state3.any() { 1 } else { 0 },
+        enable_shader_fma: if f.shader_fma_float16 || f.shader_fma_float32 { 1 } else { 0 },
+        enable_calibrated_timestamps: if f.calibrated_timestamps { 1 } else { 0 },
+        enable_cooperative_matrix: if f.cooperative_matrix && f.cooperative_matrix_f16_16x16x16 { 1 } else { 0 },
+        enable_float16_int8: if f.has_float16_int8() { 1 } else { 0 }
+    }
+}
+
+/// Opens a `LogicalDevice` for `adapter`.
+pub fn LogicalDevice.open(
+    adapter: AdapterInfo,
+    enable_swapchain: bool
+) -> LogicalDevice needs { VkRuntime } fails { Error } {
+    let spec = build_device_create_spec(adapter, enable_swapchain)
+    let raw = VkRuntime.create_device(adapter.physical, spec)?
+    let gfx_q = VkRuntime.get_device_queue(raw, adapter.queues.graphics, 0)
+    let host_idx = if adapter.queues.graphics_queue_count > 1 { 1u32 } else { 0u32 }
+    let host_q = VkRuntime.get_device_queue(raw, adapter.queues.graphics, host_idx)
+    let comp_q = if adapter.queues.compute is .Some(cf) {
+        VkRuntime.get_device_queue(raw, cf, 0)
+    } else {
+        0u64
+    }
+    LogicalDevice {
+        raw,
+        physical_raw: adapter.physical,
+        graphics_family: adapter.queues.graphics,
+        graphics_queue: gfx_q,
+        host_queue: host_q,
+        compute_family: adapter.queues.compute,
+        compute_queue: comp_q,
+        features: adapter.features,
+        memory_props: adapter.memory.clone()
+    }
+}
+
+/// Waits for all queued GPU work on this logical device to finish.
+pub fn LogicalDevice.wait_idle(dev: LogicalDevice) -> () needs { VkRuntime } fails { Error } {
+    VkRuntime.device_wait_idle(dev.raw)?
+}
+
+/// Explicitly destroys the logical device after all child pools/allocators are destroyed.
+pub fn LogicalDevice.destroy(move dev: LogicalDevice) needs { VkRuntime } {
+    let LogicalDevice { raw, .. } = move dev
+    VkRuntime.destroy_device(raw)
+}
+
+// ============================================================================
+// Timeline Semaphore & Submission Sequencing
+// ============================================================================
+
+/// Linear monotonic timeline semaphore tracking submitted vs physically completed values.
+pub linear struct TimelineSync {
+    priv sem: vulkan_sys.SemaphoreLease
+    pub device_raw: u64
+    pub last_submitted: u64
+    pub last_completed: u64
+}
+
+pub fn TimelineSync.raw(tl: TimelineSync) -> u64 {
+    tl.sem.raw()
+}
+
+pub fn TimelineSync.create(device_raw: u64, initial: u64) -> TimelineSync needs { vulkan_sys.Vulkan } fails { Error } {
+    let sem = try {
+        vulkan_sys.Vulkan.create_timeline_semaphore(device_raw, initial)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    TimelineSync {
+        sem: move sem,
+        device_raw,
+        last_submitted: initial,
+        last_completed: initial
+    }
+}
+
+/// Reserves the next strictly monotonic timeline sequence value.
+pub fn TimelineSync.next_value(mut tl: TimelineSync, requested: u64) -> u64 {
+    let min_next = tl.last_submitted + 1
+    let val = if requested > min_next { requested } else { min_next }
+    tl.last_submitted = val
+    val
+}
+
+/// Queries the hardware timeline counter without blocking and updates `last_completed`.
+pub fn TimelineSync.poll_completed(mut tl: TimelineSync) -> u64 needs { vulkan_sys.Vulkan } fails { Error } {
+    let cur = try {
+        vulkan_sys.Vulkan.get_timeline_value(tl.device_raw, tl.sem)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    if cur > tl.last_completed {
+        tl.last_completed = cur
+    }
+    tl.last_completed
+}
+
+/// Signals the timeline semaphore from the host (used for explicit completion or testing).
+pub fn TimelineSync.host_signal(mut tl: TimelineSync, value: u64) -> () needs { vulkan_sys.Vulkan } fails { Error } {
+    try {
+        vulkan_sys.Vulkan.signal_timeline(tl.device_raw, tl.sem, value)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    if value > tl.last_completed {
+        tl.last_completed = value
+    }
+}
+
+/// Waits up to `timeout_ns` for the hardware timeline semaphore to reach `value`.
+pub fn TimelineSync.wait_for(mut tl: TimelineSync, value: u64, timeout_ns: u64) -> bool needs { VkRuntime } fails { Error } {
+    if tl.last_completed >= value {
+        return true
+    }
+    let done = VkRuntime.wait_timeline_semaphore(tl.device_raw, tl.sem.raw(), value, timeout_ns)?
+    if done && value > tl.last_completed {
+        tl.last_completed = value
+    }
+    done
+}
+
+/// Explicitly destroys the timeline semaphore.
+pub fn TimelineSync.destroy(move tl: TimelineSync) needs { vulkan_sys.Vulkan } {
+    let TimelineSync { sem, device_raw, .. } = move tl
+    vulkan_sys.Vulkan.destroy_semaphore(device_raw, move sem)
+}
+
+// ============================================================================
+// Pre-Allocated Zero-Allocation Command Buffer Ring
+// ============================================================================
+
+/// Fixed-capacity ring slot for zero-allocation hot-path command recording & submission.
+@derive(Copy, Eq, Show)
+pub struct CommandSlot {
+    pub cmd_raw: u64 = 0
+    pub in_flight_seq: u64 = 0
+    pub in_use: bool = false
+}
+
+/// Linear command pool + fixed pre-allocated command buffer ring (`CMD_RING_CAPACITY` slots).
+/// Hot-path acquire, record, submit, and retire perform zero heap allocations.
+pub linear struct CommandBufferRing {
+    pub device_raw: u64
+    pub pool_raw: u64
+    pub family: u32
+    priv slots: [CommandSlot; 16]
+    priv count: u64
+    priv cursor: u64
+}
+
+pub fn CommandBufferRing.create(
+    device_raw: u64,
+    family: u32,
+    slot_count: u64
+) -> CommandBufferRing needs { VkRuntime } fails { Error } {
+    let clamped = if slot_count == 0 {
+        1u64
+    } else if slot_count > CMD_RING_CAPACITY {
+        CMD_RING_CAPACITY
+    } else {
+        slot_count
+    }
+    let pool_raw = VkRuntime.create_command_pool(
+        device_raw,
+        family,
+        vulkan_sys.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    )?
+    let cmds = try {
+        VkRuntime.allocate_command_buffers(device_raw, pool_raw, clamped)?
+    } catch {
+        e => {
+            VkRuntime.destroy_command_pool(device_raw, pool_raw)
+            fail e
+        }
+    }
+    let slots = [CommandSlot {}; 16]
+    for i in 0..clamped {
+        slots[i] = CommandSlot {
+            cmd_raw: cmds[i],
+            in_flight_seq: 0,
+            in_use: false
+        }
+    }
+    CommandBufferRing {
+        device_raw,
+        pool_raw,
+        family,
+        slots,
+        count: clamped,
+        cursor: 0
+    }
+}
+
+/// Retires all command slots whose `in_flight_seq <= completed_seq` and resets them.
+/// Zero heap allocations.
+pub fn CommandBufferRing.retire_completed(
+    mut ring: CommandBufferRing,
+    completed_seq: u64
+) -> u64 needs { VkRuntime } fails { Error } {
+    let retired: u64 = 0
+    for i in 0..ring.count {
+        if ring.slots[i].in_use && ring.slots[i].in_flight_seq <= completed_seq {
+            VkRuntime.reset_command_buffer(ring.slots[i].cmd_raw, 0)?
+            ring.slots[i].in_use = false
+            ring.slots[i].in_flight_seq = 0
+            retired += 1
+        }
+    }
+    retired
+}
+
+/// Acquires a free command buffer slot and begins recording (`ONE_TIME_SUBMIT`).
+/// Zero heap allocations.
+pub fn CommandBufferRing.acquire_and_begin(
+    mut ring: CommandBufferRing
+) -> (u64, u64) needs { VkRuntime } fails { Error } {
+    for step in 0..ring.count {
+        let idx = (ring.cursor + step) % ring.count
+        if !ring.slots[idx].in_use {
+            let cmd = ring.slots[idx].cmd_raw
+            VkRuntime.begin_command_buffer(cmd, vulkan_sys.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)?
+            ring.slots[idx].in_use = true
+            ring.cursor = (idx + 1) % ring.count
+            return (idx, cmd)
+        }
+    }
+    fail Error.RingFull
+}
+
+/// Ends recording and submits slot `slot_idx` to `queue_raw` signaling `timeline` at `signal_seq`.
+/// Zero heap allocations.
+pub fn CommandBufferRing.end_and_submit_hot(
+    mut ring: CommandBufferRing,
+    slot_idx: u64,
+    queue_raw: u64,
+    wait_sem_raw: u64,
+    wait_val: u64,
+    mut timeline: TimelineSync,
+    fence_raw: u64
+) -> u64 needs { VkRuntime } fails { Error } {
+    if slot_idx >= ring.count || !ring.slots[slot_idx].in_use {
+        fail Error.Phase
+    }
+    let cmd = ring.slots[slot_idx].cmd_raw
+    VkRuntime.end_command_buffer(cmd)?
+    let seq = timeline.next_value(0)
+    VkRuntime.queue_submit2_timeline(
+        queue_raw,
+        cmd,
+        wait_sem_raw,
+        wait_val,
+        timeline.raw(),
+        seq,
+        fence_raw
+    )?
+    ring.slots[slot_idx].in_flight_seq = seq
+    seq
+}
+
+/// Hot-path zero-allocation buffer memory barrier recording via `vulkan_sys.Vulkan`.
+pub fn record_buffer_barrier_hot(
+    cmd_raw: u64,
+    buffer_raw: u64,
+    offset: u64,
+    size: u64,
+    src_stages: u64,
+    src_access: u64,
+    dst_stages: u64,
+    dst_access: u64
+) needs { vulkan_sys.Vulkan } {
+    vulkan_sys.Vulkan.record_buffer_barrier(
+        cmd_raw,
+        buffer_raw,
+        offset,
+        size,
+        src_stages,
+        src_access,
+        dst_stages,
+        dst_access
+    )
+}
+
+/// Hot-path zero-allocation draw recording via `vulkan_sys.Vulkan`.
+pub fn record_draw_hot(
+    cmd_raw: u64,
+    vertex_count: u32,
+    instance_count: u32,
+    first_vertex: u32,
+    first_instance: u32
+) needs { vulkan_sys.Vulkan } {
+    vulkan_sys.Vulkan.record_draw(cmd_raw, vertex_count, instance_count, first_vertex, first_instance)
+}
+
+/// Hot-path zero-allocation compute dispatch recording via `vulkan_sys.Vulkan`.
+pub fn record_dispatch_hot(
+    cmd_raw: u64,
+    gx: u32,
+    gy: u32,
+    gz: u32
+) needs { vulkan_sys.Vulkan } {
+    vulkan_sys.Vulkan.record_dispatch(cmd_raw, gx, gy, gz)
+}
+
+/// Destroys the command buffer ring and its underlying `VkCommandPool`.
+pub fn CommandBufferRing.destroy(move ring: CommandBufferRing) needs { VkRuntime } {
+    let CommandBufferRing { device_raw, pool_raw, .. } = move ring
+    VkRuntime.destroy_command_pool(device_raw, pool_raw)
+}
+
+// ============================================================================
+// Linear Physical Retirement Queue
+// ============================================================================
+
+/// Linear resource deferred until a specific hardware completion sequence.
+pub linear struct DeferredBuffer {
+    pub retire_seq: u64
+    pub buffer: DeviceBuffer
+}
+
+pub linear struct DeferredImage {
+    pub retire_seq: u64
+    pub image: DeviceImage
+}
+
+pub linear struct DeferredUpload {
+    pub retire_seq: u64
+    pub lease: UploadLease
+}
+
+pub linear struct DeferredFence {
+    pub retire_seq: u64
+    pub fence: FenceReceipt
+}
+
+/// Holds GPU resources awaiting physical hardware completion (`retire_seq <= completed_seq`).
+/// Because every pending item is `linear`, nothing can be dropped without physical retirement.
+pub linear struct RetirementQueue {
+    priv buffers: Vec<DeferredBuffer>
+    priv images: Vec<DeferredImage>
+    priv uploads: Vec<DeferredUpload>
+    priv fences: Vec<DeferredFence>
+    pub completed_watermark: u64
+    pub retired_total: u64
+}
+
+pub fn RetirementQueue.new() -> RetirementQueue {
+    RetirementQueue {
+        buffers: Vec.new_linear(),
+        images: Vec.new_linear(),
+        uploads: Vec.new_linear(),
+        fences: Vec.new_linear(),
+        completed_watermark: 0,
+        retired_total: 0
+    }
+}
+
+pub fn RetirementQueue.pending_count(q: RetirementQueue) -> u64 {
+    q.buffers.len_linear() + q.images.len_linear() + q.uploads.len_linear() + q.fences.len_linear()
+}
+
+pub fn RetirementQueue.defer_buffer(mut q: RetirementQueue, retire_seq: u64, move buffer: DeviceBuffer) {
+    q.buffers.push_linear(DeferredBuffer { retire_seq, buffer: move buffer })
+}
+
+pub fn RetirementQueue.defer_image(mut q: RetirementQueue, retire_seq: u64, move image: DeviceImage) {
+    q.images.push_linear(DeferredImage { retire_seq, image: move image })
+}
+
+pub fn RetirementQueue.defer_upload(mut q: RetirementQueue, retire_seq: u64, move lease: UploadLease) {
+    q.uploads.push_linear(DeferredUpload { retire_seq, lease: move lease })
+}
+
+pub fn RetirementQueue.defer_fence(mut q: RetirementQueue, retire_seq: u64, move fence: FenceReceipt) {
+    q.fences.push_linear(DeferredFence { retire_seq, fence: move fence })
+}
+
+/// Physically destroys all deferred buffers, images, and fences whose `retire_seq <= completed_seq`,
+/// and retires deferred upload slices. Supports out-of-order insertion and out-of-order fence signaling.
+pub fn RetirementQueue.drain_completed(
+    mut q: RetirementQueue,
+    completed_seq: u64,
+    mut alloc: DeviceAllocator
+) -> u64 needs { vulkan_sys.Vulkan, VkRuntime } {
+    if completed_seq > q.completed_watermark {
+        q.completed_watermark = completed_seq
+    }
+    let retired: u64 = 0
+
+    // Drain ready buffers
+    let kept_bufs: Vec<DeferredBuffer> = Vec.new_linear()
+    while !q.buffers.is_empty_linear() {
+        let item = try { q.buffers.pop_linear()? } catch { NotFound { .. } => break }
+        if item.retire_seq <= q.completed_watermark {
+            let DeferredBuffer { buffer, .. } = move item
+            buffer.destroy(mut alloc)
+            retired += 1
+        } else {
+            kept_bufs.push_linear(move item)
+        }
+    }
+    while !kept_bufs.is_empty_linear() {
+        let item = try { kept_bufs.pop_linear()? } catch { NotFound { .. } => break }
+        q.buffers.push_linear(move item)
+    }
+    match kept_bufs.into_empty() {
+        .Ok(_) => (),
+        .Err(rem) => rem.drain_with { move item =>
+            let DeferredBuffer { buffer, .. } = move item
+            buffer.destroy(mut alloc)
+        }
+    }
+
+    // Drain ready images
+    let kept_imgs: Vec<DeferredImage> = Vec.new_linear()
+    while !q.images.is_empty_linear() {
+        let item = try { q.images.pop_linear()? } catch { NotFound { .. } => break }
+        if item.retire_seq <= q.completed_watermark {
+            let DeferredImage { image, .. } = move item
+            image.destroy(mut alloc)
+            retired += 1
+        } else {
+            kept_imgs.push_linear(move item)
+        }
+    }
+    while !kept_imgs.is_empty_linear() {
+        let item = try { kept_imgs.pop_linear()? } catch { NotFound { .. } => break }
+        q.images.push_linear(move item)
+    }
+    match kept_imgs.into_empty() {
+        .Ok(_) => (),
+        .Err(rem) => rem.drain_with { move item =>
+            let DeferredImage { image, .. } = move item
+            image.destroy(mut alloc)
+        }
+    }
+
+    // Drain ready upload leases
+    let kept_uploads: Vec<DeferredUpload> = Vec.new_linear()
+    while !q.uploads.is_empty_linear() {
+        let item = try { q.uploads.pop_linear()? } catch { NotFound { .. } => break }
+        if item.retire_seq <= q.completed_watermark {
+            let DeferredUpload { lease, .. } = move item
+            let _ = lease.retire()
+            retired += 1
+        } else {
+            kept_uploads.push_linear(move item)
+        }
+    }
+    while !kept_uploads.is_empty_linear() {
+        let item = try { kept_uploads.pop_linear()? } catch { NotFound { .. } => break }
+        q.uploads.push_linear(move item)
+    }
+    match kept_uploads.into_empty() {
+        .Ok(_) => (),
+        .Err(rem) => rem.drain_with { move item =>
+            let DeferredUpload { lease, .. } = move item
+            let _ = lease.retire()
+        }
+    }
+
+    // Drain signaled fences (supports out-of-order completion!)
+    let kept_fences: Vec<DeferredFence> = Vec.new_linear()
+    while !q.fences.is_empty_linear() {
+        let item = try { q.fences.pop_linear()? } catch { NotFound { .. } => break }
+        let ready = item.retire_seq <= q.completed_watermark || (item.fence.wait(0) ?? false)
+        if ready {
+            let DeferredFence { fence, .. } = move item
+            fence.destroy()
+            retired += 1
+        } else {
+            kept_fences.push_linear(move item)
+        }
+    }
+    while !kept_fences.is_empty_linear() {
+        let item = try { kept_fences.pop_linear()? } catch { NotFound { .. } => break }
+        q.fences.push_linear(move item)
+    }
+    match kept_fences.into_empty() {
+        .Ok(_) => (),
+        .Err(rem) => rem.drain_with { move item =>
+            let DeferredFence { fence, .. } = move item
+            fence.destroy()
+        }
+    }
+
+    q.retired_total += retired
+    retired
+}
+
+/// Destroys the retirement queue after draining all remaining items (e.g. post `device_wait_idle`).
+pub fn RetirementQueue.destroy_all(
+    move q: RetirementQueue,
+    mut alloc: DeviceAllocator
+) needs { vulkan_sys.Vulkan, VkRuntime } {
+    let RetirementQueue { buffers, images, uploads, fences, .. } = move q
+    buffers.drain_with { move item =>
+        let DeferredBuffer { buffer, .. } = move item
+        buffer.destroy(mut alloc)
+    }
+    images.drain_with { move item =>
+        let DeferredImage { image, .. } = move item
+        image.destroy(mut alloc)
+    }
+    uploads.drain_with { move item =>
+        let DeferredUpload { lease, .. } = move item
+        let _ = lease.retire()
+    }
+    fences.drain_with { move item =>
+        let DeferredFence { fence, .. } = move item
+        fence.destroy()
+    }
+}

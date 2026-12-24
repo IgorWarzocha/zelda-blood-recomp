@@ -1,0 +1,574 @@
+namespace vk
+
+// Production (`VkRuntime.Live`) and deterministic simulator (`VkRuntime.Sim`) layers
+// for the `VkRuntime` service.
+
+priv fn bytes_to_str(buf: [u8], n: u32) -> str {
+    let len = n.to_u64()
+    if len == 0 {
+        return ""
+    }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for i in 0..len {
+        out.push(buf[i])
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// Production runtime layer backed by `libvulkan.so.1` via `VkRuntimeRaw` and `vulkan_sys.VulkanRaw`.
+pub layer VkRuntime.Live: VkRuntime needs { VkRuntimeRaw, vulkan_sys.VulkanRaw } {
+    fn enumerate_instance_version() -> u32 fails { Error } {
+        let ver: u32 = 0
+        let rc = VkRuntimeRaw.enumerate_instance_version(mut ver)
+        check_device_result(rc, "vkEnumerateInstanceVersion")?
+        ver
+    }
+
+    fn has_instance_extension(name: str) -> bool {
+        provide { std.mem.Arena } {
+            let cname = try {
+                std.ffi.CStr.from_str(name)?
+            } catch {
+                std.Malformed { .. } => return false
+            }
+            VkRuntimeRaw.has_instance_extension(cname) != 0
+        }
+    }
+
+    fn create_instance(api_version: u32, app_name: str, extensions: [str]) -> u64 fails { Error } {
+        let joined = std.bytes.Bytes.new()
+        for i in 0..extensions.len() {
+            if i > 0 {
+                joined.push_byte(10u8)
+            }
+            joined.push_str(extensions[i])
+        }
+        let ext_str = try {
+            joined.to_str()?
+        } catch {
+            std.Malformed { .. } => fail Error.Surface { detail: "invalid utf-8 in extension list" }
+        }
+        let out_inst: u64 = 0
+        let rc = provide { std.mem.Arena } {
+            let capp = try {
+                std.ffi.CStr.from_str(app_name)?
+            } catch {
+                std.Malformed { .. } => fail Error.Device { detail: "app_name contains NUL" }
+            }
+            let cext = try {
+                std.ffi.CStr.from_str(ext_str)?
+            } catch {
+                std.Malformed { .. } => fail Error.Surface { detail: "extension name contains NUL" }
+            }
+            VkRuntimeRaw.create_instance(api_version, capp, cext, mut out_inst)
+        }
+        check_device_result(rc, "vkCreateInstance")?
+        if out_inst == 0 {
+            fail Error.Device { detail: "vkCreateInstance returned null handle" }
+        }
+        vulkan_sys.VulkanRaw.init_instance(out_inst)
+        out_inst
+    }
+
+    fn destroy_instance(instance_raw: u64) {
+        VkRuntimeRaw.destroy_instance(instance_raw)
+    }
+
+    fn enumerate_physical_devices(instance_raw: u64) -> Vec<u64> fails { Error } {
+        let buf = [0u64; 16]
+        let count: u32 = 0
+        let rc = VkRuntimeRaw.enumerate_physical_devices(instance_raw, mut buf, mut count)
+        if rc != vulkan_sys.VK_SUCCESS && rc != vulkan_sys.VK_INCOMPLETE {
+            check_device_result(rc, "vkEnumeratePhysicalDevices")?
+        }
+        let out: Vec<u64> = Vec.with_capacity(count.to_u64())
+        for i in 0..count.to_u64() {
+            out.push(buf[i])
+        }
+        out
+    }
+
+    fn probe_adapter(physical_raw: u64) -> (RawAdapterInfo, str, str) fails { Error } {
+        let info = RawAdapterInfo {}
+        let name_buf = [0u8; 256]
+        let name_len: u32 = 0
+        let drv_buf = [0u8; 256]
+        let drv_len: u32 = 0
+        let rc = VkRuntimeRaw.probe_adapter(
+            physical_raw,
+            mut info,
+            mut name_buf,
+            mut name_len,
+            mut drv_buf,
+            mut drv_len
+        )
+        check_device_result(rc, "vkGetPhysicalDeviceProperties2")?
+        (info, bytes_to_str(name_buf, name_len), bytes_to_str(drv_buf, drv_len))
+    }
+
+    fn probe_features(instance_raw: u64, physical_raw: u64) -> RawFeatureProbe fails { Error } {
+        let feat = RawFeatureProbe {}
+        let rc = VkRuntimeRaw.probe_features(instance_raw, physical_raw, mut feat)
+        check_device_result(rc, "vkGetPhysicalDeviceFeatures2")?
+        feat
+    }
+
+    fn probe_queue_families(physical_raw: u64) -> Vec<RawQueueFamilyInfo> {
+        let buf = [RawQueueFamilyInfo {}; 16]
+        let n = VkRuntimeRaw.probe_queue_families(physical_raw, mut buf)
+        let out: Vec<RawQueueFamilyInfo> = Vec.with_capacity(n.to_u64())
+        for i in 0..n.to_u64() {
+            out.push(buf[i])
+        }
+        out
+    }
+
+    fn probe_memory_props(physical_raw: u64) -> RawMemoryProps {
+        let props = RawMemoryProps {}
+        VkRuntimeRaw.probe_memory_props(physical_raw, mut props)
+        props
+    }
+
+    fn probe_descriptor_heap_props(physical_raw: u64) -> RawDescriptorHeapProps {
+        let props = RawDescriptorHeapProps {}
+        VkRuntimeRaw.probe_descriptor_heap_props(physical_raw, mut props)
+        props
+    }
+
+    fn probe_shading_rate(instance_raw: u64, physical_raw: u64) -> RawShadingRateProps {
+        let props = RawShadingRateProps {}
+        VkRuntimeRaw.probe_shading_rate(instance_raw, physical_raw, mut props)
+        props
+    }
+
+    fn probe_drm_props(physical_raw: u64) -> RawDrmProps {
+        let props = RawDrmProps {}
+        VkRuntimeRaw.probe_drm_props(physical_raw, mut props)
+        props
+    }
+
+    fn create_device(physical_raw: u64, spec: RawDeviceCreateSpec) -> u64 fails { Error } {
+        let out_dev: u64 = 0
+        let rc = VkRuntimeRaw.create_device(physical_raw, spec, mut out_dev)
+        check_device_result(rc, "vkCreateDevice")?
+        if out_dev == 0 {
+            fail Error.Device { detail: "vkCreateDevice returned null handle" }
+        }
+        vulkan_sys.VulkanRaw.init_device(out_dev)
+        out_dev
+    }
+
+    fn destroy_device(device_raw: u64) {
+        VkRuntimeRaw.destroy_device(device_raw)
+    }
+
+    fn get_device_queue(device_raw: u64, family: u32, index: u32) -> u64 {
+        VkRuntimeRaw.get_device_queue(device_raw, family, index)
+    }
+
+    fn device_wait_idle(device_raw: u64) fails { Error } {
+        let rc = VkRuntimeRaw.device_wait_idle(device_raw)
+        check_device_result(rc, "vkDeviceWaitIdle")?
+    }
+
+    fn queue_wait_idle(queue_raw: u64) fails { Error } {
+        let rc = VkRuntimeRaw.queue_wait_idle(queue_raw)
+        check_device_result(rc, "vkQueueWaitIdle")?
+    }
+
+    fn create_command_pool(device_raw: u64, family: u32, flags: u32) -> u64 fails { Error } {
+        let out_pool: u64 = 0
+        let rc = VkRuntimeRaw.create_command_pool(device_raw, family, flags, mut out_pool)
+        check_device_result(rc, "vkCreateCommandPool")?
+        out_pool
+    }
+
+    fn destroy_command_pool(device_raw: u64, pool_raw: u64) {
+        VkRuntimeRaw.destroy_command_pool(device_raw, pool_raw)
+    }
+
+    fn reset_command_pool(device_raw: u64, pool_raw: u64, flags: u32) fails { Error } {
+        let rc = VkRuntimeRaw.reset_command_pool(device_raw, pool_raw, flags)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Submit { result: rc }
+        }
+    }
+
+    fn allocate_command_buffers(device_raw: u64, pool_raw: u64, count: u64) -> Vec<u64> fails { Error } {
+        let out: Vec<u64> = Vec.with_capacity(count)
+        for _ in 0..count {
+            out.push(0)
+        }
+        let rc = VkRuntimeRaw.allocate_command_buffers(device_raw, pool_raw, mut out)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Submit { result: rc }
+        }
+        out
+    }
+
+    fn begin_command_buffer(cmd_raw: u64, flags: u32) fails { Error } {
+        let rc = VkRuntimeRaw.begin_command_buffer(cmd_raw, flags)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Submit { result: rc }
+        }
+    }
+
+    fn end_command_buffer(cmd_raw: u64) fails { Error } {
+        let rc = VkRuntimeRaw.end_command_buffer(cmd_raw)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Submit { result: rc }
+        }
+    }
+
+    fn reset_command_buffer(cmd_raw: u64, flags: u32) fails { Error } {
+        let rc = VkRuntimeRaw.reset_command_buffer(cmd_raw, flags)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Submit { result: rc }
+        }
+    }
+
+    fn queue_submit2_timeline(
+        queue_raw: u64,
+        cmd_raw: u64,
+        wait_sem_raw: u64,
+        wait_val: u64,
+        signal_sem_raw: u64,
+        signal_val: u64,
+        fence_raw: u64
+    ) fails { Error } {
+        let rc = VkRuntimeRaw.queue_submit2_timeline(
+            queue_raw,
+            cmd_raw,
+            wait_sem_raw,
+            wait_val,
+            signal_sem_raw,
+            signal_val,
+            fence_raw
+        )
+        if rc == vulkan_sys.VK_ERROR_DEVICE_LOST {
+            fail Error.DeviceLost
+        }
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Submit { result: rc }
+        }
+    }
+
+    fn wait_timeline_semaphore(device_raw: u64, sem_raw: u64, value: u64, timeout_ns: u64) -> bool fails { Error } {
+        let rc = VkRuntimeRaw.wait_timeline_semaphore(device_raw, sem_raw, value, timeout_ns)
+        if rc == vulkan_sys.VK_SUCCESS {
+            true
+        } else if rc == vulkan_sys.VK_TIMEOUT {
+            false
+        } else if rc == vulkan_sys.VK_ERROR_DEVICE_LOST {
+            fail Error.DeviceLost
+        } else {
+            fail Error.Fence { result: rc }
+        }
+    }
+
+    fn get_buffer_memory_reqs(device_raw: u64, buffer_raw: u64) -> RawMemoryReqs {
+        let reqs = RawMemoryReqs {}
+        VkRuntimeRaw.get_buffer_memory_reqs(device_raw, buffer_raw, mut reqs)
+        reqs
+    }
+
+    fn get_image_memory_reqs(device_raw: u64, image_raw: u64) -> RawMemoryReqs {
+        let reqs = RawMemoryReqs {}
+        VkRuntimeRaw.get_image_memory_reqs(device_raw, image_raw, mut reqs)
+        reqs
+    }
+
+    fn bind_buffer_memory(device_raw: u64, buffer_raw: u64, mem_raw: u64, offset: u64) fails { Error } {
+        let rc = vulkan_sys.VulkanRaw.bind_buffer_memory(device_raw, buffer_raw, mem_raw, offset)
+        check_memory_result(rc, "vkBindBufferMemory")?
+    }
+
+    fn bind_image_memory(device_raw: u64, image_raw: u64, mem_raw: u64, offset: u64) fails { Error } {
+        let rc = VkRuntimeRaw.bind_image_memory(device_raw, image_raw, mem_raw, offset)
+        check_memory_result(rc, "vkBindImageMemory")?
+    }
+
+    fn map_memory(device_raw: u64, mem_raw: u64, offset: u64, size: u64) -> u64 fails { Error } {
+        let out_ptr: u64 = 0
+        let rc = VkRuntimeRaw.map_memory(device_raw, mem_raw, offset, size, mut out_ptr)
+        check_memory_result(rc, "vkMapMemory")?
+        out_ptr
+    }
+
+    fn unmap_memory(device_raw: u64, mem_raw: u64) {
+        VkRuntimeRaw.unmap_memory(device_raw, mem_raw)
+    }
+
+    fn copy_to_mapped(dst_ptr: u64, offset: u64, src: [u8]) {
+        VkRuntimeRaw.copy_to_mapped(dst_ptr, offset, src)
+    }
+
+    fn copy_from_mapped(src_ptr: u64, offset: u64, mut dst: [u8]) {
+        VkRuntimeRaw.copy_from_mapped(src_ptr, offset, mut dst)
+    }
+
+    fn get_buffer_device_address(device_raw: u64, buffer_raw: u64) -> u64 {
+        VkRuntimeRaw.get_buffer_device_address(device_raw, buffer_raw)
+    }
+
+    fn create_image_view_2d(device_raw: u64, image_raw: u64, format: u32, aspect_mask: u32) -> u64 fails { Error } {
+        let out_view: u64 = 0
+        let rc = VkRuntimeRaw.create_image_view_2d(device_raw, image_raw, format, aspect_mask, mut out_view)
+        check_memory_result(rc, "vkCreateImageView")?
+        out_view
+    }
+
+    fn destroy_image_view(device_raw: u64, view_raw: u64) {
+        VkRuntimeRaw.destroy_image_view(device_raw, view_raw)
+    }
+
+    fn destroy_surface(instance_raw: u64, surface_raw: u64) {
+        VkRuntimeRaw.destroy_surface(instance_raw, surface_raw)
+    }
+
+    fn surface_support(instance_raw: u64, physical_raw: u64, family: u32, surface_raw: u64) -> bool fails { Error } {
+        let sup: u32 = 0
+        let rc = VkRuntimeRaw.surface_support(instance_raw, physical_raw, family, surface_raw, mut sup)
+        check_present_result(rc, "surface_support")?
+        sup != 0
+    }
+
+    fn surface_caps(instance_raw: u64, physical_raw: u64, surface_raw: u64) -> RawSurfaceCaps fails { Error } {
+        let caps = RawSurfaceCaps {}
+        let rc = VkRuntimeRaw.surface_caps(instance_raw, physical_raw, surface_raw, mut caps)
+        check_present_result(rc, "surface_capabilities")?
+        caps
+    }
+
+    fn surface_formats(instance_raw: u64, physical_raw: u64, surface_raw: u64) -> Vec<RawSurfaceFormat> fails { Error } {
+        let buf = [RawSurfaceFormat {}; 32]
+        let count: u32 = 0
+        let rc = VkRuntimeRaw.surface_formats(instance_raw, physical_raw, surface_raw, mut buf, mut count)
+        if rc != vulkan_sys.VK_SUCCESS && rc != vulkan_sys.VK_INCOMPLETE {
+            check_present_result(rc, "surface_formats")?
+        }
+        let out: Vec<RawSurfaceFormat> = Vec.with_capacity(count.to_u64())
+        for i in 0..count.to_u64() {
+            out.push(buf[i])
+        }
+        out
+    }
+
+    fn surface_present_modes(instance_raw: u64, physical_raw: u64, surface_raw: u64) -> Vec<u32> fails { Error } {
+        let buf = [0u32; 16]
+        let count: u32 = 0
+        let rc = VkRuntimeRaw.surface_present_modes(instance_raw, physical_raw, surface_raw, mut buf, mut count)
+        if rc != vulkan_sys.VK_SUCCESS && rc != vulkan_sys.VK_INCOMPLETE {
+            check_present_result(rc, "surface_present_modes")?
+        }
+        let out: Vec<u32> = Vec.with_capacity(count.to_u64())
+        for i in 0..count.to_u64() {
+            out.push(buf[i])
+        }
+        out
+    }
+
+    fn create_swapchain(
+        device_raw: u64,
+        surface_raw: u64,
+        min_image_count: u32,
+        format: u32,
+        color_space: u32,
+        width: u32,
+        height: u32,
+        usage: u32,
+        pre_transform: u32,
+        composite_alpha: u32,
+        present_mode: u32,
+        old_swapchain_raw: u64
+    ) -> u64 fails { Error } {
+        let out_sc: u64 = 0
+        let rc = VkRuntimeRaw.create_swapchain(
+            device_raw,
+            surface_raw,
+            min_image_count,
+            format,
+            color_space,
+            width,
+            height,
+            usage,
+            pre_transform,
+            composite_alpha,
+            present_mode,
+            old_swapchain_raw,
+            mut out_sc
+        )
+        check_present_result(rc, "create_swapchain")?
+        out_sc
+    }
+
+    fn destroy_swapchain(device_raw: u64, swapchain_raw: u64) {
+        VkRuntimeRaw.destroy_swapchain(device_raw, swapchain_raw)
+    }
+
+    fn get_swapchain_images(device_raw: u64, swapchain_raw: u64) -> Vec<u64> fails { Error } {
+        let buf = [0u64; 16]
+        let count: u32 = 0
+        let rc = VkRuntimeRaw.get_swapchain_images(device_raw, swapchain_raw, mut buf, mut count)
+        if rc != vulkan_sys.VK_SUCCESS && rc != vulkan_sys.VK_INCOMPLETE {
+            check_present_result(rc, "get_swapchain_images")?
+        }
+        let out: Vec<u64> = Vec.with_capacity(count.to_u64())
+        for i in 0..count.to_u64() {
+            out.push(buf[i])
+        }
+        out
+    }
+
+    fn acquire_next_image(device_raw: u64, swapchain_raw: u64, timeout_ns: u64, sem_raw: u64, fence_raw: u64) -> (u32, i32) fails { Error } {
+        let idx: u32 = 0
+        let rc = VkRuntimeRaw.acquire_next_image(device_raw, swapchain_raw, timeout_ns, sem_raw, fence_raw, mut idx)
+        if rc == vulkan_sys.VK_ERROR_DEVICE_LOST {
+            fail Error.DeviceLost
+        }
+        (idx, rc)
+    }
+
+    fn queue_present(device_raw: u64, queue_raw: u64, swapchain_raw: u64, image_index: u32, wait_sem_raw: u64) -> i32 fails { Error } {
+        let rc = VkRuntimeRaw.queue_present(device_raw, queue_raw, swapchain_raw, image_index, wait_sem_raw)
+        if rc == vulkan_sys.VK_ERROR_DEVICE_LOST {
+            fail Error.DeviceLost
+        }
+        rc
+    }
+
+    fn create_shader_module(device_raw: u64, words: [u32]) -> u64 fails { Error } {
+        let out_mod: u64 = 0
+        let rc = VkRuntimeRaw.create_shader_module(device_raw, words, mut out_mod)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Shader { detail: "vkCreateShaderModule: ${vk_result_name(rc)}" }
+        }
+        out_mod
+    }
+
+    fn destroy_shader_module(device_raw: u64, mod_raw: u64) {
+        VkRuntimeRaw.destroy_shader_module(device_raw, mod_raw)
+    }
+
+    fn create_pipeline_cache(device_raw: u64, initial_data: [u8]) -> u64 fails { Error } {
+        let out_cache: u64 = 0
+        let rc = VkRuntimeRaw.create_pipeline_cache(device_raw, initial_data, mut out_cache)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Pipeline { detail: "vkCreatePipelineCache: ${vk_result_name(rc)}" }
+        }
+        out_cache
+    }
+
+    fn destroy_pipeline_cache(device_raw: u64, cache_raw: u64) {
+        VkRuntimeRaw.destroy_pipeline_cache(device_raw, cache_raw)
+    }
+
+    fn get_pipeline_cache_data(device_raw: u64, cache_raw: u64) -> Vec<u8> fails { Error } {
+        let sz: u64 = 0
+        let rc = VkRuntimeRaw.get_pipeline_cache_size(device_raw, cache_raw, mut sz)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.CacheIo { detail: "vkGetPipelineCacheData(size): ${vk_result_name(rc)}" }
+        }
+        if sz == 0 {
+            return []
+        }
+        let buf: Vec<u8> = Vec.with_capacity(sz)
+        for _ in 0..sz {
+            buf.push(0)
+        }
+        let written: u64 = 0
+        let rc2 = VkRuntimeRaw.get_pipeline_cache_data(device_raw, cache_raw, mut buf, mut written)
+        if rc2 != vulkan_sys.VK_SUCCESS {
+            fail Error.CacheIo { detail: "vkGetPipelineCacheData: ${vk_result_name(rc2)}" }
+        }
+        if written < sz {
+            buf.slice(0, written)
+        } else {
+            buf
+        }
+    }
+
+    fn merge_pipeline_caches(device_raw: u64, dst_cache: u64, src_caches: [u64]) fails { Error } {
+        let rc = VkRuntimeRaw.merge_pipeline_caches(device_raw, dst_cache, src_caches)
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Pipeline { detail: "vkMergePipelineCaches: ${vk_result_name(rc)}" }
+        }
+    }
+
+    fn calibrated_timestamp_device(device_raw: u64) -> RawCalibratedSample fails { Error } {
+        let sample = RawCalibratedSample {}
+        let rc = VkRuntimeRaw.get_calibrated_timestamp_device(device_raw, mut sample)
+        if rc == vulkan_sys.VK_ERROR_DEVICE_LOST {
+            fail Error.DeviceLost
+        }
+        if rc != vulkan_sys.VK_SUCCESS {
+            fail Error.Unsupported
+        }
+        sample
+    }
+
+    fn query_device_fault(device_raw: u64) -> Option<RawFaultReport> fails { Error } {
+        let rep = RawFaultReport {}
+        let has_fault: u32 = 0
+        let rc = VkRuntimeRaw.query_device_fault_ext(device_raw, mut rep, mut has_fault)
+        if rc == vulkan_sys.VK_ERROR_EXTENSION_NOT_PRESENT {
+            return .None
+        }
+        if rc != vulkan_sys.VK_SUCCESS && rc != vulkan_sys.VK_INCOMPLETE {
+            fail Error.Device { detail: "vkGetDeviceFaultInfoEXT: ${vk_result_name(rc)}" }
+        }
+        if has_fault != 0 {
+            .Some(rep)
+        } else {
+            .None
+        }
+    }
+
+    fn amdgpu_open_observer(render_major: i64, render_minor: i64) -> Option<(i32, u32)> {
+        let fd: i32 = -1
+        let ctx: u32 = 0
+        let rc = VkRuntimeRaw.amdgpu_open_observer(render_major, render_minor, mut fd, mut ctx)
+        if rc == 0 && fd >= 0 {
+            .Some((fd, ctx))
+        } else {
+            .None
+        }
+    }
+
+    fn amdgpu_query_reset_flags(fd: i32, ctx_id: u32) -> u64 fails { Error } {
+        let flags: u64 = 0
+        let rc = VkRuntimeRaw.amdgpu_query_reset_flags(fd, ctx_id, mut flags)
+        if rc != 0 {
+            fail Error.Device { detail: "amdgpu reset observer query failed ($rc)" }
+        }
+        flags
+    }
+
+    fn amdgpu_close_observer(fd: i32, ctx_id: u32) {
+        VkRuntimeRaw.amdgpu_close_observer(fd, ctx_id)
+    }
+
+    fn cmd_bind_descriptor_heaps(
+        device_raw: u64,
+        cmd_raw: u64,
+        resource_addr: u64,
+        resource_size: u64,
+        resource_reserved: u64,
+        sampler_addr: u64,
+        sampler_size: u64,
+        sampler_reserved: u64
+    ) fails { Error } {
+        let rc = VkRuntimeRaw.cmd_bind_descriptor_heaps(
+            device_raw,
+            cmd_raw,
+            resource_addr,
+            resource_size,
+            resource_reserved,
+            sampler_addr,
+            sampler_size,
+            sampler_reserved
+        )
+        check_device_result(rc, "vkCmdBindDescriptorHeapsEXT")?
+    }
+}
+

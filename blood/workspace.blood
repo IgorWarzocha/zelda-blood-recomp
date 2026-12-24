@@ -20,6 +20,7 @@ Workspace {
         "fs",
         "cpu",
         "memory",
+        "vk",
         "ffi"
     ]
 }

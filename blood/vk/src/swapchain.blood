@@ -1,0 +1,543 @@
+namespace vk
+
+// SDL3 Vulkan surface, swapchain with MAILBOX default present mode, acquire/present
+// synchronization, resize/recreation, and AMD FidelityFX FSR upscaler integration.
+// Mirrors Rust `vk/src/gpu/game/present/swapchain.rs`.
+
+/// Default present mode is ALWAYS MAILBOX (never revert to FIFO as default).
+pub const DEFAULT_PRESENT_MODE: u32 = vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+pub const MAX_PRESENTS_IN_FLIGHT: u64 = 2
+
+/// Present outcome returned by swapchain presentation calls.
+@derive(Copy, Eq, Show)
+pub enum PresentResult {
+    Displayed
+    Suboptimal
+    OutOfDate
+    SurfaceLost
+    Minimized
+}
+
+/// Linear handle to an SDL3-created `VkSurfaceKHR`.
+/// Must be destroyed via `SurfaceHandle.destroy(move surface, inst)`.
+pub linear struct SurfaceHandle {
+    priv raw: u64
+    pub instance_raw: u64
+}
+
+pub fn SurfaceHandle.raw(s: SurfaceHandle) -> u64 {
+    s.raw
+}
+
+/// Creates a Vulkan surface for an SDL3 window.
+pub fn SurfaceHandle.create_for_window(
+    inst: Instance,
+    window: sdl_sys.WindowHandle
+) -> SurfaceHandle needs { sdl_sys.Sdl3 } fails { Error } {
+    let raw = try {
+        sdl_sys.Sdl3.vulkan_create_surface(window, inst.raw())?
+    } catch {
+        e => fail from_sdl_error(e)
+    }
+    SurfaceHandle { raw, instance_raw: inst.raw() }
+}
+
+/// Explicitly destroys the `VkSurfaceKHR`, consuming the linear handle.
+pub fn SurfaceHandle.destroy(move surf: SurfaceHandle) needs { VkRuntime } {
+    let SurfaceHandle { raw, instance_raw } = move surf
+    VkRuntime.destroy_surface(instance_raw, raw)
+}
+
+/// Selects present mode matching Rust `swapchain.rs`:
+/// - Default (`None` / `""` / `"mailbox"`): prefers `MAILBOX`, only falls back to `FIFO`
+///   if the driver does not advertise `MAILBOX`.
+/// - `"immediate"`: prefers `IMMEDIATE`, then `MAILBOX`, then `FIFO`.
+/// - `"fifo"`: explicit opt-in only.
+pub fn select_present_mode(supported: [u32], env_override: Option<str>) -> u32 {
+    let has_mailbox = false
+    let has_immediate = false
+    for i in 0..supported.len() {
+        if supported[i] == vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR {
+            has_mailbox = true
+        }
+        if supported[i] == vulkan_sys.VK_PRESENT_MODE_IMMEDIATE_KHR {
+            has_immediate = true
+        }
+    }
+    if env_override is .Some(raw_mode) {
+        let mode = raw_mode.trim()
+        if mode == "fifo" || mode == "FIFO" {
+            return vulkan_sys.VK_PRESENT_MODE_FIFO_KHR
+        }
+        if mode == "immediate" || mode == "IMMEDIATE" {
+            if has_immediate {
+                return vulkan_sys.VK_PRESENT_MODE_IMMEDIATE_KHR
+            } else if has_mailbox {
+                return vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+            } else {
+                return vulkan_sys.VK_PRESENT_MODE_FIFO_KHR
+            }
+        }
+    }
+    if has_mailbox {
+        DEFAULT_PRESENT_MODE
+    } else {
+        vulkan_sys.VK_PRESENT_MODE_FIFO_KHR
+    }
+}
+
+/// Selects a surface format without ever silently crossing the UNORM/sRGB boundary.
+/// Guest display images already hold encoded RGB; UNORM -> sRGB would double-encode.
+pub fn select_surface_format(
+    formats: [RawSurfaceFormat],
+    source_srgb: bool
+) -> RawSurfaceFormat fails { Error } {
+    let pref0 = if source_srgb {
+        vulkan_sys.VK_FORMAT_B8G8R8A8_SRGB
+    } else {
+        vulkan_sys.VK_FORMAT_B8G8R8A8_UNORM
+    }
+    let pref1 = if source_srgb {
+        vulkan_sys.VK_FORMAT_R8G8B8A8_SRGB
+    } else {
+        vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM
+    }
+    for i in 0..formats.len() {
+        let f = formats[i]
+        if f.format == pref0 && f.color_space == vulkan_sys.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR {
+            return f
+        }
+    }
+    for i in 0..formats.len() {
+        let f = formats[i]
+        if f.format == pref1 && f.color_space == vulkan_sys.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR {
+            return f
+        }
+    }
+    fail Error.Unsupported
+}
+
+priv fn select_composite_alpha(supported: u32) -> u32 fails { Error } {
+    if (supported & vulkan_sys.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 {
+        vulkan_sys.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    } else if (supported & vulkan_sys.VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0 {
+        vulkan_sys.VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+    } else if (supported & vulkan_sys.VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) != 0 {
+        vulkan_sys.VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR
+    } else if (supported & vulkan_sys.VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0 {
+        vulkan_sys.VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+    } else {
+        fail Error.Surface { detail: "no supported composite alpha mode" }
+    }
+}
+
+priv fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Swapchain creation parameters.
+@derive(Eq, Show)
+pub struct SwapchainConfig {
+    pub requested_width: u32 = 1920
+    pub requested_height: u32 = 1080
+    pub source_srgb: bool = false
+    pub present_mode_override: Option<str> = .None
+}
+
+/// Acquired swapchain frame receipt returned by `Swapchain.acquire_next`.
+@derive(Copy, Eq, Show)
+pub struct AcquiredImage {
+    pub image_index: u32
+    pub image_raw: u64
+    pub view_raw: u64
+    pub suboptimal: bool
+}
+
+/// Linear Vulkan swapchain owning its `VkSwapchainKHR`, per-image views, and acquire fence.
+/// Must be explicitly destroyed via `Swapchain.destroy(move sc)`.
+pub linear struct Swapchain {
+    priv handle: u64
+    pub device_raw: u64
+    pub surface_raw: u64
+    pub width: u32
+    pub height: u32
+    pub format: u32
+    pub color_space: u32
+    pub present_mode: u32
+    pub source_srgb: bool
+    pub images: Vec<u64>
+    pub views: Vec<u64>
+    priv acquire_fence: FenceReceipt
+    pub presents_completed: u64
+}
+
+pub fn Swapchain.raw(sc: Swapchain) -> u64 {
+    sc.handle
+}
+
+pub fn Swapchain.image_count(sc: Swapchain) -> u64 {
+    sc.images.len()
+}
+
+/// Creates a swapchain for `(inst, dev, surface)` defaulting to `VK_PRESENT_MODE_MAILBOX_KHR`.
+pub fn Swapchain.create(
+    inst: Instance,
+    dev: LogicalDevice,
+    surface: SurfaceHandle,
+    config: SwapchainConfig
+) -> Option<Swapchain> needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    Swapchain.create_with_old(inst.raw(), dev.physical_raw, dev.raw(), surface.raw(), config, 0)?
+}
+
+priv fn Swapchain.create_with_old(
+    inst_raw: u64,
+    physical_raw: u64,
+    device_raw: u64,
+    surface_raw: u64,
+    config: SwapchainConfig,
+    old_swapchain: u64
+) -> Option<Swapchain> needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    if surface_raw == 0 {
+        fail Error.Surface { detail: "null presentation surface" }
+    }
+    if config.requested_width == 0 || config.requested_height == 0 {
+        return .None
+    }
+    let caps = VkRuntime.surface_caps(inst_raw, physical_raw, surface_raw)?
+    if caps.current_width == 0 || caps.current_height == 0 ||
+        caps.max_width == 0 || caps.max_height == 0 {
+        return .None
+    }
+    if (caps.supported_usage_flags & vulkan_sys.VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0 {
+        fail Error.Unsupported
+    }
+    let formats = VkRuntime.surface_formats(inst_raw, physical_raw, surface_raw)?
+    let chosen_fmt = select_surface_format(formats.view_of(), config.source_srgb)?
+
+    let width = if caps.current_width != std.u32.MAX {
+        caps.current_width
+    } else {
+        clamp_u32(config.requested_width, caps.min_width, caps.max_width)
+    }
+    let height = if caps.current_height != std.u32.MAX {
+        caps.current_height
+    } else {
+        clamp_u32(config.requested_height, caps.min_height, caps.max_height)
+    }
+    if width == 0 || height == 0 {
+        return .None
+    }
+
+    let count = caps.min_image_count + 1
+    if caps.max_image_count != 0 && count > caps.max_image_count {
+        count = caps.max_image_count
+    }
+    let alpha = select_composite_alpha(caps.supported_composite_alpha)?
+    let has_overlay = (caps.supported_usage_flags & vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0
+    let usage = vulkan_sys.VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+        (if has_overlay { vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT } else { 0u32 })
+
+    let modes = VkRuntime.surface_present_modes(inst_raw, physical_raw, surface_raw)?
+    let present_mode = select_present_mode(modes.view_of(), config.present_mode_override)
+
+    let handle = VkRuntime.create_swapchain(
+        device_raw,
+        surface_raw,
+        count,
+        chosen_fmt.format,
+        chosen_fmt.color_space,
+        width,
+        height,
+        usage,
+        caps.current_transform,
+        alpha,
+        present_mode,
+        old_swapchain
+    )?
+    let images = try {
+        VkRuntime.get_swapchain_images(device_raw, handle)?
+    } catch {
+        e => {
+            VkRuntime.destroy_swapchain(device_raw, handle)
+            fail e
+        }
+    }
+
+    let views: Vec<u64> = Vec.with_capacity(images.len())
+    if has_overlay {
+        for i in 0..images.len() {
+            let v = try {
+                VkRuntime.create_image_view_2d(
+                    device_raw,
+                    images[i],
+                    chosen_fmt.format,
+                    vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+                )?
+            } catch {
+                e => {
+                    for existing in views {
+                        VkRuntime.destroy_image_view(device_raw, existing)
+                    }
+                    VkRuntime.destroy_swapchain(device_raw, handle)
+                    fail e
+                }
+            }
+            views.push(v)
+        }
+    }
+
+    let fence = try {
+        FenceReceipt.create(device_raw, false, 0)?
+    } catch {
+        e => {
+            for existing in views {
+                VkRuntime.destroy_image_view(device_raw, existing)
+            }
+            VkRuntime.destroy_swapchain(device_raw, handle)
+            fail e
+        }
+    }
+
+    .Some(Swapchain {
+        handle,
+        device_raw,
+        surface_raw,
+        width,
+        height,
+        format: chosen_fmt.format,
+        color_space: chosen_fmt.color_space,
+        present_mode,
+        source_srgb: config.source_srgb,
+        images,
+        views,
+        acquire_fence: move fence,
+        presents_completed: 0
+    })
+}
+
+/// Acquires the next presentable swapchain image index.
+pub fn Swapchain.acquire_next(
+    sc: Swapchain,
+    timeout_ns: u64,
+    signal_sem_raw: u64
+) -> Option<AcquiredImage> needs { VkRuntime } fails { Error } {
+    let (idx, rc) = VkRuntime.acquire_next_image(
+        sc.device_raw,
+        sc.handle,
+        timeout_ns,
+        signal_sem_raw,
+        sc.acquire_fence.raw()
+    )?
+    if rc == vulkan_sys.VK_ERROR_OUT_OF_DATE_KHR ||
+        rc == vulkan_sys.VK_ERROR_SURFACE_LOST_KHR ||
+        rc == vulkan_sys.VK_TIMEOUT ||
+        rc == vulkan_sys.VK_NOT_READY {
+        return .None
+    }
+    if rc != vulkan_sys.VK_SUCCESS && rc != vulkan_sys.VK_SUBOPTIMAL_KHR {
+        fail Error.Present { stage: "acquire_next_image", result: rc }
+    }
+    let idx_u = idx.to_u64()
+    if idx_u >= sc.images.len() {
+        fail Error.Present { stage: "acquire_next_image:oob", result: rc }
+    }
+    let view = if idx_u < sc.views.len() { sc.views[idx_u] } else { 0u64 }
+    .Some(AcquiredImage {
+        image_index: idx,
+        image_raw: sc.images[idx_u],
+        view_raw: view,
+        suboptimal: rc == vulkan_sys.VK_SUBOPTIMAL_KHR
+    })
+}
+
+/// Presents `image_index` on `queue_raw` waiting on optional `wait_sem_raw`.
+pub fn Swapchain.present(
+    mut sc: Swapchain,
+    queue_raw: u64,
+    image_index: u32,
+    wait_sem_raw: u64
+) -> PresentResult needs { VkRuntime } fails { Error } {
+    let rc = VkRuntime.queue_present(sc.device_raw, queue_raw, sc.handle, image_index, wait_sem_raw)?
+    if rc == vulkan_sys.VK_SUCCESS {
+        sc.presents_completed += 1
+        PresentResult.Displayed
+    } else if rc == vulkan_sys.VK_SUBOPTIMAL_KHR {
+        sc.presents_completed += 1
+        PresentResult.Suboptimal
+    } else if rc == vulkan_sys.VK_ERROR_OUT_OF_DATE_KHR {
+        PresentResult.OutOfDate
+    } else if rc == vulkan_sys.VK_ERROR_SURFACE_LOST_KHR {
+        PresentResult.SurfaceLost
+    } else {
+        fail Error.Present { stage: "queue_present", result: rc }
+    }
+}
+
+/// Recreates the swapchain on window resize or `OutOfDate`, retiring the old swapchain cleanly.
+pub fn Swapchain.recreate(
+    move old: Swapchain,
+    inst: Instance,
+    dev: LogicalDevice,
+    new_width: u32,
+    new_height: u32,
+    present_mode_override: Option<str>
+) -> Option<Swapchain> needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    let old_surface = old.surface_raw
+    let old_srgb = old.source_srgb
+    let old_handle = old.handle
+    let cfg = SwapchainConfig {
+        requested_width: new_width,
+        requested_height: new_height,
+        source_srgb: old_srgb,
+        present_mode_override: present_mode_override.clone()
+    }
+    let next = try {
+        Swapchain.create_with_old(
+            inst.raw(),
+            dev.physical_raw,
+            dev.raw(),
+            old_surface,
+            cfg,
+            old_handle
+        )?
+    }
+    old.destroy()
+    next?
+}
+
+/// Explicitly destroys all swapchain image views, acquire fence, and `VkSwapchainKHR`.
+pub fn Swapchain.destroy(move sc: Swapchain) needs { vulkan_sys.Vulkan, VkRuntime } {
+    let Swapchain { handle, device_raw, views, acquire_fence, .. } = move sc
+    acquire_fence.destroy()
+    for v in views {
+        VkRuntime.destroy_image_view(device_raw, v)
+    }
+    VkRuntime.destroy_swapchain(device_raw, handle)
+}
+
+// ============================================================================
+// AMD FidelityFX FSR Upscaler Integration (`fsr_sys`)
+// ============================================================================
+
+/// Linear FSR upscaling session tied to the swapchain's display resolution.
+/// Must be explicitly destroyed via `FsrUpscaler.destroy(move up)`.
+pub linear struct FsrUpscaler {
+    priv ctx: fsr_sys.FsrContext
+    pub render_width: u32
+    pub render_height: u32
+    pub display_width: u32
+    pub display_height: u32
+    pub quality_mode: u32
+    pub jitter_phase_count: u32
+    pub frame_index: u32
+}
+
+/// Creates an `FsrUpscaler` for `(dev, display_width, display_height, quality_mode)`.
+pub fn FsrUpscaler.create(
+    dev: LogicalDevice,
+    display_width: u32,
+    display_height: u32,
+    quality_mode: u32,
+    hdr: bool
+) -> FsrUpscaler needs { fsr_sys.Fsr } fails { Error } {
+    let render_res = try {
+        fsr_sys.Fsr.render_resolution(display_width, display_height, quality_mode)?
+    } catch {
+        e => fail from_fsr_error(e)
+    }
+    let phase_count = try {
+        fsr_sys.Fsr.jitter_phase_count(render_res.width, display_width)?
+    } catch {
+        e => fail from_fsr_error(e)
+    }
+    let flags = fsr_sys.FLAG_AUTO_EXPOSURE |
+        (if hdr { fsr_sys.FLAG_HIGH_DYNAMIC_RANGE } else { 0u32 })
+    let desc = fsr_sys.UpscaleCreateDesc {
+        vk_device: dev.raw(),
+        vk_physical_device: dev.physical_raw,
+        vk_get_device_proc_addr: 0,
+        version_override: 0,
+        max_render_width: render_res.width,
+        max_render_height: render_res.height,
+        max_upscale_width: display_width,
+        max_upscale_height: display_height,
+        flags,
+        pin_fsr412: 1
+    }
+    let ctx = try {
+        fsr_sys.Fsr.create_context(desc)?
+    } catch {
+        e => fail from_fsr_error(e)
+    }
+    FsrUpscaler {
+        ctx: move ctx,
+        render_width: render_res.width,
+        render_height: render_res.height,
+        display_width,
+        display_height,
+        quality_mode,
+        jitter_phase_count: phase_count,
+        frame_index: 0
+    }
+}
+
+/// Computes the Halton camera jitter offset for the current frame and advances `frame_index`.
+pub fn FsrUpscaler.next_jitter(mut up: FsrUpscaler) -> fsr_sys.JitterOffset needs { fsr_sys.Fsr } fails { Error } {
+    let off = try {
+        fsr_sys.Fsr.jitter_offset(up.frame_index, up.jitter_phase_count)?
+    } catch {
+        e => fail from_fsr_error(e)
+    }
+    up.frame_index += 1
+    off
+}
+
+/// Records an FSR upscale dispatch into `cmd_raw`.
+pub fn FsrUpscaler.dispatch(
+    up: FsrUpscaler,
+    cmd_raw: u64,
+    color_image: u64,
+    depth_image: u64,
+    motion_image: u64,
+    output_image: u64,
+    jitter: fsr_sys.JitterOffset,
+    frame_delta_ms: f32,
+    reset: bool
+) -> () needs { fsr_sys.Fsr } fails { Error } {
+    let desc = fsr_sys.UpscaleDispatchDesc {
+        command_buffer: cmd_raw,
+        color_image,
+        depth_image,
+        motion_image,
+        output_image,
+        render_width: up.render_width,
+        render_height: up.render_height,
+        upscale_width: up.display_width,
+        upscale_height: up.display_height,
+        jitter_x: jitter.x,
+        jitter_y: jitter.y,
+        frame_time_delta_ms: frame_delta_ms,
+        reset: if reset { 1u32 } else { 0u32 }
+    }
+    try {
+        fsr_sys.Fsr.dispatch(up.ctx, desc)?
+    } catch {
+        e => fail from_fsr_error(e)
+    }
+}
+
+/// Explicitly destroys the underlying `FsrContext`.
+pub fn FsrUpscaler.destroy(move up: FsrUpscaler) -> () needs { fsr_sys.Fsr } fails { Error } {
+    let FsrUpscaler { ctx, .. } = move up
+    try {
+        fsr_sys.Fsr.destroy_context(move ctx)?
+    } catch {
+        e => fail from_fsr_error(e)
+    }
+}

@@ -1,0 +1,134 @@
+namespace vk
+
+// `VK_KHR_device_fault` / `VK_EXT_device_fault` diagnostics and Linux AMDGPU
+// `DRM_AMDGPU_CTX` idle reset observer.
+// Mirrors Rust `vk/src/gpu/device_fault.rs` and `device_fault/amdgpu.rs`.
+
+pub const FAULT_CHECK_INTERVAL_NS: u64 = 250_000
+
+// AMDGPU_CTX_QUERY2_FLAGS_* bits indicating GPU writes are invalid/lost.
+pub const AMDGPU_CTX_RESET: u64 = 1u64
+pub const AMDGPU_CTX_VRAM_LOST: u64 = 2u64
+pub const AMDGPU_CTX_RESET_IN_PROGRESS: u64 = 1u64 << 5
+pub const AMDGPU_INVALID_WRITES: u64 = AMDGPU_CTX_RESET | AMDGPU_CTX_VRAM_LOST | AMDGPU_CTX_RESET_IN_PROGRESS
+
+/// Sticky fault diagnosis recorded by `FaultMonitor`.
+@derive(Copy, Eq, Show)
+pub enum FaultState {
+    Healthy
+    VulkanFault { flags: u32, fault_address: u64, vendor_code: u64 }
+    AmdgpuReset { flags: u64 }
+}
+
+/// Linear device fault & AMDGPU reset monitor.
+/// Must be explicitly closed via `FaultMonitor.destroy(move mon)` to release the DRM render fd.
+pub linear struct FaultMonitor {
+    pub device_raw: u64
+    pub fault_ext_enabled: bool
+    priv amdgpu_fd: i32
+    priv amdgpu_ctx: u32
+    priv last_check_ns: u64
+    priv state: FaultState
+}
+
+/// Opens a `FaultMonitor` for `dev` and its DRM render node (when available).
+/// Immediately runs a strict baseline check so a pre-faulted device is rejected up front.
+pub fn FaultMonitor.open(
+    dev: LogicalDevice,
+    drm: RawDrmProps
+) -> FaultMonitor needs { VkRuntime } fails { Error } {
+    let amd_fd: i32 = -1
+    let amd_ctx: u32 = 0
+    if dev.features.physical_device_drm && drm.has_render != 0 {
+        if VkRuntime.amdgpu_open_observer(drm.render_major, drm.render_minor) is .Some((fd, ctx)) {
+            amd_fd = fd
+            amd_ctx = ctx
+        }
+    }
+    let mon = FaultMonitor {
+        device_raw: dev.raw(),
+        fault_ext_enabled: dev.features.has_device_fault(),
+        amdgpu_fd: amd_fd,
+        amdgpu_ctx: amd_ctx,
+        last_check_ns: 0,
+        state: FaultState.Healthy
+    }
+    try {
+        mon.check_strict(0)?
+    } catch {
+        e => {
+            mon.destroy()
+            fail e
+        }
+    }
+    mon
+}
+
+pub fn FaultMonitor.is_faulted(mon: FaultMonitor) -> bool {
+    !(mon.state is FaultState.Healthy)
+}
+
+pub fn FaultMonitor.fault_state(mon: FaultMonitor) -> FaultState {
+    mon.state
+}
+
+/// Zero-syscall sticky fault check for hot paths.
+pub fn FaultMonitor.check_cached(mon: FaultMonitor) -> () fails { Error } {
+    match mon.state {
+        FaultState.Healthy => (),
+        FaultState.VulkanFault { flags, .. } => fail Error.DeviceFault { flags },
+        FaultState.AmdgpuReset { flags } => fail Error.DeviceReset { flags }
+    }
+}
+
+/// Rate-limited hardware fault check (at most once per 250 us) for polling loops.
+pub fn FaultMonitor.check_rate_limited(
+    mut mon: FaultMonitor,
+    now_ns: u64
+) -> () needs { VkRuntime } fails { Error } {
+    mon.check_cached()?
+    if mon.last_check_ns != 0 &&
+        now_ns >= mon.last_check_ns &&
+        (now_ns - mon.last_check_ns) < FAULT_CHECK_INTERVAL_NS {
+        return ()
+    }
+    mon.check_strict(now_ns)?
+}
+
+/// Unconditional hardware fault check at real submission, wait, and retirement boundaries.
+/// Latches the first observed fault/reset permanently so no caller can publish undefined GPU writes.
+pub fn FaultMonitor.check_strict(
+    mut mon: FaultMonitor,
+    now_ns: u64
+) -> () needs { VkRuntime } fails { Error } {
+    mon.check_cached()?
+
+    if mon.amdgpu_fd >= 0 {
+        let flags = VkRuntime.amdgpu_query_reset_flags(mon.amdgpu_fd, mon.amdgpu_ctx)?
+        if (flags & AMDGPU_INVALID_WRITES) != 0 {
+            mon.state = FaultState.AmdgpuReset { flags }
+            fail Error.DeviceReset { flags }
+        }
+    }
+
+    if mon.fault_ext_enabled {
+        if VkRuntime.query_device_fault(mon.device_raw)? is .Some(rep) {
+            mon.state = FaultState.VulkanFault {
+                flags: rep.flags,
+                fault_address: rep.fault_address,
+                vendor_code: rep.vendor_code
+            }
+            fail Error.DeviceFault { flags: rep.flags }
+        }
+    }
+
+    mon.last_check_ns = if now_ns == 0 { 1u64 } else { now_ns }
+}
+
+/// Explicitly closes the AMDGPU DRM observer context and file descriptor.
+pub fn FaultMonitor.destroy(move mon: FaultMonitor) needs { VkRuntime } {
+    let FaultMonitor { amdgpu_fd, amdgpu_ctx, .. } = move mon
+    if amdgpu_fd >= 0 {
+        VkRuntime.amdgpu_close_observer(amdgpu_fd, amdgpu_ctx)
+    }
+}

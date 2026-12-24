@@ -1,0 +1,103 @@
+namespace vk
+
+// Calibrated GPU/CPU timestamp domain pairing without waiting on the GPU queue.
+// Mirrors Rust `vk/src/timestamp_calibration.rs`.
+
+/// Paired Vulkan device tick and host/guest clock observation with bounded uncertainty.
+@derive(Copy, Eq, Show)
+pub struct TimestampCalibration {
+    pub gpu_ticks: u64
+    pub guest_ticks: u64
+    pub finished_ticks: u64
+    pub uncertainty_ns: u64
+}
+
+/// One bracketed observation `[before_ticks, after_ticks]` around a calibrated GPU query.
+@derive(Copy, Eq, Show)
+pub struct TimestampBracket {
+    pub before_ticks: u64
+    pub after_ticks: u64
+    pub gpu_ticks: u64
+    pub max_deviation_ns: u64
+}
+
+/// Computes `width * 1_000_000_000 / hz + deviation_ns` without 64-bit intermediate overflow.
+pub fn bracket_uncertainty_ns(width_ticks: u64, hz: u64, deviation_ns: u64) -> u64 fails { Error } {
+    if hz == 0 {
+        fail Error.Unsupported
+    }
+    let wide = std.u64.mul_wide(width_ticks, platform.NS_PER_SEC)
+    let width_ns = try {
+        let (q, _) = std.u64.div_rem_wide(wide, hz)?
+        q
+    } catch {
+        std.DivByZero { .. } | std.Overflow { .. } => std.u64.MAX
+    }
+    if width_ns > std.u64.MAX - deviation_ns {
+        std.u64.MAX
+    } else {
+        width_ns + deviation_ns
+    }
+}
+
+/// Pure selector choosing the narrowest observed bracket including driver deviation.
+pub fn select_narrowest_bracket(
+    brackets: [TimestampBracket],
+    hz: u64
+) -> TimestampCalibration fails { Error } {
+    if hz == 0 || brackets.is_empty() {
+        fail Error.Unsupported
+    }
+    let has_best = false
+    let best_uncertainty: u64 = std.u64.MAX
+    let best_gpu: u64 = 0
+    let best_guest: u64 = 0
+    let max_finished: u64 = 0
+
+    for i in 0..brackets.len() {
+        let b = brackets[i]
+        if b.after_ticks < b.before_ticks {
+            fail Error.Device { detail: "non-monotonic host clock during timestamp calibration" }
+        }
+        if b.after_ticks > max_finished {
+            max_finished = b.after_ticks
+        }
+        let width = b.after_ticks - b.before_ticks
+        let uncertainty = bracket_uncertainty_ns(width, hz, b.max_deviation_ns)?
+        if !has_best || uncertainty < best_uncertainty {
+            has_best = true
+            best_uncertainty = uncertainty
+            best_gpu = b.gpu_ticks
+            best_guest = b.before_ticks + (width / 2)
+        }
+    }
+    if !has_best {
+        fail Error.Unsupported
+    }
+    TimestampCalibration {
+        gpu_ticks: best_gpu,
+        guest_ticks: best_guest,
+        finished_ticks: max_finished,
+        uncertainty_ns: best_uncertainty
+    }
+}
+
+/// Takes 4 calibrated `VK_TIME_DOMAIN_DEVICE_KHR` samples bracketed by `platform.monotonic_ns`
+/// (1 GHz) and selects the narrowest bracket.
+pub fn sample_calibrated_timestamp(
+    device_raw: u64
+) -> TimestampCalibration needs { VkRuntime, platform.OsSysRaw } fails { Error } {
+    let brackets: Vec<TimestampBracket> = Vec.with_capacity(4)
+    for _ in 0..4 {
+        let before = platform.monotonic_ns()
+        let sample = VkRuntime.calibrated_timestamp_device(device_raw)?
+        let after = platform.monotonic_ns()
+        brackets.push(TimestampBracket {
+            before_ticks: before,
+            after_ticks: after,
+            gpu_ticks: sample.gpu_ticks,
+            max_deviation_ns: sample.max_deviation_ns
+        })
+    }
+    select_narrowest_bracket(brackets.view_of(), platform.HOST_COUNTER_HZ)?
+}

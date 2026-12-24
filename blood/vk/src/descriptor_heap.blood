@@ -1,0 +1,192 @@
+namespace vk
+
+// `VK_EXT_descriptor_heap` qualification, aligned host descriptor buffers,
+// and GPU heap binding helpers.
+// Mirrors Rust `vk/src/gpu/descriptor_heap.rs`.
+
+pub const DESCRIPTOR_HEAP_EXTENSION: str = "VK_EXT_descriptor_heap"
+pub const DESCRIPTOR_HEAP_PIPELINE_FLAG: u64 = 1u64 << 36
+pub const DESCRIPTOR_HEAP_BUFFER_USAGE: u32 = 1u32 << 28
+
+/// Device address range for binding a resource or sampler descriptor heap.
+@derive(Copy, Eq, Show)
+pub struct HeapAddressRange {
+    pub address: u64
+    pub size: u64
+}
+
+/// Qualified descriptor heap hardware properties.
+@derive(Eq, Show)
+pub struct DescriptorHeapLayout {
+    pub sampler_alignment: u64
+    pub resource_alignment: u64
+    pub max_sampler_size: u64
+    pub max_resource_size: u64
+    pub sampler_reserved: u64
+    pub resource_reserved: u64
+    pub sampler_size: u64
+    pub image_size: u64
+    pub buffer_size: u64
+    pub sampler_descriptor_alignment: u64
+    pub image_descriptor_alignment: u64
+    pub buffer_descriptor_alignment: u64
+    pub max_push_data: u64
+}
+
+/// Validates hardware descriptor heap properties against Zelda's native graphics contract:
+/// `max_push_data >= 32`, non-zero descriptor sizes, and power-of-two alignments <= 8 bytes.
+pub fn qualify_descriptor_heap(raw: RawDescriptorHeapProps) -> Option<DescriptorHeapLayout> {
+    if raw.max_push_data < 32 {
+        return .None
+    }
+    if raw.sampler_size == 0 || raw.image_size == 0 || raw.buffer_size == 0 {
+        return .None
+    }
+    let aligns_ok = is_power_of_two_u64(raw.sampler_alignment) &&
+        is_power_of_two_u64(raw.resource_alignment) &&
+        is_power_of_two_u64(raw.sampler_descriptor_alignment) &&
+        is_power_of_two_u64(raw.image_descriptor_alignment) &&
+        is_power_of_two_u64(raw.buffer_descriptor_alignment) &&
+        raw.sampler_alignment <= 8 &&
+        raw.resource_alignment <= 8 &&
+        raw.sampler_descriptor_alignment <= 8 &&
+        raw.image_descriptor_alignment <= 8 &&
+        raw.buffer_descriptor_alignment <= 8
+    if !aligns_ok {
+        return .None
+    }
+    .Some(DescriptorHeapLayout {
+        sampler_alignment: raw.sampler_alignment,
+        resource_alignment: raw.resource_alignment,
+        max_sampler_size: raw.max_sampler_size,
+        max_resource_size: raw.max_resource_size,
+        sampler_reserved: raw.sampler_reserved,
+        resource_reserved: raw.resource_reserved,
+        sampler_size: raw.sampler_size,
+        image_size: raw.image_size,
+        buffer_size: raw.buffer_size,
+        sampler_descriptor_alignment: raw.sampler_descriptor_alignment,
+        image_descriptor_alignment: raw.image_descriptor_alignment,
+        buffer_descriptor_alignment: raw.buffer_descriptor_alignment,
+        max_push_data: raw.max_push_data
+    })
+}
+
+/// Computes total GPU heap buffer size needed for `descriptor_count` entries plus reserved range.
+pub fn descriptor_heap_buffer_bytes(
+    descriptor_count: u64,
+    descriptor_size: u64,
+    descriptor_alignment: u64,
+    reserved_bytes: u64,
+    heap_alignment: u64
+) -> u64 {
+    let stride = align_up(descriptor_size, descriptor_alignment)
+    let payload = align_up(reserved_bytes, descriptor_alignment) + descriptor_count * stride
+    align_up(payload, heap_alignment)
+}
+
+/// Linear GPU descriptor heap owning backing device-addressable resource & sampler buffers.
+/// Must be explicitly destroyed via `DescriptorHeap.destroy(move heap, mut alloc)`.
+pub linear struct DescriptorHeap {
+    pub device_raw: u64
+    pub layout: DescriptorHeapLayout
+    priv resource_buf: DeviceBuffer
+    priv sampler_buf: DeviceBuffer
+    pub resource_capacity: u64
+    pub sampler_capacity: u64
+}
+
+pub fn DescriptorHeap.resource_range(h: DescriptorHeap) -> HeapAddressRange {
+    HeapAddressRange {
+        address: h.resource_buf.device_address,
+        size: h.resource_buf.size
+    }
+}
+
+pub fn DescriptorHeap.sampler_range(h: DescriptorHeap) -> HeapAddressRange {
+    HeapAddressRange {
+        address: h.sampler_buf.device_address,
+        size: h.sampler_buf.size
+    }
+}
+
+/// Allocates backing resource and sampler descriptor heap buffers with BDA enabled.
+pub fn DescriptorHeap.create(
+    device_raw: u64,
+    mut alloc: DeviceAllocator,
+    layout: DescriptorHeapLayout,
+    resource_slots: u64,
+    sampler_slots: u64
+) -> DescriptorHeap needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    let res_stride = if layout.image_size > layout.buffer_size {
+        layout.image_size
+    } else {
+        layout.buffer_size
+    }
+    let res_align = if layout.image_descriptor_alignment > layout.buffer_descriptor_alignment {
+        layout.image_descriptor_alignment
+    } else {
+        layout.buffer_descriptor_alignment
+    }
+    let res_bytes = descriptor_heap_buffer_bytes(
+        resource_slots,
+        res_stride,
+        res_align,
+        layout.resource_reserved,
+        layout.resource_alignment
+    )
+    let samp_bytes = descriptor_heap_buffer_bytes(
+        sampler_slots,
+        layout.sampler_size,
+        layout.sampler_descriptor_alignment,
+        layout.sampler_reserved,
+        layout.sampler_alignment
+    )
+    if res_bytes > layout.max_resource_size || samp_bytes > layout.max_sampler_size {
+        fail Error.Memory { detail: "requested descriptor heap exceeds device max heap size" }
+    }
+    let usage = vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+        vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+        DESCRIPTOR_HEAP_BUFFER_USAGE
+    let res_buf = DeviceBuffer.create_device_local(device_raw, mut alloc, res_bytes, usage)?
+    let samp_buf = try {
+        DeviceBuffer.create_device_local(device_raw, mut alloc, samp_bytes, usage)?
+    } catch {
+        e => {
+            res_buf.destroy(mut alloc)
+            fail e
+        }
+    }
+    DescriptorHeap {
+        device_raw,
+        layout: layout.clone(),
+        resource_buf: move res_buf,
+        sampler_buf: move samp_buf,
+        resource_capacity: resource_slots,
+        sampler_capacity: sampler_slots
+    }
+}
+
+/// Binds both resource and sampler descriptor heaps onto `cmd_raw`.
+pub fn DescriptorHeap.bind(h: DescriptorHeap, cmd_raw: u64) -> () needs { VkRuntime } fails { Error } {
+    VkRuntime.cmd_bind_descriptor_heaps(
+        h.device_raw,
+        cmd_raw,
+        h.resource_buf.device_address,
+        h.resource_buf.size,
+        h.layout.resource_reserved,
+        h.sampler_buf.device_address,
+        h.sampler_buf.size,
+        h.layout.sampler_reserved
+    )?
+}
+
+/// Explicitly destroys both backing heap buffers.
+pub fn DescriptorHeap.destroy(
+    move h: DescriptorHeap,
+    mut alloc: DeviceAllocator
+) needs { vulkan_sys.Vulkan, VkRuntime } {
+    let DescriptorHeap { resource_buf, sampler_buf, .. } = move h
+    resource_buf.destroy(mut alloc)
+    sampler_buf.destroy(mut alloc)
+}

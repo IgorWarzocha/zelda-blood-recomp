@@ -1,0 +1,574 @@
+namespace vk
+
+// Discrete AMD RDNA 4 / RADV physical device discovery, queue family selection,
+// feature probing, and shading-rate capability qualification.
+// Mirrors Rust `vk/src/gpu/adapter.rs`, `logical/capabilities.rs`, and `shading_rate.rs`.
+
+pub const VENDOR_ID_AMD: u32 = 0x1002
+pub const DRIVER_ID_MESA_RADV: u32 = 3
+pub const PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: u32 = 1
+pub const PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: u32 = 2
+pub const PHYSICAL_DEVICE_TYPE_CPU: u32 = 4
+
+// Minimum Mesa RADV version with task-shader cache-flush ordering fix (26.1.4).
+pub const MIN_RADV_MAJOR: u32 = 26
+pub const MIN_RADV_MINOR: u32 = 1
+pub const MIN_RADV_PATCH: u32 = 4
+
+/// Bitflags for enabled `VK_EXT_extended_dynamic_state3` sub-features.
+@derive(Copy, Eq, Show)
+pub struct DynamicState3Caps {
+    pub depth_clamp_enable: bool = false
+    pub polygon_mode: bool = false
+    pub rasterization_samples: bool = false
+    pub sample_mask: bool = false
+    pub alpha_to_coverage_enable: bool = false
+    pub alpha_to_one_enable: bool = false
+    pub logic_op_enable: bool = false
+    pub logic_op: bool = false
+    pub color_blend_enable: bool = false
+    pub color_blend_equation: bool = false
+    pub color_write_mask: bool = false
+    pub depth_clip_enable: bool = false
+    pub provoking_vertex_mode: bool = false
+    pub depth_clip_negative_one_to_one: bool = false
+}
+
+pub fn DynamicState3Caps.any(c: DynamicState3Caps) -> bool {
+    c.depth_clamp_enable || c.polygon_mode || c.rasterization_samples || c.sample_mask ||
+        c.alpha_to_coverage_enable || c.alpha_to_one_enable || c.logic_op_enable ||
+        c.color_blend_enable || c.color_blend_equation || c.color_write_mask ||
+        c.depth_clip_enable || c.provoking_vertex_mode || c.depth_clip_negative_one_to_one
+}
+
+/// Dynamic color blend requires the full enable + equation + write-mask bundle.
+pub fn DynamicState3Caps.dynamic_color_blend(c: DynamicState3Caps) -> bool {
+    c.color_blend_enable && c.color_blend_equation && c.color_write_mask
+}
+
+/// Decodes bitmask produced by `zvkr_probe_features`.
+priv fn DynamicState3Caps.from_raw(r: RawFeatureProbe) -> DynamicState3Caps {
+    let bits = r.extended_dynamic_state3_bits
+    let provoking_last = r.provoking_vertex_last != 0
+    let depth_clip_control = r.depth_clip_control != 0
+    let dynamic_logic_op = r.extended_dynamic_state2 != 0 && r.extended_dynamic_state2_logic_op != 0
+    let color_bundle = ((bits & (1u32 << 7)) != 0) &&
+        ((bits & (1u32 << 8)) != 0) &&
+        ((bits & (1u32 << 9)) != 0)
+    DynamicState3Caps {
+        depth_clamp_enable: (bits & (1u32 << 0)) != 0,
+        polygon_mode: (bits & (1u32 << 1)) != 0,
+        rasterization_samples: (bits & (1u32 << 2)) != 0,
+        sample_mask: (bits & (1u32 << 3)) != 0,
+        alpha_to_coverage_enable: (bits & (1u32 << 4)) != 0,
+        alpha_to_one_enable: (bits & (1u32 << 5)) != 0,
+        logic_op_enable: (bits & (1u32 << 6)) != 0,
+        logic_op: dynamic_logic_op,
+        color_blend_enable: color_bundle,
+        color_blend_equation: color_bundle,
+        color_write_mask: color_bundle,
+        depth_clip_enable: (bits & (1u32 << 10)) != 0,
+        provoking_vertex_mode: provoking_last && ((bits & (1u32 << 11)) != 0),
+        depth_clip_negative_one_to_one: depth_clip_control && ((bits & (1u32 << 12)) != 0)
+    }
+}
+
+/// Native fragment shading rate capabilities with coverage-preserving refinement.
+@derive(Eq, Show)
+pub struct ShadingRateCaps {
+    pub pipeline: bool
+    pub primitive: bool
+    pub attachment: bool
+    pub nontrivial_combiners: bool
+    pub shader_sample_mask: bool
+    pub texel_width: u32
+    pub texel_height: u32
+    pub rate_widths: Vec<u32>
+    pub rate_heights: Vec<u32>
+    pub rate_samples: Vec<u32>
+}
+
+/// Decodes a 4-bit NV shading-rate code into `(width, height)` fragment extent.
+pub fn shading_rate_extent(encoded: u32) -> (u32, u32) {
+    let w = 1u32 << ((encoded >> 2) & 3)
+    let h = 1u32 << (encoded & 3)
+    (w, h)
+}
+
+/// Returns true if `x` is a non-zero power of two.
+pub fn is_power_of_two_u32(x: u32) -> bool {
+    x != 0 && (x & (x - 1)) == 0
+}
+
+/// Returns true if `x` is a non-zero power of two.
+pub fn is_power_of_two_u64(x: u64) -> bool {
+    x != 0 && (x & (x - 1)) == 0
+}
+
+/// Coverage-preserving shading rate refinement matching Rust `vk/src/gpu/shading_rate.rs`.
+/// Keeps supported rates exact; otherwise picks the largest native rate tiling the request.
+pub fn ShadingRateCaps.refine_for(
+    caps: ShadingRateCaps,
+    encoded: u32,
+    sample_mask_full_rate: bool,
+    samples: u32
+) -> u32 fails { Error } {
+    if (encoded & 15) != encoded {
+        fail Error.Unsupported
+    }
+    let (req_w, req_h) = shading_rate_extent(encoded)
+    let best_found = false
+    let best_w: u32 = 0
+    let best_h: u32 = 0
+    let best_area: u32 = 0
+    let best_min: u32 = 0
+
+    for i in 0..caps.rate_widths.len() {
+        let rw = caps.rate_widths[i]
+        let rh = caps.rate_heights[i]
+        let rs = caps.rate_samples[i]
+        let valid = is_power_of_two_u32(rw) &&
+            is_power_of_two_u32(rh) &&
+            rw <= req_w &&
+            rh <= req_h &&
+            (req_w % rw) == 0 &&
+            (req_h % rh) == 0 &&
+            ((rs & samples) == samples) &&
+            (!sample_mask_full_rate || (rw == 1 && rh == 1))
+        if valid {
+            let area = rw * rh
+            let mn = if rw < rh { rw } else { rh }
+            let better = !best_found ||
+                area > best_area ||
+                (area == best_area && mn > best_min) ||
+                (area == best_area && mn == best_min && rw > best_w)
+            if better {
+                best_found = true
+                best_w = rw
+                best_h = rh
+                best_area = area
+                best_min = mn
+            }
+        }
+    }
+    if !best_found {
+        fail Error.Unsupported
+    }
+    let log_w = std.u32.trailing_zeros(best_w)
+    let log_h = std.u32.trailing_zeros(best_h)
+    (log_w << 2) | log_h
+}
+
+/// Complete probed Vulkan device feature set for Zelda runtime qualification.
+@derive(Copy, Eq, Show)
+pub struct DeviceFeatures {
+    pub maintenance8: bool = false
+    pub maintenance5: bool = false
+    pub maintenance10: bool = false
+    pub cooperative_matrix: bool = false
+    pub cooperative_matrix_f16_16x16x16: bool = false
+    pub descriptor_heap: bool = false
+    pub device_fault_khr: bool = false
+    pub device_fault_ext: bool = false
+    pub device_fault_report_masked: bool = false
+    pub device_fault_lost_on_masked: bool = false
+    pub shading_rate: bool = false
+    pub shading_rate_primitive: bool = false
+    pub buffer_device_address: bool = false
+    pub timeline_semaphore: bool = false
+    pub dynamic_rendering: bool = false
+    pub dynamic_rendering_local_read: bool = false
+    pub extended_dynamic_state2: bool = false
+    pub extended_dynamic_state2_logic_op: bool = false
+    pub dynamic_state3: DynamicState3Caps = DynamicState3Caps {}
+    pub shader_fma_float16: bool = false
+    pub shader_fma_float32: bool = false
+    pub shader_float16: bool = false
+    pub shader_int8: bool = false
+    pub storage_buffer8: bool = false
+    pub storage_buffer16: bool = false
+    pub preserved_float16: bool = false
+    pub denorm_flush_32: bool = false
+    pub shader_int64: bool = false
+    pub mesh_shader: bool = false
+    pub task_shader: bool = false
+    pub provoking_vertex_last: bool = false
+    pub depth_clip_control: bool = false
+    pub null_descriptor: bool = false
+    pub index_type_uint8: bool = false
+    pub calibrated_timestamps: bool = false
+    pub memory_budget: bool = false
+    pub graphics_pipeline_library: bool = false
+    pub vertex_input_dynamic_state: bool = false
+    pub vulkan_memory_model: bool = false
+    pub pipeline_creation_cache_control: bool = false
+    pub swapchain: bool = false
+    pub physical_device_drm: bool = false
+}
+
+pub fn DeviceFeatures.has_float16_int8(f: DeviceFeatures) -> bool {
+    f.shader_float16 && f.shader_int8
+}
+
+pub fn DeviceFeatures.has_device_fault(f: DeviceFeatures) -> bool {
+    f.device_fault_khr || f.device_fault_ext
+}
+
+pub fn DeviceFeatures.from_raw(r: RawFeatureProbe) -> DeviceFeatures {
+    let prov = r.provoking_vertex_last != 0
+    let clip = r.depth_clip_control != 0
+    let logic_op = r.extended_dynamic_state2 != 0 && r.extended_dynamic_state2_logic_op != 0
+    DeviceFeatures {
+        maintenance8: r.maintenance8 != 0,
+        maintenance5: r.maintenance5 != 0,
+        maintenance10: r.maintenance10 != 0,
+        cooperative_matrix: r.cooperative_matrix != 0,
+        cooperative_matrix_f16_16x16x16: r.cooperative_matrix_f16_16x16x16 != 0,
+        descriptor_heap: r.descriptor_heap != 0,
+        device_fault_khr: r.device_fault_khr != 0,
+        device_fault_ext: r.device_fault_ext != 0,
+        device_fault_report_masked: r.device_fault_report_masked != 0,
+        device_fault_lost_on_masked: r.device_fault_lost_on_masked != 0,
+        shading_rate: r.shading_rate_pipeline != 0 && r.shading_rate_attachment != 0,
+        shading_rate_primitive: r.shading_rate_primitive != 0,
+        buffer_device_address: r.buffer_device_address != 0,
+        timeline_semaphore: r.timeline_semaphore != 0,
+        dynamic_rendering: r.dynamic_rendering != 0,
+        dynamic_rendering_local_read: r.dynamic_rendering_local_read != 0,
+        extended_dynamic_state2: r.extended_dynamic_state2 != 0,
+        extended_dynamic_state2_logic_op: logic_op,
+        dynamic_state3: DynamicState3Caps.from_raw(r),
+        shader_fma_float16: r.shader_fma_float16 != 0,
+        shader_fma_float32: r.shader_fma_float32 != 0,
+        shader_float16: r.shader_float16 != 0,
+        shader_int8: r.shader_int8 != 0,
+        storage_buffer8: r.storage_buffer8 != 0,
+        storage_buffer16: r.storage_buffer16 != 0,
+        preserved_float16: r.preserved_float16 != 0,
+        denorm_flush_32: r.denorm_flush_32 != 0,
+        shader_int64: r.shader_int64 != 0,
+        mesh_shader: r.mesh_shader != 0,
+        task_shader: r.task_shader != 0,
+        provoking_vertex_last: prov,
+        depth_clip_control: clip,
+        null_descriptor: r.null_descriptor != 0,
+        index_type_uint8: r.index_type_uint8 != 0,
+        calibrated_timestamps: r.calibrated_timestamps != 0,
+        memory_budget: r.memory_budget != 0,
+        graphics_pipeline_library: r.graphics_pipeline_library != 0,
+        vertex_input_dynamic_state: r.vertex_input_dynamic_state != 0,
+        vulkan_memory_model: r.vulkan_memory_model != 0,
+        pipeline_creation_cache_control: r.pipeline_creation_cache_control != 0,
+        swapchain: r.swapchain != 0,
+        physical_device_drm: r.physical_device_drm != 0
+    }
+}
+
+/// Queue family assignments discovered for a physical device.
+@derive(Copy, Eq, Show)
+pub struct QueueFamilies {
+    pub graphics: u32
+    pub graphics_queue_count: u32
+    pub compute: Option<u32>
+    pub transfer: Option<u32>
+    pub sparse_binding: bool
+}
+
+/// Complete physical device summary returned by adapter discovery.
+@derive(Eq)
+pub struct AdapterInfo {
+    pub physical: u64
+    pub name: str
+    pub driver_info: str
+    pub vendor_id: u32
+    pub device_id: u32
+    pub device_type: u32
+    pub driver_id: u32
+    pub driver_version: u32
+    pub api_version: u32
+    pub timestamp_period: f32
+    pub subgroup_size: u32
+    pub vram_bytes: u64
+    pub device_uuid_lo: u64
+    pub device_uuid_hi: u64
+    pub driver_uuid_lo: u64
+    pub driver_uuid_hi: u64
+    pub pipeline_cache_uuid_lo: u64
+    pub pipeline_cache_uuid_hi: u64
+    pub queues: QueueFamilies
+    pub memory: RawMemoryProps
+    pub features: DeviceFeatures
+    pub descriptor_heap_props: RawDescriptorHeapProps
+    pub shading_rate: Option<ShadingRateCaps>
+    pub drm: RawDrmProps
+}
+
+pub fn AdapterInfo.is_discrete_radv(a: AdapterInfo) -> bool {
+    a.device_type == PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+        a.driver_id == DRIVER_ID_MESA_RADV
+}
+
+pub fn AdapterInfo.is_amd_rdna4_class(a: AdapterInfo) -> bool {
+    a.is_discrete_radv() && a.vendor_id == VENDOR_ID_AMD
+}
+
+/// Parses `"Mesa X.Y.Z..."` and returns true when RADV is older than 26.1.4
+/// (pre-task-shader-cache-flush fix). Unparseable strings return false (kept).
+pub fn radv_before_task_flush(driver_info: str) -> bool {
+    let trimmed = if driver_info.starts_with("Mesa ") {
+        driver_info[5..driver_info.len()]
+    } else {
+        driver_info[0..driver_info.len()]
+    }
+    let parts: Vec<u32> = []
+    let cur: u32 = 0
+    let in_num = false
+    let bytes: [u8] = trimmed
+    for i in 0..bytes.len() {
+        let ch = bytes[i]
+        if ch >= 48u8 && ch <= 57u8 {
+            cur = cur * 10 + (ch - 48u8).to_u32()
+            in_num = true
+        } else {
+            if in_num {
+                parts.push(cur)
+                cur = 0
+                in_num = false
+                if parts.len() == 3 {
+                    break
+                }
+            }
+        }
+    }
+    if in_num && parts.len() < 3 {
+        parts.push(cur)
+    }
+    if parts.len() < 3 {
+        return false
+    }
+    let maj = parts[0]
+    let min = parts[1]
+    let pat = parts[2]
+    if maj != MIN_RADV_MAJOR {
+        maj < MIN_RADV_MAJOR
+    } else if min != MIN_RADV_MINOR {
+        min < MIN_RADV_MINOR
+    } else {
+        pat < MIN_RADV_PATCH
+    }
+}
+
+/// Computes the largest `VK_MEMORY_HEAP_DEVICE_LOCAL_BIT` heap size in bytes.
+pub fn device_local_vram_bytes(mem: RawMemoryProps) -> u64 {
+    let best: u64 = 0
+    for i in 0..mem.memory_heap_count.to_u64() {
+        let heap = mem.heaps[i]
+        if (heap.flags & vulkan_sys.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 {
+            if heap.size > best {
+                best = heap.size
+            }
+        }
+    }
+    best
+}
+
+/// Discovers graphics+compute, dedicated async compute, and transfer/sparse queue families.
+pub fn discover_queue_families(
+    inst_raw: u64,
+    physical: u64,
+    surface: u64,
+    families: [RawQueueFamilyInfo]
+) -> Option<QueueFamilies> needs { VkRuntime } {
+    let gfx_req = vulkan_sys.VK_QUEUE_GRAPHICS_BIT | vulkan_sys.VK_QUEUE_COMPUTE_BIT
+    let graphics: Option<u32> = .None
+    let graphics_count: u32 = 0
+    let sparse_ok = false
+
+    for i in 0..families.len() {
+        let f = families[i]
+        if f.queue_count > 0 && ((f.queue_flags & gfx_req) == gfx_req) {
+            let present_ok = if surface == 0 {
+                true
+            } else {
+                VkRuntime.surface_support(inst_raw, physical, f.index, surface) ?? false
+            }
+            if present_ok && graphics.is_none() {
+                graphics = .Some(f.index)
+                graphics_count = if f.queue_count > 2 { 2 } else { f.queue_count }
+                sparse_ok = (f.queue_flags & vulkan_sys.VK_QUEUE_SPARSE_BINDING_BIT) != 0
+            }
+        }
+    }
+
+    let .Some(gfx_idx) = graphics else {
+        return .None
+    }
+
+    let compute: Option<u32> = .None
+    let transfer: Option<u32> = .None
+    for i in 0..families.len() {
+        let f = families[i]
+        if f.queue_count == 0 {
+            continue
+        }
+        let is_gfx = (f.queue_flags & vulkan_sys.VK_QUEUE_GRAPHICS_BIT) != 0
+        let is_comp = (f.queue_flags & vulkan_sys.VK_QUEUE_COMPUTE_BIT) != 0
+        let is_xfer = (f.queue_flags & vulkan_sys.VK_QUEUE_TRANSFER_BIT) != 0
+        if is_comp && !is_gfx && compute.is_none() {
+            compute = .Some(f.index)
+        }
+        if is_xfer && !is_gfx && !is_comp && transfer.is_none() {
+            transfer = .Some(f.index)
+        }
+        if (f.queue_flags & vulkan_sys.VK_QUEUE_SPARSE_BINDING_BIT) != 0 {
+            sparse_ok = true
+        }
+    }
+
+    .Some(QueueFamilies {
+        graphics: gfx_idx,
+        graphics_queue_count: graphics_count,
+        compute,
+        transfer,
+        sparse_binding: sparse_ok
+    })
+}
+
+priv fn build_shading_rate_caps(
+    feat: DeviceFeatures,
+    raw: RawShadingRateProps
+) -> Option<ShadingRateCaps> {
+    if !feat.shading_rate {
+        return .None
+    }
+    if raw.min_texel_width == 0 || raw.min_texel_height == 0 ||
+        (16 % raw.min_texel_width) != 0 || (16 % raw.min_texel_height) != 0 {
+        return .None
+    }
+    let widths: Vec<u32> = []
+    let heights: Vec<u32> = []
+    let samples: Vec<u32> = []
+    for i in 0..raw.rate_count.to_u64() {
+        widths.push(raw.rate_widths[i])
+        heights.push(raw.rate_heights[i])
+        samples.push(raw.rate_samples[i])
+    }
+    .Some(ShadingRateCaps {
+        pipeline: true,
+        primitive: feat.shading_rate_primitive,
+        attachment: true,
+        nontrivial_combiners: raw.nontrivial_combiners != 0,
+        shader_sample_mask: raw.shader_sample_mask != 0,
+        texel_width: raw.min_texel_width,
+        texel_height: raw.min_texel_height,
+        rate_widths: widths,
+        rate_heights: heights,
+        rate_samples: samples
+    })
+}
+
+/// Probes a single physical device into a full `AdapterInfo`.
+pub fn probe_physical_device(
+    inst: Instance,
+    physical: u64,
+    surface: u64
+) -> Option<AdapterInfo> needs { VkRuntime } {
+    let .Ok((raw_info, name, driver_info)) = try { VkRuntime.probe_adapter(physical)? } else {
+        return .None
+    }
+    let families = VkRuntime.probe_queue_families(physical)
+    let .Some(queues) = discover_queue_families(inst.raw(), physical, surface, families.view_of()) else {
+        return .None
+    }
+    let .Ok(raw_feat) = try { VkRuntime.probe_features(inst.raw(), physical)? } else {
+        return .None
+    }
+    let features = DeviceFeatures.from_raw(raw_feat)
+    let memory = VkRuntime.probe_memory_props(physical)
+    let vram_bytes = device_local_vram_bytes(memory)
+    let dheap = if features.descriptor_heap {
+        VkRuntime.probe_descriptor_heap_props(physical)
+    } else {
+        RawDescriptorHeapProps {}
+    }
+    let sr: Option<ShadingRateCaps> = if features.shading_rate {
+        let raw_sr = VkRuntime.probe_shading_rate(inst.raw(), physical)
+        build_shading_rate_caps(features, raw_sr)
+    } else {
+        Option<ShadingRateCaps>.None
+    }
+    let drm = if features.physical_device_drm {
+        VkRuntime.probe_drm_props(physical)
+    } else {
+        RawDrmProps {}
+    }
+
+    .Some(AdapterInfo {
+        physical,
+        name,
+        driver_info,
+        vendor_id: raw_info.vendor_id,
+        device_id: raw_info.device_id,
+        device_type: raw_info.device_type,
+        driver_id: raw_info.driver_id,
+        driver_version: raw_info.driver_version,
+        api_version: raw_info.api_version,
+        timestamp_period: raw_info.timestamp_period,
+        subgroup_size: raw_info.subgroup_size,
+        vram_bytes,
+        device_uuid_lo: raw_info.device_uuid_lo,
+        device_uuid_hi: raw_info.device_uuid_hi,
+        driver_uuid_lo: raw_info.driver_uuid_lo,
+        driver_uuid_hi: raw_info.driver_uuid_hi,
+        pipeline_cache_uuid_lo: raw_info.pipeline_cache_uuid_lo,
+        pipeline_cache_uuid_hi: raw_info.pipeline_cache_uuid_hi,
+        queues,
+        memory,
+        features,
+        descriptor_heap_props: dheap,
+        shading_rate: sr,
+        drm
+    })
+}
+
+/// Enumerates all physical devices visible to `inst`.
+pub fn enumerate_adapters(inst: Instance, surface: u64) -> Vec<AdapterInfo> needs { VkRuntime } fails { Error } {
+    let devs = VkRuntime.enumerate_physical_devices(inst.raw())?
+    let out: Vec<AdapterInfo> = []
+    for phys in devs {
+        if probe_physical_device(inst, phys, surface) is .Some(info) {
+            out.push(info)
+        }
+    }
+    out
+}
+
+/// Selects the best discrete AMD RADV physical device (largest device-local heap,
+/// Vulkan >= 1.3, Mesa RADV >= 26.1.4). Ignores integrated GPUs and llvmpipe/CPU.
+pub fn select_adapter(inst: Instance, surface: u64) -> AdapterInfo needs { VkRuntime } fails { Error } {
+    let adapters = enumerate_adapters(inst, surface)?
+    let best: Option<AdapterInfo> = .None
+    let best_vram: u64 = 0
+    for a in adapters {
+        if !a.is_discrete_radv() {
+            continue
+        }
+        if radv_before_task_flush(a.driver_info) {
+            continue
+        }
+        if a.api_version < API_VERSION_1_3 {
+            continue
+        }
+        if surface != 0 && !a.features.swapchain {
+            continue
+        }
+        if best.is_none() || a.vram_bytes > best_vram {
+            best_vram = a.vram_bytes
+            best = .Some(a.clone())
+        }
+    }
+    let .Some(chosen) = best else {
+        fail Error.Device { detail: "no discrete Mesa RADV GPU (>= 26.1.4, Vulkan >= 1.3) found" }
+    }
+    chosen
+}

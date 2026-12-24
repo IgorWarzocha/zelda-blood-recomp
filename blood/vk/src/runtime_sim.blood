@@ -1,0 +1,688 @@
+namespace vk
+
+// ============================================================================
+// Deterministic Simulator Layer (`VkRuntime.Sim`) for Unit & Property Tests
+// ============================================================================
+
+/// Snapshot of simulated runtime handles and counters.
+@derive(Eq, Show)
+pub struct RuntimeSimStats {
+    pub live_instances: u64
+    pub live_devices: u64
+    pub live_command_pools: u64
+    pub live_swapchains: u64
+    pub live_surfaces: u64
+    pub live_shader_modules: u64
+    pub live_pipeline_caches: u64
+    pub live_image_views: u64
+    pub submit_count: u64
+    pub present_count: u64
+    pub last_present_mode: u32
+}
+
+/// Control service paired with `VkRuntime.Sim` for fault/reset/present injection.
+pub service VkRuntimeSimControl {
+    fn inject_fault(report: RawFaultReport)
+    fn inject_amdgpu_reset(flags: u64)
+    fn set_calibrated_sample(gpu_ticks: u64, deviation_ns: u64)
+    fn set_present_modes(modes: [u32])
+    fn stats() -> RuntimeSimStats
+}
+
+priv struct SimRuntimeState {
+    next_handle: u64
+    live_instances: u64
+    live_devices: u64
+    live_command_pools: u64
+    live_swapchains: u64
+    live_surfaces: u64
+    live_shader_modules: u64
+    live_pipeline_caches: u64
+    live_image_views: u64
+    submit_count: u64
+    present_count: u64
+    next_acquire_index: u32
+    last_present_mode: u32
+    present_modes: Vec<u32>
+    injected_fault: Option<RawFaultReport>
+    amdgpu_reset_flags: u64
+    cal_gpu_ticks: u64
+    cal_deviation_ns: u64
+    cache_blobs: Map<u64, Vec<u8>>
+    timeline_values: Map<u64, u64>
+}
+
+priv fn sim_runtime_state_new() -> SimRuntimeState {
+    SimRuntimeState {
+        next_handle: 0x20000,
+        live_instances: 0,
+        live_devices: 0,
+        live_command_pools: 0,
+        live_swapchains: 0,
+        live_surfaces: 0,
+        live_shader_modules: 0,
+        live_pipeline_caches: 0,
+        live_image_views: 0,
+        submit_count: 0,
+        present_count: 0,
+        next_acquire_index: 0,
+        last_present_mode: vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR,
+        present_modes: [
+            vulkan_sys.VK_PRESENT_MODE_FIFO_KHR,
+            vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR,
+            vulkan_sys.VK_PRESENT_MODE_IMMEDIATE_KHR
+        ],
+        injected_fault: .None,
+        amdgpu_reset_flags: 0,
+        cal_gpu_ticks: 1000000,
+        cal_deviation_ns: 250,
+        cache_blobs: Map.new(),
+        timeline_values: Map.new()
+    }
+}
+
+priv fn sim_alloc(mut st: SimRuntimeState) -> u64 {
+    let h = st.next_handle
+    st.next_handle += 1
+    h
+}
+
+priv fn sim_default_memory_props() -> RawMemoryProps {
+    let mp = RawMemoryProps {
+        memory_type_count: 3,
+        memory_heap_count: 2
+    }
+    // Type 0: DEVICE_LOCAL (16 GiB VRAM heap 0)
+    mp.types[0] = RawMemoryTypeInfo {
+        property_flags: vulkan_sys.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        heap_index: 0
+    }
+    // Type 1: HOST_VISIBLE | HOST_COHERENT | HOST_CACHED (32 GiB system heap 1)
+    mp.types[1] = RawMemoryTypeInfo {
+        property_flags: vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+            vulkan_sys.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+        heap_index: 1
+    }
+    // Type 2: DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT (ReBAR heap 0)
+    mp.types[2] = RawMemoryTypeInfo {
+        property_flags: vulkan_sys.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+            vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        heap_index: 0
+    }
+    mp.heaps[0] = RawMemoryHeapInfo {
+        size: 16u64 * 1024 * 1024 * 1024,
+        flags: vulkan_sys.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT
+    }
+    mp.heaps[1] = RawMemoryHeapInfo {
+        size: 32u64 * 1024 * 1024 * 1024,
+        flags: 0
+    }
+    mp
+}
+
+priv fn sim_rdna4_features() -> RawFeatureProbe {
+    RawFeatureProbe {
+        maintenance8: 1,
+        maintenance5: 1,
+        maintenance10: 1,
+        cooperative_matrix: 1,
+        cooperative_matrix_f16_16x16x16: 1,
+        descriptor_heap: 1,
+        device_fault_khr: 1,
+        device_fault_ext: 1,
+        device_fault_report_masked: 1,
+        device_fault_lost_on_masked: 0,
+        shading_rate_pipeline: 1,
+        shading_rate_primitive: 1,
+        shading_rate_attachment: 1,
+        buffer_device_address: 1,
+        timeline_semaphore: 1,
+        dynamic_rendering: 1,
+        dynamic_rendering_local_read: 1,
+        extended_dynamic_state2: 1,
+        extended_dynamic_state2_logic_op: 1,
+        extended_dynamic_state3_bits: 0x1fff,
+        shader_fma_float16: 1,
+        shader_fma_float32: 1,
+        shader_float16: 1,
+        shader_int8: 1,
+        storage_buffer8: 1,
+        storage_buffer16: 1,
+        preserved_float16: 1,
+        denorm_flush_32: 1,
+        shader_int64: 1,
+        mesh_shader: 1,
+        task_shader: 1,
+        provoking_vertex_last: 1,
+        depth_clip_control: 1,
+        null_descriptor: 1,
+        index_type_uint8: 1,
+        calibrated_timestamps: 1,
+        memory_budget: 1,
+        graphics_pipeline_library: 1,
+        vertex_input_dynamic_state: 1,
+        vulkan_memory_model: 1,
+        pipeline_creation_cache_control: 1,
+        swapchain: 1,
+        physical_device_drm: 1
+    }
+}
+
+/// Deterministic simulated Vulkan runtime modeling an AMD RX 9070 XT (RADV GFX1201)
+/// alongside a CPU llvmpipe fallback to verify adapter selection and full resource teardown.
+pub layer VkRuntime.Sim: VkRuntime, VkRuntimeSimControl {
+    let state: std.sync.Shared<std.sync.Mutex<SimRuntimeState>> =
+        std.sync.Shared.new_mutex<SimRuntimeState>(sim_runtime_state_new())
+
+    fn enumerate_instance_version() -> u32 fails { Error } {
+        API_VERSION_1_4
+    }
+
+    fn has_instance_extension(_name: str) -> bool {
+        true
+    }
+
+    fn create_instance(_api_version: u32, _app_name: str, _extensions: [str]) -> u64 fails { Error } {
+        state.with_mutex { mut st =>
+            st.live_instances += 1
+            sim_alloc(mut st)
+        }
+    }
+
+    fn destroy_instance(_instance_raw: u64) {
+        state.with_mutex { mut st =>
+            assert st.live_instances > 0
+            st.live_instances -= 1
+        }
+    }
+
+    fn enumerate_physical_devices(_instance_raw: u64) -> Vec<u64> fails { Error } {
+        // Expose both a CPU llvmpipe device (0x101) and a discrete RX 9070 XT (0x102)
+        // so tests prove `select_adapter` picks discrete RADV.
+        [0x101u64, 0x102u64]
+    }
+
+    fn probe_adapter(physical_raw: u64) -> (RawAdapterInfo, str, str) fails { Error } {
+        if physical_raw == 0x101u64 {
+            let cpu = RawAdapterInfo {
+                physical_device: physical_raw,
+                api_version: API_VERSION_1_4,
+                driver_version: 1,
+                vendor_id: 0x10005,
+                device_id: 0,
+                device_type: PHYSICAL_DEVICE_TYPE_CPU,
+                driver_id: 13,
+                timestamp_period: 1.0,
+                subgroup_size: 8
+            }
+            return (cpu, "llvmpipe (Sim)", "Mesa 26.3.1")
+        }
+        let radv = RawAdapterInfo {
+            physical_device: physical_raw,
+            api_version: API_VERSION_1_4,
+            driver_version: 26003001,
+            vendor_id: VENDOR_ID_AMD,
+            device_id: 0x7550,
+            device_type: PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+            driver_id: DRIVER_ID_MESA_RADV,
+            max_image_dimension_2d: 16384,
+            max_bound_descriptor_sets: 32,
+            max_push_constants_size: 256,
+            max_sampler_allocation_count: 4096,
+            max_sampler_anisotropy: 16.0,
+            timestamp_period: 10.0,
+            subgroup_size: 32,
+            min_subgroup_size: 32,
+            max_subgroup_size: 64,
+            min_uniform_buffer_offset_alignment: 64,
+            min_storage_buffer_offset_alignment: 16,
+            max_memory_allocation_size: 16u64 * 1024 * 1024 * 1024,
+            max_buffer_size: 16u64 * 1024 * 1024 * 1024,
+            device_uuid_lo: 0x1122334455667788,
+            device_uuid_hi: 0x99aabbccddeeff00,
+            driver_uuid_lo: 0x414d442d4d455341,
+            driver_uuid_hi: 0x2d44525600000000,
+            pipeline_cache_uuid_lo: 0xfeedfacecafebeef,
+            pipeline_cache_uuid_hi: 0x0123456789abcdef
+        }
+        (radv, "AMD Radeon RX 9070 XT (Sim RADV GFX1201)", "Mesa 26.3.1-arch1.3")
+    }
+
+    fn probe_features(_instance_raw: u64, physical_raw: u64) -> RawFeatureProbe fails { Error } {
+        if physical_raw == 0x101u64 {
+            RawFeatureProbe { swapchain: 1 }
+        } else {
+            sim_rdna4_features()
+        }
+    }
+
+    fn probe_queue_families(_physical_raw: u64) -> Vec<RawQueueFamilyInfo> {
+        [
+            RawQueueFamilyInfo {
+                index: 0,
+                queue_flags: vulkan_sys.VK_QUEUE_GRAPHICS_BIT |
+                    vulkan_sys.VK_QUEUE_COMPUTE_BIT |
+                    vulkan_sys.VK_QUEUE_TRANSFER_BIT |
+                    vulkan_sys.VK_QUEUE_SPARSE_BINDING_BIT,
+                queue_count: 2,
+                timestamp_valid_bits: 64
+            },
+            RawQueueFamilyInfo {
+                index: 1,
+                queue_flags: vulkan_sys.VK_QUEUE_COMPUTE_BIT |
+                    vulkan_sys.VK_QUEUE_TRANSFER_BIT |
+                    vulkan_sys.VK_QUEUE_SPARSE_BINDING_BIT,
+                queue_count: 4,
+                timestamp_valid_bits: 64
+            },
+            RawQueueFamilyInfo {
+                index: 2,
+                queue_flags: vulkan_sys.VK_QUEUE_TRANSFER_BIT |
+                    vulkan_sys.VK_QUEUE_SPARSE_BINDING_BIT,
+                queue_count: 2,
+                timestamp_valid_bits: 64
+            }
+        ]
+    }
+
+    fn probe_memory_props(_physical_raw: u64) -> RawMemoryProps {
+        sim_default_memory_props()
+    }
+
+    fn probe_descriptor_heap_props(_physical_raw: u64) -> RawDescriptorHeapProps {
+        RawDescriptorHeapProps {
+            sampler_alignment: 8,
+            resource_alignment: 8,
+            max_sampler_size: 4u64 * 1024 * 1024,
+            max_resource_size: 256u64 * 1024 * 1024,
+            sampler_reserved: 256,
+            resource_reserved: 1024,
+            sampler_size: 16,
+            image_size: 32,
+            buffer_size: 16,
+            sampler_descriptor_alignment: 8,
+            image_descriptor_alignment: 8,
+            buffer_descriptor_alignment: 8,
+            max_push_data: 128,
+            max_embedded_samplers: 64,
+            sparse: 1
+        }
+    }
+
+    fn probe_shading_rate(_instance_raw: u64, _physical_raw: u64) -> RawShadingRateProps {
+        let sr = RawShadingRateProps {
+            min_texel_width: 8,
+            min_texel_height: 8,
+            nontrivial_combiners: 1,
+            shader_sample_mask: 1,
+            rate_count: 4
+        }
+        sr.rate_widths[0] = 1
+        sr.rate_heights[0] = 1
+        sr.rate_samples[0] = 0x1f
+        sr.rate_widths[1] = 2
+        sr.rate_heights[1] = 1
+        sr.rate_samples[1] = 0x0f
+        sr.rate_widths[2] = 1
+        sr.rate_heights[2] = 2
+        sr.rate_samples[2] = 0x0f
+        sr.rate_widths[3] = 2
+        sr.rate_heights[3] = 2
+        sr.rate_samples[3] = 0x07
+        sr
+    }
+
+    fn probe_drm_props(_physical_raw: u64) -> RawDrmProps {
+        RawDrmProps {
+            has_primary: 1,
+            has_render: 1,
+            primary_major: 226,
+            primary_minor: 0,
+            render_major: 226,
+            render_minor: 128
+        }
+    }
+
+    fn create_device(_physical_raw: u64, _spec: RawDeviceCreateSpec) -> u64 fails { Error } {
+        state.with_mutex { mut st =>
+            st.live_devices += 1
+            sim_alloc(mut st)
+        }
+    }
+
+    fn destroy_device(_device_raw: u64) {
+        state.with_mutex { mut st =>
+            assert st.live_devices > 0
+            st.live_devices -= 1
+        }
+    }
+
+    fn get_device_queue(device_raw: u64, family: u32, index: u32) -> u64 {
+        (device_raw << 8) | (family.to_u64() << 4) | index.to_u64() | 1u64
+    }
+
+    fn device_wait_idle(_device_raw: u64) fails { Error } { () }
+    fn queue_wait_idle(_queue_raw: u64) fails { Error } { () }
+
+    fn create_command_pool(_device_raw: u64, _family: u32, _flags: u32) -> u64 fails { Error } {
+        state.with_mutex { mut st =>
+            st.live_command_pools += 1
+            sim_alloc(mut st)
+        }
+    }
+
+    fn destroy_command_pool(_device_raw: u64, _pool_raw: u64) {
+        state.with_mutex { mut st =>
+            assert st.live_command_pools > 0
+            st.live_command_pools -= 1
+        }
+    }
+
+    fn reset_command_pool(_device_raw: u64, _pool_raw: u64, _flags: u32) fails { Error } { () }
+
+    fn allocate_command_buffers(_device_raw: u64, _pool_raw: u64, count: u64) -> Vec<u64> fails { Error } {
+        state.with_mutex { mut st =>
+            let out: Vec<u64> = Vec.with_capacity(count)
+            for _ in 0..count {
+                out.push(sim_alloc(mut st))
+            }
+            out
+        }
+    }
+
+    fn begin_command_buffer(_cmd_raw: u64, _flags: u32) fails { Error } { () }
+    fn end_command_buffer(_cmd_raw: u64) fails { Error } { () }
+    fn reset_command_buffer(_cmd_raw: u64, _flags: u32) fails { Error } { () }
+
+    fn queue_submit2_timeline(
+        _queue_raw: u64,
+        _cmd_raw: u64,
+        _wait_sem_raw: u64,
+        _wait_val: u64,
+        signal_sem_raw: u64,
+        signal_val: u64,
+        _fence_raw: u64
+    ) fails { Error } {
+        state.with_mutex { mut st =>
+            st.submit_count += 1
+            if signal_sem_raw != 0 {
+                st.timeline_values.insert(signal_sem_raw, signal_val)
+            }
+        }
+    }
+
+    fn wait_timeline_semaphore(_device_raw: u64, sem_raw: u64, value: u64, _timeout_ns: u64) -> bool fails { Error } {
+        state.with_mutex { st =>
+            let cur = st.timeline_values.lookup(sem_raw) ?? 0u64
+            cur >= value
+        }
+    }
+
+    fn get_buffer_memory_reqs(_device_raw: u64, _buffer_raw: u64) -> RawMemoryReqs {
+        RawMemoryReqs { size: 4096, alignment: 256, memory_type_bits: 0x7 }
+    }
+
+    fn get_image_memory_reqs(_device_raw: u64, _image_raw: u64) -> RawMemoryReqs {
+        RawMemoryReqs { size: 65536, alignment: 4096, memory_type_bits: 0x1 }
+    }
+
+    fn bind_buffer_memory(_device_raw: u64, _buffer_raw: u64, _mem_raw: u64, _offset: u64) fails { Error } { () }
+    fn bind_image_memory(_device_raw: u64, _image_raw: u64, _mem_raw: u64, _offset: u64) fails { Error } { () }
+
+    fn map_memory(_device_raw: u64, mem_raw: u64, offset: u64, _size: u64) -> u64 fails { Error } {
+        0x7000_0000u64 + (mem_raw & 0xffff) * 0x1000 + offset
+    }
+
+    fn unmap_memory(_device_raw: u64, _mem_raw: u64) { () }
+    fn copy_to_mapped(_dst_ptr: u64, _offset: u64, _src: [u8]) { () }
+    fn copy_from_mapped(_src_ptr: u64, _offset: u64, mut _dst: [u8]) { () }
+
+    fn get_buffer_device_address(_device_raw: u64, buffer_raw: u64) -> u64 {
+        0x9000_0000_0000u64 + (buffer_raw * 0x1000)
+    }
+
+    fn create_image_view_2d(_device_raw: u64, _image_raw: u64, _format: u32, _aspect_mask: u32) -> u64 fails { Error } {
+        state.with_mutex { mut st =>
+            st.live_image_views += 1
+            sim_alloc(mut st)
+        }
+    }
+
+    fn destroy_image_view(_device_raw: u64, _view_raw: u64) {
+        state.with_mutex { mut st =>
+            assert st.live_image_views > 0
+            st.live_image_views -= 1
+        }
+    }
+
+    fn destroy_surface(_instance_raw: u64, _surface_raw: u64) {
+        state.with_mutex { mut st =>
+            if st.live_surfaces > 0 {
+                st.live_surfaces -= 1
+            }
+        }
+    }
+
+    fn surface_support(_instance_raw: u64, _physical_raw: u64, _family: u32, _surface_raw: u64) -> bool fails { Error } {
+        true
+    }
+
+    fn surface_caps(_instance_raw: u64, _physical_raw: u64, _surface_raw: u64) -> RawSurfaceCaps fails { Error } {
+        RawSurfaceCaps {
+            min_image_count: 3,
+            max_image_count: 8,
+            current_width: 1920,
+            current_height: 1080,
+            min_width: 1,
+            min_height: 1,
+            max_width: 4096,
+            max_height: 4096,
+            current_transform: vulkan_sys.VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+            supported_composite_alpha: vulkan_sys.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+            supported_usage_flags: vulkan_sys.VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+        }
+    }
+
+    fn surface_formats(_instance_raw: u64, _physical_raw: u64, _surface_raw: u64) -> Vec<RawSurfaceFormat> fails { Error } {
+        [
+            RawSurfaceFormat {
+                format: vulkan_sys.VK_FORMAT_B8G8R8A8_UNORM,
+                color_space: vulkan_sys.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+            },
+            RawSurfaceFormat {
+                format: vulkan_sys.VK_FORMAT_B8G8R8A8_SRGB,
+                color_space: vulkan_sys.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+            }
+        ]
+    }
+
+    fn surface_present_modes(_instance_raw: u64, _physical_raw: u64, _surface_raw: u64) -> Vec<u32> fails { Error } {
+        state.with_mutex { st =>
+            let out: Vec<u32> = Vec.with_capacity(st.present_modes.len())
+            for m in st.present_modes {
+                out.push(m)
+            }
+            out
+        }
+    }
+
+    fn create_swapchain(
+        _device_raw: u64,
+        _surface_raw: u64,
+        _min_image_count: u32,
+        _format: u32,
+        _color_space: u32,
+        _width: u32,
+        _height: u32,
+        _usage: u32,
+        _pre_transform: u32,
+        _composite_alpha: u32,
+        present_mode: u32,
+        _old_swapchain_raw: u64
+    ) -> u64 fails { Error } {
+        state.with_mutex { mut st =>
+            st.live_swapchains += 1
+            st.last_present_mode = present_mode
+            sim_alloc(mut st)
+        }
+    }
+
+    fn destroy_swapchain(_device_raw: u64, _swapchain_raw: u64) {
+        state.with_mutex { mut st =>
+            assert st.live_swapchains > 0
+            st.live_swapchains -= 1
+        }
+    }
+
+    fn get_swapchain_images(_device_raw: u64, swapchain_raw: u64) -> Vec<u64> fails { Error } {
+        [swapchain_raw + 1, swapchain_raw + 2, swapchain_raw + 3]
+    }
+
+    fn acquire_next_image(_device_raw: u64, _swapchain_raw: u64, _timeout_ns: u64, _sem_raw: u64, _fence_raw: u64) -> (u32, i32) fails { Error } {
+        let idx = state.with_mutex { mut st =>
+            let i = st.next_acquire_index % 3
+            st.next_acquire_index += 1
+            i
+        }
+        (idx, vulkan_sys.VK_SUCCESS)
+    }
+
+    fn queue_present(_device_raw: u64, _queue_raw: u64, _swapchain_raw: u64, _image_index: u32, _wait_sem_raw: u64) -> i32 fails { Error } {
+        state.with_mutex { mut st =>
+            st.present_count += 1
+        }
+        vulkan_sys.VK_SUCCESS
+    }
+
+    fn create_shader_module(_device_raw: u64, _words: [u32]) -> u64 fails { Error } {
+        state.with_mutex { mut st =>
+            st.live_shader_modules += 1
+            sim_alloc(mut st)
+        }
+    }
+
+    fn destroy_shader_module(_device_raw: u64, _mod_raw: u64) {
+        state.with_mutex { mut st =>
+            assert st.live_shader_modules > 0
+            st.live_shader_modules -= 1
+        }
+    }
+
+    fn create_pipeline_cache(_device_raw: u64, initial_data: [u8]) -> u64 fails { Error } {
+        state.with_mutex { mut st =>
+            st.live_pipeline_caches += 1
+            let h = sim_alloc(mut st)
+            let blob: Vec<u8> = Vec.with_capacity(initial_data.len())
+            for i in 0..initial_data.len() {
+                blob.push(initial_data[i])
+            }
+            st.cache_blobs.insert(h, blob)
+            h
+        }
+    }
+
+    fn destroy_pipeline_cache(_device_raw: u64, cache_raw: u64) {
+        state.with_mutex { mut st =>
+            assert st.live_pipeline_caches > 0
+            st.live_pipeline_caches -= 1
+            let _ = st.cache_blobs.remove(cache_raw)
+        }
+    }
+
+    fn get_pipeline_cache_data(_device_raw: u64, cache_raw: u64) -> Vec<u8> fails { Error } {
+        state.with_mutex { st =>
+            st.cache_blobs.get_cloned(cache_raw) ?? []
+        }
+    }
+
+    fn merge_pipeline_caches(_device_raw: u64, _dst_cache: u64, _src_caches: [u64]) fails { Error } { () }
+
+    fn calibrated_timestamp_device(_device_raw: u64) -> RawCalibratedSample fails { Error } {
+        state.with_mutex { mut st =>
+            st.cal_gpu_ticks += 100
+            RawCalibratedSample {
+                gpu_ticks: st.cal_gpu_ticks,
+                max_deviation_ns: st.cal_deviation_ns,
+                result: vulkan_sys.VK_SUCCESS
+            }
+        }
+    }
+
+    fn query_device_fault(_device_raw: u64) -> Option<RawFaultReport> fails { Error } {
+        state.with_mutex { mut st =>
+            let out = st.injected_fault
+            st.injected_fault = .None
+            out
+        }
+    }
+
+    fn amdgpu_open_observer(_render_major: i64, _render_minor: i64) -> Option<(i32, u32)> {
+        .Some((42, 7))
+    }
+
+    fn amdgpu_query_reset_flags(_fd: i32, _ctx_id: u32) -> u64 fails { Error } {
+        state.with_mutex { st => st.amdgpu_reset_flags }
+    }
+
+    fn amdgpu_close_observer(_fd: i32, _ctx_id: u32) { () }
+
+    fn cmd_bind_descriptor_heaps(
+        _device_raw: u64,
+        _cmd_raw: u64,
+        _resource_addr: u64,
+        _resource_size: u64,
+        _resource_reserved: u64,
+        _sampler_addr: u64,
+        _sampler_size: u64,
+        _sampler_reserved: u64
+    ) fails { Error } { () }
+
+    fn inject_fault(report: RawFaultReport) {
+        state.with_mutex { mut st =>
+            st.injected_fault = .Some(report)
+        }
+    }
+
+    fn inject_amdgpu_reset(flags: u64) {
+        state.with_mutex { mut st =>
+            st.amdgpu_reset_flags = flags
+        }
+    }
+
+    fn set_calibrated_sample(gpu_ticks: u64, deviation_ns: u64) {
+        state.with_mutex { mut st =>
+            st.cal_gpu_ticks = gpu_ticks
+            st.cal_deviation_ns = deviation_ns
+        }
+    }
+
+    fn set_present_modes(modes: [u32]) {
+        state.with_mutex { mut st =>
+            st.present_modes.clear()
+            for i in 0..modes.len() {
+                st.present_modes.push(modes[i])
+            }
+        }
+    }
+
+    fn stats() -> RuntimeSimStats {
+        state.with_mutex { st =>
+            RuntimeSimStats {
+                live_instances: st.live_instances,
+                live_devices: st.live_devices,
+                live_command_pools: st.live_command_pools,
+                live_swapchains: st.live_swapchains,
+                live_surfaces: st.live_surfaces,
+                live_shader_modules: st.live_shader_modules,
+                live_pipeline_caches: st.live_pipeline_caches,
+                live_image_views: st.live_image_views,
+                submit_count: st.submit_count,
+                present_count: st.present_count,
+                last_present_mode: st.last_present_mode
+            }
+        }
+    }
+}

@@ -1,0 +1,85 @@
+namespace vk
+
+// Capability-selected shader code ownership (`maintenance5` inline SPIR-V vs owned
+// `VkShaderModule`) with SPIR-V binary validation.
+// Mirrors Rust `vk/src/gpu/shader_module.rs`.
+
+pub const SPIRV_MAGIC: u32 = 0x0723_0203
+
+/// Validates a SPIR-V word stream header (magic, minimum 5-word header, version).
+pub fn validate_spirv_words(words: [u32]) -> () fails { Error } {
+    if words.len() < 5 {
+        fail Error.Shader { detail: "SPIR-V stream shorter than 5-word header" }
+    }
+    if words[0] != SPIRV_MAGIC {
+        fail Error.Shader { detail: "invalid SPIR-V magic word" }
+    }
+    if words[3] == 0 {
+        fail Error.Shader { detail: "SPIR-V ID bound is zero" }
+    }
+}
+
+/// Converts a little-endian SPIR-V byte slice into 32-bit words, validating alignment and magic.
+pub fn spirv_bytes_to_words(bytes: [u8]) -> Vec<u32> fails { Error } {
+    if bytes.len() < 20 || (bytes.len() % 4) != 0 {
+        fail Error.Shader { detail: "SPIR-V byte length must be >= 20 and 4-byte aligned" }
+    }
+    let count = bytes.len() / 4
+    let words: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let base = i * 4
+        let w = bytes[base].to_u32() |
+            (bytes[base + 1].to_u32() << 8) |
+            (bytes[base + 2].to_u32() << 16) |
+            (bytes[base + 3].to_u32() << 24)
+        words.push(w)
+    }
+    validate_spirv_words(words.view_of())?
+    words
+}
+
+/// Linear shader module wrapper.
+/// When `maintenance5` inline shader code is active, `handle` is 0 and SPIR-V words are
+/// retained for inline `VkShaderModuleCreateInfo` pNext chaining; otherwise an owned
+/// `VkShaderModule` is created and must be explicitly destroyed.
+pub linear struct ShaderModule {
+    priv handle: u64
+    pub device_raw: u64
+    pub stage: u32
+    pub inline_maintenance5: bool
+    pub word_count: u64
+}
+
+pub fn ShaderModule.raw(m: ShaderModule) -> u64 {
+    m.handle
+}
+
+/// Creates a `ShaderModule` (validating SPIR-V first). Uses inline mode when `maintenance5` is true.
+pub fn ShaderModule.create(
+    device_raw: u64,
+    stage: u32,
+    words: [u32],
+    maintenance5: bool
+) -> ShaderModule needs { VkRuntime } fails { Error } {
+    validate_spirv_words(words)?
+    let handle: u64 = if maintenance5 {
+        0u64
+    } else {
+        VkRuntime.create_shader_module(device_raw, words)?
+    }
+    ShaderModule {
+        handle,
+        device_raw,
+        stage,
+        inline_maintenance5: maintenance5,
+        word_count: words.len()
+    }
+}
+
+/// Explicitly destroys the shader module if an owned `VkShaderModule` handle was created.
+pub fn ShaderModule.destroy(move m: ShaderModule) needs { VkRuntime } {
+    let ShaderModule { handle, device_raw, .. } = move m
+    if handle != 0 {
+        VkRuntime.destroy_shader_module(device_raw, handle)
+    }
+}

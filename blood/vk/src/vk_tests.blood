@@ -1,0 +1,651 @@
+namespace vk
+
+// Deterministic simulator tests (`Vulkan.Sim` + `VkRuntime.Sim` + `Sdl3.Headless`
+// + `Fsr.Null`), `bsqlite` pipeline cache roundtrip tests, `@budget(max_heap_allocs: 0)`
+// hot-path tests, `pkg/verify` property tests, and live RX 9070 XT hardware smoke test.
+
+priv fn make_test_key(tag: u8) -> Vec<u8> {
+    let k: Vec<u8> = Vec.with_capacity(32)
+    for i in 0..32 {
+        k.push((tag.to_u64() + i).to_u8())
+    }
+    k
+}
+
+priv fn make_minimal_spirv_words() -> Vec<u32> {
+    [SPIRV_MAGIC, 0x0001_0500u32, 0u32, 16u32, 0u32]
+}
+
+priv fn make_minimal_spirv_bytes() -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(20)
+    out.push_u32_le(SPIRV_MAGIC)
+    out.push_u32_le(0x0001_0500u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(16u32)
+    out.push_u32_le(0u32)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn hot_path_record_and_submit_step(
+    mut ring: CommandBufferRing,
+    queue_raw: u64,
+    buf_raw: u64,
+    mut timeline: TimelineSync
+) -> u64 needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    let (slot, cmd) = ring.acquire_and_begin()?
+    record_buffer_barrier_hot(
+        cmd,
+        buf_raw,
+        0,
+        4096,
+        vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT,
+        vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+        vulkan_sys.VK_ACCESS_2_SHADER_READ_BIT
+    )
+    record_draw_hot(cmd, 36, 1, 0, 0)
+    record_dispatch_hot(cmd, 8, 8, 1)
+    let seq = ring.end_and_submit_hot(slot, queue_raw, 0, 0, mut timeline, 0)?
+    let _ = ring.retire_completed(seq)?
+    seq
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hot_path_record_and_submit_budgeted(
+    mut ring: CommandBufferRing,
+    queue_raw: u64,
+    buf_raw: u64,
+    mut timeline: TimelineSync
+) -> u64 needs { vulkan_sys.Vulkan, VkRuntime } fails { Error } {
+    hot_path_record_and_submit_step(mut ring, queue_raw, buf_raw, mut timeline)?
+}
+
+test "Vulkan.Sim linear resources, out-of-order fences, and retirement queue drain with zero leaks" {
+    provide { vulkan_sys.Vulkan.Sim, VkRuntime.Sim } {
+        {
+            let inst = Instance.create(InstanceConfig {})?
+            defer { inst.destroy() }
+
+            let adapter = select_adapter(inst, 0)?
+            assert adapter.is_amd_rdna4_class()
+            assert adapter.name.contains("9070 XT")
+            assert adapter.features.maintenance8
+            assert adapter.features.cooperative_matrix_f16_16x16x16
+            assert adapter.features.descriptor_heap
+            assert adapter.features.buffer_device_address
+            assert adapter.features.timeline_semaphore
+            assert adapter.features.dynamic_rendering
+            assert adapter.features.has_float16_int8()
+
+            let dev = LogicalDevice.open(adapter, false)?
+            defer { dev.destroy() }
+
+            let alloc = DeviceAllocator.new(dev.raw(), dev.memory_props, 262144)
+            defer { alloc.destroy() }
+
+            {
+                let up_ring = UploadRing.create(dev.raw(), mut alloc, 65536)?
+                defer { up_ring.destroy(mut alloc) }
+
+                let rq = RetirementQueue.new()
+                defer { rq.destroy_all(mut alloc) }
+
+                let buf_a = DeviceBuffer.create_device_local(
+                    dev.raw(),
+                    mut alloc,
+                    4096,
+                    vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+                )?
+                assert buf_a.device_address != 0
+                rq.defer_buffer(2, move buf_a)
+
+                let buf_b = DeviceBuffer.create_device_local(
+                    dev.raw(),
+                    mut alloc,
+                    8192,
+                    vulkan_sys.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+                )?
+                rq.defer_buffer(5, move buf_b)
+
+                let img = DeviceImage.create_2d(
+                    dev.raw(),
+                    mut alloc,
+                    1280,
+                    720,
+                    vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM,
+                    vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vulkan_sys.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT,
+                    true
+                )?
+                assert img.view_raw != 0
+                rq.defer_image(5, move img)
+
+                let lease1 = up_ring.reserve(512, 64, 2)?
+                defer { assert up_ring.reclaim(move lease1) == 2 }
+                lease1.write_bytes([1u8, 2u8, 3u8, 4u8])?
+
+                let lease2 = up_ring.reserve(1024, 64, 5)?
+                defer { assert up_ring.reclaim(move lease2) == 5 }
+
+                // Out-of-order fences: fence_b completes before fence_a.
+                let fence_a = FenceReceipt.create(dev.raw(), false, 10)?
+                let fence_a_signaled = fence_a.wait(0) ?? true
+                let fence_a_raw = fence_a.raw()
+                rq.defer_fence(10, move fence_a)
+                assert !fence_a_signaled
+
+                let fence_b = FenceReceipt.create(dev.raw(), false, 20)?
+                let fence_b_signaled = fence_b.wait(0) ?? true
+                let fence_b_raw = fence_b.raw()
+                rq.defer_fence(20, move fence_b)
+                assert !fence_b_signaled
+                assert rq.pending_count() == 5
+
+                // Complete fence_b out-of-order while timeline is only at seq 2.
+                vulkan_sys.VulkanSimControl.complete_fence(fence_b_raw)
+                let retired1 = rq.drain_completed(2, mut alloc)
+                assert retired1 == 2
+                assert rq.pending_count() == 3
+
+                // Advance timeline to seq 5: retires buf_b and img; fence_a still pending.
+                let retired2 = rq.drain_completed(5, mut alloc)
+                assert retired2 == 2
+                assert rq.pending_count() == 1
+
+                // Complete fence_a and drain.
+                vulkan_sys.VulkanSimControl.complete_fence(fence_a_raw)
+                let retired3 = rq.drain_completed(10, mut alloc)
+                assert retired3 == 1
+                assert rq.pending_count() == 0
+            }
+
+            // All buffers, images, and upload ring destroyed -> zero live allocations.
+            let stats = alloc.stats()
+            assert stats.live_suballocs == 0 && stats.live_dedicated_count == 0
+        }
+
+        // All linear handles have been destroyed by `defer` LIFO cleanups above!
+        let vk_snap = vulkan_sys.VulkanSimControl.snapshot()
+        assert vk_snap.live_buffers == 0
+        assert vk_snap.live_images == 0
+        assert vk_snap.live_memory == 0
+        assert vk_snap.live_fences == 0
+        assert vk_snap.live_semaphores == 0
+
+        let rt_snap = VkRuntimeSimControl.stats()
+        assert rt_snap.live_instances == 0
+        assert rt_snap.live_devices == 0
+        assert rt_snap.live_image_views == 0
+    }
+}
+
+test "DeviceAllocator sub-allocation coalescing and dedicated fallback" {
+    provide { vulkan_sys.Vulkan.Sim, VkRuntime.Sim } {
+        let inst = Instance.create(InstanceConfig {})?
+        defer { inst.destroy() }
+
+        let adapter = select_adapter(inst, 0)?
+        let dev = LogicalDevice.open(adapter, false)?
+        defer { dev.destroy() }
+
+        let alloc = DeviceAllocator.new(dev.raw(), dev.memory_props, 65536)
+        defer { alloc.destroy() }
+
+        let a3_off: u64 = 0
+        let a3 = {
+            let a1 = alloc.allocate(AllocationRequest { size: 4096, alignment: 256 })?
+            defer { alloc.free(move a1) }
+
+            let a2 = alloc.allocate(AllocationRequest { size: 4096, alignment: 256 })?
+            defer { alloc.free(move a2) }
+
+            let third = alloc.allocate(AllocationRequest { size: 4096, alignment: 256 })?
+            assert !a1.is_dedicated && !a2.is_dedicated && !third.is_dedicated
+            assert a1.offset == 0
+            assert a2.offset == 4096
+            assert third.offset == 8192
+            assert alloc.stats().arena_count == 1
+            a3_off = third.offset
+            move third
+        }
+        defer { alloc.free(move a3) }
+        assert a3_off == 8192
+
+        // `a2` and `a1` were freed LIFO on inner block exit -> coalesced [0..8192].
+        let reused = alloc.allocate(AllocationRequest { size: 8192, alignment: 256 })?
+        defer { alloc.free(move reused) }
+        assert reused.offset == 0
+        assert alloc.stats().arena_count == 1
+
+        // Dedicated allocation path for large request.
+        let big = alloc.allocate(AllocationRequest { size: 1024 * 1024, dedicated: true })?
+        defer { alloc.free(move big) }
+        assert big.is_dedicated
+        assert alloc.stats().live_dedicated_count == 1
+    }
+}
+
+priv fn run_swapchain_frame_and_recreate(
+    move sc: Swapchain,
+    inst: Instance,
+    dev: LogicalDevice
+) -> Option<Swapchain> needs { vulkan_sys.Vulkan, VkRuntime, fsr_sys.Fsr } fails { Error } {
+    assert sc.present_mode == DEFAULT_PRESENT_MODE
+    assert sc.present_mode == vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+    assert sc.image_count() == 3
+
+    let acq_res = try {
+        let .Some(acq) = sc.acquire_next(DEFAULT_FENCE_WAIT_NS, 0)? else {
+            fail Error.Surface { detail: "expected acquired swapchain image" }
+        }
+        assert acq.image_index == 0
+
+        let fsr = FsrUpscaler.create(dev, sc.width, sc.height, fsr_sys.QUALITY_QUALITY, true)?
+        defer { let _ = try { fsr.destroy()? } }
+        assert fsr.render_width == 1280 && fsr.render_height == 720
+        assert fsr.jitter_phase_count >= 16
+        let jitter = fsr.next_jitter()?
+        fsr.dispatch(0x1234, 1, 2, 3, acq.image_raw, jitter, 16.6667f32, false)?
+
+        let pres = sc.present(dev.host_queue, acq.image_index, 0)?
+        assert pres == PresentResult.Displayed
+        assert sc.presents_completed == 1
+        true
+    }
+    match acq_res {
+        .Ok(_) => sc.recreate(inst, dev, 2560, 1440, .None)?,
+        .Err(e) => {
+            sc.destroy()
+            fail e
+        }
+    }
+}
+
+test "Swapchain defaults to MAILBOX present mode and integrates SDL3 + FSR upscaler" {
+    provide { vulkan_sys.Vulkan.Sim, VkRuntime.Sim, sdl_sys.Sdl3.Headless, fsr_sys.Fsr.Null } {
+        // Pure present-mode policy checks: MAILBOX is default when supported.
+        let modes_all = [
+            vulkan_sys.VK_PRESENT_MODE_FIFO_KHR,
+            vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR,
+            vulkan_sys.VK_PRESENT_MODE_IMMEDIATE_KHR
+        ]
+        assert select_present_mode(modes_all, .None) == vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+        assert select_present_mode(modes_all, .Some("mailbox")) == vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+        assert select_present_mode(modes_all, .Some("immediate")) == vulkan_sys.VK_PRESENT_MODE_IMMEDIATE_KHR
+        assert select_present_mode(modes_all, .Some("fifo")) == vulkan_sys.VK_PRESENT_MODE_FIFO_KHR
+        assert select_present_mode([vulkan_sys.VK_PRESENT_MODE_FIFO_KHR], .None) == vulkan_sys.VK_PRESENT_MODE_FIFO_KHR
+
+        // Strict UNORM vs sRGB separation.
+        let unorm_only = [RawSurfaceFormat {
+            format: vulkan_sys.VK_FORMAT_B8G8R8A8_UNORM,
+            color_space: vulkan_sys.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+        }]
+        assert select_surface_format(unorm_only, false)?.format == vulkan_sys.VK_FORMAT_B8G8R8A8_UNORM
+        let srgb_rejected = try {
+            let _ = select_surface_format(unorm_only, true)?
+            false
+        } catch {
+            Error.Unsupported => true,
+            e => fail e
+        }
+        assert srgb_rejected
+
+        {
+            sdl_sys.Sdl3.init(sdl_sys.INIT_VIDEO) ?? ()
+            defer { sdl_sys.Sdl3.quit() }
+
+            let win = try {
+                sdl_sys.Sdl3.create_window("Zelda", sdl_sys.WindowConfig { width: 1920, height: 1080 })?
+            } catch {
+                e => fail from_sdl_error(e)
+            }
+            defer { sdl_sys.Sdl3.destroy_window(move win) }
+
+            let inst = Instance.create_with_sdl(InstanceConfig {})?
+            defer { inst.destroy() }
+
+            let surf = SurfaceHandle.create_for_window(inst, win)?
+            defer { surf.destroy() }
+
+            let adapter = select_adapter(inst, surf.raw())?
+            let dev = LogicalDevice.open(adapter, true)?
+            defer { dev.destroy() }
+
+            let .Some(sc) = Swapchain.create(inst, dev, surf, SwapchainConfig {})? else {
+                fail Error.Surface { detail: "expected swapchain" }
+            }
+            let .Some(sc2) = run_swapchain_frame_and_recreate(move sc, inst, dev)? else {
+                fail Error.Surface { detail: "expected recreated swapchain" }
+            }
+            defer { sc2.destroy() }
+            assert sc2.present_mode == vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+        }
+
+        let rt = VkRuntimeSimControl.stats()
+        assert rt.live_swapchains == 0 && rt.live_devices == 0 && rt.live_instances == 0
+        assert rt.present_count == 1
+        assert rt.last_present_mode == vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+    }
+}
+
+test "bsqlite PipelineCacheStore roundtrip, corruption rejection, domain sealing, and shader cache" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vk_cache_test_")?
+        defer { let _ = try { tmp.close()? } }
+
+        let db_path = tmp.join("pipeline_cache.sqlite3")?
+        let id = PipelineCacheIdentity {
+            vendor_id: VENDOR_ID_AMD,
+            device_id: 0x7550,
+            driver_version: 26003001,
+            driver_id: DRIVER_ID_MESA_RADV,
+            pipeline_cache_uuid_lo: 0xfeedfacecafebeef,
+            pipeline_cache_uuid_hi: 0x0123456789abcdef
+        }
+
+        let k1 = make_test_key(1)
+        let k2 = make_test_key(2)
+        let dom_k = make_test_key(99)
+        let blob1 = build_driver_cache_blob(id, [0xdeu8, 0xadu8, 0xbeu8, 0xefu8, 0x42u8])
+        let blob2 = build_driver_cache_blob(id, [0xcau8, 0xfeu8, 0xbau8, 0xbeu8])
+        let blob1_v2 = build_driver_cache_blob(id, [1u8, 2u8, 3u8, 4u8, 5u8, 6u8])
+
+        {
+            let store = PipelineCacheStore.open_rw(db_path, id)?
+            defer { store.close() }
+
+            let cs1 = store.save_bucket(k1.view_of(), blob1.view_of())?
+            let cs2 = store.save_bucket(k2.view_of(), blob2.view_of())?
+
+            let .Some(loaded1) = store.load_bucket(k1.view_of())? else {
+                fail Error.CacheIo { detail: "expected saved bucket 1" }
+            }
+            assert loaded1.checksum == cs1
+            assert loaded1.payload == blob1
+
+            // Seal verified domain over both buckets.
+            let members = [
+                DomainMember { bucket_key: k1.clone(), checksum: cs1 },
+                DomainMember { bucket_key: k2.clone(), checksum: cs2 }
+            ]
+            assert store.seal_domain(dom_k.view_of(), 12, members)?
+            assert store.verified_domain(dom_k.view_of())? == .Some(12u64)
+
+            // Updating bucket 1 invalidates the sealed domain automatically.
+            let _ = store.save_bucket(k1.view_of(), blob1_v2.view_of())?
+            assert store.verified_domain(dom_k.view_of())? == .None
+
+            // Sealing with stale checksum fails and rolls back cleanly.
+            assert !store.seal_domain(dom_k.view_of(), 12, members)?
+            assert store.verified_domain(dom_k.view_of())? == .None
+
+            // Shader SPIR-V artifact roundtrip.
+            let shader_k = make_test_key(55)
+            let spv = make_minimal_spirv_bytes()
+            store.save_shader(shader_k.view_of(), vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT, spv.view_of())?
+            let .Some((stage, loaded_spv)) = store.load_shader(shader_k.view_of())? else {
+                fail Error.CacheIo { detail: "expected shader artifact" }
+            }
+            assert stage == vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT
+            assert loaded_spv == spv
+
+            // Driver-mismatched cache header is rejected cleanly.
+            let wrong_id = PipelineCacheIdentity {
+                vendor_id: 0x10de,
+                device_id: 0x9999,
+                driver_version: 1,
+                driver_id: 1,
+                pipeline_cache_uuid_lo: 1,
+                pipeline_cache_uuid_hi: 2
+            }
+            let bad_blob = build_driver_cache_blob(wrong_id, [9u8, 8u8])
+            let rejected = try {
+                let _ = store.save_bucket(make_test_key(77).view_of(), bad_blob.view_of())?
+                false
+            } catch {
+                Error.CacheIo { .. } => true,
+                e => fail e
+            }
+            assert rejected
+        }
+
+        // Reopen read-only and verify persistence across database sessions.
+        let ro = PipelineCacheStore.open_ro(db_path, id)?
+        defer { ro.close() }
+        let .Some(persisted) = ro.load_bucket(k1.view_of())? else {
+            fail Error.CacheIo { detail: "expected persisted bucket across reopen" }
+        }
+        assert persisted.payload == blob1_v2
+    }
+}
+
+test "@budget(max_heap_allocs: 0) hot-path recording and timeline submission" {
+    provide { vulkan_sys.Vulkan.Sim, VkRuntime.Sim } {
+        let inst = Instance.create(InstanceConfig {})?
+        defer { inst.destroy() }
+
+        let adapter = select_adapter(inst, 0)?
+        let dev = LogicalDevice.open(adapter, false)?
+        defer { dev.destroy() }
+
+        let alloc = DeviceAllocator.new(dev.raw(), dev.memory_props, 65536)
+        defer { alloc.destroy() }
+
+        let buf = DeviceBuffer.create_device_local(
+            dev.raw(),
+            mut alloc,
+            4096,
+            vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        )?
+        defer { buf.destroy(mut alloc) }
+
+        let ring = CommandBufferRing.create(dev.raw(), dev.graphics_family, 4)?
+        defer { ring.destroy() }
+
+        let tl = TimelineSync.create(dev.raw(), 0)?
+        defer { tl.destroy() }
+
+        // Warm up simulator internal buffers (barrier Vec + timeline Map entry)
+        // so the budgeted hot-path runs inside pre-allocated capacity.
+        let _ = hot_path_record_and_submit_step(mut ring, dev.graphics_queue, buf.raw(), mut tl)?
+        let _ = hot_path_record_and_submit_step(mut ring, dev.graphics_queue, buf.raw(), mut tl)?
+
+        // Execute hot-path under strict `@budget(max_heap_allocs: 0)` check.
+        let seq3 = hot_path_record_and_submit_budgeted(mut ring, dev.graphics_queue, buf.raw(), mut tl)?
+        let seq4 = hot_path_record_and_submit_budgeted(mut ring, dev.graphics_queue, buf.raw(), mut tl)?
+        assert seq3 == 3 && seq4 == 4
+
+        let snap = vulkan_sys.VulkanSimControl.snapshot()
+        assert snap.draw_count == 4
+        assert snap.dispatch_count == 4
+        assert snap.barrier_count == 4
+    }
+}
+
+test "ShaderModule, DescriptorHeap, NativeGraphics, PreparationSurface, TimestampCalibration, and FaultMonitor" {
+    provide { vulkan_sys.Vulkan.Sim, VkRuntime.Sim } {
+        let inst = Instance.create(InstanceConfig {})?
+        defer { inst.destroy() }
+
+        let adapter = select_adapter(inst, 0)?
+        let ng_caps = qualify_native_graphics(adapter)
+        assert ng_caps.descriptor_heap_enabled
+        assert ng_caps.graphics_pipeline_library
+        assert ng_caps.dynamic_texture_offsets
+        assert ng_caps.mesh_shaders && ng_caps.task_shaders
+
+        let dev = LogicalDevice.open(adapter, false)?
+        defer { dev.destroy() }
+
+        let alloc = DeviceAllocator.new(dev.raw(), dev.memory_props, 262144)
+        defer { alloc.destroy() }
+
+        // Native graphics + descriptor heap
+        {
+            let ng = NativeGraphicsContext.create(dev, mut alloc, ng_caps, 128, 32)?
+            defer { ng.destroy(mut alloc) }
+            assert ng.has_heap()
+            ng.bind_heaps(0x5555)?
+        }
+
+        // ShaderModule inline (maintenance5) vs owned VkShaderModule
+        let words = make_minimal_spirv_words()
+        {
+            let sm_inline = ShaderModule.create(dev.raw(), vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT, words.view_of(), true)?
+            defer { sm_inline.destroy() }
+            assert sm_inline.raw() == 0 && sm_inline.inline_maintenance5
+        }
+        {
+            let sm_owned = ShaderModule.create(dev.raw(), vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT, words.view_of(), false)?
+            defer { sm_owned.destroy() }
+            assert sm_owned.raw() != 0 && !sm_owned.inline_maintenance5
+        }
+
+        // DriverPipelineCache linear handle
+        {
+            let dcache = DriverPipelineCache.create(dev.raw(), [1u8, 2u8, 3u8, 4u8])?
+            defer { dcache.destroy() }
+            assert dcache.snapshot()?.len() == 4
+        }
+
+        // PreparationSurface 100ms throttle & image lifecycle
+        {
+            let prep = PreparationSurface.new()
+            defer { prep.finish(mut alloc) }
+            assert prep.should_redraw(10_000_000, false)
+            prep.ensure_image(dev.raw(), mut alloc, 640, 360)?
+            prep.mark_presented(10_000_000)
+            assert !prep.should_redraw(50_000_000, false)
+            assert prep.should_redraw(50_000_000, true)
+            assert prep.should_redraw(120_000_000, false)
+        }
+
+        // TimestampCalibration narrowest bracket selection
+        let brackets = [
+            TimestampBracket { before_ticks: 1000, after_ticks: 2000, gpu_ticks: 50, max_deviation_ns: 500 },
+            TimestampBracket { before_ticks: 3000, after_ticks: 3100, gpu_ticks: 77, max_deviation_ns: 100 },
+            TimestampBracket { before_ticks: 5000, after_ticks: 7000, gpu_ticks: 99, max_deviation_ns: 50 }
+        ]
+        let cal = select_narrowest_bracket(brackets, platform.HOST_COUNTER_HZ)?
+        assert cal.gpu_ticks == 77
+        assert cal.guest_ticks == 3050
+        assert cal.finished_ticks == 7000
+        assert cal.uncertainty_ns == 200
+
+        // ShadingRateCaps coverage-preserving refinement
+        let .Some(sr_caps) = adapter.shading_rate else {
+            fail Error.Unsupported
+        }
+        assert sr_caps.refine_for(10, false, 1)? == 5
+        assert sr_caps.refine_for(10, true, 1)? == 0
+
+        // RADV version gate checks
+        assert radv_before_task_flush("Mesa 26.1.3")
+        assert !radv_before_task_flush("Mesa 26.1.4")
+        assert !radv_before_task_flush("Mesa 26.3.1-arch1.3")
+        assert !radv_before_task_flush("unknown")
+
+        // FaultMonitor sticky VK_EXT_device_fault + AMDGPU reset checks
+        let mon = FaultMonitor.open(dev, adapter.drm)?
+        defer { mon.destroy() }
+        assert !mon.is_faulted()
+        mon.check_rate_limited(100_000)?
+        VkRuntimeSimControl.inject_amdgpu_reset(AMDGPU_CTX_RESET | AMDGPU_CTX_VRAM_LOST)
+        let caught_reset = try {
+            mon.check_strict(500_000)?
+            false
+        } catch {
+            Error.DeviceReset { flags } => (flags & AMDGPU_INVALID_WRITES) != 0,
+            e => fail e
+        }
+        assert caught_reset
+        assert mon.is_faulted()
+        let still_faulted = try {
+            mon.check_cached()?
+            false
+        } catch {
+            Error.DeviceReset { .. } => true,
+            e => fail e
+        }
+        assert still_faulted
+    }
+}
+
+test "verify.property checks align_up monotonicity and alignment invariants" {
+    verify.property(seed: 1337, trials: 128) { mut t =>
+        let val = t.uint_span(0, 1000000)
+        let shift = t.uint_span(0, 12)
+        let align = 1u64 << shift
+        let aligned = align_up(val, align)
+        aligned >= val && (aligned % align) == 0 && (aligned - val) < align
+    }
+}
+
+test "Vulkan.Live RX 9070 XT hardware discovery, capabilities, allocation, and clean teardown" {
+    provide {
+        vulkan_sys.VulkanRaw,
+        VkRuntimeRaw,
+        VkRuntime.Live,
+        platform.OsSysRaw
+    } {
+        let ver = VkRuntime.enumerate_instance_version()?
+        let (maj, min, _) = api_version_parts(ver)
+        assert maj >= 1 && min >= 3
+
+        let inst = Instance.create(InstanceConfig {
+            app_name: "vk-live-smoke",
+            min_api_version: API_VERSION_1_3,
+            target_api_version: API_VERSION_1_4
+        })?
+        defer { inst.destroy() }
+
+        let all_adapters = enumerate_adapters(inst, 0)?
+        assert !all_adapters.is_empty()
+
+        let adapter = select_adapter(inst, 0)?
+        assert adapter.is_discrete_radv()
+        assert adapter.vendor_id == VENDOR_ID_AMD
+        assert adapter.vram_bytes > 0
+        assert adapter.features.buffer_device_address
+        assert adapter.features.timeline_semaphore
+        assert adapter.features.dynamic_rendering
+        assert adapter.features.has_float16_int8()
+
+        // Open real logical device, command ring, pipeline cache, and fault monitor on RX 9070 XT.
+        let dev = LogicalDevice.open(adapter, false)?
+        defer { dev.destroy() }
+        assert dev.raw() != 0
+        assert dev.graphics_queue != 0
+
+        {
+            let ring = CommandBufferRing.create(dev.raw(), dev.graphics_family, 2)?
+            defer { ring.destroy() }
+            let (_, cmd) = ring.acquire_and_begin()?
+            VkRuntime.end_command_buffer(cmd)?
+            VkRuntime.reset_command_buffer(cmd, 0)?
+        }
+
+        {
+            let dcache = DriverPipelineCache.create(dev.raw(), [])?
+            defer { dcache.destroy() }
+            let snap_bytes = dcache.snapshot()?
+            let id = PipelineCacheIdentity.from_adapter(adapter)
+            assert validate_driver_cache_header(snap_bytes.view_of(), id)
+        }
+
+        if adapter.features.calibrated_timestamps {
+            let cal = sample_calibrated_timestamp(dev.raw())?
+            assert cal.gpu_ticks > 0
+            assert cal.finished_ticks >= cal.guest_ticks
+        }
+
+        {
+            let mon = FaultMonitor.open(dev, adapter.drm)?
+            defer { mon.destroy() }
+            assert !mon.is_faulted()
+            mon.check_strict(1)?
+        }
+
+        dev.wait_idle()?
+    }
+}

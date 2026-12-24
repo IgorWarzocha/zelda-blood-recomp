@@ -1,0 +1,22 @@
+Package {
+    name: "vk"
+    deps: [
+        Dep { name: "vulkan_sys", source: .Path { path: "../vulkan_sys" }, allow_ffi: true },
+        Dep { name: "sdl_sys", source: .Path { path: "../sdl_sys" }, allow_ffi: true },
+        Dep { name: "fsr_sys", source: .Path { path: "../fsr_sys" }, allow_ffi: true },
+        Dep { name: "platform", source: .Path { path: "../platform" }, allow_ffi: true },
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "zvkr_*"
+        ]
+        linux: Link {
+            c_sources: ["csrc/vk_runtime_helpers.c"]
+            libs: ["vulkan"]
+        }
+    }
+}
