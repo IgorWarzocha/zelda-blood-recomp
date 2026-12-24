@@ -1,0 +1,313 @@
+namespace gpu
+
+// Showing pictures in the window, from a thread of its own.
+//
+// The game hands over a finished image and carries on. Nothing here waits for
+// the game or makes it wait.
+
+pub struct Presenter {
+    gpu: Gpu
+    instance: u64
+    /// Zero after the window system took it away.
+    surface: u64
+    chain: Option<Swapchain>
+    /// Fences of old swapchains that the window still owned.
+    abandoned: Vec<u64>
+    overlay: Option<Overlay>
+    picture: Option<Picture>
+}
+
+/// A finished image, already encoded for display and in the general layout.
+pub struct Picture {
+    pub image: Image
+    pub crop: vulkan_sys.VkRect2D
+    /// When the game's commands on it are done. Cleared once we have waited.
+    pub after: Wait
+}
+
+@derive(Copy)
+pub enum Shown {
+    /// Handed to the window, with the nanoseconds spent getting an image from it
+    /// and giving it back.
+    Displayed { acquire_ns: u64, present_ns: u64 }
+    Skipped { why: Unavailable }
+}
+
+/// Takes over the surface.
+pub fn Presenter.new(
+    g: Gpu,
+    instance: u64,
+    surface: u64
+) -> Presenter needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    Presenter {
+        gpu: Gpu.window_peer(g)?
+        instance
+        surface
+        chain: .None
+        abandoned: []
+        overlay: .None
+        picture: .None
+    }
+}
+
+/// Whether `replace_surface` is needed before anything can be shown again.
+pub fn Presenter.lost_surface(p: Presenter) -> bool {
+    p.surface == 0
+}
+
+pub fn Presenter.replace_surface(mut p: Presenter, surface: u64) needs { vulkan_sys.VulkanRaw } {
+    if p.surface != 0 {
+        vulkan_sys.VulkanRaw.destroy_surface_khr(p.instance, p.surface, 0)
+    }
+    p.surface = surface
+}
+
+/// The picture to show from now on. The one before it is let go of.
+pub fn Presenter.take(
+    mut p: Presenter,
+    move picture: Picture
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let old = std.mem.replace(mut p.picture, .Some(picture))
+    if old is .Some(before) {
+        p.drop_picture(move before)?
+    }
+}
+
+priv fn Presenter.drop_picture(
+    mut p: Presenter,
+    move old: Picture
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    // Never shown, so the game's commands on it may still be running.
+    if old.after.semaphore != 0 {
+        let producer = Timeline { semaphore: old.after.semaphore, signaled: old.after.value }
+        producer.wait(mut p.gpu.arena, p.gpu.device, old.after.value)?
+    }
+    p.gpu.retire(.Image { image: old.image })?
+}
+
+priv fn Presenter.drop_chain(mut p: Presenter) needs { vulkan_sys.VulkanRaw } fails { Error } {
+    let old = std.mem.replace(mut p.chain, .None)
+    if old is .Some(chain) {
+        // The window's own waits on our semaphores have no other end to watch.
+        let result = vulkan_sys.VulkanRaw.queue_wait_idle(p.gpu.queue)
+        if result != vulkan_sys.VK_SUCCESS {
+            fail .Present { result }
+        }
+        if chain.held.is_some() {
+            p.abandoned.push(chain.released)
+        }
+        chain.destroy(p.gpu.device)
+    }
+}
+
+priv fn Presenter.drop_surface(mut p: Presenter) needs { vulkan_sys.VulkanRaw, std.sys.Stdio } fails { Error } {
+    p.drop_chain()?
+    vulkan_sys.VulkanRaw.destroy_surface_khr(p.instance, p.surface, 0)
+    p.surface = 0
+    std.sys.Stdio.eprintln("vk: the window surface was lost")
+}
+
+priv fn Presenter.collect_fences(mut p: Presenter) needs { vulkan_sys.VulkanRaw } {
+    let left: Vec<u64> = []
+    for fence in p.abandoned {
+        if vulkan_sys.VulkanRaw.get_fence_status(p.gpu.device.raw, fence) == vulkan_sys.VK_SUCCESS {
+            vulkan_sys.VulkanRaw.destroy_fence(p.gpu.device.raw, fence, 0)
+        } else {
+            left.push(fence)
+        }
+    }
+    p.abandoned = left
+}
+
+priv fn Presenter.acquire(
+    mut p: Presenter,
+    patience: u64
+) -> Acquired needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    let .Some(chain) = std.mem.replace(mut p.chain, .None) else {
+        return .SurfaceLost
+    }
+    let got = try chain.acquire(p.gpu.device, patience, mut p.gpu.arena)
+    p.chain = .Some(chain)
+    got?
+}
+
+/// Where the picture goes: as large as fits, centred, keeping its shape.
+priv fn fit(crop: vulkan_sys.VkExtent2D, width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let cw = crop.width.to_u64()
+    let ch = crop.height.to_u64()
+    let (aw, ah) = if w * ch <= h * cw {
+        (width, std.num.max(w * ch / cw, 1).to_u32())
+    } else {
+        (std.num.max(h * cw / ch, 1).to_u32(), height)
+    }
+    ((width - aw) / 2, (height - ah) / 2, aw, ah)
+}
+
+priv fn Presenter.draw(
+    mut p: Presenter,
+    index: u64,
+    overlay: Option<OverlayPixels>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let .Some(chain) = std.mem.replace(mut p.chain, .None) else {
+        fail .Surface
+    }
+    let .Some(picture) = std.mem.replace(mut p.picture, .None) else {
+        fail .Mismatch
+    }
+    p.gpu.wait(chain.values[index])?
+    if overlay is .Some(pixels) {
+        p.overlay = .Some(Overlay.prepare(std.mem.replace(mut p.overlay, .None), mut p.gpu, pixels, chain.format)?)
+    }
+    let command = p.gpu.command()?
+    p.gpu.arena.clear()
+    let target = Image { raw: chain.images[index], kind: vulkan_sys.VK_IMAGE_TYPE_2D, format: chain.format, width: chain.width, height: chain.height,
+        depth: 1, levels: 1, layers: 1, samples: 1, aspect: vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, usage: 0, memory: picture.image.memory }
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    let copying = vulkan_sys.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+    target.order(command, COPY_WRITE, COPY_WRITE, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, copying, mut p.gpu.arena)
+    let (x, y, width, height) = fit(picture.crop.extent, chain.width, chain.height)
+    if width != chain.width || height != chain.height {
+        let black = vulkan_sys.VkClearColorValue { words: [0, 0, 0, 0x3f800000] }
+        let whole = one_level()
+        vulkan_sys.VulkanRaw.cmd_clear_color_image(command, target.raw, copying, black.put(mut p.gpu.arena), 1, whole.put(mut p.gpu.arena))
+        target.order(command, COPY_WRITE, COPY_WRITE, copying, copying, mut p.gpu.arena)
+    }
+    let blit = vulkan_sys.VkImageBlit.empty()
+    blit.src_subresource.aspect_mask = picture.image.aspect
+    blit.src_subresource.layer_count = 1
+    blit.dst_subresource = blit.src_subresource
+    let from = picture.crop.offset
+    blit.src_offsets = [
+        vulkan_sys.VkOffset3D { x: from.x, y: from.y, z: 0 },
+        vulkan_sys.VkOffset3D { x: from.x + picture.crop.extent.width.to_i32(), y: from.y + picture.crop.extent.height.to_i32(), z: 1 }
+    ]
+    blit.dst_offsets = [
+        vulkan_sys.VkOffset3D { x: x.to_i32(), y: y.to_i32(), z: 0 },
+        vulkan_sys.VkOffset3D { x: (x + width).to_i32(), y: (y + height).to_i32(), z: 1 }
+    ]
+    vulkan_sys.VulkanRaw.cmd_blit_image(command, picture.image.raw, general, target.raw, copying, 1, blit.put(mut p.gpu.arena), vulkan_sys.VK_FILTER_LINEAR)
+    let show = vulkan_sys.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+    let nothing = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_NONE, access: 0 }
+    let drawn = overlay.is_some()
+    if drawn {
+        let drawing = vulkan_sys.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        target.order(command, COPY_WRITE, DRAW_COLOR, copying, drawing, mut p.gpu.arena)
+        if p.overlay is .Some(o) {
+            o.draw(mut p.gpu, chain.views[index], chain.width, chain.height)?
+        }
+        target.order(command, DRAW_COLOR, nothing, drawing, show, mut p.gpu.arena)
+    } else {
+        target.order(command, COPY_WRITE, nothing, copying, show, mut p.gpu.arena)
+    }
+    let waits: Vec<Wait> = []
+    if picture.after.semaphore != 0 {
+        waits.push(picture.after)
+        picture.after = Wait { semaphore: 0, value: 0 }
+    }
+    chain.values[index] = p.gpu.submit(waits, .Some(chain.ready[index]))?
+    p.picture = .Some(picture)
+    p.chain = .Some(chain)
+}
+
+priv fn Presenter.present(
+    mut p: Presenter,
+    index: u32
+) -> i32 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    let .Some(chain) = p.chain else {
+        fail .Surface
+    }
+    p.gpu.arena.clear()
+    let info = vulkan_sys.VkPresentInfoKHR.empty()
+    info.wait_semaphore_count = 1
+    info.p_wait_semaphores = p.gpu.arena.put_u64(chain.ready[index.to_u64()])
+    info.swapchain_count = 1
+    info.p_swapchains = p.gpu.arena.put_u64(chain.raw)
+    info.p_image_indices = p.gpu.arena.put_u32(index)
+    vulkan_sys.VulkanRaw.queue_present_khr(p.gpu.queue, info.put(mut p.gpu.arena))
+}
+
+/// Finish what was shown and let go of everything, the surface included.
+pub fn Presenter.close(
+    move p: Presenter
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    p.drop_chain()?
+    if std.mem.replace(mut p.overlay, .None) is .Some(overlay) {
+        overlay.retire(mut p.gpu)?
+    }
+    if std.mem.replace(mut p.picture, .None) is .Some(picture) {
+        p.drop_picture(move picture)?
+    }
+    let last = p.gpu.submit([], .None)?
+    p.gpu.wait(last)?
+    p.collect_fences()
+    let Presenter { gpu, instance, surface, .. } = p
+    gpu.close()
+    if surface != 0 {
+        vulkan_sys.VulkanRaw.destroy_surface_khr(instance, surface, 0)
+    }
+}
+
+/// Show the current picture in a window of this size, trying for at most
+/// `patience` nanoseconds to get an image from the window.
+pub fn Presenter.show(
+    mut p: Presenter,
+    width: u32,
+    height: u32,
+    overlay: Option<OverlayPixels>,
+    patience: u64
+) -> Shown needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Error } {
+    p.collect_fences()
+    p.gpu.collect()?
+    let encoded = if p.picture is .Some(picture) { srgb(picture.image.format) } else { fail .Mismatch }
+    let started = std.sys.Clock.now()
+    let ready: Option<Held> = .None
+    let fresh = false
+    while ready.is_none() {
+        if p.surface == 0 {
+            return .Skipped { why: .NoSurface }
+        }
+        let current = if p.chain is .Some(c) { c.asked == (width, height) && srgb(c.format) == encoded } else { false }
+        if !current {
+            p.drop_chain()?
+            p.chain = Swapchain.new(p.gpu.device, p.surface, width, height, encoded, mut p.gpu.arena)?
+            fresh = true
+        }
+        let got = p.acquire(patience)?
+        match got {
+            .Ready { image } => { ready = .Some(image) }
+            .Busy => return .Skipped { why: .Busy }
+            .OutOfDate => {
+                p.drop_chain()?
+                if fresh {
+                    return .Skipped { why: .Changed }
+                }
+            }
+            .SurfaceLost => {
+                p.drop_surface()?
+                return .Skipped { why: .NoSurface }
+            }
+        }
+    }
+    let .Some(image) = ready else {
+        return .Skipped { why: .Busy }
+    }
+    let acquired = std.sys.Clock.now()
+    p.draw(image.index.to_u64(), overlay)?
+    let result = p.present(image.index)?
+    if result == vulkan_sys.VK_ERROR_SURFACE_LOST_KHR {
+        p.drop_surface()?
+        return .Skipped { why: .NoSurface }
+    }
+    if image.stale || result != vulkan_sys.VK_SUCCESS {
+        p.drop_chain()?
+    }
+    if result == vulkan_sys.VK_ERROR_OUT_OF_DATE_KHR {
+        return .Skipped { why: .Changed }
+    }
+    if result < 0 {
+        fail .Present { result }
+    }
+    .Displayed { acquire_ns: acquired - started, present_ns: std.sys.Clock.now() - acquired }
+}

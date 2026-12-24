@@ -9,6 +9,7 @@ priv const PREFIX_BYTES: u64 = 64 * 1024 * 1024
 priv const UPLOAD_ALIGNMENT: u64 = 256
 /// Finished upload pages kept for reuse.
 priv const SPARE_PAGES: u64 = 32
+priv const WINDOW_HEAP_BYTES: u64 = 64 * 1024
 
 /// Something to let go of once the commands using it have run.
 pub enum Garbage {
@@ -17,6 +18,7 @@ pub enum Garbage {
     View { raw: u64 }
     Pipeline { raw: u64 }
     Binding { binding: HeapBinding }
+    BorderColor { index: u32 }
 }
 
 /// Commands recorded together, and what they hold on to.
@@ -34,6 +36,10 @@ priv fn Body.none() -> Body {
 
 pub struct Gpu {
     pub device: Device
+    /// Where its commands go.
+    pub queue: u64
+    /// Closing it closes the device.
+    owner: bool
     pub allocator: Allocator
     pub heap: DescriptorHeap
     pub timeline: Timeline
@@ -63,7 +69,27 @@ pub fn Gpu.open(
 ) -> Gpu needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Env, std.sys.Stdio } fails { Error } {
     let device = Device.open(adapter)?
     let allocator = Allocator.new(instance, adapter, device)?
-    let heap = DescriptorHeap.new(device, allocator)?
+    let heap = DescriptorHeap.new(device, allocator, GAME_IMAGE_BYTES, GAME_SAMPLER_BYTES)?
+    let queue = device.queue
+    Gpu.start(move device, queue, true, allocator, move heap)?
+}
+
+/// A second recorder on the same device for the window's own thread. It must be
+/// closed first.
+pub fn Gpu.window_peer(
+    g: Gpu
+) -> Gpu needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let heap = DescriptorHeap.new(g.device, g.allocator, WINDOW_HEAP_BYTES, WINDOW_HEAP_BYTES)?
+    Gpu.start(g.device.clone(), g.device.host_queue, false, g.allocator, move heap)?
+}
+
+priv fn Gpu.start(
+    move device: Device,
+    queue: u64,
+    owner: bool,
+    allocator: Allocator,
+    move heap: DescriptorHeap
+) -> Gpu needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let timeline = Timeline.new(device)?
     let a = vulkan_sys.CallArena.new()
     let info = vulkan_sys.VkCommandPoolCreateInfo.empty()
@@ -73,6 +99,8 @@ pub fn Gpu.open(
     succeed(vulkan_sys.VulkanRaw.create_command_pool(device.raw, info.put(mut a), 0, out), "vkCreateCommandPool")?
     Gpu {
         device
+        queue
+        owner
         allocator
         heap
         timeline
@@ -188,7 +216,7 @@ pub fn Gpu.submit(mut g: Gpu, waits: [Wait], ready: Option<u64>) -> u64 needs { 
     for body in g.sealed {
         batches.push(Batch { commands: [body.command], value: body.value })
     }
-    g.timeline.submit(mut g.arena, g.device.queue, batches, waits, ready)?
+    g.timeline.submit(mut g.arena, g.queue, batches, waits, ready)?
     g.running.append_move(std.mem.replace(mut g.sealed, []))
     value
 }
@@ -227,6 +255,7 @@ priv fn Garbage.release(
         .View { raw } => vulkan_sys.VulkanRaw.destroy_image_view(device.raw, raw, 0)
         .Pipeline { raw } => vulkan_sys.VulkanRaw.destroy_pipeline(device.raw, raw, 0)
         .Binding { binding } => binding.release(mut heap)
+        .BorderColor { index } => vulkan_sys.VulkanRaw.unregister_custom_border_color_ext(device.raw, index)
     }
 }
 
@@ -239,7 +268,7 @@ pub fn Gpu.wait(mut g: Gpu, value: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys
 
 /// Everything submitted must have finished. Commands never submitted are dropped.
 pub fn Gpu.close(move g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
-    let Gpu { device, allocator, heap, timeline, pool, running: bodies, sealed, open, spare, .. } = g
+    let Gpu { device, owner, allocator, heap, timeline, pool, running: bodies, sealed, open, spare, .. } = g
     bodies.append_move(sealed)
     bodies.push(open)
     vulkan_sys.VulkanRaw.destroy_command_pool(device.raw, pool, 0)
@@ -254,6 +283,8 @@ pub fn Gpu.close(move g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
     }
     timeline.destroy(device)
     heap.destroy(device, allocator)
-    allocator.close()
-    device.close()
+    if owner {
+        allocator.close()
+        device.close()
+    }
 }

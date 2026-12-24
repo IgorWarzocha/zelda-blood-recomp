@@ -8,11 +8,13 @@ pub struct Device {
     pub family: u32
     pub queue: u64
     /// A second queue of the same family for the window, or the same one again.
+    /// Queue calls take turns, so either is safe from another thread.
     pub host_queue: u64
     /// A compute-only family, which can copy textures while the game draws.
     pub compute_family: Option<u32>
     pub compute_queue: u64
     pub caps: Caps
+    pub limits: vulkan_sys.VkPhysicalDeviceLimits
     /// The driver's own identity for compiled pipelines.
     pub pipeline_key: Option<Vec<u8>>
 }
@@ -309,6 +311,7 @@ priv fn enabled_features(
 /// The driver's key for this device's compiled pipelines.
 priv fn driver_key(raw: u64) -> Option<Vec<u8>> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let at = vulkan_sys.VkPipelineBinaryKeyKHR.empty().put(mut a)
     // No create info asks for the key of the whole device.
     if vulkan_sys.VulkanRaw.get_pipeline_key_khr(raw, 0, at) != vulkan_sys.VK_SUCCESS {
@@ -334,6 +337,7 @@ pub fn Device.open(
         fail .Unsupported
     }
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let families = queue_families(mut a, adapter.physical)
     let shared = std.num.min(families[adapter.family.to_u64()].queue_count, 2)
     let compute_family = Option<u32>.None
@@ -382,6 +386,7 @@ pub fn Device.open(
         compute_family
         compute_queue
         caps: c
+        limits: adapter.limits
         pipeline_key
     }
 }

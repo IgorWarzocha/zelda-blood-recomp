@@ -9,8 +9,9 @@ namespace gpu
 /// Bytes at the start of push data that hold each stage's own addresses.
 pub const ROOT_BYTES: u32 = 64
 priv const RECORD_BYTES: u32 = 8
-priv const IMAGE_BYTES: u64 = 128 * 1024 * 1024
-priv const SAMPLER_BYTES: u64 = 16 * 1024 * 1024
+/// Enough for every texture and sampler pool the game registers.
+const GAME_IMAGE_BYTES: u64 = 128 * 1024 * 1024
+const GAME_SAMPLER_BYTES: u64 = 16 * 1024 * 1024
 priv const STAGES: u64 = 8
 
 /// Descriptor bytes as the driver wrote them.
@@ -173,12 +174,15 @@ priv fn Area.new(
 
 pub fn DescriptorHeap.new(
     device: Device,
-    allocator: Allocator
+    allocator: Allocator,
+    image_bytes: u64,
+    sampler_bytes: u64
 ) -> DescriptorHeap needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
     if !device.caps.descriptor_heap {
         fail .Unsupported
     }
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let chain: u64 = 0
     let limits_at = vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT.empty().chain(mut a, mut chain)
     vulkan_sys.VulkanRaw.get_physical_device_properties2(
@@ -199,11 +203,11 @@ pub fn DescriptorHeap.new(
     edge.address_mode_w = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
     let no_sampler = encode_sampler(device, p.sampler_descriptor_size, edge.put(mut a), mut a)?
     let images = Area.new(
-        device, allocator, std.num.min(IMAGE_BYTES, p.max_resource_heap_size), p.resource_heap_alignment,
+        device, allocator, std.num.min(image_bytes, p.max_resource_heap_size), p.resource_heap_alignment,
         p.min_resource_heap_reserved_range, direct_map(p, false), move no_image.bytes
     )?
     let samplers = Area.new(
-        device, allocator, std.num.min(SAMPLER_BYTES, p.max_sampler_heap_size), p.sampler_heap_alignment,
+        device, allocator, std.num.min(sampler_bytes, p.max_sampler_heap_size), p.sampler_heap_alignment,
         p.min_sampler_heap_reserved_range, direct_map(p, true), move no_sampler.bytes
     )?
     let empty = align(p.min_resource_heap_reserved_range, 4)

@@ -1,0 +1,296 @@
+namespace gpu
+
+// The window's images.
+
+/// An image the window gave us. A stale one no longer fits the window exactly.
+@derive(Copy)
+struct Held {
+    index: u32
+    stale: bool
+}
+
+struct Swapchain {
+    raw: u64
+    images: Vec<u64>
+    views: Vec<u64>
+    /// Signalled when an image is ready to show. Belongs to the image, whose
+    /// return from the window proves the last wait on it is over.
+    ready: Vec<u64>
+    /// When our last commands on each image complete. The window can hand an
+    /// image back unshown before they have run.
+    values: Vec<u64>
+    /// Signalled when the window has let go of the image it gave us. Waited for
+    /// here and never on the queue, where it would hold up the game as well.
+    released: u64
+    /// Given to us but not let go of yet.
+    held: Option<Held>
+    format: u32
+    width: u32
+    height: u32
+    /// The window size it was made for.
+    asked: (u32, u32)
+}
+
+/// Why nothing could be shown just now. Trying again later is fine.
+@derive(Copy, Eq, Show)
+pub enum Unavailable {
+    /// The window has not given an image back, as when it is hidden.
+    Busy
+    /// The window changed again while catching up with it.
+    Changed
+    /// There is no surface to show on, or it has no size.
+    NoSurface
+}
+
+priv fn present_failed(result: i32) -> bool fails { Error } {
+    if result == vulkan_sys.VK_ERROR_SURFACE_LOST_KHR {
+        return true
+    }
+    if result < 0 {
+        fail .Present { result }
+    }
+    false
+}
+
+/// Mailbox unless told otherwise: the newest picture is shown without waiting.
+priv fn present_mode(modes: [u32]) -> u32 needs { std.sys.Env, std.sys.Stdio } {
+    let has = Vec<u32>.with_capacity(modes.len())
+    for m in modes {
+        has.push(m)
+    }
+    let mailbox = vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
+    let immediate = vulkan_sys.VK_PRESENT_MODE_IMMEDIATE_KHR
+    let fifo = vulkan_sys.VK_PRESENT_MODE_FIFO_KHR
+    if std.sys.Env.var("VK_PRESENT") is .Some(asked) {
+        if asked == "fifo" {
+            return fifo
+        }
+        if asked == "immediate" && has.contains(immediate) {
+            return immediate
+        }
+        if asked != "mailbox" && asked != "" && asked != "immediate" {
+            std.sys.Stdio.eprintln("vk: VK_PRESENT is mailbox, immediate or fifo, not $asked")
+        }
+    }
+    if has.contains(mailbox) { mailbox } else { fifo }
+}
+
+/// None when the surface is lost or has no size.
+fn Swapchain.new(
+    device: Device,
+    surface: u64,
+    width: u32,
+    height: u32,
+    want_srgb: bool,
+    mut a: vulkan_sys.CallArena
+) -> Option<Swapchain> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Env, std.sys.Stdio } fails { Error } {
+    a.clear()
+    if width == 0 || height == 0 {
+        return .None
+    }
+    let caps_at = vulkan_sys.VkSurfaceCapabilitiesKHR.empty().put(mut a)
+    if present_failed(vulkan_sys.VulkanRaw.get_physical_device_surface_capabilities_khr(device.physical, surface, caps_at))? {
+        return .None
+    }
+    let caps = vulkan_sys.VkSurfaceCapabilitiesKHR.read(a, caps_at)
+    if caps.current_extent.width == 0 || caps.current_extent.height == 0
+        || caps.max_image_extent.width == 0 || caps.max_image_extent.height == 0 {
+        return .None
+    }
+    let usage = vulkan_sys.VK_IMAGE_USAGE_TRANSFER_DST_BIT | vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    if caps.supported_usage_flags & usage != usage {
+        fail .Unsupported
+    }
+
+    let count = a.put_u32(0)
+    if present_failed(vulkan_sys.VulkanRaw.get_physical_device_surface_formats_khr(device.physical, surface, count, 0))? {
+        return .None
+    }
+    let formats: Vec<vulkan_sys.VkSurfaceFormatKHR> = Vec.filled(a.read_u32(count).to_u64(), vulkan_sys.VkSurfaceFormatKHR.empty())
+    let formats_at = vulkan_sys.VkSurfaceFormatKHR.put_all(formats, mut a)
+    if present_failed(vulkan_sys.VulkanRaw.get_physical_device_surface_formats_khr(device.physical, surface, count, formats_at))? {
+        return .None
+    }
+    // The picture is already encoded for display. A copy between a plain and an
+    // sRGB format would encode it a second time and wash it out.
+    let wanted = if want_srgb {
+        [vulkan_sys.VK_FORMAT_B8G8R8A8_SRGB, vulkan_sys.VK_FORMAT_R8G8B8A8_SRGB]
+    } else {
+        [vulkan_sys.VK_FORMAT_B8G8R8A8_UNORM, vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM]
+    }
+    let format: u32 = 0
+    for w in wanted {
+        for f in vulkan_sys.VkSurfaceFormatKHR.read_all(a, formats_at, a.read_u32(count).to_u64()) {
+            if format == 0 && f.format == w && f.color_space == vulkan_sys.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR {
+                format = w
+            }
+        }
+    }
+    if format == 0 {
+        std.sys.Stdio.eprintln("vk: the window offers no 8-bit format matching the picture")
+        fail .Unsupported
+    }
+
+    if present_failed(vulkan_sys.VulkanRaw.get_physical_device_surface_present_modes_khr(device.physical, surface, count, 0))? {
+        return .None
+    }
+    let modes_at = a.put_u32s(Vec<u32>.filled(a.read_u32(count).to_u64(), 0))
+    if present_failed(vulkan_sys.VulkanRaw.get_physical_device_surface_present_modes_khr(device.physical, surface, count, modes_at))? {
+        return .None
+    }
+    let mode = present_mode(a.read_u32s(modes_at, a.read_u32(count).to_u64()))
+
+    let info = vulkan_sys.VkSwapchainCreateInfoKHR.empty()
+    info.surface = surface
+    info.min_image_count = caps.min_image_count + 1
+    if caps.max_image_count != 0 {
+        info.min_image_count = std.num.min(info.min_image_count, caps.max_image_count)
+    }
+    info.image_format = format
+    info.image_color_space = vulkan_sys.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+    info.image_extent = caps.current_extent
+    if caps.current_extent.width == std.u32.MAX {
+        info.image_extent.width = std.num.clamp(width, caps.min_image_extent.width, caps.max_image_extent.width)
+        info.image_extent.height = std.num.clamp(height, caps.min_image_extent.height, caps.max_image_extent.height)
+    }
+    info.image_array_layers = 1
+    info.image_usage = usage
+    info.pre_transform = caps.current_transform
+    info.composite_alpha = 0
+    for alpha in [
+        vulkan_sys.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, vulkan_sys.VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        vulkan_sys.VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR, vulkan_sys.VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+    ] {
+        if info.composite_alpha == 0 && caps.supported_composite_alpha & alpha != 0 {
+            info.composite_alpha = alpha
+        }
+    }
+    info.present_mode = mode
+    info.clipped = 1
+    let out = a.put_u64(0)
+    let result = vulkan_sys.VulkanRaw.create_swapchain_khr(device.raw, info.put(mut a), 0, out)
+    if result == vulkan_sys.VK_ERROR_OUT_OF_DATE_KHR || present_failed(result)? {
+        return .None
+    }
+    let chain = Swapchain {
+        raw: a.read_u64(out)
+        images: []
+        views: []
+        ready: []
+        values: []
+        released: 0
+        held: .None
+        format
+        width: info.image_extent.width
+        height: info.image_extent.height
+        asked: (width, height)
+    }
+    try {
+        chain.fill(device, mut a)?
+    } catch {
+        e => {
+            chain.destroy(device)
+            fail e
+        }
+    }
+    std.sys.Stdio.eprintln("vk: window ${chain.width}x${chain.height}, ${chain.images.len()} images, format $format, present mode $mode")
+    .Some(chain)
+}
+
+priv fn Swapchain.fill(
+    mut s: Swapchain,
+    device: Device,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let count = a.put_u32(0)
+    succeed(vulkan_sys.VulkanRaw.get_swapchain_images_khr(device.raw, s.raw, count, 0), "vkGetSwapchainImagesKHR")?
+    let images_at = a.put_u64s(Vec<u64>.filled(a.read_u32(count).to_u64(), 0))
+    succeed(vulkan_sys.VulkanRaw.get_swapchain_images_khr(device.raw, s.raw, count, images_at), "vkGetSwapchainImagesKHR")?
+    s.images = a.read_u64s(images_at, a.read_u32(count).to_u64())
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_fence(device.raw, vulkan_sys.VkFenceCreateInfo.empty().put(mut a), 0, out), "vkCreateFence")?
+    s.released = a.read_u64(out)
+    let semaphore = vulkan_sys.VkSemaphoreCreateInfo.empty().put(mut a)
+    for image in s.images {
+        s.values.push(0)
+        succeed(vulkan_sys.VulkanRaw.create_semaphore(device.raw, semaphore, 0, out), "vkCreateSemaphore")?
+        s.ready.push(a.read_u64(out))
+        let view = vulkan_sys.VkImageViewCreateInfo.empty()
+        view.image = image
+        view.view_type = vulkan_sys.VK_IMAGE_VIEW_TYPE_2D
+        view.format = s.format
+        view.subresource_range = one_level()
+        succeed(vulkan_sys.VulkanRaw.create_image_view(device.raw, view.put(mut a), 0, out), "vkCreateImageView")?
+        s.views.push(a.read_u64(out))
+    }
+}
+
+fn one_level() -> vulkan_sys.VkImageSubresourceRange {
+    let range = vulkan_sys.VkImageSubresourceRange.empty()
+    range.aspect_mask = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+    range.level_count = 1
+    range.layer_count = 1
+    range
+}
+
+/// The queue must be idle. A fence the window still owns is left for the
+/// presenter, since it may never be signalled.
+fn Swapchain.destroy(move s: Swapchain, device: Device) needs { vulkan_sys.VulkanRaw } {
+    if s.held.is_none() && s.released != 0 {
+        vulkan_sys.VulkanRaw.destroy_fence(device.raw, s.released, 0)
+    }
+    for semaphore in s.ready {
+        vulkan_sys.VulkanRaw.destroy_semaphore(device.raw, semaphore, 0)
+    }
+    for view in s.views {
+        vulkan_sys.VulkanRaw.destroy_image_view(device.raw, view, 0)
+    }
+    vulkan_sys.VulkanRaw.destroy_swapchain_khr(device.raw, s.raw, 0)
+}
+
+@derive(Copy)
+enum Acquired {
+    Ready { image: Held }
+    Busy
+    OutOfDate
+    SurfaceLost
+}
+
+/// Ask for an image and wait up to `patience` nanoseconds for the window to let
+/// go of it.
+fn Swapchain.acquire(
+    mut s: Swapchain,
+    device: Device,
+    patience: u64,
+    mut a: vulkan_sys.CallArena
+) -> Acquired needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    a.clear()
+    if s.held.is_none() {
+        let out = a.put_u32(0)
+        // A hidden window may keep every image, so this must not wait forever.
+        let result = vulkan_sys.VulkanRaw.acquire_next_image_khr(device.raw, s.raw, patience, 0, s.released, out)
+        if result == vulkan_sys.VK_ERROR_OUT_OF_DATE_KHR {
+            return .OutOfDate
+        }
+        if result == vulkan_sys.VK_TIMEOUT || result == vulkan_sys.VK_NOT_READY {
+            return .Busy
+        }
+        if present_failed(result)? {
+            return .SurfaceLost
+        }
+        s.held = .Some(Held { index: a.read_u32(out), stale: result == vulkan_sys.VK_SUBOPTIMAL_KHR })
+    }
+    let .Some(held) = s.held else {
+        return .Busy
+    }
+    let fence = a.put_u64(s.released)
+    let result = vulkan_sys.VulkanRaw.wait_for_fences(device.raw, 1, fence, 1, patience)
+    if result == vulkan_sys.VK_TIMEOUT {
+        return .Busy
+    }
+    if result != vulkan_sys.VK_SUCCESS || vulkan_sys.VulkanRaw.reset_fences(device.raw, 1, fence) != vulkan_sys.VK_SUCCESS {
+        fail .Present { result }
+    }
+    s.held = .None
+    .Ready { image: held }
+}

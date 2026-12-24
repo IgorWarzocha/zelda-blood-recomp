@@ -17,6 +17,11 @@ pub const COMPUTE_WRITE: Use = Use {
     access: vulkan_sys.VK_ACCESS_2_SHADER_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_WRITE_BIT
 }
 
+pub const DRAW_COLOR: Use = Use {
+    stages: vulkan_sys.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+    access: vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+}
+
 /// Make everything done before visible to what follows.
 pub fn order(
     command: u64,

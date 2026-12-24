@@ -1,0 +1,142 @@
+namespace gpu
+
+// Samplers, kept only as descriptors.
+
+@derive(Copy)
+pub struct SamplerOptions {
+    /// `VK_SAMPLER_REDUCTION_MODE_*`.
+    pub reduction: u32 = vulkan_sys.VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE
+    /// Raw words, floats or integers as the border colour says.
+    pub border: Option<[u32; 4]> = .None
+    /// Sharpen ordinary filtering at least this much; zero leaves the game's choice.
+    pub least_anisotropy: f32 = 0.0
+}
+
+pub struct Sampler {
+    pub descriptor: Descriptor
+    /// Its entry in the driver's table of border colours.
+    border: Option<u32>
+}
+
+priv fn finite(v: f32) -> bool {
+    v - v == 0.0
+}
+
+priv fn edge_or_border(mode: u32) -> bool {
+    mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE || mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
+}
+
+/// The sampler as the driver should get it: settings it cannot honour refused,
+/// and values that make no difference made equal.
+pub fn plain_sampler(
+    device: Device,
+    s: vulkan_sys.VkSamplerCreateInfo,
+    o: SamplerOptions
+) -> vulkan_sys.VkSamplerCreateInfo fails { Error } {
+    let caps = device.caps.samplers
+    let custom = s.border_color == vulkan_sys.VK_BORDER_COLOR_FLOAT_CUSTOM_EXT || s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_CUSTOM_EXT
+    let average = o.reduction == vulkan_sys.VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE
+    if custom != o.border.is_some() || (custom && !(caps.custom_border && caps.custom_border_without_format)) {
+        fail .Unsupported
+    }
+    if !average && (!caps.minmax || s.compare_enable != 0) {
+        fail .Unsupported
+    }
+    let mirror = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE
+    if !device.caps.mirror_clamp && (s.address_mode_u == mirror || s.address_mode_v == mirror || s.address_mode_w == mirror) {
+        fail .Unsupported
+    }
+    let bias = device.limits.max_sampler_lod_bias
+    if !finite(s.mip_lod_bias) || !finite(s.min_lod) || !finite(s.max_lod) || !finite(s.max_anisotropy)
+        || s.mip_lod_bias > bias || s.mip_lod_bias < 0.0 - bias || s.min_lod > s.max_lod {
+        fail .Unsupported
+    }
+    let anisotropy = device.caps.core.sampler_anisotropy != 0
+    if s.anisotropy_enable != 0
+        && (!anisotropy || s.max_anisotropy < 1.0 || s.max_anisotropy > device.limits.max_sampler_anisotropy) {
+        fail .Unsupported
+    }
+    let texels = s.unnormalized_coordinates != 0
+    if texels && (s.min_filter != s.mag_filter || s.mipmap_mode != vulkan_sys.VK_SAMPLER_MIPMAP_MODE_NEAREST
+        || s.min_lod != 0.0 || s.max_lod != 0.0 || s.anisotropy_enable != 0 || s.compare_enable != 0
+        || !edge_or_border(s.address_mode_u) || !edge_or_border(s.address_mode_v)) {
+        fail .Unsupported
+    }
+    let made = s
+    made.p_next = 0
+    if s.compare_enable == 0 {
+        made.compare_op = vulkan_sys.VK_COMPARE_OP_NEVER
+    }
+    if s.anisotropy_enable == 0 {
+        made.max_anisotropy = 1.0
+    }
+    let least = if anisotropy { std.num.min(o.least_anisotropy, device.limits.max_sampler_anisotropy) } else { 0.0 }
+    let linear = vulkan_sys.VK_FILTER_LINEAR
+    let whole = s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_TRANSPARENT_BLACK
+        || s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_OPAQUE_BLACK
+        || s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_OPAQUE_WHITE
+        || s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_CUSTOM_EXT
+    if average && least > made.max_anisotropy && !texels && !whole && s.compare_enable == 0
+        && s.min_filter == linear && s.mag_filter == linear && s.max_lod > std.num.max(s.min_lod, 0.0) {
+        made.anisotropy_enable = 1
+        made.max_anisotropy = least
+    }
+    made
+}
+
+/// Make a descriptor for settings `plain_sampler` returned.
+pub fn Sampler.new(
+    g: Gpu,
+    s: vulkan_sys.VkSamplerCreateInfo,
+    o: SamplerOptions
+) -> Sampler needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let chain: u64 = 0
+    let size = g.heap.limits.sampler_descriptor_size
+    if o.reduction != vulkan_sys.VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE {
+        let reduction = vulkan_sys.VkSamplerReductionModeCreateInfo.empty()
+        reduction.reduction_mode = o.reduction
+        reduction.chain(mut a, mut chain)
+    }
+    let info = s
+    let .Some(words) = o.border else {
+        info.p_next = chain
+        return Sampler { descriptor: encode_sampler(g.device, size, info.put(mut a), mut a)?, border: .None }
+    }
+    let color = vulkan_sys.VkSamplerCustomBorderColorCreateInfoEXT.empty()
+    color.custom_border_color.words = words
+    // The driver reports a full table by leaving the number alone.
+    let full = g.device.caps.samplers.max_custom_border
+    let slot = a.put_u32(full)
+    succeed(vulkan_sys.VulkanRaw.register_custom_border_color_ext(g.device.raw, color.put(mut a), 0, slot), "vkRegisterCustomBorderColorEXT")?
+    let index = a.read_u32(slot)
+    if index >= full {
+        std.sys.Stdio.eprintln("vk: all $full custom border colours are in use")
+        fail .Memory
+    }
+    color.chain(mut a, mut chain)
+    let which = vulkan_sys.VkSamplerCustomBorderColorIndexCreateInfoEXT.empty()
+    which.index = index
+    which.chain(mut a, mut chain)
+    info.p_next = chain
+    let descriptor = try {
+        encode_sampler(g.device, size, info.put(mut a), mut a)?
+    } catch {
+        e => {
+            vulkan_sys.VulkanRaw.unregister_custom_border_color_ext(g.device.raw, index)
+            fail e
+        }
+    }
+    Sampler { descriptor, border: .Some(index) }
+}
+
+/// Let go of it once the commands recorded so far have finished.
+pub fn Sampler.retire(
+    move s: Sampler,
+    mut g: Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if s.border is .Some(index) {
+        g.retire(.BorderColor { index })?
+    }
+}
