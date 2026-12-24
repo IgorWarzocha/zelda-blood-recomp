@@ -1,0 +1,300 @@
+namespace guest_layout
+
+// Allocation layout of an NVN texture. An altered port of nvn_tex.c
+// (deko3d/MacNativeGames); see LICENSE.layout. Mirrors Rust
+// `nvn/src/guest_layout/{mod,storage}.rs`.
+
+@derive(Copy, Eq, Show)
+pub struct TexDesc {
+    pub target: u32
+    pub format: u32
+    pub flags: u32
+    pub samples: u32
+    pub width: u32
+    pub height: u32
+    pub depth: u32
+    pub levels: u32
+    pub stride: u32
+    /// Zero: automatic. Otherwise the packaged layout byte plus one.
+    pub packaged: u8
+}
+
+@derive(Copy, Eq, Show)
+pub struct Layout {
+    pub size: u64
+    pub layer_size: u64
+    pub alignment: u64
+    pub layers: u32
+    pub tile_h: u32
+    pub tile_d: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct LevelGeometry {
+    pub row_bytes: u32
+    pub rows: u32
+    pub slices: u32
+    pub base: u64
+    pub tile_h: u32
+    pub tile_d: u32
+    pub block: Block
+}
+
+@derive(Copy, Eq, Show)
+pub struct ByteRange {
+    pub start: u64
+    pub end: u64
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    Format { format: u32 }
+    Unsupported { reason: str }
+    Invalid { reason: str }
+    Overflow
+    Bounds
+}
+
+const BUFFER: u32 = 10
+
+pub fn TexDesc.is_linear(d: TexDesc) -> bool {
+    (d.flags & 0x50) != 0
+}
+
+pub fn TexDesc.level_count(d: TexDesc) -> u32 {
+    std.num.max(d.levels, 1)
+}
+
+fn add(a: u64, b: u64) -> u64 fails { Error } {
+    if a > std.u64.MAX - b {
+        fail .Overflow
+    }
+    a + b
+}
+
+fn mul(a: u64, b: u64) -> u64 fails { Error } {
+    if b != 0 && a > std.u64.MAX / b {
+        fail .Overflow
+    }
+    a * b
+}
+
+/// `b` is a power of two.
+priv fn align(a: u64, b: u64) -> u64 fails { Error } {
+    add(a, b - 1)? & ~(b - 1)
+}
+
+priv fn narrow(a: u64) -> u32 fails { Error } {
+    if a > std.u32.MAX.to_u64() {
+        fail .Overflow
+    }
+    a.to_u32()
+}
+
+priv fn mip(size: u32, level: u32) -> u32 {
+    if level >= 32 { 1 } else { std.num.max(size >> level, 1) }
+}
+
+/// Rounded-up quotient.
+fn blocks(a: u32, b: u32) -> u32 {
+    a / b + (if a % b != 0 { 1 } else { 0 })
+}
+
+@derive(Copy)
+priv struct Shape {
+    dims: u32
+    layered: bool
+    w: u32
+    h: u32
+    z: u32
+}
+
+priv fn shape(d: TexDesc) -> Shape fails { Error } {
+    let (dims, layered, h, z): (u32, bool, u32, u32) = match d.target {
+        0 => (1, false, 1, 1)
+        3 => (1, true, 1, d.height)
+        2 => (3, false, d.height, d.depth)
+        4 | 6 | 9 => (2, true, d.height, d.depth)
+        8 => (2, true, d.height, 6)
+        1 | 5 | 7 | 10 => (2, false, d.height, 1)
+        _ => fail .Unsupported { reason: "texture target" }
+    }
+    if d.width == 0 || h == 0 {
+        fail .Invalid { reason: "zero texture extent" }
+    }
+    if d.level_count() > 32 {
+        fail .Invalid { reason: "mip level count" }
+    }
+    Shape { dims, layered, w: d.width, h, z: std.num.max(z, 1) }
+}
+
+/// Horizontal and vertical samples per pixel.
+priv fn sample_grid(d: TexDesc) -> (u32, u32) fails { Error } {
+    match d.samples {
+        0 | 1 => (1, 1)
+        2 => (2, 1)
+        4 => (2, 2)
+        8 => (4, 2)
+        _ => fail .Unsupported { reason: "sample count" }
+    }
+}
+
+priv fn pick(gobs: u32) -> u32 {
+    if gobs >= 16 { 4 } else if gobs >= 8 { 3 } else if gobs >= 4 { 2 } else if gobs >= 2 { 1 } else { 0 }
+}
+
+/// Shrinks a tile shift while half of it still covers the extent.
+@overflow(wrap)
+priv fn adjust(shift: u32, unit: u32, extent: u32) -> u32 {
+    let out = shift
+    while out > 0 && (unit << (out - 1)) >= extent {
+        out -= 1
+    }
+    out
+}
+
+priv fn level_shape(d: TexDesc, s: Shape, block: Block, level: u32, tile_h: u32, tile_d: u32) -> LevelGeometry fails { Error } {
+    let (sx, sy) = sample_grid(d)?
+    let w = mip(narrow(mul(s.w.to_u64(), sx.to_u64())?)?, level)
+    let h = mip(narrow(mul(s.h.to_u64(), sy.to_u64())?)?, level)
+    let rows = if s.dims >= 2 { blocks(h, block.height) } else { 1 }
+    let slices = if s.dims == 3 { mip(s.z, level) } else { 1 }
+    LevelGeometry {
+        row_bytes: narrow(mul(blocks(w, block.width).to_u64(), block.bytes.to_u64())?)?
+        rows
+        slices
+        base: 0
+        tile_h: adjust(tile_h, 8, rows)
+        tile_d: adjust(tile_d, 1, slices)
+        block
+    }
+}
+
+priv fn level_size(g: LevelGeometry) -> u64 fails { Error } {
+    let across = blocks(g.row_bytes, 64).to_u64()
+    let down = blocks(blocks(g.rows, 8), 1u32 << g.tile_h).to_u64()
+    let deep = blocks(g.slices, 1u32 << g.tile_d).to_u64()
+    mul(mul(mul(across, down)?, deep)?, 1u64 << (9 + g.tile_h + g.tile_d).to_u64())?
+}
+
+/// Bytes of every level before `level`.
+priv fn levels_before(d: TexDesc, s: Shape, block: Block, level: u32, tile_h: u32, tile_d: u32) -> u64 fails { Error } {
+    let out: u64 = 0
+    for index in 0..level {
+        out = add(out, level_size(level_shape(d, s, block, index, tile_h, tile_d)?)?)?
+    }
+    out
+}
+
+priv fn layer_bytes(d: TexDesc, s: Shape, block: Block, tile_h: u32, tile_d: u32) -> u64 fails { Error } {
+    let size = levels_before(d, s, block, d.level_count(), tile_h, tile_d)?
+    if !s.layered {
+        return size
+    }
+    let th = adjust(tile_h, 8, blocks(s.h, block.height))
+    let td = adjust(tile_d, 1, s.z)
+    align(size, 1u64 << (9 + th + td).to_u64())?
+}
+
+pub fn linear_stride(d: TexDesc) -> u32 fails { Error } {
+    let block = block_geometry(d.format)?
+    if d.stride != 0 {
+        return d.stride
+    }
+    let row = mul(blocks(d.width, block.width).to_u64(), block.bytes.to_u64())?
+    narrow(align(row, if (d.flags & 0x40) != 0 { 128 } else { 32 })?)?
+}
+
+pub fn layout(d: TexDesc) -> Layout fails { Error } {
+    let block = block_geometry(d.format)?
+    let s = shape(d)?
+    let (_, sy) = sample_grid(d)?
+    let out = Layout { size: 0, layer_size: 0, alignment: 512, layers: if s.layered { s.z } else { 1 }, tile_h: 0, tile_d: 0 }
+    if d.target == BUFFER {
+        out.size = mul(block.bytes.to_u64(), d.width.to_u64())?
+        out.layer_size = out.size
+        out.alignment = if block.bytes == 12 { 4 } else { block.bytes.to_u64() }
+        return out
+    }
+    if d.is_linear() {
+        out.alignment = if (d.flags & 0x40) != 0 { 128 } else { 32 }
+        // NVN counts pixel rows, even for compressed formats.
+        out.size = mul(linear_stride(d)?.to_u64(), s.h.to_u64())?
+        out.layer_size = out.size
+        return out
+    }
+    let tile_h: u32 = 0
+    let tile_d: u32 = 0
+    if d.packaged != 0 {
+        let packaged = (d.packaged - 1).to_u32()
+        if s.dims >= 2 {
+            tile_h = packaged & 15
+        }
+        if s.dims == 3 {
+            tile_d = packaged >> 4
+        }
+    } else if s.dims == 2 {
+        let h = blocks(narrow(mul(s.h.to_u64(), sy.to_u64())?)?, block.height)
+        tile_h = pick(narrow(h.to_u64() + (h / 2).to_u64())? / 8)
+    } else if s.dims == 3 {
+        tile_d = pick(narrow(s.z.to_u64() + (s.z / 2).to_u64())?)
+    }
+    let size = layer_bytes(d, s, block, tile_h, tile_d)?
+    if (d.flags & 0x200) != 0 && d.packaged == 0 {
+        let minimal = layer_bytes(d, s, block, 0, 0)?
+        if minimal != size {
+            tile_h = 0
+            tile_d = 0
+            size = minimal
+        }
+    }
+    out.tile_h = tile_h
+    out.tile_d = tile_d
+    out.layer_size = size
+    out.size = mul(size, out.layers.to_u64())?
+    out
+}
+
+pub fn level_offset(d: TexDesc, level: u32) -> u64 fails { Error } {
+    if level >= d.level_count() {
+        fail .Bounds
+    }
+    let out = layout(d)?
+    if d.is_linear() || d.target == BUFFER {
+        return 0
+    }
+    levels_before(d, shape(d)?, block_geometry(d.format)?, level, out.tile_h, out.tile_d)?
+}
+
+/// Layout of anything but a buffer.
+pub fn image_layout(d: TexDesc) -> Layout fails { Error } {
+    if d.target == BUFFER {
+        fail .Unsupported { reason: "buffer detile" }
+    }
+    layout(d)?
+}
+
+pub fn level_geometry(d: TexDesc, level: u32, layer: u32) -> LevelGeometry fails { Error } {
+    image_layout(d)?.level_geometry(d, level, layer)?
+}
+
+/// Geometry within the allocation retained with its original description.
+/// Selection bounds remain live; this carries no mapping or content proof.
+pub fn Layout.level_geometry(l: Layout, d: TexDesc, level: u32, layer: u32) -> LevelGeometry fails { Error } {
+    if d.target == BUFFER {
+        fail .Unsupported { reason: "buffer detile" }
+    }
+    if level >= d.level_count() || layer >= l.layers {
+        fail .Bounds
+    }
+    let flat = d.target == 0 || d.target == 1 || d.target == 7
+    if d.is_linear() && (level != 0 || layer != 0 || !flat) {
+        fail .Unsupported { reason: "linear target, level or layer" }
+    }
+    let s = shape(d)?
+    let block = block_geometry(d.format)?
+    let g = level_shape(d, s, block, level, l.tile_h, l.tile_d)?
+    let offset = if d.is_linear() { 0 } else { levels_before(d, s, block, level, l.tile_h, l.tile_d)? }
+    g.base = add(mul(layer.to_u64(), l.layer_size)?, offset)?
+    g
+}

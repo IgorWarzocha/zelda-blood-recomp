@@ -14,6 +14,7 @@ Workspace {
         "os_asm",
         "sdl_sys",
         "fsr_sys",
+        "guest_layout",
         "platform",
         "host_cb",
         "media_codecs",
