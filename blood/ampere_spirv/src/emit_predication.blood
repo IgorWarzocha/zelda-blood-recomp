@@ -25,14 +25,14 @@ fn Gen.guest_span(mut g: Gen, p: Prepared, index: u64, end: u64) -> () fails { E
 
 fn Gen.guest_sequence(mut g: Gen, p: Prepared, index: u64, available: u64) -> u64 fails { Error } {
     let first = p.insts[index]
-    let (first, guard) = first.split_guard()
+    let guard = first.guard()
     if (guard.is_always() || !predication_straight(first)) {
         return g.guest_instruction(p, index, available)?
     }
     let count: u64 = 0
     for site in index..(index + available) {
         let instruction = p.insts[site]
-        if (((g.shared_load_barrier.contains(site) || g.shared_branch_barrier.contains(site)) || !same_guard(guard, instruction.split_guard().1)) || !predication_straight(instruction)) {
+        if (((g.shared_load_barrier.contains(site) || g.shared_branch_barrier.contains(site)) || !same_guard(guard, instruction.guard())) || !predication_straight(instruction)) {
             break
         }
         count += 1

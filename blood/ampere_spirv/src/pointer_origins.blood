@@ -1072,7 +1072,7 @@ priv fn run_block(
 ) {
     let index = first
     while index < end {
-        let (_, guard) = insts[index].split_guard()
+        let guard = insts[index].guard()
         let guarded = !guard.is_always()
         let before: Vec<OriginState> = if guarded { [state.duplicate()] } else { [] }
         loop {
@@ -1089,7 +1089,7 @@ priv fn run_block(
             if !guarded || index == end || (written & (1u32 << guard.slot.to_u32())) != 0 {
                 break
             }
-            let (_, next) = insts[index].split_guard()
+            let next = insts[index].guard()
             if !next.same(guard) {
                 break
             }

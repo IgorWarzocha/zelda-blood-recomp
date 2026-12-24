@@ -33,7 +33,10 @@ struct PlanOptions {
 struct RangeGraph {
     base: u64
     reached: Vec<bool>
-    next: Vec<Vec<u64>>
+    /// Every edge, grouped by its source instruction.
+    edges: Vec<u64>
+    /// Start and count of each instruction's edges.
+    spans: Vec<(u64, u64)>
     index: CfgEdges
     loops: Vec<LoopSpan>
 }
@@ -52,11 +55,16 @@ fn RangeGraph.has(g: RangeGraph, at: u64) -> bool {
 
 /// True when the only reachable edge of `at` leads to `to`.
 fn RangeGraph.leads_only(g: RangeGraph, at: u64, to: u64) -> bool {
-    g.has(at) && g.next[at - g.base].len() == 1 && g.next[at - g.base][0] == to
+    if !g.has(at) {
+        return false
+    }
+    let (first, count) = g.spans[at - g.base]
+    count == 1 && g.edges[first] == to
 }
 
 fn RangeGraph.targets_of(g: RangeGraph, at: u64) -> [u64] from { g } {
-    g.next[at - g.base].view_of()
+    let (first, count) = g.spans[at - g.base]
+    g.edges[first..first + count]
 }
 
 fn RangeGraph.loop_at(g: RangeGraph, at: u64) -> Option<LoopSpan> {
@@ -86,28 +94,44 @@ fn is_branch(inst: Inst) -> bool {
     inst is .Branch { .. }
 }
 
-fn flow_successors(src: FlowSource, opts: PlanOptions, at: u64) -> Option<Vec<u64>> {
+/// Appends the edges leaving `at`; false when they are not known.
+fn flow_successors(src: FlowSource, opts: PlanOptions, at: u64, mut edges: Vec<u64>) -> bool {
     if opts.islands.find(at) is .Some(i) {
-        return .Some([opts.islands.items[i].end])
+        edges.push(opts.islands.items[i].end)
+        return true
     }
     if src.call_at(at).is_some() {
-        return .Some([at + 1])
+        edges.push(at + 1)
+        return true
     }
-    match src.insts[at] {
-        .Indirect { .. } => if opts.qualified { src.qualified_at(at) } else { .None }
+    let falls = match src.insts[at] {
+        .Indirect { .. } => {
+            if !opts.qualified {
+                return false
+            }
+            let .Some(targets) = src.qualified_at(at) else {
+                return false
+            }
+            for target in targets {
+                edges.push(target)
+            }
+            false
+        }
         .Branch { target, guard } => {
             if target >= src.insts.len() {
-                .None
-            } else if guard.is_always() {
-                .Some([target])
-            } else {
-                .Some([target, at + 1])
+                return false
             }
+            edges.push(target)
+            !guard.is_always()
         }
-        .Exit { guard, condition } => if guard.is_always() && condition.is_always() { .Some([]) } else { .Some([at + 1]) }
-        .Kill { guard } => if guard.is_always() { .Some([]) } else { .Some([at + 1]) }
-        _ => .Some([at + 1])
+        .Exit { guard, condition } => !guard.is_always() || !condition.is_always()
+        .Kill { guard } => !guard.is_always()
+        _ => true
     }
+    if falls {
+        edges.push(at + 1)
+    }
+    true
 }
 
 /// Unreachable unknown indirect code does not prevent structuring a reachable
@@ -130,10 +154,8 @@ fn plan_range(
 ) -> Option<Region> {
     let count = end.saturating_sub(start)
     let reached = Vec.filled<bool>(count, false)
-    let next = Vec.with_capacity<Vec<u64>>(count)
-    for _ in 0..count {
-        next.push([])
-    }
+    let edges = Vec.with_capacity<u64>(count + count / 4 + 1)
+    let spans = Vec.filled<(u64, u64)>(count, (0, 0))
     let pending: Vec<u64> = [start]
     while !pending.is_empty() {
         let at = pending[pending.len() - 1]
@@ -147,20 +169,23 @@ fn plan_range(
         if reached[at - start] {
             continue
         }
-        let .Some(targets) = flow_successors(src, opts, at) else {
+        let first = edges.len()
+        if !flow_successors(src, opts, at, mut edges) {
             return .None
         }
-        for target in targets {
-            pending.push(target)
+        for i in first..edges.len() {
+            pending.push(edges[i])
         }
         reached[at - start] = true
-        next[at - start] = targets
+        spans[at - start] = (first, edges.len() - first)
     }
     let pairs: Vec<(u64, u64)> = []
     let loops: Vec<LoopSpan> = []
     for i in 0..count {
         let latch = start + i
-        for header in next[i] {
+        let (first, targets) = spans[i]
+        for edge in first..first + targets {
+            let header = edges[edge]
             pairs.push((latch, header))
             if header > latch {
                 continue
@@ -192,7 +217,7 @@ fn plan_range(
         }
     }
     loops.sort_by { a, b => a.header.cmp(b.header) }
-    let graph = RangeGraph { base: start, reached, next, index: CfgEdges.new(pairs.view_of()), loops }
+    let graph = RangeGraph { base: start, reached, edges, spans, index: CfgEdges.new(pairs.view_of()), loops }
     if !qualify_loops(src, opts, mut graph, end, active) {
         return .None
     }
@@ -796,7 +821,7 @@ fn arm_is_disjoint(
         }
         let from = graph.base + i
         let inside = within(from, start, limit)
-        for to in graph.next[i] {
+        for to in graph.targets_of(from) {
             if within(to, start, limit) {
                 if !inside && !(within(from, dispatch.0, dispatch.1) && to == start) {
                     return false

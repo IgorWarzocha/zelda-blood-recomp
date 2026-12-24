@@ -43,10 +43,14 @@ priv fn Gen.straight_run(g: Gen, nodes: [Node], cursor: u64) -> u64 {
 
 fn Gen.forward_nodes(mut g: Gen, p: Prepared, plan: FlowPlan, nodes: [Node], mut exits: LoopExits) -> () fails { Error } {
     let cursor: u64 = 0
+    // End of the straight run the cursor is in.
+    let run_end: u64 = 0
     while cursor < nodes.len() {
         if nodes[cursor] is .Instruction { index } {
-            let available = g.straight_run(nodes, cursor)
-            cursor += g.guest_sequence(p, index, available)?
+            if cursor >= run_end {
+                run_end = cursor + g.straight_run(nodes, cursor)
+            }
+            cursor += g.guest_sequence(p, index, run_end - cursor)?
             continue
         }
         g.fragment_uniform_entry = false

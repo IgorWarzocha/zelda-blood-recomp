@@ -272,6 +272,42 @@ pub enum Inst {
     Transpose { dest: u8, src: u8, guard: Guard }
 }
 
+/// The execution guard. Control flow carries its own condition instead.
+pub fn Inst.guard(inst: Inst) -> Guard {
+    match inst {
+        .Native { guard, .. } => guard
+        .ZeroRegs { guard, .. } => guard
+        .Alu { guard, .. } => guard
+        .SetPred { guard, .. } => guard
+        .Sel { guard, .. } => guard
+        .Mem { guard, .. } => guard
+        .Tex { guard, .. } => guard
+        .Ipa { guard, .. } => guard
+        .AttrLoad { guard, .. } => guard
+        .AttrStore { guard, .. } => guard
+        .Special { guard, .. } => guard
+        .Plop { guard, .. } => guard
+        .Ldc { guard, .. } => guard
+        .Swz { guard, .. } => guard
+        .Prmt { guard, .. } => guard
+        .TexSize { guard, .. } => guard
+        .Shuffle { guard, .. } => guard
+        .Gather { guard, .. } => guard
+        .QueryLod { guard, .. } => guard
+        .TexGrad { guard, .. } => guard
+        .Fetch { guard, .. } => guard
+        .R2p { guard, .. } => guard
+        .P2r { guard, .. } => guard
+        .Vote { guard, .. } => guard
+        .Local { guard, .. } => guard
+        .CBufLoad { guard, .. } => guard
+        .Atom { guard, .. } => guard
+        .Match { guard, .. } => guard
+        .Transpose { guard, .. } => guard
+        _ => Guard.always()
+    }
+}
+
 /// Extract the execution guard and return an unguarded copy of `inst`.
 pub fn Inst.split_guard(inst: Inst) -> (Inst, Guard) {
     let always = Guard.always()
