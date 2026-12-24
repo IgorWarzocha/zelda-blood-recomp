@@ -1,0 +1,285 @@
+namespace gpu
+
+// The game's memory, read and written by the card where it lies.
+//
+// The game's memory is one sealed memfd. The card sees it through a few large
+// sparse buffers that overlap by half, because a driver's largest buffer is
+// smaller than the game's memory. Any range up to `REACH` lies whole in one of
+// them, so a place in the game's memory is a buffer and an offset worked out
+// with arithmetic. Pages are imported in chunks when first asked for and stay
+// until the end, so an address once given out never goes stale.
+
+priv const CHUNK_BYTES: u64 = 64 << 20
+priv const STRIDE: u64 = 2 << 30
+/// The largest range that always lies in one buffer.
+pub const REACH: u64 = STRIDE - PAGE
+priv const WINDOW_BYTES: u64 = STRIDE + REACH
+/// Sparse binding granularity.
+priv const PAGE: u64 = 64 << 10
+
+@derive(Copy)
+struct Window {
+    raw: u64
+    address: u64
+    bytes: u64
+}
+
+pub struct GuestMemory {
+    priv fd: i32
+    pub bytes: u64
+    priv windows: Vec<Window>
+    /// Imported memory for each chunk, or zero.
+    priv chunks: Vec<u64>
+    priv bound: Timeline
+}
+
+/// Where a range of the game's memory is for the card.
+@derive(Copy, Eq)
+pub struct GuestSpan {
+    /// Offset in the game's memory. This, not the buffer, says which bytes
+    /// these are.
+    pub at: u64
+    pub bytes: u64
+    pub buffer: u64
+    pub offset: u64
+    pub address: u64
+}
+
+priv const USAGE: u32 = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+    | vulkan_sys.VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+
+/// `fd` is a memfd of `bytes`, sealed against shrinking, and must outlive this.
+pub fn GuestMemory.new(
+    g: Gpu,
+    fd: i32,
+    bytes: u64
+) -> GuestMemory needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let core = g.device.caps.core
+    if !g.device.caps.external_memory || core.sparse_binding == 0 || core.sparse_residency_buffer == 0 {
+        std.sys.Stdio.eprintln("vk: the driver cannot share the game's memory")
+        fail .Unsupported
+    }
+    if bytes == 0 || bytes % PAGE != 0 {
+        fail .Memory
+    }
+    let m = GuestMemory { fd, bytes, windows: [], chunks: Vec.filled((bytes + CHUNK_BYTES - 1) / CHUNK_BYTES, 0), bound: Timeline.new(g.device)? }
+    try {
+        m.open_windows(g)?
+    } catch {
+        e => {
+            m.close(g)
+            fail e
+        }
+    }
+    m
+}
+
+priv fn GuestMemory.open_windows(
+    mut m: GuestMemory,
+    g: Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let start: u64 = 0
+    while start == 0 || start + REACH < m.bytes {
+        let info = vulkan_sys.VkBufferCreateInfo.empty()
+        info.flags = vulkan_sys.VK_BUFFER_CREATE_SPARSE_BINDING_BIT | vulkan_sys.VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT
+        info.size = std.num.min(WINDOW_BYTES, m.bytes - start)
+        info.usage = USAGE
+        let external = vulkan_sys.VkExternalMemoryBufferCreateInfo.empty()
+        external.handle_types = vulkan_sys.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+        info.p_next = external.put(mut a)
+        let out = a.put_u64(0)
+        succeed(vulkan_sys.VulkanRaw.create_buffer(g.device.raw, info.put(mut a), 0, out), "vkCreateBuffer for the game's memory")?
+        let raw = a.read_u64(out)
+        let of = vulkan_sys.VkBufferDeviceAddressInfo.empty()
+        of.buffer = raw
+        let address = vulkan_sys.VulkanRaw.get_buffer_device_address(g.device.raw, of.put(mut a))
+        m.windows.push(Window { raw, address, bytes: info.size })
+        start += STRIDE
+    }
+}
+
+/// Imported memory must be coherent. Prefer types the processor reads quickly.
+priv fn import_kind(g: Gpu, allowed: u32) -> u32 fails { Error } {
+    let types = allowed & g.allocator.system_types
+    let cached = types & g.allocator.cached_types
+    if cached != 0 {
+        return cached.trailing_zeros()
+    }
+    if types == 0 {
+        fail .Unsupported
+    }
+    types.trailing_zeros()
+}
+
+priv fn GuestMemory.import(
+    mut m: GuestMemory,
+    g: Gpu,
+    index: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let start = index * CHUNK_BYTES
+    let size = std.num.min(CHUNK_BYTES, m.bytes - start)
+    let fd = vulkan_sys.Udmabuf.export_memfd(m.fd, start, size)
+    if fd < 0 {
+        std.sys.Stdio.eprintln("vk: /dev/udmabuf refused ${size >> 20} MiB of the game's memory at $start (errno ${0 - fd})")
+        fail .Memory
+    }
+    try {
+        let props = vulkan_sys.VkMemoryFdPropertiesKHR.empty().put(mut a)
+        let handle = vulkan_sys.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+        succeed(vulkan_sys.VulkanRaw.get_memory_fd_properties_khr(g.device.raw, handle, fd, props), "vkGetMemoryFdPropertiesKHR")?
+        let kind = import_kind(g, vulkan_sys.VkMemoryFdPropertiesKHR.read(a, props).memory_type_bits)?
+        let chain: u64 = 0
+        let flags = vulkan_sys.VkMemoryAllocateFlagsInfo.empty()
+        flags.flags = vulkan_sys.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT
+        flags.chain(mut a, mut chain)
+        let import = vulkan_sys.VkImportMemoryFdInfoKHR.empty()
+        import.handle_type = handle
+        import.fd = fd
+        import.chain(mut a, mut chain)
+        let info = vulkan_sys.VkMemoryAllocateInfo.empty()
+        info.p_next = chain
+        info.allocation_size = size
+        info.memory_type_index = kind
+        let out = a.put_u64(0)
+        succeed(vulkan_sys.VulkanRaw.allocate_memory(g.device.raw, info.put(mut a), 0, out), "vkAllocateMemory for the game's memory")?
+        m.chunks[index] = a.read_u64(out)
+    } catch {
+        // Only a successful import takes the descriptor.
+        e => {
+            vulkan_sys.Udmabuf.close_fd(fd)
+            fail e
+        }
+    }
+}
+
+/// Bind chunks into every window that covers them, and wait for it. Nothing on
+/// the card can be using these pages yet.
+priv fn GuestMemory.bind(
+    mut m: GuestMemory,
+    g: Gpu,
+    chunks: [u64]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let buffers: Vec<vulkan_sys.VkSparseBufferMemoryBindInfo> = []
+    for w in 0..m.windows.len() {
+        let base = w * STRIDE
+        let end = base + m.windows[w].bytes
+        let binds: Vec<vulkan_sys.VkSparseMemoryBind> = []
+        for c in chunks {
+            let start = c * CHUNK_BYTES
+            let low = std.num.max(start, base)
+            let high = std.num.min(std.num.min(start + CHUNK_BYTES, m.bytes), end)
+            if low < high {
+                let bind = vulkan_sys.VkSparseMemoryBind.empty()
+                bind.resource_offset = low - base
+                bind.size = high - low
+                bind.memory = m.chunks[c]
+                bind.memory_offset = low - start
+                binds.push(bind)
+            }
+        }
+        if !binds.is_empty() {
+            let info = vulkan_sys.VkSparseBufferMemoryBindInfo.empty()
+            info.buffer = m.windows[w].raw
+            info.bind_count = binds.len().to_u32()
+            info.p_binds = vulkan_sys.VkSparseMemoryBind.put_all(binds, mut a)
+            buffers.push(info)
+        }
+    }
+    let value = m.bound.next()
+    let when = vulkan_sys.VkTimelineSemaphoreSubmitInfo.empty()
+    when.signal_semaphore_value_count = 1
+    when.p_signal_semaphore_values = a.put_u64(value)
+    let info = vulkan_sys.VkBindSparseInfo.empty()
+    info.p_next = when.put(mut a)
+    info.buffer_bind_count = buffers.len().to_u32()
+    info.p_buffer_binds = vulkan_sys.VkSparseBufferMemoryBindInfo.put_all(buffers, mut a)
+    info.signal_semaphore_count = 1
+    info.p_signal_semaphores = a.put_u64(m.bound.semaphore)
+    succeed(vulkan_sys.VulkanRaw.queue_bind_sparse(g.device.queue, 1, info.put(mut a), 0), "vkQueueBindSparse")?
+    m.bound.wait(mut a, g.device, value)?
+}
+
+/// Make a range usable by the card, for as long as this lives. The game's pages
+/// under it must not be punched out of the memfd afterwards.
+pub fn GuestMemory.share(
+    mut m: GuestMemory,
+    g: Gpu,
+    at: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
+    if bytes == 0 || at >= m.bytes || bytes > m.bytes - at {
+        fail .Memory
+    }
+    let fresh: Vec<u64> = []
+    try {
+        for index in at / CHUNK_BYTES..(at + bytes - 1) / CHUNK_BYTES + 1 {
+            if m.chunks[index] == 0 {
+                m.import(g, index)?
+                fresh.push(index)
+            }
+        }
+        if !fresh.is_empty() {
+            m.bind(g, fresh)?
+        }
+    } catch {
+        e => {
+            for index in fresh {
+                vulkan_sys.VulkanRaw.free_memory(g.device.raw, m.chunks[index], 0)
+                m.chunks[index] = 0
+            }
+            fail e
+        }
+    }
+}
+
+/// Whether the card can already use all of a range.
+pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
+    if bytes == 0 || at >= m.bytes || bytes > m.bytes - at {
+        return false
+    }
+    for index in at / CHUNK_BYTES..(at + bytes - 1) / CHUNK_BYTES + 1 {
+        if m.chunks[index] == 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Where a shared range is for the card.
+pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> GuestSpan fails { Error } {
+    if bytes > REACH || !m.shared(at, bytes) {
+        fail .Memory
+    }
+    let last = m.windows.len() - 1
+    let index = std.num.min(at / STRIDE, last)
+    let window = m.windows[index]
+    let offset = at - index * STRIDE
+    GuestSpan { at, bytes, buffer: window.raw, offset, address: window.address + offset }
+}
+
+/// The card must be finished with all of it.
+pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanRaw } {
+    for w in m.windows {
+        vulkan_sys.VulkanRaw.destroy_buffer(g.device.raw, w.raw, 0)
+    }
+    for memory in m.chunks {
+        if memory != 0 {
+            vulkan_sys.VulkanRaw.free_memory(g.device.raw, memory, 0)
+        }
+    }
+    vulkan_sys.VulkanRaw.destroy_semaphore(g.device.raw, m.bound.semaphore, 0)
+}

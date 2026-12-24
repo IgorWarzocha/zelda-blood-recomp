@@ -22,6 +22,8 @@ pub struct Allocator {
     priv budget: bool
     /// Coherent system memory types; zero when there is none.
     pub system_types: u32
+    /// Types the processor also reads quickly.
+    cached_types: u32
 }
 
 /// A piece of device memory, given back with `Allocator.free`.
@@ -76,7 +78,13 @@ pub fn Allocator.new(instance: u64, adapter: Adapter, device: Device) -> Allocat
     if vma_sys.Vma.create(instance, adapter.physical, device.raw, API_VERSION, flags, mut raw) != vulkan_sys.VK_SUCCESS {
         fail .Device
     }
-    Allocator { raw, budget: device.caps.memory_budget, system_types: system_types(adapter.memory) }
+    let cached: u32 = 0
+    for i in 0..adapter.memory.memory_type_count {
+        if adapter.memory.memory_types[i.to_u64()].property_flags & vulkan_sys.VK_MEMORY_PROPERTY_HOST_CACHED_BIT != 0 {
+            cached |= 1u32 << i
+        }
+    }
+    Allocator { raw, budget: device.caps.memory_budget, system_types: system_types(adapter.memory), cached_types: cached }
 }
 
 priv fn Allocator.placement(a: Allocator, r: Request) -> vma_sys.Placement {

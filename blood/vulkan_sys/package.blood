@@ -5,7 +5,7 @@ Package {
             "zvk_*"
         ]
         linux: Link {
-            c_sources: ["csrc/vk_dispatch.c"]
+            c_sources: ["csrc/vk_dispatch.c", "csrc/udmabuf.c"]
             libs: ["vulkan"]
         }
     }

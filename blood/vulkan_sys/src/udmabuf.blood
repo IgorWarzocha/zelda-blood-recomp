@@ -1,0 +1,8 @@
+namespace vulkan_sys
+
+pub shareable extern service Udmabuf {
+    /// Part of a memfd sealed against shrinking, as a DMA-BUF. Returns its
+    /// descriptor or a negative errno. The offset and size must be whole pages.
+    fn export_memfd(memfd: i32, offset: u64, size: u64) -> i32 = "zvk_export_memfd"
+    fn close_fd(fd: i32) = "zvk_close_fd"
+}
