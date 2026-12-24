@@ -1,0 +1,9 @@
+Package {
+    name: "memory"
+    deps: [
+        Dep { name: "platform", source: .Path { path: "../platform" }, allow_ffi: true },
+        Dep { name: "os_asm", source: .Path { path: "../os_asm" }, allow_ffi: true },
+        Dep { name: "memory_regions", source: .Path { path: "../memory_regions" } }
+    ]
+    ffi: Ffi {}
+}

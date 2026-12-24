@@ -19,6 +19,7 @@ Workspace {
         "media_codecs",
         "fs",
         "cpu",
+        "memory",
         "ffi"
     ]
 }

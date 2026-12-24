@@ -1,0 +1,246 @@
+namespace memory
+
+// Shared RCU-style fast region table backed by `memory_regions`.
+// Mirrors `memory/src/host/fast_regions.rs`: sorted, coalesced intervals of
+// committed guest pages with 2-slot MRU hints and direct width-preserving
+// atomic read/write/update on live memory.
+
+priv struct FastRegionsInner {
+    epoch: u64
+    hint0: u64
+    hint1: u64
+    regions: Vec<memory_regions.FastRegion>
+}
+
+priv fn empty_fast_region() -> memory_regions.FastRegion {
+    memory_regions.FastRegion {
+        start: 0
+        end: 0
+        canonical: 0
+        has_canonical: 0
+        readable: 0
+        writable: 0
+        _pad0: 0
+        _pad1: 0
+    }
+}
+
+priv fn truncate_regions(mut v: Vec<memory_regions.FastRegion>, new_len: u64) {
+    while v.len() > new_len {
+        if v.try_pop().is_none() {
+            break
+        }
+    }
+}
+
+priv fn inner_set_region(mut st: FastRegionsInner, reg: memory_regions.FastRegion) {
+    if reg.start >= reg.end {
+        return
+    }
+    let cur_len = st.regions.len()
+    let needed = cur_len + 2
+    while st.regions.len() < needed {
+        st.regions.push(empty_fast_region())
+    }
+    let next_len = memory_regions.set_region(mut st.regions, cur_len, reg)
+    if next_len >= 0 {
+        truncate_regions(mut st.regions, next_len.to_u64())
+    } else {
+        truncate_regions(mut st.regions, cur_len)
+    }
+    st.epoch += 1
+}
+
+priv fn inner_remove_region(mut st: FastRegionsInner, start: u64, end: u64) {
+    if start >= end || st.regions.is_empty() {
+        return
+    }
+    let cur_len = st.regions.len()
+    st.regions.push(empty_fast_region())
+    let next_len = memory_regions.remove_region(mut st.regions, cur_len, start, end)
+    if next_len >= 0 {
+        truncate_regions(mut st.regions, next_len.to_u64())
+    } else {
+        truncate_regions(mut st.regions, cur_len)
+    }
+    st.epoch += 1
+}
+
+priv fn inner_find(mut st: FastRegionsInner, start: u64, end: u64) -> Option<memory_regions.FastRegion> {
+    let h0 = st.hint0
+    let h1 = st.hint1
+    let idx = memory_regions.find_region(st.regions.view_of(), start, end, mut h0, mut h1)
+    st.hint0 = h0
+    st.hint1 = h1
+    if idx < 0 {
+        .None
+    } else {
+        .Some(st.regions[idx.to_u64()])
+    }
+}
+
+/// Shareable handle to the live committed-region table.
+/// Linear: release cloned handles with `FastRegions.release`.
+pub linear struct FastRegions {
+    priv inner: std.sync.Shared<std.sync.Mutex<FastRegionsInner>>
+}
+
+pub fn FastRegions.new() -> FastRegions {
+    FastRegions {
+        inner: std.sync.Shared.new_mutex<FastRegionsInner>(FastRegionsInner {
+            epoch: 1
+            hint0: 0
+            hint1: 1
+            regions: []
+        })
+    }
+}
+
+pub fn FastRegions.share(fr: FastRegions) -> FastRegions {
+    FastRegions {
+        inner: std.sync.Shared.share(fr.inner)
+    }
+}
+
+pub fn FastRegions.release(move fr: FastRegions) {
+    let FastRegions { inner } = move fr
+    std.sync.Shared.release_mutex(move inner)
+}
+
+pub fn FastRegions.set_region(fr: FastRegions, reg: memory_regions.FastRegion) {
+    std.sync.Shared.with_mutex<FastRegionsInner, ()>(fr.inner) { mut st =>
+        inner_set_region(mut st, reg)
+    }
+}
+
+pub fn FastRegions.remove_region(fr: FastRegions, start: u64, end: u64) {
+    std.sync.Shared.with_mutex<FastRegionsInner, ()>(fr.inner) { mut st =>
+        inner_remove_region(mut st, start, end)
+    }
+}
+
+pub fn FastRegions.clear(fr: FastRegions) {
+    std.sync.Shared.with_mutex<FastRegionsInner, ()>(fr.inner) { mut st =>
+        st.regions.clear()
+        st.hint0 = 0
+        st.hint1 = 1
+        st.epoch += 1
+    }
+}
+
+pub fn FastRegions.epoch(fr: FastRegions) -> u64 {
+    std.sync.Shared.with_mutex<FastRegionsInner, u64>(fr.inner) { mut st =>
+        st.epoch
+    }
+}
+
+pub fn FastRegions.region_count(fr: FastRegions) -> u64 {
+    std.sync.Shared.with_mutex<FastRegionsInner, u64>(fr.inner) { mut st =>
+        st.regions.len()
+    }
+}
+
+/// Looks up the single committed region covering `[address, address + len)`.
+pub fn FastRegions.lookup(fr: FastRegions, address: u64, len: u64) -> Option<memory_regions.FastRegion> {
+    if len == 0 {
+        return .None
+    }
+    let .Some(end) = checked_add_u64(address, len) else {
+        return .None
+    }
+    std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
+        inner_find(mut st, address, end)
+    }
+}
+
+/// Direct live guest read bypassing `AddressSpace` lock via `os_asm.atomic_read_bytes`.
+pub fn FastRegions.try_fast_read(fr: FastRegions, address: u64, mut out: [u8]) -> bool needs { os_asm.OsAsmRaw } {
+    let len = out.len()
+    if len == 0 {
+        return true
+    }
+    let .Some(end) = checked_add_u64(address, len) else {
+        return false
+    }
+    let found = std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
+        inner_find(mut st, address, end)
+    }
+    let .Some(reg) = found else {
+        return false
+    }
+    if reg.readable == 0 {
+        return false
+    }
+    let src = if reg.has_canonical != 0 {
+        reg.canonical + (address - reg.start)
+    } else {
+        address
+    }
+    os_asm.atomic_read_bytes(src, mut out)
+    true
+}
+
+/// Direct live guest write bypassing `AddressSpace` lock via `os_asm.atomic_write_bytes`.
+pub fn FastRegions.try_fast_write(fr: FastRegions, address: u64, data: [u8]) -> bool needs { os_asm.OsAsmRaw } {
+    let len = data.len()
+    if len == 0 {
+        return true
+    }
+    let .Some(end) = checked_add_u64(address, len) else {
+        return false
+    }
+    let found = std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
+        inner_find(mut st, address, end)
+    }
+    let .Some(reg) = found else {
+        return false
+    }
+    if reg.writable == 0 {
+        return false
+    }
+    let dst = if reg.has_canonical != 0 {
+        reg.canonical + (address - reg.start)
+    } else {
+        address
+    }
+    os_asm.atomic_write_bytes(dst, data)
+    true
+}
+
+/// Single-lookup little-endian read-modify-write (`width <= 8`) on live memory.
+pub fn FastRegions.try_fast_update_le(
+    fr: FastRegions,
+    address: u64,
+    width: u64,
+    update: (u64) -> u64
+) -> bool needs { os_asm.OsAsmRaw } {
+    if width == 0 {
+        return true
+    }
+    if width > 8 {
+        return false
+    }
+    let .Some(end) = checked_add_u64(address, width) else {
+        return false
+    }
+    let found = std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
+        inner_find(mut st, address, end)
+    }
+    let .Some(reg) = found else {
+        return false
+    }
+    if reg.readable == 0 || reg.writable == 0 {
+        return false
+    }
+    let target = if reg.has_canonical != 0 {
+        reg.canonical + (address - reg.start)
+    } else {
+        address
+    }
+    let raw = [0u8; 8]
+    os_asm.atomic_read_bytes(target, mut raw[0..width])
+    let cur = read_le_u64(raw)
+    let next_bytes = write_le_u64(update(cur))
+    os_asm.atomic_write_bytes(target, next_bytes[0..width])
+    true
+}

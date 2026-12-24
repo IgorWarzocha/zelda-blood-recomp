@@ -1,0 +1,574 @@
+namespace memory
+
+// Guest address-space mapping, module installation, heap sizing, permissions,
+// RELRO attributes, stack move, physical alias mapping, and kernel allocator.
+// Ports `space/image.rs`, `space/heap.rs`, `space/map.rs`, and `space/kernel.rs`.
+
+// ============================================================================
+// Module image installation (`space/image.rs`)
+// ============================================================================
+
+priv fn AddressSpace.check_image(sp: AddressSpace, image: ModuleImage, len: u64) -> () fails { Error } {
+    if image.size == 0
+        || (image.size & PAGE_MASK) != 0
+        || image.size != len
+        || image.data_off > image.size
+        || (image.data_off & PAGE_MASK) != 0
+        || image.text_end > image.size
+    {
+        fail Error.Window
+    }
+    let base = image.base.raw
+    let .Some(end) = checked_add_u64(base, image.size) else {
+        fail Error.Window
+    }
+    if base < sp.mods_lo || end > sp.mods_hi {
+        fail Error.Window
+    }
+    for entry in sp.modules {
+        if entry.image.base == image.base {
+            fail Error.Window
+        }
+    }
+}
+
+/// Copies `bytes` to `image.base` and seals `[base, base + data_off)` read-only.
+/// The data segment (including bss) stays read-write.
+pub fn AddressSpace.install_image(
+    mut sp: AddressSpace,
+    image: ModuleImage,
+    bytes: [u8]
+) -> () needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.ready()?
+    sp.check_image(image, bytes.len())?
+    let base = image.base.raw
+    sp.commit_internal(base, image.size, "module image")?
+    sp.write(image.base, bytes)?
+    if image.data_off > 0 {
+        sp.protect_internal(base, image.data_off, .Read, "sealed module")?
+    }
+    sp.modules.push(ModuleEntry {
+        image: image.clone_image()
+        perm_init: false
+        perm: []
+    })
+}
+
+pub fn AddressSpace.image_bytes(sp: AddressSpace) -> u64 {
+    let total: u64 = 0
+    for entry in sp.modules {
+        total = total.saturating_add(entry.image.size)
+    }
+    align_up(total, PAGE_SIZE) ?? std.u64.MAX
+}
+
+// ============================================================================
+// Module binding, SetHeapSize, SetMemoryPermission, SetMemoryAttribute (`space/heap.rs`)
+// ============================================================================
+
+/// Publishes loader module records after `reserve` and before changing heap size.
+pub fn AddressSpace.bind_modules(mut sp: AddressSpace, modules: [ModuleImage]) -> () fails { Error } {
+    sp.ready()?
+    let bound = Vec.with_capacity<ModuleEntry>(modules.len())
+    for image in modules {
+        if image.size == 0
+            || (image.size & PAGE_MASK) != 0
+            || image.data_off > image.size
+            || (image.data_off & PAGE_MASK) != 0
+            || image.text_end > image.size
+        {
+            fail Error.Window
+        }
+        let base = image.base.raw
+        let .Some(end) = checked_add_u64(base, image.size) else {
+            fail Error.Window
+        }
+        if base < sp.mods_lo || end > sp.mods_hi {
+            fail Error.Window
+        }
+        bound.push(ModuleEntry {
+            image: image.clone_image()
+            perm_init: false
+            perm: []
+        })
+    }
+    sp.modules = bound
+}
+
+/// SetHeapSize (0x01). Returns the heap base on success.
+pub fn AddressSpace.set_heap_size(
+    mut sp: AddressSpace,
+    size: u64
+) -> GuestAddr needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.ready()?
+    let quantum = sp.config.heap_quantum
+    if size > sp.layout.heap.size
+        || (quantum != 0 && (size % quantum) != 0)
+        || size.saturating_add(sp.image_bytes()) > sp.layout.pool
+    {
+        fail Error.HeapSize { result: SvcResult.invalid_state() }
+    }
+    let base = sp.layout.heap.base.raw
+    if size > sp.heap_size {
+        sp.commit_internal(base + sp.heap_size, size - sp.heap_size, "heap")?
+    }
+    if size < sp.heap_size {
+        sp.decommit_internal(base + size, sp.heap_size - size, "heap")?
+    }
+    sp.heap_size = size
+    sp.layout.heap.base
+}
+
+@overflow(wrap)
+pub fn AddressSpace.module_index(sp: AddressSpace, addr: u64) -> Option<u64> {
+    let n = sp.modules.len()
+    for i in 0..n {
+        if (addr - sp.modules[i].image.base.raw) < sp.modules[i].image.size {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn AddressSpace.module_data(sp: AddressSpace, addr: u64, size: u64) -> Option<u64> {
+    let .Some(idx) = sp.module_index(addr) else {
+        return .None
+    }
+    let base = sp.modules[idx].image.base.raw
+    let data_off = sp.modules[idx].image.data_off
+    let total = sp.modules[idx].image.size
+    let off = addr - base
+    if off >= data_off && size <= total - off {
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+priv fn AddressSpace.perm_index(sp: AddressSpace, index: u64, addr: u64) -> u64 {
+    let base = sp.modules[index].image.base.raw
+    let data_off = sp.modules[index].image.data_off
+    (addr - base - data_off) / PAGE_SIZE
+}
+
+priv fn AddressSpace.ensure_perm_table(mut sp: AddressSpace, index: u64) {
+    if !sp.modules[index].perm_init {
+        let pages = (sp.modules[index].image.size - sp.modules[index].image.data_off) / PAGE_SIZE
+        let table = Vec.with_capacity<u8>(pages)
+        let rw = Permission.ReadWrite.raw().to_u8()
+        for _ in 0..pages {
+            table.push(rw)
+        }
+        sp.modules[index].perm = table
+        sp.modules[index].perm_init = true
+    }
+}
+
+pub fn AddressSpace.page_perm(sp: AddressSpace, index: u64, off: u64) -> u32 {
+    let data_off = sp.modules[index].image.data_off
+    if off < data_off {
+        let text_end = align_up(sp.modules[index].image.text_end, PAGE_SIZE) ?? data_off
+        if off < text_end {
+            return Permission.ReadExecute.raw()
+        } else {
+            return Permission.Read.raw()
+        }
+    }
+    if sp.modules[index].perm_init {
+        sp.modules[index].perm[(off - data_off) / PAGE_SIZE].to_u32()
+    } else {
+        Permission.ReadWrite.raw()
+    }
+}
+
+/// SetMemoryPermission (0x02).
+pub fn AddressSpace.set_permission(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    size: u64,
+    perm: Permission
+) -> SvcResult needs { platform.OsMem } fails { Error } {
+    sp.ready()?
+    let a = addr.raw
+    if (a & PAGE_MASK) != 0 {
+        return SvcResult.invalid_address()
+    }
+    if size == 0 || (size & PAGE_MASK) != 0 {
+        return SvcResult.invalid_size()
+    }
+    let perm_byte: u8 = match perm {
+        .None => 0u8
+        .Read => 1u8
+        .ReadWrite => 3u8
+        .ReadExecute => return SvcResult.invalid_new_permission()
+    }
+    let .Some(idx) = sp.module_data(a, size) else {
+        return SvcResult.invalid_state()
+    }
+    let start = sp.perm_index(idx, a)
+    let count = size / PAGE_SIZE
+    let lock = MemoryAttr.permission_locked().raw.to_u8()
+    sp.ensure_perm_table(idx)
+    let old = Vec.with_capacity<u8>(count)
+    for i in start..(start + count) {
+        if (sp.modules[idx].perm[i] & lock) != 0 {
+            return SvcResult.invalid_state()
+        }
+    }
+    for i in start..(start + count) {
+        old.push(sp.modules[idx].perm[i])
+        sp.modules[idx].perm[i] = perm_byte
+    }
+    let prot: Protect = match perm {
+        .ReadWrite => .ReadWrite
+        .Read => .Read
+        .None | .ReadExecute => .None
+    }
+    let res = try sp.protect_internal(a, size, prot, "module data")
+    match res {
+        .Ok(_) => SvcResult.ok()
+        .Err(e) => {
+            for i in 0..count {
+                sp.modules[idx].perm[start + i] = old[i]
+            }
+            fail e
+        }
+    }
+}
+
+/// Alias for `set_permission` (reprotects a module data range).
+pub fn AddressSpace.reprotect(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    size: u64,
+    perm: Permission
+) -> SvcResult needs { platform.OsMem } fails { Error } {
+    sp.set_permission(addr, size, perm)?
+}
+
+/// SetMemoryAttribute (0x03). The only accepted attribute is the irreversible RELRO lock.
+pub fn AddressSpace.set_attribute(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    size: u64,
+    mask: MemoryAttr,
+    attr: MemoryAttr
+) -> SvcResult fails { Error } {
+    sp.ready()?
+    let a = addr.raw
+    if (a & PAGE_MASK) != 0 {
+        return SvcResult.invalid_address()
+    }
+    if size == 0 || (size & PAGE_MASK) != 0 {
+        return SvcResult.invalid_size()
+    }
+    if mask != MemoryAttr.permission_locked() || attr != MemoryAttr.permission_locked() {
+        return SvcResult.invalid_new_permission()
+    }
+    let .Some(idx) = sp.module_data(a, size) else {
+        return SvcResult.invalid_state()
+    }
+    let start = sp.perm_index(idx, a)
+    let count = size / PAGE_SIZE
+    let lock = MemoryAttr.permission_locked().raw.to_u8()
+    sp.ensure_perm_table(idx)
+    for i in start..(start + count) {
+        sp.modules[idx].perm[i] = sp.modules[idx].perm[i] | lock
+    }
+    SvcResult.ok()
+}
+
+// ============================================================================
+// MapMemory / UnmapMemory / MapPhysicalMemory / UnmapPhysicalMemory (`space/map.rs`)
+// ============================================================================
+
+/// MapMemory (0x04). Copies `size` bytes from `src` to `dst`, then makes `src` inaccessible.
+pub fn AddressSpace.map(
+    mut sp: AddressSpace,
+    dst: GuestAddr,
+    src: GuestAddr,
+    size: u64
+) -> SvcResult needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.stack_move(false, dst.raw, src.raw, size)?
+}
+
+/// UnmapMemory (0x05). Copies the stack contents back to `src` and decommits `dst`.
+pub fn AddressSpace.unmap(
+    mut sp: AddressSpace,
+    dst: GuestAddr,
+    src: GuestAddr,
+    size: u64
+) -> SvcResult needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.stack_move(true, dst.raw, src.raw, size)?
+}
+
+/// MapPhysicalMemory (0x2C). Maps only the still-unmapped pages of the alias range.
+pub fn AddressSpace.map_physical(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    size: u64
+) -> SvcResult needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.alias_map(false, addr.raw, size)?
+}
+
+/// UnmapPhysicalMemory (0x2D).
+pub fn AddressSpace.unmap_physical(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    size: u64
+) -> SvcResult needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.alias_map(true, addr.raw, size)?
+}
+
+priv fn AddressSpace.alias_all_mapped(sp: AddressSpace, addr: u64, n: u64) -> bool {
+    let first = (addr - sp.layout.alias.base.raw) / PAGE_SIZE
+    let count = n / PAGE_SIZE
+    sp.alias_pages.all_equal(first, count, 1u8)
+}
+
+priv fn AddressSpace.stack_move(
+    mut sp: AddressSpace,
+    unmap: bool,
+    dst: u64,
+    src: u64,
+    n: u64
+) -> SvcResult needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.ready()?
+    if n == 0 || ((dst | src | n) & PAGE_MASK) != 0 {
+        return SvcResult.invalid_address()
+    }
+    if sp.host.pinned_overlap(dst, n) || sp.host.pinned_overlap(src, n) {
+        return SvcResult.invalid_state()
+    }
+    if !range_contains(sp.layout.stack.base.raw, sp.layout.stack.size, dst, n) {
+        return SvcResult.invalid_region()
+    }
+    let in_heap = range_contains(sp.layout.heap.base.raw, sp.heap_size, src, n)
+    let in_alias = range_contains(sp.layout.alias.base.raw, sp.layout.alias.size, src, n)
+    if !in_heap && !in_alias {
+        return SvcResult.invalid_region()
+    }
+    if in_alias && !sp.alias_all_mapped(src, n) {
+        return SvcResult.invalid_region()
+    }
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= sp.stack_maps.len() {
+            break .None
+        }
+        let m = sp.stack_maps[i]
+        if m.dst == dst && m.src == src && m.size == n {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    if unmap {
+        let .Some(idx) = found else {
+            return SvcResult.invalid_state()
+        }
+        sp.protect_internal(src, n, .ReadWrite, "moved stack source")?
+        let _ = try {
+            sp.host.copy_bytes(src, dst, n)?
+        } catch {
+            HostFail { .. } => fail Error.Host { what: "moved stack source", addr: src, size: n }
+        }
+        sp.decommit_internal(dst, n, "moved stack")?
+        match try sp.stack_maps.swap_remove(idx) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    } else {
+        if sp.stack_maps.len() == MAX_STACK_MAPS {
+            return SvcResult.invalid_state()
+        }
+        for m in sp.stack_maps {
+            if range_overlaps(dst, n, m.dst, m.size) || range_overlaps(src, n, m.src, m.size) {
+                return SvcResult.invalid_region()
+            }
+        }
+        sp.commit_internal(dst, n, "moved stack")?
+        let _ = try {
+            sp.host.copy_bytes(dst, src, n)?
+        } catch {
+            HostFail { .. } => fail Error.Host { what: "moved stack", addr: dst, size: n }
+        }
+        sp.protect_internal(src, n, .None, "moved stack source")?
+        sp.stack_maps.push(StackMap { dst, src, size: n })
+    }
+    SvcResult.ok()
+}
+
+priv fn AddressSpace.alias_map(
+    mut sp: AddressSpace,
+    unmap: bool,
+    addr: u64,
+    n: u64
+) -> SvcResult needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.ready()?
+    if n == 0 || ((addr | n) & PAGE_MASK) != 0 {
+        return SvcResult.invalid_address()
+    }
+    if sp.host.pinned_overlap(addr, n) {
+        return SvcResult.invalid_state()
+    }
+    if !range_contains(sp.layout.alias.base.raw, sp.layout.alias.size, addr, n) {
+        return SvcResult.invalid_region()
+    }
+    let first = (addr - sp.layout.alias.base.raw) / PAGE_SIZE
+    let count = n / PAGE_SIZE
+    if unmap {
+        for m in sp.stack_maps {
+            if range_overlaps(addr, n, m.src, m.size) {
+                return SvcResult.invalid_region()
+            }
+        }
+        let released = sp.alias_pages.count_equal(first, count, 1u8)
+        sp.alias_runs(first, count, 1u8, false)?
+        let bytes = released.saturating_mul(PAGE_SIZE)
+        let .Some(next_bytes) = checked_sub_u64(sp.alias_bytes, bytes) else {
+            fail Error.Host { what: "physical memory", addr, size: n }
+        }
+        sp.alias_bytes = next_bytes
+    } else {
+        let fresh = sp.alias_pages.count_equal(first, count, 0u8)
+        let used = fresh
+            .saturating_mul(PAGE_SIZE)
+            .saturating_add(sp.alias_bytes)
+            .saturating_add(sp.heap_size)
+            .saturating_add(sp.image_bytes())
+        if used > sp.layout.pool {
+            return SvcResult.limit_reached()
+        }
+        sp.alias_runs(first, count, 0u8, true)?
+        sp.alias_bytes += fresh * PAGE_SIZE
+    }
+    SvcResult.ok()
+}
+
+priv fn AddressSpace.alias_runs(
+    mut sp: AddressSpace,
+    first: u64,
+    count: u64,
+    want: u8,
+    do_commit: bool
+) -> () needs { platform.OsMem, GuestIo } fails { Error } {
+    let limit = first + count
+    let fill: u8 = if want == 0 { 1u8 } else { 0u8 }
+    loop (cur: u64 = first) {
+        let .Some(run) = sp.alias_pages.next_run_of(cur, limit, want) else {
+            break
+        }
+        let run_start = run.0
+        let run_end = run.1
+        let addr = sp.layout.alias.base.raw + run_start * PAGE_SIZE
+        let len = (run_end - run_start) * PAGE_SIZE
+        if do_commit {
+            sp.commit_internal(addr, len, "physical memory")?
+        } else {
+            sp.decommit_internal(addr, len, "physical memory")?
+        }
+        sp.alias_pages.set(run_start, run_end - run_start, fill)
+        continue(run_end)
+    }
+}
+
+// ============================================================================
+// Kernel bump + segregated free-list allocator (`space/kernel.rs`)
+// ============================================================================
+
+priv fn kclass(size: u64) -> Option<u64> {
+    let shift: u32 = KMIN_SHIFT
+    while shift < 63 && (1u64 << shift.to_u64()) < size {
+        shift += 1
+    }
+    let class = (shift - KMIN_SHIFT).to_u64()
+    if class < KCLASSES {
+        .Some(class)
+    } else {
+        .None
+    }
+}
+
+/// Zeroed guest-visible allocation in the kernel region (`mem_kernel_alloc`).
+pub fn AddressSpace.kernel_alloc(
+    mut sp: AddressSpace,
+    size: u64,
+    align: u64
+) -> GuestAddr needs { platform.OsMem, GuestIo } fails { Error } {
+    sp.ready()?
+    if align > KCOMMIT || (align & align.wrapping_sub(1)) != 0 {
+        fail Error.BadAlign { align }
+    }
+    let want = if size > align { size } else { align }
+    let .Some(class) = kclass(if want == 0 { 1 } else { want }) else {
+        fail Error.TooLarge { size }
+    }
+    let bytes = 1u64 << (class + KMIN_SHIFT.to_u64())
+    let align_to = if bytes < KCOMMIT { bytes } else { KCOMMIT }
+    let kbase = sp.layout.kernel.base.raw
+    let kbase_end = kbase + sp.layout.kernel.size
+
+    let addr = if sp.kernel.free[class] != 0 {
+        let found = sp.kernel.free[class]
+        let link_buf = [0u8; 8]
+        sp.host.read_guest(found, mut link_buf)?
+        sp.kernel.free[class] = read_le_u64(link_buf)
+        found
+    } else {
+        let start = if sp.kernel.bump == 0 { kbase } else { sp.kernel.bump }
+        let .Some(aligned) = align_up(start, align_to) else {
+            fail Error.Exhausted
+        }
+        let .Some(block_end) = checked_add_u64(aligned, bytes) else {
+            fail Error.Exhausted
+        }
+        if block_end > kbase_end {
+            fail Error.Exhausted
+        }
+        let committed = if sp.kernel.committed == 0 { kbase } else { sp.kernel.committed }
+        let .Some(need) = align_up(block_end, KCOMMIT) else {
+            fail Error.Exhausted
+        }
+        if need > committed {
+            sp.commit_internal(committed, need - committed, "kernel region")?
+            committed = need
+        }
+        sp.kernel.committed = committed
+        sp.kernel.bump = block_end
+        aligned
+    }
+    let zeros = if size == 0 { 1 } else { size }
+    let _ = try {
+        sp.host.zero(addr, zeros)?
+    } catch {
+        HostFail { .. } => fail Error.Host { what: "kernel region", addr, size: zeros }
+    }
+    GuestAddr.new(addr)
+}
+
+/// Returns a kernel-region block (`mem_kernel_free`). Address 0 is a no-op.
+@overflow(wrap)
+pub fn AddressSpace.kernel_free(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    size: u64
+) -> () needs { GuestIo } fails { Error } {
+    sp.ready()?
+    let raw = addr.raw
+    if raw == 0 {
+        return
+    }
+    let kbase = sp.layout.kernel.base.raw
+    if (raw - kbase) >= sp.layout.kernel.size {
+        fail Error.NotKernel { addr: raw }
+    }
+    let .Some(class) = kclass(if size == 0 { 1 } else { size }) else {
+        fail Error.TooLarge { size }
+    }
+    let link = write_le_u64(sp.kernel.free[class])
+    let _ = try {
+        sp.host.write(raw, link)?
+    } catch {
+        HostFail { .. } => fail Error.Host { what: "kernel region", addr: raw, size: 8 }
+    }
+    sp.kernel.free[class] = raw
+}

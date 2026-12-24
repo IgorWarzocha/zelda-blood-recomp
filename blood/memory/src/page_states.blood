@@ -1,0 +1,350 @@
+namespace memory
+
+// Authoritative chunked permission/state runs within one owned reservation.
+// Exact port of `memory/src/host/page_states.rs`, extended with O(1)-uniform-chunk
+// query & run helpers so a 64 GiB alias page map takes O(1) memory when sparse.
+
+pub const ST_RESERVED: u8 = 0
+pub const ST_NONE: u8 = 1
+pub const ST_READ: u8 = 2
+pub const ST_RW: u8 = 3
+
+priv const CHUNK_SHIFT: u64 = 12
+priv const CHUNK_PAGES: u64 = 1u64 << CHUNK_SHIFT
+
+priv struct PageChunk {
+    uniform: bool
+    state: u8
+    states: Vec<u8>
+}
+
+/// Two-level chunked per-page state table (4096 pages per chunk).
+pub struct PageStates {
+    priv pages: u64
+    priv uniform: bool
+    priv uniform_state: u8
+    priv chunks: Vec<PageChunk>
+}
+
+pub fn PageStates.empty() -> PageStates {
+    PageStates {
+        pages: 0
+        uniform: true
+        uniform_state: 0
+        chunks: []
+    }
+}
+
+pub fn PageStates.new(pages: u64, state: u8) -> PageStates {
+    PageStates {
+        pages
+        uniform: true
+        uniform_state: state
+        chunks: []
+    }
+}
+
+pub fn PageStates.len(ps: PageStates) -> u64 {
+    ps.pages
+}
+
+priv fn make_chunk_pages(len: u64, fill: u8) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(len)
+    for _ in 0..len {
+        v.push(fill)
+    }
+    v
+}
+
+priv fn state_allowed(state: u8, write: bool) -> bool {
+    state == ST_RW || (!write && state == ST_READ)
+}
+
+/// Reads the state byte at `page`.
+pub fn PageStates.get(ps: PageStates, page: u64) -> u8 {
+    if ps.uniform {
+        return ps.uniform_state
+    }
+    let c = page >> CHUNK_SHIFT
+    if ps.chunks[c].uniform {
+        ps.chunks[c].state
+    } else {
+        ps.chunks[c].states[page & (CHUNK_PAGES - 1)]
+    }
+}
+
+/// Updates `[first, first + count)` to `state`, coalescing uniform chunks.
+pub fn PageStates.set(mut ps: PageStates, first: u64, count: u64, state: u8) {
+    if count == 0 || first > ps.pages || count > ps.pages - first {
+        return
+    }
+    let end = first + count
+    if first == 0 && end == ps.pages {
+        ps.uniform = true
+        ps.uniform_state = state
+        ps.chunks.clear()
+        return
+    }
+    if ps.uniform {
+        if ps.uniform_state == state {
+            return
+        }
+        let prev = ps.uniform_state
+        let num_chunks = div_ceil_u64(ps.pages, CHUNK_PAGES)
+        ps.chunks = Vec.with_capacity<PageChunk>(num_chunks)
+        for _ in 0..num_chunks {
+            ps.chunks.push(PageChunk { uniform: true, state: prev, states: [] })
+        }
+        ps.uniform = false
+    }
+    let first_chunk = first >> CHUNK_SHIFT
+    let last_chunk = (end - 1) >> CHUNK_SHIFT
+    for c in first_chunk..=last_chunk {
+        let base = c << CHUNK_SHIFT
+        let rem = ps.pages - base
+        let clen = if rem < CHUNK_PAGES { rem } else { CHUNK_PAGES }
+        let lo = if first > base { first - base } else { 0 }
+        let hi_raw = end - base
+        let hi = if hi_raw < clen { hi_raw } else { clen }
+        if lo == 0 && hi == clen {
+            ps.chunks[c].uniform = true
+            ps.chunks[c].state = state
+            ps.chunks[c].states.clear()
+        } else if ps.chunks[c].uniform {
+            let previous = ps.chunks[c].state
+            if previous != state {
+                let arr = make_chunk_pages(clen, previous)
+                for i in lo..hi {
+                    arr[i] = state
+                }
+                ps.chunks[c].uniform = false
+                ps.chunks[c].states = arr
+            }
+        } else {
+            for i in lo..hi {
+                ps.chunks[c].states[i] = state
+            }
+            let all_same = for i in 0..clen {
+                if ps.chunks[c].states[i] != state {
+                    break false
+                }
+            } else {
+                true
+            }
+            if all_same {
+                ps.chunks[c].uniform = true
+                ps.chunks[c].state = state
+                ps.chunks[c].states.clear()
+            }
+        }
+    }
+}
+
+/// Checks whether `[first, first + count)` permits read (or write when `write` is true).
+pub fn PageStates.allow(ps: PageStates, first: u64, count: u64, write: bool) -> bool {
+    if count == 0 {
+        return first <= ps.pages
+    }
+    if first > ps.pages || count > ps.pages - first {
+        return false
+    }
+    if ps.uniform {
+        return state_allowed(ps.uniform_state, write)
+    }
+    let end = first + count
+    let first_chunk = first >> CHUNK_SHIFT
+    let last_chunk = (end - 1) >> CHUNK_SHIFT
+    for c in first_chunk..=last_chunk {
+        let base = c << CHUNK_SHIFT
+        let rem = ps.pages - base
+        let clen = if rem < CHUNK_PAGES { rem } else { CHUNK_PAGES }
+        let lo = if first > base { first - base } else { 0 }
+        let hi_raw = end - base
+        let hi = if hi_raw < clen { hi_raw } else { clen }
+        if ps.chunks[c].uniform {
+            if !state_allowed(ps.chunks[c].state, write) {
+                return false
+            }
+        } else {
+            for i in lo..hi {
+                if !state_allowed(ps.chunks[c].states[i], write) {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Checks whether every page in `[first, first + count)` has `state == expected`.
+pub fn PageStates.all_equal(ps: PageStates, first: u64, count: u64, expected: u8) -> bool {
+    if count == 0 {
+        return first <= ps.pages
+    }
+    if first > ps.pages || count > ps.pages - first {
+        return false
+    }
+    if ps.uniform {
+        return ps.uniform_state == expected
+    }
+    let end = first + count
+    let first_chunk = first >> CHUNK_SHIFT
+    let last_chunk = (end - 1) >> CHUNK_SHIFT
+    for c in first_chunk..=last_chunk {
+        let base = c << CHUNK_SHIFT
+        let rem = ps.pages - base
+        let clen = if rem < CHUNK_PAGES { rem } else { CHUNK_PAGES }
+        let lo = if first > base { first - base } else { 0 }
+        let hi_raw = end - base
+        let hi = if hi_raw < clen { hi_raw } else { clen }
+        if ps.chunks[c].uniform {
+            if ps.chunks[c].state != expected {
+                return false
+            }
+        } else {
+            for i in lo..hi {
+                if ps.chunks[c].states[i] != expected {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Counts pages in `[first, first + count)` with `state == expected`.
+pub fn PageStates.count_equal(ps: PageStates, first: u64, count: u64, expected: u8) -> u64 {
+    if count == 0 || first > ps.pages || count > ps.pages - first {
+        return 0
+    }
+    if ps.uniform {
+        return if ps.uniform_state == expected { count } else { 0 }
+    }
+    let end = first + count
+    let total: u64 = 0
+    let first_chunk = first >> CHUNK_SHIFT
+    let last_chunk = (end - 1) >> CHUNK_SHIFT
+    for c in first_chunk..=last_chunk {
+        let base = c << CHUNK_SHIFT
+        let rem = ps.pages - base
+        let clen = if rem < CHUNK_PAGES { rem } else { CHUNK_PAGES }
+        let lo = if first > base { first - base } else { 0 }
+        let hi_raw = end - base
+        let hi = if hi_raw < clen { hi_raw } else { clen }
+        if ps.chunks[c].uniform {
+            if ps.chunks[c].state == expected {
+                total += hi - lo
+            }
+        } else {
+            for i in lo..hi {
+                if ps.chunks[c].states[i] == expected {
+                    total += 1
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Finds the maximal contiguous run `[start, end)` containing `page` with identical state.
+/// Returns `(start, end, state)`.
+pub fn PageStates.run_bounds(ps: PageStates, page: u64) -> (u64, u64, u8) {
+    let val = ps.get(page)
+    if ps.uniform {
+        return (0, ps.pages, val)
+    }
+    let start = loop (cur: u64 = page) {
+        if cur == 0 {
+            break 0
+        }
+        let prev = cur - 1
+        let c = prev >> CHUNK_SHIFT
+        let base = c << CHUNK_SHIFT
+        if ps.chunks[c].uniform {
+            if ps.chunks[c].state == val {
+                continue(base)
+            } else {
+                break cur
+            }
+        } else if ps.chunks[c].states[prev - base] == val {
+            continue(prev)
+        } else {
+            break cur
+        }
+    }
+    let end = loop (cur: u64 = page + 1) {
+        if cur >= ps.pages {
+            break ps.pages
+        }
+        let c = cur >> CHUNK_SHIFT
+        let base = c << CHUNK_SHIFT
+        let rem = ps.pages - base
+        let clen = if rem < CHUNK_PAGES { rem } else { CHUNK_PAGES }
+        if ps.chunks[c].uniform {
+            if ps.chunks[c].state == val {
+                continue(base + clen)
+            } else {
+                break cur
+            }
+        } else if ps.chunks[c].states[cur - base] == val {
+            continue(cur + 1)
+        } else {
+            break cur
+        }
+    }
+    (start, end, val)
+}
+
+/// Finds the next contiguous run `[run_start, run_end)` inside `[from, limit)` where every
+/// page equals `want`. Skips uniform non-matching chunks in O(1).
+pub fn PageStates.next_run_of(ps: PageStates, from: u64, limit: u64, want: u8) -> Option<(u64, u64)> {
+    if from >= limit || limit > ps.pages {
+        return .None
+    }
+    if ps.uniform {
+        return if ps.uniform_state == want { .Some((from, limit)) } else { .None }
+    }
+    let run_start = loop (cur: u64 = from) {
+        if cur >= limit {
+            return .None
+        }
+        let c = cur >> CHUNK_SHIFT
+        let base = c << CHUNK_SHIFT
+        let rem = ps.pages - base
+        let clen = if rem < CHUNK_PAGES { rem } else { CHUNK_PAGES }
+        let chunk_end = if base + clen < limit { base + clen } else { limit }
+        if ps.chunks[c].uniform {
+            if ps.chunks[c].state == want {
+                break cur
+            } else {
+                continue(chunk_end)
+            }
+        } else if ps.chunks[c].states[cur - base] == want {
+            break cur
+        } else {
+            continue(cur + 1)
+        }
+    }
+    let run_end = loop (cur: u64 = run_start) {
+        if cur >= limit {
+            break limit
+        }
+        let c = cur >> CHUNK_SHIFT
+        let base = c << CHUNK_SHIFT
+        let rem = ps.pages - base
+        let clen = if rem < CHUNK_PAGES { rem } else { CHUNK_PAGES }
+        let chunk_end = if base + clen < limit { base + clen } else { limit }
+        if ps.chunks[c].uniform {
+            if ps.chunks[c].state == want {
+                continue(chunk_end)
+            } else {
+                break cur
+            }
+        } else if ps.chunks[c].states[cur - base] == want {
+            continue(cur + 1)
+        } else {
+            break cur
+        }
+    }
+    .Some((run_start, run_end))
+}

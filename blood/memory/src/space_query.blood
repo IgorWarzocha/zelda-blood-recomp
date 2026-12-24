@@ -1,0 +1,270 @@
+namespace memory
+
+// Horizon QueryMemory (0x06) and GetInfo memory queries (`space/query.rs`
+// plus `clip_stack_maps` from `space/map.rs`).
+
+priv fn make_memory_info(
+    base: u64,
+    size: u64,
+    state: MemoryState,
+    perm: Permission,
+    attr: MemoryAttr
+) -> MemoryInfo {
+    MemoryInfo {
+        base: GuestAddr.new(base)
+        size
+        state
+        attr
+        perm
+        ipc: 0
+        device: 0
+    }
+}
+
+/// QueryMemory (0x06).
+pub fn AddressSpace.query(sp: AddressSpace, addr: GuestAddr) -> MemoryInfo fails { Error } {
+    sp.ready()?
+    sp.query_addr(addr.raw)
+}
+
+/// GetInfo for a memory id. `.None` means the id is not a memory id.
+pub fn AddressSpace.info(sp: AddressSpace, id: u32) -> Option<u64> fails { Error } {
+    sp.ready()?
+    let alias_page_book = sp.layout.alias.size / PAGE_SIZE
+    let value: u64 = match id {
+        INFO_ALIAS_REGION_ADDRESS => sp.layout.alias.base.raw
+        INFO_ALIAS_REGION_SIZE => sp.layout.alias.size
+        INFO_HEAP_REGION_ADDRESS => sp.layout.heap.base.raw
+        INFO_HEAP_REGION_SIZE => sp.layout.heap.size
+        INFO_TOTAL_MEMORY_SIZE | INFO_TOTAL_NON_SYSTEM_MEMORY_SIZE => sp.layout.pool
+        INFO_USED_MEMORY_SIZE | INFO_USED_NON_SYSTEM_MEMORY_SIZE => {
+            sp.image_bytes() + sp.heap_size + sp.alias_bytes
+        }
+        INFO_ASLR_REGION_ADDRESS => sp.layout.aslr.base.raw
+        INFO_ASLR_REGION_SIZE => sp.layout.aslr.size
+        INFO_STACK_REGION_ADDRESS => sp.layout.stack.base.raw
+        INFO_STACK_REGION_SIZE => sp.layout.stack.size
+        INFO_SYSTEM_RESOURCE_SIZE_TOTAL => SYSTEM_RESOURCE_BUDGET
+        INFO_SYSTEM_RESOURCE_SIZE_USED => STACK_MAP_BOOK + alias_page_book
+        INFO_ALIAS_REGION_EXTRA_SIZE => 0
+        _ => return .None
+    }
+    .Some(value)
+}
+
+@overflow(wrap)
+priv fn AddressSpace.query_addr(sp: AddressSpace, addr: u64) -> MemoryInfo {
+    let low = sp.layout.aslr.base.raw
+    let limit = sp.config.address_limit
+    let info = if addr >= limit {
+        make_memory_info(
+            limit,
+            0u64 - limit,
+            .Inaccessible,
+            .None,
+            MemoryAttr.none()
+        )
+    } else if addr < low {
+        make_memory_info(
+            0,
+            low,
+            .Free,
+            .None,
+            MemoryAttr.none()
+        )
+    } else if addr < low + sp.block_size {
+        sp.query_block(addr, low)
+    } else if (addr - sp.layout.alias.base.raw) < sp.layout.alias.size {
+        sp.query_alias(addr)
+    } else if sp.module_index(addr) is .Some(idx) {
+        sp.query_module(idx, addr)
+    } else if (addr - sp.layout.kernel.base.raw) < sp.layout.kernel.size {
+        make_memory_info(
+            sp.layout.kernel.base.raw,
+            sp.layout.kernel.size,
+            .ThreadLocal,
+            .ReadWrite,
+            MemoryAttr.none()
+        )
+    } else if (addr - sp.layout.hostfn.base.raw) < sp.layout.hostfn.size {
+        make_memory_info(
+            sp.layout.hostfn.base.raw,
+            sp.layout.hostfn.size,
+            .Inaccessible,
+            .None,
+            MemoryAttr.none()
+        )
+    } else {
+        let gap = sp.taken_gap(addr)
+        make_memory_info(
+            gap.0,
+            gap.1,
+            .Inaccessible,
+            .None,
+            MemoryAttr.none()
+        )
+    }
+    sp.clip_stack_maps(addr, info)
+}
+
+@overflow(wrap)
+priv fn AddressSpace.query_block(sp: AddressSpace, addr: u64, low: u64) -> MemoryInfo {
+    let heap = sp.layout.heap.base.raw
+    let heap_end = heap + sp.heap_size
+    if addr >= heap && addr < heap_end {
+        make_memory_info(
+            heap,
+            sp.heap_size,
+            .Normal,
+            .ReadWrite,
+            MemoryAttr.none()
+        )
+    } else if addr < heap {
+        make_memory_info(
+            low,
+            heap - low,
+            .Free,
+            .None,
+            MemoryAttr.none()
+        )
+    } else {
+        let block_end = low + sp.block_size
+        make_memory_info(
+            heap_end,
+            block_end - heap_end,
+            .Free,
+            .None,
+            MemoryAttr.none()
+        )
+    }
+}
+
+priv fn AddressSpace.query_alias(sp: AddressSpace, addr: u64) -> MemoryInfo {
+    let base = sp.layout.alias.base.raw
+    let page = (addr - base) / PAGE_SIZE
+    let bounds = sp.alias_pages.run_bounds(page)
+    let start = bounds.0
+    let end = bounds.1
+    let value = bounds.2
+    if value == 0 {
+        make_memory_info(
+            base + start * PAGE_SIZE,
+            (end - start) * PAGE_SIZE,
+            .Free,
+            .None,
+            MemoryAttr.none()
+        )
+    } else {
+        make_memory_info(
+            base + start * PAGE_SIZE,
+            (end - start) * PAGE_SIZE,
+            .Normal,
+            .ReadWrite,
+            MemoryAttr.none()
+        )
+    }
+}
+
+priv fn AddressSpace.query_module(sp: AddressSpace, index: u64, addr: u64) -> MemoryInfo {
+    let base = sp.modules[index].image.base.raw
+    let data_off = sp.modules[index].image.data_off
+    let total = sp.modules[index].image.size
+    let off = (addr - base) & ~PAGE_MASK
+    let perm = sp.page_perm(index, off)
+    let is_data = off >= data_off
+    let limit = if is_data { data_off } else { 0 }
+    let end = if is_data { total } else { data_off }
+    let lo = off
+    let hi = off + PAGE_SIZE
+    while lo > limit && sp.page_perm(index, lo - PAGE_SIZE) == perm {
+        lo -= PAGE_SIZE
+    }
+    while hi < end && sp.page_perm(index, hi) == perm {
+        hi += PAGE_SIZE
+    }
+    let state: MemoryState = if is_data { .CodeData } else { .Code }
+    let lock_mask = MemoryAttr.permission_locked().raw
+    make_memory_info(
+        base + lo,
+        hi - lo,
+        state,
+        Permission.from_raw(perm & 7),
+        MemoryAttr.new(perm & lock_mask)
+    )
+}
+
+@overflow(wrap)
+priv fn AddressSpace.taken_gap(sp: AddressSpace, addr: u64) -> (u64, u64) {
+    let lo: u64 = 0
+    let hi: u64 = sp.config.address_limit
+    let known: Vec<(u64, u64)> = [
+        (sp.layout.aslr.base.raw, sp.block_size),
+        (sp.layout.alias.base.raw, sp.layout.alias.size),
+        (sp.layout.kernel.base.raw, sp.layout.kernel.size),
+        (sp.layout.hostfn.base.raw, sp.layout.hostfn.size)
+    ]
+    for entry in sp.modules {
+        known.push((entry.image.base.raw, entry.image.size))
+    }
+    for pair in known {
+        let base = pair.0
+        let size = pair.1
+        let end = base + size
+        if end <= addr && end > lo {
+            lo = end
+        }
+        if base > addr && base < hi {
+            hi = base
+        }
+    }
+    (lo, hi - lo)
+}
+
+/// Moved stacks: the destination is `Stack`, the source is `Normal` without
+/// access (`STACK_SOURCE`), and adjacent `Free` or `Normal` regions are clipped.
+@overflow(wrap)
+priv fn AddressSpace.clip_stack_maps(sp: AddressSpace, addr: u64, info: MemoryInfo) -> MemoryInfo {
+    let cur = info
+    for m in sp.stack_maps {
+        let end = m.dst + m.size
+        let src_end = m.src + m.size
+        if addr >= m.dst && addr < end {
+            return make_memory_info(
+                m.dst,
+                m.size,
+                .Stack,
+                .ReadWrite,
+                MemoryAttr.none()
+            )
+        }
+        if addr >= m.src && addr < src_end {
+            return make_memory_info(
+                m.src,
+                m.size,
+                .Normal,
+                .None,
+                MemoryAttr.stack_source()
+            )
+        }
+        let lo = cur.base.raw
+        let hi = cur.base.raw + cur.size
+        let edge: u64 = match cur.state {
+            .Free => m.dst
+            .Normal => m.src
+            _ => 0
+        }
+        if edge == 0 {
+            continue
+        }
+        let edge_end = edge + m.size
+        if edge_end <= addr && edge_end > lo {
+            lo = edge_end
+        }
+        if edge > addr && edge < hi {
+            hi = edge
+        }
+        cur.base = GuestAddr.new(lo)
+        cur.size = hi - lo
+    }
+    cur
+}

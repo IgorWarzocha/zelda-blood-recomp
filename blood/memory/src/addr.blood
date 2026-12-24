@@ -1,0 +1,604 @@
+namespace memory
+
+// 39-bit guest virtual address space types, layout geometry, permissions,
+// Horizon memory states/attributes, and GetInfo identifiers.
+
+/// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39 = 512 GiB).
+pub const ADDRESS_LIMIT: u64 = 1u64 << 39
+
+/// Start of the fixed module window (`0x70_0000_0000`).
+pub const MODULE_WINDOW_BASE_RAW: u64 = 0x70_0000_0000
+
+/// Kernel region (`RT_KERNEL_BASE`): TLR, TLS, and host objects the guest reads.
+pub const KERNEL_BASE_RAW: u64 = 0x70_1000_0000
+
+/// Byte length of the kernel region (`RT_KERNEL_SIZE`, 256 MiB).
+pub const KERNEL_SIZE: u64 = 0x1000_0000
+
+/// Synthetic host-function window (`RT_HOSTFN_BASE`). Never guest-accessible.
+pub const HOSTFN_BASE_RAW: u64 = 0x70_2000_0000
+
+/// Byte length of the host-function window (`RT_HOSTFN_SIZE`, 1 MiB).
+pub const HOSTFN_SIZE: u64 = 0x10_0000
+
+/// Commit and query granularity (4 KiB).
+pub const PAGE_SIZE: u64 = 0x1000
+
+/// Bitmask for page-offset bits (`PAGE_SIZE - 1`).
+pub const PAGE_MASK: u64 = 0xfff
+
+// Horizon layout constants matching `memory/src/space/mod.rs`.
+pub const GIB: u64 = 1u64 << 30
+pub const LOW_SEARCH_FROM: u64 = 0x1_0000_0000
+pub const LOW_SIZE: u64 = 16u64 * GIB
+pub const STACK_OFF: u64 = 0x1000_0000
+pub const STACK_SIZE: u64 = 0x1000_0000
+pub const HEAP_OFF: u64 = STACK_OFF + STACK_SIZE + 0x1000_0000
+pub const HEAP_CAP: u64 = 12u64 * GIB
+pub const ALIAS_SIZE: u64 = 64u64 * GIB
+pub const ALIAS_ALIGN: u64 = 4u64 * GIB
+pub const DEFAULT_POOL: u64 = 9u64 * GIB
+pub const SYSTEM_RESOURCE_BUDGET: u64 = 32u64 << 20
+pub const MAX_STACK_MAPS: u64 = 4096
+pub const WINDOW_ALIGN: u64 = 0x1_0000
+pub const HEAP_QUANTUM: u64 = 0x20_0000
+pub const KCLASSES: u64 = 29
+pub const KMIN_SHIFT: u32 = 6
+pub const KCOMMIT: u64 = 0x1_0000
+pub const STACK_MAP_BOOK: u64 = MAX_STACK_MAPS * 24
+
+// GetInfo memory ids (`info_id` in `memory/src/lib.rs`).
+pub const INFO_ALIAS_REGION_ADDRESS: u32 = 2
+pub const INFO_ALIAS_REGION_SIZE: u32 = 3
+pub const INFO_HEAP_REGION_ADDRESS: u32 = 4
+pub const INFO_HEAP_REGION_SIZE: u32 = 5
+pub const INFO_TOTAL_MEMORY_SIZE: u32 = 6
+pub const INFO_USED_MEMORY_SIZE: u32 = 7
+pub const INFO_ASLR_REGION_ADDRESS: u32 = 12
+pub const INFO_ASLR_REGION_SIZE: u32 = 13
+pub const INFO_STACK_REGION_ADDRESS: u32 = 14
+pub const INFO_STACK_REGION_SIZE: u32 = 15
+pub const INFO_SYSTEM_RESOURCE_SIZE_TOTAL: u32 = 16
+pub const INFO_SYSTEM_RESOURCE_SIZE_USED: u32 = 17
+pub const INFO_TOTAL_NON_SYSTEM_MEMORY_SIZE: u32 = 21
+pub const INFO_USED_NON_SYSTEM_MEMORY_SIZE: u32 = 22
+pub const INFO_ALIAS_REGION_EXTRA_SIZE: u32 = 28
+
+/// Guest virtual address.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct GuestAddr {
+    pub raw: u64
+}
+
+pub fn GuestAddr.new(addr: u64) -> GuestAddr {
+    GuestAddr { raw: addr }
+}
+
+pub fn GuestAddr.null() -> GuestAddr {
+    GuestAddr { raw: 0 }
+}
+
+pub fn GuestAddr.module_window_base() -> GuestAddr {
+    GuestAddr { raw: MODULE_WINDOW_BASE_RAW }
+}
+
+pub fn GuestAddr.kernel_base() -> GuestAddr {
+    GuestAddr { raw: KERNEL_BASE_RAW }
+}
+
+pub fn GuestAddr.hostfn_base() -> GuestAddr {
+    GuestAddr { raw: HOSTFN_BASE_RAW }
+}
+
+pub fn GuestAddr.get(a: GuestAddr) -> u64 {
+    a.raw
+}
+
+pub fn GuestAddr.is_null(a: GuestAddr) -> bool {
+    a.raw == 0
+}
+
+pub fn GuestAddr.is_page_aligned(a: GuestAddr) -> bool {
+    (a.raw & PAGE_MASK) == 0
+}
+
+pub fn GuestAddr.page_floor(a: GuestAddr) -> GuestAddr {
+    GuestAddr { raw: a.raw & ~PAGE_MASK }
+}
+
+pub fn GuestAddr.page_ceil(a: GuestAddr) -> Option<GuestAddr> {
+    match align_up(a.raw, PAGE_SIZE) {
+        .Some(v) => .Some(GuestAddr { raw: v })
+        .None => .None
+    }
+}
+
+pub fn GuestAddr.checked_add(a: GuestAddr, delta: u64) -> Option<GuestAddr> {
+    match checked_add_u64(a.raw, delta) {
+        .Some(v) => .Some(GuestAddr { raw: v })
+        .None => .None
+    }
+}
+
+@overflow(wrap)
+pub fn GuestAddr.wrapping_add(a: GuestAddr, delta: u64) -> GuestAddr {
+    GuestAddr { raw: a.raw + delta }
+}
+
+@overflow(wrap)
+pub fn GuestAddr.wrapping_sub(a: GuestAddr, other: GuestAddr) -> u64 {
+    a.raw - other.raw
+}
+
+pub fn GuestAddr.to_platform(a: GuestAddr) -> platform.Address {
+    platform.Address.from_raw(a.raw)
+}
+
+/// Direct width-preserving live guest load (`LD8`). Caller guarantees mapped readable.
+pub fn GuestAddr.load_u8(a: GuestAddr) -> u8 needs { os_asm.OsAsmRaw } {
+    let buf = [0u8; 1]
+    os_asm.atomic_read_bytes(a.raw, mut buf)
+    buf[0]
+}
+
+/// Direct width-preserving live guest load (`LD16`). Caller guarantees mapped readable.
+pub fn GuestAddr.load_u16(a: GuestAddr) -> u16 needs { os_asm.OsAsmRaw } {
+    let buf = [0u8; 2]
+    os_asm.atomic_read_bytes(a.raw, mut buf)
+    buf[0].to_u16() | (buf[1].to_u16() << 8)
+}
+
+/// Direct width-preserving live guest load (`LD32`). Caller guarantees mapped readable.
+pub fn GuestAddr.load_u32(a: GuestAddr) -> u32 needs { os_asm.OsAsmRaw } {
+    let buf = [0u8; 4]
+    os_asm.atomic_read_bytes(a.raw, mut buf)
+    read_le_u32(buf)
+}
+
+/// Direct width-preserving live guest load (`LD64`). Caller guarantees mapped readable.
+pub fn GuestAddr.load_u64(a: GuestAddr) -> u64 needs { os_asm.OsAsmRaw } {
+    let buf = [0u8; 8]
+    os_asm.atomic_read_bytes(a.raw, mut buf)
+    read_le_u64(buf)
+}
+
+/// Direct width-preserving live guest store (`ST8`). Caller guarantees mapped writable.
+pub fn GuestAddr.store_u8(a: GuestAddr, value: u8) needs { os_asm.OsAsmRaw } {
+    let buf = [value]
+    os_asm.atomic_write_bytes(a.raw, buf)
+}
+
+/// Direct width-preserving live guest store (`ST16`). Caller guarantees mapped writable.
+pub fn GuestAddr.store_u16(a: GuestAddr, value: u16) needs { os_asm.OsAsmRaw } {
+    let buf = [(value & 0xffu16).to_u8(), ((value >> 8) & 0xffu16).to_u8()]
+    os_asm.atomic_write_bytes(a.raw, buf)
+}
+
+/// Direct width-preserving live guest store (`ST32`). Caller guarantees mapped writable.
+pub fn GuestAddr.store_u32(a: GuestAddr, value: u32) needs { os_asm.OsAsmRaw } {
+    let buf = write_le_u32(value)
+    os_asm.atomic_write_bytes(a.raw, buf)
+}
+
+/// Direct width-preserving live guest store (`ST64`). Caller guarantees mapped writable.
+pub fn GuestAddr.store_u64(a: GuestAddr, value: u64) needs { os_asm.OsAsmRaw } {
+    let buf = write_le_u64(value)
+    os_asm.atomic_write_bytes(a.raw, buf)
+}
+
+/// Half-open guest interval (`RtRange`).
+@derive(Copy, Eq, Hash, Show)
+pub struct Range {
+    pub base: GuestAddr
+    pub size: u64
+}
+
+pub fn Range.new(base: GuestAddr, size: u64) -> Range {
+    Range { base, size }
+}
+
+pub fn Range.end(r: Range) -> Option<u64> {
+    checked_add_u64(r.base.raw, r.size)
+}
+
+pub fn Range.contains(r: Range, addr: GuestAddr, size: u64) -> bool {
+    range_contains(r.base.raw, r.size, addr.raw, size)
+}
+
+/// Half-open byte slice range `[start, end)` for masked `write_ranges`.
+@derive(Copy, Eq, Hash, Show)
+pub struct ByteRange {
+    pub start: u64
+    pub end: u64
+}
+
+pub fn ByteRange.new(start: u64, end: u64) -> ByteRange {
+    ByteRange { start, end }
+}
+
+/// One loaded module image (`RtLoaded` fields `mem_query` and `SetMemoryPermission` use).
+/// `text_end` and `data_off` are byte offsets from `base`. `size` includes bss.
+@derive(Eq, Hash, Show)
+pub struct ModuleImage {
+    pub name: str
+    pub base: GuestAddr
+    pub size: u64
+    pub text_end: u64
+    pub data_off: u64
+}
+
+pub fn ModuleImage.clone_image(img: ModuleImage) -> ModuleImage {
+    ModuleImage {
+        name: img.name.clone()
+        base: img.base
+        size: img.size
+        text_end: img.text_end
+        data_off: img.data_off
+    }
+}
+
+/// Regions of one guest address space (`RtGuestLayout`).
+@derive(Eq, Hash, Show)
+pub struct GuestLayout {
+    pub aslr: Range
+    pub stack: Range
+    pub heap: Range
+    pub alias: Range
+    pub kernel: Range
+    pub hostfn: Range
+    pub pool: u64
+}
+
+pub fn GuestLayout.duplicate(lay: GuestLayout) -> GuestLayout {
+    GuestLayout {
+        aslr: lay.aslr
+        stack: lay.stack
+        heap: lay.heap
+        alias: lay.alias
+        kernel: lay.kernel
+        hostfn: lay.hostfn
+        pool: lay.pool
+    }
+}
+
+/// Configurable geometry for placing a guest address space.
+/// `LayoutConfig.horizon()` matches the exact 39-bit Switch/Horizon layout.
+/// `LayoutConfig.compact()` fits easily in `platform.OsMem.Sim` for deterministic tests.
+@derive(Eq, Show)
+pub struct LayoutConfig {
+    pub address_limit: u64
+    pub low_search_from: u64
+    pub low_step: u64
+    pub low_size: u64
+    pub stack_off: u64
+    pub stack_size: u64
+    pub heap_off: u64
+    pub heap_cap: u64
+    pub heap_quantum: u64
+    pub alias_size: u64
+    pub alias_align: u64
+    pub kernel_base: GuestAddr
+    pub kernel_size: u64
+    pub hostfn_base: GuestAddr
+    pub hostfn_size: u64
+    pub default_pool: u64
+    pub window_align: u64
+}
+
+pub fn LayoutConfig.horizon() -> LayoutConfig {
+    LayoutConfig {
+        address_limit: ADDRESS_LIMIT
+        low_search_from: LOW_SEARCH_FROM
+        low_step: GIB
+        low_size: LOW_SIZE
+        stack_off: STACK_OFF
+        stack_size: STACK_SIZE
+        heap_off: HEAP_OFF
+        heap_cap: HEAP_CAP
+        heap_quantum: HEAP_QUANTUM
+        alias_size: ALIAS_SIZE
+        alias_align: ALIAS_ALIGN
+        kernel_base: GuestAddr.kernel_base()
+        kernel_size: KERNEL_SIZE
+        hostfn_base: GuestAddr.hostfn_base()
+        hostfn_size: HOSTFN_SIZE
+        default_pool: DEFAULT_POOL
+        window_align: WINDOW_ALIGN
+    }
+}
+
+pub fn LayoutConfig.compact() -> LayoutConfig {
+    // Starts at 0x4000_0000 so `platform.OsMem.Sim` auto-placed canonical
+    // mappings (starting at SIM_BASE_ADDR = 0x1000_0000) never collide.
+    LayoutConfig {
+        address_limit: ADDRESS_LIMIT
+        low_search_from: 0x4000_0000
+        low_step: 0x0040_0000
+        low_size: 0x0020_0000
+        stack_off: 0x0004_0000
+        stack_size: 0x0004_0000
+        heap_off: 0x0008_0000
+        heap_cap: 0x0010_0000
+        heap_quantum: 0x0001_0000
+        alias_size: 0x0010_0000
+        alias_align: 0x0010_0000
+        kernel_base: GuestAddr.new(0x5000_0000)
+        kernel_size: 0x0004_0000
+        hostfn_base: GuestAddr.new(0x5004_0000)
+        hostfn_size: 0x0001_0000
+        default_pool: 0x0018_0000
+        window_align: WINDOW_ALIGN
+    }
+}
+
+pub fn LayoutConfig.duplicate(cfg: LayoutConfig) -> LayoutConfig {
+    LayoutConfig {
+        address_limit: cfg.address_limit
+        low_search_from: cfg.low_search_from
+        low_step: cfg.low_step
+        low_size: cfg.low_size
+        stack_off: cfg.stack_off
+        stack_size: cfg.stack_size
+        heap_off: cfg.heap_off
+        heap_cap: cfg.heap_cap
+        heap_quantum: cfg.heap_quantum
+        alias_size: cfg.alias_size
+        alias_align: cfg.alias_align
+        kernel_base: cfg.kernel_base
+        kernel_size: cfg.kernel_size
+        hostfn_base: cfg.hostfn_base
+        hostfn_size: cfg.hostfn_size
+        default_pool: cfg.default_pool
+        window_align: cfg.window_align
+    }
+}
+
+/// Horizon memory state values this runtime reports.
+@derive(Copy, Eq, Hash, Show)
+pub enum MemoryState {
+    Free
+    Code
+    CodeData
+    Normal
+    Stack
+    ThreadLocal
+    Inaccessible
+}
+
+pub fn MemoryState.raw(s: MemoryState) -> u32 {
+    match s {
+        .Free => 0
+        .Code => 3
+        .CodeData => 4
+        .Normal => 5
+        .Stack => 0xB
+        .ThreadLocal => 0xC
+        .Inaccessible => 0x10
+    }
+}
+
+/// Horizon permission values this runtime reports.
+@derive(Copy, Eq, Hash, Show)
+pub enum Permission {
+    None
+    Read
+    ReadWrite
+    ReadExecute
+}
+
+pub fn Permission.raw(p: Permission) -> u32 {
+    match p {
+        .None => 0
+        .Read => 1
+        .ReadWrite => 3
+        .ReadExecute => 5
+    }
+}
+
+pub fn Permission.from_raw(raw: u32) -> Permission {
+    match raw {
+        1 => .Read
+        3 => .ReadWrite
+        5 => .ReadExecute
+        _ => .None
+    }
+}
+
+pub fn Permission.to_prot(p: Permission) -> platform.Prot {
+    match p {
+        .None => platform.Prot.none()
+        .Read => platform.Prot.read()
+        .ReadWrite => platform.Prot.read_write()
+        .ReadExecute => platform.Prot.read_exec()
+    }
+}
+
+/// Horizon memory attribute bits (`RtMemoryInfo.attr`).
+@derive(Copy, Eq, Hash, Show)
+pub struct MemoryAttr {
+    pub raw: u32
+}
+
+pub fn MemoryAttr.none() -> MemoryAttr {
+    MemoryAttr { raw: 0 }
+}
+
+/// Irreversible RELRO lock. The only attribute `SetMemoryAttribute` accepts here.
+pub fn MemoryAttr.permission_locked() -> MemoryAttr {
+    MemoryAttr { raw: 16 }
+}
+
+/// `mem_query` reports this on a stack-map source (unmapped, still Normal).
+pub fn MemoryAttr.stack_source() -> MemoryAttr {
+    MemoryAttr { raw: 4 }
+}
+
+pub fn MemoryAttr.new(raw: u32) -> MemoryAttr {
+    MemoryAttr { raw }
+}
+
+pub fn MemoryAttr.get(a: MemoryAttr) -> u32 {
+    a.raw
+}
+
+/// Horizon memory query record (`RtMemoryInfo`).
+@derive(Copy, Eq, Hash, Show)
+pub struct MemoryInfo {
+    pub base: GuestAddr
+    pub size: u64
+    pub state: MemoryState
+    pub attr: MemoryAttr
+    pub perm: Permission
+    pub ipc: u32
+    pub device: u32
+}
+
+/// Result codes the memory SVCs return (`R_*` in `runtime/memory.c`).
+@derive(Copy, Eq, Hash, Show)
+pub struct SvcResult {
+    pub raw: u32
+}
+
+pub fn SvcResult.ok() -> SvcResult {
+    SvcResult { raw: 0 }
+}
+
+/// Misaligned address.
+pub fn SvcResult.invalid_address() -> SvcResult {
+    SvcResult { raw: 0xcc01 }
+}
+
+pub fn SvcResult.invalid_size() -> SvcResult {
+    SvcResult { raw: 0xca01 }
+}
+
+pub fn SvcResult.invalid_new_permission() -> SvcResult {
+    SvcResult { raw: 0xd801 }
+}
+
+/// InvalidCurrentMemory.
+pub fn SvcResult.invalid_state() -> SvcResult {
+    SvcResult { raw: 0xd401 }
+}
+
+pub fn SvcResult.invalid_region() -> SvcResult {
+    SvcResult { raw: 0xdc01 }
+}
+
+pub fn SvcResult.limit_reached() -> SvcResult {
+    SvcResult { raw: 0x10801 }
+}
+
+pub fn SvcResult.new(raw: u32) -> SvcResult {
+    SvcResult { raw }
+}
+
+pub fn SvcResult.get(r: SvcResult) -> u32 {
+    r.raw
+}
+
+pub fn SvcResult.is_ok(r: SvcResult) -> bool {
+    r.raw == 0
+}
+
+/// Whether start-up has reserved the guest map.
+@derive(Copy, Eq, Hash, Show)
+pub enum Phase {
+    Unreserved
+    Reserved
+}
+
+// ============================================================================
+// Checked arithmetic, alignment, and little-endian byte helpers
+// ============================================================================
+
+pub fn checked_add_u64(a: u64, b: u64) -> Option<u64> {
+    if a > std.u64.MAX - b {
+        .None
+    } else {
+        .Some(a + b)
+    }
+}
+
+pub fn checked_sub_u64(a: u64, b: u64) -> Option<u64> {
+    if a < b {
+        .None
+    } else {
+        .Some(a - b)
+    }
+}
+
+pub fn align_up(value: u64, align: u64) -> Option<u64> {
+    if align == 0 || (align & (align - 1)) != 0 {
+        return .None
+    }
+    match checked_add_u64(value, align - 1) {
+        .Some(sum) => .Some(sum & ~(align - 1))
+        .None => .None
+    }
+}
+
+pub fn is_power_of_two(v: u64) -> bool {
+    v != 0 && (v & (v - 1)) == 0
+}
+
+pub fn page_range(addr: u64, len: u64) -> bool {
+    len != 0 && (addr & PAGE_MASK) == 0 && (len & PAGE_MASK) == 0
+}
+
+pub fn range_contains(base: u64, len: u64, addr: u64, size: u64) -> bool {
+    addr >= base && size <= len && addr - base <= len - size
+}
+
+@overflow(wrap)
+pub fn range_overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
+    a < b + m && b < a + n
+}
+
+pub fn div_ceil_u64(n: u64, d: u64) -> u64 {
+    if n == 0 {
+        0
+    } else {
+        ((n - 1) / d) + 1
+    }
+}
+
+pub fn read_le_u32(bytes: [u8]) -> u32 {
+    bytes[0].to_u32()
+        | (bytes[1].to_u32() << 8)
+        | (bytes[2].to_u32() << 16)
+        | (bytes[3].to_u32() << 24)
+}
+
+pub fn write_le_u32(v: u32) -> [u8; 4] {
+    [
+        (v & 0xffu32).to_u8(),
+        ((v >> 8) & 0xffu32).to_u8(),
+        ((v >> 16) & 0xffu32).to_u8(),
+        ((v >> 24) & 0xffu32).to_u8()
+    ]
+}
+
+pub fn read_le_u64(bytes: [u8]) -> u64 {
+    bytes[0].to_u64()
+        | (bytes[1].to_u64() << 8)
+        | (bytes[2].to_u64() << 16)
+        | (bytes[3].to_u64() << 24)
+        | (bytes[4].to_u64() << 32)
+        | (bytes[5].to_u64() << 40)
+        | (bytes[6].to_u64() << 48)
+        | (bytes[7].to_u64() << 56)
+}
+
+pub fn write_le_u64(v: u64) -> [u8; 8] {
+    [
+        (v & 0xffu64).to_u8(),
+        ((v >> 8) & 0xffu64).to_u8(),
+        ((v >> 16) & 0xffu64).to_u8(),
+        ((v >> 24) & 0xffu64).to_u8(),
+        ((v >> 32) & 0xffu64).to_u8(),
+        ((v >> 40) & 0xffu64).to_u8(),
+        ((v >> 48) & 0xffu64).to_u8(),
+        ((v >> 56) & 0xffu64).to_u8()
+    ]
+}

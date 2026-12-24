@@ -1,0 +1,547 @@
+namespace memory
+
+// Host-backed sparse virtual memory arena using `platform.OsMem` (`OsMem.Live`
+// and deterministic `OsMem.Sim`), `linear` `HostMapping` / `SharedBacking`
+// handles, per-page protection (`mprotect`), width-preserving CPU I/O via
+// `os_asm`, `HostImportLease` / `CanonicalView`, and `FastRegions`.
+
+/// 64 MiB DMA-BUF export chunk size (matching `memory/src/host/shared.rs`).
+pub const EXPORT_BYTES: u64 = 64u64 << 20
+
+/// Host page protection level.
+@derive(Copy, Eq, Show)
+pub enum Protect {
+    None
+    Read
+    ReadWrite
+}
+
+// ============================================================================
+// GuestIo service: switches byte & atomic I/O between OsMem.Sim and OsMem.Live
+// ============================================================================
+
+/// Byte and atomic 32-bit I/O against a `platform.MemMapping`.
+/// - `GuestIo.OsMem` routes through `platform.OsMem` (works on `OsMem.Sim`).
+/// - `GuestIo.Live` routes through `os_asm` width-preserving atomic CPU I/O
+///   and hardware `cas128` (works on `OsMem.Live`, including sub-ranges
+///   committed via `protect_range`).
+pub service GuestIo {
+    fn read_bytes(mapping: platform.MemMapping, offset: u64, mut dst: [u8]) -> () fails { platform.Error }
+    fn write_bytes(mapping: platform.MemMapping, offset: u64, src: [u8]) -> () fails { platform.Error }
+    fn atomic_load_u32(mapping: platform.MemMapping, offset: u64) -> u32 fails { platform.Error }
+    fn atomic_store_u32(mapping: platform.MemMapping, offset: u64, value: u32) -> () fails { platform.Error }
+    fn atomic_add_u32(mapping: platform.MemMapping, offset: u64, value: u32) -> u32 fails { platform.Error }
+    fn compare_exchange_u32(mapping: platform.MemMapping, offset: u64, mut expected: u32, value: u32) -> bool fails { platform.Error }
+}
+
+/// Deterministic `GuestIo` implementation backed by `platform.OsMem`.
+pub layer GuestIo.OsMem: GuestIo needs { platform.OsMem } {
+    fn read_bytes(mapping: platform.MemMapping, offset: u64, mut dst: [u8]) -> () fails { platform.Error } {
+        platform.OsMem.read_bytes(mapping, offset, mut dst)?
+    }
+
+    fn write_bytes(mapping: platform.MemMapping, offset: u64, src: [u8]) -> () fails { platform.Error } {
+        platform.OsMem.write_bytes(mapping, offset, src)?
+    }
+
+    fn atomic_load_u32(mapping: platform.MemMapping, offset: u64) -> u32 fails { platform.Error } {
+        if ((mapping.addr().raw + offset) & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        let buf = [0u8; 4]
+        platform.OsMem.read_bytes(mapping, offset, mut buf)?
+        read_le_u32(buf)
+    }
+
+    fn atomic_store_u32(mapping: platform.MemMapping, offset: u64, value: u32) -> () fails { platform.Error } {
+        if ((mapping.addr().raw + offset) & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        let buf = write_le_u32(value)
+        platform.OsMem.write_bytes(mapping, offset, buf)?
+    }
+
+    fn atomic_add_u32(mapping: platform.MemMapping, offset: u64, value: u32) -> u32 fails { platform.Error } {
+        if ((mapping.addr().raw + offset) & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        let buf = [0u8; 4]
+        platform.OsMem.read_bytes(mapping, offset, mut buf)?
+        let old = read_le_u32(buf)
+        let next = old.wrapping_add(value)
+        let out = write_le_u32(next)
+        platform.OsMem.write_bytes(mapping, offset, out)?
+        old
+    }
+
+    fn compare_exchange_u32(
+        mapping: platform.MemMapping,
+        offset: u64,
+        mut expected: u32,
+        value: u32
+    ) -> bool fails { platform.Error } {
+        if ((mapping.addr().raw + offset) & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        let buf = [0u8; 4]
+        platform.OsMem.read_bytes(mapping, offset, mut buf)?
+        let actual = read_le_u32(buf)
+        if actual == expected {
+            let out = write_le_u32(value)
+            platform.OsMem.write_bytes(mapping, offset, out)?
+            true
+        } else {
+            expected = actual
+            false
+        }
+    }
+}
+
+priv fn extract_lane32(w: os_asm.Word128, lane: u64) -> u32 {
+    if lane == 0 {
+        (w.lo & 0xffff_ffffu64).to_u32()
+    } else if lane == 1 {
+        ((w.lo >> 32) & 0xffff_ffffu64).to_u32()
+    } else if lane == 2 {
+        (w.hi & 0xffff_ffffu64).to_u32()
+    } else {
+        ((w.hi >> 32) & 0xffff_ffffu64).to_u32()
+    }
+}
+
+priv fn replace_lane32(w: os_asm.Word128, lane: u64, val: u32) -> os_asm.Word128 {
+    if lane == 0 {
+        os_asm.Word128 { lo: (w.lo & 0xffff_ffff_0000_0000u64) | val.to_u64(), hi: w.hi }
+    } else if lane == 1 {
+        os_asm.Word128 { lo: (w.lo & 0x0000_0000_ffff_ffffu64) | (val.to_u64() << 32), hi: w.hi }
+    } else if lane == 2 {
+        os_asm.Word128 { lo: w.lo, hi: (w.hi & 0xffff_ffff_0000_0000u64) | val.to_u64() }
+    } else {
+        os_asm.Word128 { lo: w.lo, hi: (w.hi & 0x0000_0000_ffff_ffffu64) | (val.to_u64() << 32) }
+    }
+}
+
+priv fn check_mapping_bounds(mapping: platform.MemMapping, offset: u64, len: u64) -> () fails { platform.Error } {
+    if offset > mapping.len() || len > mapping.len() - offset {
+        fail platform.Error.OutOfBounds
+    }
+}
+
+/// Live x86-64 `GuestIo` implementation using `os_asm` width-preserving atomic
+/// reads/writes and hardware `cas128` for 32-bit atomic RMW.
+pub layer GuestIo.Live: GuestIo needs { os_asm.OsAsmRaw } {
+    fn read_bytes(mapping: platform.MemMapping, offset: u64, mut dst: [u8]) -> () fails { platform.Error } {
+        let len = dst.len()
+        check_mapping_bounds(mapping, offset, len)?
+        if len == 0 {
+            return
+        }
+        os_asm.atomic_read_bytes(mapping.addr().raw + offset, mut dst)
+    }
+
+    fn write_bytes(mapping: platform.MemMapping, offset: u64, src: [u8]) -> () fails { platform.Error } {
+        let len = src.len()
+        check_mapping_bounds(mapping, offset, len)?
+        if len == 0 {
+            return
+        }
+        os_asm.atomic_write_bytes(mapping.addr().raw + offset, src)
+    }
+
+    fn atomic_load_u32(mapping: platform.MemMapping, offset: u64) -> u32 fails { platform.Error } {
+        check_mapping_bounds(mapping, offset, 4)?
+        let addr = mapping.addr().raw + offset
+        if (addr & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        let buf = [0u8; 4]
+        os_asm.atomic_read_bytes(addr, mut buf)
+        read_le_u32(buf)
+    }
+
+    fn atomic_store_u32(mapping: platform.MemMapping, offset: u64, value: u32) -> () fails { platform.Error } {
+        check_mapping_bounds(mapping, offset, 4)?
+        let addr = mapping.addr().raw + offset
+        if (addr & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        let buf = write_le_u32(value)
+        os_asm.atomic_write_bytes(addr, buf)
+    }
+
+    fn atomic_add_u32(mapping: platform.MemMapping, offset: u64, value: u32) -> u32 fails { platform.Error } {
+        check_mapping_bounds(mapping, offset, 4)?
+        let addr = mapping.addr().raw + offset
+        if (addr & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        // Every 4-byte aligned word inside a 4 KiB page has its enclosing
+        // 16-byte aligned cell strictly inside the same 4 KiB page.
+        let base16 = addr & ~15u64
+        let lane = (addr & 15u64) >> 2
+        let init = os_asm.load128(base16)
+        loop (cur: os_asm.Word128 = init) {
+            let old = extract_lane32(cur, lane)
+            let next_val = old.wrapping_add(value)
+            let desired = replace_lane32(cur, lane, next_val)
+            let res = os_asm.cas128(base16, cur, desired)
+            if res.swapped {
+                break old
+            }
+            continue(res.observed)
+        }
+    }
+
+    fn compare_exchange_u32(
+        mapping: platform.MemMapping,
+        offset: u64,
+        mut expected: u32,
+        value: u32
+    ) -> bool fails { platform.Error } {
+        check_mapping_bounds(mapping, offset, 4)?
+        let addr = mapping.addr().raw + offset
+        if (addr & 3) != 0 {
+            fail platform.Error.InvalidArg
+        }
+        let base16 = addr & ~15u64
+        let lane = (addr & 15u64) >> 2
+        let init = os_asm.load128(base16)
+        loop (cur: os_asm.Word128 = init) {
+            let actual = extract_lane32(cur, lane)
+            if actual != expected {
+                expected = actual
+                break false
+            }
+            let desired = replace_lane32(cur, lane, value)
+            let res = os_asm.cas128(base16, cur, desired)
+            if res.swapped {
+                break true
+            }
+            continue(res.observed)
+        }
+    }
+}
+
+// ============================================================================
+// SharedBacking, pin leases, export leases, HostImportLease, CanonicalView
+// ============================================================================
+
+@derive(Copy)
+priv struct PinRecord {
+    id: u64
+    lo: u64
+    hi: u64
+}
+
+priv struct SharedPinTable {
+    next_pin: u64
+    pins: Vec<PinRecord>
+    exports: Vec<u64>
+}
+
+/// Linear lease holding an active range pin on a `SharedBacking`.
+pub linear struct SharedPinLease {
+    priv table: std.sync.Shared<std.sync.Mutex<SharedPinTable>>
+    priv id: u64
+}
+
+pub fn SharedPinLease.release(move lease: SharedPinLease) {
+    let SharedPinLease { table, id } = move lease
+    std.sync.Shared.with_mutex<SharedPinTable, ()>(table) { mut tbl =>
+        let n = tbl.pins.len()
+        for i in 0..n {
+            if tbl.pins[i].id == id {
+                match try tbl.pins.swap_remove(i) {
+                    .Ok(_) => {}
+                    .Err(_) => {}
+                }
+                break
+            }
+        }
+    }
+    std.sync.Shared.release_mutex(move table)
+}
+
+/// Linear lease tracking a live DMA-BUF chunk export on a `SharedBacking`.
+pub linear struct ExportLease {
+    priv table: std.sync.Shared<std.sync.Mutex<SharedPinTable>>
+    priv chunk_index: u64
+}
+
+pub fn ExportLease.chunk_index(lease: ExportLease) -> u64 {
+    lease.chunk_index
+}
+
+pub fn ExportLease.release(move lease: ExportLease) {
+    let ExportLease { table, chunk_index } = move lease
+    std.sync.Shared.with_mutex<SharedPinTable, ()>(table) { mut tbl =>
+        if chunk_index < tbl.exports.len() && tbl.exports[chunk_index] > 0 {
+            tbl.exports[chunk_index] -= 1
+        }
+    }
+    std.sync.Shared.release_mutex(move table)
+}
+
+/// Bounds-checked direct reader into a pinned canonical `SharedBacking` range.
+/// Linear: call `CanonicalView.release` to drop its underlying pin lease.
+pub linear struct CanonicalView {
+    priv base: u64
+    priv size: u64
+    priv pin: SharedPinLease
+}
+
+pub fn CanonicalView.canonical_base(v: CanonicalView) -> u64 {
+    v.base
+}
+
+pub fn CanonicalView.size(v: CanonicalView) -> u64 {
+    v.size
+}
+
+/// Reads a little-endian `u32` directly from the canonical live mapping.
+pub fn CanonicalView.read_u32(v: CanonicalView, offset: u64) -> Option<u32> needs { os_asm.OsAsmRaw } {
+    let .Some(end) = checked_add_u64(offset, 4) else {
+        return .None
+    }
+    if end > v.size {
+        return .None
+    }
+    let buf = [0u8; 4]
+    os_asm.atomic_read_bytes(v.base + offset, mut buf)
+    .Some(read_le_u32(buf))
+}
+
+/// Copies `out.len()` bytes directly from the canonical live mapping.
+pub fn CanonicalView.read_bytes(v: CanonicalView, offset: u64, mut out: [u8]) -> bool needs { os_asm.OsAsmRaw } {
+    let len = out.len()
+    let .Some(end) = checked_add_u64(offset, len) else {
+        return false
+    }
+    if end > v.size {
+        return false
+    }
+    if len == 0 {
+        return true
+    }
+    os_asm.atomic_read_bytes(v.base + offset, mut out)
+    true
+}
+
+pub fn CanonicalView.release(move v: CanonicalView) {
+    let CanonicalView { pin, .. } = move v
+    SharedPinLease.release(move pin)
+}
+
+/// Exact pool pin for DMA-BUF host import. Linear: release with `HostImportLease.release`.
+pub linear struct HostImportLease {
+    priv pin: SharedPinLease
+    priv table: std.sync.Shared<std.sync.Mutex<SharedPinTable>>
+    priv canonical_zero: u64
+    priv memfd_raw: i32
+    priv memfd_size: u64
+    priv offset: u64
+    priv length: u64
+}
+
+pub fn HostImportLease.canonical_base(lease: HostImportLease) -> u64 {
+    lease.canonical_zero
+}
+
+pub fn HostImportLease.canonical_ptr(lease: HostImportLease) -> u64 {
+    lease.canonical_zero + lease.offset
+}
+
+pub fn HostImportLease.memfd_len(lease: HostImportLease) -> u64 {
+    lease.memfd_size
+}
+
+pub fn HostImportLease.size(lease: HostImportLease) -> u64 {
+    lease.length
+}
+
+pub fn HostImportLease.memfd(lease: HostImportLease) -> i32 {
+    lease.memfd_raw
+}
+
+pub fn HostImportLease.file_offset(lease: HostImportLease) -> u64 {
+    lease.offset
+}
+
+/// Acquires an independent export lease for 64 MiB chunk `index`.
+pub fn HostImportLease.export_chunk(lease: HostImportLease, index: u64) -> Option<ExportLease> {
+    let ok = std.sync.Shared.with_mutex<SharedPinTable, bool>(lease.table) { mut tbl =>
+        if index >= tbl.exports.len() {
+            false
+        } else {
+            tbl.exports[index] += 1
+            true
+        }
+    }
+    if !ok {
+        return .None
+    }
+    .Some(ExportLease {
+        table: std.sync.Shared.share(lease.table)
+        chunk_index: index
+    })
+}
+
+/// Creates a `CanonicalView` retaining an independent pin over this lease's range.
+pub fn HostImportLease.view(lease: HostImportLease) -> CanonicalView {
+    let pin = pin_table_add(lease.table, lease.offset, lease.length)
+    CanonicalView {
+        base: lease.canonical_zero + lease.offset
+        size: lease.length
+        pin
+    }
+}
+
+pub fn HostImportLease.release(move lease: HostImportLease) {
+    let HostImportLease { pin, table, .. } = move lease
+    SharedPinLease.release(move pin)
+    std.sync.Shared.release_mutex(move table)
+}
+
+priv fn pin_table_add(
+    table: std.sync.Shared<std.sync.Mutex<SharedPinTable>>,
+    offset: u64,
+    len: u64
+) -> SharedPinLease {
+    let id = std.sync.Shared.with_mutex<SharedPinTable, u64>(table) { mut tbl =>
+        let assigned = tbl.next_pin
+        tbl.next_pin += 1
+        tbl.pins.push(PinRecord { id: assigned, lo: offset, hi: offset + len })
+        assigned
+    }
+    SharedPinLease {
+        table: std.sync.Shared.share(table)
+        id
+    }
+}
+
+/// Shared `memfd` backing with a permanently RW canonical mapping.
+/// Linear: must be closed with `SharedBacking.close`.
+pub linear struct SharedBacking {
+    priv fd: platform.MemFd
+    priv canonical: platform.MemMapping
+    priv len: u64
+    priv table: std.sync.Shared<std.sync.Mutex<SharedPinTable>>
+}
+
+pub fn SharedBacking.new(len: u64) -> SharedBacking needs { platform.OsMem } fails { HostFail } {
+    if len == 0 {
+        fail HostFail.new(0, 0)
+    }
+    let fd = match move try platform.OsMem.memfd_create("guest-pages", platform.MFD_CLOEXEC) {
+        .Ok(f) => f
+        .Err(_) => fail HostFail.new(0, len)
+    }
+    errdefer platform.OsMem.memfd_close_quiet(move fd)
+    match try platform.OsMem.memfd_resize(fd, len) {
+        .Ok(_) => {}
+        .Err(_) => fail HostFail.new(0, len)
+    }
+    let flags = platform.MAP_SHARED | platform.MAP_NORESERVE
+    let canonical = match move try platform.OsMem.map_fd(
+        platform.Address.null(),
+        len,
+        platform.Prot.read_write(),
+        flags,
+        fd,
+        0
+    ) {
+        .Ok(m) => m
+        .Err(_) => fail HostFail.new(0, len)
+    }
+    let chunks = div_ceil_u64(len, EXPORT_BYTES)
+    let exports = Vec.with_capacity<u64>(chunks)
+    for _ in 0..chunks {
+        exports.push(0)
+    }
+    let table = std.sync.Shared.new_mutex<SharedPinTable>(SharedPinTable {
+        next_pin: 1
+        pins: []
+        exports
+    })
+    SharedBacking { fd, canonical, len, table }
+}
+
+pub fn SharedBacking.canonical_addr(sb: SharedBacking, offset: u64) -> u64 {
+    sb.canonical.addr().raw + offset
+}
+
+pub fn SharedBacking.len(sb: SharedBacking) -> u64 {
+    sb.len
+}
+
+pub fn SharedBacking.fd_raw(sb: SharedBacking) -> i32 {
+    sb.fd.raw()
+}
+
+pub fn SharedBacking.pin_range(sb: SharedBacking, offset: u64, len: u64) -> SharedPinLease {
+    pin_table_add(sb.table, offset, len)
+}
+
+pub fn SharedBacking.pinned_overlap(sb: SharedBacking, offset: u64, len: u64) -> bool {
+    if len == 0 {
+        return false
+    }
+    let .Some(end) = checked_add_u64(offset, len) else {
+        return true
+    }
+    std.sync.Shared.with_mutex<SharedPinTable, bool>(sb.table) { mut tbl =>
+        for p in tbl.pins {
+            if offset < p.hi && p.lo < end {
+                return true
+            }
+        }
+        false
+    }
+}
+
+pub fn SharedBacking.active_pins(sb: SharedBacking) -> u64 {
+    std.sync.Shared.with_mutex<SharedPinTable, u64>(sb.table) { mut tbl =>
+        tbl.pins.len()
+    }
+}
+
+pub fn SharedBacking.export_count(sb: SharedBacking, chunk_index: u64) -> u64 {
+    std.sync.Shared.with_mutex<SharedPinTable, u64>(sb.table) { mut tbl =>
+        if chunk_index < tbl.exports.len() {
+            tbl.exports[chunk_index]
+        } else {
+            0
+        }
+    }
+}
+
+/// Zeroes `[offset, offset + len)` in the shared backing so recommitted pages
+/// always observe fresh zeros on both `OsMem.Sim` and `OsMem.Live`.
+pub fn SharedBacking.discard(sb: SharedBacking, offset: u64, len: u64) -> () needs { GuestIo } fails { HostFail } {
+    if len == 0 {
+        return
+    }
+    let end_raw = offset.saturating_add(len)
+    let end = if end_raw < sb.len { end_raw } else { sb.len }
+    if offset >= end {
+        return
+    }
+    let zeros = [0u8; 4096]
+    let pos: u64 = offset
+    while pos < end {
+        let rem = end - pos
+        let step = if rem < 4096 { rem } else { 4096 }
+        match try GuestIo.write_bytes(sb.canonical, pos, zeros[0..step]) {
+            .Ok(_) => {}
+            .Err(_) => fail HostFail.new(sb.canonical.addr().raw + pos, step)
+        }
+        pos += step
+    }
+}
+
+pub fn SharedBacking.close(move sb: SharedBacking) needs { platform.OsMem } {
+    let SharedBacking { fd, canonical, table, .. } = move sb
+    platform.OsMem.unmap_quiet(move canonical)
+    platform.OsMem.memfd_close_quiet(move fd)
+    std.sync.Shared.release_mutex(move table)
+}

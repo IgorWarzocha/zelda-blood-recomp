@@ -1,0 +1,543 @@
+namespace memory
+
+// Core 39-bit guest `AddressSpace`: lifecycle, reservation placement,
+// stack backing, canonical leases, fast regions, and verified guest access.
+
+@derive(Copy)
+priv struct StackMap {
+    dst: u64
+    src: u64
+    size: u64
+}
+
+priv struct ModuleEntry {
+    image: ModuleImage
+    perm_init: bool
+    perm: Vec<u8>
+}
+
+priv struct KernelAlloc {
+    free: Vec<u64>
+    bump: u64
+    committed: u64
+}
+
+priv fn kernel_alloc_new() -> KernelAlloc {
+    let free = Vec.with_capacity<u64>(KCLASSES)
+    for _ in 0..KCLASSES {
+        free.push(0)
+    }
+    KernelAlloc { free, bump: 0, committed: 0 }
+}
+
+/// Guest 39-bit virtual address space.
+/// Linear: must be explicitly closed via `AddressSpace.close` to unmap host VM.
+pub linear struct AddressSpace {
+    priv phase: Phase
+    priv config: LayoutConfig
+    priv layout: GuestLayout
+    priv block_size: u64
+    priv mods_lo: u64
+    priv mods_hi: u64
+    priv heap_size: u64
+    priv alias_bytes: u64
+    priv alias_pages: PageStates
+    priv stack_maps: Vec<StackMap>
+    priv modules: Vec<ModuleEntry>
+    priv kernel: KernelAlloc
+    priv host: HostMap
+}
+
+pub fn AddressSpace.unreserved() -> AddressSpace {
+    let cfg = LayoutConfig.horizon()
+    AddressSpace {
+        phase: .Unreserved
+        config: cfg
+        layout: GuestLayout {
+            aslr: Range.new(GuestAddr.null(), 0)
+            stack: Range.new(GuestAddr.null(), 0)
+            heap: Range.new(GuestAddr.null(), 0)
+            alias: Range.new(GuestAddr.null(), 0)
+            kernel: Range.new(cfg.kernel_base, cfg.kernel_size)
+            hostfn: Range.new(cfg.hostfn_base, cfg.hostfn_size)
+            pool: 0
+        }
+        block_size: 0
+        mods_lo: 0
+        mods_hi: 0
+        heap_size: 0
+        alias_bytes: 0
+        alias_pages: PageStates.empty()
+        stack_maps: []
+        modules: []
+        kernel: kernel_alloc_new()
+        host: HostMap.new()
+    }
+}
+
+/// Consumes the address space, unmapping all host reservations and memfds.
+pub fn AddressSpace.close(move sp: AddressSpace) needs { platform.OsMem } {
+    let AddressSpace { host, .. } = move sp
+    HostMap.close(move host)
+}
+
+pub fn AddressSpace.phase(sp: AddressSpace) -> Phase {
+    sp.phase
+}
+
+pub fn AddressSpace.ready(sp: AddressSpace) -> () fails { Error } {
+    if sp.phase == .Reserved {
+        return
+    }
+    fail Error.Unreserved
+}
+
+/// Placed guest regions (`mem_layout`).
+pub fn AddressSpace.layout(sp: AddressSpace) -> GuestLayout fails { Error } {
+    sp.ready()?
+    sp.layout.duplicate()
+}
+
+// ============================================================================
+// Placement (`space/place.rs`)
+// ============================================================================
+
+pub fn planned_layout(config: LayoutConfig, low: u64, alias: u64, pool: u64) -> GuestLayout {
+    GuestLayout {
+        aslr: Range.new(GuestAddr.new(low), config.address_limit - low)
+        stack: Range.new(GuestAddr.new(low + config.stack_off), config.stack_size)
+        heap: Range.new(GuestAddr.new(low + config.heap_off), config.heap_cap)
+        alias: Range.new(GuestAddr.new(alias), config.alias_size)
+        kernel: Range.new(config.kernel_base, config.kernel_size)
+        hostfn: Range.new(config.hostfn_base, config.hostfn_size)
+        pool
+    }
+}
+
+pub fn module_window(config: LayoutConfig, modules: [Range]) -> (u64, u64) fails { Error } {
+    let n = modules.len()
+    if n == 0 {
+        fail Error.Window
+    }
+    let lo = modules[0].base.raw
+    let last = modules[n - 1]
+    let .Some(last_end) = checked_add_u64(last.base.raw, last.size) else {
+        fail Error.Window
+    }
+    let .Some(hi) = align_up(last_end, config.window_align) else {
+        fail Error.Window
+    }
+    if (lo & PAGE_MASK) != 0 || hi <= lo || hi > config.kernel_base.raw {
+        fail Error.Window
+    }
+    for m in modules {
+        let base = m.base.raw
+        let .Some(end) = checked_add_u64(base, m.size) else {
+            fail Error.Window
+        }
+        if base < lo || end > hi {
+            fail Error.Window
+        }
+    }
+    (lo, hi)
+}
+
+pub fn low_candidates(config: LayoutConfig, mods_lo: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if config.low_step == 0 || config.low_size == 0 {
+        return found
+    }
+    loop (at: u64 = config.low_search_from) {
+        let .Some(end) = checked_add_u64(at, config.low_size) else {
+            break found
+        }
+        if end > mods_lo {
+            break found
+        }
+        found.push(at)
+        let .Some(next) = checked_add_u64(at, config.low_step) else {
+            break found
+        }
+        continue(next)
+    }
+}
+
+pub fn alias_candidates(config: LayoutConfig, low: u64, mods_lo: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let .Some(start) = checked_add_u64(low, config.low_size) else {
+        return found
+    }
+    let .Some(first) = align_up(start, config.alias_align) else {
+        return found
+    }
+    if config.alias_align == 0 || config.alias_size == 0 {
+        return found
+    }
+    loop (at: u64 = first) {
+        let .Some(end) = checked_add_u64(at, config.alias_size) else {
+            break found
+        }
+        if end > mods_lo {
+            break found
+        }
+        found.push(at)
+        let .Some(next) = checked_add_u64(at, config.alias_align) else {
+            break found
+        }
+        continue(next)
+    }
+}
+
+/// Reserves every region using the standard 39-bit Horizon layout (`mem_init`).
+/// Idempotent once reserved. Partial reservations are rolled back on failure.
+pub fn AddressSpace.reserve(
+    mut sp: AddressSpace,
+    modules: [Range],
+    pool: Option<u64>,
+    heap_extra: u64
+) -> () needs { platform.OsMem } fails { Error } {
+    sp.reserve_with_config(LayoutConfig.horizon(), modules, pool, heap_extra)?
+}
+
+/// Reserves every region using an explicit `LayoutConfig` (useful on `OsMem.Sim`).
+pub fn AddressSpace.reserve_with_config(
+    mut sp: AddressSpace,
+    config: LayoutConfig,
+    modules: [Range],
+    pool: Option<u64>,
+    heap_extra: u64
+) -> () needs { platform.OsMem } fails { Error } {
+    if sp.phase == .Reserved {
+        return
+    }
+    let res = try sp.try_reserve(config, modules, pool, heap_extra)
+    match res {
+        .Ok(_) => ()
+        .Err(e) => {
+            sp.host.clear()
+            sp.alias_pages = PageStates.empty()
+            sp.phase = .Unreserved
+            fail e
+        }
+    }
+}
+
+priv fn AddressSpace.try_reserve(
+    mut sp: AddressSpace,
+    config: LayoutConfig,
+    modules: [Range],
+    pool: Option<u64>,
+    heap_extra: u64
+) -> () needs { platform.OsMem } fails { Error } {
+    let (mods_lo, mods_hi) = module_window(config, modules)?
+    let eff_pool = match pool {
+        .Some(v) => {
+            if v == 0 {
+                fail Error.Pool
+            }
+            v
+        }
+        .None => {
+            let .Some(sum) = checked_add_u64(config.default_pool, heap_extra) else {
+                fail Error.Pool
+            }
+            sum
+        }
+    }
+    if eff_pool == 0 {
+        fail Error.Pool
+    }
+    let _ = try {
+        sp.host.reserve(mods_lo, mods_hi - mods_lo, false)?
+    } catch {
+        HostFail { .. } => fail Error.RegionTaken { what: "the module window" }
+    }
+    let _ = try {
+        sp.host.reserve(config.kernel_base.raw, config.kernel_size, false)?
+    } catch {
+        HostFail { .. } => fail Error.RegionTaken { what: "the kernel region" }
+    }
+    let _ = try {
+        sp.host.reserve(config.hostfn_base.raw, config.hostfn_size, false)?
+    } catch {
+        HostFail { .. } => fail Error.RegionTaken { what: "the host-function window" }
+    }
+
+    let low_cands = low_candidates(config, mods_lo)
+    let low_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= low_cands.len() {
+            break .None
+        }
+        let at = low_cands[i]
+        let ok = try sp.host.reserve(at, config.low_size, true)
+        if ok.is_ok() {
+            break .Some(at)
+        }
+        continue(i + 1)
+    }
+    let .Some(low) = low_opt else {
+        fail Error.RegionTaken { what: "the stack and heap block" }
+    }
+
+    let alias_cands = alias_candidates(config, low, mods_lo)
+    let alias_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= alias_cands.len() {
+            break .None
+        }
+        let at = alias_cands[i]
+        let ok = try sp.host.reserve(at, config.alias_size, true)
+        if ok.is_ok() {
+            break .Some(at)
+        }
+        continue(i + 1)
+    }
+    let .Some(alias) = alias_opt else {
+        fail Error.RegionTaken { what: "the alias region" }
+    }
+
+    sp.config = config.duplicate()
+    sp.layout = planned_layout(config, low, alias, eff_pool)
+    sp.block_size = config.low_size
+    sp.mods_lo = mods_lo
+    sp.mods_hi = mods_hi
+    sp.alias_pages = PageStates.new(config.alias_size / PAGE_SIZE, 0)
+    sp.phase = .Reserved
+}
+
+// ============================================================================
+// Backing helpers (`space/backing.rs`) & Canonical access (`space/canonical.rs`)
+// ============================================================================
+
+pub fn AddressSpace.commit_internal(
+    mut sp: AddressSpace,
+    addr: u64,
+    len: u64,
+    what: str
+) -> () needs { platform.OsMem } fails { Error } {
+    if len == 0 {
+        return
+    }
+    let _ = try {
+        sp.host.commit(addr, len)?
+    } catch {
+        HostFail { .. } => fail Error.Host { what: what.clone(), addr, size: len }
+    }
+}
+
+pub fn AddressSpace.decommit_internal(
+    mut sp: AddressSpace,
+    addr: u64,
+    len: u64,
+    what: str
+) -> () needs { platform.OsMem, GuestIo } fails { Error } {
+    if len == 0 {
+        return
+    }
+    let _ = try {
+        sp.host.decommit(addr, len)?
+    } catch {
+        HostFail { .. } => fail Error.Host { what: what.clone(), addr, size: len }
+    }
+}
+
+pub fn AddressSpace.protect_internal(
+    mut sp: AddressSpace,
+    addr: u64,
+    len: u64,
+    prot: Protect,
+    what: str
+) -> () needs { platform.OsMem } fails { Error } {
+    if len == 0 {
+        return
+    }
+    let _ = try {
+        sp.host.protect(addr, len, prot)?
+    } catch {
+        HostFail { .. } => fail Error.Host { what: what.clone(), addr, size: len }
+    }
+}
+
+/// Commits `[base, base + size)` when that span lies in the stack region.
+pub fn AddressSpace.commit_stack(
+    mut sp: AddressSpace,
+    base: GuestAddr,
+    size: u64
+) -> () needs { platform.OsMem } fails { Error } {
+    sp.ready()?
+    let addr = base.raw
+    if size == 0 || (addr & PAGE_MASK) != 0 || (size & PAGE_MASK) != 0 {
+        fail Error.Stack
+    }
+    if !range_contains(sp.layout.stack.base.raw, sp.layout.stack.size, addr, size) {
+        fail Error.Stack
+    }
+    sp.commit_internal(addr, size, "main stack")?
+}
+
+/// Returns a shared handle to the lock-free/RCU committed region table.
+pub fn AddressSpace.fast_regions(sp: AddressSpace) -> FastRegions {
+    sp.host.fast_regions()
+}
+
+/// Acquires a `SharedBacking` canonical host-import lease for `[address, address + size)`.
+pub fn AddressSpace.host_import_lease(
+    sp: AddressSpace,
+    address: GuestAddr,
+    size: u64,
+    alignment: u64
+) -> Option<HostImportLease> {
+    if sp.phase != .Reserved {
+        return .None
+    }
+    sp.host.host_import_lease(address.raw, size, alignment)
+}
+
+/// Maps `[dst, dst + size)` as a live mirror of a shared-backed `[src, src + size)`.
+pub fn AddressSpace.map_mirror(
+    mut sp: AddressSpace,
+    dst: GuestAddr,
+    src: GuestAddr,
+    size: u64,
+    prot: Protect
+) -> () needs { platform.OsMem } fails { Error } {
+    sp.ready()?
+    let _ = try {
+        sp.host.map_mirror(dst.raw, src.raw, size, prot)?
+    } catch {
+        HostFail { addr, size: sz } => fail Error.Host { what: "mirror mapping", addr, size: sz }
+    }
+}
+
+/// Unmaps a previously mapped mirror region at `addr`.
+pub fn AddressSpace.unmap_mirror(
+    mut sp: AddressSpace,
+    addr: GuestAddr
+) -> () needs { platform.OsMem } fails { Error } {
+    sp.ready()?
+    let _ = try {
+        sp.host.unmap_region(addr.raw)?
+    } catch {
+        HostFail { addr: a, size: sz } => fail Error.Host { what: "mirror unmap", addr: a, size: sz }
+    }
+}
+
+// ============================================================================
+// Guest byte & atomic access (`space/access.rs`)
+// ============================================================================
+
+/// Copies `out.len()` bytes from guest `addr`, refusing unmapped/inaccessible pages.
+pub fn AddressSpace.read(sp: AddressSpace, addr: GuestAddr, mut out: [u8]) -> () needs { GuestIo } fails { Error } {
+    sp.host.read_guest(addr.raw, mut out)?
+}
+
+/// Reports whether `[addr, addr + size)` is committed readable in `HostMap`.
+pub fn AddressSpace.readable(sp: AddressSpace, addr: GuestAddr, size: u64) -> bool {
+    sp.host.is_readable(addr.raw, size)
+}
+
+/// Reports whether `[addr, addr + size)` is committed writable in `HostMap`.
+pub fn AddressSpace.writable(sp: AddressSpace, addr: GuestAddr, size: u64) -> bool {
+    sp.host.is_writable(addr.raw, size)
+}
+
+/// Stores `data` at guest `addr`, refusing non-RW pages with `Error.NotWritable`.
+pub fn AddressSpace.write(mut sp: AddressSpace, addr: GuestAddr, data: [u8]) -> () needs { GuestIo } fails { Error } {
+    let _ = try {
+        sp.host.write(addr.raw, data)?
+    } catch {
+        HostFail { .. } => fail Error.NotWritable { addr: addr.raw, size: data.len() }
+    }
+}
+
+/// Stores sorted disjoint ranges of `data`, preserving all holes.
+pub fn AddressSpace.write_ranges(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    data: [u8],
+    ranges: [ByteRange]
+) -> () needs { GuestIo } fails { Error } {
+    let _ = try {
+        sp.host.write_ranges(addr.raw, data, ranges)?
+    } catch {
+        HostFail { .. } => fail Error.Host {
+            what: "invalid or unwritable masked store ranges"
+            addr: addr.raw
+            size: data.len()
+        }
+    }
+}
+
+/// Overlap-safe verified guest byte transfer (`memmove`).
+pub fn AddressSpace.move_bytes(
+    mut sp: AddressSpace,
+    dst: GuestAddr,
+    src: GuestAddr,
+    size: u64
+) -> () needs { GuestIo } fails { Error } {
+    if size == 0 {
+        return
+    }
+    if !sp.readable(src, size) {
+        fail Error.Unreadable { addr: src.raw, size }
+    }
+    let _ = try {
+        sp.host.move_bytes(dst.raw, src.raw, size)?
+    } catch {
+        HostFail { .. } => fail Error.NotWritable { addr: dst.raw, size }
+    }
+}
+
+/// Alias for verified guest memory transfer (`move_bytes`).
+pub fn AddressSpace.transfer(
+    mut sp: AddressSpace,
+    dst: GuestAddr,
+    src: GuestAddr,
+    size: u64
+) -> () needs { GuestIo } fails { Error } {
+    sp.move_bytes(dst, src, size)?
+}
+
+pub fn AddressSpace.atomic_load_u32(sp: AddressSpace, addr: GuestAddr) -> u32 needs { GuestIo } fails { Error } {
+    try {
+        sp.host.atomic_load_u32(addr.raw)?
+    } catch {
+        HostFail { .. } => fail Error.Unreadable { addr: addr.raw, size: 4 }
+    }
+}
+
+pub fn AddressSpace.atomic_store_u32(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    value: u32
+) -> () needs { GuestIo } fails { Error } {
+    let _ = try {
+        sp.host.atomic_store_u32(addr.raw, value)?
+    } catch {
+        HostFail { .. } => fail Error.NotWritable { addr: addr.raw, size: 4 }
+    }
+}
+
+pub fn AddressSpace.atomic_add_u32(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    value: u32
+) -> u32 needs { GuestIo } fails { Error } {
+    try {
+        sp.host.atomic_add_u32(addr.raw, value)?
+    } catch {
+        HostFail { .. } => fail Error.NotWritable { addr: addr.raw, size: 4 }
+    }
+}
+
+pub fn AddressSpace.compare_exchange_u32(
+    mut sp: AddressSpace,
+    addr: GuestAddr,
+    mut expected: u32,
+    value: u32
+) -> bool needs { GuestIo } fails { Error } {
+    try {
+        sp.host.compare_exchange_u32(addr.raw, mut expected, value)?
+    } catch {
+        HostFail { .. } => fail Error.NotWritable { addr: addr.raw, size: 4 }
+    }
+}
