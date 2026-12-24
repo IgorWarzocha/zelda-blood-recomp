@@ -1,372 +1,16 @@
 namespace ampere_spirv
 
-// Pure Blood SPIR-V 1.4 binary word emitter with structural type/constant interning
-// and emitted-instruction interface reflection (zero external SPIR-V crate).
+// Interface reflection and the packed SPIR-V 1.4 writer. Mirrors Rust
+// `interface_reflect.rs`, `spirv.rs` and `spirv/types.rs`: identical section
+// order, interning and ID allocation, so modules can be compared byte for byte.
 
-// --- SPIR-V 1.4 header constants ---
-pub const SPV_MAGIC: u32 = 0x0723_0203
-pub const SPV_VERSION_1_4: u32 = 0x0001_0400
-
-// --- SPIR-V Opcodes ---
-pub const OP_NOP: u32 = 0
-pub const OP_UNDEF: u32 = 1
-pub const OP_EXTENSION: u32 = 10
-pub const OP_EXT_INST_IMPORT: u32 = 11
-pub const OP_EXT_INST: u32 = 12
-pub const OP_MEMORY_MODEL: u32 = 14
-pub const OP_ENTRY_POINT: u32 = 15
-pub const OP_EXECUTION_MODE: u32 = 16
-pub const OP_CAPABILITY: u32 = 17
-pub const OP_TYPE_VOID: u32 = 19
-pub const OP_TYPE_BOOL: u32 = 20
-pub const OP_TYPE_INT: u32 = 21
-pub const OP_TYPE_FLOAT: u32 = 22
-pub const OP_TYPE_VECTOR: u32 = 23
-pub const OP_TYPE_IMAGE: u32 = 25
-pub const OP_TYPE_SAMPLER: u32 = 26
-pub const OP_TYPE_SAMPLED_IMAGE: u32 = 27
-pub const OP_TYPE_ARRAY: u32 = 28
-pub const OP_TYPE_RUNTIME_ARRAY: u32 = 29
-pub const OP_TYPE_STRUCT: u32 = 30
-pub const OP_TYPE_POINTER: u32 = 32
-pub const OP_TYPE_FUNCTION: u32 = 33
-pub const OP_CONSTANT_TRUE: u32 = 41
-pub const OP_CONSTANT_FALSE: u32 = 42
-pub const OP_CONSTANT: u32 = 43
-pub const OP_CONSTANT_COMPOSITE: u32 = 44
-pub const OP_SPEC_CONSTANT: u32 = 50
-pub const OP_FUNCTION: u32 = 54
-pub const OP_FUNCTION_PARAMETER: u32 = 55
-pub const OP_FUNCTION_END: u32 = 56
-pub const OP_FUNCTION_CALL: u32 = 57
-pub const OP_VARIABLE: u32 = 59
-pub const OP_LOAD: u32 = 61
-pub const OP_STORE: u32 = 62
-pub const OP_ACCESS_CHAIN: u32 = 65
-pub const OP_DECORATE: u32 = 71
-pub const OP_MEMBER_DECORATE: u32 = 72
-pub const OP_COMPOSITE_CONSTRUCT: u32 = 80
-pub const OP_COMPOSITE_EXTRACT: u32 = 81
-pub const OP_COMPOSITE_INSERT: u32 = 82
-pub const OP_SAMPLED_IMAGE: u32 = 86
-pub const OP_IMAGE_SAMPLE_IMPLICIT_LOD: u32 = 87
-pub const OP_IMAGE_SAMPLE_EXPLICIT_LOD: u32 = 88
-pub const OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD: u32 = 89
-pub const OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD: u32 = 90
-pub const OP_IMAGE_FETCH: u32 = 95
-pub const OP_IMAGE_GATHER: u32 = 96
-pub const OP_IMAGE_DREF_GATHER: u32 = 97
-pub const OP_IMAGE_READ: u32 = 98
-pub const OP_IMAGE_WRITE: u32 = 99
-pub const OP_IMAGE_QUERY_SIZE_LOD: u32 = 103
-pub const OP_IMAGE_QUERY_SIZE: u32 = 104
-pub const OP_IMAGE_QUERY_LOD: u32 = 105
-pub const OP_IMAGE_QUERY_LEVELS: u32 = 106
-pub const OP_VECTOR_EXTRACT_DYNAMIC: u32 = 77
-pub const OP_VECTOR_SHUFFLE: u32 = 79
-pub const OP_I_MUL_EXTENDED: u32 = 152
-pub const OP_U_MUL_EXTENDED: u32 = 151
-pub const OP_I_ADD_CARRY: u32 = 149
-pub const OP_I_SUB_BORROW: u32 = 150
-pub const OP_IS_NAN: u32 = 156
-pub const OP_IS_INF: u32 = 157
-pub const OP_ATOMIC_S_MIN: u32 = 236
-pub const OP_ATOMIC_U_MIN: u32 = 237
-pub const OP_ATOMIC_S_MAX: u32 = 238
-pub const OP_ATOMIC_U_MAX: u32 = 239
-pub const OP_RETURN_VALUE: u32 = 254
-pub const OP_GROUP_NON_UNIFORM_ELECT: u32 = 333
-pub const OP_GROUP_NON_UNIFORM_ALL: u32 = 334
-pub const OP_GROUP_NON_UNIFORM_ANY: u32 = 335
-pub const OP_GROUP_NON_UNIFORM_ALL_EQUAL: u32 = 336
-pub const OP_GROUP_NON_UNIFORM_BROADCAST: u32 = 337
-pub const OP_GROUP_NON_UNIFORM_BROADCAST_FIRST: u32 = 338
-pub const OP_GROUP_NON_UNIFORM_BALLOT: u32 = 339
-pub const OP_GROUP_NON_UNIFORM_SHUFFLE: u32 = 345
-pub const OP_GROUP_NON_UNIFORM_SHUFFLE_XOR: u32 = 346
-pub const OP_GROUP_NON_UNIFORM_SHUFFLE_UP: u32 = 347
-pub const OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN: u32 = 348
-pub const OP_GROUP_NON_UNIFORM_I_ADD: u32 = 349
-pub const OP_GROUP_NON_UNIFORM_F_ADD: u32 = 350
-pub const OP_GROUP_NON_UNIFORM_S_MIN: u32 = 353
-pub const OP_GROUP_NON_UNIFORM_U_MIN: u32 = 354
-pub const OP_GROUP_NON_UNIFORM_F_MIN: u32 = 355
-pub const OP_GROUP_NON_UNIFORM_S_MAX: u32 = 356
-pub const OP_GROUP_NON_UNIFORM_U_MAX: u32 = 357
-pub const OP_GROUP_NON_UNIFORM_F_MAX: u32 = 358
-pub const OP_GROUP_NON_UNIFORM_BITWISE_AND: u32 = 359
-pub const OP_GROUP_NON_UNIFORM_BITWISE_OR: u32 = 360
-pub const OP_GROUP_NON_UNIFORM_BITWISE_XOR: u32 = 361
-pub const OP_DPDX: u32 = 207
-pub const OP_DPDY: u32 = 208
-pub const OP_DPDX_FINE: u32 = 210
-pub const OP_DPDY_FINE: u32 = 211
-pub const OP_DPDX_COARSE: u32 = 212
-pub const OP_DPDY_COARSE: u32 = 213
-pub const OP_CONVERT_PTR_TO_U: u32 = 117
-pub const OP_CONVERT_F_TO_U: u32 = 109
-pub const OP_CONVERT_F_TO_S: u32 = 110
-pub const OP_CONVERT_S_TO_F: u32 = 111
-pub const OP_CONVERT_U_TO_F: u32 = 112
-pub const OP_U_CONVERT: u32 = 113
-pub const OP_S_CONVERT: u32 = 114
-pub const OP_F_CONVERT: u32 = 115
-pub const OP_BITCAST: u32 = 124
-pub const OP_S_NEGATE: u32 = 126
-pub const OP_F_NEGATE: u32 = 127
-pub const OP_I_ADD: u32 = 128
-pub const OP_F_ADD: u32 = 129
-pub const OP_I_SUB: u32 = 130
-pub const OP_F_SUB: u32 = 131
-pub const OP_I_MUL: u32 = 132
-pub const OP_F_MUL: u32 = 133
-pub const OP_U_DIV: u32 = 134
-pub const OP_S_DIV: u32 = 135
-pub const OP_F_DIV: u32 = 136
-pub const OP_U_MOD: u32 = 137
-pub const OP_S_REM: u32 = 138
-pub const OP_S_MOD: u32 = 139
-pub const OP_F_REM: u32 = 140
-pub const OP_F_MOD: u32 = 141
-pub const OP_VECTOR_TIMES_SCALAR: u32 = 142
-pub const OP_DOT: u32 = 148
-pub const OP_LOGICAL_EQUAL: u32 = 164
-pub const OP_LOGICAL_NOT_EQUAL: u32 = 165
-pub const OP_LOGICAL_OR: u32 = 166
-pub const OP_LOGICAL_AND: u32 = 167
-pub const OP_LOGICAL_NOT: u32 = 168
-pub const OP_SELECT: u32 = 169
-pub const OP_I_EQUAL: u32 = 170
-pub const OP_I_NOT_EQUAL: u32 = 171
-pub const OP_U_GREATER_THAN: u32 = 172
-pub const OP_S_GREATER_THAN: u32 = 173
-pub const OP_U_GREATER_THAN_EQUAL: u32 = 174
-pub const OP_S_GREATER_THAN_EQUAL: u32 = 175
-pub const OP_U_LESS_THAN: u32 = 176
-pub const OP_S_LESS_THAN: u32 = 177
-pub const OP_U_LESS_THAN_EQUAL: u32 = 178
-pub const OP_S_LESS_THAN_EQUAL: u32 = 179
-pub const OP_F_ORD_EQUAL: u32 = 180
-pub const OP_F_UNORD_EQUAL: u32 = 181
-pub const OP_F_ORD_NOT_EQUAL: u32 = 182
-pub const OP_F_UNORD_NOT_EQUAL: u32 = 183
-pub const OP_F_ORD_LESS_THAN: u32 = 184
-pub const OP_F_UNORD_LESS_THAN: u32 = 185
-pub const OP_F_ORD_GREATER_THAN: u32 = 186
-pub const OP_F_UNORD_GREATER_THAN: u32 = 187
-pub const OP_F_ORD_LESS_THAN_EQUAL: u32 = 188
-pub const OP_F_UNORD_LESS_THAN_EQUAL: u32 = 189
-pub const OP_F_ORD_GREATER_THAN_EQUAL: u32 = 190
-pub const OP_F_UNORD_GREATER_THAN_EQUAL: u32 = 191
-pub const OP_SHIFT_RIGHT_LOGICAL: u32 = 194
-pub const OP_SHIFT_RIGHT_ARITHMETIC: u32 = 195
-pub const OP_SHIFT_LEFT_LOGICAL: u32 = 196
-pub const OP_BITWISE_OR: u32 = 197
-pub const OP_BITWISE_XOR: u32 = 198
-pub const OP_BITWISE_AND: u32 = 199
-pub const OP_NOT: u32 = 200
-pub const OP_BIT_FIELD_INSERT: u32 = 201
-pub const OP_BIT_FIELD_S_EXTRACT: u32 = 202
-pub const OP_BIT_FIELD_U_EXTRACT: u32 = 203
-pub const OP_BIT_REVERSE: u32 = 204
-pub const OP_BIT_COUNT: u32 = 205
-pub const OP_CONTROL_BARRIER: u32 = 224
-pub const OP_MEMORY_BARRIER: u32 = 225
-pub const OP_ATOMIC_LOAD: u32 = 227
-pub const OP_ATOMIC_STORE: u32 = 228
-pub const OP_ATOMIC_EXCHANGE: u32 = 229
-pub const OP_ATOMIC_COMPARE_EXCHANGE: u32 = 230
-pub const OP_ATOMIC_I_ADD: u32 = 234
-pub const OP_ATOMIC_AND: u32 = 240
-pub const OP_ATOMIC_OR: u32 = 241
-pub const OP_ATOMIC_XOR: u32 = 242
-pub const OP_PHI: u32 = 245
-pub const OP_LOOP_MERGE: u32 = 246
-pub const OP_SELECTION_MERGE: u32 = 247
-pub const OP_LABEL: u32 = 248
-pub const OP_BRANCH: u32 = 249
-pub const OP_BRANCH_CONDITIONAL: u32 = 250
-pub const OP_SWITCH: u32 = 251
-pub const OP_KILL: u32 = 252
-pub const OP_RETURN: u32 = 253
-pub const OP_UNREACHABLE: u32 = 255
-pub const OP_CONVERT_U_TO_PTR: u32 = 120
-pub const OP_FMA_KHR: u32 = 4427
-pub const OP_TYPE_COOPERATIVE_MATRIX_KHR: u32 = 4456
-
-// --- SPIR-V Capabilities ---
-pub const CAP_SHADER: u32 = 1
-pub const CAP_GEOMETRY: u32 = 2
-pub const CAP_TESSELLATION: u32 = 3
-pub const CAP_IMAGE_QUERY: u32 = 50
-pub const CAP_DERIVATIVE_CONTROL: u32 = 51
-pub const CAP_INT64: u32 = 11
-pub const CAP_INT64_ATOMICS: u32 = 12
-pub const CAP_FLOAT16: u32 = 9
-pub const CAP_INT16: u32 = 22
-pub const CAP_INT8: u32 = 39
-pub const CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT: u32 = 55
-pub const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56
-pub const CAP_STORAGE_BUFFER_16BIT_ACCESS: u32 = 4433
-pub const CAP_STORAGE_BUFFER_8BIT_ACCESS: u32 = 4448
-pub const CAP_DRAW_PARAMETERS: u32 = 4427
-pub const CAP_GROUP_NON_UNIFORM: u32 = 61
-pub const CAP_GROUP_NON_UNIFORM_VOTE: u32 = 62
-pub const CAP_GROUP_NON_UNIFORM_ARITHMETIC: u32 = 63
-pub const CAP_GROUP_NON_UNIFORM_BALLOT: u32 = 64
-pub const CAP_GROUP_NON_UNIFORM_SHUFFLE: u32 = 65
-pub const CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE: u32 = 66
-pub const CAP_GROUP_NON_UNIFORM_CLUSTERED: u32 = 67
-pub const CAP_GROUP_NON_UNIFORM_QUAD: u32 = 68
-pub const CAP_SAMPLE_RATE_SHADING: u32 = 35
-pub const CAP_SAMPLED_1D: u32 = 43
-pub const CAP_IMAGE_1D: u32 = 44
-pub const CAP_SAMPLED_CUBE_ARRAY: u32 = 45
-pub const CAP_SAMPLED_BUFFER: u32 = 46
-pub const CAP_IMAGE_BUFFER: u32 = 47
-pub const CAP_VULKAN_MEMORY_MODEL: u32 = 5345
-pub const CAP_VULKAN_MEMORY_MODEL_DEVICE_SCOPE: u32 = 5346
-pub const CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347
-pub const CAP_RUNTIME_DESCRIPTOR_ARRAY: u32 = 5302
-pub const CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING: u32 = 5304
-pub const CAP_STORAGE_IMAGE_ARRAY_NON_UNIFORM_INDEXING: u32 = 5306
-pub const CAP_DENORM_PRESERVE: u32 = 4464
-pub const CAP_DENORM_FLUSH_TO_ZERO: u32 = 4465
-pub const CAP_FMA_KHR: u32 = 4428
-pub const CAP_COOPERATIVE_MATRIX_KHR: u32 = 6022
-pub const CAP_MESH_SHADING_EXT: u32 = 5283
-pub const CAP_FRAGMENT_SHADING_RATE_KHR: u32 = 4422
-
-// --- SPIR-V Execution Models ---
-pub const EXEC_MODEL_VERTEX: u32 = 0
-pub const EXEC_MODEL_TESS_CONTROL: u32 = 1
-pub const EXEC_MODEL_TESS_EVAL: u32 = 2
-pub const EXEC_MODEL_GEOMETRY: u32 = 3
-pub const EXEC_MODEL_FRAGMENT: u32 = 4
-pub const EXEC_MODEL_GL_COMPUTE: u32 = 5
-pub const EXEC_MODEL_TASK_EXT: u32 = 5364
-pub const EXEC_MODEL_MESH_EXT: u32 = 5365
-
-// --- SPIR-V Execution Modes ---
-pub const EXEC_MODE_ORIGIN_UPPER_LEFT: u32 = 7
-pub const EXEC_MODE_EARLY_FRAGMENT_TESTS: u32 = 9
-pub const EXEC_MODE_DEPTH_REPLACING: u32 = 12
-pub const EXEC_MODE_LOCAL_SIZE: u32 = 17
-pub const EXEC_MODE_OUTPUT_POINTS: u32 = 26
-pub const EXEC_MODE_OUTPUT_LINES_EXT: u32 = 5269
-pub const EXEC_MODE_OUTPUT_TRIANGLES_EXT: u32 = 5298
-pub const EXEC_MODE_DENORM_PRESERVE: u32 = 4459
-pub const EXEC_MODE_DENORM_FLUSH_TO_ZERO: u32 = 4460
-pub const EXEC_MODE_ROUNDING_MODE_RTE: u32 = 4462
-
-// --- SPIR-V Dim ---
-pub const DIM_1D: u32 = 0
-pub const DIM_2D: u32 = 1
-pub const DIM_3D: u32 = 2
-pub const DIM_CUBE: u32 = 3
-pub const DIM_BUFFER: u32 = 5
-
-// --- SPIR-V Function Control ---
-pub const FN_CONTROL_NONE: u32 = 0
-pub const FN_CONTROL_DONT_INLINE: u32 = 2
-
-// --- SPIR-V Scopes & Group Ops ---
-pub const SCOPE_DEVICE: u32 = 1
-pub const SCOPE_WORKGROUP: u32 = 2
-pub const SCOPE_SUBGROUP: u32 = 3
-pub const GROUP_OP_REDUCE: u32 = 0
-
-// --- GLSL.std.450 Extended Instruction IDs ---
-pub const GLSL_ROUND_EVEN: u32 = 2
-pub const GLSL_TRUNC: u32 = 3
-pub const GLSL_FABS: u32 = 4
-pub const GLSL_FLOOR: u32 = 8
-pub const GLSL_CEIL: u32 = 9
-pub const GLSL_SIN: u32 = 13
-pub const GLSL_COS: u32 = 14
-pub const GLSL_EXP2: u32 = 28
-pub const GLSL_LOG2: u32 = 29
-pub const GLSL_SQRT: u32 = 31
-pub const GLSL_INVERSE_SQRT: u32 = 32
-pub const GLSL_FMIN: u32 = 37
-pub const GLSL_UMIN: u32 = 38
-pub const GLSL_SMIN: u32 = 39
-pub const GLSL_FMAX: u32 = 40
-pub const GLSL_UMAX: u32 = 41
-pub const GLSL_SMAX: u32 = 42
-pub const GLSL_FMA: u32 = 50
-pub const GLSL_PACK_HALF_2X16: u32 = 58
-pub const GLSL_UNPACK_HALF_2X16: u32 = 62
-pub const GLSL_FIND_S_MSB: u32 = 74
-pub const GLSL_FIND_U_MSB: u32 = 75
-pub const GLSL_NMIN: u32 = 79
-pub const GLSL_NMAX: u32 = 80
-
-// --- SPIR-V Storage Classes ---
-pub const STORAGE_UNIFORM_CONSTANT: u32 = 0
-pub const STORAGE_INPUT: u32 = 1
-pub const STORAGE_UNIFORM: u32 = 2
-pub const STORAGE_OUTPUT: u32 = 3
-pub const STORAGE_WORKGROUP: u32 = 4
-pub const STORAGE_PRIVATE: u32 = 6
-pub const STORAGE_FUNCTION: u32 = 7
-pub const STORAGE_PUSH_CONSTANT: u32 = 9
-pub const STORAGE_IMAGE: u32 = 11
-pub const STORAGE_STORAGE_BUFFER: u32 = 12
-pub const STORAGE_PHYSICAL_STORAGE_BUFFER: u32 = 5349
-
-// --- SPIR-V Decorations ---
-pub const DEC_BLOCK: u32 = 2
-pub const DEC_ARRAY_STRIDE: u32 = 6
-pub const DEC_INVARIANT: u32 = 18
-pub const DEC_BUILTIN: u32 = 11
-pub const DEC_FLAT: u32 = 14
-pub const DEC_CENTROID: u32 = 16
-pub const DEC_NON_WRITABLE: u32 = 24
-pub const DEC_LOCATION: u32 = 30
-pub const DEC_COMPONENT: u32 = 31
-pub const DEC_BINDING: u32 = 33
-pub const DEC_DESCRIPTOR_SET: u32 = 34
-pub const DEC_OFFSET: u32 = 35
-pub const DEC_NO_CONTRACTION: u32 = 42
-pub const DEC_SPEC_ID: u32 = 1
-pub const DEC_NON_UNIFORM: u32 = 5300
-pub const DEC_PER_PRIMITIVE_EXT: u32 = 5271
-
-// --- SPIR-V BuiltIns ---
-pub const BUILTIN_POSITION: u32 = 0
-pub const BUILTIN_POINT_SIZE: u32 = 1
-pub const BUILTIN_PRIMITIVE_ID: u32 = 7
-pub const BUILTIN_FRAG_COORD: u32 = 15
-pub const BUILTIN_POINT_COORD: u32 = 16
-pub const BUILTIN_FRONT_FACING: u32 = 17
-pub const BUILTIN_SAMPLE_MASK: u32 = 20
-pub const BUILTIN_FRAG_DEPTH: u32 = 22
-pub const BUILTIN_HELPER_INVOCATION: u32 = 23
-pub const BUILTIN_NUM_WORKGROUPS: u32 = 24
-pub const BUILTIN_WORKGROUP_ID: u32 = 26
-pub const BUILTIN_LOCAL_INVOCATION_ID: u32 = 27
-pub const BUILTIN_GLOBAL_INVOCATION_ID: u32 = 28
-pub const BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID: u32 = 41
-pub const BUILTIN_VERTEX_INDEX: u32 = 42
-pub const BUILTIN_INSTANCE_INDEX: u32 = 43
-pub const BUILTIN_BASE_INSTANCE: u32 = 4425
-pub const BUILTIN_PRIMITIVE_SHADING_RATE_KHR: u32 = 4432
-pub const BUILTIN_SHADING_RATE_KHR: u32 = 4444
-
-// --- Addressing / Memory models ---
-pub const ADDR_LOGICAL: u32 = 0
-pub const ADDR_PHYSICAL_STORAGE_BUFFER_64: u32 = 5348
-pub const MEM_GLSL450: u32 = 1
-pub const MEM_VULKAN: u32 = 3
-
-// --- Memory Access Bits ---
-pub const MEM_ACCESS_ALIGNED: u32 = 0x2
-pub const MEM_ACCESS_MAKE_AVAILABLE: u32 = 0x8
-pub const MEM_ACCESS_MAKE_VISIBLE: u32 = 0x10
-pub const MEM_ACCESS_NON_PRIVATE: u32 = 0x20
-
-// --- Emitted Reflection ---
+const SPIRV_MAGIC: u32 = 0x0723_0203
+const SPIRV_VERSION: u32 = 0x0001_0400
+const GLSL_FMA: u32 = 50
+const ACCESS_ALIGNED: u32 = 0x2
+const ACCESS_MAKE_AVAILABLE: u32 = 0x8
+const ACCESS_MAKE_VISIBLE: u32 = 0x10
+const ACCESS_NON_PRIVATE: u32 = 0x20
 
 pub struct ReflectedInterface {
     pub inputs: Vec<Io>
@@ -550,6 +194,8 @@ priv fn Reflection.finish(r: Reflection) -> ReflectedInterface fails { Error } {
             }
         }
     }
+    sort_io(mut inputs)
+    sort_io(mut outputs)
     ReflectedInterface {
         inputs: inputs
         outputs: outputs
@@ -563,8 +209,15 @@ priv fn Reflection.finish(r: Reflection) -> ReflectedInterface fails { Error } {
     }
 }
 
-/// Packed SPIR-V 1.4 module builder with stable section order and type/constant interning.
-pub struct SpirvModule {
+priv fn sort_io(mut values: Vec<Io>) {
+    values.sort_by { a, b =>
+        if a.location != b.location { a.location.cmp(b.location) } else { a.component.cmp(b.component) }
+    }
+}
+
+/// One module under construction. Instructions are encoded straight into packed
+/// sections; result IDs are allocated after their operands.
+struct Module {
     next: u32
     capabilities: Vec<u32>
     extensions: Vec<u32>
@@ -573,24 +226,22 @@ pub struct SpirvModule {
     annotations: Vec<u32>
     types: Vec<u32>
     code: Vec<u32>
-    type_ids: Map<str, u32>
+    type_ids: Map<Vec<u32>, u32>
     constant_ids: Map<(u32, u64, bool), u32>
     word_constants: Map<u32, (u32, u32)>
-    spec_ids: Map<u32, (u32, u32, u32)>
-    cap_seen: Set<u32>
-    ext_seen: Set<str>
-    dec_seen: Set<str>
+    specialization_ids: Map<u32, (u32, u32, u32)>
+    decorated: Set<Vec<u32>>
     fma_features: FmaFeatures
     fma_declared: bool
+    reflection: Reflection
     preserve_contraction: Option<bool>
-    no_contraction_candidates: Vec<u32>
+    contraction_candidates: Vec<u32>
     current_block: u32
     has_discard: bool
-    reflection: Reflection
 }
 
-pub fn SpirvModule.new() -> SpirvModule {
-    SpirvModule {
+fn Module.new() -> Module {
+    Module {
         next: 1
         capabilities: []
         extensions: []
@@ -602,98 +253,71 @@ pub fn SpirvModule.new() -> SpirvModule {
         type_ids: Map.new()
         constant_ids: Map.new()
         word_constants: Map.new()
-        spec_ids: Map.new()
-        cap_seen: Set.new()
-        ext_seen: Set.new()
-        dec_seen: Set.new()
+        specialization_ids: Map.new()
+        decorated: Set.new()
         fma_features: FmaFeatures.none()
         fma_declared: false
+        reflection: Reflection.new()
         preserve_contraction: .None
-        no_contraction_candidates: []
+        contraction_candidates: []
         current_block: 0
         has_discard: false
-        reflection: Reflection.new()
     }
 }
 
-priv fn push_inst(mut sec: Vec<u32>, opcode: u32, ops: [u32]) {
-    let wc = (1 + ops.len()).to_u32()
-    sec.push((wc << 16) | (opcode & 0xffff))
-    for w in ops {
-        sec.push(w)
+priv fn put(mut section: Vec<u32>, opcode: u32, head: [u32], tail: [u32]) {
+    section.push(((1 + head.len() + tail.len()).to_u32() << 16) | opcode)
+    for word in head {
+        section.push(word)
+    }
+    for word in tail {
+        section.push(word)
     }
 }
 
-priv fn encode_str_words(s: str) -> Vec<u32> {
-    let bytes = std.bytes.of_str(s)
-    let total = bytes.len() + 1
-    let words = (total + 3) / 4
-    let out = Vec.with_capacity<u32>(words)
-    for wi in 0..words {
-        let base = wi * 4
-        let b0: u32 = if base < bytes.len() { bytes[base].to_u32() } else { 0 }
-        let b1: u32 = if base + 1 < bytes.len() { bytes[base + 1].to_u32() } else { 0 }
-        let b2: u32 = if base + 2 < bytes.len() { bytes[base + 2].to_u32() } else { 0 }
-        let b3: u32 = if base + 3 < bytes.len() { bytes[base + 3].to_u32() } else { 0 }
-        out.push(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+/// A nul-terminated literal string in little-endian words.
+priv fn literal_string(text: str) -> Vec<u32> {
+    let out = Vec.filled<u32>(text.len() / 4 + 1, 0)
+    for i in 0..text.len() {
+        out[i / 4] |= text.byte(i).to_u32() << ((i % 4) * 8).to_u32()
     }
     out
 }
 
-priv fn key_of(op: u32, ops: [u32]) -> str {
-    let s = ""
-    std.text.push_u64(mut s, op.to_u64())
-    for x in ops {
-        s.push(":")
-        std.text.push_u64(mut s, x.to_u64())
-    }
-    s
-}
-
-pub fn SpirvModule.id(mut m: SpirvModule) -> u32 {
+fn Module.id(mut m: Module) -> u32 {
     let id = m.next
     m.next += 1
     id
 }
 
-pub fn SpirvModule.enable_fma(mut m: SpirvModule, features: FmaFeatures) {
+fn Module.enable_fma(mut m: Module, features: FmaFeatures) {
     m.fma_features = features
 }
 
-pub fn SpirvModule.capability(mut m: SpirvModule, cap: u32) {
-    if m.cap_seen.insert(cap) {
-        if cap == CAP_COOPERATIVE_MATRIX_KHR { m.reflection.cooperative_matrix = true }
-        if cap == CAP_VULKAN_MEMORY_MODEL { m.reflection.vulkan_memory_model = true }
-        if cap == CAP_DENORM_PRESERVE { m.reflection.preserved_float16 = true }
-        if cap == CAP_DENORM_FLUSH_TO_ZERO { m.reflection.denorm_flush_32 = true }
-        push_inst(mut m.capabilities, OP_CAPABILITY, [cap])
+// --- Preamble ---
+
+fn Module.capability(mut m: Module, capability: u32) {
+    match capability {
+        CAP_COOPERATIVE_MATRIX_KHR => m.reflection.cooperative_matrix = true
+        CAP_VULKAN_MEMORY_MODEL => m.reflection.vulkan_memory_model = true
+        CAP_DENORM_PRESERVE => m.reflection.preserved_float16 = true
+        CAP_DENORM_FLUSH_TO_ZERO => m.reflection.denorm_flush_32 = true
+        _ => {}
     }
+    put(mut m.capabilities, OP_CAPABILITY, [capability], [])
 }
 
-pub fn SpirvModule.extension(mut m: SpirvModule, name: str) {
-    if m.ext_seen.insert(name.clone()) {
-        let words = encode_str_words(name)
-        push_inst(mut m.extensions, OP_EXTENSION, words.view_of())
-    }
+fn Module.extension(mut m: Module, name: str) {
+    put(mut m.extensions, OP_EXTENSION, literal_string(name), [])
 }
 
-pub fn SpirvModule.import_glsl(mut m: SpirvModule) -> u32 {
+fn Module.import_glsl(mut m: Module) -> u32 {
     let id = m.id()
-    let sw = encode_str_words("GLSL.std.450")
-    let ops = Vec.with_capacity<u32>(1 + sw.len())
-    ops.push(id)
-    for w in sw {
-        ops.push(w)
-    }
-    push_inst(mut m.imports, OP_EXT_INST_IMPORT, ops.view_of())
+    put(mut m.imports, OP_EXT_INST_IMPORT, [id], literal_string("GLSL.std.450"))
     id
 }
 
-pub fn SpirvModule.memory_model(mut m: SpirvModule, addressing: u32, model: u32) {
-    push_inst(mut m.imports, OP_MEMORY_MODEL, [addressing, model])
-}
-
-pub fn SpirvModule.physical_memory_model(mut m: SpirvModule, vulkan: bool) {
+fn Module.physical_memory_model(mut m: Module, vulkan: bool) {
     m.capability(CAP_INT64)
     m.capability(CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES)
     m.extension("SPV_KHR_physical_storage_buffer")
@@ -702,474 +326,410 @@ pub fn SpirvModule.physical_memory_model(mut m: SpirvModule, vulkan: bool) {
         m.capability(CAP_VULKAN_MEMORY_MODEL)
         m.capability(CAP_VULKAN_MEMORY_MODEL_DEVICE_SCOPE)
     }
-    m.memory_model(ADDR_PHYSICAL_STORAGE_BUFFER_64, if vulkan { MEM_VULKAN } else { MEM_GLSL450 })
+    let model = if vulkan { MEMORY_VULKAN } else { MEMORY_GLSL450 }
+    put(mut m.imports, OP_MEMORY_MODEL, [ADDRESSING_PHYSICAL_STORAGE_BUFFER64, model], [])
 }
 
-pub fn SpirvModule.entry_point(mut m: SpirvModule, exec_model: u32, func_id: u32, iface: [u32]) {
-    let preserve = exec_model != EXEC_MODEL_FRAGMENT
-        && exec_model != EXEC_MODEL_GL_COMPUTE
-        && exec_model != EXEC_MODEL_TASK_EXT
+fn Module.entry_point(mut m: Module, model: u32, function: u32, variables: [u32]) {
+    // Keep NoContraction on geometry-producing stages for invariant clip-position
+    // math; drop it on Fragment/Compute/Task so the driver may fuse.
+    let preserve = model != MODEL_FRAGMENT && model != MODEL_GL_COMPUTE && model != MODEL_TASK_EXT
     m.preserve_contraction = .Some(preserve)
+    let candidates = std.mem.take(mut m.contraction_candidates)
     if preserve {
-        let cands = std.mem.take(mut m.no_contraction_candidates)
-        for cid in cands {
-            m.decorate(cid, DEC_NO_CONTRACTION, [])
+        for id in candidates {
+            m.decorate(id, DEC_NO_CONTRACTION, [])
         }
-    } else {
-        m.no_contraction_candidates.clear()
     }
-    let name_words = encode_str_words("main")
-    let ops = Vec.with_capacity<u32>(2 + name_words.len() + iface.len())
-    ops.push(exec_model)
-    ops.push(func_id)
-    for w in name_words {
-        ops.push(w)
+    let head = [model, function]
+    let name = literal_string("main")
+    for word in variables {
+        name.push(word)
     }
-    for v in iface {
-        ops.push(v)
-    }
-    push_inst(mut m.entry, OP_ENTRY_POINT, ops.view_of())
+    put(mut m.entry, OP_ENTRY_POINT, head, name)
 }
 
-pub fn SpirvModule.execution_mode(mut m: SpirvModule, func_id: u32, mode: u32, extra: [u32]) {
+fn Module.execution_mode(mut m: Module, function: u32, mode: u32, operands: [u32]) {
     if m.reflection.mesh_output.is_none() {
-        if mode == EXEC_MODE_OUTPUT_POINTS { m.reflection.mesh_output = .Some(.Points) }
-        else if mode == EXEC_MODE_OUTPUT_LINES_EXT { m.reflection.mesh_output = .Some(.Lines) }
-        else if mode == EXEC_MODE_OUTPUT_TRIANGLES_EXT { m.reflection.mesh_output = .Some(.Triangles) }
-    }
-    let ops = Vec.with_capacity<u32>(2 + extra.len())
-    ops.push(func_id)
-    ops.push(mode)
-    for w in extra {
-        ops.push(w)
-    }
-    push_inst(mut m.entry, OP_EXECUTION_MODE, ops.view_of())
-}
-
-pub fn SpirvModule.decorate(mut m: SpirvModule, target: u32, dec: u32, extra: [u32]) {
-    let ops = Vec.with_capacity<u32>(2 + extra.len())
-    ops.push(target)
-    ops.push(dec)
-    for w in extra {
-        ops.push(w)
-    }
-    let k = key_of(OP_DECORATE, ops.view_of())
-    if m.dec_seen.insert(move k) {
-        let d = m.reflection.decorations.get_cloned(target) ?? VarDecor.empty()
-        if dec == DEC_LOCATION && extra.len() >= 1 {
-            d.has_location = true
-            d.location = extra[0]
-            m.reflection.decorations.insert(target, d)
-        } else if dec == DEC_COMPONENT && extra.len() >= 1 {
-            d.component = extra[0]
-            m.reflection.decorations.insert(target, d)
-        } else if dec == DEC_BUILTIN && extra.len() >= 1 {
-            d.has_builtin = true
-            d.builtin = extra[0]
-            m.reflection.decorations.insert(target, d)
-        } else if dec == DEC_FLAT {
-            d.flat = true
-            m.reflection.decorations.insert(target, d)
-        } else if dec == DEC_PER_PRIMITIVE_EXT {
-            d.per_primitive = true
-            m.reflection.decorations.insert(target, d)
+        m.reflection.mesh_output = match mode {
+            MODE_OUTPUT_POINTS => .Some(.Points)
+            MODE_OUTPUT_LINES_EXT => .Some(.Lines)
+            MODE_OUTPUT_TRIANGLES_EXT => .Some(.Triangles)
+            _ => .None
         }
-        push_inst(mut m.annotations, OP_DECORATE, ops.view_of())
+    }
+    put(mut m.entry, OP_EXECUTION_MODE, [function, mode], operands)
+}
+
+priv fn Module.first_decoration(mut m: Module, head: [u32], operands: [u32]) -> bool {
+    let key = Vec.with_capacity<u32>(head.len() + operands.len())
+    for word in head {
+        key.push(word)
+    }
+    for word in operands {
+        key.push(word)
+    }
+    m.decorated.insert(move key)
+}
+
+fn Module.decorate(mut m: Module, target: u32, decoration: u32, operands: [u32]) {
+    // A leading zero separates plain from member decorations; no ID is zero.
+    if !m.first_decoration([0, target, decoration], operands) {
+        return
+    }
+    let relevant = decoration == DEC_LOCATION || decoration == DEC_COMPONENT || decoration == DEC_BUILT_IN
+        || decoration == DEC_FLAT || decoration == DEC_PER_PRIMITIVE_EXT
+    if relevant {
+        let held = m.reflection.decorations.lookup(target) ?? VarDecor.empty()
+        if decoration == DEC_LOCATION {
+            held.has_location = true
+            held.location = operands[0]
+        } else if decoration == DEC_COMPONENT {
+            held.component = operands[0]
+        } else if decoration == DEC_BUILT_IN {
+            held.has_builtin = true
+            held.builtin = operands[0]
+        } else if decoration == DEC_FLAT {
+            held.flat = true
+        } else {
+            held.per_primitive = true
+        }
+        m.reflection.decorations.insert(target, held)
+    }
+    put(mut m.annotations, OP_DECORATE, [target, decoration], operands)
+}
+
+fn Module.member_decorate(mut m: Module, structure: u32, member: u32, decoration: u32, operands: [u32]) {
+    if m.first_decoration([structure, member, decoration], operands) {
+        put(mut m.annotations, OP_MEMBER_DECORATE, [structure, member, decoration], operands)
     }
 }
 
-pub fn SpirvModule.member_decorate(mut m: SpirvModule, struct_ty: u32, member: u32, dec: u32, extra: [u32]) {
-    let ops = Vec.with_capacity<u32>(3 + extra.len())
-    ops.push(struct_ty)
-    ops.push(member)
-    ops.push(dec)
-    for w in extra {
-        ops.push(w)
-    }
-    let k = key_of(OP_MEMBER_DECORATE, ops.view_of())
-    if m.dec_seen.insert(move k) {
-        push_inst(mut m.annotations, OP_MEMBER_DECORATE, ops.view_of())
-    }
-}
+// --- Types and constants ---
 
-priv fn SpirvModule.intern_type(mut m: SpirvModule, op: u32, ops: [u32], shape: Option<TypeShape>) -> u32 {
-    let k = key_of(op, ops)
-    if m.type_ids.get_cloned(k) is .Some(existing) {
-        return existing
+priv fn Module.intern(mut m: Module, opcode: u32, operands: [u32], shape: Option<TypeShape>) -> u32 {
+    let key = Vec.with_capacity<u32>(1 + operands.len())
+    key.push(opcode)
+    for word in operands {
+        key.push(word)
+    }
+    if m.type_ids.lookup(key) is .Some(id) {
+        return id
     }
     let id = m.id()
-    if shape is .Some(sh) {
-        m.reflection.define(id, sh)
+    if shape is .Some(known) {
+        m.reflection.define(id, known)
     }
-    let full = Vec.with_capacity<u32>(1 + ops.len())
-    full.push(id)
-    for w in ops {
-        full.push(w)
-    }
-    push_inst(mut m.types, op, full.view_of())
-    m.type_ids.insert(move k, id)
+    put(mut m.types, opcode, [id], operands)
+    m.type_ids.insert(move key, id)
     id
 }
 
-pub fn SpirvModule.type_void(mut m: SpirvModule) -> u32 { m.intern_type(OP_TYPE_VOID, [], .None) }
-pub fn SpirvModule.type_bool(mut m: SpirvModule) -> u32 { m.intern_type(OP_TYPE_BOOL, [], .None) }
-
-pub fn SpirvModule.type_int(mut m: SpirvModule, width: u32, signed: u32) -> u32 {
-    let sc: Scalar = if signed == 0 { .Uint } else { .Sint }
-    m.intern_type(OP_TYPE_INT, [width, signed], .Some(.Scalar { scalar: sc, width }))
+fn Module.type_void(mut m: Module) -> u32 {
+    m.intern(OP_TYPE_VOID, [], .None)
 }
 
-pub fn SpirvModule.type_float(mut m: SpirvModule, width: u32) -> u32 {
-    m.intern_type(OP_TYPE_FLOAT, [width], .Some(.Scalar { scalar: .Float, width }))
+fn Module.type_bool(mut m: Module) -> u32 {
+    m.intern(OP_TYPE_BOOL, [], .None)
 }
 
-pub fn SpirvModule.type_vector(mut m: SpirvModule, elem: u32, count: u32) -> u32 {
-    m.intern_type(OP_TYPE_VECTOR, [elem, count], .Some(.Vector { element: elem, count }))
+fn Module.type_int(mut m: Module, width: u32, signed: u32) -> u32 {
+    let scalar: Scalar = if signed == 0 { .Uint } else { .Sint }
+    m.intern(OP_TYPE_INT, [width, signed], .Some(.Scalar { scalar, width }))
 }
 
-pub fn SpirvModule.type_pointer(mut m: SpirvModule, storage: u32, pointee: u32) -> u32 {
-    m.intern_type(OP_TYPE_POINTER, [storage, pointee], .Some(.Element { element: pointee }))
+fn Module.type_float(mut m: Module, width: u32) -> u32 {
+    m.intern(OP_TYPE_FLOAT, [width], .Some(.Scalar { scalar: .Float, width }))
 }
 
-pub fn SpirvModule.type_array(mut m: SpirvModule, elem: u32, len_const: u32) -> u32 {
-    m.intern_type(OP_TYPE_ARRAY, [elem, len_const], .Some(.Element { element: elem }))
+fn Module.type_vector(mut m: Module, element: u32, count: u32) -> u32 {
+    m.intern(OP_TYPE_VECTOR, [element, count], .Some(.Vector { element, count }))
 }
 
-pub fn SpirvModule.type_runtime_array(mut m: SpirvModule, elem: u32) -> u32 {
-    m.intern_type(OP_TYPE_RUNTIME_ARRAY, [elem], .Some(.Element { element: elem }))
+/// `operands`: component type, scope, rows, columns and use.
+fn Module.type_cooperative_matrix(mut m: Module, operands: [u32; 5]) -> u32 {
+    m.intern(OP_TYPE_COOPERATIVE_MATRIX_KHR, operands, .None)
 }
 
-pub fn SpirvModule.type_struct(mut m: SpirvModule, members: [u32]) -> u32 {
-    m.intern_type(OP_TYPE_STRUCT, members, .None)
+fn Module.type_pointer(mut m: Module, storage: u32, ty: u32) -> u32 {
+    m.intern(OP_TYPE_POINTER, [storage, ty], .Some(.Element { element: ty }))
 }
 
-pub fn SpirvModule.type_function(mut m: SpirvModule, ret: u32, params: [u32]) -> u32 {
-    let ops = Vec.with_capacity<u32>(1 + params.len())
-    ops.push(ret)
-    for p in params {
-        ops.push(p)
+fn Module.type_struct(mut m: Module, members: [u32]) -> u32 {
+    m.intern(OP_TYPE_STRUCT, members, .None)
+}
+
+/// Access decorations distinguish this type from an otherwise identical mutable
+/// aggregate, so it is not interned by its member types.
+fn Module.type_readonly_physical_block(mut m: Module, member: u32) -> u32 {
+    let structure = m.id()
+    put(mut m.types, OP_TYPE_STRUCT, [structure, member], [])
+    m.decorate(structure, DEC_BLOCK, [])
+    m.member_decorate(structure, 0, DEC_OFFSET, [0])
+    m.member_decorate(structure, 0, DEC_NON_WRITABLE, [])
+    m.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, structure)
+}
+
+fn Module.type_function(mut m: Module, result: u32, parameters: [u32]) -> u32 {
+    let operands = Vec.with_capacity<u32>(1 + parameters.len())
+    operands.push(result)
+    for word in parameters {
+        operands.push(word)
     }
-    m.intern_type(OP_TYPE_FUNCTION, ops.view_of(), .None)
+    m.intern(OP_TYPE_FUNCTION, operands, .None)
 }
 
-pub fn SpirvModule.type_image(
-    mut m: SpirvModule,
-    scalar: u32,
-    dim: u32,
-    depth: u32,
-    arrayed: u32,
-    ms: u32,
-    sampled: u32,
-    format: u32
-) -> u32 {
-    m.intern_type(OP_TYPE_IMAGE, [scalar, dim, depth, arrayed, ms, sampled, format], .None)
+fn Module.type_runtime_array(mut m: Module, element: u32) -> u32 {
+    m.intern(OP_TYPE_RUNTIME_ARRAY, [element], .Some(.Element { element }))
 }
 
-pub fn SpirvModule.type_sampler(mut m: SpirvModule) -> u32 {
-    m.intern_type(OP_TYPE_SAMPLER, [], .None)
+fn Module.type_array(mut m: Module, element: u32, length: u32) -> u32 {
+    m.intern(OP_TYPE_ARRAY, [element, length], .Some(.Element { element }))
 }
 
-pub fn SpirvModule.type_sampled_image(mut m: SpirvModule, img_ty: u32) -> u32 {
-    m.intern_type(OP_TYPE_SAMPLED_IMAGE, [img_ty], .None)
+/// `operands`: sampled type, dim, depth, arrayed, multisampled, sampled (1) or
+/// storage (2), and format.
+fn Module.type_image(mut m: Module, operands: [u32; 7]) -> u32 {
+    m.intern(OP_TYPE_IMAGE, operands, .None)
 }
 
-pub fn SpirvModule.constant_u32(mut m: SpirvModule, ty: u32, bits: u32) -> u32 {
+fn Module.type_sampler(mut m: Module) -> u32 {
+    m.intern(OP_TYPE_SAMPLER, [], .None)
+}
+
+fn Module.type_sampled_image(mut m: Module, image: u32) -> u32 {
+    m.intern(OP_TYPE_SAMPLED_IMAGE, [image], .None)
+}
+
+fn Module.constant(mut m: Module, ty: u32, bits: u32) -> u32 {
     let key = (ty, bits.to_u64(), false)
-    if m.constant_ids.get_cloned(key) is .Some(id) {
+    if m.constant_ids.lookup(key) is .Some(id) {
         return id
     }
     m.reflection.check_literal(ty, false)
     let id = m.id()
-    push_inst(mut m.types, OP_CONSTANT, [ty, id, bits])
+    put(mut m.types, OP_CONSTANT, [ty, id, bits], [])
     m.constant_ids.insert(key, id)
     m.word_constants.insert(id, (ty, bits))
     id
 }
 
-pub fn SpirvModule.constant_u64(mut m: SpirvModule, ty: u32, bits: u64) -> u32 {
+fn Module.constant64(mut m: Module, ty: u32, bits: u64) -> u32 {
     let key = (ty, bits, true)
-    if m.constant_ids.get_cloned(key) is .Some(id) {
+    if m.constant_ids.lookup(key) is .Some(id) {
         return id
     }
     m.reflection.check_literal(ty, true)
     let id = m.id()
-    push_inst(mut m.types, OP_CONSTANT, [ty, id, bits.to_u32(), (bits >> 32).to_u32()])
+    put(mut m.types, OP_CONSTANT, [ty, id, (bits & 0xffff_ffff).to_u32(), (bits >> 32).to_u32()], [])
     m.constant_ids.insert(key, id)
     id
 }
 
-pub fn SpirvModule.spec_constant(mut m: SpirvModule, ty: u32, bits: u32, spec_id: u32) -> u32 {
-    if m.spec_ids.get_cloned(spec_id) is .Some((id, old_ty, old_bits)) {
-        assert old_ty == ty && old_bits == bits
-        return id
-    }
-    m.reflection.check_literal(ty, false)
-    let id = m.id()
-    push_inst(mut m.types, OP_SPEC_CONSTANT, [ty, id, bits])
-    m.decorate(id, DEC_SPEC_ID, [spec_id])
-    m.spec_ids.insert(spec_id, (id, ty, bits))
-    id
-}
-
-pub fn SpirvModule.const_bool(mut m: SpirvModule, bool_ty: u32, val: bool) -> u32 {
-    let id = m.id()
-    push_inst(mut m.types, if val { OP_CONSTANT_TRUE } else { OP_CONSTANT_FALSE }, [bool_ty, id])
-    id
-}
-
-pub fn SpirvModule.variable(mut m: SpirvModule, ptr_ty: u32, storage: u32) -> u32 {
-    let id = m.id()
-    if storage == STORAGE_INPUT || storage == STORAGE_OUTPUT {
-        m.reflection.variables.push((id, ptr_ty, storage))
-    }
-    push_inst(mut m.types, OP_VARIABLE, [ptr_ty, id, storage])
-    id
-}
-
-pub fn SpirvModule.function_begin(mut m: SpirvModule, id: u32, ret_ty: u32, fn_ty: u32) {
-    push_inst(mut m.code, OP_FUNCTION, [ret_ty, id, FN_CONTROL_NONE, fn_ty])
-}
-
-pub fn SpirvModule.function_control(mut m: SpirvModule, id: u32, ret_ty: u32, fn_ty: u32, ctrl: u32) {
-    push_inst(mut m.code, OP_FUNCTION, [ret_ty, id, ctrl, fn_ty])
-}
-
-pub fn SpirvModule.parameter(mut m: SpirvModule, ty: u32) -> u32 {
-    let id = m.id()
-    push_inst(mut m.code, OP_FUNCTION_PARAMETER, [ty, id])
-    id
-}
-
-pub fn SpirvModule.call(mut m: SpirvModule, ret_ty: u32, func_id: u32, args: [u32]) -> u32 {
-    let ops = Vec.with_capacity<u32>(1 + args.len())
-    ops.push(func_id)
-    for a in args {
-        ops.push(a)
-    }
-    m.emit_result(OP_FUNCTION_CALL, ret_ty, ops.view_of())
-}
-
-pub fn SpirvModule.return_value(mut m: SpirvModule, val: u32) {
-    m.emit_void(OP_RETURN_VALUE, [val])
-}
-
-pub fn SpirvModule.unreachable(mut m: SpirvModule) {
-    m.emit_void(OP_UNREACHABLE, [])
-}
-
-pub fn SpirvModule.current_block(m: SpirvModule) -> u32 {
-    m.current_block
-}
-
-pub fn SpirvModule.has_discard(m: SpirvModule) -> bool {
-    m.has_discard
-}
-
-pub fn SpirvModule.word_literal(m: SpirvModule, ty: u32, id: u32) -> Option<u32> {
-    if m.word_constants.get_cloned(id) is .Some((cty, bits)) {
-        if cty == ty {
-            return .Some(bits)
+/// Exact literal IDs, excluding specialization constants and expressions.
+fn Module.word_literal(m: Module, ty: u32, id: u32) -> Option<u32> {
+    if m.word_constants.lookup(id) is .Some((actual, value)) {
+        if actual == ty {
+            return .Some(value)
         }
     }
     .None
 }
 
-pub fn SpirvModule.ext(mut m: SpirvModule, res_ty: u32, set_id: u32, inst_id: u32, args: [u32]) -> u32 {
-    if inst_id == GLSL_FMA {
-        if m.reflection.types.get_cloned(res_ty) is .Some(dt) {
-            if dt.fma is .Some(req) {
-                if m.fma_features.contains(req) {
-                    if !m.fma_declared {
-                        m.fma_declared = true
-                        m.extension("SPV_KHR_fma")
-                        m.capability(CAP_FMA_KHR)
-                    }
-                    m.reflection.shader_fma = m.reflection.shader_fma.union(req)
-                    return m.emit_result(OP_FMA_KHR, res_ty, args)
-                }
-            }
-        }
+fn Module.spec_constant(mut m: Module, ty: u32, bits: u32, spec_id: u32) -> u32 {
+    if m.specialization_ids.lookup(spec_id) is .Some((id, old_ty, old_bits)) {
+        assert ty == old_ty && bits == old_bits
+        return id
     }
-    let ops = Vec.with_capacity<u32>(2 + args.len())
-    ops.push(set_id)
-    ops.push(inst_id)
-    for a in args {
-        ops.push(a)
-    }
-    m.emit_result(OP_EXT_INST, res_ty, ops.view_of())
-}
-
-pub fn SpirvModule.fmul(mut m: SpirvModule, ty: u32, a: u32, b: u32) -> u32 {
-    m.emit_result(OP_F_MUL, ty, [a, b])
-}
-
-pub fn SpirvModule.fneg(mut m: SpirvModule, ty: u32, a: u32) -> u32 {
-    m.emit_result(OP_F_NEGATE, ty, [a])
-}
-
-pub fn SpirvModule.extract(mut m: SpirvModule, res_ty: u32, composite: u32, idx: u32) -> u32 {
-    m.emit_result(OP_COMPOSITE_EXTRACT, res_ty, [composite, idx])
-}
-
-pub fn SpirvModule.construct(mut m: SpirvModule, res_ty: u32, constituents: [u32]) -> u32 {
-    m.emit_result(OP_COMPOSITE_CONSTRUCT, res_ty, constituents)
-}
-
-pub fn SpirvModule.phi(mut m: SpirvModule, res_ty: u32, pairs: [(u32, u32)]) -> u32 {
-    let ops = Vec.with_capacity<u32>(pairs.len() * 2)
-    for pair in pairs {
-        let (v, blk) = pair
-        ops.push(v)
-        ops.push(blk)
-    }
-    m.emit_result(OP_PHI, res_ty, ops.view_of())
-}
-
-pub fn SpirvModule.const_composite(mut m: SpirvModule, ty: u32, parts: [u32]) -> u32 {
+    m.reflection.check_literal(ty, false)
     let id = m.id()
-    let ops = Vec.with_capacity<u32>(2 + parts.len())
-    ops.push(ty)
-    ops.push(id)
-    for p in parts {
-        ops.push(p)
-    }
-    push_inst(mut m.types, OP_CONSTANT_COMPOSITE, ops.view_of())
+    put(mut m.types, OP_SPEC_CONSTANT, [ty, id, bits], [])
+    m.decorate(id, DEC_SPEC_ID, [spec_id])
+    m.specialization_ids.insert(spec_id, (id, ty, bits))
     id
 }
 
-pub fn SpirvModule.function_end(mut m: SpirvModule) {
-    push_inst(mut m.code, OP_FUNCTION_END, [])
+fn Module.const_bool(mut m: Module, ty: u32, value: bool) -> u32 {
+    let id = m.id()
+    put(mut m.types, if value { OP_CONSTANT_TRUE } else { OP_CONSTANT_FALSE }, [ty, id], [])
+    id
 }
 
-pub fn SpirvModule.label(mut m: SpirvModule) -> u32 {
+fn Module.variable(mut m: Module, pointer: u32, storage: u32) -> u32 {
+    let id = m.id()
+    if storage == STORAGE_INPUT || storage == STORAGE_OUTPUT {
+        m.reflection.variables.push((id, pointer, storage))
+    }
+    put(mut m.types, OP_VARIABLE, [pointer, id, storage], [])
+    id
+}
+
+// --- Code ---
+
+/// Emits an instruction with a result.
+fn Module.result(mut m: Module, opcode: u32, ty: u32, operands: [u32]) -> u32 {
+    let id = m.id()
+    put(mut m.code, opcode, [ty, id], operands)
+    match opcode {
+        OP_F_ADD | OP_F_SUB | OP_F_MUL | OP_F_DIV => match m.preserve_contraction {
+            .Some(preserve) => {
+                if preserve {
+                    m.decorate(id, DEC_NO_CONTRACTION, [])
+                }
+            }
+            .None => m.contraction_candidates.push(id)
+        }
+        _ => {}
+    }
+    id
+}
+
+/// Emits an instruction without a result.
+fn Module.void(mut m: Module, opcode: u32, operands: [u32]) {
+    put(mut m.code, opcode, operands, [])
+}
+
+fn Module.function(mut m: Module, id: u32, result: u32, ty: u32, control: u32) {
+    m.void(OP_FUNCTION, [result, id, control, ty])
+}
+
+fn Module.call(mut m: Module, ty: u32, function: u32, arguments: [u32]) -> u32 {
+    let id = m.id()
+    put(mut m.code, OP_FUNCTION_CALL, [ty, id, function], arguments)
+    id
+}
+
+fn Module.label(mut m: Module) -> u32 {
     let id = m.id()
     m.label_id(id)
     id
 }
 
-pub fn SpirvModule.label_id(mut m: SpirvModule, id: u32) {
+fn Module.label_id(mut m: Module, id: u32) {
     m.current_block = id
-    push_inst(mut m.code, OP_LABEL, [id])
+    m.void(OP_LABEL, [id])
 }
 
-pub fn SpirvModule.fn_var(mut m: SpirvModule, ptr_ty: u32) -> u32 {
+fn Module.load(mut m: Module, ty: u32, pointer: u32) -> u32 {
+    m.result(OP_LOAD, ty, [pointer])
+}
+
+fn Module.load_aligned(mut m: Module, ty: u32, pointer: u32, alignment: u32) -> u32 {
+    m.result(OP_LOAD, ty, [pointer, ACCESS_ALIGNED, alignment])
+}
+
+/// Workgroup load under the Vulkan memory model: non-private, visible to `scope`.
+fn Module.load_visible(mut m: Module, ty: u32, pointer: u32, scope: u32) -> u32 {
+    m.result(OP_LOAD, ty, [pointer, ACCESS_NON_PRIVATE | ACCESS_MAKE_VISIBLE, scope])
+}
+
+fn Module.store(mut m: Module, pointer: u32, value: u32) {
+    m.void(OP_STORE, [pointer, value])
+}
+
+fn Module.store_aligned(mut m: Module, pointer: u32, value: u32, alignment: u32) {
+    m.void(OP_STORE, [pointer, value, ACCESS_ALIGNED, alignment])
+}
+
+/// Workgroup store under the Vulkan memory model: non-private, available to `scope`.
+fn Module.store_available(mut m: Module, pointer: u32, value: u32, scope: u32) {
+    m.void(OP_STORE, [pointer, value, ACCESS_NON_PRIVATE | ACCESS_MAKE_AVAILABLE, scope])
+}
+
+fn Module.access_chain(mut m: Module, ty: u32, base: u32, indexes: [u32]) -> u32 {
     let id = m.id()
-    push_inst(mut m.code, OP_VARIABLE, [ptr_ty, id, STORAGE_FUNCTION])
+    put(mut m.code, OP_ACCESS_CHAIN, [ty, id, base], indexes)
     id
 }
 
-pub fn SpirvModule.emit_result(mut m: SpirvModule, op: u32, res_ty: u32, operands: [u32]) -> u32 {
-    let id = m.id()
-    let ops = Vec.with_capacity<u32>(2 + operands.len())
-    ops.push(res_ty)
-    ops.push(id)
-    for x in operands {
-        ops.push(x)
-    }
-    push_inst(mut m.code, op, ops.view_of())
-    let is_fp_contract = op == OP_F_ADD || op == OP_F_SUB || op == OP_F_MUL
-        || op == OP_F_DIV || op == OP_F_REM || op == OP_F_MOD
-        || op == OP_VECTOR_TIMES_SCALAR || op == OP_DOT
-    if is_fp_contract {
-        if m.preserve_contraction is .Some(true) {
-            m.decorate(id, DEC_NO_CONTRACTION, [])
-        } else if m.preserve_contraction.is_none() {
-            m.no_contraction_candidates.push(id)
+fn Module.construct(mut m: Module, ty: u32, parts: [u32]) -> u32 {
+    m.result(OP_COMPOSITE_CONSTRUCT, ty, parts)
+}
+
+fn Module.extract(mut m: Module, ty: u32, composite: u32, index: u32) -> u32 {
+    m.result(OP_COMPOSITE_EXTRACT, ty, [composite, index])
+}
+
+fn Module.select(mut m: Module, ty: u32, condition: u32, yes: u32, no: u32) -> u32 {
+    m.result(OP_SELECT, ty, [condition, yes, no])
+}
+
+fn Module.ext(mut m: Module, ty: u32, set: u32, operation: u32, arguments: [u32]) -> u32 {
+    if operation == GLSL_FMA && m.reflection.types.lookup(ty) is .Some(declared) {
+        if declared.fma is .Some(widths) && m.fma_features.contains(widths) {
+            if !m.fma_declared {
+                m.extension("SPV_KHR_fma")
+                m.capability(CAP_FMAKHR)
+                m.fma_declared = true
+            }
+            let id = m.result(OP_FMA_KHR, ty, arguments)
+            m.reflection.shader_fma = m.reflection.shader_fma.union(widths)
+            return id
         }
     }
+    let id = m.id()
+    put(mut m.code, OP_EXT_INST, [ty, id, set, operation], arguments)
+    if operation == GLSL_FMA {
+        // GLSL Fma needs a consistent precision choice, not automatic fusion.
+        m.decorate(id, DEC_NO_CONTRACTION, [])
+    }
     id
 }
 
-pub fn SpirvModule.emit_void(mut m: SpirvModule, op: u32, operands: [u32]) {
-    push_inst(mut m.code, op, operands)
+fn Module.fn_var(mut m: Module, pointer: u32) -> u32 {
+    m.result(OP_VARIABLE, pointer, [STORAGE_FUNCTION])
 }
 
-pub fn SpirvModule.load(mut m: SpirvModule, ty: u32, ptr: u32) -> u32 {
-    m.emit_result(OP_LOAD, ty, [ptr])
+fn Module.kill(mut m: Module) {
+    m.has_discard = true
+    m.void(OP_KILL, [])
 }
 
-pub fn SpirvModule.load_aligned(mut m: SpirvModule, ty: u32, ptr: u32, align: u32) -> u32 {
-    m.emit_result(OP_LOAD, ty, [ptr, MEM_ACCESS_ALIGNED, align])
+fn Module.branch(mut m: Module, target: u32) {
+    m.void(OP_BRANCH, [target])
 }
 
-pub fn SpirvModule.store(mut m: SpirvModule, ptr: u32, val: u32) {
-    m.emit_void(OP_STORE, [ptr, val])
+fn Module.branch_cond(mut m: Module, condition: u32, yes: u32, no: u32) {
+    m.void(OP_BRANCH_CONDITIONAL, [condition, yes, no])
 }
 
-pub fn SpirvModule.store_aligned(mut m: SpirvModule, ptr: u32, val: u32, align: u32) {
-    m.emit_void(OP_STORE, [ptr, val, MEM_ACCESS_ALIGNED, align])
+fn Module.loop_merge(mut m: Module, merge: u32, continue_target: u32) {
+    m.void(OP_LOOP_MERGE, [merge, continue_target, 0])
 }
 
-pub fn SpirvModule.access_chain(mut m: SpirvModule, ptr_ty: u32, base: u32, indexes: [u32]) -> u32 {
-    let ops = Vec.with_capacity<u32>(1 + indexes.len())
-    ops.push(base)
-    for idx in indexes {
-        ops.push(idx)
-    }
-    m.emit_result(OP_ACCESS_CHAIN, ptr_ty, ops.view_of())
+fn Module.selection_merge(mut m: Module, merge: u32) {
+    m.void(OP_SELECTION_MERGE, [merge, 0])
 }
 
-pub fn SpirvModule.select(mut m: SpirvModule, ty: u32, cond: u32, yes: u32, no: u32) -> u32 {
-    m.emit_result(OP_SELECT, ty, [cond, yes, no])
-}
-
-pub fn SpirvModule.branch(mut m: SpirvModule, target: u32) {
-    m.emit_void(OP_BRANCH, [target])
-}
-
-pub fn SpirvModule.branch_cond(mut m: SpirvModule, cond: u32, yes: u32, no: u32) {
-    m.emit_void(OP_BRANCH_CONDITIONAL, [cond, yes, no])
-}
-
-pub fn SpirvModule.selection_merge(mut m: SpirvModule, merge: u32) {
-    m.emit_void(OP_SELECTION_MERGE, [merge, 0])
-}
-
-pub fn SpirvModule.loop_merge(mut m: SpirvModule, merge: u32, cont: u32) {
-    m.emit_void(OP_LOOP_MERGE, [merge, cont, 0])
-}
-
-pub fn SpirvModule.switch_u32(mut m: SpirvModule, selector: u32, default_lbl: u32, cases: [(u32, u32)]) fails { Error } {
-    if cases.len() > 32766 {
+/// `cases` alternates literals and labels. The instruction word count is 16 bits,
+/// so an oversized guest dispatcher is rejected.
+fn Module.switch_u32(mut m: Module, selector: u32, default: u32, cases: [u32]) -> () fails { Error } {
+    if cases.len() / 2 > (0xffff - 3) / 2 {
         fail .Code
     }
-    let ops = Vec.with_capacity<u32>(2 + cases.len() * 2)
-    ops.push(selector)
-    ops.push(default_lbl)
-    for pair in cases {
-        let (val, lbl) = pair
-        ops.push(val)
-        ops.push(lbl)
+    put(mut m.code, OP_SWITCH, [selector, default], cases)
+}
+
+fn Module.finish(move m: Module) -> EmittedSpirv fails { Error } {
+    let interface = m.reflection.finish()?
+    let count = m.capabilities.len() + m.extensions.len() + m.imports.len() + m.entry.len()
+        + m.annotations.len() + m.types.len() + m.code.len()
+    let words = Vec.with_capacity<u32>(5 + count)
+    for word in [SPIRV_MAGIC, SPIRV_VERSION, 0, m.next, 0] {
+        words.push(word)
     }
-    m.emit_void(OP_SWITCH, ops.view_of())
+    append(mut words, m.capabilities)
+    append(mut words, m.extensions)
+    append(mut words, m.imports)
+    append(mut words, m.entry)
+    append(mut words, m.annotations)
+    append(mut words, m.types)
+    append(mut words, m.code)
+    EmittedSpirv { words, interface }
 }
 
-pub fn SpirvModule.ret(mut m: SpirvModule) {
-    m.emit_void(OP_RETURN, [])
-}
-
-pub fn SpirvModule.kill(mut m: SpirvModule) {
-    m.has_discard = true
-    m.emit_void(OP_KILL, [])
-}
-
-pub fn SpirvModule.finish(m: SpirvModule) -> EmittedSpirv fails { Error } {
-    let iface = m.reflection.finish()?
-    let total = 5 + m.capabilities.len() + m.extensions.len() + m.imports.len()
-        + m.entry.len() + m.annotations.len() + m.types.len() + m.code.len()
-    let words = Vec.with_capacity<u32>(total)
-    // SPIR-V 1.4 5-word header: magic, version, generator, bound, schema
-    words.push(SPV_MAGIC)
-    words.push(SPV_VERSION_1_4)
-    words.push(0)
-    words.push(m.next)
-    words.push(0)
-    for w in m.capabilities { words.push(w) }
-    for w in m.extensions { words.push(w) }
-    for w in m.imports { words.push(w) }
-    for w in m.entry { words.push(w) }
-    for w in m.annotations { words.push(w) }
-    for w in m.types { words.push(w) }
-    for w in m.code { words.push(w) }
-    EmittedSpirv { words, interface: iface }
+priv fn append(mut out: Vec<u32>, section: Vec<u32>) {
+    for word in section {
+        out.push(word)
+    }
 }

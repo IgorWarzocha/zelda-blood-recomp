@@ -1,0 +1,118 @@
+namespace ampere_spirv
+
+// The public compile entry points. Mirrors Rust `lib.rs`.
+
+priv fn guest_requirements(words: [Word]) -> (bool, bool) {
+    let warps = false
+    let buf64_atomics = false
+    for w in words {
+        let op = w.opcode()
+        if !warps {
+            if op == 0x23c || op == 0x83b || op == 0x23a || op == 0x806 || op == 0x886
+                || op == 0x589 || op == 0x989 || op == 0xf89 || op == 0x3a1 || op == 0x3c4 || op == 0x3c2
+            {
+                warps = true
+            } else if op == 0x919 || op == 0x9c3 {
+                let id = w.bits(72, 8)
+                if id == 0 || (id >= 56 && id <= 60) {
+                    warps = true
+                }
+            }
+        }
+        if !buf64_atomics && (op == 0x98e || op == 0x9a8 || op == 0x3a8 || op == 0x3a9) {
+            let k = w.bits(73, 3)
+            if k == 2 || k == 5 {
+                buf64_atomics = true
+            }
+        }
+        if warps && buf64_atomics {
+            break
+        }
+    }
+    (warps, buf64_atomics)
+}
+
+// --- Module Compilation Driver ---
+
+/// Compiles the original native source against actual resident resource types.
+pub fn compile(control: [u8], code: [u8], task: Option<[u8]>, spec: Specialization) -> Artifact fails { Error } {
+    for sampler in spec.samplers {
+        if !sampler.valid_policy() {
+            fail .Sampler { binding: sampler.binding }
+        }
+    }
+    let prepared = prepare_source(control, code)?
+    if prepared.guest.stage == .Task || prepared.guest.stage == .Mesh {
+        prepared.guest.mesh = .Some(MeshInfo.parse(control, code, task, prepared.guest.stage)?)
+    }
+    let (emitted, control_flow) = emit_module(prepared, spec)?
+    let EmittedSpirv { words, interface: reflected } = move emitted
+    let Prepared { guest, analysis, .. } = move prepared
+    let (warps, buffer_int64_atomics) = guest_requirements(guest.words.view_of())
+    let formatless: u32 = 0
+    for image in spec.images {
+        formatless |= image.formatless_storage_access()
+    }
+    Artifact {
+        fingerprint: artifact_fingerprint(words.view_of(), guest.stage)
+        abi_version: ABI_VERSION
+        stage: guest.stage
+        spirv: words
+        local_size: guest.local_size
+        program: guest.info.clone()
+        interface: Interface {
+            control_flow
+            constants: analysis.native_constants.clone()
+            first_instance_constant: analysis.first_instance_constant
+            images: spec.images.clone()
+            samplers: spec.samplers.clone()
+            image_uses: analysis.images.clone()
+            inputs: reflected.inputs.clone()
+            outputs: reflected.outputs.clone()
+            global_access: analysis.global_access
+            local_bytes: guest.info.local_bytes
+            shared_bytes: guest.info.shared_bytes
+            required_subgroup: if warps { .Some(32) } else { .None }
+            writes_shading_rate: reflected.writes_shading_rate
+            required_features: RequiredFeatures {
+                cooperative_matrix: reflected.cooperative_matrix
+                vulkan_memory_model: reflected.vulkan_memory_model
+                preserved_float16: reflected.preserved_float16
+                shader_fma: reflected.shader_fma
+                denorm_flush_32: reflected.denorm_flush_32
+                storage8: true
+                storage16: true
+                buffer_int64_atomics
+                shared_int64_atomics: false
+                storage_image_read_without_format: (formatless & ACCESS_READ) != 0
+                storage_image_write_without_format: (formatless & ACCESS_WRITE) != 0
+                runtime_descriptor_array: spec.runtime_image_directory()
+            }
+        }
+        mesh_output: reflected.mesh_output
+    }
+}
+
+/// Code generation is being ported from Rust `emit/`. Until it can match the Rust
+/// compiler it refuses every program rather than return an approximate shader.
+priv fn emit_module(prepared: Prepared, spec: Specialization) -> (EmittedSpirv, ControlFlow) fails { Error } {
+    let _ = spec.subgroup_size
+    let opcode = prepared.guest.words[0].opcode()
+    fail .Opcode { index: 0, opcode }
+}
+
+pub fn translate(control: [u8], code: [u8]) -> Vec<u8> fails { Error } {
+    let artifact = compile(control, code, .None, Specialization.empty())?
+    let out = std.bytes.Bytes.with_capacity(artifact.spirv.len() * 4)
+    for word in artifact.spirv {
+        out.push_u32_le(word)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn translate_vertex(control: [u8], code: [u8]) -> Vec<u8> fails { Error } {
+    if inspect(control, code)?.stage != .Vertex {
+        fail .NotVertex
+    }
+    translate(control, code)?
+}
