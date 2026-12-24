@@ -21,25 +21,8 @@ mod raw {
     // Alias shader reads and reverse atomics touch containing 32-bit words. Keep
     // word-aligned holes out of the dependency ledger unless a very fragmented
     // mask would explode the native barrier plan. Byte ownership is still exact.
-    const MAX_RAW_HAZARDS: usize = 128;
-
     pub(super) fn word_runs(exact: &[Range<u64>], base: u64) -> Vec<Range<u64>> {
-        let mut rows: Vec<Range<u64>> = Vec::new();
-        for range in exact {
-            let start = (base + range.start) & !3;
-            let end = (base + range.end).next_multiple_of(4);
-            if let Some(last) = rows.last_mut()
-                && start <= last.end
-            {
-                last.end = last.end.max(end);
-                continue;
-            }
-            if rows.len() == MAX_RAW_HAZARDS {
-                return Vec::new();
-            }
-            rows.push(start..end);
-        }
-        if rows.len() == 1 { Vec::new() } else { rows }
+        blood_ffi::tiling::word_runs(exact, base)
     }
 }
 mod record;
@@ -63,7 +46,7 @@ use region::merge;
 use std::{ops::Range, sync::Arc};
 
 fn valid_ranges(ranges: &[Range<u64>]) -> bool {
-    ranges.iter().all(|r| r.start < r.end) && ranges.windows(2).all(|w| w[0].end < w[1].start)
+    blood_ffi::tiling::valid_ranges(ranges)
 }
 
 pub(crate) enum AliasOp {
@@ -303,9 +286,5 @@ impl Transfer {
 }
 
 fn intersects(a: &[Range<u64>], b: &[Range<u64>]) -> bool {
-    a.iter().any(|r| {
-        b[b.partition_point(|v| v.end <= r.start)..]
-            .first()
-            .is_some_and(|v| v.start < r.end)
-    })
+    blood_ffi::tiling::intersects(a, b)
 }

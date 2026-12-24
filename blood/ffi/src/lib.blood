@@ -319,3 +319,93 @@ pub fn zb_mem_set_region(
 ) -> i64 {
     memory_regions.set_region(mut regions, len, reg)
 }
+
+// --- tiling ---
+
+/// Offset in a Switch 2 native GOB. Returns -1 on invalid shift or overflow.
+@export("zb_tiling_block_linear_offset")
+pub fn zb_tiling_block_linear_offset(
+    x: u32,
+    y: u32,
+    z: u32,
+    row_bytes: u32,
+    rows: u32,
+    tile_h: u32,
+    tile_d: u32
+) -> i64 {
+    tiling.block_linear_offset(x, y, z, row_bytes, rows, tile_h, tile_d)
+}
+
+/// Returns 1 iff `ranges` are non-empty and strictly sorted with gaps.
+@export("zb_tiling_valid_ranges")
+pub fn zb_tiling_valid_ranges(ranges: [tiling.ByteRange]) -> u32 {
+    tiling.valid_ranges(ranges)
+}
+
+/// Returns 1 iff sorted disjoint range sets `a` and `b` intersect.
+@export("zb_tiling_intersects")
+pub fn zb_tiling_intersects(a: [tiling.ByteRange], b: [tiling.ByteRange]) -> u32 {
+    tiling.intersects(a, b)
+}
+
+/// Exact intersection byte count of sorted disjoint range sets `a` and `b`.
+@export("zb_tiling_covered_bytes")
+pub fn zb_tiling_covered_bytes(a: [tiling.ByteRange], b: [tiling.ByteRange]) -> u64 {
+    tiling.covered_bytes(a, b)
+}
+
+/// In-place sort + coalesce of byte ranges. Returns merged length.
+@export("zb_tiling_merge_ranges")
+pub fn zb_tiling_merge_ranges(mut runs: [tiling.ByteRange]) -> u64 {
+    tiling.merge_ranges(mut runs)
+}
+
+/// Intersects sorted disjoint `a` and `b` into `out`.
+@export("zb_tiling_intersect_ranges")
+pub fn zb_tiling_intersect_ranges(
+    a: [tiling.ByteRange],
+    b: [tiling.ByteRange],
+    mut out: [tiling.ByteRange]
+) -> i64 {
+    tiling.intersect_ranges(a, b, mut out)
+}
+
+/// Computes word-aligned raw hazard runs (cap 128; returns 0 if 1 or >128).
+@export("zb_tiling_word_runs")
+pub fn zb_tiling_word_runs(
+    exact: [tiling.ByteRange],
+    base: u64,
+    mut out: [tiling.ByteRange]
+) -> i64 {
+    tiling.word_runs(exact, base, mut out)
+}
+
+/// Computes and merges exact byte coverage for a chunk rectangle.
+@export("zb_tiling_coverage")
+pub fn zb_tiling_coverage(
+    g: tiling.LevelGeom,
+    stride: u32,
+    ox: u32,
+    oy: u32,
+    oz: u32,
+    w_row: u32,
+    w_rows: u32,
+    w_slices: u32,
+    mut out: [tiling.ByteRange]
+) -> i64 {
+    tiling.coverage(g, stride, ox, oy, oz, w_row, w_rows, w_slices, mut out)
+}
+
+/// Inverts GOB order to compute a tight partial native copy window.
+@export("zb_tiling_narrow_window")
+pub fn zb_tiling_narrow_window(
+    g: tiling.LevelGeom,
+    stride: u32,
+    w_in: tiling.WindowIn,
+    chunk_min: u64,
+    chunk_max: u64,
+    mask: [tiling.ByteRange],
+    mut out: tiling.WindowOut
+) -> i64 {
+    tiling.narrow_window(g, stride, w_in, chunk_min, chunk_max, mask, mut out)
+}

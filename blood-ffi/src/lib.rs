@@ -101,3 +101,4 @@ pub mod hazards;
 pub mod map_index;
 pub mod memory_regions;
 pub mod shader_banks;
+pub mod tiling;

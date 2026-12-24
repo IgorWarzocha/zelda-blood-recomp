@@ -1,6 +1,6 @@
 use crate::{
     Error, TextureRegion,
-    guest_layout::{Conversion, FormatInfo, LevelGeometry, block_linear_offset},
+    guest_layout::{Conversion, FormatInfo, LevelGeometry},
 };
 use ash::vk;
 use std::ops::Range;
@@ -194,81 +194,35 @@ impl Region {
     }
 }
 
+pub(super) fn level_geom(g: LevelGeometry) -> blood_ffi::tiling::LevelGeom {
+    blood_ffi::tiling::LevelGeom {
+        base: g.base,
+        row_bytes: g.row_bytes,
+        rows: g.rows,
+        slices: g.slices,
+        tile_h: g.tile_h,
+        tile_d: g.tile_d,
+        block_bytes: g.block.bytes,
+        block_width: g.block.width,
+        block_height: g.block.height,
+    }
+}
+
 pub(super) fn coverage(
     g: LevelGeometry,
     stride: u32,
-    [x, y, z]: [u32; 3],
-    [row, rows, slices]: [u32; 3],
+    origin: [u32; 3],
+    extent: [u32; 3],
 ) -> Result<Vec<Range<u64>>, Error> {
-    let end_x = x + row;
-    let end_y = y + rows;
-    if stride != 0 {
-        return Ok(merge(
-            (y..end_y)
-                .map(|line| {
-                    let at = g.base + u64::from(line) * u64::from(stride) + u64::from(x);
-                    at..at + u64::from(row)
-                })
-                .collect(),
-        ));
-    }
-    let mut ranges = Vec::new();
-    for slice in z..z + slices {
-        let at = |x, y| {
-            block_linear_offset(x, y, slice, g.row_bytes, g.rows, g.tile_h, g.tile_d)
-                .map(|v| g.base + v)
-                .map_err(|_| BAD_GEOMETRY)
-        };
-        for gy in (y / 8 * 8..end_y).step_by(8) {
-            for gx in (x / 64 * 64..end_x).step_by(64) {
-                let (left, top) = (gx.max(x), gy.max(y));
-                let (right, bottom) = ((gx + 64).min(end_x), (gy + 8).min(end_y));
-                if right - left == 64 && bottom - top == 8 {
-                    let first = at(left, top)?;
-                    ranges.push(first..first + 512);
-                    continue;
-                }
-                for line in top..bottom {
-                    let mut px = left;
-                    while px < right {
-                        let n = (16 - px % 16).min(right - px);
-                        let first = at(px, line)?;
-                        ranges.push(first..first + u64::from(n));
-                        px += n;
-                    }
-                }
-            }
-        }
-    }
-    Ok(merge(ranges))
+    blood_ffi::tiling::coverage(level_geom(g), stride, origin, extent).ok_or(BAD_GEOMETRY)
 }
 
-pub(super) fn merge(mut runs: Vec<Range<u64>>) -> Vec<Range<u64>> {
-    runs.sort_unstable_by_key(|r| r.start);
-    let mut merged = Vec::<Range<u64>>::new();
-    for r in runs {
-        if let Some(last) = merged.last_mut().filter(|last| r.start <= last.end) {
-            last.end = last.end.max(r.end);
-        } else {
-            merged.push(r);
-        }
-    }
-    merged
+pub(super) fn merge(runs: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    blood_ffi::tiling::merge_ranges(runs)
 }
 
 pub(super) fn intersection(a: &[Range<u64>], b: &[Range<u64>]) -> Vec<Range<u64>> {
-    let mut out = Vec::new();
-    let mut j = 0;
-    for x in a {
-        j += b[j..].partition_point(|y| y.end <= x.start);
-        for y in &b[j..] {
-            if y.start >= x.end {
-                break;
-            }
-            out.push(x.start.max(y.start)..x.end.min(y.end));
-        }
-    }
-    out
+    blood_ffi::tiling::intersect_ranges(a, b)
 }
 
 impl Region {

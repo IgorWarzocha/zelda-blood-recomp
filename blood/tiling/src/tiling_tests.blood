@@ -1,0 +1,110 @@
+namespace tiling
+
+test "block_linear_offset matches Switch 2 GOB bit layout" {
+    assert(block_linear_offset(0u32, 0u32, 0u32, 64u32, 8u32, 0u32, 0u32) == 0i64)
+    assert(block_linear_offset(16u32, 0u32, 0u32, 64u32, 8u32, 0u32, 0u32) == 64i64)
+    assert(block_linear_offset(32u32, 0u32, 0u32, 64u32, 8u32, 0u32, 0u32) == 256i64)
+    assert(block_linear_offset(0u32, 1u32, 0u32, 64u32, 8u32, 0u32, 0u32) == 16i64)
+    assert(block_linear_offset(0u32, 2u32, 0u32, 64u32, 8u32, 0u32, 0u32) == 32i64)
+    assert(block_linear_offset(0u32, 4u32, 0u32, 64u32, 8u32, 0u32, 0u32) == 128i64)
+    assert(block_linear_offset(63u32, 7u32, 0u32, 64u32, 8u32, 0u32, 0u32) == 511i64)
+    assert(block_linear_offset(0u32, 0u32, 0u32, 64u32, 8u32, 16u32, 0u32) == ERR_INVALID)
+}
+
+test "range validation, merge, intersect, and covered_bytes" {
+    let raw = [
+        ByteRange { start: 30u64, end: 40u64 },
+        ByteRange { start: 10u64, end: 20u64 },
+        ByteRange { start: 20u64, end: 25u64 },
+        ByteRange { start: 15u64, end: 18u64 }
+    ]
+    assert(valid_ranges(raw) == 0u32)
+    let merged_n = merge_ranges(mut raw)
+    assert(merged_n == 2u64)
+    assert(raw[0u64].start == 10u64 && raw[0u64].end == 25u64)
+    assert(raw[1u64].start == 30u64 && raw[1u64].end == 40u64)
+    let merged = [raw[0u64], raw[1u64]]
+    assert(valid_ranges(merged) == 1u32)
+
+    let mask = [
+        ByteRange { start: 5u64, end: 12u64 },
+        ByteRange { start: 22u64, end: 35u64 }
+    ]
+    assert(intersects(merged, mask) == 1u32)
+    assert(covered_bytes(merged, mask) == 10u64)
+
+    let out = [ByteRange { start: 0u64, end: 0u64 }; 4]
+    let n = intersect_ranges(merged, mask, mut out)
+    assert(n == 3i64)
+    assert(out[0u64].start == 10u64 && out[0u64].end == 12u64)
+    assert(out[1u64].start == 22u64 && out[1u64].end == 25u64)
+    assert(out[2u64].start == 30u64 && out[2u64].end == 35u64)
+}
+
+test "word_runs aligns and collapses single range" {
+    let out = [ByteRange { start: 0u64, end: 0u64 }; 128]
+    let single = [ByteRange { start: 1u64, end: 5u64 }]
+    assert(word_runs(single, 16u64, mut out) == 0i64)
+
+    let two = [
+        ByteRange { start: 1u64, end: 3u64 },
+        ByteRange { start: 10u64, end: 11u64 }
+    ]
+    assert(word_runs(two, 16u64, mut out) == 2i64)
+    assert(out[0u64].start == 16u64 && out[0u64].end == 20u64)
+    assert(out[1u64].start == 24u64 && out[1u64].end == 28u64)
+}
+
+test "coverage and narrow_window on block-linear texture" {
+    let g = LevelGeom {
+        base: 1024u64,
+        row_bytes: 256u32,
+        rows: 512u32,
+        slices: 1u32,
+        tile_h: 0u32,
+        tile_d: 0u32,
+        block_bytes: 4u32,
+        block_width: 1u32,
+        block_height: 1u32
+    }
+    let out = [ByteRange { start: 0u64, end: 0u64 }; 16]
+    let n = coverage(g, 0u32, 0u32, 0u32, 0u32, 64u32, 8u32, 1u32, mut out)
+    assert(n == 1i64)
+    assert(out[0u64].start == 1024u64 && out[0u64].end == 1536u64)
+
+    let win_in = WindowIn {
+        origin_x: 0u32,
+        origin_y: 0u32,
+        origin_z: 0u32,
+        row: 256u32,
+        rows: 512u32,
+        depth: 1u32,
+        size: 131072u32,
+        img_off_x: 0u32,
+        img_off_y: 0u32,
+        img_off_z: 0u32,
+        img_ext_x: 64u32,
+        img_ext_y: 512u32,
+        img_ext_z: 1u32
+    }
+    let win_out = WindowOut {
+        origin_x: 0u32,
+        origin_y: 0u32,
+        origin_z: 0u32,
+        row: 0u32,
+        rows: 0u32,
+        size: 0u32,
+        img_off_x: 0u32,
+        img_off_y: 0u32,
+        img_off_z: 0u32,
+        img_ext_x: 0u32,
+        img_ext_y: 0u32,
+        img_ext_z: 0u32
+    }
+    let mask = [ByteRange { start: 1024u64, end: 1536u64 }]
+    let narrowed = narrow_window(g, 0u32, win_in, 1024u64, 1024u64 + 131072u64, mask, mut win_out)
+    assert(narrowed == 1i64)
+    assert(win_out.origin_x == 0u32 && win_out.origin_y == 0u32)
+    assert(win_out.row == 64u32 && win_out.rows == 8u32 && win_out.size == 512u32)
+    assert(win_out.img_ext_x == 16u32 && win_out.img_ext_y == 8u32 && win_out.img_ext_z == 1u32)
+}

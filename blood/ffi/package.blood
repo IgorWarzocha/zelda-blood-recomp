@@ -5,7 +5,8 @@ Package {
         Dep { name: "audio_dsp", source: .Path { path: "../audio_dsp" } },
         Dep { name: "shader_banks", source: .Path { path: "../shader_banks" } },
         Dep { name: "map_index", source: .Path { path: "../map_index" } },
-        Dep { name: "memory_regions", source: .Path { path: "../memory_regions" } }
+        Dep { name: "memory_regions", source: .Path { path: "../memory_regions" } },
+        Dep { name: "tiling", source: .Path { path: "../tiling" } }
     ]
     ffi: Ffi {
         symbols: [

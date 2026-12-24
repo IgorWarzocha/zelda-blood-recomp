@@ -5,6 +5,7 @@ Workspace {
         "shader_banks",
         "map_index",
         "memory_regions",
+        "tiling",
         "ffi"
     ]
 }

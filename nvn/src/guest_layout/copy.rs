@@ -17,24 +17,8 @@ pub fn block_linear_offset(
     if tile_h > 15 || tile_d > 15 {
         return Err(Error::Invalid("tile shift"));
     }
-    let bh = 1u64 << tile_h;
-    let bd = 1u64 << tile_d;
-    let gx = u64::from(blocks(row_bytes, 64));
-    let by = u64::from(rows).div_ceil(8 * bh);
-    let block = 512 * bh * bd;
-    let (x, y, z) = (u64::from(x), u64::from(y), u64::from(z));
-    let layer = mul(mul(mul(z / bd, gx)?, by)?, block)?;
-    let row = mul(mul(y / (8 * bh), gx)?, block)?;
-    let col = mul(x / 64, block)?;
-    let gob = ((z % bd) * bh + (y % (8 * bh)) / 8) * 512;
-    // x[3:0], y[0], y[1], x[4], y[2], x[5].
-    let intra = (x % 64 / 32) * 256
-        + (y % 8 / 4) * 128
-        + (x % 32 / 16) * 64
-        + (y % 4 / 2) * 32
-        + (y % 2) * 16
-        + x % 16;
-    add(add(add(add(layer, row)?, col)?, gob)?, intra)
+    blood_ffi::tiling::block_linear_offset(x, y, z, row_bytes, rows, tile_h, tile_d)
+        .ok_or(Error::Overflow)
 }
 
 fn index(n: u64) -> Result<usize, Error> {
