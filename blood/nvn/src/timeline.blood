@@ -1,0 +1,419 @@
+namespace nvn
+
+// Monotonic NVN queue timeline, linear `Submission` & `FenceReceipt` tracking,
+// out-of-order completion bookkeeping, sticky device-lost/submit errors, and
+// `FaultVerdict` verification.
+// Mirrors Rust `nvn/src/timeline.rs` with compile-time linear retirement enforcement.
+
+/// Copyable lightweight ordering token identifying a submission on a specific timeline.
+@derive(Copy, Eq, Show)
+pub struct SubmissionToken {
+    pub timeline_id: u64
+    pub value: u64
+}
+
+pub fn SubmissionToken.same_timeline(a: SubmissionToken, b: SubmissionToken) -> bool {
+    a.timeline_id == b.timeline_id
+}
+
+/// Linear physical queue receipt (`TimelineSubmission`).
+/// Cannot be silently dropped: callers MUST explicitly wait/verify or retire it
+/// after physical GPU completion via `Submission.retire` or `Timeline.retire_submission`.
+pub linear struct Submission {
+    pub timeline_id: u64
+    pub value: u64
+    pub verdict: Option<FaultSnapshot>
+    priv fence: Option<vk.FenceReceipt>
+}
+
+pub fn Submission.token(s: Submission) -> SubmissionToken {
+    SubmissionToken { timeline_id: s.timeline_id, value: s.value }
+}
+
+pub fn Submission.same_timeline(a: Submission, b: Submission) -> bool {
+    a.timeline_id == b.timeline_id
+}
+
+pub fn Submission.fence_raw(s: Submission) -> u64 {
+    if s.fence is .Some(f) {
+        f.raw()
+    } else {
+        0
+    }
+}
+
+/// Checks whether this submission's attached fence (if any) is already signaled.
+pub fn Submission.poll_fence(s: Submission) -> bool needs { vulkan_sys.Vulkan } fails { Error } {
+    if s.fence is .Some(f) {
+        try {
+            f.wait(0)?
+        } catch {
+            e => fail from_vk_error(e)
+        }
+    } else {
+        false
+    }
+}
+
+/// Verifies the submission's fault verdict (if attached).
+pub fn Submission.verify_verdict(s: Submission) -> () fails { Error } {
+    if s.verdict is .Some(snap) {
+        snap.verify()?
+    }
+}
+
+/// Explicitly consumes a `Submission` once physically complete, destroying its fence (if any).
+pub fn Submission.retire(move s: Submission) -> u64 needs { vulkan_sys.Vulkan } {
+    let Submission { value, fence, .. } = move s
+    if move fence is .Some(f) {
+        f.destroy()
+    }
+    value
+}
+
+/// Records an out-of-order completed fence sequence so physical retirement can advance
+/// safely without prematurely freeing earlier still-in-flight submissions.
+@derive(Copy, Eq, Show)
+pub struct OutOfOrderCompletion {
+    pub value: u64
+    pub fence_raw: u64
+    pub verified_clean: bool
+}
+
+/// Linear NVN queue timeline owning its `vk.TimelineSync` semaphore, sticky error state,
+/// monotonic submitted/observed/completed watermarks, and out-of-order completion ledger.
+pub linear struct Timeline {
+    priv sync: vk.TimelineSync
+    pub timeline_id: u64
+    pub device_raw: u64
+    pub submitted: u64
+    pub observed: u64
+    pub lost: bool
+    pub submit_error: Option<Error>
+    priv ooo_completed: Vec<OutOfOrderCompletion>
+}
+
+pub fn Timeline.create(
+    device_raw: u64,
+    timeline_id: u64,
+    initial: u64
+) -> Timeline needs { vulkan_sys.Vulkan } fails { Error } {
+    let sync = try {
+        vk.TimelineSync.create(device_raw, initial)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    Timeline {
+        sync: move sync,
+        timeline_id,
+        device_raw,
+        submitted: initial,
+        observed: initial,
+        lost: false,
+        submit_error: .None,
+        ooo_completed: []
+    }
+}
+
+pub fn Timeline.semaphore_raw(tl: Timeline) -> u64 {
+    tl.sync.raw()
+}
+
+/// Records a sticky submission error; marks the timeline lost on `VK_ERROR_DEVICE_LOST`.
+pub fn Timeline.record_submit_error(mut tl: Timeline, err: Error) {
+    if is_device_lost_error(err) {
+        tl.lost = true
+    }
+    if tl.submit_error.is_none() {
+        tl.submit_error = .Some(err.clone())
+    }
+}
+
+/// Fast sticky-error check matching `Timeline::check_submit_error`.
+pub fn Timeline.check_submit_error(tl: Timeline) -> () fails { Error } {
+    if tl.submit_error is .Some(err) {
+        fail err.clone()
+    }
+}
+
+/// Fast device-alive check (sticky submit error + device-lost flag).
+pub fn Timeline.check_alive_fast(tl: Timeline) -> () fails { Error } {
+    tl.check_submit_error()?
+    if tl.lost {
+        fail Error.Vulkan { result: vulkan_sys.VK_ERROR_DEVICE_LOST }
+    }
+}
+
+/// Strict device-alive check incorporating fault-monitor status.
+pub fn Timeline.check_alive_strict(tl: Timeline, device_faulted: bool) -> () fails { Error } {
+    tl.check_alive_fast()?
+    if device_faulted {
+        fail Error.Vulkan { result: vulkan_sys.VK_ERROR_DEVICE_LOST }
+    }
+}
+
+/// Remembers a newly observed monotonic hardware completion watermark.
+pub fn Timeline.remember(mut tl: Timeline, value: u64) -> u64 {
+    if value > tl.observed {
+        tl.observed = value
+    }
+    tl.observed
+}
+
+/// Returns true iff `value` is already known physically complete with no sticky fault.
+pub fn Timeline.known_complete(tl: Timeline, value: u64) -> bool fails { Error } {
+    tl.check_alive_fast()?
+    tl.observed >= value
+}
+
+/// Reserves the next strictly monotonic submission sequence value.
+pub fn Timeline.next_value(mut tl: Timeline) -> u64 {
+    let val = tl.sync.next_value(0)
+    if val > tl.submitted {
+        tl.submitted = val
+    }
+    val
+}
+
+/// Queries the hardware timeline semaphore counter and advances `observed`.
+pub fn Timeline.poll_completed(mut tl: Timeline) -> u64 needs { vulkan_sys.Vulkan } fails { Error } {
+    tl.check_alive_fast()?
+    let cur = try {
+        tl.sync.poll_completed()?
+    } catch {
+        e => {
+            let err = from_vk_error(e)
+            if is_device_lost_error(err) {
+                tl.lost = true
+            }
+            fail err
+        }
+    }
+    tl.remember(cur)
+}
+
+/// Signals hardware timeline completion (host-side or simulator advance).
+pub fn Timeline.signal_completed(mut tl: Timeline, value: u64) -> () needs { vulkan_sys.Vulkan } fails { Error } {
+    tl.check_alive_fast()?
+    try {
+        tl.sync.host_signal(value)?
+    } catch {
+        e => {
+            let err = from_vk_error(e)
+            if is_device_lost_error(err) {
+                tl.lost = true
+            }
+            fail err
+        }
+    }
+    let _ = tl.remember(value)
+}
+
+/// Waits for the hardware timeline semaphore to reach `value` within `timeout_ns`.
+pub fn Timeline.wait_value(
+    mut tl: Timeline,
+    value: u64,
+    timeout_ns: u64
+) -> bool needs { vk.VkRuntime } fails { Error } {
+    if tl.known_complete(value)? {
+        return true
+    }
+    let done = try {
+        tl.sync.wait_for(value, timeout_ns)?
+    } catch {
+        e => {
+            let err = from_vk_error(e)
+            if is_device_lost_error(err) {
+                tl.lost = true
+            }
+            fail err
+        }
+    }
+    if done {
+        let _ = tl.remember(value)
+    }
+    done
+}
+
+/// Records that a specific submission `value` completed out-of-order via its hardware fence
+/// without advancing the contiguous timeline watermark past earlier incomplete values.
+pub fn Timeline.note_out_of_order_completion(mut tl: Timeline, value: u64, fence_raw: u64, verified_clean: bool) {
+    for i in 0..tl.ooo_completed.len() {
+        if tl.ooo_completed[i].value == value {
+            return
+        }
+    }
+    tl.ooo_completed.push(OutOfOrderCompletion { value, fence_raw, verified_clean })
+}
+
+/// Returns true iff `value` is physically complete either via the contiguous timeline
+/// watermark (`observed >= value`) or via a recorded out-of-order fence completion.
+pub fn Timeline.is_value_complete(tl: Timeline, value: u64) -> bool {
+    if tl.observed >= value {
+        return true
+    }
+    for i in 0..tl.ooo_completed.len() {
+        if tl.ooo_completed[i].value == value {
+            return true
+        }
+    }
+    false
+}
+
+/// Advances the contiguous `observed` watermark through any consecutive out-of-order completions.
+pub fn Timeline.compact_out_of_order(mut tl: Timeline) -> u64 {
+    let advanced = true
+    while advanced {
+        advanced = false
+        let next_expected = tl.observed + 1
+        for i in 0..tl.ooo_completed.len() {
+            if tl.ooo_completed[i].value == next_expected {
+                tl.observed = next_expected
+                advanced = true
+                break
+            }
+        }
+    }
+    let kept: Vec<OutOfOrderCompletion> = []
+    for i in 0..tl.ooo_completed.len() {
+        if tl.ooo_completed[i].value > tl.observed {
+            kept.push(tl.ooo_completed[i])
+        }
+    }
+    tl.ooo_completed = kept
+    tl.observed
+}
+
+/// Mints a linear `Submission` tied to this timeline, optionally creating a hardware fence.
+pub fn Timeline.mint_submission(
+    mut tl: Timeline,
+    value: u64,
+    verdict: Option<FaultSnapshot>,
+    with_fence: bool,
+    fence_signaled: bool
+) -> Submission needs { vulkan_sys.Vulkan } fails { Error } {
+    if value > tl.submitted {
+        tl.submitted = value
+    }
+    let fence: Option<vk.FenceReceipt> = if with_fence {
+        let f = try {
+            vk.FenceReceipt.create(tl.device_raw, fence_signaled, value)?
+        } catch {
+            e => fail from_vk_error(e)
+        }
+        .Some(move f)
+    } else {
+        .None
+    }
+    Submission {
+        timeline_id: tl.timeline_id,
+        value,
+        verdict,
+        fence: move fence
+    }
+}
+
+/// Checks whether a linear `Submission` is physically complete (via timeline or fence),
+/// verifying its fault verdict if ready.
+pub fn Timeline.submission_completed(
+    mut tl: Timeline,
+    sub: Submission
+) -> bool needs { vulkan_sys.Vulkan } fails { Error } {
+    if sub.timeline_id != tl.timeline_id {
+        fail Error.WrongDevice
+    }
+    tl.check_alive_fast()?
+    if tl.observed >= sub.value {
+        sub.verify_verdict()?
+        return true
+    }
+    if sub.poll_fence()? {
+        sub.verify_verdict()?
+        tl.note_out_of_order_completion(sub.value, sub.fence_raw(), true)
+        let _ = tl.compact_out_of_order()
+        return true
+    }
+    let polled = tl.poll_completed()?
+    if polled >= sub.value {
+        sub.verify_verdict()?
+        return true
+    }
+    false
+}
+
+/// Waits for `sub` to complete physically, verifies its verdict, and retires its linear handle.
+pub fn Timeline.wait_and_retire(
+    mut tl: Timeline,
+    move sub: Submission,
+    timeout_ns: u64
+) -> u64 needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    if sub.timeline_id != tl.timeline_id {
+        let _ = sub.retire()
+        fail Error.WrongDevice
+    }
+    let ready = try {
+        let by_fence = sub.poll_fence()?
+        if by_fence {
+            true
+        } else {
+            tl.wait_value(sub.value, timeout_ns)?
+        }
+    } catch {
+        e => {
+            let _ = sub.retire()
+            fail e
+        }
+    }
+    if !ready {
+        let _ = sub.retire()
+        fail Error.Vulkan { result: vulkan_sys.VK_TIMEOUT }
+    }
+    let verdict_res = try {
+        sub.verify_verdict()?
+        true
+    }
+    let val = sub.retire()
+    match verdict_res {
+        .Ok(_) => val
+        .Err(e) => fail e
+    }
+}
+
+/// Accesses the underlying `vk.TimelineSync` for zero-alloc command ring submission.
+pub fn Timeline.submit_hot(
+    mut tl: Timeline,
+    mut ring: vk.CommandBufferRing,
+    slot_idx: u64,
+    queue_raw: u64,
+    wait_sem_raw: u64,
+    wait_val: u64,
+    fence_raw: u64
+) -> u64 needs { vk.VkRuntime } fails { Error } {
+    tl.check_alive_fast()?
+    let seq = try {
+        ring.end_and_submit_hot(
+            slot_idx,
+            queue_raw,
+            wait_sem_raw,
+            wait_val,
+            mut tl.sync,
+            fence_raw
+        )?
+    } catch {
+        e => {
+            let err = from_vk_error(e)
+            tl.record_submit_error(err)
+            fail err
+        }
+    }
+    if seq > tl.submitted {
+        tl.submitted = seq
+    }
+    seq
+}
+
+/// Explicitly destroys the timeline semaphore.
+pub fn Timeline.destroy(move tl: Timeline) needs { vulkan_sys.Vulkan } {
+    let Timeline { sync, .. } = move tl
+    sync.destroy()
+}

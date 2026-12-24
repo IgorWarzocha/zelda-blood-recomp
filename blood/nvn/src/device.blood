@@ -1,0 +1,453 @@
+namespace nvn
+
+// Top-level linear `NvnDevice` integrating `vk.Instance`, `vk.LogicalDevice`,
+// `vk.DeviceAllocator`, `Timeline`, sparse `PageTable`, `UploadArena`, `FaultBank`,
+// `HazardTracker`, `PoolMap`, `DirectSubmitter`, `DirectHeap`, `PipelineCompiler`,
+// and `vk.RetirementQueue` with strict compile-time linear shutdown (`NvnDevice.close`).
+// Mirrors Rust `nvn/src/device.rs` and `nvn/src/context.rs`.
+
+/// Top-level linear NVN device owning all GPU subsystems and physical retirement queues.
+/// Cannot be dropped: callers MUST call `NvnDevice.close(move dev)` to drain all
+/// in-flight work and physically destroy every Vulkan handle in reverse dependency order.
+pub linear struct NvnDevice {
+    priv instance: vk.Instance
+    priv logical: vk.LogicalDevice
+    pub allocator: vk.DeviceAllocator
+    pub timeline: Timeline
+    pub page_table: PageTable
+    pub upload_arena: UploadArena
+    pub fault_bank: FaultBank
+    pub hazards: HazardTracker
+    pub pool_map: PoolMap
+    pub recorder: DirectSubmitter
+    pub retirement: vk.RetirementQueue
+    pub direct_heap: DirectHeap
+    pub compiler: PipelineCompiler
+    pub adapter_name: str
+    pub next_pool_id: u64
+    pub next_surface_id: u64
+    pub native_astc: bool
+    pub native_bc: bool
+}
+
+/// Opens a complete `NvnDevice` over `vulkan_sys.Vulkan` + `vk.VkRuntime`
+/// (works identically on both live RX 9070 XT and deterministic `Vulkan.Sim` + `VkRuntime.Sim`).
+pub fn NvnDevice.open(app_name: str) -> NvnDevice needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let inst = try {
+        vk.Instance.create(vk.InstanceConfig { app_name: app_name.clone() })?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+
+    let adapter = try {
+        vk.select_adapter(inst, 0)?
+    } catch {
+        e => {
+            inst.destroy()
+            fail from_vk_error(e)
+        }
+    }
+
+    let logical = try {
+        vk.LogicalDevice.open(adapter, false)?
+    } catch {
+        e => {
+            inst.destroy()
+            fail from_vk_error(e)
+        }
+    }
+
+    let dev_raw = logical.raw()
+    let gfx_family = logical.graphics_family
+    let gfx_queue = logical.graphics_queue
+    let local_read = logical.features.dynamic_rendering_local_read
+    let maint5 = logical.features.maintenance5
+    let gpl = logical.features.graphics_pipeline_library
+    let dh_layout = vk.qualify_descriptor_heap(adapter.descriptor_heap_props)
+    let coherent_type = pick_coherent_mem_type(logical.memory_props)
+    let alloc = vk.DeviceAllocator.new(dev_raw, logical.memory_props, 262_144)
+
+    let tl_res = try { Timeline.create(dev_raw, 1, 0)? }
+    let timeline = match tl_res {
+        .Ok(tl) => move tl
+        .Err(e) => {
+            alloc.destroy()
+            logical.destroy()
+            inst.destroy()
+            fail e
+        }
+    }
+
+    let pt_res = try { PageTable.create_sparse(dev_raw, gfx_queue, coherent_type)? }
+    let page_table = match pt_res {
+        .Ok(pt) => move pt
+        .Err(e) => {
+            timeline.destroy()
+            alloc.destroy()
+            logical.destroy()
+            inst.destroy()
+            fail e
+        }
+    }
+
+    let fb_res = try { FaultBank.create(dev_raw, mut alloc)? }
+    let fault_bank = match fb_res {
+        .Ok(fb) => move fb
+        .Err(e) => {
+            page_table.destroy()
+            timeline.destroy()
+            alloc.destroy()
+            logical.destroy()
+            inst.destroy()
+            fail e
+        }
+    }
+
+    let rec_res = try { DirectSubmitter.create(dev_raw, gfx_family, gfx_queue, 8)? }
+    let recorder = match rec_res {
+        .Ok(r) => move r
+        .Err(e) => {
+            fault_bank.destroy(mut alloc)
+            page_table.destroy()
+            timeline.destroy()
+            alloc.destroy()
+            logical.destroy()
+            inst.destroy()
+            fail e
+        }
+    }
+
+    let dh_res = try { DirectHeap.create(dev_raw, mut alloc, dh_layout, 1024, 256)? }
+    let direct_heap = match dh_res {
+        .Ok(dh) => move dh
+        .Err(e) => {
+            recorder.destroy()
+            fault_bank.destroy(mut alloc)
+            page_table.destroy()
+            timeline.destroy()
+            alloc.destroy()
+            logical.destroy()
+            inst.destroy()
+            fail e
+        }
+    }
+
+    let pc_res = try { PipelineCompiler.create(dev_raw, [], maint5, gpl)? }
+    let compiler = match pc_res {
+        .Ok(pc) => move pc
+        .Err(e) => {
+            direct_heap.destroy(mut alloc)
+            recorder.destroy()
+            fault_bank.destroy(mut alloc)
+            page_table.destroy()
+            timeline.destroy()
+            alloc.destroy()
+            logical.destroy()
+            inst.destroy()
+            fail e
+        }
+    }
+
+    let upload_arena = UploadArena.create(dev_raw, false, 256, DEFAULT_IDLE_LIMIT)
+    let hazards = HazardTracker.new(128, 64, 512, 2048, local_read)
+    let pool_map = PoolMap.new()
+    let retirement = vk.RetirementQueue.new()
+
+    NvnDevice {
+        instance: move inst,
+        logical: move logical,
+        allocator: move alloc,
+        timeline: move timeline,
+        page_table: move page_table,
+        upload_arena: move upload_arena,
+        fault_bank: move fault_bank,
+        hazards,
+        pool_map,
+        recorder: move recorder,
+        retirement: move retirement,
+        direct_heap: move direct_heap,
+        compiler: move compiler,
+        adapter_name: adapter.name,
+        next_pool_id: 1,
+        next_surface_id: 1,
+        native_astc: false,
+        native_bc: true
+    }
+}
+
+priv fn pick_coherent_mem_type(mp: vk.RawMemoryProps) -> u32 {
+    let want_rebar = vulkan_sys.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        | vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        | vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    let want_coh = vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        | vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    for i in 0..mp.memory_type_count.to_u64() {
+        if (mp.types[i].property_flags & want_rebar) == want_rebar {
+            return i.to_u32()
+        }
+    }
+    for i in 0..mp.memory_type_count.to_u64() {
+        if (mp.types[i].property_flags & want_coh) == want_coh {
+            return i.to_u32()
+        }
+    }
+    0u32
+}
+
+pub fn NvnDevice.device_raw(dev: NvnDevice) -> u64 {
+    dev.logical.raw()
+}
+
+pub fn NvnDevice.graphics_queue(dev: NvnDevice) -> u64 {
+    dev.logical.graphics_queue
+}
+
+pub fn NvnDevice.page_table_address(dev: NvnDevice) -> u64 {
+    dev.page_table.address
+}
+
+pub fn NvnDevice.preparation_snapshot(dev: NvnDevice) -> PreparationSnapshot {
+    PreparationSnapshot {
+        mapping_revision: dev.pool_map.revision,
+        next_image_slot: dev.direct_heap.next_image_slot,
+        next_sampler_slot: dev.direct_heap.next_sampler_slot,
+        fault_bank_address: dev.fault_bank.base_address()
+    }
+}
+
+/// Allocates a linear `GpuPoolLease` owned by the caller until retired or destroyed.
+pub fn NvnDevice.create_pool(
+    mut dev: NvnDevice,
+    bytes: u64,
+    cpu_visible: bool
+) -> GpuPoolLease needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let pid = dev.next_pool_id
+    dev.next_pool_id += 1
+    GpuPoolLease.create(dev.logical.raw(), mut dev.allocator, pid, bytes, cpu_visible)?
+}
+
+/// Maps `[guest .. guest + size)` onto `pool[offset .. offset + size)` in both `PoolMap`
+/// and the 1-level sparse `PageTable`, returning the `MapWitness`.
+pub fn NvnDevice.map_pool(
+    mut dev: NvnDevice,
+    guest: u64,
+    pool: GpuPoolLease,
+    offset: u64,
+    size: u64
+) -> MapWitness needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    if pool.device_raw != dev.logical.raw() {
+        fail Error.WrongDevice
+    }
+    if ((guest | offset | size) & 0xfffu64) != 0 {
+        fail Error.Invalid { detail: "NvnDevice.map_pool requires 4 KiB alignment" }
+    }
+    let host_bda = pool.device_address + offset
+    if (host_bda & 0xfffu64) != 0 {
+        fail Error.Invalid { detail: "NvnDevice.map_pool requires 4 KiB host BDA alignment" }
+    }
+    let witness = dev.pool_map.map(
+        guest,
+        pool.pool_id,
+        pool.buffer_raw(),
+        pool.device_address,
+        pool.size,
+        offset,
+        size
+    )?
+    let pt_res = try {
+        dev.page_table.map(guest, host_bda, size, PTE_READ | PTE_WRITE)?
+    }
+    match pt_res {
+        .Ok(_) => witness
+        .Err(e) => {
+            dev.page_table.unmap(guest, size)
+            let _ = try { dev.pool_map.unmap(guest)? }
+            fail e
+        }
+    }
+}
+
+/// Unmaps `guest_base`, revoking its `MapWitness`, emitting an alias-revocation barrier cut
+/// onto the active command buffer, clearing page-table PTEs, and retiring pending sparse tickets.
+pub fn NvnDevice.unmap_guest(
+    mut dev: NvnDevice,
+    guest_base: u64
+) -> MappingEntry needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let revoked = dev.pool_map.unmap(guest_base)?
+    let span_len = revoked.guest_end - revoked.guest_start
+    let cmd = dev.recorder.ensure_open_hot()?
+    let emitted = dev.hazards.invalidate_alias_range(
+        cmd,
+        revoked.buffer_raw,
+        revoked.buffer_offset,
+        span_len
+    )
+    dev.recorder.stats.barriers += emitted
+    dev.recorder.has_ops = true
+    dev.page_table.unmap(revoked.guest_start, span_len)
+    let _ = dev.page_table.retire_pending_tickets()
+    revoked
+}
+
+/// Allocates a linear `SurfaceHandle` on this device.
+pub fn NvnDevice.create_surface(
+    mut dev: NvnDevice,
+    info: TextureInfo
+) -> SurfaceHandle needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let sid = dev.next_surface_id
+    dev.next_surface_id += 1
+    SurfaceHandle.create(dev.logical.raw(), mut dev.allocator, sid, info, dev.native_astc, dev.native_bc)?
+}
+
+/// Creates a linear `vulkan_sys.EventWord` on this device.
+pub fn NvnDevice.create_event(dev: NvnDevice) -> vulkan_sys.EventWord needs { vulkan_sys.Vulkan } fails { Error } {
+    try {
+        vulkan_sys.Vulkan.create_event(dev.logical.raw())?
+    } catch {
+        e => fail from_vulkan_sys_error(e)
+    }
+}
+
+/// Destroys a linear `vulkan_sys.EventWord` on this device.
+pub fn NvnDevice.destroy_event(dev: NvnDevice, move ev: vulkan_sys.EventWord) needs { vulkan_sys.Vulkan } {
+    vulkan_sys.Vulkan.destroy_event(dev.logical.raw(), move ev)
+}
+
+/// Begins a linear GPU-to-CPU readback of `[guest .. guest + size)`, recording a transfer
+/// copy + host visibility barrier and returning a linear `ReadbackTicket`.
+pub fn NvnDevice.begin_readback(
+    mut dev: NvnDevice,
+    guest: u64,
+    size: u64
+) -> ReadbackTicket needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let span = dev.pool_map.resolve_span(guest, size)?
+    let staging = try {
+        vk.DeviceBuffer.create_readback(dev.logical.raw(), mut dev.allocator, size)?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+    let copy_res = try {
+        dev.recorder.record_buffer_copy(
+            mut dev.hazards,
+            span.buffer_raw,
+            span.offset,
+            staging.raw(),
+            0,
+            size
+        )?
+        let cmd = dev.recorder.ensure_open_hot()?
+        vk.record_buffer_barrier_hot(
+            cmd,
+            staging.raw(),
+            0,
+            size,
+            vulkan_sys.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            vulkan_sys.VK_PIPELINE_STAGE_2_HOST_BIT,
+            vulkan_sys.VK_ACCESS_2_HOST_READ_BIT
+        )
+        dev.recorder.stats.barriers += 1
+        dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)?
+    }
+    match copy_res {
+        .Ok(seq) => {
+            let shadow: Vec<u8> = Vec.with_capacity(size)
+            for _ in 0..size {
+                shadow.push(0u8)
+            }
+            ReadbackTicket {
+                staging: move staging,
+                token: SubmissionToken { timeline_id: dev.timeline.timeline_id, value: seq },
+                byte_len: size,
+                shadow
+            }
+        }
+        .Err(e) => {
+            staging.destroy(mut dev.allocator)
+            fail e
+        }
+    }
+}
+
+/// Hot-path zero-alloc, zero-copy step: classify buffer hazards, emit barriers,
+/// record a draw + compute dispatch, flush to the queue timeline, and retire slots.
+pub fn NvnDevice.record_and_submit_hot(
+    mut dev: NvnDevice,
+    spans: [hazards.SpanScope],
+    vertex_count: u32,
+    gx: u32,
+    gy: u32
+) -> u64 needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let _ = dev.recorder.emit_barriers_hot(mut dev.hazards, spans)?
+    dev.recorder.record_draw_hot(vertex_count, 1, 0, 0)?
+    dev.recorder.record_dispatch_hot(gx, gy, 1)?
+    let seq = dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)?
+    let _ = dev.recorder.retire_completed_hot(seq)?
+    seq
+}
+
+/// Flushes any open command buffer and returns a linear `Submission` receipt
+/// (with optional hardware fence and shader-fault bank snapshot).
+pub fn NvnDevice.flush_submission(
+    mut dev: NvnDevice,
+    with_fence: bool,
+    fence_signaled: bool
+) -> Submission needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let seq = dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)?
+    let snap = dev.fault_bank.capture_snapshot(seq)
+    dev.timeline.mint_submission(seq, .Some(snap), with_fence, fence_signaled)?
+}
+
+/// Advances physical retirement across command slots, deferred buffers/images/fences,
+/// upload arena slices, fault snapshots, and sparse page-table tickets up to `completed_seq`.
+pub fn NvnDevice.retire_completed(
+    mut dev: NvnDevice,
+    completed_seq: u64
+) -> u64 needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    let _ = dev.timeline.remember(completed_seq)
+    let cmd_retired = dev.recorder.retire_completed_hot(completed_seq)?
+    let rq_retired = dev.retirement.drain_completed(completed_seq, mut dev.allocator)
+    let up_retired = dev.upload_arena.retire_completed(completed_seq)
+    dev.fault_bank.retire(completed_seq)?
+    cmd_retired + rq_retired + up_retired
+}
+
+/// Waits for all queued device work to complete physically.
+pub fn NvnDevice.wait_idle(dev: NvnDevice) -> () needs { vk.VkRuntime } fails { Error } {
+    try {
+        dev.logical.wait_idle()?
+    } catch {
+        e => fail from_vk_error(e)
+    }
+}
+
+/// Clean physical shutdown: waits idle, drains all deferred resources, and destroys every
+/// linear GPU subsystem in strict reverse creation order (leaving zero live handles).
+pub fn NvnDevice.close(move dev: NvnDevice) needs { vulkan_sys.Vulkan, vk.VkRuntime } {
+    let NvnDevice {
+        instance,
+        logical,
+        allocator,
+        timeline,
+        page_table,
+        upload_arena,
+        fault_bank,
+        recorder,
+        retirement,
+        direct_heap,
+        compiler,
+        ..
+    } = move dev
+    let _ = try { logical.wait_idle()? }
+    retirement.destroy_all(mut allocator)
+    compiler.destroy()
+    direct_heap.destroy(mut allocator)
+    recorder.destroy()
+    upload_arena.destroy(mut allocator)
+    fault_bank.destroy(mut allocator)
+    page_table.destroy()
+    timeline.destroy()
+    allocator.destroy()
+    logical.destroy()
+    instance.destroy()
+}

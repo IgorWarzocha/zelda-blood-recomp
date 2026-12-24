@@ -1,0 +1,720 @@
+namespace nvn
+
+// Comprehensive deterministic `Vulkan.Sim` + `VkRuntime.Sim` tests,
+// `@budget(max_heap_allocs: 0, max_buffer_copies: 0)` 60 FPS hot-path proofs,
+// and `pkg/verify` property model-checking over out-of-order completions,
+// alias revocations, and WAW/WAR/RAW barrier cuts.
+
+priv const ST_VERT: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+priv const ST_FRAG: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+priv const ST_COMP: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+priv const ST_COPY: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT
+priv const AC_READ: u64 = vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+priv const AC_WRITE: u64 = vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+priv const AC_XFER_W: u64 = vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT
+priv const AC_MEM_R: u64 = vulkan_sys.VK_ACCESS_2_MEMORY_READ_BIT
+
+priv fn make_test_spirv() -> Vec<u32> {
+    [vk.SPIRV_MAGIC, 0x0001_0500u32, 0u32, 16u32, 0u32]
+}
+
+// ============================================================================
+// `@budget(max_heap_allocs: 0, max_buffer_copies: 0)` Hot-Path Wrappers
+// ============================================================================
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_hazard_classify(
+    mut ht: HazardTracker,
+    spans: [hazards.SpanScope],
+    mut out: [hazards.Barrier]
+) -> i64 {
+    ht.access_spans_hot(spans, mut out)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_read_only_classify(
+    mut ht: HazardTracker,
+    spans: [hazards.SpanScope],
+    mut out: [hazards.Barrier]
+) -> i64 {
+    ht.read_only_spans_hot(spans, mut out)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_emit_barriers(
+    mut rec: DirectSubmitter,
+    mut ht: HazardTracker,
+    spans: [hazards.SpanScope]
+) -> u64 needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    rec.emit_barriers_hot(mut ht, spans)?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_draw_and_dispatch(
+    mut rec: DirectSubmitter,
+    vertex_count: u32,
+    gx: u32,
+    gy: u32
+) -> () needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    rec.record_draw_hot(vertex_count, 1, 0, 0)?
+    rec.record_dispatch_hot(gx, gy, 1)?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_record_and_submit(
+    mut dev: NvnDevice,
+    spans: [hazards.SpanScope]
+) -> u64 needs { vulkan_sys.Vulkan, vk.VkRuntime } fails { Error } {
+    dev.record_and_submit_hot(spans, 36, 8, 8)?
+}
+
+// ============================================================================
+// (a) Deterministic `Vulkan.Sim` + `VkRuntime.Sim` Subsystem Tests
+// ============================================================================
+
+test "NvnDevice full lifecycle leaves zero live handles in Vulkan.Sim and VkRuntime.Sim" {
+    provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+        {
+            let dev = NvnDevice.open("zelda-nvn-lifecycle")?
+            defer { dev.close() }
+
+            assert dev.adapter_name.contains("9070 XT")
+            assert dev.page_table_address() != 0
+            assert dev.direct_heap.has_gpu_heap()
+
+            let final_seq = {
+            let pool = dev.create_pool(65_536, true)?
+            errdefer pool.destroy(mut dev.allocator)
+            let guest_va: u64 = 0x10_0000
+            let w = dev.map_pool(guest_va, pool, 0, 65_536)?
+            assert dev.pool_map.is_witness_current(w)
+
+            // Translate via shadow page table (zero WC ReBAR reads).
+            let .Some(phys) = dev.page_table.translate_host_contiguous(guest_va, 16_384, ACCESS_READ | ACCESS_WRITE) else {
+                fail Error.Address { addr: guest_va }
+            }
+            assert phys == pool.device_address
+
+            // Record draw + dispatch + clear + copy + event + barrier, then submit & retire.
+            let span_w = [make_span_scope(pool.buffer_raw(), 0, 4096, ST_COMP, AC_WRITE, true)]
+            let _ = dev.recorder.emit_barriers_hot(mut dev.hazards, span_w)?
+            let span_r = [make_span_scope(pool.buffer_raw(), 0, 4096, ST_VERT, AC_READ, false)]
+            let emitted = dev.recorder.emit_barriers_hot(mut dev.hazards, span_r)?
+            assert emitted == 1
+
+            dev.recorder.record_draw_hot(36, 1, 0, 0)?
+            dev.recorder.record_dispatch_hot(4, 4, 1)?
+            dev.recorder.record_clear(mut dev.hazards, pool.buffer_raw(), 4096, 4096)?
+            dev.recorder.record_buffer_copy(mut dev.hazards, pool.buffer_raw(), 0, pool.buffer_raw(), 8192, 1024)?
+
+            let ev = dev.create_event()?
+            let signaled = try dev.recorder.record_event_signal(mut dev.hazards, pool.buffer_raw(), 16_384, true)
+            dev.destroy_event(move ev)
+            assert signaled.is_ok()
+
+            let sub = dev.flush_submission(true, false)?
+            let fence_raw = sub.fence_raw()
+            let before = try dev.timeline.submission_completed(sub)
+            vulkan_sys.VulkanSimControl.complete_fence(fence_raw)
+            let after = try dev.timeline.submission_completed(sub)
+            let completed_val = dev.timeline.wait_and_retire(move sub, vk.DEFAULT_FENCE_WAIT_NS)?
+            assert before is .Ok(false)
+            assert after is .Ok(true)
+            assert completed_val >= 1
+
+            // Surface + view + readback lifecycle.
+            let surf = dev.create_surface(TextureInfo {
+                format: vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM,
+                kind: vulkan_sys.VK_IMAGE_TYPE_2D,
+                extent: [1280u32, 720u32, 1u32],
+                levels: 1,
+                layers: 1,
+                samples: 1,
+                usage: vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vulkan_sys.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                flags: 0
+            })?
+            let view = surf.default_view()
+            assert view.is_identity_color_attachment()
+            assert view.query_lod0() == [1280u32, 720u32, 1u32]
+            surf.defer_retire(completed_val + 1, mut dev.retirement)
+
+            let rb = dev.begin_readback(guest_va, 256)?
+            let bytes = rb.finish(mut dev.timeline, mut dev.allocator, vk.DEFAULT_FENCE_WAIT_NS)?
+            assert bytes.len() == 256
+
+            // Unmap guest VA -> revokes witness, emits alias barrier cut, clears PTEs.
+            let revoked = dev.unmap_guest(guest_va)?
+            assert !dev.pool_map.is_witness_current(w)
+            assert revoked.guest_start == guest_va
+            assert dev.page_table.translate_host(guest_va, 64, ACCESS_READ).is_none()
+
+            // Defer pool retirement and drain.
+            let seq = dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)?
+            pool.defer_retire(seq, mut dev.retirement)
+            seq
+            }
+            let _ = dev.retire_completed(final_seq)?
+        }
+
+        // Strict leak audit: every single linear handle must be physically destroyed.
+        let vk_snap = vulkan_sys.VulkanSimControl.snapshot()
+        assert vk_snap.live_buffers == 0
+        assert vk_snap.live_images == 0
+        assert vk_snap.live_memory == 0
+        assert vk_snap.live_fences == 0
+        assert vk_snap.live_semaphores == 0
+        assert vk_snap.live_events == 0
+        assert vk_snap.pending_sparse == 0
+
+        let rt_snap = vk.VkRuntimeSimControl.stats()
+        assert rt_snap.live_instances == 0
+        assert rt_snap.live_devices == 0
+        assert rt_snap.live_command_pools == 0
+        assert rt_snap.live_image_views == 0
+        assert rt_snap.live_pipeline_caches == 0
+        assert rt_snap.live_shader_modules == 0
+    }
+}
+
+test "PageTable sparse slab promotion returns linear SparseTickets, translates shadow PTEs, and supports dense tiny table" {
+    provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+        {
+            let dev = NvnDevice.open("zelda-page-table")?
+            defer { dev.close() }
+
+            // Map across two 32 MiB sparse slabs (slab 0 and slab 1) -> promotes 2 slabs.
+            let guest: u64 = 32u64 * 1024 * 1024 - 4096
+            let host_bda: u64 = 0x9000_1000_0000
+            let tickets = dev.page_table.map_returning_tickets(guest, host_bda, 8192, PTE_READ | PTE_WRITE)?
+            assert tickets.len_linear() == 2
+            assert dev.page_table.promoted_slabs == 2
+
+            // Pending sparse binds are visible in Vulkan.Sim until tickets are retired!
+            assert vulkan_sys.VulkanSimControl.snapshot().pending_sparse == 2
+            tickets.drain_with { move t =>
+                let _ = vulkan_sys.Vulkan.retire_sparse_ticket(move t)
+            }
+            assert vulkan_sys.VulkanSimControl.snapshot().pending_sparse == 0
+
+            // Contiguous translation across the 4 KiB page boundary succeeds.
+            assert dev.page_table.translate_host_contiguous(guest, 8192, ACCESS_READ) == .Some(host_bda)
+            assert dev.page_table.translate_host(guest + 4096, 128, ACCESS_WRITE) == .Some(host_bda + 4096)
+            // Unmapped neighbor returns None.
+            assert dev.page_table.translate_host(guest + 8192, 64, ACCESS_READ).is_none()
+
+            // Unmap clears shadow PTEs.
+            dev.page_table.unmap(guest, 8192)
+            assert dev.page_table.translate_host(guest, 64, ACCESS_READ).is_none()
+
+            // Tiny dense page table roundtrip.
+            let tiny = PageTable.create_tiny(dev.device_raw(), dev.graphics_queue(), 1, 1)?
+            defer { tiny.destroy() }
+            let _ = tiny.map(0x2000, 0x8000_0000, 0x4000, PTE_READ)?
+            assert tiny.translate_host_contiguous(0x2000, 0x4000, ACCESS_READ) == .Some(0x8000_0000)
+            assert tiny.translate_host(0x2000, 64, ACCESS_WRITE).is_none()
+        }
+        assert vulkan_sys.VulkanSimControl.snapshot().live_buffers == 0
+        assert vulkan_sys.VulkanSimControl.snapshot().live_memory == 0
+    }
+}
+
+test "UploadArena linear slice epochs, UploadWitness reuse detection, and shader_banks DataPublication" {
+    provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+        {
+            let dev = NvnDevice.open("zelda-upload-arena")?
+            defer { dev.close() }
+
+            let payload = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8]
+            let lease1 = dev.upload_arena.capture(mut dev.allocator, payload, UploadLifetime.Transient, 10)?
+            let w1 = lease1.witness()
+            assert w1.source_address() == lease1.device_address
+
+            // Witness read succeeds while epoch matches.
+            let out_buf = [0u8; 8]
+            let live = (try dev.upload_arena.read_witness(w1, 0, mut out_buf)).is_ok()
+            assert live
+            assert out_buf[0] == 0x11u8 && out_buf[7] == 0x88u8
+
+            // Retire lease1 -> next transient reservation resets page & bumps epoch!
+            assert dev.upload_arena.retire_slice(move lease1) == 10
+            let lease2 = dev.upload_arena.capture(mut dev.allocator, [0xaau8, 0xbbu8], UploadLifetime.Transient, 11)?
+            assert lease2.epoch == w1.epoch + 1
+
+            // Reading stale witness MUST fail with UploadMiss.Reused!
+            let reused_caught = try {
+                dev.upload_arena.read_witness(w1, 0, mut out_buf)?
+                false
+            } catch {
+                UploadMiss.Reused { captured, current } => captured == w1.epoch && current == lease2.epoch
+                _ => false
+            }
+            assert reused_caught
+            assert dev.upload_arena.retire_slice(move lease2) == 11
+
+            // Retained size-class allocation & shader_banks ABI v5 root + SSBO hint publication.
+            let slots = [0u8, 1u8]
+            let dense = [
+                shader_banks.SsboHint { guest: 0x10_0000, phys: 0x9000_0000, bytes: 4096, access: 3, slot: 0, _pad: 0 },
+                shader_banks.SsboHint { guest: 0x20_0000, phys: 0x9001_0000, bytes: 8192, access: 1, slot: 1, _pad: 0 }
+            ]
+            let cbufs = [shader_banks.ConstantBank { address: 0x9002_0000, bytes: 256, flags: 1 }]
+            let inp = shader_banks.RootInputs {
+                flags: 1,
+                memory_count: 2,
+                memory_address: dev.page_table_address(),
+                image_count: 0,
+                alpha_reference: 0,
+                image_address: 0,
+                fault_address: dev.fault_bank.base_address(),
+                hint_address: 0,
+                query_address: 0,
+                tic_meta: 0,
+                tsc_policy: 0,
+                first_mesh_group: 0,
+                hint_count: 0,
+                image_pool_base: 0,
+                image_pool_count: 64,
+                sampler_pool_base: 0,
+                sampler_pool_count: 32
+            }
+            let (root_lease, hint_count) = publish_root_with_hints(
+                mut dev.upload_arena,
+                mut dev.allocator,
+                slots,
+                dense,
+                inp,
+                cbufs,
+                12
+            )?
+            assert hint_count == 2
+            assert root_lease.len == (100 + 16) * 4
+            dev.upload_arena.defer_slice(12, move root_lease)
+            assert dev.upload_arena.retire_completed(11) == 0
+            assert dev.upload_arena.retire_completed(12) == 1
+        }
+        assert vulkan_sys.VulkanSimControl.snapshot().live_buffers == 0
+    }
+}
+
+test "HazardTracker emits exact RAW/WAR/WAW barrier cuts verifiable via VulkanSimControl.barrier_at" {
+    provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+        {
+            let dev = NvnDevice.open("zelda-hazards")?
+            defer { dev.close() }
+
+            let buf: u64 = 0x5555
+            // 1. Write [100, 200) on compute -> 0 barriers.
+            let w1 = [make_span_scope(buf, 100, 100, ST_COMP, AC_WRITE, true)]
+            assert dev.recorder.emit_barriers_hot(mut dev.hazards, w1)? == 0
+
+            // 2. Read [120, 160) on vertex -> 1 RAW barrier [120, 160).
+            let r1 = [make_span_scope(buf, 120, 40, ST_VERT, AC_READ, false)]
+            assert dev.recorder.emit_barriers_hot(mut dev.hazards, r1)? == 1
+            let .Some(b0) = vulkan_sys.VulkanSimControl.barrier_at(0) else {
+                fail Error.Invalid { detail: "expected barrier 0" }
+            }
+            assert b0.buffer == buf && b0.offset == 120 && b0.size == 40
+            assert b0.src_stages == ST_COMP && b0.src_access == AC_WRITE
+            assert b0.dst_stages == ST_VERT && b0.dst_access == AC_MEM_R
+
+            // 3. Re-read [120, 160) on vertex -> already visible -> 0 barriers!
+            assert dev.recorder.emit_barriers_hot(mut dev.hazards, r1)? == 0
+
+            // 4. Write [140, 180) on copy -> WAW + WAR conflict over [140, 180).
+            let w2 = [make_span_scope(buf, 140, 40, ST_COPY, AC_XFER_W, true)]
+            assert dev.recorder.emit_barriers_hot(mut dev.hazards, w2)? == 1
+            let .Some(b1) = vulkan_sys.VulkanSimControl.barrier_at(1) else {
+                fail Error.Invalid { detail: "expected barrier 1" }
+            }
+            assert b1.offset == 140 && b1.size == 40
+            assert (b1.src_stages & ST_COMP) != 0 && (b1.src_stages & ST_VERT) != 0
+            assert b1.dst_stages == ST_COPY && b1.dst_access == AC_XFER_W
+
+            // 5. NVN Barrier domain checks.
+            let g_bar = Barrier.global()
+            assert g_bar.global_scope()
+            let tc_bar = Barrier.tiled_cache(3)?
+            assert !dev.hazards.queue_nvn_barrier(tc_bar)
+            assert (dev.hazards.pending_order & (0x06 | 0x10)) == (0x06 | 0x10)
+            let bad_tc = try {
+                let _ = Barrier.tiled_cache(9)?
+                false
+            } catch {
+                Error.Invalid { .. } => true
+                _ => false
+            }
+            assert bad_tc
+        }
+        assert vulkan_sys.VulkanSimControl.snapshot().live_buffers == 0
+    }
+}
+
+test "DirectHeap, PipelineCompiler GPL cache, tiling GOB addressing, ASTC, and FaultBank attribution" {
+    provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+        {
+            let dev = NvnDevice.open("zelda-subsystems")?
+            defer { dev.close() }
+
+            // DirectHeap slot reservation math.
+            let img_base = dev.direct_heap.reserve_images(64)?
+            assert img_base == 0
+            assert direct_image_slot_sampled(img_base, 5) == 5
+            assert direct_image_slot_array(img_base, 64, 5) == 69
+            assert direct_image_slot_storage(img_base, 64, 5) == 133
+            let samp_base = dev.direct_heap.reserve_samplers(16)?
+            assert direct_sampler_slot(samp_base, 3, false) == 6
+            assert direct_sampler_slot(samp_base, 3, true) == 7
+
+            // GPL StageLibrary caching + compute/graphics compilation.
+            let spv = make_test_spirv()
+            let vs1 = dev.compiler.compile_stage_library(GraphicsStage.Vertex, 0xaaa1, spv.view_of())?
+            let vs2 = dev.compiler.compile_stage_library(GraphicsStage.Vertex, 0xaaa1, spv.view_of())?
+            assert vs1.library_id == vs2.library_id
+            assert dev.compiler.gpl_hits == 1 && dev.compiler.gpl_misses == 1
+            let fs = dev.compiler.compile_stage_library(GraphicsStage.Fragment, 0xbbb2, spv.view_of())?
+            let gfx_pso = dev.compiler.compile_graphics(GraphicsJob {
+                identity: GraphicsIdentity {
+                    fingerprint: 0x1234,
+                    stage_mask: vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT | vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT,
+                    sampled_stages: ST_VERT | ST_FRAG,
+                    dynamic_vertex_input: true,
+                    uses_direct_heap: true
+                },
+                stage_libraries: [vs1, fs],
+                bindings: []
+            })?
+            assert !gfx_pso.is_compute && gfx_pso.compiled_handle != 0
+            let comp_pso = dev.compiler.compile_compute(ComputeJob {
+                fingerprint: 0x5678,
+                spirv_words: spv,
+                bindings: []
+            })?
+            assert comp_pso.is_compute
+
+            // Switch 2 GOB block-linear offset + TextureRegion validation + ASTC emulation.
+            let gob_off = tile_gob_offset(16, 4, 0, 256, 64, 1, 0)
+            assert gob_off >= 0
+            let astc = AstcFormat.emulated_for(vulkan_sys.VK_FORMAT_ASTC_4x4_SRGB_BLOCK, false, true)
+            assert astc is .Some(a) && a.decoded_format() == vulkan_sys.VK_FORMAT_BC7_SRGB_BLOCK
+            let tex_info = TextureInfo {
+                format: vulkan_sys.VK_FORMAT_BC7_UNORM_BLOCK,
+                kind: vulkan_sys.VK_IMAGE_TYPE_2D,
+                extent: [64u32, 64u32, 1u32],
+                levels: 1,
+                layers: 1,
+                samples: 1,
+                usage: vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT | vulkan_sys.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                flags: 0
+            }
+            let prep_reg = TextureRegion.prepare(
+                TextureRegion {
+                    level: 0,
+                    layer: 0,
+                    offset: [0u32, 0u32, 0u32],
+                    extent: [16u32, 16u32, 1u32],
+                    aspects: vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+                },
+                tex_info
+            )?
+            assert prep_reg.size == 256
+
+            // FaultBank attributed shader fault detection.
+            let key = [0x42u8; 32]
+            let (lane_bda, is_new) = dev.fault_bank.lane_for_source(key)?
+            assert is_new && lane_bda == dev.fault_bank.base_address() + FAULT_BYTES
+            dev.fault_bank.write_lane_words(1, [FAULT_ENABLED, 1u32, 0xdead_beefu32, 0u32, 32u32, 1u32, 4u32, FAULT_MAGIC])?
+            let snap = dev.fault_bank.capture_snapshot(1)
+            let caught_attr = try {
+                snap.verify()?
+                false
+            } catch {
+                Error.AttributedShaderFault { source, words } => source == key && words[1] == 1
+                _ => false
+            }
+            assert caught_attr
+        }
+        assert vulkan_sys.VulkanSimControl.snapshot().live_buffers == 0
+    }
+}
+
+// ============================================================================
+// (b) `@budget(max_heap_allocs: 0, max_buffer_copies: 0)` 60 FPS Hot-Path Tests
+// ============================================================================
+
+test "@budget(max_heap_allocs: 0, max_buffer_copies: 0) enforces zero allocs & copies in hot hazard, barrier, draw, and submit paths" {
+    provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+        let dev = NvnDevice.open("zelda-budget-60fps")?
+        defer { dev.close() }
+
+        let pool = dev.create_pool(65_536, false)?
+        errdefer pool.destroy(mut dev.allocator)
+        let buf_raw = pool.buffer_raw()
+
+        let out_barriers = [empty_hazard_barrier(); 8]
+        let write_span = [make_span_scope(buf_raw, 0, 4096, ST_COMP, AC_WRITE, true)]
+        let read_span = [make_span_scope(buf_raw, 0, 4096, ST_VERT, AC_READ, false)]
+
+        // Warm up simulator internal Vec/Map capacity before entering strict budget wrappers.
+        let _ = dev.record_and_submit_hot(write_span, 36, 4, 4)?
+        let _ = dev.record_and_submit_hot(read_span, 36, 4, 4)?
+        let _ = dev.recorder.emit_barriers_hot(mut dev.hazards, write_span)?
+        let _ = dev.recorder.emit_barriers_hot(mut dev.hazards, read_span)?
+        let _ = dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)?
+        let _ = dev.recorder.retire_completed_hot(dev.timeline.submitted)?
+
+        // 1. Hot hazard classification: ZERO heap allocs, ZERO buffer copies.
+        assert budgeted_hazard_classify(mut dev.hazards, write_span, mut out_barriers) == 0
+        assert budgeted_read_only_classify(mut dev.hazards, read_span, mut out_barriers) == 1
+        assert budgeted_read_only_classify(mut dev.hazards, read_span, mut out_barriers) == 0
+        dev.hazards.reset_hot()
+
+        // 2. Hot barrier cut emission + draw + dispatch encoding: ZERO heap allocs, ZERO buffer copies.
+        assert budgeted_emit_barriers(mut dev.recorder, mut dev.hazards, write_span)? == 0
+        assert budgeted_emit_barriers(mut dev.recorder, mut dev.hazards, read_span)? == 1
+        budgeted_draw_and_dispatch(mut dev.recorder, 72, 8, 8)?
+        let seq_a = dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)?
+        let _ = dev.recorder.retire_completed_hot(seq_a)?
+
+        // 3. Full record + submit + retire hot step: ZERO heap allocs, ZERO buffer copies.
+        let seq_b = budgeted_record_and_submit(mut dev, write_span)?
+        let seq_c = budgeted_record_and_submit(mut dev, read_span)?
+        assert seq_c == seq_b + 1
+
+        pool.destroy(mut dev.allocator)
+    }
+}
+
+// ============================================================================
+// (c) `pkg/verify` Model Checking Against `Vulkan.Sim`
+// ============================================================================
+
+test "verify.property: out-of-order fence/timeline completions never prematurely retire in-flight buffers or upload slices" {
+    verify.property(seed: 20261224, trials: 40) { mut t =>
+        let ok = provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+            let dev = try { NvnDevice.open("verify-ooo-retire")? } catch { _ => return false }
+            let n_subs = t.uint_span(3, 8)
+
+            // Queue `n_subs` submissions (seq 1..=n_subs), each owning a deferred buffer + upload slice + fence.
+            let fence_raws: Vec<u64> = []
+            let active_seqs: Vec<u64> = []
+            for s in 1..=n_subs {
+                let p = try { dev.create_pool(4096, false)? } catch { _ => { dev.close(); return false } }
+                p.defer_retire(s, mut dev.retirement)
+                let ul = try {
+                    dev.upload_arena.reserve(mut dev.allocator, 256, UploadLifetime.Transient, s)?
+                } catch {
+                    _ => { dev.close(); return false }
+                }
+                dev.upload_arena.defer_slice(s, move ul)
+                let f = try {
+                    vk.FenceReceipt.create(dev.device_raw(), false, s)?
+                } catch {
+                    _ => { dev.close(); return false }
+                }
+                fence_raws.push(f.raw())
+                dev.retirement.defer_fence(s, move f)
+                active_seqs.push(s)
+            }
+
+            // Pick a strictly out-of-order completion sequence: complete the LAST fence first,
+            // while keeping timeline watermark below it!
+            let ooo_idx = t.uint_span(1, n_subs - 1)
+            let early_watermark = ooo_idx // seqs 1..=ooo_idx completed on timeline; seqs > ooo_idx still in-flight!
+            vulkan_sys.VulkanSimControl.complete_fence(fence_raws[n_subs - 1])
+
+            // Drain at `early_watermark`:
+            // - Buffers and upload slices for seqs `> early_watermark` MUST NOT be retired!
+            // - Only the out-of-order signaled fence + seqs `<= early_watermark` retire.
+            let _ = try { dev.retire_completed(early_watermark)? } catch { _ => { dev.close(); return false } }
+            let expected_remaining_uploads = n_subs - early_watermark
+            let uploads_ok = dev.upload_arena.stats().pending_retirements == expected_remaining_uploads
+            let buffers_still_live = dev.retirement.pending_count() >= (n_subs - early_watermark)
+
+            // Complete remaining timeline up to `n_subs` -> everything retires cleanly!
+            let _ = try { dev.retire_completed(n_subs)? } catch { _ => { dev.close(); return false } }
+            let all_drained = dev.upload_arena.stats().pending_retirements == 0
+                && dev.retirement.pending_count() == 0
+
+            dev.close()
+            let snap = vulkan_sys.VulkanSimControl.snapshot()
+            let zero_leaks = snap.live_buffers == 0 && snap.live_fences == 0 && snap.live_memory == 0
+            uploads_ok && buffers_still_live && all_drained && zero_leaks
+        }
+        ok
+    }
+}
+
+test "verify.property: alias revocations always emit barrier cuts, clear PTEs, and invalidate MapWitness/MapVacancy" {
+    verify.property(seed: 9070, trials: 40) { mut t =>
+        let ok = provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+            let dev = try { NvnDevice.open("verify-alias-revoke")? } catch { _ => return false }
+            let pool_a = try { dev.create_pool(16_384, false)? } catch { _ => { dev.close(); return false } }
+            let pool_b = try { dev.create_pool(16_384, false)? } catch { _ => { pool_a.destroy(mut dev.allocator); dev.close(); return false } }
+
+            let page_base = t.uint_span(1, 64) * 0x1_0000
+            let map_len = t.uint_span(1, 4) * PAGE_SIZE
+
+            // Register a vacancy before mapping -> must become invalid once mapped.
+            let vac = dev.pool_map.register_vacancy(page_base, page_base + map_len)
+            let vac_initially_live = dev.pool_map.is_vacancy_current(vac)
+
+            let w_a = try { dev.map_pool(page_base, pool_a, 0, map_len)? } catch {
+                _ => { pool_a.destroy(mut dev.allocator); pool_b.destroy(mut dev.allocator); dev.close(); return false }
+            }
+            let vac_revoked_on_map = !dev.pool_map.is_vacancy_current(vac)
+            let w_a_live = dev.pool_map.is_witness_current(w_a)
+
+            // Write to pool_a via hazards, then revoke alias!
+            let w_span = [make_span_scope(pool_a.buffer_raw(), 0, map_len, ST_COMP, AC_WRITE, true)]
+            let _ = try { dev.recorder.emit_barriers_hot(mut dev.hazards, w_span)? } catch {
+                _ => { pool_a.destroy(mut dev.allocator); pool_b.destroy(mut dev.allocator); dev.close(); return false }
+            }
+            let before_barriers = vulkan_sys.VulkanSimControl.snapshot().barrier_count
+            let before_rev = dev.pool_map.revision
+
+            let revoked = try { dev.unmap_guest(page_base)? } catch {
+                _ => { pool_a.destroy(mut dev.allocator); pool_b.destroy(mut dev.allocator); dev.close(); return false }
+            }
+            let after_barriers = vulkan_sys.VulkanSimControl.snapshot().barrier_count
+
+            // Verify invariants:
+            // 1. Barrier cut was emitted into Vulkan.Sim covering revoked buffer range.
+            let barrier_emitted = after_barriers > before_barriers
+            let barrier_matches = if vulkan_sys.VulkanSimControl.barrier_at(before_barriers) is .Some(b) {
+                b.buffer == pool_a.buffer_raw() && b.offset == 0 && b.size == map_len
+            } else {
+                false
+            }
+            // 2. Old witness is dead, revision bumped, PTE cleared.
+            let w_a_dead = !dev.pool_map.is_witness_current(w_a)
+            let rev_bumped = dev.pool_map.revision == before_rev + 1
+            let pte_cleared = dev.page_table.translate_host(page_base, 64, ACCESS_READ).is_none()
+
+            // 3. Reusing the exact guest VA with pool_b mints a fresh witness & new host BDA.
+            let w_b = try { dev.map_pool(page_base, pool_b, 0, map_len)? } catch {
+                _ => { pool_a.destroy(mut dev.allocator); pool_b.destroy(mut dev.allocator); dev.close(); return false }
+            }
+            let rebind_ok = dev.pool_map.is_witness_current(w_b)
+                && w_b.mapping_id != w_a.mapping_id
+                && dev.page_table.translate_host(page_base, 64, ACCESS_READ) == .Some(pool_b.device_address)
+
+            let _ = try { dev.unmap_guest(page_base)? } catch { _ => revoked }
+            let seq = try { dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)? } catch { _ => 1u64 }
+            pool_a.defer_retire(seq, mut dev.retirement)
+            pool_b.defer_retire(seq, mut dev.retirement)
+            let _ = try { dev.retire_completed(seq)? } catch { _ => 0u64 }
+            dev.close()
+
+            let snap = vulkan_sys.VulkanSimControl.snapshot()
+            vac_initially_live
+                && vac_revoked_on_map
+                && w_a_live
+                && barrier_emitted
+                && barrier_matches
+                && w_a_dead
+                && rev_bumped
+                && pte_cleared
+                && rebind_ok
+                && snap.live_buffers == 0
+                && snap.pending_sparse == 0
+        }
+        ok
+    }
+}
+
+test "verify.property: every HazardTracker barrier cut in Vulkan.Sim satisfies byte-exact RAW/WAR/WAW oracle across random sequences" {
+    verify.property(seed: 4242, trials: 50) { mut t =>
+        let ok = provide { vulkan_sys.Vulkan.Sim, vk.VkRuntime.Sim } {
+            let dev = try { NvnDevice.open("verify-hazard-oracle")? } catch { _ => return false }
+            let buf_raw: u64 = 0xCAFE
+
+            // Byte-exact reference oracle over 64 units (each unit = 16 bytes -> 1024B buffer):
+            // Tracks per-unit: last writer stage/access, reader stages, visible stages.
+            let w_stage = [0u64; 64]
+            let w_access = [0u64; 64]
+            let r_stages = [0u64; 64]
+            let vis_stages = [0u64; 64]
+
+            let stages_tbl = [ST_VERT, ST_FRAG, ST_COMP, ST_COPY]
+            let steps = t.uint_span(8, 24)
+            let valid = true
+
+            for _ in 0..steps {
+                let lo_u = t.uint_span(0, 60)
+                let len_u = t.uint_span(1, 64 - lo_u)
+                let is_write = t.uint_span(0, 1) == 1
+                let st_idx = t.uint_span(0, 3)
+                let stage = stages_tbl[st_idx]
+                let access = if is_write {
+                    if stage == ST_COPY { AC_XFER_W } else { AC_WRITE }
+                } else {
+                    AC_READ
+                }
+
+                let off = lo_u * 16
+                let len = len_u * 16
+                let before_cnt = vulkan_sys.VulkanSimControl.snapshot().barrier_count
+                let span = [make_span_scope(buf_raw, off, len, stage, access, is_write)]
+                let _ = try { dev.recorder.emit_barriers_hot(mut dev.hazards, span)? } catch {
+                    _ => { valid = false; break }
+                }
+                let after_cnt = vulkan_sys.VulkanSimControl.snapshot().barrier_count
+
+                // Verify every unit in [lo_u .. lo_u + len_u) against the oracle!
+                for u in lo_u..(lo_u + len_u) {
+                    let u_lo = u * 16
+                    let u_hi = u_lo + 16
+                    let need_barrier = if is_write {
+                        w_stage[u] != 0 || r_stages[u] != 0
+                    } else {
+                        w_stage[u] != 0 && (vis_stages[u] & stage) != stage
+                    }
+                    if need_barrier {
+                        let req_src_stage = if is_write { w_stage[u] | r_stages[u] } else { w_stage[u] }
+                        let covered = false
+                        for bi in before_cnt..after_cnt {
+                            if vulkan_sys.VulkanSimControl.barrier_at(bi) is .Some(b) {
+                                if b.buffer == buf_raw
+                                    && b.offset <= u_lo
+                                    && (b.offset + b.size) >= u_hi
+                                    && (b.src_stages & req_src_stage) == req_src_stage
+                                    && (b.dst_stages & stage) == stage
+                                {
+                                    covered = true
+                                    break
+                                }
+                            }
+                        }
+                        if !covered {
+                            valid = false
+                            break
+                        }
+                    }
+                }
+                if !valid {
+                    break
+                }
+
+                // Update reference oracle state.
+                for u in lo_u..(lo_u + len_u) {
+                    if is_write {
+                        w_stage[u] = stage
+                        w_access[u] = access
+                        r_stages[u] = 0
+                        vis_stages[u] = 0
+                    } else {
+                        r_stages[u] |= stage
+                        if w_stage[u] != 0 {
+                            vis_stages[u] |= stage
+                        }
+                    }
+                }
+            }
+
+            let _ = try { dev.recorder.flush_hot(mut dev.timeline, mut dev.hazards, 0)? } catch { _ => 0u64 }
+            dev.close()
+            valid && vulkan_sys.VulkanSimControl.snapshot().live_buffers == 0
+        }
+        ok
+    }
+}
