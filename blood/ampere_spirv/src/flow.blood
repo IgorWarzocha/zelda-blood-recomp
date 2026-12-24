@@ -1,505 +1,473 @@
 namespace ampere_spirv
 
-// Forward-scope CFG structurizer for SPIR-V 1.4 structured control flow.
-// Supports acyclic selections (Skip, Diamond), natural loops (Loop, Break, Continue),
-// verified procedure calls (Call), reconvergence scopes (Scope), and bounded
-// constant-table indirect jumps (Switch). Irreducible CFGs fall back cleanly
-// to BlockDispatch or InstructionDispatch in emit.blood.
+// Structured guest regions and single-entry natural loops without a PC switch:
+// the plan types, forward acyclic blocks and tail merging. Mirrors Rust
+// `emit/flow.rs`, `flow/acyclic.rs` (proofs) and `flow/tail_merge.rs`.
 
-pub struct FlowCase {
-    pub entry: u64
-    pub body: Vec<FlowNode>
-    pub falls: bool
+/// One original block of a forward acyclic scope.
+@derive(Eq, Show)
+struct AcyclicBlock {
+    start: u64
+    end: u64
+    branch: Option<u64>
+    targets: Vec<u64>
 }
 
-pub enum FlowNode {
+@derive(Eq, Show)
+enum IslandBody {
+    Guarded { split: u64, straight: bool }
+    Closed
+    Forward
+    BreakJoin { blocks: Vec<AcyclicBlock> }
+}
+
+/// A proved interval keyed by its opening token.
+@derive(Eq, Show)
+struct Island {
+    start: u64
+    end: u64
+    body: IslandBody
+}
+
+/// Islands sorted by start.
+@derive(Eq, Show)
+struct Islands {
+    items: Vec<Island>
+}
+
+@derive(Copy, Eq, Show)
+struct Epilogue {
+    start: u64
+    end: u64
+}
+
+@derive(Copy, Eq, Show)
+struct ExitTails {
+    alternate: u64
+    alt_end: u64
+}
+
+@derive(Copy, Eq, Show)
+struct OuterBreak {
+    target: u64
+    primary_end: u64
+    tail_start: u64
+    tail_end: u64
+    enclosing_target: u64
+    enclosing_alternate: bool
+    next_pc: u64
+}
+
+@derive(Eq, Show)
+struct FlowCase {
+    entry: u64
+    body: Vec<Node>
+    falls: bool
+}
+
+@derive(Eq, Show)
+enum Node {
+    Acyclic { start: u64, end: u64, blocks: Vec<AcyclicBlock> }
+    Switch { index: u64, reg: u8, uniform: bool, cases: Vec<FlowCase>, merge_here: bool }
+    Router {
+        start: u64
+        router_end: u64
+        blocks: Vec<AcyclicBlock>
+        targets: Vec<u64>
+        cases: Vec<FlowCase>
+        local_merge: bool
+        compact: bool
+    }
     Instruction { index: u64 }
-    Skip { index: u64, guard: BranchGuard, body: Vec<FlowNode>, falls: bool }
+    TokenEdge { index: u64 }
+    Terminal { index: u64, guard: BranchGuard, start: u64, exit: u64 }
+    Island { island: Island }
+    Scope { start: u64, end: u64, body: Vec<Node>, falls: bool, compact: bool }
+    SinglePass { start: u64, end: u64, body: Vec<Node>, falls: bool }
+    Skip { index: u64, guard: BranchGuard, body: Vec<Node>, falls: bool }
     Diamond {
         index: u64
         guard: BranchGuard
         jump: Option<u64>
-        left: Vec<FlowNode>
+        copied_tail_end: Option<u64>
+        left: Vec<Node>
         left_falls: bool
-        right: Vec<FlowNode>
+        right: Vec<Node>
         right_falls: bool
     }
+    Exit { index: u64, guard: Guard, condition: Guard }
+    Kill { index: u64, guard: Guard }
     Loop {
         header: u64
         latch: u64
         continues: bool
-        body: Vec<FlowNode>
+        body: Vec<Node>
         falls: bool
+        tails: Option<ExitTails>
+        epilogue: Option<Epilogue>
+        outer_break: Option<OuterBreak>
     }
-    Break { index: u64, guard: BranchGuard }
+    Break { index: u64, guard: BranchGuard, alternate: bool, tail: Option<(u64, u64)> }
     Continue { index: u64, guard: BranchGuard }
-    Exit { index: u64, guard: Guard, condition: Guard }
-    Kill { index: u64, guard: Guard }
-    Call { index: u64, returned: u64, body: Vec<FlowNode> }
-    Scope { start: u64, end: u64, body: Vec<FlowNode>, falls: bool }
-    Switch { index: u64, reg: u8, uniform: bool, cases: Vec<FlowCase> }
+    /// `procedure` indexes `FlowPlan.procedures`; callers share one body.
+    Call { index: u64, returned: u64, procedure: u64 }
 }
 
-pub struct StructuredFlow {
-    pub nodes: Vec<FlowNode>
-    pub falls: bool
+@derive(Eq, Show)
+struct Region {
+    nodes: Vec<Node>
+    falls: bool
 }
 
-@derive(Copy, Eq)
-priv struct NaturalLoop {
-    header: u64
-    latch: u64
-    continues: bool
+@derive(Eq, Show)
+struct Procedure {
+    target: u64
+    returned: u64
+    body: Vec<Node>
 }
 
-priv fn independent_iteration(inst: Inst, w: Word) -> bool {
-    let op = w.opcode()
-    if op == 0x941 || op == 0x942 || op == 0x945 || op == 0x948 || op == 0x992 || op == 0x9ab || op == 0xb1d {
-        return false
-    }
-    match inst {
-        .Barrier | .Vote { .. } | .Shuffle { .. } | .Match { .. } | .Transpose { .. } => false
-        .Alu { op: .Redux, .. } => false
-        .Native { word, .. } => {
-            let nop = word.opcode()
-            !(nop == 0x806 || nop == 0x886 || nop == 0x589 || nop == 0x989 || nop == 0xf89
-                || nop == 0x3a1 || nop == 0x3c4 || nop == 0x23a || nop == 0x23c
-                || nop == 0xb60 || nop == 0xf60 || nop == 0x361 || nop == 0xb69 || nop == 0xf69)
-        }
-        _ => true
-    }
+@derive(Eq, Show)
+struct FlowPlan {
+    main: Region
+    procedures: Vec<Procedure>
 }
 
-priv fn inst_successors(
-    insts: [Inst],
-    calls: Map<u64, CallInfo>,
-    constant_targets: Option<ConstantTargets>,
-    idx: u64
-) -> Option<Vec<u64>> {
-    let next = idx + 1
-    if calls.contains(idx) {
-        return .Some([next])
-    }
-    match insts[idx] {
-        .Indirect { .. } => {
-            if constant_targets is .Some(ct) {
-                ct.at(idx)
-            } else {
-                .None
-            }
-        }
-        .Branch { target, guard } => {
-            if target >= insts.len() {
-                return .None
-            }
-            if guard.is_always() { .Some([target]) } else { .Some([target, next]) }
-        }
-        .Exit { guard, condition } => {
-            if guard.is_always() && condition.is_always() { .Some([]) } else { .Some([next]) }
-        }
-        .Kill { guard } => {
-            if guard.is_always() { .Some([]) } else { .Some([next]) }
-        }
-        _ => .Some([next])
-    }
+/// Decoded source shared by every proof.
+struct FlowSource {
+    words: Vec<Word>
+    insts: Vec<Inst>
+    /// Proved calls sorted by site.
+    calls: Vec<CallSite>
+    has_calls: bool
+    targets: Option<ConstantTargets>
 }
 
-pub fn plan_flow(
-    words: [Word],
-    insts: [Inst],
-    calls_opt: Option<Map<u64, CallInfo>>,
-    constant_targets: Option<ConstantTargets>
-) -> Option<StructuredFlow> {
-    if insts.is_empty() {
-        return .Some(StructuredFlow { nodes: [], falls: true })
-    }
-    let calls: Map<u64, CallInfo> = if calls_opt is .Some(cm) { cm } else { Map.new() }
-    plan_range(words, insts, calls, constant_targets, 0, insts.len(), .None, 0)
+@derive(Copy)
+struct CallSite {
+    at: u64
+    target: u64
+    returned: u64
 }
 
-priv fn plan_range(
-    words: [Word],
-    insts: [Inst],
-    calls: Map<u64, CallInfo>,
-    constant_targets: Option<ConstantTargets>,
-    start: u64,
-    end: u64,
-    active_loop: Option<NaturalLoop>,
-    depth: u32
-) -> Option<StructuredFlow> {
-    if depth > 64 {
-        return .None
-    }
-    if start >= end {
-        return .Some(StructuredFlow { nodes: [], falls: true })
-    }
-
-    // Collect reachable edges within [start, end)
-    let visited = Set.new<u64>()
-    let stack = Vec.new<u64>()
-    stack.push(start)
-    let edge_pairs = Vec.new<(u64, u64)>()
-    let succ_map: Map<u64, Vec<u64>> = Map.new()
-    while !stack.is_empty() {
-        let cur = stack.pop() catch { NotFound { .. } => break }
-        if cur == end || visited.contains(cur) {
-            continue
-        }
-        if cur < start || cur > end {
-            return .None
-        }
-        visited.insert(cur)
-        let .Some(succs) = inst_successors(insts, calls, constant_targets, cur) else {
-            return .None
-        }
-        for s in succs {
-            edge_pairs.push((cur, s))
-            if s != end && !visited.contains(s) {
-                let is_active_exit = if active_loop is .Some(al) {
-                    s == al.latch + 1 || s == al.header
-                } else {
-                    false
-                }
-                if !is_active_exit {
-                    stack.push(s)
-                }
-            }
-        }
-        succ_map.insert(cur, succs)
-    }
-
-    // Identify natural loops inside [start, end) (excluding the enclosing active loop backedge)
-    let loops: Map<u64, NaturalLoop> = Map.new()
-    let loop_headers = Vec.new<u64>()
-    for pair in edge_pairs {
-        let (src, dst) = pair
-        if dst <= src && dst >= start {
-            if active_loop is .Some(al) {
-                if dst == al.header {
-                    continue
-                }
-            }
-            if !(insts[src] is .Branch { .. }) {
-                return .None
-            }
-            if loops.get_cloned(dst) is .Some(prev) {
-                let max_l = if src > prev.latch { src } else { prev.latch }
-                loops.insert(dst, NaturalLoop { header: dst, latch: max_l, continues: true })
-            } else {
-                loop_headers.push(dst)
-                loops.insert(dst, NaturalLoop { header: dst, latch: src, continues: false })
-            }
-        }
-    }
-    loop_headers.sort()
-
-    let cfg = CfgEdges.new(edge_pairs.view_of())
-
-    // Validate loop nesting, single-entry, and single-exit properties
-    let enclosing = Vec.new<NaturalLoop>()
-    for hdr in loop_headers {
-        let .Some(lp) = loops.get_cloned(hdr) else { continue }
-        let lp_end = lp.latch + 1
-        if lp_end > end {
-            return .None
-        }
-        if lp.continues {
-            for at in lp.header..lp_end {
-                if !independent_iteration(insts[at], words[at]) || calls.contains(at) {
-                    return .None
-                }
-            }
-        }
-        while !enclosing.is_empty() && enclosing[enclosing.len() - 1].latch < lp.header {
-            let _ = enclosing.pop() catch { NotFound { .. } => break }
-        }
-        if !enclosing.is_empty() && lp.latch > enclosing[enclosing.len() - 1].latch {
-            return .None
-        }
-        if cfg.incoming.query(lp.header + 1, lp_end).outside(lp.header, lp_end) {
-            return .None
-        }
-        let out_b = cfg.outgoing.query(lp.header, lp_end)
-        let .Some(max_out) = out_b.maximum() else { return .None }
-        if max_out != lp_end || out_b.outside(lp.header, lp_end + 1) {
-            return .None
-        }
-        enclosing.push(lp)
-    }
-
-    plan_sequence(words, insts, calls, constant_targets, cfg, loops, start, end, active_loop, depth)
-}
-
-priv fn plan_sequence(
-    words: [Word],
-    insts: [Inst],
-    calls: Map<u64, CallInfo>,
-    constant_targets: Option<ConstantTargets>,
-    cfg: CfgEdges,
-    loops: Map<u64, NaturalLoop>,
-    start: u64,
-    end: u64,
-    active_loop: Option<NaturalLoop>,
-    depth: u32
-) -> Option<StructuredFlow> {
-    let nodes = Vec.new<FlowNode>()
-    let cur = start
-    while cur < end {
-        // 1. Check natural loop header (not the currently active loop itself)
-        let is_new_loop = if loops.get_cloned(cur) is .Some(lp) {
-            if active_loop is .Some(al) { al.header != lp.header } else { true }
-        } else {
-            false
-        }
-        if is_new_loop {
-            let .Some(lp) = loops.get_cloned(cur) else { return .None }
-            let lp_end = lp.latch + 1
-            let .Some(body_flow) = plan_range(
-                words, insts, calls, constant_targets,
-                lp.header, lp_end, .Some(lp), depth + 1
-            ) else { return .None }
-            nodes.push(.Loop {
-                header: lp.header
-                latch: lp.latch
-                continues: lp.continues
-                body: body_flow.nodes
-                falls: body_flow.falls
-            })
-            cur = lp_end
-            continue
-        }
-
-        // 2. Check proven procedure call
-        if calls.get_cloned(cur) is .Some(ci) {
-            let .Some(callee_flow) = plan_range(
-                words, insts, calls, constant_targets,
-                ci.target, ci.returned, .None, depth + 1
-            ) else { return .None }
-            nodes.push(.Call {
-                index: cur
-                returned: ci.returned
-                body: callee_flow.nodes
-            })
-            cur += 1
-            continue
-        }
-
-        // 3. Check BSSY reconvergence token scope (0x941 .. matching 0x945 BSYNC)
-        if words[cur].opcode() == 0x941 {
-            if find_matching_bsync(words, cur, end) is .Some(sync_at) {
-                let scope_end = sync_at + 1
-                if !cfg.incoming.query(cur + 1, scope_end).outside(cur, scope_end)
-                    && !cfg.outgoing.query(cur + 1, sync_at).outside(cur + 1, scope_end)
-                {
-                    let .Some(inner) = plan_range(
-                        words, insts, calls, constant_targets,
-                        cur + 1, sync_at, active_loop, depth + 1
-                    ) else { return .None }
-                    nodes.push(.Scope {
-                        start: cur
-                        end: scope_end
-                        body: inner.nodes
-                        falls: inner.falls
-                    })
-                    cur = scope_end
-                    continue
-                }
-            }
-        }
-
-        match insts[cur] {
-            .Exit { guard, condition } => {
-                nodes.push(.Exit { index: cur, guard, condition })
-                if guard.is_always() && condition.is_always() {
-                    if cur + 1 < end && cfg.incoming.query(cur + 1, end).any() {
-                        return .None
-                    }
-                    return .Some(StructuredFlow { nodes, falls: false })
-                }
-                cur += 1
-            }
-            .Kill { guard } => {
-                nodes.push(.Kill { index: cur, guard })
-                if guard.is_always() {
-                    if cur + 1 < end && cfg.incoming.query(cur + 1, end).any() {
-                        return .None
-                    }
-                    return .Some(StructuredFlow { nodes, falls: false })
-                }
-                cur += 1
-            }
-            .Branch { target, guard } => {
-                // Active loop backedge -> Continue
-                if active_loop is .Some(al) {
-                    if target == al.header {
-                        nodes.push(.Continue { index: cur, guard })
-                        if guard.is_always() {
-                            if cur + 1 < end && cfg.incoming.query(cur + 1, end).any() {
-                                return .None
-                            }
-                            return .Some(StructuredFlow { nodes, falls: false })
-                        }
-                        cur += 1
-                        continue
-                    }
-                    if target == al.latch + 1 {
-                        nodes.push(.Break { index: cur, guard })
-                        if guard.is_always() {
-                            if cur + 1 < end && cfg.incoming.query(cur + 1, end).any() {
-                                return .None
-                            }
-                            return .Some(StructuredFlow { nodes, falls: false })
-                        }
-                        cur += 1
-                        continue
-                    }
-                }
-
-                // Target must be forward within [cur+1, end]
-                if target <= cur || target > end {
-                    return .None
-                }
-
-                // Unconditional forward jump
-                if guard.is_always() {
-                    if target == end {
-                        if cur + 1 < end && cfg.incoming.query(cur + 1, end).any() {
-                            return .None
-                        }
-                        return .Some(StructuredFlow { nodes, falls: true })
-                    }
-                    if cfg.incoming.query(cur + 1, target).any() {
-                        return .None
-                    }
-                    cur = target
-                    continue
-                }
-
-                // Conditional forward branch: check Diamond vs Skip
-                // Diamond: left is [cur+1, target-1) ending with unconditional BRA merge, right is [target, merge)
-                let diamond_merge: Option<u64> = if target > cur + 1 && target < end {
-                    if insts[target - 1] is .Branch { target: m, guard: mg } {
-                        if mg.is_always() && m > target && m <= end {
-                            .Some(m)
-                        } else {
-                            .None
-                        }
-                    } else {
-                        .None
-                    }
-                } else {
-                    .None
-                }
-
-                if diamond_merge is .Some(merge) {
-                    let left_ok = !cfg.incoming.query(cur + 1, target).outside(cur, target)
-                        && !cfg.outgoing.query(cur + 1, target - 1).outside(cur + 1, target)
-                    let right_ok = !cfg.incoming.query(target + 1, merge).outside(target, merge)
-                        && !cfg.outgoing.query(target, merge).outside(target, merge + 1)
-                    if left_ok && right_ok {
-                        let .Some(lf) = plan_range(
-                            words, insts, calls, constant_targets,
-                            cur + 1, target - 1, active_loop, depth + 1
-                        ) else { return .None }
-                        let .Some(rf) = plan_range(
-                            words, insts, calls, constant_targets,
-                            target, merge, active_loop, depth + 1
-                        ) else { return .None }
-                        nodes.push(.Diamond {
-                            index: cur
-                            guard: guard
-                            jump: .Some(target - 1)
-                            left: lf.nodes
-                            left_falls: lf.falls
-                            right: rf.nodes
-                            right_falls: rf.falls
-                        })
-                        if !lf.falls && !rf.falls {
-                            if merge < end && cfg.incoming.query(merge, end).any() {
-                                return .None
-                            }
-                            return .Some(StructuredFlow { nodes, falls: false })
-                        }
-                        cur = merge
-                        continue
-                    }
-                }
-
-                // Skip: BRA cond, target skips over [cur+1, target)
-                let skip_in_ok = !cfg.incoming.query(cur + 1, target).outside(cur, target)
-                let skip_out_ok = !cfg.outgoing.query(cur + 1, target).outside(cur + 1, target + 1)
-                if skip_in_ok && skip_out_ok {
-                    let .Some(bf) = plan_range(
-                        words, insts, calls, constant_targets,
-                        cur + 1, target, active_loop, depth + 1
-                    ) else { return .None }
-                    nodes.push(.Skip {
-                        index: cur
-                        guard: guard
-                        body: bf.nodes
-                        falls: bf.falls
-                    })
-                    cur = target
-                    continue
-                }
-                return .None
-            }
-            .Indirect { reg, uniform, guard } => {
-                if !guard.is_always() {
-                    return .None
-                }
-                let .Some(ct) = constant_targets else { return .None }
-                let .Some(targets) = ct.at(cur) else { return .None }
-                // Bounded forward switch where targets partition (cur+1..end)
-                let sorted = Vec.new<u64>()
-                for t in targets {
-                    if t > cur && t < end {
-                        sorted.push(t)
-                    } else if t != end {
-                        return .None
-                    }
-                }
-                sorted.sort()
-                if sorted.is_empty() {
-                    return .None
-                }
-                let cases = Vec.with_capacity<FlowCase>(sorted.len())
-                for ci in 0..sorted.len() {
-                    let cs = sorted[ci]
-                    let ce = if ci + 1 < sorted.len() { sorted[ci + 1] } else { end }
-                    let .Some(cf) = plan_range(
-                        words, insts, calls, constant_targets,
-                        cs, ce, active_loop, depth + 1
-                    ) else { return .None }
-                    cases.push(FlowCase { entry: cs, body: cf.nodes, falls: cf.falls })
-                }
-                nodes.push(.Switch { index: cur, reg, uniform, cases })
-                return .Some(StructuredFlow { nodes, falls: true })
-            }
-            _ => {
-                nodes.push(.Instruction { index: cur })
-                cur += 1
-            }
-        }
-    }
-    .Some(StructuredFlow { nodes, falls: true })
-}
-
-priv fn find_matching_bsync(words: [Word], bssy_at: u64, end: u64) -> Option<u64> {
-    let reg = words[bssy_at].bits(16, 4)
-    let depth: u32 = 0
-    for at in (bssy_at + 1)..end {
-        let op = words[at].opcode()
-        if op == 0x941 {
-            depth += 1
-        } else if op == 0x945 {
-            if depth == 0 && words[at].bits(16, 4) == reg {
-                return .Some(at)
-            }
-            if depth > 0 {
-                depth -= 1
-            }
+fn FlowSource.call_at(src: FlowSource, at: u64) -> Option<CallSite> {
+    for call in src.calls {
+        if call.at == at {
+            return .Some(call)
         }
     }
     .None
+}
+
+fn FlowSource.calls_in(src: FlowSource, start: u64, end: u64) -> bool {
+    for call in src.calls {
+        if call.at >= start && call.at < end {
+            return true
+        }
+    }
+    false
+}
+
+fn FlowSource.qualified_at(src: FlowSource, at: u64) -> Option<Vec<u64>> {
+    if src.targets is .Some(targets) {
+        if targets.qualified is .Some(q) {
+            return q.at(at)
+        }
+    }
+    .None
+}
+
+fn Islands.empty() -> Islands {
+    Islands { items: [] }
+}
+
+fn Islands.find(xs: Islands, start: u64) -> Option<u64> {
+    for i in 0..xs.items.len() {
+        if xs.items[i].start == start {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn Islands.starts_in(xs: Islands, start: u64, end: u64) -> bool {
+    for island in xs.items {
+        if island.start >= start && island.start < end {
+            return true
+        }
+    }
+    false
+}
+
+/// Inserts in order, replacing an island with the same start.
+fn Islands.insert(mut xs: Islands, move island: Island) {
+    let start = island.start
+    xs.items.retain { held => held.start != start }
+    let at = xs.items.len()
+    xs.items.push(move island)
+    while at > 0 && xs.items[at - 1].start > start {
+        xs.items.swap(at - 1, at)
+        at -= 1
+    }
+}
+
+fn Islands.extend(mut xs: Islands, other: Islands) {
+    for island in other.items {
+        xs.insert(island.clone())
+    }
+}
+
+fn Islands.overlaps(xs: Islands, start: u64, end: u64) -> bool {
+    for island in xs.items {
+        if start < island.end && island.start < end {
+            return true
+        }
+    }
+    false
+}
+
+fn sorted_unique(move values: Vec<u64>) -> Vec<u64> {
+    values.sort()
+    let kept: u64 = 0
+    for i in 0..values.len() {
+        if kept == 0 || values[kept - 1] != values[i] {
+            values[kept] = values[i]
+            kept += 1
+        }
+    }
+    values.truncate(kept)
+    values
+}
+
+// --- Forward acyclic blocks ---
+
+@derive(Copy, Eq)
+enum InnerBreaks {
+    Allowed
+    Rejected
+}
+
+/// Closed token ownership supplies the final join; private effects permit
+/// internal path merges without changing another lane's observations.
+fn prove_acyclic(
+    src: FlowSource,
+    qualified: bool,
+    inner_breaks: InnerBreaks,
+    start: u64,
+    end: u64
+) -> Option<Vec<AcyclicBlock>> {
+    for at in start..end {
+        let word = src.words[at]
+        // The caller already owns every properly nested BSSY/BSYNC token.
+        // Their intermediate rendezvous cannot be observed by private work.
+        let admitted = match src.insts[at] {
+            .Nop => {
+                let op = word.opcode()
+                op == 0x945 || op == 0x941
+                    || (inner_breaks == .Allowed && op == 0x942 && word.word(1) == 0 && (word.word(2) & 0xf87f_ffff) == 0)
+            }
+            .Indirect { guard, .. } => guard.is_always() && qualified && src.qualified_at(at).is_some()
+            .Exit { .. } => true
+            _ => false
+        }
+        if !admitted && !closed_independent(src.insts[at], word) {
+            return .None
+        }
+    }
+    acyclic_blocks(src, qualified, start, end)
+}
+
+fn acyclic_blocks(src: FlowSource, qualified: bool, start: u64, end: u64) -> Option<Vec<AcyclicBlock>> {
+    let boundaries: Vec<u64> = [start, end]
+    for at in start..end {
+        match src.insts[at] {
+            .Branch { target, .. } => {
+                if target <= at || target > end {
+                    return .None
+                }
+                boundaries.push(at + 1)
+                boundaries.push(target)
+            }
+            .Indirect { guard, .. } => {
+                if !guard.is_always() || !qualified {
+                    return .None
+                }
+                let .Some(list) = src.qualified_at(at) else {
+                    return .None
+                }
+                if list.is_empty() {
+                    return .None
+                }
+                boundaries.push(at + 1)
+                for target in list {
+                    if target <= at || target > end {
+                        return .None
+                    }
+                    boundaries.push(target)
+                }
+            }
+            .Exit { .. } => boundaries.push(at + 1)
+            _ => {}
+        }
+    }
+    let edges = sorted_unique(move boundaries)
+    let blocks = Vec.with_capacity<AcyclicBlock>(edges.len())
+    for i in 1..edges.len() {
+        let last = edges[i] - 1
+        let ends_block = match src.insts[last] {
+            .Branch { .. } | .Exit { .. } | .Indirect { .. } => true
+            _ => false
+        }
+        let targets: Vec<u64> = if src.insts[last] is .Indirect { .. } { src.qualified_at(last) ?? [] } else { [] }
+        blocks.push(AcyclicBlock {
+            start: edges[i - 1]
+            end: if ends_block { last } else { edges[i] }
+            branch: if ends_block { .Some(last) } else { .None }
+            targets
+        })
+    }
+    .Some(blocks)
+}
+
+/// Blocks of a bounded forward router and its two to sixteen sorted exits.
+fn prove_router(src: FlowSource, start: u64, router_end: u64, end: u64) -> Option<(Vec<AcyclicBlock>, Vec<u64>)> {
+    if start >= router_end || router_end > end {
+        return .None
+    }
+    let boundaries: Vec<u64> = [start, router_end]
+    let found: Vec<u64> = []
+    for at in start..router_end {
+        let word = src.words[at]
+        let inst = src.insts[at]
+        let op = word.opcode()
+        if is_barrier(inst, word) || is_collective(inst) || observes_lane_order(inst, word) || op == 0x941 || op == 0x945 {
+            return .None
+        }
+        let inner_break = inst is .Nop && op == 0x942 && word.word(1) == 0 && word.word(2) == 0x0380_0000
+        if !inner_break && !closed_independent(inst, word) {
+            return .None
+        }
+        if inst is .Branch { target, .. } {
+            if op != 0x947 || target <= at || target > end {
+                return .None
+            }
+            boundaries.push(at + 1)
+            if target < router_end {
+                boundaries.push(target)
+            } else {
+                found.push(target)
+            }
+        }
+    }
+    let falls = match src.insts[router_end - 1] {
+        .Branch { guard, .. } => !guard.is_always()
+        _ => true
+    }
+    if falls {
+        found.push(router_end)
+    }
+    let exits = sorted_unique(move found)
+    if exits.len() < 2 || exits.len() > 16 || exits[0] != router_end {
+        return .None
+    }
+    let edges = sorted_unique(move boundaries)
+    let blocks = Vec.with_capacity<AcyclicBlock>(edges.len())
+    for i in 1..edges.len() {
+        let last = edges[i] - 1
+        let branches = src.insts[last] is .Branch { .. }
+        blocks.push(AcyclicBlock {
+            start: edges[i - 1]
+            end: if branches { last } else { edges[i] }
+            branch: if branches { .Some(last) } else { .None }
+            targets: []
+        })
+    }
+    .Some((blocks, exits))
+}
+
+// --- Tail merging ---
+
+/// Turns tail exits from a proved forward token into fallthrough, when every
+/// exit is one. A tail exit can merge in its native selection.
+fn compact_tails(mut nodes: Vec<Node>) -> bool {
+    if !tail_exits(nodes, true) {
+        return false
+    }
+    nodes = land_at_tail(std.mem.take(mut nodes))
+    true
+}
+
+fn case_tails_exit(cases: Vec<FlowCase>) -> bool {
+    for case in cases {
+        if !tail_exits(case.body, true) {
+            return false
+        }
+    }
+    true
+}
+
+fn tail_exits(nodes: Vec<Node>, tail: bool) -> bool {
+    for i in 0..nodes.len() {
+        let at_tail = tail && i + 1 == nodes.len()
+        let exits = match nodes[i] {
+            // No guest operand is skipped: this branch's taken and untaken
+            // edges now both meet at the original token exit.
+            .Break { alternate, tail: copied, .. } => at_tail && !alternate && copied.is_none()
+            .Switch { cases, .. } => at_tail && case_tails_exit(cases)
+            .Skip { body, .. } => tail_exits(body, at_tail)
+            // A left exit must not start executing the trailing jump's
+            // branch-barrier edge, which is owed only on left fallthrough.
+            .Diamond { left, right, jump, .. } => tail_exits(left, at_tail && jump.is_none()) && tail_exits(right, at_tail)
+            .Router { cases, local_merge, .. } => local_merge || (at_tail && case_tails_exit(cases))
+            // Nested scopes own their own exits. Do not cross them.
+            .Scope { .. } | .SinglePass { .. } | .Instruction { .. } | .Acyclic { .. } => true
+            _ => false
+        }
+        if !exits {
+            return false
+        }
+    }
+    true
+}
+
+fn land_cases(move cases: Vec<FlowCase>) -> Vec<FlowCase> {
+    let out = Vec.with_capacity<FlowCase>(cases.len())
+    for case in move cases {
+        let FlowCase { entry, body, .. } = move case
+        out.push(FlowCase { entry, body: land_at_tail(move body), falls: true })
+    }
+    out
+}
+
+fn land_at_tail(move nodes: Vec<Node>) -> Vec<Node> {
+    let out = Vec.with_capacity<Node>(nodes.len())
+    for node in move nodes {
+        let landed: Node = match move node {
+            .Break { index, .. } => .TokenEdge { index }
+            .Switch { index, reg, uniform, cases, .. } =>
+                .Switch { index, reg, uniform, cases: land_cases(move cases), merge_here: true }
+            .Router { start, router_end, blocks, targets, cases, local_merge, compact } => .Router {
+                start
+                router_end
+                blocks
+                targets
+                cases: if local_merge { cases } else { land_cases(move cases) }
+                local_merge
+                compact
+            }
+            .Skip { index, guard, body, .. } => .Skip { index, guard, body: land_at_tail(move body), falls: true }
+            .Diamond { index, guard, jump, copied_tail_end, left, right, .. } => .Diamond {
+                index
+                guard
+                jump
+                copied_tail_end
+                left: land_at_tail(move left)
+                left_falls: true
+                right: land_at_tail(move right)
+                right_falls: true
+            }
+            other => move other
+        }
+        out.push(move landed)
+    }
+    out
 }

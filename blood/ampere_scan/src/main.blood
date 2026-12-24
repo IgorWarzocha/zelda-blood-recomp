@@ -2,15 +2,19 @@ namespace ampere_scan
 
 // CONTROL CODE OUTPUT      compile a captured shader and write its SPIR-V
 // inspect CONTROL CODE     print the source analysis
+// flow CONTROL CODE        print the structured plan
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         try {
             let inspect = args[0] == "inspect"
-            let first: u64 = if inspect { 1 } else { 0 }
+            let flow = args[0] == "flow"
+            let first: u64 = if inspect || flow { 1 } else { 0 }
             let control = std.sys.Fs.read(args[first])?
             let code = std.sys.Fs.read(args[first + 1])?
-            if inspect {
+            if flow {
+                std.sys.Stdio.write_out(ampere_spirv.describe_flow(control.view_of(), code.view_of())?)?
+            } else if inspect {
                 let analysis = ampere_spirv.analyze(control.view_of(), code.view_of())?
                 std.sys.Stdio.write_out(std.text.show(analysis))?
             } else {

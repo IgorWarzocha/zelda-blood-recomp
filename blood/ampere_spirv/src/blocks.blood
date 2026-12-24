@@ -691,12 +691,16 @@ pub fn prove_constant_targets(guest: Guest, code: [u8], insts: [Inst]) -> Option
 pub fn plan_blocks(
     insts: [Inst],
     calls: Option<Map<u64, CallInfo>>,
-    move constant_targets: Option<ConstantTargets>
+    constant_targets: Option<ConstantTargets>,
+    extra_entries: [u64]
 ) -> BlockPlan {
     let indirect = calls.is_none() && constant_targets.is_none()
     let leader_set = Set.new<u64>()
     leader_set.insert(0)
     leader_set.insert(insts.len())
+    for entry in extra_entries {
+        leader_set.insert(entry)
+    }
     if constant_targets is .Some(ct) {
         for t in ct.targets {
             leader_set.insert(t)
@@ -767,7 +771,7 @@ pub fn plan_blocks(
     BlockPlan {
         steps: steps
         instruction_dispatch: indirect
-        constant_targets: constant_targets
+        constant_targets: constant_targets.clone()
     }
 }
 

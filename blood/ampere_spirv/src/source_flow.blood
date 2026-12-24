@@ -1,0 +1,326 @@
+namespace ampere_spirv
+
+// Task- and specialization-independent structured emission plan.
+// Mirrors Rust `emit/source_flow.rs`.
+
+struct QualifiedFlow {
+    bytes: u32
+    plan: FlowPlan
+    scopes: Vec<(u64, u64)>
+}
+
+struct SourceFlow {
+    structured: Option<FlowPlan>
+    islands: Islands
+    qualified: Option<QualifiedFlow>
+}
+
+fn FlowSource.new(
+    guest: Guest,
+    insts: Vec<Inst>,
+    calls: Option<Map<u64, CallInfo>>,
+    targets: Option<ConstantTargets>
+) -> FlowSource {
+    let sites: Vec<CallSite> = []
+    if calls is .Some(map) {
+        for at in map.keys_view() {
+            if map.lookup(at) is .Some(call) {
+                sites.push(CallSite { at, target: call.target, returned: call.returned })
+            }
+        }
+        sites.sort_by { a, b => a.at.cmp(b.at) }
+    }
+    FlowSource {
+        words: guest.words.clone()
+        insts: insts.clone()
+        calls: sites
+        has_calls: calls.is_some()
+        targets: targets.clone()
+    }
+}
+
+fn try_plan(src: FlowSource, islands: Islands, shared_tails: bool) -> Option<FlowPlan> {
+    plan_source(src, PlanOptions { islands: islands.clone(), shared_tails, qualified: false })
+}
+
+fn SourceFlow.new(src: FlowSource, stage: Stage) -> SourceFlow {
+    let proved = src.has_calls || src.targets.is_some()
+    let islands = Islands.empty()
+    let structured = try_plan(src, islands, false)
+    if structured.is_none() && proved {
+        islands = reconvergence_islands(src, false)
+    }
+    if structured.is_none() {
+        structured = try_plan(src, islands, true)
+    }
+    if structured.is_none() && src.has_calls {
+        let recovered = closed_regions(src)
+        recovered.extend(forward_scopes(src, islands))
+        if !recovered.items.is_empty() {
+            islands.extend(recovered)
+            structured = try_plan(src, islands, true)
+        }
+    }
+    if structured.is_none() && proved {
+        // Keep a proved native region plan ahead of local PC loops. A private
+        // token interval must not replace already structured work.
+        islands.extend(reconvergence_islands(src, true))
+        structured = try_plan(src, islands, true)
+    }
+    if structured.is_none() {
+        // Closed intervals retain their exact original PC cases even when another
+        // region still needs dispatch. Forward scopes require the complete plan.
+        islands.items.retain { island => !(island.body is .Forward) }
+        if src.has_calls {
+            islands.extend(break_join_islands(src, islands))
+        }
+    }
+    let qualified: Option<QualifiedFlow> = if structured.is_none() && stage != .Task && stage != .Mesh {
+        plan_qualified(src, islands)
+    } else {
+        .None
+    }
+    SourceFlow { structured, islands, qualified }
+}
+
+fn plan_qualified(src: FlowSource, islands: Islands) -> Option<QualifiedFlow> {
+    let .Some(targets) = src.targets else {
+        return .None
+    }
+    let .Some(proof) = targets.qualified else {
+        return .None
+    }
+    let scopes = qualified_scopes(src, proof)
+    if try_qualified(src, scopes, false, proof.bytes) is .Some(flow) {
+        return .Some(flow)
+    }
+    // Compose qualified forward scopes with non-overlapping reconvergence, closed
+    // and forward scopes when the rest of the shader also relies on them.
+    let combined = scopes.clone()
+    for island in islands.items {
+        if !combined.overlaps(island.start, island.end) {
+            combined.insert(island.clone())
+        }
+    }
+    let forward = forward_scopes(src, combined)
+    for island in forward.items {
+        if !combined.overlaps(island.start, island.end) {
+            combined.insert(island.clone())
+        }
+    }
+    try_qualified(src, combined, true, proof.bytes)
+}
+
+fn try_qualified(src: FlowSource, islands: Islands, shared_tails: bool, bytes: u32) -> Option<QualifiedFlow> {
+    let .Some(plan) = plan_source(src, PlanOptions { islands: islands.clone(), shared_tails, qualified: true }) else {
+        return .None
+    }
+    let scopes: Vec<(u64, u64)> = []
+    for island in islands.items {
+        if !(island.body is .Guarded { .. }) {
+            scopes.push((island.start, island.end))
+        }
+    }
+    .Some(QualifiedFlow { bytes, plan, scopes })
+}
+
+fn SourceFlow.qualified_constant_bytes(flow: SourceFlow) -> Option<u32> {
+    if flow.qualified is .Some(q) { .Some(q.bytes) } else { .None }
+}
+
+/// Instructions that must start a dispatch block.
+fn SourceFlow.block_boundaries(flow: SourceFlow) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for island in flow.islands.items {
+        out.push(island.start)
+        out.push(island.end)
+    }
+    out
+}
+
+fn barriers_touch(loads: BarrierSites, splits: BarrierSites, first: u64, last: u64) -> bool {
+    loads.intersects(first, last) || splits.intersects(first, last)
+}
+
+/// A store outside a loop can make a later load inject a subgroup barrier inside
+/// it. Source-only independence does not cover that convergent operation, so
+/// dispatch is retained for the recovered intervals it reaches.
+fn SourceFlow.constrain_shared_barriers(mut flow: SourceFlow, loads: BarrierSites, splits: BarrierSites) {
+    let drop_qualified = if flow.qualified is .Some(q) {
+        let touched = for scope in q.scopes {
+            if barriers_touch(loads, splits, scope.0, scope.1 - 1) {
+                break true
+            }
+        } else {
+            false
+        }
+        touched || plan_touches(q.plan, loads, splits)
+    } else {
+        false
+    }
+    if drop_qualified {
+        flow.qualified = .None
+    }
+    let before = flow.islands.items.len()
+    flow.islands.items.retain { island =>
+        island.body is .Guarded { .. } || !barriers_touch(loads, splits, island.start, island.end - 1)
+    }
+    let drop_structured = flow.islands.items.len() != before
+        || (if flow.structured is .Some(plan) { plan_touches(plan, loads, splits) } else { false })
+    if drop_structured {
+        flow.structured = .None
+        // Forward scopes have no fallback-dispatch emitter. Independent closed
+        // intervals retain their exact original PCs.
+        flow.islands.items.retain { island => !(island.body is .Forward) }
+    }
+}
+
+fn plan_touches(plan: FlowPlan, loads: BarrierSites, splits: BarrierSites) -> bool {
+    if nodes_touch(plan.main.nodes, loads, splits) {
+        return true
+    }
+    // Only bodies the plan reaches count; a failed attempt may leave others.
+    let called = Vec.filled<bool>(plan.procedures.len(), false)
+    mark_called(plan.main.nodes, plan.procedures, mut called)
+    for i in 0..called.len() {
+        if called[i] && nodes_touch(plan.procedures[i].body, loads, splits) {
+            return true
+        }
+    }
+    false
+}
+
+fn mark_called(nodes: Vec<Node>, procedures: Vec<Procedure>, mut called: Vec<bool>) {
+    for node in nodes {
+        match node {
+            .Call { procedure, .. } => {
+                if !called[procedure] {
+                    called[procedure] = true
+                    mark_called(procedures[procedure].body, procedures, mut called)
+                }
+            }
+            .Skip { body, .. } | .Scope { body, .. } | .SinglePass { body, .. } | .Loop { body, .. } =>
+                mark_called(body, procedures, mut called)
+            .Diamond { left, right, .. } => {
+                mark_called(left, procedures, mut called)
+                mark_called(right, procedures, mut called)
+            }
+            .Switch { cases, .. } | .Router { cases, .. } => {
+                for case in cases {
+                    mark_called(case.body, procedures, mut called)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn nodes_touch(nodes: Vec<Node>, loads: BarrierSites, splits: BarrierSites) -> bool {
+    for node in nodes {
+        if node_touches(node, loads, splits) {
+            return true
+        }
+    }
+    false
+}
+
+fn cases_touch(cases: Vec<FlowCase>, loads: BarrierSites, splits: BarrierSites) -> bool {
+    for case in cases {
+        if nodes_touch(case.body, loads, splits) {
+            return true
+        }
+    }
+    false
+}
+
+fn node_touches(node: Node, loads: BarrierSites, splits: BarrierSites) -> bool {
+    match node {
+        .Acyclic { start, end, .. } => barriers_touch(loads, splits, start, end - 1)
+        .Switch { cases, .. } => cases_touch(cases, loads, splits)
+        .Router { start, router_end, cases, .. } =>
+            barriers_touch(loads, splits, start, router_end - 1) || cases_touch(cases, loads, splits)
+        .Loop { header, latch, continues, body, tails, epilogue, outer_break, .. } => {
+            if epilogue is .Some(tail) {
+                if barriers_touch(loads, splits, tail.start, tail.end - 1) {
+                    return true
+                }
+            }
+            if tails is .Some(t) {
+                if barriers_touch(loads, splits, header, std.num.max(t.alt_end, latch + 1) - 1) {
+                    return true
+                }
+            }
+            if outer_break is .Some(o) {
+                let end = std.num.max(std.num.max(o.next_pc, o.tail_end), latch + 1)
+                if barriers_touch(loads, splits, header, end - 1) {
+                    return true
+                }
+            }
+            (continues && barriers_touch(loads, splits, header, latch)) || nodes_touch(body, loads, splits)
+        }
+        .Skip { body, .. } | .Scope { body, .. } => nodes_touch(body, loads, splits)
+        .SinglePass { start, end, body, .. } =>
+            barriers_touch(loads, splits, start, end - 1) || nodes_touch(body, loads, splits)
+        .Diamond { index, copied_tail_end, left, right, .. } => {
+            // Early scalar-tail paths bypass the original trailing jump. A
+            // source-only effect proof cannot cover an injected shared barrier.
+            if copied_tail_end is .Some(end) {
+                if barriers_touch(loads, splits, index, end - 1) {
+                    return true
+                }
+            }
+            nodes_touch(left, loads, splits) || nodes_touch(right, loads, splits)
+        }
+        .Break { tail, .. } => {
+            if tail is .Some((start, end)) {
+                start < end && barriers_touch(loads, splits, start, end - 1)
+            } else {
+                false
+            }
+        }
+        .Terminal { start, exit, .. } => barriers_touch(loads, splits, start, exit)
+        _ => false
+    }
+}
+
+/// Decoded source with every task-independent proof the emitter needs.
+struct Prepared {
+    guest: Guest
+    insts: Vec<Inst>
+    analysis: Analysis
+    dispatch: BlockPlan
+    flow: SourceFlow
+    load_barriers: BarrierSites
+    branch_barriers: BarrierSites
+}
+
+fn prepare_source(control: [u8], code: [u8]) -> Prepared fails { Error } {
+    let guest = decode_program(control, code)?
+    let insts = decode_vec(guest.words.view_of())?
+    let calls = prove_calls(guest.words.view_of(), insts.view_of())
+    let targets: Option<ConstantTargets> = if calls.is_none() {
+        prove_constant_targets(guest, code, insts.view_of())
+    } else {
+        .None
+    }
+    let src = FlowSource.new(guest, insts, calls, targets)
+    let flow = SourceFlow.new(src, guest.stage)
+    let dispatch = plan_blocks(insts.view_of(), calls, targets, flow.block_boundaries().view_of())
+    let (load_barriers, branch_barriers) = compute_barriers(guest.words.view_of(), dispatch, calls)
+    flow.constrain_shared_barriers(load_barriers, branch_barriers)
+    let analysis = analyze_program(guest, insts.view_of(), dispatch, calls)
+    analysis.qualified_constant_bytes = flow.qualified_constant_bytes()
+    Prepared { guest, insts, analysis, dispatch, flow, load_barriers, branch_barriers }
+}
+
+/// The structured plan as text, for comparison with the Rust planner.
+pub fn describe_flow(control: [u8], code: [u8]) -> str fails { Error } {
+    let prepared = prepare_source(control, code)?
+    let out = "structured ${std.text.show(prepared.flow.structured)}\nislands ${std.text.show(prepared.flow.islands)}\nqualified "
+    if prepared.flow.qualified is .Some(q) {
+        out.push("${std.text.show(q.bytes)} ${std.text.show(q.plan)} scopes ${std.text.show(q.scopes)}")
+    } else {
+        out.push("None")
+    }
+    out
+}

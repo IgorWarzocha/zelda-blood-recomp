@@ -2,7 +2,7 @@ namespace ampere_spirv
 
 // Typed native Ampere SM86 decode IR and SoA decoded-instruction storage.
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct Guard {
     pub slot: u8
     pub negate: bool
@@ -22,7 +22,7 @@ pub fn Guard.same(a: Guard, b: Guard) -> bool {
 }
 
 /// BRA carries an execution predicate and a separate branch condition.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct BranchGuard {
     pub execution: Guard
     pub condition: Guard

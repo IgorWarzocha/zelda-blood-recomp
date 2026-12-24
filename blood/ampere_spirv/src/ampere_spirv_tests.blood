@@ -361,7 +361,7 @@ test "blocks, shared barriers, and flow structurizer handle skip, diamond, and l
         enc_exit()
     ]
     let insts = decode_vec(loop_prog.view_of())?
-    let plan = plan_blocks(insts.view_of(), .Some(Map.new()), .None)
+    let plan = plan_blocks(insts.view_of(), .Some(Map.new()), .None, [])
     assert plan.step_count() == 3
     assert !plan.instruction_dispatch
     let .Some(sf) = plan_flow(loop_prog.view_of(), insts.view_of(), .Some(Map.new()), .None) else {
@@ -382,7 +382,7 @@ test "blocks, shared barriers, and flow structurizer handle skip, diamond, and l
         enc_exit()
     ]
     let sh_insts = decode_vec(sh_prog.view_of())?
-    let sh_plan = plan_blocks(sh_insts.view_of(), .Some(Map.new()), .None)
+    let sh_plan = plan_blocks(sh_insts.view_of(), .Some(Map.new()), .None, [])
     let (load_b, _) = compute_barriers(sh_prog.view_of(), sh_plan, .Some(Map.new()))
     assert load_b.contains(1)
 }
@@ -492,7 +492,7 @@ test "verify: CFG block planner produces monotonic contiguous partition and vali
         words.push(enc_exit())
 
         let .Ok(insts) = try decode_vec(words.view_of()) else { return false }
-        let plan = plan_blocks(insts.view_of(), .Some(Map.new()), .None)
+        let plan = plan_blocks(insts.view_of(), .Some(Map.new()), .None, [])
         if plan.step_count() == 0 { return false }
         if plan.steps.index[0] != 0 { return false }
         let prev_end: u64 = 0

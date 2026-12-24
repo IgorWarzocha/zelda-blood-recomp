@@ -1,0 +1,996 @@
+namespace ampere_spirv
+
+// Reconvergence-token ownership and the intervals it proves. Mirrors Rust
+// `flow/{reconvergence,tokens,scopes,closed,break_join,qualified}.rs`.
+
+@derive(Copy)
+struct SyncToken {
+    slot: u32
+    sync: u64
+}
+
+fn is_collective(inst: Inst) -> bool {
+    match inst {
+        .Shuffle { .. } | .Vote { .. } | .Match { .. } | .Transpose { .. } => true
+        .Alu { op, .. } => op is .Redux
+        .Native { word, .. } => match word.opcode() {
+            0x589 | 0x989 | 0xf89 | 0x806 | 0x886 | 0x3a1 | 0x3c2 | 0x3c4 | 0x23a | 0x23c | 0x83b => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// DEPBAR / LDGDEPBAR track async LDGSTS groups, which are lowered
+/// synchronously as ordinary loads/stores in instruction order.
+fn is_async_depbar(w: Word) -> bool {
+    w.word(0) == 0x791a && w.word(2) == 0 && (w.word(1) & 0xffff_8000) == 0x8000
+}
+
+fn is_barrier(inst: Inst, w: Word) -> bool {
+    if inst is .Barrier {
+        return true
+    }
+    match w.opcode() {
+        0x948 | 0x992 | 0xb1d => true
+        0x91a => !is_async_depbar(w)
+        0x9af => !(w.word(0) == 0x79af && w.word(1) == 0 && w.word(2) == 0)
+        _ => false
+    }
+}
+
+fn observes_lane_order(inst: Inst, w: Word) -> bool {
+    let effect = match inst {
+        .Mem { store, .. } => store
+        .Atom { .. } | .AttrStore { .. } => true
+        _ => false
+    }
+    effect || match w.opcode() {
+        0x386 | 0x986 | 0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c | 0x38d | 0xfae | 0x388
+        | 0x984 | 0x988 | 0xb9b | 0x324 | 0x924 => true
+        _ => false
+    }
+}
+
+/// The matched BSSY at `start` and its BSYNC.
+fn sync_token(words: Vec<Word>, start: u64) -> Option<SyncToken> {
+    let open = words[start]
+    if open.opcode() != 0x945 || open.predicate() != 7 || (open.word(2) & 0xfffc_0000) != 0x0380_0000 {
+        return .None
+    }
+    let .Ok(end) = try decode_target_index(start, open, 0x945, words.len()) else {
+        return .None
+    }
+    if end <= start + 2 {
+        return .None
+    }
+    let sync = words[end - 1]
+    let slot = open.bits(16, 8)
+    if sync.opcode() == 0x941
+        && sync.predicate() == 7
+        && sync.bits(16, 8) == slot
+        && sync.word(1) == 0
+        && sync.word(2) == 0x0380_0000
+    {
+        .Some(SyncToken { slot, sync: end - 1 })
+    } else {
+        .None
+    }
+}
+
+/// Direct branch edges, without procedure calls when asked.
+fn branch_edges(src: FlowSource, skip_calls: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for at in 0..src.insts.len() {
+        if src.insts[at] is .Branch { target, .. } {
+            if !skip_calls || src.call_at(at).is_none() {
+                out.push((at, target))
+            }
+        }
+    }
+    out
+}
+
+fn has_slot(active: Vec<SyncToken>, slot: u32) -> bool {
+    for held in active {
+        if held.slot == slot {
+            return true
+        }
+    }
+    false
+}
+
+/// A containing token must remain live and keep a distinct slot.
+fn parents_distinct(words: Vec<Word>, start: u64, outer: SyncToken) -> bool {
+    for at in 0..start {
+        if words[at].opcode() != 0x945 {
+            continue
+        }
+        let .Some(parent) = sync_token(words, at) else {
+            return false
+        }
+        if parent.sync >= start && (parent.sync <= outer.sync || parent.slot == outer.slot) {
+            return false
+        }
+    }
+    true
+}
+
+/// `outer` owns properly nested tokens only, with one entry and no abandonment.
+fn token_closed(words: Vec<Word>, edges: CfgEdges, start: u64, outer: SyncToken) -> bool {
+    let end = outer.sync + 1
+    if edges.incoming.query(start + 1, end).outside(start, end) || !parents_distinct(words, start, outer) {
+        return false
+    }
+    let active: Vec<SyncToken> = [outer]
+    for at in (start + 1)..outer.sync {
+        match words[at].opcode() {
+            0x945 => {
+                let .Some(inner) = sync_token(words, at) else {
+                    return false
+                }
+                if inner.sync >= active[active.len() - 1].sync
+                    || has_slot(active, inner.slot)
+                    || edges.incoming.query(at + 1, inner.sync + 1).outside(at, inner.sync + 1)
+                {
+                    return false
+                }
+                active.push(inner)
+            }
+            0x941 => {
+                if active.len() == 1 || active[active.len() - 1].sync != at {
+                    return false
+                }
+                active.truncate(active.len() - 1)
+            }
+            // Explicit token abandonment needs a separate lifetime proof.
+            0x942 => return false
+            _ => {}
+        }
+    }
+    active.len() == 1
+}
+
+/// Like `token_closed`, but an inner token may be abandoned by `BREAK`. Returns
+/// the inner starts that contain such breaks, which stay selection merges.
+fn closed_with_breaks(src: FlowSource, edges: CfgEdges, start: u64, outer: SyncToken) -> Option<Vec<u64>> {
+    let end = outer.sync + 1
+    if edges.incoming.query(start + 1, end).outside(start, end) || !parents_distinct(src.words, start, outer) {
+        return .None
+    }
+    let active: Vec<SyncToken> = [outer]
+    let starts: Vec<u64> = [start]
+    let broken: Vec<u64> = []
+    for at in (start + 1)..outer.sync {
+        let word = src.words[at]
+        match word.opcode() {
+            0x945 => {
+                let .Some(inner) = sync_token(src.words, at) else {
+                    return .None
+                }
+                if inner.sync >= active[active.len() - 1].sync
+                    || has_slot(active, inner.slot)
+                    || edges.incoming.query(at + 1, inner.sync + 1).outside(at, inner.sync + 1)
+                {
+                    return .None
+                }
+                active.push(inner)
+                starts.push(at)
+            }
+            0x941 => {
+                if active.len() == 1 || active[active.len() - 1].sync != at {
+                    return .None
+                }
+                active.truncate(active.len() - 1)
+                starts.truncate(active.len())
+            }
+            0x942 => {
+                // Only strictly nested inner tokens may be abandoned, never `outer`.
+                if active.len() <= 1 || word.word(1) != 0 || (word.word(2) & 0xf87f_ffff) != 0 {
+                    return .None
+                }
+                let slot = word.bits(16, 8)
+                let found: Option<u64> = loop (i: u64 = active.len() - 1) {
+                    if i == 0 {
+                        break .None
+                    }
+                    if active[i].slot == slot {
+                        break .Some(i)
+                    }
+                    continue(i - 1)
+                }
+                let .Some(pos) = found else {
+                    return .None
+                }
+                let inner = active[pos]
+                if !inner_break_safe(src, starts[pos], inner.sync, outer.sync) {
+                    return .None
+                }
+                let max_exit = edges.outgoing.query(starts[pos] + 1, inner.sync).maximum() ?? inner.sync
+                for i in 1..active.len() {
+                    if starts[i] >= starts[pos] || active[i].sync < max_exit {
+                        broken.push(starts[i])
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if active.len() == 1 { .Some(sorted_unique(move broken)) } else { .None }
+}
+
+/// No barriers, collectives or shared memory, and every branch stays in `outer`.
+fn inner_break_safe(src: FlowSource, inner_start: u64, inner_sync: u64, outer_sync: u64) -> bool {
+    for pc in (inner_start + 1)..inner_sync {
+        let word = src.words[pc]
+        let inst = src.insts[pc]
+        if is_barrier(inst, word) || is_collective(inst) {
+            return false
+        }
+        match word.opcode() {
+            0x388 | 0x988 | 0xfae | 0x984 | 0x83b | 0x38c | 0x38d | 0xf8c => return false
+            _ => {}
+        }
+        let safe = match inst {
+            .Branch { target, .. } =>
+                word.opcode() == 0x947 && word.bits(32, 2) <= 1 && target > inner_start && target <= outer_sync
+            .Indirect { .. } | .Kill { .. } => false
+            _ => true
+        }
+        if !safe {
+            return false
+        }
+    }
+    true
+}
+
+// --- Reconvergence islands ---
+
+/// The guarded body of a token whose first split leaves for its own BSYNC, and
+/// whether a private dispatcher may own it.
+fn confined_body(src: FlowSource, start: u64, outer: SyncToken, allow_nested: bool) -> Option<(Island, bool)> {
+    let split: Option<u64> = .None
+    let nested: Vec<SyncToken> = []
+    let local_order = true
+    let private_dispatch = true
+    let complex = false
+    let straight = true
+    for at in (start + 1)..outer.sync {
+        let word = src.words[at]
+        let inst = src.insts[at]
+        let op = word.opcode()
+        if is_barrier(inst, word) || (split.is_some() && is_collective(inst)) {
+            return .None
+        }
+        if is_collective(inst) || observes_lane_order(inst, word) {
+            private_dispatch = false
+        }
+        match inst {
+            .Branch { target, guard } => {
+                if op != 0x947 || word.bits(32, 2) > 1 {
+                    return .None
+                }
+                if split is .Some(first) {
+                    if target <= first || target > outer.sync {
+                        return .None
+                    }
+                    if target <= at {
+                        complex = true
+                    }
+                    straight = false
+                } else if guard.is_always() || target != outer.sync {
+                    return .None
+                } else {
+                    split = .Some(at)
+                }
+            }
+            .Indirect { .. } | .Exit { .. } | .Kill { .. } => return .None
+            _ => {}
+        }
+        if op == 0x945 && split.is_some() {
+            let .Some(inner) = sync_token(src.words, at) else {
+                return .None
+            }
+            let enclosing = if nested.is_empty() { outer } else { nested[nested.len() - 1] }
+            if inner.sync >= enclosing.sync || inner.slot == outer.slot || has_slot(nested, inner.slot) {
+                return .None
+            }
+            complex = true
+            nested.push(inner)
+        } else if op == 0x941 && !nested.is_empty() && nested[nested.len() - 1].sync == at {
+            nested.truncate(nested.len() - 1)
+        } else if op == 0x942 && word.word(1) == 0 && word.word(2) == 0x0380_0000 && has_slot(nested, word.bits(16, 8)) {
+            // Abandons a nested token.
+        } else if op == 0x941 || op == 0x942 || op == 0x945 {
+            return .None
+        }
+        if split.is_some() && observes_lane_order(inst, word) {
+            local_order = false
+        }
+    }
+    // Erasing nested tokens is only safe when their internal scheduling cannot
+    // change another lane's result. The outer structured merge still waits for
+    // all participants before the convergence-sensitive consumer.
+    if complex && (!allow_nested || !local_order || !nested.is_empty()) {
+        return .None
+    }
+    let .Some(first) = split else {
+        return .None
+    }
+    .Some((
+        Island { start, end: outer.sync + 1, body: .Guarded { split: first, straight } },
+        complex && private_dispatch
+    ))
+}
+
+fn reaches_collective(insts: Vec<Inst>, islands: Islands, from: u64) -> bool {
+    let at = from
+    while at < insts.len() {
+        if is_collective(insts[at]) {
+            return true
+        }
+        if islands.find(at) is .Some(i) {
+            at = islands.items[i].end
+            continue
+        }
+        match insts[at] {
+            .Branch { .. } | .Indirect { .. } | .Exit { .. } | .Kill { .. } => return false
+            _ => at += 1
+        }
+    }
+    false
+}
+
+/// Keeps proven warp rendezvous inside a structured region, even when the
+/// surrounding shader needs block dispatch.
+fn reconvergence_islands(src: FlowSource, private_dispatch: bool) -> Islands {
+    let edges = CfgEdges.new(branch_edges(src, false).view_of())
+    let islands = Islands.empty()
+    // Work backwards so a closed scope may rejoin through another closed scope
+    // before the first ballot or shuffle.
+    let start = src.words.len()
+    while start > 0 {
+        start -= 1
+        let .Some(outer) = sync_token(src.words, start) else { continue }
+        let end = outer.sync + 1
+        if edges.incoming.query(start + 1, end).outside(start, end) {
+            continue
+        }
+        if src.targets is .Some(targets) {
+            let entered = for target in targets.targets {
+                if target > start && target < end {
+                    break true
+                }
+            } else {
+                false
+            }
+            if entered {
+                continue
+            }
+        }
+        let .Some((island, private_body)) = confined_body(src, start, outer, true) else { continue }
+        // A closed straight arm has no internal PC to dispatch. Its explicit
+        // token supplies the join even when there is no following collective.
+        let straight = if island.body is .Guarded { straight: s, .. } { s } else { false }
+        if straight || reaches_collective(src.insts, islands, end) {
+            islands.insert(island)
+        } else if private_body && private_dispatch {
+            // One entry, one exact BSYNC exit and no observable lane ordering:
+            // the original PC cases can stay local.
+            islands.insert(Island { start, end, body: .Closed })
+        }
+    }
+    let previous_end: u64 = 0
+    let kept: Vec<Island> = []
+    for island in islands.items {
+        if island.start >= previous_end {
+            previous_end = island.end
+            kept.push(island.clone())
+        }
+    }
+    Islands { items: kept }
+}
+
+// --- Forward scopes ---
+
+struct AdmittedScope {
+    start: u64
+    end: u64
+    crossing: bool
+    broken: Vec<u64>
+}
+
+/// Forward exits belong to their exact, properly nested reconvergence tokens.
+fn forward_scopes(src: FlowSource, islands: Islands) -> Islands {
+    let result = Islands.empty()
+    let branches = branch_edges(src, true)
+    let edges = CfgEdges.new(branches.view_of())
+    let starts: Vec<u64> = []
+    let scopes: Vec<SyncToken> = []
+    for at in 0..src.words.len() {
+        if src.words[at].opcode() == 0x945 {
+            let .Some(scope) = sync_token(src.words, at) else {
+                return result
+            }
+            starts.push(at)
+            scopes.push(scope)
+        }
+    }
+    let admitted: Vec<AdmittedScope> = []
+    for i in 0..scopes.len() {
+        let start = starts[i]
+        let scope = scopes[i]
+        let end = scope.sync + 1
+        let .Some(broken) = closed_with_breaks(src, edges, start, scope) else { continue }
+        if scope_blocked(src, islands, start, scope) {
+            continue
+        }
+        let crossing = !broken.is_empty() || exits_cross(branches, start, scope.sync)
+        admitted.push(AdmittedScope { start, end, crossing, broken })
+    }
+    // Retain each nested token as its own scope when its enclosing recovery
+    // needs one, except inner tokens that break directly to an outer scope's
+    // join: those stay plain selection merges.
+    for scope in admitted {
+        let broken_by_outer = false
+        let recovered = scope.crossing
+        for outer in admitted {
+            if outer.start < scope.start && scope.end < outer.end {
+                if outer.broken.contains(scope.start) {
+                    broken_by_outer = true
+                }
+                if outer.crossing {
+                    recovered = true
+                }
+            }
+        }
+        if recovered && !broken_by_outer {
+            result.insert(Island { start: scope.start, end: scope.end, body: .Forward })
+        }
+    }
+    result
+}
+
+fn scope_blocked(src: FlowSource, islands: Islands, start: u64, scope: SyncToken) -> bool {
+    let end = scope.sync + 1
+    for island in islands.items {
+        if start < island.end && island.start < end && !(start < island.start && island.end < end) {
+            return true
+        }
+    }
+    for at in (start + 1)..scope.sync {
+        let word = src.words[at]
+        let inst = src.insts[at]
+        if is_barrier(inst, word) {
+            return true
+        }
+        let blocked = match inst {
+            .Branch { target, .. } => src.call_at(at).is_none()
+                && (word.opcode() != 0x947 || word.bits(32, 2) > 1 || target <= start || target > scope.sync)
+            .Indirect { .. } | .Kill { .. } => true
+            _ => false
+        }
+        if blocked {
+            return true
+        }
+    }
+    false
+}
+
+/// A forward branch skips over another branch that leaves for the token's join.
+fn exits_cross(branches: Vec<(u64, u64)>, start: u64, sync: u64) -> bool {
+    for i in 0..branches.len() {
+        let (at, target) = branches[i]
+        if at <= start || at >= sync || target <= at + 1 || target >= sync {
+            continue
+        }
+        for j in (i + 1)..branches.len() {
+            let (inner, exit) = branches[j]
+            if inner >= target {
+                break
+            }
+            if exit == sync {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// --- Closed cycles ---
+
+/// Up to two source successors, sharing the proved call and return owners.
+fn owned_successors(src: FlowSource, at: u64) -> Vec<u64> {
+    if src.call_at(at).is_some() {
+        return [at + 1]
+    }
+    for call in src.calls {
+        if call.returned == at {
+            return []
+        }
+    }
+    match src.insts[at] {
+        .Branch { target, guard } => if guard.is_always() { [target] } else { [target, at + 1] }
+        .Exit { guard, condition } => if guard.is_always() && condition.is_always() { [] } else { [at + 1] }
+        .Kill { guard } => if guard.is_always() { [] } else { [at + 1] }
+        .Indirect { .. } => []
+        _ => [at + 1]
+    }
+}
+
+/// Confines an unstructured direct cycle to its exact single-entry/exit interval.
+fn closed_regions(src: FlowSource) -> Islands {
+    let result = Islands.empty()
+    let count = src.insts.len()
+    if count == 0 {
+        return result
+    }
+    let pairs: Vec<(u64, u64)> = []
+    for at in 0..count {
+        for next in owned_successors(src, at) {
+            pairs.push((at, next))
+        }
+    }
+    let edges = CfgEdges.new(pairs.view_of())
+    let reachable = Vec.filled<bool>(count, false)
+    let pending: Vec<u64> = [0]
+    for call in src.calls {
+        pending.push(call.target)
+    }
+    while !pending.is_empty() {
+        let at = pending[pending.len() - 1]
+        pending.truncate(pending.len() - 1)
+        if at >= count || reachable[at] {
+            continue
+        }
+        reachable[at] = true
+        for next in owned_successors(src, at) {
+            pending.push(next)
+        }
+    }
+    // Do not invent a join inside or across an explicit guest token scope,
+    // including scopes the reconvergence proof did not admit.
+    let scopes: Vec<(u64, u64)> = []
+    for at in 0..count {
+        if src.words[at].opcode() == 0x945 {
+            let .Ok(end) = try decode_target_index(at, src.words[at], 0x945, count) else {
+                return result
+            }
+            if end <= at {
+                return result
+            }
+            scopes.push((at, end))
+        }
+    }
+    let candidates: Vec<(u64, u64)> = []
+    for at in 0..count {
+        let .Branch { target, .. } = src.insts[at] else { continue }
+        if !reachable[at] || target > at {
+            continue
+        }
+        let .Some((start, end)) = close_interval(edges, target, at + 1, count) else { continue }
+        let excluded = for scope in scopes {
+            let (open, shut) = scope
+            if start < shut && open < end {
+                break true
+            }
+        } else {
+            false
+        }
+        let private_body = for pc in start..end {
+            if !closed_independent(src.insts[pc], src.words[pc]) {
+                break false
+            }
+        } else {
+            true
+        }
+        if !excluded && private_body {
+            candidates.push((start, end))
+        }
+    }
+    // Nested backedges can prove the same enclosing interval. Keep the outer
+    // interval once; partial overlaps are conservatively left to dispatch.
+    candidates.sort_by { a, b =>
+        if a.0 != b.0 { a.0.cmp(b.0) } else { b.1.cmp(a.1) }
+    }
+    let previous_end: u64 = 0
+    for range in candidates {
+        let (start, end) = range
+        if start >= previous_end {
+            previous_end = end
+            result.insert(Island { start, end, body: .Closed })
+        }
+    }
+    result
+}
+
+fn close_interval(edges: CfgEdges, from: u64, to: u64, count: u64) -> Option<(u64, u64)> {
+    let start = from
+    let end = to
+    loop {
+        let before = (start, end)
+        // Every legal interior entry must belong to this same interval. An
+        // earlier conditional bypass expands it to include the real split.
+        let incoming = edges.incoming.query(start + 1, end)
+        if incoming.any() {
+            start = std.num.min(start, incoming.min)
+            end = std.num.max(end, incoming.max + 1)
+        }
+        let outgoing = edges.outgoing.query(start, end)
+        if outgoing.any() {
+            start = std.num.min(start, outgoing.min)
+            end = std.num.max(end, outgoing.max)
+        }
+        // A real instruction owns the sole successor. Falling out of the source
+        // and closed infinite loops keep the original fault/dispatch.
+        if end >= count {
+            return .None
+        }
+        if (start, end) == before {
+            return if outgoing.any() && outgoing.max == end { .Some((start, end)) } else { .None }
+        }
+    }
+}
+
+/// A read can fault and must remain at its original dynamic PC. Stores, atomics,
+/// shared accesses, fences and participation-sensitive operations cannot move
+/// behind a local join.
+fn closed_independent(inst: Inst, w: Word) -> bool {
+    let op = w.opcode()
+    match inst {
+        .Native { .. } => match op {
+            0x91a => is_async_depbar(w)
+            0x381 | 0x981 => {
+                let access = w.bits(77, 4)
+                access == 0 || access == 4 || access == 5
+            }
+            0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 | 0x211 | 0x811 | 0xa11 | 0xc11 | 0x291
+            | 0x891 | 0x212 | 0x812 | 0xa12 | 0xc12 | 0x292 | 0x892 | 0x224 | 0x424 | 0x624 | 0x824
+            | 0xa24 | 0xc24 | 0xe24 | 0x225 | 0x625 | 0x825 | 0x227 | 0x827 | 0xa27 | 0x2a4 | 0x4a4
+            | 0x8a4 | 0x2a5 | 0x8a5 | 0x209 | 0x809 | 0xa09 | 0xc09 | 0x219 | 0x819 | 0xa19 | 0xc19
+            | 0x899 | 0x299 | 0x499 | 0x81c | 0x89c | 0xb82 | 0xab9 | 0xabb | 0x387 | 0x983 | 0x987 => true
+            _ => false
+        }
+        .Nop => op == 0x918 || (op == 0x91a && is_async_depbar(w))
+        .Branch { .. } => op == 0x947
+        .Alu { op: operation, .. } => !(operation is .Redux)
+        .Mem { store, .. } => !store
+        .CBufLoad { .. } | .Ldc { .. } | .Local { .. } | .ZeroRegs { .. } | .SetPred { .. } | .Sel { .. }
+        | .Plop { .. } | .Prmt { .. } | .P2r { .. } | .R2p { .. } => true
+        _ => false
+    }
+}
+
+// --- Break joins ---
+
+/// Recovers a private forward token island even when its caller needs dispatch.
+fn break_join_islands(src: FlowSource, islands: Islands) -> Islands {
+    let recovered = Islands.empty()
+    let breaks = false
+    let starts: Vec<u64> = []
+    let scopes: Vec<SyncToken> = []
+    for at in 0..src.words.len() {
+        let op = src.words[at].opcode()
+        if op == 0x942 {
+            breaks = true
+        } else if op == 0x945 {
+            // An undecoded token has unknown ownership, even outside the interval.
+            let .Some(scope) = sync_token(src.words, at) else {
+                return recovered
+            }
+            starts.push(at)
+            scopes.push(scope)
+        }
+    }
+    if !breaks {
+        return recovered
+    }
+    let edges = CfgEdges.new(branch_edges(src, false).view_of())
+    let last_end: u64 = 0
+    for i in 0..scopes.len() {
+        let start = starts[i]
+        let scope = scopes[i]
+        let end = scope.sync + 1
+        if start < last_end || break_join_blocked(src, islands, starts, scopes, i) {
+            continue
+        }
+        if !break_join_body(src, starts, scopes, edges, i) {
+            continue
+        }
+        if acyclic_blocks(src, false, start + 1, scope.sync) is .Some(blocks) {
+            recovered.insert(Island { start, end, body: .BreakJoin { blocks } })
+            last_end = end
+        }
+    }
+    recovered
+}
+
+fn break_join_blocked(src: FlowSource, islands: Islands, starts: Vec<u64>, scopes: Vec<SyncToken>, i: u64) -> bool {
+    let start = starts[i]
+    let end = scopes[i].sync + 1
+    let replaces_closed = if islands.find(start) is .Some(k) {
+        islands.items[k].end == end && islands.items[k].body is .Closed
+    } else {
+        false
+    }
+    for island in islands.items {
+        // A coincident closed dispatcher already shadows its children. Do not
+        // absorb other independent islands.
+        if island.start < end && island.end > start && !(replaces_closed && island.start >= start && island.end <= end) {
+            return true
+        }
+    }
+    for call in src.calls {
+        if call.target > start && call.target < end {
+            return true
+        }
+    }
+    for k in 0..i {
+        if scopes[k].sync >= start && (scopes[k].sync <= scopes[i].sync || scopes[k].slot == scopes[i].slot) {
+            return true
+        }
+    }
+    false
+}
+
+fn break_join_body(src: FlowSource, starts: Vec<u64>, scopes: Vec<SyncToken>, edges: CfgEdges, own: u64) -> bool {
+    let start = starts[own]
+    let outer = scopes[own]
+    if edges.incoming.query(start + 1, outer.sync + 1).outside(start, outer.sync + 1) {
+        return false
+    }
+    let active: Vec<SyncToken> = [outer]
+    let paired: Option<u64> = .None
+    let abandoned = false
+    for at in (start + 1)..outer.sync {
+        let word = src.words[at]
+        let inst = src.insts[at]
+        let op = word.opcode()
+        let owner = active[active.len() - 1]
+        if op == 0x945 {
+            let .Some(inner) = sync_token(src.words, at) else {
+                return false
+            }
+            if inner.sync >= owner.sync || has_slot(active, inner.slot)
+                || edges.incoming.query(at + 1, inner.sync + 1).outside(at, inner.sync + 1)
+            {
+                return false
+            }
+            for k in 0..own {
+                if scopes[k].sync >= outer.sync && scopes[k].slot == inner.slot {
+                    return false
+                }
+            }
+            active.push(inner)
+        } else if op == 0x941 && active.len() > 1 && owner.sync == at {
+            active.truncate(active.len() - 1)
+        } else if op == 0x942 && active.len() > 1 && word.bits(16, 8) == owner.slot && paired.is_none() {
+            paired = break_branch(src, edges, at, owner.sync, active[active.len() - 2].sync)
+            if paired.is_none() {
+                return false
+            }
+        } else if op == 0x941 || op == 0x942 {
+            return false
+        } else if inst is .Branch { target, .. } {
+            let is_paired = paired == .Some(at)
+            if op != 0x947 || word.bits(32, 2) > 1 || target <= at || (target > owner.sync && !is_paired) {
+                return false
+            }
+            if is_paired {
+                abandoned = true
+                paired = .None
+            }
+        } else if !break_join_independent(inst, word) {
+            return false
+        }
+    }
+    abandoned && active.len() == 1 && paired.is_none()
+}
+
+fn break_join_independent(inst: Inst, w: Word) -> bool {
+    let op = w.opcode()
+    if is_barrier(inst, w) || is_collective(inst) || observes_lane_order(inst, w)
+        || inst is .Mem { .. } || op == 0x381 || op == 0x981
+    {
+        return false
+    }
+    if closed_independent(inst, w) {
+        return true
+    }
+    match inst {
+        .ZeroRegs { .. } | .Gather { .. } => true
+        // Compute TLD/TLD4 read the reached descriptor at this PC. They do not
+        // write memory, recruit helpers or use lane exchanges.
+        .Native { .. } => op == 0x419 || op == 0xb63 || op == 0xf63 || op == 0xb66 || op == 0xf66 || op == 0x367
+        _ => false
+    }
+}
+
+/// The branch paired with the BREAK at `at`, under its unchanged predicate.
+fn break_branch(src: FlowSource, edges: CfgEdges, at: u64, inner_sync: u64, outer_sync: u64) -> Option<u64> {
+    let breaking = src.words[at]
+    let pred = breaking.predicate()
+    if (pred & 7) == 7 || breaking.bits(24, 8) != 0 || breaking.word(1) != 0 || breaking.word(2) != 0x0380_0000 {
+        return .None
+    }
+    for next in (at + 1)..inner_sync {
+        let word = src.words[next]
+        if edges.incoming.query(next, next + 1).any() {
+            // Otherwise the branch could be entered without this BREAK.
+            return .None
+        }
+        if src.insts[next] is .Branch { target, guard } {
+            if word.opcode() == 0x947 && word.bits(32, 2) == 0 && target == outer_sync
+                && guard.condition.is_always() && word.predicate() == pred
+            {
+                return .Some(next)
+            }
+        }
+        let slot = pred & 7
+        let preserves = match word.opcode() {
+            // Both PLOP3 outputs must preserve the controlling lane predicate.
+            0x81c => word.bits(81, 3) != slot && word.bits(84, 3) != slot
+            0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 => word.bits(81, 3) == 7
+            0x918 => true
+            _ => false
+        }
+        if !preserves {
+            return .None
+        }
+    }
+    .None
+}
+
+// --- Qualified forward scopes ---
+
+/// Exact nested token owners for qualified forward source-table branches.
+fn qualified_scopes(src: FlowSource, targets: QualifiedTargets) -> Islands {
+    let starts: Vec<u64> = []
+    let tokens: Vec<SyncToken> = []
+    let bad: Vec<u64> = []
+    for at in 0..src.words.len() {
+        if src.words[at].opcode() == 0x945 {
+            if sync_token(src.words, at) is .Some(scope) {
+                starts.push(at)
+                tokens.push(scope)
+            } else {
+                bad.push(at)
+            }
+        }
+    }
+    let branches = branch_edges(src, false)
+    for site in targets.sites {
+        for target in site.targets {
+            branches.push((site.at, target))
+        }
+    }
+    let edges = CfgEdges.new(branches.view_of())
+    let result = Islands.empty()
+    let i = tokens.len()
+    while i > 0 {
+        i -= 1
+        let start = starts[i]
+        let scope = tokens[i]
+        let end = scope.sync + 1
+        // Reject crossing ownership, live-slot reuse, or unproved earlier tokens.
+        if (!bad.is_empty() && bad[0] < start) || edges.incoming.query(start + 1, end).outside(start, end) {
+            continue
+        }
+        let crossed = for k in 0..i {
+            if tokens[k].sync >= start && (tokens[k].sync <= scope.sync || tokens[k].slot == scope.slot) {
+                break true
+            }
+        } else {
+            false
+        }
+        if crossed {
+            continue
+        }
+        let .Some(has_break) = qualified_scope_body(src, targets, edges, start, scope) else { continue }
+        if has_break {
+            result.items.retain { held => !(start < held.start && held.start < end) }
+        }
+        result.insert(Island { start, end, body: .Forward })
+    }
+    result
+}
+
+/// `.Some(has_break)` when the scope is an admissible forward region.
+fn qualified_scope_body(
+    src: FlowSource,
+    targets: QualifiedTargets,
+    edges: CfgEdges,
+    start: u64,
+    scope: SyncToken
+) -> Option<bool> {
+    let has_break = false
+    let nested: Vec<SyncToken> = [scope]
+    for at in (start + 1)..scope.sync {
+        let word = src.words[at]
+        let inst = src.insts[at]
+        // No operation that can observe a changed active lane set may hide in
+        // the new switch/early-exit scope. Fragment derivatives and
+        // helper-sensitive operations remain outside these regions.
+        if is_barrier(inst, word) || is_collective(inst) || observes_lane_order(inst, word)
+            || !qualified_independent(inst, word) || image_use(word, at.to_u32()).is_some()
+        {
+            return .None
+        }
+        match word.opcode() {
+            0x945 => {
+                let .Some(inner) = sync_token(src.words, at) else {
+                    return .None
+                }
+                if inner.sync >= nested[nested.len() - 1].sync || has_slot(nested, inner.slot)
+                    || edges.incoming.query(at + 1, inner.sync + 1).outside(at, inner.sync + 1)
+                {
+                    return .None
+                }
+                nested.push(inner)
+            }
+            0x941 => {
+                if nested.len() <= 1 || nested[nested.len() - 1].sync != at {
+                    return .None
+                }
+                nested.truncate(nested.len() - 1)
+            }
+            0x942 => {
+                // Only strictly nested inner tokens may be abandoned inside this
+                // lane-independent scope; the outer scope stays live.
+                let slot = word.bits(16, 8)
+                let owned = for k in 1..nested.len() {
+                    if nested[k].slot == slot {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if word.word(1) != 0 || (word.word(2) & 0xf87f_ffff) != 0 || !owned {
+                    return .None
+                }
+                has_break = true
+            }
+            _ => {}
+        }
+        let valid = match inst {
+            .Branch { target, .. } =>
+                word.opcode() == 0x947 && word.bits(32, 2) <= 1 && target > at && target <= scope.sync
+            .Indirect { .. } => {
+                let .Some(list) = targets.at(at) else {
+                    return .None
+                }
+                for target in list {
+                    if target <= at || target > scope.sync {
+                        break false
+                    }
+                } else {
+                    true
+                }
+            }
+            .Kill { .. } => false
+            _ => true
+        }
+        if !valid {
+            return .None
+        }
+    }
+    if nested.len() == 1 { .Some(has_break) } else { .None }
+}
+
+fn qualified_independent(inst: Inst, w: Word) -> bool {
+    match inst {
+        .Nop => match w.opcode() {
+            0x918 | 0x91a | 0x941 | 0x942 | 0x945 => true
+            _ => false
+        }
+        // Edge directions, legal entries and matching token ownership are
+        // checked separately. These are never speculative instructions.
+        .Branch { .. } | .Indirect { .. } | .Exit { .. } => true
+        .Native { .. } => match w.opcode() {
+            0x419 | 0x230 | 0x430 | 0x630 | 0x234 | 0x434 | 0x634 | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31
+            | 0x232 | 0x832 | 0xa32 | 0x240 | 0x840 => true
+            _ => closed_independent(inst, w)
+        }
+        _ => closed_independent(inst, w)
+    }
+}

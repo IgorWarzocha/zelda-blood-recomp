@@ -488,16 +488,8 @@ pub fn analyze_program(guest: Guest, insts: [Inst], plan: BlockPlan, calls: Opti
 }
 
 pub fn analyze(control: [u8], code: [u8]) -> Analysis fails { Error } {
-    let guest = decode_program(control, code)?
-    let insts = decode_vec(guest.words.view_of())?
-    let calls = prove_calls(guest.words.view_of(), insts.view_of())
-    let ct: Option<ConstantTargets> = if calls.is_none() {
-        prove_constant_targets(guest, code, insts.view_of())
-    } else {
-        .None
-    }
-    let plan = plan_blocks(insts.view_of(), calls, move ct)
-    analyze_program(guest, insts.view_of(), plan, calls)
+    let Prepared { analysis, .. } = prepare_source(control, code)?
+    analysis
 }
 
 // --- CanonicalSampledLayout ---

@@ -1786,7 +1786,7 @@ pub fn compile(
     } else {
         .None
     }
-    let plan = plan_blocks(insts.view_of(), calls, move ct)
+    let plan = plan_blocks(insts.view_of(), calls, ct, [])
     let (load_barriers, branch_barriers) = compute_barriers(guest.words.view_of(), plan, calls)
     let analysis = analyze_program(guest, insts.view_of(), plan, calls)
     let ct_flow: Option<ConstantTargets> = if calls.is_none() {
