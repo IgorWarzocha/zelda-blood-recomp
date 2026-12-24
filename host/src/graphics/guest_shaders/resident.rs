@@ -281,63 +281,69 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [u64; n::CBUF_COUNT] {
     prefixes
 }
 
-#[derive(Clone, Copy)]
-struct CompactSsboHint {
-    guest: u64,
+#[inline]
+fn ssbo_hint_from_window(
+    w: &roots::Window,
     phys: u64,
-    bytes: u32,
-    access: u16,
-    slot: u8,
-}
-
-impl CompactSsboHint {
-    #[inline]
-    fn from_window(w: &roots::Window, phys: u64, pt_limit: u64) -> Option<Self> {
-        let guest = w.range.address;
-        let bytes = w.range.size;
-        if w.ssbo_slot >= 16
-            || w.access == 0
-            || guest == 0
-            || phys == 0
-            || bytes == 0
-            || bytes > u64::from(u32::MAX)
-            || (guest & 0xFFF) != (phys & 0xFFF)
-            || guest.checked_add(bytes).is_none_or(|end| end > pt_limit)
-            || phys.checked_add(bytes).is_none()
-        {
-            return None;
-        }
-        Some(Self {
-            guest,
-            phys,
-            bytes: bytes as u32,
-            access: w.access as u16,
-            slot: w.ssbo_slot,
-        })
-    }
-}
-
-fn pack_ssbo_hints(
-    slots: &[u8],
-    dense: &[CompactSsboHint],
-    out: &mut [u32; 16 * n::MEMORY_SPAN_WORDS],
-) -> Option<u32> {
-    if slots.is_empty() || dense.is_empty() {
+    pt_limit: u64,
+) -> Option<blood_ffi::shader_banks::SsboHint> {
+    let guest = w.range.address;
+    let bytes = w.range.size;
+    if w.ssbo_slot >= 16
+        || w.access == 0
+        || guest == 0
+        || phys == 0
+        || bytes == 0
+        || bytes > u64::from(u32::MAX)
+        || (guest & 0xFFF) != (phys & 0xFFF)
+        || guest.checked_add(bytes).is_none_or(|end| end > pt_limit)
+        || phys.checked_add(bytes).is_none()
+    {
         return None;
     }
-    let mut zb_dense: SmallVec<[blood_ffi::shader_banks::SsboHint; 16]> =
-        SmallVec::with_capacity(dense.len());
-    for h in dense {
-        zb_dense.push(blood_ffi::shader_banks::SsboHint {
-            guest: h.guest,
-            phys: h.phys,
-            bytes: h.bytes,
-            access: h.access,
-            slot: h.slot,
-            _pad: 0,
-        });
+    Some(blood_ffi::shader_banks::SsboHint {
+        guest,
+        phys,
+        bytes: bytes as u32,
+        access: w.access as u16,
+        slot: w.ssbo_slot,
+        _pad: 0,
+    })
+}
+
+#[inline(always)]
+fn root_inputs_and_consts(
+    state: &n::RootState,
+) -> (
+    blood_ffi::shader_banks::RootInputs,
+    [blood_ffi::shader_banks::ConstantBank; n::CBUF_COUNT],
+) {
+    let mut zb_consts = [blood_ffi::shader_banks::ConstantBank::default(); n::CBUF_COUNT];
+    for (d, s) in zb_consts.iter_mut().zip(state.constants.iter()) {
+        d.address = s.address;
+        d.bytes = s.bytes;
+        d.flags = s.flags;
     }
-    blood_ffi::shader_banks::pack_ssbo_hints(slots, &zb_dense, out)
+    let root_inp = blood_ffi::shader_banks::RootInputs {
+        flags: state.flags,
+        memory_count: state.memory_count,
+        memory_address: state.memory_address,
+        image_count: state.image_count,
+        alpha_reference: state.alpha_reference,
+        image_address: state.image_address,
+        fault_address: state.fault_address,
+        hint_address: state.hint_address,
+        query_address: state.query_address,
+        tic_meta: state.tic_meta,
+        tsc_policy: state.tsc_policy,
+        first_mesh_group: state.first_mesh_group,
+        hint_count: state.hint_count,
+        image_pool_base: state.image_pool_base,
+        image_pool_count: state.image_pool_count,
+        sampler_pool_base: state.sampler_pool_base,
+        sampler_pool_count: state.sampler_pool_count,
+    };
+    (root_inp, zb_consts)
 }
 
 #[inline(always)]
@@ -403,31 +409,7 @@ fn build_storage_directory(
 #[inline(always)]
 fn encode_root_words_via_blood(state: &n::RootState) -> [u32; n::ROOT_WORDS] {
     let mut root_words = [0u32; n::ROOT_WORDS];
-    let mut zb_consts = [blood_ffi::shader_banks::ConstantBank::default(); n::CBUF_COUNT];
-    for (d, s) in zb_consts.iter_mut().zip(state.constants.iter()) {
-        d.address = s.address;
-        d.bytes = s.bytes;
-        d.flags = s.flags;
-    }
-    let root_inp = blood_ffi::shader_banks::RootInputs {
-        flags: state.flags,
-        memory_count: state.memory_count,
-        memory_address: state.memory_address,
-        image_count: state.image_count,
-        alpha_reference: state.alpha_reference,
-        image_address: state.image_address,
-        fault_address: state.fault_address,
-        hint_address: state.hint_address,
-        query_address: state.query_address,
-        tic_meta: state.tic_meta,
-        tsc_policy: state.tsc_policy,
-        first_mesh_group: state.first_mesh_group,
-        hint_count: state.hint_count,
-        image_pool_base: state.image_pool_base,
-        image_pool_count: state.image_pool_count,
-        sampler_pool_base: state.sampler_pool_base,
-        sampler_pool_count: state.sampler_pool_count,
-    };
+    let (root_inp, zb_consts) = root_inputs_and_consts(state);
     blood_ffi::shader_banks::encode_root_words(&root_inp, &zb_consts, &mut root_words);
     root_words
 }
@@ -537,7 +519,7 @@ pub(super) fn materialize(
     let hints = &input.analysis.ssbo_hint_slots;
     let wants_ssbo_hints = !hints.is_empty() && !tagged;
     let pt_limit = u64::from(device.page_table_entries()) << 24;
-    let mut dense_ssbos: SmallVec<[CompactSsboHint; 8]> = SmallVec::new();
+    let mut dense_ssbos: SmallVec<[blood_ffi::shader_banks::SsboHint; 8]> = SmallVec::new();
     packet.storage_reads |= input.analysis.program.driver.storage_buffers != 0
         || !input.operands.windows.is_empty()
         || (input.analysis.global_access & n::ACCESS_READ != 0);
@@ -576,7 +558,7 @@ pub(super) fn materialize(
                     };
                     address
                 };
-                if let Some(hint) = CompactSsboHint::from_window(w, address, pt_limit) {
+                if let Some(hint) = ssbo_hint_from_window(w, address, pt_limit) {
                     dense_ssbos.push(hint);
                 }
             }
@@ -587,15 +569,15 @@ pub(super) fn materialize(
     let memory = (device.page_table_bda(), device.page_table_entries());
     let mut state = roots::state(constants, memory, image, 0, fault_address, input.words);
 
-    let mut hint_buf = [0u32; 16 * n::MEMORY_SPAN_WORDS];
-    let hint_count = if wants_ssbo_hints {
-        pack_ssbo_hints(&input.analysis.ssbo_hint_slots, &dense_ssbos, &mut hint_buf)
-    } else {
-        None
-    };
-
     let root = if input.patch_first_group {
-        if let Some(count) = hint_count {
+        let mut hint_buf = [0u32; 16 * n::MEMORY_SPAN_WORDS];
+        if wants_ssbo_hints
+            && let Some(count) = blood_ffi::shader_banks::pack_ssbo_hints(
+                &input.analysis.ssbo_hint_slots,
+                &dense_ssbos,
+                &mut hint_buf,
+            )
+        {
             let hint_words = &hint_buf[..count as usize * n::MEMORY_SPAN_WORDS];
             let slice =
                 nvn::DataPublication::publish_words_slice(device, hint_words).map_err(fault)?;
@@ -607,18 +589,32 @@ pub(super) fn materialize(
         device
             .draw_operand_data(words_as_bytes(&root_words))
             .map_err(fault)?
-    } else if let Some(count) = hint_count {
-        let hint_words = &hint_buf[..count as usize * n::MEMORY_SPAN_WORDS];
-        let root_words = encode_root_words_via_blood(&state);
-        nvn::DataPublication::publish_root_with_hints(
-            device,
-            root_words,
-            hint_words,
-            n::ROOT_HINTS_WORD as usize,
-            n::ROOT_HINT_COUNT_WORD as usize,
-            count,
-        )
-        .map_err(fault)?
+    } else if wants_ssbo_hints && !dense_ssbos.is_empty() {
+        let mut hint_buf = [0u32; 16 * n::MEMORY_SPAN_WORDS];
+        let mut root_words = [0u32; n::ROOT_WORDS];
+        let (root_inp, zb_consts) = root_inputs_and_consts(&state);
+        let hint_count = blood_ffi::shader_banks::pack_hints_and_root_words(
+            &input.analysis.ssbo_hint_slots,
+            &dense_ssbos,
+            &mut hint_buf,
+            &root_inp,
+            &zb_consts,
+            &mut root_words,
+        );
+        if let Some(count) = hint_count {
+            let hint_words = &hint_buf[..count as usize * n::MEMORY_SPAN_WORDS];
+            nvn::DataPublication::publish_root_with_hints(
+                device,
+                root_words,
+                hint_words,
+                n::ROOT_HINTS_WORD as usize,
+                n::ROOT_HINT_COUNT_WORD as usize,
+                count,
+            )
+            .map_err(fault)?
+        } else {
+            nvn::DataPublication::publish_words_slice(device, &root_words).map_err(fault)?
+        }
     } else {
         let root_words = encode_root_words_via_blood(&state);
         nvn::DataPublication::publish_words_slice(device, &root_words).map_err(fault)?

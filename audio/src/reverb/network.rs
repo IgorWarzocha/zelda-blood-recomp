@@ -168,11 +168,15 @@ impl Network {
         }
         let sum = input[..channels].iter().sum::<f32>();
         self.pre.write(self.pre_filter.run(sum));
-        let mut fb = [0.0; 4];
-        for (i, value) in fb.iter_mut().enumerate() {
-            let x = self.fdn[i].read();
-            *value = self.damp[i].run(x);
-        }
+        let fb = delay::run4(
+            &mut self.damp,
+            [
+                self.fdn[0].read(),
+                self.fdn[1].read(),
+                self.fdn[2].read(),
+                self.fdn[3].read(),
+            ],
+        );
         let feedback = [fb[2] + fb[1], -fb[0] - fb[3], fb[0] - fb[3], fb[1] - fb[2]];
         let mut v = [0.0; 4];
         for i in 0..4 {

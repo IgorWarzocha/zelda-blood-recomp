@@ -2,8 +2,8 @@ namespace audio_dsp
 
 // Pure Blood DSP kernels for Switch AudioRenderer (audren):
 // - DSP-ADPCM 8-byte (14-sample) frame decoder & single-nibble stepper
-// - Direct Form II Transposed biquad filter (in-place and out-of-place)
-// - AVX2 f32x8 SIMD bus accumulation with exact FMA/mul-add matching scalar mixer
+// - Direct Form II Transposed & Direct Form I biquad filters (single and 4-lane batched)
+// - AVX2 f32x8 SIMD bus accumulation with exact mul-add matching scalar mixer
 //
 // Zero heap allocations on every hot function.
 
@@ -38,11 +38,11 @@ pub struct BiquadDf1State {
     pub y2: f32
 }
 
-@inline
-fn clamp_i16(v: i64) -> i16 {
-    if (v < -32768i64) {
+@inline(always)
+priv fn clamp_i16(v: i64) -> i16 {
+    if v < -32768 {
         -32768i16
-    } else if (v > 32767i64) {
+    } else if v > 32767 {
         32767i16
     } else {
         v.to_i16()
@@ -51,7 +51,7 @@ fn clamp_i16(v: i64) -> i16 {
 
 /// Decodes one DSP-ADPCM nibble matching `audio::adpcm::step_nibble` bit-for-bit.
 @overflow(wrap)
-@inline
+@inline(always)
 pub fn adpcm_step_nibble(
     mut cursor: AdpcmCursor,
     predictor: u8,
@@ -59,16 +59,19 @@ pub fn adpcm_step_nibble(
     coeffs: [i16],
     sample_index: u64
 ) -> i16 {
-    let scale = 1i64 << (predictor & 15u8).to_i64()
-    let pair = ((predictor >> 4u8) & 7u8).to_u64() * 2u64
-    let shift = if ((sample_index & 1u64) == 1u64) { 0u8 } else { 4u8 }
-    let raw = ((packed >> shift) & 15u8).to_i64()
-    let code = if (raw >= 8i64) { raw - 16i64 } else { raw }
-    let sum = code * scale * 2048i64
-        + 1024i64
+    if coeffs.len() < 16 {
+        return 0
+    }
+    let scale = 1i64 << (predictor & 15).to_i64()
+    let pair = ((predictor >> 4) & 7).to_u64() * 2
+    let shift: u8 = if (sample_index & 1) == 1 { 0 } else { 4 }
+    let raw = ((packed >> shift) & 15).to_i64()
+    let code = if raw >= 8 { raw - 16 } else { raw }
+    let sum = code * scale * 2048
+        + 1024
         + coeffs[pair].to_i64() * cursor.h1.to_i64()
-        + coeffs[pair + 1u64].to_i64() * cursor.h2.to_i64()
-    let decoded = clamp_i16(sum >> 11i64)
+        + coeffs[pair + 1].to_i64() * cursor.h2.to_i64()
+    let decoded = clamp_i16(sum >> 11)
     cursor.h2 = cursor.h1
     cursor.h1 = decoded
     decoded
@@ -84,29 +87,32 @@ pub fn adpcm_decode_frame(
     coeffs: [i16],
     mut out: [i16]
 ) {
-    let predictor = frame[0u64] & 0x7fu8
-    let scale = 1i64 << (predictor & 15u8).to_i64()
-    let pair = ((predictor >> 4u8) & 7u8).to_u64() * 2u64
+    if frame.len() < 8 || coeffs.len() < 16 || out.len() < 14 {
+        return
+    }
+    let predictor = frame[0] & 0x7f
+    let scale = 1i64 << (predictor & 15).to_i64()
+    let pair = ((predictor >> 4) & 7).to_u64() * 2
     let c1 = coeffs[pair].to_i64()
-    let c2 = coeffs[pair + 1u64].to_i64()
-    let scale_2048 = scale * 2048i64
+    let c2 = coeffs[pair + 1].to_i64()
+    let scale_2048 = scale * 2048
     let h1: i64 = cursor.h1.to_i64()
     let h2: i64 = cursor.h2.to_i64()
-    for byte_idx in 0u64..7u64 {
-        let packed = frame[1u64 + byte_idx]
-        let out_idx = byte_idx * 2u64
+    for byte_idx in 0u64..7 {
+        let packed = frame[1 + byte_idx]
+        let out_idx = byte_idx * 2
 
-        let raw_hi = ((packed >> 4u8) & 15u8).to_i64()
-        let code_hi = if (raw_hi >= 8i64) { raw_hi - 16i64 } else { raw_hi }
-        let d_hi = clamp_i16((code_hi * scale_2048 + 1024i64 + c1 * h1 + c2 * h2) >> 11i64)
+        let raw_hi = ((packed >> 4) & 15).to_i64()
+        let code_hi = if raw_hi >= 8 { raw_hi - 16 } else { raw_hi }
+        let d_hi = clamp_i16((code_hi * scale_2048 + 1024 + c1 * h1 + c2 * h2) >> 11)
         out[out_idx] = d_hi
         h2 = h1
         h1 = d_hi.to_i64()
 
-        let raw_lo = (packed & 15u8).to_i64()
-        let code_lo = if (raw_lo >= 8i64) { raw_lo - 16i64 } else { raw_lo }
-        let d_lo = clamp_i16((code_lo * scale_2048 + 1024i64 + c1 * h1 + c2 * h2) >> 11i64)
-        out[out_idx + 1u64] = d_lo
+        let raw_lo = (packed & 15).to_i64()
+        let code_lo = if raw_lo >= 8 { raw_lo - 16 } else { raw_lo }
+        let d_lo = clamp_i16((code_lo * scale_2048 + 1024 + c1 * h1 + c2 * h2) >> 11)
+        out[out_idx + 1] = d_lo
         h2 = h1
         h1 = d_lo.to_i64()
     }
@@ -116,6 +122,7 @@ pub fn adpcm_decode_frame(
 
 /// Applies Direct Form II Transposed biquad filter in place.
 /// Exact match to `biquad::DirectForm2Transposed::run`.
+@overflow(wrap)
 pub fn biquad_apply_in_place(
     mut state: BiquadState,
     c: BiquadCoeffs,
@@ -128,21 +135,21 @@ pub fn biquad_apply_in_place(
     let b2 = c.b2
     let a1 = c.a1
     let a2 = c.a2
-    let n = samples.len()
-    for i in 0u64..n {
-        let input = samples[i]
+    for sample in mut samples {
+        let input = sample
         let out = s1 + b0 * input
         let next_s1 = s2 + b1 * input - a1 * out
         let next_s2 = b2 * input - a2 * out
         s1 = next_s1
         s2 = next_s2
-        samples[i] = out
+        sample = out
     }
     state.s1 = s1
     state.s2 = s2
 }
 
-/// Applies one sample of a Direct Form I biquad filter (scalar-only, zero trap guard).
+/// Applies one sample of a Direct Form I biquad filter.
+@inline(always)
 pub fn biquad_df1_step(mut state: BiquadDf1State, c: BiquadCoeffs, x: f32) -> f32 {
     let y = c.b0 * x + c.b1 * state.x1 + c.b2 * state.x2 - c.a1 * state.y1 - c.a2 * state.y2
     state.x2 = state.x1
@@ -152,7 +159,24 @@ pub fn biquad_df1_step(mut state: BiquadDf1State, c: BiquadCoeffs, x: f32) -> f3
     y
 }
 
+/// Steps 4 independent Direct Form I biquad filters in one FFI call (FDN reverb damping bank).
+@overflow(wrap)
+pub fn biquad_df1_step_4(
+    mut states: [BiquadDf1State],
+    coeffs: [BiquadCoeffs],
+    inputs: [f32],
+    mut outputs: [f32]
+) {
+    if states.len() < 4 || coeffs.len() < 4 || inputs.len() < 4 || outputs.len() < 4 {
+        return
+    }
+    for i in 0u64..4 {
+        outputs[i] = biquad_df1_step(mut states[i], coeffs[i], inputs[i])
+    }
+}
+
 /// Applies Direct Form II Transposed biquad filter from `input` into `output`.
+@overflow(wrap)
 pub fn biquad_apply_into(
     mut state: BiquadState,
     c: BiquadCoeffs,
@@ -167,7 +191,7 @@ pub fn biquad_apply_into(
     let a1 = c.a1
     let a2 = c.a2
     let n = std.num.min(input.len(), output.len())
-    for i in 0u64..n {
+    for i in 0..n {
         let x = input[i]
         let y = s1 + b0 * x
         let next_s1 = s2 + b1 * x - a1 * y
@@ -181,22 +205,23 @@ pub fn biquad_apply_into(
 }
 
 /// Accumulates `dst[i] += src[i] * gain` using AVX2 `f32x8` SIMD with scalar tail.
+@overflow(wrap)
 pub fn mix_accumulate_f32(mut dst: [f32], src: [f32], gain: f32) {
-    if (gain == 0.0f32) {
+    if gain == 0.0f32 {
         return
     }
     let n = std.num.min(dst.len(), src.len())
     let gv = std.simd.f32x8.splat(gain)
     let simd_end = n & (7u64 ^ std.u64.MAX)
-    loop (i: u64 = 0u64) {
-        if (i >= simd_end) {
+    loop (i: u64 = 0) {
+        if i >= simd_end {
             break
         }
         let d = std.simd.f32x8.load_slice(dst, i)
         let s = std.simd.f32x8.load_slice(src, i)
         let r = std.simd.f32x8.add(d, std.simd.f32x8.mul(s, gv))
         std.simd.f32x8.store_slice(r, mut dst, i)
-        continue(i + 8u64)
+        continue(i + 8)
     }
     for i in simd_end..n {
         dst[i] = dst[i] + src[i] * gain
@@ -220,27 +245,30 @@ pub fn mix_accumulate_buses_f32(
     let nb = nbuf.to_u64()
     let bb = base_bus.to_u64()
     let bc = bus_count.to_u64()
+    if f == 0 || bc == 0 || bb >= nb || src.len() < f || gains.len() < bc {
+        return
+    }
+    let count = std.num.min(bc, nb - bb)
+    if (bb + count) * f > buf.len() {
+        return
+    }
     let simd_end = f & (7u64 ^ std.u64.MAX)
-    for b in 0u64..bc {
-        let bus = bb + b
-        if (bus >= nb) {
-            break
-        }
+    for b in 0..count {
         let gain = gains[b] * gain_scale
-        if (gain == 0.0f32) {
+        if gain == 0.0f32 {
             continue
         }
-        let start = bus * f
+        let start = (bb + b) * f
         let gv = std.simd.f32x8.splat(gain)
-        loop (i: u64 = 0u64) {
-            if (i >= simd_end) {
+        loop (i: u64 = 0) {
+            if i >= simd_end {
                 break
             }
             let d = std.simd.f32x8.load_slice(buf, start + i)
             let s = std.simd.f32x8.load_slice(src, i)
             let r = std.simd.f32x8.add(d, std.simd.f32x8.mul(s, gv))
             std.simd.f32x8.store_slice(r, mut buf, start + i)
-            continue(i + 8u64)
+            continue(i + 8)
         }
         for i in simd_end..f {
             buf[start + i] = buf[start + i] + src[i] * gain

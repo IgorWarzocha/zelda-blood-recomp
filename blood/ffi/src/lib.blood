@@ -114,7 +114,7 @@ pub fn zb_biquad_apply_in_place(
     audio_dsp.biquad_apply_in_place(mut state, coeffs, mut samples)
 }
 
-/// Applies one sample of a Direct Form I biquad filter (scalar-only, zero trap guard).
+/// Applies one sample of a Direct Form I biquad filter.
 @export("zb_biquad_df1_step")
 pub fn zb_biquad_df1_step(
     mut state: audio_dsp.BiquadDf1State,
@@ -122,6 +122,17 @@ pub fn zb_biquad_df1_step(
     x: f32
 ) -> f32 {
     audio_dsp.biquad_df1_step(mut state, coeffs, x)
+}
+
+/// Steps 4 independent Direct Form I biquad filters in one FFI call.
+@export("zb_biquad_df1_step_4")
+pub fn zb_biquad_df1_step_4(
+    mut states: [audio_dsp.BiquadDf1State],
+    coeffs: [audio_dsp.BiquadCoeffs],
+    inputs: [f32],
+    mut outputs: [f32]
+) {
+    audio_dsp.biquad_df1_step_4(mut states, coeffs, inputs, mut outputs)
 }
 
 /// Applies Direct Form II Transposed biquad filter from `input` into `output`.
@@ -204,6 +215,19 @@ pub fn zb_shader_encode_root_words(
     shader_banks.encode_root_words(inp, constants, mut out_words)
 }
 
+/// Fused SSBO hint packing + ABI v5 root-word encoding in one call.
+@export("zb_shader_pack_hints_and_root_words")
+pub fn zb_shader_pack_hints_and_root_words(
+    slots: [u8],
+    dense: [shader_banks.SsboHint],
+    mut hint_words: [u32],
+    inp: shader_banks.RootInputs,
+    constants: [shader_banks.ConstantBank],
+    mut root_words: [u32]
+) -> u32 {
+    shader_banks.pack_hints_and_root_words(slots, dense, mut hint_words, inp, constants, mut root_words)
+}
+
 /// Writes graphics C0 bank directly into `dst_u32` (word-width stores, 4 slices).
 @export("zb_shader_write_c0_graphics")
 pub fn zb_shader_write_c0_graphics(
@@ -234,6 +258,32 @@ pub fn zb_shader_write_c2_handles(
 @export("zb_shader_write_c17_roots")
 pub fn zb_shader_write_c17_roots(mut dst_u32: [u32], r0: [u32]) {
     shader_banks.write_c17_roots(mut dst_u32, r0)
+}
+
+/// Fused graphics bank emitter: writes any subset of C0, C2, and C17 in one call.
+@export("zb_shader_write_graphics_banks")
+pub fn zb_shader_write_graphics_banks(
+    mask: u32,
+    mut c0_u32: [u32],
+    mut c2_u64: [u64],
+    mut c17_u32: [u32],
+    ubo: [shader_banks.Range],
+    ssbo: [shader_banks.Range],
+    storage_byte: u32,
+    launch_words: [u32],
+    tex0: [u64],
+    images: [u64],
+    samp0: [u64],
+    samp1: [u64],
+    samp2: [u64],
+    samp3: [u64],
+    r0: [u32]
+) -> i64 {
+    shader_banks.write_graphics_banks(
+        mask, mut c0_u32, mut c2_u64, mut c17_u32,
+        ubo, ssbo, storage_byte, launch_words,
+        tex0, images, samp0, samp1, samp2, samp3, r0
+    )
 }
 
 /// Executes compiled bank-layout copy runs directly into caller scratch `dst` (zero-copy).
@@ -639,13 +689,13 @@ pub fn zb_cfg_publish_math(
 
 // --- cpu_crypto ---
 
-/// AArch64 CRC32 (scalar only, zero trap guard).
+/// AArch64 CRC32.
 @export("zb_cpu_crc32")
 pub fn zb_cpu_crc32(acc: u32, value: u64, bytes: i32) -> u32 {
     cpu_crypto.crc32(acc, value, bytes)
 }
 
-/// AArch64 CRC32C (scalar only, zero trap guard).
+/// AArch64 CRC32C.
 @export("zb_cpu_crc32c")
 pub fn zb_cpu_crc32c(acc: u32, value: u64, bytes: i32) -> u32 {
     cpu_crypto.crc32c(acc, value, bytes)
@@ -714,19 +764,19 @@ pub fn zb_cpu_sha_misc(
 
 // --- cpu_fp ---
 
-/// Scalar AArch64 FRECPE/FRSQRTE/FRECPX for `f32` (zero trap guard).
+/// Scalar AArch64 FRECPE/FRSQRTE/FRECPX for `f32`.
 @export("zb_cpu_fp_estimate_s")
 pub fn zb_cpu_fp_estimate_s(fpcr: u64, bits: u32, kind: u8) -> u32 {
     cpu_fp.estimate_s(fpcr, bits, kind)
 }
 
-/// Scalar AArch64 FRECPE/FRSQRTE/FRECPX for `f64` (zero trap guard).
+/// Scalar AArch64 FRECPE/FRSQRTE/FRECPX for `f64`.
 @export("zb_cpu_fp_estimate_d")
 pub fn zb_cpu_fp_estimate_d(fpcr: u64, bits: u64, kind: u8) -> u64 {
     cpu_fp.estimate_d(fpcr, bits, kind)
 }
 
-/// Bit-exact IEEE-754 `f64` rounding (zero trap guard).
+/// Bit-exact IEEE-754 `f64` rounding.
 @export("zb_cpu_fp_round_d")
 pub fn zb_cpu_fp_round_d(bits: u64, rm: i32) -> u64 {
     cpu_fp.round_d_bits(bits, rm)

@@ -2,45 +2,46 @@ namespace cfg
 
 // Decimal and whitespace helpers matching C `strtol`/`strtod` semantics in `cfg/src/text.rs`.
 
-pub const FLOAT_NONE: i32 = 0i32
-pub const FLOAT_FINITE: i32 = 1i32
-pub const FLOAT_POS_INF: i32 = 2i32
-pub const FLOAT_NEG_INF: i32 = 3i32
-pub const FLOAT_NAN: i32 = 4i32
+pub const FLOAT_NONE: i32 = 0
+pub const FLOAT_FINITE: i32 = 1
+pub const FLOAT_POS_INF: i32 = 2
+pub const FLOAT_NEG_INF: i32 = 3
+pub const FLOAT_NAN: i32 = 4
 
-@inline
+@inline(always)
 pub fn is_c_space(b: u8) -> bool {
-    b == 0x20u8 || b == 0x09u8 || b == 0x0au8 || b == 0x0du8 || b == 0x0bu8 || b == 0x0cu8
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0b || b == 0x0c
 }
 
-@inline
+@inline(always)
 pub fn is_ascii_digit(b: u8) -> bool {
-    b >= 0x30u8 && b <= 0x39u8
+    b >= '0' && b <= '9'
 }
 
-@inline
+@inline(always)
 pub fn is_ascii_alpha(b: u8) -> bool {
-    (b >= 0x41u8 && b <= 0x5au8) || (b >= 0x61u8 && b <= 0x7au8)
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
-@inline
+@inline(always)
 pub fn to_ascii_upper(b: u8) -> u8 {
-    if (b >= 0x61u8 && b <= 0x7au8) { b - 32u8 } else { b }
+    if b >= 'a' && b <= 'z' { b - 32 } else { b }
 }
 
-@inline
+@inline(always)
 pub fn to_ascii_lower(b: u8) -> u8 {
-    if (b >= 0x41u8 && b <= 0x5au8) { b + 32u8 } else { b }
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
 }
 
 /// Returns index of first non-C-whitespace byte in `s`.
+@overflow(wrap)
 pub fn skip_space_idx(s: [u8]) -> u64 {
     let n = s.len()
-    loop (i: u64 = 0u64) {
-        if (i >= n || !is_c_space(s[i])) {
+    loop (i: u64 = 0) {
+        if i >= n || !is_c_space(s[i]) {
             break i
         }
-        continue(i + 1u64)
+        continue(i + 1)
     }
 }
 
@@ -51,50 +52,51 @@ pub fn parse_i32_full(s: [u8], mut out_val: i32) -> i64 {
     let n = s.len()
     let i = skip_space_idx(s)
     let neg = false
-    if (i < n && s[i] == 0x2bu8) {
-        i += 1u64
-    } else if (i < n && s[i] == 0x2du8) {
+    if i < n && s[i] == '+' {
+        i += 1
+    } else if i < n && s[i] == '-' {
         neg = true
-        i += 1u64
+        i += 1
     }
-    if (i >= n || !is_ascii_digit(s[i])) {
-        return 0i64
+    if i >= n || !is_ascii_digit(s[i]) {
+        return 0
     }
-    let acc: i64 = 0i64
+    let acc: i64 = 0
     let overflow = false
     loop (p: u64 = i) {
-        if (p >= n || !is_ascii_digit(s[p])) {
-            if (p != n) {
-                return 0i64
+        if p >= n || !is_ascii_digit(s[p]) {
+            if p != n {
+                return 0
             }
-            break ()
+            break
         }
-        if (!overflow) {
-            let d = (s[p] - 0x30u8).to_i64()
-            if (acc > (std.i64.MAX - d) / 10i64) {
+        if !overflow {
+            let d = (s[p] - '0').to_i64()
+            if acc > (std.i64.MAX - d) / 10 {
                 overflow = true
             } else {
-                acc = acc * 10i64 + d
+                acc = acc * 10 + d
             }
         }
-        continue(p + 1u64)
+        continue(p + 1)
     }
-    if (overflow) {
-        out_val = if (neg) { std.i64.MIN.to_i32() } else { std.i64.MAX.to_i32() }
+    if overflow {
+        out_val = if neg { std.i64.MIN.to_i32() } else { std.i64.MAX.to_i32() }
     } else {
-        let signed = if (neg) { 0i64 - acc } else { acc }
+        let signed = if neg { 0 - acc } else { acc }
         out_val = signed.to_i32()
     }
-    1i64
+    1
 }
 
-fn match_ascii_ci(s: [u8], start: u64, word: [u8]) -> bool {
+@overflow(wrap)
+priv fn match_ascii_ci(s: [u8], start: u64, word: [u8]) -> bool {
     let wlen = word.len()
-    if (start > s.len() || wlen > s.len() - start) {
+    if start > s.len() || wlen > s.len() - start {
         return false
     }
-    for i in 0u64..wlen {
-        if (to_ascii_lower(s[start + i]) != word[i]) {
+    for i in 0..wlen {
+        if to_ascii_lower(s[start + i]) != word[i] {
             return false
         }
     }
@@ -104,6 +106,7 @@ fn match_ascii_ci(s: [u8], start: u64, word: [u8]) -> bool {
 /// Scans a `strtod` decimal or special (`inf`/`infinity`/`nan`) prefix.
 /// Returns `FLOAT_NONE` (0) if nothing parses, `FLOAT_FINITE` (1) with token slice
 /// `[out_start..out_end]`, or `FLOAT_POS_INF`/`FLOAT_NEG_INF`/`FLOAT_NAN`.
+@overflow(wrap)
 pub fn scan_f64_prefix(
     s: [u8],
     mut out_start: u64,
@@ -111,74 +114,71 @@ pub fn scan_f64_prefix(
 ) -> i32 {
     let n = s.len()
     let start = skip_space_idx(s)
-    if (start >= n) {
+    if start >= n {
         return FLOAT_NONE
     }
     let i = start
     let neg = false
-    if (s[i] == 0x2bu8) {
-        i += 1u64
-        if (i >= n) { return FLOAT_NONE }
-    } else if (s[i] == 0x2du8) {
+    if s[i] == '+' {
+        i += 1
+        if i >= n { return FLOAT_NONE }
+    } else if s[i] == '-' {
         neg = true
-        i += 1u64
-        if (i >= n) { return FLOAT_NONE }
+        i += 1
+        if i >= n { return FLOAT_NONE }
     }
-    let w_infinity = [0x69u8, 0x6eu8, 0x66u8, 0x69u8, 0x6eu8, 0x69u8, 0x74u8, 0x79u8]
-    let w_inf = [0x69u8, 0x6eu8, 0x66u8]
-    let w_nan = [0x6eu8, 0x61u8, 0x6eu8]
-    if (match_ascii_ci(s, i, w_infinity)) {
+    if match_ascii_ci(s, i, b"infinity") {
         out_start = start
-        out_end = i + 8u64
-        return if (neg) { FLOAT_NEG_INF } else { FLOAT_POS_INF }
+        out_end = i + 8
+        return if neg { FLOAT_NEG_INF } else { FLOAT_POS_INF }
     }
-    if (match_ascii_ci(s, i, w_inf)) {
+    if match_ascii_ci(s, i, b"inf") {
         out_start = start
-        out_end = i + 3u64
-        return if (neg) { FLOAT_NEG_INF } else { FLOAT_POS_INF }
+        out_end = i + 3
+        return if neg { FLOAT_NEG_INF } else { FLOAT_POS_INF }
     }
-    if (match_ascii_ci(s, i, w_nan)) {
+    if match_ascii_ci(s, i, b"nan") {
         out_start = start
-        out_end = i + 3u64
+        out_end = i + 3
         return FLOAT_NAN
     }
     let saw_digit = false
     loop (p: u64 = i) {
-        if (p >= n || !is_ascii_digit(s[p])) {
+        if p >= n || !is_ascii_digit(s[p]) {
             i = p
-            break ()
+            break
         }
         saw_digit = true
-        continue(p + 1u64)
+        continue(p + 1)
     }
-    if (i < n && s[i] == 0x2eu8) {
-        i += 1u64
+    if i < n && s[i] == '.' {
+        i += 1
         loop (p: u64 = i) {
-            if (p >= n || !is_ascii_digit(s[p])) {
+            if p >= n || !is_ascii_digit(s[p]) {
                 i = p
-                break ()
+                break
             }
             saw_digit = true
-            continue(p + 1u64)
+            continue(p + 1)
         }
     }
-    if (!saw_digit) {
+    if !saw_digit {
         return FLOAT_NONE
     }
-    if (i < n && (s[i] == 0x65u8 || s[i] == 0x45u8)) {
-        let j = i + 1u64
-        if (j < n && (s[j] == 0x2bu8 || s[j] == 0x2du8)) {
-            j += 1u64
+    if i < n && (s[i] == 'e' || s[i] == 'E') {
+        let j = i + 1
+        if j < n && (s[j] == '+' || s[j] == '-') {
+            j += 1
         }
         let exp_digits = j
         loop (p: u64 = j) {
-            if (p >= n || !is_ascii_digit(s[p])) {
+            if p >= n || !is_ascii_digit(s[p]) {
                 j = p
-                break ()
+                break
             }
-            continue(p + 1u64)
+            continue(p + 1)
         }
-        if (j > exp_digits) {
+        if j > exp_digits {
             i = j
         }
     }

@@ -77,6 +77,16 @@ unsafe extern "C" {
         coeffs: *const BiquadCoeffs,
         x: f32,
     ) -> f32;
+    fn zb_biquad_df1_step_4(
+        states_ptr: *mut BiquadDf1State,
+        states_len: usize,
+        coeffs_ptr: *const BiquadCoeffs,
+        coeffs_len: usize,
+        inputs_ptr: *const f32,
+        inputs_len: usize,
+        outputs_ptr: *mut f32,
+        outputs_len: usize,
+    );
     fn zb_biquad_apply_into(
         state: *mut BiquadState,
         coeffs: *const BiquadCoeffs,
@@ -170,8 +180,33 @@ pub fn biquad_apply_in_place(state: &mut BiquadState, coeffs: BiquadCoeffs, samp
 #[inline]
 pub fn biquad_df1_step(state: &mut BiquadDf1State, coeffs: &BiquadCoeffs, x: f32) -> f32 {
     ensure_thread();
-    // SAFETY: Scalar-only pure C-ABI call (no slice aliasing, no trap guard).
+    // SAFETY: Disjoint exclusive `state` and immutable `coeffs`.
     unsafe { zb_biquad_df1_step(state, coeffs, x) }
+}
+
+#[inline]
+pub fn biquad_df1_step_4(
+    states: &mut [BiquadDf1State; 4],
+    coeffs: &[BiquadCoeffs; 4],
+    inputs: &[f32; 4],
+) -> [f32; 4] {
+    ensure_thread();
+    let mut outputs = [0.0f32; 4];
+    // SAFETY: All four 4-element slices are disjoint and validly initialized.
+    unsafe {
+        zb_biquad_df1_step_4(
+            states.as_mut_ptr(),
+            states.len(),
+            coeffs.as_ptr(),
+            coeffs.len(),
+            inputs.as_ptr(),
+            inputs.len(),
+            outputs.as_mut_ptr(),
+            outputs.len(),
+        );
+    }
+    crate::debug_check_trap("zb_biquad_df1_step_4");
+    outputs
 }
 
 #[inline]

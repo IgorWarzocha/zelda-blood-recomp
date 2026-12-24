@@ -2,11 +2,11 @@ namespace cfg
 
 // Resolution parsing, FSR preset table, aspect-ratio tolerance, and patch-page math.
 
-pub const FSR_OFF: i32 = 0i32
-pub const FSR_NATIVE: i32 = 1i32
-pub const FSR_QUALITY: i32 = 2i32
-pub const FSR_BALANCED: i32 = 3i32
-pub const FSR_PERFORMANCE: i32 = 4i32
+pub const FSR_OFF: i32 = 0
+pub const FSR_NATIVE: i32 = 1
+pub const FSR_QUALITY: i32 = 2
+pub const FSR_BALANCED: i32 = 3
+pub const FSR_PERFORMANCE: i32 = 4
 
 @repr(C) @derive(Copy, Eq)
 pub struct ResDecision {
@@ -28,74 +28,60 @@ pub struct PublishOut {
     pub aspect_on: u32
 }
 
-fn eq_bytes(a: [u8], b: [u8]) -> bool {
-    let n = a.len()
-    if (n != b.len()) {
-        return false
-    }
-    for i in 0u64..n {
-        if (a[i] != b[i]) {
-            return false
-        }
-    }
-    true
-}
-
 /// Parses `TOTK_FSR411_PRESET` text into `0..=4` (or `-1` on unknown preset).
 pub fn fsr_preset_parse(s: [u8]) -> i32 {
-    if (s.len() == 0u64) { return FSR_NATIVE }
-    if (eq_bytes(s, [0x6fu8, 0x66u8, 0x66u8])) { return FSR_OFF } // "off"
-    if (eq_bytes(s, [0x6eu8, 0x61u8, 0x74u8, 0x69u8, 0x76u8, 0x65u8])) { return FSR_NATIVE } // "native"
-    if (eq_bytes(s, [0x6eu8, 0x61u8, 0x74u8, 0x69u8, 0x76u8, 0x65u8, 0x5fu8, 0x61u8, 0x61u8])) { return FSR_NATIVE } // "native_aa"
-    if (eq_bytes(s, [0x6eu8, 0x61u8, 0x74u8, 0x69u8, 0x76u8, 0x65u8, 0x2du8, 0x61u8, 0x61u8])) { return FSR_NATIVE } // "native-aa"
-    if (eq_bytes(s, [0x71u8, 0x75u8, 0x61u8, 0x6cu8, 0x69u8, 0x74u8, 0x79u8])) { return FSR_QUALITY } // "quality"
-    if (eq_bytes(s, [0x62u8, 0x61u8, 0x6cu8, 0x61u8, 0x6eu8, 0x63u8, 0x65u8, 0x64u8])) { return FSR_BALANCED } // "balanced"
-    if (eq_bytes(s, [0x70u8, 0x65u8, 0x72u8, 0x66u8, 0x6fu8, 0x72u8, 0x6du8, 0x61u8, 0x6eu8, 0x63u8, 0x65u8])) { return FSR_PERFORMANCE } // "performance"
-    -1i32
+    if s.len() == 0 { return FSR_NATIVE }
+    if s.eq(b"off") { return FSR_OFF }
+    if s.eq(b"native") || s.eq(b"native_aa") || s.eq(b"native-aa") { return FSR_NATIVE }
+    if s.eq(b"quality") { return FSR_QUALITY }
+    if s.eq(b"balanced") { return FSR_BALANCED }
+    if s.eq(b"performance") { return FSR_PERFORMANCE }
+    -1
 }
 
 /// Returns the internal scene dimensions for an FSR preset code (`0..=4`).
 pub fn fsr_preset_scene(preset: i32, mut w: u32, mut h: u32) -> i32 {
-    if (preset == FSR_OFF || preset == FSR_NATIVE) {
-        w = 1920u32
-        h = 1080u32
-        1i32
-    } else if (preset == FSR_QUALITY) {
-        w = 1280u32
-        h = 720u32
-        1i32
-    } else if (preset == FSR_BALANCED) {
-        w = 1130u32
-        h = 636u32
-        1i32
-    } else if (preset == FSR_PERFORMANCE) {
-        w = 960u32
-        h = 540u32
-        1i32
+    if preset == FSR_OFF || preset == FSR_NATIVE {
+        w = 1920
+        h = 1080
+        1
+    } else if preset == FSR_QUALITY {
+        w = 1280
+        h = 720
+        1
+    } else if preset == FSR_BALANCED {
+        w = 1130
+        h = 636
+        1
+    } else if preset == FSR_PERFORMANCE {
+        w = 960
+        h = 540
+        1
     } else {
-        0i32
+        0
     }
 }
 
-fn take_u32_at(s: [u8], start: u64, mut out_val: u32, mut out_next: u64) -> bool {
+@overflow(wrap)
+priv fn take_u32_at(s: [u8], start: u64, mut out_val: u32, mut out_next: u64) -> bool {
     let n = s.len()
     let i = loop (p: u64 = start) {
-        if (p >= n || !is_c_space(s[p])) { break p }
-        continue(p + 1u64)
+        if p >= n || !is_c_space(s[p]) { break p }
+        continue(p + 1)
     }
-    if (i >= n || !is_ascii_digit(s[i])) {
+    if i >= n || !is_ascii_digit(s[i]) {
         return false
     }
-    let acc: u64 = 0u64
+    let acc: u64 = 0
     let end = loop (p: u64 = i) {
-        if (p >= n || !is_ascii_digit(s[p])) { break p }
-        let d = (s[p] - 0x30u8).to_u64()
-        let next = if (acc > (std.u64.MAX - d) / 10u64) { std.u64.MAX } else { acc * 10u64 + d }
-        if (next > std.u32.MAX.to_u64()) {
+        if p >= n || !is_ascii_digit(s[p]) { break p }
+        let d = (s[p] - '0').to_u64()
+        let next = if acc > (std.u64.MAX - d) / 10 { std.u64.MAX } else { acc * 10 + d }
+        if next > std.u32.MAX.to_u64() {
             return false
         }
         acc = next
-        continue(p + 1u64)
+        continue(p + 1)
     }
     out_val = acc.to_u32()
     out_next = end
@@ -104,40 +90,41 @@ fn take_u32_at(s: [u8], start: u64, mut out_val: u32, mut out_next: u64) -> bool
 
 /// Parses an accepted TotK `WxH` output resolution (even-rounded, 1280..=7680 x 720..=4320).
 /// Returns `1` on valid match, `0` otherwise.
+@overflow(wrap)
 pub fn parse_accepted_res(s: [u8], mut out_w: u32, mut out_h: u32) -> i32 {
-    let w: u32 = 0u32
-    let next: u64 = 0u64
-    if (!take_u32_at(s, 0u64, mut w, mut next)) {
-        return 0i32
+    let w: u32 = 0
+    let next: u64 = 0
+    if !take_u32_at(s, 0, mut w, mut next) {
+        return 0
     }
-    if (next >= s.len() || s[next] != 0x78u8) { // 'x'
-        return 0i32
+    if next >= s.len() || s[next] != 'x' {
+        return 0
     }
-    let h: u32 = 0u32
-    let end: u64 = 0u64
-    if (!take_u32_at(s, next + 1u64, mut h, mut end)) {
-        return 0i32
+    let h: u32 = 0
+    let end: u64 = 0
+    if !take_u32_at(s, next + 1, mut h, mut end) {
+        return 0
     }
-    if (end != s.len()) {
-        return 0i32
+    if end != s.len() {
+        return 0
     }
-    if (w >= 1280u32 && w <= 7680u32 && h >= 720u32 && h <= 4320u32) {
+    if w >= 1280 && w <= 7680 && h >= 720 && h <= 4320 {
         let even_mask = 1u32 ^ std.u32.MAX
         out_w = w & even_mask
         out_h = h & even_mask
-        1i32
+        1
     } else {
-        0i32
+        0
     }
 }
 
 /// Returns `1` iff `w / h` is within 1% of 16:9.
 pub fn is_16x9(w: u32, h: u32) -> u32 {
-    if (w == 0u32 || h == 0u32) {
-        return 0u32
+    if w == 0 || h == 0 {
+        return 0
     }
     let rel = (w.to_f64() / h.to_f64()) / (1920.0 / 1080.0)
-    if (rel >= 0.99 && rel <= 1.01) { 1u32 } else { 0u32 }
+    if rel >= 0.99 && rel <= 1.01 { 1 } else { 0 }
 }
 
 /// Computes TotK output and scene resolution (clamped at 4096 max scene dimension).
@@ -150,55 +137,55 @@ pub fn decide_totk(
 ) {
     let k = 5.0 / 6.0
     let scene_set = false
-    if (has_scale != 0u32 && scale_pct >= 25.0 && scale_pct <= 400.0) {
+    if has_scale != 0 && scale_pct >= 25.0 && scale_pct <= 400.0 {
         k = scale_pct / 100.0
         scene_set = true
     }
     let sw = ow.to_f64() * k
     let sh = oh.to_f64() * k
     let fit = std.num.min(1.0, std.num.min(4096.0 / sw, 4096.0 / sh))
-    if (fit < 1.0) {
+    if fit < 1.0 {
         scene_set = true
     }
     out.ow = ow
     out.oh = oh
     out.sw = (sw * fit + 0.5).to_u32()
     out.sh = (sh * fit + 0.5).to_u32()
-    out.scene_set = if (scene_set) { 1u32 } else { 0u32 }
-    out.oot = 0u32
+    out.scene_set = if scene_set { 1 } else { 0 }
+    out.oot = 0
 }
 
 /// Computes OoT output and FSR-preset scene resolution.
 /// Returns `0` ok, `-1` invalid output resolution, `-2` FSR enabled without 1920x1080.
 pub fn decide_oot(res_text: [u8], preset: i32, mut out: ResDecision) -> i32 {
-    let is_game = eq_bytes(res_text, [0x67u8, 0x61u8, 0x6du8, 0x65u8]) // "game"
-    let is_1080 = eq_bytes(res_text, [0x31u8, 0x39u8, 0x32u8, 0x30u8, 0x78u8, 0x31u8, 0x30u8, 0x38u8, 0x30u8]) // "1920x1080"
-    if (!is_game && !is_1080) {
-        return -1i32
+    let is_game = res_text.eq(b"game")
+    let is_1080 = res_text.eq(b"1920x1080")
+    if !is_game && !is_1080 {
+        return -1
     }
     let enabled = preset != FSR_OFF
-    if (enabled && is_game) {
-        return -2i32
+    if enabled && is_game {
+        return -2
     }
-    if (is_game) {
-        out.ow = 0u32
-        out.oh = 0u32
-        out.sw = 0u32
-        out.sh = 0u32
-        out.scene_set = 0u32
-        out.oot = 1u32
-        return 0i32
+    if is_game {
+        out.ow = 0
+        out.oh = 0
+        out.sw = 0
+        out.sh = 0
+        out.scene_set = 0
+        out.oot = 1
+        return 0
     }
-    let sw: u32 = 1920u32
-    let sh: u32 = 1080u32
+    let sw: u32 = 1920
+    let sh: u32 = 1080
     let _ = fsr_preset_scene(preset, mut sw, mut sh)
-    out.ow = 1920u32
-    out.oh = 1080u32
+    out.ow = 1920
+    out.oh = 1080
     out.sw = sw
     out.sh = sh
-    out.scene_set = if (enabled) { 1u32 } else { 0u32 }
-    out.oot = 1u32
-    0i32
+    out.scene_set = if enabled { 1 } else { 0 }
+    out.oot = 1
+    0
 }
 
 /// Computes TotK patch-page scene dimensions, aspect factor, and switch flags.
@@ -211,18 +198,18 @@ pub fn publish_math(
     game_version: i32,
     mut out: PublishOut
 ) {
-    let v143 = game_version >= 143i32
-    let scale = if (v143) { ow.to_f64() / 1920.0 } else { 1.0 }
-    let res_diff = ow != 1920u32 || oh != 1080u32
+    let v143 = game_version >= 143
+    let scale = if v143 { ow.to_f64() / 1920.0 } else { 1.0 }
+    let res_diff = ow != 1920 || oh != 1080
     out.scene_w = (sw.to_f64() / scale).to_f32()
     out.scene_h = (sh.to_f64() / scale).to_f32()
-    out.output_on = if (res_diff) { 1u32 } else { 0u32 }
-    out.scene_on = if (scene_set != 0u32 || (!v143 && res_diff)) { 1u32 } else { 0u32 }
-    if (is_16x9(ow, oh) != 0u32) {
+    out.output_on = if res_diff { 1 } else { 0 }
+    out.scene_on = if scene_set != 0 || (!v143 && res_diff) { 1 } else { 0 }
+    if is_16x9(ow, oh) != 0 {
         out.aspect = 0.0f32
-        out.aspect_on = 0u32
+        out.aspect_on = 0
     } else {
         out.aspect = (ow.to_f64() / oh.to_f64()).to_f32()
-        out.aspect_on = 1u32
+        out.aspect_on = 1
     }
 }

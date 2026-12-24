@@ -7,9 +7,9 @@ namespace tiling
 // flat buffers. Exact byte ownership is preserved throughout — no enclosing box
 // or word alignment ever grants authority.
 
-pub const ERR_INVALID: i64 = -1i64
-pub const ERR_OUT_TOO_SMALL: i64 = -2i64
-pub const MAX_RAW_HAZARDS: u64 = 128u64
+pub const ERR_INVALID: i64 = -1
+pub const ERR_OUT_TOO_SMALL: i64 = -2
+pub const MAX_RAW_HAZARDS: u64 = 128
 
 @repr(C) @derive(Copy, Eq)
 pub struct ByteRange {
@@ -63,37 +63,32 @@ pub struct WindowOut {
     pub img_ext_z: u32
 }
 
-@inline
-fn ceil_div_u64(n: u64, d: u64) -> u64 {
-    if (n == 0u64) {
-        0u64
-    } else {
-        ((n - 1u64) / d) + 1u64
-    }
-}
-
-@inline
-fn checked_mul_i64(a: u64, b: u64) -> i64 {
-    if (a != 0u64 && b > std.u64.MAX / a) {
+@overflow(wrap)
+@inline(always)
+priv fn checked_mul_i64(a: u64, b: u64) -> i64 {
+    if a != 0 && b > std.u64.MAX / a {
         ERR_INVALID
     } else {
         let p = a * b
-        if (p > std.i64.MAX.to_u64()) { ERR_INVALID } else { p.to_i64() }
+        if p > std.i64.MAX.to_u64() { ERR_INVALID } else { p.to_i64() }
     }
 }
 
-@inline
-fn checked_add_i64(a: u64, b: u64) -> i64 {
-    if (a > std.u64.MAX - b) {
+@overflow(wrap)
+@inline(always)
+priv fn checked_add_i64(a: u64, b: u64) -> i64 {
+    if a > std.u64.MAX - b {
         ERR_INVALID
     } else {
         let s = a + b
-        if (s > std.i64.MAX.to_u64()) { ERR_INVALID } else { s.to_i64() }
+        if s > std.i64.MAX.to_u64() { ERR_INVALID } else { s.to_i64() }
     }
 }
 
 /// Offset in a Switch 2 native GOB (x[3:0], y[0], y[1], x[4], y[2], x[5]).
 /// Returns `ERR_INVALID` (-1) on invalid tile shifts (> 15) or overflow.
+/// Uses shifts/masks for all power-of-two GOB/tile dimensions (zero runtime `div`).
+@overflow(wrap)
 pub fn block_linear_offset(
     x: u32,
     y: u32,
@@ -103,82 +98,87 @@ pub fn block_linear_offset(
     tile_h: u32,
     tile_d: u32
 ) -> i64 {
-    if (tile_h > 15u32 || tile_d > 15u32) {
+    if tile_h > 15 || tile_d > 15 {
         return ERR_INVALID
     }
-    let bh = 1u64 << tile_h.to_u64()
-    let bd = 1u64 << tile_d.to_u64()
-    let gx = ceil_div_u64(row_bytes.to_u64(), 64u64)
-    let by = ceil_div_u64(rows.to_u64(), 8u64 * bh)
-    let blk = 512u64 * bh * bd
+    let th = tile_h.to_u64()
+    let td = tile_d.to_u64()
+    let bh_rows_shift = th + 3
+    let bh_rows_mask = (1u64 << bh_rows_shift) - 1
+    let bd_mask = (1u64 << td) - 1
+    let gx = (row_bytes.to_u64() + 63) >> 6
+    let by = (rows.to_u64() + bh_rows_mask) >> bh_rows_shift
+    let blk = 512u64 << (th + td)
     let xu = x.to_u64()
     let yu = y.to_u64()
     let zu = z.to_u64()
 
-    let l1 = checked_mul_i64(zu / bd, gx)
-    if (l1 < 0i64) { return ERR_INVALID }
+    let l1 = checked_mul_i64(zu >> td, gx)
+    if l1 < 0 { return ERR_INVALID }
     let l2 = checked_mul_i64(l1.to_u64(), by)
-    if (l2 < 0i64) { return ERR_INVALID }
+    if l2 < 0 { return ERR_INVALID }
     let layer = checked_mul_i64(l2.to_u64(), blk)
-    if (layer < 0i64) { return ERR_INVALID }
+    if layer < 0 { return ERR_INVALID }
 
-    let r1 = checked_mul_i64(yu / (8u64 * bh), gx)
-    if (r1 < 0i64) { return ERR_INVALID }
+    let r1 = checked_mul_i64(yu >> bh_rows_shift, gx)
+    if r1 < 0 { return ERR_INVALID }
     let row = checked_mul_i64(r1.to_u64(), blk)
-    if (row < 0i64) { return ERR_INVALID }
+    if row < 0 { return ERR_INVALID }
 
-    let col = checked_mul_i64(xu / 64u64, blk)
-    if (col < 0i64) { return ERR_INVALID }
+    let col = checked_mul_i64(xu >> 6, blk)
+    if col < 0 { return ERR_INVALID }
 
-    let gob = ((zu % bd) * bh + (yu % (8u64 * bh)) / 8u64) * 512u64
-    let intra = ((xu % 64u64) / 32u64) * 256u64
-        + ((yu % 8u64) / 4u64) * 128u64
-        + ((xu % 32u64) / 16u64) * 64u64
-        + ((yu % 4u64) / 2u64) * 32u64
-        + (yu % 2u64) * 16u64
-        + (xu % 16u64)
+    let gob = (((zu & bd_mask) << th) + ((yu & bh_rows_mask) >> 3)) << 9
+    let intra = (((xu >> 5) & 1) << 8)
+        | (((yu >> 2) & 1) << 7)
+        | (((xu >> 4) & 1) << 6)
+        | (((yu >> 1) & 1) << 5)
+        | ((yu & 1) << 4)
+        | (xu & 15)
 
     let s1 = checked_add_i64(layer.to_u64(), row.to_u64())
-    if (s1 < 0i64) { return ERR_INVALID }
+    if s1 < 0 { return ERR_INVALID }
     let s2 = checked_add_i64(s1.to_u64(), col.to_u64())
-    if (s2 < 0i64) { return ERR_INVALID }
+    if s2 < 0 { return ERR_INVALID }
     let s3 = checked_add_i64(s2.to_u64(), gob)
-    if (s3 < 0i64) { return ERR_INVALID }
+    if s3 < 0 { return ERR_INVALID }
     checked_add_i64(s3.to_u64(), intra)
 }
 
 /// Returns `1` iff every range is non-empty and strictly sorted with a gap.
+@overflow(wrap)
 pub fn valid_ranges(ranges: [ByteRange]) -> u32 {
     let n = ranges.len()
-    if (n == 0u64) {
-        return 1u32
+    if n == 0 {
+        return 1
     }
-    let first = ranges[0u64]
-    if (first.start >= first.end) {
-        return 0u32
+    let first = ranges[0]
+    if first.start >= first.end {
+        return 0
     }
     let prev_end: u64 = first.end
-    for i in 1u64..n {
+    for i in 1..n {
         let r = ranges[i]
-        if (r.start >= r.end || prev_end >= r.start) {
-            return 0u32
+        if r.start >= r.end || prev_end >= r.start {
+            return 0
         }
         prev_end = r.end
     }
-    1u32
+    1
 }
 
 /// Lower bound: first index in `[lo, n)` where `r.end > key`.
-@inline
-fn lower_bound_end_gt(ranges: [ByteRange], lo_init: u64, key: u64) -> u64 {
+@overflow(wrap)
+@inline(always)
+priv fn lower_bound_end_gt(ranges: [ByteRange], lo_init: u64, key: u64) -> u64 {
     let n = ranges.len()
     loop (lo: u64 = lo_init, hi: u64 = n) {
-        if (lo >= hi) {
+        if lo >= hi {
             break lo
         }
-        let mid = lo + ((hi - lo) >> 1u64)
-        if (ranges[mid].end <= key) {
-            continue(mid + 1u64, hi)
+        let mid = lo + ((hi - lo) >> 1)
+        if ranges[mid].end <= key {
+            continue(mid + 1, hi)
         } else {
             continue(lo, mid)
         }
@@ -186,16 +186,17 @@ fn lower_bound_end_gt(ranges: [ByteRange], lo_init: u64, key: u64) -> u64 {
 }
 
 /// Lower bound: first index in `[0, n)` where `r.start >= key`.
-@inline
-fn lower_bound_start_ge(ranges: [ByteRange], key: u64) -> u64 {
+@overflow(wrap)
+@inline(always)
+priv fn lower_bound_start_ge(ranges: [ByteRange], key: u64) -> u64 {
     let n = ranges.len()
-    loop (lo: u64 = 0u64, hi: u64 = n) {
-        if (lo >= hi) {
+    loop (lo: u64 = 0, hi: u64 = n) {
+        if lo >= hi {
             break lo
         }
-        let mid = lo + ((hi - lo) >> 1u64)
-        if (ranges[mid].start < key) {
-            continue(mid + 1u64, hi)
+        let mid = lo + ((hi - lo) >> 1)
+        if ranges[mid].start < key {
+            continue(mid + 1, hi)
         } else {
             continue(lo, mid)
         }
@@ -203,66 +204,69 @@ fn lower_bound_start_ge(ranges: [ByteRange], key: u64) -> u64 {
 }
 
 /// Returns `1` iff sorted disjoint range sets `a` and `b` overlap.
+@overflow(wrap)
 pub fn intersects(a: [ByteRange], b: [ByteRange]) -> u32 {
     let an = a.len()
     let bn = b.len()
-    if (an == 0u64 || bn == 0u64) {
-        return 0u32
+    if an == 0 || bn == 0 {
+        return 0
     }
-    let j: u64 = 0u64
-    for i in 0u64..an {
+    let j: u64 = 0
+    for i in 0..an {
         let r = a[i]
         j = lower_bound_end_gt(b, j, r.start)
-        if (j < bn && b[j].start < r.end) {
-            return 1u32
+        if j < bn && b[j].start < r.end {
+            return 1
         }
     }
-    0u32
+    0
 }
 
 /// Exact intersection cardinality of two sorted disjoint range sets.
+@overflow(wrap)
 pub fn covered_bytes(a: [ByteRange], b: [ByteRange]) -> u64 {
     let an = a.len()
     let bn = b.len()
-    let total: u64 = 0u64
-    let cursor: u64 = 0u64
-    for i in 0u64..an {
+    let total: u64 = 0
+    let cursor: u64 = 0
+    for i in 0..an {
         let r = a[i]
         cursor = lower_bound_end_gt(b, cursor, r.start)
         loop (k: u64 = cursor) {
-            if (k >= bn) {
-                break ()
+            if k >= bn {
+                break
             }
             let o = b[k]
-            if (o.start >= r.end) {
-                break ()
+            if o.start >= r.end {
+                break
             }
             let lo = std.num.max(r.start, o.start)
             let hi = std.num.min(r.end, o.end)
             total += hi - lo
-            continue(k + 1u64)
+            continue(k + 1)
         }
     }
     total
 }
 
-@inline
-fn sift_down(mut runs: [ByteRange], root_init: u64, end: u64) {
+@overflow(wrap)
+@inline(always)
+priv fn sift_down(mut runs: [ByteRange], root_init: u64, end: u64) {
     loop (root: u64 = root_init) {
-        let left = root * 2u64 + 1u64
-        if (left >= end) {
-            break ()
+        let left = (root << 1) + 1
+        if left >= end {
+            break
         }
         let swap: u64 = root
-        if (runs[swap].start < runs[left].start) {
+        if runs[swap].start < runs[left].start {
             swap = left
         }
-        let right = left + 1u64
-        if (right < end && runs[swap].start < runs[right].start) {
+        let right = left + 1
+        if right < end && runs[swap].start < runs[right].start {
             swap = right
         }
-        if (swap == root) {
-            break ()
+        if swap == root {
+            break
         }
         let tmp = runs[root]
         runs[root] = runs[swap]
@@ -273,52 +277,53 @@ fn sift_down(mut runs: [ByteRange], root_init: u64, end: u64) {
 
 /// In-place heapsort by `start` and coalescing of overlapping/adjacent ranges in `runs[0..n]`.
 /// Returns the merged count (always `<= n`). Zero heap allocations.
+@overflow(wrap)
 pub fn merge_ranges_len(mut runs: [ByteRange], n: u64) -> u64 {
-    if (n <= 1u64) {
+    if n <= 1 {
         return n
     }
     // Check if already sorted (common path for linear coverage and merged sets).
-    let sorted = for i in 1u64..n {
-        if (runs[i].start < runs[i - 1u64].start) {
+    let sorted = for i in 1..n {
+        if runs[i].start < runs[i - 1].start {
             break false
         }
     } else {
         true
     }
-    if (!sorted) {
-        let start = n >> 1u64
+    if !sorted {
+        let start = n >> 1
         loop (i: u64 = start) {
-            if (i == 0u64) {
-                break ()
+            if i == 0 {
+                break
             }
-            let idx = i - 1u64
+            let idx = i - 1
             sift_down(mut runs, idx, n)
             continue(idx)
         }
         loop (end: u64 = n) {
-            if (end <= 1u64) {
-                break ()
+            if end <= 1 {
+                break
             }
-            let last = end - 1u64
+            let last = end - 1
             let tmp = runs[last]
-            runs[last] = runs[0u64]
-            runs[0u64] = tmp
-            sift_down(mut runs, 0u64, last)
+            runs[last] = runs[0]
+            runs[0] = tmp
+            sift_down(mut runs, 0, last)
             continue(last)
         }
     }
-    let out_len: u64 = 1u64
-    for i in 1u64..n {
+    let out_len: u64 = 1
+    for i in 1..n {
         let r = runs[i]
-        let last_idx = out_len - 1u64
+        let last_idx = out_len - 1
         let last = runs[last_idx]
-        if (r.start <= last.end) {
-            if (r.end > last.end) {
+        if r.start <= last.end {
+            if r.end > last.end {
                 runs[last_idx] = ByteRange { start: last.start, end: r.end }
             }
         } else {
             runs[out_len] = r
-            out_len += 1u64
+            out_len += 1
         }
     }
     out_len
@@ -332,32 +337,33 @@ pub fn merge_ranges(mut runs: [ByteRange]) -> u64 {
 
 /// Intersects sorted disjoint `a` and `b` into `out`.
 /// Returns emitted count, or `ERR_OUT_TOO_SMALL` (-2) if `out` cannot hold all pieces.
+@overflow(wrap)
 pub fn intersect_ranges(a: [ByteRange], b: [ByteRange], mut out: [ByteRange]) -> i64 {
     let an = a.len()
     let bn = b.len()
     let cap = out.len()
-    let j: u64 = 0u64
-    let count: u64 = 0u64
-    for i in 0u64..an {
+    let j: u64 = 0
+    let count: u64 = 0
+    for i in 0..an {
         let x = a[i]
         j = lower_bound_end_gt(b, j, x.start)
         loop (k: u64 = j) {
-            if (k >= bn) {
-                break ()
+            if k >= bn {
+                break
             }
             let y = b[k]
-            if (y.start >= x.end) {
-                break ()
+            if y.start >= x.end {
+                break
             }
-            if (count >= cap) {
+            if count >= cap {
                 return ERR_OUT_TOO_SMALL
             }
             out[count] = ByteRange {
                 start: std.num.max(x.start, y.start),
                 end: std.num.min(x.end, y.end)
             }
-            count += 1u64
-            continue(k + 1u64)
+            count += 1
+            continue(k + 1)
         }
     }
     count.to_i64()
@@ -366,40 +372,41 @@ pub fn intersect_ranges(a: [ByteRange], b: [ByteRange], mut out: [ByteRange]) ->
 /// Computes word-aligned raw hazard spans matching `nvn::tiling::raw::word_runs`.
 /// Returns 0 when merged count is 0, 1, or exceeds 128 (`MAX_RAW_HAZARDS`),
 /// or `ERR_OUT_TOO_SMALL` if `out.len() < 128`.
+@overflow(wrap)
 pub fn word_runs(exact: [ByteRange], base: u64, mut out: [ByteRange]) -> i64 {
-    if (out.len() < MAX_RAW_HAZARDS) {
+    if out.len() < MAX_RAW_HAZARDS {
         return ERR_OUT_TOO_SMALL
     }
     let align_mask = 3u64 ^ std.u64.MAX
-    let n = exact.len()
-    let count: u64 = 0u64
-    for i in 0u64..n {
+    let count: u64 = 0
+    for i in 0..exact.len() {
         let r = exact[i]
         let start = (base + r.start) & align_mask
         let raw_end = base + r.end
-        let rem = raw_end & 3u64
-        let end = if (rem == 0u64) { raw_end } else { raw_end + (4u64 - rem) }
-        if (count > 0u64) {
-            let last_idx = count - 1u64
+        let rem = raw_end & 3
+        let end = if rem == 0 { raw_end } else { raw_end + (4 - rem) }
+        if count > 0 {
+            let last_idx = count - 1
             let last = out[last_idx]
-            if (start <= last.end) {
-                if (end > last.end) {
+            if start <= last.end {
+                if end > last.end {
                     out[last_idx] = ByteRange { start: last.start, end: end }
                 }
                 continue
             }
         }
-        if (count == MAX_RAW_HAZARDS) {
-            return 0i64
+        if count == MAX_RAW_HAZARDS {
+            return 0
         }
         out[count] = ByteRange { start: start, end: end }
-        count += 1u64
+        count += 1
     }
-    if (count == 1u64) { 0i64 } else { count.to_i64() }
+    if count == 1 { 0 } else { count.to_i64() }
 }
 
 /// Emits and merges exact byte coverage for a chunk rectangle `[ox..ox+w_row, oy..oy+w_rows, oz..oz+w_slices]`.
 /// Returns merged run count, `ERR_INVALID` (-1) on geometry overflow, or `ERR_OUT_TOO_SMALL` (-2).
+@overflow(wrap)
 pub fn coverage(
     g: LevelGeom,
     stride: u32,
@@ -414,90 +421,105 @@ pub fn coverage(
     let cap = out.len()
     let end_x = ox + w_row
     let end_y = oy + w_rows
-    let count: u64 = 0u64
-    if (stride != 0u32) {
+    let count: u64 = 0
+    if stride != 0 {
         let stride_u = stride.to_u64()
         let row_u = w_row.to_u64()
         let ox_u = ox.to_u64()
         for line in oy..end_y {
-            if (count >= cap) {
+            if count >= cap {
                 return ERR_OUT_TOO_SMALL
             }
             let at = g.base + line.to_u64() * stride_u + ox_u
             out[count] = ByteRange { start: at, end: at + row_u }
-            count += 1u64
+            count += 1
         }
         return merge_ranges_len(mut out, count).to_i64()
     }
-    let gy0 = (oy / 8u32) * 8u32
-    let gx0 = (ox / 64u32) * 64u32
+    let gy0 = oy & (7u32 ^ std.u32.MAX)
+    let gx0 = ox & (63u32 ^ std.u32.MAX)
     let end_z = oz + w_slices
     for slice in oz..end_z {
         loop (gy: u32 = gy0) {
-            if (gy >= end_y) {
-                break ()
+            if gy >= end_y {
+                break
             }
             let top = std.num.max(gy, oy)
-            let bottom = std.num.min(gy + 8u32, end_y)
+            let bottom = std.num.min(gy + 8, end_y)
             loop (gx: u32 = gx0) {
-                if (gx >= end_x) {
-                    break ()
+                if gx >= end_x {
+                    break
                 }
                 let left = std.num.max(gx, ox)
-                let right = std.num.min(gx + 64u32, end_x)
-                if (right - left == 64u32 && bottom - top == 8u32) {
+                let right = std.num.min(gx + 64, end_x)
+                if right - left == 64 && bottom - top == 8 {
                     let off = block_linear_offset(left, top, slice, g.row_bytes, g.rows, g.tile_h, g.tile_d)
-                    if (off < 0i64) {
+                    if off < 0 {
                         return ERR_INVALID
                     }
-                    if (count >= cap) {
+                    if count >= cap {
                         return ERR_OUT_TOO_SMALL
                     }
                     let first = g.base + off.to_u64()
-                    out[count] = ByteRange { start: first, end: first + 512u64 }
-                    count += 1u64
+                    out[count] = ByteRange { start: first, end: first + 512 }
+                    count += 1
                 } else {
                     for line in top..bottom {
                         loop (px: u32 = left) {
-                            if (px >= right) {
-                                break ()
+                            if px >= right {
+                                break
                             }
-                            let n = std.num.min(16u32 - (px % 16u32), right - px)
+                            let n = std.num.min(16u32 - (px & 15), right - px)
                             let off = block_linear_offset(px, line, slice, g.row_bytes, g.rows, g.tile_h, g.tile_d)
-                            if (off < 0i64) {
+                            if off < 0 {
                                 return ERR_INVALID
                             }
-                            if (count >= cap) {
+                            if count >= cap {
                                 return ERR_OUT_TOO_SMALL
                             }
                             let first = g.base + off.to_u64()
                             out[count] = ByteRange { start: first, end: first + n.to_u64() }
-                            count += 1u64
+                            count += 1
                             continue(px + n)
                         }
                     }
                 }
-                continue(gx + 64u32)
+                continue(gx + 64)
             }
-            continue(gy + 8u32)
+            continue(gy + 8)
         }
     }
     merge_ranges_len(mut out, count).to_i64()
 }
 
-@inline
-fn digit_bounds(first: u64, last: u64, stride: u64, radix: u64) -> (u64, u64) {
+@overflow(wrap)
+@inline(always)
+priv fn digit_bounds(first: u64, last: u64, stride: u64, radix: u64) -> (u64, u64) {
     let f = first / stride
     let l = last / stride
-    if (f / radix == l / radix) {
+    if f / radix == l / radix {
         (f % radix, l % radix)
     } else {
-        (0u64, radix - 1u64)
+        (0, radix - 1)
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn digit_bounds_pow2(first: u64, last: u64, stride_shift: u64, radix_shift: u64) -> (u64, u64) {
+    let f = first >> stride_shift
+    let l = last >> stride_shift
+    let mask = (1u64 << radix_shift) - 1
+    if (f >> radix_shift) == (l >> radix_shift) {
+        (f & mask, l & mask)
+    } else {
+        (0, mask)
     }
 }
 
 /// Inverts the original GOB tile order to compute a tight partial native copy window.
 /// Returns `1` if narrowed (filling `out`), or `0` for full-chunk fallback.
+@overflow(wrap)
 pub fn narrow_window(
     g: LevelGeom,
     stride: u32,
@@ -507,72 +529,76 @@ pub fn narrow_window(
     mask: [ByteRange],
     mut out: WindowOut
 ) -> i64 {
-    let m_lo = lower_bound_end_gt(mask, 0u64, chunk_min)
+    let m_lo = lower_bound_end_gt(mask, 0, chunk_min)
     let m_hi = lower_bound_start_ge(mask, chunk_max)
-    if (m_hi <= m_lo) {
-        return 0i64
+    if m_hi <= m_lo {
+        return 0
     }
     let m_len = m_hi - m_lo
-    if (w_in.size < (64u32 << 10u32) && m_len > 8u64) {
-        return 0i64
+    if w_in.size < (64u32 << 10) && m_len > 8 {
+        return 0
     }
-    let use_env = m_len > 256u64
-    let iter_count = if (use_env) { 1u64 } else { m_len }
+    let use_env = m_len > 256
+    let iter_count = if use_env { 1u64 } else { m_len }
 
-    let bh = 1u64 << g.tile_h.to_u64()
-    let bd = 1u64 << g.tile_d.to_u64()
-    let gx = ceil_div_u64(g.row_bytes.to_u64(), 64u64)
-    let gy = ceil_div_u64(g.rows.to_u64(), 8u64 * bh)
-    let tile = bh * bd
+    let th = g.tile_h.to_u64()
+    let td = g.tile_d.to_u64()
+    let bh = 1u64 << th
+    let bd = 1u64 << td
+    let bh_rows_shift = th + 3
+    let bh_rows_mask = (1u64 << bh_rows_shift) - 1
+    let gx = (g.row_bytes.to_u64() + 63) >> 6
+    let gy = (g.rows.to_u64() + bh_rows_mask) >> bh_rows_shift
+    let tile = 1u64 << (th + td)
     let plane = tile * gx * gy
 
     let lo0: u64 = std.u64.MAX
     let lo1: u64 = std.u64.MAX
     let lo2: u64 = std.u64.MAX
-    let hi0: u64 = 0u64
-    let hi1: u64 = 0u64
-    let hi2: u64 = 0u64
+    let hi0: u64 = 0
+    let hi1: u64 = 0
+    let hi2: u64 = 0
 
-    for idx in 0u64..iter_count {
-        let r_start = if (use_env) { mask[m_lo].start } else { mask[m_lo + idx].start }
-        let r_end = if (use_env) { mask[m_hi - 1u64].end } else { mask[m_lo + idx].end }
+    for idx in 0..iter_count {
+        let r_start = if use_env { mask[m_lo].start } else { mask[m_lo + idx].start }
+        let r_end = if use_env { mask[m_hi - 1].end } else { mask[m_lo + idx].end }
         let clamped_start = std.num.max(r_start, chunk_min)
         let clamped_end = std.num.min(r_end, chunk_max)
-        if (clamped_start < g.base || clamped_end <= g.base) {
-            return 0i64
+        if clamped_start < g.base || clamped_end <= g.base {
+            return 0
         }
         let start = clamped_start - g.base
-        let end = clamped_end - g.base - 1u64
-        if (stride != 0u32) {
+        let end = clamped_end - g.base - 1
+        if stride != 0 {
             let pitch = stride.to_u64()
-            let (left, right) = digit_bounds(start, end, 1u64, pitch)
+            let (left, right) = digit_bounds(start, end, 1, pitch)
             lo0 = std.num.min(lo0, left)
-            hi0 = std.num.max(hi0, right + 1u64)
+            hi0 = std.num.max(hi0, right + 1)
             lo1 = std.num.min(lo1, start / pitch)
-            hi1 = std.num.max(hi1, (end / pitch) + 1u64)
-            lo2 = std.num.min(lo2, 0u64)
-            hi2 = std.num.max(hi2, 1u64)
+            hi1 = std.num.max(hi1, (end / pitch) + 1)
+            lo2 = 0
+            hi2 = std.num.max(hi2, 1)
         } else {
-            let first = start / 512u64
-            let last = end / 512u64
+            let first = start >> 9
+            let last = end >> 9
             let (x0, x1) = digit_bounds(first, last, tile, gx)
             let (y0, y1) = digit_bounds(first, last, tile * gx, gy)
-            let (iy0, iy1) = digit_bounds(first, last, 1u64, bh)
-            let (z0, z1) = digit_bounds(first, last, bh, bd)
-            lo0 = std.num.min(lo0, x0 * 64u64)
-            hi0 = std.num.max(hi0, (x1 + 1u64) * 64u64)
-            lo1 = std.num.min(lo1, (y0 * bh + iy0) * 8u64)
-            hi1 = std.num.max(hi1, (y1 * bh + iy1 + 1u64) * 8u64)
+            let (iy0, iy1) = digit_bounds_pow2(first, last, 0, th)
+            let (z0, z1) = digit_bounds_pow2(first, last, th, td)
+            lo0 = std.num.min(lo0, x0 << 6)
+            hi0 = std.num.max(hi0, (x1 + 1) << 6)
+            lo1 = std.num.min(lo1, (y0 * bh + iy0) << 3)
+            hi1 = std.num.max(hi1, (y1 * bh + iy1 + 1) << 3)
             lo2 = std.num.min(lo2, (first / plane) * bd + z0)
-            hi2 = std.num.max(hi2, (last / plane) * bd + z1 + 1u64)
+            hi2 = std.num.max(hi2, (last / plane) * bd + z1 + 1)
         }
     }
 
     let bytes = g.block_bytes.to_u64()
     lo0 = (lo0 / bytes) * bytes
     let rem = hi0 % bytes
-    if (rem != 0u64) {
-        hi0 = hi0 + (bytes - rem)
+    if rem != 0 {
+        hi0 += bytes - rem
     }
 
     let ox = w_in.origin_x.to_u64()
@@ -584,16 +610,16 @@ pub fn narrow_window(
     hi0 = std.num.min(hi0, ox + w_in.row.to_u64())
     hi1 = std.num.min(hi1, oy + w_in.rows.to_u64())
     hi2 = std.num.min(hi2, oz + w_in.depth.to_u64())
-    if (hi0 <= lo0 || hi1 <= lo1 || hi2 <= lo2) {
-        return 0i64
+    if hi0 <= lo0 || hi1 <= lo1 || hi2 <= lo2 {
+        return 0
     }
 
     let row = (hi0 - lo0).to_u32()
     let rows = (hi1 - lo1).to_u32()
     let depth = (hi2 - lo2).to_u32()
     let size = row * rows * depth
-    if (size > (w_in.size / 4u32) * 3u32) {
-        return 0i64
+    if size > (w_in.size >> 2) * 3 {
+        return 0
     }
 
     let d0 = ((lo0 - ox) / bytes).to_u32() * g.block_width
@@ -615,5 +641,5 @@ pub fn narrow_window(
     out.img_ext_x = std.num.min(e0, w_in.img_ext_x - d0)
     out.img_ext_y = std.num.min(e1, w_in.img_ext_y - d1)
     out.img_ext_z = std.num.min(e2, w_in.img_ext_z - d2)
-    1i64
+    1
 }

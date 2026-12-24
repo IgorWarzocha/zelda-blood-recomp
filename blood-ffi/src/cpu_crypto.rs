@@ -1,4 +1,4 @@
-//! Safe Rust wrapper around Blood `cpu_crypto` (scalar-only, zero `_setjmp` trap guards).
+//! Safe Rust wrapper around Blood `cpu_crypto`.
 
 use crate::ensure_thread;
 

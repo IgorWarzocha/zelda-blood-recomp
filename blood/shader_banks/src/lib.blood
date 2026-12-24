@@ -6,41 +6,46 @@ namespace shader_banks
 // Zero heap allocations on every hot path: all outputs go straight into caller-owned
 // flat buffers so `nvn-prep-*` workers spend zero time in `malloc`/`free` or `roots::words`.
 
-pub const ABI_VERSION: u32 = 5u32
-pub const CBUF_COUNT: u64 = 18u64
-pub const ROOT_WORDS: u64 = 98u64
-pub const MEMORY_SPAN_WORDS: u64 = 8u64
-pub const ROOT_CBUF_WORD: u64 = 4u64
-pub const ROOT_MEMORY_WORD: u64 = 76u64
-pub const ROOT_IMAGES_WORD: u64 = 78u64
-pub const ROOT_FAULT_WORD: u64 = 80u64
-pub const ROOT_ALPHA_REF_WORD: u64 = 82u64
-pub const ROOT_FIRST_MESH_WORD: u64 = 83u64
-pub const ROOT_HINTS_WORD: u64 = 84u64
-pub const ROOT_HINT_COUNT_WORD: u64 = 86u64
-pub const ROOT_QUERY_WORD: u64 = 88u64
-pub const ROOT_IMAGE_POOL_WORD: u64 = 90u64
-pub const ROOT_IMAGE_POOL_COUNT_WORD: u64 = 91u64
-pub const ROOT_SAMPLER_POOL_WORD: u64 = 92u64
-pub const ROOT_SAMPLER_POOL_COUNT_WORD: u64 = 93u64
-pub const ROOT_TIC_META_WORD: u64 = 94u64
-pub const ROOT_TSC_POLICY_WORD: u64 = 96u64
+pub const ABI_VERSION: u32 = 5
+pub const CBUF_COUNT: u64 = 18
+pub const ROOT_WORDS: u64 = 98
+pub const MEMORY_SPAN_WORDS: u64 = 8
+pub const ROOT_CBUF_WORD: u64 = 4
+pub const ROOT_MEMORY_WORD: u64 = 76
+pub const ROOT_IMAGES_WORD: u64 = 78
+pub const ROOT_FAULT_WORD: u64 = 80
+pub const ROOT_ALPHA_REF_WORD: u64 = 82
+pub const ROOT_FIRST_MESH_WORD: u64 = 83
+pub const ROOT_HINTS_WORD: u64 = 84
+pub const ROOT_HINT_COUNT_WORD: u64 = 86
+pub const ROOT_QUERY_WORD: u64 = 88
+pub const ROOT_IMAGE_POOL_WORD: u64 = 90
+pub const ROOT_IMAGE_POOL_COUNT_WORD: u64 = 91
+pub const ROOT_SAMPLER_POOL_WORD: u64 = 92
+pub const ROOT_SAMPLER_POOL_COUNT_WORD: u64 = 93
+pub const ROOT_TIC_META_WORD: u64 = 94
+pub const ROOT_TSC_POLICY_WORD: u64 = 96
 
-pub const IMAGE_MAP_MAGIC: u32 = 0x524f5753u32
-pub const IMAGE_MAP_VERSION: u32 = 4u32
+pub const IMAGE_MAP_MAGIC: u32 = 0x524f5753
+pub const IMAGE_MAP_VERSION: u32 = 4
+
+// Graphics bank bitmask flags for fused `write_graphics_banks`.
+pub const BANK_C0: u32 = 1
+pub const BANK_C2: u32 = 2
+pub const BANK_C17: u32 = 4
 
 // Error codes
-pub const OK: i64 = 0i64
-pub const ERR_RANGE_OVERFLOW: i64 = -1i64
-pub const ERR_OUT_TOO_SMALL: i64 = -2i64
+pub const OK: i64 = 0
+pub const ERR_RANGE_OVERFLOW: i64 = -1
+pub const ERR_OUT_TOO_SMALL: i64 = -2
 
 // BindingTable tags matching `guest_shaders::banks::BindingTable`.
-pub const TBL_UNIFORM: u8 = 0u8
-pub const TBL_STORAGE: u8 = 1u8
-pub const TBL_TEXTURE: u8 = 2u8
-pub const TBL_SAMPLER: u8 = 3u8
-pub const TBL_IMAGE: u8 = 4u8
-pub const TBL_ROOT_BASE: u8 = 16u8 // 16 + bank (0..8)
+pub const TBL_UNIFORM: u8 = 0
+pub const TBL_STORAGE: u8 = 1
+pub const TBL_TEXTURE: u8 = 2
+pub const TBL_SAMPLER: u8 = 3
+pub const TBL_IMAGE: u8 = 4
+pub const TBL_ROOT_BASE: u8 = 16 // 16 + bank (0..8)
 
 @repr(C) @derive(Copy, Eq)
 pub struct ConstantUse {
@@ -108,38 +113,43 @@ pub struct RootInputs {
     pub sampler_pool_count: u32
 }
 
-@inline
-fn write_u32_le(mut dst: [u8], at: u64, v: u32) {
-    dst[at] = (v & 0xffu32).to_u8()
-    dst[at + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
-    dst[at + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
-    dst[at + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+@overflow(wrap)
+@inline(always)
+priv fn write_u32_le(mut dst: [u8], at: u64, v: u32) {
+    dst[at] = (v & 0xff).to_u8()
+    dst[at + 1] = ((v >> 8) & 0xff).to_u8()
+    dst[at + 2] = ((v >> 16) & 0xff).to_u8()
+    dst[at + 3] = ((v >> 24) & 0xff).to_u8()
 }
 
-@inline
-fn write_u64_le(mut dst: [u8], at: u64, v: u64) {
-    write_u32_le(mut dst, at, (v & 0xffffffffu64).to_u32())
-    write_u32_le(mut dst, at + 4u64, (v >> 32u64).to_u32())
+@overflow(wrap)
+@inline(always)
+priv fn write_u64_le(mut dst: [u8], at: u64, v: u64) {
+    write_u32_le(mut dst, at, (v & 0xffffffff).to_u32())
+    write_u32_le(mut dst, at + 4, (v >> 32).to_u32())
 }
 
 /// Computes per-constant-bank minimum consumed byte prefixes into `out` (length >= 18).
+@overflow(wrap)
 pub fn read_prefixes(uses: [ConstantUse], mut out: [u64]) {
-    for i in 0u64..CBUF_COUNT {
-        out[i] = 0u64
+    if out.len() < CBUF_COUNT {
+        return
     }
-    let n = uses.len()
-    for i in 0u64..n {
+    for i in 0..CBUF_COUNT {
+        out[i] = 0
+    }
+    for i in 0..uses.len() {
         let u = uses[i]
         let bank = u.bank.to_u64()
-        if (bank >= CBUF_COUNT) {
+        if bank >= CBUF_COUNT {
             continue
         }
-        let need = if (u.indexed != 0u8 || u.minimum_bytes == 0u32) {
+        let need = if u.indexed != 0 || u.minimum_bytes == 0 {
             std.u64.MAX
         } else {
             u.minimum_bytes.to_u64()
         }
-        if (need > out[bank]) {
+        if need > out[bank] {
             out[bank] = need
         }
     }
@@ -147,6 +157,8 @@ pub fn read_prefixes(uses: [ConstantUse], mut out: [u64]) {
 
 /// Packs ABI v5 `MemorySpan` hint words in `slots` order into `out_words` (length >= 16*8).
 /// Returns the hint count (`0` when no slot matched a valid dense hint).
+@overflow(wrap)
+@inline(always)
 pub fn pack_ssbo_hints(
     slots: [u8],
     dense: [SsboHint],
@@ -154,65 +166,74 @@ pub fn pack_ssbo_hints(
 ) -> u32 {
     let s_len = slots.len()
     let d_len = dense.len()
-    if (s_len == 0u64 || d_len == 0u64) {
-        return 0u32
+    if s_len == 0 || d_len == 0 {
+        return 0
     }
-    let count = std.num.min(s_len, 16u64)
+    let count = std.num.min(s_len, 16)
+    if out_words.len() < count * MEMORY_SPAN_WORDS {
+        return 0
+    }
     let any_valid = false
-    for i in 0u64..count {
+    for i in 0..count {
         let slot = slots[i]
         let at = i * MEMORY_SPAN_WORDS
-        let found = loop (j: u64 = 0u64) {
-            if (j >= d_len) {
+        let found = loop (j: u64 = 0) {
+            if j >= d_len {
                 break false
             }
             let h = dense[j]
-            if (h.slot == slot) {
-                out_words[at] = (h.guest & 0xffffffffu64).to_u32()
-                out_words[at + 1u64] = (h.guest >> 32u64).to_u32()
-                out_words[at + 2u64] = (h.phys & 0xffffffffu64).to_u32()
-                out_words[at + 3u64] = (h.phys >> 32u64).to_u32()
-                out_words[at + 4u64] = h.bytes
-                out_words[at + 5u64] = 0u32
-                out_words[at + 6u64] = h.access.to_u32()
-                out_words[at + 7u64] = 0u32
+            if h.slot == slot {
+                out_words[at] = (h.guest & 0xffffffff).to_u32()
+                out_words[at + 1] = (h.guest >> 32).to_u32()
+                out_words[at + 2] = (h.phys & 0xffffffff).to_u32()
+                out_words[at + 3] = (h.phys >> 32).to_u32()
+                out_words[at + 4] = h.bytes
+                out_words[at + 5] = 0
+                out_words[at + 6] = h.access.to_u32()
+                out_words[at + 7] = 0
                 break true
             }
-            continue(j + 1u64)
+            continue(j + 1)
         }
-        if (found) {
+        if found {
             any_valid = true
         } else {
-            for k in 0u64..MEMORY_SPAN_WORDS {
-                out_words[at + k] = 0u32
-            }
+            out_words[at] = 0
+            out_words[at + 1] = 0
+            out_words[at + 2] = 0
+            out_words[at + 3] = 0
+            out_words[at + 4] = 0
+            out_words[at + 5] = 0
+            out_words[at + 6] = 0
+            out_words[at + 7] = 0
         }
     }
-    if (any_valid) { count.to_u32() } else { 0u32 }
+    if any_valid { count.to_u32() } else { 0 }
 }
 
 /// In-place insertion sort + dedup for small `u32` binding arrays.
-fn sort_dedup_u32(mut xs: [u32]) -> u64 {
+@overflow(wrap)
+priv fn sort_dedup_u32(mut xs: [u32]) -> u64 {
     let n = xs.len()
-    if (n <= 1u64) {
+    if n <= 1 {
         return n
     }
-    for i in 1u64..n {
+    for i in 1..n {
         let key = xs[i]
         let pos = loop (j: u64 = i) {
-            if (j == 0u64 || xs[j - 1u64] <= key) {
+            if j == 0 || xs[j - 1] <= key {
                 break j
             }
-            xs[j] = xs[j - 1u64]
-            continue(j - 1u64)
+            xs[j] = xs[j - 1]
+            continue(j - 1)
         }
         xs[pos] = key
     }
-    let out: u64 = 1u64
-    for i in 1u64..n {
-        if (xs[i] != xs[out - 1u64]) {
+    let out: u64 = 1
+    for i in 1..n {
+        if xs[i] != xs[out - 1] {
             xs[out] = xs[i]
-            out += 1u64
+            out += 1
         }
     }
     out
@@ -221,36 +242,38 @@ fn sort_dedup_u32(mut xs: [u32]) -> u64 {
 /// Packs legacy (non-runtime) storage directory words `[tic, binding, 0, 0]` sorted by binding.
 /// Mutates `entries` in place (insertion sort) with zero heap allocations.
 /// Returns number of `u32` words written (`entries.len() * 4`), or `ERR_OUT_TOO_SMALL`.
+@overflow(wrap)
 pub fn pack_storage_dir_static(mut entries: [StorageEntry], mut out_words: [u32]) -> i64 {
     let n = entries.len()
-    let need = n * 4u64
-    if (out_words.len() < need) {
+    let need = n * 4
+    if out_words.len() < need {
         return ERR_OUT_TOO_SMALL
     }
-    for i in 1u64..n {
+    for i in 1..n {
         let key = entries[i]
         let pos = loop (j: u64 = i) {
-            if (j == 0u64 || entries[j - 1u64].binding <= key.binding) {
+            if j == 0 || entries[j - 1].binding <= key.binding {
                 break j
             }
-            entries[j] = entries[j - 1u64]
-            continue(j - 1u64)
+            entries[j] = entries[j - 1]
+            continue(j - 1)
         }
         entries[pos] = key
     }
-    for i in 0u64..n {
+    for i in 0..n {
         let e = entries[i]
-        let at = i * 4u64
+        let at = i * 4
         out_words[at] = e.tic
-        out_words[at + 1u64] = e.binding
-        out_words[at + 2u64] = 0u32
-        out_words[at + 3u64] = 0u32
+        out_words[at + 1] = e.binding
+        out_words[at + 2] = 0
+        out_words[at + 3] = 0
     }
     need.to_i64()
 }
 
 /// Packs runtime storage directory header + `ImageMapSlice` rows into `out_words`.
 /// Mutates `bindings` in place (sort + dedup). Returns `u32` words written or `ERR_OUT_TOO_SMALL`.
+@overflow(wrap)
 pub fn pack_storage_dir_runtime(
     mut bindings: [u32],
     entries: [StorageEntry],
@@ -258,89 +281,111 @@ pub fn pack_storage_dir_runtime(
     mut out_words: [u32]
 ) -> i64 {
     let groups = sort_dedup_u32(mut bindings)
-    let need = (groups + 1u64) * 4u64
-    if (out_words.len() < need) {
+    let need = (groups + 1) * 4
+    if out_words.len() < need {
         return ERR_OUT_TOO_SMALL
     }
-    out_words[0u64] = IMAGE_MAP_MAGIC
-    out_words[1u64] = 0u32
-    out_words[2u64] = IMAGE_MAP_VERSION
-    out_words[3u64] = groups.to_u32()
+    out_words[0] = IMAGE_MAP_MAGIC
+    out_words[1] = 0
+    out_words[2] = IMAGE_MAP_VERSION
+    out_words[3] = groups.to_u32()
     let e_len = entries.len()
-    let zero_lo = (zero_addr & 0xffffffffu64).to_u32()
-    let zero_hi = (zero_addr >> 32u64).to_u32()
-    for gi in 0u64..groups {
+    let zero_lo = (zero_addr & 0xffffffff).to_u32()
+    let zero_hi = (zero_addr >> 32).to_u32()
+    for gi in 0..groups {
         let b = bindings[gi]
-        let at = (gi + 1u64) * 4u64
-        let matched = loop (ei: u64 = 0u64) {
-            if (ei >= e_len) {
+        let at = (gi + 1) * 4
+        let matched = loop (ei: u64 = 0) {
+            if ei >= e_len {
                 break false
             }
-            if (entries[ei].binding == b) {
+            if entries[ei].binding == b {
                 out_words[at] = entries[ei].tic
-                out_words[at + 1u64] = 1u32
-                out_words[at + 2u64] = zero_lo
-                out_words[at + 3u64] = zero_hi
+                out_words[at + 1] = 1
+                out_words[at + 2] = zero_lo
+                out_words[at + 3] = zero_hi
                 break true
             }
-            continue(ei + 1u64)
+            continue(ei + 1)
         }
-        if (!matched) {
-            out_words[at] = 0u32
-            out_words[at + 1u64] = 0u32
-            out_words[at + 2u64] = 0u32
-            out_words[at + 3u64] = 0u32
+        if !matched {
+            out_words[at] = 0
+            out_words[at + 1] = 0
+            out_words[at + 2] = 0
+            out_words[at + 3] = 0
         }
     }
     need.to_i64()
 }
 
 /// Serializes ABI v5 `RootState` into `out_words` (length >= 98) with zero allocations.
+/// Single upfront length check eliminates all 98 per-store bounds checks.
+@overflow(wrap)
+@inline(always)
 pub fn encode_root_words(
     inp: RootInputs,
     constants: [ConstantBank],
     mut out_words: [u32]
 ) {
-    out_words[0u64] = ABI_VERSION
-    out_words[1u64] = inp.memory_count
-    out_words[2u64] = inp.image_count
-    out_words[3u64] = inp.flags
-    let c_len = std.num.min(constants.len(), CBUF_COUNT)
-    for i in 0u64..c_len {
-        let bank = constants[i]
-        let at = ROOT_CBUF_WORD + i * 4u64
-        out_words[at] = (bank.address & 0xffffffffu64).to_u32()
-        out_words[at + 1u64] = (bank.address >> 32u64).to_u32()
-        out_words[at + 2u64] = bank.bytes
-        out_words[at + 3u64] = bank.flags
+    if out_words.len() < ROOT_WORDS {
+        return
     }
-    out_words[ROOT_MEMORY_WORD] = (inp.memory_address & 0xffffffffu64).to_u32()
-    out_words[ROOT_MEMORY_WORD + 1u64] = (inp.memory_address >> 32u64).to_u32()
-    out_words[ROOT_IMAGES_WORD] = (inp.image_address & 0xffffffffu64).to_u32()
-    out_words[ROOT_IMAGES_WORD + 1u64] = (inp.image_address >> 32u64).to_u32()
-    out_words[ROOT_FAULT_WORD] = (inp.fault_address & 0xffffffffu64).to_u32()
-    out_words[ROOT_FAULT_WORD + 1u64] = (inp.fault_address >> 32u64).to_u32()
+    out_words[0] = ABI_VERSION
+    out_words[1] = inp.memory_count
+    out_words[2] = inp.image_count
+    out_words[3] = inp.flags
+    let c_len = std.num.min(constants.len(), CBUF_COUNT)
+    for i in 0..c_len {
+        let bank = constants[i]
+        let at = ROOT_CBUF_WORD + i * 4
+        out_words[at] = (bank.address & 0xffffffff).to_u32()
+        out_words[at + 1] = (bank.address >> 32).to_u32()
+        out_words[at + 2] = bank.bytes
+        out_words[at + 3] = bank.flags
+    }
+    out_words[ROOT_MEMORY_WORD] = (inp.memory_address & 0xffffffff).to_u32()
+    out_words[ROOT_MEMORY_WORD + 1] = (inp.memory_address >> 32).to_u32()
+    out_words[ROOT_IMAGES_WORD] = (inp.image_address & 0xffffffff).to_u32()
+    out_words[ROOT_IMAGES_WORD + 1] = (inp.image_address >> 32).to_u32()
+    out_words[ROOT_FAULT_WORD] = (inp.fault_address & 0xffffffff).to_u32()
+    out_words[ROOT_FAULT_WORD + 1] = (inp.fault_address >> 32).to_u32()
     out_words[ROOT_ALPHA_REF_WORD] = inp.alpha_reference
     out_words[ROOT_FIRST_MESH_WORD] = inp.first_mesh_group
-    out_words[ROOT_HINTS_WORD] = (inp.hint_address & 0xffffffffu64).to_u32()
-    out_words[ROOT_HINTS_WORD + 1u64] = (inp.hint_address >> 32u64).to_u32()
+    out_words[ROOT_HINTS_WORD] = (inp.hint_address & 0xffffffff).to_u32()
+    out_words[ROOT_HINTS_WORD + 1] = (inp.hint_address >> 32).to_u32()
     out_words[ROOT_HINT_COUNT_WORD] = inp.hint_count
-    out_words[ROOT_HINT_COUNT_WORD + 1u64] = 0u32
-    out_words[ROOT_QUERY_WORD] = (inp.query_address & 0xffffffffu64).to_u32()
-    out_words[ROOT_QUERY_WORD + 1u64] = (inp.query_address >> 32u64).to_u32()
+    out_words[ROOT_HINT_COUNT_WORD + 1] = 0
+    out_words[ROOT_QUERY_WORD] = (inp.query_address & 0xffffffff).to_u32()
+    out_words[ROOT_QUERY_WORD + 1] = (inp.query_address >> 32).to_u32()
     out_words[ROOT_IMAGE_POOL_WORD] = inp.image_pool_base
     out_words[ROOT_IMAGE_POOL_COUNT_WORD] = inp.image_pool_count
     out_words[ROOT_SAMPLER_POOL_WORD] = inp.sampler_pool_base
     out_words[ROOT_SAMPLER_POOL_COUNT_WORD] = inp.sampler_pool_count
-    out_words[ROOT_TIC_META_WORD] = (inp.tic_meta & 0xffffffffu64).to_u32()
-    out_words[ROOT_TIC_META_WORD + 1u64] = (inp.tic_meta >> 32u64).to_u32()
-    out_words[ROOT_TSC_POLICY_WORD] = (inp.tsc_policy & 0xffffffffu64).to_u32()
-    out_words[ROOT_TSC_POLICY_WORD + 1u64] = (inp.tsc_policy >> 32u64).to_u32()
+    out_words[ROOT_TIC_META_WORD] = (inp.tic_meta & 0xffffffff).to_u32()
+    out_words[ROOT_TIC_META_WORD + 1] = (inp.tic_meta >> 32).to_u32()
+    out_words[ROOT_TSC_POLICY_WORD] = (inp.tsc_policy & 0xffffffff).to_u32()
+    out_words[ROOT_TSC_POLICY_WORD + 1] = (inp.tsc_policy >> 32).to_u32()
 }
 
-/// Writes graphics C0 bank directly into `dst` (4 slices -> 3 overlap checks instead of 171!).
-/// Uses word-width `u32` destination slice so LLVM emits single 32-bit/64-bit stores instead of byte stores!
+/// Fused SSBO hint packing + ABI v5 root-word encoding in a single FFI crossing.
+/// Returns hint count (`0` when no slot matched).
 @overflow(wrap)
+pub fn pack_hints_and_root_words(
+    slots: [u8],
+    dense: [SsboHint],
+    mut hint_words: [u32],
+    inp: RootInputs,
+    constants: [ConstantBank],
+    mut root_words: [u32]
+) -> u32 {
+    let hint_count = pack_ssbo_hints(slots, dense, mut hint_words)
+    encode_root_words(inp, constants, mut root_words)
+    hint_count
+}
+
+/// Writes graphics C0 bank directly into `dst` (word-width stores, upfront bounds check).
+@overflow(wrap)
+@inline(always)
 pub fn write_c0_graphics(
     mut dst: [u32],
     ubo: [Range],
@@ -348,47 +393,56 @@ pub fn write_c0_graphics(
     storage_byte: u32,
     launch_words: [u32]
 ) -> i64 {
-    let sb = storage_byte.to_u64() >> 2u64
-    let ubo_base: u64 = 0x210u64 >> 2u64
-    for i in 0u64..16u64 {
-        let r = ubo[i]
-        if (r.size > std.u32.MAX.to_u64()) {
-            return ERR_RANGE_OVERFLOW
-        }
-        let at = ubo_base + i * 4u64
-        dst[at] = (r.address & 0xffffffffu64).to_u32()
-        dst[at + 1u64] = (r.address >> 32u64).to_u32()
-        dst[at + 2u64] = r.size.to_u32()
+    let sb = storage_byte.to_u64() >> 2
+    if ubo.len() < 16 || ssbo.len() < 16 || launch_words.len() < 6 || dst.len() < 0x240 || sb > dst.len() - 64 {
+        return ERR_OUT_TOO_SMALL
     }
-    for i in 0u64..16u64 {
-        let r = ssbo[i]
-        if (r.size > std.u32.MAX.to_u64()) {
+    let ubo_base: u64 = 0x210 >> 2
+    for i in 0..16 {
+        let r = ubo[i]
+        if r.size > std.u32.MAX.to_u64() {
             return ERR_RANGE_OVERFLOW
         }
-        let at = sb + i * 4u64
-        dst[at] = (r.address & 0xffffffffu64).to_u32()
-        dst[at + 1u64] = (r.address >> 32u64).to_u32()
-        dst[at + 2u64] = r.size.to_u32()
+        let at = ubo_base + i * 4
+        dst[at] = (r.address & 0xffffffff).to_u32()
+        dst[at + 1] = (r.address >> 32).to_u32()
+        dst[at + 2] = r.size.to_u32()
+    }
+    for i in 0..16 {
+        let r = ssbo[i]
+        if r.size > std.u32.MAX.to_u64() {
+            return ERR_RANGE_OVERFLOW
+        }
+        let at = sb + i * 4
+        dst[at] = (r.address & 0xffffffff).to_u32()
+        dst[at + 1] = (r.address >> 32).to_u32()
+        dst[at + 2] = r.size.to_u32()
     }
     // 2047.0f32 bit pattern = 0x44ffe000
-    dst[0x610u64 >> 2u64] = 0x44ffe000u32
-    dst[0x644u64 >> 2u64] = launch_words[0u64]
-    dst[0x648u64 >> 2u64] = launch_words[1u64]
-    dst[0x8e0u64 >> 2u64] = launch_words[2u64]
-    dst[0x8e4u64 >> 2u64] = launch_words[3u64]
-    dst[0x8e8u64 >> 2u64] = launch_words[4u64]
-    dst[0x8f0u64 >> 2u64] = launch_words[5u64]
+    dst[0x610 >> 2] = 0x44ffe000
+    dst[0x644 >> 2] = launch_words[0]
+    dst[0x648 >> 2] = launch_words[1]
+    dst[0x8e0 >> 2] = launch_words[2]
+    dst[0x8e4 >> 2] = launch_words[3]
+    dst[0x8e8 >> 2] = launch_words[4]
+    dst[0x8f0 >> 2] = launch_words[5]
     OK
 }
 
-/// Writes graphics C17 root table (64 u32s) directly into `[u32]` destination slice!
+/// Writes graphics C17 root table (64 u32s) directly into `[u32]` destination slice.
+@overflow(wrap)
+@inline(always)
 pub fn write_c17_roots(mut dst_u32: [u32], r0: [u32]) {
-    let _ = std.slice.copy_from(mut dst_u32[0u64..64u64], r0[0u64..64u64])
+    if dst_u32.len() < 64 || r0.len() < 64 {
+        return
+    }
+    let _ = std.slice.copy_from(mut dst_u32[0..64], r0[0..64])
 }
 
 /// Writes graphics C2 handle table directly into a `u64`-aligned destination slice
 /// (offsets in u64 elements: tex0 @ 4 (32), images @ 36 (9), samplers @ 45 (128)).
-/// Single 64-bit stores replace 1,352 byte stores — zero byte-shift overhead!
+@overflow(wrap)
+@inline(always)
 pub fn write_c2_handles(
     mut dst_u64: [u64],
     tex0: [u64],
@@ -398,18 +452,63 @@ pub fn write_c2_handles(
     samp2: [u64],
     samp3: [u64]
 ) {
-    let _ = std.slice.copy_from(mut dst_u64[4u64..36u64], tex0[0u64..32u64])
-    let _ = std.slice.copy_from(mut dst_u64[36u64..45u64], images[0u64..9u64])
-    let _ = std.slice.copy_from(mut dst_u64[45u64..77u64], samp0[0u64..32u64])
-    let _ = std.slice.copy_from(mut dst_u64[77u64..109u64], samp1[0u64..32u64])
-    let _ = std.slice.copy_from(mut dst_u64[109u64..141u64], samp2[0u64..32u64])
-    let _ = std.slice.copy_from(mut dst_u64[141u64..173u64], samp3[0u64..32u64])
+    if dst_u64.len() < 173
+        || tex0.len() < 32
+        || images.len() < 9
+        || samp0.len() < 32
+        || samp1.len() < 32
+        || samp2.len() < 32
+        || samp3.len() < 32
+    {
+        return
+    }
+    let _ = std.slice.copy_from(mut dst_u64[4..36], tex0[0..32])
+    let _ = std.slice.copy_from(mut dst_u64[36..45], images[0..9])
+    let _ = std.slice.copy_from(mut dst_u64[45..77], samp0[0..32])
+    let _ = std.slice.copy_from(mut dst_u64[77..109], samp1[0..32])
+    let _ = std.slice.copy_from(mut dst_u64[109..141], samp2[0..32])
+    let _ = std.slice.copy_from(mut dst_u64[141..173], samp3[0..32])
+}
+
+/// Fused graphics bank emitter: writes any subset of C0, C2, and C17 in one FFI crossing.
+@overflow(wrap)
+pub fn write_graphics_banks(
+    mask: u32,
+    mut c0_u32: [u32],
+    mut c2_u64: [u64],
+    mut c17_u32: [u32],
+    ubo: [Range],
+    ssbo: [Range],
+    storage_byte: u32,
+    launch_words: [u32],
+    tex0: [u64],
+    images: [u64],
+    samp0: [u64],
+    samp1: [u64],
+    samp2: [u64],
+    samp3: [u64],
+    r0: [u32]
+) -> i64 {
+    if (mask & BANK_C0) != 0 {
+        let rc = write_c0_graphics(mut c0_u32, ubo, ssbo, storage_byte, launch_words)
+        if rc < 0 {
+            return rc
+        }
+    }
+    if (mask & BANK_C2) != 0 {
+        write_c2_handles(mut c2_u64, tex0, images, samp0, samp1, samp2, samp3)
+    }
+    if (mask & BANK_C17) != 0 {
+        write_c17_roots(mut c17_u32, r0)
+    }
+    OK
 }
 
 /// Executes a slice of `BankRun` descriptors directly into `dst`, matching
 /// `guest_shaders::banks::program::Run::write` at native ABI widths with ZERO
 /// intermediate caller buffers. Uses SIMD `u32x8` (32B/iter) for root copies.
 /// Returns `OK` or `ERR_RANGE_OVERFLOW` if any uniform/storage size exceeds `u32::MAX`.
+@overflow(wrap)
 pub fn write_bank_runs(
     runs: [BankRun],
     mut dst: [u8],
@@ -433,59 +532,59 @@ pub fn write_bank_runs(
     r6: [u32],
     r7: [u32]
 ) -> i64 {
-    let n = runs.len()
-    for ri in 0u64..n {
+    for ri in 0..runs.len() {
         let r = runs[ri]
         let base = r.at.to_u64()
         let count = r.count.to_u64()
-        if (r.table == TBL_UNIFORM || r.table == TBL_STORAGE) {
-            let src = if (r.table == TBL_UNIFORM) { ubo } else { ssbo }
-            for i in 0u64..count {
+        if r.table == TBL_UNIFORM || r.table == TBL_STORAGE {
+            let src = if r.table == TBL_UNIFORM { ubo } else { ssbo }
+            for i in 0..count {
                 let rng = src[i]
-                if (rng.size > std.u32.MAX.to_u64()) {
+                if rng.size > std.u32.MAX.to_u64() {
                     return ERR_RANGE_OVERFLOW
                 }
-                let at = base + i * 16u64
+                let at = base + i * 16
                 write_u64_le(mut dst, at, rng.address)
-                write_u32_le(mut dst, at + 8u64, rng.size.to_u32())
+                write_u32_le(mut dst, at + 8, rng.size.to_u32())
             }
-        } else if (r.table == TBL_TEXTURE) {
+        } else if r.table == TBL_TEXTURE {
             write_chunked_u64(mut dst, base, count, tex0, tex1, tex2, tex3)
-        } else if (r.table == TBL_SAMPLER) {
+        } else if r.table == TBL_SAMPLER {
             write_chunked_u64(mut dst, base, count, samp0, samp1, samp2, samp3)
-        } else if (r.table == TBL_IMAGE) {
-            for i in 0u64..count {
-                write_u64_le(mut dst, base + i * 8u64, images[i])
+        } else if r.table == TBL_IMAGE {
+            for i in 0..count {
+                write_u64_le(mut dst, base + i * 8, images[i])
             }
-        } else if (r.table >= TBL_ROOT_BASE) {
+        } else if r.table >= TBL_ROOT_BASE {
             let bank = r.table - TBL_ROOT_BASE
-            let src = if (bank == 0u8) { r0 }
-                else if (bank == 1u8) { r1 }
-                else if (bank == 2u8) { r2 }
-                else if (bank == 3u8) { r3 }
-                else if (bank == 4u8) { r4 }
-                else if (bank == 5u8) { r5 }
-                else if (bank == 6u8) { r6 }
+            let src = if bank == 0 { r0 }
+                else if bank == 1 { r1 }
+                else if bank == 2 { r2 }
+                else if bank == 3 { r3 }
+                else if bank == 4 { r4 }
+                else if bank == 5 { r5 }
+                else if bank == 6 { r6 }
                 else { r7 }
             let simd_end = count & (7u64 ^ std.u64.MAX)
-            loop (i: u64 = 0u64) {
-                if (i >= simd_end) {
+            loop (i: u64 = 0) {
+                if i >= simd_end {
                     break
                 }
                 let v = std.simd.u32x8.load_slice(src, i)
-                std.simd.u32x8.store(v, mut dst, base + i * 4u64)
-                continue(i + 8u64)
+                std.simd.u32x8.store(v, mut dst, base + i * 4)
+                continue(i + 8)
             }
             for i in simd_end..count {
-                write_u32_le(mut dst, base + i * 4u64, src[i])
+                write_u32_le(mut dst, base + i * 4, src[i])
             }
         }
     }
     OK
 }
 
-@inline
-fn write_chunked_u64(
+@overflow(wrap)
+@inline(always)
+priv fn write_chunked_u64(
     mut dst: [u8],
     base: u64,
     count: u64,
@@ -495,35 +594,35 @@ fn write_chunked_u64(
     c3: [u64]
 ) {
     let rem: u64 = count
-    let off: u64 = 0u64
-    if (rem > 0u64) {
-        let take = std.num.min(rem, 32u64)
-        for i in 0u64..take {
-            write_u64_le(mut dst, base + (off + i) * 8u64, c0[i])
+    let off: u64 = 0
+    if rem > 0 {
+        let take = std.num.min(rem, 32)
+        for i in 0..take {
+            write_u64_le(mut dst, base + (off + i) * 8, c0[i])
         }
         off += take
         rem -= take
     }
-    if (rem > 0u64) {
-        let take = std.num.min(rem, 32u64)
-        for i in 0u64..take {
-            write_u64_le(mut dst, base + (off + i) * 8u64, c1[i])
+    if rem > 0 {
+        let take = std.num.min(rem, 32)
+        for i in 0..take {
+            write_u64_le(mut dst, base + (off + i) * 8, c1[i])
         }
         off += take
         rem -= take
     }
-    if (rem > 0u64) {
-        let take = std.num.min(rem, 32u64)
-        for i in 0u64..take {
-            write_u64_le(mut dst, base + (off + i) * 8u64, c2[i])
+    if rem > 0 {
+        let take = std.num.min(rem, 32)
+        for i in 0..take {
+            write_u64_le(mut dst, base + (off + i) * 8, c2[i])
         }
         off += take
         rem -= take
     }
-    if (rem > 0u64) {
-        let take = std.num.min(rem, 32u64)
-        for i in 0u64..take {
-            write_u64_le(mut dst, base + (off + i) * 8u64, c3[i])
+    if rem > 0 {
+        let take = std.num.min(rem, 32)
+        for i in 0..take {
+            write_u64_le(mut dst, base + (off + i) * 8, c3[i])
         }
     }
 }

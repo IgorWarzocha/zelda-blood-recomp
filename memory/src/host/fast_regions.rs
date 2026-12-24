@@ -48,7 +48,7 @@ thread_local! {
     static READER_SLOT: ThreadSlot = ThreadSlot::acquire();
     // Hints are positions only. Permissions and the canonical alias always
     // come from the current reader's protected, disjoint region table.
-    static RECENT: Cell<[u64; 2]> = const { Cell::new([0, 1]) };
+    static RECENT: Cell<[u64; 4]> = const { Cell::new([0, 1, 2, 3]) };
 }
 
 #[repr(align(64))]
@@ -68,20 +68,27 @@ struct FastSnapshot {
 impl FastSnapshot {
     #[inline]
     fn find_region(&self, start: u64, end: u64) -> Option<&FastRegion> {
-        let [mut first, mut second] = RECENT.get();
-        if let Some(r) = self.regions.get(first as usize) {
-            if start >= r.start && end <= r.end {
+        let mut h = RECENT.get();
+        for i in 0..4 {
+            if let Some(r) = self.regions.get(h[i] as usize)
+                && start >= r.start
+                && end <= r.end
+            {
+                if i != 0 {
+                    let hit = h[i];
+                    for j in (1..=i).rev() {
+                        h[j] = h[j - 1];
+                    }
+                    h[0] = hit;
+                    RECENT.set(h);
+                }
                 return Some(r);
             }
         }
-        if let Some(r) = self.regions.get(second as usize) {
-            if start >= r.start && end <= r.end {
-                RECENT.set([second, first]);
-                return Some(r);
-            }
-        }
+        let mut first = h[0];
+        let mut second = h[1];
         let idx = zb_mem::find_region(&self.regions, start, end, &mut first, &mut second)?;
-        RECENT.set([first, second]);
+        RECENT.set([idx as u64, h[0], h[1], h[2]]);
         self.regions.get(idx)
     }
 }

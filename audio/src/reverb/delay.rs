@@ -1,14 +1,14 @@
 //! Integer delay line for the Nintendo reverb networks.
 //! `dasp_ring_buffer` owns the storage and wrap. Callers own lengths, taps and allpass gain.
 
-use blood_ffi::audio_dsp::{BiquadCoeffs, BiquadDf1State, biquad_df1_step};
+use blood_ffi::audio_dsp::{BiquadCoeffs, BiquadDf1State, biquad_df1_step, biquad_df1_step_4};
 use dasp_ring_buffer::Fixed;
 
 /// Direct Form I biquad backed by Blood `audio_dsp::biquad_df1_step`.
 #[derive(Clone, Debug)]
 pub(crate) struct OnePole {
-    coeffs: BiquadCoeffs,
-    state: BiquadDf1State,
+    pub(crate) coeffs: BiquadCoeffs,
+    pub(crate) state: BiquadDf1State,
 }
 
 impl OnePole {
@@ -21,6 +21,28 @@ impl OnePole {
     pub(crate) fn run(&mut self, input: f32) -> f32 {
         biquad_df1_step(&mut self.state, &self.coeffs, input)
     }
+}
+
+/// Steps 4 independent `OnePole` filters in a single Blood FFI call.
+#[inline]
+pub(crate) fn run4(filters: &mut [OnePole; 4], inputs: [f32; 4]) -> [f32; 4] {
+    let mut states = [
+        filters[0].state,
+        filters[1].state,
+        filters[2].state,
+        filters[3].state,
+    ];
+    let coeffs = [
+        filters[0].coeffs,
+        filters[1].coeffs,
+        filters[2].coeffs,
+        filters[3].coeffs,
+    ];
+    let out = biquad_df1_step_4(&mut states, &coeffs, &inputs);
+    for i in 0..4 {
+        filters[i].state = states[i];
+    }
+    out
 }
 
 #[derive(Clone, Debug)]

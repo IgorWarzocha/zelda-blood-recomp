@@ -72,6 +72,8 @@ pub(in crate::graphics::guest_shaders) struct Program {
     operations: Box<[(usize, Operation)]>,
     pub policy: Policy,
     compute: bool,
+    graphics_mask: u32,
+    graphics_storage_byte: u32,
     packet: PacketPlan,
 }
 
@@ -126,11 +128,32 @@ impl Program {
             };
             operations.push((slot, operation));
         }
+        let mut graphics_mask = 0u32;
+        let mut graphics_storage_byte = 0u32;
+        for (_, op) in &operations {
+            if let Operation::Bytes(bytes) = op {
+                match bytes.kind {
+                    OpKind::GraphicsC0 { storage_byte } => {
+                        graphics_mask |= blood_ffi::shader_banks::BANK_C0;
+                        graphics_storage_byte = storage_byte;
+                    }
+                    OpKind::GraphicsC2 => {
+                        graphics_mask |= blood_ffi::shader_banks::BANK_C2;
+                    }
+                    OpKind::GraphicsC17 => {
+                        graphics_mask |= blood_ffi::shader_banks::BANK_C17;
+                    }
+                    OpKind::Generic(_) => {}
+                }
+            }
+        }
         Ok(Self {
             policy: Policy::new(analysis),
             packet: PacketPlan::new(&operations),
             operations: operations.into_boxed_slice(),
             compute: info.stage == n::Stage::Compute,
+            graphics_mask,
+            graphics_storage_byte,
         })
     }
 
@@ -145,6 +168,80 @@ impl Program {
         scratch: &'a mut [u8; SCRATCH],
     ) -> Result<Banks<'a>, BootFault> {
         let mut banks = [Bank::Empty; n::CBUF_COUNT];
+        // Fused fast path: graphics stages with 2+ generated banks (C0/C2/C17)
+        // pay a single Blood FFI crossing instead of 2-3 separate crossings.
+        if self.graphics_mask.count_ones() > 1 {
+            let launch_words = if self.graphics_mask & blood_ffi::shader_banks::BANK_C0 != 0 {
+                self.launch_words(launch)?
+            } else {
+                [0; 6]
+            };
+            let (c0_slot, rest) = scratch.split_at_mut(0x1000);
+            let (c2_slot, c17_slot) = rest.split_at_mut(0x568);
+            let c0_arg = if self.graphics_mask & blood_ffi::shader_banks::BANK_C0 != 0 {
+                &mut *c0_slot
+            } else {
+                &mut []
+            };
+            let c2_arg = if self.graphics_mask & blood_ffi::shader_banks::BANK_C2 != 0 {
+                &mut *c2_slot
+            } else {
+                &mut []
+            };
+            let c17_arg = if self.graphics_mask & blood_ffi::shader_banks::BANK_C17 != 0 {
+                &mut *c17_slot
+            } else {
+                &mut []
+            };
+            if !blood_ffi::shader_banks::write_graphics_banks(
+                self.graphics_mask,
+                c0_arg,
+                c2_arg,
+                c17_arg,
+                bindings.ubo.as_slice(),
+                bindings.ssbo.as_slice(),
+                self.graphics_storage_byte,
+                &launch_words,
+                bindings.textures.chunk_slice(0),
+                &bindings.images,
+                [
+                    bindings.samplers.chunk_slice(0),
+                    bindings.samplers.chunk_slice(1),
+                    bindings.samplers.chunk_slice(2),
+                    bindings.samplers.chunk_slice(3),
+                ],
+                &bindings.roots[0],
+            ) {
+                return Err(fault("NVN binding size exceeds driver ABI"));
+            }
+            if self.graphics_mask & blood_ffi::shader_banks::BANK_C0 != 0 {
+                banks[0] = Bank::Bytes(c0_slot);
+            }
+            if self.graphics_mask & blood_ffi::shader_banks::BANK_C2 != 0 {
+                banks[2] = Bank::Bytes(c2_slot);
+            }
+            if self.graphics_mask & blood_ffi::shader_banks::BANK_C17 != 0 {
+                banks[17] = Bank::Bytes(c17_slot);
+            }
+            for &(slot, ref op) in self.operations.iter() {
+                match op {
+                    Operation::Bytes(_) => {}
+                    Operation::Source { offset, len } => {
+                        banks[slot] = Bank::Source {
+                            offset: *offset,
+                            len: *len,
+                        };
+                    }
+                    Operation::Guest(index) => {
+                        banks[slot] = Bank::Guest {
+                            range: bindings.ubo[*index],
+                            resolved: None,
+                        };
+                    }
+                }
+            }
+            return Ok(Banks { banks });
+        }
         let mut remaining = scratch.as_mut_slice();
         for &(slot, ref op) in self.operations.iter() {
             banks[slot] = match op {

@@ -182,3 +182,41 @@ test "write_bank_runs copies UBO, SSBO, handles, and SIMD roots with zero allocs
     )
     assert(rc_bad == ERR_RANGE_OVERFLOW)
 }
+
+test "write_graphics_banks and pack_hints_and_root_words fuse cleanly" {
+    let c0 = [0u32; 1024]
+    let c2 = [0u64; 173]
+    let c17 = [0u32; 64]
+    let ubo = [Range { address: 0x1122334455667788u64, size: 64u64 }; 16]
+    let ssbo = [Range { address: 0x1000200030004000u64, size: 128u64 }; 16]
+    let launch = [1u32, 2u32, 3u32, 4u32, 5u32, 6u32]
+    let tex0 = [0xaaaa00001111u64; 32]
+    let images = [0xbbbb00002222u64; 32]
+    let samp = [0xcccc00003333u64; 32]
+    let r0 = [0x99887766u32; 64]
+    let rc = write_graphics_banks(
+        BANK_C0 | BANK_C2 | BANK_C17,
+        mut c0, mut c2, mut c17,
+        ubo, ssbo, 0x310u32, launch,
+        tex0, images, samp, samp, samp, samp, r0
+    )
+    assert(rc == OK)
+    assert(c0[0x210u64 >> 2] == 0x55667788u32 && c0[0x610u64 >> 2] == 0x44ffe000u32 && c0[0x8f0u64 >> 2] == 6u32)
+    assert(c2[4u64] == 0xaaaa00001111u64 && c2[36u64] == 0xbbbb00002222u64 && c2[172u64] == 0xcccc00003333u64)
+    assert(c17[0u64] == 0x99887766u32 && c17[63u64] == 0x99887766u32)
+
+    let banks = [ConstantBank { address: 0x5000u64, bytes: 64u32, flags: 1u32 }; 18]
+    let inp = RootInputs {
+        flags: 1u32, memory_count: 2u32, memory_address: 0x100u64, image_count: 0u32,
+        alpha_reference: 0u32, image_address: 0u64, fault_address: 0u64, hint_address: 0u64,
+        query_address: 0u64, tic_meta: 0u64, tsc_policy: 0u64, first_mesh_group: 0u32,
+        hint_count: 0u32, image_pool_base: 0u32, image_pool_count: 0u32,
+        sampler_pool_base: 0u32, sampler_pool_count: 0u32
+    }
+    let slots = [1u8]
+    let dense = [SsboHint { guest: 0x2000u64, phys: 0x4000u64, bytes: 64u32, access: 1u16, slot: 1u8, _pad: 0u8 }]
+    let hint_words = [0u32; 128]
+    let root_words = [0u32; 98]
+    let hc = pack_hints_and_root_words(slots, dense, mut hint_words, inp, banks, mut root_words)
+    assert(hc == 1u32 && hint_words[0u64] == 0x2000u32 && root_words[0u64] == ABI_VERSION)
+}

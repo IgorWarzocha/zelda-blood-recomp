@@ -92,6 +92,7 @@ impl Default for State {
 #[derive(Clone, Copy, Default)]
 struct BufferEntry {
     handle: u64,
+    last_r_lo: u64,
     writers_base: u32,
     writers_len: u32,
     writers_cap: u32,
@@ -103,9 +104,7 @@ struct BufferEntry {
     visible_cap: u32,
     last_r_stages: u32,
     last_r_access: u32,
-    last_r_lo: u64,
     last_r_size: u32,
-    _pad: u32,
 }
 
 #[repr(C)]
@@ -187,7 +186,7 @@ pub struct Hazards {
 const _: () = {
     assert!(std::mem::size_of::<State>() == 32);
     assert!(std::mem::align_of::<State>() == 8);
-    assert!(std::mem::size_of::<BufferEntry>() == 72);
+    assert!(std::mem::size_of::<BufferEntry>() == 64);
     assert!(std::mem::align_of::<BufferEntry>() == 8);
     assert!(std::mem::size_of::<ScopeRow>() == 32);
     assert!(std::mem::align_of::<ScopeRow>() == 8);

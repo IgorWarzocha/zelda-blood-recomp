@@ -3,7 +3,7 @@
 use super::{ReverbParam, channel_ok};
 use crate::Error;
 use crate::reverb::{
-    delay::{DelayLine, OnePole, passthrough, retune},
+    delay::{DelayLine, OnePole, passthrough, retune, run4},
     gain10, samples,
 };
 
@@ -173,11 +173,15 @@ impl Reverb {
         self.line[8].update(sum);
         let at = self.pre_time.min(self.line[8].delay() - 1);
         let late = self.line[8].tap(at, -1) * (p.late_gain as f32 / 16384.0);
-        let mut v = [0.0; 4];
-        for (i, value) in v.iter_mut().enumerate() {
-            let x = self.line[i].read();
-            *value = self.damp[i].run(x);
-        }
+        let mut v = run4(
+            &mut self.damp,
+            [
+                self.line[0].read(),
+                self.line[1].read(),
+                self.line[2].read(),
+                self.line[3].read(),
+            ],
+        );
         let fb = [v[2] + v[1], -v[0] - v[3], v[0] - v[3], v[1] - v[2]];
         for i in 0..4 {
             v[i] = self.line[4 + i].allpass(fb[i] + late, self.decay_rate);

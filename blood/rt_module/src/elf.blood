@@ -4,25 +4,25 @@ namespace rt_module
 // relocation application, `nnMain` identity verification, layout validation,
 // and AArch64 `ADRP + LDR` `ctor_flag` extraction.
 
-const R_AARCH64_ABS64: u32 = 257u32
-const R_AARCH64_GLOB_DAT: u32 = 1025u32
-const R_AARCH64_JUMP_SLOT: u32 = 1026u32
-const R_AARCH64_RELATIVE: u32 = 1027u32
+const R_AARCH64_ABS64: u32 = 257
+const R_AARCH64_GLOB_DAT: u32 = 1025
+const R_AARCH64_JUMP_SLOT: u32 = 1026
+const R_AARCH64_RELATIVE: u32 = 1027
 
-const DT_NULL: u64 = 0u64
-const DT_PLTRELSZ: u64 = 2u64
-const DT_HASH: u64 = 4u64
-const DT_STRTAB: u64 = 5u64
-const DT_SYMTAB: u64 = 6u64
-const DT_RELA: u64 = 7u64
-const DT_RELASZ: u64 = 8u64
-const DT_INIT: u64 = 12u64
-const DT_JMPREL: u64 = 23u64
-const DT_INIT_ARRAY: u64 = 25u64
-const DT_INIT_ARRAYSZ: u64 = 27u64
-const DT_RELRSZ: u64 = 0x23u64
-const DT_RELR: u64 = 0x24u64
-const DT_GNU_HASH: u64 = 0x6ffffef5u64
+const DT_NULL: u64 = 0
+const DT_PLTRELSZ: u64 = 2
+const DT_HASH: u64 = 4
+const DT_STRTAB: u64 = 5
+const DT_SYMTAB: u64 = 6
+const DT_RELA: u64 = 7
+const DT_RELASZ: u64 = 8
+const DT_INIT: u64 = 12
+const DT_JMPREL: u64 = 23
+const DT_INIT_ARRAY: u64 = 25
+const DT_INIT_ARRAYSZ: u64 = 27
+const DT_RELRSZ: u64 = 0x23
+const DT_RELR: u64 = 0x24
+const DT_GNU_HASH: u64 = 0x6ffffef5
 
 @repr(C) @derive(Copy, Eq)
 pub struct LayoutSpec {
@@ -79,112 +79,112 @@ pub struct RelocErr {
 /// Validates module load order, uniqueness, alignment, size, 39-bit limit, and non-overlap.
 pub fn validate_layout(entries: [LayoutSpec], mut err: LayoutErr) -> i64 {
     let n = entries.len()
-    if (n == 0u64) {
+    if n == 0 {
         err.code = LAY_EMPTY
-        err.index = 0u32
-        return -1i64
+        err.index = 0
+        return -1
     }
-    let prev_ord: u32 = 0u32
+    let prev_ord: u32 = 0
     let has_prev = false
-    for i in 0u64..n {
+    for i in 0..n {
         let e = entries[i]
-        for j in 0u64..i {
-            if (entries[j].ordinal == e.ordinal) {
+        for j in 0..i {
+            if entries[j].ordinal == e.ordinal {
                 err.code = LAY_DUPLICATE
                 err.index = i.to_u32()
-                return -1i64
+                return -1
             }
         }
-        if (has_prev && e.ordinal < prev_ord) {
+        if has_prev && e.ordinal < prev_ord {
             err.code = LAY_OUT_OF_ORDER
             err.index = i.to_u32()
-            return -1i64
+            return -1
         }
         prev_ord = e.ordinal
         has_prev = true
-        if ((e.base % BASE_ALIGN) != 0u64) {
+        if (e.base & (BASE_ALIGN - 1)) != 0 {
             err.code = LAY_UNALIGNED_BASE
             err.index = i.to_u32()
-            return -1i64
+            return -1
         }
-        if (e.size == 0u64) {
+        if e.size == 0 {
             err.code = LAY_ZERO_SIZE
             err.index = i.to_u32()
-            return -1i64
+            return -1
         }
-        if (e.base > std.u64.MAX - e.size || e.base + e.size > ADDRESS_LIMIT) {
+        if e.base > std.u64.MAX - e.size || e.base + e.size > ADDRESS_LIMIT {
             err.code = LAY_ADDRESS_LIMIT
             err.index = i.to_u32()
-            return -1i64
+            return -1
         }
     }
-    for left in 0u64..n {
+    for left in 0..n {
         let l_start = entries[left].base
         let l_end = l_start + entries[left].size
-        for right in (left + 1u64)..n {
+        for right in (left + 1)..n {
             let r_start = entries[right].base
             let r_end = r_start + entries[right].size
-            if (l_start < r_end && r_start < l_end) {
+            if l_start < r_end && r_start < l_end {
                 err.code = LAY_OVERLAP
                 err.index = right.to_u32()
-                return -1i64
+                return -1
             }
         }
     }
     err.code = LAY_OK
-    err.index = 0u32
-    0i64
+    err.index = 0
+    0
 }
 
-fn gnu_count(image: [u8], gnu: u64) -> Option<u64> {
+priv fn gnu_count(image: [u8], gnu: u64) -> Option<u64> {
     let img_len = image.len()
     let .Some(nb32) = read_u32_le(image, gnu) else { return .None }
-    let .Some(so32) = read_u32_le(image, gnu + 4u64) else { return .None }
-    let .Some(bl32) = read_u32_le(image, gnu + 8u64) else { return .None }
+    let .Some(so32) = read_u32_le(image, gnu + 4) else { return .None }
+    let .Some(bl32) = read_u32_le(image, gnu + 8) else { return .None }
     let nbuckets = nb32.to_u64()
     let symoffset = so32.to_u64()
     let bloom = bl32.to_u64()
-    if (bloom > std.u64.MAX / 8u64) { return .None }
-    let bloom_bytes = bloom * 8u64
-    if (gnu > std.u64.MAX - 16u64) { return .None }
-    let b0 = gnu + 16u64
-    if (b0 > std.u64.MAX - bloom_bytes) { return .None }
+    if bloom > std.u64.MAX / 8 { return .None }
+    let bloom_bytes = bloom * 8
+    if gnu > std.u64.MAX - 16 { return .None }
+    let b0 = gnu + 16
+    if b0 > std.u64.MAX - bloom_bytes { return .None }
     let buckets = b0 + bloom_bytes
-    if (nbuckets > std.u64.MAX / 4u64) { return .None }
-    let bucket_bytes = nbuckets * 4u64
-    if (buckets > std.u64.MAX - bucket_bytes) { return .None }
+    if nbuckets > std.u64.MAX / 4 { return .None }
+    let bucket_bytes = nbuckets * 4
+    if buckets > std.u64.MAX - bucket_bytes { return .None }
     let chains = buckets + bucket_bytes
-    if (chains > img_len) { return .None }
+    if chains > img_len { return .None }
 
-    let last: u64 = 0u64
-    for i in 0u64..nbuckets {
-        let .Some(v32) = read_u32_le(image, buckets + i * 4u64) else { return .None }
+    let last: u64 = 0
+    for i in 0..nbuckets {
+        let .Some(v32) = read_u32_le(image, buckets + i * 4) else { return .None }
         let v = v32.to_u64()
-        if (v > last) {
+        if v > last {
             last = v
         }
     }
-    if (last < symoffset) {
+    if last < symoffset {
         return .Some(symoffset)
     }
-    let step_limit = img_len / 4u64 + 1u64
-    loop (cur: u64 = last, steps: u64 = 0u64) {
-        if (cur < symoffset) {
+    let step_limit = img_len / 4 + 1
+    loop (cur: u64 = last, steps: u64 = 0) {
+        if cur < symoffset {
             return .None
         }
         let idx = cur - symoffset
-        if (idx > std.u64.MAX / 4u64) { return .None }
-        let byte_off = idx * 4u64
-        if (chains > std.u64.MAX - byte_off) { return .None }
+        if idx > std.u64.MAX / 4 { return .None }
+        let byte_off = idx * 4
+        if chains > std.u64.MAX - byte_off { return .None }
         let .Some(chain) = read_u32_le(image, chains + byte_off) else { return .None }
-        if ((chain & 1u32) == 1u32) {
-            return .Some(cur + 1u64)
+        if (chain & 1) == 1 {
+            return .Some(cur + 1)
         }
-        let next_steps = steps + 1u64
-        if (next_steps > step_limit) {
+        let next_steps = steps + 1
+        if next_steps > step_limit {
             return .None
         }
-        continue(cur + 1u64, next_steps)
+        continue(cur + 1, next_steps)
     }
 }
 
@@ -192,138 +192,125 @@ fn gnu_count(image: [u8], gnu: u64) -> Option<u64> {
 /// Returns `ELF_OK` (0) or negative `ELF_ERR_*` (`err_idx` holds failing symbol index on `ELF_ERR_SYMBOL_NAME`).
 pub fn parse_dynamic(image: [u8], mut out: DynamicInfo, mut err_idx: u64) -> i64 {
     let img_len = image.len()
-    err_idx = 0u64
-    let .Some(mod0_32) = read_u32_le(image, 4u64) else { return ELF_ERR_MISSING_MOD0 }
+    err_idx = 0
+    let .Some(mod0_32) = read_u32_le(image, 4) else { return ELF_ERR_MISSING_MOD0 }
     let mod0 = mod0_32.to_u64()
-    if (mod0 > img_len || img_len - mod0 < 8u64) {
+    if mod0 > img_len || img_len - mod0 < 8 {
         return ELF_ERR_MISSING_MOD0
     }
-    if (image[mod0] != 0x4du8 || image[mod0 + 1u64] != 0x4fu8 || image[mod0 + 2u64] != 0x44u8 || image[mod0 + 3u64] != 0x30u8) {
+    if !image[mod0..(mod0 + 4)].eq(b"MOD0") {
         return ELF_ERR_MISSING_MOD0
     }
-    let .Some(rel_i32) = read_i32_le(image, mod0 + 4u64) else { return ELF_ERR_MISSING_MOD0 }
+    let .Some(rel_i32) = read_i32_le(image, mod0 + 4) else { return ELF_ERR_MISSING_MOD0 }
     let dyn_signed = mod0.to_i64() + rel_i32.to_i64()
-    if (dyn_signed < 0i64) {
+    if dyn_signed < 0 {
         return ELF_ERR_MISSING_MOD0
     }
     let dyn_off = dyn_signed.to_u64()
 
-    let symtab: u64 = 0u64
+    let symtab: u64 = 0
     let has_symtab = false
-    let strtab: u64 = 0u64
+    let strtab: u64 = 0
     let has_strtab = false
-    let hash: u64 = 0u64
+    let hash: u64 = 0
     let has_hash = false
-    let gnu_hash: u64 = 0u64
+    let gnu_hash: u64 = 0
     let has_gnu_hash = false
-    let rela: u64 = 0u64
+    let rela: u64 = 0
     let has_rela = false
-    let relasz: u64 = 0u64
-    let jmprel: u64 = 0u64
+    let relasz: u64 = 0
+    let jmprel: u64 = 0
     let has_jmprel = false
-    let pltrelsz: u64 = 0u64
-    let relr: u64 = 0u64
+    let pltrelsz: u64 = 0
+    let relr: u64 = 0
     let has_relr = false
-    let relrsz: u64 = 0u64
-    let init: u64 = 0u64
+    let relrsz: u64 = 0
+    let init: u64 = 0
     let has_init = false
-    let init_array: u64 = 0u64
+    let init_array: u64 = 0
     let has_init_array = false
-    let init_array_size: u64 = 0u64
+    let init_array_size: u64 = 0
 
-    let max_steps = img_len / 16u64
-    loop (off: u64 = dyn_off, steps: u64 = 0u64) {
-        if (steps > max_steps) {
+    let max_steps = img_len / 16
+    loop (off: u64 = dyn_off, steps: u64 = 0) {
+        if steps > max_steps {
             return ELF_ERR_DYNAMIC
         }
         let .Some(tag) = read_u64_le(image, off) else { return ELF_ERR_DYNAMIC }
-        let .Some(val) = read_u64_le(image, off + 8u64) else { return ELF_ERR_DYNAMIC }
-        if (off > std.u64.MAX - 16u64) {
+        let .Some(val) = read_u64_le(image, off + 8) else { return ELF_ERR_DYNAMIC }
+        if off > std.u64.MAX - 16 {
             return ELF_ERR_DYNAMIC
         }
-        if (tag == DT_NULL) {
-            break ()
+        if tag == DT_NULL {
+            break
         }
-        if (tag == DT_SYMTAB) { symtab = val; has_symtab = true }
-        else if (tag == DT_STRTAB) { strtab = val; has_strtab = true }
-        else if (tag == DT_HASH) { hash = val; has_hash = true }
-        else if (tag == DT_GNU_HASH) { gnu_hash = val; has_gnu_hash = true }
-        else if (tag == DT_RELA) { rela = val; has_rela = true }
-        else if (tag == DT_RELASZ) { relasz = val }
-        else if (tag == DT_JMPREL) { jmprel = val; has_jmprel = true }
-        else if (tag == DT_PLTRELSZ) { pltrelsz = val }
-        else if (tag == DT_RELR) { relr = val; has_relr = true }
-        else if (tag == DT_RELRSZ) { relrsz = val }
-        else if (tag == DT_INIT) { init = val; has_init = true }
-        else if (tag == DT_INIT_ARRAY) { init_array = val; has_init_array = true }
-        else if (tag == DT_INIT_ARRAYSZ) { init_array_size = val }
-        continue(off + 16u64, steps + 1u64)
+        if tag == DT_SYMTAB { symtab = val; has_symtab = true }
+        else if tag == DT_STRTAB { strtab = val; has_strtab = true }
+        else if tag == DT_HASH { hash = val; has_hash = true }
+        else if tag == DT_GNU_HASH { gnu_hash = val; has_gnu_hash = true }
+        else if tag == DT_RELA { rela = val; has_rela = true }
+        else if tag == DT_RELASZ { relasz = val }
+        else if tag == DT_JMPREL { jmprel = val; has_jmprel = true }
+        else if tag == DT_PLTRELSZ { pltrelsz = val }
+        else if tag == DT_RELR { relr = val; has_relr = true }
+        else if tag == DT_RELRSZ { relrsz = val }
+        else if tag == DT_INIT { init = val; has_init = true }
+        else if tag == DT_INIT_ARRAY { init_array = val; has_init_array = true }
+        else if tag == DT_INIT_ARRAYSZ { init_array_size = val }
+        continue(off + 16, steps + 1)
     }
 
-    let nsyms: u64 = 0u64
-    if (has_hash) {
-        if (hash > std.u64.MAX - 4u64) { return ELF_ERR_DYNAMIC }
-        let .Some(nchain) = read_u32_le(image, hash + 4u64) else { return ELF_ERR_DYNAMIC }
+    let nsyms: u64 = 0
+    if has_hash {
+        if hash > std.u64.MAX - 4 { return ELF_ERR_DYNAMIC }
+        let .Some(nchain) = read_u32_le(image, hash + 4) else { return ELF_ERR_DYNAMIC }
         nsyms = nchain.to_u64()
-    } else if (has_gnu_hash) {
+    } else if has_gnu_hash {
         let .Some(cnt) = gnu_count(image, gnu_hash) else { return ELF_ERR_DYNAMIC }
         nsyms = cnt
     } else {
         return ELF_ERR_DYNAMIC
     }
 
-    if (nsyms > img_len / 24u64 || !has_symtab || !has_strtab) {
+    if nsyms > img_len / 24 || !has_symtab || !has_strtab {
         return ELF_ERR_DYNAMIC
     }
 
-    // Validate every symbol entry and its NUL-terminated name.
-    for i in 0u64..nsyms {
-        let off = symtab + i * 24u64
-        if (off > img_len || img_len - off < 24u64) {
+    // Validate every symbol entry and its NUL-terminated name (SIMD scan).
+    for i in 0..nsyms {
+        let off = symtab + i * 24
+        if off > img_len || img_len - off < 24 {
             return ELF_ERR_DYNAMIC
         }
         let .Some(name_off32) = read_u32_le(image, off) else { return ELF_ERR_DYNAMIC }
         let name_off = name_off32.to_u64()
-        if (strtab > img_len || name_off > img_len - strtab) {
+        if strtab > img_len || name_off > img_len - strtab {
             err_idx = i
             return ELF_ERR_SYMBOL_NAME
         }
         let at = strtab + name_off
-        let found_nul = for p in at..img_len {
-            if (image[p] == 0u8) {
-                break true
-            }
-        } else {
-            false
-        }
-        if (!found_nul) {
+        if image.find_byte(at, img_len, 0) >= img_len {
             err_idx = i
             return ELF_ERR_SYMBOL_NAME
         }
     }
 
-    let rela_count = if (has_rela) { relasz / 24u64 } else { 0u64 }
-    if (rela_count > 0u64) {
-        if (rela > img_len || rela_count > (img_len - rela) / 24u64) {
-            return ELF_ERR_DYNAMIC
-        }
-    }
-    let jmprel_count = if (has_jmprel) { pltrelsz / 24u64 } else { 0u64 }
-    if (jmprel_count > 0u64) {
-        if (jmprel > img_len || jmprel_count > (img_len - jmprel) / 24u64) {
-            return ELF_ERR_DYNAMIC
-        }
-    }
-    let relr_count = if (has_relr) { relrsz / 8u64 } else { 0u64 }
-    if (relr_count > 0u64) {
-        if (relr > img_len || relr_count > (img_len - relr) / 8u64) {
-            return ELF_ERR_DYNAMIC
-        }
-    }
-    if (has_init && (init > img_len || img_len - init < 4u64)) {
+    let rela_count = if has_rela { relasz / 24 } else { 0 }
+    if rela_count > 0 && (rela > img_len || rela_count > (img_len - rela) / 24) {
         return ELF_ERR_DYNAMIC
     }
-    if (has_init_array && (init_array > img_len || init_array_size > img_len - init_array)) {
+    let jmprel_count = if has_jmprel { pltrelsz / 24 } else { 0 }
+    if jmprel_count > 0 && (jmprel > img_len || jmprel_count > (img_len - jmprel) / 24) {
+        return ELF_ERR_DYNAMIC
+    }
+    let relr_count = if has_relr { relrsz / 8 } else { 0 }
+    if relr_count > 0 && (relr > img_len || relr_count > (img_len - relr) / 8) {
+        return ELF_ERR_DYNAMIC
+    }
+    if has_init && (init > img_len || img_len - init < 4) {
+        return ELF_ERR_DYNAMIC
+    }
+    if has_init_array && (init_array > img_len || init_array_size > img_len - init_array) {
         return ELF_ERR_DYNAMIC
     }
 
@@ -339,46 +326,44 @@ pub fn parse_dynamic(image: [u8], mut out: DynamicInfo, mut err_idx: u64) -> i64
     out.init = init
     out.init_array = init_array
     out.init_array_size = init_array_size
-    out.has_init = if (has_init) { 1u32 } else { 0u32 }
-    out.has_init_array = if (has_init_array) { 1u32 } else { 0u32 }
+    out.has_init = if has_init { 1 } else { 0 }
+    out.has_init_array = if has_init_array { 1 } else { 0 }
     ELF_OK
 }
 
 /// Populates flat `SymEntry` rows from a validated `DynamicInfo`.
+@overflow(wrap)
 pub fn read_symbols(image: [u8], dyn_info: DynamicInfo, mut out: [SymEntry]) -> i64 {
     let n = dyn_info.nsyms
-    if (out.len() < n) {
-        return -1i64
+    if out.len() < n {
+        return -1
     }
     let img_len = image.len()
-    for i in 0u64..n {
-        let off = dyn_info.symtab + i * 24u64
-        let .Some(name_off32) = read_u32_le(image, off) else { return -1i64 }
-        let .Some(header) = read_u32_le(image, off + 4u64) else { return -1i64 }
-        let .Some(value) = read_u64_le(image, off + 8u64) else { return -1i64 }
+    for i in 0..n {
+        let off = dyn_info.symtab + i * 24
+        let .Some(name_off32) = read_u32_le(image, off) else { return -1 }
+        let .Some(header) = read_u32_le(image, off + 4) else { return -1 }
+        let .Some(value) = read_u64_le(image, off + 8) else { return -1 }
         let at = dyn_info.strtab + name_off32.to_u64()
-        let end = for p in at..img_len {
-            if (image[p] == 0u8) {
-                break p
-            }
-        } else {
-            return -1i64
+        let end = image.find_byte(at, img_len, 0)
+        if end >= img_len {
+            return -1
         }
         out[i] = SymEntry {
             name_off: at,
             value: value,
             name_len: (end - at).to_u32(),
-            info: (header & 0xffu32).to_u8(),
-            _pad: 0u8,
-            shndx: (header >> 16u32).to_u16()
+            info: (header & 0xff).to_u8(),
+            _pad: 0,
+            shndx: (header >> 16).to_u16()
         }
     }
     n.to_i64()
 }
 
-@inline
-fn in_data(data_off: u64, size: u64, offset: u64) -> bool {
-    size >= 8u64 && offset >= data_off && offset <= size - 8u64
+@inline(always)
+priv fn in_data(data_off: u64, size: u64, offset: u64) -> bool {
+    size >= 8 && offset >= data_off && offset <= size - 8
 }
 
 /// Applies one RELA or JMPREL table using caller-resolved symbol addresses.
@@ -397,77 +382,78 @@ pub fn apply_rela_table(
 ) -> i64 {
     let size = image.len()
     err.code = REL_OK
-    for i in 0u64..count {
-        let entry_off = table_off + i * 24u64
+    for i in 0..count {
+        let entry_off = table_off + i * 24
         let .Some(offset) = read_u64_le(image, entry_off) else {
             err.code = REL_ERR_BOUNDS
             err.index = i
-            err.offset = 0u64
-            return -1i64
+            err.offset = 0
+            return -1
         }
-        let .Some(info) = read_u64_le(image, entry_off + 8u64) else {
+        let .Some(info) = read_u64_le(image, entry_off + 8) else {
             err.code = REL_ERR_BOUNDS
             err.index = i
             err.offset = offset
-            return -1i64
+            return -1
         }
-        let .Some(addend_i64) = read_i64_le(image, entry_off + 16u64) else {
+        let .Some(addend_i64) = read_i64_le(image, entry_off + 16) else {
             err.code = REL_ERR_BOUNDS
             err.index = i
             err.offset = offset
-            return -1i64
+            return -1
         }
         let addend = addend_i64.to_u64()
-        let reloc_type = (info & 0xffffffffu64).to_u32()
-        let sym_idx = (info >> 32u64).to_u32()
+        let reloc_type = (info & 0xffffffff).to_u32()
+        let sym_idx = (info >> 32).to_u32()
 
-        if (!in_data(data_off, size, offset)) {
+        if !in_data(data_off, size, offset) {
             err.code = REL_ERR_BOUNDS
             err.index = i
             err.offset = offset
-            return -1i64
+            return -1
         }
-        let value: u64 = 0u64
-        if (reloc_type == R_AARCH64_RELATIVE) {
+        let value: u64 = 0
+        if reloc_type == R_AARCH64_RELATIVE {
             value = base + addend
         } else {
-            if (reloc_type != R_AARCH64_ABS64 && reloc_type != R_AARCH64_GLOB_DAT && reloc_type != R_AARCH64_JUMP_SLOT) {
+            if reloc_type != R_AARCH64_ABS64 && reloc_type != R_AARCH64_GLOB_DAT && reloc_type != R_AARCH64_JUMP_SLOT {
                 err.code = REL_ERR_TYPE
                 err.reloc_type = reloc_type
                 err.index = i
-                return -1i64
+                return -1
             }
             let sym_u = sym_idx.to_u64()
-            if (sym_idx == 0u32 || sym_u >= syms_len || sym_u >= resolved.len() || sym_u >= resolved_kind.len()) {
+            if sym_idx == 0 || sym_u >= syms_len || sym_u >= resolved.len() || sym_u >= resolved_kind.len() {
                 err.code = REL_ERR_SYM_INDEX
                 err.index = i
                 err.symbol = sym_idx
-                return -1i64
+                return -1
             }
             let kind = resolved_kind[sym_u]
-            if (kind == 1u8) {
+            if kind == 1 {
                 value = resolved[sym_u] + addend
-            } else if (kind == 2u8) {
-                value = 0u64
+            } else if kind == 2 {
+                value = 0
             } else {
                 err.code = REL_ERR_UNRESOLVED
                 err.index = i
                 err.symbol = sym_idx
-                return -1i64
+                return -1
             }
         }
-        if (!write_u64_le(mut image, offset, value)) {
+        if !write_u64_le(mut image, offset, value) {
             err.code = REL_ERR_BOUNDS
             err.index = i
             err.offset = offset
-            return -1i64
+            return -1
         }
     }
-    0i64
+    0
 }
 
 @overflow(wrap)
-fn write_relative_word(
+@inline(always)
+priv fn write_relative_word(
     mut image: [u8],
     base: u64,
     data_off: u64,
@@ -476,7 +462,7 @@ fn write_relative_word(
     index: u64,
     mut err: RelocErr
 ) -> bool {
-    if (!in_data(data_off, size, offset)) {
+    if !in_data(data_off, size, offset) {
         err.code = REL_ERR_BOUNDS
         err.index = index
         err.offset = offset
@@ -488,7 +474,7 @@ fn write_relative_word(
         err.offset = offset
         return false
     }
-    if (!write_u64_le(mut image, offset, base + addend)) {
+    if !write_u64_le(mut image, offset, base + addend) {
         err.code = REL_ERR_BOUNDS
         err.index = index
         err.offset = offset
@@ -509,50 +495,46 @@ pub fn apply_relr(
 ) -> i64 {
     let size = image.len()
     err.code = REL_OK
-    let where_next: u64 = 0u64
-    for i in 0u64..relr_count {
-        let .Some(entry) = read_u64_le(image, relr_off + i * 8u64) else {
+    let where_next: u64 = 0
+    for i in 0..relr_count {
+        let .Some(entry) = read_u64_le(image, relr_off + i * 8) else {
             err.code = REL_ERR_BOUNDS
             err.index = i
-            err.offset = relr_off + i * 8u64
-            return -1i64
+            err.offset = relr_off + i * 8
+            return -1
         }
-        if ((entry & 1u64) == 0u64) {
-            if (!write_relative_word(mut image, base, data_off, size, entry, i, mut err)) {
-                return -1i64
+        if (entry & 1) == 0 {
+            if !write_relative_word(mut image, base, data_off, size, entry, i, mut err) {
+                return -1
             }
-            where_next = entry + 8u64
+            where_next = entry + 8
         } else {
-            for bit in 0u64..63u64 {
-                if (((entry >> (bit + 1u64)) & 1u64) == 1u64) {
-                    let off = where_next + 8u64 * bit
-                    if (!write_relative_word(mut image, base, data_off, size, off, i, mut err)) {
-                        return -1i64
+            for bit in 0u64..63 {
+                if ((entry >> (bit + 1)) & 1) == 1 {
+                    let off = where_next + 8 * bit
+                    if !write_relative_word(mut image, base, data_off, size, off, i, mut err) {
+                        return -1
                     }
                 }
             }
-            where_next = where_next + 63u64 * 8u64
+            where_next += 63 * 8
         }
     }
-    0i64
+    0
 }
 
-@inline
-fn is_nnmain(image: [u8], sym: SymEntry) -> bool {
-    if (sym.name_len != 6u32) {
+@inline(always)
+priv fn is_nnmain(image: [u8], sym: SymEntry) -> bool {
+    if sym.name_len != 6 {
         return false
     }
     let o = sym.name_off
-    image[o] == 0x6eu8       // 'n'
-        && image[o + 1u64] == 0x6eu8 // 'n'
-        && image[o + 2u64] == 0x4du8 // 'M'
-        && image[o + 3u64] == 0x61u8 // 'a'
-        && image[o + 4u64] == 0x69u8 // 'i'
-        && image[o + 5u64] == 0x6eu8 // 'n'
+    o <= image.len() && image.len() - o >= 6 && image[o..(o + 6)].eq(b"nnMain")
 }
 
 /// Verifies every non-jump, non-RELATIVE relocation referencing `nnMain` holds `expected`.
 /// Returns count of checked references (>= 0), `-1` on read fault, or `-2` on mismatch.
+@overflow(wrap)
 pub fn check_nnmain_identity(
     image: [u8],
     table_off: u64,
@@ -562,30 +544,30 @@ pub fn check_nnmain_identity(
     mut err_off: u64,
     mut err_actual: u64
 ) -> i64 {
-    let refs: i64 = 0i64
+    let refs: i64 = 0
     let syms_len = syms.len()
-    for i in 0u64..count {
-        let entry_off = table_off + i * 24u64
-        let .Some(offset) = read_u64_le(image, entry_off) else { return -1i64 }
-        let .Some(info) = read_u64_le(image, entry_off + 8u64) else { return -1i64 }
-        let reloc_type = (info & 0xffffffffu64).to_u32()
-        if (reloc_type == R_AARCH64_RELATIVE || reloc_type == R_AARCH64_JUMP_SLOT) {
+    for i in 0..count {
+        let entry_off = table_off + i * 24
+        let .Some(offset) = read_u64_le(image, entry_off) else { return -1 }
+        let .Some(info) = read_u64_le(image, entry_off + 8) else { return -1 }
+        let reloc_type = (info & 0xffffffff).to_u32()
+        if reloc_type == R_AARCH64_RELATIVE || reloc_type == R_AARCH64_JUMP_SLOT {
             continue
         }
-        let sym_idx = (info >> 32u64)
-        if (sym_idx >= syms_len) {
+        let sym_idx = info >> 32
+        if sym_idx >= syms_len {
             continue
         }
-        if (!is_nnmain(image, syms[sym_idx])) {
+        if !is_nnmain(image, syms[sym_idx]) {
             continue
         }
-        let .Some(actual) = read_u64_le(image, offset) else { return -1i64 }
-        if (actual != expected) {
+        let .Some(actual) = read_u64_le(image, offset) else { return -1 }
+        if actual != expected {
             err_off = offset
             err_actual = actual
-            return -2i64
+            return -2
         }
-        refs += 1i64
+        refs += 1
     }
     refs
 }
@@ -602,36 +584,36 @@ pub fn ctor_flag(
     size: u64,
     mut out_flag: u64
 ) -> i64 {
-    out_flag = 0u64
-    if (has_init == 0u32) {
-        return 0i64
+    out_flag = 0
+    if has_init == 0 {
+        return 0
     }
-    let .Some(first) = read_u32_le(image, init_off) else { return -1i64 }
-    let adrp_at: u64 = if (first == 0xd503237fu32) { 20u64 } else { 16u64 }
-    let .Some(adrp) = read_u32_le(image, init_off + adrp_at) else { return 0i64 }
-    if ((adrp & 0x9f000000u32) != 0x90000000u32) {
-        return 0i64
+    let .Some(first) = read_u32_le(image, init_off) else { return -1 }
+    let adrp_at: u64 = if first == 0xd503237f { 20 } else { 16 }
+    let .Some(adrp) = read_u32_le(image, init_off + adrp_at) else { return 0 }
+    if (adrp & 0x9f000000) != 0x90000000 {
+        return 0
     }
-    let reg = adrp & 31u32
-    for step_idx in 0u64..2u64 {
-        let step = if (step_idx == 0u64) { 4u64 } else { 8u64 }
+    let reg = adrp & 31
+    for step_idx in 0u64..2 {
+        let step: u64 = if step_idx == 0 { 4 } else { 8 }
         let .Some(word) = read_u32_le(image, init_off + adrp_at + step) else { continue }
-        if ((word & 0xffc00000u32) != 0xb9400000u32 || ((word >> 5u32) & 31u32) != reg) {
+        if (word & 0xffc00000) != 0xb9400000 || ((word >> 5) & 31) != reg {
             continue
         }
-        let raw = (((adrp >> 29u32) & 3u32) | (((adrp >> 5u32) & 0x7ffffu32) << 2u32)).to_i64()
-        let imm = (raw ^ (1i64 << 20i64)) - (1i64 << 20i64)
+        let raw = (((adrp >> 29) & 3) | (((adrp >> 5) & 0x7ffff) << 2)).to_i64()
+        let imm = (raw ^ (1i64 << 20)) - (1i64 << 20)
         let pc = base + init_off + adrp_at
         let page_mask = 0xfffu64 ^ std.u64.MAX
         let flag = (pc & page_mask)
             + (imm.to_u64() * PAGE)
-            + (((word >> 10u32) & 0xfffu32).to_u64() * 4u64)
+            + (((word >> 10) & 0xfff).to_u64() * 4)
         let data = base + data_off
-        if (flag >= data && flag < base + size) {
+        if flag >= data && flag < base + size {
             out_flag = flag
-            return 1i64
+            return 1
         }
-        return 0i64
+        return 0
     }
-    0i64
+    0
 }

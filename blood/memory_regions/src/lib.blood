@@ -5,8 +5,8 @@ namespace memory_regions
 // Replaces Rust's `partition_point` + `remove_region` / `set_region` / `can_merge`
 // with contiguous Blood code operating directly on caller-owned `@repr(C)` slices.
 
-pub const NOT_FOUND: i64 = -1i64
-pub const ERR_GROW: i64 = -2i64
+pub const NOT_FOUND: i64 = -1
+pub const ERR_GROW: i64 = -2
 
 @repr(C) @derive(Copy, Eq)
 pub struct FastRegion {
@@ -20,15 +20,17 @@ pub struct FastRegion {
     pub _pad1: u32
 }
 
-@inline
-fn can_merge(left: FastRegion, right: FastRegion) -> bool {
-    if (left.end != right.start
+@overflow(wrap)
+@inline(always)
+priv fn can_merge(left: FastRegion, right: FastRegion) -> bool {
+    if left.end != right.start
         || left.readable != right.readable
         || left.writable != right.writable
-        || left.has_canonical != right.has_canonical) {
+        || left.has_canonical != right.has_canonical
+    {
         return false
     }
-    if (left.has_canonical == 0u8) {
+    if left.has_canonical == 0 {
         return true
     }
     left.canonical + (left.end - left.start) == right.canonical
@@ -36,15 +38,15 @@ fn can_merge(left: FastRegion, right: FastRegion) -> bool {
 
 /// First index where `regions[i].end > start`.
 @overflow(wrap)
-@inline
-fn first_ending_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
-    loop (lo: u64 = 0u64, hi: u64 = len) {
-        if (lo >= hi) {
+@inline(always)
+priv fn first_ending_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
+    loop (lo: u64 = 0, hi: u64 = len) {
+        if lo >= hi {
             break lo
         }
-        let mid = lo + ((hi - lo) >> 1u64)
-        if (regions[mid].end <= start) {
-            continue(mid + 1u64, hi)
+        let mid = lo + ((hi - lo) >> 1)
+        if regions[mid].end <= start {
+            continue(mid + 1, hi)
         } else {
             continue(lo, mid)
         }
@@ -52,15 +54,16 @@ fn first_ending_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
 }
 
 /// First index where `regions[i].start >= start`.
-@inline
-fn first_starting_at_or_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
-    loop (lo: u64 = 0u64, hi: u64 = len) {
-        if (lo >= hi) {
+@overflow(wrap)
+@inline(always)
+priv fn first_starting_at_or_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
+    loop (lo: u64 = 0, hi: u64 = len) {
+        if lo >= hi {
             break lo
         }
-        let mid = lo + ((hi - lo) >> 1u64)
-        if (regions[mid].start < start) {
-            continue(mid + 1u64, hi)
+        let mid = lo + ((hi - lo) >> 1)
+        if regions[mid].start < start {
+            continue(mid + 1, hi)
         } else {
             continue(lo, mid)
         }
@@ -69,7 +72,8 @@ fn first_starting_at_or_after(regions: [FastRegion], len: u64, start: u64) -> u6
 
 /// Finds the region covering `[start, end)` with 2-slot MRU hints (`hint0`, `hint1`).
 /// Updates hints in place on hit. Returns index or `NOT_FOUND`.
-@inline
+@overflow(wrap)
+@inline(always)
 pub fn find_region(
     regions: [FastRegion],
     start: u64,
@@ -78,18 +82,18 @@ pub fn find_region(
     mut hint1: u64
 ) -> i64 {
     let n = regions.len()
-    if (n == 0u64) {
+    if n == 0 {
         return NOT_FOUND
     }
-    if (hint0 < n) {
+    if hint0 < n {
         let r0 = regions[hint0]
-        if (r0.start <= start && end <= r0.end) {
+        if r0.start <= start && end <= r0.end {
             return hint0.to_i64()
         }
     }
-    if (hint1 < n) {
+    if hint1 < n {
         let r1 = regions[hint1]
-        if (r1.start <= start && end <= r1.end) {
+        if r1.start <= start && end <= r1.end {
             let old = hint0
             hint0 = hint1
             hint1 = old
@@ -97,11 +101,11 @@ pub fn find_region(
         }
     }
     let idx = first_ending_after(regions, n, start)
-    if (idx >= n) {
+    if idx >= n {
         return NOT_FOUND
     }
     let r = regions[idx]
-    if (r.start <= start && end <= r.end) {
+    if r.start <= start && end <= r.end {
         hint1 = hint0
         hint0 = idx
         idx.to_i64()
@@ -112,25 +116,26 @@ pub fn find_region(
 
 /// Removes `[start, end)` from `regions[0..len]` in place. Returns new length, or `ERR_GROW` if
 /// splitting a single region would exceed `regions.len()`.
+@overflow(wrap)
 pub fn remove_region(mut regions: [FastRegion], len: u64, start: u64, end: u64) -> i64 {
-    if (start >= end || len == 0u64) {
+    if start >= end || len == 0 {
         return len.to_i64()
     }
     let cap = regions.len()
     let i0 = first_ending_after(regions, len, start)
     loop (i: u64 = i0, cur_len: u64 = len) {
-        if (i >= cur_len) {
+        if i >= cur_len {
             break cur_len.to_i64()
         }
         let r = regions[i]
-        if (r.start >= end) {
+        if r.start >= end {
             break cur_len.to_i64()
         }
-        if (r.start < start && r.end > end) {
-            if (cur_len >= cap) {
+        if r.start < start && r.end > end {
+            if cur_len >= cap {
                 return ERR_GROW
             }
-            let right_canon = if (r.has_canonical != 0u8) { r.canonical + (end - r.start) } else { 0u64 }
+            let right_canon = if r.has_canonical != 0 { r.canonical + (end - r.start) } else { 0 }
             let right = FastRegion {
                 start: end
                 end: r.end
@@ -138,30 +143,28 @@ pub fn remove_region(mut regions: [FastRegion], len: u64, start: u64, end: u64) 
                 has_canonical: r.has_canonical
                 readable: r.readable
                 writable: r.writable
-                _pad0: 0u8
-                _pad1: 0u32
+                _pad0: 0
+                _pad1: 0
             }
             regions[i] = FastRegion { end: start, ..r }
-            loop (pos: u64 = cur_len) {
-                if (pos <= i + 1u64) {
-                    break
-                }
-                regions[pos] = regions[pos - 1u64]
-                continue(pos - 1u64)
+            let tail = cur_len - (i + 1)
+            if tail > 0 {
+                std.slice.copy_within(mut regions, i + 2, i + 1, tail)
             }
-            regions[i + 1u64] = right
-            break (cur_len + 1u64).to_i64()
-        } else if (r.start < start) {
+            regions[i + 1] = right
+            break (cur_len + 1).to_i64()
+        } else if r.start < start {
             regions[i] = FastRegion { end: start, ..r }
-            continue(i + 1u64, cur_len)
-        } else if (r.end > end) {
-            let new_canon = if (r.has_canonical != 0u8) { r.canonical + (end - r.start) } else { 0u64 }
+            continue(i + 1, cur_len)
+        } else if r.end > end {
+            let new_canon = if r.has_canonical != 0 { r.canonical + (end - r.start) } else { 0 }
             regions[i] = FastRegion { start: end, canonical: new_canon, ..r }
             break cur_len.to_i64()
         } else {
-            let new_len = cur_len - 1u64
-            for off in i..new_len {
-                regions[off] = regions[off + 1u64]
+            let new_len = cur_len - 1
+            let tail = new_len - i
+            if tail > 0 {
+                std.slice.copy_within(mut regions, i, i + 1, tail)
             }
             continue(i, new_len)
         }
@@ -170,41 +173,41 @@ pub fn remove_region(mut regions: [FastRegion], len: u64, start: u64, end: u64) 
 
 /// Inserts `region` into `regions[0..len]`, splitting overlapping entries and coalescing
 /// compatible neighbors. Returns new length, or `ERR_GROW` if capacity is insufficient.
+@overflow(wrap)
 pub fn set_region(mut regions: [FastRegion], len: u64, reg: FastRegion) -> i64 {
-    if (reg.start >= reg.end) {
+    if reg.start >= reg.end {
         return len.to_i64()
     }
     let after_rm = remove_region(mut regions, len, reg.start, reg.end)
-    if (after_rm < 0i64) {
+    if after_rm < 0 {
         return after_rm
     }
     let n = after_rm.to_u64()
-    if (n >= regions.len()) {
+    if n >= regions.len() {
         return ERR_GROW
     }
     let idx = first_starting_at_or_after(regions, n, reg.start)
-    loop (pos: u64 = n) {
-        if (pos <= idx) {
-            break
-        }
-        regions[pos] = regions[pos - 1u64]
-        continue(pos - 1u64)
+    let tail = n - idx
+    if tail > 0 {
+        std.slice.copy_within(mut regions, idx + 1, idx, tail)
     }
     regions[idx] = reg
-    let cur_len = n + 1u64
-    if (idx + 1u64 < cur_len && can_merge(regions[idx], regions[idx + 1u64])) {
-        regions[idx] = FastRegion { end: regions[idx + 1u64].end, ..regions[idx] }
-        let new_len = cur_len - 1u64
-        for off in (idx + 1u64)..new_len {
-            regions[off] = regions[off + 1u64]
+    let cur_len = n + 1
+    if idx + 1 < cur_len && can_merge(regions[idx], regions[idx + 1]) {
+        regions[idx] = FastRegion { end: regions[idx + 1].end, ..regions[idx] }
+        let new_len = cur_len - 1
+        let shift = new_len - (idx + 1)
+        if shift > 0 {
+            std.slice.copy_within(mut regions, idx + 1, idx + 2, shift)
         }
         cur_len = new_len
     }
-    if (idx > 0u64 && can_merge(regions[idx - 1u64], regions[idx])) {
-        regions[idx - 1u64] = FastRegion { end: regions[idx].end, ..regions[idx - 1u64] }
-        let new_len = cur_len - 1u64
-        for off in idx..new_len {
-            regions[off] = regions[off + 1u64]
+    if idx > 0 && can_merge(regions[idx - 1], regions[idx]) {
+        regions[idx - 1] = FastRegion { end: regions[idx].end, ..regions[idx - 1] }
+        let new_len = cur_len - 1
+        let shift = new_len - idx
+        if shift > 0 {
+            std.slice.copy_within(mut regions, idx, idx + 1, shift)
         }
         cur_len = new_len
     }

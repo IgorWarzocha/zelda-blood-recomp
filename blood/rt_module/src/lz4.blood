@@ -1,12 +1,14 @@
 namespace rt_module
 
 // Pure Blood LZ4 raw block decoder (replaces `lz4_flex` in `rt-module`).
-// Bounds-checked on every read/write; supports overlapping RLE back-references.
+// Uses bulk `copy_bytes` for literal runs and `copy_within` for non-overlapping
+// match runs, falling back to byte-by-byte for overlapping RLE back-references.
 
-pub const LZ4_ERR_CORRUPT: i64 = -1i64
+pub const LZ4_ERR_CORRUPT: i64 = -1
 
 /// Decompresses an LZ4 raw block from `src[src_off..src_off+src_len]` into
 /// `dst[dst_off..dst_off+dst_len]`. Returns bytes written or `LZ4_ERR_CORRUPT` (-1).
+@overflow(wrap)
 pub fn decompress_range(
     src: [u8],
     src_off: u64,
@@ -15,97 +17,104 @@ pub fn decompress_range(
     dst_off: u64,
     dst_len: u64
 ) -> i64 {
-    if (src_off > src.len() || src_len > src.len() - src_off) {
+    if src_off > src.len() || src_len > src.len() - src_off {
         return LZ4_ERR_CORRUPT
     }
-    if (dst_off > dst.len() || dst_len > dst.len() - dst_off) {
+    if dst_off > dst.len() || dst_len > dst.len() - dst_off {
         return LZ4_ERR_CORRUPT
     }
-    if (src_len == 0u64) {
-        return 0i64
+    if src_len == 0 {
+        return 0
     }
     let src_end = src_off + src_len
     let ip: u64 = src_off
-    let op: u64 = 0u64
+    let op: u64 = 0
 
     loop {
-        if (ip >= src_end) {
+        if ip >= src_end {
             return LZ4_ERR_CORRUPT
         }
         let token = src[ip].to_u64()
-        ip += 1u64
+        ip += 1
 
         // Literal length
-        let lit_len = token >> 4u64
-        if (lit_len == 15u64) {
+        let lit_len = token >> 4
+        if lit_len == 15 {
             loop {
-                if (ip >= src_end) {
+                if ip >= src_end {
                     return LZ4_ERR_CORRUPT
                 }
                 let s = src[ip].to_u64()
-                ip += 1u64
-                if (lit_len > std.u64.MAX - s) {
+                ip += 1
+                if lit_len > std.u64.MAX - s {
                     return LZ4_ERR_CORRUPT
                 }
                 lit_len += s
-                if (s != 255u64) {
-                    break ()
+                if s != 255 {
+                    break
                 }
             }
         }
 
         // Bounds-check and copy literals
-        if (lit_len > src_end - ip || lit_len > dst_len - op) {
+        if lit_len > src_end - ip || lit_len > dst_len - op {
             return LZ4_ERR_CORRUPT
         }
-        for i in 0u64..lit_len {
-            dst[dst_off + op + i] = src[ip + i]
+        if lit_len > 0 {
+            let dst_start = dst_off + op
+            let _ = std.slice.copy_bytes(
+                mut dst[dst_start..(dst_start + lit_len)],
+                src[ip..(ip + lit_len)]
+            )
+            ip += lit_len
+            op += lit_len
         }
-        ip += lit_len
-        op += lit_len
 
         // End of block occurs immediately after the final literal run.
-        if (ip == src_end) {
+        if ip == src_end {
             return op.to_i64()
         }
 
         // Match offset (16-bit little-endian, non-zero, <= op)
-        if (src_end - ip < 2u64) {
+        if src_end - ip < 2 {
             return LZ4_ERR_CORRUPT
         }
-        let offset = src[ip].to_u64() | (src[ip + 1u64].to_u64() << 8u64)
-        ip += 2u64
-        if (offset == 0u64 || offset > op) {
+        let offset = src[ip].to_u64() | (src[ip + 1].to_u64() << 8)
+        ip += 2
+        if offset == 0 || offset > op {
             return LZ4_ERR_CORRUPT
         }
 
         // Match length (min 4)
-        let match_len = (token & 15u64) + 4u64
-        if ((token & 15u64) == 15u64) {
+        let match_len = (token & 15) + 4
+        if (token & 15) == 15 {
             loop {
-                if (ip >= src_end) {
+                if ip >= src_end {
                     return LZ4_ERR_CORRUPT
                 }
                 let s = src[ip].to_u64()
-                ip += 1u64
-                if (match_len > std.u64.MAX - s) {
+                ip += 1
+                if match_len > std.u64.MAX - s {
                     return LZ4_ERR_CORRUPT
                 }
                 match_len += s
-                if (s != 255u64) {
-                    break ()
+                if s != 255 {
+                    break
                 }
             }
         }
 
-        if (match_len > dst_len - op) {
+        if match_len > dst_len - op {
             return LZ4_ERR_CORRUPT
         }
         let match_pos = dst_off + (op - offset)
         let write_pos = dst_off + op
-        // Byte-by-byte copy handles both non-overlapping and overlapping RLE runs accurately.
-        for i in 0u64..match_len {
-            dst[write_pos + i] = dst[match_pos + i]
+        if offset >= match_len {
+            std.slice.copy_within(mut dst, write_pos, match_pos, match_len)
+        } else {
+            for i in 0..match_len {
+                dst[write_pos + i] = dst[match_pos + i]
+            }
         }
         op += match_len
     }
@@ -114,5 +123,5 @@ pub fn decompress_range(
 /// Decompresses an LZ4 raw block from `src` into `dst`.
 /// Returns the exact number of bytes written, or `LZ4_ERR_CORRUPT` (-1).
 pub fn decompress_block(src: [u8], mut dst: [u8]) -> i64 {
-    decompress_range(src, 0u64, src.len(), mut dst, 0u64, dst.len())
+    decompress_range(src, 0, src.len(), mut dst, 0, dst.len())
 }

@@ -70,6 +70,24 @@ test "biquad DF1 step matches difference equation" {
     assert(y1 == 0.5f32)
 }
 
+test "biquad_df1_step_4 matches four scalar steps" {
+    let c = [
+        BiquadCoeffs { b0: 0.5f32, b1: 0.25f32, b2: 0.0f32, a1: -0.5f32, a2: 0.0f32, _pad: 0.0f32 },
+        BiquadCoeffs { b0: 0.75f32, b1: 0.1f32, b2: 0.0f32, a1: -0.25f32, a2: 0.0f32, _pad: 0.0f32 },
+        BiquadCoeffs { b0: 1.0f32, b1: 0.0f32, b2: 0.0f32, a1: 0.0f32, a2: 0.0f32, _pad: 0.0f32 },
+        BiquadCoeffs { b0: 0.25f32, b1: 0.5f32, b2: 0.0f32, a1: -0.1f32, a2: 0.0f32, _pad: 0.0f32 }
+    ]
+    let st_b = [BiquadDf1State { x1: 0.0f32, x2: 0.0f32, y1: 0.0f32, y2: 0.0f32 }; 4]
+    let st_s = [BiquadDf1State { x1: 0.0f32, x2: 0.0f32, y1: 0.0f32, y2: 0.0f32 }; 4]
+    let inp = [1.0f32, -0.5f32, 0.25f32, 0.75f32]
+    let out = [0.0f32; 4]
+    biquad_df1_step_4(mut st_b, c, inp, mut out)
+    for i in 0u64..4 {
+        let exp = biquad_df1_step(mut st_s[i], c[i], inp[i])
+        assert(out[i] == exp)
+    }
+}
+
 test "mix_accumulate_f32 handles SIMD blocks and tail with zero allocs" {
     let dst = [1.0f32; 19]
     let src = [2.0f32; 19]

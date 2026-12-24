@@ -97,9 +97,9 @@ pub(super) fn covered(
 use std::cell::Cell;
 
 thread_local! {
-    // 4-slot MRU keyed by immutable `Rows::id` so hot `nvn-prep-*` hits cycling
+    // 8-slot MRU keyed by immutable `Rows::id` so hot `nvn-prep-*` hits cycling
     // across active pools skip both binary search and the Blood C-ABI prologue.
-    static MRU: Cell<[(u64, u32); 4]> = const { Cell::new([(0, 0); 4]) };
+    static MRU: Cell<[(u64, u32); 8]> = const { Cell::new([(0, 0); 8]) };
 }
 
 #[inline]
@@ -107,7 +107,7 @@ fn mru_hit(rows: &Rows, start: u64, end: u64) -> Option<usize> {
     let mut entries = MRU.get();
     let id = rows.id;
     let flat = rows.flat.as_slice();
-    for i in 0..4 {
+    for i in 0..8 {
         let (rid, idx) = entries[i];
         if rid == id
             && let Some(r) = flat.get(idx as usize)
@@ -130,8 +130,17 @@ fn mru_hit(rows: &Rows, start: u64, end: u64) -> Option<usize> {
 
 #[inline]
 fn mru_put(rows_id: u64, idx: usize) {
-    let entries = MRU.get();
-    MRU.set([(rows_id, idx as u32), entries[0], entries[1], entries[2]]);
+    let e = MRU.get();
+    MRU.set([
+        (rows_id, idx as u32),
+        e[0],
+        e[1],
+        e[2],
+        e[3],
+        e[4],
+        e[5],
+        e[6],
+    ]);
 }
 
 pub(super) fn required(rows: &Rows, start: u64, len: u64) -> Result<Resident, Error> {

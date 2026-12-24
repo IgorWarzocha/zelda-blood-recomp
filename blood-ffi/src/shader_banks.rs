@@ -13,6 +13,10 @@ pub const TBL_SAMPLER: u8 = 3;
 pub const TBL_IMAGE: u8 = 4;
 pub const TBL_ROOT_BASE: u8 = 16;
 
+pub const BANK_C0: u32 = 1;
+pub const BANK_C2: u32 = 2;
+pub const BANK_C17: u32 = 4;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ConstantUse {
@@ -140,6 +144,19 @@ unsafe extern "C" {
         out_words_ptr: *mut u32,
         out_words_len: usize,
     );
+    fn zb_shader_pack_hints_and_root_words(
+        slots_ptr: *const u8,
+        slots_len: usize,
+        dense_ptr: *const SsboHint,
+        dense_len: usize,
+        hint_words_ptr: *mut u32,
+        hint_words_len: usize,
+        inp: *const RootInputs,
+        constants_ptr: *const ConstantBank,
+        constants_len: usize,
+        root_words_ptr: *mut u32,
+        root_words_len: usize,
+    ) -> u32;
     fn zb_shader_write_c0_graphics(
         dst_u32_ptr: *mut u32,
         dst_u32_len: usize,
@@ -173,6 +190,36 @@ unsafe extern "C" {
         r0_ptr: *const u32,
         r0_len: usize,
     );
+    fn zb_shader_write_graphics_banks(
+        mask: u32,
+        c0_u32_ptr: *mut u32,
+        c0_u32_len: usize,
+        c2_u64_ptr: *mut u64,
+        c2_u64_len: usize,
+        c17_u32_ptr: *mut u32,
+        c17_u32_len: usize,
+        ubo_ptr: *const Range,
+        ubo_len: usize,
+        ssbo_ptr: *const Range,
+        ssbo_len: usize,
+        storage_byte: u32,
+        launch_words_ptr: *const u32,
+        launch_words_len: usize,
+        tex0_ptr: *const u64,
+        tex0_len: usize,
+        images_ptr: *const u64,
+        images_len: usize,
+        samp0_ptr: *const u64,
+        samp0_len: usize,
+        samp1_ptr: *const u64,
+        samp1_len: usize,
+        samp2_ptr: *const u64,
+        samp2_len: usize,
+        samp3_ptr: *const u64,
+        samp3_len: usize,
+        r0_ptr: *const u32,
+        r0_len: usize,
+    ) -> i64;
     fn zb_shader_write_bank_runs(
         runs_ptr: *const BankRun,
         runs_len: usize,
@@ -318,6 +365,36 @@ pub fn encode_root_words(
 }
 
 #[inline]
+pub fn pack_hints_and_root_words(
+    slots: &[u8],
+    dense: &[SsboHint],
+    hint_words: &mut [u32; 16 * MEMORY_SPAN_WORDS],
+    inp: &RootInputs,
+    constants: &[ConstantBank; CBUF_COUNT],
+    root_words: &mut [u32; ROOT_WORDS],
+) -> Option<u32> {
+    ensure_thread();
+    // SAFETY: Disjoint immutable inputs and exclusive output buffers.
+    let count = unsafe {
+        zb_shader_pack_hints_and_root_words(
+            slots.as_ptr(),
+            slots.len(),
+            dense.as_ptr(),
+            dense.len(),
+            hint_words.as_mut_ptr(),
+            hint_words.len(),
+            inp,
+            constants.as_ptr(),
+            constants.len(),
+            root_words.as_mut_ptr(),
+            root_words.len(),
+        )
+    };
+    crate::debug_check_trap("zb_shader_pack_hints_and_root_words");
+    (count != 0).then_some(count)
+}
+
+#[inline]
 pub fn write_c0_graphics(
     dst_bytes: &mut [u8],
     ubo: &[Range],
@@ -398,6 +475,76 @@ pub fn write_c17_roots(dst_bytes: &mut [u8], r0: &[u32; 64]) {
         zb_shader_write_c17_roots(dst_u32.as_mut_ptr(), dst_u32.len(), r0.as_ptr(), r0.len());
     }
     crate::debug_check_trap("zb_shader_write_c17_roots");
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn write_graphics_banks(
+    mask: u32,
+    c0_bytes: &mut [u8],
+    c2_bytes: &mut [u8],
+    c17_bytes: &mut [u8],
+    ubo: &[Range],
+    ssbo: &[Range],
+    storage_byte: u32,
+    launch_words: &[u32; 6],
+    tex0: &[u64; 32],
+    images: &[u64; 32],
+    samplers: [&[u64; 32]; 4],
+    r0: &[u32; 64],
+) -> bool {
+    debug_assert_eq!(c0_bytes.len() % 4, 0);
+    debug_assert_eq!(c2_bytes.len() % 8, 0);
+    debug_assert_eq!(c17_bytes.len() % 4, 0);
+    debug_assert_eq!((c0_bytes.as_ptr() as usize) % 4, 0);
+    debug_assert_eq!((c2_bytes.as_ptr() as usize) % 8, 0);
+    debug_assert_eq!((c17_bytes.as_ptr() as usize) % 4, 0);
+    debug_assert_eq!(storage_byte % 4, 0);
+    ensure_thread();
+    // SAFETY: Caller splits disjoint aligned slices from the 8-byte-aligned scratch buffer.
+    let c0_u32 = unsafe {
+        std::slice::from_raw_parts_mut(c0_bytes.as_mut_ptr().cast::<u32>(), c0_bytes.len() / 4)
+    };
+    let c2_u64 = unsafe {
+        std::slice::from_raw_parts_mut(c2_bytes.as_mut_ptr().cast::<u64>(), c2_bytes.len() / 8)
+    };
+    let c17_u32 = unsafe {
+        std::slice::from_raw_parts_mut(c17_bytes.as_mut_ptr().cast::<u32>(), c17_bytes.len() / 4)
+    };
+    let rc = unsafe {
+        zb_shader_write_graphics_banks(
+            mask,
+            c0_u32.as_mut_ptr(),
+            c0_u32.len(),
+            c2_u64.as_mut_ptr(),
+            c2_u64.len(),
+            c17_u32.as_mut_ptr(),
+            c17_u32.len(),
+            ubo.as_ptr(),
+            ubo.len(),
+            ssbo.as_ptr(),
+            ssbo.len(),
+            storage_byte,
+            launch_words.as_ptr(),
+            launch_words.len(),
+            tex0.as_ptr(),
+            tex0.len(),
+            images.as_ptr(),
+            images.len(),
+            samplers[0].as_ptr(),
+            samplers[0].len(),
+            samplers[1].as_ptr(),
+            samplers[1].len(),
+            samplers[2].as_ptr(),
+            samplers[2].len(),
+            samplers[3].as_ptr(),
+            samplers[3].len(),
+            r0.as_ptr(),
+            r0.len(),
+        )
+    };
+    crate::debug_check_trap("zb_shader_write_graphics_banks");
+    rc == 0
 }
 
 #[inline]
