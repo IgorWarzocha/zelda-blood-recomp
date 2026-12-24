@@ -1,0 +1,504 @@
+namespace audio
+
+// 3D reverb (effect kind 5) and shared delay-line + one-pole primitives.
+//
+// Delay storage is a pure Blood ring buffer (replacing `dasp_ring_buffer`).
+// One-pole damping calls `audio_dsp.biquad_df1_step` and `biquad_df1_step_4`
+// directly with zero FFI overhead.
+
+// ============================================================================
+// Shared helpers
+// ============================================================================
+
+pub fn samples_for_ms(khz: u32, ms: f32) -> u64 {
+    let v = (khz.to_f32() * ms).round_ties_even()
+    if v <= 0.0f32 {
+        0u64
+    } else {
+        v.to_u64()
+    }
+}
+
+pub fn gain10(x: f32) -> f32 {
+    if x >= 0.0f32 {
+        1.0f32
+    } else if x <= -5.3f32 {
+        0.0f32
+    } else {
+        (10.0f32).pow(x)
+    }
+}
+
+pub fn degrees_to_radians(x: f32) -> f32 {
+    x * std.f32.PI / 180.0f32
+}
+
+// ============================================================================
+// OnePole (Direct Form I biquad backed by `audio_dsp`)
+// ============================================================================
+
+@derive(Copy)
+pub struct OnePole {
+    pub coeffs: audio_dsp.BiquadCoeffs
+    pub state: audio_dsp.BiquadDf1State
+}
+
+pub fn OnePole.passthrough() -> OnePole {
+    OnePole {
+        coeffs: audio_dsp.BiquadCoeffs {
+            b0: 1.0f32,
+            b1: 0.0f32,
+            b2: 0.0f32,
+            a1: 0.0f32,
+            a2: 0.0f32,
+            _pad: 0.0f32
+        },
+        state: audio_dsp.BiquadDf1State {
+            x1: 0.0f32,
+            x2: 0.0f32,
+            y1: 0.0f32,
+            y2: 0.0f32
+        }
+    }
+}
+
+pub fn OnePole.reset_state(mut f: OnePole) {
+    f.state = audio_dsp.BiquadDf1State {
+        x1: 0.0f32,
+        x2: 0.0f32,
+        y1: 0.0f32,
+        y2: 0.0f32
+    }
+}
+
+/// Sets one-pole coefficients without changing the filter history.
+pub fn OnePole.retune(mut f: OnePole, b0: f32, b1: f32, feedback: f32) {
+    f.coeffs = audio_dsp.BiquadCoeffs {
+        b0,
+        b1,
+        b2: 0.0f32,
+        a1: -feedback,
+        a2: 0.0f32,
+        _pad: 0.0f32
+    }
+}
+
+@inline(always)
+pub fn OnePole.run(mut f: OnePole, input: f32) -> f32 {
+    audio_dsp.biquad_df1_step(mut f.state, f.coeffs, input)
+}
+
+/// Steps 4 independent `OnePole` filters using `audio_dsp.biquad_df1_step_4`.
+pub fn one_pole_run4(mut filters: [OnePole; 4], inputs: [f32; 4]) -> [f32; 4] {
+    let states = [
+        filters[0].state,
+        filters[1].state,
+        filters[2].state,
+        filters[3].state
+    ]
+    let coeffs = [
+        filters[0].coeffs,
+        filters[1].coeffs,
+        filters[2].coeffs,
+        filters[3].coeffs
+    ]
+    let out = [0.0f32; 4]
+    audio_dsp.biquad_df1_step_4(mut states, coeffs, inputs, mut out)
+    for i in 0u64..4 {
+        filters[i].state = states[i]
+    }
+    out
+}
+
+// ============================================================================
+// Pure Blood Fixed-Capacity DelayLine (replaces `dasp_ring_buffer::Fixed`)
+// ============================================================================
+
+pub struct DelayLine {
+    priv delay_len: u64
+    priv head: u64
+    priv data: Vec<f32>
+}
+
+pub fn DelayLine.new(max_delay: u64) -> DelayLine {
+    let cap = if max_delay > 0 { max_delay } else { 1u64 }
+    let data = Vec.with_capacity<f32>(cap)
+    for _ in 0..cap {
+        data.push(0.0f32)
+    }
+    DelayLine {
+        delay_len: cap,
+        head: 0u64,
+        data
+    }
+}
+
+pub fn DelayLine.max_len(d: DelayLine) -> u64 {
+    d.data.len()
+}
+
+pub fn DelayLine.delay(d: DelayLine) -> u64 {
+    d.delay_len
+}
+
+/// Active length in samples. Samples already stored remain in the line.
+pub fn DelayLine.set(mut d: DelayLine, delay: u64) {
+    d.delay_len = std.num.min(delay, d.data.len())
+}
+
+/// Sample written `samples_ago` pushes ago (`1` is the most recent sample).
+@inline(always)
+pub fn DelayLine.at(d: DelayLine, samples_ago: u64) -> f32 {
+    let cap = d.data.len()
+    let ago = if samples_ago < 1 {
+        1u64
+    } else if samples_ago > cap {
+        cap
+    } else {
+        samples_ago
+    }
+    let idx = (d.head + cap - ago) % cap
+    d.data[idx]
+}
+
+@inline(always)
+pub fn DelayLine.read(d: DelayLine) -> f32 {
+    let len = if d.delay_len > 0 { d.delay_len } else { 1u64 }
+    d.at(len)
+}
+
+@inline(always)
+pub fn DelayLine.write(mut d: DelayLine, value: f32) {
+    let cap = d.data.len()
+    d.data[d.head] = value
+    d.head += 1
+    if d.head >= cap {
+        d.head = 0
+    }
+}
+
+@inline(always)
+pub fn DelayLine.update(mut d: DelayLine, value: f32) -> f32 {
+    let out = d.read()
+    d.write(value)
+    out
+}
+
+/// Tap at `sample + offset` samples ago.
+@inline(always)
+pub fn DelayLine.tap(d: DelayLine, sample: u64, offset: i32) -> f32 {
+    let ago = sample.to_i64() + offset.to_i64()
+    if ago <= 0 {
+        d.at(1)
+    } else {
+        d.at(ago.to_u64())
+    }
+}
+
+/// `y = d + gain * (x - gain * d)`, storing `x - gain * d`.
+@inline(always)
+pub fn DelayLine.allpass(mut d: DelayLine, x: f32, gain: f32) -> f32 {
+    let delayed = d.read()
+    let v = x - gain * delayed
+    d.write(v)
+    delayed + gain * v
+}
+
+// ============================================================================
+// Reverb3d wire parameter (`status` at byte 72)
+// ============================================================================
+
+@derive(Copy)
+pub struct Reverb3dParam {
+    pub input: [u8; 6]
+    pub output: [u8; 6]
+    pub channel_max: u16
+    pub channels: u16
+    pub reserved: u32
+    pub sample_rate: u32
+    pub room_hf: f32
+    pub hf_reference: f32
+    pub decay_time: f32
+    pub hf_decay_ratio: f32
+    pub room_gain: f32
+    pub reflections_gain: f32
+    pub reverb_gain: f32
+    pub diffusion: f32
+    pub reflection_delay: f32
+    pub reverb_delay: f32
+    pub density: f32
+    pub dry_gain: f32
+    pub status: u8
+}
+
+pub fn Reverb3dParam.from_wire(bytes: [u8]) -> Reverb3dParam fails { Error } {
+    if bytes.len() < 73 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    let input = [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]
+    let output = [bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11]]
+    Reverb3dParam {
+        input,
+        output,
+        channel_max: u16_at(bytes, 12)?,
+        channels: u16_at(bytes, 14)?,
+        reserved: u32_at(bytes, 16)?,
+        sample_rate: u32_at(bytes, 20)?,
+        room_hf: f32_at(bytes, 24)?,
+        hf_reference: f32_at(bytes, 28)?,
+        decay_time: f32_at(bytes, 32)?,
+        hf_decay_ratio: f32_at(bytes, 36)?,
+        room_gain: f32_at(bytes, 40)?,
+        reflections_gain: f32_at(bytes, 44)?,
+        reverb_gain: f32_at(bytes, 48)?,
+        diffusion: f32_at(bytes, 52)?,
+        reflection_delay: f32_at(bytes, 56)?,
+        reverb_delay: f32_at(bytes, 60)?,
+        density: f32_at(bytes, 64)?,
+        dry_gain: f32_at(bytes, 68)?,
+        status: bytes[72]
+    }
+}
+
+pub fn Reverb3dParam.to_wire(p: Reverb3dParam, mut out: [u8]) fails { Error } {
+    if out.len() < 73 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0u64..6 {
+        out[i] = p.input[i]
+        out[6 + i] = p.output[i]
+    }
+    put_u16_le(mut out, 12, p.channel_max)?
+    put_u16_le(mut out, 14, p.channels)?
+    put_u32_le(mut out, 16, p.reserved)?
+    put_u32_le(mut out, 20, p.sample_rate)?
+    put_f32_le(mut out, 24, p.room_hf)?
+    put_f32_le(mut out, 28, p.hf_reference)?
+    put_f32_le(mut out, 32, p.decay_time)?
+    put_f32_le(mut out, 36, p.hf_decay_ratio)?
+    put_f32_le(mut out, 40, p.room_gain)?
+    put_f32_le(mut out, 44, p.reflections_gain)?
+    put_f32_le(mut out, 48, p.reverb_gain)?
+    put_f32_le(mut out, 52, p.diffusion)?
+    put_f32_le(mut out, 56, p.reflection_delay)?
+    put_f32_le(mut out, 60, p.reverb_delay)?
+    put_f32_le(mut out, 64, p.density)?
+    put_f32_le(mut out, 68, p.dry_gain)?
+    out[72] = p.status
+}
+
+// ============================================================================
+// Reverb3d network (Ryujinx.Audio, MIT)
+// ============================================================================
+
+const R3D_FDN_MIN: [f32; 4] = [5.0f32, 6.0f32, 13.0f32, 14.0f32]
+const R3D_FDN_MAX: [f32; 4] = [45.704f32, 82.782f32, 149.94f32, 271.58f32]
+const R3D_AP1: [f32; 4] = [17.0f32, 13.0f32, 9.0f32, 7.0f32]
+const R3D_AP2: [f32; 4] = [19.0f32, 11.0f32, 10.0f32, 6.0f32]
+const R3D_EARLY_TIME: [f32; 20] = [
+    0.017136f32, 0.059154f32, 0.16173f32, 0.39019f32, 0.42526f32,
+    0.45541f32, 0.68974f32, 0.74591f32, 0.83384f32, 0.8595f32,
+    0.0f32, 0.075024f32, 0.16879f32, 0.2999f32, 0.33744f32,
+    0.3719f32, 0.59901f32, 0.71674f32, 0.81786f32, 0.85166f32
+]
+const R3D_EARLY_GAIN: [f32; 20] = [
+    0.67096f32, 0.61027f32, 1.0f32, 0.35680f32, 0.68361f32,
+    0.65978f32, 0.51939f32, 0.24712f32, 0.45945f32, 0.45021f32,
+    0.64196f32, 0.54879f32, 0.92925f32, 0.38270f32, 0.72867f32,
+    0.69794f32, 0.5464f32, 0.24563f32, 0.45214f32, 0.44042f32
+]
+
+priv fn reverb3d_validate(p: Reverb3dParam) fails { Error } {
+    let ch_ok = p.channels == 1 || p.channels == 2 || p.channels == 4 || p.channels == 6
+    let finite = p.room_hf.is_finite()
+        && p.hf_reference.is_finite()
+        && p.decay_time.is_finite()
+        && p.hf_decay_ratio.is_finite()
+        && p.room_gain.is_finite()
+        && p.reflections_gain.is_finite()
+        && p.reverb_gain.is_finite()
+        && p.diffusion.is_finite()
+        && p.reflection_delay.is_finite()
+        && p.reverb_delay.is_finite()
+        && p.density.is_finite()
+        && p.dry_gain.is_finite()
+    if !ch_ok
+        || p.sample_rate < 1000
+        || p.sample_rate > 192000
+        || !finite
+        || p.decay_time <= 0.0f32
+        || p.hf_decay_ratio <= 0.0f32
+        || p.density < 0.0f32
+        || p.density > 100.0f32
+        || p.reflection_delay < 0.0f32
+        || p.reverb_delay < 0.0f32
+        || p.reflection_delay + p.reverb_delay > 0.4f32
+    {
+        fail .Rejected { reason: "invalid reverb3d parameters" }
+    }
+}
+
+/// Persistent 3D reverb network owning its delay storage.
+pub struct Reverb3d {
+    pub param: Reverb3dParam
+    priv fdn: Vec<DelayLine>
+    priv allpass1: Vec<DelayLine>
+    priv allpass2: Vec<DelayLine>
+    priv pre: DelayLine
+    priv center: DelayLine
+    priv early_time: [u64; 20]
+    priv reflection_time: u64
+    priv early_gain: f32
+    priv late_gain: f32
+    priv diffusion: f32
+    priv damp: [OnePole; 4]
+    priv pre_filter: OnePole
+}
+
+pub fn Reverb3d.create(param: Reverb3dParam) -> Reverb3d fails { Error } {
+    reverb3d_validate(param)?
+    let khz = param.sample_rate / 1000
+    let fdn = Vec.with_capacity<DelayLine>(4)
+    let allpass1 = Vec.with_capacity<DelayLine>(4)
+    let allpass2 = Vec.with_capacity<DelayLine>(4)
+    for i in 0u64..4 {
+        fdn.push(DelayLine.new(samples_for_ms(khz, R3D_FDN_MAX[i])))
+        allpass1.push(DelayLine.new(samples_for_ms(khz, R3D_AP1[i])))
+        allpass2.push(DelayLine.new(samples_for_ms(khz, R3D_AP2[i])))
+    }
+    let rev = Reverb3d {
+        param,
+        fdn,
+        allpass1,
+        allpass2,
+        pre: DelayLine.new(samples_for_ms(khz, 400.0f32)),
+        center: DelayLine.new(samples_for_ms(khz, 5.0f32)),
+        early_time: [0u64; 20],
+        reflection_time: 0u64,
+        early_gain: 0.0f32,
+        late_gain: 0.0f32,
+        diffusion: 0.0f32,
+        damp: [OnePole.passthrough(); 4],
+        pre_filter: OnePole.passthrough()
+    }
+    rev.apply_update(param)?
+    rev
+}
+
+pub fn Reverb3d.update(mut rev: Reverb3d, param: Reverb3dParam) fails { Error } {
+    if param.sample_rate != rev.param.sample_rate {
+        fail .Rejected { reason: "reverb3d sample rate requires reset" }
+    }
+    rev.apply_update(param)?
+    rev.param = param
+}
+
+priv fn Reverb3d.apply_update(mut rev: Reverb3d, p: Reverb3dParam) fails { Error } {
+    reverb3d_validate(p)?
+    let khz = p.sample_rate / 1000
+    for i in 0u64..4 {
+        rev.damp[i].reset_state()
+    }
+    rev.pre_filter.reset_state()
+    let eg_in = std.f32.min(p.room_gain + p.reflections_gain, 5000.0f32)
+    let lg_in = std.f32.min(p.room_gain + p.reverb_gain, 5000.0f32)
+    rev.early_gain = gain10(eg_in / 2000.0f32)
+    rev.late_gain = gain10(lg_in / 2000.0f32)
+    let hf = gain10(p.room_hf / 2000.0f32)
+    let (pre_target, pre_gain) = if hf < 1.0f32 {
+        let a = 1.0f32 - hf
+        let b = 2.0f32 - 2.0f32 * hf * degrees_to_radians(256.0f32 * p.hf_reference / p.sample_rate.to_f32()).cos()
+        let pg = (b - (b * b - 4.0f32 * a * a).sqrt()) / (2.0f32 * a)
+        (1.0f32 - pg, pg)
+    } else {
+        (1.0f32, 0.0f32)
+    }
+    rev.pre_filter.retune(pre_target, 0.0f32, pre_gain)
+    rev.reflection_time = samples_for_ms(khz, 1000.0f32 * (p.reflection_delay + p.reverb_delay))
+    rev.diffusion = 0.6f32 * p.diffusion * 0.01f32
+    for i in 0u64..4 {
+        let length = samples_for_ms(
+            khz,
+            R3D_FDN_MIN[i] + (p.density / 100.0f32) * (R3D_FDN_MAX[i] - R3D_FDN_MIN[i])
+        )
+        if length > rev.fdn[i].max_len() {
+            fail .Rejected { reason: "reverb delay exceeds capacity" }
+        }
+        rev.fdn[i].set(length)
+        let n = (rev.fdn[i].delay() + rev.allpass1[i].delay() + rev.allpass2[i].delay()).to_f32()
+        let a = -60.0f32 * n / (p.decay_time * p.sample_rate.to_f32())
+        let b = a / p.hf_decay_ratio
+        let angle = degrees_to_radians(128.0f32 * 0.5f32 * p.hf_reference / p.sample_rate.to_f32())
+        let c = angle.cos() / angle.sin()
+        let d = gain10((b - a) / 40.0f32)
+        let e = gain10((b + a) / 40.0f32) * 0.7071f32
+        let direct = e * (d * c + 1.0f32) / (c + d)
+        let current = e * (1.0f32 - d * c) / (c + d)
+        let out_fb = (c - d) / (c + d)
+        if !direct.is_finite() || !current.is_finite() || !out_fb.is_finite() {
+            fail .Rejected { reason: "invalid reverb3d filter coefficients" }
+        }
+        rev.damp[i].retune(direct, current, out_fb)
+    }
+    for i in 0u64..20 {
+        let n = samples_for_ms(
+            khz,
+            p.reflection_delay * 1000.0f32 + R3D_EARLY_TIME[i] * 1000.0f32 * (p.reverb_delay * 0.9998f32 + 0.02f32)
+        )
+        rev.early_time[i] = std.num.min(n, rev.pre.max_len())
+    }
+}
+
+/// Processes one multi-channel sample frame. Preserves additive surround center channel.
+pub fn Reverb3d.process(mut rev: Reverb3d, input: [f32; 6], mut output: [f32; 6]) {
+    let p = rev.param
+    let channels = p.channels.to_u64()
+    let map: [u64; 20] = if channels == 1 {
+        [0u64; 20]
+    } else if channels == 2 {
+        [0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1]
+    } else if channels == 4 {
+        [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 0, 0, 0, 0, 3, 3, 3]
+    } else {
+        [4, 5, 0, 5, 0, 5, 1, 5, 1, 5, 1, 5, 1, 5, 2, 5, 2, 5, 2, 5]
+    }
+    let tap = rev.pre.at(rev.reflection_time)
+    let early = [0.0f32; 6]
+    for i in 0u64..20 {
+        let x = rev.pre.at(rev.early_time[i]) * R3D_EARLY_GAIN[i]
+        let dst_ch = map[i]
+        early[dst_ch] = early[dst_ch] + x
+        if channels == 6 {
+            early[dst_ch] = early[dst_ch] + x
+        }
+    }
+    let sum = 0.0f32
+    for c in 0..channels {
+        sum = sum + input[c]
+    }
+    let pre_out = rev.pre_filter.run(sum)
+    rev.pre.write(pre_out)
+    let fb = one_pole_run4(
+        mut rev.damp,
+        [rev.fdn[0].read(), rev.fdn[1].read(), rev.fdn[2].read(), rev.fdn[3].read()]
+    )
+    let feedback = [fb[2] + fb[1], -fb[0] - fb[3], fb[0] - fb[3], fb[1] - fb[2]]
+    let v = [0.0f32; 4]
+    for i in 0u64..4 {
+        let first = rev.allpass1[i].allpass(tap * rev.late_gain + feedback[i], rev.diffusion)
+        v[i] = rev.allpass2[i].allpass(first, -0.9f32 * rev.diffusion)
+        rev.fdn[i].write(v[i])
+    }
+    for c in 0..channels {
+        if channels == 6 && c == 4 {
+            let center_out = rev.center.update((v[2] - v[3]) * 0.5f32)
+            output[c] = output[c] + early[c] * rev.early_gain + center_out + input[c] * p.dry_gain
+        } else {
+            let v_idx = if c == 5 { 3u64 } else { c }
+            output[c] = early[c] * rev.early_gain + v[v_idx] + input[c] * p.dry_gain
+        }
+    }
+    if channels == 1 {
+        output[0] = output[0] + v[1]
+    }
+}

@@ -495,7 +495,7 @@ pub enum ControlFlow {
     InstructionDispatch
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct FmaFeatures {
     pub float16: bool
     pub float32: bool

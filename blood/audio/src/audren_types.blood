@@ -1,0 +1,1037 @@
+namespace audio
+
+// HOS AudioRenderer (`audren:u`) wire record definitions, constants,
+// discriminants, serializers, and `ServerVoice` state.
+//
+// Wire sizes match `runtime/audren.h`:
+// - Parameter: 0x34 (52)
+// - UpdateHeader: 0x40 (64)
+// - PoolIn: 0x20 (32), PoolOut: 0x10 (16)
+// - ChannelIn: 0x70 (112)
+// - Biquad: 0x0c (12), BiquadFloat: 0x18 (24)
+// - WaveBuffer: 0x38 (56)
+// - VoiceIn: 0x170 (368), VoiceInRev15: 0x188 (392), VoiceOut: 0x10 (16)
+// - MixIn: 0x930 (2352)
+// - SinkIn: 0x140 (320), SinkOut: 0x20 (32)
+// - EffectIn: 0xc0 (192)
+
+pub const MIX_BUSES: u64 = 24
+pub const VOICE_CHANNELS: u64 = 6
+pub const WAVE_BUFFERS: u64 = 4
+pub const BIQUADS: u64 = 2
+pub const MAX_FRAME: u64 = 1024
+
+pub const PARAMETER_BYTES: u64 = 0x34
+pub const UPDATE_HEADER_BYTES: u64 = 0x40
+pub const POOL_IN_BYTES: u64 = 0x20
+pub const POOL_OUT_BYTES: u64 = 0x10
+pub const CHANNEL_IN_BYTES: u64 = 0x70
+pub const VOICE_IN_BYTES: u64 = 0x170
+pub const VOICE_IN_REV15_BYTES: u64 = 0x188
+pub const VOICE_OUT_BYTES: u64 = 0x10
+pub const MIX_IN_BYTES: u64 = 0x930
+pub const SINK_IN_BYTES: u64 = 0x140
+pub const SINK_OUT_BYTES: u64 = 0x20
+pub const EFFECT_IN_BYTES: u64 = 0xc0
+
+pub const REV_TAG: u32 = 0x3056_4552
+pub const WORK_BUFFER_BYTES: u32 = 0x1_0000
+pub const BEHAVIOR_OUT_BYTES: u32 = 0xb0
+pub const RENDER_INFO_OUT_BYTES: u32 = 0x10
+
+@overflow(wrap)
+pub fn revision(n: u32) -> u32 {
+    REV_TAG + (n << 24)
+}
+
+pub fn revision_number(rev: u32) -> u32 {
+    let byte = rev >> 24
+    if byte >= 48u32 {
+        byte - 48u32
+    } else {
+        0u32
+    }
+}
+
+// ============================================================================
+// Discriminant enums
+// ============================================================================
+
+@derive(Copy, Eq, Hash, Show)
+pub enum PlayState {
+    Started
+    Stopped
+    Paused
+}
+
+pub fn PlayState.to_wire(s: PlayState) -> u8 {
+    match s {
+        .Started => 0u8
+        .Stopped => 1u8
+        .Paused => 2u8
+    }
+}
+
+pub fn PlayState.from_wire(v: u8) -> Option<PlayState> {
+    match v {
+        0u8 => .Some(.Started)
+        1u8 => .Some(.Stopped)
+        2u8 => .Some(.Paused)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SampleFormat {
+    Invalid
+    Pcm8
+    Pcm16
+    Pcm24
+    Pcm32
+    PcmF32
+    Adpcm
+}
+
+pub fn SampleFormat.to_wire(f: SampleFormat) -> u8 {
+    match f {
+        .Invalid => 0u8
+        .Pcm8 => 1u8
+        .Pcm16 => 2u8
+        .Pcm24 => 3u8
+        .Pcm32 => 4u8
+        .PcmF32 => 5u8
+        .Adpcm => 6u8
+    }
+}
+
+pub fn SampleFormat.from_wire(v: u8) -> Option<SampleFormat> {
+    match v {
+        0u8 => .Some(.Invalid)
+        1u8 => .Some(.Pcm8)
+        2u8 => .Some(.Pcm16)
+        3u8 => .Some(.Pcm24)
+        4u8 => .Some(.Pcm32)
+        5u8 => .Some(.PcmF32)
+        6u8 => .Some(.Adpcm)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SinkKind {
+    Invalid
+    Device
+    Circular
+}
+
+pub fn SinkKind.to_wire(k: SinkKind) -> u8 {
+    match k {
+        .Invalid => 0u8
+        .Device => 1u8
+        .Circular => 2u8
+    }
+}
+
+pub fn SinkKind.from_wire(v: u8) -> Option<SinkKind> {
+    match v {
+        0u8 => .Some(.Invalid)
+        1u8 => .Some(.Device)
+        2u8 => .Some(.Circular)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum EffectKind {
+    None
+    BufferMix
+    Aux
+    Delay
+    Reverb
+    Reverb3d
+    Biquad
+    Limiter
+    Capture
+    Compressor
+}
+
+pub fn EffectKind.to_wire(k: EffectKind) -> u8 {
+    match k {
+        .None => 0u8
+        .BufferMix => 1u8
+        .Aux => 2u8
+        .Delay => 3u8
+        .Reverb => 4u8
+        .Reverb3d => 5u8
+        .Biquad => 6u8
+        .Limiter => 7u8
+        .Capture => 8u8
+        .Compressor => 9u8
+    }
+}
+
+pub fn EffectKind.from_wire(v: u8) -> Option<EffectKind> {
+    match v {
+        0u8 => .Some(.None)
+        1u8 => .Some(.BufferMix)
+        2u8 => .Some(.Aux)
+        3u8 => .Some(.Delay)
+        4u8 => .Some(.Reverb)
+        5u8 => .Some(.Reverb3d)
+        6u8 => .Some(.Biquad)
+        7u8 => .Some(.Limiter)
+        8u8 => .Some(.Capture)
+        9u8 => .Some(.Compressor)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum PoolState {
+    Invalid
+    New
+    RequestDetach
+    Detached
+    RequestAttach
+    Attached
+    Released
+}
+
+pub fn PoolState.to_wire(s: PoolState) -> u32 {
+    match s {
+        .Invalid => 0u32
+        .New => 1u32
+        .RequestDetach => 2u32
+        .Detached => 3u32
+        .RequestAttach => 4u32
+        .Attached => 5u32
+        .Released => 6u32
+    }
+}
+
+pub fn PoolState.from_wire(v: u32) -> Option<PoolState> {
+    match v {
+        0u32 => .Some(.Invalid)
+        1u32 => .Some(.New)
+        2u32 => .Some(.RequestDetach)
+        3u32 => .Some(.Detached)
+        4u32 => .Some(.RequestAttach)
+        5u32 => .Some(.Attached)
+        6u32 => .Some(.Released)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum VoiceRun {
+    Stopped
+    Started
+    Paused
+    Stopping
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RendererPhase {
+    Stopped
+    Started
+}
+
+// ============================================================================
+// Parameter, UpdateHeader, PoolIn, PoolOut
+// ============================================================================
+
+/// `AudioRendererParameterInternal` (0x34 bytes).
+@derive(Copy, Eq, Hash, Show)
+pub struct Parameter {
+    pub sample_rate: i32 = 48000
+    pub sample_count: i32 = 240
+    pub mix_buffer_count: i32 = 24
+    pub submix_count: i32 = 0
+    pub voice_count: i32 = 1
+    pub sink_count: i32 = 1
+    pub effect_count: i32 = 0
+    pub performance_frame_count: i32 = 0
+    pub voice_drop_enabled: u8 = 0
+    pub unknown: u8 = 0
+    pub rendering_device: u8 = 0
+    pub execution_mode: u8 = 0
+    pub splitter_count: i32 = 0
+    pub splitter_destination_count: i32 = 0
+    pub external_context_size: u32 = 0
+    pub revision: u32 = 0
+}
+
+pub fn Parameter.from_wire(bytes: [u8]) -> Parameter fails { Error } {
+    if bytes.len() < PARAMETER_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    Parameter {
+        sample_rate: i32_at(bytes, 0)?,
+        sample_count: i32_at(bytes, 4)?,
+        mix_buffer_count: i32_at(bytes, 8)?,
+        submix_count: i32_at(bytes, 12)?,
+        voice_count: i32_at(bytes, 16)?,
+        sink_count: i32_at(bytes, 20)?,
+        effect_count: i32_at(bytes, 24)?,
+        performance_frame_count: i32_at(bytes, 28)?,
+        voice_drop_enabled: bytes[32],
+        unknown: bytes[33],
+        rendering_device: bytes[34],
+        execution_mode: bytes[35],
+        splitter_count: i32_at(bytes, 36)?,
+        splitter_destination_count: i32_at(bytes, 40)?,
+        external_context_size: u32_at(bytes, 44)?,
+        revision: u32_at(bytes, 48)?
+    }
+}
+
+/// `UpdateDataHeader` (0x40 bytes).
+@derive(Copy, Eq, Hash, Show)
+pub struct UpdateHeader {
+    pub revision: u32 = 0
+    pub behavior: u32 = 0
+    pub memory_pools: u32 = 0
+    pub voices: u32 = 0
+    pub voice_resources: u32 = 0
+    pub effects: u32 = 0
+    pub mixes: u32 = 0
+    pub sinks: u32 = 0
+    pub performance: u32 = 0
+    pub splitters: u32 = 0
+    pub render_info: u32 = 0
+    pub reserved: [u32; 4] = [0u32; 4]
+    pub total: u32 = 0
+}
+
+pub fn UpdateHeader.from_wire(bytes: [u8]) -> UpdateHeader fails { Error } {
+    if bytes.len() < UPDATE_HEADER_BYTES {
+        fail .Rejected { reason: "update input too small" }
+    }
+    UpdateHeader {
+        revision: u32_at(bytes, 0)?,
+        behavior: u32_at(bytes, 4)?,
+        memory_pools: u32_at(bytes, 8)?,
+        voices: u32_at(bytes, 12)?,
+        voice_resources: u32_at(bytes, 16)?,
+        effects: u32_at(bytes, 20)?,
+        mixes: u32_at(bytes, 24)?,
+        sinks: u32_at(bytes, 28)?,
+        performance: u32_at(bytes, 32)?,
+        splitters: u32_at(bytes, 36)?,
+        render_info: u32_at(bytes, 40)?,
+        reserved: [
+            u32_at(bytes, 44)?,
+            u32_at(bytes, 48)?,
+            u32_at(bytes, 52)?,
+            u32_at(bytes, 56)?
+        ],
+        total: u32_at(bytes, 60)?
+    }
+}
+
+pub fn UpdateHeader.to_wire(h: UpdateHeader, mut out: [u8]) fails { Error } {
+    if out.len() < UPDATE_HEADER_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    put_u32_le(mut out, 0, h.revision)?
+    put_u32_le(mut out, 4, h.behavior)?
+    put_u32_le(mut out, 8, h.memory_pools)?
+    put_u32_le(mut out, 12, h.voices)?
+    put_u32_le(mut out, 16, h.voice_resources)?
+    put_u32_le(mut out, 20, h.effects)?
+    put_u32_le(mut out, 24, h.mixes)?
+    put_u32_le(mut out, 28, h.sinks)?
+    put_u32_le(mut out, 32, h.performance)?
+    put_u32_le(mut out, 36, h.splitters)?
+    put_u32_le(mut out, 40, h.render_info)?
+    for i in 0u64..4 {
+        put_u32_le(mut out, 44 + i * 4, h.reserved[i])?
+    }
+    put_u32_le(mut out, 60, h.total)?
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct PoolIn {
+    pub address: u64 = 0
+    pub size: u64 = 0
+    pub state: u32 = 0
+}
+
+pub fn PoolIn.from_wire(bytes: [u8]) -> PoolIn fails { Error } {
+    if bytes.len() < POOL_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    PoolIn {
+        address: u64_at(bytes, 0)?,
+        size: u64_at(bytes, 8)?,
+        state: u32_at(bytes, 16)?
+    }
+}
+
+pub fn PoolIn.to_wire(p: PoolIn, mut out: [u8]) fails { Error } {
+    if out.len() < POOL_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    put_u64_le(mut out, 0, p.address)?
+    put_u64_le(mut out, 8, p.size)?
+    put_u32_le(mut out, 16, p.state)?
+    put_u32_le(mut out, 20, 0)?
+    put_u32_le(mut out, 24, 0)?
+    put_u32_le(mut out, 28, 0)?
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct PoolOut {
+    pub state: u32 = 0
+}
+
+pub fn PoolOut.to_wire(p: PoolOut, mut out: [u8]) fails { Error } {
+    if out.len() < POOL_OUT_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    put_u32_le(mut out, 0, p.state)?
+    put_u32_le(mut out, 4, 0)?
+    put_u32_le(mut out, 8, 0)?
+    put_u32_le(mut out, 12, 0)?
+}
+
+// ============================================================================
+// ChannelIn, Biquad, BiquadFloat, WaveBuffer, VoiceIn, VoiceOut
+// ============================================================================
+
+/// Voice channel resource (0x70 bytes).
+@derive(Copy)
+pub struct ChannelIn {
+    pub id: u32 = 0
+    pub mix: [f32; 24] = [0.0f32; 24]
+    pub in_use: u8 = 0
+}
+
+pub fn ChannelIn.from_wire(bytes: [u8]) -> ChannelIn fails { Error } {
+    if bytes.len() < CHANNEL_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    let mix = [0.0f32; 24]
+    for i in 0u64..24 {
+        mix[i] = f32_at(bytes, 4 + i * 4)?
+    }
+    ChannelIn {
+        id: u32_at(bytes, 0)?,
+        mix,
+        in_use: bytes[100]
+    }
+}
+
+pub fn ChannelIn.to_wire(c: ChannelIn, mut out: [u8]) fails { Error } {
+    if out.len() < CHANNEL_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    put_u32_le(mut out, 0, c.id)?
+    for i in 0u64..24 {
+        put_f32_le(mut out, 4 + i * 4, c.mix[i])?
+    }
+    out[100] = c.in_use
+    for i in 101u64..112 {
+        out[i] = 0u8
+    }
+}
+
+/// Q14 biquad used by REV14 and earlier (12 bytes).
+@derive(Copy, Eq, Hash)
+pub struct Biquad {
+    pub enable: u8 = 0
+    pub numerator: [i16; 3] = [0i16; 3]
+    pub denominator: [i16; 2] = [0i16; 2]
+}
+
+pub fn Biquad.from_wire(bytes: [u8], at: u64) -> Biquad fails { Error } {
+    Biquad {
+        enable: u8_at(bytes, at)?,
+        numerator: [
+            i16_at(bytes, at + 2)?,
+            i16_at(bytes, at + 4)?,
+            i16_at(bytes, at + 6)?
+        ],
+        denominator: [
+            i16_at(bytes, at + 8)?,
+            i16_at(bytes, at + 10)?
+        ]
+    }
+}
+
+pub fn Biquad.to_wire(b: Biquad, mut out: [u8], at: u64) fails { Error } {
+    out[at] = b.enable
+    out[at + 1] = 0u8
+    put_i16_le(mut out, at + 2, b.numerator[0])?
+    put_i16_le(mut out, at + 4, b.numerator[1])?
+    put_i16_le(mut out, at + 6, b.numerator[2])?
+    put_i16_le(mut out, at + 8, b.denominator[0])?
+    put_i16_le(mut out, at + 10, b.denominator[1])?
+}
+
+/// Float biquad used by REV15 (24 bytes).
+@derive(Copy)
+pub struct BiquadFloat {
+    pub enable: u8 = 0
+    pub numerator: [f32; 3] = [0.0f32; 3]
+    pub denominator: [f32; 2] = [0.0f32; 2]
+}
+
+pub fn BiquadFloat.from_wire(bytes: [u8], at: u64) -> BiquadFloat fails { Error } {
+    BiquadFloat {
+        enable: u8_at(bytes, at)?,
+        numerator: [
+            f32_at(bytes, at + 4)?,
+            f32_at(bytes, at + 8)?,
+            f32_at(bytes, at + 12)?
+        ],
+        denominator: [
+            f32_at(bytes, at + 16)?,
+            f32_at(bytes, at + 20)?
+        ]
+    }
+}
+
+pub fn BiquadFloat.to_wire(b: BiquadFloat, mut out: [u8], at: u64) fails { Error } {
+    out[at] = b.enable
+    out[at + 1] = 0u8
+    out[at + 2] = 0u8
+    out[at + 3] = 0u8
+    put_f32_le(mut out, at + 4, b.numerator[0])?
+    put_f32_le(mut out, at + 8, b.numerator[1])?
+    put_f32_le(mut out, at + 12, b.numerator[2])?
+    put_f32_le(mut out, at + 16, b.denominator[0])?
+    put_f32_le(mut out, at + 20, b.denominator[1])?
+}
+
+/// One queued wave buffer (0x38 = 56 bytes).
+@derive(Copy, Eq, Hash, Show)
+pub struct WaveBuffer {
+    pub address: u64 = 0
+    pub size: u64 = 0
+    pub start: i32 = 0
+    pub end: i32 = 0
+    pub looped: u8 = 0
+    pub end_of_stream: u8 = 0
+    pub sent: u8 = 0
+    pub loop_count: i32 = 0
+    pub context_address: u64 = 0
+    pub context_size: u64 = 0
+    pub loop_start: i32 = 0
+    pub loop_end: i32 = 0
+}
+
+pub fn WaveBuffer.is_empty(w: WaveBuffer) -> bool {
+    w.address == 0 || w.size == 0 || w.end <= w.start
+}
+
+pub fn WaveBuffer.from_wire(bytes: [u8], at: u64) -> WaveBuffer fails { Error } {
+    WaveBuffer {
+        address: u64_at(bytes, at)?,
+        size: u64_at(bytes, at + 8)?,
+        start: i32_at(bytes, at + 16)?,
+        end: i32_at(bytes, at + 20)?,
+        looped: u8_at(bytes, at + 24)?,
+        end_of_stream: u8_at(bytes, at + 25)?,
+        sent: u8_at(bytes, at + 26)?,
+        loop_count: i32_at(bytes, at + 28)?,
+        context_address: u64_at(bytes, at + 32)?,
+        context_size: u64_at(bytes, at + 40)?,
+        loop_start: i32_at(bytes, at + 48)?,
+        loop_end: i32_at(bytes, at + 52)?
+    }
+}
+
+pub fn WaveBuffer.to_wire(w: WaveBuffer, mut out: [u8], at: u64) fails { Error } {
+    put_u64_le(mut out, at, w.address)?
+    put_u64_le(mut out, at + 8, w.size)?
+    put_i32_le(mut out, at + 16, w.start)?
+    put_i32_le(mut out, at + 20, w.end)?
+    out[at + 24] = w.looped
+    out[at + 25] = w.end_of_stream
+    out[at + 26] = w.sent
+    out[at + 27] = 0u8
+    put_i32_le(mut out, at + 28, w.loop_count)?
+    put_u64_le(mut out, at + 32, w.context_address)?
+    put_u64_le(mut out, at + 40, w.context_size)?
+    put_i32_le(mut out, at + 48, w.loop_start)?
+    put_i32_le(mut out, at + 52, w.loop_end)?
+}
+
+/// Voice input record (0x170 bytes for REV<=14; REV15 is 0x188 bytes).
+@derive(Copy)
+pub struct VoiceIn {
+    pub id: u32 = 0
+    pub node_id: u32 = 0
+    pub is_new: u8 = 0
+    pub in_use: u8 = 0
+    pub play_state: u8 = 0
+    pub sample_format: u8 = 0
+    pub sample_rate: u32 = 0
+    pub priority: i32 = 0
+    pub sort_order: i32 = 0
+    pub channel_count: u32 = 0
+    pub pitch: f32 = 0.0f32
+    pub volume: f32 = 0.0f32
+    pub biquads: [Biquad; 2] = [Biquad {}; 2]
+    pub wave_buffer_count: u32 = 0
+    pub wave_buffer_index: u16 = 0
+    pub extra_address: u64 = 0
+    pub extra_size: u64 = 0
+    pub mix_id: i32 = 0
+    pub splitter_id: u32 = 0
+    pub wave_buffers: [WaveBuffer; 4] = [WaveBuffer {}; 4]
+    pub channel_ids: [i32; 6] = [0i32; 6]
+    pub clear_voice_drop: u8 = 0
+    pub flush_wave_buffer_count: u8 = 0
+    pub flags: u8 = 0
+    pub src_quality: u8 = 0
+}
+
+pub fn voice_in_from_wire(
+    bytes: [u8],
+    float_voices: bool
+) -> (VoiceIn, [BiquadFloat; 2]) fails { Error } {
+    let need = if float_voices { VOICE_IN_REV15_BYTES } else { VOICE_IN_BYTES }
+    if bytes.len() < need {
+        fail .Rejected { reason: "voice section size" }
+    }
+    let tail_off: u64 = if float_voices { 0x54 } else { 0x3c }
+    let q14_biquads = [Biquad {}; 2]
+    let flt_biquads = [BiquadFloat {}; 2]
+    if float_voices {
+        flt_biquads[0] = BiquadFloat.from_wire(bytes, 0x24)?
+        flt_biquads[1] = BiquadFloat.from_wire(bytes, 0x3c)?
+        for i in 0u64..2 {
+            let bq = flt_biquads[i]
+            if bq.enable == 0 {
+                continue
+            }
+            if !bq.numerator[0].is_finite() || !bq.numerator[1].is_finite() || !bq.numerator[2].is_finite() {
+                fail .Rejected { reason: "voice biquad numerator" }
+            }
+            if !bq.denominator[0].is_finite() || !bq.denominator[1].is_finite() {
+                fail .Rejected { reason: "voice biquad denominator" }
+            }
+        }
+    } else {
+        q14_biquads[0] = Biquad.from_wire(bytes, 0x24)?
+        q14_biquads[1] = Biquad.from_wire(bytes, 0x30)?
+    }
+    // Tail starts at offset 0x3c in VoiceIn (0x54 in VoiceInRev15):
+    // +0x00: wave_buffer_count (u32)
+    // +0x04: wave_buffer_index (u16), pad0 (u16)
+    // +0x08: pad1 (u32) -- wait: let's match exact C struct alignment!
+    // In VoiceIn:
+    // 0x00 id(4), 0x04 node_id(4), 0x08 is_new(1), 0x09 in_use(1), 0x0a play_state(1), 0x0b sample_format(1)
+    // 0x0c sample_rate(4), 0x10 priority(4), 0x14 sort_order(4), 0x18 channel_count(4)
+    // 0x1c pitch(4), 0x20 volume(4)
+    // 0x24 biquads: 2*12 = 0x18 -> ends at 0x3c (REV15: 2*24 = 0x30 -> ends at 0x54)
+    // tail+0x00: wave_buffer_count (4)
+    // tail+0x04: wave_buffer_index (2), pad0 (2)
+    // tail+0x08: pad1 (4), (4 bytes padding for u64? Wait: 0x3c + 0x0c = 0x48, which IS 8-byte aligned!)
+    // tail+0x0c: extra_address (8) -> 0x48..0x50
+    // tail+0x14: extra_size (8) -> 0x50..0x58
+    // tail+0x1c: mix_id (4) -> 0x58..0x5c
+    // tail+0x20: splitter_id (4) -> 0x5c..0x60
+    // tail+0x24: wave_buffers[4] (4*0x38 = 0xe0) -> 0x60..0x140
+    // tail+0x104: channel_ids[6] (6*4 = 0x18) -> 0x140..0x158
+    // tail+0x11c: clear_voice_drop(1), flush_wave_buffer_count(1), pad2(2), flags(1), pad3(1), src_quality(1), pad4(17) -> 0x158..0x170
+    let wbs = [WaveBuffer {}; 4]
+    for i in 0u64..4 {
+        wbs[i] = WaveBuffer.from_wire(bytes, tail_off + 0x24 + i * 0x38)?
+    }
+    let ch_ids = [0i32; 6]
+    for i in 0u64..6 {
+        ch_ids[i] = i32_at(bytes, tail_off + 0x104 + i * 4)?
+    }
+    let v = VoiceIn {
+        id: u32_at(bytes, 0x00)?,
+        node_id: u32_at(bytes, 0x04)?,
+        is_new: bytes[0x08],
+        in_use: bytes[0x09],
+        play_state: bytes[0x0a],
+        sample_format: bytes[0x0b],
+        sample_rate: u32_at(bytes, 0x0c)?,
+        priority: i32_at(bytes, 0x10)?,
+        sort_order: i32_at(bytes, 0x14)?,
+        channel_count: u32_at(bytes, 0x18)?,
+        pitch: f32_at(bytes, 0x1c)?,
+        volume: f32_at(bytes, 0x20)?,
+        biquads: q14_biquads,
+        wave_buffer_count: u32_at(bytes, tail_off + 0x00)?,
+        wave_buffer_index: u16_at(bytes, tail_off + 0x04)?,
+        extra_address: u64_at(bytes, tail_off + 0x0c)?,
+        extra_size: u64_at(bytes, tail_off + 0x14)?,
+        mix_id: i32_at(bytes, tail_off + 0x1c)?,
+        splitter_id: u32_at(bytes, tail_off + 0x20)?,
+        wave_buffers: wbs,
+        channel_ids: ch_ids,
+        clear_voice_drop: bytes[tail_off + 0x11c],
+        flush_wave_buffer_count: bytes[tail_off + 0x11d],
+        flags: bytes[tail_off + 0x120],
+        src_quality: bytes[tail_off + 0x122]
+    }
+    (v, flt_biquads)
+}
+
+pub fn voice_in_to_wire(
+    v: VoiceIn,
+    flt_biquads: [BiquadFloat; 2],
+    float_voices: bool,
+    mut out: [u8]
+) fails { Error } {
+    let need = if float_voices { VOICE_IN_REV15_BYTES } else { VOICE_IN_BYTES }
+    if out.len() < need {
+        fail .Rejected { reason: "voice section size" }
+    }
+    for i in 0..need {
+        out[i] = 0u8
+    }
+    put_u32_le(mut out, 0x00, v.id)?
+    put_u32_le(mut out, 0x04, v.node_id)?
+    out[0x08] = v.is_new
+    out[0x09] = v.in_use
+    out[0x0a] = v.play_state
+    out[0x0b] = v.sample_format
+    put_u32_le(mut out, 0x0c, v.sample_rate)?
+    put_i32_le(mut out, 0x10, v.priority)?
+    put_i32_le(mut out, 0x14, v.sort_order)?
+    put_u32_le(mut out, 0x18, v.channel_count)?
+    put_f32_le(mut out, 0x1c, v.pitch)?
+    put_f32_le(mut out, 0x20, v.volume)?
+    let tail_off: u64 = if float_voices { 0x54 } else { 0x3c }
+    if float_voices {
+        BiquadFloat.to_wire(flt_biquads[0], mut out, 0x24)?
+        BiquadFloat.to_wire(flt_biquads[1], mut out, 0x3c)?
+    } else {
+        Biquad.to_wire(v.biquads[0], mut out, 0x24)?
+        Biquad.to_wire(v.biquads[1], mut out, 0x30)?
+    }
+    put_u32_le(mut out, tail_off + 0x00, v.wave_buffer_count)?
+    put_u16_le(mut out, tail_off + 0x04, v.wave_buffer_index)?
+    put_u64_le(mut out, tail_off + 0x0c, v.extra_address)?
+    put_u64_le(mut out, tail_off + 0x14, v.extra_size)?
+    put_i32_le(mut out, tail_off + 0x1c, v.mix_id)?
+    put_u32_le(mut out, tail_off + 0x20, v.splitter_id)?
+    for i in 0u64..4 {
+        WaveBuffer.to_wire(v.wave_buffers[i], mut out, tail_off + 0x24 + i * 0x38)?
+    }
+    for i in 0u64..6 {
+        put_i32_le(mut out, tail_off + 0x104 + i * 4, v.channel_ids[i])?
+    }
+    out[tail_off + 0x11c] = v.clear_voice_drop
+    out[tail_off + 0x11d] = v.flush_wave_buffer_count
+    out[tail_off + 0x120] = v.flags
+    out[tail_off + 0x122] = v.src_quality
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct VoiceOut {
+    pub played_samples: u64 = 0
+    pub wave_buffers_consumed: u32 = 0
+    pub voice_drops: u32 = 0
+}
+
+pub fn VoiceOut.to_wire(v: VoiceOut, mut out: [u8]) fails { Error } {
+    if out.len() < VOICE_OUT_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    put_u64_le(mut out, 0, v.played_samples)?
+    put_u32_le(mut out, 8, v.wave_buffers_consumed)?
+    put_u32_le(mut out, 12, v.voice_drops)?
+}
+
+pub fn VoiceOut.from_wire(bytes: [u8]) -> VoiceOut fails { Error } {
+    if bytes.len() < VOICE_OUT_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    VoiceOut {
+        played_samples: u64_at(bytes, 0)?,
+        wave_buffers_consumed: u32_at(bytes, 8)?,
+        voice_drops: u32_at(bytes, 12)?
+    }
+}
+
+/// DSP view of one client voice.
+@derive(Copy)
+pub struct ServerVoice {
+    pub input: VoiceIn = VoiceIn {}
+    pub float_biquads: [BiquadFloat; 2] = [BiquadFloat {}; 2]
+    pub use_float_biquads: bool = false
+    pub buffers: [WaveBuffer; 4] = [WaveBuffer {}; 4]
+    pub valid: [bool; 4] = [false; 4]
+    pub pending: [bool; 4] = [false; 4]
+    pub state: VoiceRun = .Stopped
+    pub flush: u32 = 0
+    pub flush_from: u32 = 0
+    pub index: u32 = 0
+    pub offset: u64 = 0
+    pub fraction: f64 = 0.0f64
+    pub loops_done: i32 = 0
+    pub played: u64 = 0
+    pub consumed: u32 = 0
+    pub drops: u32 = 0
+    pub adpcm: AdpcmCursor = AdpcmCursor {}
+    pub biquad_state: [[[f32; 2]; 6]; 2] = [[[0.0f32; 2]; 6]; 2]
+}
+
+pub fn ServerVoice.reset(mut v: ServerVoice) {
+    v.valid = [false; 4]
+    v.pending = [false; 4]
+    v.state = .Stopped
+    v.flush = 0
+    v.flush_from = 0
+    v.index = 0
+    v.offset = 0
+    v.fraction = 0.0f64
+    v.loops_done = 0
+    v.played = 0
+    v.consumed = 0
+    v.adpcm = AdpcmCursor.initial()
+    v.biquad_state = [[[0.0f32; 2]; 6]; 2]
+}
+
+@overflow(wrap)
+pub fn ServerVoice.apply_input(mut v: ServerVoice, input: VoiceIn) fails { Error } {
+    if input.is_new != 0 {
+        v.reset()
+    }
+    v.input = input
+    v.use_float_biquads = false
+    if input.wave_buffer_index.to_u64() >= WAVE_BUFFERS {
+        fail .Rejected { reason: "wave buffer index" }
+    }
+    if input.is_new != 0 {
+        v.index = input.wave_buffer_index.to_u32()
+    }
+    if input.play_state == PlayState.Started.to_wire() {
+        v.state = .Started
+    } else if input.play_state == PlayState.Paused.to_wire() {
+        v.state = .Paused
+    } else if v.state != .Stopped {
+        v.state = .Stopping
+    }
+    for idx in 0u64..WAVE_BUFFERS {
+        let wave = input.wave_buffers[idx]
+        if wave.sent == 0 {
+            v.buffers[idx] = wave
+            v.pending[idx] = true
+        }
+    }
+    v.flush = v.flush + input.flush_wave_buffer_count.to_u32()
+    v.flush_from = input.wave_buffer_index.to_u32()
+    if input.clear_voice_drop != 0 {
+        v.drops = 0
+    }
+}
+
+// ============================================================================
+// MixIn, SinkIn, SinkOut, EffectIn
+// ============================================================================
+
+/// Mix input record (0x930 bytes).
+@derive(Copy)
+pub struct MixIn {
+    pub volume: f32 = 0.0f32
+    pub sample_rate: u32 = 0
+    pub buffer_count: i32 = 0
+    pub in_use: u8 = 0
+    pub dirty: u8 = 0
+    pub mix_id: i32 = 0
+    pub effect_count: u32 = 0
+    pub node_id: u32 = 0
+    pub mix: [[f32; 24]; 24] = [[0.0f32; 24]; 24]
+    pub dest_mix_id: i32 = 0
+    pub dest_splitter_id: u32 = 0
+}
+
+pub fn MixIn.from_wire(bytes: [u8]) -> MixIn fails { Error } {
+    if bytes.len() < MIX_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    let m = MixIn {
+        volume: f32_at(bytes, 0)?,
+        sample_rate: u32_at(bytes, 4)?,
+        buffer_count: i32_at(bytes, 8)?,
+        in_use: bytes[12],
+        dirty: bytes[13],
+        mix_id: i32_at(bytes, 16)?,
+        effect_count: u32_at(bytes, 20)?,
+        node_id: u32_at(bytes, 24)?,
+        mix: [[0.0f32; 24]; 24],
+        dest_mix_id: i32_at(bytes, 36 + 24 * 24 * 4)?,
+        dest_splitter_id: u32_at(bytes, 40 + 24 * 24 * 4)?
+    }
+    for row in 0u64..24 {
+        for col in 0u64..24 {
+            m.mix[row][col] = f32_at(bytes, 36 + (row * 24 + col) * 4)?
+        }
+    }
+    m
+}
+
+pub fn MixIn.to_wire(m: MixIn, mut out: [u8]) fails { Error } {
+    if out.len() < MIX_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0..MIX_IN_BYTES {
+        out[i] = 0u8
+    }
+    put_f32_le(mut out, 0, m.volume)?
+    put_u32_le(mut out, 4, m.sample_rate)?
+    put_i32_le(mut out, 8, m.buffer_count)?
+    out[12] = m.in_use
+    out[13] = m.dirty
+    put_i32_le(mut out, 16, m.mix_id)?
+    put_u32_le(mut out, 20, m.effect_count)?
+    put_u32_le(mut out, 24, m.node_id)?
+    for row in 0u64..24 {
+        for col in 0u64..24 {
+            put_f32_le(mut out, 36 + (row * 24 + col) * 4, m.mix[row][col])?
+        }
+    }
+    put_i32_le(mut out, 36 + 24 * 24 * 4, m.dest_mix_id)?
+    put_u32_le(mut out, 40 + 24 * 24 * 4, m.dest_splitter_id)?
+}
+
+/// Sink input record (0x140 bytes).
+@derive(Copy)
+pub struct SinkIn {
+    pub kind: u8 = 0
+    pub in_use: u8 = 0
+    pub node_id: u32 = 0
+    pub name: [u8; 256] = [0u8; 256]
+    pub input_count: u32 = 0
+    pub inputs: [i8; 6] = [0i8; 6]
+    pub downmix_enabled: u8 = 0
+    pub downmix: [f32; 4] = [0.0f32; 4]
+}
+
+pub fn SinkIn.from_wire(bytes: [u8]) -> SinkIn fails { Error } {
+    if bytes.len() < SINK_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    // 0x00 kind(1), 0x01 in_use(1), 0x02 pad0(2), 0x04 node_id(4), 0x08 pad1(24)
+    // 0x20 name(0x100) -> 0x120
+    // 0x120 input_count(4), 0x124 inputs(6), 0x12a pad2(1), 0x12b downmix_enabled(1)
+    // 0x12c..0x130: wait! In Rust `SinkIn`, `downmix: [f32; 4]` is 4-byte aligned right at 0x12c (0x12c % 4 == 0), size = 0x12c + 16 = 0x13c, struct align 8 -> 0x140!
+    let name = [0u8; 256]
+    for i in 0u64..256 {
+        name[i] = bytes[0x20 + i]
+    }
+    let inputs = [0i8; 6]
+    for i in 0u64..6 {
+        inputs[i] = i8_at(bytes, 0x124 + i)?
+    }
+    let downmix = [
+        f32_at(bytes, 0x12c)?,
+        f32_at(bytes, 0x130)?,
+        f32_at(bytes, 0x134)?,
+        f32_at(bytes, 0x138)?
+    ]
+    SinkIn {
+        kind: bytes[0],
+        in_use: bytes[1],
+        node_id: u32_at(bytes, 4)?,
+        name,
+        input_count: u32_at(bytes, 0x120)?,
+        inputs,
+        downmix_enabled: bytes[0x12b],
+        downmix
+    }
+}
+
+pub fn SinkIn.to_wire(s: SinkIn, mut out: [u8]) fails { Error } {
+    if out.len() < SINK_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0..SINK_IN_BYTES {
+        out[i] = 0u8
+    }
+    out[0] = s.kind
+    out[1] = s.in_use
+    put_u32_le(mut out, 4, s.node_id)?
+    for i in 0u64..256 {
+        out[0x20 + i] = s.name[i]
+    }
+    put_u32_le(mut out, 0x120, s.input_count)?
+    for i in 0u64..6 {
+        let v = s.inputs[i].to_i32()
+        out[0x124 + i] = (if v < 0 { v + 256 } else { v }).to_u8()
+    }
+    out[0x12b] = s.downmix_enabled
+    for i in 0u64..4 {
+        put_f32_le(mut out, 0x12c + i * 4, s.downmix[i])?
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct SinkOut {
+    pub last_written_offset: u32 = 0
+}
+
+pub fn SinkOut.to_wire(s: SinkOut, mut out: [u8]) fails { Error } {
+    if out.len() < SINK_OUT_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0..SINK_OUT_BYTES {
+        out[i] = 0u8
+    }
+    put_u32_le(mut out, 0, s.last_written_offset)?
+}
+
+/// Effect header plus 0xa0 type-specific bytes (0xc0 bytes total).
+@derive(Copy, Eq)
+pub struct EffectIn {
+    pub kind: u8 = 0
+    pub is_new: u8 = 0
+    pub enabled: u8 = 0
+    pub mix_id: i32 = 0
+    pub buffer_address: u64 = 0
+    pub buffer_size: u64 = 0
+    pub order: i32 = 0
+    pub specific: [u8; 160] = [0u8; 160]
+}
+
+pub fn EffectIn.from_wire(bytes: [u8]) -> EffectIn fails { Error } {
+    if bytes.len() < EFFECT_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    // 0x00 kind(1), 0x01 is_new(1), 0x02 enabled(1), 0x03 pad0(1), 0x04 mix_id(4)
+    // 0x08 buffer_address(8), 0x10 buffer_size(8), 0x18 order(4), 0x1c pad1(4)
+    // 0x20 specific(0xa0)
+    let spec = [0u8; 160]
+    for i in 0u64..160 {
+        spec[i] = bytes[0x20 + i]
+    }
+    EffectIn {
+        kind: bytes[0],
+        is_new: bytes[1],
+        enabled: bytes[2],
+        mix_id: i32_at(bytes, 4)?,
+        buffer_address: u64_at(bytes, 8)?,
+        buffer_size: u64_at(bytes, 16)?,
+        order: i32_at(bytes, 24)?,
+        specific: spec
+    }
+}
+
+pub fn EffectIn.to_wire(e: EffectIn, mut out: [u8]) fails { Error } {
+    if out.len() < EFFECT_IN_BYTES {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0..EFFECT_IN_BYTES {
+        out[i] = 0u8
+    }
+    out[0] = e.kind
+    out[1] = e.is_new
+    out[2] = e.enabled
+    put_i32_le(mut out, 4, e.mix_id)?
+    put_u64_le(mut out, 8, e.buffer_address)?
+    put_u64_le(mut out, 16, e.buffer_size)?
+    put_i32_le(mut out, 24, e.order)?
+    for i in 0u64..160 {
+        out[0x20 + i] = e.specific[i]
+    }
+}

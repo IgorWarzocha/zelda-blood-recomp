@@ -1,0 +1,1230 @@
+namespace audio
+
+// Audio mixer: splitter routing, mix-table parsing (`0xCAFEBABE`), effect
+// ordering, voice mixing (calling `audio_dsp` directly with zero heap
+// allocations on the inner sample-mix loop), submix topological fold & cycle
+// detection, circular PCM16 sink, stereo/5.1 downmix, and `Mixer`.
+
+pub const SPLITTER_UNUSED: u32 = 0xffff_ffff
+const SPLITTER_HEAD_MAGIC: u32 = 0x4844_4e53
+const SPLITTER_INFO_MAGIC: u32 = 0x4944_4e53
+const SPLITTER_DEST_MAGIC: u32 = 0x4444_4e53
+const MIX_DIRTY_MAGIC: u32 = 0xcafe_babe
+
+// ============================================================================
+// Splitter routing & mix parsing
+// ============================================================================
+
+pub struct SplitInfo {
+    pub ids: Vec<i32>
+}
+
+pub fn SplitInfo.empty() -> SplitInfo {
+    SplitInfo { ids: [] }
+}
+
+@derive(Copy)
+pub struct SplitDest {
+    pub volume: [f32; 24]
+    pub destination: i32
+    pub used: bool
+    pub biquads: [BiquadFloat; 2]
+    pub state: [[f32; 2]; 2]
+}
+
+pub fn SplitDest.empty() -> SplitDest {
+    SplitDest {
+        volume: [0.0f32; 24],
+        destination: 0i32,
+        used: false,
+        biquads: [BiquadFloat {}; 2],
+        state: [[0.0f32; 2]; 2]
+    }
+}
+
+/// Applies optional splitter destination biquads into `out` (`frames` samples).
+/// Returns true when `out` was populated (otherwise caller reads `input` directly).
+pub fn split_dest_filter(
+    mut dest: SplitDest,
+    input: [f32],
+    frames: u64,
+    mut out: [f32]
+) -> bool {
+    if dest.biquads[0].enable == 0 && dest.biquads[1].enable == 0 {
+        return false
+    }
+    let n = std.num.min(frames, std.num.min(input.len(), out.len()))
+    for i in 0..n {
+        out[i] = input[i]
+    }
+    for idx in 0u64..BIQUADS {
+        if dest.biquads[idx].enable == 0 {
+            continue
+        }
+        let bq = dest.biquads[idx]
+        biquad_apply_in_place(
+            mut dest.state[idx],
+            biquad_coefficients(bq.numerator, bq.denominator),
+            mut out[0..n]
+        )
+    }
+    true
+}
+
+priv fn splitter_biquad_at(rev: u32, record: [u8], filter: u64) -> BiquadFloat fails { Error } {
+    let bq = BiquadFloat {}
+    if rev >= 15 {
+        let at = 0x6c + filter * 0x18
+        bq.enable = record[at]
+        for i in 0u64..3 {
+            bq.numerator[i] = f32_at(record, at + 4 + i * 4)?
+        }
+        for i in 0u64..2 {
+            bq.denominator[i] = f32_at(record, at + 16 + i * 4)?
+        }
+    } else if rev >= 12 {
+        let at = 0x6c + filter * 12
+        bq.enable = record[at]
+        for i in 0u64..3 {
+            bq.numerator[i] = i16_at(record, at + 2 + i * 2)?.to_f32() / 16384.0f32
+        }
+        for i in 0u64..2 {
+            bq.denominator[i] = i16_at(record, at + 8 + i * 2)?.to_f32() / 16384.0f32
+        }
+    }
+    if bq.enable != 0 {
+        if !bq.numerator[0].is_finite()
+            || !bq.numerator[1].is_finite()
+            || !bq.numerator[2].is_finite()
+            || !bq.denominator[0].is_finite()
+            || !bq.denominator[1].is_finite()
+        {
+            fail .Rejected { reason: "audio splitter nonfinite coefficient" }
+        }
+    }
+    bq
+}
+
+priv fn parse_splitter_dest(rev: u32, record: [u8], mut dests: [SplitDest]) fails { Error } {
+    if u32_at(record, 0)? != SPLITTER_DEST_MAGIC {
+        fail .Rejected { reason: "audio splitter destination (SNDD)" }
+    }
+    let id = u32_at(record, 4)?.to_u64()
+    if id >= dests.len() {
+        fail .Rejected { reason: "audio splitter destination (SNDD)" }
+    }
+    let vol = [0.0f32; 24]
+    for i in 0u64..24 {
+        vol[i] = f32_at(record, 8 + i * 4)?
+    }
+    let destination = i32_at(record, 0x68)?
+    let used_at: u64 = if rev >= 15 {
+        0x9c
+    } else if rev >= 12 {
+        0x84
+    } else {
+        0x6c
+    }
+    let used = record[used_at] != 0
+    dests[id].volume = vol
+    dests[id].destination = destination
+    dests[id].used = used
+    for f in 0u64..BIQUADS {
+        let bq = splitter_biquad_at(rev, record, f)?
+        if bq.enable == 0 || dests[id].biquads[f].enable == 0 || !dests[id].used {
+            dests[id].state[f] = [0.0f32; 2]
+        }
+        dests[id].biquads[f] = bq
+    }
+}
+
+@overflow(wrap)
+pub fn update_splitters(
+    revision: u32,
+    bytes: [u8],
+    mut splits: [SplitInfo],
+    mut dests: [SplitDest]
+) fails { Error } {
+    if bytes.is_empty() {
+        return
+    }
+    if bytes.len() < 0x20 {
+        fail .Rejected { reason: "audio splitter section header" }
+    }
+    if u32_at(bytes, 0)? != SPLITTER_HEAD_MAGIC {
+        fail .Rejected { reason: "audio splitter header magic (SNDH)" }
+    }
+    let infos = u32_at(bytes, 4)?.to_u64()
+    let destinations = u32_at(bytes, 8)?.to_u64()
+    let at: u64 = 0x20
+    for _ in 0..infos {
+        if at + 16 > bytes.len() {
+            fail .Rejected { reason: "audio splitter info overruns section" }
+        }
+        let magic = u32_at(bytes, at)?
+        let id = u32_at(bytes, at + 4)?.to_u64()
+        let count = u32_at(bytes, at + 12)?.to_u64()
+        at += 16
+        if magic != SPLITTER_INFO_MAGIC
+            || id >= splits.len()
+            || count > dests.len()
+            || at + 4 * count > bytes.len()
+        {
+            fail .Rejected { reason: "audio splitter info (SNDI)" }
+        }
+        let ids = Vec.with_capacity<i32>(if count > 0 { count } else { 1u64 })
+        for idx in 0..count {
+            let dst = i32_at(bytes, at + 4 * idx)?
+            if dst < 0 || dst.to_u64() >= dests.len() {
+                fail .Rejected { reason: "audio splitter destination id" }
+            }
+            ids.push(dst)
+        }
+        splits[id].ids = ids
+        at += 4 * count + 12
+        if at > bytes.len() {
+            fail .Rejected { reason: "audio splitter info padding overruns section" }
+        }
+    }
+    let rev = (revision >> 24) - 48u32
+    let stride: u64 = if rev >= 15 {
+        0xa8
+    } else if rev >= 12 {
+        0x90
+    } else {
+        0x70
+    }
+    for _ in 0..destinations {
+        if at > bytes.len() || stride > bytes.len() - at {
+            fail .Rejected { reason: "audio splitter destination overruns section" }
+        }
+        let rec = bytes[at..(at + stride)]
+        at += stride
+        parse_splitter_dest(rev, rec, mut dests)?
+    }
+    if bytes.len() - at < 16 {
+        at = bytes.len()
+    }
+    if at != bytes.len() {
+        fail .Rejected { reason: "audio splitter section size" }
+    }
+}
+
+/// Parses either a full mix table or a dirty `0xCAFEBABE` delta mix table.
+pub fn update_mixes(bytes: [u8], mut mixes: [MixIn], mix_count: i32) fails { Error } {
+    if mix_count < 0 {
+        fail .Rejected { reason: "audio mix section size" }
+    }
+    let expected = mix_count.to_u64() * MIX_IN_BYTES
+    if bytes.len() == expected {
+        for idx in 0..mix_count.to_u64() {
+            if idx < mixes.len() {
+                let start = idx * MIX_IN_BYTES
+                mixes[idx] = MixIn.from_wire(bytes[start..(start + MIX_IN_BYTES)])?
+            }
+        }
+        return
+    }
+    if bytes.len() >= 0x20 && ((bytes.len() - 0x20) % MIX_IN_BYTES) == 0 {
+        if u32_at(bytes, 0)? != MIX_DIRTY_MAGIC {
+            fail .Rejected { reason: "audio dirty mix header" }
+        }
+        let count = u32_at(bytes, 4)?.to_u64()
+        if count * MIX_IN_BYTES != bytes.len() - 0x20 {
+            fail .Rejected { reason: "audio dirty mix header" }
+        }
+        for idx in 0..count {
+            let start = 0x20 + idx * MIX_IN_BYTES
+            let mix = MixIn.from_wire(bytes[start..(start + MIX_IN_BYTES)])?
+            if mix.mix_id < 0 || mix.mix_id >= mix_count || mix.mix_id.to_u64() >= mixes.len() {
+                fail .Rejected { reason: "audio mix id" }
+            }
+            mixes[mix.mix_id.to_u64()] = mix
+        }
+        return
+    }
+    fail .Rejected { reason: "audio mix section size" }
+}
+
+// ============================================================================
+// Effect order (sorted by mix_id, order, slot index)
+// ============================================================================
+
+@derive(Copy, Eq)
+priv struct EffectOrderEntry {
+    mix_id: i32
+    order: i32
+    index: u64
+}
+
+pub struct EffectOrder {
+    priv entries: Vec<EffectOrderEntry>
+}
+
+pub fn EffectOrder.build(effects: [EffectIn], slot_count: u64) -> EffectOrder {
+    let entries: Vec<EffectOrderEntry> = []
+    let n = std.num.min(effects.len(), slot_count)
+    for i in 0..n {
+        if effects[i].kind == 0 {
+            continue
+        }
+        entries.push(EffectOrderEntry {
+            mix_id: effects[i].mix_id,
+            order: effects[i].order,
+            index: i
+        })
+    }
+    entries.sort_by { a, b =>
+        if a.mix_id < b.mix_id {
+            Ordering.Less
+        } else if a.mix_id > b.mix_id {
+            Ordering.Greater
+        } else if a.order < b.order {
+            Ordering.Less
+        } else if a.order > b.order {
+            Ordering.Greater
+        } else if a.index < b.index {
+            Ordering.Less
+        } else if a.index > b.index {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    EffectOrder { entries }
+}
+
+priv fn apply_mix_effects(
+    mut buf: [f32],
+    frame: u64,
+    offset: [i32],
+    mix_id: i32,
+    mixes: [MixIn],
+    effects: [EffectIn],
+    order: EffectOrder,
+    mut slots: [EffectSlot],
+    revision: u32,
+    mut reported: u32
+) needs { GuestMem } fails { Error } {
+    let rev_num = revision_number(revision)
+    for i in 0..order.entries.len() {
+        let entry = order.entries[i]
+        if entry.mix_id != mix_id {
+            continue
+        }
+        let idx = entry.index
+        let eff = effects[idx]
+        if eff.kind == 1 {
+            buffer_mix_apply(mut buf, frame, offset, mix_id, mixes, eff)?
+        } else if eff.kind == 6 {
+            biquad_effect_apply(mut buf, frame, offset, mix_id, mixes, eff, mut slots[idx])?
+        } else if eff.kind == 3 || eff.kind == 4 || eff.kind == 5 || eff.kind == 9 {
+            effect_dsp_apply(mut buf, frame, offset, mix_id, mixes, eff, mut slots[idx], rev_num)?
+        } else if eff.kind == 7 {
+            limiter_process(mut buf, frame, offset, mix_id, mixes, eff, mut slots[idx])?
+        } else if eff.kind == 2 || eff.kind == 8 {
+            aux_and_capture_apply(mut buf, frame, offset, mix_id, mixes, eff)?
+        } else if eff.enabled != 0 && eff.kind < 32 {
+            reported = reported | (1u32 << eff.kind.to_u32())
+        }
+    }
+}
+
+// ============================================================================
+// Inner zero-alloc sample-mix kernels (directly calling `audio_dsp`)
+// ============================================================================
+
+/// Inner bus accumulation kernel — zero heap allocations, AVX2 `f32x8` SIMD
+/// via `audio_dsp.mix_accumulate_buses_f32`.
+pub fn mix_buses_inner(
+    mut buf: [f32],
+    src: [f32],
+    gains: [f32],
+    gain_scale: f32,
+    base_bus: i32,
+    bus_count: i32,
+    frame: u64,
+    nbuf: i32
+) {
+    if base_bus < 0 || bus_count <= 0 || nbuf <= 0 {
+        return
+    }
+    audio_dsp.mix_accumulate_buses_f32(
+        mut buf,
+        src,
+        gains,
+        gain_scale,
+        base_bus.to_u32(),
+        bus_count.to_u32(),
+        frame.to_u32(),
+        nbuf.to_u32()
+    )
+}
+
+/// Accumulates `src * volume` into one bus slice — zero heap allocations.
+pub fn mix_accumulate_bus(
+    mut buf: [f32],
+    frame: u64,
+    nbuf: i32,
+    bus: i32,
+    src: [f32],
+    volume: f32
+) {
+    if volume == 0.0f32 || bus < 0 || bus >= nbuf {
+        return
+    }
+    let start = bus.to_u64() * frame
+    audio_dsp.mix_accumulate_f32(mut buf[start..(start + frame)], src, volume)
+}
+
+pub fn route_ok(mixes: [MixIn], submix_count: i32, id: i32) -> bool {
+    id >= 0 && id <= submix_count && id.to_u64() < mixes.len() && mixes[id.to_u64()].in_use != 0
+}
+
+// ============================================================================
+// Voice mixing pass
+// ============================================================================
+
+priv fn voice_biquad_coeffs(
+    use_float: bool,
+    q14: Biquad,
+    flt: BiquadFloat
+) -> audio_dsp.BiquadCoeffs {
+    if use_float {
+        biquad_coefficients(flt.numerator, flt.denominator)
+    } else {
+        biquad_coefficients(
+            [
+                q14.numerator[0].to_f32() / 16384.0f32,
+                q14.numerator[1].to_f32() / 16384.0f32,
+                q14.numerator[2].to_f32() / 16384.0f32
+            ],
+            [
+                q14.denominator[0].to_f32() / 16384.0f32,
+                q14.denominator[1].to_f32() / 16384.0f32
+            ]
+        )
+    }
+}
+
+priv fn apply_voice_biquads(
+    mut voice: ServerVoice,
+    channels: u64,
+    frames: u64,
+    mut scratch: [f32]
+) {
+    for filter in 0u64..BIQUADS {
+        let enabled = if voice.use_float_biquads {
+            voice.float_biquads[filter].enable != 0
+        } else {
+            voice.input.biquads[filter].enable != 0
+        }
+        if !enabled {
+            continue
+        }
+        let coeffs = voice_biquad_coeffs(
+            voice.use_float_biquads,
+            voice.input.biquads[filter],
+            voice.float_biquads[filter]
+        )
+        for ch in 0..channels {
+            let start = ch * MAX_FRAME
+            biquad_apply_in_place(mut voice.biquad_state[filter][ch], coeffs, mut scratch[start..(start + frames)])
+        }
+    }
+}
+
+priv fn mix_voices(
+    mut buf: [f32],
+    frame: u64,
+    nbuf: i32,
+    offset: [i32],
+    mut voices: [ServerVoice],
+    channels: [ChannelIn],
+    mixes: [MixIn],
+    sample_rate: i32,
+    voice_count: i32,
+    submix_count: i32,
+    splits: [SplitInfo],
+    mut dests: [SplitDest],
+    mut reported: u32
+) needs { GuestMem } fails { Error } {
+    let scratch = Vec.with_capacity<f32>(VOICE_CHANNELS * MAX_FRAME)
+    for _ in 0..(VOICE_CHANNELS * MAX_FRAME) {
+        scratch.push(0.0f32)
+    }
+    let filtered = Vec.with_capacity<f32>(frame)
+    for _ in 0..frame {
+        filtered.push(0.0f32)
+    }
+    let n_voices = std.num.min(
+        if voice_count > 0 { voice_count.to_u64() } else { 0u64 },
+        voices.len()
+    )
+    for v_idx in 0..n_voices {
+        if voices[v_idx].input.in_use == 0
+            || voices[v_idx].state != .Started
+            || voices[v_idx].input.sample_rate == 0
+        {
+            continue
+        }
+        let slot_idx = voices[v_idx].index.to_u64()
+        if slot_idx >= 4 || !voices[v_idx].valid[slot_idx] {
+            continue
+        }
+        let count = voices[v_idx].input.channel_count.to_u64()
+        if count < 1 || count > VOICE_CHANNELS {
+            reported = reported | (1u32 << 2)
+            continue
+        }
+        for k in 0..(count * MAX_FRAME) {
+            scratch[k] = 0.0f32
+        }
+        voice_render(mut voices[v_idx], sample_rate, frame, mut scratch)?
+        apply_voice_biquads(mut voices[v_idx], count, frame, mut scratch)
+        let sp_id = voices[v_idx].input.splitter_id
+        if sp_id != SPLITTER_UNUSED && sp_id.to_u64() < splits.len() {
+            let split = splits[sp_id.to_u64()]
+            let vol = voices[v_idx].input.volume
+            for ch in 0..count {
+                let row = scratch[(ch * MAX_FRAME)..(ch * MAX_FRAME + frame)]
+                loop (idx: u64 = ch) {
+                    if idx >= split.ids.len() {
+                        break
+                    }
+                    let id = split.ids[idx].to_u64()
+                    if id < dests.len() && dests[id].used && route_ok(mixes, submix_count, dests[id].destination) {
+                        let dest_id = dests[id].destination
+                        let buses = std.num.min(mixes[dest_id.to_u64()].buffer_count, MIX_BUSES.to_i32())
+                        let did_filter = split_dest_filter(mut dests[id], row, frame, mut filtered)
+                        if did_filter {
+                            mix_buses_inner(
+                                mut buf,
+                                filtered,
+                                dests[id].volume,
+                                vol,
+                                offset[dest_id.to_u64()],
+                                buses,
+                                frame,
+                                nbuf
+                            )
+                        } else {
+                            mix_buses_inner(
+                                mut buf,
+                                row,
+                                dests[id].volume,
+                                vol,
+                                offset[dest_id.to_u64()],
+                                buses,
+                                frame,
+                                nbuf
+                            )
+                        }
+                    }
+                    continue(idx + count)
+                }
+            }
+        } else if route_ok(mixes, submix_count, voices[v_idx].input.mix_id) {
+            let mix_idx = voices[v_idx].input.mix_id.to_u64()
+            let buses = std.num.min(mixes[mix_idx].buffer_count, MIX_BUSES.to_i32())
+            for ch in 0..count {
+                let cid = voices[v_idx].input.channel_ids[ch]
+                if cid < 0 || cid >= voice_count * 6 || cid.to_u64() >= channels.len() {
+                    continue
+                }
+                let row = scratch[(ch * MAX_FRAME)..(ch * MAX_FRAME + frame)]
+                mix_buses_inner(
+                    mut buf,
+                    row,
+                    channels[cid.to_u64()].mix,
+                    voices[v_idx].input.volume,
+                    offset[mix_idx],
+                    buses,
+                    frame,
+                    nbuf
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Submix topological fold & cycle detection
+// ============================================================================
+
+priv fn add_submix_edge(
+    mixes: [MixIn],
+    submix_count: i32,
+    source: u64,
+    dest: i32,
+    mut edges: [u32],
+    mut incoming: [u16]
+) {
+    if dest <= 0 || !route_ok(mixes, submix_count, dest) {
+        return
+    }
+    let d = dest.to_u64()
+    let word = source * 8 + (d >> 5)
+    let bit = 1u32 << (d & 31u64).to_u32()
+    if (edges[word] & bit) == 0 {
+        edges[word] = edges[word] | bit
+        incoming[d] = incoming[d] + 1u16
+    }
+}
+
+pub fn submix_order(
+    mixes: [MixIn],
+    submix_count: i32,
+    splits: [SplitInfo],
+    dests: [SplitDest]
+) -> Vec<i32> fails { Error } {
+    let count_i = submix_count + 1
+    if count_i < 1 || count_i > 256 {
+        fail .Rejected { reason: "audio submix routing count" }
+    }
+    let count = count_i.to_u64()
+    let edges = Vec.with_capacity<u32>(256 * 8)
+    for _ in 0u64..2048 {
+        edges.push(0u32)
+    }
+    let incoming = [0u16; 256]
+    let active: u64 = 0
+    for source in 1..count {
+        if source >= mixes.len() || mixes[source].in_use == 0 {
+            continue
+        }
+        active += 1
+        let m = mixes[source]
+        if m.dest_splitter_id != SPLITTER_UNUSED && m.dest_splitter_id.to_u64() < splits.len() {
+            let sp = splits[m.dest_splitter_id.to_u64()]
+            for j in 0..sp.ids.len() {
+                let id = sp.ids[j].to_u64()
+                if id < dests.len() && dests[id].used {
+                    add_submix_edge(mixes, submix_count, source, dests[id].destination, mut edges, mut incoming)
+                }
+            }
+        } else {
+            add_submix_edge(mixes, submix_count, source, m.dest_mix_id, mut edges, mut incoming)
+        }
+    }
+    let order: Vec<i32> = []
+    for source in 1..count {
+        if source < mixes.len() && mixes[source].in_use != 0 && incoming[source] == 0 {
+            order.push(source.to_i32())
+        }
+    }
+    let at: u64 = 0
+    while at < order.len() {
+        let src = order[at].to_u64()
+        for d in 1..count {
+            let word = src * 8 + (d >> 5)
+            let bit = 1u32 << (d & 31u64).to_u32()
+            if (edges[word] & bit) != 0 {
+                incoming[d] = incoming[d] - 1u16
+                if incoming[d] == 0 {
+                    order.push(d.to_i32())
+                }
+            }
+        }
+        at += 1
+    }
+    if order.len() != active {
+        fail .Rejected { reason: "audio submix routing cycle" }
+    }
+    order
+}
+
+priv fn mix_fold(
+    mut buf: [f32],
+    frame: u64,
+    nbuf: i32,
+    offset: [i32],
+    mixes: [MixIn],
+    submix_count: i32,
+    splits: [SplitInfo],
+    mut dests: [SplitDest],
+    effects: [EffectIn],
+    effect_order: EffectOrder,
+    mut slots: [EffectSlot],
+    revision: u32,
+    mut reported: u32
+) needs { GuestMem } fails { Error } {
+    let order = submix_order(mixes, submix_count, splits, dests)?
+    let input_scratch = Vec.with_capacity<f32>(frame)
+    let filtered = Vec.with_capacity<f32>(frame)
+    for _ in 0..frame {
+        input_scratch.push(0.0f32)
+        filtered.push(0.0f32)
+    }
+    for ord_idx in 0..order.len() {
+        let mix_id = order[ord_idx]
+        apply_mix_effects(
+            mut buf,
+            frame,
+            offset,
+            mix_id,
+            mixes,
+            effects,
+            effect_order,
+            mut slots,
+            revision,
+            mut reported
+        )?
+        let mix_u = mix_id.to_u64()
+        let source_base = offset[mix_u]
+        let mix = mixes[mix_u]
+        if mix.dest_splitter_id != SPLITTER_UNUSED && mix.dest_splitter_id.to_u64() < splits.len() {
+            let sp = splits[mix.dest_splitter_id.to_u64()]
+            let buffers = std.num.min(mix.buffer_count, MIX_BUSES.to_i32()).to_u64()
+            for ch in 0..buffers {
+                let src_start = (source_base + ch.to_i32()).to_u64() * frame
+                for k in 0..frame {
+                    input_scratch[k] = buf[src_start + k]
+                }
+                loop (idx: u64 = ch) {
+                    if idx >= sp.ids.len() {
+                        break
+                    }
+                    let id = sp.ids[idx].to_u64()
+                    if id < dests.len() && dests[id].used && route_ok(mixes, submix_count, dests[id].destination) {
+                        let dest_id = dests[id].destination
+                        let dest_buses = std.num.min(mixes[dest_id.to_u64()].buffer_count, MIX_BUSES.to_i32())
+                        let did_filter = split_dest_filter(mut dests[id], input_scratch, frame, mut filtered)
+                        if did_filter {
+                            mix_buses_inner(
+                                mut buf,
+                                filtered,
+                                dests[id].volume,
+                                mix.volume,
+                                offset[dest_id.to_u64()],
+                                dest_buses,
+                                frame,
+                                nbuf
+                            )
+                        } else {
+                            mix_buses_inner(
+                                mut buf,
+                                input_scratch,
+                                dests[id].volume,
+                                mix.volume,
+                                offset[dest_id.to_u64()],
+                                dest_buses,
+                                frame,
+                                nbuf
+                            )
+                        }
+                    }
+                    continue(idx + buffers)
+                }
+            }
+        } else if route_ok(mixes, submix_count, mix.dest_mix_id) {
+            let dest_u = mix.dest_mix_id.to_u64()
+            let buffers = std.num.min(mix.buffer_count, MIX_BUSES.to_i32())
+            let dest_buffers = std.num.min(mixes[dest_u].buffer_count, MIX_BUSES.to_i32())
+            for ch in 0..buffers.to_u64() {
+                let src_start = (source_base + ch.to_i32()).to_u64() * frame
+                for k in 0..frame {
+                    input_scratch[k] = buf[src_start + k]
+                }
+                for bus in 0..dest_buffers.to_u64() {
+                    let gain = mix.mix[ch][bus] * mix.volume
+                    mix_accumulate_bus(mut buf, frame, nbuf, offset[dest_u] + bus.to_i32(), input_scratch, gain)
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Sinks: circular PCM16 sink & stereo/5.1 downmix
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub struct SinkCursor {
+    pub address: u64 = 0
+    pub size: u32 = 0
+    pub offset: u32 = 0
+    pub previous: u32 = 0
+    pub written: u32 = 0
+}
+
+pub fn SinkCursor.clear(mut c: SinkCursor) {
+    c.address = 0
+    c.size = 0
+    c.offset = 0
+    c.previous = 0
+    c.written = 0
+}
+
+priv fn write_circular_sink(
+    buf: [f32],
+    frame: u64,
+    nbuf: i32,
+    mixes: [MixIn],
+    sink: SinkIn,
+    mut cursor: SinkCursor
+) needs { GuestMem } fails { Error } {
+    let address = u64_at(sink.name, 0)?
+    let size = u32_at(sink.name, 8)?
+    let channels = u32_at(sink.name, 12)?
+    let format = sink.name[24]
+    if address == 0 || size == 0 {
+        return
+    }
+    if channels < 1 || channels > 6 || format != 2 || size > 256 * 1024 * 1024 || (size % 2) != 0 {
+        fail .Rejected { reason: "circular audio sink parameters" }
+    }
+    if cursor.address != address || cursor.size != size {
+        cursor = SinkCursor { address, size, offset: 0, previous: 0, written: 0 }
+    }
+    let at = cursor.offset
+    let gain = if mixes.len() > 0 && mixes[0].in_use != 0 { mixes[0].volume } else { 1.0f32 }
+    let two = [0u8; 2]
+    for ch in 0..channels.to_u64() {
+        let inp = sink.name[28 + ch]
+        if inp.to_i32() >= nbuf {
+            fail .Rejected { reason: "circular audio sink input index" }
+        }
+        let start = inp.to_u64() * frame
+        for k in 0..frame {
+            let scaled = buf[start + k] * gain * 32768.0f32
+            let val: i16 = if !scaled.is_finite() {
+                0i16
+            } else if scaled >= 32767.0f32 {
+                32767i16
+            } else if scaled <= -32768.0f32 {
+                -32768i16
+            } else {
+                scaled.to_i16()
+            }
+            put_i16_le(mut two, 0, val)?
+            GuestMem.write(address + at.to_u64(), two)?
+            at = (at + 2) % size
+        }
+    }
+    cursor.written = cursor.previous
+    cursor.previous = cursor.offset
+    cursor.offset = at
+}
+
+/// Downmixes 1/2/6-channel device sink buses into interleaved stereo `f32`.
+pub fn sink_downmix(
+    buf: [f32],
+    frame: u64,
+    nbuf: i32,
+    sink: SinkIn,
+    mix_volume: f32,
+    host_gain: f32,
+    device_volume: f32
+) -> Vec<f32> {
+    let interleaved = Vec.with_capacity<f32>(frame * 2)
+    for _ in 0..(frame * 2) {
+        interleaved.push(0.0f32)
+    }
+    let count = sink.input_count.to_u64()
+    if count < 1 || count > 6 {
+        return interleaved
+    }
+    let gain = host_gain * device_volume * mix_volume
+    let front = if sink.downmix_enabled != 0 { sink.downmix[0] } else { 1.0f32 }
+    let center = if sink.downmix_enabled != 0 { sink.downmix[1] } else { 0.7071f32 }
+    let surround = if sink.downmix_enabled != 0 { sink.downmix[2] } else { 0.7071f32 }
+    let ch_starts = [-1i64; 6]
+    for i in 0..count {
+        let which = sink.inputs[i].to_i32()
+        if which >= 0 && which < nbuf {
+            ch_starts[i] = (which.to_u64() * frame).to_i64()
+        }
+    }
+    for s in 0..frame {
+        let s0 = if ch_starts[0] >= 0 { buf[ch_starts[0].to_u64() + s] } else { 0.0f32 }
+        let s1 = if count >= 2 && ch_starts[1] >= 0 { buf[ch_starts[1].to_u64() + s] } else { 0.0f32 }
+        let (left, right) = if count >= 6 {
+            let s2 = if ch_starts[2] >= 0 { buf[ch_starts[2].to_u64() + s] } else { 0.0f32 }
+            let s4 = if ch_starts[4] >= 0 { buf[ch_starts[4].to_u64() + s] } else { 0.0f32 }
+            let s5 = if ch_starts[5] >= 0 { buf[ch_starts[5].to_u64() + s] } else { 0.0f32 }
+            (
+                front * s0 + center * s2 + surround * s4,
+                front * s1 + center * s2 + surround * s5
+            )
+        } else if count >= 2 {
+            (s0, s1)
+        } else {
+            (s0, s0)
+        }
+        interleaved[2 * s] = (left * gain).clamp(-1.0f32, 1.0f32)
+        interleaved[2 * s + 1] = (right * gain).clamp(-1.0f32, 1.0f32)
+    }
+    interleaved
+}
+
+// ============================================================================
+// Mixer owner
+// ============================================================================
+
+@derive(Copy, Eq, Hash, Show)
+pub enum MixerPhase {
+    Closed
+    Open
+}
+
+pub struct Mixer {
+    pub phase: MixerPhase
+    priv buf: Vec<f32>
+    pub nbuf: i32
+    pub frame: i32
+    priv offset: Vec<i32>
+    priv split: Vec<SplitInfo>
+    priv dest: Vec<SplitDest>
+    priv slots: Vec<EffectSlot>
+    priv cursors: Vec<SinkCursor>
+    priv ring: Vec<f32>
+    pub wr: u64
+    pub playing: bool
+    pub target: i32
+    pub period: i32
+    pub stall_ns: u64
+    pub pulled_ns: u64
+    pub flush_until: u64
+    pub stop_epoch: u32
+    pub prefill: i32
+    pub rate: i32
+    pub volume: f32
+    pub master_gain: f32
+    pub reported: u32
+    priv last_output: Vec<f32>
+}
+
+pub fn Mixer.closed() -> Mixer {
+    Mixer {
+        phase: .Closed,
+        buf: [],
+        nbuf: 0,
+        frame: 0,
+        offset: [],
+        split: [],
+        dest: [],
+        slots: [],
+        cursors: [],
+        ring: [],
+        wr: 0,
+        playing: false,
+        target: 0,
+        period: 0,
+        stall_ns: 50_000_000,
+        pulled_ns: 0,
+        flush_until: 0,
+        stop_epoch: 0,
+        prefill: 4,
+        rate: 0,
+        volume: 1.0f32,
+        master_gain: 1.0f32,
+        reported: 0,
+        last_output: []
+    }
+}
+
+pub fn Mixer.rate(m: Mixer) -> i32 {
+    m.rate
+}
+
+pub fn Mixer.running(m: Mixer) -> bool {
+    m.playing
+}
+
+pub fn Mixer.queued_blocks(m: Mixer) -> i32 {
+    m.prefill
+}
+
+pub fn Mixer.latest(m: Mixer) -> [f32] {
+    m.last_output.view_of()
+}
+
+pub fn Mixer.set_volume(mut m: Mixer, volume: f32) {
+    m.volume = if volume.is_finite() { volume } else { 0.0f32 }
+}
+
+pub fn Mixer.set_master_gain(mut m: Mixer, gain: f32) {
+    m.master_gain = if gain.is_finite() { gain.clamp(0.0f32, 1.0f32) } else { 1.0f32 }
+}
+
+pub fn Mixer.open(mut m: Mixer, parameter: Parameter, playing: bool) fails { Error } {
+    m.open_with_prefill(parameter, playing, 4)?
+}
+
+pub fn Mixer.open_with_prefill(
+    mut m: Mixer,
+    parameter: Parameter,
+    playing: bool,
+    prefill_in: i32
+) fails { Error } {
+    let frame = parameter.sample_count
+    let buffers = parameter.mix_buffer_count
+    if frame <= 0 || frame.to_u64() > MAX_FRAME || buffers <= 0 || buffers > 512 {
+        fail .Rejected { reason: "audio mixer frame / buffer count" }
+    }
+    if parameter.sample_rate <= 0 || parameter.submix_count < 0 || parameter.submix_count >= 256 {
+        fail .Rejected { reason: "audio mixer sample rate" }
+    }
+    if parameter.splitter_count < 0
+        || parameter.splitter_destination_count < 0
+        || parameter.effect_count < 0
+        || parameter.sink_count < 0
+    {
+        fail .Rejected { reason: "audio mixer tables" }
+    }
+    let prefill = if prefill_in < 0 { 4i32 } else { prefill_in }
+    let buf_len = buffers.to_u64() * frame.to_u64()
+    let buf = Vec.with_capacity<f32>(buf_len)
+    for _ in 0..buf_len {
+        buf.push(0.0f32)
+    }
+    let offset_len = parameter.submix_count.to_u64() + 1
+    let offset = Vec.with_capacity<i32>(offset_len)
+    for _ in 0..offset_len {
+        offset.push(0i32)
+    }
+    let split = Vec.with_capacity<SplitInfo>(parameter.splitter_count.to_u64())
+    for _ in 0..parameter.splitter_count.to_u64() {
+        split.push(SplitInfo.empty())
+    }
+    let dest = Vec.with_capacity<SplitDest>(parameter.splitter_destination_count.to_u64())
+    for _ in 0..parameter.splitter_destination_count.to_u64() {
+        dest.push(SplitDest.empty())
+    }
+    let slots = Vec.with_capacity<EffectSlot>(parameter.effect_count.to_u64())
+    for _ in 0..parameter.effect_count.to_u64() {
+        slots.push(EffectSlot.new())
+    }
+    let cursors = Vec.with_capacity<SinkCursor>(parameter.sink_count.to_u64())
+    for _ in 0..parameter.sink_count.to_u64() {
+        cursors.push(SinkCursor {})
+    }
+    let ring = Vec.with_capacity<f32>(RING_FRAMES * 2)
+    for _ in 0..(RING_FRAMES * 2) {
+        ring.push(0.0f32)
+    }
+    let keep_vol = m.volume
+    let keep_master = m.master_gain
+    m = Mixer {
+        phase: .Open,
+        buf,
+        nbuf: buffers,
+        frame,
+        offset,
+        split,
+        dest,
+        slots,
+        cursors,
+        ring,
+        wr: 0,
+        playing,
+        target: frame * prefill,
+        period: 0,
+        stall_ns: 50_000_000,
+        pulled_ns: 0,
+        flush_until: 0,
+        stop_epoch: 0,
+        prefill,
+        rate: parameter.sample_rate,
+        volume: keep_vol,
+        master_gain: keep_master,
+        reported: 0,
+        last_output: []
+    }
+}
+
+@overflow(wrap)
+pub fn Mixer.set_running(mut m: Mixer, running: bool) {
+    if m.phase == .Open {
+        if !running {
+            m.flush_until = m.wr
+            m.stop_epoch = m.stop_epoch + 1u32
+        }
+        m.playing = running
+    }
+}
+
+pub fn Mixer.close(mut m: Mixer) {
+    let vol = m.volume
+    let master = m.master_gain
+    m = Mixer.closed()
+    m.volume = vol
+    m.master_gain = master
+}
+
+pub fn Mixer.load_splitters(mut m: Mixer, revision: u32, splitters: [u8]) fails { Error } {
+    if m.phase != .Open {
+        fail .Rejected { reason: "audio mixer is closed" }
+    }
+    update_splitters(revision, splitters, mut m.split, mut m.dest)?
+}
+
+pub fn Mixer.update_effects(mut m: Mixer, revision: u32, effects: [EffectIn]) fails { Error } {
+    if m.phase != .Open {
+        fail .Rejected { reason: "audio mixer is closed" }
+    }
+    effect_slots_update(revision, effects, mut m.slots)?
+}
+
+pub fn Mixer.sink_written(m: Mixer, id: i32) -> u32 {
+    if id >= 0 && id.to_u64() < m.cursors.len() {
+        m.cursors[id.to_u64()].written
+    } else {
+        0u32
+    }
+}
+
+pub fn Mixer.write_effect_statistics(m: Mixer, id: u64, mut output: [u8]) {
+    if id >= m.slots.len() {
+        return
+    }
+    let slot = m.slots[id]
+    if slot.kind == 9 {
+        if slot.dsp.get_view(0) is .Some(dsp) {
+            dsp.statistics(mut output)
+        }
+        return
+    }
+    if slot.kind != 7 || output.len() < 48 {
+        return
+    }
+    for i in 0u64..6 {
+        let _ = try put_f32_le(mut output, i * 4, slot.peak[i])
+        let _ = try put_f32_le(mut output, 24 + i * 4, slot.minimum[i])
+    }
+}
+
+pub fn Mixer.pace(m: Mixer, now_ns: u64) -> Pace {
+    if m.phase != .Open {
+        return .Timer
+    }
+    compute_pace(
+        false,
+        m.playing,
+        m.pulled_ns,
+        m.stall_ns,
+        m.wr,
+        m.target,
+        m.period,
+        m.frame,
+        m.rate,
+        now_ns
+    )
+}
+
+/// Renders one complete audio frame: clear buses, mix voices, fold submixes,
+/// run final mix effects, service circular/device sinks, and push to ring.
+pub fn Mixer.render(
+    mut m: Mixer,
+    mut voices: [ServerVoice],
+    channels: [ChannelIn],
+    mixes: [MixIn],
+    sinks: [SinkIn],
+    effects: [EffectIn],
+    revision: u32,
+    voice_count: i32,
+    submix_count: i32
+) needs { GuestMem } fails { Error } {
+    if m.phase != .Open {
+        return
+    }
+    let frame = m.frame.to_u64()
+    for i in 0..m.buf.len() {
+        m.buf[i] = 0.0f32
+    }
+    let at: i32 = 0
+    let mix_total = (if submix_count >= 0 { submix_count + 1 } else { 0i32 }).to_u64()
+    for i in 0..mix_total {
+        if i >= m.offset.len() {
+            fail .Rejected { reason: "audio mix buffer layout" }
+        }
+        m.offset[i] = at
+        if i < mixes.len() && mixes[i].in_use != 0 {
+            at += mixes[i].buffer_count
+        }
+    }
+    if at > m.nbuf {
+        fail .Rejected { reason: "audio mix buffer layout" }
+    }
+    mix_voices(
+        mut m.buf,
+        frame,
+        m.nbuf,
+        m.offset,
+        mut voices,
+        channels,
+        mixes,
+        m.rate,
+        voice_count,
+        submix_count,
+        m.split,
+        mut m.dest,
+        mut m.reported
+    )?
+    let effect_order = EffectOrder.build(effects, m.slots.len())
+    mix_fold(
+        mut m.buf,
+        frame,
+        m.nbuf,
+        m.offset,
+        mixes,
+        submix_count,
+        m.split,
+        mut m.dest,
+        effects,
+        effect_order,
+        mut m.slots,
+        revision,
+        mut m.reported
+    )?
+    if mixes.len() > 0 && mixes[0].in_use != 0 {
+        apply_mix_effects(
+            mut m.buf,
+            frame,
+            m.offset,
+            0,
+            mixes,
+            effects,
+            effect_order,
+            mut m.slots,
+            revision,
+            mut m.reported
+        )?
+    }
+    let device_sink: Option<SinkIn> = .None
+    let saw_circular = false
+    let n_sinks = std.num.min(sinks.len(), m.cursors.len())
+    for i in 0..n_sinks {
+        let s = sinks[i]
+        if s.in_use == 0 {
+            m.cursors[i].clear()
+            continue
+        }
+        if s.kind != SinkKind.Circular.to_wire() {
+            m.cursors[i].clear()
+        }
+        if s.kind == SinkKind.Device.to_wire() && device_sink.is_none() {
+            device_sink = .Some(s)
+        } else if s.kind == SinkKind.Circular.to_wire() {
+            write_circular_sink(m.buf, frame, m.nbuf, mixes, s, mut m.cursors[i])?
+            saw_circular = true
+        }
+    }
+    if device_sink.is_none() && !saw_circular {
+        m.reported = m.reported | (1u32 << 5)
+    }
+    let mix_vol = if mixes.len() > 0 && mixes[0].in_use != 0 { mixes[0].volume } else { 1.0f32 }
+    let output = match device_sink {
+        .Some(sink) => sink_downmix(m.buf, frame, m.nbuf, sink, mix_vol, m.master_gain, m.volume)
+        .None => {
+            let zeros = Vec.with_capacity<f32>(frame * 2)
+            for _ in 0..(frame * 2) {
+                zeros.push(0.0f32)
+            }
+            zeros
+        }
+    }
+    m.wr = ring_push(mut m.ring, m.wr, output)
+    m.last_output = output
+}

@@ -1,0 +1,421 @@
+namespace audio
+
+// Switch 2 audio input / microphone capture streams (`input/*`).
+// Manages shared guest ring buffer over `GuestMem` (atomic read/write cursors,
+// discard counter, fault bit) and capture session lifecycle.
+
+pub const MAX_INPUTS: u64 = 16
+pub const INPUT_READ_OFFSET: u64 = 0x44
+pub const INPUT_WRITE_OFFSET: u64 = 0x1004
+pub const INPUT_DISCARD_OFFSET: u64 = 0x1000
+pub const INPUT_FAULT_OFFSET: u64 = 0x1008
+pub const INPUT_PAYLOAD_OFFSET: u64 = 0x1040
+pub const DEFAULT_CAPTURE_DEVICE: u32 = 0xffff_fffe
+
+@derive(Eq, Show)
+pub struct CaptureDevice {
+    pub id: u32
+    pub name: str
+}
+
+/// Parses Switch 2 virtual microphone name into a device id.
+pub fn virtual_input_id(name: str) -> Option<u32> {
+    if name.is_empty() || name == "TrueRawAudioIn" {
+        return .Some(DEFAULT_CAPTURE_DEVICE)
+    }
+    let prefix = "AudioVirtualInput"
+    if !name.starts_with(prefix) {
+        return .None
+    }
+    let tail = name[prefix.len()..name.len()]
+    let parsed = try {
+        std.num.parse_u64(tail)?
+    } catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if parsed == 0 || parsed >= DEFAULT_CAPTURE_DEVICE.to_u64() {
+        return .None
+    }
+    .Some(parsed.to_u32())
+}
+
+@derive(Copy, Eq, Show)
+pub struct CaptureParameters {
+    pub format: u32
+    pub channels: u32
+    pub rate: u32
+    pub frames: u32
+    pub prefill: u32
+    pub flags: u32
+}
+
+pub fn CaptureParameters.supported(p: CaptureParameters) -> bool {
+    (p.format == 2 || p.format == 5)
+        && p.channels >= 1
+        && p.channels <= 2
+        && p.rate >= 8000
+        && p.rate <= 48000
+        && p.prefill == 0
+        && p.flags == 0
+}
+
+// ============================================================================
+// Guest shared capture ring (`CaptureRing`)
+// ============================================================================
+
+@derive(Copy)
+pub struct CaptureRing {
+    pub base: u64
+    pub bytes: u64
+    pub slots: u32
+    pub frame_bytes: u32
+    pub producer: u32
+}
+
+pub fn CaptureRing.new(base: u64, bytes: u64) -> CaptureRing needs { GuestMem } fails { InputResultCode } {
+    if base == 0
+        || (base & 4095u64) != 0
+        || (bytes & 4095u64) != 0
+        || bytes < 0x2000
+        || bytes > 64 * 1024 * 1024
+    {
+        fail InputResultCode.invalid_memory()
+    }
+    let .Some(_) = checked_add_u64(base, bytes) else {
+        fail InputResultCode.invalid_memory()
+    }
+    if !GuestMem.is_readable(base, bytes) || !GuestMem.is_writable(base, bytes) {
+        fail InputResultCode.invalid_memory()
+    }
+    CaptureRing {
+        base,
+        bytes,
+        slots: 0,
+        frame_bytes: 0,
+        producer: 0
+    }
+}
+
+pub fn CaptureRing.configure(
+    mut r: CaptureRing,
+    frames: u32,
+    frame_bytes: u32
+) needs { GuestMem } fails { InputResultCode } {
+    if frames == 0
+        || frames > 480000
+        || INPUT_PAYLOAD_OFFSET + (frames.to_u64() + 1) * frame_bytes.to_u64() > r.bytes
+    {
+        fail InputResultCode.buffer_too_small()
+    }
+    r.slots = frames + 1
+    r.frame_bytes = frame_bytes
+    let write = try {
+        GuestMem.atomic_load_u32(r.base + INPUT_WRITE_OFFSET)?
+    } catch {
+        _ => fail InputResultCode.invalid_memory()
+    }
+    let read = try {
+        GuestMem.atomic_load_u32(r.base + INPUT_READ_OFFSET)?
+    } catch {
+        _ => fail InputResultCode.invalid_memory()
+    }
+    if read >= r.slots || write >= r.slots {
+        fail InputResultCode.invalid_memory()
+    }
+    // Clear only the fault byte, preserving neighboring reserved bytes.
+    let fault_addr = r.base + INPUT_FAULT_OFFSET
+    let old = try {
+        GuestMem.atomic_load_u32(fault_addr)?
+    } catch {
+        _ => fail InputResultCode.invalid_memory()
+    }
+    loop {
+        let next = old & ~0xffu32
+        let swapped = try {
+            GuestMem.compare_exchange_u32(fault_addr, mut old, next)?
+        } catch {
+            _ => fail InputResultCode.invalid_memory()
+        }
+        if swapped {
+            break
+        }
+    }
+    r.producer = write
+}
+
+pub fn CaptureRing.filled(r: CaptureRing) -> u32 needs { GuestMem } fails { InputResultCode } {
+    let read = try {
+        GuestMem.atomic_load_u32(r.base + INPUT_READ_OFFSET)?
+    } catch {
+        _ => fail InputResultCode.failed()
+    }
+    let write = try {
+        GuestMem.atomic_load_u32(r.base + INPUT_WRITE_OFFSET)?
+    } catch {
+        _ => fail InputResultCode.failed()
+    }
+    if read >= r.slots || write != r.producer {
+        fail InputResultCode.invalid_memory()
+    }
+    (write + r.slots - read) % r.slots
+}
+
+pub fn CaptureRing.publish(
+    mut r: CaptureRing,
+    pcm: [u8]
+) needs { GuestMem } fails { InputResultCode } {
+    let fb = r.frame_bytes.to_u64()
+    if fb == 0 || (pcm.len() % fb) != 0 {
+        fail InputResultCode.failed()
+    }
+    let frames = (pcm.len() / fb).to_u32()
+    let filled = r.filled()?
+    if frames > r.slots - 1 - filled {
+        fail InputResultCode.failed()
+    }
+    let first_frames = std.num.min(frames, r.slots - r.producer)
+    let first_bytes = first_frames.to_u64() * fb
+    let first_chunk = Vec.with_capacity<u8>(first_bytes)
+    for i in 0..first_bytes {
+        first_chunk.push(pcm[i])
+    }
+    try {
+        GuestMem.write(r.base + INPUT_PAYLOAD_OFFSET + r.producer.to_u64() * fb, first_chunk)?
+    } catch {
+        _ => fail InputResultCode.failed()
+    }
+    if first_bytes < pcm.len() {
+        let rem_len = pcm.len() - first_bytes
+        let second_chunk = Vec.with_capacity<u8>(rem_len)
+        for i in 0..rem_len {
+            second_chunk.push(pcm[first_bytes + i])
+        }
+        try {
+            GuestMem.write(r.base + INPUT_PAYLOAD_OFFSET, second_chunk)?
+        } catch {
+            _ => fail InputResultCode.failed()
+        }
+    }
+    let next = (r.producer + frames) % r.slots
+    try {
+        GuestMem.atomic_store_u32(r.base + INPUT_WRITE_OFFSET, next)?
+    } catch {
+        _ => fail InputResultCode.failed()
+    }
+    r.producer = next
+}
+
+pub fn CaptureRing.discarded(r: CaptureRing, frames: u32) needs { GuestMem } fails { InputResultCode } {
+    let _ = try {
+        GuestMem.atomic_add_u32(r.base + INPUT_DISCARD_OFFSET, frames)?
+    } catch {
+        _ => fail InputResultCode.failed()
+    }
+}
+
+pub fn CaptureRing.fault(r: CaptureRing) needs { GuestMem } {
+    let addr = r.base + INPUT_FAULT_OFFSET
+    let loaded = try GuestMem.atomic_load_u32(addr)
+    if loaded is .Ok(old_val) {
+        let cur = old_val
+        loop {
+            let next = cur | 1u32
+            let res = try GuestMem.compare_exchange_u32(addr, mut cur, next)
+            match res {
+                .Ok(true) => break
+                .Ok(false) => {}
+                .Err(_) => break
+            }
+        }
+    }
+}
+
+// ============================================================================
+// CaptureSession state machine
+// ============================================================================
+
+/// Switch 2 microphone capture session.
+pub struct CaptureSession {
+    pub ring: CaptureRing
+    pub device: u32
+    pub opened: bool
+    pub engaged: bool
+    pub faulted: bool
+    pub permitted: bool
+    pub gain: f32
+    pub rate: u32
+    pub threshold: Option<u32>
+    pub state_signals: u64
+    pub data_signals: u64
+}
+
+pub fn CaptureSession.new(
+    base: u64,
+    bytes: u64,
+    device: u32,
+    permitted: bool
+) -> CaptureSession needs { GuestMem } fails { InputResultCode } {
+    let ring = CaptureRing.new(base, bytes)?
+    CaptureSession {
+        ring,
+        device,
+        opened: false,
+        engaged: false,
+        faulted: false,
+        permitted,
+        gain: 0.0f32,
+        rate: 0,
+        threshold: .None,
+        state_signals: 0,
+        data_signals: 0
+    }
+}
+
+pub fn CaptureSession.phase(s: CaptureSession) -> u32 {
+    if !s.opened || s.faulted {
+        0u32
+    } else if s.engaged {
+        2u32
+    } else {
+        1u32
+    }
+}
+
+pub fn CaptureSession.open(
+    mut s: CaptureSession,
+    p: CaptureParameters
+) needs { GuestMem } fails { InputResultCode } {
+    if !s.permitted {
+        fail InputResultCode.failed()
+    }
+    if s.opened {
+        fail InputResultCode.failed()
+    }
+    if !p.supported() {
+        fail InputResultCode.unsupported()
+    }
+    let sample_bytes = if p.format == 2 { 2u32 } else { 4u32 }
+    s.ring.configure(p.frames, p.channels * sample_bytes)?
+    s.opened = true
+    s.rate = p.rate
+    s.gain = 1.0f32
+    s.faulted = false
+    s.threshold = .None
+    s.state_signals += 1
+}
+
+pub fn CaptureSession.close(mut s: CaptureSession) {
+    s.opened = false
+    s.engaged = false
+    s.threshold = .None
+    s.state_signals += 1
+}
+
+pub fn CaptureSession.set_gain(mut s: CaptureSession, gain: f32, ramp: i64) fails { InputResultCode } {
+    if !s.opened {
+        fail InputResultCode.failed()
+    }
+    if ramp != 0 {
+        fail InputResultCode.unsupported()
+    }
+    if !gain.is_finite() || gain < 0.0f32 || gain > 128.0f32 {
+        fail InputResultCode.bad_argument()
+    }
+    s.gain = gain
+}
+
+pub fn CaptureSession.engage(
+    mut s: CaptureSession,
+    start: bool,
+    device: u32
+) needs { GuestMem } fails { InputResultCode } {
+    if start && !s.permitted {
+        fail InputResultCode.failed()
+    }
+    if device != 0 && device != s.device {
+        fail InputResultCode.bad_argument()
+    }
+    if s.phase() == 0 {
+        fail InputResultCode.failed()
+    }
+    if s.faulted {
+        fail InputResultCode.failed()
+    }
+    s.engaged = start
+    s.state_signals += 1
+}
+
+pub fn CaptureSession.set_data_event(
+    mut s: CaptureSession,
+    mode: u32,
+    threshold: u32
+) needs { GuestMem } fails { InputResultCode } {
+    if !s.opened || threshold >= s.ring.slots {
+        fail InputResultCode.bad_argument()
+    }
+    if mode != 2 {
+        fail InputResultCode.unsupported()
+    }
+    s.threshold = .Some(threshold)
+    let filled = s.ring.filled()?
+    if filled >= threshold {
+        s.data_signals += 1
+    }
+}
+
+pub fn CaptureSession.clear_data_event(mut s: CaptureSession) {
+    s.threshold = .None
+}
+
+pub fn CaptureSession.fault(mut s: CaptureSession) needs { GuestMem } {
+    s.faulted = true
+    s.engaged = false
+    s.ring.fault()
+    s.state_signals += 1
+}
+
+/// Pumps captured PCM bytes into the guest ring, respecting quarter-second
+/// overrun discard and data-event threshold signaling.
+pub fn CaptureSession.pump_pcm(
+    mut s: CaptureSession,
+    available_pcm: [u8]
+) -> bool needs { GuestMem } fails { InputResultCode } {
+    if !s.opened || s.faulted {
+        return false
+    }
+    if !s.permitted {
+        s.fault()
+        return false
+    }
+    let filled = s.ring.filled()?
+    if s.engaged {
+        let width = s.ring.frame_bytes.to_u64()
+        let avail_frames = available_pcm.len() / width
+        let max_backlog = s.rate.to_u64() / 4
+        let start_frame: u64 = 0
+        if avail_frames > max_backlog {
+            let drop = avail_frames - max_backlog
+            s.ring.discarded(drop.to_u32())?
+            start_frame = drop
+        }
+        let remain = avail_frames - start_frame
+        let room = (s.ring.slots - 1 - filled).to_u64()
+        let take = std.num.min(remain, room)
+        if take > 0 {
+            let byte_start = start_frame * width
+            let byte_len = take * width
+            let slice = Vec.with_capacity<u8>(byte_len)
+            for i in 0..byte_len {
+                slice.push(available_pcm[byte_start + i])
+            }
+            s.ring.publish(slice)?
+            filled += take.to_u32()
+        }
+    }
+    let fired = if s.threshold is .Some(t) { filled >= t } else { false }
+    if fired {
+        s.data_signals += 1
+    }
+    fired
+}

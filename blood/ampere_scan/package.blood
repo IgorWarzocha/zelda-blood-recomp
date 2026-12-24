@@ -1,0 +1,6 @@
+Package {
+    name: "ampere_scan"
+    deps: [
+        Dep { name: "ampere_spirv", source: .Path { path: "../ampere_spirv" } }
+    ]
+}

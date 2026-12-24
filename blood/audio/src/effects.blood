@@ -1,0 +1,1664 @@
+namespace audio
+
+// Pure Blood DSP effects replacing `fundsp` and `dasp_ring_buffer`:
+// - DelayEffect (6-channel feedback delay network with spread & lowpass)
+// - StandardReverb (10-line FDN reverb using `audio_dsp.biquad_df1_step_4`)
+// - Compressor (linked-channel RMS compressor with +/-1.5 dB soft knee, hysteresis, makeup, stats)
+// - Limiter (lookahead peak/envelope limiter with statistics)
+// - BiquadEffect (Q14 V1 and float V2 via `audio_dsp`)
+// - BufferMixEffect (bus-to-bus volume mixing)
+// - AuxiliaryBuffer & Capture guest ring exchange over `GuestMem`
+// - EffectSlot lifecycle & parameter updates
+
+// ============================================================================
+// Wire parameter records
+// ============================================================================
+
+/// `DelayParam` (`status` at byte 52).
+@derive(Copy, Eq)
+pub struct DelayParam {
+    pub input: [u8; 6]
+    pub output: [u8; 6]
+    pub channel_max: u16
+    pub channels: u16
+    pub delay_max: u32
+    pub delay: u32
+    pub sample_rate: u32
+    pub in_gain: u32
+    pub feedback: u32
+    pub out_gain: u32
+    pub dry_gain: u32
+    pub spread: u32
+    pub lowpass: u32
+    pub status: u8
+}
+
+pub fn DelayParam.from_wire(bytes: [u8]) -> DelayParam fails { Error } {
+    if bytes.len() < 53 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    DelayParam {
+        input: [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]],
+        output: [bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11]],
+        channel_max: u16_at(bytes, 12)?,
+        channels: u16_at(bytes, 14)?,
+        delay_max: u32_at(bytes, 16)?,
+        delay: u32_at(bytes, 20)?,
+        sample_rate: u32_at(bytes, 24)?,
+        in_gain: u32_at(bytes, 28)?,
+        feedback: u32_at(bytes, 32)?,
+        out_gain: u32_at(bytes, 36)?,
+        dry_gain: u32_at(bytes, 40)?,
+        spread: u32_at(bytes, 44)?,
+        lowpass: u32_at(bytes, 48)?,
+        status: bytes[52]
+    }
+}
+
+pub fn DelayParam.to_wire(p: DelayParam, mut out: [u8]) fails { Error } {
+    if out.len() < 53 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0u64..6 {
+        out[i] = p.input[i]
+        out[6 + i] = p.output[i]
+    }
+    put_u16_le(mut out, 12, p.channel_max)?
+    put_u16_le(mut out, 14, p.channels)?
+    put_u32_le(mut out, 16, p.delay_max)?
+    put_u32_le(mut out, 20, p.delay)?
+    put_u32_le(mut out, 24, p.sample_rate)?
+    put_u32_le(mut out, 28, p.in_gain)?
+    put_u32_le(mut out, 32, p.feedback)?
+    put_u32_le(mut out, 36, p.out_gain)?
+    put_u32_le(mut out, 40, p.dry_gain)?
+    put_u32_le(mut out, 44, p.spread)?
+    put_u32_le(mut out, 48, p.lowpass)?
+    out[52] = p.status
+}
+
+/// `ReverbParam` (`status` at byte 64).
+@derive(Copy, Eq)
+pub struct ReverbParam {
+    pub input: [u8; 6]
+    pub output: [u8; 6]
+    pub channel_max: u16
+    pub channels: u16
+    pub sample_rate: i32
+    pub early_mode: i32
+    pub early_gain: i32
+    pub pre_delay: i32
+    pub late_mode: i32
+    pub late_gain: i32
+    pub decay: i32
+    pub hf_decay: i32
+    pub coloration: i32
+    pub reverb_gain: i32
+    pub out_gain: i32
+    pub dry_gain: i32
+    pub status: u8
+}
+
+pub fn ReverbParam.from_wire(bytes: [u8]) -> ReverbParam fails { Error } {
+    if bytes.len() < 65 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    ReverbParam {
+        input: [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]],
+        output: [bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11]],
+        channel_max: u16_at(bytes, 12)?,
+        channels: u16_at(bytes, 14)?,
+        sample_rate: i32_at(bytes, 16)?,
+        early_mode: i32_at(bytes, 20)?,
+        early_gain: i32_at(bytes, 24)?,
+        pre_delay: i32_at(bytes, 28)?,
+        late_mode: i32_at(bytes, 32)?,
+        late_gain: i32_at(bytes, 36)?,
+        decay: i32_at(bytes, 40)?,
+        hf_decay: i32_at(bytes, 44)?,
+        coloration: i32_at(bytes, 48)?,
+        reverb_gain: i32_at(bytes, 52)?,
+        out_gain: i32_at(bytes, 56)?,
+        dry_gain: i32_at(bytes, 60)?,
+        status: bytes[64]
+    }
+}
+
+pub fn ReverbParam.to_wire(p: ReverbParam, mut out: [u8]) fails { Error } {
+    if out.len() < 65 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0u64..6 {
+        out[i] = p.input[i]
+        out[6 + i] = p.output[i]
+    }
+    put_u16_le(mut out, 12, p.channel_max)?
+    put_u16_le(mut out, 14, p.channels)?
+    put_i32_le(mut out, 16, p.sample_rate)?
+    put_i32_le(mut out, 20, p.early_mode)?
+    put_i32_le(mut out, 24, p.early_gain)?
+    put_i32_le(mut out, 28, p.pre_delay)?
+    put_i32_le(mut out, 32, p.late_mode)?
+    put_i32_le(mut out, 36, p.late_gain)?
+    put_i32_le(mut out, 40, p.decay)?
+    put_i32_le(mut out, 44, p.hf_decay)?
+    put_i32_le(mut out, 48, p.coloration)?
+    put_i32_le(mut out, 52, p.reverb_gain)?
+    put_i32_le(mut out, 56, p.out_gain)?
+    put_i32_le(mut out, 60, p.dry_gain)?
+    out[64] = p.status
+}
+
+/// `CompressorParam` (`status` at byte 52).
+@derive(Copy)
+pub struct CompressorParam {
+    pub input: [u8; 6]
+    pub output: [u8; 6]
+    pub channel_max: u16
+    pub channels: u16
+    pub sample_rate: i32
+    pub threshold: f32
+    pub ratio: f32
+    pub attack_time: i32
+    pub release_time: i32
+    pub input_gain: f32
+    pub attack: f32
+    pub release: f32
+    pub output_gain: f32
+    pub status: u8
+    pub makeup: u8
+    pub statistics: u8
+    pub reset_statistics: u8
+}
+
+pub fn CompressorParam.from_wire(bytes: [u8]) -> CompressorParam fails { Error } {
+    if bytes.len() < 56 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    CompressorParam {
+        input: [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]],
+        output: [bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11]],
+        channel_max: u16_at(bytes, 12)?,
+        channels: u16_at(bytes, 14)?,
+        sample_rate: i32_at(bytes, 16)?,
+        threshold: f32_at(bytes, 20)?,
+        ratio: f32_at(bytes, 24)?,
+        attack_time: i32_at(bytes, 28)?,
+        release_time: i32_at(bytes, 32)?,
+        input_gain: f32_at(bytes, 36)?,
+        attack: f32_at(bytes, 40)?,
+        release: f32_at(bytes, 44)?,
+        output_gain: f32_at(bytes, 48)?,
+        status: bytes[52],
+        makeup: bytes[53],
+        statistics: bytes[54],
+        reset_statistics: bytes[55]
+    }
+}
+
+pub fn CompressorParam.to_wire(p: CompressorParam, mut out: [u8]) fails { Error } {
+    if out.len() < 56 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0u64..6 {
+        out[i] = p.input[i]
+        out[6 + i] = p.output[i]
+    }
+    put_u16_le(mut out, 12, p.channel_max)?
+    put_u16_le(mut out, 14, p.channels)?
+    put_i32_le(mut out, 16, p.sample_rate)?
+    put_f32_le(mut out, 20, p.threshold)?
+    put_f32_le(mut out, 24, p.ratio)?
+    put_i32_le(mut out, 28, p.attack_time)?
+    put_i32_le(mut out, 32, p.release_time)?
+    put_f32_le(mut out, 36, p.input_gain)?
+    put_f32_le(mut out, 40, p.attack)?
+    put_f32_le(mut out, 44, p.release)?
+    put_f32_le(mut out, 48, p.output_gain)?
+    out[52] = p.status
+    out[53] = p.makeup
+    out[54] = p.statistics
+    out[55] = p.reset_statistics
+}
+
+/// `LimiterParam` (68 bytes).
+@derive(Copy)
+pub struct LimiterParam {
+    pub input: [u8; 6]
+    pub output: [u8; 6]
+    pub channel_max: u16
+    pub channels: u16
+    pub sample_rate: i32
+    pub lookahead_max: i32
+    pub attack_time: i32
+    pub release_time: i32
+    pub lookahead: i32
+    pub attack: f32
+    pub release: f32
+    pub threshold: f32
+    pub input_gain: f32
+    pub output_gain: f32
+    pub delay_min: i32
+    pub delay_max: i32
+    pub status: u8
+    pub statistics_enabled: u8
+    pub statistics_reset: u8
+    pub reserved: u8
+}
+
+pub fn LimiterParam.from_wire(bytes: [u8]) -> LimiterParam fails { Error } {
+    if bytes.len() < 68 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    LimiterParam {
+        input: [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]],
+        output: [bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11]],
+        channel_max: u16_at(bytes, 12)?,
+        channels: u16_at(bytes, 14)?,
+        sample_rate: i32_at(bytes, 16)?,
+        lookahead_max: i32_at(bytes, 20)?,
+        attack_time: i32_at(bytes, 24)?,
+        release_time: i32_at(bytes, 28)?,
+        lookahead: i32_at(bytes, 32)?,
+        attack: f32_at(bytes, 36)?,
+        release: f32_at(bytes, 40)?,
+        threshold: f32_at(bytes, 44)?,
+        input_gain: f32_at(bytes, 48)?,
+        output_gain: f32_at(bytes, 52)?,
+        delay_min: i32_at(bytes, 56)?,
+        delay_max: i32_at(bytes, 60)?,
+        status: bytes[64],
+        statistics_enabled: bytes[65],
+        statistics_reset: bytes[66],
+        reserved: bytes[67]
+    }
+}
+
+pub fn LimiterParam.to_wire(p: LimiterParam, mut out: [u8]) fails { Error } {
+    if out.len() < 68 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0u64..6 {
+        out[i] = p.input[i]
+        out[6 + i] = p.output[i]
+    }
+    put_u16_le(mut out, 12, p.channel_max)?
+    put_u16_le(mut out, 14, p.channels)?
+    put_i32_le(mut out, 16, p.sample_rate)?
+    put_i32_le(mut out, 20, p.lookahead_max)?
+    put_i32_le(mut out, 24, p.attack_time)?
+    put_i32_le(mut out, 28, p.release_time)?
+    put_i32_le(mut out, 32, p.lookahead)?
+    put_f32_le(mut out, 36, p.attack)?
+    put_f32_le(mut out, 40, p.release)?
+    put_f32_le(mut out, 44, p.threshold)?
+    put_f32_le(mut out, 48, p.input_gain)?
+    put_f32_le(mut out, 52, p.output_gain)?
+    put_i32_le(mut out, 56, p.delay_min)?
+    put_i32_le(mut out, 60, p.delay_max)?
+    out[64] = p.status
+    out[65] = p.statistics_enabled
+    out[66] = p.statistics_reset
+    out[67] = p.reserved
+}
+
+/// Auxiliary effect routing (`send_info` at byte 64, 108 bytes).
+@derive(Copy, Eq)
+pub struct AuxParam {
+    pub input: [u8; 24]
+    pub output: [u8; 24]
+    pub channels: u32
+    pub sample_rate: u32
+    pub capacity: u32
+    pub channel_max: u32
+    pub send_info: u64
+    pub send_storage: u64
+    pub return_info: u64
+    pub return_storage: u64
+    pub sample_size: u32
+    pub total_samples: u32
+    pub frame_samples: u32
+}
+
+pub fn AuxParam.from_wire(bytes: [u8]) -> AuxParam fails { Error } {
+    if bytes.len() < 108 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    let input = [0u8; 24]
+    let output = [0u8; 24]
+    for i in 0u64..24 {
+        input[i] = bytes[i]
+        output[i] = bytes[24 + i]
+    }
+    AuxParam {
+        input,
+        output,
+        channels: u32_at(bytes, 48)?,
+        sample_rate: u32_at(bytes, 52)?,
+        capacity: u32_at(bytes, 56)?,
+        channel_max: u32_at(bytes, 60)?,
+        send_info: u64_at(bytes, 64)?,
+        send_storage: u64_at(bytes, 72)?,
+        return_info: u64_at(bytes, 80)?,
+        return_storage: u64_at(bytes, 88)?,
+        sample_size: u32_at(bytes, 96)?,
+        total_samples: u32_at(bytes, 100)?,
+        frame_samples: u32_at(bytes, 104)?
+    }
+}
+
+pub fn AuxParam.to_wire(p: AuxParam, mut out: [u8]) fails { Error } {
+    if out.len() < 108 {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    for i in 0u64..24 {
+        out[i] = p.input[i]
+        out[24 + i] = p.output[i]
+    }
+    put_u32_le(mut out, 48, p.channels)?
+    put_u32_le(mut out, 52, p.sample_rate)?
+    put_u32_le(mut out, 56, p.capacity)?
+    put_u32_le(mut out, 60, p.channel_max)?
+    put_u64_le(mut out, 64, p.send_info)?
+    put_u64_le(mut out, 72, p.send_storage)?
+    put_u64_le(mut out, 80, p.return_info)?
+    put_u64_le(mut out, 88, p.return_storage)?
+    put_u32_le(mut out, 96, p.sample_size)?
+    put_u32_le(mut out, 100, p.total_samples)?
+    put_u32_le(mut out, 104, p.frame_samples)?
+}
+
+priv fn effect_channel_ok(n: u16, max_ch: u16) -> bool {
+    (n == 1 || n == 2 || n == 4 || n == 6) && max_ch >= n
+}
+
+// ============================================================================
+// Pure Blood DelayEffect (kind 3)
+// ============================================================================
+
+priv struct SimpleDelayLine {
+    data: Vec<f32>
+    max_len: u64
+    count: u64
+    at: u64
+}
+
+priv fn SimpleDelayLine.empty() -> SimpleDelayLine {
+    SimpleDelayLine { data: [], max_len: 0, count: 0, at: 0 }
+}
+
+priv fn SimpleDelayLine.new(rate: u32, ms: f32) -> SimpleDelayLine {
+    let max_len = samples_for_ms(rate, ms)
+    let data = Vec.with_capacity<f32>(max_len + 1)
+    for _ in 0..(max_len + 1) {
+        data.push(0.0f32)
+    }
+    SimpleDelayLine { data, max_len, count: max_len, at: 0 }
+}
+
+priv fn SimpleDelayLine.set(mut line: SimpleDelayLine, count: u64) {
+    line.count = std.num.min(count, line.max_len)
+    line.at = 0
+}
+
+priv fn SimpleDelayLine.read(line: SimpleDelayLine) -> f32 {
+    line.data[line.at]
+}
+
+priv fn SimpleDelayLine.update(mut line: SimpleDelayLine, value: f32) -> f32 {
+    let old = line.data[line.at]
+    line.data[line.at] = value
+    line.at += 1
+    // Reference timing wraps at count - 1.
+    let limit = saturating_sub_u64(line.count, 1)
+    if line.at >= limit {
+        line.at = 0
+    }
+    old
+}
+
+pub struct DelayEffect {
+    pub param: DelayParam
+    priv lines: Vec<SimpleDelayLine>
+    priv history: [f32; 6]
+}
+
+priv fn delay_validate(p: DelayParam) fails { Error } {
+    let rate = (p.sample_rate >> 14) / 1000
+    if !effect_channel_ok(p.channels, p.channel_max)
+        || rate < 1
+        || rate > 192
+        || p.delay_max > 20000
+        || p.delay > p.delay_max
+    {
+        fail .Rejected { reason: "audio delay parameters" }
+    }
+}
+
+pub fn DelayEffect.new(param: DelayParam) -> DelayEffect fails { Error } {
+    delay_validate(param)?
+    let rate = (param.sample_rate >> 14) / 1000
+    let lines = Vec.with_capacity<SimpleDelayLine>(6)
+    for c in 0u64..6 {
+        if c >= param.channels.to_u64() {
+            lines.push(SimpleDelayLine.empty())
+        } else {
+            let line = SimpleDelayLine.new(rate, param.delay_max.to_f32())
+            line.set(samples_for_ms(rate, param.delay.to_f32()))
+            lines.push(line)
+        }
+    }
+    let stored = param
+    stored.status = 0
+    DelayEffect {
+        param: stored,
+        lines,
+        history: [0.0f32; 6]
+    }
+}
+
+pub fn DelayEffect.update(mut fx: DelayEffect, param: DelayParam) fails { Error } {
+    delay_validate(param)?
+    if param.channels != fx.param.channels
+        || param.sample_rate != fx.param.sample_rate
+        || param.delay_max != fx.param.delay_max
+    {
+        fail .Rejected { reason: "audio delay requires reset" }
+    }
+    fx.param = param
+}
+
+pub fn DelayEffect.process(mut fx: DelayEffect, input: [f32; 6]) -> [f32; 6] {
+    let p = fx.param
+    let n = p.channels.to_u64()
+    let fb = p.feedback.to_f32() / 16384.0f32
+    let spread = p.spread.to_f32() / 16384.0f32
+    let base = (1.0f32 - spread) * fb * 0.98f32
+    let cross_div = if n >= 4 { 2.0f32 } else { 1.0f32 }
+    let cross = spread * fb * 0.98f32 / cross_div
+    let lp = 0.95f32 * (p.lowpass.to_f32() / 16384.0f32)
+    let quad: [[u64; 2]; 4] = [[1, 2], [0, 3], [0, 3], [1, 2]]
+    let surround: [[u64; 2]; 6] = [[2, 4], [2, 5], [0, 1], [3, 3], [0, 5], [1, 4]]
+    let d = [0.0f32; 6]
+    for c in 0..n {
+        d[c] = fx.lines[c].read()
+    }
+    let out = [0.0f32; 6]
+    for c in 0..n {
+        let x = input[c] * 64.0f32
+        let fb_coeff = if n == 1 || (n == 6 && c == 3) { fb } else { base }
+        let feedback = d[c] * fb_coeff
+        if n == 2 {
+            feedback = feedback + d[1 - c] * cross
+        } else if n >= 4 && !(n == 6 && c == 3) {
+            let q = if n == 4 { quad[c] } else { surround[c] }
+            feedback = feedback + (d[q[0]] + d[q[1]]) * cross
+        }
+        let v = x * (p.in_gain.to_f32() / 16384.0f32) + feedback
+        let z = lp * fx.history[c] + v * (1.0f32 - lp)
+        fx.history[c] = z
+        let _ = fx.lines[c].update(z)
+        out[c] = (x * (p.dry_gain.to_f32() / 16384.0f32) + d[c] * (p.out_gain.to_f32() / 16384.0f32)) / 64.0f32
+    }
+    out
+}
+
+// ============================================================================
+// Pure Blood StandardReverb (kind 4)
+// ============================================================================
+
+const STD_REV_FDN: [[f32; 4]; 4] = [
+    [53.953247f32, 79.192566f32, 116.238770f32, 130.615295f32],
+    [53.953247f32, 79.192566f32, 116.238770f32, 170.615295f32],
+    [5.0f32, 10.0f32, 5.0f32, 10.0f32],
+    [47.03f32, 71.0f32, 103.0f32, 170.0f32]
+]
+const STD_REV_DECAY: [[f32; 4]; 4] = [
+    [7.0f32, 9.0f32, 13.0f32, 17.0f32],
+    [7.0f32, 9.0f32, 13.0f32, 17.0f32],
+    [1.0f32, 1.0f32, 1.0f32, 1.0f32],
+    [7.0f32, 7.0f32, 13.0f32, 9.0f32]
+]
+const STD_REV_EARLY_TIME: [[f32; 10]; 5] = [
+    [0.0f32, 3.5f32, 2.8f32, 3.9f32, 2.7f32, 13.4f32, 7.9f32, 8.4f32, 9.9f32, 12.0f32],
+    [0.0f32, 11.8f32, 5.5f32, 11.2f32, 10.4f32, 38.1f32, 22.2f32, 29.6f32, 21.2f32, 24.8f32],
+    [0.0f32, 41.5f32, 20.5f32, 41.3f32, 0.0f32, 29.5f32, 33.8f32, 45.2f32, 46.8f32, 0.0f32],
+    [33.1f32, 43.3f32, 22.8f32, 37.9f32, 14.9f32, 35.3f32, 17.9f32, 34.2f32, 0.0f32, 43.3f32],
+    [0.0f32; 10]
+]
+const STD_REV_EARLY_GAIN: [[f32; 10]; 5] = [
+    [0.70f32, 0.68f32, 0.70f32, 0.68f32, 0.70f32, 0.68f32, 0.70f32, 0.68f32, 0.68f32, 0.68f32],
+    [0.70f32, 0.68f32, 0.70f32, 0.68f32, 0.70f32, 0.68f32, 0.68f32, 0.68f32, 0.68f32, 0.68f32],
+    [0.50f32, 0.70f32, 0.70f32, 0.68f32, 0.50f32, 0.68f32, 0.68f32, 0.70f32, 0.68f32, 0.0f32],
+    [0.93f32, 0.92f32, 0.87f32, 0.86f32, 0.94f32, 0.81f32, 0.80f32, 0.77f32, 0.76f32, 0.65f32],
+    [0.0f32; 10]
+]
+const STD_REV_PRE: [f32; 5] = [12.5f32, 40.0f32, 50.0f32, 50.0f32, 0.0f32]
+
+priv fn standard_reverb_validate(p: ReverbParam) fails { Error } {
+    if !effect_channel_ok(p.channels, p.channel_max)
+        || p.sample_rate < 16384
+        || p.sample_rate > 192 * 16384
+        || p.early_mode < 0
+        || p.early_mode > 4
+        || p.late_mode < 0
+        || p.late_mode > 3
+        || p.decay <= 0
+        || p.hf_decay <= 0
+        || p.pre_delay < 0
+    {
+        fail .Rejected { reason: "audio standard reverb parameters" }
+    }
+}
+
+pub struct StandardReverb {
+    pub param: ReverbParam
+    priv line: Vec<DelayLine>
+    priv damp: [OnePole; 4]
+    priv decay_rate: f32
+    priv early_time: [u64; 10]
+    priv early_gain: [f32; 10]
+    priv pre_time: u64
+}
+
+pub fn StandardReverb.new(param: ReverbParam, revision: u32) -> StandardReverb fails { Error } {
+    standard_reverb_validate(param)?
+    let rate = param.sample_rate.to_u32() >> 14
+    let lines = Vec.with_capacity<DelayLine>(10)
+    for i in 0u64..10 {
+        let ms = if i <= 3 {
+            STD_REV_FDN[1][i]
+        } else if i <= 7 {
+            STD_REV_DECAY[1][i - 4]
+        } else if i == 8 {
+            if revision >= 3 { 350.0f32 } else { 150.0f32 }
+        } else {
+            5.0f32
+        }
+        lines.push(DelayLine.new(samples_for_ms(rate, ms)))
+    }
+    let stored = param
+    stored.status = 0
+    let rev = StandardReverb {
+        param: stored,
+        line: lines,
+        damp: [OnePole.passthrough(); 4],
+        decay_rate: 0.0f32,
+        early_time: [0u64; 10],
+        early_gain: [0.0f32; 10],
+        pre_time: 0u64
+    }
+    rev.update(stored)?
+    rev
+}
+
+pub fn StandardReverb.update(mut rev: StandardReverb, param: ReverbParam) fails { Error } {
+    standard_reverb_validate(param)?
+    if param.channels != rev.param.channels || param.sample_rate != rev.param.sample_rate {
+        fail .Rejected { reason: "audio reverb requires reset" }
+    }
+    rev.param = param
+    if param.status >= 2 {
+        return
+    }
+    let rate = param.sample_rate.to_u32() >> 14
+    let mode = param.early_mode.to_u64()
+    for i in 0u64..10 {
+        let n = samples_for_ms(rate, STD_REV_EARLY_TIME[mode][i] + param.pre_delay.to_f32() / 16384.0f32)
+        rev.early_time[i] = std.num.min(n, rev.line[8].max_len()) + 1
+        rev.early_gain[i] = STD_REV_EARLY_GAIN[mode][i] * (param.early_gain.to_f32() / 16384.0f32)
+        if rev.early_time[i] > rev.line[8].delay() {
+            fail .Rejected { reason: "audio reverb early delay tap" }
+        }
+    }
+    if param.channels == 2 {
+        rev.early_gain[4] = rev.early_gain[4] * 0.5f32
+        rev.early_gain[5] = rev.early_gain[5] * 0.5f32
+    }
+    rev.pre_time = std.num.min(
+        samples_for_ms(rate, STD_REV_PRE[mode] + param.pre_delay.to_f32() / 16384.0f32),
+        rev.line[8].max_len()
+    )
+    let decay = param.decay.to_f32() / 16384.0f32
+    let hf = param.hf_decay.to_f32() / 16384.0f32
+    let co = degrees_to_radians(1280.0f32 / rate.to_f32()).cos()
+    rev.decay_rate = 0.6f32 * (1.0f32 - param.coloration.to_f32() / 16384.0f32)
+    for i in 0u64..4 {
+        rev.damp[i].reset_state()
+    }
+    let late_mode = param.late_mode.to_u64()
+    for i in 0u64..4 {
+        rev.line[i].set(samples_for_ms(rate, STD_REV_FDN[late_mode][i]))
+        rev.line[4 + i].set(samples_for_ms(rate, STD_REV_DECAY[late_mode][i]))
+        let a = -3.0f32 * (rev.line[i].delay() + rev.line[4 + i].delay()).to_f32()
+        let b = a / (decay * rate.to_f32())
+        let c = 0.0f32
+        if hf < 0.995f32 {
+            let e = gain10(((1.0f32 / hf - 1.0f32) * 2.0f32) / 100.0f32 * (b / 10.0f32))
+            let f = 1.0f32 - e
+            let g = 2.0f32 - e * 2.0f32 * co
+            c = (g - (g * g - f * f * 4.0f32).sqrt()) / (f * 2.0f32)
+        }
+        let direct = gain10(b / 1000.0f32) * (1.0f32 - c) * 0.7071f32
+        rev.damp[i].retune(direct, 0.0f32, c)
+    }
+}
+
+pub fn StandardReverb.process(mut rev: StandardReverb, input: [f32; 6]) -> [f32; 6] {
+    let p = rev.param
+    let n = p.channels.to_u64()
+    let map: [u64; 10] = if n == 1 {
+        [0u64; 10]
+    } else if n == 2 {
+        [0, 0, 1, 1, 0, 1, 0, 0, 1, 1]
+    } else if n == 4 {
+        [0, 0, 1, 1, 0, 1, 2, 2, 3, 3]
+    } else {
+        [0, 0, 1, 1, 4, 4, 2, 2, 3, 3]
+    }
+    let y = [0.0f32; 6]
+    for i in 0u64..10 {
+        let tap = rev.line[8].tap(rev.early_time[i], 0) * rev.early_gain[i]
+        y[map[i]] = y[map[i]] + tap
+        if n == 6 {
+            y[5] = y[5] + tap
+        }
+    }
+    if n == 6 {
+        y[5] = y[5] * 0.2f32
+    }
+    let x = [0.0f32; 6]
+    let sum = 0.0f32
+    for c in 0..n {
+        x[c] = input[c] * 64.0f32
+        sum = sum + x[c] * (p.reverb_gain.to_f32() / 16384.0f32)
+    }
+    let _ = rev.line[8].update(sum)
+    let at = std.num.min(rev.pre_time, saturating_sub_u64(rev.line[8].delay(), 1))
+    let late = rev.line[8].tap(at, -1) * (p.late_gain.to_f32() / 16384.0f32)
+    let v = one_pole_run4(
+        mut rev.damp,
+        [rev.line[0].read(), rev.line[1].read(), rev.line[2].read(), rev.line[3].read()]
+    )
+    let fb = [v[2] + v[1], -v[0] - v[3], v[0] - v[3], v[1] - v[2]]
+    for i in 0u64..4 {
+        v[i] = rev.line[4 + i].allpass(fb[i] + late, rev.decay_rate)
+        rev.line[i].write(v[i])
+    }
+    if n == 1 {
+        y[0] = y[0] + v[0] + v[1] + v[2] + v[3]
+    } else if n == 2 {
+        let dst_map: [u64; 4] = [0, 0, 1, 1]
+        let src_map: [u64; 4] = [2, 0, 3, 1]
+        for i in 0u64..4 {
+            y[dst_map[i]] = y[dst_map[i]] + v[src_map[i]]
+        }
+    } else {
+        for i in 0u64..4 {
+            y[i] = y[i] + v[i]
+        }
+        if n == 6 {
+            y[5] = y[5] + v[3]
+            y[4] = y[4] + rev.line[9].update((v[2] - v[3]) * 0.5f32)
+        }
+    }
+    for c in 0..n {
+        y[c] = (y[c] * (p.out_gain.to_f32() / 16384.0f32) + x[c] * (p.dry_gain.to_f32() / 16384.0f32)) / 64.0f32
+    }
+    y
+}
+
+// ============================================================================
+// Pure Blood Compressor (kind 9, replaces `fundsp` completely)
+// ============================================================================
+
+@inline(always)
+priv fn follow_one_pole(coeff: f32, target: f32, state: f32) -> f32 {
+    state + coeff * (target - state)
+}
+
+@inline(always)
+priv fn power_to_db(power: f32) -> f32 {
+    10.0f32 * power.log10()
+}
+
+@inline(always)
+priv fn db_to_linear_gain(db: f32) -> f32 {
+    (10.0f32).pow(db / 20.0f32)
+}
+
+priv fn compressor_makeup_db(param: CompressorParam) -> f32 {
+    if param.makeup != 0 {
+        param.threshold * 0.5f32 * (1.0f32 / param.ratio - 1.0f32) - 3.0f32
+    } else {
+        0.0f32
+    }
+}
+
+priv fn compressor_validate(p: CompressorParam) fails { Error } {
+    if !effect_channel_ok(p.channels, p.channel_max)
+        || !p.threshold.is_finite()
+        || !(p.ratio > 0.0f32 && p.ratio.is_finite())
+        || p.input_gain < 0.0f32
+        || p.input_gain > 1.0f32
+        || p.attack < 0.0f32
+        || p.attack > 1.0f32
+        || p.release < 0.0f32
+        || p.release > 1.0f32
+        || !p.output_gain.is_finite()
+    {
+        fail .Rejected { reason: "audio compressor parameters" }
+    }
+}
+
+/// Pure Blood linked-channel RMS compressor with +/-1.5 dB soft knee, 0.08
+/// hysteresis, makeup gain, and SDK statistics reporting.
+pub struct Compressor {
+    pub param: CompressorParam
+    priv input_mean: f32
+    priv gain_mean: f32
+    priv last_target: f32
+    priv last_alpha: f32
+    priv output_gain: f32
+    priv stats_min: f32
+    priv stats_mean: f32
+    priv stats_last: [f32; 6]
+}
+
+pub fn Compressor.new(param: CompressorParam) -> Compressor fails { Error } {
+    compressor_validate(param)?
+    let stored = param
+    stored.status = 0
+    let comp = Compressor {
+        param: stored,
+        input_mean: 0.0f32,
+        gain_mean: 1.0f32,
+        last_target: 1.0f32,
+        last_alpha: 0.0f32,
+        output_gain: 0.0f32,
+        stats_min: 1.0f32,
+        stats_mean: 0.0f32,
+        stats_last: [0.0f32; 6]
+    }
+    comp.update(stored)?
+    comp
+}
+
+pub fn Compressor.update(mut comp: Compressor, param: CompressorParam) fails { Error } {
+    compressor_validate(param)?
+    if param.channels != comp.param.channels {
+        fail .Rejected { reason: "compressor requires reset" }
+    }
+    comp.param = param
+    if param.status < 2 {
+        comp.last_alpha = param.attack
+        comp.output_gain = db_to_linear_gain(param.output_gain + compressor_makeup_db(param))
+    }
+}
+
+pub fn Compressor.begin_frame(mut comp: Compressor) {
+    if comp.param.reset_statistics != 0 {
+        comp.stats_min = 1.0f32
+        comp.stats_mean = 0.0f32
+        comp.stats_last = [0.0f32; 6]
+    }
+}
+
+pub fn Compressor.process(mut comp: Compressor, input: [f32; 6]) -> [f32; 6] {
+    let p = comp.param
+    let n = p.channels.to_u64()
+    let sq_sum = 0.0f32
+    for c in 0..n {
+        sq_sum = sq_sum + input[c] * input[c]
+    }
+    let mean = sq_sum / n.to_f32()
+    comp.input_mean = follow_one_pole(p.input_gain, mean, comp.input_mean)
+    let db = power_to_db(std.f32.max(comp.input_mean, 1.0e-10f32))
+    let z = 1.0f32
+    if db >= p.threshold - 1.5f32 {
+        let g = if db >= p.threshold + 1.5f32 {
+            (1.0f32 / p.ratio - 1.0f32) * (db - p.threshold)
+        } else {
+            let d = db - p.threshold + 1.5f32
+            d * d * (-(1.0f32 - 1.0f32 / p.ratio) / 6.0f32)
+        }
+        z = db_to_linear_gain(g)
+    }
+    let target = z
+    let diff = comp.last_target - z
+    let alpha = if diff > 0.08f32 {
+        p.attack
+    } else if diff < -0.08f32 {
+        p.release
+    } else {
+        if (comp.gain_mean - z).abs() >= 0.001f32 {
+            target = comp.last_target
+        }
+        comp.last_alpha
+    }
+    comp.gain_mean = follow_one_pole(alpha, z, comp.gain_mean)
+    comp.last_target = target
+    comp.last_alpha = alpha
+    let out = [0.0f32; 6]
+    let total_gain = comp.gain_mean * comp.output_gain
+    for c in 0..n {
+        out[c] = input[c] * total_gain
+        comp.stats_last[c] = input[c].abs()
+    }
+    comp.stats_min = std.f32.min(comp.stats_min, total_gain)
+    comp.stats_mean = std.f32.max(comp.stats_mean, mean)
+    out
+}
+
+pub fn Compressor.statistics(comp: Compressor, mut output: [u8]) {
+    if output.len() < 32 {
+        return
+    }
+    let _ = try put_f32_le(mut output, 0, comp.stats_mean)
+    let _ = try put_f32_le(mut output, 4, comp.stats_min)
+    for c in 0u64..6 {
+        let _ = try put_f32_le(mut output, 8 + c * 4, comp.stats_last[c])
+    }
+}
+
+// ============================================================================
+// EffectDsp wrapper & EffectSlot state
+// ============================================================================
+
+/// One delay, reverb or compressor. Exactly one of the three slots holds an
+/// element, so per-sample processing mutates it in place instead of moving it.
+pub struct EffectDsp {
+    pub revision: u32
+    priv delays: Vec<DelayEffect>
+    priv reverbs: Vec<StandardReverb>
+    priv compressors: Vec<Compressor>
+}
+
+pub fn EffectDsp.delay(param: DelayParam, revision: u32) -> EffectDsp fails { Error } {
+    EffectDsp { revision, delays: [DelayEffect.new(param)?], reverbs: [], compressors: [] }
+}
+
+pub fn EffectDsp.reverb(param: ReverbParam, revision: u32) -> EffectDsp fails { Error } {
+    EffectDsp { revision, delays: [], reverbs: [StandardReverb.new(param, revision)?], compressors: [] }
+}
+
+pub fn EffectDsp.compressor(param: CompressorParam, revision: u32) -> EffectDsp fails { Error } {
+    EffectDsp { revision, delays: [], reverbs: [], compressors: [Compressor.new(param)?] }
+}
+
+pub fn EffectDsp.kind(dsp: EffectDsp) -> EffectKind {
+    if !dsp.delays.is_empty() {
+        .Delay
+    } else if !dsp.reverbs.is_empty() {
+        .Reverb
+    } else {
+        .Compressor
+    }
+}
+
+pub fn EffectDsp.channels(dsp: EffectDsp) -> u16 {
+    match dsp.kind() {
+        .Delay => dsp.delays[0].param.channels
+        .Reverb => dsp.reverbs[0].param.channels
+        _ => dsp.compressors[0].param.channels
+    }
+}
+
+pub fn EffectDsp.update_delay(mut dsp: EffectDsp, param: DelayParam) fails { Error } {
+    if dsp.delays.is_empty() {
+        fail .Rejected { reason: "delay state kind" }
+    }
+    dsp.delays[0].update(param)?
+}
+
+pub fn EffectDsp.update_reverb(mut dsp: EffectDsp, param: ReverbParam) fails { Error } {
+    if dsp.reverbs.is_empty() {
+        fail .Rejected { reason: "reverb state kind" }
+    }
+    dsp.reverbs[0].update(param)?
+}
+
+pub fn EffectDsp.update_compressor(mut dsp: EffectDsp, param: CompressorParam) fails { Error } {
+    if dsp.compressors.is_empty() {
+        fail .Rejected { reason: "compressor state kind" }
+    }
+    dsp.compressors[0].update(param)?
+}
+
+pub fn EffectDsp.begin_frame(mut dsp: EffectDsp) {
+    if !dsp.compressors.is_empty() {
+        dsp.compressors[0].begin_frame()
+    }
+}
+
+pub fn EffectDsp.process(mut dsp: EffectDsp, input: [f32; 6]) -> [f32; 6] {
+    if !dsp.delays.is_empty() {
+        dsp.delays[0].process(input)
+    } else if !dsp.reverbs.is_empty() {
+        dsp.reverbs[0].process(input)
+    } else {
+        dsp.compressors[0].process(input)
+    }
+}
+
+pub fn EffectDsp.statistics(dsp: EffectDsp, mut output: [u8]) {
+    if !dsp.compressors.is_empty() {
+        dsp.compressors[0].statistics(mut output)
+    }
+}
+
+/// Per-effect persistent slot owned by `Mixer`.
+pub struct EffectSlot {
+    /// Zero or one element, mutated in place.
+    pub dsp: Vec<EffectDsp>
+    /// Zero or one element, mutated in place.
+    pub reverb: Vec<Reverb3d>
+    pub reverb_param: Option<Reverb3dParam>
+    pub reverb_pending: bool
+    pub delay: Vec<f32>
+    pub detector: [f32; 6]
+    pub compression: [f32; 6]
+    pub peak: [f32; 6]
+    pub minimum: [f32; 6]
+    pub position: [i32; 6]
+    pub delay_max: i32
+    pub channels: i32
+    pub kind: u8
+    pub wire: [u8; 160]
+    pub biquad_z: [[f32; 2]; 6]
+    pub numerator: [f32; 3]
+    pub denominator: [f32; 2]
+    pub biquad_channels: u8
+}
+
+pub fn EffectSlot.new() -> EffectSlot {
+    EffectSlot {
+        dsp: [],
+        reverb: [],
+        reverb_param: .None,
+        reverb_pending: false,
+        delay: [],
+        detector: [0.0f32; 6],
+        compression: [1.0f32; 6],
+        peak: [0.0f32; 6],
+        minimum: [1.0f32; 6],
+        position: [0i32; 6],
+        delay_max: 0i32,
+        channels: 0i32,
+        kind: 0u8,
+        wire: [0u8; 160],
+        biquad_z: [[0.0f32; 2]; 6],
+        numerator: [0.0f32; 3],
+        denominator: [0.0f32; 2],
+        biquad_channels: 0u8
+    }
+}
+
+// ============================================================================
+// EffectSlot lifecycle & parameter updates
+// ============================================================================
+
+priv fn bytes_prefix_differs(a: [u8], b: [u8], len: u64) -> bool {
+    for i in 0..len {
+        if a[i] != b[i] {
+            return true
+        }
+    }
+    false
+}
+
+priv fn load_biquad_slot(rev_num: u32, effect: EffectIn, mut slot: EffectSlot) fails { Error } {
+    if rev_num >= 15 {
+        slot.biquad_channels = effect.specific[36]
+        let status = effect.specific[37]
+        if status == 0 || (status == 1 && rev_num < 6) {
+            slot.biquad_z = [[0.0f32; 2]; 6]
+        }
+        for idx in 0u64..3 {
+            slot.numerator[idx] = f32_at(effect.specific, 16 + idx * 4)?
+        }
+        for idx in 0u64..2 {
+            slot.denominator[idx] = f32_at(effect.specific, 28 + idx * 4)?
+        }
+    } else {
+        slot.biquad_channels = effect.specific[22]
+        let status = effect.specific[23]
+        if status == 0 || (status == 1 && rev_num < 6) {
+            slot.biquad_z = [[0.0f32; 2]; 6]
+        }
+        for idx in 0u64..3 {
+            slot.numerator[idx] = i16_at(effect.specific, 12 + idx * 2)?.to_f32() / 16384.0f32
+        }
+        for idx in 0u64..2 {
+            slot.denominator[idx] = i16_at(effect.specific, 18 + idx * 2)?.to_f32() / 16384.0f32
+        }
+    }
+    if effect.enabled != 0 && (slot.biquad_channels < 1 || slot.biquad_channels > 6) {
+        fail .Rejected { reason: "biquad effect channel count" }
+    }
+}
+
+priv fn load_limiter_slot(effect: EffectIn, mut slot: EffectSlot) fails { Error } {
+    let channels = (u16_at(effect.specific, 14) ?? 0u16).to_i32()
+    let delay_max = i32_at(effect.specific, 60) ?? 0i32
+    let status = effect.specific[64]
+    if effect.is_new != 0
+        || slot.delay.is_empty()
+        || status == 0
+        || channels != slot.channels
+        || delay_max != slot.delay_max
+    {
+        slot.delay.clear()
+        slot.delay_max = delay_max
+        slot.channels = channels
+        slot.detector = [0.0f32; 6]
+        slot.position = [0i32; 6]
+        slot.compression = [1.0f32; 6]
+        slot.minimum = [1.0f32; 6]
+        slot.peak = [0.0f32; 6]
+        if effect.enabled != 0 {
+            if channels < 1 || channels > 6 || delay_max < 1 || delay_max > 192000 {
+                fail .Rejected { reason: "limiter delay dimensions" }
+            }
+            let total = channels.to_u64() * delay_max.to_u64()
+            let buf = Vec.with_capacity<f32>(total)
+            for _ in 0..total {
+                buf.push(0.0f32)
+            }
+            slot.delay = buf
+        }
+    }
+    if effect.specific[66] != 0 {
+        slot.peak = [0.0f32; 6]
+        slot.minimum = [1.0f32; 6]
+    }
+}
+
+pub fn effect_slots_update(
+    revision: u32,
+    effects: [EffectIn],
+    mut slots: [EffectSlot]
+) fails { Error } {
+    let rev_num = revision_number(revision)
+    let count = std.num.min(effects.len(), slots.len())
+    for i in 0..count {
+        let effect = effects[i]
+        if effect.is_new != 0 || slots[i].kind != effect.kind {
+            slots[i] = EffectSlot.new()
+        }
+        // Delay / StandardReverb / Compressor lifecycle
+        if effect.kind == 3 {
+            let p = DelayParam.from_wire(effect.specific)?
+            let old = DelayParam.from_wire(slots[i].wire)?
+            if p.status == 0
+                || p.channels != old.channels
+                || p.sample_rate != old.sample_rate
+                || p.delay_max != old.delay_max
+            {
+                slots[i].dsp.clear()
+            }
+            if effect.enabled != 0 && p.channels != 0 {
+                if slots[i].dsp.is_empty() {
+                    slots[i].dsp.push(EffectDsp.delay(p, rev_num)?)
+                } else {
+                    slots[i].dsp[0].update_delay(p)?
+                }
+            }
+        } else if effect.kind == 4 {
+            let p = ReverbParam.from_wire(effect.specific)?
+            let old = ReverbParam.from_wire(slots[i].wire)?
+            if p.status == 0 || p.channels != old.channels || p.sample_rate != old.sample_rate {
+                slots[i].dsp.clear()
+            }
+            if effect.enabled != 0 && p.channels != 0 {
+                if slots[i].dsp.is_empty() {
+                    slots[i].dsp.push(EffectDsp.reverb(p, rev_num)?)
+                } else {
+                    slots[i].dsp[0].update_reverb(p)?
+                }
+            }
+        } else if effect.kind == 9 {
+            let p = CompressorParam.from_wire(effect.specific)?
+            let old = CompressorParam.from_wire(slots[i].wire)?
+            if p.status == 0 || p.channels != old.channels {
+                slots[i].dsp.clear()
+            }
+            if effect.enabled != 0 && p.channels != 0 {
+                if slots[i].dsp.is_empty() {
+                    slots[i].dsp.push(EffectDsp.compressor(p, rev_num)?)
+                } else {
+                    slots[i].dsp[0].update_compressor(p)?
+                }
+            }
+        } else {
+            slots[i].dsp.clear()
+        }
+
+        // Reverb3d lifecycle
+        if effect.kind == 5 {
+            let p = Reverb3dParam.from_wire(effect.specific)?
+            let rate_changed = if slots[i].reverb_param is .Some(old_p) {
+                old_p.sample_rate != p.sample_rate
+            } else {
+                false
+            }
+            if rate_changed {
+                slots[i].reverb.clear()
+            }
+            if bytes_prefix_differs(slots[i].wire, effect.specific, 72)
+                || p.status < 2
+                || slots[i].reverb_param.is_none()
+            {
+                slots[i].reverb_pending = true
+            }
+            slots[i].reverb_param = .Some(p)
+        } else {
+            slots[i].reverb.clear()
+            slots[i].reverb_param = .None
+            slots[i].reverb_pending = false
+        }
+
+        if effect.kind == 6 {
+            load_biquad_slot(rev_num, effect, mut slots[i])?
+        }
+        if effect.kind == 7 {
+            load_limiter_slot(effect, mut slots[i])?
+        } else if !slots[i].delay.is_empty() {
+            slots[i].delay.clear()
+        }
+        for b in 0u64..160 {
+            slots[i].wire[b] = effect.specific[b]
+        }
+        slots[i].kind = effect.kind
+    }
+}
+
+// ============================================================================
+// Mix-buffer DSP execution (kinds 1, 2, 3, 4, 5, 6, 7, 8, 9)
+// ============================================================================
+
+priv fn dsp_buf_start(
+    len: u64,
+    frame: u64,
+    base: i32,
+    limit: i32,
+    index: u8
+) -> u64 fails { Error } {
+    if index.to_i32() >= limit {
+        fail .Rejected { reason: "audio DSP effect buffer index" }
+    }
+    let ch = base + index.to_i32()
+    if ch < 0 {
+        fail .Rejected { reason: "audio DSP buffer range" }
+    }
+    let .Some(start) = checked_mul_u64(ch.to_u64(), frame) else {
+        fail .Rejected { reason: "audio DSP buffer range" }
+    }
+    let .Some(end) = checked_add_u64(start, frame) else {
+        fail .Rejected { reason: "audio DSP buffer range" }
+    }
+    if end > len {
+        fail .Rejected { reason: "audio DSP buffer range" }
+    }
+    start
+}
+
+/// Applies Delay (3), StandardReverb (4), Reverb3d (5), or Compressor (9).
+pub fn effect_dsp_apply(
+    mut buf: [f32],
+    frame: u64,
+    offset: [i32],
+    mix_id: i32,
+    mixes: [MixIn],
+    effect: EffectIn,
+    mut slot: EffectSlot,
+    rev_num: u32
+) fails { Error } {
+    let channels = u16_at(effect.specific, 14)?.to_u64()
+    let valid_ch = channels >= 1 && channels <= 6
+    let valid_r3d = channels == 1 || channels == 2 || channels == 4 || channels == 6
+    if !valid_ch || (effect.kind == 5 && !valid_r3d) {
+        if effect.enabled == 0 {
+            return
+        }
+        fail .Rejected { reason: "audio DSP effect channels" }
+    }
+    if mix_id < 0 || mix_id.to_u64() >= mixes.len() || mix_id.to_u64() >= offset.len() {
+        fail .Rejected { reason: "audio DSP mix id" }
+    }
+    let mix_idx = mix_id.to_u64()
+    let limit = mixes[mix_idx].buffer_count
+    let base = offset[mix_idx]
+    let input_starts = [0u64; 6]
+    let output_starts = [0u64; 6]
+    let remap_table: [u64; 6] = [0, 1, 4, 5, 2, 3]
+    for c in 0..channels {
+        let remap = channels == 6
+            && ((effect.kind == 3 && rev_num < 11)
+                || ((effect.kind == 4 || effect.kind == 5) && rev_num >= 11))
+        let idx = if remap { remap_table[c] } else { c }
+        input_starts[c] = dsp_buf_start(buf.len(), frame, base, limit, effect.specific[idx])?
+        output_starts[c] = dsp_buf_start(buf.len(), frame, base, limit, effect.specific[6 + idx])?
+    }
+    if effect.enabled == 0 {
+        for c in 0..channels {
+            let src_s = input_starts[c]
+            let dst_s = output_starts[c]
+            if src_s != dst_s {
+                for k in 0..frame {
+                    buf[dst_s + k] = buf[src_s + k]
+                }
+            }
+        }
+        return
+    }
+    if effect.kind == 5 {
+        let .Some(param) = slot.reverb_param else {
+            fail .Rejected { reason: "audio reverb parameters missing" }
+        }
+        if slot.reverb.is_empty() {
+            slot.reverb.push(Reverb3d.create(param)?)
+        } else if slot.reverb_pending {
+            slot.reverb[0].update(param)?
+        }
+        slot.reverb_pending = false
+    } else {
+        if slot.dsp.is_empty() {
+            fail .Rejected { reason: "audio DSP effect state missing" }
+        }
+        slot.dsp[0].begin_frame()
+    }
+    for k in 0..frame {
+        let x = [0.0f32; 6]
+        let y = [0.0f32; 6]
+        for c in 0..channels {
+            x[c] = buf[input_starts[c] + k]
+        }
+        if effect.kind == 5 {
+            slot.reverb[0].process(x, mut y)
+        } else {
+            y = slot.dsp[0].process(x)
+        }
+        for c in 0..channels {
+            if effect.kind == 5 && channels == 6 && c == 4 {
+                buf[output_starts[c] + k] = buf[output_starts[c] + k] + y[c]
+            } else {
+                buf[output_starts[c] + k] = y[c]
+            }
+        }
+    }
+}
+
+/// Final-mix lookahead limiter (effect kind 7).
+pub fn limiter_process(
+    mut buf: [f32],
+    frame: u64,
+    offset: [i32],
+    mix_id: i32,
+    mixes: [MixIn],
+    effect: EffectIn,
+    mut slot: EffectSlot
+) fails { Error } {
+    let param = LimiterParam.from_wire(effect.specific)?
+    let channels = param.channels.to_i32()
+    if channels < 1 || channels > 6 {
+        if effect.enabled != 0 {
+            fail .Rejected { reason: "limiter channel count" }
+        }
+        return
+    }
+    if effect.enabled != 0
+        && (slot.delay.is_empty()
+            || param.delay_min < 1
+            || param.delay_min > param.delay_max
+            || param.attack < 0.0f32
+            || param.attack > 1.0f32
+            || param.release < 0.0f32
+            || param.release > 1.0f32)
+    {
+        fail .Rejected { reason: "limiter parameters" }
+    }
+    let mix_idx = if mix_id >= 0 { mix_id.to_u64() } else { 0u64 }
+    let base = if mix_idx < offset.len() { offset[mix_idx] } else { 0i32 }
+    let limit = if mix_idx < mixes.len() { mixes[mix_idx].buffer_count } else { 0i32 }
+    let source = Vec.with_capacity<f32>(frame)
+    for _ in 0..frame {
+        source.push(0.0f32)
+    }
+    for ch in 0..channels.to_u64() {
+        let inp = param.input[ch].to_i32()
+        let outp = param.output[ch].to_i32()
+        if inp >= limit || outp >= limit {
+            fail .Rejected { reason: "limiter mix buffer" }
+        }
+        let src_start = (if base + inp > 0 { (base + inp).to_u64() } else { 0u64 }) * frame
+        for k in 0..frame {
+            source[k] = if src_start + k < buf.len() { buf[src_start + k] } else { 0.0f32 }
+        }
+        let dst_start = (if base + outp > 0 { (base + outp).to_u64() } else { 0u64 }) * frame
+        if effect.enabled == 0 {
+            if inp != outp {
+                for k in 0..frame {
+                    buf[dst_start + k] = source[k]
+                }
+            }
+            continue
+        }
+        for k in 0..frame {
+            let x = (source[k] * (32768.0f32 / 32767.0f32)) * param.input_gain
+            let level = x.abs()
+            let det_follow = if level > slot.detector[ch] { param.attack } else { param.release }
+            slot.detector[ch] = slot.detector[ch] + det_follow * (level - slot.detector[ch])
+            let atten = if slot.detector[ch] > param.threshold {
+                param.threshold / slot.detector[ch]
+            } else {
+                1.0f32
+            }
+            let comp_follow = if slot.compression[ch] > atten { param.attack } else { param.release }
+            slot.compression[ch] = slot.compression[ch] + comp_follow * (atten - slot.compression[ch])
+            let delay_at = ch * param.delay_max.to_u64() + slot.position[ch].to_u64()
+            let delayed = if delay_at < slot.delay.len() { slot.delay[delay_at] } else { 0.0f32 }
+            buf[dst_start + k] = delayed * slot.compression[ch] * param.output_gain * (32767.0f32 / 32768.0f32)
+            if delay_at < slot.delay.len() {
+                slot.delay[delay_at] = x
+            }
+            slot.position[ch] = (slot.position[ch] + 1) % param.delay_min
+            if param.statistics_enabled != 0 {
+                slot.peak[ch] = std.f32.max(slot.peak[ch], level)
+                slot.minimum[ch] = std.f32.min(slot.minimum[ch], slot.compression[ch])
+            }
+        }
+    }
+}
+
+/// Buffer-mix effect (kind 1).
+pub fn buffer_mix_apply(
+    mut buf: [f32],
+    frame: u64,
+    offset: [i32],
+    mix_id: i32,
+    mixes: [MixIn],
+    effect: EffectIn
+) fails { Error } {
+    if effect.enabled == 0 {
+        return
+    }
+    let count = u32_at(effect.specific, 2 * MIX_BUSES + MIX_BUSES * 4)?
+    if count.to_u64() > MIX_BUSES {
+        fail .Rejected { reason: "buffer-mix effect count" }
+    }
+    let mix_idx = mix_id.to_u64()
+    let base = offset[mix_idx]
+    let limit = mixes[mix_idx].buffer_count
+    let source = Vec.with_capacity<f32>(frame)
+    for _ in 0..frame {
+        source.push(0.0f32)
+    }
+    for ch in 0..count.to_u64() {
+        let inp = effect.specific[ch].to_i32()
+        let outp = effect.specific[MIX_BUSES + ch].to_i32()
+        if inp >= limit || outp >= limit {
+            fail .Rejected { reason: "buffer-mix effect index" }
+        }
+        let vol = f32_at(effect.specific, 2 * MIX_BUSES + ch * 4)?
+        let src_start = (base + inp).to_u64() * frame
+        let dst_start = (base + outp).to_u64() * frame
+        for k in 0..frame {
+            source[k] = buf[src_start + k]
+        }
+        for k in 0..frame {
+            buf[dst_start + k] = buf[dst_start + k] + (source[k] * 32768.0f32 * vol).ceil() / 32768.0f32
+        }
+    }
+}
+
+/// Biquad effect (kind 6) backed by `audio_dsp`.
+pub fn biquad_effect_apply(
+    mut buf: [f32],
+    frame: u64,
+    offset: [i32],
+    mix_id: i32,
+    mixes: [MixIn],
+    effect: EffectIn,
+    mut slot: EffectSlot
+) fails { Error } {
+    let channels = slot.biquad_channels.to_u64()
+    if channels < 1 || channels > 6 {
+        if effect.enabled != 0 {
+            fail .Rejected { reason: "biquad effect channel count" }
+        }
+        return
+    }
+    let coeffs = biquad_coefficients(slot.numerator, slot.denominator)
+    let mix_idx = mix_id.to_u64()
+    let base = offset[mix_idx]
+    let limit = mixes[mix_idx].buffer_count
+    let source = Vec.with_capacity<f32>(frame)
+    for _ in 0..frame {
+        source.push(0.0f32)
+    }
+    for ch in 0..channels {
+        let inp = effect.specific[ch].to_i32()
+        let outp = effect.specific[6 + ch].to_i32()
+        if inp >= limit || outp >= limit {
+            fail .Rejected { reason: "audio DSP effect buffer index" }
+        }
+        let src_start = (base + inp).to_u64() * frame
+        let dst_start = (base + outp).to_u64() * frame
+        for k in 0..frame {
+            source[k] = buf[src_start + k]
+        }
+        if effect.enabled == 0 {
+            if inp != outp {
+                for k in 0..frame {
+                    buf[dst_start + k] = source[k]
+                }
+            }
+            continue
+        }
+        biquad_apply_into(mut slot.biquad_z[ch], coeffs, source, mut buf[dst_start..(dst_start + frame)])
+    }
+}
+
+// ============================================================================
+// Guest AUX (kind 2) & Capture (kind 8) ring exchange over `GuestMem`
+// ============================================================================
+
+@derive(Copy)
+priv struct AuxRing {
+    base: u64
+    capacity: u32
+}
+
+priv fn AuxRing.open(base: u64, capacity: u32) -> AuxRing needs { GuestMem } fails { Error } {
+    if (base & 3) != 0 || capacity == 0 {
+        fail .Rejected { reason: "audio auxiliary ring alignment or capacity" }
+    }
+    guest_check_readable(base, 128 + capacity.to_u64() * 4)?
+    AuxRing { base, capacity }
+}
+
+priv fn AuxRing.cpu(r: AuxRing, index: u64) -> u32 needs { GuestMem } fails { Error } {
+    GuestMem.atomic_load_u32(r.base + index * 4)?
+}
+
+priv fn AuxRing.dsp(r: AuxRing, index: u64) -> u32 needs { GuestMem } fails { Error } {
+    GuestMem.atomic_load_u32(r.base + 64 + index * 4)?
+}
+
+priv fn AuxRing.publish(r: AuxRing, index: u64, value: u32) needs { GuestMem } fails { Error } {
+    GuestMem.atomic_store_u32(r.base + 64 + index * 4, value)?
+}
+
+priv fn AuxRing.reset(r: AuxRing) needs { GuestMem } fails { Error } {
+    r.publish(0, 0)?
+    r.publish(1, 0)?
+    r.publish(3, 0)?
+}
+
+priv fn AuxRing.write_samples(r: AuxRing, start: u32, values: [i32]) needs { GuestMem } fails { Error } {
+    let total_bytes = values.len() * 4
+    let bytes = Vec.with_capacity<u8>(total_bytes)
+    for _ in 0..total_bytes {
+        bytes.push(0u8)
+    }
+    for i in 0..values.len() {
+        put_i32_le(mut bytes, i * 4, values[i])?
+    }
+    let done: u64 = 0
+    let cursor: u32 = start % r.capacity
+    while done < values.len() {
+        let take = std.num.min((r.capacity - cursor).to_u64(), values.len() - done)
+        let chunk = bytes.slice(done * 4, (done + take) * 4)
+        GuestMem.write(r.base + 128 + cursor.to_u64() * 4, chunk)?
+        done += take
+        cursor = 0
+    }
+}
+
+priv fn AuxRing.read_samples(r: AuxRing, start: u32, count: u64) -> Vec<i32> needs { GuestMem } fails { Error } {
+    let total_bytes = count * 4
+    let bytes = Vec.with_capacity<u8>(total_bytes)
+    for _ in 0..total_bytes {
+        bytes.push(0u8)
+    }
+    let done: u64 = 0
+    let cursor: u32 = start % r.capacity
+    while done < count {
+        let take = std.num.min((r.capacity - cursor).to_u64(), count - done)
+        let dst_slice = bytes.items.slice_mut(done * 4, (done + take) * 4)
+        GuestMem.read_into(r.base + 128 + cursor.to_u64() * 4, mut dst_slice)?
+        done += take
+        cursor = 0
+    }
+    let out = Vec.with_capacity<i32>(count)
+    for i in 0..count {
+        out.push(i32_at(bytes, i * 4)?)
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn AuxRing.add_counter(r: AuxRing, index: u64, count: u32) needs { GuestMem } fails { Error } {
+    let cpu = r.cpu(index)?
+    let dsp = r.dsp(index)?
+    let previous = dsp - cpu
+    let next = dsp + count
+    let sat = if (next - cpu) < previous { cpu - 1u32 } else { next }
+    r.publish(index, sat)?
+}
+
+/// Applies guest AuxiliaryBuffer (kind 2) or Capture (kind 8) ring exchange.
+@overflow(wrap)
+pub fn aux_and_capture_apply(
+    mut buf: [f32],
+    frame: u64,
+    offset: [i32],
+    mix_id: i32,
+    mixes: [MixIn],
+    effect: EffectIn
+) needs { GuestMem } fails { Error } {
+    let param = AuxParam.from_wire(effect.specific)?
+    let is_capture = effect.kind == 8
+    if param.send_info == 0
+        || (!is_capture && param.return_info == 0)
+        || param.capacity == 0
+        || param.channels == 0
+    {
+        return
+    }
+    if param.channels > 24 || param.capacity > 16 * 1024 * 1024 || frame == 0 || frame > MAX_FRAME {
+        fail .Rejected { reason: "audio auxiliary effect dimensions" }
+    }
+    let send = AuxRing.open(param.send_info, param.capacity)?
+    if mix_id < 0 || mix_id.to_u64() >= offset.len() || mix_id.to_u64() >= mixes.len() {
+        fail .Rejected { reason: "audio auxiliary mix id" }
+    }
+    let mix_idx = mix_id.to_u64()
+    let base = offset[mix_idx]
+    let limit = mixes[mix_idx].buffer_count
+    if base < 0 || limit < 0 {
+        fail .Rejected { reason: "audio auxiliary mix offset" }
+    }
+    let enabled = effect.enabled != 0
+    let total = param.channels * frame.to_u32()
+
+    if is_capture {
+        if !enabled {
+            send.reset()?
+            return
+        }
+        let wr = send.dsp(1)?
+        for ch in 0..param.channels.to_u64() {
+            let inp = dsp_buf_start(buf.len(), frame, base, limit, param.input[ch])?
+            let at = wr.to_u64() + ch * frame
+            let samples = Vec.with_capacity<i32>(frame)
+            for k in 0..frame {
+                let scaled = (buf[inp + k].to_f64() * 32768.0f64).trunc()
+                let q = if scaled.is_finite() { scaled.to_i32() } else { 0i32 }
+                samples.push(q)
+                buf[inp + k] = q.to_f32() / 32768.0f32
+            }
+            if at <= param.capacity.to_u64() {
+                send.write_samples(at.to_u32(), samples)?
+            }
+        }
+        if wr.to_u64() + (param.channels.to_u64() - 1) * frame <= param.capacity.to_u64() {
+            let dsp3 = send.dsp(3)?
+            let cpu3 = send.cpu(3)?
+            if (dsp3 - cpu3) >= param.capacity {
+                send.add_counter(2, total)?
+            }
+            send.publish(1, (wr + total) % param.capacity)?
+            send.add_counter(3, total)?
+        }
+        return
+    }
+
+    let ret = AuxRing.open(param.return_info, param.capacity)?
+    let wr = send.dsp(1)?
+    let rd = ret.dsp(0)?
+    for ch in 0..param.channels.to_u64() {
+        let inp = dsp_buf_start(buf.len(), frame, base, limit, param.input[ch])?
+        let outp = dsp_buf_start(buf.len(), frame, base, limit, param.output[ch])?
+        if !enabled {
+            for k in 0..frame {
+                buf[outp + k] = buf[inp + k]
+            }
+            continue
+        }
+        let w = wr.to_u64() + ch * frame
+        let at = rd.to_u64() + ch * frame
+        let samples = Vec.with_capacity<i32>(frame)
+        for k in 0..frame {
+            let q = (buf[inp + k].to_f64() * 32768.0f64).trunc().to_i32()
+            samples.push(q)
+            buf[inp + k] = q.to_f32() / 32768.0f32
+        }
+        if w <= param.capacity.to_u64() {
+            send.write_samples(w.to_u32(), samples)?
+        }
+        if at <= param.capacity.to_u64() {
+            let returned = ret.read_samples(at.to_u32(), frame)?
+            for k in 0..frame {
+                buf[outp + k] = returned[k].to_f32() / 32768.0f32
+            }
+        } else {
+            for k in 0..frame {
+                buf[outp + k] = 0.0f32
+            }
+        }
+        if ch + 1 == param.channels.to_u64() {
+            if w <= param.capacity.to_u64() {
+                send.publish(1, (wr + total) % param.capacity)?
+            }
+            if at <= param.capacity.to_u64() {
+                ret.publish(0, (rd + total) % param.capacity)?
+            }
+        }
+    }
+    if !enabled {
+        send.reset()?
+        ret.reset()?
+    }
+}

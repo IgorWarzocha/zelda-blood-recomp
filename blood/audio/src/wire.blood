@@ -1,0 +1,674 @@
+namespace audio
+
+// Little-endian & big-endian wire field readers/writers, checked integer
+// helpers, the `GuestMem` service (plus deterministic `GuestMem.Sim`), and
+// direct `memory.AddressSpace` bridge helpers.
+
+// ============================================================================
+// Checked integer helpers
+// ============================================================================
+
+pub fn checked_add_u64(a: u64, b: u64) -> Option<u64> {
+    if a > std.u64.MAX - b {
+        .None
+    } else {
+        .Some(a + b)
+    }
+}
+
+pub fn checked_sub_u64(a: u64, b: u64) -> Option<u64> {
+    if a < b {
+        .None
+    } else {
+        .Some(a - b)
+    }
+}
+
+pub fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
+    if a == 0 || b == 0 {
+        return .Some(0)
+    }
+    if a > std.u64.MAX / b {
+        .None
+    } else {
+        .Some(a * b)
+    }
+}
+
+pub fn saturating_sub_u64(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+pub fn saturating_sub_i64(a: i64, b: i64) -> i64 {
+    if b < 0 && a > std.i64.MAX + b {
+        std.i64.MAX
+    } else if b > 0 && a < std.i64.MIN + b {
+        std.i64.MIN
+    } else {
+        a - b
+    }
+}
+
+// ============================================================================
+// Little-endian & big-endian byte readers / writers
+// ============================================================================
+
+pub fn u8_at(bytes: [u8], at: u64) -> u8 fails { Error } {
+    if at >= bytes.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    bytes[at]
+}
+
+pub fn i8_at(bytes: [u8], at: u64) -> i8 fails { Error } {
+    let b = u8_at(bytes, at)?
+    if b >= 128u8 {
+        (b.to_i32() - 256).to_i8()
+    } else {
+        b.to_i8()
+    }
+}
+
+pub fn u16_at(bytes: [u8], at: u64) -> u16 fails { Error } {
+    let .Some(end) = checked_add_u64(at, 2) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > bytes.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    bytes[at].to_u16() | (bytes[at + 1].to_u16() << 8)
+}
+
+@overflow(wrap)
+pub fn u16_to_i16(v: u16) -> i16 {
+    if v >= 0x8000u16 {
+        (v.to_i32() - 65536).to_i16()
+    } else {
+        v.to_i16()
+    }
+}
+
+@overflow(wrap)
+pub fn i16_to_u16(v: i16) -> u16 {
+    if v < 0 {
+        (v.to_i32() + 65536).to_u16()
+    } else {
+        v.to_u16()
+    }
+}
+
+@overflow(wrap)
+pub fn u32_to_i32(v: u32) -> i32 {
+    if v >= 0x8000_0000u32 {
+        (v.to_i64() - 4294967296i64).to_i32()
+    } else {
+        v.to_i32()
+    }
+}
+
+@overflow(wrap)
+pub fn i32_to_u32(v: i32) -> u32 {
+    if v < 0 {
+        (v.to_i64() + 4294967296i64).to_u32()
+    } else {
+        v.to_u32()
+    }
+}
+
+pub fn i16_at(bytes: [u8], at: u64) -> i16 fails { Error } {
+    u16_to_i16(u16_at(bytes, at)?)
+}
+
+pub fn u32_at(bytes: [u8], at: u64) -> u32 fails { Error } {
+    let .Some(end) = checked_add_u64(at, 4) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > bytes.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    bytes[at].to_u32()
+        | (bytes[at + 1].to_u32() << 8)
+        | (bytes[at + 2].to_u32() << 16)
+        | (bytes[at + 3].to_u32() << 24)
+}
+
+pub fn u32_be_at(bytes: [u8], at: u64) -> u32 fails { Error } {
+    let .Some(end) = checked_add_u64(at, 4) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > bytes.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    (bytes[at].to_u32() << 24)
+        | (bytes[at + 1].to_u32() << 16)
+        | (bytes[at + 2].to_u32() << 8)
+        | bytes[at + 3].to_u32()
+}
+
+pub fn i32_at(bytes: [u8], at: u64) -> i32 fails { Error } {
+    u32_to_i32(u32_at(bytes, at)?)
+}
+
+pub fn u64_at(bytes: [u8], at: u64) -> u64 fails { Error } {
+    let .Some(end) = checked_add_u64(at, 8) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > bytes.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    bytes[at].to_u64()
+        | (bytes[at + 1].to_u64() << 8)
+        | (bytes[at + 2].to_u64() << 16)
+        | (bytes[at + 3].to_u64() << 24)
+        | (bytes[at + 4].to_u64() << 32)
+        | (bytes[at + 5].to_u64() << 40)
+        | (bytes[at + 6].to_u64() << 48)
+        | (bytes[at + 7].to_u64() << 56)
+}
+
+pub fn f32_at(bytes: [u8], at: u64) -> f32 fails { Error } {
+    std.f32.from_bits(u32_at(bytes, at)?)
+}
+
+pub fn put_u16_le(mut out: [u8], at: u64, v: u16) fails { Error } {
+    let .Some(end) = checked_add_u64(at, 2) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > out.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    out[at] = (v & 0xffu16).to_u8()
+    out[at + 1] = ((v >> 8) & 0xffu16).to_u8()
+}
+
+pub fn put_i16_le(mut out: [u8], at: u64, v: i16) fails { Error } {
+    put_u16_le(mut out, at, i16_to_u16(v))?
+}
+
+pub fn put_u32_le(mut out: [u8], at: u64, v: u32) fails { Error } {
+    let .Some(end) = checked_add_u64(at, 4) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > out.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    out[at] = (v & 0xffu32).to_u8()
+    out[at + 1] = ((v >> 8) & 0xffu32).to_u8()
+    out[at + 2] = ((v >> 16) & 0xffu32).to_u8()
+    out[at + 3] = ((v >> 24) & 0xffu32).to_u8()
+}
+
+pub fn put_i32_le(mut out: [u8], at: u64, v: i32) fails { Error } {
+    put_u32_le(mut out, at, i32_to_u32(v))?
+}
+
+pub fn put_u64_le(mut out: [u8], at: u64, v: u64) fails { Error } {
+    let .Some(end) = checked_add_u64(at, 8) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > out.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    out[at] = (v & 0xffu64).to_u8()
+    out[at + 1] = ((v >> 8) & 0xffu64).to_u8()
+    out[at + 2] = ((v >> 16) & 0xffu64).to_u8()
+    out[at + 3] = ((v >> 24) & 0xffu64).to_u8()
+    out[at + 4] = ((v >> 32) & 0xffu64).to_u8()
+    out[at + 5] = ((v >> 40) & 0xffu64).to_u8()
+    out[at + 6] = ((v >> 48) & 0xffu64).to_u8()
+    out[at + 7] = ((v >> 56) & 0xffu64).to_u8()
+}
+
+pub fn put_f32_le(mut out: [u8], at: u64, v: f32) fails { Error } {
+    put_u32_le(mut out, at, v.to_bits())?
+}
+
+pub fn put_u32_be(mut out: [u8], at: u64, v: u32) fails { Error } {
+    let .Some(end) = checked_add_u64(at, 4) else {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    if end > out.len() {
+        fail .Rejected { reason: "audio record is short" }
+    }
+    out[at] = ((v >> 24) & 0xffu32).to_u8()
+    out[at + 1] = ((v >> 16) & 0xffu32).to_u8()
+    out[at + 2] = ((v >> 8) & 0xffu32).to_u8()
+    out[at + 3] = (v & 0xffu32).to_u8()
+}
+
+// ============================================================================
+// GuestMem service: guest DMA and atomic operations
+// ============================================================================
+
+/// Service abstracting access to guest memory (backed by `memory.AddressSpace`
+/// in production or `GuestMem.Sim` in deterministic tests).
+pub service GuestMem {
+    fn read_into(address: u64, mut out: [u8]) fails { Error }
+    fn write(address: u64, src: [u8]) fails { Error }
+    fn is_readable(address: u64, bytes: u64) -> bool
+    fn is_writable(address: u64, bytes: u64) -> bool
+    fn atomic_load_u32(address: u64) -> u32 fails { Error }
+    fn atomic_store_u32(address: u64, value: u32) fails { Error }
+    fn atomic_add_u32(address: u64, value: u32) -> u32 fails { Error }
+    fn compare_exchange_u32(address: u64, mut expected: u32, value: u32) -> bool fails { Error }
+}
+
+pub fn guest_read_i16(address: u64) -> i16 needs { GuestMem } fails { Error } {
+    let buf = [0u8; 2]
+    GuestMem.read_into(address, mut buf)?
+    i16_at(buf, 0)?
+}
+
+pub fn guest_read_i32(address: u64) -> i32 needs { GuestMem } fails { Error } {
+    let buf = [0u8; 4]
+    GuestMem.read_into(address, mut buf)?
+    i32_at(buf, 0)?
+}
+
+pub fn guest_read_u32(address: u64) -> u32 needs { GuestMem } fails { Error } {
+    let buf = [0u8; 4]
+    GuestMem.read_into(address, mut buf)?
+    u32_at(buf, 0)?
+}
+
+pub fn guest_read_f32(address: u64) -> f32 needs { GuestMem } fails { Error } {
+    std.f32.from_bits(guest_read_u32(address)?)
+}
+
+pub fn guest_check_readable(address: u64, bytes: u64) needs { GuestMem } fails { Error } {
+    if address == 0 {
+        fail .Rejected { reason: "audio guest ring range overflows" }
+    }
+    let .Some(_) = checked_add_u64(address, bytes) else {
+        fail .Rejected { reason: "audio guest ring range overflows" }
+    }
+    if !GuestMem.is_readable(address, bytes) {
+        fail .Rejected { reason: "audio guest ring is not readable" }
+    }
+}
+
+pub fn guest_check_rw(address: u64, bytes: u64) needs { GuestMem } fails { Error } {
+    if address == 0 {
+        fail .Rejected { reason: "audio guest range overflows" }
+    }
+    let .Some(_) = checked_add_u64(address, bytes) else {
+        fail .Rejected { reason: "audio guest range overflows" }
+    }
+    if !GuestMem.is_readable(address, bytes) || !GuestMem.is_writable(address, bytes) {
+        fail .Rejected { reason: "audio guest range is not read-write" }
+    }
+}
+
+// ============================================================================
+// Direct `memory.AddressSpace` bridge helpers
+// ============================================================================
+
+pub fn space_read_into(
+    sp: memory.AddressSpace,
+    address: u64,
+    mut out: [u8]
+) needs { memory.GuestIo } fails { Error } {
+    try {
+        sp.read(memory.GuestAddr.new(address), mut out)?
+    } catch {
+        _ => fail .Rejected { reason: "audio guest range is not readable" }
+    }
+}
+
+pub fn space_write(
+    mut sp: memory.AddressSpace,
+    address: u64,
+    src: [u8]
+) needs { memory.GuestIo } fails { Error } {
+    try {
+        sp.write(memory.GuestAddr.new(address), src)?
+    } catch {
+        _ => fail .Rejected { reason: "audio guest range is not writable" }
+    }
+}
+
+pub fn space_is_readable(sp: memory.AddressSpace, address: u64, bytes: u64) -> bool {
+    sp.readable(memory.GuestAddr.new(address), bytes)
+}
+
+pub fn space_is_writable(sp: memory.AddressSpace, address: u64, bytes: u64) -> bool {
+    sp.writable(memory.GuestAddr.new(address), bytes)
+}
+
+pub fn space_atomic_load_u32(
+    sp: memory.AddressSpace,
+    address: u64
+) -> u32 needs { memory.GuestIo } fails { Error } {
+    try {
+        sp.atomic_load_u32(memory.GuestAddr.new(address))?
+    } catch {
+        _ => fail .Rejected { reason: "audio guest counter is not readable or aligned" }
+    }
+}
+
+pub fn space_atomic_store_u32(
+    mut sp: memory.AddressSpace,
+    address: u64,
+    value: u32
+) needs { memory.GuestIo } fails { Error } {
+    try {
+        sp.atomic_store_u32(memory.GuestAddr.new(address), value)?
+    } catch {
+        _ => fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+    }
+}
+
+pub fn space_atomic_add_u32(
+    mut sp: memory.AddressSpace,
+    address: u64,
+    value: u32
+) -> u32 needs { memory.GuestIo } fails { Error } {
+    try {
+        sp.atomic_add_u32(memory.GuestAddr.new(address), value)?
+    } catch {
+        _ => fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+    }
+}
+
+pub fn space_compare_exchange_u32(
+    mut sp: memory.AddressSpace,
+    address: u64,
+    mut expected: u32,
+    value: u32
+) -> bool needs { memory.GuestIo } fails { Error } {
+    try {
+        sp.compare_exchange_u32(memory.GuestAddr.new(address), mut expected, value)?
+    } catch {
+        _ => fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+    }
+}
+
+// ============================================================================
+// Deterministic in-memory `GuestMem.Sim` layer for tests
+// ============================================================================
+
+priv struct SimRegion {
+    base: u64
+    bytes: Vec<u8>
+    readable: bool
+    writable: bool
+}
+
+priv struct SimGuestState {
+    regions: Vec<SimRegion>
+}
+
+pub service GuestMem.SimControl {
+    fn map_rw(base: u64, data: Vec<u8>)
+    fn map_ro(base: u64, data: Vec<u8>)
+    fn map_zeros_rw(base: u64, len: u64)
+    fn unmap(base: u64)
+    fn read_snapshot(base: u64, len: u64) -> Vec<u8> fails { Error }
+}
+
+priv fn sim_find_region(st: SimGuestState, address: u64, len: u64) -> Option<u64> {
+    let .Some(end) = checked_add_u64(address, len) else {
+        return .None
+    }
+    for i in 0..st.regions.len() {
+        let r = st.regions[i]
+        let r_end = r.base + r.bytes.len()
+        if address >= r.base && end <= r_end {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub layer GuestMem.Sim: GuestMem, GuestMem.SimControl {
+    let state: std.sync.Shared<std.sync.Mutex<SimGuestState>> =
+        std.sync.Shared.new_mutex<SimGuestState>(SimGuestState { regions: [] })
+
+    fn read_into(address: u64, mut out: [u8]) fails { Error } {
+        if out.len() == 0 {
+            return
+        }
+        let ok = state.with_mutex { mut st =>
+            if sim_find_region(st, address, out.len()) is .Some(idx) {
+                if !st.regions[idx].readable {
+                    false
+                } else {
+                    let off = address - st.regions[idx].base
+                    for i in 0..out.len() {
+                        out[i] = st.regions[idx].bytes[off + i]
+                    }
+                    true
+                }
+            } else {
+                false
+            }
+        }
+        if !ok {
+            fail .Rejected { reason: "audio guest range is not readable" }
+        }
+    }
+
+    fn write(address: u64, src: [u8]) fails { Error } {
+        if src.len() == 0 {
+            return
+        }
+        let ok = state.with_mutex { mut st =>
+            if sim_find_region(st, address, src.len()) is .Some(idx) {
+                if !st.regions[idx].writable {
+                    false
+                } else {
+                    let off = address - st.regions[idx].base
+                    for i in 0..src.len() {
+                        st.regions[idx].bytes[off + i] = src[i]
+                    }
+                    true
+                }
+            } else {
+                false
+            }
+        }
+        if !ok {
+            fail .Rejected { reason: "audio guest range is not writable" }
+        }
+    }
+
+    fn is_readable(address: u64, bytes: u64) -> bool {
+        state.with_mutex { mut st =>
+            if sim_find_region(st, address, bytes) is .Some(idx) {
+                st.regions[idx].readable
+            } else {
+                false
+            }
+        }
+    }
+
+    fn is_writable(address: u64, bytes: u64) -> bool {
+        state.with_mutex { mut st =>
+            if sim_find_region(st, address, bytes) is .Some(idx) {
+                st.regions[idx].writable
+            } else {
+                false
+            }
+        }
+    }
+
+    fn atomic_load_u32(address: u64) -> u32 fails { Error } {
+        if (address & 3) != 0 {
+            fail .Rejected { reason: "audio guest counter is not readable or aligned" }
+        }
+        let res: Option<u32> = state.with_mutex { mut st =>
+            if sim_find_region(st, address, 4) is .Some(idx) && st.regions[idx].readable {
+                let off = address - st.regions[idx].base
+                let b0 = st.regions[idx].bytes[off].to_u32()
+                let b1 = st.regions[idx].bytes[off + 1].to_u32() << 8
+                let b2 = st.regions[idx].bytes[off + 2].to_u32() << 16
+                let b3 = st.regions[idx].bytes[off + 3].to_u32() << 24
+                .Some(b0 | b1 | b2 | b3)
+            } else {
+                .None
+            }
+        }
+        let .Some(val) = res else {
+            fail .Rejected { reason: "audio guest counter is not readable or aligned" }
+        }
+        val
+    }
+
+    fn atomic_store_u32(address: u64, value: u32) fails { Error } {
+        if (address & 3) != 0 {
+            fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+        }
+        let ok = state.with_mutex { mut st =>
+            if sim_find_region(st, address, 4) is .Some(idx) && st.regions[idx].writable {
+                let off = address - st.regions[idx].base
+                st.regions[idx].bytes[off] = (value & 0xffu32).to_u8()
+                st.regions[idx].bytes[off + 1] = ((value >> 8) & 0xffu32).to_u8()
+                st.regions[idx].bytes[off + 2] = ((value >> 16) & 0xffu32).to_u8()
+                st.regions[idx].bytes[off + 3] = ((value >> 24) & 0xffu32).to_u8()
+                true
+            } else {
+                false
+            }
+        }
+        if !ok {
+            fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+        }
+    }
+
+    @overflow(wrap)
+    fn atomic_add_u32(address: u64, value: u32) -> u32 fails { Error } {
+        if (address & 3) != 0 {
+            fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+        }
+        let res: Option<u32> = state.with_mutex { mut st =>
+            if sim_find_region(st, address, 4) is .Some(idx)
+                && st.regions[idx].readable
+                && st.regions[idx].writable
+            {
+                let off = address - st.regions[idx].base
+                let old = st.regions[idx].bytes[off].to_u32()
+                    | (st.regions[idx].bytes[off + 1].to_u32() << 8)
+                    | (st.regions[idx].bytes[off + 2].to_u32() << 16)
+                    | (st.regions[idx].bytes[off + 3].to_u32() << 24)
+                let next = old + value
+                st.regions[idx].bytes[off] = (next & 0xffu32).to_u8()
+                st.regions[idx].bytes[off + 1] = ((next >> 8) & 0xffu32).to_u8()
+                st.regions[idx].bytes[off + 2] = ((next >> 16) & 0xffu32).to_u8()
+                st.regions[idx].bytes[off + 3] = ((next >> 24) & 0xffu32).to_u8()
+                .Some(old)
+            } else {
+                .None
+            }
+        }
+        let .Some(old) = res else {
+            fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+        }
+        old
+    }
+
+    fn compare_exchange_u32(address: u64, mut expected: u32, value: u32) -> bool fails { Error } {
+        if (address & 3) != 0 {
+            fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+        }
+        let res: Option<(bool, u32)> = state.with_mutex { mut st =>
+            if sim_find_region(st, address, 4) is .Some(idx)
+                && st.regions[idx].readable
+                && st.regions[idx].writable
+            {
+                let off = address - st.regions[idx].base
+                let cur = st.regions[idx].bytes[off].to_u32()
+                    | (st.regions[idx].bytes[off + 1].to_u32() << 8)
+                    | (st.regions[idx].bytes[off + 2].to_u32() << 16)
+                    | (st.regions[idx].bytes[off + 3].to_u32() << 24)
+                if cur == expected {
+                    st.regions[idx].bytes[off] = (value & 0xffu32).to_u8()
+                    st.regions[idx].bytes[off + 1] = ((value >> 8) & 0xffu32).to_u8()
+                    st.regions[idx].bytes[off + 2] = ((value >> 16) & 0xffu32).to_u8()
+                    st.regions[idx].bytes[off + 3] = ((value >> 24) & 0xffu32).to_u8()
+                    .Some((true, cur))
+                } else {
+                    .Some((false, cur))
+                }
+            } else {
+                .None
+            }
+        }
+        let .Some((swapped, observed)) = res else {
+            fail .Rejected { reason: "audio guest counter is not writable or aligned" }
+        }
+        if !swapped {
+            expected = observed
+        }
+        swapped
+    }
+
+    fn map_rw(base: u64, data: Vec<u8>) {
+        state.with_mutex { mut st =>
+            st.regions.push(SimRegion {
+                base,
+                bytes: data.clone(),
+                readable: true,
+                writable: true
+            })
+        }
+    }
+
+    fn map_ro(base: u64, data: Vec<u8>) {
+        state.with_mutex { mut st =>
+            st.regions.push(SimRegion {
+                base,
+                bytes: data.clone(),
+                readable: true,
+                writable: false
+            })
+        }
+    }
+
+    fn map_zeros_rw(base: u64, len: u64) {
+        let data = Vec.with_capacity<u8>(len)
+        for _ in 0..len {
+            data.push(0u8)
+        }
+        state.with_mutex { mut st =>
+            st.regions.push(SimRegion {
+                base,
+                bytes: data,
+                readable: true,
+                writable: true
+            })
+        }
+    }
+
+    fn unmap(base: u64) {
+        state.with_mutex { mut st =>
+            for i in 0..st.regions.len() {
+                if st.regions[i].base == base {
+                    let _ = try st.regions.swap_remove(i)
+                    break
+                }
+            }
+        }
+    }
+
+    fn read_snapshot(base: u64, len: u64) -> Vec<u8> fails { Error } {
+        let out = Vec.with_capacity<u8>(len)
+        for _ in 0..len {
+            out.push(0u8)
+        }
+        let ok = state.with_mutex { mut st =>
+            if sim_find_region(st, base, len) is .Some(idx) {
+                let off = base - st.regions[idx].base
+                for i in 0..len {
+                    out[i] = st.regions[idx].bytes[off + i]
+                }
+                true
+            } else {
+                false
+            }
+        }
+        if !ok {
+            fail .Rejected { reason: "sim snapshot range not mapped" }
+        }
+        out
+    }
+}

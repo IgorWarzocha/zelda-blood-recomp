@@ -1,0 +1,310 @@
+namespace audio
+
+// DSP-ADPCM: 8-byte frames of a predictor byte and fourteen 4-bit samples.
+// Calls `audio_dsp.adpcm_decode_frame` and `audio_dsp.adpcm_step_nibble`
+// directly in Blood with zero FFI overhead.
+
+const ADPCM_BLOCK_BYTES: u64 = 256
+
+@derive(Copy, Eq, Hash, Show)
+pub struct AdpcmCursor {
+    pub h1: i16 = 0i16
+    pub h2: i16 = 0i16
+    pub buffer: i32 = -1i32
+    pub at: u64 = 0u64
+}
+
+pub fn AdpcmCursor.initial() -> AdpcmCursor {
+    AdpcmCursor {
+        h1: 0i16,
+        h2: 0i16,
+        buffer: -1i32,
+        at: 0u64
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct AdpcmBlockKey {
+    address: u64
+    length: u64
+}
+
+@derive(Copy)
+priv enum SampleBytes {
+    Frame { data: [u8; 8] }
+    Prefix { predictor: u8, packed: u8 }
+}
+
+@derive(Copy)
+priv struct AdpcmDecoded {
+    buffer: i32
+    at: u64
+    start: [i16; 2]
+    samples: [i16; 14]
+}
+
+priv struct AdpcmCachedBlock {
+    key: AdpcmBlockKey
+    bytes: Vec<u8>
+}
+
+/// Per-voice render-tick DMA observation cache and decoded-frame reuse.
+pub struct AdpcmReads {
+    priv has_coeffs: bool
+    priv coeffs_addr: u64
+    priv coeffs: [i16; 16]
+    priv contexts: Map<u64, [u8; 6]>
+    priv current_block: Option<AdpcmCachedBlock>
+    priv previous_blocks: Map<AdpcmBlockKey, Vec<u8>>
+    priv decoded: Option<AdpcmDecoded>
+}
+
+pub fn AdpcmReads.new() -> AdpcmReads {
+    AdpcmReads {
+        has_coeffs: false,
+        coeffs_addr: 0u64,
+        coeffs: [0i16; 16],
+        contexts: Map.new(),
+        current_block: .None,
+        previous_blocks: Map.new(),
+        decoded: .None
+    }
+}
+
+priv fn AdpcmReads.coefficients(
+    mut r: AdpcmReads,
+    address: u64
+) -> [i16; 16] needs { GuestMem } fails { Error } {
+    if r.has_coeffs && r.coeffs_addr == address {
+        return r.coeffs
+    }
+    let bytes = [0u8; 32]
+    GuestMem.read_into(address, mut bytes)?
+    let coeffs = [0i16; 16]
+    for i in 0u64..16 {
+        coeffs[i] = i16_at(bytes, i * 2)?
+    }
+    r.decoded = .None
+    r.has_coeffs = true
+    r.coeffs_addr = address
+    r.coeffs = coeffs
+    coeffs
+}
+
+priv fn AdpcmReads.context(
+    mut r: AdpcmReads,
+    address: u64
+) -> [u8; 6] needs { GuestMem } fails { Error } {
+    if r.contexts.lookup(address) is .Some(ctx) {
+        return ctx
+    }
+    let ctx = [0u8; 6]
+    GuestMem.read_into(address, mut ctx)?
+    r.contexts.insert(address, ctx)
+    ctx
+}
+
+priv fn AdpcmReads.scalar_sample_bytes(
+    address: u64,
+    bytes: u64
+) -> (u8, u8) needs { GuestMem } fails { Error } {
+    let buf = Vec.with_capacity<u8>(bytes)
+    for _ in 0..bytes {
+        buf.push(0u8)
+    }
+    GuestMem.read_into(address, mut buf)?
+    (buf[0], buf[bytes - 1])
+}
+
+priv fn AdpcmReads.switch_block(
+    mut r: AdpcmReads,
+    key: AdpcmBlockKey
+) -> bool needs { GuestMem } {
+    let snapshot: Vec<u8> = if r.previous_blocks.remove(key) is .Some(prev) {
+        prev
+    } else {
+        let buf = Vec.with_capacity<u8>(key.length)
+        for _ in 0..key.length {
+            buf.push(0u8)
+        }
+        let res = try GuestMem.read_into(key.address, mut buf)
+        if res.is_err() {
+            return false
+        }
+        buf
+    }
+    if r.current_block is .Some(old) {
+        r.previous_blocks.insert(old.key, old.bytes)
+    }
+    r.current_block = .Some(AdpcmCachedBlock { key, bytes: snapshot })
+    true
+}
+
+priv fn AdpcmReads.sample_bytes(
+    mut r: AdpcmReads,
+    buffer: WaveBuffer,
+    offset: u64,
+    bytes: u64,
+    at_frame_start: bool
+) -> SampleBytes needs { GuestMem } fails { Error } {
+    let .Some(address) = checked_add_u64(buffer.address, offset) else {
+        fail .Rejected { reason: "ADPCM wave address wraps" }
+    }
+    let block_offset = (offset / ADPCM_BLOCK_BYTES) * ADPCM_BLOCK_BYTES
+    let .Some(rem) = checked_sub_u64(buffer.size, block_offset) else {
+        fail .Rejected { reason: "ADPCM block outside wave buffer" }
+    }
+    let length = std.num.min(rem, ADPCM_BLOCK_BYTES)
+    let .Some(block_address) = checked_add_u64(buffer.address, block_offset) else {
+        fail .Rejected { reason: "ADPCM wave address wraps" }
+    }
+    let key = AdpcmBlockKey { address: block_address, length }
+    let have_current = if r.current_block is .Some(cur) {
+        cur.key == key
+    } else {
+        false
+    }
+    if !have_current {
+        if !r.switch_block(key) {
+            let (pred, packed) = AdpcmReads.scalar_sample_bytes(address, bytes)?
+            return .Prefix { predictor: pred, packed }
+        }
+    }
+    let .Some(cur) = r.current_block else {
+        fail .Rejected { reason: "ADPCM block snapshot missing" }
+    }
+    let begin = offset - block_offset
+    if at_frame_start && begin + 8 <= cur.bytes.len() {
+        let frame = [0u8; 8]
+        for i in 0u64..8 {
+            frame[i] = cur.bytes[begin + i]
+        }
+        return .Frame { data: frame }
+    }
+    if begin + bytes > cur.bytes.len() || bytes == 0 {
+        fail .Rejected { reason: "ADPCM sample outside block snapshot" }
+    }
+    .Prefix {
+        predictor: cur.bytes[begin],
+        packed: cur.bytes[begin + bytes - 1]
+    }
+}
+
+priv fn history_at(decoded: AdpcmDecoded, n: u64) -> [i16; 2] {
+    if n == 0 {
+        decoded.start
+    } else if n == 1 {
+        [decoded.samples[0], decoded.start[0]]
+    } else {
+        [decoded.samples[n - 1], decoded.samples[n - 2]]
+    }
+}
+
+priv fn advance_decoded(decoded: AdpcmDecoded, mut cursor: AdpcmCursor, index: u64) {
+    let last = std.num.min(index, decoded.at + 13)
+    let h = history_at(decoded, (last - decoded.at) + 1)
+    cursor.h1 = h[0]
+    cursor.h2 = h[1]
+    cursor.at = last + 1
+}
+
+priv fn apply_decoded(decoded: AdpcmDecoded, mut cursor: AdpcmCursor, index: u64) -> bool {
+    if decoded.buffer != cursor.buffer || cursor.at < decoded.at || cursor.at >= decoded.at + 14 {
+        return false
+    }
+    let h = history_at(decoded, cursor.at - decoded.at)
+    if h[0] != cursor.h1 || h[1] != cursor.h2 {
+        return false
+    }
+    advance_decoded(decoded, mut cursor, index)
+    true
+}
+
+priv fn step_nibble(
+    mut cursor: AdpcmCursor,
+    predictor: u8,
+    packed: u8,
+    coeffs: [i16; 16],
+    index: u64
+) {
+    let zb = audio_dsp.AdpcmCursor {
+        h1: cursor.h1,
+        h2: cursor.h2,
+        _pad: 0i32
+    }
+    let _ = audio_dsp.adpcm_step_nibble(mut zb, predictor, packed, coeffs, index)
+    cursor.h1 = zb.h1
+    cursor.h2 = zb.h2
+}
+
+/// Decodes the ADPCM sample at `index`, carrying cursor history across frames.
+pub fn adpcm_sample(
+    mut cursor: AdpcmCursor,
+    buffer: WaveBuffer,
+    buffer_index: u64,
+    index: u64,
+    extra: u64,
+    mut reads: AdpcmReads
+) -> f32 needs { GuestMem } fails { Error } {
+    let coeffs = reads.coefficients(extra)?
+    let slot_i32 = buffer_index.to_i32()
+    if cursor.buffer != slot_i32 || cursor.at > index + 1 {
+        reads.decoded = .None
+        cursor.buffer = slot_i32
+        if buffer.context_address != 0 && buffer.context_size >= 6 {
+            let ctx = reads.context(buffer.context_address)?
+            cursor.h1 = i16_at(ctx, 2)?
+            cursor.h2 = i16_at(ctx, 4)?
+            cursor.at = buffer.start.to_u64()
+        } else {
+            let start = buffer.start.to_u64()
+            cursor.at = start - (start % 14)
+        }
+        if index < cursor.at {
+            cursor.at = index
+        }
+    }
+    while cursor.at <= index {
+        if reads.decoded is .Some(dec) {
+            if apply_decoded(dec, mut cursor, index) {
+                continue
+            }
+        }
+        let at = cursor.at
+        let offset = (at / 14) * 8
+        let bytes = 2 + (at % 14) / 2
+        let .Some(end) = checked_add_u64(offset, bytes) else {
+            fail .Rejected { reason: "ADPCM sample outside wave buffer" }
+        }
+        if end > buffer.size {
+            fail .Rejected { reason: "ADPCM sample outside wave buffer" }
+        }
+        match reads.sample_bytes(buffer, offset, bytes, (at % 14) == 0)? {
+            .Frame { data } => {
+                let frame = data
+                frame[0] = frame[0] & 0x7fu8
+                let start_h = [cursor.h1, cursor.h2]
+                let zb = audio_dsp.AdpcmCursor {
+                    h1: start_h[0],
+                    h2: start_h[1],
+                    _pad: 0i32
+                }
+                let samples = [0i16; 14]
+                audio_dsp.adpcm_decode_frame(mut zb, frame, coeffs, mut samples)
+                let dec = AdpcmDecoded {
+                    buffer: cursor.buffer,
+                    at,
+                    start: start_h,
+                    samples
+                }
+                advance_decoded(dec, mut cursor, index)
+                reads.decoded = .Some(dec)
+            }
+            .Prefix { predictor, packed } => {
+                step_nibble(mut cursor, predictor, packed, coeffs, at)
+                cursor.at += 1
+            }
+        }
+    }
+    cursor.h1.to_f32() / 32768.0f32
+}

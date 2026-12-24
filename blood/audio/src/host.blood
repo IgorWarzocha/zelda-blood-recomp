@@ -1,0 +1,43 @@
+namespace audio
+
+// SDL3 audio subsystem owner (`Host`), backed by `needs { sdl_sys.Sdl3 }`.
+// Testable deterministically with `sdl_sys.Sdl3.Headless`.
+
+/// Whether the process has initialized SDL audio.
+@derive(Copy, Eq, Hash, Show)
+pub enum HostPhase {
+    Uninitialized
+    /// `Sdl3.init(INIT_AUDIO)` succeeded.
+    Ready
+    /// Initialization was attempted and SDL refused; later calls do not retry.
+    Failed
+}
+
+/// SDL audio subsystem owner.
+@derive(Copy, Eq, Hash, Show)
+pub struct Host {
+    pub phase: HostPhase
+}
+
+pub fn Host.uninitialized() -> Host {
+    Host { phase: .Uninitialized }
+}
+
+pub fn Host.ready(h: Host) -> bool {
+    h.phase == .Ready
+}
+
+/// Initializes SDL3 audio once. A failed attempt stays `HostPhase.Failed`.
+pub fn Host.init(h: Host) -> Host needs { sdl_sys.Sdl3 } {
+    match h.phase {
+        .Ready => h
+        .Failed => h
+        .Uninitialized => {
+            let res = try sdl_sys.Sdl3.init(sdl_sys.INIT_AUDIO)
+            match res {
+                .Ok(_) => Host { phase: .Ready }
+                .Err(_) => Host { phase: .Failed }
+            }
+        }
+    }
+}

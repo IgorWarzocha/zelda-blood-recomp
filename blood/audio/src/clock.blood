@@ -1,0 +1,149 @@
+namespace audio
+
+// Voice flush, stop, pending-wave acceptance, and the sample clock.
+
+priv fn flush_voice(mut voice: ServerVoice) {
+    if voice.flush == 0 {
+        return
+    }
+    let idx = (voice.flush_from & 3u32).to_u64()
+    for _ in 0..voice.flush {
+        voice.pending[idx] = false
+        if voice.valid[idx] {
+            voice.valid[idx] = false
+            voice.consumed += 1
+            voice.index = (voice.index + 1) & 3u32
+            voice.offset = 0
+            voice.loops_done = 0
+        }
+        idx = (idx + 1) & 3u64
+    }
+    voice.flush = 0
+}
+
+priv fn stop_voice(mut voice: ServerVoice) {
+    for idx in 0u64..4 {
+        if voice.valid[idx] {
+            voice.consumed += 1
+            voice.index = (voice.index + 1) & 3u32
+        }
+        voice.valid[idx] = false
+        voice.pending[idx] = false
+    }
+    voice.offset = 0
+    voice.played = 0
+    voice.fraction = 0.0f64
+    voice.loops_done = 0
+    voice.state = .Stopped
+}
+
+priv fn accept_pending_voice(mut voice: ServerVoice) {
+    for idx in 0u64..4 {
+        if !voice.pending[idx] {
+            continue
+        }
+        voice.pending[idx] = false
+        voice.valid[idx] = true
+        if idx.to_u32() == voice.index {
+            voice.offset = 0
+            voice.loops_done = 0
+            // Reusing the current ring slot must reinitialise the ADPCM decoder.
+            voice.adpcm.buffer = -1
+        }
+    }
+}
+
+priv fn skip_empty_voice(mut voice: ServerVoice) {
+    while voice.index < 4 {
+        let idx = voice.index.to_u64()
+        if !voice.valid[idx] || !voice.buffers[idx].is_empty() {
+            break
+        }
+        let endless = voice.buffers[idx].looped != 0 && voice.buffers[idx].loop_count < 0
+        if endless {
+            break
+        }
+        let end = voice.buffers[idx].end_of_stream != 0
+        voice.valid[idx] = false
+        voice.consumed += 1
+        voice.offset = 0
+        voice.loops_done = 0
+        voice.index = (voice.index + 1) & 3u32
+        if end {
+            voice.played = 0
+            break
+        }
+    }
+}
+
+/// Prepares all voices before rendering one audio frame.
+pub fn voices_prepare(mut voices: [ServerVoice]) {
+    for i in 0..voices.len() {
+        if voices[i].input.in_use == 0 {
+            continue
+        }
+        flush_voice(mut voices[i])
+        if voices[i].state == .Stopping {
+            stop_voice(mut voices[i])
+            continue
+        }
+        if voices[i].state == .Started {
+            accept_pending_voice(mut voices[i])
+            skip_empty_voice(mut voices[i])
+        }
+    }
+}
+
+priv fn advance_one_voice(mut voice: ServerVoice, seconds: f64) {
+    if voice.input.in_use == 0 || voice.state != .Started || voice.input.sample_rate == 0 {
+        return
+    }
+    let pitch = if voice.input.pitch > 0.0f32 {
+        voice.input.pitch.to_f64()
+    } else {
+        1.0f64
+    }
+    let want = voice.fraction + seconds * voice.input.sample_rate.to_f64() * pitch
+    let samples = if want > 0.0f64 { want.to_u64() } else { 0u64 }
+    voice.fraction = want - samples.to_f64()
+    while samples > 0 && voice.index < 4 && voice.valid[voice.index.to_u64()] {
+        let idx = voice.index.to_u64()
+        let buffer = voice.buffers[idx]
+        let length = (buffer.end - buffer.start).to_u64()
+        let left = saturating_sub_u64(length, voice.offset)
+        let step = std.num.min(samples, left)
+        voice.offset += step
+        voice.played += step
+        samples -= step
+        if voice.offset < length {
+            break
+        }
+        if buffer.looped != 0 && (buffer.loop_count < 0 || voice.loops_done < buffer.loop_count) {
+            voice.loops_done += 1
+            voice.offset = if buffer.loop_start > buffer.start && buffer.loop_start < buffer.end {
+                (buffer.loop_start - buffer.start).to_u64()
+            } else {
+                0u64
+            }
+            continue
+        }
+        let end = buffer.end_of_stream != 0
+        voice.valid[idx] = false
+        voice.consumed += 1
+        voice.offset = 0
+        voice.loops_done = 0
+        voice.index = (voice.index + 1) & 3u32
+        if end {
+            voice.played = 0
+            break
+        }
+        skip_empty_voice(mut voice)
+    }
+}
+
+/// Advances all started voices by `seconds` of playback time.
+pub fn voices_advance(mut voices: [ServerVoice], seconds: f64) {
+    for i in 0..voices.len() {
+        advance_one_voice(mut voices[i], seconds)
+    }
+}

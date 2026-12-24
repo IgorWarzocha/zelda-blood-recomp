@@ -1,0 +1,95 @@
+namespace audio
+
+// Playback ring cursor and device pacing (`prefill_blocks`, `compute_pace`, `ring_push`).
+
+pub const RING_FRAMES: u64 = 16384
+pub const DEVICE_NAME: str = "AudioTvOutput"
+
+/// What the render loop should do at `now_ns`.
+@derive(Copy, Eq, Hash, Show)
+pub enum Pace {
+    /// Render one frame immediately; frame clock restarts after this frame.
+    Now
+    /// Queue is well above target; wait `ns` nanoseconds before deciding again.
+    WaitNs { ns: u64 }
+    /// No device clock; render on the host timer.
+    Timer
+    /// Device is pacing and queue is near target; stretch frame clock by
+    /// `scale_thousandths` (950..=1050).
+    Even { scale_thousandths: u16 }
+}
+
+/// Parses `TOTK_AUDIO_PREFILL_MS` into 5 ms prefill blocks.
+/// Empty text defaults to 4 blocks (20 ms); invalid or out-of-range returns -1.
+pub fn prefill_blocks(text: str) -> i32 {
+    if text.is_empty() {
+        return 4i32
+    }
+    let ms = try {
+        std.num.parse_f64(text)?
+    } catch {
+        std.Malformed { .. } => return -1i32
+    }
+    if !(ms >= 0.0f64) || ms > 500.0f64 {
+        return -1i32
+    }
+    (ms / 5.0f64).ceil().to_i32()
+}
+
+/// Computes the next render pacing decision from queue depth and device pull timestamp.
+pub fn compute_pace(
+    device_ok: bool,
+    playing: bool,
+    pulled_ns: u64,
+    stall_ns: u64,
+    queued: u64,
+    target: i32,
+    period: i32,
+    frame: i32,
+    rate: i32,
+    now_ns: u64
+) -> Pace {
+    if !device_ok || !playing || pulled_ns == 0 || saturating_sub_u64(now_ns, pulled_ns) > stall_ns {
+        return .Timer
+    }
+    let have = queued.to_i64()
+    let tgt = if target > 0 { target.to_i64() } else { 0i64 }
+    let per = if period > 0 {
+        period.to_i64()
+    } else if frame > 1 {
+        frame.to_i64()
+    } else {
+        1i64
+    }
+    let block = if frame > 1 { frame.to_i64() } else { 1i64 }
+    if have > tgt + 2 * per {
+        let extra = (have - tgt - per).to_u64()
+        let rate_u = if rate > 1 { rate.to_u64() } else { 1u64 }
+        let wait = if extra > std.u64.MAX / 1_000_000_000u64 {
+            std.u64.MAX / rate_u
+        } else {
+            (extra * 1_000_000_000u64) / rate_u
+        }
+        let clamped_wait = if wait < 500_000u64 { 500_000u64 } else { wait }
+        return .WaitNs { ns: clamped_wait }
+    }
+    if have < tgt - per - 2 * block || have < 2 * block {
+        return .Now
+    }
+    let denom = if tgt > 0 { tgt } else { 1i64 }
+    let err = (have - tgt).to_f64() / denom.to_f64()
+    let nudge = (err * 0.1f64).clamp(-0.05f64, 0.05f64)
+    let scaled = (1000.0f64 * (1.0f64 + nudge)).round().to_u16()
+    .Even { scale_thousandths: scaled }
+}
+
+/// Writes interleaved stereo float frames into a `RING_FRAMES * 2` ring buffer.
+pub fn ring_push(mut ring: [f32], write: u64, interleaved: [f32]) -> u64 {
+    let frames = interleaved.len() / 2
+    for i in 0..frames {
+        let slot = (write + i) % RING_FRAMES
+        ring[2 * slot] = interleaved[2 * i]
+        ring[2 * slot + 1] = interleaved[2 * i + 1]
+    }
+    write + frames
+}

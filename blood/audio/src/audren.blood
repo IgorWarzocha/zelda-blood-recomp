@@ -1,0 +1,411 @@
+namespace audio
+
+// HOS AudioRenderer (`audren:u`) server-side `Renderer` and `RequestUpdate`
+// wire protocol parser & response serializer.
+
+const BEHAVIOR_IN_BYTES: u64 = 0x10
+const PERFORMANCE_OUT_BYTES: u64 = 0x10
+
+/// One HOS audren renderer owning its voice, pool, mix, sink, effect, and channel tables.
+pub struct Renderer {
+    pub parameter: Parameter
+    pub phase: RendererPhase
+    pub revision: u32
+    pub time_limit: u32
+    pub behavior_flags: u64
+    pub elapsed_frames: u64
+    pub voice_drop: f32
+    pub mixer: Mixer
+    pub voices: Vec<ServerVoice>
+    pub pools: Vec<PoolIn>
+    pub mixes: Vec<MixIn>
+    pub sinks: Vec<SinkIn>
+    pub effects: Vec<EffectIn>
+    pub channels: Vec<ChannelIn>
+}
+
+pub fn Renderer.from_parameter(parameter: Parameter) -> Renderer {
+    Renderer {
+        revision: parameter.revision,
+        parameter,
+        phase: .Stopped,
+        time_limit: 0,
+        behavior_flags: 0,
+        elapsed_frames: 0,
+        voice_drop: 1.0f32,
+        mixer: Mixer.closed(),
+        voices: [],
+        pools: [],
+        mixes: [],
+        sinks: [],
+        effects: [],
+        channels: []
+    }
+}
+
+pub fn Renderer.sample_rate(r: Renderer) -> i32 {
+    r.parameter.sample_rate
+}
+
+pub fn Renderer.sample_count(r: Renderer) -> i32 {
+    r.parameter.sample_count
+}
+
+pub fn Renderer.mix_buffer_count(r: Renderer) -> i32 {
+    r.parameter.mix_buffer_count
+}
+
+pub fn Renderer.time_limit_or_default(r: Renderer) -> u32 {
+    if r.time_limit == 0 { 100u32 } else { r.time_limit }
+}
+
+pub fn Renderer.set_time_limit(mut r: Renderer, limit: u32) {
+    r.time_limit = limit
+}
+
+pub fn Renderer.set_voice_drop(mut r: Renderer, value: f32) {
+    r.voice_drop = value
+}
+
+priv fn Renderer.ensure_tables(mut r: Renderer) {
+    let voices = if r.parameter.voice_count > 0 { r.parameter.voice_count.to_u64() } else { 0u64 }
+    let sinks = if r.parameter.sink_count > 0 { r.parameter.sink_count.to_u64() } else { 0u64 }
+    let effects = if r.parameter.effect_count > 0 { r.parameter.effect_count.to_u64() } else { 0u64 }
+    let mixes = (if r.parameter.submix_count > 0 { r.parameter.submix_count.to_u64() } else { 0u64 }) + 1
+    if r.voices.is_empty() {
+        for _ in 0..voices {
+            r.voices.push(ServerVoice {})
+        }
+    }
+    if r.channels.is_empty() {
+        for _ in 0..(voices * 6) {
+            r.channels.push(ChannelIn {})
+        }
+    }
+    if r.mixes.is_empty() {
+        for _ in 0..mixes {
+            r.mixes.push(MixIn {})
+        }
+    }
+    if r.sinks.is_empty() {
+        for _ in 0..sinks {
+            r.sinks.push(SinkIn {})
+        }
+    }
+    if r.effects.is_empty() {
+        for _ in 0..effects {
+            r.effects.push(EffectIn {})
+        }
+    }
+    if r.pools.is_empty() {
+        for _ in 0..(effects + 4 * voices) {
+            r.pools.push(PoolIn {})
+        }
+    }
+}
+
+/// Validates parameters and opens mixer tables.
+pub fn Renderer.start_service(mut r: Renderer) fails { Error } {
+    let rate = r.parameter.sample_rate
+    if rate != 48000 && rate != 32000 {
+        fail .Rejected { reason: "unsupported output rate" }
+    }
+    let p = r.parameter
+    if p.sample_count <= 0
+        || p.sample_count > 4800
+        || p.voice_count <= 0
+        || p.voice_count > 1024
+        || p.sink_count <= 0
+        || p.sink_count > 256
+        || p.effect_count < 0
+        || p.effect_count > 4096
+        || p.submix_count < 0
+        || p.submix_count >= 256
+    {
+        fail .Rejected { reason: "renderer counts" }
+    }
+    r.mixer.open(p, r.phase == .Started)?
+    r.ensure_tables()
+}
+
+pub fn Renderer.start(mut r: Renderer) fails { Error } {
+    r.phase = .Started
+    r.mixer.set_running(true)
+}
+
+pub fn Renderer.stop(mut r: Renderer) fails { Error } {
+    r.phase = .Stopped
+    r.mixer.set_running(false)
+}
+
+/// One render tick: prepare voices, render mixer frame, advance voice clock.
+pub fn Renderer.mix(mut r: Renderer) needs { GuestMem } fails { Error } {
+    if r.phase != .Started {
+        return
+    }
+    let seconds = r.parameter.sample_count.to_f64() / r.parameter.sample_rate.to_f64()
+    voices_prepare(mut r.voices)
+    r.mixer.render(
+        mut r.voices,
+        r.channels,
+        r.mixes,
+        r.sinks,
+        r.effects,
+        r.revision,
+        r.parameter.voice_count,
+        r.parameter.submix_count
+    )?
+    voices_advance(mut r.voices, seconds)
+    r.elapsed_frames += 1
+}
+
+// ============================================================================
+// RequestUpdate wire protocol parser and output serializer
+// ============================================================================
+
+priv fn take_section(
+    body: [u8],
+    mut at: u64,
+    len: u64,
+    what: str
+) -> (u64, u64) fails { Error } {
+    let .Some(end) = checked_add_u64(at, len) else {
+        fail .Rejected { reason: what.clone() }
+    }
+    if end > body.len() {
+        fail .Rejected { reason: what.clone() }
+    }
+    let start = at
+    at = end
+    (start, end)
+}
+
+/// Parses one HOS `RequestUpdate` input buffer, updates renderer/mixer state,
+/// and serializes the status response into `output`.
+pub fn Renderer.request_update(
+    mut r: Renderer,
+    input: [u8],
+    mut output: [u8],
+    _performance_size: u64
+) fails { Error } {
+    if input.len() < UPDATE_HEADER_BYTES {
+        fail .Rejected { reason: "update input too small" }
+    }
+    let header = UpdateHeader.from_wire(input)?
+    if header.total.to_u64() > input.len() || header.total.to_u64() < UPDATE_HEADER_BYTES {
+        fail .Rejected { reason: "update total size" }
+    }
+    let body = input[0..header.total.to_u64()]
+    let at: u64 = UPDATE_HEADER_BYTES
+
+    if header.behavior.to_u64() != BEHAVIOR_IN_BYTES {
+        fail .Rejected { reason: "behavior section size" }
+    }
+    let (beh_s, beh_e) = take_section(body, mut at, BEHAVIOR_IN_BYTES, "behavior")?
+
+    let voices = r.parameter.voice_count.to_u64()
+    let effects = r.parameter.effect_count.to_u64()
+    let sinks = r.parameter.sink_count.to_u64()
+    let mixes = r.parameter.submix_count + 1
+    let pools = effects + 4 * voices
+    if header.memory_pools.to_u64() != pools * POOL_IN_BYTES {
+        fail .Rejected { reason: "memory pool section size" }
+    }
+    let (pool_s, pool_e) = take_section(body, mut at, header.memory_pools.to_u64(), "memory pools")?
+
+    if (header.voice_resources.to_u64() % CHANNEL_IN_BYTES) != 0
+        || (header.voice_resources.to_u64() / CHANNEL_IN_BYTES) > voices * 6
+    {
+        fail .Rejected { reason: "voice channel section size" }
+    }
+    let (ch_s, ch_e) = take_section(body, mut at, header.voice_resources.to_u64(), "voice channels")?
+
+    let float_voices = revision_number(header.revision) >= 15
+    let voice_stride = if float_voices { VOICE_IN_REV15_BYTES } else { VOICE_IN_BYTES }
+    if header.voices.to_u64() != voices * voice_stride {
+        fail .Rejected { reason: "voice section size" }
+    }
+    let (v_s, v_e) = take_section(body, mut at, header.voices.to_u64(), "voices")?
+
+    if header.effects.to_u64() != effects * EFFECT_IN_BYTES {
+        fail .Rejected { reason: "effect section size" }
+    }
+    let (eff_s, eff_e) = take_section(body, mut at, header.effects.to_u64(), "effects")?
+    let (sp_s, sp_e) = take_section(body, mut at, header.splitters.to_u64(), "splitters")?
+    let (mix_s, mix_e) = take_section(body, mut at, header.mixes.to_u64(), "mixes")?
+    if header.sinks.to_u64() != sinks * SINK_IN_BYTES {
+        fail .Rejected { reason: "sink section size" }
+    }
+    let (sink_s, sink_e) = take_section(body, mut at, header.sinks.to_u64(), "sinks")?
+    let _ = take_section(body, mut at, header.performance.to_u64(), "performance")?
+    let _ = take_section(body, mut at, header.render_info.to_u64(), "render info")?
+    if at != body.len() {
+        fail .Rejected { reason: "unconsumed update input" }
+    }
+
+    r.revision = header.revision
+    r.behavior_flags = u64_at(body[beh_s..beh_e], 8)?
+
+    // Apply channels
+    let ch_count = (ch_e - ch_s) / CHANNEL_IN_BYTES
+    for idx in 0..ch_count {
+        if idx >= r.channels.len() {
+            fail .Rejected { reason: "channel resource index" }
+        }
+        let s = ch_s + idx * CHANNEL_IN_BYTES
+        let ch = ChannelIn.from_wire(body[s..(s + CHANNEL_IN_BYTES)])?
+        if ch.in_use == 0 {
+            r.channels[idx].in_use = 0
+        } else {
+            r.channels[idx] = ch
+        }
+    }
+
+    // Apply voices
+    let v_count = (v_e - v_s) / voice_stride
+    for idx in 0..v_count {
+        let s = v_s + idx * voice_stride
+        let chunk = body[s..(s + voice_stride)]
+        // Offset 0x09 is `in_use` in both VoiceIn and VoiceInRev15.
+        if (chunk[0x09] & 1u8) == 0 {
+            if idx >= r.voices.len() {
+                fail .Rejected { reason: "voice index out of range" }
+            }
+            r.voices[idx].input.in_use = 0
+            continue
+        }
+        let (vin, bqs) = voice_in_from_wire(chunk, float_voices)?
+        let target_id = vin.id.to_u64()
+        if target_id >= r.voices.len() {
+            fail .Rejected { reason: "voice id out of range" }
+        }
+        r.voices[target_id].apply_input(vin)?
+        r.voices[target_id].use_float_biquads = float_voices
+        if float_voices {
+            r.voices[target_id].float_biquads = bqs
+        }
+    }
+
+    // Apply effects
+    let eff_count = (eff_e - eff_s) / EFFECT_IN_BYTES
+    for idx in 0..eff_count {
+        if idx < r.effects.len() {
+            let s = eff_s + idx * EFFECT_IN_BYTES
+            r.effects[idx] = EffectIn.from_wire(body[s..(s + EFFECT_IN_BYTES)])?
+        }
+    }
+    r.mixer.update_effects(r.revision, r.effects)?
+    r.mixer.load_splitters(r.revision, body[sp_s..sp_e])?
+    update_mixes(body[mix_s..mix_e], mut r.mixes, mixes)?
+
+    // Apply sinks
+    let sink_count = (sink_e - sink_s) / SINK_IN_BYTES
+    for idx in 0..sink_count {
+        if idx < r.sinks.len() {
+            let s = sink_s + idx * SINK_IN_BYTES
+            r.sinks[idx] = SinkIn.from_wire(body[s..(s + SINK_IN_BYTES)])?
+        }
+    }
+
+    write_update_output(mut r, body[pool_s..pool_e], mut output)?
+}
+
+priv fn write_update_output(
+    mut r: Renderer,
+    pool_bytes: [u8],
+    mut output: [u8]
+) fails { Error } {
+    let voices = r.parameter.voice_count.to_u64()
+    let effects = r.parameter.effect_count.to_u64()
+    let sinks = r.parameter.sink_count.to_u64()
+    let pools = effects + 4 * voices
+    let rev = revision_number(r.revision)
+    let effect_out: u64 = if rev >= 9 { 0x90 } else { 0x10 }
+    let out_rev = revision(if rev >= 1 { rev } else { 1u32 })
+    let mem_pools_sz = (pools * POOL_OUT_BYTES).to_u32()
+    let voices_sz = (voices * VOICE_OUT_BYTES).to_u32()
+    let effects_sz = (effects * effect_out).to_u32()
+    let sinks_sz = (sinks * SINK_OUT_BYTES).to_u32()
+    let total = UPDATE_HEADER_BYTES.to_u32()
+        + mem_pools_sz
+        + voices_sz
+        + effects_sz
+        + sinks_sz
+        + PERFORMANCE_OUT_BYTES.to_u32()
+        + BEHAVIOR_OUT_BYTES
+        + RENDER_INFO_OUT_BYTES
+    if total.to_u64() > output.len() {
+        fail .Rejected { reason: "update output size" }
+    }
+    for i in 0..output.len() {
+        output[i] = 0u8
+    }
+    let out_header = UpdateHeader {
+        revision: out_rev,
+        behavior: BEHAVIOR_OUT_BYTES,
+        memory_pools: mem_pools_sz,
+        voices: voices_sz,
+        voice_resources: 0,
+        effects: effects_sz,
+        mixes: 0,
+        sinks: sinks_sz,
+        performance: PERFORMANCE_OUT_BYTES.to_u32(),
+        splitters: 0,
+        render_info: RENDER_INFO_OUT_BYTES,
+        reserved: [0u32; 4],
+        total
+    }
+    UpdateHeader.to_wire(out_header, mut output)?
+    let at: u64 = UPDATE_HEADER_BYTES
+
+    // Pools
+    let pool_count = pool_bytes.len() / POOL_IN_BYTES
+    for idx in 0..pool_count {
+        let ps = idx * POOL_IN_BYTES
+        let pool = PoolIn.from_wire(pool_bytes[ps..(ps + POOL_IN_BYTES)])?
+        pool.state = match PoolState.from_wire(pool.state) {
+            .Some(.RequestAttach) => PoolState.Attached.to_wire()
+            .Some(.RequestDetach) => PoolState.Detached.to_wire()
+            _ => pool.state
+        }
+        if idx < r.pools.len() {
+            r.pools[idx] = pool
+        }
+        PoolOut.to_wire(PoolOut { state: pool.state }, mut output[at..(at + POOL_OUT_BYTES)])?
+        at += POOL_OUT_BYTES
+    }
+
+    // Voices
+    for idx in 0..voices {
+        let v = r.voices[idx]
+        VoiceOut.to_wire(
+            VoiceOut {
+                played_samples: v.played,
+                wave_buffers_consumed: v.consumed,
+                voice_drops: v.drops
+            },
+            mut output[at..(at + VOICE_OUT_BYTES)]
+        )?
+        at += VOICE_OUT_BYTES
+    }
+
+    // Effects
+    for idx in 0..effects {
+        output[at] = if r.effects[idx].enabled != 0 { 3u8 } else { 4u8 }
+        if effect_out > 16 {
+            r.mixer.write_effect_statistics(idx, mut output[(at + 16)..(at + effect_out)])
+        }
+        at += effect_out
+    }
+
+    // Sinks
+    for idx in 0..sinks {
+        let is_circ = r.sinks[idx].kind == SinkKind.Circular.to_wire()
+        let last_written = if is_circ { r.mixer.sink_written(idx.to_i32()) } else { 0u32 }
+        SinkOut.to_wire(SinkOut { last_written_offset: last_written }, mut output[at..(at + SINK_OUT_BYTES)])?
+        at += SINK_OUT_BYTES
+    }
+
+    at += PERFORMANCE_OUT_BYTES + BEHAVIOR_OUT_BYTES.to_u64()
+    put_u64_le(mut output, at, r.elapsed_frames)?
+}

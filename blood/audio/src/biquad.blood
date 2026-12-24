@@ -1,0 +1,53 @@
+namespace audio
+
+// Guest biquad filter (Direct Form II Transposed) calling `audio_dsp` directly
+// with zero FFI overhead.
+//
+// The guest delay update adds the stored denominator coefficients. The transfer
+// function subtracts `a1` and `a2`, so those are the negated denominators.
+
+/// Converts guest `[b0, b1, b2]` and `[d0, d1]` into `audio_dsp.BiquadCoeffs`.
+@inline(always)
+pub fn biquad_coefficients(numerator: [f32; 3], denominator: [f32; 2]) -> audio_dsp.BiquadCoeffs {
+    audio_dsp.BiquadCoeffs {
+        b0: numerator[0],
+        b1: numerator[1],
+        b2: numerator[2],
+        a1: -denominator[0],
+        a2: -denominator[1],
+        _pad: 0.0f32
+    }
+}
+
+/// Applies Direct Form II Transposed biquad in place using `audio_dsp`.
+@inline(always)
+pub fn biquad_apply_in_place(
+    mut state: [f32; 2],
+    coeffs: audio_dsp.BiquadCoeffs,
+    mut samples: [f32]
+) {
+    let st = audio_dsp.BiquadState {
+        s1: state[0],
+        s2: state[1]
+    }
+    audio_dsp.biquad_apply_in_place(mut st, coeffs, mut samples)
+    state[0] = st.s1
+    state[1] = st.s2
+}
+
+/// Applies Direct Form II Transposed biquad from `input` into `output`.
+@inline(always)
+pub fn biquad_apply_into(
+    mut state: [f32; 2],
+    coeffs: audio_dsp.BiquadCoeffs,
+    input: [f32],
+    mut output: [f32]
+) {
+    let st = audio_dsp.BiquadState {
+        s1: state[0],
+        s2: state[1]
+    }
+    audio_dsp.biquad_apply_into(mut st, coeffs, input, mut output)
+    state[0] = st.s1
+    state[1] = st.s2
+}

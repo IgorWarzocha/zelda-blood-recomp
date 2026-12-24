@@ -25,6 +25,8 @@ Workspace {
         "compiled_guest",
         "kernel",
         "input",
+        "audio",
+        "ampere_scan",
         "ffi"
     ]
 }
