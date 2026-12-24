@@ -106,6 +106,25 @@ pub fn hex_encode(bytes: [u8]) -> str {
     }
 }
 
+/// `0x` and the shortest lowercase hex digits.
+fn hex_number(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    let shift: u64 = 60
+    while shift > 0 && (value >> shift) == 0 {
+        shift -= 4
+    }
+    let out = "0x"
+    loop {
+        let digit = (value >> shift) & 15
+        out.push(digits[digit..digit + 1])
+        if shift == 0 {
+            break
+        }
+        shift -= 4
+    }
+    out
+}
+
 priv fn hex_nibble(ch: u8) -> Option<u8> {
     if ch >= 48 && ch <= 57 {
         .Some(ch - 48)

@@ -1,0 +1,8 @@
+Package {
+    name: "shader_prep"
+    deps: [
+        Dep { name: "ampere_spirv", source: .Path { path: "../ampere_spirv" } },
+        Dep { name: "fs", source: .Path { path: "../fs" } },
+        Dep { name: "shader", source: .Path { path: "../shader" }, allow_ffi: true, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

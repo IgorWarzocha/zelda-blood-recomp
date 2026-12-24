@@ -530,23 +530,34 @@ pub fn ArchiveStore.publish_receipt(
         fail Error.Persistence { detail: "archive source store is read-only" }
     }
     try {
-        store.db.transaction_immediate { mut db =>
-            let _ = db.exec_params(
-                "DELETE FROM archives WHERE name = ?1",
-                [bsqlite.OwnedVal.text(name)]
-            )?
-            let _ = db.exec_params(
-                "INSERT INTO archives (name, key, payload) VALUES (?1, ?2, ?3)",
-                [
-                    bsqlite.OwnedVal.text(name),
-                    bsqlite.OwnedVal.blob(key),
-                    bsqlite.OwnedVal.blob(payload)
-                ]
-            )?
-        }?
+        let _ = store.db.exec_params(
+            "INSERT OR REPLACE INTO archives (name, key, payload) VALUES (?1, ?2, ?3)",
+            [bsqlite.OwnedVal.text(name), bsqlite.OwnedVal.blob(key), bsqlite.OwnedVal.blob(payload)]
+        )?
     } catch {
         e => fail from_bsqlite_error(e, "publish archive receipt")
     }
+}
+
+priv fn ArchiveStore.run(mut store: ArchiveStore, sql: str) -> () needs { std.sys.Fs } fails { Error } {
+    try {
+        let _ = store.db.exec(sql)?
+    } catch {
+        e => fail from_bsqlite_error(e, sql)
+    }
+}
+
+pub fn ArchiveStore.begin(mut store: ArchiveStore) -> () needs { std.sys.Fs } fails { Error } {
+    store.run("BEGIN IMMEDIATE")?
+}
+
+pub fn ArchiveStore.commit(mut store: ArchiveStore) -> () needs { std.sys.Fs } fails { Error } {
+    store.run("COMMIT")?
+}
+
+/// Abandons the open transaction. A failure leaves it to the next open.
+pub fn ArchiveStore.roll_back(mut store: ArchiveStore) needs { std.sys.Fs } {
+    store.run("ROLLBACK") catch { _ => () }
 }
 
 pub fn ArchiveStore.close(move store: ArchiveStore) needs { std.sys.Fs } {
@@ -1084,7 +1095,16 @@ pub fn Discovery.ingest_with_progress(
     let first_program = d.inventory.programs.len()
     let visited_before = d.progress.programs
     d.ensure_writer()?
-    d.scan_archive(name, bytes, 0, pulse)?
+    // One transaction per archive: its originals and receipt land together.
+    d.store[0].begin()?
+    try {
+        d.scan_archive(name, bytes, 0, pulse)?
+    } catch {
+        e => {
+            d.store[0].roll_back()
+            fail e
+        }
+    }
     let slice_len = d.inventory.programs.len() - first_program
     let new_progs: Vec<SourceProgram> = Vec.with_capacity(slice_len)
     for i in first_program..d.inventory.programs.len() {
@@ -1095,9 +1115,8 @@ pub fn Discovery.ingest_with_progress(
         d.progress.programs - visited_before,
         new_progs.view_of()
     )?
-    if !d.store.is_empty_linear() {
-        d.store[0].publish_receipt(name, key, receipt_bytes.view_of())?
-    }
+    d.store[0].publish_receipt(name, key, receipt_bytes)?
+    d.store[0].commit()?
     d.progress.archives += 1
 }
 
@@ -1214,7 +1233,7 @@ priv fn Discovery.scan_archive(
                 .Some(s) => s
                 .None => Set.new()
             }
-            d.scan_bnsh("$name BNSH@$base", shader_slice, mut assignments, pulse)?
+            d.scan_bnsh("$name BNSH@${hex_number(base)}", shader_slice, mut assignments, pulse)?
             if assignments.len() != 0 {
                 fail Error.Archive { detail: "declared Model shadow program missing native stages" }
             }
@@ -1408,8 +1427,13 @@ priv fn Discovery.scan_bahs(
                 }
                 stages.push(st)
             }
+            let records: Vec<str> = []
+            for at in entries {
+                records.push(hex_number(at))
+            }
+            let offsets = std.text.join(records, ",")
             d.record_program(
-                "$label BAHS program $p_idx ${group.name} variant $v_idx",
+                "$label BAHS program $p_idx ${group.name} variant $v_idx records=[$offsets]",
                 stages.view_of(),
                 false,
                 pulse
@@ -1584,10 +1608,10 @@ priv fn Discovery.scan_ndve(
             let ctrl = payload[prog_at..prog_at + ctl_len]
             let code = payload[prog_at + ctl_len..prog_at + ctl_len + code_len]
             if !is_native(ctrl) || ctrl.len() <= 0x56 || ctrl[0x56] != 5 {
-                fail Error.Archive { detail: "$name RLA1[$id][$r]: expected native compute control" }
+                fail Error.Archive { detail: "$name RLA1[${hex_number(id.to_u64())}][$r]: expected native compute control" }
             }
             let st = ExtractedStage { stage: .Compute, control: copy_slice(ctrl), code: copy_slice(code) }
-            d.record_program("$name RLA1[$id][$r]", [st], false, pulse)?
+            d.record_program("$name RLA1[${hex_number(id.to_u64())}][$r]", [st], false, pulse)?
         }
     }
 }

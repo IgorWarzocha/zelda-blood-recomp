@@ -60,6 +60,15 @@ pub fn Error.message(e: Error) -> str {
     }
 }
 
+/// The reason alone, without the kind of failure.
+pub fn Error.detail(e: Error) -> str {
+    match e {
+        .Control { detail } | .Code { detail } | .Archive { detail } | .Persistence { detail } | .Codec { detail }
+        | .Optimizer { detail } | .InvalidInput { detail } | .Io { detail } | .Database { detail } => detail.clone()
+        .Shader { cause } => std.text.show(cause)
+    }
+}
+
 pub fn from_io_error(e: std.sys.IoError, ctx: str) -> Error {
     Error.Io { detail: "$ctx: ${e.path}" }
 }

@@ -27,6 +27,7 @@ Workspace {
         "input",
         "audio",
         "shader",
+        "shader_prep",
         "ampere_scan",
         "ffi"
     ]

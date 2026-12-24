@@ -1,0 +1,151 @@
+namespace shader_prep
+
+// Finds the game's shader archives before guest execution. Mirrors Rust
+// `shader-prep/src/discovery.rs`.
+
+/// A failure and the step it happened in.
+@derive(Eq, Show)
+pub struct Error {
+    pub detail: str
+}
+
+const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024
+const DICTIONARIES: str = "Pack/ZsDic.pack.zs"
+
+struct ArchiveFile {
+    path: str
+    size: u64
+}
+
+priv fn holds_shaders(path: str) -> bool {
+    let library = path.starts_with("Shader/") || path.starts_with("Layout2Shader/")
+    (library
+        && (path.ends_with(".zs")
+            || path.ends_with(".bfsha")
+            || path.ends_with(".bnsh")
+            || path.ends_with(".sarc")
+            || path.ends_with(".sharcb")))
+        || (path.starts_with("Lib/") && path.ends_with(".sarc.zs"))
+        || path.ends_with(".blarc.zs")
+        || path.ends_with(".blarc")
+        || path.ends_with(".vsetb.byml.zs")
+        || path.ends_with(".esetb.zs")
+        || path == "Movie/Ndve/Ndve-Nvn2-vid_seq5.dat.zs"
+        || shader.vertex_profile_selected(path)
+}
+
+priv fn load_archive(mut rom: fs.RomFs, archive: ArchiveFile) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let path = archive.path
+    if archive.size > MAX_ARCHIVE_BYTES {
+        fail Error { detail: "archive $path is larger than 1 GiB" }
+    }
+    try {
+        let handle = rom.open("shader-preparation:/$path", fs.OpenMode.read())?
+        let size = rom.size(handle)?
+        let data = Vec.filled<u8>(std.num.clamp(size, 0, MAX_ARCHIVE_BYTES.to_i64()).to_u64(), 0)
+        let count = rom.read(handle, 0, mut data)?
+        rom.close(handle)?
+        if size < 0 || count != size.to_u64() {
+            fail Error { detail: "short read $path" }
+        }
+        data
+    } catch {
+        fs.CallError.Guest(_) => fail Error { detail: "cannot read $path" }
+        fs.CallError.Host(_) => fail Error { detail: "cannot read $path" }
+        Error { detail } => fail Error { detail }
+    }
+}
+
+/// Archives are read one at a time; the dictionaries come first.
+priv fn scan_archives(
+    mut rom: fs.RomFs,
+    mut discovery: shader.Discovery,
+    mut assets: shader.VertexAssets,
+    dictionaries: Option<ArchiveFile>,
+    archives: Vec<ArchiveFile>,
+    progress: (u64, u64) -> ()
+) -> () needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let completed: u64 = 0
+    let total = archives.len() + (if dictionaries.is_some() { 1 } else { 0 })
+    if dictionaries is .Some(archive) {
+        let bytes = load_archive(mut rom, archive)?
+        try {
+            discovery.dictionaries(bytes)?
+            assets.dictionaries(bytes)?
+        } catch {
+            e => fail Error { detail: e.message() }
+        }
+        completed += 1
+        progress(completed, total)
+    }
+    for archive in archives {
+        let bytes = load_archive(mut rom, archive)?
+        try {
+            assets.ingest(archive.path, bytes)?
+            discovery.ingest(archive.path, bytes)?
+        } catch {
+            e => fail Error { detail: e.message() }
+        }
+        completed += 1
+        progress(completed, total)
+    }
+}
+
+/// Fills `<cache>/native-source` with every original shader stage and the vertex
+/// asset plan. `progress` receives completed and total archives.
+pub fn prepare_shader_sources(
+    romfs: str,
+    cache: str,
+    progress: (u64, u64) -> ()
+) -> shader.VertexInventory needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let root = std.path.join(cache, "native-source")
+    if shader.try_load_current_asset_plan(root, romfs) is .Some(inventory) {
+        shader.initialize_native_products(root) catch { e => fail Error { detail: e.message() } }
+        progress(0, 0)
+        return inventory
+    }
+    let before = shader.PreparedBacking.capture(romfs) catch { e => fail Error { detail: e.message() } }
+    let rom = try {
+        fs.RomFs.open_prepared(romfs)?
+    } catch {
+        e => fail Error { detail: "RomFS: ${e.message()}" }
+    }
+    let archives: Vec<ArchiveFile> = []
+    let dictionaries: Option<ArchiveFile> = .None
+    for index in 0..rom.file_count() {
+        let .Some((raw, _, size)) = rom.entry(index) else {
+            continue
+        }
+        let path = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" }
+        if path == DICTIONARIES {
+            dictionaries = .Some(ArchiveFile { path, size })
+        } else if holds_shaders(path) {
+            archives.push(ArchiveFile { path, size })
+        }
+    }
+    archives.sort_by { a, b => a.path.cmp(b.path) }
+    let total = archives.len() + (if dictionaries.is_some() { 1 } else { 0 })
+    progress(0, total)
+    rom.mount("shader-preparation") catch {
+        fs.CallError.Guest(_) => fail Error { detail: "cannot mount the RomFS" }
+        fs.CallError.Host(_) => fail Error { detail: "cannot mount the RomFS" }
+    }
+    let assets = shader.VertexAssets.new()
+    let discovery = shader.Discovery.new_native(root)
+    let problem = try {
+        scan_archives(mut rom, mut discovery, mut assets, dictionaries, archives, progress)?
+        ""
+    } catch {
+        Error { detail } => detail
+    }
+    rom.close_all()
+    if problem != "" {
+        discovery.close()
+        fail Error { detail: problem }
+    }
+    let _ = discovery.finish() catch { e => fail Error { detail: e.message() } }
+    let inventory = assets.finish()
+    let _ = shader.write_asset_plan(root, inventory, romfs, before) catch { e => fail Error { detail: e.message() } }
+    shader.initialize_native_products(root) catch { e => fail Error { detail: e.message() } }
+    inventory
+}

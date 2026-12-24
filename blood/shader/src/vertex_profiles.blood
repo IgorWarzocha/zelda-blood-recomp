@@ -763,7 +763,7 @@ priv fn VertexAssets.scan_asset(
                 a.materials.push(mats[i].clone())
             }
         } catch {
-            e => a.issues.push("$name: ${e.message()}")
+            e => a.issues.push("$name: ${e.detail()}")
         }
     } else if bytes_starts_with(data, FSHA_MAGIC) {
         try {
@@ -790,7 +790,7 @@ priv fn VertexAssets.scan_asset(
                 a.models.insert(mkey, group)
             }
         } catch {
-            e => a.issues.push("$name: ${e.message()}")
+            e => a.issues.push("$name: ${e.detail()}")
         }
     }
 }
@@ -970,8 +970,11 @@ pub struct PreparedBacking {
 }
 
 priv fn stat_backing_file(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    // The image is a link; a path stat describes the link itself.
     let st = try {
-        std.sys.Fs.stat(path)?
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.stat_fd(fd)?
     } catch {
         e => fail from_io_error(e, "backing $path")
     }
