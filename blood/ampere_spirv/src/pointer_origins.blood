@@ -39,11 +39,21 @@ priv struct Origins {
     unknown: bool
 }
 
+/// Facts per register, storing only those which differ from the default. Most
+/// registers never hold a pointer, and every block edge copies the state.
+priv struct Sparse<T> {
+    present: [u64; 4]
+    /// Ascending by register.
+    values: Vec<T>
+}
+
 priv struct OriginState {
-    indices: Vec<Indices>
-    regs: Vec<Origins>
-    uniform: Vec<Origins>
-    carries: Vec<Origins>
+    /// Default: any byte.
+    indices: Sparse<Indices>
+    /// Default for the rest: unproved.
+    regs: Sparse<Origins>
+    uniform: Sparse<Origins>
+    carries: Sparse<Origins>
 }
 
 @derive(Copy)
@@ -194,74 +204,145 @@ priv fn Origins.reset(mut xs: Origins) {
 
 // --- State ---
 
-priv fn unproved_bank(count: u64) -> Vec<Origins> {
-    let out = Vec.with_capacity<Origins>(count)
-    for _ in 0..count {
-        out.push(Origins.unproved())
-    }
-    out
+priv fn Sparse.new<T>() -> Sparse<T> {
+    Sparse { present: [0; 4], values: [] }
 }
 
-priv fn OriginState.new() -> OriginState {
-    let indices = Vec.with_capacity<Indices>(REGISTERS)
-    for _ in 0..REGISTERS {
-        indices.push(Indices.one(1, 0))
-    }
-    OriginState {
-        indices
-        regs: unproved_bank(REGISTERS)
-        uniform: unproved_bank(REGISTERS)
-        carries: unproved_bank(CARRIES)
-    }
+priv fn Sparse.has<T>(s: Sparse<T>, at: u64) -> bool {
+    ((s.present[at / 64] >> (at % 64)) & 1) != 0
 }
 
-priv fn OriginState.duplicate(s: OriginState) -> OriginState {
-    OriginState {
-        indices: s.indices.clone()
-        regs: s.regs.clone()
-        uniform: s.uniform.clone()
-        carries: s.carries.clone()
+/// Position of a register among the stored values.
+priv fn Sparse.rank<T>(s: Sparse<T>, at: u64) -> u64 {
+    let rank = std.u64.popcount(s.present[at / 64] & ((1u64 << (at % 64)) - 1))
+    for word in 0..at / 64 {
+        rank += std.u64.popcount(s.present[word])
+    }
+    rank
+}
+
+priv fn Sparse.reset<T>(mut s: Sparse<T>, at: u64) {
+    if s.has(at) {
+        let _ = s.values.remove(s.rank(at)) catch { std.NotFound => impossible<T>() }
+        s.present[at / 64] = s.present[at / 64] & ~(1u64 << (at % 64))
     }
 }
 
-priv fn merge_bank(mut bank: Vec<Origins>, other: Vec<Origins>) -> bool {
+priv fn Sparse.store<T>(mut s: Sparse<T>, at: u64, move value: T) {
+    let rank = s.rank(at)
+    if s.has(at) {
+        s.values[rank] = value
+    } else {
+        s.values.insert(rank, move value) catch { std.NotFound => impossible<()>() }
+        s.present[at / 64] = s.present[at / 64] | (1u64 << (at % 64))
+    }
+}
+
+priv fn Sparse.forget<T>(mut s: Sparse<T>) {
+    s.present = [0; 4]
+    s.values.clear()
+}
+
+priv fn Sparse.index(s: Sparse<Indices>, at: u64) -> Indices {
+    if s.has(at) { s.values[s.rank(at)] } else { Indices.one(1, 0) }
+}
+
+priv fn Sparse.get(s: Sparse<Origins>, at: u64) -> Origins {
+    if s.has(at) { s.values[s.rank(at)].clone() } else { Origins.unproved() }
+}
+
+priv fn Sparse.set(mut s: Sparse<Origins>, at: u64, move value: Origins) {
+    if value.unknown && value.items.is_empty() {
+        s.reset(at)
+    } else {
+        s.store(at, move value)
+    }
+}
+
+priv fn merge_indices(mut s: Sparse<Indices>, other: Sparse<Indices>) -> bool {
     let changed = false
-    for i in 0..bank.len() {
-        if bank[i].merge(other[i]) {
-            changed = true
+    for word in 0..4 {
+        let left = s.present[word] | other.present[word]
+        while left != 0 {
+            let at = word * 64 + std.u64.trailing_zeros(left)
+            left = left & (left - 1)
+            let mine = s.index(at)
+            let theirs = other.index(at)
+            if mine != theirs && mine.merge(theirs) {
+                changed = true
+                s.store(at, mine)
+            }
         }
     }
     changed
 }
 
-priv fn OriginState.merge(mut s: OriginState, other: OriginState) -> bool {
+priv fn merge_bank(mut s: Sparse<Origins>, other: Sparse<Origins>) -> bool {
     let changed = false
-    for i in 0..REGISTERS {
-        if s.indices[i] != other.indices[i] && s.indices[i].merge(other.indices[i]) {
-            changed = true
+    for word in 0..4 {
+        let left = s.present[word] | other.present[word]
+        while left != 0 {
+            let at = word * 64 + std.u64.trailing_zeros(left)
+            left = left & (left - 1)
+            if s.has(at) {
+                let rank = s.rank(at)
+                if other.has(at) {
+                    if s.values[rank].merge(other.values[other.rank(at)]) {
+                        changed = true
+                    }
+                } else if !s.values[rank].unknown {
+                    s.values[rank].unknown = true
+                    changed = true
+                }
+                continue
+            }
+            // An unproved register keeps its unknown alternative.
+            let joined = Origins.unproved()
+            if joined.merge(other.values[other.rank(at)]) {
+                changed = true
+                s.set(at, move joined)
+            }
         }
     }
+    changed
+}
+
+priv fn OriginState.new() -> OriginState {
+    OriginState { indices: Sparse.new(), regs: Sparse.new(), uniform: Sparse.new(), carries: Sparse.new() }
+}
+
+priv fn Sparse.duplicate<T: std.Clone>(s: Sparse<T>) -> Sparse<T> {
+    Sparse { present: s.present, values: s.values.clone() }
+}
+
+priv fn OriginState.duplicate(s: OriginState) -> OriginState {
+    OriginState {
+        indices: s.indices.duplicate()
+        regs: s.regs.duplicate()
+        uniform: s.uniform.duplicate()
+        carries: s.carries.duplicate()
+    }
+}
+
+priv fn OriginState.merge(mut s: OriginState, other: OriginState) -> bool {
+    let indices = merge_indices(mut s.indices, other.indices)
     let regs = merge_bank(mut s.regs, other.regs)
     let uniform = merge_bank(mut s.uniform, other.uniform)
     let carries = merge_bank(mut s.carries, other.carries)
-    changed || regs || uniform || carries
+    indices || regs || uniform || carries
 }
 
 priv fn OriginState.forget(mut s: OriginState) {
-    for i in 0..REGISTERS {
-        s.indices[i] = Indices.one(1, 0)
-        s.regs[i].reset()
-        s.uniform[i].reset()
-    }
-    for i in 0..CARRIES {
-        s.carries[i].reset()
-    }
+    s.indices.forget()
+    s.regs.forget()
+    s.uniform.forget()
+    s.carries.forget()
 }
 
 priv fn OriginState.clear(mut s: OriginState, first: u64, count: u64) {
     for register in first..std.num.min(first + count, 255) {
-        s.indices[register] = Indices.one(1, 0)
-        s.regs[register].reset()
+        s.indices.reset(register)
+        s.regs.reset(register)
     }
 }
 
@@ -271,23 +352,25 @@ priv fn carry_slot(uniform: bool, pred: u32) -> u64 {
 
 priv fn OriginState.reset_carry(mut s: OriginState, uniform: bool, pred: u32) {
     if pred < 7 {
-        s.carries[carry_slot(uniform, pred)].reset()
+        s.carries.reset(carry_slot(uniform, pred))
     }
 }
 
 // --- Pointer arithmetic ---
 
-priv fn origin_pair(bank: Vec<Origins>, register: u32) -> Origins {
-    let low = register.to_u64()
-    if low + 1 >= bank.len() {
+priv fn origin_pair(bank: Sparse<Origins>, register: u32) -> Origins {
+    let at = register.to_u64()
+    if at + 1 >= REGISTERS || !bank.has(at) || !bank.has(at + 1) {
         return Origins.unproved()
     }
+    let low = bank.rank(at)
+    let high = low + 1
     let result = Origins.empty()
     // Multiple independently joined halves do not prove their correlation.
-    result.unknown = bank[low].unknown || bank[low + 1].unknown
-        || bank[low].items.len() != 1 || bank[low + 1].items.len() != 1
-    for a in bank[low].items {
-        for b in bank[low + 1].items {
+    result.unknown = bank.values[low].unknown || bank.values[high].unknown
+        || bank.values[low].items.len() != 1 || bank.values[high].items.len() != 1
+    for a in bank.values[low].items {
+        for b in bank.values[high].items {
             if a.part == 0 && b.part == 1 && a.same_root(b) {
                 let _ = result.insert(a.with(a.part, a.unmodified && b.unmodified))
             }
@@ -345,11 +428,11 @@ priv fn OriginState.arithmetic(mut s: OriginState, w: Word, index: u64) -> bool 
             let known = count == 2 && (op == 0xab9 || w.bits(24, 6) == 63)
             for part in 0..count {
                 if dst + part < 63 {
-                    s.uniform[dst + part] = if known {
+                    s.uniform.set(dst + part, if known {
                         Origins.one(constant_origin(w, index * 4, part.to_u8(), true))
                     } else {
                         Origins.unproved()
-                    }
+                    })
                 }
             }
         }
@@ -359,32 +442,32 @@ priv fn OriginState.arithmetic(mut s: OriginState, w: Word, index: u64) -> bool 
                 return false
             }
             if dst < 255 {
-                s.regs[dst] = Origins.one(Origin {
+                s.regs.set(dst, Origins.one(Origin {
                     bank: 0
                     stride: EXACT_STRIDE
                     byte: byte & 0xffff_fff8
                     producer: std.u64.MAX
                     part: ((byte & 4) >> 2).to_u8()
                     unmodified: true
-                })
+                }))
             }
         }
-        0x202 => s.regs[dst] = s.regs[w.bits(32, 8).to_u64()].clone()
+        0x202 => s.regs.set(dst, s.regs.get(w.bits(32, 8).to_u64()))
         0xc02 => {
             let from = w.word(1).to_u64()
-            s.regs[dst] = if from < REGISTERS { s.uniform[from].clone() } else { Origins.unproved() }
+            s.regs.set(dst, if from < REGISTERS { s.uniform.get(from) } else { Origins.unproved() })
         }
-        0x3c2 => s.uniform[dst] = s.regs[w.bits(24, 8).to_u64()].clone()
-        0xc82 => s.uniform[dst] = s.uniform[w.bits(32, 6).to_u64()].clone()
+        0x3c2 => s.uniform.set(dst, s.regs.get(w.bits(24, 8).to_u64()))
+        0xc82 => s.uniform.set(dst, s.uniform.get(w.bits(32, 6).to_u64()))
         0xa11 => {
             if w.bits(80, 1) != 0 || w.bits(74, 1) != 0 || w.bits(72, 1) != 0 || w.bits(63, 1) != 0 {
                 return false
             }
             let value = Origins.one(constant_origin(w, index * 4, 0, w.bits(24, 8) == 255))
             if carry < 7 {
-                s.carries[carry_slot(false, carry)] = value.clone()
+                s.carries.set(carry_slot(false, carry), value.clone())
             }
-            s.regs[dst] = value
+            s.regs.set(dst, value)
         }
         0x211 | 0xc11 | 0x291 => {
             if w.bits(80, 1) != 0 || w.bits(63, 1) != 0 {
@@ -392,9 +475,9 @@ priv fn OriginState.arithmetic(mut s: OriginState, w: Word, index: u64) -> bool 
             }
             let uniform = op == 0x291
             let value = if uniform || op == 0xc11 {
-                s.uniform[w.bits(32, 6).to_u64()].clone()
+                s.uniform.get(w.bits(32, 6).to_u64())
             } else {
-                s.regs[w.bits(32, 8).to_u64()].clone()
+                s.regs.get(w.bits(32, 8).to_u64())
             }
             let before = value.items.len()
             value.items.retain { o => o.part == 0 }
@@ -405,19 +488,19 @@ priv fn OriginState.arithmetic(mut s: OriginState, w: Word, index: u64) -> bool 
                 value.mark_modified()
             }
             if carry < 7 {
-                s.carries[carry_slot(uniform, carry)] = value.clone()
+                s.carries.set(carry_slot(uniform, carry), value.clone())
             }
             if uniform {
-                s.uniform[dst] = value
+                s.uniform.set(dst, value)
             } else {
-                s.regs[dst] = value
+                s.regs.set(dst, value)
             }
         }
         0x624 => {
             if w.bits(74, 1) == 0 || w.bits(24, 8) != 255 || w.bits(64, 8) != 255 || w.bits(75, 1) != 0 {
                 return false
             }
-            s.regs[dst] = s.constant_high(w)
+            s.regs.set(dst, s.constant_high(w))
             s.reset_carry(false, carry)
         }
         0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => s.add_words(w)
@@ -434,8 +517,9 @@ priv fn OriginState.constant_high(s: OriginState, w: Word) -> Origins {
     }
     let slot = carry_slot(false, pred)
     let value = Origins.empty()
-    value.unknown = s.carries[slot].unknown || s.carries[slot].items.is_empty()
-    for low in s.carries[slot].items {
+    let lows = s.carries.get(slot)
+    value.unknown = lows.unknown || lows.items.is_empty()
+    for low in lows.items {
         if low.part == 0 && low.bank.to_u32() == w.bits(54, 5) && low.byte + 4 == w.bits(38, 16) {
             let _ = value.insert(low.with(1, low.unmodified))
         } else {
@@ -456,10 +540,10 @@ priv fn OriginState.carry_inputs(s: OriginState, w: Word, uniform: bool) -> Orig
         if pred >= 7 || w.bits(bit + 3, 1) != 0 {
             continue
         }
-        let first = carry_slot(uniform, pred)
+        let first = s.carries.get(carry_slot(uniform, pred))
         if w.bits(other, 4) == 15 {
-            let _ = result.merge(s.carries[first])
-            for o in s.carries[first].items {
+            let _ = result.merge(first)
+            for o in first.items {
                 if o.part != 0 {
                     result.unknown = true
                 }
@@ -471,14 +555,14 @@ priv fn OriginState.carry_inputs(s: OriginState, w: Word, uniform: bool) -> Orig
         if second >= 7 || w.bits(other + 3, 1) != 0 {
             continue
         }
-        let last = carry_slot(uniform, second)
-        if s.carries[first].unknown || s.carries[last].unknown
-            || s.carries[first].items.len() != 1 || s.carries[last].items.len() != 1
+        let last = s.carries.get(carry_slot(uniform, second))
+        if first.unknown || last.unknown
+            || first.items.len() != 1 || last.items.len() != 1
         {
             result.unknown = true
         }
-        for a in s.carries[first].items {
-            for b in s.carries[last].items {
+        for a in first.items {
+            for b in last.items {
                 if a.part == 0 && b.part == 2 && a.same_root(b) {
                     let _ = result.insert(a.with(a.part, a.unmodified && b.unmodified))
                 } else {
@@ -513,16 +597,16 @@ priv fn OriginState.add_words(mut s: OriginState, w: Word) {
     let middle = if immediate || cb {
         Origins.unproved()
     } else if op == 0xc10 {
-        s.uniform[w.bits(32, 6).to_u64()].clone()
+        s.uniform.get(w.bits(32, 6).to_u64())
     } else if uniform {
-        s.uniform[b.to_u64()].clone()
+        s.uniform.get(b.to_u64())
     } else {
-        s.regs[b.to_u64()].clone()
+        s.regs.get(b.to_u64())
     }
     let sources: Vec<Origins> = if uniform {
-        [s.uniform[a.to_u64()].clone(), middle, s.uniform[c.to_u64()].clone()]
+        [s.uniform.get(a.to_u64()), middle, s.uniform.get(c.to_u64())]
     } else {
-        [s.regs[a.to_u64()].clone(), middle, s.regs[c.to_u64()].clone()]
+        [s.regs.get(a.to_u64()), middle, s.regs.get(c.to_u64())]
     }
     let negative = [w.bits(72, 1) != 0, !immediate && w.bits(63, 1) != 0, w.bits(75, 1) != 0]
     let extended = w.bits(74, 1) != 0
@@ -584,14 +668,14 @@ priv fn OriginState.add_words(mut s: OriginState, w: Word) {
             if bit == 84 {
                 value.set_part(2)
             }
-            s.carries[carry_slot(uniform, pred)] = value
+            s.carries.set(carry_slot(uniform, pred), value)
         }
     }
     let dst = w.bits(16, 8).to_u64()
     if uniform {
-        s.uniform[dst] = result
+        s.uniform.set(dst, result)
     } else {
-        s.regs[dst] = result
+        s.regs.set(dst, result)
     }
 }
 
@@ -633,11 +717,11 @@ priv fn OriginState.multiply_wide(mut s: OriginState, w: Word, index: u64) {
     }
     let dst = destination.to_u64()
     if destination < limit {
-        if uniform { s.uniform[dst] = value.clone() } else { s.regs[dst] = value.clone() }
+        if uniform { s.uniform.set(dst, value.clone()) } else { s.regs.set(dst, value.clone()) }
     }
     if destination + 1 < limit {
         value.set_part(1)
-        if uniform { s.uniform[dst + 1] = value } else { s.regs[dst + 1] = value }
+        if uniform { s.uniform.set(dst + 1, value) } else { s.regs.set(dst + 1, value) }
     }
     s.reset_carry(uniform, carry)
 }
@@ -710,10 +794,10 @@ priv fn OriginState.step(mut s: OriginState, index: u64, w: Word, inst: Inst) {
         match op {
             0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0xc82 | 0x2a5 | 0x8a5 => {}
             0x225 | 0x625 | 0x825 => {
-                s.indices[dst] = Indices.one(1, 0)
-                s.indices[std.num.min(dst + 1, 255)] = Indices.one(1, 0)
+                s.indices.reset(dst)
+                s.indices.reset(std.num.min(dst + 1, 255))
             }
-            _ => s.indices[dst] = Indices.one(1, 0)
+            _ => s.indices.reset(dst)
         }
         return
     }
@@ -721,8 +805,8 @@ priv fn OriginState.step(mut s: OriginState, index: u64, w: Word, inst: Inst) {
         .Native { .. } => s.step_native(index, w)
         .ZeroRegs { dest, count, .. } => {
             for register in dest.to_u64()..std.num.min(dest.to_u64() + count.to_u64(), 255) {
-                s.indices[register] = Indices.one(EXACT_STRIDE, 0)
-                s.regs[register].reset()
+                s.indices.store(register, Indices.one(EXACT_STRIDE, 0))
+                s.regs.reset(register)
             }
         }
         .SetPred { dest, second, uniform, .. } => {
@@ -738,7 +822,7 @@ priv fn OriginState.step(mut s: OriginState, index: u64, w: Word, inst: Inst) {
         }
         .P2r { dest, uniform, .. } | .Prmt { dest, uniform, .. } => {
             if uniform {
-                s.uniform[dest.to_u64()].reset()
+                s.uniform.reset(dest.to_u64())
             } else {
                 s.clear(dest.to_u64(), 1)
             }
@@ -753,7 +837,7 @@ priv fn OriginState.step(mut s: OriginState, index: u64, w: Word, inst: Inst) {
         .Plop { dest, .. } => s.reset_carry(false, dest.to_u32())
         .Alu { dest, .. } | .Sel { dest, .. } | .Special { dest, .. } => match dest {
             .Reg { index: register } => s.clear(register.to_u64(), 1)
-            .Ur { index: register } => s.uniform[register.to_u64()].reset()
+            .Ur { index: register } => s.uniform.reset(register.to_u64())
         }
         .AttrStore { .. } | .Nop | .Branch { .. } | .Exit { .. } | .Kill { .. } | .Barrier => {}
         _ => s.forget()
@@ -772,9 +856,9 @@ priv fn OriginState.step_native(mut s: OriginState, index: u64, w: Word) {
     let shifts_add = op == 0x811 && w.bits(80, 1) == 0 && w.bits(72, 3) == 0
     let shifts = op == 0x819 && w.bits(76, 1) == 0 && w.bits(80, 1) == 0 && w.word(1) < 32
     if shifts_add || shifts {
-        let from = s.indices[w.bits(24, 8).to_u64()]
-        s.indices[dst] = if shifts_add { from.shifted(w.bits(75, 5), w.word(1)) } else { from.shifted(w.word(1), 0) }
-        s.regs[dst].reset()
+        let from = s.indices.index(w.bits(24, 8).to_u64())
+        s.indices.store(dst, if shifts_add { from.shifted(w.bits(75, 5), w.word(1)) } else { from.shifted(w.word(1), 0) })
+        s.regs.reset(dst)
         return
     }
     let kind = w.bits(73, 3)
@@ -785,13 +869,13 @@ priv fn OriginState.step_native(mut s: OriginState, index: u64, w: Word) {
                 return
             }
             let from = w.bits(24, 8).to_u64()
-            let candidates = if from == 255 { Indices.one(EXACT_STRIDE, 0) } else { s.indices[from] }
+            let candidates = if from == 255 { Indices.one(EXACT_STRIDE, 0) } else { s.indices.index(from) }
             let raw = w.bits(38, 16)
             let displacement = if raw >= 0x8000 { raw | 0xffff_0000 } else { raw }
             for part in 0..2 {
                 let register = dst + part
                 if register < 255 {
-                    s.indices[register] = Indices.one(1, 0)
+                    s.indices.reset(register)
                     let value = Origins.empty()
                     for i in 0..candidates.len.to_u64() {
                         let candidate = candidates.values[i]
@@ -808,7 +892,7 @@ priv fn OriginState.step_native(mut s: OriginState, index: u64, w: Word) {
                             })
                         }
                     }
-                    s.regs[register] = value
+                    s.regs.set(register, value)
                 }
             }
         }
@@ -820,9 +904,9 @@ priv fn OriginState.step_native(mut s: OriginState, index: u64, w: Word) {
             s.reset_carry(op == 0x89c, w.bits(84, 3))
         }
         0x3c4 | 0x291 | 0x891 | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4 =>
-            s.uniform[w.bits(16, 6).to_u64()].reset()
+            s.uniform.reset(w.bits(16, 6).to_u64())
         0x886 => {
-            s.uniform[w.bits(16, 6).to_u64()].reset()
+            s.uniform.reset(w.bits(16, 6).to_u64())
             s.reset_carry(true, w.bits(81, 3))
         }
         0x806 | 0x589 | 0x989 | 0xf89 => {
@@ -997,9 +1081,9 @@ priv fn run_block(
             }
             state.step(index, words[index], insts[index])
             let (ordinary, uniform) = written_predicates(words[index], insts[index])
-            state.regs[255].reset()
-            state.indices[255] = Indices.one(EXACT_STRIDE, 0)
-            state.uniform[63].reset()
+            state.regs.reset(255)
+            state.indices.store(255, Indices.one(EXACT_STRIDE, 0))
+            state.uniform.reset(63)
             index += 1
             let written = if guard.uniform { uniform } else { ordinary }
             if !guarded || index == end || (written & (1u32 << guard.slot.to_u32())) != 0 {
