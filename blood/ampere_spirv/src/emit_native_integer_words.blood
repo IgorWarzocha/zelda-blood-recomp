@@ -1,0 +1,45 @@
+namespace ampere_spirv
+
+fn Gen.native_add_carry(mut g: Gen, a: u32, b: u32) -> [u32; 2] {
+    let pair = g.module.result(OP_I_ADD_CARRY, g.pair_ty, [a, b])
+    [g.module.extract(g.uint_ty, pair, 0), g.module.extract(g.uint_ty, pair, 1)]
+}
+
+fn Gen.native_multiply_words(mut g: Gen, a: u32, b: u32, signed: bool) -> [u32; 2] {
+    let (product, ty) = if signed {
+        let a = g.bitcast(g.int_ty, a)
+        let b = g.bitcast(g.int_ty, b)
+        let pair = g.module.type_struct([g.int_ty, g.int_ty])
+        (g.module.result(OP_S_MUL_EXTENDED, pair, [a, b]), g.int_ty)
+    } else {
+        (g.module.result(OP_U_MUL_EXTENDED, g.pair_ty, [a, b]), g.uint_ty)
+    }
+    let words: [u32; 2] = [0; 2]
+    for at in 0..2 {
+        let value = g.module.extract(ty, product, at.to_u32())
+        words[at] = if signed { g.bitcast(g.uint_ty, value) } else { value }
+    }
+    words
+}
+
+fn Gen.native_add_words(mut g: Gen, a: [u32; 2], b: [u32; 2], carry_live: bool) -> ([u32; 2], u32) {
+    let parts1 = g.native_add_carry(a[0], b[0])
+    let low = parts1[0]
+    let low_carry = parts1[1]
+    let (high, carry) = if carry_live {
+        let parts2 = g.native_add_carry(a[1], b[1])
+        let high = parts2[0]
+        let first = parts2[1]
+        let parts3 = g.native_add_carry(high, low_carry)
+        let high = parts3[0]
+        let second = parts3[1]
+        let carry = g.module.result(OP_BITWISE_OR, g.uint_ty, [first, second])
+        let carry = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [carry, g.zero])
+        (high, carry)
+    } else {
+        let high = g.module.result(OP_I_ADD, g.uint_ty, [a[1], b[1]])
+        let high = g.module.result(OP_I_ADD, g.uint_ty, [high, low_carry])
+        (high, g.false_id)
+    }
+    ([low, high], carry)
+}

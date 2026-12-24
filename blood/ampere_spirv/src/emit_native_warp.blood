@@ -1,0 +1,317 @@
+namespace ampere_spirv
+
+fn Gen.native_warp32(g: Gen) -> bool {
+    (g.native.warp32)
+}
+
+fn Gen.native_lane(mut g: Gen) -> u32 {
+    let lane = g.builtin_uint(41)
+    if g.native_warp32() {
+        return lane
+    }
+    let mask = g.uconst(31)
+    g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, mask])
+}
+
+fn Gen.native_shuffle(mut g: Gen, value: u32, lane: u32) -> u32 {
+    let lane = g.native_shuffle_index(lane)
+    g.native_shuffle_absolute(value, lane)
+}
+
+fn Gen.native_shuffle_index(mut g: Gen, lane: u32) -> u32 {
+    let mask = g.uconst(31)
+    let lane = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, mask])
+    if g.native_warp32() {
+        lane
+    } else {
+        let actual = g.builtin_uint(41)
+        let mask = g.uconst(~31)
+        let base = g.module.result(OP_BITWISE_AND, g.uint_ty, [actual, mask])
+        g.module.result(OP_BITWISE_OR, g.uint_ty, [base, lane])
+    }
+}
+
+fn Gen.native_shuffle_absolute(mut g: Gen, value: u32, lane: u32) -> u32 {
+    let scope = g.uconst(3)
+    g.module.result(OP_GROUP_NON_UNIFORM_SHUFFLE, g.uint_ty, [scope, value, lane])
+}
+
+fn Gen.native_ballot(mut g: Gen, condition: u32) -> u32 {
+    let scope = g.uconst(3)
+    let ballot = g.module.result(OP_GROUP_NON_UNIFORM_BALLOT, g.vec4u, [scope, condition])
+    if g.native_warp32() {
+        return g.module.extract(g.uint_ty, ballot, 0)
+    }
+    let actual = g.builtin_uint(41)
+    let shift = g.uconst(5)
+    let warp = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [actual, shift])
+    g.module.result(OP_VECTOR_EXTRACT_DYNAMIC, g.uint_ty, [ballot, warp])
+}
+
+fn Gen.native_vote(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    let mode = word.bits(72, 2)
+    if ((mode > 2 || word.word(1) != 0) || (word.word(2) & ~0x078e_0300) != 0) {
+        fail g.native_mode(word)
+    }
+    let flag = g.guard(Guard { slot: word.bits(87, 3).to_u8(), negate: word.bits(90, 1) != 0, uniform: false })
+    let uniform = word.opcode() == 0x886
+    let dest = word.bits(16, 8).to_u8()
+    let output = word.bits(81, 3).to_u64()
+    let votes = if (dest < (if uniform {
+        63
+    } else {
+        255
+    }) || !g.native_warp32()) {
+        g.native_ballot(flag)
+    } else {
+        g.zero
+    }
+    g.write(if uniform {
+        .Ur { index: dest }
+    } else {
+        .Reg { index: dest }
+    }, votes, guard)
+    if output != 7 {
+        let predicate = if g.native_warp32() {
+            let scope = g.uconst(3)
+            match mode {
+                0 => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_ALL, g.bool_ty, [scope, flag])
+                }
+                1 => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_ANY, g.bool_ty, [scope, flag])
+                }
+                _ => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_ALL_EQUAL, g.bool_ty, [scope, flag])
+                }
+            }
+        } else {
+            let active = g.native_ballot(g.true_id)
+            let all = g.module.result(OP_I_EQUAL, g.bool_ty, [votes, active])
+            let none = g.module.result(OP_I_EQUAL, g.bool_ty, [votes, g.zero])
+            match mode {
+                0 => all
+                1 => g.module.result(OP_LOGICAL_NOT, g.bool_ty, [none])
+                _ => g.module.result(OP_LOGICAL_OR, g.bool_ty, [all, none])
+            }
+        }
+        let pointer = if uniform {
+            g.upreds[output]
+        } else {
+            g.preds[output]
+        }
+        g.store(pointer, predicate)
+    }
+}
+
+fn Gen.native_shfl(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    let input = g.reg(word.bits(24, 8).to_u8())
+    let output = word.bits(81, 3).to_u64()
+    if word.opcode() == 0xf89 && word.bits(58, 2) == 3 {
+        let control = word.bits(40, 13)
+        let segment = (control >> 8) & 31
+        let within = 31 ^ segment
+        let mask = word.bits(53, 5)
+        if (mask & segment) == 0 && (control & within) == within {
+            let scope = g.uconst(3)
+            let mask = g.uconst(mask)
+            let result = g.module.result(OP_GROUP_NON_UNIFORM_SHUFFLE_XOR, g.uint_ty, [scope, input, mask])
+            g.write(.Reg { index: word.bits(16, 8).to_u8() }, result, guard)
+            if output != 7 {
+                g.store(g.preds[output], g.true_id)
+            }
+            return
+        }
+    }
+    let lane = g.native_lane()
+    let amount = if word.opcode() == 0x589 {
+        g.reg(word.bits(32, 8).to_u8())
+    } else {
+        g.uconst(word.bits(53, 5))
+    }
+    let control = if word.opcode() == 0x989 {
+        g.reg(word.bits(64, 8).to_u8())
+    } else {
+        g.uconst(word.bits(40, 13))
+    }
+    let mask = g.uconst(31)
+    let amount = g.module.result(OP_BITWISE_AND, g.uint_ty, [amount, mask])
+    let eight = g.uconst(8)
+    let segment = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [control, eight])
+    let segment = g.module.result(OP_BITWISE_AND, g.uint_ty, [segment, mask])
+    let low = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, segment])
+    let inverse = g.module.result(OP_NOT, g.uint_ty, [segment])
+    let clamp = g.module.result(OP_BITWISE_AND, g.uint_ty, [control, inverse])
+    let clamp = g.module.result(OP_BITWISE_AND, g.uint_ty, [clamp, mask])
+    let high = g.module.result(OP_BITWISE_OR, g.uint_ty, [low, clamp])
+    let mode = word.bits(58, 2)
+    let index = match mode {
+        0 => {
+            let index = g.module.result(OP_BITWISE_AND, g.uint_ty, [amount, inverse])
+            g.module.result(OP_BITWISE_OR, g.uint_ty, [low, index])
+        }
+        1 => g.module.result(OP_I_SUB, g.uint_ty, [lane, amount])
+        2 => g.module.result(OP_I_ADD, g.uint_ty, [lane, amount])
+        _ => g.module.result(OP_BITWISE_XOR, g.uint_ty, [lane, amount])
+    }
+    let valid = if mode == 1 {
+        let no_underflow = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [lane, amount])
+        let in_segment = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [index, low])
+        g.module.result(OP_LOGICAL_AND, g.bool_ty, [no_underflow, in_segment])
+    } else {
+        g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [index, high])
+    }
+    let index = g.module.select(g.uint_ty, valid, index, lane)
+    let result = g.native_shuffle(input, index)
+    g.write(.Reg { index: word.bits(16, 8).to_u8() }, result, guard)
+    if output != 7 {
+        g.store(g.preds[output], valid)
+    }
+}
+
+fn Gen.native_match(mut g: Gen, word: Word) -> () fails { Error } {
+    if g.native_warp32() {
+        let scope = g.uconst(3)
+        let source = word.bits(24, 8).to_u8()
+        let all = g.true_id
+        let parts: u8 = if word.bits(73, 1) != 0 { 2 } else { 1 }
+        for component in 0u8..parts {
+            let value = g.reg(source + component)
+            let same = g.module.result(OP_GROUP_NON_UNIFORM_ALL_EQUAL, g.bool_ty, [scope, value])
+            all = g.module.result(OP_LOGICAL_AND, g.bool_ty, [all, same])
+        }
+        let dest = word.bits(81, 3).to_u64()
+        if dest != 7 {
+            g.store(g.preds[dest], all)
+        }
+        return
+    }
+    let active = g.native_ballot(g.true_id)
+    let first = g.module.ext(g.int_ty, g.glsl, 73, [active])
+    let first = g.bitcast(g.uint_ty, first)
+    let source = word.bits(24, 8).to_u8()
+    let equal = g.true_id
+    let parts: u8 = if word.bits(73, 1) != 0 { 2 } else { 1 }
+    for component in 0u8..parts {
+        let value = g.reg(source + component)
+        let other = g.native_shuffle(value, first)
+        let same = g.module.result(OP_I_EQUAL, g.bool_ty, [value, other])
+        equal = g.module.result(OP_LOGICAL_AND, g.bool_ty, [equal, same])
+    }
+    let votes = g.native_ballot(equal)
+    let all = g.module.result(OP_I_EQUAL, g.bool_ty, [votes, active])
+    let dest = word.bits(81, 3).to_u64()
+    if dest != 7 {
+        g.store(g.preds[dest], all)
+    }
+}
+
+fn Gen.native_redux(mut g: Gen, word: Word) -> () fails { Error } {
+    let mode = word.word(2) & ~0x200
+    let signed = word.bits(73, 1) != 0
+    if !(match mode {
+        0xc000 | 0x10000 | 0x14000 | 0x4000 | 0x8000 => true
+        _ => false
+    }) {
+        fail g.native_mode(word)
+    }
+    let value = g.reg(word.bits(24, 8).to_u8())
+    let value = if signed {
+        g.bitcast(g.int_ty, value)
+    } else {
+        value
+    }
+    let ty = if signed {
+        g.int_ty
+    } else {
+        g.uint_ty
+    }
+    let scope = g.uconst(3)
+    let (operation, cluster_size) = if g.native_warp32() {
+        (GROUP_REDUCE, Vec.new<u32>())
+    } else {
+        (GROUP_CLUSTERED_REDUCE, single(g.uconst(32)))
+    }
+    let result = match (mode, signed) {
+        (0xc000, _) => {
+            g.module.result_with(OP_GROUP_NON_UNIFORM_I_ADD, ty, [scope, operation, value], cluster_size)
+        }
+        (0x10000, true) => {
+            g.module.result_with(OP_GROUP_NON_UNIFORM_S_MIN, ty, [scope, operation, value], cluster_size)
+        }
+        (0x10000, false) => {
+            g.module.result_with(OP_GROUP_NON_UNIFORM_U_MIN, ty, [scope, operation, value], cluster_size)
+        }
+        (0x14000, true) => {
+            g.module.result_with(OP_GROUP_NON_UNIFORM_S_MAX, ty, [scope, operation, value], cluster_size)
+        }
+        (0x14000, false) => {
+            g.module.result_with(OP_GROUP_NON_UNIFORM_U_MAX, ty, [scope, operation, value], cluster_size)
+        }
+        (0x4000, _) => {
+            g.module.result_with(OP_GROUP_NON_UNIFORM_BITWISE_OR, ty, [scope, operation, value], cluster_size)
+        }
+        (0x8000, _) => {
+            g.module.result_with(OP_GROUP_NON_UNIFORM_BITWISE_XOR, ty, [scope, operation, value], cluster_size)
+        }
+        _ => impossible()
+    }
+    let result = if signed {
+        g.bitcast(g.uint_ty, result)
+    } else {
+        result
+    }
+    g.write(.Ur { index: word.bits(16, 8).to_u8() }, result, Guard.always())
+}
+
+fn Gen.native_r2ur(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    if guard.is_always() {
+        let index = (g.native.site / 16)
+        let proven = (position_of(g.native.uniform_r2ur, index).is_some())
+        if proven {
+            let source = g.reg(word.bits(24, 8).to_u8())
+            g.write(.Ur { index: word.bits(16, 8).to_u8() }, source, Guard.always())
+            return
+        }
+    }
+    if g.native_warp32() && guard.is_always() {
+        let source = g.reg(word.bits(24, 8).to_u8())
+        let scope = g.uconst(3)
+        let value = g.module.result(OP_GROUP_NON_UNIFORM_BROADCAST_FIRST, g.uint_ty, [scope, source])
+        g.write(.Ur { index: word.bits(16, 8).to_u8() }, value, Guard.always())
+        return
+    }
+    let (first, participants) = g.native_r2ur_election(guard)
+    let source = g.reg(word.bits(24, 8).to_u8())
+    let value = g.native_shuffle(source, first)
+    let any = g.native_r2ur_any(participants)
+    g.native_r2ur_write(word, value, any)
+}
+
+fn Gen.native_r2ur_election(mut g: Gen, guard: Guard) -> (u32, u32) {
+    let enabled = g.guard(guard)
+    let participants = g.native_ballot(enabled)
+    let first = g.module.ext(g.int_ty, g.glsl, 73, [participants])
+    let first = g.bitcast(g.uint_ty, first)
+    (first, participants)
+}
+
+fn Gen.native_r2ur_any(mut g: Gen, participants: u32) -> u32 {
+    g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [participants, g.zero])
+}
+
+fn Gen.native_r2ur_write(mut g: Gen, word: Word, value: u32, any: u32) {
+    let target = word.bits(16, 8).to_u64()
+    if target < 63 {
+        let old = g.module.load(g.uint_ty, g.urs[target])
+        let value = g.module.select(g.uint_ty, any, value, old)
+        g.store(g.urs[target], value)
+    }
+}
+
+fn Gen.native_round_half(mut g: Gen, value: u32) -> u32 {
+    let zero = g.fconst(0)
+    let pair = g.module.construct(g.vec2, [value, zero])
+    let packed = g.module.ext(g.uint_ty, g.glsl, 58, [pair])
+    g.unpack(packed).0
+}

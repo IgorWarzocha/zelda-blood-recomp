@@ -1,0 +1,55 @@
+namespace ampere_spirv
+
+fn Gen.ldc(mut g: Gen, dest: u8, addr: u8, bank: u32, offset: i32, words: u8, flat: bool, guard: Guard) -> () fails { Error } {
+    let base = g.reg(addr)
+    let sum = g.uint_offset(base, offset.to_u32())
+    let site = g.native.site
+    let vector_done: Option<u32> = if words > 1 {
+        let (selected, byte) = g.native_cbuf_coordinates(sum, bank, flat)
+        let vector = g.native_cbuf_vector_begin(selected, byte, words.to_u32(), flat)
+        for lane in 0..vector.values.len() {
+            let value = vector.values[lane]
+            g.write(.Reg { index: dest.wrapping_add(lane.to_u8()) }, value, guard)
+        }
+        let .Some((slow, done)) = vector.fallback else {
+            return
+        }
+        g.module.branch(done)
+        g.module.label_id(slow)
+        .Some(done)
+    } else {
+        .None
+    }
+    for lane in 0..words {
+        let at = g.uint_offset(sum, lane.to_u32() * 4)
+        let (bank, byte) = g.native_cbuf_coordinates(at, bank, flat)
+        let value = g.native_cbuf(bank, byte, site)
+        g.write(.Reg { index: dest.wrapping_add(lane) }, value, guard)
+    }
+    if vector_done is .Some(done) {
+        g.module.branch(done)
+        g.module.label_id(done)
+    }
+    return
+}
+
+fn Gen.cbuf_word(mut g: Gen, bank: u32, word: u32) -> u32 fails { Error } {
+    let site = g.native.site
+    if bank == 24 {
+        return g.zero
+    }
+    let bank = g.uconst(bank)
+    let byte = g.uconst(word * 4)
+    return g.native_cbuf(bank, byte, site)
+}
+
+fn Gen.cbuf_indexed(mut g: Gen, bank: u32, word: u32, reg: u8) -> u32 fails { Error } {
+    let site = g.native.site
+    if bank == 24 {
+        return g.zero
+    }
+    let index = g.reg(reg)
+    let byte = g.uint_offset(index, word * 4)
+    let bank = g.uconst(bank)
+    return g.native_cbuf(bank, byte, site)
+}

@@ -1,0 +1,181 @@
+namespace ampere_spirv
+
+struct VectorLoad {
+    values: Vec<u32>
+    fallback: Option<(u32, u32)>
+}
+
+fn Gen.native_cbuf(mut g: Gen, bank: u32, byte: u32, site: u32) -> u32 {
+    g.native_cbuf_typed(bank, byte, site, 4)
+}
+
+fn Gen.native_cbuf_typed(mut g: Gen, bank: u32, byte: u32, site: u32, bytes: u32) -> u32 {
+    if g.stage == .Vertex && bytes == 4 && g.uint_literal(bank) == .Some(0) && g.uint_literal(byte) == .Some(FIRST_INSTANCE_BYTE) {
+        return g.module.load(g.uint_ty, required(g.inputs.get_cloned(.BaseInstance)))
+    }
+    if g.stage == .Compute && bytes == 4 && g.uint_literal(bank) == .Some(0) && (if g.uint_literal(byte) is .Some(v) { compute_group_axis(v) } else { Option<u32>.None }) is .Some(axis) && g.builtins.get_cloned(24) is .Some(groups) {
+        let values = g.module.load(g.vec3u, groups)
+        return g.module.extract(g.uint_ty, values, axis)
+    }
+    if g.native_qualified_cbuf(bank, byte, bytes) is .Some(value) {
+        return value
+    }
+    if g.uint_literal(bank) is .Some(literal) {
+        if literal >= (CBUF_COUNT.to_u32()) {
+            if literal != 24 && g.native_fault_reporting() {
+                let address = g.native_pair(byte, bank)
+                g.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site)
+            }
+            return g.zero
+        }
+        if g.uint_literal(byte).is_none() && g.native_outlined_cbuf(bank, byte, site, bytes) is .Some(value) {
+            return value
+        }
+        return g.native_guarded_cbuf(bank, byte, site, bytes).0
+    }
+    let count = g.uconst(CBUF_COUNT.to_u32())
+    let valid_bank = g.module.result(OP_U_LESS_THAN, g.bool_ty, [bank, count])
+    let valid_label = g.module.id()
+    let bad_label = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(valid_bank, valid_label, bad_label)
+    g.module.label_id(bad_label)
+    let bad_end = if g.native_fault_reporting() {
+        let unbound_bank = g.uconst(24)
+        let unbound = g.module.result(OP_I_EQUAL, g.bool_ty, [bank, unbound_bank])
+        let failed = g.module.id()
+        let checked = g.module.id()
+        g.module.selection_merge(checked)
+        g.module.branch_cond(unbound, checked, failed)
+        g.module.label_id(failed)
+        let address = g.native_pair(byte, bank)
+        g.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site)
+        g.module.branch(checked)
+        g.module.label_id(checked)
+        checked
+    } else {
+        bad_label
+    }
+    g.module.branch(done)
+    g.module.label_id(valid_label)
+    let (value, read_end) = g.native_guarded_cbuf(bank, byte, site, bytes)
+    g.module.branch(done)
+    g.module.label_id(done)
+    g.module.result(OP_PHI, g.uint_ty, [g.zero, bad_end, value, read_end])
+}
+
+fn Gen.native_cbuf_scalar_read(mut g: Gen, bank: u32, address: u32, bytes: u32) -> u32 {
+    let n = g.native
+    let (ty, pointer) = match bytes {
+        1 => (n.uint8, n.ptr8)
+        2 => (n.uint16, n.ptr16)
+        _ => (g.uint_ty, n.ptr32)
+    }
+    let word = g.native_cbuf_read(bank, ty, pointer, address, bytes)
+    if bytes < 4 {
+        g.module.result(OP_U_CONVERT, g.uint_ty, [word])
+    } else {
+        word
+    }
+}
+
+@derive(Copy)
+struct Bounds {
+    valid: u32
+    aligned: u32
+}
+
+fn Gen.native_cbuf_bounds(mut g: Gen, size: u32, byte: u32, bytes: u32) -> Bounds {
+    if g.uint_literal(byte) is .Some(offset) {
+        let aligned = if offset % bytes == 0 {
+            g.true_id
+        } else {
+            g.false_id
+        }
+        let valid = match checked_add(offset, bytes) {
+            .Some(end) if aligned == g.true_id => {
+                let end = g.uconst(end)
+                g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [size, end])
+            }
+            _ => g.false_id
+        }
+        return Bounds { valid, aligned }
+    }
+    if bytes == 1 {
+        let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [byte, size])
+        return Bounds { valid, aligned: g.true_id }
+    }
+    let width = g.uconst(bytes)
+    let size_ok = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [size, width])
+    let limit = g.module.result(OP_I_SUB, g.uint_ty, [size, width])
+    let offset_ok = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [byte, limit])
+    let extent = g.module.result(OP_LOGICAL_AND, g.bool_ty, [size_ok, offset_ok])
+    let mask = g.uconst(bytes - 1)
+    let low = g.module.result(OP_BITWISE_AND, g.uint_ty, [byte, mask])
+    let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [low, g.zero])
+    let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [extent, aligned])
+    Bounds { valid, aligned }
+}
+
+/// Called only after full read qualification failed. Compatibility zero is
+/// therefore an extent failure of a present, aligned user uniform; missing
+/// owners, empty descriptors and driver/source banks retain their fault.
+fn Gen.native_cbuf_zero_bound(mut g: Gen, bank: u32, size: u32, bounds: Bounds) -> u32 {
+    let end = g.native.user_cbuf_end
+    if (end <= 3 || bounds.aligned == g.false_id) {
+        return g.false_id
+    }
+    if g.uint_literal(bank) is .Some(bank) {
+        if !(bank >= 3 && bank < end) {
+            return g.false_id
+        }
+        let present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [size, g.zero])
+        return if bounds.aligned == g.true_id {
+            present
+        } else {
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [present, bounds.aligned])
+        }
+    }
+    let first = g.uconst(3)
+    let end = g.uconst(end)
+    let lower = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [bank, first])
+    let upper = g.module.result(OP_U_LESS_THAN, g.bool_ty, [bank, end])
+    let user = g.module.result(OP_LOGICAL_AND, g.bool_ty, [lower, upper])
+    let nonempty = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [size, g.zero])
+    let user = g.module.result(OP_LOGICAL_AND, g.bool_ty, [user, nonempty])
+    g.module.result(OP_LOGICAL_AND, g.bool_ty, [user, bounds.aligned])
+}
+
+fn Gen.native_cbuf_memory_read(mut g: Gen, ty: u32, pointer: u32, address: u32, bytes: u32, readonly: bool) -> u32 {
+    if readonly {
+        g.native_readonly_data(ty, address, bytes)
+    } else {
+        let pointer = g.module.result(OP_CONVERT_U_TO_PTR, pointer, [address])
+        g.native_global_load(ty, pointer, bytes, .None)
+    }
+}
+
+fn Gen.native_cbuf_read(mut g: Gen, bank: u32, ty: u32, pointer: u32, address: u32, bytes: u32) -> u32 {
+    if g.native_cbuf_readonly(bank) is .Some(readonly) {
+        return g.native_cbuf_memory_read(ty, pointer, address, bytes, readonly)
+    }
+    let mask = g.uconst(g.native.readonly_constant_banks)
+    let shifted = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [mask, bank])
+    let one = g.uconst(1)
+    let bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [shifted, one])
+    let immutable = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [bits, g.zero])
+    let readonly = g.module.id()
+    let mutable = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(immutable, readonly, mutable)
+    g.module.label_id(readonly)
+    let fixed = g.native_cbuf_memory_read(ty, pointer, address, bytes, true)
+    g.module.branch(done)
+    g.module.label_id(mutable)
+    let current = g.native_cbuf_memory_read(ty, pointer, address, bytes, false)
+    g.module.branch(done)
+    g.module.label_id(done)
+    g.module.result(OP_PHI, ty, [fixed, readonly, current, mutable])
+}

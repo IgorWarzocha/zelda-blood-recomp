@@ -1,0 +1,131 @@
+namespace ampere_spirv
+
+const MAX_GROUPS: u64 = 8
+
+@derive(Copy)
+struct DirectGroup {
+    base: u32
+    len: u32
+    address: u32
+    sampler: bool
+}
+
+struct DirectDirectory {
+    groups: std.BTreeMap<u32, DirectGroup>
+}
+
+struct Cache {
+    planned: Vec<Range>
+    entries: std.BTreeMap<u32, (u32, u32)>
+    runtime_headers: Vec<(u32, Header)>
+    direct: Option<DirectDirectory>
+}
+
+fn Gen.native_direct_directory_open(mut g: Gen, runtime_headers: [(u32, Header)]) {
+    let directory = g.native_root64(ROOT_IMAGES_WORD)
+    let total = g.native_root32(2)
+    let groups_count = runtime_headers[0].1.groups
+    let expected_total = g.uconst(groups_count + 1)
+    let zero64 = g.native_u64(0)
+    let present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [directory, zero64])
+    let same_total = g.module.result(OP_I_EQUAL, g.bool_ty, [total, expected_total])
+    let has_dir = g.module.result(OP_LOGICAL_AND, g.bool_ty, [present, same_total])
+    let check_prefix = g.module.id()
+    let no_prefix = g.module.id()
+    let done_check = g.module.id()
+    g.module.selection_merge(done_check)
+    g.module.branch_cond(has_dir, check_prefix, no_prefix)
+    g.module.label_id(check_prefix)
+    let tag = g.native_metadata32(directory)
+    let marker = native_direct_directory_open_at_word(mut g, directory, 4)
+    let version = native_direct_directory_open_at_word(mut g, directory, 8)
+    let actual_groups = native_direct_directory_open_at_word(mut g, directory, 12)
+    let magic = g.uconst(IMAGE_MAP_MAGIC)
+    let expected_version = g.uconst(IMAGE_MAP_VERSION)
+    let expected_groups = g.uconst(groups_count)
+    let ok_magic = g.module.result(OP_I_EQUAL, g.bool_ty, [tag, magic])
+    let ok_marker = g.module.result(OP_I_EQUAL, g.bool_ty, [marker, g.zero])
+    let ok_version = g.module.result(OP_I_EQUAL, g.bool_ty, [version, expected_version])
+    let ok_groups = g.module.result(OP_I_EQUAL, g.bool_ty, [actual_groups, expected_groups])
+    let ok0 = g.module.result(OP_LOGICAL_AND, g.bool_ty, [ok_magic, ok_marker])
+    let ok1 = g.module.result(OP_LOGICAL_AND, g.bool_ty, [ok_version, ok_groups])
+    let prefix_ok = g.module.result(OP_LOGICAL_AND, g.bool_ty, [ok0, ok1])
+    g.module.branch(done_check)
+    g.module.label_id(no_prefix)
+    g.module.branch(done_check)
+    g.module.label_id(done_check)
+    let is_direct = g.module.result(OP_PHI, g.bool_ty, [prefix_ok, check_prefix, g.false_id, no_prefix])
+    let load_headers = g.module.id()
+    let skip_load = g.module.id()
+    let done_load = g.module.id()
+    g.module.selection_merge(done_load)
+    g.module.branch_cond(is_direct, load_headers, skip_load)
+    g.module.label_id(load_headers)
+    let loaded = Vec.with_capacity(runtime_headers.len())
+    for item in runtime_headers {
+        let (binding, header) = item
+        let offset = g.native_u64((header.index + 1).to_u64() * 16)
+        let record = g.native_add(directory, offset)
+        let base = g.native_metadata32(record)
+        let len = native_direct_directory_open_at_word(mut g, record, 4)
+        let eight = g.native_u64(8)
+        let addr_at = g.native_add(record, eight)
+        let address = g.native_metadata64(addr_at)
+        loaded.push((binding, header.sampler, base, len, address))
+    }
+    g.module.branch(done_load)
+    g.module.label_id(skip_load)
+    g.module.branch(done_load)
+    g.module.label_id(done_load)
+    let uint64 = g.native.uint64
+    let groups = std.BTreeMap.new()
+    for item in loaded {
+        let (binding, sampler, base, len, address) = item
+        let base = g.module.result(OP_PHI, g.uint_ty, [base, load_headers, g.zero, skip_load])
+        let len = g.module.result(OP_PHI, g.uint_ty, [len, load_headers, g.zero, skip_load])
+        let address = g.module.result(OP_PHI, uint64, [address, load_headers, zero64, skip_load])
+        groups.insert(binding, DirectGroup { base, len, address, sampler })
+    }
+    g.native.image_cache.direct = .Some(DirectDirectory { groups })
+}
+
+fn native_direct_directory_open_at_word(mut g: Gen, base: u32, byte: u32) -> u32 {
+    let offset = g.native_u64(byte.to_u64())
+    let addr = g.native_add(base, offset)
+    g.native_metadata32(addr)
+}
+
+fn Gen.native_image_singleton_open(mut g: Gen, range: Range) {
+    let (directory, valid) = g.native_image_directory(range)
+    let body = g.module.id()
+    let absent = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(valid, body, absent)
+    g.module.label_id(body)
+    let offset = g.native_u64(range.first.to_u64() * 16)
+    let address = g.native_add(directory, offset)
+    let key = g.native_metadata32(address)
+    let element = g.native_selected_image_row(address, .Some(range.binding))
+    g.module.branch(done)
+    g.module.label_id(absent)
+    g.module.branch(done)
+    g.module.label_id(done)
+    let missing = g.uconst(std.u32.MAX)
+    let key = g.module.result(OP_PHI, g.uint_ty, [key, body, g.zero, absent])
+    let element = g.module.result(OP_PHI, g.uint_ty, [element, body, missing, absent])
+    g.native.image_cache.entries.insert(range.binding, (key, element))
+}
+
+fn Gen.native_image_element(mut g: Gen, range: Range, handle: u32) -> u32 {
+    if range.header is .Some(header) {
+        return g.native_runtime_image_lookup(range.binding, header, handle)
+    }
+    if g.native.image_cache.entries.get_cloned(range.binding) is .Some((key, element)) {
+        let equal = g.module.result(OP_I_EQUAL, g.bool_ty, [handle, key])
+        let missing = g.uconst(std.u32.MAX)
+        g.module.select(g.uint_ty, equal, element, missing)
+    } else {
+        g.native_image_element_uncached(range, handle)
+    }
+}

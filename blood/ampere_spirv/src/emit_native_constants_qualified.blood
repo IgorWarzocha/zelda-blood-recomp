@@ -1,0 +1,39 @@
+namespace ampere_spirv
+
+struct Qualified {
+    valid: u32
+    all_static: bool
+    domain: Domain
+}
+
+struct Domain {
+    extents: [u32; 18]
+    source_loads: Vec<u32>
+}
+
+/// Called only in the true branch of this proof's draw-uniform guard.
+fn Gen.native_constant_domain_enter(mut g: Gen, proof: Qualified) {
+    g.native.constant_domain = .Some(proof.domain.clone())
+}
+
+fn Gen.native_constant_domain_leave(mut g: Gen) {
+    g.native.constant_domain = .None
+}
+
+fn Gen.native_qualified_cbuf(mut g: Gen, bank: u32, byte: u32, bytes: u32) -> Option<u32> {
+    if !(match bytes {
+        1 | 2 | 4 => true
+        _ => false
+    }) {
+        return .None
+    }
+    let offset = (if g.native_cbuf_proved_offset(bank, byte, bytes, bytes) is .Some(found) { found } else { return .None })
+    let address = g.native_cbuf_address(bank, offset)
+    .Some(g.native_cbuf_scalar_read(bank, address, bytes))
+}
+
+fn Gen.native_cbuf_address(mut g: Gen, bank: u32, offset: u32) -> u32 {
+    let (physical, _) = g.native_cbuf_descriptor(bank)
+    let offset = g.native_u64(offset.to_u64())
+    g.native_add(physical, offset)
+}

@@ -1,0 +1,60 @@
+namespace ampere_spirv
+
+fn Gen.float_set(mut g: Gen, cmp: u8, a: Operand, b: Operand, combine: u8, input: Guard, flush: bool) -> u32 fails { Error } {
+    let left = g.foperand(a)?
+    let right = g.foperand(b)?
+    if flush && !g.uses_declared_flush() {
+        left = g.flush_f32(left)
+        right = g.flush_f32(right)
+    }
+    let comparison = g.float_comparison_values(cmp.to_u32(), left, right)
+    let predicate = g.guard(input)
+    let condition = match combine {
+        0 | 1 | 2 => g.combine_float_predicate(combine.to_u32(), comparison, predicate)
+        _ => fail .Control
+    }
+    let one = g.uconst(0x3f80_0000)
+    g.module.select(g.uint_ty, condition, one, g.zero)
+}
+
+fn Gen.combine_float_predicate(mut g: Gen, combine: u32, left: u32, right: u32) -> u32 {
+    match combine {
+        0 => g.module.result(OP_LOGICAL_AND, g.bool_ty, [left, right])
+        1 => g.module.result(OP_LOGICAL_OR, g.bool_ty, [left, right])
+        _ => g.module.result(OP_LOGICAL_NOT_EQUAL, g.bool_ty, [left, right])
+    }
+}
+
+fn Gen.float_comparison_values(mut g: Gen, code: u32, left: u32, right: u32) -> u32 {
+    if code == 0 {
+        return g.false_id
+    }
+    if code == 15 {
+        return g.true_id
+    }
+    if (code == 7 || code == 8) {
+        let a_nan = g.module.result(OP_IS_NAN, g.bool_ty, [left])
+        let b_nan = g.module.result(OP_IS_NAN, g.bool_ty, [right])
+        let any = g.module.result(OP_LOGICAL_OR, g.bool_ty, [a_nan, b_nan])
+        return if code == 8 {
+            any
+        } else {
+            g.module.result(OP_LOGICAL_NOT, g.bool_ty, [any])
+        }
+    }
+    match code {
+        1 => g.module.result(OP_F_ORD_LESS_THAN, g.bool_ty, [left, right])
+        2 => g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [left, right])
+        3 => g.module.result(OP_F_ORD_LESS_THAN_EQUAL, g.bool_ty, [left, right])
+        4 => g.module.result(OP_F_ORD_GREATER_THAN, g.bool_ty, [left, right])
+        5 => g.module.result(OP_F_ORD_NOT_EQUAL, g.bool_ty, [left, right])
+        6 => g.module.result(OP_F_ORD_GREATER_THAN_EQUAL, g.bool_ty, [left, right])
+        9 => g.module.result(OP_F_UNORD_LESS_THAN, g.bool_ty, [left, right])
+        10 => g.module.result(OP_F_UNORD_EQUAL, g.bool_ty, [left, right])
+        11 => g.module.result(OP_F_UNORD_LESS_THAN_EQUAL, g.bool_ty, [left, right])
+        12 => g.module.result(OP_F_UNORD_GREATER_THAN, g.bool_ty, [left, right])
+        13 => g.module.result(OP_F_UNORD_NOT_EQUAL, g.bool_ty, [left, right])
+        14 => g.module.result(OP_F_UNORD_GREATER_THAN_EQUAL, g.bool_ty, [left, right])
+        _ => impossible()
+    }
+}

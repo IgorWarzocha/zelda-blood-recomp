@@ -1,0 +1,76 @@
+namespace ampere_spirv
+
+fn Gen.native_matrix_transposed_load(mut g: Gen, base: u32, offset: u32, destination: u32, count: u32) -> () fails { Error } {
+    let native = g.native
+    if native.shared == 0 {
+        fail .Code
+    }
+    let size = native.shared_bytes
+    let row_base = g.module.result(OP_I_ADD, g.uint_ty, [base, offset])
+    let lane = g.native_lane()
+    let mask = g.uconst(3)
+    let low_bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [row_base, mask])
+    let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [low_bits, g.zero])
+    let bounded = if size >= 16 {
+        let limit = g.uconst(size - 16)
+        g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [row_base, limit])
+    } else {
+        g.false_id
+    }
+    let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [aligned, bounded])
+    if count < 4 {
+        let rows = g.uconst(count * 8)
+        let unused = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [lane, rows])
+        valid = g.module.result(OP_LOGICAL_OR, g.bool_ty, [valid, unused])
+    }
+    let votes = g.native_ballot(valid)
+    let full = g.uconst(std.u32.MAX)
+    let valid = g.module.result(OP_I_EQUAL, g.bool_ty, [votes, full])
+    let fast = g.module.id()
+    let slow = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(valid, fast, slow)
+    g.module.label_id(fast)
+    g.native_matrix_transpose_words(row_base, lane, destination, count)
+    g.module.branch(done)
+    g.module.label_id(slow)
+    g.native_matrix_load_scalar(base, offset, destination, count, true)?
+    g.module.branch(done)
+    g.module.label_id(done)
+}
+
+fn Gen.native_matrix_transpose_words(mut g: Gen, base: u32, lane: u32, dest: u32, count: u32) {
+    let two = g.uconst(2)
+    let row = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [lane, two])
+    let parity = g.module.result(OP_BITWISE_AND, g.uint_ty, [row, g.one])
+    let odd = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [parity, g.zero])
+    let mask = g.uconst(3)
+    let column = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, mask])
+    let first_row = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [column, g.one])
+    let selected_row = g.module.result(OP_I_ADD, g.uint_ty, [first_row, parity])
+    let mask = g.uconst(24)
+    let column_pair = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, mask])
+    let column_byte = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [column_pair, g.one])
+    let four = g.uconst(4)
+    let peer = g.module.result(OP_BITWISE_XOR, g.uint_ty, [lane, four])
+    let shift = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [parity, four])
+    let half_mask = g.uconst(0xffff)
+    let sixteen = g.uconst(16)
+    for matrix in 0..count {
+        let matrix_row = g.uconst(matrix * 8)
+        let source_lane = g.module.result(OP_I_ADD, g.uint_ty, [selected_row, matrix_row])
+        let row_base = g.native_shuffle(base, source_lane)
+        let address = g.module.result(OP_I_ADD, g.uint_ty, [row_base, column_byte])
+        let own = g.native_matrix_shared_word(address, 4)
+        let other = g.native_shuffle(own, peer)
+        let first = g.module.select(g.uint_ty, odd, other, own)
+        let second = g.module.select(g.uint_ty, odd, own, other)
+        let first = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [first, shift])
+        let first = g.module.result(OP_BITWISE_AND, g.uint_ty, [first, half_mask])
+        let second = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [second, shift])
+        let second = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [second, sixteen])
+        let packed = g.module.result(OP_BITWISE_OR, g.uint_ty, [first, second])
+        g.module.store(g.regs[(dest + matrix).to_u64()], packed)
+    }
+}

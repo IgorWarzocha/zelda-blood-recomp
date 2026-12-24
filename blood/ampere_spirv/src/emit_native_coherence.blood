@@ -1,0 +1,78 @@
+namespace ampere_spirv
+
+/// Task payload forbids NonPrivatePointer operands. Its U32 atomic accesses
+/// are explicitly permitted by EXT_mesh_shader and inherently non-private.
+fn Gen.coherent_load(mut g: Gen, ty: u32, pointer: u32, storage: u32) -> u32 {
+    if g.vulkan_memory_model && storage == STORAGE_TASK_PAYLOAD_WORKGROUP_EXT {
+        let scope = g.uconst(2)
+        let semantics = g.memory_semantics(0x102)
+        g.module.result(OP_ATOMIC_LOAD, ty, [pointer, scope, semantics])
+    } else if g.vulkan_memory_model && storage == STORAGE_WORKGROUP {
+        let scope = g.uconst(2)
+        g.module.load_visible(ty, pointer, scope)
+    } else {
+        g.module.load(ty, pointer)
+    }
+}
+
+/// Match the load's storage-class boundary, retaining payload publication
+/// without attaching illegal pointer operands to TaskPayloadWorkgroupEXT.
+fn Gen.coherent_store(mut g: Gen, pointer: u32, value: u32, storage: u32) {
+    if g.vulkan_memory_model && storage == STORAGE_TASK_PAYLOAD_WORKGROUP_EXT {
+        let scope = g.uconst(2)
+        let semantics = g.memory_semantics(0x104)
+        g.module.void(OP_ATOMIC_STORE, [pointer, scope, semantics, value])
+    } else if g.vulkan_memory_model && storage == STORAGE_WORKGROUP {
+        let scope = g.uconst(2)
+        g.module.store_available(pointer, value, scope)
+    } else {
+        g.module.store(pointer, value)
+    }
+}
+
+/// Cooperative-matrix scratch load. The scratch variable is workgroup memory.
+fn Gen.cooperative_matrix_load(mut g: Gen, ty: u32, pointer: u32, layout: u32, stride: u32) -> u32 {
+    let access = MemoryAccess.new()
+    if g.vulkan_memory_model {
+        access.set_non_private()
+        access.mask |= ACCESS_MAKE_VISIBLE
+        access.visible = g.uconst(2)
+    }
+    g.module.result_with(OP_COOPERATIVE_MATRIX_LOAD_KHR, ty, [pointer, layout, stride], access.optional_words())
+}
+
+/// Cooperative-matrix scratch store. Available to the workgroup under the
+/// Vulkan memory model.
+fn Gen.cooperative_matrix_store(mut g: Gen, pointer: u32, value: u32, stride: u32) {
+    let access = MemoryAccess.new()
+    if g.vulkan_memory_model {
+        access.set_non_private()
+        access.mask |= ACCESS_MAKE_AVAILABLE
+        access.available = g.uconst(2)
+    }
+    g.module.void_with(OP_COOPERATIVE_MATRIX_STORE_KHR, [pointer, value, g.zero, stride], access.optional_words())
+}
+
+/// Acquire and release semantics. Under the Vulkan memory model a barrier
+/// or atomic also makes the writes it orders available and visible.
+fn Gen.memory_semantics(mut g: Gen, base: u32) -> u32 {
+    let mask = base
+    if g.vulkan_memory_model {
+        if (base & (0x4 | 0x8 | 0x10)) != 0 {
+            mask |= 0x2000
+        }
+        if (base & (0x2 | 0x8 | 0x10)) != 0 {
+            mask |= 0x4000
+        }
+    }
+    g.uconst(mask)
+}
+
+fn Gen.shared_rmw_semantics(mut g: Gen) -> (u32, u32, u32) {
+    if g.vulkan_memory_model {
+        (g.memory_semantics(0x102), g.memory_semantics(0x108), g.memory_semantics(0x102))
+    } else {
+        let relaxed = g.uconst(0)
+        (relaxed, relaxed, relaxed)
+    }
+}

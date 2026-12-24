@@ -72,7 +72,7 @@ fn Gen.dispatch_island(mut g: Gen, p: Prepared, island: Island) -> () fails { Er
             let .Branch { guard, .. } = p.insts[split] else {
                 fail .Code
             }
-            g.guest_span(p.guest, p.insts, island.start, split)?
+            g.guest_span(p, island.start, split)?
             if g.shared_branch_barrier.contains(split) {
                 g.subgroup_shared_barrier()
             }
@@ -83,13 +83,13 @@ fn Gen.dispatch_island(mut g: Gen, p: Prepared, island: Island) -> () fails { Er
             g.module.branch_cond(condition, merge, run)
             g.module.label_id(run)
             if straight {
-                g.guest_span(p.guest, p.insts, split + 1, sync)?
+                g.guest_span(p, split + 1, sync)?
             } else {
                 g.dispatch_interval(p, split + 1, sync)?
             }
             g.module.branch(merge)
             g.module.label_id(merge)
-            g.guest_span(p.guest, p.insts, sync, island.end)?
+            g.guest_span(p, sync, island.end)?
         }
     }
 }
@@ -103,7 +103,7 @@ fn Gen.dispatch_suffix(mut g: Gen, p: Prepared, start: u64, end: u64, pc: u32) -
     g.module.selection_merge(done)
     g.module.branch_cond(complete, full, partial)
     g.module.label_id(full)
-    g.guest_span(p.guest, p.insts, start, end - 1)?
+    g.guest_span(p, start, end - 1)?
     g.module.branch(done)
     g.module.label_id(partial)
     for index in (start + 1)..(end - 1) {
@@ -114,13 +114,13 @@ fn Gen.dispatch_suffix(mut g: Gen, p: Prepared, start: u64, end: u64, pc: u32) -
         g.module.selection_merge(next)
         g.module.branch_cond(entered, run, next)
         g.module.label_id(run)
-        let _ = g.guest_sequence(p.guest, p.insts, index, 1)?
+        let _ = g.guest_sequence(p, index, 1)?
         g.module.branch(next)
         g.module.label_id(next)
     }
     g.module.branch(done)
     g.module.label_id(done)
-    let _ = g.guest_sequence(p.guest, p.insts, end - 1, 1)?
+    let _ = g.guest_sequence(p, end - 1, 1)?
 }
 
 fn callee_floor(p: Prepared, regions: [DispatchRegion]) -> Option<u64> {
@@ -350,7 +350,7 @@ fn Gen.pc_dispatch(mut g: Gen, p: Prepared, regions: [DispatchRegion], finish: O
             if regions[ordinal].entry_end > index + 1 {
                 g.dispatch_suffix(p, index, body_end, pc)?
             } else {
-                g.guest_span(p.guest, p.insts, index, body_end)?
+                g.guest_span(p, index, body_end)?
             }
             if g.shared_branch_barrier.contains(body_end) {
                 g.subgroup_shared_barrier()

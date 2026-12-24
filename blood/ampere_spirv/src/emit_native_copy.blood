@@ -1,0 +1,210 @@
+namespace ampere_spirv
+
+fn Gen.native_global_to_shared(mut g: Gen, word: Word) -> () fails { Error } {
+    let promoted = (word.word(2) & ~0x0780003f) == 0x08101d40
+    let descriptor = (word.word(2) & ~0x0380007f) == 0x0c101c00 && word.bits(64, 6) < 63 && word.bits(64, 1) == 0
+    let n = g.native
+    let (shared, shared_bytes, site) = (n.shared, n.shared_bytes, n.site)
+    let global = word.bits(24, 8).to_u8()
+    if (((((!promoted && !descriptor) || (word.word(1) & 0xf000) != 0) || shared == 0) || global >= 254) || global % 2 != 0) {
+        fail g.native_mode(word)
+    }
+    let address = g.reg(word.bits(16, 8).to_u8())
+    let offset = ((word.bits(48, 16).to_i16()).to_i32()) << 4
+    let offset = g.uconst(offset.to_u32())
+    let address = g.module.result(OP_I_ADD, g.uint_ty, [address, offset])
+    let low = g.reg(global)
+    let high = g.reg(global + 1)
+    let guest = g.native_pair(low, high)
+    let offset = ((word.bits(32, 12).to_i32()) << 20) >> 20
+    let offset = g.native_u64((offset.to_i64()).to_u64())
+    let guest = g.native_add(guest, offset)
+    let enable = g.guard(Guard { slot: word.bits(87, 3).to_u8(), negate: word.bits(if promoted {
+        90
+    } else {
+        70
+    }, 1) != 0, uniform: false })
+    let bounded = if shared_bytes >= 16 {
+        let limit = g.uconst(shared_bytes - 16)
+        g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [address, limit])
+    } else {
+        g.false_id
+    }
+    let mask = g.uconst(3)
+    let alignment = g.module.result(OP_BITWISE_AND, g.uint_ty, [address, mask])
+    let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [alignment, g.zero])
+    let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [bounded, aligned])
+    let body = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    if g.native_fault_reporting() {
+        let fault = g.module.id()
+        g.module.branch_cond(valid, body, fault)
+        g.module.label_id(fault)
+        let failed = g.native_widen(address)
+        g.native_fault(failed, 16, ACCESS_SHARED | ACCESS_WRITE, site)
+        g.module.branch(done)
+    } else {
+        g.module.branch_cond(valid, body, done)
+    }
+    g.module.label_id(body)
+    let read = g.module.id()
+    let zero = g.module.id()
+    let copied = g.module.id()
+    g.module.selection_merge(copied)
+    g.module.branch_cond(enable, read, zero)
+    g.module.label_id(zero)
+    for component in 0u32..4 {
+        g.native_copy_store(address, component, g.zero)
+    }
+    g.module.branch(copied)
+    g.module.label_id(read)
+    if g.native.fault_capture.is_none() {
+        let physical = g.native_page_table_resolve(guest, 1, ACCESS_READ)
+        let zero64 = g.native_u64(0)
+        let resident = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [physical, zero64])
+        let addr_lo32 = g.module.result(OP_U_CONVERT, g.uint_ty, [guest])
+        let mask3 = g.uconst(3)
+        let low2 = g.module.result(OP_BITWISE_AND, g.uint_ty, [addr_lo32, mask3])
+        let word_aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [low2, g.zero])
+        let mask4k = g.uconst(0xFFF)
+        let off4k = g.module.result(OP_BITWISE_AND, g.uint_ty, [addr_lo32, mask4k])
+        let limit4k = g.uconst(0x1000 - 16)
+        let single_page = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [off4k, limit4k])
+        let ok_addr = g.module.result(OP_LOGICAL_AND, g.bool_ty, [word_aligned, single_page])
+        let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [resident, ok_addr])
+        let vector = g.module.id()
+        let loaded = g.module.id()
+        g.module.selection_merge(loaded)
+        if g.native_fault_reporting() {
+            let fault = g.module.id()
+            g.module.branch_cond(valid, vector, fault)
+            g.module.label_id(vector)
+            let ty = g.module.type_vector(g.uint_ty, 4)
+            let pointer = g.module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, ty)
+            let pointer = g.module.result(OP_CONVERT_U_TO_PTR, pointer, [physical])
+            let value = g.native_global_load(ty, pointer, 4, .None)
+            for component in 0u32..4 {
+                let word = g.module.extract(g.uint_ty, value, component)
+                g.native_copy_store(address, component, word)
+            }
+            g.module.branch(loaded)
+            g.module.label_id(fault)
+            g.native_fault(guest, 4, ACCESS_READ, site)
+            g.module.branch(loaded)
+        } else {
+            g.module.branch_cond(valid, vector, loaded)
+            g.module.label_id(vector)
+            let ty = g.module.type_vector(g.uint_ty, 4)
+            let pointer = g.module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, ty)
+            let pointer = g.module.result(OP_CONVERT_U_TO_PTR, pointer, [physical])
+            let value = g.native_global_load(ty, pointer, 4, .None)
+            for component in 0u32..4 {
+                let word = g.module.extract(g.uint_ty, value, component)
+                g.native_copy_store(address, component, word)
+            }
+            g.module.branch(loaded)
+        }
+        g.module.label_id(loaded)
+        g.module.branch(copied)
+        g.module.label_id(copied)
+        g.module.branch(done)
+        g.module.label_id(done)
+        return
+    }
+    let physical = g.native_find_span(guest, 16, ACCESS_READ, site, false)
+    let valid = g.native_copy_aligned(physical)
+    let vector = g.module.id()
+    let scalar = g.module.id()
+    let loaded = g.module.id()
+    g.module.selection_merge(loaded)
+    g.module.branch_cond(valid, vector, scalar)
+    g.module.label_id(vector)
+    let ty = g.module.type_vector(g.uint_ty, 4)
+    let pointer = g.module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, ty)
+    let pointer = g.module.result(OP_CONVERT_U_TO_PTR, pointer, [physical])
+    let value = g.native_global_load(ty, pointer, 4, .None)
+    for component in 0u32..4 {
+        let word = g.module.extract(g.uint_ty, value, component)
+        g.native_copy_store(address, component, word)
+    }
+    g.module.branch(loaded)
+    g.module.label_id(scalar)
+    g.native_copy_scalar(guest, address, site)
+    g.module.branch(loaded)
+    g.module.label_id(loaded)
+    g.module.branch(copied)
+    g.module.label_id(copied)
+    g.module.branch(done)
+    g.module.label_id(done)
+}
+
+fn Gen.native_copy_aligned(mut g: Gen, physical: u32) -> u32 {
+    let zero = g.native_u64(0)
+    let resident = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [physical, zero])
+    let mask = g.native_u64(3)
+    let ty = g.native.uint64
+    let alignment = g.module.result(OP_BITWISE_AND, ty, [physical, mask])
+    let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [alignment, zero])
+    g.module.result(OP_LOGICAL_AND, g.bool_ty, [resident, aligned])
+}
+
+fn Gen.native_copy_store(mut g: Gen, address: u32, component: u32, value: u32) {
+    let offset = g.uconst(component)
+    g.native_copy_store_index(address, offset, value)
+}
+
+fn Gen.native_copy_store_index(mut g: Gen, address: u32, offset: u32, value: u32) {
+    let n = g.native
+    let (shared, pointer) = (n.shared, n.shared_pointer)
+    let shift = g.uconst(2)
+    let index = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [address, shift])
+    let index = g.module.result(OP_I_ADD, g.uint_ty, [index, offset])
+    let pointer = g.module.access_chain(pointer, shared, [index])
+    g.coherent_store(pointer, value, STORAGE_WORKGROUP)
+}
+
+fn Gen.native_copy_scalar(mut g: Gen, guest: u32, address: u32, site: u32) {
+    let ty = g.native.uint64
+    let cursor = g.native.lo
+    g.module.store(cursor, g.zero)
+    let four = g.uconst(4)
+    let shift2 = g.native_u64(2)
+    let head = g.module.id()
+    let body = g.module.id()
+    let next = g.module.id()
+    let done = g.module.id()
+    g.module.branch(head)
+    g.module.label_id(head)
+    let component = g.module.load(g.uint_ty, cursor)
+    let more = g.module.result(OP_U_LESS_THAN, g.bool_ty, [component, four])
+    g.module.void(OP_LOOP_MERGE, [done, next, LOOP_DONT_UNROLL])
+    g.module.branch_cond(more, body, done)
+    g.module.label_id(body)
+    let wide = g.native_widen(component)
+    let offset = g.module.result(OP_SHIFT_LEFT_LOGICAL, ty, [wide, shift2])
+    let at = g.native_add(guest, offset)
+    let physical = g.native_find_span(at, 4, ACCESS_READ, site, false)
+    let valid = g.native_copy_aligned(physical)
+    let read = g.module.id()
+    let fault = g.module.id()
+    let checked = g.module.id()
+    g.module.selection_merge(checked)
+    g.module.branch_cond(valid, read, fault)
+    g.module.label_id(fault)
+    g.native_fault(at, 4, ACCESS_READ, site)
+    let fault_done = g.module.current_block
+    g.module.branch(checked)
+    g.module.label_id(read)
+    let loaded = g.native_read32(physical)
+    g.module.branch(checked)
+    g.module.label_id(checked)
+    let value = g.module.result(OP_PHI, g.uint_ty, [loaded, read, g.zero, fault_done])
+    g.native_copy_store_index(address, component, value)
+    g.module.branch(next)
+    g.module.label_id(next)
+    let next_comp = g.module.result(OP_I_ADD, g.uint_ty, [component, g.one])
+    g.module.store(cursor, next_comp)
+    g.module.branch(head)
+    g.module.label_id(done)
+}

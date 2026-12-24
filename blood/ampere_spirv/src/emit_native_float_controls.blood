@@ -1,0 +1,65 @@
+namespace ampere_spirv
+
+/// True when enabling `DenormFlushToZero 32` on the module preserves the guest
+/// contract of every instruction in the shader.
+fn module_flush_safe(_guest: Guest, insts: [Inst]) -> bool {
+    (for inst in insts {
+        if !(match inst {
+        .Alu { op, scale, .. } => match op {
+            .FMulDnz { flush } => flush && (match scale {
+                0 | 4 => true
+                _ => false
+            })
+            .FFmaDnz { flush } => flush
+            .FMulDirected { .. } | .FFmaRtz => true
+            .FloatSet { flush, .. } => flush
+            .F2I { .. } | .I2F { .. } | .FMul | .FAdd | .FFma | .FMin | .FMax | .Mufu { .. } | .Frnd { .. } | .PackF16 { .. } | .F2ip { .. } | .IAdd | .IMulAdd | .Shl | .Shr | .Sar | .Lop3 { .. } | .IMnmx { .. } | .MulHi | .Extend { .. } | .LeaHi | .IAbs | .Popc { .. } | .Flo { .. } | .BitRev | .Redux => true
+        }
+        .SetPred { floating: true, cmp, .. } => (cmp is .Float { flush: true, .. })
+        .Native { word, .. } => native_inst_flush_safe(word)
+        .Nop | .ZeroRegs { .. } | .Exit { .. } | .Kill { .. } | .Branch { .. } | .Indirect { .. } | .SetPred { floating: false, .. } | .Sel { .. } | .Mem { .. } | .Tex { .. } | .Ipa { .. } | .AttrLoad { .. } | .AttrStore { .. } | .Special { .. } | .Barrier | .Plop { .. } | .Ldc { .. } | .Swz { .. } | .Prmt { .. } | .TexSize { .. } | .Shuffle { .. } | .Gather { .. } | .QueryLod { .. } | .TexGrad { .. } | .Fetch { .. } | .R2p { .. } | .P2r { .. } | .Vote { .. } | .Local { .. } | .CBufLoad { .. } | .Atom { .. } | .Match { .. } | .Transpose { .. } => true
+    }) {
+            break false
+        }
+    } else {
+        true
+    })
+}
+
+fn native_inst_flush_safe(word: Word) -> bool {
+    match word.opcode() {
+        0x209 | 0x809 | 0xa09 | 0xc09 => word.bits(80, 1) != 0
+        0x234 | 0x434 | 0x634 => word.bits(80, 1) != 0 || !native_half_scalar_f32(word)
+        0x232 | 0x832 | 0xa32 => {
+            (word.bits(76, 1) != 0 || word.bits(80, 1) != 0) || !native_half_scalar_f32(word)
+        }
+        _ => true
+    }
+}
+
+fn native_half_scalar_f32(word: Word) -> bool {
+    let a_f32 = (if decode_half_source(word, 0) is .Some(source) { source.swizzle == 1 } else { false })
+    let b_f32 = match word.opcode() {
+        0x434 => false
+        0x634 => word.bits(60, 2) == 1
+        _ => (if decode_half_source(word, 1) is .Some(source) { source.swizzle == 1 } else { false })
+    }
+    a_f32 || b_f32
+}
+
+fn Gen.uses_declared_flush(mut g: Gen) -> bool {
+    if !(g.native.denorm_flush_32) {
+        return false
+    }
+    if (!g.native.denorm_flush_used) {
+        g.native.denorm_flush_used = true
+        g.module.capability(CAP_DENORM_FLUSH_TO_ZERO)
+    }
+    true
+}
+
+fn Gen.native_denorm_flush_mode(mut g: Gen, function: u32) {
+    if (g.native.denorm_flush_used) {
+        g.module.execution_mode(function, MODE_DENORM_FLUSH_TO_ZERO, [32])
+    }
+}

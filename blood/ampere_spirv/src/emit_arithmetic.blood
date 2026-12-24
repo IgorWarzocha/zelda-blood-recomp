@@ -322,8 +322,12 @@ priv fn Gen.imad_sources(mut g: Gen, word: Word, uniform: bool, pair: bool) -> [
         let (c, high) = g.native_cbuf_pair(bank, byte, g.native.site)
         return [b, c, high]
     }
-    let b_source = decode_source(word, 1, false)?
-    let c_source = decode_source(word, 2, false)?
+    let .Some(b_source) = decode_source(word, 1, false) else {
+        fail g.native_mode(word)
+    }
+    let .Some(c_source) = decode_source(word, 2, false) else {
+        fail g.native_mode(word)
+    }
     let b = g.operand(b_source, false)?
     let c = g.operand(c_source, false)?
     let register = word.bits(64, 8)

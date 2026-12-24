@@ -168,10 +168,10 @@ fn Gen.loop_exit_tails(mut g: Gen, p: Prepared, primary_start: u64, selection: O
     g.module.selection_merge(join)
     g.module.branch_cond(chosen, alternate, primary)
     g.module.label_id(primary)
-    g.guest_span(p.guest, p.insts, primary_start, tails.alternate - 1)?
+    g.guest_span(p, primary_start, tails.alternate - 1)?
     g.module.branch(join)
     g.module.label_id(alternate)
-    g.guest_span(p.guest, p.insts, tails.alternate, tails.alt_end)?
+    g.guest_span(p, tails.alternate, tails.alt_end)?
     g.module.branch(join)
     g.module.label_id(join)
 }
@@ -325,7 +325,7 @@ fn Gen.acyclic_scope(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], end: u64) 
         let reached = g.any_of(arrivals.incoming[ordinal].clone())
         let labels = g.open_block(reached)
         // Nothing is speculated, copied or moved off its original path.
-        g.guest_span(p.guest, p.insts, block.start, block.end)?
+        g.guest_span(p, block.start, block.end)?
         let branch = g.block_branch(p, block)?
         if !(branch is .Exit { always: true }) {
             g.close_block(labels)
@@ -395,7 +395,7 @@ fn Gen.acyclic_router(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], router_en
         let block = blocks[ordinal].clone()
         let reached = g.any_of(arrivals.incoming[ordinal].clone())
         let labels = g.open_block(reached)
-        g.guest_span(p.guest, p.insts, block.start, block.end)?
+        g.guest_span(p, block.start, block.end)?
         let branch: Option<(u64, BranchGuard, u32)> = if block.branch is .Some(at) {
             let .Branch { target, guard } = p.insts[at] else {
                 fail .Code
@@ -449,9 +449,9 @@ fn Gen.acyclic_router(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], router_en
 }
 
 fn Gen.dispatch_break_join(mut g: Gen, p: Prepared, start: u64, end: u64, blocks: [AcyclicBlock]) -> () fails { Error } {
-    g.guest_span(p.guest, p.insts, start, start + 1)?
+    g.guest_span(p, start, start + 1)?
     g.acyclic_scope(p, blocks, end - 1)?
-    g.guest_span(p.guest, p.insts, end - 1, end)?
+    g.guest_span(p, end - 1, end)?
 }
 
 fn Gen.loop_outer_break(
@@ -471,16 +471,16 @@ fn Gen.loop_outer_break(
     g.module.branch_cond(chosen, take_outer, keep)
     g.module.label_id(take_outer)
     if outer.tail_start < outer.tail_end {
-        g.guest_span(p.guest, p.insts, outer.tail_start, outer.tail_end)?
+        g.guest_span(p, outer.tail_start, outer.tail_end)?
     }
     if !outer.enclosing_alternate && enclosing.epilogue is .Some(tail) {
-        g.guest_span(p.guest, p.insts, tail.start, tail.end)?
+        g.guest_span(p, tail.start, tail.end)?
     }
     enclosing.record(if outer.enclosing_alternate { g.true_id } else { g.false_id }, take_outer)
     g.module.branch(enclosing.merge)
     g.module.label_id(keep)
     if primary_start < outer.primary_end {
-        g.guest_span(p.guest, p.insts, primary_start, outer.primary_end)?
+        g.guest_span(p, primary_start, outer.primary_end)?
     }
 }
 
@@ -513,11 +513,11 @@ fn Gen.natural_loop_break(
     g.module.label_id(run)
     if tail is .Some((start, end)) {
         if start < end {
-            g.guest_span(p.guest, p.insts, start, end)?
+            g.guest_span(p, start, end)?
         }
     }
     if !alternate && exits.epilogue is .Some(last) {
-        g.guest_span(p.guest, p.insts, last.start, last.end)?
+        g.guest_span(p, last.start, last.end)?
     }
     exits.record(if alternate { g.true_id } else { g.false_id }, run)
     g.module.branch(exits.merge)
@@ -527,7 +527,7 @@ fn Gen.natural_loop_break(
 }
 
 /// Opens a predicated arm; returns its merge label, or zero when unconditional.
-priv fn Gen.open_arm(mut g: Gen, guard: BranchGuard) -> u32 {
+fn Gen.open_arm(mut g: Gen, guard: BranchGuard) -> u32 {
     if guard.is_always() {
         return 0
     }

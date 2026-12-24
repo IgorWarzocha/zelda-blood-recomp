@@ -1,0 +1,79 @@
+namespace ampere_spirv
+
+fn Gen.pack_f16(mut g: Gen, a: Operand, b: Operand, merge: bool) -> u32 fails { Error } {
+    let a = g.operand(a, false)?
+    let b = g.operand(b, false)?
+    let y = g.bitcast(g.float_ty, b)
+    let x = if merge {
+        g.fconst(0)
+    } else {
+        g.bitcast(g.float_ty, a)
+    }
+    let pair = g.module.construct(g.vec2, [y, x])
+    let packed = g.module.ext(g.uint_ty, g.glsl, 58, [pair])
+    if merge {
+        let sixteen = g.uconst(16)
+        let high = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [a, sixteen])
+        g.module.result(OP_BITWISE_OR, g.uint_ty, [packed, high])
+    } else {
+        packed
+    }
+}
+
+fn Gen.f2ip(mut g: Gen, a: Operand, b: Operand, rounding: ConversionRound) -> u32 fails { Error } {
+    let low_f = g.foperand(a)?
+    let high_f = g.foperand(b)?
+    let round_op = match rounding {
+        .NearestEven => 2
+        .Floor => 8
+        .Ceil => 9
+        .Trunc => 3
+    }
+    let zero = g.fconst(0)
+    let max_u8 = g.fconst(0x437f_0000)
+    let low = f2ip_to_u8(mut g, low_f, max_u8, round_op, zero)
+    let high = f2ip_to_u8(mut g, high_f, max_u8, round_op, zero)
+    let eight = g.uconst(8)
+    let high = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [high, eight])
+    g.module.result(OP_BITWISE_OR, g.uint_ty, [low, high])
+}
+
+fn f2ip_to_u8(mut g: Gen, value: u32, max_u8: u32, round_op: u32, zero: u32) -> u32 {
+    let rounded = g.module.ext(g.float_ty, g.glsl, round_op, [value])
+    let clamped = g.module.ext(g.float_ty, g.glsl, 80, [rounded, zero])
+    let clamped = g.module.ext(g.float_ty, g.glsl, 79, [clamped, max_u8])
+    g.module.result(OP_CONVERT_F_TO_U, g.uint_ty, [clamped])
+}
+
+fn Gen.unpack(mut g: Gen, value: u32) -> (u32, u32) {
+    let pair = g.module.ext(g.vec2, g.glsl, 62, [value])
+    let x = g.module.extract(g.float_ty, pair, 0)
+    let y = g.module.extract(g.float_ty, pair, 1)
+    (x, y)
+}
+
+fn Gen.swz(mut g: Gen, dest: u8, a: u8, b: u8, lanes: u32, guard: Guard) -> () fails { Error } {
+    let a_bits = g.reg(a)
+    let b_bits = g.reg(b)
+    let a = g.unpack(a_bits)
+    let b = g.unpack(b_bits)
+    let zero = g.fconst(0)
+    let out = [zero, zero]
+    for lane in 0u32..2 {
+        let code = (lanes >> (lane * 2)) & 3
+        let (left, right) = if lane == 0 {
+            (a.0, b.0)
+        } else {
+            (a.1, b.1)
+        }
+        out[lane.to_u64()] = match code {
+            1 => g.module.result(OP_F_SUB, g.float_ty, [left, right])
+            2 => g.module.result(OP_F_SUB, g.float_ty, [right, left])
+            3 => right
+            _ => g.module.result(OP_F_ADD, g.float_ty, [left, right])
+        }
+    }
+    let pair = g.module.construct(g.vec2, out)
+    let packed = g.module.ext(g.uint_ty, g.glsl, 58, [pair])
+    g.write(.Reg { index: dest }, packed, guard)
+}

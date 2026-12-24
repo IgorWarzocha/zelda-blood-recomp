@@ -1,0 +1,120 @@
+namespace ampere_spirv
+
+@derive(Copy)
+struct ConstantsOutlinedLoad {
+    function: u32
+    signature: u32
+    result_ty: u32
+}
+
+fn Gen.native_outlined_cbuf(mut g: Gen, bank: u32, byte: u32, site: u32, bytes: u32) -> Option<u32> {
+    let native = g.native
+    let fault_reporting = native.fault_reporting
+    if (native.fault_capture.is_some() || (fault_reporting && g.native_fault_latch().is_none())) {
+        return .None
+    }
+    let literal = (if (if g.uint_literal(bank) is .Some(bank) && bank < CBUF_COUNT.to_u32() { Option.Some(bank) } else { Option<u32>.None }) is .Some(found) { found } else { return .None })
+    let readonly = (native.readonly_constant_banks & (1 << literal)) != 0
+    let user_zero_bound = fault_reporting && native.user_cbuf_end > 3 && (literal >= 3 && literal < native.user_cbuf_end)
+    let index: u64 = (match bytes {
+        1 => 0
+        2 => 1
+        4 => 2
+        _ => return .None
+    }) + 3 * bit(readonly).to_u64() + 6 * bit(user_zero_bound).to_u64()
+    let load = if g.native.constant_loads[index] is .Some(load) {
+        load
+    } else {
+        let ty = g.native.uint64
+        let result_ty = if fault_reporting {
+            g.module.type_struct([g.uint_ty, g.bool_ty])
+        } else {
+            g.uint_ty
+        }
+        let load = ConstantsOutlinedLoad { function: g.module.id(), signature: g.module.type_function(result_ty, [ty, g.uint_ty, g.uint_ty]), result_ty }
+        g.native.constant_loads[index] = .Some(load)
+        load
+    }
+    let (physical, size) = g.native_cbuf_descriptor(bank)
+    if !fault_reporting {
+        return .Some(g.module.call(load.result_ty, load.function, [physical, size, byte]))
+    }
+    let packed = g.module.call(load.result_ty, load.function, [physical, size, byte])
+    let word = g.module.extract(g.uint_ty, packed, 0)
+    let faulted = g.module.extract(g.bool_ty, packed, 1)
+    let report = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(faulted, report, done)
+    g.module.label_id(report)
+    let address = g.native_pair(byte, bank)
+    g.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site)
+    g.module.branch(done)
+    g.module.label_id(done)
+    .Some(word)
+}
+
+fn Gen.native_constant_loads_emit(mut g: Gen) {
+    let (loads, ty, fault_reporting) = (g.native.constant_loads, g.native.uint64, g.native.fault_reporting)
+    for index in 0..loads.len() {
+        let load = loads[index]
+        let .Some(load) = load else {
+            continue
+        }
+        let bytes = 1u32 << (index % 3).to_u32()
+        let readonly = (index / 3) % 2 == 1
+        let user_zero_bound = index >= 6
+        g.module.function(load.function, load.result_ty, load.signature, CONTROL_DONT_INLINE)
+        let physical = g.module.parameter(ty)
+        let size = g.module.parameter(g.uint_ty)
+        let byte = g.module.parameter(g.uint_ty)
+        g.module.label()
+        let bounds = g.native_cbuf_bounds(size, byte, bytes)
+        let read = g.module.id()
+        let failed = g.module.id()
+        let done = g.module.id()
+        g.module.selection_merge(done)
+        g.module.branch_cond(bounds.valid, read, failed)
+        g.module.label_id(read)
+        let offset = g.native_widen(byte)
+        let at = g.native_add(physical, offset)
+        let n = g.native
+        let (scalar, pointer) = match bytes {
+            1 => (g.native.uint8, g.native.ptr8)
+            2 => (g.native.uint16, g.native.ptr16)
+            _ => (g.uint_ty, g.native.ptr32)
+        }
+        let word = g.native_cbuf_memory_read(scalar, pointer, at, bytes, readonly)
+        let word = if bytes < 4 {
+            g.module.result(OP_U_CONVERT, g.uint_ty, [word])
+        } else {
+            word
+        }
+        g.module.branch(done)
+        g.module.label_id(failed)
+        let faulted = if !fault_reporting {
+            0
+        } else if user_zero_bound {
+            let present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [size, g.zero])
+            let zero_bound = if bounds.aligned == g.true_id {
+                present
+            } else {
+                g.module.result(OP_LOGICAL_AND, g.bool_ty, [present, bounds.aligned])
+            }
+            g.module.result(OP_LOGICAL_NOT, g.bool_ty, [zero_bound])
+        } else {
+            g.true_id
+        }
+        g.module.branch(done)
+        g.module.label_id(done)
+        let result = g.module.result(OP_PHI, g.uint_ty, [word, read, g.zero, failed])
+        let returned = if fault_reporting {
+            let did_fault = g.module.result(OP_PHI, g.bool_ty, [g.false_id, read, faulted, failed])
+            g.module.construct(load.result_ty, [result, did_fault])
+        } else {
+            result
+        }
+        g.module.void(OP_RETURN_VALUE, [returned])
+        g.module.function_end()
+    }
+}

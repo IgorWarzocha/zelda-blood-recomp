@@ -1,0 +1,212 @@
+namespace ampere_spirv
+
+fn Gen.read_attr(mut g: Gen, stage: Stage, address: u32, _load: bool) -> u32 fails { Error } {
+    let .Some(slot) = attribute_slot(address) else {
+        fail .Attribute { index: (g.native.site.to_u64()) / 16, address: address.to_u16() }
+        return g.zero
+    }
+    let float = match (slot, stage) {
+        (.Position { component }, .Fragment) | (.FragCoord { component }, _) => {
+            let var = (if g.inputs.get_cloned(.FragCoord { component: 0 }) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let index = g.uconst(component.to_u32())
+            let pointer = g.module.access_chain(g.in_float, var, [index])
+            g.module.load(g.float_ty, pointer)
+        }
+        (.PointCoord { component }, .Fragment) => {
+            let var = (if g.inputs.get_cloned(.PointCoord { component: 0 }) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let index = g.uconst(component.to_u32())
+            let pointer = g.module.access_chain(g.in_float, var, [index])
+            g.module.load(g.float_ty, pointer)
+        }
+        (.User { .. }, _) => {
+            let var = (if g.inputs.get_cloned(slot) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let ty = (g.input_types.get_cloned(slot) ?? g.float_ty)
+            let value = g.module.load(ty, var)
+            return if ty == g.uint_ty {
+                value
+            } else {
+                g.bitcast(g.uint_ty, value)
+            }
+        }
+        (.VertexIndex | .InstanceIndex | .PrimitiveId, _) => {
+            let var = (if g.inputs.get_cloned(slot) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let value = g.module.load(g.uint_ty, var)
+            return if slot == .InstanceIndex {
+                let base = (if g.inputs.get_cloned(.BaseInstance) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+                let base = g.module.load(g.uint_ty, base)
+                g.module.result(OP_I_SUB, g.uint_ty, [value, base])
+            } else {
+                value
+            }
+        }
+        (.FrontFacing, _) => {
+            let var = (if g.inputs.get_cloned(slot) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let bit = g.module.load(g.bool_ty, var)
+            return g.module.select(g.uint_ty, bit, g.one, g.zero)
+        }
+        _ => {
+            fail .Attribute { index: (g.native.site.to_u64()) / 16, address: address.to_u16() }
+        }
+    }
+    g.bitcast(g.uint_ty, float)
+}
+
+fn Gen.write_attr(mut g: Gen, address: u32, value: u32) -> () fails { Error } {
+    let .Some(slot) = attribute_slot(address) else {
+        fail .Attribute { index: (g.native.site.to_u64()) / 16, address: address.to_u16() }
+        return
+    }
+    match slot {
+        .ShadingRate => {
+            let variable = (if g.outputs.get_cloned(slot) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let value = g.native_map_rate(value)?
+            g.module.store(variable, value)
+        }
+        .Position { component } => {
+            let position = (if g.position is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let float = g.bitcast(g.float_ty, value)
+            g.store_position(position, component.to_u32(), float)
+        }
+        .PointSize | .User { .. } => {
+            let var = (if g.outputs.get_cloned(slot) is .Some(found) { found } else { fail .Attribute { index: 0, address: address.to_u16() } })
+            let float = g.bitcast(g.float_ty, value)
+            g.module.store(var, float)
+        }
+        _ => {
+            fail .Attribute { index: (g.native.site.to_u64()) / 16, address: address.to_u16() }
+        }
+    }
+}
+
+fn Gen.special(mut g: Gen, id: u32) -> u32 fails { Error } {
+    if (match id {
+        17 | 29 => true
+        _ => false
+    }) && (g.native.vertex_stage.is_some()) {
+        return g.native_vertex_special(id)?
+    }
+    match id {
+        0 | 56 | 57 | 58 | 59 | 60 => {
+            let lane = g.native_lane()
+            if id == 0 {
+                return lane
+            }
+            let shifted = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [g.one, lane])
+            if id == 56 {
+                return shifted
+            }
+            let lt = g.module.result(OP_I_SUB, g.uint_ty, [shifted, g.one])
+            let le = g.module.result(OP_BITWISE_OR, g.uint_ty, [lt, shifted])
+            match id {
+                57 => lt
+                58 => le
+                59 => g.module.result(OP_NOT, g.uint_ty, [le])
+                _ => g.module.result(OP_NOT, g.uint_ty, [lt])
+            }
+        }
+        19 => {
+            let var = (if g.builtins.get_cloned(23) is .Some(found) { found } else { fail .Mode { index: 0, opcode: 0 } })
+            let bit = g.module.load(g.bool_ty, var)
+            g.module.select(g.uint_ty, bit, g.one, g.zero)
+        }
+        33 | 34 | 35 => g.vec_lane(27, id - 33)?
+        37 | 38 | 39 => g.vec_lane(26, id - 37)?
+        32 => g.packed_tid()?
+        132 => {
+            if g.stage != .Fragment {
+                fail .Mode { index: 0, opcode: 132 }
+            }
+            let rate = g.builtin_uint(4444)
+            let mask = g.uconst(3)
+            let two = g.uconst(2)
+            let width = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [rate, two])
+            let width = g.module.result(OP_BITWISE_AND, g.uint_ty, [width, mask])
+            let height = g.module.result(OP_BITWISE_AND, g.uint_ty, [rate, mask])
+            let width = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [g.one, width])
+            let height = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [g.one, height])
+            let eight = g.uconst(8)
+            let sixteen = g.uconst(16)
+            let width = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [width, eight])
+            let height = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [height, sixteen])
+            g.module.result(OP_BITWISE_OR, g.uint_ty, [width, height])
+        }
+        _ => fail .Mode { index: (g.native.site.to_u64()) / 16, opcode: id }
+    }
+}
+
+fn Gen.builtin_uint(mut g: Gen, builtin: u32) -> u32 {
+    let .Some(var) = g.builtins.get_cloned(builtin) else {
+        return g.zero
+    }
+    g.module.load(g.uint_ty, var)
+}
+
+fn Gen.vec_lane(mut g: Gen, builtin: u32, lane: u32) -> u32 fails { Error } {
+    let var = (if g.builtins.get_cloned(builtin) is .Some(found) { found } else { fail .Mode { index: 0, opcode: 0 } })
+    let loaded = g.module.load(g.vec3u, var)
+    g.module.extract(g.uint_ty, loaded, lane)
+}
+
+fn Gen.packed_tid(mut g: Gen) -> u32 fails { Error } {
+    let x = g.vec_lane(27, 0)?
+    let y = g.vec_lane(27, 1)?
+    let z = g.vec_lane(27, 2)?
+    let sixteen = g.uconst(16)
+    let twenty_six = g.uconst(26)
+    let y = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [y, sixteen])
+    let z = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [z, twenty_six])
+    let xy = g.module.result(OP_BITWISE_OR, g.uint_ty, [x, y])
+    g.module.result(OP_BITWISE_OR, g.uint_ty, [xy, z])
+}
+
+/// Components of a vertex varying the entry does not store unconditionally.
+///
+/// Guest hardware supplies `(0, 0, 0, 1)` for an unwritten word of a
+/// vector that this shader does store. Perspective IPA multiplies that
+/// default W by FragCoord.w, which is the interpolated inverse clip W.
+/// A component the entry already stores needs no earlier write.
+fn Gen.varying_defaults(mut module: Module, mut outputs: std.BTreeMap<AttributeSlot, u32>, out_float: u32, instructions: [Inst], stage: Stage, entry_end: u64) -> Vec<(u32, u8)> {
+    if stage != .Vertex {
+        return []
+    }
+    // Component bits written anywhere, and written on every path, per location.
+    let touched: [bool; 32] = [false; 32]
+    let defined: [u32; 32] = [0; 32]
+    for index in 0..instructions.len() {
+        let inst = instructions[index]
+        let .AttrStore { address, count, guard, .. } = inst else {
+            continue
+        }
+        for lane in 0..count {
+            let .Some(.User { location, component }) = attribute_slot(address + lane.to_u32() * 4) else {
+                continue
+            }
+            touched[location.to_u64()] = true
+            if index < entry_end && guard.is_always() {
+                defined[location.to_u64()] |= 1u32 << component.to_u32()
+            }
+        }
+    }
+    let defaults: Vec<(u32, u8)> = []
+    for at in 0..touched.len() {
+        if !touched[at] {
+            continue
+        }
+        let location = at.to_u8()
+        for component in 0u8..4 {
+            if (defined[at] & (1u32 << component.to_u32())) != 0 {
+                continue
+            }
+            let slot: AttributeSlot = .User { location, component }
+            scalar_io(mut module, mut outputs, slot, out_float, STORAGE_OUTPUT, location, component)
+            defaults.push((required(outputs.get_cloned(slot)), component))
+        }
+    }
+    defaults
+}
+
+fn Gen.store_position(mut g: Gen, position: u32, component: u32, value: u32) {
+    let index = g.uconst(component)
+    let pointer = g.module.access_chain(g.out_float, position, [g.index0, index])
+    g.module.store(pointer, value)
+}

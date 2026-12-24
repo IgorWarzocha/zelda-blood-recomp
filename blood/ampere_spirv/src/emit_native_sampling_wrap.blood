@@ -1,0 +1,66 @@
+namespace ampere_spirv
+
+fn Gen.native_sampler_supported(mut g: Gen, word: Word, image: Declaration, policy: Policy, offset: bool, directory_valid: u32, sampler_handle: u32) -> u32 {
+    if (image.binding.shape == .Cube || (match word.opcode() {
+        0xb69 | 0xf69 | 0x36a => true
+        _ => false
+    })) {
+        return g.true_id
+    }
+    let dimensions = match image.binding.shape {
+        .D1 => 1
+        .D2 => 2
+        _ => 3
+    }
+    let axes = (1 << dimensions) - 1
+    if ((policy.legacy_axes | (if offset {
+        policy.mirror_axes
+    } else {
+        0
+    })) & axes) == 0 {
+        return g.true_id
+    }
+    let mask = g.uconst((axes << 16) | (if offset {
+        axes << 20
+    } else {
+        0
+    }))
+    let invalid = g.module.result(OP_BITWISE_AND, g.uint_ty, [policy.bits, mask])
+    let supported = g.module.result(OP_I_EQUAL, g.bool_ty, [invalid, g.zero])
+    if !g.native_fault_reporting() {
+        return supported
+    }
+    let invalid = g.module.result(OP_LOGICAL_NOT, g.bool_ty, [supported])
+    let executed = g.module.result(OP_LOGICAL_AND, g.bool_ty, [directory_valid, invalid])
+    let fault = g.module.id()
+    let merge = g.module.id()
+    g.module.selection_merge(merge)
+    g.module.branch_cond(executed, fault, merge)
+    g.module.label_id(fault)
+    let shift = g.uconst(SAMPLER_WRAP_SHIFT)
+    let raw = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [policy.bits, shift])
+    let base = g.uconst(ACCESS_READ | ACCESS_IMAGE | ACCESS_SAMPLER_WRAP)
+    let access = g.module.result(OP_BITWISE_OR, g.uint_ty, [raw, base])
+    let address = g.native_widen(sampler_handle)
+    let site = g.native.site
+    g.native_fault_access(address, 4, access, site)
+    g.module.branch(merge)
+    g.module.label_id(merge)
+    supported
+}
+
+fn Gen.native_reflect_gradient(mut g: Gen, gradient: u32, dimensions: u64, axis: u64, reflect: u32) -> u32 {
+    let component = if dimensions == 1 {
+        gradient
+    } else {
+        g.module.extract(g.float_ty, gradient, axis.to_u32())
+    }
+    let negative = g.module.result(OP_F_NEGATE, g.float_ty, [component])
+    let component = g.module.select(g.float_ty, reflect, negative, component)
+    if dimensions == 1 {
+        component
+    } else {
+        let ty = g.module.type_vector(g.float_ty, dimensions.to_u32())
+        g.module.result_with(OP_COMPOSITE_INSERT, ty, [component, gradient], [axis.to_u32()])
+    }
+}

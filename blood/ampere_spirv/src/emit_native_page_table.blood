@@ -1,0 +1,120 @@
+namespace ampere_spirv
+
+@derive(Copy)
+struct Lookup {
+    function: u32
+    signature: u32
+}
+
+/// Count emitted global memory lookup sites. Modules with `>= 4` share a single
+/// compact `DontInline` walk helper; smaller modules inline the walk directly.
+fn should_outline(guest: Guest) -> bool {
+    let accesses = 0u64
+    for word in guest.words {
+        match word.opcode() {
+            0x381 | 0x981 | 0x386 | 0x986 => accesses += 1
+            0xfae => accesses += 2
+            0x98e | 0x9a8 | 0x3a8 | 0x3a9 => accesses += 1
+            _ => {}
+        }
+        if accesses >= 4 {
+            return true
+        }
+    }
+    false
+}
+
+fn page_table_declare(mut module: Module, uint: u32, uint64: u32) -> Lookup {
+    let params = [uint64, uint, uint64, uint, uint]
+    Lookup { function: module.id(), signature: module.type_function(uint64, params) }
+}
+
+fn Gen.native_page_table_resolve(mut g: Gen, guest: u32, bytes: u32, access: u32) -> u32 {
+    let pt_bda = g.native_root64(ROOT_MEMORY_WORD)
+    let page_count = g.native_root32(1)
+    let bytes = g.uconst(bytes)
+    let access = g.uconst(access)
+    let n = g.native
+    if n.page_table_lookup is .Some(lookup) {
+        let ty = n.uint64
+        g.module.call(ty, lookup.function, [pt_bda, page_count, guest, bytes, access])
+    } else {
+        g.native_page_table_lookup(pt_bda, page_count, guest, bytes, access)
+    }
+}
+
+/// Called after main closes. Only parameters and module constants/types
+/// appear here; entry-root snapshot SSA does not dominate it.
+fn Gen.native_page_table_emit(mut g: Gen) {
+    let .Some(lookup) = (g.native.page_table_lookup) else {
+        return
+    }
+    let ty = g.native.uint64
+    g.module.function(lookup.function, ty, lookup.signature, CONTROL_DONT_INLINE)
+    let pt_bda = g.module.parameter(ty)
+    let page_count = g.module.parameter(g.uint_ty)
+    let guest = g.module.parameter(ty)
+    let bytes = g.module.parameter(g.uint_ty)
+    let access = g.module.parameter(g.uint_ty)
+    g.module.label()
+    let result = g.native_page_table_lookup(pt_bda, page_count, guest, bytes, access)
+    g.module.void(OP_RETURN_VALUE, [result])
+    g.module.function_end()
+}
+
+/// Branchless pure-SSA 1-level flat page-table lookup.
+/// Every slot in `[0 .. page_count]` (including the sentinel at `page_count`)
+/// is backed by real physical memory (`zero_slab` for unmapped ranges), so
+/// one read resolves the 4 KiB PTE with zero dependent L1->L2 stalls.
+fn Gen.native_page_table_lookup(mut g: Gen, pt_bda: u32, page_count: u32, guest: u32, bytes: u32, access: u32) -> u32 {
+    let ty = g.native.uint64
+    let zero64 = g.native_u64(0)
+    let shift_12 = g.native_u64(12)
+    let shift_3 = g.native_u64(3)
+    let addr_mask = g.native_u64(~0xFFFu64)
+    let literal_bytes = g.uint_literal(bytes)
+    let single_byte = (if literal_bytes.is_none() { Option.Some(g.module.result(OP_I_EQUAL, g.bool_ty, [bytes, g.one])) } else { Option<u32>.None })
+    let need_flags = if g.uint_literal(access) is .Some(a) {
+        g.uconst((a << 2) | (PTE_VALID.to_u32()))
+    } else {
+        let two32 = g.uconst(2)
+        let shifted = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [access, two32])
+        let valid32 = g.uconst(PTE_VALID.to_u32())
+        g.module.result(OP_BITWISE_OR, g.uint_ty, [shifted, valid32])
+    }
+    let page_raw = g.module.result(OP_SHIFT_RIGHT_LOGICAL, ty, [guest, shift_12])
+    let page_limit = g.native_widen(page_count)
+    let in_range = g.module.result(OP_U_LESS_THAN, g.bool_ty, [page_raw, page_limit])
+    let page_idx = g.module.select(ty, in_range, page_raw, page_limit)
+    let byte_off = g.module.result(OP_SHIFT_LEFT_LOGICAL, ty, [page_idx, shift_3])
+    let entry_addr = g.native_add(pt_bda, byte_off)
+    let pte = g.native_metadata64(entry_addr)
+    let pte_lo32 = g.module.result(OP_U_CONVERT, g.uint_ty, [pte])
+    let pte_flags = g.module.result(OP_BITWISE_AND, g.uint_ty, [pte_lo32, need_flags])
+    let perm_4k = g.module.result(OP_I_EQUAL, g.bool_ty, [pte_flags, need_flags])
+    let guest_lo32 = g.module.result(OP_U_CONVERT, g.uint_ty, [guest])
+    let mask_4k = g.uconst(0xFFF)
+    let off_4k_32 = g.module.result(OP_BITWISE_AND, g.uint_ty, [guest_lo32, mask_4k])
+    let ok_4k = match literal_bytes {
+        .Some(1) => perm_4k
+        .Some(b) if b <= 0x1000 => {
+            let limit = g.uconst(0x1000 - b)
+            let fits = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [off_4k_32, limit])
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [fits, perm_4k])
+        }
+        _ => {
+            let size_4k = g.uconst(0x1000)
+            let limit = g.module.result(OP_I_SUB, g.uint_ty, [size_4k, bytes])
+            let within = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [off_4k_32, limit])
+            let fits = match single_byte {
+                .Some(one) => g.module.result(OP_LOGICAL_OR, g.bool_ty, [one, within])
+                .None => within
+            }
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [fits, perm_4k])
+        }
+    }
+    let base_4k = g.module.result(OP_BITWISE_AND, ty, [pte, addr_mask])
+    let off_4k = g.native_widen(off_4k_32)
+    let phys_4k = g.module.result(OP_BITWISE_OR, ty, [base_4k, off_4k])
+    g.module.select(ty, ok_4k, phys_4k, zero64)
+}

@@ -1,0 +1,102 @@
+namespace ampere_spirv
+
+@derive(Copy)
+struct SsboHintIds {
+    guest: u32
+    physical: u32
+    phys_lo32: u32
+    len_r: u32
+    len_w: u32
+    len_rw: u32
+}
+
+fn Gen.native_ssbo_hints_open(mut g: Gen) {
+    if (g.native.fault_capture.is_some() || g.native.ssbo_hint_slots.is_empty()) {
+        return
+    }
+    let slot_count = g.native.ssbo_hint_slots.len()
+    let needs_guest = Vec.filled(slot_count, false)
+    for target in g.native.ssbo_direct_targets {
+        if !target.direct_ur_base {
+            needs_guest[target.hint_index.to_u64()] = true
+        }
+    }
+    let uint64 = g.native.uint64
+    let zero64 = g.native_u64(0)
+    let hint_bda = g.native_root64(ROOT_HINTS_WORD)
+    let hint_count = g.native_root32(ROOT_HINT_COUNT_WORD)
+    let has_bda = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [hint_bda, zero64])
+    let required = g.uconst(slot_count.to_u32())
+    let has_count = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [hint_count, required])
+    let has_hints = g.module.result(OP_LOGICAL_AND, g.bool_ty, [has_bda, has_count])
+    let load_blk = g.module.id()
+    let zero_blk = g.module.id()
+    let merge_blk = g.module.id()
+    g.module.selection_merge(merge_blk)
+    g.module.branch_cond(has_hints, load_blk, zero_blk)
+    g.module.label_id(load_blk)
+    let loaded = Vec.with_capacity(slot_count)
+    for i in 0..needs_guest.len() {
+        let need_guest = needs_guest[i]
+        let row_off = i * MEMORY_SPAN_WORDS * 4
+        let row_addr = if row_off == 0 {
+            hint_bda
+        } else {
+            let off = g.native_u64(row_off)
+            g.native_add(hint_bda, off)
+        }
+        let guest = if need_guest {
+            g.native_metadata64(row_addr)
+        } else {
+            0
+        }
+        let off8 = g.native_u64(8)
+        let phys_addr = g.native_add(row_addr, off8)
+        let physical = g.native_metadata64(phys_addr)
+        let off16 = g.native_u64(16)
+        let bytes_addr = g.native_add(row_addr, off16)
+        let bytes_lo = g.native_metadata32(bytes_addr)
+        let off24 = g.native_u64(24)
+        let access_addr = g.native_add(row_addr, off24)
+        let access = g.native_metadata32(access_addr)
+        loaded.push((guest, physical, bytes_lo, access))
+    }
+    let load_exit = g.module.current_block
+    g.module.branch(merge_blk)
+    g.module.label_id(zero_blk)
+    let zero_exit = g.module.current_block
+    g.module.branch(merge_blk)
+    g.module.label_id(merge_blk)
+    let merged = Vec.with_capacity(slot_count)
+    for i in 0..loaded.len() {
+        let (l_guest, l_phys, l_bytes, l_access) = loaded[i]
+        let guest = if needs_guest[i] {
+            g.module.result(OP_PHI, uint64, [l_guest, load_exit, zero64, zero_exit])
+        } else {
+            0
+        }
+        let physical = g.module.result(OP_PHI, uint64, [l_phys, load_exit, zero64, zero_exit])
+        let bytes_lo = g.module.result(OP_PHI, g.uint_ty, [l_bytes, load_exit, g.zero, zero_exit])
+        let access = g.module.result(OP_PHI, g.uint_ty, [l_access, load_exit, g.zero, zero_exit])
+        merged.push((guest, physical, bytes_lo, access))
+    }
+    let hints = Vec.with_capacity(slot_count)
+    let read_bit = g.uconst(ACCESS_READ)
+    let write_bit = g.uconst(ACCESS_WRITE)
+    let rw_bits = g.uconst(ACCESS_READ | ACCESS_WRITE)
+    for item in merged {
+        let (guest, physical, bytes_lo, access) = item
+        let r_and = g.module.result(OP_BITWISE_AND, g.uint_ty, [access, read_bit])
+        let r_ok = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [r_and, g.zero])
+        let len_r = g.module.select(g.uint_ty, r_ok, bytes_lo, g.zero)
+        let w_and = g.module.result(OP_BITWISE_AND, g.uint_ty, [access, write_bit])
+        let w_ok = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [w_and, g.zero])
+        let len_w = g.module.select(g.uint_ty, w_ok, bytes_lo, g.zero)
+        let rw_and = g.module.result(OP_BITWISE_AND, g.uint_ty, [access, rw_bits])
+        let rw_ok = g.module.result(OP_I_EQUAL, g.bool_ty, [rw_and, rw_bits])
+        let len_rw = g.module.select(g.uint_ty, rw_ok, bytes_lo, g.zero)
+        let phys_lo32 = g.module.result(OP_U_CONVERT, g.uint_ty, [physical])
+        hints.push(SsboHintIds { guest, physical, phys_lo32, len_r, len_w, len_rw })
+    }
+    g.native.ssbo_hints = hints
+}

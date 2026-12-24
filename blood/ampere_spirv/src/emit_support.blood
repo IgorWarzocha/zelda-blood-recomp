@@ -13,7 +13,7 @@ fn required<T>(move value: Option<T>) -> T {
 /// A state the ported control flow cannot reach.
 fn impossible<T>() -> T {
     assert false
-    loop {}
+    impossible()
 }
 
 fn position_of(sorted: [u32], value: u32) -> Option<u64> {
@@ -118,6 +118,15 @@ fn MemoryAccess.words(a: MemoryAccess) -> Vec<u32> {
     out
 }
 
+const GLSL_F_ABS: u32 = 4
+const GLSL_U_MIN: u32 = 38
+const GLSL_U_MAX: u32 = 41
+const GLSL_PACK_HALF2X16: u32 = 58
+const GLSL_FIND_U_MSB: u32 = 75
+const GLSL_N_MIN: u32 = 79
+const GLSL_N_MAX: u32 = 80
+
+const IMAGE_NON_PRIVATE_TEXEL: u32 = 0x400
 const LOOP_DONT_UNROLL: u32 = 2
 const SCOPE_SUBGROUP: u32 = 3
 
@@ -196,4 +205,88 @@ fn ImageOperands.set_offset(mut o: ImageOperands, value: u32) {
 fn ImageOperands.set_sample(mut o: ImageOperands, value: u32) {
     o.mask |= 0x40
     o.sample = value
+}
+
+/// Which sampler descriptors the shader's sampled images need.
+@derive(Copy, Eq)
+enum SamplerNumeric {
+    Float
+    Integer
+    Mixed
+}
+
+fn SamplerNumeric.for_images(images: [ImageBinding]) -> SamplerNumeric {
+    let float = false
+    let integer = false
+    for image in images {
+        if image.kind == .Sampled && image.shape != .Buffer && !image.multisampled {
+            if image.component == .Float {
+                float = true
+            } else {
+                integer = true
+            }
+        }
+    }
+    if !integer { .Float } else if float { .Mixed } else { .Integer }
+}
+
+/// Descriptors behind `logical` guest samplers; mixed shaders interleave two.
+fn SamplerNumeric.physical_count(this: SamplerNumeric, logical: u32) -> u32 {
+    if this is .Mixed { logical.saturating_mul(2) } else { logical }
+}
+
+fn Module.native_image_type(
+    mut m: Module,
+    scalar: u32,
+    dim: u32,
+    depth: bool,
+    arrayed: bool,
+    multisampled: bool,
+    storage: bool,
+    format: u32
+) -> u32 {
+    m.type_image([
+        scalar, dim, if depth { 1 } else { 0 }, if arrayed { 1 } else { 0 }, if multisampled { 1 } else { 0 },
+        if storage { 2 } else { 1 }, format
+    ])
+}
+
+/// Constant-bank operand of a half-precision instruction.
+fn cbuf_operand(word: Word) -> Option<Val> {
+    let byte = word.bits(38, 16)
+    let bank = word.bits(54, 5)
+    if word.bits(91, 1) != 0 || (bank >= 18 && bank != 24) || byte % 4 != 0 {
+        return .None
+    }
+    .Some(.CBuf { bank, byte })
+}
+
+fn copied(values: [u32]) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(values.len())
+    for value in values {
+        out.push(value)
+    }
+    out
+}
+
+fn bit(value: bool) -> u32 {
+    if value { 1 } else { 0 }
+}
+
+fn MemoryAccess.set_aligned(mut a: MemoryAccess, alignment: u32) {
+    a.mask |= ACCESS_ALIGNED
+    a.alignment = alignment
+}
+
+fn MemoryAccess.set_non_private(mut a: MemoryAccess) {
+    a.mask |= ACCESS_NON_PRIVATE
+}
+
+/// Operand words, or nothing when no operand was set.
+fn MemoryAccess.optional_words(a: MemoryAccess) -> Vec<u32> {
+    if a.mask == 0 { [] } else { a.words() }
+}
+
+fn single(value: u32) -> Vec<u32> {
+    [value]
 }

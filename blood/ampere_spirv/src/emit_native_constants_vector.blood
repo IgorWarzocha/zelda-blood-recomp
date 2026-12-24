@@ -1,0 +1,121 @@
+namespace ampere_spirv
+
+fn Gen.native_cbuf_coordinates(mut g: Gen, address: u32, bank: u32, flat: bool) -> (u32, u32) {
+    if flat {
+        if g.uint_literal(address) is .Some(address) {
+            return (g.uconst(address >> 16), g.uconst(address & 65535))
+        }
+        let shift = g.uconst(16)
+        let bank = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [address, shift])
+        let mask = g.uconst(65535)
+        let byte = g.module.result(OP_BITWISE_AND, g.uint_ty, [address, mask])
+        (bank, byte)
+    } else {
+        (g.uconst(bank), address)
+    }
+}
+
+/// The caller publishes the fast vector, then emits the original scalar
+/// path only if a dynamic fallback is needed. Qualification never faults.
+/// A user-uniform boundary preserves each valid word and zeros only the
+/// out-of-range words; driver/source banks keep scalar executed faults.
+fn Gen.native_cbuf_vector_begin(mut g: Gen, bank: u32, byte: u32, words: u32, flat: bool) -> VectorLoad {
+    if g.native_cbuf_proved_offset(bank, byte, words * 4, 4) is .Some(offset) && (!flat || offset <= 65536 - words * 4) {
+        let address = g.native_cbuf_address(bank, offset)
+        return VectorLoad { values: g.native_cbuf_vector_read(bank, address, words), fallback: .None }
+    }
+    let (physical, size) = g.native_cbuf_vector_descriptor(bank)
+    let width = g.uconst(words * 4)
+    let size_ok = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [size, width])
+    let limit = g.module.result(OP_I_SUB, g.uint_ty, [size, width])
+    let offset_ok = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [byte, limit])
+    let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [size_ok, offset_ok])
+    if g.uint_literal(byte) is .Some(offset) {
+        if offset % 4 != 0 {
+            valid = g.false_id
+        }
+    } else {
+        let mask = g.uconst(3)
+        let low = g.module.result(OP_BITWISE_AND, g.uint_ty, [byte, mask])
+        let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [low, g.zero])
+        valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [valid, aligned])
+    }
+    if flat {
+        let end = g.uconst(65536 - words * 4)
+        let same_bank = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [byte, end])
+        valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [valid, same_bank])
+    }
+    let fast = g.module.id()
+    let slow = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(valid, fast, slow)
+    g.module.label_id(fast)
+    let offset = g.native_widen(byte)
+    let at = g.native_add(physical, offset)
+    VectorLoad { values: g.native_cbuf_vector_read(bank, at, words), fallback: .Some((slow, done)) }
+}
+
+fn Gen.native_cbuf_vector_read(mut g: Gen, bank: u32, at: u32, words: u32) -> Vec<u32> {
+    let ty = g.module.type_vector(g.uint_ty, words)
+    let pointer = g.module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, ty)
+    let readonly = g.native_cbuf_readonly(bank) == .Some(true)
+    let vector = g.native_cbuf_memory_read(ty, pointer, at, 4, readonly)
+    {
+        let out: Vec<u32> = []
+        for component in 0..words {
+            out.push(g.module.extract(g.uint_ty, vector, component))
+        }
+        out
+    }
+}
+
+fn Gen.native_cbuf_pair(mut g: Gen, bank: u32, byte: u32, site: u32) -> (u32, u32) {
+    let VectorLoad { values: fast, fallback } = g.native_cbuf_vector_begin(bank, byte, 2, false)
+    let .Some((slow, done)) = fallback else {
+        return (fast[0], fast[1])
+    }
+    let fast_end = g.module.id()
+    g.module.branch(fast_end)
+    g.module.label_id(fast_end)
+    g.module.branch(done)
+    g.module.label_id(slow)
+    let low = g.native_cbuf(bank, byte, site)
+    let high_byte = g.uint_offset(byte, 4)
+    let high = g.native_cbuf(bank, high_byte, site)
+    let slow_end = g.module.id()
+    g.module.branch(slow_end)
+    g.module.label_id(slow_end)
+    g.module.branch(done)
+    g.module.label_id(done)
+    let low = g.module.result(OP_PHI, g.uint_ty, [fast[0], fast_end, low, slow_end])
+    let high = g.module.result(OP_PHI, g.uint_ty, [fast[1], fast_end, high, slow_end])
+    (low, high)
+}
+
+fn Gen.native_cbuf_vector_descriptor(mut g: Gen, bank: u32) -> (u32, u32) {
+    if g.uint_literal(bank) is .Some(literal) {
+        if literal < (CBUF_COUNT.to_u32()) {
+            return g.native_cbuf_descriptor(bank)
+        }
+        return (g.native_u64(0), g.zero)
+    }
+    let count = g.uconst(CBUF_COUNT.to_u32())
+    let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [bank, count])
+    let absent = g.module.id()
+    let load = g.module.id()
+    let done = g.module.id()
+    g.module.branch(absent)
+    g.module.label_id(absent)
+    g.module.selection_merge(done)
+    g.module.branch_cond(valid, load, done)
+    g.module.label_id(load)
+    let (physical, size) = g.native_cbuf_descriptor(bank)
+    g.module.branch(done)
+    g.module.label_id(done)
+    let zero = g.native_u64(0)
+    let ty = g.native.uint64
+    let physical = g.module.result(OP_PHI, ty, [zero, absent, physical, load])
+    let size = g.module.result(OP_PHI, g.uint_ty, [g.zero, absent, size, load])
+    (physical, size)
+}

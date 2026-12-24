@@ -1,0 +1,76 @@
+namespace ampere_spirv
+
+fn Gen.native_matrix_load(mut g: Gen, word: Word) -> () fails { Error } {
+    let count_bits = word.bits(72, 2)
+    if ((count_bits == 3 || word.predicate() != 7) || (word.word(2) & ~0x0800_4300) != 0) {
+        fail g.native_mode(word)
+    }
+    let count = 1 << count_bits
+    let destination = word.bits(16, 8)
+    if (destination % count != 0 || destination + count > 255) {
+        fail g.native_mode(word)
+    }
+    let base = g.reg(word.bits(24, 8).to_u8())
+    if word.bits(91, 1) != 0 {
+        let uniform = g.native_uniform(word.bits(32, 6))
+        base = g.module.result(OP_I_ADD, g.uint_ty, [base, uniform])
+    } else if word.bits(32, 8) != 0 {
+        fail g.native_mode(word)
+    }
+    let offset = g.uconst(word.bits(40, 24))
+    if word.bits(78, 1) != 0 {
+        return g.native_matrix_transposed_load(base, offset, destination, count)?
+    }
+    g.native_matrix_load_scalar(base, offset, destination, count, false)?
+}
+
+fn Gen.native_matrix_shared_read(mut g: Gen, address: u32, bytes: u32) -> u32 fails { Error } {
+    let n = g.native
+    let (size, result, site) = (n.shared_bytes, n.cb_result, n.site)
+    let mask = g.uconst(bytes - 1)
+    let alignment = g.module.result(OP_BITWISE_AND, g.uint_ty, [address, mask])
+    let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [alignment, g.zero])
+    let bounded = if size >= bytes {
+        let limit = g.uconst(size - bytes)
+        g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [address, limit])
+    } else {
+        g.false_id
+    }
+    let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [aligned, bounded])
+    let body = g.module.id()
+    let fault = g.module.id()
+    let done = g.module.id()
+    g.module.store(result, g.zero)
+    g.module.selection_merge(done)
+    g.module.branch_cond(valid, body, fault)
+    g.module.label_id(fault)
+    let guest = g.native_widen(address)
+    g.native_fault(guest, bytes, ACCESS_READ | ACCESS_SHARED, site)
+    g.module.branch(done)
+    g.module.label_id(body)
+    let value = g.native_matrix_shared_word(address, bytes)
+    g.module.store(result, value)
+    g.module.branch(done)
+    g.module.label_id(done)
+    g.module.load(g.uint_ty, result)
+}
+
+fn Gen.native_matrix_shared_word(mut g: Gen, address: u32, bytes: u32) -> u32 {
+    let n = g.native
+    let (space, pointer) = (n.shared, n.shared_pointer)
+    let two = g.uconst(2)
+    let index = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [address, two])
+    let pointer = g.module.access_chain(pointer, space, [index])
+    let value = g.coherent_load(g.uint_ty, pointer, STORAGE_WORKGROUP)
+    if bytes == 2 {
+        let mask = g.uconst(2)
+        let lane = g.module.result(OP_BITWISE_AND, g.uint_ty, [address, mask])
+        let three = g.uconst(3)
+        let shift = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [lane, three])
+        let value = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [value, shift])
+        let mask = g.uconst(0xffff)
+        g.module.result(OP_BITWISE_AND, g.uint_ty, [value, mask])
+    } else {
+        value
+    }
+}

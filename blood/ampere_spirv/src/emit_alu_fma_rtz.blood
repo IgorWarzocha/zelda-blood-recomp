@@ -1,0 +1,163 @@
+namespace ampere_spirv
+
+fn Gen.fma_rtz_emit(mut g: Gen) {
+    let .Some((function, signature)) = g.fma_rtz_helper else {
+        return
+    }
+    g.module.function(function, g.uint_ty, signature, CONTROL_DONT_INLINE)
+    let args = [g.module.parameter(g.uint_ty), g.module.parameter(g.uint_ty), g.module.parameter(g.uint_ty)]
+    g.module.label()
+    let result = g.fma_rtz_value(args)
+    g.module.void(OP_RETURN_VALUE, [result])
+    g.module.function_end()
+}
+
+fn Gen.fma_rtz_value(mut g: Gen, args: [u32; 3]) -> u32 {
+    let ty = g.native.uint64
+    let zero = g.zero
+    let one = g.one
+    let zero64 = g.native_u64(0)
+    let sign_mask = g.uconst(0x8000_0000)
+    let abs_mask = g.uconst(0x7fff_ffff)
+    let hidden = g.uconst(0x0080_0000)
+    let fraction_mask = g.uconst(0x007f_ffff)
+    let inf = g.uconst(0x7f80_0000)
+    let shift23 = g.uconst(23)
+    let bit62 = g.uconst(62)
+    let limit63 = g.uconst(63)
+    let signs: [u32; 3] = [0; 3]
+    let mantissas: [u32; 3] = [0; 3]
+    let exponents: [u32; 3] = [0; 3]
+    let zeros: [u32; 3] = [0; 3]
+    let infinities: [u32; 3] = [0; 3]
+    let nans: [u32; 3] = [0; 3]
+    for i in 0..args.len() {
+        let bits = args[i]
+        signs[i] = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign_mask])
+        let abs = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, abs_mask])
+        let exponent = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [abs, shift23])
+        let subnormal = g.module.result(OP_I_EQUAL, g.bool_ty, [exponent, zero])
+        let fraction = g.module.result(OP_BITWISE_AND, g.uint_ty, [abs, fraction_mask])
+        let implicit = fma_rtz_value_select(mut g, subnormal, zero, hidden)
+        mantissas[i] = g.module.result(OP_BITWISE_OR, g.uint_ty, [fraction, implicit])
+        exponents[i] = fma_rtz_value_select(mut g, subnormal, one, exponent)
+        zeros[i] = g.module.result(OP_I_EQUAL, g.bool_ty, [abs, zero])
+        infinities[i] = g.module.result(OP_I_EQUAL, g.bool_ty, [abs, inf])
+        nans[i] = g.module.result(OP_U_GREATER_THAN, g.bool_ty, [abs, inf])
+    }
+    let ma = g.native_widen(mantissas[0])
+    let mb = g.native_widen(mantissas[1])
+    let product = g.module.result(OP_I_MUL, ty, [ma, mb])
+    let addend = g.native_widen(mantissas[2])
+    let ptop = g.fma_rtz_top(product)
+    let ctop = g.fma_rtz_top(addend)
+    let pshift = g.module.result(OP_I_SUB, g.uint_ty, [bit62, ptop])
+    let cshift = g.module.result(OP_I_SUB, g.uint_ty, [bit62, ctop])
+    let p = g.module.result(OP_SHIFT_LEFT_LOGICAL, ty, [product, pshift])
+    let c = g.module.result(OP_SHIFT_LEFT_LOGICAL, ty, [addend, cshift])
+    let esum = g.module.result(OP_I_ADD, g.uint_ty, [exponents[0], exponents[1]])
+    let ep = g.module.result(OP_I_ADD, g.uint_ty, [esum, ptop])
+    let ec = g.module.result(OP_I_ADD, g.uint_ty, [exponents[2], ctop])
+    let bias150 = g.uconst(150)
+    let ec = g.module.result(OP_I_ADD, g.uint_ty, [ec, bias150])
+    let product_zero = g.module.result(OP_LOGICAL_OR, g.bool_ty, [zeros[0], zeros[1]])
+    let ep = fma_rtz_value_select(mut g, product_zero, zero, ep)
+    let ec = fma_rtz_value_select(mut g, zeros[2], zero, ec)
+    let p_exponent_larger = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [ep, ec])
+    let exponent = fma_rtz_value_select(mut g, p_exponent_larger, ep, ec)
+    let pshift = g.module.result(OP_I_SUB, g.uint_ty, [exponent, ep])
+    let cshift = g.module.result(OP_I_SUB, g.uint_ty, [exponent, ec])
+    let p = g.fma_rtz_shift_jam(p, pshift)
+    let c = g.fma_rtz_shift_jam(c, cshift)
+    let product_sign = g.module.result(OP_BITWISE_XOR, g.uint_ty, [signs[0], signs[1]])
+    let same_sign = g.module.result(OP_I_EQUAL, g.bool_ty, [product_sign, signs[2]])
+    let p_larger = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [p, c])
+    let sum = g.module.result(OP_I_ADD, ty, [p, c])
+    let p_minus_c = g.module.result(OP_I_SUB, ty, [p, c])
+    let c_minus_p = g.module.result(OP_I_SUB, ty, [c, p])
+    let difference = fma_rtz_value_select64(mut g, p_larger, p_minus_c, c_minus_p, ty)
+    let magnitude = fma_rtz_value_select64(mut g, same_sign, sum, difference, ty)
+    let sign = fma_rtz_value_select(mut g, p_larger, product_sign, signs[2])
+    let sign = fma_rtz_value_select(mut g, same_sign, product_sign, sign)
+    let is_zero = g.module.result(OP_I_EQUAL, g.bool_ty, [magnitude, zero64])
+    let zero_sign = fma_rtz_value_select(mut g, same_sign, product_sign, zero)
+    let sign = fma_rtz_value_select(mut g, is_zero, zero_sign, sign)
+    let top = g.fma_rtz_top(magnitude)
+    let term = g.module.result(OP_I_ADD, g.uint_ty, [exponent, top])
+    let threshold = g.uconst(236)
+    let normal = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [term, threshold])
+    let offset = g.module.result(OP_I_SUB, g.uint_ty, [term, threshold])
+    let offset = fma_rtz_value_select(mut g, normal, offset, zero)
+    let bias213 = g.uconst(213)
+    let quantum = g.module.result(OP_I_ADD, g.uint_ty, [offset, bias213])
+    let right = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [quantum, exponent])
+    let right_shift = g.module.result(OP_I_SUB, g.uint_ty, [quantum, exponent])
+    let left_shift = g.module.result(OP_I_SUB, g.uint_ty, [exponent, quantum])
+    let right_shift = fma_rtz_value_select(mut g, right, right_shift, zero)
+    let left_shift = fma_rtz_value_select(mut g, right, zero, left_shift)
+    let beyond = g.module.result(OP_U_GREATER_THAN, g.bool_ty, [right_shift, limit63])
+    let rshift = g.module.ext(g.uint_ty, g.glsl, 38, [right_shift, limit63])
+    let lshift = g.module.ext(g.uint_ty, g.glsl, 38, [left_shift, limit63])
+    let quotient = g.module.result(OP_SHIFT_RIGHT_LOGICAL, ty, [magnitude, rshift])
+    let quotient = fma_rtz_value_select64(mut g, beyond, zero64, quotient, ty)
+    let quotient = g.module.result(OP_SHIFT_LEFT_LOGICAL, ty, [quotient, lshift])
+    let significand = g.module.result(OP_U_CONVERT, g.uint_ty, [quotient])
+    let biased = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [offset, shift23])
+    let packed = g.module.result(OP_I_ADD, g.uint_ty, [biased, significand])
+    let max_finite = g.uconst(0x7f7f_ffff)
+    let packed = g.module.ext(g.uint_ty, g.glsl, 38, [packed, max_finite])
+    let packed = fma_rtz_value_select(mut g, is_zero, zero, packed)
+    let finite = g.module.result(OP_BITWISE_OR, g.uint_ty, [packed, sign])
+    let product_inf = g.module.result(OP_LOGICAL_OR, g.bool_ty, [infinities[0], infinities[1]])
+    let invalid_a = g.module.result(OP_LOGICAL_AND, g.bool_ty, [infinities[0], zeros[1]])
+    let invalid_b = g.module.result(OP_LOGICAL_AND, g.bool_ty, [infinities[1], zeros[0]])
+    let invalid_product = g.module.result(OP_LOGICAL_OR, g.bool_ty, [invalid_a, invalid_b])
+    let opposite_sign = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [product_sign, signs[2]])
+    let both_inf = g.module.result(OP_LOGICAL_AND, g.bool_ty, [product_inf, infinities[2]])
+    let invalid_sum = g.module.result(OP_LOGICAL_AND, g.bool_ty, [both_inf, opposite_sign])
+    let nan = g.module.result(OP_LOGICAL_OR, g.bool_ty, [nans[0], nans[1]])
+    let nan = g.module.result(OP_LOGICAL_OR, g.bool_ty, [nan, nans[2]])
+    let nan = g.module.result(OP_LOGICAL_OR, g.bool_ty, [nan, invalid_product])
+    let nan = g.module.result(OP_LOGICAL_OR, g.bool_ty, [nan, invalid_sum])
+    let product_inf_value = g.module.result(OP_BITWISE_OR, g.uint_ty, [product_sign, inf])
+    let result = fma_rtz_value_select(mut g, infinities[2], args[2], finite)
+    let result = fma_rtz_value_select(mut g, product_inf, product_inf_value, result)
+    fma_rtz_value_select(mut g, nan, abs_mask, result)
+}
+
+fn fma_rtz_value_select(mut g: Gen, cond: u32, yes: u32, no: u32) -> u32 {
+    g.module.select(g.uint_ty, cond, yes, no)
+}
+
+fn fma_rtz_value_select64(mut g: Gen, cond: u32, yes: u32, no: u32, ty: u32) -> u32 {
+    g.module.select(ty, cond, yes, no)
+}
+
+/// Defined also for zero, so every executed shift stays in 0..64.
+fn Gen.fma_rtz_top(mut g: Gen, value: u32) -> u32 {
+    let ty = g.native.uint64
+    let shift32 = g.uconst(32)
+    let high = g.module.result(OP_SHIFT_RIGHT_LOGICAL, ty, [value, shift32])
+    let high = g.module.result(OP_U_CONVERT, g.uint_ty, [high])
+    let low = g.module.result(OP_U_CONVERT, g.uint_ty, [value])
+    let has_high = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [high, g.zero])
+    let word = g.module.select(g.uint_ty, has_high, high, low)
+    let top = g.module.ext(g.uint_ty, g.glsl, GLSL_FIND_U_MSB, [word])
+    let is_zero = g.module.result(OP_I_EQUAL, g.bool_ty, [word, g.zero])
+    let top = g.module.select(g.uint_ty, is_zero, g.zero, top)
+    let extra = g.module.select(g.uint_ty, has_high, shift32, g.zero)
+    g.module.result(OP_I_ADD, g.uint_ty, [top, extra])
+}
+
+/// Both inputs have their leading bit at 62: shifts >=63 all jam to 0/1.
+fn Gen.fma_rtz_shift_jam(mut g: Gen, value: u32, distance: u32) -> u32 {
+    let ty = g.native.uint64
+    let limit = g.uconst(63)
+    let shift = g.module.ext(g.uint_ty, g.glsl, 38, [distance, limit])
+    let quotient = g.module.result(OP_SHIFT_RIGHT_LOGICAL, ty, [value, shift])
+    let restored = g.module.result(OP_SHIFT_LEFT_LOGICAL, ty, [quotient, shift])
+    let lost = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [value, restored])
+    let sticky = g.module.select(g.uint_ty, lost, g.one, g.zero)
+    let sticky = g.native_widen(sticky)
+    g.module.result(OP_BITWISE_OR, ty, [quotient, sticky])
+}

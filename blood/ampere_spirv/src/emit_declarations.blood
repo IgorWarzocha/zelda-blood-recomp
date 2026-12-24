@@ -1,0 +1,76 @@
+namespace ampere_spirv
+
+fn position_var(mut module: Module, _float_ty: u32, vec4: u32) -> u32 {
+    let block = module.type_struct([vec4])
+    module.decorate(block, DEC_BLOCK, [])
+    module.member_decorate(block, 0, DEC_BUILT_IN, [BUILTIN_POSITION])
+    let pointer = module.type_pointer(STORAGE_OUTPUT, block)
+    let position = module.variable(pointer, STORAGE_OUTPUT)
+    module.decorate(position, DEC_INVARIANT, [])
+    position
+}
+
+fn scalar_io(mut module: Module, mut map: std.BTreeMap<AttributeSlot, u32>, slot: AttributeSlot, pointer: u32, storage: u32, location: u8, component: u8) {
+    if map.contains(slot) {
+        return
+    }
+    let id = module.variable(pointer, storage)
+    module.decorate(id, DEC_LOCATION, [location.to_u32()])
+    module.decorate(id, DEC_COMPONENT, [component.to_u32()])
+    map.insert(slot, id)
+}
+
+fn builtin_var(mut module: Module, mut inputs: std.BTreeMap<AttributeSlot, u32>, name: str, uint_ty: u32, bool_ty: u32, vec2: u32, vec4: u32, builtin: u32, width: u32) {
+    let key: AttributeSlot = match name {
+        "vertex" => .VertexIndex
+        "instance" => .InstanceIndex
+        "base_instance" => .BaseInstance
+        "front" => .FrontFacing
+        "prim" => .PrimitiveId
+        "point" => .PointCoord { component: 0 }
+        _ => .FragCoord { component: 0 }
+    }
+    if inputs.contains(key) {
+        return
+    }
+    let ty = match width {
+        0 => bool_ty
+        1 => uint_ty
+        2 => vec2
+        4 => vec4
+        _ => uint_ty
+    }
+    let storage = STORAGE_INPUT
+    let pointer = module.type_pointer(storage, ty)
+    let id = module.variable(pointer, storage)
+    module.decorate(id, DEC_BUILT_IN, [builtin])
+    if name == "prim" {
+        module.decorate(id, DEC_FLAT, [])
+    }
+    inputs.insert(key, id)
+}
+
+fn declare_builtin(mut module: Module, mut builtins: std.BTreeMap<u32, u32>, uint_ty: u32, vec3u: u32, bool_ty: u32, id: u32, fragment: bool) {
+    let (ty, builtin) = match id {
+        132 if fragment => {
+            module.extension("SPV_KHR_fragment_shading_rate")
+            module.capability(CAP_FRAGMENT_SHADING_RATE_KHR)
+            (uint_ty, BUILTIN_SHADING_RATE_KHR)
+        }
+        0 | 56 | 57 | 58 | 59 | 60 => (uint_ty, BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID)
+        19 => (bool_ty, BUILTIN_HELPER_INVOCATION)
+        32 | 33 | 34 | 35 => (vec3u, BUILTIN_LOCAL_INVOCATION_ID)
+        37 | 38 | 39 => (vec3u, BUILTIN_WORKGROUP_ID)
+        _ => return
+    }
+    if builtins.contains(builtin) {
+        return
+    }
+    let pointer = module.type_pointer(STORAGE_INPUT, ty)
+    let var = module.variable(pointer, STORAGE_INPUT)
+    module.decorate(var, DEC_BUILT_IN, [builtin])
+    if fragment && ty == uint_ty {
+        module.decorate(var, DEC_FLAT, [])
+    }
+    builtins.insert(builtin, var)
+}

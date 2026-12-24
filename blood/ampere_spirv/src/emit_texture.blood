@@ -102,7 +102,7 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
     let images = g.image_candidates(usage, true)
     if ordinary && !usage.comparison && g.native.samplers.len() == 1 {
         if g.native.samplers[0].lookup.runtime() && redundant_depth(images) {
-            let _ = images.pop() catch { _ => impossible() }
+            images.truncate(images.len() - 1)
         }
     }
     let declared: Vec<Sampler> = if images.is_empty() { [] } else { g.native.samplers.clone() }

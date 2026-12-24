@@ -34,7 +34,7 @@ fn Gen.native_constant_domain(mut g: Gen, source_bytes: u32, uses: [ConstantUse]
     }
     // Only descriptor snapshots are inspected. Failure neither reads guest bytes
     // nor reports a fault; the original source arm still owns both.
-    Qualified { valid, all_static, domain: Domain { extents, source_loads: Vec.from_slice(source_loads) } }
+    Qualified { valid, all_static, domain: Domain { extents, source_loads: copied(source_loads) } }
 }
 
 /// Bytes of a driver-qualified bank every invocation may read.
@@ -696,7 +696,7 @@ fn Gen.native_atomic(mut g: Gen, word: Word) -> () fails { Error } {
         fail g.native_mode(word)
     }
     if wide {
-        g.module.capability(CAP_INT64_ATOMICS)
+        g.module.capability(CAP_INT64ATOMICS)
     }
     let a = AtomicAccess {
         shared

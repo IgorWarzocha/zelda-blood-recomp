@@ -1,0 +1,438 @@
+namespace ampere_spirv
+
+@derive(Copy)
+struct Prefix {
+    regs: [bool; 255]
+    urs: [bool; 63]
+    preds: [bool; 7]
+    upreds: [bool; 7]
+}
+
+fn Prefix.step(mut this: Prefix, mut found: Vec<u32>, index: u32, inst: Inst) -> bool {
+    let inst = inst
+    let (inst, guard) = inst.split_guard()
+    match inst {
+        .Nop | .Barrier | .AttrStore { .. } => true
+        .ZeroRegs { dest, count, .. } => this.write_span(false, dest, count, true, guard)
+        .Alu { dest, op, a, b, c, .. } => {
+            let uniform = this.alu(op, a, b, c)
+            this.write_dest(dest, uniform, guard)
+            true
+        }
+        .SetPred { dest, second, uniform, a, b, input, ex, .. } => {
+            let same = this.operand(a) && this.operand(b) && this.guard_uniform(input) && (if ex is .Some(g) { this.guard_uniform(g) } else { true })
+            this.write_pred(uniform, dest, same, guard) && this.write_pred(uniform, second, same, guard)
+        }
+        .Sel { dest, cond, a, b, .. } => {
+            let same = this.operand(a) && this.operand(b) && this.guard_uniform(cond)
+            this.write_dest(dest, same, guard)
+            true
+        }
+        .AttrLoad { dest, count, .. } => this.write_span(false, dest, count, false, guard)
+        .Ipa { dest, .. } => this.write_span(false, dest, 1, false, guard)
+        .Special { dest, .. } => {
+            this.write_dest(dest, false, guard)
+            true
+        }
+        .Ldc { dest, addr, words, .. } => this.write_span(false, dest, words, this.reg(addr), guard)
+        .CBufLoad { dest, words, index, .. } => {
+            let same = (if index is .Some(reg) { this.reg(reg) } else { true })
+            this.write_span(true, dest, words, same, guard)
+        }
+        .Native { word, .. } if word.opcode() == 0x3c2 => {
+            this.r2ur(mut found, index, word, guard)
+        }
+        .Native { word, .. } => this.native(word, guard)
+        _ => false
+    }
+}
+
+fn Prefix.alu(this: Prefix, op: Alu, a: Operand, b: Operand, c: Operand) -> bool {
+    if (op is .Redux) {
+        return true
+    }
+    let predicates = match op {
+        .IMnmx { select, .. } => this.guard_uniform(select)
+        .FloatSet { input, .. } => this.guard_uniform(input)
+        _ => true
+    }
+    predicates && this.operand(a) && this.operand(b) && this.operand(c)
+}
+
+/// Unpredicated `R2UR` publishes one value to every lane. A uniform source
+/// makes that value each lane's own register.
+fn Prefix.r2ur(mut this: Prefix, mut found: Vec<u32>, index: u32, word: Word, guard: Guard) -> bool {
+    let dest = word.bits(16, 8).to_u8()
+    let source = word.bits(24, 8).to_u8()
+    if guard.is_always() {
+        if this.reg(source) && dest < 63 {
+            found.push(index)
+        }
+        this.write_ur(dest, true, Guard.always())
+    } else {
+        this.write_ur(dest, false, Guard.always())
+    }
+    true
+}
+
+fn Prefix.native(mut this: Prefix, word: Word, guard: Guard) -> bool {
+    let op = word.opcode()
+    if (match op {
+        0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => true
+        _ => false
+    }) {
+        return this.iadd3(word, guard)
+    }
+    if (match op {
+        0x212 | 0x812 | 0xa12 | 0xc12 | 0x292 | 0x892 => true
+        _ => false
+    }) {
+        return this.lop3(word, guard)
+    }
+    if (match op {
+        0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 | 0x899 | 0x299 | 0x499 => true
+        _ => false
+    }) {
+        return this.shf(word, guard)
+    }
+    if (match op {
+        0xb82 | 0xab9 | 0xabb => true
+        _ => false
+    }) {
+        return this.constant(word, guard)
+    }
+    if (match op {
+        0x381 | 0x981 => true
+        _ => false
+    }) {
+        return this.global_load(word, guard)
+    }
+    false
+}
+
+fn Prefix.iadd3(mut this: Prefix, word: Word, guard: Guard) -> bool {
+    let uniform = (match word.opcode() {
+        0x290 | 0x890 => true
+        _ => false
+    })
+    if (word.bits(73, 1) != 0 || word.bits(76, 1) != 0) {
+        return false
+    }
+    let .Some(same) = this.integer_sources(word) else {
+        return false
+    }
+    if word.bits(74, 1) != 0 {
+        same = same && (this.pred_bit(word, 87, uniform) && this.pred_bit(word, 77, uniform))
+    }
+    let dest = if uniform {
+        word.bits(16, 6).to_u8()
+    } else {
+        word.bits(16, 8).to_u8()
+    }
+    this.write_span(uniform, dest, 1, same, guard) && this.write_pred_bit(word, 81, uniform, same, guard) && this.write_pred_bit(word, 84, uniform, same, guard)
+}
+
+fn Prefix.lop3(mut this: Prefix, word: Word, guard: Guard) -> bool {
+    let uniform = (match word.opcode() {
+        0x292 | 0x892 => true
+        _ => false
+    })
+    if (word.bits(80, 1) != 0 || word.bits(87, 4) != 15) {
+        return false
+    }
+    let .Some(same) = this.integer_sources(word) else {
+        return false
+    }
+    let dest = if uniform {
+        word.bits(16, 6).to_u8()
+    } else {
+        word.bits(16, 8).to_u8()
+    }
+    this.write_span(uniform, dest, 1, same, guard) && this.write_pred_bit(word, 81, uniform, same, guard)
+}
+
+fn Prefix.shf(mut this: Prefix, word: Word, guard: Guard) -> bool {
+    let op = word.opcode()
+    let uniform = (match op {
+        0x899 | 0x299 | 0x499 => true
+        _ => false
+    })
+    if word.bits(77, 3) != 0 {
+        return false
+    }
+    let low = if uniform {
+        this.ur(word.bits(24, 6).to_u8())
+    } else {
+        this.reg(word.bits(24, 8).to_u8())
+    }
+    let high = if op == 0x499 {
+        true
+    } else if uniform {
+        this.ur(word.bits(64, 6).to_u8())
+    } else {
+        let .Some(source) = decode_source(word, 2, false) else {
+            return false
+        }
+        this.operand(source)
+    }
+    let amount = if op == 0x899 {
+        true
+    } else if uniform {
+        let bit = if op == 0x499 {
+            64
+        } else {
+            32
+        }
+        this.ur(word.bits(bit, 6).to_u8())
+    } else {
+        let .Some(source) = decode_source(word, 1, false) else {
+            return false
+        }
+        this.operand(source)
+    }
+    let dest = if uniform {
+        word.bits(16, 6).to_u8()
+    } else {
+        word.bits(16, 8).to_u8()
+    }
+    this.write_span(uniform, dest, 1, low && high && amount, guard)
+}
+
+fn Prefix.constant(mut this: Prefix, word: Word, guard: Guard) -> bool {
+    let op = word.opcode()
+    let uniform = op != 0xb82
+    let indexed = op != 0xab9
+    let kind = word.bits(73, 3)
+    let mode = if uniform {
+        0
+    } else {
+        word.bits(78, 2)
+    }
+    if ((kind > 5 || !(match mode {
+        0 | 2 => true
+        _ => false
+    })) || (uniform && (match kind {
+        1 | 3 => true
+        _ => false
+    }))) {
+        return false
+    }
+    let base = if !indexed {
+        true
+    } else if uniform {
+        this.ur(word.bits(24, 6).to_u8())
+    } else {
+        this.reg(word.bits(24, 8).to_u8())
+    }
+    let components = if kind == 5 {
+        2u8
+    } else {
+        1
+    }
+    this.write_span(uniform, word.bits(16, 8).to_u8(), components, base, guard)
+}
+
+fn Prefix.global_load(mut this: Prefix, word: Word, guard: Guard) -> bool {
+    let uniform = word.opcode() == 0x981
+    let kind = word.bits(73, 3)
+    if kind > 6 {
+        return false
+    }
+    let descriptor = uniform && word.bits(76, 1) != 0
+    let register64 = word.bits(if uniform {
+        90
+    } else {
+        72
+    }, 1) != 0
+    let uniform64 = uniform && !descriptor && word.bits(72, 1) != 0
+    let reg = word.bits(24, 8).to_u8()
+    let ur = if uniform && !descriptor {
+        word.bits(32, 6).to_u8()
+    } else {
+        63
+    }
+    let same = this.reg(reg) && this.ur(ur)
+    if register64 {
+        same = same && this.reg(reg.saturating_add(1))
+    }
+    if uniform64 {
+        same = same && this.ur(ur.saturating_add(1))
+    }
+    let words = if kind < 4 {
+        1u8
+    } else {
+        (1u32 << (kind - 4)).to_u8()
+    }
+    this.write_kept(false, word.bits(16, 8).to_u8(), words, same, guard)
+}
+
+fn Prefix.integer_sources(this: Prefix, word: Word) -> Option<bool> {
+    let op = word.opcode()
+    let uniform = (match op {
+        0x290 | 0x890 | 0x292 | 0x892 => true
+        _ => false
+    })
+    if uniform && (word.bits(24, 8) > 63 || word.bits(64, 8) > 63) {
+        return .None
+    }
+    if (match op {
+        0x290 | 0x292 | 0xc10 | 0xc12 => true
+        _ => false
+    }) && word.bits(32, 8) > 63 {
+        return .None
+    }
+    let a = if uniform {
+        this.ur(word.bits(24, 6).to_u8())
+    } else {
+        this.reg(word.bits(24, 8).to_u8())
+    }
+    let c = if uniform {
+        this.ur(word.bits(64, 6).to_u8())
+    } else {
+        this.reg(word.bits(64, 8).to_u8())
+    }
+    let b = match op {
+        0x810 | 0x890 | 0x812 | 0x892 => true
+        0xa10 | 0xa12 => word.bits(91, 1) == 0
+        0xc10 | 0xc12 => this.ur(word.bits(32, 6).to_u8())
+        _ if uniform => this.ur(word.bits(32, 6).to_u8())
+        _ => this.reg(word.bits(32, 8).to_u8())
+    }
+    .Some(a && b && c)
+}
+
+fn Prefix.pred_bit(this: Prefix, word: Word, bit: u32, uniform: bool) -> bool {
+    let slot = word.bits(bit, 3).to_u8()
+    slot >= 7 || this.pred_uniform(uniform, slot)
+}
+
+fn Prefix.write_pred_bit(mut this: Prefix, word: Word, bit: u32, uniform: bool, new_uniform: bool, guard: Guard) -> bool {
+    let slot = word.bits(bit, 3).to_u8()
+    slot >= 7 || this.write_pred(uniform, slot, new_uniform, guard)
+}
+
+fn Prefix.operand(this: Prefix, operand: Operand) -> bool {
+    match operand.val {
+        .Imm { .. } | .CBuf { .. } => true
+        .Reg { index: reg } => this.reg(reg)
+        .Ur { index: reg } => this.ur(reg)
+    }
+}
+
+fn Prefix.reg(this: Prefix, reg: u8) -> bool {
+    reg == 255 || this.regs[reg.to_u64()]
+}
+
+fn Prefix.ur(this: Prefix, reg: u8) -> bool {
+    reg >= 63 || this.urs[reg.to_u64()]
+}
+
+fn Prefix.guard_uniform(this: Prefix, guard: Guard) -> bool {
+    guard.slot >= 7 || this.pred_uniform(guard.uniform, guard.slot)
+}
+
+fn Prefix.pred_uniform(this: Prefix, uniform: bool, slot: u8) -> bool {
+    if slot >= 7 {
+        return true
+    }
+    if uniform {
+        this.upreds[slot.to_u64()]
+    } else {
+        this.preds[slot.to_u64()]
+    }
+}
+
+fn Prefix.merge(this: Prefix, old: bool, new_uniform: bool, guard: Guard) -> bool {
+    if guard.is_always() {
+        new_uniform
+    } else if this.guard_uniform(guard) {
+        old && new_uniform
+    } else {
+        false
+    }
+}
+
+fn Prefix.write_dest(mut this: Prefix, dest: Dest, new_uniform: bool, guard: Guard) {
+    match dest {
+        .Reg { index: reg } => this.write_reg(reg, new_uniform, guard)
+        .Ur { index: reg } => this.write_ur(reg, new_uniform, guard)
+    }
+}
+
+fn Prefix.write_kept(mut this: Prefix, uniform_bank: bool, dest: u8, count: u8, new_uniform: bool, guard: Guard) -> bool {
+    this.write_range(uniform_bank, dest, count, new_uniform, guard, true)
+}
+
+fn Prefix.write_span(mut this: Prefix, uniform_bank: bool, dest: u8, count: u8, new_uniform: bool, guard: Guard) -> bool {
+    this.write_range(uniform_bank, dest, count, new_uniform, guard, false)
+}
+
+fn Prefix.write_range(mut this: Prefix, uniform_bank: bool, dest: u8, count: u8, new_uniform: bool, guard: Guard, kept: bool) -> bool {
+    let limit: u16 = if uniform_bank {
+        63
+    } else {
+        255
+    }
+    if count == 0 {
+        return false
+    }
+    if dest.to_u16() != limit && dest.to_u16() + count.to_u16() > limit {
+        return false
+    }
+    if dest.to_u16() == limit {
+        return true
+    }
+    for offset in 0..count {
+        let reg = dest + offset
+        if !kept {
+            if uniform_bank {
+                this.write_ur(reg, new_uniform, guard)
+            } else {
+                this.write_reg(reg, new_uniform, guard)
+            }
+            continue
+        }
+        let old = if uniform_bank {
+            this.ur(reg)
+        } else {
+            this.reg(reg)
+        }
+        let value = this.guard_uniform(guard) && old && new_uniform
+        if uniform_bank {
+            this.urs[reg.to_u64()] = value
+        } else {
+            this.regs[reg.to_u64()] = value
+        }
+    }
+    true
+}
+
+fn Prefix.write_reg(mut this: Prefix, reg: u8, new_uniform: bool, guard: Guard) {
+    if reg >= 255 {
+        return
+    }
+    let old = this.regs[reg.to_u64()]
+    this.regs[reg.to_u64()] = this.merge(old, new_uniform, guard)
+}
+
+fn Prefix.write_ur(mut this: Prefix, reg: u8, new_uniform: bool, guard: Guard) {
+    if reg >= 63 {
+        return
+    }
+    let old = this.urs[reg.to_u64()]
+    this.urs[reg.to_u64()] = this.merge(old, new_uniform, guard)
+}
+
+fn Prefix.write_pred(mut this: Prefix, uniform: bool, slot: u8, new_uniform: bool, guard: Guard) -> bool {
+    if slot >= 7 {
+        return true
+    }
+    let old = this.pred_uniform(uniform, slot)
+    let value = this.merge(old, new_uniform, guard)
+    if uniform {
+        this.upreds[slot.to_u64()] = value
+    } else {
+        this.preds[slot.to_u64()] = value
+    }
+    true
+}

@@ -1,0 +1,242 @@
+namespace ampere_spirv
+
+fn Gen.native_sample_gradients(mut g: Gen, word: Word, operands: TexOperands) -> (u32, u32) {
+    let start: u64 = match word.bits(61, 3) {
+        4 | 5 | 7 => 1
+        _ => 0
+    }
+    let values = {
+        let out: Vec<u32> = []
+        for register in operands.coordinates[start..operands.coordinates.len()] {
+            out.push(g.native_float_register(register.to_u32()))
+        }
+        out
+    }
+    let ty = if values.len() == 1 {
+        g.float_ty
+    } else {
+        g.module.type_vector(g.float_ty, values.len().to_u32())
+    }
+    let coordinate = g.native_float_coordinate(values)
+    let dx = g.module.result(OP_D_PDX, ty, [coordinate])
+    let dy = g.module.result(OP_D_PDY, ty, [coordinate])
+    if (match word.bits(87, 3) {
+        2 | 6 => true
+        _ => false
+    }) {
+        let bias = g.native_float_register(required(operands.lod).to_u32())
+        let scale = g.module.ext(g.float_ty, g.glsl, 29, [bias])
+        let scale = g.native_float_coordinate(Vec.filled(values.len(), scale))
+        dx = g.module.result(OP_F_MUL, ty, [dx, scale])
+        dy = g.module.result(OP_F_MUL, ty, [dy, scale])
+    }
+    (dx, dy)
+}
+
+fn Gen.native_float_register(mut g: Gen, register: u32) -> u32 {
+    let value = g.reg(std.num.min(register, 255).to_u8())
+    g.bitcast(g.float_ty, value)
+}
+
+fn Gen.native_float_coordinate(mut g: Gen, values: [u32]) -> u32 {
+    if values.len() == 1 {
+        values[0]
+    } else {
+        let ty = g.module.type_vector(g.float_ty, values.len().to_u32())
+        g.module.construct(ty, values)
+    }
+}
+
+fn Gen.native_gradient(mut g: Gen, word: Word, image: Declaration, sampled: u32, policy: Policy) -> () fails { Error } {
+    let array = word.bits(61, 3) == 5
+    if (((!(match word.bits(61, 3) {
+        1 | 5 => true
+        _ => false
+    }) || word.bits(76, 4) != 0) || image.binding.shape != .D2) || image.binding.arrayed != array) {
+        fail g.native_mode(word)
+    }
+    let a = word.bits(24, 8)
+    let b = word.bits(32, 8)
+    let values: Vec<u32> = [g.native_float_register(a), g.native_float_register(a + 1)]
+    if array {
+        let packed = g.reg(std.num.min((a + 2), 255).to_u8())
+        let mask = g.uconst(65535)
+        let layer_ = g.module.result(OP_BITWISE_AND, g.uint_ty, [packed, mask])
+        values.push(g.module.result(OP_CONVERT_U_TO_F, g.float_ty, [layer_]))
+    }
+    let x = [g.native_float_register(b), g.native_float_register(b + 2)]
+    let y = [g.native_float_register(b + 1), g.native_float_register(b + 3)]
+    let dx = g.native_float_coordinate(x)
+    let dy = g.native_float_coordinate(y)
+    let gradients: Option<(u32, u32)> = .Some((dx, dy))
+    g.native_sampler_coordinates(mut values, image, policy, mut gradients)
+    let (dx, dy) = required(gradients)
+    let coordinate = g.native_float_coordinate(values)
+    let ty = g.module.type_vector(image.scalar, 4)
+    let result = g.module.result_with(OP_IMAGE_SAMPLE_EXPLICIT_LOD, ty, [sampled, coordinate], operand_words({
+        let image_operands = ImageOperands.new()
+        image_operands.set_grad(dx, dy)
+        image_operands
+    }))
+    let values = g.native_sample_components(word, image, result)
+    g.native_texture_results(word, values)
+}
+
+fn Gen.native_query_lod(mut g: Gen, word: Word, image: Declaration, sampled: u32) -> () fails { Error } {
+    let dim = word.bits(61, 3)
+    if (((g.stage != .Fragment || dim > 3) || (word.bits(72, 4) & ~3) != 0) || image.binding.arrayed) {
+        fail g.native_mode(word)
+    }
+    let count = ([1u32, 2, 3, 3])[dim.to_u64()]
+    let a = word.bits(24, 8)
+    let b = word.bits(32, 8)
+    let in_a = if (b == 255 || word.opcode() == 0x36a) {
+        count
+    } else {
+        div_ceil(count, 2)
+    }
+    let values = {
+        let out: Vec<u32> = []
+        for i in 0..count {
+            out.push(g.native_float_register(if i < in_a {
+        a + i
+    } else {
+        (b + i) - in_a
+    }))
+        }
+        out
+    }
+    let coordinate = g.native_float_coordinate(values)
+    let result = g.module.result(OP_IMAGE_QUERY_LOD, g.vec2, [sampled, coordinate])
+    let values: Vec<u32> = []
+    for component in 0u32..2 {
+        if (word.bits(72, 4) & (1u32 << component)) == 0 {
+            continue
+        }
+        let value = g.module.extract(g.float_ty, result, component ^ 1)
+        let scale = g.fconst(0x4380_0000)
+        let value = g.module.fmul(g.float_ty, value, scale)
+        let value = g.module.result(OP_CONVERT_F_TO_S, g.int_ty, [value])
+        values.push(g.bitcast(g.uint_ty, value))
+    }
+    g.native_texture_results(word, values)
+}
+
+fn Gen.native_gather(mut g: Gen, word: Word, image: Declaration, sampled: u32, policy: Policy) -> () fails { Error } {
+    let array = word.bits(61, 3) == 5
+    let offset_mode = word.bits(76, 2)
+    let depth = word.bits(78, 1) != 0
+    if (((((!(match word.bits(61, 3) {
+        1 | 5 => true
+        _ => false
+    }) || offset_mode == 3) || image.binding.shape != .D2) || image.binding.arrayed != array) || (depth && !image.binding.depth)) || (array && (depth || offset_mode != 0))) {
+        fail g.native_mode(word)
+    }
+    let a = word.bits(24, 8)
+    let b = word.bits(32, 8)
+    let y = if ((array || offset_mode != 0) || depth) {
+        a + 1
+    } else {
+        b
+    }
+    let coordinate: Vec<u32> = [g.native_float_register(a), g.native_float_register(y)]
+    if array {
+        let layer_ = g.reg(a.to_u8())
+        let layer_ = g.module.result(OP_CONVERT_U_TO_F, g.float_ty, [layer_])
+        coordinate = [g.native_float_register(a + 1), g.native_float_register(b), layer_]
+    }
+    let no_gradients: Option<(u32, u32)> = .None
+    g.native_sampler_coordinates(mut coordinate, image, policy, mut no_gradients)
+    let coordinate = g.native_float_coordinate(coordinate)
+    let component = g.uconst(word.bits(87, 2))
+    let reference = if depth {
+        g.native_float_register(b)
+    } else {
+        component
+    }
+    let scalar = if depth {
+        g.float_ty
+    } else {
+        image.scalar
+    }
+    let ty = g.module.type_vector(scalar, 4)
+    let results: Vec<u32> = []
+    let taps: u32 = if offset_mode == 2 { 4 } else { 1 }
+    for tap in 0u32..taps {
+        let image_operands = ImageOperands.new()
+        if offset_mode != 0 {
+            g.native_offset_operand(false)?
+            let packed = g.reg(std.num.min((b + (if offset_mode == 2 {
+                tap / 2
+            } else {
+                0
+            })), 255).to_u8())
+            let packed = g.bitcast(g.int_ty, packed)
+            let width = g.uconst(if offset_mode == 2 {
+                6
+            } else {
+                4
+            })
+            let start_x = g.uconst(if offset_mode == 2 {
+                (tap % 2) * 16
+            } else {
+                0
+            })
+            let start_y = g.uconst(if offset_mode == 2 {
+                (tap % 2) * 16 + 8
+            } else {
+                4
+            })
+            let x = g.module.result(OP_BIT_FIELD_S_EXTRACT, g.int_ty, [packed, start_x, width])
+            let y = g.module.result(OP_BIT_FIELD_S_EXTRACT, g.int_ty, [packed, start_y, width])
+            let ty = g.module.type_vector(g.int_ty, 2)
+            let offset = g.module.construct(ty, [x, y])
+            image_operands.set_offset(offset)
+        }
+        let result = if depth {
+            g.module.result_with(OP_IMAGE_DREF_GATHER, ty, [sampled, coordinate, reference], operand_words(image_operands))
+        } else {
+            g.module.result_with(OP_IMAGE_GATHER, ty, [sampled, coordinate, reference], operand_words(image_operands))
+        }
+        results.push(result)
+    }
+    let values: Vec<u32> = []
+    for component in 0u32..4 {
+        if (word.bits(72, 4) & (1u32 << component)) == 0 {
+            continue
+        }
+        let result = results[if offset_mode == 2 {
+            component.to_u64()
+        } else {
+            0
+        }]
+        let lane = if offset_mode == 2 {
+            3
+        } else {
+            component
+        }
+        let value = g.module.extract(scalar, result, lane)
+        values.push(if (depth || image.binding.component != .Uint) {
+            g.bitcast(g.uint_ty, value)
+        } else {
+            value
+        })
+    }
+    g.native_texture_results(word, values)
+}
+
+fn Gen.native_sample_components(mut g: Gen, word: Word, image: Declaration, result: u32) -> Vec<u32> {
+    let values: Vec<u32> = []
+    for component in 0u32..4 {
+        if (word.bits(72, 4) & (1u32 << component)) == 0 {
+            continue
+        }
+        let value = g.module.extract(image.scalar, result, component)
+        values.push(if image.binding.component == .Uint {
+            value
+        } else {
+            g.bitcast(g.uint_ty, value)
+        })
+    }
+    values
+}

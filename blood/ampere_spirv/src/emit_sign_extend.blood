@@ -1,0 +1,13 @@
+namespace ampere_spirv
+
+fn Gen.sign_extend(mut g: Gen, value: u32, bytes: u8) -> u32 {
+    let shift = g.uconst(if bytes == 1 {
+        24
+    } else {
+        16
+    })
+    let left = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [value, shift])
+    let signed = g.bitcast(g.int_ty, left)
+    let shifted = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, g.int_ty, [signed, shift])
+    g.bitcast(g.uint_ty, shifted)
+}

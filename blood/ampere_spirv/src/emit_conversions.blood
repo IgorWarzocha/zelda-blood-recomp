@@ -1,0 +1,217 @@
+namespace ampere_spirv
+
+fn Gen.float_to_int(mut g: Gen, source: Operand, format: FloatToInt) -> u32 fails { Error } {
+    let bits = g.operand({
+        let held = source
+        held.abs = false
+        held.neg = false
+        held
+    }, false)?
+    if format.half_high is .Some(high) {
+        let halves = g.unpack(bits)
+        bits = g.bitcast(g.uint_ty, if high {
+            halves.1
+        } else {
+            halves.0
+        })
+    }
+    if source.abs {
+        let mask = g.uconst(0x7fff_ffff)
+        bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, mask])
+    }
+    if source.neg {
+        let sign = g.uconst(0x8000_0000)
+        bits = g.module.result(OP_BITWISE_XOR, g.uint_ty, [bits, sign])
+    }
+    if format.flush && !g.uses_declared_flush() && (match format.rounding {
+        .Floor | .Ceil => true
+        _ => false
+    }) {
+        let mask = g.uconst(0x7fff_ffff)
+        let magnitude = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, mask])
+        let normal = g.uconst(0x0080_0000)
+        let subnormal = g.module.result(OP_U_LESS_THAN, g.bool_ty, [magnitude, normal])
+        let sign = g.uconst(0x8000_0000)
+        let zero = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign])
+        bits = g.module.select(g.uint_ty, subnormal, zero, bits)
+    }
+    let value = g.bitcast(g.float_ty, bits)
+    let nan = g.module.result(OP_IS_NAN, g.bool_ty, [value])
+    let zero = g.fconst(0)
+    let value = g.module.select(g.float_ty, nan, zero, value)
+    let round = match format.rounding {
+        .NearestEven => 2
+        .Floor => 8
+        .Ceil => 9
+        .Trunc => 3
+    }
+    let rounded = g.module.ext(g.float_ty, g.glsl, round, [value])
+    if !format.flush && (match format.rounding {
+        .Floor | .Ceil => true
+        _ => false
+    }) {
+        let mask = g.uconst(0x7fff_ffff)
+        let magnitude = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, mask])
+        let minimum = g.uconst(0x0080_0000)
+        let tiny = g.module.result(OP_U_LESS_THAN, g.bool_ty, [magnitude, minimum])
+        let nonzero = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [magnitude, g.zero])
+        let tiny = g.module.result(OP_LOGICAL_AND, g.bool_ty, [tiny, nonzero])
+        let sign_bit = g.uconst(0x8000_0000)
+        let sign = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign_bit])
+        let negative = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [sign, g.zero])
+        let unit = if (format.rounding is .Floor) {
+            let minus_one = g.fconst(0xbf80_0000)
+            g.module.select(g.float_ty, negative, minus_one, zero)
+        } else {
+            let one = g.fconst(0x3f80_0000)
+            g.module.select(g.float_ty, negative, zero, one)
+        }
+        rounded = g.module.select(g.float_ty, tiny, unit, rounded)
+    }
+    let width = format.width.to_u32()
+    let (minimum, maximum, end, top): (u32, u32, u32, u32) = if width == 32 {
+        if format.signed {
+            (0xcf00_0000, 0x4eff_ffff, 0x4f00_0000, 0x7fff_ffff)
+        } else {
+            (0, 0x4f7f_ffff, 0x4f80_0000, std.u32.MAX)
+        }
+    } else if format.signed {
+        let end = 1i32 << (width - 1).to_i32()
+        (((-end).to_f32()).to_bits(), ((end - 1).to_f32()).to_bits(), 0, 0)
+    } else {
+        (0, (((1u32 << width) - 1).to_f32()).to_bits(), 0, 0)
+    }
+    let low = g.fconst(minimum)
+    let high = g.fconst(maximum)
+    let raised = g.module.ext(g.float_ty, g.glsl, 40, [rounded, low])
+    let clamped = g.module.ext(g.float_ty, g.glsl, 37, [raised, high])
+    let converted = if format.signed {
+        g.module.result(OP_CONVERT_F_TO_S, g.int_ty, [clamped])
+    } else {
+        g.module.result(OP_CONVERT_F_TO_U, g.uint_ty, [clamped])
+    }
+    let result = if format.signed {
+        g.bitcast(g.uint_ty, converted)
+    } else {
+        converted
+    }
+    if width == 32 {
+        let end = g.fconst(end)
+        let overflow = g.module.result(OP_F_ORD_GREATER_THAN_EQUAL, g.bool_ty, [rounded, end])
+        let top = g.uconst(top)
+        result = g.module.select(g.uint_ty, overflow, top, result)
+    }
+    result
+}
+
+fn Gen.int_to_float(mut g: Gen, source: Operand, format: IntToFloat) -> u32 fails { Error } {
+    let bits = g.operand(source, false)?
+    if format.width < 32 {
+        let offset = g.uconst(format.shift.to_u32())
+        let width = g.uconst(format.width.to_u32())
+        bits = if format.signed {
+            let signed = g.bitcast(g.int_ty, bits)
+            let value = g.module.result(OP_BIT_FIELD_S_EXTRACT, g.int_ty, [signed, offset, width])
+            g.bitcast(g.uint_ty, value)
+        } else {
+            g.module.result(OP_BIT_FIELD_U_EXTRACT, g.uint_ty, [bits, offset, width])
+        }
+    }
+    if !format.half && (format.rounding is .NearestEven) {
+        let value = if format.signed {
+            let signed = g.bitcast(g.int_ty, bits)
+            g.module.result(OP_CONVERT_S_TO_F, g.float_ty, [signed])
+        } else {
+            g.module.result(OP_CONVERT_U_TO_F, g.float_ty, [bits])
+        }
+        return g.bitcast(g.uint_ty, value)
+    }
+    let sign_bit = g.uconst(0x8000_0000)
+    let sign = if format.signed {
+        g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign_bit])
+    } else {
+        g.zero
+    }
+    let negative = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [sign, g.zero])
+    let negated = g.module.result(OP_I_SUB, g.uint_ty, [g.zero, bits])
+    let magnitude = g.module.select(g.uint_ty, negative, negated, bits)
+    let value = g.integer_float_bits(magnitude, negative, format)
+    let sign = if format.half {
+        let sixteen = g.uconst(16)
+        g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [sign, sixteen])
+    } else {
+        sign
+    }
+    g.module.result(OP_BITWISE_OR, g.uint_ty, [value, sign])
+}
+
+fn Gen.integer_float_bits(mut g: Gen, magnitude: u32, negative: u32, format: IntToFloat) -> u32 {
+    let one = g.uconst(1)
+    let safe = g.module.result(OP_BITWISE_OR, g.uint_ty, [magnitude, one])
+    let msb = g.module.ext(g.uint_ty, g.glsl, 75, [safe])
+    let precision = if format.half {
+        10
+    } else {
+        23
+    }
+    let precision_id = g.uconst(precision)
+    let above = g.module.ext(g.uint_ty, g.glsl, 41, [msb, precision_id])
+    let below = g.module.ext(g.uint_ty, g.glsl, 38, [msb, precision_id])
+    let right = g.module.result(OP_I_SUB, g.uint_ty, [above, precision_id])
+    let left = g.module.result(OP_I_SUB, g.uint_ty, [precision_id, below])
+    let retained = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [magnitude, right])
+    let aligned = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [retained, left])
+    let fraction_mask = g.uconst((1 << precision) - 1)
+    let fraction = g.module.result(OP_BITWISE_AND, g.uint_ty, [aligned, fraction_mask])
+    let bias = g.uconst(if format.half {
+        15
+    } else {
+        127
+    })
+    let exponent = g.module.result(OP_I_ADD, g.uint_ty, [msb, bias])
+    let exponent = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [exponent, precision_id])
+    let base = g.module.result(OP_BITWISE_OR, g.uint_ty, [exponent, fraction])
+    let power = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [one, right])
+    let lost_mask = g.module.result(OP_I_SUB, g.uint_ty, [power, one])
+    let lost = g.module.result(OP_BITWISE_AND, g.uint_ty, [magnitude, lost_mask])
+    let inexact = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [lost, g.zero])
+    let increment = match format.rounding {
+        .Trunc => g.false_id
+        .Floor => {
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [negative, inexact])
+        }
+        .Ceil => {
+            let positive = g.module.result(OP_LOGICAL_NOT, g.bool_ty, [negative])
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [positive, inexact])
+        }
+        .NearestEven => {
+            let half = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [power, one])
+            let more = g.module.result(OP_U_GREATER_THAN, g.bool_ty, [lost, half])
+            let tie = g.module.result(OP_I_EQUAL, g.bool_ty, [lost, half])
+            let odd = g.module.result(OP_BITWISE_AND, g.uint_ty, [retained, one])
+            let odd = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [odd, g.zero])
+            let tie = g.module.result(OP_LOGICAL_AND, g.bool_ty, [tie, odd])
+            let up = g.module.result(OP_LOGICAL_OR, g.bool_ty, [more, tie])
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [up, inexact])
+        }
+    }
+    let increment = g.module.select(g.uint_ty, increment, one, g.zero)
+    let bits = g.module.result(OP_I_ADD, g.uint_ty, [base, increment])
+    if format.half {
+        let infinity = g.uconst(0x7c00)
+        let overflow = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [bits, infinity])
+        let to_infinity = match format.rounding {
+            .NearestEven => g.true_id
+            .Trunc => g.false_id
+            .Floor => negative
+            .Ceil => {
+                g.module.result(OP_LOGICAL_NOT, g.bool_ty, [negative])
+            }
+        }
+        let maximum = g.uconst(0x7bff)
+        let limit = g.module.select(g.uint_ty, to_infinity, infinity, maximum)
+        bits = g.module.select(g.uint_ty, overflow, limit, bits)
+    }
+    let nonzero = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [magnitude, g.zero])
+    g.module.select(g.uint_ty, nonzero, bits, g.zero)
+}

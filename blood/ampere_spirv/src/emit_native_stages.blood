@@ -1,0 +1,164 @@
+namespace ampere_spirv
+
+fn fragment_declarations(mut module: Module, guest: Guest, spec: Specialization) -> (Vec<FragmentOutput>, Option<(u32, u8)>, Option<(u32, u8)>) {
+    if guest.stage != .Fragment {
+        return (Vec.new<FragmentOutput>(), .None, .None)
+    }
+    let colors: Vec<FragmentOutput> = []
+    let register_base: u8 = 0
+    for location in 0u32..8 {
+        let mask = (guest.info.fragment_mask >> (location * 4)) & 15
+        if mask == 0 {
+            continue
+        }
+        let scalar = (spec.fragment_outputs.get_cloned(location.to_u64()) ?? .Float)
+        let ty = match scalar {
+            .Float => module.type_float(32)
+            .Sint => module.type_int(32, 1)
+            .Uint => module.type_int(32, 0)
+        }
+        let pointer = module.type_pointer(STORAGE_OUTPUT, ty)
+        for component in 0u32..4 {
+            if (mask & (1u32 << component)) == 0 {
+                continue
+            }
+            let variable = module.variable(pointer, STORAGE_OUTPUT)
+            module.decorate(variable, DEC_LOCATION, [location])
+            module.decorate(variable, DEC_COMPONENT, [component])
+            colors.push(FragmentOutput { variable, register: register_base + (component.to_u8()), scalar })
+        }
+        register_base += 4
+    }
+    let color_registers = register_base
+    let depth: Option<(u32, u8)> = if guest.info.fragment_depth {
+        let float = module.type_float(32)
+        let pointer = module.type_pointer(STORAGE_OUTPUT, float)
+        let variable = module.variable(pointer, STORAGE_OUTPUT)
+        module.decorate(variable, DEC_BUILT_IN, [BUILTIN_FRAG_DEPTH])
+        .Some((variable, color_registers + 1))
+    } else {
+        .None
+    }
+    let sample_mask: Option<(u32, u8)> = if guest.info.fragment_sample_mask {
+        let int = module.type_int(32, 1)
+        let uint = module.type_int(32, 0)
+        let one = module.constant(uint, 1)
+        let array = module.type_array(int, one)
+        let pointer = module.type_pointer(STORAGE_OUTPUT, array)
+        let variable = module.variable(pointer, STORAGE_OUTPUT)
+        module.decorate(variable, DEC_BUILT_IN, [BUILTIN_SAMPLE_MASK])
+        .Some((variable, color_registers))
+    } else {
+        .None
+    }
+    (colors, depth, sample_mask)
+}
+
+fn Gen.native_alpha_test(mut g: Gen) {
+    let flags = g.native_root32(3)
+    let mask = g.uconst(15)
+    let function = g.module.result(OP_BITWISE_AND, g.uint_ty, [flags, mask])
+    if !g.native.fragment_alpha {
+        let never = g.module.result(OP_I_EQUAL, g.bool_ty, [function, g.one])
+        let alive = g.module.id()
+        let killed = g.module.id()
+        g.module.selection_merge(alive)
+        g.module.branch_cond(never, killed, alive)
+        g.module.label_id(killed)
+        g.module.kill()
+        g.module.label_id(alive)
+        return
+    }
+    let reference = g.native_root32(ROOT_FAULT_WORD + 2)
+    let reference = g.bitcast(g.float_ty, reference)
+    let alpha = g.reg(3)
+    let alpha = g.bitcast(g.float_ty, alpha)
+    let accepted = g.module.result(OP_I_EQUAL, g.bool_ty, [function, g.zero])
+    for item in [(1u32, 0u32), (2, 1), (3, 2), (4, 3), (5, 4), (6, 13), (7, 6), (8, 15)] {
+        let (native, comparison) = item
+        let code = g.uconst(native)
+        let selected = g.module.result(OP_I_EQUAL, g.bool_ty, [function, code])
+        let passes = g.float_comparison_values(comparison, alpha, reference)
+        let passes = g.module.result(OP_LOGICAL_AND, g.bool_ty, [selected, passes])
+        accepted = g.module.result(OP_LOGICAL_OR, g.bool_ty, [accepted, passes])
+    }
+    let alive = g.module.id()
+    let killed = g.module.id()
+    g.module.selection_merge(alive)
+    g.module.branch_cond(accepted, alive, killed)
+    g.module.label_id(killed)
+    g.module.kill()
+    g.module.label_id(alive)
+}
+
+/// Wrap `main`'s body in a single-iteration structured loop whose merge
+/// block owns the one shared `native_return_inline()` epilogue, preventing
+/// RADV from duplicating fault-flush atomics and fragment exports at every
+/// `Node::Exit`.
+fn Gen.open_return_epilogue(mut g: Gen) -> Option<(u32, u32, u32)> {
+    if g.native_fault_latch().is_none() && g.stage != .Fragment {
+        return .None
+    }
+    let header = g.module.id()
+    let body = g.module.id()
+    let continued = g.module.id()
+    let epilogue = g.module.id()
+    g.module.branch(header)
+    g.module.label_id(header)
+    g.module.loop_merge(epilogue, continued)
+    g.module.branch(body)
+    g.module.label_id(body)
+    g.return_epilogue = .Some(epilogue)
+    .Some((header, continued, epilogue))
+}
+
+fn Gen.close_return_epilogue(mut g: Gen, epilogue: Option<(u32, u32, u32)>) {
+    let .Some((header, continued, merge)) = epilogue else {
+        return
+    }
+    g.return_epilogue = .None
+    g.module.label_id(continued)
+    g.module.branch(header)
+    g.module.label_id(merge)
+    g.native_return_inline()
+}
+
+fn Gen.native_return(mut g: Gen) {
+    if g.loop_depth == 0 && g.return_epilogue is .Some(epilogue) {
+        g.module.branch(epilogue)
+        return
+    }
+    g.native_return_inline()
+}
+
+fn Gen.native_return_inline(mut g: Gen) {
+    g.native_fault_flush()
+    if (g.native.stage == Stage.Fragment.native_index() && g.native.alpha_test) {
+        g.native_alpha_test()
+    }
+    let colors = g.native.fragment_outputs.clone()
+    let depth = g.native.fragment_depth
+    let sample_mask = g.native.fragment_mask
+    for color in colors {
+        let value = g.reg(color.register)
+        let value = match color.scalar {
+            .Float => g.bitcast(g.float_ty, value)
+            .Sint => g.bitcast(g.int_ty, value)
+            .Uint => value
+        }
+        g.module.store(color.variable, value)
+    }
+    if depth is .Some((variable, register)) {
+        let value = g.reg(register)
+        let value = g.bitcast(g.float_ty, value)
+        g.module.store(variable, value)
+    }
+    if sample_mask is .Some((variable, register)) {
+        let value = g.reg(register)
+        let value = g.bitcast(g.int_ty, value)
+        let pointer = g.module.type_pointer(STORAGE_OUTPUT, g.int_ty)
+        let pointer = g.module.access_chain(pointer, variable, [g.index0])
+        g.module.store(pointer, value)
+    }
+    g.module.ret()
+}

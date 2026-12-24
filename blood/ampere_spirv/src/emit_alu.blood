@@ -1,0 +1,438 @@
+namespace ampere_spirv
+
+const GLSL_FIND_S_MSB: u32 = 74
+
+fn scale_bits(scale: u32) -> u32 {
+    match scale {
+        1 => 0x3e00_0000
+        2 => 0x3e80_0000
+        3 => 0x3f00_0000
+        5 => 0x4000_0000
+        6 => 0x4080_0000
+        7 => 0x4100_0000
+        _ => 0x3f80_0000
+    }
+}
+
+fn Gen.bit_count_source(mut g: Gen, operand: Operand, invert: bool) -> u32 fails { Error } {
+    let value = g.operand(operand, false)?
+    if invert {
+        g.module.result(OP_NOT, g.uint_ty, [value])
+    } else {
+        value
+    }
+}
+
+fn Gen.alu(mut g: Gen, op: Alu, a: Operand, b: Operand, c: Operand, scale: u32, sat: bool) -> u32 fails { Error } {
+    let value = match op {
+        .FMulDirected { round, flush } => g.directed_fmul(a, b, round, flush, sat)?
+        .FFmaRtz => g.fma_rtz(a, b, c)?
+        .FMul | .FMulDnz { .. } | .FAdd | .FFma | .FFmaDnz { .. } | .FMin | .FMax => {
+            let left = g.foperand(a)?
+            let right = g.foperand(b)?
+            let third = if (match op {
+                .FFma | .FFmaDnz { .. } => true
+                _ => false
+            }) {
+                g.foperand(c)?
+            } else {
+                0
+            }
+            let explicit_flush = (match op {
+                .FMulDnz { flush: true } | .FFmaDnz { flush: true } => true
+                _ => false
+            }) && !g.uses_declared_flush()
+            if explicit_flush {
+                left = g.flush_f32(left)
+                right = g.flush_f32(right)
+                if (op is .FFmaDnz { .. }) {
+                    third = g.flush_f32(third)
+                }
+            }
+            let value = match op {
+                .FAdd => g.module.result(OP_F_ADD, g.float_ty, [left, right])
+                .FFma => {
+                    g.module.ext(g.float_ty, g.glsl, 50, [left, right, third])
+                }
+                .FFmaDnz { .. } => g.dnz_fma(left, right, third)
+                .FMin => g.module.ext(g.float_ty, g.glsl, 37, [left, right])
+                .FMax => g.module.ext(g.float_ty, g.glsl, 40, [left, right])
+                .FMulDnz { .. } => {
+                    let product = g.module.fmul(g.float_ty, left, right)
+                    g.dnz_product(left, right, product)
+                }
+                _ => g.module.fmul(g.float_ty, left, right)
+            }
+            if !(match scale {
+                0 | 4 => true
+                _ => false
+            }) {
+                let factor = g.fconst(scale_bits(scale))
+                value = g.module.fmul(g.float_ty, value, factor)
+            }
+            if explicit_flush {
+                value = g.flush_f32(value)
+            }
+            if sat {
+                let zero = g.fconst(0)
+                let one = g.fconst(0x3f80_0000)
+                value = g.module.ext(g.float_ty, g.glsl, 80, [value, zero])
+                value = g.module.ext(g.float_ty, g.glsl, 79, [value, one])
+            }
+            g.bitcast(g.uint_ty, value)
+        }
+        .IAdd => {
+            let left = g.operand(a, false)?
+            let right = g.operand(b, false)?
+            g.module.result(OP_I_ADD, g.uint_ty, [left, right])
+        }
+        .IMulAdd => {
+            let left = g.operand(a, false)?
+            let right = g.operand(b, false)?
+            let add = g.operand(c, false)?
+            let product = g.module.result(OP_I_MUL, g.uint_ty, [left, right])
+            g.module.result(OP_I_ADD, g.uint_ty, [product, add])
+        }
+        .Shl => g.shift(true, a, b)?
+        .Shr => g.shift(false, a, b)?
+        .Sar => {
+            let raw = g.operand(a, false)?
+            let left = g.bitcast(g.int_ty, raw)
+            let amount = g.operand(b, false)?
+            let shifted = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, g.int_ty, [left, amount])
+            g.bitcast(g.uint_ty, shifted)
+        }
+        .Lop3 { lut } => g.lop3(a, b, c, lut)?
+        .F2I { conv } => g.float_to_int(a, conv)?
+        .I2F { conv } => g.int_to_float(a, conv)?
+        .IMnmx { signed, select } => g.imnmx(a, b, signed, select)?
+        .Mufu { op } => g.mufu(op, a)?
+        .Popc { invert } => {
+            let value = g.bit_count_source(a, invert)?
+            g.module.result(OP_BIT_COUNT, g.uint_ty, [value])
+        }
+        .Flo { signed, distance, invert } => {
+            let value = g.bit_count_source(a, invert)?
+            let (ty, input, scan) = if signed {
+                (g.int_ty, g.bitcast(g.int_ty, value), GLSL_FIND_S_MSB)
+            } else {
+                (g.uint_ty, value, GLSL_FIND_U_MSB)
+            }
+            let msb = g.module.ext(ty, g.glsl, scan, [input])
+            let msb = if signed {
+                g.bitcast(g.uint_ty, msb)
+            } else {
+                msb
+            }
+            if distance {
+                let none = g.uconst(std.u32.MAX)
+                let absent = g.module.result(OP_I_EQUAL, g.bool_ty, [msb, none])
+                let top = g.uconst(31)
+                let clz = g.module.result(OP_I_SUB, g.uint_ty, [top, msb])
+                g.module.select(g.uint_ty, absent, none, clz)
+            } else {
+                msb
+            }
+        }
+        .BitRev => {
+            let value = g.operand(a, false)?
+            g.module.result(OP_BIT_REVERSE, g.uint_ty, [value])
+        }
+        .PackF16 { merge } => g.pack_f16(a, b, merge)?
+        .F2ip { rounding } => g.f2ip(a, b, rounding)?
+        .Redux => {
+            let value = g.operand(a, false)?
+            let scope = g.uconst(3)
+            match scale {
+                0x10000 => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_U_MIN, g.uint_ty, [scope, GROUP_REDUCE, value])
+                }
+                0x14000 => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_S_MAX, g.uint_ty, [scope, GROUP_REDUCE, value])
+                }
+                0x4000 => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_F_MAX, g.uint_ty, [scope, GROUP_REDUCE, value])
+                }
+                0x8000 => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_BITWISE_AND, g.uint_ty, [scope, GROUP_REDUCE, value])
+                }
+                _ => {
+                    g.module.result(OP_GROUP_NON_UNIFORM_I_ADD, g.uint_ty, [scope, GROUP_REDUCE, value])
+                }
+            }
+        }
+        .FloatSet { cmp, combine, input, flush } => g.float_set(cmp, a, b, combine, input, flush)?
+        .Frnd { mode } => {
+            let value = g.foperand(a)?
+            let op = match mode {
+                0 => 2
+                1 => 8
+                2 => 9
+                _ => 3
+            }
+            let rounded = g.module.ext(g.float_ty, g.glsl, op, [value])
+            g.bitcast(g.uint_ty, rounded)
+        }
+        .Extend { signed } => {
+            let value = g.operand(a, false)?
+            let width = g.operand(b, false)?
+            if signed {
+                let value = g.bitcast(g.int_ty, value)
+                let value = g.module.result(OP_BIT_FIELD_S_EXTRACT, g.int_ty, [value, g.zero, width])
+                g.bitcast(g.uint_ty, value)
+            } else {
+                g.module.result(OP_BIT_FIELD_U_EXTRACT, g.uint_ty, [value, g.zero, width])
+            }
+        }
+        .IAbs => {
+            let value = g.operand(a, false)?
+            let signed = g.bitcast(g.int_ty, value)
+            let neg = g.module.result(OP_S_NEGATE, g.int_ty, [signed])
+            let negative = g.bitcast(g.uint_ty, neg)
+            let zero = g.bitcast(g.int_ty, g.zero)
+            let flag = g.module.result(OP_S_LESS_THAN, g.bool_ty, [signed, zero])
+            g.module.select(g.uint_ty, flag, negative, value)
+        }
+        .LeaHi => {
+            let value = g.operand(a, false)?
+            let amount = g.operand(b, false)?
+            let addend = g.operand(c, false)?
+            let shifted = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [value, amount])
+            g.module.result(OP_I_ADD, g.uint_ty, [shifted, addend])
+        }
+        .MulHi => {
+            let left = g.operand(a, false)?
+            let right = g.operand(b, false)?
+            let pair = g.module.result(OP_U_MUL_EXTENDED, g.pair_ty, [left, right])
+            g.module.extract(g.uint_ty, pair, 1)
+        }
+    }
+    value
+}
+
+/// Mesa's fmulz shape. FTZ operands are flushed by the caller or module mode.
+fn Gen.dnz_product(mut g: Gen, a: u32, b: u32, product: u32) -> u32 {
+    let a = g.module.ext(g.float_ty, g.glsl, 4, [a])
+    let b = g.module.ext(g.float_ty, g.glsl, 4, [b])
+    let smaller = g.module.ext(g.float_ty, g.glsl, 79, [a, b])
+    let zero = g.fconst(0)
+    let is_zero = g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [smaller, zero])
+    g.module.select(g.float_ty, is_zero, zero, product)
+}
+
+/// FFMA.DNZ. The fast shape is `Fma(b == 0 ? 0 : a, a == 0 ? 0 : b, c + 0)`.
+/// `c + 0` turns a -0 addend into +0, so a zero factor yields +0 + c.
+fn Gen.dnz_fma(mut g: Gen, a: u32, b: u32, c: u32) -> u32 {
+    let zero = g.fconst(0)
+    let addend = g.module.result(OP_F_ADD, g.float_ty, [c, zero])
+    let a_zero = g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [a, zero])
+    let b_zero = g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [b, zero])
+    let factor_a = g.module.select(g.float_ty, b_zero, zero, a)
+    let factor_b = g.module.select(g.float_ty, a_zero, zero, b)
+    g.module.ext(g.float_ty, g.glsl, 50, [factor_a, factor_b, addend])
+}
+
+/// Integer classification also works when host float comparisons flush inputs.
+/// Keep the sign of zero and leave normal numbers, infinities and NaNs intact.
+fn Gen.flush_f32(mut g: Gen, value: u32) -> u32 {
+    if g.module.word_literal(g.float_ty, value) is .Some(bits) {
+        return if (bits & 0x7f80_0000) == 0 {
+            g.fconst(bits & 0x8000_0000)
+        } else {
+            value
+        }
+    }
+    let bits = g.bitcast(g.uint_ty, value)
+    let flushed = g.native_flush_float(bits)
+    g.bitcast(g.float_ty, flushed)
+}
+
+fn Gen.compare(mut g: Gen, floating: bool, signed: bool, cmp: Cmp, a: Operand, b: Operand) -> u32 fails { Error } {
+    if cmp is .Float { code, flush } {
+        if code == 0 {
+            return g.false_id
+        }
+        if code == 15 {
+            return g.true_id
+        }
+        let left = g.foperand(a)?
+        let right = g.foperand(b)?
+        if flush && !g.uses_declared_flush() {
+            left = g.flush_f32(left)
+            right = g.flush_f32(right)
+        }
+        return g.float_comparison_values(code.to_u32(), left, right)
+    }
+    if (cmp is .False) {
+        return g.false_id
+    }
+    if (cmp is .True) {
+        return g.true_id
+    }
+    if floating {
+        let left = g.foperand(a)?
+        let right = g.foperand(b)?
+        return match cmp {
+            .Lt => g.module.result(OP_F_ORD_LESS_THAN, g.bool_ty, [left, right])
+            .Eq => g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [left, right])
+            .Le => g.module.result(OP_F_ORD_LESS_THAN_EQUAL, g.bool_ty, [left, right])
+            .Gt => g.module.result(OP_F_ORD_GREATER_THAN, g.bool_ty, [left, right])
+            .Ne => g.module.result(OP_F_ORD_NOT_EQUAL, g.bool_ty, [left, right])
+            .Ge => g.module.result(OP_F_ORD_GREATER_THAN_EQUAL, g.bool_ty, [left, right])
+            _ => g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [left, right])
+        }
+    }
+    let left = g.operand(a, false)?
+    let right = g.operand(b, false)?
+    let left = if signed {
+        g.bitcast(g.int_ty, left)
+    } else {
+        left
+    }
+    let right = if signed {
+        g.bitcast(g.int_ty, right)
+    } else {
+        right
+    }
+    if signed {
+        match cmp {
+            .Lt => g.module.result(OP_S_LESS_THAN, g.bool_ty, [left, right])
+            .Eq => g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+            .Le => g.module.result(OP_S_LESS_THAN_EQUAL, g.bool_ty, [left, right])
+            .Gt => g.module.result(OP_S_GREATER_THAN, g.bool_ty, [left, right])
+            .Ne => g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [left, right])
+            .Ge => g.module.result(OP_S_GREATER_THAN_EQUAL, g.bool_ty, [left, right])
+            _ => g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+        }
+    } else {
+        match cmp {
+            .Lt => g.module.result(OP_U_LESS_THAN, g.bool_ty, [left, right])
+            .Eq => g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+            .Le => g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [left, right])
+            .Gt => g.module.result(OP_U_GREATER_THAN, g.bool_ty, [left, right])
+            .Ne => g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [left, right])
+            .Ge => g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [left, right])
+            _ => g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+        }
+    }
+}
+
+fn Gen.compare_ex(mut g: Gen, signed: bool, cmp: Cmp, a: Operand, b: Operand, low: u32) -> u32 fails { Error } {
+    if (cmp is .False) {
+        return g.false_id
+    }
+    if (cmp is .True) {
+        return g.true_id
+    }
+    let left = g.operand(a, false)?
+    let right = g.operand(b, false)?
+    let left = if signed {
+        g.bitcast(g.int_ty, left)
+    } else {
+        left
+    }
+    let right = if signed {
+        g.bitcast(g.int_ty, right)
+    } else {
+        right
+    }
+    match cmp {
+        .Eq => {
+            let eq = g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [eq, low])
+        }
+        .Ne => {
+            let ne = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [left, right])
+            g.module.result(OP_LOGICAL_OR, g.bool_ty, [ne, low])
+        }
+        .Lt | .Le => {
+            let eq = g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+            let lt = if signed {
+                g.module.result(OP_S_LESS_THAN, g.bool_ty, [left, right])
+            } else {
+                g.module.result(OP_U_LESS_THAN, g.bool_ty, [left, right])
+            }
+            let tie = g.module.result(OP_LOGICAL_AND, g.bool_ty, [eq, low])
+            g.module.result(OP_LOGICAL_OR, g.bool_ty, [lt, tie])
+        }
+        .Gt | .Ge => {
+            let eq = g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+            let gt = if signed {
+                g.module.result(OP_S_GREATER_THAN, g.bool_ty, [left, right])
+            } else {
+                g.module.result(OP_U_GREATER_THAN, g.bool_ty, [left, right])
+            }
+            let tie = g.module.result(OP_LOGICAL_AND, g.bool_ty, [eq, low])
+            g.module.result(OP_LOGICAL_OR, g.bool_ty, [gt, tie])
+        }
+        _ => {
+            let eq = g.module.result(OP_I_EQUAL, g.bool_ty, [left, right])
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [eq, low])
+        }
+    }
+}
+
+fn Gen.shift(mut g: Gen, left_shift: bool, a: Operand, b: Operand) -> u32 fails { Error } {
+    let left = g.operand(a, false)?
+    let amount = g.operand(b, false)?
+    if left_shift {
+        g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [left, amount])
+    } else {
+        g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [left, amount])
+    }
+}
+
+fn Gen.lop3(mut g: Gen, a: Operand, b: Operand, c: Operand, lut: u8) -> u32 fails { Error } {
+    let a = g.operand(a, false)?
+    let b = g.operand(b, false)?
+    let c = g.operand(c, false)?
+    g.logic3([a, b, c], lut, false)
+}
+
+fn Gen.imnmx(mut g: Gen, a: Operand, b: Operand, signed: bool, select: Guard) -> u32 fails { Error } {
+    let left = g.operand(a, false)?
+    let right = g.operand(b, false)?
+    let l = if signed {
+        g.bitcast(g.int_ty, left)
+    } else {
+        left
+    }
+    let r = if signed {
+        g.bitcast(g.int_ty, right)
+    } else {
+        right
+    }
+    let less = if signed {
+        g.module.result(OP_S_LESS_THAN, g.bool_ty, [l, r])
+    } else {
+        g.module.result(OP_U_LESS_THAN, g.bool_ty, [l, r])
+    }
+    let minimum = g.guard(select)
+    let take_left = g.module.result(OP_LOGICAL_EQUAL, g.bool_ty, [less, minimum])
+    g.module.select(g.uint_ty, take_left, left, right)
+}
+
+fn Gen.mufu(mut g: Gen, op: u8, a: Operand) -> u32 fails { Error } {
+    let value = g.foperand(a)?
+    if op <= 1 {
+        let tau = g.fconst(0x40c9_0fdb)
+        value = g.module.fmul(g.float_ty, value, tau)
+    }
+    value = match op {
+        0 => g.module.ext(g.float_ty, g.glsl, 14, [value])
+        1 => g.module.ext(g.float_ty, g.glsl, 13, [value])
+        2 => g.module.ext(g.float_ty, g.glsl, 29, [value])
+        3 => g.module.ext(g.float_ty, g.glsl, 30, [value])
+        4 => {
+            let one = g.fconst(0x3f80_0000)
+            g.module.result(OP_F_DIV, g.float_ty, [one, value])
+        }
+        5 => g.module.ext(g.float_ty, g.glsl, 32, [value])
+        8 => g.module.ext(g.float_ty, g.glsl, 31, [value])
+        9 => g.module.ext(g.float_ty, g.glsl, 21, [value])
+        _ => {
+            fail .Mode { index: 0, opcode: 0 }
+        }
+    }
+    g.bitcast(g.uint_ty, value)
+}

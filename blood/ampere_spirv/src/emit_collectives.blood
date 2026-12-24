@@ -1,0 +1,169 @@
+namespace ampere_spirv
+
+fn Gen.plop(mut g: Gen, dest: u8, lut: u8, sources: [Guard; 3], guard: Guard) -> () fails { Error } {
+    if dest >= 7 {
+        return
+    }
+    let inputs = [g.guard(sources[0]), g.guard(sources[1]), g.guard(sources[2])]
+    let flag = g.logic3(inputs, lut, true)
+    let flag = if guard.is_always() {
+        flag
+    } else {
+        let old = g.module.load(g.bool_ty, g.preds[dest.to_u64()])
+        let cond = g.guard(guard)
+        g.module.select(g.bool_ty, cond, flag, old)
+    }
+    g.store(g.preds[dest.to_u64()], flag)
+}
+
+fn Gen.prmt(mut g: Gen, dest: u8, a: u8, c: u8, selector: u32, uniform: bool, guard: Guard) -> () fails { Error } {
+    let a = if uniform {
+        g.native_uniform(a.to_u32())
+    } else {
+        g.reg(a)
+    }
+    let c = if uniform {
+        g.native_uniform(c.to_u32())
+    } else {
+        g.reg(c)
+    }
+    let acc = g.zero
+    for lane in 0u32..4 {
+        let select = (selector >> (lane * 4)) & 0xf
+        let source = if (select & 4) == 0 {
+            a
+        } else {
+            c
+        }
+        let position = (select & 3) * 8
+        let amount = g.uconst(position)
+        let shifted = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [source, amount])
+        let byte = if (select & 8) == 0 {
+            let mask = g.uconst(0xff)
+            g.module.result(OP_BITWISE_AND, g.uint_ty, [shifted, mask])
+        } else {
+            let sign_at = g.uconst(7)
+            let sign = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [shifted, sign_at])
+            let bit = g.module.result(OP_BITWISE_AND, g.uint_ty, [sign, g.one])
+            let flag = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [bit, g.zero])
+            let ones = g.uconst(0xff)
+            g.module.select(g.uint_ty, flag, ones, g.zero)
+        }
+        let place = g.uconst(lane * 8)
+        let placed = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [byte, place])
+        acc = g.module.result(OP_BITWISE_OR, g.uint_ty, [acc, placed])
+    }
+    g.write(if uniform {
+        .Ur { index: dest }
+    } else {
+        .Reg { index: dest }
+    }, acc, guard)
+}
+
+fn Gen.warp_match(mut g: Gen, src: u8, pred: u8, guard: Guard) -> () fails { Error } {
+    if pred >= 7 {
+        return
+    }
+    let value = g.reg(src)
+    let scope = g.uconst(3)
+    let same = g.module.result(OP_GROUP_NON_UNIFORM_ALL_EQUAL, g.bool_ty, [scope, value])
+    let old = g.module.load(g.bool_ty, g.preds[pred.to_u64()])
+    let chosen = if guard.is_always() {
+        same
+    } else {
+        let cond = g.guard(guard)
+        g.module.select(g.bool_ty, cond, same, old)
+    }
+    g.store(g.preds[pred.to_u64()], chosen)
+}
+
+fn Gen.transpose(mut g: Gen, dest: u8, src: u8, guard: Guard) -> () fails { Error } {
+    let value = g.reg(src)
+    let lane = g.native_lane()
+    let three = g.uconst(3)
+    let eight = g.uconst(8)
+    let four = g.uconst(4)
+    let low = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, three])
+    let base = g.module.result(OP_I_MUL, g.uint_ty, [low, eight])
+    let high = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [lane, three])
+    let from_ = g.module.result(OP_I_ADD, g.uint_ty, [base, high])
+    let row = g.native_shuffle(value, from_)
+    let other_lane = g.module.result(OP_I_ADD, g.uint_ty, [from_, four])
+    let other = g.native_shuffle(value, other_lane)
+    let low_half = g.uconst(0xffff)
+    let row_low = g.module.result(OP_BITWISE_AND, g.uint_ty, [row, low_half])
+    let sixteen = g.uconst(16)
+    let other_high = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [other, sixteen])
+    let packed = g.module.result(OP_BITWISE_OR, g.uint_ty, [row_low, other_high])
+    g.write(.Reg { index: dest }, packed, guard)
+}
+
+fn Gen.r2p(mut g: Gen, src: u8, mask: u32, byte: u32, guard: Guard) -> () fails { Error } {
+    let value = g.reg(src)
+    let shift = g.uconst(byte * 8)
+    let byte_val = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [value, shift])
+    let cond = g.guard(guard)
+    for bit in 0u32..7 {
+        if (mask & (1u32 << bit)) == 0 {
+            continue
+        }
+        let amount = g.uconst(bit)
+        let shifted = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [byte_val, amount])
+        let isolated = g.module.result(OP_BITWISE_AND, g.uint_ty, [shifted, g.one])
+        let flag = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [isolated, g.zero])
+        let old = g.module.load(g.bool_ty, g.preds[bit.to_u64()])
+        let chosen = if guard.is_always() {
+            flag
+        } else {
+            g.module.select(g.bool_ty, cond, flag, old)
+        }
+        g.store(g.preds[bit.to_u64()], chosen)
+    }
+}
+
+fn Gen.p2r(mut g: Gen, dest: u8, src: u8, mask: u32, byte: u32, uniform: bool, guard: Guard) -> () fails { Error } {
+    let bits = g.zero
+    for bit in 0u32..7 {
+        if (mask & (1u32 << bit)) == 0 {
+            continue
+        }
+        let pointer = if uniform {
+            g.upreds[bit.to_u64()]
+        } else {
+            g.preds[bit.to_u64()]
+        }
+        let flag = g.module.load(g.bool_ty, pointer)
+        let bit_value = g.uconst(1u32 << bit)
+        let one = g.module.select(g.uint_ty, flag, bit_value, g.zero)
+        bits = g.module.result(OP_BITWISE_OR, g.uint_ty, [bits, one])
+    }
+    let base = g.reg(src)
+    let shift = g.uconst(byte * 8)
+    let clear = g.uconst(~(0xffu32 << (byte * 8)))
+    let kept = g.module.result(OP_BITWISE_AND, g.uint_ty, [base, clear])
+    let placed = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [bits, shift])
+    let merged = g.module.result(OP_BITWISE_OR, g.uint_ty, [kept, placed])
+    let target: Dest = if uniform {
+        .Ur { index: dest }
+    } else {
+        .Reg { index: dest }
+    }
+    g.write(target, merged, guard)
+}
+
+fn Gen.vote(mut g: Gen, dest: Dest, pred: Guard, op: u8, guard: Guard) -> () fails { Error } {
+    let flag = g.guard(pred)
+    let scope = g.uconst(3)
+    let value = if op == 2 {
+        let ballot = g.module.result(OP_GROUP_NON_UNIFORM_BALLOT, g.vec4u, [scope, flag])
+        g.module.extract(g.uint_ty, ballot, 0)
+    } else {
+        let bit = if op == 0 {
+            g.module.result(OP_GROUP_NON_UNIFORM_ALL, g.bool_ty, [scope, flag])
+        } else {
+            g.module.result(OP_GROUP_NON_UNIFORM_ANY, g.bool_ty, [scope, flag])
+        }
+        g.module.select(g.uint_ty, bit, g.one, g.zero)
+    }
+    g.write(dest, value, guard)
+}

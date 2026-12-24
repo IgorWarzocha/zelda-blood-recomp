@@ -1,0 +1,206 @@
+namespace ampere_spirv
+
+fn Gen.native_query_lod0(mut g: Gen, word: Word, handle: u32, key: u32, _row: u64) {
+    let table = g.native_root64(ROOT_TIC_META_WORD)
+    let zero = g.native_u64(0)
+    let table_present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [table, zero])
+    let count = g.native_root32(ROOT_IMAGE_POOL_COUNT_WORD)
+    let in_range = g.module.result(OP_U_LESS_THAN, g.bool_ty, [key, count])
+    let present = g.module.result(OP_LOGICAL_AND, g.bool_ty, [table_present, in_range])
+    let entry = g.module.current_block
+    let named = g.module.id()
+    let body = g.module.id()
+    let finish = g.module.id()
+    let joined = g.module.id()
+    g.module.selection_merge(joined)
+    g.module.branch_cond(present, named, joined)
+    g.module.label_id(named)
+    let ty = g.native.uint64
+    let wide = g.native_widen(key)
+    let shift = g.native_u64(4)
+    let byte = g.module.result(OP_SHIFT_LEFT_LOGICAL, ty, [wide, shift])
+    let address = g.native_add(table, byte)
+    let tag = g.native_metadata32(address)
+    let one = g.uconst(1)
+    let bit = g.module.result(OP_BITWISE_AND, g.uint_ty, [tag, one])
+    let matches = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [bit, g.zero])
+    g.module.selection_merge(finish)
+    g.module.branch_cond(matches, body, finish)
+    g.module.label_id(body)
+    let values: Vec<u32> = []
+    for component in 0u32..3 {
+        if (word.bits(72, 4) & (1u32 << component)) == 0 {
+            continue
+        }
+        let byte = g.native_u64(((component + 1) * 4).to_u64())
+        let at = g.native_add(address, byte)
+        values.push(g.native_metadata32(at))
+    }
+    g.native_texture_results(word, values)
+    g.module.branch(finish)
+    g.module.label_id(finish)
+    g.module.branch(joined)
+    g.module.label_id(joined)
+    if g.native_fault_reporting() {
+        let matched = g.module.result(OP_PHI, g.bool_ty, [g.false_id, entry, matches, finish])
+        let fault = g.module.id()
+        let merge = g.module.id()
+        g.module.selection_merge(merge)
+        g.module.branch_cond(matched, merge, fault)
+        g.module.label_id(fault)
+        g.native_image_fault(handle, ACCESS_READ)
+        g.module.branch(merge)
+        g.module.label_id(merge)
+    }
+}
+
+fn Gen.native_coordinate(mut g: Gen, values: [u32]) -> u32 {
+    if values.len() == 1 {
+        values[0]
+    } else {
+        let ty = g.module.type_vector(g.int_ty, values.len().to_u32())
+        g.module.construct(ty, values)
+    }
+}
+
+fn Gen.native_image_query(mut g: Gen, word: Word, image: Declaration, descriptor: u32) -> () fails { Error } {
+    if ((((word.bits(59, 5) != bit(word.opcode() == 0x370) || word.bits(76, 14) != 0) || word.bits(91, 1) != 0) || word.bits(72, 4) == 0) || image.binding.kind != .Sampled) {
+        fail g.native_mode(word)
+    }
+    g.module.capability(CAP_IMAGE_QUERY)
+    let dimensions = (match image.binding.shape {
+        .D1 | .Buffer => 1
+        .D2 | .Cube => 2
+        .D3 => 3
+    }) + bit(image.binding.arrayed)
+    let ty = if dimensions == 1 {
+        g.uint_ty
+    } else {
+        g.module.type_vector(g.uint_ty, dimensions)
+    }
+    let has_level = !image.binding.multisampled && image.binding.shape != .Buffer && image.binding.kind == .Sampled
+    let query = if has_level {
+        let register = word.bits(24, 8) + bit(word.opcode() == 0x370)
+        let level = g.reg(std.num.min(register, 255).to_u8())
+        g.module.result(OP_IMAGE_QUERY_SIZE_LOD, ty, [descriptor, level])
+    } else {
+        g.module.result(OP_IMAGE_QUERY_SIZE, ty, [descriptor])
+    }
+    let values: Vec<u32> = []
+    for component in 0u32..4 {
+        if (word.bits(72, 4) & (1u32 << component)) == 0 {
+            continue
+        }
+        let value = if component < dimensions {
+            if dimensions == 1 {
+                query
+            } else {
+                g.module.extract(g.uint_ty, query, component)
+            }
+        } else if component == 3 && has_level {
+            g.module.result(OP_IMAGE_QUERY_LEVELS, g.uint_ty, [descriptor])
+        } else {
+            g.one
+        }
+        values.push(value)
+    }
+    g.native_texture_results(word, values)
+}
+
+fn Gen.native_surface(mut g: Gen, word: Word, image: Declaration, descriptor: u32) -> () fails { Error } {
+    let store = word.opcode() == 0xb9b
+    let dim = word.bits(61, 3)
+    let one_d_array = dim == 2 && image.binding.shape == .D1 && image.binding.arrayed
+    if (((image.binding.kind != .Storage || (dim == 2 && !one_d_array)) || dim > 5) || image.binding.multisampled) {
+        fail g.native_mode(word)
+    }
+    let dimensions: u32 = if (one_d_array || dim == 3) {
+        2
+    } else if dim >= 4 {
+        3
+    } else {
+        1
+    }
+    let base = word.bits(24, 8)
+    let values: Vec<u32> = []
+    for i in 0..dimensions {
+        let v = g.reg(std.num.min((base + i), 255).to_u8())
+        values.push(g.bitcast(g.int_ty, v))
+    }
+    let coordinate = g.native_coordinate(values)
+    let ty = g.module.type_vector(image.scalar, 4)
+    let mask = word.bits(72, 4)
+    let image_operands = ImageOperands.new()
+    if g.vulkan_memory_model {
+        image_operands.mask |= IMAGE_NON_PRIVATE_TEXEL
+    }
+    if store {
+        let previous = if mask != 15 {
+            Option.Some(g.module.result_with(OP_IMAGE_READ, ty, [descriptor, coordinate], operand_words(image_operands)))
+        } else {
+            Option<u32>.None
+        }
+        let values: Vec<u32> = []
+        let source = word.bits(32, 8)
+        for component in 0u32..4 {
+            let value = if (mask & (1u32 << component)) != 0 {
+                let value = g.reg(std.num.min(source, 255).to_u8())
+                source += 1
+                if image.binding.component == .Uint {
+                    value
+                } else {
+                    g.bitcast(image.scalar, value)
+                }
+            } else {
+                g.module.extract(image.scalar, required(previous), component)
+            }
+            values.push(value)
+        }
+        let value = g.module.construct(ty, values)
+        g.module.void_with(OP_IMAGE_WRITE, [descriptor, coordinate, value], operand_words(image_operands))
+    } else {
+        let result = g.module.result_with(OP_IMAGE_READ, ty, [descriptor, coordinate], operand_words(image_operands))
+        let values = g.native_image_components(word, image, result)
+        let base = word.bits(16, 8)
+        for i in 0..values.len() {
+            let value = values[i]
+            if base + (i.to_u32()) < 255 {
+                g.module.store(g.regs[(base.to_u64()) + i], value)
+            }
+        }
+    }
+}
+
+fn Gen.native_image_components(mut g: Gen, word: Word, image: Declaration, result: u32) -> Vec<u32> {
+    let values: Vec<u32> = []
+    for component in 0u32..4 {
+        if (word.bits(72, 4) & (1u32 << component)) == 0 {
+            continue
+        }
+        let selector = if image.binding.shape == .Buffer {
+            image.binding.texel_swizzle[component.to_u64()]
+        } else {
+            (component.to_u8()) + 2
+        }
+        let value = match selector {
+            0 => g.zero
+            1 => {
+                if image.binding.component == .Float {
+                    g.uconst(0x3f80_0000)
+                } else {
+                    g.one
+                }
+            }
+            _ => {
+                let value = g.module.extract(image.scalar, result, (selector - 2).to_u32())
+                if image.binding.component == .Uint {
+                    value
+                } else {
+                    g.bitcast(g.uint_ty, value)
+                }
+            }
+        }
+        values.push(value)
+    }
+    values
+}

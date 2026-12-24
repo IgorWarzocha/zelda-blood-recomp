@@ -1,0 +1,51 @@
+namespace ampere_spirv
+
+fn Gen.interpolation_mode(g: Gen, slot: AttributeSlot) -> u8 {
+    if slot is .User { location, component } {
+        (g.fragment_interpolation[location.to_u64()] >> (component * 2)) & 3
+    } else {
+        0
+    }
+}
+
+fn Gen.read_indexed_interpolated_attr(mut g: Gen, stage: Stage, address: u32, index: (u8, bool), flat: bool) -> u32 fails { Error } {
+    let (reg, uniform) = index
+    let offset = if uniform {
+        g.native_uniform(reg.to_u32())
+    } else {
+        g.reg(reg)
+    }
+    let base = g.uconst(address)
+    let effective = g.module.result(OP_I_ADD, g.uint_ty, [base, offset])
+    let selected = g.zero
+    if stage == .Fragment {
+        let matched_base = false
+        for location in 0..32u32 {
+            let modes = g.fragment_interpolation[location.to_u64()].to_u32()
+            for component in 0..4u32 {
+                if ((modes >> (component * 2)) & 3) == 0 {
+                    continue
+                }
+                let slot_addr = 0x80 + location * 16 + component * 4
+                if slot_addr < address {
+                    continue
+                }
+                if slot_addr == address {
+                    matched_base = true
+                }
+                let candidate = g.read_interpolated_attr(stage, slot_addr, flat)?
+                let expected = g.uconst(slot_addr)
+                let hit = g.module.result(OP_I_EQUAL, g.bool_ty, [effective, expected])
+                selected = g.module.select(g.uint_ty, hit, candidate, selected)
+            }
+        }
+        if !matched_base {
+            let candidate = g.read_interpolated_attr(stage, address, flat)?
+            let hit = g.module.result(OP_I_EQUAL, g.bool_ty, [effective, base])
+            selected = g.module.select(g.uint_ty, hit, candidate, selected)
+        }
+    } else {
+        selected = g.read_interpolated_attr(stage, address, flat)?
+    }
+    selected
+}

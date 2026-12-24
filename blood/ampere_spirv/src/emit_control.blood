@@ -1,0 +1,253 @@
+namespace ampere_spirv
+
+fn Gen.branch_guard(mut g: Gen, guard: BranchGuard) -> u32 {
+    if guard.execution.is_always() {
+        return g.guard(guard.condition)
+    }
+    let execution = g.guard(guard.execution)
+    if guard.condition.is_always() {
+        return execution
+    }
+    let condition = g.guard(guard.condition)
+    g.module.result(OP_LOGICAL_AND, g.bool_ty, [execution, condition])
+}
+
+fn Gen.term(mut g: Gen, term: Term, exit: u32, cont: u32) -> () fails { Error } {
+    match term {
+        .Exit { guard, condition, fall } => {
+            if guard.is_always() && condition.is_always() {
+                g.native_return()
+            } else {
+                let outer = g.guard(guard)
+                let inner = g.guard(condition)
+                let condition = g.module.result(OP_LOGICAL_AND, g.bool_ty, [outer, inner])
+                let returned = g.module.id()
+                let merge = g.module.id()
+                g.module.selection_merge(merge)
+                g.module.branch_cond(condition, returned, merge)
+                g.module.label_id(returned)
+                g.native_return()
+                g.module.label_id(merge)
+                g.goto(fall, cont, exit)
+            }
+        }
+        .Fall { next } => g.goto(next, cont, exit)
+        .Jump { target, fall, guard } => {
+            if guard.is_always() {
+                g.goto(target, cont, exit)
+            } else {
+                let cond = g.branch_guard(guard)
+                let target = g.uconst(target.to_u32())
+                let fall = g.uconst(fall.to_u32())
+                let chosen = g.module.select(g.uint_ty, cond, target, fall)
+                g.store(g.pc, chosen)
+                g.module.branch(cont)
+            }
+        }
+        .Indirect { reg, uniform, guard, fall } => {
+            let raw = if uniform {
+                g.operand(Operand { val: .Ur { index: reg }, abs: false, neg: false }, false)?
+            } else {
+                g.reg(reg)
+            }
+            let shift = g.uconst(4)
+            let index = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [raw, shift])
+            let condition = g.guard(guard)
+            let fall = g.uconst(fall.to_u32())
+            let index = g.module.select(g.uint_ty, condition, index, fall)
+            g.store(g.pc, index)
+            g.module.branch(cont)
+        }
+        .Kill { guard, fall } => {
+            if guard.is_always() {
+                g.native_fault_flush()
+                g.module.kill()
+            } else {
+                let cond = g.guard(guard)
+                let merge = g.module.id()
+                let killed = g.module.id()
+                g.module.selection_merge(merge)
+                g.module.branch_cond(cond, killed, merge)
+                g.module.label_id(killed)
+                g.native_fault_flush()
+                g.module.kill()
+                g.module.label_id(merge)
+                g.goto(fall, cont, exit)
+            }
+        }
+    }
+}
+
+fn Gen.goto(mut g: Gen, next: u64, cont: u32, exit: u32) {
+    if next == std.u64.MAX {
+        g.module.branch(exit)
+        return
+    }
+    let next = g.uconst(next.to_u32())
+    g.store(g.pc, next)
+    g.module.branch(cont)
+}
+
+fn Gen.inst(mut g: Gen, stage: Stage, inst: Inst) -> () fails { Error } {
+    if inst is .Native { word, guard } {
+        if word.opcode() == 0x3c2 {
+            return g.native_instruction(word, guard)?
+        }
+    }
+    let instruction = inst
+    let (instruction, guard) = instruction.split_guard()
+    if (guard.is_always() || (if g.guard_region is .Some(active) { same_guard(active, guard) } else { false })) {
+        return g.unconditional_inst(stage, instruction)?
+    }
+    if !guard.uniform && branchless_plan(inst) is .Some(plan) {
+        return match plan {
+            .Direct => g.unconditional_inst(stage, inst)?
+            .Masked { regs, preds } => {
+                let condition = g.guard(guard)
+                let old_regs: [Option<u32>; 2] = [Option<u32>.None; 2]
+                let old_preds: [Option<u32>; 2] = [Option<u32>.None; 2]
+                for at in 0..2 {
+                    if regs[at] < 255 {
+                        old_regs[at] = .Some(g.reg(regs[at]))
+                    }
+                }
+                for at in 0..2 {
+                    if preds[at] < 7 {
+                        old_preds[at] = .Some(g.module.load(g.bool_ty, g.preds[preds[at].to_u64()]))
+                    }
+                }
+                g.unconditional_inst(stage, instruction)?
+                for at1 in 0..std.num.min(regs.len(), old_regs.len()) {
+                    let r = regs[at1]
+                    let old = old_regs[at1]
+                    if old is .Some(old) {
+                        let new = g.reg(r)
+                        let chosen = g.module.select(g.uint_ty, condition, new, old)
+                        g.store(g.regs[r.to_u64()], chosen)
+                    }
+                }
+                for at2 in 0..std.num.min(preds.len(), old_preds.len()) {
+                    let p = preds[at2]
+                    let old = old_preds[at2]
+                    if old is .Some(old) {
+                        let var = g.preds[p.to_u64()]
+                        let new = g.module.load(g.bool_ty, var)
+                        let chosen = g.module.select(g.bool_ty, condition, new, old)
+                        g.store(var, chosen)
+                    }
+                }
+            }
+        }
+    }
+    let condition = g.guard(guard)
+    let body = g.module.id()
+    let merge = g.module.id()
+    g.module.selection_merge(merge)
+    g.module.branch_cond(condition, body, merge)
+    g.module.label_id(body)
+    g.unconditional_inst(stage, instruction)?
+    g.module.branch(merge)
+    g.module.label_id(merge)
+}
+
+@derive(Copy, Eq)
+enum Branchless {
+    Direct
+    Masked { regs: [u8; 2], preds: [u8; 2] }
+}
+
+fn pure_operand(operand: Operand) -> bool {
+    (match operand.val {
+        .Reg { .. } | .Ur { .. } | .Imm { .. } => true
+        _ => false
+    })
+}
+
+fn dedup_pred(first: u8, second: u8) -> [u8; 2] {
+    [first, if second == first {
+        7
+    } else {
+        second
+    }]
+}
+
+fn branchless_plan(inst: Inst) -> Option<Branchless> {
+    match inst {
+        .Alu { dest: .Reg { .. }, op, a, b, c, .. } if !(match op {
+            .Redux | .FFmaRtz | .FMulDirected { .. } => true
+            _ => false
+        }) && pure_operand(a) && pure_operand(b) && pure_operand(c) => {
+            .Some(.Direct)
+        }
+        .Sel { dest: .Reg { .. }, a, b, .. } if pure_operand(a) && pure_operand(b) => .Some(.Direct)
+        .ZeroRegs { dest, count, .. } if (dest == 255 || count <= 4) => .Some(.Direct)
+        .Plop { .. } | .Prmt { uniform: false, .. } | .Swz { .. } | .R2p { .. } | .P2r { uniform: false, .. } => .Some(.Direct)
+        .SetPred { dest, second, uniform: false, a, b, .. } if pure_operand(a) && pure_operand(b) => .Some(.Masked { regs: [255, 255], preds: dedup_pred(dest, second) })
+        .Native { word, .. } => native_branchless_plan(word)
+        _ => .None
+    }
+}
+
+fn native_branchless_plan(word: Word) -> Option<Branchless> {
+    let op = word.opcode()
+    match op {
+        0x210 | 0x810 | 0xc10 => .Some(.Masked { regs: [word.bits(16, 8).to_u8(), 255], preds: dedup_pred(word.bits(81, 3).to_u8(), word.bits(84, 3).to_u8()) })
+        0x212 | 0x812 | 0xc12 | 0x211 | 0x811 | 0xc11 => .Some(.Masked { regs: [word.bits(16, 8).to_u8(), 255], preds: [word.bits(81, 3).to_u8(), 7] })
+        0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x225 | 0x825 | 0x227 | 0x827 | 0xa27 => {
+            if (!(if decode_source(word, 1, false) is .Some(v) { pure_operand(v) } else { false }) || !(if decode_source(word, 2, false) is .Some(v) { pure_operand(v) } else { false })) {
+                return .None
+            }
+            let wide = (match op {
+                0x225 | 0x825 => true
+                _ => false
+            })
+            let high = (match op {
+                0x227 | 0x827 | 0xa27 => true
+                _ => false
+            })
+            let rd = word.bits(16, 8).to_u8()
+            if wide {
+                if (rd % 2 != 0 || rd >= 254) {
+                    return .None
+                }
+                .Some(.Masked { regs: [rd, rd + 1], preds: [word.bits(81, 3).to_u8(), 7] })
+            } else if high {
+                .Some(.Masked { regs: [rd, 255], preds: [word.bits(81, 3).to_u8(), 7] })
+            } else {
+                .Some(.Masked { regs: [rd, 255], preds: [word.bits(81, 3).to_u8(), 7] })
+            }
+        }
+        0x209 | 0x809 | 0xc09 => {
+            if (!(if decode_source(word, 0, true) is .Some(v) { pure_operand(v) } else { false }) || !(if decode_source(word, 1, true) is .Some(v) { pure_operand(v) } else { false })) {
+                return .None
+            }
+            .Some(.Masked { regs: [word.bits(16, 8).to_u8(), 255], preds: [7, 7] })
+        }
+        0x219 | 0x419 | 0x819 | 0xc19 => {
+            if (!(if decode_source(word, 1, false) is .Some(v) { pure_operand(v) } else { false }) || !(if decode_source(word, 2, false) is .Some(v) { pure_operand(v) } else { false })) {
+                return .None
+            }
+            .Some(.Masked { regs: [word.bits(16, 8).to_u8(), 255], preds: [7, 7] })
+        }
+        0x81c => .Some(.Masked { regs: [255, 255], preds: dedup_pred(word.bits(81, 3).to_u8(), word.bits(84, 3).to_u8()) })
+        0x230 | 0x430 => {
+            let which = if op == 0x230 {
+                1
+            } else {
+                2
+            }
+            (if ((if decode_half_source(word, 0) is .Some(s) { pure_operand(s.value) } else { false }) && (if decode_half_source(word, which) is .Some(s) { pure_operand(s.value) } else { false })) { Option.Some(.Direct) } else { Option<Branchless>.None })
+        }
+        0x231 | 0x431 | 0x831 => (if ((if decode_half_source(word, 0) is .Some(s) { pure_operand(s.value) } else { false }) && (if decode_half_source(word, 1) is .Some(s) { pure_operand(s.value) } else { false }) && (if decode_half_source(word, 2) is .Some(s) { pure_operand(s.value) } else { false })) { Option.Some(.Direct) } else { Option<Branchless>.None })
+        0x232 | 0x832 | 0x240 | 0x840 => (if ((if decode_half_source(word, 0) is .Some(s) { pure_operand(s.value) } else { false }) && (if decode_half_source(word, 1) is .Some(s) { pure_operand(s.value) } else { false })) { Option.Some(.Direct) } else { Option<Branchless>.None })
+        0x234 | 0x434 => {
+            let ok = (if decode_half_source(word, 0) is .Some(s) { pure_operand(s.value) } else { false }) && (op == 0x434 || (if decode_half_source(word, 1) is .Some(s) { pure_operand(s.value) } else { false }))
+            (if ok { Option.Some(.Masked { regs: [255, 255], preds: dedup_pred(word.bits(81, 3).to_u8(), word.bits(84, 3).to_u8()) }) } else { Option<Branchless>.None })
+        }
+        _ => .None
+    }
+}
+
+fn branchless_pair_eligible(inst: Inst) -> bool {
+    !(inst is .Alu { op: .Mufu { .. }, .. }) && branchless_plan(inst).is_some()
+}

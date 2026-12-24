@@ -1,0 +1,44 @@
+namespace ampere_spirv
+
+struct Readers {
+    word: u32
+    pair: u32
+    readonly: std.BTreeMap<u32, u32>
+}
+
+fn Readers.declare(mut module: Module, uint: u32, uint64: u32) -> Readers {
+    let word = module.type_readonly_physical_block(uint)
+    let pair = module.type_readonly_physical_block(uint64)
+    let readonly: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    readonly.insert(uint, word)
+    readonly.insert(uint64, pair)
+    Readers { word, pair, readonly }
+}
+
+fn Gen.native_metadata32(mut g: Gen, address: u32) -> u32 {
+    let n = g.native
+    let block = g.module.result(OP_CONVERT_U_TO_PTR, n.metadata.word, [address])
+    let pointer = g.module.access_chain(n.ptr32, block, [g.zero])
+    g.module.load_aligned(g.uint_ty, pointer, 4)
+}
+
+fn Gen.native_metadata64(mut g: Gen, address: u32) -> u32 {
+    let n = g.native
+    let block = g.module.result(OP_CONVERT_U_TO_PTR, n.metadata.pair, [address])
+    let pointer = g.module.access_chain(n.ptr64, block, [g.zero])
+    g.module.load_aligned(n.uint64, pointer, 8)
+}
+
+/// The caller proves private, immutable bytes for this invocation.
+fn Gen.native_readonly_data(mut g: Gen, ty: u32, address: u32, alignment: u32) -> u32 {
+    let block = g.native.metadata.readonly.get_cloned(ty)
+    let block = (if block is .Some(found) { found } else { {
+        let block = g.module.type_readonly_physical_block(ty)
+        g.native.metadata.readonly.insert(ty, block)
+        block
+    } })
+    let base = g.module.result(OP_CONVERT_U_TO_PTR, block, [address])
+    let pointer = g.module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, ty)
+    let pointer = g.module.access_chain(pointer, base, [g.zero])
+    g.module.load_aligned(ty, pointer, alignment)
+}

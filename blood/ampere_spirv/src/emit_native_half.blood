@@ -1,0 +1,305 @@
+namespace ampere_spirv
+
+fn Gen.native_half_add(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    if (((word.bits(76, 1) != 0 || word.bits(79, 2) != 0) || word.bits(81, 10) != 0) || word.bits(91, 1) != 0) {
+        fail g.native_mode(word)
+    }
+    let a = (if decode_half_source(word, 0) is .Some(found) { found } else { fail g.native_mode(word) })
+    let which = if word.opcode() == 0x230 {
+        1
+    } else {
+        2
+    }
+    let b = (if decode_half_source(word, which) is .Some(found) { found } else { fail g.native_mode(word) })
+    let destination: Dest = .Reg { index: word.bits(16, 8).to_u8() }
+    if word.bits(78, 1) != 0 {
+        if (((((!(a.value.val is .Reg { index: 255 }) || !a.negate) || a.absolute) || a.swizzle != 0) || b.swizzle < 2) || word.bits(77, 1) != 0) {
+            fail g.native_mode(word)
+        }
+        let packed = g.operand(b.value, false)?
+        let scalar = g.native_half_lane(packed, b.swizzle, 0, b.absolute, b.negate)
+        let value = g.bitcast(g.uint_ty, scalar)
+        g.write(destination, value, guard)
+        return
+    }
+    let left = g.operand(a.value, false)?
+    let right = g.operand(b.value, false)?
+    if g.native_packed_half(.Add, [(a, left), (b, right)], word.bits(77, 1) != 0) is .Some(value) {
+        g.write(destination, value, guard)
+        return
+    }
+    let values: Vec<u32> = []
+    for lane in 0..2 {
+        let left = g.native_half_lane(left, a.swizzle, lane, a.absolute, a.negate)
+        let right = g.native_half_lane(right, b.swizzle, lane, b.absolute, b.negate)
+        let value = g.module.result(OP_F_ADD, g.float_ty, [left, right])
+        if word.bits(77, 1) != 0 {
+            value = g.native_half_saturate(value)
+        }
+        values.push(value)
+    }
+    let pair = g.module.construct(g.vec2, values)
+    let value = g.module.ext(g.uint_ty, g.glsl, 58, [pair])
+    g.write(destination, value, guard)
+}
+
+fn Gen.native_half_fma(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    let relu = word.bits(79, 1) != 0
+    if ((((((word.bits(76, 1) != 0 || word.bits(78, 1) != 0) || word.bits(80, 1) != 0) || word.bits(85, 1) != 0) || word.bits(91, 1) != 0) || (relu && word.bits(77, 1) != 0)) || (!relu && word.bits(87, 4) != 0)) {
+        fail g.native_mode(word)
+    }
+    let a = (if decode_half_source(word, 0) is .Some(found) { found } else { fail g.native_mode(word) })
+    let b = (if decode_half_source(word, 1) is .Some(found) { found } else { fail g.native_mode(word) })
+    let c = (if decode_half_source(word, 2) is .Some(found) { found } else { fail g.native_mode(word) })
+    let a_bits = g.operand(a.value, false)?
+    let b_bits = g.operand(b.value, false)?
+    let c_bits = g.operand(c.value, false)?
+    if word.bits(86, 1) != 0 {
+        if (b.swizzle != 0 || b.absolute) {
+            fail g.native_mode(word)
+        }
+        let shift = g.uconst(16)
+        let low = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [b_bits, shift])
+        let high = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [b_bits, shift])
+        let swapped = g.module.result(OP_BITWISE_OR, g.uint_ty, [low, high])
+        let sign = g.uconst(0x8000)
+        b_bits = g.module.result(OP_BITWISE_XOR, g.uint_ty, [swapped, sign])
+    }
+    let packed = if g.native_packed_half(.Fma, [(a, a_bits), (b, b_bits), (c, c_bits)], word.bits(77, 1) != 0) is .Some(value) {
+        value
+    } else {
+        let values: Vec<u32> = []
+        for lane in 0..2 {
+            let a = g.native_half_lane(a_bits, a.swizzle, lane, a.absolute, a.negate)
+            let b = g.native_half_lane(b_bits, b.swizzle, lane, b.absolute, b.negate)
+            let c = g.native_half_lane(c_bits, c.swizzle, lane, c.absolute, c.negate)
+            let value = g.module.ext(g.float_ty, g.glsl, 50, [a, b, c])
+            if word.bits(77, 1) != 0 {
+                value = g.native_half_saturate(value)
+            }
+            values.push(value)
+        }
+        let pair = g.module.construct(g.vec2, values)
+        g.module.ext(g.uint_ty, g.glsl, 58, [pair])
+    }
+    let value = if relu {
+        let enabled = g.guard(Guard { slot: word.bits(87, 3).to_u8(), negate: word.bits(90, 1) != 0, uniform: false })
+        let clipped = g.native_half_relu(packed)
+        g.module.select(g.uint_ty, enabled, clipped, packed)
+    } else {
+        packed
+    }
+    g.write(.Reg { index: word.bits(16, 8).to_u8() }, value, guard)
+}
+
+fn Gen.native_half_saturate(mut g: Gen, value: u32) -> u32 {
+    let zero = g.fconst(0)
+    let one = g.fconst(0x3f80_0000)
+    let value = g.module.ext(g.float_ty, g.glsl, 80, [value, zero])
+    g.module.ext(g.float_ty, g.glsl, 79, [value, one])
+}
+
+fn Gen.native_half_relu(mut g: Gen, packed: u32) -> u32 {
+    let mask = g.uconst(0xffff)
+    let magnitude_mask = g.uconst(0x7fff)
+    let infinity = g.uconst(0x7c00)
+    let sign = g.uconst(0x8000)
+    let result = g.zero
+    for lane in 0u32..2 {
+        let shift = g.uconst(lane * 16)
+        let bits = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [packed, shift])
+        let bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, mask])
+        let magnitude = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, magnitude_mask])
+        let nan = g.module.result(OP_U_GREATER_THAN, g.bool_ty, [magnitude, infinity])
+        let negative = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign])
+        let negative = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [negative, g.zero])
+        let clipped = g.module.select(g.uint_ty, negative, g.zero, bits)
+        let clipped = g.module.select(g.uint_ty, nan, magnitude_mask, clipped)
+        let clipped = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [clipped, shift])
+        result = g.module.result(OP_BITWISE_OR, g.uint_ty, [result, clipped])
+    }
+    result
+}
+
+fn Gen.native_half_lane(mut g: Gen, packed: u32, swizzle: u32, lane: u64, absolute: bool, negate: bool) -> u32 {
+    let value = if swizzle == 1 {
+        g.bitcast(g.float_ty, packed)
+    } else {
+        let pair = g.unpack(packed)
+        if (swizzle == 3 || (swizzle == 0 && lane == 1)) {
+            pair.1
+        } else {
+            pair.0
+        }
+    }
+    if absolute {
+        value = g.module.ext(g.float_ty, g.glsl, 4, [value])
+    }
+    if negate {
+        value = g.module.fneg(g.float_ty, value)
+    }
+    value
+}
+
+fn Gen.native_half_minmax(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    if (word.bits(76, 11) != 0 || word.bits(91, 1) != 0) {
+        fail g.native_mode(word)
+    }
+    let a = (if decode_half_source(word, 0) is .Some(found) { found } else { fail g.native_mode(word) })
+    let b = (if decode_half_source(word, 1) is .Some(found) { found } else { fail g.native_mode(word) })
+    let left = g.operand(a.value, false)?
+    let right = g.operand(b.value, false)?
+    let condition = g.guard(Guard { slot: word.bits(87, 3).to_u8(), negate: word.bits(90, 1) != 0, uniform: false })
+    let output: Vec<u32> = []
+    for lane in 0..2 {
+        let left = g.native_half_lane(left, a.swizzle, lane, a.absolute, a.negate)
+        let right = g.native_half_lane(right, b.swizzle, lane, b.absolute, b.negate)
+        let min = g.module.ext(g.float_ty, g.glsl, 79, [left, right])
+        let max = g.module.ext(g.float_ty, g.glsl, 80, [left, right])
+        output.push(g.module.select(g.float_ty, condition, min, max))
+    }
+    let pair = g.module.construct(g.vec2, output)
+    let packed = g.module.ext(g.uint_ty, g.glsl, 58, [pair])
+    g.write(.Reg { index: word.bits(16, 8).to_u8() }, packed, guard)
+}
+
+/// Packed-half predicate compare. `0x234` is a register, `0x434` an immediate
+/// pair, and `0x634` a constant buffer with the register form's B swizzle.
+fn Gen.native_half_setp(mut g: Gen, word: Word) -> () fails { Error } {
+    let opcode = word.opcode()
+    let combine = word.bits(69, 2)
+    if (combine > 2 || word.bits(91, 1) != 0) {
+        fail g.native_mode(word)
+    }
+    if opcode != 0x434 && word.bits(64, 5) != 0 {
+        fail g.native_mode(word)
+    }
+    if opcode == 0x234 && (word.word(1) & 0x0fff_ff00) != 0 {
+        fail g.native_mode(word)
+    }
+    let a = (if decode_half_source(word, 0) is .Some(found) { found } else { fail g.native_mode(word) })
+    let b = if opcode == 0x434 {
+        HalfSource { value: Operand { val: .Imm { bits: word.word(1) }, abs: false, neg: false }, swizzle: 0, absolute: false, negate: false }
+    } else if opcode == 0x634 {
+        HalfSource { value: Operand { val: (if cbuf_operand(word) is .Some(found) { found } else { fail g.native_mode(word) }), abs: false, neg: false }, swizzle: word.bits(60, 2), absolute: word.bits(62, 1) != 0, negate: word.bits(63, 1) != 0 }
+    } else {
+        (if decode_half_source(word, 1) is .Some(found) { found } else { fail g.native_mode(word) })
+    }
+    let left_bits = g.operand(a.value, false)?
+    let right_bits = g.operand(b.value, false)?
+    let ftz = word.bits(80, 1) != 0
+    let code = word.bits(76, 4)
+    let lanes = [g.false_id; 2]
+    for lane in 0..2 {
+        let left = g.half_setp_lane(left_bits, a, lane, ftz)
+        let right = g.half_setp_lane(right_bits, b, lane, ftz)
+        lanes[lane] = g.float_comparison_values(code, left, right)
+    }
+    let (first, second) = if word.bits(71, 1) != 0 {
+        let both = g.module.result(OP_LOGICAL_AND, g.bool_ty, [lanes[0], lanes[1]])
+        let complement = g.module.result(OP_LOGICAL_NOT, g.bool_ty, [both])
+        (both, complement)
+    } else {
+        (lanes[0], lanes[1])
+    }
+    let input = g.guard(Guard { slot: word.bits(87, 3).to_u8(), negate: word.bits(90, 1) != 0, uniform: false })
+    for item in [(word.bits(81, 3), first), (word.bits(84, 3), second)] {
+        let (target, bit) = item
+        if target == 7 {
+            continue
+        }
+        let value = g.combine_float_predicate(combine, bit, input)
+        g.store(g.preds[target.to_u64()], value)
+    }
+}
+
+fn Gen.half_setp_lane(mut g: Gen, packed: u32, source: HalfSource, lane: u64, ftz: bool) -> u32 {
+    let value = g.native_half_lane(packed, source.swizzle, lane, source.absolute, source.negate)
+    if !ftz {
+        return value
+    }
+    g.native_half_flush(value, source.swizzle == 1)
+}
+
+fn Gen.native_half_flush(mut g: Gen, value: u32, scalar_f32: bool) -> u32 {
+    if scalar_f32 {
+        if g.uses_declared_flush() {
+            return value
+        }
+        return g.flush_f32(value)
+    }
+    let limit = g.fconst(0x3880_0000)
+    let magnitude = g.module.ext(g.float_ty, g.glsl, 4, [value])
+    let tiny = g.module.result(OP_F_ORD_LESS_THAN, g.bool_ty, [magnitude, limit])
+    let bits = g.bitcast(g.uint_ty, value)
+    let sign = g.uconst(0x8000_0000)
+    let signed_zero = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign])
+    let signed_zero = g.bitcast(g.float_ty, signed_zero)
+    g.module.select(g.float_ty, tiny, signed_zero, value)
+}
+
+fn Gen.native_half_mul(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    if ((word.bits(78, 2) != 0 || word.bits(81, 10) != 0) || word.bits(91, 1) != 0) {
+        fail g.native_mode(word)
+    }
+    let a = (if decode_half_source(word, 0) is .Some(found) { found } else { fail g.native_mode(word) })
+    let b = (if decode_half_source(word, 1) is .Some(found) { found } else { fail g.native_mode(word) })
+    let scalar_f32 = a.swizzle == 1 || b.swizzle == 1
+    let fmz = word.bits(76, 1) != 0
+    let flush = fmz || word.bits(80, 1) != 0
+    let a_bits = g.operand(a.value, false)?
+    let b_bits = g.operand(b.value, false)?
+    if !flush && g.native_packed_half(.Multiply, [(a, a_bits), (b, b_bits)], word.bits(77, 1) != 0) is .Some(value) {
+        g.write(.Reg { index: word.bits(16, 8).to_u8() }, value, guard)
+        return
+    }
+    let values = Vec.with_capacity(2)
+    for lane in 0..2 {
+        let a = g.native_half_lane(a_bits, a.swizzle, lane, a.absolute, a.negate)
+        let b = g.native_half_lane(b_bits, b.swizzle, lane, b.absolute, b.negate)
+        if flush {
+            a = g.native_half_flush(a, scalar_f32)
+            b = g.native_half_flush(b, scalar_f32)
+        }
+        let value = g.module.result(OP_F_MUL, g.float_ty, [a, b])
+        if flush && scalar_f32 {
+            value = g.native_half_flush(value, true)
+        }
+        if fmz {
+            let zero = g.fconst(0)
+            let a_zero = g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [a, zero])
+            let b_zero = g.module.result(OP_F_ORD_EQUAL, g.bool_ty, [b, zero])
+            let any_zero = g.module.result(OP_LOGICAL_OR, g.bool_ty, [a_zero, b_zero])
+            value = g.module.select(g.float_ty, any_zero, zero, value)
+        }
+        if word.bits(77, 1) != 0 {
+            value = g.native_half_saturate(value)
+        }
+        values.push(value)
+    }
+    let pair = g.module.construct(g.vec2, values)
+    let value = g.module.ext(g.uint_ty, g.glsl, 58, [pair])
+    if flush && !scalar_f32 {
+        value = g.native_half_flush_product(value)
+    }
+    g.write(.Reg { index: word.bits(16, 8).to_u8() }, value, guard)
+}
+
+fn Gen.native_half_flush_product(mut g: Gen, packed: u32) -> u32 {
+    let exponent_mask = g.uconst(0x7c00)
+    let sign_mask = g.uconst(0x8000)
+    let lane_mask = g.uconst(0xffff)
+    let result = g.zero
+    for lane in 0u32..2 {
+        let shift = g.uconst(lane * 16)
+        let bits = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [packed, shift])
+        let bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, lane_mask])
+        let exponent = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, exponent_mask])
+        let denormal = g.module.result(OP_I_EQUAL, g.bool_ty, [exponent, g.zero])
+        let signed_zero = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign_mask])
+        let bits = g.module.select(g.uint_ty, denormal, signed_zero, bits)
+        let bits = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [bits, shift])
+        result = g.module.result(OP_BITWISE_OR, g.uint_ty, [result, bits])
+    }
+    result
+}

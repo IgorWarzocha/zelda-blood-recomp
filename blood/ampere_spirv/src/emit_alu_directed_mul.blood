@@ -1,0 +1,46 @@
+namespace ampere_spirv
+
+fn Gen.float_operand_bits(mut g: Gen, operand: Operand) -> u32 fails { Error } {
+    match operand.val {
+        .Imm { bits } => {
+            let bits = bits
+            if operand.abs {
+                bits &= 0x7fff_ffff
+            }
+            if operand.neg {
+                bits ^= 0x8000_0000
+            }
+            return g.uconst(bits)
+        }
+        .Reg { index: 255 } => {
+            return if operand.neg {
+                g.uconst(0x8000_0000)
+            } else {
+                g.zero
+            }
+        }
+        .Ur { index: reg } if reg >= 63 => {
+            return if operand.neg {
+                g.uconst(0x8000_0000)
+            } else {
+                g.zero
+            }
+        }
+        _ => {}
+    }
+    let bits = g.operand({
+        let held = operand
+        held.abs = false
+        held.neg = false
+        held
+    }, false)?
+    if operand.abs {
+        let abs_mask = g.uconst(0x7fff_ffff)
+        bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, abs_mask])
+    }
+    if operand.neg {
+        let sign_mask = g.uconst(0x8000_0000)
+        bits = g.module.result(OP_BITWISE_XOR, g.uint_ty, [bits, sign_mask])
+    }
+    bits
+}

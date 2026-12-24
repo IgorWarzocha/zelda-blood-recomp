@@ -385,31 +385,38 @@ pub fn ImageBinding.typed_storage_format(b: ImageBinding) -> Option<u32> {
     if b.kind != .Storage {
         return .None
     }
-    // SPIR-V ImageFormat codes: R32ui=33, R32i=24, Rgba8=4, Rgb10A2=8, R11fG11fB10f=11, Rg16ui=34
     if b.format == 98 {
-        return .Some(33)
+        return .Some(FORMAT_R32UI)
     }
     if b.format == 99 {
-        return .Some(24)
+        return .Some(FORMAT_R32I)
     }
     if b.shape == .D2 && b.count == 1 && !b.arrayed && !b.multisampled && !b.depth
         && b.texel_swizzle[0] == 2 && b.texel_swizzle[1] == 3
         && b.texel_swizzle[2] == 4 && b.texel_swizzle[3] == 5
     {
         if b.access == ACCESS_WRITE && b.component == .Float && b.format == 37 {
-            return .Some(4)
+            return .Some(FORMAT_RGBA8)
         }
         if b.access == ACCESS_WRITE && b.component == .Float && b.format == 64 {
-            return .Some(8)
+            return .Some(FORMAT_RGB10A2)
         }
         if b.access == ACCESS_WRITE && b.component == .Float && b.format == 122 {
-            return .Some(11)
+            return .Some(FORMAT_R11F_G11F_B10F)
         }
         if b.access == ACCESS_WRITE && b.component == .Uint && b.format == 81 {
-            return .Some(34)
+            return .Some(FORMAT_RG16UI)
         }
     }
     .None
+}
+
+/// Whether the declared format needs the extended storage formats capability.
+pub fn ImageBinding.requires_extended_storage_formats(b: ImageBinding) -> bool {
+    let .Some(format) = b.typed_storage_format() else {
+        return false
+    }
+    format == FORMAT_RGB10A2 || format == FORMAT_R11F_G11F_B10F || format == FORMAT_RG16UI
 }
 
 pub fn ImageBinding.formatless_storage_access(b: ImageBinding) -> u32 {

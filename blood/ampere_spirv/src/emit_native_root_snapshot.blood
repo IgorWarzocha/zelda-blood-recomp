@@ -1,0 +1,127 @@
+namespace ampere_spirv
+
+struct Snapshot {
+    words32: std.BTreeMap<u32, u32>
+    words64: std.BTreeMap<u32, u32>
+    banks: [Option<(u32, u32)>; 18]
+}
+
+fn Snapshot.empty() -> Snapshot {
+    Snapshot { words32: std.BTreeMap.new(), words64: std.BTreeMap.new(), banks: [Option<(u32, u32)>.None; 18] }
+}
+
+/// Resets first: cached ids must dominate their uses in the current function.
+fn Gen.native_root_snapshot_open(mut g: Gen, used_banks: u32) {
+    g.native.root_snapshot = Snapshot.empty()
+    let (global_access, has_images, fragment_alpha, alpha_test, fault_reporting) = {
+        let n = g.native
+        (n.global_access, !n.images.is_empty() || !n.samplers.is_empty(), n.fragment_alpha, n.alpha_test, n.fault_reporting)
+    }
+    let snapshot = Snapshot.empty()
+    if global_access {
+        snapshot.words32.insert(1, g.native_root32(1))
+        snapshot.words64.insert(ROOT_MEMORY_WORD, g.native_root64(ROOT_MEMORY_WORD))
+    }
+    if has_images {
+        snapshot.words32.insert(2, g.native_root32(2))
+        snapshot.words64.insert(ROOT_IMAGES_WORD, g.native_root64(ROOT_IMAGES_WORD))
+        snapshot.words32.insert(ROOT_IMAGE_POOL_WORD, g.native_root32(ROOT_IMAGE_POOL_WORD))
+        snapshot.words32.insert(ROOT_IMAGE_POOL_COUNT_WORD, g.native_root32(ROOT_IMAGE_POOL_COUNT_WORD))
+        snapshot.words32.insert(ROOT_SAMPLER_POOL_WORD, g.native_root32(ROOT_SAMPLER_POOL_WORD))
+        snapshot.words32.insert(ROOT_SAMPLER_POOL_COUNT_WORD, g.native_root32(ROOT_SAMPLER_POOL_COUNT_WORD))
+        snapshot.words64.insert(ROOT_TIC_META_WORD, g.native_root64(ROOT_TIC_META_WORD))
+        snapshot.words64.insert(ROOT_TSC_POLICY_WORD, g.native_root64(ROOT_TSC_POLICY_WORD))
+    }
+    if g.stage == .Fragment && alpha_test {
+        snapshot.words32.insert(3, g.native_root32(3))
+        if fragment_alpha {
+            snapshot.words32.insert(ROOT_FAULT_WORD + 2, g.native_root32(ROOT_FAULT_WORD + 2))
+        }
+    }
+    if (match g.stage {
+        .Mesh | .Task => true
+        _ => false
+    }) {
+        snapshot.words32.insert(ROOT_FAULT_WORD + 3, g.native_root32(ROOT_FAULT_WORD + 3))
+    }
+    if fault_reporting {
+        snapshot.words64.insert(ROOT_FAULT_WORD, g.native_root64(ROOT_FAULT_WORD))
+    }
+    for bank in 0..(CBUF_COUNT.to_u32()) {
+        if (used_banks & (1 << bank)) == 0 {
+            continue
+        }
+        let word = ROOT_CBUF_WORD + bank * 4
+        let physical = g.native_root64(word)
+        let raw = g.native_root32(word + 2)
+        let bytes = g.native_cbuf_effective_extent(physical, raw)
+        snapshot.banks[bank.to_u64()] = .Some((physical, bytes))
+    }
+    g.native.root_snapshot = snapshot
+}
+
+fn Gen.native_root32(mut g: Gen, word: u32) -> u32 {
+    if g.native.root_snapshot.words32.get_cloned(word) is .Some(value) {
+        return value
+    }
+    let offset = g.native_u64(word.to_u64() * 4)
+    let address = g.native_add(g.native.root, offset)
+    let raw = g.native_metadata32(address)
+    g.native_specialize_root32(word, raw)
+}
+
+fn Gen.native_root64(mut g: Gen, word: u32) -> u32 {
+    if g.native.root_snapshot.words64.get_cloned(word) is .Some(value) {
+        return value
+    }
+    let offset = g.native_u64(word.to_u64() * 4)
+    let address = g.native_add(g.native.root, offset)
+    g.native_metadata64(address)
+}
+
+fn Gen.native_cbuf_descriptor(mut g: Gen, bank: u32) -> (u32, u32) {
+    let static_bank = (if g.uint_literal(bank) is .Some(bank) && bank < (CBUF_COUNT.to_u32()) { Option.Some(bank) } else { Option<u32>.None })
+    if static_bank is .Some(bank) {
+        if g.native.root_snapshot.banks[bank.to_u64()] is .Some(snapshot) {
+            return snapshot
+        }
+        let word = ROOT_CBUF_WORD + bank * 4
+        let physical = g.native_root64(word)
+        let raw = g.native_root32(word + 2)
+        return (physical, g.native_cbuf_effective_extent(physical, raw))
+    }
+    let stride = g.uconst(16)
+    let offset = g.module.result(OP_I_MUL, g.uint_ty, [bank, stride])
+    let header = g.uconst(ROOT_CBUF_WORD * 4)
+    let offset = g.module.result(OP_I_ADD, g.uint_ty, [offset, header])
+    let offset = g.native_widen(offset)
+    let entry = g.native_add(g.native.root, offset)
+    let physical = g.native_metadata64(entry)
+    let eight = g.native_u64(8)
+    let size_at = g.native_add(entry, eight)
+    let raw = g.native_metadata32(size_at)
+    (physical, g.native_cbuf_effective_extent(physical, raw))
+}
+
+fn Gen.native_cbuf_effective_extent(mut g: Gen, physical: u32, bytes: u32) -> u32 {
+    let zero = g.native_u64(0)
+    let present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [physical, zero])
+    g.module.select(g.uint_ty, present, bytes, g.zero)
+}
+
+fn Gen.native_specialize_root32(mut g: Gen, word: u32, raw: u32) -> u32 {
+    let specialized = for candidate in STATE_SPECIALIZATION_WORDS {
+        if candidate == word {
+            break true
+        }
+    } else {
+        false
+    }
+    if !specialized {
+        return raw
+    }
+    let enabled = g.module.spec_constant(g.uint_ty, 0, STATE_SPECIALIZATION_ENABLE)
+    let value = g.module.spec_constant(g.uint_ty, 0, STATE_SPECIALIZATION_BASE + word)
+    let enabled = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [enabled, g.zero])
+    g.module.select(g.uint_ty, enabled, value, raw)
+}

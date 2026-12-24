@@ -1,0 +1,54 @@
+namespace ampere_spirv
+
+struct Gen {
+    module: Module
+    glsl: u32
+    uint_ty: u32
+    int_ty: u32
+    float_ty: u32
+    bool_ty: u32
+    vec2: u32
+    vec2u: u32
+    vec3f: u32
+    vec3u: u32
+    vec4: u32
+    vec4u: u32
+    pair_ty: u32
+    void_ty: u32
+    function_ty: u32
+    fn_uint: u32
+    fn_bool: u32
+    sb_uint: u32
+    true_id: u32
+    false_id: u32
+    regs: Vec<u32>
+    preds: Vec<u32>
+    upreds: Vec<u32>
+    urs: Vec<u32>
+    pc: u32
+    inputs: std.BTreeMap<AttributeSlot, u32>
+    input_types: std.BTreeMap<AttributeSlot, u32>
+    outputs: std.BTreeMap<AttributeSlot, u32>
+    builtins: std.BTreeMap<u32, u32>
+    position: Option<u32>
+    varying_defaults: Vec<(u32, u8)>
+    stage: Stage
+    fragment_interpolation: [u8; 32]
+    out_float: u32
+    in_float: u32
+    zero: u32
+    one: u32
+    index0: u32
+    native: NativeState
+    fma_rtz_helper: Option<(u32, u32)>
+    shared_load_barrier: BarrierSites
+    shared_branch_barrier: BarrierSites
+    guard_region: Option<Guard>
+    fragment_uniform_entry: bool
+    vulkan_memory_model: bool
+    return_epilogue: Option<u32>
+    loop_depth: u64
+    /// Instructions some branch targets.
+    branch_entries: Vec<bool>
+}
+

@@ -1,0 +1,325 @@
+namespace ampere_spirv
+
+/// Declare function-scope first-fault latch variables at entry (before any
+/// `OpStore`) when `fault_reporting` is enabled and `fault_capture` is off.
+fn Gen.native_fault_latch_declare(mut g: Gen) {
+    if (!g.native.fault_reporting || g.native.fault_capture.is_some()) {
+        return
+    }
+    let ty64 = g.native.uint64
+    let fn_u64 = g.module.type_pointer(STORAGE_FUNCTION, ty64)
+    let latch = Latch { hit: g.module.fn_var(g.fn_bool), guest: g.module.fn_var(fn_u64), meta: g.module.fn_var(fn_u64) }
+    g.native.fault_report = .Some(Reporter { function: .None, latch: .Some(latch) })
+}
+
+/// Initialize function-scope first-fault latch variables at function entry.
+fn Gen.native_fault_latch_init(mut g: Gen) {
+    let .Some(latch) = g.native_fault_latch() else {
+        return
+    }
+    let zero64 = g.native_u64(0)
+    g.module.store(latch.hit, g.false_id)
+    g.module.store(latch.guest, zero64)
+    g.module.store(latch.meta, zero64)
+}
+
+fn Gen.native_fault_latch(g: Gen) -> Option<Latch> {
+    (if (g.native.fault_report) is .Some(r) { r.latch } else { .None })
+}
+
+/// Branchless first-fault latch inside an already-cold fault block.
+/// Avoids emitting a nested `OpBranchConditional` (`s_and_saveexec_b32` +
+/// two basic blocks) at every fault site while keeping all latch updates
+/// off the non-faulting hot path.
+fn Gen.native_fault_latch_into(mut g: Gen, latch: Latch, guest: u32, bytes: u32, access: u32, site: u32) {
+    let ty64 = g.native.uint64
+    let meta = if g.uint_literal(access) is .Some(access_lit) {
+        let hi32 = access_lit | (bytes << 16)
+        g.native_u64(site.to_u64() | (hi32.to_u64() << 32))
+    } else {
+        let bytes_val = g.uconst(bytes)
+        let site_val = g.uconst(site)
+        let shift16 = g.uconst(16)
+        let bytes_hi = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [bytes_val, shift16])
+        let hi32 = g.module.result(OP_BITWISE_OR, g.uint_ty, [access, bytes_hi])
+        g.native_pair(site_val, hi32)
+    }
+    let already = g.module.load(g.bool_ty, latch.hit)
+    let old_guest = g.module.load(ty64, latch.guest)
+    let old_meta = g.module.load(ty64, latch.meta)
+    let new_guest = g.module.select(ty64, already, old_guest, guest)
+    let new_meta = g.module.select(ty64, already, old_meta, meta)
+    g.module.store(latch.guest, new_guest)
+    g.module.store(latch.meta, new_meta)
+    g.module.store(latch.hit, g.true_id)
+}
+
+/// Emit the single cold epilogue report if this invocation latched a fault.
+fn Gen.native_fault_flush(mut g: Gen) {
+    let .Some(latch) = g.native_fault_latch() else {
+        return
+    }
+    let ty64 = g.native.uint64
+    let hit = g.module.load(g.bool_ty, latch.hit)
+    let report = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(hit, report, done)
+    g.module.label_id(report)
+    let address = g.native_root64(ROOT_FAULT_WORD)
+    let guest = g.module.load(ty64, latch.guest)
+    let meta = g.module.load(ty64, latch.meta)
+    let site = g.module.result(OP_U_CONVERT, g.uint_ty, [meta])
+    let shift32 = g.native_u64(32)
+    let meta_hi = g.module.result(OP_SHIFT_RIGHT_LOGICAL, ty64, [meta, shift32])
+    let hi32 = g.module.result(OP_U_CONVERT, g.uint_ty, [meta_hi])
+    let mask16 = g.uconst(0xffff)
+    let shift16 = g.uconst(16)
+    let access = g.module.result(OP_BITWISE_AND, g.uint_ty, [hi32, mask16])
+    let bytes = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [hi32, shift16])
+    g.native_fault_report(address, guest, bytes, access, site)
+    g.module.branch(done)
+    g.module.label_id(done)
+}
+
+/// Keep a physical failure attached to this command's completion verdict.
+/// First-address fields are written only by the invocation winning count0.
+fn Gen.native_fault(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32) {
+    if !g.native_fault_reporting() {
+        return
+    }
+    let access = g.uconst(access)
+    g.native_fault_access(guest, bytes, access, site)
+}
+
+/// Conditional fault report guarded by a cold branch so zero latch writes
+/// execute on non-faulting hot paths.
+fn Gen.native_fault_cond(mut g: Gen, condition: u32, guest: u32, bytes: u32, access: u32, site: u32) {
+    if !g.native_fault_reporting() {
+        return
+    }
+    let report = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(condition, report, done)
+    g.module.label_id(report)
+    g.native_fault(guest, bytes, access, site)
+    g.module.branch(done)
+    g.module.label_id(done)
+}
+
+/// `access` is an emitted uint value. Bytes and site remain literal fields.
+fn Gen.native_fault_access(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32) {
+    if !g.native_fault_reporting() {
+        return
+    }
+    if g.native_fault_latch() is .Some(latch) {
+        g.native_fault_latch_into(latch, guest, bytes, access, site)
+        if site == std.u32.MAX {
+            g.native_fault_flush()
+        }
+        return
+    }
+    let helper_merge: Option<u32> = if g.stage == .Fragment && g.native.fault_capture.is_some() {
+        let helper = g.module.load(g.bool_ty, required(g.builtins.get_cloned(23)))
+        let write = g.module.id()
+        let merge = g.module.id()
+        g.module.selection_merge(merge)
+        g.module.branch_cond(helper, merge, write)
+        g.module.label_id(write)
+        .Some(merge)
+    } else {
+        .None
+    }
+    let address = g.native_root64(ROOT_FAULT_WORD)
+    let site = g.uconst(site)
+    let bytes = g.uconst(bytes)
+    let first = g.native_fault_report(address, guest, bytes, access, site)
+    if g.native.fault_capture.is_some() {
+        let write = g.module.id()
+        let merge = g.module.id()
+        g.module.selection_merge(merge)
+        g.module.branch_cond(first, write, merge)
+        g.module.label_id(write)
+        g.native_capture_fault(address)
+        g.module.branch(merge)
+        g.module.label_id(merge)
+    }
+    if helper_merge is .Some(merge) {
+        g.module.branch(merge)
+        g.module.label_id(merge)
+    }
+}
+
+fn Gen.native_capture_fault(mut g: Gen, address: u32) {
+    let native = g.native
+    let .Some(writer) = native.fault_capture else {
+        return
+    }
+    let instruction = native.instruction
+    let values = Vec.with_capacity(FAULT_CAPTURE_WORDS - 1)
+    for word in 0..4 {
+        values.push(g.uconst((if instruction is .Some(raw) { raw.word(word) } else { 0 })))
+    }
+    for register in 0..FAULT_CAPTURE_GPRS {
+        values.push(g.reg(register.to_u8()))
+    }
+    for register in 0..FAULT_CAPTURE_URS {
+        values.push(g.native_uniform(register.to_u32()))
+    }
+    for uniform in [false, true] {
+        for predicate in 0..7 {
+            let pointer = if uniform {
+                g.upreds[predicate]
+            } else {
+                g.preds[predicate]
+            }
+            let flag = g.module.load(g.bool_ty, pointer)
+            values.push(g.module.select(g.uint_ty, flag, g.one, g.zero))
+        }
+    }
+    if g.stage == .Fragment {
+        let vector = g.module.load(g.vec4, required(g.inputs.get_cloned(.FragCoord { component: 0 })))
+        for component in 0u32..4 {
+            let value = g.module.extract(g.float_ty, vector, component)
+            values.push(g.module.result(OP_BITCAST, g.uint_ty, [value]))
+        }
+        let front = g.module.load(g.bool_ty, required(g.inputs.get_cloned(.FrontFacing)))
+        values.push(g.module.select(g.uint_ty, front, g.one, g.zero))
+        values.push(g.zero)
+    } else {
+        for builtin in [27u32, 26] {
+            let pointer = required(g.builtins.get_cloned(builtin))
+            let vector = g.module.load(g.vec3u, pointer)
+            for component in 0u32..3 {
+                values.push(g.module.extract(g.uint_ty, vector, component))
+            }
+        }
+    }
+    let snapshot = g.module.construct(writer.array, values)
+    let _ = g.module.call(g.void_ty, writer.function, [address, snapshot])
+}
+
+@derive(Copy)
+struct Latch {
+    hit: u32
+    guest: u32
+    meta: u32
+}
+
+@derive(Copy)
+struct Reporter {
+    function: Option<(u32, u32)>
+    latch: Option<Latch>
+}
+
+fn Gen.native_fault_report_emit(mut g: Gen) {
+    let .Some((function, signature)) = (if g.native.fault_report is .Some(r) { r.function } else { Option<(u32, u32)>.None }) else {
+        return
+    }
+    let n = g.native
+    let (ty, ptr32) = (n.uint64, n.ptr32)
+    g.module.function(function, g.bool_ty, signature, CONTROL_DONT_INLINE)
+    let address = g.module.parameter(ty)
+    let guest = g.module.parameter(ty)
+    let bytes = g.module.parameter(g.uint_ty)
+    let access = g.module.parameter(g.uint_ty)
+    let site = g.module.parameter(g.uint_ty)
+    g.module.label()
+    let four = g.native_u64(4)
+    let count_address = g.native_add(address, four)
+    let pointer = g.module.result(OP_CONVERT_U_TO_PTR, ptr32, [count_address])
+    let scope = g.uconst(1)
+    let semantics = g.uconst(0)
+    let old = g.module.result(OP_ATOMIC_I_ADD, g.uint_ty, [pointer, scope, semantics, g.one])
+    let first = g.module.result(OP_I_EQUAL, g.bool_ty, [old, g.zero])
+    let write = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(first, write, done)
+    g.module.label_id(write)
+    let shift = g.native_u64(32)
+    let high = g.module.result(OP_SHIFT_RIGHT_LOGICAL, ty, [guest, shift])
+    let low = g.module.result(OP_U_CONVERT, g.uint_ty, [guest])
+    let high = g.module.result(OP_U_CONVERT, g.uint_ty, [high])
+    for item in [(2u64, low), (3, high), (4, site), (5, access), (6, bytes)] {
+        let (word, value) = item
+        let offset = g.native_u64(word * 4)
+        let at = g.native_add(address, offset)
+        let pointer = g.module.result(OP_CONVERT_U_TO_PTR, ptr32, [at])
+        g.module.store_aligned(pointer, value, 4)
+    }
+    g.module.branch(done)
+    g.module.label_id(done)
+    g.module.void(OP_RETURN_VALUE, [first])
+    g.module.function_end()
+}
+
+@derive(Copy)
+struct Writer {
+    function: u32
+    array: u32
+    signature: u32
+}
+
+fn declare_capture(mut module: Module, uint: u32, uint64: u32) -> Writer {
+    let count = module.constant(uint, (FAULT_CAPTURE_WORDS - 1).to_u32())
+    let array = module.type_array(uint, count)
+    let void = module.type_void()
+    Writer { function: module.id(), array, signature: module.type_function(void, [uint64, array]) }
+}
+
+fn Gen.native_fault_capture_emit(mut g: Gen) {
+    let .Some(writer) = g.native.fault_capture else {
+        return
+    }
+    let (uint64, physical_pointer) = (g.native.uint64, g.native.ptr32)
+    let array_pointer = g.module.type_pointer(STORAGE_FUNCTION, writer.array)
+    g.module.function(writer.function, g.void_ty, writer.signature, CONTROL_DONT_INLINE)
+    let address = g.module.parameter(uint64)
+    let snapshot = g.module.parameter(writer.array)
+    g.module.label()
+    let values = g.module.fn_var(array_pointer)
+    let cursor = g.module.fn_var(g.fn_uint)
+    g.module.store(values, snapshot)
+    g.module.store(cursor, g.zero)
+    let head = g.module.id()
+    let body = g.module.id()
+    let next = g.module.id()
+    let done = g.module.id()
+    let count = g.uconst((FAULT_CAPTURE_WORDS - 1).to_u32())
+    let offset = g.native_u64((FAULT_WORDS + 1) * 4)
+    let tail = g.native_add(address, offset)
+    g.module.branch(head)
+    g.module.label_id(head)
+    let index = g.module.load(g.uint_ty, cursor)
+    let more = g.module.result(OP_U_LESS_THAN, g.bool_ty, [index, count])
+    g.module.void(OP_LOOP_MERGE, [done, next, LOOP_DONT_UNROLL])
+    g.module.branch_cond(more, body, done)
+    g.module.label_id(body)
+    let pointer = g.module.access_chain(g.fn_uint, values, [index])
+    let value = g.module.load(g.uint_ty, pointer)
+    let four = g.uconst(4)
+    let byte = g.module.result(OP_I_MUL, g.uint_ty, [index, four])
+    let byte = g.native_widen(byte)
+    let at = g.native_add(tail, byte)
+    let pointer = g.module.result(OP_CONVERT_U_TO_PTR, physical_pointer, [at])
+    g.module.store_aligned(pointer, value, 4)
+    g.module.branch(next)
+    g.module.label_id(next)
+    let index = g.module.result(OP_I_ADD, g.uint_ty, [index, g.one])
+    g.module.store(cursor, index)
+    g.module.branch(head)
+    g.module.label_id(done)
+    let offset = g.native_u64(FAULT_WORDS * 4)
+    let at = g.native_add(address, offset)
+    let pointer = g.module.result(OP_CONVERT_U_TO_PTR, physical_pointer, [at])
+    let marker = g.uconst(if g.stage == .Fragment {
+        FAULT_CAPTURE_FRAGMENT_MAGIC
+    } else {
+        FAULT_CAPTURE_MAGIC
+    })
+    g.module.store_aligned(pointer, marker, 4)
+    g.module.ret()
+    g.module.function_end()
+}

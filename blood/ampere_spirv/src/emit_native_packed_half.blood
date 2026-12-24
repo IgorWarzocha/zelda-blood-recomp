@@ -1,0 +1,15 @@
+namespace ampere_spirv
+
+@derive(Copy, Eq)
+enum PackedHalfOperation {
+    Add
+    Multiply
+    Fma
+}
+
+fn Gen.native_packed_half_modes(mut g: Gen, function: u32) {
+    if (g.native.packed_half_used) {
+        g.module.execution_mode(function, MODE_DENORM_PRESERVE, [16])
+        g.module.execution_mode(function, MODE_ROUNDING_MODE_RTE, [16])
+    }
+}

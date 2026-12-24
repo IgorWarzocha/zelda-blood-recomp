@@ -1,0 +1,24 @@
+namespace ampere_spirv
+
+/// Translate a guest VA through the 2-level page table. A miss or permission
+/// failure reports an observable guest fault and returns zero.
+fn Gen.native_resolve(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32) -> u32 {
+    g.native_find_span(guest, bytes, access, site, true)
+}
+
+fn Gen.native_find_span(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32, fault: bool) -> u32 {
+    let physical = g.native_page_table_resolve(guest, bytes, access)
+    if fault && g.native_fault_reporting() {
+        let zero = g.native_u64(0)
+        let missing = g.module.result(OP_I_EQUAL, g.bool_ty, [physical, zero])
+        let failed = g.module.id()
+        let merge = g.module.id()
+        g.module.selection_merge(merge)
+        g.module.branch_cond(missing, failed, merge)
+        g.module.label_id(failed)
+        g.native_fault(guest, bytes, access, site)
+        g.module.branch(merge)
+        g.module.label_id(merge)
+    }
+    physical
+}

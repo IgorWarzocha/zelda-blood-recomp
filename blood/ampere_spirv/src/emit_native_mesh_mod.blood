@@ -1,0 +1,199 @@
+namespace ampere_spirv
+
+@derive(Copy)
+struct Output {
+    primitive: bool
+    line: u32
+    variable: u32
+    scalar: u32
+}
+
+struct MeshState {
+    info: MeshInfo
+    payload: u32
+    attributes: u32
+    map: u32
+    count: u32
+    local: u32
+    group: u32
+    groups: u32
+    indices: u32
+    outputs: Vec<Output>
+}
+
+fn mesh_array(mut module: Module, scalar: u32, count: u32, storage: u32, uint: u32) -> u32 {
+    let count = module.constant(uint, std.num.max(count, 1))
+    let array = module.type_array(scalar, count)
+    let pointer = module.type_pointer(storage, array)
+    module.variable(pointer, storage)
+}
+
+fn MeshState.declare(mut module: Module, info: MeshInfo, uint: u32) -> MeshState fails { Error } {
+    module.extension("SPV_EXT_mesh_shader")
+    module.capability(CAP_MESH_SHADING_EXT)
+    let payload = mesh_array(mut module, uint, info.payload_words, STORAGE_TASK_PAYLOAD_WORKGROUP_EXT, uint)
+    let attributes = if info.task {
+        0
+    } else {
+        mesh_array(mut module, uint, info.attribute_words(), STORAGE_WORKGROUP, uint)
+    }
+    let map = if info.task {
+        0
+    } else {
+        mesh_array(mut module, uint, info.map_words(), STORAGE_WORKGROUP, uint)
+    }
+    let count = if info.task {
+        0
+    } else {
+        mesh_array(mut module, uint, 1, STORAGE_WORKGROUP, uint)
+    }
+    let input = module.type_pointer(STORAGE_INPUT, uint)
+    let local = module.variable(input, STORAGE_INPUT)
+    module.decorate(local, DEC_BUILT_IN, [BUILTIN_LOCAL_INVOCATION_INDEX])
+    let vec3 = module.type_vector(uint, 3)
+    let input = module.type_pointer(STORAGE_INPUT, vec3)
+    let group = module.variable(input, STORAGE_INPUT)
+    module.decorate(group, DEC_BUILT_IN, [BUILTIN_WORKGROUP_ID])
+    let groups = module.variable(input, STORAGE_INPUT)
+    module.decorate(groups, DEC_BUILT_IN, [BUILTIN_NUM_WORKGROUPS])
+    let outputs: Vec<Output> = []
+    let position: Option<u32> = .None
+    for primitive in [false, true] {
+        let lines = if primitive {
+            info.primitive_lines
+        } else {
+            info.vertex_lines
+        }
+        for line in lines {
+            if ((primitive && (line == 27 || (line >= 28 && line < 32))) || (!primitive && (line >= 23 && line < 27))) {
+                fail .Control
+            }
+            let scalar = if line < 27 {
+                uint
+            } else {
+                module.type_float(32)
+            }
+            let variable = if (line >= 28 && line < 32) {
+                if position is .Some(position) {
+                    position
+                } else {
+                    let vec4 = module.type_vector(scalar, 4)
+                    let variable = mesh_array(mut module, vec4, info.vertices, STORAGE_OUTPUT, uint)
+                    module.decorate(variable, DEC_BUILT_IN, [BUILTIN_POSITION])
+                    module.decorate(variable, DEC_INVARIANT, [])
+                    position = .Some(variable)
+                    variable
+                }
+            } else {
+                mesh_array(mut module, scalar, if primitive {
+                    info.primitives
+                } else {
+                    info.vertices
+                }, STORAGE_OUTPUT, uint)
+            }
+            if line >= 32 {
+                module.decorate(variable, DEC_LOCATION, [(line - 32) / 4])
+                module.decorate(variable, DEC_COMPONENT, [(line - 32) % 4])
+            } else if line < 28 {
+                module.decorate(variable, DEC_BUILT_IN, [match line {
+                    23 => BUILTIN_PRIMITIVE_SHADING_RATE_KHR
+                    24 => BUILTIN_PRIMITIVE_ID
+                    25 => BUILTIN_LAYER
+                    26 => BUILTIN_VIEWPORT_INDEX
+                    27 => BUILTIN_POINT_SIZE
+                    28 | 29 | 30 | 31 => BUILTIN_POSITION
+                    _ => fail .Control
+                }])
+            }
+            if primitive {
+                module.decorate(variable, DEC_PER_PRIMITIVE_EXT, [])
+            }
+            if line < 27 {
+                module.decorate(variable, DEC_FLAT, [])
+            }
+            outputs.push(Output { primitive, line, variable, scalar })
+        }
+    }
+    let indices = if info.task {
+        0
+    } else {
+        let ty = if info.indices == 1 {
+            uint
+        } else {
+            module.type_vector(uint, info.indices)
+        }
+        let variable = mesh_array(mut module, ty, info.primitives, STORAGE_OUTPUT, uint)
+        module.decorate(variable, DEC_BUILT_IN, [match info.indices {
+            1 => BUILTIN_PRIMITIVE_POINT_INDICES_EXT
+            2 => BUILTIN_PRIMITIVE_LINE_INDICES_EXT
+            _ => BUILTIN_PRIMITIVE_TRIANGLE_INDICES_EXT
+        }])
+        variable
+    }
+    MeshState { info: info.clone(), payload, attributes, map, count, local, group, groups, indices, outputs }
+}
+
+fn Gen.mesh_pointer(mut g: Gen, variable: u32, index: u32, storage: u32) -> u32 {
+    let pointer = g.module.type_pointer(storage, g.uint_ty)
+    g.module.access_chain(pointer, variable, [index])
+}
+
+fn Gen.mesh_read(mut g: Gen, variable: u32, index: u32, storage: u32) -> u32 {
+    let pointer = g.mesh_pointer(variable, index, storage)
+    g.coherent_load(g.uint_ty, pointer, storage)
+}
+
+fn Gen.mesh_barrier(mut g: Gen) {
+    let workgroup = g.uconst(2)
+    let semantics = g.memory_semantics(0x108)
+    g.module.void(OP_CONTROL_BARRIER, [workgroup, workgroup, semantics])
+}
+
+fn Gen.native_mesh_copy_lines(mut g: Gen, mesh: MeshState, index: u32, primitive: bool) -> () fails { Error } {
+    let lines = if primitive {
+        mesh.info.primitive_lines
+    } else {
+        mesh.info.vertex_lines
+    }
+    let shift = g.uconst(5)
+    let row = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [index, shift])
+    let pitch = g.uconst((lines.len().to_u32()) * 32)
+    let first = g.module.result(OP_I_MUL, g.uint_ty, [row, pitch])
+    let mask = g.uconst(31)
+    let lane = g.module.result(OP_BITWISE_AND, g.uint_ty, [index, mask])
+    let first = g.module.result(OP_I_ADD, g.uint_ty, [first, lane])
+    let region_ = g.uconst(if primitive {
+        mesh.info.primitive_base()
+    } else {
+        0
+    })
+    let first = g.module.result(OP_I_ADD, g.uint_ty, [first, region_])
+    for ordinal in 0..lines.len() {
+        let line = lines[ordinal]
+        let offset = g.uconst((ordinal.to_u32()) * 32)
+        let at = g.module.result(OP_I_ADD, g.uint_ty, [first, offset])
+        let value = g.mesh_read(mesh.attributes, at, STORAGE_WORKGROUP)
+        let output = required(for o in mesh.outputs {
+            if o.primitive == primitive && o.line == line {
+                break Option.Some(o)
+            }
+        } else {
+            Option<Output>.None
+        })
+        let value = if line == 23 {
+            g.native_map_rate(value)?
+        } else if line < 27 {
+            value
+        } else {
+            g.bitcast(output.scalar, value)
+        }
+        let pointer = g.module.type_pointer(STORAGE_OUTPUT, output.scalar)
+        let indexes: Vec<u32> = if (line >= 28 && line < 32) {
+            [index, g.uconst(line - 28)]
+        } else {
+            [index]
+        }
+        let pointer = g.module.access_chain(pointer, output.variable, indexes)
+        g.module.store(pointer, value)
+    }
+}

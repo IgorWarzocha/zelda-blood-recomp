@@ -1,0 +1,103 @@
+namespace ampere_spirv
+
+fn Gen.native_global_address(mut g: Gen, word: Word, store: bool) -> u32 fails { Error } {
+    let uniform = (match word.opcode() {
+        0x981 | 0x986 => true
+        _ => false
+    })
+    let descriptor = uniform && word.bits(76, 1) != 0
+    let register64 = word.bits(if uniform {
+        90
+    } else {
+        72
+    }, 1) != 0
+    let uniform64 = uniform && !descriptor && word.bits(72, 1) != 0
+    let reg = word.bits(24, 8).to_u8()
+    let low = g.reg(reg)
+    let high = if register64 && reg != 255 {
+        g.reg(reg + 1)
+    } else {
+        g.zero
+    }
+    let ur = if uniform && !descriptor {
+        word.bits(if store {
+            64
+        } else {
+            32
+        }, 6)
+    } else {
+        63
+    }
+    let ur_low = g.native_uniform(ur)
+    let ur_high = if uniform64 && ur != 63 {
+        g.native_uniform(ur + 1)
+    } else {
+        g.zero
+    }
+    let offset = (word.word(1).to_i32()) >> 8
+    if !register64 && !uniform64 {
+        let sum = g.module.result(OP_I_ADD, g.uint_ty, [low, ur_low])
+        let offset = g.uconst(offset.to_u32())
+        let sum = g.module.result(OP_I_ADD, g.uint_ty, [sum, offset])
+        g.native_widen(sum)
+    } else {
+        let reg = g.native_pair(low, high)
+        let ur = g.native_pair(ur_low, ur_high)
+        let address = g.native_add(reg, ur)
+        let offset = g.native_u64((offset.to_i64()).to_u64())
+        g.native_add(address, offset)
+    }
+}
+
+fn Gen.native_global_vector(mut g: Gen, physical: u32, data: u8, words: u32, store: bool, cta_scope: Option<u32>) {
+    let ty = g.module.type_vector(g.uint_ty, words)
+    let pointer_ty = g.module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, ty)
+    if store {
+        let pointer = g.module.result(OP_CONVERT_U_TO_PTR, pointer_ty, [physical])
+        let values = {
+            let out: Vec<u32> = []
+            for component in 0..words {
+                out.push({
+            if data == 255 {
+                g.zero
+            } else {
+                g.reg(data + (component.to_u8()))
+            }
+        })
+            }
+            out
+        }
+        let value = g.module.construct(ty, values)
+        g.native_global_store(pointer, value, 4, cta_scope)
+    } else {
+        let value = g.native_global_read(ty, pointer_ty, physical, 4, cta_scope)
+        if data != 255 {
+            for component in 0..words {
+                let word = g.module.extract(g.uint_ty, value, component)
+                g.write(.Reg { index: data + (component.to_u8()) }, word, Guard.always())
+            }
+        }
+    }
+}
+
+/// Global load that routes through `native_readonly_data` (`NonWritable`)
+/// when the shader never writes global memory and the access is unscoped,
+/// giving Mesa `ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER` (`SCOPE_CU`).
+fn Gen.native_global_read(mut g: Gen, ty: u32, pointer_ty: u32, address: u32, alignment: u32, cta_scope: Option<u32>) -> u32 {
+    let has_writes = (g.native.global_writes)
+    if !has_writes && cta_scope.is_none() {
+        return g.native_readonly_data(ty, address, alignment)
+    }
+    let pointer = g.module.result(OP_CONVERT_U_TO_PTR, pointer_ty, [address])
+    g.native_global_load(ty, pointer, alignment, cta_scope)
+}
+
+fn Gen.global_memory_access(g: Gen, alignment: u32, scoped: bool) -> MemoryAccess {
+    let access = MemoryAccess.new()
+    access.set_aligned(alignment)
+    let has_writes = (g.native.global_writes)
+    if scoped || (g.vulkan_memory_model && has_writes) {
+        access.set_non_private()
+    }
+    access
+}

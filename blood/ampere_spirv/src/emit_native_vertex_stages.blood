@@ -1,0 +1,80 @@
+namespace ampere_spirv
+
+fn Gen.native_vertex_special(mut g: Gen, id: u32) -> u32 fails { Error } {
+    let state = required(g.native.vertex_stage.clone())
+    if id == 29 {
+        return g.uconst(state.input_vertices << 16)
+    }
+    if state.invocation == 0 {
+        fail .Code
+    }
+    g.module.load(g.uint_ty, state.invocation)
+}
+
+fn Gen.emit_vertex_attribute_lane(mut g: Gen, lane: u32, address: u32, lane_output: bool, attribute: Attribute, load: bool, register: u32, vertex: u32, invocation_id: Option<u32>) -> () fails { Error } {
+    let indices: Vec<u32> = []
+    if attribute.vertices != 0 {
+        indices.push(if lane_output {
+            required(invocation_id)
+        } else {
+            vertex
+        })
+    }
+    if attribute.component is .Some(component) {
+        indices.push(g.uconst(component))
+    }
+    let pointer = if indices.is_empty() {
+        attribute.variable
+    } else {
+        let pointer = g.module.type_pointer(attribute.storage, attribute.scalar)
+        g.module.access_chain(pointer, attribute.variable, indices)
+    }
+    if load {
+        let value = g.module.load(attribute.scalar, pointer)
+        let value = if attribute.scalar == g.uint_ty {
+            value
+        } else {
+            g.bitcast(g.uint_ty, value)
+        }
+        if register + lane < 255 {
+            g.module.store(g.regs[(register + lane).to_u64()], value)
+        }
+    } else {
+        let value = g.reg(if register == 255 {
+            255
+        } else {
+            std.num.min((register + lane), 255).to_u8()
+        })
+        let value = if address == 0x5c {
+            g.native_map_rate(value)?
+        } else if attribute.scalar == g.uint_ty {
+            value
+        } else {
+            g.bitcast(attribute.scalar, value)
+        }
+        g.module.store(pointer, value)
+    }
+}
+
+fn Gen.native_vertex_buffer(mut g: Gen, word: Word) -> () fails { Error } {
+    if (((word.opcode() != 0x923 || word.word(1) != 0) || word.word(2) != 0) || word.bits(24, 8) == 255) {
+        fail g.native_mode(word)
+    }
+    let value = g.reg(word.bits(24, 8).to_u8())
+    g.write(.Reg { index: word.bits(16, 8).to_u8() }, value, Guard.always())
+}
+
+fn Gen.native_geometry_out(mut g: Gen, word: Word) -> () fails { Error } {
+    if ((g.stage != .Geometry || (word.word(2) & ~0xc000) != 0) || word.bits(16, 8) != 255) {
+        fail g.native_mode(word)
+    }
+    if ((word.opcode() == 0x924 && word.word(1) != 0) || (word.opcode() == 0x324 && word.bits(32, 8) != 255)) {
+        fail g.native_mode(word)
+    }
+    if word.bits(78, 1) != 0 {
+        g.module.void(OP_EMIT_VERTEX, [])
+    }
+    if word.bits(79, 1) != 0 {
+        g.module.void(OP_END_PRIMITIVE, [])
+    }
+}

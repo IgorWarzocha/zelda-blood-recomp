@@ -1,0 +1,96 @@
+namespace ampere_spirv
+
+@derive(Copy)
+struct Range {
+    binding: u32
+    first: u32
+    end: u32
+    total: u32
+    header: Option<Header>
+}
+
+@derive(Copy)
+struct Header {
+    index: u32
+    groups: u32
+    count: Count
+    sampler: bool
+}
+
+@derive(Copy, Eq)
+enum Count {
+    Exact
+    Runtime
+}
+
+fn Range.singleton(this: Range) -> bool {
+    this.header.is_none() && this.end - this.first == 1
+}
+
+fn Range.runtime(this: Range) -> bool {
+    if this.header is .Some(header) { header.count == .Runtime } else { false }
+}
+
+fn Gen.native_image_element_uncached(mut g: Gen, range: Range, handle: u32) -> u32 {
+    g.native_image_map_element(range, handle)
+}
+
+fn Gen.native_image_map_element(mut g: Gen, range: Range, handle: u32) -> u32 {
+    if range.header is .Some(header) {
+        return g.native_runtime_image_lookup(range.binding, header, handle)
+    }
+    let result = g.native.cb_result
+    let absent = g.uconst(std.u32.MAX)
+    g.module.store(result, absent)
+    let (directory, valid) = g.native_image_directory(range)
+    let body = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(valid, body, done)
+    g.module.label_id(body)
+    let offset = g.native_u64(range.first.to_u64() * 16)
+    let address = g.native_add(directory, offset)
+    let key = g.native_metadata32(address)
+    let equal = g.module.result(OP_I_EQUAL, g.bool_ty, [key, handle])
+    let found = g.module.id()
+    let checked = g.module.id()
+    g.module.selection_merge(checked)
+    g.module.branch_cond(equal, found, checked)
+    g.module.label_id(found)
+    let element = g.native_selected_image_row(address, .Some(range.binding))
+    g.module.store(result, element)
+    g.module.branch(checked)
+    g.module.label_id(checked)
+    g.module.branch(done)
+    g.module.label_id(done)
+    g.module.load(g.uint_ty, result)
+}
+
+fn Gen.native_image_directory(mut g: Gen, range: Range) -> (u32, u32) {
+    let count = g.native_root32(2)
+    let expected = g.uconst(range.total)
+    let shape = g.module.result(OP_I_EQUAL, g.bool_ty, [count, expected])
+    let directory = g.native_root64(ROOT_IMAGES_WORD)
+    let zero = g.native_u64(0)
+    let present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [directory, zero])
+    let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [shape, present])
+    (directory, valid)
+}
+
+fn Gen.native_selected_image_row(mut g: Gen, address: u32, binding: Option<u32>) -> u32 {
+    let matched = (if binding is .Some(binding) { Option.Some({
+        let four = g.native_u64(4)
+        let at = g.native_add(address, four)
+        let group = g.native_metadata32(at)
+        let expected = g.uconst(binding)
+        g.module.result(OP_I_EQUAL, g.bool_ty, [group, expected])
+    }) } else { Option<u32>.None })
+    let absent = g.uconst(std.u32.MAX)
+    let eight = g.native_u64(8)
+    let at = g.native_add(address, eight)
+    let element = g.native_metadata32(at)
+    if matched is .Some(matched) {
+        element = g.module.select(g.uint_ty, matched, element, absent)
+    }
+    element
+}

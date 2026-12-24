@@ -209,8 +209,7 @@ fn Effects.destination(mut this: Effects, dest: Dest) {
 /// Models one instruction, or none when it must end the region. Such
 /// instructions receive fully materialised registers.
 priv fn effects_of(inst: Inst) -> Option<Effects> {
-    let plain = inst
-    let guard = plain.take_guard()
+    let (plain, guard) = inst.split_guard()
     let effect = Effects {
         reads: RegisterSet.new()
         writes: RegisterSet.new()
@@ -255,12 +254,11 @@ priv fn effects_of(inst: Inst) -> Option<Effects> {
 }
 
 priv fn read_sources(word: Word, mut effect: Effects) -> bool {
-    for input in [1u64, 2] {
-        let source = try decode_source(word, input, false)
-        match source {
-            .Ok(value) => effect.read(value)
-            .Err(_) => return false
+    for input in [1u32, 2] {
+        let .Some(source) = decode_source(word, input, false) else {
+            return false
         }
+        effect.read(source)
     }
     true
 }
@@ -283,11 +281,11 @@ priv fn native_effects(word: Word, mut effect: Effects) -> bool {
                 && effect.writes.span(dest, 1)
         }
         0x231 | 0x431 | 0x631 | 0x831 | 0xa31 => {
-            for input in 0u64..3 {
-                match try decode_half_source(word, input) {
-                    .Ok(source) => effect.read(source.value)
-                    .Err(_) => return false
+            for input in 0u32..3 {
+                let .Some(source) = decode_half_source(word, input) else {
+                    return false
                 }
+                effect.read(source.value)
             }
             effect.writes.span(dest, 1)
         }
@@ -849,7 +847,7 @@ fn Gen.native_matrix_batch(mut g: Gen, words: [Word], initial: [u32], layout: La
     let groups = div_ceil_u64(words.len(), 2)
     let zero_bits = g.fconst(0)
     let zero = g.module.result(OP_F_CONVERT, state.half, [zero_bits])
-    let products: Vec<u32> = Vec.from_slice(initial)
+    let products: Vec<u32> = copied(initial)
     for group in 0..groups {
         if products[group] != 0 {
             continue

@@ -1,0 +1,440 @@
+namespace ampere_spirv
+
+fn Gen.native_float_minmax(mut g: Gen, word: Word) -> () fails { Error } {
+    if (word.bits(74, 6) != 0 || word.bits(82, 5) != 0) {
+        fail g.native_mode(word)
+    }
+    let a = (if decode_source(word, 0, true) is .Some(found) { found } else { fail g.native_mode(word) })
+    let b = (if decode_source(word, 1, true) is .Some(found) { found } else { fail g.native_mode(word) })
+    let a = g.foperand(a)?
+    let b = g.foperand(b)?
+    if word.bits(80, 1) != 0 && !g.uses_declared_flush() {
+        a = g.flush_f32(a)
+        b = g.flush_f32(b)
+    }
+    let pred_slot = word.bits(87, 3)
+    let pred_neg = word.bits(90, 1) != 0
+    let value = if pred_slot == 7 && !pred_neg {
+        g.module.ext(g.float_ty, g.glsl, 79, [a, b])
+    } else if pred_slot == 7 && pred_neg {
+        g.module.ext(g.float_ty, g.glsl, 80, [a, b])
+    } else {
+        let min = g.module.ext(g.float_ty, g.glsl, 79, [a, b])
+        let max = g.module.ext(g.float_ty, g.glsl, 80, [a, b])
+        let predicate = g.native_predicate_field(word, 87, false)
+        g.module.select(g.float_ty, predicate, min, max)
+    }
+    let value = g.bitcast(g.uint_ty, value)
+    if word.bits(81, 1) != 0 {
+        let anan = g.module.result(OP_IS_NAN, g.bool_ty, [a])
+        let bnan = g.module.result(OP_IS_NAN, g.bool_ty, [b])
+        let unordered = g.module.result(OP_LOGICAL_OR, g.bool_ty, [anan, bnan])
+        let canonical = g.uconst(0x7fffffff)
+        value = g.module.select(g.uint_ty, unordered, canonical, value)
+    }
+    g.write(.Reg { index: word.bits(16, 8).to_u8() }, value, Guard.always())
+}
+
+fn Gen.native_funnel_shift(mut g: Gen, word: Word) -> () fails { Error } {
+    let kind = word.bits(73, 2)
+    let uniform = (match word.opcode() {
+        0x899 | 0x299 | 0x499 => true
+        _ => false
+    })
+    if word.bits(77, 3) != 0 {
+        fail g.native_mode(word)
+    }
+    let low = if uniform {
+        g.native_uniform(word.bits(24, 6))
+    } else {
+        g.reg(word.bits(24, 8).to_u8())
+    }
+    let high = if word.opcode() == 0x499 {
+        g.uconst(word.word(1))
+    } else if uniform {
+        g.native_uniform(word.bits(64, 6))
+    } else {
+        let source = (if decode_source(word, 2, false) is .Some(found) { found } else { fail g.native_mode(word) })
+        g.operand(source, false)?
+    }
+    let amount = if word.opcode() == 0x899 {
+        g.uconst(word.word(1))
+    } else if uniform {
+        g.native_uniform(word.bits(if word.opcode() == 0x499 {
+            64
+        } else {
+            32
+        }, 6))
+    } else {
+        let source = (if decode_source(word, 1, false) is .Some(found) { found } else { fail g.native_mode(word) })
+        g.operand(source, false)?
+    }
+    let width = if kind < 2 {
+        64
+    } else {
+        32
+    }
+    let signed = (kind & 1) == 0
+    let wrap = word.bits(75, 1) != 0
+    let right = word.bits(76, 1) != 0
+    let hi_out = word.bits(80, 1) != 0
+    let dest: Dest = if uniform {
+        .Ur { index: word.bits(16, 6).to_u8() }
+    } else {
+        .Reg { index: word.bits(16, 8).to_u8() }
+    }
+    if g.uint_literal(amount) is .Some(raw_amt) {
+        let n = if wrap {
+            raw_amt & (width - 1)
+        } else {
+            std.num.min(raw_amt, width)
+        }
+        let value = if !right {
+            if !hi_out {
+                if n == 0 {
+                    low
+                } else if n >= 32 {
+                    g.zero
+                } else {
+                    let sc = g.uconst(n)
+                    g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [low, sc])
+                }
+            } else if n == 0 {
+                high
+            } else if n == 32 {
+                low
+            } else if n >= 64 {
+                g.zero
+            } else if n < 32 {
+                if g.uint_literal(low) == .Some(0) {
+                    let sc = g.uconst(n)
+                    g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [high, sc])
+                } else if g.uint_literal(high) == .Some(0) {
+                    let sc = g.uconst(32 - n)
+                    g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [low, sc])
+                } else {
+                    let s_hi = g.uconst(n)
+                    let s_lo = g.uconst(32 - n)
+                    let p_hi = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [high, s_hi])
+                    let p_lo = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [low, s_lo])
+                    g.module.result(OP_BITWISE_OR, g.uint_ty, [p_hi, p_lo])
+                }
+            } else {
+                let sc = g.uconst(n - 32)
+                g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [low, sc])
+            }
+        } else if hi_out {
+            if n == 0 {
+                high
+            } else if n >= 32 {
+                native_funnel_shift_fill_hi(mut g, high, signed)
+            } else {
+                native_funnel_shift_shr32(mut g, high, n, signed)
+            }
+        } else if n == 0 {
+            low
+        } else if n == 32 {
+            high
+        } else if n >= 64 {
+            native_funnel_shift_fill_hi(mut g, high, signed)
+        } else if n < 32 {
+            if g.uint_literal(high) == .Some(0) {
+                let sc = g.uconst(n)
+                g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [low, sc])
+            } else if g.uint_literal(low) == .Some(0) {
+                let sc = g.uconst(32 - n)
+                g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [high, sc])
+            } else {
+                let s_hi = g.uconst(32 - n)
+                let s_lo = g.uconst(n)
+                let p_hi = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [high, s_hi])
+                let p_lo = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [low, s_lo])
+                g.module.result(OP_BITWISE_OR, g.uint_ty, [p_hi, p_lo])
+            }
+        } else {
+            native_funnel_shift_shr32(mut g, high, n - 32, signed)
+        }
+        g.write(dest, value, Guard.always())
+        return
+    }
+    if wrap {
+        let mask = g.uconst(width - 1)
+        amount = g.module.result(OP_BITWISE_AND, g.uint_ty, [amount, mask])
+    } else {
+        let limit = g.uconst(width)
+        amount = g.module.ext(g.uint_ty, g.glsl, 38, [amount, limit])
+    }
+    if ((!right && !hi_out) || (right && hi_out)) {
+        let lim31 = g.uconst(31)
+        let lim32 = g.uconst(32)
+        let bounded = g.module.ext(g.uint_ty, g.glsl, 38, [amount, lim31])
+        let shifted = if !right {
+            g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [low, bounded])
+        } else if signed {
+            let s = g.bitcast(g.int_ty, high)
+            let r = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, g.int_ty, [s, bounded])
+            g.bitcast(g.uint_ty, r)
+        } else {
+            g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [high, bounded])
+        }
+        let at_limit = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [amount, lim32])
+        let fill = if right && signed {
+            let s = g.bitcast(g.int_ty, high)
+            let r = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, g.int_ty, [s, lim31])
+            g.bitcast(g.uint_ty, r)
+        } else {
+            g.zero
+        }
+        let value = g.module.select(g.uint_ty, at_limit, fill, shifted)
+        g.write(dest, value, Guard.always())
+        return
+    }
+    let limit = g.uconst(63)
+    let bounded = g.module.ext(g.uint_ty, g.glsl, 38, [amount, limit])
+    let bounded = g.native_widen(bounded)
+    let pair = g.native_pair(low, high)
+    let uint64 = g.native.uint64
+    let shifted = if right && signed {
+        let signed = g.module.type_int(64, 1)
+        let value = g.bitcast(signed, pair)
+        let value = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, signed, [value, bounded])
+        g.bitcast(uint64, value)
+    } else {
+        if right {
+            g.module.result(OP_SHIFT_RIGHT_LOGICAL, uint64, [pair, bounded])
+        } else {
+            g.module.result(OP_SHIFT_LEFT_LOGICAL, uint64, [pair, bounded])
+        }
+    }
+    let limit = g.uconst(64)
+    let at_limit = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [amount, limit])
+    let zero = g.native_u64(0)
+    let fill = if right && signed {
+        let sign = g.uconst(31)
+        let signed = g.bitcast(g.int_ty, high)
+        let sign = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, g.int_ty, [signed, sign])
+        let signed64 = g.module.type_int(64, 1)
+        let sign = g.module.result(OP_S_CONVERT, signed64, [sign])
+        g.bitcast(uint64, sign)
+    } else {
+        zero
+    }
+    shifted = g.module.select(uint64, at_limit, fill, shifted)
+    if hi_out {
+        let shift = g.native_u64(32)
+        shifted = g.module.result(OP_SHIFT_RIGHT_LOGICAL, uint64, [shifted, shift])
+    }
+    let value = g.module.result(OP_U_CONVERT, g.uint_ty, [shifted])
+    g.write(dest, value, Guard.always())
+}
+
+fn native_funnel_shift_fill_hi(mut g: Gen, high: u32, signed: bool) -> u32 {
+    if signed {
+        let s31 = g.uconst(31)
+        let s = g.bitcast(g.int_ty, high)
+        let r = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, g.int_ty, [s, s31])
+        g.bitcast(g.uint_ty, r)
+    } else {
+        g.zero
+    }
+}
+
+fn native_funnel_shift_shr32(mut g: Gen, v: u32, s: u32, signed: bool) -> u32 {
+    let sc = g.uconst(s)
+    if signed {
+        let si = g.bitcast(g.int_ty, v)
+        let r = g.module.result(OP_SHIFT_RIGHT_ARITHMETIC, g.int_ty, [si, sc])
+        g.bitcast(g.uint_ty, r)
+    } else {
+        g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [v, sc])
+    }
+}
+
+fn Gen.native_integer_sources(mut g: Gen, word: Word, uniform: bool) -> [u32; 3] fails { Error } {
+    if ((uniform && (word.bits(24, 8) > 63 || word.bits(64, 8) > 63)) || ((match word.opcode() {
+        0x290 | 0x292 | 0xc10 | 0xc12 => true
+        _ => false
+    }) && word.bits(32, 8) > 63)) {
+        fail g.native_mode(word)
+    }
+    let a = if uniform {
+        g.native_uniform(word.bits(24, 6))
+    } else {
+        g.reg(word.bits(24, 8).to_u8())
+    }
+    let c = if uniform {
+        g.native_uniform(word.bits(64, 6))
+    } else {
+        g.reg(word.bits(64, 8).to_u8())
+    }
+    let b = match word.opcode() {
+        0x810 | 0x890 | 0x812 | 0x892 => g.uconst(word.word(1))
+        0xa10 | 0xa12 => {
+            if word.bits(91, 1) != 0 {
+                fail g.native_mode(word)
+            }
+            let bank = g.uconst(word.bits(54, 5))
+            let byte = g.uconst(word.bits(38, 16))
+            g.native_cbuf(bank, byte, g.native.site)
+        }
+        0xc10 | 0xc12 => g.native_uniform(word.bits(32, 6))
+        _ if uniform => g.native_uniform(word.bits(32, 6))
+        _ => g.reg(word.bits(32, 8).to_u8())
+    }
+    [a, b, c]
+}
+
+fn Gen.native_predicate_field(mut g: Gen, word: Word, bit: u32, uniform: bool) -> u32 {
+    g.guard(Guard { slot: word.bits(bit, 3).to_u8(), negate: word.bits(bit + 3, 1) != 0, uniform })
+}
+
+fn Gen.native_iadd3(mut g: Gen, word: Word) -> () fails { Error } {
+    let uniform = (match word.opcode() {
+        0x290 | 0x890 => true
+        _ => false
+    })
+    if (word.bits(73, 1) != 0 || word.bits(76, 1) != 0) {
+        fail g.native_mode(word)
+    }
+    let extended = word.bits(74, 1) != 0
+    let immediate = (match word.opcode() {
+        0x810 | 0x890 => true
+        _ => false
+    })
+    let sources = g.native_integer_sources(word, uniform)?
+    let negations = [word.bits(72, 1) != 0, !immediate && word.bits(63, 1) != 0, word.bits(75, 1) != 0]
+    let carry_live = word.bits(81, 3) < 7 || word.bits(84, 3) < 7
+    let sum: Option<u32> = .None
+    let carry_count = g.zero
+    let correction: u32 = 0
+    for at2 in 0..std.num.min(sources.len(), negations.len()) {
+        let source = sources[at2]
+        let negate = negations[at2]
+        let source = if negate {
+            correction += bit(!extended)
+            if g.uint_literal(source) == .Some(0) {
+                g.uconst(std.u32.MAX)
+            } else {
+                g.module.result(OP_NOT, g.uint_ty, [source])
+            }
+        } else {
+            source
+        }
+        if g.uint_literal(source) == .Some(0) {
+            continue
+        }
+        sum = .Some(match sum {
+            .Some(sum) => native_iadd3_add(mut g, sum, source, mut carry_count, carry_live)
+            .None => source
+        })
+    }
+    let sum = (sum ?? g.zero)
+    if extended {
+        for bit in [87u32, 77] {
+            let predicate = g.native_predicate_field(word, bit, uniform)
+            if predicate == g.false_id {
+                continue
+            }
+            let carry = if predicate == g.true_id {
+                g.one
+            } else {
+                g.module.select(g.uint_ty, predicate, g.one, g.zero)
+            }
+            sum = native_iadd3_add(mut g, sum, carry, mut carry_count, carry_live)
+        }
+    } else if correction != 0 {
+        let correction = g.uconst(correction)
+        sum = native_iadd3_add(mut g, sum, correction, mut carry_count, carry_live)
+    }
+    let carries = if carry_live {
+        let two = g.uconst(2)
+        [g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [carry_count, g.one]), g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [carry_count, two])]
+    } else {
+        [g.false_id; 2]
+    }
+    g.write(if uniform {
+        .Ur { index: word.bits(16, 6).to_u8() }
+    } else {
+        .Reg { index: word.bits(16, 8).to_u8() }
+    }, sum, Guard.always())
+    for at3 in 0..2 {
+        let bit: u32 = if at3 == 0 { 81 } else { 84 }
+        let value = carries[at3]
+        let target = word.bits(bit, 3).to_u64()
+        if target < 7 {
+            let pointer = if uniform {
+                g.upreds[target]
+            } else {
+                g.preds[target]
+            }
+            g.module.store(pointer, value)
+        }
+    }
+}
+
+fn native_iadd3_add(mut g: Gen, sum: u32, source: u32, mut carries: u32, carry_live: bool) -> u32 {
+    if carry_live {
+        let parts1 = g.native_add_carry(sum, source)
+        let value = parts1[0]
+        let carry = parts1[1]
+        carries = g.module.result(OP_I_ADD, g.uint_ty, [carries, carry])
+        value
+    } else {
+        g.module.result(OP_I_ADD, g.uint_ty, [sum, source])
+    }
+}
+
+fn Gen.native_lop3(mut g: Gen, word: Word) -> () fails { Error } {
+    let uniform = (match word.opcode() {
+        0x292 | 0x892 => true
+        _ => false
+    })
+    if (word.bits(80, 1) != 0 || word.bits(87, 4) != 15) {
+        fail g.native_mode(word)
+    }
+    let parts1 = g.native_integer_sources(word, uniform)?
+    let a = parts1[0]
+    let b = parts1[1]
+    let c = parts1[2]
+    let value = g.logic3([a, b, c], word.bits(72, 8).to_u8(), false)
+    g.write(if uniform {
+        .Ur { index: word.bits(16, 6).to_u8() }
+    } else {
+        .Reg { index: word.bits(16, 8).to_u8() }
+    }, value, Guard.always())
+    let target = word.bits(81, 3).to_u64()
+    if target < 7 {
+        let flag = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [value, g.zero])
+        let pointer = if uniform {
+            g.upreds[target]
+        } else {
+            g.preds[target]
+        }
+        g.module.store(pointer, flag)
+    }
+}
+
+fn Gen.native_plop3(mut g: Gen, word: Word) -> () fails { Error } {
+    let uniform = word.opcode() == 0x89c
+    let inputs: [u32; 3] = [0; 3]
+    let fields: [u32; 3] = [87, 77, 68]
+    for at in 0..fields.len() {
+        let field = fields[at]
+        inputs[at] = g.native_predicate_field(word, field, uniform || (field == 68 && word.bits(67, 1) != 0))
+    }
+    let first = word.bits(64, 3) | (word.bits(72, 5) << 3)
+    for item in [(81u32, first), (84, word.bits(16, 8))] {
+        let (target_bit, table) = item
+        let target = word.bits(target_bit, 3).to_u64()
+        if target == 7 {
+            continue
+        }
+        let value = g.logic3(inputs, table.to_u8(), true)
+        let pointer = if uniform {
+            g.upreds[target]
+        } else {
+            g.preds[target]
+        }
+        g.module.store(pointer, value)
+    }
+}

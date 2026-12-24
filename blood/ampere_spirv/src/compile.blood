@@ -93,14 +93,6 @@ pub fn compile(control: [u8], code: [u8], task: Option<[u8]>, spec: Specializati
     }
 }
 
-/// Code generation is being ported from Rust `emit/`. Until it can match the Rust
-/// compiler it refuses every program rather than return an approximate shader.
-priv fn emit_module(prepared: Prepared, spec: Specialization) -> (EmittedSpirv, ControlFlow) fails { Error } {
-    let _ = spec.subgroup_size
-    let opcode = prepared.guest.words[0].opcode()
-    fail .Opcode { index: 0, opcode }
-}
-
 pub fn translate(control: [u8], code: [u8]) -> Vec<u8> fails { Error } {
     let artifact = compile(control, code, .None, Specialization.empty())?
     let out = std.bytes.Bytes.with_capacity(artifact.spirv.len() * 4)

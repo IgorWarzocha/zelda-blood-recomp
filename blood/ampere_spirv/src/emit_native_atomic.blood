@@ -1,0 +1,255 @@
+namespace ampere_spirv
+
+fn Gen.native_surface_atomic(mut g: Gen, word: Word, image: Declaration, descriptor: u32) -> () fails { Error } {
+    let dim = word.bits(61, 3)
+    let reduction = word.opcode() == 0x59f
+    let operation = word.bits(87, if reduction {
+        3
+    } else {
+        4
+    })
+    if ((((((image.binding.kind != .Storage || image.binding.multisampled) || image.binding.component != .Uint) || image.binding.format != 98) || dim == 2) || dim > 5) || operation > 8) {
+        fail g.native_mode(word)
+    }
+    let dimensions: u32 = if dim >= 4 {
+        3
+    } else if dim == 3 {
+        2
+    } else {
+        1
+    }
+    let coordinates = {
+        let out: Vec<u32> = []
+        for i in 0..dimensions {
+            out.push({
+        let value = g.reg(std.num.min((word.bits(24, 8) + i), 255).to_u8())
+        g.bitcast(g.int_ty, value)
+    })
+        }
+        out
+    }
+    let coordinate = if dimensions == 1 {
+        coordinates[0]
+    } else {
+        let ty = g.module.type_vector(g.int_ty, dimensions)
+        g.module.construct(ty, coordinates)
+    }
+    let pointer_type = g.module.type_pointer(STORAGE_IMAGE, g.uint_ty)
+    let pointer = g.module.result(OP_IMAGE_TEXEL_POINTER, pointer_type, [descriptor, coordinate, g.zero])
+    let scope = g.one
+    let semantics = g.memory_semantics(0x808)
+    let value = g.reg(word.bits(32, 8).to_u8())
+    let result = match operation {
+        0 => {
+            g.module.result(OP_ATOMIC_I_ADD, g.uint_ty, [pointer, scope, semantics, value])
+        }
+        1 => {
+            g.module.result(OP_ATOMIC_U_MIN, g.uint_ty, [pointer, scope, semantics, value])
+        }
+        2 => {
+            g.module.result(OP_ATOMIC_U_MAX, g.uint_ty, [pointer, scope, semantics, value])
+        }
+        3 => {
+            g.module.result(OP_ATOMIC_I_INCREMENT, g.uint_ty, [pointer, scope, semantics])
+        }
+        4 => {
+            g.module.result(OP_ATOMIC_I_DECREMENT, g.uint_ty, [pointer, scope, semantics])
+        }
+        5 => {
+            g.module.result(OP_ATOMIC_AND, g.uint_ty, [pointer, scope, semantics, value])
+        }
+        6 => {
+            g.module.result(OP_ATOMIC_OR, g.uint_ty, [pointer, scope, semantics, value])
+        }
+        7 => {
+            g.module.result(OP_ATOMIC_XOR, g.uint_ty, [pointer, scope, semantics, value])
+        }
+        8 => {
+            g.module.result(OP_ATOMIC_EXCHANGE, g.uint_ty, [pointer, scope, semantics, value])
+        }
+        _ => impossible()
+    }
+    let destination = word.bits(16, 8).to_u64()
+    if !reduction && destination < 255 {
+        g.module.store(g.regs[destination], result)
+    }
+}
+
+fn Gen.native_atomic_execute(mut g: Gen, word: Word, pointer: u32, ty: u32, shared: bool, wide: bool, floating: bool, compare_exchange: bool, increment: bool, reduction: bool, operation: u32, kind: u32) -> () fails { Error } {
+    let workgroup = (match g.stage {
+        .Compute | .Task | .Mesh | .TessControl => true
+        _ => false
+    })
+    let scope = g.uconst(if (shared || (word.bits(77, 4) == 5 && workgroup)) {
+        2
+    } else {
+        1
+    })
+    let semantics = g.memory_semantics(if shared {
+        0x108
+    } else {
+        0x48
+    })
+    let read_semantics = g.memory_semantics(if shared {
+        0x102
+    } else {
+        0x42
+    })
+    let data = word.bits(32, 8).to_u8()
+    let value = if increment {
+        g.one
+    } else if wide {
+        let low = g.reg(data)
+        let high = g.reg(data.saturating_add(1))
+        g.native_pair(low, high)
+    } else {
+        g.reg(data)
+    }
+    let result = if compare_exchange {
+        let replacement = word.bits(64, 8).to_u8()
+        let replacement = if wide {
+            let low = g.reg(replacement)
+            let high = g.reg(replacement.saturating_add(1))
+            g.native_pair(low, high)
+        } else {
+            g.reg(replacement)
+        }
+        g.module.result(OP_ATOMIC_COMPARE_EXCHANGE, ty, [pointer, scope, semantics, read_semantics, replacement, value])
+    } else if ((match operation {
+        3 | 4 => true
+        _ => false
+    }) || floating) {
+        g.native_atomic_loop(pointer, ty, scope, semantics, read_semantics, value, operation, floating, wide)?
+    } else {
+        let signed = (match kind {
+            1 | 5 => true
+            _ => false
+        })
+        match operation {
+            0 => {
+                g.module.result(OP_ATOMIC_I_ADD, ty, [pointer, scope, semantics, value])
+            }
+            1 if signed => {
+                g.module.result(OP_ATOMIC_S_MIN, ty, [pointer, scope, semantics, value])
+            }
+            1 => {
+                g.module.result(OP_ATOMIC_U_MIN, ty, [pointer, scope, semantics, value])
+            }
+            2 if signed => {
+                g.module.result(OP_ATOMIC_S_MAX, ty, [pointer, scope, semantics, value])
+            }
+            2 => {
+                g.module.result(OP_ATOMIC_U_MAX, ty, [pointer, scope, semantics, value])
+            }
+            5 => {
+                g.module.result(OP_ATOMIC_AND, ty, [pointer, scope, semantics, value])
+            }
+            6 => {
+                g.module.result(OP_ATOMIC_OR, ty, [pointer, scope, semantics, value])
+            }
+            7 => {
+                g.module.result(OP_ATOMIC_XOR, ty, [pointer, scope, semantics, value])
+            }
+            8 => {
+                g.module.result(OP_ATOMIC_EXCHANGE, ty, [pointer, scope, semantics, value])
+            }
+            _ => impossible()
+        }
+    }
+    let destination = word.bits(16, 8).to_u8()
+    if !reduction && destination != 255 {
+        if wide {
+            let low = g.module.result(OP_U_CONVERT, g.uint_ty, [result])
+            let shift = g.native_u64(32)
+            let high = g.module.result(OP_SHIFT_RIGHT_LOGICAL, ty, [result, shift])
+            let high = g.module.result(OP_U_CONVERT, g.uint_ty, [high])
+            g.module.store(g.regs[destination.to_u64()], low)
+            if destination < 254 {
+                g.module.store(g.regs[(destination.to_u64()) + 1], high)
+            }
+        } else {
+            g.module.store(g.regs[destination.to_u64()], result)
+        }
+    }
+}
+
+fn Gen.native_atomic_loop(mut g: Gen, pointer: u32, ty: u32, scope: u32, semantics: u32, read_semantics: u32, value: u32, operation: u32, floating: bool, wide: bool) -> u32 fails { Error } {
+    let seen = if wide {
+        g.native.cas_seen64
+    } else {
+        g.native.cas_seen
+    }
+    let initial = g.module.result(OP_ATOMIC_LOAD, ty, [pointer, scope, read_semantics])
+    g.module.store(seen, initial)
+    let head = g.module.id()
+    let next = g.module.id()
+    let done = g.module.id()
+    g.module.branch(head)
+    g.module.label_id(head)
+    let old = g.module.load(ty, seen)
+    let zero = if wide {
+        g.native_u64(0)
+    } else {
+        g.zero
+    }
+    let one = if wide {
+        g.native_u64(1)
+    } else {
+        g.one
+    }
+    let replacement = if floating {
+        let flush = !g.uses_declared_flush()
+        let old = if flush {
+            g.native_flush_float(old)
+        } else {
+            old
+        }
+        let value = if flush {
+            g.native_flush_float(value)
+        } else {
+            value
+        }
+        let old = g.bitcast(g.float_ty, old)
+        let value = g.bitcast(g.float_ty, value)
+        let value = match operation {
+            0 => g.module.result(OP_F_ADD, g.float_ty, [old, value])
+            1 => g.module.ext(g.float_ty, g.glsl, 37, [old, value])
+            2 => g.module.ext(g.float_ty, g.glsl, 40, [old, value])
+            _ => fail .Code
+        }
+        let value = g.bitcast(g.uint_ty, value)
+        if flush {
+            g.native_flush_float(value)
+        } else {
+            value
+        }
+    } else if operation == 3 {
+        let limit = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [old, value])
+        let plus = g.module.result(OP_I_ADD, ty, [old, one])
+        g.module.select(ty, limit, zero, plus)
+    } else {
+        let is_zero = g.module.result(OP_I_EQUAL, g.bool_ty, [old, zero])
+        let above = g.module.result(OP_U_GREATER_THAN, g.bool_ty, [old, value])
+        let reset = g.module.result(OP_LOGICAL_OR, g.bool_ty, [is_zero, above])
+        let minus = g.module.result(OP_I_SUB, ty, [old, one])
+        g.module.select(ty, reset, value, minus)
+    }
+    let observed = g.module.result(OP_ATOMIC_COMPARE_EXCHANGE, ty, [pointer, scope, semantics, read_semantics, replacement, old])
+    let success = g.module.result(OP_I_EQUAL, g.bool_ty, [observed, old])
+    g.module.store(seen, observed)
+    g.module.loop_merge(done, next)
+    g.module.branch_cond(success, done, next)
+    g.module.label_id(next)
+    g.module.branch(head)
+    g.module.label_id(done)
+    old
+}
+
+fn Gen.native_flush_float(mut g: Gen, bits: u32) -> u32 {
+    let exponent_mask = g.uconst(0x7f800000)
+    let exponent = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, exponent_mask])
+    let denormal = g.module.result(OP_I_EQUAL, g.bool_ty, [exponent, g.zero])
+    let sign_mask = g.uconst(0x80000000)
+    let signed_zero = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, sign_mask])
+    g.module.select(g.uint_ty, denormal, signed_zero, bits)
+}

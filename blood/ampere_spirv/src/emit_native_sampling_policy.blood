@@ -1,0 +1,40 @@
+namespace ampere_spirv
+
+@derive(Copy)
+struct Policy {
+    bits: u32
+    legacy_axes: u32
+    mirror_axes: u32
+}
+
+fn encode(modes: [u8; 3]) -> u32 {
+    SamplerBinding.encode_policy(modes)
+}
+
+fn Gen.native_sampler_policy_tree(mut g: Gen, element: u32, runs: [(u32, u32)]) -> u32 {
+    if runs.len() == 1 {
+        return g.uconst(runs[0].1)
+    }
+    let middle = runs.len() / 2
+    let boundary = g.uconst(runs[middle].0)
+    let lower = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, boundary])
+    let left = g.module.id()
+    let right = g.module.id()
+    let left_done = g.module.id()
+    let right_done = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(lower, left, right)
+    g.module.label_id(left)
+    let a = g.native_sampler_policy_tree(element, runs[0..middle])
+    g.module.branch(left_done)
+    g.module.label_id(left_done)
+    g.module.branch(done)
+    g.module.label_id(right)
+    let b = g.native_sampler_policy_tree(element, runs[middle..runs.len()])
+    g.module.branch(right_done)
+    g.module.label_id(right_done)
+    g.module.branch(done)
+    g.module.label_id(done)
+    g.module.result(OP_PHI, g.uint_ty, [a, left_done, b, right_done])
+}

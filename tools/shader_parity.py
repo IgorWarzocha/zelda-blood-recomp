@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Compare the Blood and Rust Ampere compilers over retained original shaders.
 
-Valid SPIR-V is not evidence of a correct lowering, so besides exit status and
-spirv-val this reports SPIR-V opcodes that Rust emits and Blood never does.
+The two outputs must match byte for byte. For shaders that differ it also reports
+spirv-val's verdict and the SPIR-V opcodes that Rust emits and Blood never does.
+Both compile with an empty specialization, which leaves bound images, samplers
+and typed inputs untested.
 
   (cd blood && blood build ampere_scan.main --release -o ../build/blood/ampere-scan)
   cargo build --release -p ampere-spirv
@@ -118,19 +120,25 @@ def main():
 
         def compare(name):
             source = [str(out / f"{name}.control"), str(out / f"{name}.code")]
-            blood = run([args.blood, *source], out / f"{name}.b.spv")
-            rust = run([args.rust, "native", *source], out / f"{name}.r.spv")
+            ours, theirs = out / f"{name}.b.spv", out / f"{name}.r.spv"
+            blood = run([args.blood, *source], ours)
+            rust = run([args.rust, "native", *source], theirs)
+            same = blood[0] is not None and rust[0] is not None and ours.read_bytes() == theirs.read_bytes()
             for product in out.glob(f"{name}.*"):
                 product.unlink()
-            return blood, rust
+            return same, blood, rust
 
-        status, missing, compared = collections.Counter(), collections.Counter(), 0
+        status, missing, compared, identical = collections.Counter(), collections.Counter(), 0, 0
         with concurrent.futures.ThreadPoolExecutor() as pool:
-            for (blood, blood_state), (rust, rust_state) in pool.map(compare, names):
+            for same, (blood, blood_state), (rust, rust_state) in pool.map(compare, names):
+                if same:
+                    identical += 1
+                    continue
                 status[f"blood {blood_state} | rust {rust_state}"] += 1
                 if blood is not None and rust is not None:
                     compared += 1
                     missing.update(op for op in rust if op not in blood)
+    print(f"{identical} of {len(names)} byte-identical")
     for state, count in status.most_common():
         print(f"{count:6} {state}")
     print(f"opcodes Rust emits and Blood does not, by module ({compared} compared):")

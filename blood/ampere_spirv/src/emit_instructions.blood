@@ -1,0 +1,177 @@
+namespace ampere_spirv
+
+/// Emit one instruction or a native region. The caller supplies
+/// the contiguous instruction count within the same legal-entry region.
+fn Gen.guest_instruction(mut g: Gen, p: Prepared, index: u64, available: u64) -> u64 fails { Error } {
+    g.native.site = (index.to_u32()) * 16
+    g.native.instruction = .Some(p.guest.words[index])
+    if g.shared_load_barrier.contains(index) {
+        g.subgroup_shared_barrier()
+    }
+    if g.fragment_uniform_entry && available >= 2 && p.guest.words[index].opcode() == 0xb60 && g.native_texture_pair(p.insts, index)? {
+        return 2
+    }
+    if p.guest.stage == .Vertex && p.guest.words[index].opcode() == 0x3c2 && available > 1 {
+        let consumed = g.native_vertex_r2ur_region(p.insts, index, available)
+        if consumed != 0 {
+            return consumed
+        }
+    }
+    if p.guest.words[index].opcode() == 0x23c {
+        let consumed = g.native_cooperative_hmma_region(p, index, available)?
+        if consumed != 0 {
+            return consumed
+        }
+    }
+    g.inst(p.guest.stage, p.insts[index])?
+    1
+}
+
+fn Gen.unconditional_inst(mut g: Gen, stage: Stage, inst: Inst) -> () fails { Error } {
+    if (g.native.vertex_stage.is_some()) && (match inst {
+        .AttrLoad { .. } | .AttrStore { .. } => true
+        _ => false
+    }) {
+        return g.native_vertex_attribute()?
+    }
+    match inst {
+        .Native { word, guard } => g.native_instruction(word, guard)?
+        .ZeroRegs { dest, count, guard } => {
+            if dest != 255 {
+                for lane in 0..count {
+                    g.write(.Reg { index: dest + lane }, g.zero, guard)
+                }
+            }
+        }
+        .Nop | .Exit { .. } | .Kill { .. } | .Branch { .. } | .Indirect { .. } => {}
+        .Barrier => {
+            let scope = g.uconst(1)
+            let semantics = g.memory_semantics(0x100 | 0x40 | 0x800 | 0x8)
+            g.module.void(OP_MEMORY_BARRIER, [scope, semantics])
+        }
+        .Alu { dest, op, a, b, c, scale, sat, guard } => {
+            let value = g.alu(op, a, b, c, scale, sat)?
+            g.write(dest, value, guard)
+        }
+        .SetPred { dest, second, uniform, floating, cmp, a, b, signed, combine, input, ex, .. } => {
+            let bit = match ex {
+                .Some(low) => {
+                    let low = g.guard(low)
+                    g.compare_ex(signed, cmp, a, b, low)?
+                }
+                .None => g.compare(floating, signed, cmp, a, b)?
+            }
+            let input = g.guard(input)
+            for item in [(dest, false), (second, true)] {
+                let (target, invert) = item
+                if target == 7 {
+                    continue
+                }
+                let value = if invert {
+                    g.module.result(OP_LOGICAL_NOT, g.bool_ty, [bit])
+                } else {
+                    bit
+                }
+                let combined = match combine {
+                    0 => g.module.result(OP_LOGICAL_AND, g.bool_ty, [value, input])
+                    1 => g.module.result(OP_LOGICAL_OR, g.bool_ty, [value, input])
+                    _ => {
+                        g.module.result(OP_LOGICAL_NOT_EQUAL, g.bool_ty, [value, input])
+                    }
+                }
+                let pointer = if uniform {
+                    g.upreds[target.to_u64()]
+                } else {
+                    g.preds[target.to_u64()]
+                }
+                g.store(pointer, combined)
+            }
+        }
+        .Sel { dest, floating, cond, a, b, guard } => {
+            let cond = g.guard(cond)
+            let left = g.operand(a, floating)?
+            let right = g.operand(b, floating)?
+            if floating {
+                left = g.bitcast(g.float_ty, left)
+                right = g.bitcast(g.float_ty, right)
+            }
+            let ty = if floating {
+                g.float_ty
+            } else {
+                g.uint_ty
+            }
+            let value = g.module.select(ty, cond, left, right)
+            let value = if floating {
+                g.bitcast(g.uint_ty, value)
+            } else {
+                value
+            }
+            g.write(dest, value, guard)
+        }
+        .Ipa { dest, address, index, flat, guard, .. } => {
+            let value = if index is .Some(index) {
+                g.read_indexed_interpolated_attr(stage, address, index, flat)?
+            } else {
+                g.read_interpolated_attr(stage, address, flat)?
+            }
+            g.write(.Reg { index: dest }, value, guard)
+        }
+        .AttrLoad { dest, address, count, guard } => {
+            for lane in 0..count {
+                let value = g.read_attr(stage, address + lane.to_u32() * 4, true)?
+                g.write(.Reg { index: dest.wrapping_add(lane) }, value, guard)
+            }
+        }
+        .AttrStore { src, address, count, guard } => {
+            if guard.is_always() {
+                for lane in 0..count {
+                    let value = if src == 255 {
+                        g.zero
+                    } else {
+                        g.reg(src.wrapping_add(lane))
+                    }
+                    g.write_attr(address + lane.to_u32() * 4, value)?
+                }
+            }
+        }
+        .Plop { dest, lut, sources, guard } => g.plop(dest, lut, sources, guard)?
+        .Ldc { dest, addr, bank, offset, words, flat, guard } => {
+            g.ldc(dest, addr, bank, offset, words, flat, guard)?
+        }
+        .CBufLoad { dest, bank, byte, words, index, guard } => {
+            for word in 0..words {
+                let value = match index {
+                    .Some(reg) => g.cbuf_indexed(bank, (byte / 4) + word.to_u32(), reg)?
+                    .None => g.cbuf_word(bank, (byte / 4) + word.to_u32())?
+                }
+                g.write(.Ur { index: dest.wrapping_add(word) }, value, guard)
+            }
+        }
+        .Match { src, pred, guard } => g.warp_match(src, pred, guard)?
+        .Transpose { dest, src, guard } => g.transpose(dest, src, guard)?
+        .Swz { dest, a, b, lanes, guard } => g.swz(dest, a, b, lanes, guard)?
+        .Prmt { dest, a, c, selector, uniform, guard } => g.prmt(dest, a, c, selector, uniform, guard)?
+        // Memory and combined textures always arrive as native words.
+        .Mem { .. } | .Atom { .. } | .Local { .. } | .Tex { .. } | .TexSize { .. } | .TexGrad { .. } | .Gather { .. } | .QueryLod { .. } | .Fetch { .. } =>
+            fail .Mode { index: (g.native.site / 16).to_u64(), opcode: 0 }
+        .R2p { src, mask, byte, guard } => g.r2p(src, mask, byte, guard)?
+        .P2r { dest, src, mask, byte, uniform, guard } => {
+            g.p2r(dest, src, mask, byte, uniform, guard)?
+        }
+        .Vote { dest, pred, op, guard } => g.vote(dest, pred, op, guard)?
+        .Shuffle { dest, src, lane, lane_reg, guard } => {
+            let value = g.reg(src)
+            let lane = match lane_reg {
+                .Some(reg) => g.reg(reg)
+                .None => g.uconst(lane)
+            }
+            let scope = g.uconst(3)
+            let shuffled = g.module.result(OP_GROUP_NON_UNIFORM_SHUFFLE, g.uint_ty, [scope, value, lane])
+            g.write(.Reg { index: dest }, shuffled, guard)
+        }
+        .Special { dest, id, guard } => {
+            let value = g.special(id)?
+            g.write(dest, value, guard)
+        }
+    }
+}

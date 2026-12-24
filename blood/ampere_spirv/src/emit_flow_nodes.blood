@@ -46,7 +46,7 @@ fn Gen.forward_nodes(mut g: Gen, p: Prepared, plan: FlowPlan, nodes: [Node], mut
     while cursor < nodes.len() {
         if nodes[cursor] is .Instruction { index } {
             let available = g.straight_run(nodes, cursor)
-            cursor += g.guest_sequence(p.guest, p.insts, index, available)?
+            cursor += g.guest_sequence(p, index, available)?
             continue
         }
         g.fragment_uniform_entry = false
@@ -80,10 +80,10 @@ priv fn Gen.forward_node(mut g: Gen, p: Prepared, plan: FlowPlan, node: Node, mu
         .Router { router_end, blocks, targets, cases, local_merge, compact, .. } => {
             let chosen = g.acyclic_router(p, blocks, router_end, targets)?
             if !local_merge {
-                g.router_switch(p, plan, chosen, cases, mut exits)?
+                let _ = g.router_switch(p, plan, chosen, cases, mut exits)?
             } else if compact {
                 let outside = LoopExits.scope(0)
-                g.router_switch(p, plan, chosen, cases, mut outside)?
+                let _ = g.router_switch(p, plan, chosen, cases, mut outside)?
             } else {
                 g.router_loop(p, plan, chosen, cases)?
             }
@@ -92,7 +92,7 @@ priv fn Gen.forward_node(mut g: Gen, p: Prepared, plan: FlowPlan, node: Node, mu
         .Terminal { index, guard, start, exit } => {
             g.branch_barrier(index)
             let merge = g.open_arm(guard)
-            g.guest_span(p.guest, p.insts, start, exit)?
+            g.guest_span(p, start, exit)?
             g.native_return()
             if merge != 0 {
                 g.module.label_id(merge)
@@ -100,14 +100,14 @@ priv fn Gen.forward_node(mut g: Gen, p: Prepared, plan: FlowPlan, node: Node, mu
         }
         .Island { island } => g.dispatch_island(p, island)?
         .Scope { start, end, body, falls, compact } => {
-            g.guest_span(p.guest, p.insts, start, start + 1)?
+            g.guest_span(p, start, start + 1)?
             if compact {
                 let outside = LoopExits.scope(0)
                 g.forward_nodes(p, plan, body, mut outside)?
             } else {
                 g.single_pass_scope(p, plan, body, falls)?
             }
-            g.guest_span(p.guest, p.insts, end - 1, end)?
+            g.guest_span(p, end - 1, end)?
         }
         .SinglePass { body, falls, .. } => g.single_pass_scope(p, plan, body, falls)?
         .Skip { index, guard, body, falls } => {
@@ -359,7 +359,7 @@ fn Gen.qualified_source_flow(mut g: Gen, p: Prepared, qualified: QualifiedFlow) 
     let .Some(targets) = constant.qualified else {
         fail .Code
     }
-    let proof = g.native_constant_domain(qualified.bytes, p.analysis.native_constants, targets.loads())
+    let proof = g.native_constant_domain(qualified.bytes, p.analysis.native_constants, targets.loads)
     if proof.all_static {
         g.native_constant_domain_enter(proof)
         g.qualified_forward_flow(p, qualified)?

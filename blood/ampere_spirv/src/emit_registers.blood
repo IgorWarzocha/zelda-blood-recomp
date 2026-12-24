@@ -1,0 +1,198 @@
+namespace ampere_spirv
+
+fn Gen.operand(mut g: Gen, operand: Operand, floating: bool) -> u32 fails { Error } {
+    if floating {
+        match operand.val {
+            .Imm { bits } => {
+                let bits = bits
+                if operand.abs {
+                    bits &= 0x7fff_ffff
+                }
+                if operand.neg {
+                    bits ^= 0x8000_0000
+                }
+                return g.uconst(bits)
+            }
+            .Reg { index: 255 } => {
+                return if operand.neg {
+                    g.uconst(0x8000_0000)
+                } else {
+                    g.zero
+                }
+            }
+            .Ur { index: reg } if reg >= 63 => {
+                return if operand.neg {
+                    g.uconst(0x8000_0000)
+                } else {
+                    g.zero
+                }
+            }
+            _ => {}
+        }
+    } else if operand.neg {
+        match operand.val {
+            .Imm { bits } => return g.uconst(0u32.wrapping_sub(bits))
+            .Reg { index: 255 } => return g.zero
+            .Ur { index: reg } if reg >= 63 => return g.zero
+            _ => {}
+        }
+    }
+    let raw = match operand.val {
+        .Reg { index: reg } => g.reg(reg)
+        .Ur { index: reg } => {
+            if reg >= 63 {
+                g.zero
+            } else {
+                g.load(g.fn_uint, g.urs[reg.to_u64()])
+            }
+        }
+        .Imm { bits } => g.uconst(bits)
+        .CBuf { bank, byte } => g.cbuf_word(bank, byte / 4)?
+    }
+    if floating {
+        if (operand.abs || operand.neg) {
+            let value = g.bitcast(g.float_ty, raw)
+            if operand.abs {
+                value = g.module.ext(g.float_ty, g.glsl, 4, [value])
+            }
+            if operand.neg {
+                value = g.module.fneg(g.float_ty, value)
+            }
+            raw = g.bitcast(g.uint_ty, value)
+        }
+    } else if operand.neg {
+        raw = g.module.result(OP_I_SUB, g.uint_ty, [g.zero, raw])
+    }
+    raw
+}
+
+/// Resolve a guest operand directly into an F32 SPIR-V value without a
+/// `uint -> float -> uint -> float` bitcast round-trip.
+fn Gen.foperand(mut g: Gen, operand: Operand) -> u32 fails { Error } {
+    let raw = match operand.val {
+        .Imm { bits } => {
+            let bits = bits
+            if operand.abs {
+                bits &= 0x7fff_ffff
+            }
+            if operand.neg {
+                bits ^= 0x8000_0000
+            }
+            return g.fconst(bits)
+        }
+        .Reg { index: 255 } => {
+            return g.fconst(if operand.neg {
+                0x8000_0000
+            } else {
+                0
+            })
+        }
+        .Ur { index: reg } if reg >= 63 => {
+            return g.fconst(if operand.neg {
+                0x8000_0000
+            } else {
+                0
+            })
+        }
+        .Reg { index: reg } => g.reg(reg)
+        .Ur { index: reg } => g.load(g.fn_uint, g.urs[reg.to_u64()])
+        .CBuf { bank, byte } => g.cbuf_word(bank, byte / 4)?
+    }
+    let value = g.bitcast(g.float_ty, raw)
+    if operand.abs {
+        value = g.module.ext(g.float_ty, g.glsl, 4, [value])
+    }
+    if operand.neg {
+        value = g.module.fneg(g.float_ty, value)
+    }
+    value
+}
+
+fn Gen.write(mut g: Gen, dest: Dest, value: u32, guard: Guard) {
+    let var = match dest {
+        .Reg { index: 255 } | .Ur { index: 63 } => return
+        .Reg { index: reg } => g.regs[reg.to_u64()]
+        .Ur { index: reg } => {
+            if reg >= 64 {
+                return
+            }
+            g.urs[reg.to_u64()]
+        }
+    }
+    let value = if guard.is_always() {
+        value
+    } else {
+        let old = g.load(g.fn_uint, var)
+        let cond = g.guard(guard)
+        g.module.select(g.uint_ty, cond, value, old)
+    }
+    g.store(var, value)
+}
+
+fn Gen.bitcast(mut g: Gen, ty: u32, value: u32) -> u32 {
+    g.module.result(OP_BITCAST, ty, [value])
+}
+
+fn Gen.reg(mut g: Gen, index: u8) -> u32 {
+    if index == 255 {
+        g.zero
+    } else {
+        g.load(g.fn_uint, g.regs[index.to_u64()])
+    }
+}
+
+fn Gen.load(mut g: Gen, _pointer_ty: u32, var: u32) -> u32 {
+    g.module.load(g.uint_ty, var)
+}
+
+fn Gen.store(mut g: Gen, var: u32, value: u32) {
+    g.module.store(var, value)
+}
+
+fn Gen.uconst(mut g: Gen, bits: u32) -> u32 {
+    g.module.constant(g.uint_ty, bits)
+}
+
+fn Gen.uint_literal(g: Gen, id: u32) -> Option<u32> {
+    g.module.word_literal(g.uint_ty, id)
+}
+
+fn Gen.uint_offset(mut g: Gen, base: u32, byte: u32) -> u32 {
+    if g.stage == .Vertex {
+        let byte = g.uconst(byte)
+        return g.module.result(OP_I_ADD, g.uint_ty, [base, byte])
+    }
+    if g.uint_literal(base) is .Some(base) {
+        return g.uconst(base.wrapping_add(byte))
+    }
+    if byte == 0 {
+        return base
+    }
+    let byte = g.uconst(byte)
+    g.module.result(OP_I_ADD, g.uint_ty, [base, byte])
+}
+
+fn Gen.fconst(mut g: Gen, bits: u32) -> u32 {
+    g.module.constant(g.float_ty, bits)
+}
+
+fn Gen.guard(mut g: Gen, guard: Guard) -> u32 {
+    if guard.slot == 7 {
+        return if guard.negate {
+            g.false_id
+        } else {
+            g.true_id
+        }
+    }
+    let pointer = if guard.uniform {
+        g.upreds[guard.slot.to_u64()]
+    } else {
+        g.preds[guard.slot.to_u64()]
+    }
+    let value = g.module.load(g.bool_ty, pointer)
+    if guard.negate {
+        g.module.result(OP_LOGICAL_NOT, g.bool_ty, [value])
+    } else {
+        value
+    }
+}

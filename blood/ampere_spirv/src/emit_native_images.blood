@@ -1,0 +1,199 @@
+namespace ampere_spirv
+
+struct Declaration {
+    binding: ImageBinding
+    variable: u32
+    image: u32
+    pointer: u32
+    scalar: u32
+    lookup: Range
+}
+
+struct Sampler {
+    binding: SamplerBinding
+    descriptor_count: u32
+    physical_count: u32
+    numeric: SamplerNumeric
+    variable: u32
+    ty: u32
+    pointer: u32
+    lookup: Range
+}
+
+fn images_declare(mut module: Module, spec: Specialization, uint: u32) -> (Vec<Declaration>, Vec<Sampler>) fails { Error } {
+    let ranges = lookup_ranges(spec)?
+    if (!spec.images.is_empty() || !spec.samplers.is_empty()) {
+        module.extension("SPV_EXT_descriptor_indexing")
+        module.capability(CAP_SHADER_NON_UNIFORM)
+    }
+    let images: Vec<Declaration> = []
+    for binding in spec.images {
+        let buffer = binding.shape == .Buffer
+        let storage = binding.kind == .Storage
+        module.capability(match (buffer, storage) {
+            (false, false) => CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING
+            (false, true) => CAP_STORAGE_IMAGE_ARRAY_NON_UNIFORM_INDEXING
+            (true, false) => CAP_UNIFORM_TEXEL_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            (true, true) => CAP_STORAGE_TEXEL_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+        })
+        if binding.requires_extended_storage_formats() {
+            module.capability(CAP_STORAGE_IMAGE_EXTENDED_FORMATS)
+        }
+        let formatless_access = binding.formatless_storage_access()
+        if (formatless_access & ACCESS_READ) != 0 {
+            module.capability(CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT)
+        }
+        if (formatless_access & ACCESS_WRITE) != 0 {
+            module.capability(CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT)
+        }
+        if binding.shape == .D1 {
+            module.capability(if storage {
+                CAP_IMAGE1D
+            } else {
+                CAP_SAMPLED1D
+            })
+        }
+        if buffer {
+            module.capability(if storage {
+                CAP_IMAGE_BUFFER
+            } else {
+                CAP_SAMPLED_BUFFER
+            })
+        }
+        if binding.shape == .Cube && binding.arrayed {
+            module.capability(CAP_SAMPLED_CUBE_ARRAY)
+        }
+        if binding.multisampled && binding.arrayed {
+            module.capability(CAP_IMAGE_MS_ARRAY)
+        }
+        let scalar = match binding.component {
+            .Float => module.type_float(32)
+            .Sint => module.type_int(32, 1)
+            .Uint => uint
+        }
+        let dim = match binding.shape {
+            .D1 => DIM_DIM1D
+            .D2 => DIM_DIM2D
+            .D3 => DIM_DIM3D
+            .Cube => DIM_CUBE
+            .Buffer => DIM_BUFFER
+        }
+        let image = module.native_image_type(scalar, dim, binding.depth, binding.arrayed, binding.multisampled, storage, (binding.typed_storage_format() ?? FORMAT_UNKNOWN))
+        let array = if binding.runtime_array(spec.runtime_sampled_images) {
+            module.capability(CAP_RUNTIME_DESCRIPTOR_ARRAY)
+            module.type_runtime_array(image)
+        } else {
+            let count = module.constant(uint, binding.count)
+            module.type_array(image, count)
+        }
+        let array_pointer = module.type_pointer(STORAGE_UNIFORM_CONSTANT, array)
+        let variable = module.variable(array_pointer, STORAGE_UNIFORM_CONSTANT)
+        module.decorate(variable, DEC_DESCRIPTOR_SET, [0])
+        module.decorate(variable, DEC_BINDING, [binding.binding])
+        let pointer = module.type_pointer(STORAGE_UNIFORM_CONSTANT, image)
+        let binding = binding.clone()
+        if binding.runtime_array(spec.runtime_sampled_images) {
+            binding.count = RUNTIME_SAMPLED_COUNT
+        }
+        let lookup = required(ranges.get_cloned(binding.binding))
+        images.push(Declaration { binding, variable, image, pointer, scalar, lookup })
+    }
+    let samplers: Vec<Sampler> = []
+    let directory = spec.runtime_image_directory()
+    let numeric = SamplerNumeric.for_images(spec.images)
+    for binding in spec.samplers {
+        module.capability(CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING)
+        let ty = module.type_sampler()
+        let runtime = binding.runtime_array(directory)
+        let array = if runtime {
+            module.capability(CAP_RUNTIME_DESCRIPTOR_ARRAY)
+            module.type_runtime_array(ty)
+        } else {
+            let count = module.constant(uint, numeric.physical_count(binding.count))
+            module.type_array(ty, count)
+        }
+        let array_pointer = module.type_pointer(STORAGE_UNIFORM_CONSTANT, array)
+        let variable = module.variable(array_pointer, STORAGE_UNIFORM_CONSTANT)
+        module.decorate(variable, DEC_DESCRIPTOR_SET, [0])
+        module.decorate(variable, DEC_BINDING, [binding.binding])
+        let pointer = module.type_pointer(STORAGE_UNIFORM_CONSTANT, ty)
+        samplers.push(Sampler { binding: binding.clone(), descriptor_count: if runtime {
+            std.u32.MAX
+        } else {
+            binding.count
+        }, physical_count: if runtime {
+            std.u32.MAX
+        } else {
+            numeric.physical_count(binding.count)
+        }, numeric, variable, ty, pointer, lookup: required(ranges.get_cloned(binding.binding)) })
+    }
+    (images, samplers)
+}
+
+fn Gen.native_offset_operand(mut g: Gen, maintenance8: bool) -> () fails { Error } {
+    let native = g.native
+    if maintenance8 && !native.dynamic_texture_offsets {
+        fail .DynamicTextureOffset { index: (native.site.to_u64()) / 16 }
+    }
+    g.module.capability(CAP_IMAGE_GATHER_EXTENDED)
+}
+
+fn Gen.native_image_handle(mut g: Gen, usage: ImageUse) -> u32 {
+    match usage.handle {
+        .Constant { bank, byte } => {
+            let bank = g.uconst(bank.to_u32())
+            let byte = g.uconst(byte)
+            g.native_cbuf(bank, byte, usage.instruction)
+        }
+        .Register { index, uniform } => {
+            if uniform {
+                g.native_uniform(index.to_u32())
+            } else {
+                g.reg(index)
+            }
+        }
+    }
+}
+
+fn Gen.native_image_handle_uniform(g: Gen, usage: ImageUse) -> bool {
+    match usage.handle {
+        .Constant { .. } => true
+        .Register { index, uniform } => {
+            if uniform {
+                index >= 63 || (g.native.warp32)
+            } else {
+                index == 255
+            }
+        }
+    }
+}
+
+fn Gen.native_descriptor(mut g: Gen, variable: u32, pointer: u32, ty: u32, element: u32, count: u32, non_uniform: bool) -> u32 {
+    let element = if count == 1 {
+        g.zero
+    } else {
+        element
+    }
+    let non_uniform = non_uniform && count != 1 && g.uint_literal(element).is_none()
+    if non_uniform {
+        g.module.decorate(element, DEC_NON_UNIFORM, [])
+    }
+    let pointer = g.module.access_chain(pointer, variable, [element])
+    if non_uniform {
+        g.module.decorate(pointer, DEC_NON_UNIFORM, [])
+    }
+    let descriptor = g.module.load(ty, pointer)
+    if non_uniform {
+        g.module.decorate(descriptor, DEC_NON_UNIFORM, [])
+    }
+    descriptor
+}
+
+fn Gen.native_image_fault(mut g: Gen, handle: u32, access: u32) {
+    if !g.native_fault_reporting() {
+        return
+    }
+    let address = g.native_widen(handle)
+    let site = g.native.site
+    g.native_fault(address, 4, access | ACCESS_IMAGE, site)
+}

@@ -1,0 +1,144 @@
+namespace ampere_spirv
+
+fn Gen.native_linear_mesh_group(mut g: Gen, mesh: MeshState) -> u32 {
+    let id = g.module.load(g.vec3u, mesh.group)
+    let size = g.module.load(g.vec3u, mesh.groups)
+    let x = g.module.extract(g.uint_ty, id, 0)
+    let y = g.module.extract(g.uint_ty, id, 1)
+    let z = g.module.extract(g.uint_ty, id, 2)
+    let sx = g.module.extract(g.uint_ty, size, 0)
+    let sy = g.module.extract(g.uint_ty, size, 1)
+    let z = g.module.result(OP_I_MUL, g.uint_ty, [z, sy])
+    let yz = g.module.result(OP_I_ADD, g.uint_ty, [y, z])
+    let yz = g.module.result(OP_I_MUL, g.uint_ty, [yz, sx])
+    g.module.result(OP_I_ADD, g.uint_ty, [x, yz])
+}
+
+fn Gen.native_stage_buffer(mut g: Gen, word: Word) -> () fails { Error } {
+    let .Some(mesh) = (g.native.mesh) else {
+        fail g.native_mode(word)
+    }
+    let write = word.opcode() == 0x927
+    let region_ = word.bits(76, 2)
+    let output = word.bits(79, 1) != 0
+    let wide = word.bits(75, 1) != 0
+    if ((((word.word(2) & ~0xf800) != 0 || !(match region_ {
+        0 | 3 => true
+        _ => false
+    })) || (write && !output)) || (!write && region_ != 3)) {
+        fail g.native_mode(word)
+    }
+    let base = g.reg(word.bits(24, 8).to_u8())
+    let offset = g.uconst(word.bits(40, 24))
+    let address = g.module.result(OP_I_ADD, g.uint_ty, [base, offset])
+    let two = g.uconst(2)
+    let index = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [address, two])
+    let (variable, storage, count, index) = if region_ == 0 && write {
+        if mesh.info.task {
+            fail g.native_mode(word)
+        }
+        if wide {
+            if ((word.bits(24, 8) != 255 || word.bits(40, 24) != 3) || word.bits(78, 1) != 0) {
+                fail g.native_mode(word)
+            }
+            (mesh.count, STORAGE_WORKGROUP, 1u32, g.zero)
+        } else {
+            (mesh.map, STORAGE_WORKGROUP, mesh.info.map_words(), address)
+        }
+    } else if (mesh.info.task || !output) {
+        (mesh.payload, STORAGE_TASK_PAYLOAD_WORKGROUP_EXT, mesh.info.payload_words, index)
+    } else {
+        (mesh.attributes, STORAGE_WORKGROUP, mesh.info.attribute_words(), index)
+    }
+    let input_group = !write && !output && mesh.info.task
+    let group_override = !write && !output && !mesh.info.task
+    let data = word.bits(if write {
+        32
+    } else {
+        16
+    }, 8).to_u8()
+    if input_group {
+        let group = g.native_linear_mesh_group(mesh)
+        let first = g.native_root32(83)
+        let group = g.module.result(OP_I_ADD, g.uint_ty, [group, first])
+        let group = if wide {
+            group
+        } else {
+            let mask = g.uconst(3)
+            let lane = g.module.result(OP_BITWISE_AND, g.uint_ty, [address, mask])
+            let three = g.uconst(3)
+            let shift = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [lane, three])
+            let value = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [group, shift])
+            let mask = g.uconst(255)
+            g.module.result(OP_BITWISE_AND, g.uint_ty, [value, mask])
+        }
+        if data != 255 {
+            g.module.store(g.regs[data.to_u64()], group)
+        }
+        return
+    }
+    let bound = g.uconst(count)
+    let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [index, bound])
+    let body = g.module.id()
+    let merged = g.module.id()
+    g.module.selection_merge(merged)
+    if g.native_fault_reporting() {
+        let fault = g.module.id()
+        g.module.branch_cond(valid, body, fault)
+        g.module.label_id(fault)
+        let guest = g.native_widen(address)
+        let site = g.native.site
+        g.native_fault(guest, if wide {
+            4
+        } else {
+            1
+        }, ACCESS_SHARED | (if write {
+            ACCESS_WRITE
+        } else {
+            ACCESS_READ
+        }), site)
+        g.module.branch(merged)
+    } else {
+        g.module.branch_cond(valid, body, merged)
+    }
+    g.module.label_id(body)
+    if write {
+        let value = g.reg(data)
+        let value = if wide {
+            value
+        } else {
+            let mask = g.uconst(255)
+            g.module.result(OP_BITWISE_AND, g.uint_ty, [value, mask])
+        }
+        if region_ == 3 && !wide {
+            fail g.native_mode(word)
+        }
+        let pointer = g.mesh_pointer(variable, index, storage)
+        g.coherent_store(pointer, value, storage)
+    } else {
+        let value = g.mesh_read(variable, index, storage)
+        if group_override {
+            let group = g.native_linear_mesh_group(mesh)
+            if !mesh.info.paired_task {
+                let first = g.native_root32(83)
+                group = g.module.result(OP_I_ADD, g.uint_ty, [group, first])
+            }
+            let zero = g.module.result(OP_I_EQUAL, g.bool_ty, [address, g.zero])
+            value = g.module.select(g.uint_ty, zero, group, value)
+        }
+        if !wide {
+            let mask = g.uconst(3)
+            let lane = g.module.result(OP_BITWISE_AND, g.uint_ty, [address, mask])
+            let three = g.uconst(3)
+            let shift = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [lane, three])
+            value = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [value, shift])
+            let mask = g.uconst(255)
+            value = g.module.result(OP_BITWISE_AND, g.uint_ty, [value, mask])
+        }
+        if data != 255 {
+            g.module.store(g.regs[data.to_u64()], value)
+        }
+    }
+    g.module.branch(merged)
+    g.module.label_id(merged)
+}

@@ -1,0 +1,808 @@
+namespace ampere_spirv
+
+struct UsedRegisters {
+    regs: [bool; 255]
+    preds: [bool; 7]
+    upreds: [bool; 7]
+    urs: [bool; 64]
+}
+
+fn UsedRegisters.scan(guest: Guest, insts: [Inst], n: NativeState, fault_capture: bool) -> UsedRegisters {
+    let used = UsedRegisters { regs: [false; 255], preds: [false; 7], upreds: [false; 7], urs: [false; 64] }
+    for output in n.fragment_outputs {
+        used.reg(output.register.to_u32())
+    }
+    if n.fragment_depth is .Some((_, register)) {
+        used.reg(register.to_u32())
+    }
+    if n.fragment_mask is .Some((_, register)) {
+        used.reg(register.to_u32())
+    }
+    if n.fragment_alpha && n.alpha_test {
+        used.reg(3)
+    }
+    if fault_capture {
+        for r in 0..FAULT_CAPTURE_GPRS {
+            used.reg(r.to_u32())
+        }
+        for u in 0..FAULT_CAPTURE_URS {
+            used.ur(u.to_u32())
+        }
+        used.preds = [true; 7]
+        used.upreds = [true; 7]
+    }
+    let vertex_stage = n.vertex_stage.is_some()
+    for index in 0..insts.len() {
+        let inst = insts[index]
+        used.scan_inst(guest, index, inst, vertex_stage)
+    }
+    used
+}
+
+fn UsedRegisters.mark_all(mut this: UsedRegisters) {
+    this.regs = [true; 255]
+    this.preds = [true; 7]
+    this.upreds = [true; 7]
+    for u in 0..63 {
+        this.urs[u] = true
+    }
+}
+
+fn UsedRegisters.reg_span(mut this: UsedRegisters, base: u32, count: u32) {
+    if base < 255 {
+        for i in 0..count {
+            this.reg(base.saturating_add(i))
+        }
+    }
+}
+
+fn UsedRegisters.ur(mut this: UsedRegisters, index: u32) {
+    if index < 63 {
+        this.urs[index.to_u64()] = true
+    }
+}
+
+fn UsedRegisters.ur_span(mut this: UsedRegisters, base: u32, count: u32) {
+    if base < 63 {
+        for i in 0..count {
+            this.ur(base.saturating_add(i))
+        }
+    }
+}
+
+fn UsedRegisters.pred(mut this: UsedRegisters, slot: u32, uniform: bool) {
+    if slot < 7 {
+        if uniform {
+            this.upreds[slot.to_u64()] = true
+        } else {
+            this.preds[slot.to_u64()] = true
+        }
+    }
+}
+
+fn UsedRegisters.guard(mut this: UsedRegisters, guard: Guard) {
+    this.pred(guard.slot.to_u32(), guard.uniform)
+}
+
+fn UsedRegisters.operand(mut this: UsedRegisters, operand: Operand) {
+    match operand.val {
+        .Reg { index: reg } => this.reg(reg.to_u32())
+        .Ur { index: reg } => this.ur(reg.to_u32())
+        .Imm { .. } | .CBuf { .. } => {}
+    }
+}
+
+fn UsedRegisters.dest(mut this: UsedRegisters, dest: Dest) {
+    match dest {
+        .Reg { index: reg } => this.reg(reg.to_u32())
+        .Ur { index: reg } => this.ur(reg.to_u32())
+    }
+}
+
+fn UsedRegisters.reg_or_ur(mut this: UsedRegisters, index: u32, uniform: bool) {
+    if uniform {
+        this.ur(index)
+    } else {
+        this.reg(index)
+    }
+}
+
+fn UsedRegisters.reg_or_ur_span(mut this: UsedRegisters, base: u32, count: u32, uniform: bool) {
+    if uniform {
+        this.ur_span(base, count)
+    } else {
+        this.reg_span(base, count)
+    }
+}
+
+fn UsedRegisters.scan_inst(mut this: UsedRegisters, guest: Guest, index: u64, inst: Inst, vertex_stage: bool) {
+    match inst {
+        .Nop | .Barrier => {}
+        .ZeroRegs { dest, count, guard } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), count.to_u32())
+        }
+        .Exit { guard, condition } => {
+            this.guard(guard)
+            this.guard(condition)
+        }
+        .Kill { guard } => this.guard(guard)
+        .Branch { guard, .. } => {
+            this.guard(guard.execution)
+            this.guard(guard.condition)
+        }
+        .Indirect { reg, uniform, guard } => {
+            this.guard(guard)
+            this.reg_or_ur(reg.to_u32(), uniform)
+        }
+        .Alu { dest, op, a, b, c, guard, .. } => {
+            this.guard(guard)
+            this.dest(dest)
+            this.operand(a)
+            this.operand(b)
+            this.operand(c)
+            match op {
+                .IMnmx { select, .. } => this.guard(select)
+                .FloatSet { input, .. } => this.guard(input)
+                _ => {}
+            }
+        }
+        .SetPred { dest, second, uniform, a, b, input, ex, guard, .. } => {
+            this.guard(guard)
+            this.pred(dest.to_u32(), uniform)
+            this.pred(second.to_u32(), uniform)
+            this.operand(a)
+            this.operand(b)
+            this.guard(input)
+            if ex is .Some(ex) {
+                this.guard(ex)
+            }
+        }
+        .Sel { dest, cond, a, b, guard, .. } => {
+            this.guard(guard)
+            this.dest(dest)
+            this.guard(cond)
+            this.operand(a)
+            this.operand(b)
+        }
+        .Mem { data, addr, words, guard, .. } | .Local { data, addr, words, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(data.to_u32(), words.to_u32())
+            this.reg(addr.to_u32())
+        }
+        .Tex { dest, index_reg, regs, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), 4)
+            if index_reg is .Some(reg) {
+                this.reg(reg.to_u32())
+            }
+            for reg in regs {
+                this.reg(reg.to_u32())
+            }
+        }
+        .Ipa { dest, index, guard, .. } => {
+            this.guard(guard)
+            this.reg(dest.to_u32())
+            if index is .Some((reg, uniform)) {
+                this.reg_or_ur(reg.to_u32(), uniform)
+            }
+        }
+        .AttrLoad { dest, count, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), count.to_u32())
+            if vertex_stage && guest.words.get_cloned(index) is .Some(word) {
+                this.reg(word.bits(32, 8))
+                this.reg_span(word.bits(16, 8), word.bits(74, 2) + 1)
+            }
+        }
+        .AttrStore { src, count, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(src.to_u32(), count.to_u32())
+            if vertex_stage && guest.words.get_cloned(index) is .Some(word) {
+                this.reg_span(word.bits(32, 8), word.bits(74, 2) + 1)
+            }
+        }
+        .Special { dest, guard, .. } => {
+            this.guard(guard)
+            this.dest(dest)
+        }
+        .Plop { dest, sources, guard, .. } => {
+            this.guard(guard)
+            this.pred(dest.to_u32(), false)
+            for source in sources {
+                this.guard(source)
+            }
+        }
+        .Ldc { dest, addr, words, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), words.to_u32())
+            this.reg(addr.to_u32())
+        }
+        .Swz { dest, a, b, guard, .. } => {
+            this.guard(guard)
+            this.reg(dest.to_u32())
+            this.reg(a.to_u32())
+            this.reg(b.to_u32())
+        }
+        .Prmt { dest, a, c, uniform, guard, .. } => {
+            this.guard(guard)
+            this.reg_or_ur(dest.to_u32(), uniform)
+            this.reg_or_ur(a.to_u32(), uniform)
+            this.reg_or_ur(c.to_u32(), uniform)
+        }
+        .TexSize { dest, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), 4)
+        }
+        .Shuffle { dest, src, lane_reg, guard, .. } => {
+            this.guard(guard)
+            this.reg(dest.to_u32())
+            this.reg(src.to_u32())
+            if lane_reg is .Some(reg) {
+                this.reg(reg.to_u32())
+            }
+        }
+        .Gather { dest, x, y, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), 4)
+            this.reg(x.to_u32())
+            this.reg(y.to_u32())
+        }
+        .QueryLod { dest, coords, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), 2)
+            for reg in coords {
+                this.reg(reg.to_u32())
+            }
+        }
+        .TexGrad { dest, coords, deriv, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), 4)
+            for reg in coords {
+                this.reg(reg.to_u32())
+            }
+            this.reg_span(deriv.to_u32(), 4)
+        }
+        .Fetch { dest, coords, guard, .. } => {
+            this.guard(guard)
+            this.reg_span(dest.to_u32(), 4)
+            for reg in coords {
+                this.reg(reg.to_u32())
+            }
+        }
+        .R2p { src, mask, guard, .. } => {
+            this.guard(guard)
+            this.reg(src.to_u32())
+            for bit in 0u32..7 {
+                if (mask & (1u32 << bit)) != 0 {
+                    this.pred(bit, false)
+                }
+            }
+        }
+        .P2r { dest, src, mask, uniform, guard, .. } => {
+            this.guard(guard)
+            this.reg_or_ur(dest.to_u32(), uniform)
+            this.reg(src.to_u32())
+            for bit in 0u32..7 {
+                if (mask & (1u32 << bit)) != 0 {
+                    this.pred(bit, uniform)
+                }
+            }
+        }
+        .Vote { dest, pred, guard, .. } => {
+            this.guard(guard)
+            this.dest(dest)
+            this.guard(pred)
+        }
+        .CBufLoad { dest, words, index, guard, .. } => {
+            this.guard(guard)
+            this.ur_span(dest.to_u32(), words.to_u32())
+            if index is .Some(reg) {
+                this.reg(reg.to_u32())
+            }
+        }
+        .Atom { dest, data, addr, guard, .. } => {
+            this.guard(guard)
+            this.reg(dest.to_u32())
+            this.reg(data.to_u32())
+            this.reg(addr.to_u32())
+        }
+        .Match { src, pred, guard } => {
+            this.guard(guard)
+            this.reg(src.to_u32())
+            this.pred(pred.to_u32(), false)
+        }
+        .Transpose { dest, src, guard } => {
+            this.guard(guard)
+            this.reg(dest.to_u32())
+            this.reg(src.to_u32())
+        }
+        .Native { word, guard } => {
+            this.guard(guard)
+            this.scan_native(word, (index.to_u32()) * 16)
+        }
+    }
+}
+
+fn UsedRegisters.scan_native(mut this: UsedRegisters, word: Word, site: u32) {
+    let op = word.opcode()
+    match op {
+        0x211 | 0x811 | 0xa11 | 0xc11 | 0x291 | 0x891 => {
+            let uniform = (match op {
+                0x291 | 0x891 => true
+                _ => false
+            })
+            let immediate = (match op {
+                0x811 | 0x891 => true
+                _ => false
+            })
+            let high = word.bits(80, 1) != 0
+            let extended = word.bits(74, 1) != 0
+            this.reg_or_ur(word.bits(16, 8), uniform)
+            this.reg_or_ur(word.bits(24, 8), uniform)
+            if !immediate && op != 0xa11 {
+                this.reg_or_ur(word.bits(32, 8), uniform || op == 0xc11)
+            }
+            if high && word.bits(73, 1) == 0 {
+                this.reg_or_ur(word.bits(64, 8), uniform)
+            }
+            this.pred(word.bits(81, 3), uniform)
+            if extended {
+                this.pred(word.bits(87, 3), uniform)
+            }
+        }
+        0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x2a4 | 0x4a4 | 0x8a4 | 0x225 | 0x227 | 0x625 | 0x825 | 0x827 | 0xa27 | 0x2a5 | 0x8a5 => {
+            let uniform = (match op {
+                0x2a4 | 0x4a4 | 0x8a4 | 0x2a5 | 0x8a5 => true
+                _ => false
+            })
+            let wide = (match op {
+                0x225 | 0x625 | 0x825 | 0x2a5 | 0x8a5 => true
+                _ => false
+            })
+            let high = (match op {
+                0x227 | 0x827 | 0xa27 => true
+                _ => false
+            })
+            let pair = wide || high
+            this.reg_or_ur_span(word.bits(16, 8), if wide {
+                2
+            } else {
+                1
+            }, uniform)
+            this.reg_or_ur(word.bits(24, 8), uniform)
+            if uniform {
+                if !(match op {
+                    0x8a4 | 0x8a5 => true
+                    _ => false
+                }) {
+                    this.ur(word.bits(if op == 0x4a4 {
+                        64
+                    } else {
+                        32
+                    }, 8))
+                }
+                if op != 0x4a4 {
+                    this.ur_span(word.bits(64, 8), if pair {
+                        2
+                    } else {
+                        1
+                    })
+                }
+            } else if op == 0x625 {
+                this.reg(word.bits(64, 8))
+            } else {
+                if decode_source(word, 1, false) is .Some(b) {
+                    this.operand(b)
+                }
+                if decode_source(word, 2, false) is .Some(c) {
+                    this.operand(c)
+                }
+                if pair {
+                    this.reg_span(word.bits(64, 8), 2)
+                }
+            }
+            this.pred(word.bits(81, 3), uniform)
+            if word.bits(74, 1) != 0 {
+                this.pred(word.bits(87, 3), uniform)
+            }
+        }
+        0xfae => {
+            this.reg(word.bits(16, 8))
+            this.reg_span(word.bits(24, 8), 2)
+            this.pred(word.bits(87, 3), false)
+        }
+        0x209 | 0x809 | 0xa09 | 0xc09 => {
+            this.reg(word.bits(16, 8))
+            if decode_source(word, 0, true) is .Some(a) {
+                this.operand(a)
+            }
+            if decode_source(word, 1, true) is .Some(b) {
+                this.operand(b)
+            }
+            this.pred(word.bits(87, 3), false)
+        }
+        0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 | 0x899 | 0x299 | 0x499 => {
+            let uniform = (match op {
+                0x899 | 0x299 | 0x499 => true
+                _ => false
+            })
+            if uniform {
+                this.ur(word.bits(16, 6))
+                this.ur(word.bits(24, 6))
+                if op != 0x499 {
+                    this.ur(word.bits(64, 6))
+                }
+                if op != 0x899 {
+                    this.ur(word.bits(if op == 0x499 {
+                        64
+                    } else {
+                        32
+                    }, 6))
+                }
+            } else {
+                this.reg(word.bits(16, 8))
+                this.reg(word.bits(24, 8))
+                if decode_source(word, 2, false) is .Some(h) {
+                    this.operand(h)
+                }
+                if decode_source(word, 1, false) is .Some(a) {
+                    this.operand(a)
+                }
+            }
+        }
+        0xb82 | 0xab9 | 0xabb => {
+            let uniform = op != 0xb82
+            let indexed = op != 0xab9
+            let components = if word.bits(73, 3) == 5 {
+                2
+            } else {
+                1
+            }
+            this.reg_or_ur_span(word.bits(16, 8), components, uniform)
+            if indexed {
+                if uniform {
+                    this.ur(word.bits(24, 6))
+                } else {
+                    this.reg(word.bits(24, 8))
+                }
+            }
+        }
+        0x324 | 0x924 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af => {}
+        0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {
+            let uniform = (match op {
+                0x290 | 0x890 => true
+                _ => false
+            })
+            if uniform {
+                this.ur(word.bits(16, 6))
+                this.ur(word.bits(24, 6))
+                this.ur(word.bits(64, 6))
+                if op == 0x290 {
+                    this.ur(word.bits(32, 6))
+                }
+            } else {
+                this.reg(word.bits(16, 8))
+                this.reg(word.bits(24, 8))
+                this.reg(word.bits(64, 8))
+                if op == 0xc10 {
+                    this.ur(word.bits(32, 6))
+                } else if op == 0x210 {
+                    this.reg(word.bits(32, 8))
+                }
+            }
+            this.pred(word.bits(81, 3), uniform)
+            this.pred(word.bits(84, 3), uniform)
+            if word.bits(74, 1) != 0 {
+                this.pred(word.bits(87, 3), uniform)
+                this.pred(word.bits(77, 3), uniform)
+            }
+        }
+        0x212 | 0x812 | 0xa12 | 0xc12 | 0x292 | 0x892 => {
+            let uniform = (match op {
+                0x292 | 0x892 => true
+                _ => false
+            })
+            if uniform {
+                this.ur(word.bits(16, 6))
+                this.ur(word.bits(24, 6))
+                this.ur(word.bits(64, 6))
+                if op == 0x292 {
+                    this.ur(word.bits(32, 6))
+                }
+            } else {
+                this.reg(word.bits(16, 8))
+                this.reg(word.bits(24, 8))
+                this.reg(word.bits(64, 8))
+                if op == 0xc12 {
+                    this.ur(word.bits(32, 6))
+                } else if op == 0x212 {
+                    this.reg(word.bits(32, 8))
+                }
+            }
+            this.pred(word.bits(81, 3), uniform)
+        }
+        0x81c | 0x89c => {
+            let uniform = op == 0x89c
+            this.pred(word.bits(87, 3), uniform)
+            this.pred(word.bits(77, 3), uniform)
+            this.pred(word.bits(68, 3), uniform || word.bits(67, 1) != 0)
+            this.pred(word.bits(81, 3), uniform)
+            this.pred(word.bits(84, 3), uniform)
+        }
+        0x381 | 0x981 | 0x386 | 0x986 => {
+            let store = (match op {
+                0x386 | 0x986 => true
+                _ => false
+            })
+            let uniform = (match op {
+                0x981 | 0x986 => true
+                _ => false
+            })
+            let descriptor = uniform && word.bits(76, 1) != 0
+            let register64 = word.bits(if uniform {
+                90
+            } else {
+                72
+            }, 1) != 0
+            let uniform64 = uniform && !descriptor && word.bits(72, 1) != 0
+            let kind = word.bits(73, 3)
+            let words = if kind < 4 {
+                1
+            } else {
+                1 << (kind - 4)
+            }
+            this.reg_span(word.bits(if store {
+                32
+            } else {
+                16
+            }, 8), words)
+            this.reg_span(word.bits(24, 8), if register64 {
+                2
+            } else {
+                1
+            })
+            if uniform && !descriptor {
+                this.ur_span(word.bits(if store {
+                    64
+                } else {
+                    32
+                }, 6), if uniform64 {
+                    2
+                } else {
+                    1
+                })
+            }
+        }
+        0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c | 0x38d => {
+            let shared = (match op {
+                0x38c | 0x38d | 0xf8c => true
+                _ => false
+            })
+            let compare_exchange = (match op {
+                0x3a9 | 0x38d => true
+                _ => false
+            })
+            let reduction = op == 0x98e
+            let increment = op == 0xf8c
+            let kind = if increment {
+                0
+            } else {
+                word.bits(73, 3)
+            }
+            let wide = (match kind {
+                2 | 5 => true
+                _ => false
+            })
+            let width = if wide {
+                2
+            } else {
+                1
+            }
+            let uniform = op == 0x9a8 || (reduction && word.bits(24, 8) == 255 && word.bits(91, 1) != 0)
+            let extended = !shared && word.bits(72, 1) != 0
+            if uniform {
+                this.ur_span(word.bits(64, 6), if extended {
+                    2
+                } else {
+                    1
+                })
+            } else {
+                this.reg_span(word.bits(24, 8), if extended {
+                    2
+                } else {
+                    1
+                })
+            }
+            if !increment {
+                this.reg_span(word.bits(32, 8), width)
+            }
+            if compare_exchange {
+                this.reg_span(word.bits(64, 8), width)
+            }
+            if !reduction {
+                this.reg_span(word.bits(16, 8), width)
+            }
+        }
+        0x83b => {
+            let count = 1 << word.bits(72, 2)
+            this.reg_span(word.bits(16, 8), count)
+            this.reg(word.bits(24, 8))
+            if word.bits(91, 1) != 0 {
+                this.ur(word.bits(32, 6))
+            }
+        }
+        0x923 | 0x927 => {
+            this.reg(word.bits(16, 8))
+            this.reg(word.bits(24, 8))
+            this.reg(word.bits(32, 8))
+        }
+        0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a | 0xb6c | 0xf6c => {
+            if image_use(word, site) is .Some(use_) {
+                if use_.handle is .Register { index, uniform } {
+                    this.reg_or_ur(index.to_u32(), uniform)
+                }
+            }
+            for dest in tex_destinations(word, 4) {
+                this.reg(dest.to_u32())
+            }
+            let operands = tex_operands(word)
+            for reg in operands.coordinates {
+                this.reg(reg.to_u32())
+            }
+            for opt in [operands.reference, operands.lod, operands.offset, operands.handle] {
+                if opt is .Some(reg) {
+                    this.reg(reg.to_u32())
+                }
+            }
+            let a = word.bits(24, 8)
+            let b = word.bits(32, 8)
+            match op {
+                0xb69 | 0xf69 => {
+                    this.reg_span(a, 3)
+                    this.reg_span(b, 4)
+                }
+                0xb6c | 0xf6c => {
+                    this.reg_span(a, 3)
+                    this.reg_span(b, 4)
+                }
+                0xb63 | 0xf63 | 0x36a => {
+                    this.reg_span(a, 3)
+                    this.reg_span(b, 3)
+                }
+                _ => {}
+            }
+        }
+        0xb66 | 0xf66 | 0x367 | 0xb6f | 0x370 | 0xb97 | 0xb9b | 0x593 | 0x59f => {
+            if image_use(word, site) is .Some(use_) {
+                if use_.handle is .Register { index, uniform } {
+                    this.reg_or_ur(index.to_u32(), uniform)
+                }
+            }
+            for dest in tex_destinations(word, 4) {
+                this.reg(dest.to_u32())
+            }
+            this.reg_span(word.bits(16, 8), 4)
+            this.reg_span(word.bits(24, 8), 4)
+            this.reg_span(word.bits(32, 8), 4)
+        }
+        0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988 => {
+            let store = !(match op {
+                0x983 | 0x984 => true
+                _ => false
+            })
+            let kind = word.bits(73, 3)
+            let components = if kind < 4 {
+                1
+            } else {
+                1 << (kind - 4)
+            }
+            this.reg_span(word.bits(if store {
+                32
+            } else {
+                16
+            }, 8), components)
+            this.reg(word.bits(24, 8))
+            if word.bits(91, 1) != 0 {
+                this.ur(word.bits(if store {
+                    64
+                } else {
+                    32
+                }, 6))
+            }
+        }
+        0x230 | 0x430 | 0x630 => {
+            this.reg(word.bits(16, 8))
+            if decode_half_source(word, 0) is .Some(a) {
+                this.operand(a.value)
+            }
+            let which = if op == 0x230 {
+                1
+            } else {
+                2
+            }
+            if decode_half_source(word, which) is .Some(b) {
+                this.operand(b.value)
+            }
+        }
+        0x234 | 0x434 | 0x634 => {
+            if decode_half_source(word, 0) is .Some(a) {
+                this.operand(a.value)
+            }
+            if op == 0x234 && decode_half_source(word, 1) is .Some(b) {
+                this.operand(b.value)
+            }
+            this.pred(word.bits(87, 3), false)
+            this.pred(word.bits(81, 3), false)
+            this.pred(word.bits(84, 3), false)
+        }
+        0x231 | 0x431 | 0x631 | 0x831 | 0xa31 => {
+            this.reg(word.bits(16, 8))
+            for which in 0u32..3 {
+                if decode_half_source(word, which) is .Some(src) {
+                    this.operand(src.value)
+                }
+            }
+            if word.bits(79, 1) != 0 {
+                this.pred(word.bits(87, 3), false)
+            }
+        }
+        0x232 | 0x832 | 0xa32 => {
+            this.reg(word.bits(16, 8))
+            for which in 0u32..2 {
+                if decode_half_source(word, which) is .Some(src) {
+                    this.operand(src.value)
+                }
+            }
+        }
+        0x23c => {
+            this.reg_span(word.bits(16, 8), 2)
+            this.reg_span(word.bits(24, 8), 4)
+            this.reg_span(word.bits(32, 8), 2)
+            this.reg_span(word.bits(64, 8), 2)
+        }
+        0x240 | 0x840 => {
+            this.reg(word.bits(16, 8))
+            for which in 0u32..2 {
+                if decode_half_source(word, which) is .Some(src) {
+                    this.operand(src.value)
+                }
+            }
+            this.pred(word.bits(87, 3), false)
+        }
+        0x806 | 0x886 => {
+            let uniform = op == 0x886
+            this.pred(word.bits(87, 3), false)
+            this.reg_or_ur(word.bits(16, 8), uniform)
+            this.pred(word.bits(81, 3), uniform)
+        }
+        0x589 | 0x989 | 0xf89 => {
+            this.reg(word.bits(16, 8))
+            this.reg(word.bits(24, 8))
+            if op == 0x589 {
+                this.reg(word.bits(32, 8))
+            }
+            if op == 0x989 {
+                this.reg(word.bits(64, 8))
+            }
+            this.pred(word.bits(81, 3), false)
+        }
+        0x3a1 => {
+            this.reg_span(word.bits(24, 8), if word.bits(73, 1) != 0 {
+                2
+            } else {
+                1
+            })
+            this.pred(word.bits(81, 3), false)
+        }
+        0x3c4 | 0x3c2 => {
+            this.ur(word.bits(16, 8))
+            this.reg(word.bits(24, 8))
+        }
+        0x23a => {
+            this.reg(word.bits(16, 8))
+            this.reg(word.bits(24, 8))
+        }
+        _ => this.mark_all()
+    }
+}

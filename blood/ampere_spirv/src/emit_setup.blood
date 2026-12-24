@@ -135,10 +135,6 @@ fn Gen.prepare(
         upreds: slot_flags(used.upreds)
         urs: slot_flags(used.urs)
         pc: 0
-        cbuf: 0
-        memory: 0
-        local: 0
-        images: std.BTreeMap.new()
         inputs
         input_types
         outputs
@@ -161,6 +157,7 @@ fn Gen.prepare(
         vulkan_memory_model
         return_epilogue: .None
         loop_depth: 0
+        branch_entries: branch_entries(prepared.insts)
     }
     generator.configure_interpolation(prepared.insts)
     generator
@@ -437,9 +434,9 @@ fn NativeState.declare(
     let uint64 = module.type_int(64, 0)
     module.capability(CAP_INT8)
     module.capability(CAP_INT16)
-    module.capability(CAP_STORAGE_BUFFER8_BIT_ACCESS)
+    module.capability(CAP_STORAGE_BUFFER8BIT_ACCESS)
     module.extension("SPV_KHR_8bit_storage")
-    module.capability(CAP_STORAGE_BUFFER16_BIT_ACCESS)
+    module.capability(CAP_STORAGE_BUFFER16BIT_ACCESS)
     let uint8 = module.type_int(8, 0)
     let uint16 = module.type_int(16, 0)
     let ptr8 = module.type_pointer(STORAGE_PHYSICAL_STORAGE_BUFFER, uint8)
@@ -537,7 +534,6 @@ fn NativeState.declare(
         readonly_constant_banks: spec.readonly_constant_banks
         qualified_constant_banks: spec.qualified_constant_banks
         constant_domain: .None
-        matrix_loads: [Option<MatrixLoadOutlinedLoad>.None; 2]
         page_table_lookup
         ssbo_hint_slots: analysis.ssbo_hint_slots.clone()
         ssbo_direct_targets: analysis.ssbo_direct_targets.clone()
@@ -729,7 +725,7 @@ fn Cache.plan(guest: Guest, images: Vec<Declaration>, samplers: Vec<Sampler>) ->
     }
     let planned: Vec<Range> = []
     for index in 0..std.num.min(groups.len(), MAX_IMAGE_GROUPS) {
-        planned.push(groups[index].1)
+        planned.push(groups[index].1.clone())
     }
     Cache { planned, entries: std.BTreeMap.new(), runtime_headers, direct: .None }
 }
@@ -740,7 +736,7 @@ fn Gen.native_image_cache_open(mut g: Gen) {
     let exact: Vec<(u32, Header)> = []
     for item in g.native.image_cache.runtime_headers {
         if !(item.1.count is .Runtime) {
-            exact.push(item)
+            exact.push((item.0, item.1.clone()))
         }
     }
     if !exact.is_empty() {
@@ -849,7 +845,6 @@ fn emit_module(prepared: Prepared, spec: Specialization) -> (EmittedSpirv, Contr
     g.module.void(OP_FUNCTION_END, [])
     g.native_page_table_emit()
     g.native_constant_loads_emit()
-    g.native_matrix_loads_emit()
     g.native_fault_report_emit()
     g.native_fault_capture_emit()
     g.fma_rtz_emit()
