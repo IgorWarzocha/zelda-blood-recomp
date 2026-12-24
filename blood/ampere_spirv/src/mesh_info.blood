@@ -1,0 +1,150 @@
+namespace ampere_spirv
+
+/// Original NVN task/mesh control and paired task layout.
+pub struct MeshInfo {
+    pub task: bool
+    pub paired_task: bool
+    pub payload_words: u32
+    pub threads: u32
+    pub vertices: u32
+    pub primitives: u32
+    pub indices: u32
+    pub vertex_lines: Vec<u32>
+    pub primitive_lines: Vec<u32>
+}
+
+priv fn read_u16_le(bytes: [u8], at: u64) -> u32 fails { Error } {
+    if at + 2 > bytes.len() {
+        fail .Control
+    }
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8)
+}
+
+priv fn read_u32_le_code(bytes: [u8], at: u64) -> u32 fails { Error } {
+    if at + 4 > bytes.len() {
+        fail .Code
+    }
+    bytes[at].to_u32()
+        | (bytes[at + 1].to_u32() << 8)
+        | (bytes[at + 2].to_u32() << 16)
+        | (bytes[at + 3].to_u32() << 24)
+}
+
+priv fn parse_sph_lines(sph: [u8], start: u64) -> Vec<u32> fails { Error } {
+    if start + 80 > sph.len() {
+        fail .Control
+    }
+    let w72 = sph[start + 72].to_u32() | (sph[start + 73].to_u32() << 8)
+    if (w72 & 0xf7ff) != 0 {
+        fail .Control
+    }
+    let lines = Vec.new<u32>()
+    if (sph[start + 52] & 0x80) != 0 {
+        lines.push(23)
+    }
+    for bit in 0..8 {
+        if (sph[start + 53].to_u32() & (1 << bit.to_u32())) != 0 {
+            lines.push(24 + bit.to_u32())
+        }
+    }
+    for comp in 0..128 {
+        let byte_idx = start + 54 + comp / 8
+        let mask = 1 << (comp % 8).to_u32()
+        if (sph[byte_idx].to_u32() & mask) != 0 {
+            lines.push(32 + comp.to_u32())
+        }
+    }
+    lines
+}
+
+pub fn MeshInfo.parse(
+    control: [u8],
+    code: [u8],
+    task_control: Option<[u8]>,
+    stage: Stage
+) -> MeshInfo fails { Error } {
+    let is_task = stage == .Task
+    let payload_words: u32 = if is_task {
+        if control.len() <= 0x56 || control[0x56] != 6 {
+            fail .Control
+        }
+        let passed_raw = (read_u16_le(control, 0x5a)? + 127) / 128
+        let passed = if passed_raw < 1 { 1 } else { passed_raw }
+        let total = passed + (read_u16_le(control, 0x5c)? + 127) / 128
+        if total > 511 {
+            fail .Control
+        }
+        total * 32
+    } else if task_control is .Some(tc) {
+        if tc.len() <= 0x56 || tc[0x56] != 6 {
+            fail .Control
+        }
+        let passed_raw = (read_u16_le(tc, 0x5a)? + 127) / 128
+        let passed = if passed_raw < 1 { 1 } else { passed_raw }
+        let total = passed + (read_u16_le(tc, 0x5c)? + 127) / 128
+        if total > 511 {
+            fail .Control
+        }
+        total * 32
+    } else {
+        32
+    }
+    let vertices: u32 = if is_task { 0 } else { read_u16_le(control, 0x60)? }
+    let primitives: u32 = if is_task { 0 } else { read_u16_le(control, 0x62)? }
+    if !is_task && (vertices == 0 || vertices > 511 || primitives == 0 || primitives > 1023) {
+        fail .Control
+    }
+    let vertex_lines: Vec<u32> = if is_task {
+        []
+    } else {
+        if code.len() < 80 {
+            fail .Code
+        }
+        parse_sph_lines(code, 0)?
+    }
+    let primitive_lines: Vec<u32> = if !is_task && read_u16_le(control, 0x68)? != 0 {
+        let at = read_u32_le_code(control, 0x64)?.to_u64()
+        if at % 256 != 0 {
+            fail .Control
+        }
+        let header = read_u32_le_code(code, at)?
+        if (header & 31) != 1 || ((header >> 5) & 31) != 4 || ((header >> 10) & 15) != 4 || (header & (1 << 24)) == 0 {
+            fail .Control
+        }
+        parse_sph_lines(code, at)?
+    } else {
+        []
+    }
+    let threads_raw = read_u16_le(control, 0x58)? & 63
+    let threads = if threads_raw < 1 { 1 } else { threads_raw }
+    let idx_tag: u8 = if control.len() > 0x5f { control[0x5f] } else { 0 }
+    let indices: u32 = match idx_tag {
+        1 => 1
+        2 => 2
+        _ => 3
+    }
+    MeshInfo {
+        task: is_task
+        paired_task: !is_task && task_control.is_some()
+        payload_words: payload_words
+        threads: threads
+        vertices: vertices
+        primitives: primitives
+        indices: indices
+        vertex_lines: vertex_lines
+        primitive_lines: primitive_lines
+    }
+}
+
+pub fn MeshInfo.primitive_base(m: MeshInfo) -> u32 {
+    ((m.vertices + 31) / 32) * m.vertex_lines.len().to_u32() * 32
+}
+
+pub fn MeshInfo.attribute_words(m: MeshInfo) -> u32 {
+    let w = m.primitive_base() + ((m.primitives + 31) / 32) * m.primitive_lines.len().to_u32() * 32
+    if w < 1 { 1 } else { w }
+}
+
+pub fn MeshInfo.map_words(m: MeshInfo) -> u32 {
+    4 + m.indices * m.primitives
+}

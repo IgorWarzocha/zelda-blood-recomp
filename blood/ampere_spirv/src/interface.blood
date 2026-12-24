@@ -1,0 +1,732 @@
+namespace ampere_spirv
+
+// Native Ampere->SPIR-V compiler/runtime ABI v5 contract.
+
+pub const ABI_VERSION: u32 = 5
+pub const TIC_MASK: u32 = (1 << 20) - 1
+pub const TSC_SHIFT: u32 = 20
+pub const PTE_VALID: u64 = 0x1
+pub const PTE_LARGE_16M: u64 = 0x2
+pub const PTE_READ: u64 = 0x4
+pub const PTE_WRITE: u64 = 0x8
+pub const STAGE_COUNT: u64 = 8
+pub const RATE_PALETTE_SLOT: u64 = 5
+pub const ROOT_PUSH_BYTES: u32 = 64
+pub const IMAGE_BINDING_STRIDE: u32 = 256
+pub const CBUF_COUNT: u64 = 18
+pub const CBUF_IMMUTABLE: u32 = 1 << 31
+pub const ROOT_CBUF_WORD: u32 = 4
+pub const ROOT_MEMORY_WORD: u32 = 76
+pub const ROOT_IMAGES_WORD: u32 = 78
+pub const ROOT_FAULT_WORD: u32 = 80
+pub const ROOT_HINTS_WORD: u32 = 84
+pub const ROOT_HINT_COUNT_WORD: u32 = 86
+pub const ROOT_QUERY_WORD: u32 = 88
+pub const ROOT_IMAGE_POOL_WORD: u32 = 90
+pub const ROOT_IMAGE_POOL_COUNT_WORD: u32 = 91
+pub const ROOT_SAMPLER_POOL_WORD: u32 = 92
+pub const ROOT_SAMPLER_POOL_COUNT_WORD: u32 = 93
+pub const ROOT_TIC_META_WORD: u32 = 94
+pub const ROOT_TSC_POLICY_WORD: u32 = 96
+pub const ROOT_WORDS: u64 = 98
+pub const STATE_SPECIALIZATION_ENABLE: u32 = 0x5354_0000
+pub const STATE_SPECIALIZATION_BASE: u32 = 0x5354_0100
+pub const MEMORY_SPAN_WORDS: u64 = 8
+
+pub const ACCESS_READ: u32 = 1
+pub const ACCESS_WRITE: u32 = 2
+pub const ACCESS_CONSTANT: u32 = 4
+pub const ACCESS_IMAGE: u32 = 8
+pub const ACCESS_LOCAL: u32 = 16
+pub const ACCESS_SHARED: u32 = 32
+pub const ACCESS_EXECUTE: u32 = 64
+pub const ACCESS_ATTRIBUTE: u32 = 128
+pub const ACCESS_SAMPLER_WRAP: u32 = 256
+pub const SAMPLER_WRAP_SHIFT: u32 = 16
+
+pub const RUNTIME_SAMPLED_COUNT: u32 = 0xffff_ffff
+pub const MAX_RUNTIME_SAMPLER_COUNT: u32 = 4096
+pub const IMAGE_MAP_MAGIC: u32 = 0x524f_5753
+pub const IMAGE_MAP_VERSION: u32 = 4
+
+pub const FAULT_WORDS: u64 = 8
+pub const FAULT_CAPTURE_GPRS: u64 = 255
+pub const FAULT_CAPTURE_URS: u64 = 63
+pub const FAULT_CAPTURE_WORDS: u64 = 343
+pub const FAULT_CAPTURE_MAGIC: u32 = 0x4e565332
+pub const FAULT_CAPTURE_FRAGMENT_MAGIC: u32 = 0x4e564631
+
+pub const STATE_SPECIALIZATION_WORDS: [u32; 22] = [
+    1, 2, 3, 82,
+    6, 10, 14, 18, 22, 26, 30, 34, 38,
+    42, 46, 50, 54, 58, 62, 66, 70, 74
+]
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    Vertex
+    TessControl
+    TessEval
+    Geometry
+    Fragment
+    Compute
+    Task
+    Mesh
+}
+
+pub fn Stage.native_index(s: Stage) -> u64 {
+    match s {
+        .Vertex => 0
+        .TessControl => 1
+        .TessEval => 2
+        .Geometry => 3
+        .Fragment => 4
+        .Compute => 5
+        .Task => 6
+        .Mesh => 7
+    }
+}
+
+pub fn Stage.nvn_index(s: Stage) -> u64 {
+    match s {
+        .Vertex => 0
+        .Fragment => 1
+        .Geometry => 2
+        .TessControl => 3
+        .TessEval => 4
+        .Compute => 5
+        .Task => 6
+        .Mesh => 7
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DriverKind {
+    Compute
+    Graphics { storage_byte: u32 }
+}
+
+@derive(Copy, Eq)
+pub struct DriverLayout {
+    pub kind: DriverKind
+    pub roots: [u8; 8]
+    pub uniform_buffers: u8
+    pub storage_buffers: u8
+    pub textures: u8
+    pub images: u8
+}
+
+pub fn DriverLayout.root_end(d: DriverLayout) -> u32 {
+    if d.kind is .Graphics { .. } {
+        return 0x210
+    }
+    let at: u32 = 16
+    for i in 0..8 {
+        let next = at + d.roots[i].to_u32() * 4
+        at = ((next + 15) / 16) * 16
+    }
+    at
+}
+
+pub fn DriverLayout.storage_start(d: DriverLayout) -> u32 {
+    if d.kind is .Graphics { storage_byte } {
+        return storage_byte
+    }
+    d.root_end() + d.uniform_buffers.to_u32() * 16
+}
+
+pub fn DriverLayout.texture_start(d: DriverLayout) -> u32 {
+    if d.kind is .Graphics { .. } {
+        return 0x20
+    }
+    d.storage_start() + d.storage_buffers.to_u32() * 16
+}
+
+pub fn DriverLayout.image_start(d: DriverLayout) -> u32 {
+    if d.kind is .Graphics { .. } {
+        return 0x120
+    }
+    d.texture_start() + d.textures.to_u32() * 8
+}
+
+pub fn DriverLayout.handle_bank(d: DriverLayout) -> u8 {
+    if d.kind is .Graphics { .. } { 2 } else { 0 }
+}
+
+@derive(Eq)
+pub struct ProgramInfo {
+    pub stage: Stage
+    pub local_size: [u32; 3]
+    pub local_bytes: u32
+    pub shared_bytes: u32
+    pub constants_offset: u32
+    pub constants_bytes: u32
+    pub driver: DriverLayout
+    pub fragment_mask: u32
+    pub fragment_depth: bool
+    pub fragment_sample_mask: bool
+    pub output_topology: u32
+    pub max_output_vertices: u32
+    pub invocations: u32
+}
+
+@derive(Copy, Eq)
+pub struct ConstantBank {
+    pub address: u64
+    pub bytes: u32
+    pub flags: u32
+}
+
+pub fn ConstantBank.empty() -> ConstantBank {
+    ConstantBank { address: 0, bytes: 0, flags: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct MemorySpan {
+    pub guest: u64
+    pub physical: u64
+    pub bytes: u64
+    pub access: u32
+}
+
+pub fn MemorySpan.words(m: MemorySpan) -> [u32; 8] {
+    [
+        m.guest.to_u32(),
+        (m.guest >> 32).to_u32(),
+        m.physical.to_u32(),
+        (m.physical >> 32).to_u32(),
+        m.bytes.to_u32(),
+        (m.bytes >> 32).to_u32(),
+        m.access,
+        0
+    ]
+}
+
+@derive(Eq)
+pub struct RootState {
+    pub flags: u32
+    pub constants: [ConstantBank; 18]
+    pub memory_address: u64
+    pub memory_count: u32
+    pub image_address: u64
+    pub image_count: u32
+    pub fault_address: u64
+    pub alpha_reference: u32
+    pub first_mesh_group: u32
+    pub hint_address: u64
+    pub hint_count: u32
+    pub query_address: u64
+    pub image_pool_base: u32
+    pub image_pool_count: u32
+    pub sampler_pool_base: u32
+    pub sampler_pool_count: u32
+    pub tic_meta: u64
+    pub tsc_policy: u64
+}
+
+pub fn RootState.empty() -> RootState {
+    let e = ConstantBank.empty()
+    RootState {
+        flags: 0
+        constants: [e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e]
+        memory_address: 0
+        memory_count: 0
+        image_address: 0
+        image_count: 0
+        fault_address: 0
+        alpha_reference: 0
+        first_mesh_group: 0
+        hint_address: 0
+        hint_count: 0
+        query_address: 0
+        image_pool_base: 0
+        image_pool_count: 0
+        sampler_pool_base: 0
+        sampler_pool_count: 0
+        tic_meta: 0
+        tsc_policy: 0
+    }
+}
+
+pub fn RootState.words(r: RootState) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(ROOT_WORDS)
+    for _ in 0..ROOT_WORDS {
+        out.push(0)
+    }
+    out[0] = ABI_VERSION
+    out[1] = r.memory_count
+    out[2] = r.image_count
+    out[3] = r.flags
+    for i in 0..CBUF_COUNT {
+        let bank = r.constants[i]
+        let at = ROOT_CBUF_WORD.to_u64() + i * 4
+        out[at] = bank.address.to_u32()
+        out[at + 1] = (bank.address >> 32).to_u32()
+        out[at + 2] = bank.bytes
+        out[at + 3] = bank.flags
+    }
+    out[ROOT_MEMORY_WORD.to_u64()] = r.memory_address.to_u32()
+    out[ROOT_MEMORY_WORD.to_u64() + 1] = (r.memory_address >> 32).to_u32()
+    out[ROOT_IMAGES_WORD.to_u64()] = r.image_address.to_u32()
+    out[ROOT_IMAGES_WORD.to_u64() + 1] = (r.image_address >> 32).to_u32()
+    out[ROOT_FAULT_WORD.to_u64()] = r.fault_address.to_u32()
+    out[ROOT_FAULT_WORD.to_u64() + 1] = (r.fault_address >> 32).to_u32()
+    out[82] = r.alpha_reference
+    out[83] = r.first_mesh_group
+    out[ROOT_HINTS_WORD.to_u64()] = r.hint_address.to_u32()
+    out[ROOT_HINTS_WORD.to_u64() + 1] = (r.hint_address >> 32).to_u32()
+    out[ROOT_HINT_COUNT_WORD.to_u64()] = r.hint_count
+    out[ROOT_QUERY_WORD.to_u64()] = r.query_address.to_u32()
+    out[ROOT_QUERY_WORD.to_u64() + 1] = (r.query_address >> 32).to_u32()
+    out[ROOT_IMAGE_POOL_WORD.to_u64()] = r.image_pool_base
+    out[ROOT_IMAGE_POOL_COUNT_WORD.to_u64()] = r.image_pool_count
+    out[ROOT_SAMPLER_POOL_WORD.to_u64()] = r.sampler_pool_base
+    out[ROOT_SAMPLER_POOL_COUNT_WORD.to_u64()] = r.sampler_pool_count
+    out[ROOT_TIC_META_WORD.to_u64()] = r.tic_meta.to_u32()
+    out[ROOT_TIC_META_WORD.to_u64() + 1] = (r.tic_meta >> 32).to_u32()
+    out[ROOT_TSC_POLICY_WORD.to_u64()] = r.tsc_policy.to_u32()
+    out[ROOT_TSC_POLICY_WORD.to_u64() + 1] = (r.tsc_policy >> 32).to_u32()
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Scalar {
+    Float
+    Sint
+    Uint
+}
+
+@derive(Copy, Eq)
+pub enum ImageShape {
+    D1
+    D2
+    D3
+    Cube
+    Buffer
+}
+
+@derive(Copy, Eq)
+pub enum ImageKind {
+    Sampled
+    Storage
+}
+
+@derive(Copy, Eq)
+pub enum ImageHandle {
+    Constant { bank: u8, byte: u32 }
+    Register { index: u8, uniform: bool }
+}
+
+@derive(Copy, Eq)
+pub struct ImageUse {
+    pub instruction: u32
+    pub opcode: u32
+    pub handle: ImageHandle
+    pub kind: ImageKind
+    pub dimension: u8
+    pub comparison: bool
+    pub access: u32
+}
+
+pub fn ImageUse.supports_canonical_uint(u: ImageUse) -> bool {
+    u.opcode == 0xf60 && (u.dimension == 1 || u.dimension == 5) && !u.comparison
+}
+
+pub fn ImageUse.dimension_hint(u: ImageUse) -> Option<u8> {
+    if u.opcode == 0xb6f || u.opcode == 0x370 { .None } else { .Some(u.dimension) }
+}
+
+pub fn ImageUse.accepts_binding(u: ImageUse, b: ImageBinding) -> bool {
+    if b.kind != u.kind {
+        return false
+    }
+    let op = u.opcode
+    let is_tex = op == 0xb60 || op == 0xf60 || op == 0x361 || op == 0xb63 || op == 0xf63
+        || op == 0xb69 || op == 0xf69 || op == 0x36a || op == 0xb6c || op == 0xf6c
+    if !is_tex {
+        return true
+    }
+    if b.multisampled || b.shape == .Buffer {
+        return false
+    }
+    let arrayed = u.dimension == 5
+    if op == 0xb6c || op == 0xf6c {
+        b.shape == .D2 && b.arrayed == arrayed
+    } else if op == 0xb69 || op == 0xf69 || op == 0x36a {
+        !b.arrayed
+    } else if op == 0xb63 || op == 0xf63 {
+        b.shape == .D2 && b.arrayed == arrayed && (!u.comparison || b.depth)
+    } else {
+        !u.comparison || b.depth
+    }
+}
+
+@derive(Eq)
+pub struct ImageBinding {
+    pub binding: u32
+    pub count: u32
+    pub kind: ImageKind
+    pub shape: ImageShape
+    pub component: Scalar
+    pub arrayed: bool
+    pub multisampled: bool
+    pub depth: bool
+    pub format: u32
+    pub access: u32
+    pub instructions: Vec<u32>
+    pub texel_swizzle: [u8; 4]
+}
+
+pub fn ImageBinding.runtime_array(b: ImageBinding, enabled: bool) -> bool {
+    enabled && b.kind == .Sampled && b.shape != .Buffer && b.count >= 1
+}
+
+pub fn ImageBinding.typed_storage_format(b: ImageBinding) -> Option<u32> {
+    if b.kind != .Storage {
+        return .None
+    }
+    // SPIR-V ImageFormat codes: R32ui=33, R32i=24, Rgba8=4, Rgb10A2=8, R11fG11fB10f=11, Rg16ui=34
+    if b.format == 98 {
+        return .Some(33)
+    }
+    if b.format == 99 {
+        return .Some(24)
+    }
+    if b.shape == .D2 && b.count == 1 && !b.arrayed && !b.multisampled && !b.depth
+        && b.texel_swizzle[0] == 2 && b.texel_swizzle[1] == 3
+        && b.texel_swizzle[2] == 4 && b.texel_swizzle[3] == 5
+    {
+        if b.access == ACCESS_WRITE && b.component == .Float && b.format == 37 {
+            return .Some(4)
+        }
+        if b.access == ACCESS_WRITE && b.component == .Float && b.format == 64 {
+            return .Some(8)
+        }
+        if b.access == ACCESS_WRITE && b.component == .Float && b.format == 122 {
+            return .Some(11)
+        }
+        if b.access == ACCESS_WRITE && b.component == .Uint && b.format == 81 {
+            return .Some(34)
+        }
+    }
+    .None
+}
+
+pub fn ImageBinding.formatless_storage_access(b: ImageBinding) -> u32 {
+    if b.kind == .Storage && b.typed_storage_format().is_none() {
+        b.access & (ACCESS_READ | ACCESS_WRITE)
+    } else {
+        0
+    }
+}
+
+@derive(Eq)
+pub struct SamplerBinding {
+    pub binding: u32
+    pub count: u32
+    pub address_modes: Vec<[u8; 3]>
+}
+
+pub fn SamplerBinding.valid_policy(s: SamplerBinding) -> bool {
+    if s.count == 0 || s.address_modes.len() != s.count.to_u64() {
+        return false
+    }
+    for m in s.address_modes {
+        if m[0] > 7 || m[1] > 7 || m[2] > 7 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn SamplerBinding.encode_policy(modes: [u8; 3]) -> u32 {
+    let bits: u32 = modes[0].to_u32() | (modes[1].to_u32() << 3) | (modes[2].to_u32() << 6)
+    for axis in 0..3 {
+        let mode = modes[axis]
+        let a = axis.to_u32()
+        if mode == 0 || mode == 2 {
+            bits |= 1 << (16 + a)
+        }
+        if mode == 4 {
+            bits |= 1 << (20 + a)
+        }
+    }
+    bits
+}
+
+pub fn SamplerBinding.runtime_array(s: SamplerBinding, directory: bool) -> bool {
+    if !directory || s.count < 1 || s.count > MAX_RUNTIME_SAMPLER_COUNT {
+        return false
+    }
+    if s.binding % IMAGE_BINDING_STRIDE != 255 || s.address_modes.len() != s.count.to_u64() {
+        return false
+    }
+    for m in s.address_modes {
+        for axis in 0..3 {
+            let mode = m[axis]
+            if mode != 1 && mode != 3 && mode != 5 && mode != 6 && mode != 7 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+@derive(Copy, Eq)
+pub struct ConstantUse {
+    pub bank: u8
+    pub minimum_bytes: u32
+    pub indexed: bool
+}
+
+@derive(Copy, Eq)
+pub struct Io {
+    pub location: u32
+    pub component: u8
+    pub scalar: Scalar
+    pub flat: bool
+    pub per_primitive: bool
+}
+
+@derive(Copy, Eq)
+pub enum ControlFlow {
+    Structured
+    BlockDispatch
+    InstructionDispatch
+}
+
+@derive(Copy, Eq)
+pub struct FmaFeatures {
+    pub float16: bool
+    pub float32: bool
+}
+
+pub fn FmaFeatures.none() -> FmaFeatures {
+    FmaFeatures { float16: false, float32: false }
+}
+
+pub fn FmaFeatures.contains(a: FmaFeatures, req: FmaFeatures) -> bool {
+    (!req.float16 || a.float16) && (!req.float32 || a.float32)
+}
+
+pub fn FmaFeatures.union(a: FmaFeatures, b: FmaFeatures) -> FmaFeatures {
+    FmaFeatures { float16: a.float16 || b.float16, float32: a.float32 || b.float32 }
+}
+
+pub fn FmaFeatures.bits(a: FmaFeatures) -> u32 {
+    (if a.float16 { 1 } else { 0 }) | (if a.float32 { 2 } else { 0 })
+}
+
+@derive(Copy, Eq)
+pub struct RequiredFeatures {
+    pub cooperative_matrix: bool
+    pub vulkan_memory_model: bool
+    pub preserved_float16: bool
+    pub shader_fma: FmaFeatures
+    pub denorm_flush_32: bool
+    pub storage8: bool
+    pub storage16: bool
+    pub buffer_int64_atomics: bool
+    pub shared_int64_atomics: bool
+    pub storage_image_read_without_format: bool
+    pub storage_image_write_without_format: bool
+    pub runtime_descriptor_array: bool
+}
+
+pub fn RequiredFeatures.none() -> RequiredFeatures {
+    RequiredFeatures {
+        cooperative_matrix: false
+        vulkan_memory_model: false
+        preserved_float16: false
+        shader_fma: FmaFeatures.none()
+        denorm_flush_32: false
+        storage8: false
+        storage16: false
+        buffer_int64_atomics: false
+        shared_int64_atomics: false
+        storage_image_read_without_format: false
+        storage_image_write_without_format: false
+        runtime_descriptor_array: false
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SsboDirectTarget {
+    pub instruction: u32
+    pub hint_index: u8
+    pub direct_ur_base: bool
+}
+
+@derive(Copy, Eq)
+pub struct U32Range {
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Copy, Eq)
+pub enum MeshOutput {
+    Points
+    Lines
+    Triangles
+}
+
+@derive(Copy, Eq)
+pub enum GeometryInput {
+    Points
+    Lines
+    LinesAdjacency
+    Triangles
+    TrianglesAdjacency
+}
+
+pub fn GeometryInput.vertices(g: GeometryInput) -> u32 {
+    match g {
+        .Points => 1
+        .Lines => 2
+        .LinesAdjacency => 4
+        .Triangles => 3
+        .TrianglesAdjacency => 6
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TessDomain {
+    Triangles
+    Quads
+    Isolines
+}
+
+@derive(Copy, Eq)
+pub enum TessSpacing {
+    Equal
+    FractionalEven
+    FractionalOdd
+}
+
+@derive(Copy, Eq)
+pub struct TessEval {
+    pub domain: TessDomain
+    pub spacing: TessSpacing
+    pub clockwise: bool
+    pub point_mode: bool
+}
+
+@derive(Eq)
+pub struct Specialization {
+    pub fault_capture: bool
+    pub fault_reporting: bool
+    pub cooperative_matrix: bool
+    pub vulkan_memory_model: bool
+    pub preserved_float16: bool
+    pub shader_fma: FmaFeatures
+    pub denorm_flush_32: bool
+    pub dynamic_texture_offsets: bool
+    pub runtime_sampled_images: bool
+    pub readonly_constant_banks: u32
+    pub qualified_constant_banks: u32
+    pub images: Vec<ImageBinding>
+    pub samplers: Vec<SamplerBinding>
+    pub inputs: Vec<Io>
+    pub alpha_test: bool
+    pub fragment_outputs: Vec<Scalar>
+    pub subgroup_size: u32
+    pub geometry_input: Option<GeometryInput>
+    pub patch_vertices: u32
+    pub tess_eval: Option<TessEval>
+}
+
+pub fn Specialization.empty() -> Specialization {
+    Specialization {
+        fault_capture: false
+        fault_reporting: false
+        cooperative_matrix: false
+        vulkan_memory_model: false
+        preserved_float16: false
+        shader_fma: FmaFeatures.none()
+        denorm_flush_32: false
+        dynamic_texture_offsets: false
+        runtime_sampled_images: false
+        readonly_constant_banks: 0
+        qualified_constant_banks: 0
+        images: []
+        samplers: []
+        inputs: []
+        alpha_test: false
+        fragment_outputs: []
+        subgroup_size: 0
+        geometry_input: .None
+        patch_vertices: 0
+        tess_eval: .None
+    }
+}
+
+pub fn Specialization.runtime_image_directory(s: Specialization) -> bool {
+    for img in s.images {
+        if img.runtime_array(s.runtime_sampled_images) {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Eq)
+pub struct Interface {
+    pub control_flow: ControlFlow
+    pub constants: Vec<ConstantUse>
+    pub first_instance_constant: bool
+    pub images: Vec<ImageBinding>
+    pub samplers: Vec<SamplerBinding>
+    pub image_uses: Vec<ImageUse>
+    pub inputs: Vec<Io>
+    pub outputs: Vec<Io>
+    pub global_access: u32
+    pub local_bytes: u32
+    pub shared_bytes: u32
+    pub required_subgroup: Option<u32>
+    pub writes_shading_rate: bool
+    pub required_features: RequiredFeatures
+}
+
+@derive(Eq)
+pub struct Analysis {
+    pub program: ProgramInfo
+    pub constants: Vec<ConstantUse>
+    pub native_constants: Vec<ConstantUse>
+    pub qualified_constant_bytes: Option<u32>
+    pub first_instance_constant: bool
+    pub compute_group_reads: u8
+    pub mesh_group_reads: u8
+    pub constant_read_ranges: Vec<Option<Vec<U32Range>>>
+    pub images: Vec<ImageUse>
+    pub metadata_queries: Vec<u32>
+    pub sampled_aux_dimensions: Vec<(u32, u8)>
+    pub global_access: u32
+    pub ssbo_hint_slots: Vec<u8>
+    pub ssbo_direct_targets: Vec<SsboDirectTarget>
+}
+
+pub fn Analysis.has_typed_images(a: Analysis) -> bool {
+    a.images.len() != a.metadata_queries.len()
+}
+
+@derive(Eq)
+pub struct Artifact {
+    pub fingerprint: [u8; 32]
+    pub abi_version: u32
+    pub stage: Stage
+    pub spirv: Vec<u32>
+    pub interface: Interface
+    pub local_size: [u32; 3]
+    pub program: ProgramInfo
+    pub mesh_output: Option<MeshOutput>
+}
+
+pub fn artifact_fingerprint(spirv: [u32], stage: Stage) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.with_capacity(spirv.len() * 4 + 8)
+    for w in spirv {
+        bytes.push_u32_le(w)
+    }
+    bytes.push_u32_le(ABI_VERSION)
+    bytes.push_u32_le(stage.native_index().to_u32())
+    std.crypto.sha256(bytes.view_of())
+}

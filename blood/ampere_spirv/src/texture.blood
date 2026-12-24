@@ -1,0 +1,129 @@
+namespace ampere_spirv
+
+/// Native TEX operand/result packing, shared by provenance and emission.
+pub struct TexOperands {
+    pub coordinates: Vec<u8>
+    pub handle: Option<u8>
+    pub lod: Option<u8>
+    pub offset: Option<u8>
+    pub reference: Option<u8>
+}
+
+const TEX_DIM_COORD_COUNTS: [u32; 8] = [1, 2, 3, 3, 2, 3, 0, 4]
+
+/// Only ordinary TEX.LZ has an instruction-defined zero LOD independent of
+/// fragment derivatives or a guest LOD/bias register.
+pub fn tex_normalized_base_sample(w: Word) -> bool {
+    let op = w.opcode()
+    if op != 0xb60 && op != 0xf60 && op != 0x361 {
+        return false
+    }
+    if w.bits(61, 3) != 1 || w.bits(87, 3) != 1 || w.bits(77, 1) != 0 || w.bits(81, 3) != 7 {
+        return false
+    }
+    let ops = tex_operands(w)
+    ops.coordinates.len() == 2
+        && ops.offset.is_none()
+        && ops.reference.is_none()
+        && ops.lod.is_none()
+}
+
+/// Packed result registers, including the optional second pair and FP16 pack.
+pub fn tex_destinations(w: Word, count: u64) -> Vec<u8> {
+    let first = w.bits(16, 8)
+    let second = w.bits(64, 8)
+    let half = w.bits(79, 1) != 0
+    let out_len = if half { (count + 1) / 2 } else { count }
+    let out = Vec.with_capacity<u8>(out_len)
+    for i in 0..out_len {
+        let iu = i.to_u32()
+        let reg = if half {
+            if iu == 0 {
+                first
+            } else if second != 255 {
+                second
+            } else if first < 255 {
+                first + 1
+            } else {
+                255
+            }
+        } else if second != 255 && iu >= 2 {
+            second + iu - 2
+        } else if first == 255 {
+            255
+        } else {
+            let sum = first + iu
+            if sum > 255 { 255 } else { sum }
+        }
+        let clamped = if reg > 255 { 255 } else { reg }
+        out.push(clamped.to_u8())
+    }
+    out
+}
+
+priv fn tex_reg_at(w: Word, in_a: u32, idx: u32) -> u8 {
+    let (base, off) = if idx < in_a {
+        (w.bits(24, 8), idx)
+    } else {
+        (w.bits(32, 8), idx - in_a)
+    }
+    if base == 255 {
+        255
+    } else {
+        let sum = base + off
+        if sum > 255 { 255 } else { sum.to_u8() }
+    }
+}
+
+pub fn tex_operands(w: Word) -> TexOperands {
+    let count = TEX_DIM_COORD_COUNTS[w.bits(61, 3).to_u64()]
+    let op = w.opcode()
+    let bindless = op == 0x361
+    let lod_bits = w.bits(87, 3)
+    let has_lod = lod_bits == 2 || lod_bits == 3 || lod_bits == 6 || lod_bits == 7
+    let has_offset = w.bits(76, 1) != 0
+    let has_ref = w.bits(78, 1) != 0
+    let total = count
+        + (if bindless { 1 } else { 0 })
+        + (if has_lod { 1 } else { 0 })
+        + (if has_offset { 1 } else { 0 })
+        + (if has_ref { 1 } else { 0 })
+    let vector_tex = (op == 0xb60 || op == 0xf60 || op == 0x361) && w.bits(60, 1) == 0
+    let in_a: u32 = if vector_tex {
+        count
+    } else if total <= 4 {
+        (total + 1) / 2
+    } else if bindless {
+        count
+    } else {
+        4
+    }
+    let coords = Vec.with_capacity<u8>(count.to_u64())
+    for i in 0..count.to_u64() {
+        coords.push(tex_reg_at(w, in_a, i.to_u32()))
+    }
+    let handle: Option<u8> = if bindless { .Some(tex_reg_at(w, in_a, count)) } else { .None }
+    let next = count + (if bindless { 1 } else { 0 })
+    let lod: Option<u8> = if has_lod {
+        let r = tex_reg_at(w, in_a, next)
+        next += 1
+        .Some(r)
+    } else {
+        .None
+    }
+    let offset: Option<u8> = if has_offset {
+        let r = tex_reg_at(w, in_a, next)
+        next += 1
+        .Some(r)
+    } else {
+        .None
+    }
+    let reference: Option<u8> = if has_ref {
+        let r = tex_reg_at(w, in_a, next)
+        next += 1
+        .Some(r)
+    } else {
+        .None
+    }
+    TexOperands { coordinates: coords, handle, lod, offset, reference }
+}

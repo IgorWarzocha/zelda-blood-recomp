@@ -1,0 +1,1159 @@
+namespace ampere_spirv
+
+// Source resource analysis: constant banks & read ranges, image uses,
+// metadata queries, SSBO direct pointer provenance, and CanonicalSampledLayout.
+
+pub const FIRST_INSTANCE_BYTE: u32 = 0x644
+const MAX_READ_RANGES: u64 = 64
+
+pub fn compute_group_axis(byte: u32) -> Option<u32> {
+    match byte {
+        4 => .Some(0)
+        8 => .Some(1)
+        12 => .Some(2)
+        _ => .None
+    }
+}
+
+priv fn sat_add_u32(a: u32, b: u32) -> u32 {
+    let sum = a.to_u64() + b.to_u64()
+    if sum > 0xffff_ffff { 0xffff_ffff } else { sum.to_u32() }
+}
+
+priv fn word_mask(words: [u32], byte: u32, bytes: u32, indexed: bool) -> u8 {
+    if indexed || bytes == 0 {
+        return ((1u32 << words.len().to_u32()) - 1).to_u8()
+    }
+    let mask: u8 = 0
+    for i in 0..words.len() {
+        let start = words[i]
+        if byte < start + 4 && sat_add_u32(byte, bytes) > start {
+            mask |= (1u32 << i.to_u32()).to_u8()
+        }
+    }
+    mask
+}
+
+priv struct ConstantBanks {
+    stage: Stage
+    logical: Map<u8, ConstantUse>
+    native: Map<u8, ConstantUse>
+    first_instance_constant: bool
+    compute_group_reads: u8
+    mesh_group_reads: u8
+    ranges: Vec<Option<Vec<U32Range>>>
+}
+
+priv fn ConstantBanks.new(stage: Stage) -> ConstantBanks {
+    let ranges = Vec.with_capacity<Option<Vec<U32Range>>>(CBUF_COUNT)
+    for _ in 0..CBUF_COUNT {
+        ranges.push(.Some([]))
+    }
+    ConstantBanks {
+        stage: stage
+        logical: Map.new()
+        native: Map.new()
+        first_instance_constant: false
+        compute_group_reads: 0
+        mesh_group_reads: 0
+        ranges: ranges
+    }
+}
+
+priv fn record_bank(mut m: Map<u8, ConstantUse>, bank: u8, byte: u32, bytes: u32, indexed: bool) {
+    let cur = m.get_cloned(bank) ?? ConstantUse { bank, minimum_bytes: 0, indexed: false }
+    let end = sat_add_u32(byte, bytes)
+    let min_b = if end > cur.minimum_bytes { end } else { cur.minimum_bytes }
+    m.insert(bank, ConstantUse { bank, minimum_bytes: min_b, indexed: cur.indexed || indexed })
+}
+
+priv fn add_read_range(mut slot: Option<Vec<U32Range>>, byte: u32, bytes: u32, indexed: bool) -> Option<Vec<U32Range>> {
+    if indexed || bytes == 0 {
+        return .None
+    }
+    let raw_end = byte.to_u64() + bytes.to_u64()
+    let aligned_end = ((raw_end + 3) / 4) * 4
+    if aligned_end > 0xffff_ffff {
+        return .None
+    }
+    let end = aligned_end.to_u32()
+    let .Some(rows) = slot else { return .None }
+    let start = byte & 0xffff_fffc
+    let merged = Vec.with_capacity<U32Range>(rows.len() + 1)
+    let inserted = false
+    let cur_start = start
+    let cur_end = end
+    for r in rows {
+        if r.end < cur_start {
+            merged.push(r)
+        } else if r.start > cur_end {
+            if !inserted {
+                merged.push(U32Range { start: cur_start, end: cur_end })
+                inserted = true
+            }
+            merged.push(r)
+        } else {
+            if r.start < cur_start { cur_start = r.start }
+            if r.end > cur_end { cur_end = r.end }
+        }
+    }
+    if !inserted {
+        merged.push(U32Range { start: cur_start, end: cur_end })
+    }
+    if merged.len() > MAX_READ_RANGES {
+        .None
+    } else {
+        .Some(merged)
+    }
+}
+
+priv fn ConstantBanks.add(
+    mut b: ConstantBanks,
+    bank: u32,
+    byte: u32,
+    bytes: u32,
+    indexed: bool,
+    scalar_native: bool
+) {
+    if bank >= CBUF_COUNT.to_u32() {
+        return
+    }
+    let b8 = bank.to_u8()
+    record_bank(mut b.logical, b8, byte, bytes, indexed)
+    let slot = b.ranges[bank.to_u64()]
+    b.ranges[bank.to_u64()] = add_read_range(mut slot, byte, bytes, indexed)
+    if scalar_native && !indexed && b.stage == .Compute
+        && bank == 0 && bytes == 4 && compute_group_axis(byte).is_some()
+    {
+        return
+    }
+    if bank == 0 {
+        if b.stage == .Compute {
+            b.compute_group_reads |= word_mask([4, 8, 12], byte, bytes, indexed)
+        } else {
+            b.mesh_group_reads |= word_mask([0x8e0, 0x8e4, 0x8e8, 0x8f0], byte, bytes, indexed)
+        }
+    }
+    if scalar_native && !indexed && b.stage == .Vertex
+        && bank == 0 && byte == FIRST_INSTANCE_BYTE && bytes == 4
+    {
+        return
+    }
+    record_bank(mut b.native, b8, byte, bytes, indexed)
+    if bank == 0
+        && (indexed || (byte < FIRST_INSTANCE_BYTE + 4 && sat_add_u32(byte, bytes) > FIRST_INSTANCE_BYTE))
+    {
+        b.first_instance_constant = true
+    }
+}
+
+priv fn sorted_constant_uses(m: Map<u8, ConstantUse>) -> Vec<ConstantUse> {
+    let keys = Vec.new<u8>()
+    for k in m.keys_view() { keys.push(k) }
+    keys.sort()
+    let out = Vec.with_capacity<ConstantUse>(keys.len())
+    for k in keys {
+        if m.get_cloned(k) is .Some(u) {
+            out.push(u)
+        }
+    }
+    out
+}
+
+// --- ImageUse extraction ---
+
+pub fn image_use(w: Word, instruction: u32) -> Option<ImageUse> {
+    let op = w.opcode()
+    let (kind, access): (ImageKind, u32) = match op {
+        0xb97 => (.Storage, ACCESS_READ)
+        0xb9b => (.Storage, ACCESS_WRITE | (if w.bits(72, 4) != 15 { ACCESS_READ } else { 0 }))
+        0x593 | 0x59f => (.Storage, ACCESS_READ | ACCESS_WRITE)
+        0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a
+        | 0xb66 | 0xf66 | 0x367 | 0xb6c | 0xf6c | 0xb6f | 0x370 => (.Sampled, ACCESS_READ)
+        _ => return .None
+    }
+    let handle: ImageHandle = match op {
+        0xf60 | 0xf63 | 0xf69 | 0xf66 | 0xf6c => .Register {
+            index: w.bits(40, 6).to_u8()
+            uniform: true
+        }
+        0x361 => {
+            let ops = tex_operands(w)
+            let .Some(h) = ops.handle else { return .None }
+            .Register { index: h, uniform: false }
+        }
+        0x367 => {
+            let counts: [u32; 8] = [1, 2, 3, 0, 0, 3, 0, 0]
+            let count = counts[w.bits(61, 3).to_u64()]
+            let in_a = (count + 1) / 2
+            let sum = w.bits(32, 8) + count - in_a
+            .Register { index: (if sum > 255 { 255 } else { sum }).to_u8(), uniform: false }
+        }
+        0x370 => .Register { index: w.bits(24, 8).to_u8(), uniform: false }
+        0x36a => .Register { index: w.bits(32, 8).to_u8(), uniform: false }
+        _ => .Constant {
+            bank: w.bits(54, 5).to_u8()
+            byte: w.bits(40, 14) * 4
+        }
+    }
+    let cmp_op = op == 0xb60 || op == 0xf60 || op == 0x361 || op == 0xb63 || op == 0xf63
+    .Some(ImageUse {
+        instruction: instruction
+        opcode: op
+        handle: handle
+        kind: kind
+        dimension: w.bits(61, 3).to_u8()
+        comparison: cmp_op && w.bits(78, 1) != 0
+        access: access
+    })
+}
+
+priv fn is_metadata_query(
+    guest: Guest,
+    insts: [Inst],
+    plan: BlockPlan,
+    index: u64,
+    usage: ImageUse
+) -> bool {
+    if usage.opcode != 0xb6f || (guest.stage != .Vertex && guest.stage != .Fragment) {
+        return false
+    }
+    let .Constant { bank, byte } = usage.handle else { return false }
+    if bank != 2 || byte < 0x20 || byte >= 0x120 || (byte - 0x20) % 8 != 0 {
+        return false
+    }
+    let q = guest.words[index]
+    let mask = q.bits(72, 4)
+    if q.bits(59, 5) != 0 || q.bits(76, 14) != 0 || q.bits(91, 1) != 0 || mask < 1 || mask >= 8 {
+        return false
+    }
+    let reg = q.bits(24, 8).to_u8()
+    if reg == 255 {
+        return true
+    }
+    let blk = plan.block_containing(index)
+    let blk_start = plan.steps.index[blk]
+    let min_start = if index > 32 { index - 32 } else { 0 }
+    let start = if blk_start > min_start { blk_start } else { min_start }
+    let at = index
+    while at > start {
+        at -= 1
+        let w = guest.words[at]
+        let inst = insts[at]
+        if inst is .Nop {
+            if w.opcode() != 0x918 {
+                break
+            }
+        }
+        if preserves_gpr(inst, reg) {
+            continue
+        }
+        if w.predicate() != 7 {
+            return false
+        }
+        return match w.opcode() {
+            0x202 => w.bits(32, 8) == 255
+            0x802 => w.word(1) == 0
+            0x224 => {
+                w.bits(24, 8) == 255 && w.bits(32, 8) == 255 && w.bits(64, 8) == 255
+                    && w.bits(72, 1) == 0 && w.bits(74, 1) == 0
+                    && w.bits(76, 5) == 0 && w.bits(81, 3) == 7
+            }
+            _ => inst is .ZeroRegs { .. }
+        }
+    }
+    false
+}
+
+priv fn contains_u32_sorted(xs: [u32], val: u32) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < val { lo = mid + 1 }
+        else if xs[mid] > val { hi = mid }
+        else { return true }
+    }
+    false
+}
+
+priv fn sampled_aux_queries(
+    guest: Guest,
+    images: [ImageUse],
+    metadata_queries: [u32],
+    mut dimensions: Vec<(u32, u8)>
+) {
+    let driver = guest.info.driver
+    let start = driver.texture_start()
+    let img_start = driver.image_start()
+    let hbank = driver.handle_bank()
+    let added = false
+    for q in images {
+        if q.opcode != 0xb6f || contains_u32_sorted(metadata_queries, q.instruction) {
+            continue
+        }
+        let .Constant { bank, byte } = q.handle else { continue }
+        if bank != hbank || byte < start || byte >= img_start || (byte - start) % 8 != 0 {
+            continue
+        }
+        let w = guest.words[(q.instruction / 16).to_u64()]
+        if w.bits(59, 5) != 0 || w.bits(76, 14) != 0 || w.bits(91, 1) != 0 || w.bits(72, 4) == 0 {
+            continue
+        }
+        let found_dim: Option<u8> = .None
+        let consistent = for u in images {
+            if u.kind == .Sampled && u.handle == q.handle {
+                if u.dimension_hint() is .Some(d) {
+                    if found_dim is .Some(prev) {
+                        if prev != d {
+                            break false
+                        }
+                    } else {
+                        found_dim = .Some(d)
+                    }
+                }
+            }
+        } else {
+            true
+        }
+        if consistent {
+            if found_dim is .Some(d) {
+                if d == 1 || d == 5 {
+                    dimensions.push((q.instruction, d))
+                    added = true
+                }
+            }
+        }
+    }
+    if added {
+        dimensions.sort_by { a, b =>
+            let (ap, _) = a
+            let (bp, _) = b
+            if ap < bp { .Less } else if ap > bp { .Greater } else { .Equal }
+        }
+    }
+}
+
+// --- SSBO direct pointer provenance (c[0] storage descriptor base -> LDG/STG/ATOMG) ---
+
+@derive(Copy, Eq)
+priv enum PtrFact {
+    Unknown
+    /// Low/high half of an SSBO descriptor base loaded from C0 at `slot`.
+    Half { slot: u8, part: u8, unmodified: bool }
+    /// Ambiguous / multiple conflicting origins.
+    Top
+}
+
+priv fn PtrFact.join(a: PtrFact, b: PtrFact) -> PtrFact {
+    if a == b { return a }
+    if a == .Unknown { return b }
+    if b == .Unknown { return a }
+    if a is .Half { slot: sa, part: pa, unmodified: ua } {
+        if b is .Half { slot: sb, part: pb, unmodified: ub } {
+            if sa == sb && pa == pb {
+                return .Half { slot: sa, part: pa, unmodified: ua && ub }
+            }
+        }
+    }
+    .Top
+}
+
+priv struct SsboState {
+    regs: Vec<PtrFact>
+    urs: Vec<PtrFact>
+}
+
+priv fn SsboState.new() -> SsboState {
+    let regs = Vec.with_capacity<PtrFact>(256)
+    for _ in 0..256 { regs.push(.Unknown) }
+    let urs = Vec.with_capacity<PtrFact>(64)
+    for _ in 0..64 { urs.push(.Unknown) }
+    SsboState { regs, urs }
+}
+
+priv fn SsboState.clone_state(s: SsboState) -> SsboState {
+    let regs = Vec.with_capacity<PtrFact>(256)
+    for f in s.regs { regs.push(f) }
+    let urs = Vec.with_capacity<PtrFact>(64)
+    for f in s.urs { urs.push(f) }
+    SsboState { regs, urs }
+}
+
+priv fn SsboState.merge_from(mut dst: SsboState, src: SsboState) -> bool {
+    let changed = false
+    for i in 0..255 {
+        let j = dst.regs[i].join(src.regs[i])
+        if j != dst.regs[i] {
+            dst.regs[i] = j
+            changed = true
+        }
+    }
+    for i in 0..63 {
+        let j = dst.urs[i].join(src.urs[i])
+        if j != dst.urs[i] {
+            dst.urs[i] = j
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn c0_ssbo_slot(driver: DriverLayout, bank: u32, byte: u32) -> Option<(u8, u8)> {
+    if bank != 0 {
+        return .None
+    }
+    let start = driver.storage_start()
+    let max_slots: u32 = if driver.storage_buffers > 16 { 16 } else { driver.storage_buffers.to_u32() }
+    if byte < start {
+        return .None
+    }
+    let rel = byte - start
+    let slot = rel / 16
+    let sub = rel % 16
+    if slot >= max_slots || (sub != 0 && sub != 4) {
+        return .None
+    }
+    .Some((slot.to_u8(), if sub == 0 { 0 } else { 1 }))
+}
+
+priv fn ssbo_pair_slot(facts: [PtrFact], reg: u64, limit: u64) -> Option<(u8, bool)> {
+    if reg + 1 >= limit {
+        return .None
+    }
+    let .Half { slot: s0, part: p0, unmodified: u0 } = facts[reg] else { return .None }
+    let .Half { slot: s1, part: p1, unmodified: u1 } = facts[reg + 1] else { return .None }
+    if p0 == 0 && p1 == 1 && s0 == s1 {
+        .Some((s0, u0 && u1))
+    } else {
+        .None
+    }
+}
+
+priv fn ssbo_transfer_step(
+    index: u64,
+    w: Word,
+    inst: Inst,
+    driver: DriverLayout,
+    mut st: SsboState,
+    record: bool,
+    mut targets: Vec<(u32, u8, bool)>
+) {
+    let op = w.opcode()
+    // Record consumer first (before destination overwrite)
+    if record && (op == 0x381 || op == 0x386 || op == 0x981 || op == 0x986
+        || op == 0x3a8 || op == 0x3a9 || op == 0x9a8 || op == 0x98e)
+    {
+        let uniform = op == 0x981 || op == 0x986 || op == 0x9a8 || op == 0x98e
+        let reg = w.bits(24, 8).to_u64()
+        let ur_reg: Option<u64> = if (op == 0x981 || op == 0x986)
+            && w.bits(76, 1) == 0 && w.bits(72, 1) != 0
+            && (w.bits(90, 1) == 0 || reg == 255)
+        {
+            .Some(w.bits(if op == 0x986 { 64 } else { 32 }, 6).to_u64())
+        } else if (op == 0x9a8 || op == 0x98e)
+            && (op == 0x9a8 || (reg == 255 && w.bits(91, 1) != 0))
+            && w.bits(72, 1) != 0
+        {
+            .Some(w.bits(64, 6).to_u64())
+        } else {
+            .None
+        }
+        let chosen: Option<(u8, bool)> = if ur_reg is .Some(ur) {
+            if ssbo_pair_slot(st.urs.view_of(), ur, 63) is .Some((s, unmod)) {
+                .Some((s, unmod))
+            } else if ssbo_pair_slot(st.regs.view_of(), reg, 255) is .Some((s, _)) {
+                .Some((s, false))
+            } else {
+                .None
+            }
+        } else if !uniform {
+            if ssbo_pair_slot(st.regs.view_of(), reg, 255) is .Some((s, _)) {
+                .Some((s, false))
+            } else {
+                .None
+            }
+        } else {
+            if ssbo_pair_slot(st.regs.view_of(), reg, 255) is .Some((s, _)) {
+                .Some((s, false))
+            } else {
+                .None
+            }
+        }
+        if chosen is .Some((slot, direct_ur)) {
+            targets.push(((index * 16).to_u32(), slot, direct_ur))
+        }
+    }
+
+    // Transfer rules for constant loads, moves, and pointer additions
+    match op {
+        0xab9 | 0xabb => {
+            let dst = w.bits(16, 6).to_u64()
+            let width = w.bits(73, 3)
+            let cnt: u64 = match width { 5 => 2, 6 => 4, _ => 1 }
+            let bank = w.bits(54, 5)
+            let byte = w.bits(38, 16)
+            let indexed = op == 0xabb && w.bits(24, 6) != 63
+            for k in 0..cnt {
+                if dst + k < 63 {
+                    if !indexed && c0_ssbo_slot(driver, bank, byte + k.to_u32() * 4) is .Some((s, p)) {
+                        st.urs[dst + k] = .Half { slot: s, part: p, unmodified: true }
+                    } else {
+                        st.urs[dst + k] = .Top
+                    }
+                }
+            }
+        }
+        0xb82 => {
+            let dst = w.bits(16, 8).to_u64()
+            let width = w.bits(73, 3)
+            let cnt: u64 = match width { 5 => 2, 6 => 4, _ => 1 }
+            let bank = w.bits(54, 5)
+            let byte = w.bits(38, 16)
+            let indexed = w.bits(24, 8) != 255 || w.bits(78, 2) == 2
+            for k in 0..cnt {
+                if dst + k < 255 {
+                    if !indexed && c0_ssbo_slot(driver, bank, byte + k.to_u32() * 4) is .Some((s, p)) {
+                        st.regs[dst + k] = .Half { slot: s, part: p, unmodified: true }
+                    } else {
+                        st.regs[dst + k] = .Top
+                    }
+                }
+            }
+        }
+        0x202 => {
+            let dst = w.bits(16, 8).to_u64()
+            let src = w.bits(32, 8).to_u64()
+            if dst < 255 { st.regs[dst] = if src < 255 { st.regs[src] } else { .Top } }
+        }
+        0xc02 => {
+            let dst = w.bits(16, 8).to_u64()
+            let src = (w.word(1) & 0x3f).to_u64()
+            if dst < 255 { st.regs[dst] = if src < 63 { st.urs[src] } else { .Top } }
+        }
+        0xa02 => {
+            let dst = w.bits(16, 8).to_u64()
+            if dst < 255 {
+                if c0_ssbo_slot(driver, w.bits(54, 5), w.bits(38, 16)) is .Some((s, p)) {
+                    st.regs[dst] = .Half { slot: s, part: p, unmodified: true }
+                } else {
+                    st.regs[dst] = .Top
+                }
+            }
+        }
+        0xc82 => {
+            let dst = w.bits(16, 6).to_u64()
+            let src = w.bits(32, 6).to_u64()
+            if dst < 63 { st.urs[dst] = if src < 63 { st.urs[src] } else { .Top } }
+        }
+        0x3c2 => {
+            let dst = w.bits(16, 6).to_u64()
+            let src = w.bits(24, 8).to_u64()
+            if dst < 63 { st.urs[dst] = if src < 255 { st.regs[src] } else { .Top } }
+        }
+        0x210 | 0x810 | 0xa10 | 0xc10 | 0x211 | 0x811 | 0xa11 | 0xc11 => {
+            // Pointer addition: preserve SSBO origin (marking unmodified = false)
+            let dst = w.bits(16, 8).to_u64()
+            let a = w.bits(24, 8).to_u64()
+            if dst < 255 {
+                let fa: PtrFact = if a < 255 { st.regs[a] } else { .Unknown }
+                let fb: PtrFact = if op == 0x210 || op == 0x211 {
+                    let b = w.bits(32, 8).to_u64()
+                    if b < 255 { st.regs[b] } else { .Unknown }
+                } else if op == 0xc10 || op == 0xc11 {
+                    let u = w.bits(32, 6).to_u64()
+                    if u < 63 { st.urs[u] } else { .Unknown }
+                } else if op == 0xa10 || op == 0xa11 {
+                    if c0_ssbo_slot(driver, w.bits(54, 5), w.bits(38, 16)) is .Some((s, p)) {
+                        .Half { slot: s, part: p, unmodified: true }
+                    } else {
+                        .Unknown
+                    }
+                } else {
+                    .Unknown
+                }
+                let base_fact: PtrFact = if fa is .Half { .. } { fa } else if fb is .Half { .. } { fb } else { .Top }
+                st.regs[dst] = match base_fact {
+                    .Half { slot, part, .. } => .Half { slot, part, unmodified: false }
+                    _ => .Top
+                }
+            }
+        }
+        _ => {
+            // Conservative invalidation for any written register
+            for r in 0..255 {
+                if st.regs[r] != .Unknown && st.regs[r] != .Top {
+                    if !preserves_gpr(inst, r.to_u8()) {
+                        st.regs[r] = .Top
+                    }
+                }
+            }
+            for u in 0..63 {
+                if st.urs[u] != .Unknown && st.urs[u] != .Top {
+                    if !preserves_ur(inst, u.to_u8()) {
+                        st.urs[u] = .Top
+                    }
+                }
+            }
+        }
+    }
+    st.regs[255] = .Unknown
+    st.urs[63] = .Unknown
+}
+
+priv fn analyze_ssbo_roots(
+    words: [Word],
+    insts: [Inst],
+    plan: BlockPlan,
+    driver: DriverLayout
+) -> (Vec<u8>, Vec<SsboDirectTarget>) {
+    let has_mem = for i in 0..words.len() {
+        let op = words[i].opcode()
+        if op == 0x381 || op == 0x386 || op == 0x981 || op == 0x986
+            || op == 0x3a8 || op == 0x3a9 || op == 0x9a8 || op == 0x98e || op == 0xfae
+        {
+            break true
+        }
+        if insts[i] is .Mem { .. } || insts[i] is .Atom { .. } {
+            break true
+        }
+    } else {
+        false
+    }
+    let count = plan.steps.len()
+    if !has_mem || count == 0 {
+        return ([], [])
+    }
+    let leader_map: Map<u64, u64> = Map.new()
+    for i in 0..count {
+        leader_map.insert(plan.steps.index[i], i)
+    }
+    let incoming = Vec.with_capacity<Option<SsboState>>(count)
+    let queued = Vec.with_capacity<bool>(count)
+    for _ in 0..count {
+        incoming.push(.None)
+        queued.push(false)
+    }
+    let queue = Vec.new<u64>()
+    incoming[0] = .Some(SsboState.new())
+    queue.push(0)
+    queued[0] = true
+    let dummy = Vec.new<(u32, u8, bool)>()
+    let qhead: u64 = 0
+    while qhead < queue.len() {
+        let blk = queue[qhead]
+        qhead += 1
+        queued[blk] = false
+        let .Some(in_st) = incoming[blk] else { continue }
+        let st = in_st.clone_state()
+        let start = plan.steps.index[blk]
+        let end = plan.steps.body_end[blk]
+        for idx in start..end {
+            ssbo_transfer_step(idx, words[idx], insts[idx], driver, mut st, false, mut dummy)
+        }
+        let succs = Vec.new<u64>()
+        match plan.steps.term[blk] {
+            .Fall { next } => {
+                if leader_map.get_cloned(next) is .Some(b) { succs.push(b) }
+            }
+            .Exit { guard, condition, fall } => {
+                if !guard.is_always() || !condition.is_always() {
+                    if leader_map.get_cloned(fall) is .Some(b) { succs.push(b) }
+                }
+            }
+            .Kill { guard, fall } => {
+                if !guard.is_always() {
+                    if leader_map.get_cloned(fall) is .Some(b) { succs.push(b) }
+                }
+            }
+            .Jump { target, fall, guard } => {
+                if leader_map.get_cloned(target) is .Some(b) { succs.push(b) }
+                if !guard.is_always() {
+                    if leader_map.get_cloned(fall) is .Some(b) { succs.push(b) }
+                }
+            }
+            .Indirect { guard, fall, .. } => {
+                if !guard.is_always() {
+                    if leader_map.get_cloned(fall) is .Some(b) { succs.push(b) }
+                }
+            }
+        }
+        for s in succs {
+            let changed = if incoming[s].is_some() {
+                let mut_old = if incoming[s] is .Some(o) { o.clone_state() } else { SsboState.new() }
+                let ch = mut_old.merge_from(st)
+                if ch {
+                    incoming[s] = .Some(move mut_old)
+                }
+                ch
+            } else {
+                incoming[s] = .Some(st.clone_state())
+                true
+            }
+            if changed && !queued[s] {
+                queue.push(s)
+                queued[s] = true
+            }
+        }
+    }
+
+    let raw_targets = Vec.new<(u32, u8, bool)>()
+    for blk in 0..count {
+        let .Some(in_st) = incoming[blk] else { continue }
+        let st = in_st.clone_state()
+        let start = plan.steps.index[blk]
+        let end = plan.steps.body_end[blk]
+        for idx in start..end {
+            ssbo_transfer_step(idx, words[idx], insts[idx], driver, mut st, true, mut raw_targets)
+        }
+    }
+    raw_targets.sort_by { a, b =>
+        let (ai, _, _) = a
+        let (bi, _, _) = b
+        if ai < bi { .Less } else if ai > bi { .Greater } else { .Equal }
+    }
+    let dedup = Vec.new<(u32, u8, bool)>()
+    let slot_set = Set.new<u8>()
+    for t in raw_targets {
+        let (inst_pc, slot, _) = t
+        if dedup.is_empty() {
+            dedup.push(t)
+            slot_set.insert(slot)
+        } else {
+            let (prev_pc, _, _) = dedup[dedup.len() - 1]
+            if prev_pc != inst_pc {
+                dedup.push(t)
+                slot_set.insert(slot)
+            }
+        }
+    }
+    let slots = Vec.new<u8>()
+    for s in slot_set.items_view() { slots.push(s) }
+    slots.sort()
+    let direct = Vec.with_capacity<SsboDirectTarget>(dedup.len())
+    for t in dedup {
+        let (instruction, slot, direct_ur_base) = t
+        let hidx: u8 = 0
+        for i in 0..slots.len() {
+            if slots[i] == slot {
+                hidx = i.to_u8()
+                break
+            }
+        }
+        direct.push(SsboDirectTarget { instruction, hint_index: hidx, direct_ur_base })
+    }
+    (slots, direct)
+}
+
+// --- Public Analysis Entry Points ---
+
+pub fn analyze_program(guest: Guest, insts: [Inst], plan: BlockPlan) -> Analysis {
+    let banks = ConstantBanks.new(guest.stage)
+    let images = Vec.new<ImageUse>()
+    let metadata_queries = Vec.new<u32>()
+    let sampled_aux_dimensions = Vec.new<(u32, u8)>()
+    let global_access: u32 = 0
+
+    for i in 0..insts.len() {
+        let raw = guest.words[i]
+        let inst = insts[i]
+        if image_use(raw, (i * 16).to_u32()) is .Some(img) {
+            if img.handle is .Constant { bank, byte } {
+                banks.add(bank.to_u32(), byte, 8, false, false)
+            }
+            if is_metadata_query(guest, insts, plan, i, img) {
+                metadata_queries.push(img.instruction)
+            }
+            if img.opcode == 0xb66
+                && ((img.dimension == 1 || img.dimension == 5)
+                    || (guest.stage == .Compute && img.dimension == 2
+                        && raw.bits(87, 3) == 1 && raw.bits(76, 1) == 0))
+                && raw.bits(78, 1) == 0
+            {
+                sampled_aux_dimensions.push((img.instruction, img.dimension))
+            }
+            images.push(img)
+            continue
+        }
+        match inst {
+            .Alu { a, b, c, .. } => {
+                if a.val is .CBuf { bank, byte } { banks.add(bank, byte, 4, false, true) }
+                if b.val is .CBuf { bank, byte } { banks.add(bank, byte, 4, false, true) }
+                if c.val is .CBuf { bank, byte } { banks.add(bank, byte, 4, false, true) }
+            }
+            .SetPred { a, b, .. } | .Sel { a, b, .. } => {
+                if a.val is .CBuf { bank, byte } { banks.add(bank, byte, 4, false, true) }
+                if b.val is .CBuf { bank, byte } { banks.add(bank, byte, 4, false, true) }
+            }
+            .CBufLoad { bank, byte, words, index, .. } => {
+                for wi in 0..words.to_u64() {
+                    banks.add(bank, byte + wi.to_u32() * 4, 4, index.is_some(), true)
+                }
+            }
+            .Ldc { bank, offset, words, flat, .. } => {
+                if flat {
+                    for b in 0..CBUF_COUNT {
+                        banks.add(b.to_u32(), 0, 0, true, false)
+                    }
+                } else {
+                    let off_u32: u32 = if offset < 0 { 0 } else { offset.to_u32() }
+                    banks.add(bank, off_u32, words.to_u32() * 4, true, false)
+                }
+            }
+            .Mem { store, .. } => {
+                global_access |= if store { ACCESS_WRITE } else { ACCESS_READ }
+            }
+            .Atom { .. } => {
+                global_access |= ACCESS_READ | ACCESS_WRITE
+            }
+            .Native { word, .. } => {
+                let op = word.opcode()
+                if op == 0xb82 && word.bits(78, 2) == 2 {
+                    for b in 0..CBUF_COUNT {
+                        banks.add(b.to_u32(), 0, 0, true, false)
+                    }
+                } else if op == 0xb82 || op == 0xab9 || op == 0xabb {
+                    let width = word.bits(73, 3)
+                    let bytes: u32 = if width < 2 { 1 } else if width < 4 { 2 } else { 4u32 << (width - 4) }
+                    let (byte, indexed): (u32, bool) = if op == 0xab9 {
+                        (word.bits(38, 16), false)
+                    } else {
+                        let base_zero = if op == 0xb82 { word.bits(24, 8) == 255 } else { word.bits(24, 6) == 63 }
+                        let raw16 = word.bits(38, 16)
+                        let neg = (raw16 & 0x8000) != 0
+                        if base_zero && !neg {
+                            (raw16, false)
+                        } else {
+                            (if neg { 0 } else { raw16 }, true)
+                        }
+                    }
+                    banks.add(word.bits(54, 5), byte, bytes, indexed, bytes == 4)
+                } else if op == 0x630 || op == 0x631 || op == 0x634 || op == 0xa31 || op == 0xa32
+                    || op == 0xa10 || op == 0xa12 || op == 0xa09 || op == 0xa19
+                {
+                    banks.add(word.bits(54, 5), word.bits(38, 16), 4, false, true)
+                } else if op == 0xa11 || op == 0xa24 || op == 0x624 || op == 0xa27 || op == 0x625 {
+                    let bytes: u32 = if op == 0x625 { 8 } else { 4 }
+                    banks.add(word.bits(54, 5), word.bits(38, 16), bytes, false, op != 0x625)
+                } else if op == 0x381 || op == 0x981 || op == 0xfae {
+                    global_access |= ACCESS_READ
+                } else if op == 0x386 || op == 0x986 {
+                    global_access |= ACCESS_WRITE
+                } else if op == 0x98e || op == 0x9a8 || op == 0x3a8 || op == 0x3a9 {
+                    global_access |= ACCESS_READ | ACCESS_WRITE
+                }
+            }
+            _ => {}
+        }
+    }
+
+    sampled_aux_queries(guest, images.view_of(), metadata_queries.view_of(), mut sampled_aux_dimensions)
+    let (ssbo_hint_slots, ssbo_direct_targets) = analyze_ssbo_roots(guest.words.view_of(), insts, plan, guest.info.driver)
+    let final_ranges = Vec.with_capacity<Option<Vec<U32Range>>>(CBUF_COUNT)
+    for i in 0..banks.ranges.len() {
+        if banks.ranges[i] is .Some(v) {
+            if v.is_empty() {
+                final_ranges.push(.None)
+            } else {
+                let copy = Vec.with_capacity<U32Range>(v.len())
+                for item in v { copy.push(item) }
+                final_ranges.push(.Some(copy))
+            }
+        } else {
+            final_ranges.push(.None)
+        }
+    }
+    let info = ProgramInfo {
+        stage: guest.info.stage
+        local_size: guest.info.local_size
+        local_bytes: guest.info.local_bytes
+        shared_bytes: guest.info.shared_bytes
+        constants_offset: guest.info.constants_offset
+        constants_bytes: guest.info.constants_bytes
+        driver: guest.info.driver
+        fragment_mask: guest.info.fragment_mask
+        fragment_depth: guest.info.fragment_depth
+        fragment_sample_mask: guest.info.fragment_sample_mask
+        output_topology: guest.info.output_topology
+        max_output_vertices: guest.info.max_output_vertices
+        invocations: guest.info.invocations
+    }
+    Analysis {
+        program: info
+        constants: sorted_constant_uses(banks.logical)
+        native_constants: sorted_constant_uses(banks.native)
+        qualified_constant_bytes: .None
+        first_instance_constant: banks.first_instance_constant
+        compute_group_reads: banks.compute_group_reads
+        mesh_group_reads: banks.mesh_group_reads
+        constant_read_ranges: final_ranges
+        images: images
+        metadata_queries: metadata_queries
+        sampled_aux_dimensions: sampled_aux_dimensions
+        global_access: global_access
+        ssbo_hint_slots: ssbo_hint_slots
+        ssbo_direct_targets: ssbo_direct_targets
+    }
+}
+
+pub fn analyze(control: [u8], code: [u8]) -> Analysis fails { Error } {
+    let guest = decode_program(control, code)?
+    let insts = decode_vec(guest.words.view_of())?
+    let calls = prove_calls(guest.words.view_of(), insts.view_of())
+    let ct: Option<ConstantTargets> = if calls.is_none() {
+        prove_constant_targets(guest, code, insts.view_of())
+    } else {
+        .None
+    }
+    let plan = plan_blocks(insts.view_of(), calls, move ct)
+    analyze_program(guest, insts.view_of(), plan)
+}
+
+// --- CanonicalSampledLayout ---
+
+@derive(Copy, Eq)
+pub enum CanonicalSampledDomain {
+    Float
+    FloatAndUint2D
+}
+
+@derive(Eq)
+pub struct CanonicalSampledLayout {
+    pub images: Vec<ImageBinding>
+    pub sampler: Option<SamplerBinding>
+}
+
+priv fn sampled_shape(dim: u8) -> Option<(ImageShape, bool)> {
+    match dim {
+        0 => .Some((.D1, false))
+        1 => .Some((.D2, false))
+        2 => .Some((.D3, false))
+        3 => .Some((.Cube, false))
+        4 => .Some((.D1, true))
+        5 => .Some((.D2, true))
+        7 => .Some((.Cube, true))
+        _ => .None
+    }
+}
+
+priv fn shape_order(shape: ImageShape) -> u8 {
+    match shape {
+        .D1 => 0
+        .D2 => 1
+        .D3 => 2
+        .Cube => 3
+        .Buffer => 4
+    }
+}
+
+priv fn aux_dim_for(analysis: Analysis, pc: u32) -> Option<u8> {
+    for pair in analysis.sampled_aux_dimensions {
+        let (p, d) = pair
+        if p == pc {
+            return .Some(d)
+        }
+    }
+    .None
+}
+
+priv fn usage_dimension(analysis: Analysis, usage: ImageUse, mixed: bool) -> Option<u8> {
+    let op = usage.opcode
+    let is_tex = op == 0xb60 || op == 0xf60 || op == 0x361 || op == 0xb63 || op == 0xf63
+        || op == 0xb69 || op == 0xf69 || op == 0x36a || op == 0xb6c || op == 0xf6c
+    if is_tex {
+        usage.dimension_hint()
+    } else if !mixed && (analysis.program.stage == .Vertex || analysis.program.stage == .Fragment
+        || analysis.program.stage == .Mesh || analysis.program.stage == .Compute)
+    {
+        aux_dim_for(analysis, usage.instruction)
+    } else {
+        .None
+    }
+}
+
+pub fn CanonicalSampledLayout.for_analysis(analysis: Analysis) -> Option<CanonicalSampledLayout> {
+    CanonicalSampledLayout.for_domain(analysis, .Float)
+}
+
+pub fn CanonicalSampledLayout.for_domain(
+    analysis: Analysis,
+    domain: CanonicalSampledDomain
+) -> Option<CanonicalSampledLayout> {
+    if !analysis.has_typed_images() {
+        return .None
+    }
+    let mixed = domain == .FloatAndUint2D
+    if mixed && analysis.program.stage != .Vertex && analysis.program.stage != .Fragment {
+        return .None
+    }
+    let typed = Vec.new<ImageUse>()
+    for u in analysis.images {
+        if !contains_u32_sorted(analysis.metadata_queries.view_of(), u.instruction) {
+            typed.push(u)
+        }
+    }
+    let uses_sampler = false
+    let dim_keys = Vec.new<(u8, bool)>()
+    let dim_map: Map<(u8, bool), (ImageShape, bool, bool)> = Map.new()
+
+    for u in typed {
+        if u.kind != .Sampled || u.access != ACCESS_READ {
+            return .None
+        }
+        if u.opcode != 0xb66 && u.opcode != 0xb6f {
+            uses_sampler = true
+        }
+        let .Some(d) = usage_dimension(analysis, u, mixed) else { return .None }
+        let .Some((shape, arrayed)) = sampled_shape(d) else { return .None }
+        let key = (shape_order(shape), arrayed)
+        if dim_map.get_cloned(key) is .Some((sh, arr, non_cmp)) {
+            dim_map.insert(key, (sh, arr, non_cmp || !u.comparison))
+        } else {
+            dim_keys.push(key)
+            dim_map.insert(key, (shape, arrayed, !u.comparison))
+        }
+    }
+    dim_keys.sort_by { a, b =>
+        let (as_, aa) = a
+        let (bs_, ba) = b
+        if as_ < bs_ { .Less }
+        else if as_ > bs_ { .Greater }
+        else if !aa && ba { .Less }
+        else if aa && !ba { .Greater }
+        else { .Equal }
+    }
+
+    let base = analysis.program.stage.native_index().to_u32() * IMAGE_BINDING_STRIDE
+    let images = Vec.new<ImageBinding>()
+    for k in dim_keys {
+        let .Some((shape, arrayed, has_non_cmp)) = dim_map.get_cloned(k) else { continue }
+        let classes = Vec.new<(Scalar, bool)>()
+        if has_non_cmp { classes.push((.Float, false)) }
+        if shape != .D3 { classes.push((.Float, true)) }
+        if mixed && shape == .D2 && has_non_cmp { classes.push((.Uint, false)) }
+        for cl in classes {
+            let (component, depth) = cl
+            let binding = ImageBinding {
+                binding: base + images.len().to_u32()
+                count: 1
+                kind: .Sampled
+                shape: shape
+                component: component
+                arrayed: arrayed
+                multisampled: false
+                depth: depth
+                format: 0
+                access: ACCESS_READ
+                instructions: []
+                texel_swizzle: [2, 3, 4, 5]
+            }
+            for u in typed {
+                let .Some(ud) = usage_dimension(analysis, u, mixed) else { continue }
+                let .Some((u_shape, u_arr)) = sampled_shape(ud) else { continue }
+                let numeric_ok = component != .Uint || u.supports_canonical_uint()
+                if u_shape == shape && u_arr == arrayed && numeric_ok && u.accepts_binding(binding) {
+                    let dup = !binding.instructions.is_empty()
+                        && binding.instructions[binding.instructions.len() - 1] == u.instruction
+                    if !dup {
+                        binding.instructions.push(u.instruction)
+                    }
+                }
+            }
+            if !binding.instructions.is_empty() {
+                if images.len() >= 255 {
+                    return .None
+                }
+                images.push(binding)
+            }
+        }
+    }
+    if images.is_empty() {
+        return .None
+    }
+    if mixed {
+        let any_uint = for b in images {
+            if b.component == .Uint { break true }
+        } else {
+            false
+        }
+        if !any_uint { return .None }
+    }
+    let sampler: Option<SamplerBinding> = if uses_sampler {
+        .Some(SamplerBinding {
+            binding: base + 255
+            count: 2
+            address_modes: [[7, 7, 7], [7, 7, 7]]
+        })
+    } else {
+        .None
+    }
+    .Some(CanonicalSampledLayout { images, sampler })
+}
+
+pub fn CanonicalSampledLayout.apply(layout: CanonicalSampledLayout, mut spec: Specialization) {
+    let imgs = Vec.with_capacity<ImageBinding>(layout.images.len())
+    for b in layout.images {
+        let insts = Vec.with_capacity<u32>(b.instructions.len())
+        for pc in b.instructions { insts.push(pc) }
+        imgs.push(ImageBinding {
+            binding: b.binding
+            count: b.count
+            kind: b.kind
+            shape: b.shape
+            component: b.component
+            arrayed: b.arrayed
+            multisampled: b.multisampled
+            depth: b.depth
+            format: b.format
+            access: b.access
+            instructions: insts
+            texel_swizzle: b.texel_swizzle
+        })
+    }
+    spec.images = imgs
+    spec.samplers = if layout.sampler is .Some(s) {
+        let modes = Vec.with_capacity<[u8; 3]>(s.address_modes.len())
+        for m in s.address_modes { modes.push(m) }
+        [SamplerBinding { binding: s.binding, count: s.count, address_modes: modes }]
+    } else {
+        []
+    }
+}
+
+pub fn CanonicalSampledLayout.validates(analysis: Analysis, spec: Specialization) -> bool {
+    let has_uint = for b in spec.images {
+        if b.kind == .Sampled && b.component == .Uint {
+            break true
+        }
+    } else {
+        false
+    }
+    let domain: CanonicalSampledDomain = if analysis.program.stage != .Compute && has_uint {
+        .FloatAndUint2D
+    } else {
+        .Float
+    }
+    let .Some(expected) = CanonicalSampledLayout.for_domain(analysis, domain) else { return false }
+    if spec.images.len() != expected.images.len() {
+        return false
+    }
+    for i in 0..spec.images.len() {
+        let a = spec.images[i]
+        let w = expected.images[i]
+        let cnt_ok = if w.kind == .Storage { a.count == w.count } else { a.count >= 1 }
+        if a.binding != w.binding || !cnt_ok || a.kind != w.kind || a.shape != w.shape
+            || a.component != w.component || a.arrayed != w.arrayed || a.multisampled != w.multisampled
+            || a.depth != w.depth || a.format != w.format || a.access != w.access
+            || a.instructions != w.instructions || a.texel_swizzle != w.texel_swizzle
+        {
+            return false
+        }
+    }
+    if expected.sampler is .Some(es) {
+        spec.samplers.len() == 1
+            && spec.samplers[0].binding == es.binding
+            && spec.samplers[0].runtime_array(true)
+    } else {
+        spec.samplers.is_empty()
+    }
+}

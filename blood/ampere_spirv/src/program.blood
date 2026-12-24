@@ -1,0 +1,242 @@
+namespace ampere_spirv
+
+/// Decoded guest Ampere shader program.
+pub struct Guest {
+    pub stage: Stage
+    pub words: Vec<Word>
+    pub local_size: [u32; 3]
+    pub info: ProgramInfo
+    pub mesh: Option<MeshInfo>
+    pub fragment_interpolation: [u8; 32]
+}
+
+priv fn word_at(bytes: [u8], offset: u64) -> Option<u32> {
+    if offset + 4 > bytes.len() {
+        return .None
+    }
+    .Some(
+        bytes[offset].to_u32()
+            | (bytes[offset + 1].to_u32() << 8)
+            | (bytes[offset + 2].to_u32() << 16)
+            | (bytes[offset + 3].to_u32() << 24)
+    )
+}
+
+priv fn parse_compute_local_size(control: [u8]) -> [u32; 3] {
+    let size: [u32; 3] = [1, 1, 1]
+    for idx in 0..3 {
+        if word_at(control, 0x58 + idx * 4) is .Some(v) {
+            if v >= 1 && v <= 1024 {
+                size[idx] = v
+            }
+        }
+    }
+    size
+}
+
+pub fn inspect(control: [u8], code: [u8]) -> ProgramInfo fails { Error } {
+    if word_at(control, 0) != .Some(0x9876_1234) || word_at(control, 4) != .Some(0xc9) {
+        fail .Control
+    }
+    let .Some(len_u32) = word_at(control, 0x38) else { fail .Control }
+    let length = len_u32.to_u64()
+    if length > code.len() || length < 16 || length % 16 != 0 {
+        fail .Code
+    }
+    let .Some(header_word) = word_at(code, 0) else { fail .Code }
+    let low5 = header_word & 31
+    let graphics = (low5 == 1 || low5 == 2) && ((header_word >> 5) & 31) == 4
+    if control.len() <= 0x56 {
+        fail .Control
+    }
+    let native_kind = control[0x56]
+
+    let stage: Stage = .Compute
+    let header: u64 = 0
+    let local: [u32; 3] = [1, 1, 1]
+
+    if graphics {
+        if length <= 0x80 {
+            fail .Code
+        }
+        let kind = (header_word >> 10) & 15
+        stage = if native_kind == 6 {
+            .Task
+        } else if native_kind == 7 {
+            .Mesh
+        } else {
+            match kind {
+                1 => .Vertex
+                2 => .TessControl
+                3 => .TessEval
+                4 => .Geometry
+                5 => .Fragment
+                _ => fail .Code
+            }
+        }
+        header = 0x80
+        if stage == .Task || stage == .Mesh {
+            let t = if control.len() > 0x58 { (control[0x58] & 63).to_u32() } else { 1 }
+            local = [if t < 1 { 1 } else { t }, 1, 1]
+        }
+    } else {
+        stage = match native_kind {
+            5 => .Compute
+            6 => .Task
+            7 => .Mesh
+            _ => fail .Control
+        }
+        header = 0
+        local = parse_compute_local_size(control)
+    }
+
+    if length % 16 != 0 || length <= header {
+        fail .Code
+    }
+    let .Some(constants_offset) = word_at(control, 0x40) else { fail .Control }
+    let .Some(constants_end) = word_at(control, 0x44) else { fail .Control }
+    if constants_end < constants_offset || constants_end.to_u64() > code.len() {
+        fail .Code
+    }
+
+    let driver: DriverLayout = if graphics {
+        let storage_byte: u32 = match stage {
+            .Vertex => 0x110
+            .Fragment => 0x510
+            .Geometry => 0x410
+            .Task => 0x670
+            .Mesh => 0x770
+            _ => 0x310
+        }
+        DriverLayout {
+            kind: .Graphics { storage_byte }
+            roots: [0, 0, 0, 0, 0, 0, 0, 0]
+            uniform_buffers: 16
+            storage_buffers: 16
+            textures: 32
+            images: 32
+        }
+    } else {
+        if control.len() <= 0xb6 {
+            fail .Control
+        }
+        let roots: [u8; 8] = [
+            control[0xa9], control[0xaa], control[0xab], control[0xac],
+            control[0xad], control[0xae], control[0xaf], control[0xb0]
+        ]
+        DriverLayout {
+            kind: .Compute
+            roots: roots
+            uniform_buffers: control[0xb1]
+            storage_buffers: control[0xb2]
+            textures: control[0xb3]
+            images: control[0xb6]
+        }
+    }
+
+    let local_bytes: u32 = if graphics {
+        let .Some(w4) = word_at(code, 4) else { fail .Code }
+        let .Some(w8) = word_at(code, 8) else { fail .Code }
+        let .Some(w12) = word_at(code, 12) else { fail .Code }
+        let sum = (w4 & 0x00ff_ffff).to_u64() + (w8 & 0x00ff_ffff).to_u64() + (w12 & 0x00ff_ffff).to_u64()
+        if sum > 0xffff_ffff {
+            fail .Code
+        }
+        sum.to_u32()
+    } else {
+        0
+    }
+
+    let shared_bytes: u32 = if stage == .Compute {
+        let .Some(sb) = word_at(control, 0x64) else { fail .Control }
+        sb
+    } else {
+        0
+    }
+
+    let fragment_mask: u32 = if stage == .Fragment {
+        let .Some(fm) = word_at(code, 72) else { fail .Code }
+        fm
+    } else {
+        0
+    }
+    let frag_flags: u32 = if stage == .Fragment {
+        let .Some(ff) = word_at(code, 76) else { fail .Code }
+        ff
+    } else {
+        0
+    }
+
+    let output_topology: u32 = if graphics {
+        let .Some(w12) = word_at(code, 12) else { fail .Code }
+        (w12 >> 24) & 15
+    } else {
+        0
+    }
+    let max_output_vertices: u32 = if graphics {
+        let .Some(w16) = word_at(code, 16) else { fail .Code }
+        w16 & 4095
+    } else {
+        0
+    }
+    let invocations: u32 = if graphics {
+        let .Some(w8) = word_at(code, 8) else { fail .Code }
+        let inv = w8 >> 24
+        if inv < 1 { 1 } else { inv }
+    } else {
+        1
+    }
+
+    ProgramInfo {
+        stage: stage
+        local_size: local
+        local_bytes: local_bytes
+        shared_bytes: shared_bytes
+        constants_offset: constants_offset
+        constants_bytes: constants_end - constants_offset
+        driver: driver
+        fragment_mask: fragment_mask
+        fragment_depth: stage == .Fragment && (frag_flags & 2) != 0
+        fragment_sample_mask: stage == .Fragment && (frag_flags & 1) != 0
+        output_topology: output_topology
+        max_output_vertices: max_output_vertices
+        invocations: invocations
+    }
+}
+
+pub fn decode_program(control: [u8], code: [u8]) -> Guest fails { Error } {
+    let info = inspect(control, code)?
+    let .Some(len_u32) = word_at(control, 0x38) else { fail .Control }
+    let length = len_u32.to_u64()
+    let .Some(header_word) = word_at(code, 0) else { fail .Code }
+    let low5 = header_word & 31
+    let graphics = (low5 == 1 || low5 == 2) && ((header_word >> 5) & 31) == 4
+    let header: u64 = if graphics { 0x80 } else { 0 }
+    let words = Vec.with_capacity<Word>((length - header) / 16)
+    let at: u64 = header
+    while at + 16 <= length {
+        let .Some(w) = Word.parse(code[at..at + 16]) else { fail .Code }
+        words.push(w)
+        at += 16
+    }
+    if words.is_empty() {
+        fail .Code
+    }
+    let interp: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    if info.stage == .Fragment {
+        for loc in 0..32 {
+            interp[loc] = code[24 + loc]
+        }
+    }
+    Guest {
+        stage: info.stage
+        words: words
+        local_size: info.local_size
+        info: info
+        mesh: .None
+        fragment_interpolation: interp
+    }
+}

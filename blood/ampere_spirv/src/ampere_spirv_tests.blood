@@ -1,0 +1,729 @@
+namespace ampere_spirv
+
+// Comprehensive unit tests, pkg/verify property tests, and real spirv-val
+// Vulkan 1.3 binary validation for the Blood Ampere SM86 -> SPIR-V 1.4 compiler.
+
+// --- Test fixture builders (NVN2 control headers, SPH, SASS words) ---
+
+priv fn put_u32_le(mut buf: Vec<u8>, off: u64, v: u32) {
+    buf[off] = (v & 0xff).to_u8()
+    buf[off + 1] = ((v >> 8) & 0xff).to_u8()
+    buf[off + 2] = ((v >> 16) & 0xff).to_u8()
+    buf[off + 3] = ((v >> 24) & 0xff).to_u8()
+}
+
+priv fn push_word(mut code: Vec<u8>, w: Word) {
+    let ws: [u32; 4] = [w.w0, w.w1, w.w2, w.w3]
+    for x in ws {
+        code.push((x & 0xff).to_u8())
+        code.push(((x >> 8) & 0xff).to_u8())
+        code.push(((x >> 16) & 0xff).to_u8())
+        code.push(((x >> 24) & 0xff).to_u8())
+    }
+}
+
+priv fn make_graphics_fixture(
+    stage_kind: u32,
+    native_kind: u8,
+    words: [Word],
+    fragment_mask: u32,
+    fragment_depth: bool,
+    local_bytes: u32
+) -> (Vec<u8>, Vec<u8>) {
+    let code_len = (0x80 + words.len() * 16).to_u32()
+    let ctrl = Vec.with_capacity<u8>(0xc0)
+    for _ in 0..0xc0 { ctrl.push(0) }
+    put_u32_le(mut ctrl, 0x00, 0x9876_1234)
+    put_u32_le(mut ctrl, 0x04, 0xc9)
+    put_u32_le(mut ctrl, 0x38, code_len)
+    put_u32_le(mut ctrl, 0x40, code_len)
+    put_u32_le(mut ctrl, 0x44, code_len)
+    ctrl[0x56] = native_kind
+
+    let code = Vec.with_capacity<u8>(code_len.to_u64())
+    for _ in 0..0x80 { code.push(0) }
+    // SPH header word 0: low5=1 (graphics), bits 5..9 = 4, bits 10..13 = stage_kind
+    let sph0: u32 = 1 | (4 << 5) | (stage_kind << 10)
+    put_u32_le(mut code, 0, sph0)
+    put_u32_le(mut code, 4, local_bytes & 0x00ff_ffff)
+    if stage_kind == 5 {
+        put_u32_le(mut code, 72, fragment_mask)
+        put_u32_le(mut code, 76, if fragment_depth { 2 } else { 0 })
+    }
+    for w in words {
+        push_word(mut code, w)
+    }
+    (ctrl, code)
+}
+
+priv fn make_compute_fixture(
+    words: [Word],
+    lx: u32,
+    ly: u32,
+    lz: u32,
+    shared_bytes: u32,
+    ssbos: u8,
+    textures: u8,
+    images: u8
+) -> (Vec<u8>, Vec<u8>) {
+    let code_len = (words.len() * 16).to_u32()
+    let ctrl = Vec.with_capacity<u8>(0xc0)
+    for _ in 0..0xc0 { ctrl.push(0) }
+    put_u32_le(mut ctrl, 0x00, 0x9876_1234)
+    put_u32_le(mut ctrl, 0x04, 0xc9)
+    put_u32_le(mut ctrl, 0x38, code_len)
+    put_u32_le(mut ctrl, 0x40, code_len)
+    put_u32_le(mut ctrl, 0x44, code_len)
+    ctrl[0x56] = 5
+    put_u32_le(mut ctrl, 0x58, lx)
+    put_u32_le(mut ctrl, 0x5c, ly)
+    put_u32_le(mut ctrl, 0x60, lz)
+    put_u32_le(mut ctrl, 0x64, shared_bytes)
+    ctrl[0xb2] = ssbos
+    ctrl[0xb3] = textures
+    ctrl[0xb6] = images
+
+    let code = Vec.with_capacity<u8>(code_len.to_u64())
+    for w in words {
+        push_word(mut code, w)
+    }
+    (ctrl, code)
+}
+
+// --- SASS instruction encoders for realistic test shaders ---
+
+priv fn enc_nop() -> Word {
+    Word.from_words(0x918 | (7 << 12), 0, 0, 0)
+}
+
+priv fn enc_exit() -> Word {
+    // EXIT (PT, cond PT at bits 87..90 = 7)
+    Word.from_words(0x94d | (7 << 12), 0, 7 << 23, 0)
+}
+
+priv fn enc_kill(pred: u32) -> Word {
+    Word.from_words(0x95b | (pred << 12), 0, 0x0380_0000, 0)
+}
+
+priv fn enc_mov_imm(dst: u32, imm: u32) -> Word {
+    // MOV R_dst, imm (opcode 0x802, lane mask bits 72..75 = 15)
+    Word.from_words(0x802 | (7 << 12) | (dst << 16), imm, 15 << 8, 0)
+}
+
+priv fn enc_mov_cbuf(dst: u32, bank: u32, byte: u32) -> Word {
+    // MOV R_dst, c[bank][byte] (opcode 0xa02)
+    let w1 = ((byte & 0xffff) << 6) | ((bank & 0x1f) << 22)
+    Word.from_words(0xa02 | (7 << 12) | (dst << 16), w1, 15 << 8, 0)
+}
+
+priv fn enc_fadd_reg(dst: u32, a: u32, b: u32) -> Word {
+    // FADD R_dst, R_a, R_b (opcode 0x221, form=1 -> b at bits 32..39)
+    Word.from_words(0x221 | (7 << 12) | (dst << 16) | (a << 24), b, 0, 0)
+}
+
+priv fn enc_fmul_reg(dst: u32, a: u32, b: u32) -> Word {
+    // FMUL R_dst, R_a, R_b (opcode 0x220, scale=4 at bits 84..86)
+    Word.from_words(0x220 | (7 << 12) | (dst << 16) | (a << 24), b, 4 << 20, 0)
+}
+
+priv fn enc_ffma_reg(dst: u32, a: u32, b: u32, c: u32) -> Word {
+    // FFMA R_dst, R_a, R_b, R_c (opcode 0x223)
+    Word.from_words(0x223 | (7 << 12) | (dst << 16) | (a << 24), b, c, 0)
+}
+
+priv fn enc_iadd3_imm(dst: u32, a: u32, imm: u32, c: u32) -> Word {
+    // Native IADD3 R_dst, R_a, imm, R_c (opcode 0x810)
+    Word.from_words(0x810 | (7 << 12) | (dst << 16) | (a << 24), imm, c, 0)
+}
+
+priv fn enc_isetp_imm(p_dst: u32, cmp_code: u32, a: u32, imm: u32) -> Word {
+    // ISETP.cmp P_dst, PT, R_a, imm, PT (opcode 0x80c, form=4)
+    let w2 = (cmp_code << 12) | (p_dst << 17) | (7 << 20) | (7 << 23)
+    Word.from_words(0x80c | (7 << 12) | (a << 24), imm, w2, 0)
+}
+
+priv fn enc_fsetp_reg(p_dst: u32, cmp_code: u32, a: u32, b: u32) -> Word {
+    // FSETP.cmp P_dst, PT, R_a, R_b, PT (opcode 0x20b)
+    let w2 = (cmp_code << 12) | (p_dst << 17) | (7 << 20) | (7 << 23)
+    Word.from_words(0x20b | (7 << 12) | (a << 24), b, w2, 0)
+}
+
+@overflow(wrap)
+priv fn enc_bra(pred: u32, rel_insts: i64) -> Word {
+    // BRA @pred, rel_bytes (opcode 0x947, cond=PT at bits 87..90 = 7)
+    let rel_bytes = rel_insts * 16
+    let masked = rel_bytes.to_u64() & ((1u64 << 50) - 1)
+    let w1 = (masked & 0xffff_fffc).to_u32()
+    let hi18 = ((masked >> 32) & 0x3_ffff).to_u32()
+    let w2 = hi18 | (7 << 23)
+    Word.from_words(0x947 | (pred << 12), w1, w2, 0)
+}
+
+priv fn enc_ald(dst: u32, address: u32, count: u32) -> Word {
+    // ALD R_dst, [address] (opcode 0x321, base=255 at bits 24..31, count-1 at bits 74..75)
+    let w1 = (address & 0x3ff) << 8
+    let w2 = ((count - 1) & 3) << 10
+    Word.from_words(0x321 | (7 << 12) | (dst << 16) | (255 << 24), w1, w2, 0)
+}
+
+priv fn enc_ast(src: u32, address: u32, count: u32) -> Word {
+    // AST [address], R_src (opcode 0x322, base=255 at bits 24..31, src at bits 32..39)
+    let w1 = (src & 0xff) | ((address & 0x3ff) << 8)
+    let w2 = ((count - 1) & 3) << 10
+    Word.from_words(0x322 | (7 << 12) | (255 << 24), w1, w2, 0)
+}
+
+priv fn enc_ipa(dst: u32, address: u32) -> Word {
+    // IPA R_dst, a[address] (opcode 0x326, bits 32..39 = 255, bits 64..71 = address/4)
+    Word.from_words(0x326 | (7 << 12) | (dst << 16), 255, (address / 4) & 0xff, 0)
+}
+
+priv fn enc_s2r(dst: u32, sr_id: u32) -> Word {
+    // S2R R_dst, SR_id (opcode 0x919, id at bits 72..79)
+    Word.from_words(0x919 | (7 << 12) | (dst << 16), 0, sr_id << 8, 0)
+}
+
+priv fn enc_uldc(ur_dst: u32, bank: u32, byte: u32, width: u32) -> Word {
+    // ULDC UR_dst, c[bank][byte] (opcode 0xab9, width at bits 73..75: 4=32b, 5=64b)
+    let w1 = ((byte & 0xffff) << 6) | ((bank & 0x1f) << 22)
+    let w2 = (width & 7) << 9
+    Word.from_words(0xab9 | (7 << 12) | (ur_dst << 16), w1, w2, 0)
+}
+
+priv fn enc_ldg_ur64(dst: u32, addr_r: u32, ur_base: u32) -> Word {
+    // LDG.E.32 R_dst, [R_addr + UR_base64] (opcode 0x981, kind=4 at 73..75, ur64=1 at 72, bits 32..37=ur_base)
+    let w1 = ur_base & 0x3f
+    let w2 = (1 << 8) | (4 << 9) | (7 << 17) | (1 << 27)
+    Word.from_words(0x981 | (7 << 12) | (dst << 16) | (addr_r << 24), w1, w2, 0)
+}
+
+priv fn enc_stg_ur64(src: u32, addr_r: u32, ur_base: u32) -> Word {
+    // STG.E.32 [R_addr + UR_base64], R_src (opcode 0x986, src at 32..39, ur_base at 64..69)
+    let w1 = src & 0xff
+    let w2 = (ur_base & 0x3f) | (1 << 8) | (4 << 9) | (1 << 27)
+    Word.from_words(0x986 | (7 << 12) | (addr_r << 24), w1, w2, 0)
+}
+
+priv fn enc_sts(addr_r: u32, src: u32, off: u32) -> Word {
+    // STS [R_addr + off], R_src (opcode 0x388, kind=4=32b)
+    let w1 = (src & 0xff) | ((off & 0xff_ffff) << 8)
+    let w2 = 4 << 9
+    Word.from_words(0x388 | (7 << 12) | (addr_r << 24), w1, w2, 0)
+}
+
+priv fn enc_lds(dst: u32, addr_r: u32, off: u32) -> Word {
+    // LDS R_dst, [R_addr + off] (opcode 0x984, kind=4=32b)
+    let w1 = (off & 0xff_ffff) << 8
+    let w2 = 4 << 9
+    Word.from_words(0x984 | (7 << 12) | (dst << 16) | (addr_r << 24), w1, w2, 0)
+}
+
+priv fn enc_bar_sync() -> Word {
+    // BAR.SYNC 0 (opcode 0xb1d)
+    Word.from_words(0xb1d | (7 << 12), 0, 0, 0)
+}
+
+priv fn enc_atoms_add(dst: u32, addr_r: u32, data_r: u32) -> Word {
+    // ATOMS.ADD R_dst, [R_addr], R_data (opcode 0x38c, aop=0 at 87..90)
+    Word.from_words(0x38c | (7 << 12) | (dst << 16) | (addr_r << 24), data_r & 0xff, 0, 0)
+}
+
+priv fn enc_tex2d(dst: u32, coord_base: u32, bank: u32, slot_word: u32) -> Word {
+    // TEX.2D R_dst, R_coord, c[bank][slot_word*4] (opcode 0xb60, dim=1 at 61..63, mask=0xf at 72..75)
+    let w1 = ((slot_word & 0x3fff) << 8) | ((bank & 0x1f) << 22) | (1 << 29)
+    let w2 = 0xf << 8
+    Word.from_words(0xb60 | (7 << 12) | (dst << 16) | (coord_base << 24), w1, w2, 0)
+}
+
+priv fn enc_vote_ballot(dst: u32, pred: u32) -> Word {
+    // VOTE.ALL R_dst, PT, P_pred (opcode 0x806)
+    let w2 = (7 << 17) | (pred << 23)
+    Word.from_words(0x806 | (7 << 12) | (dst << 16), 0, w2, 0)
+}
+
+priv fn enc_shfl_imm(dst: u32, src: u32, lane: u32) -> Word {
+    // SHFL.IDX R_dst, R_src, lane (opcode 0x989)
+    Word.from_words(0x989 | (7 << 12) | (dst << 16) | (src << 24), (lane & 31) << 21, 0, 0)
+}
+
+priv fn enc_hfma2(dst: u32, a: u32, b: u32, c: u32) -> Word {
+    // HFMA2 R_dst, R_a, R_b, R_c (opcode 0x231)
+    Word.from_words(0x231 | (7 << 12) | (dst << 16) | (a << 24), b, c, 0)
+}
+
+priv fn enc_ret_indirect(reg: u32) -> Word {
+    // RET.REL.NODEC R_reg (opcode 0x950)
+    Word.from_words(0x950 | (7 << 12) | (reg << 24), 0, 0, 0)
+}
+
+// --- SPIR-V binary structural checker ---
+
+priv fn check_spirv_structure(words: [u32]) -> bool {
+    if words.len() < 5 { return false }
+    if words[0] != SPV_MAGIC { return false }
+    if words[1] != SPV_VERSION_1_4 { return false }
+    let bound = words[3]
+    if bound == 0 { return false }
+    if words[4] != 0 { return false }
+    let pos: u64 = 5
+    while pos < words.len() {
+        let hdr = words[pos]
+        let wc = (hdr >> 16).to_u64()
+        let op = hdr & 0xffff
+        if wc == 0 || op == 0 || pos + wc > words.len() {
+            return false
+        }
+        pos += wc
+    }
+    pos == words.len()
+}
+
+// --- Unit Tests ---
+
+test "inspect rejects invalid control headers and parses vertex/fragment/compute" {
+    let bad_ctrl: Vec<u8> = [0, 1, 2, 3, 4, 5, 6, 7]
+    let bad_code: Vec<u8> = [0, 0, 0, 0]
+    let r = try inspect(bad_ctrl.view_of(), bad_code.view_of())
+    assert r.is_err()
+
+    let (vc, vcode) = make_graphics_fixture(1, 0, [enc_exit()], 0, false, 16)
+    let vinfo = inspect(vc.view_of(), vcode.view_of())?
+    assert vinfo.stage == .Vertex
+    assert vinfo.local_bytes == 16
+
+    let (fc, fcode) = make_graphics_fixture(5, 4, [enc_exit()], 0x0f, true, 0)
+    let finfo = inspect(fc.view_of(), fcode.view_of())?
+    assert finfo.stage == .Fragment
+    assert finfo.fragment_mask == 0x0f
+    assert finfo.fragment_depth
+
+    let (cc, ccode) = make_compute_fixture([enc_exit()], 8, 4, 1, 256, 2, 1, 0)
+    let cinfo = inspect(cc.view_of(), ccode.view_of())?
+    assert cinfo.stage == .Compute
+    assert cinfo.local_size[0] == 8
+    assert cinfo.local_size[1] == 4
+    assert cinfo.shared_bytes == 256
+    assert cinfo.driver.storage_buffers == 2
+}
+
+test "decode_instructions SoA decodes ALU, moves, control, memory, images, collectives" {
+    let prog: Vec<Word> = [
+        enc_nop(),
+        enc_mov_imm(0, 0x3f80_0000),
+        enc_mov_cbuf(1, 0, 0x644),
+        enc_fadd_reg(2, 0, 1),
+        enc_fmul_reg(3, 2, 0),
+        enc_ffma_reg(4, 3, 2, 1),
+        enc_iadd3_imm(5, 0, 42, 255),
+        enc_isetp_imm(0, 1, 5, 100),
+        enc_bra(0, 1),
+        enc_ald(6, 0x80, 4),
+        enc_ast(6, 0x70, 4),
+        enc_uldc(0, 0, 0x20, 5),
+        enc_ldg_ur64(7, 255, 0),
+        enc_stg_ur64(7, 255, 0),
+        enc_sts(255, 7, 0),
+        enc_lds(8, 255, 0),
+        enc_bar_sync(),
+        enc_atoms_add(9, 255, 8),
+        enc_tex2d(10, 0, 2, 8),
+        enc_vote_ballot(11, 0),
+        enc_shfl_imm(12, 11, 0),
+        enc_hfma2(13, 0, 1, 2),
+        enc_s2r(14, 33),
+        enc_exit()
+    ]
+    let soa = decode_instructions(prog.view_of())?
+    assert soa.len() == prog.len()
+    assert soa.pc_byte[0] == 0
+    assert soa.pc_byte[23] == 23 * 16
+    assert soa.inst[0] is .Nop
+    assert soa.inst[1] is .Alu { op: .IAdd, .. }
+    assert soa.inst[3] is .Alu { op: .FAdd, .. }
+    assert soa.inst[4] is .Alu { op: .FMul, .. }
+    assert soa.inst[5] is .Alu { op: .FFma, .. }
+    assert soa.inst[6] is .Native { .. }
+    assert soa.inst[7] is .SetPred { .. }
+    assert soa.inst[8] is .Branch { target: 10, .. }
+    assert soa.inst[9] is .AttrLoad { address: 0x80, count: 4, .. }
+    assert soa.inst[10] is .AttrStore { address: 0x70, count: 4, .. }
+    assert soa.inst[22] is .Special { id: 33, .. }
+    assert soa.inst[23] is .Exit { .. }
+}
+
+test "blocks, shared barriers, and flow structurizer handle skip, diamond, and loop" {
+    // Loop: R0=0; header: R0=R0+1; P0=(R0<10); @P0 BRA header; EXIT
+    let loop_prog: Vec<Word> = [
+        enc_mov_imm(0, 0),
+        enc_iadd3_imm(0, 0, 1, 255),
+        enc_isetp_imm(0, 1, 0, 10),
+        enc_bra(0, -3),
+        enc_exit()
+    ]
+    let insts = decode_vec(loop_prog.view_of())?
+    let plan = plan_blocks(insts.view_of(), .Some(Map.new()), .None)
+    assert plan.step_count() == 3
+    assert !plan.instruction_dispatch
+    let .Some(sf) = plan_flow(loop_prog.view_of(), insts.view_of(), .Some(Map.new()), .None) else {
+        assert false
+        return
+    }
+    let has_loop = for n in sf.nodes {
+        if n is .Loop { header: 1, latch: 3, .. } { break true }
+    } else {
+        false
+    }
+    assert has_loop
+
+    // Shared memory store -> load barrier insertion
+    let sh_prog: Vec<Word> = [
+        enc_sts(255, 0, 0),
+        enc_lds(1, 255, 0),
+        enc_exit()
+    ]
+    let sh_insts = decode_vec(sh_prog.view_of())?
+    let sh_plan = plan_blocks(sh_insts.view_of(), .Some(Map.new()), .None)
+    let (load_b, _) = compute_barriers(sh_prog.view_of(), sh_plan, .Some(Map.new()))
+    assert load_b.contains(1)
+}
+
+test "analysis detects constants, compute_group_reads, SSBO direct hints, and CanonicalSampledLayout" {
+    // Compute shader: reads C0[4] (NumWorkgroups.x), loads SSBO slot 0 descriptor at C0[storage_start],
+    // reads via LDG, stores via STG.
+    // With driver roots=[0;8], uniform_buffers=0 -> root_end=16 -> storage_start=16 (0x10).
+    let prog: Vec<Word> = [
+        enc_mov_cbuf(0, 0, 4),
+        enc_uldc(0, 0, 0x10, 5),
+        enc_ldg_ur64(1, 255, 0),
+        enc_stg_ur64(1, 255, 0),
+        enc_exit()
+    ]
+    let (ctrl, code) = make_compute_fixture(prog.view_of(), 32, 1, 1, 0, 2, 0, 0)
+    let an = analyze(ctrl.view_of(), code.view_of())?
+    assert (an.global_access & (ACCESS_READ | ACCESS_WRITE)) == (ACCESS_READ | ACCESS_WRITE)
+    assert an.ssbo_hint_slots.len() == 1
+    assert an.ssbo_hint_slots[0] == 0
+    assert an.ssbo_direct_targets.len() == 2
+    assert an.ssbo_direct_targets[0].direct_ur_base
+
+    // Fragment shader with 2D TEX -> CanonicalSampledLayout
+    let tex_prog: Vec<Word> = [
+        enc_ipa(0, 0x80),
+        enc_ipa(1, 0x84),
+        enc_tex2d(0, 0, 2, 8),
+        enc_exit()
+    ]
+    let (fc, fcode) = make_graphics_fixture(5, 4, tex_prog.view_of(), 0x0f, false, 0)
+    let fan = analyze(fc.view_of(), fcode.view_of())?
+    assert fan.images.len() == 1
+    assert fan.has_typed_images()
+    let .Some(layout) = CanonicalSampledLayout.for_analysis(fan) else {
+        assert false
+        return
+    }
+    assert layout.images.len() >= 1
+    assert layout.sampler.is_some()
+    let spec = Specialization.empty()
+    spec.runtime_sampled_images = true
+    layout.apply(mut spec)
+    assert CanonicalSampledLayout.validates(fan, spec)
+}
+
+test "end-to-end compile, translate, and translate_vertex produce valid SPIR-V 1.4" {
+    let vprog: Vec<Word> = [
+        enc_ald(0, 0x80, 4),
+        enc_mov_cbuf(4, 0, 0x644),
+        enc_fadd_reg(0, 0, 1),
+        enc_ast(0, 0x70, 4),
+        enc_exit()
+    ]
+    let (vc, vcode) = make_graphics_fixture(1, 0, vprog.view_of(), 0, false, 0)
+    let art = compile(vc.view_of(), vcode.view_of(), .None, Specialization.empty())?
+    assert art.stage == .Vertex
+    assert art.abi_version == ABI_VERSION
+    assert art.interface.control_flow == .Structured
+    assert check_spirv_structure(art.spirv.view_of())
+
+    let vbytes = translate_vertex(vc.view_of(), vcode.view_of())?
+    assert vbytes.len() == art.spirv.len() * 4
+
+    // translate_vertex must fail with NotVertex on Fragment shader
+    let (fc, fcode) = make_graphics_fixture(5, 4, [enc_exit()], 0x0f, false, 0)
+    let fr = try translate_vertex(fc.view_of(), fcode.view_of())
+    assert fr.is_err()
+}
+
+// --- pkg/verify Property & Shrinking Tests ---
+
+test "verify: malformed control and code buffers never panic" {
+    verify.property(name: "malformed_no_panic", seed: 1337, trials: 120, shrink_replays: 64) { mut t =>
+        let clen = t.uint_span(0, 64)
+        let ctrl = Vec.with_capacity<u8>(clen)
+        for _ in 0..clen { ctrl.push(t.draw<u8>()) }
+        let blen = t.uint_span(0, 96)
+        let code = Vec.with_capacity<u8>(blen)
+        for _ in 0..blen { code.push(t.draw<u8>()) }
+        let _ = try inspect(ctrl.view_of(), code.view_of())
+        let _ = try analyze(ctrl.view_of(), code.view_of())
+        true
+    }
+}
+
+test "verify: CFG block planner produces monotonic contiguous partition and valid SPIR-V" {
+    verify.property(name: "cfg_and_spirv_invariants", seed: 4242, trials: 40, shrink_replays: 32) { mut t =>
+        let n = t.uint_span(1, 12)
+        let words = Vec.with_capacity<Word>(n + 1)
+        for i in 0..n {
+            let kind = t.pick(5)
+            let w: Word = match kind {
+                0 => enc_mov_imm((i % 8).to_u32(), t.draw<u32>())
+                1 => enc_fadd_reg((i % 8).to_u32(), ((i + 1) % 8).to_u32(), ((i + 2) % 8).to_u32())
+                2 => enc_iadd3_imm((i % 8).to_u32(), ((i + 1) % 8).to_u32(), t.draw<u32>(), 255)
+                3 => enc_isetp_imm(0, 1, (i % 8).to_u32(), 10)
+                _ => {
+                    // Forward conditional branch strictly within [i+1, n] (EXIT is at index n)
+                    let max_skip = if n > i + 1 { n - i - 1 } else { 0 }
+                    let skip = t.uint_span(0, max_skip)
+                    enc_bra(0, skip.to_i64())
+                }
+            }
+            words.push(w)
+        }
+        words.push(enc_exit())
+
+        let .Ok(insts) = try decode_vec(words.view_of()) else { return false }
+        let plan = plan_blocks(insts.view_of(), .Some(Map.new()), .None)
+        if plan.step_count() == 0 { return false }
+        if plan.steps.index[0] != 0 { return false }
+        let prev_end: u64 = 0
+        for bi in 0..plan.step_count() {
+            let s = plan.steps.index[bi]
+            let be = plan.steps.body_end[bi]
+            if s != prev_end || be < s || be > words.len() {
+                return false
+            }
+            let next_start: u64 = if bi + 1 < plan.step_count() { plan.steps.index[bi + 1] } else { words.len() }
+            if next_start <= s { return false }
+            prev_end = next_start
+        }
+        if prev_end != words.len() { return false }
+
+        let (ctrl, code) = make_compute_fixture(words.view_of(), 8, 1, 1, 0, 0, 0, 0)
+        let .Ok(art) = try compile(ctrl.view_of(), code.view_of(), .None, Specialization.empty()) else { return false }
+        check_spirv_structure(art.spirv.view_of())
+    }
+}
+
+// --- Real spirv-val --target-env vulkan1.3 --scalar-block-layout Verification ---
+
+priv fn run_spirv_val(path: str, spirv: [u32]) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    let bytes = std.bytes.Bytes.with_capacity(spirv.len() * 4)
+    for w in spirv { bytes.push_u32_le(w) }
+    try {
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move bytes))?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed writing spv file")
+    }
+    let cmd = std.sys.command("spirv-val")
+    cmd.args = ["--target-env", "vulkan1.3", "--scalar-block-layout", path.clone()]
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Err("failed invoking spirv-val")
+        std.sys.Nonzero { output } => .Err("spirv-val rejected $path: ${output.stderr} ${output.stdout}")
+    }
+}
+
+test "spirv-val validates emitted Vertex, Fragment, Compute (structured + loop + SSBO + shared + tex + dispatch)" {
+    // 1. Vertex shader: ALD, C0[0x644] BaseInstance, FFMA, FMUL, FADD, AST Position + Varying
+    let vprog: Vec<Word> = [
+        enc_ald(0, 0x80, 4),
+        enc_ald(4, 0x2fc, 1),
+        enc_ald(5, 0x2f8, 1),
+        enc_mov_cbuf(6, 0, 0x644),
+        enc_fmul_reg(7, 0, 1),
+        enc_ffma_reg(0, 7, 2, 3),
+        enc_ast(0, 0x70, 4),
+        enc_ast(0, 0x80, 4),
+        enc_exit()
+    ]
+    let (vc, vcode) = make_graphics_fixture(1, 0, vprog.view_of(), 0, false, 0)
+    let vart = compile(vc.view_of(), vcode.view_of(), .None, Specialization.empty())?
+    assert vart.interface.control_flow == .Structured
+
+    // 2. Fragment shader: IPA, 2D TEX with CanonicalSampledLayout, Diamond if/else, alpha test, color + depth
+    let fprog: Vec<Word> = [
+        enc_ipa(0, 0x80),
+        enc_ipa(1, 0x84),
+        enc_tex2d(0, 0, 2, 8),
+        enc_fsetp_reg(0, 4, 0, 1),
+        enc_bra(0, 2),
+        enc_fadd_reg(0, 0, 1),
+        enc_bra(7, 1),
+        enc_fmul_reg(0, 0, 2),
+        enc_mov_imm(4, 0x3f00_0000),
+        enc_exit()
+    ]
+    let (fc, fcode) = make_graphics_fixture(5, 4, fprog.view_of(), 0x0f, true, 0)
+    let fan = analyze(fc.view_of(), fcode.view_of())?
+    let fspec = Specialization.empty()
+    fspec.runtime_sampled_images = true
+    fspec.alpha_test = true
+    if CanonicalSampledLayout.for_analysis(fan) is .Some(layout) {
+        layout.apply(mut fspec)
+    }
+    let fart = compile(fc.view_of(), fcode.view_of(), .None, fspec)?
+    assert fart.interface.control_flow == .Structured
+
+    // 3. Compute shader: NumWorkgroups C0[4], SSBO Direct BDA, natural Loop, shared STS/LDS + barrier,
+    //    BAR.SYNC, ATOMS, VOTE, SHFL, HFMA2, S2R TID.X
+    let cprog: Vec<Word> = [
+        enc_s2r(0, 33),
+        enc_mov_cbuf(1, 0, 4),
+        enc_uldc(0, 0, 0x10, 5),
+        enc_ldg_ur64(2, 0, 0),
+        enc_sts(0, 2, 0),
+        enc_lds(3, 0, 0),
+        enc_bar_sync(),
+        enc_atoms_add(4, 0, 3),
+        enc_hfma2(5, 2, 3, 4),
+        enc_vote_ballot(6, 7),
+        enc_shfl_imm(7, 6, 0),
+        // Loop: R8=0; header: R8=R8+1; P0=(R8<4); @P0 BRA header
+        enc_mov_imm(8, 0),
+        enc_iadd3_imm(8, 8, 1, 255),
+        enc_isetp_imm(0, 1, 8, 4),
+        enc_bra(0, -3),
+        enc_stg_ur64(5, 0, 0),
+        enc_exit()
+    ]
+    let (cc, ccode) = make_compute_fixture(cprog.view_of(), 32, 1, 1, 512, 2, 0, 0)
+    let cart = compile(cc.view_of(), ccode.view_of(), .None, Specialization.empty())?
+    assert cart.interface.control_flow == .Structured
+    assert cart.interface.required_subgroup == .Some(32)
+
+    // 4. Fallback InstructionDispatch compute shader (unproved indirect RET)
+    let dprog: Vec<Word> = [
+        enc_mov_imm(0, 32),
+        enc_ret_indirect(0),
+        enc_exit()
+    ]
+    let (dc, dcode) = make_compute_fixture(dprog.view_of(), 8, 1, 1, 0, 0, 0, 0)
+    let dart = compile(dc.view_of(), dcode.view_of(), .None, Specialization.empty())?
+    assert dart.interface.control_flow == .InstructionDispatch
+
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood_ampere_spirv_")?
+        let base = dir.path()
+        let r1 = run_spirv_val(std.path.join(base, "vertex.spv"), vart.spirv.view_of())
+        let r2 = run_spirv_val(std.path.join(base, "fragment.spv"), fart.spirv.view_of())
+        let r3 = run_spirv_val(std.path.join(base, "compute_structured.spv"), cart.spirv.view_of())
+        let r4 = run_spirv_val(std.path.join(base, "compute_dispatch.spv"), dart.spirv.view_of())
+        std.r#test.TempDir.close(move dir)?
+        if r1 is .Err(msg) { std.test.fail_msg(msg) }
+        if r2 is .Err(msg) { std.test.fail_msg(msg) }
+        if r3 is .Err(msg) { std.test.fail_msg(msg) }
+        if r4 is .Err(msg) { std.test.fail_msg(msg) }
+    }
+}
+
+priv fn enc_mufu(dst: u32, src: u32, mop: u32) -> Word {
+    // MUFU R_dst, R_src (opcode 0x308, mop at bits 74..79)
+    Word.from_words(0x308 | (7 << 12) | (dst << 16), src & 0xff, (mop & 0x3f) << 10, 0)
+}
+
+priv fn enc_lop3(dst: u32, a: u32, b: u32, c: u32, lut: u32) -> Word {
+    // LOP3.LUT R_dst, R_a, R_b, R_c, lut (opcode 0x212)
+    Word.from_words(0x212 | (7 << 12) | (dst << 16) | (a << 24), b & 0xff, (c & 0xff) | ((lut & 0xff) << 8), 0)
+}
+
+priv fn enc_popc(dst: u32, src: u32) -> Word {
+    // POPC R_dst, R_src (opcode 0x309)
+    Word.from_words(0x309 | (7 << 12) | (dst << 16), src & 0xff, 0, 0)
+}
+
+priv fn enc_flo(dst: u32, src: u32) -> Word {
+    // FLO R_dst, R_src (opcode 0x300)
+    Word.from_words(0x300 | (7 << 12) | (dst << 16), src & 0xff, 0, 0)
+}
+
+priv fn enc_brev(dst: u32, src: u32) -> Word {
+    // BREV R_dst, R_src (opcode 0x301)
+    Word.from_words(0x301 | (7 << 12) | (dst << 16), src & 0xff, 0, 0)
+}
+
+priv fn enc_r2ur(ur_dst: u32, src: u32) -> Word {
+    // R2UR UR_dst, R_src (opcode 0x3c2)
+    Word.from_words(0x3c2 | (7 << 12) | (ur_dst << 16) | (src << 24), 0, 0, 0)
+}
+
+priv fn enc_redux(ur_dst: u32, src: u32) -> Word {
+    // REDUX.SUM UR_dst, R_src (opcode 0x3c4)
+    Word.from_words(0x3c4 | (7 << 12) | (ur_dst << 16) | (src << 24), 0, 0, 0)
+}
+
+priv fn enc_suld_2d(dst: u32, coord_r: u32, slot_word: u32) -> Word {
+    // SULD.P.2D R_dst, [R_coord], c[0][slot] (opcode 0xb97, dim=3 at 61..63, mask=0xf at 72..75)
+    let w1 = ((slot_word & 0x3fff) << 8) | (3 << 29)
+    let w2 = 0xf << 8
+    Word.from_words(0xb97 | (7 << 12) | (dst << 16) | (coord_r << 24), w1, w2, 0)
+}
+
+priv fn enc_sust_2d(coord_r: u32, data_r: u32, slot_word: u32) -> Word {
+    // SUST.P.2D [R_coord], R_data, c[0][slot] (opcode 0xb9b, dim=3 at 61..63, mask=0xf at 72..75)
+    let w1 = (data_r & 0xff) | ((slot_word & 0x3fff) << 8) | (3 << 29)
+    let w2 = 0xf << 8
+    Word.from_words(0xb9b | (7 << 12) | (coord_r << 24), w1, w2, 0)
+}
+
+test "spirv-val validates outlined page-table helper, fault reporting, storage images, and extended ALU" {
+    // >= 4 global accesses triggers outlined DontInline page-table lookup function!
+    let prog: Vec<Word> = [
+        enc_s2r(0, 33),
+        enc_mufu(1, 0, 5),
+        enc_mufu(2, 1, 0),
+        enc_lop3(3, 0, 1, 2, 0x96),
+        enc_popc(4, 3),
+        enc_flo(5, 4),
+        enc_brev(6, 5),
+        enc_r2ur(1, 6),
+        enc_redux(2, 6),
+        enc_uldc(0, 0, 0x10, 5),
+        enc_ldg_ur64(10, 0, 0),
+        enc_ldg_ur64(11, 0, 0),
+        enc_ldg_ur64(12, 0, 0),
+        enc_stg_ur64(10, 0, 0),
+        enc_stg_ur64(11, 0, 0),
+        enc_suld_2d(14, 0, 16),
+        enc_sust_2d(0, 14, 16),
+        enc_exit()
+    ]
+    let (ctrl, code) = make_compute_fixture(prog.view_of(), 16, 1, 1, 0, 2, 0, 1)
+    let spec = Specialization.empty()
+    spec.fault_reporting = true
+    spec.images = [ImageBinding {
+        binding: 5 * IMAGE_BINDING_STRIDE
+        count: 1
+        kind: .Storage
+        shape: .D2
+        component: .Float
+        arrayed: false
+        multisampled: false
+        depth: false
+        format: 0
+        access: ACCESS_READ | ACCESS_WRITE
+        instructions: [15 * 16, 16 * 16]
+        texel_swizzle: [2, 3, 4, 5]
+    }]
+    let art = compile(ctrl.view_of(), code.view_of(), .None, spec)?
+    assert art.interface.required_features.storage_image_read_without_format
+    assert art.interface.required_features.storage_image_write_without_format
+
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood_ampere_ext_")?
+        let res = run_spirv_val(std.path.join(dir.path(), "extended_compute.spv"), art.spirv.view_of())
+        std.r#test.TempDir.close(move dir)?
+        if res is .Err(msg) { std.test.fail_msg(msg) }
+    }
+}

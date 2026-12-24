@@ -1,0 +1,969 @@
+namespace ampere_spirv
+
+// Ampere SM86 native instruction decoder matching ampere-spirv/src/decode/*.rs.
+
+pub fn decode_instructions(words: [Word]) -> DecodedRow.SoA fails { Error } {
+    let out = DecodedRow.SoA.with_capacity(words.len())
+    for i in 0..words.len() {
+        let w = words[i]
+        let inst = decode_one(i, w, words.len())?
+        out.push(DecodedRow {
+            pc_byte: (i * 16).to_u32()
+            opcode: w.opcode()
+            word: w
+            inst: inst
+        })
+    }
+    out
+}
+
+pub fn decode_vec(words: [Word]) -> Vec<Inst> fails { Error } {
+    let out = Vec.with_capacity<Inst>(words.len())
+    for i in 0..words.len() {
+        out.push(decode_one(i, words[i], words.len())?)
+    }
+    out
+}
+
+// --- Operand helpers ---
+
+pub fn decode_half_source(w: Word, which: u32) -> Option<HalfSource> {
+    let .Some(value) = decode_source(w, which, false) else { return .None }
+    if value.val is .Ur { .. } {
+        return .None
+    }
+    if which == 0 {
+        return .Some(HalfSource {
+            value: value
+            swizzle: w.bits(74, 2)
+            absolute: w.bits(73, 1) != 0
+            negate: w.bits(72, 1) != 0
+        })
+    }
+    if value.val is .Imm { .. } {
+        return .Some(HalfSource { value, swizzle: 0, absolute: false, negate: false })
+    }
+    let form = w.bits(9, 3)
+    let (sw_bit, abs_bit, neg_bit): (u32, u32, u32) = if value.val is .CBuf { .. } {
+        (60, 62, 63)
+    } else if which == 2 || form == 2 || form == 3 || form == 7 {
+        (81, 83, 84)
+    } else {
+        (60, 62, 63)
+    }
+    .Some(HalfSource {
+        value: value
+        swizzle: w.bits(sw_bit, 2)
+        absolute: w.bits(abs_bit, 1) != 0
+        negate: w.bits(neg_bit, 1) != 0
+    })
+}
+
+priv fn alias_opcode(op: u32) -> u32 {
+    match op {
+        0x4a4 => 0x424
+        0x8a5 => 0x825
+        other => other
+    }
+}
+
+priv fn is_uniform_guard_op(op: u32) -> bool {
+    match op {
+        0x2a4 | 0x4a4 | 0x8a4 | 0x891 | 0x890 | 0x290 | 0x292 | 0x892 | 0x291
+        | 0x896 | 0x8a5 | 0xabb | 0xab9 | 0xc82 | 0x882 | 0x899 | 0x299 | 0x499
+        | 0x28c | 0x88c | 0x287 | 0x887 | 0x89c | 0x883 | 0x2bd | 0x2be | 0x2bf => true
+        _ => false
+    }
+}
+
+priv fn decode_guard(w: Word) -> Guard {
+    let pred = w.predicate()
+    Guard {
+        slot: (pred & 7).to_u8()
+        negate: (pred & 8) != 0
+        uniform: is_uniform_guard_op(w.opcode())
+    }
+}
+
+priv fn guard_field(w: Word, bit: u32) -> Guard {
+    let v = w.bits(bit, 4)
+    Guard {
+        slot: (v & 7).to_u8()
+        negate: (v & 8) != 0
+        uniform: false
+    }
+}
+
+priv fn cbuf_bank(w: Word) -> u32 {
+    w.bits(54, 5)
+}
+
+pub fn decode_cbuf(w: Word) -> Option<Val> {
+    let byte = w.bits(38, 16)
+    let bank = cbuf_bank(w)
+    if w.bits(91, 1) != 0 || (bank >= 18 && bank != 24) || byte % 4 != 0 {
+        return .None
+    }
+    .Some(.CBuf { bank, byte })
+}
+
+pub fn decode_source(w: Word, which: u32, floating: bool) -> Option<Operand> {
+    let form = w.bits(9, 3)
+    if which == 0 {
+        return .Some(Operand {
+            val: .Reg { index: w.bits(24, 8).to_u8() }
+            abs: floating && w.bits(73, 1) != 0
+            neg: floating && w.bits(72, 1) != 0
+        })
+    }
+    let wide = if which == 1 {
+        form == 4 || form == 5 || form == 6
+    } else {
+        form == 2 || form == 3 || form == 7
+    }
+    if wide {
+        let val: Val = if form == 6 || form == 7 {
+            .Ur { index: w.bits(32, 8).to_u8() }
+        } else if form == 4 || form == 2 {
+            .Imm { bits: w.word(1) }
+        } else {
+            let .Some(cb) = decode_cbuf(w) else { return .None }
+            cb
+        }
+        let is_imm = val is .Imm { .. }
+        let abs = !is_imm && w.bits(62, 1) != 0
+        let neg = !is_imm && w.bits(63, 1) != 0
+        return .Some(Operand {
+            val: val
+            abs: floating && abs
+            neg: floating && neg
+        })
+    }
+    let upper = if which == 1 {
+        form == 2 || form == 3 || form == 7
+    } else {
+        true
+    }
+    let bit: u32 = if upper { 64 } else { 32 }
+    let abs_bit: u32 = if upper { 74 } else { 62 }
+    let neg_bit: u32 = if upper { 75 } else { 63 }
+    .Some(Operand {
+        val: .Reg { index: w.bits(bit, 8).to_u8() }
+        abs: floating && w.bits(abs_bit, 1) != 0
+        neg: floating && w.bits(neg_bit, 1) != 0
+    })
+}
+
+priv fn reg_or_ur(w: Word, bit: u32, uniform: bool) -> Operand {
+    let raw = w.bits(bit, 8).to_u8()
+    Operand {
+        val: if uniform { .Ur { index: raw } } else { .Reg { index: raw } }
+        abs: false
+        neg: false
+    }
+}
+
+priv fn is_native_passthrough(op: u32) -> bool {
+    match op {
+        0x324 | 0x211 | 0x811 | 0xa11 | 0xc11 | 0x291 | 0x891
+        | 0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x2a4 | 0x4a4 | 0x8a4
+        | 0x225 | 0x227 | 0x625 | 0x825 | 0x827 | 0xa27 | 0x2a5 | 0x8a5
+        | 0xfae | 0x91a | 0x9af | 0x899 | 0x299 | 0x499 | 0xb82 | 0xab9 | 0xabb
+        | 0x209 | 0x809 | 0xa09 | 0xc09 | 0x219 | 0x819 | 0xa19 | 0xc19 | 0x924
+        | 0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890
+        | 0x212 | 0x812 | 0xa12 | 0xc12 | 0x292 | 0x892 | 0x81c | 0x89c
+        | 0x230 | 0x430 | 0x630 | 0x234 | 0x434 | 0x634
+        | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x232 | 0x832 | 0xa32
+        | 0x23c | 0x240 | 0x840 | 0x83b | 0x23a | 0x806 | 0x886
+        | 0x589 | 0x989 | 0xf89 | 0x3a1 | 0x3c4 | 0x3c2
+        | 0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988
+        | 0x381 | 0x981 | 0x386 | 0x986 | 0x992 | 0x9ab | 0xb1d | 0x923 | 0x927
+        | 0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69 | 0xf69 | 0x36a
+        | 0xb66 | 0xf66 | 0x367 | 0xb6c | 0xf6c | 0xb6f | 0x370
+        | 0xb97 | 0xb9b | 0x593 | 0x59f | 0x998 | 0x99c
+        | 0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c | 0x38d => true
+        _ => false
+    }
+}
+
+// --- Control decoding ---
+
+@overflow(wrap)
+pub fn relative_branch_offset(w: Word, op: u32) -> i64 {
+    let low = if op == 0x947 { w.word(1) & 0xffff_fffc } else { w.word(1) }
+    let raw = low.to_u64() | ((w.word(2).to_u64() & 0x3_ffff) << 32)
+    let rel = raw & ((1u64 << 50) - 1)
+    if (rel & (1u64 << 49)) != 0 {
+        rel.to_i64() - (1i64 << 50)
+    } else {
+        rel.to_i64()
+    }
+}
+
+pub fn decode_target_index(index: u64, w: Word, op: u32, len: u64) -> u64 fails { Error } {
+    let byte = index.to_i64() * 16 + 16 + relative_branch_offset(w, op)
+    if byte < 0 || byte % 16 != 0 {
+        fail .Mode { index, opcode: 0 }
+    }
+    let target = (byte / 16).to_u64()
+    if target >= len {
+        fail .Mode { index, opcode: 0 }
+    }
+    target
+}
+
+priv fn decode_branch(index: u64, w: Word, op: u32, guard: Guard, len: u64) -> Inst fails { Error } {
+    let target = decode_target_index(index, w, if op == 0x944 { 0x944 } else { 0x947 }, len)?
+    if op == 0x947 && w.bits(32, 2) == 2 {
+        return .Nop
+    }
+    let cond = if op == 0x947 { guard_field(w, 87) } else { Guard.always() }
+    .Branch {
+        target: target
+        guard: BranchGuard { execution: guard, condition: cond }
+    }
+}
+
+priv fn decode_special(index: u64, w: Word, dest: Dest, guard: Guard) -> Inst fails { Error } {
+    let id = w.bits(72, 8)
+    let known = id == 0
+        || id == 132
+        || (id >= 17 && id <= 19)
+        || (id >= 29 && id <= 35)
+        || (id >= 37 && id <= 39)
+        || (id >= 56 && id <= 60)
+    if w.word(1) != 0 || w.word(2) != (id << 8) || !known {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    .Special { dest, id, guard }
+}
+
+priv fn decode_zero_special(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let dest = w.bits(16, 8).to_u8()
+    let count = (1 + w.bits(80, 1)).to_u8()
+    if w.word(1) != 0
+        || w.bits(24, 8) != 0
+        || (w.word(2) & 0xfffe_ffff) != 0x0000_ff00
+        || (dest != 255 && dest.to_u16() + count.to_u16() > 255)
+    {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    .ZeroRegs { dest, count, guard }
+}
+
+// --- Float ALU ---
+
+priv fn decode_float_bin(index: u64, w: Word, base_op: Alu, scaled: bool, guard: Guard) -> Inst fails { Error } {
+    let scale = w.bits(84, 3)
+    let rounding = w.bits(78, 2)
+    let flush = w.bits(80, 1) != 0
+    let dnz = scaled && w.bits(76, 1) != 0
+    if scaled
+        && (scale == 0
+            || w.bits(81, 3) != 0
+            || w.bits(87, 4) != 0
+            || (rounding != 0 && (dnz || scale != 4)))
+    {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    if !scaled && w.bits(81, 10) != 0 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let op: Alu = if dnz {
+        .FMulDnz { flush }
+    } else if scaled && rounding != 0 {
+        let round: MultiplyRound = match rounding {
+            1 => .Down
+            2 => .Up
+            _ => .TowardZero
+        }
+        .FMulDirected { round, flush }
+    } else {
+        base_op
+    }
+    let form = w.bits(9, 3)
+    let which_b: u32 = if form == 2 || form == 3 || form == 7 { 2 } else { 1 }
+    let .Some(a) = decode_source(w, 0, true) else { fail .Mode { index, opcode: w.opcode() } }
+    let .Some(b) = decode_source(w, which_b, true) else { fail .Mode { index, opcode: w.opcode() } }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: op
+        a: a
+        b: b
+        c: Operand.zero()
+        scale: scale
+        sat: w.bits(77, 1) != 0
+        guard: guard
+    }
+}
+
+priv fn decode_float_tri(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let dnz = w.bits(76, 1) != 0
+    let flush = w.bits(80, 1) != 0
+    let sat = w.bits(77, 1) != 0
+    let r = w.bits(78, 2)
+    let op: Alu = if r == 0 && dnz {
+        .FFmaDnz { flush }
+    } else if r == 0 {
+        .FFma
+    } else if r == 3 && !dnz && !flush && !sat {
+        .FFmaRtz
+    } else {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let .Some(a) = decode_source(w, 0, true) else { fail .Mode { index, opcode: w.opcode() } }
+    let .Some(b) = decode_source(w, 1, true) else { fail .Mode { index, opcode: w.opcode() } }
+    let .Some(c) = decode_source(w, 2, true) else { fail .Mode { index, opcode: w.opcode() } }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: op
+        a: a
+        b: b
+        c: c
+        scale: 4
+        sat: sat
+        guard: guard
+    }
+}
+
+priv fn decode_setp(index: u64, w: Word, floating: bool, guard: Guard) -> Inst fails { Error } {
+    let combine = w.bits(74, 2)
+    if combine > 2 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let cmp: Cmp = if floating {
+        .Float { code: w.bits(76, 4).to_u8(), flush: w.bits(80, 1) != 0 }
+    } else {
+        match w.bits(76, 3) & 7 {
+            0 => .False
+            1 => .Lt
+            2 => .Eq
+            3 => .Le
+            4 => .Gt
+            5 => .Ne
+            6 => .Ge
+            _ => .True
+        }
+    }
+    let input = w.bits(87, 4)
+    let ex: Option<Guard> = if !floating && w.bits(72, 1) != 0 {
+        let low = w.bits(68, 4)
+        .Some(Guard { slot: (low & 7).to_u8(), negate: (low & 8) != 0, uniform: false })
+    } else {
+        .None
+    }
+    let .Some(a) = decode_source(w, 0, floating) else { fail .Mode { index, opcode: w.opcode() } }
+    let .Some(b) = decode_source(w, 1, floating) else { fail .Mode { index, opcode: w.opcode() } }
+    .SetPred {
+        dest: w.bits(81, 3).to_u8()
+        second: w.bits(84, 3).to_u8()
+        uniform: false
+        floating: floating
+        cmp: cmp
+        a: a
+        b: b
+        signed: !floating && w.bits(73, 1) != 0
+        combine: combine.to_u8()
+        input: Guard { slot: (input & 7).to_u8(), negate: (input & 8) != 0, uniform: false }
+        ex: ex
+        guard: guard
+    }
+}
+
+priv fn decode_mufu(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let op = w.bits(74, 6)
+    if op > 9 || op == 6 || op == 7 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let .Some(a) = decode_source(w, 1, true) else { fail .Mode { index, opcode: w.opcode() } }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .Mufu { op: op.to_u8() }
+        a: a
+        b: Operand.zero()
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_fset(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let combine = w.bits(74, 2)
+    if w.bits(64, 8) != 0
+        || combine == 3
+        || w.bits(81, 6) != 0
+        || (w.opcode() != 0xc0a && w.bits(91, 1) != 0)
+    {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let pred = w.bits(87, 4)
+    let .Some(a) = decode_source(w, 0, true) else { fail .Mode { index, opcode: w.opcode() } }
+    let .Some(b) = decode_source(w, 1, true) else { fail .Mode { index, opcode: w.opcode() } }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .FloatSet {
+            cmp: w.bits(76, 4).to_u8()
+            combine: combine.to_u8()
+            input: Guard { slot: (pred & 7).to_u8(), negate: (pred & 8) != 0, uniform: false }
+            flush: w.bits(80, 1) != 0
+        }
+        a: a
+        b: b
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_frnd(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let .Some(a) = decode_source(w, 1, true) else { fail .Mode { index, opcode: w.opcode() } }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .Frnd { mode: w.bits(78, 2).to_u8() }
+        a: a
+        b: Operand.zero()
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_pack_f16(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    if w.bits(62, 2) != 0
+        || w.bits(72, 6) != 0
+        || w.bits(79, 2) != 0
+        || w.bits(81, 10) != 0
+        || w.bits(91, 1) != 0
+    {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let merge = w.bits(78, 1) != 0
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .PackF16 { merge }
+        a: reg_or_ur(w, if merge { 64 } else { 24 }, false)
+        b: reg_or_ur(w, 32, false)
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+// --- Conversions ---
+
+priv fn decode_unary_conv_source(
+    index: u64,
+    w: Word,
+    op: u32,
+    floating: bool,
+    subfield: bool
+) -> Operand fails { Error } {
+    if w.bits(24, 8) != 0 || (w.word(3) & 0xc000_01ff) != 0 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    if op == 0x905 {
+        return Operand { val: .Imm { bits: w.word(1) }, abs: false, neg: false }
+    }
+    let is_const = op == 0xb05 || op == 0xa45
+    let is_uniform = op == 0xd05 || op == 0xd06 || op == 0xc45
+    let base_mask: u32 = if is_const { 0x07ff_ffc0 } else if is_uniform { 0x3f } else { 0xff }
+    let sel_mask: u32 = if subfield {
+        if floating { 0x1000_0000 } else { 0x3000_0000 }
+    } else {
+        0
+    }
+    let mod_mask: u32 = if floating { 0xc000_0000 } else { 0 }
+    if (w.word(1) & (0xffff_ffff ^ (base_mask | sel_mask | mod_mask))) != 0 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let val: Val = if is_const {
+        let .Some(cb) = decode_cbuf(w) else { fail .Mode { index, opcode: w.opcode() } }
+        cb
+    } else if is_uniform {
+        .Ur { index: w.bits(32, 6).to_u8() }
+    } else {
+        .Reg { index: w.bits(32, 8).to_u8() }
+    }
+    Operand {
+        val: val
+        abs: floating && w.bits(62, 1) != 0
+        neg: floating && w.bits(63, 1) != 0
+    }
+}
+
+priv fn decode_f2i(index: u64, w: Word, op: u32, guard: Guard) -> Inst fails { Error } {
+    let uniform = op == 0xd05
+    let dst_bits = w.bits(75, 2)
+    let src_bits = w.bits(84, 2)
+    let flush = w.bits(80, 1) != 0
+    let allowed: u32 = 0x0031_f900 | (if uniform { 0x0800_0000 } else { 0 })
+    if (w.word(2) & (0xffff_ffff ^ allowed)) != 0
+        || w.bits(77, 1) == 0
+        || dst_bits > 2
+        || (src_bits != 1 && src_bits != 2)
+        || (src_bits == 1 && flush)
+        || w.bits(91, 1) != (if uniform { 1 } else { 0 })
+    {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let half = src_bits == 1
+    let a = decode_unary_conv_source(index, w, op, true, half)?
+    if half && (a.abs || a.neg) {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let half_high: Option<bool> = if half {
+        .Some(op != 0x905 && w.bits(60, 1) != 0)
+    } else {
+        .None
+    }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .F2I {
+            conv: FloatToInt {
+                signed: w.bits(72, 1) != 0
+                width: (8u32 << dst_bits).to_u8()
+                half_high: half_high
+                rounding: ConversionRound.decode(w.bits(78, 2))
+                flush: flush
+            }
+        }
+        a: a
+        b: Operand.zero()
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_i2f(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let op = w.opcode()
+    let uniform = op == 0xc45 || op == 0xd06
+    let dst_bits = w.bits(75, 2)
+    let src_bits = w.bits(84, 2)
+    let packed = op == 0x245 || op == 0xa45 || op == 0xc45
+    let allowed: u32 = 0x0030_dc00 | (if uniform { 0x0800_0000 } else { 0 })
+    if (w.word(2) & (0xffff_ffff ^ allowed)) != 0
+        || (dst_bits != 1 && dst_bits != 2)
+        || src_bits > 2
+        || (packed && (src_bits != 2 || dst_bits != 2))
+        || w.bits(91, 1) != (if uniform { 1 } else { 0 })
+    {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let selector = w.bits(60, 2)
+    if (src_bits == 2 && selector != 0) || (src_bits == 1 && selector > 1) {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let a = decode_unary_conv_source(index, w, op, false, !packed && src_bits < 2)?
+    let width = (8u32 << src_bits).to_u8()
+    let shift: u8 = if src_bits < 2 { (selector * (8u32 << src_bits)).to_u8() } else { 0 }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .I2F {
+            conv: IntToFloat {
+                signed: w.bits(74, 1) != 0
+                width: width
+                shift: shift
+                rounding: ConversionRound.decode(w.bits(78, 2))
+                half: dst_bits == 1
+            }
+        }
+        a: a
+        b: Operand.zero()
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+// --- Integer ALU & Moves ---
+
+priv fn decode_mov(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    if w.bits(72, 4) != 15 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let val: Val = match w.opcode() {
+        0x802 => .Imm { bits: w.word(1) }
+        0x202 => {
+            if w.bits(40, 24) != 0 {
+                fail .Mode { index, opcode: w.opcode() }
+            }
+            .Reg { index: w.bits(32, 8).to_u8() }
+        }
+        0xa02 => {
+            let .Some(cb) = decode_cbuf(w) else { fail .Mode { index, opcode: w.opcode() } }
+            cb
+        }
+        0xc02 => .Ur { index: (w.word(1) & 0xff).to_u8() }
+        _ => fail .Mode { index, opcode: w.opcode() }
+    }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .IAdd
+        a: Operand { val, abs: false, neg: false }
+        b: Operand.zero()
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_sel(index: u64, w: Word, floating: bool, guard: Guard) -> Inst fails { Error } {
+    let cb = w.bits(87, 4)
+    let .Some(a) = decode_source(w, 0, floating) else { fail .Mode { index, opcode: w.opcode() } }
+    let .Some(b) = decode_source(w, 1, floating) else { fail .Mode { index, opcode: w.opcode() } }
+    .Sel {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        floating: floating
+        cond: Guard { slot: (cb & 7).to_u8(), negate: (cb & 8) != 0, uniform: false }
+        a: a
+        b: b
+        guard: guard
+    }
+}
+
+priv fn decode_imnmx(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let .Some(b) = decode_source(w, 1, false) else { fail .Mode { index, opcode: w.opcode() } }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .IMnmx { signed: w.bits(73, 1) != 0, select: guard_field(w, 87) }
+        a: Operand { val: .Reg { index: w.bits(24, 8).to_u8() }, abs: false, neg: false }
+        b: b
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_iabs(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let .Some(a) = decode_source(w, 1, false) else { fail .Mode { index, opcode: w.opcode() } }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .IAbs
+        a: a
+        b: Operand.zero()
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_extend(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let width = w.word(1)
+    if width > 32 || (w.word(2) & 0xffff_fdff) != 0 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    .Alu {
+        dest: .Reg { index: w.bits(16, 8).to_u8() }
+        op: .Extend { signed: w.bits(73, 1) != 0 }
+        a: Operand { val: .Reg { index: w.bits(24, 8).to_u8() }, abs: false, neg: false }
+        b: Operand { val: .Imm { bits: width }, abs: false, neg: false }
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_bit_count(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let op = w.opcode()
+    let uniform_dst = op == 0x2bd || op == 0x2be || op == 0x2bf
+    let uniform_src = uniform_dst || op == 0xd00 || op == 0xd09
+    let src = w.bits(32, 8).to_u8()
+    let dst = w.bits(16, 8).to_u8()
+    let invert = w.bits(63, 1) != 0
+    let alu: Alu = match op {
+        0x300 | 0xd00 | 0x2bd => .Flo {
+            signed: op != 0x2bd && w.bits(73, 1) != 0
+            distance: w.bits(74, 1) != 0
+            invert: op != 0x2bd && invert
+        }
+        0x309 | 0xd09 | 0x2bf => .Popc { invert }
+        0x301 | 0x2be => .BitRev
+        _ => fail .Mode { index, opcode: op }
+    }
+    if (uniform_src && src > 63) || (uniform_dst && dst > 63) {
+        fail .Mode { index, opcode: op }
+    }
+    .Alu {
+        dest: if uniform_dst { .Ur { index: dst } } else { .Reg { index: dst } }
+        op: alu
+        a: reg_or_ur(w, 32, uniform_src)
+        b: Operand.zero()
+        c: Operand.zero()
+        scale: 4
+        sat: false
+        guard: guard
+    }
+}
+
+priv fn decode_ucmp(w: Word, op: u32, guard: Guard) -> Inst {
+    let cmp: Cmp = match w.bits(76, 3) & 7 {
+        0 => .False
+        1 => .Lt
+        2 => .Eq
+        3 => .Le
+        4 => .Gt
+        5 => .Ne
+        6 => .Ge
+        _ => .True
+    }
+    let b: Operand = if op == 0x88c {
+        Operand { val: .Imm { bits: w.word(1) }, abs: false, neg: false }
+    } else {
+        reg_or_ur(w, 32, true)
+    }
+    let ex: Option<Guard> = if w.bits(72, 1) != 0 {
+        let g = guard_field(w, 68)
+        .Some(Guard { slot: g.slot, negate: g.negate, uniform: true })
+    } else {
+        .None
+    }
+    let inp = guard_field(w, 87)
+    .SetPred {
+        dest: w.bits(81, 3).to_u8()
+        second: w.bits(84, 3).to_u8()
+        uniform: true
+        floating: false
+        cmp: cmp
+        a: reg_or_ur(w, 24, true)
+        b: b
+        signed: w.bits(73, 1) != 0
+        combine: w.bits(74, 2).to_u8()
+        input: Guard { slot: inp.slot, negate: inp.negate, uniform: true }
+        ex: ex
+        guard: guard
+    }
+}
+
+// --- Attributes & Graphics ---
+
+priv fn decode_ipa(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    if w.bits(32, 8) != 255 || w.bits(76, 2) > 1 || w.bits(79, 1) != 0 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    let idx: Option<(u8, bool)> = if w.opcode() == 0x526 {
+        let uniform = w.bits(91, 1) != 0
+        let reg: u8 = if uniform { w.bits(24, 6).to_u8() } else { w.bits(24, 8).to_u8() }
+        let zero: u8 = if uniform { 63 } else { 255 }
+        if reg != zero { .Some((reg, uniform)) } else { .None }
+    } else {
+        .None
+    }
+    .Ipa {
+        dest: w.bits(16, 8).to_u8()
+        address: w.bits(64, 8) * 4
+        index: idx
+        centroid: w.bits(76, 2) == 1
+        flat: w.bits(78, 1) != 0
+        guard: guard
+    }
+}
+
+priv fn decode_attr_load(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let address = w.bits(40, 10)
+    let count = (w.bits(74, 2) + 1).to_u8()
+    if w.bits(77, 1) != 0 || w.bits(24, 8) != 255 || address % 4 != 0 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    .AttrLoad { dest: w.bits(16, 8).to_u8(), address, count, guard }
+}
+
+priv fn decode_attr_store(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
+    let address = w.bits(40, 10)
+    let count = (w.bits(74, 2) + 1).to_u8()
+    if w.bits(77, 1) != 0 || w.bits(79, 1) != 0 || w.bits(24, 8) != 255 || address % 4 != 0 {
+        fail .Mode { index, opcode: w.opcode() }
+    }
+    .AttrStore { src: w.bits(32, 8).to_u8(), address, count, guard }
+}
+
+// --- Main single-instruction dispatcher ---
+
+pub fn decode_one(index: u64, w: Word, len: u64) -> Inst fails { Error } {
+    let raw_op = w.opcode()
+    let guard = decode_guard(w)
+    if is_native_passthrough(raw_op) {
+        return .Native { word: w, guard }
+    }
+    let op = alias_opcode(raw_op)
+    match op {
+        0x918 => {
+            if w.word(1) != 0 || w.word(2) != 0 {
+                fail .Mode { index, opcode: raw_op }
+            }
+            .Nop
+        }
+        0x941 | 0x942 | 0x945 | 0x948 => .Nop
+        0x94d => {
+            if w.bits(84, 2) != 0 {
+                fail .Mode { index, opcode: raw_op }
+            }
+            let cond = w.bits(87, 4)
+            .Exit {
+                guard: guard
+                condition: Guard { slot: (cond & 7).to_u8(), negate: (cond & 8) != 0, uniform: false }
+            }
+        }
+        0x95b => {
+            if w.word(1) != 0 || w.word(2) != 0x0380_0000 {
+                fail .Mode { index, opcode: raw_op }
+            }
+            .Kill { guard }
+        }
+        0x947 | 0x944 => decode_branch(index, w, op, guard, len)?
+        0x949 | 0x958 => {
+            if !guard.is_always() {
+                fail .Mode { index, opcode: raw_op }
+            }
+            let expect: u32 = if op == 0x958 { 0x0b80_0000 } else { 0x0380_0000 }
+            if (w.word(2) & 0xfffc_0000) != expect {
+                fail .Mode { index, opcode: raw_op }
+            }
+            let rel = relative_branch_offset(w, 0x947)
+            if index.to_i64() * 16 + 16 + rel != 0 {
+                fail .Mode { index, opcode: raw_op }
+            }
+            if op == 0x958 && w.bits(24, 8) >= 64 {
+                fail .Mode { index, opcode: raw_op }
+            }
+            .Indirect { reg: w.bits(24, 8).to_u8(), uniform: op == 0x958, guard }
+        }
+        0x950 => .Indirect { reg: w.bits(24, 8).to_u8(), uniform: false, guard }
+        0x81a => decode_extend(index, w, guard)?
+        0x822 => {
+            if w.word(1) > 0xff {
+                fail .Mode { index, opcode: raw_op }
+            }
+            .Swz {
+                dest: w.bits(16, 8).to_u8()
+                a: w.bits(24, 8).to_u8()
+                b: w.bits(64, 8).to_u8()
+                lanes: w.word(1)
+                guard: guard
+            }
+        }
+        0xc82 | 0x882 => {
+            let val: Val = if op == 0x882 {
+                .Imm { bits: w.word(1) }
+            } else {
+                .Ur { index: w.bits(32, 8).to_u8() }
+            }
+            .Alu {
+                dest: .Ur { index: w.bits(16, 8).to_u8() }
+                op: .IAdd
+                a: Operand { val, abs: false, neg: false }
+                b: Operand.zero()
+                c: Operand.zero()
+                scale: 4
+                sat: false
+                guard: guard
+            }
+        }
+        0x805 => decode_zero_special(index, w, guard)?
+        0x919 => decode_special(index, w, .Reg { index: w.bits(16, 8).to_u8() }, guard)?
+        0x9c3 => decode_special(index, w, .Ur { index: w.bits(16, 8).to_u8() }, guard)?
+        0x202 | 0x802 | 0xa02 | 0xc02 => decode_mov(index, w, guard)?
+        0x220 | 0x820 | 0xa20 | 0xc20 => decode_float_bin(index, w, .FMul, true, guard)?
+        0x221 | 0x421 | 0x621 | 0x821 | 0xa21 | 0xe21 => decode_float_bin(index, w, .FAdd, false, guard)?
+        0x223 | 0x423 | 0x623 | 0x823 | 0xa23 | 0xc23 | 0xe23 => decode_float_tri(index, w, guard)?
+        0x207 | 0x807 | 0xa07 | 0xc07 => decode_sel(index, w, false, guard)?
+        0x208 | 0x808 | 0xa08 | 0xc08 => decode_sel(index, w, true, guard)?
+        0x20a | 0x80a | 0xa0a | 0xc0a => decode_fset(index, w, guard)?
+        0x20b | 0x80b | 0xa0b | 0xc0b => decode_setp(index, w, true, guard)?
+        0x20c | 0x80c | 0xa0c | 0xc0c => decode_setp(index, w, false, guard)?
+        0x217 | 0x817 | 0xa17 | 0xc17 => decode_imnmx(index, w, guard)?
+        0x213 | 0xa13 | 0xc13 => decode_iabs(index, w, guard)?
+        0x245 | 0xa45 | 0xc45 | 0x306 | 0xd06 => decode_i2f(index, w, guard)?
+        0x305 | 0x905 | 0xb05 | 0xd05 => decode_f2i(index, w, op, guard)?
+        0x307 | 0xb07 => decode_frnd(index, w, guard)?
+        0x308 | 0x908 | 0xb08 | 0xd08 => decode_mufu(index, w, guard)?
+        0x816 | 0x896 => {
+            if w.word(1) > 0xffff {
+                fail .Mode { index, opcode: raw_op }
+            }
+            let uniform = op == 0x896
+            let width: u32 = if uniform { 6 } else { 8 }
+            .Prmt {
+                dest: w.bits(16, width).to_u8()
+                a: w.bits(24, width).to_u8()
+                c: w.bits(64, width).to_u8()
+                selector: w.word(1)
+                uniform: uniform
+                guard: guard
+            }
+        }
+        0x804 => {
+            if w.bits(16, 8) != 0 || w.word(1) > 0x7f {
+                fail .Mode { index, opcode: raw_op }
+            }
+            .R2p { src: w.bits(24, 8).to_u8(), mask: w.word(1), byte: w.bits(76, 2), guard }
+        }
+        0x803 => {
+            if w.word(1) > 0x7f {
+                fail .Mode { index, opcode: raw_op }
+            }
+            .P2r {
+                dest: w.bits(16, 8).to_u8()
+                src: w.bits(24, 8).to_u8()
+                mask: w.word(1)
+                byte: w.bits(76, 2)
+                uniform: false
+                guard: guard
+            }
+        }
+        0x883 => .P2r {
+            dest: w.bits(16, 8).to_u8()
+            src: 255
+            mask: w.word(1) & 0x7f
+            byte: 0
+            uniform: true
+            guard: guard
+        }
+        0x23e => decode_pack_f16(index, w, guard)?
+        0x243 => .Alu {
+            dest: .Reg { index: w.bits(16, 8).to_u8() }
+            op: .F2ip { rounding: ConversionRound.decode(w.bits(78, 2)) }
+            a: reg_or_ur(w, 32, false)
+            b: reg_or_ur(w, 24, false)
+            c: Operand.zero()
+            scale: 4
+            sat: false
+            guard: guard
+        }
+        0x419 => .Native { word: w, guard }
+        0x300 | 0xd00 | 0x2bd | 0x309 | 0xd09 | 0x2bf | 0x2be | 0x301 => {
+            decode_bit_count(index, w, guard)?
+        }
+        0x287 | 0x887 => {
+            let b: Operand = if op == 0x887 {
+                Operand { val: .Imm { bits: w.word(1) }, abs: false, neg: false }
+            } else {
+                reg_or_ur(w, 32, true)
+            }
+            let cond_raw = guard_field(w, 87)
+            .Sel {
+                dest: .Ur { index: w.bits(16, 8).to_u8() }
+                floating: false
+                cond: Guard { slot: cond_raw.slot, negate: cond_raw.negate, uniform: true }
+                a: reg_or_ur(w, 24, true)
+                b: b
+                guard: guard
+            }
+        }
+        0x28c | 0x88c => decode_ucmp(w, op, guard)
+        0x526 | 0x326 => decode_ipa(index, w, guard)?
+        0x321 => decode_attr_load(index, w, guard)?
+        0x322 => decode_attr_store(index, w, guard)?
+        _ => fail .Opcode { index, opcode: raw_op }
+    }
+}

@@ -21,6 +21,7 @@ Workspace {
         "cpu",
         "memory",
         "vk",
+        "ampere_spirv",
         "ffi"
     ]
 }

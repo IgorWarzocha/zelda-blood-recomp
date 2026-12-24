@@ -1,0 +1,376 @@
+namespace ampere_spirv
+
+// Typed native Ampere SM86 decode IR and SoA decoded-instruction storage.
+
+@derive(Copy, Eq)
+pub struct Guard {
+    pub slot: u8
+    pub negate: bool
+    pub uniform: bool
+}
+
+pub fn Guard.always() -> Guard {
+    Guard { slot: 7, negate: false, uniform: false }
+}
+
+pub fn Guard.is_always(g: Guard) -> bool {
+    g.slot == 7 && !g.negate
+}
+
+pub fn Guard.same(a: Guard, b: Guard) -> bool {
+    a.slot == b.slot && a.negate == b.negate && a.uniform == b.uniform
+}
+
+/// BRA carries an execution predicate and a separate branch condition.
+@derive(Copy, Eq)
+pub struct BranchGuard {
+    pub execution: Guard
+    pub condition: Guard
+}
+
+pub fn BranchGuard.always() -> BranchGuard {
+    BranchGuard { execution: Guard.always(), condition: Guard.always() }
+}
+
+pub fn BranchGuard.is_always(bg: BranchGuard) -> bool {
+    bg.execution.is_always() && bg.condition.is_always()
+}
+
+pub fn BranchGuard.edge_fact(bg: BranchGuard, taken: bool) -> Option<(Guard, bool)> {
+    if bg.condition.is_always() {
+        .Some((bg.execution, taken))
+    } else if bg.execution.is_always() {
+        .Some((bg.condition, taken))
+    } else if taken {
+        .Some((bg.execution, true))
+    } else {
+        .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Val {
+    Reg { index: u8 }
+    Ur { index: u8 }
+    Imm { bits: u32 }
+    CBuf { bank: u32, byte: u32 }
+}
+
+@derive(Copy, Eq)
+pub struct Operand {
+    pub val: Val
+    pub abs: bool
+    pub neg: bool
+}
+
+pub fn Operand.zero() -> Operand {
+    Operand { val: .Imm { bits: 0 }, abs: false, neg: false }
+}
+
+@derive(Copy, Eq)
+pub struct HalfSource {
+    pub value: Operand
+    pub swizzle: u32
+    pub absolute: bool
+    pub negate: bool
+}
+
+@derive(Copy, Eq)
+pub enum Dest {
+    Reg { index: u8 }
+    Ur { index: u8 }
+}
+
+@derive(Copy, Eq)
+pub enum ConversionRound {
+    NearestEven
+    Floor
+    Ceil
+    Trunc
+}
+
+pub fn ConversionRound.decode(bits: u32) -> ConversionRound {
+    match bits {
+        0 => .NearestEven
+        1 => .Floor
+        2 => .Ceil
+        _ => .Trunc
+    }
+}
+
+@derive(Copy, Eq)
+pub struct FloatToInt {
+    pub signed: bool
+    pub width: u8
+    pub half_high: Option<bool>
+    pub rounding: ConversionRound
+    pub flush: bool
+}
+
+@derive(Copy, Eq)
+pub struct IntToFloat {
+    pub signed: bool
+    pub width: u8
+    pub shift: u8
+    pub rounding: ConversionRound
+    pub half: bool
+}
+
+@derive(Copy, Eq)
+pub enum MultiplyRound {
+    Down
+    Up
+    TowardZero
+}
+
+@derive(Copy, Eq)
+pub enum Alu {
+    FMul
+    FMulDirected { round: MultiplyRound, flush: bool }
+    FMulDnz { flush: bool }
+    FAdd
+    FFma
+    FFmaRtz
+    FFmaDnz { flush: bool }
+    FMin
+    FMax
+    IAdd
+    IMulAdd
+    Shl
+    Shr
+    Sar
+    Lop3 { lut: u8 }
+    F2I { conv: FloatToInt }
+    I2F { conv: IntToFloat }
+    IMnmx { signed: bool, select: Guard }
+    Mufu { op: u8 }
+    FloatSet { cmp: u8, combine: u8, input: Guard, flush: bool }
+    Frnd { mode: u8 }
+    MulHi
+    Extend { signed: bool }
+    LeaHi
+    IAbs
+    Popc { invert: bool }
+    Flo { signed: bool, distance: bool, invert: bool }
+    BitRev
+    PackF16 { merge: bool }
+    F2ip { rounding: ConversionRound }
+    Redux
+}
+
+@derive(Copy, Eq)
+pub enum Cmp {
+    Float { code: u8, flush: bool }
+    False
+    Lt
+    Eq
+    Le
+    Gt
+    Ne
+    Ge
+    True
+}
+
+@derive(Copy, Eq)
+pub enum Inst {
+    Nop
+    ZeroRegs { dest: u8, count: u8, guard: Guard }
+    Native { word: Word, guard: Guard }
+    Exit { guard: Guard, condition: Guard }
+    Kill { guard: Guard }
+    Branch { target: u64, guard: BranchGuard }
+    Indirect { reg: u8, uniform: bool, guard: Guard }
+    Alu {
+        dest: Dest
+        op: Alu
+        a: Operand
+        b: Operand
+        c: Operand
+        scale: u32
+        sat: bool
+        guard: Guard
+    }
+    SetPred {
+        dest: u8
+        second: u8
+        uniform: bool
+        floating: bool
+        cmp: Cmp
+        a: Operand
+        b: Operand
+        signed: bool
+        combine: u8
+        input: Guard
+        ex: Option<Guard>
+        guard: Guard
+    }
+    Sel {
+        dest: Dest
+        floating: bool
+        cond: Guard
+        a: Operand
+        b: Operand
+        guard: Guard
+    }
+    Mem {
+        store: bool
+        data: u8
+        addr: u8
+        offset: i32
+        bytes: u8
+        signed: bool
+        words: u8
+        guard: Guard
+    }
+    Tex {
+        dest: u8
+        index: u32
+        index_reg: Option<u8>
+        dim: u8
+        regs: [u8; 4]
+        mask: u8
+        guard: Guard
+    }
+    Ipa {
+        dest: u8
+        address: u32
+        index: Option<(u8, bool)>
+        centroid: bool
+        flat: bool
+        guard: Guard
+    }
+    AttrLoad { dest: u8, address: u32, count: u8, guard: Guard }
+    AttrStore { src: u8, address: u32, count: u8, guard: Guard }
+    Special { dest: Dest, id: u32, guard: Guard }
+    Barrier
+    Plop { dest: u8, lut: u8, sources: [Guard; 3], guard: Guard }
+    Ldc { dest: u8, addr: u8, bank: u32, offset: i32, words: u8, flat: bool, guard: Guard }
+    Swz { dest: u8, a: u8, b: u8, lanes: u32, guard: Guard }
+    Prmt { dest: u8, a: u8, c: u8, selector: u32, uniform: bool, guard: Guard }
+    TexSize { dest: u8, index: u32, guard: Guard }
+    Shuffle { dest: u8, src: u8, lane: u32, lane_reg: Option<u8>, guard: Guard }
+    Gather { dest: u8, index: u32, x: u8, y: u8, component: u32, guard: Guard }
+    QueryLod { dest: u8, index: u32, coords: [u8; 3], count: u8, guard: Guard }
+    TexGrad { dest: u8, index: u32, coords: [u8; 3], deriv: u8, count: u8, mask: u8, guard: Guard }
+    Fetch { dest: u8, index: u32, coords: [u8; 3], count: u8, mask: u8, guard: Guard }
+    R2p { src: u8, mask: u32, byte: u32, guard: Guard }
+    P2r { dest: u8, src: u8, mask: u32, byte: u32, uniform: bool, guard: Guard }
+    Vote { dest: Dest, pred: Guard, op: u8, guard: Guard }
+    Local {
+        store: bool
+        data: u8
+        addr: u8
+        offset: u32
+        bytes: u8
+        signed: bool
+        words: u8
+        guard: Guard
+    }
+    CBufLoad { dest: u8, bank: u32, byte: u32, words: u8, index: Option<u8>, guard: Guard }
+    Atom { dest: u8, data: u8, addr: u8, offset: i32, one: bool, guard: Guard }
+    Match { src: u8, pred: u8, guard: Guard }
+    Transpose { dest: u8, src: u8, guard: Guard }
+}
+
+/// Extract the execution guard and return an unguarded copy of `inst`.
+pub fn Inst.split_guard(inst: Inst) -> (Inst, Guard) {
+    let always = Guard.always()
+    match inst {
+        .Native { word, guard } => (.Native { word, guard: always }, guard)
+        .ZeroRegs { dest, count, guard } => (.ZeroRegs { dest, count, guard: always }, guard)
+        .Alu { dest, op, a, b, c, scale, sat, guard } => (
+            .Alu { dest, op, a, b, c, scale, sat, guard: always },
+            guard
+        )
+        .SetPred { dest, second, uniform, floating, cmp, a, b, signed, combine, input, ex, guard } => (
+            .SetPred { dest, second, uniform, floating, cmp, a, b, signed, combine, input, ex, guard: always },
+            guard
+        )
+        .Sel { dest, floating, cond, a, b, guard } => (
+            .Sel { dest, floating, cond, a, b, guard: always },
+            guard
+        )
+        .Mem { store, data, addr, offset, bytes, signed, words, guard } => (
+            .Mem { store, data, addr, offset, bytes, signed, words, guard: always },
+            guard
+        )
+        .Tex { dest, index, index_reg, dim, regs, mask, guard } => (
+            .Tex { dest, index, index_reg, dim, regs, mask, guard: always },
+            guard
+        )
+        .Ipa { dest, address, index, centroid, flat, guard } => (
+            .Ipa { dest, address, index, centroid, flat, guard: always },
+            guard
+        )
+        .AttrLoad { dest, address, count, guard } => (
+            .AttrLoad { dest, address, count, guard: always },
+            guard
+        )
+        .AttrStore { src, address, count, guard } => (
+            .AttrStore { src, address, count, guard: always },
+            guard
+        )
+        .Special { dest, id, guard } => (.Special { dest, id, guard: always }, guard)
+        .Plop { dest, lut, sources, guard } => (.Plop { dest, lut, sources, guard: always }, guard)
+        .Ldc { dest, addr, bank, offset, words, flat, guard } => (
+            .Ldc { dest, addr, bank, offset, words, flat, guard: always },
+            guard
+        )
+        .Swz { dest, a, b, lanes, guard } => (.Swz { dest, a, b, lanes, guard: always }, guard)
+        .Prmt { dest, a, c, selector, uniform, guard } => (
+            .Prmt { dest, a, c, selector, uniform, guard: always },
+            guard
+        )
+        .TexSize { dest, index, guard } => (.TexSize { dest, index, guard: always }, guard)
+        .Shuffle { dest, src, lane, lane_reg, guard } => (
+            .Shuffle { dest, src, lane, lane_reg, guard: always },
+            guard
+        )
+        .Gather { dest, index, x, y, component, guard } => (
+            .Gather { dest, index, x, y, component, guard: always },
+            guard
+        )
+        .QueryLod { dest, index, coords, count, guard } => (
+            .QueryLod { dest, index, coords, count, guard: always },
+            guard
+        )
+        .TexGrad { dest, index, coords, deriv, count, mask, guard } => (
+            .TexGrad { dest, index, coords, deriv, count, mask, guard: always },
+            guard
+        )
+        .Fetch { dest, index, coords, count, mask, guard } => (
+            .Fetch { dest, index, coords, count, mask, guard: always },
+            guard
+        )
+        .R2p { src, mask, byte, guard } => (.R2p { src, mask, byte, guard: always }, guard)
+        .P2r { dest, src, mask, byte, uniform, guard } => (
+            .P2r { dest, src, mask, byte, uniform, guard: always },
+            guard
+        )
+        .Vote { dest, pred, op, guard } => (.Vote { dest, pred, op, guard: always }, guard)
+        .Local { store, data, addr, offset, bytes, signed, words, guard } => (
+            .Local { store, data, addr, offset, bytes, signed, words, guard: always },
+            guard
+        )
+        .CBufLoad { dest, bank, byte, words, index, guard } => (
+            .CBufLoad { dest, bank, byte, words, index, guard: always },
+            guard
+        )
+        .Atom { dest, data, addr, offset, one, guard } => (
+            .Atom { dest, data, addr, offset, one, guard: always },
+            guard
+        )
+        .Match { src, pred, guard } => (.Match { src, pred, guard: always }, guard)
+        .Transpose { dest, src, guard } => (.Transpose { dest, src, guard: always }, guard)
+        other => (other, always)
+    }
+}
+
+/// Compact SoA decoded instruction row for cache-friendly CFG/analysis passes.
+@derive(std.SoA)
+pub struct DecodedRow {
+    pub pc_byte: u32
+    pub opcode: u32
+    pub word: Word
+    pub inst: Inst
+}

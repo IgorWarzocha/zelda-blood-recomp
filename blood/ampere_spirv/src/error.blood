@@ -1,0 +1,26 @@
+namespace ampere_spirv
+
+/// Why a guest Ampere shader program was not emitted.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// NVN2 control header is not a native Ampere program.
+    Control
+    /// Code length, header, or EXIT does not describe a captured body.
+    Code
+    /// The shader header is not a vertex stage.
+    NotVertex
+    /// Sampler wrap metadata must describe every descriptor element.
+    Sampler { binding: u32 }
+    /// Typed descriptor bindings must own unique, nonempty directory intervals.
+    ImageBinding { binding: u32 }
+    /// Dynamic TEX offsets require the consuming device's maintenance8 feature.
+    DynamicTextureOffset { index: u64 }
+    /// Opcode `opcode` at captured instruction `index` is outside this slice.
+    Opcode { index: u64, opcode: u32 }
+    /// A supported opcode uses a mode this translator does not emit.
+    Mode { index: u64, opcode: u32 }
+    /// A read of `register` at instruction `index` has no prior write.
+    Register { index: u64, register: u8 }
+    /// Attribute byte `address` is not a vertex input or output of this slice.
+    Attribute { index: u64, address: u16 }
+}

@@ -1,0 +1,1117 @@
+namespace ampere_spirv
+
+// CFG basic block discovery, terminators, range-edge extrema,
+// call/return proofs, constant indirect targets, and subgroup shared-memory barriers.
+
+@derive(Copy, Eq)
+pub enum Term {
+    Fall { next: u64 }
+    Exit { guard: Guard, condition: Guard, fall: u64 }
+    Kill { guard: Guard, fall: u64 }
+    Jump { target: u64, fall: u64, guard: BranchGuard }
+    Indirect { reg: u8, uniform: bool, guard: Guard, fall: u64 }
+}
+
+@derive(Copy, std.SoA)
+pub struct BlockStep {
+    pub index: u64
+    pub body_end: u64
+    pub term: Term
+}
+
+pub struct BlockPlan {
+    pub steps: BlockStep.SoA
+    pub instruction_dispatch: bool
+    pub constant_targets: Option<ConstantTargets>
+}
+
+pub fn BlockPlan.step_count(p: BlockPlan) -> u64 {
+    p.steps.len()
+}
+
+pub fn BlockPlan.step_at(p: BlockPlan, i: u64) -> BlockStep {
+    BlockStep {
+        index: p.steps.index[i]
+        body_end: p.steps.body_end[i]
+        term: p.steps.term[i]
+    }
+}
+
+pub fn BlockPlan.block_containing(p: BlockPlan, inst_idx: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = p.steps.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if p.steps.index[mid] <= inst_idx {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo > 0 { lo - 1 } else { 0 }
+}
+
+// --- Segment tree for exact range extrema of immutable CFG edges ---
+
+@derive(Copy, Eq)
+pub struct EdgeBounds {
+    pub min: u64
+    pub max: u64
+}
+
+pub fn EdgeBounds.empty() -> EdgeBounds {
+    EdgeBounds { min: std.u64.MAX, max: 0 }
+}
+
+pub fn EdgeBounds.any(b: EdgeBounds) -> bool {
+    b.min != std.u64.MAX
+}
+
+pub fn EdgeBounds.merge(a: EdgeBounds, b: EdgeBounds) -> EdgeBounds {
+    EdgeBounds {
+        min: if a.min < b.min { a.min } else { b.min }
+        max: if a.max > b.max { a.max } else { b.max }
+    }
+}
+
+pub fn EdgeBounds.outside(b: EdgeBounds, start: u64, end: u64) -> bool {
+    b.any() && (b.min < start || b.max >= end)
+}
+
+pub fn EdgeBounds.maximum(b: EdgeBounds) -> Option<u64> {
+    if b.any() { .Some(b.max) } else { .None }
+}
+
+pub struct EdgeRanges {
+    keys: Vec<u64>
+    tree: Vec<EdgeBounds>
+}
+
+priv fn cmp_u64_pair(a: (u64, u64), b: (u64, u64)) -> Ordering {
+    let (ak, av) = a
+    let (bk, bv) = b
+    if ak < bk { .Less }
+    else if ak > bk { .Greater }
+    else if av < bv { .Less }
+    else if av > bv { .Greater }
+    else { .Equal }
+}
+
+pub fn EdgeRanges.new(points: [(u64, u64)]) -> EdgeRanges {
+    let sorted = Vec.with_capacity<(u64, u64)>(points.len())
+    for p in points {
+        sorted.push(p)
+    }
+    sorted.sort_by { a, b => cmp_u64_pair(a, b) }
+    let count = sorted.len()
+    let keys = Vec.with_capacity<u64>(count)
+    let tree = Vec.with_capacity<EdgeBounds>(count * 2)
+    for _ in 0..(count * 2) {
+        tree.push(EdgeBounds.empty())
+    }
+    for i in 0..count {
+        let (k, v) = sorted[i]
+        keys.push(k)
+        tree[count + i] = EdgeBounds { min: v, max: v }
+    }
+    if count > 1 {
+        let idx = count - 1
+        while idx >= 1 {
+            tree[idx] = tree[idx * 2].merge(tree[idx * 2 + 1])
+            idx -= 1
+        }
+    }
+    EdgeRanges { keys, tree }
+}
+
+priv fn lower_bound_u64(xs: [u64], target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pub fn EdgeRanges.query(r: EdgeRanges, start: u64, end: u64) -> EdgeBounds {
+    let count = r.keys.len()
+    if count == 0 || start >= end {
+        return EdgeBounds.empty()
+    }
+    let left = count + lower_bound_u64(r.keys.view_of(), start)
+    let right = count + lower_bound_u64(r.keys.view_of(), end)
+    let res = EdgeBounds.empty()
+    while left < right {
+        if (left & 1) != 0 {
+            res = res.merge(r.tree[left])
+            left += 1
+        }
+        if (right & 1) != 0 {
+            right -= 1
+            res = res.merge(r.tree[right])
+        }
+        left /= 2
+        right /= 2
+    }
+    res
+}
+
+pub struct CfgEdges {
+    pub incoming: EdgeRanges
+    pub outgoing: EdgeRanges
+}
+
+pub fn CfgEdges.new(edges: [(u64, u64)]) -> CfgEdges {
+    let rev = Vec.with_capacity<(u64, u64)>(edges.len())
+    for e in edges {
+        let (s, t) = e
+        rev.push((t, s))
+    }
+    CfgEdges {
+        incoming: EdgeRanges.new(rev.view_of())
+        outgoing: EdgeRanges.new(edges)
+    }
+}
+
+// --- Conservative register preservation for proofs ---
+
+priv fn popcount_u32(v: u32) -> u32 {
+    let x = v
+    let c: u32 = 0
+    while x != 0 {
+        c += x & 1
+        x >>= 1
+    }
+    c
+}
+
+@overflow(wrap)
+priv fn reg_outside_u8(first: u8, count: u8, target: u8) -> bool {
+    for i in 0..count.to_u64() {
+        let r = (first.to_u32() + i.to_u32()) & 0xff
+        if r.to_u8() == target {
+            return false
+        }
+    }
+    true
+}
+
+priv fn reg_outside_clamped(first: u32, count: u32, limit: u32, target: u32) -> bool {
+    for i in 0..count.to_u64() {
+        let sum = first + i.to_u32()
+        let clamped = if sum > limit { limit } else { sum }
+        if clamped == target {
+            return false
+        }
+    }
+    true
+}
+
+pub fn preserves_gpr(inst: Inst, reg: u8) -> bool {
+    match inst {
+        .Alu { dest, .. } | .Sel { dest, .. } | .Special { dest, .. } | .Vote { dest, .. } => {
+            if dest is .Reg { index } { index != reg } else { true }
+        }
+        .ZeroRegs { dest, count, .. } | .AttrLoad { dest, count, .. } => {
+            reg_outside_u8(dest, count, reg)
+        }
+        .Mem { store, data, words, .. } | .Local { store, data, words, .. } => {
+            store || reg_outside_u8(data, words, reg)
+        }
+        .Ldc { dest, words, .. } => reg_outside_u8(dest, words, reg)
+        .Tex { dest, mask, .. } | .TexGrad { dest, mask, .. } | .Fetch { dest, mask, .. } => {
+            reg_outside_u8(dest, popcount_u32(mask.to_u32()).to_u8(), reg)
+        }
+        .Gather { dest, .. } => reg_outside_u8(dest, 4, reg)
+        .Ipa { dest, .. } | .Swz { dest, .. } | .TexSize { dest, .. }
+        | .Shuffle { dest, .. } | .QueryLod { dest, .. } | .Atom { dest, .. }
+        | .Transpose { dest, .. } => dest != reg
+        .P2r { dest, uniform, .. } | .Prmt { dest, uniform, .. } => uniform || dest != reg
+        .Native { word, .. } => native_preserves_gpr(word, reg)
+        .Nop | .SetPred { .. } | .Plop { .. } | .Barrier | .AttrStore { .. }
+        | .R2p { .. } | .Match { .. } | .CBufLoad { .. } => true
+        .Branch { .. } | .Exit { .. } | .Kill { .. } | .Indirect { .. } => false
+    }
+}
+
+priv fn native_preserves_gpr(w: Word, reg: u8) -> bool {
+    let op = w.opcode()
+    let first = w.bits(16, 8)
+    let tgt = reg.to_u32()
+    if image_use(w, 0).is_some() {
+        let count = popcount_u32(w.bits(72, 4))
+        return match op {
+            0xb9b | 0x59f => true
+            0x593 => reg_outside_clamped(first, 1, 255, tgt)
+            0xb97 => reg_outside_clamped(first, count, 255, tgt)
+            _ => {
+                let dsts = tex_destinations(w, count.to_u64())
+                for d in dsts {
+                    if d == reg {
+                        return false
+                    }
+                }
+                true
+            }
+        }
+    }
+    match op {
+        0x386 | 0x986 | 0x387 | 0x388 | 0x987 | 0x988 | 0x98e | 0xfae | 0x324 | 0x924
+        | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af | 0x81c | 0x89c | 0x234 | 0x434 | 0x634
+        | 0x290 | 0x890 | 0x291 | 0x891 | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4
+        | 0x4a4 | 0x8a4 | 0x2a5 | 0x8a5 | 0x3c2 | 0x3c4 | 0x886 | 0xab9 | 0xabb => true
+        0x225 | 0x625 | 0x825 | 0x23c => reg_outside_clamped(first, 2, 255, tgt)
+        0x381 | 0x981 | 0x983 | 0x984 | 0xb82 => {
+            let cnt: u32 = match w.bits(73, 3) {
+                5 => 2
+                6 => 4
+                _ => 1
+            }
+            reg_outside_clamped(first, cnt, 255, tgt)
+        }
+        0x83b => reg_outside_clamped(first, 1u32 << w.bits(72, 2), 255, tgt)
+        0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c | 0x38d => {
+            let k = w.bits(73, 3)
+            let cnt: u32 = if k == 2 || k == 5 { 2 } else { 1 }
+            reg_outside_clamped(first, cnt, 255, tgt)
+        }
+        0x210 | 0x810 | 0xa10 | 0xc10 | 0x211 | 0x811 | 0xa11 | 0xc11 | 0x224 | 0x424
+        | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x227 | 0x827 | 0xa27 | 0x212 | 0x812
+        | 0xa12 | 0xc12 | 0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 | 0x209 | 0x809 | 0xa09
+        | 0xc09 | 0x230 | 0x430 | 0x630 | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x232
+        | 0x832 | 0xa32 | 0x240 | 0x840 | 0x806 | 0x589 | 0x989 | 0xf89 | 0x23a => {
+            reg_outside_clamped(first, 1, 255, tgt)
+        }
+        _ => false
+    }
+}
+
+pub fn preserves_ur(inst: Inst, reg: u8) -> bool {
+    match inst {
+        .Alu { dest, .. } | .Sel { dest, .. } | .Special { dest, .. } | .Vote { dest, .. } => {
+            if dest is .Ur { index } { index != reg } else { true }
+        }
+        .P2r { dest, uniform, .. } | .Prmt { dest, uniform, .. } => !uniform || dest != reg
+        .CBufLoad { dest, words, .. } => reg_outside_u8(dest, words, reg)
+        .Native { word, .. } => native_preserves_ur(word, reg)
+        .Branch { .. } | .Exit { .. } | .Kill { .. } | .Indirect { .. } => false
+        _ => true
+    }
+}
+
+priv fn native_preserves_ur(w: Word, reg: u8) -> bool {
+    let op = w.opcode()
+    let first = w.bits(16, 6)
+    let tgt = reg.to_u32()
+    if image_use(w, 0).is_some() {
+        return true
+    }
+    match op {
+        0x290 | 0x890 | 0x291 | 0x891 | 0x292 | 0x892 | 0x299 | 0x499 | 0x899
+        | 0x2a4 | 0x4a4 | 0x8a4 | 0x3c2 | 0x3c4 | 0x886 => reg_outside_clamped(first, 1, 63, tgt)
+        0x2a5 | 0x8a5 => reg_outside_clamped(first, 2, 63, tgt)
+        0xab9 | 0xabb => {
+            let cnt: u32 = match w.bits(73, 3) {
+                5 => 2
+                6 => 4
+                _ => 1
+            }
+            reg_outside_clamped(first, cnt, 63, tgt)
+        }
+        0x381 | 0x981 | 0x386 | 0x986 | 0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988
+        | 0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c | 0x38d | 0xfae | 0x324 | 0x924
+        | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af | 0x81c | 0x89c | 0x234 | 0x434 | 0x634
+        | 0x225 | 0x625 | 0x825 | 0x23c | 0x83b | 0xb82 | 0x210 | 0x810 | 0xa10 | 0xc10
+        | 0x211 | 0x811 | 0xa11 | 0xc11 | 0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24
+        | 0xe24 | 0x227 | 0x827 | 0xa27 | 0x212 | 0x812 | 0xa12 | 0xc12 | 0x219 | 0x419
+        | 0x819 | 0xa19 | 0xc19 | 0x209 | 0x809 | 0xa09 | 0xc09 | 0x230 | 0x430 | 0x630
+        | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x232 | 0x832 | 0xa32 | 0x240 | 0x840
+        | 0x806 | 0x589 | 0x989 | 0xf89 | 0x23a | 0x923 | 0x927 => true
+        _ => false
+    }
+}
+
+// --- Caller/Callee return-site proof ---
+
+@derive(Copy, Eq)
+pub struct CallInfo {
+    pub target: u64
+    pub returned: u64
+}
+
+pub fn prove_calls(words: [Word], insts: [Inst]) -> Option<Map<u64, CallInfo>> {
+    if words.len() != insts.len() {
+        return .None
+    }
+    let has_indirect = for inst in insts {
+        if inst is .Indirect { .. } {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_indirect {
+        return .Some(Map.new())
+    }
+    let edges = Vec.new<(u64, u64)>()
+    let noncall_in = Vec.new<(u64, u64)>()
+    let indirects = Vec.new<u64>()
+    let links: Map<u64, Vec<(u64, u8)>> = Map.new()
+    let barrier_before = Vec.with_capacity<Option<u64>>(insts.len())
+    let cur_barrier: Option<u64> = .None
+    for at in 0..insts.len() {
+        let w = words[at]
+        let inst = insts[at]
+        barrier_before.push(cur_barrier)
+        let reg = w.bits(16, 8).to_u8()
+        if w.opcode() == 0x802 && w.predicate() == 7 && w.bits(72, 4) == 15 && reg != 255 {
+            let key = w.word(1).to_u64()
+            let list = links.get_cloned(key) ?? Vec.new<(u64, u8)>()
+            list.push((at, reg))
+            links.insert(key, list)
+        }
+        if !preserves_gpr(inst, 255) {
+            cur_barrier = .Some(at)
+        }
+        match inst {
+            .Branch { target, .. } => {
+                edges.push((at, target))
+                if w.opcode() != 0x944 {
+                    noncall_in.push((target, at))
+                }
+            }
+            .Indirect { .. } => indirects.push(at)
+            _ => {}
+        }
+    }
+    let branches = CfgEdges.new(edges.view_of())
+    let noncall_entries = EdgeRanges.new(noncall_in.view_of())
+    let returns = Set.new<u64>()
+    let calls_map: Map<u64, CallInfo> = Map.new()
+    let skipped = Vec.new<(u64, u64)>()
+    let callee_cache: Map<(u64, u8), Option<CallInfo>> = Map.new()
+
+    for call in 0..words.len() {
+        let w = words[call]
+        if w.opcode() != 0x944 {
+            continue
+        }
+        let .Branch { target, .. } = insts[call] else { return .None }
+        let bare_noinc = (w.word(0) & 0xffff_0fff) == 0x944 && (w.word(2) & 0xfffc_0000) == 0x03c0_0000
+        if call == 0 {
+            if bare_noinc {
+                skipped.push((call, target))
+                continue
+            }
+            return .None
+        }
+        let link_opt = find_caller_link(insts, links, barrier_before.view_of(), branches.incoming, call)
+        let .Some(link) = link_opt else {
+            if bare_noinc {
+                skipped.push((call, target))
+                continue
+            }
+            return .None
+        }
+        let cache_key = (target, link)
+        let proof_opt = if callee_cache.get_cloned(cache_key) is .Some(cached) {
+            cached
+        } else {
+            let p = prove_callee(words, insts, indirects.view_of(), branches, noncall_entries, target, link)
+            callee_cache.insert(cache_key, p)
+            p
+        }
+        let .Some(proof) = proof_opt else { return .None }
+        returns.insert(proof.returned)
+        calls_map.insert(call, proof)
+    }
+
+    for pair in skipped {
+        let (at, target) = pair
+        for k in calls_map.keys_view() {
+            if calls_map.get_cloned(k) is .Some(proof) {
+                if (target >= proof.target && target <= proof.returned)
+                    || (at >= proof.target && at <= proof.returned)
+                {
+                    return .None
+                }
+            }
+        }
+    }
+    for at in 0..insts.len() {
+        if insts[at] is .Indirect { .. } {
+            if !returns.contains(at) {
+                return .None
+            }
+        }
+    }
+    .Some(calls_map)
+}
+
+priv fn find_caller_link(
+    insts: [Inst],
+    links: Map<u64, Vec<(u64, u8)>>,
+    barrier_before: [Option<u64>],
+    incoming: EdgeRanges,
+    call: u64
+) -> Option<u8> {
+    let .Some(cands) = links.get_view((call + 1) * 16) else { return .None }
+    let pos: u64 = 0
+    while pos < cands.len() {
+        let (at, _) = cands[pos]
+        if at >= call {
+            break
+        }
+        pos += 1
+    }
+    if pos == 0 {
+        return .None
+    }
+    let (at, reg) = cands[pos - 1]
+    if barrier_before[call] is .Some(b) {
+        if b > at {
+            return .None
+        }
+    }
+    for i in (at + 1)..call {
+        if !preserves_gpr(insts[i], reg) {
+            return .None
+        }
+    }
+    if incoming.query(at + 1, call + 1).any() {
+        return .None
+    }
+    .Some(reg)
+}
+
+priv fn prove_callee(
+    words: [Word],
+    insts: [Inst],
+    indirects: [u64],
+    branches: CfgEdges,
+    noncall_entries: EdgeRanges,
+    target: u64,
+    link: u8
+) -> Option<CallInfo> {
+    if target == 0 || target >= insts.len() {
+        return .None
+    }
+    let closed_entry = match insts[target - 1] {
+        .Exit { guard, condition, .. } => guard.is_always() && condition.is_always()
+        .Kill { guard } | .Indirect { guard, .. } => guard.is_always()
+        .Branch { guard, .. } => guard.is_always() && words[target - 1].opcode() != 0x944
+        _ => false
+    }
+    if !closed_entry {
+        return .None
+    }
+    let idx = lower_bound_u64(indirects, target)
+    if idx >= indirects.len() {
+        return .None
+    }
+    let ret = indirects[idx]
+    let .Indirect { reg, guard, uniform } = insts[ret] else { return .None }
+    if uniform || words[ret].opcode() != 0x950 || !guard.is_always() {
+        return .None
+    }
+    let rel = relative_branch_offset(words[ret], 0x950)
+    if rel + (ret.to_i64() + 1) * 16 != 0 {
+        return .None
+    }
+    let alias: Option<u64> = if reg == link { .Some(target) } else { .None }
+    for at in target..ret {
+        if insts[at] is .Branch { target: next, .. } {
+            if words[at].opcode() == 0x944 || next < target || next > ret {
+                return .None
+            }
+            continue
+        }
+        if !preserves_gpr(insts[at], link) {
+            return .None
+        }
+        if !preserves_gpr(insts[at], reg) {
+            let w = words[at]
+            if w.opcode() == 0x202 && w.predicate() == 7 && w.bits(32, 8) == link.to_u32() {
+                alias = .Some(at)
+            } else {
+                alias = .None
+            }
+        }
+    }
+    let .Some(alias_at) = alias else { return .None }
+    if noncall_entries.query(target, ret + 1).outside(target, ret + 1)
+        || branches.incoming.query(target + 1, ret + 1).outside(target, ret + 1)
+    {
+        return .None
+    }
+    if branches.outgoing.query(target, alias_at).maximum() is .Some(m) {
+        if m > alias_at {
+            return .None
+        }
+    }
+    .Some(CallInfo { target, returned: ret })
+}
+
+// --- Closed indirect entries from immutable C1 bank ---
+
+const MAX_CONSTANT_SUCCESSORS: u64 = 16384
+
+pub struct ConstantTargets {
+    pub sites: Vec<u64>
+    pub targets: Vec<u64>
+}
+
+pub fn ConstantTargets.at(ct: ConstantTargets, site: u64) -> Option<Vec<u64>> {
+    let idx = lower_bound_u64(ct.sites.view_of(), site)
+    if idx < ct.sites.len() && ct.sites[idx] == site {
+        let out = Vec.with_capacity<u64>(ct.targets.len())
+        for t in ct.targets {
+            out.push(t)
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+priv fn source_c1_load(w: Word, reg: u8) -> bool {
+    w.opcode() == 0xb82
+        && w.predicate() == 7
+        && w.bits(16, 8) == reg.to_u32()
+        && w.bits(54, 5) == 1
+        && w.bits(73, 3) == 4
+        && w.bits(78, 2) == 0
+}
+
+priv fn source_c1_uload(w: Word, reg: u8) -> bool {
+    w.opcode() == 0xabb
+        && w.predicate() == 7
+        && w.bits(16, 6) == reg.to_u32()
+        && w.bits(54, 5) == 1
+        && w.bits(73, 3) == 4
+        && w.bits(78, 2) == 0
+}
+
+pub fn prove_constant_targets(guest: Guest, code: [u8], insts: [Inst]) -> Option<ConstantTargets> {
+    if guest.words.len() != insts.len() || insts.is_empty() {
+        return .None
+    }
+    for w in guest.words {
+        if w.opcode() == 0x944
+            && ((w.word(0) & 0xffff_0fff) != 0x944 || (w.word(2) & 0xfffc_0000) != 0x03c0_0000)
+        {
+            return .None
+        }
+    }
+    let lo = guest.info.constants_offset.to_u64()
+    let hi = lo + guest.info.constants_bytes.to_u64()
+    if hi > code.len() || hi <= lo {
+        return .None
+    }
+    let target_set = Set.new<u64>()
+    target_set.insert(0)
+    let off = lo
+    while off + 4 <= hi {
+        let val = code[off].to_u32()
+            | (code[off + 1].to_u32() << 8)
+            | (code[off + 2].to_u32() << 16)
+            | (code[off + 3].to_u32() << 24)
+        let tgt = (val >> 4).to_u64()
+        if tgt < insts.len() {
+            target_set.insert(tgt)
+        }
+        off += 4
+    }
+    let targets = Vec.new<u64>()
+    for t in target_set.items_view() {
+        targets.push(t)
+    }
+    targets.sort()
+
+    let entry_set = Set.new<u64>()
+    for t in targets {
+        entry_set.insert(t)
+    }
+    for inst in insts {
+        if inst is .Branch { target, .. } {
+            entry_set.insert(target)
+        }
+    }
+    let entries = Vec.new<u64>()
+    for e in entry_set.items_view() {
+        entries.push(e)
+    }
+    entries.sort()
+
+    let sites = Vec.new<u64>()
+    for at in 0..insts.len() {
+        let .Indirect { reg, uniform, guard } = insts[at] else { continue }
+        let op = guest.words[at].opcode()
+        let valid_brx = op == 0x949 && !uniform && reg != 255
+        let valid_brxu = op == 0x958 && uniform && reg < 63
+        if (!valid_brx && !valid_brxu) || !guard.is_always() {
+            return .None
+        }
+        let load_at: Option<u64> = .None
+        let cur = at
+        while cur > 0 {
+            cur -= 1
+            if (!uniform && source_c1_load(guest.words[cur], reg))
+                || (uniform && source_c1_uload(guest.words[cur], reg))
+            {
+                load_at = .Some(cur)
+                break
+            }
+            let kept = if uniform { preserves_ur(insts[cur], reg) } else { preserves_gpr(insts[cur], reg) }
+            if !kept {
+                break
+            }
+        }
+        let .Some(load_idx) = load_at else { return .None }
+        let epos = lower_bound_u64(entries.view_of(), load_idx + 1)
+        if epos < entries.len() && entries[epos] <= at {
+            return .None
+        }
+        sites.push(at)
+    }
+    if sites.is_empty() || sites.len() * targets.len() > MAX_CONSTANT_SUCCESSORS {
+        return .None
+    }
+    .Some(ConstantTargets { sites, targets })
+}
+
+// --- Basic block planning ---
+
+pub fn plan_blocks(
+    insts: [Inst],
+    calls: Option<Map<u64, CallInfo>>,
+    move constant_targets: Option<ConstantTargets>
+) -> BlockPlan {
+    let indirect = calls.is_none() && constant_targets.is_none()
+    let leader_set = Set.new<u64>()
+    leader_set.insert(0)
+    leader_set.insert(insts.len())
+    if constant_targets is .Some(ct) {
+        for t in ct.targets {
+            leader_set.insert(t)
+        }
+    }
+    if calls is .Some(cm) {
+        for k in cm.keys_view() {
+            leader_set.insert(k + 1)
+        }
+    }
+    for i in 0..insts.len() {
+        if indirect {
+            leader_set.insert(i)
+        }
+        match insts[i] {
+            .Branch { target, .. } => {
+                leader_set.insert(target)
+                leader_set.insert(i + 1)
+            }
+            .Exit { .. } | .Kill { .. } | .Indirect { .. } => {
+                leader_set.insert(i + 1)
+            }
+            _ => {}
+        }
+    }
+    let leaders = Vec.new<u64>()
+    for l in leader_set.items_view() {
+        if l <= insts.len() {
+            leaders.push(l)
+        }
+    }
+    leaders.sort()
+
+    let steps = BlockStep.SoA.with_capacity(if leaders.len() > 0 { leaders.len() - 1 } else { 0 })
+    if leaders.len() >= 2 {
+        for i in 0..(leaders.len() - 1) {
+            let start = leaders[i]
+            let end = leaders[i + 1]
+            if start >= end {
+                continue
+            }
+            let last = end - 1
+            let (term, body_end): (Term, u64) = match insts[last] {
+                .Exit { guard, condition } => (
+                    .Exit { guard, condition, fall: last + 1 },
+                    last
+                )
+                .Kill { guard } => (
+                    .Kill { guard, fall: last + 1 },
+                    last
+                )
+                .Branch { target, guard } => (
+                    .Jump { target, fall: last + 1, guard },
+                    last
+                )
+                .Indirect { reg, uniform, guard } => (
+                    .Indirect { reg, uniform, guard, fall: end },
+                    last
+                )
+                _ => (
+                    .Fall { next: last + 1 },
+                    end
+                )
+            }
+            steps.push(BlockStep { index: start, body_end, term })
+        }
+    }
+    BlockPlan {
+        steps: steps
+        instruction_dispatch: indirect
+        constant_targets: constant_targets
+    }
+}
+
+// --- Subgroup shared-memory barrier placement ---
+
+pub struct BarrierSites {
+    pub sites: Vec<u64>
+}
+
+pub fn BarrierSites.empty() -> BarrierSites {
+    BarrierSites { sites: [] }
+}
+
+pub fn BarrierSites.contains(b: BarrierSites, index: u64) -> bool {
+    let pos = lower_bound_u64(b.sites.view_of(), index)
+    pos < b.sites.len() && b.sites[pos] == index
+}
+
+pub fn BarrierSites.intersects(b: BarrierSites, first: u64, last: u64) -> bool {
+    let pos = lower_bound_u64(b.sites.view_of(), first)
+    pos < b.sites.len() && b.sites[pos] <= last
+}
+
+@derive(Copy, Eq)
+priv enum SharedTouch {
+    None
+    Store
+    Load
+    Atomic
+    Sync
+}
+
+priv fn shared_touch(w: Word) -> SharedTouch {
+    match w.opcode() {
+        0x388 | 0x988 | 0xfae => .Store
+        0x984 | 0x83b => .Load
+        0x38c | 0x38d | 0xf8c => .Atomic
+        0xb1d => {
+            if w.predicate() == 7 && w.word(1) == 0 && (w.word(2) & 0xfffe_ffff) == 0 {
+                .Sync
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn walk_shared(words: [Word], start: u64, end: u64, init_pending: bool) -> (bool, Vec<u64>) {
+    let pending = init_pending
+    let loads = Vec.new<u64>()
+    for idx in start..end {
+        match shared_touch(words[idx]) {
+            .None => {}
+            .Load => {
+                if pending {
+                    loads.push(idx)
+                    pending = false
+                }
+            }
+            .Atomic => {
+                if pending {
+                    loads.push(idx)
+                }
+                pending = true
+            }
+            .Store => {
+                pending = true
+            }
+            .Sync => {
+                pending = false
+            }
+        }
+    }
+    (pending, loads)
+}
+
+priv fn shared_wants_entry(words: [Word], start: u64, end: u64) -> bool {
+    for idx in start..end {
+        match shared_touch(words[idx]) {
+            .None => {}
+            .Load | .Atomic => return true
+            .Store | .Sync => return false
+        }
+    }
+    false
+}
+
+priv fn shared_passes(words: [Word], start: u64, end: u64) -> bool {
+    for idx in start..end {
+        if shared_touch(words[idx]) != .None {
+            return false
+        }
+    }
+    true
+}
+
+priv enum BlockSuccs {
+    Some { targets: Vec<u64> }
+    All
+}
+
+priv fn splits_lanes(term: Term, succs: BlockSuccs) -> bool {
+    let many = match succs {
+        .All => true
+        .Some { targets } => {
+            if targets.len() <= 1 {
+                false
+            } else {
+                let first = targets[0]
+                for i in 1..targets.len() {
+                    if targets[i] != first {
+                        break true
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+    }
+    match term {
+        .Fall { .. } => false
+        .Exit { guard, condition, .. } => !guard.is_always() || !condition.is_always()
+        .Jump { guard, .. } => !guard.is_always()
+        .Kill { guard, .. } => !guard.is_always()
+        .Indirect { guard, .. } => many || !guard.is_always()
+    }
+}
+
+pub fn compute_barriers(
+    words: [Word],
+    plan: BlockPlan,
+    calls: Option<Map<u64, CallInfo>>
+) -> (BarrierSites, BarrierSites) {
+    let count = plan.steps.len()
+    if words.is_empty() || count == 0 {
+        return (BarrierSites.empty(), BarrierSites.empty())
+    }
+    let leader_map: Map<u64, u64> = Map.new()
+    for i in 0..count {
+        leader_map.insert(plan.steps.index[i], i)
+    }
+    let proven_returns: Option<Vec<u64>> = if calls is .Some(cm) {
+        let v = Vec.new<u64>()
+        for k in cm.keys_view() {
+            v.push(k + 1)
+        }
+        .Some(v)
+    } else {
+        .None
+    }
+    let edges = Vec.with_capacity<BlockSuccs>(count)
+    for i in 0..count {
+        let end = plan.steps.body_end[i]
+        let term = plan.steps.term[i]
+        let succ: BlockSuccs = match term {
+            .Fall { next } => {
+                let v = Vec.new<u64>()
+                if leader_map.get_cloned(next) is .Some(b) { v.push(b) }
+                .Some { targets: v }
+            }
+            .Exit { guard, condition, fall } => {
+                let v = Vec.new<u64>()
+                if !guard.is_always() || !condition.is_always() {
+                    if leader_map.get_cloned(fall) is .Some(b) { v.push(b) }
+                }
+                .Some { targets: v }
+            }
+            .Kill { guard, fall } => {
+                let v = Vec.new<u64>()
+                if !guard.is_always() {
+                    if leader_map.get_cloned(fall) is .Some(b) { v.push(b) }
+                }
+                .Some { targets: v }
+            }
+            .Jump { target, fall, guard } => {
+                let v = Vec.new<u64>()
+                if leader_map.get_cloned(target) is .Some(b) { v.push(b) }
+                if !guard.is_always() {
+                    if leader_map.get_cloned(fall) is .Some(b) { v.push(b) }
+                }
+                .Some { targets: v }
+            }
+            .Indirect { guard, fall, .. } => {
+                let ct_opt: Option<Vec<u64>> = if plan.constant_targets is .Some(ct) {
+                    ct.at(end)
+                } else {
+                    .None
+                }
+                if ct_opt is .Some(ts) {
+                    let v = Vec.new<u64>()
+                    for pc in ts {
+                        if leader_map.get_cloned(pc) is .Some(b) { v.push(b) }
+                    }
+                    if !guard.is_always() {
+                        if leader_map.get_cloned(fall) is .Some(b) { v.push(b) }
+                    }
+                    .Some { targets: v }
+                } else if proven_returns is .Some(rets) {
+                    let v = Vec.new<u64>()
+                    for pc in rets {
+                        if leader_map.get_cloned(pc) is .Some(b) { v.push(b) }
+                    }
+                    if !guard.is_always() {
+                        if leader_map.get_cloned(fall) is .Some(b) { v.push(b) }
+                    }
+                    .Some { targets: v }
+                } else {
+                    .All
+                }
+            }
+        }
+        edges.push(succ)
+    }
+
+    // Backward pass: which blocks want a barrier before executing
+    let wants = Vec.with_capacity<bool>(count)
+    let preds = Vec.with_capacity<Vec<u64>>(count)
+    let queue = Vec.new<u64>()
+    for i in 0..count {
+        let w = shared_wants_entry(words, plan.steps.index[i], plan.steps.body_end[i])
+        wants.push(w)
+        if w { queue.push(i) }
+        preds.push([])
+    }
+    let fans = Vec.new<u64>()
+    for i in 0..count {
+        match edges[i] {
+            .Some { targets } => {
+                for s in targets {
+                    preds[s].push(i)
+                }
+            }
+            .All => fans.push(i)
+        }
+    }
+    if !fans.is_empty() {
+        for i in 0..count {
+            for f in fans {
+                preds[i].push(f)
+            }
+        }
+    }
+    let qhead: u64 = 0
+    while qhead < queue.len() {
+        let blk = queue[qhead]
+        qhead += 1
+        for p in preds[blk] {
+            if !wants[p] && shared_passes(words, plan.steps.index[p], plan.steps.body_end[p]) {
+                wants[p] = true
+                queue.push(p)
+            }
+        }
+    }
+
+    // Forward pass: propagate pending shared stores
+    let incoming = Vec.with_capacity<bool>(count)
+    let outgoing = Vec.with_capacity<bool>(count)
+    let seen = Vec.with_capacity<bool>(count)
+    let queued = Vec.with_capacity<bool>(count)
+    for _ in 0..count {
+        incoming.push(false)
+        outgoing.push(false)
+        seen.push(false)
+        queued.push(false)
+    }
+    let fqueue = Vec.new<u64>()
+    fqueue.push(0)
+    queued[0] = true
+    let fhead: u64 = 0
+    while fhead < fqueue.len() {
+        let blk = fqueue[fhead]
+        fhead += 1
+        queued[blk] = false
+        let (pending0, _) = walk_shared(words, plan.steps.index[blk], plan.steps.body_end[blk], incoming[blk])
+        let pending = pending0
+        let succ_wants = match edges[blk] {
+            .All => {
+                for w in wants { if w { break true } } else { false }
+            }
+            .Some { targets } => {
+                for s in targets { if wants[s] { break true } } else { false }
+            }
+        }
+        if pending && splits_lanes(plan.steps.term[blk], edges[blk]) && succ_wants {
+            pending = false
+        }
+        let first = !seen[blk]
+        seen[blk] = true
+        if !first && pending == outgoing[blk] {
+            continue
+        }
+        outgoing[blk] = pending
+        match edges[blk] {
+            .All => {
+                for s in 0..count {
+                    let enter = incoming[s] || pending
+                    let ch = enter != incoming[s]
+                    incoming[s] = enter
+                    if (ch || !seen[s]) && !queued[s] {
+                        fqueue.push(s)
+                        queued[s] = true
+                    }
+                }
+            }
+            .Some { targets } => {
+                for s in targets {
+                    let enter = incoming[s] || pending
+                    let ch = enter != incoming[s]
+                    incoming[s] = enter
+                    if (ch || !seen[s]) && !queued[s] {
+                        fqueue.push(s)
+                        queued[s] = true
+                    }
+                }
+            }
+        }
+    }
+
+    let load_set = Set.new<u64>()
+    let split_set = Set.new<u64>()
+    for i in 0..count {
+        if !seen[i] {
+            continue
+        }
+        let (pending, sites) = walk_shared(words, plan.steps.index[i], plan.steps.body_end[i], incoming[i])
+        for s in sites {
+            load_set.insert(s)
+        }
+        let succ_wants = match edges[i] {
+            .All => {
+                for w in wants { if w { break true } } else { false }
+            }
+            .Some { targets } => {
+                for s in targets { if wants[s] { break true } } else { false }
+            }
+        }
+        if pending && splits_lanes(plan.steps.term[i], edges[i]) && succ_wants {
+            split_set.insert(plan.steps.body_end[i])
+        }
+    }
+    let loads_vec = Vec.new<u64>()
+    for x in load_set.items_view() { loads_vec.push(x) }
+    loads_vec.sort()
+    let splits_vec = Vec.new<u64>()
+    for x in split_set.items_view() { splits_vec.push(x) }
+    splits_vec.sort()
+    (BarrierSites { sites: loads_vec }, BarrierSites { sites: splits_vec })
+}

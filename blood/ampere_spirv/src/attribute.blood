@@ -1,0 +1,46 @@
+namespace ampere_spirv
+
+/// Guest attribute byte. Position is `0x70`. User vec4s occupy `0x80..0x280`.
+@derive(Copy, Eq)
+pub enum AttributeSlot {
+    Position { component: u8 }
+    PointSize
+    User { location: u8, component: u8 }
+    VertexIndex
+    InstanceIndex
+    BaseInstance
+    FragCoord { component: u8 }
+    FrontFacing
+    PrimitiveId
+    PointCoord { component: u8 }
+    ShadingRate
+}
+
+pub fn attribute_slot(address: u32) -> Option<AttributeSlot> {
+    if address % 4 != 0 {
+        return .None
+    }
+    match address {
+        0x05c => return .Some(.ShadingRate)
+        0x060 => return .Some(.PrimitiveId)
+        0x06c => return .Some(.PointSize)
+        0x2f8 => return .Some(.InstanceIndex)
+        0x2fc => return .Some(.VertexIndex)
+        0x3fc => return .Some(.FrontFacing)
+        _ => {}
+    }
+    if address >= 0x2e0 && address <= 0x2e4 {
+        return .Some(.PointCoord { component: ((address - 0x2e0) / 4).to_u8() })
+    }
+    if address >= 0x70 && address < 0x80 {
+        return .Some(.Position { component: ((address - 0x70) / 4).to_u8() })
+    }
+    if address >= 0x80 && address < 0x280 {
+        let rel = address - 0x80
+        return .Some(.User {
+            location: (rel / 16).to_u8()
+            component: ((rel % 16) / 4).to_u8()
+        })
+    }
+    .None
+}
