@@ -1,0 +1,83 @@
+namespace vulkan_sys
+
+test "Vulkan.Sim enforces linear leases, out-of-order fences, sparse tickets, and zero leaks" {
+    provide { Vulkan.Sim } {
+        let ver = Vulkan.enumerate_instance_version()?
+        assert ver == VK_API_VERSION_1_3
+
+        let mem = Vulkan.allocate_memory(1, 65536, 0)?
+        defer { Vulkan.free_memory(1, move mem) }
+
+        let buf = Vulkan.create_buffer(1, 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?
+        defer { Vulkan.destroy_buffer(1, move buf) }
+
+        let img = Vulkan.create_image_2d(1, 1920, 1080, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)?
+        defer { Vulkan.destroy_image(1, move img) }
+
+        Vulkan.bind_buffer_memory(1, buf, mem, 0)?
+
+        let sem = Vulkan.create_timeline_semaphore(1, 10)?
+        defer { Vulkan.destroy_semaphore(1, move sem) }
+
+        assert Vulkan.get_timeline_value(1, sem)? == 10
+        Vulkan.signal_timeline(1, sem, 42)?
+        assert Vulkan.get_timeline_value(1, sem)? == 42
+
+        // Out-of-order fence completion: fence B completes before fence A
+        let f_a = Vulkan.create_fence(1, false)?
+        defer { Vulkan.destroy_fence(1, move f_a) }
+
+        let f_b = Vulkan.create_fence(1, false)?
+        defer { Vulkan.destroy_fence(1, move f_b) }
+
+        assert !Vulkan.wait_fence(1, f_a, 0)?
+        assert !Vulkan.wait_fence(1, f_b, 0)?
+        VulkanSimControl.complete_fence(f_b.raw())
+        assert !Vulkan.wait_fence(1, f_a, 0)?
+        assert Vulkan.wait_fence(1, f_b, 0)?
+        VulkanSimControl.complete_fence(f_a.raw())
+        assert Vulkan.wait_fence(1, f_a, 0)?
+
+        // Sparse bind ticket + barrier + draw recording
+        let ticket = Vulkan.bind_sparse_buffer(1, buf.raw(), 0, 4096, mem.raw(), 0)?
+        errdefer { let _ = Vulkan.retire_sparse_ticket(move ticket) }
+
+        Vulkan.record_buffer_barrier(
+            1, buf.raw(), 0, 4096,
+            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT
+        )
+        Vulkan.record_draw(1, 3, 1, 0, 0)
+        Vulkan.record_dispatch(1, 8, 8, 1)
+
+        let ev = Vulkan.create_event(1)?
+        defer { Vulkan.destroy_event(1, move ev) }
+
+        let ul = mint_upload_slice(buf.raw(), 0, 256, 7)
+
+        let mid = VulkanSimControl.snapshot()
+        assert mid.live_buffers == 1 && mid.live_images == 1 && mid.live_memory == 1
+        assert mid.live_fences == 2 && mid.live_semaphores == 1 && mid.live_events == 1
+        assert mid.pending_sparse == 1 && mid.barrier_count == 1
+        assert mid.draw_count == 1 && mid.dispatch_count == 1
+
+        // Explicit physical retirement of upload slice and sparse ticket
+        assert retire_upload_slice(move ul) == 7
+        let _ = Vulkan.retire_sparse_ticket(move ticket)
+    }
+
+    // Separate scoped block verifies zero leaks after all `defer` cleanups run!
+    provide { Vulkan.Sim } {
+        let clean = VulkanSimControl.snapshot()
+        assert clean.live_buffers == 0 && clean.live_images == 0 && clean.live_memory == 0
+    }
+}
+
+test "Vulkan.Live queries real RX 9070 XT Vulkan instance version" {
+    provide { VulkanRaw, VkAddrHelpers, Vulkan.Live } {
+        let ver = Vulkan.enumerate_instance_version()?
+        let major = (ver >> 22) & 0x7f
+        let minor = (ver >> 12) & 0x3ff
+        assert major >= 1 && minor >= 3
+    }
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "vulkan_sys"
+    ffi: Ffi {
+        symbols: [
+            "zvk_*"
+        ]
+        linux: Link {
+            c_sources: ["csrc/vk_dispatch.c"]
+            libs: ["vulkan"]
+        }
+    }
+}

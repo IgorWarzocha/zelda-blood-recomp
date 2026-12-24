@@ -1,0 +1,201 @@
+namespace os_asm
+
+/// Default x86-64 MXCSR value (all FP exceptions masked, round-to-nearest, no FTZ/DAZ).
+pub const MXCSR_DEFAULT: u32 = 0x1f80
+
+/// MXCSR Flush-To-Zero (bit 15) and Denormals-Are-Zero (bit 6) mask.
+pub const MXCSR_FTZ_DAZ_MASK: u32 = 0x8040
+
+/// MXCSR Rounding Control (bits 14:13) mask.
+pub const MXCSR_RC_MASK: u32 = 0x6000
+
+/// MXCSR bits controlled by guest FPCR sync (FTZ, DAZ, and rounding control).
+pub const MXCSR_GUEST_SYNC_MASK: u32 = 0xe040
+
+/// AArch64 FPCR Flush-to-Zero bit (bit 24).
+pub const FPCR_FZ_BIT: u64 = 1u64 << 24u64
+
+/// AArch64 FPCR rounding modes (RMode bits 23:22).
+pub const RMODE_RN: u32 = 0
+pub const RMODE_RP: u32 = 1
+pub const RMODE_RM: u32 = 2
+pub const RMODE_RZ: u32 = 3
+
+/// Pair of 64-bit halves representing a 128-bit memory word.
+@derive(Copy, Eq, Show)
+pub struct Word128 {
+    pub lo: u64
+    pub hi: u64
+}
+
+/// Outcome of a 128-bit compare-and-swap.
+@derive(Copy, Eq, Show)
+pub struct Cas128Result {
+    pub swapped: bool
+    pub observed: Word128
+}
+
+/// Minimal x86-64 machine-ABI FFI service backed by `csrc/cpu_asm.c`.
+pub shareable extern service OsAsmRaw {
+    fn cas128(
+        addr: u64,
+        exp_lo: u64,
+        exp_hi: u64,
+        new_lo: u64,
+        new_hi: u64,
+        mut obs_lo: u64,
+        mut obs_hi: u64
+    ) -> u32 = "zasm_cas128";
+    fn load128(addr: u64, mut out_lo: u64, mut out_hi: u64) = "zasm_load128";
+    fn has_atomic_load128() -> u32 = "zasm_has_atomic_load128";
+    fn read_mxcsr() -> u32 = "zasm_read_mxcsr";
+    fn write_mxcsr(val: u32) = "zasm_write_mxcsr";
+    fn sync_mxcsr_fpcr(fpcr: u64) = "zasm_sync_mxcsr_fpcr";
+    fn set_mxcsr_rounding(rmode: u32) -> u32 = "zasm_set_mxcsr_rounding";
+    fn atomic_read_bytes(src: u64, mut dst: [u8]) = "zasm_atomic_read_bytes";
+    fn atomic_write_bytes(dst: u64, src: [u8]) = "zasm_atomic_write_bytes";
+    fn bytes_addr(buf: [u8]) -> u64 = "zasm_bytes_addr";
+}
+
+/// Atomic compare-and-swap of one 16-byte-aligned cell at `addr`.
+pub fn cas128(addr: u64, expected: Word128, next: Word128) -> Cas128Result needs { OsAsmRaw } {
+    let obs_lo: u64 = 0
+    let obs_hi: u64 = 0
+    let ok = OsAsmRaw.cas128(
+        addr,
+        expected.lo,
+        expected.hi,
+        next.lo,
+        next.hi,
+        mut obs_lo,
+        mut obs_hi
+    )
+    Cas128Result {
+        swapped: ok != 0,
+        observed: Word128 { lo: obs_lo, hi: obs_hi }
+    }
+}
+
+/// Atomic 128-bit load of one 16-byte-aligned cell at `addr`.
+pub fn load128(addr: u64) -> Word128 needs { OsAsmRaw } {
+    let lo: u64 = 0
+    let hi: u64 = 0
+    OsAsmRaw.load128(addr, mut lo, mut hi)
+    Word128 { lo, hi }
+}
+
+/// Reports whether the host CPU supports single-copy atomic 128-bit AVX loads.
+pub fn has_atomic_load128() -> bool needs { OsAsmRaw } {
+    OsAsmRaw.has_atomic_load128() != 0
+}
+
+/// Reads the current x86-64 MXCSR register.
+pub fn read_mxcsr() -> u32 needs { OsAsmRaw } {
+    OsAsmRaw.read_mxcsr()
+}
+
+/// Writes the x86-64 MXCSR register.
+pub fn write_mxcsr(val: u32) needs { OsAsmRaw } {
+    OsAsmRaw.write_mxcsr(val)
+}
+
+/// Syncs MXCSR FTZ/DAZ bits (`0x8040`) from AArch64 `FPCR` bit 24.
+pub fn sync_mxcsr_fpcr(fpcr: u64) needs { OsAsmRaw } {
+    OsAsmRaw.sync_mxcsr_fpcr(fpcr)
+}
+
+/// Resets MXCSR to `0x1f80` plus FTZ/DAZ derived from AArch64 `FPCR` bit 24.
+pub fn reset_mxcsr_for_fpcr(fpcr: u64) needs { OsAsmRaw } {
+    let flush: u32 = if (fpcr & FPCR_FZ_BIT) != 0 { MXCSR_FTZ_DAZ_MASK } else { 0 }
+    let wanted = MXCSR_DEFAULT | flush
+    let cur = OsAsmRaw.read_mxcsr()
+    if cur != wanted {
+        OsAsmRaw.write_mxcsr(wanted)
+    }
+}
+
+/// Sets MXCSR rounding mode bits (`0x6000`) from an AArch64 `FPCR.RMode` value
+/// (`0=RN, 1=RP, 2=RM, 3=RZ`) and returns the prior MXCSR value.
+pub fn set_mxcsr_rounding(rmode: u32) -> u32 needs { OsAsmRaw } {
+    OsAsmRaw.set_mxcsr_rounding(rmode)
+}
+
+/// Exact width-preserving (1/2/4/8-byte) atomic read from guest memory at `src`.
+pub fn atomic_read_bytes(src: u64, mut dst: [u8]) needs { OsAsmRaw } {
+    OsAsmRaw.atomic_read_bytes(src, mut dst)
+}
+
+/// Exact width-preserving (1/2/4/8-byte) atomic write into guest memory at `dst`.
+pub fn atomic_write_bytes(dst: u64, src: [u8]) needs { OsAsmRaw } {
+    OsAsmRaw.atomic_write_bytes(dst, src)
+}
+
+/// Returns the raw address of `buf`'s first byte.
+pub fn bytes_addr(buf: [u8]) -> u64 needs { OsAsmRaw } {
+    OsAsmRaw.bytes_addr(buf)
+}
+
+/// Linear guard that restores masked x86-64 MXCSR bits when consumed.
+pub linear struct MxcsrGuard {
+    priv saved: u32
+    priv mask: u32
+}
+
+/// Captures the full MXCSR register so it can be restored later.
+pub fn MxcsrGuard.capture() -> MxcsrGuard needs { OsAsmRaw } {
+    MxcsrGuard {
+        saved: OsAsmRaw.read_mxcsr(),
+        mask: 0xffff_ffffu32
+    }
+}
+
+/// Switches MXCSR rounding mode to AArch64 `rmode` and returns a guard restoring `0x6000`.
+pub fn MxcsrGuard.enter_rounding(rmode: u32) -> MxcsrGuard needs { OsAsmRaw } {
+    MxcsrGuard {
+        saved: OsAsmRaw.set_mxcsr_rounding(rmode),
+        mask: MXCSR_RC_MASK
+    }
+}
+
+/// Syncs MXCSR FTZ/DAZ bits from `fpcr` and returns a guard restoring `0x8040`.
+pub fn MxcsrGuard.enter_fpcr(fpcr: u64) -> MxcsrGuard needs { OsAsmRaw } {
+    let saved = OsAsmRaw.read_mxcsr()
+    OsAsmRaw.sync_mxcsr_fpcr(fpcr)
+    MxcsrGuard {
+        saved,
+        mask: MXCSR_FTZ_DAZ_MASK
+    }
+}
+
+/// Returns the raw MXCSR value captured when the guard was created.
+pub fn MxcsrGuard.saved(g: MxcsrGuard) -> u32 {
+    g.saved
+}
+
+/// Restores the guarded MXCSR bits if the live register differs.
+pub fn MxcsrGuard.restore(move g: MxcsrGuard) needs { OsAsmRaw } {
+    let MxcsrGuard { saved, mask } = move g
+    let cur = OsAsmRaw.read_mxcsr()
+    let wanted = (cur & ~mask) | (saved & mask)
+    if cur != wanted {
+        OsAsmRaw.write_mxcsr(wanted)
+    }
+}
+
+/// Restores the saved MXCSR while clearing guest rounding control and syncing FTZ/DAZ from `fpcr`.
+pub fn MxcsrGuard.restore_and_sync(move g: MxcsrGuard, fpcr: u64) needs { OsAsmRaw } {
+    let MxcsrGuard { saved, mask: _ } = move g
+    let flush: u32 = if (fpcr & FPCR_FZ_BIT) != 0 { MXCSR_FTZ_DAZ_MASK } else { 0 }
+    let wanted = (saved & ~MXCSR_GUEST_SYNC_MASK) | flush
+    let cur = OsAsmRaw.read_mxcsr()
+    if cur != wanted {
+        OsAsmRaw.write_mxcsr(wanted)
+    }
+}
+
+/// Runs `body` with MXCSR rounding control set to AArch64 `rmode`, then restores it.
+pub fn with_rounding<R>(rmode: u32, body: () -> R) -> R needs { OsAsmRaw } {
+    let g = MxcsrGuard.enter_rounding(rmode)
+    defer MxcsrGuard.restore(move g)
+    body()
+}

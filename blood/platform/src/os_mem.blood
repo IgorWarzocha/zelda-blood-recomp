@@ -1,0 +1,1000 @@
+namespace platform
+
+// Virtual memory abstraction:
+// - `extern service OsMemRaw`: raw Linux `mmap`/`munmap`/`mprotect`/`mremap`/`madvise`/`memfd_create`.
+// - `linear struct MemMapping` and `linear struct MemFd`: cannot be dropped without explicit unmap/close.
+// - `service OsMem`: high-level VM capability with `OsMem.Live` (real Linux kernel) and
+//   `OsMem.Sim` (deterministic in-memory VM simulator for tests & model checking).
+
+// Linux protection flags.
+pub const PROT_NONE: i32 = 0
+pub const PROT_READ: i32 = 1
+pub const PROT_WRITE: i32 = 2
+pub const PROT_EXEC: i32 = 4
+
+// Linux mmap flags.
+pub const MAP_SHARED: i32 = 1
+pub const MAP_PRIVATE: i32 = 2
+pub const MAP_FIXED: i32 = 16
+pub const MAP_ANONYMOUS: i32 = 32
+pub const MAP_NORESERVE: i32 = 16384
+pub const MAP_FIXED_NOREPLACE: i32 = 1048576
+
+// Linux mremap flags.
+pub const MREMAP_MAYMOVE: i32 = 1
+pub const MREMAP_FIXED: i32 = 2
+
+// Linux madvise constants.
+pub const MADV_NORMAL: i32 = 0
+pub const MADV_RANDOM: i32 = 1
+pub const MADV_SEQUENTIAL: i32 = 2
+pub const MADV_WILLNEED: i32 = 3
+pub const MADV_DONTNEED: i32 = 4
+pub const MADV_FREE: i32 = 8
+
+// Linux memfd_create flags.
+pub const MFD_CLOEXEC: u32 = 1
+
+/// Page protection bitmask.
+@derive(Copy, Eq, Show)
+pub struct Prot {
+    pub bits: i32
+}
+
+pub fn Prot.none() -> Prot {
+    Prot { bits: PROT_NONE }
+}
+
+pub fn Prot.read() -> Prot {
+    Prot { bits: PROT_READ }
+}
+
+pub fn Prot.read_write() -> Prot {
+    Prot { bits: PROT_READ | PROT_WRITE }
+}
+
+pub fn Prot.read_exec() -> Prot {
+    Prot { bits: PROT_READ | PROT_EXEC }
+}
+
+pub fn Prot.rwx() -> Prot {
+    Prot { bits: PROT_READ | PROT_WRITE | PROT_EXEC }
+}
+
+pub fn Prot.from_bits(bits: i32) -> Prot {
+    Prot { bits }
+}
+
+pub fn Prot.can_read(p: Prot) -> bool {
+    (p.bits & PROT_READ) != 0
+}
+
+pub fn Prot.can_write(p: Prot) -> bool {
+    (p.bits & PROT_WRITE) != 0
+}
+
+pub fn Prot.can_exec(p: Prot) -> bool {
+    (p.bits & PROT_EXEC) != 0
+}
+
+/// Virtual memory advice (`madvise`).
+@derive(Copy, Eq, Show)
+pub enum Advice {
+    Normal
+    Random
+    Sequential
+    WillNeed
+    DontNeed
+    Free
+}
+
+pub fn Advice.to_raw(a: Advice) -> i32 {
+    match a {
+        .Normal => MADV_NORMAL
+        .Random => MADV_RANDOM
+        .Sequential => MADV_SEQUENTIAL
+        .WillNeed => MADV_WILLNEED
+        .DontNeed => MADV_DONTNEED
+        .Free => MADV_FREE
+    }
+}
+
+/// Owned virtual-memory mapping. Linear: must be explicitly released with `OsMem.unmap`.
+pub linear struct MemMapping {
+    priv base: u64
+    priv size: u64
+    priv prot_bits: i32
+    priv id: u64
+}
+
+pub fn MemMapping.addr(m: MemMapping) -> Address {
+    Address { raw: m.base }
+}
+
+pub fn MemMapping.len(m: MemMapping) -> u64 {
+    m.size
+}
+
+pub fn MemMapping.prot(m: MemMapping) -> Prot {
+    Prot { bits: m.prot_bits }
+}
+
+/// Owned anonymous memory file descriptor (`memfd_create`). Linear: must be closed via `OsMem.memfd_close`.
+pub linear struct MemFd {
+    priv raw_fd: i32
+    priv sim_id: u64
+}
+
+pub fn MemFd.raw(fd: MemFd) -> i32 {
+    fd.raw_fd
+}
+
+/// Raw Linux virtual-memory C shim bindings.
+pub shareable extern service OsMemRaw {
+    fn mmap(addr_hint: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64, mut err: i32) -> u64 = "zplat_mmap"
+    fn munmap(addr: u64, len: u64) -> i32 = "zplat_munmap"
+    fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "zplat_mprotect"
+    fn mremap(old_addr: u64, old_len: u64, new_len: u64, flags: i32, new_addr: u64, mut err: i32) -> u64 = "zplat_mremap"
+    fn madvise(addr: u64, len: u64, advice: i32) -> i32 = "zplat_madvise"
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 = "zplat_memfd_create"
+    fn close_fd(fd: i32) -> i32 = "zplat_close"
+    fn ftruncate(fd: i32, len: i64) -> i32 = "zplat_ftruncate"
+    fn page_size() -> u64 = "zplat_page_size"
+    fn mem_read(addr: u64, mut dst: [u8]) -> i32 = "zplat_mem_read"
+    fn mem_write(addr: u64, src: [u8]) -> i32 = "zplat_mem_write"
+}
+
+/// Virtual memory operations, switchable between `OsMem.Live` and `OsMem.Sim`.
+pub service OsMem {
+    fn page_size() -> u64
+    fn map(hint: Address, len: u64, prot: Prot, flags: i32) -> MemMapping fails { Error }
+    fn map_fd(hint: Address, len: u64, prot: Prot, flags: i32, fd: MemFd, offset: u64) -> MemMapping fails { Error }
+    fn protect(mut mapping: MemMapping, prot: Prot) -> () fails { Error }
+    fn protect_range(mapping: MemMapping, offset: u64, len: u64, prot: Prot) -> () fails { Error }
+    fn remap(mut mapping: MemMapping, new_len: u64, flags: i32, new_addr: Address) -> () fails { Error }
+    fn advise(mapping: MemMapping, offset: u64, len: u64, advice: Advice) -> () fails { Error }
+    fn read_bytes(mapping: MemMapping, offset: u64, mut dst: [u8]) -> () fails { Error }
+    fn write_bytes(mapping: MemMapping, offset: u64, src: [u8]) -> () fails { Error }
+    fn unmap(move mapping: MemMapping) -> () fails { Error }
+    fn unmap_quiet(move mapping: MemMapping)
+    fn memfd_create(name: str, flags: u32) -> MemFd fails { Error }
+    fn memfd_resize(fd: MemFd, len: u64) -> () fails { Error }
+    fn memfd_close(move fd: MemFd) -> () fails { Error }
+    fn memfd_close_quiet(move fd: MemFd)
+}
+
+/// Inspection interface for `OsMem.Sim` tests and model checking.
+@derive(Copy, Eq, Show)
+pub struct SimMemStats {
+    pub live_mappings: u64
+    pub live_memfds: u64
+    pub total_mapped_bytes: u64
+}
+
+pub service OsMem.SimControl {
+    fn stats() -> SimMemStats
+}
+
+priv fn round_up_page(len: u64, ps: u64) -> u64 {
+    let rem = len % ps
+    if rem == 0 {
+        len
+    } else {
+        len.saturating_add(ps - rem)
+    }
+}
+
+priv fn check_bounds(size: u64, offset: u64, len: u64) -> () fails { Error } {
+    if offset > size || len > size - offset {
+        fail Error.OutOfBounds
+    }
+}
+
+// ============================================================================
+// OsMem.Live: real Linux virtual-memory implementation
+// ============================================================================
+
+pub layer OsMem.Live: OsMem needs { OsMemRaw } {
+    fn page_size() -> u64 {
+        OsMemRaw.page_size()
+    }
+
+    fn map(hint: Address, len: u64, prot: Prot, flags: i32) -> MemMapping fails { Error } {
+        if len == 0 {
+            fail Error.InvalidArg
+        }
+        let eff_flags = flags | MAP_ANONYMOUS
+        let err: i32 = 0
+        let base = OsMemRaw.mmap(hint.raw, len, prot.bits, eff_flags, -1, 0, mut err)
+        if base == 0 {
+            fail Error.Os { code: err }
+        }
+        MemMapping { base, size: len, prot_bits: prot.bits, id: 0 }
+    }
+
+    fn map_fd(hint: Address, len: u64, prot: Prot, flags: i32, fd: MemFd, offset: u64) -> MemMapping fails { Error } {
+        if len == 0 || fd.raw_fd < 0 {
+            fail Error.InvalidArg
+        }
+        let err: i32 = 0
+        let base = OsMemRaw.mmap(hint.raw, len, prot.bits, flags, fd.raw_fd, offset.to_i64(), mut err)
+        if base == 0 {
+            fail Error.Os { code: err }
+        }
+        MemMapping { base, size: len, prot_bits: prot.bits, id: 0 }
+    }
+
+    fn protect(mut mapping: MemMapping, prot: Prot) -> () fails { Error } {
+        let rc = OsMemRaw.mprotect(mapping.base, mapping.size, prot.bits)
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+        mapping.prot_bits = prot.bits
+    }
+
+    fn protect_range(mapping: MemMapping, offset: u64, len: u64, prot: Prot) -> () fails { Error } {
+        if len == 0 {
+            fail Error.InvalidArg
+        }
+        check_bounds(mapping.size, offset, len)?
+        let rc = OsMemRaw.mprotect(mapping.base + offset, len, prot.bits)
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+    }
+
+    fn remap(mut mapping: MemMapping, new_len: u64, flags: i32, new_addr: Address) -> () fails { Error } {
+        if new_len == 0 {
+            fail Error.InvalidArg
+        }
+        let err: i32 = 0
+        let next = OsMemRaw.mremap(mapping.base, mapping.size, new_len, flags, new_addr.raw, mut err)
+        if next == 0 {
+            fail Error.Os { code: err }
+        }
+        mapping.base = next
+        mapping.size = new_len
+    }
+
+    fn advise(mapping: MemMapping, offset: u64, len: u64, advice: Advice) -> () fails { Error } {
+        if len == 0 {
+            fail Error.InvalidArg
+        }
+        check_bounds(mapping.size, offset, len)?
+        let rc = OsMemRaw.madvise(mapping.base + offset, len, advice.to_raw())
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+    }
+
+    fn read_bytes(mapping: MemMapping, offset: u64, mut dst: [u8]) -> () fails { Error } {
+        let count = dst.len()
+        check_bounds(mapping.size, offset, count)?
+        if count == 0 {
+            return
+        }
+        if !mapping.prot().can_read() {
+            fail Error.PermissionDenied
+        }
+        let rc = OsMemRaw.mem_read(mapping.base + offset, mut dst)
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+    }
+
+    fn write_bytes(mapping: MemMapping, offset: u64, src: [u8]) -> () fails { Error } {
+        let count = src.len()
+        check_bounds(mapping.size, offset, count)?
+        if count == 0 {
+            return
+        }
+        if !mapping.prot().can_write() {
+            fail Error.PermissionDenied
+        }
+        let rc = OsMemRaw.mem_write(mapping.base + offset, src)
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+    }
+
+    fn unmap(move mapping: MemMapping) -> () fails { Error } {
+        let MemMapping { base, size, .. } = move mapping
+        let rc = OsMemRaw.munmap(base, size)
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+    }
+
+    fn unmap_quiet(move mapping: MemMapping) {
+        let MemMapping { base, size, .. } = move mapping
+        let _ = OsMemRaw.munmap(base, size)
+    }
+
+    fn memfd_create(name: str, flags: u32) -> MemFd fails { Error } {
+        let fd = provide { std.mem.Arena } {
+            let cname = try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => fail Error.InvalidArg }
+            OsMemRaw.memfd_create(cname, flags)
+        }
+        if fd < 0 {
+            fail Error.Os { code: -fd }
+        }
+        MemFd { raw_fd: fd, sim_id: 0 }
+    }
+
+    fn memfd_resize(fd: MemFd, len: u64) -> () fails { Error } {
+        if fd.raw_fd < 0 {
+            fail Error.InvalidArg
+        }
+        let rc = OsMemRaw.ftruncate(fd.raw_fd, len.to_i64())
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+    }
+
+    fn memfd_close(move fd: MemFd) -> () fails { Error } {
+        let MemFd { raw_fd, .. } = move fd
+        let rc = OsMemRaw.close_fd(raw_fd)
+        if rc < 0 {
+            fail Error.Os { code: -rc }
+        }
+    }
+
+    fn memfd_close_quiet(move fd: MemFd) {
+        let MemFd { raw_fd, .. } = move fd
+        let _ = OsMemRaw.close_fd(raw_fd)
+    }
+}
+
+// ============================================================================
+// OsMem.Sim: deterministic in-memory virtual-memory simulator
+// ============================================================================
+
+priv const SIM_BASE_ADDR: u64 = 0x10000000
+priv const SIM_PAGE_SIZE: u64 = 4096
+
+priv struct SimRegion {
+    id: u64
+    base: u64
+    size: u64
+    page_prots: Vec<i32>
+    data: Vec<u8>
+    fd_id: u64
+    fd_offset: u64
+    shared: bool
+}
+
+priv struct SimMemFd {
+    id: u64
+    name: str
+    data: Vec<u8>
+    open: bool
+}
+
+priv struct SimVmState {
+    next_addr: u64
+    next_id: u64
+    next_fd_id: u64
+    regions: Vec<SimRegion>
+    memfds: Vec<SimMemFd>
+}
+
+priv fn sim_vm_new() -> SimVmState {
+    SimVmState {
+        next_addr: SIM_BASE_ADDR
+        next_id: 1
+        next_fd_id: 1
+        regions: []
+        memfds: []
+    }
+}
+
+priv fn sim_overlaps(regions: [SimRegion], skip_id: u64, start: u64, end: u64) -> bool {
+    for r in regions {
+        if r.id != skip_id && start < r.base + r.size && r.base < end {
+            return true
+        }
+    }
+    false
+}
+
+priv fn sim_find_region(regions: [SimRegion], id: u64) -> Option<u64> {
+    let n = regions.len()
+    for i in 0..n {
+        if regions[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn sim_find_memfd(memfds: [SimMemFd], id: u64) -> Option<u64> {
+    let n = memfds.len()
+    for i in 0..n {
+        if memfds[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn sim_choose_base(
+    mut vm: SimVmState,
+    hint: u64,
+    mapped_len: u64,
+    flags: i32,
+    skip_id: u64
+) -> u64 fails { Error } {
+    let fixed_noreplace = (flags & MAP_FIXED_NOREPLACE) != 0
+    let fixed = (flags & MAP_FIXED) != 0
+    if fixed_noreplace || fixed {
+        if hint == 0 || (hint % SIM_PAGE_SIZE) != 0 || hint.saturating_add(mapped_len) > ADDRESS_SPACE_END {
+            fail Error.InvalidArg
+        }
+        if sim_overlaps(vm.regions.view_of(), skip_id, hint, hint + mapped_len) {
+            if fixed_noreplace {
+                fail Error.AlreadyMapped
+            }
+            // MAP_FIXED replaces exact overlapping regions if any; reject partial overlap here.
+            fail Error.AlreadyMapped
+        }
+        return hint
+    }
+    if hint != 0 && (hint % SIM_PAGE_SIZE) == 0 && hint.saturating_add(mapped_len) <= ADDRESS_SPACE_END {
+        if !sim_overlaps(vm.regions.view_of(), skip_id, hint, hint + mapped_len) {
+            return hint
+        }
+    }
+    loop (cand: u64 = vm.next_addr) {
+        if cand.saturating_add(mapped_len) > ADDRESS_SPACE_END {
+            fail Error.OutOfBounds
+        }
+        if !sim_overlaps(vm.regions.view_of(), skip_id, cand, cand + mapped_len) {
+            vm.next_addr = cand + mapped_len
+            break cand
+        }
+        continue(cand + SIM_PAGE_SIZE)
+    }
+}
+
+priv fn sim_zero_vec(len: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(len)
+    for _ in 0..len {
+        v.push(0u8)
+    }
+    v
+}
+
+priv fn sim_page_prots(mapped_len: u64, prot_bits: i32) -> Vec<i32> {
+    let pages = mapped_len / SIM_PAGE_SIZE
+    let v = Vec.with_capacity<i32>(pages)
+    for _ in 0..pages {
+        v.push(prot_bits)
+    }
+    v
+}
+
+priv fn sim_map_locked(
+    mut vm: SimVmState,
+    hint: Address,
+    len: u64,
+    prot: Prot,
+    flags: i32,
+    fd_id: u64,
+    fd_offset: u64
+) -> MemMapping fails { Error } {
+    if len == 0 {
+        fail Error.InvalidArg
+    }
+    let mapped_len = round_up_page(len, SIM_PAGE_SIZE)
+    let is_shared = (flags & MAP_SHARED) != 0
+    if fd_id != 0 {
+        if (fd_offset % SIM_PAGE_SIZE) != 0 {
+            fail Error.InvalidArg
+        }
+        let .Some(fi) = sim_find_memfd(vm.memfds.view_of(), fd_id) else {
+            fail Error.InvalidArg
+        }
+        if !vm.memfds[fi].open {
+            fail Error.InvalidArg
+        }
+    }
+    let base = sim_choose_base(mut vm, hint.raw, mapped_len, flags, 0)?
+    let data = if fd_id != 0 && !is_shared {
+        let .Some(fi) = sim_find_memfd(vm.memfds.view_of(), fd_id) else {
+            fail Error.InvalidArg
+        }
+        let buf = sim_zero_vec(mapped_len)
+        let fdata = vm.memfds[fi].data.view_of()
+        let flen = fdata.len()
+        if fd_offset < flen {
+            let avail = flen - fd_offset
+            let copy_len = if avail < mapped_len { avail } else { mapped_len }
+            for i in 0..copy_len {
+                buf[i] = fdata[fd_offset + i]
+            }
+        }
+        buf
+    } else if fd_id != 0 && is_shared {
+        []
+    } else {
+        sim_zero_vec(mapped_len)
+    }
+    let id = vm.next_id
+    vm.next_id += 1
+    let page_prots = sim_page_prots(mapped_len, prot.bits)
+    vm.regions.push(SimRegion {
+        id
+        base
+        size: mapped_len
+        page_prots
+        data
+        fd_id
+        fd_offset
+        shared: is_shared
+    })
+    MemMapping { base, size: mapped_len, prot_bits: prot.bits, id }
+}
+
+priv fn sim_protect_range_locked(
+    mut vm: SimVmState,
+    id: u64,
+    offset: u64,
+    len: u64,
+    prot: Prot
+) -> () fails { Error } {
+    if len == 0 || (offset % SIM_PAGE_SIZE) != 0 {
+        fail Error.InvalidArg
+    }
+    let .Some(idx) = sim_find_region(vm.regions.view_of(), id) else {
+        fail Error.NotMapped
+    }
+    let span = round_up_page(len, SIM_PAGE_SIZE)
+    check_bounds(vm.regions[idx].size, offset, span)?
+    let start_page = offset / SIM_PAGE_SIZE
+    let page_count = span / SIM_PAGE_SIZE
+    for p in start_page..(start_page + page_count) {
+        vm.regions[idx].page_prots[p] = prot.bits
+    }
+}
+
+priv fn sim_remap_locked(
+    mut vm: SimVmState,
+    id: u64,
+    new_len: u64,
+    flags: i32,
+    new_addr: Address
+) -> (u64, u64) fails { Error } {
+    if new_len == 0 {
+        fail Error.InvalidArg
+    }
+    let .Some(idx) = sim_find_region(vm.regions.view_of(), id) else {
+        fail Error.NotMapped
+    }
+    let new_mapped = round_up_page(new_len, SIM_PAGE_SIZE)
+    let old_base = vm.regions[idx].base
+    let old_size = vm.regions[idx].size
+    let want_fixed = (flags & MREMAP_FIXED) != 0
+    let may_move = (flags & MREMAP_MAYMOVE) != 0
+    let target_base = if want_fixed {
+        if !may_move || new_addr.raw == 0 || (new_addr.raw % SIM_PAGE_SIZE) != 0 {
+            fail Error.InvalidArg
+        }
+        if sim_overlaps(vm.regions.view_of(), id, new_addr.raw, new_addr.raw + new_mapped) {
+            fail Error.AlreadyMapped
+        }
+        new_addr.raw
+    } else if new_mapped <= old_size {
+        old_base
+    } else if !sim_overlaps(vm.regions.view_of(), id, old_base, old_base + new_mapped) {
+        old_base
+    } else if may_move {
+        sim_choose_base(mut vm, 0, new_mapped, 0, id)?
+    } else {
+        fail Error.AlreadyMapped
+    }
+
+    let last_prot = if vm.regions[idx].page_prots.len() > 0 {
+        vm.regions[idx].page_prots[vm.regions[idx].page_prots.len() - 1]
+    } else {
+        PROT_NONE
+    }
+    let old_pages = old_size / SIM_PAGE_SIZE
+    let new_pages = new_mapped / SIM_PAGE_SIZE
+    let next_prots = Vec.with_capacity<i32>(new_pages)
+    for p in 0..new_pages {
+        if p < old_pages {
+            next_prots.push(vm.regions[idx].page_prots[p])
+        } else {
+            next_prots.push(last_prot)
+        }
+    }
+    vm.regions[idx].page_prots = next_prots
+
+    if !(vm.regions[idx].fd_id != 0 && vm.regions[idx].shared) {
+        let next_data = sim_zero_vec(new_mapped)
+        let copy_len = if old_size < new_mapped { old_size } else { new_mapped }
+        for i in 0..copy_len {
+            next_data[i] = vm.regions[idx].data[i]
+        }
+        vm.regions[idx].data = next_data
+    }
+    vm.regions[idx].base = target_base
+    vm.regions[idx].size = new_mapped
+    (target_base, new_mapped)
+}
+
+priv fn sim_advise_locked(
+    mut vm: SimVmState,
+    id: u64,
+    offset: u64,
+    len: u64,
+    advice: Advice
+) -> () fails { Error } {
+    if len == 0 || (offset % SIM_PAGE_SIZE) != 0 {
+        fail Error.InvalidArg
+    }
+    let .Some(idx) = sim_find_region(vm.regions.view_of(), id) else {
+        fail Error.NotMapped
+    }
+    let span = round_up_page(len, SIM_PAGE_SIZE)
+    check_bounds(vm.regions[idx].size, offset, span)?
+    if advice is .DontNeed && vm.regions[idx].fd_id == 0 && !vm.regions[idx].shared {
+        for i in offset..(offset + span) {
+            vm.regions[idx].data[i] = 0u8
+        }
+    }
+}
+
+priv fn sim_check_pages_perm(page_prots: [i32], offset: u64, count: u64, required_bit: i32) -> () fails { Error } {
+    if count == 0 {
+        return
+    }
+    let first_page = offset / SIM_PAGE_SIZE
+    let last_page = (offset + count - 1) / SIM_PAGE_SIZE
+    for p in first_page..=last_page {
+        if (page_prots[p] & required_bit) == 0 {
+            fail Error.PermissionDenied
+        }
+    }
+}
+
+priv fn sim_read_locked(
+    vm: SimVmState,
+    id: u64,
+    offset: u64,
+    count: u64
+) -> Vec<u8> fails { Error } {
+    let .Some(idx) = sim_find_region(vm.regions.view_of(), id) else {
+        fail Error.NotMapped
+    }
+    check_bounds(vm.regions[idx].size, offset, count)?
+    let out = Vec.with_capacity<u8>(count)
+    if count == 0 {
+        return out
+    }
+    sim_check_pages_perm(vm.regions[idx].page_prots.view_of(), offset, count, PROT_READ)?
+    if vm.regions[idx].fd_id != 0 && vm.regions[idx].shared {
+        let .Some(fi) = sim_find_memfd(vm.memfds.view_of(), vm.regions[idx].fd_id) else {
+            fail Error.NotMapped
+        }
+        let base_off = vm.regions[idx].fd_offset + offset
+        let fdata = vm.memfds[fi].data.view_of()
+        let flen = fdata.len()
+        for i in 0..count {
+            let pos = base_off + i
+            out.push(if pos < flen { fdata[pos] } else { 0u8 })
+        }
+    } else {
+        for i in 0..count {
+            out.push(vm.regions[idx].data[offset + i])
+        }
+    }
+    out
+}
+
+priv fn sim_write_locked(
+    mut vm: SimVmState,
+    id: u64,
+    offset: u64,
+    src: [u8]
+) -> () fails { Error } {
+    let .Some(idx) = sim_find_region(vm.regions.view_of(), id) else {
+        fail Error.NotMapped
+    }
+    let count = src.len()
+    check_bounds(vm.regions[idx].size, offset, count)?
+    if count == 0 {
+        return
+    }
+    sim_check_pages_perm(vm.regions[idx].page_prots.view_of(), offset, count, PROT_WRITE)?
+    if vm.regions[idx].fd_id != 0 && vm.regions[idx].shared {
+        let .Some(fi) = sim_find_memfd(vm.memfds.view_of(), vm.regions[idx].fd_id) else {
+            fail Error.NotMapped
+        }
+        let base_off = vm.regions[idx].fd_offset + offset
+        let flen = vm.memfds[fi].data.len()
+        if base_off + count > flen {
+            fail Error.OutOfBounds
+        }
+        for i in 0..count {
+            vm.memfds[fi].data[base_off + i] = src[i]
+        }
+    } else {
+        for i in 0..count {
+            vm.regions[idx].data[offset + i] = src[i]
+        }
+    }
+}
+
+priv fn sim_unmap_locked(mut vm: SimVmState, id: u64) -> () fails { Error } {
+    let .Some(idx) = sim_find_region(vm.regions.view_of(), id) else {
+        fail Error.NotMapped
+    }
+    let _ = try { vm.regions.swap_remove(idx)? } catch { std.NotFound { .. } => fail Error.NotMapped }
+}
+
+priv fn sim_memfd_create_locked(mut vm: SimVmState, name: str) -> MemFd {
+    let id = vm.next_fd_id
+    vm.next_fd_id += 1
+    vm.memfds.push(SimMemFd {
+        id
+        name: name.clone()
+        data: []
+        open: true
+    })
+    MemFd { raw_fd: id.to_i32(), sim_id: id }
+}
+
+priv fn sim_memfd_resize_locked(mut vm: SimVmState, sim_id: u64, len: u64) -> () fails { Error } {
+    let .Some(fi) = sim_find_memfd(vm.memfds.view_of(), sim_id) else {
+        fail Error.InvalidArg
+    }
+    if !vm.memfds[fi].open {
+        fail Error.InvalidArg
+    }
+    let cur = vm.memfds[fi].data.len()
+    if len > cur {
+        for _ in cur..len {
+            vm.memfds[fi].data.push(0u8)
+        }
+    } else if len < cur {
+        let shrunk = Vec.with_capacity<u8>(len)
+        for i in 0..len {
+            shrunk.push(vm.memfds[fi].data[i])
+        }
+        vm.memfds[fi].data = shrunk
+    }
+}
+
+priv fn sim_memfd_close_locked(mut vm: SimVmState, sim_id: u64) -> () fails { Error } {
+    let .Some(fi) = sim_find_memfd(vm.memfds.view_of(), sim_id) else {
+        fail Error.InvalidArg
+    }
+    if !vm.memfds[fi].open {
+        fail Error.InvalidArg
+    }
+    vm.memfds[fi].open = false
+}
+
+priv fn sim_stats_locked(vm: SimVmState) -> SimMemStats {
+    let live_mappings = vm.regions.len()
+    let total_mapped_bytes: u64 = 0
+    for r in vm.regions {
+        total_mapped_bytes += r.size
+    }
+    let live_memfds: u64 = 0
+    for f in vm.memfds {
+        if f.open {
+            live_memfds += 1
+        }
+    }
+    SimMemStats { live_mappings, live_memfds, total_mapped_bytes }
+}
+
+pub layer OsMem.Sim: OsMem, OsMem.SimControl {
+    let state: std.sync.Shared<std.sync.Mutex<SimVmState>> =
+        std.sync.Shared.new_mutex<SimVmState>(sim_vm_new())
+
+    fn page_size() -> u64 {
+        SIM_PAGE_SIZE
+    }
+
+    fn map(hint: Address, len: u64, prot: Prot, flags: i32) -> MemMapping fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<MemMapping, Error>>(state) { mut vm =>
+            try { Result<MemMapping, Error>.Ok(sim_map_locked(mut vm, hint, len, prot, flags, 0, 0)?) } catch { e => Result<MemMapping, Error>.Err(e) }
+        }
+        match move res {
+            .Ok(m) => m
+            .Err(e) => fail e
+        }
+    }
+
+    fn map_fd(hint: Address, len: u64, prot: Prot, flags: i32, fd: MemFd, offset: u64) -> MemMapping fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<MemMapping, Error>>(state) { mut vm =>
+            try { Result<MemMapping, Error>.Ok(sim_map_locked(mut vm, hint, len, prot, flags, fd.sim_id, offset)?) } catch { e => Result<MemMapping, Error>.Err(e) }
+        }
+        match move res {
+            .Ok(m) => m
+            .Err(e) => fail e
+        }
+    }
+
+    fn protect(mut mapping: MemMapping, prot: Prot) -> () fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_protect_range_locked(mut vm, mapping.id, 0, mapping.size, prot)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(_) => mapping.prot_bits = prot.bits
+            .Err(e) => fail e
+        }
+    }
+
+    fn protect_range(mapping: MemMapping, offset: u64, len: u64, prot: Prot) -> () fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_protect_range_locked(mut vm, mapping.id, offset, len, prot)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(_) => ()
+            .Err(e) => fail e
+        }
+    }
+
+    fn remap(mut mapping: MemMapping, new_len: u64, flags: i32, new_addr: Address) -> () fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(u64, u64), Error>>(state) { mut vm =>
+            try {
+                Result<(u64, u64), Error>.Ok(sim_remap_locked(mut vm, mapping.id, new_len, flags, new_addr)?)
+            } catch {
+                e => Result<(u64, u64), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(pair) => {
+                mapping.base = pair.0
+                mapping.size = pair.1
+            }
+            .Err(e) => fail e
+        }
+    }
+
+    fn advise(mapping: MemMapping, offset: u64, len: u64, advice: Advice) -> () fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_advise_locked(mut vm, mapping.id, offset, len, advice)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(_) => ()
+            .Err(e) => fail e
+        }
+    }
+
+    fn read_bytes(mapping: MemMapping, offset: u64, mut dst: [u8]) -> () fails { Error } {
+        let count = dst.len()
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<Vec<u8>, Error>>(state) { mut vm =>
+            try {
+                Result<Vec<u8>, Error>.Ok(sim_read_locked(vm, mapping.id, offset, count)?)
+            } catch {
+                e => Result<Vec<u8>, Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(bytes) => {
+                for i in 0..count {
+                    dst[i] = bytes[i]
+                }
+            }
+            .Err(e) => fail e
+        }
+    }
+
+    fn write_bytes(mapping: MemMapping, offset: u64, src: [u8]) -> () fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_write_locked(mut vm, mapping.id, offset, src)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(_) => ()
+            .Err(e) => fail e
+        }
+    }
+
+    fn unmap(move mapping: MemMapping) -> () fails { Error } {
+        let MemMapping { id, .. } = move mapping
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_unmap_locked(mut vm, id)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(_) => ()
+            .Err(e) => fail e
+        }
+    }
+
+    fn unmap_quiet(move mapping: MemMapping) {
+        let MemMapping { id, .. } = move mapping
+        let _ = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_unmap_locked(mut vm, id)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+    }
+
+    fn memfd_create(name: str, _flags: u32) -> MemFd fails { Error } {
+        std.sync.Shared.with_mutex<SimVmState, MemFd>(state) { mut vm =>
+            sim_memfd_create_locked(mut vm, name)
+        }
+    }
+
+    fn memfd_resize(fd: MemFd, len: u64) -> () fails { Error } {
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_memfd_resize_locked(mut vm, fd.sim_id, len)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(_) => ()
+            .Err(e) => fail e
+        }
+    }
+
+    fn memfd_close(move fd: MemFd) -> () fails { Error } {
+        let MemFd { sim_id, .. } = move fd
+        let res = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_memfd_close_locked(mut vm, sim_id)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+        match res {
+            .Ok(_) => ()
+            .Err(e) => fail e
+        }
+    }
+
+    fn memfd_close_quiet(move fd: MemFd) {
+        let MemFd { sim_id, .. } = move fd
+        let _ = std.sync.Shared.with_mutex<SimVmState, Result<(), Error>>(state) { mut vm =>
+            try {
+                sim_memfd_close_locked(mut vm, sim_id)?
+                Result<(), Error>.Ok(())
+            } catch {
+                e => Result<(), Error>.Err(e)
+            }
+        }
+    }
+
+    fn stats() -> SimMemStats {
+        std.sync.Shared.with_mutex<SimVmState, SimMemStats>(state) { mut vm =>
+            sim_stats_locked(vm)
+        }
+    }
+}

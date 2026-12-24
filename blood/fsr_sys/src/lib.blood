@@ -1,0 +1,575 @@
+namespace fsr_sys
+
+// FSR 4.1.2 provider ID and SDK constants matching `fsr/src/sdk/abi.rs`.
+pub const PROVIDER_FSR412: u64 = 0xf5a5_ca1e_0100_1002
+
+// `FfxApiCreateContextUpscaleFlags`
+pub const FLAG_HIGH_DYNAMIC_RANGE: u32 = 1
+pub const FLAG_DISPLAY_RESOLUTION_MOTION_VECTORS: u32 = 2
+pub const FLAG_MOTION_VECTORS_JITTER_CANCELLATION: u32 = 4
+pub const FLAG_DEPTH_INVERTED: u32 = 8
+pub const FLAG_DEPTH_INFINITE: u32 = 16
+pub const FLAG_AUTO_EXPOSURE: u32 = 32
+pub const FLAG_DYNAMIC_RESOLUTION: u32 = 64
+pub const FLAG_DEBUG_CHECKING: u32 = 128
+pub const FLAG_NON_LINEAR_COLORSPACE: u32 = 256
+pub const FLAG_DEBUG_VISUALIZATION: u32 = 512
+
+// `FfxApiSurfaceFormat` values admitted by Zelda scene buffers.
+pub const FORMAT_UNKNOWN: u32 = 0
+pub const FORMAT_R16G16B16A16_FLOAT: u32 = 4
+pub const FORMAT_R11G11B10_FLOAT: u32 = 16
+pub const FORMAT_R16G16_FLOAT: u32 = 18
+pub const FORMAT_R32_FLOAT: u32 = 28
+
+// `FfxApiUpscaleQualityMode`
+pub const QUALITY_NATIVE_AA: u32 = 0
+pub const QUALITY_QUALITY: u32 = 1
+pub const QUALITY_BALANCED: u32 = 2
+pub const QUALITY_PERFORMANCE: u32 = 3
+pub const QUALITY_ULTRA_PERFORMANCE: u32 = 4
+
+// `FfxApiReturnCodes`
+pub const RETURN_OK: i32 = 0
+
+/// Recoverable FSR SDK failure.
+@derive(Show, Eq)
+pub struct Error {
+    pub op: str
+    pub code: i32
+    pub message: str
+}
+
+/// C-ABI descriptor for creating an FSR Vulkan upscaling context.
+@repr(C) @derive(Copy, Eq)
+pub struct UpscaleCreateDesc {
+    pub vk_device: u64 = 0
+    pub vk_physical_device: u64 = 0
+    pub vk_get_device_proc_addr: u64 = 0
+    pub version_override: u64 = 0
+    pub max_render_width: u32 = 1280
+    pub max_render_height: u32 = 720
+    pub max_upscale_width: u32 = 1920
+    pub max_upscale_height: u32 = 1080
+    pub flags: u32 = 33
+    pub pin_fsr412: u32 = 1
+}
+
+/// C-ABI descriptor for recording one FSR upscale dispatch into a Vulkan command buffer.
+@repr(C) @derive(Eq)
+pub struct UpscaleDispatchDesc {
+    pub command_buffer: u64 = 0
+    pub color_image: u64 = 0
+    pub depth_image: u64 = 0
+    pub motion_image: u64 = 0
+    pub output_image: u64 = 0
+    pub color_format: u32 = FORMAT_R16G16B16A16_FLOAT
+    pub depth_format: u32 = FORMAT_R32_FLOAT
+    pub motion_format: u32 = FORMAT_R16G16_FLOAT
+    pub output_format: u32 = FORMAT_R16G16B16A16_FLOAT
+    pub render_width: u32 = 1280
+    pub render_height: u32 = 720
+    pub upscale_width: u32 = 1920
+    pub upscale_height: u32 = 1080
+    pub jitter_x: f32 = 0.0
+    pub jitter_y: f32 = 0.0
+    pub motion_scale_x: f32 = 1.0
+    pub motion_scale_y: f32 = 1.0
+    pub sharpness: f32 = 0.0
+    pub frame_time_delta_ms: f32 = 16.6667
+    pub pre_exposure: f32 = 1.0
+    pub camera_near: f32 = 0.1
+    pub camera_far: f32 = 10000.0
+    pub camera_fov_y: f32 = 0.785398
+    pub view_space_to_meters: f32 = 1.0
+    pub enable_sharpening: u32 = 0
+    pub reset: u32 = 0
+    pub flags: u32 = 0
+}
+
+/// Sub-pixel camera jitter offset in render-resolution pixels (`[-0.5, 0.5)`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct JitterOffset {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// Render resolution computed for a target display resolution and quality mode.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct RenderResolution {
+    pub width: u32 = 0
+    pub height: u32 = 0
+}
+
+/// Out-parameter wrapper for `zfsr_query_provider_version`.
+@repr(C) @derive(Copy, Eq)
+pub struct ProviderVersion {
+    pub version_id: u64 = 0
+}
+
+/// Linear handle to a live FSR upscaling context. Must be consumed by `Fsr.destroy_context`.
+pub linear struct FsrContext {
+    priv raw: u64
+    priv max_render_width: u32
+    priv max_render_height: u32
+    priv max_upscale_width: u32
+    priv max_upscale_height: u32
+}
+
+/// Returns the opaque native `ffxContext` handle.
+pub fn FsrContext.raw_ptr(ctx: FsrContext) -> u64 {
+    ctx.raw
+}
+
+/// Returns the configured maximum render resolution.
+pub fn FsrContext.max_render_resolution(ctx: FsrContext) -> RenderResolution {
+    RenderResolution {
+        width: ctx.max_render_width,
+        height: ctx.max_render_height
+    }
+}
+
+/// Returns the configured maximum upscale resolution.
+pub fn FsrContext.max_upscale_resolution(ctx: FsrContext) -> RenderResolution {
+    RenderResolution {
+        width: ctx.max_upscale_width,
+        height: ctx.max_upscale_height
+    }
+}
+
+/// Raw C-ABI bindings to `csrc/fsr_shim.c`.
+pub extern service FsrRaw {
+    fn load_library(path: std.ffi.CStr) -> i32 = "zfsr_load_library";
+    fn unload_library() = "zfsr_unload_library";
+    fn is_loaded() -> i32 = "zfsr_is_loaded";
+    fn get_last_error(mut buf: [u8]) -> u64 = "zfsr_get_last_error";
+
+    fn create_context(desc: UpscaleCreateDesc) -> u64 = "zfsr_create_context";
+    fn destroy_context(ctx: u64) -> i32 = "zfsr_destroy_context";
+    fn dispatch(ctx: u64, desc: UpscaleDispatchDesc) -> i32 = "zfsr_dispatch";
+
+    fn query_provider_version(ctx: u64, mut out_ver: ProviderVersion) -> i32 = "zfsr_query_provider_version";
+    fn query_jitter_phase_count(ctx: u64, render_width: u32, display_width: u32) -> i32 = "zfsr_query_jitter_phase_count";
+    fn query_jitter_offset(ctx: u64, index: i32, phase_count: i32, mut out_offset: JitterOffset) -> i32 = "zfsr_query_jitter_offset";
+    fn query_render_resolution(
+        ctx: u64,
+        display_width: u32,
+        display_height: u32,
+        quality_mode: u32,
+        mut out_res: RenderResolution
+    ) -> i32 = "zfsr_query_render_resolution";
+}
+
+/// High-level AMD FidelityFX FSR 4.1.2 upscaling service.
+pub service Fsr {
+    fn load_library(path: str) fails { Error };
+    fn unload_library();
+    fn is_loaded() -> bool;
+
+    fn create_context(desc: UpscaleCreateDesc) -> FsrContext fails { Error };
+    fn destroy_context(move ctx: FsrContext) fails { Error };
+    fn dispatch(ctx: FsrContext, desc: UpscaleDispatchDesc) fails { Error };
+
+    fn provider_version(ctx: FsrContext) -> u64 fails { Error };
+    fn jitter_phase_count(render_width: u32, display_width: u32) -> u32 fails { Error };
+    fn jitter_offset(index: u32, phase_count: u32) -> JitterOffset fails { Error };
+    fn render_resolution(
+        display_width: u32,
+        display_height: u32,
+        quality_mode: u32
+    ) -> RenderResolution fails { Error };
+}
+
+// --- Pure FidelityFX math helpers (shared by `Fsr.Null` and fallback validation) ---
+
+/// Computes the 1-based radical inverse in `base` for Halton jitter sequences.
+priv fn halton(index: u32, base: u32) -> f32 {
+    let f: f32 = 1.0
+    let r: f32 = 0.0
+    let i = index
+    let base_f = base.to_f32()
+    while i > 0 {
+        f = f / base_f
+        let rem = i % base
+        r = r + f * rem.to_f32()
+        i = i / base
+    }
+    r
+}
+
+/// Standard FidelityFX jitter phase count: `ceil(8 * (display_width / render_width)^2)`.
+pub fn calc_jitter_phase_count(render_width: u32, display_width: u32) -> u32 fails { Error } {
+    if render_width == 0 || display_width == 0 {
+        fail Error {
+            op: "jitter_phase_count",
+            code: 6,
+            message: "render and display widths must be non-zero"
+        }
+    }
+    let ratio = display_width.to_f64() / render_width.to_f64()
+    let raw = 8.0 * ratio * ratio
+    let floored = raw.to_u64()
+    let ceiled = if raw > floored.to_f64() { floored + 1 } else { floored }
+    if ceiled < 1 {
+        1
+    } else {
+        ceiled.to_u32()
+    }
+}
+
+/// Standard FidelityFX Halton(2, 3) jitter offset centered in `[-0.5, 0.5)`.
+pub fn calc_jitter_offset(index: u32, phase_count: u32) -> JitterOffset fails { Error } {
+    if phase_count == 0 {
+        fail Error {
+            op: "jitter_offset",
+            code: 6,
+            message: "phase_count must be non-zero"
+        }
+    }
+    let sample_idx = (index % phase_count) + 1
+    JitterOffset {
+        x: halton(sample_idx, 2) - 0.5,
+        y: halton(sample_idx, 3) - 0.5
+    }
+}
+
+/// Standard FidelityFX upscale ratio for a quality mode.
+pub fn upscale_ratio_for_mode(quality_mode: u32) -> f32 fails { Error } {
+    match quality_mode {
+        0 => 1.0,
+        1 => 1.5,
+        2 => 1.7,
+        3 => 2.0,
+        4 => 3.0,
+        _ => fail Error {
+            op: "render_resolution",
+            code: 6,
+            message: "unknown FSR quality mode"
+        }
+    }
+}
+
+/// Standard FidelityFX render resolution for a display size and quality mode.
+pub fn calc_render_resolution(
+    display_width: u32,
+    display_height: u32,
+    quality_mode: u32
+) -> RenderResolution fails { Error } {
+    if display_width == 0 || display_height == 0 {
+        fail Error {
+            op: "render_resolution",
+            code: 6,
+            message: "display dimensions must be non-zero"
+        }
+    }
+    let ratio = upscale_ratio_for_mode(quality_mode)?
+    let rw = (display_width.to_f32() / ratio).to_u32()
+    let rh = (display_height.to_f32() / ratio).to_u32()
+    RenderResolution {
+        width: if rw == 0 { 1 } else { rw },
+        height: if rh == 0 { 1 } else { rh }
+    }
+}
+
+// --- Live Layer (`Fsr.Live`) ---
+
+priv fn read_raw_error() -> str needs { FsrRaw } {
+    let buf: Vec<u8> = Vec.with_capacity(512)
+    for _ in 0..512 {
+        buf.push(0)
+    }
+    let n = FsrRaw.get_last_error(mut buf)
+    if n == 0 {
+        return ""
+    }
+    let slice = buf.slice(0, n)
+    std.text.from_utf8(slice) ?? "fsr error (invalid utf-8)"
+}
+
+priv fn raw_fail(op: str, code: i32) -> Error needs { FsrRaw } {
+    Error { op: op.clone(), code, message: read_raw_error() }
+}
+
+/// Production FSR 4.1.2 layer backed by `dlopen`/`dlsym` via `FsrRaw`.
+pub layer Fsr.Live: Fsr needs { FsrRaw } {
+    fn load_library(path: str) fails { Error } {
+        let rc = provide { std.mem.Arena } {
+            let cpath = try {
+                std.ffi.CStr.from_str(path)?
+            } catch {
+                std.Malformed { .. } => {
+                    fail Error { op: "load_library", code: 6, message: "library path contains NUL byte" }
+                }
+            }
+            FsrRaw.load_library(cpath)
+        }
+        if rc != 0 {
+            fail raw_fail("load_library", rc)
+        }
+    }
+
+    fn unload_library() {
+        FsrRaw.unload_library()
+    }
+
+    fn is_loaded() -> bool {
+        FsrRaw.is_loaded() != 0
+    }
+
+    fn create_context(desc: UpscaleCreateDesc) -> FsrContext fails { Error } {
+        let raw = FsrRaw.create_context(desc)
+        if raw == 0 {
+            fail raw_fail("create_context", 1)
+        }
+        FsrContext {
+            raw,
+            max_render_width: desc.max_render_width,
+            max_render_height: desc.max_render_height,
+            max_upscale_width: desc.max_upscale_width,
+            max_upscale_height: desc.max_upscale_height
+        }
+    }
+
+    fn destroy_context(move ctx: FsrContext) fails { Error } {
+        let FsrContext { raw, .. } = move ctx
+        let rc = FsrRaw.destroy_context(raw)
+        if rc != RETURN_OK {
+            fail raw_fail("destroy_context", rc)
+        }
+    }
+
+    fn dispatch(ctx: FsrContext, desc: UpscaleDispatchDesc) fails { Error } {
+        let rc = FsrRaw.dispatch(ctx.raw, desc)
+        if rc != RETURN_OK {
+            fail raw_fail("dispatch", rc)
+        }
+    }
+
+    fn provider_version(ctx: FsrContext) -> u64 fails { Error } {
+        let ver = ProviderVersion {}
+        let rc = FsrRaw.query_provider_version(ctx.raw, mut ver)
+        if rc != RETURN_OK {
+            fail raw_fail("provider_version", rc)
+        }
+        ver.version_id
+    }
+
+    fn jitter_phase_count(render_width: u32, display_width: u32) -> u32 fails { Error } {
+        let n = FsrRaw.query_jitter_phase_count(0, render_width, display_width)
+        if n <= 0 {
+            fail raw_fail("jitter_phase_count", n)
+        }
+        n.to_u32()
+    }
+
+    fn jitter_offset(index: u32, phase_count: u32) -> JitterOffset fails { Error } {
+        let out = JitterOffset {}
+        let rc = FsrRaw.query_jitter_offset(0, index.to_i32(), phase_count.to_i32(), mut out)
+        if rc != RETURN_OK {
+            fail raw_fail("jitter_offset", rc)
+        }
+        out
+    }
+
+    fn render_resolution(
+        display_width: u32,
+        display_height: u32,
+        quality_mode: u32
+    ) -> RenderResolution fails { Error } {
+        let out = RenderResolution {}
+        let rc = FsrRaw.query_render_resolution(0, display_width, display_height, quality_mode, mut out)
+        if rc != RETURN_OK {
+            fail raw_fail("render_resolution", rc)
+        }
+        out
+    }
+}
+
+// --- Passthrough / Mock Layer for Tests (`Fsr.Null`) ---
+
+/// Snapshot of `Fsr.Null` counters for test verification.
+@derive(Copy, Eq, Show)
+pub struct NullStats {
+    pub loaded: bool
+    pub live_contexts: u32
+    pub destroyed_contexts: u32
+    pub dispatch_count: u32
+    pub reset_count: u32
+}
+
+priv struct NullState {
+    loaded: bool
+    next_handle: u64
+    live_handles: Vec<u64>
+    destroyed_contexts: u32
+    dispatch_count: u32
+    reset_count: u32
+}
+
+priv fn null_state_new() -> NullState {
+    NullState {
+        loaded: false,
+        next_handle: 1,
+        live_handles: [],
+        destroyed_contexts: 0,
+        dispatch_count: 0,
+        reset_count: 0
+    }
+}
+
+priv fn null_find_ctx(st: NullState, raw: u64) -> Option<u64> {
+    for i in 0..st.live_handles.len() {
+        if st.live_handles[i] == raw {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Test inspection service paired with `Fsr.Null`.
+pub service Fsr.NullControl {
+    fn stats() -> NullStats;
+}
+
+/// Deterministic passthrough/mock FSR layer for tests without an AMD GPU or SDK DLLs.
+/// Provide `fsr_sys.Fsr.Null` to satisfy both `Fsr` and `Fsr.NullControl`.
+pub layer Fsr.Null: Fsr, Fsr.NullControl {
+    let state: std.sync.Shared<std.sync.Mutex<NullState>> =
+        std.sync.Shared.new_mutex<NullState>(null_state_new())
+
+    fn load_library(_path: str) fails { Error } {
+        state.with_mutex { mut st =>
+            st.loaded = true
+        }
+    }
+
+    fn unload_library() {
+        state.with_mutex { mut st =>
+            st.loaded = false
+        }
+    }
+
+    fn is_loaded() -> bool {
+        state.with_mutex { mut st =>
+            st.loaded
+        }
+    }
+
+    fn create_context(desc: UpscaleCreateDesc) -> FsrContext fails { Error } {
+        if desc.max_render_width == 0 ||
+            desc.max_render_height == 0 ||
+            desc.max_render_width > desc.max_upscale_width ||
+            desc.max_render_height > desc.max_upscale_height {
+            fail Error {
+                op: "create_context",
+                code: 6,
+                message: "invalid render or upscale dimensions"
+            }
+        }
+        let raw = state.with_mutex { mut st =>
+            let h = st.next_handle
+            st.next_handle += 1
+            st.live_handles.push(h)
+            h
+        }
+        FsrContext {
+            raw,
+            max_render_width: desc.max_render_width,
+            max_render_height: desc.max_render_height,
+            max_upscale_width: desc.max_upscale_width,
+            max_upscale_height: desc.max_upscale_height
+        }
+    }
+
+    fn destroy_context(move ctx: FsrContext) fails { Error } {
+        let FsrContext { raw, .. } = move ctx
+        let removed = state.with_mutex { mut st =>
+            if null_find_ctx(st, raw) is .Some(idx) {
+                let ok = try {
+                    let _ = st.live_handles.swap_remove(idx)?
+                    true
+                } catch {
+                    NotFound { .. } => false
+                }
+                if ok {
+                    st.destroyed_contexts += 1
+                }
+                ok
+            } else {
+                false
+            }
+        }
+        if !removed {
+            fail Error {
+                op: "destroy_context",
+                code: 6,
+                message: "unknown FSR context handle"
+            }
+        }
+    }
+
+    fn dispatch(ctx: FsrContext, desc: UpscaleDispatchDesc) fails { Error } {
+        if desc.render_width == 0 ||
+            desc.render_height == 0 ||
+            desc.render_width > ctx.max_render_width ||
+            desc.render_height > ctx.max_render_height ||
+            desc.upscale_width > ctx.max_upscale_width ||
+            desc.upscale_height > ctx.max_upscale_height {
+            fail Error {
+                op: "dispatch",
+                code: 6,
+                message: "dispatch dimensions exceed context bounds"
+            }
+        }
+        let ok = state.with_mutex { mut st =>
+            if null_find_ctx(st, ctx.raw) is .Some(_) {
+                st.dispatch_count += 1
+                if desc.reset != 0 {
+                    st.reset_count += 1
+                }
+                true
+            } else {
+                false
+            }
+        }
+        if !ok {
+            fail Error {
+                op: "dispatch",
+                code: 6,
+                message: "unknown FSR context handle"
+            }
+        }
+    }
+
+    fn provider_version(_ctx: FsrContext) -> u64 fails { Error } {
+        PROVIDER_FSR412
+    }
+
+    fn jitter_phase_count(render_width: u32, display_width: u32) -> u32 fails { Error } {
+        calc_jitter_phase_count(render_width, display_width)?
+    }
+
+    fn jitter_offset(index: u32, phase_count: u32) -> JitterOffset fails { Error } {
+        calc_jitter_offset(index, phase_count)?
+    }
+
+    fn render_resolution(
+        display_width: u32,
+        display_height: u32,
+        quality_mode: u32
+    ) -> RenderResolution fails { Error } {
+        calc_render_resolution(display_width, display_height, quality_mode)?
+    }
+
+    fn stats() -> NullStats {
+        state.with_mutex { mut st =>
+            NullStats {
+                loaded: st.loaded,
+                live_contexts: st.live_handles.len().to_u32(),
+                destroyed_contexts: st.destroyed_contexts,
+                dispatch_count: st.dispatch_count,
+                reset_count: st.reset_count
+            }
+        }
+    }
+}

@@ -1,0 +1,451 @@
+namespace platform
+
+// Linux host platform primitives: fast hashing, monotonic time & tick scaling,
+// thread/OS helpers, futex wrappers, and dynamic library loading.
+
+/// Default thread stack, reserved up front.
+pub const STACK_DEFAULT: u64 = 16777216
+
+/// `wait_ns` may wake this late on Linux, and never early.
+pub const WAIT_LATE_NS: u64 = 60000
+
+/// Path buffer limit used by the runtime.
+pub const PATH_MAX: u64 = 1024
+
+/// Reservations are placed at fixed addresses below this limit (1 << 39).
+pub const ADDRESS_SPACE_END: u64 = 549755813888
+
+/// Default virtual-memory page size.
+pub const PAGE_SIZE: u64 = 4096
+
+/// Nanoseconds per second.
+pub const NS_PER_SEC: u64 = 1000000000
+
+/// Guest ARMv8 generic timer frequency (19.2 MHz).
+pub const GUEST_TICK_HZ: u64 = 19200000
+
+/// Linux monotonic counter frequency (1 GHz).
+pub const HOST_COUNTER_HZ: u64 = 1000000000
+
+/// FxHash 64-bit multiplier constant (matching Rust `platform::fast_hash`).
+pub const FX_HASH_K: u64 = 0x517cc1b727220a95
+
+/// `dlopen` flags on Linux.
+pub const RTLD_LAZY: i32 = 1
+pub const RTLD_NOW: i32 = 2
+pub const RTLD_LOCAL: i32 = 0
+pub const RTLD_GLOBAL: i32 = 256
+
+/// Failure from a platform call.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Os { code: i32 }
+    TooLong
+    Unavailable
+    InvalidArg
+    OutOfBounds
+    PermissionDenied
+    AlreadyMapped
+    NotMapped
+}
+
+/// Virtual address.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Address {
+    pub raw: u64
+}
+
+pub fn Address.from_raw(raw: u64) -> Address {
+    Address { raw }
+}
+
+pub fn Address.null() -> Address {
+    Address { raw: 0 }
+}
+
+pub fn Address.is_null(a: Address) -> bool {
+    a.raw == 0
+}
+
+@overflow(wrap)
+pub fn Address.offset(a: Address, delta: u64) -> Address {
+    Address { raw: a.raw + delta }
+}
+
+/// Logical processors in the first 64. Bit `n` is processor `n`.
+@derive(Copy, Eq, Hash, Show)
+pub struct CpuMask {
+    pub raw: u64
+}
+
+pub fn CpuMask.empty() -> CpuMask {
+    CpuMask { raw: 0 }
+}
+
+pub fn CpuMask.from_raw(raw: u64) -> CpuMask {
+    CpuMask { raw }
+}
+
+pub fn CpuMask.with_cpu(m: CpuMask, cpu: u64) -> CpuMask {
+    if cpu >= 64 {
+        m
+    } else {
+        CpuMask { raw: m.raw | (1u64 << cpu) }
+    }
+}
+
+pub fn CpuMask.contains(m: CpuMask, cpu: u64) -> bool {
+    if cpu >= 64 {
+        false
+    } else {
+        (m.raw & (1u64 << cpu)) != 0
+    }
+}
+
+// ============================================================================
+// Fast non-cryptographic FxHash64 (internal keys only; not DoS-resistant)
+// ============================================================================
+
+/// FxHash-style 64-bit hasher matching `platform/src/fast_hash.rs`.
+@derive(Copy, Eq, Show)
+pub struct FastHash64 {
+    priv state: u64
+}
+
+pub fn FastHash64.new() -> FastHash64 {
+    FastHash64 { state: 0 }
+}
+
+pub fn FastHash64.with_seed(seed: u64) -> FastHash64 {
+    FastHash64 { state: seed }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn FastHash64.write_word(mut h: FastHash64, word: u64) {
+    h.state = (std.u64.rotate_left(h.state, 5) ^ word) * FX_HASH_K
+}
+
+pub fn FastHash64.write_u8(mut h: FastHash64, v: u8) {
+    h.write_word(v.to_u64())
+}
+
+pub fn FastHash64.write_u16(mut h: FastHash64, v: u16) {
+    h.write_word(v.to_u64())
+}
+
+pub fn FastHash64.write_u32(mut h: FastHash64, v: u32) {
+    h.write_word(v.to_u64())
+}
+
+pub fn FastHash64.write_u64(mut h: FastHash64, v: u64) {
+    h.write_word(v)
+}
+
+pub fn FastHash64.write_u128(mut h: FastHash64, lo: u64, hi: u64) {
+    h.write_word(lo)
+    h.write_word(hi)
+}
+
+pub fn FastHash64.write_i32(mut h: FastHash64, v: i32) {
+    h.write_word(v.to_u32().to_u64())
+}
+
+pub fn FastHash64.write_i64(mut h: FastHash64, v: i64) {
+    h.write_word(v.to_u64())
+}
+
+pub fn FastHash64.write_bytes(mut h: FastHash64, bytes: [u8]) {
+    let n = bytes.len()
+    let pos = loop (i: u64 = 0) {
+        if i + 8 > n {
+            break i
+        }
+        let w = bytes[i].to_u64()
+            | (bytes[i + 1].to_u64() << 8)
+            | (bytes[i + 2].to_u64() << 16)
+            | (bytes[i + 3].to_u64() << 24)
+            | (bytes[i + 4].to_u64() << 32)
+            | (bytes[i + 5].to_u64() << 40)
+            | (bytes[i + 6].to_u64() << 48)
+            | (bytes[i + 7].to_u64() << 56)
+        h.write_word(w)
+        continue(i + 8)
+    }
+    let rem = n - pos
+    let cur = pos
+    if rem >= 4 {
+        let w4 = bytes[cur].to_u64()
+            | (bytes[cur + 1].to_u64() << 8)
+            | (bytes[cur + 2].to_u64() << 16)
+            | (bytes[cur + 3].to_u64() << 24)
+        h.write_word(w4)
+        cur += 4
+        rem -= 4
+    }
+    if rem >= 2 {
+        let w2 = bytes[cur].to_u64() | (bytes[cur + 1].to_u64() << 8)
+        h.write_word(w2)
+        cur += 2
+        rem -= 2
+    }
+    if rem >= 1 {
+        h.write_word(bytes[cur].to_u64())
+    }
+}
+
+pub fn FastHash64.write_str(mut h: FastHash64, s: str) {
+    let bytes = std.bytes.of_str(s)
+    h.write_bytes(bytes.view_of())
+}
+
+pub fn FastHash64.finish(h: FastHash64) -> u64 {
+    h.state
+}
+
+/// One-shot FxHash of a single `u64`.
+pub fn fx_hash_u64(v: u64) -> u64 {
+    let h = FastHash64.new()
+    h.write_u64(v)
+    h.finish()
+}
+
+/// One-shot FxHash of a byte slice.
+pub fn fx_hash_bytes(bytes: [u8]) -> u64 {
+    let h = FastHash64.new()
+    h.write_bytes(bytes)
+    h.finish()
+}
+
+/// One-shot FxHash of a UTF-8 string's bytes.
+pub fn fx_hash_str(s: str) -> u64 {
+    let h = FastHash64.new()
+    h.write_str(s)
+    h.finish()
+}
+
+// ============================================================================
+// Raw Linux OS bindings (time, threads, dlopen, futex)
+// ============================================================================
+
+pub shareable extern service OsSysRaw {
+    fn monotonic_ns() -> u64 = "zplat_monotonic_ns"
+    fn thread_cpu_ns(mut err: i32) -> u64 = "zplat_thread_cpu_ns"
+    fn set_timerslack(ns: u64) -> i32 = "zplat_set_timerslack"
+    fn wait_ns(ns: u64) -> i32 = "zplat_wait_ns"
+    fn sleep_ns(ns: u64) -> i32 = "zplat_sleep_ns"
+    fn set_thread_name(name: std.ffi.CStr) -> i32 = "zplat_set_thread_name"
+    fn get_thread_name(mut dst: [u8]) -> i32 = "zplat_get_thread_name"
+    fn gettid() -> u32 = "zplat_gettid"
+    fn page_size() -> u64 = "zplat_page_size"
+    fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "zplat_dlopen"
+    fn dlsym(handle: u64, symbol: std.ffi.CStr) -> u64 = "zplat_dlsym"
+    fn dlclose(handle: u64) -> i32 = "zplat_dlclose"
+    fn futex_wait(addr: u64, expected: u32, timeout_ns: i64) -> i32 = "zplat_futex_wait"
+    fn futex_wake(addr: u64, count: i32) -> i32 = "zplat_futex_wake"
+}
+
+priv fn check_rc(rc: i32) -> () fails { Error } {
+    if rc < 0 {
+        fail Error.Os { code: -rc }
+    }
+}
+
+// ============================================================================
+// Monotonic time, tick conversion, and fixed-point scaling
+// ============================================================================
+
+/// Fixed `num / den` scale: `t * q + (t * f >> 64)`.
+@derive(Copy, Eq, Show)
+pub struct Scale {
+    pub quotient: u64
+    pub fraction: u64
+}
+
+/// Computes a fixed-point `numerator / denominator` scale.
+pub fn scale(numerator: u64, denominator: u64) -> Scale fails { Error } {
+    if denominator == 0 {
+        fail Error.Unavailable
+    }
+    let quotient = numerator / denominator
+    let remainder = numerator % denominator
+    let wide = std.u64.Wide { hi: remainder, lo: 0 }
+    let (fraction, _) = try {
+        std.u64.div_rem_wide(wide, denominator)?
+    } catch {
+        std.DivByZero { .. } | std.Overflow { .. } => fail Error.Unavailable
+    }
+    Scale { quotient, fraction }
+}
+
+/// Applies `s` to `count`: monotonic and within 1 of exact while in 64-bit range.
+pub fn scaled(s: Scale, count: u64) -> u64 {
+    let high = std.u64.mul_hi(count, s.fraction)
+    count.wrapping_mul(s.quotient).wrapping_add(high)
+}
+
+/// Converts nanoseconds to 19.2 MHz guest ticks without intermediate overflow.
+/// Exact ratio: `19_200_000 / 1_000_000_000 = 12 / 625`.
+pub fn ns_to_ticks(ns: u64) -> u64 {
+    let wide = std.u64.mul_wide(ns, 12)
+    try {
+        let (q, _) = std.u64.div_rem_wide(wide, 625)?
+        q
+    } catch {
+        std.DivByZero { .. } | std.Overflow { .. } => std.u64.MAX
+    }
+}
+
+/// Converts 19.2 MHz guest ticks to nanoseconds, saturating at `std.u64.MAX`.
+/// Exact ratio: `1_000_000_000 / 19_200_000 = 625 / 12`.
+pub fn ticks_to_ns(t: u64) -> u64 {
+    let wide = std.u64.mul_wide(t, 625)
+    try {
+        let (q, _) = std.u64.div_rem_wide(wide, 12)?
+        q
+    } catch {
+        std.DivByZero { .. } | std.Overflow { .. } => std.u64.MAX
+    }
+}
+
+/// Current `CLOCK_MONOTONIC` time in nanoseconds.
+pub fn monotonic_ns() -> u64 needs { OsSysRaw } {
+    OsSysRaw.monotonic_ns()
+}
+
+/// Current `CLOCK_MONOTONIC` time in milliseconds.
+pub fn monotonic_ms() -> u64 needs { OsSysRaw } {
+    monotonic_ns() / 1000000
+}
+
+/// Current guest tick counter derived from `CLOCK_MONOTONIC`.
+pub fn ticks() -> u64 needs { OsSysRaw } {
+    ns_to_ticks(monotonic_ns())
+}
+
+/// Host monotonic counter frequency in Hz (1e9 on Linux).
+pub fn counter_hz() -> u64 {
+    HOST_COUNTER_HZ
+}
+
+/// Current calling thread's CPU time in nanoseconds, if available.
+pub fn thread_cpu_ns() -> Option<u64> needs { OsSysRaw } {
+    let err: i32 = 0
+    let ns = OsSysRaw.thread_cpu_ns(mut err)
+    if err != 0 {
+        .None
+    } else {
+        .Some(ns)
+    }
+}
+
+/// Disables Linux timer coalescing slack (1 ns) for this thread and children.
+pub fn precise_timers() -> () needs { OsSysRaw } fails { Error } {
+    let rc = OsSysRaw.set_timerslack(1)
+    check_rc(rc)?
+}
+
+/// High-precision sleep: `clock_nanosleep` until 100 us before deadline, then yield.
+pub fn sleep_ns(ns: u64) -> () needs { OsSysRaw } fails { Error } {
+    let rc = OsSysRaw.sleep_ns(ns)
+    check_rc(rc)?
+}
+
+/// Non-spinning sleep via `nanosleep` (restarting on `EINTR`).
+pub fn wait_ns(ns: u64) -> () needs { OsSysRaw } fails { Error } {
+    let rc = OsSysRaw.wait_ns(ns)
+    check_rc(rc)?
+}
+
+/// Coarse millisecond sleep without spinning.
+pub fn sleep_ms(ms: u32) -> () needs { OsSysRaw } fails { Error } {
+    wait_ns(ms.to_u64() * 1000000)?
+}
+
+// ============================================================================
+// Thread, futex, and dynamic library helpers
+// ============================================================================
+
+/// Kernel thread ID (`gettid`).
+pub fn thread_id() -> u32 needs { OsSysRaw } {
+    OsSysRaw.gettid()
+}
+
+/// Host virtual-memory page size in bytes.
+pub fn page_size() -> u64 needs { OsSysRaw } {
+    OsSysRaw.page_size()
+}
+
+/// Sets the calling thread's Linux comm name (truncated to 15 bytes by kernel).
+pub fn set_thread_name(name: str) -> () needs { OsSysRaw } fails { Error } {
+    let rc = provide { std.mem.Arena } {
+        let cname = try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => fail Error.InvalidArg }
+        OsSysRaw.set_thread_name(cname)
+    }
+    check_rc(rc)?
+}
+
+/// Reads the calling thread's Linux comm name.
+pub fn get_thread_name() -> str needs { OsSysRaw } fails { Error } {
+    let buf = [0u8; 16]
+    let n = OsSysRaw.get_thread_name(mut buf)
+    if n < 0 {
+        fail Error.Os { code: -n }
+    }
+    let out = std.bytes.Bytes.with_capacity(n.to_u64())
+    out.push_bytes(buf[0..n.to_u64()])
+    out.into_str_lossy()
+}
+
+/// Private Linux futex wait. Pass `timeout_ns < 0` for an indefinite wait.
+pub fn futex_wait(addr: Address, expected: u32, timeout_ns: i64) -> () needs { OsSysRaw } fails { Error } {
+    let rc = OsSysRaw.futex_wait(addr.raw, expected, timeout_ns)
+    check_rc(rc)?
+}
+
+/// Private Linux futex wake. Returns the number of woken waiters.
+pub fn futex_wake(addr: Address, count: i32) -> i32 needs { OsSysRaw } fails { Error } {
+    let rc = OsSysRaw.futex_wake(addr.raw, count)
+    if rc < 0 {
+        fail Error.Os { code: -rc }
+    }
+    rc
+}
+
+/// Linear handle to a dynamically loaded shared object (`dlopen`/`dlclose`).
+pub linear struct DynLib {
+    priv handle: u64
+}
+
+pub fn DynLib.open(path: str, flags: i32) -> DynLib needs { OsSysRaw } fails { Error } {
+    let h = provide { std.mem.Arena } {
+        let cpath = try { std.ffi.CStr.from_str(path)? } catch { std.Malformed { .. } => fail Error.InvalidArg }
+        OsSysRaw.dlopen(cpath, flags)
+    }
+    if h == 0 {
+        fail Error.Unavailable
+    }
+    DynLib { handle: h }
+}
+
+pub fn DynLib.sym(lib: DynLib, symbol: str) -> Option<Address> needs { OsSysRaw } {
+    let p = provide { std.mem.Arena } {
+        try {
+            let csym = std.ffi.CStr.from_str(symbol)?
+            OsSysRaw.dlsym(lib.handle, csym)
+        } catch {
+            std.Malformed { .. } => 0u64
+        }
+    }
+    if p == 0 {
+        .None
+    } else {
+        .Some(Address { raw: p })
+    }
+}
+
+pub fn DynLib.close(move lib: DynLib) -> () needs { OsSysRaw } fails { Error } {
+    let DynLib { handle } = move lib
+    let rc = OsSysRaw.dlclose(handle)
+    check_rc(rc)?
+}

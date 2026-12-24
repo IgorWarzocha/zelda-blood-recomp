@@ -1,0 +1,16 @@
+Package {
+    name: "fsr_sys"
+    ffi: Ffi {
+        symbols: [
+            "zfsr_*"
+        ]
+        linux: Link {
+            c_sources: [
+                "csrc/fsr_shim.c"
+            ]
+            libs: [
+                "dl"
+            ]
+        }
+    }
+}

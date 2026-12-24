@@ -1,0 +1,148 @@
+namespace sdl_sys
+
+test "headless window lifecycle and linear handle consumption" {
+    provide { Sdl3.Headless } {
+        Sdl3.init(INIT_VIDEO | INIT_EVENTS)?
+        let cfg = WindowConfig { width: 1920, height: 1080, flags: WINDOW_VULKAN | WINDOW_RESIZABLE }
+        let win = Sdl3.create_window("Zelda", cfg)?
+        errdefer Sdl3.destroy_window(move win)
+
+        assert win.raw_ptr() != 0
+        assert win.window_id() == 1
+        assert Sdl3.window_size_pixels(win)? == PixelSize { width: 1920, height: 1080 }
+
+        Sdl3.set_window_title(win, "Zelda — 60 FPS")?
+        assert Sdl3.HeadlessControl.window_title(win) == "Zelda — 60 FPS"
+
+        Sdl3.show_window(win)?
+        Sdl3.raise_window(win)?
+
+        let exts = Sdl3.vulkan_instance_extensions()?
+        assert exts.len() == 2
+        assert exts[0] == "VK_KHR_surface"
+
+        let surface = Sdl3.vulkan_create_surface(win, 0x1234)?
+        assert surface != 0
+
+        let before = Sdl3.HeadlessControl.stats()
+        assert before.live_windows == 1
+        assert before.destroyed_windows == 0
+
+        Sdl3.destroy_window(move win)
+
+        let after = Sdl3.HeadlessControl.stats()
+        assert after.live_windows == 0
+        assert after.destroyed_windows == 1
+
+        Sdl3.quit()
+        assert Sdl3.HeadlessControl.stats().quit_count == 1
+    }
+}
+
+test "headless event queue polling order" {
+    provide { Sdl3.Headless } {
+        assert Sdl3.poll_event() is .None
+
+        let key_ev = ZsdlEvent {
+            kind: EVENT_KEY_DOWN,
+            window_id: 1,
+            scancode: 4,
+            down: 1
+        }
+        let resize_ev = ZsdlEvent {
+            kind: EVENT_WINDOW_PIXEL_SIZE_CHANGED,
+            window_id: 1,
+            data1: 2560,
+            data2: 1440
+        }
+        let quit_ev = ZsdlEvent { kind: EVENT_QUIT }
+
+        Sdl3.HeadlessControl.push_event(key_ev)
+        Sdl3.HeadlessControl.push_event(resize_ev)
+        Sdl3.HeadlessControl.push_event(quit_ev)
+
+        let e1 = Sdl3.poll_event()
+        assert e1 is .Some(ev) && ev.kind == EVENT_KEY_DOWN && ev.scancode == 4 && ev.down == 1
+
+        let e2 = Sdl3.poll_event()
+        assert e2 is .Some(ev) && ev.kind == EVENT_WINDOW_PIXEL_SIZE_CHANGED && ev.data1 == 2560 && ev.data2 == 1440
+
+        let e3 = Sdl3.poll_event()
+        assert e3 is .Some(ev) && ev.kind == EVENT_QUIT
+
+        assert Sdl3.poll_event() is .None
+    }
+}
+
+test "headless audio stream lifecycle and linear handle consumption" {
+    provide { Sdl3.Headless } {
+        Sdl3.init(INIT_AUDIO)?
+        let stream = Sdl3.open_audio_stream(AudioConfig {})?
+        errdefer Sdl3.destroy_audio_stream(move stream)
+
+        assert stream.sample_rate() == 48000
+        assert stream.channels() == 2
+        assert Sdl3.HeadlessControl.audio_is_paused(stream)
+        assert Sdl3.audio_queued_bytes(stream)? == 0
+
+        Sdl3.resume_audio_device(stream)?
+        assert !Sdl3.HeadlessControl.audio_is_paused(stream)
+
+        let samples: Vec<f32> = [0.25, -0.25, 0.5, -0.5]
+        Sdl3.put_audio_f32(stream, samples)?
+        assert Sdl3.audio_queued_bytes(stream)? == 16
+
+        Sdl3.clear_audio_stream(stream)?
+        assert Sdl3.audio_queued_bytes(stream)? == 0
+
+        Sdl3.pause_audio_device(stream)?
+        assert Sdl3.HeadlessControl.audio_is_paused(stream)
+
+        assert Sdl3.HeadlessControl.stats().live_audio_streams == 1
+        Sdl3.destroy_audio_stream(move stream)
+
+        let st = Sdl3.HeadlessControl.stats()
+        assert st.live_audio_streams == 0
+        assert st.destroyed_audio_streams == 1
+    }
+}
+
+test "headless gamepad open, query, rumble and close" {
+    provide { Sdl3.Headless } {
+        Sdl3.init(INIT_GAMEPAD)?
+        let pad = Sdl3.open_gamepad(7)?
+        errdefer Sdl3.close_gamepad(move pad)
+        assert pad.instance_id() == 7
+
+        Sdl3.HeadlessControl.set_gamepad_axis(pad, 0, 16384)
+        Sdl3.HeadlessControl.set_gamepad_button(pad, 1, true)
+        assert Sdl3.gamepad_axis(pad, 0) == 16384
+        assert Sdl3.gamepad_button(pad, 1)
+        assert !Sdl3.gamepad_button(pad, 2)
+
+        Sdl3.gamepad_rumble(pad, 30000, 45000, 120)?
+        assert Sdl3.HeadlessControl.stats().rumble_calls == 1
+
+        Sdl3.close_gamepad(move pad)
+        let st = Sdl3.HeadlessControl.stats()
+        assert st.live_gamepads == 0
+        assert st.closed_gamepads == 1
+    }
+}
+
+test "headless defer destroys linear handles on error path" {
+    provide { Sdl3.Headless } {
+        let failed = try {
+            let win = Sdl3.create_window("Cleanup", WindowConfig {})?
+            defer Sdl3.destroy_window(move win)
+            let _ = Sdl3.vulkan_create_surface(win, 0)?
+            false
+        } catch {
+            Error { .. } => true
+        }
+        assert failed
+        let st = Sdl3.HeadlessControl.stats()
+        assert st.live_windows == 0
+        assert st.destroyed_windows == 1
+    }
+}

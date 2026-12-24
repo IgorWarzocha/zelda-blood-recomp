@@ -1,0 +1,16 @@
+Package {
+    name: "sdl_sys"
+    ffi: Ffi {
+        symbols: [
+            "zsdl_*"
+        ]
+        linux: Link {
+            c_sources: [
+                "csrc/sdl3_shim.c"
+            ]
+            libs: [
+                "SDL3"
+            ]
+        }
+    }
+}

@@ -1,0 +1,571 @@
+namespace platform
+
+// Bounded causal frame trace ring buffer matching `platform/src/frame_trace.rs`.
+// Captures point events, spans, filtered host intervals (>= 100 us), batches,
+// and GPU envelopes, and flushes `frame-causal-v3` TSV via `std.bytes.Bytes`.
+
+pub const TRACE_DEFAULT_FRAMES: u64 = 120
+pub const TRACE_DEFAULT_CAPACITY: u64 = 262144
+pub const TRACE_DEFAULT_CAP_NS: u64 = 5000000000
+pub const TRACE_WHOLE_RECORD_LIMIT: u64 = 2000000
+pub const TRACE_INTERVAL_MIN_NS: u64 = 100000
+pub const TRACE_DETAIL_MAX_BYTES: u64 = 4096
+pub const TRACE_TAIL_MIN_NS: u64 = 20000000
+
+/// Capture lifecycle state.
+@derive(Copy, Eq, Show)
+pub enum TraceState {
+    Armed
+    Active
+    Draining
+    Closed
+}
+
+/// Configuration for a bounded `FrameTrace` capture.
+@derive(Copy, Eq, Show)
+pub struct TraceConfig {
+    pub capacity: u64 = 4096
+    pub record_limit: u64 = 262144
+    pub frame_limit: u64 = 120
+    pub collection_cap_ns: u64 = 5000000000
+    pub whole_run: bool = false
+    pub whole_on_trigger: bool = false
+    pub guest_detail: bool = false
+    pub queue_detail: bool = false
+}
+
+/// One TSV trace record stored in the ring buffer.
+@derive(Eq, Show)
+pub struct TraceRecord {
+    pub ts_ns: u64
+    pub tid: u32
+    pub kind: str
+    pub detail: str
+}
+
+/// Correlation token returned by `FrameTrace.span_begin`.
+@derive(Eq, Show)
+pub struct SpanToken {
+    pub id: u64
+    pub kind: str
+}
+
+/// Endpoint token returned by `FrameTrace.interval_begin`.
+@derive(Eq, Show)
+pub struct IntervalToken {
+    pub started_ns: u64
+    pub kind: str
+}
+
+/// Correlation token returned by `FrameTrace.batch_begin`.
+@derive(Eq, Show)
+pub struct BatchToken {
+    pub id: u64
+    pub started_ns: u64
+    pub kind: str
+}
+
+/// Completed GPU execution envelope (dependencies included, not busy time).
+@derive(Eq, Show)
+pub struct GpuEnvelope {
+    pub id: u64
+    pub queue_id: u64
+    pub submit_ns: u64
+    pub start_ns: u64
+    pub end_ns: u64
+    pub detail: str
+}
+
+/// Guest present completion observation passed to `FrameTrace.guest_presented`.
+@derive(Copy, Eq, Show)
+pub struct GuestPresent {
+    pub completed_ns: u64
+    pub tid: u32
+    pub window: u64
+    pub host_frame: u64
+    pub source: u64
+    pub displayed: bool
+    pub ticket: Option<u64>
+    pub trigger_ready: bool
+}
+
+/// Bounded ring-buffered causal frame trace.
+pub struct FrameTrace {
+    priv config: TraceConfig
+    priv state: TraceState
+    priv ring: Vec<TraceRecord>
+    priv head: u64
+    priv count: u64
+    priv next_id: u64
+    priv total_records: u64
+    priv dropped: u64
+    priv pending_gpu: u64
+    priv frames: u64
+    priv window: u64
+    priv guest_window: u64
+    priv guest_frame: u64
+    priv last_frame: u64
+    priv started_ns: u64
+    priv cap_reached: bool
+}
+
+/// Per-SVC guest scheduler and address telemetry dominates row volume;
+/// opt-in unless `guest_detail` is enabled (or `address_signal_result` under `queue_detail`).
+pub fn is_guest_detail_kind(kind: str) -> bool {
+    (kind.starts_with("guest_") && !kind.starts_with("guest_present_"))
+        || kind.starts_with("address_")
+}
+
+/// Sanitizes trace detail text for TSV: escapes tabs/newlines and truncates at 4096 bytes.
+pub fn sanitize_detail(detail: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(detail.len())
+    let bytes = std.bytes.of_str(detail)
+    let n = bytes.len()
+    for i in 0..n {
+        let b = bytes[i]
+        if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let escaped = out.into_str_lossy()
+    if escaped.len() <= TRACE_DETAIL_MAX_BYTES {
+        return escaped
+    }
+    let end = escaped.floor_char_boundary(TRACE_DETAIL_MAX_BYTES)
+    let trunc = std.bytes.Bytes.with_capacity(end + 20)
+    trunc.push_str(escaped[0..end])
+    trunc.push_str(" [detail_truncated]")
+    trunc.into_str_lossy()
+}
+
+priv fn sanitize_thread_name(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let bytes = std.bytes.of_str(name)
+    let n = bytes.len()
+    for i in 0..n {
+        let b = bytes[i]
+        if b == 9u8 || b == 10u8 || b == 32u8 {
+            out.push_byte(95u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Creates a new `FrameTrace` in the `Armed` state.
+pub fn FrameTrace.new(config: TraceConfig) -> FrameTrace {
+    let cap = if config.capacity == 0 { 1 } else { config.capacity }
+    let eff = TraceConfig { capacity: cap, ..config }
+    FrameTrace {
+        config: eff
+        state: .Armed
+        ring: Vec.with_capacity<TraceRecord>(cap)
+        head: 0
+        count: 0
+        next_id: 1
+        total_records: 0
+        dropped: 0
+        pending_gpu: 0
+        frames: 0
+        window: 0
+        guest_window: 0
+        guest_frame: 0
+        last_frame: 0
+        started_ns: 0
+        cap_reached: false
+    }
+}
+
+/// Creates a new `FrameTrace` already in the `Active` state.
+pub fn FrameTrace.new_active(config: TraceConfig, started_ns: u64) -> FrameTrace {
+    let t = FrameTrace.new(config)
+    t.state = .Active
+    t.started_ns = started_ns
+    t
+}
+
+pub fn FrameTrace.state(t: FrameTrace) -> TraceState {
+    t.state
+}
+
+pub fn FrameTrace.active(t: FrameTrace) -> bool {
+    t.state is .Active
+}
+
+pub fn FrameTrace.len(t: FrameTrace) -> u64 {
+    t.count
+}
+
+pub fn FrameTrace.capacity(t: FrameTrace) -> u64 {
+    t.config.capacity
+}
+
+pub fn FrameTrace.dropped(t: FrameTrace) -> u64 {
+    t.dropped
+}
+
+pub fn FrameTrace.pending_gpu(t: FrameTrace) -> u64 {
+    t.pending_gpu
+}
+
+pub fn FrameTrace.frames(t: FrameTrace) -> u64 {
+    t.frames
+}
+
+pub fn FrameTrace.admits(t: FrameTrace, kind: str) -> bool {
+    t.config.guest_detail
+        || !is_guest_detail_kind(kind)
+        || (t.config.queue_detail && kind == "address_signal_result")
+}
+
+pub fn FrameTrace.event_enabled(t: FrameTrace, kind: str) -> bool {
+    t.state is .Active && t.admits(kind)
+}
+
+pub fn FrameTrace.activate(mut t: FrameTrace, started_ns: u64) {
+    if t.state is .Armed {
+        t.state = .Active
+        t.started_ns = started_ns
+    }
+}
+
+pub fn FrameTrace.begin_drain(mut t: FrameTrace) {
+    if t.state is .Active {
+        t.state = .Draining
+    }
+}
+
+pub fn FrameTrace.close(mut t: FrameTrace) {
+    t.state = .Closed
+}
+
+pub fn FrameTrace.mark_cap_reached(mut t: FrameTrace) {
+    t.cap_reached = true
+    if t.state is .Active {
+        t.state = .Draining
+    }
+}
+
+/// Allocates a unique non-zero queue/ownership ID while `queue_detail` and `Active`.
+pub fn FrameTrace.queue_id(mut t: FrameTrace) -> u64 {
+    if t.config.queue_detail && t.state is .Active {
+        let id = t.next_id
+        t.next_id += 1
+        id
+    } else {
+        0
+    }
+}
+
+priv fn FrameTrace.push_record(mut t: FrameTrace, ts_ns: u64, tid: u32, kind: str, detail: str, is_tail: bool) {
+    let allowed_state = (t.state is .Active) || (is_tail && t.state is .Draining)
+    if !allowed_state {
+        return
+    }
+    if !t.admits(kind) {
+        return
+    }
+    let limit = if t.config.whole_run && t.config.record_limit == TRACE_DEFAULT_CAPACITY {
+        TRACE_WHOLE_RECORD_LIMIT
+    } else {
+        t.config.record_limit
+    }
+    if t.total_records >= limit {
+        t.dropped += 1
+        return
+    }
+    t.total_records += 1
+    let rec = TraceRecord {
+        ts_ns
+        tid
+        kind: kind.clone()
+        detail: sanitize_detail(detail)
+    }
+    let cap = t.config.capacity
+    if t.ring.len() < cap {
+        t.ring.push(move rec)
+        t.count += 1
+    } else if t.count < cap {
+        let slot = (t.head + t.count) % cap
+        t.ring[slot] = rec
+        t.count += 1
+    } else {
+        // Ring is full: overwrite oldest entry and account for the evicted record.
+        t.ring[t.head] = rec
+        t.head = (t.head + 1) % cap
+        t.dropped += 1
+    }
+}
+
+/// Records a point event while `Active`.
+pub fn FrameTrace.event(mut t: FrameTrace, ts_ns: u64, tid: u32, kind: str, detail: str) {
+    t.push_record(ts_ns, tid, kind, detail, false)
+}
+
+/// Records a tail/closing event while `Active` or `Draining`.
+pub fn FrameTrace.tail(mut t: FrameTrace, ts_ns: u64, tid: u32, kind: str, detail: str) {
+    t.push_record(ts_ns, tid, kind, detail, true)
+}
+
+/// Records a guest-scoped event (`guest=<id> <detail>`).
+pub fn FrameTrace.guest_event(mut t: FrameTrace, ts_ns: u64, tid: u32, kind: str, guest: u64, detail: str) {
+    if !t.event_enabled(kind) {
+        return
+    }
+    t.push_record(ts_ns, tid, kind, "guest=$guest $detail", false)
+}
+
+/// Records a thread name line (`thread_name`, `name=<sanitized>`).
+pub fn FrameTrace.thread_name(mut t: FrameTrace, ts_ns: u64, tid: u32, name: str) {
+    let clean = sanitize_thread_name(name)
+    t.push_record(ts_ns, tid, "thread_name", "name=$clean", false)
+}
+
+/// Begins a correlated span; pair with `FrameTrace.span_end`.
+pub fn FrameTrace.span_begin(mut t: FrameTrace, ts_ns: u64, tid: u32, kind: str, detail: str) -> SpanToken {
+    if !(t.state is .Active && t.admits(kind)) {
+        return SpanToken { id: 0, kind: kind.clone() }
+    }
+    let id = t.next_id
+    t.next_id += 1
+    t.push_record(ts_ns, tid, "span_begin", "id=$id kind=$kind $detail", false)
+    SpanToken { id, kind: kind.clone() }
+}
+
+/// Ends a span started by `span_begin` (emits during `Active` or `Draining`).
+pub fn FrameTrace.span_end(mut t: FrameTrace, ts_ns: u64, tid: u32, token: SpanToken) {
+    if token.id == 0 {
+        return
+    }
+    t.push_record(ts_ns, tid, "span_end", "id=${token.id} kind=${token.kind}", true)
+}
+
+/// Begins a host stall interval (only emitted if duration >= `TRACE_INTERVAL_MIN_NS`).
+pub fn FrameTrace.interval_begin(t: FrameTrace, ts_ns: u64, kind: str) -> IntervalToken {
+    let started_ns = if !t.config.whole_run && t.state is .Active {
+        ts_ns
+    } else {
+        0
+    }
+    IntervalToken { started_ns, kind: kind.clone() }
+}
+
+/// Ends a host stall interval; records `host_interval` only if >= 100 us.
+pub fn FrameTrace.interval_end(mut t: FrameTrace, end_ns: u64, tid: u32, token: IntervalToken, detail: str) {
+    if token.started_ns == 0 {
+        return
+    }
+    if end_ns.saturating_sub(token.started_ns) >= TRACE_INTERVAL_MIN_NS {
+        t.push_record(
+            end_ns
+            tid
+            "host_interval"
+            "kind=${token.kind} begin_ns=${token.started_ns} end_ns=$end_ns $detail"
+            true
+        )
+    }
+}
+
+/// Begins a recorded work batch.
+pub fn FrameTrace.batch_begin(
+    mut t: FrameTrace,
+    ts_ns: u64,
+    tid: u32,
+    kind: str,
+    item_count: u64,
+    detail: str
+) -> BatchToken {
+    if !(t.state is .Active && t.admits(kind)) {
+        return BatchToken { id: 0, started_ns: 0, kind: kind.clone() }
+    }
+    let id = t.next_id
+    t.next_id += 1
+    t.push_record(
+        ts_ns
+        tid
+        "batch_begin"
+        "id=$id kind=$kind items=$item_count $detail"
+        false
+    )
+    BatchToken { id, started_ns: ts_ns, kind: kind.clone() }
+}
+
+/// Completes a recorded work batch.
+pub fn FrameTrace.batch_end(mut t: FrameTrace, ts_ns: u64, tid: u32, token: BatchToken, completed: u64) {
+    if token.id == 0 {
+        return
+    }
+    let elapsed_ns = ts_ns.saturating_sub(token.started_ns)
+    t.push_record(
+        ts_ns
+        tid
+        "batch_end"
+        "id=${token.id} kind=${token.kind} completed=$completed elapsed_ns=$elapsed_ns"
+        true
+    )
+}
+
+/// Marks one GPU submission as pending completion for drain tracking.
+pub fn FrameTrace.gpu_pending(mut t: FrameTrace) -> bool {
+    if !(t.state is .Active) {
+        return false
+    }
+    t.pending_gpu += 1
+    true
+}
+
+/// Completes a pending GPU submission with a raw detail string.
+pub fn FrameTrace.gpu_done(mut t: FrameTrace, ts_ns: u64, tid: u32, detail: str) {
+    t.push_record(ts_ns, tid, "gpu_result", detail, true)
+    if t.pending_gpu > 0 {
+        t.pending_gpu -= 1
+    }
+}
+
+/// Completes a pending GPU submission with a structured `GpuEnvelope`.
+pub fn FrameTrace.gpu_envelope(mut t: FrameTrace, ts_ns: u64, tid: u32, env: GpuEnvelope) {
+    let duration_ns = env.end_ns.saturating_sub(env.start_ns)
+    let line = "id=${env.id} queue_id=${env.queue_id} submit_ns=${env.submit_ns} start_ns=${env.start_ns} end_ns=${env.end_ns} duration_ns=$duration_ns ${env.detail}"
+    t.push_record(ts_ns, tid, "gpu_result", line, true)
+    if t.pending_gpu > 0 {
+        t.pending_gpu -= 1
+    }
+}
+
+/// Advances guest present completion state (matching `frame_trace::guest_presented`).
+pub fn FrameTrace.guest_presented(mut t: FrameTrace, p: GuestPresent) {
+    if t.state is .Closed {
+        return
+    }
+    if t.guest_window != p.window {
+        t.guest_window = p.window
+        if !t.config.whole_run {
+            t.guest_frame = 0
+        }
+    }
+    t.guest_frame += 1
+    let frame = t.guest_frame
+    match t.state {
+        .Armed => {
+            if (t.config.whole_run && !t.config.whole_on_trigger) || p.trigger_ready {
+                t.window = p.window
+                t.last_frame = frame
+                t.started_ns = p.completed_ns
+                t.state = .Active
+                let req_frames = if t.config.whole_run { 0 } else { t.config.frame_limit }
+                let line = "window=${p.window} boundary_frame=$frame host_frame=${p.host_frame} source=${p.source} displayed=${p.displayed} scope=guest completed_ns=${p.completed_ns} requested_frames=$req_frames whole_on_trigger=${t.config.whole_on_trigger} missing_edges=preexisting_jobs_before_capture"
+                t.push_record(p.completed_ns, p.tid, "capture_start", line, false)
+            }
+        }
+        .Active => {
+            let same = t.config.whole_run || t.window == p.window
+            let consecutive = same && frame == t.last_frame + 1
+            if same {
+                t.last_frame = frame
+                t.frames += 1
+            }
+            let count = t.frames
+            let ticket_str = match p.ticket {
+                .Some(v) => "Some($v)"
+                .None => "None"
+            }
+            t.push_record(
+                p.completed_ns
+                p.tid
+                "guest_present_publication"
+                "window=${p.window} frame=$frame host_frame=${p.host_frame} source=${p.source} ticket=$ticket_str displayed=${p.displayed}"
+                false
+            )
+            t.push_record(
+                p.completed_ns
+                p.tid
+                "guest_present_complete"
+                "window=${p.window} frame=$frame host_frame=${p.host_frame} source=${p.source} displayed=${p.displayed} scope=guest completed_ns=${p.completed_ns} count=$count consecutive=$consecutive"
+                false
+            )
+            if !t.config.whole_run && (count >= t.config.frame_limit || !consecutive) {
+                t.state = .Draining
+            }
+        }
+        .Draining | .Closed => {}
+    }
+}
+
+/// Returns a cloned copy of record `i` in chronological order (`0..t.len()`).
+pub fn FrameTrace.get_record(t: FrameTrace, index: u64) -> Option<TraceRecord> {
+    if index >= t.count {
+        return .None
+    }
+    let slot = (t.head + index) % t.config.capacity
+    .Some(t.ring[slot].clone())
+}
+
+/// Clears buffered records while retaining configuration.
+pub fn FrameTrace.clear(mut t: FrameTrace) {
+    t.ring.clear()
+    t.head = 0
+    t.count = 0
+}
+
+/// Flushes the trace in `frame-causal-v3` TSV format into `out`.
+pub fn FrameTrace.flush_tsv(t: FrameTrace, mut out: std.bytes.Bytes) {
+    let frame_limit = if t.config.whole_run { 0 } else { t.config.frame_limit }
+    let record_limit = if t.config.whole_run && t.config.record_limit == TRACE_DEFAULT_CAPACITY {
+        TRACE_WHOLE_RECORD_LIMIT
+    } else {
+        t.config.record_limit
+    }
+    out.push_str("# frame-causal-v3 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=")
+    out.push_u64(frame_limit)
+    out.push_str(" whole_run=")
+    out.push_str(if t.config.whole_run { "true" } else { "false" })
+    out.push_str(" whole_on_trigger=")
+    out.push_str(if t.config.whole_on_trigger { "true" } else { "false" })
+    out.push_str(" guest_detail=")
+    out.push_str(if t.config.guest_detail { "true" } else { "false" })
+    out.push_str(" queue_detail=")
+    out.push_str(if t.config.queue_detail { "true" } else { "false" })
+    out.push_str(" collection_cap_ns=")
+    out.push_u64(t.config.collection_cap_ns)
+    out.push_str(" records_limit=")
+    out.push_u64(record_limit)
+    out.push_str(" tail_min_ns=")
+    out.push_u64(TRACE_TAIL_MIN_NS)
+    out.push_str(" gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true\n")
+
+    let cap = t.config.capacity
+    for i in 0..t.count {
+        let slot = (t.head + i) % cap
+        let rec = t.ring[slot]
+        out.push_u64(rec.ts_ns)
+        out.push_byte(9u8)
+        out.push_u64(rec.tid.to_u64())
+        out.push_byte(9u8)
+        out.push_str(rec.kind)
+        out.push_byte(9u8)
+        out.push_str(rec.detail)
+        out.push_byte(10u8)
+    }
+
+    out.push_str("# capture_end frames=")
+    out.push_u64(t.frames)
+    out.push_str(" dropped=")
+    out.push_u64(t.dropped)
+    out.push_str(" missing_gpu_results=")
+    out.push_u64(t.pending_gpu)
+    out.push_str(" collection_cap_reached=")
+    out.push_str(if t.cap_reached { "true" } else { "false" })
+    out.push_str(" ; missing or truncated edges must not be inferred\n")
+}
+
+/// Formats the trace as a `frame-causal-v3` TSV string.
+pub fn FrameTrace.to_tsv(t: FrameTrace) -> str {
+    let out = std.bytes.Bytes.with_capacity(256 + t.count * 64)
+    t.flush_tsv(mut out)
+    out.into_str_lossy()
+}

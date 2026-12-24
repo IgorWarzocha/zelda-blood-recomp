@@ -4,4 +4,4 @@
 *.nup
 /generated/
 __pycache__/
-/blood/.blood/
+.blood/

@@ -1,0 +1,13 @@
+Package {
+    name: "os_asm"
+    ffi: Ffi {
+        symbols: [
+            "zasm_*"
+        ]
+        linux: Link {
+            c_sources: [
+                "csrc/cpu_asm.c"
+            ]
+        }
+    }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "platform"
+    ffi: Ffi {
+        symbols: ["zplat_*"]
+        linux: Link {
+            c_sources: ["csrc/os_linux.c"]
+        }
+    }
+}
