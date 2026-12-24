@@ -399,6 +399,76 @@ pub extern service VulkanMemory {
     fn load_vk_vertex_input_attribute_description(at: u64, mut values: [VkVertexInputAttributeDescription], size: u64) = "zvk_load"
     fn store_vk_vertex_input_binding_description(at: u64, values: [VkVertexInputBindingDescription], size: u64) = "zvk_store"
     fn load_vk_vertex_input_binding_description(at: u64, mut values: [VkVertexInputBindingDescription], size: u64) = "zvk_load"
+    fn store_vk_device_address_range_khr(at: u64, values: [VkDeviceAddressRangeKHR], size: u64) = "zvk_store"
+    fn load_vk_device_address_range_khr(at: u64, mut values: [VkDeviceAddressRangeKHR], size: u64) = "zvk_load"
+    fn store_vk_texel_buffer_descriptor_info_ext(at: u64, values: [VkTexelBufferDescriptorInfoEXT], size: u64) = "zvk_store"
+    fn load_vk_texel_buffer_descriptor_info_ext(at: u64, mut values: [VkTexelBufferDescriptorInfoEXT], size: u64) = "zvk_load"
+    fn store_vk_image_descriptor_info_ext(at: u64, values: [VkImageDescriptorInfoEXT], size: u64) = "zvk_store"
+    fn load_vk_image_descriptor_info_ext(at: u64, mut values: [VkImageDescriptorInfoEXT], size: u64) = "zvk_load"
+    fn store_vk_resource_descriptor_data_ext(at: u64, values: [VkResourceDescriptorDataEXT], size: u64) = "zvk_store"
+    fn load_vk_resource_descriptor_data_ext(at: u64, mut values: [VkResourceDescriptorDataEXT], size: u64) = "zvk_load"
+    fn store_vk_resource_descriptor_info_ext(at: u64, values: [VkResourceDescriptorInfoEXT], size: u64) = "zvk_store"
+    fn load_vk_resource_descriptor_info_ext(at: u64, mut values: [VkResourceDescriptorInfoEXT], size: u64) = "zvk_load"
+    fn store_vk_bind_heap_info_ext(at: u64, values: [VkBindHeapInfoEXT], size: u64) = "zvk_store"
+    fn load_vk_bind_heap_info_ext(at: u64, mut values: [VkBindHeapInfoEXT], size: u64) = "zvk_load"
+    fn store_vk_host_address_range_const_ext(at: u64, values: [VkHostAddressRangeConstEXT], size: u64) = "zvk_store"
+    fn load_vk_host_address_range_const_ext(at: u64, mut values: [VkHostAddressRangeConstEXT], size: u64) = "zvk_load"
+    fn store_vk_push_data_info_ext(at: u64, values: [VkPushDataInfoEXT], size: u64) = "zvk_store"
+    fn load_vk_push_data_info_ext(at: u64, mut values: [VkPushDataInfoEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_constant_offset_ext(at: u64, values: [VkDescriptorMappingSourceConstantOffsetEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_constant_offset_ext(at: u64, mut values: [VkDescriptorMappingSourceConstantOffsetEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_push_index_ext(at: u64, values: [VkDescriptorMappingSourcePushIndexEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_push_index_ext(at: u64, mut values: [VkDescriptorMappingSourcePushIndexEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_indirect_index_ext(at: u64, values: [VkDescriptorMappingSourceIndirectIndexEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_indirect_index_ext(at: u64, mut values: [VkDescriptorMappingSourceIndirectIndexEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_indirect_index_array_ext(at: u64, values: [VkDescriptorMappingSourceIndirectIndexArrayEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_indirect_index_array_ext(at: u64, mut values: [VkDescriptorMappingSourceIndirectIndexArrayEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_heap_data_ext(at: u64, values: [VkDescriptorMappingSourceHeapDataEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_heap_data_ext(at: u64, mut values: [VkDescriptorMappingSourceHeapDataEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_indirect_address_ext(at: u64, values: [VkDescriptorMappingSourceIndirectAddressEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_indirect_address_ext(at: u64, mut values: [VkDescriptorMappingSourceIndirectAddressEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_shader_record_index_ext(at: u64, values: [VkDescriptorMappingSourceShaderRecordIndexEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_shader_record_index_ext(at: u64, mut values: [VkDescriptorMappingSourceShaderRecordIndexEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_mapping_source_data_ext(at: u64, values: [VkDescriptorMappingSourceDataEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_mapping_source_data_ext(at: u64, mut values: [VkDescriptorMappingSourceDataEXT], size: u64) = "zvk_load"
+    fn store_vk_descriptor_set_and_binding_mapping_ext(at: u64, values: [VkDescriptorSetAndBindingMappingEXT], size: u64) = "zvk_store"
+    fn load_vk_descriptor_set_and_binding_mapping_ext(at: u64, mut values: [VkDescriptorSetAndBindingMappingEXT], size: u64) = "zvk_load"
+    fn store_vk_shader_descriptor_set_and_binding_mapping_info_ext(at: u64, values: [VkShaderDescriptorSetAndBindingMappingInfoEXT], size: u64) = "zvk_store"
+    fn load_vk_shader_descriptor_set_and_binding_mapping_info_ext(at: u64, mut values: [VkShaderDescriptorSetAndBindingMappingInfoEXT], size: u64) = "zvk_load"
+    fn store_vk_physical_device_descriptor_heap_properties_ext(at: u64, values: [VkPhysicalDeviceDescriptorHeapPropertiesEXT], size: u64) = "zvk_store"
+    fn load_vk_physical_device_descriptor_heap_properties_ext(at: u64, mut values: [VkPhysicalDeviceDescriptorHeapPropertiesEXT], size: u64) = "zvk_load"
+    fn store_vk_physical_device_descriptor_heap_features_ext(at: u64, values: [VkPhysicalDeviceDescriptorHeapFeaturesEXT], size: u64) = "zvk_store"
+    fn load_vk_physical_device_descriptor_heap_features_ext(at: u64, mut values: [VkPhysicalDeviceDescriptorHeapFeaturesEXT], size: u64) = "zvk_load"
+    fn store_vk_sampler_custom_border_color_index_create_info_ext(at: u64, values: [VkSamplerCustomBorderColorIndexCreateInfoEXT], size: u64) = "zvk_store"
+    fn load_vk_sampler_custom_border_color_index_create_info_ext(at: u64, mut values: [VkSamplerCustomBorderColorIndexCreateInfoEXT], size: u64) = "zvk_load"
+    fn store_vk_physical_device_pipeline_binary_features_khr(at: u64, values: [VkPhysicalDevicePipelineBinaryFeaturesKHR], size: u64) = "zvk_store"
+    fn load_vk_physical_device_pipeline_binary_features_khr(at: u64, mut values: [VkPhysicalDevicePipelineBinaryFeaturesKHR], size: u64) = "zvk_load"
+    fn store_vk_pipeline_binary_key_khr(at: u64, values: [VkPipelineBinaryKeyKHR], size: u64) = "zvk_store"
+    fn load_vk_pipeline_binary_key_khr(at: u64, mut values: [VkPipelineBinaryKeyKHR], size: u64) = "zvk_load"
+    fn store_vk_physical_device_device_generated_commands_features_ext(at: u64, values: [VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT], size: u64) = "zvk_store"
+    fn load_vk_physical_device_device_generated_commands_features_ext(at: u64, mut values: [VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT], size: u64) = "zvk_load"
+    fn store_vk_physical_device_device_generated_commands_properties_ext(at: u64, values: [VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT], size: u64) = "zvk_store"
+    fn load_vk_physical_device_device_generated_commands_properties_ext(at: u64, mut values: [VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT], size: u64) = "zvk_load"
+    fn store_vk_physical_device_fault_features_khr(at: u64, values: [VkPhysicalDeviceFaultFeaturesKHR], size: u64) = "zvk_store"
+    fn load_vk_physical_device_fault_features_khr(at: u64, mut values: [VkPhysicalDeviceFaultFeaturesKHR], size: u64) = "zvk_load"
+    fn store_vk_device_fault_address_info_khr(at: u64, values: [VkDeviceFaultAddressInfoKHR], size: u64) = "zvk_store"
+    fn load_vk_device_fault_address_info_khr(at: u64, mut values: [VkDeviceFaultAddressInfoKHR], size: u64) = "zvk_load"
+    fn store_vk_device_fault_vendor_info_khr(at: u64, values: [VkDeviceFaultVendorInfoKHR], size: u64) = "zvk_store"
+    fn load_vk_device_fault_vendor_info_khr(at: u64, mut values: [VkDeviceFaultVendorInfoKHR], size: u64) = "zvk_load"
+    fn store_vk_device_fault_info_khr(at: u64, values: [VkDeviceFaultInfoKHR], size: u64) = "zvk_store"
+    fn load_vk_device_fault_info_khr(at: u64, mut values: [VkDeviceFaultInfoKHR], size: u64) = "zvk_load"
+    fn store_vk_physical_device_maintenance8_features_khr(at: u64, values: [VkPhysicalDeviceMaintenance8FeaturesKHR], size: u64) = "zvk_store"
+    fn load_vk_physical_device_maintenance8_features_khr(at: u64, mut values: [VkPhysicalDeviceMaintenance8FeaturesKHR], size: u64) = "zvk_load"
+    fn store_vk_physical_device_shader_fma_features_khr(at: u64, values: [VkPhysicalDeviceShaderFmaFeaturesKHR], size: u64) = "zvk_store"
+    fn load_vk_physical_device_shader_fma_features_khr(at: u64, mut values: [VkPhysicalDeviceShaderFmaFeaturesKHR], size: u64) = "zvk_load"
+    fn store_vk_physical_device_maintenance10_features_khr(at: u64, values: [VkPhysicalDeviceMaintenance10FeaturesKHR], size: u64) = "zvk_store"
+    fn load_vk_physical_device_maintenance10_features_khr(at: u64, mut values: [VkPhysicalDeviceMaintenance10FeaturesKHR], size: u64) = "zvk_load"
+    fn store_vk_physical_device_shader_mixed_float_dot_product_features_valve(at: u64, values: [VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE], size: u64) = "zvk_store"
+    fn load_vk_physical_device_shader_mixed_float_dot_product_features_valve(at: u64, mut values: [VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE], size: u64) = "zvk_load"
+    fn store_vk_physical_device_shader_float8_features_ext(at: u64, values: [VkPhysicalDeviceShaderFloat8FeaturesEXT], size: u64) = "zvk_store"
+    fn load_vk_physical_device_shader_float8_features_ext(at: u64, mut values: [VkPhysicalDeviceShaderFloat8FeaturesEXT], size: u64) = "zvk_load"
+    fn store_vk_physical_device_cooperative_matrix2_features_nv(at: u64, values: [VkPhysicalDeviceCooperativeMatrix2FeaturesNV], size: u64) = "zvk_store"
+    fn load_vk_physical_device_cooperative_matrix2_features_nv(at: u64, mut values: [VkPhysicalDeviceCooperativeMatrix2FeaturesNV], size: u64) = "zvk_load"
 }
 
 pub fn CallArena.put_u8(mut a: CallArena, v: u8) -> u64 needs { VulkanMemory } {
@@ -928,6 +998,13 @@ pub fn VkMemoryRequirements.read_all(a: CallArena, at: u64, count: u64) -> Vec<V
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkApplicationInfo.chain(move v: VkApplicationInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkApplicationInfo.put(v: VkApplicationInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkApplicationInfo>())
     VulkanMemory.store_vk_application_info(at, [v], std.mem.size_of<VkApplicationInfo>())
@@ -957,6 +1034,13 @@ pub fn VkApplicationInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkAp
         VulkanMemory.load_vk_application_info(at, mut out, std.mem.size_of<VkApplicationInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkInstanceCreateInfo.chain(move v: VkInstanceCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkInstanceCreateInfo.put(v: VkInstanceCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -990,6 +1074,13 @@ pub fn VkInstanceCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<V
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDeviceQueueCreateInfo.chain(move v: VkDeviceQueueCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkDeviceQueueCreateInfo.put(v: VkDeviceQueueCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkDeviceQueueCreateInfo>())
     VulkanMemory.store_vk_device_queue_create_info(at, [v], std.mem.size_of<VkDeviceQueueCreateInfo>())
@@ -1019,6 +1110,13 @@ pub fn VkDeviceQueueCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Ve
         VulkanMemory.load_vk_device_queue_create_info(at, mut out, std.mem.size_of<VkDeviceQueueCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDeviceCreateInfo.chain(move v: VkDeviceCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkDeviceCreateInfo.put(v: VkDeviceCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1052,6 +1150,13 @@ pub fn VkDeviceCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkD
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkMemoryAllocateInfo.chain(move v: VkMemoryAllocateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkMemoryAllocateInfo.put(v: VkMemoryAllocateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkMemoryAllocateInfo>())
     VulkanMemory.store_vk_memory_allocate_info(at, [v], std.mem.size_of<VkMemoryAllocateInfo>())
@@ -1081,6 +1186,13 @@ pub fn VkMemoryAllocateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<V
         VulkanMemory.load_vk_memory_allocate_info(at, mut out, std.mem.size_of<VkMemoryAllocateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkMemoryAllocateFlagsInfo.chain(move v: VkMemoryAllocateFlagsInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkMemoryAllocateFlagsInfo.put(v: VkMemoryAllocateFlagsInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1114,6 +1226,13 @@ pub fn VkMemoryAllocateFlagsInfo.read_all(a: CallArena, at: u64, count: u64) -> 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkMappedMemoryRange.chain(move v: VkMappedMemoryRange, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkMappedMemoryRange.put(v: VkMappedMemoryRange, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkMappedMemoryRange>())
     VulkanMemory.store_vk_mapped_memory_range(at, [v], std.mem.size_of<VkMappedMemoryRange>())
@@ -1143,6 +1262,13 @@ pub fn VkMappedMemoryRange.read_all(a: CallArena, at: u64, count: u64) -> Vec<Vk
         VulkanMemory.load_vk_mapped_memory_range(at, mut out, std.mem.size_of<VkMappedMemoryRange>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkBufferCreateInfo.chain(move v: VkBufferCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkBufferCreateInfo.put(v: VkBufferCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1176,6 +1302,13 @@ pub fn VkBufferCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkB
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkBufferDeviceAddressInfo.chain(move v: VkBufferDeviceAddressInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkBufferDeviceAddressInfo.put(v: VkBufferDeviceAddressInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkBufferDeviceAddressInfo>())
     VulkanMemory.store_vk_buffer_device_address_info(at, [v], std.mem.size_of<VkBufferDeviceAddressInfo>())
@@ -1205,6 +1338,13 @@ pub fn VkBufferDeviceAddressInfo.read_all(a: CallArena, at: u64, count: u64) -> 
         VulkanMemory.load_vk_buffer_device_address_info(at, mut out, std.mem.size_of<VkBufferDeviceAddressInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImageCreateInfo.chain(move v: VkImageCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkImageCreateInfo.put(v: VkImageCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1238,6 +1378,13 @@ pub fn VkImageCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkIm
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImageViewCreateInfo.chain(move v: VkImageViewCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkImageViewCreateInfo.put(v: VkImageViewCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkImageViewCreateInfo>())
     VulkanMemory.store_vk_image_view_create_info(at, [v], std.mem.size_of<VkImageViewCreateInfo>())
@@ -1267,6 +1414,13 @@ pub fn VkImageViewCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<
         VulkanMemory.load_vk_image_view_create_info(at, mut out, std.mem.size_of<VkImageViewCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSamplerCreateInfo.chain(move v: VkSamplerCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkSamplerCreateInfo.put(v: VkSamplerCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1300,6 +1454,13 @@ pub fn VkSamplerCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<Vk
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkFenceCreateInfo.chain(move v: VkFenceCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkFenceCreateInfo.put(v: VkFenceCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkFenceCreateInfo>())
     VulkanMemory.store_vk_fence_create_info(at, [v], std.mem.size_of<VkFenceCreateInfo>())
@@ -1329,6 +1490,13 @@ pub fn VkFenceCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkFe
         VulkanMemory.load_vk_fence_create_info(at, mut out, std.mem.size_of<VkFenceCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSemaphoreCreateInfo.chain(move v: VkSemaphoreCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkSemaphoreCreateInfo.put(v: VkSemaphoreCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1362,6 +1530,13 @@ pub fn VkSemaphoreCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSemaphoreTypeCreateInfo.chain(move v: VkSemaphoreTypeCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkSemaphoreTypeCreateInfo.put(v: VkSemaphoreTypeCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkSemaphoreTypeCreateInfo>())
     VulkanMemory.store_vk_semaphore_type_create_info(at, [v], std.mem.size_of<VkSemaphoreTypeCreateInfo>())
@@ -1391,6 +1566,13 @@ pub fn VkSemaphoreTypeCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> 
         VulkanMemory.load_vk_semaphore_type_create_info(at, mut out, std.mem.size_of<VkSemaphoreTypeCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSemaphoreWaitInfo.chain(move v: VkSemaphoreWaitInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkSemaphoreWaitInfo.put(v: VkSemaphoreWaitInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1424,6 +1606,13 @@ pub fn VkSemaphoreWaitInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<Vk
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSemaphoreSignalInfo.chain(move v: VkSemaphoreSignalInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkSemaphoreSignalInfo.put(v: VkSemaphoreSignalInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkSemaphoreSignalInfo>())
     VulkanMemory.store_vk_semaphore_signal_info(at, [v], std.mem.size_of<VkSemaphoreSignalInfo>())
@@ -1453,6 +1642,13 @@ pub fn VkSemaphoreSignalInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<
         VulkanMemory.load_vk_semaphore_signal_info(at, mut out, std.mem.size_of<VkSemaphoreSignalInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkEventCreateInfo.chain(move v: VkEventCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkEventCreateInfo.put(v: VkEventCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1486,6 +1682,13 @@ pub fn VkEventCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkEv
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkQueryPoolCreateInfo.chain(move v: VkQueryPoolCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkQueryPoolCreateInfo.put(v: VkQueryPoolCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkQueryPoolCreateInfo>())
     VulkanMemory.store_vk_query_pool_create_info(at, [v], std.mem.size_of<VkQueryPoolCreateInfo>())
@@ -1515,6 +1718,13 @@ pub fn VkQueryPoolCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<
         VulkanMemory.load_vk_query_pool_create_info(at, mut out, std.mem.size_of<VkQueryPoolCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkShaderModuleCreateInfo.chain(move v: VkShaderModuleCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkShaderModuleCreateInfo.put(v: VkShaderModuleCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1579,6 +1789,13 @@ pub fn VkDescriptorSetLayoutBinding.read_all(a: CallArena, at: u64, count: u64) 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDescriptorSetLayoutCreateInfo.chain(move v: VkDescriptorSetLayoutCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkDescriptorSetLayoutCreateInfo.put(v: VkDescriptorSetLayoutCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkDescriptorSetLayoutCreateInfo>())
     VulkanMemory.store_vk_descriptor_set_layout_create_info(at, [v], std.mem.size_of<VkDescriptorSetLayoutCreateInfo>())
@@ -1641,6 +1858,13 @@ pub fn VkDescriptorPoolSize.read_all(a: CallArena, at: u64, count: u64) -> Vec<V
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDescriptorPoolCreateInfo.chain(move v: VkDescriptorPoolCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkDescriptorPoolCreateInfo.put(v: VkDescriptorPoolCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkDescriptorPoolCreateInfo>())
     VulkanMemory.store_vk_descriptor_pool_create_info(at, [v], std.mem.size_of<VkDescriptorPoolCreateInfo>())
@@ -1670,6 +1894,13 @@ pub fn VkDescriptorPoolCreateInfo.read_all(a: CallArena, at: u64, count: u64) ->
         VulkanMemory.load_vk_descriptor_pool_create_info(at, mut out, std.mem.size_of<VkDescriptorPoolCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDescriptorSetAllocateInfo.chain(move v: VkDescriptorSetAllocateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkDescriptorSetAllocateInfo.put(v: VkDescriptorSetAllocateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1765,6 +1996,13 @@ pub fn VkDescriptorImageInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkWriteDescriptorSet.chain(move v: VkWriteDescriptorSet, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkWriteDescriptorSet.put(v: VkWriteDescriptorSet, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkWriteDescriptorSet>())
     VulkanMemory.store_vk_write_descriptor_set(at, [v], std.mem.size_of<VkWriteDescriptorSet>())
@@ -1827,6 +2065,13 @@ pub fn VkPushConstantRange.read_all(a: CallArena, at: u64, count: u64) -> Vec<Vk
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineLayoutCreateInfo.chain(move v: VkPipelineLayoutCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineLayoutCreateInfo.put(v: VkPipelineLayoutCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineLayoutCreateInfo>())
     VulkanMemory.store_vk_pipeline_layout_create_info(at, [v], std.mem.size_of<VkPipelineLayoutCreateInfo>())
@@ -1856,6 +2101,13 @@ pub fn VkPipelineLayoutCreateInfo.read_all(a: CallArena, at: u64, count: u64) ->
         VulkanMemory.load_vk_pipeline_layout_create_info(at, mut out, std.mem.size_of<VkPipelineLayoutCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineCacheCreateInfo.chain(move v: VkPipelineCacheCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineCacheCreateInfo.put(v: VkPipelineCacheCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1889,6 +2141,13 @@ pub fn VkPipelineCacheCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineShaderStageCreateInfo.chain(move v: VkPipelineShaderStageCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineShaderStageCreateInfo.put(v: VkPipelineShaderStageCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineShaderStageCreateInfo>())
     VulkanMemory.store_vk_pipeline_shader_stage_create_info(at, [v], std.mem.size_of<VkPipelineShaderStageCreateInfo>())
@@ -1918,6 +2177,13 @@ pub fn VkPipelineShaderStageCreateInfo.read_all(a: CallArena, at: u64, count: u6
         VulkanMemory.load_vk_pipeline_shader_stage_create_info(at, mut out, std.mem.size_of<VkPipelineShaderStageCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkCommandPoolCreateInfo.chain(move v: VkCommandPoolCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkCommandPoolCreateInfo.put(v: VkCommandPoolCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -1951,6 +2217,13 @@ pub fn VkCommandPoolCreateInfo.read_all(a: CallArena, at: u64, count: u64) -> Ve
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkCommandBufferAllocateInfo.chain(move v: VkCommandBufferAllocateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkCommandBufferAllocateInfo.put(v: VkCommandBufferAllocateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkCommandBufferAllocateInfo>())
     VulkanMemory.store_vk_command_buffer_allocate_info(at, [v], std.mem.size_of<VkCommandBufferAllocateInfo>())
@@ -1980,6 +2253,13 @@ pub fn VkCommandBufferAllocateInfo.read_all(a: CallArena, at: u64, count: u64) -
         VulkanMemory.load_vk_command_buffer_allocate_info(at, mut out, std.mem.size_of<VkCommandBufferAllocateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkCommandBufferBeginInfo.chain(move v: VkCommandBufferBeginInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkCommandBufferBeginInfo.put(v: VkCommandBufferBeginInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -2137,6 +2417,13 @@ pub fn VkImageBlit.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkImageBli
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkBufferMemoryBarrier2.chain(move v: VkBufferMemoryBarrier2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkBufferMemoryBarrier2.put(v: VkBufferMemoryBarrier2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkBufferMemoryBarrier2>())
     VulkanMemory.store_vk_buffer_memory_barrier2(at, [v], std.mem.size_of<VkBufferMemoryBarrier2>())
@@ -2166,6 +2453,13 @@ pub fn VkBufferMemoryBarrier2.read_all(a: CallArena, at: u64, count: u64) -> Vec
         VulkanMemory.load_vk_buffer_memory_barrier2(at, mut out, std.mem.size_of<VkBufferMemoryBarrier2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImageMemoryBarrier2.chain(move v: VkImageMemoryBarrier2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkImageMemoryBarrier2.put(v: VkImageMemoryBarrier2, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -2199,6 +2493,13 @@ pub fn VkImageMemoryBarrier2.read_all(a: CallArena, at: u64, count: u64) -> Vec<
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkMemoryBarrier2.chain(move v: VkMemoryBarrier2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkMemoryBarrier2.put(v: VkMemoryBarrier2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkMemoryBarrier2>())
     VulkanMemory.store_vk_memory_barrier2(at, [v], std.mem.size_of<VkMemoryBarrier2>())
@@ -2228,6 +2529,13 @@ pub fn VkMemoryBarrier2.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkMem
         VulkanMemory.load_vk_memory_barrier2(at, mut out, std.mem.size_of<VkMemoryBarrier2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDependencyInfo.chain(move v: VkDependencyInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkDependencyInfo.put(v: VkDependencyInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -2261,6 +2569,13 @@ pub fn VkDependencyInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDep
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSemaphoreSubmitInfo.chain(move v: VkSemaphoreSubmitInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkSemaphoreSubmitInfo.put(v: VkSemaphoreSubmitInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkSemaphoreSubmitInfo>())
     VulkanMemory.store_vk_semaphore_submit_info(at, [v], std.mem.size_of<VkSemaphoreSubmitInfo>())
@@ -2292,6 +2607,13 @@ pub fn VkSemaphoreSubmitInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkCommandBufferSubmitInfo.chain(move v: VkCommandBufferSubmitInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkCommandBufferSubmitInfo.put(v: VkCommandBufferSubmitInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkCommandBufferSubmitInfo>())
     VulkanMemory.store_vk_command_buffer_submit_info(at, [v], std.mem.size_of<VkCommandBufferSubmitInfo>())
@@ -2321,6 +2643,13 @@ pub fn VkCommandBufferSubmitInfo.read_all(a: CallArena, at: u64, count: u64) -> 
         VulkanMemory.load_vk_command_buffer_submit_info(at, mut out, std.mem.size_of<VkCommandBufferSubmitInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSubmitInfo2.chain(move v: VkSubmitInfo2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkSubmitInfo2.put(v: VkSubmitInfo2, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -2509,6 +2838,13 @@ pub fn VkSparseImageMemoryBindInfo.read_all(a: CallArena, at: u64, count: u64) -
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkBindSparseInfo.chain(move v: VkBindSparseInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkBindSparseInfo.put(v: VkBindSparseInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkBindSparseInfo>())
     VulkanMemory.store_vk_bind_sparse_info(at, [v], std.mem.size_of<VkBindSparseInfo>())
@@ -2540,6 +2876,13 @@ pub fn VkBindSparseInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkBin
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSwapchainCreateInfoKHR.chain(move v: VkSwapchainCreateInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkSwapchainCreateInfoKHR.put(v: VkSwapchainCreateInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkSwapchainCreateInfoKHR>())
     VulkanMemory.store_vk_swapchain_create_info_khr(at, [v], std.mem.size_of<VkSwapchainCreateInfoKHR>())
@@ -2569,6 +2912,13 @@ pub fn VkSwapchainCreateInfoKHR.read_all(a: CallArena, at: u64, count: u64) -> V
         VulkanMemory.load_vk_swapchain_create_info_khr(at, mut out, std.mem.size_of<VkSwapchainCreateInfoKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPresentInfoKHR.chain(move v: VkPresentInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPresentInfoKHR.put(v: VkPresentInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -2695,6 +3045,13 @@ pub fn VkColorBlendEquationEXT.read_all(a: CallArena, at: u64, count: u64) -> Ve
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkVertexInputBindingDescription2EXT.chain(move v: VkVertexInputBindingDescription2EXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkVertexInputBindingDescription2EXT.put(v: VkVertexInputBindingDescription2EXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkVertexInputBindingDescription2EXT>())
     VulkanMemory.store_vk_vertex_input_binding_description2_ext(at, [v], std.mem.size_of<VkVertexInputBindingDescription2EXT>())
@@ -2724,6 +3081,13 @@ pub fn VkVertexInputBindingDescription2EXT.read_all(a: CallArena, at: u64, count
         VulkanMemory.load_vk_vertex_input_binding_description2_ext(at, mut out, std.mem.size_of<VkVertexInputBindingDescription2EXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkVertexInputAttributeDescription2EXT.chain(move v: VkVertexInputAttributeDescription2EXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkVertexInputAttributeDescription2EXT.put(v: VkVertexInputAttributeDescription2EXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -2757,6 +3121,13 @@ pub fn VkVertexInputAttributeDescription2EXT.read_all(a: CallArena, at: u64, cou
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkBaseInStructure.chain(move v: VkBaseInStructure, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkBaseInStructure.put(v: VkBaseInStructure, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkBaseInStructure>())
     VulkanMemory.store_vk_base_in_structure(at, [v], std.mem.size_of<VkBaseInStructure>())
@@ -2786,6 +3157,13 @@ pub fn VkBaseInStructure.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkBa
         VulkanMemory.load_vk_base_in_structure(at, mut out, std.mem.size_of<VkBaseInStructure>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkCalibratedTimestampInfoKHR.chain(move v: VkCalibratedTimestampInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkCalibratedTimestampInfoKHR.put(v: VkCalibratedTimestampInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -2974,6 +3352,13 @@ pub fn VkClearRect.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkClearRec
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkComputePipelineCreateInfo.chain(move v: VkComputePipelineCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkComputePipelineCreateInfo.put(v: VkComputePipelineCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkComputePipelineCreateInfo>())
     VulkanMemory.store_vk_compute_pipeline_create_info(at, [v], std.mem.size_of<VkComputePipelineCreateInfo>())
@@ -3003,6 +3388,13 @@ pub fn VkComputePipelineCreateInfo.read_all(a: CallArena, at: u64, count: u64) -
         VulkanMemory.load_vk_compute_pipeline_create_info(at, mut out, std.mem.size_of<VkComputePipelineCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkConditionalRenderingBeginInfoEXT.chain(move v: VkConditionalRenderingBeginInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkConditionalRenderingBeginInfoEXT.put(v: VkConditionalRenderingBeginInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3036,6 +3428,13 @@ pub fn VkConditionalRenderingBeginInfoEXT.read_all(a: CallArena, at: u64, count:
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDescriptorSetLayoutBindingFlagsCreateInfo.chain(move v: VkDescriptorSetLayoutBindingFlagsCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkDescriptorSetLayoutBindingFlagsCreateInfo.put(v: VkDescriptorSetLayoutBindingFlagsCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkDescriptorSetLayoutBindingFlagsCreateInfo>())
     VulkanMemory.store_vk_descriptor_set_layout_binding_flags_create_info(at, [v], std.mem.size_of<VkDescriptorSetLayoutBindingFlagsCreateInfo>())
@@ -3065,6 +3464,13 @@ pub fn VkDescriptorSetLayoutBindingFlagsCreateInfo.read_all(a: CallArena, at: u6
         VulkanMemory.load_vk_descriptor_set_layout_binding_flags_create_info(at, mut out, std.mem.size_of<VkDescriptorSetLayoutBindingFlagsCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDeviceBufferMemoryRequirements.chain(move v: VkDeviceBufferMemoryRequirements, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkDeviceBufferMemoryRequirements.put(v: VkDeviceBufferMemoryRequirements, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3222,6 +3628,13 @@ pub fn VkExternalMemoryProperties.read_all(a: CallArena, at: u64, count: u64) ->
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkExternalBufferProperties.chain(move v: VkExternalBufferProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkExternalBufferProperties.put(v: VkExternalBufferProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkExternalBufferProperties>())
     VulkanMemory.store_vk_external_buffer_properties(at, [v], std.mem.size_of<VkExternalBufferProperties>())
@@ -3251,6 +3664,13 @@ pub fn VkExternalBufferProperties.read_all(a: CallArena, at: u64, count: u64) ->
         VulkanMemory.load_vk_external_buffer_properties(at, mut out, std.mem.size_of<VkExternalBufferProperties>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkExternalMemoryBufferCreateInfo.chain(move v: VkExternalMemoryBufferCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkExternalMemoryBufferCreateInfo.put(v: VkExternalMemoryBufferCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3315,6 +3735,13 @@ pub fn VkFormatProperties.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkF
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkFormatProperties2.chain(move v: VkFormatProperties2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkFormatProperties2.put(v: VkFormatProperties2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkFormatProperties2>())
     VulkanMemory.store_vk_format_properties2(at, [v], std.mem.size_of<VkFormatProperties2>())
@@ -3344,6 +3771,13 @@ pub fn VkFormatProperties2.read_all(a: CallArena, at: u64, count: u64) -> Vec<Vk
         VulkanMemory.load_vk_format_properties2(at, mut out, std.mem.size_of<VkFormatProperties2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkFormatProperties3.chain(move v: VkFormatProperties3, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkFormatProperties3.put(v: VkFormatProperties3, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3377,6 +3811,13 @@ pub fn VkFormatProperties3.read_all(a: CallArena, at: u64, count: u64) -> Vec<Vk
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkGraphicsPipelineCreateInfo.chain(move v: VkGraphicsPipelineCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkGraphicsPipelineCreateInfo.put(v: VkGraphicsPipelineCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkGraphicsPipelineCreateInfo>())
     VulkanMemory.store_vk_graphics_pipeline_create_info(at, [v], std.mem.size_of<VkGraphicsPipelineCreateInfo>())
@@ -3408,6 +3849,13 @@ pub fn VkGraphicsPipelineCreateInfo.read_all(a: CallArena, at: u64, count: u64) 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkGraphicsPipelineLibraryCreateInfoEXT.chain(move v: VkGraphicsPipelineLibraryCreateInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkGraphicsPipelineLibraryCreateInfoEXT.put(v: VkGraphicsPipelineLibraryCreateInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkGraphicsPipelineLibraryCreateInfoEXT>())
     VulkanMemory.store_vk_graphics_pipeline_library_create_info_ext(at, [v], std.mem.size_of<VkGraphicsPipelineLibraryCreateInfoEXT>())
@@ -3437,6 +3885,13 @@ pub fn VkGraphicsPipelineLibraryCreateInfoEXT.read_all(a: CallArena, at: u64, co
         VulkanMemory.load_vk_graphics_pipeline_library_create_info_ext(at, mut out, std.mem.size_of<VkGraphicsPipelineLibraryCreateInfoEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImageFormatListCreateInfo.chain(move v: VkImageFormatListCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkImageFormatListCreateInfo.put(v: VkImageFormatListCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3501,6 +3956,13 @@ pub fn VkImageFormatProperties.read_all(a: CallArena, at: u64, count: u64) -> Ve
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImageFormatProperties2.chain(move v: VkImageFormatProperties2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkImageFormatProperties2.put(v: VkImageFormatProperties2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkImageFormatProperties2>())
     VulkanMemory.store_vk_image_format_properties2(at, [v], std.mem.size_of<VkImageFormatProperties2>())
@@ -3530,6 +3992,13 @@ pub fn VkImageFormatProperties2.read_all(a: CallArena, at: u64, count: u64) -> V
         VulkanMemory.load_vk_image_format_properties2(at, mut out, std.mem.size_of<VkImageFormatProperties2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImageViewUsageCreateInfo.chain(move v: VkImageViewUsageCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkImageViewUsageCreateInfo.put(v: VkImageViewUsageCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3563,6 +4032,13 @@ pub fn VkImageViewUsageCreateInfo.read_all(a: CallArena, at: u64, count: u64) ->
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImportMemoryFdInfoKHR.chain(move v: VkImportMemoryFdInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkImportMemoryFdInfoKHR.put(v: VkImportMemoryFdInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkImportMemoryFdInfoKHR>())
     VulkanMemory.store_vk_import_memory_fd_info_khr(at, [v], std.mem.size_of<VkImportMemoryFdInfoKHR>())
@@ -3592,6 +4068,13 @@ pub fn VkImportMemoryFdInfoKHR.read_all(a: CallArena, at: u64, count: u64) -> Ve
         VulkanMemory.load_vk_import_memory_fd_info_khr(at, mut out, std.mem.size_of<VkImportMemoryFdInfoKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkMemoryFdPropertiesKHR.chain(move v: VkMemoryFdPropertiesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkMemoryFdPropertiesKHR.put(v: VkMemoryFdPropertiesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3625,6 +4108,13 @@ pub fn VkMemoryFdPropertiesKHR.read_all(a: CallArena, at: u64, count: u64) -> Ve
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkMemoryRequirements2.chain(move v: VkMemoryRequirements2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkMemoryRequirements2.put(v: VkMemoryRequirements2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkMemoryRequirements2>())
     VulkanMemory.store_vk_memory_requirements2(at, [v], std.mem.size_of<VkMemoryRequirements2>())
@@ -3654,6 +4144,13 @@ pub fn VkMemoryRequirements2.read_all(a: CallArena, at: u64, count: u64) -> Vec<
         VulkanMemory.load_vk_memory_requirements2(at, mut out, std.mem.size_of<VkMemoryRequirements2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.chain(move v: VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.put(v: VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3687,6 +4184,13 @@ pub fn VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.read_all(a: CallA
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.chain(move v: VkPhysicalDeviceBorderColorSwizzleFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.put(v: VkPhysicalDeviceBorderColorSwizzleFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceBorderColorSwizzleFeaturesEXT>())
     VulkanMemory.store_vk_physical_device_border_color_swizzle_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceBorderColorSwizzleFeaturesEXT>())
@@ -3716,6 +4220,13 @@ pub fn VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.read_all(a: CallArena, at: 
         VulkanMemory.load_vk_physical_device_border_color_swizzle_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceBorderColorSwizzleFeaturesEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceCoherentMemoryFeaturesAMD.chain(move v: VkPhysicalDeviceCoherentMemoryFeaturesAMD, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceCoherentMemoryFeaturesAMD.put(v: VkPhysicalDeviceCoherentMemoryFeaturesAMD, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3749,6 +4260,13 @@ pub fn VkPhysicalDeviceCoherentMemoryFeaturesAMD.read_all(a: CallArena, at: u64,
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.chain(move v: VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.put(v: VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR>())
     VulkanMemory.store_vk_physical_device_compute_shader_derivatives_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR>())
@@ -3778,6 +4296,13 @@ pub fn VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.read_all(a: CallArena
         VulkanMemory.load_vk_physical_device_compute_shader_derivatives_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceConditionalRenderingFeaturesEXT.chain(move v: VkPhysicalDeviceConditionalRenderingFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceConditionalRenderingFeaturesEXT.put(v: VkPhysicalDeviceConditionalRenderingFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3811,6 +4336,13 @@ pub fn VkPhysicalDeviceConditionalRenderingFeaturesEXT.read_all(a: CallArena, at
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceCooperativeMatrixFeaturesKHR.chain(move v: VkPhysicalDeviceCooperativeMatrixFeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceCooperativeMatrixFeaturesKHR.put(v: VkPhysicalDeviceCooperativeMatrixFeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>())
     VulkanMemory.store_vk_physical_device_cooperative_matrix_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>())
@@ -3840,6 +4372,13 @@ pub fn VkPhysicalDeviceCooperativeMatrixFeaturesKHR.read_all(a: CallArena, at: u
         VulkanMemory.load_vk_physical_device_cooperative_matrix_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceCooperativeMatrixPropertiesKHR.chain(move v: VkPhysicalDeviceCooperativeMatrixPropertiesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceCooperativeMatrixPropertiesKHR.put(v: VkPhysicalDeviceCooperativeMatrixPropertiesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3873,6 +4412,13 @@ pub fn VkPhysicalDeviceCooperativeMatrixPropertiesKHR.read_all(a: CallArena, at:
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceCustomBorderColorFeaturesEXT.chain(move v: VkPhysicalDeviceCustomBorderColorFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceCustomBorderColorFeaturesEXT.put(v: VkPhysicalDeviceCustomBorderColorFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceCustomBorderColorFeaturesEXT>())
     VulkanMemory.store_vk_physical_device_custom_border_color_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceCustomBorderColorFeaturesEXT>())
@@ -3904,6 +4450,13 @@ pub fn VkPhysicalDeviceCustomBorderColorFeaturesEXT.read_all(a: CallArena, at: u
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceCustomBorderColorPropertiesEXT.chain(move v: VkPhysicalDeviceCustomBorderColorPropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceCustomBorderColorPropertiesEXT.put(v: VkPhysicalDeviceCustomBorderColorPropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceCustomBorderColorPropertiesEXT>())
     VulkanMemory.store_vk_physical_device_custom_border_color_properties_ext(at, [v], std.mem.size_of<VkPhysicalDeviceCustomBorderColorPropertiesEXT>())
@@ -3933,6 +4486,13 @@ pub fn VkPhysicalDeviceCustomBorderColorPropertiesEXT.read_all(a: CallArena, at:
         VulkanMemory.load_vk_physical_device_custom_border_color_properties_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceCustomBorderColorPropertiesEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDepthClipControlFeaturesEXT.chain(move v: VkPhysicalDeviceDepthClipControlFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceDepthClipControlFeaturesEXT.put(v: VkPhysicalDeviceDepthClipControlFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -3997,6 +4557,13 @@ pub fn VkConformanceVersion.read_all(a: CallArena, at: u64, count: u64) -> Vec<V
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDriverProperties.chain(move v: VkPhysicalDeviceDriverProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceDriverProperties.put(v: VkPhysicalDeviceDriverProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDriverProperties>())
     VulkanMemory.store_vk_physical_device_driver_properties(at, [v], std.mem.size_of<VkPhysicalDeviceDriverProperties>())
@@ -4026,6 +4593,13 @@ pub fn VkPhysicalDeviceDriverProperties.read_all(a: CallArena, at: u64, count: u
         VulkanMemory.load_vk_physical_device_driver_properties(at, mut out, std.mem.size_of<VkPhysicalDeviceDriverProperties>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDrmPropertiesEXT.chain(move v: VkPhysicalDeviceDrmPropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceDrmPropertiesEXT.put(v: VkPhysicalDeviceDrmPropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4059,6 +4633,13 @@ pub fn VkPhysicalDeviceDrmPropertiesEXT.read_all(a: CallArena, at: u64, count: u
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDynamicRenderingLocalReadFeatures.chain(move v: VkPhysicalDeviceDynamicRenderingLocalReadFeatures, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceDynamicRenderingLocalReadFeatures.put(v: VkPhysicalDeviceDynamicRenderingLocalReadFeatures, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDynamicRenderingLocalReadFeatures>())
     VulkanMemory.store_vk_physical_device_dynamic_rendering_local_read_features(at, [v], std.mem.size_of<VkPhysicalDeviceDynamicRenderingLocalReadFeatures>())
@@ -4088,6 +4669,13 @@ pub fn VkPhysicalDeviceDynamicRenderingLocalReadFeatures.read_all(a: CallArena, 
         VulkanMemory.load_vk_physical_device_dynamic_rendering_local_read_features(at, mut out, std.mem.size_of<VkPhysicalDeviceDynamicRenderingLocalReadFeatures>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.chain(move v: VkPhysicalDeviceExtendedDynamicState2FeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.put(v: VkPhysicalDeviceExtendedDynamicState2FeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4121,6 +4709,13 @@ pub fn VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.read_all(a: CallArena, a
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.chain(move v: VkPhysicalDeviceExtendedDynamicState3FeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.put(v: VkPhysicalDeviceExtendedDynamicState3FeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceExtendedDynamicState3FeaturesEXT>())
     VulkanMemory.store_vk_physical_device_extended_dynamic_state3_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceExtendedDynamicState3FeaturesEXT>())
@@ -4152,6 +4747,13 @@ pub fn VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.read_all(a: CallArena, a
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.chain(move v: VkPhysicalDeviceExtendedDynamicState3PropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.put(v: VkPhysicalDeviceExtendedDynamicState3PropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceExtendedDynamicState3PropertiesEXT>())
     VulkanMemory.store_vk_physical_device_extended_dynamic_state3_properties_ext(at, [v], std.mem.size_of<VkPhysicalDeviceExtendedDynamicState3PropertiesEXT>())
@@ -4181,6 +4783,13 @@ pub fn VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.read_all(a: CallArena,
         VulkanMemory.load_vk_physical_device_extended_dynamic_state3_properties_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceExtendedDynamicState3PropertiesEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceExternalBufferInfo.chain(move v: VkPhysicalDeviceExternalBufferInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceExternalBufferInfo.put(v: VkPhysicalDeviceExternalBufferInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4245,6 +4854,13 @@ pub fn VkPhysicalDeviceFeatures.read_all(a: CallArena, at: u64, count: u64) -> V
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceFeatures2.chain(move v: VkPhysicalDeviceFeatures2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceFeatures2.put(v: VkPhysicalDeviceFeatures2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceFeatures2>())
     VulkanMemory.store_vk_physical_device_features2(at, [v], std.mem.size_of<VkPhysicalDeviceFeatures2>())
@@ -4274,6 +4890,13 @@ pub fn VkPhysicalDeviceFeatures2.read_all(a: CallArena, at: u64, count: u64) -> 
         VulkanMemory.load_vk_physical_device_features2(at, mut out, std.mem.size_of<VkPhysicalDeviceFeatures2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceFragmentShadingRateFeaturesKHR.chain(move v: VkPhysicalDeviceFragmentShadingRateFeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceFragmentShadingRateFeaturesKHR.put(v: VkPhysicalDeviceFragmentShadingRateFeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4307,6 +4930,13 @@ pub fn VkPhysicalDeviceFragmentShadingRateFeaturesKHR.read_all(a: CallArena, at:
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceFragmentShadingRateKHR.chain(move v: VkPhysicalDeviceFragmentShadingRateKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceFragmentShadingRateKHR.put(v: VkPhysicalDeviceFragmentShadingRateKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceFragmentShadingRateKHR>())
     VulkanMemory.store_vk_physical_device_fragment_shading_rate_khr(at, [v], std.mem.size_of<VkPhysicalDeviceFragmentShadingRateKHR>())
@@ -4336,6 +4966,13 @@ pub fn VkPhysicalDeviceFragmentShadingRateKHR.read_all(a: CallArena, at: u64, co
         VulkanMemory.load_vk_physical_device_fragment_shading_rate_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceFragmentShadingRateKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceFragmentShadingRatePropertiesKHR.chain(move v: VkPhysicalDeviceFragmentShadingRatePropertiesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceFragmentShadingRatePropertiesKHR.put(v: VkPhysicalDeviceFragmentShadingRatePropertiesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4369,6 +5006,13 @@ pub fn VkPhysicalDeviceFragmentShadingRatePropertiesKHR.read_all(a: CallArena, a
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.chain(move v: VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.put(v: VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>())
     VulkanMemory.store_vk_physical_device_graphics_pipeline_library_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>())
@@ -4398,6 +5042,13 @@ pub fn VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.read_all(a: CallArena,
         VulkanMemory.load_vk_physical_device_graphics_pipeline_library_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.chain(move v: VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.put(v: VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4431,6 +5082,13 @@ pub fn VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.read_all(a: CallAren
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceIDProperties.chain(move v: VkPhysicalDeviceIDProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceIDProperties.put(v: VkPhysicalDeviceIDProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceIDProperties>())
     VulkanMemory.store_vk_physical_device_id_properties(at, [v], std.mem.size_of<VkPhysicalDeviceIDProperties>())
@@ -4460,6 +5118,13 @@ pub fn VkPhysicalDeviceIDProperties.read_all(a: CallArena, at: u64, count: u64) 
         VulkanMemory.load_vk_physical_device_id_properties(at, mut out, std.mem.size_of<VkPhysicalDeviceIDProperties>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.chain(move v: VkPhysicalDeviceImage2DViewOf3DFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.put(v: VkPhysicalDeviceImage2DViewOf3DFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4493,6 +5158,13 @@ pub fn VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.read_all(a: CallArena, at: u64
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceImageFormatInfo2.chain(move v: VkPhysicalDeviceImageFormatInfo2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceImageFormatInfo2.put(v: VkPhysicalDeviceImageFormatInfo2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceImageFormatInfo2>())
     VulkanMemory.store_vk_physical_device_image_format_info2(at, [v], std.mem.size_of<VkPhysicalDeviceImageFormatInfo2>())
@@ -4522,6 +5194,13 @@ pub fn VkPhysicalDeviceImageFormatInfo2.read_all(a: CallArena, at: u64, count: u
         VulkanMemory.load_vk_physical_device_image_format_info2(at, mut out, std.mem.size_of<VkPhysicalDeviceImageFormatInfo2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceIndexTypeUint8Features.chain(move v: VkPhysicalDeviceIndexTypeUint8Features, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceIndexTypeUint8Features.put(v: VkPhysicalDeviceIndexTypeUint8Features, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4586,6 +5265,13 @@ pub fn VkPhysicalDeviceLimits.read_all(a: CallArena, at: u64, count: u64) -> Vec
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMaintenance3Properties.chain(move v: VkPhysicalDeviceMaintenance3Properties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceMaintenance3Properties.put(v: VkPhysicalDeviceMaintenance3Properties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance3Properties>())
     VulkanMemory.store_vk_physical_device_maintenance3_properties(at, [v], std.mem.size_of<VkPhysicalDeviceMaintenance3Properties>())
@@ -4615,6 +5301,13 @@ pub fn VkPhysicalDeviceMaintenance3Properties.read_all(a: CallArena, at: u64, co
         VulkanMemory.load_vk_physical_device_maintenance3_properties(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance3Properties>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMaintenance4Properties.chain(move v: VkPhysicalDeviceMaintenance4Properties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceMaintenance4Properties.put(v: VkPhysicalDeviceMaintenance4Properties, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4648,6 +5341,13 @@ pub fn VkPhysicalDeviceMaintenance4Properties.read_all(a: CallArena, at: u64, co
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMaintenance5Features.chain(move v: VkPhysicalDeviceMaintenance5Features, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceMaintenance5Features.put(v: VkPhysicalDeviceMaintenance5Features, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance5Features>())
     VulkanMemory.store_vk_physical_device_maintenance5_features(at, [v], std.mem.size_of<VkPhysicalDeviceMaintenance5Features>())
@@ -4677,6 +5377,13 @@ pub fn VkPhysicalDeviceMaintenance5Features.read_all(a: CallArena, at: u64, coun
         VulkanMemory.load_vk_physical_device_maintenance5_features(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance5Features>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMemoryBudgetPropertiesEXT.chain(move v: VkPhysicalDeviceMemoryBudgetPropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceMemoryBudgetPropertiesEXT.put(v: VkPhysicalDeviceMemoryBudgetPropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4803,6 +5510,13 @@ pub fn VkPhysicalDeviceMemoryProperties.read_all(a: CallArena, at: u64, count: u
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMemoryProperties2.chain(move v: VkPhysicalDeviceMemoryProperties2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceMemoryProperties2.put(v: VkPhysicalDeviceMemoryProperties2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMemoryProperties2>())
     VulkanMemory.store_vk_physical_device_memory_properties2(at, [v], std.mem.size_of<VkPhysicalDeviceMemoryProperties2>())
@@ -4832,6 +5546,13 @@ pub fn VkPhysicalDeviceMemoryProperties2.read_all(a: CallArena, at: u64, count: 
         VulkanMemory.load_vk_physical_device_memory_properties2(at, mut out, std.mem.size_of<VkPhysicalDeviceMemoryProperties2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMeshShaderFeaturesEXT.chain(move v: VkPhysicalDeviceMeshShaderFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceMeshShaderFeaturesEXT.put(v: VkPhysicalDeviceMeshShaderFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4865,6 +5586,13 @@ pub fn VkPhysicalDeviceMeshShaderFeaturesEXT.read_all(a: CallArena, at: u64, cou
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMeshShaderPropertiesEXT.chain(move v: VkPhysicalDeviceMeshShaderPropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceMeshShaderPropertiesEXT.put(v: VkPhysicalDeviceMeshShaderPropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMeshShaderPropertiesEXT>())
     VulkanMemory.store_vk_physical_device_mesh_shader_properties_ext(at, [v], std.mem.size_of<VkPhysicalDeviceMeshShaderPropertiesEXT>())
@@ -4894,6 +5622,13 @@ pub fn VkPhysicalDeviceMeshShaderPropertiesEXT.read_all(a: CallArena, at: u64, c
         VulkanMemory.load_vk_physical_device_mesh_shader_properties_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceMeshShaderPropertiesEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR.chain(move v: VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR.put(v: VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -4989,6 +5724,13 @@ pub fn VkPhysicalDeviceProperties.read_all(a: CallArena, at: u64, count: u64) ->
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceProperties2.chain(move v: VkPhysicalDeviceProperties2, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceProperties2.put(v: VkPhysicalDeviceProperties2, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceProperties2>())
     VulkanMemory.store_vk_physical_device_properties2(at, [v], std.mem.size_of<VkPhysicalDeviceProperties2>())
@@ -5018,6 +5760,13 @@ pub fn VkPhysicalDeviceProperties2.read_all(a: CallArena, at: u64, count: u64) -
         VulkanMemory.load_vk_physical_device_properties2(at, mut out, std.mem.size_of<VkPhysicalDeviceProperties2>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceProvokingVertexFeaturesEXT.chain(move v: VkPhysicalDeviceProvokingVertexFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceProvokingVertexFeaturesEXT.put(v: VkPhysicalDeviceProvokingVertexFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5051,6 +5800,13 @@ pub fn VkPhysicalDeviceProvokingVertexFeaturesEXT.read_all(a: CallArena, at: u64
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceRobustness2FeaturesKHR.chain(move v: VkPhysicalDeviceRobustness2FeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceRobustness2FeaturesKHR.put(v: VkPhysicalDeviceRobustness2FeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceRobustness2FeaturesKHR>())
     VulkanMemory.store_vk_physical_device_robustness2_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceRobustness2FeaturesKHR>())
@@ -5080,6 +5836,13 @@ pub fn VkPhysicalDeviceRobustness2FeaturesKHR.read_all(a: CallArena, at: u64, co
         VulkanMemory.load_vk_physical_device_robustness2_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceRobustness2FeaturesKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceSamplerFilterMinmaxProperties.chain(move v: VkPhysicalDeviceSamplerFilterMinmaxProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceSamplerFilterMinmaxProperties.put(v: VkPhysicalDeviceSamplerFilterMinmaxProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5113,6 +5876,13 @@ pub fn VkPhysicalDeviceSamplerFilterMinmaxProperties.read_all(a: CallArena, at: 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceSubgroupProperties.chain(move v: VkPhysicalDeviceSubgroupProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceSubgroupProperties.put(v: VkPhysicalDeviceSubgroupProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceSubgroupProperties>())
     VulkanMemory.store_vk_physical_device_subgroup_properties(at, [v], std.mem.size_of<VkPhysicalDeviceSubgroupProperties>())
@@ -5142,6 +5912,13 @@ pub fn VkPhysicalDeviceSubgroupProperties.read_all(a: CallArena, at: u64, count:
         VulkanMemory.load_vk_physical_device_subgroup_properties(at, mut out, std.mem.size_of<VkPhysicalDeviceSubgroupProperties>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceSubgroupSizeControlProperties.chain(move v: VkPhysicalDeviceSubgroupSizeControlProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceSubgroupSizeControlProperties.put(v: VkPhysicalDeviceSubgroupSizeControlProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5175,6 +5952,13 @@ pub fn VkPhysicalDeviceSubgroupSizeControlProperties.read_all(a: CallArena, at: 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceTexelBufferAlignmentProperties.chain(move v: VkPhysicalDeviceTexelBufferAlignmentProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceTexelBufferAlignmentProperties.put(v: VkPhysicalDeviceTexelBufferAlignmentProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceTexelBufferAlignmentProperties>())
     VulkanMemory.store_vk_physical_device_texel_buffer_alignment_properties(at, [v], std.mem.size_of<VkPhysicalDeviceTexelBufferAlignmentProperties>())
@@ -5204,6 +5988,13 @@ pub fn VkPhysicalDeviceTexelBufferAlignmentProperties.read_all(a: CallArena, at:
         VulkanMemory.load_vk_physical_device_texel_buffer_alignment_properties(at, mut out, std.mem.size_of<VkPhysicalDeviceTexelBufferAlignmentProperties>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVertexAttributeDivisorFeatures.chain(move v: VkPhysicalDeviceVertexAttributeDivisorFeatures, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceVertexAttributeDivisorFeatures.put(v: VkPhysicalDeviceVertexAttributeDivisorFeatures, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5237,6 +6028,13 @@ pub fn VkPhysicalDeviceVertexAttributeDivisorFeatures.read_all(a: CallArena, at:
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVertexAttributeDivisorProperties.chain(move v: VkPhysicalDeviceVertexAttributeDivisorProperties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceVertexAttributeDivisorProperties.put(v: VkPhysicalDeviceVertexAttributeDivisorProperties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceVertexAttributeDivisorProperties>())
     VulkanMemory.store_vk_physical_device_vertex_attribute_divisor_properties(at, [v], std.mem.size_of<VkPhysicalDeviceVertexAttributeDivisorProperties>())
@@ -5266,6 +6064,13 @@ pub fn VkPhysicalDeviceVertexAttributeDivisorProperties.read_all(a: CallArena, a
         VulkanMemory.load_vk_physical_device_vertex_attribute_divisor_properties(at, mut out, std.mem.size_of<VkPhysicalDeviceVertexAttributeDivisorProperties>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.chain(move v: VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.put(v: VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5299,6 +6104,13 @@ pub fn VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.read_all(a: CallArena,
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVulkan11Features.chain(move v: VkPhysicalDeviceVulkan11Features, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceVulkan11Features.put(v: VkPhysicalDeviceVulkan11Features, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceVulkan11Features>())
     VulkanMemory.store_vk_physical_device_vulkan11_features(at, [v], std.mem.size_of<VkPhysicalDeviceVulkan11Features>())
@@ -5328,6 +6140,13 @@ pub fn VkPhysicalDeviceVulkan11Features.read_all(a: CallArena, at: u64, count: u
         VulkanMemory.load_vk_physical_device_vulkan11_features(at, mut out, std.mem.size_of<VkPhysicalDeviceVulkan11Features>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVulkan12Features.chain(move v: VkPhysicalDeviceVulkan12Features, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceVulkan12Features.put(v: VkPhysicalDeviceVulkan12Features, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5361,6 +6180,13 @@ pub fn VkPhysicalDeviceVulkan12Features.read_all(a: CallArena, at: u64, count: u
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVulkan12Properties.chain(move v: VkPhysicalDeviceVulkan12Properties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceVulkan12Properties.put(v: VkPhysicalDeviceVulkan12Properties, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceVulkan12Properties>())
     VulkanMemory.store_vk_physical_device_vulkan12_properties(at, [v], std.mem.size_of<VkPhysicalDeviceVulkan12Properties>())
@@ -5392,6 +6218,13 @@ pub fn VkPhysicalDeviceVulkan12Properties.read_all(a: CallArena, at: u64, count:
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVulkan13Features.chain(move v: VkPhysicalDeviceVulkan13Features, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPhysicalDeviceVulkan13Features.put(v: VkPhysicalDeviceVulkan13Features, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceVulkan13Features>())
     VulkanMemory.store_vk_physical_device_vulkan13_features(at, [v], std.mem.size_of<VkPhysicalDeviceVulkan13Features>())
@@ -5421,6 +6254,13 @@ pub fn VkPhysicalDeviceVulkan13Features.read_all(a: CallArena, at: u64, count: u
         VulkanMemory.load_vk_physical_device_vulkan13_features(at, mut out, std.mem.size_of<VkPhysicalDeviceVulkan13Features>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceVulkan13Properties.chain(move v: VkPhysicalDeviceVulkan13Properties, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPhysicalDeviceVulkan13Properties.put(v: VkPhysicalDeviceVulkan13Properties, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5485,6 +6325,13 @@ pub fn VkPipelineColorBlendAttachmentState.read_all(a: CallArena, at: u64, count
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineColorBlendStateCreateInfo.chain(move v: VkPipelineColorBlendStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineColorBlendStateCreateInfo.put(v: VkPipelineColorBlendStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineColorBlendStateCreateInfo>())
     VulkanMemory.store_vk_pipeline_color_blend_state_create_info(at, [v], std.mem.size_of<VkPipelineColorBlendStateCreateInfo>())
@@ -5514,6 +6361,13 @@ pub fn VkPipelineColorBlendStateCreateInfo.read_all(a: CallArena, at: u64, count
         VulkanMemory.load_vk_pipeline_color_blend_state_create_info(at, mut out, std.mem.size_of<VkPipelineColorBlendStateCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineCreateFlags2CreateInfo.chain(move v: VkPipelineCreateFlags2CreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineCreateFlags2CreateInfo.put(v: VkPipelineCreateFlags2CreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5578,6 +6432,13 @@ pub fn VkPipelineCreationFeedback.read_all(a: CallArena, at: u64, count: u64) ->
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineCreationFeedbackCreateInfo.chain(move v: VkPipelineCreationFeedbackCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineCreationFeedbackCreateInfo.put(v: VkPipelineCreationFeedbackCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineCreationFeedbackCreateInfo>())
     VulkanMemory.store_vk_pipeline_creation_feedback_create_info(at, [v], std.mem.size_of<VkPipelineCreationFeedbackCreateInfo>())
@@ -5640,6 +6501,13 @@ pub fn VkStencilOpState.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkSte
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineDepthStencilStateCreateInfo.chain(move v: VkPipelineDepthStencilStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineDepthStencilStateCreateInfo.put(v: VkPipelineDepthStencilStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineDepthStencilStateCreateInfo>())
     VulkanMemory.store_vk_pipeline_depth_stencil_state_create_info(at, [v], std.mem.size_of<VkPipelineDepthStencilStateCreateInfo>())
@@ -5669,6 +6537,13 @@ pub fn VkPipelineDepthStencilStateCreateInfo.read_all(a: CallArena, at: u64, cou
         VulkanMemory.load_vk_pipeline_depth_stencil_state_create_info(at, mut out, std.mem.size_of<VkPipelineDepthStencilStateCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineDynamicStateCreateInfo.chain(move v: VkPipelineDynamicStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineDynamicStateCreateInfo.put(v: VkPipelineDynamicStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5702,6 +6577,13 @@ pub fn VkPipelineDynamicStateCreateInfo.read_all(a: CallArena, at: u64, count: u
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineExecutableInfoKHR.chain(move v: VkPipelineExecutableInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineExecutableInfoKHR.put(v: VkPipelineExecutableInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineExecutableInfoKHR>())
     VulkanMemory.store_vk_pipeline_executable_info_khr(at, [v], std.mem.size_of<VkPipelineExecutableInfoKHR>())
@@ -5731,6 +6613,13 @@ pub fn VkPipelineExecutableInfoKHR.read_all(a: CallArena, at: u64, count: u64) -
         VulkanMemory.load_vk_pipeline_executable_info_khr(at, mut out, std.mem.size_of<VkPipelineExecutableInfoKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineExecutableInternalRepresentationKHR.chain(move v: VkPipelineExecutableInternalRepresentationKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineExecutableInternalRepresentationKHR.put(v: VkPipelineExecutableInternalRepresentationKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5764,6 +6653,13 @@ pub fn VkPipelineExecutableInternalRepresentationKHR.read_all(a: CallArena, at: 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineExecutablePropertiesKHR.chain(move v: VkPipelineExecutablePropertiesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineExecutablePropertiesKHR.put(v: VkPipelineExecutablePropertiesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineExecutablePropertiesKHR>())
     VulkanMemory.store_vk_pipeline_executable_properties_khr(at, [v], std.mem.size_of<VkPipelineExecutablePropertiesKHR>())
@@ -5793,6 +6689,13 @@ pub fn VkPipelineExecutablePropertiesKHR.read_all(a: CallArena, at: u64, count: 
         VulkanMemory.load_vk_pipeline_executable_properties_khr(at, mut out, std.mem.size_of<VkPipelineExecutablePropertiesKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineFragmentShadingRateStateCreateInfoKHR.chain(move v: VkPipelineFragmentShadingRateStateCreateInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineFragmentShadingRateStateCreateInfoKHR.put(v: VkPipelineFragmentShadingRateStateCreateInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5826,6 +6729,13 @@ pub fn VkPipelineFragmentShadingRateStateCreateInfoKHR.read_all(a: CallArena, at
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineInfoKHR.chain(move v: VkPipelineInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineInfoKHR.put(v: VkPipelineInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineInfoKHR>())
     VulkanMemory.store_vk_pipeline_info_khr(at, [v], std.mem.size_of<VkPipelineInfoKHR>())
@@ -5855,6 +6765,13 @@ pub fn VkPipelineInfoKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPi
         VulkanMemory.load_vk_pipeline_info_khr(at, mut out, std.mem.size_of<VkPipelineInfoKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineInputAssemblyStateCreateInfo.chain(move v: VkPipelineInputAssemblyStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineInputAssemblyStateCreateInfo.put(v: VkPipelineInputAssemblyStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5888,6 +6805,13 @@ pub fn VkPipelineInputAssemblyStateCreateInfo.read_all(a: CallArena, at: u64, co
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineLibraryCreateInfoKHR.chain(move v: VkPipelineLibraryCreateInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineLibraryCreateInfoKHR.put(v: VkPipelineLibraryCreateInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineLibraryCreateInfoKHR>())
     VulkanMemory.store_vk_pipeline_library_create_info_khr(at, [v], std.mem.size_of<VkPipelineLibraryCreateInfoKHR>())
@@ -5917,6 +6841,13 @@ pub fn VkPipelineLibraryCreateInfoKHR.read_all(a: CallArena, at: u64, count: u64
         VulkanMemory.load_vk_pipeline_library_create_info_khr(at, mut out, std.mem.size_of<VkPipelineLibraryCreateInfoKHR>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineMultisampleStateCreateInfo.chain(move v: VkPipelineMultisampleStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineMultisampleStateCreateInfo.put(v: VkPipelineMultisampleStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -5950,6 +6881,13 @@ pub fn VkPipelineMultisampleStateCreateInfo.read_all(a: CallArena, at: u64, coun
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineRasterizationProvokingVertexStateCreateInfoEXT.chain(move v: VkPipelineRasterizationProvokingVertexStateCreateInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineRasterizationProvokingVertexStateCreateInfoEXT.put(v: VkPipelineRasterizationProvokingVertexStateCreateInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineRasterizationProvokingVertexStateCreateInfoEXT>())
     VulkanMemory.store_vk_pipeline_rasterization_provoking_vertex_state_create_info_ext(at, [v], std.mem.size_of<VkPipelineRasterizationProvokingVertexStateCreateInfoEXT>())
@@ -5979,6 +6917,13 @@ pub fn VkPipelineRasterizationProvokingVertexStateCreateInfoEXT.read_all(a: Call
         VulkanMemory.load_vk_pipeline_rasterization_provoking_vertex_state_create_info_ext(at, mut out, std.mem.size_of<VkPipelineRasterizationProvokingVertexStateCreateInfoEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineRasterizationStateCreateInfo.chain(move v: VkPipelineRasterizationStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineRasterizationStateCreateInfo.put(v: VkPipelineRasterizationStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -6012,6 +6957,13 @@ pub fn VkPipelineRasterizationStateCreateInfo.read_all(a: CallArena, at: u64, co
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineRenderingCreateInfo.chain(move v: VkPipelineRenderingCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineRenderingCreateInfo.put(v: VkPipelineRenderingCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineRenderingCreateInfo>())
     VulkanMemory.store_vk_pipeline_rendering_create_info(at, [v], std.mem.size_of<VkPipelineRenderingCreateInfo>())
@@ -6041,6 +6993,13 @@ pub fn VkPipelineRenderingCreateInfo.read_all(a: CallArena, at: u64, count: u64)
         VulkanMemory.load_vk_pipeline_rendering_create_info(at, mut out, std.mem.size_of<VkPipelineRenderingCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.chain(move v: VkPipelineShaderStageRequiredSubgroupSizeCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.put(v: VkPipelineShaderStageRequiredSubgroupSizeCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -6074,6 +7033,13 @@ pub fn VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.read_all(a: CallArena
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineTessellationStateCreateInfo.chain(move v: VkPipelineTessellationStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineTessellationStateCreateInfo.put(v: VkPipelineTessellationStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineTessellationStateCreateInfo>())
     VulkanMemory.store_vk_pipeline_tessellation_state_create_info(at, [v], std.mem.size_of<VkPipelineTessellationStateCreateInfo>())
@@ -6103,6 +7069,13 @@ pub fn VkPipelineTessellationStateCreateInfo.read_all(a: CallArena, at: u64, cou
         VulkanMemory.load_vk_pipeline_tessellation_state_create_info(at, mut out, std.mem.size_of<VkPipelineTessellationStateCreateInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineVertexInputStateCreateInfo.chain(move v: VkPipelineVertexInputStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineVertexInputStateCreateInfo.put(v: VkPipelineVertexInputStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -6136,6 +7109,13 @@ pub fn VkPipelineVertexInputStateCreateInfo.read_all(a: CallArena, at: u64, coun
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineViewportDepthClipControlCreateInfoEXT.chain(move v: VkPipelineViewportDepthClipControlCreateInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkPipelineViewportDepthClipControlCreateInfoEXT.put(v: VkPipelineViewportDepthClipControlCreateInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPipelineViewportDepthClipControlCreateInfoEXT>())
     VulkanMemory.store_vk_pipeline_viewport_depth_clip_control_create_info_ext(at, [v], std.mem.size_of<VkPipelineViewportDepthClipControlCreateInfoEXT>())
@@ -6165,6 +7145,13 @@ pub fn VkPipelineViewportDepthClipControlCreateInfoEXT.read_all(a: CallArena, at
         VulkanMemory.load_vk_pipeline_viewport_depth_clip_control_create_info_ext(at, mut out, std.mem.size_of<VkPipelineViewportDepthClipControlCreateInfoEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineViewportStateCreateInfo.chain(move v: VkPipelineViewportStateCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkPipelineViewportStateCreateInfo.put(v: VkPipelineViewportStateCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -6198,6 +7185,13 @@ pub fn VkPipelineViewportStateCreateInfo.read_all(a: CallArena, at: u64, count: 
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkRenderingAttachmentInfo.chain(move v: VkRenderingAttachmentInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkRenderingAttachmentInfo.put(v: VkRenderingAttachmentInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkRenderingAttachmentInfo>())
     VulkanMemory.store_vk_rendering_attachment_info(at, [v], std.mem.size_of<VkRenderingAttachmentInfo>())
@@ -6227,6 +7221,13 @@ pub fn VkRenderingAttachmentInfo.read_all(a: CallArena, at: u64, count: u64) -> 
         VulkanMemory.load_vk_rendering_attachment_info(at, mut out, std.mem.size_of<VkRenderingAttachmentInfo>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkRenderingFragmentShadingRateAttachmentInfoKHR.chain(move v: VkRenderingFragmentShadingRateAttachmentInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkRenderingFragmentShadingRateAttachmentInfoKHR.put(v: VkRenderingFragmentShadingRateAttachmentInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -6260,6 +7261,13 @@ pub fn VkRenderingFragmentShadingRateAttachmentInfoKHR.read_all(a: CallArena, at
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkRenderingInfo.chain(move v: VkRenderingInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkRenderingInfo.put(v: VkRenderingInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkRenderingInfo>())
     VulkanMemory.store_vk_rendering_info(at, [v], std.mem.size_of<VkRenderingInfo>())
@@ -6291,6 +7299,13 @@ pub fn VkRenderingInfo.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkRend
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSamplerCustomBorderColorCreateInfoEXT.chain(move v: VkSamplerCustomBorderColorCreateInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkSamplerCustomBorderColorCreateInfoEXT.put(v: VkSamplerCustomBorderColorCreateInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkSamplerCustomBorderColorCreateInfoEXT>())
     VulkanMemory.store_vk_sampler_custom_border_color_create_info_ext(at, [v], std.mem.size_of<VkSamplerCustomBorderColorCreateInfoEXT>())
@@ -6320,6 +7335,13 @@ pub fn VkSamplerCustomBorderColorCreateInfoEXT.read_all(a: CallArena, at: u64, c
         VulkanMemory.load_vk_sampler_custom_border_color_create_info_ext(at, mut out, std.mem.size_of<VkSamplerCustomBorderColorCreateInfoEXT>())
     }
     out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSamplerReductionModeCreateInfo.chain(move v: VkSamplerReductionModeCreateInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
 }
 
 pub fn VkSamplerReductionModeCreateInfo.put(v: VkSamplerReductionModeCreateInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
@@ -6415,6 +7437,13 @@ pub fn VkSpecializationMapEntry.read_all(a: CallArena, at: u64, count: u64) -> V
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkTimelineSemaphoreSubmitInfo.chain(move v: VkTimelineSemaphoreSubmitInfo, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
 pub fn VkTimelineSemaphoreSubmitInfo.put(v: VkTimelineSemaphoreSubmitInfo, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkTimelineSemaphoreSubmitInfo>())
     VulkanMemory.store_vk_timeline_semaphore_submit_info(at, [v], std.mem.size_of<VkTimelineSemaphoreSubmitInfo>())
@@ -6504,6 +7533,1245 @@ pub fn VkVertexInputBindingDescription.read_all(a: CallArena, at: u64, count: u6
     if count > 0 {
         a.check(at, std.mem.size_of<VkVertexInputBindingDescription>() * count)
         VulkanMemory.load_vk_vertex_input_binding_description(at, mut out, std.mem.size_of<VkVertexInputBindingDescription>())
+    }
+    out
+}
+
+pub fn VkDeviceAddressRangeKHR.put(v: VkDeviceAddressRangeKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDeviceAddressRangeKHR>())
+    VulkanMemory.store_vk_device_address_range_khr(at, [v], std.mem.size_of<VkDeviceAddressRangeKHR>())
+    at
+}
+
+pub fn VkDeviceAddressRangeKHR.put_all(values: [VkDeviceAddressRangeKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDeviceAddressRangeKHR>() * values.len())
+    VulkanMemory.store_vk_device_address_range_khr(at, values, std.mem.size_of<VkDeviceAddressRangeKHR>())
+    at
+}
+
+pub fn VkDeviceAddressRangeKHR.read(a: CallArena, at: u64) -> VkDeviceAddressRangeKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDeviceAddressRangeKHR>())
+    let out: [VkDeviceAddressRangeKHR; 1] = [VkDeviceAddressRangeKHR.empty(); 1]
+    VulkanMemory.load_vk_device_address_range_khr(at, mut out, std.mem.size_of<VkDeviceAddressRangeKHR>())
+    out[0]
+}
+
+pub fn VkDeviceAddressRangeKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDeviceAddressRangeKHR> needs { VulkanMemory } {
+    let out: Vec<VkDeviceAddressRangeKHR> = Vec.filled(count, VkDeviceAddressRangeKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDeviceAddressRangeKHR>() * count)
+        VulkanMemory.load_vk_device_address_range_khr(at, mut out, std.mem.size_of<VkDeviceAddressRangeKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkTexelBufferDescriptorInfoEXT.chain(move v: VkTexelBufferDescriptorInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkTexelBufferDescriptorInfoEXT.put(v: VkTexelBufferDescriptorInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkTexelBufferDescriptorInfoEXT>())
+    VulkanMemory.store_vk_texel_buffer_descriptor_info_ext(at, [v], std.mem.size_of<VkTexelBufferDescriptorInfoEXT>())
+    at
+}
+
+pub fn VkTexelBufferDescriptorInfoEXT.put_all(values: [VkTexelBufferDescriptorInfoEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkTexelBufferDescriptorInfoEXT>() * values.len())
+    VulkanMemory.store_vk_texel_buffer_descriptor_info_ext(at, values, std.mem.size_of<VkTexelBufferDescriptorInfoEXT>())
+    at
+}
+
+pub fn VkTexelBufferDescriptorInfoEXT.read(a: CallArena, at: u64) -> VkTexelBufferDescriptorInfoEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkTexelBufferDescriptorInfoEXT>())
+    let out: [VkTexelBufferDescriptorInfoEXT; 1] = [VkTexelBufferDescriptorInfoEXT.empty(); 1]
+    VulkanMemory.load_vk_texel_buffer_descriptor_info_ext(at, mut out, std.mem.size_of<VkTexelBufferDescriptorInfoEXT>())
+    out[0]
+}
+
+pub fn VkTexelBufferDescriptorInfoEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkTexelBufferDescriptorInfoEXT> needs { VulkanMemory } {
+    let out: Vec<VkTexelBufferDescriptorInfoEXT> = Vec.filled(count, VkTexelBufferDescriptorInfoEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkTexelBufferDescriptorInfoEXT>() * count)
+        VulkanMemory.load_vk_texel_buffer_descriptor_info_ext(at, mut out, std.mem.size_of<VkTexelBufferDescriptorInfoEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkImageDescriptorInfoEXT.chain(move v: VkImageDescriptorInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkImageDescriptorInfoEXT.put(v: VkImageDescriptorInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkImageDescriptorInfoEXT>())
+    VulkanMemory.store_vk_image_descriptor_info_ext(at, [v], std.mem.size_of<VkImageDescriptorInfoEXT>())
+    at
+}
+
+pub fn VkImageDescriptorInfoEXT.put_all(values: [VkImageDescriptorInfoEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkImageDescriptorInfoEXT>() * values.len())
+    VulkanMemory.store_vk_image_descriptor_info_ext(at, values, std.mem.size_of<VkImageDescriptorInfoEXT>())
+    at
+}
+
+pub fn VkImageDescriptorInfoEXT.read(a: CallArena, at: u64) -> VkImageDescriptorInfoEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkImageDescriptorInfoEXT>())
+    let out: [VkImageDescriptorInfoEXT; 1] = [VkImageDescriptorInfoEXT.empty(); 1]
+    VulkanMemory.load_vk_image_descriptor_info_ext(at, mut out, std.mem.size_of<VkImageDescriptorInfoEXT>())
+    out[0]
+}
+
+pub fn VkImageDescriptorInfoEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkImageDescriptorInfoEXT> needs { VulkanMemory } {
+    let out: Vec<VkImageDescriptorInfoEXT> = Vec.filled(count, VkImageDescriptorInfoEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkImageDescriptorInfoEXT>() * count)
+        VulkanMemory.load_vk_image_descriptor_info_ext(at, mut out, std.mem.size_of<VkImageDescriptorInfoEXT>())
+    }
+    out
+}
+
+pub fn VkResourceDescriptorDataEXT.put(v: VkResourceDescriptorDataEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkResourceDescriptorDataEXT>())
+    VulkanMemory.store_vk_resource_descriptor_data_ext(at, [v], std.mem.size_of<VkResourceDescriptorDataEXT>())
+    at
+}
+
+pub fn VkResourceDescriptorDataEXT.put_all(values: [VkResourceDescriptorDataEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkResourceDescriptorDataEXT>() * values.len())
+    VulkanMemory.store_vk_resource_descriptor_data_ext(at, values, std.mem.size_of<VkResourceDescriptorDataEXT>())
+    at
+}
+
+pub fn VkResourceDescriptorDataEXT.read(a: CallArena, at: u64) -> VkResourceDescriptorDataEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkResourceDescriptorDataEXT>())
+    let out: [VkResourceDescriptorDataEXT; 1] = [VkResourceDescriptorDataEXT.empty(); 1]
+    VulkanMemory.load_vk_resource_descriptor_data_ext(at, mut out, std.mem.size_of<VkResourceDescriptorDataEXT>())
+    out[0]
+}
+
+pub fn VkResourceDescriptorDataEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkResourceDescriptorDataEXT> needs { VulkanMemory } {
+    let out: Vec<VkResourceDescriptorDataEXT> = Vec.filled(count, VkResourceDescriptorDataEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkResourceDescriptorDataEXT>() * count)
+        VulkanMemory.load_vk_resource_descriptor_data_ext(at, mut out, std.mem.size_of<VkResourceDescriptorDataEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkResourceDescriptorInfoEXT.chain(move v: VkResourceDescriptorInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkResourceDescriptorInfoEXT.put(v: VkResourceDescriptorInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkResourceDescriptorInfoEXT>())
+    VulkanMemory.store_vk_resource_descriptor_info_ext(at, [v], std.mem.size_of<VkResourceDescriptorInfoEXT>())
+    at
+}
+
+pub fn VkResourceDescriptorInfoEXT.put_all(values: [VkResourceDescriptorInfoEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkResourceDescriptorInfoEXT>() * values.len())
+    VulkanMemory.store_vk_resource_descriptor_info_ext(at, values, std.mem.size_of<VkResourceDescriptorInfoEXT>())
+    at
+}
+
+pub fn VkResourceDescriptorInfoEXT.read(a: CallArena, at: u64) -> VkResourceDescriptorInfoEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkResourceDescriptorInfoEXT>())
+    let out: [VkResourceDescriptorInfoEXT; 1] = [VkResourceDescriptorInfoEXT.empty(); 1]
+    VulkanMemory.load_vk_resource_descriptor_info_ext(at, mut out, std.mem.size_of<VkResourceDescriptorInfoEXT>())
+    out[0]
+}
+
+pub fn VkResourceDescriptorInfoEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkResourceDescriptorInfoEXT> needs { VulkanMemory } {
+    let out: Vec<VkResourceDescriptorInfoEXT> = Vec.filled(count, VkResourceDescriptorInfoEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkResourceDescriptorInfoEXT>() * count)
+        VulkanMemory.load_vk_resource_descriptor_info_ext(at, mut out, std.mem.size_of<VkResourceDescriptorInfoEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkBindHeapInfoEXT.chain(move v: VkBindHeapInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkBindHeapInfoEXT.put(v: VkBindHeapInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkBindHeapInfoEXT>())
+    VulkanMemory.store_vk_bind_heap_info_ext(at, [v], std.mem.size_of<VkBindHeapInfoEXT>())
+    at
+}
+
+pub fn VkBindHeapInfoEXT.put_all(values: [VkBindHeapInfoEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkBindHeapInfoEXT>() * values.len())
+    VulkanMemory.store_vk_bind_heap_info_ext(at, values, std.mem.size_of<VkBindHeapInfoEXT>())
+    at
+}
+
+pub fn VkBindHeapInfoEXT.read(a: CallArena, at: u64) -> VkBindHeapInfoEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkBindHeapInfoEXT>())
+    let out: [VkBindHeapInfoEXT; 1] = [VkBindHeapInfoEXT.empty(); 1]
+    VulkanMemory.load_vk_bind_heap_info_ext(at, mut out, std.mem.size_of<VkBindHeapInfoEXT>())
+    out[0]
+}
+
+pub fn VkBindHeapInfoEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkBindHeapInfoEXT> needs { VulkanMemory } {
+    let out: Vec<VkBindHeapInfoEXT> = Vec.filled(count, VkBindHeapInfoEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkBindHeapInfoEXT>() * count)
+        VulkanMemory.load_vk_bind_heap_info_ext(at, mut out, std.mem.size_of<VkBindHeapInfoEXT>())
+    }
+    out
+}
+
+pub fn VkHostAddressRangeConstEXT.put(v: VkHostAddressRangeConstEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkHostAddressRangeConstEXT>())
+    VulkanMemory.store_vk_host_address_range_const_ext(at, [v], std.mem.size_of<VkHostAddressRangeConstEXT>())
+    at
+}
+
+pub fn VkHostAddressRangeConstEXT.put_all(values: [VkHostAddressRangeConstEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkHostAddressRangeConstEXT>() * values.len())
+    VulkanMemory.store_vk_host_address_range_const_ext(at, values, std.mem.size_of<VkHostAddressRangeConstEXT>())
+    at
+}
+
+pub fn VkHostAddressRangeConstEXT.read(a: CallArena, at: u64) -> VkHostAddressRangeConstEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkHostAddressRangeConstEXT>())
+    let out: [VkHostAddressRangeConstEXT; 1] = [VkHostAddressRangeConstEXT.empty(); 1]
+    VulkanMemory.load_vk_host_address_range_const_ext(at, mut out, std.mem.size_of<VkHostAddressRangeConstEXT>())
+    out[0]
+}
+
+pub fn VkHostAddressRangeConstEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkHostAddressRangeConstEXT> needs { VulkanMemory } {
+    let out: Vec<VkHostAddressRangeConstEXT> = Vec.filled(count, VkHostAddressRangeConstEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkHostAddressRangeConstEXT>() * count)
+        VulkanMemory.load_vk_host_address_range_const_ext(at, mut out, std.mem.size_of<VkHostAddressRangeConstEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPushDataInfoEXT.chain(move v: VkPushDataInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPushDataInfoEXT.put(v: VkPushDataInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPushDataInfoEXT>())
+    VulkanMemory.store_vk_push_data_info_ext(at, [v], std.mem.size_of<VkPushDataInfoEXT>())
+    at
+}
+
+pub fn VkPushDataInfoEXT.put_all(values: [VkPushDataInfoEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPushDataInfoEXT>() * values.len())
+    VulkanMemory.store_vk_push_data_info_ext(at, values, std.mem.size_of<VkPushDataInfoEXT>())
+    at
+}
+
+pub fn VkPushDataInfoEXT.read(a: CallArena, at: u64) -> VkPushDataInfoEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPushDataInfoEXT>())
+    let out: [VkPushDataInfoEXT; 1] = [VkPushDataInfoEXT.empty(); 1]
+    VulkanMemory.load_vk_push_data_info_ext(at, mut out, std.mem.size_of<VkPushDataInfoEXT>())
+    out[0]
+}
+
+pub fn VkPushDataInfoEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPushDataInfoEXT> needs { VulkanMemory } {
+    let out: Vec<VkPushDataInfoEXT> = Vec.filled(count, VkPushDataInfoEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPushDataInfoEXT>() * count)
+        VulkanMemory.load_vk_push_data_info_ext(at, mut out, std.mem.size_of<VkPushDataInfoEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourceConstantOffsetEXT.put(v: VkDescriptorMappingSourceConstantOffsetEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_constant_offset_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceConstantOffsetEXT.put_all(values: [VkDescriptorMappingSourceConstantOffsetEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_constant_offset_ext(at, values, std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceConstantOffsetEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourceConstantOffsetEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>())
+    let out: [VkDescriptorMappingSourceConstantOffsetEXT; 1] = [VkDescriptorMappingSourceConstantOffsetEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_constant_offset_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourceConstantOffsetEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourceConstantOffsetEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourceConstantOffsetEXT> = Vec.filled(count, VkDescriptorMappingSourceConstantOffsetEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_constant_offset_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceConstantOffsetEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourcePushIndexEXT.put(v: VkDescriptorMappingSourcePushIndexEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_push_index_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourcePushIndexEXT.put_all(values: [VkDescriptorMappingSourcePushIndexEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_push_index_ext(at, values, std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourcePushIndexEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourcePushIndexEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>())
+    let out: [VkDescriptorMappingSourcePushIndexEXT; 1] = [VkDescriptorMappingSourcePushIndexEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_push_index_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourcePushIndexEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourcePushIndexEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourcePushIndexEXT> = Vec.filled(count, VkDescriptorMappingSourcePushIndexEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_push_index_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourcePushIndexEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexEXT.put(v: VkDescriptorMappingSourceIndirectIndexEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_indirect_index_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexEXT.put_all(values: [VkDescriptorMappingSourceIndirectIndexEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_indirect_index_ext(at, values, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourceIndirectIndexEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>())
+    let out: [VkDescriptorMappingSourceIndirectIndexEXT; 1] = [VkDescriptorMappingSourceIndirectIndexEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_indirect_index_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourceIndirectIndexEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourceIndirectIndexEXT> = Vec.filled(count, VkDescriptorMappingSourceIndirectIndexEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_indirect_index_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexArrayEXT.put(v: VkDescriptorMappingSourceIndirectIndexArrayEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_indirect_index_array_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexArrayEXT.put_all(values: [VkDescriptorMappingSourceIndirectIndexArrayEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_indirect_index_array_ext(at, values, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexArrayEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourceIndirectIndexArrayEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>())
+    let out: [VkDescriptorMappingSourceIndirectIndexArrayEXT; 1] = [VkDescriptorMappingSourceIndirectIndexArrayEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_indirect_index_array_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourceIndirectIndexArrayEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourceIndirectIndexArrayEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourceIndirectIndexArrayEXT> = Vec.filled(count, VkDescriptorMappingSourceIndirectIndexArrayEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_indirect_index_array_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceIndirectIndexArrayEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourceHeapDataEXT.put(v: VkDescriptorMappingSourceHeapDataEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_heap_data_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceHeapDataEXT.put_all(values: [VkDescriptorMappingSourceHeapDataEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_heap_data_ext(at, values, std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceHeapDataEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourceHeapDataEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>())
+    let out: [VkDescriptorMappingSourceHeapDataEXT; 1] = [VkDescriptorMappingSourceHeapDataEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_heap_data_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourceHeapDataEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourceHeapDataEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourceHeapDataEXT> = Vec.filled(count, VkDescriptorMappingSourceHeapDataEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_heap_data_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceHeapDataEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourceIndirectAddressEXT.put(v: VkDescriptorMappingSourceIndirectAddressEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_indirect_address_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceIndirectAddressEXT.put_all(values: [VkDescriptorMappingSourceIndirectAddressEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_indirect_address_ext(at, values, std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceIndirectAddressEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourceIndirectAddressEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>())
+    let out: [VkDescriptorMappingSourceIndirectAddressEXT; 1] = [VkDescriptorMappingSourceIndirectAddressEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_indirect_address_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourceIndirectAddressEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourceIndirectAddressEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourceIndirectAddressEXT> = Vec.filled(count, VkDescriptorMappingSourceIndirectAddressEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_indirect_address_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceIndirectAddressEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourceShaderRecordIndexEXT.put(v: VkDescriptorMappingSourceShaderRecordIndexEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_shader_record_index_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceShaderRecordIndexEXT.put_all(values: [VkDescriptorMappingSourceShaderRecordIndexEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_shader_record_index_ext(at, values, std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceShaderRecordIndexEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourceShaderRecordIndexEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>())
+    let out: [VkDescriptorMappingSourceShaderRecordIndexEXT; 1] = [VkDescriptorMappingSourceShaderRecordIndexEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_shader_record_index_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourceShaderRecordIndexEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourceShaderRecordIndexEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourceShaderRecordIndexEXT> = Vec.filled(count, VkDescriptorMappingSourceShaderRecordIndexEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_shader_record_index_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceShaderRecordIndexEXT>())
+    }
+    out
+}
+
+pub fn VkDescriptorMappingSourceDataEXT.put(v: VkDescriptorMappingSourceDataEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceDataEXT>())
+    VulkanMemory.store_vk_descriptor_mapping_source_data_ext(at, [v], std.mem.size_of<VkDescriptorMappingSourceDataEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceDataEXT.put_all(values: [VkDescriptorMappingSourceDataEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorMappingSourceDataEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_mapping_source_data_ext(at, values, std.mem.size_of<VkDescriptorMappingSourceDataEXT>())
+    at
+}
+
+pub fn VkDescriptorMappingSourceDataEXT.read(a: CallArena, at: u64) -> VkDescriptorMappingSourceDataEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorMappingSourceDataEXT>())
+    let out: [VkDescriptorMappingSourceDataEXT; 1] = [VkDescriptorMappingSourceDataEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_mapping_source_data_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceDataEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorMappingSourceDataEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorMappingSourceDataEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorMappingSourceDataEXT> = Vec.filled(count, VkDescriptorMappingSourceDataEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorMappingSourceDataEXT>() * count)
+        VulkanMemory.load_vk_descriptor_mapping_source_data_ext(at, mut out, std.mem.size_of<VkDescriptorMappingSourceDataEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDescriptorSetAndBindingMappingEXT.chain(move v: VkDescriptorSetAndBindingMappingEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkDescriptorSetAndBindingMappingEXT.put(v: VkDescriptorSetAndBindingMappingEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>())
+    VulkanMemory.store_vk_descriptor_set_and_binding_mapping_ext(at, [v], std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>())
+    at
+}
+
+pub fn VkDescriptorSetAndBindingMappingEXT.put_all(values: [VkDescriptorSetAndBindingMappingEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>() * values.len())
+    VulkanMemory.store_vk_descriptor_set_and_binding_mapping_ext(at, values, std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>())
+    at
+}
+
+pub fn VkDescriptorSetAndBindingMappingEXT.read(a: CallArena, at: u64) -> VkDescriptorSetAndBindingMappingEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>())
+    let out: [VkDescriptorSetAndBindingMappingEXT; 1] = [VkDescriptorSetAndBindingMappingEXT.empty(); 1]
+    VulkanMemory.load_vk_descriptor_set_and_binding_mapping_ext(at, mut out, std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>())
+    out[0]
+}
+
+pub fn VkDescriptorSetAndBindingMappingEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDescriptorSetAndBindingMappingEXT> needs { VulkanMemory } {
+    let out: Vec<VkDescriptorSetAndBindingMappingEXT> = Vec.filled(count, VkDescriptorSetAndBindingMappingEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>() * count)
+        VulkanMemory.load_vk_descriptor_set_and_binding_mapping_ext(at, mut out, std.mem.size_of<VkDescriptorSetAndBindingMappingEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkShaderDescriptorSetAndBindingMappingInfoEXT.chain(move v: VkShaderDescriptorSetAndBindingMappingInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkShaderDescriptorSetAndBindingMappingInfoEXT.put(v: VkShaderDescriptorSetAndBindingMappingInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>())
+    VulkanMemory.store_vk_shader_descriptor_set_and_binding_mapping_info_ext(at, [v], std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>())
+    at
+}
+
+pub fn VkShaderDescriptorSetAndBindingMappingInfoEXT.put_all(values: [VkShaderDescriptorSetAndBindingMappingInfoEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>() * values.len())
+    VulkanMemory.store_vk_shader_descriptor_set_and_binding_mapping_info_ext(at, values, std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>())
+    at
+}
+
+pub fn VkShaderDescriptorSetAndBindingMappingInfoEXT.read(a: CallArena, at: u64) -> VkShaderDescriptorSetAndBindingMappingInfoEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>())
+    let out: [VkShaderDescriptorSetAndBindingMappingInfoEXT; 1] = [VkShaderDescriptorSetAndBindingMappingInfoEXT.empty(); 1]
+    VulkanMemory.load_vk_shader_descriptor_set_and_binding_mapping_info_ext(at, mut out, std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>())
+    out[0]
+}
+
+pub fn VkShaderDescriptorSetAndBindingMappingInfoEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkShaderDescriptorSetAndBindingMappingInfoEXT> needs { VulkanMemory } {
+    let out: Vec<VkShaderDescriptorSetAndBindingMappingInfoEXT> = Vec.filled(count, VkShaderDescriptorSetAndBindingMappingInfoEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>() * count)
+        VulkanMemory.load_vk_shader_descriptor_set_and_binding_mapping_info_ext(at, mut out, std.mem.size_of<VkShaderDescriptorSetAndBindingMappingInfoEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDescriptorHeapPropertiesEXT.chain(move v: VkPhysicalDeviceDescriptorHeapPropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapPropertiesEXT.put(v: VkPhysicalDeviceDescriptorHeapPropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>())
+    VulkanMemory.store_vk_physical_device_descriptor_heap_properties_ext(at, [v], std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapPropertiesEXT.put_all(values: [VkPhysicalDeviceDescriptorHeapPropertiesEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>() * values.len())
+    VulkanMemory.store_vk_physical_device_descriptor_heap_properties_ext(at, values, std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapPropertiesEXT.read(a: CallArena, at: u64) -> VkPhysicalDeviceDescriptorHeapPropertiesEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>())
+    let out: [VkPhysicalDeviceDescriptorHeapPropertiesEXT; 1] = [VkPhysicalDeviceDescriptorHeapPropertiesEXT.empty(); 1]
+    VulkanMemory.load_vk_physical_device_descriptor_heap_properties_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapPropertiesEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceDescriptorHeapPropertiesEXT> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceDescriptorHeapPropertiesEXT> = Vec.filled(count, VkPhysicalDeviceDescriptorHeapPropertiesEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>() * count)
+        VulkanMemory.load_vk_physical_device_descriptor_heap_properties_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDescriptorHeapPropertiesEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDescriptorHeapFeaturesEXT.chain(move v: VkPhysicalDeviceDescriptorHeapFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapFeaturesEXT.put(v: VkPhysicalDeviceDescriptorHeapFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>())
+    VulkanMemory.store_vk_physical_device_descriptor_heap_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapFeaturesEXT.put_all(values: [VkPhysicalDeviceDescriptorHeapFeaturesEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>() * values.len())
+    VulkanMemory.store_vk_physical_device_descriptor_heap_features_ext(at, values, std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapFeaturesEXT.read(a: CallArena, at: u64) -> VkPhysicalDeviceDescriptorHeapFeaturesEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>())
+    let out: [VkPhysicalDeviceDescriptorHeapFeaturesEXT; 1] = [VkPhysicalDeviceDescriptorHeapFeaturesEXT.empty(); 1]
+    VulkanMemory.load_vk_physical_device_descriptor_heap_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceDescriptorHeapFeaturesEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceDescriptorHeapFeaturesEXT> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceDescriptorHeapFeaturesEXT> = Vec.filled(count, VkPhysicalDeviceDescriptorHeapFeaturesEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>() * count)
+        VulkanMemory.load_vk_physical_device_descriptor_heap_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDescriptorHeapFeaturesEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkSamplerCustomBorderColorIndexCreateInfoEXT.chain(move v: VkSamplerCustomBorderColorIndexCreateInfoEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkSamplerCustomBorderColorIndexCreateInfoEXT.put(v: VkSamplerCustomBorderColorIndexCreateInfoEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>())
+    VulkanMemory.store_vk_sampler_custom_border_color_index_create_info_ext(at, [v], std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>())
+    at
+}
+
+pub fn VkSamplerCustomBorderColorIndexCreateInfoEXT.put_all(values: [VkSamplerCustomBorderColorIndexCreateInfoEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>() * values.len())
+    VulkanMemory.store_vk_sampler_custom_border_color_index_create_info_ext(at, values, std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>())
+    at
+}
+
+pub fn VkSamplerCustomBorderColorIndexCreateInfoEXT.read(a: CallArena, at: u64) -> VkSamplerCustomBorderColorIndexCreateInfoEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>())
+    let out: [VkSamplerCustomBorderColorIndexCreateInfoEXT; 1] = [VkSamplerCustomBorderColorIndexCreateInfoEXT.empty(); 1]
+    VulkanMemory.load_vk_sampler_custom_border_color_index_create_info_ext(at, mut out, std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>())
+    out[0]
+}
+
+pub fn VkSamplerCustomBorderColorIndexCreateInfoEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkSamplerCustomBorderColorIndexCreateInfoEXT> needs { VulkanMemory } {
+    let out: Vec<VkSamplerCustomBorderColorIndexCreateInfoEXT> = Vec.filled(count, VkSamplerCustomBorderColorIndexCreateInfoEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>() * count)
+        VulkanMemory.load_vk_sampler_custom_border_color_index_create_info_ext(at, mut out, std.mem.size_of<VkSamplerCustomBorderColorIndexCreateInfoEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDevicePipelineBinaryFeaturesKHR.chain(move v: VkPhysicalDevicePipelineBinaryFeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDevicePipelineBinaryFeaturesKHR.put(v: VkPhysicalDevicePipelineBinaryFeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>())
+    VulkanMemory.store_vk_physical_device_pipeline_binary_features_khr(at, [v], std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDevicePipelineBinaryFeaturesKHR.put_all(values: [VkPhysicalDevicePipelineBinaryFeaturesKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>() * values.len())
+    VulkanMemory.store_vk_physical_device_pipeline_binary_features_khr(at, values, std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDevicePipelineBinaryFeaturesKHR.read(a: CallArena, at: u64) -> VkPhysicalDevicePipelineBinaryFeaturesKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>())
+    let out: [VkPhysicalDevicePipelineBinaryFeaturesKHR; 1] = [VkPhysicalDevicePipelineBinaryFeaturesKHR.empty(); 1]
+    VulkanMemory.load_vk_physical_device_pipeline_binary_features_khr(at, mut out, std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>())
+    out[0]
+}
+
+pub fn VkPhysicalDevicePipelineBinaryFeaturesKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDevicePipelineBinaryFeaturesKHR> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDevicePipelineBinaryFeaturesKHR> = Vec.filled(count, VkPhysicalDevicePipelineBinaryFeaturesKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>() * count)
+        VulkanMemory.load_vk_physical_device_pipeline_binary_features_khr(at, mut out, std.mem.size_of<VkPhysicalDevicePipelineBinaryFeaturesKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPipelineBinaryKeyKHR.chain(move v: VkPipelineBinaryKeyKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPipelineBinaryKeyKHR.put(v: VkPipelineBinaryKeyKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPipelineBinaryKeyKHR>())
+    VulkanMemory.store_vk_pipeline_binary_key_khr(at, [v], std.mem.size_of<VkPipelineBinaryKeyKHR>())
+    at
+}
+
+pub fn VkPipelineBinaryKeyKHR.put_all(values: [VkPipelineBinaryKeyKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPipelineBinaryKeyKHR>() * values.len())
+    VulkanMemory.store_vk_pipeline_binary_key_khr(at, values, std.mem.size_of<VkPipelineBinaryKeyKHR>())
+    at
+}
+
+pub fn VkPipelineBinaryKeyKHR.read(a: CallArena, at: u64) -> VkPipelineBinaryKeyKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPipelineBinaryKeyKHR>())
+    let out: [VkPipelineBinaryKeyKHR; 1] = [VkPipelineBinaryKeyKHR.empty(); 1]
+    VulkanMemory.load_vk_pipeline_binary_key_khr(at, mut out, std.mem.size_of<VkPipelineBinaryKeyKHR>())
+    out[0]
+}
+
+pub fn VkPipelineBinaryKeyKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPipelineBinaryKeyKHR> needs { VulkanMemory } {
+    let out: Vec<VkPipelineBinaryKeyKHR> = Vec.filled(count, VkPipelineBinaryKeyKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPipelineBinaryKeyKHR>() * count)
+        VulkanMemory.load_vk_pipeline_binary_key_khr(at, mut out, std.mem.size_of<VkPipelineBinaryKeyKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.chain(move v: VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.put(v: VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>())
+    VulkanMemory.store_vk_physical_device_device_generated_commands_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.put_all(values: [VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>() * values.len())
+    VulkanMemory.store_vk_physical_device_device_generated_commands_features_ext(at, values, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.read(a: CallArena, at: u64) -> VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>())
+    let out: [VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT; 1] = [VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.empty(); 1]
+    VulkanMemory.load_vk_physical_device_device_generated_commands_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT> = Vec.filled(count, VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>() * count)
+        VulkanMemory.load_vk_physical_device_device_generated_commands_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.chain(move v: VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.put(v: VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>())
+    VulkanMemory.store_vk_physical_device_device_generated_commands_properties_ext(at, [v], std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.put_all(values: [VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>() * values.len())
+    VulkanMemory.store_vk_physical_device_device_generated_commands_properties_ext(at, values, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.read(a: CallArena, at: u64) -> VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>())
+    let out: [VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT; 1] = [VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.empty(); 1]
+    VulkanMemory.load_vk_physical_device_device_generated_commands_properties_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT> = Vec.filled(count, VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>() * count)
+        VulkanMemory.load_vk_physical_device_device_generated_commands_properties_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceFaultFeaturesKHR.chain(move v: VkPhysicalDeviceFaultFeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceFaultFeaturesKHR.put(v: VkPhysicalDeviceFaultFeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>())
+    VulkanMemory.store_vk_physical_device_fault_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceFaultFeaturesKHR.put_all(values: [VkPhysicalDeviceFaultFeaturesKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>() * values.len())
+    VulkanMemory.store_vk_physical_device_fault_features_khr(at, values, std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceFaultFeaturesKHR.read(a: CallArena, at: u64) -> VkPhysicalDeviceFaultFeaturesKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>())
+    let out: [VkPhysicalDeviceFaultFeaturesKHR; 1] = [VkPhysicalDeviceFaultFeaturesKHR.empty(); 1]
+    VulkanMemory.load_vk_physical_device_fault_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceFaultFeaturesKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceFaultFeaturesKHR> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceFaultFeaturesKHR> = Vec.filled(count, VkPhysicalDeviceFaultFeaturesKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>() * count)
+        VulkanMemory.load_vk_physical_device_fault_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceFaultFeaturesKHR>())
+    }
+    out
+}
+
+pub fn VkDeviceFaultAddressInfoKHR.put(v: VkDeviceFaultAddressInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDeviceFaultAddressInfoKHR>())
+    VulkanMemory.store_vk_device_fault_address_info_khr(at, [v], std.mem.size_of<VkDeviceFaultAddressInfoKHR>())
+    at
+}
+
+pub fn VkDeviceFaultAddressInfoKHR.put_all(values: [VkDeviceFaultAddressInfoKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDeviceFaultAddressInfoKHR>() * values.len())
+    VulkanMemory.store_vk_device_fault_address_info_khr(at, values, std.mem.size_of<VkDeviceFaultAddressInfoKHR>())
+    at
+}
+
+pub fn VkDeviceFaultAddressInfoKHR.read(a: CallArena, at: u64) -> VkDeviceFaultAddressInfoKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDeviceFaultAddressInfoKHR>())
+    let out: [VkDeviceFaultAddressInfoKHR; 1] = [VkDeviceFaultAddressInfoKHR.empty(); 1]
+    VulkanMemory.load_vk_device_fault_address_info_khr(at, mut out, std.mem.size_of<VkDeviceFaultAddressInfoKHR>())
+    out[0]
+}
+
+pub fn VkDeviceFaultAddressInfoKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDeviceFaultAddressInfoKHR> needs { VulkanMemory } {
+    let out: Vec<VkDeviceFaultAddressInfoKHR> = Vec.filled(count, VkDeviceFaultAddressInfoKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDeviceFaultAddressInfoKHR>() * count)
+        VulkanMemory.load_vk_device_fault_address_info_khr(at, mut out, std.mem.size_of<VkDeviceFaultAddressInfoKHR>())
+    }
+    out
+}
+
+pub fn VkDeviceFaultVendorInfoKHR.put(v: VkDeviceFaultVendorInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDeviceFaultVendorInfoKHR>())
+    VulkanMemory.store_vk_device_fault_vendor_info_khr(at, [v], std.mem.size_of<VkDeviceFaultVendorInfoKHR>())
+    at
+}
+
+pub fn VkDeviceFaultVendorInfoKHR.put_all(values: [VkDeviceFaultVendorInfoKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDeviceFaultVendorInfoKHR>() * values.len())
+    VulkanMemory.store_vk_device_fault_vendor_info_khr(at, values, std.mem.size_of<VkDeviceFaultVendorInfoKHR>())
+    at
+}
+
+pub fn VkDeviceFaultVendorInfoKHR.read(a: CallArena, at: u64) -> VkDeviceFaultVendorInfoKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDeviceFaultVendorInfoKHR>())
+    let out: [VkDeviceFaultVendorInfoKHR; 1] = [VkDeviceFaultVendorInfoKHR.empty(); 1]
+    VulkanMemory.load_vk_device_fault_vendor_info_khr(at, mut out, std.mem.size_of<VkDeviceFaultVendorInfoKHR>())
+    out[0]
+}
+
+pub fn VkDeviceFaultVendorInfoKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDeviceFaultVendorInfoKHR> needs { VulkanMemory } {
+    let out: Vec<VkDeviceFaultVendorInfoKHR> = Vec.filled(count, VkDeviceFaultVendorInfoKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDeviceFaultVendorInfoKHR>() * count)
+        VulkanMemory.load_vk_device_fault_vendor_info_khr(at, mut out, std.mem.size_of<VkDeviceFaultVendorInfoKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkDeviceFaultInfoKHR.chain(move v: VkDeviceFaultInfoKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkDeviceFaultInfoKHR.put(v: VkDeviceFaultInfoKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkDeviceFaultInfoKHR>())
+    VulkanMemory.store_vk_device_fault_info_khr(at, [v], std.mem.size_of<VkDeviceFaultInfoKHR>())
+    at
+}
+
+pub fn VkDeviceFaultInfoKHR.put_all(values: [VkDeviceFaultInfoKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkDeviceFaultInfoKHR>() * values.len())
+    VulkanMemory.store_vk_device_fault_info_khr(at, values, std.mem.size_of<VkDeviceFaultInfoKHR>())
+    at
+}
+
+pub fn VkDeviceFaultInfoKHR.read(a: CallArena, at: u64) -> VkDeviceFaultInfoKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkDeviceFaultInfoKHR>())
+    let out: [VkDeviceFaultInfoKHR; 1] = [VkDeviceFaultInfoKHR.empty(); 1]
+    VulkanMemory.load_vk_device_fault_info_khr(at, mut out, std.mem.size_of<VkDeviceFaultInfoKHR>())
+    out[0]
+}
+
+pub fn VkDeviceFaultInfoKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkDeviceFaultInfoKHR> needs { VulkanMemory } {
+    let out: Vec<VkDeviceFaultInfoKHR> = Vec.filled(count, VkDeviceFaultInfoKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkDeviceFaultInfoKHR>() * count)
+        VulkanMemory.load_vk_device_fault_info_khr(at, mut out, std.mem.size_of<VkDeviceFaultInfoKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.chain(move v: VkPhysicalDeviceMaintenance8FeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.put(v: VkPhysicalDeviceMaintenance8FeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>())
+    VulkanMemory.store_vk_physical_device_maintenance8_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.put_all(values: [VkPhysicalDeviceMaintenance8FeaturesKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>() * values.len())
+    VulkanMemory.store_vk_physical_device_maintenance8_features_khr(at, values, std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.read(a: CallArena, at: u64) -> VkPhysicalDeviceMaintenance8FeaturesKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>())
+    let out: [VkPhysicalDeviceMaintenance8FeaturesKHR; 1] = [VkPhysicalDeviceMaintenance8FeaturesKHR.empty(); 1]
+    VulkanMemory.load_vk_physical_device_maintenance8_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceMaintenance8FeaturesKHR> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceMaintenance8FeaturesKHR> = Vec.filled(count, VkPhysicalDeviceMaintenance8FeaturesKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>() * count)
+        VulkanMemory.load_vk_physical_device_maintenance8_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceShaderFmaFeaturesKHR.chain(move v: VkPhysicalDeviceShaderFmaFeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceShaderFmaFeaturesKHR.put(v: VkPhysicalDeviceShaderFmaFeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>())
+    VulkanMemory.store_vk_physical_device_shader_fma_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceShaderFmaFeaturesKHR.put_all(values: [VkPhysicalDeviceShaderFmaFeaturesKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>() * values.len())
+    VulkanMemory.store_vk_physical_device_shader_fma_features_khr(at, values, std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceShaderFmaFeaturesKHR.read(a: CallArena, at: u64) -> VkPhysicalDeviceShaderFmaFeaturesKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>())
+    let out: [VkPhysicalDeviceShaderFmaFeaturesKHR; 1] = [VkPhysicalDeviceShaderFmaFeaturesKHR.empty(); 1]
+    VulkanMemory.load_vk_physical_device_shader_fma_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceShaderFmaFeaturesKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceShaderFmaFeaturesKHR> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceShaderFmaFeaturesKHR> = Vec.filled(count, VkPhysicalDeviceShaderFmaFeaturesKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>() * count)
+        VulkanMemory.load_vk_physical_device_shader_fma_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceShaderFmaFeaturesKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMaintenance10FeaturesKHR.chain(move v: VkPhysicalDeviceMaintenance10FeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceMaintenance10FeaturesKHR.put(v: VkPhysicalDeviceMaintenance10FeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>())
+    VulkanMemory.store_vk_physical_device_maintenance10_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceMaintenance10FeaturesKHR.put_all(values: [VkPhysicalDeviceMaintenance10FeaturesKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>() * values.len())
+    VulkanMemory.store_vk_physical_device_maintenance10_features_khr(at, values, std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceMaintenance10FeaturesKHR.read(a: CallArena, at: u64) -> VkPhysicalDeviceMaintenance10FeaturesKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>())
+    let out: [VkPhysicalDeviceMaintenance10FeaturesKHR; 1] = [VkPhysicalDeviceMaintenance10FeaturesKHR.empty(); 1]
+    VulkanMemory.load_vk_physical_device_maintenance10_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceMaintenance10FeaturesKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceMaintenance10FeaturesKHR> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceMaintenance10FeaturesKHR> = Vec.filled(count, VkPhysicalDeviceMaintenance10FeaturesKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>() * count)
+        VulkanMemory.load_vk_physical_device_maintenance10_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance10FeaturesKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.chain(move v: VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.put(v: VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>())
+    VulkanMemory.store_vk_physical_device_shader_mixed_float_dot_product_features_valve(at, [v], std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>())
+    at
+}
+
+pub fn VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.put_all(values: [VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>() * values.len())
+    VulkanMemory.store_vk_physical_device_shader_mixed_float_dot_product_features_valve(at, values, std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>())
+    at
+}
+
+pub fn VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.read(a: CallArena, at: u64) -> VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>())
+    let out: [VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE; 1] = [VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.empty(); 1]
+    VulkanMemory.load_vk_physical_device_shader_mixed_float_dot_product_features_valve(at, mut out, std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE> = Vec.filled(count, VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>() * count)
+        VulkanMemory.load_vk_physical_device_shader_mixed_float_dot_product_features_valve(at, mut out, std.mem.size_of<VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceShaderFloat8FeaturesEXT.chain(move v: VkPhysicalDeviceShaderFloat8FeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceShaderFloat8FeaturesEXT.put(v: VkPhysicalDeviceShaderFloat8FeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>())
+    VulkanMemory.store_vk_physical_device_shader_float8_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceShaderFloat8FeaturesEXT.put_all(values: [VkPhysicalDeviceShaderFloat8FeaturesEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>() * values.len())
+    VulkanMemory.store_vk_physical_device_shader_float8_features_ext(at, values, std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceShaderFloat8FeaturesEXT.read(a: CallArena, at: u64) -> VkPhysicalDeviceShaderFloat8FeaturesEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>())
+    let out: [VkPhysicalDeviceShaderFloat8FeaturesEXT; 1] = [VkPhysicalDeviceShaderFloat8FeaturesEXT.empty(); 1]
+    VulkanMemory.load_vk_physical_device_shader_float8_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceShaderFloat8FeaturesEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceShaderFloat8FeaturesEXT> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceShaderFloat8FeaturesEXT> = Vec.filled(count, VkPhysicalDeviceShaderFloat8FeaturesEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>() * count)
+        VulkanMemory.load_vk_physical_device_shader_float8_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceShaderFloat8FeaturesEXT>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceCooperativeMatrix2FeaturesNV.chain(move v: VkPhysicalDeviceCooperativeMatrix2FeaturesNV, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceCooperativeMatrix2FeaturesNV.put(v: VkPhysicalDeviceCooperativeMatrix2FeaturesNV, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>())
+    VulkanMemory.store_vk_physical_device_cooperative_matrix2_features_nv(at, [v], std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>())
+    at
+}
+
+pub fn VkPhysicalDeviceCooperativeMatrix2FeaturesNV.put_all(values: [VkPhysicalDeviceCooperativeMatrix2FeaturesNV], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>() * values.len())
+    VulkanMemory.store_vk_physical_device_cooperative_matrix2_features_nv(at, values, std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>())
+    at
+}
+
+pub fn VkPhysicalDeviceCooperativeMatrix2FeaturesNV.read(a: CallArena, at: u64) -> VkPhysicalDeviceCooperativeMatrix2FeaturesNV needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>())
+    let out: [VkPhysicalDeviceCooperativeMatrix2FeaturesNV; 1] = [VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty(); 1]
+    VulkanMemory.load_vk_physical_device_cooperative_matrix2_features_nv(at, mut out, std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceCooperativeMatrix2FeaturesNV.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceCooperativeMatrix2FeaturesNV> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceCooperativeMatrix2FeaturesNV> = Vec.filled(count, VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>() * count)
+        VulkanMemory.load_vk_physical_device_cooperative_matrix2_features_nv(at, mut out, std.mem.size_of<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>())
     }
     out
 }

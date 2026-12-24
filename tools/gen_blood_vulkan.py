@@ -219,6 +219,16 @@ TARGET_COMMANDS = [
     "vkCmdSetProvokingVertexModeEXT",
     "vkCmdSetVertexInputEXT",
     "vkCmdSetPatchControlPointsEXT",
+    "vkGetPhysicalDeviceFragmentShadingRatesKHR",
+    "vkGetPipelineKeyKHR",
+    "vkGetDeviceFaultReportsKHR",
+    "vkRegisterCustomBorderColorEXT",
+    "vkUnregisterCustomBorderColorEXT",
+    "vkWriteSamplerDescriptorsEXT",
+    "vkWriteResourceDescriptorsEXT",
+    "vkCmdBindSamplerHeapEXT",
+    "vkCmdBindResourceHeapEXT",
+    "vkCmdPushDataEXT",
 ]
 
 # Core enum / bitmask groups exported as Blood constants.
@@ -286,6 +296,30 @@ TARGET_ENUMS = [
     "VkTimeDomainKHR",
     "VkRenderingFlagBits",
     "VkPipelineCreateFlagBits",
+    "VkCommandBufferResetFlagBits",
+    "VkCommandPoolResetFlagBits",
+    "VkComponentTypeKHR",
+    "VkDescriptorBindingFlagBits",
+    "VkDriverId",
+    "VkExternalMemoryFeatureFlagBits",
+    "VkExternalMemoryHandleTypeFlagBits",
+    "VkFormatFeatureFlagBits",
+    "VkFormatFeatureFlagBits2",
+    "VkFragmentShadingRateCombinerOpKHR",
+    "VkGraphicsPipelineLibraryFlagBitsEXT",
+    "VkMemoryMapFlagBits",
+    "VkPhysicalDeviceType",
+    "VkPipelineCacheHeaderVersion",
+    "VkPipelineCreateFlagBits2",
+    "VkPipelineCreationFeedbackFlagBits",
+    "VkPipelineExecutableStatisticFormatKHR",
+    "VkPipelineShaderStageCreateFlagBits",
+    "VkQueryControlFlagBits",
+    "VkSamplerReductionMode",
+    "VkScopeKHR",
+    "VkShaderFloatControlsIndependence",
+    "VkStencilFaceFlagBits",
+    "VkSubgroupFeatureFlagBits",
 ]
 
 # Essential @repr(C) structs we want typed directly in Blood.
@@ -478,6 +512,29 @@ TARGET_STRUCTS = [
     "VkTimelineSemaphoreSubmitInfo",
     "VkVertexInputAttributeDescription",
     "VkVertexInputBindingDescription",
+    # Extensions newer than the Rust bindings
+    "VkTexelBufferDescriptorInfoEXT",
+    "VkImageDescriptorInfoEXT",
+    "VkResourceDescriptorInfoEXT",
+    "VkBindHeapInfoEXT",
+    "VkPushDataInfoEXT",
+    "VkDescriptorSetAndBindingMappingEXT",
+    "VkShaderDescriptorSetAndBindingMappingInfoEXT",
+    "VkPhysicalDeviceDescriptorHeapPropertiesEXT",
+    "VkPhysicalDeviceDescriptorHeapFeaturesEXT",
+    "VkSamplerCustomBorderColorIndexCreateInfoEXT",
+    "VkPhysicalDevicePipelineBinaryFeaturesKHR",
+    "VkPipelineBinaryKeyKHR",
+    "VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT",
+    "VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT",
+    "VkPhysicalDeviceFaultFeaturesKHR",
+    "VkDeviceFaultInfoKHR",
+    "VkPhysicalDeviceMaintenance8FeaturesKHR",
+    "VkPhysicalDeviceShaderFmaFeaturesKHR",
+    "VkPhysicalDeviceMaintenance10FeaturesKHR",
+    "VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE",
+    "VkPhysicalDeviceShaderFloat8FeaturesEXT",
+    "VkPhysicalDeviceCooperativeMatrix2FeaturesNV",
 ]
 
 # Extension commands loaded dynamically via vkGetInstanceProcAddr / vkGetDeviceProcAddr.
@@ -489,6 +546,7 @@ INSTANCE_EXT_CMDS = {
     "vkGetPhysicalDeviceSurfacePresentModesKHR",
     "vkGetPhysicalDeviceCalibrateableTimeDomainsKHR",
     "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR",
+    "vkGetPhysicalDeviceFragmentShadingRatesKHR",
 }
 
 DEVICE_EXT_CMDS = {
@@ -519,6 +577,15 @@ DEVICE_EXT_CMDS = {
     "vkCmdSetProvokingVertexModeEXT",
     "vkCmdSetVertexInputEXT",
     "vkCmdSetPatchControlPointsEXT",
+    "vkGetPipelineKeyKHR",
+    "vkGetDeviceFaultReportsKHR",
+    "vkRegisterCustomBorderColorEXT",
+    "vkUnregisterCustomBorderColorEXT",
+    "vkWriteSamplerDescriptorsEXT",
+    "vkWriteResourceDescriptorsEXT",
+    "vkCmdBindSamplerHeapEXT",
+    "vkCmdBindResourceHeapEXT",
+    "vkCmdPushDataEXT",
 }
 
 BLOOD_KEYWORDS = {
@@ -713,6 +780,9 @@ def declaration(elem: ET.Element) -> str:
     return "".join(parts)
 
 
+# Structures renamed when their extension was promoted, filled by main().
+STRUCT_ALIASES: dict[str, str] = {}
+
 # Array lengths named in vk.xml, filled by main().
 API_CONSTANTS: dict[str, int] = {}
 
@@ -723,6 +793,7 @@ def parse_member(elem: ET.Element) -> tuple[str, str, int, list[int]]:
     n_elem = elem.find("name")
     assert t_elem is not None and n_elem is not None
     ctype = t_elem.text.strip()
+    ctype = STRUCT_ALIASES.get(ctype, ctype)
     mname = n_elem.text.strip()
     # Count pointers between type and name
     full = declaration(elem)
@@ -849,11 +920,11 @@ def main() -> int:
         if t.attrib.get("category") in ("struct", "union") and "name" in t.attrib:
             struct_elems[t.attrib["name"]] = t
 
-    struct_aliases = {
+    STRUCT_ALIASES.update({
         t.attrib["name"]: t.attrib["alias"]
         for t in root.findall("./types/type")
         if t.attrib.get("category") == "struct" and "alias" in t.attrib
-    }
+    })
 
     # Order TARGET_STRUCTS topologically so nested structs appear before parents
     struct_set = set(TARGET_STRUCTS)
@@ -862,7 +933,7 @@ def main() -> int:
     visited: set[str] = set()
 
     def visit_struct(sname: str) -> None:
-        sname = struct_aliases.get(sname, sname)
+        sname = STRUCT_ALIASES.get(sname, sname)
         if sname in visited or sname not in struct_elems:
             return
         if sname in visiting:
@@ -971,6 +1042,7 @@ def main() -> int:
         return "0.0" if bt in ("f32", "f64") else "0"
 
     valid_structs: list[str] = []
+    has_next: dict[str, bool] = {}
     for sname in ordered_structs:
         elem = struct_elems[sname]
         members = [m for m in elem.findall("member") if m.attrib.get("api") != "vulkansc"]
@@ -1011,6 +1083,7 @@ def main() -> int:
                 raise SystemExit(f"{sname}.{mn} has unsupported type {ct}")
             fields.append((safe_ident(mn), bt))
         valid_structs.append(sname)
+        has_next[sname] = any(fname == "p_next" for fname, _ in fields)
         off = 0
         max_align = 1
         all_copy = True
@@ -1058,6 +1131,16 @@ def main() -> int:
         name = snake(bt)
         size = f"std.mem.size_of<{bt}>()"
         # Structures get methods; numbers have none of their own, so the arena does it.
+        if has_next.get(bt):
+            record_lines += [
+                "/// Put this at the front of a `pNext` chain and return its own address.",
+                f"pub fn {bt}.chain(move v: {bt}, mut a: CallArena, mut head: u64) -> u64 needs {{ VulkanMemory }} {{",
+                "    v.p_next = head",
+                "    head = v.put(mut a)",
+                "    head",
+                "}",
+                "",
+            ]
         if bt.startswith("Vk"):
             put, put_all = f"{bt}.put(v: {bt}, mut a: CallArena)", f"{bt}.put_all(values: [{bt}], mut a: CallArena)"
             read, read_all = f"{bt}.read(a: CallArena, at: u64)", f"{bt}.read_all(a: CallArena, at: u64, count: u64)"

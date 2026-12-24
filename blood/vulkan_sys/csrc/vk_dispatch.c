@@ -40,6 +40,16 @@ typedef struct {
     PFN_vkCmdSetProvokingVertexModeEXT pfn_vkCmdSetProvokingVertexModeEXT;
     PFN_vkCmdSetVertexInputEXT pfn_vkCmdSetVertexInputEXT;
     PFN_vkCmdSetPatchControlPointsEXT pfn_vkCmdSetPatchControlPointsEXT;
+    PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR pfn_vkGetPhysicalDeviceFragmentShadingRatesKHR;
+    PFN_vkGetPipelineKeyKHR pfn_vkGetPipelineKeyKHR;
+    PFN_vkGetDeviceFaultReportsKHR pfn_vkGetDeviceFaultReportsKHR;
+    PFN_vkRegisterCustomBorderColorEXT pfn_vkRegisterCustomBorderColorEXT;
+    PFN_vkUnregisterCustomBorderColorEXT pfn_vkUnregisterCustomBorderColorEXT;
+    PFN_vkWriteSamplerDescriptorsEXT pfn_vkWriteSamplerDescriptorsEXT;
+    PFN_vkWriteResourceDescriptorsEXT pfn_vkWriteResourceDescriptorsEXT;
+    PFN_vkCmdBindSamplerHeapEXT pfn_vkCmdBindSamplerHeapEXT;
+    PFN_vkCmdBindResourceHeapEXT pfn_vkCmdBindResourceHeapEXT;
+    PFN_vkCmdPushDataEXT pfn_vkCmdPushDataEXT;
 } ZvkDispatch;
 static ZvkDispatch g_zvk;
 
@@ -52,6 +62,7 @@ void zvk_init_instance(uint64_t instance_raw) {
     g_zvk.pfn_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR = (PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceCalibrateableTimeDomainsKHR");
     g_zvk.pfn_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR = (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
     g_zvk.pfn_vkDestroySurfaceKHR = (PFN_vkDestroySurfaceKHR)vkGetInstanceProcAddr(inst, "vkDestroySurfaceKHR");
+    g_zvk.pfn_vkGetPhysicalDeviceFragmentShadingRatesKHR = (PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFragmentShadingRatesKHR");
 }
 
 void zvk_init_device(uint64_t device_raw) {
@@ -83,6 +94,15 @@ void zvk_init_device(uint64_t device_raw) {
     g_zvk.pfn_vkCmdSetProvokingVertexModeEXT = (PFN_vkCmdSetProvokingVertexModeEXT)vkGetDeviceProcAddr(dev, "vkCmdSetProvokingVertexModeEXT");
     g_zvk.pfn_vkCmdSetVertexInputEXT = (PFN_vkCmdSetVertexInputEXT)vkGetDeviceProcAddr(dev, "vkCmdSetVertexInputEXT");
     g_zvk.pfn_vkCmdSetPatchControlPointsEXT = (PFN_vkCmdSetPatchControlPointsEXT)vkGetDeviceProcAddr(dev, "vkCmdSetPatchControlPointsEXT");
+    g_zvk.pfn_vkGetPipelineKeyKHR = (PFN_vkGetPipelineKeyKHR)vkGetDeviceProcAddr(dev, "vkGetPipelineKeyKHR");
+    g_zvk.pfn_vkGetDeviceFaultReportsKHR = (PFN_vkGetDeviceFaultReportsKHR)vkGetDeviceProcAddr(dev, "vkGetDeviceFaultReportsKHR");
+    g_zvk.pfn_vkRegisterCustomBorderColorEXT = (PFN_vkRegisterCustomBorderColorEXT)vkGetDeviceProcAddr(dev, "vkRegisterCustomBorderColorEXT");
+    g_zvk.pfn_vkUnregisterCustomBorderColorEXT = (PFN_vkUnregisterCustomBorderColorEXT)vkGetDeviceProcAddr(dev, "vkUnregisterCustomBorderColorEXT");
+    g_zvk.pfn_vkWriteSamplerDescriptorsEXT = (PFN_vkWriteSamplerDescriptorsEXT)vkGetDeviceProcAddr(dev, "vkWriteSamplerDescriptorsEXT");
+    g_zvk.pfn_vkWriteResourceDescriptorsEXT = (PFN_vkWriteResourceDescriptorsEXT)vkGetDeviceProcAddr(dev, "vkWriteResourceDescriptorsEXT");
+    g_zvk.pfn_vkCmdBindSamplerHeapEXT = (PFN_vkCmdBindSamplerHeapEXT)vkGetDeviceProcAddr(dev, "vkCmdBindSamplerHeapEXT");
+    g_zvk.pfn_vkCmdBindResourceHeapEXT = (PFN_vkCmdBindResourceHeapEXT)vkGetDeviceProcAddr(dev, "vkCmdBindResourceHeapEXT");
+    g_zvk.pfn_vkCmdPushDataEXT = (PFN_vkCmdPushDataEXT)vkGetDeviceProcAddr(dev, "vkCmdPushDataEXT");
 }
 
 /* Slice address-of helpers for passing stack @repr(C) structs & out-buffers to VulkanRaw. */
@@ -865,5 +885,55 @@ void zvk_cmd_set_vertex_input_ext(uint64_t command_buffer, uint32_t vertex_bindi
 void zvk_cmd_set_patch_control_points_ext(uint64_t command_buffer, uint32_t patch_control_points) {
     if (!g_zvk.pfn_vkCmdSetPatchControlPointsEXT) return;
     g_zvk.pfn_vkCmdSetPatchControlPointsEXT((VkCommandBuffer)(uintptr_t)command_buffer, (uint32_t)patch_control_points);
+}
+
+int32_t zvk_get_physical_device_fragment_shading_rates_khr(uint64_t physical_device, uint64_t p_fragment_shading_rate_count, uint64_t p_fragment_shading_rates) {
+    if (!g_zvk.pfn_vkGetPhysicalDeviceFragmentShadingRatesKHR) return (int32_t)VK_ERROR_EXTENSION_NOT_PRESENT;
+    return (int32_t)g_zvk.pfn_vkGetPhysicalDeviceFragmentShadingRatesKHR((VkPhysicalDevice)(uintptr_t)physical_device, (uint32_t *)(uintptr_t)p_fragment_shading_rate_count, (VkPhysicalDeviceFragmentShadingRateKHR *)(uintptr_t)p_fragment_shading_rates);
+}
+
+int32_t zvk_get_pipeline_key_khr(uint64_t device, uint64_t p_pipeline_create_info, uint64_t p_pipeline_key) {
+    if (!g_zvk.pfn_vkGetPipelineKeyKHR) return (int32_t)VK_ERROR_EXTENSION_NOT_PRESENT;
+    return (int32_t)g_zvk.pfn_vkGetPipelineKeyKHR((VkDevice)(uintptr_t)device, (const VkPipelineCreateInfoKHR *)(uintptr_t)p_pipeline_create_info, (VkPipelineBinaryKeyKHR *)(uintptr_t)p_pipeline_key);
+}
+
+int32_t zvk_get_device_fault_reports_khr(uint64_t device, uint64_t timeout, uint64_t p_fault_counts, uint64_t p_fault_info) {
+    if (!g_zvk.pfn_vkGetDeviceFaultReportsKHR) return (int32_t)VK_ERROR_EXTENSION_NOT_PRESENT;
+    return (int32_t)g_zvk.pfn_vkGetDeviceFaultReportsKHR((VkDevice)(uintptr_t)device, (uint64_t)timeout, (uint32_t *)(uintptr_t)p_fault_counts, (VkDeviceFaultInfoKHR *)(uintptr_t)p_fault_info);
+}
+
+int32_t zvk_register_custom_border_color_ext(uint64_t device, uint64_t p_border_color, uint32_t request_index, uint64_t p_index) {
+    if (!g_zvk.pfn_vkRegisterCustomBorderColorEXT) return (int32_t)VK_ERROR_EXTENSION_NOT_PRESENT;
+    return (int32_t)g_zvk.pfn_vkRegisterCustomBorderColorEXT((VkDevice)(uintptr_t)device, (const VkSamplerCustomBorderColorCreateInfoEXT *)(uintptr_t)p_border_color, (VkBool32)request_index, (uint32_t *)(uintptr_t)p_index);
+}
+
+void zvk_unregister_custom_border_color_ext(uint64_t device, uint32_t index) {
+    if (!g_zvk.pfn_vkUnregisterCustomBorderColorEXT) return;
+    g_zvk.pfn_vkUnregisterCustomBorderColorEXT((VkDevice)(uintptr_t)device, (uint32_t)index);
+}
+
+int32_t zvk_write_sampler_descriptors_ext(uint64_t device, uint32_t sampler_count, uint64_t p_samplers, uint64_t p_descriptors) {
+    if (!g_zvk.pfn_vkWriteSamplerDescriptorsEXT) return (int32_t)VK_ERROR_EXTENSION_NOT_PRESENT;
+    return (int32_t)g_zvk.pfn_vkWriteSamplerDescriptorsEXT((VkDevice)(uintptr_t)device, (uint32_t)sampler_count, (const VkSamplerCreateInfo *)(uintptr_t)p_samplers, (const VkHostAddressRangeEXT *)(uintptr_t)p_descriptors);
+}
+
+int32_t zvk_write_resource_descriptors_ext(uint64_t device, uint32_t resource_count, uint64_t p_resources, uint64_t p_descriptors) {
+    if (!g_zvk.pfn_vkWriteResourceDescriptorsEXT) return (int32_t)VK_ERROR_EXTENSION_NOT_PRESENT;
+    return (int32_t)g_zvk.pfn_vkWriteResourceDescriptorsEXT((VkDevice)(uintptr_t)device, (uint32_t)resource_count, (const VkResourceDescriptorInfoEXT *)(uintptr_t)p_resources, (const VkHostAddressRangeEXT *)(uintptr_t)p_descriptors);
+}
+
+void zvk_cmd_bind_sampler_heap_ext(uint64_t command_buffer, uint64_t p_bind_info) {
+    if (!g_zvk.pfn_vkCmdBindSamplerHeapEXT) return;
+    g_zvk.pfn_vkCmdBindSamplerHeapEXT((VkCommandBuffer)(uintptr_t)command_buffer, (const VkBindHeapInfoEXT *)(uintptr_t)p_bind_info);
+}
+
+void zvk_cmd_bind_resource_heap_ext(uint64_t command_buffer, uint64_t p_bind_info) {
+    if (!g_zvk.pfn_vkCmdBindResourceHeapEXT) return;
+    g_zvk.pfn_vkCmdBindResourceHeapEXT((VkCommandBuffer)(uintptr_t)command_buffer, (const VkBindHeapInfoEXT *)(uintptr_t)p_bind_info);
+}
+
+void zvk_cmd_push_data_ext(uint64_t command_buffer, uint64_t p_push_data_info) {
+    if (!g_zvk.pfn_vkCmdPushDataEXT) return;
+    g_zvk.pfn_vkCmdPushDataEXT((VkCommandBuffer)(uintptr_t)command_buffer, (const VkPushDataInfoEXT *)(uintptr_t)p_push_data_info);
 }
 

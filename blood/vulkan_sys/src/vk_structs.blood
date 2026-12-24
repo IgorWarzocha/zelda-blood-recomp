@@ -4597,3 +4597,735 @@ pub fn VkVertexInputBindingDescription.empty() -> VkVertexInputBindingDescriptio
     }
 }
 
+@repr(C) @derive(Copy)
+pub struct VkDeviceAddressRangeKHR {
+    pub address: u64
+    pub size: u64
+}
+
+/// Zeroed.
+pub fn VkDeviceAddressRangeKHR.empty() -> VkDeviceAddressRangeKHR {
+    VkDeviceAddressRangeKHR {
+        address: 0
+        size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkTexelBufferDescriptorInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub format: u32
+    pub address_range: VkDeviceAddressRangeKHR
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkTexelBufferDescriptorInfoEXT.empty() -> VkTexelBufferDescriptorInfoEXT {
+    VkTexelBufferDescriptorInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_TEXEL_BUFFER_DESCRIPTOR_INFO_EXT
+        p_next: 0
+        format: 0
+        address_range: VkDeviceAddressRangeKHR.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkImageDescriptorInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub p_view: u64
+    pub layout: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkImageDescriptorInfoEXT.empty() -> VkImageDescriptorInfoEXT {
+    VkImageDescriptorInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT
+        p_next: 0
+        p_view: 0
+        layout: 0
+    }
+}
+
+/// A union, as raw words.
+@repr(C) @derive(Copy)
+pub struct VkResourceDescriptorDataEXT {
+    pub words: [u64; 1]
+}
+
+pub fn VkResourceDescriptorDataEXT.empty() -> VkResourceDescriptorDataEXT {
+    VkResourceDescriptorDataEXT { words: [0; 1] }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkResourceDescriptorInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub v_type: u32
+    pub data: VkResourceDescriptorDataEXT
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkResourceDescriptorInfoEXT.empty() -> VkResourceDescriptorInfoEXT {
+    VkResourceDescriptorInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT
+        p_next: 0
+        v_type: 0
+        data: VkResourceDescriptorDataEXT.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkBindHeapInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub heap_range: VkDeviceAddressRangeKHR
+    pub reserved_range_offset: u64
+    pub reserved_range_size: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkBindHeapInfoEXT.empty() -> VkBindHeapInfoEXT {
+    VkBindHeapInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT
+        p_next: 0
+        heap_range: VkDeviceAddressRangeKHR.empty()
+        reserved_range_offset: 0
+        reserved_range_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkHostAddressRangeConstEXT {
+    pub address: u64
+    pub size: u64
+}
+
+/// Zeroed.
+pub fn VkHostAddressRangeConstEXT.empty() -> VkHostAddressRangeConstEXT {
+    VkHostAddressRangeConstEXT {
+        address: 0
+        size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPushDataInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub offset: u32
+    pub data: VkHostAddressRangeConstEXT
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPushDataInfoEXT.empty() -> VkPushDataInfoEXT {
+    VkPushDataInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT
+        p_next: 0
+        offset: 0
+        data: VkHostAddressRangeConstEXT.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourceConstantOffsetEXT {
+    pub heap_offset: u32
+    pub heap_array_stride: u32
+    pub p_embedded_sampler: u64
+    pub sampler_heap_offset: u32
+    pub sampler_heap_array_stride: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorMappingSourceConstantOffsetEXT.empty() -> VkDescriptorMappingSourceConstantOffsetEXT {
+    VkDescriptorMappingSourceConstantOffsetEXT {
+        heap_offset: 0
+        heap_array_stride: 0
+        p_embedded_sampler: 0
+        sampler_heap_offset: 0
+        sampler_heap_array_stride: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourcePushIndexEXT {
+    pub heap_offset: u32
+    pub push_offset: u32
+    pub heap_index_stride: u32
+    pub heap_array_stride: u32
+    pub p_embedded_sampler: u64
+    pub use_combined_image_sampler_index: u32
+    pub sampler_heap_offset: u32
+    pub sampler_push_offset: u32
+    pub sampler_heap_index_stride: u32
+    pub sampler_heap_array_stride: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorMappingSourcePushIndexEXT.empty() -> VkDescriptorMappingSourcePushIndexEXT {
+    VkDescriptorMappingSourcePushIndexEXT {
+        heap_offset: 0
+        push_offset: 0
+        heap_index_stride: 0
+        heap_array_stride: 0
+        p_embedded_sampler: 0
+        use_combined_image_sampler_index: 0
+        sampler_heap_offset: 0
+        sampler_push_offset: 0
+        sampler_heap_index_stride: 0
+        sampler_heap_array_stride: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourceIndirectIndexEXT {
+    pub heap_offset: u32
+    pub push_offset: u32
+    pub address_offset: u32
+    pub heap_index_stride: u32
+    pub heap_array_stride: u32
+    pub p_embedded_sampler: u64
+    pub use_combined_image_sampler_index: u32
+    pub sampler_heap_offset: u32
+    pub sampler_push_offset: u32
+    pub sampler_address_offset: u32
+    pub sampler_heap_index_stride: u32
+    pub sampler_heap_array_stride: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorMappingSourceIndirectIndexEXT.empty() -> VkDescriptorMappingSourceIndirectIndexEXT {
+    VkDescriptorMappingSourceIndirectIndexEXT {
+        heap_offset: 0
+        push_offset: 0
+        address_offset: 0
+        heap_index_stride: 0
+        heap_array_stride: 0
+        p_embedded_sampler: 0
+        use_combined_image_sampler_index: 0
+        sampler_heap_offset: 0
+        sampler_push_offset: 0
+        sampler_address_offset: 0
+        sampler_heap_index_stride: 0
+        sampler_heap_array_stride: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourceIndirectIndexArrayEXT {
+    pub heap_offset: u32
+    pub push_offset: u32
+    pub address_offset: u32
+    pub heap_index_stride: u32
+    pub p_embedded_sampler: u64
+    pub use_combined_image_sampler_index: u32
+    pub sampler_heap_offset: u32
+    pub sampler_push_offset: u32
+    pub sampler_address_offset: u32
+    pub sampler_heap_index_stride: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorMappingSourceIndirectIndexArrayEXT.empty() -> VkDescriptorMappingSourceIndirectIndexArrayEXT {
+    VkDescriptorMappingSourceIndirectIndexArrayEXT {
+        heap_offset: 0
+        push_offset: 0
+        address_offset: 0
+        heap_index_stride: 0
+        p_embedded_sampler: 0
+        use_combined_image_sampler_index: 0
+        sampler_heap_offset: 0
+        sampler_push_offset: 0
+        sampler_address_offset: 0
+        sampler_heap_index_stride: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourceHeapDataEXT {
+    pub heap_offset: u32
+    pub push_offset: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorMappingSourceHeapDataEXT.empty() -> VkDescriptorMappingSourceHeapDataEXT {
+    VkDescriptorMappingSourceHeapDataEXT {
+        heap_offset: 0
+        push_offset: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourceIndirectAddressEXT {
+    pub push_offset: u32
+    pub address_offset: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorMappingSourceIndirectAddressEXT.empty() -> VkDescriptorMappingSourceIndirectAddressEXT {
+    VkDescriptorMappingSourceIndirectAddressEXT {
+        push_offset: 0
+        address_offset: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourceShaderRecordIndexEXT {
+    pub heap_offset: u32
+    pub shader_record_offset: u32
+    pub heap_index_stride: u32
+    pub heap_array_stride: u32
+    pub p_embedded_sampler: u64
+    pub use_combined_image_sampler_index: u32
+    pub sampler_heap_offset: u32
+    pub sampler_shader_record_offset: u32
+    pub sampler_heap_index_stride: u32
+    pub sampler_heap_array_stride: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorMappingSourceShaderRecordIndexEXT.empty() -> VkDescriptorMappingSourceShaderRecordIndexEXT {
+    VkDescriptorMappingSourceShaderRecordIndexEXT {
+        heap_offset: 0
+        shader_record_offset: 0
+        heap_index_stride: 0
+        heap_array_stride: 0
+        p_embedded_sampler: 0
+        use_combined_image_sampler_index: 0
+        sampler_heap_offset: 0
+        sampler_shader_record_offset: 0
+        sampler_heap_index_stride: 0
+        sampler_heap_array_stride: 0
+    }
+}
+
+/// A union, as raw words.
+@repr(C) @derive(Copy)
+pub struct VkDescriptorMappingSourceDataEXT {
+    pub words: [u64; 7]
+}
+
+pub fn VkDescriptorMappingSourceDataEXT.empty() -> VkDescriptorMappingSourceDataEXT {
+    VkDescriptorMappingSourceDataEXT { words: [0; 7] }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorSetAndBindingMappingEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub descriptor_set: u32
+    pub first_binding: u32
+    pub binding_count: u32
+    pub resource_mask: u32
+    pub source: u32
+    pub source_data: VkDescriptorMappingSourceDataEXT
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkDescriptorSetAndBindingMappingEXT.empty() -> VkDescriptorSetAndBindingMappingEXT {
+    VkDescriptorSetAndBindingMappingEXT {
+        s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT
+        p_next: 0
+        descriptor_set: 0
+        first_binding: 0
+        binding_count: 0
+        resource_mask: 0
+        source: 0
+        source_data: VkDescriptorMappingSourceDataEXT.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkShaderDescriptorSetAndBindingMappingInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub mapping_count: u32
+    pub p_mappings: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkShaderDescriptorSetAndBindingMappingInfoEXT.empty() -> VkShaderDescriptorSetAndBindingMappingInfoEXT {
+    VkShaderDescriptorSetAndBindingMappingInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT
+        p_next: 0
+        mapping_count: 0
+        p_mappings: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceDescriptorHeapPropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub sampler_heap_alignment: u64
+    pub resource_heap_alignment: u64
+    pub max_sampler_heap_size: u64
+    pub max_resource_heap_size: u64
+    pub min_sampler_heap_reserved_range: u64
+    pub min_sampler_heap_reserved_range_with_embedded: u64
+    pub min_resource_heap_reserved_range: u64
+    pub sampler_descriptor_size: u64
+    pub image_descriptor_size: u64
+    pub buffer_descriptor_size: u64
+    pub sampler_descriptor_alignment: u64
+    pub image_descriptor_alignment: u64
+    pub buffer_descriptor_alignment: u64
+    pub max_push_data_size: u64
+    pub image_capture_replay_opaque_data_size: u64
+    pub max_descriptor_heap_embedded_samplers: u32
+    pub sampler_ycbcr_conversion_count: u32
+    pub sparse_descriptor_heaps: u32
+    pub protected_descriptor_heaps: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDescriptorHeapPropertiesEXT.empty() -> VkPhysicalDeviceDescriptorHeapPropertiesEXT {
+    VkPhysicalDeviceDescriptorHeapPropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT
+        p_next: 0
+        sampler_heap_alignment: 0
+        resource_heap_alignment: 0
+        max_sampler_heap_size: 0
+        max_resource_heap_size: 0
+        min_sampler_heap_reserved_range: 0
+        min_sampler_heap_reserved_range_with_embedded: 0
+        min_resource_heap_reserved_range: 0
+        sampler_descriptor_size: 0
+        image_descriptor_size: 0
+        buffer_descriptor_size: 0
+        sampler_descriptor_alignment: 0
+        image_descriptor_alignment: 0
+        buffer_descriptor_alignment: 0
+        max_push_data_size: 0
+        image_capture_replay_opaque_data_size: 0
+        max_descriptor_heap_embedded_samplers: 0
+        sampler_ycbcr_conversion_count: 0
+        sparse_descriptor_heaps: 0
+        protected_descriptor_heaps: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceDescriptorHeapFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub descriptor_heap: u32
+    pub descriptor_heap_capture_replay: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDescriptorHeapFeaturesEXT.empty() -> VkPhysicalDeviceDescriptorHeapFeaturesEXT {
+    VkPhysicalDeviceDescriptorHeapFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT
+        p_next: 0
+        descriptor_heap: 0
+        descriptor_heap_capture_replay: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkSamplerCustomBorderColorIndexCreateInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub index: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkSamplerCustomBorderColorIndexCreateInfoEXT.empty() -> VkSamplerCustomBorderColorIndexCreateInfoEXT {
+    VkSamplerCustomBorderColorIndexCreateInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_INDEX_CREATE_INFO_EXT
+        p_next: 0
+        index: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDevicePipelineBinaryFeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub pipeline_binaries: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDevicePipelineBinaryFeaturesKHR.empty() -> VkPhysicalDevicePipelineBinaryFeaturesKHR {
+    VkPhysicalDevicePipelineBinaryFeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR
+        p_next: 0
+        pipeline_binaries: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineBinaryKeyKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub key_size: u32
+    pub key: [u8; 32]
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineBinaryKeyKHR.empty() -> VkPipelineBinaryKeyKHR {
+    VkPipelineBinaryKeyKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR
+        p_next: 0
+        key_size: 0
+        key: [0; 32]
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub device_generated_commands: u32
+    pub dynamic_generated_pipeline_layout: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.empty() -> VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT {
+    VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_GENERATED_COMMANDS_FEATURES_EXT
+        p_next: 0
+        device_generated_commands: 0
+        dynamic_generated_pipeline_layout: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub max_indirect_pipeline_count: u32
+    pub max_indirect_shader_object_count: u32
+    pub max_indirect_sequence_count: u32
+    pub max_indirect_commands_token_count: u32
+    pub max_indirect_commands_token_offset: u32
+    pub max_indirect_commands_indirect_stride: u32
+    pub supported_indirect_commands_input_modes: u32
+    pub supported_indirect_commands_shader_stages: u32
+    pub supported_indirect_commands_shader_stages_pipeline_binding: u32
+    pub supported_indirect_commands_shader_stages_shader_binding: u32
+    pub device_generated_commands_transform_feedback: u32
+    pub device_generated_commands_multi_draw_indirect_count: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.empty() -> VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT {
+    VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_GENERATED_COMMANDS_PROPERTIES_EXT
+        p_next: 0
+        max_indirect_pipeline_count: 0
+        max_indirect_shader_object_count: 0
+        max_indirect_sequence_count: 0
+        max_indirect_commands_token_count: 0
+        max_indirect_commands_token_offset: 0
+        max_indirect_commands_indirect_stride: 0
+        supported_indirect_commands_input_modes: 0
+        supported_indirect_commands_shader_stages: 0
+        supported_indirect_commands_shader_stages_pipeline_binding: 0
+        supported_indirect_commands_shader_stages_shader_binding: 0
+        device_generated_commands_transform_feedback: 0
+        device_generated_commands_multi_draw_indirect_count: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceFaultFeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub device_fault: u32
+    pub device_fault_vendor_binary: u32
+    pub device_fault_report_masked: u32
+    pub device_fault_device_lost_on_masked: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceFaultFeaturesKHR.empty() -> VkPhysicalDeviceFaultFeaturesKHR {
+    VkPhysicalDeviceFaultFeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR
+        p_next: 0
+        device_fault: 0
+        device_fault_vendor_binary: 0
+        device_fault_report_masked: 0
+        device_fault_device_lost_on_masked: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDeviceFaultAddressInfoKHR {
+    pub address_type: u32
+    pub reported_address: u64
+    pub address_precision: u64
+}
+
+/// Zeroed.
+pub fn VkDeviceFaultAddressInfoKHR.empty() -> VkDeviceFaultAddressInfoKHR {
+    VkDeviceFaultAddressInfoKHR {
+        address_type: 0
+        reported_address: 0
+        address_precision: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDeviceFaultVendorInfoKHR {
+    pub description: [u8; 256]
+    pub vendor_fault_code: u64
+    pub vendor_fault_data: u64
+}
+
+/// Zeroed.
+pub fn VkDeviceFaultVendorInfoKHR.empty() -> VkDeviceFaultVendorInfoKHR {
+    VkDeviceFaultVendorInfoKHR {
+        description: [0; 256]
+        vendor_fault_code: 0
+        vendor_fault_data: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDeviceFaultInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub group_id: u64
+    pub description: [u8; 256]
+    pub fault_address_info: VkDeviceFaultAddressInfoKHR
+    pub instruction_address_info: VkDeviceFaultAddressInfoKHR
+    pub vendor_info: VkDeviceFaultVendorInfoKHR
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkDeviceFaultInfoKHR.empty() -> VkDeviceFaultInfoKHR {
+    VkDeviceFaultInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_KHR
+        p_next: 0
+        flags: 0
+        group_id: 0
+        description: [0; 256]
+        fault_address_info: VkDeviceFaultAddressInfoKHR.empty()
+        instruction_address_info: VkDeviceFaultAddressInfoKHR.empty()
+        vendor_info: VkDeviceFaultVendorInfoKHR.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceMaintenance8FeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub maintenance8: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.empty() -> VkPhysicalDeviceMaintenance8FeaturesKHR {
+    VkPhysicalDeviceMaintenance8FeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR
+        p_next: 0
+        maintenance8: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceShaderFmaFeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub shader_fma_float16: u32
+    pub shader_fma_float32: u32
+    pub shader_fma_float64: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceShaderFmaFeaturesKHR.empty() -> VkPhysicalDeviceShaderFmaFeaturesKHR {
+    VkPhysicalDeviceShaderFmaFeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR
+        p_next: 0
+        shader_fma_float16: 0
+        shader_fma_float32: 0
+        shader_fma_float64: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceMaintenance10FeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub maintenance10: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMaintenance10FeaturesKHR.empty() -> VkPhysicalDeviceMaintenance10FeaturesKHR {
+    VkPhysicalDeviceMaintenance10FeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR
+        p_next: 0
+        maintenance10: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE {
+    pub s_type: u32
+    pub p_next: u64
+    pub shader_mixed_float_dot_product_float16_acc_float32: u32
+    pub shader_mixed_float_dot_product_float16_acc_float16: u32
+    pub shader_mixed_float_dot_product_bfloat16_acc: u32
+    pub shader_mixed_float_dot_product_float8_acc_float32: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.empty() -> VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE {
+    VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MIXED_FLOAT_DOT_PRODUCT_FEATURES_VALVE
+        p_next: 0
+        shader_mixed_float_dot_product_float16_acc_float32: 0
+        shader_mixed_float_dot_product_float16_acc_float16: 0
+        shader_mixed_float_dot_product_bfloat16_acc: 0
+        shader_mixed_float_dot_product_float8_acc_float32: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceShaderFloat8FeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub shader_float8: u32
+    pub shader_float8_cooperative_matrix: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceShaderFloat8FeaturesEXT.empty() -> VkPhysicalDeviceShaderFloat8FeaturesEXT {
+    VkPhysicalDeviceShaderFloat8FeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT
+        p_next: 0
+        shader_float8: 0
+        shader_float8_cooperative_matrix: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceCooperativeMatrix2FeaturesNV {
+    pub s_type: u32
+    pub p_next: u64
+    pub cooperative_matrix_workgroup_scope: u32
+    pub cooperative_matrix_flexible_dimensions: u32
+    pub cooperative_matrix_reductions: u32
+    pub cooperative_matrix_conversions: u32
+    pub cooperative_matrix_per_element_operations: u32
+    pub cooperative_matrix_tensor_addressing: u32
+    pub cooperative_matrix_block_loads: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty() -> VkPhysicalDeviceCooperativeMatrix2FeaturesNV {
+    VkPhysicalDeviceCooperativeMatrix2FeaturesNV {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV
+        p_next: 0
+        cooperative_matrix_workgroup_scope: 0
+        cooperative_matrix_flexible_dimensions: 0
+        cooperative_matrix_reductions: 0
+        cooperative_matrix_conversions: 0
+        cooperative_matrix_per_element_operations: 0
+        cooperative_matrix_tensor_addressing: 0
+        cooperative_matrix_block_loads: 0
+    }
+}
+
