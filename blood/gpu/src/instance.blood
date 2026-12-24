@@ -75,6 +75,7 @@ pub fn open_instance(
     required: [str]
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let version = a.put_u32(vulkan_sys.VK_API_VERSION_1_0)
     succeed(vulkan_sys.VulkanRaw.enumerate_instance_version(version), "vkEnumerateInstanceVersion")?
     if a.read_u32(version) < API_VERSION {
@@ -256,6 +257,7 @@ pub fn select_adapter(
     surface: u64
 ) -> Adapter needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let n = a.put_u32(0)
     succeed(vulkan_sys.VulkanRaw.enumerate_physical_devices(instance, n, 0), "vkEnumeratePhysicalDevices")?
     let list = a.reserve(a.read_u32(n).to_u64() * 8)

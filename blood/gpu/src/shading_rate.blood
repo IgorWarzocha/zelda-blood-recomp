@@ -62,6 +62,7 @@ fn query_rates(s: Support, physical: u64) -> Option<RateCaps> needs { vulkan_sys
     }
     let limits = s.rate_limits
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let format_at = vulkan_sys.VkFormatProperties.empty().put(mut a)
     vulkan_sys.VulkanRaw.get_physical_device_format_properties(physical, vulkan_sys.VK_FORMAT_R8_UINT, format_at)
     let wanted = vulkan_sys.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT

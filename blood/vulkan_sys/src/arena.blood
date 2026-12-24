@@ -8,6 +8,10 @@ namespace vulkan_sys
 priv const BLOCK_WORDS: u64 = 2048
 
 /// Addresses stay valid until `clear` or until the arena is dropped.
+///
+/// Blood drops a local at its last use, which is before the call when that use is
+/// writing the call's own argument. Follow `let a = CallArena.new()` with
+/// `defer a.clear()` to keep it to the end of the block.
 pub struct CallArena {
     priv blocks: Vec<Vec<u64>>
     priv bases: Vec<u64>

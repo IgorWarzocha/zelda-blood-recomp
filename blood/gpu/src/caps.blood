@@ -160,6 +160,7 @@ priv fn matrix_usable(
         return false
     }
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let n = a.put_u32(0)
     if vulkan_sys.VulkanRaw.get_physical_device_cooperative_matrix_properties_khr(physical, n, 0) != vulkan_sys.VK_SUCCESS {
         return false
@@ -223,6 +224,7 @@ pub fn choose_caps(
     adapter: Adapter
 ) -> Caps needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio, std.sys.Env } {
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let at = vulkan_sys.VkPhysicalDeviceProperties2.empty().put(mut a)
     vulkan_sys.VulkanRaw.get_physical_device_properties2(adapter.physical, at)
     let missing = fsr_missing(s, vulkan_sys.VkPhysicalDeviceProperties2.read(a, at).properties)

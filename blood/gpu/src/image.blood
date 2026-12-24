@@ -98,6 +98,7 @@ pub fn Image.new(
         blocks = blocks || views_blocks(s.format, view)
     }
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let info = vulkan_sys.VkImageCreateInfo.empty()
     info.image_type = s.kind
     info.format = s.format

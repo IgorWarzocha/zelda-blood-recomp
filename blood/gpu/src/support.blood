@@ -65,6 +65,7 @@ pub fn query_support(
     adapter: Adapter
 ) -> Support needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let extensions = device_extensions(mut a, adapter.physical)?
     let head: u64 = 0
     let v11_at = vulkan_sys.VkPhysicalDeviceVulkan11Features.empty().chain(mut a, mut head)

@@ -66,6 +66,7 @@ pub fn RateKernel.prepare(
     let kind = vulkan_sys.VK_IMAGE_VIEW_TYPE_2D
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let from = source.view_info(kind, vulkan_sys.VK_FORMAT_R8_UINT).put(mut a)
     let to = image.view_info(kind, vulkan_sys.VK_FORMAT_R8_UINT).put(mut a)
     let read = encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, from, general, mut a)?

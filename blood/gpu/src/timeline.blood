@@ -32,6 +32,7 @@ pub fn Timeline.new(
     device: Device
 ) -> Timeline needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
+    defer a.clear()
     let kind = vulkan_sys.VkSemaphoreTypeCreateInfo.empty()
     kind.semaphore_type = vulkan_sys.VK_SEMAPHORE_TYPE_TIMELINE
     let info = vulkan_sys.VkSemaphoreCreateInfo.empty()
