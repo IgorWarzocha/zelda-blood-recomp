@@ -1,0 +1,1117 @@
+namespace ampere_spirv
+
+// Affine pointer provenance for `c[0]` SSBO descriptor bases, over the source
+// control flow. Mirrors Rust `analysis/indexed` (facts, congruences, arithmetic,
+// transfer, flow, consumer).
+
+const EXACT_STRIDE: u32 = 0x8000_0000
+const REGISTERS: u64 = 256
+const CARRIES: u64 = 14 // seven predicates, then seven uniform predicates
+
+@derive(Copy, Eq)
+priv struct Congruence {
+    stride: u32
+    byte: u32
+}
+
+/// Exact finite byte-residue lattice: one entry per residue modulo eight plus one
+/// unresolved class. Nine is that quotient's cardinality, not a cap.
+@derive(Copy, Eq)
+priv struct Indices {
+    values: [Congruence; 9]
+    len: u8
+}
+
+@derive(Copy, Eq)
+priv struct Origin {
+    bank: u8
+    stride: u32
+    byte: u32
+    producer: u64
+    part: u8
+    unmodified: bool
+}
+
+/// Candidates plus a reachable unknown alternative; empty-known is not unknown.
+@derive(Eq)
+priv struct Origins {
+    items: Vec<Origin>
+    unknown: bool
+}
+
+priv struct OriginState {
+    indices: Vec<Indices>
+    regs: Vec<Origins>
+    uniform: Vec<Origins>
+    carries: Vec<Origins>
+}
+
+@derive(Copy)
+priv struct SsboTarget {
+    instruction: u32
+    slot: u8
+    direct_ur_base: bool
+}
+
+// --- Lattices ---
+
+priv fn Congruence.bucket(c: Congruence) -> u32 {
+    if c.stride < 8 { 8 } else { c.byte % 8 }
+}
+
+priv fn Indices.one(stride: u32, byte: u32) -> Indices {
+    let values = [Congruence { stride: 1, byte: 0 }; 9]
+    values[0] = Congruence { stride, byte }
+    Indices { values, len: 1 }
+}
+
+priv fn Indices.add(mut xs: Indices, b: Congruence) -> bool {
+    let len = xs.len.to_u64()
+    let at = for i in 0..len {
+        if xs.values[i].bucket() == b.bucket() {
+            break i
+        }
+    } else {
+        len
+    }
+    let changed = true
+    if at == len {
+        xs.values[len] = b
+        xs.len += 1
+    } else {
+        let a = xs.values[at]
+        let difference = a.byte ^ b.byte
+        // The lowest differing bit bounds the common power-of-two stride.
+        let common: u32 = if difference == 0 { EXACT_STRIDE } else { difference & (~difference).wrapping_add(1) }
+        let stride = std.num.min(std.num.min(a.stride, b.stride), common)
+        let merged = Congruence { stride, byte: a.byte % stride }
+        changed = merged != a
+        xs.values[at] = merged
+    }
+    let i = xs.len.to_u64()
+    for end in 1..i {
+        let cur = end
+        while cur > 0 && xs.values[cur].bucket() < xs.values[cur - 1].bucket() {
+            let held = xs.values[cur]
+            xs.values[cur] = xs.values[cur - 1]
+            xs.values[cur - 1] = held
+            cur -= 1
+        }
+    }
+    changed
+}
+
+priv fn Indices.merge(mut xs: Indices, other: Indices) -> bool {
+    let changed = false
+    for i in 0..other.len.to_u64() {
+        if xs.add(other.values[i]) {
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn low_u32(value: u64) -> u32 {
+    (value & 0xffff_ffff).to_u32()
+}
+
+priv fn Indices.shifted(xs: Indices, shift: u32, add: u32) -> Indices {
+    let result = Indices.one(1, 0)
+    result.len = 0
+    for i in 0..xs.len.to_u64() {
+        let value = xs.values[i]
+        let scaled = low_u32(value.stride.to_u64() << shift.to_u64())
+        let stride = if scaled == 0 { EXACT_STRIDE } else { scaled }
+        let byte = low_u32(value.byte.to_u64() << shift.to_u64()).wrapping_add(add) % stride
+        let _ = result.add(Congruence { stride, byte })
+    }
+    result
+}
+
+priv fn Origin.same_root(a: Origin, b: Origin) -> bool {
+    a.bank == b.bank && a.stride == b.stride && a.byte == b.byte && a.producer == b.producer
+}
+
+priv fn Origin.with(o: Origin, part: u8, unmodified: bool) -> Origin {
+    Origin { bank: o.bank, stride: o.stride, byte: o.byte, producer: o.producer, part, unmodified }
+}
+
+priv fn Origins.unproved() -> Origins {
+    Origins { items: [], unknown: true }
+}
+
+priv fn Origins.empty() -> Origins {
+    Origins { items: [], unknown: false }
+}
+
+priv fn Origins.one(o: Origin) -> Origins {
+    Origins { items: [o], unknown: false }
+}
+
+priv fn Origins.insert(mut xs: Origins, o: Origin) -> bool {
+    for i in 0..xs.items.len() {
+        if xs.items[i].same_root(o) && xs.items[i].part == o.part {
+            if xs.items[i].unmodified && !o.unmodified {
+                xs.items[i].unmodified = false
+                return true
+            }
+            return false
+        }
+    }
+    xs.items.push(o)
+    true
+}
+
+priv fn Origins.merge(mut xs: Origins, other: Origins) -> bool {
+    let changed = !xs.unknown && other.unknown
+    if other.unknown {
+        xs.unknown = true
+    }
+    for o in other.items {
+        if xs.insert(o) {
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn Origins.mark_modified(mut xs: Origins) {
+    for o in mut xs.items {
+        o.unmodified = false
+    }
+}
+
+priv fn Origins.set_part(mut xs: Origins, part: u8) {
+    for o in mut xs.items {
+        o.part = part
+    }
+}
+
+priv fn Origins.reset(mut xs: Origins) {
+    xs.items.clear()
+    xs.unknown = true
+}
+
+// --- State ---
+
+priv fn unproved_bank(count: u64) -> Vec<Origins> {
+    let out = Vec.with_capacity<Origins>(count)
+    for _ in 0..count {
+        out.push(Origins.unproved())
+    }
+    out
+}
+
+priv fn OriginState.new() -> OriginState {
+    let indices = Vec.with_capacity<Indices>(REGISTERS)
+    for _ in 0..REGISTERS {
+        indices.push(Indices.one(1, 0))
+    }
+    OriginState {
+        indices
+        regs: unproved_bank(REGISTERS)
+        uniform: unproved_bank(REGISTERS)
+        carries: unproved_bank(CARRIES)
+    }
+}
+
+priv fn OriginState.duplicate(s: OriginState) -> OriginState {
+    OriginState {
+        indices: s.indices.clone()
+        regs: s.regs.clone()
+        uniform: s.uniform.clone()
+        carries: s.carries.clone()
+    }
+}
+
+priv fn merge_bank(mut bank: Vec<Origins>, other: Vec<Origins>) -> bool {
+    let changed = false
+    for i in 0..bank.len() {
+        if bank[i].merge(other[i]) {
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn OriginState.merge(mut s: OriginState, other: OriginState) -> bool {
+    let changed = false
+    for i in 0..REGISTERS {
+        if s.indices[i] != other.indices[i] && s.indices[i].merge(other.indices[i]) {
+            changed = true
+        }
+    }
+    let regs = merge_bank(mut s.regs, other.regs)
+    let uniform = merge_bank(mut s.uniform, other.uniform)
+    let carries = merge_bank(mut s.carries, other.carries)
+    changed || regs || uniform || carries
+}
+
+priv fn OriginState.forget(mut s: OriginState) {
+    for i in 0..REGISTERS {
+        s.indices[i] = Indices.one(1, 0)
+        s.regs[i].reset()
+        s.uniform[i].reset()
+    }
+    for i in 0..CARRIES {
+        s.carries[i].reset()
+    }
+}
+
+priv fn OriginState.clear(mut s: OriginState, first: u64, count: u64) {
+    for register in first..std.num.min(first + count, 255) {
+        s.indices[register] = Indices.one(1, 0)
+        s.regs[register].reset()
+    }
+}
+
+priv fn carry_slot(uniform: bool, pred: u32) -> u64 {
+    pred.to_u64() + (if uniform { 7 } else { 0 })
+}
+
+priv fn OriginState.reset_carry(mut s: OriginState, uniform: bool, pred: u32) {
+    if pred < 7 {
+        s.carries[carry_slot(uniform, pred)].reset()
+    }
+}
+
+// --- Pointer arithmetic ---
+
+priv fn origin_pair(bank: Vec<Origins>, register: u32) -> Origins {
+    let low = register.to_u64()
+    if low + 1 >= bank.len() {
+        return Origins.unproved()
+    }
+    let result = Origins.empty()
+    // Multiple independently joined halves do not prove their correlation.
+    result.unknown = bank[low].unknown || bank[low + 1].unknown
+        || bank[low].items.len() != 1 || bank[low + 1].items.len() != 1
+    for a in bank[low].items {
+        for b in bank[low + 1].items {
+            if a.part == 0 && b.part == 1 && a.same_root(b) {
+                let _ = result.insert(a.with(a.part, a.unmodified && b.unmodified))
+            }
+        }
+    }
+    if result.items.is_empty() {
+        result.unknown = true
+    }
+    result
+}
+
+priv fn OriginState.address(s: OriginState, w: Word) -> Origins {
+    let op = w.opcode()
+    let reg = w.bits(24, 8)
+    let based = w.bits(72, 1) != 0
+    if (op == 0x9a8 || (op == 0x98e && reg == 255 && w.bits(91, 1) != 0)) && based {
+        return origin_pair(s.uniform, w.bits(64, 6))
+    }
+    if op == 0x981 || op == 0x986 {
+        let ur = w.bits(if op == 0x986 { 64 } else { 32 }, 6)
+        if w.bits(76, 1) == 0 && based {
+            let result = origin_pair(s.uniform, ur)
+            if reg != 255 {
+                result.mark_modified()
+            }
+            return result
+        }
+        if w.bits(90, 1) != 0 {
+            let result = origin_pair(s.regs, reg)
+            if w.bits(76, 1) == 0 && ur != 63 {
+                result.mark_modified()
+            }
+            return result
+        }
+        return Origins.unproved()
+    }
+    if op == 0xfae || (based && (op == 0x381 || op == 0x386 || op == 0x3a8 || op == 0x3a9 || op == 0x98e)) {
+        return origin_pair(s.regs, reg)
+    }
+    Origins.unproved()
+}
+
+priv fn constant_origin(w: Word, producer: u64, part: u8, unmodified: bool) -> Origin {
+    Origin { bank: w.bits(54, 5).to_u8(), stride: EXACT_STRIDE, byte: w.bits(38, 16), producer, part, unmodified }
+}
+
+/// Handles pointer moves and additions. False leaves the word to `step`.
+priv fn OriginState.arithmetic(mut s: OriginState, w: Word, index: u64) -> bool {
+    let op = w.opcode()
+    let dst = w.bits(16, 8).to_u64()
+    let carry = w.bits(81, 3)
+    match op {
+        0xab9 | 0xabb => {
+            let count: u64 = if w.bits(73, 3) == 5 { 2 } else { 1 }
+            let known = count == 2 && (op == 0xab9 || w.bits(24, 6) == 63)
+            for part in 0..count {
+                if dst + part < 63 {
+                    s.uniform[dst + part] = if known {
+                        Origins.one(constant_origin(w, index * 4, part.to_u8(), true))
+                    } else {
+                        Origins.unproved()
+                    }
+                }
+            }
+        }
+        0xa02 => {
+            let byte = w.bits(38, 16)
+            if w.bits(72, 4) != 15 || w.bits(54, 5) != 0 || byte % 4 != 0 {
+                return false
+            }
+            if dst < 255 {
+                s.regs[dst] = Origins.one(Origin {
+                    bank: 0
+                    stride: EXACT_STRIDE
+                    byte: byte & 0xffff_fff8
+                    producer: std.u64.MAX
+                    part: ((byte & 4) >> 2).to_u8()
+                    unmodified: true
+                })
+            }
+        }
+        0x202 => s.regs[dst] = s.regs[w.bits(32, 8).to_u64()].clone()
+        0xc02 => {
+            let from = w.word(1).to_u64()
+            s.regs[dst] = if from < REGISTERS { s.uniform[from].clone() } else { Origins.unproved() }
+        }
+        0x3c2 => s.uniform[dst] = s.regs[w.bits(24, 8).to_u64()].clone()
+        0xc82 => s.uniform[dst] = s.uniform[w.bits(32, 6).to_u64()].clone()
+        0xa11 => {
+            if w.bits(80, 1) != 0 || w.bits(74, 1) != 0 || w.bits(72, 1) != 0 || w.bits(63, 1) != 0 {
+                return false
+            }
+            let value = Origins.one(constant_origin(w, index * 4, 0, w.bits(24, 8) == 255))
+            if carry < 7 {
+                s.carries[carry_slot(false, carry)] = value.clone()
+            }
+            s.regs[dst] = value
+        }
+        0x211 | 0xc11 | 0x291 => {
+            if w.bits(80, 1) != 0 || w.bits(63, 1) != 0 {
+                return false
+            }
+            let uniform = op == 0x291
+            let value = if uniform || op == 0xc11 {
+                s.uniform[w.bits(32, 6).to_u64()].clone()
+            } else {
+                s.regs[w.bits(32, 8).to_u64()].clone()
+            }
+            let before = value.items.len()
+            value.items.retain { o => o.part == 0 }
+            if value.items.len() != before {
+                value.unknown = true
+            }
+            if w.bits(24, 8) != (if uniform { 63 } else { 255 }) {
+                value.mark_modified()
+            }
+            if carry < 7 {
+                s.carries[carry_slot(uniform, carry)] = value.clone()
+            }
+            if uniform {
+                s.uniform[dst] = value
+            } else {
+                s.regs[dst] = value
+            }
+        }
+        0x624 => {
+            if w.bits(74, 1) == 0 || w.bits(24, 8) != 255 || w.bits(64, 8) != 255 || w.bits(75, 1) != 0 {
+                return false
+            }
+            s.regs[dst] = s.constant_high(w)
+            s.reset_carry(false, carry)
+        }
+        0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => s.add_words(w)
+        0x225 | 0x625 | 0x825 | 0x2a5 | 0x8a5 => s.multiply_wide(w, index)
+        _ => return false
+    }
+    true
+}
+
+priv fn OriginState.constant_high(s: OriginState, w: Word) -> Origins {
+    let pred = w.bits(87, 3)
+    if pred >= 7 || w.bits(90, 1) != 0 {
+        return Origins.unproved()
+    }
+    let slot = carry_slot(false, pred)
+    let value = Origins.empty()
+    value.unknown = s.carries[slot].unknown || s.carries[slot].items.is_empty()
+    for low in s.carries[slot].items {
+        if low.part == 0 && low.bank.to_u32() == w.bits(54, 5) && low.byte + 4 == w.bits(38, 16) {
+            let _ = value.insert(low.with(1, low.unmodified))
+        } else {
+            value.unknown = true
+        }
+    }
+    value
+}
+
+/// Origins proved by the carry inputs of an extended addition.
+priv fn OriginState.carry_inputs(s: OriginState, w: Word, uniform: bool) -> Origins {
+    let result = Origins.empty()
+    let recognized = false
+    for order in 0..2 {
+        let bit: u32 = if order == 0 { 87 } else { 77 }
+        let other: u32 = if order == 0 { 77 } else { 87 }
+        let pred = w.bits(bit, 3)
+        if pred >= 7 || w.bits(bit + 3, 1) != 0 {
+            continue
+        }
+        let first = carry_slot(uniform, pred)
+        if w.bits(other, 4) == 15 {
+            let _ = result.merge(s.carries[first])
+            for o in s.carries[first].items {
+                if o.part != 0 {
+                    result.unknown = true
+                }
+            }
+            recognized = true
+            continue
+        }
+        let second = w.bits(other, 3)
+        if second >= 7 || w.bits(other + 3, 1) != 0 {
+            continue
+        }
+        let last = carry_slot(uniform, second)
+        if s.carries[first].unknown || s.carries[last].unknown
+            || s.carries[first].items.len() != 1 || s.carries[last].items.len() != 1
+        {
+            result.unknown = true
+        }
+        for a in s.carries[first].items {
+            for b in s.carries[last].items {
+                if a.part == 0 && b.part == 2 && a.same_root(b) {
+                    let _ = result.insert(a.with(a.part, a.unmodified && b.unmodified))
+                } else {
+                    result.unknown = true
+                }
+            }
+        }
+        recognized = true
+    }
+    result.items.retain { o => o.part == 0 }
+    if !recognized || result.items.is_empty() {
+        result.unknown = true
+    }
+    result
+}
+
+/// Low-word additions and their matched high-word carry consumers.
+priv fn OriginState.add_words(mut s: OriginState, w: Word) {
+    let op = w.opcode()
+    let uniform = op == 0x290 || op == 0x890
+    let immediate = op == 0x810 || op == 0x890
+    let cb = op == 0xa10
+    let zero: u32 = if uniform { 63 } else { 255 }
+    let a = w.bits(24, 8)
+    let b = w.bits(32, 8)
+    let c = w.bits(64, 8)
+    let known_zero = [
+        a == zero,
+        if immediate { w.word(1) == 0 } else if cb { false } else if op == 0xc10 { w.bits(32, 6) == 63 } else { b == zero },
+        c == zero
+    ]
+    let middle = if immediate || cb {
+        Origins.unproved()
+    } else if op == 0xc10 {
+        s.uniform[w.bits(32, 6).to_u64()].clone()
+    } else if uniform {
+        s.uniform[b.to_u64()].clone()
+    } else {
+        s.regs[b.to_u64()].clone()
+    }
+    let sources: Vec<Origins> = if uniform {
+        [s.uniform[a.to_u64()].clone(), middle, s.uniform[c.to_u64()].clone()]
+    } else {
+        [s.regs[a.to_u64()].clone(), middle, s.regs[c.to_u64()].clone()]
+    }
+    let negative = [w.bits(72, 1) != 0, !immediate && w.bits(63, 1) != 0, w.bits(75, 1) != 0]
+    let extended = w.bits(74, 1) != 0
+    let result = Origins.empty()
+    let complete = false
+    if !negative[0] && !negative[1] && !negative[2] {
+        let carry = if extended { s.carry_inputs(w, uniform) } else { Origins.unproved() }
+        if cb && extended && known_zero[0] && known_zero[2] {
+            complete = !carry.unknown && !carry.items.is_empty()
+            for low in carry.items {
+                if low.bank.to_u32() == w.bits(54, 5) && low.byte + 4 == w.bits(38, 16) {
+                    let _ = result.insert(low.with(1, low.unmodified))
+                } else {
+                    complete = false
+                }
+            }
+        }
+        for slot in 0..3 {
+            let others_zero = (slot == 0 || known_zero[0]) && (slot == 1 || known_zero[1]) && (slot == 2 || known_zero[2])
+            let slot_complete = !sources[slot].unknown && !sources[slot].items.is_empty()
+            for o in sources[slot].items {
+                if !extended {
+                    let _ = result.insert(o.with(o.part, o.unmodified && others_zero))
+                } else if o.part == 1 && others_zero {
+                    if carry.unknown || carry.items.len() != 1 || sources[slot].items.len() != 1 {
+                        slot_complete = false
+                    }
+                    for low in carry.items {
+                        if o.same_root(low) {
+                            let _ = result.insert(low.with(1, low.unmodified))
+                        } else {
+                            slot_complete = false
+                        }
+                    }
+                } else {
+                    slot_complete = false
+                }
+            }
+            if slot_complete {
+                complete = true
+            }
+        }
+    }
+    if !complete {
+        for slot in 0..3 {
+            if !negative[slot] {
+                for o in sources[slot].items {
+                    let _ = result.insert(o.with(o.part, false))
+                }
+            }
+        }
+    }
+    result.unknown = !complete || result.items.is_empty()
+    for order in 0..2 {
+        let bit: u32 = if order == 0 { 81 } else { 84 }
+        let pred = w.bits(bit, 3)
+        if pred < 7 {
+            let value = if extended { Origins.unproved() } else { result.clone() }
+            if bit == 84 {
+                value.set_part(2)
+            }
+            s.carries[carry_slot(uniform, pred)] = value
+        }
+    }
+    let dst = w.bits(16, 8).to_u64()
+    if uniform {
+        s.uniform[dst] = result
+    } else {
+        s.regs[dst] = result
+    }
+}
+
+/// IMAD.WIDE adds a product to a 64-bit pointer base.
+priv fn OriginState.multiply_wide(mut s: OriginState, w: Word, index: u64) {
+    let op = w.opcode()
+    let uniform = op == 0x2a5 || op == 0x8a5
+    let immediate = op == 0x825 || op == 0x8a5
+    let cbuf = op == 0x625
+    let limit: u32 = if uniform { 63 } else { 255 }
+    let destination = w.bits(16, 8)
+    let source = w.bits(64, 8)
+    let multiplicand = w.bits(24, 8)
+    let multiplier = w.bits(32, 8)
+    let carry = w.bits(81, 3)
+    let supported = w.bits(72, 1) == 0
+        && w.bits(74, 7) == 0
+        && (w.bits(73, 1) == 0 || carry == 7)
+        && destination % 2 == 0
+        && destination + 1 < limit
+        && (cbuf || source + 1 < limit)
+        && multiplicand <= limit
+        && (immediate || (if cbuf { source } else { multiplier }) <= limit)
+        && (!cbuf || w.bits(54, 5).to_u64() < CBUF_COUNT)
+    let value = if !supported {
+        Origins.unproved()
+    } else if cbuf {
+        Origins.one(constant_origin(w, index * 4, 0, true))
+    } else if uniform {
+        origin_pair(s.uniform, source)
+    } else {
+        origin_pair(s.regs, source)
+    }
+    let zero_product = multiplicand == limit
+        || (immediate && w.word(1) == 0)
+        || (!immediate && !cbuf && multiplier == limit)
+    if !zero_product {
+        value.mark_modified()
+    }
+    let dst = destination.to_u64()
+    if destination < limit {
+        if uniform { s.uniform[dst] = value.clone() } else { s.regs[dst] = value.clone() }
+    }
+    if destination + 1 < limit {
+        value.set_part(1)
+        if uniform { s.uniform[dst + 1] = value } else { s.regs[dst + 1] = value }
+    }
+    s.reset_carry(uniform, carry)
+}
+
+// --- Consumers ---
+
+priv fn OriginState.record(s: OriginState, index: u64, w: Word, driver: DriverLayout, mut targets: Vec<SsboTarget>) {
+    let op = w.opcode()
+    match op {
+        0x381 | 0x386 | 0x981 | 0x986 | 0x3a8 | 0x3a9 | 0x9a8 | 0x98e => {}
+        _ => return
+    }
+    let input = s.address(w)
+    if input.items.is_empty() {
+        return
+    }
+    let start = driver.storage_start()
+    let max_slots = std.num.min(driver.storage_buffers.to_u32(), 16)
+    let first = input.items[0].byte
+    for o in input.items {
+        if o.bank != 0 || o.stride != EXACT_STRIDE || o.byte < start || o.byte != first {
+            return
+        }
+    }
+    if (first - start) % 16 != 0 || (first - start) / 16 >= max_slots {
+        return
+    }
+    let based = w.bits(72, 1) != 0
+    let reg = w.bits(24, 8)
+    let ur: Option<u32> = if (op == 0x981 || op == 0x986) && w.bits(76, 1) == 0 && based && (w.bits(90, 1) == 0 || reg == 255) {
+        .Some(w.bits(if op == 0x986 { 64 } else { 32 }, 6))
+    } else if (op == 0x9a8 || (op == 0x98e && reg == 255 && w.bits(91, 1) != 0)) && based {
+        .Some(w.bits(64, 6))
+    } else {
+        .None
+    }
+    let direct_ur_base = if ur is .Some(register) {
+        let pair = origin_pair(s.uniform, register)
+        !pair.unknown && pair.items.len() == 1
+            && pair.items[0].bank == 0
+            && pair.items[0].stride == EXACT_STRIDE
+            && pair.items[0].byte == first
+            && pair.items[0].unmodified
+    } else {
+        false
+    }
+    targets.push(SsboTarget { instruction: (index * 16).to_u32(), slot: ((first - start) / 16).to_u8(), direct_ur_base })
+}
+
+// --- Instruction transfer ---
+
+priv fn OriginState.step(mut s: OriginState, index: u64, w: Word, inst: Inst) {
+    let op = w.opcode()
+    let dst = w.bits(16, 8).to_u64()
+    if image_use(w, (index * 16).to_u32()).is_some() {
+        let count = popcount_u32(w.bits(72, 4)).to_u64()
+        match op {
+            0xb9b | 0x59f => {}
+            0x593 => s.clear(dst, 1)
+            0xb97 => s.clear(dst, count)
+            _ => {
+                for register in tex_destinations(w, count) {
+                    s.clear(register.to_u64(), 1)
+                }
+            }
+        }
+        return
+    }
+    if s.arithmetic(w, index) {
+        match op {
+            0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0xc82 | 0x2a5 | 0x8a5 => {}
+            0x225 | 0x625 | 0x825 => {
+                s.indices[dst] = Indices.one(1, 0)
+                s.indices[std.num.min(dst + 1, 255)] = Indices.one(1, 0)
+            }
+            _ => s.indices[dst] = Indices.one(1, 0)
+        }
+        return
+    }
+    match inst {
+        .Native { .. } => s.step_native(index, w)
+        .ZeroRegs { dest, count, .. } => {
+            for register in dest.to_u64()..std.num.min(dest.to_u64() + count.to_u64(), 255) {
+                s.indices[register] = Indices.one(EXACT_STRIDE, 0)
+                s.regs[register].reset()
+            }
+        }
+        .SetPred { dest, second, uniform, .. } => {
+            s.reset_carry(uniform, dest.to_u32())
+            s.reset_carry(uniform, second.to_u32())
+        }
+        .R2p { mask, .. } => {
+            for predicate in 0u32..7 {
+                if (mask & (1u32 << predicate)) != 0 {
+                    s.reset_carry(false, predicate)
+                }
+            }
+        }
+        .P2r { dest, uniform, .. } | .Prmt { dest, uniform, .. } => {
+            if uniform {
+                s.uniform[dest.to_u64()].reset()
+            } else {
+                s.clear(dest.to_u64(), 1)
+            }
+        }
+        .Swz { dest, .. } | .Shuffle { dest, .. } | .Ipa { dest, .. } | .Transpose { dest, .. } => s.clear(dest.to_u64(), 1)
+        .Local { store, data, words, .. } | .Mem { store, data, words, .. } => {
+            if !store {
+                s.clear(data.to_u64(), words.to_u64())
+            }
+        }
+        .AttrLoad { dest, count, .. } => s.clear(dest.to_u64(), count.to_u64())
+        .Plop { dest, .. } => s.reset_carry(false, dest.to_u32())
+        .Alu { dest, .. } | .Sel { dest, .. } | .Special { dest, .. } => match dest {
+            .Reg { index: register } => s.clear(register.to_u64(), 1)
+            .Ur { index: register } => s.uniform[register.to_u64()].reset()
+        }
+        .AttrStore { .. } | .Nop | .Branch { .. } | .Exit { .. } | .Kill { .. } | .Barrier => {}
+        _ => s.forget()
+    }
+}
+
+priv fn OriginState.step_native(mut s: OriginState, index: u64, w: Word) {
+    let op = w.opcode()
+    let dst = w.bits(16, 8).to_u64()
+    match op {
+        0x211 | 0x811 | 0xc11 | 0xa11 | 0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24
+        | 0x227 | 0x827 | 0xa27 | 0x625 | 0x212 | 0x812 | 0xa12 | 0xc12 | 0x3a1 => s.reset_carry(false, w.bits(81, 3))
+        0x291 | 0x891 | 0x2a4 | 0x4a4 | 0x8a4 | 0x292 | 0x892 => s.reset_carry(true, w.bits(81, 3))
+        _ => {}
+    }
+    let shifts_add = op == 0x811 && w.bits(80, 1) == 0 && w.bits(72, 3) == 0
+    let shifts = op == 0x819 && w.bits(76, 1) == 0 && w.bits(80, 1) == 0 && w.word(1) < 32
+    if shifts_add || shifts {
+        let from = s.indices[w.bits(24, 8).to_u64()]
+        s.indices[dst] = if shifts_add { from.shifted(w.bits(75, 5), w.word(1)) } else { from.shifted(w.word(1), 0) }
+        s.regs[dst].reset()
+        return
+    }
+    let kind = w.bits(73, 3)
+    match op {
+        0xb82 => {
+            if kind != 5 || w.bits(78, 2) != 0 || w.bits(54, 5).to_u64() >= CBUF_COUNT {
+                s.clear(dst, if kind == 5 { 2 } else { 1 })
+                return
+            }
+            let from = w.bits(24, 8).to_u64()
+            let candidates = if from == 255 { Indices.one(EXACT_STRIDE, 0) } else { s.indices[from] }
+            let raw = w.bits(38, 16)
+            let displacement = if raw >= 0x8000 { raw | 0xffff_0000 } else { raw }
+            for part in 0..2 {
+                let register = dst + part
+                if register < 255 {
+                    s.indices[register] = Indices.one(1, 0)
+                    let value = Origins.empty()
+                    for i in 0..candidates.len.to_u64() {
+                        let candidate = candidates.values[i]
+                        if candidate.stride < 8 {
+                            value.unknown = true
+                        } else {
+                            let _ = value.insert(Origin {
+                                bank: w.bits(54, 5).to_u8()
+                                stride: candidate.stride
+                                byte: candidate.byte.wrapping_add(displacement) % candidate.stride
+                                producer: index * 4
+                                part: part.to_u8()
+                                unmodified: true
+                            })
+                        }
+                    }
+                    s.regs[register] = value
+                }
+            }
+        }
+        0x381 | 0x981 | 0x983 | 0x984 => s.clear(dst, if kind < 4 { 1 } else { 1u64 << (kind - 4).to_u64() })
+        0x3a8 | 0x3a9 | 0x9a8 => s.clear(dst, if kind == 2 || kind == 5 { 2 } else { 1 })
+        0x83b => s.clear(dst, 1u64 << w.bits(72, 2).to_u64())
+        0x81c | 0x89c => {
+            s.reset_carry(op == 0x89c, w.bits(81, 3))
+            s.reset_carry(op == 0x89c, w.bits(84, 3))
+        }
+        0x3c4 | 0x291 | 0x891 | 0x292 | 0x892 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4 =>
+            s.uniform[w.bits(16, 6).to_u64()].reset()
+        0x886 => {
+            s.uniform[w.bits(16, 6).to_u64()].reset()
+            s.reset_carry(true, w.bits(81, 3))
+        }
+        0x806 | 0x589 | 0x989 | 0xf89 => {
+            s.clear(dst, 1)
+            s.reset_carry(false, w.bits(81, 3))
+        }
+        0x230 | 0x430 | 0x630 | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x232 | 0x832 | 0xa32
+        | 0x240 | 0x840 | 0x923 | 0x210 | 0x810 | 0xa10 | 0xc10 | 0x211 | 0x811 | 0xa11 | 0xc11
+        | 0x212 | 0x812 | 0xa12 | 0xc12 | 0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24
+        | 0x227 | 0x827 | 0xa27 | 0x209 | 0x809 | 0xa09 | 0xc09 | 0x219 | 0x419 | 0x819 | 0xa19
+        | 0xc19 => s.clear(dst, 1)
+        0x225 | 0x625 | 0x825 | 0x23c => s.clear(dst, 2)
+        0x234 | 0x434 | 0x634 => {
+            s.reset_carry(false, w.bits(81, 3))
+            s.reset_carry(false, w.bits(84, 3))
+        }
+        0xab9 | 0xabb | 0x98e | 0x3a1 | 0x927 | 0x290 | 0x890 | 0x2a5 | 0x8a5 | 0x3c2 | 0x386
+        | 0x986 | 0x387 | 0x388 | 0x987 | 0x988 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af => {}
+        _ => s.forget()
+    }
+}
+
+/// Predicates the word may write, as (ordinary, uniform) bit masks.
+priv fn written_predicates(w: Word, inst: Inst) -> (u32, u32) {
+    match inst {
+        .SetPred { dest, second, uniform, .. } => {
+            let mask = predicate_bit(dest.to_u32()) | predicate_bit(second.to_u32())
+            return if uniform { (0, mask) } else { (mask, 0) }
+        }
+        .R2p { mask, .. } => return (mask & 0x7f, 0)
+        .Match { pred, .. } => return (predicate_bit(pred.to_u32()), 0)
+        .Plop { .. } | .Shuffle { .. } | .Vote { .. } | .Native { .. } => {}
+        _ => return (0, 0)
+    }
+    let one = predicate_bit(w.bits(81, 3))
+    let both = one | predicate_bit(w.bits(84, 3))
+    match w.opcode() {
+        0x212 | 0x812 | 0xa12 | 0xc12 | 0x211 | 0x811 | 0xa11 | 0xc11 | 0x224 | 0x424 | 0x624
+        | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x225 | 0x625 | 0x825 | 0x227 | 0x827 | 0xa27 | 0x806
+        | 0x589 | 0x989 | 0xf89 | 0x3a1 => (one, 0)
+        0x292 | 0x892 | 0x291 | 0x891 | 0x2a4 | 0x4a4 | 0x8a4 | 0x2a5 | 0x8a5 | 0x886 => (0, one)
+        0x81c | 0x210 | 0x810 | 0xa10 | 0xc10 | 0x234 | 0x434 | 0x634 => (both, 0)
+        0x89c | 0x290 | 0x890 => (0, both)
+        0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 | 0x299 | 0x499 | 0x899 | 0xb82 | 0xab9 | 0xabb
+        | 0x381 | 0x981 | 0x386 | 0x986 | 0xfae | 0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c
+        | 0x38d | 0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988 | 0x83b | 0x923 | 0x927 | 0x324
+        | 0x924 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af | 0x209 | 0x809 | 0xa09 | 0xc09 | 0x230
+        | 0x430 | 0x630 | 0x231 | 0x431 | 0x631 | 0x831 | 0xa31 | 0x232 | 0x832 | 0xa32 | 0x23c
+        | 0x240 | 0x840 | 0x3c2 | 0x3c4 | 0x23a | 0xb60 | 0xf60 | 0x361 | 0xb63 | 0xf63 | 0xb69
+        | 0xf69 | 0x36a | 0xb6c | 0xf6c | 0xb66 | 0xf66 | 0x367 | 0xb6f | 0x370 | 0xb97 | 0xb9b
+        | 0x593 | 0x59f => (0, 0)
+        _ => (0x7f, 0x7f)
+    }
+}
+
+priv fn predicate_bit(pred: u32) -> u32 {
+    if pred < 7 { 1u32 << pred } else { 0 }
+}
+
+// --- Source control flow ---
+
+priv struct OriginGraph {
+    starts: Vec<u64>
+    block_at: Vec<u64>
+    returns: Map<u64, Vec<u64>>
+}
+
+priv fn OriginGraph.new(insts: [Inst], plan: BlockPlan, calls: Option<Map<u64, CallInfo>>) -> OriginGraph {
+    let leads = Vec.filled<bool>(insts.len() + 1, false)
+    leads[0] = true
+    leads[insts.len()] = true
+    if plan.constant_targets is .Some(targets) {
+        for t in targets.targets {
+            leads[t] = true
+        }
+    }
+    for i in 0..insts.len() {
+        if plan.instruction_dispatch {
+            leads[i] = true
+        }
+        match insts[i] {
+            .Branch { target, .. } => {
+                leads[target] = true
+                leads[i + 1] = true
+            }
+            .Indirect { .. } | .Exit { .. } | .Kill { .. } => leads[i + 1] = true
+            _ => {}
+        }
+    }
+    let starts: Vec<u64> = []
+    let block_at = Vec.with_capacity<u64>(insts.len())
+    for i in 0..=insts.len() {
+        if leads[i] {
+            starts.push(i)
+        }
+        if i < insts.len() {
+            block_at.push(starts.len() - 1)
+        }
+    }
+    // A shared callee joins all callers at entry and may return to any proved
+    // continuation. This is an overapproximation, not inlining.
+    let returns: Map<u64, Vec<u64>> = Map.new()
+    if calls is .Some(map) {
+        let sites: Vec<u64> = []
+        for site in map.keys_view() {
+            sites.push(site)
+        }
+        sites.sort()
+        for site in sites {
+            if map.lookup(site) is .Some(call) {
+                let targets = returns.remove(call.returned) ?? []
+                targets.push(site + 1)
+                returns.insert(call.returned, targets)
+            }
+        }
+    }
+    OriginGraph { starts, block_at, returns }
+}
+
+priv fn OriginGraph.successors(g: OriginGraph, block: u64, inst: Inst, plan: BlockPlan) -> Vec<u64> {
+    let at = g.starts[block + 1] - 1
+    let out: Vec<u64> = []
+    if g.returns.lookup(at) is .Some(targets) {
+        for t in targets {
+            if t < g.block_at.len() {
+                out.push(g.block_at[t])
+            }
+        }
+        return out
+    }
+    if plan.constant_targets is .Some(constant) {
+        if constant.at(at) is .Some(targets) {
+            for t in targets {
+                out.push(g.block_at[t])
+            }
+            return out
+        }
+    }
+    let falls = match inst {
+        .Branch { target, guard } => {
+            out.push(g.block_at[target])
+            !guard.is_always()
+        }
+        .Exit { guard, condition } => !condition.is_always() || !guard.is_always()
+        .Kill { guard } | .Indirect { guard, .. } => !guard.is_always()
+        _ => true
+    }
+    if falls && block + 2 < g.starts.len() {
+        out.push(block + 1)
+    }
+    out
+}
+
+priv fn run_block(
+    words: [Word],
+    insts: [Inst],
+    mut state: OriginState,
+    first: u64,
+    end: u64,
+    driver: DriverLayout,
+    record: bool,
+    mut targets: Vec<SsboTarget>
+) {
+    let index = first
+    while index < end {
+        let (_, guard) = insts[index].split_guard()
+        let guarded = !guard.is_always()
+        let before: Vec<OriginState> = if guarded { [state.duplicate()] } else { [] }
+        loop {
+            if record {
+                state.record(index, words[index], driver, mut targets)
+            }
+            state.step(index, words[index], insts[index])
+            let (ordinary, uniform) = written_predicates(words[index], insts[index])
+            state.regs[255].reset()
+            state.indices[255] = Indices.one(EXACT_STRIDE, 0)
+            state.uniform[63].reset()
+            index += 1
+            let written = if guard.uniform { uniform } else { ordinary }
+            if !guarded || index == end || (written & (1u32 << guard.slot.to_u32())) != 0 {
+                break
+            }
+            let (_, next) = insts[index].split_guard()
+            if !next.same(guard) {
+                break
+            }
+        }
+        if guarded {
+            // One unchanged guard selects the whole producer/consumer region.
+            let _ = state.merge(before[0])
+        }
+    }
+}
+
+priv fn accesses_global(words: [Word], insts: [Inst]) -> bool {
+    for i in 0..words.len() {
+        match words[i].opcode() {
+            0x381 | 0x386 | 0x981 | 0x986 | 0x3a8 | 0x3a9 | 0x9a8 | 0x98e | 0xfae => return true
+            _ => {}
+        }
+        if insts[i] is .Mem { .. } || insts[i] is .Atom { .. } {
+            return true
+        }
+    }
+    false
+}
+
+/// NVN SSBO slots and the global accesses proved to use them.
+pub fn analyze_ssbo_roots(
+    words: [Word],
+    insts: [Inst],
+    plan: BlockPlan,
+    calls: Option<Map<u64, CallInfo>>,
+    driver: DriverLayout
+) -> (Vec<u8>, Vec<SsboDirectTarget>) {
+    if insts.is_empty() || !accesses_global(words, insts) {
+        return ([], [])
+    }
+    let graph = OriginGraph.new(insts, plan, calls)
+    let count = graph.starts.len() - 1
+    let unused: Vec<SsboTarget> = []
+    // One zero-or-one slot per block, merged in place.
+    let incoming = Vec.with_capacity<Vec<OriginState>>(count)
+    let queued = Vec.filled<bool>(count, false)
+    let pending: Vec<u64> = []
+    let head: u64 = 0
+    for block in 0..count {
+        // An unmodelled indirect target may enter any instruction with unknown
+        // producers, including a block also reached by an ordinary known edge.
+        if plan.instruction_dispatch {
+            incoming.push([OriginState.new()])
+            pending.push(block)
+            queued[block] = true
+        } else {
+            incoming.push([])
+        }
+    }
+    for seed in 0..count {
+        if incoming[seed].is_empty() {
+            incoming[seed].push(OriginState.new())
+            pending.push(seed)
+            queued[seed] = true
+        }
+        while head < pending.len() {
+            let block = pending[head]
+            head += 1
+            queued[block] = false
+            let state = incoming[block][0].duplicate()
+            let end = graph.starts[block + 1]
+            run_block(words, insts, mut state, graph.starts[block], end, driver, false, mut unused)
+            for next in graph.successors(block, insts[end - 1], plan) {
+                let changed = if incoming[next].is_empty() {
+                    incoming[next].push(state.duplicate())
+                    true
+                } else {
+                    incoming[next][0].merge(state)
+                }
+                if changed && !queued[next] {
+                    pending.push(next)
+                    queued[next] = true
+                }
+            }
+        }
+    }
+    let found: Vec<SsboTarget> = []
+    for block in 0..count {
+        let state = incoming[block][0].duplicate()
+        run_block(words, insts, mut state, graph.starts[block], graph.starts[block + 1], driver, true, mut found)
+    }
+    // Blocks and their instructions are visited in order, so `found` is sorted.
+    let used = [false; 16]
+    for target in found {
+        used[target.slot.to_u64()] = true
+    }
+    let slots: Vec<u8> = []
+    let hint_of = [0u8; 16]
+    for slot in 0..16 {
+        if used[slot] {
+            hint_of[slot] = slots.len().to_u8()
+            slots.push(slot.to_u8())
+        }
+    }
+    let direct = Vec.with_capacity<SsboDirectTarget>(found.len())
+    for target in found {
+        direct.push(SsboDirectTarget {
+            instruction: target.instruction
+            hint_index: hint_of[target.slot.to_u64()]
+            direct_ur_base: target.direct_ur_base
+        })
+    }
+    (slots, direct)
+}

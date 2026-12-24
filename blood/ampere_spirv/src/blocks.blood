@@ -124,7 +124,7 @@ pub fn EdgeRanges.new(points: [(u64, u64)]) -> EdgeRanges {
     EdgeRanges { keys, tree }
 }
 
-priv fn lower_bound_u64(xs: [u64], target: u64) -> u64 {
+fn lower_bound_u64(xs: [u64], target: u64) -> u64 {
     let lo: u64 = 0
     let hi: u64 = xs.len()
     while lo < hi {
@@ -180,7 +180,7 @@ pub fn CfgEdges.new(edges: [(u64, u64)]) -> CfgEdges {
 
 // --- Conservative register preservation for proofs ---
 
-priv fn popcount_u32(v: u32) -> u32 {
+fn popcount_u32(v: u32) -> u32 {
     let x = v
     let c: u32 = 0
     while x != 0 {
@@ -564,6 +564,7 @@ const MAX_CONSTANT_SUCCESSORS: u64 = 16384
 pub struct ConstantTargets {
     pub sites: Vec<u64>
     pub targets: Vec<u64>
+    pub qualified: Option<QualifiedTargets>
 }
 
 pub fn ConstantTargets.at(ct: ConstantTargets, site: u64) -> Option<Vec<u64>> {
@@ -578,7 +579,7 @@ pub fn ConstantTargets.at(ct: ConstantTargets, site: u64) -> Option<Vec<u64>> {
     .None
 }
 
-priv fn source_c1_load(w: Word, reg: u8) -> bool {
+fn source_c1_load(w: Word, reg: u8) -> bool {
     w.opcode() == 0xb82
         && w.predicate() == 7
         && w.bits(16, 8) == reg.to_u32()
@@ -587,7 +588,7 @@ priv fn source_c1_load(w: Word, reg: u8) -> bool {
         && w.bits(78, 2) == 0
 }
 
-priv fn source_c1_uload(w: Word, reg: u8) -> bool {
+fn source_c1_uload(w: Word, reg: u8) -> bool {
     w.opcode() == 0xabb
         && w.predicate() == 7
         && w.bits(16, 6) == reg.to_u32()
@@ -681,7 +682,8 @@ pub fn prove_constant_targets(guest: Guest, code: [u8], insts: [Inst]) -> Option
     if sites.is_empty() || sites.len() * targets.len() > MAX_CONSTANT_SUCCESSORS {
         return .None
     }
-    .Some(ConstantTargets { sites, targets })
+    let qualified = QualifiedTargets.prove(guest, insts, code[lo..hi], sites.view_of(), entries.view_of())
+    .Some(ConstantTargets { sites, targets, qualified })
 }
 
 // --- Basic block planning ---

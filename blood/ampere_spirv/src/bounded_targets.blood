@@ -1,0 +1,373 @@
+namespace ampere_spirv
+
+// A bounded source-table domain for indirect branches, conditional on the
+// immutable C1 descriptor. Mirrors Rust `blocks/constant_targets/bounded.rs`.
+
+@derive(Eq)
+pub struct QualifiedSite {
+    pub at: u64
+    /// Sorted unique targets.
+    pub targets: Vec<u64>
+}
+
+@derive(Eq)
+pub struct QualifiedTargets {
+    /// Sorted by branch site.
+    pub sites: Vec<QualifiedSite>
+    /// C1 extent the proof reads.
+    pub bytes: u32
+    /// Sorted unique byte offsets of the table loads.
+    pub loads: Vec<u32>
+}
+
+@derive(Copy)
+priv struct TableDomain {
+    first: u32
+    last: u32
+    stride: u32
+    definition: u64
+}
+
+pub fn QualifiedTargets.at(q: QualifiedTargets, site: u64) -> Option<Vec<u64>> {
+    for s in q.sites {
+        if s.at == site {
+            return .Some(s.targets.clone())
+        }
+    }
+    .None
+}
+
+/// True when a sorted entry lies in `first..=last`.
+priv fn entry_between(entries: [u64], first: u64, last: u64) -> bool {
+    let at = lower_bound_u64(entries, first)
+    at < entries.len() && entries[at] <= last
+}
+
+priv fn table_word(constants: [u8], at: u64) -> u32 {
+    constants[at].to_u32()
+        | (constants[at + 1].to_u32() << 8)
+        | (constants[at + 2].to_u32() << 16)
+        | (constants[at + 3].to_u32() << 24)
+}
+
+pub fn QualifiedTargets.prove(
+    guest: Guest,
+    insts: [Inst],
+    constants: [u8],
+    sites: [u64],
+    entries: [u64]
+) -> Option<QualifiedTargets> {
+    let proved: Vec<QualifiedSite> = Vec.with_capacity(sites.len())
+    let loads: Vec<u32> = Vec.with_capacity(sites.len())
+    let bytes: u32 = 0
+    let successors: u64 = 0
+    for at in sites {
+        let .Indirect { reg, uniform, .. } = insts[at] else {
+            return .None
+        }
+        let load_at: Option<u64> = loop (cur: u64 = at) {
+            if cur == 0 {
+                break .None
+            }
+            let before = cur - 1
+            let word = guest.words[before]
+            let stops = if uniform {
+                source_c1_uload(word, reg) || !preserves_ur(insts[before], reg)
+            } else {
+                source_c1_load(word, reg) || !preserves_gpr(insts[before], reg)
+            }
+            if stops {
+                break .Some(before)
+            }
+            continue(before)
+        }
+        let .Some(load) = load_at else {
+            return .None
+        }
+        let word = guest.words[load]
+        let found = if uniform {
+            if !source_c1_uload(word, reg) {
+                return .None
+            }
+            uniform_domain(guest, insts, load, word.bits(24, 6).to_u8(), 0)
+        } else {
+            if !source_c1_load(word, reg) {
+                return .None
+            }
+            register_domain(guest, insts, load, word.bits(24, 8).to_u8(), 0)
+        }
+        let .Some(domain) = found else {
+            return .None
+        }
+        // No direct or source-table entry may bypass the definition. The
+        // unqualified certificate includes the failing load's zero path.
+        if entry_between(entries, domain.definition + 1, at) {
+            return .None
+        }
+        let raw = word.bits(38, 16).to_i64()
+        let offset = if raw >= 0x8000 { raw - 0x1_0000 } else { raw }
+        let first = domain.first.to_i64() + offset
+        let last = domain.last.to_i64() + offset
+        if first < 0 || last < 0 || last + 4 > std.u32.MAX.to_i64() || last + 4 > constants.len().to_i64() {
+            return .None
+        }
+        if first % 4 != 0 || (first != last && domain.stride % 4 != 0) {
+            return .None
+        }
+        let stride = domain.stride.to_u64()
+        let count = (last - first).to_u64() / stride + 1
+        successors += count
+        if successors > MAX_CONSTANT_SUCCESSORS {
+            return .None
+        }
+        let targets: Vec<u64> = []
+        for index in 0..count {
+            let target = (table_word(constants, first.to_u64() + index * stride) >> 4).to_u64()
+            if target >= insts.len() {
+                return .None
+            }
+            targets.push(target)
+        }
+        sort_unique_u64(mut targets)
+        let end = (last + 4).to_u32()
+        if end > bytes {
+            bytes = end
+        }
+        loads.push((load * 16).to_u32())
+        proved.push(QualifiedSite { at, targets })
+    }
+    if proved.is_empty() {
+        return .None
+    }
+    loads.sort()
+    let unique: Vec<u32> = Vec.with_capacity(loads.len())
+    for load in loads {
+        if unique.is_empty() || unique[unique.len() - 1] != load {
+            unique.push(load)
+        }
+    }
+    .Some(QualifiedTargets { sites: proved, bytes, loads: unique })
+}
+
+priv fn sort_unique_u64(mut values: Vec<u64>) {
+    values.sort()
+    let kept: u64 = 0
+    for i in 0..values.len() {
+        if kept == 0 || values[kept - 1] != values[i] {
+            values[kept] = values[i]
+            kept += 1
+        }
+    }
+    values.truncate(kept)
+}
+
+priv fn register_immediate(operand: Operand) -> Option<u32> {
+    if operand.abs || operand.neg {
+        return .None
+    }
+    match operand.val {
+        .Imm { bits } => .Some(bits)
+        .Reg { index } => if index == 255 { .Some(0) } else { .None }
+        _ => .None
+    }
+}
+
+priv fn uniform_immediate(operand: Operand) -> Option<u32> {
+    if operand.abs || operand.neg {
+        return .None
+    }
+    match operand.val {
+        .Imm { bits } => .Some(bits)
+        .Ur { index } => if index == 63 { .Some(0) } else { .None }
+        _ => .None
+    }
+}
+
+priv fn uniform_reg(operand: Operand) -> Option<u8> {
+    if operand.abs || operand.neg {
+        return .None
+    }
+    match operand.val {
+        .Ur { index } => if index < 63 { .Some(index) } else { .None }
+        _ => .None
+    }
+}
+
+/// Reject wrap instead of narrowing the domain.
+priv fn TableDomain.shifted(d: TableDomain, shift: u32) -> Option<TableDomain> {
+    if d.last > (std.u32.MAX >> shift) || d.stride > (std.u32.MAX >> shift) {
+        return .None
+    }
+    .Some(TableDomain {
+        first: d.first << shift
+        last: d.last << shift
+        stride: d.stride << shift
+        definition: d.definition
+    })
+}
+
+priv fn register_domain(guest: Guest, insts: [Inst], at: u64, register: u8, depth: u64) -> Option<TableDomain> {
+    if register == 255 {
+        return .Some(TableDomain { first: 0, last: 0, stride: 1, definition: at })
+    }
+    if depth == 16 {
+        return .None
+    }
+    let cur = at
+    while cur > 0 {
+        cur -= 1
+        let word = guest.words[cur]
+        match insts[cur] {
+            .Alu { dest: .Reg { index }, op: .IMnmx { signed, select }, a, b, guard, .. } => {
+                if index == register && !signed && guard.is_always() && select.is_always() {
+                    // An unsigned minimum is bounded even when the other operand
+                    // is arbitrary. Preserve its actual arithmetic and predicate.
+                    let left = register_immediate(a)
+                    let right = register_immediate(b)
+                    let limit = if left is .Some(l) {
+                        if right is .Some(r) { std.num.min(l, r) } else { l }
+                    } else if right is .Some(r) {
+                        r
+                    } else {
+                        return .None
+                    }
+                    return .Some(TableDomain { first: 0, last: limit, stride: 1, definition: cur })
+                }
+            }
+            .Native { guard, .. } => {
+                // SHF.L.U32 with a zero high word, immediate shift and low
+                // result is a left shift.
+                if word.opcode() == 0x819
+                    && guard.is_always()
+                    && word.bits(16, 8) == register.to_u32()
+                    && word.word(2) == 0x0000_06ff
+                    && word.word(1) < 32
+                {
+                    let .Some(value) = register_domain(guest, insts, cur, word.bits(24, 8).to_u8(), depth + 1) else {
+                        return .None
+                    }
+                    return value.shifted(word.word(1))
+                }
+            }
+            _ => {}
+        }
+        if !preserves_gpr(insts[cur], register) {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn uniform_domain(guest: Guest, insts: [Inst], at: u64, register: u8, depth: u64) -> Option<TableDomain> {
+    if register == 63 {
+        return .Some(TableDomain { first: 0, last: 0, stride: 1, definition: at })
+    }
+    if depth == 16 {
+        return .None
+    }
+    let cur = at
+    while cur > 0 {
+        cur -= 1
+        let word = guest.words[cur]
+        match insts[cur] {
+            .Native { guard, .. } => {
+                if word.opcode() == 0x899
+                    && guard.is_always()
+                    && word.bits(16, 6) == register.to_u32()
+                    && (word.word(2) & ~0x0800_0000u32) == 0x0000_063f
+                    && word.word(1) < 32
+                {
+                    let .Some(value) = uniform_domain(guest, insts, cur, word.bits(24, 6).to_u8(), depth + 1) else {
+                        return .None
+                    }
+                    return value.shifted(word.word(1))
+                }
+            }
+            .Sel { dest: .Ur { index }, floating, cond, a, b, guard } => {
+                if index == register && !floating && guard.is_always() && cond.uniform && cond.slot < 7 {
+                    // `UISETP.LT/LE/GT/GE.U32 UP, UR, limit` paired with
+                    // `USEL UR, UR, limit, UP` is an unsigned clamp to `[0..=limit]`.
+                    let (src, limit, take_src_when_true) = if uniform_reg(a) is .Some(s) && uniform_immediate(b) is .Some(l) {
+                        (s, l, !cond.negate)
+                    } else if uniform_immediate(a) is .Some(l) && uniform_reg(b) is .Some(s) {
+                        (s, l, cond.negate)
+                    } else {
+                        return .None
+                    }
+                    let .Some(definition) = find_unsigned_clamp(insts, cur, cond.slot, src, limit, take_src_when_true) else {
+                        return .None
+                    }
+                    return .Some(TableDomain { first: 0, last: limit, stride: 1, definition })
+                }
+            }
+            _ => {}
+        }
+        if !preserves_ur(insts[cur], register) {
+            return .None
+        }
+    }
+    .None
+}
+
+/// True when `inst` cannot write uniform predicate `pred`.
+pub fn preserves_upred(inst: Inst, pred: u8) -> bool {
+    match inst {
+        .SetPred { dest, second, uniform, .. } => !uniform || (dest != pred && second != pred)
+        .Plop { dest, .. } => dest != pred
+        .Vote { dest: .Ur { .. }, .. } => false
+        .Native { word, .. } => match word.opcode() {
+            0x89c => word.bits(81, 3) != pred.to_u32() && word.bits(84, 3) != pred.to_u32()
+            0x290 | 0x890 | 0x291 | 0x891 | 0x292 | 0x892 | 0x2a4 | 0x4a4 | 0x8a4 | 0x2a5
+            | 0x8a5 | 0x886 => word.bits(81, 3) != pred.to_u32()
+            0x299 | 0x499 | 0x899 | 0xab9 | 0xabb | 0x3c2 | 0x3c4 => true
+            // Rejects instructions with unknown effects.
+            _ => preserves_ur(inst, 63)
+        }
+        .Branch { .. } | .Exit { .. } | .Kill { .. } | .Indirect { .. } => false
+        _ => true
+    }
+}
+
+priv fn find_unsigned_clamp(
+    insts: [Inst],
+    before: u64,
+    pred: u8,
+    src: u8,
+    limit: u32,
+    take_src_when_true: bool
+) -> Option<u64> {
+    let above = limit.saturating_add(1)
+    let at = before
+    while at > 0 {
+        at -= 1
+        if insts[at] is .SetPred { dest, second, uniform, floating, cmp, a, b, signed, combine, input, ex, guard } {
+            if uniform && !floating && !signed && combine == 0 && ex.is_none()
+                && guard.is_always() && input.is_always()
+                && (dest == pred || second == pred)
+            {
+                let select_src = if dest == pred { take_src_when_true } else { !take_src_when_true }
+                // `src` is selected only when `src <= limit`, otherwise `limit`.
+                let bounded = if uniform_reg(a) == .Some(src) && uniform_immediate(b) is .Some(c) {
+                    match (select_src, cmp) {
+                        (true, .Lt) | (false, .Ge) => c <= above
+                        (true, .Le) | (false, .Gt) => c <= limit
+                        _ => false
+                    }
+                } else if uniform_reg(b) == .Some(src) && uniform_immediate(a) is .Some(c) {
+                    match (select_src, cmp) {
+                        (true, .Gt) | (false, .Le) => c <= above
+                        (true, .Ge) | (false, .Lt) => c <= limit
+                        _ => false
+                    }
+                } else {
+                    false
+                }
+                return if bounded { .Some(at) } else { .None }
+            }
+        }
+        if !preserves_upred(insts[at], pred) || !preserves_ur(insts[at], src) {
+            return .None
+        }
+    }
+    .None
+}

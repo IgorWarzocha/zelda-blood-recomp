@@ -100,13 +100,13 @@ pub fn Stage.nvn_index(s: Stage) -> u64 {
     }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum DriverKind {
     Compute
     Graphics { storage_byte: u32 }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct DriverLayout {
     pub kind: DriverKind
     pub roots: [u8; 8]
@@ -153,7 +153,7 @@ pub fn DriverLayout.handle_bank(d: DriverLayout) -> u8 {
     if d.kind is .Graphics { .. } { 2 } else { 0 }
 }
 
-@derive(Eq)
+@derive(Eq, Show)
 pub struct ProgramInfo {
     pub stage: Stage
     pub local_size: [u32; 3]
@@ -170,7 +170,7 @@ pub struct ProgramInfo {
     pub invocations: u32
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct ConstantBank {
     pub address: u64
     pub bytes: u32
@@ -181,7 +181,7 @@ pub fn ConstantBank.empty() -> ConstantBank {
     ConstantBank { address: 0, bytes: 0, flags: 0 }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct MemorySpan {
     pub guest: u64
     pub physical: u64
@@ -289,14 +289,14 @@ pub fn RootState.words(r: RootState) -> Vec<u32> {
     out
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Scalar {
     Float
     Sint
     Uint
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum ImageShape {
     D1
     D2
@@ -305,19 +305,19 @@ pub enum ImageShape {
     Buffer
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum ImageKind {
     Sampled
     Storage
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum ImageHandle {
     Constant { bank: u8, byte: u32 }
     Register { index: u8, uniform: bool }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct ImageUse {
     pub instruction: u32
     pub opcode: u32
@@ -361,7 +361,7 @@ pub fn ImageUse.accepts_binding(u: ImageUse, b: ImageBinding) -> bool {
     }
 }
 
-@derive(Eq)
+@derive(Eq, Show)
 pub struct ImageBinding {
     pub binding: u32
     pub count: u32
@@ -472,14 +472,14 @@ pub fn SamplerBinding.runtime_array(s: SamplerBinding, directory: bool) -> bool 
     true
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct ConstantUse {
     pub bank: u8
     pub minimum_bytes: u32
     pub indexed: bool
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct Io {
     pub location: u32
     pub component: u8
@@ -488,7 +488,7 @@ pub struct Io {
     pub per_primitive: bool
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum ControlFlow {
     Structured
     BlockDispatch
@@ -517,7 +517,7 @@ pub fn FmaFeatures.bits(a: FmaFeatures) -> u32 {
     (if a.float16 { 1 } else { 0 }) | (if a.float32 { 2 } else { 0 })
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct RequiredFeatures {
     pub cooperative_matrix: bool
     pub vulkan_memory_model: bool
@@ -550,27 +550,27 @@ pub fn RequiredFeatures.none() -> RequiredFeatures {
     }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct SsboDirectTarget {
     pub instruction: u32
     pub hint_index: u8
     pub direct_ur_base: bool
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct U32Range {
     pub start: u32
     pub end: u32
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum MeshOutput {
     Points
     Lines
     Triangles
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum GeometryInput {
     Points
     Lines
@@ -589,21 +589,21 @@ pub fn GeometryInput.vertices(g: GeometryInput) -> u32 {
     }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum TessDomain {
     Triangles
     Quads
     Isolines
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum TessSpacing {
     Equal
     FractionalEven
     FractionalOdd
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct TessEval {
     pub domain: TessDomain
     pub spacing: TessSpacing
@@ -687,7 +687,7 @@ pub struct Interface {
     pub required_features: RequiredFeatures
 }
 
-@derive(Eq)
+@derive(Eq, Show)
 pub struct Analysis {
     pub program: ProgramInfo
     pub constants: Vec<ConstantUse>
