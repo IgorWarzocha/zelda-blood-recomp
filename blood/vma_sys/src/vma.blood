@@ -1,0 +1,53 @@
+namespace vma_sys
+
+// AMD's Vulkan Memory Allocator.
+
+/// Where memory should come from.
+@repr(C) @derive(Copy)
+pub struct Placement {
+    pub flags: u32
+    pub required: u32
+    pub preferred: u32
+    /// Memory types allowed, or zero for any.
+    pub type_bits: u32
+}
+
+/// One piece of device memory.
+@repr(C) @derive(Copy)
+pub struct Memory {
+    pub allocation: u64
+    pub memory: u64
+    pub offset: u64
+    pub size: u64
+    /// Address in this process, or zero when it is not mapped.
+    pub mapped: u64
+    pub kind: u32
+    pub flags: u32
+}
+
+pub fn Memory.empty() -> Memory {
+    Memory { allocation: 0, memory: 0, offset: 0, size: 0, mapped: 0, kind: 0, flags: 0 }
+}
+
+pub const EXT_MEMORY_BUDGET: u32 = 0x8
+pub const BUFFER_DEVICE_ADDRESS: u32 = 0x20
+pub const KHR_MAINTENANCE5: u32 = 0x100
+
+pub const DEDICATED: u32 = 0x1
+pub const MAPPED: u32 = 0x4
+pub const WITHIN_BUDGET: u32 = 0x100
+pub const SEQUENTIAL_WRITE: u32 = 0x400
+pub const RANDOM_ACCESS: u32 = 0x800
+
+/// Safe to call from several threads at once; the library has its own lock.
+pub extern service Vma {
+    fn create(instance: u64, physical: u64, device: u64, api_version: u32, flags: u32, mut allocator: u64) -> i32 = "zvma_create"
+    fn destroy(allocator: u64) = "zvma_destroy"
+    fn allocate_buffer(allocator: u64, buffer: u64, placement: Placement, mut out: Memory) -> i32 = "zvma_allocate_buffer"
+    fn allocate_image(allocator: u64, image: u64, placement: Placement, mut out: Memory) -> i32 = "zvma_allocate_image"
+    fn create_buffer(allocator: u64, info: u64, placement: Placement, alignment: u64, mut buffer: u64, mut out: Memory) -> i32 = "zvma_create_buffer"
+    fn bind_buffer(allocator: u64, allocation: u64, buffer: u64) -> i32 = "zvma_bind_buffer"
+    fn bind_image(allocator: u64, allocation: u64, image: u64) -> i32 = "zvma_bind_image"
+    fn free(allocator: u64, allocation: u64) = "zvma_free"
+    fn budget(allocator: u64, mut usage: u64, mut budget: u64) = "zvma_budget"
+}

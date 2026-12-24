@@ -1,0 +1,12 @@
+Package {
+    name: "vma_sys"
+    ffi: Ffi {
+        symbols: ["zvma_*"]
+        linux: Link {
+            c_sources: ["csrc/vma.cpp"]
+            include_dirs: ["csrc"]
+            c_flags: ["-O2", "-DNDEBUG", "-w"]
+            libs: ["vulkan", "stdc++"]
+        }
+    }
+}

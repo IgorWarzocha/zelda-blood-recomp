@@ -1,0 +1,170 @@
+namespace gpu
+
+// Ordered completion points on a queue.
+//
+// A submission being accepted says nothing about the GPU having run it. Only
+// the counter reaching a value does.
+
+priv const WAIT_NS: u64 = 5_000_000_000
+
+pub struct Timeline {
+    pub semaphore: u64
+    /// The last value promised to a submission.
+    pub signaled: u64
+}
+
+/// Command buffers that complete together at `value`.
+pub struct Batch {
+    pub commands: Vec<u64>
+    pub value: u64
+}
+
+/// Something to wait for before the first batch starts.
+@derive(Copy)
+pub struct Wait {
+    pub semaphore: u64
+    /// Zero for a semaphore without a counter.
+    pub value: u64
+}
+
+pub fn Timeline.new(
+    device: Device
+) -> Timeline needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    let kind = vulkan_sys.VkSemaphoreTypeCreateInfo.empty()
+    kind.semaphore_type = vulkan_sys.VK_SEMAPHORE_TYPE_TIMELINE
+    let info = vulkan_sys.VkSemaphoreCreateInfo.empty()
+    info.p_next = kind.put(mut a)
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_semaphore(device.raw, info.put(mut a), 0, out), "vkCreateSemaphore")?
+    Timeline { semaphore: a.read_u64(out), signaled: 0 }
+}
+
+/// The value for the next batch.
+pub fn Timeline.next(mut t: Timeline) -> u64 {
+    t.signaled += 1
+    t.signaled
+}
+
+/// Hand batches to the queue in one submission. Each signals its own value, so
+/// an early one completes without waiting for those after it.
+pub fn Timeline.submit(
+    t: Timeline,
+    mut a: vulkan_sys.CallArena,
+    queue: u64,
+    batches: [Batch],
+    waits: [Wait],
+    ready: Option<u64>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    a.clear()
+    let all = vulkan_sys.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+    let wait_infos: Vec<vulkan_sys.VkSemaphoreSubmitInfo> = []
+    for w in waits {
+        let info = vulkan_sys.VkSemaphoreSubmitInfo.empty()
+        info.semaphore = w.semaphore
+        info.value = w.value
+        info.stage_mask = all
+        wait_infos.push(info)
+    }
+    let infos: Vec<vulkan_sys.VkSubmitInfo2> = []
+    for i in 0..batches.len() {
+        let commands: Vec<vulkan_sys.VkCommandBufferSubmitInfo> = []
+        for c in batches[i].commands {
+            let info = vulkan_sys.VkCommandBufferSubmitInfo.empty()
+            info.command_buffer = c
+            commands.push(info)
+        }
+        let done = vulkan_sys.VkSemaphoreSubmitInfo.empty()
+        done.semaphore = t.semaphore
+        done.value = batches[i].value
+        done.stage_mask = all
+        let signals: Vec<vulkan_sys.VkSemaphoreSubmitInfo> = [done]
+        if i + 1 == batches.len() {
+            if ready is .Some(semaphore) {
+                let shown = vulkan_sys.VkSemaphoreSubmitInfo.empty()
+                shown.semaphore = semaphore
+                shown.stage_mask = all
+                signals.push(shown)
+            }
+        }
+        let info = vulkan_sys.VkSubmitInfo2.empty()
+        // A wait covers every later batch of the same submission too.
+        if i == 0 {
+            info.wait_semaphore_info_count = wait_infos.len().to_u32()
+            info.p_wait_semaphore_infos = vulkan_sys.VkSemaphoreSubmitInfo.put_all(wait_infos, mut a)
+        }
+        info.command_buffer_info_count = commands.len().to_u32()
+        info.p_command_buffer_infos = vulkan_sys.VkCommandBufferSubmitInfo.put_all(commands, mut a)
+        info.signal_semaphore_info_count = signals.len().to_u32()
+        info.p_signal_semaphore_infos = vulkan_sys.VkSemaphoreSubmitInfo.put_all(signals, mut a)
+        infos.push(info)
+    }
+    let at = vulkan_sys.VkSubmitInfo2.put_all(infos, mut a)
+    let result = vulkan_sys.VulkanRaw.queue_submit2(queue, infos.len().to_u32(), at, 0)
+    if result == vulkan_sys.VK_SUCCESS {
+        return
+    }
+    std.sys.Stdio.eprintln("vk: vkQueueSubmit2 failed: $result")
+    if result == vulkan_sys.VK_ERROR_DEVICE_LOST {
+        fail .DeviceLost
+    }
+    fail .Submit
+}
+
+/// How far the GPU has got.
+pub fn Timeline.completed(
+    t: Timeline,
+    mut a: vulkan_sys.CallArena,
+    device: Device
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    a.clear()
+    let out = a.put_u64(0)
+    waited(vulkan_sys.VulkanRaw.get_semaphore_counter_value(device.raw, t.semaphore, out))?
+    a.read_u64(out)
+}
+
+priv fn waited(result: i32) fails { Error } {
+    if result == vulkan_sys.VK_ERROR_DEVICE_LOST {
+        fail .DeviceLost
+    }
+    if result != vulkan_sys.VK_SUCCESS {
+        fail .Fence
+    }
+}
+
+/// False when `ns` passed first.
+pub fn Timeline.wait_for(
+    t: Timeline,
+    mut a: vulkan_sys.CallArena,
+    device: Device,
+    value: u64,
+    ns: u64
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    a.clear()
+    let info = vulkan_sys.VkSemaphoreWaitInfo.empty()
+    info.semaphore_count = 1
+    info.p_semaphores = a.put_u64(t.semaphore)
+    info.p_values = a.put_u64(value)
+    let result = vulkan_sys.VulkanRaw.wait_semaphores(device.raw, info.put(mut a), ns)
+    if result == vulkan_sys.VK_TIMEOUT {
+        return false
+    }
+    waited(result)?
+    true
+}
+
+/// Give up after five seconds, which only a hung GPU takes.
+pub fn Timeline.wait(
+    t: Timeline,
+    mut a: vulkan_sys.CallArena,
+    device: Device,
+    value: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    if !t.wait_for(mut a, device, value, WAIT_NS)? {
+        fail .Fence
+    }
+}
+
+pub fn Timeline.destroy(move t: Timeline, device: Device) needs { vulkan_sys.VulkanRaw } {
+    vulkan_sys.VulkanRaw.destroy_semaphore(device.raw, t.semaphore, 0)
+}

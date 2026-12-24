@@ -1,0 +1,93 @@
+namespace gpu
+
+// Buffers, with their memory bound.
+
+/// Destroy with `Buffer.destroy` once the GPU is finished with it.
+pub struct Buffer {
+    pub raw: u64
+    pub size: u64
+    /// Where shaders see it, or zero without device-address usage.
+    pub address: u64
+    pub memory: Allocation
+}
+
+pub const DEVICE_LOCAL: u32 = vulkan_sys.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+pub const HOST_COHERENT: u32 = vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+
+pub fn Buffer.new(
+    device: Device,
+    allocator: Allocator,
+    size: u64,
+    usage: u32,
+    request: Request
+) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    let info = vulkan_sys.VkBufferCreateInfo.empty()
+    info.size = size
+    info.usage = usage
+    let (raw, memory) = allocator.create_buffer(info.put(mut a), request, 1)?
+    if request.map && memory.mapped == 0 {
+        vulkan_sys.VulkanRaw.destroy_buffer(device.raw, raw, 0)
+        allocator.free(move memory)
+        fail .Memory
+    }
+    let address = if usage & vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT != 0 {
+        let of = vulkan_sys.VkBufferDeviceAddressInfo.empty()
+        of.buffer = raw
+        vulkan_sys.VulkanRaw.get_buffer_device_address(device.raw, of.put(mut a))
+    } else { 0 }
+    Buffer { raw, size, address, memory }
+}
+
+/// Memory the processor fills in order for the GPU to copy from, kept out of
+/// the card's own memory when the machine has a type for that.
+pub fn Buffer.staging(
+    device: Device,
+    allocator: Allocator,
+    size: u64
+) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+    if allocator.system_types != 0 {
+        let system = Request { required: HOST_COHERENT, map: true, type_bits: allocator.system_types }
+        try {
+            return Buffer.new(device, allocator, size, usage, system)?
+        } catch {
+            // The buffer cannot live in any of those types.
+            Error.Unsupported => {}
+            e => fail e
+        }
+    }
+    Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, map: true })?
+}
+
+priv fn Buffer.host_address(b: Buffer, offset: u64, count: u64) -> u64 fails { Error } {
+    if b.memory.mapped == 0 || offset > b.size || count > b.size - offset {
+        fail .Memory
+    }
+    b.memory.mapped + offset
+}
+
+pub fn Buffer.write(b: Buffer, offset: u64, bytes: [u8]) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let at = b.host_address(offset, bytes.len())?
+    if bytes.len() > 0 {
+        vulkan_sys.VulkanMemory.store_u8(at, bytes, 1)
+    }
+}
+
+pub fn Buffer.read(b: Buffer, offset: u64, mut out: [u8]) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let at = b.host_address(offset, out.len())?
+    if out.len() > 0 {
+        vulkan_sys.VulkanMemory.load_u8(at, mut out, 1)
+    }
+}
+
+/// The GPU must be finished with it.
+pub fn Buffer.destroy(
+    move b: Buffer,
+    device: Device,
+    allocator: Allocator
+) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    let Buffer { raw, memory, .. } = b
+    vulkan_sys.VulkanRaw.destroy_buffer(device.raw, raw, 0)
+    allocator.free(move memory)
+}

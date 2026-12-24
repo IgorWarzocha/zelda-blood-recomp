@@ -1,0 +1,159 @@
+namespace gpu
+
+// Device memory from AMD's allocator. Host maps are always coherent.
+
+/// What a buffer or image needs from memory.
+@derive(Copy)
+pub struct Request {
+    pub required: u32
+    pub preferred: u32 = 0
+    /// Memory types allowed, or zero for any.
+    pub type_bits: u32 = 0
+    /// Give it an allocation of its own.
+    pub dedicated: bool = false
+    pub map: bool = false
+}
+
+/// The device's allocator. Destroy it after everything allocated from it and
+/// before the device.
+pub struct Allocator {
+    priv raw: u64
+    priv budget: bool
+    /// Coherent system memory types; zero when there is none.
+    pub system_types: u32
+}
+
+/// A piece of device memory, given back with `Allocator.free`.
+pub struct Allocation {
+    priv handle: u64
+    pub memory: u64
+    pub offset: u64
+    pub size: u64
+    pub mapped: u64
+    pub kind: u32
+    pub flags: u32
+}
+
+fn allocation_error(result: i32) -> Error {
+    if result == vulkan_sys.VK_ERROR_FEATURE_NOT_PRESENT {
+        return .Unsupported
+    }
+    if result == vulkan_sys.VK_ERROR_DEVICE_LOST {
+        return .DeviceLost
+    }
+    .Memory
+}
+
+priv fn system_types(m: vulkan_sys.VkPhysicalDeviceMemoryProperties) -> u32 {
+    let coherent = vulkan_sys.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vulkan_sys.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    let excluded = vulkan_sys.VK_MEMORY_PROPERTY_PROTECTED_BIT | vulkan_sys.VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD
+    let bits: u32 = 0
+    for i in 0..m.memory_type_count {
+        let kind = m.memory_types[i.to_u64()]
+        let heap = m.memory_heaps[kind.heap_index.to_u64()]
+        if kind.property_flags & coherent == coherent && kind.property_flags & excluded == 0
+            && heap.flags & vulkan_sys.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT == 0 {
+            bits |= 1u32 << i
+        }
+    }
+    bits
+}
+
+pub fn Allocator.new(instance: u64, adapter: Adapter, device: Device) -> Allocator needs { vma_sys.Vma } fails { Error } {
+    let flags: u32 = 0
+    if device.caps.memory_budget {
+        flags |= vma_sys.EXT_MEMORY_BUDGET
+    }
+    if device.caps.device_address {
+        flags |= vma_sys.BUFFER_DEVICE_ADDRESS
+    }
+    if device.caps.maintenance5 {
+        flags |= vma_sys.KHR_MAINTENANCE5
+    }
+    let raw: u64 = 0
+    if vma_sys.Vma.create(instance, adapter.physical, device.raw, API_VERSION, flags, mut raw) != vulkan_sys.VK_SUCCESS {
+        fail .Device
+    }
+    Allocator { raw, budget: device.caps.memory_budget, system_types: system_types(adapter.memory) }
+}
+
+priv fn Allocator.placement(a: Allocator, r: Request) -> vma_sys.Placement {
+    let flags: u32 = 0
+    if r.dedicated {
+        flags |= vma_sys.DEDICATED
+    }
+    if a.budget {
+        flags |= vma_sys.WITHIN_BUDGET
+    }
+    if r.map {
+        let cached = (r.required | r.preferred) & vulkan_sys.VK_MEMORY_PROPERTY_HOST_CACHED_BIT != 0
+        flags |= vma_sys.MAPPED | (if cached { vma_sys.RANDOM_ACCESS } else { vma_sys.SEQUENTIAL_WRITE })
+    }
+    vma_sys.Placement { flags, required: r.required, preferred: r.preferred, type_bits: r.type_bits }
+}
+
+priv fn allocation(m: vma_sys.Memory) -> Allocation {
+    Allocation {
+        handle: m.allocation
+        memory: m.memory
+        offset: m.offset
+        size: m.size
+        mapped: m.mapped
+        kind: m.kind
+        flags: m.flags
+    }
+}
+
+/// Create a buffer from the `VkBufferCreateInfo` at `info`, bound to its memory.
+pub fn Allocator.create_buffer(
+    a: Allocator,
+    info: u64,
+    request: Request,
+    alignment: u64
+) -> (u64, Allocation) needs { vma_sys.Vma } fails { Error } {
+    let buffer: u64 = 0
+    let out = vma_sys.Memory.empty()
+    let result = vma_sys.Vma.create_buffer(a.raw, info, a.placement(request), alignment, mut buffer, mut out)
+    if result != vulkan_sys.VK_SUCCESS {
+        fail allocation_error(result)
+    }
+    (buffer, allocation(out))
+}
+
+/// Memory for an image, already bound to it.
+pub fn Allocator.back_image(
+    a: Allocator,
+    image: u64,
+    request: Request
+) -> Allocation needs { vma_sys.Vma } fails { Error } {
+    let out = vma_sys.Memory.empty()
+    let result = vma_sys.Vma.allocate_image(a.raw, image, a.placement(request), mut out)
+    if result != vulkan_sys.VK_SUCCESS {
+        fail allocation_error(result)
+    }
+    let bound = vma_sys.Vma.bind_image(a.raw, out.allocation, image)
+    if bound != vulkan_sys.VK_SUCCESS {
+        vma_sys.Vma.free(a.raw, out.allocation)
+        fail allocation_error(bound)
+    }
+    allocation(out)
+}
+
+/// The GPU must be finished with it.
+pub fn Allocator.free(a: Allocator, move m: Allocation) needs { vma_sys.Vma } {
+    let Allocation { handle, .. } = m
+    vma_sys.Vma.free(a.raw, handle)
+}
+
+/// Bytes of the card's memory this process uses, and how many it may.
+pub fn Allocator.usage(a: Allocator) -> (u64, u64) needs { vma_sys.Vma } {
+    let usage: u64 = 0
+    let budget: u64 = 0
+    vma_sys.Vma.budget(a.raw, mut usage, mut budget)
+    (usage, budget)
+}
+
+pub fn Allocator.close(move a: Allocator) needs { vma_sys.Vma } {
+    let Allocator { raw, .. } = a
+    vma_sys.Vma.destroy(raw)
+}

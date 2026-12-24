@@ -1,6 +1,7 @@
 Package {
     name: "gpu"
     deps: [
-        Dep { name: "vulkan_sys", source: .Path { path: "../vulkan_sys" }, allow_ffi: true }
+        Dep { name: "vulkan_sys", source: .Path { path: "../vulkan_sys" }, allow_ffi: true },
+        Dep { name: "vma_sys", source: .Path { path: "../vma_sys" }, allow_ffi: true }
     ]
 }
