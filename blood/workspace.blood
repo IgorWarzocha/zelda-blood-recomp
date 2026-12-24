@@ -6,6 +6,7 @@ Workspace {
         "map_index",
         "memory_regions",
         "tiling",
+        "rt_module",
         "ffi"
     ]
 }

@@ -292,7 +292,7 @@ pub fn load_patched_symbols(
         dynamics.push(elf::parse(&image.bytes, entry.name)?);
         images.push(image);
     }
-    let defs = elf::definitions(layout, &dynamics);
+    let defs = elf::definitions(layout, &images, &dynamics);
     for index in 0..images.len() {
         let data_off = images[index].data_off;
         elf::relocate(
@@ -300,7 +300,6 @@ pub fn load_patched_symbols(
             layout[index].name,
             layout[index].base.get(),
             data_off,
-            layout[index].size,
             &dynamics[index],
             &defs,
             bindings,
@@ -317,48 +316,29 @@ pub fn load_patched_symbols(
 }
 
 fn validate_layout(layout: &[LayoutEntry]) -> Result<(), LoadError> {
-    if layout.is_empty() {
-        return Err(LoadError::EmptyLayout);
-    }
-    let mut previous: Option<u8> = None;
-    let mut ranges = Vec::with_capacity(layout.len());
-    for (index, entry) in layout.iter().enumerate() {
-        if layout[..index]
-            .iter()
-            .any(|earlier| earlier.name == entry.name)
-        {
-            return Err(LoadError::Duplicate { name: entry.name });
+    let specs: Vec<blood_ffi::rt_module::LayoutSpec> = layout
+        .iter()
+        .map(|entry| blood_ffi::rt_module::LayoutSpec {
+            base: entry.base.get(),
+            size: entry.size,
+            ordinal: u32::from(entry.name.ordinal()),
+            _pad: 0,
+        })
+        .collect();
+    blood_ffi::rt_module::validate_layout(&specs).map_err(|err| {
+        use blood_ffi::rt_module as zb;
+        let name = || layout[err.index as usize].name;
+        match err.code {
+            zb::LAY_EMPTY => LoadError::EmptyLayout,
+            zb::LAY_DUPLICATE => LoadError::Duplicate { name: name() },
+            zb::LAY_OUT_OF_ORDER => LoadError::OutOfOrder { name: name() },
+            zb::LAY_UNALIGNED_BASE => LoadError::UnalignedBase { name: name() },
+            zb::LAY_ZERO_SIZE => LoadError::ZeroSize { name: name() },
+            zb::LAY_ADDRESS_LIMIT => LoadError::AddressLimit { name: name() },
+            zb::LAY_OVERLAP => LoadError::Overlap { name: name() },
+            _ => LoadError::EmptyLayout,
         }
-        let ordinal = entry.name.ordinal();
-        if previous.is_some_and(|prev| ordinal < prev) {
-            return Err(LoadError::OutOfOrder { name: entry.name });
-        }
-        previous = Some(ordinal);
-        if entry.base.get() % BASE_ALIGN != 0 {
-            return Err(LoadError::UnalignedBase { name: entry.name });
-        }
-        if entry.size == 0 {
-            return Err(LoadError::ZeroSize { name: entry.name });
-        }
-        let Some(end) = entry.base.get().checked_add(entry.size) else {
-            return Err(LoadError::AddressLimit { name: entry.name });
-        };
-        if end > ADDRESS_LIMIT {
-            return Err(LoadError::AddressLimit { name: entry.name });
-        }
-        ranges.push((entry.base.get(), end, entry.name));
-    }
-    for left in 0..ranges.len() {
-        for right in (left + 1)..ranges.len() {
-            let overlap = ranges[left].0 < ranges[right].1 && ranges[right].0 < ranges[left].1;
-            if overlap {
-                return Err(LoadError::Overlap {
-                    name: ranges[right].2,
-                });
-            }
-        }
-    }
-    Ok(())
+    })
 }
 
 fn apply_patches(
@@ -407,74 +387,29 @@ fn seal(
     dynamic: &elf::Dynamic,
 ) -> Result<LoadedModule, LoadError> {
     let base = entry.base.get();
-    let ctor_flag = ctor_flag(
+    let init = (dynamic.info.has_init != 0).then_some(dynamic.info.init);
+    let init_array = (dynamic.info.has_init_array != 0).then_some(dynamic.info.init_array);
+    let ctor_flag = blood_ffi::rt_module::ctor_flag(
         &image.bytes,
         base,
-        dynamic.init,
+        init,
         image.data_off,
         entry.size,
-        entry.name,
-    )?;
+    )
+    .map_err(|()| LoadError::Dynamic { name: entry.name })?;
     let module = RtModule {
         name: entry.name,
         base: entry.base,
         size: entry.size,
         text_end: image.text_end,
         data_off: image.data_off,
-        init: dynamic
-            .init
-            .map(|off| GuestAddr::new(base.wrapping_add(off))),
-        init_array: dynamic
-            .init_array
-            .map(|off| GuestAddr::new(base.wrapping_add(off))),
-        init_array_size: dynamic.init_array_size,
+        init: init.map(|off| GuestAddr::new(base.wrapping_add(off))),
+        init_array: init_array.map(|off| GuestAddr::new(base.wrapping_add(off))),
+        init_array_size: dynamic.info.init_array_size,
         ctor_flag: ctor_flag.map(GuestAddr::new),
     };
     Ok(LoadedModule {
         module,
         image: image.bytes,
     })
-}
-
-fn ctor_flag(
-    image: &[u8],
-    base: u64,
-    init: Option<u64>,
-    data_off: u64,
-    size: u64,
-    name: ModuleName,
-) -> Result<Option<u64>, LoadError> {
-    const PACIBSP: u32 = 0xd503_237f;
-    let Some(init_off) = init else {
-        return Ok(None);
-    };
-    let first = read_u32(image, init_off).ok_or(LoadError::Dynamic { name })?;
-    let adrp_at = if first == PACIBSP { 20 } else { 16 };
-    let Some(adrp) = read_u32(image, init_off + adrp_at) else {
-        return Ok(None);
-    };
-    if adrp & 0x9f00_0000 != 0x9000_0000 {
-        return Ok(None);
-    }
-    let reg = adrp & 31;
-    for step in [4u64, 8] {
-        let Some(word) = read_u32(image, init_off + adrp_at + step) else {
-            continue;
-        };
-        if word & 0xffc0_0000 != 0xb940_0000 || ((word >> 5) & 31) != reg {
-            continue;
-        }
-        let raw = i64::from(((adrp >> 29) & 3) | (((adrp >> 5) & 0x7_ffff) << 2));
-        let imm = (raw ^ (1 << 20)) - (1 << 20);
-        let pc = base.wrapping_add(init_off).wrapping_add(adrp_at);
-        let flag = (pc & !0xfff)
-            .wrapping_add((imm as u64).wrapping_mul(PAGE))
-            .wrapping_add(u64::from((word >> 10) & 0xfff) * 4);
-        let data = base.wrapping_add(data_off);
-        if flag >= data && flag < base.wrapping_add(size) {
-            return Ok(Some(flag));
-        }
-        return Ok(None);
-    }
-    Ok(None)
 }

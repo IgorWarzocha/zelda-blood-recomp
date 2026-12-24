@@ -1,0 +1,115 @@
+namespace rt_module
+
+test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
+    // 1) Pure literals: "Hello" (token 0x50, 5 literals)
+    let lit = [0x50u8, 0x48u8, 0x65u8, 0x6cu8, 0x6cu8, 0x6fu8]
+    let out1 = [0u8; 5]
+    assert(decompress_block(lit, mut out1) == 5i64)
+    assert(out1[0u64] == 0x48u8 && out1[4u64] == 0x6fu8)
+
+    // 2) Overlapping RLE: literal 'A' (1 byte) + match offset=1, len=4+6=10 + 0-lit end => 11 'A's
+    let rle = [0x16u8, 0x41u8, 0x01u8, 0x00u8, 0x00u8]
+    let out2 = [0u8; 11]
+    assert(decompress_block(rle, mut out2) == 11i64)
+    for i in 0u64..11u64 {
+        assert(out2[i] == 0x41u8)
+    }
+
+    // 2b) Extended literal (15 + 1 = 16) + extended match (15 + 4 + 1 = 20) + trailing literal
+    let ext = [
+        0xffu8, 0x01u8,
+        0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8,
+        0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8,
+        0x04u8, 0x00u8, 0x01u8,
+        0x10u8, 0x43u8
+    ]
+    let out_ext = [0u8; 37]
+    assert(decompress_block(ext, mut out_ext) == 37i64)
+    assert(out_ext[0u64] == 0x42u8 && out_ext[35u64] == 0x42u8 && out_ext[36u64] == 0x43u8)
+
+    // 3) Empty input
+    let empty: [u8; 0] = []
+    let out3: [u8; 0] = []
+    assert(decompress_block(empty, mut out3) == 0i64)
+
+    // 4) Zero match offset is rejected
+    let bad = [0x10u8, 0x41u8, 0x00u8, 0x00u8]
+    let out4 = [0u8; 16]
+    assert(decompress_block(bad, mut out4) == LZ4_ERR_CORRUPT)
+}
+
+test "validate_layout checks order, alignment, limits, and overlap" {
+    let err = LayoutErr { code: 0i32, index: 0u32 }
+    let ok = [
+        LayoutSpec { base: 0x7000000000u64, size: 0x200000u64, ordinal: 0u32, _pad: 0u32 },
+        LayoutSpec { base: 0x7000200000u64, size: 0x200000u64, ordinal: 11u32, _pad: 0u32 }
+    ]
+    assert(validate_layout(ok, mut err) == 0i64)
+    assert(err.code == LAY_OK)
+
+    let overlap = [
+        LayoutSpec { base: 0x7000000000u64, size: 0x400000u64, ordinal: 0u32, _pad: 0u32 },
+        LayoutSpec { base: 0x7000200000u64, size: 0x200000u64, ordinal: 1u32, _pad: 0u32 }
+    ]
+    assert(validate_layout(overlap, mut err) < 0i64)
+    assert(err.code == LAY_OVERLAP && err.index == 1u32)
+
+    let unaligned = [
+        LayoutSpec { base: 0x7000001000u64, size: 0x1000u64, ordinal: 0u32, _pad: 0u32 }
+    ]
+    assert(validate_layout(unaligned, mut err) < 0i64)
+    assert(err.code == LAY_UNALIGNED_BASE)
+}
+
+test "nso_probe rejects non-NSO and validates valid header" {
+    let info = NsoInfo { image_size: 0u64, text_end: 0u64, data_off: 0u64 }
+    let bad = [0u8; 0x100]
+    assert(nso_probe(bad, 0x3000u64, mut info) == NSO_ERR_NOT_NSO)
+
+    let raw = [0u8; 0x100]
+    raw[0u64] = 0x4eu8
+    raw[1u64] = 0x53u8
+    raw[2u64] = 0x4fu8
+    raw[3u64] = 0x30u8
+    // text: mem=0, size=0x100; ro: mem=0x1000, size=0x100; data: mem=0x2000, size=0x100; bss=0
+    raw[0x15u64] = 0x00u8
+    raw[0x19u64] = 0x01u8
+    raw[0x25u64] = 0x10u8
+    raw[0x29u64] = 0x01u8
+    raw[0x35u64] = 0x20u8
+    raw[0x39u64] = 0x01u8
+    assert(nso_probe(raw, 0x3000u64, mut info) == NSO_OK)
+    assert(info.image_size == 0x3000u64)
+    assert(info.text_end == 0x100u64)
+    assert(info.data_off == 0x2000u64)
+}
+
+test "relr relocation and ctor_flag extraction" {
+    let img = [0u8; 0x4000]
+    // Place RELR at 0x100: [0x2000, (1<<1) | 1] => patches 0x2000 and 0x2008
+    assert(write_u64_le(mut img, 0x100u64, 0x2000u64))
+    assert(write_u64_le(mut img, 0x108u64, 0x3u64))
+    assert(write_u64_le(mut img, 0x2000u64, 0x10u64))
+    assert(write_u64_le(mut img, 0x2008u64, 0x20u64))
+    let err = RelocErr { code: 0i32, reloc_type: 0u32, index: 0u64, offset: 0u64, symbol: 0u32, _pad: 0u32 }
+    assert(apply_relr(mut img, 0x7000000000u64, 0x2000u64, 0x100u64, 2u64, mut err) == 0i64)
+    let .Some(v0) = read_u64_le(img, 0x2000u64) else { assert(false); return () }
+    let .Some(v1) = read_u64_le(img, 0x2008u64) else { assert(false); return () }
+    assert(v0 == 0x7000000010u64)
+    assert(v1 == 0x7000000020u64)
+
+    // Encode ADRP X8, +0x2000 (immlo=2 at bits 30:29, immhi=0; pc=0x7000000010 -> page 0x7000002000) and LDR W0, [X8, #4]
+    let adrp: u32 = 0x90000000u32 | (2u32 << 29u32) | 8u32
+    let ldr: u32 = 0xb9400000u32 | (1u32 << 10u32) | (8u32 << 5u32)
+    img[0x10u64] = (adrp & 0xffu32).to_u8()
+    img[0x11u64] = ((adrp >> 8u32) & 0xffu32).to_u8()
+    img[0x12u64] = ((adrp >> 16u32) & 0xffu32).to_u8()
+    img[0x13u64] = ((adrp >> 24u32) & 0xffu32).to_u8()
+    img[0x14u64] = (ldr & 0xffu32).to_u8()
+    img[0x15u64] = ((ldr >> 8u32) & 0xffu32).to_u8()
+    img[0x16u64] = ((ldr >> 16u32) & 0xffu32).to_u8()
+    img[0x17u64] = ((ldr >> 24u32) & 0xffu32).to_u8()
+    let flag: u64 = 0u64
+    assert(ctor_flag(img, 0x7000000000u64, 0u64, 1u32, 0x2000u64, 0x4000u64, mut flag) == 1i64)
+    assert(flag == 0x7000002004u64)
+}

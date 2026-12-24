@@ -409,3 +409,108 @@ pub fn zb_tiling_narrow_window(
 ) -> i64 {
     tiling.narrow_window(g, stride, w_in, chunk_min, chunk_max, mask, mut out)
 }
+
+// --- rt_module ---
+
+/// Decompresses an LZ4 raw block from `src` into `dst`.
+@export("zb_rt_lz4_decompress")
+pub fn zb_rt_lz4_decompress(src: [u8], mut dst: [u8]) -> i64 {
+    rt_module.decompress_block(src, mut dst)
+}
+
+/// Validates module load order, uniqueness, alignment, size, 39-bit limit, and non-overlap.
+@export("zb_rt_validate_layout")
+pub fn zb_rt_validate_layout(entries: [rt_module.LayoutSpec], mut err: rt_module.LayoutErr) -> i64 {
+    rt_module.validate_layout(entries, mut err)
+}
+
+/// Validates NSO0 header and segment table against `layout_size`.
+@export("zb_rt_nso_probe")
+pub fn zb_rt_nso_probe(raw: [u8], layout_size: u64, mut info: rt_module.NsoInfo) -> i64 {
+    rt_module.nso_probe(raw, layout_size, mut info)
+}
+
+/// Decompresses/copies all 3 NSO0 segments into zeroed `image`.
+@export("zb_rt_nso_place")
+pub fn zb_rt_nso_place(raw: [u8], mut image: [u8]) -> i64 {
+    rt_module.nso_place(raw, mut image)
+}
+
+/// Parses MOD0 + ELF64 PT_DYNAMIC tags and validates symbol/relocation table bounds.
+@export("zb_rt_parse_dynamic")
+pub fn zb_rt_parse_dynamic(
+    image: [u8],
+    mut out: rt_module.DynamicInfo,
+    mut err_idx: u64
+) -> i64 {
+    rt_module.parse_dynamic(image, mut out, mut err_idx)
+}
+
+/// Populates flat `SymEntry` rows from a validated `DynamicInfo`.
+@export("zb_rt_read_symbols")
+pub fn zb_rt_read_symbols(
+    image: [u8],
+    dyn_info: rt_module.DynamicInfo,
+    mut out: [rt_module.SymEntry]
+) -> i64 {
+    rt_module.read_symbols(image, dyn_info, mut out)
+}
+
+/// Applies one RELA or JMPREL table using caller-resolved symbol addresses.
+@export("zb_rt_apply_rela_table")
+pub fn zb_rt_apply_rela_table(
+    mut image: [u8],
+    base: u64,
+    data_off: u64,
+    table_off: u64,
+    count: u64,
+    syms_len: u64,
+    resolved: [u64],
+    resolved_kind: [u8],
+    mut err: rt_module.RelocErr
+) -> i64 {
+    rt_module.apply_rela_table(
+        mut image, base, data_off, table_off, count, syms_len, resolved, resolved_kind, mut err
+    )
+}
+
+/// Applies compact RELR relative relocations.
+@export("zb_rt_apply_relr")
+pub fn zb_rt_apply_relr(
+    mut image: [u8],
+    base: u64,
+    data_off: u64,
+    relr_off: u64,
+    relr_count: u64,
+    mut err: rt_module.RelocErr
+) -> i64 {
+    rt_module.apply_relr(mut image, base, data_off, relr_off, relr_count, mut err)
+}
+
+/// Verifies every non-jump, non-RELATIVE relocation referencing `nnMain` holds `expected`.
+@export("zb_rt_check_nnmain_identity")
+pub fn zb_rt_check_nnmain_identity(
+    image: [u8],
+    table_off: u64,
+    count: u64,
+    syms: [rt_module.SymEntry],
+    expected: u64,
+    mut err_off: u64,
+    mut err_actual: u64
+) -> i64 {
+    rt_module.check_nnmain_identity(image, table_off, count, syms, expected, mut err_off, mut err_actual)
+}
+
+/// Extracts the constructor guard flag updated by `DT_INIT`.
+@export("zb_rt_ctor_flag")
+pub fn zb_rt_ctor_flag(
+    image: [u8],
+    base: u64,
+    init_off: u64,
+    has_init: u32,
+    data_off: u64,
+    size: u64,
+    mut out_flag: u64
+) -> i64 {
+    rt_module.ctor_flag(image, base, init_off, has_init, data_off, size, mut out_flag)
+}

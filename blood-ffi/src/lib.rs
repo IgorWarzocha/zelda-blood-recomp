@@ -100,5 +100,6 @@ pub mod audio_dsp;
 pub mod hazards;
 pub mod map_index;
 pub mod memory_regions;
+pub mod rt_module;
 pub mod shader_banks;
 pub mod tiling;
