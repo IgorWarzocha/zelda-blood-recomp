@@ -1,0 +1,35 @@
+namespace cpu_fp
+
+test "recpe, rsqrte, and recpx match special values and normal inputs" {
+    // 0.0 -> +inf
+    assert(estimate_s(0u64, 0x00000000u32, 0u8) == 0x7f800000u32)
+    // +inf -> 0.0
+    assert(estimate_s(0u64, 0x7f800000u32, 0u8) == 0x00000000u32)
+    // -1.0 rsqrte -> default NaN
+    assert(estimate_s(0u64, 0xbf800000u32, 1u8) == 0x7fc00000u32)
+    // +inf rsqrte -> 0.0
+    assert(estimate_d(0u64, 0x7ff0000000000000u64, 1u8) == 0u64)
+    // 1.0 recpe_s -> exp 126, mantissa table[0] = 255
+    let r1 = estimate_s(0u64, 0x3f800000u32, 0u8)
+    assert(((r1 >> 23u32) & 0xffu32) == 126u32)
+    assert(((r1 >> 15u32) & 0xffu32) == 255u32)
+    // recpx on 1.0 (exp 127) -> ~exp 128
+    assert(estimate_s(0u64, 0x3f800000u32, 2u8) == 0x40000000u32)
+}
+
+test "round_d_bits handles ties_even, ceil, floor, trunc, away" {
+    // 0.5 -> ties_even 0.0, away 1.0
+    let half = 0x3fe0000000000000u64
+    let one = 0x3ff0000000000000u64
+    assert(round_d_bits(half, 0i32) == 0u64)
+    assert(round_d_bits(half, 4i32) == one)
+    // 1.5 -> ties_even 2.0, trunc 1.0
+    let one_half = 0x3ff8000000000000u64
+    let two = 0x4000000000000000u64
+    assert(round_d_bits(one_half, 0i32) == two)
+    assert(round_d_bits(one_half, 3i32) == one)
+    // -0.25 -> floor -1.0, ceil -0.0
+    let neg_q = 0xbfd0000000000000u64
+    assert(round_d_bits(neg_q, 2i32) == 0xbff0000000000000u64)
+    assert(round_d_bits(neg_q, 1i32) == 0x8000000000000000u64)
+}

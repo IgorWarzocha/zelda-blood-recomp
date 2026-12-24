@@ -711,3 +711,23 @@ pub fn zb_cpu_sha_misc(
 ) {
     cpu_crypto.sha_misc(op, d_lo, d_hi, n_lo, n_hi, m_lo, m_hi, mut out_lo, mut out_hi)
 }
+
+// --- cpu_fp ---
+
+/// Scalar AArch64 FRECPE/FRSQRTE/FRECPX for `f32` (zero trap guard).
+@export("zb_cpu_fp_estimate_s")
+pub fn zb_cpu_fp_estimate_s(fpcr: u64, bits: u32, kind: u8) -> u32 {
+    cpu_fp.estimate_s(fpcr, bits, kind)
+}
+
+/// Scalar AArch64 FRECPE/FRSQRTE/FRECPX for `f64` (zero trap guard).
+@export("zb_cpu_fp_estimate_d")
+pub fn zb_cpu_fp_estimate_d(fpcr: u64, bits: u64, kind: u8) -> u64 {
+    cpu_fp.estimate_d(fpcr, bits, kind)
+}
+
+/// Bit-exact IEEE-754 `f64` rounding (zero trap guard).
+@export("zb_cpu_fp_round_d")
+pub fn zb_cpu_fp_round_d(bits: u64, rm: i32) -> u64 {
+    cpu_fp.round_d_bits(bits, rm)
+}

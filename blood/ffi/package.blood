@@ -9,7 +9,8 @@ Package {
         Dep { name: "tiling", source: .Path { path: "../tiling" } },
         Dep { name: "rt_module", source: .Path { path: "../rt_module" } },
         Dep { name: "cfg", source: .Path { path: "../cfg" } },
-        Dep { name: "cpu_crypto", source: .Path { path: "../cpu_crypto" } }
+        Dep { name: "cpu_crypto", source: .Path { path: "../cpu_crypto" } },
+        Dep { name: "cpu_fp", source: .Path { path: "../cpu_fp" } }
     ]
     ffi: Ffi {
         symbols: [

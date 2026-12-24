@@ -9,6 +9,7 @@ Workspace {
         "rt_module",
         "cfg",
         "cpu_crypto",
+        "cpu_fp",
         "ffi"
     ]
 }

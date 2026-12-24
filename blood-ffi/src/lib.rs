@@ -99,6 +99,7 @@ pub fn abi_version() -> u32 {
 pub mod audio_dsp;
 pub mod cfg;
 pub mod cpu_crypto;
+pub mod cpu_fp;
 pub mod hazards;
 pub mod map_index;
 pub mod memory_regions;
