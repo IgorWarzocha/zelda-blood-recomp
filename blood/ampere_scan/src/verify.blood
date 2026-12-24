@@ -25,23 +25,29 @@ priv fn same_digest(data: [u8], at: u64, digest: [u8; 32]) -> bool {
     true
 }
 
+priv fn prepare(control: [u8], code: [u8], paired: bool, task: [u8]) -> ampere_spirv.PreparedSource fails { ampere_spirv.Error } {
+    if paired {
+        ampere_spirv.PreparedSource.new(control, code, .Some(task))?
+    } else {
+        ampere_spirv.PreparedSource.new(control, code, .None)?
+    }
+}
+
 /// Blood's fingerprint, or the reason it refuses the shader.
-priv fn fingerprint(control: [u8], code: [u8], paired: bool, task: [u8], encoded: [u8]) -> ([u8; 32], str) {
+priv fn fingerprint(source: Result<ampere_spirv.PreparedSource, ampere_spirv.Error>, encoded: [u8]) -> ([u8; 32], str) {
     let spec = try {
         let reader = shader.CodecReader.new()
         shader.get_specialization(mut reader, encoded)?
     } catch {
         e => return ([0u8; 32], "specialization: ${std.text.show(e)}")
     }
-    try {
-        let artifact = if paired {
-            ampere_spirv.compile(control, code, .Some(task), spec)?
-        } else {
-            ampere_spirv.compile(control, code, .None, spec)?
+    match source {
+        .Err(e) => ([0u8; 32], std.text.show(e))
+        .Ok(prepared) => try {
+            (prepared.compile(spec)?.fingerprint, "")
+        } catch {
+            e => ([0u8; 32], std.text.show(e))
         }
-        (artifact.fingerprint, "")
-    } catch {
-        e => ([0u8; 32], std.text.show(e))
     }
 }
 
@@ -59,12 +65,11 @@ fn verify_shard(data: [u8]) -> Tally needs { std.sys.Stdio } {
         let code = control + control_len
         let task_at = code + code_len
         at = task_at + task_len
+        let source = try prepare(data[control..code], data[code..task_at], paired, data[task_at..task_at + task_len])
         for variant in 0..variants {
             let spec_len = word_at(data, at).to_u64()
             let spec_at = at + 4
-            let (digest, reason) = fingerprint(
-                data[control..code], data[code..task_at], paired, data[task_at..task_at + task_len], data[spec_at..spec_at + spec_len]
-            )
+            let (digest, reason) = fingerprint(source, data[spec_at..spec_at + spec_len])
             at = spec_at + spec_len
             if same_digest(data, at, digest) {
                 if reason == "" {

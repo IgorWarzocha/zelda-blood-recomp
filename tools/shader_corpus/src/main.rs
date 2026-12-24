@@ -16,7 +16,10 @@ use shader::native::{
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+/// Nanoseconds spent inside the Rust compiler, the like-for-like cost of `verify`.
+static COMPILING: AtomicU64 = AtomicU64::new(0);
 
 const SAMPLED_LIMIT: u32 = 8_388_606;
 
@@ -112,7 +115,9 @@ fn record(source: &Source, specs: &[Specialization]) -> Vec<u8> {
         out.extend((encoded.len() as u32).to_le_bytes());
         out.extend(encoded);
         let paired = task.map(|task| (task.control(), task.code()));
+        let started = std::time::Instant::now();
         let artifact = ampere_spirv::compile(source.control(), source.code(), paired, spec);
+        COMPILING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         out.extend(artifact.map_or([0; 32], |artifact| artifact.fingerprint));
     }
     out
@@ -198,6 +203,8 @@ fn main() {
             });
         }
     });
+    let seconds = COMPILING.load(Ordering::Relaxed) as f64 / 1e9;
+    println!("{seconds:.1} thread seconds compiling");
     let [sources, compiled, unreadable, stale] = *totals.lock().unwrap();
     println!(
         "{sources} sources, {compiled} compilations, {unreadable} unreadable originals, {stale} stale requests"

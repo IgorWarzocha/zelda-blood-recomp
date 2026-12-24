@@ -34,20 +34,34 @@ priv fn guest_requirements(words: [Word]) -> (bool, bool) {
 
 // --- Module Compilation Driver ---
 
+/// Decoded and analyzed source. One preparation serves every specialization.
+pub struct PreparedSource {
+    prepared: Prepared
+}
+
+pub fn PreparedSource.new(control: [u8], code: [u8], task: Option<[u8]>) -> PreparedSource fails { Error } {
+    let prepared = prepare_source(control, code)?
+    if prepared.guest.stage == .Task || prepared.guest.stage == .Mesh {
+        prepared.guest.mesh = .Some(MeshInfo.parse(control, code, task, prepared.guest.stage)?)
+    }
+    PreparedSource { prepared }
+}
+
 /// Compiles the original native source against actual resident resource types.
 pub fn compile(control: [u8], code: [u8], task: Option<[u8]>, spec: Specialization) -> Artifact fails { Error } {
+    PreparedSource.new(control, code, task)?.compile(spec)?
+}
+
+pub fn PreparedSource.compile(source: PreparedSource, spec: Specialization) -> Artifact fails { Error } {
     for sampler in spec.samplers {
         if !sampler.valid_policy() {
             fail .Sampler { binding: sampler.binding }
         }
     }
-    let prepared = prepare_source(control, code)?
-    if prepared.guest.stage == .Task || prepared.guest.stage == .Mesh {
-        prepared.guest.mesh = .Some(MeshInfo.parse(control, code, task, prepared.guest.stage)?)
-    }
-    let (emitted, control_flow) = emit_module(prepared, spec)?
+    let (emitted, control_flow) = emit_module(source.prepared, spec)?
     let EmittedSpirv { words, interface: reflected } = move emitted
-    let Prepared { guest, analysis, .. } = move prepared
+    let guest = source.prepared.guest
+    let analysis = source.prepared.analysis
     let (warps, buffer_int64_atomics) = guest_requirements(guest.words.view_of())
     let formatless: u32 = 0
     for image in spec.images {
