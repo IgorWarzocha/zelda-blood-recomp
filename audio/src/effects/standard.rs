@@ -3,10 +3,9 @@
 use super::{ReverbParam, channel_ok};
 use crate::Error;
 use crate::reverb::{
-    delay::{DelayLine, passthrough, retune},
+    delay::{DelayLine, OnePole, passthrough, retune},
     gain10, samples,
 };
-use biquad::{Biquad, DirectForm1};
 
 const FDN: [[f32; 4]; 4] = [
     [53.953247, 79.192566, 116.238770, 130.615295],
@@ -40,7 +39,7 @@ const PRE: [f32; 5] = [12.5, 40.0, 50.0, 50.0, 0.0];
 pub(super) struct Reverb {
     pub param: ReverbParam,
     line: [DelayLine; 10],
-    damp: [DirectForm1<f32>; 4],
+    damp: [OnePole; 4],
     decay_rate: f32,
     early_time: [usize; 10],
     early_gain: [f32; 10],

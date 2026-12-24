@@ -19,6 +19,15 @@ pub struct BiquadState {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
+pub struct BiquadDf1State {
+    pub x1: f32,
+    pub x2: f32,
+    pub y1: f32,
+    pub y2: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
 pub struct BiquadCoeffs {
     pub b0: f32,
     pub b1: f32,
@@ -33,6 +42,8 @@ const _: () = {
     assert!(std::mem::align_of::<AdpcmCursor>() == 4);
     assert!(std::mem::size_of::<BiquadState>() == 8);
     assert!(std::mem::align_of::<BiquadState>() == 4);
+    assert!(std::mem::size_of::<BiquadDf1State>() == 16);
+    assert!(std::mem::align_of::<BiquadDf1State>() == 4);
     assert!(std::mem::size_of::<BiquadCoeffs>() == 24);
     assert!(std::mem::align_of::<BiquadCoeffs>() == 4);
 };
@@ -61,6 +72,11 @@ unsafe extern "C" {
         samples_ptr: *mut f32,
         samples_len: usize,
     );
+    fn zb_biquad_df1_step(
+        state: *mut BiquadDf1State,
+        coeffs: *const BiquadCoeffs,
+        x: f32,
+    ) -> f32;
     fn zb_biquad_apply_into(
         state: *mut BiquadState,
         coeffs: *const BiquadCoeffs,
@@ -149,6 +165,13 @@ pub fn biquad_apply_in_place(state: &mut BiquadState, coeffs: BiquadCoeffs, samp
         zb_biquad_apply_in_place(state, &coeffs, samples.as_mut_ptr(), samples.len());
     }
     crate::debug_check_trap("zb_biquad_apply_in_place");
+}
+
+#[inline]
+pub fn biquad_df1_step(state: &mut BiquadDf1State, coeffs: &BiquadCoeffs, x: f32) -> f32 {
+    ensure_thread();
+    // SAFETY: Scalar-only pure C-ABI call (no slice aliasing, no trap guard).
+    unsafe { zb_biquad_df1_step(state, coeffs, x) }
 }
 
 #[inline]

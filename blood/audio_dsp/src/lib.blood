@@ -30,6 +30,14 @@ pub struct BiquadState {
     pub s2: f32
 }
 
+@repr(C) @derive(Copy)
+pub struct BiquadDf1State {
+    pub x1: f32
+    pub x2: f32
+    pub y1: f32
+    pub y2: f32
+}
+
 @inline
 fn clamp_i16(v: i64) -> i16 {
     if (v < -32768i64) {
@@ -132,6 +140,16 @@ pub fn biquad_apply_in_place(
     }
     state.s1 = s1
     state.s2 = s2
+}
+
+/// Applies one sample of a Direct Form I biquad filter (scalar-only, zero trap guard).
+pub fn biquad_df1_step(mut state: BiquadDf1State, c: BiquadCoeffs, x: f32) -> f32 {
+    let y = c.b0 * x + c.b1 * state.x1 + c.b2 * state.x2 - c.a1 * state.y1 - c.a2 * state.y2
+    state.x2 = state.x1
+    state.x1 = x
+    state.y2 = state.y1
+    state.y1 = y
+    y
 }
 
 /// Applies Direct Form II Transposed biquad filter from `input` into `output`.

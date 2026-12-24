@@ -129,7 +129,11 @@ fn apply_biquads(
     }
 }
 
-fn coefficients(float_biquads: bool, q14: Biquad, float: BiquadFloat) -> biquad::Coefficients<f32> {
+fn coefficients(
+    float_biquads: bool,
+    q14: Biquad,
+    float: BiquadFloat,
+) -> crate::biquad_filter::BiquadCoeffs {
     let (numerator, denominator) = if float_biquads {
         (float.numerator, float.denominator)
     } else {

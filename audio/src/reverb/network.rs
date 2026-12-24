@@ -5,7 +5,6 @@ use super::{
     gain10, samples,
 };
 use crate::Error;
-use biquad::{Biquad, DirectForm1};
 
 const FDN_MIN: [f32; 4] = [5.0, 6.0, 13.0, 14.0];
 const FDN_MAX: [f32; 4] = [45.704, 82.782, 149.94, 271.58];
@@ -32,8 +31,8 @@ pub(super) struct Network {
     early_gain: f32,
     late_gain: f32,
     diffusion: f32,
-    damp: [DirectForm1<f32>; 4],
-    pre_filter: DirectForm1<f32>,
+    damp: [delay::OnePole; 4],
+    pre_filter: delay::OnePole,
 }
 
 fn radians(x: f32) -> f32 {

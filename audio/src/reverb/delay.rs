@@ -1,8 +1,27 @@
 //! Integer delay line for the Nintendo reverb networks.
 //! `dasp_ring_buffer` owns the storage and wrap. Callers own lengths, taps and allpass gain.
 
-use biquad::{Biquad, Coefficients, DirectForm1};
+use blood_ffi::audio_dsp::{BiquadCoeffs, BiquadDf1State, biquad_df1_step};
 use dasp_ring_buffer::Fixed;
+
+/// Direct Form I biquad backed by Blood `audio_dsp::biquad_df1_step`.
+#[derive(Clone, Debug)]
+pub(crate) struct OnePole {
+    coeffs: BiquadCoeffs,
+    state: BiquadDf1State,
+}
+
+impl OnePole {
+    #[inline]
+    pub(crate) fn reset_state(&mut self) {
+        self.state = BiquadDf1State::default();
+    }
+
+    #[inline]
+    pub(crate) fn run(&mut self, input: f32) -> f32 {
+        biquad_df1_step(&mut self.state, &self.coeffs, input)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct DelayLine {
@@ -77,23 +96,28 @@ impl DelayLine {
     }
 }
 
-pub(crate) fn passthrough() -> DirectForm1<f32> {
-    DirectForm1::new(Coefficients {
-        a1: 0.0,
-        a2: 0.0,
-        b0: 1.0,
-        b1: 0.0,
-        b2: 0.0,
-    })
+pub(crate) fn passthrough() -> OnePole {
+    OnePole {
+        coeffs: BiquadCoeffs {
+            a1: 0.0,
+            a2: 0.0,
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            _pad: 0.0,
+        },
+        state: BiquadDf1State::default(),
+    }
 }
 
 /// Set one-pole coefficients without changing the filter history.
-pub(crate) fn retune(filter: &mut DirectForm1<f32>, b0: f32, b1: f32, feedback: f32) {
-    filter.update_coefficients(Coefficients {
+pub(crate) fn retune(filter: &mut OnePole, b0: f32, b1: f32, feedback: f32) {
+    filter.coeffs = BiquadCoeffs {
         a1: -feedback,
         a2: 0.0,
         b0,
         b1,
         b2: 0.0,
-    });
+        _pad: 0.0,
+    };
 }

@@ -114,6 +114,16 @@ pub fn zb_biquad_apply_in_place(
     audio_dsp.biquad_apply_in_place(mut state, coeffs, mut samples)
 }
 
+/// Applies one sample of a Direct Form I biquad filter (scalar-only, zero trap guard).
+@export("zb_biquad_df1_step")
+pub fn zb_biquad_df1_step(
+    mut state: audio_dsp.BiquadDf1State,
+    coeffs: audio_dsp.BiquadCoeffs,
+    x: f32
+) -> f32 {
+    audio_dsp.biquad_df1_step(mut state, coeffs, x)
+}
+
 /// Applies Direct Form II Transposed biquad filter from `input` into `output`.
 @export("zb_biquad_apply_into")
 pub fn zb_biquad_apply_into(
