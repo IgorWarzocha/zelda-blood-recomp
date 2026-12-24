@@ -90,3 +90,110 @@ fn ImageOperands.words(o: ImageOperands) -> Vec<u32> {
     }
     out
 }
+
+/// Optional memory operands, encoded in ascending mask-bit order.
+@derive(Copy)
+struct MemoryAccess {
+    mask: u32
+    alignment: u32
+    available: u32
+    visible: u32
+}
+
+fn MemoryAccess.new() -> MemoryAccess {
+    MemoryAccess { mask: 0, alignment: 0, available: 0, visible: 0 }
+}
+
+fn MemoryAccess.words(a: MemoryAccess) -> Vec<u32> {
+    let out: Vec<u32> = [a.mask]
+    if (a.mask & ACCESS_ALIGNED) != 0 {
+        out.push(a.alignment)
+    }
+    if (a.mask & ACCESS_MAKE_AVAILABLE) != 0 {
+        out.push(a.available)
+    }
+    if (a.mask & ACCESS_MAKE_VISIBLE) != 0 {
+        out.push(a.visible)
+    }
+    out
+}
+
+const LOOP_DONT_UNROLL: u32 = 2
+const SCOPE_SUBGROUP: u32 = 3
+
+fn Module.result_with(mut m: Module, opcode: u32, ty: u32, operands: [u32], extra: [u32]) -> u32 {
+    let all = Vec.with_capacity<u32>(operands.len() + extra.len())
+    for word in operands {
+        all.push(word)
+    }
+    for word in extra {
+        all.push(word)
+    }
+    m.result(opcode, ty, all)
+}
+
+fn Module.void_with(mut m: Module, opcode: u32, operands: [u32], extra: [u32]) {
+    let all = Vec.with_capacity<u32>(operands.len() + extra.len())
+    for word in operands {
+        all.push(word)
+    }
+    for word in extra {
+        all.push(word)
+    }
+    m.void(opcode, all)
+}
+
+fn Module.ret(mut m: Module) {
+    m.void(OP_RETURN, [])
+}
+
+fn Module.function_end(mut m: Module) {
+    m.void(OP_FUNCTION_END, [])
+}
+
+fn Module.parameter(mut m: Module, ty: u32) -> u32 {
+    m.result(OP_FUNCTION_PARAMETER, ty, [])
+}
+
+fn Module.fmul(mut m: Module, ty: u32, a: u32, b: u32) -> u32 {
+    m.result(OP_F_MUL, ty, [a, b])
+}
+
+fn Module.fneg(mut m: Module, ty: u32, a: u32) -> u32 {
+    m.result(OP_F_NEGATE, ty, [a])
+}
+
+/// Signed 24-bit immediate offset in the top of the second instruction word.
+fn immediate_offset(word: Word) -> i32 {
+    word.word(1).to_i32() >> 8
+}
+
+/// Operand words, or nothing when no operand was set.
+fn operand_words(o: ImageOperands) -> Vec<u32> {
+    if o.mask == 0 { [] } else { o.words() }
+}
+
+fn ImageOperands.set_bias(mut o: ImageOperands, value: u32) {
+    o.mask |= 0x1
+    o.bias = value
+}
+
+fn ImageOperands.set_lod(mut o: ImageOperands, value: u32) {
+    o.mask |= 0x2
+    o.lod = value
+}
+
+fn ImageOperands.set_grad(mut o: ImageOperands, dx: u32, dy: u32) {
+    o.mask |= 0x4
+    o.grad = [dx, dy]
+}
+
+fn ImageOperands.set_offset(mut o: ImageOperands, value: u32) {
+    o.mask |= 0x10
+    o.offset = value
+}
+
+fn ImageOperands.set_sample(mut o: ImageOperands, value: u32) {
+    o.mask |= 0x40
+    o.sample = value
+}

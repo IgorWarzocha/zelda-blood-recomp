@@ -1,0 +1,402 @@
+namespace ampere_spirv
+
+// Directed multiply, fused multiply-add, varying interpolation and wide
+// integer multiply. Mirrors Rust `emit/alu/directed_mul.rs`,
+// `emit/alu/fma_rtz.rs`, `emit/interpolation.rs` and
+// `emit/native/addressing.rs`.
+
+/// One factor split into its integer parts and classes.
+@derive(Copy)
+struct Factor {
+    mantissa: u32
+    exponent: u32
+    zero: u32
+    special: u32
+    nan: u32
+}
+
+@derive(Copy)
+struct RoundedProduct {
+    normal: u32
+    offset: u32
+    rounded: u32
+}
+
+/// Constants shared by both factors, allocated in declaration order.
+@derive(Copy)
+struct FloatFields {
+    magnitude: u32
+    hidden: u32
+    fraction: u32
+    shift: u32
+    infinity: u32
+}
+
+priv fn Gen.split_factor(mut g: Gen, bits: u32, fields: FloatFields, flush: bool) -> Factor {
+    let abs = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, fields.magnitude])
+    let raw = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [abs, fields.shift])
+    let subnormal = g.module.result(OP_I_EQUAL, g.bool_ty, [raw, g.zero])
+    let fraction = g.module.result(OP_BITWISE_AND, g.uint_ty, [abs, fields.fraction])
+    // With flushing, exponent-zero products are discarded by the caller.
+    let implicit = if flush { fields.hidden } else { g.module.select(g.uint_ty, subnormal, g.zero, fields.hidden) }
+    let mantissa = g.module.result(OP_BITWISE_OR, g.uint_ty, [fraction, implicit])
+    let exponent = g.module.select(g.uint_ty, subnormal, g.one, raw)
+    let zero = if flush { subnormal } else { g.module.result(OP_I_EQUAL, g.bool_ty, [abs, g.zero]) }
+    let special = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [abs, fields.infinity])
+    let nan = g.module.result(OP_U_GREATER_THAN, g.bool_ty, [abs, fields.infinity])
+    Factor { mantissa, exponent, zero, special, nan }
+}
+
+/// Whether the product rounds away from zero; zero when it never does.
+priv fn Gen.rounds_away(mut g: Gen, round: MultiplyRound, sign: u32) -> u32 {
+    match round {
+        .Down => g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [sign, g.zero])
+        .Up => g.module.result(OP_I_EQUAL, g.bool_ty, [sign, g.zero])
+        .TowardZero => 0
+    }
+}
+
+/// Exact 48-bit product through 32-bit halves, truncated to 24 bits. This is
+/// the flushing toward-zero form, which covers all observed directed FMULs.
+priv fn Gen.truncated_product(mut g: Gen, a: Factor, b: Factor, shift23: u32) -> RoundedProduct {
+    let product = g.module.result(OP_U_MUL_EXTENDED, g.pair_ty, [a.mantissa, b.mantissa])
+    let lo = g.module.extract(g.uint_ty, product, 0)
+    let hi = g.module.extract(g.uint_ty, product, 1)
+    let bit_47 = g.uconst(1 << 15)
+    let wide_product = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [hi, bit_47])
+    let w47 = g.uconst(47)
+    let w48 = g.uconst(48)
+    let width = g.module.select(g.uint_ty, wide_product, w48, w47)
+    let sum = g.module.result(OP_I_ADD, g.uint_ty, [a.exponent, b.exponent])
+    let term = g.module.result(OP_I_ADD, g.uint_ty, [sum, width])
+    let threshold = g.uconst(175)
+    let normal = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [term, threshold])
+    let excess = g.module.result(OP_I_SUB, g.uint_ty, [term, threshold])
+    let offset = g.module.select(g.uint_ty, normal, excess, g.zero)
+    let s8 = g.uconst(8)
+    let s24 = g.uconst(24)
+    let s9 = g.uconst(9)
+    let hi48 = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [hi, s8])
+    let lo48 = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [lo, s24])
+    let q48 = g.module.result(OP_BITWISE_OR, g.uint_ty, [hi48, lo48])
+    let hi47 = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [hi, s9])
+    let lo47 = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [lo, shift23])
+    let q47 = g.module.result(OP_BITWISE_OR, g.uint_ty, [hi47, lo47])
+    let rounded = g.module.select(g.uint_ty, wide_product, q48, q47)
+    RoundedProduct { normal, offset, rounded }
+}
+
+priv fn Gen.product_width(mut g: Gen, product: u32, high: u32, thirty_two: u32, flush: bool) -> u32 {
+    if flush {
+        let bit_47 = g.uconst(1 << 15)
+        let wide_product = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [high, bit_47])
+        let w47 = g.uconst(47)
+        let w48 = g.uconst(48)
+        return g.module.select(g.uint_ty, wide_product, w48, w47)
+    }
+    let low = g.module.result(OP_U_CONVERT, g.uint_ty, [product])
+    let has_high = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [high, g.zero])
+    let msb_word = g.module.select(g.uint_ty, has_high, high, low)
+    let top = g.module.ext(g.uint_ty, g.glsl, GLSL_FIND_U_MSB, [msb_word])
+    let top_plus_one = g.module.result(OP_I_ADD, g.uint_ty, [top, g.one])
+    let extra = g.module.select(g.uint_ty, has_high, thirty_two, g.zero)
+    g.module.result(OP_I_ADD, g.uint_ty, [top_plus_one, extra])
+}
+
+/// For biased e = max(raw exponent, 1), |a*b| = product * 2^(ea+eb-300) and the
+/// normal biased exponent is ea+eb+width-174. Clamping it to 1 packs subnormals,
+/// whose quantum is 2^-149; the leading significand bit lets an integer add
+/// carry into the exponent.
+priv fn Gen.rounded_product(mut g: Gen, a: Factor, b: Factor, sign: u32, round: MultiplyRound, flush: bool) -> RoundedProduct {
+    let wide_ty = g.native.uint64
+    let ma = g.native_widen(a.mantissa)
+    let mb = g.native_widen(b.mantissa)
+    let product = g.module.result(OP_I_MUL, wide_ty, [ma, mb])
+    let thirty_two = g.uconst(32)
+    let shifted = g.module.result(OP_SHIFT_RIGHT_LOGICAL, wide_ty, [product, thirty_two])
+    let high = g.module.result(OP_U_CONVERT, g.uint_ty, [shifted])
+    let width = g.product_width(product, high, thirty_two, flush)
+    let sum = g.module.result(OP_I_ADD, g.uint_ty, [a.exponent, b.exponent])
+    let term = g.module.result(OP_I_ADD, g.uint_ty, [sum, width])
+    let threshold = g.uconst(175)
+    let normal = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [term, threshold])
+    let excess = g.module.result(OP_I_SUB, g.uint_ty, [term, threshold])
+    let offset = g.module.select(g.uint_ty, normal, excess, g.zero)
+    let subnormal_bias = g.uconst(151)
+    let biased = g.module.result(OP_I_ADD, g.uint_ty, [offset, subnormal_bias])
+    let distance = g.module.result(OP_I_SUB, g.uint_ty, [biased, sum])
+    // The product has at most 48 bits, so a clamped shift still yields a zero
+    // quotient and the correct remainder flag.
+    let limit = g.uconst(63)
+    let shift = g.module.ext(g.uint_ty, g.glsl, GLSL_U_MIN, [distance, limit])
+    let quotient = g.module.result(OP_SHIFT_RIGHT_LOGICAL, wide_ty, [product, shift])
+    let truncated = g.module.result(OP_U_CONVERT, g.uint_ty, [quotient])
+    let away = g.rounds_away(round, sign)
+    if away == 0 {
+        return RoundedProduct { normal, offset, rounded: truncated }
+    }
+    let restored = g.module.result(OP_SHIFT_LEFT_LOGICAL, wide_ty, [quotient, shift])
+    let lost = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [product, restored])
+    let bumps = g.module.result(OP_LOGICAL_AND, g.bool_ty, [away, lost])
+    let bump = g.module.select(g.uint_ty, bumps, g.one, g.zero)
+    let rounded = g.module.result(OP_I_ADD, g.uint_ty, [truncated, bump])
+    RoundedProduct { normal, offset, rounded }
+}
+
+fn Gen.directed_fmul(mut g: Gen, a: Operand, b: Operand, round: MultiplyRound, flush: bool, sat: bool) -> u32 fails { Error } {
+    let a_bits = g.float_operand_bits(a)?
+    let b_bits = g.float_operand_bits(b)?
+    let sign_mask = g.uconst(0x8000_0000)
+    let mixed = g.module.result(OP_BITWISE_XOR, g.uint_ty, [a_bits, b_bits])
+    let sign = g.module.result(OP_BITWISE_AND, g.uint_ty, [mixed, sign_mask])
+    let magnitude_mask = g.uconst(0x7fff_ffff)
+    let hidden = g.uconst(0x0080_0000)
+    let fraction = g.uconst(0x007f_ffff)
+    let shift = g.uconst(23)
+    let infinity = g.uconst(0x7f80_0000)
+    let fields = FloatFields { magnitude: magnitude_mask, hidden, fraction, shift, infinity }
+    let first = g.split_factor(a_bits, fields, flush)
+    let second = g.split_factor(b_bits, fields, flush)
+    let is_zero = g.module.result(OP_LOGICAL_OR, g.bool_ty, [first.zero, second.zero])
+    let special = g.module.result(OP_LOGICAL_OR, g.bool_ty, [first.special, second.special])
+    let nan_input = g.module.result(OP_LOGICAL_OR, g.bool_ty, [first.nan, second.nan])
+    let invalid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [special, is_zero])
+    let nan = g.module.result(OP_LOGICAL_OR, g.bool_ty, [nan_input, invalid])
+    let truncating = flush && round is .TowardZero
+    let parts = if truncating {
+        g.truncated_product(first, second, shift)
+    } else {
+        g.rounded_product(first, second, sign, round, flush)
+    }
+    let away = g.rounds_away(round, sign)
+    let biased = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [parts.offset, shift])
+    let magnitude = g.module.result(OP_I_ADD, g.uint_ty, [biased, parts.rounded])
+    let max_finite = g.uconst(0x7f7f_ffff)
+    let limit = if away != 0 { g.module.select(g.uint_ty, away, infinity, max_finite) } else { max_finite }
+    magnitude = g.module.ext(g.uint_ty, g.glsl, GLSL_U_MIN, [magnitude, limit])
+    if flush {
+        let keep = if truncating {
+            parts.normal
+        } else {
+            g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [magnitude, hidden])
+        }
+        magnitude = g.module.select(g.uint_ty, keep, magnitude, g.zero)
+    }
+    magnitude = g.module.select(g.uint_ty, is_zero, g.zero, magnitude)
+    magnitude = g.module.select(g.uint_ty, special, infinity, magnitude)
+    if sat {
+        let negative = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [sign, g.zero])
+        let to_zero = g.module.result(OP_LOGICAL_OR, g.bool_ty, [negative, nan])
+        let positive_one = g.uconst(0x3f80_0000)
+        let clamped = g.module.ext(g.uint_ty, g.glsl, GLSL_U_MIN, [magnitude, positive_one])
+        return g.module.select(g.uint_ty, to_zero, g.zero, clamped)
+    }
+    let signed = g.module.result(OP_BITWISE_OR, g.uint_ty, [magnitude, sign])
+    // Integer classification avoids host float-control assumptions for NaN.
+    g.module.select(g.uint_ty, nan, magnitude_mask, signed)
+}
+
+fn Gen.fma_rtz(mut g: Gen, a: Operand, b: Operand, c: Operand) -> u32 fails { Error } {
+    let a_bits = g.float_operand_bits(a)?
+    let b_bits = g.float_operand_bits(b)?
+    let c_bits = g.float_operand_bits(c)?
+    if g.fma_rtz_helper.is_none() {
+        let function = g.module.id()
+        let signature = g.module.type_function(g.uint_ty, [g.uint_ty, g.uint_ty, g.uint_ty])
+        g.fma_rtz_helper = .Some((function, signature))
+    }
+    let (function, _) = required(g.fma_rtz_helper)
+    g.module.call(g.uint_ty, function, [a_bits, b_bits, c_bits])
+}
+
+// --- Interpolation ---
+
+@derive(Copy)
+struct Qualifiers {
+    flat: bool
+    centroid: bool
+}
+
+priv fn Gen.record_qualifier(
+    mut g: Gen,
+    mut qualifiers: std.BTreeMap<AttributeSlot, Qualifiers>,
+    slot: AttributeSlot,
+    asked: Qualifiers
+) {
+    let mode = g.interpolation_mode(slot)
+    let old = qualifiers.get_cloned(slot) ?? Qualifiers { flat: false, centroid: false }
+    qualifiers.insert(slot, Qualifiers {
+        flat: old.flat || asked.flat || mode == 1
+        centroid: old.centroid || asked.centroid
+    })
+    if !asked.flat && mode == 2 {
+        builtin_var(mut g.module, mut g.inputs, "frag", g.uint_ty, g.bool_ty, g.vec2, g.vec4, BUILTIN_FRAG_COORD, 4)
+    }
+}
+
+fn Gen.configure_interpolation(mut g: Gen, insts: [Inst]) {
+    if g.stage != .Fragment {
+        return
+    }
+    let qualifiers: std.BTreeMap<AttributeSlot, Qualifiers> = std.BTreeMap.new()
+    for inst in insts {
+        let .Ipa { address, index, flat, centroid, .. } = inst else {
+            continue
+        }
+        let asked = Qualifiers { flat, centroid }
+        if attribute_slot(address) is .Some(slot) {
+            if slot is .User { .. } {
+                g.record_qualifier(mut qualifiers, slot, asked)
+            }
+        }
+        if index.is_none() {
+            continue
+        }
+        for location in 0u32..32 {
+            let modes = g.fragment_interpolation[location.to_u64()].to_u32()
+            for component in 0u32..4 {
+                if ((modes >> (component * 2)) & 3) != 0 && 0x80 + location * 16 + component * 4 >= address {
+                    g.record_qualifier(mut qualifiers, .User { location: location.to_u8(), component: component.to_u8() }, asked)
+                }
+            }
+        }
+    }
+    for item in qualifiers.entries_cloned() {
+        let (slot, found) = item
+        let .Some(variable) = g.inputs.get_cloned(slot) else {
+            continue
+        }
+        if found.flat {
+            g.module.decorate(variable, DEC_FLAT, [])
+            continue
+        }
+        if g.interpolation_mode(slot) == 3 {
+            g.module.decorate(variable, DEC_NO_PERSPECTIVE, [])
+        }
+        if found.centroid {
+            g.module.decorate(variable, DEC_CENTROID, [])
+        }
+    }
+}
+
+fn Gen.read_interpolated_attr(mut g: Gen, stage: Stage, address: u32, flat: bool) -> u32 fails { Error } {
+    let value = g.read_attr(stage, address, true)?
+    if stage != .Fragment || flat {
+        return value
+    }
+    let .Some(slot) = attribute_slot(address) else {
+        return value
+    }
+    if !(slot is .User { .. }) || g.interpolation_mode(slot) != 2 {
+        return value
+    }
+    // Vulkan supplies the divided varying; IPA.PASS exposes its numerator. The
+    // guest applies its own reciprocal-W multiplication afterwards.
+    let w_bits = g.read_attr(stage, 0x7c, true)?
+    let reciprocal_w = g.bitcast(g.float_ty, w_bits)
+    let varying = g.bitcast(g.float_ty, value)
+    let product = g.module.fmul(g.float_ty, varying, reciprocal_w)
+    g.bitcast(g.uint_ty, product)
+}
+
+// --- Integer multiply-add ---
+
+/// IMAD sources: factor, addend and the addend's high word.
+priv fn Gen.imad_sources(mut g: Gen, word: Word, uniform: bool, pair: bool) -> [u32; 3] fails { Error } {
+    let op = word.opcode()
+    if uniform {
+        let b = if op == 0x8a4 || op == 0x8a5 {
+            g.uconst(word.word(1))
+        } else {
+            g.native_address_register(word.bits(if op == 0x4a4 { 64 } else { 32 }, 8), true)?
+        }
+        let c = if op == 0x4a4 { g.uconst(word.word(1)) } else { g.native_address_register(word.bits(64, 8), true)? }
+        let register = word.bits(64, 8)
+        let high = if pair && register != 63 { g.native_address_register(register + 1, true)? } else { g.zero }
+        return [b, c, high]
+    }
+    if op == 0x625 {
+        let b = g.reg(word.bits(64, 8).to_u8())
+        let bank = g.uconst(word.bits(54, 5))
+        let byte = g.uconst(word.bits(38, 16))
+        let (c, high) = g.native_cbuf_pair(bank, byte, g.native.site)
+        return [b, c, high]
+    }
+    let b_source = decode_source(word, 1, false)?
+    let c_source = decode_source(word, 2, false)?
+    let b = g.operand(b_source, false)?
+    let c = g.operand(c_source, false)?
+    let register = word.bits(64, 8)
+    let high = if pair && register != 255 { g.reg(std.num.min(register + 1, 255).to_u8()) } else { g.zero }
+    [b, c, high]
+}
+
+fn Gen.native_imad(mut g: Gen, word: Word) -> () fails { Error } {
+    let op = word.opcode()
+    let uniform = op == 0x2a4 || op == 0x4a4 || op == 0x8a4 || op == 0x2a5 || op == 0x8a5
+    let wide = op == 0x225 || op == 0x625 || op == 0x825 || op == 0x2a5 || op == 0x8a5
+    let high = op == 0x227 || op == 0x827 || op == 0xa27
+    let pair = wide || high
+    let extended = word.bits(74, 1) != 0
+    if word.bits(72, 1) != 0
+        || word.bits(76, 5) != 0
+        || (pair && word.bits(75, 1) != 0)
+        || (!pair && word.bits(81, 3) != 7)
+    {
+        fail g.native_mode(word)
+    }
+    let a = g.native_address_register(word.bits(24, 8), uniform)?
+    let sources = g.imad_sources(word, uniform, pair)?
+    let b = sources[0]
+    let c = sources[1]
+    let destination = word.bits(16, 8)
+    let register_limit: u32 = if uniform { 63 } else { 255 }
+    if wide && (destination % 2 != 0 || destination + 1 >= register_limit) {
+        fail g.native_mode(word)
+    }
+    if !pair {
+        let negative = word.bits(75, 1) != 0 || (op == 0xe24 && word.bits(63, 1) != 0)
+        let addend = if !negative {
+            c
+        } else if extended {
+            g.module.result(OP_NOT, g.uint_ty, [c])
+        } else {
+            g.module.result(OP_I_SUB, g.uint_ty, [g.zero, c])
+        }
+        let product = g.module.result(OP_I_MUL, g.uint_ty, [a, b])
+        let value = g.module.result(OP_I_ADD, g.uint_ty, [product, addend])
+        if extended {
+            let predicate = g.native_address_predicate(word, uniform)
+            let carry = g.module.select(g.uint_ty, predicate, g.one, g.zero)
+            value = g.module.result(OP_I_ADD, g.uint_ty, [value, carry])
+        }
+        g.native_address_write(destination, uniform, value)
+        return
+    }
+    let signed = word.bits(73, 1) != 0
+    let carry_out = word.bits(81, 3)
+    if signed && carry_out != 7 {
+        fail g.native_mode(word)
+    }
+    let product = g.native_multiply_words(a, b, signed)
+    let carry_live = carry_out < 7
+    // .X adds predicate bits 87-90 as a carry-in. WIDE adds it at bit 0 of the
+    // product plus the register pair; HI.X adds source 2 to the high half only.
+    // Splitting the carry-in into a second add would drop the first overflow,
+    // so a live carry-out is the OR of both carries.
+    let (sum, carry) = g.native_add_words(product, if high && extended { [g.zero, c] } else { [c, sources[2]] }, carry_live)
+    if extended {
+        let predicate = g.native_address_predicate(word, uniform)
+        let extra = g.module.select(g.uint_ty, predicate, g.one, g.zero)
+        let (next, next_carry) = g.native_add_words(sum, if high { [g.zero, extra] } else { [extra, g.zero] }, carry_live)
+        sum = next
+        if carry_live {
+            carry = g.module.result(OP_LOGICAL_OR, g.bool_ty, [carry, next_carry])
+        }
+    }
+    g.native_address_write(destination, uniform, if high { sum[1] } else { sum[0] })
+    if wide {
+        g.native_address_write(destination + 1, uniform, sum[1])
+    }
+    g.native_address_carry(carry_out, uniform, carry)
+}

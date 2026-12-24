@@ -1,0 +1,660 @@
+namespace ampere_spirv
+
+// Texture and image operations. Mirrors Rust `emit/native/texture_sampling.rs`,
+// `emit/native/image_access.rs`, `emit/native/images/runtime.rs` and
+// `emit/native/sampling/{policy,wrap}.rs`.
+
+/// A sampler with its table element, validity and address policy.
+struct SelectedSampler {
+    sampler: Sampler
+    element: u32
+    valid: u32
+    policy: Policy
+}
+
+/// Work shared by every image and sampler pair of one instruction.
+struct TextureUse {
+    word: Word
+    operands: TexOperands
+    gradients: Option<(u32, u32)>
+    sampler_handle: u32
+    non_uniform: bool
+    offset: bool
+}
+
+/// Images of one instruction, color before depth.
+priv fn Gen.image_candidates(g: Gen, usage: ImageUse, typed: bool) -> Vec<Declaration> {
+    let out: Vec<Declaration> = []
+    for depth in [false, true] {
+        for image in g.native.images {
+            if image.binding.depth == depth
+                && image.binding.instructions.contains(usage.instruction)
+                && (!typed || usage.accepts_binding(image.binding))
+            {
+                out.push(image.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Runtime image tags do not distinguish depth, so for ordinary sampling the
+/// same float slice wins or misses identically on both arms.
+priv fn redundant_depth(images: [Declaration]) -> bool {
+    if images.len() < 2 {
+        return false
+    }
+    let first = images[0]
+    let last = images[images.len() - 1]
+    first.lookup.runtime()
+        && last.lookup.runtime()
+        && !first.binding.depth
+        && last.binding.depth
+        && first.binding.component == .Float
+        && last.binding.component == .Float
+        && first.binding.shape == last.binding.shape
+        && first.binding.arrayed == last.binding.arrayed
+}
+
+/// A fixed read of read-only bank bytes returns one handle to the whole
+/// derivative group, helpers included.
+priv fn Gen.immutable_handle(g: Gen, usage: ImageUse) -> bool {
+    let .Constant { bank, byte } = usage.handle else {
+        return false
+    }
+    bank.to_u64() < CBUF_COUNT
+        && byte % 4 == 0
+        && (g.native.readonly_constant_banks & (1u32 << bank.to_u32())) != 0
+}
+
+priv fn implicit_modes(sampler: Sampler) -> bool {
+    for modes in sampler.binding.address_modes {
+        for mode in modes {
+            if mode != 1 && mode != 3 && mode != 5 && mode != 6 && mode != 7 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fails { Error } {
+    let op = word.opcode()
+    let operands = tex_operands(word)
+    let lod_mode = word.bits(87, 3)
+    let ordinary = op == 0xb60 || op == 0xf60 || op == 0x361
+    if ordinary
+        && (operands.coordinates.is_empty()
+            || lod_mode == 4
+            || lod_mode == 5
+            || word.bits(77, 1) != 0
+            || word.bits(81, 3) != 7)
+    {
+        fail g.native_mode(word)
+    }
+    let usage = required(image_use(word, g.native.site))
+    let non_uniform = !g.native_image_handle_uniform(usage)
+    let handle = if c2_handle is .Some(found) { found } else { g.native_image_handle(usage) }
+    let mask = g.uconst(0xfffff)
+    let texture = g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+    let shift = g.uconst(20)
+    let sampler_handle = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [handle, shift])
+    let images = g.image_candidates(usage, true)
+    if ordinary && !usage.comparison && g.native.samplers.len() == 1 {
+        if g.native.samplers[0].lookup.runtime() && redundant_depth(images) {
+            let _ = images.pop() catch { _ => impossible() }
+        }
+    }
+    let declared: Vec<Sampler> = if images.is_empty() { [] } else { g.native.samplers.clone() }
+    let implicit = ordinary
+        && (lod_mode == 0 || (lod_mode == 2 && operands.lod.is_some()))
+        && g.fragment_uniform_entry
+        && word.predicate() == 7
+        && g.immutable_handle(usage)
+        && !images.is_empty()
+        && declared.len() == 1
+        && operands.offset.is_none()
+        && operands.reference.is_none()
+        && implicit_modes(declared[0])
+    // Derivatives belong to the guest quad, not to a descriptor's divergent
+    // dispatch branch. Compute them before any directory selection.
+    let explicit = ordinary && g.stage == .Fragment && (lod_mode == 0 || lod_mode == 2 || lod_mode == 6) && !implicit
+    let gradients: Option<(u32, u32)> = if explicit { Option.Some(g.native_sample_gradients(word, operands)) } else { .None }
+    // Sampler selection is independent of the image type group.
+    let samplers: Vec<SelectedSampler> = []
+    for sampler in declared {
+        let element = g.native_image_element(sampler.lookup, sampler_handle)
+        let count = g.uconst(sampler.descriptor_count)
+        let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
+        let policy = g.native_sampler_policy(sampler.binding, element)
+        samplers.push(SelectedSampler { sampler: sampler.clone(), element, valid, policy })
+    }
+    let offset = if op == 0xb63 || op == 0xf63 { word.bits(76, 2) != 0 } else { operands.offset.is_some() }
+    let shared = TextureUse { word, operands, gradients, sampler_handle, non_uniform, offset }
+    let reporting = g.native_fault_reporting()
+    let total = images.len() * samplers.len()
+    let pair: u64 = 0
+    let merges: Vec<u32> = []
+    // A handle belongs to at most one class, so each miss tries the next one.
+    for image in images {
+        let element = g.native_image_element(image.lookup, texture)
+        let count = g.uconst(if image.lookup.runtime() { std.u32.MAX } else { image.binding.count })
+        let image_valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
+        for selected in samplers {
+            pair += 1
+            let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [image_valid, selected.valid])
+            let last = !reporting && pair == total
+            let hit = g.module.id()
+            let merge = g.module.id()
+            let miss = if last { merge } else { g.module.id() }
+            g.module.selection_merge(merge)
+            g.module.branch_cond(valid, hit, miss)
+            g.module.label_id(hit)
+            g.texture_pair_body(shared, image, element, selected)?
+            g.module.branch(merge)
+            g.module.label_id(miss)
+            if !last {
+                merges.push(merge)
+            }
+        }
+    }
+    if reporting {
+        g.native_image_fault(handle, ACCESS_READ)
+    }
+    g.close_merges(merges)
+}
+
+priv fn Gen.close_merges(mut g: Gen, merges: [u32]) {
+    for back in 0..merges.len() {
+        let merge = merges[merges.len() - 1 - back]
+        g.module.branch(merge)
+        g.module.label_id(merge)
+    }
+}
+
+/// Descriptor row of a sampler which also depends on the image's scalar class.
+priv fn Gen.sampler_row(mut g: Gen, selected: SelectedSampler, image: Declaration) -> u32 {
+    let class: u32 = if image.binding.component != .Float { 1 } else { 0 }
+    if selected.sampler.lookup.runtime() {
+        let kind = g.uconst(class)
+        return g.module.result(OP_I_ADD, g.uint_ty, [selected.element, kind])
+    }
+    if selected.sampler.numeric is .Mixed {
+        let two = g.uconst(2)
+        let base = g.module.result(OP_I_MUL, g.uint_ty, [selected.element, two])
+        let kind = g.uconst(class)
+        return g.module.result(OP_I_ADD, g.uint_ty, [base, kind])
+    }
+    selected.element
+}
+
+priv fn Gen.texture_pair_body(
+    mut g: Gen,
+    shared: TextureUse,
+    image: Declaration,
+    element: u32,
+    selected: SelectedSampler
+) -> () fails { Error } {
+    let word = shared.word
+    let policy = selected.policy
+    let supported = g.native_sampler_supported(word, image, policy, shared.offset, g.true_id, shared.sampler_handle)
+    let hit_done: u32 = 0
+    if supported != g.true_id {
+        let run = g.module.id()
+        hit_done = g.module.id()
+        g.module.selection_merge(hit_done)
+        g.module.branch_cond(supported, run, hit_done)
+        g.module.label_id(run)
+    }
+    let image_id = g.native_descriptor(
+        image.variable, image.pointer, image.image, element, image.binding.count, shared.non_uniform
+    )
+    let row = g.sampler_row(selected, image)
+    let sampler_id = g.native_descriptor(
+        selected.sampler.variable, selected.sampler.pointer, selected.sampler.ty, row,
+        selected.sampler.physical_count, shared.non_uniform
+    )
+    let sampled_type = g.module.type_sampled_image(image.image)
+    let sampled = g.module.result(OP_SAMPLED_IMAGE, sampled_type, [image_id, sampler_id])
+    if shared.non_uniform && (image.binding.count != 1 || selected.sampler.physical_count != 1) {
+        g.module.decorate(sampled, DEC_NON_UNIFORM, [])
+    }
+    match word.opcode() {
+        0xb63 | 0xf63 => g.native_gather(word, image, sampled, policy)?
+        0xb69 | 0xf69 | 0x36a => g.native_query_lod(word, image, sampled)?
+        0xb6c | 0xf6c => g.native_gradient(word, image, sampled, policy)?
+        _ => g.native_sample(shared, image, sampled, policy)?
+    }
+    if hit_done != 0 {
+        g.module.branch(hit_done)
+        g.module.label_id(hit_done)
+    }
+}
+
+/// The handle word and byte of a plain TEX whose handle sits in bank 2.
+priv fn Gen.paired_texture(g: Gen, insts: [Inst], at: u64) -> Option<(Word, u32)> {
+    if at >= insts.len() {
+        return .None
+    }
+    let .Native { word, guard } = insts[at] else {
+        return .None
+    }
+    let mode = word.bits(87, 3)
+    if word.opcode() != 0xb60
+        || !guard.is_always()
+        || !(mode == 0 || mode == 1 || mode == 3)
+        || word.bits(76, 3) != 0
+        || g.shared_load_barrier.contains(at)
+        || g.shared_branch_barrier.contains(at)
+    {
+        return .None
+    }
+    let .Some(usage) = image_use(word, at.to_u32() * 16) else {
+        return .None
+    }
+    let .Constant { bank, byte } = usage.handle else {
+        return .None
+    }
+    // The host may publish only the consumed prefix of bank 2.
+    let .Some(end) = checked_add(byte, 4) else {
+        return .None
+    }
+    if bank == 2 && end <= g.native.c2_read_prefix { .Some((word, byte)) } else { .None }
+}
+
+fn Gen.native_texture_pair(mut g: Gen, insts: [Inst], start: u64) -> bool fails { Error } {
+    let banks = g.native.readonly_constant_banks & g.native.qualified_constant_banks
+    if g.native.fault_reporting || (banks & 4) == 0 {
+        return false
+    }
+    let .Some((first_word, x)) = g.paired_texture(insts, start) else {
+        return false
+    }
+    let .Some((second_word, y)) = g.paired_texture(insts, start + 1) else {
+        return false
+    }
+    if x == y {
+        return false
+    }
+    let bank = g.uconst(2)
+    let first_byte = g.uconst(x)
+    let second_byte = g.uconst(y)
+    if g.native_cbuf_proved_offset(bank, first_byte, 4, 4).is_none()
+        || g.native_cbuf_proved_offset(bank, second_byte, 4, 4).is_none()
+    {
+        return false
+    }
+    let next_site = (start + 1).to_u32() * 16
+    let first = g.native_cbuf(bank, first_byte, start.to_u32() * 16)
+    let second = g.native_cbuf(bank, second_byte, next_site)
+    g.native_texture(first_word, .Some(first))?
+    g.native.site = next_site
+    g.native.instruction = .Some(second_word)
+    g.native_texture(second_word, .Some(second))?
+    true
+}
+
+/// Signed four-bit texel offsets packed in one register.
+priv fn Gen.texel_offsets(mut g: Gen, packed: u32, count: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for component in 0..count {
+        let signed = g.bitcast(g.int_ty, packed)
+        let start = g.uconst(component * 4)
+        let width = g.uconst(4)
+        out.push(g.module.result(OP_BIT_FIELD_S_EXTRACT, g.int_ty, [signed, start, width]))
+    }
+    out
+}
+
+priv fn shape_dimensions(shape: ImageShape) -> u32 {
+    match shape {
+        .D1 => 1
+        .D2 => 2
+        .D3 => 3
+        .Cube | .Buffer => 0
+    }
+}
+
+priv fn Gen.native_sample(mut g: Gen, shared: TextureUse, image: Declaration, sampled: u32, policy: Policy) -> () fails { Error } {
+    let word = shared.word
+    let operands = shared.operands
+    let coordinates: Vec<u32> = []
+    for register in operands.coordinates {
+        let value = g.reg(register)
+        coordinates.push(g.bitcast(g.float_ty, value))
+    }
+    if image.binding.arrayed {
+        let raw = g.reg(operands.coordinates[0])
+        let layer = g.module.result(OP_CONVERT_U_TO_F, g.float_ty, [raw])
+        coordinates = rotate_layer(coordinates, layer)
+    }
+    let gradients = shared.gradients
+    g.native_sampler_coordinates(mut coordinates, image, policy, mut gradients)
+    let coordinate = coordinates[0]
+    if coordinates.len() != 1 {
+        let ty = g.module.type_vector(g.float_ty, coordinates.len().to_u32())
+        coordinate = g.module.construct(ty, coordinates)
+    }
+    let depth = operands.reference.is_some()
+    let reference: u32 = 0
+    if operands.reference is .Some(register) {
+        let value = g.reg(register)
+        reference = g.bitcast(g.float_ty, value)
+    }
+    // Physical depth images also support ordinary reads; only comparison
+    // operations need a comparison-capable image.
+    if depth && !image.binding.depth {
+        fail g.native_mode(word)
+    }
+    let mode = word.bits(87, 3)
+    let fragment = g.stage == .Fragment
+    let explicit = gradients.is_some() || mode == 1 || mode == 3 || mode == 7 || !fragment
+    let extra = ImageOperands.new()
+    if gradients is .Some((dx, dy)) {
+        extra.set_grad(dx, dy)
+    } else if mode == 2 || mode == 6 {
+        // Bias uses implicit fragment derivatives, which other stages lack.
+        if !fragment {
+            fail g.native_mode(word)
+        }
+        let value = g.reg(required(operands.lod))
+        extra.set_bias(g.bitcast(g.float_ty, value))
+    } else if explicit {
+        let value = if operands.lod is .Some(register) { g.reg(register) } else { g.zero }
+        extra.set_lod(g.bitcast(g.float_ty, value))
+    }
+    if operands.offset is .Some(register) {
+        g.native_offset_operand(true)?
+        let packed = g.reg(register)
+        let dimensions = shape_dimensions(image.binding.shape)
+        if dimensions == 0 {
+            fail g.native_mode(word)
+        }
+        let offsets = g.texel_offsets(packed, dimensions)
+        let offset = offsets[0]
+        if dimensions != 1 {
+            let ty = g.module.type_vector(g.int_ty, dimensions)
+            offset = g.module.construct(ty, offsets)
+        }
+        extra.set_offset(offset)
+    }
+    let ty = if depth { g.float_ty } else { g.module.type_vector(image.scalar, 4) }
+    let words = operand_words(extra)
+    let result = if depth {
+        g.module.result_with(
+            if explicit { OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD } else { OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD },
+            ty, [sampled, coordinate, reference], words
+        )
+    } else {
+        g.module.result_with(
+            if explicit { OP_IMAGE_SAMPLE_EXPLICIT_LOD } else { OP_IMAGE_SAMPLE_IMPLICIT_LOD },
+            ty, [sampled, coordinate], words
+        )
+    }
+    let values: Vec<u32> = []
+    for component in 0u32..4 {
+        if (word.bits(72, 4) & (1u32 << component)) == 0 {
+            continue
+        }
+        let value = if depth { result } else { g.module.extract(image.scalar, result, component) }
+        values.push(if depth || image.binding.component != .Uint { g.bitcast(g.uint_ty, value) } else { value })
+    }
+    g.native_texture_results(word, values)
+}
+
+/// Moves the array layer from the first guest operand to the last coordinate.
+priv fn rotate_layer(values: [u32], layer: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for index in 1..values.len() {
+        out.push(values[index])
+    }
+    out.push(layer)
+    out
+}
+
+fn Gen.native_texture_results(mut g: Gen, word: Word, values: [u32]) {
+    let destinations = tex_destinations(word, values.len())
+    if word.bits(79, 1) == 0 {
+        for index in 0..std.num.min(destinations.len(), values.len()) {
+            if destinations[index] < 255 {
+                g.module.store(g.regs[destinations[index].to_u64()], values[index])
+            }
+        }
+        return
+    }
+    for index in 0..std.num.min(destinations.len(), (values.len() + 1) / 2) {
+        let low = g.bitcast(g.float_ty, values[index * 2])
+        let high = g.bitcast(g.float_ty, if index * 2 + 1 < values.len() { values[index * 2 + 1] } else { g.zero })
+        let vector = g.module.construct(g.vec2, [low, high])
+        let packed = g.module.ext(g.uint_ty, g.glsl, GLSL_PACK_HALF2X16, [vector])
+        if destinations[index] != 255 {
+            g.module.store(g.regs[destinations[index].to_u64()], packed)
+        }
+    }
+}
+
+// --- Untyped fetch, load, store and query ---
+
+fn Gen.native_image_operation(mut g: Gen, word: Word) -> () fails { Error } {
+    let site = g.native.site
+    let usage = required(image_use(word, site))
+    let non_uniform = !g.native_image_handle_uniform(usage)
+    let handle = g.native_image_handle(usage)
+    let key = handle
+    if usage.kind == .Sampled {
+        let mask = g.uconst(0xfffff)
+        key = g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+    }
+    if position_of(g.native.metadata_queries, site) is .Some(row) {
+        g.native_query_lod0(word, handle, key, row)
+        return
+    }
+    let images = g.image_candidates(usage, false)
+    let reporting = g.native_fault_reporting()
+    let merges: Vec<u32> = []
+    for index in 0..images.len() {
+        let image = images[index].clone()
+        let element = g.native_image_element(image.lookup, key)
+        let count = g.uconst(if image.lookup.runtime() { std.u32.MAX } else { image.binding.count })
+        let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
+        let last = !reporting && index + 1 == images.len()
+        let body = g.module.id()
+        let merge = g.module.id()
+        let miss = if last { merge } else { g.module.id() }
+        g.module.selection_merge(merge)
+        g.module.branch_cond(valid, body, miss)
+        g.module.label_id(body)
+        g.image_access(word, image, element, non_uniform)?
+        g.module.branch(merge)
+        g.module.label_id(miss)
+        if !last {
+            merges.push(merge)
+        }
+    }
+    if reporting {
+        g.native_image_fault(handle, usage.access)
+    }
+    g.close_merges(merges)
+}
+
+priv fn Gen.image_access(mut g: Gen, word: Word, image: Declaration, element: u32, non_uniform: bool) -> () fails { Error } {
+    let op = word.opcode()
+    if op == 0x593 || op == 0x59f {
+        let row = if image.binding.count == 1 { g.zero } else { element }
+        let divergent = non_uniform && image.binding.count != 1 && g.uint_literal(row).is_none()
+        if divergent {
+            g.module.decorate(row, DEC_NON_UNIFORM, [])
+        }
+        let pointer = g.module.access_chain(image.pointer, image.variable, [row])
+        if divergent {
+            g.module.decorate(pointer, DEC_NON_UNIFORM, [])
+        }
+        g.native_surface_atomic(word, image, pointer)?
+        return
+    }
+    let descriptor = g.native_descriptor(
+        image.variable, image.pointer, image.image, element, image.binding.count, non_uniform
+    )
+    match op {
+        0xb6f | 0x370 => g.native_image_query(word, image, descriptor)?
+        0xb97 | 0xb9b => g.native_surface(word, image, descriptor)?
+        _ => g.native_fetch(word, image, descriptor)?
+    }
+}
+
+/// Registers holding a fetch coordinate, array layer first.
+priv fn fetch_registers(word: Word, level_or_offset: bool, multisampled: bool) -> Vec<u32> {
+    let dim = word.bits(61, 3)
+    let a = word.bits(24, 8)
+    let b = word.bits(32, 8)
+    if word.opcode() == 0x367 {
+        let count: u32 = if dim == 0 { 1 } else if dim == 1 { 2 } else { 3 }
+        let in_a = (count + 2) / 2
+        let out: Vec<u32> = []
+        for index in 0..count {
+            out.push(if index < in_a { a + index } else { b + index - in_a })
+        }
+        return out
+    }
+    if multisampled || level_or_offset {
+        if dim == 5 {
+            return [a, a + 1, b]
+        }
+        return if dim == 0 && !multisampled { [a] } else { [a, a + 1] }
+    }
+    match dim {
+        0 => [a]
+        1 => [a, b]
+        _ => [a, a + 1, b]
+    }
+}
+
+priv fn Gen.clamped_reg(mut g: Gen, register: u32) -> u32 {
+    g.reg(std.num.min(register, 255).to_u8())
+}
+
+priv fn Gen.native_fetch(mut g: Gen, word: Word, image: Declaration, descriptor: u32) -> () fails { Error } {
+    let dim = word.bits(61, 3)
+    let base_b = word.bits(32, 8)
+    let level = word.bits(87, 3) == 3
+    let offset = word.bits(76, 1) != 0
+    let multisampled = word.bits(78, 1) != 0
+    if image.binding.kind != .Sampled
+        || !(dim == 0 || dim == 1 || dim == 2 || dim == 5)
+        || multisampled != image.binding.multisampled
+    {
+        fail g.native_mode(word)
+    }
+    let registers = fetch_registers(word, level || offset, multisampled)
+    if dim == 5 && !multisampled {
+        registers = rotate_layer(registers, registers[0])
+    }
+    let coordinates: Vec<u32> = []
+    for register in registers {
+        let value = g.clamped_reg(register)
+        coordinates.push(g.bitcast(g.int_ty, value))
+    }
+    let coordinate = g.native_coordinate(coordinates)
+    let extra = ImageOperands.new()
+    let after_layer = base_b + (if dim == 5 { 1 } else { 0 })
+    if multisampled {
+        extra.set_sample(g.clamped_reg(after_layer))
+    } else if image.binding.shape != .Buffer {
+        extra.set_lod(if level { g.clamped_reg(after_layer) } else { g.zero })
+    }
+    if offset {
+        if multisampled || dim != 1 {
+            fail g.native_mode(word)
+        }
+        g.native_offset_operand(true)?
+        let raw = g.clamped_reg(base_b + (if level { 1 } else { 0 }))
+        let packed = g.bitcast(g.int_ty, raw)
+        let width = g.uconst(4)
+        let components: Vec<u32> = []
+        for index in 0u32..2 {
+            let start = g.uconst(index * 4)
+            components.push(g.module.result(OP_BIT_FIELD_S_EXTRACT, g.int_ty, [packed, start, width]))
+        }
+        extra.set_offset(g.native_coordinate(components))
+    }
+    let ty = g.module.type_vector(image.scalar, 4)
+    let result = g.module.result_with(OP_IMAGE_FETCH, ty, [descriptor, coordinate], operand_words(extra))
+    let values = g.native_image_components(word, image, result)
+    g.native_texture_results(word, values)
+}
+
+fn Gen.native_runtime_image_lookup(mut g: Gen, binding: u32, header: Header, handle: u32) -> u32 {
+    let block = g.module.current_block
+    if g.native.image_lookup_block != block {
+        g.native.image_lookup_block = block
+        g.native.image_lookup_cache.clear()
+    } else {
+        for item in g.native.image_lookup_cache {
+            if item.0 == binding && item.1 == handle {
+                return item.2
+            }
+        }
+    }
+    let result = if header.count is .Runtime {
+        g.native_direct_index(header.sampler, binding, handle)
+    } else {
+        let directory = required(g.native.image_cache.direct.clone())
+        let group = required(directory.groups.get_cloned(binding))
+        g.native_direct_indexed_lookup(group, handle)
+    }
+    // Record under the block the lookup ends in, so later lookups in the same
+    // straight-line block reuse it.
+    g.native.image_lookup_block = g.module.current_block
+    g.native.image_lookup_cache.push((binding, handle, result))
+    result
+}
+
+// --- Sampler address policy ---
+
+fn Gen.native_sampler_policy(mut g: Gen, sampler: SamplerBinding, element: u32) -> Policy {
+    let runs: Vec<(u32, u32)> = []
+    let union: u32 = 0
+    for index in 0..std.num.min(sampler.address_modes.len(), sampler.count.to_u64()) {
+        let bits = encode(sampler.address_modes[index])
+        union |= bits
+        if runs.len() == 0 || runs[runs.len() - 1].1 != bits {
+            runs.push((index.to_u32(), bits))
+        }
+    }
+    let legacy_axes = (union >> 16) & 7
+    let mirror_axes = (union >> 20) & 7
+    let bits = if (legacy_axes | mirror_axes) == 0 { g.zero } else { g.native_sampler_policy_tree(element, runs) }
+    Policy { bits, legacy_axes, mirror_axes }
+}
+
+fn Gen.native_sampler_coordinates(
+    mut g: Gen,
+    mut coordinates: Vec<u32>,
+    image: Declaration,
+    policy: Policy,
+    mut gradients: Option<(u32, u32)>
+) {
+    // Cube addressing is face selection, not sampler wrapping.
+    let dimensions = shape_dimensions(image.binding.shape)
+    for axis in 0..dimensions {
+        if (policy.mirror_axes & (1u32 << axis)) == 0 {
+            continue
+        }
+        let coordinate = coordinates[axis.to_u64()]
+        let mask = g.uconst(1u32 << (20 + axis))
+        let selected = g.module.result(OP_BITWISE_AND, g.uint_ty, [policy.bits, mask])
+        let mirror = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [selected, g.zero])
+        // Derivatives come from the original guest coordinates. Border
+        // filtering remains in the host sampler after this transform.
+        if gradients is .Some((dx, dy)) {
+            let zero = g.fconst(0)
+            let negative = g.module.result(OP_F_ORD_LESS_THAN, g.bool_ty, [coordinate, zero])
+            let reflect = g.module.result(OP_LOGICAL_AND, g.bool_ty, [mirror, negative])
+            let next_dx = g.native_reflect_gradient(dx, dimensions.to_u64(), axis.to_u64(), reflect)
+            let next_dy = g.native_reflect_gradient(dy, dimensions.to_u64(), axis.to_u64(), reflect)
+            gradients = .Some((next_dx, next_dy))
+        }
+        let absolute = g.module.ext(g.float_ty, g.glsl, GLSL_F_ABS, [coordinate])
+        coordinates[axis.to_u64()] = g.module.select(g.float_ty, mirror, absolute, coordinate)
+    }
+}

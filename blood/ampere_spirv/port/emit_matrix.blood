@@ -1,0 +1,1073 @@
+namespace ampere_spirv
+
+// Cooperative matrix regions over the guest's packed half multiply.
+// Mirrors Rust `emit/native/matrix.rs`, `emit/native/matrix/*` and
+// `emit/native/matrix_load.rs`.
+
+@derive(Copy)
+struct MatrixState {
+    scratch: u32
+    subgroup: u32
+    half: u32
+    types: [u32; 3]
+    tile_words: u32
+    groups: u64
+    kplanes: u64
+    banks: u64
+}
+
+fn MatrixState.interface(this: MatrixState) -> [u32; 2] {
+    [this.scratch, this.subgroup]
+}
+
+/// Guaranteed Vulkan workgroup memory.
+const SHARED_BUDGET: u64 = 32768
+
+fn MatrixState.declare(mut module: Module, guest: Guest, spec: Specialization, uint: u32) -> Option<MatrixState> {
+    if !spec.cooperative_matrix
+        || guest.stage != .Compute
+        || spec.subgroup_size != 32
+        || guest.local_size[0] % 32 != 0
+    {
+        return .None
+    }
+    let present = false
+    let eligible: u64 = 0
+    let deep = false
+    for word in guest.words {
+        present = present || word.opcode() == 0x23c
+        if hmma_depth(word) is .Some(depth) {
+            eligible += 1
+            deep = deep || depth == 16
+        }
+    }
+    if !present {
+        return .None
+    }
+    let threads: u64 = 1
+    for size in guest.local_size {
+        threads *= size.to_u64()
+        if threads > std.u32.MAX.to_u64() {
+            return .None
+        }
+    }
+    let subgroups = threads / 32
+    let guest_bytes = div_ceil_u64(guest.info.shared_bytes.to_u64(), 4) * 4
+    // Extra quartet scratch must fit next to the guest's shared storage in the
+    // guaranteed budget; larger workgroups keep the pair footprint.
+    let quartets = guest_bytes + subgroups * 640 * 4 <= SHARED_BUDGET && has_quartet(guest.words)
+    let groups: u64 = if quartets { 2 } else { 1 }
+    // Stage both K8 slices before either is consumed when they fit. The two
+    // multiplies remain separate F16 rounding boundaries.
+    let double_words = 128 * (2 + groups * 3)
+    let kplanes: u64 = if deep && guest_bytes + subgroups * double_words * 4 <= SHARED_BUDGET { 2 } else { 1 }
+    let tile_words = 128 * (kplanes + groups * (kplanes + 1))
+    let words = subgroups * tile_words
+    // Leave room for two workgroups; otherwise order each overwrite explicitly.
+    let banks: u64 = if words * 8 + guest_bytes <= SHARED_BUDGET / 2 && eligible >= 2 { 2 } else { 1 }
+    if words * banks > std.u32.MAX.to_u64() {
+        return .None
+    }
+    module.extension("SPV_KHR_cooperative_matrix")
+    module.capability(CAP_COOPERATIVE_MATRIX_KHR)
+    module.capability(CAP_FLOAT16)
+    let half = module.type_float(16)
+    let length = module.constant(uint, (words * banks).to_u32())
+    // Cooperative access reads the pointed-to storage as matrix components, so
+    // one word carries two F16 values without unpacking.
+    let array = module.type_array(uint, length)
+    let scratch_pointer = module.type_pointer(STORAGE_WORKGROUP, array)
+    let scratch = module.variable(scratch_pointer, STORAGE_WORKGROUP)
+    let input = module.type_pointer(STORAGE_INPUT, uint)
+    let subgroup = module.variable(input, STORAGE_INPUT)
+    module.decorate(subgroup, DEC_BUILT_IN, [BUILTIN_SUBGROUP_ID])
+    let scope = module.constant(uint, SCOPE_SUBGROUP)
+    let dimension = module.constant(uint, 16)
+    let types: [u32; 3] = [0; 3]
+    for index in 0..types.len() {
+        let role = module.constant(uint, index.to_u32())
+        types[index] = module.type_cooperative_matrix([half, scope, dimension, dimension, role])
+    }
+    .Some(MatrixState { scratch, subgroup, half, types, tile_words: tile_words.to_u32(), groups, kplanes, banks })
+}
+
+fn hmma_depth(word: Word) -> Option<u8> {
+    let dest = word.bits(16, 8)
+    let a = word.bits(24, 8)
+    let b = word.bits(32, 8)
+    let c = word.bits(64, 8)
+    let mode = word.word(2) & ~0xff
+    let depth: u32 = if mode == 0 { 8 } else { 16 }
+    let ac = depth / 4
+    let bc = depth / 8
+    let valid = word.opcode() == 0x23c
+        && word.predicate() == 7
+        && (mode == 0 || mode == 0x800)
+        && (word.word(1) & ~0xff) == 0
+        && (word.word(3) & 0xc000_01ff) == 0
+        && dest % 2 == 0
+        && dest <= 252
+        && a % ac == 0
+        && a + ac <= 255
+        && b % bc == 0
+        && b + bc <= 255
+        && (c == 255 || (c % 2 == 0 && c <= 252))
+    if valid { .Some(depth.to_u8()) } else { .None }
+}
+
+priv fn overlaps(start: u32, count: u32, other: u32, other_count: u32) -> bool {
+    start < other + other_count && other < start + count
+}
+
+/// Whether two multiplies may share one staged batch.
+priv fn compatible(first: Word, second: Word) -> bool {
+    let .Some(depth) = hmma_depth(first) else {
+        return false
+    }
+    if hmma_depth(second) != .Some(depth) || first.bits(24, 8) != second.bits(24, 8) {
+        return false
+    }
+    let dest = first.bits(16, 8)
+    let c = second.bits(64, 8)
+    !overlaps(dest, 2, second.bits(16, 8), 2)
+        && !overlaps(dest, 2, second.bits(24, 8), depth.to_u32() / 4)
+        && !overlaps(dest, 2, second.bits(32, 8), depth.to_u32() / 8)
+        && (c == 255 || !overlaps(dest, 2, c, 2))
+}
+
+priv fn quartet_at(words: [Word], at: u64) -> bool {
+    if at + 4 > words.len() || hmma_depth(words[at]).is_none() {
+        return false
+    }
+    for later in 1..4 {
+        for earlier in 0..later {
+            if !compatible(words[at + earlier], words[at + later]) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn has_quartet(words: [Word]) -> bool {
+    for at in 0..words.len() {
+        if quartet_at(words, at) {
+            return true
+        }
+    }
+    false
+}
+
+// --- Register effects between multiplies ---
+
+/// A set of guest registers.
+struct RegisterSet {
+    bits: [bool; 256]
+}
+
+fn RegisterSet.new() -> RegisterSet {
+    RegisterSet { bits: [false; 256] }
+}
+
+/// Adds a span; false when it leaves the register file.
+fn RegisterSet.span(mut this: RegisterSet, first: u32, count: u32) -> bool {
+    if first == 255 {
+        return true
+    }
+    if first + count > 255 {
+        return false
+    }
+    for register in first..first + count {
+        this.bits[register.to_u64()] = true
+    }
+    true
+}
+
+struct Effects {
+    reads: RegisterSet
+    writes: RegisterSet
+    unconditional: bool
+    faults: bool
+}
+
+fn Effects.read(mut this: Effects, source: Operand) {
+    match source.val {
+        .Reg { index } => {
+            let _ = this.reads.span(index.to_u32(), 1)
+        }
+        .CBuf { .. } => this.faults = true
+        _ => {}
+    }
+}
+
+fn Effects.destination(mut this: Effects, dest: Dest) {
+    if dest is .Reg { index } {
+        let _ = this.writes.span(index.to_u32(), 1)
+    }
+}
+
+/// Models one instruction, or none when it must end the region. Such
+/// instructions receive fully materialised registers.
+priv fn effects_of(inst: Inst) -> Option<Effects> {
+    let plain = inst
+    let guard = plain.take_guard()
+    let effect = Effects {
+        reads: RegisterSet.new()
+        writes: RegisterSet.new()
+        unconditional: guard.is_always()
+        faults: false
+    }
+    let known = match plain {
+        .Nop | .Plop { .. } => true
+        .ZeroRegs { dest, count, .. } => effect.writes.span(dest.to_u32(), count.to_u32())
+        .Alu { dest, a, b, c, .. } => {
+            effect.read(a)
+            effect.read(b)
+            effect.read(c)
+            effect.destination(dest)
+            true
+        }
+        .SetPred { a, b, .. } => {
+            effect.read(a)
+            effect.read(b)
+            true
+        }
+        .Sel { dest, a, b, .. } => {
+            effect.read(a)
+            effect.read(b)
+            effect.destination(dest)
+            true
+        }
+        .Special { dest, .. } => {
+            effect.destination(dest)
+            true
+        }
+        .Native { word, .. } => native_effects(word, mut effect)
+        _ => false
+    }
+    if !known {
+        return .None
+    }
+    // A faulting load can leave its destination unchanged, so an old fragment
+    // is materialised before any such overwrite.
+    effect.unconditional = effect.unconditional && !effect.faults
+    .Some(effect)
+}
+
+priv fn read_sources(word: Word, mut effect: Effects) -> bool {
+    for input in [1u64, 2] {
+        let source = try decode_source(word, input, false)
+        match source {
+            .Ok(value) => effect.read(value)
+            .Err(_) => return false
+        }
+    }
+    true
+}
+
+priv fn native_effects(word: Word, mut effect: Effects) -> bool {
+    let op = word.opcode()
+    let dest = word.bits(16, 8)
+    let a = word.bits(24, 8)
+    let b = word.bits(32, 8)
+    let c = word.bits(64, 8)
+    match op {
+        0x290 | 0x890 | 0x292 | 0x892 | 0x291 | 0x891 | 0x299 | 0x499 | 0x899 | 0x2a4 | 0x4a4 | 0x8a4 | 0x2a5 | 0x8a5 | 0x81c | 0x89c => true
+        0x210 | 0x810 | 0xa10 | 0xc10 | 0x212 | 0x812 | 0xa12 | 0xc12 => {
+            if op == 0xa10 || op == 0xa12 {
+                effect.faults = true
+            }
+            effect.reads.span(a, 1)
+                && effect.reads.span(c, 1)
+                && ((op != 0x210 && op != 0x212) || effect.reads.span(b, 1))
+                && effect.writes.span(dest, 1)
+        }
+        0x231 | 0x431 | 0x631 | 0x831 | 0xa31 => {
+            for input in 0u64..3 {
+                match try decode_half_source(word, input) {
+                    .Ok(source) => effect.read(source.value)
+                    .Err(_) => return false
+                }
+            }
+            effect.writes.span(dest, 1)
+        }
+        0x211 | 0x811 | 0xa11 | 0xc11 => {
+            if op == 0xa11 {
+                effect.faults = true
+            }
+            effect.reads.span(a, 1)
+                && (op != 0x211 || effect.reads.span(b, 1))
+                && (word.bits(80, 1) == 0 || word.bits(73, 1) != 0 || effect.reads.span(c, 1))
+                && effect.writes.span(dest, 1)
+        }
+        0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x225 | 0x625 | 0x825 | 0x227 | 0x827 | 0xa27 => {
+            let wide = op == 0x225 || op == 0x625 || op == 0x825
+            let pair = wide || op == 0x227 || op == 0x827 || op == 0xa27
+            if !effect.reads.span(a, 1) {
+                return false
+            }
+            if op == 0x625 {
+                effect.faults = true
+                if !effect.reads.span(c, 1) {
+                    return false
+                }
+            } else {
+                if !read_sources(word, mut effect) {
+                    return false
+                }
+                if pair && c != 255 && !effect.reads.span(std.num.min(c + 1, 255), 1) {
+                    return false
+                }
+            }
+            effect.writes.span(dest, if wide { 2 } else { 1 })
+        }
+        0x219 | 0x419 | 0x819 | 0xa19 | 0xc19 =>
+            effect.reads.span(a, 1) && read_sources(word, mut effect) && effect.writes.span(dest, 1)
+        0x83b => {
+            let mode = word.bits(72, 2)
+            effect.faults = true
+            mode != 3 && effect.reads.span(a, 1) && effect.writes.span(dest, 1u32 << mode)
+        }
+        0x983 | 0x984 | 0x387 | 0x388 | 0x987 | 0x988 => {
+            let kind = word.bits(73, 3)
+            if kind > 6 {
+                return false
+            }
+            let count: u32 = if kind < 4 { 1 } else { 1u32 << (kind - 4) }
+            effect.faults = true
+            effect.reads.span(a, 1)
+                && (if op == 0x983 || op == 0x984 { effect.writes.span(dest, count) } else { effect.reads.span(b, count) })
+        }
+        _ => false
+    }
+}
+
+// --- Staged operands ---
+
+/// One staged input fragment: its base registers (255 for none) and the loaded
+/// matrix of each K plane, zero until loaded.
+@derive(Copy)
+struct MatrixInput {
+    registers: [u8; 2]
+    planes: [u32; 2]
+}
+
+@derive(Copy)
+struct Operands {
+    depth: u8
+    a: MatrixInput
+    b: [MatrixInput; 2]
+    groups: u64
+}
+
+priv fn register_or_none(words: [Word], at: u64, bit: u32) -> u8 {
+    if at < words.len() { words[at].bits(bit, 8).to_u8() } else { 255 }
+}
+
+fn Operands.new(words: [Word], depth: u8) -> Operands {
+    let empty = MatrixInput { registers: [255; 2], planes: [0; 2] }
+    let out = Operands { depth, a: empty, b: [empty; 2], groups: div_ceil_u64(words.len(), 2) }
+    out.a.registers = [register_or_none(words, 0, 24), 255]
+    for group in 0..out.b.len() {
+        out.b[group].registers = [register_or_none(words, group * 2, 32), register_or_none(words, group * 2 + 1, 32)]
+    }
+    out
+}
+
+fn Operands.reuse(mut this: Operands, previous: Operands) {
+    if this.depth != previous.depth {
+        return
+    }
+    if this.a.registers == previous.a.registers {
+        this.a.planes = previous.a.planes
+    }
+    for group in 0..this.groups {
+        for prior in 0..previous.groups {
+            if previous.b[prior].registers == this.b[group].registers && previous.b[prior].planes[0] != 0 {
+                this.b[group].planes = previous.b[prior].planes
+                break
+            }
+        }
+    }
+}
+
+priv fn MatrixInput.touches(this: MatrixInput, width: u32, set: RegisterSet) -> bool {
+    for base in this.registers {
+        if base == 255 {
+            continue
+        }
+        for register in base.to_u32()..base.to_u32() + width {
+            if set.bits[register.to_u64()] {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn Operands.invalidate(mut this: Operands, writes: RegisterSet) {
+    if this.a.touches(this.depth.to_u32() / 4, writes) {
+        this.a.planes = [0; 2]
+    }
+    for group in 0..this.groups {
+        if this.b[group].touches(this.depth.to_u32() / 8, writes) {
+            this.b[group].planes = [0; 2]
+        }
+    }
+}
+
+priv fn Operands.add_reads(this: Operands, mut reads: RegisterSet) {
+    let _ = reads.span(this.a.registers[0].to_u32(), this.depth.to_u32() / 4)
+    for group in 0..this.groups {
+        for base in this.b[group].registers {
+            let _ = reads.span(base.to_u32(), this.depth.to_u32() / 8)
+        }
+    }
+}
+
+// --- Regions ---
+
+/// A live product and the destination pair of each column.
+@derive(Copy)
+struct Accumulator {
+    value: u32
+    dest: [u8; 2]
+}
+
+priv fn Accumulator.reads_any(this: Accumulator, set: RegisterSet) -> bool {
+    MatrixInput { registers: this.dest, planes: [0; 2] }.touches(2, set)
+}
+
+priv fn Accumulator.within(this: Accumulator, set: RegisterSet) -> bool {
+    for base in this.dest {
+        if base != 255 && (!set.bits[base.to_u64()] || !set.bits[base.to_u64() + 1]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_scratch_slots(export: [Accumulator], current: [u32]) -> bool {
+    if export.len() > current.len() {
+        return false
+    }
+    for index in 0..export.len() {
+        if export[index].value != current[index] {
+            return false
+        }
+    }
+    true
+}
+
+/// Splits live products by whether an effect observes or replaces them.
+priv fn split_live(live: [Accumulator], effect: Effects, capture: bool, mut keep: Vec<Accumulator>) -> Vec<Accumulator> {
+    let export: Vec<Accumulator> = []
+    for value in live {
+        let read = capture || value.reads_any(effect.reads)
+        let written = value.reads_any(effect.writes)
+        if read || (written && (!effect.unconditional || !value.within(effect.writes))) {
+            export.push(value)
+        }
+        if !read && !written {
+            keep.push(value)
+        }
+    }
+    export
+}
+
+/// State carried between the multiplies of one region.
+struct MatrixRegion {
+    layouts: Vec<Layout>
+    bank: u64
+    live: Vec<Accumulator>
+    current: Vec<u32>
+    previous: Option<Operands>
+    /// Whether the active bank's scratch may be overwritten without a barrier.
+    reusable: bool
+}
+
+priv fn Gen.export_live(mut g: Gen, mut r: MatrixRegion, export: [Accumulator]) {
+    if export.len() == 0 {
+        return
+    }
+    if !r.reusable && !same_scratch_slots(export, r.current) {
+        // An older fragment does not depend on the latest batch's loads.
+        g.native_matrix_barrier()
+    }
+    g.native_matrix_export(export, r.layouts[r.bank])
+    r.reusable = true
+}
+
+priv fn Gen.region_extent(g: Gen, p: Prepared, start: u64, available: u64) -> u64 {
+    let count: u64 = 0
+    for site in start..start + available {
+        if g.shared_branch_barrier.contains(site) || (site != start && g.shared_load_barrier.contains(site)) {
+            break
+        }
+        if hmma_depth(p.guest.words[site]).is_some() {
+            count = site + 1 - start
+        } else if effects_of(p.insts[site]).is_none() {
+            break
+        }
+    }
+    count
+}
+
+priv fn batch_size(words: [Word], at: u64, end: u64, groups: u64) -> u64 {
+    if groups == 2 && at + 4 <= end && quartet_at(words, at) {
+        4
+    } else if at + 2 <= end && compatible(words[at], words[at + 1]) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Sources already held as products, zero where registers must be read.
+priv fn initial_products(batch: [Word], live: [Accumulator]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for group in 0..div_ceil_u64(batch.len(), 2) {
+        let source = [register_or_none(batch, group * 2, 64), register_or_none(batch, group * 2 + 1, 64)]
+        let found: u32 = 0
+        for value in live {
+            if value.dest == source {
+                found = value.value
+                break
+            }
+        }
+        out.push(found)
+    }
+    out
+}
+
+priv fn Gen.region_batch(mut g: Gen, mut r: MatrixRegion, state: MatrixState, batch: [Word]) {
+    let initial = initial_products(batch, r.live)
+    let operands = Operands.new(batch, required(hmma_depth(batch[0])))
+    if r.previous is .Some(previous) {
+        operands.reuse(previous)
+    }
+    let effect = Effects { reads: RegisterSet.new(), writes: RegisterSet.new(), unconditional: true, faults: false }
+    operands.add_reads(mut effect.reads)
+    for index in 0..batch.len() {
+        if initial[index / 2] == 0 {
+            let _ = effect.reads.span(batch[index].bits(64, 8), 2)
+        }
+        let _ = effect.writes.span(batch[index].bits(16, 8), 2)
+    }
+    let keep: Vec<Accumulator> = []
+    let export = split_live(r.live, effect, false, mut keep)
+    r.live = keep
+    g.export_live(mut r, export)
+    if !r.reusable {
+        if state.banks == 2 {
+            // Stage into the other bank; the previous publication barrier
+            // already retired its reads.
+            r.bank = r.bank ^ 1
+            if r.bank == r.layouts.len() {
+                r.layouts.push(g.native_matrix_layout(state.groups, r.bank))
+            }
+        } else {
+            // Retaining products does not order other lanes' reads.
+            g.native_matrix_barrier()
+        }
+    }
+    let values = g.native_matrix_batch(batch, initial, r.layouts[r.bank], mut operands)
+    operands.invalidate(effect.writes)
+    r.previous = .Some(operands)
+    r.current = []
+    for value in values {
+        r.current.push(value.value)
+        r.live.push(value)
+    }
+    r.reusable = false
+}
+
+fn Gen.native_cooperative_hmma_region(mut g: Gen, p: Prepared, start: u64, available: u64) -> u64 fails { Error } {
+    let .Some(state) = g.native.matrix else {
+        return 0
+    }
+    // An accumulator survives unrelated scalar work and guest loads, but no
+    // control edge, shared barrier or unknown register effect.
+    let count = g.region_extent(p, start, available)
+    if count == 0 {
+        return 0
+    }
+    let r = MatrixRegion {
+        layouts: [g.native_matrix_layout(state.groups, 0)]
+        bank: 0
+        live: []
+        current: []
+        previous: .None
+        reusable: true
+    }
+    let site = start
+    let end = start + count
+    while site < end {
+        let word = p.guest.words[site]
+        if hmma_depth(word).is_some() {
+            let size = batch_size(p.guest.words, site, end, state.groups)
+            let batch: Vec<Word> = []
+            for at in site..site + size {
+                batch.push(p.guest.words[at])
+            }
+            g.region_batch(mut r, state, batch)
+            site += size
+            continue
+        }
+        let effect = required(effects_of(p.insts[site]))
+        if r.previous is .Some(previous) {
+            let kept = previous
+            kept.invalidate(effect.writes)
+            r.previous = .Some(kept)
+        }
+        let capture = effect.faults && g.native.fault_capture.is_some()
+        let keep: Vec<Accumulator> = []
+        let export = split_live(r.live, effect, capture, mut keep)
+        r.live = keep
+        g.export_live(mut r, export)
+        g.native.site = site.to_u32() * 16
+        g.native.instruction = .Some(word)
+        g.inst(p.guest.stage, p.insts[site])?
+        site += 1
+    }
+    if !same_scratch_slots(r.live, r.current) {
+        g.native_matrix_barrier()
+    }
+    g.native_matrix_export(r.live, r.layouts[r.bank])
+    count
+}
+
+// --- Scratch tiles ---
+
+struct Layout {
+    state: MatrixState
+    ids: MatrixLayoutIds
+}
+
+fn Gen.native_matrix_pointer(mut g: Gen, index: u32) -> u32 {
+    let state = required(g.native.matrix)
+    let pointer = g.module.type_pointer(STORAGE_WORKGROUP, g.uint_ty)
+    g.module.access_chain(pointer, state.scratch, [index])
+}
+
+/// `base + offset`, or `base` itself for a zero offset.
+priv fn Gen.matrix_index(mut g: Gen, base: u32, offset: u32) -> u32 {
+    if offset == 0 {
+        return base
+    }
+    let id = g.uconst(offset)
+    g.module.result(OP_I_ADD, g.uint_ty, [base, id])
+}
+
+priv fn Gen.matrix_put(mut g: Gen, index: u32, value: u32) {
+    let pointer = g.native_matrix_pointer(index)
+    g.coherent_store(pointer, value, STORAGE_WORKGROUP)
+}
+
+fn Gen.native_matrix_barrier(mut g: Gen) {
+    let scope = g.uconst(SCOPE_SUBGROUP)
+    let semantics = g.memory_semantics(0x108)
+    g.module.void(OP_CONTROL_BARRIER, [scope, scope, semantics])
+}
+
+fn Gen.native_cooperative_hmma(mut g: Gen, word: Word, depth: u8) {
+    let layout = g.native_matrix_layout(1, 0)
+    let operands = Operands.new([word], depth)
+    let values = g.native_matrix_batch([word], [0], layout, mut operands)
+    g.native_matrix_export(values, layout)
+}
+
+/// Row pairs of each staged plane of one input.
+priv fn Gen.plane_rows(mut g: Gen, bases: [u32], index: u32) -> Vec<[u32; 2]> {
+    let out: Vec<[u32; 2]> = []
+    for base in bases {
+        let first = g.module.result(OP_I_ADD, g.uint_ty, [base, index])
+        out.push([first, g.matrix_index(first, 64)])
+    }
+    out
+}
+
+priv fn Gen.plane_bases(mut g: Gen, base: u32, offset: u32, planes: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for plane in 0..planes {
+        out.push(g.matrix_index(base, offset + plane.to_u32() * 128))
+    }
+    out
+}
+
+/// Lane-dependent positions every layout shares.
+@derive(Copy)
+struct MatrixOrigin {
+    index: u32
+    base: u32
+    stride: u32
+}
+
+priv fn Gen.matrix_origin(mut g: Gen, state: MatrixState) -> MatrixOrigin {
+    let lane = g.native_lane()
+    let two = g.uconst(2)
+    let mask = g.uconst(3)
+    let row = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [lane, two])
+    let pair = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, mask])
+    let stride = g.uconst(8)
+    let first = g.module.result(OP_I_MUL, g.uint_ty, [row, stride])
+    let index = g.module.result(OP_I_ADD, g.uint_ty, [first, pair])
+    let subgroup = g.module.load(g.uint_ty, state.subgroup)
+    let words = g.uconst(state.tile_words * state.banks.to_u32())
+    let base = g.module.result(OP_I_MUL, g.uint_ty, [subgroup, words])
+    MatrixOrigin { index, base, stride }
+}
+
+priv fn Gen.matrix_build_layout(mut g: Gen, state: MatrixState, origin: MatrixOrigin, groups: u64, bank: u64) -> MatrixLayoutIds {
+    let base = g.matrix_index(origin.base, state.tile_words * bank.to_u32())
+    let abase = g.plane_bases(base, 0, state.kplanes)
+    let ai_rows = g.plane_rows(abase, origin.index)
+    let tiles: Vec<MatrixTileIds> = []
+    for group in 0..groups {
+        let offset = 128 * (state.kplanes + group * (state.kplanes + 1)).to_u32()
+        let bbase = g.plane_bases(base, offset, state.kplanes)
+        let bi_cols = g.plane_rows(bbase, origin.index)
+        let cbase = g.matrix_index(base, offset + state.kplanes.to_u32() * 128)
+        let ci = g.module.result(OP_I_ADD, g.uint_ty, [cbase, origin.index])
+        let ci_slots = [ci, g.matrix_index(ci, 4), g.matrix_index(ci, 64), g.matrix_index(ci, 68)]
+        tiles.push(MatrixTileIds { bbase, bi_cols, cbase, ci_slots })
+    }
+    MatrixLayoutIds { abase, ai_rows, stride: origin.stride, tiles }
+}
+
+fn Gen.native_matrix_layout(mut g: Gen, groups: u64, bank: u64) -> Layout {
+    let state = required(g.native.matrix)
+    if bank < g.native.matrix_layouts.len() && groups <= g.native.matrix_layouts[bank].tiles.len() {
+        let ids = g.native.matrix_layouts[bank].clone()
+        ids.tiles.truncate(groups)
+        return Layout { state, ids }
+    }
+    let origin = g.matrix_origin(state)
+    let ids = g.matrix_build_layout(state, origin, groups, bank)
+    Layout { state, ids }
+}
+
+/// Builds every bank at entry and clears the lanes' unused K rows.
+fn Gen.native_matrix_open(mut g: Gen) {
+    let .Some(state) = g.native.matrix else {
+        return
+    }
+    g.native.matrix_layouts.clear()
+    let origin = g.matrix_origin(state)
+    let layouts: Vec<MatrixLayoutIds> = []
+    for bank in 0..state.banks {
+        let ids = g.matrix_build_layout(state, origin, state.groups, bank)
+        for plane in 0..state.kplanes {
+            for row in ids.ai_rows[plane] {
+                g.matrix_put(g.matrix_index(row, 4), g.zero)
+            }
+            for tile in ids.tiles {
+                for column in tile.bi_cols[plane] {
+                    g.matrix_put(g.matrix_index(column, 4), g.zero)
+                }
+            }
+        }
+        layouts.push(ids)
+    }
+    g.native.matrix_layouts = layouts
+}
+
+priv fn Gen.matrix_stage(mut g: Gen, groups: u64, k: u64, plane: u64, layout: Layout, operands: Operands) {
+    if operands.a.planes[k] == 0 {
+        let base = operands.a.registers[0] + k.to_u8() * 2
+        for row in 0..2 {
+            let packed = g.reg(base + row.to_u8())
+            g.matrix_put(layout.ids.ai_rows[plane][row], packed)
+        }
+    }
+    for group in 0..groups {
+        if operands.b[group].planes[k] != 0 {
+            continue
+        }
+        for column in 0..2 {
+            let base = operands.b[group].registers[column]
+            let packed = g.reg(if base == 255 { 255 } else { base + k.to_u8() })
+            g.matrix_put(layout.ids.tiles[group].bi_cols[plane][column], packed)
+        }
+    }
+}
+
+fn Gen.native_matrix_export(mut g: Gen, values: [Accumulator], layout: Layout) {
+    let width = layout.ids.tiles.len()
+    let first: u64 = 0
+    while first < values.len() {
+        let end = std.num.min(first + width, values.len())
+        for at in first..end {
+            let pointer = g.native_matrix_pointer(layout.ids.tiles[at - first].cbase)
+            g.cooperative_matrix_store(pointer, values[at].value, layout.ids.stride)
+        }
+        g.native_matrix_barrier()
+        let packed: Vec<(u8, u32)> = []
+        for at in first..end {
+            for column in 0..2 {
+                let destination = values[at].dest[column]
+                if destination == 255 {
+                    continue
+                }
+                for row in 0..2 {
+                    let pointer = g.native_matrix_pointer(layout.ids.tiles[at - first].ci_slots[row * 2 + column])
+                    packed.push((destination + row.to_u8(), g.coherent_load(g.uint_ty, pointer, STORAGE_WORKGROUP)))
+                }
+            }
+        }
+        g.native_matrix_barrier()
+        for item in packed {
+            g.write(.Reg { index: item.0 }, item.1, Guard.always())
+        }
+        first = end
+    }
+}
+
+/// Stages accumulator registers which are not already a retained product.
+priv fn Gen.stage_accumulator(mut g: Gen, words: [Word], group: u64, layout: Layout) {
+    for tile in 0..2 {
+        let at = group * 2 + tile
+        for row in 0..2 {
+            let packed = g.zero
+            if at < words.len() {
+                let c = words[at].bits(64, 8).to_u8()
+                packed = g.reg(if c == 255 { 255 } else { c + row.to_u8() })
+            }
+            g.matrix_put(layout.ids.tiles[group].ci_slots[row * 2 + tile], packed)
+        }
+    }
+}
+
+priv fn Gen.matrix_plane_load(mut g: Gen, ty: u32, index: u32, layout: u32, stride: u32) -> u32 {
+    let pointer = g.native_matrix_pointer(index)
+    g.cooperative_matrix_load(ty, pointer, layout, stride)
+}
+
+/// `initial` holds retained products, zero where registers supply them.
+fn Gen.native_matrix_batch(mut g: Gen, words: [Word], initial: [u32], layout: Layout, mut operands: Operands) -> Vec<Accumulator> {
+    let state = layout.state
+    let groups = div_ceil_u64(words.len(), 2)
+    let zero_bits = g.fconst(0)
+    let zero = g.module.result(OP_F_CONVERT, state.half, [zero_bits])
+    let products: Vec<u32> = Vec.from_slice(initial)
+    for group in 0..groups {
+        if products[group] != 0 {
+            continue
+        }
+        let empty = words[group * 2].bits(64, 8) == 255
+            && (group * 2 + 1 >= words.len() || words[group * 2 + 1].bits(64, 8) == 255)
+        if empty {
+            products[group] = g.module.construct(state.types[2], [zero])
+        } else {
+            g.stage_accumulator(words, group, layout)
+        }
+    }
+    let steps = (operands.depth / 8).to_u64()
+    let prestaged = state.kplanes >= steps
+    if prestaged {
+        for k in 0..steps {
+            g.matrix_stage(groups, k, k, layout, operands)
+        }
+        g.native_matrix_barrier()
+    }
+    for k in 0..steps {
+        let plane = if prestaged { k } else { 0 }
+        if !prestaged {
+            g.matrix_stage(groups, k, plane, layout, operands)
+            g.native_matrix_barrier()
+        }
+        // The publication barrier also retires scratch reads, even when every
+        // input was retained and nothing was staged.
+        if operands.a.planes[k] == 0 {
+            operands.a.planes[k] = g.matrix_plane_load(state.types[0], layout.ids.abase[plane], g.zero, layout.ids.stride)
+        }
+        for group in 0..groups {
+            if operands.b[group].planes[k] == 0 {
+                operands.b[group].planes[k] =
+                    g.matrix_plane_load(state.types[1], layout.ids.tiles[group].bbase[plane], g.one, layout.ids.stride)
+            }
+            if products[group] == 0 {
+                products[group] = g.matrix_plane_load(state.types[2], layout.ids.tiles[group].cbase, g.zero, layout.ids.stride)
+            }
+            // Separate multiplies keep both K8 rounding boundaries.
+            products[group] = g.module.result(
+                OP_COOPERATIVE_MATRIX_MUL_ADD_KHR, state.types[2],
+                [operands.a.planes[k], operands.b[group].planes[k], products[group]]
+            )
+        }
+        if !prestaged && k + 1 < steps {
+            g.native_matrix_barrier()
+        }
+    }
+    let out: Vec<Accumulator> = []
+    for group in 0..groups {
+        out.push(Accumulator {
+            value: products[group]
+            dest: [register_or_none(words, group * 2, 16), register_or_none(words, group * 2 + 1, 16)]
+        })
+    }
+    out
+}
+
+// --- Matrix loads ---
+
+@derive(Copy, Eq)
+enum ReadGuard {
+    Proven
+    Inline
+}
+
+priv fn Gen.matrix_addresses(mut g: Gen, base: u32, offset: u32, count: u32, transposed: bool) -> Vec<u32> {
+    let lane = g.native_lane()
+    let three = g.uconst(3)
+    let two = g.uconst(2)
+    let row = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [lane, two])
+    let column = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, three])
+    let addresses: Vec<u32> = []
+    for matrix in 0..count {
+        if !transposed {
+            let bump = g.uconst(matrix * 8)
+            let source_lane = g.module.result(OP_I_ADD, g.uint_ty, [row, bump])
+            let start = g.native_shuffle(base, source_lane)
+            let column_byte = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [column, two])
+            let address = g.module.result(OP_I_ADD, g.uint_ty, [start, column_byte])
+            addresses.push(g.module.result(OP_I_ADD, g.uint_ty, [address, offset]))
+            continue
+        }
+        let first_row = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [column, g.one])
+        let column_byte = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [row, g.one])
+        for half in 0u32..2 {
+            let bump = g.uconst(matrix * 8 + half)
+            let source_lane = g.module.result(OP_I_ADD, g.uint_ty, [first_row, bump])
+            let start = g.native_shuffle(base, source_lane)
+            let address = g.module.result(OP_I_ADD, g.uint_ty, [start, column_byte])
+            addresses.push(g.module.result(OP_I_ADD, g.uint_ty, [address, offset]))
+        }
+    }
+    addresses
+}
+
+/// Pairwise maximum and union of address bits. The maximum bounds every extent
+/// and the union keeps every low bit, so together they prove all addresses.
+priv fn Gen.address_extent(mut g: Gen, addresses: [u32]) -> (u32, u32) {
+    let ranges: Vec<(u32, u32)> = []
+    for address in addresses {
+        ranges.push((address, address))
+    }
+    while ranges.len() > 1 {
+        let next: Vec<(u32, u32)> = []
+        let at: u64 = 0
+        while at < ranges.len() {
+            if at + 1 == ranges.len() {
+                next.push(ranges[at])
+            } else {
+                let largest = g.module.ext(g.uint_ty, g.glsl, GLSL_U_MAX, [ranges[at].0, ranges[at + 1].0])
+                let bits = g.module.result(OP_BITWISE_OR, g.uint_ty, [ranges[at].1, ranges[at + 1].1])
+                next.push((largest, bits))
+            }
+            at += 2
+        }
+        ranges = next
+    }
+    ranges[0]
+}
+
+/// Picks the first failing address without branching and reports one fault.
+priv fn Gen.report_first_failure(mut g: Gen, addresses: [u32], bytes: u32, mask: u32) {
+    let size = g.native.shared_bytes
+    let failed = addresses[addresses.len() - 1]
+    let limit: u32 = if size >= bytes { g.uconst(size - bytes) } else { 0 }
+    for back in 1..addresses.len() {
+        let address = addresses[addresses.len() - 1 - back]
+        let rest = g.module.result(OP_BITWISE_AND, g.uint_ty, [address, mask])
+        let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [rest, g.zero])
+        let bounded = if limit != 0 {
+            g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [address, limit])
+        } else {
+            g.false_id
+        }
+        let ok = g.module.result(OP_LOGICAL_AND, g.bool_ty, [aligned, bounded])
+        failed = g.module.select(g.uint_ty, ok, failed, address)
+    }
+    let guest = g.native_widen(failed)
+    g.native_fault(guest, bytes, ACCESS_READ | ACCESS_SHARED, g.native.site)
+}
+
+fn Gen.native_matrix_load_scalar(
+    mut g: Gen,
+    base: u32,
+    offset: u32,
+    destination: u32,
+    count: u32,
+    transposed: bool
+) -> () fails { Error } {
+    let addresses = g.matrix_addresses(base, offset, count, transposed)
+    if g.native.shared == 0 {
+        fail .Code
+    }
+    if addresses.len() == 1 {
+        g.native_matrix_load_results(addresses, destination, transposed, .Inline)?
+        return
+    }
+    let bytes: u32 = if transposed { 2 } else { 4 }
+    let (largest, bits) = g.address_extent(addresses)
+    let mask = g.uconst(bytes - 1)
+    let rest = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, mask])
+    let aligned = g.module.result(OP_I_EQUAL, g.bool_ty, [rest, g.zero])
+    let bounded = if g.native.shared_bytes >= bytes {
+        let limit = g.uconst(g.native.shared_bytes - bytes)
+        g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [largest, limit])
+    } else {
+        g.false_id
+    }
+    let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [aligned, bounded])
+    let fast = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    let reporting = g.native_fault_reporting()
+    let slow = if reporting { g.module.id() } else { done }
+    g.module.branch_cond(valid, fast, slow)
+    g.module.label_id(fast)
+    g.native_matrix_load_results(addresses, destination, transposed, .Proven)?
+    g.module.branch(done)
+    if reporting {
+        g.module.label_id(slow)
+        if g.native.fault_capture.is_some() {
+            g.native_matrix_load_results(addresses, destination, transposed, .Inline)?
+        } else {
+            g.report_first_failure(addresses, bytes, mask)
+        }
+        g.module.branch(done)
+    }
+    g.module.label_id(done)
+}
+
+fn Gen.native_matrix_load_results(
+    mut g: Gen,
+    addresses: [u32],
+    destination: u32,
+    transposed: bool,
+    guard: ReadGuard
+) -> () fails { Error } {
+    let width: u32 = if transposed { 2 } else { 4 }
+    let parts: u64 = if transposed { 2 } else { 1 }
+    for matrix in 0..addresses.len() / parts {
+        let words: Vec<u32> = []
+        for part in 0..parts {
+            let address = addresses[matrix * parts + part]
+            words.push(match guard {
+                .Proven => g.native_matrix_shared_word(address, width)
+                .Inline => g.native_matrix_shared_read(address, width)?
+            })
+        }
+        let value = words[0]
+        if transposed {
+            let shift = g.uconst(16)
+            let high = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [words[1], shift])
+            value = g.module.result(OP_BITWISE_OR, g.uint_ty, [words[0], high])
+        }
+        // Keep the guest's per-matrix write order: a later fault capture must
+        // see earlier completed destinations.
+        g.module.store(g.regs[destination.to_u64() + matrix], value)
+    }
+}

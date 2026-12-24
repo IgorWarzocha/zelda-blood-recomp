@@ -1,0 +1,382 @@
+namespace ampere_spirv
+
+// Emits a proved source plan. Mirrors Rust `emit/flow.rs` and
+// `emit/source_flow.rs`.
+
+fn Gen.forward_flow(mut g: Gen, p: Prepared, plan: FlowPlan) -> () fails { Error } {
+    g.fragment_uniform_entry = g.stage == .Fragment
+    let outside = LoopExits.scope(0)
+    g.forward_nodes(p, plan, plan.main.nodes, mut outside)?
+    g.fragment_uniform_entry = false
+}
+
+/// A straight run may be fused only up to the next branch destination.
+priv fn branch_entries(insts: [Inst]) -> Vec<bool> {
+    let entries = Vec.filled(insts.len() + 1, false)
+    for inst in insts {
+        if inst is .Branch { target, .. } {
+            if target < entries.len() {
+                entries[target] = true
+            }
+        }
+    }
+    entries
+}
+
+/// Instructions from `cursor` that stay adjacent and unentered.
+priv fn Gen.straight_run(g: Gen, nodes: [Node], cursor: u64) -> u64 {
+    let count: u64 = 1
+    let .Instruction { index } = nodes[cursor] else {
+        return 0
+    }
+    while cursor + count < nodes.len() {
+        let .Instruction { index: next } = nodes[cursor + count] else {
+            break
+        }
+        if next != index + count || g.branch_entries[next] {
+            break
+        }
+        count += 1
+    }
+    count
+}
+
+fn Gen.forward_nodes(mut g: Gen, p: Prepared, plan: FlowPlan, nodes: [Node], mut exits: LoopExits) -> () fails { Error } {
+    let cursor: u64 = 0
+    while cursor < nodes.len() {
+        if nodes[cursor] is .Instruction { index } {
+            let available = g.straight_run(nodes, cursor)
+            cursor += g.guest_sequence(p.guest, p.insts, index, available)?
+            continue
+        }
+        g.fragment_uniform_entry = false
+        g.forward_node(p, plan, nodes[cursor], mut exits)?
+        cursor += 1
+    }
+}
+
+priv fn Gen.branch_barrier(mut g: Gen, index: u64) {
+    if g.shared_branch_barrier.contains(index) {
+        g.subgroup_shared_barrier()
+    }
+}
+
+priv fn Gen.forward_node(mut g: Gen, p: Prepared, plan: FlowPlan, node: Node, mut exits: LoopExits) -> () fails { Error } {
+    match node {
+        .Instruction { .. } => fail .Code
+        .Acyclic { end, blocks, .. } => g.acyclic_scope(p, blocks, end)?
+        .Switch { index, reg, uniform, cases, merge_here } => {
+            g.branch_barrier(index)
+            if merge_here {
+                let inner = LoopExits.scope(0)
+                g.source_table_switch(p, plan, reg, uniform, cases, mut inner)?
+            } else {
+                if exits.merge == 0 {
+                    fail .Code
+                }
+                g.source_table_switch(p, plan, reg, uniform, cases, mut exits)?
+            }
+        }
+        .Router { router_end, blocks, targets, cases, local_merge, compact, .. } => {
+            let chosen = g.acyclic_router(p, blocks, router_end, targets)?
+            if !local_merge {
+                g.router_switch(p, plan, chosen, cases, mut exits)?
+            } else if compact {
+                let outside = LoopExits.scope(0)
+                g.router_switch(p, plan, chosen, cases, mut outside)?
+            } else {
+                g.router_loop(p, plan, chosen, cases)?
+            }
+        }
+        .TokenEdge { index } => g.branch_barrier(index)
+        .Terminal { index, guard, start, exit } => {
+            g.branch_barrier(index)
+            let merge = g.open_arm(guard)
+            g.guest_span(p.guest, p.insts, start, exit)?
+            g.native_return()
+            if merge != 0 {
+                g.module.label_id(merge)
+            }
+        }
+        .Island { island } => g.dispatch_island(p, island)?
+        .Scope { start, end, body, falls, compact } => {
+            g.guest_span(p.guest, p.insts, start, start + 1)?
+            if compact {
+                let outside = LoopExits.scope(0)
+                g.forward_nodes(p, plan, body, mut outside)?
+            } else {
+                g.single_pass_scope(p, plan, body, falls)?
+            }
+            g.guest_span(p.guest, p.insts, end - 1, end)?
+        }
+        .SinglePass { body, falls, .. } => g.single_pass_scope(p, plan, body, falls)?
+        .Skip { index, guard, body, falls } => {
+            g.branch_barrier(index)
+            let condition = g.branch_guard(guard)
+            let merge = g.module.id()
+            let run = g.module.id()
+            g.module.selection_merge(merge)
+            g.module.branch_cond(condition, merge, run)
+            g.module.label_id(run)
+            g.forward_nodes(p, plan, body, mut exits)?
+            if falls {
+                g.module.branch(merge)
+            }
+            g.module.label_id(merge)
+        }
+        .Loop { latch, continues, body, falls, tails, epilogue, outer_break, .. } => {
+            let select = tails.is_some() || outer_break.is_some()
+            let selection = if continues {
+                g.continue_loop(p, plan, body, falls, select)?
+            } else {
+                g.natural_loop(p, plan, latch, body, falls, select, epilogue)?
+            }
+            if tails is .Some(split) {
+                g.loop_exit_tails(p, latch + 1, selection, split)?
+            } else if outer_break is .Some(outer) {
+                if exits.merge == 0 {
+                    fail .Code
+                }
+                g.loop_outer_break(p, latch + 1, selection, outer, mut exits)?
+            }
+        }
+        .Diamond { index, guard, jump, left, left_falls, right, right_falls, .. } => {
+            g.branch_barrier(index)
+            let condition = g.branch_guard(guard)
+            let left_label = g.module.id()
+            let right_label = g.module.id()
+            let merge = g.module.id()
+            g.module.selection_merge(merge)
+            g.module.branch_cond(condition, right_label, left_label)
+            g.module.label_id(left_label)
+            g.forward_nodes(p, plan, left, mut exits)?
+            if left_falls {
+                if jump is .Some(at) {
+                    g.branch_barrier(at)
+                }
+                g.module.branch(merge)
+            }
+            g.module.label_id(right_label)
+            g.forward_nodes(p, plan, right, mut exits)?
+            if right_falls {
+                g.module.branch(merge)
+            }
+            g.module.label_id(merge)
+            if !left_falls && !right_falls {
+                g.module.void(OP_UNREACHABLE, [])
+            }
+        }
+        .Break { index, guard, alternate, tail } => {
+            if exits.merge == 0 {
+                fail .Code
+            }
+            g.natural_loop_break(p, index, guard, alternate, tail, mut exits)?
+        }
+        .Continue { index, guard } => g.natural_loop_continue(index, guard, exits)?
+        .Call { index, returned, procedure } => {
+            g.branch_barrier(index)
+            let .Branch { guard, .. } = p.insts[index] else {
+                fail .Code
+            }
+            let merge = g.open_arm(guard)
+            let outside = LoopExits.scope(0)
+            g.forward_nodes(p, plan, plan.procedures[procedure].body, mut outside)?
+            g.branch_barrier(returned)
+            if merge != 0 {
+                g.module.branch(merge)
+                g.module.label_id(merge)
+            }
+        }
+        .Exit { index, guard, condition } => {
+            g.branch_barrier(index)
+            let merge = g.open_leave(guard, condition)
+            g.native_return()
+            if merge != 0 {
+                g.module.label_id(merge)
+            }
+        }
+        .Kill { index, guard } => {
+            g.branch_barrier(index)
+            let merge = g.open_leave(guard, Guard.always())
+            g.native_fault_flush()
+            g.module.kill()
+            if merge != 0 {
+                g.module.label_id(merge)
+            }
+        }
+    }
+}
+
+/// Opens the arm which leaves the invocation; zero when unconditional.
+priv fn Gen.open_leave(mut g: Gen, guard: Guard, secondary: Guard) -> u32 {
+    if guard.is_always() && secondary.is_always() {
+        return 0
+    }
+    let outer = g.guard(guard)
+    let inner = g.guard(secondary)
+    let condition = g.module.result(OP_LOGICAL_AND, g.bool_ty, [outer, inner])
+    let run = g.module.id()
+    let merge = g.module.id()
+    g.module.selection_merge(merge)
+    g.module.branch_cond(condition, run, merge)
+    g.module.label_id(run)
+    merge
+}
+
+priv fn Gen.new_labels(mut g: Gen, count: u64) -> Vec<u32> {
+    let labels = Vec.with_capacity<u32>(count)
+    for _ in 0..count {
+        labels.push(g.module.id())
+    }
+    labels
+}
+
+/// Absent `exits` (merge zero) make the cases join at a merge of their own.
+priv fn Gen.source_table_switch(
+    mut g: Gen,
+    p: Prepared,
+    plan: FlowPlan,
+    reg: u8,
+    uniform: bool,
+    cases: [FlowCase],
+    mut exits: LoopExits
+) -> () fails { Error } {
+    let pc = g.indirect_pc(reg, uniform)?
+    let labels = g.new_labels(cases.len())
+    let missing = g.module.id()
+    let merge = g.module.id()
+    g.module.selection_merge(merge)
+    let arms: Vec<u32> = []
+    for index in 0..cases.len() {
+        arms.push(cases[index].entry.to_u32())
+        arms.push(labels[index])
+    }
+    g.module.switch_u32(pc, missing, arms)?
+    g.module.label_id(missing)
+    // The immutable source certificate excludes this value. Never turn it into
+    // a real arm if that contract is broken.
+    g.report_wild_pc(pc)
+    let local_merge = exits.merge == 0
+    if local_merge {
+        exits.merge = merge
+    }
+    for index in 0..cases.len() {
+        g.module.label_id(labels[index])
+        g.forward_nodes(p, plan, cases[index].body, mut exits)?
+        if cases[index].falls {
+            g.module.branch(exits.merge)
+        }
+    }
+    g.module.label_id(merge)
+    if !local_merge {
+        // Non-tail exits still belong to the enclosing synthetic loop.
+        g.module.void(OP_UNREACHABLE, [])
+    }
+}
+
+priv fn Gen.router_loop(mut g: Gen, p: Prepared, plan: FlowPlan, chosen: u32, cases: [FlowCase]) -> () fails { Error } {
+    let header = g.module.id()
+    let run = g.module.id()
+    let continued = g.module.id()
+    let merge = g.module.id()
+    g.module.branch(header)
+    g.module.label_id(header)
+    g.module.loop_merge(merge, continued)
+    g.module.branch(run)
+    g.module.label_id(run)
+    let local = LoopExits.scope(merge)
+    g.loop_depth += 1
+    let any_falls = g.router_switch(p, plan, chosen, cases, mut local)?
+    if any_falls {
+        g.module.branch(merge)
+    } else {
+        g.module.void(OP_UNREACHABLE, [])
+    }
+    g.loop_depth -= 1
+    g.module.label_id(continued)
+    g.module.branch(header)
+    g.module.label_id(merge)
+}
+
+/// Emits the selected case bodies; reports whether any reaches the merge.
+priv fn Gen.router_switch(
+    mut g: Gen,
+    p: Prepared,
+    plan: FlowPlan,
+    chosen: u32,
+    cases: [FlowCase],
+    mut exits: LoopExits
+) -> bool fails { Error } {
+    let labels = g.new_labels(cases.len())
+    let merge = g.module.id()
+    if cases.len() == 2 {
+        let expected = g.uconst(cases[0].entry.to_u32())
+        let take_first = g.module.result(OP_I_EQUAL, g.bool_ty, [chosen, expected])
+        g.module.selection_merge(merge)
+        g.module.branch_cond(take_first, labels[0], labels[1])
+    } else {
+        if cases.len() == 0 {
+            fail .Code
+        }
+        g.module.selection_merge(merge)
+        let arms: Vec<u32> = []
+        for index in 0..cases.len() - 1 {
+            arms.push(cases[index].entry.to_u32())
+            arms.push(labels[index])
+        }
+        g.module.switch_u32(chosen, labels[cases.len() - 1], arms)?
+    }
+    let any_falls = false
+    for index in 0..cases.len() {
+        g.module.label_id(labels[index])
+        g.forward_nodes(p, plan, cases[index].body, mut exits)?
+        if cases[index].falls {
+            any_falls = true
+            g.module.branch(merge)
+        }
+    }
+    g.module.label_id(merge)
+    any_falls
+}
+
+// --- Qualified source flow ---
+
+priv fn Gen.qualified_forward_flow(mut g: Gen, p: Prepared, qualified: QualifiedFlow) -> () fails { Error } {
+    g.forward_flow(p, qualified.plan)?
+    if qualified.plan.main.falls {
+        if g.native_fault_reporting() {
+            let address = g.native_u64(p.insts.len() * 16)
+            g.native_fault(address, 16, ACCESS_EXECUTE, std.u32.MAX)
+        }
+        g.module.void(OP_RETURN, [])
+    }
+}
+
+fn Gen.qualified_source_flow(mut g: Gen, p: Prepared, qualified: QualifiedFlow) -> () fails { Error } {
+    let .Some(constant) = p.dispatch.constant_targets else {
+        fail .Code
+    }
+    let .Some(targets) = constant.qualified else {
+        fail .Code
+    }
+    let proof = g.native_constant_domain(qualified.bytes, p.analysis.native_constants, targets.loads())
+    if proof.all_static {
+        g.native_constant_domain_enter(proof)
+        g.qualified_forward_flow(p, qualified)?
+        g.native_constant_domain_leave()
+        return
+    }
+    let fast = g.module.id()
+    let slow = g.module.id()
+    let merge = g.module.id()
+    g.module.selection_merge(merge)
+    g.module.branch_cond(proof.valid, fast, slow)
+    g.module.label_id(fast)
+    g.native_constant_domain_enter(proof)
+    g.qualified_forward_flow(p, qualified)?
+    g.native_constant_domain_leave()
+    g.module.label_id(slow)
+    g.dispatch_flow(p)?
+    g.module.label_id(merge)
+    g.module.void(OP_UNREACHABLE, [])
+}

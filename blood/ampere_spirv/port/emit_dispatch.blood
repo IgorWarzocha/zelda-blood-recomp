@@ -1,0 +1,376 @@
+namespace ampere_spirv
+
+// Program-counter dispatch for control flow without a structured proof.
+// Mirrors Rust `emit/dispatch.rs`.
+
+const MAX_DISPATCH_SUFFIX: u64 = 12
+
+/// One dispatcher case: entries `index..entry_end` run through `body_end`.
+struct DispatchRegion {
+    index: u64
+    entry_end: u64
+    body_end: u64
+    term: Term
+    straight: bool
+    island: Option<Island>
+}
+
+struct Cases {
+    order: Vec<u64>
+    successor: Vec<Option<u64>>
+}
+
+fn dispatch_straight(inst: Inst) -> bool {
+    if !predication_straight(inst) {
+        return false
+    }
+    match inst {
+        .Mem { .. } | .Atom { .. } | .AttrLoad { .. } | .AttrStore { .. } | .Ldc { .. } | .CBufLoad { .. } | .Local { .. } => false
+        .Native { word, .. } => match word.opcode() {
+            0x381 | 0x981 | 0x386 | 0x986 | 0x98e | 0x9a8 | 0x3a8 | 0x3a9 | 0xf8c | 0x38c | 0x38d | 0x387 | 0x983 | 0x987 | 0x388 | 0x984 | 0x988 | 0xb82 | 0xab9 | 0xabb => false
+            _ => true
+        }
+        _ => true
+    }
+}
+
+fn Gen.dispatch_flow(mut g: Gen, p: Prepared) -> () fails { Error } {
+    let regions = g.dispatch_regions(p)
+    g.pc_dispatch(p, regions, .None)?
+}
+
+fn Gen.dispatch_interval(mut g: Gen, p: Prepared, start: u64, end: u64) -> () fails { Error } {
+    let pc = g.uconst(start.to_u32())
+    g.store(g.pc, pc)
+    // Every original block entry and body stays; only this PC loop rejoins at
+    // its proved successor.
+    let body: Vec<DispatchRegion> = []
+    let steps = p.dispatch.steps
+    for ordinal in 0..steps.len() {
+        let index = steps.index[ordinal]
+        if index >= start && index < end {
+            body.push(DispatchRegion {
+                index
+                entry_end: index + 1
+                body_end: steps.body_end[ordinal]
+                term: steps.term[ordinal]
+                straight: false
+                island: .None
+            })
+        }
+    }
+    g.pc_dispatch(p, body, .Some(end))?
+}
+
+fn Gen.dispatch_island(mut g: Gen, p: Prepared, island: Island) -> () fails { Error } {
+    match island.body {
+        .Closed => g.dispatch_interval(p, island.start, island.end)?
+        .Forward => fail .Code
+        .BreakJoin { blocks } => g.dispatch_break_join(p, island.start, island.end, blocks)?
+        .Guarded { split, straight } => {
+            let sync = island.end - 1
+            let .Branch { guard, .. } = p.insts[split] else {
+                fail .Code
+            }
+            g.guest_span(p.guest, p.insts, island.start, split)?
+            if g.shared_branch_barrier.contains(split) {
+                g.subgroup_shared_barrier()
+            }
+            let condition = g.branch_guard(guard)
+            let run = g.module.id()
+            let merge = g.module.id()
+            g.module.selection_merge(merge)
+            g.module.branch_cond(condition, merge, run)
+            g.module.label_id(run)
+            if straight {
+                g.guest_span(p.guest, p.insts, split + 1, sync)?
+            } else {
+                g.dispatch_interval(p, split + 1, sync)?
+            }
+            g.module.branch(merge)
+            g.module.label_id(merge)
+            g.guest_span(p.guest, p.insts, sync, island.end)?
+        }
+    }
+}
+
+fn Gen.dispatch_suffix(mut g: Gen, p: Prepared, start: u64, end: u64, pc: u32) -> () fails { Error } {
+    let first = g.uconst(start.to_u32())
+    let complete = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [pc, first])
+    let full = g.module.id()
+    let partial = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(complete, full, partial)
+    g.module.label_id(full)
+    g.guest_span(p.guest, p.insts, start, end - 1)?
+    g.module.branch(done)
+    g.module.label_id(partial)
+    for index in (start + 1)..(end - 1) {
+        let site = g.uconst(index.to_u32())
+        let entered = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [pc, site])
+        let run = g.module.id()
+        let next = g.module.id()
+        g.module.selection_merge(next)
+        g.module.branch_cond(entered, run, next)
+        g.module.label_id(run)
+        let _ = g.guest_sequence(p.guest, p.insts, index, 1)?
+        g.module.branch(next)
+        g.module.label_id(next)
+    }
+    g.module.branch(done)
+    g.module.label_id(done)
+    let _ = g.guest_sequence(p.guest, p.insts, end - 1, 1)?
+}
+
+fn callee_floor(p: Prepared, regions: [DispatchRegion]) -> Option<u64> {
+    let min_target = std.u64.MAX
+    let max_caller: u64 = 0
+    let found = false
+    for item in regions {
+        for at in item.index..item.body_end {
+            if p.guest.words[at].opcode() != 0x944 {
+                continue
+            }
+            let .Branch { target, .. } = p.insts[at] else {
+                continue
+            }
+            if region_at(regions, target).is_some() {
+                min_target = std.num.min(min_target, target)
+                max_caller = std.num.max(max_caller, at)
+                found = true
+            }
+        }
+    }
+    if found && min_target > max_caller { .Some(min_target) } else { .None }
+}
+
+/// Regions are sorted by their first entry.
+priv fn region_at(regions: [DispatchRegion], index: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = regions.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if regions[middle].index < index {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    if low < regions.len() && regions[low].index == index { .Some(low) } else { .None }
+}
+
+fn Cases.new(regions: [DispatchRegion], insts: [Inst]) -> Cases {
+    // A branch, jump or indirect destination is a join point: it returns to the
+    // lowest-PC loop header so divergent lanes reconverge before entering it.
+    let joins = Set.new<u64>()
+    let has_indirect = false
+    for item in regions {
+        match item.term {
+            .Jump { target, .. } => {
+                let _ = joins.insert(target)
+            }
+            .Indirect { .. } => has_indirect = true
+            _ => {}
+        }
+        for at in item.index..item.body_end {
+            match insts[at] {
+                .Branch { target, .. } => {
+                    let _ = joins.insert(target)
+                }
+                .Indirect { .. } => has_indirect = true
+                _ => {}
+            }
+        }
+    }
+    let successor: Vec<Option<u64>> = Vec.filled(regions.len(), Option<u64>.None)
+    let followed = Vec.filled(regions.len(), false)
+    if !has_indirect {
+        for ordinal in 0..regions.len() {
+            let .Fall { next } = regions[ordinal].term else {
+                continue
+            }
+            if next != regions[ordinal].body_end || joins.contains(next) {
+                continue
+            }
+            if region_at(regions, next) is .Some(target) {
+                if target > ordinal && !followed[target] {
+                    successor[ordinal] = .Some(target)
+                    followed[target] = true
+                }
+            }
+        }
+    }
+    let order = Vec.with_capacity<u64>(regions.len())
+    for root in 0..regions.len() {
+        if followed[root] {
+            continue
+        }
+        let next: Option<u64> = .Some(root)
+        while next is .Some(ordinal) {
+            order.push(ordinal)
+            next = successor[ordinal]
+        }
+    }
+    Cases { order, successor }
+}
+
+fn Gen.dispatch_regions(g: Gen, p: Prepared) -> Vec<DispatchRegion> {
+    let targets = branch_entries(p.insts)
+    let regions: Vec<DispatchRegion> = []
+    let island_end: u64 = 0
+    let next_island: u64 = 0
+    let islands = p.flow.islands.items
+    let steps = p.dispatch.steps
+    for ordinal in 0..steps.len() {
+        let index = steps.index[ordinal]
+        let body_end = steps.body_end[ordinal]
+        let term = steps.term[ordinal]
+        if index < island_end {
+            continue
+        }
+        while next_island < islands.len() && islands[next_island].start < index {
+            next_island += 1
+        }
+        if next_island < islands.len() && islands[next_island].start == index && !(islands[next_island].body is .Forward) {
+            let island = islands[next_island].clone()
+            island_end = island.end
+            regions.push(DispatchRegion {
+                index
+                entry_end: index + 1
+                body_end: island.end
+                term: .Fall { next: island.end }
+                straight: false
+                island: .Some(island)
+            })
+            continue
+        }
+        // Only operations that cannot be observed across entry arms may share
+        // one; barriers keep their convergence boundary on both sides.
+        let falls = if term is .Fall { next } { next == body_end } else { false }
+        let straight = p.dispatch.instruction_dispatch
+            && body_end == index + 1
+            && falls
+            && dispatch_straight(p.insts[index])
+            && !g.shared_load_barrier.contains(index)
+            && !g.shared_branch_barrier.contains(index)
+            && !g.shared_branch_barrier.contains(body_end)
+        let count = regions.len()
+        if straight && !targets[index] && count != 0 {
+            let previous = count - 1
+            if regions[previous].straight
+                && regions[previous].body_end == index
+                && regions[previous].body_end - regions[previous].index < MAX_DISPATCH_SUFFIX
+            {
+                regions[previous].entry_end = index + 1
+                regions[previous].body_end = body_end
+                regions[previous].term = term
+                continue
+            }
+        }
+        regions.push(DispatchRegion { index, entry_end: index + 1, body_end, term, straight, island: .None })
+    }
+    regions
+}
+
+/// Steps only the lanes at the lowest scheduling key, so divergent paths
+/// reconverge before collectives, barriers and derivatives. Callees placed
+/// above their callers sort first, so a lane finishes its call before peers
+/// advance past the call site.
+priv fn Gen.schedule_ready(mut g: Gen, p: Prepared, regions: [DispatchRegion], pc: u32) -> u32 {
+    let key = pc
+    if callee_floor(p, regions) is .Some(at) {
+        let floor = g.uconst(at.to_u32())
+        let in_callee = g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [pc, floor])
+        let main_bit = g.uconst(0x8000_0000)
+        let main_key = g.module.result(OP_BITWISE_OR, g.uint_ty, [pc, main_bit])
+        key = g.module.select(g.uint_ty, in_callee, pc, main_key)
+    }
+    let scope = g.uconst(SCOPE_SUBGROUP)
+    let lowest = g.module.result(OP_GROUP_NON_UNIFORM_U_MIN, g.uint_ty, [scope, GROUP_REDUCE, key])
+    g.module.result(OP_I_EQUAL, g.bool_ty, [key, lowest])
+}
+
+fn Gen.pc_dispatch(mut g: Gen, p: Prepared, regions: [DispatchRegion], finish: Option<u64>) -> () fails { Error } {
+    let labels: Vec<u32> = []
+    for _ in 0..regions.len() {
+        labels.push(g.module.id())
+    }
+    let direct = Cases.new(regions, p.insts)
+    let head = g.module.id()
+    let dispatch = g.module.id()
+    let run = g.module.id()
+    let switch_merge = g.module.id()
+    let after = g.module.id()
+    let missing = g.module.id()
+    let continued = g.module.id()
+    let exit = g.module.id()
+    g.module.branch(head)
+    g.module.label_id(head)
+    let pc: u32 = 0
+    if finish is .Some(end) {
+        pc = g.load(g.fn_uint, g.pc)
+        let stop = g.uconst(end.to_u32())
+        let done = g.module.result(OP_I_EQUAL, g.bool_ty, [pc, stop])
+        g.module.loop_merge(exit, continued)
+        g.module.branch_cond(done, exit, dispatch)
+    } else {
+        g.module.loop_merge(exit, continued)
+        g.module.branch(dispatch)
+    }
+    g.module.label_id(dispatch)
+    g.loop_depth += 1
+    if finish.is_none() {
+        pc = g.load(g.fn_uint, g.pc)
+    }
+    let ready = g.schedule_ready(p, regions, pc)
+    g.module.selection_merge(after)
+    g.module.branch_cond(ready, run, after)
+    g.module.label_id(run)
+    // A case-to-case destination must immediately follow its predecessor in the
+    // switch's operand order. Every original selectable PC is preserved.
+    let arms: Vec<u32> = []
+    for ordinal in direct.order {
+        for index in regions[ordinal].index..regions[ordinal].entry_end {
+            arms.push(index.to_u32())
+            arms.push(labels[ordinal])
+        }
+    }
+    g.module.selection_merge(switch_merge)
+    g.module.switch_u32(pc, missing, arms)?
+    g.module.label_id(missing)
+    g.report_wild_pc(pc)
+    for ordinal in direct.order {
+        let index = regions[ordinal].index
+        let body_end = regions[ordinal].body_end
+        g.module.label_id(labels[ordinal])
+        if regions[ordinal].island is .Some(island) {
+            g.dispatch_island(p, island)?
+        } else {
+            if regions[ordinal].entry_end > index + 1 {
+                g.dispatch_suffix(p, index, body_end, pc)?
+            } else {
+                g.guest_span(p.guest, p.insts, index, body_end)?
+            }
+            if g.shared_branch_barrier.contains(body_end) {
+                g.subgroup_shared_barrier()
+            }
+        }
+        if direct.successor[ordinal] is .Some(next) {
+            g.module.branch(labels[next])
+        } else {
+            g.term(regions[ordinal].term, exit, switch_merge)?
+        }
+    }
+    g.module.label_id(switch_merge)
+    g.module.branch(after)
+    g.module.label_id(after)
+    g.module.branch(continued)
+    g.module.label_id(continued)
+    g.module.branch(head)
+    g.module.label_id(exit)
+    g.loop_depth -= 1
+    if finish.is_none() {
+        g.native_return()
+    }
+}

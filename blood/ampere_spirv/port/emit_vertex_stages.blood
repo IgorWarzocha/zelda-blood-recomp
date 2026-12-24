@@ -1,0 +1,451 @@
+namespace ampere_spirv
+
+// Geometry and tessellation interfaces. Mirrors Rust
+// `emit/native/vertex_stages.rs`.
+
+@derive(Copy)
+struct Attribute {
+    variable: u32
+    scalar: u32
+    storage: u32
+    vertices: u32
+    component: Option<u32>
+}
+
+@derive(Copy, Eq, Ord)
+struct AttributeKey {
+    address: u32
+    patch: bool
+    output: bool
+}
+
+/// An execution mode and its literal operand, if it takes one.
+@derive(Copy)
+struct ModeUse {
+    mode: u32
+    operand: Option<u32>
+}
+
+struct VertexStagesState {
+    attributes: std.BTreeMap<AttributeKey, Attribute>
+    invocation: u32
+    input_vertices: u32
+    modes: Vec<ModeUse>
+}
+
+/// Where one attribute word lives in the Vulkan interface.
+@derive(Copy)
+struct AttributePlace {
+    group: u32
+    component: Option<u32>
+    width: u32
+    builtin: Option<u32>
+    location: Option<(u32, u32)>
+    scalar: u32
+    per_vertex: bool
+}
+
+@derive(Copy)
+struct ScalarTypes {
+    uint: u32
+    int: u32
+    float: u32
+}
+
+priv fn builtin_place(group: u32, component: Option<u32>, width: u32, builtin: u32, scalar: u32) -> AttributePlace {
+    AttributePlace { group, component, width, builtin: .Some(builtin), location: .None, scalar, per_vertex: false }
+}
+
+priv fn patch_place(address: u32, types: ScalarTypes) -> Option<AttributePlace> {
+    if address <= 0xc {
+        return .Some(builtin_place(0, .Some(address / 4), 4, BUILTIN_TESS_LEVEL_OUTER, types.float))
+    }
+    if address >= 0x10 && address <= 0x14 {
+        return .Some(builtin_place(0x10, .Some((address - 0x10) / 4), 2, BUILTIN_TESS_LEVEL_INNER, types.float))
+    }
+    if address >= 0x18 && address <= 0x1fc {
+        let at = address - 0x18
+        return .Some(AttributePlace {
+            group: address
+            component: .None
+            width: 1
+            builtin: .None
+            location: .Some((at / 16, at % 16 / 4))
+            scalar: types.float
+            per_vertex: false
+        })
+    }
+    .None
+}
+
+priv fn varying_place(address: u32, output: bool, spec: Specialization, types: ScalarTypes) -> AttributePlace {
+    let location = (address - 0x80) / 16
+    let component = (address - 0x80) % 16 / 4
+    let scalar = types.float
+    if !output {
+        for io in spec.inputs {
+            if io.location == location && io.component.to_u32() == component {
+                scalar = match io.scalar {
+                    .Uint => types.uint
+                    .Sint => types.int
+                    .Float => types.float
+                }
+                break
+            }
+        }
+    }
+    AttributePlace {
+        group: address
+        component: .None
+        width: 1
+        builtin: .None
+        location: .Some((location, component))
+        scalar
+        per_vertex: true
+    }
+}
+
+priv fn vertex_place(
+    mut module: Module,
+    address: u32,
+    output: bool,
+    stage: Stage,
+    spec: Specialization,
+    types: ScalarTypes
+) -> Option<AttributePlace> {
+    if address >= 0x80 && address <= 0x27c {
+        return .Some(varying_place(address, output, spec, types))
+    }
+    if address >= 0x70 && address <= 0x7c {
+        let place = builtin_place(0x70, .Some((address - 0x70) / 4), 4, BUILTIN_POSITION, types.float)
+        place.per_vertex = true
+        return .Some(place)
+    }
+    if address >= 0x2c0 && address <= 0x2dc {
+        module.capability(CAP_CLIP_DISTANCE)
+        let place = builtin_place(0x2c0, .Some((address - 0x2c0) / 4), 8, BUILTIN_CLIP_DISTANCE, types.float)
+        place.per_vertex = true
+        return .Some(place)
+    }
+    if address >= 0x2f0 && address <= 0x2f4 && stage == .TessEval {
+        return .Some(builtin_place(0x2f0, .Some((address - 0x2f0) / 4), 3, BUILTIN_TESS_COORD, types.float))
+    }
+    if address == 0x60 {
+        return .Some(builtin_place(address, .None, 1, BUILTIN_PRIMITIVE_ID, types.int))
+    }
+    if !output {
+        return .None
+    }
+    if address == 0x5c && stage == .Geometry {
+        return .Some(builtin_place(address, .None, 1, BUILTIN_PRIMITIVE_SHADING_RATE_KHR, types.uint))
+    }
+    if address == 0x64 {
+        return .Some(builtin_place(address, .None, 1, BUILTIN_LAYER, types.int))
+    }
+    if address == 0x68 {
+        return .Some(builtin_place(address, .None, 1, BUILTIN_VIEWPORT_INDEX, types.int))
+    }
+    if address == 0x6c {
+        let place = builtin_place(address, .None, 1, BUILTIN_POINT_SIZE, types.float)
+        place.per_vertex = true
+        return .Some(place)
+    }
+    .None
+}
+
+priv fn declare_attribute(mut module: Module, place: AttributePlace, key: AttributeKey, storage: u32, vertices: u32, uint: u32) -> u32 {
+    let ty = if place.width == 4 && place.builtin == .Some(BUILTIN_POSITION) {
+        module.type_vector(place.scalar, 4)
+    } else if place.builtin == .Some(BUILTIN_TESS_COORD) {
+        module.type_vector(place.scalar, 3)
+    } else if place.width > 1 {
+        let length = module.constant(uint, place.width)
+        module.type_array(place.scalar, length)
+    } else {
+        place.scalar
+    }
+    if vertices != 0 {
+        let length = module.constant(uint, vertices)
+        ty = module.type_array(ty, length)
+    }
+    let pointer = module.type_pointer(storage, ty)
+    let variable = module.variable(pointer, storage)
+    if place.builtin is .Some(builtin) {
+        module.decorate(variable, DEC_BUILT_IN, [builtin])
+    }
+    if place.location is .Some((location, component)) {
+        module.decorate(variable, DEC_LOCATION, [location])
+        module.decorate(variable, DEC_COMPONENT, [component])
+    }
+    if key.patch {
+        module.decorate(variable, DEC_PATCH, [])
+    }
+    variable
+}
+
+priv fn attribute_vertices(guest: Guest, place: AttributePlace, output: bool, input_vertices: u32) -> u32 {
+    if !place.per_vertex {
+        0
+    } else if !output {
+        input_vertices
+    } else if guest.stage == .TessControl {
+        guest.info.max_output_vertices
+    } else {
+        0
+    }
+}
+
+fn VertexStagesState.declare(
+    mut module: Module,
+    guest: Guest,
+    insts: [Inst],
+    spec: Specialization,
+    uint: u32
+) -> Option<VertexStagesState> fails { Error } {
+    if guest.stage != .Geometry && guest.stage != .TessControl && guest.stage != .TessEval {
+        return .None
+    }
+    let modes: Vec<ModeUse> = []
+    let input_vertices = vertex_modes(guest, spec, mut modes)?
+    let invocation: u32 = 0
+    if guest.stage != .TessEval {
+        let pointer = module.type_pointer(STORAGE_INPUT, uint)
+        invocation = module.variable(pointer, STORAGE_INPUT)
+        module.decorate(invocation, DEC_BUILT_IN, [BUILTIN_INVOCATION_ID])
+    }
+    let float = module.type_float(32)
+    let int = module.type_int(32, 1)
+    let types = ScalarTypes { uint, int, float }
+    let attributes: std.BTreeMap<AttributeKey, Attribute> = std.BTreeMap.new()
+    let declarations: std.BTreeMap<AttributeKey, u32> = std.BTreeMap.new()
+    for index in 0..insts.len() {
+        if !(insts[index] is .AttrLoad { .. }) && !(insts[index] is .AttrStore { .. }) {
+            continue
+        }
+        let word = guest.words[index]
+        let patch = word.bits(76, 1) != 0
+        let output = word.opcode() != 0x321 || word.bits(79, 1) != 0
+        if patch && (guest.stage == .Geometry || output != (guest.stage == .TessControl)) {
+            fail .Mode { index, opcode: word.opcode() }
+        }
+        for lane in 0..word.bits(74, 2) + 1 {
+            let address = word.bits(40, 10) + lane * 4
+            // Native tessellation marks coordinates as outputs, but they are
+            // Vulkan inputs.
+            if !patch && (address == 0x2f0 || address == 0x2f4) && guest.stage == .TessEval {
+                output = false
+            }
+            let storage = if output { STORAGE_OUTPUT } else { STORAGE_INPUT }
+            let found = if patch {
+                patch_place(address, types)
+            } else {
+                vertex_place(mut module, address, output, guest.stage, spec, types)
+            }
+            let .Some(place) = found else {
+                fail .Attribute { index, address: (address & 0xffff).to_u16() }
+            }
+            let vertices = attribute_vertices(guest, place, output, input_vertices)
+            let key = AttributeKey { address: place.group, patch, output }
+            let variable = if declarations.get_cloned(key) is .Some(existing) {
+                existing
+            } else {
+                let fresh = declare_attribute(mut module, place, key, storage, vertices, uint)
+                declarations.insert(key, fresh)
+                fresh
+            }
+            attributes.insert(
+                AttributeKey { address, patch, output },
+                Attribute { variable, scalar: place.scalar, storage, vertices, component: place.component }
+            )
+        }
+    }
+    .Some(VertexStagesState { attributes, invocation, input_vertices, modes })
+}
+
+fn VertexStagesState.interface(this: VertexStagesState) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for item in this.attributes.entries_cloned() {
+        all.push(item.1.variable)
+    }
+    if this.invocation != 0 {
+        all.push(this.invocation)
+    }
+    all.sort()
+    let out: Vec<u32> = []
+    for index in 0..all.len() {
+        if index == 0 || all[index] != all[index - 1] {
+            out.push(all[index])
+        }
+    }
+    out
+}
+
+fn Gen.native_vertex_modes(mut g: Gen, function: u32) {
+    let modes: Vec<ModeUse> = if g.native.vertex_stage is .Some(stage) { stage.modes.clone() } else { [] }
+    for item in modes {
+        if item.operand is .Some(value) {
+            g.module.execution_mode(function, item.mode, [value])
+        } else {
+            g.module.execution_mode(function, item.mode, [])
+        }
+    }
+}
+
+priv fn plain_mode(mode: u32) -> ModeUse {
+    ModeUse { mode, operand: .None }
+}
+
+/// Appends the stage's execution modes and returns its input vertex count.
+priv fn vertex_modes(guest: Guest, spec: Specialization, mut modes: Vec<ModeUse>) -> u32 fails { Error } {
+    let limit = guest.info.max_output_vertices
+    let vertices: u32 = 0
+    if guest.stage == .Geometry {
+        let .Some(input) = spec.geometry_input else {
+            fail .Control
+        }
+        modes.push(plain_mode(match input {
+            .Points => MODE_INPUT_POINTS
+            .Lines => MODE_INPUT_LINES
+            .LinesAdjacency => MODE_INPUT_LINES_ADJACENCY
+            .Triangles => MODE_TRIANGLES
+            .TrianglesAdjacency => MODE_INPUT_TRIANGLES_ADJACENCY
+        }))
+        modes.push(ModeUse { mode: MODE_INVOCATIONS, operand: .Some(guest.info.invocations) })
+        modes.push(plain_mode(match guest.info.output_topology {
+            1 => MODE_OUTPUT_POINTS
+            6 => MODE_OUTPUT_LINE_STRIP
+            7 => MODE_OUTPUT_TRIANGLE_STRIP
+            _ => fail .Control
+        }))
+        if limit == 0 {
+            fail .Control
+        }
+        modes.push(ModeUse { mode: MODE_OUTPUT_VERTICES, operand: .Some(limit) })
+        vertices = input.vertices()
+    } else if guest.stage == .TessControl {
+        if limit == 0 || limit > 32 {
+            fail .Control
+        }
+        modes.push(ModeUse { mode: MODE_OUTPUT_VERTICES, operand: .Some(limit) })
+        vertices = spec.patch_vertices
+    } else {
+        let .Some(tess) = spec.tess_eval else {
+            fail .Control
+        }
+        modes.push(plain_mode(match tess.domain {
+            .Triangles => MODE_TRIANGLES
+            .Quads => MODE_QUADS
+            .Isolines => MODE_ISOLINES
+        }))
+        modes.push(plain_mode(match tess.spacing {
+            .Equal => MODE_SPACING_EQUAL
+            .FractionalEven => MODE_SPACING_FRACTIONAL_EVEN
+            .FractionalOdd => MODE_SPACING_FRACTIONAL_ODD
+        }))
+        modes.push(plain_mode(if tess.clockwise { MODE_VERTEX_ORDER_CW } else { MODE_VERTEX_ORDER_CCW }))
+        if tess.point_mode {
+            modes.push(plain_mode(MODE_POINT_MODE))
+        }
+        vertices = spec.patch_vertices
+    }
+    if vertices == 0 || vertices > 32 {
+        fail .Control
+    }
+    vertices
+}
+
+/// One word of an attribute access.
+@derive(Copy)
+struct AttributeLane {
+    lane: u32
+    address: u32
+    output: bool
+    attribute: Attribute
+}
+
+priv fn AttributeLane.checked(this: AttributeLane) -> bool {
+    !this.output && this.attribute.vertices != 0
+}
+
+priv fn Gen.attribute_lanes(
+    mut g: Gen,
+    lanes: [AttributeLane],
+    checked: bool,
+    word: Word,
+    vertex: u32,
+    invocation: Option<u32>
+) -> () fails { Error } {
+    let load = word.opcode() == 0x321
+    let register = word.bits(if load { 16 } else { 32 }, 8)
+    for item in lanes {
+        if item.checked() == checked {
+            g.emit_vertex_attribute_lane(
+                item.lane, item.address, item.output, item.attribute, load, register, vertex, invocation
+            )?
+        }
+    }
+}
+
+fn Gen.native_vertex_attribute(mut g: Gen) -> () fails { Error } {
+    let .Some(word) = g.native.instruction else {
+        fail .Code
+    }
+    let load = word.opcode() == 0x321
+    let patch = word.bits(76, 1) != 0
+    let output = !load || word.bits(79, 1) != 0
+    let vertex = g.reg(word.bits(32, 8).to_u8())
+    let lanes: Vec<AttributeLane> = []
+    let invocation: u32 = 0
+    let input_vertices: u32 = 0
+    if g.native.vertex_stage is .Some(state) {
+        invocation = state.invocation
+        input_vertices = state.input_vertices
+        for lane in 0..word.bits(74, 2) + 1 {
+            let address = word.bits(40, 10) + lane * 4
+            if !patch && (address == 0x2f0 || address == 0x2f4) && g.stage == .TessEval {
+                output = false
+            }
+            let .Some(attribute) = state.attributes.get_cloned(AttributeKey { address, patch, output }) else {
+                fail .Code
+            }
+            lanes.push(AttributeLane { lane, address, output, attribute })
+        }
+    }
+    // Vulkan bounds InvocationId by the output vertex count, so per-invocation
+    // outputs need no check.
+    let needs_invocation = false
+    let checked: u64 = 0
+    for item in lanes {
+        needs_invocation = needs_invocation || (item.output && item.attribute.vertices != 0)
+        if item.checked() {
+            checked += 1
+        }
+    }
+    let invocation_id: Option<u32> = if needs_invocation { Option.Some(g.module.load(g.uint_ty, invocation)) } else { .None }
+    if checked < lanes.len() {
+        g.attribute_lanes(lanes, false, word, vertex, invocation_id)?
+    }
+    if checked == 0 {
+        return
+    }
+    // One vertex check covers every lane.
+    let limit = g.uconst(input_vertices)
+    let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [vertex, limit])
+    let body = g.module.id()
+    let merge = g.module.id()
+    g.module.selection_merge(merge)
+    if g.native_fault_reporting() {
+        let fault = g.module.id()
+        g.module.branch_cond(valid, body, fault)
+        g.module.label_id(fault)
+        let guest = g.native_widen(vertex)
+        g.native_fault(guest, 4, ACCESS_ATTRIBUTE | (if load { ACCESS_READ } else { ACCESS_WRITE }), g.native.site)
+        g.module.branch(merge)
+    } else {
+        g.module.branch_cond(valid, body, merge)
+    }
+    g.module.label_id(body)
+    g.attribute_lanes(lanes, true, word, vertex, invocation_id)?
+    g.module.branch(merge)
+    g.module.label_id(merge)
+}

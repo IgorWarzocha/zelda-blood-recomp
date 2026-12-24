@@ -1,0 +1,320 @@
+namespace ampere_spirv
+
+// Mesh entry, packed half arithmetic, uniform copies and wave operations.
+// Mirrors Rust `emit/native/mesh/mod.rs`, `emit/native/packed_half.rs`,
+// `emit/native/uniform_broadcast.rs` and `emit/native/warp.rs`.
+
+fn MeshState.interface(this: MeshState) -> Vec<u32> {
+    let all: Vec<u32> = [
+        this.payload, this.attributes, this.map, this.count, this.local, this.group, this.groups, this.indices
+    ]
+    for output in this.outputs {
+        all.push(output.variable)
+    }
+    all.sort()
+    let out: Vec<u32> = []
+    for index in 0..all.len() {
+        if all[index] != 0 && (index == 0 || all[index] != all[index - 1]) {
+            out.push(all[index])
+        }
+    }
+    out
+}
+
+fn Gen.native_mesh_modes(mut g: Gen, function: u32) {
+    let .Some(mesh) = g.native.mesh.clone() else {
+        return
+    }
+    if mesh.info.task {
+        return
+    }
+    g.module.execution_mode(function, MODE_OUTPUT_VERTICES, [mesh.info.vertices])
+    g.module.execution_mode(function, MODE_OUTPUT_PRIMITIVES_EXT, [mesh.info.primitives])
+    let topology = match mesh.info.indices {
+        1 => MODE_OUTPUT_POINTS
+        2 => MODE_OUTPUT_LINES_EXT
+        _ => MODE_OUTPUT_TRIANGLES_EXT
+    }
+    g.module.execution_mode(function, topology, [])
+}
+
+fn Gen.native_mesh_entry(mut g: Gen, guest: u32) -> u32 fails { Error } {
+    let .Some(mesh) = g.native.mesh.clone() else {
+        fail .Control
+    }
+    let function = g.module.id()
+    g.module.function(function, g.void_ty, g.function_ty, CONTROL_NONE)
+    let _ = g.module.label()
+    let local = g.module.load(g.uint_ty, mesh.local)
+    // A culled task never stores payload word 1, the mesh launch count. Only
+    // invocation 0 writes the zero, then every lane meets at the barrier.
+    let (variable, index, storage) = if mesh.info.task {
+        (mesh.payload, g.one, STORAGE_TASK_PAYLOAD_WORKGROUP_EXT)
+    } else {
+        (mesh.count, g.zero, STORAGE_WORKGROUP)
+    }
+    let first = g.module.result(OP_I_EQUAL, g.bool_ty, [local, g.zero])
+    let init = g.module.id()
+    let merged = g.module.id()
+    g.module.selection_merge(merged)
+    g.module.branch_cond(first, init, merged)
+    g.module.label_id(init)
+    let pointer = g.mesh_pointer(variable, index, storage)
+    g.coherent_store(pointer, g.zero, storage)
+    g.module.branch(merged)
+    g.module.label_id(merged)
+    g.mesh_barrier()
+    let _ = g.module.call(g.void_ty, guest, [])
+    g.mesh_barrier()
+    if mesh.info.task {
+        // EmitMeshTasksEXT terminates this block.
+        let count = g.mesh_read(mesh.payload, g.one, STORAGE_TASK_PAYLOAD_WORKGROUP_EXT)
+        g.module.void(OP_EMIT_MESH_TASKS_EXT, [count, g.one, g.one, mesh.payload])
+    } else {
+        g.mesh_outputs(mesh, local)?
+        g.module.ret()
+    }
+    g.module.function_end()
+    function
+}
+
+priv fn Gen.mesh_outputs(mut g: Gen, mesh: MeshState, local: u32) -> () fails { Error } {
+    let written = g.mesh_read(mesh.count, g.zero, STORAGE_WORKGROUP)
+    let max_primitives = g.uconst(mesh.info.primitives)
+    let clamped = g.module.ext(g.uint_ty, g.glsl, GLSL_U_MIN, [written, max_primitives])
+    // A running workgroup's X count is never zero, so this keeps the clamped
+    // value. RADV before 26.2.5 (radv_emit_userdata_mesh) leaves a mesh shader
+    // which reads neither NumWorkgroups nor DrawIndex with the previous vertex
+    // shader's user registers, which desynchronizes the command processor.
+    let group_counts = g.module.load(g.vec3u, mesh.groups)
+    let groups = g.module.extract(g.uint_ty, group_counts, 0)
+    let empty = g.module.result(OP_I_EQUAL, g.bool_ty, [groups, g.zero])
+    let count = g.module.select(g.uint_ty, empty, g.zero, clamped)
+    let max_vertices = g.uconst(mesh.info.vertices)
+    g.module.void(OP_SET_MESH_OUTPUTS_EXT, [max_vertices, count])
+    for primitive in [false, true] {
+        let limit = if primitive { mesh.info.primitives } else { mesh.info.vertices }
+        let start: u32 = 0
+        while start < limit {
+            let first = g.uconst(start)
+            start += mesh.info.threads
+            let index = g.module.result(OP_I_ADD, g.uint_ty, [local, first])
+            let active = g.module.result(OP_U_LESS_THAN, g.bool_ty, [index, if primitive { count } else { max_vertices }])
+            let body = g.module.id()
+            let merged = g.module.id()
+            g.module.selection_merge(merged)
+            g.module.branch_cond(active, body, merged)
+            g.module.label_id(body)
+            if primitive {
+                g.mesh_indices(mesh, index)
+            }
+            g.native_mesh_copy_lines(mesh, index, primitive)?
+            g.module.branch(merged)
+            g.module.label_id(merged)
+        }
+    }
+}
+
+priv fn Gen.mesh_indices(mut g: Gen, mesh: MeshState, index: u32) {
+    let size = g.uconst(mesh.info.indices)
+    let start = g.module.result(OP_I_MUL, g.uint_ty, [index, size])
+    let indices: Vec<u32> = []
+    for component in 0..mesh.info.indices {
+        let bump = g.uconst(4 + component)
+        let at = g.module.result(OP_I_ADD, g.uint_ty, [start, bump])
+        let value = g.mesh_read(mesh.map, at, STORAGE_WORKGROUP)
+        let last = g.uconst(mesh.info.vertices - 1)
+        indices.push(g.module.ext(g.uint_ty, g.glsl, GLSL_U_MIN, [value, last]))
+    }
+    let ty = g.uint_ty
+    let value = indices[0]
+    if mesh.info.indices != 1 {
+        ty = g.module.type_vector(g.uint_ty, mesh.info.indices)
+        value = g.module.construct(ty, indices)
+    }
+    let pointer_ty = g.module.type_pointer(STORAGE_OUTPUT, ty)
+    let pointer = g.module.access_chain(pointer_ty, mesh.indices, [index])
+    g.module.store(pointer, value)
+}
+
+// --- Packed half arithmetic ---
+
+fn Gen.native_packed_half(mut g: Gen, operation: PackedHalfOperation, sources: [(HalfSource, u32)], saturate: bool) -> Option<u32> {
+    if !g.native.packed_half {
+        return .None
+    }
+    for item in sources {
+        // Scalar F32 operands must not be rounded before the arithmetic.
+        if item.0.swizzle == 1 {
+            return .None
+        }
+    }
+    if !g.native.packed_half_used {
+        g.module.capability(CAP_FLOAT16)
+        g.module.capability(CAP_DENORM_PRESERVE)
+        g.module.capability(CAP_ROUNDING_MODE_RTE)
+        g.native.packed_half_used = true
+    }
+    let half = g.module.type_float(16)
+    let pair = g.module.type_vector(half, 2)
+    let operands: Vec<u32> = []
+    for item in sources {
+        let (source, bits) = item
+        if source.absolute {
+            let magnitude = g.uconst(0x7fff_7fff)
+            bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, magnitude])
+        }
+        if source.negate {
+            let sign = g.uconst(0x8000_8000)
+            bits = g.module.result(OP_BITWISE_XOR, g.uint_ty, [bits, sign])
+        }
+        let value = g.bitcast(pair, bits)
+        if source.swizzle >= 2 {
+            let lane = source.swizzle - 2
+            value = g.module.result(OP_VECTOR_SHUFFLE, pair, [value, value, lane, lane])
+        }
+        operands.push(value)
+    }
+    let value = match operation {
+        .Add => g.module.result(OP_F_ADD, pair, operands)
+        .Multiply => g.module.result(OP_F_MUL, pair, operands)
+        .Fma => g.module.ext(pair, g.glsl, GLSL_FMA, operands)
+    }
+    if saturate {
+        let zero = g.bitcast(pair, g.zero)
+        let one_bits = g.uconst(0x3c00_3c00)
+        let one = g.bitcast(pair, one_bits)
+        value = g.module.ext(pair, g.glsl, GLSL_N_MAX, [value, zero])
+        value = g.module.ext(pair, g.glsl, GLSL_N_MIN, [value, one])
+    }
+    .Some(g.bitcast(g.uint_ty, value))
+}
+
+// --- Uniform register copies ---
+
+/// Sites of register-to-uniform copies whose source is already uniform in the
+/// vertex entry prefix.
+fn uniform_broadcast_copies(stage: Stage, insts: [Inst], words: [Word]) -> Vec<u32> {
+    if stage != .Vertex || insts.len() != words.len() {
+        return []
+    }
+    let end = insts.len()
+    for index in 0..insts.len() {
+        if insts[index] is .Branch { .. } || insts[index] is .Exit { .. } || insts[index] is .Kill { .. } || insts[index] is .Indirect { .. } {
+            end = index
+            break
+        }
+    }
+    for inst in insts {
+        if inst is .Indirect { .. } {
+            return []
+        }
+        if inst is .Branch { target, .. } {
+            if target < end {
+                return []
+            }
+        }
+    }
+    let state = Prefix { regs: [false; 255], urs: [false; 63], preds: [false; 7], upreds: [false; 7] }
+    let found: Vec<u32> = []
+    for index in 0..end {
+        if !state.step(mut found, index.to_u32(), insts[index]) {
+            break
+        }
+    }
+    found
+}
+
+// --- Wave operations ---
+
+fn Gen.native_vertex_r2ur_region(mut g: Gen, insts: [Inst], start: u64, available: u64) -> u64 {
+    if g.native_warp32() {
+        return 0
+    }
+    let words: Vec<Word> = []
+    for at in start..start + available {
+        let .Native { word, guard } = insts[at] else {
+            break
+        }
+        if word.opcode() != 0x3c2
+            || !guard.is_always()
+            || g.shared_load_barrier.contains(at)
+            || g.shared_branch_barrier.contains(at)
+        {
+            break
+        }
+        words.push(word)
+    }
+    if words.len() < 2 {
+        return 0
+    }
+    let (first, participants) = g.native_r2ur_election(Guard.always())
+    let lane = g.native_shuffle_index(first)
+    let any = g.native_r2ur_any(participants)
+    for index in 0..words.len() {
+        g.native.site = (start + index).to_u32() * 16
+        g.native.instruction = .Some(words[index])
+        let source = g.reg(words[index].bits(24, 8).to_u8())
+        let value = g.native_shuffle_absolute(source, lane)
+        g.native_r2ur_write(words[index], value, any)
+    }
+    words.len()
+}
+
+fn Gen.native_hmma(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
+    let dest = word.bits(16, 8).to_u8()
+    let a = word.bits(24, 8).to_u8()
+    let b = word.bits(32, 8).to_u8()
+    let c = word.bits(64, 8).to_u8()
+    let .Some(depth) = hmma_depth(word) else {
+        fail g.native_mode(word)
+    }
+    if g.native.matrix.is_some() {
+        g.native_cooperative_hmma(word, depth)
+        return
+    }
+    let zero = g.fconst(0)
+    let accum: [u32; 4] = [zero; 4]
+    for row in 0..2 {
+        let value = if c == 255 { g.zero } else { g.reg(c + row.to_u8()) }
+        let (low, high) = g.unpack(value)
+        accum[row * 2] = low
+        accum[row * 2 + 1] = high
+    }
+    let lane = g.native_lane()
+    let three = g.uconst(3)
+    let low = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, three])
+    let a_mask = g.uconst(0x1c)
+    let a_base = g.module.result(OP_BITWISE_AND, g.uint_ty, [lane, a_mask])
+    let b_base = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [low, three])
+    for pair in 0..depth / 2 {
+        let pair_lane = g.uconst((pair & 3).to_u32())
+        let a_lane = g.module.result(OP_I_ADD, g.uint_ty, [a_base, pair_lane])
+        let b_lane = g.module.result(OP_I_ADD, g.uint_ty, [b_base, pair_lane])
+        for row in 0..2 {
+            let a_raw = g.reg(a + (if pair >= 4 { 2 } else { 0 }) + row.to_u8())
+            let a_packed = g.native_shuffle(a_raw, a_lane)
+            let (a_low, a_high) = g.unpack(a_packed)
+            for column in 0..2 {
+                let column_lane = g.uconst(column.to_u32() * 4)
+                let source = g.module.result(OP_I_ADD, g.uint_ty, [b_lane, column_lane])
+                let b_raw = g.reg(b + pair / 4)
+                let b_packed = g.native_shuffle(b_raw, source)
+                let (b_low, b_high) = g.unpack(b_packed)
+                let target = row * 2 + column
+                accum[target] = g.module.ext(g.float_ty, g.glsl, GLSL_FMA, [a_low, b_low, accum[target]])
+                accum[target] = g.module.ext(g.float_ty, g.glsl, GLSL_FMA, [a_high, b_high, accum[target]])
+            }
+        }
+        if (pair & 3) == 3 {
+            for index in 0..accum.len() {
+                accum[index] = g.native_round_half(accum[index])
+            }
+        }
+    }
+    for row in 0..2 {
+        let vector = g.module.construct(g.vec2, [accum[row * 2], accum[row * 2 + 1]])
+        let packed = g.module.ext(g.uint_ty, g.glsl, GLSL_PACK_HALF2X16, [vector])
+        g.write(.Reg { index: dest + row.to_u8() }, packed, guard)
+    }
+}

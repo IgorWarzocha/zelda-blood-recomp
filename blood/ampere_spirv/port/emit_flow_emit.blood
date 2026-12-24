@@ -1,0 +1,541 @@
+namespace ampere_spirv
+
+// Structured control flow emission. Mirrors Rust `emit/flow/loops.rs` and
+// `emit/flow/acyclic.rs`. Identifier allocation order is part of the contract.
+
+/// Labels of the innermost synthetic loop. `merge` is zero outside any loop.
+struct LoopExits {
+    merge: u32
+    continued: Option<u32>
+    /// Tail choice and predecessor label pairs for the merge phi.
+    selection: Option<Vec<u32>>
+    epilogue: Option<Epilogue>
+}
+
+fn LoopExits.scope(merge: u32) -> LoopExits {
+    LoopExits { merge, continued: .None, selection: .None, epilogue: .None }
+}
+
+fn LoopExits.record(mut this: LoopExits, value: u32, predecessor: u32) {
+    if this.selection is .Some(pairs) {
+        let next = pairs.clone()
+        next.push(value)
+        next.push(predecessor)
+        this.selection = .Some(next)
+    }
+}
+
+/// Opens a loop header and its body, returning (header, continue target, merge).
+priv fn Gen.open_loop(mut g: Gen) -> (u32, u32, u32) {
+    let header = g.module.id()
+    let run = g.module.id()
+    let continued = g.module.id()
+    let merge = g.module.id()
+    g.module.branch(header)
+    g.module.label_id(header)
+    g.module.loop_merge(merge, continued)
+    g.module.branch(run)
+    g.module.label_id(run)
+    (header, continued, merge)
+}
+
+priv fn Gen.selected_tail(mut g: Gen, exits: LoopExits) -> Option<u32> {
+    if exits.selection is .Some(pairs) {
+        Option.Some(g.module.result(OP_PHI, g.bool_ty, pairs))
+    } else {
+        .None
+    }
+}
+
+fn Gen.single_pass_scope(mut g: Gen, p: Prepared, plan: FlowPlan, body: [Node], falls: bool) -> () fails { Error } {
+    let (header, continued, merge) = g.open_loop()
+    let exits = LoopExits.scope(merge)
+    g.loop_depth += 1
+    g.forward_nodes(p, plan, body, mut exits)?
+    g.loop_depth -= 1
+    if falls {
+        g.module.branch(merge)
+    }
+    // This backedge is structurally required and dynamically unreachable.
+    g.module.label_id(continued)
+    g.module.branch(header)
+    g.module.label_id(merge)
+}
+
+fn Gen.natural_loop(
+    mut g: Gen,
+    p: Prepared,
+    plan: FlowPlan,
+    latch: u64,
+    body: [Node],
+    falls: bool,
+    select_tail: bool,
+    epilogue: Option<Epilogue>
+) -> Option<u32> fails { Error } {
+    let (header, continued, merge) = g.open_loop()
+    let exits = LoopExits {
+        merge
+        continued: .None
+        selection: if select_tail { Option<Vec<u32>>.Some([]) } else { .None }
+        epilogue
+    }
+    g.loop_depth += 1
+    g.forward_nodes(p, plan, body, mut exits)?
+    g.loop_depth -= 1
+    if falls {
+        g.module.branch(continued)
+    }
+    g.module.label_id(continued)
+    if g.shared_branch_barrier.contains(latch) {
+        g.subgroup_shared_barrier()
+    }
+    // Read a do/while predicate after the body and the original barrier.
+    let .Branch { guard, .. } = p.insts[latch] else {
+        fail .Code
+    }
+    if guard.is_always() {
+        g.module.branch(header)
+    } else {
+        let condition = g.branch_guard(guard)
+        exits.record(g.false_id, continued)
+        g.module.branch_cond(condition, header, merge)
+    }
+    g.module.label_id(merge)
+    g.selected_tail(exits)
+}
+
+fn Gen.continue_loop(
+    mut g: Gen,
+    p: Prepared,
+    plan: FlowPlan,
+    body: [Node],
+    falls: bool,
+    select_tail: bool
+) -> Option<u32> fails { Error } {
+    let (header, continued, merge) = g.open_loop()
+    let exits = LoopExits {
+        merge
+        continued: .Some(continued)
+        selection: if select_tail { Option<Vec<u32>>.Some([]) } else { .None }
+        epilogue: .None
+    }
+    // Each original backedge evaluates its own predicate and barrier in the body.
+    g.loop_depth += 1
+    g.forward_nodes(p, plan, body, mut exits)?
+    g.loop_depth -= 1
+    if falls {
+        let fall = g.module.id()
+        g.module.branch(fall)
+        g.module.label_id(fall)
+        exits.record(g.false_id, fall)
+        g.module.branch(merge)
+    }
+    // One synthetic continuation owns the only SPIR-V backedge.
+    g.module.label_id(continued)
+    g.module.branch(header)
+    g.module.label_id(merge)
+    g.selected_tail(exits)
+}
+
+fn Gen.natural_loop_continue(mut g: Gen, index: u64, guard: BranchGuard, exits: LoopExits) -> () fails { Error } {
+    let .Some(continued) = exits.continued else {
+        fail .Code
+    }
+    if g.shared_branch_barrier.contains(index) {
+        g.subgroup_shared_barrier()
+    }
+    if guard.is_always() {
+        g.module.branch(continued)
+        return
+    }
+    let condition = g.branch_guard(guard)
+    let run = g.module.id()
+    let keep = g.module.id()
+    g.module.selection_merge(keep)
+    g.module.branch_cond(condition, run, keep)
+    g.module.label_id(run)
+    g.module.branch(continued)
+    g.module.label_id(keep)
+}
+
+fn Gen.loop_exit_tails(mut g: Gen, p: Prepared, primary_start: u64, selection: Option<u32>, tails: ExitTails) -> () fails { Error } {
+    let .Some(chosen) = selection else {
+        fail .Code
+    }
+    let primary = g.module.id()
+    let alternate = g.module.id()
+    let join = g.module.id()
+    g.module.selection_merge(join)
+    g.module.branch_cond(chosen, alternate, primary)
+    g.module.label_id(primary)
+    g.guest_span(p.guest, p.insts, primary_start, tails.alternate - 1)?
+    g.module.branch(join)
+    g.module.label_id(alternate)
+    g.guest_span(p.guest, p.insts, tails.alternate, tails.alt_end)?
+    g.module.branch(join)
+    g.module.label_id(join)
+}
+
+// --- Acyclic regions ---
+
+/// Per-block reaching conditions, joined in arrival order.
+struct Arrivals {
+    incoming: Vec<Vec<u32>>
+}
+
+fn Arrivals.new(blocks: u64, entry: u32) -> Arrivals {
+    let incoming: Vec<Vec<u32>> = []
+    for _ in 0..blocks {
+        incoming.push([])
+    }
+    if blocks != 0 {
+        incoming[0].push(entry)
+    }
+    Arrivals { incoming }
+}
+
+/// Adds an edge into a later block of the region.
+priv fn Arrivals.edge(mut this: Arrivals, blocks: [AcyclicBlock], from_block: u64, destination: u64, value: u32) -> () fails { Error } {
+    for next in 0..blocks.len() {
+        if blocks[next].start == destination {
+            if next <= from_block {
+                fail .Code
+            }
+            this.incoming[next].push(value)
+            return
+        }
+    }
+    fail .Code
+}
+
+priv fn Gen.any_of(mut g: Gen, values: [u32]) -> u32 {
+    if values.len() == 0 {
+        return g.false_id
+    }
+    let joined = values[0]
+    for index in 1..values.len() {
+        joined = g.module.result(OP_LOGICAL_OR, g.bool_ty, [joined, values[index]])
+    }
+    joined
+}
+
+@derive(Copy)
+struct BlockLabels {
+    header: u32
+    done: u32
+    merge: u32
+}
+
+/// Opens a block that runs only when reached.
+priv fn Gen.open_block(mut g: Gen, reached: u32) -> BlockLabels {
+    let header = g.module.id()
+    let run = g.module.id()
+    let done = g.module.id()
+    let merge = g.module.id()
+    g.module.branch(header)
+    g.module.label_id(header)
+    g.module.selection_merge(merge)
+    g.module.branch_cond(reached, run, merge)
+    g.module.label_id(run)
+    BlockLabels { header, done, merge }
+}
+
+priv fn Gen.close_block(mut g: Gen, labels: BlockLabels) {
+    g.module.branch(labels.done)
+    g.module.label_id(labels.done)
+    g.module.branch(labels.merge)
+}
+
+/// Splits a predicated branch into its taken and fallen conditions. The false
+/// incoming value stands for a block which did not execute.
+priv fn Gen.split_edge(mut g: Gen, reached: u32, condition: u32, labels: BlockLabels) -> (u32, u32) {
+    let taken = g.module.result(OP_PHI, g.bool_ty, [condition, labels.done, g.false_id, labels.header])
+    let not_taken = g.module.result(OP_LOGICAL_NOT, g.bool_ty, [taken])
+    let fell = g.module.result(OP_LOGICAL_AND, g.bool_ty, [reached, not_taken])
+    (taken, fell)
+}
+
+/// Register or uniform register holding a byte address, as an instruction index.
+fn Gen.indirect_pc(mut g: Gen, reg: u8, uniform: bool) -> u32 fails { Error } {
+    let raw = if uniform {
+        g.operand(Operand { val: .Ur { index: reg }, abs: false, neg: false }, false)?
+    } else {
+        g.reg(reg)
+    }
+    let shift = g.uconst(4)
+    g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [raw, shift])
+}
+
+/// Reports execution at an instruction index no source path can produce.
+fn Gen.report_wild_pc(mut g: Gen, pc: u32) {
+    if g.native_fault_reporting() {
+        let shift = g.uconst(4)
+        let byte = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [pc, shift])
+        let address = g.native_widen(byte)
+        g.native_fault(address, 16, ACCESS_EXECUTE, std.u32.MAX)
+    }
+    g.module.void(OP_RETURN, [])
+}
+
+enum BlockBranch {
+    None
+    Direct { target: u64, guard: BranchGuard, condition: u32 }
+    Indirect { pc: u32 }
+    Exit { always: bool }
+}
+
+priv fn Gen.block_branch(mut g: Gen, p: Prepared, block: AcyclicBlock) -> BlockBranch fails { Error } {
+    let .Some(at) = block.branch else {
+        return .None
+    }
+    match p.insts[at] {
+        .Branch { target, guard } => .Direct { target, guard, condition: g.branch_guard(guard) }
+        .Indirect { reg, uniform, guard } => {
+            if !guard.is_always() {
+                fail .Code
+            }
+            .Indirect { pc: g.indirect_pc(reg, uniform)? }
+        }
+        .Exit { guard, condition } => {
+            let always = guard.is_always() && condition.is_always()
+            if always {
+                g.native_return()
+            } else {
+                let outer = g.guard(guard)
+                let inner = g.guard(condition)
+                let exiting = g.module.result(OP_LOGICAL_AND, g.bool_ty, [outer, inner])
+                let leave = g.module.id()
+                let keep = g.module.id()
+                g.module.selection_merge(keep)
+                g.module.branch_cond(exiting, leave, keep)
+                g.module.label_id(leave)
+                g.native_return()
+                g.module.label_id(keep)
+            }
+            .Exit { always }
+        }
+        _ => fail .Code
+    }
+}
+
+fn Gen.acyclic_scope(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], end: u64) -> () fails { Error } {
+    let arrivals = Arrivals.new(blocks.len(), g.true_id)
+    for ordinal in 0..blocks.len() {
+        let block = blocks[ordinal].clone()
+        let reached = g.any_of(arrivals.incoming[ordinal].clone())
+        let labels = g.open_block(reached)
+        // Nothing is speculated, copied or moved off its original path.
+        g.guest_span(p.guest, p.insts, block.start, block.end)?
+        let branch = g.block_branch(p, block)?
+        if !(branch is .Exit { always: true }) {
+            g.close_block(labels)
+        }
+        g.module.label_id(labels.merge)
+        let after = (block.branch ?? 0) + 1
+        let edges: Vec<(u64, u32)> = []
+        match branch {
+            .Direct { target, guard, condition } => {
+                if guard.is_always() {
+                    edges.push((target, reached))
+                } else {
+                    let (taken, fell) = g.split_edge(reached, condition, labels)
+                    edges.push((target, taken))
+                    edges.push((after, fell))
+                }
+            }
+            .Indirect { pc } => {
+                let invalid_pc = g.uconst(std.u32.MAX)
+                let chosen = g.module.result(OP_PHI, g.uint_ty, [pc, labels.done, invalid_pc, labels.header])
+                let matched = g.false_id
+                for target in block.targets {
+                    let expected = g.uconst(target.to_u32())
+                    let same = g.module.result(OP_I_EQUAL, g.bool_ty, [chosen, expected])
+                    let taken = g.module.result(OP_LOGICAL_AND, g.bool_ty, [reached, same])
+                    matched = g.module.result(OP_LOGICAL_OR, g.bool_ty, [matched, taken])
+                    edges.push((target, taken))
+                }
+                let not_matched = g.module.result(OP_LOGICAL_NOT, g.bool_ty, [matched])
+                let invalid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [reached, not_matched])
+                let bad = g.module.id()
+                let ok = g.module.id()
+                g.module.selection_merge(ok)
+                g.module.branch_cond(invalid, bad, ok)
+                g.module.label_id(bad)
+                g.report_wild_pc(chosen)
+                g.module.label_id(ok)
+            }
+            .Exit { always } => {
+                if !always {
+                    let stayed = g.module.result(OP_PHI, g.bool_ty, [g.true_id, labels.done, g.false_id, labels.header])
+                    edges.push((after, stayed))
+                }
+            }
+            .None => edges.push((block.end, reached))
+        }
+        for item in edges {
+            let (destination, value) = item
+            if destination != end {
+                arrivals.edge(blocks, ordinal, destination, value)?
+            }
+        }
+    }
+}
+
+/// Runs the router blocks and yields the entry of the case they select.
+fn Gen.acyclic_router(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], router_end: u64, targets: [u64]) -> u32 fails { Error } {
+    if targets.len() == 0 {
+        fail .Code
+    }
+    let arrivals = Arrivals.new(blocks.len(), g.true_id)
+    let hits: Vec<Vec<u32>> = []
+    for _ in 0..targets.len() {
+        hits.push([])
+    }
+    for ordinal in 0..blocks.len() {
+        let block = blocks[ordinal].clone()
+        let reached = g.any_of(arrivals.incoming[ordinal].clone())
+        let labels = g.open_block(reached)
+        g.guest_span(p.guest, p.insts, block.start, block.end)?
+        let branch: Option<(u64, BranchGuard, u32)> = if block.branch is .Some(at) {
+            let .Branch { target, guard } = p.insts[at] else {
+                fail .Code
+            }
+            Option.Some((target, guard, g.branch_guard(guard)))
+        } else {
+            .None
+        }
+        g.close_block(labels)
+        g.module.label_id(labels.merge)
+        let edges: Vec<(u64, u32)> = []
+        if branch is .Some((target, guard, condition)) {
+            if guard.is_always() {
+                edges.push((target, reached))
+            } else {
+                let (taken, fell) = g.split_edge(reached, condition, labels)
+                edges.push((target, taken))
+                edges.push(((block.branch ?? 0) + 1, fell))
+            }
+        } else {
+            edges.push((block.end, reached))
+        }
+        for item in edges {
+            let (destination, value) = item
+            if destination < router_end {
+                arrivals.edge(blocks, ordinal, destination, value)?
+                continue
+            }
+            let slot: Option<u64> = for index in 0..targets.len() {
+                if targets[index] == destination {
+                    break Option.Some(index)
+                }
+            } else {
+                Option<u64>.None
+            }
+            let .Some(found) = slot else {
+                fail .Code
+            }
+            hits[found].push(value)
+        }
+    }
+    let final_target = targets.len() - 1
+    let chosen = g.uconst(targets[final_target].to_u32())
+    for back in 0..final_target {
+        let index = final_target - 1 - back
+        let hit = g.any_of(hits[index].clone())
+        let value = g.uconst(targets[index].to_u32())
+        chosen = g.module.select(g.uint_ty, hit, value, chosen)
+    }
+    chosen
+}
+
+fn Gen.dispatch_break_join(mut g: Gen, p: Prepared, start: u64, end: u64, blocks: [AcyclicBlock]) -> () fails { Error } {
+    g.guest_span(p.guest, p.insts, start, start + 1)?
+    g.acyclic_scope(p, blocks, end - 1)?
+    g.guest_span(p.guest, p.insts, end - 1, end)?
+}
+
+fn Gen.loop_outer_break(
+    mut g: Gen,
+    p: Prepared,
+    primary_start: u64,
+    selection: Option<u32>,
+    outer: OuterBreak,
+    mut enclosing: LoopExits
+) -> () fails { Error } {
+    let .Some(chosen) = selection else {
+        fail .Code
+    }
+    let take_outer = g.module.id()
+    let keep = g.module.id()
+    g.module.selection_merge(keep)
+    g.module.branch_cond(chosen, take_outer, keep)
+    g.module.label_id(take_outer)
+    if outer.tail_start < outer.tail_end {
+        g.guest_span(p.guest, p.insts, outer.tail_start, outer.tail_end)?
+    }
+    if !outer.enclosing_alternate && enclosing.epilogue is .Some(tail) {
+        g.guest_span(p.guest, p.insts, tail.start, tail.end)?
+    }
+    enclosing.record(if outer.enclosing_alternate { g.true_id } else { g.false_id }, take_outer)
+    g.module.branch(enclosing.merge)
+    g.module.label_id(keep)
+    if primary_start < outer.primary_end {
+        g.guest_span(p.guest, p.insts, primary_start, outer.primary_end)?
+    }
+}
+
+fn Gen.natural_loop_break(
+    mut g: Gen,
+    p: Prepared,
+    index: u64,
+    guard: BranchGuard,
+    alternate: bool,
+    tail: Option<(u64, u64)>,
+    mut exits: LoopExits
+) -> () fails { Error } {
+    if g.shared_branch_barrier.contains(index) {
+        g.subgroup_shared_barrier()
+    }
+    if guard.is_always() && exits.selection.is_none() && tail.is_none() && (alternate || exits.epilogue.is_none()) {
+        g.module.branch(exits.merge)
+        return
+    }
+    let run = g.module.id()
+    let keep: u32 = 0
+    if guard.is_always() {
+        g.module.branch(run)
+    } else {
+        let condition = g.branch_guard(guard)
+        keep = g.module.id()
+        g.module.selection_merge(keep)
+        g.module.branch_cond(condition, run, keep)
+    }
+    g.module.label_id(run)
+    if tail is .Some((start, end)) {
+        if start < end {
+            g.guest_span(p.guest, p.insts, start, end)?
+        }
+    }
+    if !alternate && exits.epilogue is .Some(last) {
+        g.guest_span(p.guest, p.insts, last.start, last.end)?
+    }
+    exits.record(if alternate { g.true_id } else { g.false_id }, run)
+    g.module.branch(exits.merge)
+    if keep != 0 {
+        g.module.label_id(keep)
+    }
+}
+
+/// Opens a predicated arm; returns its merge label, or zero when unconditional.
+priv fn Gen.open_arm(mut g: Gen, guard: BranchGuard) -> u32 {
+    if guard.is_always() {
+        return 0
+    }
+    let condition = g.branch_guard(guard)
+    let run = g.module.id()
+    let merge = g.module.id()
+    g.module.selection_merge(merge)
+    g.module.branch_cond(condition, run, merge)
+    g.module.label_id(run)
+    merge
+}
