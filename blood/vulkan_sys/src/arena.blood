@@ -1,0 +1,81 @@
+namespace vulkan_sys
+
+// Stable memory for the structures a Vulkan call reads and fills.
+//
+// Vulkan takes addresses, and structures point at one another. Blood values have
+// no address of their own, so each is written here once and passed by address.
+
+priv const BLOCK_WORDS: u64 = 2048
+
+/// Addresses stay valid until `clear` or until the arena is dropped.
+pub struct CallArena {
+    priv blocks: Vec<Vec<u64>>
+    priv bases: Vec<u64>
+    priv block: u64
+    priv used: u64
+}
+
+pub fn CallArena.new() -> CallArena {
+    CallArena { blocks: [], bases: [], block: 0, used: 0 }
+}
+
+/// Reuse the memory. Every address handed out before this is dead.
+pub fn CallArena.clear(mut a: CallArena) {
+    a.block = 0
+    a.used = 0
+}
+
+/// `bytes` of memory, 16-byte aligned. The contents are whatever was there before.
+pub fn CallArena.reserve(mut a: CallArena, bytes: u64) -> u64 needs { VulkanMemory } {
+    let words = ((bytes + 15) / 16) * 2
+    while a.block < a.blocks.len() {
+        if words <= a.blocks[a.block].len() - a.used {
+            let at = a.bases[a.block] + a.used * 8
+            a.used += words
+            return at
+        }
+        a.block += 1
+        a.used = 0
+    }
+    // One spare word lets the base round up to 16 bytes.
+    let size = std.num.max(words, BLOCK_WORDS)
+    let block: Vec<u64> = Vec.filled(size + 1, 0)
+    let raw = VulkanMemory.address_of_words(mut block)
+    let base = (raw + 15) / 16 * 16
+    block.pop() ?? 0
+    a.blocks.push(block)
+    a.bases.push(base)
+    a.used = words
+    base
+}
+
+/// Copy text in with its terminating zero.
+pub fn CallArena.put_text(mut a: CallArena, text: str) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(text.len() + 1)
+    let bytes = std.bytes.of_str(text)
+    bytes.push(0)
+    VulkanMemory.store_u8(at, bytes, 1)
+    at
+}
+
+/// Trap on an address this arena does not own.
+fn CallArena.check(a: CallArena, at: u64, bytes: u64) {
+    for i in 0..a.bases.len() {
+        let base = a.bases[i]
+        let end = base + a.blocks[i].len() * 8
+        if at >= base && at < end {
+            assert(bytes <= end - at)
+            return
+        }
+    }
+    assert(false)
+}
+
+/// Text of a fixed-size, zero-terminated field.
+pub fn field_text(bytes: [u8]) -> str {
+    let n: u64 = 0
+    while n < bytes.len() && bytes[n] != 0 {
+        n += 1
+    }
+    std.text.from_utf8_slice(bytes[0..n]) ?? ""
+}

@@ -279,7 +279,7 @@ pub fn VkDeviceQueueCreateInfo.empty() -> VkDeviceQueueCreateInfo {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkDeviceCreateInfo {
     pub s_type: u32
     pub p_next: u64
@@ -407,7 +407,7 @@ pub fn VkBufferDeviceAddressInfo.empty() -> VkBufferDeviceAddressInfo {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkImageCreateInfo {
     pub s_type: u32
     pub p_next: u64
@@ -447,7 +447,7 @@ pub fn VkImageCreateInfo.empty() -> VkImageCreateInfo {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkImageViewCreateInfo {
     pub s_type: u32
     pub p_next: u64
@@ -473,7 +473,7 @@ pub fn VkImageViewCreateInfo.empty() -> VkImageViewCreateInfo {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkSamplerCreateInfo {
     pub s_type: u32
     pub p_next: u64
@@ -1003,7 +1003,7 @@ pub fn VkBufferImageCopy.empty() -> VkBufferImageCopy {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkImageCopy {
     pub src_subresource: VkImageSubresourceLayers
     pub src_offset: VkOffset3D
@@ -1023,7 +1023,7 @@ pub fn VkImageCopy.empty() -> VkImageCopy {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkImageBlit {
     pub src_subresource: VkImageSubresourceLayers
     pub src_offsets: [VkOffset3D; 2]
@@ -1041,7 +1041,7 @@ pub fn VkImageBlit.empty() -> VkImageBlit {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkBufferMemoryBarrier2 {
     pub s_type: u32
     pub p_next: u64
@@ -1073,7 +1073,7 @@ pub fn VkBufferMemoryBarrier2.empty() -> VkBufferMemoryBarrier2 {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkImageMemoryBarrier2 {
     pub s_type: u32
     pub p_next: u64
@@ -1315,7 +1315,7 @@ pub fn VkSparseImageMemoryBindInfo.empty() -> VkSparseImageMemoryBindInfo {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkBindSparseInfo {
     pub s_type: u32
     pub p_next: u64
@@ -1349,7 +1349,7 @@ pub fn VkBindSparseInfo.empty() -> VkBindSparseInfo {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkSwapchainCreateInfoKHR {
     pub s_type: u32
     pub p_next: u64
@@ -1627,7 +1627,7 @@ pub fn VkClearRect.empty() -> VkClearRect {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkComputePipelineCreateInfo {
     pub s_type: u32
     pub p_next: u64
@@ -1743,7 +1743,7 @@ pub fn VkDrawIndirectCommand.empty() -> VkDrawIndirectCommand {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkExtensionProperties {
     pub extension_name: [u8; 256]
     pub spec_version: u32
@@ -1857,7 +1857,7 @@ pub fn VkFormatProperties3.empty() -> VkFormatProperties3 {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkGraphicsPipelineCreateInfo {
     pub s_type: u32
     pub p_next: u64
@@ -2229,7 +2229,7 @@ pub fn VkConformanceVersion.empty() -> VkConformanceVersion {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceDriverProperties {
     pub s_type: u32
     pub p_next: u64
@@ -2313,7 +2313,7 @@ pub fn VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.empty() -> VkPhysicalDev
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceExtendedDynamicState3FeaturesEXT {
     pub s_type: u32
     pub p_next: u64
@@ -2425,7 +2425,7 @@ pub fn VkPhysicalDeviceExternalBufferInfo.empty() -> VkPhysicalDeviceExternalBuf
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceFeatures {
     pub robust_buffer_access: u32
     pub full_draw_index_uint32: u32
@@ -2545,7 +2545,7 @@ pub fn VkPhysicalDeviceFeatures.empty() -> VkPhysicalDeviceFeatures {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceFeatures2 {
     pub s_type: u32
     pub p_next: u64
@@ -2599,7 +2599,7 @@ pub fn VkPhysicalDeviceFragmentShadingRateKHR.empty() -> VkPhysicalDeviceFragmen
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceFragmentShadingRatePropertiesKHR {
     pub s_type: u32
     pub p_next: u64
@@ -2763,7 +2763,7 @@ pub fn VkPhysicalDeviceIndexTypeUint8Features.empty() -> VkPhysicalDeviceIndexTy
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceLimits {
     pub max_image_dimension1_d: u32
     pub max_image_dimension2_d: u32
@@ -3035,7 +3035,7 @@ pub fn VkPhysicalDeviceMaintenance5Features.empty() -> VkPhysicalDeviceMaintenan
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceMemoryBudgetPropertiesEXT {
     pub s_type: u32
     pub p_next: u64
@@ -3081,7 +3081,7 @@ pub fn VkMemoryHeap.empty() -> VkMemoryHeap {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceMemoryProperties {
     pub memory_type_count: u32
     pub memory_types: [VkMemoryType; 32]
@@ -3099,7 +3099,7 @@ pub fn VkPhysicalDeviceMemoryProperties.empty() -> VkPhysicalDeviceMemoryPropert
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceMemoryProperties2 {
     pub s_type: u32
     pub p_next: u64
@@ -3139,7 +3139,7 @@ pub fn VkPhysicalDeviceMeshShaderFeaturesEXT.empty() -> VkPhysicalDeviceMeshShad
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceMeshShaderPropertiesEXT {
     pub s_type: u32
     pub p_next: u64
@@ -3245,7 +3245,7 @@ pub fn VkPhysicalDeviceSparseProperties.empty() -> VkPhysicalDeviceSparsePropert
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceProperties {
     pub api_version: u32
     pub driver_version: u32
@@ -3273,7 +3273,7 @@ pub fn VkPhysicalDeviceProperties.empty() -> VkPhysicalDeviceProperties {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceProperties2 {
     pub s_type: u32
     pub p_next: u64
@@ -3501,7 +3501,7 @@ pub fn VkPhysicalDeviceVulkan11Features.empty() -> VkPhysicalDeviceVulkan11Featu
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceVulkan12Features {
     pub s_type: u32
     pub p_next: u64
@@ -3609,7 +3609,7 @@ pub fn VkPhysicalDeviceVulkan12Features.empty() -> VkPhysicalDeviceVulkan12Featu
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceVulkan12Properties {
     pub s_type: u32
     pub p_next: u64
@@ -3727,7 +3727,7 @@ pub fn VkPhysicalDeviceVulkan12Properties.empty() -> VkPhysicalDeviceVulkan12Pro
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceVulkan13Features {
     pub s_type: u32
     pub p_next: u64
@@ -3771,7 +3771,7 @@ pub fn VkPhysicalDeviceVulkan13Features.empty() -> VkPhysicalDeviceVulkan13Featu
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceVulkan13Properties {
     pub s_type: u32
     pub p_next: u64
@@ -4001,7 +4001,7 @@ pub fn VkStencilOpState.empty() -> VkStencilOpState {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPipelineDepthStencilStateCreateInfo {
     pub s_type: u32
     pub p_next: u64
@@ -4073,7 +4073,7 @@ pub fn VkPipelineExecutableInfoKHR.empty() -> VkPipelineExecutableInfoKHR {
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPipelineExecutableInternalRepresentationKHR {
     pub s_type: u32
     pub p_next: u64
@@ -4097,7 +4097,7 @@ pub fn VkPipelineExecutableInternalRepresentationKHR.empty() -> VkPipelineExecut
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkPipelineExecutablePropertiesKHR {
     pub s_type: u32
     pub p_next: u64
@@ -4393,7 +4393,7 @@ pub fn VkPipelineViewportStateCreateInfo.empty() -> VkPipelineViewportStateCreat
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkRenderingAttachmentInfo {
     pub s_type: u32
     pub p_next: u64
@@ -4443,7 +4443,7 @@ pub fn VkRenderingFragmentShadingRateAttachmentInfoKHR.empty() -> VkRenderingFra
     }
 }
 
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct VkRenderingInfo {
     pub s_type: u32
     pub p_next: u64

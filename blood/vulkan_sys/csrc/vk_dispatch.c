@@ -90,6 +90,8 @@ uint64_t zvk_ptr_u32_mut(uint32_t *p, uint64_t len) { (void)len; return (uint64_
 uint64_t zvk_ptr_u64_mut(uint64_t *p, uint64_t len) { (void)len; return (uint64_t)(uintptr_t)p; }
 uint64_t zvk_ptr_u64_ro(const uint64_t *p, uint64_t len) { (void)len; return (uint64_t)(uintptr_t)p; }
 uint64_t zvk_ptr_any(const void *p, uint64_t len) { (void)len; return (uint64_t)(uintptr_t)p; }
+void zvk_store(uint64_t at, const void *p, uint64_t len, uint64_t size) { memcpy((void *)(uintptr_t)at, p, len * size); }
+void zvk_load(uint64_t at, void *p, uint64_t len, uint64_t size) { memcpy(p, (const void *)(uintptr_t)at, len * size); }
 
 int32_t zvk_enumerate_instance_version(uint64_t p_api_version) {
     return (int32_t)vkEnumerateInstanceVersion((uint32_t *)(uintptr_t)p_api_version);
