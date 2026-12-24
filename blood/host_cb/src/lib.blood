@@ -1,0 +1,150 @@
+namespace host_cb
+
+// Host callback surface: synthetic host-function window, open-addressed dispatch
+// table, and sealable lock-free registry.
+
+/// `x30` sentinel inside the host-function window (`RT_RET_HOST`).
+pub const RETURN_TO_HOST: u64 = 0x7020_0ff000
+pub const RETURN_TO_HOST_NAME: str = "<return to host>"
+
+/// Start of the synthetic host-function window (`RT_HOSTFN_BASE`).
+pub const HOSTFN_BASE: u64 = 0x70_2000_0000
+pub const HOSTFN_SIZE: u64 = 0x10_0000
+pub const HOSTFN_STRIDE: u64 = 16
+pub const MAX_HOST_FNS: u64 = 4096
+pub const MAX_CALL_ARGS: u64 = 8
+pub const MAX_ADDED_OVERRIDES: u64 = 64
+pub const FS_BLOCKING_PREFIX: str = "_ZN2nn2fs"
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    AlreadySealed
+    TooManyHostFns
+    WindowFull
+    OverrideAfterLoad
+    TooManyAddedOverrides
+    BadArgumentCount
+    NotAnObserver { pc: u64 }
+    UnregisteredEntry { pc: u64 }
+    MalformedAddress
+    NotSealed
+    DuplicateHost
+    BadHostEntry
+    HostTableFull
+    ReturnSentinel { x0: u64 }
+}
+
+@derive(Copy, Eq)
+pub struct GuestAddr {
+    pub raw: u64
+}
+
+pub fn GuestAddr.new(raw: u64) -> GuestAddr { GuestAddr { raw } }
+pub fn GuestAddr.is_return_sentinel(a: GuestAddr) -> bool { a.raw == RETURN_TO_HOST }
+
+@derive(Copy, Eq)
+pub struct HostFnAddr {
+    pub addr: GuestAddr
+}
+
+pub fn HostFnAddr.from_index(index: u32) -> HostFnAddr fails { Error } {
+    if index.to_u64() >= MAX_HOST_FNS {
+        fail .TooManyHostFns
+    }
+    let raw = HOSTFN_BASE + HOSTFN_STRIDE * index.to_u64()
+    if raw >= RETURN_TO_HOST {
+        fail .WindowFull
+    }
+    HostFnAddr { addr: GuestAddr { raw } }
+}
+
+pub fn HostFnAddr.try_from_guest(addr: GuestAddr) -> HostFnAddr fails { Error } {
+    let raw = addr.raw
+    if raw < HOSTFN_BASE || raw >= RETURN_TO_HOST || (raw - HOSTFN_BASE) % HOSTFN_STRIDE != 0 {
+        fail .MalformedAddress
+    }
+    let index = (raw - HOSTFN_BASE) / HOSTFN_STRIDE
+    if index >= MAX_HOST_FNS {
+        fail .TooManyHostFns
+    }
+    HostFnAddr { addr }
+}
+
+pub fn HostFnAddr.index(h: HostFnAddr) -> u32 {
+    ((h.addr.raw - HOSTFN_BASE) / HOSTFN_STRIDE).to_u32()
+}
+
+pub fn slot_index(pc: u64) -> Option<u64> {
+    if pc < HOSTFN_BASE || pc >= RETURN_TO_HOST || (pc - HOSTFN_BASE) % HOSTFN_STRIDE != 0 {
+        return .None
+    }
+    let idx = (pc - HOSTFN_BASE) / HOSTFN_STRIDE
+    if idx >= MAX_HOST_FNS { .None } else { .Some(idx) }
+}
+
+/// Arguments for one host-to-guest call (at most 8 registers `x0..x7`).
+@derive(Eq)
+pub struct CallArgs {
+    pub values: [u64; 8]
+    pub len: u8
+}
+
+pub fn CallArgs.new(args: [u64]) -> CallArgs fails { Error } {
+    if args.len() > MAX_CALL_ARGS {
+        fail .BadArgumentCount
+    }
+    let values: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..args.len() {
+        values[i] = args[i]
+    }
+    CallArgs { values, len: args.len().to_u8() }
+}
+
+pub fn blocks_virtual_core(symbol: str) -> bool {
+    if symbol.starts_with(FS_BLOCKING_PREFIX) {
+        return true
+    }
+    let tail = if symbol.starts_with("nvn:") { symbol[4..symbol.len()] } else { symbol }
+    tail == "nvnMemoryPoolInitialize"
+        || tail == "nvnMemoryPoolFinalize"
+        || tail == "nvnMemoryPoolMapVirtual"
+        || tail == "nvnQueueSubmitCommands"
+        || tail == "nvnQueuePresentTexture"
+        || tail == "nvnQueueFinish"
+        || tail == "nvnQueueWaitSync"
+        || tail == "nvnSyncWait"
+        || tail == "nvnProgramSetShaders"
+        || tail == "nvnProgramSetShadersExt"
+        || tail == "nvnProgramInitializeFromBuilder"
+        || tail == "nvnWindowAcquireTexture"
+        || tail == "nvnTextureReadTexels"
+        || tail == "nvnTextureReadTexelsStrided"
+        || tail == "nvnTextureWriteTexels"
+        || tail == "nvnTextureWriteTexelsStrided"
+}
+
+@derive(Copy, Eq)
+pub enum HostTable {
+    Overrides
+    Observers
+}
+
+/// Handler identifier (either a Blood dispatch token or native entry pointer).
+@derive(Copy, Eq)
+pub struct HandlerId {
+    pub raw: u64
+}
+
+@derive(Eq)
+pub struct HostEntry {
+    pub name: str
+    pub handler: HandlerId
+}
+
+@derive(Eq)
+pub struct HostSlot {
+    pub name: str
+    pub handler: HandlerId
+    pub original: Option<GuestAddr>
+    pub blocking: bool
+}

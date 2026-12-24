@@ -1,0 +1,30 @@
+namespace media_codecs
+
+test "Opus, VP9, and AV1 linear decoders initialize and close cleanly" {
+    provide { CodecsRaw } {
+        let opus = OpusDecoder.open(48000, 2)?
+        defer { opus.close() }
+        opus.reset()?
+        let samples_len: u64 = 960 * 2
+        let pcm = Vec.with_capacity<i16>(samples_len)
+        for _ in 0..samples_len {
+            pcm.push(0)
+        }
+        // PLC / empty packet produces valid silence samples
+        let got = opus.decode([], mut pcm, 960)?
+        assert got > 0
+
+        let vp9 = Vp9Decoder.open(1280, 720, 2)?
+        defer { vp9.close() }
+        let out_vp9 = Vec.new<u8>()
+        let none_vp9 = vp9.decode_i420([], mut out_vp9)?
+        assert none_vp9.is_none()
+
+        let av1 = Av1Decoder.open(2)?
+        defer { av1.close() }
+        av1.flush()
+        let out_av1 = Vec.new<u8>()
+        let none_av1 = av1.decode_nv12([], mut out_av1)?
+        assert none_av1.is_none()
+    }
+}

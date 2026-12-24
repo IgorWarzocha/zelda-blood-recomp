@@ -1,0 +1,138 @@
+namespace media_codecs
+
+// Linear-handle native media codecs over libopus, libvpx (VP9), and libdav1d (AV1).
+
+@derive(Copy, Eq, Show)
+pub enum CodecError {
+    InitFailed
+    DecodeFailed { code: i32 }
+    BufferTooSmall { width: u32, height: u32 }
+}
+
+pub extern service CodecsRaw {
+    fn opus_create(rate: i32, channels: i32) -> u64 = "zcod_opus_create"
+    fn opus_destroy(handle: u64) = "zcod_opus_destroy"
+    fn opus_reset(handle: u64) -> i32 = "zcod_opus_reset"
+    fn opus_decode(handle: u64, pkt: [u8], mut pcm: [i16], frame_size: i32) -> i32 = "zcod_opus_decode"
+
+    fn vp9_open(width: u32, height: u32, threads: u32) -> u64 = "zcod_vp9_open"
+    fn vp9_close(handle: u64) = "zcod_vp9_close"
+    fn vp9_decode_i420(handle: u64, pkt: [u8], mut dst: [u8], mut dims: [u32]) -> i32 = "zcod_vp9_decode_i420"
+
+    fn av1_open(threads: u32) -> u64 = "zcod_av1_open"
+    fn av1_close(handle: u64) = "zcod_av1_close"
+    fn av1_flush(handle: u64) = "zcod_av1_flush"
+    fn av1_decode_nv12(handle: u64, pkt: [u8], mut dst: [u8], mut dims: [u32]) -> i32 = "zcod_av1_decode_nv12"
+}
+
+pub linear struct OpusDecoder {
+    priv raw: u64
+    pub rate: i32
+    pub channels: i32
+}
+
+pub fn OpusDecoder.open(rate: i32, channels: i32) -> OpusDecoder needs { CodecsRaw } fails { CodecError } {
+    let raw = CodecsRaw.opus_create(rate, channels)
+    if raw == 0 {
+        fail .InitFailed
+    }
+    OpusDecoder { raw, rate, channels }
+}
+
+pub fn OpusDecoder.reset(d: OpusDecoder) needs { CodecsRaw } fails { CodecError } {
+    let rc = CodecsRaw.opus_reset(d.raw)
+    if rc != 0 {
+        fail .DecodeFailed { code: rc }
+    }
+}
+
+pub fn OpusDecoder.decode(d: OpusDecoder, pkt: [u8], mut pcm: [i16], frame_size: i32) -> i32 needs { CodecsRaw } fails { CodecError } {
+    let got = CodecsRaw.opus_decode(d.raw, pkt, mut pcm, frame_size)
+    if got < 0 {
+        fail .DecodeFailed { code: got }
+    }
+    got
+}
+
+pub fn OpusDecoder.close(move d: OpusDecoder) needs { CodecsRaw } {
+    let raw = d.raw
+    let OpusDecoder { .. } = d
+    CodecsRaw.opus_destroy(raw)
+}
+
+@derive(Copy, Eq)
+pub struct DecodedFrameInfo {
+    pub width: u32
+    pub height: u32
+    pub bytes: u32
+}
+
+pub linear struct Vp9Decoder {
+    priv raw: u64
+}
+
+pub fn Vp9Decoder.open(width: u32, height: u32, threads: u32) -> Vp9Decoder needs { CodecsRaw } fails { CodecError } {
+    let raw = CodecsRaw.vp9_open(width, height, threads)
+    if raw == 0 {
+        fail .InitFailed
+    }
+    Vp9Decoder { raw }
+}
+
+pub fn Vp9Decoder.decode_i420(d: Vp9Decoder, pkt: [u8], mut dst: [u8]) -> Option<DecodedFrameInfo> needs { CodecsRaw } fails { CodecError } {
+    let dims: [u32; 2] = [0, 0]
+    let rc = CodecsRaw.vp9_decode_i420(d.raw, pkt, mut dst, mut dims)
+    if rc == 0 {
+        return .None
+    }
+    if rc == -4 {
+        fail .BufferTooSmall { width: dims[0], height: dims[1] }
+    }
+    if rc < 0 {
+        fail .DecodeFailed { code: rc }
+    }
+    .Some(DecodedFrameInfo { width: dims[0], height: dims[1], bytes: rc.to_u32() })
+}
+
+pub fn Vp9Decoder.close(move d: Vp9Decoder) needs { CodecsRaw } {
+    let raw = d.raw
+    let Vp9Decoder { .. } = d
+    CodecsRaw.vp9_close(raw)
+}
+
+pub linear struct Av1Decoder {
+    priv raw: u64
+}
+
+pub fn Av1Decoder.open(threads: u32) -> Av1Decoder needs { CodecsRaw } fails { CodecError } {
+    let raw = CodecsRaw.av1_open(threads)
+    if raw == 0 {
+        fail .InitFailed
+    }
+    Av1Decoder { raw }
+}
+
+pub fn Av1Decoder.flush(d: Av1Decoder) needs { CodecsRaw } {
+    CodecsRaw.av1_flush(d.raw)
+}
+
+pub fn Av1Decoder.decode_nv12(d: Av1Decoder, pkt: [u8], mut dst: [u8]) -> Option<DecodedFrameInfo> needs { CodecsRaw } fails { CodecError } {
+    let dims: [u32; 2] = [0, 0]
+    let rc = CodecsRaw.av1_decode_nv12(d.raw, pkt, mut dst, mut dims)
+    if rc == 0 {
+        return .None
+    }
+    if rc == -4 {
+        fail .BufferTooSmall { width: dims[0], height: dims[1] }
+    }
+    if rc < 0 {
+        fail .DecodeFailed { code: rc }
+    }
+    .Some(DecodedFrameInfo { width: dims[0], height: dims[1], bytes: rc.to_u32() })
+}
+
+pub fn Av1Decoder.close(move d: Av1Decoder) needs { CodecsRaw } {
+    let raw = d.raw
+    let Av1Decoder { .. } = d
+    CodecsRaw.av1_close(raw)
+}

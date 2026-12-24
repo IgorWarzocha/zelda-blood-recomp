@@ -1,0 +1,10 @@
+Package {
+    name: "media_codecs"
+    ffi: Ffi {
+        symbols: ["zcod_*"]
+        linux: Link {
+            c_sources: ["csrc/codecs.c"]
+            libs: ["opus", "vpx", "dav1d", "m"]
+        }
+    }
+}

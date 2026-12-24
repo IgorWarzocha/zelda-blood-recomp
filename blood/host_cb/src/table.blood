@@ -1,0 +1,95 @@
+namespace host_cb
+
+// Open-addressed host-call map matching `runtime/dispatch.c`.
+
+pub const HOST_CALL_CAP: u64 = 8192
+pub const HOST_CALL_LIMIT: u64 = 4096
+
+/// Exact `dispatch.c` `host_hash`: top 13 bits of `(addr >> 2).wrapping_mul(0x9E37_79B9_7F4A_7C15)`.
+@overflow(wrap)
+pub fn host_hash(addr: u64) -> u32 {
+    (((addr >> 2) * 0x9E37_79B9_7F4A_7C15) >> 51).to_u32()
+}
+
+@derive(Copy, Eq)
+pub enum HostCallTarget {
+    Entry
+    ReturnSentinel
+    Direct { handler: HandlerId }
+}
+
+@derive(Copy, Eq)
+priv struct Occupant {
+    addr: u64
+    target: Option<HostCallTarget>
+}
+
+pub struct HostCallTable {
+    slots: Vec<Occupant>
+    len: u32
+    ready: bool
+}
+
+pub fn HostCallTable.new() -> HostCallTable {
+    let slots = Vec.with_capacity<Occupant>(HOST_CALL_CAP)
+    for _ in 0..HOST_CALL_CAP {
+        slots.push(Occupant { addr: 0, target: .None })
+    }
+    HostCallTable { slots, len: 0, ready: false }
+}
+
+pub fn HostCallTable.mark_ready(mut t: HostCallTable) {
+    t.ready = true
+}
+
+pub fn HostCallTable.addresses(t: HostCallTable) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for s in t.slots {
+        if s.target.is_some() {
+            out.push(s.addr)
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn HostCallTable.register(mut t: HostCallTable, addr: u64, target: HostCallTarget) fails { Error } {
+    if t.ready {
+        fail .AlreadySealed
+    }
+    if addr == 0 || (addr & 3) != 0 {
+        fail .BadHostEntry
+    }
+    if t.len.to_u64() >= HOST_CALL_LIMIT {
+        fail .HostTableFull
+    }
+    let idx = host_hash(addr).to_u64()
+    for _ in 0..HOST_CALL_CAP {
+        let occ = t.slots[idx]
+        if occ.addr == 0 {
+            t.slots[idx] = Occupant { addr, target: .Some(target) }
+            t.len += 1
+            return
+        }
+        if occ.addr == addr {
+            fail .DuplicateHost
+        }
+        idx = (idx + 1) & (HOST_CALL_CAP - 1)
+    }
+    fail .HostTableFull
+}
+
+pub fn HostCallTable.lookup(t: HostCallTable, addr: u64) -> Option<HostCallTarget> {
+    let idx = host_hash(addr).to_u64()
+    for _ in 0..HOST_CALL_CAP {
+        let occ = t.slots[idx]
+        if occ.addr == addr {
+            return occ.target
+        }
+        if occ.addr == 0 {
+            return .None
+        }
+        idx = (idx + 1) & (HOST_CALL_CAP - 1)
+    }
+    .None
+}
