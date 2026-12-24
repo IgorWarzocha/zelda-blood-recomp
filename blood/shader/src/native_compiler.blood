@@ -1776,7 +1776,7 @@ pub fn canonicalize_specialization(
     canonical
 }
 
-priv fn has_adjacent_r2ur(code: [u8]) -> bool {
+pub fn has_adjacent_r2ur(code: [u8]) -> bool {
     let prev = false
     let at: u64 = 0
     while at + 16 <= code.len() {
@@ -1799,11 +1799,13 @@ pub fn artifact_key(
     mode: OptimizerMode
 ) -> [u8; 32] {
     let is_vertex = try { source.info()?.stage == .Vertex } catch { _ => false }
-    let compiler_id = if spec.subgroup_size != 32 && is_vertex && has_adjacent_r2ur(source.code.view_of()) {
-        compiler_identity_for_mode(mode)
-    } else {
-        direct_compiler_base_identity()
-    }
+    let shared_election = spec.subgroup_size != 32 && is_vertex && has_adjacent_r2ur(source.code.view_of())
+    let compiler_id = if shared_election { compiler_identity_for_mode(mode) } else { direct_compiler_base_identity() }
+    artifact_key_for(source, spec, mode, compiler_id)
+}
+
+/// The key under an explicit compiler identity.
+pub fn artifact_key_for(source: Source, spec: ampere_spirv.Specialization, mode: OptimizerMode, compiler_id: str) -> [u8; 32] {
     let out = std.bytes.Bytes.new()
     out.push_bytes(ARTIFACT_MAGIC)
     out.push_str(compiler_id)

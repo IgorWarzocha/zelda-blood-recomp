@@ -6,12 +6,14 @@
 //! The output holds game shaders: keep it under a temporary or ignored path.
 //!
 //! Shard: records of six little-endian u32 (control, code, task presence, task
-//! control length, variant count, identity prefix), the three byte strings, then
-//! per variant a u32 length, the encoded specialization, and Rust's 32-byte
-//! fingerprint, all zero when Rust refuses the shader.
+//! control length, variant count, 1 for a request's source), the 32-byte digest it
+//! is stored under, the three byte strings, then
+//! per variant a u32 length, the encoded specialization, Rust's 32-byte
+//! fingerprint (all zero when Rust refuses the shader) and its artifact key.
+//! A u32 length and a line of source facts close the record.
 use shader::native::{
     ColdRequest, FmaFeatures, GraphicsRequest, NativeDeviceSpecialization, Source, Specialization,
-    Stage, archive_shader_fixed,
+    Stage, archive_shader_fixed, compilation_identity, has_vertex_sampled_slot_split,
 };
 use std::io::Write;
 use std::path::Path;
@@ -93,7 +95,33 @@ fn encode(source: &Source, spec: &Specialization) -> Vec<u8> {
     bytes[identity + 32..].to_vec()
 }
 
-fn record(source: &Source, specs: &[Specialization]) -> Vec<u8> {
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Everything preparation asks of a source, in one comparable line.
+fn facts(source: &Source, archive: bool) -> String {
+    let original = source
+        .original_identity()
+        .map_or("-".into(), |id| format!("{id:016x}"));
+    let scene = source
+        .scene_postprocess_stage()
+        .ok()
+        .flatten()
+        .map_or("-".into(), |s| format!("{s:?}"));
+    let split = source
+        .info()
+        .ok()
+        .zip(source.analysis().ok())
+        .is_some_and(|(info, analysis)| has_vertex_sampled_slot_split(info, &analysis.images));
+    let hmma = source.has_compute_hmma().unwrap_or(false);
+    format!(
+        "{} {original} {scene} split={split} hmma={hmma} archive={archive}",
+        hex(&source.identity())
+    )
+}
+
+fn record(source: &Source, specs: &[Specialization], archive: bool, stored: &[u8; 32]) -> Vec<u8> {
     let task = source.task();
     let task_control = task.map_or(&[][..], |task| task.control());
     let mut out = Vec::new();
@@ -103,10 +131,11 @@ fn record(source: &Source, specs: &[Specialization]) -> Vec<u8> {
         u32::from(task.is_some()),
         task_control.len() as u32,
         specs.len() as u32,
-        u32::from_be_bytes(source.identity()[..4].try_into().unwrap()),
+        u32::from(!archive),
     ] {
         out.extend(value.to_le_bytes());
     }
+    out.extend(stored);
     out.extend(source.control());
     out.extend(source.code());
     out.extend(task_control);
@@ -119,7 +148,11 @@ fn record(source: &Source, specs: &[Specialization]) -> Vec<u8> {
         let artifact = ampere_spirv::compile(source.control(), source.code(), paired, spec);
         COMPILING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         out.extend(artifact.map_or([0; 32], |artifact| artifact.fingerprint));
+        out.extend(compilation_identity(source, spec).unwrap_or([0; 32]));
     }
+    let line = facts(source, archive);
+    out.extend((line.len() as u32).to_le_bytes());
+    out.extend(line.as_bytes());
     out
 }
 
@@ -175,13 +208,13 @@ fn main() {
                 let mut file = std::io::BufWriter::with_capacity(1 << 20, file);
                 loop {
                     let at = next.fetch_add(1, Ordering::Relaxed);
-                    let (source, specs) = if let Some(digest) = originals.get(at) {
+                    let (stored, source, specs) = if let Some(digest) = originals.get(at) {
                         let Ok(source) = Source::load_original(root, digest) else {
                             totals.lock().unwrap()[2] += 1;
                             continue;
                         };
                         let specs = variants(&source);
-                        (source, specs)
+                        (*digest, source, specs)
                     } else if let Some(identity) = observed.get(at - originals.len()) {
                         let loaded = GraphicsRequest::load(root, *identity).and_then(|request| {
                             Ok((request.load_source(root)?, request.specialization))
@@ -190,11 +223,12 @@ fn main() {
                             totals.lock().unwrap()[3] += 1;
                             continue;
                         };
-                        (source, vec![spec])
+                        (source.identity(), source, vec![spec])
                     } else {
                         break;
                     };
-                    file.write_all(&record(&source, &specs)).unwrap();
+                    file.write_all(&record(&source, &specs, at < originals.len(), &stored))
+                        .unwrap();
                     let mut totals = totals.lock().unwrap();
                     totals[0] += 1;
                     totals[1] += specs.len();

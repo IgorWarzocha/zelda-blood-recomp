@@ -1,0 +1,443 @@
+namespace ampere_spirv
+
+// Source-owned layouts for runtime sampled arrays and fixed compute outputs.
+// Preparation and live draws derive the same declaration, so their artifact keys
+// agree whatever a draw binds. Mirrors Rust `interface/images/canonical.rs`.
+
+@derive(Copy, Eq)
+pub enum CanonicalSampledDomain {
+    Float
+    FloatAndUint2D
+}
+
+@derive(Eq)
+pub struct CanonicalSampledLayout {
+    pub images: Vec<ImageBinding>
+    pub sampler: Option<SamplerBinding>
+}
+
+/// The one image an authored compute pass writes, by offset in its C0 tables.
+priv struct FixedComputeImage {
+    float_slots: Vec<u32>
+    uint_slot: Option<u32>
+    image_slot: u32
+    component: Scalar
+    format: u32
+    opcode: u32
+    access: u32
+}
+
+priv fn fixed_output(move float_slots: Vec<u32>, image_slot: u32, component: Scalar, format: u32) -> Option<FixedComputeImage> {
+    .Some(FixedComputeImage { float_slots, uint_slot: .None, image_slot, component, format, opcode: 0xb9b, access: ACCESS_WRITE })
+}
+
+/// Component a texture slot is sampled with, if the pass declares the slot.
+priv fn FixedComputeImage.sampled(fixed: FixedComputeImage, driver: DriverLayout, usage: ImageUse) -> Option<Scalar> {
+    let .Constant { bank, byte } = usage.handle else {
+        return .None
+    }
+    if bank != 0 || byte < driver.texture_start() {
+        return .None
+    }
+    let slot = byte - driver.texture_start()
+    if fixed.uint_slot == .Some(slot) {
+        .Some(.Uint)
+    } else if fixed.float_slots.contains(slot) {
+        .Some(.Float)
+    } else {
+        .None
+    }
+}
+
+priv fn fixed_compute_image(program: ProgramInfo) -> Option<FixedComputeImage> {
+    let driver = program.driver
+    if program.stage != .Compute || !(driver.kind is .Compute) {
+        return .None
+    }
+    let agl = driver.roots[0] == 29
+    let textures = driver.textures.to_u32()
+    let images = driver.images.to_u32()
+    match (driver.uniform_buffers.to_u32(), driver.storage_buffers.to_u32()) {
+        (0, 0) => if textures == 3 && images == 1 {
+            // Supplemental output. 37 is R8G8B8A8_UNORM.
+            fixed_output([8, 16], 0, .Float, 37)
+        } else if textures == 6 && images == 3 && agl {
+            fixed_output([24, 40], 16, .Uint, 98)
+        } else {
+            .None
+        }
+        // Primary intermediate. 64 is A2B10G10R10_UNORM_PACK32.
+        (0, 4) => if textures == 5 && images == 1 { fixed_output([32], 0, .Float, 64) } else { .None }
+        (0, 3) => if textures == 4 && images == 2 {
+            fixed_output([0, 24], 8, .Float, 37)
+        } else if textures == 1 && images == 2 && agl {
+            fixed_output([0], 8, .Float, 122)
+        } else {
+            .None
+        }
+        // AGL NDSR classifier intermediate.
+        (0, 10) => if textures == 4 && images == 1 && agl { fixed_output([24], 0, .Uint, 81) } else { .None }
+        // The NDSR resolve reads the classifier's unsigned image at slot 4 and
+        // the normalized LUT at slot 6; it reduces into an R32_UINT alias.
+        (11, 9) => if textures == 7 && images == 2 && agl {
+            .Some(FixedComputeImage {
+                float_slots: [48]
+                uint_slot: .Some(32)
+                image_slot: 8
+                component: .Uint
+                format: 98
+                opcode: 0x59f
+                access: ACCESS_READ | ACCESS_WRITE
+            })
+        } else {
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Handle slots of compute passes which bind their image table directly in C0.
+/// One declaration per used slot, never per format: a program may operate on
+/// differently formatted ping-pong images.
+priv fn uses_slot_images(program: ProgramInfo, typed: [ImageUse]) -> bool {
+    let driver = program.driver
+    if program.stage != .Compute || !(driver.kind is .Compute) || driver.images == 0 || driver.images > 4 {
+        return false
+    }
+    for root in driver.roots {
+        if root != 0 {
+            return false
+        }
+    }
+    for usage in typed {
+        if usage.kind == .Storage {
+            return true
+        }
+    }
+    false
+}
+
+/// C0 byte offset of an 8-byte handle within a table of `count` entries.
+priv fn table_byte(usage: ImageUse, start: u32, count: u32) -> Option<u32> {
+    let .Constant { bank, byte } = usage.handle else {
+        return .None
+    }
+    if bank != 0 || byte < start || (byte - start) % 8 != 0 || (byte - start) / 8 >= count {
+        return .None
+    }
+    .Some(byte)
+}
+
+priv fn add_slot_image(mut slots: std.BTreeMap<u32, ImageBinding>, byte: u32, usage: ImageUse) -> bool {
+    let shape: ImageShape = match usage.dimension {
+        3 => .D2
+        5 => .D3
+        _ => return false
+    }
+    // Full surface loads and stores only: never declare an atomic unformatted.
+    let load = usage.opcode == 0xb97 && usage.access == ACCESS_READ
+    let store = usage.opcode == 0xb9b && usage.access == ACCESS_WRITE
+    if !load && !store {
+        return false
+    }
+    let row = slots.get_cloned(byte) ?? ImageBinding {
+        binding: 0
+        count: 1
+        kind: .Storage
+        shape
+        component: .Float
+        arrayed: false
+        multisampled: false
+        depth: false
+        format: 0
+        access: 0
+        instructions: []
+        texel_swizzle: [2, 3, 4, 5]
+    }
+    if row.shape != shape {
+        return false
+    }
+    row.access |= usage.access
+    row.instructions.push(usage.instruction)
+    slots.insert(byte, row)
+    true
+}
+
+priv fn sampled_shape(dim: u8) -> Option<(ImageShape, bool)> {
+    match dim {
+        0 => .Some((.D1, false))
+        1 => .Some((.D2, false))
+        2 => .Some((.D3, false))
+        3 => .Some((.Cube, false))
+        4 => .Some((.D1, true))
+        5 => .Some((.D2, true))
+        7 => .Some((.Cube, true))
+        _ => .None
+    }
+}
+
+priv fn shape_order(shape: ImageShape) -> u8 {
+    match shape {
+        .D1 => 0
+        .D2 => 1
+        .D3 => 2
+        .Cube => 3
+        .Buffer => 4
+    }
+}
+
+priv fn aux_dim_for(analysis: Analysis, pc: u32) -> Option<u8> {
+    for pair in analysis.sampled_aux_dimensions {
+        let (p, d) = pair
+        if p == pc {
+            return .Some(d)
+        }
+    }
+    .None
+}
+
+priv fn usage_dimension(analysis: Analysis, usage: ImageUse, mixed: bool) -> Option<u8> {
+    let op = usage.opcode
+    let is_tex = op == 0xb60 || op == 0xf60 || op == 0x361 || op == 0xb63 || op == 0xf63
+        || op == 0xb69 || op == 0xf69 || op == 0x36a || op == 0xb6c || op == 0xf6c
+    if is_tex {
+        usage.dimension_hint()
+    } else if !mixed && (analysis.program.stage == .Vertex || analysis.program.stage == .Fragment
+        || analysis.program.stage == .Mesh || analysis.program.stage == .Compute)
+    {
+        aux_dim_for(analysis, usage.instruction)
+    } else {
+        .None
+    }
+}
+
+pub fn CanonicalSampledLayout.for_analysis(analysis: Analysis) -> Option<CanonicalSampledLayout> {
+    CanonicalSampledLayout.for_domain(analysis, .Float)
+}
+
+pub fn CanonicalSampledLayout.for_domain(
+    analysis: Analysis,
+    domain: CanonicalSampledDomain
+) -> Option<CanonicalSampledLayout> {
+    if !analysis.has_typed_images() {
+        return .None
+    }
+    let mixed = domain == .FloatAndUint2D
+    if mixed && analysis.program.stage != .Vertex && analysis.program.stage != .Fragment {
+        return .None
+    }
+    let typed = Vec.new<ImageUse>()
+    for u in analysis.images {
+        if !contains_u32_sorted(analysis.metadata_queries.view_of(), u.instruction) {
+            typed.push(u)
+        }
+    }
+    let uses_sampler = false
+    let dim_keys = Vec.new<(u8, bool)>()
+    let dim_map: Map<(u8, bool), (ImageShape, bool, bool)> = Map.new()
+
+    let driver = analysis.program.driver
+    let declared = fixed_compute_image(analysis.program)
+    let slot_images = declared.is_none() && uses_slot_images(analysis.program, typed)
+    let slots: std.BTreeMap<u32, ImageBinding> = std.BTreeMap.new()
+    let stores: Vec<u32> = []
+    for u in typed {
+        if slot_images {
+            if u.kind == .Storage {
+                let .Some(byte) = table_byte(u, driver.image_start(), driver.images.to_u32()) else { return .None }
+                if !add_slot_image(mut slots, byte, u) {
+                    return .None
+                }
+                continue
+            }
+            if table_byte(u, driver.texture_start(), driver.textures.to_u32()).is_none() {
+                return .None
+            }
+        }
+        if u.kind == .Storage {
+            let .Some(output) = declared else { return .None }
+            let handle: ImageHandle = .Constant { bank: 0, byte: driver.image_start() + output.image_slot }
+            if u.opcode != output.opcode || u.access != output.access || u.dimension != 3 || u.handle != handle {
+                return .None
+            }
+            stores.push(u.instruction)
+            continue
+        }
+        if u.kind != .Sampled || u.access != ACCESS_READ {
+            return .None
+        }
+        if u.opcode != 0xb66 && u.opcode != 0xb6f {
+            uses_sampler = true
+        }
+        let .Some(d) = usage_dimension(analysis, u, mixed) else { return .None }
+        let .Some((shape, arrayed)) = sampled_shape(d) else { return .None }
+        let key = (shape_order(shape), arrayed)
+        if dim_map.get_cloned(key) is .Some((sh, arr, non_cmp)) {
+            dim_map.insert(key, (sh, arr, non_cmp || !u.comparison))
+        } else {
+            dim_keys.push(key)
+            dim_map.insert(key, (shape, arrayed, !u.comparison))
+        }
+    }
+    dim_keys.sort_by { a, b =>
+        let (as_, aa) = a
+        let (bs_, ba) = b
+        if as_ < bs_ { .Less }
+        else if as_ > bs_ { .Greater }
+        else if !aa && ba { .Less }
+        else if aa && !ba { .Greater }
+        else { .Equal }
+    }
+
+    // The fixed domain applies only when the pass really stores its output.
+    let fixed: Option<FixedComputeImage> = if stores.is_empty() { .None } else { declared }
+    if fixed is .Some(output) {
+        for key in dim_keys {
+            if key.0 != shape_order(.D2) || key.1 {
+                return .None
+            }
+        }
+        for u in typed {
+            if u.kind == .Sampled && (u.comparison || output.sampled(driver, u).is_none()) {
+                return .None
+            }
+        }
+    }
+    let fixed_uint = if fixed is .Some(output) { output.uint_slot.is_some() } else { false }
+    let base = analysis.program.stage.native_index().to_u32() * IMAGE_BINDING_STRIDE
+    let images = Vec.new<ImageBinding>()
+    for k in dim_keys {
+        let .Some((shape, arrayed, has_non_cmp)) = dim_map.get_cloned(k) else { continue }
+        let classes = Vec.new<(Scalar, bool)>()
+        if has_non_cmp { classes.push((.Float, false)) }
+        if shape != .D3 && !fixed_uint { classes.push((.Float, true)) }
+        if (mixed || fixed_uint) && shape == .D2 && has_non_cmp { classes.push((.Uint, false)) }
+        for cl in classes {
+            let (component, depth) = cl
+            let binding = ImageBinding {
+                binding: base + images.len().to_u32()
+                count: 1
+                kind: .Sampled
+                shape: shape
+                component: component
+                arrayed: arrayed
+                multisampled: false
+                depth: depth
+                format: 0
+                access: ACCESS_READ
+                instructions: []
+                texel_swizzle: [2, 3, 4, 5]
+            }
+            for u in typed {
+                let .Some(ud) = usage_dimension(analysis, u, mixed) else { continue }
+                let .Some((u_shape, u_arr)) = sampled_shape(ud) else { continue }
+                let numeric_ok = if fixed is .Some(output) {
+                    output.sampled(driver, u) == .Some(component)
+                } else {
+                    component != .Uint || u.supports_canonical_uint()
+                }
+                if u_shape == shape && u_arr == arrayed && numeric_ok && u.accepts_binding(binding) {
+                    let dup = !binding.instructions.is_empty()
+                        && binding.instructions[binding.instructions.len() - 1] == u.instruction
+                    if !dup {
+                        binding.instructions.push(u.instruction)
+                    }
+                }
+            }
+            if !binding.instructions.is_empty() {
+                if images.len() >= 255 {
+                    return .None
+                }
+                images.push(binding)
+            }
+        }
+    }
+    if images.is_empty() && slots.is_empty() {
+        return .None
+    }
+    if mixed {
+        let any_uint = for b in images {
+            if b.component == .Uint { break true }
+        } else {
+            false
+        }
+        if !any_uint { return .None }
+    }
+    for item in slots.entries_cloned() {
+        let row = item.1.clone()
+        row.binding = base + images.len().to_u32()
+        images.push(row)
+    }
+    if fixed is .Some(output) {
+        if images.len() >= 255 {
+            return .None
+        }
+        images.push(ImageBinding {
+            binding: base + images.len().to_u32()
+            count: 1
+            kind: .Storage
+            shape: .D2
+            component: output.component
+            arrayed: false
+            multisampled: false
+            depth: false
+            format: output.format
+            access: output.access
+            instructions: stores
+            texel_swizzle: [2, 3, 4, 5]
+        })
+    }
+    let sampler: Option<SamplerBinding> = if uses_sampler {
+        .Some(SamplerBinding {
+            binding: base + 255
+            count: 2
+            address_modes: [[7, 7, 7], [7, 7, 7]]
+        })
+    } else {
+        .None
+    }
+    .Some(CanonicalSampledLayout { images, sampler })
+}
+
+pub fn CanonicalSampledLayout.apply(layout: CanonicalSampledLayout, mut spec: Specialization) {
+    spec.images = layout.images.clone()
+    spec.samplers = if layout.sampler is .Some(sampler) { [sampler.clone()] } else { [] }
+}
+
+pub fn CanonicalSampledLayout.validates(analysis: Analysis, spec: Specialization) -> bool {
+    let has_uint = for b in spec.images {
+        if b.kind == .Sampled && b.component == .Uint {
+            break true
+        }
+    } else {
+        false
+    }
+    let domain: CanonicalSampledDomain = if analysis.program.stage != .Compute && has_uint {
+        .FloatAndUint2D
+    } else {
+        .Float
+    }
+    let .Some(expected) = CanonicalSampledLayout.for_domain(analysis, domain) else { return false }
+    if spec.images.len() != expected.images.len() {
+        return false
+    }
+    for i in 0..spec.images.len() {
+        let a = spec.images[i]
+        let w = expected.images[i]
+        let cnt_ok = if w.kind == .Storage { a.count == w.count } else { a.count >= 1 }
+        if a.binding != w.binding || !cnt_ok || a.kind != w.kind || a.shape != w.shape
+            || a.component != w.component || a.arrayed != w.arrayed || a.multisampled != w.multisampled
+            || a.depth != w.depth || a.format != w.format || a.access != w.access
+            || a.instructions != w.instructions || a.texel_swizzle != w.texel_swizzle
+        {
+            return false
+        }
+    }
+    if expected.sampler is .Some(es) {
+        spec.samplers.len() == 1
+            && spec.samplers[0].binding == es.binding
+            && spec.samplers[0].runtime_array(true)
+    } else {
+        spec.samplers.is_empty()
+    }
+}

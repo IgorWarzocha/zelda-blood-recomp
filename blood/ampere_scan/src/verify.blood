@@ -52,38 +52,167 @@ priv fn fingerprint(source: Result<ampere_spirv.PreparedSource, ampere_spirv.Err
     }
 }
 
+/// Offsets of one shard record.
+@derive(Copy)
+struct Record {
+    stored: u64
+    control: u64
+    code: u64
+    task: u64
+    variants: u64
+    paired: bool
+    requested: bool
+    count: u32
+}
+
+priv fn record_at(data: [u8], at: u64) -> Record {
+    let stored = at + 24
+    let control = stored + 32
+    let code = control + word_at(data, at).to_u64()
+    let task = code + word_at(data, at + 4).to_u64()
+    Record {
+        stored
+        control
+        code
+        task
+        variants: task + word_at(data, at + 12).to_u64()
+        paired: word_at(data, at + 8) != 0
+        requested: word_at(data, at + 20) != 0
+        count: word_at(data, at + 16)
+    }
+}
+
 fn verify_shard(data: [u8]) -> Tally needs { std.sys.Stdio } {
     let tally = Tally { identical: 0, refused: 0, failed: 0 }
-    let at: u64 = 0
-    while at < data.len() {
-        let control_len = word_at(data, at).to_u64()
-        let code_len = word_at(data, at + 4).to_u64()
-        let paired = word_at(data, at + 8) != 0
-        let task_len = word_at(data, at + 12).to_u64()
-        let variants = word_at(data, at + 16)
-        let identity = word_at(data, at + 20)
-        let control = at + 24
-        let code = control + control_len
-        let task_at = code + code_len
-        at = task_at + task_len
-        let source = try prepare(data[control..code], data[code..task_at], paired, data[task_at..task_at + task_len])
-        for variant in 0..variants {
-            let spec_len = word_at(data, at).to_u64()
-            let spec_at = at + 4
-            let (digest, reason) = fingerprint(source, data[spec_at..spec_at + spec_len])
-            at = spec_at + spec_len
-            if same_digest(data, at, digest) {
-                if reason == "" {
-                    tally.identical += 1
-                } else {
-                    tally.refused += 1
-                }
-            } else {
+    let next: u64 = 0
+    while next < data.len() {
+        let r = record_at(data, next)
+        let source = try prepare(data[r.control..r.code], data[r.code..r.task], r.paired, data[r.task..r.variants])
+        let at = r.variants
+        for variant in 0..r.count {
+            let end = at + 4 + word_at(data, at).to_u64()
+            let (digest, reason) = fingerprint(source, data[at + 4..end])
+            if !same_digest(data, end, digest) {
                 tally.failed += 1
-                std.sys.Stdio.eprintln("${std.text.show(identity)} variant ${std.text.show(variant)}: $reason")
+                let name = shader.hex_encode(data[r.stored..r.stored + 32])
+                std.sys.Stdio.eprintln("$name variant ${std.text.show(variant)}: $reason")
+            } else if reason == "" {
+                tally.identical += 1
+            } else {
+                tally.refused += 1
             }
-            at += 32
+            at = end + 64
         }
+        next = at + 4 + word_at(data, at).to_u64()
+    }
+    tally
+}
+
+// --- Source identities, specializations and cache keys ---
+
+const SAMPLED_LIMIT: u32 = 8_388_606
+
+/// The desktop's preparation target, as in `tools/shader_corpus`.
+priv fn device(stage: ampere_spirv.Stage) -> shader.NativeDeviceSpecialization {
+    let wide = stage == .Vertex || stage == .TessControl || stage == .TessEval || stage == .Geometry
+    shader.NativeDeviceSpecialization {
+        sampled_limit: SAMPLED_LIMIT
+        subgroup_size: if wide { 64 } else { 32 }
+        cooperative_matrix: true
+        vulkan_memory_model: true
+        preserved_float16: true
+        shader_fma: ampere_spirv.FmaFeatures { float16: true, float32: true }
+        denorm_flush_32: true
+        dynamic_texture_offsets: true
+        canonical_vertex_inputs: true
+    }
+}
+
+priv fn facts(source: shader.Source, requested: bool) -> str fails { shader.Error } {
+    let original = source.original_identity()?
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_be(original)
+    let scene: str = match source.scene_postprocess_stage()? {
+        .None => "-"
+        .Some(stage) => match stage {
+            .Composite => "Composite"
+            .TileClassify => "TileClassify"
+            .TileResolve => "TileResolve"
+            .Pack => "Pack"
+            .Neural => "Neural"
+        }
+    }
+    let split = shader.has_vertex_sampled_slot_split(source.info()?, source.analyze()?.images)
+    let hmma = source.has_compute_hmma()?
+    let id = shader.hex_encode(source.identity())
+    "$id ${shader.hex_encode(bytes.view_of())} $scene split=${std.text.show(split)} hmma=${std.text.show(hmma)} archive=${std.text.show(!requested)}"
+}
+
+/// The specialization preparation derives for an archive source, encoded.
+priv fn production(source: shader.Source) -> Vec<u8> fails { shader.Error } {
+    let base = shader.archive_shader_fixed(source.analyze()?, SAMPLED_LIMIT)? ?? ampere_spirv.Specialization.empty()
+    let spec = device(source.info()?.stage).project(source, base)?
+    let out = std.bytes.Bytes.new()
+    shader.put_specialization(mut out, spec)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Rust's artifact key, from Blood's canonical specialization.
+priv fn rust_key(source: shader.Source, encoded: [u8], compiler: str, shared: str) -> [u8; 32] fails { shader.Error } {
+    let reader = shader.CodecReader.new()
+    let spec = shader.canonicalize_specialization(source, shader.get_specialization(mut reader, encoded)?)?
+    let election = spec.subgroup_size != 32 && source.info()?.stage == .Vertex && shader.has_adjacent_r2ur(source.code)
+    shader.artifact_key_for(source, spec, .Direct, if election { shared } else { compiler })
+}
+
+priv fn check_source(data: [u8], r: Record, root: str, compiler: str, shared: str) -> str needs { std.sys.Fs } fails { shader.Error } {
+    let stored = shader.slice_to_digest(data[r.stored..r.stored + 32])?
+    let source = if r.requested { shader.Source.load_native(root, stored)? } else { shader.Source.load_original(root, stored)? }
+    if !shader.bytes_eq(source.control, data[r.control..r.code]) || !shader.bytes_eq(source.code, data[r.code..r.task]) {
+        return "stored bytes"
+    }
+    let expected: Vec<u8> = if r.requested { [] } else { production(source)? }
+    let derived = r.requested
+    let at = r.variants
+    for _ in 0..r.count {
+        let end = at + 4 + word_at(data, at).to_u64()
+        derived = derived || shader.bytes_eq(expected, data[at + 4..end])
+        if !same_digest(data, end + 32, rust_key(source, data[at + 4..end], compiler, shared)?) {
+            return "artifact key"
+        }
+        at = end + 64
+    }
+    if !derived {
+        return "production specialization ${shader.hex_encode(expected)}"
+    }
+    let line = facts(source, r.requested)?
+    if shader.bytes_eq(std.bytes.of_str(line), data[at + 4..at + 4 + word_at(data, at).to_u64()]) { "" } else { "facts: $line" }
+}
+
+/// Loads each source of a shard from the native source directory and compares
+/// what preparation derives from it. `compiler` is Rust's compiler identity.
+fn verify_sources(data: [u8], root: str, compiler: str) -> Tally needs { std.sys.Stdio, std.sys.Fs } {
+    let shared = shader.hex_encode(std.crypto.sha256(std.bytes.of_str("$compiler:vertex-r2ur-shared-election:direct")))
+    let tally = Tally { identical: 0, refused: 0, failed: 0 }
+    let next: u64 = 0
+    while next < data.len() {
+        let r = record_at(data, next)
+        let problem = try {
+            check_source(data, r, root, compiler, shared)?
+        } catch {
+            e => std.text.show(e)
+        }
+        if problem == "" {
+            tally.identical += 1
+        } else {
+            tally.failed += 1
+            std.sys.Stdio.eprintln("${shader.hex_encode(data[r.stored..r.stored + 32])} $problem")
+        }
+        let at = r.variants
+        for _ in 0..r.count {
+            at += 68 + word_at(data, at).to_u64()
+        }
+        next = at + 4 + word_at(data, at).to_u64()
     }
     tally
 }
