@@ -1,0 +1,465 @@
+namespace gpu
+
+// What has to finish before the next command may start.
+//
+// Every image the game sees stays in the general layout, so one memory barrier
+// can carry every dependency a command has. Uses add what they need to a
+// `Barrier`, and `emit` records it once and remembers what it settled for
+// everything else. State carries over from one submission to the next: they run
+// in order on one queue.
+
+const VERTEX_INPUT: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT
+    | vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT
+    | vulkan_sys.VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT
+const DEPTH_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+/// Stages that may depend on one another inside a render pass.
+const PASS_STAGES: u64 = DEPTH_STAGES
+    | vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+    | vulkan_sys.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+const TRANSFER_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
+const PASS_WRITES: u64 = vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+const SHADER_READS: u64 = vulkan_sys.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+const INDIRECT_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT
+const INDIRECT_READS: u64 = vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT
+const ANY_STAGE: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+const ANY_READ: u64 = vulkan_sys.VK_ACCESS_2_MEMORY_READ_BIT
+const ANY_WRITE: u64 = vulkan_sys.VK_ACCESS_2_MEMORY_WRITE_BIT
+
+// The game's own barrier bits.
+const ORDER_PRIMITIVES: u32 = 0x01
+/// Fragments, and fragments through tiles. Either asks for both.
+const ORDER_FRAGMENTS: u32 = 0x06
+const ORDER_INDIRECT: u32 = 0x08
+const ORDER_TEXTURES: u32 = 0x10
+const ORDER_SHADERS: u32 = 0x20
+const ORDER_DEPTH: u32 = 0x80
+const ORDER_ALL: u32 = ORDER_PRIMITIVES | ORDER_FRAGMENTS | ORDER_INDIRECT | ORDER_TEXTURES | ORDER_SHADERS | ORDER_DEPTH
+priv const DOMAINS: [u32; 6] = [ORDER_PRIMITIVES, ORDER_FRAGMENTS, ORDER_INDIRECT, ORDER_TEXTURES, ORDER_SHADERS, ORDER_DEPTH]
+
+/// Dependencies gathered for one command.
+@derive(Copy)
+pub struct Barrier {
+    pub before: Use = Use { stages: 0, access: 0 }
+    pub after: Use = Use { stages: 0, access: 0 }
+    /// Something in it reaches beyond the pixels a pass orders by itself.
+    pub outside: bool = false
+}
+
+pub fn Barrier.is_empty(b: Barrier) -> bool {
+    b.before.stages == 0 || b.after.stages == 0
+}
+
+/// Whether it can be recorded without ending the render pass.
+pub fn Barrier.fits_pass(b: Barrier) -> bool {
+    b.is_empty() || !b.outside
+}
+
+fn Barrier.add(mut b: Barrier, before: Use, after: Use) {
+    b.before.stages |= before.stages
+    b.before.access |= before.access
+    b.after.stages |= after.stages
+    b.after.access |= after.access
+    if (before.stages | after.stages) & ~PASS_STAGES != 0 {
+        b.outside = true
+    }
+}
+
+/// Written memory that a later command may still depend on.
+@derive(Copy)
+priv struct Written {
+    low: u64
+    high: u64
+    by: Use
+    /// Stages that already come after it and see it.
+    seen: u64
+}
+
+@derive(Copy)
+priv struct ImageUse {
+    image: u64
+    written: Use
+    /// Stages that already come after the last write and see it.
+    seen: u64
+    /// Stages that have read it since.
+    read: u64
+    /// The last write belongs to the command being gathered, after its barrier.
+    coming: bool
+}
+
+pub struct Ordering {
+    shaders: u64
+    writes: Vec<Written>
+    /// Stages that read memory by name since they were last waited for.
+    /// Overwriting waits for them all, as the game's own hardware does when it
+    /// switches from drawing to copying.
+    reading: u64
+    /// Those of the command being gathered, which its barrier does not cover.
+    coming: u64
+    images: Vec<ImageUse>
+    /// Some image was written that some shader stage would not see yet.
+    fresh: bool
+    /// Shader stages that wrote through addresses since each of the game's
+    /// kinds of barrier was last honoured.
+    unordered: [u64; 6]
+    /// The game's barriers not yet honoured.
+    asked: u32
+    /// Copies since the last barrier that showed them to drawing.
+    copied: bool
+    /// Attachments written since fragments were last ordered.
+    drawn: bool
+    /// The game's memory was written and the processor may read it.
+    guest_written: bool
+}
+
+/// Places in memory are the game's own offsets or, for buffers of ours, device
+/// addresses. This keeps the two apart.
+pub const GUEST_PLACE: u64 = 1 << 63
+
+pub fn Ordering.new(device: Device) -> Ordering {
+    Ordering {
+        shaders: shader_stages(device.caps)
+        writes: []
+        reading: 0
+        coming: 0
+        images: []
+        fresh: false
+        unordered: [0; 6]
+        asked: 0
+        copied: false
+        drawn: false
+        guest_written: false
+    }
+}
+
+pub fn shader_stages(c: Caps) -> u64 {
+    let stages = vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+        | vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+        | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+    if c.core.geometry_shader != 0 {
+        stages |= vulkan_sys.VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT
+    }
+    if c.core.tessellation_shader != 0 {
+        stages |= vulkan_sys.VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT
+    }
+    if c.mesh {
+        stages |= vulkan_sys.VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT
+    }
+    if c.task {
+        stages |= vulkan_sys.VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT
+    }
+    stages
+}
+
+/// Memory about to be read.
+pub fn Ordering.read(mut o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
+    o.coming |= by.stages
+    o.after_writes(place, bytes, Use { stages: by.stages, access: ANY_READ }, mut b)
+}
+
+priv fn Ordering.after_writes(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
+    let high = place + bytes
+    for w in o.writes {
+        if w.low < high && place < w.high && by.stages & ~w.seen != 0 {
+            b.add(w.by, by)
+        }
+    }
+}
+
+/// Memory about to be written. Say `wrote` after its barrier is recorded, so
+/// that two ranges of one command never wait for each other.
+pub fn Ordering.write(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
+    if bytes == 0 {
+        return
+    }
+    if o.reading != 0 {
+        b.add(Use { stages: o.reading, access: 0 }, by)
+    }
+    o.after_writes(place, bytes, Use { stages: by.stages, access: by.access | ANY_READ }, mut b)
+}
+
+/// Remember a write.
+pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
+    if bytes == 0 {
+        return
+    }
+    let high = place + bytes
+    if place >= GUEST_PLACE {
+        o.guest_written = true
+    }
+    // It came after what it replaces.
+    let left: Vec<Written> = []
+    for w in o.writes {
+        if w.low < place || w.high > high {
+            left.push(w)
+        }
+    }
+    left.push(Written { low: place, high, by, seen: 0 })
+    o.writes = left
+}
+
+/// An image about to be used by name, not through the descriptor heap.
+pub fn Ordering.image(mut o: Ordering, image: u64, by: Use, writes: bool, mut b: Barrier) {
+    let at = o.find_image(image)
+    let u = o.images[at]
+    if u.written.stages != 0 && by.stages & ~u.seen != 0 {
+        b.add(u.written, by)
+    }
+    if writes {
+        if u.read != 0 {
+            b.add(Use { stages: u.read, access: 0 }, by)
+        }
+        o.images[at] = ImageUse { image, written: by, seen: 0, read: 0, coming: true }
+        o.fresh = true
+    } else {
+        o.images[at].read = u.read | by.stages
+        o.images[at].seen = u.seen | by.stages
+    }
+}
+
+priv fn Ordering.find_image(mut o: Ordering, image: u64) -> u64 {
+    for i in 0..o.images.len() {
+        if o.images[i].image == image {
+            return i
+        }
+    }
+    o.images.push(ImageUse { image, written: Use { stages: 0, access: 0 }, seen: std.u64.MAX, read: 0, coming: false })
+    o.images.len() - 1
+}
+
+/// The image is gone, or its handle means something new.
+pub fn Ordering.forget(mut o: Ordering, image: u64) {
+    let at = o.find_image(image)
+    let last = o.images.len() - 1
+    o.images[at] = o.images[last]
+    o.images.truncate(last)
+}
+
+/// Shaders at these stages may sample any image, so every image written must be
+/// ready for them. `except` are about to be drawn to and not sampled.
+pub fn Ordering.sample(o: Ordering, stages: u64, except: [u64], mut b: Barrier) {
+    if stages == 0 || !o.fresh {
+        return
+    }
+    for u in o.images {
+        let missing = stages & ~u.seen
+        if u.written.stages != 0 && missing != 0 && !listed(except, u.image) {
+            b.add(u.written, Use { stages: missing, access: SHADER_READS })
+            b.outside = true
+        }
+    }
+}
+
+priv fn listed(images: [u64], image: u64) -> bool {
+    for i in images {
+        if i == image {
+            return true
+        }
+    }
+    false
+}
+
+/// A render pass opens that writes attachments.
+pub fn Ordering.drawing(mut o: Ordering) {
+    o.drawn = true
+}
+
+/// An attachment the render pass that just ended wrote.
+pub fn Ordering.drew(mut o: Ordering, image: u64, by: Use) {
+    let at = o.find_image(image)
+    o.images[at] = ImageUse { image, written: by, seen: 0, read: 0, coming: false }
+    o.fresh = true
+    o.drawn = true
+}
+
+/// Shaders at these stages may have written anywhere through an address.
+pub fn Ordering.shaders_wrote(mut o: Ordering, stages: u64) {
+    for d in mut o.unordered {
+        d |= stages
+    }
+    o.guest_written = true
+}
+
+/// A copy or fill of ours wrote memory the game may use next.
+pub fn Ordering.copy_wrote(mut o: Ordering) {
+    o.copied = true
+}
+
+/// The game asked for an ordering. Honour it when something needs it.
+pub fn Ordering.ask(mut o: Ordering, bits: u32) {
+    let all = bits & ORDER_ALL
+    if all & ORDER_FRAGMENTS != 0 {
+        all |= ORDER_FRAGMENTS
+    }
+    o.asked |= all
+}
+
+/// Show copies to whatever draws or dispatches next.
+pub fn Ordering.show_copies(mut o: Ordering, mut b: Barrier) {
+    if o.copied {
+        o.copied = false
+        b.add(COPY_WRITE, Use { stages: VERTEX_INPUT | INDIRECT_STAGES | o.shaders, access: ANY_READ })
+    }
+}
+
+/// Add the game's own barriers that the next command falls under.
+pub fn Ordering.honour(mut o: Ordering, kinds: u32, sampled: u64, except: [u64], mut b: Barrier) {
+    let due = o.asked & kinds
+    if due == 0 {
+        return
+    }
+    o.asked = o.asked & ~due
+    let before = Use { stages: 0, access: 0 }
+    for i in 0..6 {
+        if due & DOMAINS[i] != 0 && o.unordered[i] != 0 {
+            before.stages |= o.unordered[i]
+            before.access |= vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+            o.unordered[i] = 0
+        }
+    }
+    if due & ORDER_TEXTURES != 0 {
+        o.sample(if sampled == 0 { o.shaders } else { sampled }, except, mut b)
+    }
+    if due & (ORDER_FRAGMENTS | ORDER_DEPTH) != 0 && o.drawn {
+        before.stages |= PASS_STAGES
+        before.access |= PASS_WRITES
+        o.drawn = false
+    }
+    if before.stages == 0 {
+        return
+    }
+    let after = Use { stages: 0, access: 0 }
+    if due & ORDER_PRIMITIVES != 0 {
+        after.stages |= VERTEX_INPUT | o.shaders
+        after.access |= vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
+    }
+    if due & ORDER_FRAGMENTS != 0 {
+        after.stages |= PASS_STAGES
+        after.access |= PASS_WRITES | SHADER_READS
+            | vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+            | vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+    }
+    if due & ORDER_INDIRECT != 0 {
+        after.stages |= INDIRECT_STAGES | vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+        after.access |= INDIRECT_READS | vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+    }
+    if due & ORDER_TEXTURES != 0 {
+        after.stages |= o.shaders
+        after.access |= SHADER_READS
+    }
+    if due & ORDER_SHADERS != 0 {
+        after.stages |= o.shaders | vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT
+        after.access |= vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+            | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+            | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
+            | vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT
+    }
+    if due & ORDER_DEPTH != 0 {
+        after.stages |= DEPTH_STAGES
+        after.access |= vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+    }
+    b.add(before, after)
+}
+
+/// Everything before, visible to everything after.
+pub fn Barrier.everything() -> Barrier {
+    Barrier { before: Use { stages: ANY_STAGE, access: ANY_WRITE }, after: Use { stages: ANY_STAGE, access: ANY_READ | ANY_WRITE }, outside: true }
+}
+
+/// Whether a barrier covers a use.
+priv fn covers(have: Use, need: Use) -> bool {
+    let stages = have.stages & ANY_STAGE != 0 || need.stages & ~have.stages == 0
+    stages && (have.access & ANY_WRITE != 0 || need.access & ~have.access == 0)
+}
+
+/// Record the barrier gathered for a command, right before the command. Call it
+/// even when the barrier is empty.
+pub fn Ordering.emit(
+    mut o: Ordering,
+    command: u64,
+    b: Barrier,
+    in_pass: bool,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    defer o.command_follows()
+    if b.is_empty() {
+        return
+    }
+    let barrier = vulkan_sys.VkMemoryBarrier2.empty()
+    barrier.src_stage_mask = b.before.stages
+    barrier.src_access_mask = b.before.access
+    barrier.dst_stage_mask = b.after.stages
+    barrier.dst_access_mask = b.after.access
+    let info = vulkan_sys.VkDependencyInfo.empty()
+    if in_pass {
+        info.dependency_flags = vulkan_sys.VK_DEPENDENCY_BY_REGION_BIT
+    }
+    info.memory_barrier_count = 1
+    info.p_memory_barriers = barrier.put(mut a)
+    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
+    // Inside a pass it orders only what falls on the same pixels.
+    if !in_pass {
+        o.settle(b)
+    }
+}
+
+/// What was gathered now counts as done, after the barrier.
+priv fn Ordering.command_follows(mut o: Ordering) {
+    o.reading |= o.coming
+    o.coming = 0
+    for u in mut o.images {
+        u.coming = false
+    }
+}
+
+/// Work out what a recorded barrier settled for uses it was not made for.
+priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
+    let whole = b.after.stages & ANY_STAGE != 0
+    let stages = if whole { std.u64.MAX } else { b.after.stages }
+    // Reads of every kind, or else only the ones named, which count for images.
+    let any_read = b.after.access & ANY_READ != 0
+    if any_read {
+        let left: Vec<Written> = []
+        for w in o.writes {
+            let seen = if covers(b.before, w.by) { w.seen | stages } else { w.seen }
+            if seen != std.u64.MAX {
+                left.push(Written { seen, ..w })
+            }
+        }
+        o.writes = left
+    }
+    if covers(b.before, Use { stages: o.reading, access: 0 }) {
+        o.reading = 0
+    }
+    if any_read || b.after.access & SHADER_READS == SHADER_READS {
+        let shaders = o.shaders
+        let fresh = false
+        for u in mut o.images {
+            if u.written.stages != 0 {
+                if !u.coming && covers(b.before, u.written) {
+                    u.seen |= stages & shaders
+                }
+                fresh = fresh || shaders & ~u.seen != 0
+            }
+        }
+        o.fresh = fresh
+    }
+    if whole && b.before.stages & ANY_STAGE != 0 {
+        o.unordered = [0; 6]
+        o.copied = false
+        o.asked = 0
+        o.images.retain { u => u.coming }
+        o.fresh = !o.images.is_empty()
+    }
+}
+
+/// Let the processor see what the card wrote in the game's memory. Belongs at
+/// the end of a submission.
+pub fn Ordering.show_processor(mut o: Ordering, mut b: Barrier) {
+    if o.guest_written {
+        o.guest_written = false
+        b.add(
+            Use { stages: ANY_STAGE, access: ANY_WRITE },
+            Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_HOST_BIT, access: vulkan_sys.VK_ACCESS_2_HOST_READ_BIT }
+        )
+    }
+}
