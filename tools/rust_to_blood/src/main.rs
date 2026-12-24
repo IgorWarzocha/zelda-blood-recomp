@@ -64,6 +64,12 @@ struct Cx {
     /// names declared by more than one module, and the current module
     clash: BTreeSet<String>,
     module: String,
+    option_fn: bool,
+    /// local name to Blood type, for lifting helper closures
+    types: HashMap<String, String>,
+    lifted: Vec<String>,
+    closures: HashMap<String, (String, Vec<String>, bool)>,
+    fname: String,
     tmp: usize,
 }
 struct SpvArgs {
@@ -163,6 +169,133 @@ impl Cx {
         } else {
             format!("{m}_{n}")
         }
+    }
+    fn guess(&self, e: &Expr) -> String {
+        match strip(e) {
+            Expr::Binary(b) => {
+                use syn::BinOp::*;
+                if matches!(
+                    b.op,
+                    And(_) | Or(_) | Eq(_) | Ne(_) | Lt(_) | Le(_) | Gt(_) | Ge(_)
+                ) {
+                    "bool".into()
+                } else {
+                    self.guess(&b.left)
+                }
+            }
+            Expr::Macro(m) if last(&m.mac.path) == "matches" => "bool".into(),
+            Expr::Unary(u) => self.guess(&u.expr),
+            Expr::Lit(l) => match &l.lit {
+                syn::Lit::Bool(_) => "bool".into(),
+                _ => "u32".into(),
+            },
+            Expr::Cast(c) => self.typ(&c.ty).unwrap_or("u32".into()),
+            Expr::Path(p) => self
+                .types
+                .get(&last(&p.path))
+                .cloned()
+                .unwrap_or("u32".into()),
+            Expr::If(i) => match i.then_branch.stmts.last() {
+                Some(syn::Stmt::Expr(e, None)) => self.guess(e),
+                _ => "u32".into(),
+            },
+            Expr::Call(c) if c.func.to_token_stream().to_string().starts_with("usize") => {
+                "u64".into()
+            }
+            Expr::MethodCall(m) => match m.method.to_string().as_str() {
+                "is_some" | "is_none" | "is_some_and" | "any" | "all" | "contains"
+                | "is_always" | "is_empty" => "bool".into(),
+                "len" => "u64".into(),
+                _ => "u32".into(),
+            },
+            _ => "u32".into(),
+        }
+    }
+    /// A helper closure becomes a function taking its captures as parameters.
+    fn lift(&mut self, n: &str, c: &syn::ExprClosure) -> R<()> {
+        let text = c.body.to_token_stream().to_string();
+        let words: BTreeSet<&str> = text
+            .split(|x: char| !(x.is_alphanumeric() || x == '_'))
+            .collect();
+        let mut own = vec![];
+        let mut pars = vec![];
+        let mut me = None;
+        for p in &c.inputs {
+            let (p, t) = match p {
+                Pat::Type(t) => (&*t.pat, Some(&*t.ty)),
+                p => (p, None),
+            };
+            let Pat::Ident(i) = p else {
+                return no("closure parameter", p);
+            };
+            let k = i.ident.to_string();
+            match t {
+                Some(Type::Reference(r))
+                    if r.mutability.is_some() && r.elem.to_token_stream().to_string() == "Self" =>
+                {
+                    me = Some(k.clone());
+                    pars.push(format!("mut {}: {}", self.me, self.ty));
+                }
+                Some(Type::Reference(r)) if r.mutability.is_some() => {
+                    pars.push(format!("mut {}: {}", name(&k), self.typ(&r.elem)?))
+                }
+                Some(t) => pars.push(format!("{}: {}", name(&k), self.typ(t)?)),
+                None => pars.push(format!("{}: u32", name(&k))),
+            }
+            own.push(k);
+        }
+        let uses_self = me.is_none() && words.contains("self");
+        if uses_self {
+            pars.insert(0, format!("mut {}: {}", self.me, self.ty));
+        }
+        let mut caps: Vec<String> = self
+            .types
+            .keys()
+            .filter(|k| words.contains(k.as_str()) && !own.contains(k) && **k != self.me)
+            .cloned()
+            .collect();
+        caps.sort();
+        for k in &caps {
+            pars.push(format!("{}: {}", name(k), self.types[k]));
+        }
+        let ret = match &c.output {
+            syn::ReturnType::Type(_, t) => Some(self.typ(t)?),
+            _ => match &*c.body {
+                Expr::Block(b)
+                    if !matches!(b.block.stmts.last(), Some(syn::Stmt::Expr(_, None))) =>
+                {
+                    None
+                }
+                b => Some(self.guess(b)),
+            },
+        };
+        let (f, i) = (self.fails, self.ind);
+        self.fails = false;
+        self.ind = 0;
+        if let Some(m) = &me {
+            self.subst.insert(m.clone(), self.me.clone());
+        }
+        let b = match &*c.body {
+            Expr::Block(b) => self.block(&b.block),
+            b => {
+                self.ind = 1;
+                self.expr(b).map(|x| format!("{{\n    {x}\n}}"))
+            }
+        };
+        self.fails = f;
+        self.ind = i;
+        if let Some(m) = &me {
+            self.subst.remove(m);
+        }
+        let full = format!("{}_{n}", self.fname);
+        self.lifted.push(format!(
+            "fn {full}({}){} {}",
+            pars.join(", "),
+            ret.map(|r| format!(" -> {r}")).unwrap_or_default(),
+            b?
+        ));
+        self.closures.insert(n.to_string(), (full, caps, uses_self));
+        Ok(())
     }
     fn pad(&self) -> String {
         "    ".repeat(self.ind)
@@ -502,6 +635,29 @@ impl Cx {
                     let Some(init) = &l.init else {
                         return no("uninitialised let", l);
                     };
+                    if let Expr::Closure(c) = &*init.expr
+                        && let Pat::Ident(i) = &l.pat
+                    {
+                        self.lift(&i.ident.to_string(), c)?;
+                        continue;
+                    }
+                    if let Pat::Ident(i) = &l.pat {
+                        let t = self.guess(&init.expr);
+                        self.types.insert(i.ident.to_string(), t);
+                    }
+                    if let Pat::Type(t) = &l.pat
+                        && let Pat::Ident(i) = &*t.pat
+                        && let Ok(ty) = self.typ(&t.ty)
+                    {
+                        self.types.insert(i.ident.to_string(), ty);
+                    }
+                    if let Pat::Tuple(t) = &l.pat {
+                        for q in &t.elems {
+                            if let Pat::Ident(i) = q {
+                                self.types.insert(i.ident.to_string(), "u32".into());
+                            }
+                        }
+                    }
                     if is_native(&init.expr)
                         && let Pat::TupleStruct(t) = &l.pat
                         && let Pat::Ident(i) = &t.elems[0]
@@ -648,6 +804,39 @@ impl Cx {
         }
         Ok(format!("{{\n{o}{}}}", self.pad()))
     }
+    fn tail_words(&mut self, e: &Expr) -> R<String> {
+        if let Expr::Call(c) = strip(e)
+            && let Expr::Path(p) = &*c.func
+        {
+            match last(&p.path).as_str() {
+                "Some" => return Ok(format!("{}.words()", self.operand(&c.args[0])?)),
+                "refs" => return self.expr(&c.args[0]),
+                _ => {}
+            }
+        }
+        if let Expr::MethodCall(m) = strip(e)
+            && m.method == "collect"
+        {
+            let mut y: &Expr = &m.receiver;
+            if let Expr::MethodCall(k) = y
+                && k.method == "into_iter"
+            {
+                y = &k.receiver;
+            }
+            if let Expr::Array(_) = y {
+                return self.expr(y);
+            }
+            if let Expr::Call(c) = y
+                && matches!(&*c.func, Expr::Path(p) if last(&p.path) == "once")
+            {
+                return Ok(format!("[{}]", self.expr(&c.args[0])?));
+            }
+        }
+        if let Expr::Array(_) = strip(e) {
+            return self.expr(strip(e));
+        }
+        Ok(format!("operand_words({})", self.expr(e)?))
+    }
     fn closure1(&mut self, e: &Expr) -> R<(String, String)> {
         let Expr::Closure(c) = e else {
             return no("closure", e);
@@ -694,6 +883,7 @@ impl Cx {
             {
                 no("iterator", e)
             }
+            Expr::Paren(p) => self.seq(&p.expr),
             Expr::Range(r) => {
                 let (Some(a), Some(b)) = (&r.start, &r.end) else {
                     return no("range", e);
@@ -982,6 +1172,36 @@ impl Cx {
                     ));
                 }
                 if let Expr::MethodCall(m) = &*f.expr
+                    && matches!(
+                        m.method.to_string().as_str(),
+                        "chunks" | "chunks_exact" | "windows"
+                    )
+                {
+                    let v = self.pat(&f.pat)?;
+                    if v.starts_with('(') {
+                        return no("iterator", &f.expr);
+                    }
+                    let x = self.seq(&m.receiver)?;
+                    let k = self.operand(&m.args[0])?;
+                    self.ind += 1;
+                    let q = self.pad();
+                    self.ind -= 1;
+                    self.tmp += 1;
+                    let t = format!("at{}", self.tmp);
+                    let b = self.branch(&f.body, false)?;
+                    return Ok(if m.method == "windows" {
+                        format!(
+                            "for {t} in {k}..={x}.len() {{\n{q}let {v} = {x}[({t} - {k})..{t}]\n{}",
+                            &b[2..]
+                        )
+                    } else {
+                        format!(
+                            "for {t} in 0..div_ceil_u64({x}.len(), {k}) {{\n{q}let {v} = {x}[({t} * {k})..std.num.min(({t} + 1) * {k}, {x}.len())]\n{}",
+                            &b[2..]
+                        )
+                    });
+                }
+                if let Expr::MethodCall(m) = &*f.expr
                     && m.method == "rev"
                     && let Expr::Range(r) = strip(&m.receiver)
                     && let (Some(a), Some(z)) = (&r.start, &r.end)
@@ -1097,13 +1317,31 @@ impl Cx {
                     _ => false,
                 };
                 if !known {
+                    if self.option_fn {
+                        return Ok(format!(
+                            "(if {s} is .Some(found) {{ found }} else {{ return .None }})"
+                        ));
+                    }
                     return no("optional ?", e);
                 }
                 format!("{s}?")
             }
             Expr::Struct(s) => {
                 if let Some(r) = &s.rest {
-                    return no("struct update", r);
+                    if r.to_token_stream().to_string().contains("default") {
+                        return no("struct update", r);
+                    }
+                    let b = self.expr(r)?;
+                    let p = self.pad();
+                    let mut o = format!("{{\n{p}    let held = {b}\n");
+                    for f in &s.fields {
+                        o.push_str(&format!(
+                            "{p}    held.{} = {}\n",
+                            f.member.to_token_stream(),
+                            self.expr(&f.expr)?
+                        ));
+                    }
+                    return Ok(format!("{o}{p}    held\n{p}}}"));
                 }
                 let n = last(&s.path);
                 let head = if let Some(o) = owner(&s.path)
@@ -1176,6 +1414,24 @@ impl Cx {
                     }
                     if matches!(
                         f,
+                        "image_operands"
+                            | "memory_access"
+                            | "indexes"
+                            | "id_ref"
+                            | "constituents"
+                            | "cooperative_matrix_operands"
+                    ) {
+                        let t = self.tail_words(x)?;
+                        return Ok(format!(
+                            "{}.result_with({}, {}, [{}], {t})",
+                            self.expr(&a.module)?,
+                            shout(&a.op.to_string()),
+                            self.expr(&a.ty)?,
+                            v.join(", ")
+                        ));
+                    }
+                    if matches!(
+                        f,
                         "indexes"
                             | "constituents"
                             | "id_ref"
@@ -1232,8 +1488,8 @@ impl Cx {
                     .map_err(|e| e.to_string())?;
                 Ok(format!("[{}]", self.args(&a)?.join(", ")))
             }
-            "debug_assert" | "debug_assert_eq" => Ok(String::new()),
-            "unreachable" => Ok("std.trap(\"unreachable\")".into()),
+            "debug_assert" | "debug_assert_eq" | "assert" | "assert_eq" => Ok(String::new()),
+            "unreachable" => Ok("impossible()".into()),
             _ => no("macro", m),
         }
     }
@@ -1243,6 +1499,28 @@ impl Cx {
         };
         let n = last(&p.path);
         let o = owner(&p.path);
+        if o.is_none()
+            && let Some((full, caps, me)) = self.closures.get(&n).cloned()
+        {
+            let mut v = vec![];
+            if me {
+                v.push(format!("mut {}", self.me));
+            }
+            for a in &c.args {
+                v.push(
+                    if matches!(strip(a), Expr::Path(p) if last(&p.path) == "self") {
+                        format!("mut {}", self.me)
+                    } else {
+                        self.arg(a)?
+                    },
+                );
+            }
+            v.extend(
+                caps.iter()
+                    .map(|k| self.subst.get(k).cloned().unwrap_or(name(k))),
+            );
+            return Ok(format!("{full}({})", v.join(", ")));
+        }
         let one = |s: &mut Self| s.operand(&c.args[0]);
         match (o.as_deref(), n.as_str()) {
             (
@@ -1450,8 +1728,16 @@ impl Cx {
                                         | "memory_access"
                                         | "id_ref"
                                         | "indexes"
-                                        | "target"
+                                        | "loop_control"
                                 ) {
+                                    let t = self.tail_words(&f.expr)?;
+                                    return Ok(format!(
+                                        "{r}.void_with({}, [{}], {t})",
+                                        shout(&last(&s.path)),
+                                        v.join(", ")
+                                    ));
+                                }
+                                if k == "target" {
                                     return no("emit operand list", m);
                                 }
                                 v.push(self.expr(&f.expr)?);
@@ -1599,6 +1885,58 @@ impl Cx {
                     self.expr(&m.args[0])?
                 ));
             }
+            "unwrap_or_else" | "ok_or_else" if !iter && n == "unwrap_or_else" => {
+                let r = self.operand(&m.receiver)?;
+                let x = match &m.args[0] {
+                    Expr::Closure(c) if c.inputs.is_empty() => self.expr(&c.body)?,
+                    a => return no("method", a),
+                };
+                return Ok(format!(
+                    "(if {r} is .Some(found) {{ found }} else {{ {x} }})"
+                ));
+            }
+            "retain" => {
+                let r = self.operand(&m.receiver)?;
+                let (p, b) = self.closure1(&m.args[0])?;
+                return Ok(format!("{r}.retain {{ {p} => {b} }}"));
+            }
+            "checked_add" | "checked_mul" | "checked_sub" | "checked_div" => {
+                return Ok(format!(
+                    "{n}({}, {})",
+                    self.expr(&m.receiver)?,
+                    self.expr(&m.args[0])?
+                ));
+            }
+            "binary_search" => {
+                return Ok(format!(
+                    "position_of({}, {})",
+                    self.expr(&m.receiver)?,
+                    self.expr(&m.args[0])?
+                ));
+            }
+            "is_ok" => return Ok(format!("{}.is_some()", self.operand(&m.receiver)?)),
+            "is_err" => return Ok(format!("{}.is_none()", self.operand(&m.receiver)?)),
+            "ok" => return self.expr(&m.receiver),
+            "first" | "last" => {
+                let r = self.operand(&m.receiver)?;
+                return Ok(if n == "first" {
+                    format!("{r}.get_cloned(0)")
+                } else {
+                    format!("last_of({r})")
+                });
+            }
+            "get_mut" | "clone" if n == "clone" => {
+                return Ok(format!("{}.clone()", self.operand(&m.receiver)?));
+            }
+            "position" => {
+                let s = self.seq(&m.receiver)?;
+                let (p, b) = self.closure1(&m.args[0])?;
+                self.tmp += 1;
+                let k = format!("at{}", self.tmp);
+                return Ok(format!(
+                    "(for {k} in 0..{s}.len() {{\n{i}    let {p} = {s}[{k}]\n{i}    if {b} {{\n{i}        break Option.Some({k})\n{i}    }}\n{i}}} else {{\n{i}    .None\n{i}}})"
+                ));
+            }
             "unwrap" if !iter => return Ok(format!("required({})", self.expr(&m.receiver)?)),
             "min" | "max" if m.args.len() == 1 => {
                 return Ok(format!(
@@ -1731,6 +2069,17 @@ impl Cx {
         self.ind = 0;
         self.subst.clear();
         self.tmp = 0;
+        self.lifted.clear();
+        self.closures.clear();
+        self.types.clear();
+        self.fname = sig.ident.to_string();
+        self.option_fn = matches!(&ret, Some(r) if r.starts_with("Option<"));
+        for p in &a {
+            let p = p.trim_start_matches("mut ");
+            if let Some((n, t)) = p.split_once(": ") {
+                self.types.insert(n.into(), t.into());
+            }
+        }
         let mut body = self.block(b)?;
         // A mutable by-value parameter becomes a shadowing local.
         for x in &sig.inputs {
@@ -1745,6 +2094,9 @@ impl Cx {
                     &body[2..]
                 );
             }
+        }
+        for l in std::mem::take(&mut self.lifted) {
+            body.push_str(&format!("\n\n{l}"));
         }
         let _ = public;
         let n = sig.ident.to_string();
@@ -2068,11 +2420,53 @@ fn main() {
                             .push_str(&format!("### {path} const {} — {e}\n", c.ident)),
                     }
                 }
-                syn::Item::Enum(e) => todo.borrow_mut().push_str(&format!(
-                    "### {path} enum {}\n{}\n\n",
-                    e.ident,
-                    e.to_token_stream()
-                )),
+                syn::Item::Enum(e) => {
+                    let r = (|| -> R<String> {
+                        let mut t = format!(
+                            "@derive(Copy, Eq)\nenum {} {{\n",
+                            cx.unique(None, &e.ident.to_string())
+                        );
+                        for v in &e.variants {
+                            let n = v.ident.to_string();
+                            match &v.fields {
+                                syn::Fields::Unit => t.push_str(&format!("    {n}\n")),
+                                syn::Fields::Named(f) => {
+                                    let x = f
+                                        .named
+                                        .iter()
+                                        .map(|f| {
+                                            Ok(format!(
+                                                "{}: {}",
+                                                f.ident.as_ref().unwrap(),
+                                                cx.typ(&f.ty)?
+                                            ))
+                                        })
+                                        .collect::<R<Vec<_>>>()?;
+                                    t.push_str(&format!("    {n} {{ {} }}\n", x.join(", ")));
+                                }
+                                syn::Fields::Unnamed(f) => {
+                                    let ns = cx.tuple[&(e.ident.to_string(), n.clone())].clone();
+                                    let x = f
+                                        .unnamed
+                                        .iter()
+                                        .zip(ns)
+                                        .map(|(f, k)| Ok(format!("{k}: {}", cx.typ(&f.ty)?)))
+                                        .collect::<R<Vec<_>>>()?;
+                                    t.push_str(&format!("    {n} {{ {} }}\n", x.join(", ")));
+                                }
+                            }
+                        }
+                        Ok(t + "}\n")
+                    })();
+                    match r {
+                        Ok(t) => o.borrow_mut().push_str(&format!("\n{t}")),
+                        Err(x) => todo.borrow_mut().push_str(&format!(
+                            "### {path} enum {} — {x}\n{}\n\n",
+                            e.ident,
+                            e.to_token_stream()
+                        )),
+                    }
+                }
                 _ => {}
             }
         }
