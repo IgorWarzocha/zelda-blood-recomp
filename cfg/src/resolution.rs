@@ -5,10 +5,12 @@
 //! stays off until [`Resolution::heapdef_served`], because this crate does not
 //! serve RomFS during [`Resolution::init`].
 
+use blood_ffi::cfg as zb;
+
 use crate::error::{Error, Result};
 use crate::patches::PatchTable;
 use crate::settings::Settings;
-use crate::text::{parse_f64_full, skip_space};
+use crate::text::parse_f64_full;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Extent {
@@ -206,110 +208,43 @@ struct Decision {
 // OoT accepts only game size or 1920x1080, then applies the FSR preset.
 fn decide(settings: &Settings, oot: bool) -> Result<Decision> {
     if oot {
-        let mut size = oot_size(&settings.value("TOTK_OUTPUT_RES")?)?;
+        let res_text = settings.value("TOTK_OUTPUT_RES")?;
         let preset = crate::FsrPreset::from_settings(settings)?;
-        if preset.enabled() && size.ow != 1920 {
-            return Err(Error::FsrOutput);
-        }
-        if size.ow != 0 {
-            let scene = preset.scene();
-            size.sw = scene.width;
-            size.sh = scene.height;
-            size.scene_set = preset.enabled();
-        }
-        return Ok(size);
-    }
-    let (ow, oh) = accepted(&settings.value("TOTK_OUTPUT_RES")?).unwrap_or((1920, 1080));
-    let (k, mut scene_set) = scale(&settings.value("TOTK_RENDER_SCALE")?);
-    let sw = f64::from(ow) * k;
-    let sh = f64::from(oh) * k;
-    let fit = 1.0_f64.min(4096.0 / sw).min(4096.0 / sh);
-    if fit < 1.0 {
-        scene_set = true;
-    }
-    Ok(Decision {
-        ow,
-        oh,
-        sw: (sw * fit + 0.5) as u32,
-        sh: (sh * fit + 0.5) as u32,
-        scene_set,
-        oot: false,
-    })
-}
-
-fn oot_size(text: &str) -> Result<Decision> {
-    if text == "game" {
+        let d = zb::decide_oot(res_text.as_bytes(), preset.code()).map_err(|rc| match rc {
+            -2 => Error::FsrOutput,
+            _ => Error::OutputRes,
+        })?;
         return Ok(Decision {
-            ow: 0,
-            oh: 0,
-            sw: 0,
-            sh: 0,
-            scene_set: false,
-            oot: true,
+            ow: d.ow,
+            oh: d.oh,
+            sw: d.sw,
+            sh: d.sh,
+            scene_set: d.scene_set != 0,
+            oot: d.oot != 0,
         });
     }
-    if text != "1920x1080" {
-        return Err(Error::OutputRes);
-    }
+    let (ow, oh) = zb::parse_accepted_res(settings.value("TOTK_OUTPUT_RES")?.as_bytes())
+        .unwrap_or((1920, 1080));
+    let scale_text = settings.value("TOTK_RENDER_SCALE")?;
+    let scale_pct = (scale_text != "game")
+        .then(|| parse_f64_full(&scale_text))
+        .flatten();
+    let d = zb::decide_totk(ow, oh, scale_pct);
     Ok(Decision {
-        ow: 1920,
-        oh: 1080,
-        sw: 1920,
-        sh: 1080,
-        scene_set: false,
-        oot: true,
+        ow: d.ow,
+        oh: d.oh,
+        sw: d.sw,
+        sh: d.sh,
+        scene_set: d.scene_set != 0,
+        oot: false,
     })
-}
-
-fn scale(text: &str) -> (f64, bool) {
-    if text == "game" {
-        return (5.0 / 6.0, false);
-    }
-    match parse_f64_full(text) {
-        Some(pct) if (25.0..=400.0).contains(&pct) => (pct / 100.0, true),
-        _ => (5.0 / 6.0, false),
-    }
-}
-
-fn accepted(text: &str) -> Option<(u32, u32)> {
-    let (rest, width) = take_u32(skip_space(text))?;
-    let rest = rest.strip_prefix('x')?;
-    let (rest, height) = take_u32(rest)?;
-    if !rest.is_empty() {
-        return None;
-    }
-    if (1280..=7680).contains(&width) && (720..=4320).contains(&height) {
-        Some((width & !1, height & !1))
-    } else {
-        None
-    }
-}
-
-fn take_u32(text: &str) -> Option<(&str, u32)> {
-    let text = skip_space(text);
-    let bytes = text.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_digit() {
-        return None;
-    }
-    let mut n: u64 = 0;
-    let mut i = 0;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        n = n
-            .saturating_mul(10)
-            .saturating_add(u64::from(bytes[i] - b'0'));
-        if n > u64::from(u32::MAX) {
-            return None;
-        }
-        i += 1;
-    }
-    Some((&text[i..], n as u32))
 }
 
 fn bigger(ow: u32, oh: u32, scene_set: bool) -> bool {
     ow != 1920 || oh != 1080 || scene_set
 }
 
-// Publish output, scene and aspect.
+// Publish output, scene and aspect via Blood resolution math.
 // Version 143 stores the scene divided by output width / 1920.
 fn publish(res: &mut Resolution) {
     if res.on || res.oot || !bigger(res.ow, res.oh, res.scene_set) {
@@ -321,42 +256,24 @@ fn publish(res: &mut Resolution) {
     let Some(scene) = res.patches.id("scene") else {
         return;
     };
-    let v143 = res.game_version >= 143;
-    let scale = if v143 {
-        f64::from(res.ow) / 1920.0
-    } else {
-        1.0
-    };
-    res.page_scene = [
-        (f64::from(res.sw) / scale) as f32,
-        (f64::from(res.sh) / scale) as f32,
-    ];
-    let scene_on = res.scene_set || (!v143 && (res.ow != 1920 || res.oh != 1080));
-    res.patches.switch(output, res.ow != 1920 || res.oh != 1080);
-    res.patches.switch(scene, scene_on);
+    let out = zb::publish_math(res.ow, res.oh, res.sw, res.sh, res.scene_set, res.game_version);
+    res.page_scene = [out.scene_w, out.scene_h];
+    res.patches.switch(output, out.output_on != 0);
+    res.patches.switch(scene, out.scene_on != 0);
     res.on = true;
-    publish_aspect(res);
-}
-
-fn publish_aspect(res: &mut Resolution) {
-    let Some(aspect) = res.patches.id("aspect") else {
-        return;
-    };
-    if is_16x9(res.ow, res.oh) {
-        res.patches.switch(aspect, false);
-        return;
+    if let Some(aspect) = res.patches.id("aspect") {
+        if out.aspect_on != 0 {
+            res.page_aspect = Some(out.aspect);
+            res.patches.switch(aspect, true);
+        } else {
+            res.patches.switch(aspect, false);
+        }
     }
-    res.page_aspect = Some((f64::from(res.ow) / f64::from(res.oh)) as f32);
-    res.patches.switch(aspect, true);
 }
 
 // A ratio within 1% of 1920/1080 (including 1366x768) does not need aspect correction.
 fn is_16x9(width: u32, height: u32) -> bool {
-    if width == 0 || height == 0 {
-        return false;
-    }
-    let rel = (f64::from(width) / f64::from(height)) / (1920.0 / 1080.0);
-    (0.99..=1.01).contains(&rel)
+    zb::is_16x9(width, height)
 }
 
 impl Resolution {

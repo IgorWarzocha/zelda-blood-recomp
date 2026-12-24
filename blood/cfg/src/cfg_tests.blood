@@ -1,0 +1,60 @@
+namespace cfg
+
+test "parse_i32_full and scan_f64_prefix" {
+    let v: i32 = 0i32
+    let s1 = [0x20u8, 0x2du8, 0x34u8, 0x32u8] // " -42"
+    assert(parse_i32_full(s1, mut v) == 1i64 && v == -42i32)
+
+    let bad = [0x31u8, 0x32u8, 0x78u8] // "12x"
+    assert(parse_i32_full(bad, mut v) == 0i64)
+
+    let st: u64 = 0u64
+    let en: u64 = 0u64
+    let f1 = [0x20u8, 0x31u8, 0x32u8, 0x2eu8, 0x35u8, 0x78u8] // " 12.5x"
+    assert(scan_f64_prefix(f1, mut st, mut en) == FLOAT_FINITE && st == 1u64 && en == 5u64)
+
+    let inf = [0x2du8, 0x49u8, 0x4eu8, 0x46u8] // "-INF"
+    assert(scan_f64_prefix(inf, mut st, mut en) == FLOAT_NEG_INF && en == 4u64)
+}
+
+test "ini row parsing, key normalization, section bounds, and crlf" {
+    let line = [0x66u8, 0x6fu8, 0x76u8, 0x20u8, 0x3du8, 0x20u8, 0x22u8, 0x39u8, 0x30u8, 0x22u8] // fov = "90"
+    let row = IniRow { key_lo: 0u32, key_hi: 0u32, val_lo: 0u32, val_hi: 0u32 }
+    assert(parse_ini_row(line, mut row) == 1i64)
+    assert(row.key_lo == 0u32 && row.key_hi == 3u32)
+    assert(row.val_lo == 7u32 && row.val_hi == 9u32)
+
+    let raw_key = [0x74u8, 0x6fu8, 0x74u8, 0x6bu8, 0x5fu8, 0x66u8, 0x6fu8, 0x76u8] // "totk_fov"
+    let dst = [0u8; 8]
+    let len = norm_file_key(raw_key, mut dst)
+    assert(len == 3u64 && dst[0u64] == 0x46u8 && dst[1u64] == 0x4fu8 && dst[2u64] == 0x56u8)
+
+    let sec = [0x5bu8, 0x20u8, 0x64u8, 0x69u8, 0x73u8, 0x70u8, 0x20u8, 0x5du8] // "[ disp ]"
+    let lo: u64 = 0u64
+    let hi: u64 = 0u64
+    assert(line_section_bounds(sec, mut lo, mut hi) == 1i64 && lo == 2u64 && hi == 6u64)
+
+    let crlf = [0x61u8, 0x0du8, 0x0au8]
+    assert(has_crlf(crlf) == 1u32)
+}
+
+test "resolution accepted, is_16x9, decide_totk, decide_oot, publish_math" {
+    let w: u32 = 0u32
+    let h: u32 = 0u32
+    let r = [0x31u8, 0x39u8, 0x32u8, 0x31u8, 0x78u8, 0x31u8, 0x30u8, 0x38u8, 0x31u8] // "1921x1081"
+    assert(parse_accepted_res(r, mut w, mut h) == 1i32 && w == 1920u32 && h == 1080u32)
+    assert(is_16x9(1366u32, 768u32) == 1u32)
+    assert(is_16x9(3440u32, 1440u32) == 0u32)
+
+    let dec = ResDecision { ow: 0u32, oh: 0u32, sw: 0u32, sh: 0u32, scene_set: 0u32, oot: 0u32 }
+    decide_totk(3840u32, 2160u32, 200.0, 1u32, mut dec)
+    assert(dec.sw == 4096u32 && dec.sh == 2304u32 && dec.scene_set == 1u32)
+
+    let game = [0x67u8, 0x61u8, 0x6du8, 0x65u8]
+    assert(decide_oot(game, FSR_NATIVE, mut dec) == -2i32)
+    assert(decide_oot(game, FSR_OFF, mut dec) == 0i32 && dec.ow == 0u32)
+
+    let pub_out = PublishOut { scene_w: 0.0f32, scene_h: 0.0f32, aspect: 0.0f32, output_on: 0u32, scene_on: 0u32, aspect_on: 0u32 }
+    publish_math(3440u32, 1440u32, 3440u32, 1440u32, 1u32, 143i32, mut pub_out)
+    assert(pub_out.output_on == 1u32 && pub_out.scene_on == 1u32 && pub_out.aspect_on == 1u32)
+}

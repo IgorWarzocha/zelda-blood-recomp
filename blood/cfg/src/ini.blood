@@ -1,0 +1,201 @@
+namespace cfg
+
+// Byte-slice INI parsing, trimming, key normalization, commented-example matching,
+// and section header scanning matching `cfg/src/ini.rs`.
+
+@repr(C) @derive(Copy, Eq)
+pub struct IniRow {
+    pub key_lo: u32
+    pub key_hi: u32
+    pub val_lo: u32
+    pub val_hi: u32
+}
+
+@inline
+fn is_hspace(b: u8) -> bool {
+    b == 0x20u8 || b == 0x09u8
+}
+
+/// Computes trimmed `[out_lo, out_hi)` bounds (stripping leading space/tab and trailing space/tab/CR).
+pub fn trim_bounds(text: [u8], mut out_lo: u64, mut out_hi: u64) {
+    let n = text.len()
+    let lo = loop (i: u64 = 0u64) {
+        if (i >= n || !is_hspace(text[i])) {
+            break i
+        }
+        continue(i + 1u64)
+    }
+    let hi = loop (j: u64 = n) {
+        if (j <= lo) {
+            break j
+        }
+        let b = text[j - 1u64]
+        if (b != 0x20u8 && b != 0x09u8 && b != 0x0du8) {
+            break j
+        }
+        continue(j - 1u64)
+    }
+    out_lo = lo
+    out_hi = hi
+}
+
+/// Returns `1` iff `text` contains a `\r\n` sequence.
+pub fn has_crlf(text: [u8]) -> u32 {
+    let n = text.len()
+    if (n < 2u64) {
+        return 0u32
+    }
+    let found = for i in 0u64..(n - 1u64) {
+        if (text[i] == 0x0du8 && text[i + 1u64] == 0x0au8) {
+            break true
+        }
+    } else {
+        false
+    }
+    if (found) { 1u32 } else { 0u32 }
+}
+
+/// Uppercases ASCII bytes from `src` into `dst`, stripping a leading `TOTK_` prefix.
+/// Returns written length.
+pub fn norm_file_key(src: [u8], mut dst: [u8]) -> u64 {
+    let n = src.len()
+    let start: u64 = 0u64
+    if (n >= 5u64
+        && to_ascii_upper(src[0u64]) == 0x54u8 // 'T'
+        && to_ascii_upper(src[1u64]) == 0x4fu8 // 'O'
+        && to_ascii_upper(src[2u64]) == 0x54u8 // 'T'
+        && to_ascii_upper(src[3u64]) == 0x4bu8 // 'K'
+        && src[4u64] == 0x5fu8)                // '_'
+    {
+        start = 5u64
+    }
+    let out_len = std.num.min(n - start, dst.len())
+    for i in 0u64..out_len {
+        dst[i] = to_ascii_upper(src[start + i])
+    }
+    out_len
+}
+
+/// Parses one already-trimmed INI line into key and value byte spans.
+/// Returns `1` if a non-empty `key = value` row was found, `0` to skip.
+pub fn parse_ini_row(line: [u8], mut out: IniRow) -> i64 {
+    let n = line.len()
+    if (n == 0u64 || line[0u64] == 0x23u8 || line[0u64] == 0x3bu8 || line[0u64] == 0x5bu8) {
+        return 0i64
+    }
+    let eq = for i in 0u64..n {
+        if (line[i] == 0x3du8) {
+            break i
+        }
+    } else {
+        return 0i64
+    }
+    let k_hi = loop (j: u64 = eq) {
+        if (j == 0u64) { break 0u64 }
+        let b = line[j - 1u64]
+        if (b != 0x20u8 && b != 0x09u8 && b != 0x0du8) { break j }
+        continue(j - 1u64)
+    }
+    let v_lo = loop (p: u64 = eq + 1u64) {
+        if (p >= n || !is_hspace(line[p])) { break p }
+        continue(p + 1u64)
+    }
+    let v_hi = loop (q: u64 = n) {
+        if (q <= v_lo) { break q }
+        let b = line[q - 1u64]
+        if (b != 0x20u8 && b != 0x09u8 && b != 0x0du8) { break q }
+        continue(q - 1u64)
+    }
+    if (v_hi - v_lo >= 2u64 && line[v_lo] == 0x22u8 && line[v_hi - 1u64] == 0x22u8) {
+        v_lo += 1u64
+        v_hi -= 1u64
+    }
+    if (k_hi == 0u64 || v_hi <= v_lo) {
+        return 0i64
+    }
+    out.key_lo = 0u32
+    out.key_hi = k_hi.to_u32()
+    out.val_lo = v_lo.to_u32()
+    out.val_hi = v_hi.to_u32()
+    1i64
+}
+
+/// Finds the key byte span `[out_lo, out_hi)` on an active or commented example line.
+/// Returns `1` on match, `0` otherwise.
+pub fn line_key_bounds(
+    text: [u8],
+    comment: u32,
+    mut out_lo: u64,
+    mut out_hi: u64
+) -> i64 {
+    let n = text.len()
+    let lo: u64 = 0u64
+    if (comment != 0u32) {
+        if (n == 0u64 || (text[0u64] != 0x23u8 && text[0u64] != 0x3bu8)) {
+            return 0i64
+        }
+        lo = loop (p: u64 = 1u64) {
+            if (p >= n || !is_hspace(text[p])) { break p }
+            continue(p + 1u64)
+        }
+    }
+    if (lo >= n || text[lo] == 0x23u8 || text[lo] == 0x3bu8 || text[lo] == 0x5bu8) {
+        return 0i64
+    }
+    let eq = for i in lo..n {
+        if (text[i] == 0x3du8) {
+            break i
+        }
+    } else {
+        return 0i64
+    }
+    let hi = loop (j: u64 = eq) {
+        if (j <= lo) { break j }
+        let b = text[j - 1u64]
+        if (!is_hspace(b)) { break j }
+        continue(j - 1u64)
+    }
+    let klen = hi - lo
+    if (klen == 0u64 || klen >= 128u64) {
+        return 0i64
+    }
+    for i in lo..hi {
+        let b = text[i]
+        if (!is_ascii_alpha(b) && !is_ascii_digit(b) && b != 0x5fu8) {
+            return 0i64
+        }
+    }
+    out_lo = lo
+    out_hi = hi
+    1i64
+}
+
+/// Finds trimmed `[section]` header inner bounds (capped to 127 bytes).
+/// Returns `1` on match, `0` otherwise.
+pub fn line_section_bounds(text: [u8], mut out_lo: u64, mut out_hi: u64) -> i64 {
+    let n = text.len()
+    if (n == 0u64 || text[0u64] != 0x5bu8) {
+        return 0i64
+    }
+    let end = for i in 0u64..n {
+        if (text[i] == 0x5du8) {
+            break i
+        }
+    } else {
+        return 0i64
+    }
+    let raw_hi = if (end - 1u64 > 127u64) { 128u64 } else { end }
+    let lo = loop (p: u64 = 1u64) {
+        if (p >= raw_hi || !is_hspace(text[p])) { break p }
+        continue(p + 1u64)
+    }
+    let hi = loop (q: u64 = raw_hi) {
+        if (q <= lo) { break q }
+        let b = text[q - 1u64]
+        if (b != 0x20u8 && b != 0x09u8 && b != 0x0du8) { break q }
+        continue(q - 1u64)
+    }
+    out_lo = lo
+    out_hi = hi
+    1i64
+}

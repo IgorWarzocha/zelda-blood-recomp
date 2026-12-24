@@ -217,6 +217,9 @@ dependencies = [
 [[package]]
 name = "cfg"
 version = "0.0.0"
+dependencies = [
+ "blood-ffi",
+]
 
 [[package]]
 name = "cfg-if"

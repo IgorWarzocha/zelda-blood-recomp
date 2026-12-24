@@ -514,3 +514,115 @@ pub fn zb_rt_ctor_flag(
 ) -> i64 {
     rt_module.ctor_flag(image, base, init_off, has_init, data_off, size, mut out_flag)
 }
+
+// --- cfg ---
+
+/// Returns index of first non-C-whitespace byte.
+@export("zb_cfg_skip_space")
+pub fn zb_cfg_skip_space(s: [u8]) -> u64 {
+    cfg.skip_space_idx(s)
+}
+
+/// Parses a whole decimal `i32` matching C `strtol` overflow semantics.
+@export("zb_cfg_parse_i32_full")
+pub fn zb_cfg_parse_i32_full(s: [u8], mut out_val: i32) -> i64 {
+    cfg.parse_i32_full(s, mut out_val)
+}
+
+/// Scans a `strtod` decimal or special float prefix.
+@export("zb_cfg_scan_f64_prefix")
+pub fn zb_cfg_scan_f64_prefix(s: [u8], mut out_start: u64, mut out_end: u64) -> i32 {
+    cfg.scan_f64_prefix(s, mut out_start, mut out_end)
+}
+
+/// Computes trimmed INI line bounds.
+@export("zb_cfg_trim_bounds")
+pub fn zb_cfg_trim_bounds(text: [u8], mut out_lo: u64, mut out_hi: u64) {
+    cfg.trim_bounds(text, mut out_lo, mut out_hi)
+}
+
+/// Returns 1 iff `text` contains CRLF.
+@export("zb_cfg_has_crlf")
+pub fn zb_cfg_has_crlf(text: [u8]) -> u32 {
+    cfg.has_crlf(text)
+}
+
+/// Uppercases ASCII key and strips leading `TOTK_`.
+@export("zb_cfg_norm_file_key")
+pub fn zb_cfg_norm_file_key(src: [u8], mut dst: [u8]) -> u64 {
+    cfg.norm_file_key(src, mut dst)
+}
+
+/// Parses one trimmed INI line into key/value spans.
+@export("zb_cfg_parse_ini_row")
+pub fn zb_cfg_parse_ini_row(line: [u8], mut out: cfg.IniRow) -> i64 {
+    cfg.parse_ini_row(line, mut out)
+}
+
+/// Finds key bounds on an active or commented example line.
+@export("zb_cfg_line_key_bounds")
+pub fn zb_cfg_line_key_bounds(text: [u8], comment: u32, mut out_lo: u64, mut out_hi: u64) -> i64 {
+    cfg.line_key_bounds(text, comment, mut out_lo, mut out_hi)
+}
+
+/// Finds trimmed `[section]` bounds.
+@export("zb_cfg_line_section_bounds")
+pub fn zb_cfg_line_section_bounds(text: [u8], mut out_lo: u64, mut out_hi: u64) -> i64 {
+    cfg.line_section_bounds(text, mut out_lo, mut out_hi)
+}
+
+/// Parses FSR preset name to code (`0..=4`, or `-1`).
+@export("zb_cfg_fsr_preset_parse")
+pub fn zb_cfg_fsr_preset_parse(s: [u8]) -> i32 {
+    cfg.fsr_preset_parse(s)
+}
+
+/// Returns internal scene dimensions for FSR preset code.
+@export("zb_cfg_fsr_preset_scene")
+pub fn zb_cfg_fsr_preset_scene(preset: i32, mut w: u32, mut h: u32) -> i32 {
+    cfg.fsr_preset_scene(preset, mut w, mut h)
+}
+
+/// Parses accepted `WxH` output resolution (even-rounded).
+@export("zb_cfg_parse_accepted_res")
+pub fn zb_cfg_parse_accepted_res(s: [u8], mut out_w: u32, mut out_h: u32) -> i32 {
+    cfg.parse_accepted_res(s, mut out_w, mut out_h)
+}
+
+/// Returns 1 iff `w / h` is within 1% of 16:9.
+@export("zb_cfg_is_16x9")
+pub fn zb_cfg_is_16x9(w: u32, h: u32) -> u32 {
+    cfg.is_16x9(w, h)
+}
+
+/// Computes TotK output and scene resolution.
+@export("zb_cfg_decide_totk")
+pub fn zb_cfg_decide_totk(
+    ow: u32,
+    oh: u32,
+    scale_pct: f64,
+    has_scale: u32,
+    mut out: cfg.ResDecision
+) {
+    cfg.decide_totk(ow, oh, scale_pct, has_scale, mut out)
+}
+
+/// Computes OoT output and FSR-preset scene resolution.
+@export("zb_cfg_decide_oot")
+pub fn zb_cfg_decide_oot(res_text: [u8], preset: i32, mut out: cfg.ResDecision) -> i32 {
+    cfg.decide_oot(res_text, preset, mut out)
+}
+
+/// Computes TotK patch-page scene dimensions, aspect factor, and flags.
+@export("zb_cfg_publish_math")
+pub fn zb_cfg_publish_math(
+    ow: u32,
+    oh: u32,
+    sw: u32,
+    sh: u32,
+    scene_set: u32,
+    game_version: i32,
+    mut out: cfg.PublishOut
+) {
+    cfg.publish_math(ow, oh, sw, sh, scene_set, game_version, mut out)
+}

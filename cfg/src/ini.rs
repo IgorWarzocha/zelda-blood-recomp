@@ -34,21 +34,12 @@ pub(crate) fn parse_ini(bytes: &[u8]) -> Vec<(String, String)> {
 }
 
 fn push_line(entries: &mut Vec<(String, String)>, line: &[u8]) {
-    if line.is_empty() || matches!(line[0], b'#' | b';' | b'[') {
-        return;
-    }
-    let Some(eq) = line.iter().position(|b| *b == b'=') else {
+    let Some(row) = blood_ffi::cfg::parse_ini_row(line) else {
         return;
     };
-    let key = norm_file_key(trim_bytes(&line[..eq]));
-    let mut value = trim_bytes(&line[eq + 1..]).to_vec();
-    if value.len() >= 2 && value[0] == b'"' && *value.last().unwrap() == b'"' {
-        value = value[1..value.len() - 1].to_vec();
-    }
-    if key.is_empty() || value.is_empty() {
-        return;
-    }
-    let value = String::from_utf8_lossy(&value).into_owned();
+    let key = norm_file_key(&line[row.key_lo as usize..row.key_hi as usize]);
+    let value =
+        String::from_utf8_lossy(&line[row.val_lo as usize..row.val_hi as usize]).into_owned();
     if let Some(slot) = entries.iter_mut().find(|(name, _)| name == &key) {
         slot.1 = value;
         return;
@@ -67,7 +58,7 @@ pub(crate) struct IniSlot<'a> {
 
 pub(crate) fn render_ini(original: &[u8], slots: &[IniSlot<'_>]) -> Vec<u8> {
     let lines = split_lines(original);
-    let eol: &[u8] = if original.windows(2).any(|pair| pair == b"\r\n") {
+    let eol: &[u8] = if blood_ffi::cfg::has_crlf(original) {
         b"\r\n"
     } else {
         b"\n"
@@ -258,24 +249,13 @@ fn insert_after(lines: &[&[u8]], key: &str) -> i32 {
 }
 
 pub(crate) fn norm_file_key(key: &[u8]) -> String {
-    let mut upper = key.to_ascii_uppercase();
-    if upper.starts_with(b"TOTK_") {
-        upper.drain(..5);
-    }
-    String::from_utf8_lossy(&upper).into_owned()
+    let bytes = blood_ffi::cfg::norm_file_key(key);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
-pub(crate) fn trim_bytes(mut text: &[u8]) -> &[u8] {
-    while text.first().is_some_and(|b| *b == b' ' || *b == b'\t') {
-        text = &text[1..];
-    }
-    while text
-        .last()
-        .is_some_and(|b| *b == b' ' || *b == b'\t' || *b == b'\r')
-    {
-        text = &text[..text.len() - 1];
-    }
-    text
+pub(crate) fn trim_bytes(text: &[u8]) -> &[u8] {
+    let (lo, hi) = blood_ffi::cfg::trim_bounds(text);
+    &text[lo..hi]
 }
 
 pub(crate) fn split_lines(text: &[u8]) -> Vec<&[u8]> {
@@ -316,45 +296,12 @@ pub(crate) fn line_text(line: &[u8], first: bool) -> Vec<u8> {
 }
 
 pub(crate) fn line_key(text: &[u8], comment: bool) -> Option<String> {
-    let mut text = text;
-    if comment {
-        if text.first() != Some(&b'#') && text.first() != Some(&b';') {
-            return None;
-        }
-        text = &text[1..];
-        while text.first().is_some_and(|b| *b == b' ' || *b == b'\t') {
-            text = &text[1..];
-        }
-    }
-    if text.is_empty() || matches!(text[0], b'#' | b';' | b'[') {
-        return None;
-    }
-    let eq = text.iter().position(|b| *b == b'=')?;
-    let mut n = eq;
-    while n > 0 && (text[n - 1] == b' ' || text[n - 1] == b'\t') {
-        n -= 1;
-    }
-    if n == 0 || n >= 128 {
-        return None;
-    }
-    if text[..n]
-        .iter()
-        .any(|b| !b.is_ascii_alphanumeric() && *b != b'_')
-    {
-        return None;
-    }
-    Some(norm_file_key(&text[..n]))
+    let (lo, hi) = blood_ffi::cfg::line_key_bounds(text, comment)?;
+    Some(norm_file_key(&text[lo..hi]))
 }
 
 pub(crate) fn line_section(text: &[u8]) -> Option<String> {
-    if text.first() != Some(&b'[') {
-        return None;
-    }
-    let end = text.iter().position(|b| *b == b']')?;
-    let mut inner = text[1..end].to_vec();
-    if inner.len() >= 128 {
-        inner.truncate(127);
-    }
-    let inner = trim_bytes(&inner).to_ascii_lowercase();
-    Some(String::from_utf8_lossy(&inner).into_owned())
+    let (lo, hi) = blood_ffi::cfg::line_section_bounds(text)?;
+    let lower = text[lo..hi].to_ascii_lowercase();
+    Some(String::from_utf8_lossy(&lower).into_owned())
 }

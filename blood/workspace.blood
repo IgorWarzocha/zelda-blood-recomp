@@ -7,6 +7,7 @@ Workspace {
         "memory_regions",
         "tiling",
         "rt_module",
+        "cfg",
         "ffi"
     ]
 }
