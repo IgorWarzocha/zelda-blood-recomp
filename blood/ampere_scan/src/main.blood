@@ -3,10 +3,17 @@ namespace ampere_scan
 // CONTROL CODE OUTPUT      compile a captured shader and write its SPIR-V
 // inspect CONTROL CODE     print the source analysis
 // flow CONTROL CODE        print the structured plan
+// verify SHARD             recompile a tools/shader_corpus shard and compare
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         try {
+            if args[0] == "verify" {
+                let data = std.sys.Fs.read(args[1])?
+                let tally = verify_shard(data.view_of())
+                std.sys.Stdio.write_out("identical ${tally.identical} refused ${tally.refused} failed ${tally.failed}\n")?
+                return if tally.failed == 0 { 0u8 } else { 1u8 }
+            }
             let inspect = args[0] == "inspect"
             let flow = args[0] == "flow"
             let first: u64 = if inspect || flow { 1 } else { 0 }

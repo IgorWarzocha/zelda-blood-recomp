@@ -1,0 +1,16 @@
+[package]
+name = "shader-corpus"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Writes retained shaders, production specializations and Rust's compiled digests for the Blood compiler to check itself against."
+
+[workspace]
+
+[dependencies]
+ampere-spirv = { path = "../../ampere-spirv" }
+shader = { path = "../../shader" }
+rusqlite = { version = "0.43", features = ["limits"] }
+
+[profile.release]
+lto = "thin"

@@ -34,7 +34,7 @@ def sample(store, out, count):
     digests = [row[0] for row in db.execute("select digest from originals order by digest")]
     random.Random(1224).shuffle(digests)
     names = []
-    for digest in digests:
+    for digest in dict.fromkeys(digests):
         if len(names) == count:
             break
         blob = db.execute("select payload from originals where digest=?", (digest,)).fetchone()[0]
@@ -125,7 +125,7 @@ def main():
             rust = run([args.rust, "native", *source], theirs)
             same = blood[0] is not None and rust[0] is not None and ours.read_bytes() == theirs.read_bytes()
             for product in out.glob(f"{name}.*"):
-                product.unlink()
+                product.unlink(missing_ok=True)
             return same, blood, rust
 
         status, missing, compared, identical = collections.Counter(), collections.Counter(), 0, 0
