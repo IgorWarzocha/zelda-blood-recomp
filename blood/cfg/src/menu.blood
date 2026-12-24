@@ -1,0 +1,121 @@
+namespace cfg
+
+// Menu rows (`CfgMeta`) combining `menu_screen`, `menu_play`, and runtime rows.
+
+/// When a menu setting is read.
+@derive(Copy, Eq)
+pub enum Apply {
+    /// The menu can change it while the game runs.
+    Live
+    /// Read at start.
+    Restart
+}
+
+/// One menu row (`CfgMeta`).
+@derive(Eq)
+pub struct SettingMeta {
+    pub key: str
+    /// What the consumer uses when the key is unset. Empty means no fixed default.
+    pub default_value: str
+    /// `0|1`, `mailbox|fifo|immediate`, a range `0..300`, or `.None` for free text.
+    pub values: Option<str>
+    pub apply: Apply
+}
+
+/// Screen and frame-rate menu rows (`cfg/src/menu/menu_screen.rs`).
+pub fn menu_screen_rows() -> Vec<SettingMeta> {
+    [
+        SettingMeta { key: "FULLSCREEN", default_value: "0", values: .Some("0|1"), apply: .Live },
+        SettingMeta { key: "WINDOW_SIZE", default_value: "1920x1080", values: .None, apply: .Live },
+        SettingMeta { key: "VK_PRESENT", default_value: "mailbox", values: .Some("mailbox|fifo|immediate"), apply: .Live },
+        SettingMeta { key: "PERF_OVERLAY", default_value: "off", values: .Some("off|fps|full"), apply: .Live },
+        SettingMeta { key: "OUTPUT_RES", default_value: "1920x1080", values: .None, apply: .Restart },
+        SettingMeta { key: "RENDER_SCALE", default_value: "game", values: .Some("game|50|67|75|100|125|150|200"), apply: .Restart },
+        SettingMeta { key: "UPSCALER", default_value: "fsr", values: .Some("fsr|bilinear"), apply: .Live },
+        SettingMeta { key: "SHARPNESS", default_value: "80", values: .Some("0..100"), apply: .Live },
+        SettingMeta { key: "FSR411_PRESET", default_value: FsrPreset.default_preset().name(), values: .Some("off|native|quality|balanced|performance"), apply: .Restart },
+        SettingMeta { key: "ASPECT", default_value: "fit", values: .Some("fit|stretch"), apply: .Live },
+        SettingMeta { key: "FOV", default_value: "100", values: .Some("70..140"), apply: .Live },
+        SettingMeta { key: "DEVICE_PROFILE", default_value: "auto", values: .Some("auto|desktop|deck"), apply: .Restart },
+        SettingMeta { key: "FPS_LIMIT", default_value: "60", values: .Some("30|40|45|60|90|120|144|display"), apply: .Live },
+        SettingMeta { key: "FPS60", default_value: "1", values: .Some("0|1"), apply: .Live }
+    ]
+}
+
+/// Gameplay, audio, language, and input menu rows (`cfg/src/menu/menu_play.rs`).
+pub fn menu_play_rows() -> Vec<SettingMeta> {
+    [
+        SettingMeta {
+            key: "LANG",
+            default_value: "",
+            values: .Some("ja|en-US|fr|de|it|es|zh-CN|ko|nl|pt|ru|zh-TW|en-GB|fr-CA|es-419|zh-Hans|zh-Hant|pt-BR"),
+            apply: .Restart
+        },
+        SettingMeta { key: "OPERATION_MODE", default_value: "docked", values: .Some("docked|handheld"), apply: .Restart },
+        SettingMeta { key: "ASSUME_FOCUS", default_value: "1", values: .Some("0|1"), apply: .Live },
+        SettingMeta { key: "VOLUME", default_value: "100", values: .Some("0..100"), apply: .Live },
+        SettingMeta { key: "MOTION", default_value: "1", values: .Some("0|1"), apply: .Live },
+        SettingMeta { key: "RUMBLE_STRENGTH", default_value: "130", values: .Some("0..300"), apply: .Live },
+        SettingMeta { key: "RUMBLE_CURVE", default_value: "0.6", values: .Some("0.2..1.5"), apply: .Live },
+        SettingMeta { key: "RUMBLE_TRIGGERS", default_value: "0", values: .Some("0|1"), apply: .Live },
+        SettingMeta { key: "RUMBLE_HD", default_value: "auto", values: .Some("auto|off"), apply: .Live },
+        SettingMeta { key: "PAD_DEVICE", default_value: "auto", values: .None, apply: .Live },
+        SettingMeta { key: "PAD_LAYOUT", default_value: "auto", values: .Some("auto|nintendo|xbox|xbox_prompts"), apply: .Live },
+        SettingMeta { key: "STICK_DEADZONE", default_value: "8", values: .Some("0..50"), apply: .Live },
+        SettingMeta { key: "MOUSE_SENS", default_value: "1", values: .Some("0..10"), apply: .Live }
+    ]
+}
+
+/// Runtime-only rows (`cfg/src/menu/mod.rs`).
+pub fn menu_runtime_rows() -> Vec<SettingMeta> {
+    [
+        SettingMeta { key: "INPUT_RECORD", default_value: "", values: .None, apply: .Restart }
+    ]
+}
+
+/// Total number of menu metadata rows.
+pub fn menu_len() -> u64 {
+    menu_screen_rows().len() + menu_play_rows().len() + menu_runtime_rows().len()
+}
+
+/// Looks up one menu row by normalized uppercase key (without `TOTK_`).
+pub fn menu_by_key(key: str) -> Option<SettingMeta> {
+    let screen = menu_screen_rows()
+    for row in screen {
+        if row.key == key {
+            return .Some(row.clone())
+        }
+    }
+    let play = menu_play_rows()
+    for row in play {
+        if row.key == key {
+            return .Some(row.clone())
+        }
+    }
+    let runtime = menu_runtime_rows()
+    for row in runtime {
+        if row.key == key {
+            return .Some(row.clone())
+        }
+    }
+    .None
+}
+
+/// Looks up one menu row by zero-based index across `menu_screen`, `menu_play`, and runtime rows.
+pub fn menu_at(index: u64) -> Option<SettingMeta> {
+    let screen = menu_screen_rows()
+    if index < screen.len() {
+        return .Some(screen[index].clone())
+    }
+    let rest = index - screen.len()
+    let play = menu_play_rows()
+    if rest < play.len() {
+        return .Some(play[rest].clone())
+    }
+    let rest2 = rest - play.len()
+    let runtime = menu_runtime_rows()
+    if rest2 < runtime.len() {
+        return .Some(runtime[rest2].clone())
+    }
+    .None
+}

@@ -1,0 +1,147 @@
+namespace cfg
+
+// Code-patch sets (`cfg/src/patches.rs`).
+// Validates original image words against `read_word` and tracks per-set on/off switches
+// plus the shared 4 KiB patch-page address.
+
+@derive(Copy, Eq, Hash)
+pub struct PatchId {
+    pub raw: u16
+}
+
+pub fn PatchId.from_index(index: u16) -> PatchId {
+    PatchId { raw: index }
+}
+
+pub fn PatchId.index(id: PatchId) -> u16 {
+    id.raw
+}
+
+@derive(Eq)
+pub struct PatchSet {
+    pub name: str
+    pub env: str
+    pub default_on: bool
+}
+
+@derive(Copy, Eq)
+pub struct ImageWord {
+    pub address: u64
+    pub original: u32
+    pub replacement: u32
+}
+
+// 4 KiB patch page field offsets (matching `PatchPage` in `cfg/src/patches.rs`).
+pub const PATCH_PAGE_BYTES: u64 = 4096
+pub const PATCH_PAGE_FRAME_RATIO: u64 = 0
+pub const PATCH_PAGE_FRAME_SECONDS: u64 = 4
+pub const PATCH_PAGE_FRAME_INTERVAL: u64 = 8
+pub const PATCH_PAGE_SCENE_SIZE: u64 = 16
+pub const PATCH_PAGE_OUTPUT_SIZE: u64 = 32
+pub const PATCH_PAGE_RENDERER_OR_DISPLAY: u64 = 40
+pub const PATCH_PAGE_SWAPCHAIN_SIZE: u64 = 48
+pub const PATCH_PAGE_ASPECT: u64 = 56
+pub const PATCH_PAGE_FOV_FACTOR: u64 = 60
+
+pub struct PatchTable {
+    pub sets: Vec<PatchSet>
+    pub on: Vec<bool>
+    pub page_addr: Option<u64>
+}
+
+priv fn initial_on(settings: Settings, set: PatchSet) -> bool needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    if settings.meta(set.env).is_some() {
+        return settings.boolean(set.env)?
+    }
+    match settings.get(set.env) {
+        .Some(v) => {
+            if v.is_empty() { set.default_on } else { v != "0" }
+        }
+        .None => set.default_on
+    }
+}
+
+/// Initializes an empty `PatchTable` with no patch sets.
+pub fn PatchTable.init(mut settings: Settings) -> PatchTable needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let empty_sets: [PatchSet; 0] = []
+    let empty_img: [ImageWord; 0] = []
+    PatchTable.with_sets(mut settings, empty_sets, .None, empty_img, { _ => .None })?
+}
+
+/// Validates every original instruction word in `image`, records OoT mode if `oot_native1080`
+/// is present, and initializes per-set switches from `settings`.
+pub fn PatchTable.with_sets(
+    mut settings: Settings,
+    sets: [PatchSet],
+    page: Option<u64>,
+    image: [ImageWord],
+    read_word: (u64) -> Option<u32>
+) -> PatchTable needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    for i in 0..image.len() {
+        let word = image[i]
+        let ok = match read_word(word.address) {
+            .Some(actual) => actual == word.original
+            .None => false
+        }
+        if !ok {
+            fail .ImageConflict { address: word.address }
+        }
+    }
+    for i in 0..sets.len() {
+        if sets[i].name == "oot_native1080" {
+            settings.note_oot()
+            break
+        }
+    }
+    let resolved_page: Option<u64> = if sets.len() == 0 {
+        .None
+    } else {
+        let .Some(addr) = page else { fail .NoPatchPage }
+        .Some(addr)
+    }
+    let owned_sets: Vec<PatchSet> = Vec.with_capacity(sets.len())
+    let on: Vec<bool> = Vec.with_capacity(sets.len())
+    for i in 0..sets.len() {
+        let enabled = initial_on(settings, sets[i])?
+        owned_sets.push(PatchSet {
+            name: sets[i].name.clone(),
+            env: sets[i].env.clone(),
+            default_on: sets[i].default_on
+        })
+        on.push(enabled)
+    }
+    PatchTable {
+        sets: move owned_sets,
+        on: move on,
+        page_addr: resolved_page
+    }
+}
+
+pub fn PatchTable.id(t: PatchTable, name: str) -> Option<PatchId> {
+    for i in 0..t.sets.len() {
+        if t.sets[i].name == name {
+            return .Some(PatchId.from_index(i.to_u16()))
+        }
+    }
+    .None
+}
+
+pub fn PatchTable.enabled(t: PatchTable, id: PatchId) -> bool {
+    let idx = id.index().to_u64()
+    if idx < t.on.len() { t.on[idx] } else { false }
+}
+
+pub fn PatchTable.disable(mut t: PatchTable, id: PatchId) {
+    t.switch(id, false)
+}
+
+pub fn PatchTable.switch(mut t: PatchTable, id: PatchId, on: bool) {
+    let idx = id.index().to_u64()
+    if idx < t.on.len() {
+        t.on[idx] = on
+    }
+}
+
+pub fn PatchTable.page(t: PatchTable) -> Option<u64> {
+    t.page_addr
+}

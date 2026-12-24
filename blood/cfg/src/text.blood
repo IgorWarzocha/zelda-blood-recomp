@@ -1,0 +1,296 @@
+namespace cfg
+
+// Decimal, float, whitespace, and ASCII string helpers matching C `strtol`/`strtod`
+// semantics in `cfg/src/text.rs`.
+
+pub const FLOAT_NONE: i32 = 0
+pub const FLOAT_FINITE: i32 = 1
+pub const FLOAT_POS_INF: i32 = 2
+pub const FLOAT_NEG_INF: i32 = 3
+pub const FLOAT_NAN: i32 = 4
+
+@inline(always)
+pub fn is_c_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0b || b == 0x0c
+}
+
+@inline(always)
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+@inline(always)
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+@inline(always)
+pub fn to_ascii_upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32 } else { b }
+}
+
+@inline(always)
+pub fn to_ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+/// Returns index of first non-C-whitespace byte in `s`.
+@overflow(wrap)
+pub fn skip_space_idx(s: [u8]) -> u64 {
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n || !is_c_space(s[i]) {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+/// Returns `s` with leading C whitespace stripped.
+pub fn skip_space(s: str) -> str {
+    let start = skip_space_idx(s)
+    s[start..s.len()].clone()
+}
+
+/// Parses a whole decimal `i32` (with `strtol` overflow clamp to `i64::MIN`/`i64::MAX` truncated to `i32`).
+/// Returns `1` on valid full parse (writing `out_val`), `0` otherwise.
+@overflow(wrap)
+pub fn parse_i32_full(s: [u8], mut out_val: i32) -> i64 {
+    let n = s.len()
+    let i = skip_space_idx(s)
+    let neg = false
+    if i < n && s[i] == '+' {
+        i += 1
+    } else if i < n && s[i] == '-' {
+        neg = true
+        i += 1
+    }
+    if i >= n || !is_ascii_digit(s[i]) {
+        return 0
+    }
+    let acc: i64 = 0
+    let overflow = false
+    loop (p: u64 = i) {
+        if p >= n || !is_ascii_digit(s[p]) {
+            if p != n {
+                return 0
+            }
+            break
+        }
+        if !overflow {
+            let d = (s[p] - '0').to_i64()
+            if acc > (std.i64.MAX - d) / 10 {
+                overflow = true
+            } else {
+                acc = acc * 10 + d
+            }
+        }
+        continue(p + 1)
+    }
+    if overflow {
+        out_val = if neg { std.i64.MIN.to_i32() } else { std.i64.MAX.to_i32() }
+    } else {
+        let signed = if neg { 0 - acc } else { acc }
+        out_val = signed.to_i32()
+    }
+    1
+}
+
+/// Parses a whole decimal `i32` from `s`, returning `.None` if `strtol` would not consume all of `s`.
+pub fn parse_i32_str(s: str) -> Option<i32> {
+    let v: i32 = 0
+    if parse_i32_full(s, mut v) == 1 {
+        .Some(v)
+    } else {
+        .None
+    }
+}
+
+@overflow(wrap)
+priv fn match_ascii_ci(s: [u8], start: u64, word: [u8]) -> bool {
+    let wlen = word.len()
+    if start > s.len() || wlen > s.len() - start {
+        return false
+    }
+    for i in 0..wlen {
+        if to_ascii_lower(s[start + i]) != word[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Scans a `strtod` decimal or special (`inf`/`infinity`/`nan`) prefix.
+/// Returns `FLOAT_NONE` (0) if nothing parses, `FLOAT_FINITE` (1) with token slice
+/// `[out_start..out_end]`, or `FLOAT_POS_INF`/`FLOAT_NEG_INF`/`FLOAT_NAN`.
+@overflow(wrap)
+pub fn scan_f64_prefix(
+    s: [u8],
+    mut out_start: u64,
+    mut out_end: u64
+) -> i32 {
+    let n = s.len()
+    let start = skip_space_idx(s)
+    if start >= n {
+        return FLOAT_NONE
+    }
+    let i = start
+    let neg = false
+    if s[i] == '+' {
+        i += 1
+        if i >= n { return FLOAT_NONE }
+    } else if s[i] == '-' {
+        neg = true
+        i += 1
+        if i >= n { return FLOAT_NONE }
+    }
+    if match_ascii_ci(s, i, b"infinity") {
+        out_start = start
+        out_end = i + 8
+        return if neg { FLOAT_NEG_INF } else { FLOAT_POS_INF }
+    }
+    if match_ascii_ci(s, i, b"inf") {
+        out_start = start
+        out_end = i + 3
+        return if neg { FLOAT_NEG_INF } else { FLOAT_POS_INF }
+    }
+    if match_ascii_ci(s, i, b"nan") {
+        out_start = start
+        out_end = i + 3
+        return FLOAT_NAN
+    }
+    let saw_digit = false
+    loop (p: u64 = i) {
+        if p >= n || !is_ascii_digit(s[p]) {
+            i = p
+            break
+        }
+        saw_digit = true
+        continue(p + 1)
+    }
+    if i < n && s[i] == '.' {
+        i += 1
+        loop (p: u64 = i) {
+            if p >= n || !is_ascii_digit(s[p]) {
+                i = p
+                break
+            }
+            saw_digit = true
+            continue(p + 1)
+        }
+    }
+    if !saw_digit {
+        return FLOAT_NONE
+    }
+    if i < n && (s[i] == 'e' || s[i] == 'E') {
+        let j = i + 1
+        if j < n && (s[j] == '+' || s[j] == '-') {
+            j += 1
+        }
+        let exp_digits = j
+        loop (p: u64 = j) {
+            if p >= n || !is_ascii_digit(s[p]) {
+                j = p
+                break
+            }
+            continue(p + 1)
+        }
+        if j > exp_digits {
+            i = j
+        }
+    }
+    out_start = start
+    out_end = i
+    FLOAT_FINITE
+}
+
+/// `strtod` value and the unparsed suffix. `.None` when nothing was converted.
+pub fn strtod_parts(s: str) -> Option<(f64, str)> {
+    let start: u64 = 0
+    let end: u64 = 0
+    let kind = scan_f64_prefix(s, mut start, mut end)
+    let value: f64 = if kind == FLOAT_FINITE {
+        let tok = s[start..end]
+        try { std.num.parse_f64_bytes(tok)? } catch { std.Malformed { .. } => return .None }
+    } else if kind == FLOAT_POS_INF {
+        std.f64.from_bits(std.f64.INF)
+    } else if kind == FLOAT_NEG_INF {
+        std.f64.from_bits(std.f64.INF | std.f64.SIGN)
+    } else if kind == FLOAT_NAN {
+        std.f64.from_bits(0x7ff8000000000000u64)
+    } else {
+        return .None
+    }
+    let rest = s[end..s.len()].clone()
+    .Some((value, rest))
+}
+
+/// Full-string `strtod`. `nan` is rejected, matching `d != d` in `cfg_double`.
+pub fn parse_f64_full(s: str) -> Option<f64> {
+    let .Some((value, rest)) = strtod_parts(s) else { return .None }
+    if !rest.is_empty() || value != value {
+        return .None
+    }
+    .Some(value)
+}
+
+/// Prefix `strtod`. An unparsed value is `0.0`, as in `cfg.c` `default_number`.
+pub fn strtod_prefix(s: str) -> f64 {
+    let .Some((value, _)) = strtod_parts(s) else { return 0.0 }
+    value
+}
+
+/// ASCII case-insensitive equality for strings.
+pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    let n = a.len()
+    if n != b.len() {
+        return false
+    }
+    for i in 0..n {
+        if to_ascii_lower(a.byte(i)) != to_ascii_lower(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns an owned ASCII-uppercased copy of `s` (preserving non-ASCII UTF-8 bytes).
+pub fn ascii_to_upper(s: str) -> str {
+    let n = s.len()
+    let b = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
+        b.push_byte(to_ascii_upper(s.byte(i)))
+    }
+    b.into_str_lossy()
+}
+
+/// Returns an owned ASCII-lowercased copy of `s` (preserving non-ASCII UTF-8 bytes).
+pub fn ascii_to_lower(s: str) -> str {
+    let n = s.len()
+    let b = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
+        b.push_byte(to_ascii_lower(s.byte(i)))
+    }
+    b.into_str_lossy()
+}
+
+/// Strips `prefix` from `s` if present.
+pub fn strip_prefix_str(s: str, prefix: str) -> Option<str> {
+    if !s.starts_with(prefix) {
+        return .None
+    }
+    .Some(s[prefix.len()..s.len()].clone())
+}
+
+/// Returns at most `max_chars` Unicode scalar values from the start of `s`.
+pub fn take_chars(s: str, max_chars: u64) -> str {
+    let n = s.len()
+    let pos: u64 = 0
+    let count: u64 = 0
+    while pos < n && count < max_chars {
+        let d = std.text.decode_char(s, pos)
+        pos += d.len
+        count += 1
+    }
+    s[0..pos].clone()
+}

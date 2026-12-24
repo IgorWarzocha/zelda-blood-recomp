@@ -1,7 +1,9 @@
 namespace cfg
 
 // Byte-slice INI parsing, trimming, key normalization, commented-example matching,
-// and section header scanning matching `cfg/src/ini.rs`.
+// section header scanning, and preserving INI roundtrip rendering (`cfg/src/ini.rs`).
+
+pub const MAX_ENTRIES: u64 = 512
 
 @repr(C) @derive(Copy, Eq)
 pub struct IniRow {
@@ -9,6 +11,13 @@ pub struct IniRow {
     pub key_hi: u32
     pub val_lo: u32
     pub val_hi: u32
+}
+
+pub struct IniSlot {
+    pub key: str
+    pub value: Option<str>
+    pub dirty: bool
+    pub removed: bool
 }
 
 @inline(always)
@@ -196,4 +205,358 @@ pub fn line_section_bounds(text: [u8], mut out_lo: u64, mut out_hi: u64) -> i64 
     out_lo = lo
     out_hi = hi
     1
+}
+
+priv fn has_utf8_bom(bytes: [u8]) -> bool {
+    bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf
+}
+
+/// Uppercases a file key byte slice and strips any leading `TOTK_` prefix.
+pub fn norm_file_key_str(key: [u8]) -> str {
+    let n = key.len()
+    let start: u64 = 0
+    if n >= 5
+        && to_ascii_upper(key[0]) == 'T'
+        && to_ascii_upper(key[1]) == 'O'
+        && to_ascii_upper(key[2]) == 'T'
+        && to_ascii_upper(key[3]) == 'K'
+        && key[4] == '_'
+    {
+        start = 5
+    }
+    let b = std.bytes.Bytes.with_capacity(n - start)
+    for i in start..n {
+        b.push_byte(to_ascii_upper(key[i]))
+    }
+    b.into_str_lossy()
+}
+
+priv fn push_ini_line(mut entries: Vec<(str, str)>, line: [u8]) {
+    let row = IniRow { key_lo: 0, key_hi: 0, val_lo: 0, val_hi: 0 }
+    if parse_ini_row(line, mut row) == 0 {
+        return
+    }
+    let key = norm_file_key_str(line[row.key_lo.to_u64()..row.key_hi.to_u64()])
+    let value = std.text.from_utf8_lossy(line[row.val_lo.to_u64()..row.val_hi.to_u64()])
+    for i in 0..entries.len() {
+        if entries[i].0 == key {
+            entries[i] = (move key, move value)
+            return
+        }
+    }
+    if entries.len() < MAX_ENTRIES {
+        entries.push((move key, move value))
+    }
+}
+
+/// Parses an INI document into `(KEY, value)` pairs, keeping the last value for repeated keys.
+pub fn parse_ini(bytes: [u8]) -> Vec<(str, str)> {
+    let start_off: u64 = if has_utf8_bom(bytes) { 3 } else { 0 }
+    let text = bytes[start_off..bytes.len()]
+    let n = text.len()
+    let entries: Vec<(str, str)> = []
+    let p: u64 = 0
+    while p < n && text[p] != 0 {
+        let line_start = p
+        while p < n && text[p] != 0 && text[p] != '\n' {
+            p += 1
+        }
+        let line_end = p
+        if p < n && text[p] == '\n' {
+            p += 1
+        }
+        if line_end > line_start && text[line_end - 1] == '\r' {
+            line_end -= 1
+        }
+        let raw_line = text[line_start..line_end]
+        let lo: u64 = 0
+        let hi: u64 = 0
+        trim_bounds(raw_line, mut lo, mut hi)
+        push_ini_line(mut entries, raw_line[lo..hi])
+    }
+    entries
+}
+
+/// Splits `text` into byte-range `(start, end)` lines, preserving line endings.
+pub fn split_line_spans(text: [u8]) -> Vec<(u64, u64)> {
+    let n = text.len()
+    if n == 0 {
+        return []
+    }
+    let spans: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < n {
+        let start = at
+        let nl = text.find_byte(at, n, '\n')
+        if nl < n {
+            at = nl + 1
+        } else {
+            at = n
+        }
+        spans.push((start, at))
+    }
+    spans
+}
+
+/// Returns the trimmed line content (stripping BOM on line 0, trailing `\r`/`\n`, capped at 1023 bytes).
+pub fn line_text(line: [u8], first: bool) -> Vec<u8> {
+    let lo_in: u64 = if first && has_utf8_bom(line) { 3 } else { 0 }
+    let hi_in = line.len()
+    while hi_in > lo_in && (line[hi_in - 1] == '\n' || line[hi_in - 1] == '\r') {
+        hi_in -= 1
+    }
+    if hi_in - lo_in > 1023 {
+        hi_in = lo_in + 1023
+    }
+    let trimmed_slice = line[lo_in..hi_in]
+    let lo: u64 = 0
+    let hi: u64 = 0
+    trim_bounds(trimmed_slice, mut lo, mut hi)
+    let out = std.bytes.Bytes.with_capacity(hi - lo)
+    out.push_bytes(trimmed_slice[lo..hi])
+    out.into_vec()
+}
+
+/// Extracts the normalized key name from an active or commented example line.
+pub fn line_key(text: [u8], comment: bool) -> Option<str> {
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let flag: u32 = if comment { 1 } else { 0 }
+    if line_key_bounds(text, flag, mut lo, mut hi) == 0 {
+        return .None
+    }
+    .Some(norm_file_key_str(text[lo..hi]))
+}
+
+/// Extracts the lowercased `[section]` name from a trimmed line.
+pub fn line_section(text: [u8]) -> Option<str> {
+    let lo: u64 = 0
+    let hi: u64 = 0
+    if line_section_bounds(text, mut lo, mut hi) == 0 {
+        return .None
+    }
+    let b = std.bytes.Bytes.with_capacity(hi - lo)
+    for i in lo..hi {
+        b.push_byte(to_ascii_lower(text[i]))
+    }
+    .Some(b.into_str_lossy())
+}
+
+priv fn mark_dropped(original: [u8], spans: [(u64, u64)], key: str, mut drop: Vec<bool>) {
+    for i in 0..spans.len() {
+        let (s, e) = spans[i]
+        let text = line_text(original[s..e], i == 0)
+        if line_key(text, false) is .Some(k) {
+            if k == key {
+                drop[i] = true
+            }
+        }
+    }
+}
+
+priv fn last_active(original: [u8], spans: [(u64, u64)], key: str) -> Option<u64> {
+    let last: Option<u64> = .None
+    for i in 0..spans.len() {
+        let (s, e) = spans[i]
+        let text = line_text(original[s..e], i == 0)
+        if line_key(text, false) is .Some(k) {
+            if k == key {
+                last = .Some(i)
+            }
+        }
+    }
+    last
+}
+
+priv fn insert_after(original: [u8], spans: [(u64, u64)], key: str) -> i64 {
+    let want = section_heading(key)
+    let in_section = false
+    let example: Option<u64> = .None
+    let tail: Option<u64> = .None
+    if want is .Some(w) {
+        for i in 0..spans.len() {
+            let (s, e) = spans[i]
+            let text = line_text(original[s..e], i == 0)
+            if line_section(text) is .Some(sec) {
+                in_section = sec == w
+                if in_section {
+                    tail = .Some(i)
+                }
+                continue
+            }
+            if !in_section {
+                continue
+            }
+            if !text.is_empty() {
+                tail = .Some(i)
+            }
+            if line_key(text, true) is .Some(k) {
+                if k == key {
+                    example = .Some(i)
+                }
+            }
+        }
+    }
+    if example is .Some(idx) {
+        idx.to_i64()
+    } else if tail is .Some(idx) {
+        idx.to_i64()
+    } else {
+        -1
+    }
+}
+
+priv fn ends_with_newline(out: std.bytes.Bytes) -> bool {
+    out.len() > 0 && out.byte(out.len() - 1) == '\n'
+}
+
+priv fn put_entry(mut out: std.bytes.Bytes, key: str, value: str, eol: [u8]) {
+    for i in 0..key.len() {
+        out.push_byte(to_ascii_lower(key.byte(i)))
+    }
+    out.push_str(" = ")
+    out.push_str(value)
+    out.push_bytes(eol)
+}
+
+priv fn rewrite_line(mut out: std.bytes.Bytes, line: [u8], first: bool, value: str, eol: [u8]) {
+    let start: u64 = 0
+    if first && has_utf8_bom(line) {
+        out.push_bytes(line[0..3])
+        start = 3
+    }
+    let text = line[start..line.len()]
+    let eq = text.find_byte(0, text.len(), '=')
+    if eq >= text.len() {
+        out.push_bytes(line)
+        return
+    }
+    let kn = eq
+    while kn > 0 && is_hspace(text[kn - 1]) {
+        kn -= 1
+    }
+    out.push_bytes(text[0..kn])
+    out.push_str(" = ")
+    out.push_str(value)
+    if text.len() > 0 && text[text.len() - 1] == '\n' {
+        out.push_bytes(eol)
+    }
+}
+
+priv fn insert_at(mut out: std.bytes.Bytes, slots: [IniSlot], after: [i64], line: i64, eol: [u8]) {
+    for e in 0..slots.len() {
+        if after[e] != line {
+            continue
+        }
+        if !out.is_empty() && !ends_with_newline(out) {
+            out.push_bytes(eol)
+        }
+        if slots[e].value is .Some(v) {
+            put_entry(mut out, slots[e].key, v, eol)
+        }
+    }
+}
+
+priv fn append_new_sections(mut out: std.bytes.Bytes, slots: [IniSlot], mut after: Vec<i64>, eol: [u8]) {
+    let n = slots.len()
+    for e in 0..n {
+        if after[e] != -1 {
+            continue
+        }
+        let want = section_heading(slots[e].key)
+        if !out.is_empty() && !ends_with_newline(out) {
+            out.push_bytes(eol)
+        }
+        if want is .Some(w) {
+            if !out.is_empty() {
+                out.push_bytes(eol)
+            }
+            out.push_byte('[')
+            out.push_str(w)
+            out.push_byte(']')
+            out.push_bytes(eol)
+        }
+        if slots[e].value is .Some(v) {
+            put_entry(mut out, slots[e].key, v, eol)
+        }
+        if want is .Some(w) {
+            for f in (e + 1)..n {
+                if after[f] == -1 {
+                    if section_heading(slots[f].key) is .Some(w2) {
+                        if w2 == w {
+                            if slots[f].value is .Some(v2) {
+                                put_entry(mut out, slots[f].key, v2, eol)
+                            }
+                            after[f] = -3
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders `original` with dirty/removed `slots` applied, preserving comments, order, and EOL style.
+pub fn render_ini(original: [u8], slots: [IniSlot]) -> Vec<u8> {
+    let spans = split_line_spans(original)
+    let eol: [u8; 2] = ['\r', '\n']
+    let lf: [u8; 1] = ['\n']
+    let use_crlf = has_crlf(original) != 0
+
+    let line_count = spans.len()
+    let slot_count = slots.len()
+    let replace: Vec<Option<u64>> = Vec.with_capacity(line_count)
+    let drop: Vec<bool> = Vec.with_capacity(line_count)
+    for _ in 0..line_count {
+        replace.push(.None)
+        drop.push(false)
+    }
+    let after: Vec<i64> = Vec.with_capacity(slot_count)
+    for _ in 0..slot_count {
+        after.push(-2)
+    }
+
+    for idx in 0..slot_count {
+        if slots[idx].removed {
+            mark_dropped(original, spans, slots[idx].key, mut drop)
+        }
+        if !slots[idx].dirty {
+            continue
+        }
+        if last_active(original, spans, slots[idx].key) is .Some(last) {
+            replace[last] = .Some(idx)
+            continue
+        }
+        after[idx] = insert_after(original, spans, slots[idx].key)
+    }
+
+    let out = std.bytes.Bytes.new()
+    for i in 0..line_count {
+        let (s, e) = spans[i]
+        let line = original[s..e]
+        if drop[i] {
+            // drop active line
+        } else if replace[i] is .Some(slot_idx) {
+            if slots[slot_idx].value is .Some(v) {
+                if use_crlf {
+                    rewrite_line(mut out, line, i == 0, v, eol)
+                } else {
+                    rewrite_line(mut out, line, i == 0, v, lf)
+                }
+            }
+        } else {
+            out.push_bytes(line)
+        }
+        if use_crlf {
+            insert_at(mut out, slots, after, i.to_i64(), eol)
+        } else {
+            insert_at(mut out, slots, after, i.to_i64(), lf)
+        }
+    }
+    if use_crlf {
+        append_new_sections(mut out, slots, mut after, eol)
+    } else {
+        append_new_sections(mut out, slots, mut after, lf)
+    }
+    out.into_vec()
 }

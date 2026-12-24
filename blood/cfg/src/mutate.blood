@@ -1,0 +1,100 @@
+namespace cfg
+
+// `cfg_set`, `cfg_reset`, and `cfg_load` (`cfg/src/mutate.rs`).
+// `set` bumps the generation on every accepted call, including one that stores
+// the same text again. `reset` bumps it only when a stored value was dropped.
+// Keys the environment sets are left in place. A missing load clears the table.
+
+/// Loads INI entries from raw bytes, replacing all existing slots.
+pub fn Settings.load_bytes(mut s: Settings, bytes: [u8]) {
+    s.slots.clear()
+    let end = bytes.find_byte(0, bytes.len(), 0)
+    let pairs = parse_ini(bytes[0..end])
+    for pair in pairs {
+        s.slots.push(Slot {
+            key: pair.0.clone(),
+            value: .Some(pair.1.clone()),
+            dirty: false,
+            removed: false
+        })
+    }
+}
+
+/// Loads INI entries from `path`, clearing the table first. Returns `false` if unreadable/missing.
+pub fn Settings.load(mut s: Settings, path: str) -> bool needs { std.sys.Fs } {
+    let read = read_loaded(path)
+    s.slots.clear()
+    let .Some(bytes) = read else { return false }
+    s.load_bytes(bytes)
+    true
+}
+
+/// Sets a `TOTK_*` key in memory and bumps the generation counter.
+pub fn Settings.set(mut s: Settings, name: str, value: str) {
+    let .Some(suffix) = strip_prefix_str(name, "TOTK_") else { return }
+    let key = ascii_to_upper(take_chars(suffix, 63))
+    let found = for slot in mut s.slots {
+        if slot.key == key {
+            let same = match slot.value {
+                .Some(cur) => cur == value
+                .None => false
+            }
+            if !same {
+                slot.value = .Some(value.clone())
+                slot.dirty = true
+            }
+            slot.removed = false
+            break true
+        }
+    } else {
+        false
+    }
+    if !found && s.slots.len() < MAX_ENTRIES {
+        s.slots.push(Slot {
+            key: move key,
+            value: .Some(value.clone()),
+            dirty: true,
+            removed: false
+        })
+    }
+    s.bump()
+}
+
+/// Resets keys in memory (skipping env-overridden keys). Returns the count of dropped values.
+pub fn Settings.reset(mut s: Settings, keys: [str]) -> u64 needs { std.sys.Env } {
+    let done: u64 = 0
+    for k in 0..keys.len() {
+        let name = norm_key(keys[k])
+        if s.env_of(prefixed(name)).is_some() {
+            continue
+        }
+        let found = for slot in mut s.slots {
+            if slot.key == name {
+                let had_val = slot.value.is_some()
+                slot.value = .None
+                if had_val {
+                    slot.dirty = false
+                    slot.removed = true
+                    done += 1
+                } else {
+                    slot.removed = true
+                }
+                break true
+            }
+        } else {
+            false
+        }
+        if !found && s.slots.len() < MAX_ENTRIES {
+            s.slots.push(Slot {
+                key: move name,
+                value: .None,
+                dirty: false,
+                removed: true
+            })
+        }
+    }
+    if done > 0 {
+        s.bump()
+    }
+    done
+}

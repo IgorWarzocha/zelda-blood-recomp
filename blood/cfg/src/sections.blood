@@ -1,0 +1,98 @@
+namespace cfg
+
+// `totk.ini` section a changed key is written under when the file lacks it.
+
+@derive(Copy, Eq)
+pub enum Section {
+    FrameRate
+    Display
+    Language
+    Audio
+    Input
+    Performance
+    Diagnostics
+}
+
+/// Heading as it appears in `totk.ini`, including spaces.
+pub fn Section.heading(s: Section) -> str {
+    match s {
+        .FrameRate => "frame rate"
+        .Display => "display"
+        .Language => "language"
+        .Audio => "audio"
+        .Input => "input"
+        .Performance => "performance"
+        .Diagnostics => "diagnostics"
+    }
+}
+
+pub fn section_of(key: str) -> Option<Section> {
+    if key == "FPS_LIMIT" || key == "FPS60" {
+        return .Some(.FrameRate)
+    }
+    if key == "FULLSCREEN"
+        || key == "WINDOW_SIZE"
+        || key == "PERF_OVERLAY"
+        || key == "VK_PRESENT"
+        || key == "OUTPUT_RES"
+        || key == "RENDER_SCALE"
+        || key == "UPSCALER"
+        || key == "SHARPNESS"
+        || key == "ASPECT"
+        || key == "FOV"
+        || key == "FSR411_PRESET"
+        || key == "DEVICE_PROFILE"
+        || key == "ASSUME_FOCUS"
+    {
+        return .Some(.Display)
+    }
+    if key == "LANG" || key == "OPERATION_MODE" {
+        return .Some(.Language)
+    }
+    if key == "VOLUME" {
+        return .Some(.Audio)
+    }
+    if key == "MOTION"
+        || key == "RUMBLE_STRENGTH"
+        || key == "RUMBLE_CURVE"
+        || key == "RUMBLE_HD"
+        || key == "RUMBLE_TRIGGERS"
+        || key == "PAD_DEVICE"
+        || key == "PAD_LAYOUT"
+        || key == "STICK_DEADZONE"
+        || key == "MOUSE_SENS"
+        || key == "INPUT_RECORD"
+        || key == "BIND_A"
+        || key == "BIND_B"
+        || key == "BIND_X"
+        || key == "BIND_Y"
+        || key == "BIND_LCLICK"
+        || key == "BIND_RCLICK"
+        || key == "BIND_L"
+        || key == "BIND_R"
+        || key == "BIND_ZL"
+        || key == "BIND_ZR"
+        || key == "BIND_PLUS"
+        || key == "BIND_MINUS"
+        || key == "BIND_LEFT"
+        || key == "BIND_UP"
+        || key == "BIND_RIGHT"
+        || key == "BIND_DOWN"
+        || key == "BIND_LSTICK_LEFT"
+        || key == "BIND_LSTICK_UP"
+        || key == "BIND_LSTICK_RIGHT"
+        || key == "BIND_LSTICK_DOWN"
+        || key == "BIND_RSTICK_LEFT"
+        || key == "BIND_RSTICK_UP"
+        || key == "BIND_RSTICK_RIGHT"
+        || key == "BIND_RSTICK_DOWN"
+    {
+        return .Some(.Input)
+    }
+    .None
+}
+
+pub fn section_heading(key: str) -> Option<str> {
+    let .Some(sec) = section_of(key) else { return .None }
+    .Some(sec.heading())
+}

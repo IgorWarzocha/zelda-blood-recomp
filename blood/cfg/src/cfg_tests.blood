@@ -1,60 +1,312 @@
 namespace cfg
 
 test "parse_i32_full and scan_f64_prefix" {
-    let v: i32 = 0i32
+    let v: i32 = 0
     let s1 = [0x20u8, 0x2du8, 0x34u8, 0x32u8] // " -42"
-    assert(parse_i32_full(s1, mut v) == 1i64 && v == -42i32)
+    assert(parse_i32_full(s1, mut v) == 1 && v == -42)
 
     let bad = [0x31u8, 0x32u8, 0x78u8] // "12x"
-    assert(parse_i32_full(bad, mut v) == 0i64)
+    assert(parse_i32_full(bad, mut v) == 0)
 
-    let st: u64 = 0u64
-    let en: u64 = 0u64
+    let st: u64 = 0
+    let en: u64 = 0
     let f1 = [0x20u8, 0x31u8, 0x32u8, 0x2eu8, 0x35u8, 0x78u8] // " 12.5x"
-    assert(scan_f64_prefix(f1, mut st, mut en) == FLOAT_FINITE && st == 1u64 && en == 5u64)
+    assert(scan_f64_prefix(f1, mut st, mut en) == FLOAT_FINITE && st == 1 && en == 5)
 
     let inf = [0x2du8, 0x49u8, 0x4eu8, 0x46u8] // "-INF"
-    assert(scan_f64_prefix(inf, mut st, mut en) == FLOAT_NEG_INF && en == 4u64)
+    assert(scan_f64_prefix(inf, mut st, mut en) == FLOAT_NEG_INF && en == 4)
+
+    assert(skip_space(" \t\r\nhello") == "hello")
+    assert(parse_i32_str(" +123") == .Some(123))
+    assert(parse_i32_str("123abc") == .None)
+    assert(parse_f64_full("0.6") == .Some(0.6))
+    assert(parse_f64_full("NaN") == .None)
+    assert(parse_f64_full("1.5x") == .None)
+    assert(strtod_prefix("75% ") == 75.0)
+    assert(strtod_prefix("nope") == 0.0)
 }
 
 test "ini row parsing, key normalization, section bounds, and crlf" {
-    let line = [0x66u8, 0x6fu8, 0x76u8, 0x20u8, 0x3du8, 0x20u8, 0x22u8, 0x39u8, 0x30u8, 0x22u8] // fov = "90"
-    let row = IniRow { key_lo: 0u32, key_hi: 0u32, val_lo: 0u32, val_hi: 0u32 }
-    assert(parse_ini_row(line, mut row) == 1i64)
-    assert(row.key_lo == 0u32 && row.key_hi == 3u32)
-    assert(row.val_lo == 7u32 && row.val_hi == 9u32)
+    let line = b"fov = \"90\""
+    let row = IniRow { key_lo: 0, key_hi: 0, val_lo: 0, val_hi: 0 }
+    assert(parse_ini_row(line, mut row) == 1)
+    assert(row.key_lo == 0 && row.key_hi == 3)
+    assert(row.val_lo == 7 && row.val_hi == 9)
 
-    let raw_key = [0x74u8, 0x6fu8, 0x74u8, 0x6bu8, 0x5fu8, 0x66u8, 0x6fu8, 0x76u8] // "totk_fov"
+    let raw_key = b"totk_fov"
     let dst = [0u8; 8]
     let len = norm_file_key(raw_key, mut dst)
-    assert(len == 3u64 && dst[0u64] == 0x46u8 && dst[1u64] == 0x4fu8 && dst[2u64] == 0x56u8)
+    assert(len == 3 && dst[0] == 'F' && dst[1] == 'O' && dst[2] == 'V')
 
-    let sec = [0x5bu8, 0x20u8, 0x64u8, 0x69u8, 0x73u8, 0x70u8, 0x20u8, 0x5du8] // "[ disp ]"
-    let lo: u64 = 0u64
-    let hi: u64 = 0u64
-    assert(line_section_bounds(sec, mut lo, mut hi) == 1i64 && lo == 2u64 && hi == 6u64)
+    let sec = b"[ disp ]"
+    let lo: u64 = 0
+    let hi: u64 = 0
+    assert(line_section_bounds(sec, mut lo, mut hi) == 1 && lo == 2 && hi == 6)
 
-    let crlf = [0x61u8, 0x0du8, 0x0au8]
-    assert(has_crlf(crlf) == 1u32)
+    assert(has_crlf(b"a\r\n") == 1)
+    assert(has_crlf(b"a\n") == 0)
+}
+
+test "ini parse and preserving roundtrip render" {
+    // BOM + comments + repeated key + quoted value + commented example
+    let doc = "\u{feff}# header\n[display]\n# fov = 100\nfullscreen = 0\nfullscreen = \"1\"\n\n[audio]\nvolume = 80\n"
+    let parsed = parse_ini(doc)
+    assert(parsed.len() == 2)
+    assert(parsed[0].0 == "FULLSCREEN" && parsed[0].1 == "1")
+    assert(parsed[1].0 == "VOLUME" && parsed[1].1 == "80")
+
+    // Update FULLSCREEN (replaces last active line), insert FOV after commented example,
+    // insert SHARPNESS at end of [display], drop VOLUME, append new [frame rate] section.
+    let slots = [
+        IniSlot { key: "FULLSCREEN", value: .Some("0"), dirty: true, removed: false },
+        IniSlot { key: "FOV", value: .Some("110"), dirty: true, removed: false },
+        IniSlot { key: "SHARPNESS", value: .Some("90"), dirty: true, removed: false },
+        IniSlot { key: "VOLUME", value: .None, dirty: false, removed: true },
+        IniSlot { key: "FPS_LIMIT", value: .Some("60"), dirty: true, removed: false },
+        IniSlot { key: "FPS60", value: .Some("1"), dirty: true, removed: false }
+    ]
+    let rendered = render_ini(doc, slots)
+    let text = std.text.from_utf8_lossy(rendered)
+    assert(text.contains("# header"))
+    assert(text.contains("# fov = 100\nfov = 110\n"))
+    assert(text.contains("fullscreen = 0\nfullscreen = 0\nsharpness = 90\n"))
+    assert(!text.contains("volume = 80"))
+    assert(text.contains("[frame rate]\nfps_limit = 60\nfps60 = 1\n"))
+
+    // Re-parse the rendered output to verify roundtrip values.
+    let roundtrip = parse_ini(rendered)
+    let got_fov = ""
+    let got_fps = ""
+    let has_vol = false
+    for p in roundtrip {
+        if p.0 == "FOV" { got_fov = p.1.clone() }
+        if p.0 == "FPS_LIMIT" { got_fps = p.1.clone() }
+        if p.0 == "VOLUME" { has_vol = true }
+    }
+    assert(got_fov == "110" && got_fps == "60" && !has_vol)
+
+    // CRLF preservation
+    let crlf_doc = "[display]\r\nfov = 100\r\n"
+    let crlf_slots = [IniSlot { key: "FOV", value: .Some("120"), dirty: true, removed: false }]
+    let crlf_out = render_ini(crlf_doc, crlf_slots)
+    assert(has_crlf(crlf_out) == 1)
+    assert(std.text.from_utf8_lossy(crlf_out) == "[display]\r\nfov = 120\r\n")
 }
 
 test "resolution accepted, is_16x9, decide_totk, decide_oot, publish_math" {
-    let w: u32 = 0u32
-    let h: u32 = 0u32
-    let r = [0x31u8, 0x39u8, 0x32u8, 0x31u8, 0x78u8, 0x31u8, 0x30u8, 0x38u8, 0x31u8] // "1921x1081"
-    assert(parse_accepted_res(r, mut w, mut h) == 1i32 && w == 1920u32 && h == 1080u32)
-    assert(is_16x9(1366u32, 768u32) == 1u32)
-    assert(is_16x9(3440u32, 1440u32) == 0u32)
+    let w: u32 = 0
+    let h: u32 = 0
+    assert(parse_accepted_res(b"1921x1081", mut w, mut h) == 1 && w == 1920 && h == 1080)
+    assert(parse_accepted_res(b"640x480", mut w, mut h) == 0)
+    assert(is_16x9(1366, 768) == 1)
+    assert(is_16x9(3440, 1440) == 0)
 
-    let dec = ResDecision { ow: 0u32, oh: 0u32, sw: 0u32, sh: 0u32, scene_set: 0u32, oot: 0u32 }
-    decide_totk(3840u32, 2160u32, 200.0, 1u32, mut dec)
-    assert(dec.sw == 4096u32 && dec.sh == 2304u32 && dec.scene_set == 1u32)
+    let dec = ResDecision { ow: 0, oh: 0, sw: 0, sh: 0, scene_set: 0, oot: 0 }
+    decide_totk(3840, 2160, 200.0, 1, mut dec)
+    assert(dec.sw == 4096 && dec.sh == 2304 && dec.scene_set == 1)
 
-    let game = [0x67u8, 0x61u8, 0x6du8, 0x65u8]
-    assert(decide_oot(game, FSR_NATIVE, mut dec) == -2i32)
-    assert(decide_oot(game, FSR_OFF, mut dec) == 0i32 && dec.ow == 0u32)
+    assert(decide_oot(b"game", FSR_NATIVE, mut dec) == -2)
+    assert(decide_oot(b"game", FSR_OFF, mut dec) == 0 && dec.ow == 0)
+    assert(decide_oot(b"1920x1080", FSR_QUALITY, mut dec) == 0 && dec.sw == 1280 && dec.sh == 720)
+    assert(decide_oot(b"2560x1440", FSR_OFF, mut dec) == -1)
 
-    let pub_out = PublishOut { scene_w: 0.0f32, scene_h: 0.0f32, aspect: 0.0f32, output_on: 0u32, scene_on: 0u32, aspect_on: 0u32 }
-    publish_math(3440u32, 1440u32, 3440u32, 1440u32, 1u32, 143i32, mut pub_out)
-    assert(pub_out.output_on == 1u32 && pub_out.scene_on == 1u32 && pub_out.aspect_on == 1u32)
+    let pub_out = PublishOut { scene_w: 0.0f32, scene_h: 0.0f32, aspect: 0.0f32, output_on: 0, scene_on: 0, aspect_on: 0 }
+    publish_math(3440, 1440, 3440, 1440, 1, 143, mut pub_out)
+    assert(pub_out.output_on == 1 && pub_out.scene_on == 1 && pub_out.aspect_on == 1)
+}
+
+test "fsr presets and high-level resolution for totk and oot" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // Preset scene dimensions & parsing
+        assert(FsrPreset.Off.enabled() == false)
+        assert(FsrPreset.Native.enabled() == true)
+        assert(FsrPreset.Quality.scene() == Extent { width: 1280, height: 720 })
+        assert(FsrPreset.Balanced.scene() == Extent { width: 1130, height: 636 })
+        assert(FsrPreset.Performance.scene() == Extent { width: 960, height: 540 })
+
+        // Invalid FSR preset fails with Error.FsrPreset
+        let s_bad = Settings.new()
+        s_bad.set("TOTK_FSR411_PRESET", "ultra")
+        let bad_res = try FsrPreset.from_settings(s_bad)
+        assert(bad_res == .Err(.FsrPreset))
+
+        // TotK ultrawide + v143 + fov_live
+        let s = Settings.new()
+        s.set("TOTK_OUTPUT_RES", "3440x1440")
+        s.set("TOTK_RENDER_SCALE", "100")
+        let sets = [
+            PatchSet { name: "output", env: "TOTK_PATCH_OUT", default_on: false },
+            PatchSet { name: "scene", env: "TOTK_PATCH_SCENE", default_on: false },
+            PatchSet { name: "aspect", env: "TOTK_PATCH_ASPECT", default_on: false },
+            PatchSet { name: "fov", env: "TOTK_PATCH_FOV", default_on: false }
+        ]
+        let empty_img: [ImageWord; 0] = []
+        let patches = PatchTable.with_sets(mut s, sets, .Some(0x7000100000), empty_img, { _ => .None })?
+        assert(!Resolution.oot_supported(patches))
+        assert(Resolution.wants_wide_overlay(Extent { width: 3440, height: 1440 }, patches))
+
+        let res = Resolution.with_game_version(s, mut patches, 143)?
+        assert(res.wanted() == Extent { width: 3440, height: 1440 })
+        let sz = res.sizes()
+        assert(sz.output == Extent { width: 3440, height: 1440 })
+        assert(sz.scene == Extent { width: 3440, height: 1440 })
+        assert(res.page_aspect().is_some())
+        assert(res.page_fov().is_none())
+        let out_id = patches.id("output") ?? PatchId.from_index(99)
+        let asp_id = patches.id("aspect") ?? PatchId.from_index(99)
+        assert(patches.enabled(out_id) && patches.enabled(asp_id))
+
+        // Live FOV clamping (180 -> 140)
+        s.set("TOTK_FOV", "180")
+        res.fov_live(s, mut patches)?
+        let fov_id = patches.id("fov") ?? PatchId.from_index(99)
+        assert(patches.enabled(fov_id))
+        assert(res.page_fov() == .Some(1.4f32))
+
+        // OoT mode with FSR balanced + SceneParams bytes
+        let s_oot = Settings.new()
+        s_oot.set("TOTK_OUTPUT_RES", "1920x1080")
+        s_oot.set("TOTK_FSR411_PRESET", "balanced")
+        let oot_sets = [PatchSet { name: "oot_native1080", env: "TOTK_OOT", default_on: false }]
+        let oot_patches = PatchTable.with_sets(mut s_oot, oot_sets, .Some(0x7000200000), empty_img, { _ => .None })?
+        assert(s_oot.is_oot() && Resolution.oot_supported(oot_patches))
+        let oot_res = Resolution.init(s_oot, mut oot_patches)?
+        let sp = oot_res.typed_scene_params()?
+        assert(sp is .Some(_))
+        if sp is .Some(params) {
+            assert(params.page == 0x7000200000 && params.offset == 16 && params.width == 1130 && params.height == 636)
+            let raw = params.bytes()
+            let w_le = raw[0].to_u32() | (raw[1].to_u32() << 8)
+            let h_le = raw[4].to_u32() | (raw[5].to_u32() << 8)
+            assert(w_le == 1130 && h_le == 636)
+        }
+    }
+}
+
+test "device profile detection, deck defaults, and patches errors" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        assert(resolve_device_profile(.Some("deck"), false) == .Deck)
+        assert(resolve_device_profile(.Some("desktop"), true) == .Desktop)
+        assert(resolve_device_profile(.Some("auto"), true) == .Deck)
+        assert(resolve_device_profile(.None, false) == .Desktop)
+
+        // Steam Deck DMI detection via MemFs
+        std.sys.Fs.make_dir_all("/sys/class/dmi/id")?
+        std.sys.Fs.write("/sys/class/dmi/id/board_vendor", std.bytes.of_str("Valve\n"))?
+        std.sys.Fs.write("/sys/class/dmi/id/product_name", std.bytes.of_str("Galileo\n"))?
+        assert(valve_board())
+
+        let s = Settings.new()
+        assert(s.device_profile() == .Deck)
+        assert(s.value("TOTK_FPS_LIMIT")? == "40")
+        assert(s.value("TOTK_OUTPUT_RES")? == "1280x800")
+
+        // OoT Deck keeps OUTPUT_RES = "game"
+        s.note_oot()
+        assert(s.value("TOTK_OUTPUT_RES")? == "game")
+
+        // PatchTable image conflict & missing patch page errors
+        let s2 = Settings.new()
+        let sets = [PatchSet { name: "fps60", env: "TOTK_FPS60", default_on: true }]
+        let words = [ImageWord { address: 0x1000, original: 0xdeadbeefu32, replacement: 0x14000001u32 }]
+        let conflict = try PatchTable.with_sets(mut s2, sets, .Some(0x2000), words, { _ => .Some(0x11111111u32) })
+        assert(conflict.err() == .Some(.ImageConflict { address: 0x1000 }))
+        assert(std.text.show(Error.ImageConflict { address: 0x1000 }) == "loaded image conflicts at 0x1000")
+
+        let no_page = try PatchTable.with_sets(mut s2, sets, .None, words, { _ => .Some(0xdeadbeefu32) })
+        assert(no_page.err() == .Some(.NoPatchPage))
+
+        let ok_tbl = PatchTable.with_sets(mut s2, sets, .Some(0x2000), words, { _ => .Some(0xdeadbeefu32) })?
+        let id = ok_tbl.id("fps60") ?? PatchId.from_index(99)
+        assert(ok_tbl.enabled(id))
+        ok_tbl.disable(id)
+        assert(!ok_tbl.enabled(id))
+    }
+}
+
+test "menu, lookup, env precedence, mutation, and MemFs save/load" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        assert(menu_len() == 28)
+        let first = menu_at(0)
+        assert(first is .Some(_))
+        if first is .Some(m) {
+            assert(m.key == "FULLSCREEN" && m.default_value == "0" && m.apply == .Live)
+        }
+        assert(menu_by_key("INPUT_RECORD").is_some())
+        assert(section_of("FPS_LIMIT") == .Some(.FrameRate))
+        assert(section_heading("BIND_A") == .Some("input"))
+
+        // Missing file at_path succeeds with empty table
+        let s = Settings.at_path("/cfg/totk.ini")?
+        assert(s.version() == 0)
+        assert(s.int("TOTK_FOV")? == 100)
+        assert(s.double("TOTK_RUMBLE_CURVE")? == 0.6)
+        assert(s.boolean("TOTK_FPS60")? == true)
+
+        // Unknown menu row fails NoMenuRow
+        let no_row = try s.value("TOTK_DOES_NOT_EXIST")
+        assert(no_row == .Err(.NoMenuRow))
+
+        // Invalid numeric value falls back to default prefix
+        s.set("TOTK_FOV", "garbage")
+        assert(s.int("TOTK_FOV")? == 100)
+        s.set("TOTK_FOV", "115")
+        assert(s.int("TOTK_FOV")? == 115)
+        assert(s.version() == 2)
+
+        // Non-TOTK_ key is ignored without bumping version
+        s.set("PLAIN_KEY", "1")
+        assert(s.version() == 2)
+
+        // Env wins over file and blocks reset
+        std.sys.Env.Test.set("TOTK_VOLUME", "42")
+        s.set("TOTK_VOLUME", "70")
+        assert(s.from_env("TOTK_VOLUME"))
+        assert(s.int("TOTK_VOLUME")? == 42)
+        assert(s.reset(["TOTK_VOLUME"]) == 0)
+        std.sys.Env.Test.unset("TOTK_VOLUME")
+        assert(s.int("TOTK_VOLUME")? == 70)
+
+        // Save to MemFs and reload via Settings.at_path
+        std.sys.Fs.make_dir_all("/cfg")?
+        s.save()?
+        assert(s.last_save_ok())
+
+        let reloaded = Settings.at_path("/cfg/totk.ini")?
+        assert(reloaded.int("TOTK_FOV")? == 115)
+        assert(reloaded.int("TOTK_VOLUME")? == 70)
+
+        // Reset FOV and save; reloaded falls back to default 100
+        assert(reloaded.reset(["TOTK_FOV"]) == 1)
+        reloaded.save()?
+        let after_reset = Settings.at_path("/cfg/totk.ini")?
+        assert(after_reset.int("TOTK_FOV")? == 100)
+        assert(after_reset.int("TOTK_VOLUME")? == 70)
+
+        // each_active visits file entries and env overrides
+        std.sys.Env.Test.set("TOTK_UPSCALER", "bilinear")
+        let active = after_reset.active_settings()
+        let saw_file_vol = false
+        let saw_env_upscaler = false
+        for item in active {
+            if item.key == "VOLUME" && item.value == "70" && !item.from_env {
+                saw_file_vol = true
+            }
+            if item.key == "UPSCALER" && item.value == "bilinear" && item.from_env {
+                saw_env_upscaler = true
+            }
+        }
+        assert(saw_file_vol && saw_env_upscaler)
+
+        // Save without ini_path fails SaveFailed and marks last_save_ok = false
+        let detached = Settings.new()
+        detached.set("TOTK_FOV", "95")
+        let save_err = try detached.save()
+        assert(save_err.err() == .Some(.SaveFailed))
+        assert(!detached.last_save_ok())
+
+        // Directory at path fails LoadFailed
+        let dir_err = try Settings.at_path("/cfg")
+        assert(dir_err.err() == .Some(.LoadFailed))
+    }
 }

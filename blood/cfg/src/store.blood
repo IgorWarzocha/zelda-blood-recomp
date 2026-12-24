@@ -1,0 +1,62 @@
+namespace cfg
+
+// `cfg_save` and `cfg_save_to` (`cfg/src/store.rs`).
+// Nothing dirty is success and does not touch the file. A failed write leaves
+// the dirty and removed flags set and records `last_save_ok` as false.
+
+/// Saves dirty/removed settings to the configured `ini_path`.
+pub fn Settings.save(mut s: Settings) needs { std.sys.Fs } fails { Error } {
+    let path = match s.ini_path {
+        .Some(p) => p.clone()
+        .None => {
+            s.save_ok_flag = false
+            fail .SaveFailed
+        }
+    }
+    s.save_to(path)?
+}
+
+/// Saves dirty/removed settings to `path`, preserving existing comments and formatting.
+pub fn Settings.save_to(mut s: Settings, path: str) needs { std.sys.Fs } fails { Error } {
+    let any_changed = for slot in s.slots {
+        if slot.dirty || slot.removed {
+            break true
+        }
+    } else {
+        false
+    }
+    if !any_changed {
+        s.save_ok_flag = true
+        return
+    }
+    let original: Vec<u8> = match read_for_save(path) {
+        .Unreadable => {
+            s.save_ok_flag = false
+            fail .SaveFailed
+        }
+        .Bytes(bytes) => bytes
+    }
+    let view: Vec<IniSlot> = Vec.with_capacity(s.slots.len())
+    for slot in s.slots {
+        let val_opt: Option<str> = match slot.value {
+            .Some(v) => .Some(v.clone())
+            .None => .None
+        }
+        view.push(IniSlot {
+            key: slot.key.clone(),
+            value: move val_opt,
+            dirty: slot.dirty,
+            removed: slot.removed
+        })
+    }
+    let rendered = render_ini(original, view)
+    if !write_atomic(path, rendered) {
+        s.save_ok_flag = false
+        fail .SaveFailed
+    }
+    for slot in mut s.slots {
+        slot.dirty = false
+        slot.removed = false
+    }
+    s.save_ok_flag = true
+}

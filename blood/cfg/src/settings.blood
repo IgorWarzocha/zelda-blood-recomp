@@ -1,0 +1,153 @@
+namespace cfg
+
+// `TOTK_*` environment variables and `totk.ini` (`cfg/src/settings.rs`).
+// The environment wins over the file. The device profile sits below both and
+// above the menu default. An empty value counts as unset.
+
+pub const ENV_PREFIX: str = "TOTK_"
+
+/// Deck defaults, below the environment and `totk.ini` and above the menu table.
+/// Resetting a key on Deck returns to this row. OoT does not take the Deck
+/// `OUTPUT_RES`; `game` stays unless the player set it.
+pub fn deck_defaults() -> Vec<(str, str)> {
+    [
+        ("FULLSCREEN", "1"),
+        ("WINDOW_SIZE", "1280x800"),
+        ("OUTPUT_RES", "1280x800"),
+        ("RENDER_SCALE", "game"),
+        ("VK_PRESENT", "fifo"),
+        ("FPS_LIMIT", "40")
+    ]
+}
+
+/// In-memory row. The key is upper case and has no prefix.
+@derive(Eq)
+pub enum SettingEntry {
+    Clean { key: str, value: str }
+    Dirty { key: str, value: str }
+    Removed { key: str }
+}
+
+/// One setting for a bug report (`cfg_each_active`).
+@derive(Eq)
+pub struct ActiveSetting {
+    pub key: str
+    pub value: str
+    pub from_env: bool
+}
+
+/// Internal slot row in `Settings`.
+pub struct Slot {
+    pub key: str
+    pub value: Option<str>
+    pub dirty: bool
+    pub removed: bool
+}
+
+/// Loaded settings. Owns the entry table, cached profile, version counter, and last save status.
+pub struct Settings {
+    pub slots: Vec<Slot>
+    pub profile: Option<DeviceProfile>
+    pub ini_path: Option<str>
+    pub version_num: u32
+    pub save_ok_flag: bool
+    pub oot_flag: bool
+}
+
+/// Creates an empty `Settings` table with no backing file path.
+pub fn Settings.new() -> Settings {
+    Settings {
+        slots: [],
+        profile: .None,
+        ini_path: .None,
+        version_num: 0,
+        save_ok_flag: true,
+        oot_flag: false
+    }
+}
+
+/// Load one explicitly owned profile file. Unlike `init`, this never looks
+/// beside the executable or silently ignores an unreadable existing file.
+pub fn Settings.at_path(path: str) -> Settings needs { std.sys.Fs } fails { Error } {
+    let settings = Settings.new()
+    settings.ini_path = .Some(path.clone())
+    let st_res = try std.sys.Fs.stat(path)
+    match st_res {
+        .Err(err) => {
+            if err.kind == .NotFound {
+                return settings
+            }
+            fail .LoadFailed
+        }
+        .Ok(st) => {
+            if st.kind != .File {
+                fail .LoadFailed
+            }
+            if st.len == 0 {
+                return settings
+            }
+        }
+    }
+    if !settings.load(path) {
+        fail .LoadFailed
+    }
+    settings
+}
+
+/// Initializes `Settings`, loading `totk.ini` beside the executable if present.
+pub fn Settings.init() -> Settings needs { std.sys.Fs, std.sys.Process } {
+    let settings = Settings.new()
+    if ini_beside_exe() is .Some(path) {
+        settings.ini_path = .Some(path.clone())
+        let _ = settings.load(path)
+    }
+    settings
+}
+
+pub fn Settings.version(s: Settings) -> u32 {
+    s.version_num
+}
+
+pub fn Settings.bump(mut s: Settings) {
+    s.version_num = s.version_num + 1
+}
+
+/// Resolves and caches the device profile (`Desktop` or `Deck`). The first answer sticks.
+pub fn Settings.device_profile(mut s: Settings) -> DeviceProfile needs { std.sys.Env, std.sys.Fs } {
+    if s.profile is .Some(p) {
+        return p
+    }
+    let resolved = effective_device_profile(s)
+    s.profile = .Some(resolved)
+    resolved
+}
+
+pub fn Settings.last_save_ok(s: Settings) -> bool {
+    s.save_ok_flag
+}
+
+pub fn Settings.note_oot(mut s: Settings) {
+    s.oot_flag = true
+}
+
+pub fn Settings.is_oot(s: Settings) -> bool {
+    s.oot_flag
+}
+
+/// Returns a snapshot of all slots as `SettingEntry` values.
+pub fn Settings.entries(s: Settings) -> Vec<SettingEntry> {
+    let out: Vec<SettingEntry> = []
+    for i in 0..s.slots.len() {
+        let key = s.slots[i].key.clone()
+        if s.slots[i].removed {
+            out.push(.Removed { key: move key })
+        } else if s.slots[i].value is .Some(v) {
+            if s.slots[i].dirty {
+                out.push(.Dirty { key: move key, value: v.clone() })
+            } else {
+                out.push(.Clean { key: move key, value: v.clone() })
+            }
+        }
+    }
+    out
+}

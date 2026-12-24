@@ -1,8 +1,8 @@
 namespace rt_module
 
 // MOD0 dynamic parsing, DT_HASH/DT_GNU_HASH symbol counting, RELA/JMPREL/RELR
-// relocation application, `nnMain` identity verification, layout validation,
-// and AArch64 `ADRP + LDR` `ctor_flag` extraction.
+// relocation application, symbol resolution, `nnMain` identity verification,
+// layout validation, and AArch64 `ADRP + LDR` `ctor_flag` extraction.
 
 const R_AARCH64_ABS64: u32 = 257
 const R_AARCH64_GLOB_DAT: u32 = 1025
@@ -74,6 +74,46 @@ pub struct RelocErr {
     pub offset: u64
     pub symbol: u32
     pub _pad: u32
+}
+
+/// Owned raw-byte key for ELF symbol tables (supports arbitrary non-UTF-8 symbol bytes).
+pub struct SymKey {
+    pub bytes: Vec<u8>
+}
+
+pub fn SymKey.from_slice(xs: [u8]) -> SymKey {
+    let b = std.bytes.Bytes.with_capacity(xs.len())
+    b.push_bytes(xs)
+    SymKey { bytes: b.into_vec() }
+}
+
+impl std.Eq for SymKey {
+    fn eq(a: SymKey, b: SymKey) -> bool {
+        a.bytes.eq(b.bytes)
+    }
+}
+
+impl std.Hash for SymKey {
+    fn hash(v: SymKey) -> u64 {
+        std.hash.fnv1a(v.bytes)
+    }
+}
+
+pub struct Dynamic {
+    pub info: DynamicInfo
+    pub symbols: Vec<SymEntry>
+}
+
+pub struct Definitions {
+    pub first: Map<SymKey, u64>
+}
+
+pub fn Definitions.get(d: Definitions, name: [u8]) -> Option<u64> {
+    d.first.lookup(SymKey.from_slice(name))
+}
+
+pub fn Definitions.into_table(move d: Definitions) -> SymbolTable {
+    SymbolTable { first: move d.first }
 }
 
 /// Validates module load order, uniqueness, alignment, size, 39-bit limit, and non-overlap.
@@ -616,4 +656,263 @@ pub fn ctor_flag(
         return 0
     }
     0
+}
+
+// --- High-level ELF dynamic parsing, symbol resolution, and relocation (`rt-module/src/elf.rs`) ---
+
+/// Parses MOD0 + dynamic section + symbol table from `image`.
+pub fn parse_elf(image: [u8], name: ModuleName) -> Dynamic fails { LoadError } {
+    let info = DynamicInfo {
+        symtab: 0,
+        strtab: 0,
+        nsyms: 0,
+        rela: 0,
+        rela_count: 0,
+        jmprel: 0,
+        jmprel_count: 0,
+        relr: 0,
+        relr_count: 0,
+        init: 0,
+        init_array: 0,
+        init_array_size: 0,
+        has_init: 0,
+        has_init_array: 0
+    }
+    let err_idx: u64 = 0
+    let rc = parse_dynamic(image, mut info, mut err_idx)
+    if rc == ELF_ERR_MISSING_MOD0 {
+        fail .MissingMod0 { name }
+    }
+    if rc == ELF_ERR_SYMBOL_NAME {
+        fail .SymbolName { name, index: err_idx.to_u32() }
+    }
+    if rc != ELF_OK {
+        fail .Dynamic { name }
+    }
+    let symbols: Vec<SymEntry> = Vec.with_capacity(info.nsyms)
+    for _ in 0..info.nsyms {
+        symbols.push(SymEntry { name_off: 0, value: 0, name_len: 0, info: 0, _pad: 0, shndx: 0 })
+    }
+    let read_rc = read_symbols(image, info, mut symbols)
+    if read_rc < 0 {
+        fail .Dynamic { name }
+    }
+    Dynamic { info: move info, symbols: move symbols }
+}
+
+/// Collects first-seen guest definitions across all modules in Horizon load order.
+@overflow(wrap)
+pub fn collect_definitions(
+    layout: [LayoutEntry],
+    images: [NsoImage],
+    dynamics: [Dynamic]
+) -> Definitions {
+    let first: Map<SymKey, u64> = Map.new()
+    let count = layout.len()
+    for i in 0..count {
+        let base = layout[i].base.get()
+        for sym in dynamics[i].symbols {
+            if sym.shndx == 0 || sym.name_len == 0 {
+                continue
+            }
+            let start = sym.name_off
+            let end = start + sym.name_len.to_u64()
+            let key = SymKey.from_slice(images[i].bytes[start..end])
+            if !first.contains(key) {
+                first.insert(move key, base + sym.value)
+            }
+        }
+    }
+    Definitions { first: move first }
+}
+
+priv fn find_host(symbols: [HostSymbol], name: [u8]) -> Option<u64> {
+    for sym in symbols {
+        if name.eq(sym.name) {
+            return .Some(sym.address.get())
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn resolve_symbols(
+    image: [u8],
+    base: u64,
+    syms: [SymEntry],
+    defs: Definitions,
+    bindings: RelocationBindings,
+    jump: bool
+) -> (Vec<u64>, Vec<u8>) {
+    let n = syms.len()
+    let addrs: Vec<u64> = Vec.with_capacity(n)
+    let kinds: Vec<u8> = Vec.with_capacity(n)
+    for sym in syms {
+        let start = sym.name_off
+        let name = image[start..(start + sym.name_len.to_u64())]
+        if jump {
+            if find_host(bindings.observers, name) is .Some(addr) {
+                addrs.push(addr)
+                kinds.push(1)
+                continue
+            }
+        }
+        if find_host(bindings.overrides, name) is .Some(addr) {
+            addrs.push(addr)
+            kinds.push(1)
+            continue
+        }
+        if sym.shndx != 0 {
+            addrs.push(base + sym.value)
+            kinds.push(1)
+            continue
+        }
+        if defs.get(name) is .Some(addr) {
+            addrs.push(addr)
+            kinds.push(1)
+            continue
+        }
+        if (sym.info >> 4) == 2 {
+            addrs.push(0)
+            kinds.push(2)
+            continue
+        }
+        addrs.push(0)
+        kinds.push(0)
+    }
+    (addrs, kinds)
+}
+
+priv fn map_reloc_err(
+    err: RelocErr,
+    name: ModuleName,
+    table: RelocTable,
+    image: [u8],
+    syms: [SymEntry]
+) -> LoadError {
+    if err.code == REL_ERR_TYPE {
+        return .RelocationType { name, index: err.index, reloc_type: err.reloc_type }
+    }
+    if err.code == REL_ERR_SYM_INDEX {
+        return .SymbolIndex { name, index: err.index, symbol: err.symbol }
+    }
+    if err.code == REL_ERR_UNRESOLVED {
+        let sym = syms[err.symbol.to_u64()]
+        let start = sym.name_off
+        let raw_name = image[start..(start + sym.name_len.to_u64())]
+        return .Unresolved { name, symbol: std.text.from_utf8_lossy(raw_name) }
+    }
+    .Relocation { name, table, index: err.index, offset: err.offset }
+}
+
+/// Applies RELA, JMPREL, and RELR tables to one module image.
+pub fn relocate_module(
+    mut image: [u8],
+    name: ModuleName,
+    base: u64,
+    data_off: u64,
+    dynamic: Dynamic,
+    defs: Definitions,
+    bindings: RelocationBindings
+) fails { LoadError } {
+    let err = RelocErr { code: 0, reloc_type: 0, index: 0, offset: 0, symbol: 0, _pad: 0 }
+    if dynamic.info.rela_count > 0 {
+        let (addrs, kinds) = resolve_symbols(image, base, dynamic.symbols, defs, bindings, false)
+        let rc = apply_rela_table(
+            mut image,
+            base,
+            data_off,
+            dynamic.info.rela,
+            dynamic.info.rela_count,
+            dynamic.symbols.len(),
+            addrs,
+            kinds,
+            mut err
+        )
+        if rc != 0 {
+            fail map_reloc_err(err, name, .Rela, image, dynamic.symbols)
+        }
+    }
+    if dynamic.info.jmprel_count > 0 {
+        let (addrs, kinds) = resolve_symbols(image, base, dynamic.symbols, defs, bindings, true)
+        let rc = apply_rela_table(
+            mut image,
+            base,
+            data_off,
+            dynamic.info.jmprel,
+            dynamic.info.jmprel_count,
+            dynamic.symbols.len(),
+            addrs,
+            kinds,
+            mut err
+        )
+        if rc != 0 {
+            fail map_reloc_err(err, name, .JumpSlot, image, dynamic.symbols)
+        }
+    }
+    if dynamic.info.relr_count > 0 {
+        let rc = apply_relr(
+            mut image,
+            base,
+            data_off,
+            dynamic.info.relr,
+            dynamic.info.relr_count,
+            mut err
+        )
+        if rc != 0 {
+            fail map_reloc_err(err, name, .Relr, image, dynamic.symbols)
+        }
+    }
+}
+
+/// Verifies `nnMain` is defined and every non-jump relocation naming it holds that guest address.
+pub fn check_identity(
+    layout: [LayoutEntry],
+    images: [NsoImage],
+    dynamics: [Dynamic],
+    defs: Definitions
+) fails { LoadError } {
+    let .Some(real) = defs.get(b"nnMain") else { fail .IdentityMissing }
+    let refs: u64 = 0
+    let count = layout.len()
+    for i in 0..count {
+        let err_off: u64 = 0
+        let err_actual: u64 = 0
+        let r1 = check_nnmain_identity(
+            images[i].bytes,
+            dynamics[i].info.rela,
+            dynamics[i].info.rela_count,
+            dynamics[i].symbols,
+            real,
+            mut err_off,
+            mut err_actual
+        )
+        if r1 == -2 {
+            fail .IdentityMismatch { name: layout[i].name, offset: err_off, actual: err_actual, expected: real }
+        }
+        if r1 < 0 {
+            fail .Dynamic { name: layout[i].name }
+        }
+        refs += r1.to_u64()
+
+        let r2 = check_nnmain_identity(
+            images[i].bytes,
+            dynamics[i].info.jmprel,
+            dynamics[i].info.jmprel_count,
+            dynamics[i].symbols,
+            real,
+            mut err_off,
+            mut err_actual
+        )
+        if r2 == -2 {
+            fail .IdentityMismatch { name: layout[i].name, offset: err_off, actual: err_actual, expected: real }
+        }
+        if r2 < 0 {
+            fail .Dynamic { name: layout[i].name }
+        }
+        refs += r2.to_u64()
+    }
+    if refs == 0 {
+        fail .IdentityAbsent
+    }
 }

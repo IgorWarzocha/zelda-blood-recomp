@@ -1,188 +1,20 @@
 namespace cfg
 
-// Decimal and whitespace helpers matching C `strtol`/`strtod` semantics in `cfg/src/text.rs`.
-
-pub const FLOAT_NONE: i32 = 0
-pub const FLOAT_FINITE: i32 = 1
-pub const FLOAT_POS_INF: i32 = 2
-pub const FLOAT_NEG_INF: i32 = 3
-pub const FLOAT_NAN: i32 = 4
-
-@inline(always)
-pub fn is_c_space(b: u8) -> bool {
-    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0b || b == 0x0c
-}
-
-@inline(always)
-pub fn is_ascii_digit(b: u8) -> bool {
-    b >= '0' && b <= '9'
-}
-
-@inline(always)
-pub fn is_ascii_alpha(b: u8) -> bool {
-    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
-}
-
-@inline(always)
-pub fn to_ascii_upper(b: u8) -> u8 {
-    if b >= 'a' && b <= 'z' { b - 32 } else { b }
-}
-
-@inline(always)
-pub fn to_ascii_lower(b: u8) -> u8 {
-    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
-}
-
-/// Returns index of first non-C-whitespace byte in `s`.
-@overflow(wrap)
-pub fn skip_space_idx(s: [u8]) -> u64 {
-    let n = s.len()
-    loop (i: u64 = 0) {
-        if i >= n || !is_c_space(s[i]) {
-            break i
-        }
-        continue(i + 1)
-    }
-}
-
-/// Parses a whole decimal `i32` (with `strtol` overflow clamp to `i64::MIN`/`i64::MAX` truncated to `i32`).
-/// Returns `1` on valid full parse (writing `out_val`), `0` otherwise.
-@overflow(wrap)
-pub fn parse_i32_full(s: [u8], mut out_val: i32) -> i64 {
-    let n = s.len()
-    let i = skip_space_idx(s)
-    let neg = false
-    if i < n && s[i] == '+' {
-        i += 1
-    } else if i < n && s[i] == '-' {
-        neg = true
-        i += 1
-    }
-    if i >= n || !is_ascii_digit(s[i]) {
-        return 0
-    }
-    let acc: i64 = 0
-    let overflow = false
-    loop (p: u64 = i) {
-        if p >= n || !is_ascii_digit(s[p]) {
-            if p != n {
-                return 0
-            }
-            break
-        }
-        if !overflow {
-            let d = (s[p] - '0').to_i64()
-            if acc > (std.i64.MAX - d) / 10 {
-                overflow = true
-            } else {
-                acc = acc * 10 + d
-            }
-        }
-        continue(p + 1)
-    }
-    if overflow {
-        out_val = if neg { std.i64.MIN.to_i32() } else { std.i64.MAX.to_i32() }
-    } else {
-        let signed = if neg { 0 - acc } else { acc }
-        out_val = signed.to_i32()
-    }
-    1
-}
-
-@overflow(wrap)
-priv fn match_ascii_ci(s: [u8], start: u64, word: [u8]) -> bool {
-    let wlen = word.len()
-    if start > s.len() || wlen > s.len() - start {
-        return false
-    }
-    for i in 0..wlen {
-        if to_ascii_lower(s[start + i]) != word[i] {
-            return false
-        }
-    }
-    true
-}
-
-/// Scans a `strtod` decimal or special (`inf`/`infinity`/`nan`) prefix.
-/// Returns `FLOAT_NONE` (0) if nothing parses, `FLOAT_FINITE` (1) with token slice
-/// `[out_start..out_end]`, or `FLOAT_POS_INF`/`FLOAT_NEG_INF`/`FLOAT_NAN`.
-@overflow(wrap)
-pub fn scan_f64_prefix(
-    s: [u8],
-    mut out_start: u64,
-    mut out_end: u64
-) -> i32 {
-    let n = s.len()
-    let start = skip_space_idx(s)
-    if start >= n {
-        return FLOAT_NONE
-    }
-    let i = start
-    let neg = false
-    if s[i] == '+' {
-        i += 1
-        if i >= n { return FLOAT_NONE }
-    } else if s[i] == '-' {
-        neg = true
-        i += 1
-        if i >= n { return FLOAT_NONE }
-    }
-    if match_ascii_ci(s, i, b"infinity") {
-        out_start = start
-        out_end = i + 8
-        return if neg { FLOAT_NEG_INF } else { FLOAT_POS_INF }
-    }
-    if match_ascii_ci(s, i, b"inf") {
-        out_start = start
-        out_end = i + 3
-        return if neg { FLOAT_NEG_INF } else { FLOAT_POS_INF }
-    }
-    if match_ascii_ci(s, i, b"nan") {
-        out_start = start
-        out_end = i + 3
-        return FLOAT_NAN
-    }
-    let saw_digit = false
-    loop (p: u64 = i) {
-        if p >= n || !is_ascii_digit(s[p]) {
-            i = p
-            break
-        }
-        saw_digit = true
-        continue(p + 1)
-    }
-    if i < n && s[i] == '.' {
-        i += 1
-        loop (p: u64 = i) {
-            if p >= n || !is_ascii_digit(s[p]) {
-                i = p
-                break
-            }
-            saw_digit = true
-            continue(p + 1)
-        }
-    }
-    if !saw_digit {
-        return FLOAT_NONE
-    }
-    if i < n && (s[i] == 'e' || s[i] == 'E') {
-        let j = i + 1
-        if j < n && (s[j] == '+' || s[j] == '-') {
-            j += 1
-        }
-        let exp_digits = j
-        loop (p: u64 = j) {
-            if p >= n || !is_ascii_digit(s[p]) {
-                j = p
-                break
-            }
-            continue(p + 1)
-        }
-        if j > exp_digits {
-            i = j
-        }
-    }
-    out_start = start
-    out_end = i
-    FLOAT_FINITE
-}
+// Settings, code-patch sets, FSR presets, INI persistence, and output/scene resolution.
+// Full 1:1 port of Rust `cfg/src/`, keeping all `blood/ffi` C-ABI kernels intact.
+//
+// Module layout (all in `namespace cfg`):
+// - `error.blood`      — `Error` enum + `Show`
+// - `text.blood`       — C `strtol`/`strtod` scanners, decimal/float parsers, ASCII helpers
+// - `fsr_preset.blood` — `FsrPreset` enum, preset codes, parsing, scene extents
+// - `sections.blood`   — `Section` enum and INI key-to-section mapping
+// - `menu.blood`       — `Apply`, `SettingMeta`, screen/play/runtime menu tables
+// - `profile.blood`    — `DeviceProfile` (`Desktop`/`Deck`) + Linux DMI detection
+// - `ini.blood`        — `IniRow`, `IniSlot`, `parse_ini`, `render_ini`
+// - `file_io.blood`    — `std.sys.Fs` atomic save/load helpers (deterministic under `MemFs`)
+// - `settings.blood`   — `Settings`, `Slot`, `SettingEntry`, `ActiveSetting`, `deck_defaults`
+// - `lookup.blood`     — `get`, `value`, `int`, `double`, `boolean`, `each_active`, `KNOWN`
+// - `mutate.blood`     — `load`, `load_bytes`, `set`, `reset`
+// - `store.blood`      — `save`, `save_to`
+// - `patches.blood`    — `PatchId`, `PatchSet`, `ImageWord`, `PatchTable`, `PATCH_PAGE_*`
+// - `resolution.blood` — `Extent`, `FrameSizes`, `SceneParams`, `Resolution`, math kernels

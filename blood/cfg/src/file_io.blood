@@ -1,0 +1,86 @@
+namespace cfg
+
+// Reading and replacing a settings file via `std.sys.Fs` (testable with `std.sys.MemFs`).
+
+const GIB: u64 = 1u64 << 30
+
+pub enum SaveRead {
+    Bytes(Vec<u8>)
+    Unreadable
+}
+
+/// Reads an existing regular non-empty file smaller than 1 GiB.
+pub fn read_loaded(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    if st.kind != .File {
+        return .None
+    }
+    if st.len == 0 || st.len >= GIB {
+        return .None
+    }
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    if data.len() == st.len {
+        .Some(data)
+    } else {
+        .None
+    }
+}
+
+/// Reads the existing file before saving. Missing, empty, or directory yields empty bytes.
+pub fn read_for_save(path: str) -> SaveRead needs { std.sys.Fs } {
+    let st_res = try std.sys.Fs.stat(path)
+    match st_res {
+        .Err(err) => {
+            if err.kind == .NotFound {
+                .Bytes([])
+            } else {
+                .Unreadable
+            }
+        }
+        .Ok(st) => {
+            if st.kind == .Dir || st.len == 0 {
+                return .Bytes([])
+            }
+            if st.len >= GIB {
+                return .Unreadable
+            }
+            let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .Unreadable }
+            .Bytes(data)
+        }
+    }
+}
+
+priv fn replaceable(path: str) -> bool needs { std.sys.Fs } {
+    let st_res = try std.sys.Fs.stat(path)
+    match st_res {
+        .Err(err) => err.kind == .NotFound
+        .Ok(st) => {
+            // On POSIX host filesystems `st.mode` is non-zero; check write bits (`0o222`).
+            // On virtual filesystems (`MemFs`), `st.mode == 0` so files remain writable.
+            st.mode == 0u16 || (st.mode & 0x92u16) != 0u16
+        }
+    }
+}
+
+/// Atomically replaces `path` with `data`. Returns `true` on success.
+pub fn write_atomic(path: str, data: [u8]) -> bool needs { std.sys.Fs } {
+    if !replaceable(path) {
+        return false
+    }
+    try {
+        std.sys.Fs.write_atomic(path, data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Returns `<exe_dir>/totk.ini` if the executable path and parent directory can be determined.
+pub fn ini_beside_exe() -> Option<str> needs { std.sys.Process } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return .None }
+    let dir = try { std.path.parent(exe)? } catch { NotFound { .. } => return .None }
+    if dir.is_empty() {
+        return .None
+    }
+    .Some(std.path.join(dir, "totk.ini"))
+}

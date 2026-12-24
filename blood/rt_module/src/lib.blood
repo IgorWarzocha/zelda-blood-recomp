@@ -1,10 +1,12 @@
 namespace rt_module
 
-// Shared little-endian bounds-checked memory helpers and error codes.
+// Shared little-endian bounds-checked memory helpers, error codes, and high-level
+// Horizon ExeFS NSO loader/relocator (`rt-module/src/lib.rs`).
 
 pub const PAGE: u64 = 0x1000
 pub const BASE_ALIGN: u64 = 0x200000
 pub const ADDRESS_LIMIT: u64 = 1 << 39
+pub const FIRST_BASE_ADDR: u64 = 0x7000000000
 
 // Layout validation error codes
 pub const LAY_OK: i32 = 0
@@ -89,6 +91,20 @@ pub fn read_i64_le(buf: [u8], off: u64) -> Option<i64> {
 
 @overflow(wrap)
 @inline(always)
+pub fn write_u32_le(mut buf: [u8], off: u64, value: u32) -> bool {
+    let n = buf.len()
+    if off > n || n - off < 4 {
+        return false
+    }
+    buf[off] = (value & 0xff).to_u8()
+    buf[off + 1] = ((value >> 8) & 0xff).to_u8()
+    buf[off + 2] = ((value >> 16) & 0xff).to_u8()
+    buf[off + 3] = ((value >> 24) & 0xff).to_u8()
+    true
+}
+
+@overflow(wrap)
+@inline(always)
 pub fn write_u64_le(mut buf: [u8], off: u64, value: u64) -> bool {
     let n = buf.len()
     if off > n || n - off < 8 {
@@ -103,4 +119,420 @@ pub fn write_u64_le(mut buf: [u8], off: u64, value: u64) -> bool {
     buf[off + 6] = ((value >> 48) & 0xff).to_u8()
     buf[off + 7] = ((value >> 56) & 0xff).to_u8()
     true
+}
+
+// --- High-level types (`rt-module/src/lib.rs`) ---
+
+/// Guest address.
+@derive(Copy, Eq, Hash)
+pub struct GuestAddr {
+    pub raw: u64
+}
+
+pub fn GuestAddr.new(addr: u64) -> GuestAddr {
+    GuestAddr { raw: addr }
+}
+
+pub fn GuestAddr.get(a: GuestAddr) -> u64 {
+    a.raw
+}
+
+/// First module base (`recomp/layout.py` `FIRST_BASE`).
+pub fn first_base() -> GuestAddr {
+    GuestAddr.new(FIRST_BASE_ADDR)
+}
+
+/// ExeFS module in Horizon load order: `main`, `subsdk0`..=`subsdk9`, `sdk`.
+@derive(Copy, Eq, Hash)
+pub enum ModuleName {
+    Main
+    Subsdk0
+    Subsdk1
+    Subsdk2
+    Subsdk3
+    Subsdk4
+    Subsdk5
+    Subsdk6
+    Subsdk7
+    Subsdk8
+    Subsdk9
+    Sdk
+}
+
+pub fn ModuleName.load_order() -> [ModuleName; 12] {
+    [
+        .Main,
+        .Subsdk0,
+        .Subsdk1,
+        .Subsdk2,
+        .Subsdk3,
+        .Subsdk4,
+        .Subsdk5,
+        .Subsdk6,
+        .Subsdk7,
+        .Subsdk8,
+        .Subsdk9,
+        .Sdk
+    ]
+}
+
+pub fn ModuleName.ordinal(m: ModuleName) -> u8 {
+    match m {
+        .Main => 0
+        .Subsdk0 => 1
+        .Subsdk1 => 2
+        .Subsdk2 => 3
+        .Subsdk3 => 4
+        .Subsdk4 => 5
+        .Subsdk5 => 6
+        .Subsdk6 => 7
+        .Subsdk7 => 8
+        .Subsdk8 => 9
+        .Subsdk9 => 10
+        .Sdk => 11
+    }
+}
+
+pub fn ModuleName.as_str(m: ModuleName) -> str {
+    match m {
+        .Main => "main"
+        .Subsdk0 => "subsdk0"
+        .Subsdk1 => "subsdk1"
+        .Subsdk2 => "subsdk2"
+        .Subsdk3 => "subsdk3"
+        .Subsdk4 => "subsdk4"
+        .Subsdk5 => "subsdk5"
+        .Subsdk6 => "subsdk6"
+        .Subsdk7 => "subsdk7"
+        .Subsdk8 => "subsdk8"
+        .Subsdk9 => "subsdk9"
+        .Sdk => "sdk"
+    }
+}
+
+/// ExeFS file name (`main`, `subsdk0`, `sdk`). Not `main.npdm`.
+pub fn ModuleName.from_exefs_name(name: str) -> Option<ModuleName> {
+    let order = ModuleName.load_order()
+    for m in order {
+        if m.as_str() == name {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+impl std.Show for ModuleName {
+    fn show(x: ModuleName, mut s: str) {
+        s.push(x.as_str())
+    }
+}
+
+/// One generated layout row (`RtLayoutEntry`).
+@derive(Copy, Eq)
+pub struct LayoutEntry {
+    pub name: ModuleName
+    pub base: GuestAddr
+    pub size: u64
+}
+
+/// One module after load, relocate, and seal.
+@derive(Eq)
+pub struct RtModule {
+    pub name: ModuleName
+    pub base: GuestAddr
+    /// Bytes committed at `base`, 4 KiB aligned, including bss.
+    pub size: u64
+    /// First byte past `.text`.
+    pub text_end: u64
+    /// Data segment. Page aligned.
+    pub data_off: u64
+    /// `DT_INIT`. `.None` when the module has none.
+    pub init: Option<GuestAddr>
+    /// `DT_INIT_ARRAY`.
+    pub init_array: Option<GuestAddr>
+    /// `DT_INIT_ARRAYSZ`, in bytes.
+    pub init_array_size: u64
+    /// Constructor flag that `DT_INIT` updates. `.None` when it cannot be decoded.
+    pub ctor_flag: Option<GuestAddr>
+    /// 32-byte NSO0 module build-id.
+    pub build_id: [u8; 32]
+}
+
+/// One host stand-in for a dynamic symbol name.
+@derive(Eq)
+pub struct HostSymbol {
+    pub name: str
+    pub address: GuestAddr
+}
+
+/// Overrides apply to every relocation. Observers apply only to jump slots,
+/// and they win over an override of the same name.
+pub struct RelocationBindings {
+    pub overrides: Vec<HostSymbol>
+    pub observers: Vec<HostSymbol>
+}
+
+pub fn RelocationBindings.none() -> RelocationBindings {
+    RelocationBindings { overrides: [], observers: [] }
+}
+
+/// One validated instruction patch applied before sealing.
+@derive(Copy, Eq)
+pub struct ImagePatch {
+    pub address: u64
+    pub original: u32
+    pub replacement: u32
+}
+
+/// Guest addresses of defined symbols. Load order decides the first one.
+pub struct SymbolTable {
+    pub first: Map<SymKey, u64>
+}
+
+pub fn SymbolTable.defined(pairs: [(str, u64)]) -> SymbolTable {
+    let first: Map<SymKey, u64> = Map.new()
+    for pair in pairs {
+        let key = SymKey.from_slice(pair.0)
+        if !first.contains(key) {
+            first.insert(move key, pair.1)
+        }
+    }
+    SymbolTable { first: move first }
+}
+
+pub fn SymbolTable.get(t: SymbolTable, name: str) -> Option<GuestAddr> {
+    t.get_bytes(name)
+}
+
+pub fn SymbolTable.get_bytes(t: SymbolTable, name: [u8]) -> Option<GuestAddr> {
+    let .Some(addr) = t.first.lookup(SymKey.from_slice(name)) else { return .None }
+    .Some(GuestAddr.new(addr))
+}
+
+pub fn SymbolTable.len(t: SymbolTable) -> u64 {
+    t.first.len()
+}
+
+/// Image owned by the loader after relocation.
+pub struct LoadedModule {
+    pub module: RtModule
+    pub image: Vec<u8>
+}
+
+pub fn LoadedModule.data_off(m: LoadedModule) -> u64 {
+    assert(m.module.data_off <= m.image.len())
+    m.module.data_off
+}
+
+pub fn LoadedModule.into_image(move m: LoadedModule) -> (RtModule, Vec<u8>) {
+    (move m.module, move m.image)
+}
+
+/// Validates layout ordering, uniqueness, alignment, size, 39-bit address limit, and non-overlap.
+pub fn validate_entries(layout: [LayoutEntry]) fails { LoadError } {
+    let specs: Vec<LayoutSpec> = Vec.with_capacity(layout.len())
+    for entry in layout {
+        specs.push(LayoutSpec {
+            base: entry.base.get(),
+            size: entry.size,
+            ordinal: entry.name.ordinal().to_u32(),
+            _pad: 0
+        })
+    }
+    let err = LayoutErr { code: 0, index: 0 }
+    if validate_layout(specs, mut err) == 0 {
+        return
+    }
+    if err.code == LAY_EMPTY { fail .EmptyLayout }
+    let name = layout[err.index.to_u64()].name
+    if err.code == LAY_DUPLICATE { fail .Duplicate { name } }
+    if err.code == LAY_OUT_OF_ORDER { fail .OutOfOrder { name } }
+    if err.code == LAY_UNALIGNED_BASE { fail .UnalignedBase { name } }
+    if err.code == LAY_ZERO_SIZE { fail .ZeroSize { name } }
+    if err.code == LAY_ADDRESS_LIMIT { fail .AddressLimit { name } }
+    if err.code == LAY_OVERLAP { fail .Overlap { name } }
+    fail .EmptyLayout
+}
+
+priv fn apply_patches(
+    layout: [LayoutEntry],
+    mut images: Vec<NsoImage>,
+    patches: [ImagePatch]
+) fails { LoadError } {
+    let writes: Vec<(u64, u64, u32)> = Vec.with_capacity(patches.len())
+    for patch in patches {
+        if (patch.address & 3) != 0 {
+            fail .ImagePatch { address: patch.address, expected: patch.original, actual: .None }
+        }
+        let dup = for w in writes {
+            if layout[w.0].base.get() + w.1 == patch.address {
+                break true
+            }
+        } else {
+            false
+        }
+        if dup {
+            fail .ImagePatch { address: patch.address, expected: patch.original, actual: .None }
+        }
+        let found: Option<(u64, u64)> = .None
+        for i in 0..layout.len() {
+            let base = layout[i].base.get()
+            if patch.address >= base {
+                let offset = patch.address - base
+                if offset <= std.u64.MAX - 4 && offset + 4 <= layout[i].size {
+                    found = .Some((i, offset))
+                    break
+                }
+            }
+        }
+        let .Some((idx, offset)) = found else {
+            fail .ImagePatch { address: patch.address, expected: patch.original, actual: .None }
+        }
+        let actual = read_u32_le(images[idx].bytes, offset)
+        if actual != .Some(patch.original) {
+            fail .ImagePatch { address: patch.address, expected: patch.original, actual: actual }
+        }
+        writes.push((idx, offset, patch.replacement))
+    }
+    for w in writes {
+        let _ = write_u32_le(mut images[w.0].bytes, w.1, w.2)
+    }
+}
+
+@overflow(wrap)
+priv fn seal_module(
+    entry: LayoutEntry,
+    move image: NsoImage,
+    dynamic: Dynamic
+) -> LoadedModule fails { LoadError } {
+    let base = entry.base.get()
+    let has_init = dynamic.info.has_init
+    let init_off = dynamic.info.init
+    let flag: u64 = 0
+    let flag_rc = ctor_flag(image.bytes, base, init_off, has_init, image.data_off, entry.size, mut flag)
+    if flag_rc < 0 {
+        fail .Dynamic { name: entry.name }
+    }
+    let init_addr: Option<GuestAddr> = if has_init != 0 {
+        .Some(GuestAddr.new(base + init_off))
+    } else {
+        .None
+    }
+    let init_array_addr: Option<GuestAddr> = if dynamic.info.has_init_array != 0 {
+        .Some(GuestAddr.new(base + dynamic.info.init_array))
+    } else {
+        .None
+    }
+    let ctor_addr: Option<GuestAddr> = if flag_rc == 1 {
+        .Some(GuestAddr.new(flag))
+    } else {
+        .None
+    }
+    let module = RtModule {
+        name: entry.name,
+        base: entry.base,
+        size: entry.size,
+        text_end: image.text_end,
+        data_off: image.data_off,
+        init: init_addr,
+        init_array: init_array_addr,
+        init_array_size: dynamic.info.init_array_size,
+        ctor_flag: ctor_addr,
+        build_id: image.build_id
+    }
+    LoadedModule { module: move module, image: move image.bytes }
+}
+
+/// Loads, relocates, verifies `nnMain`, patches, and seals modules from in-memory raw NSO bytes.
+pub fn load_from_raw(
+    raws: [Vec<u8>],
+    layout: [LayoutEntry],
+    bindings: RelocationBindings,
+    patches: [ImagePatch]
+) -> (Vec<LoadedModule>, SymbolTable) fails { LoadError } {
+    validate_entries(layout)?
+    if raws.len() != layout.len() {
+        fail .EmptyLayout
+    }
+    let images: Vec<NsoImage> = Vec.with_capacity(layout.len())
+    let dynamics: Vec<Dynamic> = Vec.with_capacity(layout.len())
+    for i in 0..layout.len() {
+        let img = decode_nso(raws[i], layout[i].name, layout[i].size)?
+        let dyn_info = parse_elf(img.bytes, layout[i].name)?
+        dynamics.push(move dyn_info)
+        images.push(move img)
+    }
+    let defs = collect_definitions(layout, images, dynamics)
+    for i in 0..images.len() {
+        let data_off = images[i].data_off
+        relocate_module(
+            mut images[i].bytes,
+            layout[i].name,
+            layout[i].base.get(),
+            data_off,
+            dynamics[i],
+            defs,
+            bindings
+        )?
+    }
+    check_identity(layout, images, dynamics, defs)?
+    apply_patches(layout, mut images, patches)?
+    let symbols = defs.into_table()
+    let loaded: Vec<LoadedModule> = Vec.with_capacity(layout.len())
+    // Consume `images` in order by taking from the front or draining via pop/reverse;
+    // build in reverse with pop() then swap to preserve Horizon load order without cloning.
+    let rev_loaded: Vec<LoadedModule> = Vec.with_capacity(layout.len())
+    loop (remaining: u64 = images.len()) {
+        if remaining == 0 {
+            break
+        }
+        let idx = remaining - 1
+        let img = try { images.pop()? } catch { NotFound { .. } => fail .EmptyLayout }
+        rev_loaded.push(seal_module(layout[idx], move img, dynamics[idx])?)
+        continue(idx)
+    }
+    loop (remaining: u64 = rev_loaded.len()) {
+        if remaining == 0 {
+            break
+        }
+        let m = try { rev_loaded.pop()? } catch { NotFound { .. } => fail .EmptyLayout }
+        loaded.push(move m)
+        continue(remaining - 1)
+    }
+    (loaded, symbols)
+}
+
+/// Loads, relocates, validates patches, and seals every module in `layout` from `exefs_dir`.
+pub fn load_patched_symbols(
+    exefs_dir: str,
+    layout: [LayoutEntry],
+    bindings: RelocationBindings,
+    patches: [ImagePatch]
+) -> (Vec<LoadedModule>, SymbolTable) needs { std.sys.Fs } fails { LoadError } {
+    validate_entries(layout)?
+    let raws: Vec<Vec<u8>> = Vec.with_capacity(layout.len())
+    for entry in layout {
+        raws.push(exefs_read(exefs_dir, entry)?)
+    }
+    load_from_raw(raws, layout, bindings, patches)?
+}
+
+/// Loads, relocates, and seals every module in `layout` from `exefs_dir`, plus its `SymbolTable`.
+pub fn load_symbols(
+    exefs_dir: str,
+    layout: [LayoutEntry],
+    bindings: RelocationBindings
+) -> (Vec<LoadedModule>, SymbolTable) needs { std.sys.Fs } fails { LoadError } {
+    let empty_patches: [ImagePatch; 0] = []
+    load_patched_symbols(exefs_dir, layout, bindings, empty_patches)?
+}
+
+/// Loads, relocates, and seals every module in `layout` from `exefs_dir`.
+pub fn load(
+    exefs_dir: str,
+    layout: [LayoutEntry],
+    bindings: RelocationBindings
+) -> Vec<LoadedModule> needs { std.sys.Fs } fails { LoadError } {
+    let (modules, _) = load_symbols(exefs_dir, layout, bindings)?
+    modules
 }

@@ -1,0 +1,61 @@
+namespace cfg
+
+// Device profile: `deck` or `desktop` (`cfg/src/profile.rs`).
+// `TOTK_DEVICE_PROFILE=deck` selects the Deck. Any other set value except
+// `auto` selects the desktop. `auto` follows the machine: `SteamDeck=1`, or a
+// Valve board whose product is Jupiter or Galileo.
+
+@derive(Copy, Eq)
+pub enum DeviceProfile {
+    Desktop
+    Deck
+}
+
+/// Resolves the device profile given an optional explicit setting and whether the host is a Deck.
+pub fn resolve_device_profile(set: Option<str>, deck_machine: bool) -> DeviceProfile {
+    if set is .Some(v) {
+        if v == "deck" {
+            return .Deck
+        }
+        if !v.is_empty() && v != "auto" {
+            return .Desktop
+        }
+    }
+    if deck_machine { .Deck } else { .Desktop }
+}
+
+priv fn read_first_line(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    let n = bytes.len()
+    let end = loop (i: u64 = 0) {
+        if i >= n || bytes[i] == '\r' || bytes[i] == '\n' {
+            break i
+        }
+        continue(i + 1)
+    }
+    .Some(std.text.from_utf8_lossy(bytes[0..end]))
+}
+
+/// Returns `true` when Linux DMI files identify a Steam Deck (Valve Jupiter or Galileo).
+pub fn valve_board() -> bool needs { std.sys.Fs } {
+    let .Some(vendor) = read_first_line("/sys/class/dmi/id/board_vendor") else { return false }
+    if vendor != "Valve" {
+        return false
+    }
+    let .Some(product) = read_first_line("/sys/class/dmi/id/product_name") else { return false }
+    product == "Jupiter" || product == "Galileo"
+}
+
+/// Computes the effective profile for `s` without mutating it (uses cached `s.profile` when present).
+pub fn effective_device_profile(s: Settings) -> DeviceProfile needs { std.sys.Env, std.sys.Fs } {
+    if s.profile is .Some(p) {
+        return p
+    }
+    let set = s.raw_get("TOTK_DEVICE_PROFILE")
+    let steam_deck = match std.sys.Env.var("SteamDeck") {
+        .Some(v) => v == "1"
+        .None => false
+    }
+    let deck = steam_deck || valve_board()
+    resolve_device_profile(set, deck)
+}

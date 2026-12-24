@@ -1,12 +1,26 @@
 namespace rt_module
 
-// NSO0 header validation, layout sizing, segment placement, and BSS clearing.
+// NSO0 header validation, layout sizing, segment placement, BSS clearing,
+// SHA-256 segment hash verification, build-id extraction, and ExeFS intake.
+
+pub const NSO_ERR_HASH_BASE: i64 = -40
+pub const NSO_BUILD_ID_OFF: u64 = 0x40
+pub const NSO_BUILD_ID_LEN: u64 = 32
+pub const NSO_HASH_OFF: u64 = 0xa0
+const EXEFS_SLACK: u64 = 1u64 << 20
 
 @repr(C) @derive(Copy, Eq)
 pub struct NsoInfo {
     pub image_size: u64
     pub text_end: u64
     pub data_off: u64
+}
+
+pub struct NsoImage {
+    pub bytes: Vec<u8>
+    pub text_end: u64
+    pub data_off: u64
+    pub build_id: [u8; 32]
 }
 
 priv fn read_seg(
@@ -119,4 +133,158 @@ pub fn nso_place(raw: [u8], mut image: [u8]) -> i64 {
         }
     }
     NSO_OK
+}
+
+/// Extracts the 32-byte NSO0 module build-id at header offset `0x40..0x60`.
+pub fn nso_build_id(raw: [u8]) -> Option<[u8; 32]> {
+    if raw.len() < 0x100 || !raw[0..4].eq(b"NSO0") {
+        return .None
+    }
+    let out = [0u8; 32]
+    for i in 0u64..32 {
+        out[i] = raw[NSO_BUILD_ID_OFF + i]
+    }
+    .Some(out)
+}
+
+/// Returns `true` iff `raw` is an NSO0 image whose 32-byte build-id matches `expected`.
+pub fn verify_build_id(raw: [u8], expected: [u8; 32]) -> bool {
+    let .Some(actual) = nso_build_id(raw) else { return false }
+    actual[0..32].eq(expected[0..32])
+}
+
+/// Verifies SHA-256 hashes for any NSO0 segment whose hash-check flag bit (bits 3..5) is set.
+/// Returns `NSO_OK` (0) or `NSO_ERR_HASH_BASE - segment` on mismatch.
+pub fn verify_nso_hashes(raw: [u8], image: [u8]) -> i64 {
+    if raw.len() < 0x100 {
+        return NSO_ERR_TRUNCATED
+    }
+    let .Some(flags) = read_u32_le(raw, 0x0c) else { return NSO_ERR_TRUNCATED }
+    let img_len = image.len()
+    for index in 0u64..3 {
+        let check_hash = ((flags >> (3u32 + index.to_u32())) & 1) == 1
+        if !check_hash {
+            continue
+        }
+        let (ok, _, mem_off, size, _, _) = read_seg(raw, flags, index)
+        if !ok {
+            return NSO_ERR_SEG_FILE_BASE - index.to_i64()
+        }
+        if mem_off > img_len || size > img_len - mem_off {
+            return NSO_ERR_SEG_IMG_BASE - index.to_i64()
+        }
+        let digest = std.crypto.sha256(image[mem_off..(mem_off + size)])
+        let hdr_off = NSO_HASH_OFF + index * 32
+        if !digest[0..32].eq(raw[hdr_off..(hdr_off + 32)]) {
+            return NSO_ERR_HASH_BASE - index.to_i64()
+        }
+    }
+    NSO_OK
+}
+
+priv fn map_nso_err(code: i64, info: NsoInfo, name: ModuleName, layout_size: u64) -> LoadError {
+    if code == NSO_ERR_TRUNCATED { return .Truncated { name } }
+    if code == NSO_ERR_NOT_NSO { return .NotNso { name } }
+    if code == NSO_ERR_IMAGE_END { return .ImageEnd { name } }
+    if code == NSO_ERR_IMAGE_SIZE {
+        return .ImageSize { name, image: info.image_size, layout: layout_size }
+    }
+    if code == NSO_ERR_DATA_ALIGN { return .DataAlign { name } }
+    if code == NSO_ERR_SEG_ORDER { return .SegmentOrder { name } }
+    if code <= NSO_ERR_SEG_FILE_BASE && code >= NSO_ERR_SEG_FILE_BASE - 2 {
+        return .SegmentFile { name, segment: (NSO_ERR_SEG_FILE_BASE - code).to_u8() }
+    }
+    if code <= NSO_ERR_SEG_IMG_BASE && code >= NSO_ERR_SEG_IMG_BASE - 2 {
+        return .SegmentImage { name, segment: (NSO_ERR_SEG_IMG_BASE - code).to_u8() }
+    }
+    if code <= NSO_ERR_LZ4_BASE && code >= NSO_ERR_LZ4_BASE - 2 {
+        return .Lz4 { name, segment: (NSO_ERR_LZ4_BASE - code).to_u8() }
+    }
+    if code <= NSO_ERR_HASH_BASE && code >= NSO_ERR_HASH_BASE - 2 {
+        return .HashMismatch { name, segment: (NSO_ERR_HASH_BASE - code).to_u8() }
+    }
+    .Truncated { name }
+}
+
+priv fn io_kind_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "not found"
+        .Denied => "permission denied"
+        .Exists => "already exists"
+        .NotDir => "not a directory"
+        .IsDir => "is a directory"
+        .Invalid => "invalid input"
+        .NotEmpty => "directory not empty"
+        .TimedOut => "timed out"
+        .BrokenPipe => "broken pipe"
+        .UnexpectedEof => "unexpected eof"
+        .WouldBlock => "would block"
+        .Other { code } => "io error ($code)"
+    }
+}
+
+/// Reads one ExeFS file, capped at `2 * entry.size + 1 MiB` so a huge file cannot exhaust memory.
+pub fn exefs_read(dir: str, entry: LayoutEntry) -> Vec<u8> needs { std.sys.Fs } fails { LoadError } {
+    let path = std.path.join(dir, entry.name.as_str())
+    let name = entry.name
+    let st = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { kind, .. } => fail .Read { name, path, detail: io_kind_detail(kind) }
+    }
+    if st.kind != .File {
+        fail .Read { name, path, detail: "not a file" }
+    }
+    let len = st.len
+    if len < 0x100 {
+        fail .Truncated { name }
+    }
+    let doubled = if entry.size > std.u64.MAX / 2 { std.u64.MAX } else { entry.size * 2 }
+    let limit = if doubled > std.u64.MAX - EXEFS_SLACK { std.u64.MAX } else { doubled + EXEFS_SLACK }
+    if len > limit {
+        fail .TooLarge { name, len }
+    }
+    try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => fail .Read { name, path, detail: io_kind_detail(kind) }
+    }
+}
+
+/// Probes, places, decompresses, and verifies SHA-256 segment hashes of an NSO0 image.
+pub fn decode_nso(raw: [u8], name: ModuleName, layout_size: u64) -> NsoImage fails { LoadError } {
+    let info = NsoInfo { image_size: 0, text_end: 0, data_off: 0 }
+    let rc = nso_probe(raw, layout_size, mut info)
+    if rc != NSO_OK {
+        fail map_nso_err(rc, info, name, layout_size)
+    }
+    let bytes: Vec<u8> = Vec.with_capacity(info.image_size)
+    for _ in 0..info.image_size {
+        bytes.push(0)
+    }
+    let place_rc = nso_place(raw, mut bytes)
+    if place_rc != NSO_OK {
+        fail map_nso_err(place_rc, info, name, layout_size)
+    }
+    let hash_rc = verify_nso_hashes(raw, bytes)
+    if hash_rc != NSO_OK {
+        fail map_nso_err(hash_rc, info, name, layout_size)
+    }
+    let build_id = nso_build_id(raw) ?? [0u8; 32]
+    NsoImage {
+        bytes: move bytes,
+        text_end: info.text_end,
+        data_off: info.data_off,
+        build_id: build_id
+    }
+}
+
+/// Decodes an NSO0 image and verifies its 32-byte build-id matches `expected_build_id`.
+pub fn decode_nso_with_build_id(
+    raw: [u8],
+    name: ModuleName,
+    layout_size: u64,
+    expected_build_id: [u8; 32]
+) -> NsoImage fails { LoadError } {
+    let img = decode_nso(raw, name, layout_size)?
+    if !img.build_id[0..32].eq(expected_build_id[0..32]) {
+        fail .BuildIdMismatch { name }
+    }
+    img
 }

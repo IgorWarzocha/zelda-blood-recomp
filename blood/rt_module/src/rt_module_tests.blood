@@ -1,18 +1,276 @@
 namespace rt_module
 
+// Helper to write little-endian u32 into a Vec<u8>
+priv fn put_u32(mut buf: Vec<u8>, off: u64, val: u32) {
+    assert(write_u32_le(mut buf, off, val))
+}
+
+priv fn put_u64(mut buf: Vec<u8>, off: u64, val: u64) {
+    assert(write_u64_le(mut buf, off, val))
+}
+
+priv fn put_bytes(mut buf: Vec<u8>, off: u64, src: [u8]) {
+    let _ = std.slice.copy_bytes(mut buf[off..(off + src.len())], src)
+}
+
+/// Builds a synthetic 0x3000-byte NSO0 module with:
+/// - `.text` at 0x0000 (size 0x100, optional LZ4 compression) containing MOD0 pointer + DT_INIT ADRP/LDR
+/// - `.rodata` at 0x1000 (size 0x800) containing MOD0, PT_DYNAMIC (DT_HASH or DT_GNU_HASH), symtab, strtab, rela, jmprel, relr
+/// - `.data` at 0x2000 (size 0x200) + bss 0x200 -> aligned image_size = 0x3000
+/// - Optional SHA-256 segment hashes (flags bits 3..5) and 32-byte build_id at 0x40..0x60.
+priv fn build_synthetic_nso(
+    use_gnu_hash: bool,
+    compress_text: bool,
+    with_hashes: bool,
+    corrupt_hash_seg: i32,
+    include_nnmain_def: bool,
+    include_nnmain_ref: bool,
+    include_unresolved_import: bool,
+    build_id_byte: u8
+) -> Vec<u8> {
+    // 1) Build .text (0x100 bytes)
+    let text: Vec<u8> = Vec.with_capacity(0x100)
+    for _ in 0u64..0x100 { text.push(0) }
+    // Offset 0x04: MOD0 offset = 0x1000 (start of .rodata)
+    put_u32(mut text, 0x04, 0x1000)
+    // DT_INIT at 0x20: PACIBSP at +0, ADRP X8, +0x2000 at +20 (0x34), LDR W0, [X8, #4] at +24 (0x38)
+    put_u32(mut text, 0x20, 0xd503237fu32)
+    let adrp: u32 = 0x90000000u32 | (2u32 << 29u32) | 8u32
+    let ldr: u32 = 0xb9400000u32 | (1u32 << 10u32) | (8u32 << 5u32)
+    put_u32(mut text, 0x34, adrp)
+    put_u32(mut text, 0x38, ldr)
+    // Patch target instruction at 0x80: NOP (0xd503201f)
+    put_u32(mut text, 0x80, 0xd503201fu32)
+
+    // 2) Build .rodata (0x800 bytes, mapped at 0x1000)
+    let ro: Vec<u8> = Vec.with_capacity(0x800)
+    for _ in 0u64..0x800 { ro.push(0) }
+    // MOD0 at ro+0x00 (mem 0x1000): "MOD0", dynamic_rel = +0x20 (mem 0x1020)
+    put_bytes(mut ro, 0x00, b"MOD0")
+    put_u32(mut ro, 0x04, 0x20)
+
+    // String table at ro+0x300 (mem 0x1300):
+    //   0: ""
+    //   1: "nnMain\0"
+    //   8: "ext_fn\0"
+    //   15: "weak_fn\0"
+    //   23: "hook_fn\0"
+    //   31: "missing_strong\0"
+    let strtab_mem: u64 = 0x1300
+    put_bytes(mut ro, 0x301, b"nnMain\0")
+    put_bytes(mut ro, 0x308, b"ext_fn\0")
+    put_bytes(mut ro, 0x30f, b"weak_fn\0")
+    put_bytes(mut ro, 0x317, b"hook_fn\0")
+    put_bytes(mut ro, 0x31f, b"missing_strong\0")
+
+    // Symbol table at ro+0x200 (mem 0x1200): 6 entries * 24 bytes = 144 bytes
+    //   0: STN_UNDEF
+    //   1: nnMain (shndx=1 if defined else 0, value=0x40, STB_GLOBAL=1 => info=0x12)
+    //   2: ext_fn (shndx=0 undefined strong, STB_GLOBAL => info=0x12)
+    //   3: weak_fn (shndx=0 undefined weak, STB_WEAK=2 => info=0x22)
+    //   4: hook_fn (shndx=1 defined value=0x60, STB_GLOBAL => info=0x12)
+    //   5: missing_strong (shndx=0 undefined strong, STB_GLOBAL => info=0x12)
+    let symtab_mem: u64 = 0x1200
+    let nsyms: u64 = 6
+    // Sym 1: nnMain
+    put_u32(mut ro, 0x200 + 24 * 1, 1)
+    let nn_shndx: u32 = if include_nnmain_def { 1 } else { 0 }
+    put_u32(mut ro, 0x200 + 24 * 1 + 4, 0x12u32 | (nn_shndx << 16u32))
+    put_u64(mut ro, 0x200 + 24 * 1 + 8, 0x40)
+    // Sym 2: ext_fn
+    put_u32(mut ro, 0x200 + 24 * 2, 8)
+    put_u32(mut ro, 0x200 + 24 * 2 + 4, 0x12u32)
+    // Sym 3: weak_fn (STB_WEAK = 2 -> info = 0x22)
+    put_u32(mut ro, 0x200 + 24 * 3, 15)
+    put_u32(mut ro, 0x200 + 24 * 3 + 4, 0x22u32)
+    // Sym 4: hook_fn
+    put_u32(mut ro, 0x200 + 24 * 4, 23)
+    put_u32(mut ro, 0x200 + 24 * 4 + 4, 0x12u32 | (1u32 << 16u32))
+    put_u64(mut ro, 0x200 + 24 * 4 + 8, 0x60)
+    // Sym 5: missing_strong
+    put_u32(mut ro, 0x200 + 24 * 5, 31)
+    put_u32(mut ro, 0x200 + 24 * 5 + 4, 0x12u32)
+
+    // Hash table at ro+0x400 (mem 0x1400)
+    let hash_mem: u64 = 0x1400
+    if use_gnu_hash {
+        // nbuckets=1, symoffset=1, bloom_size=1, bloom_shift=0
+        put_u32(mut ro, 0x400, 1)
+        put_u32(mut ro, 0x404, 1)
+        put_u32(mut ro, 0x408, 1)
+        put_u32(mut ro, 0x40c, 0)
+        // bloom[0] at +0x10 (8 bytes)
+        put_u64(mut ro, 0x410, 0)
+        // bucket[0] at +0x18 -> starts at sym 1
+        put_u32(mut ro, 0x418, 1)
+        // chains at +0x1c for syms 1..5 (last entry has bit 0 = 1 -> nsyms = 6)
+        put_u32(mut ro, 0x41c, 0)
+        put_u32(mut ro, 0x420, 0)
+        put_u32(mut ro, 0x424, 0)
+        put_u32(mut ro, 0x428, 0)
+        put_u32(mut ro, 0x42c, 1)
+    } else {
+        // SysV DT_HASH: nbucket=1, nchain=nsyms
+        put_u32(mut ro, 0x400, 1)
+        put_u32(mut ro, 0x404, nsyms.to_u32())
+    }
+
+    // RELA table at ro+0x500 (mem 0x1500)
+    let rela_mem: u64 = 0x1500
+    let rela_count: u64 = 0
+    // Entry 0: R_AARCH64_RELATIVE at data+0x00 (0x2000), addend = 0x1234
+    put_u64(mut ro, 0x500 + rela_count * 24, 0x2000)
+    put_u64(mut ro, 0x500 + rela_count * 24 + 8, 1027u64)
+    put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0x1234)
+    rela_count += 1
+
+    // Entry 1: R_AARCH64_ABS64 -> nnMain (sym 1) at data+0x08 (0x2008), addend = 0
+    if include_nnmain_ref {
+        put_u64(mut ro, 0x500 + rela_count * 24, 0x2008)
+        put_u64(mut ro, 0x500 + rela_count * 24 + 8, (1u64 << 32) | 257u64)
+        put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0)
+        rela_count += 1
+    }
+
+    // Entry 2: R_AARCH64_GLOB_DAT -> weak_fn (sym 3) at data+0x10 (0x2010), addend = 0
+    put_u64(mut ro, 0x500 + rela_count * 24, 0x2010)
+    put_u64(mut ro, 0x500 + rela_count * 24 + 8, (3u64 << 32) | 1025u64)
+    put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0)
+    rela_count += 1
+
+    // Entry 3: R_AARCH64_ABS64 -> hook_fn (sym 4) at data+0x18 (0x2018), addend = 0
+    put_u64(mut ro, 0x500 + rela_count * 24, 0x2018)
+    put_u64(mut ro, 0x500 + rela_count * 24 + 8, (4u64 << 32) | 257u64)
+    put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0)
+    rela_count += 1
+
+    if include_unresolved_import {
+        put_u64(mut ro, 0x500 + rela_count * 24, 0x2020)
+        put_u64(mut ro, 0x500 + rela_count * 24 + 8, (5u64 << 32) | 257u64)
+        put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0)
+        rela_count += 1
+    }
+
+    // JMPREL table at ro+0x600 (mem 0x1600): R_AARCH64_JUMP_SLOT -> hook_fn (sym 4) at data+0x28 (0x2028)
+    let jmprel_mem: u64 = 0x1600
+    put_u64(mut ro, 0x600, 0x2028)
+    put_u64(mut ro, 0x608, (4u64 << 32) | 1026u64)
+    put_u64(mut ro, 0x610, 0)
+    let jmprel_count: u64 = 1
+
+    // RELR table at ro+0x680 (mem 0x1680): 2 entries patching 0x2030 and 0x2038
+    let relr_mem: u64 = 0x1680
+    put_u64(mut ro, 0x680, 0x2030)
+    put_u64(mut ro, 0x688, 0x3)
+
+    // PT_DYNAMIC at ro+0x20 (mem 0x1020)
+    let d: u64 = 0x20
+    put_u64(mut ro, d, 6); put_u64(mut ro, d + 8, symtab_mem); d += 16 // DT_SYMTAB
+    put_u64(mut ro, d, 5); put_u64(mut ro, d + 8, strtab_mem); d += 16 // DT_STRTAB
+    if use_gnu_hash {
+        put_u64(mut ro, d, 0x6ffffef5); put_u64(mut ro, d + 8, hash_mem); d += 16 // DT_GNU_HASH
+    } else {
+        put_u64(mut ro, d, 4); put_u64(mut ro, d + 8, hash_mem); d += 16 // DT_HASH
+    }
+    put_u64(mut ro, d, 7); put_u64(mut ro, d + 8, rela_mem); d += 16 // DT_RELA
+    put_u64(mut ro, d, 8); put_u64(mut ro, d + 8, rela_count * 24); d += 16 // DT_RELASZ
+    put_u64(mut ro, d, 23); put_u64(mut ro, d + 8, jmprel_mem); d += 16 // DT_JMPREL
+    put_u64(mut ro, d, 2); put_u64(mut ro, d + 8, jmprel_count * 24); d += 16 // DT_PLTRELSZ
+    put_u64(mut ro, d, 0x24); put_u64(mut ro, d + 8, relr_mem); d += 16 // DT_RELR
+    put_u64(mut ro, d, 0x23); put_u64(mut ro, d + 8, 16); d += 16 // DT_RELRSZ
+    put_u64(mut ro, d, 12); put_u64(mut ro, d + 8, 0x20); d += 16 // DT_INIT
+    put_u64(mut ro, d, 25); put_u64(mut ro, d + 8, 0x2040); d += 16 // DT_INIT_ARRAY
+    put_u64(mut ro, d, 27); put_u64(mut ro, d + 8, 16); d += 16 // DT_INIT_ARRAYSZ
+    put_u64(mut ro, d, 0); put_u64(mut ro, d + 8, 0) // DT_NULL
+
+    // 3) Build .data (0x200 bytes, mapped at 0x2000)
+    let data: Vec<u8> = Vec.with_capacity(0x200)
+    for _ in 0u64..0x200 { data.push(0) }
+    // Seed addends for RELR slots at 0x2030 and 0x2038
+    put_u64(mut data, 0x30, 0x55)
+    put_u64(mut data, 0x38, 0x66)
+
+    // Optionally LZ4-encode `.text` as a single literal block (0x100 = 15 + 241 literals)
+    let text_payload: Vec<u8> = if compress_text {
+        let b = std.bytes.Bytes.with_capacity(0x102)
+        b.push_byte(0xf0u8) // lit_len = 15 (extended), match_len = 0
+        b.push_byte(241u8)  // +241 = 256 literals, then end of block
+        b.push_bytes(text)
+        b.into_vec()
+    } else {
+        text.clone()
+    }
+
+    // 4) Assemble NSO0 header (0x100 bytes) + payloads
+    let text_off: u64 = 0x100
+    let ro_off: u64 = text_off + text_payload.len()
+    let data_file_off: u64 = ro_off + ro.len()
+    let total_len: u64 = data_file_off + data.len()
+    let nso: Vec<u8> = Vec.with_capacity(total_len)
+    for _ in 0..total_len { nso.push(0) }
+
+    put_bytes(mut nso, 0x00, b"NSO0")
+    let flags: u32 = (if compress_text { 1u32 } else { 0u32 })
+        | (if with_hashes { 0x38u32 } else { 0u32 })
+    put_u32(mut nso, 0x0c, flags)
+    // text segment header at 0x10
+    put_u32(mut nso, 0x10, text_off.to_u32())
+    put_u32(mut nso, 0x14, 0x0000)
+    put_u32(mut nso, 0x18, 0x0100)
+    // ro segment header at 0x20
+    put_u32(mut nso, 0x20, ro_off.to_u32())
+    put_u32(mut nso, 0x24, 0x1000)
+    put_u32(mut nso, 0x28, 0x0800)
+    // data segment header at 0x30
+    put_u32(mut nso, 0x30, data_file_off.to_u32())
+    put_u32(mut nso, 0x34, 0x2000)
+    put_u32(mut nso, 0x38, 0x0200)
+    // bss size at 0x3c -> 0x2000 + 0x200 + 0x200 = 0x2400 -> page aligned = 0x3000
+    put_u32(mut nso, 0x3c, 0x0200)
+
+    // 32-byte build_id at 0x40..0x60
+    for i in 0u64..32 {
+        nso[0x40 + i] = build_id_byte
+    }
+
+    // Compressed sizes at 0x60..0x6c
+    put_u32(mut nso, 0x60, text_payload.len().to_u32())
+    put_u32(mut nso, 0x64, ro.len().to_u32())
+    put_u32(mut nso, 0x68, data.len().to_u32())
+
+    // Segment SHA-256 hashes at 0xa0, 0xc0, 0xe0
+    if with_hashes {
+        let h0 = std.crypto.sha256(text)
+        let h1 = std.crypto.sha256(ro)
+        let h2 = std.crypto.sha256(data)
+        put_bytes(mut nso, 0xa0, h0)
+        put_bytes(mut nso, 0xc0, h1)
+        put_bytes(mut nso, 0xe0, h2)
+        if corrupt_hash_seg >= 0 && corrupt_hash_seg <= 2 {
+            let off = 0xa0 + corrupt_hash_seg.to_u64() * 32
+            nso[off] = nso[off] ^ 0xffu8
+        }
+    }
+
+    put_bytes(mut nso, text_off, text_payload)
+    put_bytes(mut nso, ro_off, ro)
+    put_bytes(mut nso, data_file_off, data)
+    nso
+}
+
 test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     // 1) Pure literals: "Hello" (token 0x50, 5 literals)
     let lit = [0x50u8, 0x48u8, 0x65u8, 0x6cu8, 0x6cu8, 0x6fu8]
     let out1 = [0u8; 5]
-    assert(decompress_block(lit, mut out1) == 5i64)
-    assert(out1[0u64] == 0x48u8 && out1[4u64] == 0x6fu8)
+    assert(decompress_block(lit, mut out1) == 5)
+    assert(out1[0] == 'H' && out1[4] == 'o')
 
     // 2) Overlapping RLE: literal 'A' (1 byte) + match offset=1, len=4+6=10 + 0-lit end => 11 'A's
     let rle = [0x16u8, 0x41u8, 0x01u8, 0x00u8, 0x00u8]
     let out2 = [0u8; 11]
-    assert(decompress_block(rle, mut out2) == 11i64)
-    for i in 0u64..11u64 {
-        assert(out2[i] == 0x41u8)
+    assert(decompress_block(rle, mut out2) == 11)
+    for i in 0u64..11 {
+        assert(out2[i] == 'A')
     }
 
     // 2b) Extended literal (15 + 1 = 16) + extended match (15 + 4 + 1 = 20) + trailing literal
@@ -24,13 +282,13 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
         0x10u8, 0x43u8
     ]
     let out_ext = [0u8; 37]
-    assert(decompress_block(ext, mut out_ext) == 37i64)
-    assert(out_ext[0u64] == 0x42u8 && out_ext[35u64] == 0x42u8 && out_ext[36u64] == 0x43u8)
+    assert(decompress_block(ext, mut out_ext) == 37)
+    assert(out_ext[0] == 'B' && out_ext[35] == 'B' && out_ext[36] == 'C')
 
     // 3) Empty input
     let empty: [u8; 0] = []
     let out3: [u8; 0] = []
-    assert(decompress_block(empty, mut out3) == 0i64)
+    assert(decompress_block(empty, mut out3) == 0)
 
     // 4) Zero match offset is rejected
     let bad = [0x10u8, 0x41u8, 0x00u8, 0x00u8]
@@ -38,78 +296,197 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     assert(decompress_block(bad, mut out4) == LZ4_ERR_CORRUPT)
 }
 
-test "validate_layout checks order, alignment, limits, and overlap" {
-    let err = LayoutErr { code: 0i32, index: 0u32 }
-    let ok = [
-        LayoutSpec { base: 0x7000000000u64, size: 0x200000u64, ordinal: 0u32, _pad: 0u32 },
-        LayoutSpec { base: 0x7000200000u64, size: 0x200000u64, ordinal: 11u32, _pad: 0u32 }
+test "validate_layout and high-level validate_entries error paths" {
+    assert(ModuleName.from_exefs_name("main") == .Some(.Main))
+    assert(ModuleName.from_exefs_name("sdk") == .Some(.Sdk))
+    assert(ModuleName.from_exefs_name("main.npdm") == .None)
+    assert(std.text.show(ModuleName.Subsdk3) == "subsdk3")
+
+    let empty: [LayoutEntry; 0] = []
+    let r_empty = try validate_entries(empty)
+    assert(r_empty.err() == .Some(.EmptyLayout))
+
+    let dup = [
+        LayoutEntry { name: .Main, base: GuestAddr.new(0x7000000000), size: 0x3000 },
+        LayoutEntry { name: .Main, base: GuestAddr.new(0x7000200000), size: 0x3000 }
     ]
-    assert(validate_layout(ok, mut err) == 0i64)
-    assert(err.code == LAY_OK)
+    assert((try validate_entries(dup)).err() == .Some(.Duplicate { name: .Main }))
+
+    let ooo = [
+        LayoutEntry { name: .Sdk, base: GuestAddr.new(0x7000000000), size: 0x3000 },
+        LayoutEntry { name: .Main, base: GuestAddr.new(0x7000200000), size: 0x3000 }
+    ]
+    assert((try validate_entries(ooo)).err() == .Some(.OutOfOrder { name: .Main }))
+
+    let unaligned = [LayoutEntry { name: .Main, base: GuestAddr.new(0x7000001000), size: 0x3000 }]
+    assert((try validate_entries(unaligned)).err() == .Some(.UnalignedBase { name: .Main }))
+
+    let zero = [LayoutEntry { name: .Main, base: GuestAddr.new(0x7000000000), size: 0 }]
+    assert((try validate_entries(zero)).err() == .Some(.ZeroSize { name: .Main }))
+
+    let over_limit = [LayoutEntry { name: .Main, base: GuestAddr.new(ADDRESS_LIMIT), size: 0x3000 }]
+    assert((try validate_entries(over_limit)).err() == .Some(.AddressLimit { name: .Main }))
 
     let overlap = [
-        LayoutSpec { base: 0x7000000000u64, size: 0x400000u64, ordinal: 0u32, _pad: 0u32 },
-        LayoutSpec { base: 0x7000200000u64, size: 0x200000u64, ordinal: 1u32, _pad: 0u32 }
+        LayoutEntry { name: .Main, base: GuestAddr.new(0x7000000000), size: 0x400000 },
+        LayoutEntry { name: .Subsdk0, base: GuestAddr.new(0x7000200000), size: 0x200000 }
     ]
-    assert(validate_layout(overlap, mut err) < 0i64)
-    assert(err.code == LAY_OVERLAP && err.index == 1u32)
-
-    let unaligned = [
-        LayoutSpec { base: 0x7000001000u64, size: 0x1000u64, ordinal: 0u32, _pad: 0u32 }
-    ]
-    assert(validate_layout(unaligned, mut err) < 0i64)
-    assert(err.code == LAY_UNALIGNED_BASE)
+    assert((try validate_entries(overlap)).err() == .Some(.Overlap { name: .Subsdk0 }))
 }
 
-test "nso_probe rejects non-NSO and validates valid header" {
-    let info = NsoInfo { image_size: 0u64, text_end: 0u64, data_off: 0u64 }
+test "nso0 decoding, lz4 decompression, sha256 hash verification, and build-id" {
+    let info = NsoInfo { image_size: 0, text_end: 0, data_off: 0 }
     let bad = [0u8; 0x100]
-    assert(nso_probe(bad, 0x3000u64, mut info) == NSO_ERR_NOT_NSO)
+    assert(nso_probe(bad, 0x3000, mut info) == NSO_ERR_NOT_NSO)
 
-    let raw = [0u8; 0x100]
-    raw[0u64] = 0x4eu8
-    raw[1u64] = 0x53u8
-    raw[2u64] = 0x4fu8
-    raw[3u64] = 0x30u8
-    // text: mem=0, size=0x100; ro: mem=0x1000, size=0x100; data: mem=0x2000, size=0x100; bss=0
-    raw[0x15u64] = 0x00u8
-    raw[0x19u64] = 0x01u8
-    raw[0x25u64] = 0x10u8
-    raw[0x29u64] = 0x01u8
-    raw[0x35u64] = 0x20u8
-    raw[0x39u64] = 0x01u8
-    assert(nso_probe(raw, 0x3000u64, mut info) == NSO_OK)
-    assert(info.image_size == 0x3000u64)
-    assert(info.text_end == 0x100u64)
-    assert(info.data_off == 0x2000u64)
+    // Valid compressed NSO with SHA-256 segment hashes and build-id 0xab...
+    let raw = build_synthetic_nso(false, true, true, -1, true, true, false, 0xabu8)
+    let expected_bid = [0xabu8; 32]
+    assert(verify_build_id(raw, expected_bid))
+    let img = decode_nso_with_build_id(raw, .Main, 0x3000, expected_bid)?
+    assert(img.bytes.len() == 0x3000 && img.text_end == 0x100 && img.data_off == 0x2000)
+    assert(read_u32_le(img.bytes, 0x04) == .Some(0x1000))
+
+    // Wrong build-id fails BuildIdMismatch
+    let wrong_bid = [0xcdu8; 32]
+    let bid_res = try decode_nso_with_build_id(raw, .Main, 0x3000, wrong_bid)
+    assert(bid_res.err() == .Some(.BuildIdMismatch { name: .Main }))
+
+    // Corrupted segment 1 SHA-256 hash fails HashMismatch { segment: 1 }
+    let bad_hash = build_synthetic_nso(false, true, true, 1, true, true, false, 0xabu8)
+    let hash_res = try decode_nso(bad_hash, .Main, 0x3000)
+    assert(hash_res.err() == .Some(.HashMismatch { name: .Main, segment: 1 }))
+
+    // Wrong layout size fails ImageSize
+    let size_res = try decode_nso(raw, .Main, 0x4000)
+    assert(size_res.err() == .Some(.ImageSize { name: .Main, image: 0x3000, layout: 0x4000 }))
+}
+
+test "full mod0 elf64 load, relocations, overrides/observers, patches, and MemFs exefs" {
+    provide { std.sys.MemFs } {
+        let base: u64 = 0x7000000000
+        let raw_sysv = build_synthetic_nso(false, true, true, -1, true, true, false, 0x11u8)
+        std.sys.Fs.make_dir_all("/exefs")?
+        std.sys.Fs.write("/exefs/main", raw_sysv)?
+
+        let layout = [LayoutEntry { name: .Main, base: GuestAddr.new(base), size: 0x3000 }]
+        let bindings = RelocationBindings {
+            overrides: [HostSymbol { name: "hook_fn", address: GuestAddr.new(0x5000000000) }],
+            observers: [HostSymbol { name: "hook_fn", address: GuestAddr.new(0x6000000000) }]
+        }
+        let patches = [
+            ImagePatch { address: base + 0x80, original: 0xd503201fu32, replacement: 0xd503203fu32 }
+        ]
+
+        let (mods, syms) = load_patched_symbols("/exefs", layout, bindings, patches)?
+        assert(mods.len() == 1)
+        let m = mods[0].module.clone()
+        assert(m.name == .Main && m.base == GuestAddr.new(base) && m.size == 0x3000)
+        assert(m.init == .Some(GuestAddr.new(base + 0x20)))
+        assert(m.init_array == .Some(GuestAddr.new(base + 0x2040)) && m.init_array_size == 16)
+        // PACIBSP + ADRP(+0x2000) + LDR(+4) => base + 0x2004
+        assert(m.ctor_flag == .Some(GuestAddr.new(base + 0x2004)))
+        assert(m.build_id[0] == 0x11u8 && m.build_id[31] == 0x11u8)
+
+        // Symbol table holds guest definitions
+        assert(syms.get("nnMain") == .Some(GuestAddr.new(base + 0x40)))
+        assert(syms.get("hook_fn") == .Some(GuestAddr.new(base + 0x60)))
+
+        // Verify all relocated slots in `.data`:
+        // 0x2000: R_AARCH64_RELATIVE (base + 0x1234)
+        assert(read_u64_le(mods[0].image, 0x2000) == .Some(base + 0x1234))
+        // 0x2008: R_AARCH64_ABS64 -> nnMain (base + 0x40)
+        assert(read_u64_le(mods[0].image, 0x2008) == .Some(base + 0x40))
+        // 0x2010: R_AARCH64_GLOB_DAT -> weak_fn unresolved => 0
+        assert(read_u64_le(mods[0].image, 0x2010) == .Some(0))
+        // 0x2018: R_AARCH64_ABS64 -> hook_fn override (0x5000000000)
+        assert(read_u64_le(mods[0].image, 0x2018) == .Some(0x5000000000))
+        // 0x2028: R_AARCH64_JUMP_SLOT -> hook_fn observer wins over override (0x6000000000)
+        assert(read_u64_le(mods[0].image, 0x2028) == .Some(0x6000000000))
+        // 0x2030, 0x2038: RELR relative slots
+        assert(read_u64_le(mods[0].image, 0x2030) == .Some(base + 0x55))
+        assert(read_u64_le(mods[0].image, 0x2038) == .Some(base + 0x66))
+        // 0x80: validated image patch applied
+        assert(read_u32_le(mods[0].image, 0x80) == .Some(0xd503203fu32))
+
+        // DT_GNU_HASH variant also loads cleanly
+        let raw_gnu = build_synthetic_nso(true, false, true, -1, true, true, false, 0x22u8)
+        std.sys.Fs.write("/exefs/main", raw_gnu)?
+        let gnu_mods = load("/exefs", layout, RelocationBindings.none())?
+        assert(gnu_mods.len() == 1 && gnu_mods[0].module.build_id[0] == 0x22u8)
+    }
+}
+
+test "elf error paths: unresolved strong import, nnMain identity, and patch conflicts" {
+    let base: u64 = 0x7000000000
+    let layout = [LayoutEntry { name: .Main, base: GuestAddr.new(base), size: 0x3000 }]
+    let empty_patches: [ImagePatch; 0] = []
+
+    // 1) Unresolved strong import
+    let raw_unres = build_synthetic_nso(false, false, false, -1, true, true, true, 0x00u8)
+    let r_unres = try load_from_raw([move raw_unres], layout, RelocationBindings.none(), empty_patches)
+    assert(r_unres.err() == .Some(.Unresolved { name: .Main, symbol: "missing_strong" }))
+
+    // 2) Missing nnMain definition -> IdentityMissing
+    let raw_no_def = build_synthetic_nso(false, false, false, -1, false, false, false, 0x00u8)
+    let r_no_def = try load_from_raw([move raw_no_def], layout, RelocationBindings.none(), empty_patches)
+    assert(r_no_def.err() == .Some(.IdentityMissing))
+
+    // 3) No nnMain relocation reference -> IdentityAbsent
+    let raw_no_ref = build_synthetic_nso(false, false, false, -1, true, false, false, 0x00u8)
+    let r_no_ref = try load_from_raw([move raw_no_ref], layout, RelocationBindings.none(), empty_patches)
+    assert(r_no_ref.err() == .Some(.IdentityAbsent))
+
+    // 4) Overriding nnMain on non-jump relocation -> IdentityMismatch
+    let raw_ok = build_synthetic_nso(false, false, false, -1, true, true, false, 0x00u8)
+    let bad_bind = RelocationBindings {
+        overrides: [HostSymbol { name: "nnMain", address: GuestAddr.new(0x9999) }],
+        observers: []
+    }
+    let r_mis = try load_from_raw([raw_ok.clone()], layout, bad_bind, empty_patches)
+    assert(r_mis.err() == .Some(.IdentityMismatch {
+        name: .Main,
+        offset: 0x2008,
+        actual: 0x9999,
+        expected: base + 0x40
+    }))
+
+    // 5) Patch mismatch & unaligned patch address
+    let bad_patch = [ImagePatch { address: base + 0x80, original: 0x11111111u32, replacement: 0 }]
+    let r_patch = try load_from_raw([raw_ok.clone()], layout, RelocationBindings.none(), bad_patch)
+    assert(r_patch.err() == .Some(.ImagePatch {
+        address: base + 0x80,
+        expected: 0x11111111u32,
+        actual: .Some(0xd503201fu32)
+    }))
+
+    let unaligned_patch = [ImagePatch { address: base + 0x81, original: 0, replacement: 0 }]
+    let r_un = try load_from_raw([move raw_ok], layout, RelocationBindings.none(), unaligned_patch)
+    assert(r_un.err() == .Some(.ImagePatch { address: base + 0x81, expected: 0, actual: .None }))
+
+    // 6) LoadError Show formatting
+    assert(std.text.show(LoadError.EmptyLayout) == "layout is empty")
+    assert(std.text.show(LoadError.Unresolved { name: .Main, symbol: "foo" }) == "main strong import foo is unresolved")
+    assert(std.text.show(LoadError.IdentityMissing) == "nnMain is not defined")
 }
 
 test "relr relocation and ctor_flag extraction" {
     let img = [0u8; 0x4000]
-    // Place RELR at 0x100: [0x2000, (1<<1) | 1] => patches 0x2000 and 0x2008
-    assert(write_u64_le(mut img, 0x100u64, 0x2000u64))
-    assert(write_u64_le(mut img, 0x108u64, 0x3u64))
-    assert(write_u64_le(mut img, 0x2000u64, 0x10u64))
-    assert(write_u64_le(mut img, 0x2008u64, 0x20u64))
-    let err = RelocErr { code: 0i32, reloc_type: 0u32, index: 0u64, offset: 0u64, symbol: 0u32, _pad: 0u32 }
-    assert(apply_relr(mut img, 0x7000000000u64, 0x2000u64, 0x100u64, 2u64, mut err) == 0i64)
-    let .Some(v0) = read_u64_le(img, 0x2000u64) else { assert(false); return () }
-    let .Some(v1) = read_u64_le(img, 0x2008u64) else { assert(false); return () }
-    assert(v0 == 0x7000000010u64)
-    assert(v1 == 0x7000000020u64)
+    assert(write_u64_le(mut img, 0x100, 0x2000))
+    assert(write_u64_le(mut img, 0x108, 0x3))
+    assert(write_u64_le(mut img, 0x2000, 0x10))
+    assert(write_u64_le(mut img, 0x2008, 0x20))
+    let err = RelocErr { code: 0, reloc_type: 0, index: 0, offset: 0, symbol: 0, _pad: 0 }
+    assert(apply_relr(mut img, 0x7000000000, 0x2000, 0x100, 2, mut err) == 0)
+    assert(read_u64_le(img, 0x2000) == .Some(0x7000000010))
+    assert(read_u64_le(img, 0x2008) == .Some(0x7000000020))
 
-    // Encode ADRP X8, +0x2000 (immlo=2 at bits 30:29, immhi=0; pc=0x7000000010 -> page 0x7000002000) and LDR W0, [X8, #4]
+    // ADRP X8, +0x2000 at 0x10 (no PACIBSP) + LDR W0, [X8, #4] at 0x14
     let adrp: u32 = 0x90000000u32 | (2u32 << 29u32) | 8u32
     let ldr: u32 = 0xb9400000u32 | (1u32 << 10u32) | (8u32 << 5u32)
-    img[0x10u64] = (adrp & 0xffu32).to_u8()
-    img[0x11u64] = ((adrp >> 8u32) & 0xffu32).to_u8()
-    img[0x12u64] = ((adrp >> 16u32) & 0xffu32).to_u8()
-    img[0x13u64] = ((adrp >> 24u32) & 0xffu32).to_u8()
-    img[0x14u64] = (ldr & 0xffu32).to_u8()
-    img[0x15u64] = ((ldr >> 8u32) & 0xffu32).to_u8()
-    img[0x16u64] = ((ldr >> 16u32) & 0xffu32).to_u8()
-    img[0x17u64] = ((ldr >> 24u32) & 0xffu32).to_u8()
-    let flag: u64 = 0u64
-    assert(ctor_flag(img, 0x7000000000u64, 0u64, 1u32, 0x2000u64, 0x4000u64, mut flag) == 1i64)
-    assert(flag == 0x7000002004u64)
+    assert(write_u32_le(mut img, 0x10, adrp))
+    assert(write_u32_le(mut img, 0x14, ldr))
+    let flag: u64 = 0
+    assert(ctor_flag(img, 0x7000000000, 0, 1, 0x2000, 0x4000, mut flag) == 1)
+    assert(flag == 0x7000002004)
 }

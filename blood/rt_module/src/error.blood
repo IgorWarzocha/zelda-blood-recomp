@@ -1,0 +1,118 @@
+namespace rt_module
+
+// Failures from reading an ExeFS, placing an NSO, verifying hashes/build-id,
+// or relocating an ELF image (1:1 parity with `rt-module/src/error.rs`).
+
+/// Which relocation table contained a bad entry.
+@derive(Copy, Eq)
+pub enum RelocTable {
+    Rela
+    JumpSlot
+    Relr
+}
+
+pub fn RelocTable.label(t: RelocTable) -> str {
+    match t {
+        .Rela => "RELA"
+        .JumpSlot => "JUMP_SLOT"
+        .Relr => "RELR"
+    }
+}
+
+/// Why `load` did not return modules.
+@derive(Eq)
+pub enum LoadError {
+    EmptyLayout
+    OutOfOrder { name: ModuleName }
+    Duplicate { name: ModuleName }
+    UnalignedBase { name: ModuleName }
+    ZeroSize { name: ModuleName }
+    AddressLimit { name: ModuleName }
+    Overlap { name: ModuleName }
+    Read { name: ModuleName, path: str, detail: str }
+    TooLarge { name: ModuleName, len: u64 }
+    NotNso { name: ModuleName }
+    Truncated { name: ModuleName }
+    SegmentFile { name: ModuleName, segment: u8 }
+    Lz4 { name: ModuleName, segment: u8 }
+    HashMismatch { name: ModuleName, segment: u8 }
+    BuildIdMismatch { name: ModuleName }
+    ImageSize { name: ModuleName, image: u64, layout: u64 }
+    SegmentOrder { name: ModuleName }
+    DataAlign { name: ModuleName }
+    SegmentImage { name: ModuleName, segment: u8 }
+    ImageEnd { name: ModuleName }
+    MissingMod0 { name: ModuleName }
+    Dynamic { name: ModuleName }
+    SymbolName { name: ModuleName, index: u32 }
+    Relocation { name: ModuleName, table: RelocTable, index: u64, offset: u64 }
+    RelocationType { name: ModuleName, index: u64, reloc_type: u32 }
+    SymbolIndex { name: ModuleName, index: u64, symbol: u32 }
+    Unresolved { name: ModuleName, symbol: str }
+    IdentityMissing
+    IdentityMismatch { name: ModuleName, offset: u64, actual: u64, expected: u64 }
+    IdentityAbsent
+    ImagePatch { address: u64, expected: u32, actual: Option<u32> }
+}
+
+priv fn hex_u64(v: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("0x")
+    b.push_hex(v, 1, .Lower)
+    b.into_str_lossy()
+}
+
+priv fn hex_u32_pad(v: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("0x")
+    b.push_hex(v.to_u64(), 8, .Lower)
+    b.into_str_lossy()
+}
+
+impl std.Show for LoadError {
+    fn show(x: LoadError, mut s: str) {
+        match x {
+            .EmptyLayout => s.push("layout is empty")
+            .ImagePatch { address, expected, actual } => {
+                let act = match actual {
+                    .Some(v) => "Some(${hex_u32_pad(v)})"
+                    .None => "None"
+                }
+                s.push("image patch at ${hex_u64(address)} expected ${hex_u32_pad(expected)}, found $act")
+            }
+            .OutOfOrder { name } => s.push("$name is out of load order")
+            .Duplicate { name } => s.push("$name is listed twice")
+            .UnalignedBase { name } => s.push("$name base is not 2 MiB aligned")
+            .ZeroSize { name } => s.push("$name has an empty image")
+            .AddressLimit { name } => s.push("$name ends above the 39-bit address limit")
+            .Overlap { name } => s.push("$name overlaps another module")
+            .Read { name, path, detail } => s.push("cannot read $name at $path: $detail")
+            .TooLarge { name, len } => s.push("$name is ${hex_u64(len)} bytes on disk, past the read limit")
+            .NotNso { name } => s.push("$name is not an NSO")
+            .Truncated { name } => s.push("$name is shorter than an NSO header")
+            .SegmentFile { name, segment } => s.push("$name segment $segment lies outside the file")
+            .Lz4 { name, segment } => s.push("$name segment $segment LZ4 data is corrupt")
+            .HashMismatch { name, segment } => s.push("$name segment $segment SHA-256 hash mismatch")
+            .BuildIdMismatch { name } => s.push("$name build-id mismatch")
+            .ImageSize { name, image, layout } => s.push("$name image is ${hex_u64(image)} bytes, layout says ${hex_u64(layout)}")
+            .SegmentOrder { name } => s.push("$name segments are out of order")
+            .DataAlign { name } => s.push("$name data segment is not page aligned")
+            .SegmentImage { name, segment } => s.push("$name segment $segment exceeds the image")
+            .ImageEnd { name } => s.push("$name image size overflows")
+            .MissingMod0 { name } => s.push("$name has no MOD0 header")
+            .Dynamic { name } => s.push("$name dynamic section is incomplete")
+            .SymbolName { name, index } => s.push("$name symbol $index has a bad name")
+            .Relocation { name, table, index, offset } => {
+                s.push("${table.label()} relocation $index in $name writes ${hex_u64(offset)}, outside the data segment")
+            }
+            .RelocationType { name, index, reloc_type } => s.push("$name relocation $index has type $reloc_type")
+            .SymbolIndex { name, index, symbol } => s.push("$name relocation $index names symbol $symbol")
+            .Unresolved { name, symbol } => s.push("$name strong import $symbol is unresolved")
+            .IdentityMissing => s.push("nnMain is not defined")
+            .IdentityMismatch { name, offset, actual, expected } => {
+                s.push("$name +${hex_u64(offset)} refers to nnMain as ${hex_u64(actual)}, not ${hex_u64(expected)}")
+            }
+            .IdentityAbsent => s.push("no reference to nnMain to check")
+        }
+    }
+}
