@@ -360,6 +360,123 @@ TARGET_STRUCTS = [
     "VkColorBlendEquationEXT",
     "VkVertexInputBindingDescription2EXT",
     "VkVertexInputAttributeDescription2EXT",
+    # Everything else the renderer fills or reads
+    "VkBaseInStructure",
+    "VkCalibratedTimestampInfoKHR",
+    "VkClearAttachment",
+    "VkClearColorValue",
+    "VkClearDepthStencilValue",
+    "VkClearRect",
+    "VkClearValue",
+    "VkComputePipelineCreateInfo",
+    "VkConditionalRenderingBeginInfoEXT",
+    "VkDescriptorSetLayoutBindingFlagsCreateInfo",
+    "VkDeviceBufferMemoryRequirements",
+    "VkDrawIndexedIndirectCommand",
+    "VkDrawIndirectCommand",
+    "VkExtensionProperties",
+    "VkExternalBufferProperties",
+    "VkExternalMemoryBufferCreateInfo",
+    "VkFormatProperties",
+    "VkFormatProperties2",
+    "VkFormatProperties3",
+    "VkGraphicsPipelineCreateInfo",
+    "VkGraphicsPipelineLibraryCreateInfoEXT",
+    "VkImageFormatListCreateInfo",
+    "VkImageFormatProperties",
+    "VkImageFormatProperties2",
+    "VkImageViewUsageCreateInfo",
+    "VkImportMemoryFdInfoKHR",
+    "VkMemoryFdPropertiesKHR",
+    "VkMemoryRequirements2",
+    "VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT",
+    "VkPhysicalDeviceBorderColorSwizzleFeaturesEXT",
+    "VkPhysicalDeviceCoherentMemoryFeaturesAMD",
+    "VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR",
+    "VkPhysicalDeviceConditionalRenderingFeaturesEXT",
+    "VkPhysicalDeviceCooperativeMatrixFeaturesKHR",
+    "VkPhysicalDeviceCooperativeMatrixPropertiesKHR",
+    "VkPhysicalDeviceCustomBorderColorFeaturesEXT",
+    "VkPhysicalDeviceCustomBorderColorPropertiesEXT",
+    "VkPhysicalDeviceDepthClipControlFeaturesEXT",
+    "VkPhysicalDeviceDriverProperties",
+    "VkPhysicalDeviceDrmPropertiesEXT",
+    "VkPhysicalDeviceDynamicRenderingLocalReadFeatures",
+    "VkPhysicalDeviceExtendedDynamicState2FeaturesEXT",
+    "VkPhysicalDeviceExtendedDynamicState3FeaturesEXT",
+    "VkPhysicalDeviceExtendedDynamicState3PropertiesEXT",
+    "VkPhysicalDeviceExternalBufferInfo",
+    "VkPhysicalDeviceFeatures",
+    "VkPhysicalDeviceFeatures2",
+    "VkPhysicalDeviceFragmentShadingRateFeaturesKHR",
+    "VkPhysicalDeviceFragmentShadingRateKHR",
+    "VkPhysicalDeviceFragmentShadingRatePropertiesKHR",
+    "VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT",
+    "VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT",
+    "VkPhysicalDeviceIDProperties",
+    "VkPhysicalDeviceImage2DViewOf3DFeaturesEXT",
+    "VkPhysicalDeviceImageFormatInfo2",
+    "VkPhysicalDeviceIndexTypeUint8Features",
+    "VkPhysicalDeviceLimits",
+    "VkPhysicalDeviceMaintenance3Properties",
+    "VkPhysicalDeviceMaintenance4Properties",
+    "VkPhysicalDeviceMaintenance5Features",
+    "VkPhysicalDeviceMemoryBudgetPropertiesEXT",
+    "VkPhysicalDeviceMemoryProperties",
+    "VkPhysicalDeviceMemoryProperties2",
+    "VkPhysicalDeviceMeshShaderFeaturesEXT",
+    "VkPhysicalDeviceMeshShaderPropertiesEXT",
+    "VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR",
+    "VkPhysicalDeviceProperties",
+    "VkPhysicalDeviceProperties2",
+    "VkPhysicalDeviceProvokingVertexFeaturesEXT",
+    "VkPhysicalDeviceRobustness2FeaturesKHR",
+    "VkPhysicalDeviceSamplerFilterMinmaxProperties",
+    "VkPhysicalDeviceSubgroupProperties",
+    "VkPhysicalDeviceSubgroupSizeControlProperties",
+    "VkPhysicalDeviceTexelBufferAlignmentProperties",
+    "VkPhysicalDeviceVertexAttributeDivisorFeatures",
+    "VkPhysicalDeviceVertexAttributeDivisorProperties",
+    "VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT",
+    "VkPhysicalDeviceVulkan11Features",
+    "VkPhysicalDeviceVulkan12Features",
+    "VkPhysicalDeviceVulkan12Properties",
+    "VkPhysicalDeviceVulkan13Features",
+    "VkPhysicalDeviceVulkan13Properties",
+    "VkPipelineColorBlendAttachmentState",
+    "VkPipelineColorBlendStateCreateInfo",
+    "VkPipelineCreateFlags2CreateInfo",
+    "VkPipelineCreationFeedback",
+    "VkPipelineCreationFeedbackCreateInfo",
+    "VkPipelineDepthStencilStateCreateInfo",
+    "VkPipelineDynamicStateCreateInfo",
+    "VkPipelineExecutableInfoKHR",
+    "VkPipelineExecutableInternalRepresentationKHR",
+    "VkPipelineExecutablePropertiesKHR",
+    "VkPipelineFragmentShadingRateStateCreateInfoKHR",
+    "VkPipelineInfoKHR",
+    "VkPipelineInputAssemblyStateCreateInfo",
+    "VkPipelineLibraryCreateInfoKHR",
+    "VkPipelineMultisampleStateCreateInfo",
+    "VkPipelineRasterizationProvokingVertexStateCreateInfoEXT",
+    "VkPipelineRasterizationStateCreateInfo",
+    "VkPipelineRenderingCreateInfo",
+    "VkPipelineShaderStageRequiredSubgroupSizeCreateInfo",
+    "VkPipelineTessellationStateCreateInfo",
+    "VkPipelineVertexInputStateCreateInfo",
+    "VkPipelineViewportDepthClipControlCreateInfoEXT",
+    "VkPipelineViewportStateCreateInfo",
+    "VkRenderingAttachmentInfo",
+    "VkRenderingFragmentShadingRateAttachmentInfoKHR",
+    "VkRenderingInfo",
+    "VkSamplerCustomBorderColorCreateInfoEXT",
+    "VkSamplerReductionModeCreateInfo",
+    "VkSpecializationInfo",
+    "VkSpecializationMapEntry",
+    "VkStencilOpState",
+    "VkTimelineSemaphoreSubmitInfo",
+    "VkVertexInputAttributeDescription",
+    "VkVertexInputBindingDescription",
 ]
 
 # Extension commands loaded dynamically via vkGetInstanceProcAddr / vkGetDeviceProcAddr.
@@ -585,6 +702,20 @@ def build_type_maps(root: ET.Element):
     return handles, enums, bitmasks32, bitmasks64, basetypes
 
 
+def declaration(elem: ET.Element) -> str:
+    """Member text without its comment, which may hold colons and brackets."""
+    parts = [elem.text or ""]
+    for child in elem:
+        if child.tag != "comment":
+            parts.append("".join(child.itertext()))
+        parts.append(child.tail or "")
+    return "".join(parts)
+
+
+# Array lengths named in vk.xml, filled by main().
+API_CONSTANTS: dict[str, int] = {}
+
+
 def parse_member(elem: ET.Element) -> tuple[str, str, int, list[int]]:
     """Return (c_type, name, ptr_depth, array_dims)."""
     t_elem = elem.find("type")
@@ -593,8 +724,7 @@ def parse_member(elem: ET.Element) -> tuple[str, str, int, list[int]]:
     ctype = t_elem.text.strip()
     mname = n_elem.text.strip()
     # Count pointers between type and name
-    full = "".join(elem.itertext())
-    # Strip trailing comment if any
+    full = declaration(elem)
     before_name = full.split(mname)[0]
     ptr_depth = before_name.count("*")
     after_name = full[len(before_name) + len(mname):]
@@ -615,8 +745,10 @@ def parse_member(elem: ET.Element) -> tuple[str, str, int, list[int]]:
             dims.append(256)
         elif raw_d == "VK_MAX_DESCRIPTION_SIZE":
             dims.append(256)
+        elif raw_d in API_CONSTANTS:
+            dims.append(API_CONSTANTS[raw_d])
         else:
-            dims.append(0)
+            raise SystemExit(f"unknown array length {raw_d} in {full}")
     return ctype, mname, ptr_depth, dims
 
 
@@ -706,11 +838,21 @@ def main() -> int:
     handles, enums, bitmasks32, bitmasks64, basetypes = build_type_maps(root)
     constants, _ = collect_enums(root)
 
+    for e in root.findall("./enums/enum"):
+        if e.attrib.get("value", "").isdigit():
+            API_CONSTANTS[e.attrib["name"]] = int(e.attrib["value"])
+
     # Map struct definitions
     struct_elems: dict[str, ET.Element] = {}
     for t in root.findall("./types/type"):
-        if t.attrib.get("category") == "struct" and "name" in t.attrib:
+        if t.attrib.get("category") in ("struct", "union") and "name" in t.attrib:
             struct_elems[t.attrib["name"]] = t
+
+    struct_aliases = {
+        t.attrib["name"]: t.attrib["alias"]
+        for t in root.findall("./types/type")
+        if t.attrib.get("category") == "struct" and "alias" in t.attrib
+    }
 
     # Order TARGET_STRUCTS topologically so nested structs appear before parents
     struct_set = set(TARGET_STRUCTS)
@@ -719,6 +861,7 @@ def main() -> int:
     visited: set[str] = set()
 
     def visit_struct(sname: str) -> None:
+        sname = struct_aliases.get(sname, sname)
         if sname in visited or sname not in struct_elems:
             return
         if sname in visiting:
@@ -728,7 +871,8 @@ def main() -> int:
             if m.attrib.get("api") == "vulkansc":
                 continue
             ct, _, ptr_d, _ = parse_member(m)
-            if ptr_d == 0 and ct in struct_set:
+            if ptr_d == 0 and ct in struct_elems:
+                struct_set.add(ct)
                 visit_struct(ct)
         visiting.remove(sname)
         visited.add(sname)
@@ -817,28 +961,54 @@ def main() -> int:
             return (es * n, ea, ec and es * n <= 64)
         return (8, 8, False)
 
+    def zero(bt: str) -> str:
+        if bt.startswith("["):
+            inner, count = bt[1:-1].rsplit(";", 1)
+            return f"[{zero(inner)};{count}]"
+        if bt in struct_sizes:
+            return f"{bt}.empty()"
+        return "0.0" if bt in ("f32", "f64") else "0"
+
     valid_structs: list[str] = []
     for sname in ordered_structs:
         elem = struct_elems[sname]
         members = [m for m in elem.findall("member") if m.attrib.get("api") != "vulkansc"]
-        # Skip bitfield structs (rare, e.g. acceleration structures)
-        if any(":" in "".join(m.itertext()) for m in members):
+        if any(":" in declaration(m) for m in members):
+            raise SystemExit(f"{sname} uses bitfields")
+        if elem.attrib["category"] == "union":
+            size, align = 0, 1
+            for m in members:
+                ct, _, ptr_d, dims = parse_member(m)
+                bt = blood_type_for(ct, ptr_d, dims, handles, enums, bitmasks32, bitmasks64, basetypes, struct_set)
+                fs, fa, _ = type_layout(bt)
+                size, align = max(size, fs), max(align, fa)
+            size = (size + align - 1) // align * align
+            word = "u64" if align == 8 else "u32"
+            struct_sizes[sname] = (size, align, True)
+            valid_structs.append(sname)
+            struct_lines += [
+                "/// A union, as raw words.",
+                "@repr(C) @derive(Copy)",
+                f"pub struct {sname} {{",
+                f"    pub words: [{word}; {size // align}]",
+                "}",
+                "",
+                f"pub fn {sname}.empty() -> {sname} {{",
+                f"    {sname} {{ words: [0; {size // align}] }}",
+                "}",
+                "",
+            ]
             continue
         fields = []
-        ok = True
+        s_type = None
         for m in members:
             ct, mn, ptr_d, dims = parse_member(m)
-            if any(d == 0 for d in dims):
-                ok = False
-                break
             bt = blood_type_for(ct, ptr_d, dims, handles, enums, bitmasks32, bitmasks64, basetypes, struct_set)
-            # If nested non-pointer struct isn't in valid_structs, skip this struct
+            if mn == "sType" and "values" in m.attrib:
+                s_type = m.attrib["values"]
             if ptr_d == 0 and ct not in handles and ct not in bitmasks32 and ct not in bitmasks64 and ct not in enums and ct not in basetypes and ct not in valid_structs:
-                ok = False
-                break
+                raise SystemExit(f"{sname}.{mn} has unsupported type {ct}")
             fields.append((safe_ident(mn), bt))
-        if not ok:
-            continue
         valid_structs.append(sname)
         off = 0
         max_align = 1
@@ -859,8 +1029,11 @@ def main() -> int:
         struct_lines.append(f"pub struct {sname} {{")
         for fname, bt in fields:
             struct_lines.append(f"    pub {fname}: {bt}")
-        struct_lines.append("}")
-        struct_lines.append("")
+        struct_lines += ["}", "", f"/// Zeroed{', with its structure type set' if s_type else ''}.", f"pub fn {sname}.empty() -> {sname} {{", f"    {sname} {{"]
+        for fname, bt in fields:
+            value = s_type if fname == "s_type" and s_type else zero(bt)
+            struct_lines.append(f"        {fname}: {value}")
+        struct_lines += ["    }", "}", ""]
     (OUT_DIR / "src" / "vk_structs.blood").write_text("\n".join(struct_lines) + "\n")
 
     # 3. Generate raw.blood (`extern service VulkanRaw`) + csrc/vk_dispatch.c

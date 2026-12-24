@@ -9,6 +9,14 @@ pub struct VkExtent2D {
     pub height: u32
 }
 
+/// Zeroed.
+pub fn VkExtent2D.empty() -> VkExtent2D {
+    VkExtent2D {
+        width: 0
+        height: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkExtent3D {
     pub width: u32
@@ -16,10 +24,27 @@ pub struct VkExtent3D {
     pub depth: u32
 }
 
+/// Zeroed.
+pub fn VkExtent3D.empty() -> VkExtent3D {
+    VkExtent3D {
+        width: 0
+        height: 0
+        depth: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkOffset2D {
     pub x: i32
     pub y: i32
+}
+
+/// Zeroed.
+pub fn VkOffset2D.empty() -> VkOffset2D {
+    VkOffset2D {
+        x: 0
+        y: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -29,10 +54,27 @@ pub struct VkOffset3D {
     pub z: i32
 }
 
+/// Zeroed.
+pub fn VkOffset3D.empty() -> VkOffset3D {
+    VkOffset3D {
+        x: 0
+        y: 0
+        z: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkRect2D {
     pub offset: VkOffset2D
     pub extent: VkExtent2D
+}
+
+/// Zeroed.
+pub fn VkRect2D.empty() -> VkRect2D {
+    VkRect2D {
+        offset: VkOffset2D.empty()
+        extent: VkExtent2D.empty()
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -45,12 +87,34 @@ pub struct VkViewport {
     pub max_depth: f32
 }
 
+/// Zeroed.
+pub fn VkViewport.empty() -> VkViewport {
+    VkViewport {
+        x: 0.0
+        y: 0.0
+        width: 0.0
+        height: 0.0
+        min_depth: 0.0
+        max_depth: 0.0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkComponentMapping {
     pub r: u32
     pub g: u32
     pub b: u32
     pub a: u32
+}
+
+/// Zeroed.
+pub fn VkComponentMapping.empty() -> VkComponentMapping {
+    VkComponentMapping {
+        r: 0
+        g: 0
+        b: 0
+        a: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -62,6 +126,17 @@ pub struct VkImageSubresourceRange {
     pub layer_count: u32
 }
 
+/// Zeroed.
+pub fn VkImageSubresourceRange.empty() -> VkImageSubresourceRange {
+    VkImageSubresourceRange {
+        aspect_mask: 0
+        base_mip_level: 0
+        level_count: 0
+        base_array_layer: 0
+        layer_count: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkImageSubresourceLayers {
     pub aspect_mask: u32
@@ -70,11 +145,30 @@ pub struct VkImageSubresourceLayers {
     pub layer_count: u32
 }
 
+/// Zeroed.
+pub fn VkImageSubresourceLayers.empty() -> VkImageSubresourceLayers {
+    VkImageSubresourceLayers {
+        aspect_mask: 0
+        mip_level: 0
+        base_array_layer: 0
+        layer_count: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkImageSubresource {
     pub aspect_mask: u32
     pub mip_level: u32
     pub array_layer: u32
+}
+
+/// Zeroed.
+pub fn VkImageSubresource.empty() -> VkImageSubresource {
+    VkImageSubresource {
+        aspect_mask: 0
+        mip_level: 0
+        array_layer: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -86,11 +180,31 @@ pub struct VkSubresourceLayout {
     pub depth_pitch: u64
 }
 
+/// Zeroed.
+pub fn VkSubresourceLayout.empty() -> VkSubresourceLayout {
+    VkSubresourceLayout {
+        offset: 0
+        size: 0
+        row_pitch: 0
+        array_pitch: 0
+        depth_pitch: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkMemoryRequirements {
     pub size: u64
     pub alignment: u64
     pub memory_type_bits: u32
+}
+
+/// Zeroed.
+pub fn VkMemoryRequirements.empty() -> VkMemoryRequirements {
+    VkMemoryRequirements {
+        size: 0
+        alignment: 0
+        memory_type_bits: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -102,6 +216,19 @@ pub struct VkApplicationInfo {
     pub p_engine_name: u64
     pub engine_version: u32
     pub api_version: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkApplicationInfo.empty() -> VkApplicationInfo {
+    VkApplicationInfo {
+        s_type: VK_STRUCTURE_TYPE_APPLICATION_INFO
+        p_next: 0
+        p_application_name: 0
+        application_version: 0
+        p_engine_name: 0
+        engine_version: 0
+        api_version: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -116,6 +243,20 @@ pub struct VkInstanceCreateInfo {
     pub pp_enabled_extension_names: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkInstanceCreateInfo.empty() -> VkInstanceCreateInfo {
+    VkInstanceCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        p_application_info: 0
+        enabled_layer_count: 0
+        pp_enabled_layer_names: 0
+        enabled_extension_count: 0
+        pp_enabled_extension_names: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkDeviceQueueCreateInfo {
     pub s_type: u32
@@ -124,6 +265,18 @@ pub struct VkDeviceQueueCreateInfo {
     pub queue_family_index: u32
     pub queue_count: u32
     pub p_queue_priorities: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkDeviceQueueCreateInfo.empty() -> VkDeviceQueueCreateInfo {
+    VkDeviceQueueCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        queue_family_index: 0
+        queue_count: 0
+        p_queue_priorities: 0
+    }
 }
 
 @repr(C)
@@ -140,12 +293,38 @@ pub struct VkDeviceCreateInfo {
     pub p_enabled_features: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkDeviceCreateInfo.empty() -> VkDeviceCreateInfo {
+    VkDeviceCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        queue_create_info_count: 0
+        p_queue_create_infos: 0
+        enabled_layer_count: 0
+        pp_enabled_layer_names: 0
+        enabled_extension_count: 0
+        pp_enabled_extension_names: 0
+        p_enabled_features: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkMemoryAllocateInfo {
     pub s_type: u32
     pub p_next: u64
     pub allocation_size: u64
     pub memory_type_index: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkMemoryAllocateInfo.empty() -> VkMemoryAllocateInfo {
+    VkMemoryAllocateInfo {
+        s_type: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
+        p_next: 0
+        allocation_size: 0
+        memory_type_index: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -156,6 +335,16 @@ pub struct VkMemoryAllocateFlagsInfo {
     pub device_mask: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkMemoryAllocateFlagsInfo.empty() -> VkMemoryAllocateFlagsInfo {
+    VkMemoryAllocateFlagsInfo {
+        s_type: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO
+        p_next: 0
+        flags: 0
+        device_mask: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkMappedMemoryRange {
     pub s_type: u32
@@ -163,6 +352,17 @@ pub struct VkMappedMemoryRange {
     pub memory: u64
     pub offset: u64
     pub size: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkMappedMemoryRange.empty() -> VkMappedMemoryRange {
+    VkMappedMemoryRange {
+        s_type: VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE
+        p_next: 0
+        memory: 0
+        offset: 0
+        size: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -177,11 +377,34 @@ pub struct VkBufferCreateInfo {
     pub p_queue_family_indices: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkBufferCreateInfo.empty() -> VkBufferCreateInfo {
+    VkBufferCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
+        p_next: 0
+        flags: 0
+        size: 0
+        usage: 0
+        sharing_mode: 0
+        queue_family_index_count: 0
+        p_queue_family_indices: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkBufferDeviceAddressInfo {
     pub s_type: u32
     pub p_next: u64
     pub buffer: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkBufferDeviceAddressInfo.empty() -> VkBufferDeviceAddressInfo {
+    VkBufferDeviceAddressInfo {
+        s_type: VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO
+        p_next: 0
+        buffer: 0
+    }
 }
 
 @repr(C)
@@ -203,6 +426,27 @@ pub struct VkImageCreateInfo {
     pub initial_layout: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkImageCreateInfo.empty() -> VkImageCreateInfo {
+    VkImageCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        image_type: 0
+        format: 0
+        extent: VkExtent3D.empty()
+        mip_levels: 0
+        array_layers: 0
+        samples: 0
+        tiling: 0
+        usage: 0
+        sharing_mode: 0
+        queue_family_index_count: 0
+        p_queue_family_indices: 0
+        initial_layout: 0
+    }
+}
+
 @repr(C)
 pub struct VkImageViewCreateInfo {
     pub s_type: u32
@@ -213,6 +457,20 @@ pub struct VkImageViewCreateInfo {
     pub format: u32
     pub components: VkComponentMapping
     pub subresource_range: VkImageSubresourceRange
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkImageViewCreateInfo.empty() -> VkImageViewCreateInfo {
+    VkImageViewCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
+        p_next: 0
+        flags: 0
+        image: 0
+        view_type: 0
+        format: 0
+        components: VkComponentMapping.empty()
+        subresource_range: VkImageSubresourceRange.empty()
+    }
 }
 
 @repr(C)
@@ -237,11 +495,44 @@ pub struct VkSamplerCreateInfo {
     pub unnormalized_coordinates: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkSamplerCreateInfo.empty() -> VkSamplerCreateInfo {
+    VkSamplerCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO
+        p_next: 0
+        flags: 0
+        mag_filter: 0
+        min_filter: 0
+        mipmap_mode: 0
+        address_mode_u: 0
+        address_mode_v: 0
+        address_mode_w: 0
+        mip_lod_bias: 0.0
+        anisotropy_enable: 0
+        max_anisotropy: 0.0
+        compare_enable: 0
+        compare_op: 0
+        min_lod: 0.0
+        max_lod: 0.0
+        border_color: 0
+        unnormalized_coordinates: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkFenceCreateInfo {
     pub s_type: u32
     pub p_next: u64
     pub flags: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkFenceCreateInfo.empty() -> VkFenceCreateInfo {
+    VkFenceCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
+        p_next: 0
+        flags: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -251,12 +542,31 @@ pub struct VkSemaphoreCreateInfo {
     pub flags: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkSemaphoreCreateInfo.empty() -> VkSemaphoreCreateInfo {
+    VkSemaphoreCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+        p_next: 0
+        flags: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSemaphoreTypeCreateInfo {
     pub s_type: u32
     pub p_next: u64
     pub semaphore_type: u32
     pub initial_value: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkSemaphoreTypeCreateInfo.empty() -> VkSemaphoreTypeCreateInfo {
+    VkSemaphoreTypeCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO
+        p_next: 0
+        semaphore_type: 0
+        initial_value: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -269,6 +579,18 @@ pub struct VkSemaphoreWaitInfo {
     pub p_values: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkSemaphoreWaitInfo.empty() -> VkSemaphoreWaitInfo {
+    VkSemaphoreWaitInfo {
+        s_type: VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO
+        p_next: 0
+        flags: 0
+        semaphore_count: 0
+        p_semaphores: 0
+        p_values: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSemaphoreSignalInfo {
     pub s_type: u32
@@ -277,11 +599,30 @@ pub struct VkSemaphoreSignalInfo {
     pub value: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkSemaphoreSignalInfo.empty() -> VkSemaphoreSignalInfo {
+    VkSemaphoreSignalInfo {
+        s_type: VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO
+        p_next: 0
+        semaphore: 0
+        value: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkEventCreateInfo {
     pub s_type: u32
     pub p_next: u64
     pub flags: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkEventCreateInfo.empty() -> VkEventCreateInfo {
+    VkEventCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_EVENT_CREATE_INFO
+        p_next: 0
+        flags: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -294,6 +635,18 @@ pub struct VkQueryPoolCreateInfo {
     pub pipeline_statistics: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkQueryPoolCreateInfo.empty() -> VkQueryPoolCreateInfo {
+    VkQueryPoolCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO
+        p_next: 0
+        flags: 0
+        query_type: 0
+        query_count: 0
+        pipeline_statistics: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkShaderModuleCreateInfo {
     pub s_type: u32
@@ -301,6 +654,17 @@ pub struct VkShaderModuleCreateInfo {
     pub flags: u32
     pub code_size: u64
     pub p_code: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkShaderModuleCreateInfo.empty() -> VkShaderModuleCreateInfo {
+    VkShaderModuleCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        code_size: 0
+        p_code: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -312,6 +676,17 @@ pub struct VkDescriptorSetLayoutBinding {
     pub p_immutable_samplers: u64
 }
 
+/// Zeroed.
+pub fn VkDescriptorSetLayoutBinding.empty() -> VkDescriptorSetLayoutBinding {
+    VkDescriptorSetLayoutBinding {
+        binding: 0
+        descriptor_type: 0
+        descriptor_count: 0
+        stage_flags: 0
+        p_immutable_samplers: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkDescriptorSetLayoutCreateInfo {
     pub s_type: u32
@@ -321,10 +696,29 @@ pub struct VkDescriptorSetLayoutCreateInfo {
     pub p_bindings: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkDescriptorSetLayoutCreateInfo.empty() -> VkDescriptorSetLayoutCreateInfo {
+    VkDescriptorSetLayoutCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
+        p_next: 0
+        flags: 0
+        binding_count: 0
+        p_bindings: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkDescriptorPoolSize {
     pub v_type: u32
     pub descriptor_count: u32
+}
+
+/// Zeroed.
+pub fn VkDescriptorPoolSize.empty() -> VkDescriptorPoolSize {
+    VkDescriptorPoolSize {
+        v_type: 0
+        descriptor_count: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -337,6 +731,18 @@ pub struct VkDescriptorPoolCreateInfo {
     pub p_pool_sizes: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkDescriptorPoolCreateInfo.empty() -> VkDescriptorPoolCreateInfo {
+    VkDescriptorPoolCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO
+        p_next: 0
+        flags: 0
+        max_sets: 0
+        pool_size_count: 0
+        p_pool_sizes: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkDescriptorSetAllocateInfo {
     pub s_type: u32
@@ -346,11 +752,31 @@ pub struct VkDescriptorSetAllocateInfo {
     pub p_set_layouts: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkDescriptorSetAllocateInfo.empty() -> VkDescriptorSetAllocateInfo {
+    VkDescriptorSetAllocateInfo {
+        s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
+        p_next: 0
+        descriptor_pool: 0
+        descriptor_set_count: 0
+        p_set_layouts: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkDescriptorBufferInfo {
     pub buffer: u64
     pub offset: u64
     pub range: u64
+}
+
+/// Zeroed.
+pub fn VkDescriptorBufferInfo.empty() -> VkDescriptorBufferInfo {
+    VkDescriptorBufferInfo {
+        buffer: 0
+        offset: 0
+        range: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -360,11 +786,59 @@ pub struct VkDescriptorImageInfo {
     pub image_layout: u32
 }
 
+/// Zeroed.
+pub fn VkDescriptorImageInfo.empty() -> VkDescriptorImageInfo {
+    VkDescriptorImageInfo {
+        sampler: 0
+        image_view: 0
+        image_layout: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkWriteDescriptorSet {
+    pub s_type: u32
+    pub p_next: u64
+    pub dst_set: u64
+    pub dst_binding: u32
+    pub dst_array_element: u32
+    pub descriptor_count: u32
+    pub descriptor_type: u32
+    pub p_image_info: u64
+    pub p_buffer_info: u64
+    pub p_texel_buffer_view: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkWriteDescriptorSet.empty() -> VkWriteDescriptorSet {
+    VkWriteDescriptorSet {
+        s_type: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
+        p_next: 0
+        dst_set: 0
+        dst_binding: 0
+        dst_array_element: 0
+        descriptor_count: 0
+        descriptor_type: 0
+        p_image_info: 0
+        p_buffer_info: 0
+        p_texel_buffer_view: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkPushConstantRange {
     pub stage_flags: u32
     pub offset: u32
     pub size: u32
+}
+
+/// Zeroed.
+pub fn VkPushConstantRange.empty() -> VkPushConstantRange {
+    VkPushConstantRange {
+        stage_flags: 0
+        offset: 0
+        size: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -378,6 +852,19 @@ pub struct VkPipelineLayoutCreateInfo {
     pub p_push_constant_ranges: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkPipelineLayoutCreateInfo.empty() -> VkPipelineLayoutCreateInfo {
+    VkPipelineLayoutCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
+        p_next: 0
+        flags: 0
+        set_layout_count: 0
+        p_set_layouts: 0
+        push_constant_range_count: 0
+        p_push_constant_ranges: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkPipelineCacheCreateInfo {
     pub s_type: u32
@@ -385,6 +872,17 @@ pub struct VkPipelineCacheCreateInfo {
     pub flags: u32
     pub initial_data_size: u64
     pub p_initial_data: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineCacheCreateInfo.empty() -> VkPipelineCacheCreateInfo {
+    VkPipelineCacheCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        initial_data_size: 0
+        p_initial_data: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -398,12 +896,35 @@ pub struct VkPipelineShaderStageCreateInfo {
     pub p_specialization_info: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkPipelineShaderStageCreateInfo.empty() -> VkPipelineShaderStageCreateInfo {
+    VkPipelineShaderStageCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        stage: 0
+        module: 0
+        p_name: 0
+        p_specialization_info: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkCommandPoolCreateInfo {
     pub s_type: u32
     pub p_next: u64
     pub flags: u32
     pub queue_family_index: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkCommandPoolCreateInfo.empty() -> VkCommandPoolCreateInfo {
+    VkCommandPoolCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO
+        p_next: 0
+        flags: 0
+        queue_family_index: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -415,6 +936,17 @@ pub struct VkCommandBufferAllocateInfo {
     pub command_buffer_count: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkCommandBufferAllocateInfo.empty() -> VkCommandBufferAllocateInfo {
+    VkCommandBufferAllocateInfo {
+        s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO
+        p_next: 0
+        command_pool: 0
+        level: 0
+        command_buffer_count: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkCommandBufferBeginInfo {
     pub s_type: u32
@@ -423,11 +955,30 @@ pub struct VkCommandBufferBeginInfo {
     pub p_inheritance_info: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkCommandBufferBeginInfo.empty() -> VkCommandBufferBeginInfo {
+    VkCommandBufferBeginInfo {
+        s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO
+        p_next: 0
+        flags: 0
+        p_inheritance_info: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkBufferCopy {
     pub src_offset: u64
     pub dst_offset: u64
     pub size: u64
+}
+
+/// Zeroed.
+pub fn VkBufferCopy.empty() -> VkBufferCopy {
+    VkBufferCopy {
+        src_offset: 0
+        dst_offset: 0
+        size: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -440,6 +991,18 @@ pub struct VkBufferImageCopy {
     pub image_extent: VkExtent3D
 }
 
+/// Zeroed.
+pub fn VkBufferImageCopy.empty() -> VkBufferImageCopy {
+    VkBufferImageCopy {
+        buffer_offset: 0
+        buffer_row_length: 0
+        buffer_image_height: 0
+        image_subresource: VkImageSubresourceLayers.empty()
+        image_offset: VkOffset3D.empty()
+        image_extent: VkExtent3D.empty()
+    }
+}
+
 @repr(C)
 pub struct VkImageCopy {
     pub src_subresource: VkImageSubresourceLayers
@@ -449,12 +1012,33 @@ pub struct VkImageCopy {
     pub extent: VkExtent3D
 }
 
+/// Zeroed.
+pub fn VkImageCopy.empty() -> VkImageCopy {
+    VkImageCopy {
+        src_subresource: VkImageSubresourceLayers.empty()
+        src_offset: VkOffset3D.empty()
+        dst_subresource: VkImageSubresourceLayers.empty()
+        dst_offset: VkOffset3D.empty()
+        extent: VkExtent3D.empty()
+    }
+}
+
 @repr(C)
 pub struct VkImageBlit {
     pub src_subresource: VkImageSubresourceLayers
     pub src_offsets: [VkOffset3D; 2]
     pub dst_subresource: VkImageSubresourceLayers
     pub dst_offsets: [VkOffset3D; 2]
+}
+
+/// Zeroed.
+pub fn VkImageBlit.empty() -> VkImageBlit {
+    VkImageBlit {
+        src_subresource: VkImageSubresourceLayers.empty()
+        src_offsets: [VkOffset3D.empty(); 2]
+        dst_subresource: VkImageSubresourceLayers.empty()
+        dst_offsets: [VkOffset3D.empty(); 2]
+    }
 }
 
 @repr(C)
@@ -470,6 +1054,23 @@ pub struct VkBufferMemoryBarrier2 {
     pub buffer: u64
     pub offset: u64
     pub size: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkBufferMemoryBarrier2.empty() -> VkBufferMemoryBarrier2 {
+    VkBufferMemoryBarrier2 {
+        s_type: VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2
+        p_next: 0
+        src_stage_mask: 0
+        src_access_mask: 0
+        dst_stage_mask: 0
+        dst_access_mask: 0
+        src_queue_family_index: 0
+        dst_queue_family_index: 0
+        buffer: 0
+        offset: 0
+        size: 0
+    }
 }
 
 @repr(C)
@@ -488,6 +1089,24 @@ pub struct VkImageMemoryBarrier2 {
     pub subresource_range: VkImageSubresourceRange
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkImageMemoryBarrier2.empty() -> VkImageMemoryBarrier2 {
+    VkImageMemoryBarrier2 {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2
+        p_next: 0
+        src_stage_mask: 0
+        src_access_mask: 0
+        dst_stage_mask: 0
+        dst_access_mask: 0
+        old_layout: 0
+        new_layout: 0
+        src_queue_family_index: 0
+        dst_queue_family_index: 0
+        image: 0
+        subresource_range: VkImageSubresourceRange.empty()
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkMemoryBarrier2 {
     pub s_type: u32
@@ -496,6 +1115,18 @@ pub struct VkMemoryBarrier2 {
     pub src_access_mask: u64
     pub dst_stage_mask: u64
     pub dst_access_mask: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkMemoryBarrier2.empty() -> VkMemoryBarrier2 {
+    VkMemoryBarrier2 {
+        s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER_2
+        p_next: 0
+        src_stage_mask: 0
+        src_access_mask: 0
+        dst_stage_mask: 0
+        dst_access_mask: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -511,6 +1142,21 @@ pub struct VkDependencyInfo {
     pub p_image_memory_barriers: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkDependencyInfo.empty() -> VkDependencyInfo {
+    VkDependencyInfo {
+        s_type: VK_STRUCTURE_TYPE_DEPENDENCY_INFO
+        p_next: 0
+        dependency_flags: 0
+        memory_barrier_count: 0
+        p_memory_barriers: 0
+        buffer_memory_barrier_count: 0
+        p_buffer_memory_barriers: 0
+        image_memory_barrier_count: 0
+        p_image_memory_barriers: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSemaphoreSubmitInfo {
     pub s_type: u32
@@ -521,12 +1167,34 @@ pub struct VkSemaphoreSubmitInfo {
     pub device_index: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkSemaphoreSubmitInfo.empty() -> VkSemaphoreSubmitInfo {
+    VkSemaphoreSubmitInfo {
+        s_type: VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO
+        p_next: 0
+        semaphore: 0
+        value: 0
+        stage_mask: 0
+        device_index: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkCommandBufferSubmitInfo {
     pub s_type: u32
     pub p_next: u64
     pub command_buffer: u64
     pub device_mask: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkCommandBufferSubmitInfo.empty() -> VkCommandBufferSubmitInfo {
+    VkCommandBufferSubmitInfo {
+        s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO
+        p_next: 0
+        command_buffer: 0
+        device_mask: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -542,6 +1210,21 @@ pub struct VkSubmitInfo2 {
     pub p_signal_semaphore_infos: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkSubmitInfo2.empty() -> VkSubmitInfo2 {
+    VkSubmitInfo2 {
+        s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO_2
+        p_next: 0
+        flags: 0
+        wait_semaphore_info_count: 0
+        p_wait_semaphore_infos: 0
+        command_buffer_info_count: 0
+        p_command_buffer_infos: 0
+        signal_semaphore_info_count: 0
+        p_signal_semaphore_infos: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSparseMemoryBind {
     pub resource_offset: u64
@@ -551,6 +1234,17 @@ pub struct VkSparseMemoryBind {
     pub flags: u32
 }
 
+/// Zeroed.
+pub fn VkSparseMemoryBind.empty() -> VkSparseMemoryBind {
+    VkSparseMemoryBind {
+        resource_offset: 0
+        size: 0
+        memory: 0
+        memory_offset: 0
+        flags: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSparseBufferMemoryBindInfo {
     pub buffer: u64
@@ -558,11 +1252,29 @@ pub struct VkSparseBufferMemoryBindInfo {
     pub p_binds: u64
 }
 
+/// Zeroed.
+pub fn VkSparseBufferMemoryBindInfo.empty() -> VkSparseBufferMemoryBindInfo {
+    VkSparseBufferMemoryBindInfo {
+        buffer: 0
+        bind_count: 0
+        p_binds: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSparseImageOpaqueMemoryBindInfo {
     pub image: u64
     pub bind_count: u32
     pub p_binds: u64
+}
+
+/// Zeroed.
+pub fn VkSparseImageOpaqueMemoryBindInfo.empty() -> VkSparseImageOpaqueMemoryBindInfo {
+    VkSparseImageOpaqueMemoryBindInfo {
+        image: 0
+        bind_count: 0
+        p_binds: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -575,11 +1287,32 @@ pub struct VkSparseImageMemoryBind {
     pub flags: u32
 }
 
+/// Zeroed.
+pub fn VkSparseImageMemoryBind.empty() -> VkSparseImageMemoryBind {
+    VkSparseImageMemoryBind {
+        subresource: VkImageSubresource.empty()
+        offset: VkOffset3D.empty()
+        extent: VkExtent3D.empty()
+        memory: 0
+        memory_offset: 0
+        flags: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSparseImageMemoryBindInfo {
     pub image: u64
     pub bind_count: u32
     pub p_binds: u64
+}
+
+/// Zeroed.
+pub fn VkSparseImageMemoryBindInfo.empty() -> VkSparseImageMemoryBindInfo {
+    VkSparseImageMemoryBindInfo {
+        image: 0
+        bind_count: 0
+        p_binds: 0
+    }
 }
 
 @repr(C)
@@ -596,6 +1329,24 @@ pub struct VkBindSparseInfo {
     pub p_image_binds: u64
     pub signal_semaphore_count: u32
     pub p_signal_semaphores: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkBindSparseInfo.empty() -> VkBindSparseInfo {
+    VkBindSparseInfo {
+        s_type: VK_STRUCTURE_TYPE_BIND_SPARSE_INFO
+        p_next: 0
+        wait_semaphore_count: 0
+        p_wait_semaphores: 0
+        buffer_bind_count: 0
+        p_buffer_binds: 0
+        image_opaque_bind_count: 0
+        p_image_opaque_binds: 0
+        image_bind_count: 0
+        p_image_binds: 0
+        signal_semaphore_count: 0
+        p_signal_semaphores: 0
+    }
 }
 
 @repr(C)
@@ -620,6 +1371,30 @@ pub struct VkSwapchainCreateInfoKHR {
     pub old_swapchain: u64
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkSwapchainCreateInfoKHR.empty() -> VkSwapchainCreateInfoKHR {
+    VkSwapchainCreateInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
+        p_next: 0
+        flags: 0
+        surface: 0
+        min_image_count: 0
+        image_format: 0
+        image_color_space: 0
+        image_extent: VkExtent2D.empty()
+        image_array_layers: 0
+        image_usage: 0
+        image_sharing_mode: 0
+        queue_family_index_count: 0
+        p_queue_family_indices: 0
+        pre_transform: 0
+        composite_alpha: 0
+        present_mode: 0
+        clipped: 0
+        old_swapchain: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkPresentInfoKHR {
     pub s_type: u32
@@ -630,6 +1405,20 @@ pub struct VkPresentInfoKHR {
     pub p_swapchains: u64
     pub p_image_indices: u64
     pub p_results: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPresentInfoKHR.empty() -> VkPresentInfoKHR {
+    VkPresentInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_PRESENT_INFO_KHR
+        p_next: 0
+        wait_semaphore_count: 0
+        p_wait_semaphores: 0
+        swapchain_count: 0
+        p_swapchains: 0
+        p_image_indices: 0
+        p_results: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -646,10 +1435,34 @@ pub struct VkSurfaceCapabilitiesKHR {
     pub supported_usage_flags: u32
 }
 
+/// Zeroed.
+pub fn VkSurfaceCapabilitiesKHR.empty() -> VkSurfaceCapabilitiesKHR {
+    VkSurfaceCapabilitiesKHR {
+        min_image_count: 0
+        max_image_count: 0
+        current_extent: VkExtent2D.empty()
+        min_image_extent: VkExtent2D.empty()
+        max_image_extent: VkExtent2D.empty()
+        max_image_array_layers: 0
+        supported_transforms: 0
+        current_transform: 0
+        supported_composite_alpha: 0
+        supported_usage_flags: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkSurfaceFormatKHR {
     pub format: u32
     pub color_space: u32
+}
+
+/// Zeroed.
+pub fn VkSurfaceFormatKHR.empty() -> VkSurfaceFormatKHR {
+    VkSurfaceFormatKHR {
+        format: 0
+        color_space: 0
+    }
 }
 
 @repr(C) @derive(Copy)
@@ -662,6 +1475,18 @@ pub struct VkColorBlendEquationEXT {
     pub alpha_blend_op: u32
 }
 
+/// Zeroed.
+pub fn VkColorBlendEquationEXT.empty() -> VkColorBlendEquationEXT {
+    VkColorBlendEquationEXT {
+        src_color_blend_factor: 0
+        dst_color_blend_factor: 0
+        color_blend_op: 0
+        src_alpha_blend_factor: 0
+        dst_alpha_blend_factor: 0
+        alpha_blend_op: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkVertexInputBindingDescription2EXT {
     pub s_type: u32
@@ -672,6 +1497,18 @@ pub struct VkVertexInputBindingDescription2EXT {
     pub divisor: u32
 }
 
+/// Zeroed, with its structure type set.
+pub fn VkVertexInputBindingDescription2EXT.empty() -> VkVertexInputBindingDescription2EXT {
+    VkVertexInputBindingDescription2EXT {
+        s_type: VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT
+        p_next: 0
+        binding: 0
+        stride: 0
+        input_rate: 0
+        divisor: 0
+    }
+}
+
 @repr(C) @derive(Copy)
 pub struct VkVertexInputAttributeDescription2EXT {
     pub s_type: u32
@@ -680,5 +1517,3083 @@ pub struct VkVertexInputAttributeDescription2EXT {
     pub binding: u32
     pub format: u32
     pub offset: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkVertexInputAttributeDescription2EXT.empty() -> VkVertexInputAttributeDescription2EXT {
+    VkVertexInputAttributeDescription2EXT {
+        s_type: VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT
+        p_next: 0
+        location: 0
+        binding: 0
+        format: 0
+        offset: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkBaseInStructure {
+    pub s_type: u32
+    pub p_next: u64
+}
+
+/// Zeroed.
+pub fn VkBaseInStructure.empty() -> VkBaseInStructure {
+    VkBaseInStructure {
+        s_type: 0
+        p_next: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkCalibratedTimestampInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub time_domain: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkCalibratedTimestampInfoKHR.empty() -> VkCalibratedTimestampInfoKHR {
+    VkCalibratedTimestampInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR
+        p_next: 0
+        time_domain: 0
+    }
+}
+
+/// A union, as raw words.
+@repr(C) @derive(Copy)
+pub struct VkClearColorValue {
+    pub words: [u32; 4]
+}
+
+pub fn VkClearColorValue.empty() -> VkClearColorValue {
+    VkClearColorValue { words: [0; 4] }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkClearDepthStencilValue {
+    pub depth: f32
+    pub stencil: u32
+}
+
+/// Zeroed.
+pub fn VkClearDepthStencilValue.empty() -> VkClearDepthStencilValue {
+    VkClearDepthStencilValue {
+        depth: 0.0
+        stencil: 0
+    }
+}
+
+/// A union, as raw words.
+@repr(C) @derive(Copy)
+pub struct VkClearValue {
+    pub words: [u32; 4]
+}
+
+pub fn VkClearValue.empty() -> VkClearValue {
+    VkClearValue { words: [0; 4] }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkClearAttachment {
+    pub aspect_mask: u32
+    pub color_attachment: u32
+    pub clear_value: VkClearValue
+}
+
+/// Zeroed.
+pub fn VkClearAttachment.empty() -> VkClearAttachment {
+    VkClearAttachment {
+        aspect_mask: 0
+        color_attachment: 0
+        clear_value: VkClearValue.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkClearRect {
+    pub rect: VkRect2D
+    pub base_array_layer: u32
+    pub layer_count: u32
+}
+
+/// Zeroed.
+pub fn VkClearRect.empty() -> VkClearRect {
+    VkClearRect {
+        rect: VkRect2D.empty()
+        base_array_layer: 0
+        layer_count: 0
+    }
+}
+
+@repr(C)
+pub struct VkComputePipelineCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub stage: VkPipelineShaderStageCreateInfo
+    pub layout: u64
+    pub base_pipeline_handle: u64
+    pub base_pipeline_index: i32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkComputePipelineCreateInfo.empty() -> VkComputePipelineCreateInfo {
+    VkComputePipelineCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        stage: VkPipelineShaderStageCreateInfo.empty()
+        layout: 0
+        base_pipeline_handle: 0
+        base_pipeline_index: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkConditionalRenderingBeginInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub buffer: u64
+    pub offset: u64
+    pub flags: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkConditionalRenderingBeginInfoEXT.empty() -> VkConditionalRenderingBeginInfoEXT {
+    VkConditionalRenderingBeginInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT
+        p_next: 0
+        buffer: 0
+        offset: 0
+        flags: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDescriptorSetLayoutBindingFlagsCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub binding_count: u32
+    pub p_binding_flags: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkDescriptorSetLayoutBindingFlagsCreateInfo.empty() -> VkDescriptorSetLayoutBindingFlagsCreateInfo {
+    VkDescriptorSetLayoutBindingFlagsCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
+        p_next: 0
+        binding_count: 0
+        p_binding_flags: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDeviceBufferMemoryRequirements {
+    pub s_type: u32
+    pub p_next: u64
+    pub p_create_info: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkDeviceBufferMemoryRequirements.empty() -> VkDeviceBufferMemoryRequirements {
+    VkDeviceBufferMemoryRequirements {
+        s_type: VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS
+        p_next: 0
+        p_create_info: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDrawIndexedIndirectCommand {
+    pub index_count: u32
+    pub instance_count: u32
+    pub first_index: u32
+    pub vertex_offset: i32
+    pub first_instance: u32
+}
+
+/// Zeroed.
+pub fn VkDrawIndexedIndirectCommand.empty() -> VkDrawIndexedIndirectCommand {
+    VkDrawIndexedIndirectCommand {
+        index_count: 0
+        instance_count: 0
+        first_index: 0
+        vertex_offset: 0
+        first_instance: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkDrawIndirectCommand {
+    pub vertex_count: u32
+    pub instance_count: u32
+    pub first_vertex: u32
+    pub first_instance: u32
+}
+
+/// Zeroed.
+pub fn VkDrawIndirectCommand.empty() -> VkDrawIndirectCommand {
+    VkDrawIndirectCommand {
+        vertex_count: 0
+        instance_count: 0
+        first_vertex: 0
+        first_instance: 0
+    }
+}
+
+@repr(C)
+pub struct VkExtensionProperties {
+    pub extension_name: [u8; 256]
+    pub spec_version: u32
+}
+
+/// Zeroed.
+pub fn VkExtensionProperties.empty() -> VkExtensionProperties {
+    VkExtensionProperties {
+        extension_name: [0; 256]
+        spec_version: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkExternalMemoryProperties {
+    pub external_memory_features: u32
+    pub export_from_imported_handle_types: u32
+    pub compatible_handle_types: u32
+}
+
+/// Zeroed.
+pub fn VkExternalMemoryProperties.empty() -> VkExternalMemoryProperties {
+    VkExternalMemoryProperties {
+        external_memory_features: 0
+        export_from_imported_handle_types: 0
+        compatible_handle_types: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkExternalBufferProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub external_memory_properties: VkExternalMemoryProperties
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkExternalBufferProperties.empty() -> VkExternalBufferProperties {
+    VkExternalBufferProperties {
+        s_type: VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES
+        p_next: 0
+        external_memory_properties: VkExternalMemoryProperties.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkExternalMemoryBufferCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub handle_types: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkExternalMemoryBufferCreateInfo.empty() -> VkExternalMemoryBufferCreateInfo {
+    VkExternalMemoryBufferCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO
+        p_next: 0
+        handle_types: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkFormatProperties {
+    pub linear_tiling_features: u32
+    pub optimal_tiling_features: u32
+    pub buffer_features: u32
+}
+
+/// Zeroed.
+pub fn VkFormatProperties.empty() -> VkFormatProperties {
+    VkFormatProperties {
+        linear_tiling_features: 0
+        optimal_tiling_features: 0
+        buffer_features: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkFormatProperties2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub format_properties: VkFormatProperties
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkFormatProperties2.empty() -> VkFormatProperties2 {
+    VkFormatProperties2 {
+        s_type: VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2
+        p_next: 0
+        format_properties: VkFormatProperties.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkFormatProperties3 {
+    pub s_type: u32
+    pub p_next: u64
+    pub linear_tiling_features: u64
+    pub optimal_tiling_features: u64
+    pub buffer_features: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkFormatProperties3.empty() -> VkFormatProperties3 {
+    VkFormatProperties3 {
+        s_type: VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3
+        p_next: 0
+        linear_tiling_features: 0
+        optimal_tiling_features: 0
+        buffer_features: 0
+    }
+}
+
+@repr(C)
+pub struct VkGraphicsPipelineCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub stage_count: u32
+    pub p_stages: u64
+    pub p_vertex_input_state: u64
+    pub p_input_assembly_state: u64
+    pub p_tessellation_state: u64
+    pub p_viewport_state: u64
+    pub p_rasterization_state: u64
+    pub p_multisample_state: u64
+    pub p_depth_stencil_state: u64
+    pub p_color_blend_state: u64
+    pub p_dynamic_state: u64
+    pub layout: u64
+    pub render_pass: u64
+    pub subpass: u32
+    pub base_pipeline_handle: u64
+    pub base_pipeline_index: i32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkGraphicsPipelineCreateInfo.empty() -> VkGraphicsPipelineCreateInfo {
+    VkGraphicsPipelineCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        stage_count: 0
+        p_stages: 0
+        p_vertex_input_state: 0
+        p_input_assembly_state: 0
+        p_tessellation_state: 0
+        p_viewport_state: 0
+        p_rasterization_state: 0
+        p_multisample_state: 0
+        p_depth_stencil_state: 0
+        p_color_blend_state: 0
+        p_dynamic_state: 0
+        layout: 0
+        render_pass: 0
+        subpass: 0
+        base_pipeline_handle: 0
+        base_pipeline_index: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkGraphicsPipelineLibraryCreateInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkGraphicsPipelineLibraryCreateInfoEXT.empty() -> VkGraphicsPipelineLibraryCreateInfoEXT {
+    VkGraphicsPipelineLibraryCreateInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT
+        p_next: 0
+        flags: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkImageFormatListCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub view_format_count: u32
+    pub p_view_formats: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkImageFormatListCreateInfo.empty() -> VkImageFormatListCreateInfo {
+    VkImageFormatListCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO
+        p_next: 0
+        view_format_count: 0
+        p_view_formats: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkImageFormatProperties {
+    pub max_extent: VkExtent3D
+    pub max_mip_levels: u32
+    pub max_array_layers: u32
+    pub sample_counts: u32
+    pub max_resource_size: u64
+}
+
+/// Zeroed.
+pub fn VkImageFormatProperties.empty() -> VkImageFormatProperties {
+    VkImageFormatProperties {
+        max_extent: VkExtent3D.empty()
+        max_mip_levels: 0
+        max_array_layers: 0
+        sample_counts: 0
+        max_resource_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkImageFormatProperties2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub image_format_properties: VkImageFormatProperties
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkImageFormatProperties2.empty() -> VkImageFormatProperties2 {
+    VkImageFormatProperties2 {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2
+        p_next: 0
+        image_format_properties: VkImageFormatProperties.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkImageViewUsageCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub usage: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkImageViewUsageCreateInfo.empty() -> VkImageViewUsageCreateInfo {
+    VkImageViewUsageCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO
+        p_next: 0
+        usage: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkImportMemoryFdInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub handle_type: u32
+    pub fd: i32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkImportMemoryFdInfoKHR.empty() -> VkImportMemoryFdInfoKHR {
+    VkImportMemoryFdInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR
+        p_next: 0
+        handle_type: 0
+        fd: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkMemoryFdPropertiesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub memory_type_bits: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkMemoryFdPropertiesKHR.empty() -> VkMemoryFdPropertiesKHR {
+    VkMemoryFdPropertiesKHR {
+        s_type: VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR
+        p_next: 0
+        memory_type_bits: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkMemoryRequirements2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub memory_requirements: VkMemoryRequirements
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkMemoryRequirements2.empty() -> VkMemoryRequirements2 {
+    VkMemoryRequirements2 {
+        s_type: VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2
+        p_next: 0
+        memory_requirements: VkMemoryRequirements.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub attachment_feedback_loop_layout: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.empty() -> VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT {
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT
+        p_next: 0
+        attachment_feedback_loop_layout: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceBorderColorSwizzleFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub border_color_swizzle: u32
+    pub border_color_swizzle_from_image: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.empty() -> VkPhysicalDeviceBorderColorSwizzleFeaturesEXT {
+    VkPhysicalDeviceBorderColorSwizzleFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BORDER_COLOR_SWIZZLE_FEATURES_EXT
+        p_next: 0
+        border_color_swizzle: 0
+        border_color_swizzle_from_image: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceCoherentMemoryFeaturesAMD {
+    pub s_type: u32
+    pub p_next: u64
+    pub device_coherent_memory: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceCoherentMemoryFeaturesAMD.empty() -> VkPhysicalDeviceCoherentMemoryFeaturesAMD {
+    VkPhysicalDeviceCoherentMemoryFeaturesAMD {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COHERENT_MEMORY_FEATURES_AMD
+        p_next: 0
+        device_coherent_memory: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub compute_derivative_group_quads: u32
+    pub compute_derivative_group_linear: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.empty() -> VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR {
+    VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR
+        p_next: 0
+        compute_derivative_group_quads: 0
+        compute_derivative_group_linear: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceConditionalRenderingFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub conditional_rendering: u32
+    pub inherited_conditional_rendering: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceConditionalRenderingFeaturesEXT.empty() -> VkPhysicalDeviceConditionalRenderingFeaturesEXT {
+    VkPhysicalDeviceConditionalRenderingFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT
+        p_next: 0
+        conditional_rendering: 0
+        inherited_conditional_rendering: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceCooperativeMatrixFeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub cooperative_matrix: u32
+    pub cooperative_matrix_robust_buffer_access: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceCooperativeMatrixFeaturesKHR.empty() -> VkPhysicalDeviceCooperativeMatrixFeaturesKHR {
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR
+        p_next: 0
+        cooperative_matrix: 0
+        cooperative_matrix_robust_buffer_access: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceCooperativeMatrixPropertiesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub cooperative_matrix_supported_stages: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceCooperativeMatrixPropertiesKHR.empty() -> VkPhysicalDeviceCooperativeMatrixPropertiesKHR {
+    VkPhysicalDeviceCooperativeMatrixPropertiesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR
+        p_next: 0
+        cooperative_matrix_supported_stages: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceCustomBorderColorFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub custom_border_colors: u32
+    pub custom_border_color_without_format: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceCustomBorderColorFeaturesEXT.empty() -> VkPhysicalDeviceCustomBorderColorFeaturesEXT {
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT
+        p_next: 0
+        custom_border_colors: 0
+        custom_border_color_without_format: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceCustomBorderColorPropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub max_custom_border_color_samplers: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceCustomBorderColorPropertiesEXT.empty() -> VkPhysicalDeviceCustomBorderColorPropertiesEXT {
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT
+        p_next: 0
+        max_custom_border_color_samplers: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceDepthClipControlFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub depth_clip_control: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDepthClipControlFeaturesEXT.empty() -> VkPhysicalDeviceDepthClipControlFeaturesEXT {
+    VkPhysicalDeviceDepthClipControlFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT
+        p_next: 0
+        depth_clip_control: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkConformanceVersion {
+    pub major: u8
+    pub minor: u8
+    pub subminor: u8
+    pub patch: u8
+}
+
+/// Zeroed.
+pub fn VkConformanceVersion.empty() -> VkConformanceVersion {
+    VkConformanceVersion {
+        major: 0
+        minor: 0
+        subminor: 0
+        patch: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceDriverProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub driver_id: u32
+    pub driver_name: [u8; 256]
+    pub driver_info: [u8; 256]
+    pub conformance_version: VkConformanceVersion
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDriverProperties.empty() -> VkPhysicalDeviceDriverProperties {
+    VkPhysicalDeviceDriverProperties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES
+        p_next: 0
+        driver_id: 0
+        driver_name: [0; 256]
+        driver_info: [0; 256]
+        conformance_version: VkConformanceVersion.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceDrmPropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub has_primary: u32
+    pub has_render: u32
+    pub primary_major: i64
+    pub primary_minor: i64
+    pub render_major: i64
+    pub render_minor: i64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDrmPropertiesEXT.empty() -> VkPhysicalDeviceDrmPropertiesEXT {
+    VkPhysicalDeviceDrmPropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT
+        p_next: 0
+        has_primary: 0
+        has_render: 0
+        primary_major: 0
+        primary_minor: 0
+        render_major: 0
+        render_minor: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceDynamicRenderingLocalReadFeatures {
+    pub s_type: u32
+    pub p_next: u64
+    pub dynamic_rendering_local_read: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceDynamicRenderingLocalReadFeatures.empty() -> VkPhysicalDeviceDynamicRenderingLocalReadFeatures {
+    VkPhysicalDeviceDynamicRenderingLocalReadFeatures {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES
+        p_next: 0
+        dynamic_rendering_local_read: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceExtendedDynamicState2FeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub extended_dynamic_state2: u32
+    pub extended_dynamic_state2_logic_op: u32
+    pub extended_dynamic_state2_patch_control_points: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.empty() -> VkPhysicalDeviceExtendedDynamicState2FeaturesEXT {
+    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT
+        p_next: 0
+        extended_dynamic_state2: 0
+        extended_dynamic_state2_logic_op: 0
+        extended_dynamic_state2_patch_control_points: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceExtendedDynamicState3FeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub extended_dynamic_state3_tessellation_domain_origin: u32
+    pub extended_dynamic_state3_depth_clamp_enable: u32
+    pub extended_dynamic_state3_polygon_mode: u32
+    pub extended_dynamic_state3_rasterization_samples: u32
+    pub extended_dynamic_state3_sample_mask: u32
+    pub extended_dynamic_state3_alpha_to_coverage_enable: u32
+    pub extended_dynamic_state3_alpha_to_one_enable: u32
+    pub extended_dynamic_state3_logic_op_enable: u32
+    pub extended_dynamic_state3_color_blend_enable: u32
+    pub extended_dynamic_state3_color_blend_equation: u32
+    pub extended_dynamic_state3_color_write_mask: u32
+    pub extended_dynamic_state3_rasterization_stream: u32
+    pub extended_dynamic_state3_conservative_rasterization_mode: u32
+    pub extended_dynamic_state3_extra_primitive_overestimation_size: u32
+    pub extended_dynamic_state3_depth_clip_enable: u32
+    pub extended_dynamic_state3_sample_locations_enable: u32
+    pub extended_dynamic_state3_color_blend_advanced: u32
+    pub extended_dynamic_state3_provoking_vertex_mode: u32
+    pub extended_dynamic_state3_line_rasterization_mode: u32
+    pub extended_dynamic_state3_line_stipple_enable: u32
+    pub extended_dynamic_state3_depth_clip_negative_one_to_one: u32
+    pub extended_dynamic_state3_viewport_wscaling_enable: u32
+    pub extended_dynamic_state3_viewport_swizzle: u32
+    pub extended_dynamic_state3_coverage_to_color_enable: u32
+    pub extended_dynamic_state3_coverage_to_color_location: u32
+    pub extended_dynamic_state3_coverage_modulation_mode: u32
+    pub extended_dynamic_state3_coverage_modulation_table_enable: u32
+    pub extended_dynamic_state3_coverage_modulation_table: u32
+    pub extended_dynamic_state3_coverage_reduction_mode: u32
+    pub extended_dynamic_state3_representative_fragment_test_enable: u32
+    pub extended_dynamic_state3_shading_rate_image_enable: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.empty() -> VkPhysicalDeviceExtendedDynamicState3FeaturesEXT {
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT
+        p_next: 0
+        extended_dynamic_state3_tessellation_domain_origin: 0
+        extended_dynamic_state3_depth_clamp_enable: 0
+        extended_dynamic_state3_polygon_mode: 0
+        extended_dynamic_state3_rasterization_samples: 0
+        extended_dynamic_state3_sample_mask: 0
+        extended_dynamic_state3_alpha_to_coverage_enable: 0
+        extended_dynamic_state3_alpha_to_one_enable: 0
+        extended_dynamic_state3_logic_op_enable: 0
+        extended_dynamic_state3_color_blend_enable: 0
+        extended_dynamic_state3_color_blend_equation: 0
+        extended_dynamic_state3_color_write_mask: 0
+        extended_dynamic_state3_rasterization_stream: 0
+        extended_dynamic_state3_conservative_rasterization_mode: 0
+        extended_dynamic_state3_extra_primitive_overestimation_size: 0
+        extended_dynamic_state3_depth_clip_enable: 0
+        extended_dynamic_state3_sample_locations_enable: 0
+        extended_dynamic_state3_color_blend_advanced: 0
+        extended_dynamic_state3_provoking_vertex_mode: 0
+        extended_dynamic_state3_line_rasterization_mode: 0
+        extended_dynamic_state3_line_stipple_enable: 0
+        extended_dynamic_state3_depth_clip_negative_one_to_one: 0
+        extended_dynamic_state3_viewport_wscaling_enable: 0
+        extended_dynamic_state3_viewport_swizzle: 0
+        extended_dynamic_state3_coverage_to_color_enable: 0
+        extended_dynamic_state3_coverage_to_color_location: 0
+        extended_dynamic_state3_coverage_modulation_mode: 0
+        extended_dynamic_state3_coverage_modulation_table_enable: 0
+        extended_dynamic_state3_coverage_modulation_table: 0
+        extended_dynamic_state3_coverage_reduction_mode: 0
+        extended_dynamic_state3_representative_fragment_test_enable: 0
+        extended_dynamic_state3_shading_rate_image_enable: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceExtendedDynamicState3PropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub dynamic_primitive_topology_unrestricted: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.empty() -> VkPhysicalDeviceExtendedDynamicState3PropertiesEXT {
+    VkPhysicalDeviceExtendedDynamicState3PropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT
+        p_next: 0
+        dynamic_primitive_topology_unrestricted: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceExternalBufferInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub usage: u32
+    pub handle_type: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceExternalBufferInfo.empty() -> VkPhysicalDeviceExternalBufferInfo {
+    VkPhysicalDeviceExternalBufferInfo {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO
+        p_next: 0
+        flags: 0
+        usage: 0
+        handle_type: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceFeatures {
+    pub robust_buffer_access: u32
+    pub full_draw_index_uint32: u32
+    pub image_cube_array: u32
+    pub independent_blend: u32
+    pub geometry_shader: u32
+    pub tessellation_shader: u32
+    pub sample_rate_shading: u32
+    pub dual_src_blend: u32
+    pub logic_op: u32
+    pub multi_draw_indirect: u32
+    pub draw_indirect_first_instance: u32
+    pub depth_clamp: u32
+    pub depth_bias_clamp: u32
+    pub fill_mode_non_solid: u32
+    pub depth_bounds: u32
+    pub wide_lines: u32
+    pub large_points: u32
+    pub alpha_to_one: u32
+    pub multi_viewport: u32
+    pub sampler_anisotropy: u32
+    pub texture_compression_etc2: u32
+    pub texture_compression_astc_ldr: u32
+    pub texture_compression_bc: u32
+    pub occlusion_query_precise: u32
+    pub pipeline_statistics_query: u32
+    pub vertex_pipeline_stores_and_atomics: u32
+    pub fragment_stores_and_atomics: u32
+    pub shader_tessellation_and_geometry_point_size: u32
+    pub shader_image_gather_extended: u32
+    pub shader_storage_image_extended_formats: u32
+    pub shader_storage_image_multisample: u32
+    pub shader_storage_image_read_without_format: u32
+    pub shader_storage_image_write_without_format: u32
+    pub shader_uniform_buffer_array_dynamic_indexing: u32
+    pub shader_sampled_image_array_dynamic_indexing: u32
+    pub shader_storage_buffer_array_dynamic_indexing: u32
+    pub shader_storage_image_array_dynamic_indexing: u32
+    pub shader_clip_distance: u32
+    pub shader_cull_distance: u32
+    pub shader_float64: u32
+    pub shader_int64: u32
+    pub shader_int16: u32
+    pub shader_resource_residency: u32
+    pub shader_resource_min_lod: u32
+    pub sparse_binding: u32
+    pub sparse_residency_buffer: u32
+    pub sparse_residency_image2_d: u32
+    pub sparse_residency_image3_d: u32
+    pub sparse_residency2_samples: u32
+    pub sparse_residency4_samples: u32
+    pub sparse_residency8_samples: u32
+    pub sparse_residency16_samples: u32
+    pub sparse_residency_aliased: u32
+    pub variable_multisample_rate: u32
+    pub inherited_queries: u32
+}
+
+/// Zeroed.
+pub fn VkPhysicalDeviceFeatures.empty() -> VkPhysicalDeviceFeatures {
+    VkPhysicalDeviceFeatures {
+        robust_buffer_access: 0
+        full_draw_index_uint32: 0
+        image_cube_array: 0
+        independent_blend: 0
+        geometry_shader: 0
+        tessellation_shader: 0
+        sample_rate_shading: 0
+        dual_src_blend: 0
+        logic_op: 0
+        multi_draw_indirect: 0
+        draw_indirect_first_instance: 0
+        depth_clamp: 0
+        depth_bias_clamp: 0
+        fill_mode_non_solid: 0
+        depth_bounds: 0
+        wide_lines: 0
+        large_points: 0
+        alpha_to_one: 0
+        multi_viewport: 0
+        sampler_anisotropy: 0
+        texture_compression_etc2: 0
+        texture_compression_astc_ldr: 0
+        texture_compression_bc: 0
+        occlusion_query_precise: 0
+        pipeline_statistics_query: 0
+        vertex_pipeline_stores_and_atomics: 0
+        fragment_stores_and_atomics: 0
+        shader_tessellation_and_geometry_point_size: 0
+        shader_image_gather_extended: 0
+        shader_storage_image_extended_formats: 0
+        shader_storage_image_multisample: 0
+        shader_storage_image_read_without_format: 0
+        shader_storage_image_write_without_format: 0
+        shader_uniform_buffer_array_dynamic_indexing: 0
+        shader_sampled_image_array_dynamic_indexing: 0
+        shader_storage_buffer_array_dynamic_indexing: 0
+        shader_storage_image_array_dynamic_indexing: 0
+        shader_clip_distance: 0
+        shader_cull_distance: 0
+        shader_float64: 0
+        shader_int64: 0
+        shader_int16: 0
+        shader_resource_residency: 0
+        shader_resource_min_lod: 0
+        sparse_binding: 0
+        sparse_residency_buffer: 0
+        sparse_residency_image2_d: 0
+        sparse_residency_image3_d: 0
+        sparse_residency2_samples: 0
+        sparse_residency4_samples: 0
+        sparse_residency8_samples: 0
+        sparse_residency16_samples: 0
+        sparse_residency_aliased: 0
+        variable_multisample_rate: 0
+        inherited_queries: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceFeatures2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub features: VkPhysicalDeviceFeatures
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceFeatures2.empty() -> VkPhysicalDeviceFeatures2 {
+    VkPhysicalDeviceFeatures2 {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
+        p_next: 0
+        features: VkPhysicalDeviceFeatures.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceFragmentShadingRateFeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub pipeline_fragment_shading_rate: u32
+    pub primitive_fragment_shading_rate: u32
+    pub attachment_fragment_shading_rate: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceFragmentShadingRateFeaturesKHR.empty() -> VkPhysicalDeviceFragmentShadingRateFeaturesKHR {
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR
+        p_next: 0
+        pipeline_fragment_shading_rate: 0
+        primitive_fragment_shading_rate: 0
+        attachment_fragment_shading_rate: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceFragmentShadingRateKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub sample_counts: u32
+    pub fragment_size: VkExtent2D
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceFragmentShadingRateKHR.empty() -> VkPhysicalDeviceFragmentShadingRateKHR {
+    VkPhysicalDeviceFragmentShadingRateKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR
+        p_next: 0
+        sample_counts: 0
+        fragment_size: VkExtent2D.empty()
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceFragmentShadingRatePropertiesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub min_fragment_shading_rate_attachment_texel_size: VkExtent2D
+    pub max_fragment_shading_rate_attachment_texel_size: VkExtent2D
+    pub max_fragment_shading_rate_attachment_texel_size_aspect_ratio: u32
+    pub primitive_fragment_shading_rate_with_multiple_viewports: u32
+    pub layered_shading_rate_attachments: u32
+    pub fragment_shading_rate_non_trivial_combiner_ops: u32
+    pub max_fragment_size: VkExtent2D
+    pub max_fragment_size_aspect_ratio: u32
+    pub max_fragment_shading_rate_coverage_samples: u32
+    pub max_fragment_shading_rate_rasterization_samples: u32
+    pub fragment_shading_rate_with_shader_depth_stencil_writes: u32
+    pub fragment_shading_rate_with_sample_mask: u32
+    pub fragment_shading_rate_with_shader_sample_mask: u32
+    pub fragment_shading_rate_with_conservative_rasterization: u32
+    pub fragment_shading_rate_with_fragment_shader_interlock: u32
+    pub fragment_shading_rate_with_custom_sample_locations: u32
+    pub fragment_shading_rate_strict_multiply_combiner: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceFragmentShadingRatePropertiesKHR.empty() -> VkPhysicalDeviceFragmentShadingRatePropertiesKHR {
+    VkPhysicalDeviceFragmentShadingRatePropertiesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR
+        p_next: 0
+        min_fragment_shading_rate_attachment_texel_size: VkExtent2D.empty()
+        max_fragment_shading_rate_attachment_texel_size: VkExtent2D.empty()
+        max_fragment_shading_rate_attachment_texel_size_aspect_ratio: 0
+        primitive_fragment_shading_rate_with_multiple_viewports: 0
+        layered_shading_rate_attachments: 0
+        fragment_shading_rate_non_trivial_combiner_ops: 0
+        max_fragment_size: VkExtent2D.empty()
+        max_fragment_size_aspect_ratio: 0
+        max_fragment_shading_rate_coverage_samples: 0
+        max_fragment_shading_rate_rasterization_samples: 0
+        fragment_shading_rate_with_shader_depth_stencil_writes: 0
+        fragment_shading_rate_with_sample_mask: 0
+        fragment_shading_rate_with_shader_sample_mask: 0
+        fragment_shading_rate_with_conservative_rasterization: 0
+        fragment_shading_rate_with_fragment_shader_interlock: 0
+        fragment_shading_rate_with_custom_sample_locations: 0
+        fragment_shading_rate_strict_multiply_combiner: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub graphics_pipeline_library: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.empty() -> VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT {
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT
+        p_next: 0
+        graphics_pipeline_library: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub graphics_pipeline_library_fast_linking: u32
+    pub graphics_pipeline_library_independent_interpolation_decoration: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.empty() -> VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT {
+    VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT
+        p_next: 0
+        graphics_pipeline_library_fast_linking: 0
+        graphics_pipeline_library_independent_interpolation_decoration: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceIDProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub device_uuid: [u8; 16]
+    pub driver_uuid: [u8; 16]
+    pub device_luid: [u8; 8]
+    pub device_node_mask: u32
+    pub device_luidvalid: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceIDProperties.empty() -> VkPhysicalDeviceIDProperties {
+    VkPhysicalDeviceIDProperties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES
+        p_next: 0
+        device_uuid: [0; 16]
+        driver_uuid: [0; 16]
+        device_luid: [0; 8]
+        device_node_mask: 0
+        device_luidvalid: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceImage2DViewOf3DFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub image2_dview_of3_d: u32
+    pub sampler2_dview_of3_d: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.empty() -> VkPhysicalDeviceImage2DViewOf3DFeaturesEXT {
+    VkPhysicalDeviceImage2DViewOf3DFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT
+        p_next: 0
+        image2_dview_of3_d: 0
+        sampler2_dview_of3_d: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceImageFormatInfo2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub format: u32
+    pub v_type: u32
+    pub tiling: u32
+    pub usage: u32
+    pub flags: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceImageFormatInfo2.empty() -> VkPhysicalDeviceImageFormatInfo2 {
+    VkPhysicalDeviceImageFormatInfo2 {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2
+        p_next: 0
+        format: 0
+        v_type: 0
+        tiling: 0
+        usage: 0
+        flags: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceIndexTypeUint8Features {
+    pub s_type: u32
+    pub p_next: u64
+    pub index_type_uint8: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceIndexTypeUint8Features.empty() -> VkPhysicalDeviceIndexTypeUint8Features {
+    VkPhysicalDeviceIndexTypeUint8Features {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES
+        p_next: 0
+        index_type_uint8: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceLimits {
+    pub max_image_dimension1_d: u32
+    pub max_image_dimension2_d: u32
+    pub max_image_dimension3_d: u32
+    pub max_image_dimension_cube: u32
+    pub max_image_array_layers: u32
+    pub max_texel_buffer_elements: u32
+    pub max_uniform_buffer_range: u32
+    pub max_storage_buffer_range: u32
+    pub max_push_constants_size: u32
+    pub max_memory_allocation_count: u32
+    pub max_sampler_allocation_count: u32
+    pub buffer_image_granularity: u64
+    pub sparse_address_space_size: u64
+    pub max_bound_descriptor_sets: u32
+    pub max_per_stage_descriptor_samplers: u32
+    pub max_per_stage_descriptor_uniform_buffers: u32
+    pub max_per_stage_descriptor_storage_buffers: u32
+    pub max_per_stage_descriptor_sampled_images: u32
+    pub max_per_stage_descriptor_storage_images: u32
+    pub max_per_stage_descriptor_input_attachments: u32
+    pub max_per_stage_resources: u32
+    pub max_descriptor_set_samplers: u32
+    pub max_descriptor_set_uniform_buffers: u32
+    pub max_descriptor_set_uniform_buffers_dynamic: u32
+    pub max_descriptor_set_storage_buffers: u32
+    pub max_descriptor_set_storage_buffers_dynamic: u32
+    pub max_descriptor_set_sampled_images: u32
+    pub max_descriptor_set_storage_images: u32
+    pub max_descriptor_set_input_attachments: u32
+    pub max_vertex_input_attributes: u32
+    pub max_vertex_input_bindings: u32
+    pub max_vertex_input_attribute_offset: u32
+    pub max_vertex_input_binding_stride: u32
+    pub max_vertex_output_components: u32
+    pub max_tessellation_generation_level: u32
+    pub max_tessellation_patch_size: u32
+    pub max_tessellation_control_per_vertex_input_components: u32
+    pub max_tessellation_control_per_vertex_output_components: u32
+    pub max_tessellation_control_per_patch_output_components: u32
+    pub max_tessellation_control_total_output_components: u32
+    pub max_tessellation_evaluation_input_components: u32
+    pub max_tessellation_evaluation_output_components: u32
+    pub max_geometry_shader_invocations: u32
+    pub max_geometry_input_components: u32
+    pub max_geometry_output_components: u32
+    pub max_geometry_output_vertices: u32
+    pub max_geometry_total_output_components: u32
+    pub max_fragment_input_components: u32
+    pub max_fragment_output_attachments: u32
+    pub max_fragment_dual_src_attachments: u32
+    pub max_fragment_combined_output_resources: u32
+    pub max_compute_shared_memory_size: u32
+    pub max_compute_work_group_count: [u32; 3]
+    pub max_compute_work_group_invocations: u32
+    pub max_compute_work_group_size: [u32; 3]
+    pub sub_pixel_precision_bits: u32
+    pub sub_texel_precision_bits: u32
+    pub mipmap_precision_bits: u32
+    pub max_draw_indexed_index_value: u32
+    pub max_draw_indirect_count: u32
+    pub max_sampler_lod_bias: f32
+    pub max_sampler_anisotropy: f32
+    pub max_viewports: u32
+    pub max_viewport_dimensions: [u32; 2]
+    pub viewport_bounds_range: [f32; 2]
+    pub viewport_sub_pixel_bits: u32
+    pub min_memory_map_alignment: u64
+    pub min_texel_buffer_offset_alignment: u64
+    pub min_uniform_buffer_offset_alignment: u64
+    pub min_storage_buffer_offset_alignment: u64
+    pub min_texel_offset: i32
+    pub max_texel_offset: u32
+    pub min_texel_gather_offset: i32
+    pub max_texel_gather_offset: u32
+    pub min_interpolation_offset: f32
+    pub max_interpolation_offset: f32
+    pub sub_pixel_interpolation_offset_bits: u32
+    pub max_framebuffer_width: u32
+    pub max_framebuffer_height: u32
+    pub max_framebuffer_layers: u32
+    pub framebuffer_color_sample_counts: u32
+    pub framebuffer_depth_sample_counts: u32
+    pub framebuffer_stencil_sample_counts: u32
+    pub framebuffer_no_attachments_sample_counts: u32
+    pub max_color_attachments: u32
+    pub sampled_image_color_sample_counts: u32
+    pub sampled_image_integer_sample_counts: u32
+    pub sampled_image_depth_sample_counts: u32
+    pub sampled_image_stencil_sample_counts: u32
+    pub storage_image_sample_counts: u32
+    pub max_sample_mask_words: u32
+    pub timestamp_compute_and_graphics: u32
+    pub timestamp_period: f32
+    pub max_clip_distances: u32
+    pub max_cull_distances: u32
+    pub max_combined_clip_and_cull_distances: u32
+    pub discrete_queue_priorities: u32
+    pub point_size_range: [f32; 2]
+    pub line_width_range: [f32; 2]
+    pub point_size_granularity: f32
+    pub line_width_granularity: f32
+    pub strict_lines: u32
+    pub standard_sample_locations: u32
+    pub optimal_buffer_copy_offset_alignment: u64
+    pub optimal_buffer_copy_row_pitch_alignment: u64
+    pub non_coherent_atom_size: u64
+}
+
+/// Zeroed.
+pub fn VkPhysicalDeviceLimits.empty() -> VkPhysicalDeviceLimits {
+    VkPhysicalDeviceLimits {
+        max_image_dimension1_d: 0
+        max_image_dimension2_d: 0
+        max_image_dimension3_d: 0
+        max_image_dimension_cube: 0
+        max_image_array_layers: 0
+        max_texel_buffer_elements: 0
+        max_uniform_buffer_range: 0
+        max_storage_buffer_range: 0
+        max_push_constants_size: 0
+        max_memory_allocation_count: 0
+        max_sampler_allocation_count: 0
+        buffer_image_granularity: 0
+        sparse_address_space_size: 0
+        max_bound_descriptor_sets: 0
+        max_per_stage_descriptor_samplers: 0
+        max_per_stage_descriptor_uniform_buffers: 0
+        max_per_stage_descriptor_storage_buffers: 0
+        max_per_stage_descriptor_sampled_images: 0
+        max_per_stage_descriptor_storage_images: 0
+        max_per_stage_descriptor_input_attachments: 0
+        max_per_stage_resources: 0
+        max_descriptor_set_samplers: 0
+        max_descriptor_set_uniform_buffers: 0
+        max_descriptor_set_uniform_buffers_dynamic: 0
+        max_descriptor_set_storage_buffers: 0
+        max_descriptor_set_storage_buffers_dynamic: 0
+        max_descriptor_set_sampled_images: 0
+        max_descriptor_set_storage_images: 0
+        max_descriptor_set_input_attachments: 0
+        max_vertex_input_attributes: 0
+        max_vertex_input_bindings: 0
+        max_vertex_input_attribute_offset: 0
+        max_vertex_input_binding_stride: 0
+        max_vertex_output_components: 0
+        max_tessellation_generation_level: 0
+        max_tessellation_patch_size: 0
+        max_tessellation_control_per_vertex_input_components: 0
+        max_tessellation_control_per_vertex_output_components: 0
+        max_tessellation_control_per_patch_output_components: 0
+        max_tessellation_control_total_output_components: 0
+        max_tessellation_evaluation_input_components: 0
+        max_tessellation_evaluation_output_components: 0
+        max_geometry_shader_invocations: 0
+        max_geometry_input_components: 0
+        max_geometry_output_components: 0
+        max_geometry_output_vertices: 0
+        max_geometry_total_output_components: 0
+        max_fragment_input_components: 0
+        max_fragment_output_attachments: 0
+        max_fragment_dual_src_attachments: 0
+        max_fragment_combined_output_resources: 0
+        max_compute_shared_memory_size: 0
+        max_compute_work_group_count: [0; 3]
+        max_compute_work_group_invocations: 0
+        max_compute_work_group_size: [0; 3]
+        sub_pixel_precision_bits: 0
+        sub_texel_precision_bits: 0
+        mipmap_precision_bits: 0
+        max_draw_indexed_index_value: 0
+        max_draw_indirect_count: 0
+        max_sampler_lod_bias: 0.0
+        max_sampler_anisotropy: 0.0
+        max_viewports: 0
+        max_viewport_dimensions: [0; 2]
+        viewport_bounds_range: [0.0; 2]
+        viewport_sub_pixel_bits: 0
+        min_memory_map_alignment: 0
+        min_texel_buffer_offset_alignment: 0
+        min_uniform_buffer_offset_alignment: 0
+        min_storage_buffer_offset_alignment: 0
+        min_texel_offset: 0
+        max_texel_offset: 0
+        min_texel_gather_offset: 0
+        max_texel_gather_offset: 0
+        min_interpolation_offset: 0.0
+        max_interpolation_offset: 0.0
+        sub_pixel_interpolation_offset_bits: 0
+        max_framebuffer_width: 0
+        max_framebuffer_height: 0
+        max_framebuffer_layers: 0
+        framebuffer_color_sample_counts: 0
+        framebuffer_depth_sample_counts: 0
+        framebuffer_stencil_sample_counts: 0
+        framebuffer_no_attachments_sample_counts: 0
+        max_color_attachments: 0
+        sampled_image_color_sample_counts: 0
+        sampled_image_integer_sample_counts: 0
+        sampled_image_depth_sample_counts: 0
+        sampled_image_stencil_sample_counts: 0
+        storage_image_sample_counts: 0
+        max_sample_mask_words: 0
+        timestamp_compute_and_graphics: 0
+        timestamp_period: 0.0
+        max_clip_distances: 0
+        max_cull_distances: 0
+        max_combined_clip_and_cull_distances: 0
+        discrete_queue_priorities: 0
+        point_size_range: [0.0; 2]
+        line_width_range: [0.0; 2]
+        point_size_granularity: 0.0
+        line_width_granularity: 0.0
+        strict_lines: 0
+        standard_sample_locations: 0
+        optimal_buffer_copy_offset_alignment: 0
+        optimal_buffer_copy_row_pitch_alignment: 0
+        non_coherent_atom_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceMaintenance3Properties {
+    pub s_type: u32
+    pub p_next: u64
+    pub max_per_set_descriptors: u32
+    pub max_memory_allocation_size: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMaintenance3Properties.empty() -> VkPhysicalDeviceMaintenance3Properties {
+    VkPhysicalDeviceMaintenance3Properties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES
+        p_next: 0
+        max_per_set_descriptors: 0
+        max_memory_allocation_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceMaintenance4Properties {
+    pub s_type: u32
+    pub p_next: u64
+    pub max_buffer_size: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMaintenance4Properties.empty() -> VkPhysicalDeviceMaintenance4Properties {
+    VkPhysicalDeviceMaintenance4Properties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES
+        p_next: 0
+        max_buffer_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceMaintenance5Features {
+    pub s_type: u32
+    pub p_next: u64
+    pub maintenance5: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMaintenance5Features.empty() -> VkPhysicalDeviceMaintenance5Features {
+    VkPhysicalDeviceMaintenance5Features {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES
+        p_next: 0
+        maintenance5: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub heap_budget: [u64; 16]
+    pub heap_usage: [u64; 16]
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMemoryBudgetPropertiesEXT.empty() -> VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT
+        p_next: 0
+        heap_budget: [0; 16]
+        heap_usage: [0; 16]
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkMemoryType {
+    pub property_flags: u32
+    pub heap_index: u32
+}
+
+/// Zeroed.
+pub fn VkMemoryType.empty() -> VkMemoryType {
+    VkMemoryType {
+        property_flags: 0
+        heap_index: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkMemoryHeap {
+    pub size: u64
+    pub flags: u32
+}
+
+/// Zeroed.
+pub fn VkMemoryHeap.empty() -> VkMemoryHeap {
+    VkMemoryHeap {
+        size: 0
+        flags: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceMemoryProperties {
+    pub memory_type_count: u32
+    pub memory_types: [VkMemoryType; 32]
+    pub memory_heap_count: u32
+    pub memory_heaps: [VkMemoryHeap; 16]
+}
+
+/// Zeroed.
+pub fn VkPhysicalDeviceMemoryProperties.empty() -> VkPhysicalDeviceMemoryProperties {
+    VkPhysicalDeviceMemoryProperties {
+        memory_type_count: 0
+        memory_types: [VkMemoryType.empty(); 32]
+        memory_heap_count: 0
+        memory_heaps: [VkMemoryHeap.empty(); 16]
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceMemoryProperties2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub memory_properties: VkPhysicalDeviceMemoryProperties
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMemoryProperties2.empty() -> VkPhysicalDeviceMemoryProperties2 {
+    VkPhysicalDeviceMemoryProperties2 {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2
+        p_next: 0
+        memory_properties: VkPhysicalDeviceMemoryProperties.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceMeshShaderFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub task_shader: u32
+    pub mesh_shader: u32
+    pub multiview_mesh_shader: u32
+    pub primitive_fragment_shading_rate_mesh_shader: u32
+    pub mesh_shader_queries: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMeshShaderFeaturesEXT.empty() -> VkPhysicalDeviceMeshShaderFeaturesEXT {
+    VkPhysicalDeviceMeshShaderFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
+        p_next: 0
+        task_shader: 0
+        mesh_shader: 0
+        multiview_mesh_shader: 0
+        primitive_fragment_shading_rate_mesh_shader: 0
+        mesh_shader_queries: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceMeshShaderPropertiesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub max_task_work_group_total_count: u32
+    pub max_task_work_group_count: [u32; 3]
+    pub max_task_work_group_invocations: u32
+    pub max_task_work_group_size: [u32; 3]
+    pub max_task_payload_size: u32
+    pub max_task_shared_memory_size: u32
+    pub max_task_payload_and_shared_memory_size: u32
+    pub max_mesh_work_group_total_count: u32
+    pub max_mesh_work_group_count: [u32; 3]
+    pub max_mesh_work_group_invocations: u32
+    pub max_mesh_work_group_size: [u32; 3]
+    pub max_mesh_shared_memory_size: u32
+    pub max_mesh_payload_and_shared_memory_size: u32
+    pub max_mesh_output_memory_size: u32
+    pub max_mesh_payload_and_output_memory_size: u32
+    pub max_mesh_output_components: u32
+    pub max_mesh_output_vertices: u32
+    pub max_mesh_output_primitives: u32
+    pub max_mesh_output_layers: u32
+    pub max_mesh_multiview_view_count: u32
+    pub mesh_output_per_vertex_granularity: u32
+    pub mesh_output_per_primitive_granularity: u32
+    pub max_preferred_task_work_group_invocations: u32
+    pub max_preferred_mesh_work_group_invocations: u32
+    pub prefers_local_invocation_vertex_output: u32
+    pub prefers_local_invocation_primitive_output: u32
+    pub prefers_compact_vertex_output: u32
+    pub prefers_compact_primitive_output: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMeshShaderPropertiesEXT.empty() -> VkPhysicalDeviceMeshShaderPropertiesEXT {
+    VkPhysicalDeviceMeshShaderPropertiesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT
+        p_next: 0
+        max_task_work_group_total_count: 0
+        max_task_work_group_count: [0; 3]
+        max_task_work_group_invocations: 0
+        max_task_work_group_size: [0; 3]
+        max_task_payload_size: 0
+        max_task_shared_memory_size: 0
+        max_task_payload_and_shared_memory_size: 0
+        max_mesh_work_group_total_count: 0
+        max_mesh_work_group_count: [0; 3]
+        max_mesh_work_group_invocations: 0
+        max_mesh_work_group_size: [0; 3]
+        max_mesh_shared_memory_size: 0
+        max_mesh_payload_and_shared_memory_size: 0
+        max_mesh_output_memory_size: 0
+        max_mesh_payload_and_output_memory_size: 0
+        max_mesh_output_components: 0
+        max_mesh_output_vertices: 0
+        max_mesh_output_primitives: 0
+        max_mesh_output_layers: 0
+        max_mesh_multiview_view_count: 0
+        mesh_output_per_vertex_granularity: 0
+        mesh_output_per_primitive_granularity: 0
+        max_preferred_task_work_group_invocations: 0
+        max_preferred_mesh_work_group_invocations: 0
+        prefers_local_invocation_vertex_output: 0
+        prefers_local_invocation_primitive_output: 0
+        prefers_compact_vertex_output: 0
+        prefers_compact_primitive_output: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub pipeline_executable_info: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR.empty() -> VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR {
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR
+        p_next: 0
+        pipeline_executable_info: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceSparseProperties {
+    pub residency_standard2_dblock_shape: u32
+    pub residency_standard2_dmultisample_block_shape: u32
+    pub residency_standard3_dblock_shape: u32
+    pub residency_aligned_mip_size: u32
+    pub residency_non_resident_strict: u32
+}
+
+/// Zeroed.
+pub fn VkPhysicalDeviceSparseProperties.empty() -> VkPhysicalDeviceSparseProperties {
+    VkPhysicalDeviceSparseProperties {
+        residency_standard2_dblock_shape: 0
+        residency_standard2_dmultisample_block_shape: 0
+        residency_standard3_dblock_shape: 0
+        residency_aligned_mip_size: 0
+        residency_non_resident_strict: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceProperties {
+    pub api_version: u32
+    pub driver_version: u32
+    pub vendor_id: u32
+    pub device_id: u32
+    pub device_type: u32
+    pub device_name: [u8; 256]
+    pub pipeline_cache_uuid: [u8; 16]
+    pub limits: VkPhysicalDeviceLimits
+    pub sparse_properties: VkPhysicalDeviceSparseProperties
+}
+
+/// Zeroed.
+pub fn VkPhysicalDeviceProperties.empty() -> VkPhysicalDeviceProperties {
+    VkPhysicalDeviceProperties {
+        api_version: 0
+        driver_version: 0
+        vendor_id: 0
+        device_id: 0
+        device_type: 0
+        device_name: [0; 256]
+        pipeline_cache_uuid: [0; 16]
+        limits: VkPhysicalDeviceLimits.empty()
+        sparse_properties: VkPhysicalDeviceSparseProperties.empty()
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceProperties2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub properties: VkPhysicalDeviceProperties
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceProperties2.empty() -> VkPhysicalDeviceProperties2 {
+    VkPhysicalDeviceProperties2 {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2
+        p_next: 0
+        properties: VkPhysicalDeviceProperties.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceProvokingVertexFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub provoking_vertex_last: u32
+    pub transform_feedback_preserves_provoking_vertex: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceProvokingVertexFeaturesEXT.empty() -> VkPhysicalDeviceProvokingVertexFeaturesEXT {
+    VkPhysicalDeviceProvokingVertexFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT
+        p_next: 0
+        provoking_vertex_last: 0
+        transform_feedback_preserves_provoking_vertex: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceRobustness2FeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub robust_buffer_access2: u32
+    pub robust_image_access2: u32
+    pub null_descriptor: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceRobustness2FeaturesKHR.empty() -> VkPhysicalDeviceRobustness2FeaturesKHR {
+    VkPhysicalDeviceRobustness2FeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR
+        p_next: 0
+        robust_buffer_access2: 0
+        robust_image_access2: 0
+        null_descriptor: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceSamplerFilterMinmaxProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub filter_minmax_single_component_formats: u32
+    pub filter_minmax_image_component_mapping: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceSamplerFilterMinmaxProperties.empty() -> VkPhysicalDeviceSamplerFilterMinmaxProperties {
+    VkPhysicalDeviceSamplerFilterMinmaxProperties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES
+        p_next: 0
+        filter_minmax_single_component_formats: 0
+        filter_minmax_image_component_mapping: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceSubgroupProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub subgroup_size: u32
+    pub supported_stages: u32
+    pub supported_operations: u32
+    pub quad_operations_in_all_stages: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceSubgroupProperties.empty() -> VkPhysicalDeviceSubgroupProperties {
+    VkPhysicalDeviceSubgroupProperties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES
+        p_next: 0
+        subgroup_size: 0
+        supported_stages: 0
+        supported_operations: 0
+        quad_operations_in_all_stages: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceSubgroupSizeControlProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub min_subgroup_size: u32
+    pub max_subgroup_size: u32
+    pub max_compute_workgroup_subgroups: u32
+    pub required_subgroup_size_stages: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceSubgroupSizeControlProperties.empty() -> VkPhysicalDeviceSubgroupSizeControlProperties {
+    VkPhysicalDeviceSubgroupSizeControlProperties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES
+        p_next: 0
+        min_subgroup_size: 0
+        max_subgroup_size: 0
+        max_compute_workgroup_subgroups: 0
+        required_subgroup_size_stages: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceTexelBufferAlignmentProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub storage_texel_buffer_offset_alignment_bytes: u64
+    pub storage_texel_buffer_offset_single_texel_alignment: u32
+    pub uniform_texel_buffer_offset_alignment_bytes: u64
+    pub uniform_texel_buffer_offset_single_texel_alignment: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceTexelBufferAlignmentProperties.empty() -> VkPhysicalDeviceTexelBufferAlignmentProperties {
+    VkPhysicalDeviceTexelBufferAlignmentProperties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES
+        p_next: 0
+        storage_texel_buffer_offset_alignment_bytes: 0
+        storage_texel_buffer_offset_single_texel_alignment: 0
+        uniform_texel_buffer_offset_alignment_bytes: 0
+        uniform_texel_buffer_offset_single_texel_alignment: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceVertexAttributeDivisorFeatures {
+    pub s_type: u32
+    pub p_next: u64
+    pub vertex_attribute_instance_rate_divisor: u32
+    pub vertex_attribute_instance_rate_zero_divisor: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVertexAttributeDivisorFeatures.empty() -> VkPhysicalDeviceVertexAttributeDivisorFeatures {
+    VkPhysicalDeviceVertexAttributeDivisorFeatures {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES
+        p_next: 0
+        vertex_attribute_instance_rate_divisor: 0
+        vertex_attribute_instance_rate_zero_divisor: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceVertexAttributeDivisorProperties {
+    pub s_type: u32
+    pub p_next: u64
+    pub max_vertex_attrib_divisor: u32
+    pub supports_non_zero_first_instance: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVertexAttributeDivisorProperties.empty() -> VkPhysicalDeviceVertexAttributeDivisorProperties {
+    VkPhysicalDeviceVertexAttributeDivisorProperties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES
+        p_next: 0
+        max_vertex_attrib_divisor: 0
+        supports_non_zero_first_instance: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub vertex_input_dynamic_state: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.empty() -> VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT {
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT
+        p_next: 0
+        vertex_input_dynamic_state: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceVulkan11Features {
+    pub s_type: u32
+    pub p_next: u64
+    pub storage_buffer16_bit_access: u32
+    pub uniform_and_storage_buffer16_bit_access: u32
+    pub storage_push_constant16: u32
+    pub storage_input_output16: u32
+    pub multiview: u32
+    pub multiview_geometry_shader: u32
+    pub multiview_tessellation_shader: u32
+    pub variable_pointers_storage_buffer: u32
+    pub variable_pointers: u32
+    pub protected_memory: u32
+    pub sampler_ycbcr_conversion: u32
+    pub shader_draw_parameters: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVulkan11Features.empty() -> VkPhysicalDeviceVulkan11Features {
+    VkPhysicalDeviceVulkan11Features {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES
+        p_next: 0
+        storage_buffer16_bit_access: 0
+        uniform_and_storage_buffer16_bit_access: 0
+        storage_push_constant16: 0
+        storage_input_output16: 0
+        multiview: 0
+        multiview_geometry_shader: 0
+        multiview_tessellation_shader: 0
+        variable_pointers_storage_buffer: 0
+        variable_pointers: 0
+        protected_memory: 0
+        sampler_ycbcr_conversion: 0
+        shader_draw_parameters: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceVulkan12Features {
+    pub s_type: u32
+    pub p_next: u64
+    pub sampler_mirror_clamp_to_edge: u32
+    pub draw_indirect_count: u32
+    pub storage_buffer8_bit_access: u32
+    pub uniform_and_storage_buffer8_bit_access: u32
+    pub storage_push_constant8: u32
+    pub shader_buffer_int64_atomics: u32
+    pub shader_shared_int64_atomics: u32
+    pub shader_float16: u32
+    pub shader_int8: u32
+    pub descriptor_indexing: u32
+    pub shader_input_attachment_array_dynamic_indexing: u32
+    pub shader_uniform_texel_buffer_array_dynamic_indexing: u32
+    pub shader_storage_texel_buffer_array_dynamic_indexing: u32
+    pub shader_uniform_buffer_array_non_uniform_indexing: u32
+    pub shader_sampled_image_array_non_uniform_indexing: u32
+    pub shader_storage_buffer_array_non_uniform_indexing: u32
+    pub shader_storage_image_array_non_uniform_indexing: u32
+    pub shader_input_attachment_array_non_uniform_indexing: u32
+    pub shader_uniform_texel_buffer_array_non_uniform_indexing: u32
+    pub shader_storage_texel_buffer_array_non_uniform_indexing: u32
+    pub descriptor_binding_uniform_buffer_update_after_bind: u32
+    pub descriptor_binding_sampled_image_update_after_bind: u32
+    pub descriptor_binding_storage_image_update_after_bind: u32
+    pub descriptor_binding_storage_buffer_update_after_bind: u32
+    pub descriptor_binding_uniform_texel_buffer_update_after_bind: u32
+    pub descriptor_binding_storage_texel_buffer_update_after_bind: u32
+    pub descriptor_binding_update_unused_while_pending: u32
+    pub descriptor_binding_partially_bound: u32
+    pub descriptor_binding_variable_descriptor_count: u32
+    pub runtime_descriptor_array: u32
+    pub sampler_filter_minmax: u32
+    pub scalar_block_layout: u32
+    pub imageless_framebuffer: u32
+    pub uniform_buffer_standard_layout: u32
+    pub shader_subgroup_extended_types: u32
+    pub separate_depth_stencil_layouts: u32
+    pub host_query_reset: u32
+    pub timeline_semaphore: u32
+    pub buffer_device_address: u32
+    pub buffer_device_address_capture_replay: u32
+    pub buffer_device_address_multi_device: u32
+    pub vulkan_memory_model: u32
+    pub vulkan_memory_model_device_scope: u32
+    pub vulkan_memory_model_availability_visibility_chains: u32
+    pub shader_output_viewport_index: u32
+    pub shader_output_layer: u32
+    pub subgroup_broadcast_dynamic_id: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVulkan12Features.empty() -> VkPhysicalDeviceVulkan12Features {
+    VkPhysicalDeviceVulkan12Features {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
+        p_next: 0
+        sampler_mirror_clamp_to_edge: 0
+        draw_indirect_count: 0
+        storage_buffer8_bit_access: 0
+        uniform_and_storage_buffer8_bit_access: 0
+        storage_push_constant8: 0
+        shader_buffer_int64_atomics: 0
+        shader_shared_int64_atomics: 0
+        shader_float16: 0
+        shader_int8: 0
+        descriptor_indexing: 0
+        shader_input_attachment_array_dynamic_indexing: 0
+        shader_uniform_texel_buffer_array_dynamic_indexing: 0
+        shader_storage_texel_buffer_array_dynamic_indexing: 0
+        shader_uniform_buffer_array_non_uniform_indexing: 0
+        shader_sampled_image_array_non_uniform_indexing: 0
+        shader_storage_buffer_array_non_uniform_indexing: 0
+        shader_storage_image_array_non_uniform_indexing: 0
+        shader_input_attachment_array_non_uniform_indexing: 0
+        shader_uniform_texel_buffer_array_non_uniform_indexing: 0
+        shader_storage_texel_buffer_array_non_uniform_indexing: 0
+        descriptor_binding_uniform_buffer_update_after_bind: 0
+        descriptor_binding_sampled_image_update_after_bind: 0
+        descriptor_binding_storage_image_update_after_bind: 0
+        descriptor_binding_storage_buffer_update_after_bind: 0
+        descriptor_binding_uniform_texel_buffer_update_after_bind: 0
+        descriptor_binding_storage_texel_buffer_update_after_bind: 0
+        descriptor_binding_update_unused_while_pending: 0
+        descriptor_binding_partially_bound: 0
+        descriptor_binding_variable_descriptor_count: 0
+        runtime_descriptor_array: 0
+        sampler_filter_minmax: 0
+        scalar_block_layout: 0
+        imageless_framebuffer: 0
+        uniform_buffer_standard_layout: 0
+        shader_subgroup_extended_types: 0
+        separate_depth_stencil_layouts: 0
+        host_query_reset: 0
+        timeline_semaphore: 0
+        buffer_device_address: 0
+        buffer_device_address_capture_replay: 0
+        buffer_device_address_multi_device: 0
+        vulkan_memory_model: 0
+        vulkan_memory_model_device_scope: 0
+        vulkan_memory_model_availability_visibility_chains: 0
+        shader_output_viewport_index: 0
+        shader_output_layer: 0
+        subgroup_broadcast_dynamic_id: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceVulkan12Properties {
+    pub s_type: u32
+    pub p_next: u64
+    pub driver_id: u32
+    pub driver_name: [u8; 256]
+    pub driver_info: [u8; 256]
+    pub conformance_version: VkConformanceVersion
+    pub denorm_behavior_independence: u32
+    pub rounding_mode_independence: u32
+    pub shader_signed_zero_inf_nan_preserve_float16: u32
+    pub shader_signed_zero_inf_nan_preserve_float32: u32
+    pub shader_signed_zero_inf_nan_preserve_float64: u32
+    pub shader_denorm_preserve_float16: u32
+    pub shader_denorm_preserve_float32: u32
+    pub shader_denorm_preserve_float64: u32
+    pub shader_denorm_flush_to_zero_float16: u32
+    pub shader_denorm_flush_to_zero_float32: u32
+    pub shader_denorm_flush_to_zero_float64: u32
+    pub shader_rounding_mode_rtefloat16: u32
+    pub shader_rounding_mode_rtefloat32: u32
+    pub shader_rounding_mode_rtefloat64: u32
+    pub shader_rounding_mode_rtzfloat16: u32
+    pub shader_rounding_mode_rtzfloat32: u32
+    pub shader_rounding_mode_rtzfloat64: u32
+    pub max_update_after_bind_descriptors_in_all_pools: u32
+    pub shader_uniform_buffer_array_non_uniform_indexing_native: u32
+    pub shader_sampled_image_array_non_uniform_indexing_native: u32
+    pub shader_storage_buffer_array_non_uniform_indexing_native: u32
+    pub shader_storage_image_array_non_uniform_indexing_native: u32
+    pub shader_input_attachment_array_non_uniform_indexing_native: u32
+    pub robust_buffer_access_update_after_bind: u32
+    pub quad_divergent_implicit_lod: u32
+    pub max_per_stage_descriptor_update_after_bind_samplers: u32
+    pub max_per_stage_descriptor_update_after_bind_uniform_buffers: u32
+    pub max_per_stage_descriptor_update_after_bind_storage_buffers: u32
+    pub max_per_stage_descriptor_update_after_bind_sampled_images: u32
+    pub max_per_stage_descriptor_update_after_bind_storage_images: u32
+    pub max_per_stage_descriptor_update_after_bind_input_attachments: u32
+    pub max_per_stage_update_after_bind_resources: u32
+    pub max_descriptor_set_update_after_bind_samplers: u32
+    pub max_descriptor_set_update_after_bind_uniform_buffers: u32
+    pub max_descriptor_set_update_after_bind_uniform_buffers_dynamic: u32
+    pub max_descriptor_set_update_after_bind_storage_buffers: u32
+    pub max_descriptor_set_update_after_bind_storage_buffers_dynamic: u32
+    pub max_descriptor_set_update_after_bind_sampled_images: u32
+    pub max_descriptor_set_update_after_bind_storage_images: u32
+    pub max_descriptor_set_update_after_bind_input_attachments: u32
+    pub supported_depth_resolve_modes: u32
+    pub supported_stencil_resolve_modes: u32
+    pub independent_resolve_none: u32
+    pub independent_resolve: u32
+    pub filter_minmax_single_component_formats: u32
+    pub filter_minmax_image_component_mapping: u32
+    pub max_timeline_semaphore_value_difference: u64
+    pub framebuffer_integer_color_sample_counts: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVulkan12Properties.empty() -> VkPhysicalDeviceVulkan12Properties {
+    VkPhysicalDeviceVulkan12Properties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES
+        p_next: 0
+        driver_id: 0
+        driver_name: [0; 256]
+        driver_info: [0; 256]
+        conformance_version: VkConformanceVersion.empty()
+        denorm_behavior_independence: 0
+        rounding_mode_independence: 0
+        shader_signed_zero_inf_nan_preserve_float16: 0
+        shader_signed_zero_inf_nan_preserve_float32: 0
+        shader_signed_zero_inf_nan_preserve_float64: 0
+        shader_denorm_preserve_float16: 0
+        shader_denorm_preserve_float32: 0
+        shader_denorm_preserve_float64: 0
+        shader_denorm_flush_to_zero_float16: 0
+        shader_denorm_flush_to_zero_float32: 0
+        shader_denorm_flush_to_zero_float64: 0
+        shader_rounding_mode_rtefloat16: 0
+        shader_rounding_mode_rtefloat32: 0
+        shader_rounding_mode_rtefloat64: 0
+        shader_rounding_mode_rtzfloat16: 0
+        shader_rounding_mode_rtzfloat32: 0
+        shader_rounding_mode_rtzfloat64: 0
+        max_update_after_bind_descriptors_in_all_pools: 0
+        shader_uniform_buffer_array_non_uniform_indexing_native: 0
+        shader_sampled_image_array_non_uniform_indexing_native: 0
+        shader_storage_buffer_array_non_uniform_indexing_native: 0
+        shader_storage_image_array_non_uniform_indexing_native: 0
+        shader_input_attachment_array_non_uniform_indexing_native: 0
+        robust_buffer_access_update_after_bind: 0
+        quad_divergent_implicit_lod: 0
+        max_per_stage_descriptor_update_after_bind_samplers: 0
+        max_per_stage_descriptor_update_after_bind_uniform_buffers: 0
+        max_per_stage_descriptor_update_after_bind_storage_buffers: 0
+        max_per_stage_descriptor_update_after_bind_sampled_images: 0
+        max_per_stage_descriptor_update_after_bind_storage_images: 0
+        max_per_stage_descriptor_update_after_bind_input_attachments: 0
+        max_per_stage_update_after_bind_resources: 0
+        max_descriptor_set_update_after_bind_samplers: 0
+        max_descriptor_set_update_after_bind_uniform_buffers: 0
+        max_descriptor_set_update_after_bind_uniform_buffers_dynamic: 0
+        max_descriptor_set_update_after_bind_storage_buffers: 0
+        max_descriptor_set_update_after_bind_storage_buffers_dynamic: 0
+        max_descriptor_set_update_after_bind_sampled_images: 0
+        max_descriptor_set_update_after_bind_storage_images: 0
+        max_descriptor_set_update_after_bind_input_attachments: 0
+        supported_depth_resolve_modes: 0
+        supported_stencil_resolve_modes: 0
+        independent_resolve_none: 0
+        independent_resolve: 0
+        filter_minmax_single_component_formats: 0
+        filter_minmax_image_component_mapping: 0
+        max_timeline_semaphore_value_difference: 0
+        framebuffer_integer_color_sample_counts: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceVulkan13Features {
+    pub s_type: u32
+    pub p_next: u64
+    pub robust_image_access: u32
+    pub inline_uniform_block: u32
+    pub descriptor_binding_inline_uniform_block_update_after_bind: u32
+    pub pipeline_creation_cache_control: u32
+    pub private_data: u32
+    pub shader_demote_to_helper_invocation: u32
+    pub shader_terminate_invocation: u32
+    pub subgroup_size_control: u32
+    pub compute_full_subgroups: u32
+    pub synchronization2: u32
+    pub texture_compression_astc_hdr: u32
+    pub shader_zero_initialize_workgroup_memory: u32
+    pub dynamic_rendering: u32
+    pub shader_integer_dot_product: u32
+    pub maintenance4: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVulkan13Features.empty() -> VkPhysicalDeviceVulkan13Features {
+    VkPhysicalDeviceVulkan13Features {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES
+        p_next: 0
+        robust_image_access: 0
+        inline_uniform_block: 0
+        descriptor_binding_inline_uniform_block_update_after_bind: 0
+        pipeline_creation_cache_control: 0
+        private_data: 0
+        shader_demote_to_helper_invocation: 0
+        shader_terminate_invocation: 0
+        subgroup_size_control: 0
+        compute_full_subgroups: 0
+        synchronization2: 0
+        texture_compression_astc_hdr: 0
+        shader_zero_initialize_workgroup_memory: 0
+        dynamic_rendering: 0
+        shader_integer_dot_product: 0
+        maintenance4: 0
+    }
+}
+
+@repr(C)
+pub struct VkPhysicalDeviceVulkan13Properties {
+    pub s_type: u32
+    pub p_next: u64
+    pub min_subgroup_size: u32
+    pub max_subgroup_size: u32
+    pub max_compute_workgroup_subgroups: u32
+    pub required_subgroup_size_stages: u32
+    pub max_inline_uniform_block_size: u32
+    pub max_per_stage_descriptor_inline_uniform_blocks: u32
+    pub max_per_stage_descriptor_update_after_bind_inline_uniform_blocks: u32
+    pub max_descriptor_set_inline_uniform_blocks: u32
+    pub max_descriptor_set_update_after_bind_inline_uniform_blocks: u32
+    pub max_inline_uniform_total_size: u32
+    pub integer_dot_product8_bit_unsigned_accelerated: u32
+    pub integer_dot_product8_bit_signed_accelerated: u32
+    pub integer_dot_product8_bit_mixed_signedness_accelerated: u32
+    pub integer_dot_product4x8_bit_packed_unsigned_accelerated: u32
+    pub integer_dot_product4x8_bit_packed_signed_accelerated: u32
+    pub integer_dot_product4x8_bit_packed_mixed_signedness_accelerated: u32
+    pub integer_dot_product16_bit_unsigned_accelerated: u32
+    pub integer_dot_product16_bit_signed_accelerated: u32
+    pub integer_dot_product16_bit_mixed_signedness_accelerated: u32
+    pub integer_dot_product32_bit_unsigned_accelerated: u32
+    pub integer_dot_product32_bit_signed_accelerated: u32
+    pub integer_dot_product32_bit_mixed_signedness_accelerated: u32
+    pub integer_dot_product64_bit_unsigned_accelerated: u32
+    pub integer_dot_product64_bit_signed_accelerated: u32
+    pub integer_dot_product64_bit_mixed_signedness_accelerated: u32
+    pub integer_dot_product_accumulating_saturating8_bit_unsigned_accelerated: u32
+    pub integer_dot_product_accumulating_saturating8_bit_signed_accelerated: u32
+    pub integer_dot_product_accumulating_saturating8_bit_mixed_signedness_accelerated: u32
+    pub integer_dot_product_accumulating_saturating4x8_bit_packed_unsigned_accelerated: u32
+    pub integer_dot_product_accumulating_saturating4x8_bit_packed_signed_accelerated: u32
+    pub integer_dot_product_accumulating_saturating4x8_bit_packed_mixed_signedness_accelerated: u32
+    pub integer_dot_product_accumulating_saturating16_bit_unsigned_accelerated: u32
+    pub integer_dot_product_accumulating_saturating16_bit_signed_accelerated: u32
+    pub integer_dot_product_accumulating_saturating16_bit_mixed_signedness_accelerated: u32
+    pub integer_dot_product_accumulating_saturating32_bit_unsigned_accelerated: u32
+    pub integer_dot_product_accumulating_saturating32_bit_signed_accelerated: u32
+    pub integer_dot_product_accumulating_saturating32_bit_mixed_signedness_accelerated: u32
+    pub integer_dot_product_accumulating_saturating64_bit_unsigned_accelerated: u32
+    pub integer_dot_product_accumulating_saturating64_bit_signed_accelerated: u32
+    pub integer_dot_product_accumulating_saturating64_bit_mixed_signedness_accelerated: u32
+    pub storage_texel_buffer_offset_alignment_bytes: u64
+    pub storage_texel_buffer_offset_single_texel_alignment: u32
+    pub uniform_texel_buffer_offset_alignment_bytes: u64
+    pub uniform_texel_buffer_offset_single_texel_alignment: u32
+    pub max_buffer_size: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceVulkan13Properties.empty() -> VkPhysicalDeviceVulkan13Properties {
+    VkPhysicalDeviceVulkan13Properties {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES
+        p_next: 0
+        min_subgroup_size: 0
+        max_subgroup_size: 0
+        max_compute_workgroup_subgroups: 0
+        required_subgroup_size_stages: 0
+        max_inline_uniform_block_size: 0
+        max_per_stage_descriptor_inline_uniform_blocks: 0
+        max_per_stage_descriptor_update_after_bind_inline_uniform_blocks: 0
+        max_descriptor_set_inline_uniform_blocks: 0
+        max_descriptor_set_update_after_bind_inline_uniform_blocks: 0
+        max_inline_uniform_total_size: 0
+        integer_dot_product8_bit_unsigned_accelerated: 0
+        integer_dot_product8_bit_signed_accelerated: 0
+        integer_dot_product8_bit_mixed_signedness_accelerated: 0
+        integer_dot_product4x8_bit_packed_unsigned_accelerated: 0
+        integer_dot_product4x8_bit_packed_signed_accelerated: 0
+        integer_dot_product4x8_bit_packed_mixed_signedness_accelerated: 0
+        integer_dot_product16_bit_unsigned_accelerated: 0
+        integer_dot_product16_bit_signed_accelerated: 0
+        integer_dot_product16_bit_mixed_signedness_accelerated: 0
+        integer_dot_product32_bit_unsigned_accelerated: 0
+        integer_dot_product32_bit_signed_accelerated: 0
+        integer_dot_product32_bit_mixed_signedness_accelerated: 0
+        integer_dot_product64_bit_unsigned_accelerated: 0
+        integer_dot_product64_bit_signed_accelerated: 0
+        integer_dot_product64_bit_mixed_signedness_accelerated: 0
+        integer_dot_product_accumulating_saturating8_bit_unsigned_accelerated: 0
+        integer_dot_product_accumulating_saturating8_bit_signed_accelerated: 0
+        integer_dot_product_accumulating_saturating8_bit_mixed_signedness_accelerated: 0
+        integer_dot_product_accumulating_saturating4x8_bit_packed_unsigned_accelerated: 0
+        integer_dot_product_accumulating_saturating4x8_bit_packed_signed_accelerated: 0
+        integer_dot_product_accumulating_saturating4x8_bit_packed_mixed_signedness_accelerated: 0
+        integer_dot_product_accumulating_saturating16_bit_unsigned_accelerated: 0
+        integer_dot_product_accumulating_saturating16_bit_signed_accelerated: 0
+        integer_dot_product_accumulating_saturating16_bit_mixed_signedness_accelerated: 0
+        integer_dot_product_accumulating_saturating32_bit_unsigned_accelerated: 0
+        integer_dot_product_accumulating_saturating32_bit_signed_accelerated: 0
+        integer_dot_product_accumulating_saturating32_bit_mixed_signedness_accelerated: 0
+        integer_dot_product_accumulating_saturating64_bit_unsigned_accelerated: 0
+        integer_dot_product_accumulating_saturating64_bit_signed_accelerated: 0
+        integer_dot_product_accumulating_saturating64_bit_mixed_signedness_accelerated: 0
+        storage_texel_buffer_offset_alignment_bytes: 0
+        storage_texel_buffer_offset_single_texel_alignment: 0
+        uniform_texel_buffer_offset_alignment_bytes: 0
+        uniform_texel_buffer_offset_single_texel_alignment: 0
+        max_buffer_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineColorBlendAttachmentState {
+    pub blend_enable: u32
+    pub src_color_blend_factor: u32
+    pub dst_color_blend_factor: u32
+    pub color_blend_op: u32
+    pub src_alpha_blend_factor: u32
+    pub dst_alpha_blend_factor: u32
+    pub alpha_blend_op: u32
+    pub color_write_mask: u32
+}
+
+/// Zeroed.
+pub fn VkPipelineColorBlendAttachmentState.empty() -> VkPipelineColorBlendAttachmentState {
+    VkPipelineColorBlendAttachmentState {
+        blend_enable: 0
+        src_color_blend_factor: 0
+        dst_color_blend_factor: 0
+        color_blend_op: 0
+        src_alpha_blend_factor: 0
+        dst_alpha_blend_factor: 0
+        alpha_blend_op: 0
+        color_write_mask: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineColorBlendStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub logic_op_enable: u32
+    pub logic_op: u32
+    pub attachment_count: u32
+    pub p_attachments: u64
+    pub blend_constants: [f32; 4]
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineColorBlendStateCreateInfo.empty() -> VkPipelineColorBlendStateCreateInfo {
+    VkPipelineColorBlendStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        logic_op_enable: 0
+        logic_op: 0
+        attachment_count: 0
+        p_attachments: 0
+        blend_constants: [0.0; 4]
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineCreateFlags2CreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineCreateFlags2CreateInfo.empty() -> VkPipelineCreateFlags2CreateInfo {
+    VkPipelineCreateFlags2CreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO
+        p_next: 0
+        flags: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineCreationFeedback {
+    pub flags: u32
+    pub duration: u64
+}
+
+/// Zeroed.
+pub fn VkPipelineCreationFeedback.empty() -> VkPipelineCreationFeedback {
+    VkPipelineCreationFeedback {
+        flags: 0
+        duration: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineCreationFeedbackCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub p_pipeline_creation_feedback: u64
+    pub pipeline_stage_creation_feedback_count: u32
+    pub p_pipeline_stage_creation_feedbacks: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineCreationFeedbackCreateInfo.empty() -> VkPipelineCreationFeedbackCreateInfo {
+    VkPipelineCreationFeedbackCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO
+        p_next: 0
+        p_pipeline_creation_feedback: 0
+        pipeline_stage_creation_feedback_count: 0
+        p_pipeline_stage_creation_feedbacks: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkStencilOpState {
+    pub fail_op: u32
+    pub pass_op: u32
+    pub depth_fail_op: u32
+    pub compare_op: u32
+    pub compare_mask: u32
+    pub write_mask: u32
+    pub reference: u32
+}
+
+/// Zeroed.
+pub fn VkStencilOpState.empty() -> VkStencilOpState {
+    VkStencilOpState {
+        fail_op: 0
+        pass_op: 0
+        depth_fail_op: 0
+        compare_op: 0
+        compare_mask: 0
+        write_mask: 0
+        reference: 0
+    }
+}
+
+@repr(C)
+pub struct VkPipelineDepthStencilStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub depth_test_enable: u32
+    pub depth_write_enable: u32
+    pub depth_compare_op: u32
+    pub depth_bounds_test_enable: u32
+    pub stencil_test_enable: u32
+    pub front: VkStencilOpState
+    pub back: VkStencilOpState
+    pub min_depth_bounds: f32
+    pub max_depth_bounds: f32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineDepthStencilStateCreateInfo.empty() -> VkPipelineDepthStencilStateCreateInfo {
+    VkPipelineDepthStencilStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        depth_test_enable: 0
+        depth_write_enable: 0
+        depth_compare_op: 0
+        depth_bounds_test_enable: 0
+        stencil_test_enable: 0
+        front: VkStencilOpState.empty()
+        back: VkStencilOpState.empty()
+        min_depth_bounds: 0.0
+        max_depth_bounds: 0.0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineDynamicStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub dynamic_state_count: u32
+    pub p_dynamic_states: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineDynamicStateCreateInfo.empty() -> VkPipelineDynamicStateCreateInfo {
+    VkPipelineDynamicStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        dynamic_state_count: 0
+        p_dynamic_states: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineExecutableInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub pipeline: u64
+    pub executable_index: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineExecutableInfoKHR.empty() -> VkPipelineExecutableInfoKHR {
+    VkPipelineExecutableInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR
+        p_next: 0
+        pipeline: 0
+        executable_index: 0
+    }
+}
+
+@repr(C)
+pub struct VkPipelineExecutableInternalRepresentationKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub name: [u8; 256]
+    pub description: [u8; 256]
+    pub is_text: u32
+    pub data_size: u64
+    pub p_data: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineExecutableInternalRepresentationKHR.empty() -> VkPipelineExecutableInternalRepresentationKHR {
+    VkPipelineExecutableInternalRepresentationKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INTERNAL_REPRESENTATION_KHR
+        p_next: 0
+        name: [0; 256]
+        description: [0; 256]
+        is_text: 0
+        data_size: 0
+        p_data: 0
+    }
+}
+
+@repr(C)
+pub struct VkPipelineExecutablePropertiesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub stages: u32
+    pub name: [u8; 256]
+    pub description: [u8; 256]
+    pub subgroup_size: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineExecutablePropertiesKHR.empty() -> VkPipelineExecutablePropertiesKHR {
+    VkPipelineExecutablePropertiesKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR
+        p_next: 0
+        stages: 0
+        name: [0; 256]
+        description: [0; 256]
+        subgroup_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineFragmentShadingRateStateCreateInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub fragment_size: VkExtent2D
+    pub combiner_ops: [u32; 2]
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineFragmentShadingRateStateCreateInfoKHR.empty() -> VkPipelineFragmentShadingRateStateCreateInfoKHR {
+    VkPipelineFragmentShadingRateStateCreateInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR
+        p_next: 0
+        fragment_size: VkExtent2D.empty()
+        combiner_ops: [0; 2]
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub pipeline: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineInfoKHR.empty() -> VkPipelineInfoKHR {
+    VkPipelineInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR
+        p_next: 0
+        pipeline: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineInputAssemblyStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub topology: u32
+    pub primitive_restart_enable: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineInputAssemblyStateCreateInfo.empty() -> VkPipelineInputAssemblyStateCreateInfo {
+    VkPipelineInputAssemblyStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        topology: 0
+        primitive_restart_enable: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineLibraryCreateInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub library_count: u32
+    pub p_libraries: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineLibraryCreateInfoKHR.empty() -> VkPipelineLibraryCreateInfoKHR {
+    VkPipelineLibraryCreateInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR
+        p_next: 0
+        library_count: 0
+        p_libraries: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineMultisampleStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub rasterization_samples: u32
+    pub sample_shading_enable: u32
+    pub min_sample_shading: f32
+    pub p_sample_mask: u64
+    pub alpha_to_coverage_enable: u32
+    pub alpha_to_one_enable: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineMultisampleStateCreateInfo.empty() -> VkPipelineMultisampleStateCreateInfo {
+    VkPipelineMultisampleStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        rasterization_samples: 0
+        sample_shading_enable: 0
+        min_sample_shading: 0.0
+        p_sample_mask: 0
+        alpha_to_coverage_enable: 0
+        alpha_to_one_enable: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineRasterizationProvokingVertexStateCreateInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub provoking_vertex_mode: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineRasterizationProvokingVertexStateCreateInfoEXT.empty() -> VkPipelineRasterizationProvokingVertexStateCreateInfoEXT {
+    VkPipelineRasterizationProvokingVertexStateCreateInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT
+        p_next: 0
+        provoking_vertex_mode: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineRasterizationStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub depth_clamp_enable: u32
+    pub rasterizer_discard_enable: u32
+    pub polygon_mode: u32
+    pub cull_mode: u32
+    pub front_face: u32
+    pub depth_bias_enable: u32
+    pub depth_bias_constant_factor: f32
+    pub depth_bias_clamp: f32
+    pub depth_bias_slope_factor: f32
+    pub line_width: f32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineRasterizationStateCreateInfo.empty() -> VkPipelineRasterizationStateCreateInfo {
+    VkPipelineRasterizationStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        depth_clamp_enable: 0
+        rasterizer_discard_enable: 0
+        polygon_mode: 0
+        cull_mode: 0
+        front_face: 0
+        depth_bias_enable: 0
+        depth_bias_constant_factor: 0.0
+        depth_bias_clamp: 0.0
+        depth_bias_slope_factor: 0.0
+        line_width: 0.0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineRenderingCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub view_mask: u32
+    pub color_attachment_count: u32
+    pub p_color_attachment_formats: u64
+    pub depth_attachment_format: u32
+    pub stencil_attachment_format: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineRenderingCreateInfo.empty() -> VkPipelineRenderingCreateInfo {
+    VkPipelineRenderingCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
+        p_next: 0
+        view_mask: 0
+        color_attachment_count: 0
+        p_color_attachment_formats: 0
+        depth_attachment_format: 0
+        stencil_attachment_format: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub required_subgroup_size: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.empty() -> VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO
+        p_next: 0
+        required_subgroup_size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineTessellationStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub patch_control_points: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineTessellationStateCreateInfo.empty() -> VkPipelineTessellationStateCreateInfo {
+    VkPipelineTessellationStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        patch_control_points: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineVertexInputStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub vertex_binding_description_count: u32
+    pub p_vertex_binding_descriptions: u64
+    pub vertex_attribute_description_count: u32
+    pub p_vertex_attribute_descriptions: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineVertexInputStateCreateInfo.empty() -> VkPipelineVertexInputStateCreateInfo {
+    VkPipelineVertexInputStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        vertex_binding_description_count: 0
+        p_vertex_binding_descriptions: 0
+        vertex_attribute_description_count: 0
+        p_vertex_attribute_descriptions: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineViewportDepthClipControlCreateInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub negative_one_to_one: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineViewportDepthClipControlCreateInfoEXT.empty() -> VkPipelineViewportDepthClipControlCreateInfoEXT {
+    VkPipelineViewportDepthClipControlCreateInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT
+        p_next: 0
+        negative_one_to_one: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineViewportStateCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub viewport_count: u32
+    pub p_viewports: u64
+    pub scissor_count: u32
+    pub p_scissors: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineViewportStateCreateInfo.empty() -> VkPipelineViewportStateCreateInfo {
+    VkPipelineViewportStateCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO
+        p_next: 0
+        flags: 0
+        viewport_count: 0
+        p_viewports: 0
+        scissor_count: 0
+        p_scissors: 0
+    }
+}
+
+@repr(C)
+pub struct VkRenderingAttachmentInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub image_view: u64
+    pub image_layout: u32
+    pub resolve_mode: u32
+    pub resolve_image_view: u64
+    pub resolve_image_layout: u32
+    pub load_op: u32
+    pub store_op: u32
+    pub clear_value: VkClearValue
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkRenderingAttachmentInfo.empty() -> VkRenderingAttachmentInfo {
+    VkRenderingAttachmentInfo {
+        s_type: VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
+        p_next: 0
+        image_view: 0
+        image_layout: 0
+        resolve_mode: 0
+        resolve_image_view: 0
+        resolve_image_layout: 0
+        load_op: 0
+        store_op: 0
+        clear_value: VkClearValue.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkRenderingFragmentShadingRateAttachmentInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub image_view: u64
+    pub image_layout: u32
+    pub shading_rate_attachment_texel_size: VkExtent2D
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkRenderingFragmentShadingRateAttachmentInfoKHR.empty() -> VkRenderingFragmentShadingRateAttachmentInfoKHR {
+    VkRenderingFragmentShadingRateAttachmentInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR
+        p_next: 0
+        image_view: 0
+        image_layout: 0
+        shading_rate_attachment_texel_size: VkExtent2D.empty()
+    }
+}
+
+@repr(C)
+pub struct VkRenderingInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub flags: u32
+    pub render_area: VkRect2D
+    pub layer_count: u32
+    pub view_mask: u32
+    pub color_attachment_count: u32
+    pub p_color_attachments: u64
+    pub p_depth_attachment: u64
+    pub p_stencil_attachment: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkRenderingInfo.empty() -> VkRenderingInfo {
+    VkRenderingInfo {
+        s_type: VK_STRUCTURE_TYPE_RENDERING_INFO
+        p_next: 0
+        flags: 0
+        render_area: VkRect2D.empty()
+        layer_count: 0
+        view_mask: 0
+        color_attachment_count: 0
+        p_color_attachments: 0
+        p_depth_attachment: 0
+        p_stencil_attachment: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkSamplerCustomBorderColorCreateInfoEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub custom_border_color: VkClearColorValue
+    pub format: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkSamplerCustomBorderColorCreateInfoEXT.empty() -> VkSamplerCustomBorderColorCreateInfoEXT {
+    VkSamplerCustomBorderColorCreateInfoEXT {
+        s_type: VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT
+        p_next: 0
+        custom_border_color: VkClearColorValue.empty()
+        format: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkSamplerReductionModeCreateInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub reduction_mode: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkSamplerReductionModeCreateInfo.empty() -> VkSamplerReductionModeCreateInfo {
+    VkSamplerReductionModeCreateInfo {
+        s_type: VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO
+        p_next: 0
+        reduction_mode: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkSpecializationInfo {
+    pub map_entry_count: u32
+    pub p_map_entries: u64
+    pub data_size: u64
+    pub p_data: u64
+}
+
+/// Zeroed.
+pub fn VkSpecializationInfo.empty() -> VkSpecializationInfo {
+    VkSpecializationInfo {
+        map_entry_count: 0
+        p_map_entries: 0
+        data_size: 0
+        p_data: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkSpecializationMapEntry {
+    pub constant_id: u32
+    pub offset: u32
+    pub size: u64
+}
+
+/// Zeroed.
+pub fn VkSpecializationMapEntry.empty() -> VkSpecializationMapEntry {
+    VkSpecializationMapEntry {
+        constant_id: 0
+        offset: 0
+        size: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkTimelineSemaphoreSubmitInfo {
+    pub s_type: u32
+    pub p_next: u64
+    pub wait_semaphore_value_count: u32
+    pub p_wait_semaphore_values: u64
+    pub signal_semaphore_value_count: u32
+    pub p_signal_semaphore_values: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkTimelineSemaphoreSubmitInfo.empty() -> VkTimelineSemaphoreSubmitInfo {
+    VkTimelineSemaphoreSubmitInfo {
+        s_type: VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO
+        p_next: 0
+        wait_semaphore_value_count: 0
+        p_wait_semaphore_values: 0
+        signal_semaphore_value_count: 0
+        p_signal_semaphore_values: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkVertexInputAttributeDescription {
+    pub location: u32
+    pub binding: u32
+    pub format: u32
+    pub offset: u32
+}
+
+/// Zeroed.
+pub fn VkVertexInputAttributeDescription.empty() -> VkVertexInputAttributeDescription {
+    VkVertexInputAttributeDescription {
+        location: 0
+        binding: 0
+        format: 0
+        offset: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkVertexInputBindingDescription {
+    pub binding: u32
+    pub stride: u32
+    pub input_rate: u32
+}
+
+/// Zeroed.
+pub fn VkVertexInputBindingDescription.empty() -> VkVertexInputBindingDescription {
+    VkVertexInputBindingDescription {
+        binding: 0
+        stride: 0
+        input_rate: 0
+    }
 }
 
