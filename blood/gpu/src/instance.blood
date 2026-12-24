@@ -1,0 +1,276 @@
+namespace gpu
+
+// The Vulkan instance and the choice of graphics card.
+//
+// Only a discrete card on RADV will do. RADV older than Mesa 26.1.4 is refused:
+// it starts a draw's task shaders before the cache flushes queued ahead of them,
+// and the game's draws then stall the GPU until the kernel resets it.
+
+pub const API_VERSION: u32 = vulkan_sys.VK_API_VERSION_1_4
+
+/// The chosen card and what is fixed about it.
+pub struct Adapter {
+    pub physical: u64
+    pub name: str
+    /// Queue family that can draw, compute and present.
+    pub family: u32
+    pub memory: vulkan_sys.VkPhysicalDeviceMemoryProperties
+    pub limits: vulkan_sys.VkPhysicalDeviceLimits
+    pub api_version: u32
+}
+
+/// Mesa defaults for this process. A value the user set wins.
+/// Call before anything else starts a thread or loads Vulkan.
+pub fn configure_driver() needs { vulkan_sys.VulkanRaw } {
+    // Keep the game's pipelines beyond Mesa's 1 GB cache.
+    vulkan_sys.VulkanRaw.default_env(c"MESA_SHADER_CACHE_MAX_SIZE", c"10G")
+    // Let Mesa submit to the kernel while we record.
+    vulkan_sys.VulkanRaw.default_env(c"MESA_VK_ENABLE_SUBMIT_THREAD", c"true")
+    // FSR's 8-bit matrix path on RDNA 4.
+    vulkan_sys.VulkanRaw.default_env(c"radv_cooperative_matrix2_nv", c"true")
+}
+
+priv fn extension_names(list: Vec<vulkan_sys.VkExtensionProperties>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in list {
+        out.push(vulkan_sys.field_text(e.extension_name))
+    }
+    out
+}
+
+priv fn instance_extensions(
+    mut a: vulkan_sys.CallArena
+) -> Vec<str> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let n = a.put_u32(0)
+    succeed(vulkan_sys.VulkanRaw.enumerate_instance_extension_properties(0, n, 0), "vkEnumerateInstanceExtensionProperties")?
+    let count = a.read_u32(n).to_u64()
+    let list = a.reserve(count * std.mem.size_of<vulkan_sys.VkExtensionProperties>())
+    succeed(vulkan_sys.VulkanRaw.enumerate_instance_extension_properties(0, n, list), "vkEnumerateInstanceExtensionProperties")?
+    extension_names(vulkan_sys.VkExtensionProperties.read_all(a, list, a.read_u32(n).to_u64()))
+}
+
+fn device_extensions(
+    mut a: vulkan_sys.CallArena,
+    physical: u64
+) -> Vec<str> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let n = a.put_u32(0)
+    succeed(vulkan_sys.VulkanRaw.enumerate_device_extension_properties(physical, 0, n, 0), "vkEnumerateDeviceExtensionProperties")?
+    let count = a.read_u32(n).to_u64()
+    let list = a.reserve(count * std.mem.size_of<vulkan_sys.VkExtensionProperties>())
+    succeed(vulkan_sys.VulkanRaw.enumerate_device_extension_properties(physical, 0, n, list), "vkEnumerateDeviceExtensionProperties")?
+    extension_names(vulkan_sys.VkExtensionProperties.read_all(a, list, a.read_u32(n).to_u64()))
+}
+
+/// Copy names in and return the address of the array of their addresses.
+fn put_names(mut a: vulkan_sys.CallArena, names: [str]) -> u64 needs { vulkan_sys.VulkanMemory } {
+    let at: Vec<u64> = []
+    for name in names {
+        at.push(a.put_text(name))
+    }
+    a.put_u64s(at)
+}
+
+/// Open the instance with the extensions the window system asked for.
+pub fn open_instance(
+    required: [str]
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    let version = a.put_u32(vulkan_sys.VK_API_VERSION_1_0)
+    succeed(vulkan_sys.VulkanRaw.enumerate_instance_version(version), "vkEnumerateInstanceVersion")?
+    if a.read_u32(version) < API_VERSION {
+        std.sys.Stdio.eprintln("vk: a Vulkan 1.4 loader is required")
+        fail .Unsupported
+    }
+    let available = instance_extensions(mut a)?
+    let names: Vec<str> = ["VK_KHR_surface"]
+    if !available.contains("VK_KHR_surface") {
+        fail .Surface
+    }
+    if available.contains("VK_KHR_wayland_surface") {
+        names.push("VK_KHR_wayland_surface")
+    }
+    // Gamescope may add swapchain maintenance to the device, which needs both.
+    if available.contains("VK_KHR_get_surface_capabilities2") && available.contains("VK_EXT_surface_maintenance1") {
+        names.push("VK_KHR_get_surface_capabilities2")
+        names.push("VK_EXT_surface_maintenance1")
+    }
+    for name in required {
+        if !available.contains(name) {
+            fail .Surface
+        }
+        if !names.contains(name) {
+            names.push(name.clone())
+        }
+    }
+    let app = vulkan_sys.VkApplicationInfo.empty()
+    app.p_application_name = a.put_text("zelda-rust")
+    app.p_engine_name = app.p_application_name
+    app.api_version = API_VERSION
+    let info = vulkan_sys.VkInstanceCreateInfo.empty()
+    info.p_application_info = app.put(mut a)
+    info.enabled_extension_count = names.len().to_u32()
+    info.pp_enabled_extension_names = put_names(mut a, names)
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_instance(info.put(mut a), 0, out), "vkCreateInstance")?
+    let instance = a.read_u64(out)
+    vulkan_sys.VulkanRaw.init_instance(instance)
+    instance
+}
+
+/// Mesa's own version is older than the first with ordered task shaders.
+/// A version that cannot be read is allowed.
+priv fn before_task_flush(info: str) -> bool {
+    let parts: Vec<u64> = []
+    let current = Option<u64>.None
+    let text = if info.starts_with("Mesa ") { info[5..info.len()].clone() } else { info.clone() }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' {
+            current = .Some((current ?? 0) * 10 + (c - '0').to_u64())
+            continue
+        }
+        if current is .Some(v) {
+            parts.push(v)
+        } else {
+            return false
+        }
+        current = .None
+        if parts.len() == 3 {
+            break
+        }
+    }
+    if parts.len() < 3 {
+        if current is .Some(v) {
+            parts.push(v)
+        }
+    }
+    if parts.len() < 3 {
+        return false
+    }
+    if parts[0] != 26 {
+        return parts[0] < 26
+    }
+    if parts[1] != 1 {
+        return parts[1] < 1
+    }
+    parts[2] < 4
+}
+
+/// The first family that can draw, compute and present to `surface`.
+priv fn present_family(
+    mut a: vulkan_sys.CallArena,
+    physical: u64,
+    surface: u64
+) -> Option<u32> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let families = queue_families(mut a, physical)
+    let wanted = vulkan_sys.VK_QUEUE_GRAPHICS_BIT | vulkan_sys.VK_QUEUE_COMPUTE_BIT
+    for i in 0..families.len() {
+        if families[i].queue_flags & wanted != wanted {
+            continue
+        }
+        if surface == 0 {
+            return .Some(i.to_u32())
+        }
+        let supported = a.put_u32(0)
+        let rc = vulkan_sys.VulkanRaw.get_physical_device_surface_support_khr(physical, i.to_u32(), surface, supported)
+        if rc == vulkan_sys.VK_SUCCESS && a.read_u32(supported) != 0 {
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
+fn queue_families(
+    mut a: vulkan_sys.CallArena,
+    physical: u64
+) -> Vec<vulkan_sys.VkQueueFamilyProperties> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let n = a.put_u32(0)
+    vulkan_sys.VulkanRaw.get_physical_device_queue_family_properties(physical, n, 0)
+    let count = a.read_u32(n).to_u64()
+    let list = a.reserve(count * std.mem.size_of<vulkan_sys.VkQueueFamilyProperties>())
+    vulkan_sys.VulkanRaw.get_physical_device_queue_family_properties(physical, n, list)
+    vulkan_sys.VkQueueFamilyProperties.read_all(a, list, count)
+}
+
+priv fn consider(
+    mut a: vulkan_sys.CallArena,
+    physical: u64,
+    surface: u64
+) -> Option<Adapter> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } {
+    let chain: u64 = 0
+    let driver_at = vulkan_sys.VkPhysicalDeviceDriverProperties.empty().chain(mut a, mut chain)
+    let properties_at = vulkan_sys.VkPhysicalDeviceProperties2.empty().chain(mut a, mut chain)
+    vulkan_sys.VulkanRaw.get_physical_device_properties2(physical, properties_at)
+    let p = vulkan_sys.VkPhysicalDeviceProperties2.read(a, properties_at).properties
+    let driver = vulkan_sys.VkPhysicalDeviceDriverProperties.read(a, driver_at)
+    let name = vulkan_sys.field_text(p.device_name)
+    if p.device_type != vulkan_sys.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || driver.driver_id != vulkan_sys.VK_DRIVER_ID_MESA_RADV {
+        return .None
+    }
+    let info = vulkan_sys.field_text(driver.driver_info)
+    if before_task_flush(info) {
+        std.sys.Stdio.eprintln("vk: skipping $name: $info is older than Mesa 26.1.4, whose task shader draws hang the GPU")
+        return .None
+    }
+    if p.api_version < API_VERSION {
+        std.sys.Stdio.eprintln("vk: skipping $name: Vulkan 1.4 is required")
+        return .None
+    }
+    let .Some(family) = present_family(mut a, physical, surface) else { return .None }
+    let extensions = try { device_extensions(mut a, physical)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("vk: skipping $name: $e")
+            return .None
+        }
+    }
+    if !extensions.contains("VK_KHR_swapchain") {
+        return .None
+    }
+    let memory_at = vulkan_sys.VkPhysicalDeviceMemoryProperties.empty().put(mut a)
+    vulkan_sys.VulkanRaw.get_physical_device_memory_properties(physical, memory_at)
+    std.sys.Stdio.eprintln("vk: $name, $info")
+    .Some(Adapter {
+        physical
+        name
+        family
+        memory: vulkan_sys.VkPhysicalDeviceMemoryProperties.read(a, memory_at)
+        limits: p.limits
+        api_version: p.api_version
+    })
+}
+
+priv fn local_bytes(m: vulkan_sys.VkPhysicalDeviceMemoryProperties) -> u64 {
+    let best: u64 = 0
+    for i in 0..m.memory_heap_count.to_u64() {
+        let heap = m.memory_heaps[i]
+        if heap.flags & vulkan_sys.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT != 0 {
+            best = std.num.max(best, heap.size)
+        }
+    }
+    best
+}
+
+/// The usable card with the most memory of its own.
+pub fn select_adapter(
+    instance: u64,
+    surface: u64
+) -> Adapter needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    let n = a.put_u32(0)
+    succeed(vulkan_sys.VulkanRaw.enumerate_physical_devices(instance, n, 0), "vkEnumeratePhysicalDevices")?
+    let list = a.reserve(a.read_u32(n).to_u64() * 8)
+    succeed(vulkan_sys.VulkanRaw.enumerate_physical_devices(instance, n, list), "vkEnumeratePhysicalDevices")?
+    let best = Option<Adapter>.None
+    let most: u64 = 0
+    for physical in a.read_u64s(list, a.read_u32(n).to_u64()) {
+        if consider(mut a, physical, surface) is .Some(adapter) {
+            let bytes = local_bytes(adapter.memory)
+            if best.is_none() || bytes > most {
+                most = bytes
+                best = .Some(adapter)
+            }
+        }
+    }
+    let .Some(adapter) = best else { fail .Device }
+    adapter
+}

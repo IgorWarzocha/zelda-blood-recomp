@@ -1,0 +1,49 @@
+namespace gpu
+
+/// Why the renderer could not do something.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The device or this renderer cannot represent the request.
+    Unsupported
+    /// The device is missing, or a call on it failed.
+    Device
+    /// Vulkan reported device loss. Outstanding GPU writes must not be published.
+    DeviceLost
+    /// The driver reported a fault, including one it recovered from.
+    DeviceFault { flags: u32 }
+    /// The kernel reset the GPU or lost its memory since the device was opened.
+    DeviceReset { flags: u64 }
+    /// Device memory could not be allocated.
+    Memory
+    /// The window surface or swapchain is missing.
+    Surface
+    /// A shader module could not be created.
+    Shader
+    /// A pipeline could not be created; the driver's own result.
+    Pipeline { result: i32 }
+    /// A cache-only creation would have needed the compiler.
+    CompileRequired
+    /// Queue submission failed.
+    Submit
+    /// Waiting for the GPU failed.
+    Fence
+    /// Presentation failed; the driver's own result.
+    Present { result: i32 }
+}
+
+/// Fail with `Device` unless a call succeeded, naming the call.
+fn succeed(result: i32, call: str) needs { std.sys.Stdio } fails { Error } {
+    if result == vulkan_sys.VK_SUCCESS {
+        return
+    }
+    std.sys.Stdio.eprintln("vk: $call failed: $result")
+    if result == vulkan_sys.VK_ERROR_DEVICE_LOST {
+        fail .DeviceLost
+    }
+    fail .Device
+}
+
+/// Vulkan's 32-bit boolean.
+fn on(value: bool) -> u32 {
+    if value { 1 } else { 0 }
+}

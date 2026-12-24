@@ -15,6 +15,7 @@ Workspace {
         "sdl_sys",
         "fsr_sys",
         "guest_layout",
+        "gpu",
         "platform",
         "host_cb",
         "media_codecs",

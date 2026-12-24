@@ -5329,3 +5329,209 @@ pub fn VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty() -> VkPhysicalDeviceC
     }
 }
 
+@repr(C) @derive(Copy)
+pub struct VkQueueFamilyProperties {
+    pub queue_flags: u32
+    pub queue_count: u32
+    pub timestamp_valid_bits: u32
+    pub min_image_transfer_granularity: VkExtent3D
+}
+
+/// Zeroed.
+pub fn VkQueueFamilyProperties.empty() -> VkQueueFamilyProperties {
+    VkQueueFamilyProperties {
+        queue_flags: 0
+        queue_count: 0
+        timestamp_valid_bits: 0
+        min_image_transfer_granularity: VkExtent3D.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkSparseImageFormatProperties {
+    pub aspect_mask: u32
+    pub image_granularity: VkExtent3D
+    pub flags: u32
+}
+
+/// Zeroed.
+pub fn VkSparseImageFormatProperties.empty() -> VkSparseImageFormatProperties {
+    VkSparseImageFormatProperties {
+        aspect_mask: 0
+        image_granularity: VkExtent3D.empty()
+        flags: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkSparseImageMemoryRequirements {
+    pub format_properties: VkSparseImageFormatProperties
+    pub image_mip_tail_first_lod: u32
+    pub image_mip_tail_size: u64
+    pub image_mip_tail_offset: u64
+    pub image_mip_tail_stride: u64
+}
+
+/// Zeroed.
+pub fn VkSparseImageMemoryRequirements.empty() -> VkSparseImageMemoryRequirements {
+    VkSparseImageMemoryRequirements {
+        format_properties: VkSparseImageFormatProperties.empty()
+        image_mip_tail_first_lod: 0
+        image_mip_tail_size: 0
+        image_mip_tail_offset: 0
+        image_mip_tail_stride: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineCreateInfoKHR {
+    pub s_type: u32
+    pub p_next: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineCreateInfoKHR.empty() -> VkPipelineCreateInfoKHR {
+    VkPipelineCreateInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR
+        p_next: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkCopyDescriptorSet {
+    pub s_type: u32
+    pub p_next: u64
+    pub src_set: u64
+    pub src_binding: u32
+    pub src_array_element: u32
+    pub dst_set: u64
+    pub dst_binding: u32
+    pub dst_array_element: u32
+    pub descriptor_count: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkCopyDescriptorSet.empty() -> VkCopyDescriptorSet {
+    VkCopyDescriptorSet {
+        s_type: VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET
+        p_next: 0
+        src_set: 0
+        src_binding: 0
+        src_array_element: 0
+        dst_set: 0
+        dst_binding: 0
+        dst_array_element: 0
+        descriptor_count: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkBufferMemoryRequirementsInfo2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub buffer: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkBufferMemoryRequirementsInfo2.empty() -> VkBufferMemoryRequirementsInfo2 {
+    VkBufferMemoryRequirementsInfo2 {
+        s_type: VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2
+        p_next: 0
+        buffer: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkImageMemoryRequirementsInfo2 {
+    pub s_type: u32
+    pub p_next: u64
+    pub image: u64
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkImageMemoryRequirementsInfo2.empty() -> VkImageMemoryRequirementsInfo2 {
+    VkImageMemoryRequirementsInfo2 {
+        s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2
+        p_next: 0
+        image: 0
+    }
+}
+
+/// A union, as raw words.
+@repr(C) @derive(Copy)
+pub struct VkPipelineExecutableStatisticValueKHR {
+    pub words: [u64; 1]
+}
+
+pub fn VkPipelineExecutableStatisticValueKHR.empty() -> VkPipelineExecutableStatisticValueKHR {
+    VkPipelineExecutableStatisticValueKHR { words: [0; 1] }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPipelineExecutableStatisticKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub name: [u8; 256]
+    pub description: [u8; 256]
+    pub format: u32
+    pub value: VkPipelineExecutableStatisticValueKHR
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPipelineExecutableStatisticKHR.empty() -> VkPipelineExecutableStatisticKHR {
+    VkPipelineExecutableStatisticKHR {
+        s_type: VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR
+        p_next: 0
+        name: [0; 256]
+        description: [0; 256]
+        format: 0
+        value: VkPipelineExecutableStatisticValueKHR.empty()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkCooperativeMatrixPropertiesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub msize: u32
+    pub nsize: u32
+    pub ksize: u32
+    pub atype: u32
+    pub btype: u32
+    pub ctype: u32
+    pub result_type: u32
+    pub saturating_accumulation: u32
+    pub scope: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkCooperativeMatrixPropertiesKHR.empty() -> VkCooperativeMatrixPropertiesKHR {
+    VkCooperativeMatrixPropertiesKHR {
+        s_type: VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR
+        p_next: 0
+        msize: 0
+        nsize: 0
+        ksize: 0
+        atype: 0
+        btype: 0
+        ctype: 0
+        result_type: 0
+        saturating_accumulation: 0
+        scope: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkHostAddressRangeEXT {
+    pub address: u64
+    pub size: u64
+}
+
+/// Zeroed.
+pub fn VkHostAddressRangeEXT.empty() -> VkHostAddressRangeEXT {
+    VkHostAddressRangeEXT {
+        address: 0
+        size: 0
+    }
+}
+

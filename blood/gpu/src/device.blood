@@ -1,0 +1,403 @@
+namespace gpu
+
+// Opening the logical device with the chosen features.
+
+pub struct Device {
+    pub raw: u64
+    pub physical: u64
+    pub family: u32
+    pub queue: u64
+    /// A second queue of the same family for the window, or the same one again.
+    pub host_queue: u64
+    /// A compute-only family, which can copy textures while the game draws.
+    pub compute_family: Option<u32>
+    pub compute_queue: u64
+    pub caps: Caps
+    /// The driver's own identity for compiled pipelines.
+    pub pipeline_key: Option<Vec<u8>>
+}
+
+priv fn enabled_extensions(s: Support, c: Caps) -> Vec<str> {
+    let matrices = c.matrix16 || c.fsr_fp8
+    let out: Vec<str> = ["VK_KHR_swapchain"]
+    let choices = [
+        (c.maintenance8, "VK_KHR_maintenance8"),
+        (c.maintenance10, "VK_KHR_maintenance10"),
+        (c.fault_reports, "VK_KHR_device_fault"),
+        (c.maintenance5, "VK_KHR_maintenance5"),
+        (c.stencil_export, "VK_EXT_shader_stencil_export"),
+        (c.memory_budget, "VK_EXT_memory_budget"),
+        (c.null_descriptor, "VK_EXT_robustness2"),
+        (c.feedback, "VK_EXT_attachment_feedback_loop_layout"),
+        (c.index8, "VK_EXT_index_type_uint8"),
+        (matrices, "VK_KHR_cooperative_matrix"),
+        (c.external_memory, "VK_KHR_external_memory_fd"),
+        (c.external_memory, "VK_EXT_external_memory_dma_buf"),
+        (c.timestamps, "VK_EXT_calibrated_timestamps"),
+        (c.provoking_last, "VK_EXT_provoking_vertex"),
+        (c.mesh, "VK_EXT_mesh_shader"),
+        (c.conditional, "VK_EXT_conditional_rendering"),
+        (c.clip_control, "VK_EXT_depth_clip_control"),
+        (c.view_2d, "VK_EXT_image_2d_view_of_3d"),
+        (c.descriptor_heap, "VK_EXT_descriptor_heap"),
+        (c.vertex_input, "VK_EXT_vertex_input_dynamic_state"),
+        (c.dynamic.logic_op, "VK_EXT_extended_dynamic_state2"),
+        (c.dynamic.any(), "VK_EXT_extended_dynamic_state3"),
+        (c.pipeline_library, "VK_KHR_pipeline_library"),
+        (c.pipeline_library, "VK_EXT_graphics_pipeline_library"),
+        (c.local_read, "VK_KHR_dynamic_rendering_local_read"),
+        (c.shading_rate.is_some(), "VK_KHR_fragment_shading_rate"),
+        (c.generated.is_some(), "VK_EXT_device_generated_commands"),
+        (c.fsr, "VK_KHR_push_descriptor"),
+        (c.fsr, "VK_KHR_compute_shader_derivatives"),
+        (c.fsr && s.mixed_dot.shader_mixed_float_dot_product_float16_acc_float32 != 0, "VK_VALVE_shader_mixed_float_dot_product"),
+        (c.fsr && s.coherent.device_coherent_memory != 0, "VK_AMD_device_coherent_memory"),
+        (c.fsr_fp8, "VK_EXT_shader_float8"),
+        (c.fsr_fp8, "VK_NV_cooperative_matrix2"),
+        (c.samplers.custom_border, "VK_EXT_custom_border_color"),
+        (c.samplers.border_swizzle_from_image, "VK_EXT_border_color_swizzle"),
+        (c.fma16 || c.fma32, "VK_KHR_shader_fma"),
+        (c.pipeline_key, "VK_KHR_pipeline_binary")
+    ]
+    for (wanted, name) in choices {
+        if wanted {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+/// Chain the requested features and return the address of the first.
+priv fn enabled_features(
+    mut a: vulkan_sys.CallArena,
+    s: Support,
+    c: Caps
+) -> u64 needs { vulkan_sys.VulkanMemory } {
+    let head: u64 = 0
+    let matrices = c.matrix16 || c.fsr_fp8
+    let v11 = vulkan_sys.VkPhysicalDeviceVulkan11Features.empty()
+    v11.shader_draw_parameters = s.v11.shader_draw_parameters
+    v11.storage_buffer16_bit_access = s.v11.storage_buffer16_bit_access
+    v11.uniform_and_storage_buffer16_bit_access = s.v11.uniform_and_storage_buffer16_bit_access
+    v11.storage_push_constant16 = s.v11.storage_push_constant16
+    if c.fsr {
+        v11.variable_pointers = s.v11.variable_pointers
+        v11.variable_pointers_storage_buffer = s.v11.variable_pointers_storage_buffer
+    }
+    v11.chain(mut a, mut head)
+    let v12 = vulkan_sys.VkPhysicalDeviceVulkan12Features.empty()
+    v12.timeline_semaphore = 1
+    v12.runtime_descriptor_array = on(c.bindless)
+    v12.shader_sampled_image_array_non_uniform_indexing = on(c.bindless)
+    v12.descriptor_binding_partially_bound = on(c.partial_descriptors)
+    v12.vulkan_memory_model_device_scope = on(c.memory_model)
+    v12.host_query_reset = s.v12.host_query_reset
+    v12.sampler_filter_minmax = s.v12.sampler_filter_minmax
+    v12.sampler_mirror_clamp_to_edge = s.v12.sampler_mirror_clamp_to_edge
+    v12.shader_storage_image_array_non_uniform_indexing = s.v12.shader_storage_image_array_non_uniform_indexing
+    v12.shader_uniform_texel_buffer_array_dynamic_indexing = s.v12.shader_uniform_texel_buffer_array_dynamic_indexing
+    v12.shader_storage_texel_buffer_array_dynamic_indexing = s.v12.shader_storage_texel_buffer_array_dynamic_indexing
+    v12.shader_uniform_texel_buffer_array_non_uniform_indexing = s.v12.shader_uniform_texel_buffer_array_non_uniform_indexing
+    v12.shader_storage_texel_buffer_array_non_uniform_indexing = s.v12.shader_storage_texel_buffer_array_non_uniform_indexing
+    v12.buffer_device_address = s.v12.buffer_device_address
+    v12.draw_indirect_count = s.v12.draw_indirect_count
+    v12.shader_float16 = s.v12.shader_float16
+    v12.shader_subgroup_extended_types = s.v12.shader_subgroup_extended_types
+    v12.subgroup_broadcast_dynamic_id = s.v12.subgroup_broadcast_dynamic_id
+    v12.shader_buffer_int64_atomics = s.v12.shader_buffer_int64_atomics
+    v12.shader_shared_int64_atomics = s.v12.shader_shared_int64_atomics
+    v12.vulkan_memory_model = s.v12.vulkan_memory_model
+    v12.shader_int8 = s.v12.shader_int8
+    v12.storage_buffer8_bit_access = s.v12.storage_buffer8_bit_access
+    v12.uniform_and_storage_buffer8_bit_access = s.v12.uniform_and_storage_buffer8_bit_access
+    v12.shader_output_viewport_index = s.v12.shader_output_viewport_index
+    v12.shader_output_layer = s.v12.shader_output_layer
+    v12.chain(mut a, mut head)
+    let v13 = vulkan_sys.VkPhysicalDeviceVulkan13Features.empty()
+    v13.dynamic_rendering = 1
+    v13.synchronization2 = 1
+    v13.pipeline_creation_cache_control = on(c.cache_control)
+    v13.subgroup_size_control = on(c.subgroup32 || c.fsr)
+    v13.compute_full_subgroups = s.v13.compute_full_subgroups
+    v13.shader_integer_dot_product = if c.fsr { s.v13.shader_integer_dot_product } else { 0 }
+    v13.chain(mut a, mut head)
+    if c.fault_reports {
+        let f = vulkan_sys.VkPhysicalDeviceFaultFeaturesKHR.empty()
+        f.device_fault = 1
+        f.device_fault_report_masked = s.fault.device_fault_report_masked
+        f.device_fault_device_lost_on_masked = s.fault.device_fault_device_lost_on_masked
+        f.chain(mut a, mut head)
+    }
+    if c.provoking_last {
+        let f = vulkan_sys.VkPhysicalDeviceProvokingVertexFeaturesEXT.empty()
+        f.provoking_vertex_last = 1
+        f.chain(mut a, mut head)
+    }
+    if c.mesh {
+        let f = vulkan_sys.VkPhysicalDeviceMeshShaderFeaturesEXT.empty()
+        f.mesh_shader = 1
+        f.task_shader = on(c.task)
+        f.primitive_fragment_shading_rate_mesh_shader = on(c.mesh_rate)
+        f.chain(mut a, mut head)
+    }
+    if c.clip_control {
+        let f = vulkan_sys.VkPhysicalDeviceDepthClipControlFeaturesEXT.empty()
+        f.depth_clip_control = 1
+        f.chain(mut a, mut head)
+    }
+    if c.index8 {
+        let f = vulkan_sys.VkPhysicalDeviceIndexTypeUint8Features.empty()
+        f.index_type_uint8 = 1
+        f.chain(mut a, mut head)
+    }
+    if c.view_2d {
+        let f = vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.empty()
+        f.image2_dview_of3_d = 1
+        f.sampler2_dview_of3_d = 1
+        f.chain(mut a, mut head)
+    }
+    if matrices {
+        let f = vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR.empty()
+        f.cooperative_matrix = 1
+        f.chain(mut a, mut head)
+    }
+    if c.shading_rate.is_some() {
+        let f = vulkan_sys.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.empty()
+        f.pipeline_fragment_shading_rate = 1
+        f.attachment_fragment_shading_rate = 1
+        f.primitive_fragment_shading_rate = s.rate.primitive_fragment_shading_rate
+        f.chain(mut a, mut head)
+    }
+    if c.feedback {
+        let f = vulkan_sys.VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.empty()
+        f.attachment_feedback_loop_layout = 1
+        f.chain(mut a, mut head)
+    }
+    if c.null_descriptor {
+        let f = vulkan_sys.VkPhysicalDeviceRobustness2FeaturesKHR.empty()
+        f.null_descriptor = 1
+        f.chain(mut a, mut head)
+    }
+    if c.descriptor_heap {
+        let f = vulkan_sys.VkPhysicalDeviceDescriptorHeapFeaturesEXT.empty()
+        f.descriptor_heap = 1
+        f.chain(mut a, mut head)
+    }
+    if c.maintenance5 {
+        let f = vulkan_sys.VkPhysicalDeviceMaintenance5Features.empty()
+        f.maintenance5 = 1
+        f.chain(mut a, mut head)
+    }
+    if c.maintenance8 {
+        let f = vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR.empty()
+        f.maintenance8 = 1
+        f.chain(mut a, mut head)
+    }
+    if c.maintenance10 {
+        let f = vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR.empty()
+        f.maintenance10 = 1
+        f.chain(mut a, mut head)
+    }
+    if c.generated.is_some() {
+        let f = vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.empty()
+        f.device_generated_commands = 1
+        f.chain(mut a, mut head)
+    }
+    if c.conditional {
+        let f = vulkan_sys.VkPhysicalDeviceConditionalRenderingFeaturesEXT.empty()
+        f.conditional_rendering = 1
+        f.chain(mut a, mut head)
+    }
+    if c.local_read {
+        let f = vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures.empty()
+        f.dynamic_rendering_local_read = 1
+        f.chain(mut a, mut head)
+    }
+    if c.pipeline_library {
+        let f = vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.empty()
+        f.graphics_pipeline_library = 1
+        f.chain(mut a, mut head)
+    }
+    if c.dynamic.logic_op {
+        let f = vulkan_sys.VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.empty()
+        f.extended_dynamic_state2 = 1
+        f.extended_dynamic_state2_logic_op = 1
+        f.chain(mut a, mut head)
+    }
+    if c.dynamic.any() {
+        let f = vulkan_sys.VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.empty()
+        f.extended_dynamic_state3_depth_clamp_enable = on(c.dynamic.depth_clamp)
+        f.extended_dynamic_state3_polygon_mode = on(c.dynamic.polygon_mode)
+        f.extended_dynamic_state3_rasterization_samples = on(c.dynamic.samples)
+        f.extended_dynamic_state3_sample_mask = on(c.dynamic.sample_mask)
+        f.extended_dynamic_state3_alpha_to_coverage_enable = on(c.dynamic.alpha_to_coverage)
+        f.extended_dynamic_state3_alpha_to_one_enable = on(c.dynamic.alpha_to_one)
+        f.extended_dynamic_state3_logic_op_enable = on(c.dynamic.logic_op_enable)
+        f.extended_dynamic_state3_color_blend_enable = on(c.dynamic.color_blend)
+        f.extended_dynamic_state3_color_blend_equation = on(c.dynamic.color_blend)
+        f.extended_dynamic_state3_color_write_mask = on(c.dynamic.color_blend)
+        f.extended_dynamic_state3_depth_clip_enable = on(c.dynamic.depth_clip)
+        f.extended_dynamic_state3_provoking_vertex_mode = on(c.dynamic.provoking_vertex)
+        f.extended_dynamic_state3_depth_clip_negative_one_to_one = on(c.dynamic.depth_clip_range)
+        f.chain(mut a, mut head)
+    }
+    if c.vertex_input {
+        let f = vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.empty()
+        f.vertex_input_dynamic_state = 1
+        f.chain(mut a, mut head)
+    }
+    if c.divisors {
+        let f = vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures.empty()
+        f.vertex_attribute_instance_rate_divisor = 1
+        f.chain(mut a, mut head)
+    }
+    if c.fma16 || c.fma32 {
+        let f = vulkan_sys.VkPhysicalDeviceShaderFmaFeaturesKHR.empty()
+        f.shader_fma_float16 = on(c.fma16)
+        f.shader_fma_float32 = on(c.fma32)
+        f.chain(mut a, mut head)
+    }
+    if c.samplers.custom_border {
+        let f = vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT.empty()
+        f.custom_border_colors = 1
+        f.custom_border_color_without_format = on(c.samplers.custom_border_without_format)
+        f.chain(mut a, mut head)
+    }
+    if c.samplers.border_swizzle_from_image {
+        let f = vulkan_sys.VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.empty()
+        f.border_color_swizzle = 1
+        f.border_color_swizzle_from_image = 1
+        f.chain(mut a, mut head)
+    }
+    if c.pipeline_key {
+        let f = vulkan_sys.VkPhysicalDevicePipelineBinaryFeaturesKHR.empty()
+        f.pipeline_binaries = 1
+        f.chain(mut a, mut head)
+    }
+    if c.fsr {
+        let f = vulkan_sys.VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.empty()
+        f.compute_derivative_group_linear = 1
+        f.compute_derivative_group_quads = s.derivatives.compute_derivative_group_quads
+        f.chain(mut a, mut head)
+    }
+    if c.fsr && s.mixed_dot.shader_mixed_float_dot_product_float16_acc_float32 != 0 {
+        let f = vulkan_sys.VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.empty()
+        f.shader_mixed_float_dot_product_float16_acc_float32 = 1
+        f.chain(mut a, mut head)
+    }
+    if c.fsr && s.coherent.device_coherent_memory != 0 {
+        let f = vulkan_sys.VkPhysicalDeviceCoherentMemoryFeaturesAMD.empty()
+        f.device_coherent_memory = 1
+        f.chain(mut a, mut head)
+    }
+    if c.fsr_fp8 {
+        let f = vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT.empty()
+        f.shader_float8 = 1
+        f.shader_float8_cooperative_matrix = 1
+        f.chain(mut a, mut head)
+    }
+    if c.fsr_fp8 {
+        let f = vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty()
+        f.cooperative_matrix_conversions = 1
+        f.chain(mut a, mut head)
+    }
+    let all = vulkan_sys.VkPhysicalDeviceFeatures2.empty()
+    all.features = c.core
+    all.chain(mut a, mut head)
+}
+
+/// The driver's key for this device's compiled pipelines.
+priv fn driver_key(raw: u64) -> Option<Vec<u8>> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let a = vulkan_sys.CallArena.new()
+    let at = vulkan_sys.VkPipelineBinaryKeyKHR.empty().put(mut a)
+    // No create info asks for the key of the whole device.
+    if vulkan_sys.VulkanRaw.get_pipeline_key_khr(raw, 0, at) != vulkan_sys.VK_SUCCESS {
+        return .None
+    }
+    let key = vulkan_sys.VkPipelineBinaryKeyKHR.read(a, at)
+    if key.key_size == 0 || key.key_size > 32 {
+        return .None
+    }
+    let out: Vec<u8> = []
+    for i in 0..key.key_size.to_u64() {
+        out.push(key.key[i])
+    }
+    .Some(out)
+}
+
+pub fn Device.open(
+    adapter: Adapter
+) -> Device needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio, std.sys.Env } fails { Error } {
+    let s = query_support(adapter)?
+    let c = choose_caps(s, adapter)
+    if s.v12.timeline_semaphore == 0 || s.v13.dynamic_rendering == 0 || s.v13.synchronization2 == 0 {
+        fail .Unsupported
+    }
+    let a = vulkan_sys.CallArena.new()
+    let families = queue_families(mut a, adapter.physical)
+    let shared = std.num.min(families[adapter.family.to_u64()].queue_count, 2)
+    let compute_family = Option<u32>.None
+    for i in 0..families.len() {
+        let flags = families[i].queue_flags
+        if families[i].queue_count != 0 && flags & vulkan_sys.VK_QUEUE_COMPUTE_BIT != 0
+            && flags & vulkan_sys.VK_QUEUE_GRAPHICS_BIT == 0 {
+            compute_family = .Some(i.to_u32())
+            break
+        }
+    }
+    let priorities = a.put_f32s([1.0, 1.0])
+    let first = vulkan_sys.VkDeviceQueueCreateInfo.empty()
+    first.queue_family_index = adapter.family
+    first.queue_count = shared
+    first.p_queue_priorities = priorities
+    let queues: Vec<vulkan_sys.VkDeviceQueueCreateInfo> = [first]
+    if compute_family is .Some(family) {
+        let second = vulkan_sys.VkDeviceQueueCreateInfo.empty()
+        second.queue_family_index = family
+        second.queue_count = 1
+        second.p_queue_priorities = priorities
+        queues.push(second)
+    }
+    let extensions = enabled_extensions(s, c)
+    let info = vulkan_sys.VkDeviceCreateInfo.empty()
+    info.p_next = enabled_features(mut a, s, c)
+    info.queue_create_info_count = queues.len().to_u32()
+    info.p_queue_create_infos = vulkan_sys.VkDeviceQueueCreateInfo.put_all(queues, mut a)
+    info.enabled_extension_count = extensions.len().to_u32()
+    info.pp_enabled_extension_names = put_names(mut a, extensions)
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_device(adapter.physical, info.put(mut a), 0, out), "vkCreateDevice")?
+    let raw = a.read_u64(out)
+    vulkan_sys.VulkanRaw.init_device(raw)
+    let queue = device_queue(mut a, raw, adapter.family, 0)
+    let host_queue = device_queue(mut a, raw, adapter.family, shared - 1)
+    let compute_queue = if compute_family is .Some(family) { device_queue(mut a, raw, family, 0) } else { 0 }
+    let pipeline_key = if c.pipeline_key { driver_key(raw) } else { Option<Vec<u8>>.None }
+    Device {
+        raw
+        physical: adapter.physical
+        family: adapter.family
+        queue
+        host_queue
+        compute_family
+        compute_queue
+        caps: c
+        pipeline_key
+    }
+}
+
+priv fn device_queue(
+    mut a: vulkan_sys.CallArena,
+    raw: u64,
+    family: u32,
+    index: u32
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let out = a.put_u64(0)
+    vulkan_sys.VulkanRaw.get_device_queue(raw, family, index, out)
+    a.read_u64(out)
+}
+
+/// Every object made from the device must already be gone.
+pub fn Device.close(move d: Device) needs { vulkan_sys.VulkanRaw } {
+    vulkan_sys.VulkanRaw.destroy_device(d.raw, 0)
+}

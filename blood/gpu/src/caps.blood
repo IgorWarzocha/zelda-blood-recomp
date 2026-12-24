@@ -1,0 +1,363 @@
+namespace gpu
+
+// What the renderer turns on, decided from what the driver offers.
+
+/// Dynamic state the driver lets us set while recording. Whatever is off stays
+/// baked into each graphics pipeline.
+@derive(Copy, Eq, Show)
+pub struct DynamicState {
+    pub depth_clamp: bool
+    pub polygon_mode: bool
+    pub samples: bool
+    pub sample_mask: bool
+    pub alpha_to_coverage: bool
+    pub alpha_to_one: bool
+    pub logic_op_enable: bool
+    pub logic_op: bool
+    /// Blend enable, equation and write mask, which are only useful together.
+    pub color_blend: bool
+    pub depth_clip: bool
+    pub provoking_vertex: bool
+    pub depth_clip_range: bool
+    pub any_topology: bool
+}
+
+/// Whether any state of the third dynamic state extension is usable.
+pub fn DynamicState.any(d: DynamicState) -> bool {
+    d.depth_clamp || d.polygon_mode || d.samples || d.sample_mask || d.alpha_to_coverage || d.alpha_to_one
+        || d.logic_op_enable || d.color_blend || d.depth_clip || d.provoking_vertex || d.depth_clip_range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SamplerCaps {
+    pub custom_border: bool
+    pub custom_border_without_format: bool
+    pub border_swizzle_from_image: bool
+    pub minmax: bool
+    pub minmax_component_mapping: bool
+    pub max_custom_border: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct GeneratedCaps {
+    pub stages: u32
+    pub max_sequences: u32
+    pub max_tokens: u32
+    pub max_token_offset: u32
+    pub max_stride: u32
+    pub vulkan_index_buffer: bool
+    pub multi_draw_count: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct MeshLimits {
+    pub task_count: [u32; 3]
+    pub task_total: u32
+    pub mesh_count: [u32; 3]
+    pub mesh_total: u32
+}
+
+/// Everything enabled on the device.
+pub struct Caps {
+    pub core: vulkan_sys.VkPhysicalDeviceFeatures
+    pub dynamic: DynamicState
+    pub samplers: SamplerCaps
+    pub generated: Option<GeneratedCaps>
+    pub mesh_limits: Option<MeshLimits>
+    pub shading_rate: Option<RateCaps>
+    pub fsr: bool
+    pub fsr_fp8: bool
+    pub max_readback: u64
+    pub max_compute_subgroups: u32
+    pub host_query_reset: bool
+    pub float16: bool
+    /// 16-bit maths keeps small values and rounds to even, as the guest does.
+    pub preserved_float16: bool
+    /// Shaders may ask for 32-bit denormals to become zero.
+    pub flush_denorm32: bool
+    pub fma16: bool
+    pub fma32: bool
+    pub int8: bool
+    pub storage8: bool
+    pub storage16: bool
+    pub buffer_atomics64: bool
+    pub shared_atomics64: bool
+    pub maintenance5: bool
+    pub maintenance8: bool
+    pub maintenance10: bool
+    pub vertex_input: bool
+    pub divisors: bool
+    pub max_divisor: u32
+    pub divisor_first_instance: bool
+    pub pipeline_library: bool
+    pub local_read: bool
+    pub cache_control: bool
+    pub provoking_last: bool
+    pub mesh: bool
+    pub task: bool
+    pub mesh_rate: bool
+    pub conditional: bool
+    pub index8: bool
+    pub clip_control: bool
+    pub timestamps: bool
+    pub memory_budget: bool
+    pub external_memory: bool
+    pub matrix16: bool
+    pub memory_model: bool
+    pub device_address: bool
+    pub subgroup_size: u32
+    pub subgroup_stages: u32
+    pub subgroup_operations: u32
+    pub subgroup32: bool
+    pub subgroup32_stages: u32
+    pub null_descriptor: bool
+    pub bindless: bool
+    pub storage_nonuniform: bool
+    pub partial_descriptors: bool
+    pub descriptor_heap: bool
+    pub mirror_clamp: bool
+    pub feedback: bool
+    pub view_2d: bool
+    pub stencil_export: bool
+    pub pipeline_key: bool
+    pub fault_reports: bool
+    pub kernel_identity: bool
+}
+
+priv fn power_of_two(v: u64) -> bool {
+    v != 0 && v & (v - 1) == 0
+}
+
+/// The heap needs the push space and alignments our shaders are compiled for.
+priv fn heap_usable(s: Support) -> bool {
+    let h = s.heap_limits
+    let aligned = [
+        h.sampler_heap_alignment, h.resource_heap_alignment, h.sampler_descriptor_alignment,
+        h.image_descriptor_alignment, h.buffer_descriptor_alignment
+    ]
+    for v in aligned {
+        if !power_of_two(v) || v > 8 {
+            return false
+        }
+    }
+    s.heap.descriptor_heap != 0 && s.maintenance5.maintenance5 != 0 && h.max_push_data_size >= 32
+}
+
+/// The 16x16x16 half-float tile the shader compiler lowers matrices to.
+priv fn matrix_usable(
+    s: Support,
+    physical: u64
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let compute = vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT
+    let ready = s.matrix.cooperative_matrix != 0 && s.v12.shader_float16 != 0
+        && s.v12.vulkan_memory_model != 0 && s.v12.vulkan_memory_model_device_scope != 0
+        && s.v13.subgroup_size_control != 0 && s.v13.compute_full_subgroups != 0
+        && s.p12.shader_denorm_preserve_float16 != 0 && s.p12.shader_rounding_mode_rtefloat16 != 0
+        && s.p13.min_subgroup_size <= 32 && s.p13.max_subgroup_size >= 32
+        && s.p13.required_subgroup_size_stages & compute != 0
+        && s.matrix_limits.cooperative_matrix_supported_stages & compute != 0
+    if !ready {
+        return false
+    }
+    let a = vulkan_sys.CallArena.new()
+    let n = a.put_u32(0)
+    if vulkan_sys.VulkanRaw.get_physical_device_cooperative_matrix_properties_khr(physical, n, 0) != vulkan_sys.VK_SUCCESS {
+        return false
+    }
+    let blank = Vec.filled(a.read_u32(n).to_u64(), vulkan_sys.VkCooperativeMatrixPropertiesKHR.empty())
+    let at = vulkan_sys.VkCooperativeMatrixPropertiesKHR.put_all(blank, mut a)
+    if vulkan_sys.VulkanRaw.get_physical_device_cooperative_matrix_properties_khr(physical, n, at) != vulkan_sys.VK_SUCCESS {
+        return false
+    }
+    let half = vulkan_sys.VK_COMPONENT_TYPE_FLOAT16_KHR
+    for t in vulkan_sys.VkCooperativeMatrixPropertiesKHR.read_all(a, at, a.read_u32(n).to_u64()) {
+        if t.scope == vulkan_sys.VK_SCOPE_SUBGROUP_KHR && t.msize == 16 && t.nsize == 16 && t.ksize == 16
+            && t.atype == half && t.btype == half && t.ctype == half && t.result_type == half
+            && t.saturating_accumulation == 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// FSR's 8-bit matrix path, the one made for RDNA 4.
+priv fn fsr_fp8(s: Support) -> bool {
+    s.matrix.cooperative_matrix != 0 && s.float8.shader_float8 != 0 && s.float8.shader_float8_cooperative_matrix != 0
+        && s.matrix2.cooperative_matrix_conversions != 0 && s.v11.storage_buffer16_bit_access != 0
+        && s.v11.variable_pointers != 0 && s.v12.vulkan_memory_model != 0
+}
+
+/// What FSR lacks on this device, or none when it can run.
+priv fn fsr_missing(s: Support, limits: vulkan_sys.VkPhysicalDeviceProperties) -> Option<str> {
+    let rdna4 = limits.device_id == 0x7550
+    let fp8 = fsr_fp8(s)
+    let int8 = s.mixed_dot.shader_mixed_float_dot_product_float16_acc_float32 != 0 && s.v12.shader_int8 != 0
+        && s.v13.shader_integer_dot_product != 0
+    if limits.vendor_id != 0x1002 {
+        return .Some("an AMD Radeon")
+    }
+    if !s.has("VK_KHR_push_descriptor") {
+        return .Some("push descriptors")
+    }
+    if s.derivatives.compute_derivative_group_linear == 0 {
+        return .Some("compute shader derivatives")
+    }
+    if s.v12.shader_float16 == 0 || s.core.shader_int16 == 0 || s.core.shader_storage_image_write_without_format == 0 {
+        return .Some("16-bit maths or untyped image writes")
+    }
+    if s.v13.synchronization2 == 0 || s.v13.subgroup_size_control == 0 {
+        return .Some("synchronization2 or subgroup size control")
+    }
+    if rdna4 && !fp8 {
+        return .Some("8-bit cooperative matrices")
+    }
+    if !fp8 && !int8 {
+        return .Some("matrix or integer dot products")
+    }
+    .None
+}
+
+/// Decide what to enable.
+pub fn choose_caps(
+    s: Support,
+    adapter: Adapter
+) -> Caps needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio, std.sys.Env } {
+    let a = vulkan_sys.CallArena.new()
+    let at = vulkan_sys.VkPhysicalDeviceProperties2.empty().put(mut a)
+    vulkan_sys.VulkanRaw.get_physical_device_properties2(adapter.physical, at)
+    let missing = fsr_missing(s, vulkan_sys.VkPhysicalDeviceProperties2.read(a, at).properties)
+    if missing is .Some(what) {
+        std.sys.Stdio.eprintln("vk: FSR is off, the device lacks $what")
+    }
+    let none = vulkan_sys.VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE
+    let preserved16 = s.v12.shader_float16 != 0 && s.p12.shader_denorm_preserve_float16 != 0
+        && s.p12.shader_rounding_mode_rtefloat16 != 0
+        && s.p12.denorm_behavior_independence != none && s.p12.rounding_mode_independence != none
+    let provoking_last = s.provoking.provoking_vertex_last != 0
+    let clip_control = s.clip_control.depth_clip_control != 0
+    let null_descriptor = s.robustness.null_descriptor != 0
+    let mesh = s.mesh.mesh_shader != 0
+    let logic_op = s.dynamic2.extended_dynamic_state2 != 0 && s.dynamic2.extended_dynamic_state2_logic_op != 0
+    let heap = heap_usable(s) && provoking_last && clip_control && null_descriptor
+        && s.v12.buffer_device_address != 0 && s.core.shader_int64 != 0
+    let subgroup32 = s.v13.subgroup_size_control != 0 && s.p13.min_subgroup_size <= 32 && s.p13.max_subgroup_size >= 32
+    let vertex_input = s.vertex_input.vertex_input_dynamic_state != 0
+    let divisors = vertex_input && s.divisor.vertex_attribute_instance_rate_divisor != 0
+    let border = s.border.custom_border_colors != 0
+    let d3 = s.dynamic3
+    let graphics = vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT | vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT
+    let gen = s.generated_limits
+    let generated = heap && s.generated.device_generated_commands != 0
+        && gen.supported_indirect_commands_shader_stages & graphics == graphics
+        && gen.max_indirect_sequence_count > 1 && gen.max_indirect_commands_token_count >= 2
+    let rate = query_rates(s, adapter.physical)
+    let mesh_rate = mesh && s.mesh.primitive_fragment_shading_rate_mesh_shader != 0
+        && s.rate.primitive_fragment_shading_rate != 0 && rate.is_some()
+    let bindless = s.v12.runtime_descriptor_array != 0 && s.v12.shader_sampled_image_array_non_uniform_indexing != 0
+    Caps {
+        core: s.core
+        dynamic: DynamicState {
+            depth_clamp: d3.extended_dynamic_state3_depth_clamp_enable != 0
+            polygon_mode: d3.extended_dynamic_state3_polygon_mode != 0
+            samples: d3.extended_dynamic_state3_rasterization_samples != 0
+            sample_mask: d3.extended_dynamic_state3_sample_mask != 0
+            alpha_to_coverage: d3.extended_dynamic_state3_alpha_to_coverage_enable != 0
+            alpha_to_one: d3.extended_dynamic_state3_alpha_to_one_enable != 0
+            logic_op_enable: d3.extended_dynamic_state3_logic_op_enable != 0
+            logic_op
+            color_blend: d3.extended_dynamic_state3_color_blend_enable != 0
+                && d3.extended_dynamic_state3_color_blend_equation != 0
+                && d3.extended_dynamic_state3_color_write_mask != 0
+            depth_clip: d3.extended_dynamic_state3_depth_clip_enable != 0
+            provoking_vertex: provoking_last && d3.extended_dynamic_state3_provoking_vertex_mode != 0
+            depth_clip_range: clip_control && d3.extended_dynamic_state3_depth_clip_negative_one_to_one != 0
+            any_topology: s.dynamic3_limits.dynamic_primitive_topology_unrestricted != 0
+        }
+        samplers: SamplerCaps {
+            custom_border: border
+            custom_border_without_format: border && s.border.custom_border_color_without_format != 0
+            border_swizzle_from_image: s.border_swizzle.border_color_swizzle != 0
+                && s.border_swizzle.border_color_swizzle_from_image != 0
+            minmax: s.v12.sampler_filter_minmax != 0
+            minmax_component_mapping: s.minmax.filter_minmax_image_component_mapping != 0
+            max_custom_border: s.border_limits.max_custom_border_color_samplers
+        }
+        generated: if generated {
+            .Some(GeneratedCaps {
+                stages: gen.supported_indirect_commands_shader_stages
+                max_sequences: gen.max_indirect_sequence_count
+                max_tokens: gen.max_indirect_commands_token_count
+                max_token_offset: gen.max_indirect_commands_token_offset
+                max_stride: gen.max_indirect_commands_indirect_stride
+                vulkan_index_buffer: gen.supported_indirect_commands_input_modes & 1 != 0
+                multi_draw_count: gen.device_generated_commands_multi_draw_indirect_count != 0
+            })
+        } else { .None }
+        mesh_limits: if s.has("VK_EXT_mesh_shader") {
+            .Some(MeshLimits {
+                task_count: s.mesh_limits.max_task_work_group_count
+                task_total: s.mesh_limits.max_task_work_group_total_count
+                mesh_count: s.mesh_limits.max_mesh_work_group_count
+                mesh_total: s.mesh_limits.max_mesh_work_group_total_count
+            })
+        } else { .None }
+        shading_rate: rate
+        fsr: missing.is_none()
+        fsr_fp8: missing.is_none() && fsr_fp8(s)
+        max_readback: std.num.min(s.maintenance3.max_memory_allocation_size, s.maintenance4.max_buffer_size)
+        max_compute_subgroups: s.p13.max_compute_workgroup_subgroups
+        host_query_reset: s.v12.host_query_reset != 0
+        float16: s.v12.shader_float16 != 0
+        preserved_float16: preserved16
+        flush_denorm32: s.p12.shader_denorm_flush_to_zero_float32 != 0 && s.p12.denorm_behavior_independence != none
+        fma16: preserved16 && s.fma.shader_fma_float16 != 0
+        fma32: s.fma.shader_fma_float32 != 0
+        int8: s.v12.shader_int8 != 0
+        storage8: s.v12.storage_buffer8_bit_access != 0
+        storage16: s.v11.storage_buffer16_bit_access != 0
+        buffer_atomics64: s.v12.shader_buffer_int64_atomics != 0
+        shared_atomics64: s.v12.shader_shared_int64_atomics != 0
+        maintenance5: s.maintenance5.maintenance5 != 0
+        maintenance8: s.maintenance8.maintenance8 != 0
+        maintenance10: s.maintenance10.maintenance10 != 0
+        vertex_input
+        divisors
+        max_divisor: if divisors { s.divisor_limits.max_vertex_attrib_divisor } else { 1 }
+        divisor_first_instance: divisors && s.divisor_limits.supports_non_zero_first_instance != 0
+        pipeline_library: s.library.graphics_pipeline_library != 0 && s.has("VK_KHR_pipeline_library")
+            && s.library_limits.graphics_pipeline_library_fast_linking != 0 && heap
+            && std.sys.Env.var("ZELDA_DISABLE_GPL").is_none()
+        local_read: s.local_read.dynamic_rendering_local_read != 0
+        cache_control: s.v13.pipeline_creation_cache_control != 0
+        provoking_last
+        mesh
+        task: mesh && s.mesh.task_shader != 0
+        mesh_rate
+        conditional: s.conditional.conditional_rendering != 0
+        index8: s.index8.index_type_uint8 != 0
+        clip_control
+        timestamps: s.has("VK_EXT_calibrated_timestamps")
+        memory_budget: s.has("VK_EXT_memory_budget")
+        external_memory: s.has("VK_KHR_external_memory_fd") && s.has("VK_EXT_external_memory_dma_buf")
+        matrix16: matrix_usable(s, adapter.physical)
+        memory_model: s.v12.vulkan_memory_model != 0 && s.v12.vulkan_memory_model_device_scope != 0
+        device_address: s.v12.buffer_device_address != 0 && s.core.shader_int64 != 0
+        subgroup_size: s.subgroup.subgroup_size
+        subgroup_stages: s.subgroup.supported_stages
+        subgroup_operations: s.subgroup.supported_operations
+        subgroup32
+        subgroup32_stages: if subgroup32 { s.p13.required_subgroup_size_stages } else { 0 }
+        null_descriptor
+        bindless
+        storage_nonuniform: s.v12.shader_storage_image_array_non_uniform_indexing != 0
+        partial_descriptors: bindless && s.v12.descriptor_binding_partially_bound != 0
+        descriptor_heap: heap
+        mirror_clamp: s.v12.sampler_mirror_clamp_to_edge != 0
+        feedback: s.feedback.attachment_feedback_loop_layout != 0
+        view_2d: s.view_2d.image2_dview_of3_d != 0 && s.view_2d.sampler2_dview_of3_d != 0
+        stencil_export: s.has("VK_EXT_shader_stencil_export")
+        pipeline_key: s.pipeline_binary.pipeline_binaries != 0
+        fault_reports: s.fault.device_fault != 0
+        kernel_identity: s.has("VK_EXT_physical_device_drm")
+    }
+}

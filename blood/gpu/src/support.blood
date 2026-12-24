@@ -1,0 +1,177 @@
+namespace gpu
+
+// Everything the driver says about the card, asked once.
+
+/// The driver's answers. A structure whose extension is absent stays zero.
+pub struct Support {
+    pub extensions: Vec<str>
+    pub core: vulkan_sys.VkPhysicalDeviceFeatures
+    pub v11: vulkan_sys.VkPhysicalDeviceVulkan11Features
+    pub v12: vulkan_sys.VkPhysicalDeviceVulkan12Features
+    pub v13: vulkan_sys.VkPhysicalDeviceVulkan13Features
+    pub provoking: vulkan_sys.VkPhysicalDeviceProvokingVertexFeaturesEXT
+    pub mesh: vulkan_sys.VkPhysicalDeviceMeshShaderFeaturesEXT
+    pub clip_control: vulkan_sys.VkPhysicalDeviceDepthClipControlFeaturesEXT
+    pub feedback: vulkan_sys.VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT
+    pub robustness: vulkan_sys.VkPhysicalDeviceRobustness2FeaturesKHR
+    pub index8: vulkan_sys.VkPhysicalDeviceIndexTypeUint8Features
+    pub conditional: vulkan_sys.VkPhysicalDeviceConditionalRenderingFeaturesEXT
+    pub maintenance5: vulkan_sys.VkPhysicalDeviceMaintenance5Features
+    pub maintenance8: vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR
+    pub maintenance10: vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR
+    pub matrix: vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR
+    pub matrix2: vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV
+    pub float8: vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT
+    pub mixed_dot: vulkan_sys.VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE
+    pub derivatives: vulkan_sys.VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR
+    pub coherent: vulkan_sys.VkPhysicalDeviceCoherentMemoryFeaturesAMD
+    pub dynamic2: vulkan_sys.VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
+    pub dynamic3: vulkan_sys.VkPhysicalDeviceExtendedDynamicState3FeaturesEXT
+    pub library: vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT
+    pub local_read: vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures
+    pub vertex_input: vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT
+    pub divisor: vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures
+    pub view_2d: vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT
+    pub border: vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT
+    pub border_swizzle: vulkan_sys.VkPhysicalDeviceBorderColorSwizzleFeaturesEXT
+    pub fma: vulkan_sys.VkPhysicalDeviceShaderFmaFeaturesKHR
+    pub generated: vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT
+    pub heap: vulkan_sys.VkPhysicalDeviceDescriptorHeapFeaturesEXT
+    pub fault: vulkan_sys.VkPhysicalDeviceFaultFeaturesKHR
+    pub pipeline_binary: vulkan_sys.VkPhysicalDevicePipelineBinaryFeaturesKHR
+    pub rate: vulkan_sys.VkPhysicalDeviceFragmentShadingRateFeaturesKHR
+    pub p12: vulkan_sys.VkPhysicalDeviceVulkan12Properties
+    pub p13: vulkan_sys.VkPhysicalDeviceVulkan13Properties
+    pub subgroup: vulkan_sys.VkPhysicalDeviceSubgroupProperties
+    pub maintenance3: vulkan_sys.VkPhysicalDeviceMaintenance3Properties
+    pub maintenance4: vulkan_sys.VkPhysicalDeviceMaintenance4Properties
+    pub minmax: vulkan_sys.VkPhysicalDeviceSamplerFilterMinmaxProperties
+    pub mesh_limits: vulkan_sys.VkPhysicalDeviceMeshShaderPropertiesEXT
+    pub library_limits: vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT
+    pub generated_limits: vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT
+    pub divisor_limits: vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorProperties
+    pub dynamic3_limits: vulkan_sys.VkPhysicalDeviceExtendedDynamicState3PropertiesEXT
+    pub border_limits: vulkan_sys.VkPhysicalDeviceCustomBorderColorPropertiesEXT
+    pub matrix_limits: vulkan_sys.VkPhysicalDeviceCooperativeMatrixPropertiesKHR
+    pub rate_limits: vulkan_sys.VkPhysicalDeviceFragmentShadingRatePropertiesKHR
+    pub heap_limits: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT
+}
+
+pub fn Support.has(s: Support, name: str) -> bool {
+    s.extensions.contains(name)
+}
+
+pub fn query_support(
+    adapter: Adapter
+) -> Support needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    let extensions = device_extensions(mut a, adapter.physical)?
+    let head: u64 = 0
+    let v11_at = vulkan_sys.VkPhysicalDeviceVulkan11Features.empty().chain(mut a, mut head)
+    let v12_at = vulkan_sys.VkPhysicalDeviceVulkan12Features.empty().chain(mut a, mut head)
+    let v13_at = vulkan_sys.VkPhysicalDeviceVulkan13Features.empty().chain(mut a, mut head)
+    let provoking_at = if extensions.contains("VK_EXT_provoking_vertex") { vulkan_sys.VkPhysicalDeviceProvokingVertexFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceProvokingVertexFeaturesEXT.empty().put(mut a) }
+    let mesh_at = if extensions.contains("VK_EXT_mesh_shader") { vulkan_sys.VkPhysicalDeviceMeshShaderFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMeshShaderFeaturesEXT.empty().put(mut a) }
+    let clip_control_at = if extensions.contains("VK_EXT_depth_clip_control") { vulkan_sys.VkPhysicalDeviceDepthClipControlFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceDepthClipControlFeaturesEXT.empty().put(mut a) }
+    let feedback_at = if extensions.contains("VK_EXT_attachment_feedback_loop_layout") { vulkan_sys.VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.empty().put(mut a) }
+    let robustness_at = if extensions.contains("VK_EXT_robustness2") { vulkan_sys.VkPhysicalDeviceRobustness2FeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceRobustness2FeaturesKHR.empty().put(mut a) }
+    let index8_at = if extensions.contains("VK_EXT_index_type_uint8") { vulkan_sys.VkPhysicalDeviceIndexTypeUint8Features.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceIndexTypeUint8Features.empty().put(mut a) }
+    let conditional_at = if extensions.contains("VK_EXT_conditional_rendering") { vulkan_sys.VkPhysicalDeviceConditionalRenderingFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceConditionalRenderingFeaturesEXT.empty().put(mut a) }
+    let maintenance5_at = if extensions.contains("VK_KHR_maintenance5") { vulkan_sys.VkPhysicalDeviceMaintenance5Features.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMaintenance5Features.empty().put(mut a) }
+    let maintenance8_at = if extensions.contains("VK_KHR_maintenance8") { vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR.empty().put(mut a) }
+    let maintenance10_at = if extensions.contains("VK_KHR_maintenance10") { vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR.empty().put(mut a) }
+    let matrix_at = if extensions.contains("VK_KHR_cooperative_matrix") { vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR.empty().put(mut a) }
+    let matrix2_at = if extensions.contains("VK_NV_cooperative_matrix2") { vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty().put(mut a) }
+    let float8_at = if extensions.contains("VK_EXT_shader_float8") { vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT.empty().put(mut a) }
+    let mixed_dot_at = if extensions.contains("VK_VALVE_shader_mixed_float_dot_product") { vulkan_sys.VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.empty().put(mut a) }
+    let derivatives_at = if extensions.contains("VK_KHR_compute_shader_derivatives") { vulkan_sys.VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.empty().put(mut a) }
+    let coherent_at = if extensions.contains("VK_AMD_device_coherent_memory") { vulkan_sys.VkPhysicalDeviceCoherentMemoryFeaturesAMD.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCoherentMemoryFeaturesAMD.empty().put(mut a) }
+    let dynamic2_at = if extensions.contains("VK_EXT_extended_dynamic_state2") { vulkan_sys.VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.empty().put(mut a) }
+    let dynamic3_at = if extensions.contains("VK_EXT_extended_dynamic_state3") { vulkan_sys.VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.empty().put(mut a) }
+    let library_at = if extensions.contains("VK_EXT_graphics_pipeline_library") { vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.empty().put(mut a) }
+    let local_read_at = if extensions.contains("VK_KHR_dynamic_rendering_local_read") { vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures.empty().put(mut a) }
+    let vertex_input_at = if extensions.contains("VK_EXT_vertex_input_dynamic_state") { vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.empty().put(mut a) }
+    let divisor_at = if extensions.contains("VK_EXT_vertex_input_dynamic_state") { vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures.empty().put(mut a) }
+    let view_2d_at = if extensions.contains("VK_EXT_image_2d_view_of_3d") { vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.empty().put(mut a) }
+    let border_at = if extensions.contains("VK_EXT_custom_border_color") { vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT.empty().put(mut a) }
+    let border_swizzle_at = if extensions.contains("VK_EXT_border_color_swizzle") { vulkan_sys.VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.empty().put(mut a) }
+    let fma_at = if extensions.contains("VK_KHR_shader_fma") { vulkan_sys.VkPhysicalDeviceShaderFmaFeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceShaderFmaFeaturesKHR.empty().put(mut a) }
+    let generated_at = if extensions.contains("VK_EXT_device_generated_commands") { vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.empty().put(mut a) }
+    let heap_at = if extensions.contains("VK_EXT_descriptor_heap") { vulkan_sys.VkPhysicalDeviceDescriptorHeapFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceDescriptorHeapFeaturesEXT.empty().put(mut a) }
+    let fault_at = if extensions.contains("VK_KHR_device_fault") { vulkan_sys.VkPhysicalDeviceFaultFeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceFaultFeaturesKHR.empty().put(mut a) }
+    let pipeline_binary_at = if extensions.contains("VK_KHR_pipeline_binary") { vulkan_sys.VkPhysicalDevicePipelineBinaryFeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDevicePipelineBinaryFeaturesKHR.empty().put(mut a) }
+    let rate_at = if extensions.contains("VK_KHR_fragment_shading_rate") { vulkan_sys.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.empty().put(mut a) }
+    let features_at = vulkan_sys.VkPhysicalDeviceFeatures2.empty().chain(mut a, mut head)
+    vulkan_sys.VulkanRaw.get_physical_device_features2(adapter.physical, features_at)
+    head = 0
+    let p12_at = vulkan_sys.VkPhysicalDeviceVulkan12Properties.empty().chain(mut a, mut head)
+    let p13_at = vulkan_sys.VkPhysicalDeviceVulkan13Properties.empty().chain(mut a, mut head)
+    let subgroup_at = vulkan_sys.VkPhysicalDeviceSubgroupProperties.empty().chain(mut a, mut head)
+    let maintenance3_at = vulkan_sys.VkPhysicalDeviceMaintenance3Properties.empty().chain(mut a, mut head)
+    let maintenance4_at = vulkan_sys.VkPhysicalDeviceMaintenance4Properties.empty().chain(mut a, mut head)
+    let minmax_at = vulkan_sys.VkPhysicalDeviceSamplerFilterMinmaxProperties.empty().chain(mut a, mut head)
+    let mesh_limits_at = if extensions.contains("VK_EXT_mesh_shader") { vulkan_sys.VkPhysicalDeviceMeshShaderPropertiesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMeshShaderPropertiesEXT.empty().put(mut a) }
+    let library_limits_at = if extensions.contains("VK_EXT_graphics_pipeline_library") { vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.empty().put(mut a) }
+    let generated_limits_at = if extensions.contains("VK_EXT_device_generated_commands") { vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.empty().put(mut a) }
+    let divisor_limits_at = if extensions.contains("VK_EXT_vertex_input_dynamic_state") { vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorProperties.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorProperties.empty().put(mut a) }
+    let dynamic3_limits_at = if extensions.contains("VK_EXT_extended_dynamic_state3") { vulkan_sys.VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.empty().put(mut a) }
+    let border_limits_at = if extensions.contains("VK_EXT_custom_border_color") { vulkan_sys.VkPhysicalDeviceCustomBorderColorPropertiesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCustomBorderColorPropertiesEXT.empty().put(mut a) }
+    let matrix_limits_at = if extensions.contains("VK_KHR_cooperative_matrix") { vulkan_sys.VkPhysicalDeviceCooperativeMatrixPropertiesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCooperativeMatrixPropertiesKHR.empty().put(mut a) }
+    let rate_limits_at = if extensions.contains("VK_KHR_fragment_shading_rate") { vulkan_sys.VkPhysicalDeviceFragmentShadingRatePropertiesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceFragmentShadingRatePropertiesKHR.empty().put(mut a) }
+    let heap_limits_at = if extensions.contains("VK_EXT_descriptor_heap") { vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT.empty().put(mut a) }
+    let properties_at = vulkan_sys.VkPhysicalDeviceProperties2.empty().chain(mut a, mut head)
+    vulkan_sys.VulkanRaw.get_physical_device_properties2(adapter.physical, properties_at)
+    Support {
+        extensions
+        core: vulkan_sys.VkPhysicalDeviceFeatures2.read(a, features_at).features
+        v11: vulkan_sys.VkPhysicalDeviceVulkan11Features.read(a, v11_at)
+        v12: vulkan_sys.VkPhysicalDeviceVulkan12Features.read(a, v12_at)
+        v13: vulkan_sys.VkPhysicalDeviceVulkan13Features.read(a, v13_at)
+        provoking: vulkan_sys.VkPhysicalDeviceProvokingVertexFeaturesEXT.read(a, provoking_at)
+        mesh: vulkan_sys.VkPhysicalDeviceMeshShaderFeaturesEXT.read(a, mesh_at)
+        clip_control: vulkan_sys.VkPhysicalDeviceDepthClipControlFeaturesEXT.read(a, clip_control_at)
+        feedback: vulkan_sys.VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT.read(a, feedback_at)
+        robustness: vulkan_sys.VkPhysicalDeviceRobustness2FeaturesKHR.read(a, robustness_at)
+        index8: vulkan_sys.VkPhysicalDeviceIndexTypeUint8Features.read(a, index8_at)
+        conditional: vulkan_sys.VkPhysicalDeviceConditionalRenderingFeaturesEXT.read(a, conditional_at)
+        maintenance5: vulkan_sys.VkPhysicalDeviceMaintenance5Features.read(a, maintenance5_at)
+        maintenance8: vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR.read(a, maintenance8_at)
+        maintenance10: vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR.read(a, maintenance10_at)
+        matrix: vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR.read(a, matrix_at)
+        matrix2: vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV.read(a, matrix2_at)
+        float8: vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT.read(a, float8_at)
+        mixed_dot: vulkan_sys.VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE.read(a, mixed_dot_at)
+        derivatives: vulkan_sys.VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR.read(a, derivatives_at)
+        coherent: vulkan_sys.VkPhysicalDeviceCoherentMemoryFeaturesAMD.read(a, coherent_at)
+        dynamic2: vulkan_sys.VkPhysicalDeviceExtendedDynamicState2FeaturesEXT.read(a, dynamic2_at)
+        dynamic3: vulkan_sys.VkPhysicalDeviceExtendedDynamicState3FeaturesEXT.read(a, dynamic3_at)
+        library: vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.read(a, library_at)
+        local_read: vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures.read(a, local_read_at)
+        vertex_input: vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.read(a, vertex_input_at)
+        divisor: vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures.read(a, divisor_at)
+        view_2d: vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.read(a, view_2d_at)
+        border: vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT.read(a, border_at)
+        border_swizzle: vulkan_sys.VkPhysicalDeviceBorderColorSwizzleFeaturesEXT.read(a, border_swizzle_at)
+        fma: vulkan_sys.VkPhysicalDeviceShaderFmaFeaturesKHR.read(a, fma_at)
+        generated: vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.read(a, generated_at)
+        heap: vulkan_sys.VkPhysicalDeviceDescriptorHeapFeaturesEXT.read(a, heap_at)
+        fault: vulkan_sys.VkPhysicalDeviceFaultFeaturesKHR.read(a, fault_at)
+        pipeline_binary: vulkan_sys.VkPhysicalDevicePipelineBinaryFeaturesKHR.read(a, pipeline_binary_at)
+        rate: vulkan_sys.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.read(a, rate_at)
+        p12: vulkan_sys.VkPhysicalDeviceVulkan12Properties.read(a, p12_at)
+        p13: vulkan_sys.VkPhysicalDeviceVulkan13Properties.read(a, p13_at)
+        subgroup: vulkan_sys.VkPhysicalDeviceSubgroupProperties.read(a, subgroup_at)
+        maintenance3: vulkan_sys.VkPhysicalDeviceMaintenance3Properties.read(a, maintenance3_at)
+        maintenance4: vulkan_sys.VkPhysicalDeviceMaintenance4Properties.read(a, maintenance4_at)
+        minmax: vulkan_sys.VkPhysicalDeviceSamplerFilterMinmaxProperties.read(a, minmax_at)
+        mesh_limits: vulkan_sys.VkPhysicalDeviceMeshShaderPropertiesEXT.read(a, mesh_limits_at)
+        library_limits: vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT.read(a, library_limits_at)
+        generated_limits: vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT.read(a, generated_limits_at)
+        divisor_limits: vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorProperties.read(a, divisor_limits_at)
+        dynamic3_limits: vulkan_sys.VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.read(a, dynamic3_limits_at)
+        border_limits: vulkan_sys.VkPhysicalDeviceCustomBorderColorPropertiesEXT.read(a, border_limits_at)
+        matrix_limits: vulkan_sys.VkPhysicalDeviceCooperativeMatrixPropertiesKHR.read(a, matrix_limits_at)
+        rate_limits: vulkan_sys.VkPhysicalDeviceFragmentShadingRatePropertiesKHR.read(a, rate_limits_at)
+        heap_limits: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT.read(a, heap_limits_at)
+    }
+}

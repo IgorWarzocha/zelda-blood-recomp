@@ -1,0 +1,100 @@
+namespace gpu
+
+// Variable rate shading: one fragment shader run covering several pixels.
+
+@derive(Copy)
+pub struct Rate {
+    pub width: u32
+    pub height: u32
+    pub samples: u32
+}
+
+pub struct RateCaps {
+    pub primitive: bool
+    pub combiners: bool
+    pub texel_width: u32
+    pub texel_height: u32
+    /// Fragment sizes the card can shade at, in the driver's order.
+    pub rates: Vec<Rate>
+    pub with_shader_sample_mask: bool
+}
+
+/// Vulkan's packed size: two bits of log2 height, then two of log2 width.
+pub fn rate_extent(encoded: u32) -> (u32, u32) {
+    (1u32 << ((encoded >> 2) & 3), 1u32 << (encoded & 3))
+}
+
+/// The guest's rate if the card has it, otherwise the largest one that tiles it.
+/// Coverage never changes; a finer rate only shades more often than the guest would.
+pub fn RateCaps.refine(c: RateCaps, encoded: u32, full_rate: bool, samples: u32) -> u32 fails { Error } {
+    if encoded & (std.u32.MAX ^ 15) != 0 {
+        fail .Unsupported
+    }
+    let (width, height) = rate_extent(encoded)
+    let best = Option<(u32, u32)>.None
+    for r in c.rates {
+        let fits = r.samples & vulkan_sys.VK_SAMPLE_COUNT_1_BIT != 0 && r.samples & samples == samples
+            && r.width.popcount() == 1 && r.height.popcount() == 1 && r.width <= width && r.height <= height
+        if !fits || (full_rate && (r.width != 1 || r.height != 1)) {
+            continue
+        }
+        // Largest area, then squarest, then widest; the last of equals wins.
+        let better = if best is .Some(b) {
+            let (w, h) = b
+            let area = r.width * r.height
+            let short = std.num.min(r.width, r.height)
+            let best_short = std.num.min(w, h)
+            area > w * h || (area == w * h && (short > best_short || (short == best_short && r.width >= w)))
+        } else { true }
+        if better {
+            best = .Some((r.width, r.height))
+        }
+    }
+    let .Some(found) = best else { fail .Unsupported }
+    let (w, h) = found
+    (w.trailing_zeros() << 2) | h.trailing_zeros()
+}
+
+/// None unless rates can come from an image we can also write from a shader.
+fn query_rates(s: Support, physical: u64) -> Option<RateCaps> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if s.rate.pipeline_fragment_shading_rate == 0 || s.rate.attachment_fragment_shading_rate == 0 {
+        return .None
+    }
+    let limits = s.rate_limits
+    let a = vulkan_sys.CallArena.new()
+    let format_at = vulkan_sys.VkFormatProperties.empty().put(mut a)
+    vulkan_sys.VulkanRaw.get_physical_device_format_properties(physical, vulkan_sys.VK_FORMAT_R8_UINT, format_at)
+    let wanted = vulkan_sys.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
+        | vulkan_sys.VK_FORMAT_FEATURE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR
+    if vulkan_sys.VkFormatProperties.read(a, format_at).optimal_tiling_features & wanted != wanted
+        || limits.fragment_shading_rate_with_shader_depth_stencil_writes == 0
+        || limits.fragment_shading_rate_with_sample_mask == 0 {
+        return .None
+    }
+    // The guest's rate cells are 16 pixels square and must not split ours.
+    let texel = limits.min_fragment_shading_rate_attachment_texel_size
+    if texel.width == 0 || texel.height == 0 || 16 % texel.width != 0 || 16 % texel.height != 0 {
+        return .None
+    }
+    let n = a.put_u32(0)
+    if vulkan_sys.VulkanRaw.get_physical_device_fragment_shading_rates_khr(physical, n, 0) != vulkan_sys.VK_SUCCESS {
+        return .None
+    }
+    let blank = Vec.filled(a.read_u32(n).to_u64(), vulkan_sys.VkPhysicalDeviceFragmentShadingRateKHR.empty())
+    let at = vulkan_sys.VkPhysicalDeviceFragmentShadingRateKHR.put_all(blank, mut a)
+    if vulkan_sys.VulkanRaw.get_physical_device_fragment_shading_rates_khr(physical, n, at) != vulkan_sys.VK_SUCCESS {
+        return .None
+    }
+    let rates: Vec<Rate> = []
+    for r in vulkan_sys.VkPhysicalDeviceFragmentShadingRateKHR.read_all(a, at, a.read_u32(n).to_u64()) {
+        rates.push(Rate { width: r.fragment_size.width, height: r.fragment_size.height, samples: r.sample_counts })
+    }
+    .Some(RateCaps {
+        primitive: s.rate.primitive_fragment_shading_rate != 0
+        combiners: limits.fragment_shading_rate_non_trivial_combiner_ops != 0
+        texel_width: texel.width
+        texel_height: texel.height
+        rates
+        with_shader_sample_mask: limits.fragment_shading_rate_with_shader_sample_mask != 0
+    })
+}
