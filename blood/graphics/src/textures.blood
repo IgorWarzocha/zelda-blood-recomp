@@ -858,9 +858,9 @@ pub fn Textures.let_go(
     }
 }
 
-/// Whether enough decode/tile-copy work is recorded to submit a prefix early.
+/// Whether enough synchronous decode/tile-copy work is recorded to submit a prefix early.
 pub fn Textures.is_heavy(t: Textures) -> bool {
-    t.copier.recorded_bytes() + t.decoder.recorded_bytes() >= UPLOAD_PREFIX_BYTES
+    t.copier.recorded_bytes() + t.decoder.sync_recorded_bytes() >= UPLOAD_PREFIX_BYTES
 }
 
 /// Drop textures nobody has used for a while. Call once for each submission.

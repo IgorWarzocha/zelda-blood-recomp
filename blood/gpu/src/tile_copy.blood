@@ -60,6 +60,10 @@ pub struct TileCopier {
     /// Owned bytes, as pairs of 32-bit offsets from each copy's start.
     owned: Vec<u8>
     to_image: bool
+    stats_enabled: bool
+    batches: u64
+    total_jobs: u64
+    total_bytes: u64
 }
 
 priv const PIECE: u64 = 8 << 20
@@ -85,7 +89,11 @@ pub fn TileCopier.new(
     let scratch = Buffer.new(g.device, g.allocator, SCRATCH, usage, Request { required: DEVICE_LOCAL })?
     errdefer scratch.destroy(g.device, g.allocator)
     let pipeline = create_compute(g.device, plan, ShaderStage.kernel(TILE_COPY), false, mut g.arena)?
-    TileCopier { plan, pipeline, scratch, used: 0, recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [], owned: [], to_image: true }
+    TileCopier {
+        plan, pipeline, scratch, used: 0, recorded: 0, arena: vulkan_sys.CallArena.new()
+        jobs: [], owned: [], to_image: true
+        stats_enabled: g.stats_enabled, batches: 0, total_jobs: 0, total_bytes: 0
+    }
 }
 
 pub fn TileCopier.recorded_bytes(t: TileCopier) -> u64 {
@@ -100,6 +108,9 @@ pub fn TileCopier.retire(
     move t: TileCopier,
     mut g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if t.stats_enabled {
+        std.sys.Stdio.eprintln("tile: retired batches=${t.batches} jobs=${t.total_jobs} mib=${t.total_bytes >> 20}")
+    }
     t.arena.clear()
     g.retire(.Pipeline { raw: t.pipeline })?
     g.retire(.Buffer { buffer: t.scratch })?
@@ -611,6 +622,12 @@ pub fn TileCopier.run(
         for j in t.jobs {
             o.wrote(j.low, j.high - j.low, COMPUTE_WRITE)
         }
+    }
+    t.batches += 1
+    t.total_jobs += t.jobs.len()
+    t.total_bytes += t.used
+    if t.stats_enabled && (t.batches == 1 || t.batches % 64 == 0) {
+        std.sys.Stdio.eprintln("tile: batches=${t.batches} jobs=${t.total_jobs} mib=${t.total_bytes >> 20}")
     }
     a.clear()
     t.arena = a
