@@ -32,7 +32,7 @@ priv fn spans(at: u32, size: u32, level: u32, block: u32) -> bool {
     size > 0 && at < limit && size <= limit - at && at % block == 0 && (size % block == 0 || size == limit - at)
 }
 
-priv fn Region.layers(r: Region) -> vulkan_sys.VkImageSubresourceLayers {
+fn Region.layers(r: Region) -> vulkan_sys.VkImageSubresourceLayers {
     let s = vulkan_sys.VkImageSubresourceLayers.empty()
     s.aspect_mask = r.aspect
     s.mip_level = r.level
@@ -41,7 +41,7 @@ priv fn Region.layers(r: Region) -> vulkan_sys.VkImageSubresourceLayers {
     s
 }
 
-priv fn Region.start(r: Region) -> vulkan_sys.VkOffset3D {
+fn Region.start(r: Region) -> vulkan_sys.VkOffset3D {
     vulkan_sys.VkOffset3D { x: r.x.to_i32(), y: r.y.to_i32(), z: r.z.to_i32() }
 }
 

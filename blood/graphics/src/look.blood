@@ -170,7 +170,7 @@ fn Textures.facts(t: Textures, id: u64, v: gpu.ViewSpec) -> [u32; 4] {
 
 /// The parts a view reaches. Without a count it is all the rest, or when
 /// shaders store to it, one level.
-fn Textures.parts_of(t: Textures, id: u64, l: Look, stored: bool) -> Parts {
+pub fn Textures.parts_of(t: Textures, id: u64, l: Look, stored: bool) -> Parts {
     let levels = t.all[id].desc.level_count()
     let layers = t.all[id].layout.layers
     Parts {

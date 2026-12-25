@@ -62,11 +62,11 @@ priv const ONE: u32 = 0x3f800000
 
 /// Attachments a draw may change.
 @derive(Copy, Eq)
-struct Writes {
+pub struct Writes {
     /// One bit for each colour attachment.
-    colors: u32
-    depth: bool
-    stencil: bool
+    pub colors: u32
+    pub depth: bool
+    pub stencil: bool
 }
 
 fn Writes.within(w: Writes, outer: Writes) -> bool {
@@ -78,7 +78,7 @@ priv fn StencilSide.writes(s: StencilSide) -> bool {
     s.write_mask != 0 && (s.fail != keep || s.pass != keep || s.depth_fail != keep)
 }
 
-fn RasterState.writes(s: RasterState, colors: u32) -> Writes {
+pub fn RasterState.writes(s: RasterState, colors: u32) -> Writes {
     let made = Writes { colors: 0, depth: false, stencil: false }
     if s.discard || s.sample_mask == 0 {
         return made

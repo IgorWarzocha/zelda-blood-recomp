@@ -4,7 +4,7 @@ namespace gpu
 
 /// Ready for a transfer: no pass open, and no report still to land in what it
 /// touches.
-priv fn Recorder.before_transfer(mut r: Recorder, mut g: Gpu, ranges: [Span]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+fn Recorder.before_transfer(mut r: Recorder, mut g: Gpu, ranges: [Span]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
     for s in ranges {
         if r.reports.touches(s.place, s.bytes) {
@@ -15,7 +15,7 @@ priv fn Recorder.before_transfer(mut r: Recorder, mut g: Gpu, ranges: [Span]) ->
     command
 }
 
-priv fn Recorder.after_transfer(mut r: Recorder, to: Span) {
+fn Recorder.after_transfer(mut r: Recorder, to: Span) {
     r.ordering.wrote(to.place, to.bytes, COPY_WRITE)
     r.ordering.copy_wrote()
     r.arena.clear()

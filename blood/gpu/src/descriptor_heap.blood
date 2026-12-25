@@ -305,6 +305,11 @@ pub fn DescriptorHeap.clear_slot(
     }
 }
 
+/// What a fixed binding's list holds to mean an image slot.
+pub fn DescriptorHeap.image_offset(h: DescriptorHeap, index: u32) -> u32 {
+    (h.images.origin + index.to_u64() * h.images.stride).to_u32()
+}
+
 /// Store a few bytes at the top of the image table, for fixed bindings: a
 /// descriptor, or the list of byte offsets that finds them.
 pub fn DescriptorHeap.take_cell(

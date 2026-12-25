@@ -90,9 +90,9 @@ pub fn Descriptors.open(
     d.tables.len() - 1
 }
 
-/// First slot of a table in the device's own.
-pub fn Descriptors.base(d: Descriptors, table: u64) -> u32 {
-    d.tables[table].base
+/// First slot of a table in the device's own, and how many it has.
+pub fn Descriptors.size(d: Descriptors, table: u64) -> (u32, u32) {
+    (d.tables[table].base, d.tables[table].count)
 }
 
 pub fn Descriptors.facts(d: Descriptors, table: u64) -> u64 {

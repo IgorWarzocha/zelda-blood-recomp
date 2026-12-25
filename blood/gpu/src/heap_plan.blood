@@ -194,6 +194,17 @@ pub fn HeapPlan.new(h: DescriptorHeap, rows: [HeapRow], root_bytes: u32) -> Heap
     }
 }
 
+/// Where in push data the address of a fixed binding's list belongs, or none
+/// when shaders index the heap for it.
+pub fn HeapPlan.list_at(p: HeapPlan, binding: u32) -> Option<u32> {
+    for s in p.slots {
+        if s.binding == binding && !s.direct {
+            return .Some(s.push)
+        }
+    }
+    .None
+}
+
 /// One descriptor for an element of a fixed binding.
 pub struct FixedDescriptor {
     pub binding: u32

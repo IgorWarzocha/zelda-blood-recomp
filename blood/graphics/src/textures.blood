@@ -40,7 +40,7 @@ pub struct Textures {
     /// Counts writes.
     priv clock: u64
     priv views: Vec<TargetView>
-    priv copier: gpu.TileCopier
+    copier: gpu.TileCopier
     priv decoder: gpu.AstcDecoder
     priv complained: bool
 }
@@ -448,7 +448,7 @@ priv fn Textures.run(
 }
 
 /// Its memory in one piece, copied together if need be.
-priv fn Textures.gather(
+fn Textures.gather(
     mut t: Textures,
     mut g: gpu.Gpu,
     mut r: gpu.Recorder,

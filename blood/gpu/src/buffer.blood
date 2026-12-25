@@ -62,6 +62,19 @@ pub fn Buffer.staging(
     Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, map: true })?
 }
 
+/// The card's own memory, filled by the processor for shaders to read. The
+/// processor must never read it back.
+pub fn Buffer.operands(
+    device: Device,
+    allocator: Allocator,
+    size: u64
+) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        | vulkan_sys.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+    Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, preferred: DEVICE_LOCAL, map: true })?
+}
+
 priv fn Buffer.host_address(b: Buffer, offset: u64, count: u64) -> u64 fails { Error } {
     if b.memory.mapped == 0 || offset > b.size || count > b.size - offset {
         fail .Memory
@@ -73,6 +86,13 @@ pub fn Buffer.write(b: Buffer, offset: u64, bytes: [u8]) needs { vulkan_sys.Vulk
     let at = b.host_address(offset, bytes.len())?
     if bytes.len() > 0 {
         vulkan_sys.VulkanMemory.store_u8(at, bytes, 1)
+    }
+}
+
+pub fn Buffer.write_words(b: Buffer, offset: u64, words: [u32]) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let at = b.host_address(offset, words.len() * 4)?
+    if words.len() > 0 {
+        vulkan_sys.VulkanMemory.store_u32(at, words, 4)
     }
 }
 

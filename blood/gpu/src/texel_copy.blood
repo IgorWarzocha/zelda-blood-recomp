@@ -1,0 +1,67 @@
+namespace gpu
+
+// Copies between images and plain rows of texels.
+
+/// Copy part of an image to or from memory, where rows and slices are `rows.row`
+/// and `rows.slice` bytes apart.
+pub fn Recorder.copy_texels(
+    mut r: Recorder,
+    mut g: Gpu,
+    rows: Rows,
+    image: Image,
+    part: Region,
+    to_image: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let .Some(b) = plane_block(image.format, part.aspect) else { fail .Unsupported }
+    if !part.lies_in(image) || image.samples != 1 || rows.row % b.bytes.to_u64() != 0 || rows.at.offset % b.bytes.to_u64() != 0 {
+        std.sys.Stdio.eprintln("vk: impossible copy of texels, format ${image.format}, ${part.width}x${part.height}x${part.depth}, rows of ${rows.row}")
+        fail .Unsupported
+    }
+    let command = r.before_transfer(mut g, [rows.at])?
+    let needed = Barrier {}
+    if to_image {
+        r.ordering.read(rows.at.place, rows.at.bytes, COPY_READ, mut needed)
+        r.ordering.image(image.raw, COPY_WRITE, true, mut needed)
+    } else {
+        r.ordering.write(rows.at.place, rows.at.bytes, COPY_WRITE, mut needed)
+        r.ordering.image(image.raw, COPY_READ, false, mut needed)
+    }
+    r.ordering.emit(command, needed, false, mut r.arena)
+    let copies: Vec<vulkan_sys.VkBufferImageCopy> = []
+    for z in 0..part.depth {
+        let c = vulkan_sys.VkBufferImageCopy.empty()
+        c.buffer_offset = rows.at.offset + z.to_u64() * rows.slice
+        c.buffer_row_length = (rows.row / b.bytes.to_u64()).to_u32() * b.width
+        c.image_subresource = part.layers()
+        c.image_offset = part.start()
+        c.image_offset.z += z.to_i32()
+        c.image_extent.width = part.width
+        c.image_extent.height = part.height
+        c.image_extent.depth = 1
+        copies.push(c)
+    }
+    let list = vulkan_sys.VkBufferImageCopy.put_all(copies, mut r.arena)
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    if to_image {
+        vulkan_sys.VulkanRaw.cmd_copy_buffer_to_image(command, rows.at.buffer, image.raw, general, copies.len().to_u32(), list)
+        r.arena.clear()
+        r.wrote_image(image.raw)
+    } else {
+        vulkan_sys.VulkanRaw.cmd_copy_image_to_buffer(command, image.raw, general, rows.at.buffer, copies.len().to_u32(), list)
+        r.after_transfer(rows.at)
+    }
+}
+
+/// Copy part of one image to another, in order with everything else.
+pub fn Recorder.copy_image(
+    mut r: Recorder,
+    mut g: Gpu,
+    from: Image,
+    source: Region,
+    to: Image,
+    target: Region
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    r.interrupt(mut g)?
+    g.copy_image(mut r.ordering, from, source, to, target)?
+    r.wrote_image(to.raw)
+}

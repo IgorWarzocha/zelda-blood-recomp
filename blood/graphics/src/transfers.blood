@@ -1,0 +1,122 @@
+namespace graphics
+
+// Copies the game asks for between its textures and plain rows of texels.
+// A texture the card holds decoded is copied where the game keeps it instead.
+
+/// Bytes that the rows of a region take, from the first to the last.
+pub fn rows_size(b: gpu.Block, part: gpu.Region, row: u64, slice: u64) -> u64 {
+    let across = ((part.width + b.width - 1) / b.width).to_u64() * b.bytes.to_u64()
+    let down = ((part.height + b.height - 1) / b.height).to_u64()
+    (part.depth - 1).to_u64() * slice + (down - 1) * row + across
+}
+
+priv fn Texture.piece(t: Texture, r: gpu.Region) -> gpu.TileArea {
+    gpu.TileArea {
+        geometry: t.parts[t.part(r.level, if t.desc.target == 2 { 0 } else { r.layer })]
+        stride: t.stride
+        level: r.level
+        layer: r.layer
+        aspect: r.aspect
+        x: r.x
+        y: r.y
+        z: r.z
+        width: r.width
+        height: r.height
+        depth: r.depth
+    }
+}
+
+/// Whether a region is all of a level, and so all of a part.
+priv fn Texture.is_whole(t: Texture, r: gpu.Region) -> bool {
+    r.x == 0 && r.y == 0 && r.z == 0 && r.width == halved(t.image.width, r.level)
+        && r.height == halved(t.image.height, r.level) && r.depth == halved(t.image.depth, r.level)
+        && r.aspect == t.image.aspect
+}
+
+priv fn parts_in(r: gpu.Region) -> Parts {
+    Parts { level: r.level, levels: 1, layer: r.layer, layers: 1 }
+}
+
+/// Copy a region from or to rows in memory. The caller answers for memory
+/// being current before and for telling who else has it after.
+pub fn Textures.copy_rows(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64,
+    part: gpu.Region,
+    rows: gpu.Rows,
+    to_texture: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if t.all[id].mirror != .Decoded {
+        let whole: Option<Parts> = if to_texture && t.all[id].is_whole(part) { .Some(parts_in(part)) } else { .None }
+        t.prepare(mut g, mut r, id, whole)?
+        r.copy_texels(mut g, rows, t.all[id].image, part, to_texture)?
+        if to_texture {
+            t.wrote(id, parts_in(part))
+        }
+        return
+    }
+    if !t.all[id].live {
+        fail .Memory
+    }
+    let spans = t.all[id].spans.clone()
+    for s in spans {
+        t.save(mut g, mut r, s.place, s.bytes)?
+    }
+    let memory = t.gather(mut g, mut r, id)?
+    r.interrupt(mut g)?
+    t.copier.add_rows(mut g, mut r.ordering, memory, t.all[id].piece(part), t.all[id].image, rows, to_texture)?
+    t.copier.run(mut g, mut r.ordering)?
+    if !to_texture {
+        return
+    }
+    let e = t.all[id].extent(t.all[id].part(part.level, if t.all[id].desc.target == 2 { 0 } else { part.layer }))
+    let at: u64 = 0
+    for s in spans {
+        if spans.len() > 1 {
+            r.copy_memory(mut g, memory.part(at, s.bytes)?, s)?
+        }
+        let first = std.num.max(e.start, at)
+        let last = std.num.min(e.end, at + s.bytes)
+        if first < last {
+            t.memory_wrote(s.place + (first - at), last - first)
+        }
+        at += s.bytes
+    }
+}
+
+/// Copy a region of one texture to another.
+pub fn Textures.copy_across(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    from: u64,
+    source: gpu.Region,
+    to: u64,
+    target: gpu.Region
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if t.all[from].mirror != .Decoded && t.all[to].mirror != .Decoded {
+        t.prepare(mut g, mut r, from, .None)?
+        let whole: Option<Parts> = if from != to && t.all[to].is_whole(target) { .Some(parts_in(target)) } else { .None }
+        t.prepare(mut g, mut r, to, whole)?
+        r.copy_image(mut g, t.all[from].image, source, t.all[to].image, target)?
+        t.wrote(to, parts_in(target))
+        return
+    }
+    // Through plain rows, which every texture can be copied from and to.
+    let b = t.all[from].parts[0].block
+    let c = t.all[to].parts[0].block
+    if b.bytes != c.bytes || (source.width + b.width - 1) / b.width != (target.width + c.width - 1) / c.width
+        || (source.height + b.height - 1) / b.height != (target.height + c.height - 1) / c.height || source.depth != target.depth {
+        std.sys.Stdio.eprintln("graphics: a copy between textures that do not fit, ${describe_failure(t.all[from].desc)} to ${describe_failure(t.all[to].desc)}")
+        fail .Unsupported
+    }
+    let row = ((source.width + b.width - 1) / b.width).to_u64() * b.bytes.to_u64()
+    let slice = row * ((source.height + b.height - 1) / b.height).to_u64()
+    let between = gpu.Buffer.new(g.device, g.allocator, slice * source.depth.to_u64(), gpu.GUEST_USAGE, gpu.Request { required: gpu.DEVICE_LOCAL })?
+    let rows = gpu.Rows { at: between.span(), row, slice }
+    t.copy_rows(mut g, mut r, from, source, rows, false)?
+    t.copy_rows(mut g, mut r, to, target, rows, true)?
+    g.retire(.Buffer { buffer: between })?
+}

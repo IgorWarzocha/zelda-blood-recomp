@@ -55,7 +55,7 @@ pub struct Reach {
 
 pub struct Draw {
     pub pipeline: u64
-    /// The pipeline reads the rate image.
+    /// The pipeline leaves the shading rate to the draw.
     pub rated: bool
     /// From `Recorder.layout`; zero when the pipeline knows its own.
     pub layout: u64
