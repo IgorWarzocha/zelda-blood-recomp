@@ -753,64 +753,37 @@ pub fn RomFs.open(mut rom: RomFs, path: str, mode: OpenMode) -> Handle needs { s
     Handle.from_raw(ROMFS_FILE_BASE + slot)
 }
 
-priv fn raw_fd_read_exact_at(raw_fd: i32, offset: u64, mut out: [u8]) needs { std.sys.Fs } fails { CallError } {
-    let want = out.len()
-    if want == 0 {
-        return
-    }
-    let fd = std.os.from_raw(raw_fd)
-    let buf = std.bytes.Bytes.with_capacity(want)
-    let done: u64 = 0
-    while done < want {
-        buf.clear()
-        let got = try {
-            std.sys.Fs.read_at(fd, offset + done, want - done, mut buf)?
-        } catch {
-            std.sys.IoError { .. } => {
-                let _ = std.os.into_raw(move fd)
-                fail .Host(.Romfs)
-            }
-        }
-        if got == 0 {
-            let _ = std.os.into_raw(move fd)
-            fail .Host(.Romfs)
-        }
-        let view = buf.view_of()
-        for i in 0..got {
-            out[done + i] = view[i]
-        }
-        done += got
-    }
-    let _ = std.os.into_raw(move fd)
+/// Where a stretch of an open file can be read. The descriptor stays the file
+/// system's, and is good until the file is closed.
+@derive(Copy)
+pub struct Place {
+    pub descriptor: i32
+    pub offset: u64
+    pub size: u64
 }
 
-pub fn RomFs.read(rom: RomFs, handle: Handle, offset: i64, mut buffer: [u8]) -> u64 needs { std.sys.Fs } fails { CallError } {
+/// Whether `path` is on a mount of the game's files.
+pub fn RomFs.owns(rom: RomFs, path: str) -> bool {
+    alias_len(rom.aliases, path).is_some()
+}
+
+/// Up to `size` bytes of a file from `offset` on; all of them are there.
+pub fn RomFs.place(rom: RomFs, handle: Handle, offset: i64, size: u64) -> Place fails { CallError } {
     let slot = rom_file_slot(handle)?
     if slot >= rom.files.len() {
         fail .Guest(FsResult.invalid())
     }
     let .Some(open) = rom.files[slot] else { fail .Guest(FsResult.invalid()) }
-    if offset < 0 {
+    if offset < 0 || offset.to_u64() > open.size {
         fail .Guest(FsResult.invalid())
     }
     let start = offset.to_u64()
-    if start > open.size {
-        fail .Guest(FsResult.invalid())
-    }
-    let remaining = open.size - start
-    let want = if remaining < buffer.len() { remaining } else { buffer.len() }
-    if want == 0 {
-        return 0
-    }
+    let size = std.num.min(open.size - start, size)
     if open.overlay_fd >= 0 {
-        raw_fd_read_exact_at(open.overlay_fd, start, mut buffer[0..want])?
+        Place { descriptor: open.overlay_fd, offset: start, size }
     } else {
-        if rom.image_fd < 0 || start > std.u64.MAX - open.base {
-            fail .Host(.Romfs)
-        }
-        raw_fd_read_exact_at(rom.image_fd, open.base + start, mut buffer[0..want])?
+        Place { descriptor: rom.image_fd, offset: open.base + start, size }
     }
-    want
 }
 
 priv fn guest_file_size(size: u64) -> i64 {

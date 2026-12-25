@@ -19,6 +19,7 @@ enum Native {
     System { call: SystemCall }
     Clock { call: ClockCall }
     Network { call: NetworkCall }
+    File { call: FileCall }
 }
 
 /// One function and the name the game links to.
@@ -33,6 +34,7 @@ fn imports() -> Vec<Import> {
     for (name, call) in SYSTEM_CALLS { out.push(Import { name: name.clone(), native: .System { call } }) }
     for (name, call) in CLOCK_CALLS { out.push(Import { name: name.clone(), native: .Clock { call } }) }
     for (name, call) in NETWORK_CALLS { out.push(Import { name: name.clone(), native: .Network { call } }) }
+    for (name, call) in FILE_CALLS { out.push(Import { name: name.clone(), native: .File { call } }) }
     out
 }
 
@@ -65,6 +67,7 @@ fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
             .System { call } => h.system_call(mut t, call)?
             .Clock { call } => h.clock_call(t, call)?
             .Network { call } => h.network_call(mut t, call)?
+            .File { call } => h.file_call(mut t, call)?
         }
         t.lane.state.cpu.x[0] = answer
     }

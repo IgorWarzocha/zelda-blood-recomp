@@ -912,41 +912,6 @@ priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.sys.Fs } fails { CallError }
     }
 }
 
-priv fn raw_fd_read_some(raw_fd: i32, offset: u64, mut buffer: [u8]) -> u64 needs { std.sys.Fs } fails { CallError } {
-    let want = buffer.len()
-    if want == 0 {
-        return 0
-    }
-    let fd = std.os.from_raw(raw_fd)
-    let scratch = std.bytes.Bytes.with_capacity(want)
-    let done: u64 = 0
-    while done < want {
-        if done > std.u64.MAX - offset {
-            let _ = std.os.into_raw(move fd)
-            fail .Guest(FsResult.invalid_argument())
-        }
-        scratch.clear()
-        let got = try {
-            std.sys.Fs.read_at(fd, offset + done, want - done, mut scratch)?
-        } catch {
-            std.sys.IoError { .. } => {
-                let _ = std.os.into_raw(move fd)
-                fail .Host(.Storage)
-            }
-        }
-        if got == 0 {
-            break
-        }
-        let view = scratch.view_of()
-        for i in 0..got {
-            buffer[done + i] = view[i]
-        }
-        done += got
-    }
-    let _ = std.os.into_raw(move fd)
-    done
-}
-
 priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let ok = try {
@@ -975,7 +940,8 @@ priv fn raw_fd_truncate(raw_fd: i32, len: u64) needs { std.sys.Fs } fails { Call
     }
 }
 
-pub fn HostFs.read(fs: HostFs, handle: Handle, offset: i64, mut buffer: [u8]) -> u64 needs { std.sys.Fs } fails { CallError } {
+/// Up to `size` bytes of a file from `offset` on; the file may end before.
+pub fn HostFs.place(fs: HostFs, handle: Handle, offset: i64, size: u64) -> Place fails { CallError } {
     if offset < 0 {
         fail .Guest(FsResult.invalid_argument())
     }
@@ -987,7 +953,7 @@ pub fn HostFs.read(fs: HostFs, handle: Handle, offset: i64, mut buffer: [u8]) ->
     if !open.meta.mode.contains(OpenMode.read()) {
         fail .Guest(FsResult.open_mode())
     }
-    raw_fd_read_some(open.fd, offset.to_u64(), mut buffer)?
+    Place { descriptor: open.fd, offset: offset.to_u64(), size }
 }
 
 pub fn HostFs.write(

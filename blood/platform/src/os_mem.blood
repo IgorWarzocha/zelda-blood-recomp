@@ -142,6 +142,7 @@ pub shareable extern service OsMemRaw {
     fn page_size() -> u64 = "zplat_page_size"
     fn mem_read(addr: u64, mut dst: [u8]) -> i32 = "zplat_mem_read"
     fn mem_write(addr: u64, src: [u8]) -> i32 = "zplat_mem_write"
+    fn read_file(fd: i32, offset: u64, addr: u64, len: u64) -> i64 = "zplat_read_file"
 }
 
 /// Virtual memory operations, switchable between `OsMem.Live` and `OsMem.Sim`.
@@ -161,6 +162,11 @@ pub shareable service OsMem {
     fn memfd_resize(fd: MemFd, len: u64) -> () fails { Error }
     fn memfd_close(move fd: MemFd) -> () fails { Error }
     fn memfd_close_quiet(move fd: MemFd)
+    /// Read from an open file straight to `address`, which must stay writable
+    /// meanwhile. Gives how much there was, at most `len`.
+    fn read_file(fd: i32, offset: u64, address: u64, len: u64) -> u64 fails { Error } {
+        fail .Unavailable
+    }
 }
 
 /// Inspection interface for `OsMem.Sim` tests and model checking.
@@ -342,6 +348,12 @@ pub layer OsMem.Live: OsMem needs { OsMemRaw } {
     fn memfd_close_quiet(move fd: MemFd) {
         let MemFd { raw_fd, .. } = move fd
         let _ = OsMemRaw.close_fd(raw_fd)
+    }
+
+    fn read_file(fd: i32, offset: u64, address: u64, len: u64) -> u64 fails { Error } {
+        let got = OsMemRaw.read_file(fd, offset, address, len)
+        if got < 0 { fail .Os { code: (-got).to_i32() } }
+        got.to_u64()
     }
 }
 

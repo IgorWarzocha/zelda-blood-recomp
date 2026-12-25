@@ -79,6 +79,7 @@ pub struct Host {
     natives: Vec<Native>
     system: std.sync.Mutex<System>
     network: std.sync.Mutex<Network>
+    files: Files
     /// Threads in `Host.until`.
     waiting: std.sync.Mutex<Vec<kernel.ThreadId>>
 }
@@ -102,7 +103,8 @@ fn Host.new(
     epoch: u64,
     move game: Game,
     settings: Settings,
-    move system: System
+    move system: System,
+    move files: Files
 ) -> Host {
     let nobody: Vec<kernel.ThreadId> = []
     let wakes: Vec<Wake> = Vec.with_capacity(MOST_THREADS)
@@ -127,13 +129,14 @@ fn Host.new(
         natives: game.natives,
         system: std.sync.Mutex.new(system),
         network: std.sync.Mutex.new(Network.new()),
+        files,
         waiting: std.sync.Mutex.new(nobody)
     }
 }
 
 /// Every guest thread must have ended.
-fn Host.close(move h: Host) needs { platform.OsMem } {
-    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, waiting, .. } = move h
+fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } {
+    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, waiting, .. } = move h
     kernel.into_inner().close()
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()
@@ -143,6 +146,7 @@ fn Host.close(move h: Host) needs { platform.OsMem } {
     let _ = sessions.into_inner()
     let _ = system.into_inner()
     let _ = network.into_inner()
+    files.close()
     let _ = waiting.into_inner()
 }
 

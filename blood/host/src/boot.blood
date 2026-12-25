@@ -22,12 +22,15 @@ pub fn play(settings: Settings) needs {
     let stack = add_stack(mut space) catch {
         e => { space.close(); fail Halt.Fault { detail: "guest memory: ${e.message()}" } }
     }
+    let files = Files.open(settings, system.user) catch {
+        halt => { space.close(); fail halt }
+    }
     let k = kernel.Kernel.with_memory(move space)
     let first = try {
         let id = k.spawn_main(stack.0, stack.1)?
         start_of(k, id)?
     }
-    let h = Host.new(move k, epoch, move game, settings, move system)
+    let h = Host.new(move k, epoch, move game, settings, move system, move files)
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s })
         .Err(e) => h.give_up("guest kernel: $e")

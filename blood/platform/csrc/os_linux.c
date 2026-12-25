@@ -151,6 +151,26 @@ int32_t zplat_mem_write(uint64_t addr, const uint8_t *src, size_t len) {
     return 0;
 }
 
+/* Reads from the file until `len` bytes are in place or it ends. Gives the
+   count, or a negative error number. */
+int64_t zplat_read_file(int32_t fd, uint64_t offset, uint64_t addr, uint64_t len) {
+    uint64_t done = 0;
+    while (done < len) {
+        ssize_t got = pread(fd, (void *)(uintptr_t)(addr + done), len - done, (off_t)(offset + done));
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -(int64_t)errno;
+        }
+        if (got == 0) {
+            break;
+        }
+        done += (uint64_t)got;
+    }
+    return (int64_t)done;
+}
+
 int32_t zplat_set_thread_name(const char *name) {
     char buf[16];
     memset(buf, 0, sizeof(buf));

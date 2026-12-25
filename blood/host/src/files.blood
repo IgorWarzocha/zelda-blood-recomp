@@ -1,0 +1,406 @@
+namespace host
+
+// The game's files, saves and caches. The game's own files and what it writes
+// have a lock each, so that a save being committed holds up no loading.
+
+@derive(Copy)
+enum FileCall {
+    OpenFile, CloseFile, FileSize, ReadFile, ReadWhole, WriteFile, ResizeFile, FlushFile
+    CreateFile, DeleteFile, RenameFile, EntryType
+    CreateDirectory, DeleteDirectory, OpenDirectory, ReadDirectory, DirectoryCount, CloseDirectory
+    MountRom, RomCacheSize, MountSave, MountSaveReadOnly, SaveExists, EnsureSave, MountTemporary, Unmount, Commit
+    CreateCache, DeleteCache, MountCache, OpenCacheList, ReadCacheList, CloseCacheList
+    /// Ordering of file work, which this computer sees to by itself.
+    Priority
+}
+
+const FILE_CALLS: [(str, FileCall); 37] = [
+    ("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", .OpenFile),
+    ("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", .FileSize),
+    ("_ZN2nn2fs9CloseFileENS0_10FileHandleE", .CloseFile),
+    ("_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", .EntryType),
+    ("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", .ReadFile),
+    ("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", .ReadFile),
+    ("_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm", .ReadWhole),
+    ("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", .WriteFile),
+    ("_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", .ResizeFile),
+    ("_ZN2nn2fs9FlushFileENS0_10FileHandleE", .FlushFile),
+    ("_ZN2nn2fs10CreateFileEPKcl", .CreateFile),
+    ("_ZN2nn2fs10DeleteFileEPKc", .DeleteFile),
+    ("_ZN2nn2fs10RenameFileEPKcS2_", .RenameFile),
+    ("_ZN2nn2fs15CreateDirectoryEPKc", .CreateDirectory),
+    ("_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", .DeleteDirectory),
+    ("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", .OpenDirectory),
+    ("_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl", .ReadDirectory),
+    ("_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", .DirectoryCount),
+    ("_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE", .CloseDirectory),
+    ("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", .MountSave),
+    ("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", .MountSaveReadOnly),
+    ("_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", .SaveExists),
+    ("_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", .EnsureSave),
+    ("_ZN2nn2fs21MountTemporaryStorageEPKc", .MountTemporary),
+    ("_ZN2nn2fs7UnmountEPKc", .Unmount),
+    ("_ZN2nn2fs6CommitEPKc", .Commit),
+    ("_ZN2nn2fs18CreateCacheStorageEill", .CreateCache),
+    ("_ZN2nn2fs18DeleteCacheStorageEi", .DeleteCache),
+    ("_ZN2nn2fs17MountCacheStorageEPKci", .MountCache),
+    ("_ZN2nn2fs20OpenCacheStorageListEPNS0_22CacheStorageListHandleE", .OpenCacheList),
+    ("_ZN2nn2fs20ReadCacheStorageListEPiPNS0_16CacheStorageInfoENS0_22CacheStorageListHandleEi", .ReadCacheList),
+    ("_ZN2nn2fs21CloseCacheStorageListENS0_22CacheStorageListHandleE", .CloseCacheList),
+    ("_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE", .Priority),
+    ("_ZN2nn2fs8MountRomEPKcPvm", .MountRom),
+    ("_ZN2nn2fs8MountRomEPKc", .MountRom),
+    ("_ZN2nn2fs22QueryMountRomCacheSizeEPm", .RomCacheSize),
+    ("_ZN2nn2fs24InitializeForApplicationEv", .Priority)
+]
+
+/// The SDK's directory entry and cache storage records.
+const ENTRY_BYTES: u64 = 0x310
+const ENTRY_KIND: u64 = 0x304
+const ENTRY_SIZE: u64 = 0x308
+const CACHE_BYTES: u64 = 0x20
+
+/// The most the game may write in one go.
+const MOST_WRITTEN: u64 = 256 << 20
+
+struct Files {
+    rom: std.sync.Mutex<fs.RomFs>
+    saves: std.sync.Mutex<fs.HostFs>
+}
+
+fn Files.open(settings: Settings, user: UserId) -> Files needs { std.sys.Fs } fails { Halt } {
+    let rom = match try fs.RomFs.open_prepared(settings.romfs) {
+        .Ok(rom) => rom
+        .Err(e) => fail .Fault { detail: "game files in ${settings.romfs}: ${e.message()}" }
+    }
+    let saves = fs.HostFs.new()
+    let ready = try {
+        saves.set_profile(settings.profile)?
+        saves.set_account(fs.AccountUid { low: user.low, high: user.high })?
+    }
+    if ready is .Err(_) { fail .Fault { detail: "profile ${settings.profile} cannot be used" } }
+    Files { rom: std.sync.Mutex.new(rom), saves: std.sync.Mutex.new(saves) }
+}
+
+/// Every guest thread must have ended.
+fn Files.close(move f: Files) needs { std.sys.Fs, std.sys.Stdio } {
+    let Files { rom, saves } = move f
+    let rom = rom.into_inner()
+    rom.close_all()
+    let saves = saves.into_inner()
+    saves.flush_save() catch {
+        e => std.sys.Stdio.eprintln("zelda: the save could not be written: ${why(e)}")
+    }
+    saves.close_all()
+}
+
+/// Why file work stops: with a result for the game, or for good.
+enum Refusal {
+    Game { result: u32 }
+    Host { halt: Halt }
+}
+
+fn done<T>(move r: Result<T, fs.CallError>) -> T fails { Refusal } {
+    match move r {
+        .Ok(value) => move value
+        .Err(e) => fail refusal(e)
+    }
+}
+
+fn why(e: fs.CallError) -> str {
+    match e {
+        .Guest(result) => "result ${hex(result.code().to_u64())}"
+        .Host(fault) => fault.message()
+    }
+}
+
+/// Functions without a result cannot tell the game that they failed.
+fn FileCall.is_silent(call: FileCall) -> bool {
+    match call {
+        .CloseFile | .CloseDirectory | .Unmount | .CloseCacheList => true
+        _ => false
+    }
+}
+
+fn refusal(e: fs.CallError) -> Refusal {
+    match e {
+        .Guest(result) => .Game { result: result.code() }
+        .Host(fault) => .Host { halt: .Fault { detail: "files: ${fault.message()}" } }
+    }
+}
+
+fn held<T>(move r: Result<T, Halt>) -> T fails { Refusal } {
+    match move r {
+        .Ok(value) => move value
+        .Err(halt) => fail .Host { halt }
+    }
+}
+
+fn invalid() -> Refusal {
+    .Game { result: fs.FsResult.invalid_argument().code() }
+}
+
+/// Other threads get the core while the disk works.
+fn Host.file_call(h: Host, mut t: Thread, call: FileCall) -> u64 needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs
+} fails { Halt } {
+    let first = t.lane.state.cpu.x[0]
+    if call is .Priority { return first }
+    let away = h.step_away(t)?
+    let arguments = [
+        first, t.lane.state.cpu.x[1], t.lane.state.cpu.x[2], t.lane.state.cpu.x[3], t.lane.state.cpu.x[4]
+    ]
+    let worked = try h.file_work(call, arguments)
+    if away { h.come_back(mut t)? }
+    match worked {
+        .Ok(value) => value
+        .Err(.Game { result }) => {
+            if call.is_silent() { fail .Fault { detail: "a file function failed with ${hex(result.to_u64())}" } }
+            result.to_u64()
+        }
+        .Err(.Host { halt }) => fail halt
+    }
+}
+
+fn Host.file_work(h: Host, call: FileCall, a: [u64]) -> u64 needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs
+} fails { Refusal } {
+    match call {
+        .OpenFile => {
+            let path = h.path(a[1])?
+            let mode = (a[2] & 0xffff_ffff).to_u32()
+            let opened = h.open_file(path, mode)?
+            held(try h.store_u64(a[0], opened.raw_value()))?
+        }
+        .CloseFile => {
+            let file = fs.Handle.from_raw(a[0])
+            if file.is_romfs_file() {
+                done(h.files.rom.with { mut r => try r.close(file) })?
+            } else {
+                done(h.files.saves.with { mut s => try s.close_file(file) })?
+            }
+        }
+        .FileSize => {
+            let file = fs.Handle.from_raw(a[1])
+            let size = if file.is_romfs_file() {
+                done(h.files.rom.with { mut r => try r.size(file) })?
+            } else {
+                done(h.files.saves.with { mut s => try s.file_size(file) })?
+            }
+            held(try h.store_u64(a[0], size.to_u64()))?
+        }
+        .ReadFile => {
+            let count = h.load_file(a[1], a[2], a[3], a[4])?
+            held(try h.store_u64(a[0], count))?
+        }
+        .ReadWhole => {
+            if h.load_file(a[0], a[1], a[2], a[3])? != a[3] { fail invalid() }
+        }
+        .WriteFile => {
+            if a[3] > MOST_WRITTEN { fail .Host { halt: .Fault { detail: "the game writes ${a[3]} bytes at once" } } }
+            let options: u32 = if a[4] == 0 { 0 } else { held(try h.load_u32(a[4]))? }
+            let bytes = held(try h.read(a[2], a[3]))?
+            done(h.files.saves.with { mut s =>
+                try s.write(fs.Handle.from_raw(a[0]), a[1].to_i64(), bytes, fs.WriteOption.from_bits(options.to_i32()))
+            })?
+        }
+        .ResizeFile => done(h.files.saves.with { mut s =>
+            try s.set_file_size(fs.Handle.from_raw(a[0]), a[1].to_i64())
+        })?
+        .FlushFile => done(h.files.saves.with { mut s => try s.flush_file(fs.Handle.from_raw(a[0])) })?
+        .CreateFile => {
+            let path = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.create_file(path, a[1].to_i64()) })?
+        }
+        .DeleteFile => {
+            let path = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.delete_file(path) })?
+        }
+        .RenameFile => {
+            let from = h.path(a[0])?
+            let to = h.path(a[1])?
+            done(h.files.saves.with { mut s => try s.rename_file(from, to) })?
+        }
+        .EntryType => {
+            let path = h.path(a[1])?
+            let kind = if h.files.rom.with({ mut r => r.owns(path) }) {
+                done(h.files.rom.with { mut r => try r.entry_type(path) })?
+            } else {
+                done(h.files.saves.with { mut s => try s.entry_type(path) })?
+            }
+            held(try h.store_u32(a[0], if kind == .Directory { 0 } else { 1 }))?
+        }
+        .CreateDirectory => {
+            let path = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.create_directory(path) })?
+        }
+        .DeleteDirectory => {
+            let path = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.delete_directory_recursively(path) })?
+        }
+        .OpenDirectory => {
+            let path = h.path(a[1])?
+            let mode = (a[2] & 0xffff_ffff).to_u32()
+            let opened = if h.files.rom.with({ mut r => r.owns(path) }) {
+                done(h.files.rom.with { mut r => try r.open_directory(path, mode) })?
+            } else {
+                done(h.files.saves.with { mut s => try s.open_directory(path, mode) })?
+            }
+            held(try h.store_u64(a[0], opened.raw_value()))?
+        }
+        .ReadDirectory => {
+            let listing = fs.Handle.from_raw(a[2])
+            let most = a[3].to_i64()
+            if most < 0 || a[3] > ADDRESS_LIMIT / ENTRY_BYTES { fail invalid() }
+            let entries = if listing.is_romfs_directory() {
+                done(h.files.rom.with { mut r => try r.read_directory(listing, most) })?
+            } else {
+                done(h.files.saves.with { mut s => try s.read_directory(listing, most) })?
+            }
+            let out = std.bytes.Bytes.with_capacity(entries.len() * ENTRY_BYTES)
+            for i in 0..entries.len() {
+                let start = i * ENTRY_BYTES
+                out.push_bytes(entries[i].name_bytes())
+                while out.len() < start + ENTRY_KIND { out.push_byte(0) }
+                out.push_u32_le(if entries[i].kind() == .Directory { 0 } else { 1 })
+                while out.len() < start + ENTRY_SIZE { out.push_byte(0) }
+                out.push_u64_le(entries[i].size.to_u64())
+            }
+            held(try h.write(a[1], out))?
+            held(try h.store_u64(a[0], entries.len()))?
+        }
+        .DirectoryCount => {
+            let listing = fs.Handle.from_raw(a[1])
+            let count = if listing.is_romfs_directory() {
+                done(h.files.rom.with { mut r => try r.directory_count(listing) })?
+            } else {
+                done(h.files.saves.with { mut s => try s.directory_count(listing) })?
+            }
+            held(try h.store_u64(a[0], count.to_u64()))?
+        }
+        .CloseDirectory => {
+            let listing = fs.Handle.from_raw(a[0])
+            if listing.is_romfs_directory() {
+                done(h.files.rom.with { mut r => try r.close_directory(listing) })?
+            } else {
+                done(h.files.saves.with { mut s => try s.close_directory(listing) })?
+            }
+        }
+        .MountRom => {
+            let name = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.mount_rom(name) })?
+            done(h.files.rom.with { mut r => try r.mount(name) })?
+        }
+        // The host keeps no cache in the game's memory.
+        .RomCacheSize => held(try h.store_u64(a[0], 0))?
+        .MountSave => {
+            let name = h.path(a[0])?
+            let user = h.account(a[1])?
+            done(h.files.saves.with { mut s => try s.mount_save(name, user) })?
+        }
+        .MountSaveReadOnly => {
+            let name = h.path(a[0])?
+            let user = h.account(a[2])?
+            done(h.files.saves.with { mut s =>
+                try s.mount_save_read_only(name, fs.ApplicationId { raw: a[1] }, user)
+            })?
+        }
+        .SaveExists => {
+            let user = h.account(a[1])?
+            let exists = done(h.files.saves.with { mut s =>
+                try s.save_data_exists(fs.ApplicationId { raw: a[0] }, user)
+            })?
+            return if exists { 1 } else { 0 }
+        }
+        .EnsureSave => {
+            let user = h.account(a[0])?
+            done(h.files.saves.with { mut s => try s.ensure_save_data(user) })?
+        }
+        .MountTemporary => {
+            let name = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.mount_temporary(name) })?
+        }
+        .Unmount => {
+            let name = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.unmount(name) })?
+            done(h.files.rom.with { mut r => try { if r.is_mounted(name) { r.unmount(name)? } } })?
+        }
+        .Commit => {
+            let name = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.commit(name) })?
+        }
+        .CreateCache => done(h.files.saves.with { mut s =>
+            try s.create_cache(low_i32(a[0]), a[1].to_i64(), a[2].to_i64())
+        })?
+        .DeleteCache => done(h.files.saves.with { mut s => try s.delete_cache(low_i32(a[0])) })?
+        .MountCache => {
+            let name = h.path(a[0])?
+            done(h.files.saves.with { mut s => try s.mount_cache(name, low_i32(a[1])) })?
+        }
+        .OpenCacheList => {
+            let listing = done(h.files.saves.with { mut s => try s.open_cache_list() })?
+            held(try h.store_u64(a[0], listing))?
+        }
+        .ReadCacheList => {
+            let entries = done(h.files.saves.with { mut s => try s.read_cache_list(a[2], low_i32(a[3])) })?
+            let out = std.bytes.Bytes.with_capacity(entries.len() * CACHE_BYTES)
+            for e in entries {
+                out.push_u32_le(e.index.to_u32())
+                for _ in 0..7 { out.push_u32_le(0) }
+            }
+            held(try h.write(a[1], out))?
+            held(try h.store_u32(a[0], entries.len().to_u32()))?
+        }
+        .CloseCacheList => done(h.files.saves.with { mut s => try s.close_cache_list(a[0]) })?
+        .Priority => ()
+    }
+    0
+}
+
+fn low_i32(word: u64) -> i32 {
+    (word & 0xffff_ffff).to_u32().to_i32()
+}
+
+fn Host.open_file(h: Host, path: str, mode: u32) -> fs.Handle needs {
+    std.sys.Clock, std.sys.Fs
+} fails { Refusal } {
+    if h.files.rom.with({ mut r => r.owns(path) }) {
+        if mode != fs.OpenMode.read().bits() { fail .Game { result: fs.FsResult.unsupported_open().code() } }
+        return done(h.files.rom.with { mut r => try r.open(path, fs.OpenMode.read()) })?
+    }
+    let .Some(mode) = fs.OpenMode.from_bits(mode) else { fail invalid() }
+    done(h.files.saves.with { mut s => try s.open_file(path, mode) })?
+}
+
+/// Read from a file straight into guest memory; gives how much there was.
+fn Host.load_file(h: Host, file: u64, offset: u64, address: u64, size: u64) -> u64 needs {
+    platform.OsMem
+} fails { Refusal } {
+    let file = fs.Handle.from_raw(file)
+    let rom = file.is_romfs_file()
+    let place = if rom {
+        done(h.files.rom.with { mut r => try r.place(file, offset.to_i64(), size) })?
+    } else {
+        done(h.files.saves.with { mut s => try s.place(file, offset.to_i64(), size) })?
+    }
+    if size == 0 { return 0 }
+    if !h.writable(address, size) {
+        fail .Host { halt: .Fault { detail: "the game loads a file to ${hex(address)}+${hex(size)}, which it may not write" } }
+    }
+    let count = platform.OsMem.read_file(place.descriptor, place.offset, address, place.size) catch {
+        _ => fail Refusal.Host { halt: .Fault { detail: "a file cannot be read" } }
+    }
+    if rom && count != place.size { fail .Host { halt: .Fault { detail: "the game's files end early" } } }
+    count
+}
+
+fn Host.path(h: Host, address: u64) -> str needs { memory.GuestIo } fails { Refusal } {
+    let path = held(try h.read_text(address, fs.PATH_CAP))?
+    if path.len() >= fs.PATH_CAP { fail .Game { result: fs.FsResult.invalid_path().code() } }
+    path
+}
+
+fn Host.account(h: Host, address: u64) -> fs.AccountUid needs { memory.GuestIo } fails { Refusal } {
+    let user = held(try h.load_user(address))?
+    fs.AccountUid { low: user.low, high: user.high }
+}
