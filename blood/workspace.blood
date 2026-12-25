@@ -27,7 +27,6 @@ Workspace {
         "fs",
         "cpu",
         "memory",
-        "vk",
         "ampere_spirv",
         "compiled_guest",
         "kernel",
