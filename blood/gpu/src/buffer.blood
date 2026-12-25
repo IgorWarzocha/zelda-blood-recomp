@@ -86,6 +86,7 @@ pub fn Buffer.operands(
     Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, preferred: DEVICE_LOCAL, map: true })?
 }
 
+@inline(always)
 priv fn Buffer.host_address(b: Buffer, offset: u64, count: u64) -> u64 fails { Error } {
     if b.memory.mapped == 0 || offset > b.size || count > b.size - offset {
         fail .Memory

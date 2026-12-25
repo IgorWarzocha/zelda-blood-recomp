@@ -179,17 +179,17 @@ fn Bound.nothing() -> Bound {
     }
 }
 
-@inline
+@inline(always)
 priv fn viewport_same(a: [u32; 6], b: [u32; 6]) -> bool {
     a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[4] == b[4] && a[5] == b[5]
 }
 
-@inline
+@inline(always)
 priv fn scissor_same(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
 }
 
-@inline
+@inline(always)
 priv fn stream_same(a: Stream, b: Stream) -> bool {
     a.slot == b.slot && a.stride == b.stride && a.from.buffer == b.from.buffer && a.from.offset == b.from.offset
 }
@@ -201,7 +201,7 @@ fn Bound.clear_push(mut b: Bound) {
     }
 }
 
-@inline
+@inline(always)
 priv fn Bound.push_matches(b: Bound, words: [u64]) -> bool {
     let n = words.len()
     if n <= INLINE_PUSH {

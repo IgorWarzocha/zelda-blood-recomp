@@ -269,7 +269,16 @@ pub fn Gpu.stage(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw
 /// Copy words into the card's own memory for shaders to read until the current
 /// commands finish.
 pub fn Gpu.put_operands(mut g: Gpu, words: [u32]) -> Staged needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    let (page, offset) = g.room(true, words.len() * 4)?
+    let bytes = words.len() * 4
+    if g.open.command != 0 {
+        let offset = align(g.op_used, UPLOAD_ALIGNMENT)
+        if offset <= g.op_size && bytes <= g.op_size - offset {
+            g.op_used = offset + bytes
+            g.op_page.write_words(offset, words)?
+            return Staged { buffer: g.op_page.raw, offset, address: g.op_page.address + offset }
+        }
+    }
+    let (page, offset) = g.room(true, bytes)?
     page.write_words(offset, words)?
     Staged { buffer: page.raw, offset, address: page.address + offset }
 }
@@ -305,7 +314,16 @@ priv fn Gpu.room(mut g: Gpu, on_card: bool, bytes: u64) -> (Buffer, u64) needs {
 
 /// Copy words somewhere shaders can read them, and say where.
 fn Gpu.stage_words(mut g: Gpu, words: [u64]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    let (page, offset) = g.room(true, words.len() * 8)?
+    let bytes = words.len() * 8
+    if g.open.command != 0 {
+        let offset = align(g.op_used, UPLOAD_ALIGNMENT)
+        if offset <= g.op_size && bytes <= g.op_size - offset {
+            g.op_used = offset + bytes
+            g.op_page.write_u64s(offset, words)?
+            return g.op_page.address + offset
+        }
+    }
+    let (page, offset) = g.room(true, bytes)?
     page.write_u64s(offset, words)?
     page.address + offset
 }
