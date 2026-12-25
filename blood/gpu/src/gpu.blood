@@ -312,8 +312,14 @@ pub fn Gpu.seal(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, std.sys.Stdio }
 /// signalled too, for presentation.
 pub fn Gpu.submit(mut g: Gpu, waits: [Wait], ready: Option<u64>) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let value = g.seal()?
+    g.hand_over(waits, ready)?
+    value
+}
+
+/// Submit what has been sealed and nothing of what is being recorded.
+pub fn Gpu.hand_over(mut g: Gpu, waits: [Wait], ready: Option<u64>) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     if g.sealed.len() == 0 {
-        return value
+        return
     }
     let batches: Vec<Batch> = []
     for body in g.sealed {
@@ -325,7 +331,6 @@ pub fn Gpu.submit(mut g: Gpu, waits: [Wait], ready: Option<u64>) -> u64 needs { 
     }
     g.timeline.submit(mut g.arena, g.queue, batches, all, ready)?
     g.running.append_move(std.mem.replace(mut g.sealed, []))
-    value
 }
 
 /// Let go of whatever finished commands were using.

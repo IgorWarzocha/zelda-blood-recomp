@@ -99,10 +99,32 @@ fn Worker.run(
             continue
         }
         r.world.shaders.collect(mut r.world.card.gpu)?
-        let item = work.recv() catch {
-            std.sync.ChannelClosed { .. } => return
+        let gate = r.find_gate()
+        if gate.is_none() && r.world.gates.shut.is_none() {
+            let item = work.recv() catch {
+                std.sync.ChannelClosed { .. } => return
+            }
+            r.take(f, move item)?
+            continue
         }
-        r.take(f, move item)?
+        let waited = work.recv_timeout(if gate.is_some() { GATE_DOUBT_NS } else { GATE_PATIENCE_NS })
+        match move waited {
+            .Ok(item) => r.take(f, move item)?
+            .Err(why) => {
+                if why == .Closed {
+                    return
+                }
+                if gate.is_some() {
+                    r.world.gates.shut = gate
+                    r.run_queues(f)?
+                } else {
+                    r.world.card.gpu.collect()?
+                    if r.world.card.gpu.submitted() <= r.world.card.gpu.completed {
+                        r.world.force_gate()?
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -174,9 +196,11 @@ priv fn Worker.run_queues(
     mut r: Worker,
     f: nvn_api.Front
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    r.world.check_gate()?
     let moved = true
     while moved {
         moved = false
+        r.world.gates.blocked.clear()
         for i in 0..r.queues.len() {
             if !r.queues[i].is_idle() && r.queues[i].run(mut r.world, f)? {
                 moved = true
@@ -211,6 +235,7 @@ priv fn World.fetch(
     }
     if saved {
         let value = w.submit(f)?
+        w.force_gate()?
         w.card.gpu.wait(value)?
     }
 }
@@ -226,6 +251,7 @@ priv fn World.texels_out(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error, Fault } {
     let (buffer, p) = w.card.take_texels(from, texels)?
     let value = w.submit(f)?
+    w.force_gate()?
     w.card.gpu.wait(value)?
     let bytes = Vec.filled(p.bytes, 0u8)
     buffer.read(0, mut bytes)?

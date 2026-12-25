@@ -8,16 +8,6 @@ priv const ALL_BARRIERS: u32 = 0xff
 /// Bytes of a report: a count and a time.
 priv const REPORT_BYTES: u64 = 16
 
-/// A word the card has been asked to write.
-@derive(Copy)
-struct Signal {
-    address: u64
-    /// Unknown when it was added to.
-    value: Option<u32>
-    /// When it will be there, 0 until handed over.
-    at: u64
-}
-
 /// Moments that are over when the card reaches `value`.
 struct Due {
     value: u64
@@ -53,9 +43,7 @@ linear struct World {
     passed: Vec<u64>
     /// Moments the commands being recorded lead up to.
     due: Vec<nvn_api.Moment>
-    signals: Vec<Signal>
-    /// A queue waits for memory the card is still to write.
-    listening: bool
+    gates: Gates
     frame: Option<Frame>
     watch: std.sync.Sink<Due>
     screen: std.sync.Sink<Frame>
@@ -74,8 +62,8 @@ fn World.new(
 ) -> World {
     World {
         card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
-        draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], signals: []
-        listening: false, frame: .None, watch, screen, complaints: Map.new()
+        draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
+        frame: .None, watch, screen, complaints: Map.new()
     }
 }
 
@@ -135,45 +123,6 @@ fn World.is_past_fence(mut w: World, f: nvn_api.Front, address: u64) -> bool nee
     w.is_ahead_of(f, until)
 }
 
-/// Whether an event has a value, or will have it by the time the card gets here.
-fn World.has_event(
-    mut w: World,
-    address: u64,
-    value: u32,
-    at_least: bool
-) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.Unsafe } fails { gpu.Error } {
-    if !w.signals.is_empty() {
-        w.card.gpu.collect()?
-        let done = w.card.gpu.completed
-        w.signals.retain { s => s.at == 0 || s.at > done }
-    }
-    let coming: Option<Signal> = .None
-    for s in w.signals {
-        if s.address == address {
-            coming = .Some(s)
-        }
-    }
-    let now: Option<u32> = if coming is .Some(s) {
-        s.value
-    } else if nvn_api.is_card_only(address) {
-        .None
-    } else {
-        .Some(guest.load_shared<u32>(address))
-    }
-    if now is .Some(n) {
-        if n == value || (at_least && difference(n, value) >= 0) {
-            return true
-        }
-    }
-    w.listening = w.listening || coming.is_some()
-    false
-}
-
-@overflow(wrap)
-priv fn difference(a: u32, b: u32) -> i32 {
-    (a - b).to_i32()
-}
-
 fn World.signal(
     mut w: World,
     address: u64,
@@ -181,9 +130,14 @@ fn World.signal(
     add: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
     let to = w.card.space.span(mut w.card.gpu, address, 4)?
+    if w.gates.shut is .Some(e) {
+        if e.address == address {
+            w.force_gate()?
+        }
+    }
     w.card.recorder.signal(mut w.card.gpu, to, value, add)?
     w.card.wrote(to)
-    w.signals.push(Signal { address, value: if add { .None } else { .Some(value) }, at: 0 })
+    w.gates.signals.push(Signal { address, value: if add { .None } else { .Some(value) }, at: 0 })
 }
 
 /// Write how many samples passed, or what the time is.
@@ -250,7 +204,8 @@ fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw,
     if w.draws + w.dispatches >= PLENTY || w.card.gpu.is_heavy() {
         return true
     }
-    if w.draws < HUNGRY_DRAWS && w.dispatches < HUNGRY_DISPATCHES {
+    // The card gets none of it while a gate is shut.
+    if w.gates.shut.is_some() || (w.draws < HUNGRY_DRAWS && w.dispatches < HUNGRY_DISPATCHES) {
         return false
     }
     w.card.gpu.collect()?
@@ -259,11 +214,12 @@ fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw,
 
 /// Whether anything waits for the commands being recorded.
 fn World.is_wanted(w: World) -> bool {
-    !w.due.is_empty() || w.draws + w.dispatches > 0 || w.listening || w.frame.is_some()
+    !w.due.is_empty() || w.draws + w.dispatches > 0 || w.gates.listening || w.frame.is_some()
 }
 
-/// Hand everything recorded to the card, and whoever waits for it to the
-/// thread that watches the card. Says when the card will be done.
+/// Hand everything recorded to the card, or keep it ready behind a shut gate, and
+/// whoever waits for it to the thread that watches the card. Says when the card
+/// will be done.
 fn World.submit(
     mut w: World,
     f: nvn_api.Front
@@ -274,17 +230,17 @@ fn World.submit(
     for (place, bytes) in w.card.textures.take_drawn() {
         f.may_run_ahead(w.base + (place & ~gpu.GUEST_PLACE), bytes)
     }
-    let value = w.card.gpu.submit([], .None)?
+    let value = if w.gates.shut.is_some() { w.card.gpu.seal()? } else { w.card.gpu.submit([], .None)? }
     w.card.gpu.collect()?
     w.draws = 0
     w.dispatches = 0
-    for s in mut w.signals {
+    for s in mut w.gates.signals {
         if s.at == 0 {
             s.at = value
         }
     }
     let moments = std.mem.replace(mut w.due, [])
-    let wake = std.mem.replace(mut w.listening, false)
+    let wake = std.mem.replace(mut w.gates.listening, false)
     if !moments.is_empty() || wake {
         let _ = w.watch.send(Due { value, moments, wake })
     }

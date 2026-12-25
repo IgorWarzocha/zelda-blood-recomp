@@ -1,0 +1,175 @@
+namespace render
+
+// Events: words in the game's memory that a queue waits for.
+//
+// Most are set by another queue. But the game also hands over a whole frame
+// behind an event that it sets itself, once the card is done with the frame
+// before. What lies behind such a gate is recorded right away and kept from the
+// card until the gate opens, so that the card can go straight on.
+
+/// How long the game may be about to send whatever sets an event.
+const GATE_DOUBT_NS: u64 = 100_000
+/// How long a gate may stay shut while the card has nothing else to do.
+const GATE_PATIENCE_NS: u64 = 100_000_000
+/// Gates left alone after one that stayed shut.
+priv const WARY: u64 = 100
+
+@derive(Copy, Eq)
+struct Event {
+    address: u64
+    value: u32
+    /// Later values will do too.
+    at_least: bool
+}
+
+/// A word the card has been asked to write.
+@derive(Copy)
+struct Signal {
+    address: u64
+    /// Unknown when it was added to.
+    value: Option<u32>
+    /// When it will be there, 0 until handed over.
+    at: u64
+}
+
+struct Gates {
+    signals: Vec<Signal>
+    /// A queue waits for memory the card is still to write.
+    listening: bool
+    /// Events queues wait for that the card has not been asked to set.
+    blocked: Vec<Event>
+    /// What is recorded and not handed over waits for this.
+    shut: Option<Event>
+    wary: u64
+}
+
+fn Gates.new() -> Gates {
+    Gates { signals: [], listening: false, blocked: [], shut: .None, wary: 0 }
+}
+
+priv fn Event.is_met(e: Event, now: u32) -> bool {
+    now == e.value || (e.at_least && difference(now, e.value) >= 0)
+}
+
+@overflow(wrap)
+priv fn difference(a: u32, b: u32) -> i32 {
+    (a - b).to_i32()
+}
+
+/// Whether an event has happened, or will have by the time the card gets here.
+fn World.has_event(
+    mut w: World,
+    e: Event
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.Unsafe } fails { gpu.Error } {
+    if w.gates.shut == .Some(e) {
+        return true
+    }
+    if !w.gates.signals.is_empty() {
+        w.card.gpu.collect()?
+        let done = w.card.gpu.completed
+        w.gates.signals.retain { s => s.at == 0 || s.at > done }
+    }
+    let coming: Option<Signal> = .None
+    for s in w.gates.signals {
+        if s.address == e.address {
+            coming = .Some(s)
+        }
+    }
+    let hidden = nvn_api.is_card_only(e.address)
+    let now: Option<u32> = if coming is .Some(s) {
+        s.value
+    } else if hidden {
+        .None
+    } else {
+        .Some(guest.load_shared<u32>(e.address))
+    }
+    if now is .Some(n) {
+        if e.is_met(n) {
+            return true
+        }
+    }
+    if coming.is_some() {
+        w.gates.listening = true
+    } else if !hidden {
+        w.gates.blocked.push(e)
+    }
+    false
+}
+
+/// Hand over what was kept back if its gate has opened.
+fn World.check_gate(
+    mut w: World
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let .Some(e) = w.gates.shut else {
+        return
+    }
+    if e.is_met(guest.load_shared<u32>(e.address)) {
+        w.gates.shut = .None
+        w.card.gpu.hand_over([], .None)?
+    }
+}
+
+/// Someone needs the card to get on whether the gate is open or not.
+fn World.force_gate(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(e) = w.gates.shut else {
+        return
+    }
+    w.complain("work ahead of an event that did not come", e.address)
+    w.gates.shut = .None
+    w.gates.wary = WARY
+    w.card.gpu.hand_over([], .None)?
+}
+
+/// The gate to record behind, if a queue is held up by one: an event that no
+/// queue will set with what it has left to do.
+fn Worker.find_gate(mut r: Worker) -> Option<Event> needs { std.Unsafe } {
+    if r.world.gates.shut.is_some() {
+        return .None
+    }
+    for e in r.world.gates.blocked {
+        let ours = false
+        for q in r.queues {
+            ours = ours || q.will_set(e)
+        }
+        if !ours {
+            if r.world.gates.wary > 0 {
+                r.world.gates.wary -= 1
+                r.world.gates.blocked.clear()
+                return .None
+            }
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+/// Whether anything the queue has been given sets an event.
+priv fn Queue.will_set(q: Queue, e: Event) -> bool needs { std.Unsafe } {
+    let left = q.calls.clone()
+    for list in q.lists {
+        left.push(nvn_api.Reader.new(list))
+    }
+    for s in q.steps {
+        if s is .Lists { lists } {
+            for list in lists {
+                left.push(nvn_api.Reader.new(list))
+            }
+        }
+    }
+    while !left.is_empty() {
+        let top = left.len() - 1
+        let r = left[top]
+        let .Some(head) = r.read() else {
+            let _ = left.pop() ?? r
+            continue
+        }
+        left[top] = r
+        if head.op == .Call {
+            left.push(nvn_api.Reader.new(r.get<u64>(1)))
+        }
+        if head.op == .SignalEvent && r.get<u64>(1) == e.address && (head.a != 0 || e.is_met(head.b)) {
+            return true
+        }
+    }
+    false
+}

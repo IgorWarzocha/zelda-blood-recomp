@@ -76,6 +76,13 @@ fn Queue.run(
             }
             w.wait_on_card()?
         }
+        if q.steps[0] is .Show { .. } {
+            // The window's thread must not wait for what the card may never get.
+            w.check_gate()?
+            if w.gates.shut.is_some() {
+                return moved
+            }
+        }
         let .Some(step) = q.steps.try_remove(0) else {
             return moved
         }
@@ -139,7 +146,7 @@ priv fn Queue.run_list(
                 let ready = if head.op == .WaitFence {
                     w.is_past_fence(f, c.get<u64>(1))
                 } else {
-                    w.has_event(c.get<u64>(1), head.b, head.a != 0)?
+                    w.has_event(Event { address: c.get<u64>(1), value: head.b, at_least: head.a != 0 })?
                 }
                 if !ready {
                     q.calls[q.calls.len() - 1] = before
@@ -161,6 +168,7 @@ priv fn Queue.run_list(
                 q.lane.counting = wants_samples(c)
             }
             _ => {
+                w.check_gate()?
                 if q.lane.lacks_verdict(mut w, head.op)? {
                     let ahead: Vec<nvn_api.Reader> = Vec.with_capacity(q.lists.len() + q.calls.len())
                     for list in q.lists {
