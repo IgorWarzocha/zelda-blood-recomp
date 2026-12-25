@@ -1,0 +1,256 @@
+namespace nvn_api
+
+// Memory pools, buffers in them, and events, which are words in them.
+
+const CPU_NO_ACCESS: u32 = 1
+const GPU_NO_ACCESS: u32 = 8
+const PHYSICAL: u32 = 0x100
+const VIRTUAL: u32 = 0x200
+
+@repr(C) @derive(Copy)
+priv struct PoolBuilder {
+    device: u64
+    memory: u64
+    size: u64
+    flags: u32
+    _gap: u32
+}
+
+/// Whether `bytes` from `offset` lie within `size`.
+@inline
+fn fits(offset: u64, bytes: u64, size: u64) -> bool {
+    offset <= size && bytes <= size - offset
+}
+
+/// Where the game can reach the pool's memory, or 0.
+fn Pool.reachable(p: Pool) -> u64 {
+    if p.flags & CPU_NO_ACCESS != 0 { 0 } else { p.guest }
+}
+
+/// The card's address for a range of the pool at `address`.
+fn pool_range(address: u64, offset: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    let p = pool_at(address)?
+    if p.flags & GPU_NO_ACCESS != 0 {
+        fail .Fault { why: "the card can't reach this pool", value: address }
+    }
+    if !fits(offset, bytes, p.size) {
+        fail .Fault { why: "range outside its pool", value: offset }
+    }
+    p.address + offset
+}
+
+/// Pools the card never sees and that back nothing stay between the game and itself.
+priv fn Pool.is_known(p: Pool) -> bool {
+    p.flags & GPU_NO_ACCESS == 0 || p.flags & PHYSICAL != 0
+}
+
+fn make_pool(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let to = c.x[0]
+    let b = guest.load<PoolBuilder>(c.x[1])
+    let physical = b.flags & PHYSICAL != 0
+    let empty = b.flags & VIRTUAL != 0
+    let hidden = b.flags & CPU_NO_ACCESS != 0
+    let sound = b.size != 0
+        && !(physical && empty)
+        && (b.size % PAGE == 0 || !(physical || empty))
+        && if empty { b.memory == 0 && hidden } else { b.memory != 0 && fits(b.memory, b.size, CARD_BASE) }
+    if !sound {
+        c.x[0] = 0
+        return
+    }
+    let backing: Backing = if empty { .Nothing } else if physical && hidden { .Card } else { .Game }
+    let address = if backing == .Game { b.memory } else { f.place(b.size)? }
+    let p = Pool {
+        kind: POOL, flags: b.flags, address, size: b.size, guest: b.memory, id: f.name()
+    }
+    guest.store<Pool>(to, p)
+    guest.store<[u64; 2]>(to + 40, [if backing == .Game { 0 } else { b.size }, 0])
+    if p.is_known() {
+        f.send(.PoolMade { pool: p.id, address, bytes: b.size, backing })?
+    }
+    c.x[0] = 1
+}
+
+fn drop_pool(f: Front, address: u64) needs { std.Unsafe } fails { Stop } {
+    let p = guest.load<Pool>(address)
+    if p.kind != POOL {
+        return
+    }
+    guest.store<Pool>(address, Pool { kind: 0, address: p.guest, ..p })
+    guest.store<u64>(address + 40, 0)
+    if p.is_known() {
+        f.send(.PoolGone { pool: p.id })?
+    }
+}
+
+/// What the game asks to have placed in a virtual pool.
+@repr(C) @derive(Copy)
+priv struct Placement {
+    pool: u64
+    offset: u64
+    to: u64
+    bytes: u64
+    _gap: u64
+}
+
+fn place_pieces(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let target = pool_at(c.x[0])?
+    let many = c.x[1]
+    let from = c.x[2]
+    c.x[0] = 0
+    if target.flags & VIRTUAL == 0 || many > 0x7fff_ffff || (many != 0 && from == 0) {
+        return
+    }
+    let pieces: Vec<Piece> = Vec.with_capacity(many)
+    for i in 0..many {
+        let p = guest.load<Placement>(from + i * 40)
+        if p.bytes == 0 || (p.offset | p.to | p.bytes) % PAGE != 0 || !fits(p.to, p.bytes, target.size) {
+            return
+        }
+        let behind: u64 = 0
+        if p.pool != 0 {
+            let b = guest.load<Pool>(p.pool)
+            if b.kind != POOL || b.flags & PHYSICAL == 0 || !fits(p.offset, p.bytes, b.size) {
+                return
+            }
+            behind = b.id
+        }
+        pieces.push(Piece { address: target.address + p.to, bytes: p.bytes, pool: behind, offset: p.offset })
+    }
+    if many != 0 {
+        f.send(.Placed { pieces })?
+    }
+    c.x[0] = 1
+}
+
+const BUFFER: u32 = 0x0046_5542
+
+/// A buffer: a range of a pool.
+@repr(C) @derive(Copy)
+priv struct Block {
+    kind: u32
+    _gap: u32
+    pool: u64
+    offset: u64
+    size: u64
+    /// The pool's number when this was made.
+    pool_id: u64
+    address: u64
+}
+
+fn make_buffer(mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let b = guest.load<[u64; 4]>(c.x[1])
+    let p = pool_at(b[1])?
+    let address = pool_range(b[1], b[2], b[3])?
+    guest.store<Block>(c.x[0], Block {
+        kind: BUFFER, _gap: 0, pool: b[1], offset: b[2], size: b[3], pool_id: p.id, address
+    })
+    c.x[0] = 1
+}
+
+/// The buffer at `address` and its pool, which must still be the same one.
+priv fn block(address: u64) -> (Block, Pool) needs { std.Unsafe } fails { Stop } {
+    let b = guest.load<Block>(address)
+    if b.kind == BUFFER {
+        let p = pool_at(b.pool)?
+        if p.id == b.pool_id {
+            return (b, p)
+        }
+    }
+    fail .Fault { why: "not a buffer, or its pool is gone", value: address }
+}
+
+fn buffer_map(address: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    let (b, p) = block(address)?
+    let at = p.reachable()
+    if at == 0 { 0 } else { at + b.offset }
+}
+
+fn pool_map(address: u64) -> u64 needs { std.Unsafe } {
+    let p = guest.load<Pool>(address)
+    if p.kind == POOL { p.reachable() } else { 0 }
+}
+
+/// Which way bytes go between the game and the card.
+@derive(Copy, Eq)
+enum Toward { Card, Game }
+
+/// The game has written, or wants to read, part of a buffer.
+fn buffer_range(f: Front, x: [u64; 3], toward: Toward) -> After needs { std.Unsafe } fails { Stop } {
+    let (b, p) = block(x[0])?
+    if !fits(x[1], x[2], b.size) {
+        fail .Fault { why: "range outside its buffer", value: x[1] }
+    }
+    exchange(f, p, b.offset + x[1], x[2], toward)?
+}
+
+/// The same for a pool.
+fn mapped_range(f: Front, x: [u64; 3], toward: Toward) -> After needs { std.Unsafe } fails { Stop } {
+    let p = pool_at(x[0])?
+    if !fits(x[1], x[2], p.size) {
+        fail .Fault { why: "range outside its pool", value: x[1] }
+    }
+    exchange(f, p, x[1], x[2], toward)?
+}
+
+priv fn exchange(f: Front, p: Pool, offset: u64, bytes: u64, toward: Toward) -> After fails { Stop } {
+    if bytes == 0 || p.reachable() == 0 || p.flags & GPU_NO_ACCESS != 0 {
+        return .Return
+    }
+    settle_range(f, p.address + offset, bytes, toward)?
+}
+
+/// Reports a write, or asks for what only images hold so far and waits for it.
+fn settle_range(f: Front, address: u64, bytes: u64, toward: Toward) -> After fails { Stop } {
+    if toward == .Card {
+        f.send(.Wrote { address, bytes })?
+        return .Return
+    }
+    if !f.ahead.load(.Acquire) {
+        return .Return
+    }
+    let until = f.request { done => Work.Fetch { address, bytes, done } }?
+    .Wait { until, limit: std.u64.MAX, next: .Carry }
+}
+
+fn make_event(mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let b = guest.load<[u64; 2]>(c.x[1])
+    let sound = false
+    if b[0] != 0 {
+        let p = pool_at(b[0])?
+        sound = p.reachable() != 0
+            && p.flags & (GPU_NO_ACCESS | PHYSICAL | VIRTUAL) == 0
+            && fits(b[1], 4, p.size)
+            && (p.address + b[1]) % 4 == 0
+        if sound {
+            guest.store<Event>(c.x[0], Event { pool: (EVENT << 48) | b[0], word: p.address + b[1] })
+        }
+    }
+    c.x[0] = if sound { 1 } else { 0 }
+}
+
+/// The pool of the event at `address`.
+fn event_pool(address: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    event_word(address)?
+    guest.load<u64>(address) & 0xffff_ffff_ffff
+}
+
+fn event_offset(address: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    let at = event_word(address)?
+    at - pool_at(event_pool(address)?)?.address
+}
+
+fn event_value(address: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    guest.load_shared<u32>(event_word(address)?).to_u64()
+}
+
+fn event_signal(f: Front, x: [u64; 3]) needs { std.Unsafe, os_asm.OsAsmRaw } fails { Stop } {
+    let at = event_word(x[0])?
+    if count(x[1], 1)? == 0 {
+        guest.store_shared<u32>(at, word(x[2]))
+    } else {
+        os_asm.atomic_add32(at, word(x[2]))
+    }
+    // Work on the card may have been held back for this.
+    f.send(.Flush)?
+}

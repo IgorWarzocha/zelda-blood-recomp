@@ -1,0 +1,227 @@
+namespace nvn_api
+
+// Queues, the syncs that order them, and the programs they run.
+
+const QUEUE: u32 = 0x5545_5551
+const QUEUES: u32 = (LINES.to_u32() - FIRST_QUEUE) / 2
+
+@repr(C) @derive(Copy)
+priv struct Queue {
+    kind: u32
+    number: u32
+    device: u64
+    _gap: [u64; 3]
+}
+
+@repr(C) @derive(Copy)
+priv struct Sync {
+    kind: u32
+    id: u32
+    /// When it was last fenced.
+    until: Moment
+}
+
+/// The line for fences set between a queue's lists. Its render thread counts
+/// those inside lists on the next.
+pub fn queue_line(queue: u32) -> u32 {
+    FIRST_QUEUE + queue * 2
+}
+
+fn queue_defaults(at: u64) needs { std.Unsafe } {
+    guest.store<[u64; 7]>(at + 8, [0, 0x1_0000, 0x4_0000, 0x4000, 0x1000, 0, 0])
+}
+
+fn queue_memory(at: u64) -> u64 needs { std.Unsafe } {
+    let sizes = guest.load<[u64; 3]>(at + 16)
+    (sizes[0] + sizes[1] + sizes[2] + 4095) & ~4095
+}
+
+fn queue_at(address: u64) -> u32 needs { std.Unsafe } fails { Stop } {
+    if address != 0 {
+        let q = guest.load<Queue>(address)
+        if q.kind == QUEUE {
+            return q.number
+        }
+    }
+    fail .Fault { why: "not a queue", value: address }
+}
+
+fn make_queue(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let queue = f.queues.fetch_add(1, .Relaxed)
+    if queue >= QUEUES {
+        fail .Fault { why: "too many queues", value: queue.to_u64() }
+    }
+    guest.store<Queue>(c.x[0], Queue {
+        kind: QUEUE, number: queue, device: guest.load<u64>(c.x[1]), _gap: [0; 3]
+    })
+    f.send(.QueueMade { queue })?
+    c.x[0] = 1
+}
+
+fn submit(f: Front, x: [u64; 3]) needs { std.Unsafe } fails { Stop } {
+    let queue = queue_at(x[0])?
+    let many = count(x[1], 65536)?
+    if many == 0 {
+        return
+    }
+    let lists: Vec<u64> = Vec.with_capacity(many)
+    for i in 0..many {
+        let list = guest.load<u64>(x[2] + i * 8)
+        if list != EMPTY_LIST {
+            lists.push(list)
+        }
+    }
+    f.send(.Submit { queue, lists })?
+}
+
+/// Marks this point in the queue.
+fn mark(f: Front, queue: u32) -> Moment fails { Stop } {
+    let done = f.board.ask(queue_line(queue))
+    f.send(.Mark { queue, done })?
+    done
+}
+
+/// Waits until the card has done everything the queue holds.
+fn finish_queue(f: Front, address: u64, last: bool) -> After needs { std.Unsafe } fails { Stop } {
+    let until = mark(f, queue_at(address)?)?
+    if last {
+        guest.store<u32>(address, 0)
+    }
+    .Wait { until, limit: std.u64.MAX, next: .Carry }
+}
+
+fn make_sync(f: Front, at: u64) needs { std.Unsafe } {
+    guest.store<Sync>(at, Sync { kind: SYNC, id: word(f.name()), until: Moment.never() })
+}
+
+/// The last fence of the sync at `address`.
+pub fn fenced(address: u64) -> Moment needs { std.Unsafe } fails { Stop } {
+    number_of(address, SYNC)?
+    guest.load_shared<Moment>(address + 8)
+}
+
+/// Fences the sync at `address` at `until`.
+pub fn fence(address: u64, until: Moment) needs { std.Unsafe } fails { Stop } {
+    number_of(address, SYNC)?
+    guest.store_shared<Moment>(address + 8, until)
+}
+
+fn fence_queue(f: Front, x: [u64; 4]) needs { std.Unsafe } fails { Stop } {
+    count(x[2], 1)?
+    count(x[3], 1)?
+    let queue = queue_at(x[0])?
+    number_of(x[1], SYNC)?
+    fence(x[1], mark(f, queue)?)?
+}
+
+/// Holds the queue back until the sync is done, if it was ever fenced.
+fn hold_queue(f: Front, x: [u64; 2]) -> u64 needs { std.Unsafe } fails { Stop } {
+    let queue = queue_at(x[0])?
+    let until = fenced(x[1])?
+    if !until.is_set() {
+        return 0
+    }
+    f.send(.Hold { queue, until })?
+    1
+}
+
+const ALREADY: u64 = 0
+const IN_TIME: u64 = 1
+const TOO_LATE: u64 = 2
+const NEVER_FENCED: u64 = 3
+
+fn wait_sync(f: Front, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
+    let until = fenced(c.x[0])?
+    let limit = c.x[1]
+    c.x[0] = if !until.is_set() {
+        NEVER_FENCED
+    } else if f.board.is_done(until) {
+        ALREADY
+    } else if limit == 0 {
+        TOO_LATE
+    } else {
+        return .Wait { until, limit, next: .Report }
+    }
+    .Return
+}
+
+const SHADERS: u64 = 6
+const PROGRAM_BUILDER: u32 = 0x5042_4e32
+
+fn program_defaults(at: u64) needs { std.Unsafe } {
+    let device: u64 = if guest.load<u32>(at) == PROGRAM_BUILDER { guest.load<u64>(at + 8) } else { 0 }
+    guest.store<[u64; 14]>(at, [PROGRAM_BUILDER.to_u64(), device, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+}
+
+fn builder_shaders(at: u64, raw: u64, from: u64) needs { std.Unsafe } fails { Stop } {
+    let many = count(raw, SHADERS)?
+    guest.copy(from, at + 16, many * 16)
+    guest.store<u32>(at + 4, word(many))
+}
+
+fn build_program(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let from = c.x[1]
+    let many = guest.load<u32>(from + 4).to_u64()
+    if guest.load<u32>(from) != PROGRAM_BUILDER || many > SHADERS {
+        fail .Fault { why: "not a program builder", value: from }
+    }
+    install(f, c.x[0], many, from + 16, 16)?
+    c.x[0] = 1
+}
+
+fn empty_program(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    install(f, c.x[0], 0, 0, 16)?
+    c.x[0] = 1
+}
+
+fn drop_program(at: u64) needs { std.Unsafe } {
+    guest.store<[u64; 15]>(at, [0; 15])
+}
+
+/// Gives the program its shaders, `apart` bytes from one to the next.
+fn set_shaders(f: Front, mut c: cpu.Cpu, apart: u64) needs { std.Unsafe } fails { Stop } {
+    let many = word(c.x[1]).to_u64()
+    if many > SHADERS || (many != 0 && c.x[2] == 0) {
+        c.x[0] = 0
+        return
+    }
+    number_of(c.x[0], PROGRAM)?
+    install(f, c.x[0], many, c.x[2], apart)?
+    c.x[0] = 1
+}
+
+/// New shaders make a new program, since lists already recorded keep the old one.
+priv fn install(f: Front, at: u64, many: u64, from: u64, apart: u64) needs { std.Unsafe } fails { Stop } {
+    let shaders: Vec<ShaderSource> = Vec.with_capacity(many)
+    for i in 0..many {
+        let entry = from + i * apart
+        if apart > 16 && guest.load<u64>(entry + 16) != 0 {
+            fail .Fault { why: "unknown shader option", value: guest.load<u64>(entry + 16) }
+        }
+        let place = guest.load<[u64; 2]>(entry)
+        shaders.push(shader_source(place[0], place[1])?)
+    }
+    let program = word(f.name())
+    drop_program(at)
+    guest.store<Numbered>(at, Numbered { kind: PROGRAM, id: program })
+    f.send(.Program { program, shaders })?
+}
+
+priv fn shader_source(code: u64, control: u64) -> ShaderSource needs { std.Unsafe } fails { Stop } {
+    if code == 0 || code >= CARD_BASE || control == 0 {
+        fail .Fault { why: "shader out of reach", value: code }
+    }
+    let said = guest.load<u32>(control + 0x30).to_u64()
+    let length = if said == 0 { 0xd8 } else { said }
+    if length < 0xb7 || length > 0x1_0000 {
+        fail .Fault { why: "shader control size", value: length }
+    }
+    let size = std.num.max(guest.load<u32>(control + 0x38), guest.load<u32>(control + 0x44)).to_u64()
+    if size == 0 || size > 0x40_0000 {
+        fail .Fault { why: "shader code size", value: size }
+    }
+    let source = ShaderSource { control: Vec.filled(length, 0u8), code: Vec.filled(size, 0u8) }
+    guest.read(control, mut source.control)
+    guest.read(code, mut source.code)
+    source
+}

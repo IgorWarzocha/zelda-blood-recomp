@@ -1,0 +1,120 @@
+namespace nvn_api
+
+// Tables of textures and samplers, the handles shaders find them by, and samplers.
+
+const SAMPLER: u32 = 0x0050_4d53
+/// A handle is a texture's slot, then a sampler's from this bit.
+const SAMPLER_SHIFT: u64 = 20
+const TEXTURE_SLOTS: u64 = 1 << 20
+const SAMPLER_SLOTS: u64 = 1 << 12
+const SLOT_BYTES: u64 = 32
+
+fn sampler_defaults(at: u64) needs { std.Unsafe } {
+    guest.store<[u8; 8]>(at + 8, [4, 1, 1, 1, 1, 0, 2, 0])
+    guest.store<[f32; 10]>(at + 16, [-1000.0, 1000.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+}
+
+fn make_sampler(to: u64, builder: u64) needs { std.Unsafe } {
+    let words = guest.load<[u32; 11]>(builder + 8)
+    guest.store<u32>(to, SAMPLER)
+    guest.store<[u32; 11]>(to + 4, words)
+}
+
+fn make_table(f: Front, mut c: cpu.Cpu, samplers: bool) needs { std.Unsafe } fails { Stop } {
+    let slots = word(c.x[3])
+    let most = if samplers { SAMPLER_SLOTS } else { TEXTURE_SLOTS }
+    let offset = c.x[2]
+    let sound = slots != 0 && slots.to_u64() <= most && offset % SLOT_BYTES == 0
+    if sound {
+        let address = pool_range(c.x[1], offset, slots.to_u64() * SLOT_BYTES)?
+        sound = address % SLOT_BYTES == 0
+        if sound {
+            guest.store<Table>(c.x[0], Table { pool: c.x[1], offset, slots: slots.to_u64() })
+            f.send(.TableMade { address, slots, samplers })?
+        }
+    }
+    c.x[0] = if sound { 1 } else { 0 }
+}
+
+/// Where the table at `at` is for the card, and `raw` as one of its slots.
+priv fn table_slot(at: u64, raw: u64) -> (u64, u32) needs { std.Unsafe } fails { Stop } {
+    let t = guest.load<Table>(at)
+    if word(raw).to_u64() >= t.slots {
+        fail .Fault { why: "slot outside its table", value: raw }
+    }
+    (pool_at(t.pool)?.address + t.offset, word(raw))
+}
+
+fn put_texture(f: Front, c: cpu.Cpu, stored: bool) needs { std.Unsafe } fails { Stop } {
+    let (address, slot) = table_slot(c.x[0], c.x[1])?
+    let texture = needed(c.x[2], c.x[3])?
+    f.send(.TextureSlot { address, slot, texture, stored })?
+    if !stored {
+        f.note_managed(c, texture.texture, address, slot)
+    }
+}
+
+fn put_sampler(f: Front, x: [u64; 3], from_builder: bool) needs { std.Unsafe } fails { Stop } {
+    let (address, slot) = table_slot(x[0], x[1])?
+    if !from_builder && guest.load<u32>(x[2]) != SAMPLER {
+        fail .Fault { why: "not a sampler", value: x[2] }
+    }
+    let words = guest.load<[u32; 11]>(x[2] + if from_builder { 8 } else { 4 })
+    f.send(.SamplerSlot { address, slot, words })?
+}
+
+/// The handle for texture slot `texture` with sampler slot `sampler`.
+fn handle_of(texture: u64, sampler: u64) -> u64 fails { Stop } {
+    count(texture, TEXTURE_SLOTS - 1)? | (count(sampler, SAMPLER_SLOTS - 1)? << SAMPLER_SHIFT.to_u32())
+}
+
+/// Half a handle, sign and all: -1 means none.
+fn signed_word(raw: u64) -> u64 {
+    let low = raw & 0xffff_ffff
+    if low >> 31 == 0 { low } else { low | 0xffff_ffff_0000_0000 }
+}
+
+/// A slot the game's texture manager filled, by the address of its entry.
+priv struct Managed {
+    texture: u64
+    address: u64
+    slot: u32
+}
+
+// The game keeps its own list of texture slots and reuses one only once the
+// card is done with it. That is the moment a slot really ends, and nothing in
+// the graphics API says so, so these recognise the calls by where they return to.
+const FILL_X23: u64 = 0x70_0004_4b7c
+const FILL_X27: u64 = 0x70_0004_38c0
+const FILL_X27_AGAIN: u64 = 0x70_0004_501c
+const FILL_X19: u64 = 0x70_0004_6780
+const DROP: u64 = 0x70_0053_74d4
+/// Only the drain at the end of a frame has waited for the card.
+const DROP_CALLER: u64 = 0x70_0053_738c
+
+priv fn Front.note_managed(f: Front, c: cpu.Cpu, texture: u64, address: u64, slot: u32) {
+    if !f.options.knows_manager {
+        return
+    }
+    let entry = match c.x[30] {
+        FILL_X23 => c.x[23]
+        FILL_X27 | FILL_X27_AGAIN => c.x[27]
+        FILL_X19 => c.x[19]
+        _ => return
+    }
+    f.managed.with { mut all => all.insert(entry, Managed { texture, address, slot }) }
+}
+
+fn Front.release_managed(f: Front, c: cpu.Cpu, texture: u64) needs { std.Unsafe } fails { Stop } {
+    if !f.options.knows_manager || c.x[30] != DROP || guest.load<u64>(c.x[29] + 8) != DROP_CALLER {
+        return
+    }
+    let entry = c.x[26]
+    let found: Option<Managed> = f.managed.with { mut all =>
+        let ours = match all.get_view(entry) { .Some(m) => m.texture == texture, .None => false }
+        if ours { all.remove(entry) } else { Option.None }
+    }
+    if found is .Some(m) {
+        f.send(.SlotFree { address: m.address, slot: m.slot })?
+    }
+}

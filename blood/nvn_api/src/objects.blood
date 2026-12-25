@@ -117,16 +117,15 @@ fn event_word(address: u64) -> u64 needs { std.Unsafe } fails { Stop } {
 
 /// The texture at `address` through the view at `view`, or none for neither.
 fn bound(address: u64, view: u64) -> Bound needs { std.Unsafe } fails { Stop } {
-    let whole = [0u8; 16]
     if address == 0 {
-        return Bound { texture: 0, view: whole }
+        return Bound { texture: 0, view: NO_VIEW }
     }
     if guest.load<u32>(address) != TEXTURE {
         fail .Fault { why: "not a texture", value: address }
     }
     Bound {
         texture: guest.load<u64>(address + 120)
-        view: if view == 0 { whole } else { guest.load<[u8; 16]>(view) }
+        view: view_at(view)
     }
 }
 

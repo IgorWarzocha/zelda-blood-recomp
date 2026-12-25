@@ -1,0 +1,379 @@
+namespace nvn_api
+
+// Textures: how the game describes them, where they lie, and views of them.
+
+@repr(C) @derive(Copy)
+priv struct TextureBuilder {
+    device: u64
+    shape: Shape
+    pool: u64
+    offset: u64
+    /// Whether a packaged layout was given, its 8 bytes, then the depth-stencil mode.
+    packaged: [u8; 12]
+    _gap: u32
+    /// Texels to start with, in the packaged layout.
+    data: u64
+}
+
+const PLAIN_SWIZZLE: u32 = (2 << 8) | (3 << 11) | (4 << 14) | (5 << 17)
+const SWIZZLE_BITS: u32 = 0x000f_ff00
+const TEXEL_BUFFER: u32 = 10
+const VOLUME: u32 = 2
+
+priv fn Shape.desc(s: Shape) -> guest_layout.TexDesc {
+    guest_layout.TexDesc {
+        target: s.target, format: s.format, flags: s.flags, samples: s.samples
+        width: s.width, height: s.height, depth: s.depth, levels: s.levels
+        stride: s.stride, packaged: (s.extra & 0xff).to_u8()
+    }
+}
+
+priv fn Shape.swizzle(s: Shape) -> [u8; 4] {
+    let out = [0u8; 4]
+    for i in 0..4u32 {
+        out[i.to_u64()] = ((s.extra >> (8 + i * 3)) & 7).to_u8()
+    }
+    out
+}
+
+priv fn laid(d: guest_layout.TexDesc) -> guest_layout.Layout fails { Stop } {
+    try { guest_layout.layout(d)? } catch {
+        _ => fail Stop.Fault { why: "texture shape not supported", value: d.format.to_u64() }
+    }
+}
+
+/// The four channel choices in `from`.
+priv fn choices(from: [u64]) -> [u8; 4] fails { Stop } {
+    let out = [0u8; 4]
+    for i in 0..4u64 {
+        out[i] = count(from[i], 5)?.to_u8()
+    }
+    out
+}
+
+priv fn give_choices(to: [u64], values: [u8; 4]) needs { std.Unsafe } {
+    for i in 0..4u64 {
+        guest.store<u32>(to[i], values[i].to_u32())
+    }
+}
+
+fn texture_defaults(at: u64) needs { std.Unsafe } {
+    guest.store<TextureBuilder>(at, TextureBuilder {
+        device: guest.load<u64>(at)
+        shape: Shape {
+            target: 1, format: 0, flags: 0, samples: 0, width: 1, height: 1, depth: 1, levels: 1
+            stride: 0, extra: PLAIN_SWIZZLE
+        }
+        pool: 0, offset: 0, packaged: [0; 12], _gap: 0, data: 0
+    })
+}
+
+fn texture_swizzle(at: u64, from: [u64]) needs { std.Unsafe } fails { Stop } {
+    let old = guest.load<u32>(at + 44) & ~SWIZZLE_BITS
+    let set = choices(from)?
+    for i in 0..4u32 {
+        old |= set[i.to_u64()].to_u32() << (8 + i * 3)
+    }
+    guest.store<u32>(at + 44, old)
+}
+
+fn texture_size(at: u64, width: u64, height: u64, depth: u64) needs { std.Unsafe } {
+    guest.store<[u32; 3]>(at + 24, [word(width), word(height), word(depth)])
+}
+
+fn set_packaged(at: u64, from: u64) needs { std.Unsafe } fails { Stop } {
+    let given = [0u8; 8]
+    if from != 0 {
+        given = guest.load<[u8; 8]>(from)
+        if given[0] == 0xff {
+            fail .Fault { why: "packaged texture layout not supported", value: from }
+        }
+    }
+    guest.store<u8>(at + 64, if from == 0 { 0 } else { 1 })
+    guest.store<[u8; 8]>(at + 65, given)
+    guest.store<u8>(at + 44, if from == 0 { 0 } else { given[0] + 1 })
+}
+
+fn packaged(at: u64, into: u64) -> u64 needs { std.Unsafe } {
+    if into != 0 {
+        guest.store<[u8; 8]>(into, guest.load<[u8; 8]>(at + 65))
+    }
+    guest.load<u8>(at + 64).to_u64()
+}
+
+/// What the shape at `at` takes up. A builder and a texture both keep one.
+fn storage_size(at: u64) -> guest_layout.Layout needs { std.Unsafe } fails { Stop } {
+    laid(guest.load<Shape>(at).desc())?
+}
+
+fn storage_class(at: u64) -> u64 needs { std.Unsafe } {
+    if guest.load<u32>(at) == TEXEL_BUFFER { 0 } else { 1 }
+}
+
+fn get_swizzle(at: u64, to: [u64]) needs { std.Unsafe } {
+    give_choices(to, guest.load<Shape>(at).swizzle())
+}
+
+/// How far into the texture shaped as at `at` the view at `view` begins.
+fn view_offset(at: u64, view: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    let d = guest.load<Shape>(at).desc()
+    let l = laid(d)?
+    let v = view_at(view)
+    let level = v[1].to_u32()
+    let layer = v[4].to_u32() | (v[5].to_u32() << 8)
+    if level + v[2].to_u32() > d.level_count() || layer + v[6].to_u32() + (v[7].to_u32() << 8) > l.layers {
+        fail .Fault { why: "view outside its texture", value: view }
+    }
+    if d.target == TEXEL_BUFFER || (level == 0 && layer == 0) {
+        return 0
+    }
+    geometry(d, l, level, layer)?.base
+}
+
+priv fn geometry(d: guest_layout.TexDesc, l: guest_layout.Layout, level: u32, layer: u32) -> guest_layout.LevelGeometry fails { Stop } {
+    try { l.level_geometry(d, level, layer)? } catch {
+        _ => fail Stop.Fault { why: "no such part of the texture", value: pair(level, layer) }
+    }
+}
+
+fn make_texture(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let to = c.x[0]
+    let b = guest.load<TextureBuilder>(c.x[1])
+    let d = b.shape.desc()
+    let l = laid(d)?
+    let address = pool_range(b.pool, b.offset, l.size)?
+    if b.offset % l.alignment != 0 {
+        fail .Fault { why: "texture is not aligned", value: b.offset }
+    }
+    let id = f.name()
+    guest.store<Texture>(to, Texture {
+        kind: TEXTURE, shape: b.shape, packaged: b.packaged
+        size: l.size, layer_size: l.layer_size, alignment: word(l.alignment), layers: l.layers, _gap: 0
+        tile_h: l.tile_h, tile_d: l.tile_d, address, pool: b.pool, offset: b.offset, id
+    })
+    if b.data != 0 {
+        // The pool may hide its memory from the game and still be made of it.
+        if pool_at(b.pool)?.address < CARD_BASE {
+            guest.copy(b.data, address, l.size)
+            f.send(.Wrote { address, bytes: l.size })?
+        } else {
+            let bytes = Vec.filled(l.size, 0u8)
+            guest.read(b.data, mut bytes)
+            f.send(.Upload { address, bytes })?
+        }
+    }
+    f.send(.TextureMade { texture: id, desc: d, address, swizzle: b.shape.swizzle(), stencil: b.packaged[9] == 1 })?
+    c.x[0] = 1
+}
+
+fn drop_texture(f: Front, c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let at = c.x[0]
+    if guest.load<u32>(at) != TEXTURE {
+        return
+    }
+    let id = guest.load<u64>(at + 120)
+    guest.store<u32>(at, 0)
+    f.release_managed(c, id)?
+    f.send(.TextureGone { texture: id })?
+}
+
+/// Whether both are the same texels seen the same way.
+fn same_texture(a: u64, b: u64) -> bool needs { std.Unsafe } fails { Stop } {
+    needed(a, 0)?
+    needed(b, 0)?
+    let one = guest.load<Texture>(a)
+    let other = guest.load<Texture>(b)
+    one.address == other.address
+        && pool_at(one.pool)?.id == pool_at(other.pool)?.id
+        && one.shape == other.shape
+}
+
+const NO_VIEW: [u8; 16] = [0; 16]
+
+/// The view at `address` with everything it leaves unset at zero. The game
+/// makes views on its stack, where the rest is whatever was there before.
+fn view_at(address: u64) -> [u8; 16] needs { std.Unsafe } {
+    if address == 0 {
+        return NO_VIEW
+    }
+    let v = guest.load<[u8; 16]>(address)
+    let set = v[0]
+    if set & 32 == 0 {
+        v[0] = set & 0x1f
+    }
+    if set & 1 == 0 {
+        v[1] = 0
+        v[2] = 0
+    }
+    if set & 8 == 0 {
+        v[3] = 0
+    }
+    if set & 2 == 0 {
+        for i in 4..8u64 { v[i] = 0 }
+    }
+    if set & 4 == 0 {
+        v[8] = 0
+        v[9] = 0
+    }
+    if set & 16 == 0 {
+        for i in 10..14u64 { v[i] = 0 }
+    }
+    v[14] = 0
+    v[15] = 0
+    v
+}
+
+/// The parts of a texture a view can choose, by the bit that says it does.
+@derive(Copy, Eq, Show)
+pub enum ViewPart { Levels, Layers, Format, Target, Swizzle, Stencil }
+
+priv fn ViewPart.bit(p: ViewPart) -> u8 {
+    match p { .Levels => 1, .Layers => 2, .Format => 4, .Target => 8, .Swizzle => 16, .Stencil => 32 }
+}
+
+priv fn half(mut v: [u8; 16], at: u64, raw: u64) fails { Stop } {
+    let n = count(raw, 0xffff)?
+    v[at] = (n & 0xff).to_u8()
+    v[at + 1] = (n >> 8).to_u8()
+}
+
+fn set_view(part: ViewPart, x: [u64; 5]) needs { std.Unsafe } fails { Stop } {
+    let v = view_at(x[0])
+    v[0] |= part.bit()
+    match part {
+        .Levels => {
+            v[1] = count(x[1], 255)?.to_u8()
+            v[2] = count(x[2], 255)?.to_u8()
+        }
+        .Layers => {
+            half(mut v, 4, x[1])?
+            half(mut v, 6, x[2])?
+        }
+        .Format => half(mut v, 8, x[1])?
+        .Target => v[3] = count(x[1], 10)?.to_u8()
+        .Swizzle => {
+            let set = choices(x[1..5])?
+            for i in 0..4u64 { v[10 + i] = set[i] }
+        }
+        .Stencil => v[0] = (v[0] & 0x3f) | (count(x[1], 1)? << 6).to_u8()
+    }
+    guest.store<[u8; 16]>(x[0], v)
+}
+
+/// Writes what the view chooses where the arguments point, if it does.
+fn get_view(part: ViewPart, x: [u64; 5]) -> u64 needs { std.Unsafe } {
+    let v = view_at(x[0])
+    if v[0] & part.bit() == 0 {
+        return 0
+    }
+    match part {
+        .Levels => {
+            guest.store<u32>(x[1], v[1].to_u32())
+            guest.store<u32>(x[2], v[2].to_u32())
+        }
+        .Layers => {
+            guest.store<u32>(x[1], v[4].to_u32() | (v[5].to_u32() << 8))
+            guest.store<u32>(x[2], v[6].to_u32() | (v[7].to_u32() << 8))
+        }
+        .Format => guest.store<u32>(x[1], v[8].to_u32() | (v[9].to_u32() << 8))
+        .Target => guest.store<u32>(x[1], v[3].to_u32())
+        .Swizzle => give_choices(x[1..5], [v[10], v[11], v[12], v[13]])
+        .Stencil => guest.store<u32>(x[1], (v[0] >> 6).to_u32())
+    }
+    1
+}
+
+/// Texels as rows of bytes: how long a row is, how many to an image, how many
+/// images, and how far apart the game keeps them.
+priv struct Rows {
+    bytes: u64
+    rows: u64
+    images: u64
+    row: u64
+    image: u64
+}
+
+priv fn rows(texture: u64, view: [u8; 16], r: Region, row: u64, image: u64) -> Rows needs { std.Unsafe } fails { Stop } {
+    let d = guest.load<Shape>(texture + 4).desc()
+    let format = v_format(view, d.format)
+    if d.target == TEXEL_BUFFER || d.samples > 1 || format != d.format {
+        fail .Fault { why: "texels of this kind of texture can't be moved", value: texture }
+    }
+    if r.x < 0 || r.y < 0 || r.z < 0 || r.width <= 0 || r.height <= 0 || r.depth <= 0 {
+        fail .Fault { why: "invalid box of texels", value: texture }
+    }
+    let block = try { guest_layout.block_geometry(d.format)? } catch {
+        _ => fail Stop.Fault { why: "unknown texture format", value: d.format.to_u64() }
+    }
+    let across = r.width.to_u64()
+    let down = r.height.to_u64()
+    let bytes = (across + block.width.to_u64() - 1) / block.width.to_u64() * block.bytes.to_u64()
+    let many = (down + block.height.to_u64() - 1) / block.height.to_u64()
+    let apart = if row == 0 { bytes } else { row }
+    let further = if image == 0 { apart * many } else { image }
+    if apart < bytes || further < apart * many {
+        fail .Fault { why: "texel strides are too small", value: row }
+    }
+    Rows { bytes, rows: many, images: r.depth.to_u64(), row: apart, image: further }
+}
+
+priv fn v_format(view: [u8; 16], whole: u32) -> u32 {
+    if view[0] & 4 == 0 { whole } else { view[8].to_u32() | (view[9].to_u32() << 8) }
+}
+
+/// The game hands over texels from its own memory.
+fn write_texels(f: Front, x: [u64; 6], strided: bool) needs { std.Unsafe } fails { Stop } {
+    let to = needed(x[0], x[1])?
+    let texels = guest.load<Region>(x[2])
+    let r = rows(x[0], to.view, texels, if strided { x[4] } else { 0 }, if strided { x[5] } else { 0 })?
+    let bytes = Vec.filled(r.bytes * r.rows * r.images, 0u8)
+    let at: u64 = 0
+    for i in 0..r.images {
+        for j in 0..r.rows {
+            guest.read(x[3] + i * r.image + j * r.row, mut bytes[at..at + r.bytes])
+            at += r.bytes
+        }
+    }
+    f.send(.TexelsIn { to, texels, bytes })?
+}
+
+/// The game wants texels in its own memory.
+fn read_texels(f: Front, x: [u64; 6], strided: bool) -> After needs { std.Unsafe } fails { Stop } {
+    let from = needed(x[0], x[1])?
+    let texels = guest.load<Region>(x[2])
+    let r = rows(x[0], from.view, texels, if strided { x[4] } else { 0 }, if strided { x[5] } else { 0 })?
+    let address = x[3]
+    let until = f.request { done =>
+        Work.TexelsOut { from, texels, address, row: r.row, image: r.image, done }
+    }?
+    .Wait { until, limit: std.u64.MAX, next: .Carry }
+}
+
+/// The game has written, or wants to read, texels where they lie. That covers
+/// the whole of every layer it names.
+fn settle_texels(f: Front, x: [u64; 3], toward: Toward) -> After needs { std.Unsafe } fails { Stop } {
+    let which = needed(x[0], x[1])?
+    let texels = guest.load<Region>(x[2])
+    rows(x[0], which.view, texels, 0, 0)?
+    let t = guest.load<Texture>(x[0])
+    let d = t.shape.desc()
+    let l = laid(d)?
+    let level = which.view[1].to_u32()
+    let first = which.view[4].to_u32() | (which.view[5].to_u32() << 8)
+    let layers: u32 = 1
+    if d.target != VOLUME {
+        first += texels.z.to_u32()
+        layers = texels.depth.to_u32()
+    }
+    let start = geometry(d, l, level, first)?.base
+    let end = if level + 1 < d.level_count() {
+        geometry(d, l, level + 1, first)?.base
+    } else {
+        first.to_u64() * l.layer_size + l.layer_size
+    }
+    if first + layers > l.layers {
+        fail .Fault { why: "box of texels outside its texture", value: x[0] }
+    }
+    let bytes = (layers.to_u64() - 1) * l.layer_size + end - start
+    settle_range(f, t.address + start, bytes, toward)?
+}

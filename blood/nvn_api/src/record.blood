@@ -335,9 +335,9 @@ priv fn record(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fa
             if word(x[2]) > 1 || word(x[3]) > 1 {
                 fail .Fault { why: "unknown fence condition", value: x[2] }
             }
-            put(to, .Fence, 0, number_of(x[1], SYNC)?)?
+            put_word(to, .Fence, 0, number_of(x[1], SYNC)?, x[1])?
         }
-        .WaitSync => put(to, .WaitFence, 0, number_of(x[1], SYNC)?)?
+        .WaitSync => put_word(to, .WaitFence, 0, number_of(x[1], SYNC)?, x[1])?
         .WaitEvent => {
             let at = event_word(x[1])?
             put_word(to, .WaitEvent, count(x[2], 1)?, word(x[3]), at)?

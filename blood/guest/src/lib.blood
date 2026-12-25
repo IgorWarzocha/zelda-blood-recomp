@@ -2,7 +2,7 @@ namespace guest
 
 // The game's memory. Its addresses are this process's addresses, so a plain
 // value is one load or store. Nothing here synchronises: words two threads
-// share go through `atomic`.
+// share go through the calls that say so.
 
 /// The value at `address`, laid out as C would.
 @inline
@@ -14,6 +14,22 @@ pub fn load<T: std.Copy>(address: u64) -> T needs { std.Unsafe } {
 @inline
 pub fn store<T: std.Copy>(address: u64, move value: T) needs { std.Unsafe } {
     std.ffi.MutPtr.from_raw<T>(address).write(move value)
+}
+
+/// Like `load`, for a value of up to 8 aligned bytes another thread may be
+/// writing. Whatever that thread wrote before it can be read after this.
+@inline
+pub fn load_shared<T: std.Copy>(address: u64) -> T needs { std.Unsafe } {
+    let value = load<T>(address)
+    std.sync.fence(.Acquire)
+    value
+}
+
+/// Like `store`, for a value another thread reads with `load_shared`.
+@inline
+pub fn store_shared<T: std.Copy>(address: u64, move value: T) needs { std.Unsafe } {
+    std.sync.fence(.Release)
+    store<T>(address, move value)
 }
 
 /// Fills `into` from `address`.

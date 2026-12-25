@@ -1,0 +1,228 @@
+namespace nvn_api
+
+// The window: a few textures the game draws to and shows in turn.
+
+const WINDOW: u32 = 0x444e_4957
+const PICTURES: u64 = 4
+
+priv struct Picture {
+    texture: Bound
+    taken: bool
+    /// When the card is done showing it.
+    free: Moment
+}
+
+struct Window {
+    address: u64
+    native: u64
+    interval: u32
+    /// How many of its pictures take turns.
+    active: u64
+    next: u64
+    crop: Option<[u32; 4]>
+    extent: [u32; 2]
+    pictures: Vec<Picture>
+}
+
+fn window_defaults(at: u64) needs { std.Unsafe } {
+    guest.store<[u64; 7]>(at + 8, [0, 1 << 32, 0, 0, 0, 0, 0])
+}
+
+fn interval(raw: u64) -> u32 fails { Stop } {
+    word(count(raw, 5)?)
+}
+
+priv fn active(raw: u64, most: u64) -> u64 fails { Stop } {
+    let n = word(raw).to_u64()
+    if n < 2 || n > most {
+        fail .Fault { why: "window texture count", value: n }
+    }
+    n
+}
+
+fn builder_active(raw: u64) -> u32 fails { Stop } {
+    word(active(raw, PICTURES)?)
+}
+
+fn builder_textures(at: u64, raw: u64, from: u64) needs { std.Unsafe } fails { Stop } {
+    let many = count(raw, PICTURES)?
+    guest.copy(from, at + 32, many * 8)
+    guest.store<u32>(at + 16, word(many))
+}
+
+fn builder_texture(at: u64, raw: u64) -> u64 needs { std.Unsafe } {
+    let i = word(raw)
+    if i < guest.load<u32>(at + 16) && i < 4 { guest.load<u64>(at + 32 + i.to_u64() * 8) } else { 0 }
+}
+
+/// How many take turns, which is all of them unless the game said otherwise.
+fn builder_turns(at: u64) -> u32 needs { std.Unsafe } {
+    let said = guest.load<u32>(at + 24)
+    if said == 0 { guest.load<u32>(at + 16) } else { said }
+}
+
+priv fn find(all: Vec<Window>, address: u64) -> u64 fails { Stop } {
+    for i in 0..all.len() {
+        if all[i].address == address {
+            return i
+        }
+    }
+    fail .Fault { why: "not a window", value: address }
+}
+
+fn make_window(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    let to = c.x[0]
+    let from = c.x[1]
+    let many = active(guest.load<u32>(from + 16).to_u64(), PICTURES)?
+    let pictures: Vec<Picture> = Vec.with_capacity(many)
+    for i in 0..many {
+        let texture = needed(guest.load<u64>(from + 32 + i * 8), 0)?
+        pictures.push(Picture { texture, taken: false, free: Moment.never() })
+    }
+    let shape = guest.load<Shape>(guest.load<u64>(from + 32) + 4)
+    let w = Window {
+        address: to
+        native: guest.load<u64>(from + 8)
+        interval: interval(guest.load<u32>(from + 20).to_u64())?
+        active: active(builder_turns(from).to_u64(), many)?
+        next: 0, crop: .None, extent: [shape.width, shape.height], pictures
+    }
+    guest.store<u32>(to, WINDOW)
+    f.windows.with { mut all =>
+        // A window the game threw away without saying so.
+        all.retain { old => old.address != to }
+        all.push(move w)
+    }
+    c.x[0] = 1
+}
+
+fn drop_window(f: Front, at: u64) needs { std.Unsafe } fails { Stop } {
+    f.windows.with { mut all =>
+        find(all, at)?
+        all.retain { w => w.address != at }
+    }
+    guest.store<u32>(at, 0)
+}
+
+@derive(Copy, Eq, Show)
+pub enum WindowField { Native, Interval, Pictures, Active }
+
+fn window_get(f: Front, at: u64, which: WindowField) -> u64 fails { Stop } {
+    f.windows.with { mut all =>
+        let i = find(all, at)?
+        match which {
+            .Native => all[i].native
+            .Interval => all[i].interval.to_u64()
+            .Pictures => all[i].pictures.len()
+            .Active => all[i].active
+        }
+    }
+}
+
+fn window_interval(f: Front, at: u64, raw: u64) fails { Stop } {
+    let n = interval(raw)?
+    f.windows.with { mut all =>
+        let i = find(all, at)?
+        all[i].interval = n
+    }
+}
+
+fn window_active(f: Front, at: u64, raw: u64) fails { Stop } {
+    f.windows.with { mut all =>
+        let i = find(all, at)?
+        let n = active(raw, all[i].pictures.len())?
+        all[i].active = n
+        all[i].next = all[i].next % n
+    }
+}
+
+fn window_crop(f: Front, x: [u64; 5]) fails { Stop } {
+    let crop: [u32; 4] = [word(x[1]), word(x[2]), word(x[3]), word(x[4])]
+    let whole = crop == [0, 0, 0, 0]
+    if !whole {
+        if (crop[0] | crop[1] | crop[2] | crop[3]) >> 31 != 0 || crop[2] == 0 || crop[3] == 0 {
+            fail .Fault { why: "invalid window crop", value: x[3] }
+        }
+    }
+    f.windows.with { mut all =>
+        let i = find(all, x[0])?
+        all[i].crop = if whole { .None } else { .Some(crop) }
+    }
+}
+
+fn window_get_crop(f: Front, at: u64, to: u64) needs { std.Unsafe } fails { Stop } {
+    let crop = f.windows.with { mut all =>
+        let i = find(all, at)?
+        all[i].crop ?? [0, 0, all[i].extent[0], all[i].extent[1]]
+    }
+    guest.store<[u32; 4]>(to, crop)
+}
+
+/// Lends the game the next picture, and tells it, through a sync or by
+/// waiting, when the card is done showing it.
+fn acquire(f: Front, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
+    let at = c.x[0]
+    let taken: Option<(u64, Moment)> = f.windows.with { mut all =>
+        let w = find(all, at)?
+        let found: Option<(u64, Moment)> = .None
+        for turn in 0..all[w].active {
+            let i = (all[w].next + turn) % all[w].active
+            if !all[w].pictures[i].taken {
+                all[w].pictures[i].taken = true
+                all[w].next = (i + 1) % all[w].active
+                found = .Some((i, all[w].pictures[i].free))
+                break
+            }
+        }
+        found
+    }
+    let .Some((i, free)) = taken else {
+        c.x[0] = 1
+        return .Return
+    }
+    let sync = c.x[1]
+    guest.store<u32>(c.x[2], word(i))
+    c.x[0] = 0
+    if sync != 0 {
+        fence(sync, if free.is_set() { free } else { Moment.already() })?
+        return .Return
+    }
+    if !free.is_set() || f.board.is_done(free) {
+        return .Return
+    }
+    .Wait { until: free, limit: std.u64.MAX, next: .Carry }
+}
+
+/// How many pictures may be on their way to the screen when the game waits for
+/// the display, and when it doesn't.
+const PACED: u64 = 1
+const UNPACED: u64 = 4
+
+fn present(f: Front, x: [u64; 3]) -> After needs { std.Unsafe } fails { Stop } {
+    let queue = queue_at(x[0])?
+    let which = word(x[2]).to_u64()
+    f.windows.with { mut all =>
+        let w = find(all, x[1])?
+        if which >= all[w].pictures.len() || !all[w].pictures[which].taken {
+            fail Stop.Fault { why: "showing a picture the game doesn't have", value: x[2] }
+        }
+        let every = all[w].interval
+        if every == 1 && f.options.uncapped {
+            every = 0
+        }
+        let most = if every == 0 { UNPACED } else { PACED }
+        let sent = f.board.latest(SHOWN).count()
+        let oldest = Moment.on(SHOWN, if sent >= most { sent + 1 - most } else { 0 })
+        if !f.board.is_done(oldest) {
+            After.Wait { until: oldest, limit: std.u64.MAX, next: .Again }
+        } else {
+            let done = f.board.ask(queue_line(queue))
+            let shown = f.board.ask(SHOWN)
+            let picture = all[w].pictures[which].texture
+            all[w].pictures[which].taken = false
+            all[w].pictures[which].free = done
+            f.send(.Show { queue, picture, crop: all[w].crop, interval: every, shown, done })?
+            After.Return
+        }
+    }
+}

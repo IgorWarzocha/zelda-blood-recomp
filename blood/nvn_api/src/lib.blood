@@ -20,6 +20,20 @@ pub enum After {
     Return
     /// Run the game's function at `address`, then make the call again if `retry`.
     Callback { address: u64, args: [u64; 4], retry: bool }
+    /// Wait for `until`, at most `limit` nanoseconds, and then do what `next` says.
+    Wait { until: Moment, limit: u64, next: Next }
+    /// Put the time in x0, in nanoseconds of the game's clock.
+    Clock
+}
+
+/// What comes after a wait.
+@derive(Copy, Eq)
+pub enum Next {
+    Carry
+    /// Put 1 in x0 if the moment came in time and 2 if it didn't.
+    Report
+    /// Make the call again.
+    Again
 }
 
 /// A 32-bit argument that must lie from 0 to `limit`. The rest of its register

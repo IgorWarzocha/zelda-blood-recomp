@@ -136,7 +136,7 @@ pub enum Op {
     ReportSamples
     /// a: 1 for the top of the pipe; word 1: address.
     ReportTime
-    /// b: sync.
+    /// b: the sync's number; word 1: its address.
     Fence
     WaitFence
     /// a: 1 to wait for at least, or to add; b: value; word 1: address.

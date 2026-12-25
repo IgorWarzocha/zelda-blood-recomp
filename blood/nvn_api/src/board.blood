@@ -1,0 +1,149 @@
+namespace nvn_api
+
+// How far the card has got. Everything that finishes in order is a line with a
+// count of what was asked for and what is done; a `Moment` is one point on
+// one line. Game threads wait for moments, and whoever learns that the card
+// has finished something reports it here.
+
+/// The lines there can be: two a queue, and the two below.
+const LINES: u64 = 64
+/// Pictures handed over for display, and shown.
+pub const SHOWN: u32 = 0
+/// Requests the game waits on for their own sake.
+pub const REPLIES: u32 = 1
+/// The first queue's lines: fences the game sets between lists, then those
+/// inside lists.
+const FIRST_QUEUE: u32 = 2
+
+/// A point on a line. Zero is a moment that was never set.
+@repr(transparent) @derive(Copy, Eq, Show)
+pub struct Moment {
+    bits: u64
+}
+
+pub fn Moment.never() -> Moment { Moment { bits: 0 } }
+/// A moment that is over whenever it's asked about.
+pub fn Moment.already() -> Moment { Moment.on(REPLIES, 0) }
+pub fn Moment.is_set(m: Moment) -> bool { m.bits != 0 }
+pub fn Moment.line(m: Moment) -> u32 { (m.bits >> 48).to_u32() }
+pub fn Moment.count(m: Moment) -> u64 { m.bits & 0xffff_ffff_ffff }
+
+/// The point `count` along `line`.
+pub fn Moment.on(line: u32, count: u64) -> Moment {
+    Moment { bits: (line.to_u64() << 48) | count }
+}
+
+priv linear struct Waiter {
+    ticket: u64
+    until: Moment
+    woken: std.sync.Shared<std.sync.WaitFlag>
+}
+
+priv fn Waiter.let_go(move w: Waiter, wake: bool) {
+    let Waiter { ticket: _, until: _, woken } = w
+    if wake {
+        woken.with { flag => flag.notify_all() }
+    }
+    std.sync.Shared.release(move woken)
+}
+
+priv struct Line {
+    asked: std.sync.Atomic<u64>
+    done: std.sync.Atomic<u64>
+}
+
+priv fn Line.ask(l: Line) -> u64 { l.asked.fetch_add(1, .AcqRel) + 1 }
+priv fn Line.latest(l: Line) -> u64 { l.asked.load(.Acquire) }
+priv fn Line.reached(l: Line) -> u64 { l.done.load(.Acquire) }
+priv fn Line.reach(l: Line, n: u64) { l.done.store(n, .SeqCst) }
+
+pub struct Board {
+    priv lines: Vec<Line>
+    priv waiters: std.sync.Mutex<Vec<Waiter>>
+    priv tickets: std.sync.Atomic<u64>
+}
+
+pub fn Board.new() -> Board {
+    let lines: Vec<Line> = Vec.with_capacity(LINES)
+    for _ in 0..LINES {
+        lines.push(Line { asked: std.sync.Atomic.new(0), done: std.sync.Atomic.new(0) })
+    }
+    Board { lines, waiters: std.sync.Mutex.new(Vec.new_linear<Waiter>()), tickets: std.sync.Atomic.new(0) }
+}
+
+/// The next point on `line`. Points must reach the render thread in order.
+pub fn Board.ask(b: Board, line: u32) -> Moment {
+    Moment.on(line, b.lines[line.to_u64()].ask())
+}
+
+/// The last point asked for on `line`, or never.
+pub fn Board.latest(b: Board, line: u32) -> Moment {
+    let count = b.lines[line.to_u64()].latest()
+    if count == 0 { Moment.never() } else { Moment.on(line, count) }
+}
+
+pub fn Board.is_done(b: Board, m: Moment) -> bool {
+    b.lines[m.line().to_u64()].reached() >= m.count()
+}
+
+/// Everything on the line up to `m` is done. One thread reports each line.
+pub fn Board.finish(b: Board, m: Moment) {
+    if b.is_done(m) {
+        return
+    }
+    b.lines[m.line().to_u64()].reach(m.count())
+    b.waiters.with { mut all =>
+        let i: u64 = 0
+        while i < all.len() {
+            if all[i].until.line() == m.line() && all[i].until.count() <= m.count() {
+                match try all.swap_remove(i) {
+                    .Ok(w) => w.let_go(true)
+                    .Err(_) => ()
+                }
+            } else {
+                i += 1
+            }
+        }
+    }
+}
+
+/// Waits for `m`, at most `limit` nanoseconds, and says whether it came.
+pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
+    if b.is_done(m) {
+        return true
+    }
+    if limit == 0 {
+        return false
+    }
+    let ticket = b.tickets.fetch_add(1, .Relaxed)
+    let woken = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let late = b.waiters.with { mut all =>
+        // `finish` stores before it takes this lock, so one of the two sees the other.
+        if b.is_done(m) { true } else {
+            all.push_linear(Waiter { ticket, until: m, woken: woken.share() })
+            false
+        }
+    }
+    if !late {
+        woken.with { flag => flag.wait_timeout(limit) }
+        b.waiters.with { mut all =>
+            for i in 0..all.len() {
+                if all[i].ticket == ticket {
+                    match try all.swap_remove(i) {
+                        .Ok(w) => w.let_go(false)
+                        .Err(_) => ()
+                    }
+                    break
+                }
+            }
+        }
+    }
+    std.sync.Shared.release(move woken)
+    b.is_done(m)
+}
+
+/// Nothing may be waiting any more.
+pub fn Board.close(move b: Board) {
+    let Board { lines: _, waiters, tickets: _ } = b
+    waiters.into_inner().drain_with { move w => w.let_go(true) }
+}

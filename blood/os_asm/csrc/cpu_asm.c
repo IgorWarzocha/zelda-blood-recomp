@@ -197,6 +197,10 @@ void zasm_load128(uint64_t addr, uint64_t *out_lo, uint64_t *out_hi) {
 #endif
 }
 
+uint32_t zasm_atomic_add32(uint64_t addr, uint32_t value) {
+    return __atomic_fetch_add((uint32_t *)(uintptr_t)addr, value, __ATOMIC_ACQ_REL);
+}
+
 uint32_t zasm_read_mxcsr(void) {
 #if defined(__x86_64__) || defined(_M_X64)
     uint32_t val = 0;

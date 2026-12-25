@@ -182,12 +182,8 @@ fn handle_place(kind: HandleKind, stage: u64, slot: u64) -> u64 fails { Stop } {
 
 /// Handles are a texture and a sampler number in 32 bits.
 @inline
-fn handle_bits(raw: u64) -> u32 fails { Stop } {
-    sized(raw, LARGEST)?
-}
-
 fn handle(to: u64, kind: HandleKind, stage: u64, slot: u64, value: u64) needs { std.Unsafe } fails { Stop } {
-    put(to, .Handle, handle_place(kind, stage, slot)?, handle_bits(value)?)?
+    put(to, .Handle, handle_place(kind, stage, slot)?, word(value))?
 }
 
 fn handles(
@@ -200,13 +196,10 @@ fn handles(
 ) needs { std.Unsafe } fails { Stop } {
     let first = count(start, slots_of(kind))?
     let n = count(many, slots_of(kind) - first)?
-    for i in 0..n {
-        handle_bits(guest.load<u64>(from + i * 8))?
-    }
     let at = room(to, n * 8)?
     for i in 0..n {
         let a = handle_place(kind, stage, first + i)?
-        let b = handle_bits(guest.load<u64>(from + i * 8))?
+        let b = word(guest.load<u64>(from + i * 8))
         guest.store<Head>(at + i * 8, Head { op: .Handle, words: 1, a: a.to_u16(), b })
     }
 }

@@ -1,0 +1,389 @@
+namespace nvn_api
+
+// Every call the game can make. A name is looked up once, when the game asks
+// for the function.
+
+@derive(Copy, Eq, Show)
+pub enum Call {
+    Command { op: CommandCall }
+    State { op: StateCall }
+    Field { op: FieldCall }
+    SetView { part: ViewPart }
+    GetView { part: ViewPart }
+    Object { op: ObjectCall }
+}
+
+/// The call the game knows as `name`.
+pub fn Call.named(name: str) -> Option<Call> {
+    if CommandCall.named(name) is .Some(op) {
+        return .Some(.Command { op })
+    }
+    if StateCall.named(name) is .Some(op) {
+        return .Some(.State { op })
+    }
+    if FieldCall.named(name) is .Some(op) {
+        return .Some(.Field { op })
+    }
+    if ObjectCall.named(name) is .Some(op) {
+        return .Some(.Object { op })
+    }
+    match name {
+        "nvnTextureViewSetDepthStencilMode" => .Some(.SetView { part: .Stencil })
+        "nvnTextureViewGetDepthStencilMode" => .Some(.GetView { part: .Stencil })
+        "nvnTextureViewSetFormat" => .Some(.SetView { part: .Format })
+        "nvnTextureViewGetFormat" => .Some(.GetView { part: .Format })
+        "nvnTextureViewSetLayers" => .Some(.SetView { part: .Layers })
+        "nvnTextureViewGetLayers" => .Some(.GetView { part: .Layers })
+        "nvnTextureViewSetLevels" => .Some(.SetView { part: .Levels })
+        "nvnTextureViewGetLevels" => .Some(.GetView { part: .Levels })
+        "nvnTextureViewSetSwizzle" => .Some(.SetView { part: .Swizzle })
+        "nvnTextureViewGetSwizzle" => .Some(.GetView { part: .Swizzle })
+        "nvnTextureViewSetTarget" => .Some(.SetView { part: .Target })
+        "nvnTextureViewGetTarget" => .Some(.GetView { part: .Target })
+        _ => .None
+    }
+}
+
+/// Makes a call for the game thread whose registers are `c`.
+pub fn call(f: Front, op: Call, mut c: cpu.Cpu) -> After needs { std.Unsafe, os_asm.OsAsmRaw } fails { Stop } {
+    match op {
+        .Command { op: which } => return command(which, mut c)?
+        .State { op: which } => state(which, mut c)?
+        .Field { op: which } => field(which, mut c)
+        .SetView { part } => set_view(part, [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]])?
+        .GetView { part } => c.x[0] = get_view(part, [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]])
+        .Object { op: which } => return object(f, which, mut c)?
+    }
+    .Return
+}
+
+/// The calls that make, change or use a whole object.
+@derive(Copy, Eq, Show)
+pub enum ObjectCall {
+    BufferFlushMappedRange
+    BufferInitialize
+    BufferInvalidateMappedRange
+    BufferMap
+    DeviceGetCurrentTimestampInNanoseconds
+    DeviceGetImageHandle
+    DeviceGetInteger
+    DeviceGetSeparateSamplerHandle
+    DeviceGetSeparateTextureHandle
+    DeviceGetTexelFetchHandle
+    DeviceGetTextureHandle
+    DeviceGetTimestampInNanoseconds
+    DeviceInitialize
+    DeviceInstallDebugCallback
+    DeviceSetDepthMode
+    DeviceSetWindowOriginMode
+    EventBuilderGetStorage
+    EventGetMemoryOffset
+    EventGetMemoryPool
+    EventGetValue
+    EventInitialize
+    EventSignal
+    MemoryPoolFinalize
+    MemoryPoolFlushMappedRange
+    MemoryPoolInitialize
+    MemoryPoolInvalidateMappedRange
+    MemoryPoolMap
+    MemoryPoolMapVirtual
+    ProgramBuilderSetDefaults
+    ProgramBuilderSetShaders
+    ProgramFinalize
+    ProgramInitialize
+    ProgramInitializeFromBuilder
+    ProgramSetShaders
+    ProgramSetShadersExt
+    QueueBuilderGetQueueMemorySize
+    QueueBuilderSetDefaults
+    QueueBuilderSetPrimaryQueue
+    QueueFenceSync
+    QueueFinalize
+    QueueFinish
+    QueueFlush
+    QueueGetTotalCommandMemoryUsed
+    QueueGetTotalControlMemoryUsed
+    QueueInitialize
+    QueuePresentTexture
+    QueueResetMemoryUsageCounts
+    QueueSubmitCommands
+    QueueWaitSync
+    SamplerBuilderSetDefaults
+    SamplerInitialize
+    SamplerPoolInitialize
+    SamplerPoolRegisterSampler
+    SamplerPoolRegisterSamplerBuilder
+    SyncInitialize
+    SyncWait
+    TextureBuilderGetPackagedTextureLayout
+    TextureBuilderGetStorageAlignment
+    TextureBuilderGetStorageClass
+    TextureBuilderGetStorageSize
+    TextureBuilderGetSwizzle
+    TextureBuilderGetViewOffset
+    TextureBuilderSetDefaults
+    TextureBuilderSetPackagedTextureLayout
+    TextureBuilderSetSize1D
+    TextureBuilderSetSize2D
+    TextureBuilderSetSize3D
+    TextureBuilderSetSwizzle
+    TextureCompare
+    TextureFinalize
+    TextureFlushTexels
+    TextureGetStorageClass
+    TextureGetSwizzle
+    TextureGetViewOffset
+    TextureInitialize
+    TextureInvalidateTexels
+    TexturePoolInitialize
+    TexturePoolRegisterImage
+    TexturePoolRegisterTexture
+    TextureReadTexels
+    TextureReadTexelsStrided
+    TextureViewCompare
+    TextureWriteTexels
+    TextureWriteTexelsStrided
+    WindowAcquireTexture
+    WindowBuilderGetNumActiveTextures
+    WindowBuilderGetTexture
+    WindowBuilderSetDefaults
+    WindowBuilderSetNumActiveTextures
+    WindowBuilderSetPresentInterval
+    WindowBuilderSetTextures
+    WindowFinalize
+    WindowGetCrop
+    WindowGetNativeWindow
+    WindowGetNumActiveTextures
+    WindowGetNumTextures
+    WindowGetPresentInterval
+    WindowInitialize
+    WindowSetCrop
+    WindowSetNumActiveTextures
+    WindowSetPresentInterval
+}
+
+priv fn object(f: Front, op: ObjectCall, mut c: cpu.Cpu) -> After needs { std.Unsafe, os_asm.OsAsmRaw } fails { Stop } {
+    let x: [u64; 6] = [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]]
+    match op {
+        .BufferFlushMappedRange => return buffer_range(f, [x[0], x[1], x[2]], .Card)?
+        .BufferInitialize => make_buffer(mut c)?
+        .BufferInvalidateMappedRange => return buffer_range(f, [x[0], x[1], x[2]], .Game)?
+        .BufferMap => c.x[0] = buffer_map(x[0])?
+        .DeviceGetCurrentTimestampInNanoseconds => return .Clock
+        .DeviceGetImageHandle => c.x[0] = handle_of(x[1], 0)?
+        .DeviceGetInteger => property(x[1], x[2])?
+        .DeviceGetSeparateSamplerHandle => c.x[0] = signed_word(x[1]) << SAMPLER_SHIFT.to_u32()
+        .DeviceGetSeparateTextureHandle => c.x[0] = signed_word(x[1])
+        .DeviceGetTexelFetchHandle => c.x[0] = handle_of(x[1], 0)?
+        .DeviceGetTextureHandle => c.x[0] = handle_of(x[1], x[2])?
+        .DeviceGetTimestampInNanoseconds => c.x[0] = nanoseconds(guest.load<u64>(x[1] + 8))
+        .DeviceInitialize => make_device(mut c)
+        .DeviceInstallDebugCallback => debug_callback([x[0], x[1], x[2], x[3]])
+        .DeviceSetDepthMode => device_mode(f, [x[0], x[1]], 12)?
+        .DeviceSetWindowOriginMode => device_mode(f, [x[0], x[1]], 8)?
+        .EventBuilderGetStorage => {
+            let b = guest.load<[u64; 2]>(x[0])
+            guest.store<u64>(x[1], b[0])
+            guest.store<u64>(x[2], b[1])
+        }
+        .EventGetMemoryOffset => c.x[0] = event_offset(x[0])?
+        .EventGetMemoryPool => c.x[0] = event_pool(x[0])?
+        .EventGetValue => c.x[0] = event_value(x[0])?
+        .EventInitialize => make_event(mut c)?
+        .EventSignal => event_signal(f, [x[0], x[1], x[2]])?
+        .MemoryPoolFinalize => drop_pool(f, x[0])?
+        .MemoryPoolFlushMappedRange => return mapped_range(f, [x[0], x[1], x[2]], .Card)?
+        .MemoryPoolInitialize => make_pool(f, mut c)?
+        .MemoryPoolInvalidateMappedRange => return mapped_range(f, [x[0], x[1], x[2]], .Game)?
+        .MemoryPoolMap => c.x[0] = pool_map(x[0])
+        .MemoryPoolMapVirtual => place_pieces(f, mut c)?
+        .ProgramBuilderSetDefaults => program_defaults(x[0])
+        .ProgramBuilderSetShaders => builder_shaders(x[0], x[1], x[2])?
+        .ProgramFinalize => drop_program(x[0])
+        .ProgramInitialize => empty_program(f, mut c)?
+        .ProgramInitializeFromBuilder => build_program(f, mut c)?
+        .ProgramSetShaders => set_shaders(f, mut c, 16)?
+        .ProgramSetShadersExt => set_shaders(f, mut c, 24)?
+        .QueueBuilderGetQueueMemorySize => c.x[0] = queue_memory(x[0])
+        .QueueBuilderSetDefaults => queue_defaults(x[0])
+        .QueueBuilderSetPrimaryQueue => guest.store<u32>(x[0] + 12, if x[1] == 0 { 0 } else { queue_at(x[1])? + 1 })
+        .QueueFenceSync => fence_queue(f, [x[0], x[1], x[2], x[3]])?
+        .QueueFinalize => return finish_queue(f, x[0], true)?
+        .QueueFinish => return finish_queue(f, x[0], false)?
+        .QueueFlush => f.send(.Flush)?
+        .QueueGetTotalCommandMemoryUsed => c.x[0] = f.used[queue_at(x[0])?.to_u64()].totals().0
+        .QueueGetTotalControlMemoryUsed => c.x[0] = f.used[queue_at(x[0])?.to_u64()].totals().1
+        .QueueInitialize => make_queue(f, mut c)?
+        .QueuePresentTexture => return present(f, [x[0], x[1], x[2]])?
+        .QueueResetMemoryUsageCounts => f.used[queue_at(x[0])?.to_u64()].clear()
+        .QueueSubmitCommands => submit(f, [x[0], x[1], x[2]])?
+        .QueueWaitSync => c.x[0] = hold_queue(f, [x[0], x[1]])?
+        .SamplerBuilderSetDefaults => sampler_defaults(x[0])
+        .SamplerInitialize => {
+            make_sampler(x[0], x[1])
+            c.x[0] = 1
+        }
+        .SamplerPoolInitialize => make_table(f, mut c, true)?
+        .SamplerPoolRegisterSampler => put_sampler(f, [x[0], x[1], x[2]], false)?
+        .SamplerPoolRegisterSamplerBuilder => put_sampler(f, [x[0], x[1], x[2]], true)?
+        .SyncInitialize => {
+            make_sync(f, x[0])
+            c.x[0] = 1
+        }
+        .SyncWait => return wait_sync(f, mut c)?
+        .TextureBuilderGetPackagedTextureLayout => c.x[0] = packaged(x[0], x[1])
+        .TextureBuilderGetStorageAlignment => c.x[0] = storage_size(x[0] + 8)?.alignment
+        .TextureBuilderGetStorageClass => c.x[0] = storage_class(x[0] + 8)
+        .TextureBuilderGetStorageSize => c.x[0] = storage_size(x[0] + 8)?.size
+        .TextureBuilderGetSwizzle => get_swizzle(x[0] + 8, x[1..5])
+        .TextureBuilderGetViewOffset => c.x[0] = view_offset(x[0] + 8, x[1])?
+        .TextureBuilderSetDefaults => texture_defaults(x[0])
+        .TextureBuilderSetPackagedTextureLayout => set_packaged(x[0], x[1])?
+        .TextureBuilderSetSize1D => texture_size(x[0], x[1], 1, 1)
+        .TextureBuilderSetSize2D => texture_size(x[0], x[1], x[2], 1)
+        .TextureBuilderSetSize3D => texture_size(x[0], x[1], x[2], x[3])
+        .TextureBuilderSetSwizzle => texture_swizzle(x[0], x[1..5])?
+        .TextureCompare => c.x[0] = if same_texture(x[0], x[1])? { 1 } else { 0 }
+        .TextureFinalize => drop_texture(f, c)?
+        .TextureFlushTexels => return settle_texels(f, [x[0], x[1], x[2]], .Card)?
+        .TextureGetStorageClass => c.x[0] = storage_class(x[0] + 4)
+        .TextureGetSwizzle => get_swizzle(x[0] + 4, x[1..5])
+        .TextureGetViewOffset => c.x[0] = view_offset(x[0] + 4, x[1])?
+        .TextureInitialize => make_texture(f, mut c)?
+        .TextureInvalidateTexels => return settle_texels(f, [x[0], x[1], x[2]], .Game)?
+        .TexturePoolInitialize => make_table(f, mut c, false)?
+        .TexturePoolRegisterImage => put_texture(f, c, true)?
+        .TexturePoolRegisterTexture => put_texture(f, c, false)?
+        .TextureReadTexels => return read_texels(f, [x[0], x[1], x[2], x[3], 0, 0], false)?
+        .TextureReadTexelsStrided => return read_texels(f, [x[0], x[1], x[2], x[3], x[4], x[5]], true)?
+        .TextureViewCompare => c.x[0] = if view_at(x[0]) == view_at(x[1]) { 1 } else { 0 }
+        .TextureWriteTexels => write_texels(f, [x[0], x[1], x[2], x[3], 0, 0], false)?
+        .TextureWriteTexelsStrided => write_texels(f, [x[0], x[1], x[2], x[3], x[4], x[5]], true)?
+        .WindowAcquireTexture => return acquire(f, mut c)?
+        .WindowBuilderGetNumActiveTextures => c.x[0] = builder_turns(x[0]).to_u64()
+        .WindowBuilderGetTexture => c.x[0] = builder_texture(x[0], x[1])
+        .WindowBuilderSetDefaults => window_defaults(x[0])
+        .WindowBuilderSetNumActiveTextures => guest.store<u32>(x[0] + 24, builder_active(x[1])?)
+        .WindowBuilderSetPresentInterval => guest.store<u32>(x[0] + 20, interval(x[1])?)
+        .WindowBuilderSetTextures => builder_textures(x[0], x[1], x[2])?
+        .WindowFinalize => drop_window(f, x[0])?
+        .WindowGetCrop => window_get_crop(f, x[0], x[1])?
+        .WindowGetNativeWindow => c.x[0] = window_get(f, x[0], .Native)?
+        .WindowGetNumActiveTextures => c.x[0] = window_get(f, x[0], .Active)?
+        .WindowGetNumTextures => c.x[0] = window_get(f, x[0], .Pictures)?
+        .WindowGetPresentInterval => c.x[0] = window_get(f, x[0], .Interval)?
+        .WindowInitialize => make_window(f, mut c)?
+        .WindowSetCrop => window_crop(f, [x[0], x[1], x[2], x[3], x[4]])?
+        .WindowSetNumActiveTextures => window_active(f, x[0], x[1])?
+        .WindowSetPresentInterval => window_interval(f, x[0], x[1])?
+    }
+    .Return
+}
+
+priv fn ObjectCall.named(name: str) -> Option<ObjectCall> {
+    match name {
+        "nvnBufferFlushMappedRange" => .Some(.BufferFlushMappedRange)
+        "nvnBufferInitialize" => .Some(.BufferInitialize)
+        "nvnBufferInvalidateMappedRange" => .Some(.BufferInvalidateMappedRange)
+        "nvnBufferMap" => .Some(.BufferMap)
+        "nvnDeviceGetCurrentTimestampInNanoseconds" => .Some(.DeviceGetCurrentTimestampInNanoseconds)
+        "nvnDeviceGetImageHandle" => .Some(.DeviceGetImageHandle)
+        "nvnDeviceGetInteger" => .Some(.DeviceGetInteger)
+        "nvnDeviceGetSeparateSamplerHandle" => .Some(.DeviceGetSeparateSamplerHandle)
+        "nvnDeviceGetSeparateTextureHandle" => .Some(.DeviceGetSeparateTextureHandle)
+        "nvnDeviceGetTexelFetchHandle" => .Some(.DeviceGetTexelFetchHandle)
+        "nvnDeviceGetTextureHandle" => .Some(.DeviceGetTextureHandle)
+        "nvnDeviceGetTimestampInNanoseconds" => .Some(.DeviceGetTimestampInNanoseconds)
+        "nvnDeviceInitialize" => .Some(.DeviceInitialize)
+        "nvnDeviceInstallDebugCallback" => .Some(.DeviceInstallDebugCallback)
+        "nvnDeviceSetDepthMode" => .Some(.DeviceSetDepthMode)
+        "nvnDeviceSetWindowOriginMode" => .Some(.DeviceSetWindowOriginMode)
+        "nvnEventBuilderGetStorage" => .Some(.EventBuilderGetStorage)
+        "nvnEventGetMemoryOffset" => .Some(.EventGetMemoryOffset)
+        "nvnEventGetMemoryPool" => .Some(.EventGetMemoryPool)
+        "nvnEventGetValue" => .Some(.EventGetValue)
+        "nvnEventInitialize" => .Some(.EventInitialize)
+        "nvnEventSignal" => .Some(.EventSignal)
+        "nvnMemoryPoolFinalize" => .Some(.MemoryPoolFinalize)
+        "nvnMemoryPoolFlushMappedRange" => .Some(.MemoryPoolFlushMappedRange)
+        "nvnMemoryPoolInitialize" => .Some(.MemoryPoolInitialize)
+        "nvnMemoryPoolInvalidateMappedRange" => .Some(.MemoryPoolInvalidateMappedRange)
+        "nvnMemoryPoolMap" => .Some(.MemoryPoolMap)
+        "nvnMemoryPoolMapVirtual" => .Some(.MemoryPoolMapVirtual)
+        "nvnProgramBuilderSetDefaults" => .Some(.ProgramBuilderSetDefaults)
+        "nvnProgramBuilderSetShaders" => .Some(.ProgramBuilderSetShaders)
+        "nvnProgramFinalize" => .Some(.ProgramFinalize)
+        "nvnProgramInitialize" => .Some(.ProgramInitialize)
+        "nvnProgramInitializeFromBuilder" => .Some(.ProgramInitializeFromBuilder)
+        "nvnProgramSetShaders" => .Some(.ProgramSetShaders)
+        "nvnProgramSetShadersExt" => .Some(.ProgramSetShadersExt)
+        "nvnQueueBuilderGetQueueMemorySize" => .Some(.QueueBuilderGetQueueMemorySize)
+        "nvnQueueBuilderSetDefaults" => .Some(.QueueBuilderSetDefaults)
+        "nvnQueueBuilderSetPrimaryQueue" => .Some(.QueueBuilderSetPrimaryQueue)
+        "nvnQueueFenceSync" => .Some(.QueueFenceSync)
+        "nvnQueueFinalize" => .Some(.QueueFinalize)
+        "nvnQueueFinish" => .Some(.QueueFinish)
+        "nvnQueueFlush" => .Some(.QueueFlush)
+        "nvnQueueGetTotalCommandMemoryUsed" => .Some(.QueueGetTotalCommandMemoryUsed)
+        "nvnQueueGetTotalControlMemoryUsed" => .Some(.QueueGetTotalControlMemoryUsed)
+        "nvnQueueInitialize" => .Some(.QueueInitialize)
+        "nvnQueuePresentTexture" => .Some(.QueuePresentTexture)
+        "nvnQueueResetMemoryUsageCounts" => .Some(.QueueResetMemoryUsageCounts)
+        "nvnQueueSubmitCommands" => .Some(.QueueSubmitCommands)
+        "nvnQueueWaitSync" => .Some(.QueueWaitSync)
+        "nvnSamplerBuilderSetDefaults" => .Some(.SamplerBuilderSetDefaults)
+        "nvnSamplerInitialize" => .Some(.SamplerInitialize)
+        "nvnSamplerPoolInitialize" => .Some(.SamplerPoolInitialize)
+        "nvnSamplerPoolRegisterSampler" => .Some(.SamplerPoolRegisterSampler)
+        "nvnSamplerPoolRegisterSamplerBuilder" => .Some(.SamplerPoolRegisterSamplerBuilder)
+        "nvnSyncInitialize" => .Some(.SyncInitialize)
+        "nvnSyncWait" => .Some(.SyncWait)
+        "nvnTextureBuilderGetPackagedTextureLayout" => .Some(.TextureBuilderGetPackagedTextureLayout)
+        "nvnTextureBuilderGetStorageAlignment" => .Some(.TextureBuilderGetStorageAlignment)
+        "nvnTextureBuilderGetStorageClass" => .Some(.TextureBuilderGetStorageClass)
+        "nvnTextureBuilderGetStorageSize" => .Some(.TextureBuilderGetStorageSize)
+        "nvnTextureBuilderGetSwizzle" => .Some(.TextureBuilderGetSwizzle)
+        "nvnTextureBuilderGetViewOffset" => .Some(.TextureBuilderGetViewOffset)
+        "nvnTextureBuilderSetDefaults" => .Some(.TextureBuilderSetDefaults)
+        "nvnTextureBuilderSetPackagedTextureLayout" => .Some(.TextureBuilderSetPackagedTextureLayout)
+        "nvnTextureBuilderSetSize1D" => .Some(.TextureBuilderSetSize1D)
+        "nvnTextureBuilderSetSize2D" => .Some(.TextureBuilderSetSize2D)
+        "nvnTextureBuilderSetSize3D" => .Some(.TextureBuilderSetSize3D)
+        "nvnTextureBuilderSetSwizzle" => .Some(.TextureBuilderSetSwizzle)
+        "nvnTextureCompare" => .Some(.TextureCompare)
+        "nvnTextureFinalize" => .Some(.TextureFinalize)
+        "nvnTextureFlushTexels" => .Some(.TextureFlushTexels)
+        "nvnTextureGetStorageClass" => .Some(.TextureGetStorageClass)
+        "nvnTextureGetSwizzle" => .Some(.TextureGetSwizzle)
+        "nvnTextureGetViewOffset" => .Some(.TextureGetViewOffset)
+        "nvnTextureInitialize" => .Some(.TextureInitialize)
+        "nvnTextureInvalidateTexels" => .Some(.TextureInvalidateTexels)
+        "nvnTexturePoolInitialize" => .Some(.TexturePoolInitialize)
+        "nvnTexturePoolRegisterImage" => .Some(.TexturePoolRegisterImage)
+        "nvnTexturePoolRegisterTexture" => .Some(.TexturePoolRegisterTexture)
+        "nvnTextureReadTexels" => .Some(.TextureReadTexels)
+        "nvnTextureReadTexelsStrided" => .Some(.TextureReadTexelsStrided)
+        "nvnTextureViewCompare" => .Some(.TextureViewCompare)
+        "nvnTextureWriteTexels" => .Some(.TextureWriteTexels)
+        "nvnTextureWriteTexelsStrided" => .Some(.TextureWriteTexelsStrided)
+        "nvnWindowAcquireTexture" => .Some(.WindowAcquireTexture)
+        "nvnWindowBuilderGetNumActiveTextures" => .Some(.WindowBuilderGetNumActiveTextures)
+        "nvnWindowBuilderGetTexture" => .Some(.WindowBuilderGetTexture)
+        "nvnWindowBuilderSetDefaults" => .Some(.WindowBuilderSetDefaults)
+        "nvnWindowBuilderSetNumActiveTextures" => .Some(.WindowBuilderSetNumActiveTextures)
+        "nvnWindowBuilderSetPresentInterval" => .Some(.WindowBuilderSetPresentInterval)
+        "nvnWindowBuilderSetTextures" => .Some(.WindowBuilderSetTextures)
+        "nvnWindowFinalize" => .Some(.WindowFinalize)
+        "nvnWindowGetCrop" => .Some(.WindowGetCrop)
+        "nvnWindowGetNativeWindow" => .Some(.WindowGetNativeWindow)
+        "nvnWindowGetNumActiveTextures" => .Some(.WindowGetNumActiveTextures)
+        "nvnWindowGetNumTextures" => .Some(.WindowGetNumTextures)
+        "nvnWindowGetPresentInterval" => .Some(.WindowGetPresentInterval)
+        "nvnWindowInitialize" => .Some(.WindowInitialize)
+        "nvnWindowSetCrop" => .Some(.WindowSetCrop)
+        "nvnWindowSetNumActiveTextures" => .Some(.WindowSetNumActiveTextures)
+        "nvnWindowSetPresentInterval" => .Some(.WindowSetPresentInterval)
+        _ => .None
+    }
+}
