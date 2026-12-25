@@ -130,7 +130,7 @@ fn processor_times() -> Option<(u64, u64)> needs { std.sys.Fs } {
 
 fn words(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    for w in text.split(" ") { if !w.trim().is_empty() { out.push(w.trim()) } }
+    for w in text.replace("\t", " ").split(" ") { if !w.trim().is_empty() { out.push(w.trim()) } }
     out
 }
 

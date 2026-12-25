@@ -10,8 +10,8 @@ namespace graphics
 // same bytes in the same arrangement. Memory gets an image's contents only
 // when something is about to read them there.
 
-/// A texture in memory only the card sees. Descriptions that agree name the
-/// same image, however many objects the game makes for it.
+/// Textures of the same memory whose descriptions agree are one image, however
+/// many objects the game makes for it. It may make one for every frame.
 @derive(Copy, Eq, Hash)
 priv struct Name {
     place: u64
@@ -98,15 +98,12 @@ pub fn Textures.open(
     mut g: gpu.Gpu,
     move spec: TextureSpec
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
-    let name: Option<Name> = if spec.hidden {
-        .Some(Name { place: spec.spans[0].place, desc: spec.desc })
-    } else { .None }
-    if name is .Some(n) {
-        if t.named.lookup(n) is .Some(id) {
-            if t.all[id].spans == spec.spans {
-                t.all[id].users += 1
-                return id
-            }
+    let name = Name { place: spec.spans[0].place, desc: spec.desc }
+    if t.named.lookup(name) is .Some(id) {
+        if t.all[id].spans == spec.spans {
+            t.all[id].users += 1
+            t.reread(id)
+            return id
         }
     }
     let made = Texture.open(move spec, g)?
@@ -118,11 +115,23 @@ pub fn Textures.open(
     } else {
         t.all[id] = made
     }
-    if name is .Some(n) {
-        t.named.insert(n, id)
-    }
+    t.named.insert(name, id)
     t.settle_in(id)
     id
+}
+
+/// The game makes a texture anew where it has put new contents. What the card
+/// wrote since is newer than those.
+priv fn Textures.reread(mut t: Textures, id: u64) {
+    if t.all[id].hidden || t.all[id].mirror == .Apart { return }
+    for part in 0..t.all[id].parts.len() {
+        if t.all[id].written[part] == 0 {
+            let e = t.all[id].extent(part)
+            t.all[id].stale.add(e.start, e.end)
+        }
+    }
+    t.all[id].noted = .None
+    t.expect(id)
 }
 
 /// Find out where a new texture's contents are.
