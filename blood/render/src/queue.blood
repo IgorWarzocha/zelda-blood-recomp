@@ -38,12 +38,14 @@ struct Queue {
     lists: Vec<u64>
     /// Where it is in the list being run and in those that called it.
     calls: Vec<nvn_api.Reader>
+    /// Reusable scratch list of readers for `Lane.foresee`.
+    ahead: Vec<nvn_api.Reader>
     /// Bytes of commands and control run since the game was last told.
     ran: (u64, u64)
 }
 
 fn Queue.new(number: u32) -> Queue {
-    Queue { number, lane: Lane.new(), steps: [], lists: [], calls: [], ran: (0, 0) }
+    Queue { number, lane: Lane.new(), steps: [], lists: [], calls: [], ahead: Vec.with_capacity(16), ran: (0, 0) }
 }
 
 priv fn Queue.count(mut q: Queue, commands: u64, control: u64) {
@@ -186,15 +188,15 @@ priv fn Queue.run_list(
             _ => {
                 w.check_gate()?
                 if q.lane.lacks_verdict(mut w, head.op)? {
-                    let ahead: Vec<nvn_api.Reader> = Vec.with_capacity(q.lists.len() + q.calls.len())
+                    q.ahead.clear()
                     for list in q.lists {
-                        ahead.push(nvn_api.Reader.new(list))
+                        q.ahead.push(nvn_api.Reader.new(list))
                     }
                     for i in 0..q.calls.len() - 1 {
-                        ahead.push(q.calls[i])
+                        q.ahead.push(q.calls[i])
                     }
-                    ahead.push(c)
-                    q.lane.foresee(mut w, move ahead)?
+                    q.ahead.push(c)
+                    q.lane.foresee(mut w, mut q.ahead)?
                 }
                 q.lane.perform(mut w, head, c) catch {
                     Fault { why, value } => w.complain(why, value)

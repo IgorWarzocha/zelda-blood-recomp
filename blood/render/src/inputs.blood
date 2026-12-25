@@ -28,8 +28,46 @@ struct Launch {
     first: bool
 }
 
+@inline
+priv fn patch_same(a: Patch, b: Patch) -> bool {
+    match (a, b) {
+        (.Nothing, .Nothing) => true
+        (.Instance, .Instance) => true
+        (.Dispatch, .Dispatch) => true
+        (.Groups { one: x }, .Groups { one: y }) => x == y
+        _ => false
+    }
+}
+
+@inline
+priv fn patch_is_nothing(p: Patch) -> bool {
+    match p { .Nothing => true, _ => false }
+}
+
+@inline
+priv fn patch_is_dispatch(p: Patch) -> bool {
+    match p { .Dispatch => true, _ => false }
+}
+
+@inline
+priv fn patch_is_groups_one(p: Patch) -> bool {
+    match p { .Groups { one } => one, _ => false }
+}
+
+@inline
+priv fn choice_same(a: Choice, b: Choice) -> bool {
+    a.readonly == b.readonly && a.qualified == b.qualified && a.outputs == b.outputs
+        && a.colors == b.colors && a.alpha_test == b.alpha_test
+}
+
+@inline
+priv fn shared_same(a: Shared, b: Shared) -> bool {
+    a.alpha_test == b.alpha_test && a.alpha_reference == b.alpha_reference
+        && a.tables.textures == b.tables.textures && a.tables.samplers == b.tables.samplers
+}
+
 priv fn Launch.same(a: Launch, b: Launch) -> bool {
-    a.first_group == b.first_group && a.patch == b.patch && a.first == b.first
+    a.first_group == b.first_group && patch_same(a.patch, b.patch) && a.first == b.first
         && a.words[0] == b.words[0] && a.words[1] == b.words[1] && a.words[2] == b.words[2]
         && a.words[3] == b.words[3] && a.words[4] == b.words[4] && a.words[5] == b.words[5]
 }
@@ -65,6 +103,8 @@ struct Inputs {
     launch: Launch
     shared: Shared
     driver: Vec<u32>
+    /// Last graphics `storage_byte` written into `driver`, or `-1` if uninitialised / compute.
+    driver_storage: i64
     handles: Vec<u32>
     /// Bytes of `handles` currently matching the stage's bindings.
     handles_filled: u64
@@ -87,8 +127,6 @@ struct Inputs {
     lists: Vec<(u64, u64)>
     stored: Vec<gpu.Stored>
     written: Vec<(u64, graphics.Parts)>
-    /// The game's memory it may read.
-    reads: Vec<(u64, u64)>
     /// Reusable scratch for `Card.find_storage`.
     ssbo_found: Vec<shader_banks.SsboHint>
     ssbo_words: Vec<u32>
@@ -112,6 +150,7 @@ fn Inputs.new() -> Inputs {
         launch: Launch { words: [0; 6], first_group: 0, patch: .Nothing, first: false }
         shared: Shared { tables: Tables { textures: .None, samplers: .None }, alpha_test: 0, alpha_reference: 0 }
         driver: Vec.filled(GRAPHICS_DRIVER_WORDS, 0u32)
+        driver_storage: -1
         handles: Vec.filled(HANDLE_WORDS, 0u32)
         handles_filled: 0
         banks: [NO_BANK; 18]
@@ -130,7 +169,6 @@ fn Inputs.new() -> Inputs {
         lists: []
         stored: []
         written: []
-        reads: []
         ssbo_found: Vec.with_capacity(16)
         ssbo_words: Vec.filled(16 * shader_banks.MEMORY_SPAN_WORDS, 0u32)
         patches: []
@@ -165,11 +203,21 @@ priv fn put_dirty_ranges(mut to: Vec<u32>, at: u64, from: [shader_banks.Range], 
 /// The first table: buffers and, for compute, constants and handles too.
 priv fn Inputs.fill_driver(mut n: Inputs, b: Bindings, d: ampere_spirv.DriverLayout, dirty: u32) {
     if d.kind is .Graphics { storage_byte } {
-        put_dirty_ranges(mut n.driver, 0x210 / 4, b.uniforms, dirty & 0xffff)
-        put_dirty_ranges(mut n.driver, storage_byte.to_u64() / 4, b.storage, dirty >> 16)
-        n.driver[0x610 / 4] = 0x44ff_e000
+        let same_layout = n.driver_storage == storage_byte.to_i64()
+        let mask = if same_layout { dirty } else { std.u32.MAX }
+        if (mask & 0xffff) != 0 {
+            put_dirty_ranges(mut n.driver, 0x210 / 4, b.uniforms, mask & 0xffff)
+        }
+        if (mask >> 16) != 0 {
+            put_dirty_ranges(mut n.driver, storage_byte.to_u64() / 4, b.storage, mask >> 16)
+        }
+        if !same_layout {
+            n.driver[0x610 / 4] = 0x44ff_e000
+            n.driver_storage = storage_byte.to_i64()
+        }
         return
     }
+    n.driver_storage = -1
     let at: u64 = 4
     for bank in 0..8 {
         let count = d.roots[bank].to_u64()
@@ -273,13 +321,14 @@ priv fn Inputs.gather(
     b: Bindings,
     stale: u32,
     driver_dirty: u32,
+    fill_dirty: u32,
     launch: Launch,
     outputs: Choice
 ) -> Choice needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
     let stage = p.analysis.program.stage
     let compute = stage == .Compute
     if stale & DRIVER_STALE != 0 || (compute && stale != 0) {
-        n.fill_driver(b, p.analysis.program.driver, driver_dirty)
+        n.fill_driver(b, p.analysis.program.driver, fill_dirty)
     }
     if stale & HANDLES_STALE != 0 {
         n.handles_filled = 0
@@ -356,22 +405,12 @@ priv fn Inputs.gather(
             n.hints = c.find_storage(p.analysis, b, mut n.ssbo_reads, mut n.ssbo_reads_mask, mut n.ssbo_cache, mut n.ssbo_found, mut n.ssbo_words)?
             n.hints_rev = rev
         }
-        n.reads.clear()
-        let um = n.ubo_reads_mask
-        while um != 0 {
-            let slot = um.trailing_zeros().to_u64()
-            um &= um - 1
-            n.reads.push(n.ubo_reads[slot])
-        }
-        let sm = n.ssbo_reads_mask
-        while sm != 0 {
-            let slot = sm.trailing_zeros().to_u64()
-            sm &= sm - 1
-            n.reads.push(n.ssbo_reads[slot])
-        }
     }
     let trusted: u32 = 0
-    for bank in 0..18u64 {
+    let check = p.qualified
+    while check != 0 {
+        let bank = check.trailing_zeros().to_u64()
+        check &= check - 1
         let least = p.least[bank]
         let there = n.banks[bank]
         if least == 0 || (there.address != 0 && there.address % 4 == 0 && there.bytes >= least) {
@@ -380,7 +419,7 @@ priv fn Inputs.gather(
     }
     // The card changes the first table of an indirect launch behind the
     // shader's back, except for dispatches, whose copy is their own.
-    let moves = launch.patch != .Dispatch && patched_words(p, launch) != 0
+    let moves = !patch_is_dispatch(launch.patch) && patched_words(p, launch) != 0
     p.settle(Choice { readonly: if moves { p.readonly & ~1u32 } else { p.readonly }, qualified: p.qualified & trusted, ..outputs })
 }
 
@@ -403,11 +442,11 @@ fn Inputs.prepare(
     let stale = if fresh { std.u32.MAX } else { b.stale }
     let driver_dirty = if fresh { std.u32.MAX } else { b.driver_dirty }
     // Each indirect launch has the card write into tables of its own.
-    let relaunched = fresh || !n.launch.same(launch) || launch.patch != .Nothing
+    let relaunched = fresh || !n.launch.same(launch) || !patch_is_nothing(launch.patch)
     let compute = s.all[at].stage == .Compute
-    if stale != 0 || relaunched || n.outputs != outputs {
-        let choice = n.gather(mut c, s.facts[facts], b, stale, driver_dirty, launch, outputs)?
-        let same = !fresh && s.facts[facts].variants[n.variant].choice == choice
+    if stale != 0 || relaunched || !choice_same(n.outputs, outputs) {
+        let choice = n.gather(mut c, s.facts[facts], b, stale, driver_dirty, b.driver_dirty, launch, outputs)?
+        let same = !fresh && choice_same(s.facts[facts].variants[n.variant].choice, choice)
         if !same {
             n.variant = s.variant(at, facts, choice)?
         }
@@ -426,7 +465,7 @@ fn Inputs.prepare(
     n.outputs = outputs
     b.stale = 0
     b.driver_dirty = 0
-    if n.dirty || n.shared != shared {
+    if n.dirty || !shared_same(n.shared, shared) {
         n.shared = shared
         n.send_root(mut c, launch)?
         n.dirty = false
@@ -703,7 +742,7 @@ priv fn Inputs.send_root(
     shader_banks.encode_root_words(i, n.banks, mut n.root)
     let sent = c.gpu.put_operands(n.root)?
     n.address = sent.address
-    if l.patch == (Patch.Groups { one: true }) {
+    if patch_is_groups_one(l.patch) {
         let word = shader_banks.ROOT_FIRST_MESH_WORD * 4
         n.patches.push(Patching { to: sent.span(shader_banks.ROOT_WORDS * 4).part(word, 4)?, from: 4 })
     }

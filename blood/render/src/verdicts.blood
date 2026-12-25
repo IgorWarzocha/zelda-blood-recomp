@@ -27,6 +27,8 @@ priv struct Verdict {
 /// What has been compared in the commands being recorded.
 struct Verdicts {
     priv made: Vec<Verdict>
+    /// Compact `(first, second)` pairs parallel to `made`; `first == u64.MAX` marks invalid.
+    priv spans: Vec<(u64, u64)>
     /// Where the last one asked for was. The game goes through them in order.
     priv last: u64
     /// The submission they belong to.
@@ -34,8 +36,8 @@ struct Verdicts {
     /// Byte envelope covering all valid entries in `made`.
     priv lo: u64
     priv hi: u64
-    /// 2048-bit 16-byte-line bloom over `(word_addr >> 4) & 2047` for fast rejection.
-    priv bloom: [u64; 32]
+    /// 8192-bit 16-byte-line bloom over `(word_addr >> 4) & 8191` for fast rejection.
+    priv bloom: [u64; 128]
     /// Reusable scratch for `judge` and `foresee`.
     priv pairs: Vec<gpu.Pair>
     priv wanted: Vec<Condition>
@@ -45,7 +47,7 @@ struct Verdicts {
 
 fn Verdicts.new() -> Verdicts {
     Verdicts {
-        made: [], last: 0, within: 0, lo: std.u64.MAX, hi: 0, bloom: [0; 32]
+        made: [], spans: [], last: 0, within: 0, lo: std.u64.MAX, hi: 0, bloom: [0; 128]
         pairs: Vec.with_capacity(TOGETHER), wanted: Vec.with_capacity(TOGETHER)
         known: Set.new(), reported: Set.new()
     }
@@ -54,27 +56,28 @@ fn Verdicts.new() -> Verdicts {
 /// Any memory may have changed.
 fn Verdicts.clear(mut v: Verdicts) {
     v.made.clear()
+    v.spans.clear()
     v.last = 0
     v.lo = std.u64.MAX
     v.hi = 0
-    v.bloom = [0; 32]
+    v.bloom = [0; 128]
 }
 
 @inline
 priv fn Verdicts.mark_line(mut v: Verdicts, line: u64) {
-    let idx = line & 2047
+    let idx = line & 8191
     v.bloom[idx >> 6] |= 1u64 << (idx & 63)
 }
 
 @inline
 priv fn Verdicts.has_line(v: Verdicts, line: u64) -> bool {
-    let idx = line & 2047
+    let idx = line & 8191
     (v.bloom[idx >> 6] & (1u64 << (idx & 63))) != 0
 }
 
 /// This memory has changed.
 fn Verdicts.wrote(mut v: Verdicts, place: u64, bytes: u64) {
-    if v.made.is_empty() || bytes == 0 || place >= v.hi {
+    if v.spans.is_empty() || bytes == 0 || place >= v.hi {
         return
     }
     if place < v.lo && bytes <= v.lo - place {
@@ -94,12 +97,14 @@ fn Verdicts.wrote(mut v: Verdicts, place: u64, bytes: u64) {
             return
         }
     }
-    for i in 0..v.made.len() {
-        let m = v.made[i]
-        if !m.valid {
+    let end = if place <= std.u64.MAX - bytes { place + bytes } else { std.u64.MAX }
+    for i in 0..v.spans.len() {
+        let (first, second) = v.spans[i]
+        if first == std.u64.MAX {
             continue
         }
-        if (m.first < place + bytes && place < m.first + 8) || (m.second < place + bytes && place < m.second + 8) {
+        if (first < end && place < first + 8) || (second < end && place < second + 8) {
+            v.spans[i].0 = std.u64.MAX
             v.made[i].valid = false
         }
     }
@@ -159,6 +164,7 @@ priv fn Card.judge(
                 c.verdicts.mark_line((first + 7) >> 4)
                 c.verdicts.mark_line(second >> 4)
                 c.verdicts.mark_line((second + 7) >> 4)
+                c.verdicts.spans.push((first, second))
                 c.verdicts.made.push(Verdict {
                     of: wanted[i], first, second, holds: holds[i], valid: true
                 })
@@ -216,7 +222,7 @@ fn Lane.lacks_verdict(
 fn Lane.foresee(
     q: Lane,
     mut w: World,
-    move calls: Vec<nvn_api.Reader>
+    mut calls: Vec<nvn_api.Reader>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
     let wanted = std.mem.replace(mut w.card.verdicts.wanted, [])
     let known = std.mem.replace(mut w.card.verdicts.known, Set.new())
@@ -224,41 +230,56 @@ fn Lane.foresee(
     wanted.clear()
     known.clear()
     reported.clear()
+    if w.card.verdicts.within == w.card.gpu.upcoming() {
+        for m in w.card.verdicts.made {
+            if m.valid {
+                let _ = known.insert((m.of.address, m.of.not_equal))
+            }
+        }
+    }
     if q.registers.condition is .Some(c) {
         w.card.want(c, mut wanted, mut known)
     }
     let looked: u64 = 0
-    while !calls.is_empty() && looked < FARTHEST && wanted.len() < TOGETHER {
-        let top = calls.len() - 1
-        let r = calls[top]
-        let .Some(head) = r.read() else {
-            let _ = calls.pop() ?? r
-            continue
+    let done = false
+    while !done && !calls.is_empty() && looked < FARTHEST && wanted.len() < TOGETHER {
+        let r = calls.pop() catch {
+            std.NotFound { .. } => break
         }
-        calls[top] = r
-        looked += 1
-        match head.op {
-            .RenderMode => {
-                if head.a > 1 {
-                    let c = Condition { address: r.get<u64>(1), not_equal: head.a == 3 }
-                    if reported.is_empty() || (!reported.contains(c.address) && !reported.contains(c.address + SECOND)) {
-                        w.card.want(c, mut wanted, mut known)
+        while looked < FARTHEST && wanted.len() < TOGETHER {
+            let .Some(head) = r.read() else {
+                break
+            }
+            looked += 1
+            match head.op {
+                .RenderMode => {
+                    if head.a > 1 {
+                        let c = Condition { address: r.get<u64>(1), not_equal: head.a == 3 }
+                        if reported.is_empty() || (!reported.contains(c.address) && !reported.contains(c.address + SECOND)) {
+                            w.card.want(c, mut wanted, mut known)
+                        }
                     }
                 }
-            }
-            .ReportSamples | .ReportTime => {
-                let _ = reported.insert(r.get<u64>(1))
-            }
-            .Call => {
-                calls.push(nvn_api.Reader.new(r.get<u64>(1)))
-            }
-            .Dispatch | .DispatchIndirect | .TextureToBuffer | .WaitFence | .WaitEvent => break
-            .Barrier => {
-                if head.b & SHOWS_WRITES != 0 {
+                .ReportSamples | .ReportTime => {
+                    let _ = reported.insert(r.get<u64>(1))
+                }
+                .Call => {
+                    let next = nvn_api.Reader.new(r.get<u64>(1))
+                    calls.push(r)
+                    r = next
+                }
+                .Dispatch | .DispatchIndirect | .TextureToBuffer | .WaitFence | .WaitEvent => {
+                    done = true
                     break
                 }
+                .Barrier => {
+                    if head.b & SHOWS_WRITES != 0 {
+                        done = true
+                        break
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     let res: Result<(), gpu.Error> = .Ok(())

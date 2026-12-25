@@ -142,10 +142,27 @@ priv fn World.take(
     }
     reach.writes = reach.writes || v.writes_memory
     if w.card.recorder.reports.is_waiting() {
-        for r in n.reads {
-            reach.reads.push(r)
+        let um = n.ubo_reads_mask
+        while um != 0 {
+            let slot = um.trailing_zeros().to_u64()
+            um &= um - 1
+            reach.reads.push(n.ubo_reads[slot])
+        }
+        let sm = n.ssbo_reads_mask
+        while sm != 0 {
+            let slot = sm.trailing_zeros().to_u64()
+            sm &= sm - 1
+            reach.reads.push(n.ssbo_reads[slot])
         }
     }
+}
+
+@inline
+priv fn output_same(a: Output, b: Output) -> bool {
+    a.channels == b.channels && a.colors == b.colors && a.depth == b.depth && a.stencil == b.stencil
+        && a.samples == b.samples && a.raster_topology == b.raster_topology
+        && a.provoking_last == b.provoking_last && a.negative_one_to_one == b.negative_one_to_one
+        && a.rate_op == b.rate_op
 }
 
 /// Have the card copy a launch's arguments into the tables its shaders read.
@@ -272,7 +289,8 @@ fn Lane.draw(
 
     // Size, shading rate and pipeline.
     let size = q.attached.size ?? q.registers.open_size(w.card.gpu.device.limits)?
-    let targets = gpu.Targets { area: gpu.Rect { x: 0, y: 0, width: size[0], height: size[1] }, ..q.attached.targets }
+    q.attached.targets.area = gpu.Rect { x: 0, y: 0, width: size[0], height: size[1] }
+    q.attached.targets.rate = 0
     let vary = w.shaders.used(q.inputs[front])
     let masked = false
     let written: u32 = 0
@@ -286,10 +304,13 @@ fn Lane.draw(
     let split = q.rates.shade(q.registers, w.card.gpu.device.caps, vary.row, q.attached.samples, masked)?
     if split is .Some(s) {
         let .Some(b) = q.registers.rate_image else {
+            q.push = push
+            q.stored = reach.stored
+            q.reads = reach.reads
             return
         }
         push[ampere_spirv.RATE_PALETTE_SLOT] = s.rows
-        targets.rate = w.card.rate(b, s.columns, size, !w.upper_left)?
+        q.attached.targets.rate = w.card.rate(b, s.columns, size, !w.upper_left)?
     }
     let topology = l.topology()?
     let output = Output {
@@ -303,12 +324,14 @@ fn Lane.draw(
         negative_one_to_one: !w.near_is_zero
         rate_op: if split is .Some(s) { s.op } else { vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR }
     }
-    if q.registers.raster_stale || q.output != .Some(output) {
+    let same_output = match q.output { .Some(cur) => output_same(cur, output), .None => false }
+    if q.registers.raster_stale || !same_output {
         q.state = q.registers.raster.state(output)?
         q.output = .Some(output)
         q.registers.raster_stale = false
     }
-    let state = gpu.RasterState { topology, restart, ..q.state }
+    q.state.topology = topology
+    q.state.restart = restart
     let task: Option<view Variant> = if before.is_some() { .Some(w.shaders.used(q.inputs[TASK])) } else { .None }
     let fragment: Option<view Variant> = if pixels.is_some() { .Some(w.shaders.used(q.inputs[FRAGMENT])) } else { .None }
     let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, split.is_some(), topology)?
@@ -372,13 +395,13 @@ fn Lane.draw(
         }
     }
 
-    let writes = state.writes(q.attached.formats.count)
+    let writes = q.state.writes(q.attached.formats.count)
     let changes_memory = reach.writes
     let draw = gpu.Draw {
         pipeline
         rated: w.card.gpu.device.caps.shading_rate.is_some()
         layout: if meshes { 0 } else { q.layout.id }
-        state
+        state: q.state
         viewport: q.registers.view(size[0], size[1], w.upper_left)?
         scissor: q.registers.cut(size[0], size[1], w.upper_left)
         push
@@ -388,7 +411,7 @@ fn Lane.draw(
         count: if q.counting { .Every } else { .No }
         reach
     }
-    let drawn = try w.card.recorder.draw(mut w.card.gpu, targets, draw)
+    let drawn = try w.card.recorder.draw(mut w.card.gpu, q.attached.targets, draw)
     q.push = draw.push
     q.stored = draw.reach.stored
     q.reads = draw.reach.reads

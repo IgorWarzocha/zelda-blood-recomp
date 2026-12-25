@@ -53,6 +53,7 @@ fn Bindings.new() -> Bindings {
 
 // These work on the bindings where they are. Indexing through the list of
 // stages instead copies all of a stage's bindings to look at one.
+@inline
 priv fn Bindings.set_uniforms(mut b: Bindings, slot: u64, to: shader_banks.Range) {
     let cur = b.uniforms[slot]
     if cur.address != to.address || cur.size != to.size {
@@ -64,6 +65,7 @@ priv fn Bindings.set_uniforms(mut b: Bindings, slot: u64, to: shader_banks.Range
     }
 }
 
+@inline
 priv fn Bindings.set_storage(mut b: Bindings, slot: u64, to: shader_banks.Range) {
     let cur = b.storage[slot]
     if cur.address != to.address || cur.size != to.size {
@@ -75,13 +77,52 @@ priv fn Bindings.set_storage(mut b: Bindings, slot: u64, to: shader_banks.Range)
     }
 }
 
+@inline
 priv fn Bindings.set_handle(mut b: Bindings, kind: u16, slot: u64, handle: u64) {
-    let changed = if kind == 0 {
-        std.mem.replace(mut b.textures[slot], handle) != handle
+    if kind == 0 {
+        if b.textures[slot] != handle {
+            b.textures[slot] = handle
+            b.stale |= HANDLES_STALE
+        }
     } else if kind == 1 {
-        std.mem.replace(mut b.samplers[slot], handle) != handle
+        if b.samplers[slot] != handle {
+            b.samplers[slot] = handle
+            b.stale |= HANDLES_STALE
+        }
     } else {
-        std.mem.replace(mut b.images[slot], handle) != handle
+        if b.images[slot] != handle {
+            b.images[slot] = handle
+            b.stale |= HANDLES_STALE
+        }
+    }
+}
+
+priv fn Bindings.set_handles_later(mut b: Bindings, kind: u16, base: u64, from: u64, count: u64) needs { std.Unsafe } {
+    let changed = false
+    if kind == 0 {
+        for i in 0..count {
+            let h = guest.load<u64>(from + i * 8) & 0xffff_ffff
+            if b.textures[base + i] != h {
+                b.textures[base + i] = h
+                changed = true
+            }
+        }
+    } else if kind == 1 {
+        for i in 0..count {
+            let h = guest.load<u64>(from + i * 8) & 0xffff_ffff
+            if b.samplers[base + i] != h {
+                b.samplers[base + i] = h
+                changed = true
+            }
+        }
+    } else {
+        for i in 0..count {
+            let h = guest.load<u64>(from + i * 8) & 0xffff_ffff
+            if b.images[base + i] != h {
+                b.images[base + i] = h
+                changed = true
+            }
+        }
     }
     if changed {
         b.stale |= HANDLES_STALE
@@ -245,9 +286,10 @@ fn Registers.set(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) -> boo
         .Handle => q.set_handle(head.a, 0, head.b.to_u64())
         .HandlesLater => {
             let from = c.get<u64>(1)
-            for i in 0..head.b.to_u64() {
-                q.set_handle(head.a, i, guest.load<u64>(from + i * 8) & 0xffff_ffff)
-            }
+            let stage = (head.a & 7).to_u64()
+            let base = (head.a >> 8).to_u64()
+            let kind = (head.a >> 3) & 3
+            q.bindings[stage].set_handles_later(kind, base, from, head.b.to_u64())
         }
         .Constants => q.set_constants(head, c)
         .Targets => {
