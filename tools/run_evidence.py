@@ -11,7 +11,7 @@ from diagnostics._shared import read_json
 
 def select_profile(root, explicit):
     if explicit is None:
-        return (root / "build/profile-rust").resolve()
+        return (root / "build/profile-blood").resolve()
     profile = explicit.resolve(strict=True)
     info = profile.stat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:

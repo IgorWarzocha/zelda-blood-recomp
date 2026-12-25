@@ -40,7 +40,7 @@ def json_file(path):
 
 
 def host_pid():
-    result = subprocess.run(["pgrep", "-f", "^" + re.escape(str(ROOT / "target/release/host")) + " "],
+    result = subprocess.run(["pgrep", "-f", "^" + re.escape(str(ROOT / "build/blood/zelda")) + " "],
                             text=True, capture_output=True)
     pids = result.stdout.split()
     if len(pids) > 1:

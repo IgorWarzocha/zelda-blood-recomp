@@ -3,15 +3,12 @@
 
   zelda                         play on the current workspace (no logging, zero overhead)
   zelda play [run-game flags]   same, with options such as --log, --build, --visible-gamescope
-      --blood                   the Blood host instead of the Rust one
   zelda bench [options]         uncapped Forest throughput on the private display, then verdict
-      --blood                   measure the Blood host; it has no frame trace, only CPU samples
       --paced                   honour the game's present interval as in normal play
       --static                  no 360-degree camera pan
-      --no-build                reuse target/release/host instead of rebuilding
-      --guest-detail            also trace per-SVC guest scheduler events (fewer frames fit)
-      --queue-detail            link sealed lists, queue waits and submissions to GPU batches
+      --no-build                reuse build/blood/zelda instead of rebuilding
       --switch-events           record per-thread context switches beside CPU samples
+      --blood                   accepted as a no-op (Blood is now the default host)
       -- FLAGS...               anything else goes to tools/run-game.py
   zelda verdict [RUN]           headline numbers; also saved as RUN/summary.{txt,json}
   zelda compare [BASE] [CAND]   CAND (default latest) against BASE (default pinned baseline)
@@ -41,7 +38,7 @@ def run_tool(script, args):
 
 
 def bench(args):
-    profile, runner = ["--forest"], []
+    profile, runner = ["--forest", "--no-causal-trigger"], []
     if "--" in args:
         split = args.index("--")
         args, runner = args[:split], args[split + 1:]
@@ -52,8 +49,7 @@ def bench(args):
         os.environ["ZELDA_UNCAPPED_PRESENT"] = "1"
     for arg in args:
         if arg == "--blood":
-            runner.append("--blood")
-            profile.append("--no-causal-trigger")
+            continue
         elif arg == "--static":
             runner.append("--static")
         elif arg == "--no-build":

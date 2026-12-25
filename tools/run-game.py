@@ -24,7 +24,6 @@ from run_evidence import (
 import run_capture
 import run_gamescope
 import run_host_build
-import run_prewarm
 import run_resources
 from run_input_route import CameraPan, InputRoute, ShopLoop, button
 from run_video_capture import VideoCapture
@@ -35,6 +34,7 @@ from run_retention import prune
 from observed_shader_selection import update_roster
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_GAME_ROOT = ROOT / "private-game"
 
 
 def memory_snapshot(pid):
@@ -129,25 +129,18 @@ def resident_vram_kib(snapshot):
 
 def host_arguments(args, executable, profile, native_code):
     game = args.game_root / "oot-update"
-    if args.blood:
-        return [str(executable), str(native_code), str(game / "exefs"), str(game / "romfs"), str(profile)]
-    return [str(executable), str(game / "exefs"), str(game / "romfs"), str(args.game_root / "fsr-sdk"),
-            "--profile", str(profile) if args.profile is not None else "build/profile-rust",
-            "--native-code", str(native_code)]
+    return [str(executable), str(native_code), str(game / "exefs"), str(game / "romfs"), str(profile)]
 
 
 def build_host(args, executable, out, env, jobs):
-    if args.blood:
-        return run_host_build.build_blood(out, env, executable)
-    return run_host_build.build(out, env, jobs)
+    del args, jobs
+    return run_host_build.build_blood(out, env, executable)
 
 
 def prepare_shaders(args, executable, profile, env, out):
-    if args.blood:
-        # The Blood host prepares its shaders itself, in its own window.
-        return dict(status="in-game", reused=None, host=dict(compiler="blood"))
-    return run_prewarm.ensure_ready(executable=executable, profile=profile, game_root=args.game_root,
-                                    env=env, evidence_dir=out, lock_dir=out)
+    del args, executable, profile, env, out
+    # The Blood host prepares its shaders itself, in its own window.
+    return dict(status="in-game", reused=None, host=dict(compiler="blood"))
 
 
 def run_play(args, host_executable, profile, native_code, native_identity):
@@ -289,7 +282,7 @@ def main():
     parser.add_argument("mode", choices=("performance", "load", "play"))
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--blood", action="store_true",
-                        help="run the Blood host (build/blood/zelda), by default in build/profile-blood")
+                        help="accepted as a no-op (Blood is now the default host)")
     parser.add_argument("--log", action="store_true",
                         help="play mode: record continuous game.out/game.err + GPU memory audit to build/diagnostics/")
     parser.add_argument("--host-executable", type=Path,
@@ -354,23 +347,20 @@ def main():
                         help="target capture frame rate for --record-video (default 15)")
     parser.add_argument("--interrupt-at", type=int,
                         help="launch under GDB and interrupt at this wall-clock second for all-thread stacks")
-    parser.add_argument("--game-root", type=Path, default=run_prewarm.DEFAULT_GAME_ROOT)
-    parser.add_argument("--profile", type=Path, help="existing private game profile directory (default: build/profile-rust)")
+    parser.add_argument("--game-root", type=Path, default=DEFAULT_GAME_ROOT)
+    parser.add_argument("--profile", type=Path, help="existing private game profile directory (default: build/profile-blood)")
     args = parser.parse_args()
     run_capture.validate(parser, args)
     if args.log and args.mode != "play":
         parser.error("--log applies only to play mode")
     if args.mode == "play" and args.private_display:
         parser.error("play mode uses the desktop display (or --visible-gamescope), not --private-display")
-    if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
-        parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
-    host_executable = ROOT / ("build/blood/zelda" if args.blood else "target/release/host")
-    if args.blood:
-        if args.expected_compiler_id:
-            parser.error("--expected-compiler-id is for the Rust host")
-        if args.profile is None:
-            args.profile = ROOT / "build/profile-blood"
-            args.profile.mkdir(mode=0o700, exist_ok=True)
+    if args.expected_compiler_id:
+        parser.error("--expected-compiler-id was for the retired Rust host")
+    host_executable = ROOT / "build/blood/zelda"
+    if args.profile is None:
+        args.profile = ROOT / "build/profile-blood"
+        args.profile.mkdir(mode=0o700, exist_ok=True)
     if args.host_executable is not None:
         if args.build:
             parser.error("--host-executable requires a retained binary, not --build")
