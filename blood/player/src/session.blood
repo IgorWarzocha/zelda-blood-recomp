@@ -1,0 +1,271 @@
+namespace player
+
+// The menu and the overlay over a running game.
+
+/// How often the overlay's figures change.
+const FIGURES_NS: u64 = 250_000_000
+
+const INK: Color = Color { red: 240, green: 236, blue: 220, alpha: 255 }
+const FIGURE: Color = Color { red: 190, green: 210, blue: 170, alpha: 255 }
+const FAINT: Color = Color { red: 157, green: 175, blue: 185, alpha: 255 }
+const GOLD: Color = Color { red: 237, green: 194, blue: 84, alpha: 255 }
+const SHADE: Color = Color { red: 0, green: 0, blue: 0, alpha: 170 }
+const PANEL: Color = Color { red: 12, green: 16, blue: 21, alpha: 200 }
+const PLAIN: Color = Color { red: 20, green: 20, blue: 20, alpha: 230 }
+const CHOSEN: Color = Color { red: 64, green: 52, blue: 24, alpha: 255 }
+
+pub struct Session {
+    pub store: Store
+    /// Where the log goes.
+    log: str
+    menu: Menu
+    meter: Meter
+    size: (u32, u32)
+    /// Settings changed that wait for the next start.
+    later: Set<str>
+    /// How the last thing the player asked for went, when it went wrong.
+    notice: str
+    /// The menu looks different from the last time it was drawn.
+    stale: bool
+    drawn: u64
+    shows: bool
+}
+
+/// What a press leaves for the host to do.
+@derive(Copy, Eq)
+pub struct Asked {
+    /// Some setting changed.
+    pub settings: bool = false
+    /// The menu opened or closed.
+    pub menu: bool = false
+    pub quit: bool = false
+}
+
+pub fn Session.new(move store: Store, move log: str) -> Session {
+    Session {
+        store,
+        log,
+        menu: Menu { open: false, tab: 0, cursor: 0 },
+        meter: Meter.new(),
+        size: (0, 0),
+        later: Set.new(),
+        notice: "",
+        stale: true,
+        drawn: 0,
+        shows: false
+    }
+}
+
+pub fn Session.is_open(s: Session) -> bool {
+    s.menu.open
+}
+
+pub fn Session.press(mut s: Session, press: Press) -> Asked needs { std.sys.Env, std.sys.Fs } {
+    let asked = Asked {}
+    s.stale = true
+    if press == .Overlay {
+        let next = match s.store.value("PERF_OVERLAY") {
+            "off" => "fps"
+            "fps" => "full"
+            _ => "off"
+        }
+        s.choose("PERF_OVERLAY", next)
+        asked.settings = true
+        return asked
+    }
+    if press == .Menu || (s.menu.open && press == .Cancel) {
+        s.open(!s.menu.open)
+        asked.menu = true
+        return asked
+    }
+    if !s.menu.open { return asked }
+    let lines = s.menu.lines()
+    match press {
+        .NextTab => s.menu.turn(true)
+        .PreviousTab => s.menu.turn(false)
+        .Up => { if s.menu.cursor > 0 { s.menu.cursor -= 1 } }
+        .Down => { if s.menu.cursor + 1 < lines.len() { s.menu.cursor += 1 } }
+        .Left => s.activate(lines[s.menu.cursor], false, mut asked)
+        .Right | .Accept => s.activate(lines[s.menu.cursor], true, mut asked)
+        .Click { x, y } => {
+            let unit = unit_of(s.size.1)
+            for i in 0..TABS.len() {
+                if tab_place(i, unit).holds(x, y) { s.menu.tab = i; s.menu.cursor = 0; return asked }
+            }
+            for i in 0..lines.len() {
+                if line_place(i, unit, s.size.0).holds(x, y) {
+                    s.menu.cursor = i
+                    s.activate(lines[i], true, mut asked)
+                    return asked
+                }
+            }
+        }
+        _ => ()
+    }
+    asked
+}
+
+fn Session.open(mut s: Session, open: bool) {
+    s.menu.open = open
+    s.menu.cursor = 0
+}
+
+fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked) needs { std.sys.Env, std.sys.Fs } {
+    match line {
+        .Choose { row } => {
+            if s.store.forced(row.name) { return }
+            let .Some(next) = beside(row, s.store.value(row.name), forward) else { return }
+            s.choose(row.name, next)
+            if row.at_start { let _ = s.later.insert(row.name.clone()) }
+            asked.settings = true
+        }
+        .StartLog => s.meter.log = .Some([])
+        .StopLog => {
+            if s.meter.log.take() is .Some(gaps) {
+                let wrote = try std.sys.write_text(s.log, log_text(gaps))
+                s.notice = if wrote is .Err(e) { "The log was not saved: $e" } else { "" }
+            }
+        }
+        .Continue => { s.open(false); asked.menu = true }
+        .Quit => asked.quit = true
+    }
+}
+
+fn Session.choose(mut s: Session, name: str, value: str) needs { std.sys.Fs } {
+    let saved = try s.store.set(name, value)
+    s.notice = if saved is .Err(e) { "Settings were not saved: $e" } else { "" }
+}
+
+/// Take in the pictures shown since the last time.
+pub fn Session.count(mut s: Session, times: [u64], facts: Facts) needs { std.sys.Env, std.sys.Fs } {
+    s.meter.count(times, facts)
+    if s.store.value("PERF_OVERLAY") == "full" { s.meter.look(facts.now) }
+}
+
+/// The interface for a window of this size when it has changed: `.Some(.None)`
+/// takes it away.
+pub fn Session.draw(mut s: Session, size: (u32, u32), facts: Facts) -> Option<Option<Canvas>> needs { std.sys.Env, FontRaw } {
+    let resized = size != s.size
+    s.size = size
+    let mode = s.store.value("PERF_OVERLAY")
+    let figures = mode != "off" || !s.notice.is_empty()
+    if !s.menu.open && !figures {
+        s.stale = false
+        if !s.shows { return .None }
+        s.shows = false
+        return .Some(.None)
+    }
+    let due = figures && facts.now.saturating_sub(s.drawn) >= FIGURES_NS
+    if size.0 == 0 || size.1 == 0 || !(resized || s.stale || due) { return .None }
+    s.stale = false
+    s.drawn = facts.now
+    s.shows = true
+    let font = Font.for_height(size.1)
+    let lines: Vec<(str, str)> = if mode == "off" { [] } else { s.meter.lines(facts, mode == "full") }
+    if !s.notice.is_empty() { lines.push((s.notice.clone(), "")) }
+    if !s.menu.open { return .Some(.Some(draw_figures(lines, font, size))) }
+    let c = Canvas.new(0, 0, size.0, size.1)
+    s.draw_menu(mut c, font)
+    .Some(.Some(c))
+}
+
+/// A panel in the top right corner, no larger than it has to be.
+fn draw_figures(lines: [(str, str)], font: Font, size: (u32, u32)) -> Canvas {
+    let names: u32 = 0
+    // As wide as the longest usual figure, so that it stays put.
+    let figures = font.width("00.0 / 00.0 GiB")
+    for (name, figure) in lines {
+        names = std.num.max(names, font.width(name))
+        figures = std.num.max(figures, font.width(figure))
+    }
+    let gap = font.size * 3 / 4
+    let width = std.num.min(names + figures + gap * 3, size.0)
+    let height = std.num.min(lines.len().to_u32() * font.line() + gap, size.1)
+    let c = Canvas.new(size.0 - std.num.min(width + gap, size.0), std.num.min(gap, size.1 - height), width, height)
+    c.box(0, 0, width, height, PANEL)
+    let y = gap / 2
+    for (name, figure) in lines {
+        c.text(font, gap, y, name, FAINT)
+        c.text(font, width - std.num.min(gap + font.width(figure), width), y, figure, INK)
+        y += font.line()
+    }
+    c
+}
+
+@derive(Copy)
+struct Place { x: u32, y: u32, width: u32, height: u32 }
+
+fn Place.holds(p: Place, x: u32, y: u32) -> bool {
+    x >= p.x && x < p.x + p.width && y >= p.y && y < p.y + p.height
+}
+
+/// What the menu's measures are multiples of.
+fn unit_of(height: u32) -> u32 {
+    if height < 900 { 25 } else if height < 1200 { 27 } else if height < 1800 { 33 } else { 39 }
+}
+
+fn tab_place(at: u64, unit: u32) -> Place {
+    Place { x: unit * 2 + at.to_u32() * unit * 5, y: unit * 2, width: unit * 19 / 4, height: unit * 3 / 2 }
+}
+
+fn line_place(at: u64, unit: u32, width: u32) -> Place {
+    Place {
+        x: unit * 2,
+        y: unit * 9 / 2 + at.to_u32() * unit * 7 / 4,
+        width: std.num.min(width.saturating_sub(unit * 4), unit * 30),
+        height: unit * 13 / 8
+    }
+}
+
+fn Session.draw_menu(s: Session, mut c: Canvas, font: Font) needs { std.sys.Env } {
+    let unit = unit_of(c.height)
+    c.box(0, 0, c.width, c.height, SHADE)
+    for i in 0..TABS.len() {
+        let p = tab_place(i, unit)
+        c.box(p.x, p.y, p.width, p.height, if i == s.menu.tab { CHOSEN } else { PLAIN })
+        c.text(font, p.x + unit / 2, p.y + unit / 5, TABS[i], if i == s.menu.tab { GOLD } else { INK })
+    }
+    let lines = s.menu.lines()
+    for i in 0..lines.len() {
+        let p = line_place(i, unit, c.width)
+        c.box(p.x, p.y, p.width, p.height, if i == s.menu.cursor { CHOSEN } else { PLAIN })
+        let (name, figure) = s.words_of(lines[i])
+        c.text(font, p.x + unit / 2, p.y + unit / 4, name, INK)
+        c.text(font, p.x + p.width - std.num.min(unit / 2 + font.width(figure), p.width), p.y + unit / 4, figure, FIGURE)
+    }
+    if !s.notice.is_empty() { c.text(font, unit * 2, c.height - unit * 2, s.notice, GOLD) }
+}
+
+fn Session.words_of(s: Session, line: Line) -> (str, str) needs { std.sys.Env } {
+    match line {
+        .Choose { row } => {
+            let figure = shown_as(row, s.store.value(row.name))
+            if s.later.contains(row.name) { figure.push(" (next start)") }
+            (row.label.clone(), figure)
+        }
+        .StartLog => ("Start performance log", if s.meter.log is .Some(gaps) { "${gaps.len()} pictures" } else { "" })
+        .StopLog => ("Save performance log", "")
+        .Continue => ("Continue", "")
+        .Quit => ("Quit", "")
+    }
+}
+
+/// The screen while shaders are prepared before the first start.
+pub fn draw_preparation(done: u64, total: u64, size: (u32, u32)) -> Option<Canvas> needs { FontRaw } {
+    let width = std.num.min(size.0, 960)
+    if width < 200 || size.1 < 200 { return .None }
+    let font = Font.for_height(size.1)
+    let title = Font.for_height(size.1 * 5 / 3)
+    let c = Canvas.new((size.0 - width) / 2, size.1 / 2 - 90, width, 180)
+    let name = "Preparing shaders"
+    c.text(title, (width - std.num.min(title.width(name), width)) / 2, 20, name, INK)
+    let bar = width * 3 / 4
+    c.box((width - bar) / 2, 84, bar, 4, CHOSEN)
+    if total != 0 {
+        let part = (std.num.min(done, total) * bar.to_u64() / total).to_u32()
+        c.box((width - bar) / 2, 84, part, 4, GOLD)
+        let figure = "${done * 100 / total}%"
+        c.text(font, (width - font.width(figure)) / 2, 108, figure, FAINT)
+    }
+    .Some(c)
+}

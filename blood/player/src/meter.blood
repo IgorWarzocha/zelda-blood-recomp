@@ -1,0 +1,180 @@
+namespace player
+
+// How well the game runs, measured from the pictures it shows.
+
+const RECENT_NS: u64 = 2_000_000_000
+const SYSTEM_NS: u64 = 500_000_000
+
+/// What the host knows about a run, since it started.
+@derive(Copy)
+pub struct Facts {
+    pub now: u64
+    /// The card's memory, used and there to use.
+    pub card_memory: Option<(u64, u64)>
+    /// Movie pictures given to the game.
+    pub movie_pictures: u64
+}
+
+/// Events lately: when each happened, with the last one before that too.
+struct Recent {
+    times: Vec<u64>
+}
+
+fn Recent.add(mut r: Recent, at: u64) {
+    r.times.push(at)
+    let old: u64 = 0
+    while old + 2 < r.times.len() && at - r.times[old + 1] > RECENT_NS { old += 1 }
+    if old > 0 { r.times = r.times.slice(old, r.times.len()) }
+}
+
+/// How many a second, or nothing until it can tell.
+fn Recent.rate(r: Recent, now: u64) -> Option<f64> {
+    if r.times.len() < 2 { return .None }
+    let last = r.times[r.times.len() - 1]
+    if now.saturating_sub(last) >= RECENT_NS { return .Some(0.0) }
+    let first = r.times[0]
+    if last - first < RECENT_NS / 4 { return .None }
+    .Some((r.times.len() - 1).to_f64() * 1e9 / (last - first).to_f64())
+}
+
+/// The longest wait between two, the one still going on included.
+fn Recent.gap(r: Recent, now: u64) -> u64 {
+    if r.times.len() == 0 { return 0 }
+    let worst = now.saturating_sub(r.times[r.times.len() - 1])
+    for i in 1..r.times.len() { worst = std.num.max(worst, r.times[i] - r.times[i - 1]) }
+    worst
+}
+
+struct Meter {
+    pictures: Recent
+    movie: Recent
+    movie_pictures: u64
+    /// This program's processor time and everyone's, when last looked at.
+    busy: Option<(u64, u64)>
+    looked: u64
+    processor: Option<f64>
+    memory_kib: u64
+    /// Times between pictures while the player keeps a log.
+    log: Option<Vec<u64>>
+}
+
+fn Meter.new() -> Meter {
+    Meter {
+        pictures: Recent { times: [] },
+        movie: Recent { times: [] },
+        movie_pictures: 0,
+        busy: .None,
+        looked: 0,
+        processor: .None,
+        memory_kib: 0,
+        log: .None
+    }
+}
+
+/// Take in pictures shown since the last time.
+fn Meter.count(mut m: Meter, times: [u64], facts: Facts) {
+    let gaps: Vec<u64> = []
+    for at in times {
+        if m.pictures.times.len() != 0 { gaps.push(at.saturating_sub(m.pictures.times[m.pictures.times.len() - 1])) }
+        m.pictures.add(at)
+    }
+    if m.log is .Some(kept) {
+        let all = kept.clone()
+        for g in gaps { all.push(g) }
+        m.log = .Some(all)
+    }
+    while m.movie_pictures < facts.movie_pictures {
+        m.movie_pictures += 1
+        m.movie.add(facts.now)
+    }
+}
+
+/// Look at what the program uses, twice a second at most.
+fn Meter.look(mut m: Meter, now: u64) needs { std.sys.Fs } {
+    if now.saturating_sub(m.looked) < SYSTEM_NS { return }
+    m.looked = now
+    m.memory_kib = resident_kib() ?? 0
+    let busy = processor_times()
+    if busy is .Some(b) && m.busy is .Some(before) && b.1 > before.1 {
+        m.processor = .Some((b.0 - before.0).to_f64() * 100.0 / (b.1 - before.1).to_f64())
+    }
+    m.busy = busy
+}
+
+fn resident_kib() -> Option<u64> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") catch { _ => return .None }
+    for line in text.lines() {
+        if line.starts_with("VmRSS:") {
+            let parts = words(line)
+            let n: Option<u64> = if parts.len() < 2 { .None } else { try std.num.parse_u64(parts[1]) }
+            return n
+        }
+    }
+    .None
+}
+
+fn processor_times() -> Option<(u64, u64)> needs { std.sys.Fs } {
+    let own = std.sys.Fs.read_text("/proc/self/stat") catch { _ => return .None }
+    // The program's name may hold spaces; the last parenthesis ends it.
+    let parts = own.split(")")
+    let fields = words(parts[parts.len() - 1])
+    if fields.len() < 13 { return .None }
+    let mine = (std.num.parse_u64(fields[11]) ?? 0) + (std.num.parse_u64(fields[12]) ?? 0)
+    let machine = std.sys.Fs.read_text("/proc/stat") catch { _ => return .None }
+    let first = words(machine.split("\n")[0])
+    let all: u64 = 0
+    // Guests are already part of the first two.
+    for i in 1..std.num.min(first.len(), 9) { all += std.num.parse_u64(first[i]) ?? 0 }
+    .Some((mine, all))
+}
+
+fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.split(" ") { if !w.trim().is_empty() { out.push(w.trim()) } }
+    out
+}
+
+/// A name and a figure for each line of the overlay.
+fn Meter.lines(m: Meter, facts: Facts, full: bool) -> Vec<(str, str)> {
+    let rate = match m.pictures.rate(facts.now) {
+        .Some(r) => "${tenths(r)} fps"
+        .None => "-"
+    }
+    let lines: Vec<(str, str)> = [("Game", rate)]
+    if !full { return lines }
+    lines.push(("Longest gap", "${tenths(m.pictures.gap(facts.now).to_f64() / 1e6)} ms"))
+    if m.movie.times.len() > 1 && facts.now.saturating_sub(m.movie.times[m.movie.times.len() - 1]) < RECENT_NS {
+        lines.push(("Movie", "${tenths(m.movie.rate(facts.now) ?? 0.0)} fps"))
+    }
+    if m.processor is .Some(p) { lines.push(("Processor", "${tenths(p)}%")) }
+    lines.push(("Memory", "${tenths(m.memory_kib.to_f64() / 1048576.0)} GiB"))
+    if facts.card_memory is .Some(used) {
+        lines.push(("Card memory", "${tenths(used.0.to_f64() / 1073741824.0)} / ${tenths(used.1.to_f64() / 1073741824.0)} GiB"))
+    }
+    lines
+}
+
+/// The log's text: how many pictures there were and how evenly they came.
+fn log_text(gaps: Vec<u64>) -> str {
+    if gaps.len() == 0 { return "No pictures were shown.\n" }
+    let sorted = gaps.clone()
+    sorted.sort()
+    let sum: u64 = 0
+    for g in gaps { sum += g }
+    let count = gaps.len()
+    let slow = sorted[count - 1 - (count - 1) / 100]
+    let over: Vec<u64> = [0, 0, 0]
+    for g in gaps {
+        if g > 25_000_000 { over[0] = over[0] + 1 }
+        if g > 50_000_000 { over[1] = over[1] + 1 }
+        if g > 100_000_000 { over[2] = over[2] + 1 }
+    }
+    let text = "Pictures: $count in ${tenths(sum.to_f64() / 1e9)} s\n"
+    text.push("Average: ${tenths(count.to_f64() * 1e9 / sum.to_f64())} fps\n")
+    text.push("Slowest 1% from: ${tenths(1e9 / slow.to_f64())} fps\n")
+    text.push("Longer than 25 ms: ${over[0]}, 50 ms: ${over[1]}, 100 ms: ${over[2]}\n")
+    text.push("Longest:")
+    for i in 0..std.num.min(count, 5) { text.push(" ${tenths(sorted[count - 1 - i].to_f64() / 1e6)} ms") }
+    text.push("\n")
+    text
+}

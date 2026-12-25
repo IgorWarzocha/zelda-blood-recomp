@@ -185,7 +185,7 @@ fn random() -> u64 needs { std.sys.Random } fails { Halt } {
 /// The game window gained or lost focus.
 pub fn Host.set_focus(h: Host, focused: bool) {
     h.system.with { mut s =>
-        s.focused = focused || h.settings.assume_focus
+        s.focused = focused || h.background.load(.Relaxed)
         if s.notifications.len() < MOST_NOTIFICATIONS { s.notifications.push(FOCUS_CHANGED) }
     }
     h.news()

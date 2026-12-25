@@ -3,7 +3,6 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "audio", source: .Path { path: "../audio" }, allow_ffi: true },
-        Dep { name: "cfg", source: .Path { path: "../cfg" } },
         Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },
         Dep { name: "fs", source: .Path { path: "../fs" } },
         Dep { name: "gpu", source: .Path { path: "../gpu" }, allow_ffi: true },
@@ -15,6 +14,7 @@ Package {
         Dep { name: "nvn_api", source: .Path { path: "../nvn_api" }, allow_ffi: true },
         Dep { name: "os_asm", source: .Path { path: "../os_asm" }, allow_ffi: true },
         Dep { name: "platform", source: .Path { path: "../platform" }, allow_ffi: true },
+        Dep { name: "player", source: .Path { path: "../player" }, allow_ffi: true },
         Dep { name: "render", source: .Path { path: "../render" }, allow_ffi: true },
         Dep { name: "rt_module", source: .Path { path: "../rt_module" }, allow_ffi: true },
         Dep { name: "sdl_sys", source: .Path { path: "../sdl_sys" }, allow_ffi: true },

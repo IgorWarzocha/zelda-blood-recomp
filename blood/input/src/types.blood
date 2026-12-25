@@ -138,6 +138,10 @@ fn NpadButtons.from_bits(bits: u64) -> NpadButtons {
     NpadButtons { bits }
 }
 
+pub fn NpadButtons.has(b: NpadButtons, action: Action) -> bool {
+    NpadButtons.bit(action).difference(b).is_empty()
+}
+
 pub fn NpadButtons.union(a: NpadButtons, b: NpadButtons) -> NpadButtons {
     NpadButtons { bits: a.bits | b.bits }
 }

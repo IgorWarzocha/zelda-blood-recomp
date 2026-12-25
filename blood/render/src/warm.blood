@@ -60,6 +60,8 @@ pub fn is_warm(g: gpu.Gpu, romfs: str, directory: str) -> bool needs { std.sys.F
 
 /// The file that says so.
 priv const READY: str = "ready"
+/// Shaders in the game's files that cannot be compiled, and why.
+priv const REFUSED: str = "refused.txt"
 
 /// Compile everything. `romfs` holds the game's files, `directory` what is
 /// remembered about shaders between runs.
@@ -72,6 +74,7 @@ pub fn warm(
     vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
 } fails { shader_prep.Error, std.sys.IoError } {
     let start = std.sys.Clock.now()
+    std.sys.Fs.make_dir_all(directory)?
     let kit = Kit.of(g)
     let habits = Habits.load(std.path.join(directory, HABITS))
     let library = shader_prep.Library.open(romfs)?
@@ -84,10 +87,12 @@ pub fn warm(
     }
     progress.total.store(found.len(), .Relaxed)
     std.sys.Stdio.eprintln("render: ${found.len()} shaders to prepare, found in ${(std.sys.Clock.now() - start) / 1_000_000} ms")
-    let broken = std.sync.Atomic.new(0u64)
-    std.tasks.for_n_unordered(found.len(), width) { at => warm_one(kit, found[at], habits, progress, broken) }
-    std.sys.Stdio.eprintln("render: prepared in ${(std.sys.Clock.now() - start) / 1_000_000} ms, ${broken.load(.Relaxed)} failed")
+    let refused: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    std.tasks.for_n_unordered(found.len(), width) { at => warm_one(kit, found[at], habits, progress, refused) }
+    let reasons = refused.into_inner()
+    std.sys.Stdio.eprintln("render: prepared in ${(std.sys.Clock.now() - start) / 1_000_000} ms, ${reasons.len()} refused")
     if !progress.stop.load(.Relaxed) {
+        std.sys.write_text(std.path.join(directory, REFUSED), std.text.join(reasons, "\n"))?
         std.sys.Fs.write_atomic(std.path.join(directory, READY), std.bytes.of_str(stamp(g.device, romfs)?))?
     }
 }
@@ -113,7 +118,7 @@ priv fn warm_one(
     f: shader.Found,
     habits: Habits,
     progress: Progress,
-    broken: std.sync.Atomic<u64>
+    refused: std.sync.Mutex<Vec<str>>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } {
     if progress.stop.load(.Relaxed) {
         return
@@ -123,9 +128,8 @@ priv fn warm_one(
     match try_build(k, Job { at: 0, source: f.source.clone(), task: before, more: habits.of(f.source) }, mut a) {
         .Ok(p) => p.drop_parts(k.device)
         .Err(e) => {
-            if broken.fetch_add(1, .Relaxed) < 20_000 {
-                std.sys.Stdio.eprintln("render: ${e.why} (${std.enc.hex_32(f.source.identity())})")
-            }
+            let line = "${std.enc.hex_32(f.source.identity())} ${e.why}"
+            refused.with { mut r => r.push(line.clone()) }
         }
     }
     a.clear()

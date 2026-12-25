@@ -1,0 +1,99 @@
+namespace player
+
+// Drawing the interface: rectangles and letters into plain pixels.
+
+pub extern service FontRaw {
+    fn font(which: u32, mut out: [u8]) -> u64 = "zply_font"
+}
+
+/// The printable ASCII letters at one size: how far each moves the pen, then
+/// each one's coverage in a cell of its own.
+struct Font {
+    size: u32
+    data: Vec<u8>
+}
+
+const LETTERS: u64 = 95
+
+/// The letters that suit a window this high.
+fn Font.for_height(height: u32) -> Font needs { FontRaw } {
+    let (which, size) = if height < 900 { (0u32, 18u32) } else if height < 1200 { (1u32, 20u32) } else if height < 1800 { (2u32, 26u32) } else { (3u32, 32u32) }
+    let nothing: Vec<u8> = []
+    let data: Vec<u8> = Vec.filled(FontRaw.font(which, mut nothing), 0)
+    let _ = FontRaw.font(which, mut data)
+    Font { size, data }
+}
+
+fn Font.line(f: Font) -> u32 {
+    f.size + 7
+}
+
+fn letter(byte: u8) -> u64 {
+    if byte >= 32 && byte < 127 { byte.to_u64() - 32 } else { 31 }
+}
+
+fn Font.width(f: Font, text: str) -> u32 {
+    let sum: u32 = 0
+    for i in 0..text.len() { sum += f.data[letter(text.byte(i))].to_u32() }
+    sum
+}
+
+@derive(Copy)
+struct Color { red: u8, green: u8, blue: u8, alpha: u8 }
+
+/// Pixels to lay over the game's picture, with their place in the window.
+pub struct Canvas {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+fn Canvas.new(x: u32, y: u32, width: u32, height: u32) -> Canvas {
+    Canvas { x, y, width, height, rgba: Vec.filled(width.to_u64() * height.to_u64() * 4, 0) }
+}
+
+fn Canvas.box(mut c: Canvas, x: u32, y: u32, width: u32, height: u32, color: Color) {
+    let right = std.num.min(x + width, c.width)
+    let bottom = std.num.min(y + height, c.height)
+    for row in y..bottom {
+        for column in x..right {
+            let at = (row.to_u64() * c.width.to_u64() + column.to_u64()) * 4
+            c.rgba[at] = color.red
+            c.rgba[at + 1] = color.green
+            c.rgba[at + 2] = color.blue
+            c.rgba[at + 3] = color.alpha
+        }
+    }
+}
+
+fn Canvas.text(mut c: Canvas, font: Font, x: u32, y: u32, text: str, color: Color) {
+    let wide = font.size + 4
+    let high = font.size + 8
+    let pen = x
+    for i in 0..text.len() {
+        let which = letter(text.byte(i))
+        let from = LETTERS + which * wide.to_u64() * high.to_u64()
+        for row in 0..high {
+            for column in 0..wide {
+                let cover = font.data[from + (row * wide + column).to_u64()].to_u32()
+                if cover != 0 && pen + column < c.width && y + row < c.height {
+                    c.mix(((y + row).to_u64() * c.width.to_u64() + (pen + column).to_u64()) * 4, color, cover)
+                }
+            }
+        }
+        pen += font.data[which].to_u32()
+    }
+}
+
+fn Canvas.mix(mut c: Canvas, at: u64, color: Color, cover: u32) {
+    let over = cover * color.alpha.to_u32() / 255
+    if over == 0 { return }
+    let under = c.rgba[at + 3].to_u32() * (255 - over) / 255
+    let whole = over + under
+    c.rgba[at] = ((color.red.to_u32() * over + c.rgba[at].to_u32() * under) / whole).to_u8()
+    c.rgba[at + 1] = ((color.green.to_u32() * over + c.rgba[at + 1].to_u32() * under) / whole).to_u8()
+    c.rgba[at + 2] = ((color.blue.to_u32() * over + c.rgba[at + 2].to_u32() * under) / whole).to_u8()
+    c.rgba[at + 3] = whole.to_u8()
+}

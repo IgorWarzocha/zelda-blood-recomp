@@ -24,7 +24,14 @@ pub struct Window {
     priv last: std.sync.Atomic<u64>
     priv acquire_ns: std.sync.Atomic<u64>
     priv present_ns: std.sync.Atomic<u64>
+    /// When each picture was shown, for whoever keeps the figures.
+    priv times: std.sync.Mutex<Vec<u64>>
+    priv memory_used: std.sync.Atomic<u64>
+    priv memory_there: std.sync.Atomic<u64>
 }
+
+/// The most times kept while nobody takes them.
+priv const MOST_TIMES: u64 = 1024
 
 /// The game's pictures that reached the window, and nanoseconds spent getting
 /// images from the window and giving them back.
@@ -47,12 +54,16 @@ pub fn Window.new(width: u32, height: u32) -> Window {
         last: std.sync.Atomic.new(0)
         acquire_ns: std.sync.Atomic.new(0)
         present_ns: std.sync.Atomic.new(0)
+        times: std.sync.Mutex.new([])
+        memory_used: std.sync.Atomic.new(0)
+        memory_there: std.sync.Atomic.new(0)
     }
 }
 
 pub fn Window.close(move w: Window) {
-    let Window { overlay, .. } = w
+    let Window { overlay, times, .. } = w
     let _ = overlay.into_inner()
+    let _ = times.into_inner()
 }
 
 priv fn pack(width: u32, height: u32) -> u64 {
@@ -90,6 +101,16 @@ pub fn Window.tally(w: Window) -> Tally {
     }
 }
 
+/// When each picture since the last call was shown.
+pub fn Window.take_times(w: Window) -> Vec<u64> {
+    w.times.with { mut t => std.mem.replace(mut t, []) }
+}
+
+/// The card's memory this program uses, and what it may use.
+pub fn Window.card_memory(w: Window) -> (u64, u64) {
+    (w.memory_used.load(.Relaxed), w.memory_there.load(.Relaxed))
+}
+
 priv struct Screen {
     presenter: gpu.Presenter
     overlay: Option<gpu.OverlayPixels>
@@ -105,7 +126,7 @@ priv fn Screen.catch_up(mut s: Screen, w: Window) -> bool needs { vulkan_sys.Vul
     if offered != 0 {
         s.presenter.replace_surface(offered)
     }
-    let fresh = w.overlay.with { mut waiting => waiting.pop() ?? .Some(gpu.OverlayPixels { version: std.u64.MAX, width: 0, height: 0, rgba: [] }) }
+    let fresh = w.overlay.with { mut waiting => waiting.pop() ?? .Some(gpu.OverlayPixels { version: std.u64.MAX, x: 0, y: 0, width: 0, height: 0, rgba: [] }) }
     let changed = if fresh is .Some(o) { o.version != std.u64.MAX } else { true }
     if changed {
         s.overlay = fresh
@@ -198,8 +219,15 @@ priv fn Screen.serve(
                     s.presenter.take(p)?
                 }
                 if s.show(w)? {
-                    w.last.store(std.sys.Clock.now(), .Relaxed)
+                    let now = std.sys.Clock.now()
+                    w.last.store(now, .Relaxed)
                     let _ = w.shown.fetch_add(1, .Relaxed)
+                    w.times.with { mut t => if t.len() < MOST_TIMES { t.push(now) } }
+                    if s.overlay is .Some(_) {
+                        let (used, there) = s.presenter.memory()
+                        w.memory_used.store(used, .Relaxed)
+                        w.memory_there.store(there, .Relaxed)
+                    }
                 }
                 f.board.finish(shown)
             }

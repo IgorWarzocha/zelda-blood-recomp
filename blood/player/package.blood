@@ -1,0 +1,10 @@
+Package {
+    name: "player"
+    ffi: Ffi {
+        symbols: ["zply_*"]
+        linux: Link {
+            c_sources: ["csrc/fonts.c"]
+            c_flags: ["-std=c23"]
+        }
+    }
+}

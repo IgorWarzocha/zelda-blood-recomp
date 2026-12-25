@@ -3,7 +3,7 @@ namespace host
 pub fn main() -> u8 {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Unsafe,
-        platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw, media_codecs.CodecsRaw,
+        platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw, media_codecs.CodecsRaw, player.FontRaw,
         sdl_sys.Sdl3Raw, sdl_sys.Sdl3.Live, sdl_sys.SoundRaw,
         vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, vma_sys.Vma
     } {
@@ -13,17 +13,34 @@ pub fn main() -> u8 {
             return 2
         }
         gpu.configure_driver()
-        let settings = Settings.new(
-            arguments[0].clone(),
-            arguments[1].clone(),
-            arguments[2].clone(),
-            arguments[3].clone()
-        ) catch {
-            e => { std.sys.Stdio.eprintln("zelda: settings: $e"); return 1 }
-        }
-        match try play(settings) {
+        match try start(arguments) {
+            .Ok(true) => 0
+            .Ok(false) => { std.sys.Stdio.eprintln("zelda: the time for this run is up"); OUT_OF_TIME }
             .Err(.Fault { detail }) => { std.sys.Stdio.eprintln("zelda: $detail"); 1 }
-            _ => 0
+            .Err(_) => 0
         }
+    }
+}
+
+/// What `timeout` answers too.
+const OUT_OF_TIME: u8 = 124
+
+/// Play with the player's settings, one game at a time in a profile.
+fn start(arguments: [str]) -> bool needs {
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio, std.Unsafe, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks,
+    vma_sys.Vma, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+} fails { Halt } {
+    let profile = arguments[3].clone()
+    try {
+        std.sys.Fs.make_dir_all(profile)?
+        std.sys.Fs.with_lock(std.path.join(profile, "native-profile.lock"), .ExclusiveNonBlocking) {
+            let store = player.Store.open(std.path.join(profile, "totk.ini"))?
+            let settings = Settings.new(arguments[0].clone(), arguments[1].clone(), arguments[2].clone(), profile.clone(), store)?
+            play(settings, move store)?
+        }?
+    } catch {
+        std.sys.IoError { path, kind, .. } => fail .Fault { detail: "profile $path: $kind" }
+        e => fail e
     }
 }

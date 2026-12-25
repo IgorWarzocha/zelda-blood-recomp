@@ -16,6 +16,8 @@ const CHORD: u16 = 0x0fc3
 linear struct Screen {
     window: sdl_sys.WindowHandle
     fullscreen: bool
+    /// The size the player chose for it.
+    wanted: (i32, i32)
 }
 
 fn said(e: sdl_sys.Error) -> Halt {
@@ -32,7 +34,7 @@ fn Screen.open(settings: Settings) -> Screen needs { sdl_sys.Sdl3, std.sys.Env, 
     let window = sdl_sys.Sdl3.create_window(TITLE, sdl_sys.WindowConfig { width, height }) catch {
         e => { sdl_sys.Sdl3.quit(); fail said(e) }
     }
-    let s = Screen { window, fullscreen: false }
+    let s = Screen { window, fullscreen: false, wanted: settings.window }
     // A window of another size or shape still shows the game.
     sdl_sys.Sdl3.set_window_pixels(s.window, width, height) catch { _ => () }
     if settings.fullscreen { s.show_whole(true) }
@@ -65,6 +67,11 @@ fn Screen.surface(s: Screen, instance: u64) -> u64 needs { sdl_sys.Sdl3 } fails 
     sdl_sys.Sdl3.vulkan_create_surface(s.window, instance) catch { e => fail said(e) }
 }
 
+/// Whether the player's keys go to this window.
+fn Screen.is_front(s: Screen) -> bool needs { sdl_sys.Sdl3 } {
+    sdl_sys.Sdl3.window_flags(s.window) & sdl_sys.WINDOW_INPUT_FOCUS != 0
+}
+
 /// Start looking for gamepads. Without them there is still the keyboard.
 fn start_pads(settings: Settings) needs { sdl_sys.Sdl3, std.sys.Env, std.sys.Stdio } {
     if settings.no_input { return }
@@ -79,10 +86,10 @@ fn start_pads(settings: Settings) needs { sdl_sys.Sdl3, std.sys.Env, std.sys.Std
 }
 
 /// Look after the window until the game ends. Closing it ends the game.
-fn Host.mind(h: Host, mut s: Screen, instance: u64) needs {
-    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Stdio
+fn Host.mind(h: Host, mut s: Screen, mut i: Interface, instance: u64) needs {
+    lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
 } {
-    h.set_focus(sdl_sys.Sdl3.window_flags(s.window) & sdl_sys.WINDOW_INPUT_FOCUS != 0)
+    h.set_focus(s.is_front())
     let pads = input.Pads.new()
     let before = std.sys.Clock.now()
     std.sys.Stdio.eprintln("present.clock_bridge: private_ns=$before monotonic_before_ns=$before monotonic_after_ns=$before")
@@ -92,7 +99,7 @@ fn Host.mind(h: Host, mut s: Screen, instance: u64) needs {
         let hotplug = false
         while next is .Some(event) {
             if event.kind == sdl_sys.EVENT_GAMEPAD_ADDED || event.kind == sdl_sys.EVENT_GAMEPAD_REMOVED { hotplug = true }
-            h.heed(mut s, event)
+            h.heed(mut s, mut i, event)
             next = sdl_sys.Sdl3.poll_event()
         }
         h.handle_pads(mut pads, hotplug)
@@ -103,7 +110,12 @@ fn Host.mind(h: Host, mut s: Screen, instance: u64) needs {
             let tally = h.window.tally()
             std.sys.Stdio.eprintln("present.counter: frames=${tally.shown} last_present_ns=${tally.last_ns}")
         }
+        h.tend(mut s, mut i)
         h.hold_mouse(s)
+        if h.settings.limit_ns != 0 && now - before >= h.settings.limit_ns {
+            h.late.store(true, .Relaxed)
+            h.shut_down()
+        }
         if h.window.needs_surface() {
             match try s.surface(instance) {
                 .Ok(surface) => h.window.offer(surface)
@@ -142,8 +154,13 @@ fn Host.hold_mouse(h: Host, s: Screen) needs { sdl_sys.Sdl3 } {
     }
 }
 
-fn Host.heed(h: Host, mut s: Screen, event: sdl_sys.ZsdlEvent) needs { lifted.LiftedRaw, sdl_sys.Sdl3 } {
-    if !h.settings.no_input { h.pad.with { mut p => p.player.heed(event) } }
+fn Host.heed(h: Host, mut s: Screen, mut i: Interface, event: sdl_sys.ZsdlEvent) needs {
+    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Env, std.sys.Fs
+} {
+    if !h.settings.no_input {
+        h.pad.with { mut p => p.player.heed(event) }
+        if press_of(event, i.session.is_open()) is .Some(press) { h.press(mut s, mut i, press) }
+    }
     match event.kind {
         sdl_sys.EVENT_QUIT | sdl_sys.EVENT_WINDOW_CLOSE_REQUESTED => h.shut_down()
         sdl_sys.EVENT_WINDOW_FOCUS_GAINED => h.set_focus(true)

@@ -5,9 +5,10 @@ namespace host
 /// The SDK's startup function, which calls the game's `nnMain`.
 const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 
-/// Run the game to its end. Fails with what went wrong, if something did.
-pub fn play(settings: Settings) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+/// Run the game to its end. False if its time ran out first. Fails with what
+/// went wrong, if something did.
+pub fn play(settings: Settings, move store: player.Store) -> bool needs {
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -16,22 +17,28 @@ pub fn play(settings: Settings) needs {
         lifted.Error { detail } => fail Halt.Fault { detail }
     }
     let game = load(native, settings.exefs)?
-    choose_code(native, game.natives.len() + MOST_UNKNOWN)?
+    choose_code(native, game.natives.len() + MOST_UNKNOWN, settings.picture)?
     let screen = Screen.open(settings)?
-    let played = try play_on(mut screen, settings, native, move game, epoch)
+    let played = try play_on(mut screen, settings, move store, native, move game, epoch)
     screen.close()
     played?
 }
 
-fn play_on(mut screen: Screen, settings: Settings, native: lifted.Library, move game: Game, epoch: u64) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+fn play_on(
+    mut screen: Screen,
+    settings: Settings,
+    move store: player.Store,
+    native: lifted.Library,
+    move game: Game,
+    epoch: u64
+) -> bool needs {
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
-    let card = Card.open(screen)?
     let system = System.open(settings.profile)?
     let main = game.start
-    let space = lay_out(native, game.modules)?
+    let space = lay_out(native, game.modules, settings.picture)?
     let stack = add_stack(mut space) catch {
         e => { space.close(); fail Halt.Fault { detail: "guest memory: ${e.message()}" } }
     }
@@ -42,6 +49,14 @@ fn play_on(mut screen: Screen, settings: Settings, native: lifted.Library, move 
     let files = Files.open(settings, system.user) catch {
         halt => { space.close(); fail halt }
     }
+    let ready = open_card(mut screen, settings) catch {
+        halt => { files.close(); space.close(); fail halt }
+    }
+    let .Some(card) = move ready else {
+        files.close()
+        space.close()
+        return true
+    }
     let k = kernel.Kernel.with_memory(move space)
     let first = try {
         let id = k.spawn_main(stack.0, stack.1)?
@@ -51,15 +66,34 @@ fn play_on(mut screen: Screen, settings: Settings, native: lifted.Library, move 
     let options = front_options(native)
     let player = input.Player.new(settings.controls, input.Route.from_env())
     let h = Host.new(move k, epoch, move game, settings, move system, move files, options, memory, size, move player)
+    let interface = Interface.new(move store, settings.profile)
     match first {
-        .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen)
+        .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen, mut interface)
         .Err(e) => h.give_up("guest kernel: $e")
     }
     let failure = h.failure()
+    let late = h.late.load(.Relaxed)
     h.close()
     if failure is .Some(detail) {
         fail .Fault { detail }
     }
+    !late
+}
+
+/// The card with everything on it that the game needs, or nothing if the
+/// player closed the window meanwhile.
+fn open_card(mut screen: Screen, settings: Settings) -> Option<Card> needs {
+    player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vma_sys.Vma,
+    vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+} fails { Halt } {
+    let card = Card.open(screen)?
+    let Card { gpu, presenter, instance } = card
+    let prepared = try prepare(mut screen, gpu, mut presenter, instance, settings)
+    if prepared is .Ok(true) { return .Some(Card { gpu, presenter, instance }) }
+    presenter.close() catch { e => fail broken(e) }
+    gpu.close()
+    let _ = prepared?
+    .None
 }
 
 struct Game {
@@ -128,8 +162,10 @@ fn entry_of(symbols: rt_module.SymbolTable, name: str) -> u64 fails { Halt } {
 }
 
 /// Settle which variants of the lifted code run and what the host answers.
-fn choose_code(native: lifted.Library, functions: u64) needs { lifted.LiftedRaw } fails { Halt } {
-    let flags: Vec<bool> = Vec.filled(native.table.sets.len(), false)
+fn choose_code(native: lifted.Library, functions: u64, picture: Picture) needs { lifted.LiftedRaw } fails { Halt } {
+    let flags: Vec<bool> = []
+    for set in native.table.sets { flags.push(set.name == LARGER_PICTURE && picture.patched) }
+    if picture.patched && !flags.contains(true) { fail .Fault { detail: "this game library only has the game's own picture sizes" } }
     match try lifted.configure_patches(flags) {
         .Ok(_) => ()
         .Err(e) => fail .Fault { detail: e.detail }
@@ -141,8 +177,22 @@ fn choose_code(native: lifted.Library, functions: u64) needs { lifted.LiftedRaw 
     lifted.answer(answers)
 }
 
+/// The changes to the game that let it draw at the sizes it is told.
+const LARGER_PICTURE: str = "oot_native1080"
+
+/// The page after the game's main program that tells the changed code how
+/// large to draw.
+fn size_page(offset: u32, picture: Picture) -> Vec<u8> {
+    let page = std.bytes.Bytes.new()
+    for _ in 0..offset { page.push_byte(0) }
+    page.push_u32_le(picture.scene.0)
+    page.push_u32_le(picture.scene.1)
+    while page.len() < 4096 { page.push_byte(0) }
+    page.into_vec()
+}
+
 /// Guest memory with the game's modules in place.
-fn lay_out(native: lifted.Library, modules: [rt_module.LoadedModule]) -> memory.AddressSpace needs {
+fn lay_out(native: lifted.Library, modules: [rt_module.LoadedModule], picture: Picture) -> memory.AddressSpace needs {
     memory.GuestIo, platform.OsMem
 } fails { Halt } {
     let ranges: Vec<memory.Range> = []
@@ -160,6 +210,15 @@ fn lay_out(native: lifted.Library, modules: [rt_module.LoadedModule]) -> memory.
                 text_end: m.module.text_end,
                 data_off: m.module.data_off
             }, m.image)?
+        }
+        if picture.patched && native.table.scene is .Some(place) {
+            space.install_image(memory.ModuleImage {
+                name: "picture size",
+                base: memory.GuestAddr.new(native.table.page),
+                size: 4096,
+                text_end: 0,
+                data_off: 0
+            }, size_page(place.offset, picture))?
         }
     }
     if filled is .Err(e) {

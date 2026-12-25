@@ -58,6 +58,11 @@ pub fn Presenter.lost_surface(p: Presenter) -> bool {
     p.surface == 0
 }
 
+/// The card's memory this program uses, and what it may use.
+pub fn Presenter.memory(p: Presenter) -> (u64, u64) needs { vma_sys.Vma } {
+    p.gpu.allocator.room()
+}
+
 pub fn Presenter.replace_surface(mut p: Presenter, surface: u64) needs { vulkan_sys.VulkanRaw } {
     if p.surface != 0 {
         vulkan_sys.VulkanRaw.destroy_surface_khr(p.instance, p.surface, 0)
@@ -201,8 +206,8 @@ priv fn Presenter.draw(
     if drawn {
         let drawing = vulkan_sys.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
         target.order(command, COPY_WRITE, DRAW_COLOR, copying, drawing, mut p.gpu.arena)
-        if p.overlay is .Some(o) {
-            o.draw(mut p.gpu, chain.views[index], chain.width, chain.height)?
+        if p.overlay is .Some(o) && overlay is .Some(pixels) {
+            o.draw(mut p.gpu, chain.views[index], chain.width, chain.height, pixels.x, pixels.y)?
         }
         target.order(command, DRAW_COLOR, nothing, drawing, show, mut p.gpu.arena)
     } else {

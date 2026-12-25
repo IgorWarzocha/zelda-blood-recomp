@@ -1,0 +1,146 @@
+namespace player
+
+// The settings menu: what can be chosen, and moving around in it.
+
+/// Something the player can choose.
+@derive(Eq)
+pub struct Row {
+    pub name: str
+    pub label: str
+    /// What it is until the player chooses.
+    pub usual: str
+    /// Words with `|` between them, or `least..most/step`.
+    pub options: str
+    /// Where it goes in `totk.ini`.
+    pub heading: str
+    /// Only looked at when the game starts.
+    pub at_start: bool
+}
+
+const TABS: [str; 5] = ["Screen", "Game", "Sound", "Controls", "Log"]
+
+const LANGUAGES: str = "auto|en-US|en-GB|fr|fr-CA|de|it|es|es-419|pt|pt-BR|nl|ru|ja|ko|zh-Hans|zh-Hant"
+const WINDOWS: str = "1280x720|1366x768|1600x900|1920x1080|2560x1440"
+
+/// Tab, name, label, usual, options, heading, whether only at start.
+const ROWS: [(u64, str, str, str, str, str, bool); 17] = [
+    (0, "FULLSCREEN", "Fullscreen", "1", "0|1", "display", false),
+    (0, "WINDOW_SIZE", "Window", "1920x1080", WINDOWS, "display", false),
+    (0, "FSR411_PRESET", "FSR 4.1", "native", "off|native|quality|balanced|performance", "display", true),
+    (0, "SHARPNESS", "Sharpness", "80", "0..100/5", "display", true),
+    (0, "PERF_OVERLAY", "Performance", "off", "off|fps|full", "display", false),
+    (1, "LANG", "Language", "auto", LANGUAGES, "language", true),
+    (1, "OPERATION_MODE", "Mode", "docked", "docked|handheld", "language", true),
+    (1, "ASSUME_FOCUS", "Play in background", "1", "0|1", "display", false),
+    (2, "VOLUME", "Volume", "100", "0..100/5", "audio", false),
+    (2, "RUMBLE_STRENGTH", "Rumble", "130", "0..300/10", "input", false),
+    (2, "RUMBLE_CURVE", "Rumble curve", "0.6", "0.2..1.5/0.1", "input", false),
+    (2, "RUMBLE_TRIGGERS", "Trigger rumble", "0", "0|1", "input", false),
+    (2, "RUMBLE_HD", "HD rumble", "auto", "auto|off", "input", false),
+    (3, "PAD_LAYOUT", "Pad layout", "auto", "auto|nintendo|xbox|xbox_prompts", "input", false),
+    (3, "STICK_DEADZONE", "Deadzone", "8", "0..50/1", "input", false),
+    (3, "MOUSE_SENS", "Mouse", "1", "0..10/0.5", "input", false),
+    (3, "MOTION", "Motion", "1", "0|1", "input", false)
+]
+
+fn row_of(name: str) -> Option<Row> {
+    for (_, known, label, usual, options, heading, at_start) in ROWS {
+        if known == name {
+            return .Some(Row {
+                name: known.clone(),
+                label: label.clone(),
+                usual: usual.clone(),
+                options: options.clone(),
+                heading: heading.clone(),
+                at_start
+            })
+        }
+    }
+    .None
+}
+
+/// What the player did, from whatever they hold.
+@derive(Copy, Eq)
+pub enum Press {
+    Menu
+    Overlay
+    Cancel
+    Accept
+    Up
+    Down
+    Left
+    Right
+    NextTab
+    PreviousTab
+    /// In window pixels.
+    Click { x: u32, y: u32 }
+}
+
+/// A line of the menu.
+@derive(Eq)
+enum Line {
+    Choose { row: Row }
+    StartLog
+    StopLog
+    Continue
+    Quit
+}
+
+struct Menu {
+    open: bool
+    tab: u64
+    cursor: u64
+}
+
+fn Menu.lines(m: Menu) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for (tab, name, _, _, _, _, _) in ROWS {
+        if tab == m.tab && row_of(name) is .Some(row) { lines.push(.Choose { row }) }
+    }
+    if m.tab == TABS.len() - 1 {
+        lines.push(.StartLog)
+        lines.push(.StopLog)
+    }
+    lines.push(.Continue)
+    lines.push(.Quit)
+    lines
+}
+
+fn Menu.turn(mut m: Menu, forward: bool) {
+    m.tab = (m.tab + (if forward { 1u64 } else { TABS.len() - 1 })) % TABS.len()
+    m.cursor = 0
+}
+
+/// What an option looks like to the player.
+fn shown_as(row: Row, value: str) -> str {
+    if row.options == "0|1" { return if value == "0" { "Off" } else { "On" } }
+    // Words get a capital; sizes and language codes stay as they are.
+    if value.len() < 3 || value.byte(0) < 97 || value.contains("-") { return value.clone() }
+    let first = value[0..1].clone()
+    let rest = value[1..value.len()].clone()
+    "${std.text.upper(first)}${rest.replace("_", " ")}"
+}
+
+/// The option after or before this one, if there is one.
+fn beside(row: Row, value: str, forward: bool) -> Option<str> {
+    if row.options.contains("..") {
+        let ends = row.options.split("..")
+        let rest = ends[1].split("/")
+        let least = std.num.parse_f64(ends[0]) ?? 0.0
+        let most = std.num.parse_f64(rest[0]) ?? 0.0
+        let step = std.num.parse_f64(rest[1]) ?? 1.0
+        let now = std.num.parse_f64(value) ?? least
+        let next = std.f64.clamp(if forward { now + step } else { now - step }, least, most)
+        return .Some(if rest[1].contains(".") { tenths(next) } else { "${(next + 0.5).to_u64()}" })
+    }
+    let options = row.options.split("|")
+    let at: u64 = 0
+    for i in 0..options.len() { if options[i] == value { at = i } }
+    options.get_cloned((at + (if forward { 1u64 } else { options.len() - 1 })) % options.len())
+}
+
+/// A positive number with one decimal.
+fn tenths(value: f64) -> str {
+    let n = (std.f64.clamp(value, 0.0, 1e15) * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}"
+}

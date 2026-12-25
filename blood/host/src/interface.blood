@@ -1,0 +1,203 @@
+namespace host
+
+// The player's own menu and figures over the game, and the screen that stands
+// in while shaders are prepared.
+
+const KEY_ESCAPE: u32 = 41
+const KEY_F1: u32 = 58
+const KEY_F10: u32 = 67
+
+struct Interface {
+    session: player.Session
+    /// Counts the pictures drawn, so that the card knows a new one.
+    version: u64
+    /// The gamepad's buttons at the last look, while the menu is open.
+    held: input.NpadButtons
+}
+
+fn Interface.new(move store: player.Store, profile: str) -> Interface {
+    Interface {
+        session: player.Session.new(store, std.path.join(profile, "perf-log.txt")),
+        version: 0,
+        held: input.NpadButtons.empty()
+    }
+}
+
+/// What a key means to the menu. While it is closed only two mean anything.
+fn press_of(event: sdl_sys.ZsdlEvent, open: bool) -> Option<player.Press> {
+    if event.kind == sdl_sys.EVENT_MOUSE_BUTTON_DOWN {
+        if !open || event.button != 1 { return .None }
+        return .Some(.Click { x: std.f32.max(event.x, 0.0).to_u32(), y: std.f32.max(event.y, 0.0).to_u32() })
+    }
+    if event.kind != sdl_sys.EVENT_KEY_DOWN || event.key_mod & CHORD != 0 { return .None }
+    let first = event.repeat == 0
+    match event.scancode {
+        KEY_F1 if first => .Some(.Menu)
+        KEY_F10 if first => .Some(.Overlay)
+        _ if !open => .None
+        KEY_ESCAPE if first => .Some(.Cancel)
+        40 if first => .Some(.Accept)
+        82 => .Some(.Up)
+        81 => .Some(.Down)
+        80 => .Some(.Left)
+        79 => .Some(.Right)
+        8 if first => .Some(.NextTab)
+        20 if first => .Some(.PreviousTab)
+        _ => .None
+    }
+}
+
+/// The gamepad's buttons that mean something to the menu.
+fn pad_presses(new: input.NpadButtons) -> Vec<player.Press> {
+    let known: Vec<(input.Action, player.Press)> = [
+        (.A, .Accept), (.B, .Cancel), (.R, .NextTab), (.L, .PreviousTab), (.Up, .Up), (.Down, .Down), (.Left, .Left),
+        (.Right, .Right), (.StickLUp, .Up), (.StickLDown, .Down), (.StickLLeft, .Left), (.StickLRight, .Right)
+    ]
+    let out: Vec<player.Press> = []
+    for (action, press) in known { if new.has(action) { out.push(press) } }
+    out
+}
+
+/// Carry out what the player asked the menu for.
+fn Host.press(h: Host, mut s: Screen, mut i: Interface, press: player.Press) needs {
+    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Env, std.sys.Fs
+} {
+    let asked = i.session.press(press)
+    if asked.menu {
+        let open = i.session.is_open()
+        i.held = input.NpadButtons.empty()
+        h.pad.with { mut p => p.player.open_menu(open) }
+    }
+    if asked.settings { h.settle(mut s, i.session.store) }
+    if asked.quit { h.shut_down() }
+}
+
+/// Put changed settings into effect.
+fn Host.settle(h: Host, mut s: Screen, store: player.Store) needs { sdl_sys.Sdl3, std.sys.Env } {
+    let controls = controls_of(store)
+    h.pad.with { mut p => p.player.options = controls.clone() }
+    let volume = volume_of(store)
+    h.sound.with { mut p =>
+        p.master = volume
+        p.set_volume()
+    }
+    let background = store.on("ASSUME_FOCUS")
+    if h.background.swap(background, .Relaxed) != background { h.set_focus(s.is_front()) }
+    let whole = store.on("FULLSCREEN")
+    if whole != s.fullscreen { s.show_whole(whole) }
+    let size = window_of(store)
+    if size != s.wanted {
+        s.wanted = size
+        sdl_sys.Sdl3.set_window_pixels(s.window, size.0, size.1) catch { _ => () }
+    }
+}
+
+/// Look at the gamepad for the menu and draw what changed.
+fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
+    lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs
+} {
+    let now = std.sys.Clock.now()
+    let open = i.session.is_open()
+    let (menu, overlay) = h.pad.with { mut p => p.player.take_wishes() }
+    if menu { h.press(mut s, mut i, .Menu) }
+    if overlay { h.press(mut s, mut i, .Overlay) }
+    if open {
+        let held = h.pad.with { mut p => p.player.sample_menu(now).buttons }
+        let new = held.difference(i.held)
+        i.held = held
+        for press in pad_presses(new) { h.press(mut s, mut i, press) }
+    }
+    let facts = player.Facts {
+        now,
+        card_memory: match h.window.card_memory() {
+            (_, 0) => .None
+            room => .Some(room)
+        },
+        movie_pictures: h.movies.with { mut m => m.delivered }
+    }
+    i.session.count(h.window.take_times(), facts)
+    if i.session.draw(s.size(), facts) is .Some(drawn) {
+        i.version += 1
+        h.window.put_overlay(overlay_of(drawn, i.version))
+    }
+}
+
+fn overlay_of(drawn: Option<player.Canvas>, version: u64) -> Option<gpu.OverlayPixels> {
+    let .Some(c) = drawn else { return .None }
+    .Some(gpu.OverlayPixels { version, x: c.x, y: c.y, width: c.width, height: c.height, rgba: c.rgba.clone() })
+}
+
+/// Compile the game's shaders before its first start, with something to look
+/// at. False if the player closed the window.
+fn prepare(mut s: Screen, g: gpu.Gpu, mut presenter: gpu.Presenter, instance: u64, settings: Settings) -> bool needs {
+    player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vma_sys.Vma,
+    vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+} fails { Halt } {
+    let directory = shaders_of(settings.profile)
+    if render.is_warm(g, settings.romfs, directory) { return true }
+    let progress = render.Progress.new()
+    let over = std.sync.Atomic.new(false)
+    let problem = std.sync.Mutex.new("")
+    let closed = false
+    let shown = scope {
+        let work = fork { warm(g, settings.romfs, directory, progress, problem, over) }
+        let version: u64 = 0
+        let outcome = try {
+            while !over.load(.Acquire) {
+                let next = sdl_sys.Sdl3.wait_event(PREPARE_LOOK_MS)
+                while next is .Some(event) {
+                    if event.kind == sdl_sys.EVENT_QUIT || event.kind == sdl_sys.EVENT_WINDOW_CLOSE_REQUESTED {
+                        closed = true
+                        progress.cancel()
+                    }
+                    next = sdl_sys.Sdl3.poll_event()
+                }
+                let size = s.size()
+                if size.0 == 0 || size.1 == 0 { continue }
+                let (done, total) = progress.read()
+                version += 1
+                let drawn = overlay_of(player.draw_preparation(done, total, size), version)
+                let _ = presenter.show(size.0, size.1, drawn, PREPARE_PATIENCE_NS)?
+                if presenter.lost_surface() { presenter.replace_surface(surface_again(s, instance)?) }
+            }
+        }
+        if outcome.is_err() { progress.cancel() }
+        work.join_ok()
+        outcome
+    }
+    let why = problem.into_inner()
+    if shown is .Err(e) { fail broken(e) }
+    if !why.is_empty() { fail .Fault { detail: why } }
+    !closed
+}
+
+const PREPARE_LOOK_MS: i32 = 100
+const PREPARE_PATIENCE_NS: u64 = 100_000_000
+
+fn surface_again(s: Screen, instance: u64) -> u64 needs { sdl_sys.Sdl3 } fails { gpu.Error } {
+    s.surface(instance) catch { _ => fail gpu.Error.Surface }
+}
+
+fn shaders_of(profile: str) -> str {
+    std.path.join(profile, "shaders")
+}
+
+/// Compile every shader and say when it's over, in `problem` what went wrong.
+fn warm(
+    g: gpu.Gpu,
+    romfs: str,
+    directory: str,
+    progress: render.Progress,
+    problem: std.sync.Mutex<str>,
+    over: std.sync.Atomic<bool>
+) needs {
+    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+} {
+    let why = ""
+    render.warm(g, romfs, directory, progress) catch {
+        std.sys.IoError { path, kind, .. } => why = "shaders could not be prepared: $path: $kind"
+        _ => why = "the game's shaders could not be read"
+    }
+    problem.with { mut p => p = why.clone() }
+    over.store(true, .Release)
+}

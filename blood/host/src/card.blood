@@ -54,7 +54,7 @@ fn Host.draw(h: Host, desk: std.sync.Mutex<Vec<Card>>) needs {
         base: h.memory.base
         bytes: h.memory.bytes
         clock_hz: lifted.TICK_HZ
-        prepared: std.path.join(h.settings.profile, "shaders")
+        prepared: shaders_of(h.settings.profile)
     }
     render.run(move gpu, .Some(presenter), setup, h.front, h.work, h.window) catch {
         gpu.Error.DeviceLost => h.give_up("graphics: the card was lost")

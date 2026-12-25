@@ -71,10 +71,14 @@ pub struct Host {
     openings: std.sync.Channel<bool>
     fibers: std.sync.Mutex<lifted.Fibers>
     stopping: std.sync.Atomic<bool>
+    /// The run ended because its time was up.
+    late: std.sync.Atomic<bool>
     failure: std.sync.Mutex<Option<str>>
     modules: Vec<Construct>
     sessions: std.sync.Mutex<Sessions>
     settings: Settings
+    /// The game goes on behind other windows.
+    background: std.sync.Atomic<bool>
     sdk: Sdk
     natives: Vec<Native>
     system: std.sync.Mutex<System>
@@ -147,10 +151,12 @@ fn Host.new(
         openings: std.sync.Channel.unbounded(),
         fibers: std.sync.Mutex.new(lifted.Fibers.new()),
         stopping: std.sync.Atomic.new(false),
+        late: std.sync.Atomic.new(false),
         failure: std.sync.Mutex.new(nothing),
         modules: game.constructs,
         sessions: std.sync.Mutex.new(Sessions.new()),
         settings: settings.clone(),
+        background: std.sync.Atomic.new(settings.background),
         sdk: game.sdk,
         natives: game.natives,
         system: std.sync.Mutex.new(system),

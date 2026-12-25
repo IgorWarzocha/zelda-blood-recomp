@@ -2,10 +2,12 @@ namespace gpu
 
 // The player interface, drawn over the finished picture.
 
-/// Pixels as wide and high as they are meant to look, four bytes each. A new
-/// `version` means new pixels.
+/// Pixels as wide and high as they are meant to look, four bytes each, and
+/// where in the window they go. A new `version` means new pixels.
 pub struct OverlayPixels {
     pub version: u64
+    pub x: u32
+    pub y: u32
     pub width: u32
     pub height: u32
     pub rgba: Vec<u8>
@@ -149,7 +151,9 @@ fn Overlay.draw(
     mut g: Gpu,
     view: u64,
     width: u32,
-    height: u32
+    height: u32,
+    x: u32,
+    y: u32
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let command = g.command()?
     g.arena.clear()
@@ -167,7 +171,7 @@ fn Overlay.draw(
     vulkan_sys.VulkanRaw.cmd_begin_rendering(command, info.put(mut g.arena))
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_GRAPHICS, o.pipeline)
     o.binding.push(command, mut g.arena)
-    let viewport = vulkan_sys.VkViewport { x: 0.0, y: 0.0, width: width.to_f32(), height: height.to_f32(), min_depth: 0.0, max_depth: 1.0 }
+    let viewport = vulkan_sys.VkViewport { x: x.to_f32(), y: y.to_f32(), width: o.image.width.to_f32(), height: o.image.height.to_f32(), min_depth: 0.0, max_depth: 1.0 }
     vulkan_sys.VulkanRaw.cmd_set_viewport(command, 0, 1, viewport.put(mut g.arena))
     vulkan_sys.VulkanRaw.cmd_set_scissor(command, 0, 1, info.render_area.put(mut g.arena))
     vulkan_sys.VulkanRaw.cmd_draw(command, 4, 1, 0, 0)

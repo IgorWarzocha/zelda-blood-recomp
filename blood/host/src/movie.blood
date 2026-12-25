@@ -71,12 +71,14 @@ struct Movies {
     pools: Vec<u64>
     waiters: Vec<Waiter>
     events: Map<u64, GameEvent>
+    /// Pictures given to the game since it started.
+    delivered: u64
 }
 
 fn Movies.new() -> Movies {
     let places: Vec<Option<Decoder>> = []
     for _ in 0..MOST_MOVIES { places.push(.None) }
-    Movies { started: false, places, made: 0, pools: [], waiters: [], events: Map.new() }
+    Movies { started: false, places, made: 0, pools: [], waiters: [], events: Map.new(), delivered: 0 }
 }
 
 fn ticket_of(place: u64, slot: u64) -> u32 {
@@ -131,6 +133,7 @@ fn Movies.deliver(mut m: Movies, place: u64, mut news: Vec<kernel.EventId>) need
         if d.slots[at].shown is .Some(old) { old.picture.close() }
         d.slots[at].shown = .Some(d.ahead[0])
         d.slots[at].state = .Filled
+        m.delivered += 1
         d.ahead = std.slice.to_vec(d.ahead[1..])
         filled.push(ticket_of(place, at))
     }

@@ -70,6 +70,14 @@ priv fn system_types(m: vulkan_sys.VkPhysicalDeviceMemoryProperties) -> u32 {
     bits
 }
 
+/// The card's own memory this program uses, and what it may use.
+fn Allocator.room(a: Allocator) -> (u64, u64) needs { vma_sys.Vma } {
+    let used: u64 = 0
+    let there: u64 = 0
+    vma_sys.Vma.budget(a.raw, mut used, mut there)
+    (used, there)
+}
+
 pub fn Allocator.new(instance: u64, adapter: Adapter, device: Device) -> Allocator needs { vma_sys.Vma } fails { Error } {
     let flags: u32 = 0
     if device.caps.memory_budget {

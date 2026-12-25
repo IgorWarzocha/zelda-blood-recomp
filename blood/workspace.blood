@@ -24,6 +24,7 @@ Workspace {
         "nvn_api",
         "render",
         "platform",
+        "player",
         "host_cb",
         "media_codecs",
         "fs",
