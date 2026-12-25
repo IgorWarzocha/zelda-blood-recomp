@@ -381,13 +381,22 @@ pub fn Reports.is_full(r: Reports) -> bool {
     r.rows.len() >= MOST_ROWS * ROW
 }
 
-/// The same places in order, close ones taken together. Taking what lies between
-/// for written as well costs at most a wait, and there are far fewer to compare
-/// everything else with.
-priv fn runs(mut places: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+/// Returns `(exact_bytes, barrier_runs)` after sorting `places`. `exact_bytes`
+/// is the exact non-overlapping byte union for cohort aliasing checks;
+/// `barrier_runs` merges gaps within `NEAR` so barriers have fewer ranges.
+priv fn merge_places(mut places: Vec<(u64, u64)>) -> (u64, Vec<(u64, u64)>) {
     places.sort_by { a, b => a.0.cmp(b.0) }
     let out: Vec<(u64, u64)> = []
+    let exact: u64 = 0
+    let prev_end: u64 = 0
     for (at, size) in places {
+        if exact == 0 || at >= prev_end {
+            exact += size
+            prev_end = at + size
+        } else if at + size > prev_end {
+            exact += at + size - prev_end
+            prev_end = at + size
+        }
         let last = out.len()
         if last > 0 {
             let (start, bytes) = out[last - 1]
@@ -398,7 +407,100 @@ priv fn runs(mut places: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
         }
         out.push((at, size))
     }
-    out
+    (exact, out)
+}
+
+/// Each reset starts an independent phase. Parallelise non-overlapping phases
+/// across lanes in `reports.comp`; return the workgroup count to dispatch.
+priv fn append_cohort_directory(mut words: Vec<u64>, count: u64, bytes: u64) -> u32 {
+    if bytes < 32 {
+        return 1
+    }
+    let prefix: u64 = 0
+    let carried: Option<u64> = .None
+    while prefix < count && words[prefix * ROW] != RESET {
+        if words[prefix * ROW] == SAMPLES {
+            let c = words[prefix * ROW + 1]
+            if carried is .Some(prev) {
+                if prev != c {
+                    return 1
+                }
+            } else {
+                carried = .Some(c)
+            }
+        }
+        prefix += 1
+    }
+    if carried.is_none() {
+        prefix = 0
+    }
+    let starts: Vec<u64> = []
+    let last: Vec<(u64, u64)> = []
+    let active: Option<u64> = .None
+    let reports = prefix
+    for row in prefix..count {
+        let kind = words[row * ROW]
+        let counter = words[row * ROW + 1]
+        if kind == RESET {
+            active = .Some(counter)
+            let lane = starts.len()
+            starts.push(row)
+            let found = false
+            for i in 0..last.len() {
+                if last[i].0 == counter {
+                    last[i].1 = lane
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                last.push((counter, lane))
+            }
+        } else if kind == TIME {
+            if active.is_none() {
+                starts.push(row)
+            }
+            reports += 1
+        } else if kind == SAMPLES {
+            if active != .Some(counter) {
+                return 1
+            }
+            reports += 1
+        } else {
+            return 1
+        }
+    }
+    let lanes = starts.len()
+    if lanes < 2 || bytes != reports * 16 {
+        return 1
+    }
+    if carried is .Some(address) {
+        let found = false
+        for (counter, _) in last {
+            if counter == address {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return 1
+        }
+    }
+    // Each u64: first:16, end:16, publish:1, leading row count:31.
+    let directory = words.len()
+    for lane in 0..lanes {
+        let first = starts[lane]
+        let end = if lane + 1 < lanes { starts[lane + 1] } else { count }
+        words.push(first | (end << 16))
+    }
+    for (counter, lane) in last {
+        words[directory + lane] |= 1u64 << 32
+        if carried == .Some(counter) {
+            words[directory + lane] |= prefix << 33
+        }
+    }
+    words[7] = directory | (lanes << 32)
+    ((lanes + 31) / 32).to_u32()
 }
 
 /// Write every report asked for. Must happen before the commands are
@@ -418,8 +520,7 @@ pub fn Reports.write(
     if count == 1 && r.rows[0] == RESET && r.copies.is_empty() {
         r.arena.clear()
         let b = Barrier {}
-        o.after_shaders(mut b)
-        o.write(r.counter.address, 8, COPY_WRITE, mut b)
+        o.write_private(r.counter.address, 8, COPY_WRITE, mut b)
         o.emit(command, b, false, mut r.arena)
         vulkan_sys.VulkanRaw.cmd_fill_buffer(command, r.counter.raw, 0, 8, 0)
         o.wrote(r.counter.address, 8, COPY_WRITE)
@@ -443,14 +544,16 @@ pub fn Reports.write(
     for at in r.lists {
         r.rows[at] += count * ROW
     }
+    let (exact_bytes, written) = merge_places(mut r.places)
     let table = std.mem.replace(mut r.rows, [])
     table.append_move(std.mem.replace(mut r.pointers, []))
+    let groups = append_cohort_directory(mut table, count, exact_bytes)
     let address = g.stage_words(table)?
 
     r.arena.clear()
     let flags = vulkan_sys.VK_QUERY_RESULT_64_BIT | vulkan_sys.VK_QUERY_RESULT_WAIT_BIT
+    let qbarriers: Vec<vulkan_sys.VkBufferMemoryBarrier2> = Vec.with_capacity(r.copies.len())
     if !r.copies.is_empty() {
-        let qbarriers: Vec<vulkan_sys.VkBufferMemoryBarrier2> = Vec.with_capacity(r.copies.len())
         for c in r.copies {
             let p = r.pages[c.page]
             r.pages[c.page].last = g.upcoming()
@@ -467,23 +570,20 @@ pub fn Reports.write(
             qb.size = c.count.to_u64() * 8
             qbarriers.push(qb)
         }
-        let dep = vulkan_sys.VkDependencyInfo.empty()
-        dep.buffer_memory_barrier_count = qbarriers.len().to_u32()
-        dep.p_buffer_memory_barriers = vulkan_sys.VkBufferMemoryBarrier2.put_all(qbarriers, mut r.arena)
-        vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut r.arena))
     }
-    let written = runs(mut r.places)
     let b = Barrier {}
-    o.after_shaders(mut b)
-    o.write(r.counter.address, 8, COMPUTE_BOTH, mut b)
-    for (place, bytes) in written {
-        o.write(place, bytes, COMPUTE_BOTH, mut b)
+    if !written.is_empty() {
+        o.after_shaders(mut b)
     }
-    o.emit(command, b, false, mut r.arena)
+    o.write_private(r.counter.address, 8, COMPUTE_BOTH, mut b)
+    for (place, bytes) in written {
+        o.write(place, bytes, COMPUTE_WRITE, mut b)
+    }
+    o.emit_buffers(command, b, false, qbarriers, mut r.arena)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, r.pipeline)
     push_addresses(command, 0, [address], mut r.arena)
     push_words(command, 8, [count.to_u32()], mut r.arena)
-    vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
+    vulkan_sys.VulkanRaw.cmd_dispatch(command, groups, 1, 1)
     o.wrote(r.counter.address, 8, COMPUTE_WRITE)
     for (place, bytes) in written {
         o.wrote(place, bytes, COMPUTE_WRITE)

@@ -21,6 +21,10 @@ const PASS_WRITES: u64 = vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | vul
 const SHADER_READS: u64 = vulkan_sys.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
 const INDIRECT_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT
 const INDIRECT_READS: u64 = vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT
+const OPERAND_READ_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT
+const OPERAND_READ_ACCESS: u64 = vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
+    | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
+    | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
 const TRANSFER_READS: u64 = vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT
     | vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT
     | vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
@@ -166,6 +170,8 @@ pub struct Ordering {
     asked: u32
     /// Copies since the last barrier that showed them to drawing.
     copied: bool
+    /// Copies into brand-new operand bump memory since the last barrier that showed them.
+    operand_copied: bool
     /// Attachments written since fragments were last ordered.
     drawn: bool
     /// The game's memory was written and the processor may read it.
@@ -192,6 +198,7 @@ pub fn Ordering.new(device: Device) -> Ordering {
         stored: 0
         asked: 0
         copied: false
+        operand_copied: false
         drawn: false
         guest_written: false
     }
@@ -268,6 +275,15 @@ pub fn Ordering.write(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barri
     }
     if o.reading != 0 && by.stages & ~o.waited != 0 {
         b.add(Use { stages: o.reading, access: 0 }, by)
+    }
+    o.after_writes(place, bytes, by, true, mut b)
+}
+
+/// Private host buffer about to be written; never read by named guest/draw
+/// stages, so it only orders against prior writes to the same range.
+pub fn Ordering.write_private(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
+    if bytes == 0 {
+        return
     }
     o.after_writes(place, bytes, by, true, mut b)
 }
@@ -550,6 +566,11 @@ pub fn Ordering.copy_wrote(mut o: Ordering) {
     o.copied = true
 }
 
+/// A copy of ours wrote brand-new bump-allocated operand memory.
+pub fn Ordering.operand_copy_wrote(mut o: Ordering) {
+    o.operand_copied = true
+}
+
 /// The game asked for an ordering. Honour it when something needs it.
 pub fn Ordering.ask(mut o: Ordering, bits: u32) {
     let all = bits & ORDER_ALL
@@ -582,7 +603,12 @@ pub fn Ordering.show_copies(mut o: Ordering, mut b: Barrier) {
     if o.copied {
         if o.stats.enabled { o.stats.mem_copy_wrote += 1 }
         o.copied = false
+        o.operand_copied = false
         b.add(COPY_WRITE, Use { stages: VERTEX_INPUT | INDIRECT_STAGES | o.shaders, access: TRANSFER_READS })
+    } else if o.operand_copied {
+        if o.stats.enabled { o.stats.mem_copy_wrote += 1 }
+        o.operand_copied = false
+        b.add(COPY_WRITE, Use { stages: OPERAND_READ_STAGES | o.shaders, access: OPERAND_READ_ACCESS })
     }
 }
 
@@ -674,10 +700,24 @@ pub fn Ordering.emit(
     in_pass: bool,
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    o.emit_buffers(command, b, in_pass, [], mut a)
+}
+
+/// Like `emit`, folding additional buffer barriers into the same
+/// `vkCmdPipelineBarrier2` call.
+pub fn Ordering.emit_buffers(
+    mut o: Ordering,
+    command: u64,
+    b: Barrier,
+    in_pass: bool,
+    buffers: [vulkan_sys.VkBufferMemoryBarrier2],
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     defer o.command_follows()
     let has_mem = !b.is_empty()
     let has_imgs = !o.pending_images.is_empty()
-    if !has_mem && !has_imgs {
+    let has_bufs = buffers.len() > 0
+    if !has_mem && !has_imgs && !has_bufs {
         return
     }
     if o.stats.enabled {
@@ -703,6 +743,10 @@ pub fn Ordering.emit(
         barrier.dst_access_mask = b.after.access
         info.memory_barrier_count = 1
         info.p_memory_barriers = barrier.put(mut a)
+    }
+    if has_bufs {
+        info.buffer_memory_barrier_count = buffers.len().to_u32()
+        info.p_buffer_memory_barriers = vulkan_sys.VkBufferMemoryBarrier2.put_all(buffers, mut a)
     }
     if has_imgs {
         o.vk_images.clear()
@@ -842,6 +886,7 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
         o.unordered = [0; 6]
         o.stored = 0
         o.copied = false
+        o.operand_copied = false
         o.asked = 0
         o.images.retain { u => u.coming }
         o.fresh = !o.images.is_empty()

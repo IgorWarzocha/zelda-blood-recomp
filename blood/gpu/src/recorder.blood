@@ -114,6 +114,10 @@ pub struct Recorder {
     cat_count: u32
     cat_kinds: Vec<u8>
     cat_submits: u64
+    cat_draws: u32
+    cat_disps: u32
+    cat_copies: u32
+    cat_flushes: u32
     arena: vulkan_sys.CallArena
 }
 
@@ -205,6 +209,10 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
         cat_count: 0
         cat_kinds: Vec.with_capacity(CAT_MAX_SPANS.to_u64())
         cat_submits: 0
+        cat_draws: 0
+        cat_disps: 0
+        cat_copies: 0
+        cat_flushes: 0
         arena: vulkan_sys.CallArena.new()
     }
 }
@@ -270,7 +278,9 @@ fn Recorder.cat_begin(mut r: Recorder, command: u64, kind: u8) needs { vulkan_sy
     if !r.cat_active || r.cat_open || r.cat_count >= CAT_MAX_SPANS {
         return
     }
-    vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, r.cat_pool, r.cat_count * 2)
+    // Use BOTTOM_OF_PIPE so spans measure incremental wait+work rather than
+    // overlapping the tail of the preceding span inside `TOP_OF_PIPE` starts.
+    vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, r.cat_pool, r.cat_count * 2)
     r.cat_kinds.push(kind)
     r.cat_open = true
 }
@@ -301,6 +311,10 @@ priv fn Recorder.start(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys.Vu
         vulkan_sys.VulkanRaw.reset_query_pool(g.device.raw, r.cat_pool, 0, CAT_MAX_SPANS * 2)
         r.cat_count = 0
         r.cat_kinds.clear()
+        r.cat_draws = 0
+        r.cat_disps = 0
+        r.cat_copies = 0
+        r.cat_flushes = 0
         r.cat_open = false
         r.cat_active = true
     }
@@ -379,6 +393,7 @@ pub fn Recorder.interrupt(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys
 /// Write the reports asked for so far.
 priv fn Recorder.write_reports(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
+    if r.cat_active { r.cat_flushes += 1 }
     r.cat_begin(command, CAT_REP)
     r.reports.write(mut g, mut r.ordering)?
     r.cat_end(command)
@@ -388,6 +403,7 @@ priv fn Recorder.write_reports(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.V
 pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
     if r.reports.is_waiting() {
+        if r.cat_active { r.cat_flushes += 1 }
         r.cat_begin(command, CAT_REP)
         r.reports.write(mut g, mut r.ordering)?
         r.cat_end(command)
@@ -447,7 +463,7 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
                             }
                         }
                     }
-                    std.sys.Stdio.eprintln("gpu_cat spans=$n rp_ms=${totals[0]} disp_ms=${totals[1]} clear_ms=${totals[2]} copy_ms=${totals[3]} cmp_ms=${totals[4]} rep_ms=${totals[5]}")
+                    std.sys.Stdio.eprintln("gpu_cat spans=$n draws=${r.cat_draws} disps=${r.cat_disps} copies=${r.cat_copies} flushes=${r.cat_flushes} rp_ms=${totals[0]} disp_ms=${totals[1]} clear_ms=${totals[2]} copy_ms=${totals[3]} cmp_ms=${totals[4]} rep_ms=${totals[5]}")
                     r.cat_in_flight = false
                 }
             } else {
@@ -559,6 +575,7 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     d.state.check(g.device.caps)?
     let command = r.start(mut g)?
     if r.ordering.stats.enabled { r.ordering.stats.draws += 1 }
+    if r.cat_active { r.cat_draws += 1 }
     if r.reports.is_waiting() {
         let needed = r.needs_reports(d.reach)
         for s in d.streams {
@@ -838,6 +855,7 @@ priv fn Recorder.open(
 pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
     if r.ordering.stats.enabled { r.ordering.stats.dispatches += 1 }
+    if r.cat_active { r.cat_disps += 1 }
     if r.reports.is_waiting() {
         let needed = r.needs_reports(d.reach)
         if d.groups is .Indirect { from } {

@@ -30,6 +30,7 @@ pub fn Recorder.copy_memory(mut r: Recorder, mut g: Gpu, from: Span, to: Span) n
         fail .Memory
     }
     let command = r.before_transfer(mut g, [from, to])?
+    if r.cat_active { r.cat_copies += 1 }
     r.cat_begin(command, CAT_COPY)
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
@@ -42,6 +43,30 @@ pub fn Recorder.copy_memory(mut r: Recorder, mut g: Gpu, from: Span, to: Span) n
     r.after_transfer(to)
 }
 
+/// Copy into a brand-new bump-allocated `Gpu.operands` destination (`to.place < GUEST_PLACE`).
+/// Skips `o.write` WAR drains because nothing has ever read or written `to`.
+pub fn Recorder.patch_operand(mut r: Recorder, mut g: Gpu, from: Span, to: Span) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if from.bytes == 0 {
+        return
+    }
+    if to.place >= GUEST_PLACE || from.bytes != to.bytes || from.meets(to.place, to.bytes) {
+        fail .Memory
+    }
+    let command = r.before_transfer(mut g, [from])?
+    if r.cat_active { r.cat_copies += 1 }
+    r.cat_begin(command, CAT_COPY)
+    let b = Barrier {}
+    r.ordering.after_shaders(mut b)
+    r.ordering.read(from.place, from.bytes, COPY_READ, mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+    let part = vulkan_sys.VkBufferCopy { src_offset: from.offset, dst_offset: to.offset, size: to.bytes }
+    vulkan_sys.VulkanRaw.cmd_copy_buffer(command, from.buffer, to.buffer, 1, part.put(mut r.arena))
+    r.cat_end(command)
+    r.ordering.wrote(to.place, to.bytes, COPY_WRITE)
+    r.ordering.operand_copy_wrote()
+    r.arena.clear()
+}
+
 /// Fill whole words of memory.
 pub fn Recorder.fill_memory(mut r: Recorder, mut g: Gpu, to: Span, word: u32) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if to.bytes == 0 {
@@ -51,6 +76,7 @@ pub fn Recorder.fill_memory(mut r: Recorder, mut g: Gpu, to: Span, word: u32) ne
         fail .Memory
     }
     let command = r.before_transfer(mut g, [to])?
+    if r.cat_active { r.cat_copies += 1 }
     r.cat_begin(command, CAT_COPY)
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
@@ -72,6 +98,7 @@ pub fn Recorder.write_memory(mut r: Recorder, mut g: Gpu, to: Span, bytes: [u8])
     let staged = g.stage(bytes)?
     let from = staged.span(to.bytes)
     let command = r.before_transfer(mut g, [to])?
+    if r.cat_active { r.cat_copies += 1 }
     r.cat_begin(command, CAT_COPY)
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
