@@ -330,7 +330,7 @@ fn Lane.draw(
         q.output = .Some(output)
         q.registers.raster_stale = false
     }
-    q.state.topology = topology
+    q.state.topology = topology.to_u8()
     q.state.restart = restart
     let task: Option<view Variant> = if before.is_some() { .Some(w.shaders.used(q.inputs[TASK])) } else { .None }
     let fragment: Option<view Variant> = if pixels.is_some() { .Some(w.shaders.used(q.inputs[FRAGMENT])) } else { .None }
@@ -401,7 +401,6 @@ fn Lane.draw(
         pipeline
         rated: w.card.gpu.device.caps.shading_rate.is_some()
         layout: if meshes { 0 } else { q.layout.id }
-        state: q.state
         viewport: q.registers.view(size[0], size[1], w.upper_left)?
         scissor: q.registers.cut(size[0], size[1], w.upper_left)
         push
@@ -411,7 +410,7 @@ fn Lane.draw(
         count: if q.counting { .Every } else { .No }
         reach
     }
-    let drawn = try w.card.recorder.draw(mut w.card.gpu, q.attached.targets, draw)
+    let drawn = try w.card.recorder.draw(mut w.card.gpu, q.attached.targets, q.state, draw)
     q.push = draw.push
     q.stored = draw.reach.stored
     q.reads = draw.reach.reads

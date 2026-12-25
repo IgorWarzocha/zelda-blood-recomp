@@ -7,10 +7,14 @@ namespace gpu
 /// One side of the stencil test.
 @derive(Copy, Eq)
 pub struct StencilSide {
-    pub fail: u32 = vulkan_sys.VK_STENCIL_OP_KEEP
-    pub pass: u32 = vulkan_sys.VK_STENCIL_OP_KEEP
-    pub depth_fail: u32 = vulkan_sys.VK_STENCIL_OP_KEEP
-    pub compare: u32 = vulkan_sys.VK_COMPARE_OP_ALWAYS
+    /// `VK_STENCIL_OP_KEEP`
+    pub fail: u8 = 0
+    /// `VK_STENCIL_OP_KEEP`
+    pub pass: u8 = 0
+    /// `VK_STENCIL_OP_KEEP`
+    pub depth_fail: u8 = 0
+    /// `VK_COMPARE_OP_ALWAYS`
+    pub compare: u8 = 7
     pub compare_mask: u32 = 255
     pub write_mask: u32 = 255
     pub reference: u32 = 0
@@ -20,42 +24,47 @@ pub struct StencilSide {
 @derive(Copy, Eq)
 pub struct Blend {
     pub on: bool = false
-    pub write: u32 = 15
+    pub write: u8 = 15
     /// Source, destination and operation for colour, then for alpha.
-    pub equation: [u32; 6] = [1, 0, 0, 1, 0, 0]
+    pub equation: [u8; 6] = [1, 0, 0, 1, 0, 0]
 }
 
 /// Fractions are kept as their bits, so that equal means the same to the card.
 @derive(Copy, Eq)
 pub struct RasterState {
-    pub topology: u32 = vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+    /// `VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST`
+    pub topology: u8 = 3
     pub restart: bool = false
     pub discard: bool = false
-    pub cull: u32 = vulkan_sys.VK_CULL_MODE_NONE
-    pub front: u32 = vulkan_sys.VK_FRONT_FACE_COUNTER_CLOCKWISE
-    pub polygon: u32 = vulkan_sys.VK_POLYGON_MODE_FILL
-    pub line_width: u32 = ONE
+    /// `VK_CULL_MODE_NONE`
+    pub cull: u8 = 0
+    /// `VK_FRONT_FACE_COUNTER_CLOCKWISE`
+    pub front: u8 = 0
+    /// `VK_POLYGON_MODE_FILL`
+    pub polygon: u8 = 0
     pub depth_clamp: bool = false
     pub provoking_last: bool = false
     pub negative_one_to_one: bool = false
-    /// Constant factor, clamp and slope factor.
-    pub depth_bias: Option<[u32; 3]> = .None
     pub depth_test: bool = false
     pub depth_write: bool = false
-    pub depth_compare: u32 = vulkan_sys.VK_COMPARE_OP_ALWAYS
-    pub depth_bounds: Option<[u32; 2]> = .None
+    /// `VK_COMPARE_OP_ALWAYS`
+    pub depth_compare: u8 = 7
     pub stencil: bool = false
+    pub samples: u8 = 1
+    pub alpha_to_coverage: bool = false
+    pub logic_op: Option<u8> = .None
+    /// How the rate image combines with the pipeline's own rate, for pipelines
+    /// that read one (`VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR`).
+    pub rate_op: u8 = 0
+    pub line_width: u32 = ONE
+    pub sample_mask: u32 = std.u32.MAX
+    /// Constant factor, clamp and slope factor.
+    pub depth_bias: Option<[u32; 3]> = .None
+    pub depth_bounds: Option<[u32; 2]> = .None
     pub stencil_front: StencilSide = StencilSide {}
     pub stencil_back: StencilSide = StencilSide {}
-    pub samples: u32 = 1
-    pub sample_mask: u32 = std.u32.MAX
-    pub alpha_to_coverage: bool = false
-    pub logic_op: Option<u32> = .None
     pub blend_constants: [u32; 4] = [0; 4]
     pub blends: [Blend; 8] = [Blend {}; 8]
-    /// How the rate image combines with the pipeline's own rate, for pipelines
-    /// that read one.
-    pub rate_op: u32 = vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR
 }
 
 priv const ONE: u32 = 0x3f800000
@@ -74,7 +83,7 @@ fn Writes.within(w: Writes, outer: Writes) -> bool {
 }
 
 priv fn StencilSide.writes(s: StencilSide) -> bool {
-    let keep = vulkan_sys.VK_STENCIL_OP_KEEP
+    let keep = vulkan_sys.VK_STENCIL_OP_KEEP.to_u8()
     s.write_mask != 0 && (s.fail != keep || s.pass != keep || s.depth_fail != keep)
 }
 
@@ -101,7 +110,7 @@ fn RasterState.check(s: RasterState, c: Caps) needs { std.sys.Stdio } fails { Er
         "depth clamping"
     } else if s.depth_bounds.is_some() && c.core.depth_bounds == 0 {
         "depth bounds"
-    } else if s.polygon != vulkan_sys.VK_POLYGON_MODE_FILL && c.core.fill_mode_non_solid == 0 {
+    } else if s.polygon.to_u32() != vulkan_sys.VK_POLYGON_MODE_FILL && c.core.fill_mode_non_solid == 0 {
         "wireframes"
     } else if s.logic_op.is_some() && c.core.logic_op == 0 {
         "logic operations"
@@ -175,7 +184,7 @@ priv fn StencilSide.set(s: StencilSide, command: u64, side: u32) needs { vulkan_
     vulkan_sys.VulkanRaw.cmd_set_stencil_compare_mask(command, side, s.compare_mask)
     vulkan_sys.VulkanRaw.cmd_set_stencil_write_mask(command, side, s.write_mask)
     vulkan_sys.VulkanRaw.cmd_set_stencil_reference(command, side, s.reference)
-    vulkan_sys.VulkanRaw.cmd_set_stencil_op(command, side, s.fail, s.pass, s.depth_fail, s.compare)
+    vulkan_sys.VulkanRaw.cmd_set_stencil_op(command, side, s.fail.to_u32(), s.pass.to_u32(), s.depth_fail.to_u32(), s.compare.to_u32())
 }
 
 /// Compare two states over the first `colors` colour attachments, checking
@@ -226,7 +235,7 @@ fn RasterState.set(
         vulkan_sys.VulkanRaw.cmd_set_depth_write_enable(command, on(s.depth_write))
     }
     if fresh || old.depth_compare != s.depth_compare {
-        vulkan_sys.VulkanRaw.cmd_set_depth_compare_op(command, s.depth_compare)
+        vulkan_sys.VulkanRaw.cmd_set_depth_compare_op(command, s.depth_compare.to_u32())
     }
     if fresh || !opt2_same(old.depth_bounds, s.depth_bounds) {
         vulkan_sys.VulkanRaw.cmd_set_depth_bounds_test_enable(command, on(s.depth_bounds.is_some()))
@@ -239,10 +248,10 @@ fn RasterState.set(
     }
     set_sides(command, s, old, fresh)
     if d.samples && (fresh || old.samples != s.samples) {
-        vulkan_sys.VulkanRaw.cmd_set_rasterization_samples_ext(command, s.samples)
+        vulkan_sys.VulkanRaw.cmd_set_rasterization_samples_ext(command, s.samples.to_u32())
     }
     if d.sample_mask && (fresh || old.samples != s.samples || old.sample_mask != s.sample_mask) {
-        vulkan_sys.VulkanRaw.cmd_set_sample_mask_ext(command, s.samples, a.put_u32s([s.sample_mask, s.sample_mask]))
+        vulkan_sys.VulkanRaw.cmd_set_sample_mask_ext(command, s.samples.to_u32(), a.put_u32s([s.sample_mask, s.sample_mask]))
     }
     if d.alpha_to_coverage && (fresh || old.alpha_to_coverage != s.alpha_to_coverage) {
         vulkan_sys.VulkanRaw.cmd_set_alpha_to_coverage_enable_ext(command, on(s.alpha_to_coverage))
@@ -263,7 +272,7 @@ priv fn RasterState.set_shape(
     fresh: bool
 ) needs { vulkan_sys.VulkanRaw } {
     if fresh || old.topology != s.topology {
-        vulkan_sys.VulkanRaw.cmd_set_primitive_topology(command, s.topology)
+        vulkan_sys.VulkanRaw.cmd_set_primitive_topology(command, s.topology.to_u32())
     }
     if fresh || old.restart != s.restart {
         vulkan_sys.VulkanRaw.cmd_set_primitive_restart_enable(command, on(s.restart))
@@ -272,10 +281,10 @@ priv fn RasterState.set_shape(
         vulkan_sys.VulkanRaw.cmd_set_rasterizer_discard_enable(command, on(s.discard))
     }
     if fresh || old.cull != s.cull {
-        vulkan_sys.VulkanRaw.cmd_set_cull_mode(command, s.cull)
+        vulkan_sys.VulkanRaw.cmd_set_cull_mode(command, s.cull.to_u32())
     }
     if fresh || old.front != s.front {
-        vulkan_sys.VulkanRaw.cmd_set_front_face(command, s.front)
+        vulkan_sys.VulkanRaw.cmd_set_front_face(command, s.front.to_u32())
     }
     if fresh || old.line_width != s.line_width {
         vulkan_sys.VulkanRaw.cmd_set_line_width(command, std.f32.from_bits(s.line_width))
@@ -287,7 +296,7 @@ priv fn RasterState.set_shape(
         }
     }
     if d.polygon_mode && (fresh || old.polygon != s.polygon) {
-        vulkan_sys.VulkanRaw.cmd_set_polygon_mode_ext(command, s.polygon)
+        vulkan_sys.VulkanRaw.cmd_set_polygon_mode_ext(command, s.polygon.to_u32())
     }
     // Clipping by depth is whatever clamping is not.
     if d.depth_clamp && (fresh || old.depth_clamp != s.depth_clamp) {
@@ -321,7 +330,8 @@ priv fn RasterState.set_blend(
             vulkan_sys.VulkanRaw.cmd_set_logic_op_enable_ext(command, on(s.logic_op.is_some()))
         }
         if d.logic_op {
-            vulkan_sys.VulkanRaw.cmd_set_logic_op_ext(command, s.logic_op ?? vulkan_sys.VK_LOGIC_OP_COPY)
+            let op = if s.logic_op is .Some(v) { v.to_u32() } else { vulkan_sys.VK_LOGIC_OP_COPY }
+            vulkan_sys.VulkanRaw.cmd_set_logic_op_ext(command, op)
         }
     }
     let count = colors.to_u64()
@@ -346,10 +356,10 @@ priv fn RasterState.set_blend(
     for i in 0..count {
         let b = s.blends[i]
         enables[i] = on(b.on)
-        masks[i] = b.write
+        masks[i] = b.write.to_u32()
         let base = i * 6
         for k in 0..6 {
-            equations[base + k] = b.equation[k]
+            equations[base + k] = b.equation[k].to_u32()
         }
     }
     vulkan_sys.VulkanRaw.cmd_set_color_blend_enable_ext(command, 0, colors, a.put_u32s(enables[0..count]))

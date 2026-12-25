@@ -54,15 +54,25 @@ priv struct Waiting {
     area: Rect
 }
 
-@derive(Copy)
-priv struct Pass {
-    targets: Targets
-    /// Attachments opened with `STORE_OP_STORE` that draws in it may write.
-    writes: Writes
-    /// Attachments that draws or clears inside it actually wrote.
-    wrote: Writes
-    /// Stages for which every image written before is ready.
-    sampled: u64
+@inline(always)
+priv fn target_same(a: Target, b: Target) -> bool {
+    a.image == b.image && a.view == b.view && a.aspect == b.aspect
+}
+
+@inline(always)
+priv fn targets_same(a: Targets, b: Targets) -> bool {
+    if a.count != b.count || a.rate != b.rate
+        || a.area.x != b.area.x || a.area.y != b.area.y
+        || a.area.width != b.area.width || a.area.height != b.area.height
+        || !target_same(a.depth, b.depth) || !target_same(a.stencil, b.stencil) {
+        return false
+    }
+    for i in 0..a.count.to_u64() {
+        if !target_same(a.colors[i], b.colors[i]) {
+            return false
+        }
+    }
+    true
 }
 
 /// The shading rates for one image, one palette and one size of target.
@@ -89,7 +99,14 @@ pub struct Recorder {
     rate_kernel: Option<RateKernel>
     rates: Vec<RateUse>
     layouts: Vec<VertexLayout>
-    pass: Option<Pass>
+    pass_open: bool
+    pass_targets: Targets
+    /// Attachments opened with `STORE_OP_STORE` that draws in it may write.
+    pass_writes: Writes
+    /// Attachments that draws or clears inside it actually wrote.
+    pass_wrote: Writes
+    /// Stages for which every image written before is ready.
+    pass_sampled: u64
     waiting: Vec<Waiting>
     clears: Vec<Waiting>
     colors: Vec<vulkan_sys.VkRenderingAttachmentInfo>
@@ -187,7 +204,11 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
         rate_kernel
         rates: []
         layouts: []
-        pass: .None
+        pass_open: false
+        pass_targets: Targets { area: Rect { x: 0, y: 0, width: 0, height: 0 } }
+        pass_writes: Writes { colors: 0, depth: false, stencil: false }
+        pass_wrote: Writes { colors: 0, depth: false, stencil: false }
+        pass_sampled: 0
         waiting: []
         clears: []
         colors: Vec.with_capacity(8)
@@ -323,47 +344,49 @@ priv fn Recorder.start(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys.Vu
 
 /// End the open pass, if there is one.
 priv fn Recorder.leave(mut r: Recorder, command: u64) needs { vulkan_sys.VulkanRaw } {
-    let .Some(p) = r.pass else {
+    if !r.pass_open {
         return
     }
     r.reports.pause(command)
     r.end_condition(command)
     vulkan_sys.VulkanRaw.cmd_end_rendering(command)
     r.cat_end(command)
-    r.pass = .None
-    let t = p.targets
+    r.pass_open = false
+    let t = r.pass_targets
+    let writes = r.pass_writes
+    let wrote = r.pass_wrote
     for i in 0..t.count {
         let c = t.colors[i.to_u64()]
-        if (p.writes.colors >> i) & 1 != 0 && c.image != 0 {
+        if (writes.colors >> i) & 1 != 0 && c.image != 0 {
             r.ordering.drew_aspect(c.image, if c.aspect != 0 { c.aspect } else { COLOR }, DRAW_COLOR)
         }
-        if (p.wrote.colors >> i) & 1 != 0 && c.image != 0 {
+        if (wrote.colors >> i) & 1 != 0 && c.image != 0 {
             r.wrote_image(c.image)
         }
     }
     let same_ds = t.depth.image != 0 && t.stencil.image == t.depth.image
     if same_ds {
-        if p.writes.depth || p.writes.stencil {
+        if writes.depth || writes.stencil {
             let ds_aspect = t.depth.aspect | t.stencil.aspect
             r.ordering.drew_aspect(t.depth.image, if ds_aspect != 0 { ds_aspect } else { DEPTH | STENCIL }, DRAW_DEPTH)
         }
-        if p.wrote.depth || p.wrote.stencil {
+        if wrote.depth || wrote.stencil {
             r.wrote_image(t.depth.image)
         }
     } else {
         if t.depth.image != 0 {
-            if p.writes.depth {
+            if writes.depth {
                 r.ordering.drew_aspect(t.depth.image, if t.depth.aspect != 0 { t.depth.aspect } else { DEPTH }, DRAW_DEPTH)
             }
-            if p.wrote.depth {
+            if wrote.depth {
                 r.wrote_image(t.depth.image)
             }
         }
         if t.stencil.image != 0 {
-            if p.writes.stencil {
+            if writes.stencil {
                 r.ordering.drew_aspect(t.stencil.image, if t.stencil.aspect != 0 { t.stencil.aspect } else { STENCIL }, DRAW_DEPTH)
             }
-            if p.wrote.stencil {
+            if wrote.stencil {
                 r.wrote_image(t.stencil.image)
             }
         }
@@ -381,7 +404,7 @@ priv fn Recorder.drew(mut r: Recorder, image: u64, aspect: u32, by: Use) {
 /// may leave anything in push data.
 pub fn Recorder.interrupt(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let command = r.start(mut g)?
-    if r.ordering.stats.enabled && r.pass.is_some() {
+    if r.ordering.stats.enabled && r.pass_open {
         r.ordering.stats.end_rp_interrupt += 1
     }
     r.leave(command)
@@ -503,19 +526,20 @@ priv fn Recorder.reach(mut r: Recorder, reach: Reach, stages: u64, ready: u64, m
         // Images of the open pass wait for the game to ask.
         let own: [u64; 10] = [0; 10]
         let own_len: u64 = 0
-        if r.pass is .Some(p) {
-            for c in p.targets.colors {
+        if r.pass_open {
+            for i in 0..r.pass_targets.count.to_u64() {
+                let c = r.pass_targets.colors[i]
                 if c.image != 0 {
                     own[own_len] = c.image
                     own_len += 1
                 }
             }
-            if p.targets.depth.image != 0 {
-                own[own_len] = p.targets.depth.image
+            if r.pass_targets.depth.image != 0 {
+                own[own_len] = r.pass_targets.depth.image
                 own_len += 1
             }
-            if p.targets.stencil.image != 0 {
-                own[own_len] = p.targets.stencil.image
+            if r.pass_targets.stencil.image != 0 {
+                own[own_len] = r.pass_targets.stencil.image
                 own_len += 1
             }
         }
@@ -541,10 +565,8 @@ priv fn Recorder.reached(mut r: Recorder, reach: Reach, stages: u64) {
             wrote_image = true
         }
     }
-    if wrote_image {
-        if r.pass is .Some(p) {
-            r.pass = .Some(Pass { sampled: 0, ..p })
-        }
+    if wrote_image && r.pass_open {
+        r.pass_sampled = 0
     }
 }
 
@@ -567,12 +589,13 @@ priv fn Recorder.begin_condition(mut r: Recorder, command: u64) needs { vulkan_s
 }
 
 /// Whether draws like these can go on in the open pass.
+@inline(always)
 priv fn Recorder.continues(r: Recorder, t: Targets, w: Writes) -> bool {
-    if r.pass is .Some(p) { p.targets == t && w.within(p.writes) } else { false }
+    r.pass_open && targets_same(r.pass_targets, t) && w.within(r.pass_writes)
 }
 
-pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    d.state.check(g.device.caps)?
+pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState, d: Draw) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    state.check(g.device.caps)?
     let command = r.start(mut g)?
     if r.ordering.stats.enabled { r.ordering.stats.draws += 1 }
     if r.cat_active { r.cat_draws += 1 }
@@ -588,11 +611,11 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
             needed = needed || r.reports.touches(from.place, from.bytes)
         }
         if needed {
-            if r.ordering.stats.enabled && r.pass.is_some() { r.ordering.stats.end_rp_reports += 1 }
+            if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_reports += 1 }
             r.write_reports(mut g)?
         }
     }
-    let writes = if d.call.is_empty() { Writes { colors: 0, depth: false, stencil: false } } else { d.state.writes(t.count) }
+    let writes = if d.call.is_empty() { Writes { colors: 0, depth: false, stencil: false } } else { state.writes(t.count) }
     r.clears.clear()
     let clear_clash = false
     if !r.waiting.is_empty() {
@@ -613,10 +636,10 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
         }
     }
     if clear_clash || !r.continues(t, writes) {
-        if r.ordering.stats.enabled && r.pass is .Some(p) {
+        if r.ordering.stats.enabled && r.pass_open {
             if clear_clash {
                 r.ordering.stats.end_rp_clear_clash += 1
-            } else if p.targets != t {
+            } else if !targets_same(r.pass_targets, t) {
                 r.ordering.stats.end_rp_target += 1
             } else {
                 r.ordering.stats.end_rp_writes += 1
@@ -628,26 +651,25 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     }
 
     let b = Barrier {}
-    let in_pass = r.pass.is_some()
-    let ready = if r.pass is .Some(p) { p.sampled } else { 0 }
+    let in_pass = r.pass_open
+    let ready = if in_pass { r.pass_sampled } else { 0 }
     let local_own: [u64; 10] = [0; 10]
     let local_len: u64 = 0
     if in_pass && (r.ordering.asked & ORDER_TEXTURES) != 0 {
-        if r.pass is .Some(p) {
-            for c in p.targets.colors {
-                if c.image != 0 {
-                    local_own[local_len] = c.image
-                    local_len += 1
-                }
-            }
-            if p.targets.depth.image != 0 {
-                local_own[local_len] = p.targets.depth.image
+        for i in 0..r.pass_targets.count.to_u64() {
+            let c = r.pass_targets.colors[i]
+            if c.image != 0 {
+                local_own[local_len] = c.image
                 local_len += 1
             }
-            if p.targets.stencil.image != 0 {
-                local_own[local_len] = p.targets.stencil.image
-                local_len += 1
-            }
+        }
+        if r.pass_targets.depth.image != 0 {
+            local_own[local_len] = r.pass_targets.depth.image
+            local_len += 1
+        }
+        if r.pass_targets.stencil.image != 0 {
+            local_own[local_len] = r.pass_targets.stencil.image
+            local_len += 1
         }
     }
     r.ordering.show_copies(mut b)
@@ -667,21 +689,19 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
         }
     }
     r.reach(d.reach, r.ordering.shaders, ready, mut b)
-    if r.pass.is_some() && !b.fits_pass() {
+    if r.pass_open && !b.fits_pass() {
         if r.ordering.stats.enabled { r.ordering.stats.end_rp_barrier += 1 }
         r.leave(command)
         if r.condition is .Some(c) {
             c.wait(mut r.ordering, mut b)
         }
     }
-    if r.pass is .Some(p) {
+    if r.pass_open {
         r.ordering.emit(command, b, true, mut r.arena)
-        let wrote = Writes {
-            colors: p.wrote.colors | writes.colors
-            depth: p.wrote.depth || writes.depth
-            stencil: p.wrote.stencil || writes.stencil
-        }
-        r.pass = .Some(Pass { wrote, sampled: p.sampled | d.reach.sampled, ..p })
+        r.pass_wrote.colors |= writes.colors
+        r.pass_wrote.depth = r.pass_wrote.depth || writes.depth
+        r.pass_wrote.stencil = r.pass_wrote.stencil || writes.stencil
+        r.pass_sampled |= d.reach.sampled
     } else {
         r.open(command, t, writes, d.reach.sampled, b)
     }
@@ -692,7 +712,7 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     } else {
         r.reports.count(g, command, d.count == .Every)?
     }
-    r.bound.set(command, d, r.layouts, t.count, g.device.caps, mut r.arena)
+    r.bound.set(command, state, d, r.layouts, t.count, g.device.caps, mut r.arena)
     d.call.record(command)
     r.reached(d.reach, r.ordering.shaders)
     r.arena.clear()
@@ -846,7 +866,11 @@ priv fn Recorder.open(
     }
     r.cat_begin(command, CAT_RP)
     vulkan_sys.VulkanRaw.cmd_begin_rendering(command, info.put(mut r.arena))
-    r.pass = .Some(Pass { targets: t, writes, wrote: writes, sampled: sampled | flush_stages })
+    r.pass_open = true
+    r.pass_targets = t
+    r.pass_writes = writes
+    r.pass_wrote = writes
+    r.pass_sampled = sampled | flush_stages
     if writes != (Writes { colors: 0, depth: false, stencil: false }) {
         r.ordering.drawing()
     }
@@ -1155,23 +1179,23 @@ priv fn Recorder.clear_inside(
 
 /// Where the open pass has this attachment, if it may be written there.
 priv fn Recorder.slot(r: Recorder, w: Waiting) -> Option<u32> {
-    let .Some(p) = r.pass else {
+    if !r.pass_open {
         return .None
     }
-    let t = p.targets
+    let t = r.pass_targets
     if !t.area.holds(w.area) {
         return .None
     }
     if w.aspects == COLOR {
         for i in 0..t.count {
-            if t.colors[i.to_u64()] == w.target && (p.writes.colors >> i) & 1 != 0 {
+            if t.colors[i.to_u64()] == w.target && (r.pass_writes.colors >> i) & 1 != 0 {
                 return .Some(i)
             }
         }
         return .None
     }
-    let depth = w.aspects & DEPTH == 0 || (t.depth == w.target && p.writes.depth)
-    let stencil = w.aspects & STENCIL == 0 || (t.stencil == w.target && p.writes.stencil)
+    let depth = w.aspects & DEPTH == 0 || (t.depth == w.target && r.pass_writes.depth)
+    let stencil = w.aspects & STENCIL == 0 || (t.stencil == w.target && r.pass_writes.stencil)
     if depth && stencil { .Some(0) } else { .None }
 }
 
@@ -1206,15 +1230,13 @@ pub fn Recorder.clear(
                 r.reports.pause(command)
                 r.begin_condition(command)
                 r.clear_inside(command, w, slot, 1)
-                if r.pass is .Some(p) {
-                    let wrote = p.wrote
+                if r.pass_open {
                     if aspects == COLOR {
-                        wrote.colors |= 1 << slot
+                        r.pass_wrote.colors |= 1 << slot
                     } else {
-                        if aspects & DEPTH != 0 { wrote.depth = true }
-                        if aspects & STENCIL != 0 { wrote.stencil = true }
+                        if aspects & DEPTH != 0 { r.pass_wrote.depth = true }
+                        if aspects & STENCIL != 0 { r.pass_wrote.stencil = true }
                     }
-                    r.pass = .Some(Pass { wrote, ..p })
                 }
                 return
             }
@@ -1223,7 +1245,7 @@ pub fn Recorder.clear(
             r.ordering.emit(command, b, false, mut r.arena)
         }
     }
-    if r.ordering.stats.enabled && r.pass.is_some() { r.ordering.stats.end_rp_clear += 1 }
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_clear += 1 }
     r.leave(command)
     if layers != 1 || r.condition.is_some() {
         r.flush_clears(command)

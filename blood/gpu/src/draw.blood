@@ -59,7 +59,6 @@ pub struct Draw {
     pub rated: bool
     /// From `Recorder.layout`; zero when the pipeline knows its own.
     pub layout: u64
-    pub state: RasterState
     /// The bits of `VkViewport` and `VkRect2D`.
     pub viewport: [u32; 6]
     pub scissor: [u32; 4]
@@ -137,7 +136,7 @@ struct Bound {
     fresh: bool
     state: RasterState
     colors: u32
-    rate_op: Option<u32>
+    rate_op: Option<u8>
     viewport_set: bool
     viewport: [u32; 6]
     scissor_set: bool
@@ -248,6 +247,7 @@ priv fn Bound.store_push(mut b: Bound, words: [u64]) {
 fn Bound.set(
     mut b: Bound,
     command: u64,
+    state: RasterState,
     d: Draw,
     layouts: [VertexLayout],
     colors: u32,
@@ -265,17 +265,17 @@ fn Bound.set(
             b.layout = 0
         }
     }
-    let changed = d.state.set(command, caps.dynamic, colors, b.state, b.fresh, b.colors, mut a)
+    let changed = state.set(command, caps.dynamic, colors, b.state, b.fresh, b.colors, mut a)
     if b.fresh || changed {
         b.colors = colors
-        b.state = d.state
+        b.state = state
         b.fresh = false
     } else if colors > b.colors {
         b.colors = colors
     }
-    if d.rated && b.rate_op != .Some(d.state.rate_op) {
-        set_rate(command, d.state.rate_op, caps, mut a)
-        b.rate_op = .Some(d.state.rate_op)
+    if d.rated && b.rate_op != .Some(state.rate_op) {
+        set_rate(command, state.rate_op.to_u32(), caps, mut a)
+        b.rate_op = .Some(state.rate_op)
     }
     if !b.viewport_set || !viewport_same(b.viewport, d.viewport) {
         vulkan_sys.VulkanRaw.cmd_set_viewport(command, 0, 1, a.put_u32s(d.viewport))

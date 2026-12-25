@@ -72,10 +72,10 @@ priv fn equation(value: u64) -> u32 fails { Fault } {
 priv fn Raster.side(s: Raster, face: u64) -> gpu.StencilSide fails { Fault } {
     let at = (15 + face * 12).to_u32()
     gpu.StencilSide {
-        fail: from_one((s.depth >> at) & 15)?
-        pass: from_one((s.depth >> (at + 4)) & 15)?
-        depth_fail: from_one((s.depth >> (at + 8)) & 15)?
-        compare: from_one((s.depth >> (7 + face.to_u32() * 4)) & 15)?
+        fail: from_one((s.depth >> at) & 15)?.to_u8()
+        pass: from_one((s.depth >> (at + 4)) & 15)?.to_u8()
+        depth_fail: from_one((s.depth >> (at + 8)) & 15)?.to_u8()
+        compare: from_one((s.depth >> (7 + face.to_u32() * 4)) & 15)?.to_u8()
         compare_mask: s.stencil[face * 3]
         write_mask: s.stencil[face * 3 + 1]
         reference: s.stencil[face * 3 + 2]
@@ -118,23 +118,23 @@ fn Raster.state(s: Raster, o: Output) -> gpu.RasterState fails { Fault } {
         let packed = if on { s.blends[i] } else { BLEND }
         blends[i] = gpu.Blend {
             on
-            write: (s.channels & o.channels) >> (i.to_u32() * 4) & 15
+            write: ((s.channels & o.channels) >> (i.to_u32() * 4) & 15).to_u8()
             equation: [
-                factor((packed >> 3) & 127)?,
-                factor((packed >> 10) & 127)?,
-                equation((packed >> 31) & 7)?,
-                factor((packed >> 17) & 127)?,
-                factor((packed >> 24) & 127)?,
-                equation((packed >> 34) & 7)?
+                factor((packed >> 3) & 127)?.to_u8(),
+                factor((packed >> 10) & 127)?.to_u8(),
+                equation((packed >> 31) & 7)?.to_u8(),
+                factor((packed >> 17) & 127)?.to_u8(),
+                factor((packed >> 24) & 127)?.to_u8(),
+                equation((packed >> 34) & 7)?.to_u8()
             ]
         }
     }
     let logic = (s.color >> 8) & 15
     gpu.RasterState {
         discard: s.discard
-        cull: s.polygon & 3
-        front: if s.polygon & 4 != 0 { vulkan_sys.VK_FRONT_FACE_COUNTER_CLOCKWISE } else { vulkan_sys.VK_FRONT_FACE_CLOCKWISE }
-        polygon: 2 - mode
+        cull: (s.polygon & 3).to_u8()
+        front: if s.polygon & 4 != 0 { vulkan_sys.VK_FRONT_FACE_COUNTER_CLOCKWISE.to_u8() } else { vulkan_sys.VK_FRONT_FACE_CLOCKWISE.to_u8() }
+        polygon: (2 - mode).to_u8()
         line_width: s.line_width
         depth_clamp: s.clamp
         provoking_last: o.provoking_last
@@ -142,18 +142,18 @@ fn Raster.state(s: Raster, o: Output) -> gpu.RasterState fails { Fault } {
         depth_bias: if (s.polygon >> 5) & biased != 0 { .Some(s.bias) } else { .None }
         depth_test: s.depth & 1 != 0 && o.depth
         depth_write: s.depth & 2 != 0 && o.depth
-        depth_compare: from_one((s.depth >> 2) & 15)?
+        depth_compare: from_one((s.depth >> 2) & 15)?.to_u8()
         depth_bounds: if o.depth { s.bounds } else { .None }
         stencil: s.depth & 64 != 0 && o.stencil
         stencil_front: s.side(0)?
         stencil_back: s.side(1)?
-        samples: o.samples
+        samples: o.samples.to_u8()
         sample_mask: s.sample_mask
         alpha_to_coverage: s.alpha_to_coverage
-        logic_op: if logic == 3 { .None } else { .Some(logic) }
+        logic_op: if logic == 3 { .None } else { .Some(logic.to_u8()) }
         blend_constants: s.constants
         blends
-        rate_op: o.rate_op
+        rate_op: o.rate_op.to_u8()
     }
 }
 

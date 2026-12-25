@@ -34,6 +34,8 @@ struct Card {
     tables: graphics.Descriptors
     /// The game's textures by the numbers it knows them by.
     known: Map<u64, Known>
+    /// Direct-mapped cache of `known` entries keyed by `texture` (0 = empty).
+    known_cache: Vec<(u64, Known)>
     /// Tables by address, for textures and for samplers.
     pools: Map<(u64, bool), u64>
     /// Bumped whenever `pools` changes.
@@ -56,14 +58,38 @@ struct Tables {
     samplers: Option<u64>
 }
 
+priv const KNOWN_CACHE_SLOTS: u64 = 256
+priv const KNOWN_CACHE_MASK: u64 = KNOWN_CACHE_SLOTS - 1
+
+priv const EMPTY_KNOWN: Known = Known {
+    id: UNBACKED
+    desc: guest_layout.TexDesc {
+        target: 0, format: 0, flags: 0, samples: 0, width: 0, height: 0, depth: 0, levels: 0, stride: 0, packaged: 0
+    }
+    swizzle: [0; 4]
+    stencil: false
+    address: 0
+    bytes: 0
+}
+
 fn Card.new(move g: gpu.Gpu, move r: gpu.Recorder, move space: graphics.Space, move textures: graphics.Textures) -> Card {
     Card {
         gpu: g, recorder: r, space, textures, tables: graphics.Descriptors.new(), known: Map.new()
+        known_cache: Vec.filled(KNOWN_CACHE_SLOTS, (0u64, EMPTY_KNOWN))
         pools: Map.new(), pools_revision: 1, revision: 1, verdicts: Verdicts.new(), written: [], bare: [], floating: Map.new()
     }
 }
 
 fn Card.known(c: Card, b: nvn_api.Bound) -> Known fails { Fault } {
+    if b.texture != 0 {
+        let (key, cached) = c.known_cache[b.texture & KNOWN_CACHE_MASK]
+        if key == b.texture {
+            if cached.id == UNBACKED {
+                fail Fault { why: "a texture without memory", value: cached.address }
+            }
+            return cached
+        }
+    }
     let k = c.known.lookup(b.texture) ?? fail Fault { why: "a texture that is not there", value: b.texture }
     if k.id == UNBACKED {
         fail Fault { why: "a texture without memory", value: k.address }
@@ -134,6 +160,9 @@ fn Card.add_texture(
     let made = Known { bytes: layout.size, ..k }
     made.id = c.open(made)?
     c.known.insert(texture, made)
+    if texture != 0 {
+        c.known_cache[texture & KNOWN_CACHE_MASK] = (texture, made)
+    }
     for p in c.bare {
         if made.address >= p.address && made.address - p.address < p.bytes {
             c.floating.insert(texture, [])
@@ -146,6 +175,9 @@ fn Card.drop_texture(
     texture: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     let _ = c.floating.remove(texture)
+    if c.known_cache[texture & KNOWN_CACHE_MASK].0 == texture {
+        c.known_cache[texture & KNOWN_CACHE_MASK].0 = 0
+    }
     if c.known.remove(texture) is .Some(k) {
         if k.id != UNBACKED {
             c.textures.let_go(mut c.gpu, mut c.recorder, k.id)?
@@ -178,6 +210,9 @@ fn Card.place(
         let .Some(k) = c.known.lookup(texture) else { continue }
         let next = Known { id: c.open(k)?, ..k }
         c.known.insert(texture, next)
+        if texture != 0 {
+            c.known_cache[texture & KNOWN_CACHE_MASK] = (texture, next)
+        }
         for s in c.floating.lookup(texture) ?? [] {
             if next.id == UNBACKED {
                 c.tables.empty(mut c.textures, mut c.gpu, mut c.recorder, s.table, s.slot)?
@@ -225,6 +260,9 @@ fn Card.put_texture(
         c.floating.insert(b.texture, shown)
     }
     let k = c.known(b)?
+    if b.texture != 0 {
+        c.known_cache[b.texture & KNOWN_CACHE_MASK] = (b.texture, k)
+    }
     c.tables.put_texture(mut c.textures, mut c.gpu, mut c.recorder, table, slot, k.id, k.look(b.view), stored)?
 }
 
