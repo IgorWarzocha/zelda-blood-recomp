@@ -2,7 +2,7 @@ namespace input
 
 // Pure Blood 3D vector, 3x3 rotation matrix, and quaternion math (replacing
 // `glam` completely) plus Switch six-axis sensor fusion (complementary gravity-
-// gated Rodrigues integrator + Mahony PI quaternion filter) and 64-sample ring
+// gated Rodrigues integrator) and 64-sample ring
 // buffer (porting `input/motion.rs`).
 
 pub const SDL_STANDARD_GRAVITY: f64 = 9.80665
@@ -107,18 +107,6 @@ pub fn Mat3.zero() -> Mat3 {
     }
 }
 
-pub fn Mat3.identity() -> Mat3 {
-    Mat3 {
-        x_axis: Vec3.unit_x()
-        y_axis: Vec3.unit_y()
-        z_axis: Vec3.unit_z()
-    }
-}
-
-pub fn Mat3.from_cols(x_axis: Vec3, y_axis: Vec3, z_axis: Vec3) -> Mat3 {
-    Mat3 { x_axis, y_axis, z_axis }
-}
-
 pub fn Mat3.from_rows(r0: Vec3, r1: Vec3, r2: Vec3) -> Mat3 {
     Mat3 {
         x_axis: Vec3.new(r0.x, r1.x, r2.x)
@@ -129,10 +117,6 @@ pub fn Mat3.from_rows(r0: Vec3, r1: Vec3, r2: Vec3) -> Mat3 {
 
 pub fn Mat3.row_x(m: Mat3) -> Vec3 {
     Vec3.new(m.x_axis.x, m.y_axis.x, m.z_axis.x)
-}
-
-pub fn Mat3.row_y(m: Mat3) -> Vec3 {
-    Vec3.new(m.x_axis.y, m.y_axis.y, m.z_axis.y)
 }
 
 pub fn Mat3.row_z(m: Mat3) -> Vec3 {
@@ -197,147 +181,6 @@ pub fn Mat3.to_col_major_f32(m: Mat3) -> [f32; 9] {
         m.z_axis.y.to_f32(),
         m.z_axis.z.to_f32()
     ]
-}
-
-/// Unit quaternion `(w, x, y, z)` for 3D rotations and Mahony fusion.
-@derive(Copy, Show)
-pub struct Quat {
-    pub w: f64
-    pub x: f64
-    pub y: f64
-    pub z: f64
-}
-
-pub fn Quat.identity() -> Quat {
-    Quat { w: 1.0, x: 0.0, y: 0.0, z: 0.0 }
-}
-
-pub fn Quat.new(w: f64, x: f64, y: f64, z: f64) -> Quat {
-    Quat { w, x, y, z }
-}
-
-pub fn Quat.from_axis_angle(axis: Vec3, angle: f64) -> Quat {
-    let u = axis.normalize()
-    let (s, c) = std.f64.sin_cos(angle * 0.5)
-    Quat { w: c, x: u.x * s, y: u.y * s, z: u.z * s }
-}
-
-pub fn Quat.length(q: Quat) -> f64 {
-    std.f64.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z)
-}
-
-pub fn Quat.normalize(q: Quat) -> Quat {
-    let len = q.length()
-    if len > 0.0 {
-        let inv = 1.0 / len
-        Quat { w: q.w * inv, x: q.x * inv, y: q.y * inv, z: q.z * inv }
-    } else {
-        Quat.identity()
-    }
-}
-
-pub fn Quat.conjugate(q: Quat) -> Quat {
-    Quat { w: q.w, x: -q.x, y: -q.y, z: -q.z }
-}
-
-pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
-    }
-}
-
-pub fn Quat.rotate_vec(q: Quat, v: Vec3) -> Vec3 {
-    let qv = Vec3.new(q.x, q.y, q.z)
-    let t = qv.cross(v).scale(2.0)
-    v.add(t.scale(q.w)).add(qv.cross(t))
-}
-
-pub fn Quat.to_mat3(q: Quat) -> Mat3 {
-    let n = q.normalize()
-    let xx = n.x * n.x
-    let yy = n.y * n.y
-    let zz = n.z * n.z
-    let xy = n.x * n.y
-    let xz = n.x * n.z
-    let yz = n.y * n.z
-    let wx = n.w * n.x
-    let wy = n.w * n.y
-    let wz = n.w * n.z
-    Mat3 {
-        x_axis: Vec3.new(1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy))
-        y_axis: Vec3.new(2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx))
-        z_axis: Vec3.new(2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy))
-    }
-}
-
-pub fn Mat3.to_quat(m: Mat3) -> Quat {
-    let m00 = m.x_axis.x
-    let m11 = m.y_axis.y
-    let m22 = m.z_axis.z
-    let trace = m00 + m11 + m22
-    if trace > 0.0 {
-        let s = std.f64.sqrt(trace + 1.0) * 2.0
-        Quat {
-            w: 0.25 * s
-            x: (m.y_axis.z - m.z_axis.y) / s
-            y: (m.z_axis.x - m.x_axis.z) / s
-            z: (m.x_axis.y - m.y_axis.x) / s
-        }.normalize()
-    } else if m00 > m11 && m00 > m22 {
-        let s = std.f64.sqrt(1.0 + m00 - m11 - m22) * 2.0
-        Quat {
-            w: (m.y_axis.z - m.z_axis.y) / s
-            x: 0.25 * s
-            y: (m.x_axis.y + m.y_axis.x) / s
-            z: (m.z_axis.x + m.x_axis.z) / s
-        }.normalize()
-    } else if m11 > m22 {
-        let s = std.f64.sqrt(1.0 + m11 - m00 - m22) * 2.0
-        Quat {
-            w: (m.z_axis.x - m.x_axis.z) / s
-            x: (m.x_axis.y + m.y_axis.x) / s
-            y: 0.25 * s
-            z: (m.y_axis.z + m.z_axis.y) / s
-        }.normalize()
-    } else {
-        let s = std.f64.sqrt(1.0 + m22 - m00 - m11) * 2.0
-        Quat {
-            w: (m.x_axis.y - m.y_axis.x) / s
-            x: (m.z_axis.x + m.x_axis.z) / s
-            y: (m.y_axis.z + m.z_axis.y) / s
-            z: 0.25 * s
-        }.normalize()
-    }
-}
-
-pub fn Quat.slerp(a: Quat, b: Quat, t: f64) -> Quat {
-    let dot_raw = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z
-    let (dot, b_adj) = if dot_raw < 0.0 {
-        (-dot_raw, Quat { w: -b.w, x: -b.x, y: -b.y, z: -b.z })
-    } else {
-        (dot_raw, b)
-    }
-    if dot > 0.9995 {
-        return Quat {
-            w: a.w + t * (b_adj.w - a.w)
-            x: a.x + t * (b_adj.x - a.x)
-            y: a.y + t * (b_adj.y - a.y)
-            z: a.z + t * (b_adj.z - a.z)
-        }.normalize()
-    }
-    let theta = std.f64.acos(std.f64.clamp(dot, -1.0, 1.0))
-    let sin_theta = std.f64.sin(theta)
-    let w0 = std.f64.sin((1.0 - t) * theta) / sin_theta
-    let w1 = std.f64.sin(t * theta) / sin_theta
-    Quat {
-        w: w0 * a.w + w1 * b_adj.w
-        x: w0 * a.x + w1 * b_adj.x
-        y: w0 * a.y + w1 * b_adj.y
-        z: w0 * a.z + w1 * b_adj.z
-    }.normalize()
 }
 
 // ============================================================================
@@ -406,70 +249,6 @@ pub fn integrate_orientation(orientation: Mat3, gyro: Vec3, acc: Vec3, dt: f64) 
     orientation.mul_mat(spin).orthonormalize()
 }
 
-/// Mahony complementary PI quaternion orientation filter (gyro + accel).
-@derive(Copy, Show)
-pub struct MahonyFilter {
-    pub quat: Quat
-    pub kp: f64
-    pub ki: f64
-    pub integral: Vec3
-}
-
-pub fn MahonyFilter.new(kp: f64, ki: f64) -> MahonyFilter {
-    MahonyFilter {
-        quat: Quat.identity()
-        kp
-        ki
-        integral: Vec3.zero()
-    }
-}
-
-pub fn MahonyFilter.default() -> MahonyFilter {
-    MahonyFilter.new(1.0, 0.05)
-}
-
-pub fn MahonyFilter.reset(mut f: MahonyFilter) {
-    f.quat = Quat.identity()
-    f.integral = Vec3.zero()
-}
-
-/// Updates quaternion orientation from Switch-frame `acc_g` (gravity = -up)
-/// and `gyro_rad_s` over `dt` seconds.
-pub fn MahonyFilter.update(mut f: MahonyFilter, acc_g: Vec3, gyro_rad_s: Vec3, dt: f64) {
-    if !(dt > 0.0) {
-        return
-    }
-    let omega = gyro_rad_s
-    let acc_len = acc_g.length()
-    if acc_len > 0.1 {
-        let a_norm = acc_g.scale(1.0 / acc_len)
-        // Predicted gravity vector in body frame (world gravity is (0, 0, -1)).
-        let g_est = f.quat.conjugate().rotate_vec(Vec3.new(0.0, 0.0, -1.0))
-        let err = a_norm.cross(g_est)
-        if f.ki > 0.0 {
-            f.integral = f.integral.add(err.scale(f.ki * dt))
-            omega = omega.add(f.integral)
-        }
-        omega = omega.add(err.scale(f.kp))
-    }
-    let dq = Quat {
-        w: 0.5 * (-f.quat.x * omega.x - f.quat.y * omega.y - f.quat.z * omega.z)
-        x: 0.5 * (f.quat.w * omega.x + f.quat.y * omega.z - f.quat.z * omega.y)
-        y: 0.5 * (f.quat.w * omega.y - f.quat.x * omega.z + f.quat.z * omega.x)
-        z: 0.5 * (f.quat.w * omega.z + f.quat.x * omega.y - f.quat.y * omega.x)
-    }
-    f.quat = Quat {
-        w: f.quat.w + dq.w * dt
-        x: f.quat.x + dq.x * dt
-        y: f.quat.y + dq.y * dt
-        z: f.quat.z + dq.z * dt
-    }.normalize()
-}
-
-pub fn MahonyFilter.rotation_matrix(f: MahonyFilter) -> Mat3 {
-    f.quat.to_mat3()
-}
-
 // ============================================================================
 // MotionFusion 64-Sample Ring Buffer (`motion.rs::ring`)
 // ============================================================================
@@ -486,12 +265,8 @@ pub struct MotionFusion {
 }
 
 pub fn MotionFusion.new() -> MotionFusion {
-    let ring = Vec.with_capacity<SixAxisSample>(MOTION_RING_LEN)
-    for _ in 0..MOTION_RING_LEN {
-        ring.push(SixAxisSample.zeroed())
-    }
     MotionFusion {
-        ring
+        ring: Vec.filled(MOTION_RING_LEN, SixAxisSample.rest())
         produced: 0
         last_ns: 0
         first: 0
@@ -499,18 +274,6 @@ pub fn MotionFusion.new() -> MotionFusion {
         angle: [0.0, 0.0, 0.0]
         restart_pending: true
     }
-}
-
-pub fn MotionFusion.produced_count(mf: MotionFusion) -> u64 {
-    mf.produced
-}
-
-pub fn MotionFusion.orientation_matrix(mf: MotionFusion) -> Mat3 {
-    mf.orientation
-}
-
-pub fn MotionFusion.orientation_quat(mf: MotionFusion) -> Quat {
-    mf.orientation.to_quat()
 }
 
 /// Feeds one Switch-frame accelerometer (G) + gyro (rad/s) sample at `now_ns`.

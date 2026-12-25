@@ -254,3 +254,8 @@ fn Host.wait_card(h: Host, mut t: Thread, until: nvn_api.Moment, limit: u64) -> 
     h.check_stop()?
     came
 }
+
+/// How many of the game's pictures reached the window.
+fn Host.shown(h: Host) -> u64 {
+    h.window.tally().shown
+}

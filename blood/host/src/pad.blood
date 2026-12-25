@@ -1,0 +1,377 @@
+namespace host
+
+// The SDK's controller functions. The player is one full controller, or the
+// console in their hands; split Joy-Cons, touches, and the SDK's own keyboard
+// and mouse are never there.
+
+@derive(Copy)
+enum PadCall {
+    Start, AllowIds, AllowStyles, Styles, FullKey, Handheld, JoyCon, HoldType, Disconnect
+    ShowSupport, SensorOn, SensorDrift, SensorStates, Vibrate, VibrationReady, VibrationInfo
+    Nothing, Touch, Mouse, Keyboard, VibrationHandles, SensorHandles, VibrateMany, VibrationNow
+    VibrationMounted, NoneMounted, VibrationAllowed, AllowVibration, SensorOff
+    SensorStatesCounted, SensorState
+}
+
+const PAD_CALLS: [(str, PadCall); 42] = [
+    ("_ZN2nn3hid14InitializeNpadEv", .Start),
+    ("_ZN2nn3hid22SetSupportedNpadIdTypeEPKjm", .AllowIds),
+    ("_ZN2nn3hid24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", .AllowStyles),
+    ("_ZN2nn3hid15GetNpadStyleSetERKj", .Styles),
+    ("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj", .FullKey),
+    ("_ZN2nn3hid13GetNpadStatesEPNS0_17NpadHandheldStateEiRKj", .Handheld),
+    ("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj", .JoyCon),
+    ("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyLeftStateEiRKj", .JoyCon),
+    ("_ZN2nn3hid13GetNpadStatesEPNS0_17NpadJoyRightStateEiRKj", .JoyCon),
+    ("_ZN2nn3hid18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE", .HoldType),
+    ("_ZN2nn3hid14DisconnectNpadERKj", .Disconnect),
+    ("_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_20ControllerSupportArgE", .ShowSupport),
+    ("_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE", .SensorOn),
+    ("_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleERKNS0_22GyroscopeZeroDriftModeE", .SensorDrift),
+    ("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE", .SensorStates),
+    ("_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE", .Vibrate),
+    ("_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", .VibrationReady),
+    ("_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE", .VibrationInfo),
+    ("_ZN2nn3hid21InitializeTouchScreenEv", .Nothing),
+    ("_ZN2nn3hid19GetTouchScreenStateILm1EEEvPNS0_16TouchScreenStateIXT_EEE", .Touch),
+    ("_ZN2nn3hid28SetNpadJoyAssignmentModeDualERKj", .Nothing),
+    ("_ZN2nn3hid30SetNpadJoyAssignmentModeSingleERKjNS0_17NpadJoyDeviceTypeE", .Nothing),
+    ("_ZN2nn3hid23MergeSingleJoyAsDualJoyERKjS2_", .Nothing),
+    ("_ZN2nn3hid15InitializeMouseEv", .Nothing),
+    ("_ZN2nn3hid18InitializeKeyboardEv", .Nothing),
+    ("_ZN2nn3hid14GetMouseStatesEPNS0_10MouseStateEi", .Mouse),
+    ("_ZN2nn3hid16GetKeyboardStateEPNS0_13KeyboardStateE", .Keyboard),
+    ("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", .VibrationHandles),
+    ("_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", .SensorHandles),
+    ("_ZN2nn3hid6detail25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE", .VibrationReady),
+    ("_ZN2nn3hid6detail18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE", .Vibrate),
+    ("_ZN2nn3hid6detail19SendVibrationValuesEPKNS0_21VibrationDeviceHandleEPKNS0_14VibrationValueEi", .VibrateMany),
+    ("_ZN2nn3hid6detail23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21VibrationDeviceHandleE", .VibrationNow),
+    ("_ZN2nn3hid6detail22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE", .VibrationInfo),
+    ("_ZN2nn3hid6detail24IsVibrationDeviceMountedEPbRKNS0_21VibrationDeviceHandleE", .VibrationMounted),
+    ("_ZN2nn3hid29IsOunceVibrationDeviceMountedERKNS0_21VibrationDeviceHandleE", .NoneMounted),
+    ("_ZN2nn3hid6detail20IsVibrationPermittedEPb", .VibrationAllowed),
+    ("_ZN2nn3hid6detail15PermitVibrationEb", .AllowVibration),
+    ("_ZN2nn3hid6detail18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE", .SensorOn),
+    ("_ZN2nn3hid6detail17StopSixAxisSensorERKNS0_19SixAxisSensorHandleE", .SensorOff),
+    ("_ZN2nn3hid6detail22GetSixAxisSensorStatesEPiPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE", .SensorStatesCounted),
+    ("_ZN2nn3hid6detail21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE", .SensorState)
+]
+
+const NUMBER_ONE: u32 = 0
+const IN_HANDS: u32 = 0x20
+const FULL_KEY_STYLE: u32 = 1
+const HANDHELD_STYLE: u32 = 2
+const PAD_STATE_BYTES: u64 = 40
+const MOTION_BYTES: u64 = 96
+const MOST_IDS: u64 = 10
+
+/// What the game set up for its controllers.
+@derive(Copy)
+struct PadSetup {
+    started: bool
+    /// The game wants the player's controller id.
+    allowed: bool
+    styles: u32
+    /// Rises with every state given out.
+    sampling: i64
+    touches: i64
+    feeling: bool
+}
+
+fn PadSetup.new() -> PadSetup {
+    PadSetup { started: false, allowed: true, styles: FULL_KEY_STYLE, sampling: 0, touches: 0, feeling: false }
+}
+
+/// Everything about the player's controller, on both sides.
+struct Pad {
+    player: input.Player
+    setup: PadSetup
+}
+
+/// The id of the player's controller.
+fn Pad.id(p: Pad) -> u32 {
+    if p.player.options.handheld { IN_HANDS } else { NUMBER_ONE }
+}
+
+fn Pad.style(p: Pad) -> u32 {
+    if p.player.options.handheld { HANDHELD_STYLE } else { FULL_KEY_STYLE }
+}
+
+/// The part a device handle names, if it is one of the player's controller:
+/// 0 and 1 are the sides, 2 is the whole.
+fn Pad.part(p: Pad, handle: u32) -> Option<u64> {
+    let kind: u32 = if p.player.options.handheld { 4 } else { 3 }
+    if handle & 0xffff == kind | p.id() << 8 { .Some((handle >> 16 & 0xff).to_u64()) } else { .None }
+}
+
+fn Host.pad_call(h: Host, t: Thread, call: PadCall) -> u64 needs {
+    memory.GuestIo, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    let first = t.lane.state.cpu.x[0]
+    let second = t.lane.state.cpu.x[1]
+    let third = t.lane.state.cpu.x[2]
+    let fourth = t.lane.state.cpu.x[3]
+    match call {
+        .Nothing | .NoneMounted => 0
+        .Start => h.pad.with { mut p => p.setup.started = true; 0 }
+        .AllowIds => {
+            if second > MOST_IDS { fail .Fault { detail: "controllers: $second ids" } }
+            let ids = h.read(first, second * 4)?
+            h.pad.with { mut p =>
+                p.setup.allowed = false
+                for i in 0..second {
+                    if rt_module.read_u32_le(ids, i * 4) == .Some(p.id()) { p.setup.allowed = true }
+                }
+            }
+            0
+        }
+        .AllowStyles => h.pad.with { mut p => p.setup.styles = low_word(first); 0 }
+        .Styles => {
+            let id = h.load_u32(first)?
+            h.pad.with { mut p =>
+                if p.setup.started && p.setup.allowed && id == p.id() { (p.setup.styles & p.style()).to_u64() } else { 0 }
+            }
+        }
+        .FullKey => h.give_state(first, low_word(second).to_i32(), third, FULL_KEY_STYLE)?
+        .Handheld => h.give_state(first, low_word(second).to_i32(), third, HANDHELD_STYLE)?
+        .JoyCon => h.give_state(first, low_word(second).to_i32(), third, 0)?
+        .HoldType => {
+            if low_word(first) > 1 { fail .Fault { detail: "controllers: hold type ${low_word(first)}" } }
+            0
+        }
+        .Disconnect => {
+            let id = h.load_u32(first)?
+            h.pad.with { mut p => if id == p.id() { p.setup.allowed = false } }
+            0
+        }
+        .ShowSupport => {
+            // As if the player chose their one controller right away.
+            if first != 0 {
+                h.store_u32(first, 1)?
+                h.store_u32(first + 4, h.pad.with { mut p => p.id() })?
+            }
+            0
+        }
+        .Mouse => {
+            if low_word(second).to_i32() <= 0 { return 0 }
+            h.give_nothing(first, 40)?
+            1
+        }
+        .Keyboard => { h.give_nothing(first, 48)?; 0 }
+        .Touch => {
+            let sampling = h.pad.with { mut p => p.setup.touches += 1; p.setup.touches }
+            h.write(first, padded(sampling, 0x38))?
+            0
+        }
+        .VibrationHandles => {
+            let .Some((base, count)) = vibration_devices(low_word(fourth)) else {
+                fail .Fault { detail: "controllers: vibration for styles ${hex(fourth)}" }
+            }
+            h.give_handles(first, low_word(second).to_i32(), third, base, count)?
+        }
+        .VibrationReady => { let _ = h.load_u32(first)?; 0 }
+        .Vibrate => { h.vibrate(first, second)?; 0 }
+        .VibrateMany => {
+            let count = low_word(third).to_i32()
+            if count < 0 { fail .Fault { detail: "controllers: $count vibrations" } }
+            for i in 0..count.to_u64() { h.vibrate(first + i * 4, second + i * 16)? }
+            0
+        }
+        .VibrationNow => {
+            let side = h.side_of(second)?
+            let v = h.pad.with { mut p => if side is .Some(s) { p.player.rumble.sides[s] } else { input.Vibration.still() } }
+            let out = std.bytes.Bytes.new()
+            for part in [v.low, v.low_hz, v.high, v.high_hz] { out.push_u32_le(std.f32.to_bits(part)) }
+            h.write(first, out)?
+            0
+        }
+        .VibrationInfo => {
+            // A linear motor, on the left or on the right.
+            let side = h.side_of(second)?
+            h.store_u32(first, if side.is_some() { 1 } else { 0 })?
+            h.store_u32(first + 4, if side is .Some(s) { s.to_u32() + 1 } else { 0 })?
+            0
+        }
+        .VibrationMounted => { h.write(first, [if h.side_of(second)?.is_some() { 1u8 } else { 0u8 }])?; 0 }
+        .VibrationAllowed => {
+            let allowed = h.pad.with { mut p => p.player.rumble.allowed }
+            h.write(first, [if allowed { 1u8 } else { 0u8 }])?
+            0
+        }
+        .AllowVibration => {
+            let now = std.sys.Clock.now()
+            h.pad.with { mut p => p.player.allow_vibration(first & 0xff != 0, now) }
+            0
+        }
+        .SensorHandles => {
+            let (base, count) = sensors_of(low_word(fourth))
+            h.give_handles(first, low_word(second).to_i32(), third, base, count)?
+        }
+        .SensorOn | .SensorOff => {
+            let handle = h.load_u32(first)?
+            let on = call is .SensorOn
+            h.pad.with { mut p =>
+                if p.part(handle) == .Some(2) {
+                    p.setup.feeling = on
+                    if on { p.player.motion.restart() }
+                }
+            }
+            0
+        }
+        .SensorDrift => {
+            if h.load_u32(second)? > 2 { fail .Fault { detail: "controllers: gyroscope drift mode" } }
+            let handle = h.load_u32(first)?
+            let live = h.pad.with { mut p =>
+                p.part(handle) == .Some(2) && p.player.options.motion && p.player.can_feel
+            }
+            // Gamepads correct their own drift; nothing here could do it better.
+            if live { std.sys.Stdio.eprintln("input: the game set how the gyroscope's drift is corrected; the gamepad does that") }
+            0
+        }
+        .SensorStates => h.give_motion(first, low_word(second).to_i32(), third)?
+        .SensorStatesCounted => {
+            let count = h.give_motion(second, low_word(third).to_i32(), fourth)?
+            h.store_u32(first, low_word(count))?
+            0
+        }
+        .SensorState => { let _ = h.give_motion(first, 1, second)?; 0 }
+    }
+}
+
+/// The controller's state for one of the SDK's styles, or that of one that is
+/// not there. How many states that made.
+fn Host.give_state(h: Host, out: u64, most: i32, id_at: u64, style: u32) -> u64 needs {
+    memory.GuestIo, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    let id = h.load_u32(id_at)?
+    if most <= 0 { return 0 }
+    let now = std.sys.Clock.now()
+    let (sampling, live, s) = h.pad.with { mut p =>
+        p.setup.sampling += 1
+        let live = p.setup.started && p.setup.allowed && id == p.id() && style == p.style() && p.setup.styles & style != 0
+        (p.setup.sampling, live, if live { p.player.sample(now, h.shown()) } else { input.Sample.neutral() })
+    }
+    let bytes = std.bytes.Bytes.with_capacity(PAD_STATE_BYTES)
+    bytes.push_u64_le(sampling.to_u64())
+    bytes.push_u64_le(s.buttons.bits)
+    for axis in [s.left.x, s.left.y, s.right.x, s.right.y] { bytes.push_u32_le(axis.cast_unsigned()) }
+    bytes.push_u64_le(if live { 1 } else { 0 })
+    h.write(out, bytes)?
+    1
+}
+
+/// The state of a device nobody uses.
+fn Host.give_nothing(h: Host, out: u64, size: u64) needs { memory.GuestIo } fails { Halt } {
+    let sampling = h.pad.with { mut p => p.setup.sampling += 1; p.setup.sampling }
+    h.write(out, padded(sampling, size))?
+}
+
+fn padded(sampling: i64, size: u64) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    bytes.push_u64_le(sampling.to_u64())
+    while bytes.len() < size { bytes.push_byte(0) }
+    bytes
+}
+
+/// Which side of the player's controller the handle at `address` vibrates.
+fn Host.side_of(h: Host, address: u64) -> Option<u64> needs { memory.GuestIo } fails { Halt } {
+    let handle = h.load_u32(address)?
+    let part = h.pad.with { mut p => p.part(handle) }
+    if part is .Some(side) && side < 2 { part } else { .None }
+}
+
+fn Host.vibrate(h: Host, handle_at: u64, value_at: u64) needs { memory.GuestIo, std.sys.Clock } fails { Halt } {
+    let side = h.side_of(handle_at)?
+    let bytes = h.read(value_at, 16)?
+    let .Some(s) = side else { return }
+    let wanted = input.Vibration {
+        low: f32_at(bytes, 0),
+        low_hz: f32_at(bytes, 4),
+        high: f32_at(bytes, 8),
+        high_hz: f32_at(bytes, 12)
+    }
+    let now = std.sys.Clock.now()
+    h.pad.with { mut p => p.player.vibrate(s, wanted, now) }
+}
+
+fn f32_at(bytes: [u8], at: u64) -> f32 {
+    std.f32.from_bits(rt_module.read_u32_le(bytes, at) ?? 0)
+}
+
+/// Write the handles of a controller's devices. How many that were.
+fn Host.give_handles(h: Host, out: u64, most: i32, id_at: u64, base: u32, count: u32) -> u64 needs {
+    memory.GuestIo
+} fails { Halt } {
+    let id = h.load_u32(id_at)?
+    if out == 0 || most <= 0 || (id >= 8 && id != 0x10 && id != IN_HANDS) {
+        fail .Fault { detail: "controllers: devices of controller $id" }
+    }
+    let given = std.num.min(count, most.to_u32())
+    for i in 0..given { h.store_u32(out + i.to_u64() * 4, (base | id << 8) + (i << 16))? }
+    given.to_u64()
+}
+
+/// The first vibration device of a controller of this one style, and how many
+/// it has.
+fn vibration_devices(style: u32) -> Option<(u32, u32)> {
+    if style == 0 || style & (style - 1) != 0 { return .None }
+    .Some(match std.u32.trailing_zeros(style) {
+        0 => (3, 2)
+        1 | 8 => (4, 2)
+        2 => (5, 2)
+        3 => (6, 1)
+        4 => (0x10007, 1)
+        5 => (8, 1)
+        10 => (0xd, 1)
+        29 => (0x20, 2)
+        30 => (0x21, 2)
+        _ => (0, 0)
+    })
+}
+
+/// The same for motion sensors, by the first style that has them.
+fn sensors_of(styles: u32) -> (u32, u32) {
+    if styles & 1 != 0 { return (0x20003, 1) }
+    if styles & 2 != 0 { return (0x20004, 1) }
+    if styles & 4 != 0 { return (5, 2) }
+    if styles & 8 != 0 { return (6, 1) }
+    if styles & 0x10 != 0 { return (0x10007, 1) }
+    if styles & 0x20 != 0 { return (0x20003, 1) }
+    if styles & 0xe80 != 0 { return (0, 0) }
+    if styles & 0x100 != 0 { return (0x20004, 1) }
+    if styles & 0x6000_0040 == 0x40 { (0x20003, 1) } else { (0, 0) }
+}
+
+/// Fill `most` readings, the newest first and the oldest repeated.
+fn Host.give_motion(h: Host, out: u64, most: i32, handle_at: u64) -> u64 needs {
+    memory.GuestIo, std.sys.Clock
+} fails { Halt } {
+    if most <= 0 { return 0 }
+    let handle = h.load_u32(handle_at)?
+    let count = most.to_u64()
+    let now = std.sys.Clock.now()
+    let readings = h.pad.with { mut p =>
+        if p.part(handle) == .Some(2) && p.setup.feeling && p.player.options.motion {
+            p.player.motion.read(now, count)
+        } else {
+            []
+        }
+    }
+    if readings.is_empty() { readings.push(input.SixAxisSample.rest()) }
+    let bytes = std.bytes.Bytes.with_capacity(count * MOTION_BYTES)
+    for i in 0..count { add_motion(mut bytes, readings[std.num.min(i, readings.len() - 1)]) }
+    h.write(out, bytes)?
+    count
+}
+
+fn add_motion(mut bytes: std.bytes.Bytes, r: input.SixAxisSample) {
+    bytes.push_u64_le(r.delta_ns.to_u64())
+    bytes.push_u64_le(r.sampling.to_u64())
+    for part in r.acc { bytes.push_u32_le(std.f32.to_bits(part)) }
+    for part in r.gyro { bytes.push_u32_le(std.f32.to_bits(part)) }
+    for part in r.angle { bytes.push_u32_le(std.f32.to_bits(part)) }
+    for part in r.direction { bytes.push_u32_le(std.f32.to_bits(part)) }
+    bytes.push_u32_le(r.attributes)
+    bytes.push_u32_le(r.reserved)
+}

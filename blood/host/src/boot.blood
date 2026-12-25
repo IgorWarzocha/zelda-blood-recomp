@@ -49,7 +49,8 @@ fn play_on(mut screen: Screen, settings: Settings, native: lifted.Library, move 
     }
     let size = screen.size()
     let options = front_options(native)
-    let h = Host.new(move k, epoch, move game, settings, move system, move files, options, memory, size)
+    let player = input.Player.new(settings.controls, input.Route.from_env())
+    let h = Host.new(move k, epoch, move game, settings, move system, move files, options, memory, size, move player)
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen)
         .Err(e) => h.give_up("guest kernel: $e")

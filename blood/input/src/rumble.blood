@@ -1,0 +1,156 @@
+namespace input
+
+// From how the game vibrates its controller to what a gamepad's motors do.
+
+/// The game repeats a vibration it wants to last.
+const VIBRATION_NS: u64 = 250_000_000
+/// No use sending changes faster than this, or repeats faster than that.
+const CHANGE_NS: u64 = 10_000_000
+const REPEAT_NS: u64 = 50_000_000
+
+/// What the gamepad should do now, and for how long.
+@derive(Copy, Eq)
+pub struct Shake {
+    pub low: u16
+    pub high: u16
+    pub sides: [Vibration; 2]
+    pub ms: u32
+}
+
+pub struct Rumble {
+    /// What the game asked of each side, and when.
+    pub sides: [Vibration; 2]
+    at: [u64; 2]
+    pub allowed: bool
+    sent: Shake
+    sent_at: u64
+    /// For the thread with the gamepad to carry out.
+    due: Option<Shake>
+}
+
+fn Rumble.new() -> Rumble {
+    let still = [Vibration.still(), Vibration.still()]
+    Rumble {
+        sides: still,
+        at: [0, 0],
+        allowed: true,
+        sent: Shake { low: 0, high: 0, sides: still, ms: 0 },
+        sent_at: 0,
+        due: .None
+    }
+}
+
+fn Rumble.set(mut r: Rumble, side: u64, wanted: Vibration, now: u64, options: Options) {
+    let whole = std.f32.is_finite(wanted.low) && std.f32.is_finite(wanted.low_hz)
+        && std.f32.is_finite(wanted.high) && std.f32.is_finite(wanted.high_hz)
+    r.sides[side] = if whole { wanted } else { Vibration.still() }
+    r.at[side] = now
+    r.update(now, options)
+}
+
+fn Rumble.update(mut r: Rumble, now: u64, options: Options) {
+    let strength = options.rumble_strength
+    let curve = options.rumble_curve
+    let low: f32 = 0.0
+    let high: f32 = 0.0
+    let sides = [Vibration.still(), Vibration.still()]
+    for i in 0..2u64 {
+        if !r.allowed || r.at[i] == 0 || now.saturating_sub(r.at[i]) > VIBRATION_NS { continue }
+        let v = r.sides[i]
+        let a = unit(v.low)
+        let b = unit(v.high)
+        // The heavy motor takes the deep share of both bands, the light one the rest.
+        let light_a = lightness(v.low_hz)
+        let light_b = lightness(v.high_hz)
+        low = std.f32.max(low, length(a * (1.0 - light_a), b * (1.0 - light_b)))
+        high = std.f32.max(high, length(a * light_a, b * light_b))
+        sides[i] = Vibration {
+            low: motor(a, curve, strength).to_f32() / 65535.0,
+            low_hz: v.low_hz,
+            high: motor(b, curve, strength).to_f32() / 65535.0,
+            high_hz: v.high_hz
+        }
+    }
+    let on_low = motor(unit(low), curve, strength)
+    let on_high = motor(unit(high), curve, strength)
+    let on = on_low != 0 || on_high != 0
+    let shake = Shake { low: on_low, high: on_high, sides, ms: if on { 250 } else { 0 } }
+    let since = now.saturating_sub(r.sent_at)
+    if shake != r.sent {
+        if on && since < CHANGE_NS { return }
+    } else if !on || since < REPEAT_NS {
+        return
+    }
+    r.sent = shake
+    r.sent_at = now
+    r.due = .Some(shake)
+}
+
+fn unit(value: f32) -> f32 {
+    if value > 0.0 { std.f32.min(value, 1.0) } else { 0.0 }
+}
+
+fn length(a: f32, b: f32) -> f32 {
+    std.f32.sqrt(a * a + b * b)
+}
+
+/// 0 up to 160 Hz, 1 from 320 Hz.
+fn lightness(hz: f32) -> f32 {
+    if hz > 160.0 { if hz < 320.0 { std.f32.log2(hz / 160.0) } else { 1.0 } } else { 0.0 }
+}
+
+fn motor(amplitude: f32, curve: f32, strength: f32) -> u16 {
+    if amplitude <= 0.0 || strength <= 0.0 { return 0 }
+    std.f32.min(std.f32.pow(amplitude, curve) * strength * 65535.0 + 0.5, 65535.0).to_u16()
+}
+
+// What a Switch controller itself takes. The amplitude steps are those of SDL's
+// SDL_hidapi_switch.c (zlib licence, Sam Lantinga and Valve), changed in form.
+
+const AMPLITUDES: [u16; 101] = [
+    0, 514, 775, 921, 1096, 1303, 1550, 1843, 2192, 2606,
+    3100, 3686, 4383, 5213, 6199, 7372, 7698, 8039, 8395, 8767,
+    9155, 9560, 9984, 10426, 10887, 11369, 11873, 12398, 12947, 13520,
+    14119, 14744, 15067, 15397, 15734, 16079, 16431, 16790, 17158, 17534,
+    17918, 18310, 18711, 19121, 19540, 19967, 20405, 20851, 21308, 21775,
+    22251, 22739, 23236, 23745, 24265, 24797, 25340, 25894, 26462, 27041,
+    27633, 28238, 28856, 29488, 30134, 30794, 31468, 32157, 32861, 33581,
+    34316, 35068, 35836, 36620, 37422, 38242, 39079, 39935, 40809, 41703,
+    42616, 43549, 44503, 45477, 46473, 47491, 48531, 49593, 50679, 51789,
+    52923, 54082, 55266, 56476, 57713, 58977, 60268, 61588, 62936, 64315,
+    65535
+]
+
+fn step_of(amplitude: f32) -> u64 {
+    let wanted = std.f32.round(unit(amplitude) * 65535.0).to_u16()
+    let step: u64 = 0
+    while AMPLITUDES[step] < wanted { step += 1 }
+    step
+}
+
+/// 32 steps for each octave above 10 Hz.
+fn pitch(hz: f32, least: i32, most: i32) -> u32 {
+    let code = std.f32.round(std.f32.log2(std.f32.max(hz, 1.0) / 10.0) * 32.0).to_i32()
+    clamp_i32(code, least, most).to_u32()
+}
+
+fn side_bytes(v: Vibration) -> [u8; 4] {
+    let low = step_of(v.low)
+    let high = step_of(v.high)
+    if low == 0 && high == 0 { return [0x00, 0x01, 0x40, 0x40] }
+    let high_hz = (pitch(v.high_hz, 0x60, 0xdf) - 0x60) * 4
+    let low_hz = pitch(v.low_hz, 0x40, 0xbf) - 0x40
+    [
+        (high_hz & 0xff).to_u8(),
+        (high * 2).to_u8() | (high_hz >> 8).to_u8(),
+        low_hz.to_u8() | ((low & 1) << 7).to_u8(),
+        (0x40 + low / 2).to_u8()
+    ]
+}
+
+/// SDL fills in the counter after the report's kind.
+fn switch_packet(sides: [Vibration; 2]) -> [u8; 10] {
+    let l = side_bytes(sides[0])
+    let r = side_bytes(sides[1])
+    [0x10, 0, l[0], l[1], l[2], l[3], r[0], r[1], r[2], r[3]]
+}

@@ -308,6 +308,11 @@ fn Host.news(h: Host) {
     }
 }
 
+/// The half of a register that an int argument is in.
+fn low_word(value: u64) -> u32 {
+    (value & 0xffff_ffff).to_u32()
+}
+
 fn hex(value: u64) -> str {
     let digits = "0123456789abcdef"
     let shift: u32 = 60

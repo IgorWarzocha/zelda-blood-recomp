@@ -4,8 +4,10 @@ namespace host
 // so that thread does nothing else while the game runs.
 
 const TITLE: str = "Zelda"
-/// How long to go without an event before looking at the game again.
+/// How long to go without an event before looking at the game again, and how
+/// long with a gamepad that the game may want to shake.
 const LOOK_MS: i32 = 50
+const PAD_LOOK_MS: i32 = 4
 const F11: u32 = 68
 /// Shift, Ctrl, Alt and Super, either side.
 const CHORD: u16 = 0x0fc3
@@ -19,7 +21,7 @@ fn said(e: sdl_sys.Error) -> Halt {
     .Fault { detail: "window: ${e.op}: ${e.message}" }
 }
 
-fn Screen.open(settings: Settings) -> Screen needs { sdl_sys.Sdl3 } fails { Halt } {
+fn Screen.open(settings: Settings) -> Screen needs { sdl_sys.Sdl3, std.sys.Env, std.sys.Stdio } fails { Halt } {
     sdl_sys.Sdl3.set_hint(c"SDL_APP_ID", c"zelda-rust-recomp")
     sdl_sys.Sdl3.set_hint(c"SDL_VIDEO_ALLOW_SCREENSAVER", c"0")
     sdl_sys.Sdl3.init(sdl_sys.INIT_VIDEO) catch { e => fail said(e) }
@@ -31,6 +33,7 @@ fn Screen.open(settings: Settings) -> Screen needs { sdl_sys.Sdl3 } fails { Halt
     // A window of another size or shape still shows the game.
     sdl_sys.Sdl3.set_window_pixels(s.window, width, height) catch { _ => () }
     if settings.fullscreen { s.show_whole(true) }
+    start_pads(settings)
     s
 }
 
@@ -59,15 +62,35 @@ fn Screen.surface(s: Screen, instance: u64) -> u64 needs { sdl_sys.Sdl3 } fails 
     sdl_sys.Sdl3.vulkan_create_surface(s.window, instance) catch { e => fail said(e) }
 }
 
+/// Start looking for gamepads. Without them there is still the keyboard.
+fn start_pads(settings: Settings) needs { sdl_sys.Sdl3, std.sys.Env, std.sys.Stdio } {
+    if settings.no_input { return }
+    if std.sys.Env.var("SDL_GAMECONTROLLER_IGNORE_DEVICES") is .Some(hidden) && input.unhide_valve(hidden) is .Some(kept) {
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(kept)) is .Ok(text) { sdl_sys.Sdl3.set_hint(c"SDL_GAMECONTROLLER_IGNORE_DEVICES", text) }
+        }
+    }
+    sdl_sys.Sdl3.init(sdl_sys.INIT_GAMEPAD) catch {
+        e => std.sys.Stdio.eprintln("input: no gamepads: ${e.message}")
+    }
+}
+
 /// Look after the window until the game ends. Closing it ends the game.
-fn Host.mind(h: Host, mut s: Screen, instance: u64) needs { lifted.LiftedRaw, sdl_sys.Sdl3 } {
+fn Host.mind(h: Host, mut s: Screen, instance: u64) needs {
+    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Stdio
+} {
     h.set_focus(sdl_sys.Sdl3.window_flags(s.window) & sdl_sys.WINDOW_INPUT_FOCUS != 0)
+    let pads = input.Pads.new()
     while !h.stopping.load(.Relaxed) {
-        let next = sdl_sys.Sdl3.wait_event(LOOK_MS)
+        let next = sdl_sys.Sdl3.wait_event(if pads.any() { PAD_LOOK_MS } else { LOOK_MS })
+        let hotplug = false
         while next is .Some(event) {
+            if event.kind == sdl_sys.EVENT_GAMEPAD_ADDED || event.kind == sdl_sys.EVENT_GAMEPAD_REMOVED { hotplug = true }
             h.heed(mut s, event)
             next = sdl_sys.Sdl3.poll_event()
         }
+        h.handle_pads(mut pads, hotplug)
+        h.hold_mouse(s)
         if h.window.needs_surface() {
             match try s.surface(instance) {
                 .Ok(surface) => h.window.offer(surface)
@@ -78,7 +101,36 @@ fn Host.mind(h: Host, mut s: Screen, instance: u64) needs { lifted.LiftedRaw, sd
     }
 }
 
+/// Pass what the player does with the gamepad to the game, and the game's
+/// vibration back.
+fn Host.handle_pads(h: Host, mut pads: input.Pads, hotplug: bool) needs { sdl_sys.Sdl3, std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let options = h.settings.controls
+    let other = hotplug && pads.scan(options)
+    let read = pads.read()
+    let wants_motion = h.pad.with { mut p => p.setup.feeling && p.player.options.motion }
+    let felt: Option<sdl_sys.PadMotion> = if wants_motion { pads.feel(now) } else { .None }
+    let can_feel = pads.can_feel()
+    let shake = h.pad.with { mut p =>
+        if other { p.player.motion.restart() }
+        p.player.pad = read
+        p.player.can_feel = can_feel
+        if felt is .Some(motion) { p.player.feel(motion, now) }
+        p.player.take_shake()
+    }
+    if shake is .Some(wanted) { pads.shake(wanted, options, now) }
+    pads.calm(now)
+}
+
+fn Host.hold_mouse(h: Host, s: Screen) needs { sdl_sys.Sdl3 } {
+    let (wants, has) = h.pad.with { mut p => (p.player.wants_mouse(), p.player.keys.holds_mouse) }
+    if wants != has && sdl_sys.Sdl3.hold_mouse(s.window, wants) {
+        h.pad.with { mut p => p.player.has_mouse(wants) }
+    }
+}
+
 fn Host.heed(h: Host, mut s: Screen, event: sdl_sys.ZsdlEvent) needs { lifted.LiftedRaw, sdl_sys.Sdl3 } {
+    if !h.settings.no_input { h.pad.with { mut p => p.player.heed(event) } }
     match event.kind {
         sdl_sys.EVENT_QUIT | sdl_sys.EVENT_WINDOW_CLOSE_REQUESTED => h.shut_down()
         sdl_sys.EVENT_WINDOW_FOCUS_GAINED => h.set_focus(true)

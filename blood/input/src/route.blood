@@ -1,0 +1,246 @@
+namespace input
+
+// A player who is not there: the controller follows a file, for recordings and
+// benchmarks. TOTK_LIVE_INPUT names a file whose first line is what is held.
+// TOTK_INPUT_REPLAY names one with a route, a leg at a time, each state with
+// the time it starts on the computer's monotonic clock.
+
+/// Look at the live file once in this many samples.
+const LIVE_EVERY: u64 = 6
+
+pub struct Route {
+    live: Option<str>
+    held: Sample
+    samples: u64
+    replay: Option<str>
+    trace: str
+    number: u64
+    leg: Option<Leg>
+    failed: bool
+}
+
+@derive(Copy)
+struct Step {
+    index: u64
+    starts: u64
+    value: Sample
+    /// The step, counted from 1, that must have been sampled before this one.
+    needs: u64
+}
+
+struct Leg {
+    ends: u64
+    steps: Vec<Step>
+    next: u64
+    sampled: u64
+    /// The step that must have been sampled before the end.
+    needs: u64
+}
+
+/// The route is not what it should be, or was not followed in time.
+struct Astray {
+    why: str
+}
+
+pub fn Route.from_env() -> Route needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let r = Route {
+        live: std.sys.Env.var("TOTK_LIVE_INPUT"),
+        held: Sample.neutral(),
+        samples: 0,
+        replay: std.sys.Env.var("TOTK_INPUT_REPLAY"),
+        trace: "",
+        number: 0,
+        leg: .None,
+        failed: false
+    }
+    if r.replay is .Some(path) {
+        r.trace = std.path.join(std.path.parent(path) ?? ".", "hid-replay.tsv")
+        r.note("monotonic_ns\tpresent_frame\tleg\tstate\tdeadline_ns\tbuttons\tlx\tly\trx\try")
+        if !r.failed { std.sys.Stdio.eprintln("input.replay: guest HID polls; spool=$path") }
+    }
+    r
+}
+
+/// Whether a route has the controller to itself.
+fn Route.owns(r: Route) -> bool {
+    r.replay.is_some()
+}
+
+/// Add what the live file holds to what the player does.
+fn Route.join(mut r: Route, mut s: Sample) needs { std.sys.Fs } {
+    let .Some(path) = r.live else { return }
+    if r.samples % LIVE_EVERY == 0 {
+        let lines = (std.sys.Fs.read_text(path) ?? "").lines()
+        r.held = Sample.neutral()
+        if !lines.is_empty() { let _ = hold(lines[0], mut r.held) }
+    }
+    r.samples += 1
+    s.buttons = s.buttons.union(r.held.buttons)
+    if !r.held.left.is_neutral() { s.left = r.held.left }
+    if !r.held.right.is_neutral() { s.right = r.held.right }
+}
+
+/// Read held buttons and sticks, such as `A LSTICK:0:32767`, into `s`.
+/// Whether all of it made sense.
+fn hold(line: str, mut s: Sample) -> bool {
+    let whole = true
+    for word in split_whitespace(line.replace(",", " ")) {
+        let parts = word.split(":")
+        let side = to_ascii_upper(parts[0])
+        if parts.len() == 3 && (side == "LSTICK" || side == "RSTICK") {
+            if stick_at(parts[1], parts[2]) is .Some(stick) {
+                if side == "LSTICK" { s.left = stick } else { s.right = stick }
+                continue
+            }
+        } else if action_from_name(word) is .Some(action) && !action.is_stick_direction() {
+            s.buttons = s.buttons.union(NpadButtons.bit(action))
+            continue
+        }
+        whole = false
+    }
+    whole
+}
+
+fn stick_at(x: str, y: str) -> Option<Stick> {
+    let across: Option<i32> = try std.num.parse_i32(x)
+    let up: Option<i32> = try std.num.parse_i32(y)
+    if across is .Some(x) && up is .Some(y) { .Some(Stick { x, y }) } else { .None }
+}
+
+/// What the route holds now.
+fn Route.follow(mut r: Route, now: u64, frames: u64) -> Sample needs { std.sys.Fs, std.sys.Stdio } {
+    if r.failed { return Sample.neutral() }
+    let step = r.step(now) catch {
+        Astray { why } => {
+            r.fall(why)
+            return Sample.neutral()
+        }
+    }
+    let (index, starts, value) = match step {
+        .Some(s) => (s.index, s.starts, s.value)
+        .None => (0u64, 0u64, Sample.neutral())
+    }
+    let sticks = "${value.left.x}\t${value.left.y}\t${value.right.x}\t${value.right.y}"
+    r.note("$now\t$frames\t${r.number}\t$index\t$starts\t${value.buttons.bits}\t$sticks")
+    if r.failed { Sample.neutral() } else { value }
+}
+
+fn Route.fall(mut r: Route, why: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("input.replay FAILED: $why")
+    r.failed = true
+}
+
+/// The trace tells whoever made the route what the game really saw.
+fn Route.note(mut r: Route, row: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let how: std.sys.OpenHow = if row.starts_with("m") { .CreateNew } else { .Append }
+    let wrote = try {
+        let fd = std.sys.Fs.open(r.trace, how)?
+        let written = try std.sys.Fs.write_all(fd, std.bytes.of_str("$row\n"))
+        std.sys.Fs.close(move fd)?
+        written?
+    }
+    if wrote is .Err(_) { r.fall("cannot write ${r.trace}") }
+}
+
+fn Route.step(mut r: Route, now: u64) -> Option<Step> needs { std.sys.Fs, std.sys.Stdio } fails { Astray } {
+    if r.leg is .Some(leg) && now >= leg.ends {
+        let _ = r.advance(now)?
+        std.sys.Stdio.eprintln("input.replay: completed leg=${r.number} observed_ns=$now")
+    }
+    // While a leg runs, nobody looks at the file.
+    if r.leg.is_none() {
+        let path = r.replay ?? ""
+        let text = std.sys.Fs.read_text(path) catch { _ => fail Astray { why: "cannot read $path" } }
+        let .Some((number, leg)) = read_leg(text, r.number)? else { return .None }
+        let first = leg.steps[0].starts
+        std.sys.Stdio.eprintln("input.replay: armed leg=$number states=${leg.steps.len()} first_ns=$first observed_ns=$now")
+        if now >= first { fail Astray { why: "leg published too late for its first state" } }
+        r.number = number
+        r.leg = .Some(leg)
+    }
+    r.advance(now)?
+}
+
+/// Takes the leg away once it is over.
+fn Route.advance(mut r: Route, now: u64) -> Option<Step> fails { Astray } {
+    let number = r.number
+    let .Some(leg) = r.leg.take() else { return .None }
+    while leg.next < leg.steps.len() && leg.steps[leg.next].starts <= now {
+        leg.check(leg.steps[leg.next].needs, number, now)?
+        leg.next += 1
+    }
+    if now >= leg.ends {
+        leg.check(leg.needs, number, now)?
+        return .None
+    }
+    leg.sampled = leg.next
+    let step: Option<Step> = if leg.next == 0 { .None } else { .Some(leg.steps[leg.next - 1]) }
+    r.leg = .Some(leg)
+    step
+}
+
+fn Leg.check(l: Leg, needs: u64, number: u64, now: u64) fails { Astray } {
+    if l.sampled < needs {
+        let missed = l.steps[needs - 1].index
+        fail Astray { why: "leg $number missed required state span beginning at $missed; observed_ns=$now" }
+    }
+}
+
+/// The leg after `previous`, once it is there. Its first line is its number and
+/// when it ends, and `strict` if the game must see every press and release.
+fn read_leg(text: str, previous: u64) -> Option<(u64, Leg)> fails { Astray } {
+    let lines = text.lines()
+    if lines.is_empty() { return .None }
+    let head = lines[0].split(" ")
+    if head.len() < 2 { fail Astray { why: "bad replay leg header" } }
+    let number = count(head[0], "leg number")?
+    if number == previous { return .None }
+    if number != previous + 1 { fail Astray { why: "replay leg out of order" } }
+    let strict = head.len() > 2 && head[2] == "strict"
+    let leg = Leg { ends: count(head[1], "leg end")?, steps: [], next: 0, sampled: 0, needs: 0 }
+    let last: u64 = 0
+    // Where each button and stick last changed, counted from 1.
+    let changed: [u64; 64] = [0; 64]
+    for i in 1..lines.len() {
+        let .Some((index_text, rest)) = split_once_char(lines[i], 32) else { fail Astray { why: "missing replay state" } }
+        let .Some((starts_text, held)) = split_once_char(rest, 32) else { fail Astray { why: "missing replay state" } }
+        let index = count(index_text, "state ID")?
+        let starts = count(starts_text, "deadline")?
+        let follows = if leg.steps.is_empty() {
+            true
+        } else {
+            let before = leg.steps[leg.steps.len() - 1]
+            before.starts < starts && (if strict { before.index < index } else { before.index + 1 == index })
+        }
+        if index == 0 || starts >= leg.ends || !follows {
+            fail Astray { why: "replay state ID or deadline out of order" }
+        }
+        let value = Sample.neutral()
+        if !hold(held, mut value) { fail Astray { why: "unknown replay control" } }
+        let needs: u64 = 0
+        if strict {
+            // Buttons take the low bits; a stick counts as held or let go.
+            let left: u64 = if value.left.is_neutral() { 0 } else { 1 << 62 }
+            let right: u64 = if value.right.is_neutral() { 0 } else { 1 << 63 }
+            let held_now = value.buttons.bits | left | right
+            let differs = held_now ^ last
+            while differs != 0 {
+                let bit = std.u64.trailing_zeros(differs)
+                needs = std.num.max(needs, changed[bit])
+                changed[bit] = leg.steps.len() + 1
+                differs &= differs - 1
+            }
+            last = held_now
+        }
+        leg.steps.push(Step { index, starts, value, needs })
+    }
+    if leg.steps.is_empty() || leg.steps[leg.steps.len() - 1].value != Sample.neutral() {
+        fail Astray { why: "replay leg must end neutral" }
+    }
+    for at in changed { leg.needs = std.num.max(leg.needs, at) }
+    .Some((number, leg))
+}
+
+fn count(text: str, what: str) -> u64 fails { Astray } {
+    std.num.parse_u64(text) catch { _ => fail Astray { why: "bad replay $what" } }
+}

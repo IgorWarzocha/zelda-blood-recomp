@@ -1,278 +1,21 @@
 namespace input
 
-// SDL3 scancode tables, keyboard/mouse event state, cursor capture, and UTF-16
-// text input ring buffer (porting `input/keyboard/{mod,event,scancode}.rs`).
+// The keyboard and mouse, as the window's events tell them.
 
-// ============================================================================
-// SDL3 Scancode & Keymod Constants (`<SDL3/SDL_scancode.h>`, `SDL_keycode.h`)
-// ============================================================================
+const SCANCODE_ESCAPE: u32 = 41
+const SCANCODE_F1: u32 = 58
+const SCANCODE_F10: u32 = 67
 
-pub const SDL_SCANCODE_UNKNOWN: u32 = 0
-pub const SDL_SCANCODE_A: u32 = 4
-pub const SDL_SCANCODE_Z: u32 = 29
-pub const SDL_SCANCODE_1: u32 = 30
-pub const SDL_SCANCODE_9: u32 = 38
-pub const SDL_SCANCODE_0: u32 = 39
-pub const SDL_SCANCODE_RETURN: u32 = 40
-pub const SDL_SCANCODE_ESCAPE: u32 = 41
-pub const SDL_SCANCODE_BACKSPACE: u32 = 42
-pub const SDL_SCANCODE_TAB: u32 = 43
-pub const SDL_SCANCODE_SPACE: u32 = 44
-pub const SDL_SCANCODE_MINUS: u32 = 45
-pub const SDL_SCANCODE_EQUALS: u32 = 46
-pub const SDL_SCANCODE_LEFTBRACKET: u32 = 47
-pub const SDL_SCANCODE_RIGHTBRACKET: u32 = 48
-pub const SDL_SCANCODE_BACKSLASH: u32 = 49
-pub const SDL_SCANCODE_SEMICOLON: u32 = 51
-pub const SDL_SCANCODE_APOSTROPHE: u32 = 52
-pub const SDL_SCANCODE_GRAVE: u32 = 53
-pub const SDL_SCANCODE_COMMA: u32 = 54
-pub const SDL_SCANCODE_PERIOD: u32 = 55
-pub const SDL_SCANCODE_SLASH: u32 = 56
-pub const SDL_SCANCODE_CAPSLOCK: u32 = 57
-pub const SDL_SCANCODE_F1: u32 = 58
-pub const SDL_SCANCODE_F2: u32 = 59
-pub const SDL_SCANCODE_F3: u32 = 60
-pub const SDL_SCANCODE_F4: u32 = 61
-pub const SDL_SCANCODE_F5: u32 = 62
-pub const SDL_SCANCODE_F6: u32 = 63
-pub const SDL_SCANCODE_F7: u32 = 64
-pub const SDL_SCANCODE_F8: u32 = 65
-pub const SDL_SCANCODE_F9: u32 = 66
-pub const SDL_SCANCODE_F10: u32 = 67
-pub const SDL_SCANCODE_F11: u32 = 68
-pub const SDL_SCANCODE_F12: u32 = 69
-pub const SDL_SCANCODE_INSERT: u32 = 73
-pub const SDL_SCANCODE_HOME: u32 = 74
-pub const SDL_SCANCODE_PAGEUP: u32 = 75
-pub const SDL_SCANCODE_DELETE: u32 = 76
-pub const SDL_SCANCODE_END: u32 = 77
-pub const SDL_SCANCODE_PAGEDOWN: u32 = 78
-pub const SDL_SCANCODE_RIGHT: u32 = 79
-pub const SDL_SCANCODE_LEFT: u32 = 80
-pub const SDL_SCANCODE_DOWN: u32 = 81
-pub const SDL_SCANCODE_UP: u32 = 82
-pub const SDL_SCANCODE_KP_DIVIDE: u32 = 84
-pub const SDL_SCANCODE_KP_MULTIPLY: u32 = 85
-pub const SDL_SCANCODE_KP_MINUS: u32 = 86
-pub const SDL_SCANCODE_KP_PLUS: u32 = 87
-pub const SDL_SCANCODE_KP_1: u32 = 89
-pub const SDL_SCANCODE_KP_9: u32 = 97
-pub const SDL_SCANCODE_KP_0: u32 = 98
-pub const SDL_SCANCODE_KP_PERIOD: u32 = 99
-pub const SDL_SCANCODE_LCTRL: u32 = 224
-pub const SDL_SCANCODE_LSHIFT: u32 = 225
-pub const SDL_SCANCODE_LALT: u32 = 226
-pub const SDL_SCANCODE_RCTRL: u32 = 228
-pub const SDL_SCANCODE_RSHIFT: u32 = 229
-
-// SDL keymod masks (`<SDL3/SDL_keycode.h>`).
-pub const SDL_KMOD_LSHIFT: u16 = 0x0001
-pub const SDL_KMOD_RSHIFT: u16 = 0x0002
-pub const SDL_KMOD_LCTRL: u16 = 0x0040
-pub const SDL_KMOD_RCTRL: u16 = 0x0080
-pub const SDL_KMOD_LALT: u16 = 0x0100
-pub const SDL_KMOD_RALT: u16 = 0x0200
-pub const SDL_KMOD_LGUI: u16 = 0x0400
-pub const SDL_KMOD_RGUI: u16 = 0x0800
-pub const SDL_KMOD_SHIFT: u16 = 0x0003
-pub const SDL_KMOD_CTRL: u16 = 0x00c0
-pub const SDL_KMOD_ALT: u16 = 0x0300
-pub const SDL_KMOD_GUI: u16 = 0x0c00
-
-// ============================================================================
-// Event Types
-// ============================================================================
-
-/// SDL scancode wrapper (distinct from platform-neutral `KeyId`).
-@derive(Copy, Eq, Hash, Show)
-pub struct Scancode {
-    pub raw: u32
-}
-
-pub fn Scancode.escape() -> Scancode {
-    Scancode { raw: SDL_SCANCODE_ESCAPE }
-}
-
-pub fn Scancode.flight() -> Scancode {
-    Scancode { raw: SDL_SCANCODE_F8 }
-}
-
-pub fn Scancode.f1() -> Scancode {
-    Scancode { raw: SDL_SCANCODE_F1 }
-}
-
-pub fn Scancode.f10() -> Scancode {
-    Scancode { raw: SDL_SCANCODE_F10 }
-}
-
-pub fn Scancode.f11() -> Scancode {
-    Scancode { raw: SDL_SCANCODE_F11 }
-}
-
-/// SDL mouse button index (1=L, 2=M, 3=R, 4=X1, 5=X2).
-@derive(Copy, Eq, Hash, Show)
-pub struct MouseButton {
-    pub raw: u8
-}
-
-/// Whole mouse counts accumulated since the last take. Host `y` grows downward.
-@derive(Copy, Eq, Show)
-pub struct MouseCounts {
-    pub x: i32
-    pub y: i32
-}
-
-pub fn MouseCounts.zero() -> MouseCounts {
-    MouseCounts { x: 0, y: 0 }
-}
-
-/// Cursor capture state. Focus loss is tracked separately in `InputView`.
-@derive(Copy, Eq, Show)
-pub enum CursorHold {
-    FollowsFocus
-    Released { from_escape: bool }
-}
-
-/// Host input events delivered by the SDL event loop.
-@derive(Copy, Eq, Show)
-pub enum HostEvent {
-    Key {
-        scancode: Scancode
-        down: bool
-        repeat: bool
-        mods: u16
+/// The key at one of SDL's scancodes, or none.
+fn key_of_scancode(c: u32) -> KeyId {
+    if c >= 4 && c <= 29 {
+        return KeyId { raw: KEY_A + (c - 4).to_u8() }
     }
-    MouseButton {
-        button: MouseButton
-        down: bool
-        x: f32
-        y: f32
+    if c >= 30 && c <= 38 {
+        return KeyId { raw: KEY_N1 + (c - 30).to_u8() }
     }
-    MouseMotion {
-        x: f32
-        y: f32
-        xrel: f32
-        yrel: f32
-    }
-    FocusGained
-    FocusLost
-}
-
-/// Translates a flat `sdl_sys.ZsdlEvent` into a `HostEvent` when applicable.
-pub fn host_event_from_sdl(ev: sdl_sys.ZsdlEvent) -> Option<HostEvent> {
-    if ev.kind == sdl_sys.EVENT_KEY_DOWN || ev.kind == sdl_sys.EVENT_KEY_UP {
-        return .Some(.Key {
-            scancode: Scancode { raw: ev.scancode }
-            down: ev.kind == sdl_sys.EVENT_KEY_DOWN
-            repeat: ev.repeat != 0
-            mods: ev.key_mod
-        })
-    }
-    if ev.kind == sdl_sys.EVENT_MOUSE_BUTTON_DOWN || ev.kind == sdl_sys.EVENT_MOUSE_BUTTON_UP {
-        return .Some(.MouseButton {
-            button: MouseButton { raw: ev.button }
-            down: ev.kind == sdl_sys.EVENT_MOUSE_BUTTON_DOWN
-            x: ev.x
-            y: ev.y
-        })
-    }
-    if ev.kind == sdl_sys.EVENT_MOUSE_MOTION {
-        return .Some(.MouseMotion {
-            x: ev.x
-            y: ev.y
-            xrel: ev.xrel
-            yrel: ev.yrel
-        })
-    }
-    if ev.kind == sdl_sys.EVENT_WINDOW_FOCUS_GAINED {
-        return .Some(.FocusGained)
-    }
-    if ev.kind == sdl_sys.EVENT_WINDOW_FOCUS_LOST {
-        return .Some(.FocusLost)
-    }
-    .None
-}
-
-// ============================================================================
-// Scancode <-> KeyId Translation (`scancode.rs`)
-// ============================================================================
-
-/// Translates a platform-neutral `KeyId` to its SDL3 scancode.
-pub fn scancode_of_key(key: KeyId) -> Scancode {
-    let id = key.raw
-    if id >= KEY_A && id <= KEY_Z {
-        return Scancode { raw: SDL_SCANCODE_A + (id - KEY_A).to_u32() }
-    }
-    if id >= KEY_N1 && id <= KEY_N9 {
-        return Scancode { raw: SDL_SCANCODE_1 + (id - KEY_N1).to_u32() }
-    }
-    if id >= KEY_NUM1 && id <= KEY_NUM9 {
-        return Scancode { raw: SDL_SCANCODE_KP_1 + (id - KEY_NUM1).to_u32() }
-    }
-    let code = match id {
-        27 => SDL_SCANCODE_0
-        70 => SDL_SCANCODE_KP_0
-        37 => SDL_SCANCODE_SPACE
-        38 => SDL_SCANCODE_TAB
-        39 => SDL_SCANCODE_LSHIFT
-        40 => SDL_SCANCODE_LCTRL
-        41 => SDL_SCANCODE_UP
-        42 => SDL_SCANCODE_DOWN
-        43 => SDL_SCANCODE_LEFT
-        44 => SDL_SCANCODE_RIGHT
-        50 => SDL_SCANCODE_RETURN
-        51 => SDL_SCANCODE_BACKSPACE
-        52 => SDL_SCANCODE_RSHIFT
-        53 => SDL_SCANCODE_RCTRL
-        54 => SDL_SCANCODE_LALT
-        55 => SDL_SCANCODE_CAPSLOCK
-        56 => SDL_SCANCODE_INSERT
-        57 => SDL_SCANCODE_DELETE
-        58 => SDL_SCANCODE_HOME
-        59 => SDL_SCANCODE_END
-        60 => SDL_SCANCODE_PAGEUP
-        61 => SDL_SCANCODE_PAGEDOWN
-        62 => SDL_SCANCODE_F2
-        63 => SDL_SCANCODE_F3
-        64 => SDL_SCANCODE_F4
-        65 => SDL_SCANCODE_F5
-        66 => SDL_SCANCODE_F6
-        67 => SDL_SCANCODE_F7
-        68 => SDL_SCANCODE_F9
-        69 => SDL_SCANCODE_F12
-        80 => SDL_SCANCODE_KP_PLUS
-        81 => SDL_SCANCODE_KP_MINUS
-        82 => SDL_SCANCODE_KP_MULTIPLY
-        83 => SDL_SCANCODE_KP_DIVIDE
-        84 => SDL_SCANCODE_KP_PERIOD
-        85 => SDL_SCANCODE_MINUS
-        86 => SDL_SCANCODE_EQUALS
-        87 => SDL_SCANCODE_LEFTBRACKET
-        88 => SDL_SCANCODE_RIGHTBRACKET
-        89 => SDL_SCANCODE_SEMICOLON
-        90 => SDL_SCANCODE_APOSTROPHE
-        91 => SDL_SCANCODE_COMMA
-        92 => SDL_SCANCODE_PERIOD
-        93 => SDL_SCANCODE_SLASH
-        94 => SDL_SCANCODE_BACKSLASH
-        95 => SDL_SCANCODE_GRAVE
-        _ => SDL_SCANCODE_UNKNOWN
-    }
-    Scancode { raw: code }
-}
-
-/// Translates an SDL3 scancode into a platform-neutral `KeyId` (`KeyId.none()` if unmapped).
-pub fn key_of_scancode(sc: Scancode) -> KeyId {
-    let c = sc.raw
-    if c >= SDL_SCANCODE_A && c <= SDL_SCANCODE_Z {
-        return KeyId { raw: KEY_A + (c - SDL_SCANCODE_A).to_u8() }
-    }
-    if c >= SDL_SCANCODE_1 && c <= SDL_SCANCODE_9 {
-        return KeyId { raw: KEY_N1 + (c - SDL_SCANCODE_1).to_u8() }
-    }
-    if c >= SDL_SCANCODE_KP_1 && c <= SDL_SCANCODE_KP_9 {
-        return KeyId { raw: KEY_NUM1 + (c - SDL_SCANCODE_KP_1).to_u8() }
+    if c >= 89 && c <= 97 {
+        return KeyId { raw: KEY_NUM1 + (c - 89).to_u8() }
     }
     let raw: u8 = match c {
         39 => KEY_N0
@@ -326,345 +69,99 @@ pub fn key_of_scancode(sc: Scancode) -> KeyId {
     KeyId { raw }
 }
 
-/// US-layout punctuation character (as UTF-8 byte) for keys in `MINUS..=GRAVE`.
-pub fn key_char_us(key: KeyId) -> Option<u8> {
-    match key.raw {
-        85 => .Some(45) // '-'
-        86 => .Some(61) // '='
-        87 => .Some(91) // '['
-        88 => .Some(93) // ']'
-        89 => .Some(59) // ';'
-        90 => .Some(39) // '\''
-        91 => .Some(44) // ','
-        92 => .Some(46) // '.'
-        93 => .Some(47) // '/'
-        94 => .Some(92) // '\\'
-        95 => .Some(96) // '`'
-        _ => .None
+fn key_of_button(button: u8) -> u8 {
+    match button {
+        1 => KEY_MOUSE_L
+        2 => KEY_MOUSE_M
+        3 => KEY_MOUSE_R
+        4 => KEY_MOUSE_X1
+        5 => KEY_MOUSE_X2
+        _ => KEY_NONE
     }
 }
 
-/// Maps an SDL mouse button index to its `KeyId`.
-pub fn mouse_button_key(button: MouseButton) -> Option<KeyId> {
-    match button.raw {
-        1 => .Some(KeyId { raw: KEY_MOUSE_L })
-        3 => .Some(KeyId { raw: KEY_MOUSE_R })
-        2 => .Some(KeyId { raw: KEY_MOUSE_M })
-        4 => .Some(KeyId { raw: KEY_MOUSE_X1 })
-        5 => .Some(KeyId { raw: KEY_MOUSE_X2 })
-        _ => .None
-    }
-}
+/// Whether the game may have the mouse. Escape lets go of it until the player
+/// clicks in the window.
+@derive(Copy, Eq)
+enum MouseHold { Playing, LetGo }
 
-// ============================================================================
-// Text Input Ring Buffer
-// ============================================================================
-
-pub const TEXT_RING_CAP: u64 = 256
-
-/// Bounded ring buffer of UTF-16 code units typed via keyboard/text events.
-pub struct TextInputRing {
-    priv buf: Vec<u16>
-    priv head: u64
-    priv count: u64
-}
-
-pub fn TextInputRing.new() -> TextInputRing {
-    let buf = Vec.with_capacity<u16>(TEXT_RING_CAP)
-    for _ in 0..TEXT_RING_CAP {
-        buf.push(0)
-    }
-    TextInputRing { buf, head: 0, count: 0 }
-}
-
-pub fn TextInputRing.len(r: TextInputRing) -> u64 {
-    r.count
-}
-
-pub fn TextInputRing.is_empty(r: TextInputRing) -> bool {
-    r.count == 0
-}
-
-pub fn TextInputRing.push_unit(mut r: TextInputRing, unit: u16) {
-    let tail = (r.head + r.count) % TEXT_RING_CAP
-    r.buf[tail] = unit
-    if r.count < TEXT_RING_CAP {
-        r.count += 1
-    } else {
-        r.head = (r.head + 1) % TEXT_RING_CAP
-    }
-}
-
-pub fn TextInputRing.push_str(mut r: TextInputRing, text: str) {
-    for c in text.chars() {
-        if c <= 0xffff {
-            r.push_unit(c.to_u16())
-        } else {
-            let v = c - 0x10000
-            let hi = (0xd800 + (v >> 10)).to_u16()
-            let lo = (0xdc00 + (v & 0x3ff)).to_u16()
-            r.push_unit(hi)
-            r.push_unit(lo)
-        }
-    }
-}
-
-pub fn TextInputRing.pop_unit(mut r: TextInputRing) -> Option<u16> {
-    if r.count == 0 {
-        return .None
-    }
-    let u = r.buf[r.head]
-    r.head = (r.head + 1) % TEXT_RING_CAP
-    r.count -= 1
-    .Some(u)
-}
-
-pub fn TextInputRing.drain(mut r: TextInputRing) -> Vec<u16> {
-    let out = Vec.with_capacity<u16>(r.count)
-    while r.pop_unit() is .Some(u) {
-        out.push(u)
-    }
-    out
-}
-
-pub fn TextInputRing.clear(mut r: TextInputRing) {
-    r.head = 0
-    r.count = 0
-}
-
-// ============================================================================
-// KeyboardMouse State (`keyboard/mod.rs`)
-// ============================================================================
-
-/// Held keys, relative mouse counts, pointer position, cursor capture state,
-/// and text input ring for the game window.
-pub struct KeyboardMouse {
-    pub held: Vec<bool>
+pub struct Keys {
+    pub down: Vec<bool>
     pub escape: bool
-    pub flight: bool
     pub f1: bool
     pub f10: bool
-    pub pointer_x: f32
-    pub pointer_y: f32
+    /// Where the pointer is, in the window's units.
+    pub pointer: (f32, f32)
     pub focused: bool
-    pub mouse: MouseCounts
-    pub rem_x: f32
-    pub rem_y: f32
-    pub captured: bool
-    pub cursor: CursorHold
-    pub suspended: bool
-    pub pending: bool
-    pub attached: bool
-    pub text_ring: TextInputRing
+    /// The window really holds the mouse.
+    pub holds_mouse: bool
+    hold: MouseHold
+    /// How far the held mouse moved since somebody last asked.
+    moved: (f32, f32)
 }
 
-pub fn KeyboardMouse.new() -> KeyboardMouse {
-    let held = Vec.with_capacity<bool>(KEY_COUNT)
-    for _ in 0..KEY_COUNT {
-        held.push(false)
-    }
-    KeyboardMouse {
-        held
-        escape: false
-        flight: false
-        f1: false
-        f10: false
-        pointer_x: 0.0
-        pointer_y: 0.0
-        focused: false
-        mouse: MouseCounts.zero()
-        rem_x: 0.0
-        rem_y: 0.0
-        captured: false
-        cursor: .FollowsFocus
-        suspended: false
-        pending: false
-        attached: false
-        text_ring: TextInputRing.new()
+fn Keys.new() -> Keys {
+    Keys {
+        down: Vec.filled(KEY_COUNT, false),
+        escape: false,
+        f1: false,
+        f10: false,
+        pointer: (0.0, 0.0),
+        focused: false,
+        holds_mouse: false,
+        hold: .Playing,
+        moved: (0.0, 0.0)
     }
 }
 
-pub fn KeyboardMouse.attach_window(
-    mut km: KeyboardMouse,
-    view: InputView,
-    hold: HoldState,
-    env: EnvOverlay
-) {
-    km.attached = true
-    km.focused = view.focus ?? false
-    km.apply_cursor(view, hold, env)
+pub fn Keys.is_down(k: Keys, key: u8) -> bool {
+    k.down[key.to_u64()]
 }
 
-pub fn KeyboardMouse.handle(
-    mut km: KeyboardMouse,
-    event: HostEvent,
-    mut view: InputView,
-    hold: HoldState,
-    env: EnvOverlay
-) {
-    match event {
-        .Key { scancode, down, repeat, .. } => km.handle_key(scancode, down, repeat)
-        .MouseButton { button, down, x, y } => km.handle_button(button, down, x, y)
-        .MouseMotion { x, y, xrel, yrel } => km.handle_motion(x, y, xrel, yrel)
-        .FocusGained => {
-            km.focused = true
-            view.set_focus(.Some(true))
+fn Keys.heed(mut k: Keys, event: sdl_sys.ZsdlEvent) {
+    match event.kind {
+        sdl_sys.EVENT_KEY_DOWN | sdl_sys.EVENT_KEY_UP => {
+            let down = event.kind == sdl_sys.EVENT_KEY_DOWN
+            match event.scancode {
+                SCANCODE_ESCAPE => {
+                    k.escape = down
+                    if down && event.repeat == 0 { k.hold = .LetGo }
+                }
+                SCANCODE_F1 => k.f1 = down
+                SCANCODE_F10 => k.f10 = down
+                _ => ()
+            }
+            k.press(key_of_scancode(event.scancode).raw, down)
         }
-        .FocusLost => km.blur(mut view)
-    }
-    km.apply_cursor(view, hold, env)
-}
-
-pub fn KeyboardMouse.idle(mut km: KeyboardMouse, view: InputView, hold: HoldState, env: EnvOverlay) {
-    if km.pending {
-        km.apply_cursor(view, hold, env)
-    }
-}
-
-pub fn KeyboardMouse.apply_cursor(
-    mut km: KeyboardMouse,
-    view: InputView,
-    hold: HoldState,
-    env: EnvOverlay
-) {
-    km.pending = false
-    if !km.attached {
-        return
-    }
-    let want = km.focused
-        && km.cursor == .FollowsFocus
-        && !km.suspended
-        && hold.cursor_allowed(env)
-        && !view.minimized
-    if want == km.captured {
-        return
-    }
-    km.mouse = MouseCounts.zero()
-    km.rem_x = 0.0
-    km.rem_y = 0.0
-    km.captured = want
-}
-
-priv fn KeyboardMouse.handle_key(mut km: KeyboardMouse, scancode: Scancode, down: bool, repeat: bool) {
-    if scancode == Scancode.escape() {
-        km.escape = down
-        if down && !repeat && km.cursor == .FollowsFocus {
-            km.cursor = .Released { from_escape: true }
+        sdl_sys.EVENT_MOUSE_BUTTON_DOWN | sdl_sys.EVENT_MOUSE_BUTTON_UP => {
+            let down = event.kind == sdl_sys.EVENT_MOUSE_BUTTON_DOWN
+            k.pointer = (event.x, event.y)
+            k.press(key_of_button(event.button), down)
+            if down { k.hold = .Playing }
         }
-    }
-    if scancode == Scancode.flight() {
-        km.flight = down
-    }
-    if scancode == Scancode.f1() {
-        km.f1 = down
-    }
-    if scancode == Scancode.f10() {
-        km.f10 = down
-    }
-    let key = key_of_scancode(scancode)
-    if key.raw != KEY_NONE {
-        km.held[key.index()] = down
-    }
-}
-
-priv fn KeyboardMouse.handle_button(mut km: KeyboardMouse, button: MouseButton, down: bool, x: f32, y: f32) {
-    km.pointer_x = x
-    km.pointer_y = y
-    if mouse_button_key(button) is .Some(key) {
-        km.held[key.index()] = down
-    }
-    if down && km.cursor is .Released { .. } {
-        km.cursor = .FollowsFocus
+        sdl_sys.EVENT_MOUSE_MOTION => {
+            k.pointer = (event.x, event.y)
+            if k.holds_mouse { k.moved = (k.moved.0 + event.xrel, k.moved.1 + event.yrel) }
+        }
+        sdl_sys.EVENT_WINDOW_FOCUS_GAINED => k.focused = true
+        sdl_sys.EVENT_WINDOW_FOCUS_LOST => {
+            // The keys' releases go to another window.
+            let holds = k.holds_mouse
+            k = Keys.new()
+            k.holds_mouse = holds
+        }
+        _ => ()
     }
 }
 
-priv fn KeyboardMouse.handle_motion(mut km: KeyboardMouse, x: f32, y: f32, xrel: f32, yrel: f32) {
-    km.pointer_x = x
-    km.pointer_y = y
-    if !km.captured {
-        return
-    }
-    km.rem_x = km.rem_x + xrel
-    km.rem_y = km.rem_y + yrel
-    let dx = km.rem_x.to_i32()
-    let dy = km.rem_y.to_i32()
-    km.rem_x = km.rem_x - dx.to_f32()
-    km.rem_y = km.rem_y - dy.to_f32()
-    km.mouse.x = km.mouse.x.saturating_add(dx)
-    km.mouse.y = km.mouse.y.saturating_add(dy)
+fn Keys.press(mut k: Keys, key: u8, down: bool) {
+    if key != KEY_NONE { k.down[key.to_u64()] = down }
 }
 
-pub fn KeyboardMouse.blur(mut km: KeyboardMouse, mut view: InputView) {
-    km.focused = false
-    km.cursor = .FollowsFocus
-    for i in 0..KEY_COUNT {
-        km.held[i] = false
-    }
-    km.escape = false
-    km.flight = false
-    km.f1 = false
-    km.f10 = false
-    view.set_focus(.Some(false))
-}
-
-pub fn KeyboardMouse.foreground(km: KeyboardMouse) -> bool {
-    km.focused
-}
-
-pub fn KeyboardMouse.key_down(km: KeyboardMouse, key: KeyId) -> bool {
-    key.raw != KEY_NONE && km.held[key.index()]
-}
-
-pub fn KeyboardMouse.escape_down(km: KeyboardMouse) -> bool {
-    km.escape
-}
-
-pub fn KeyboardMouse.f1_down(km: KeyboardMouse) -> bool {
-    km.f1
-}
-
-pub fn KeyboardMouse.f10_down(km: KeyboardMouse) -> bool {
-    km.f10
-}
-
-pub fn KeyboardMouse.pointer(km: KeyboardMouse) -> (f32, f32) {
-    (km.pointer_x, km.pointer_y)
-}
-
-pub fn KeyboardMouse.is_captured(km: KeyboardMouse) -> bool {
-    km.captured
-}
-
-pub fn KeyboardMouse.take_mouse_delta(mut km: KeyboardMouse) -> MouseCounts {
-    let counts = km.mouse
-    km.mouse = MouseCounts.zero()
-    counts
-}
-
-pub fn KeyboardMouse.cursor_update(mut km: KeyboardMouse) {
-    km.pending = true
-}
-
-pub fn KeyboardMouse.menu_closed(mut km: KeyboardMouse) {
-    if km.cursor is .Released { from_escape: true } {
-        km.cursor = .FollowsFocus
-    }
-    km.pending = true
-}
-
-pub fn KeyboardMouse.cursor_suspend(mut km: KeyboardMouse, on: bool) {
-    km.suspended = on
-    km.pending = true
-}
-
-pub fn KeyboardMouse.cursor_released(km: KeyboardMouse) -> bool {
-    km.cursor is .Released { .. }
-}
-
-pub fn KeyboardMouse.flight_key(km: KeyboardMouse) -> bool {
-    km.focused && km.flight
-}
-
-pub fn KeyboardMouse.snapshot_keys(km: KeyboardMouse) -> Vec<bool> {
-    [b for b in km.held]
+/// Whole counts moved since the last call; the rest waits.
+fn Keys.take_moved(mut k: Keys) -> (i32, i32) {
+    let x = k.moved.0.to_i32()
+    let y = k.moved.1.to_i32()
+    k.moved = (k.moved.0 - x.to_f32(), k.moved.1 - y.to_f32())
+    (x, y)
 }

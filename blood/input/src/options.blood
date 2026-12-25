@@ -1,0 +1,61 @@
+namespace input
+
+// What the player set for their controller, keyboard and mouse.
+
+/// Every setting `Options.of` reads.
+pub fn setting_names() -> Vec<str> {
+    let names: Vec<str> = [
+        "PAD_DEVICE", "PAD_LAYOUT", "STICK_DEADZONE", "MOUSE_SENS", "MOTION", "OPERATION_MODE", "RUMBLE_TRIGGERS",
+        "RUMBLE_HD", "RUMBLE_CURVE", "RUMBLE_STRENGTH"
+    ]
+    for raw in 0..ACTION_COUNT {
+        if Action.from_raw(raw.to_u8()) is .Some(action) && bind_setting(action) is .Some(name) { names.push(name) }
+    }
+    names
+}
+
+pub struct Options {
+    pub map: InputMap
+    /// The gamepad to start with.
+    pub pad_device: str
+    pub pad_layout: str
+    /// The part of a stick's travel that does nothing.
+    pub dead_zone: f32
+    pub mouse_speed: f32
+    pub motion: bool
+    /// The game sees the console in the player's hands rather than docked.
+    pub handheld: bool
+    pub rumble_triggers: bool
+    pub rumble_hd: bool
+    pub rumble_curve: f32
+    pub rumble_strength: f32
+}
+
+pub fn Options.of(values: Map<str, str>) -> Options {
+    let map = default_input_map()
+    for raw in 0..ACTION_COUNT {
+        let .Some(action) = Action.from_raw(raw.to_u8()) else { continue }
+        let .Some(name) = bind_setting(action) else { continue }
+        if values.lookup(name) is .Some(keys) && !keys.is_empty() {
+            let _ = bind_action(mut map, action_name(action) ?? "", keys)
+        }
+    }
+    Options {
+        map,
+        pad_device: values.lookup("PAD_DEVICE") ?? "auto",
+        pad_layout: values.lookup("PAD_LAYOUT") ?? "auto",
+        dead_zone: number(values, "STICK_DEADZONE", 8.0, 0.0, 50.0) / 100.0,
+        mouse_speed: number(values, "MOUSE_SENS", 1.0, 0.0, 10.0),
+        motion: values.lookup("MOTION") != .Some("0"),
+        handheld: values.lookup("OPERATION_MODE") == .Some("handheld"),
+        rumble_triggers: values.lookup("RUMBLE_TRIGGERS") == .Some("1"),
+        rumble_hd: values.lookup("RUMBLE_HD") != .Some("off"),
+        rumble_curve: number(values, "RUMBLE_CURVE", 0.6, 0.2, 1.5),
+        rumble_strength: number(values, "RUMBLE_STRENGTH", 130.0, 0.0, 300.0) / 100.0
+    }
+}
+
+fn number(values: Map<str, str>, name: str, usual: f64, least: f64, most: f64) -> f32 {
+    let value = std.num.parse_f64(values.lookup(name) ?? "") ?? usual
+    std.f64.clamp(if std.f64.is_finite(value) { value } else { usual }, least, most).to_f32()
+}

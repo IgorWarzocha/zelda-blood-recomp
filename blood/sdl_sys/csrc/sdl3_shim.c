@@ -336,47 +336,135 @@ int32_t zsdl_poll_event(ZsdlEvent *out_event) {
 
 // --- Gamepad ---
 
-uint64_t zsdl_open_gamepad(uint32_t instance_id) {
-    SDL_Gamepad *pad = SDL_OpenGamepad((SDL_JoystickID)instance_id);
-    return (uint64_t)(uintptr_t)pad;
+typedef struct ZsdlPadInfo {
+    uint64_t steam;
+    uint32_t vendor;
+    uint32_t labels;
+    uint32_t rumbles;
+    uint32_t is_switch;
+    uint32_t senses;
+    uint32_t id;
+} ZsdlPadInfo;
+
+typedef struct ZsdlPadState {
+    uint32_t buttons;
+    uint32_t connected;
+    int32_t axes[6];
+} ZsdlPadState;
+
+typedef struct ZsdlPadMotion {
+    float acceleration[3];
+    float rotation[3];
+} ZsdlPadMotion;
+
+_Static_assert(sizeof(ZsdlPadInfo) == 32, "ZsdlPadInfo must be 32 bytes");
+_Static_assert(sizeof(ZsdlPadState) == 32, "ZsdlPadState must be 32 bytes");
+_Static_assert(sizeof(ZsdlPadMotion) == 24, "ZsdlPadMotion must be 24 bytes");
+_Static_assert(SDL_GAMEPAD_BUTTON_COUNT <= 32, "a bit for each button");
+
+static SDL_Gamepad *pad_of(uint64_t gamepad) {
+    return (SDL_Gamepad *)(uintptr_t)gamepad;
+}
+
+// How many gamepads there are, at most `cap`; -1 when SDL cannot tell.
+int32_t zsdl_gamepads(uint32_t *ids, size_t cap) {
+    int count = -1;
+    SDL_JoystickID *found = SDL_GetGamepads(&count);
+    if (found == NULL || count < 0) {
+        SDL_free(found);
+        return -1;
+    }
+    if ((size_t)count > cap) {
+        count = (int)cap;
+    }
+    memcpy(ids, found, (size_t)count * sizeof(uint32_t));
+    SDL_free(found);
+    return count;
+}
+
+// GUID, name and serial number on a line each. The serial number needs the
+// gamepad open.
+size_t zsdl_gamepad_text(uint32_t id, uint64_t gamepad, uint8_t *buf, size_t cap) {
+    char guid[33];
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof(guid));
+    const char *name = SDL_GetGamepadNameForID(id);
+    const char *serial = gamepad ? SDL_GetGamepadSerial(pad_of(gamepad)) : NULL;
+    int size = SDL_snprintf((char *)buf, cap, "%s\n%s\n%s", guid, name ? name : "", serial ? serial : "");
+    return size < 0 ? 0 : ((size_t)size < cap ? (size_t)size : cap - 1);
+}
+
+uint64_t zsdl_open_gamepad(uint32_t id) {
+    return (uint64_t)(uintptr_t)SDL_OpenGamepad(id);
 }
 
 void zsdl_close_gamepad(uint64_t gamepad) {
-    if (gamepad == 0) {
-        return;
-    }
-    SDL_CloseGamepad((SDL_Gamepad *)(uintptr_t)gamepad);
+    SDL_CloseGamepad(pad_of(gamepad));
 }
 
-int32_t zsdl_gamepad_rumble(
-    uint64_t gamepad,
-    uint16_t low_freq,
-    uint16_t high_freq,
-    uint32_t duration_ms
-) {
-    if (gamepad == 0) {
-        return -1;
+void zsdl_gamepad_info(uint64_t gamepad, ZsdlPadInfo *info) {
+    static const SDL_GamepadButton faces[4] = {
+        SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH
+    };
+    SDL_Gamepad *pad = pad_of(gamepad);
+    SDL_GamepadType type = SDL_GetGamepadType(pad);
+    info->steam = SDL_GetGamepadSteamHandle(pad);
+    info->vendor = SDL_GetGamepadVendor(pad);
+    info->labels = 0;
+    for (int i = 0; i < 4; i++) {
+        info->labels |= (uint32_t)SDL_GetGamepadButtonLabel(pad, faces[i]) << (8 * i);
     }
-    return SDL_RumbleGamepad(
-        (SDL_Gamepad *)(uintptr_t)gamepad,
-        low_freq,
-        high_freq,
-        duration_ms
-    ) ? 0 : -1;
+    info->rumbles = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+    info->is_switch = type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+        || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+        || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+        || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
+    info->senses = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
+    info->id = SDL_GetGamepadID(pad);
 }
 
-int16_t zsdl_gamepad_axis(uint64_t gamepad, int32_t axis) {
-    if (gamepad == 0) {
-        return 0;
+void zsdl_gamepad_state(uint64_t gamepad, ZsdlPadState *state) {
+    static const SDL_GamepadAxis axes[6] = {
+        SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY,
+        SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER
+    };
+    SDL_Gamepad *pad = pad_of(gamepad);
+    state->connected = SDL_GamepadConnected(pad);
+    state->buttons = 0;
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++) {
+        state->buttons |= (uint32_t)SDL_GetGamepadButton(pad, (SDL_GamepadButton)i) << i;
     }
-    return SDL_GetGamepadAxis((SDL_Gamepad *)(uintptr_t)gamepad, (SDL_GamepadAxis)axis);
+    for (int i = 0; i < 6; i++) {
+        state->axes[i] = SDL_GetGamepadAxis(pad, axes[i]);
+    }
 }
 
-int32_t zsdl_gamepad_button(uint64_t gamepad, int32_t button) {
-    if (gamepad == 0) {
-        return 0;
-    }
-    return SDL_GetGamepadButton((SDL_Gamepad *)(uintptr_t)gamepad, (SDL_GamepadButton)button) ? 1 : 0;
+int32_t zsdl_gamepad_sense(uint64_t gamepad, int32_t on) {
+    SDL_Gamepad *pad = pad_of(gamepad);
+    bool gyro = SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, on != 0);
+    bool accel = SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, on != 0);
+    return gyro && accel;
+}
+
+int32_t zsdl_gamepad_motion(uint64_t gamepad, ZsdlPadMotion *motion) {
+    SDL_Gamepad *pad = pad_of(gamepad);
+    return SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, motion->acceleration, 3)
+        && SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, motion->rotation, 3);
+}
+
+int32_t zsdl_gamepad_rumble(uint64_t gamepad, uint16_t low, uint16_t high, uint32_t ms) {
+    return SDL_RumbleGamepad(pad_of(gamepad), low, high, ms);
+}
+
+int32_t zsdl_gamepad_rumble_triggers(uint64_t gamepad, uint16_t both, uint32_t ms) {
+    return SDL_RumbleGamepadTriggers(pad_of(gamepad), both, both, ms);
+}
+
+int32_t zsdl_gamepad_effect(uint64_t gamepad, const uint8_t *packet, size_t size) {
+    return SDL_SendGamepadEffect(pad_of(gamepad), packet, (int)size);
+}
+
+int32_t zsdl_hold_mouse(uint64_t window, int32_t on) {
+    return SDL_SetWindowRelativeMouseMode((SDL_Window *)(uintptr_t)window, on != 0);
 }
 
 // --- Audio Stream ---

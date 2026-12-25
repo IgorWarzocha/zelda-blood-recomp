@@ -136,20 +136,43 @@ pub fn AudioStreamHandle.channels(s: AudioStreamHandle) -> i32 {
     s.channels
 }
 
-/// Linear handle to an opened SDL3 gamepad. Must be consumed by `Sdl3.close_gamepad`.
-pub linear struct GamepadHandle {
-    priv raw: u64
-    priv instance_id: u32
+/// An open gamepad. It stays readable, as disconnected, until it is closed.
+@derive(Copy, Eq)
+pub struct Gamepad {
+    raw: u64
 }
 
-/// Returns the opaque native gamepad handle.
-pub fn GamepadHandle.raw_ptr(g: GamepadHandle) -> u64 {
-    g.raw
+/// What a gamepad is and can do.
+@repr(C) @derive(Copy)
+pub struct PadInfo {
+    /// Steam Input's handle, or 0 for the device itself.
+    pub steam: u64 = 0
+    pub vendor: u32 = 0
+    /// SDL's labels of the south, east, west and north buttons, a byte each.
+    pub labels: u32 = 0
+    pub rumbles: u32 = 0
+    /// A Pro Controller or Joy-Con.
+    pub is_switch: u32 = 0
+    /// Has a gyroscope and an accelerometer.
+    pub senses: u32 = 0
+    pub id: u32 = 0
 }
 
-/// Returns the gamepad joystick instance id.
-pub fn GamepadHandle.instance_id(g: GamepadHandle) -> u32 {
-    g.instance_id
+/// What a gamepad's player does right now.
+@repr(C) @derive(Copy)
+pub struct PadState {
+    /// One bit for each of SDL's buttons.
+    pub buttons: u32 = 0
+    pub connected: u32 = 0
+    /// Left x and y, right x and y, left and right trigger.
+    pub axes: [i32; 6] = [0, 0, 0, 0, 0, 0]
+}
+
+/// In SDL's axes: m/s² and rad/s.
+@repr(C) @derive(Copy)
+pub struct PadMotion {
+    pub acceleration: [f32; 3] = [0.0, 0.0, 0.0]
+    pub rotation: [f32; 3] = [0.0, 0.0, 0.0]
 }
 
 /// Raw C-ABI bindings to `csrc/sdl3_shim.c`.
@@ -174,11 +197,18 @@ pub extern service Sdl3Raw {
     fn window_flags(window: u64) -> u64 = "zsdl_window_flags";
     fn set_window_pixels(window: u64, width: i32, height: i32) -> i32 = "zsdl_set_window_pixels";
 
-    fn open_gamepad(instance_id: u32) -> u64 = "zsdl_open_gamepad";
+    fn gamepads(mut ids: [u32]) -> i32 = "zsdl_gamepads";
+    fn gamepad_text(id: u32, gamepad: u64, mut buf: [u8]) -> u64 = "zsdl_gamepad_text";
+    fn open_gamepad(id: u32) -> u64 = "zsdl_open_gamepad";
     fn close_gamepad(gamepad: u64) = "zsdl_close_gamepad";
-    fn gamepad_rumble(gamepad: u64, low_freq: u16, high_freq: u16, duration_ms: u32) -> i32 = "zsdl_gamepad_rumble";
-    fn gamepad_axis(gamepad: u64, axis: i32) -> i16 = "zsdl_gamepad_axis";
-    fn gamepad_button(gamepad: u64, button: i32) -> i32 = "zsdl_gamepad_button";
+    fn gamepad_info(gamepad: u64, mut info: PadInfo) = "zsdl_gamepad_info";
+    fn gamepad_state(gamepad: u64, mut state: PadState) = "zsdl_gamepad_state";
+    fn gamepad_sense(gamepad: u64, on: i32) -> i32 = "zsdl_gamepad_sense";
+    fn gamepad_motion(gamepad: u64, mut motion: PadMotion) -> i32 = "zsdl_gamepad_motion";
+    fn gamepad_rumble(gamepad: u64, low: u16, high: u16, ms: u32) -> i32 = "zsdl_gamepad_rumble";
+    fn gamepad_rumble_triggers(gamepad: u64, both: u16, ms: u32) -> i32 = "zsdl_gamepad_rumble_triggers";
+    fn gamepad_effect(gamepad: u64, packet: [u8]) -> i32 = "zsdl_gamepad_effect";
+    fn hold_mouse(window: u64, on: i32) -> i32 = "zsdl_hold_mouse";
 
     fn open_audio_stream(freq: i32, channels: i32) -> u64 = "zsdl_open_audio_stream";
     fn destroy_audio_stream(stream: u64) = "zsdl_destroy_audio_stream";
@@ -215,11 +245,23 @@ pub service Sdl3 {
     /// Make the window this many pixels large, whatever the display's scale.
     fn set_window_pixels(window: WindowHandle, width: i32, height: i32) fails { Error } {}
 
-    fn open_gamepad(instance_id: u32) -> GamepadHandle fails { Error };
-    fn close_gamepad(move gamepad: GamepadHandle);
-    fn gamepad_rumble(gamepad: GamepadHandle, low_freq: u16, high_freq: u16, duration_ms: u32) fails { Error };
-    fn gamepad_axis(gamepad: GamepadHandle, axis: i32) -> i16;
-    fn gamepad_button(gamepad: GamepadHandle, button: i32) -> bool;
+    /// The gamepads there are; nothing when SDL cannot tell.
+    fn gamepads() -> Option<Vec<u32>>;
+    /// A gamepad's GUID, name and, while it is open, its serial number.
+    fn gamepad_text(id: u32, gamepad: Option<Gamepad>) -> Vec<str>;
+    fn open_gamepad(id: u32) -> Option<Gamepad>;
+    fn close_gamepad(gamepad: Gamepad);
+    fn gamepad_info(gamepad: Gamepad) -> PadInfo;
+    fn gamepad_state(gamepad: Gamepad) -> PadState;
+    /// Turn the gyroscope and accelerometer on or off. Whether both did.
+    fn gamepad_sense(gamepad: Gamepad, on: bool) -> bool;
+    fn gamepad_motion(gamepad: Gamepad) -> Option<PadMotion>;
+    /// These three say whether the gamepad took it.
+    fn gamepad_rumble(gamepad: Gamepad, low: u16, high: u16, ms: u32) -> bool;
+    fn gamepad_rumble_triggers(gamepad: Gamepad, both: u16, ms: u32) -> bool;
+    fn gamepad_effect(gamepad: Gamepad, packet: [u8]) -> bool;
+    /// Keep the mouse in the window, hidden, and report only how far it moves.
+    fn hold_mouse(window: WindowHandle, on: bool) -> bool;
 
     fn open_audio_stream(config: AudioConfig) -> AudioStreamHandle fails { Error };
     fn destroy_audio_stream(move stream: AudioStreamHandle);
@@ -383,36 +425,67 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
         }
     }
 
-    fn open_gamepad(instance_id: u32) -> GamepadHandle fails { Error } {
-        let raw = Sdl3Raw.open_gamepad(instance_id)
-        if raw == 0 {
-            fail raw_fail("open_gamepad")
+    fn gamepads() -> Option<Vec<u32>> {
+        let ids: Vec<u32> = Vec.filled(32, 0)
+        let count = Sdl3Raw.gamepads(mut ids)
+        if count < 0 { return .None }
+        .Some(ids.slice(0, count.to_u64()))
+    }
+
+    fn gamepad_text(id: u32, gamepad: Option<Gamepad>) -> Vec<str> {
+        let raw = match gamepad {
+            .Some(g) => g.raw
+            .None => 0
         }
-        GamepadHandle { raw, instance_id }
+        let buf: Vec<u8> = Vec.filled(1024, 0)
+        let size = Sdl3Raw.gamepad_text(id, raw, mut buf)
+        std.text.from_utf8_lossy(buf.slice(0, size)).split("\n")
     }
 
-    fn close_gamepad(move gamepad: GamepadHandle) {
-        let GamepadHandle { raw, .. } = move gamepad
-        Sdl3Raw.close_gamepad(raw)
+    fn open_gamepad(id: u32) -> Option<Gamepad> {
+        let raw = Sdl3Raw.open_gamepad(id)
+        if raw == 0 { .None } else { .Some(Gamepad { raw }) }
     }
 
-    fn gamepad_rumble(
-        gamepad: GamepadHandle,
-        low_freq: u16,
-        high_freq: u16,
-        duration_ms: u32
-    ) fails { Error } {
-        if Sdl3Raw.gamepad_rumble(gamepad.raw, low_freq, high_freq, duration_ms) != 0 {
-            fail raw_fail("gamepad_rumble")
-        }
+    fn close_gamepad(gamepad: Gamepad) {
+        Sdl3Raw.close_gamepad(gamepad.raw)
     }
 
-    fn gamepad_axis(gamepad: GamepadHandle, axis: i32) -> i16 {
-        Sdl3Raw.gamepad_axis(gamepad.raw, axis)
+    fn gamepad_info(gamepad: Gamepad) -> PadInfo {
+        let info = PadInfo {}
+        Sdl3Raw.gamepad_info(gamepad.raw, mut info)
+        info
     }
 
-    fn gamepad_button(gamepad: GamepadHandle, button: i32) -> bool {
-        Sdl3Raw.gamepad_button(gamepad.raw, button) != 0
+    fn gamepad_state(gamepad: Gamepad) -> PadState {
+        let state = PadState {}
+        Sdl3Raw.gamepad_state(gamepad.raw, mut state)
+        state
+    }
+
+    fn gamepad_sense(gamepad: Gamepad, on: bool) -> bool {
+        Sdl3Raw.gamepad_sense(gamepad.raw, if on { 1 } else { 0 }) != 0
+    }
+
+    fn gamepad_motion(gamepad: Gamepad) -> Option<PadMotion> {
+        let motion = PadMotion {}
+        if Sdl3Raw.gamepad_motion(gamepad.raw, mut motion) != 0 { .Some(motion) } else { .None }
+    }
+
+    fn gamepad_rumble(gamepad: Gamepad, low: u16, high: u16, ms: u32) -> bool {
+        Sdl3Raw.gamepad_rumble(gamepad.raw, low, high, ms) != 0
+    }
+
+    fn gamepad_rumble_triggers(gamepad: Gamepad, both: u16, ms: u32) -> bool {
+        Sdl3Raw.gamepad_rumble_triggers(gamepad.raw, both, ms) != 0
+    }
+
+    fn gamepad_effect(gamepad: Gamepad, packet: [u8]) -> bool {
+        Sdl3Raw.gamepad_effect(gamepad.raw, packet) != 0
+    }
+
+    fn hold_mouse(window: WindowHandle, on: bool) -> bool {
+        Sdl3Raw.hold_mouse(window.raw, if on { 1 } else { 0 }) != 0
     }
 
     fn open_audio_stream(config: AudioConfig) -> AudioStreamHandle fails { Error } {
@@ -461,529 +534,6 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
     fn pause_audio_device(stream: AudioStreamHandle) fails { Error } {
         if Sdl3Raw.pause_audio_device(stream.raw) != 0 {
             fail raw_fail("pause_audio_device")
-        }
-    }
-}
-
-// --- Deterministic Headless Layer for Tests ---
-
-/// Snapshot of headless SDL3 fake state for assertions in tests.
-@derive(Copy, Eq, Show)
-pub struct HeadlessStats {
-    pub init_flags: u32
-    pub quit_count: u32
-    pub live_windows: u32
-    pub destroyed_windows: u32
-    pub live_audio_streams: u32
-    pub destroyed_audio_streams: u32
-    pub live_gamepads: u32
-    pub closed_gamepads: u32
-    pub rumble_calls: u32
-}
-
-priv struct FakeWindow {
-    raw: u64
-    title: str
-    width: i32
-    height: i32
-    shown: bool
-    raised: bool
-}
-
-@derive(Copy)
-priv struct FakeAudioStream {
-    raw: u64
-    sample_rate: i32
-    channels: i32
-    queued_bytes: u32
-    paused: bool
-}
-
-priv struct FakeGamepad {
-    raw: u64
-    instance_id: u32
-    axes: Map<i32, i16>
-    buttons: Map<i32, bool>
-}
-
-priv struct HeadlessState {
-    init_flags: u32
-    quit_count: u32
-    last_error: str
-    next_handle: u64
-    next_window_id: u32
-    windows: Vec<FakeWindow>
-    destroyed_windows: u32
-    audio_streams: Vec<FakeAudioStream>
-    destroyed_audio_streams: u32
-    gamepads: Vec<FakeGamepad>
-    closed_gamepads: u32
-    rumble_calls: u32
-    events: Vec<ZsdlEvent>
-    event_cursor: u64
-}
-
-priv fn headless_state_new() -> HeadlessState {
-    HeadlessState {
-        init_flags: 0,
-        quit_count: 0,
-        last_error: "",
-        next_handle: 1,
-        next_window_id: 1,
-        windows: [],
-        destroyed_windows: 0,
-        audio_streams: [],
-        destroyed_audio_streams: 0,
-        gamepads: [],
-        closed_gamepads: 0,
-        rumble_calls: 0,
-        events: [],
-        event_cursor: 0
-    }
-}
-
-/// Test control service paired with `Sdl3.Headless`.
-pub service Sdl3.HeadlessControl {
-    fn push_event(ev: ZsdlEvent);
-    fn set_gamepad_axis(gamepad: GamepadHandle, axis: i32, value: i16);
-    fn set_gamepad_button(gamepad: GamepadHandle, button: i32, down: bool);
-    fn window_title(window: WindowHandle) -> str;
-    fn audio_is_paused(stream: AudioStreamHandle) -> bool;
-    fn stats() -> HeadlessStats;
-}
-
-priv fn headless_find_window(st: HeadlessState, raw: u64) -> Option<u64> {
-    for i in 0..st.windows.len() {
-        if st.windows[i].raw == raw {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-priv fn headless_find_audio(st: HeadlessState, raw: u64) -> Option<u64> {
-    for i in 0..st.audio_streams.len() {
-        if st.audio_streams[i].raw == raw {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-priv fn headless_find_gamepad(st: HeadlessState, raw: u64) -> Option<u64> {
-    for i in 0..st.gamepads.len() {
-        if st.gamepads[i].raw == raw {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-/// Deterministic in-memory fake SDL3 layer for headless tests.
-/// Provide `sdl_sys.Sdl3.Headless` to satisfy both `Sdl3` and `Sdl3.HeadlessControl`.
-pub layer Sdl3.Headless: Sdl3, Sdl3.HeadlessControl {
-    let state: std.sync.Shared<std.sync.Mutex<HeadlessState>> =
-        std.sync.Shared.new_mutex<HeadlessState>(headless_state_new())
-
-    fn init(flags: u32) fails { Error } {
-        state.with_mutex { mut st =>
-            st.init_flags = st.init_flags | flags
-        }
-    }
-
-    fn quit() {
-        state.with_mutex { mut st =>
-            st.init_flags = 0
-            st.quit_count += 1
-        }
-    }
-
-    fn last_error() -> str {
-        state.with_mutex { mut st =>
-            st.last_error.clone()
-        }
-    }
-
-    fn create_window(title: str, config: WindowConfig) -> WindowHandle fails { Error } {
-        if config.width <= 0 || config.height <= 0 {
-            state.with_mutex { mut st =>
-                st.last_error = "invalid window dimensions"
-            }
-            fail Error { op: "create_window", message: "invalid window dimensions" }
-        }
-        let (raw, id) = state.with_mutex { mut st =>
-            let h = st.next_handle
-            st.next_handle += 1
-            let wid = st.next_window_id
-            st.next_window_id += 1
-            st.windows.push(FakeWindow {
-                raw: h,
-                title: title.clone(),
-                width: config.width,
-                height: config.height,
-                shown: (config.flags & WINDOW_HIDDEN) == 0,
-                raised: false
-            })
-            (h, wid)
-        }
-        WindowHandle { raw, id }
-    }
-
-    fn destroy_window(move window: WindowHandle) {
-        let WindowHandle { raw, .. } = move window
-        state.with_mutex { mut st =>
-            if headless_find_window(st, raw) is .Some(idx) {
-                let removed = try {
-                    let _ = st.windows.swap_remove(idx)?
-                    true
-                } catch {
-                    NotFound { .. } => false
-                }
-                if removed {
-                    st.destroyed_windows += 1
-                }
-            }
-        }
-    }
-
-    fn window_size_pixels(window: WindowHandle) -> PixelSize fails { Error } {
-        let found: Option<PixelSize> = state.with_mutex { mut st =>
-            if headless_find_window(st, window.raw) is .Some(idx) {
-                .Some(PixelSize {
-                    width: st.windows[idx].width,
-                    height: st.windows[idx].height
-                })
-            } else {
-                st.last_error = "unknown window handle"
-                .None
-            }
-        }
-        let .Some(size) = found else {
-            fail Error { op: "window_size_pixels", message: "unknown window handle" }
-        }
-        size
-    }
-
-    fn set_window_title(window: WindowHandle, title: str) fails { Error } {
-        let ok = state.with_mutex { mut st =>
-            if headless_find_window(st, window.raw) is .Some(idx) {
-                st.windows[idx].title = title.clone()
-                true
-            } else {
-                st.last_error = "unknown window handle"
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "set_window_title", message: "unknown window handle" }
-        }
-    }
-
-    fn vulkan_instance_extensions() -> Vec<str> fails { Error } {
-        ["VK_KHR_surface", "VK_KHR_wayland_surface"]
-    }
-
-    fn vulkan_create_surface(window: WindowHandle, vk_instance: u64) -> u64 fails { Error } {
-        if vk_instance == 0 {
-            state.with_mutex { mut st =>
-                st.last_error = "null vulkan instance"
-            }
-            fail Error { op: "vulkan_create_surface", message: "null vulkan instance" }
-        }
-        let surf = state.with_mutex { mut st =>
-            if headless_find_window(st, window.raw) is .Some(_) {
-                0x5000_0000u64 + window.raw
-            } else {
-                st.last_error = "unknown window handle"
-                0u64
-            }
-        }
-        if surf == 0 {
-            fail Error { op: "vulkan_create_surface", message: "unknown window handle" }
-        }
-        surf
-    }
-
-    fn show_window(window: WindowHandle) fails { Error } {
-        let ok = state.with_mutex { mut st =>
-            if headless_find_window(st, window.raw) is .Some(idx) {
-                st.windows[idx].shown = true
-                true
-            } else {
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "show_window", message: "unknown window handle" }
-        }
-    }
-
-    fn raise_window(window: WindowHandle) fails { Error } {
-        let ok = state.with_mutex { mut st =>
-            if headless_find_window(st, window.raw) is .Some(idx) {
-                st.windows[idx].raised = true
-                true
-            } else {
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "raise_window", message: "unknown window handle" }
-        }
-    }
-
-    fn poll_event() -> Option<ZsdlEvent> {
-        state.with_mutex { mut st =>
-            if st.event_cursor < st.events.len() {
-                let ev = st.events[st.event_cursor].clone()
-                st.event_cursor += 1
-                .Some(ev)
-            } else {
-                .None
-            }
-        }
-    }
-
-    fn open_gamepad(instance_id: u32) -> GamepadHandle fails { Error } {
-        let raw = state.with_mutex { mut st =>
-            let h = st.next_handle
-            st.next_handle += 1
-            st.gamepads.push(FakeGamepad {
-                raw: h,
-                instance_id,
-                axes: Map.new(),
-                buttons: Map.new()
-            })
-            h
-        }
-        GamepadHandle { raw, instance_id }
-    }
-
-    fn close_gamepad(move gamepad: GamepadHandle) {
-        let GamepadHandle { raw, .. } = move gamepad
-        state.with_mutex { mut st =>
-            if headless_find_gamepad(st, raw) is .Some(idx) {
-                let removed = try {
-                    let _ = st.gamepads.swap_remove(idx)?
-                    true
-                } catch {
-                    NotFound { .. } => false
-                }
-                if removed {
-                    st.closed_gamepads += 1
-                }
-            }
-        }
-    }
-
-    fn gamepad_rumble(
-        gamepad: GamepadHandle,
-        _low_freq: u16,
-        _high_freq: u16,
-        _duration_ms: u32
-    ) fails { Error } {
-        let ok = state.with_mutex { mut st =>
-            if headless_find_gamepad(st, gamepad.raw) is .Some(_) {
-                st.rumble_calls += 1
-                true
-            } else {
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "gamepad_rumble", message: "unknown gamepad handle" }
-        }
-    }
-
-    fn gamepad_axis(gamepad: GamepadHandle, axis: i32) -> i16 {
-        state.with_mutex { mut st =>
-            if headless_find_gamepad(st, gamepad.raw) is .Some(idx) {
-                st.gamepads[idx].axes.lookup(axis) ?? 0i16
-            } else {
-                0i16
-            }
-        }
-    }
-
-    fn gamepad_button(gamepad: GamepadHandle, button: i32) -> bool {
-        state.with_mutex { mut st =>
-            if headless_find_gamepad(st, gamepad.raw) is .Some(idx) {
-                st.gamepads[idx].buttons.lookup(button) ?? false
-            } else {
-                false
-            }
-        }
-    }
-
-    fn open_audio_stream(config: AudioConfig) -> AudioStreamHandle fails { Error } {
-        if config.sample_rate <= 0 || config.channels <= 0 {
-            state.with_mutex { mut st =>
-                st.last_error = "invalid audio stream config"
-            }
-            fail Error { op: "open_audio_stream", message: "invalid audio stream config" }
-        }
-        let raw = state.with_mutex { mut st =>
-            let h = st.next_handle
-            st.next_handle += 1
-            st.audio_streams.push(FakeAudioStream {
-                raw: h,
-                sample_rate: config.sample_rate,
-                channels: config.channels,
-                queued_bytes: 0,
-                paused: true
-            })
-            h
-        }
-        AudioStreamHandle {
-            raw,
-            sample_rate: config.sample_rate,
-            channels: config.channels
-        }
-    }
-
-    fn destroy_audio_stream(move stream: AudioStreamHandle) {
-        let AudioStreamHandle { raw, .. } = move stream
-        state.with_mutex { mut st =>
-            if headless_find_audio(st, raw) is .Some(idx) {
-                let removed = try {
-                    let _ = st.audio_streams.swap_remove(idx)?
-                    true
-                } catch {
-                    NotFound { .. } => false
-                }
-                if removed {
-                    st.destroyed_audio_streams += 1
-                }
-            }
-        }
-    }
-
-    fn put_audio_f32(stream: AudioStreamHandle, samples: [f32]) fails { Error } {
-        let bytes = (samples.len() * 4).to_u32()
-        let ok = state.with_mutex { mut st =>
-            if headless_find_audio(st, stream.raw) is .Some(idx) {
-                st.audio_streams[idx].queued_bytes += bytes
-                true
-            } else {
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "put_audio_f32", message: "unknown audio stream handle" }
-        }
-    }
-
-    fn audio_queued_bytes(stream: AudioStreamHandle) -> u32 fails { Error } {
-        let found: Option<u32> = state.with_mutex { mut st =>
-            if headless_find_audio(st, stream.raw) is .Some(idx) {
-                .Some(st.audio_streams[idx].queued_bytes)
-            } else {
-                .None
-            }
-        }
-        let .Some(bytes) = found else {
-            fail Error { op: "audio_queued_bytes", message: "unknown audio stream handle" }
-        }
-        bytes
-    }
-
-    fn clear_audio_stream(stream: AudioStreamHandle) fails { Error } {
-        let ok = state.with_mutex { mut st =>
-            if headless_find_audio(st, stream.raw) is .Some(idx) {
-                st.audio_streams[idx].queued_bytes = 0
-                true
-            } else {
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "clear_audio_stream", message: "unknown audio stream handle" }
-        }
-    }
-
-    fn resume_audio_device(stream: AudioStreamHandle) fails { Error } {
-        let ok = state.with_mutex { mut st =>
-            if headless_find_audio(st, stream.raw) is .Some(idx) {
-                st.audio_streams[idx].paused = false
-                true
-            } else {
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "resume_audio_device", message: "unknown audio stream handle" }
-        }
-    }
-
-    fn pause_audio_device(stream: AudioStreamHandle) fails { Error } {
-        let ok = state.with_mutex { mut st =>
-            if headless_find_audio(st, stream.raw) is .Some(idx) {
-                st.audio_streams[idx].paused = true
-                true
-            } else {
-                false
-            }
-        }
-        if !ok {
-            fail Error { op: "pause_audio_device", message: "unknown audio stream handle" }
-        }
-    }
-
-    fn push_event(ev: ZsdlEvent) {
-        state.with_mutex { mut st =>
-            st.events.push(ev.clone())
-        }
-    }
-
-    fn set_gamepad_axis(gamepad: GamepadHandle, axis: i32, value: i16) {
-        state.with_mutex { mut st =>
-            if headless_find_gamepad(st, gamepad.raw) is .Some(idx) {
-                st.gamepads[idx].axes.insert(axis, value)
-            }
-        }
-    }
-
-    fn set_gamepad_button(gamepad: GamepadHandle, button: i32, down: bool) {
-        state.with_mutex { mut st =>
-            if headless_find_gamepad(st, gamepad.raw) is .Some(idx) {
-                st.gamepads[idx].buttons.insert(button, down)
-            }
-        }
-    }
-
-    fn window_title(window: WindowHandle) -> str {
-        state.with_mutex { mut st =>
-            if headless_find_window(st, window.raw) is .Some(idx) {
-                st.windows[idx].title.clone()
-            } else {
-                ""
-            }
-        }
-    }
-
-    fn audio_is_paused(stream: AudioStreamHandle) -> bool {
-        state.with_mutex { mut st =>
-            if headless_find_audio(st, stream.raw) is .Some(idx) {
-                st.audio_streams[idx].paused
-            } else {
-                true
-            }
-        }
-    }
-
-    fn stats() -> HeadlessStats {
-        state.with_mutex { mut st =>
-            HeadlessStats {
-                init_flags: st.init_flags,
-                quit_count: st.quit_count,
-                live_windows: st.windows.len().to_u32(),
-                destroyed_windows: st.destroyed_windows,
-                live_audio_streams: st.audio_streams.len().to_u32(),
-                destroyed_audio_streams: st.destroyed_audio_streams,
-                live_gamepads: st.gamepads.len().to_u32(),
-                closed_gamepads: st.closed_gamepads,
-                rumble_calls: st.rumble_calls
-            }
         }
     }
 }

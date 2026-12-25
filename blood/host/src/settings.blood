@@ -19,6 +19,9 @@ pub struct Settings {
     /// The window's size in pixels.
     pub window: (i32, i32)
     pub fullscreen: bool
+    pub controls: input.Options
+    /// Nothing the player holds or types reaches the game.
+    pub no_input: bool
 }
 
 pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move profile: str) -> Settings needs {
@@ -26,6 +29,10 @@ pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move pr
 } fails { cfg.Error } {
     let player = cfg.Settings.at_path(std.path.join(profile, "totk.ini"))?
     if !player.is_set("TOTK_FULLSCREEN") { player.set("TOTK_FULLSCREEN", "1") }
+    let controls: Map<str, str> = Map.new()
+    for name in input.setting_names() {
+        if player.get("TOTK_$name") is .Some(value) { controls.insert(name.clone(), value) }
+    }
     let fonts = std.path.normalize(std.path.join(romfs, "../../firmware/shared-fonts"))
     Settings {
         library,
@@ -36,7 +43,9 @@ pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move pr
         language: language_code(std.sys.Env.var("TOTK_LANG") ?? switch_language(this_locale())),
         assume_focus: std.sys.Env.var("TOTK_ASSUME_FOCUS") == .Some("1"),
         window: (1920, 1080),
-        fullscreen: player.boolean("TOTK_FULLSCREEN")?
+        fullscreen: player.boolean("TOTK_FULLSCREEN")?,
+        controls: input.Options.of(controls),
+        no_input: std.sys.Env.var("TOTK_INPUT") == .Some("none")
     }
 }
 

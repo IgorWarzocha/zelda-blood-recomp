@@ -369,17 +369,12 @@ pub fn pad_from_name(name: str) -> Option<PadId> {
 
 /// `"nintendo"` and `"xbox_prompts"` select Nintendo; `"xbox"` selects Xbox;
 /// anything else follows `east_labelled_a`.
-pub fn pad_layout_pick(setting: Option<str>, east_labelled_a: bool) -> PadLayout {
-    if setting is .Some(s) {
-        let lo = to_ascii_lower(s)
-        if lo == "nintendo" || lo == "xbox_prompts" {
-            return .Nintendo
-        }
-        if lo == "xbox" {
-            return .Xbox
-        }
+fn pad_layout_pick(setting: str, east_is_a: bool) -> PadLayout {
+    match to_ascii_lower(setting) {
+        "nintendo" | "xbox_prompts" => .Nintendo
+        "xbox" => .Xbox
+        _ => if east_is_a { .Nintendo } else { .Xbox }
     }
-    if east_labelled_a { .Nintendo } else { .Xbox }
 }
 
 // ============================================================================
@@ -720,18 +715,10 @@ pub fn bind_action(mut map: InputMap, button: str, list: str) -> bool {
     true
 }
 
-/// Applies all `BIND_<ACTION>` settings from `env` over the defaults.
-pub fn configure_input_map(mut map: InputMap, env: EnvOverlay) {
-    reset_input_map(mut map)
-    for raw in 0..ACTION_COUNT {
-        if Action.from_raw(raw.to_u8()) is .Some(action) {
-            if action_name(action) is .Some(name) {
-                if env.get("BIND_$name") is .Some(val) {
-                    let _ = bind_action(mut map, name, val)
-                }
-            }
-        }
-    }
+/// The setting that holds what `action` is bound to.
+pub fn bind_setting(action: Action) -> Option<str> {
+    let .Some(name) = action_name(action) else { return .None }
+    .Some("BIND_$name")
 }
 
 /// Formats a bind-line override string. Empty when the action matches defaults.
@@ -1043,19 +1030,13 @@ priv fn eval_chord(mut latch: ChordLatch, mut buttons: NpadButtons, combo: NpadB
 
 /// Minus+Plus opens/closes the menu. Returns true on the rising edge and strips
 /// both bits while the chord remains latched.
-pub fn menu_gate(
-    mut latch: ChordLatch,
-    _menu_open: bool,
-    mut buttons: NpadButtons,
-    mut _left: Stick,
-    mut _right: Stick
-) -> bool {
+fn menu_gate(mut latch: ChordLatch, mut buttons: NpadButtons) -> bool {
     let combo = NpadButtons.bit(.Minus).union(NpadButtons.bit(.Plus))
     eval_chord(mut latch, mut buttons, combo)
 }
 
 /// L3+R3 steps the performance overlay and suppresses both stick clicks while held.
-pub fn overlay_gate(mut latch: ChordLatch, mut buttons: NpadButtons) -> bool {
+fn overlay_gate(mut latch: ChordLatch, mut buttons: NpadButtons) -> bool {
     let combo = NpadButtons.bit(.StickL).union(NpadButtons.bit(.StickR))
     eval_chord(mut latch, mut buttons, combo)
 }

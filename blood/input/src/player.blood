@@ -1,0 +1,196 @@
+namespace input
+
+// Everything the player does, as one controller for the game.
+
+/// A stick held further than this counts as a direction in menus.
+const DIRECTION: i32 = 16384
+/// The mouse turns the camera by how far it went over at least this long.
+const MOUSE_SLICE_NS: u64 = 4_000_000
+const MOUSE_STILL_NS: u64 = 100_000_000
+
+/// Whether the game gets what the player does.
+@derive(Copy, Eq)
+enum Gate {
+    Open
+    /// A menu has it.
+    Shut
+    /// Open again once the player let go of everything.
+    Opening
+}
+
+pub struct Player {
+    pub options: Options
+    pub keys: Keys
+    pub pad: Option<PadNow>
+    /// There is a gamepad with a gyroscope.
+    pub can_feel: bool
+    pub motion: MotionFusion
+    pub rumble: Rumble
+    route: Route
+    gate: Gate
+    /// Mouse buttons held since before the window had the mouse.
+    stale: Vec<bool>
+    camera: Stick
+    camera_at: u64
+    menu_chord: ChordLatch
+    overlay_chord: ChordLatch
+    menu_asked: bool
+    overlay_asked: bool
+}
+
+pub fn Player.new(options: Options, move route: Route) -> Player {
+    Player {
+        options: options.clone(),
+        keys: Keys.new(),
+        pad: .None,
+        can_feel: false,
+        motion: MotionFusion.new(),
+        rumble: Rumble.new(),
+        route,
+        gate: .Open,
+        stale: Vec.filled(KEY_COUNT, false),
+        camera: Stick.neutral(),
+        camera_at: 0,
+        menu_chord: ChordLatch.new(),
+        overlay_chord: ChordLatch.new(),
+        menu_asked: false,
+        overlay_asked: false
+    }
+}
+
+pub fn Player.heed(mut p: Player, event: sdl_sys.ZsdlEvent) {
+    p.keys.heed(event)
+}
+
+/// Whether the window should hold the mouse.
+pub fn Player.wants_mouse(p: Player) -> bool {
+    p.keys.focused && p.keys.hold == .Playing && p.gate != .Shut && p.options.mouse_speed > 0.0
+}
+
+pub fn Player.has_mouse(mut p: Player, held: bool) {
+    if held == p.keys.holds_mouse { return }
+    p.keys.holds_mouse = held
+    p.keys.moved = (0.0, 0.0)
+    p.camera = Stick.neutral()
+    // The click that gave the window the mouse is not for the game.
+    for key in MOUSE_KEYS { p.stale[key.to_u64()] = held && p.keys.is_down(key) }
+}
+
+const MOUSE_KEYS: [u8; 5] = [KEY_MOUSE_L, KEY_MOUSE_R, KEY_MOUSE_M, KEY_MOUSE_X1, KEY_MOUSE_X2]
+
+pub fn Player.feel(mut p: Player, felt: sdl_sys.PadMotion, now: u64) {
+    if !p.options.motion { return }
+    let axes = switch_frame_from_sdl(felt.acceleration, felt.rotation)
+    p.motion.feed(axes.acc_g, axes.gyro_rad_s, now)
+}
+
+/// Give what the player does to a menu, or back to the game.
+pub fn Player.open_menu(mut p: Player, open: bool) {
+    p.gate = if open { .Shut } else { .Opening }
+    if !open { p.keys.hold = .Playing }
+}
+
+/// Whether the player asked for the menu, or to change the overlay, since the
+/// last time.
+pub fn Player.take_wishes(mut p: Player) -> (bool, bool) {
+    let wishes = (p.menu_asked, p.overlay_asked)
+    p.menu_asked = false
+    p.overlay_asked = false
+    wishes
+}
+
+/// The controller as the game sees it.
+pub fn Player.sample(mut p: Player, now: u64, frames: u64) -> Sample needs { std.sys.Fs, std.sys.Stdio } {
+    if p.route.owns() { return p.route.follow(now, frames) }
+    let s = p.gather(now)
+    match p.gate {
+        .Open => s
+        .Shut => Sample.neutral()
+        .Opening => {
+            if s.buttons.is_empty() { p.gate = .Open; s } else { Sample.neutral() }
+        }
+    }
+}
+
+/// The controller for a menu, where the sticks press directions.
+pub fn Player.sample_menu(mut p: Player, now: u64) -> Sample needs { std.sys.Fs } {
+    if p.route.owns() { return Sample.neutral() }
+    let s = p.gather(now)
+    s.buttons = NpadButtons.from_bits(s.buttons.bits | directions(s.left) << 16 | directions(s.right) << 20)
+    s
+}
+
+/// Left, up, right and down, from the lowest bit.
+fn directions(s: Stick) -> u64 {
+    let bits: u64 = 0
+    if s.x < -DIRECTION { bits |= 1 }
+    if s.y > DIRECTION { bits |= 2 }
+    if s.x > DIRECTION { bits |= 4 }
+    if s.y < -DIRECTION { bits |= 8 }
+    bits
+}
+
+fn Player.gather(mut p: Player, now: u64) -> Sample needs { std.sys.Fs } {
+    let s = Sample.neutral()
+    if p.pad is .Some(pad) {
+        s.buttons = eval_pad_buttons(p.options.map, pad.down, pad_layout_pick(p.options.pad_layout, pad.east_is_a))
+        s.left = pad_stick(pad.left.x, pad.left.y, p.options.dead_zone)
+        s.right = pad_stick(pad.right.x, pad.right.y, p.options.dead_zone)
+    }
+    if p.keys.focused {
+        let down = p.keys_for_game()
+        s.buttons = s.buttons.union(eval_key_buttons(p.options.map, down))
+        s.left = further(s.left, stick_from_keys(p.options.map, down, .Left))
+        s.right = further(s.right, stick_from_keys(p.options.map, down, .Right))
+        s.right = further(s.right, p.look_around(now))
+    }
+    p.route.join(mut s)
+    if menu_gate(mut p.menu_chord, mut s.buttons) { p.menu_asked = true }
+    if overlay_gate(mut p.overlay_chord, mut s.buttons) { p.overlay_asked = true }
+    s
+}
+
+/// The mouse's buttons count only while the window holds the mouse.
+fn Player.keys_for_game(mut p: Player) -> Vec<bool> {
+    let down = p.keys.down.clone()
+    for key in MOUSE_KEYS {
+        let i = key.to_u64()
+        if !down[i] { p.stale[i] = false }
+        if !p.keys.holds_mouse || p.stale[i] { down[i] = false }
+    }
+    down
+}
+
+/// The right stick for how the mouse moved.
+fn Player.look_around(mut p: Player, now: u64) -> Stick {
+    if !p.keys.holds_mouse { return Stick.neutral() }
+    let since = now.saturating_sub(p.camera_at)
+    if since >= MOUSE_SLICE_NS {
+        let (x, y) = p.keys.take_moved()
+        p.camera = mouse_stick(x, y, std.num.min(since, MOUSE_STILL_NS).to_f64() / 1e9, p.options.mouse_speed)
+        p.camera_at = now
+    }
+    p.camera
+}
+
+fn further(a: Stick, b: Stick) -> Stick {
+    if reach(b) > reach(a) { b } else { a }
+}
+
+fn reach(s: Stick) -> i64 {
+    s.x.to_i64() * s.x.to_i64() + s.y.to_i64() * s.y.to_i64()
+}
+
+/// Set how a side of the controller vibrates: 0 is the left one.
+pub fn Player.vibrate(mut p: Player, side: u64, wanted: Vibration, now: u64) {
+    p.rumble.set(side, wanted, now, p.options)
+}
+
+pub fn Player.allow_vibration(mut p: Player, allowed: bool, now: u64) {
+    p.rumble.allowed = allowed
+    p.rumble.update(now, p.options)
+}
+
+pub fn Player.take_shake(mut p: Player) -> Option<Shake> {
+    p.rumble.due.take()
+}

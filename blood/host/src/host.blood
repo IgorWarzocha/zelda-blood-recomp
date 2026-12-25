@@ -84,6 +84,7 @@ pub struct Host {
     /// What `front` asks of the thread with the card.
     work: std.sync.Channel<nvn_api.Work>
     window: render.Window
+    pad: std.sync.Mutex<Pad>
     display: std.sync.Mutex<Display>
     /// Where the game finds each graphics function.
     functions: Map<str, u64>
@@ -117,7 +118,8 @@ fn Host.new(
     move files: Files,
     options: nvn_api.Options,
     memory: memory.BackingFile,
-    window: (u32, u32)
+    window: (u32, u32),
+    move player: input.Player
 ) -> Host {
     let work = std.sync.Channel.unbounded<nvn_api.Work>()
     let nobody: Vec<kernel.ThreadId> = []
@@ -147,6 +149,7 @@ fn Host.new(
         front: nvn_api.Front.new(work.sink(), options),
         work,
         window: render.Window.new(window.0, window.1),
+        pad: std.sync.Mutex.new(Pad { player, setup: PadSetup.new() }),
         display: std.sync.Mutex.new(Display.new()),
         functions: game.functions,
         memory,
@@ -156,7 +159,7 @@ fn Host.new(
 
 /// Every guest thread must have ended.
 fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } {
-    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, display, waiting, .. } = move h
+    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, display, waiting, .. } = move h
     kernel.into_inner().close()
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()
@@ -170,6 +173,7 @@ fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } 
     front.close()
     work.release()
     window.close()
+    let _ = pad.into_inner()
     let _ = display.into_inner()
     let _ = waiting.into_inner()
 }
