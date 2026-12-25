@@ -19,6 +19,12 @@ priv struct Decode {
     words: [u32; 16]
 }
 
+@derive(Copy)
+priv struct ImageInit {
+    raw: u64
+    range: vulkan_sys.VkImageSubresourceRange
+}
+
 pub struct AstcDecoder {
     decode: u64
     encode: u64
@@ -28,11 +34,31 @@ pub struct AstcDecoder {
     recorded: u64
     arena: vulkan_sys.CallArena
     jobs: Vec<Decode>
+    /// Fresh images awaiting `UNDEFINED -> GENERAL` before their first copy.
+    inits: Vec<ImageInit>
+    /// Dedicated compute queue handle (zero when async offload is unavailable).
+    compute_queue: u64
+    async_pool: u64
+    async_cbs: Vec<u64>
+    async_values: [u64; 8]
+    async_slot: u64
+    async_timeline: Timeline
+    async_completed: u64
+    /// Every job currently in `d.jobs` is eligible for async compute.
+    batch_async: bool
+    /// Images that fell back to the graphics queue since the last submission.
+    gfx_images: Vec<u64>
+    /// True once the graphics queue recorded into `d.scratch` since the last submit.
+    scratch_on_gfx: bool
+    stats_enabled: bool
+    async_batches: u64
+    sync_batches: u64
 }
 
 priv const ASTC_SCRATCH: u64 = 64 << 20
 /// Decoded colours one job may take. With its blocks it always fits.
 priv const ASTC_PIECE: u64 = 32 << 20
+priv const ASYNC_SLOTS: u64 = 8
 
 pub fn is_astc(format: u32) -> bool {
     format >= vulkan_sys.VK_FORMAT_ASTC_4x4_UNORM_BLOCK && format <= vulkan_sys.VK_FORMAT_ASTC_12x12_SRGB_BLOCK
@@ -55,12 +81,63 @@ pub fn AstcDecoder.new(
     let plan = HeapPlan.new(g.heap.limits, [], 80)?
     let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
         | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
-    let scratch = Buffer.new(g.device, g.allocator, ASTC_SCRATCH, usage, Request { required: DEVICE_LOCAL })?
+    let scratch_info = vulkan_sys.VkBufferCreateInfo.empty()
+    scratch_info.size = ASTC_SCRATCH
+    scratch_info.usage = usage
+    if g.device.compute_family is .Some(cf) {
+        if cf != g.device.family && g.device.compute_queue != 0 {
+            scratch_info.sharing_mode = vulkan_sys.VK_SHARING_MODE_CONCURRENT
+            scratch_info.queue_family_index_count = 2
+            scratch_info.p_queue_family_indices = g.arena.put_u32s([g.device.family, cf])
+        }
+    }
+    let (scratch_raw, scratch_mem) = g.allocator.create_buffer(scratch_info.put(mut g.arena), Request { required: DEVICE_LOCAL })?
+    let addr_info = vulkan_sys.VkBufferDeviceAddressInfo.empty()
+    addr_info.buffer = scratch_raw
+    let scratch_addr = vulkan_sys.VulkanRaw.get_buffer_device_address(g.device.raw, addr_info.put(mut g.arena))
+    let scratch = Buffer { raw: scratch_raw, size: ASTC_SCRATCH, address: scratch_addr, memory: scratch_mem }
     errdefer scratch.destroy(g.device, g.allocator)
     let decode = create_compute(g.device, plan, ShaderStage.kernel(ASTC_DECODE), false, mut g.arena)?
     errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, decode, 0)
     let encode = create_compute(g.device, plan, ShaderStage.kernel(BC7_ENCODE), false, mut g.arena)?
-    AstcDecoder { decode, encode, scratch, used: 0, recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [] }
+    errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, encode, 0)
+    let compute_queue: u64 = 0
+    let async_pool: u64 = 0
+    let async_cbs: Vec<u64> = []
+    let async_timeline = Timeline { semaphore: 0, signaled: 0 }
+    if g.device.compute_family is .Some(cf) {
+        if cf != g.device.family && g.device.compute_queue != 0 {
+            let pool_info = vulkan_sys.VkCommandPoolCreateInfo.empty()
+            pool_info.queue_family_index = cf
+            pool_info.flags = vulkan_sys.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+            let out = g.arena.put_u64(0)
+            succeed(vulkan_sys.VulkanRaw.create_command_pool(g.device.raw, pool_info.put(mut g.arena), 0, out), "vkCreateCommandPool")?
+            async_pool = g.arena.read_u64(out)
+            errdefer vulkan_sys.VulkanRaw.destroy_command_pool(g.device.raw, async_pool, 0)
+            let alloc = vulkan_sys.VkCommandBufferAllocateInfo.empty()
+            alloc.command_pool = async_pool
+            alloc.level = vulkan_sys.VK_COMMAND_BUFFER_LEVEL_PRIMARY
+            alloc.command_buffer_count = ASYNC_SLOTS.to_u32()
+            let cb_out = g.arena.reserve(ASYNC_SLOTS * 8)
+            succeed(vulkan_sys.VulkanRaw.allocate_command_buffers(g.device.raw, alloc.put(mut g.arena), cb_out), "vkAllocateCommandBuffers")?
+            for i in 0..ASYNC_SLOTS {
+                async_cbs.push(g.arena.read_u64(cb_out + i * 8))
+            }
+            async_timeline = Timeline.new(g.device)?
+            compute_queue = g.device.compute_queue
+            std.sys.Stdio.eprintln("vk: astc async compute family $cf")
+        }
+    }
+    AstcDecoder {
+        decode, encode, scratch, used: 0, recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [], inits: []
+        compute_queue, async_pool, async_cbs, async_values: [0; 8], async_slot: 0
+        async_timeline, async_completed: 0, batch_async: true, gfx_images: []
+        scratch_on_gfx: false, stats_enabled: g.stats_enabled, async_batches: 0, sync_batches: 0
+    }
+}
+
+pub fn AstcDecoder.is_async(d: AstcDecoder) -> bool {
+    d.compute_queue != 0
 }
 
 pub fn AstcDecoder.recorded_bytes(d: AstcDecoder) -> u64 {
@@ -69,12 +146,33 @@ pub fn AstcDecoder.recorded_bytes(d: AstcDecoder) -> u64 {
 
 pub fn AstcDecoder.clear_recorded(mut d: AstcDecoder) {
     d.recorded = 0
+    d.scratch_on_gfx = false
+    if !d.gfx_images.is_empty() {
+        d.gfx_images.clear()
+    }
 }
 
 pub fn AstcDecoder.retire(
     move d: AstcDecoder,
     mut g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if d.compute_queue != 0 {
+        if d.async_timeline.signaled > 0 {
+            let _ = try d.async_timeline.wait(mut d.arena, g.device, d.async_timeline.signaled)
+        }
+        let kept: Vec<Wait> = []
+        for w in std.mem.replace(mut g.first, []) {
+            if w.semaphore != d.async_timeline.semaphore {
+                kept.push(w)
+            }
+        }
+        g.first = kept
+        vulkan_sys.VulkanRaw.destroy_command_pool(g.device.raw, d.async_pool, 0)
+        d.async_timeline.destroy(g.device)
+        if d.stats_enabled {
+            std.sys.Stdio.eprintln("astc: retired async=${d.async_batches} sync=${d.sync_batches}")
+        }
+    }
     d.arena.clear()
     g.retire(.Pipeline { raw: d.decode })?
     g.retire(.Pipeline { raw: d.encode })?
@@ -86,15 +184,19 @@ priv fn common(block: u32) -> u32 {
     if block % 4 == 0 { block } else if block % 2 == 0 { block * 2 } else { block * 4 }
 }
 
-/// Queue decoding part of the tiled texture that `memory` holds into `image`, made with `astc_target`. Call `run` before recording anything that
-/// depends on it.
+/// Queue decoding part of the tiled texture that `memory` holds into `image`, made with `astc_target`.
+/// When `async_ok` is true and a dedicated compute queue exists, the batch may run asynchronously;
+/// `init` marks a whole fresh image whose `UNDEFINED -> GENERAL` transition was deferred to this batch.
+/// Call `run` before recording anything that depends on it.
 pub fn AstcDecoder.add(
     mut d: AstcDecoder,
     mut g: Gpu,
     mut o: Ordering,
     memory: Span,
     part: TileArea,
-    image: Image
+    image: Image,
+    async_ok: bool,
+    init: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let packed = image.format == vulkan_sys.VK_FORMAT_BC7_SRGB_BLOCK || image.format == vulkan_sys.VK_FORMAT_BC7_UNORM_BLOCK
     let plain = image.format == vulkan_sys.VK_FORMAT_R8G8B8A8_SRGB || image.format == vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM
@@ -104,6 +206,23 @@ pub fn AstcDecoder.add(
         || (memory.place + l.base) % 16 != 0 || part.stride % 16 != 0 {
         std.sys.Stdio.eprintln("vk: impossible ASTC decode, ${part.width}x${part.height}x${part.depth}, level ${part.level}")
         fail .Unsupported
+    }
+    let want_async = async_ok && d.compute_queue != 0 && image.concurrent && !d.gfx_images.contains(image.raw)
+    if !d.jobs.is_empty() && d.batch_async != want_async {
+        d.run(mut g, mut o)?
+    }
+    d.batch_async = want_async
+    if init {
+        let seen = false
+        for e in d.inits {
+            if e.raw == image.raw {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            d.inits.push(ImageInit { raw: image.raw, range: image.whole() })
+        }
     }
     // The blocks written back must be whole, whatever the size of those read.
     let area = part
@@ -158,7 +277,9 @@ priv fn AstcDecoder.piece(
         }
     } else { false }
     if clash || d.used + pixel_bytes + block_bytes > ASTC_SCRATCH {
+        let prev_async = d.batch_async
         d.run(mut g, mut o)?
+        d.batch_async = prev_async && !d.gfx_images.contains(image.raw)
     }
     let srgb = image.format == vulkan_sys.VK_FORMAT_BC7_SRGB_BLOCK || image.format == vulkan_sys.VK_FORMAT_R8G8B8A8_SRGB
     let blocks = d.used + pixel_bytes
@@ -180,27 +301,43 @@ priv fn AstcDecoder.piece(
     d.recorded += pixel_bytes + block_bytes
 }
 
-/// Record every queued decode. No render pass may be open.
-pub fn AstcDecoder.run(
-    mut d: AstcDecoder,
-    mut g: Gpu,
-    mut o: Ordering
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
-    if d.jobs.is_empty() {
+priv fn emit_inits(
+    command: u64,
+    inits: [ImageInit],
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if inits.is_empty() {
         return
     }
-    let command = g.command()?
-    let a = std.mem.replace(mut d.arena, vulkan_sys.CallArena.new())
-    let compute = vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE
-    let b = Barrier {}
-    o.after_shaders(mut b)
-    let encodes = false
-    for j in d.jobs {
-        o.read(j.low, j.high - j.low, COMPUTE_READ, mut b)
-        o.image_aspect(j.image, vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, COPY_WRITE, true, mut b)
-        encodes = encodes || j.blocks.is_some()
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    let bars: Vec<vulkan_sys.VkImageMemoryBarrier2> = []
+    for e in inits {
+        let ib = vulkan_sys.VkImageMemoryBarrier2.empty()
+        ib.src_stage_mask = 0
+        ib.src_access_mask = 0
+        ib.dst_stage_mask = COPY_WRITE.stages
+        ib.dst_access_mask = COPY_WRITE.access
+        ib.old_layout = vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED
+        ib.new_layout = general
+        ib.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+        ib.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+        ib.image = e.raw
+        ib.subresource_range = e.range
+        bars.push(ib)
     }
-    o.emit(command, b, false, mut a)
+    let dep = vulkan_sys.VkDependencyInfo.empty()
+    dep.image_memory_barrier_count = bars.len().to_u32()
+    dep.p_image_memory_barriers = vulkan_sys.VkImageMemoryBarrier2.put_all(bars, mut a)
+    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut a))
+}
+
+priv fn AstcDecoder.record_work(
+    d: AstcDecoder,
+    command: u64,
+    encodes: bool,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let compute = vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE
     // Scratch is reused from here on, so earlier users must be done with it.
     let scratch_prev = Use {
         stages: COMPUTE_BOTH.stages | COPY_READ.stages
@@ -231,13 +368,148 @@ pub fn AstcDecoder.run(
         }
     }
     scratch_barrier(command, d.scratch.raw, d.used, COMPUTE_WRITE, COPY_READ, mut a)
+    emit_inits(command, d.inits, mut a)
     for j in d.jobs {
         vulkan_sys.VulkanRaw.cmd_copy_buffer_to_image(
             command, d.scratch.raw, j.image, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, 1, j.copy.put(mut a)
         )
     }
+}
+
+priv fn AstcDecoder.run_async(
+    mut d: AstcDecoder,
+    mut g: Gpu,
+    encodes: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = std.mem.replace(mut d.arena, vulkan_sys.CallArena.new())
+    let slot = d.async_slot
+    let prev = d.async_values[slot]
+    if prev > d.async_completed {
+        let done = try d.async_timeline.completed(mut a, g.device)
+        match done {
+            .Ok(v) => d.async_completed = v
+            .Err(e) => {
+                a.clear()
+                d.arena = a
+                fail e
+            }
+        }
+        if prev > d.async_completed {
+            let waited = try d.async_timeline.wait(mut a, g.device, prev)
+            if waited is .Err(e) {
+                a.clear()
+                d.arena = a
+                fail e
+            }
+            d.async_completed = prev
+        }
+    }
+    a.clear()
+    let command = d.async_cbs[slot]
+    let begin = vulkan_sys.VkCommandBufferBeginInfo.empty()
+    begin.flags = vulkan_sys.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    let began = try succeed(vulkan_sys.VulkanRaw.begin_command_buffer(command, begin.put(mut a)), "vkBeginCommandBuffer")
+    if began is .Err(e) {
+        a.clear()
+        d.arena = a
+        fail e
+    }
+    d.record_work(command, encodes, mut a)
+    let ended = try succeed(vulkan_sys.VulkanRaw.end_command_buffer(command), "vkEndCommandBuffer")
+    if ended is .Err(e) {
+        a.clear()
+        d.arena = a
+        fail e
+    }
+    let waits: Vec<Wait> = []
+    if d.async_timeline.signaled > d.async_completed {
+        waits.push(Wait { semaphore: d.async_timeline.semaphore, value: d.async_timeline.signaled })
+    }
+    let gfx_sub = g.submitted()
+    if gfx_sub > g.completed {
+        waits.push(Wait { semaphore: g.timeline.semaphore, value: gfx_sub })
+    }
+    let value = d.async_timeline.next()
+    let submitted = try d.async_timeline.submit(mut a, d.compute_queue, [Batch { commands: [command], value }], waits, .None)
+    a.clear()
+    d.arena = a
+    submitted?
+    d.async_values[slot] = value
+    d.async_slot = (slot + 1) % ASYNC_SLOTS
+    let found = false
+    for w in mut g.first {
+        if w.semaphore == d.async_timeline.semaphore {
+            if value > w.value {
+                w.value = value
+            }
+            found = true
+            break
+        }
+    }
+    if !found {
+        g.start_after(Wait { semaphore: d.async_timeline.semaphore, value })
+    }
+    d.async_batches += 1
+    if d.stats_enabled && (d.async_batches == 1 || d.async_batches % 16 == 0) {
+        std.sys.Stdio.eprintln("astc: async=${d.async_batches} sync=${d.sync_batches}")
+    }
+}
+
+/// Record every queued decode. No render pass may be open.
+pub fn AstcDecoder.run(
+    mut d: AstcDecoder,
+    mut g: Gpu,
+    mut o: Ordering
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if d.jobs.is_empty() {
+        return
+    }
+    let encodes = false
+    for j in d.jobs {
+        encodes = encodes || j.blocks.is_some()
+    }
+    let can_async = d.compute_queue != 0 && d.batch_async && !d.scratch_on_gfx && g.sealed.is_empty() && o.stored == 0
+    if can_async {
+        let saved_coming = o.coming
+        let probe = Barrier {}
+        for j in d.jobs {
+            o.read(j.low, j.high - j.low, COMPUTE_READ, mut probe)
+            if !probe.is_empty() {
+                can_async = false
+                break
+            }
+        }
+        o.coming = saved_coming
+    }
+    if can_async {
+        d.run_async(mut g, encodes)?
+        d.jobs.clear()
+        d.inits.clear()
+        d.used = 0
+        d.batch_async = true
+        return
+    }
+    let command = g.command()?
+    let a = std.mem.replace(mut d.arena, vulkan_sys.CallArena.new())
+    let b = Barrier {}
+    o.after_shaders(mut b)
+    for j in d.jobs {
+        o.read(j.low, j.high - j.low, COMPUTE_READ, mut b)
+        o.image_aspect(j.image, vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, COPY_WRITE, true, mut b)
+        if d.compute_queue != 0 && !d.gfx_images.contains(j.image) {
+            d.gfx_images.push(j.image)
+        }
+    }
+    o.emit(command, b, false, mut a)
+    d.record_work(command, encodes, mut a)
+    if d.compute_queue != 0 {
+        d.scratch_on_gfx = true
+    }
     a.clear()
     d.arena = a
     d.jobs.clear()
+    d.inits.clear()
     d.used = 0
+    d.batch_async = true
+    d.sync_batches += 1
 }

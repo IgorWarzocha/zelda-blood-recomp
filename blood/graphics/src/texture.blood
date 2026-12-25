@@ -108,7 +108,8 @@ fn image_spec(
     }
     let usage = vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT
     let format = info.format
-    if gpu.is_astc(format) {
+    let decoded = gpu.is_astc(format)
+    if decoded {
         format = gpu.astc_target(device, format, usage)
     } else if info.depth || info.stencil {
         usage |= vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
@@ -134,6 +135,7 @@ fn image_spec(
         cube: d.target == 8 || d.target == 9
         usage
         any_view: !(info.depth || info.stencil)
+        concurrent: decoded
     }
 }
 

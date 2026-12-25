@@ -19,6 +19,8 @@ pub struct ImageSpec {
     pub view_formats: Vec<u32> = []
     /// It may be viewed as any format its own can be.
     pub any_view: bool = false
+    /// Share with the async compute family when one exists (`CONCURRENT`).
+    pub concurrent: bool = false
 }
 
 @derive(Copy)
@@ -36,6 +38,8 @@ pub struct Image {
     /// What the driver agreed to, which can be less than was asked.
     pub usage: u32
     pub memory: Allocation
+    /// Created with `VK_SHARING_MODE_CONCURRENT` across graphics and compute families.
+    pub concurrent: bool = false
 }
 
 priv fn valid(s: ImageSpec) -> bool {
@@ -161,6 +165,17 @@ pub fn Image.new(
         std.sys.Stdio.eprintln("vk: no image of format ${s.format} with usage ${info.usage}, flags ${info.flags}, ${s.samples} samples")
         fail .Unsupported
     }
+    let concurrent = false
+    if s.concurrent {
+        if device.compute_family is .Some(compute_family) {
+            if compute_family != device.family {
+                info.sharing_mode = vulkan_sys.VK_SHARING_MODE_CONCURRENT
+                info.queue_family_index_count = 2
+                info.p_queue_family_indices = a.put_u32s([device.family, compute_family])
+                concurrent = true
+            }
+        }
+    }
     let out = a.put_u64(0)
     let result = vulkan_sys.VulkanRaw.create_image(device.raw, info.put(mut a), 0, out)
     if result == vulkan_sys.VK_ERROR_FORMAT_NOT_SUPPORTED && through_blocks {
@@ -190,6 +205,7 @@ pub fn Image.new(
         aspect: format_aspect(s.format)
         usage: info.usage
         memory
+        concurrent
     }
 }
 

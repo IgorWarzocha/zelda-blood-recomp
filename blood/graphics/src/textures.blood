@@ -414,6 +414,10 @@ priv fn Textures.start(
         }
         whole = whole && arrives
     }
+    if t.all[id].mirror == .Decoded && t.all[id].image.concurrent && whole && t.all[id].pulls.is_empty()
+        && t.decoder.is_async() && t.all[id].spans.len() == 1 && t.all[id].spans[0].place >= gpu.GUEST_PLACE && !t.all[id].stale.is_empty() {
+        return
+    }
     t.all[id].image.begin(mut g, mut r.ordering, !whole)?
     t.all[id].blank = false
 }
@@ -436,14 +440,22 @@ priv fn Textures.load(
     }
     let image = t.all[id].image
     let memory = t.gather(mut g, mut r, id)?
+    let decoded = t.all[id].mirror == .Decoded
+    let init = decoded && t.all[id].blank
+    let async_ok = init && image.concurrent && t.all[id].spans.len() == 1 && t.all[id].spans[0].place >= gpu.GUEST_PLACE
+    if init {
+        t.all[id].blank = false
+    }
+    let first = true
     for part in 0..t.all[id].parts.len() {
         let e = t.all[id].extent(part)
         if !stale.meets(e.start, e.end) {
             continue
         }
         let area = t.all[id].area(part)
-        if t.all[id].mirror == .Decoded {
-            t.decoder.add(mut g, mut r.ordering, memory, area, image)?
+        if decoded {
+            t.decoder.add(mut g, mut r.ordering, memory, area, image, async_ok, first && init)?
+            first = false
         } else if stale.covers(e.start, e.end) {
             t.copier.add(mut g, mut r.ordering, memory, area, [], image, true)?
         } else {
