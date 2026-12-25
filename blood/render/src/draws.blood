@@ -173,7 +173,7 @@ priv fn World.patch(
     start: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     for p in n.patches {
-        w.card.recorder.copy_memory(mut w.card.gpu, from.part(start + p.from, p.to.bytes)?, p.to)?
+        w.card.recorder.patch_operand(mut w.card.gpu, from.part(start + p.from, p.to.bytes)?, p.to)?
     }
 }
 
@@ -383,7 +383,7 @@ fn Lane.draw(
             if one {
                 // The card wants three sizes where the game gives one.
                 let sizes = w.card.gpu.put_operands([0u32, 1, 1])?.span(12)
-                w.card.recorder.copy_memory(mut w.card.gpu, from.part(0, 4)?, sizes.part(0, 4)?)?
+                w.card.recorder.patch_operand(mut w.card.gpu, from.part(0, 4)?, sizes.part(0, 4)?)?
                 call = .MeshIndirect { from: sizes }
             }
         }

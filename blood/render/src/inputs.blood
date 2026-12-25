@@ -29,14 +29,18 @@ struct Launch {
 }
 
 @inline
-priv fn patch_same(a: Patch, b: Patch) -> bool {
-    match (a, b) {
-        (.Nothing, .Nothing) => true
-        (.Instance, .Instance) => true
-        (.Dispatch, .Dispatch) => true
-        (.Groups { one: x }, .Groups { one: y }) => x == y
-        _ => false
+priv fn patch_tag(p: Patch) -> u32 {
+    match p {
+        .Nothing => 0
+        .Instance => 1
+        .Groups { one } => if one { 2 } else { 3 }
+        .Dispatch => 4
     }
+}
+
+@inline
+priv fn patch_same(a: Patch, b: Patch) -> bool {
+    patch_tag(a) == patch_tag(b)
 }
 
 @inline

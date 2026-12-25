@@ -255,8 +255,40 @@ pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
     true
 }
 
+/// A contiguous guest-offset run inside one imported chunk and one sparse window.
+@derive(Copy)
+pub struct SharedRun {
+    pub lo: u64
+    pub hi: u64
+    pub buffer: u64
+    pub offset: u64
+    pub address: u64
+}
+
+/// The already-shared chunk/window run covering `at`, if any.
+@inline(always)
+pub fn GuestMemory.shared_run(m: GuestMemory, at: u64) -> Option<SharedRun> {
+    if at >= m.bytes {
+        return .None
+    }
+    let chunk = at / SHARED_BYTES
+    if m.chunks[chunk] == 0 {
+        return .None
+    }
+    let chunk_lo = chunk * SHARED_BYTES
+    let chunk_hi = std.num.min(chunk_lo + SHARED_BYTES, m.bytes)
+    let wi = std.num.min(at / STRIDE, m.windows.len() - 1)
+    let window = m.windows[wi]
+    let win_lo = wi * STRIDE
+    let win_hi = win_lo + window.bytes
+    let lo = std.num.max(chunk_lo, win_lo)
+    let hi = std.num.min(chunk_hi, win_hi)
+    let offset = lo - win_lo
+    .Some(SharedRun { lo, hi, buffer: window.raw, offset, address: window.address + offset })
+}
+
 /// Where a shared range is for the card, without re-checking after sharing.
-@inline
+@inline(always)
 pub fn GuestMemory.span_if_shared(m: GuestMemory, at: u64, bytes: u64) -> Option<Span> {
     if bytes == 0 || bytes > REACH || at >= m.bytes || bytes > m.bytes - at {
         return .None
