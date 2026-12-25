@@ -1,0 +1,73 @@
+namespace host
+
+// What to know about a guest thread that the host could not carry on, in a
+// file for whoever looks into it.
+
+/// Reports kept in a profile.
+priv const MOST_REPORTS: u64 = 20
+priv const MOST_FRAMES: u64 = 64
+
+/// Where in the game's modules an address is.
+fn Host.place(h: Host, address: u64) -> str {
+    for m in h.modules {
+        if address >= m.base && address - m.base < m.size {
+            return "${hex(address)} ${m.module}+${hex(address - m.base)}"
+        }
+    }
+    hex(address)
+}
+
+/// Write down where the thread is, once in a run: what fails afterwards only
+/// follows from it.
+fn Host.report(h: Host, t: Thread, detail: str) needs { memory.GuestIo, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if h.reported.swap(true, .SeqCst) { return }
+    let cpu = t.lane.state.cpu
+    let out = "guest thread ${t.id.raw()}: $detail\nat ${h.now() / 1_000_000} ms\n\npc ${h.place(cpu.pc)}\nsp ${hex(cpu.sp)}\n"
+    for i in 0..31 { out.push("x$i ${h.place(cpu.x[i])}\n") }
+    out.push("\ncalled from\n")
+    let frame = cpu.x[29]
+    for _ in 0..MOST_FRAMES {
+        if frame == 0 || frame % 16 != 0 { break }
+        let words: Option<Vec<u8>> = try h.read(frame, 16)
+        let .Some(b) = words else { break }
+        out.push("${h.place(word_at(b, 8))}\n")
+        let next = word_at(b, 0)
+        if next <= frame { break }
+        frame = next
+    }
+    out.push("\nthreads\n")
+    let threads = h.kernel.with { mut k =>
+        let list = ""
+        for other in k.threads.threads {
+            list.push("${other.id.raw()} ${other.phase} priority ${other.priority.raw()} entry ${hex(other.entry)}\n")
+        }
+        list
+    }
+    out.push(threads)
+    let directory = std.path.join(h.settings.profile, "incidents")
+    let path = std.path.join(directory, "${std.sys.Clock.wall().ns}.txt")
+    try {
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.write_text(path, out)?
+        prune(directory)?
+        std.sys.Stdio.eprintln("zelda: details in $path")
+    } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("zelda: no report in $directory, $kind")
+    }
+}
+
+priv fn word_at(bytes: [u8], at: u64) -> u64 {
+    let word: u64 = 0
+    for i in 0..8 { word |= bytes[at + i].to_u64() << (i * 8).to_u32() }
+    word
+}
+
+/// Names are times, so the first ones are the oldest.
+priv fn prune(directory: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(directory)? { names.push(e.name.clone()) }
+    names.sort()
+    for i in 0..names.len().saturating_sub(MOST_REPORTS) {
+        std.sys.Fs.remove(std.path.join(directory, names[i]))?
+    }
+}

@@ -135,6 +135,7 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
         match try h.answer(mut t, event) {
             .Ok(_) => ()
             .Err(halt) => {
+                if halt is .Fault { detail } { h.report(t, detail) }
                 // The game's own frames unwind before this call reports it.
                 t.lane.stop(1)
                 why = .Some(halt)
@@ -148,7 +149,11 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
     }
     match event {
         .Returned { value } => value
-        .Fault { pc, detail } => fail .Fault { detail: "at ${hex(pc)}: $detail" }
+        .Fault { pc, detail } => {
+            let what = "at ${h.place(pc)}: $detail"
+            h.report(t, what)
+            fail .Fault { detail: what }
+        }
         _ => fail .Process { code: 0 }
     }
 }

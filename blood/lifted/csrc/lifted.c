@@ -6,9 +6,12 @@
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <execinfo.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -121,6 +124,8 @@ static void say(uint8_t *out, size_t cap, const char *text) {
     out[n] = 0;
 }
 
+static void watch_crashes(void);
+
 // 0, or -1 with a reason. epoch_ns is where guest time starts.
 int32_t zg_open(const char *path, uint64_t epoch_ns, uint8_t *why, size_t cap) {
     lib.handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -155,6 +160,7 @@ int32_t zg_open(const char *path, uint64_t epoch_ns, uint8_t *why, size_t cap) {
     }
     lib.tick_hz = d->tick_hz;
     lib.epoch_ns = epoch_ns;
+    watch_crashes();
     return 0;
 }
 
@@ -344,8 +350,52 @@ void zg_end_call(Lane *lane, uint64_t outer) {
     lane->depth -= 1;
 }
 
+// The lane whose guest is on this host thread right now.
+static __thread Lane *volatile running;
+
 // Run the guest until it finishes or needs something.
-void zg_run(Lane *lane) { zg_swap(&lane->host_sp, lane->guest_sp); }
+void zg_run(Lane *lane) {
+    running = lane;
+    zg_swap(&lane->host_sp, lane->guest_sp);
+    running = NULL;
+}
+
+// ---- crashes ----------------------------------------------------------------
+
+static const int CRASHES[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE};
+static struct sigaction before[4];
+
+// Say what there is to know, then leave it to whoever handled it before. The
+// guest's registers may be a few instructions old: lifted code keeps some of
+// them to itself between calls. The host's frames name the guest function.
+static void crashed(int number, siginfo_t *info, void *context) {
+    static _Atomic uint32_t taken;
+    int i = 0;
+    while (CRASHES[i] != number) i++;
+    if (atomic_exchange(&taken, 1) == 0) {
+        dprintf(2, "crash: signal %d at %p\n", number, info->si_addr);
+        Lane *lane = running;
+        if (lane) {
+            const Cpu *cpu = lane->live ? lane->live : &lane->cpu;
+            dprintf(2, "crash: guest pc %#lx sp %#lx\n", cpu->pc, cpu->sp);
+            for (int r = 0; r < 31; r++) dprintf(2, "x%d %#lx%s", r, cpu->x[r], r % 4 == 3 || r == 30 ? "\n" : "  ");
+        }
+        void *frames[48];
+        backtrace_symbols_fd(frames, backtrace(frames, 48), 2);
+    }
+    sigaction(number, &before[i], NULL);
+    if (before[i].sa_flags & SA_SIGINFO) before[i].sa_sigaction(number, info, context);
+    // Otherwise the same instruction fails again and reaches the old handler.
+}
+
+static void watch_crashes(void) {
+    // The first use loads a library, which a crash is no time for.
+    void *frame[1];
+    backtrace(frame, 1);
+    struct sigaction action = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO | SA_ONSTACK};
+    sigemptyset(&action.sa_mask);
+    for (int i = 0; i < 4; i++) sigaction(CRASHES[i], &action, &before[i]);
+}
 
 // ---- fibers -----------------------------------------------------------------
 

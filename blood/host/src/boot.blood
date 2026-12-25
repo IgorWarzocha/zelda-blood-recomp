@@ -142,7 +142,7 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
         let name = m.module.name.as_str()
         let .Some(entry) = m.module.init else { fail .Fault { detail: "$name has no constructors" } }
         let .Some(flag) = m.module.ctor_flag else { fail .Fault { detail: "$name has no constructor flag" } }
-        constructs.push(Construct { module: name, entry: entry.get(), flag: flag.get() })
+        constructs.push(Construct { module: name, base: m.module.base.get(), size: m.module.size, entry: entry.get(), flag: flag.get() })
     }
     let start = entry_of(symbols, START)?
     let sdk = Sdk {

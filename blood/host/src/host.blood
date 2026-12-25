@@ -74,6 +74,8 @@ pub struct Host {
     /// The run ended because its time was up.
     late: std.sync.Atomic<bool>
     failure: std.sync.Mutex<Option<str>>
+    /// A guest thread's failure has been written down.
+    reported: std.sync.Atomic<bool>
     modules: Vec<Construct>
     sessions: std.sync.Mutex<Sessions>
     settings: Settings
@@ -119,6 +121,8 @@ struct Sdk {
 /// A module's constructors, and the word that reads 2 once they have run.
 struct Construct {
     module: str
+    base: u64
+    size: u64
     entry: u64
     flag: u64
 }
@@ -153,6 +157,7 @@ fn Host.new(
         stopping: std.sync.Atomic.new(false),
         late: std.sync.Atomic.new(false),
         failure: std.sync.Mutex.new(nothing),
+        reported: std.sync.Atomic.new(false),
         modules: game.constructs,
         sessions: std.sync.Mutex.new(Sessions.new()),
         settings: settings.clone(),
