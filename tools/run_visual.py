@@ -93,9 +93,12 @@ class VisualGate:
             ("nvn: shader preparation screen presented", "shader-preparation-started"),
             ("nvn: pipeline preparation READY ", "shader-preparation-complete"),
             ("nvn: pipeline preparation finished native=true ", "legacy-renderer-initialized"),
+            ("render: prepared in ", "shader-preparation-complete"),
             ("nvn: guest startup ", "guest-startup"),
             ("first guest image successfully presented", "first-guest-present"),
+            ("zelda: the game's first picture", "first-guest-present"),
             ("guest-delivered movie progress", "video-delivery-started"),
+            ("movie: decoding on ", "video-delivery-started"),
             ("video: nonblank picture delivered", "nonblank-video-source-delivered"),
         )
         for marker, stage in markers:

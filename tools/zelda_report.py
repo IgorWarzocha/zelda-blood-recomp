@@ -127,7 +127,7 @@ def game_log(run):
                 stats["cap_hit"] |= "BO cap (" in line
             elif "native.live_graphics_pso" in line:
                 stats["live_pso"] += 1
-            elif "native.artifact_compile" in line:
+            elif "native.artifact_compile" in line or "render: translated a shader during a draw" in line:
                 stats["artifact"] += 1
             elif "compiler.driver" in line:
                 stats["driver"] += 1

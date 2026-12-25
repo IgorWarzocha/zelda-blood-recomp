@@ -3,7 +3,9 @@
 
   zelda                         play on the current workspace (no logging, zero overhead)
   zelda play [run-game flags]   same, with options such as --log, --build, --visible-gamescope
+      --blood                   the Blood host instead of the Rust one
   zelda bench [options]         uncapped Forest throughput on the private display, then verdict
+      --blood                   measure the Blood host; it has no frame trace, only CPU samples
       --paced                   honour the game's present interval as in normal play
       --static                  no 360-degree camera pan
       --no-build                reuse target/release/host instead of rebuilding
@@ -49,7 +51,10 @@ def bench(args):
     else:
         os.environ["ZELDA_UNCAPPED_PRESENT"] = "1"
     for arg in args:
-        if arg == "--static":
+        if arg == "--blood":
+            runner.append("--blood")
+            profile.append("--no-causal-trigger")
+        elif arg == "--static":
             runner.append("--static")
         elif arg == "--no-build":
             runner.append("--no-build")

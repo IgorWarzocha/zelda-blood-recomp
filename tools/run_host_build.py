@@ -170,3 +170,22 @@ def build(out, env, jobs):
         source_at_start=source, tracked_source_unchanged=source == source_identity(),
         toolchain=selected)) + "\n")
     return cargo.returncode
+
+
+def blood_compiler():
+    return shutil.which("blood") or str(Path.home() / ".blood/bin/blood")
+
+
+def build_blood(out, env, executable):
+    """Build the Blood host, with the symbols CPU samples need."""
+    source = source_identity()
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    with (out / "build.log").open("x") as log:
+        code = subprocess.run([blood_compiler(), "build", "host.main", "--symbols", "-o", str(executable)],
+                              cwd="blood", env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+    version = subprocess.run([blood_compiler(), "--version"], capture_output=True, text=True).stdout.strip()
+    (out / "build-result.json").write_text(json.dumps(dict(
+        exit_code=code, elapsed_seconds=time.monotonic() - started, source_at_start=source,
+        tracked_source_unchanged=source == source_identity(), toolchain=dict(blood=version))) + "\n")
+    return code

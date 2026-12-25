@@ -13,13 +13,15 @@ struct Interface {
     version: u64
     /// The gamepad's buttons at the last look, while the menu is open.
     held: input.NpadButtons
+    journal: Journal
 }
 
-fn Interface.new(move store: player.Store, profile: str) -> Interface {
+fn Interface.new(move store: player.Store, profile: str, uncapped: bool) -> Interface needs { std.sys.Clock, std.sys.Stdio } {
     Interface {
         session: player.Session.new(store, std.path.join(profile, "perf-log.txt")),
         version: 0,
-        held: input.NpadButtons.empty()
+        held: input.NpadButtons.empty(),
+        journal: Journal.start(uncapped)
     }
 }
 
@@ -94,7 +96,7 @@ fn Host.settle(h: Host, mut s: Screen, store: player.Store) needs { sdl_sys.Sdl3
 
 /// Look at the gamepad for the menu and draw what changed.
 fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
-    lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs
+    lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
 } {
     let now = std.sys.Clock.now()
     let open = i.session.is_open()
@@ -115,7 +117,9 @@ fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
         },
         movie_pictures: h.movies.with { mut m => m.delivered }
     }
-    i.session.count(h.window.take_times(), facts)
+    let times = h.window.take_times()
+    i.journal.note(times, now)
+    i.session.count(times, facts)
     if i.session.draw(s.size(), facts) is .Some(drawn) {
         i.version += 1
         h.window.put_overlay(overlay_of(drawn, i.version))

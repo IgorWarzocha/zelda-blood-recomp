@@ -127,6 +127,29 @@ def resident_vram_kib(snapshot):
     return drm_kib(clients, "drm-resident-vram") if clients else None
 
 
+def host_arguments(args, executable, profile, native_code):
+    game = args.game_root / "oot-update"
+    if args.blood:
+        return [str(executable), str(native_code), str(game / "exefs"), str(game / "romfs"), str(profile)]
+    return [str(executable), str(game / "exefs"), str(game / "romfs"), str(args.game_root / "fsr-sdk"),
+            "--profile", str(profile) if args.profile is not None else "build/profile-rust",
+            "--native-code", str(native_code)]
+
+
+def build_host(args, executable, out, env, jobs):
+    if args.blood:
+        return run_host_build.build_blood(out, env, executable)
+    return run_host_build.build(out, env, jobs)
+
+
+def prepare_shaders(args, executable, profile, env, out):
+    if args.blood:
+        # The Blood host prepares its shaders itself, in its own window.
+        return dict(status="in-game", reused=None, host=dict(compiler="blood"))
+    return run_prewarm.ensure_ready(executable=executable, profile=profile, game_root=args.game_root,
+                                    env=env, evidence_dir=out, lock_dir=out)
+
+
 def run_play(args, host_executable, profile, native_code, native_identity):
     """Launch an unlimited interactive desktop session with zero-knob defaults.
 
@@ -159,8 +182,8 @@ def run_play(args, host_executable, profile, native_code, native_identity):
             stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
             build_out = ROOT / "build/diagnostics" / f"{stamp}-play-build"
             build_out.mkdir(parents=True)
-        print("Building target/release/host...", flush=True)
-        build_code = run_host_build.build(build_out, env, jobs)
+        print(f"Building {host_executable.name}...", flush=True)
+        build_code = build_host(args, host_executable, build_out, env, jobs)
         if build_code:
             print(f"Build failed (exit {build_code}); game not started; build log: {build_out}", flush=True)
             return build_code
@@ -171,27 +194,13 @@ def run_play(args, host_executable, profile, native_code, native_identity):
         return 1
 
     try:
-        prewarm_result = run_prewarm.ensure_ready(
-            executable=host_executable,
-            profile=profile,
-            game_root=args.game_root,
-            env=env,
-            evidence_dir=out,
-            lock_dir=out,
-        )
+        prewarm_result = prepare_shaders(args, host_executable, profile, env, out)
     except (OSError, RuntimeError, ValueError) as error:
         print(f"Prewarm failed; game not started: {error}", file=sys.stderr, flush=True)
         return 1
 
     compiler_id = prewarm_result["host"]["compiler"]
-    command = [
-        str(host_executable),
-        str(args.game_root / "oot-update/exefs"),
-        str(args.game_root / "oot-update/romfs"),
-        str(args.game_root / "fsr-sdk"),
-        "--profile", str(profile) if args.profile is not None else "build/profile-rust",
-        "--native-code", str(native_code),
-    ]
+    command = host_arguments(args, host_executable, profile, native_code)
     if args.visible_gamescope:
         if out is None:
             stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -279,6 +288,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load", "play"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--blood", action="store_true",
+                        help="run the Blood host (build/blood/zelda), by default in build/profile-blood")
     parser.add_argument("--log", action="store_true",
                         help="play mode: record continuous game.out/game.err + GPU memory audit to build/diagnostics/")
     parser.add_argument("--host-executable", type=Path,
@@ -353,7 +364,13 @@ def main():
         parser.error("play mode uses the desktop display (or --visible-gamescope), not --private-display")
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
-    host_executable = ROOT / "target/release/host"
+    host_executable = ROOT / ("build/blood/zelda" if args.blood else "target/release/host")
+    if args.blood:
+        if args.expected_compiler_id:
+            parser.error("--expected-compiler-id is for the Rust host")
+        if args.profile is None:
+            args.profile = ROOT / "build/profile-blood"
+            args.profile.mkdir(mode=0o700, exist_ok=True)
     if args.host_executable is not None:
         if args.build:
             parser.error("--host-executable requires a retained binary, not --build")
@@ -486,7 +503,7 @@ def main():
         jobs = max(1, int(manifest["cpu_budget"]["available_cpus"] * min(args.cpu_limit, 75) / 100))
         build_start = time.monotonic()
         gate.checkpoint("build-started", 0)
-        build_code = run_host_build.build(out, env, jobs)
+        build_code = build_host(args, host_executable, out, env, jobs)
         if build_code:
             gate.checkpoint("build-failed", 0, exit_code=build_code)
             verification(out)
@@ -508,14 +525,7 @@ def main():
         return 1
     gate.checkpoint("prewarm-check-started", 0)
     try:
-        prewarm_result = run_prewarm.ensure_ready(
-            executable=host_executable,
-            profile=profile,
-            game_root=args.game_root,
-            env=env,
-            evidence_dir=out,
-            lock_dir=out,
-        )
+        prewarm_result = prepare_shaders(args, host_executable, profile, env, out)
     except (OSError, RuntimeError, ValueError) as error:
         gate.checkpoint("prewarm-failed", 0, error=str(error))
         (out / "result.json").write_text(json.dumps(dict(
@@ -526,10 +536,7 @@ def main():
         return 1
     manifest["prewarm"] = dict(status=prewarm_result["status"], reused=prewarm_result["reused"])
     gate.checkpoint("prewarm-ready", 0, status=prewarm_result["status"], reused=prewarm_result["reused"])
-    command = [str(host_executable), str(args.game_root / "oot-update/exefs"),
-               str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr-sdk"),
-               "--profile", str(profile) if args.profile is not None else "build/profile-rust",
-               "--native-code", str(native_code)]
+    command = host_arguments(args, host_executable, profile, native_code)
     host_command = list(command)
     # Runner deadlines separate archive preparation from the displayed workload.
     # A host wall-clock budget would expire during a legitimate cold compile.

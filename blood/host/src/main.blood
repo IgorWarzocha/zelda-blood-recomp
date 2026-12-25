@@ -12,7 +12,6 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("usage: zelda GAME-LIBRARY EXEFS ROMFS PROFILE")
             return 2
         }
-        gpu.configure_driver()
         match try start(arguments) {
             .Ok(true) => 0
             .Ok(false) => { std.sys.Stdio.eprintln("zelda: the time for this run is up"); OUT_OF_TIME }
@@ -35,6 +34,12 @@ fn start(arguments: [str]) -> bool needs {
     try {
         std.sys.Fs.make_dir_all(profile)?
         std.sys.Fs.with_lock(std.path.join(profile, "native-profile.lock"), .ExclusiveNonBlocking) {
+            // Mesa keeps the finished pipelines there.
+            let compiled = std.path.join(shaders_of(profile), "driver")
+            std.sys.Fs.make_dir_all(compiled)?
+            provide { std.mem.Arena } {
+                if (try std.ffi.CStr.from_str(compiled)) is .Ok(folder) { gpu.configure_driver(folder) }
+            }
             let store = player.Store.open(std.path.join(profile, "totk.ini"))?
             let settings = Settings.new(arguments[0].clone(), arguments[1].clone(), arguments[2].clone(), profile.clone(), store)?
             play(settings, move store)?

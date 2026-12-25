@@ -1,0 +1,38 @@
+namespace host
+
+// When the game's pictures were shown, for `zelda bench`. Its tools know
+// these lines from their first words.
+
+const WRITE_EVERY_NS: u64 = 1_000_000_000
+
+struct Journal {
+    times: Vec<u64>
+    /// The pictures written about, and when the last one was shown.
+    shown: u64
+    last: u64
+    written: u64
+}
+
+fn Journal.start(uncapped: bool) -> Journal needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("present.clock_bridge: private_ns=$now monotonic_before_ns=$now monotonic_after_ns=$now")
+    std.sys.Stdio.eprintln("nvn.window interval=game uncapped=$uncapped")
+    Journal { times: [], shown: 0, last: 0, written: now }
+}
+
+fn Journal.note(mut j: Journal, times: [u64], now: u64) needs { std.sys.Stdio } {
+    if j.shown == 0 && j.times.is_empty() && !times.is_empty() { std.sys.Stdio.eprintln("zelda: the game's first picture") }
+    for t in times { j.times.push(t) }
+    if now - j.written < WRITE_EVERY_NS { return }
+    j.written = now
+    if !j.times.is_empty() {
+        j.shown += j.times.len()
+        j.last = j.times[j.times.len() - 1]
+    }
+    std.sys.Stdio.eprintln("present.counter: frames=${j.shown} last_present_ns=${j.last}")
+    if j.times.is_empty() { return }
+    let list: Vec<str> = []
+    for t in j.times { list.push("$t") }
+    std.sys.Stdio.eprintln("present.times: frames=${j.shown} ns=[${std.text.join(list, ",")}]")
+    j.times.clear()
+}

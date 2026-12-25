@@ -21,7 +21,8 @@ pub struct Adapter {
 
 /// Mesa defaults for this process. A value the user set wins.
 /// Call before anything else starts a thread or loads Vulkan.
-pub fn configure_driver() needs { vulkan_sys.VulkanRaw } {
+pub fn configure_driver(cache: std.ffi.CStr) needs { vulkan_sys.VulkanRaw } {
+    vulkan_sys.VulkanRaw.default_env(c"MESA_SHADER_CACHE_DIR", cache)
     // Keep the game's pipelines beyond Mesa's 1 GB cache.
     vulkan_sys.VulkanRaw.default_env(c"MESA_SHADER_CACHE_MAX_SIZE", c"10G")
     // Let Mesa submit to the kernel while we record.
