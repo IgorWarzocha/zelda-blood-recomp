@@ -2,24 +2,34 @@ namespace render
 
 // Copies and fills of the game's memory and textures.
 
-/// Check that texels can be copied as they are, and say which plane they are.
-priv fn plane(k: Known, b: nvn_api.Bound) -> u32 fails { Fault } {
+/// Check that texels can be copied, and say which plane and format they have.
+/// When `allow_packed` is true, `expand_rgb` and `Depth24ToFloat` are permitted
+/// for CPU upload conversion via `graphics.convert_packed`.
+priv fn aspect_of(k: Known, b: nvn_api.Bound, allow_packed: bool) -> (u32, guest_layout.FormatInfo) fails { Fault } {
     let info = guest_layout.format_info(k.desc.format) catch {
         _ => fail Fault { why: "texture format", value: k.desc.format.to_u64() }
     }
-    if info.conversion != .None || info.expand_rgb || (info.depth && info.stencil) || k.desc.samples > 1 {
+    let packed_ok = allow_packed && graphics.packed_output_bytes(info).is_some()
+    let needs_convert = info.conversion != .None || info.expand_rgb
+    if (needs_convert && !packed_ok) || (info.depth && info.stencil) || k.desc.samples > 1 {
         fail Fault { why: "copy of texels the card keeps differently", value: k.desc.format.to_u64() }
     }
     if b.view[0] & 4 != 0 && b.view[8].to_u32() | (b.view[9].to_u32() << 8) != k.desc.format {
         fail Fault { why: "copy through a view in another format", value: k.desc.format.to_u64() }
     }
-    if info.depth {
+    let aspect = if info.depth {
         vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT
     } else if info.stencil {
         vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT
     } else {
         vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
     }
+    (aspect, info)
+}
+
+/// Check that texels can be copied as they are, and say which plane they are.
+priv fn plane(k: Known, b: nvn_api.Bound) -> u32 fails { Fault } {
+    aspect_of(k, b, false)?.0
 }
 
 /// The rows of a box, packed where the game gives no distance.
@@ -174,17 +184,37 @@ fn Card.take_texels(
 }
 
 /// Put texels the game's processor holds, tightly packed, in a texture.
+/// Expands RGB (`0x19..=0x24`) and converts `Depth24ToFloat` (`0x33`) to match
+/// Rust `nvn/src/texture/packed.rs`.
 fn Card.put_texels(
     mut c: Card,
     b: nvn_api.Bound,
     r: nvn_api.Region,
     bytes: [u8]
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let k = c.known(b)?
+    let (aspect, info) = aspect_of(k, b, true)?
     let area = c.box(b, r, false)?
-    let p = area.packing(c.known(b)?, 0, 0)?
-    if p.bytes != bytes.len() {
+    let raw_p = area.packing(k, 0, 0)?
+    if raw_p.bytes != bytes.len() {
         fail Fault { why: "texels that do not fill their box", value: bytes.len() }
     }
-    let from = c.gpu.stage(bytes)?.span(p.bytes)
-    c.copy_box(b, area, p, from, true)?
+    if graphics.packed_output_bytes(info) is .Some(out_bytes) {
+        let converted = graphics.convert_packed(info, bytes) ?? fail Fault {
+            why: "packed texture conversion failed", value: k.desc.format.to_u64()
+        }
+        let across = area.width.to_u64() * out_bytes.to_u64()
+        let down = area.height.to_u64()
+        let p = Packing { row: across, slice: across * down, bytes: area.layers.to_u64() * across * down }
+        let from = c.gpu.stage(converted)?.span(p.bytes)
+        let parts = area.regions(aspect)
+        let last = parts.len() - 1
+        for i in 0..parts.len() {
+            let at = from.part(i * p.slice, if i == last { p.bytes - i * p.slice } else { p.slice })?
+            c.textures.copy_rows(mut c.gpu, mut c.recorder, k.id, parts[i], gpu.Rows { at, row: p.row, slice: p.slice }, true)?
+        }
+        return
+    }
+    let from = c.gpu.stage(bytes)?.span(raw_p.bytes)
+    c.copy_box(b, area, raw_p, from, true)?
 }

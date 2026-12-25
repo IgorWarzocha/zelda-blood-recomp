@@ -17,7 +17,8 @@ enum Mirror {
     Exact
     /// Decoded, so only memory can change it.
     Decoded
-    /// Not at all: samples and packed depth have no single place.
+    /// Not mirrored byte-for-byte: samples and packed depth have no single place.
+    /// `expand_rgb` and `Depth24ToFloat` CPU uploads convert via `convert_packed`.
     Apart
 }
 

@@ -126,9 +126,17 @@ priv fn World.camera_bytes(w: World, address: u64) -> Vec<u8> needs { std.Unsafe
             fail Fault { why: "a camera the card is still to write", value: address }
         }
     }
+    let src = w.base + (place & ~gpu.GUEST_PLACE)
     let bytes = Vec.filled(gpu.CAMERA_BYTES, 0u8)
-    guest.read(w.base + (place & ~gpu.GUEST_PLACE), mut bytes)
-    bytes
+    let again = Vec.filled(gpu.CAMERA_BYTES, 0u8)
+    for _ in 0..16 {
+        guest.read(src, mut bytes)
+        guest.read(src, mut again)
+        if bytes == again {
+            return bytes
+        }
+    }
+    fail Fault { why: "a camera the game was still changing", value: address }
 }
 
 /// A draw is about to make the picture. Have it read FSR's world in place of

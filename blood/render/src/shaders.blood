@@ -184,24 +184,18 @@ priv fn Shaders.accept(
     }
 }
 
-/// Where what a shader's code says is. Waits for it to be read.
+/// Where what a shader's code says is. Waits for the background builder so the
+/// shader arrives with its guessed and remembered variants already built.
 fn Shaders.prepare(
     mut s: Shaders,
     mut g: gpu.Gpu,
     at: u64
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { shader.Error, gpu.Error, Fault } {
-    if s.all[at].stand is .Waiting {
-        if std.sync.Shared.with_mutex(s.claims, { mut c => c.take(at) }) {
-            // Nobody has started, and only what this draw needs is quicker.
-            let read = Prepared.read(s.all[at].source)?
-            s.accept(mut g, Outcome { at, made: .Ok(read) })?
+    while s.all[at].stand is .Waiting {
+        let o = s.outcomes.recv() catch {
+            std.sync.ChannelClosed { .. } => fail Fault { why: "shader nobody will build", value: at }
         }
-        while s.all[at].stand is .Waiting {
-            let o = s.outcomes.recv() catch {
-                std.sync.ChannelClosed { .. } => fail Fault { why: "shader nobody will build", value: at }
-            }
-            s.accept(mut g, move o)?
-        }
+        s.accept(mut g, move o)?
     }
     match s.all[at].stand {
         .Read { facts } => facts

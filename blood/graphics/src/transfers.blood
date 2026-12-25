@@ -79,6 +79,65 @@ pub fn Textures.copy_rows(
     }
 }
 
+/// Output texel byte width for CPU packed-texture conversion, or None if the
+/// format is unsupported or requires no conversion. Matches Rust
+/// `nvn/src/texture/packed.rs`.
+pub fn packed_output_bytes(info: guest_layout.FormatInfo) -> Option<u32> {
+    if info.conversion == .None && info.expand_rgb {
+        let old = info.block.bytes
+        if old == 3 || old == 6 || old == 12 {
+            .Some(old + old / 3)
+        } else {
+            .None
+        }
+    } else if info.conversion == .Depth24ToFloat && !info.expand_rgb && info.block.bytes == 4 {
+        .Some(4)
+    } else {
+        .None
+    }
+}
+
+/// Convert tightly packed CPU texture upload bytes for `expand_rgb`
+/// (3/6/12-byte RGB -> 4/8/16-byte RGBA with zero alpha) or `Depth24ToFloat`
+/// (low 24-bit unorm -> f32). Returns None if format or byte count mismatches.
+pub fn convert_packed(info: guest_layout.FormatInfo, src: [u8]) -> Option<Vec<u8>> {
+    if info.conversion == .None && info.expand_rgb {
+        let old = info.block.bytes.to_u64()
+        if (old != 3 && old != 6 && old != 12) || src.len() % old != 0 {
+            return .None
+        }
+        let pad = old / 3
+        let count = src.len() / old
+        let out = Vec.filled(count * (old + pad), 0u8)
+        for i in 0..count {
+            let s = i * old
+            let d = i * (old + pad)
+            for b in 0..old {
+                out[d + b] = src[s + b]
+            }
+        }
+        return .Some(out)
+    }
+    if info.conversion == .Depth24ToFloat && !info.expand_rgb && info.block.bytes == 4 {
+        if src.len() % 4 != 0 {
+            return .None
+        }
+        let count = src.len() / 4
+        let out = Vec.filled(src.len(), 0u8)
+        for i in 0..count {
+            let s = i * 4
+            let raw = src[s].to_u32() | (src[s + 1].to_u32() << 8) | (src[s + 2].to_u32() << 16)
+            let bits = (raw.to_f32() / 16_777_215.0).to_bits()
+            out[s] = (bits & 0xff).to_u8()
+            out[s + 1] = ((bits >> 8) & 0xff).to_u8()
+            out[s + 2] = ((bits >> 16) & 0xff).to_u8()
+            out[s + 3] = ((bits >> 24) & 0xff).to_u8()
+        }
+        return .Some(out)
+    }
+    .None
+}
+
 /// Copy a region of one texture to another.
 pub fn Textures.copy_across(
     mut t: Textures,

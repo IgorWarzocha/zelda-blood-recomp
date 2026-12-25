@@ -123,16 +123,13 @@ priv fn tables(a: ampere_spirv.Analysis, limit: u32) -> Option<ampere_spirv.Spec
     let mixed = integers && drawn
     let found = ampere_spirv.CanonicalSampledLayout.for_domain(a, if mixed { .FloatAndUint2D } else { .Float })
     if found.is_none() && mixed {
-        mixed = false
         found = ampere_spirv.CanonicalSampledLayout.for_domain(a, .Float)
-    } else {
-        mixed = true
     }
     let .Some(layout) = found else {
         return .None
     }
     layout.apply(mut spec)
-    if mixed && limit >= 2 && !spec.images.is_empty() {
+    if limit >= 2 && !spec.images.is_empty() {
         if two_handles(a) is .Some(handles) {
             split(mut spec, a, handles)
         }
