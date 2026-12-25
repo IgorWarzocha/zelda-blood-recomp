@@ -60,49 +60,100 @@ struct Layout {
     streams: u32
 }
 
+@derive(Copy)
+priv struct CachedLayout {
+    valid: bool
+    attributes: [u32; 16]
+    streams: [(u32, u32); 16]
+    layout: Layout
+}
+
+priv fn layout_same(
+    a_attrs: [u32; 16],
+    a_streams: [(u32, u32); 16],
+    b_attrs: [u32; 16],
+    b_streams: [(u32, u32); 16]
+) -> bool {
+    for i in 0..16u64 {
+        if a_attrs[i] != b_attrs[i] {
+            return false
+        }
+    }
+    for i in 0..16u64 {
+        if a_streams[i].0 != b_streams[i].0 || a_streams[i].1 != b_streams[i].1 {
+            return false
+        }
+    }
+    true
+}
+
 struct Layouts {
     known: Map<LayoutKey, Layout>
+    mru: [CachedLayout; 4]
 }
 
 fn Layouts.new() -> Layouts {
-    Layouts { known: Map.new() }
+    let empty = CachedLayout { valid: false, attributes: [0; 16], streams: [(0, 0); 16], layout: Layout { id: 0, streams: 0 } }
+    Layouts { known: Map.new(), mru: [empty; 4] }
 }
 
 fn Layouts.find(mut l: Layouts, mut r: gpu.Recorder, q: Registers) -> Layout fails { Fault } {
+    for i in 0..4u64 {
+        let e = l.mru[i]
+        if e.valid && layout_same(e.attributes, e.streams, q.attributes, q.streams) {
+            if i != 0 {
+                let j = i
+                while j > 0 {
+                    l.mru[j] = l.mru[j - 1]
+                    j -= 1
+                }
+                l.mru[0] = e
+            }
+            return e.layout
+        }
+    }
     let key = LayoutKey { attributes: q.attributes, streams: q.streams }
-    if l.known.lookup(key) is .Some(found) {
-        return found
+    let made = if l.known.lookup(key) is .Some(found) {
+        found
+    } else {
+        let bindings: Vec<vulkan_sys.VkVertexInputBindingDescription2EXT> = []
+        let attributes: Vec<vulkan_sys.VkVertexInputAttributeDescription2EXT> = []
+        let used: u32 = 0
+        for location in 0..16 {
+            let packed = q.attributes[location]
+            if packed & 255 == 0 {
+                continue
+            }
+            let binding = packed >> 27
+            if binding >= 16 {
+                fail Fault { why: "vertex stream", value: binding.to_u64() }
+            }
+            let (stride, divisor) = q.streams[binding.to_u64()]
+            if used & (1u32 << binding) == 0 {
+                used |= 1u32 << binding
+                let b = vulkan_sys.VkVertexInputBindingDescription2EXT.empty()
+                b.binding = binding
+                b.stride = stride
+                b.input_rate = if divisor == 0 { vulkan_sys.VK_VERTEX_INPUT_RATE_VERTEX } else { vulkan_sys.VK_VERTEX_INPUT_RATE_INSTANCE }
+                b.divisor = std.num.max(divisor, 1)
+                bindings.push(b)
+            }
+            let a = vulkan_sys.VkVertexInputAttributeDescription2EXT.empty()
+            a.location = location.to_u32()
+            a.binding = binding
+            a.format = vertex_format(packed & 255)?
+            a.offset = (packed >> 8) & 0x7ffff
+            attributes.push(a)
+        }
+        let created = Layout { id: r.layout(gpu.VertexLayout { bindings, attributes }), streams: used }
+        l.known.insert(key, created)
+        created
     }
-    let bindings: Vec<vulkan_sys.VkVertexInputBindingDescription2EXT> = []
-    let attributes: Vec<vulkan_sys.VkVertexInputAttributeDescription2EXT> = []
-    let used: u32 = 0
-    for location in 0..16 {
-        let packed = q.attributes[location]
-        if packed & 255 == 0 {
-            continue
-        }
-        let binding = packed >> 27
-        if binding >= 16 {
-            fail Fault { why: "vertex stream", value: binding.to_u64() }
-        }
-        let (stride, divisor) = q.streams[binding.to_u64()]
-        if used & (1u32 << binding) == 0 {
-            used |= 1u32 << binding
-            let b = vulkan_sys.VkVertexInputBindingDescription2EXT.empty()
-            b.binding = binding
-            b.stride = stride
-            b.input_rate = if divisor == 0 { vulkan_sys.VK_VERTEX_INPUT_RATE_VERTEX } else { vulkan_sys.VK_VERTEX_INPUT_RATE_INSTANCE }
-            b.divisor = std.num.max(divisor, 1)
-            bindings.push(b)
-        }
-        let a = vulkan_sys.VkVertexInputAttributeDescription2EXT.empty()
-        a.location = location.to_u32()
-        a.binding = binding
-        a.format = vertex_format(packed & 255)?
-        a.offset = (packed >> 8) & 0x7ffff
-        attributes.push(a)
+    let j: u64 = 3
+    while j > 0 {
+        l.mru[j] = l.mru[j - 1]
+        j -= 1
     }
-    let made = Layout { id: r.layout(gpu.VertexLayout { bindings, attributes }), streams: used }
-    l.known.insert(key, made)
+    l.mru[0] = CachedLayout { valid: true, attributes: q.attributes, streams: q.streams, layout: made }
     made
 }

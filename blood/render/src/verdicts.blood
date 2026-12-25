@@ -34,8 +34,8 @@ struct Verdicts {
     /// Byte envelope covering all valid entries in `made`.
     priv lo: u64
     priv hi: u64
-    /// 256-bit 4 KiB page bloom over `(word_addr >> 12) & 255` for fast rejection.
-    priv bloom: [u64; 4]
+    /// 2048-bit 16-byte-line bloom over `(word_addr >> 4) & 2047` for fast rejection.
+    priv bloom: [u64; 32]
     /// Reusable scratch for `judge` and `foresee`.
     priv pairs: Vec<gpu.Pair>
     priv wanted: Vec<Condition>
@@ -45,7 +45,7 @@ struct Verdicts {
 
 fn Verdicts.new() -> Verdicts {
     Verdicts {
-        made: [], last: 0, within: 0, lo: std.u64.MAX, hi: 0, bloom: [0; 4]
+        made: [], last: 0, within: 0, lo: std.u64.MAX, hi: 0, bloom: [0; 32]
         pairs: Vec.with_capacity(TOGETHER), wanted: Vec.with_capacity(TOGETHER)
         known: Set.new(), reported: Set.new()
     }
@@ -57,18 +57,18 @@ fn Verdicts.clear(mut v: Verdicts) {
     v.last = 0
     v.lo = std.u64.MAX
     v.hi = 0
-    v.bloom = [0; 4]
+    v.bloom = [0; 32]
 }
 
 @inline
-priv fn Verdicts.mark_page(mut v: Verdicts, page: u64) {
-    let idx = page & 255
+priv fn Verdicts.mark_line(mut v: Verdicts, line: u64) {
+    let idx = line & 2047
     v.bloom[idx >> 6] |= 1u64 << (idx & 63)
 }
 
 @inline
-priv fn Verdicts.has_page(v: Verdicts, page: u64) -> bool {
-    let idx = page & 255
+priv fn Verdicts.has_line(v: Verdicts, line: u64) -> bool {
+    let idx = line & 2047
     (v.bloom[idx >> 6] & (1u64 << (idx & 63))) != 0
 }
 
@@ -80,12 +80,12 @@ fn Verdicts.wrote(mut v: Verdicts, place: u64, bytes: u64) {
     if place < v.lo && bytes <= v.lo - place {
         return
     }
-    if bytes <= 65536 && place <= std.u64.MAX - bytes {
-        let p0 = place >> 12
-        let p1 = (place + bytes - 1) >> 12
+    if bytes <= 1024 && place <= std.u64.MAX - bytes {
+        let l0 = place >> 4
+        let l1 = (place + bytes - 1) >> 4
         let hit = false
-        for p in p0..p1 + 1 {
-            if v.has_page(p) {
+        for l in l0..l1 + 1 {
+            if v.has_line(l) {
                 hit = true
                 break
             }
@@ -155,10 +155,10 @@ priv fn Card.judge(
                 let second_end = second + 8
                 if first_end > c.verdicts.hi { c.verdicts.hi = first_end }
                 if second_end > c.verdicts.hi { c.verdicts.hi = second_end }
-                c.verdicts.mark_page(first >> 12)
-                c.verdicts.mark_page((first + 7) >> 12)
-                c.verdicts.mark_page(second >> 12)
-                c.verdicts.mark_page((second + 7) >> 12)
+                c.verdicts.mark_line(first >> 4)
+                c.verdicts.mark_line((first + 7) >> 4)
+                c.verdicts.mark_line(second >> 4)
+                c.verdicts.mark_line((second + 7) >> 4)
                 c.verdicts.made.push(Verdict {
                     of: wanted[i], first, second, holds: holds[i], valid: true
                 })
@@ -241,7 +241,7 @@ fn Lane.foresee(
             .RenderMode => {
                 if head.a > 1 {
                     let c = Condition { address: r.get<u64>(1), not_equal: head.a == 3 }
-                    if !reported.contains(c.address) && !reported.contains(c.address + SECOND) {
+                    if reported.is_empty() || (!reported.contains(c.address) && !reported.contains(c.address + SECOND)) {
                         w.card.want(c, mut wanted, mut known)
                     }
                 }

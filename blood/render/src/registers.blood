@@ -54,7 +54,8 @@ fn Bindings.new() -> Bindings {
 // These work on the bindings where they are. Indexing through the list of
 // stages instead copies all of a stage's bindings to look at one.
 priv fn Bindings.set_uniforms(mut b: Bindings, slot: u64, to: shader_banks.Range) {
-    if b.uniforms[slot] != to {
+    let cur = b.uniforms[slot]
+    if cur.address != to.address || cur.size != to.size {
         b.uniforms[slot] = to
         b.stale |= DRIVER_STALE
         if slot < 16 {
@@ -64,7 +65,8 @@ priv fn Bindings.set_uniforms(mut b: Bindings, slot: u64, to: shader_banks.Range
 }
 
 priv fn Bindings.set_storage(mut b: Bindings, slot: u64, to: shader_banks.Range) {
-    if b.storage[slot] != to {
+    let cur = b.storage[slot]
+    if cur.address != to.address || cur.size != to.size {
         b.storage[slot] = to
         b.stale |= DRIVER_STALE
         if slot < 16 {
