@@ -36,73 +36,70 @@ pub enum StateCall {
 }
 
 /// The state call the game knows as `name`.
-pub fn StateCall.named(name: str) -> Option<StateCall> {
-    match name {
-        "nvnBlendStateSetDefaults" => .Some(.Reset { bytes: 8, value: BLEND })
-        "nvnColorStateSetDefaults" => .Some(.Reset { bytes: 4, value: COLOR })
-        "nvnChannelMaskStateSetDefaults" => .Some(.Reset { bytes: 4, value: 0xffff_ffff })
-        "nvnPolygonStateSetDefaults" => .Some(.Reset { bytes: 4, value: POLYGON })
-        "nvnDepthStencilStateSetDefaults" => .Some(.Reset { bytes: 8, value: DEPTH })
-        "nvnVertexAttribStateSetDefaults" => .Some(.Reset { bytes: 4, value: 0 })
-        "nvnVertexStreamStateSetDefaults" => .Some(.Reset { bytes: 8, value: 0 })
-        "nvnBlendStateSetBlendTarget" => .Some(.Set { bytes: 8, shift: 0, width: 3, truth: false })
-        "nvnBlendStateGetBlendTarget" => .Some(.Get { bytes: 8, shift: 0, width: 3 })
-        "nvnColorStateSetBlendEnable" => .Some(.SetBlendEnable)
-        "nvnColorStateGetBlendEnable" => .Some(.GetBlendEnable)
-        "nvnColorStateSetLogicOp" => .Some(.Set { bytes: 4, shift: 8, width: 4, truth: false })
-        "nvnColorStateGetLogicOp" => .Some(.Get { bytes: 4, shift: 8, width: 4 })
-        "nvnColorStateSetAlphaTest" => .Some(.Set { bytes: 4, shift: 12, width: 4, truth: false })
-        "nvnColorStateGetAlphaTest" => .Some(.Get { bytes: 4, shift: 12, width: 4 })
-        "nvnPolygonStateSetCullFace" => .Some(.Set { bytes: 4, shift: 0, width: 2, truth: false })
-        "nvnPolygonStateGetCullFace" => .Some(.Get { bytes: 4, shift: 0, width: 2 })
-        "nvnPolygonStateSetFrontFace" => .Some(.Set { bytes: 4, shift: 2, width: 1, truth: false })
-        "nvnPolygonStateGetFrontFace" => .Some(.Get { bytes: 4, shift: 2, width: 1 })
-        "nvnPolygonStateSetPolygonMode" => .Some(.Set { bytes: 4, shift: 3, width: 2, truth: false })
-        "nvnPolygonStateGetPolygonMode" => .Some(.Get { bytes: 4, shift: 3, width: 2 })
-        "nvnPolygonStateSetPolygonOffsetEnables" => .Some(.Set { bytes: 4, shift: 5, width: 3, truth: false })
-        "nvnPolygonStateGetPolygonOffsetEnables" => .Some(.Get { bytes: 4, shift: 5, width: 3 })
-        "nvnDepthStencilStateSetDepthTestEnable" => .Some(.Set { bytes: 8, shift: 0, width: 1, truth: true })
-        "nvnDepthStencilStateGetDepthTestEnable" => .Some(.Get { bytes: 8, shift: 0, width: 1 })
-        "nvnDepthStencilStateSetDepthWriteEnable" => .Some(.Set { bytes: 8, shift: 1, width: 1, truth: true })
-        "nvnDepthStencilStateGetDepthWriteEnable" => .Some(.Get { bytes: 8, shift: 1, width: 1 })
-        "nvnDepthStencilStateSetDepthFunc" => .Some(.Set { bytes: 8, shift: 2, width: 4, truth: false })
-        "nvnDepthStencilStateGetDepthFunc" => .Some(.Get { bytes: 8, shift: 2, width: 4 })
-        "nvnDepthStencilStateSetStencilTestEnable" => .Some(.Set { bytes: 8, shift: 6, width: 1, truth: true })
-        "nvnDepthStencilStateGetStencilTestEnable" => .Some(.Get { bytes: 8, shift: 6, width: 1 })
-        "nvnVertexAttribStateSetStreamIndex" => .Some(.Set { bytes: 4, shift: 27, width: 5, truth: false })
-        "nvnVertexAttribStateGetStreamIndex" => .Some(.Get { bytes: 4, shift: 27, width: 5 })
-        "nvnVertexStreamStateSetStride" => .Some(.Set { bytes: 8, shift: 0, width: 32, truth: false })
-        "nvnVertexStreamStateGetStride" => .Some(.Get { bytes: 8, shift: 0, width: 32 })
-        "nvnVertexStreamStateSetDivisor" => .Some(.Set { bytes: 8, shift: 32, width: 32, truth: false })
-        "nvnVertexStreamStateGetDivisor" => .Some(.Get { bytes: 8, shift: 32, width: 32 })
-        "nvnBlendStateSetBlendFunc" => .Some(.SetBlendFunc)
-        "nvnBlendStateGetBlendFunc" => .Some(.GetBlendFunc)
-        "nvnBlendStateSetBlendEquation" => .Some(.SetBlendEquation)
-        "nvnBlendStateGetBlendEquation" => .Some(.GetBlendEquation)
-        "nvnChannelMaskStateSetChannelMask" => .Some(.SetChannelMask)
-        "nvnChannelMaskStateGetChannelMask" => .Some(.GetChannelMask)
-        "nvnVertexAttribStateSetFormat" => .Some(.SetAttribFormat)
-        "nvnVertexAttribStateGetFormat" => .Some(.GetAttribFormat)
-        "nvnDepthStencilStateSetStencilFunc" => .Some(.SetStencilFunc)
-        "nvnDepthStencilStateGetStencilFunc" => .Some(.GetStencilFunc)
-        "nvnDepthStencilStateSetStencilOp" => .Some(.SetStencilOp)
-        "nvnDepthStencilStateGetStencilOp" => .Some(.GetStencilOp)
-        "nvnMultisampleStateSetDefaults" => .Some(.ResetSamples)
-        "nvnMultisampleStateSetMultisampleEnable" => .Some(.SetSampleByte { at: 0, truth: true })
-        "nvnMultisampleStateGetMultisampleEnable" => .Some(.GetSampleByte { at: 0 })
-        "nvnMultisampleStateSetSamples" => .Some(.SetSampleByte { at: 1, truth: false })
-        "nvnMultisampleStateGetSamples" => .Some(.GetSampleByte { at: 1 })
-        "nvnMultisampleStateSetAlphaToCoverageEnable" => .Some(.SetSampleByte { at: 2, truth: true })
-        "nvnMultisampleStateGetAlphaToCoverageEnable" => .Some(.GetSampleByte { at: 2 })
-        "nvnMultisampleStateSetAlphaToCoverageDither" => .Some(.SetSampleByte { at: 3, truth: true })
-        "nvnMultisampleStateGetAlphaToCoverageDither" => .Some(.GetSampleByte { at: 3 })
-        "nvnMultisampleStateSetRasterSamples" => .Some(.SetSampleByte { at: 4, truth: false })
-        "nvnMultisampleStateGetRasterSamples" => .Some(.GetSampleByte { at: 4 })
-        "nvnMultisampleStateSetSampleLocationsEnable" => .Some(.SetSampleByte { at: 8, truth: true })
-        "nvnMultisampleStateGetSampleLocationsEnable" => .Some(.GetSampleByte { at: 8 })
-        _ => .None
-    }
-}
+const STATE_CALLS: [(str, StateCall); 62] = [
+    ("nvnBlendStateSetDefaults", .Reset { bytes: 8, value: BLEND }),
+    ("nvnColorStateSetDefaults", .Reset { bytes: 4, value: COLOR }),
+    ("nvnChannelMaskStateSetDefaults", .Reset { bytes: 4, value: 0xffff_ffff }),
+    ("nvnPolygonStateSetDefaults", .Reset { bytes: 4, value: POLYGON }),
+    ("nvnDepthStencilStateSetDefaults", .Reset { bytes: 8, value: DEPTH }),
+    ("nvnVertexAttribStateSetDefaults", .Reset { bytes: 4, value: 0 }),
+    ("nvnVertexStreamStateSetDefaults", .Reset { bytes: 8, value: 0 }),
+    ("nvnBlendStateSetBlendTarget", .Set { bytes: 8, shift: 0, width: 3, truth: false }),
+    ("nvnBlendStateGetBlendTarget", .Get { bytes: 8, shift: 0, width: 3 }),
+    ("nvnColorStateSetBlendEnable", .SetBlendEnable),
+    ("nvnColorStateGetBlendEnable", .GetBlendEnable),
+    ("nvnColorStateSetLogicOp", .Set { bytes: 4, shift: 8, width: 4, truth: false }),
+    ("nvnColorStateGetLogicOp", .Get { bytes: 4, shift: 8, width: 4 }),
+    ("nvnColorStateSetAlphaTest", .Set { bytes: 4, shift: 12, width: 4, truth: false }),
+    ("nvnColorStateGetAlphaTest", .Get { bytes: 4, shift: 12, width: 4 }),
+    ("nvnPolygonStateSetCullFace", .Set { bytes: 4, shift: 0, width: 2, truth: false }),
+    ("nvnPolygonStateGetCullFace", .Get { bytes: 4, shift: 0, width: 2 }),
+    ("nvnPolygonStateSetFrontFace", .Set { bytes: 4, shift: 2, width: 1, truth: false }),
+    ("nvnPolygonStateGetFrontFace", .Get { bytes: 4, shift: 2, width: 1 }),
+    ("nvnPolygonStateSetPolygonMode", .Set { bytes: 4, shift: 3, width: 2, truth: false }),
+    ("nvnPolygonStateGetPolygonMode", .Get { bytes: 4, shift: 3, width: 2 }),
+    ("nvnPolygonStateSetPolygonOffsetEnables", .Set { bytes: 4, shift: 5, width: 3, truth: false }),
+    ("nvnPolygonStateGetPolygonOffsetEnables", .Get { bytes: 4, shift: 5, width: 3 }),
+    ("nvnDepthStencilStateSetDepthTestEnable", .Set { bytes: 8, shift: 0, width: 1, truth: true }),
+    ("nvnDepthStencilStateGetDepthTestEnable", .Get { bytes: 8, shift: 0, width: 1 }),
+    ("nvnDepthStencilStateSetDepthWriteEnable", .Set { bytes: 8, shift: 1, width: 1, truth: true }),
+    ("nvnDepthStencilStateGetDepthWriteEnable", .Get { bytes: 8, shift: 1, width: 1 }),
+    ("nvnDepthStencilStateSetDepthFunc", .Set { bytes: 8, shift: 2, width: 4, truth: false }),
+    ("nvnDepthStencilStateGetDepthFunc", .Get { bytes: 8, shift: 2, width: 4 }),
+    ("nvnDepthStencilStateSetStencilTestEnable", .Set { bytes: 8, shift: 6, width: 1, truth: true }),
+    ("nvnDepthStencilStateGetStencilTestEnable", .Get { bytes: 8, shift: 6, width: 1 }),
+    ("nvnVertexAttribStateSetStreamIndex", .Set { bytes: 4, shift: 27, width: 5, truth: false }),
+    ("nvnVertexAttribStateGetStreamIndex", .Get { bytes: 4, shift: 27, width: 5 }),
+    ("nvnVertexStreamStateSetStride", .Set { bytes: 8, shift: 0, width: 32, truth: false }),
+    ("nvnVertexStreamStateGetStride", .Get { bytes: 8, shift: 0, width: 32 }),
+    ("nvnVertexStreamStateSetDivisor", .Set { bytes: 8, shift: 32, width: 32, truth: false }),
+    ("nvnVertexStreamStateGetDivisor", .Get { bytes: 8, shift: 32, width: 32 }),
+    ("nvnBlendStateSetBlendFunc", .SetBlendFunc),
+    ("nvnBlendStateGetBlendFunc", .GetBlendFunc),
+    ("nvnBlendStateSetBlendEquation", .SetBlendEquation),
+    ("nvnBlendStateGetBlendEquation", .GetBlendEquation),
+    ("nvnChannelMaskStateSetChannelMask", .SetChannelMask),
+    ("nvnChannelMaskStateGetChannelMask", .GetChannelMask),
+    ("nvnVertexAttribStateSetFormat", .SetAttribFormat),
+    ("nvnVertexAttribStateGetFormat", .GetAttribFormat),
+    ("nvnDepthStencilStateSetStencilFunc", .SetStencilFunc),
+    ("nvnDepthStencilStateGetStencilFunc", .GetStencilFunc),
+    ("nvnDepthStencilStateSetStencilOp", .SetStencilOp),
+    ("nvnDepthStencilStateGetStencilOp", .GetStencilOp),
+    ("nvnMultisampleStateSetDefaults", .ResetSamples),
+    ("nvnMultisampleStateSetMultisampleEnable", .SetSampleByte { at: 0, truth: true }),
+    ("nvnMultisampleStateGetMultisampleEnable", .GetSampleByte { at: 0 }),
+    ("nvnMultisampleStateSetSamples", .SetSampleByte { at: 1, truth: false }),
+    ("nvnMultisampleStateGetSamples", .GetSampleByte { at: 1 }),
+    ("nvnMultisampleStateSetAlphaToCoverageEnable", .SetSampleByte { at: 2, truth: true }),
+    ("nvnMultisampleStateGetAlphaToCoverageEnable", .GetSampleByte { at: 2 }),
+    ("nvnMultisampleStateSetAlphaToCoverageDither", .SetSampleByte { at: 3, truth: true }),
+    ("nvnMultisampleStateGetAlphaToCoverageDither", .GetSampleByte { at: 3 }),
+    ("nvnMultisampleStateSetRasterSamples", .SetSampleByte { at: 4, truth: false }),
+    ("nvnMultisampleStateGetRasterSamples", .GetSampleByte { at: 4 }),
+    ("nvnMultisampleStateSetSampleLocationsEnable", .SetSampleByte { at: 8, truth: true }),
+    ("nvnMultisampleStateGetSampleLocationsEnable", .GetSampleByte { at: 8 })
+]
 
 @inline
 fn get(address: u64, bytes: u8) -> u64 needs { std.Unsafe } {

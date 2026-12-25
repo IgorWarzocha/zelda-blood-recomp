@@ -11,6 +11,7 @@ pub const INIT_SENSOR: u32 = 0x0000_8000
 
 // SDL3 window flags matching `<SDL3/SDL_video.h>`.
 pub const WINDOW_FULLSCREEN: u64 = 0x0000_0001
+pub const WINDOW_INPUT_FOCUS: u64 = 0x0000_0200
 pub const WINDOW_HIDDEN: u64 = 0x0000_0008
 pub const WINDOW_BORDERLESS: u64 = 0x0000_0010
 pub const WINDOW_RESIZABLE: u64 = 0x0000_0020
@@ -167,6 +168,11 @@ pub extern service Sdl3Raw {
     fn raise_window(window: u64) -> i32 = "zsdl_raise_window";
 
     fn poll_event(mut out_event: ZsdlEvent) -> i32 = "zsdl_poll_event";
+    fn wait_event(mut out_event: ZsdlEvent, ms: i32) -> i32 = "zsdl_wait_event";
+    fn set_hint(name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "zsdl_set_hint";
+    fn set_fullscreen(window: u64, on: i32) -> i32 = "zsdl_set_fullscreen";
+    fn window_flags(window: u64) -> u64 = "zsdl_window_flags";
+    fn set_window_pixels(window: u64, width: i32, height: i32) -> i32 = "zsdl_set_window_pixels";
 
     fn open_gamepad(instance_id: u32) -> u64 = "zsdl_open_gamepad";
     fn close_gamepad(gamepad: u64) = "zsdl_close_gamepad";
@@ -200,6 +206,14 @@ pub service Sdl3 {
     fn raise_window(window: WindowHandle) fails { Error };
 
     fn poll_event() -> Option<ZsdlEvent>;
+    /// The next event, waiting at most `ms` milliseconds for one.
+    fn wait_event(ms: i32) -> Option<ZsdlEvent> { Sdl3.poll_event() }
+    /// Set before the part of SDL it is about starts.
+    fn set_hint(name: std.ffi.CStr, value: std.ffi.CStr) {}
+    fn set_fullscreen(window: WindowHandle, on: bool) fails { Error } {}
+    fn window_flags(window: WindowHandle) -> u64 { 0 }
+    /// Make the window this many pixels large, whatever the display's scale.
+    fn set_window_pixels(window: WindowHandle, width: i32, height: i32) fails { Error } {}
 
     fn open_gamepad(instance_id: u32) -> GamepadHandle fails { Error };
     fn close_gamepad(move gamepad: GamepadHandle);
@@ -341,6 +355,31 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
             .Some(ev)
         } else {
             .None
+        }
+    }
+
+    fn wait_event(ms: i32) -> Option<ZsdlEvent> {
+        let ev = ZsdlEvent {}
+        if Sdl3Raw.wait_event(mut ev, ms) != 0 { .Some(ev) } else { .None }
+    }
+
+    fn set_hint(name: std.ffi.CStr, value: std.ffi.CStr) {
+        let _ = Sdl3Raw.set_hint(name, value)
+    }
+
+    fn set_fullscreen(window: WindowHandle, on: bool) fails { Error } {
+        if Sdl3Raw.set_fullscreen(window.raw, if on { 1 } else { 0 }) != 0 {
+            fail raw_fail("set_fullscreen")
+        }
+    }
+
+    fn window_flags(window: WindowHandle) -> u64 {
+        Sdl3Raw.window_flags(window.raw)
+    }
+
+    fn set_window_pixels(window: WindowHandle, width: i32, height: i32) fails { Error } {
+        if Sdl3Raw.set_window_pixels(window.raw, width, height) != 0 {
+            fail raw_fail("set_window_pixels")
         }
     }
 

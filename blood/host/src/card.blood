@@ -1,0 +1,66 @@
+namespace host
+
+// The graphics card and the thread that serves the game with it.
+
+/// The dumped game whose texture manager is known.
+const KNOWN_MAIN: str = "ca344998b12a1b9c98444162dde46f9f6a53326e6107434bc42dfae2bc4a5eb4"
+
+struct Card {
+    gpu: gpu.Gpu
+    presenter: gpu.Presenter
+    instance: u64
+}
+
+fn broken(e: gpu.Error) -> Halt {
+    .Fault { detail: "graphics card: $e" }
+}
+
+fn Card.open(s: Screen) -> Card needs {
+    sdl_sys.Sdl3, std.sys.Env, std.sys.Stdio, vma_sys.Vma, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+} fails { Halt } {
+    let wanted = sdl_sys.Sdl3.vulkan_instance_extensions() catch { e => fail said(e) }
+    let instance = gpu.open_instance(wanted) catch { e => fail broken(e) }
+    let surface = s.surface(instance)?
+    match try {
+        let adapter = gpu.select_adapter(instance, surface)?
+        let g = gpu.Gpu.open(instance, adapter)?
+        let presenter = gpu.Presenter.new(g, instance, surface)?
+        Card { gpu: g, presenter, instance }
+    } {
+        .Ok(card) => card
+        .Err(e) => fail broken(e)
+    }
+}
+
+/// Which game this is, as far as graphics care.
+fn front_options(native: lifted.Library) -> nvn_api.Options needs { std.sys.Env } {
+    let known = false
+    for s in native.sources {
+        if s.name == "main" && s.sha256 == KNOWN_MAIN { known = true }
+    }
+    nvn_api.Options { knows_manager: known, uncapped: std.sys.Env.var("ZELDA_UNCAPPED") == .Some("1") }
+}
+
+/// Serve the game's graphics until it ends. `desk` holds the card.
+fn Host.draw(h: Host, desk: std.sync.Mutex<Vec<Card>>) needs {
+    lifted.LiftedRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.Unsafe,
+    vma_sys.Vma, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+} {
+    let taken = desk.with { mut d => try d.pop() }
+    let .Ok(card) = move taken else { return }
+    let Card { gpu, presenter, .. } = move card
+    let setup = render.Setup {
+        memory: h.memory.descriptor
+        base: h.memory.base
+        bytes: h.memory.bytes
+        clock_hz: lifted.TICK_HZ
+        prepared: std.path.join(h.settings.profile, "shaders")
+    }
+    render.run(move gpu, .Some(presenter), setup, h.front, h.work, h.window) catch {
+        gpu.Error.DeviceLost => h.give_up("graphics: the card was lost")
+        gpu.Error.DeviceReset { flags } => h.give_up("graphics: the card was reset (${hex(flags)})")
+        gpu.Error.DeviceFault { flags } => h.give_up("graphics: the card had a fault (${hex(flags.to_u64())})")
+        gpu.Error.Memory => h.give_up("graphics: out of memory")
+        _ => h.give_up("graphics: the card refused a call")
+    }
+}

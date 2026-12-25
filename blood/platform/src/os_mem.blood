@@ -34,6 +34,7 @@ pub const MADV_FREE: i32 = 8
 
 // Linux memfd_create flags.
 pub const MFD_CLOEXEC: u32 = 1
+pub const MFD_ALLOW_SEALING: u32 = 2
 
 /// Page protection bitmask.
 @derive(Copy, Eq, Show)
@@ -143,6 +144,7 @@ pub shareable extern service OsMemRaw {
     fn mem_read(addr: u64, mut dst: [u8]) -> i32 = "zplat_mem_read"
     fn mem_write(addr: u64, src: [u8]) -> i32 = "zplat_mem_write"
     fn read_file(fd: i32, offset: u64, addr: u64, len: u64) -> i64 = "zplat_read_file"
+    fn seal_size(fd: i32) -> i32 = "zplat_seal_size"
 }
 
 /// Virtual memory operations, switchable between `OsMem.Live` and `OsMem.Sim`.
@@ -162,6 +164,8 @@ pub shareable service OsMem {
     fn memfd_resize(fd: MemFd, len: u64) -> () fails { Error }
     fn memfd_close(move fd: MemFd) -> () fails { Error }
     fn memfd_close_quiet(move fd: MemFd)
+    /// Fix the size of a file made with `MFD_ALLOW_SEALING`.
+    fn memfd_seal_size(fd: MemFd) -> () fails { Error } {}
     /// Read from an open file straight to `address`, which must stay writable
     /// meanwhile. Gives how much there was, at most `len`.
     fn read_file(fd: i32, offset: u64, address: u64, len: u64) -> u64 fails { Error } {
@@ -348,6 +352,11 @@ pub layer OsMem.Live: OsMem needs { OsMemRaw } {
     fn memfd_close_quiet(move fd: MemFd) {
         let MemFd { raw_fd, .. } = move fd
         let _ = OsMemRaw.close_fd(raw_fd)
+    }
+
+    fn memfd_seal_size(fd: MemFd) -> () fails { Error } {
+        let rc = OsMemRaw.seal_size(fd.raw_fd)
+        if rc < 0 { fail Error.Os { code: -rc } }
     }
 
     fn read_file(fd: i32, offset: u64, address: u64, len: u64) -> u64 fails { Error } {

@@ -3,19 +3,25 @@ namespace host
 pub fn main() -> u8 {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Unsafe,
-        platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw
+        platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw,
+        sdl_sys.Sdl3Raw, sdl_sys.Sdl3.Live,
+        vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, vma_sys.Vma
     } {
         let arguments = std.os.args()
         if arguments.len() != 4 {
             std.sys.Stdio.eprintln("usage: zelda GAME-LIBRARY EXEFS ROMFS PROFILE")
             return 2
         }
-        match try play(Settings.new(
+        gpu.configure_driver()
+        let settings = Settings.new(
             arguments[0].clone(),
             arguments[1].clone(),
             arguments[2].clone(),
             arguments[3].clone()
-        )) {
+        ) catch {
+            e => { std.sys.Stdio.eprintln("zelda: settings: $e"); return 1 }
+        }
+        match try play(settings) {
             .Err(.Fault { detail }) => { std.sys.Stdio.eprintln("zelda: $detail"); 1 }
             _ => 0
         }

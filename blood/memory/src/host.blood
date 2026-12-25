@@ -487,6 +487,25 @@ pub fn HostMap.is_readable(hm: HostMap, addr: u64, len: u64) -> bool {
     hm.pages_are(addr, len, false)
 }
 
+/// The file behind a reservation, whose first byte is the one at `base`.
+@derive(Copy)
+pub struct BackingFile {
+    pub descriptor: i32
+    pub base: u64
+    pub bytes: u64
+}
+
+pub fn HostMap.file_at(hm: HostMap, addr: u64) -> Option<BackingFile> {
+    for i in 0..hm.mapping_count() {
+        if addr >= hm.maps[i].addr && hm.maps[i].shared is .Some(sb) {
+            if addr - hm.maps[i].addr < sb.len() {
+                return .Some(BackingFile { descriptor: sb.fd_raw(), base: hm.maps[i].addr, bytes: sb.len() })
+            }
+        }
+    }
+    .None
+}
+
 pub fn HostMap.is_writable(hm: HostMap, addr: u64, len: u64) -> bool {
     hm.pages_are(addr, len, true)
 }

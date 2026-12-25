@@ -80,6 +80,15 @@ pub struct Host {
     system: std.sync.Mutex<System>
     network: std.sync.Mutex<Network>
     files: Files
+    front: nvn_api.Front
+    /// What `front` asks of the thread with the card.
+    work: std.sync.Channel<nvn_api.Work>
+    window: render.Window
+    display: std.sync.Mutex<Display>
+    /// Where the game finds each graphics function.
+    functions: Map<str, u64>
+    /// The file behind the heap, which the card reads too.
+    memory: memory.BackingFile
     /// Threads in `Host.until`.
     waiting: std.sync.Mutex<Vec<kernel.ThreadId>>
 }
@@ -88,6 +97,7 @@ pub struct Host {
 @derive(Copy)
 struct Sdk {
     create_event: u64
+    writable_handle: u64
     error_address: u64
 }
 
@@ -104,8 +114,12 @@ fn Host.new(
     move game: Game,
     settings: Settings,
     move system: System,
-    move files: Files
+    move files: Files,
+    options: nvn_api.Options,
+    memory: memory.BackingFile,
+    window: (u32, u32)
 ) -> Host {
+    let work = std.sync.Channel.unbounded<nvn_api.Work>()
     let nobody: Vec<kernel.ThreadId> = []
     let wakes: Vec<Wake> = Vec.with_capacity(MOST_THREADS)
     for _ in 0..MOST_THREADS {
@@ -130,13 +144,19 @@ fn Host.new(
         system: std.sync.Mutex.new(system),
         network: std.sync.Mutex.new(Network.new()),
         files,
+        front: nvn_api.Front.new(work.sink(), options),
+        work,
+        window: render.Window.new(window.0, window.1),
+        display: std.sync.Mutex.new(Display.new()),
+        functions: game.functions,
+        memory,
         waiting: std.sync.Mutex.new(nobody)
     }
 }
 
 /// Every guest thread must have ended.
 fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } {
-    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, waiting, .. } = move h
+    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, display, waiting, .. } = move h
     kernel.into_inner().close()
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()
@@ -147,6 +167,10 @@ fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } 
     let _ = system.into_inner()
     let _ = network.into_inner()
     files.close()
+    front.close()
+    work.release()
+    window.close()
+    let _ = display.into_inner()
     let _ = waiting.into_inner()
 }
 
@@ -207,6 +231,9 @@ pub fn Host.shut_down(h: Host) needs { lifted.LiftedRaw } {
         lifted.stop(1)
         h.openings.close()
         h.starts.close()
+        // Nobody should wait for the card any more, nor give it more to do.
+        h.front.board.stop()
+        h.work.close()
     }
     h.wake_all()
 }

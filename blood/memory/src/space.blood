@@ -430,6 +430,11 @@ pub fn AddressSpace.read(sp: AddressSpace, addr: GuestAddr, mut out: [u8]) -> ()
     sp.host.read_guest(addr.raw, mut out)?
 }
 
+/// The file behind the heap and the stacks, for as long as the space lives.
+pub fn AddressSpace.heap_file(sp: AddressSpace) -> Option<BackingFile> {
+    sp.host.file_at(sp.layout.heap.base.raw)
+}
+
 /// Reports whether `[addr, addr + size)` is committed readable in `HostMap`.
 pub fn AddressSpace.readable(sp: AddressSpace, addr: GuestAddr, size: u64) -> bool {
     sp.host.is_readable(addr.raw, size)

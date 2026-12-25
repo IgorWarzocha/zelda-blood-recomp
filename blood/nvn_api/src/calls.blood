@@ -1,7 +1,6 @@
 namespace nvn_api
 
-// Every call the game can make. A name is looked up once, when the game asks
-// for the function.
+// Every call the game can make, and the name it asks for each by.
 
 @derive(Copy, Eq, Show)
 pub enum Call {
@@ -13,35 +12,30 @@ pub enum Call {
     Object { op: ObjectCall }
 }
 
-/// The call the game knows as `name`.
-pub fn Call.named(name: str) -> Option<Call> {
-    if CommandCall.named(name) is .Some(op) {
-        return .Some(.Command { op })
-    }
-    if StateCall.named(name) is .Some(op) {
-        return .Some(.State { op })
-    }
-    if FieldCall.named(name) is .Some(op) {
-        return .Some(.Field { op })
-    }
-    if ObjectCall.named(name) is .Some(op) {
-        return .Some(.Object { op })
-    }
-    match name {
-        "nvnTextureViewSetDepthStencilMode" => .Some(.SetView { part: .Stencil })
-        "nvnTextureViewGetDepthStencilMode" => .Some(.GetView { part: .Stencil })
-        "nvnTextureViewSetFormat" => .Some(.SetView { part: .Format })
-        "nvnTextureViewGetFormat" => .Some(.GetView { part: .Format })
-        "nvnTextureViewSetLayers" => .Some(.SetView { part: .Layers })
-        "nvnTextureViewGetLayers" => .Some(.GetView { part: .Layers })
-        "nvnTextureViewSetLevels" => .Some(.SetView { part: .Levels })
-        "nvnTextureViewGetLevels" => .Some(.GetView { part: .Levels })
-        "nvnTextureViewSetSwizzle" => .Some(.SetView { part: .Swizzle })
-        "nvnTextureViewGetSwizzle" => .Some(.GetView { part: .Swizzle })
-        "nvnTextureViewSetTarget" => .Some(.SetView { part: .Target })
-        "nvnTextureViewGetTarget" => .Some(.GetView { part: .Target })
-        _ => .None
-    }
+priv const VIEW_CALLS: [(str, Call); 12] = [
+    ("nvnTextureViewSetDepthStencilMode", .SetView { part: .Stencil }),
+    ("nvnTextureViewGetDepthStencilMode", .GetView { part: .Stencil }),
+    ("nvnTextureViewSetFormat", .SetView { part: .Format }),
+    ("nvnTextureViewGetFormat", .GetView { part: .Format }),
+    ("nvnTextureViewSetLayers", .SetView { part: .Layers }),
+    ("nvnTextureViewGetLayers", .GetView { part: .Layers }),
+    ("nvnTextureViewSetLevels", .SetView { part: .Levels }),
+    ("nvnTextureViewGetLevels", .GetView { part: .Levels }),
+    ("nvnTextureViewSetSwizzle", .SetView { part: .Swizzle }),
+    ("nvnTextureViewGetSwizzle", .GetView { part: .Swizzle }),
+    ("nvnTextureViewSetTarget", .SetView { part: .Target }),
+    ("nvnTextureViewGetTarget", .GetView { part: .Target })
+]
+
+/// Every call and its name.
+pub fn calls() -> Vec<(str, Call)> {
+    let out: Vec<(str, Call)> = []
+    for (name, op) in COMMAND_CALLS { out.push((name.clone(), .Command { op })) }
+    for (name, op) in STATE_CALLS { out.push((name.clone(), .State { op })) }
+    for (name, op) in FIELD_CALLS { out.push((name.clone(), .Field { op })) }
+    for (name, op) in OBJECT_CALLS { out.push((name.clone(), .Object { op })) }
+    for (name, call) in VIEW_CALLS { out.push((name.clone(), call)) }
+    out
 }
 
 /// Makes a call for the game thread whose registers are `c`.
@@ -289,109 +283,106 @@ priv fn object(f: Front, op: ObjectCall, mut c: cpu.Cpu) -> After needs { std.Un
     .Return
 }
 
-priv fn ObjectCall.named(name: str) -> Option<ObjectCall> {
-    match name {
-        "nvnBufferFlushMappedRange" => .Some(.BufferFlushMappedRange)
-        "nvnBufferInitialize" => .Some(.BufferInitialize)
-        "nvnBufferInvalidateMappedRange" => .Some(.BufferInvalidateMappedRange)
-        "nvnBufferMap" => .Some(.BufferMap)
-        "nvnDeviceGetCurrentTimestampInNanoseconds" => .Some(.DeviceGetCurrentTimestampInNanoseconds)
-        "nvnDeviceGetImageHandle" => .Some(.DeviceGetImageHandle)
-        "nvnDeviceGetInteger" => .Some(.DeviceGetInteger)
-        "nvnDeviceGetSeparateSamplerHandle" => .Some(.DeviceGetSeparateSamplerHandle)
-        "nvnDeviceGetSeparateTextureHandle" => .Some(.DeviceGetSeparateTextureHandle)
-        "nvnDeviceGetTexelFetchHandle" => .Some(.DeviceGetTexelFetchHandle)
-        "nvnDeviceGetTextureHandle" => .Some(.DeviceGetTextureHandle)
-        "nvnDeviceGetTimestampInNanoseconds" => .Some(.DeviceGetTimestampInNanoseconds)
-        "nvnDeviceInitialize" => .Some(.DeviceInitialize)
-        "nvnDeviceInstallDebugCallback" => .Some(.DeviceInstallDebugCallback)
-        "nvnDeviceSetDepthMode" => .Some(.DeviceSetDepthMode)
-        "nvnDeviceSetWindowOriginMode" => .Some(.DeviceSetWindowOriginMode)
-        "nvnEventBuilderGetStorage" => .Some(.EventBuilderGetStorage)
-        "nvnEventGetMemoryOffset" => .Some(.EventGetMemoryOffset)
-        "nvnEventGetMemoryPool" => .Some(.EventGetMemoryPool)
-        "nvnEventGetValue" => .Some(.EventGetValue)
-        "nvnEventInitialize" => .Some(.EventInitialize)
-        "nvnEventSignal" => .Some(.EventSignal)
-        "nvnMemoryPoolFinalize" => .Some(.MemoryPoolFinalize)
-        "nvnMemoryPoolFlushMappedRange" => .Some(.MemoryPoolFlushMappedRange)
-        "nvnMemoryPoolInitialize" => .Some(.MemoryPoolInitialize)
-        "nvnMemoryPoolInvalidateMappedRange" => .Some(.MemoryPoolInvalidateMappedRange)
-        "nvnMemoryPoolMap" => .Some(.MemoryPoolMap)
-        "nvnMemoryPoolMapVirtual" => .Some(.MemoryPoolMapVirtual)
-        "nvnProgramBuilderSetDefaults" => .Some(.ProgramBuilderSetDefaults)
-        "nvnProgramBuilderSetShaders" => .Some(.ProgramBuilderSetShaders)
-        "nvnProgramFinalize" => .Some(.ProgramFinalize)
-        "nvnProgramInitialize" => .Some(.ProgramInitialize)
-        "nvnProgramInitializeFromBuilder" => .Some(.ProgramInitializeFromBuilder)
-        "nvnProgramSetShaders" => .Some(.ProgramSetShaders)
-        "nvnProgramSetShadersExt" => .Some(.ProgramSetShadersExt)
-        "nvnQueueBuilderGetQueueMemorySize" => .Some(.QueueBuilderGetQueueMemorySize)
-        "nvnQueueBuilderSetDefaults" => .Some(.QueueBuilderSetDefaults)
-        "nvnQueueBuilderSetPrimaryQueue" => .Some(.QueueBuilderSetPrimaryQueue)
-        "nvnQueueFenceSync" => .Some(.QueueFenceSync)
-        "nvnQueueFinalize" => .Some(.QueueFinalize)
-        "nvnQueueFinish" => .Some(.QueueFinish)
-        "nvnQueueFlush" => .Some(.QueueFlush)
-        "nvnQueueGetTotalCommandMemoryUsed" => .Some(.QueueGetTotalCommandMemoryUsed)
-        "nvnQueueGetTotalControlMemoryUsed" => .Some(.QueueGetTotalControlMemoryUsed)
-        "nvnQueueInitialize" => .Some(.QueueInitialize)
-        "nvnQueuePresentTexture" => .Some(.QueuePresentTexture)
-        "nvnQueueResetMemoryUsageCounts" => .Some(.QueueResetMemoryUsageCounts)
-        "nvnQueueSubmitCommands" => .Some(.QueueSubmitCommands)
-        "nvnQueueWaitSync" => .Some(.QueueWaitSync)
-        "nvnSamplerBuilderSetDefaults" => .Some(.SamplerBuilderSetDefaults)
-        "nvnSamplerInitialize" => .Some(.SamplerInitialize)
-        "nvnSamplerPoolInitialize" => .Some(.SamplerPoolInitialize)
-        "nvnSamplerPoolRegisterSampler" => .Some(.SamplerPoolRegisterSampler)
-        "nvnSamplerPoolRegisterSamplerBuilder" => .Some(.SamplerPoolRegisterSamplerBuilder)
-        "nvnSyncInitialize" => .Some(.SyncInitialize)
-        "nvnSyncWait" => .Some(.SyncWait)
-        "nvnTextureBuilderGetPackagedTextureLayout" => .Some(.TextureBuilderGetPackagedTextureLayout)
-        "nvnTextureBuilderGetStorageAlignment" => .Some(.TextureBuilderGetStorageAlignment)
-        "nvnTextureBuilderGetStorageClass" => .Some(.TextureBuilderGetStorageClass)
-        "nvnTextureBuilderGetStorageSize" => .Some(.TextureBuilderGetStorageSize)
-        "nvnTextureBuilderGetSwizzle" => .Some(.TextureBuilderGetSwizzle)
-        "nvnTextureBuilderGetViewOffset" => .Some(.TextureBuilderGetViewOffset)
-        "nvnTextureBuilderSetDefaults" => .Some(.TextureBuilderSetDefaults)
-        "nvnTextureBuilderSetPackagedTextureLayout" => .Some(.TextureBuilderSetPackagedTextureLayout)
-        "nvnTextureBuilderSetSize1D" => .Some(.TextureBuilderSetSize1D)
-        "nvnTextureBuilderSetSize2D" => .Some(.TextureBuilderSetSize2D)
-        "nvnTextureBuilderSetSize3D" => .Some(.TextureBuilderSetSize3D)
-        "nvnTextureBuilderSetSwizzle" => .Some(.TextureBuilderSetSwizzle)
-        "nvnTextureCompare" => .Some(.TextureCompare)
-        "nvnTextureFinalize" => .Some(.TextureFinalize)
-        "nvnTextureFlushTexels" => .Some(.TextureFlushTexels)
-        "nvnTextureGetStorageClass" => .Some(.TextureGetStorageClass)
-        "nvnTextureGetSwizzle" => .Some(.TextureGetSwizzle)
-        "nvnTextureGetViewOffset" => .Some(.TextureGetViewOffset)
-        "nvnTextureInitialize" => .Some(.TextureInitialize)
-        "nvnTextureInvalidateTexels" => .Some(.TextureInvalidateTexels)
-        "nvnTexturePoolInitialize" => .Some(.TexturePoolInitialize)
-        "nvnTexturePoolRegisterImage" => .Some(.TexturePoolRegisterImage)
-        "nvnTexturePoolRegisterTexture" => .Some(.TexturePoolRegisterTexture)
-        "nvnTextureReadTexels" => .Some(.TextureReadTexels)
-        "nvnTextureReadTexelsStrided" => .Some(.TextureReadTexelsStrided)
-        "nvnTextureViewCompare" => .Some(.TextureViewCompare)
-        "nvnTextureWriteTexels" => .Some(.TextureWriteTexels)
-        "nvnTextureWriteTexelsStrided" => .Some(.TextureWriteTexelsStrided)
-        "nvnWindowAcquireTexture" => .Some(.WindowAcquireTexture)
-        "nvnWindowBuilderGetNumActiveTextures" => .Some(.WindowBuilderGetNumActiveTextures)
-        "nvnWindowBuilderGetTexture" => .Some(.WindowBuilderGetTexture)
-        "nvnWindowBuilderSetDefaults" => .Some(.WindowBuilderSetDefaults)
-        "nvnWindowBuilderSetNumActiveTextures" => .Some(.WindowBuilderSetNumActiveTextures)
-        "nvnWindowBuilderSetPresentInterval" => .Some(.WindowBuilderSetPresentInterval)
-        "nvnWindowBuilderSetTextures" => .Some(.WindowBuilderSetTextures)
-        "nvnWindowFinalize" => .Some(.WindowFinalize)
-        "nvnWindowGetCrop" => .Some(.WindowGetCrop)
-        "nvnWindowGetNativeWindow" => .Some(.WindowGetNativeWindow)
-        "nvnWindowGetNumActiveTextures" => .Some(.WindowGetNumActiveTextures)
-        "nvnWindowGetNumTextures" => .Some(.WindowGetNumTextures)
-        "nvnWindowGetPresentInterval" => .Some(.WindowGetPresentInterval)
-        "nvnWindowInitialize" => .Some(.WindowInitialize)
-        "nvnWindowSetCrop" => .Some(.WindowSetCrop)
-        "nvnWindowSetNumActiveTextures" => .Some(.WindowSetNumActiveTextures)
-        "nvnWindowSetPresentInterval" => .Some(.WindowSetPresentInterval)
-        _ => .None
-    }
-}
+priv const OBJECT_CALLS: [(str, ObjectCall); 101] = [
+    ("nvnBufferFlushMappedRange", .BufferFlushMappedRange),
+    ("nvnBufferInitialize", .BufferInitialize),
+    ("nvnBufferInvalidateMappedRange", .BufferInvalidateMappedRange),
+    ("nvnBufferMap", .BufferMap),
+    ("nvnDeviceGetCurrentTimestampInNanoseconds", .DeviceGetCurrentTimestampInNanoseconds),
+    ("nvnDeviceGetImageHandle", .DeviceGetImageHandle),
+    ("nvnDeviceGetInteger", .DeviceGetInteger),
+    ("nvnDeviceGetSeparateSamplerHandle", .DeviceGetSeparateSamplerHandle),
+    ("nvnDeviceGetSeparateTextureHandle", .DeviceGetSeparateTextureHandle),
+    ("nvnDeviceGetTexelFetchHandle", .DeviceGetTexelFetchHandle),
+    ("nvnDeviceGetTextureHandle", .DeviceGetTextureHandle),
+    ("nvnDeviceGetTimestampInNanoseconds", .DeviceGetTimestampInNanoseconds),
+    ("nvnDeviceInitialize", .DeviceInitialize),
+    ("nvnDeviceInstallDebugCallback", .DeviceInstallDebugCallback),
+    ("nvnDeviceSetDepthMode", .DeviceSetDepthMode),
+    ("nvnDeviceSetWindowOriginMode", .DeviceSetWindowOriginMode),
+    ("nvnEventBuilderGetStorage", .EventBuilderGetStorage),
+    ("nvnEventGetMemoryOffset", .EventGetMemoryOffset),
+    ("nvnEventGetMemoryPool", .EventGetMemoryPool),
+    ("nvnEventGetValue", .EventGetValue),
+    ("nvnEventInitialize", .EventInitialize),
+    ("nvnEventSignal", .EventSignal),
+    ("nvnMemoryPoolFinalize", .MemoryPoolFinalize),
+    ("nvnMemoryPoolFlushMappedRange", .MemoryPoolFlushMappedRange),
+    ("nvnMemoryPoolInitialize", .MemoryPoolInitialize),
+    ("nvnMemoryPoolInvalidateMappedRange", .MemoryPoolInvalidateMappedRange),
+    ("nvnMemoryPoolMap", .MemoryPoolMap),
+    ("nvnMemoryPoolMapVirtual", .MemoryPoolMapVirtual),
+    ("nvnProgramBuilderSetDefaults", .ProgramBuilderSetDefaults),
+    ("nvnProgramBuilderSetShaders", .ProgramBuilderSetShaders),
+    ("nvnProgramFinalize", .ProgramFinalize),
+    ("nvnProgramInitialize", .ProgramInitialize),
+    ("nvnProgramInitializeFromBuilder", .ProgramInitializeFromBuilder),
+    ("nvnProgramSetShaders", .ProgramSetShaders),
+    ("nvnProgramSetShadersExt", .ProgramSetShadersExt),
+    ("nvnQueueBuilderGetQueueMemorySize", .QueueBuilderGetQueueMemorySize),
+    ("nvnQueueBuilderSetDefaults", .QueueBuilderSetDefaults),
+    ("nvnQueueBuilderSetPrimaryQueue", .QueueBuilderSetPrimaryQueue),
+    ("nvnQueueFenceSync", .QueueFenceSync),
+    ("nvnQueueFinalize", .QueueFinalize),
+    ("nvnQueueFinish", .QueueFinish),
+    ("nvnQueueFlush", .QueueFlush),
+    ("nvnQueueGetTotalCommandMemoryUsed", .QueueGetTotalCommandMemoryUsed),
+    ("nvnQueueGetTotalControlMemoryUsed", .QueueGetTotalControlMemoryUsed),
+    ("nvnQueueInitialize", .QueueInitialize),
+    ("nvnQueuePresentTexture", .QueuePresentTexture),
+    ("nvnQueueResetMemoryUsageCounts", .QueueResetMemoryUsageCounts),
+    ("nvnQueueSubmitCommands", .QueueSubmitCommands),
+    ("nvnQueueWaitSync", .QueueWaitSync),
+    ("nvnSamplerBuilderSetDefaults", .SamplerBuilderSetDefaults),
+    ("nvnSamplerInitialize", .SamplerInitialize),
+    ("nvnSamplerPoolInitialize", .SamplerPoolInitialize),
+    ("nvnSamplerPoolRegisterSampler", .SamplerPoolRegisterSampler),
+    ("nvnSamplerPoolRegisterSamplerBuilder", .SamplerPoolRegisterSamplerBuilder),
+    ("nvnSyncInitialize", .SyncInitialize),
+    ("nvnSyncWait", .SyncWait),
+    ("nvnTextureBuilderGetPackagedTextureLayout", .TextureBuilderGetPackagedTextureLayout),
+    ("nvnTextureBuilderGetStorageAlignment", .TextureBuilderGetStorageAlignment),
+    ("nvnTextureBuilderGetStorageClass", .TextureBuilderGetStorageClass),
+    ("nvnTextureBuilderGetStorageSize", .TextureBuilderGetStorageSize),
+    ("nvnTextureBuilderGetSwizzle", .TextureBuilderGetSwizzle),
+    ("nvnTextureBuilderGetViewOffset", .TextureBuilderGetViewOffset),
+    ("nvnTextureBuilderSetDefaults", .TextureBuilderSetDefaults),
+    ("nvnTextureBuilderSetPackagedTextureLayout", .TextureBuilderSetPackagedTextureLayout),
+    ("nvnTextureBuilderSetSize1D", .TextureBuilderSetSize1D),
+    ("nvnTextureBuilderSetSize2D", .TextureBuilderSetSize2D),
+    ("nvnTextureBuilderSetSize3D", .TextureBuilderSetSize3D),
+    ("nvnTextureBuilderSetSwizzle", .TextureBuilderSetSwizzle),
+    ("nvnTextureCompare", .TextureCompare),
+    ("nvnTextureFinalize", .TextureFinalize),
+    ("nvnTextureFlushTexels", .TextureFlushTexels),
+    ("nvnTextureGetStorageClass", .TextureGetStorageClass),
+    ("nvnTextureGetSwizzle", .TextureGetSwizzle),
+    ("nvnTextureGetViewOffset", .TextureGetViewOffset),
+    ("nvnTextureInitialize", .TextureInitialize),
+    ("nvnTextureInvalidateTexels", .TextureInvalidateTexels),
+    ("nvnTexturePoolInitialize", .TexturePoolInitialize),
+    ("nvnTexturePoolRegisterImage", .TexturePoolRegisterImage),
+    ("nvnTexturePoolRegisterTexture", .TexturePoolRegisterTexture),
+    ("nvnTextureReadTexels", .TextureReadTexels),
+    ("nvnTextureReadTexelsStrided", .TextureReadTexelsStrided),
+    ("nvnTextureViewCompare", .TextureViewCompare),
+    ("nvnTextureWriteTexels", .TextureWriteTexels),
+    ("nvnTextureWriteTexelsStrided", .TextureWriteTexelsStrided),
+    ("nvnWindowAcquireTexture", .WindowAcquireTexture),
+    ("nvnWindowBuilderGetNumActiveTextures", .WindowBuilderGetNumActiveTextures),
+    ("nvnWindowBuilderGetTexture", .WindowBuilderGetTexture),
+    ("nvnWindowBuilderSetDefaults", .WindowBuilderSetDefaults),
+    ("nvnWindowBuilderSetNumActiveTextures", .WindowBuilderSetNumActiveTextures),
+    ("nvnWindowBuilderSetPresentInterval", .WindowBuilderSetPresentInterval),
+    ("nvnWindowBuilderSetTextures", .WindowBuilderSetTextures),
+    ("nvnWindowFinalize", .WindowFinalize),
+    ("nvnWindowGetCrop", .WindowGetCrop),
+    ("nvnWindowGetNativeWindow", .WindowGetNativeWindow),
+    ("nvnWindowGetNumActiveTextures", .WindowGetNumActiveTextures),
+    ("nvnWindowGetNumTextures", .WindowGetNumTextures),
+    ("nvnWindowGetPresentInterval", .WindowGetPresentInterval),
+    ("nvnWindowInitialize", .WindowInitialize),
+    ("nvnWindowSetCrop", .WindowSetCrop),
+    ("nvnWindowSetNumActiveTextures", .WindowSetNumActiveTextures),
+    ("nvnWindowSetPresentInterval", .WindowSetPresentInterval)
+]

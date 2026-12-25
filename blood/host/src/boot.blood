@@ -7,20 +7,37 @@ const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 
 /// Run the game to its end. Fails with what went wrong, if something did.
 pub fn play(settings: Settings) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio,
-    std.tasks.Tasks, std.Unsafe
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    sdl_sys.Sdl3, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
+    vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
     let epoch = std.sys.Clock.now()
     let native = lifted.open(settings.library, epoch) catch {
         lifted.Error { detail } => fail Halt.Fault { detail }
     }
     let game = load(native, settings.exefs)?
+    choose_code(native, game.natives.len() + MOST_UNKNOWN)?
+    let screen = Screen.open(settings)?
+    let played = try play_on(mut screen, settings, native, move game, epoch)
+    screen.close()
+    played?
+}
+
+fn play_on(mut screen: Screen, settings: Settings, native: lifted.Library, move game: Game, epoch: u64) needs {
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    sdl_sys.Sdl3, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
+    vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+} fails { Halt } {
+    let card = Card.open(screen)?
     let system = System.open(settings.profile)?
-    choose_code(native, game.natives.len())?
     let main = game.start
     let space = lay_out(native, game.modules)?
     let stack = add_stack(mut space) catch {
         e => { space.close(); fail Halt.Fault { detail: "guest memory: ${e.message()}" } }
+    }
+    let .Some(memory) = space.heap_file() else {
+        space.close()
+        fail .Fault { detail: "guest memory: the heap has no file" }
     }
     let files = Files.open(settings, system.user) catch {
         halt => { space.close(); fail halt }
@@ -30,9 +47,11 @@ pub fn play(settings: Settings) needs {
         let id = k.spawn_main(stack.0, stack.1)?
         start_of(k, id)?
     }
-    let h = Host.new(move k, epoch, move game, settings, move system, move files)
+    let size = screen.size()
+    let options = front_options(native)
+    let h = Host.new(move k, epoch, move game, settings, move system, move files, options, memory, size)
     match first {
-        .Ok(s) => h.run(Start { entry: main, ..s })
+        .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen)
         .Err(e) => h.give_up("guest kernel: $e")
     }
     let failure = h.failure()
@@ -48,6 +67,7 @@ struct Game {
     start: u64
     sdk: Sdk
     natives: Vec<Native>
+    functions: Map<str, u64>
 }
 
 /// Read the game's modules and link them to each other and to the host.
@@ -72,6 +92,11 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
         })
         natives.push(import.native)
     }
+    let found: Map<str, u64> = Map.new()
+    for f in functions() {
+        found.insert(f.name.clone(), address_of(CALLBACKS + natives.len()))
+        natives.push(f.native)
+    }
     let bindings = rt_module.RelocationBindings { overrides, observers: [] }
     let (modules, symbols) = match try rt_module.load_patched_symbols(exefs, layout, bindings, patches) {
         .Ok(loaded) => loaded
@@ -87,9 +112,10 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
     let start = entry_of(symbols, START)?
     let sdk = Sdk {
         create_event: entry_of(symbols, "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb")?,
+        writable_handle: entry_of(symbols, "_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE")?,
         error_address: entry_of(symbols, "__errno_location")?
     }
-    Game { modules, constructs, start, sdk, natives }
+    Game { modules, constructs, start, sdk, natives, functions: found }
 }
 
 fn entry_of(symbols: rt_module.SymbolTable, name: str) -> u64 fails { Halt } {

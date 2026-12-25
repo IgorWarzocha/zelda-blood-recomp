@@ -1,0 +1,95 @@
+namespace host
+
+// The player's window. SDL wants it made and looked after on the main thread,
+// so that thread does nothing else while the game runs.
+
+const TITLE: str = "Zelda"
+/// How long to go without an event before looking at the game again.
+const LOOK_MS: i32 = 50
+const F11: u32 = 68
+/// Shift, Ctrl, Alt and Super, either side.
+const CHORD: u16 = 0x0fc3
+
+linear struct Screen {
+    window: sdl_sys.WindowHandle
+    fullscreen: bool
+}
+
+fn said(e: sdl_sys.Error) -> Halt {
+    .Fault { detail: "window: ${e.op}: ${e.message}" }
+}
+
+fn Screen.open(settings: Settings) -> Screen needs { sdl_sys.Sdl3 } fails { Halt } {
+    sdl_sys.Sdl3.set_hint(c"SDL_APP_ID", c"zelda-rust-recomp")
+    sdl_sys.Sdl3.set_hint(c"SDL_VIDEO_ALLOW_SCREENSAVER", c"0")
+    sdl_sys.Sdl3.init(sdl_sys.INIT_VIDEO) catch { e => fail said(e) }
+    let (width, height) = settings.window
+    let window = sdl_sys.Sdl3.create_window(TITLE, sdl_sys.WindowConfig { width, height }) catch {
+        e => { sdl_sys.Sdl3.quit(); fail said(e) }
+    }
+    let s = Screen { window, fullscreen: false }
+    // A window of another size or shape still shows the game.
+    sdl_sys.Sdl3.set_window_pixels(s.window, width, height) catch { _ => () }
+    if settings.fullscreen { s.show_whole(true) }
+    s
+}
+
+fn Screen.close(move s: Screen) needs { sdl_sys.Sdl3 } {
+    let Screen { window, .. } = move s
+    sdl_sys.Sdl3.destroy_window(move window)
+    sdl_sys.Sdl3.quit()
+}
+
+fn Screen.show_whole(mut s: Screen, whole: bool) needs { sdl_sys.Sdl3 } {
+    s.fullscreen = match try sdl_sys.Sdl3.set_fullscreen(s.window, whole) {
+        .Ok(_) => whole
+        .Err(_) => s.fullscreen
+    }
+}
+
+/// In pixels; nothing while the window is hidden.
+fn Screen.size(s: Screen) -> (u32, u32) needs { sdl_sys.Sdl3 } {
+    match try sdl_sys.Sdl3.window_size_pixels(s.window) {
+        .Ok(size) => (std.num.max(size.width, 0).to_u32(), std.num.max(size.height, 0).to_u32())
+        .Err(_) => (0, 0)
+    }
+}
+
+fn Screen.surface(s: Screen, instance: u64) -> u64 needs { sdl_sys.Sdl3 } fails { Halt } {
+    sdl_sys.Sdl3.vulkan_create_surface(s.window, instance) catch { e => fail said(e) }
+}
+
+/// Look after the window until the game ends. Closing it ends the game.
+fn Host.mind(h: Host, mut s: Screen, instance: u64) needs { lifted.LiftedRaw, sdl_sys.Sdl3 } {
+    h.set_focus(sdl_sys.Sdl3.window_flags(s.window) & sdl_sys.WINDOW_INPUT_FOCUS != 0)
+    while !h.stopping.load(.Relaxed) {
+        let next = sdl_sys.Sdl3.wait_event(LOOK_MS)
+        while next is .Some(event) {
+            h.heed(mut s, event)
+            next = sdl_sys.Sdl3.poll_event()
+        }
+        if h.window.needs_surface() {
+            match try s.surface(instance) {
+                .Ok(surface) => h.window.offer(surface)
+                .Err(.Fault { detail }) => h.give_up(detail)
+                .Err(_) => ()
+            }
+        }
+    }
+}
+
+fn Host.heed(h: Host, mut s: Screen, event: sdl_sys.ZsdlEvent) needs { lifted.LiftedRaw, sdl_sys.Sdl3 } {
+    match event.kind {
+        sdl_sys.EVENT_QUIT | sdl_sys.EVENT_WINDOW_CLOSE_REQUESTED => h.shut_down()
+        sdl_sys.EVENT_WINDOW_FOCUS_GAINED => h.set_focus(true)
+        sdl_sys.EVENT_WINDOW_FOCUS_LOST => h.set_focus(false)
+        sdl_sys.EVENT_WINDOW_RESIZED | sdl_sys.EVENT_WINDOW_PIXEL_SIZE_CHANGED => {
+            let (width, height) = s.size()
+            h.window.resize(width, height)
+        }
+        sdl_sys.EVENT_KEY_DOWN => {
+            if event.scancode == F11 && event.repeat == 0 && event.key_mod & CHORD == 0 { s.show_whole(!s.fullscreen) }
+        }
+        _ => ()
+    }
+}

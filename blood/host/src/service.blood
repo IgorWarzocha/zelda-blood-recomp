@@ -26,7 +26,7 @@ const UNMAP_PHYSICAL: u32 = 0x2d
 /// Carry out one supervisor call. On return the thread holds a core and its
 /// registers hold the answer.
 fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if (number == SLEEP_THREAD || number == CURRENT_CORE) && t.lease is .Some(lease) {
         if lease.service(number, t.lane.state.cpu.x[0], h.now()) is .Some((value, _)) {

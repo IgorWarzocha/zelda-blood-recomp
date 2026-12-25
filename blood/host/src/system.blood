@@ -192,7 +192,7 @@ pub fn Host.set_focus(h: Host, focused: bool) {
 }
 
 fn Host.system_call(h: Host, mut t: Thread, call: SystemCall) -> u64 needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let first = t.lane.state.cpu.x[0]
     let second = t.lane.state.cpu.x[1]
@@ -329,7 +329,7 @@ fn Host.next_notification(h: Host) -> Option<u32> {
 
 /// Make the game's event object at `address`, unset and shared with services.
 fn Host.create_event(h: Host, mut t: Thread, address: u64, clears_itself: bool) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let result = h.call(mut t, h.sdk.create_event, [address, if clears_itself { 1 } else { 0 }, 1])?
     if (result & 0xffff_ffff) != 0 { fail .Fault { detail: "the game could not create an event: ${hex(result)}" } }

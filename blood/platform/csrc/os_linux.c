@@ -2,6 +2,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/futex.h>
 #include <sched.h>
 #include <stddef.h>
@@ -148,6 +149,15 @@ int32_t zplat_mem_write(uint64_t addr, const uint8_t *src, size_t len) {
         return -EINVAL;
     }
     memcpy((void *)(uintptr_t)addr, src, len);
+    return 0;
+}
+
+/* Fixes the size of a memfd made with MFD_ALLOW_SEALING, which the graphics
+   driver asks for before it shares the pages. */
+int32_t zplat_seal_size(int32_t fd) {
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
+        return zplat_neg_errno();
+    }
     return 0;
 }
 

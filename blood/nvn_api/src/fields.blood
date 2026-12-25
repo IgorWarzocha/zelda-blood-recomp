@@ -71,174 +71,171 @@ fn field(op: FieldCall, mut c: cpu.Cpu) needs { std.Unsafe } {
 }
 
 /// The plain call the game knows as `name`.
-pub fn FieldCall.named(name: str) -> Option<FieldCall> {
-    match name {
-        "nvnDeviceBuilderSetDefaults"
-        | "nvnBufferFinalize"
-        | "nvnSamplerFinalize"
-        | "nvnDeviceFinalize"
-        | "nvnSyncFinalize" => .Some(.Clear { bytes: 4 })
-        "nvnDeviceBuilderSetFlags" => .Some(.Set32 { at: 0 })
-        "nvnDeviceBuilderGetFlags" => .Some(.Get32 { at: 0 })
-        "nvnBufferBuilderSetDefaults"
-        | "nvnMemoryPoolBuilderSetDefaults" => .Some(.Clear { bytes: 32 })
-        "nvnBufferBuilderSetDevice"
-        | "nvnMemoryPoolBuilderSetDevice"
-        | "nvnQueueBuilderSetDevice"
-        | "nvnSamplerBuilderSetDevice"
-        | "nvnTextureBuilderSetDevice"
-        | "nvnWindowBuilderSetDevice" => .Some(.Set64s { at: 0, many: 1 })
-        "nvnBufferBuilderSetStorage" => .Some(.Set64s { at: 8, many: 3 })
-        "nvnBufferBuilderGetDevice"
-        | "nvnMemoryPoolBuilderGetDevice"
-        | "nvnEventBuilderGetMemoryPool"
-        | "nvnQueueBuilderGetDevice"
-        | "nvnSamplerBuilderGetDevice"
-        | "nvnTextureBuilderGetDevice"
-        | "nvnTexturePoolGetMemoryPool"
-        | "nvnSamplerPoolGetMemoryPool"
-        | "nvnWindowBuilderGetDevice" => .Some(.Get64 { at: 0 })
-        "nvnBufferBuilderGetMemoryPool"
-        | "nvnBufferGetMemoryPool"
-        | "nvnMemoryPoolBuilderGetMemory"
-        | "nvnMemoryPoolGetBufferAddress"
-        | "nvnEventBuilderGetMemoryOffset"
-        | "nvnTexturePoolGetMemoryOffset"
-        | "nvnSamplerPoolGetMemoryOffset"
-        | "nvnProgramBuilderGetDevice"
-        | "nvnWindowBuilderGetNativeWindow" => .Some(.Get64 { at: 8 })
-        "nvnBufferBuilderGetMemoryOffset"
-        | "nvnBufferGetMemoryOffset"
-        | "nvnMemoryPoolBuilderGetSize"
-        | "nvnMemoryPoolGetSize"
-        | "nvnQueueBuilderGetCommandMemorySize" => .Some(.Get64 { at: 16 })
-        "nvnBufferBuilderGetSize"
-        | "nvnBufferGetSize"
-        | "nvnQueueBuilderGetComputeMemorySize" => .Some(.Get64 { at: 24 })
-        "nvnBufferGetAddress"
-        | "nvnQueueBuilderGetCommandFlushThreshold" => .Some(.Get64 { at: 40 })
-        "nvnBufferGetDebugID"
-        | "nvnBufferSetDebugLabel"
-        | "nvnMemoryPoolSetDebugLabel"
-        | "nvnTextureSetDebugLabel"
-        | "nvnTexturePoolSetDebugLabel"
-        | "nvnSamplerPoolSetDebugLabel"
-        | "nvnDeviceFinalizeCommandHandle" => .Some(.Nothing)
-        "nvnMemoryPoolBuilderSetStorage" => .Some(.Set64s { at: 8, many: 2 })
-        "nvnMemoryPoolBuilderSetFlags"
-        | "nvnTextureBuilderSetWidth" => .Some(.Set32 { at: 24 })
-        "nvnMemoryPoolBuilderGetFlags"
-        | "nvnTextureBuilderGetWidth"
-        | "nvnTextureGetHeight" => .Some(.Get32 { at: 24 })
-        "nvnMemoryPoolGetFlags"
-        | "nvnTextureGetTarget"
-        | "nvnDeviceGetFlags"
-        | "nvnProgramBuilderGetShaderCount" => .Some(.Get32 { at: 4 })
-        "nvnEventBuilderSetDefaults"
-        | "nvnTextureViewSetDefaults" => .Some(.Clear { bytes: 16 })
-        "nvnEventBuilderSetStorage" => .Some(.Set64s { at: 0, many: 2 })
-        "nvnEventFinalize" => .Some(.Clear { bytes: 8 })
-        "nvnQueueBuilderSetFlags"
-        | "nvnTextureBuilderSetTarget" => .Some(.Set32 { at: 8 })
-        "nvnQueueBuilderGetFlags"
-        | "nvnTextureBuilderGetTarget"
-        | "nvnTextureGetFormat"
-        | "nvnDeviceGetWindowOriginMode" => .Some(.Get32 { at: 8 })
-        "nvnQueueBuilderSetCommandMemorySize" => .Some(.Set64s { at: 16, many: 1 })
-        "nvnQueueBuilderSetComputeMemorySize" => .Some(.Set64s { at: 24, many: 1 })
-        "nvnQueueBuilderSetControlMemorySize" => .Some(.Set64s { at: 32, many: 1 })
-        "nvnQueueBuilderGetControlMemorySize" => .Some(.Get64 { at: 32 })
-        "nvnQueueBuilderSetCommandFlushThreshold" => .Some(.Set64s { at: 40, many: 1 })
-        "nvnQueueBuilderSetQueueMemory"
-        | "nvnTextureBuilderSetStorage" => .Some(.Set64s { at: 48, many: 2 })
-        "nvnQueueBuilderGetMemory"
-        | "nvnTextureBuilderGetMemoryPool" => .Some(.Get64 { at: 48 })
-        "nvnQueueBuilderGetMemorySize"
-        | "nvnTextureBuilderGetMemoryOffset"
-        | "nvnTextureGetStorageSize" => .Some(.Get64 { at: 56 })
-        "nvnSamplerBuilderSetMinMagFilter" => .Some(.SetBytes { at: 8, many: 2 })
-        "nvnSamplerBuilderSetWrapMode" => .Some(.SetBytes { at: 10, many: 3 })
-        "nvnSamplerBuilderSetCompare" => .Some(.SetBytes { at: 13, many: 2 })
-        "nvnSamplerBuilderSetReductionFilter" => .Some(.SetBytes { at: 15, many: 1 })
-        "nvnSamplerBuilderSetLodClamp" => .Some(.SetFloats { at: 16, many: 2 })
-        "nvnSamplerBuilderSetLodBias" => .Some(.SetFloats { at: 24, many: 1 })
-        "nvnSamplerBuilderSetMaxAnisotropy" => .Some(.SetFloats { at: 28, many: 1 })
-        "nvnSamplerBuilderSetLodSnap" => .Some(.SetFloats { at: 48, many: 1 })
-        "nvnSamplerBuilderGetLodSnap" => .Some(.GetFloat { at: 48 })
-        "nvnSamplerBuilderSetBorderColor"
-        | "nvnSamplerBuilderSetBorderColori"
-        | "nvnSamplerBuilderSetBorderColorui" => .Some(.TakeColor { at: 32 })
-        "nvnSamplerBuilderGetMinMagFilter" => .Some(.GiveBytes { at: 8, many: 2 })
-        "nvnSamplerBuilderGetWrapMode" => .Some(.GiveBytes { at: 10, many: 3 })
-        "nvnSamplerBuilderGetCompare" => .Some(.GiveBytes { at: 13, many: 2 })
-        "nvnSamplerBuilderGetReductionFilter" => .Some(.Get8 { at: 15 })
-        "nvnSamplerBuilderGetLodClamp" => .Some(.GiveWords { at: 16, many: 2 })
-        "nvnSamplerBuilderGetLodBias"
-        | "nvnSamplerGetMaxAnisotropy" => .Some(.GetFloat { at: 24 })
-        "nvnSamplerBuilderGetMaxAnisotropy" => .Some(.GetFloat { at: 28 })
-        "nvnSamplerBuilderGetBorderColor"
-        | "nvnSamplerBuilderGetBorderColori"
-        | "nvnSamplerBuilderGetBorderColorui" => .Some(.GiveColor { at: 32 })
-        "nvnSamplerGetMinMagFilter" => .Some(.GiveBytes { at: 4, many: 2 })
-        "nvnSamplerGetWrapMode" => .Some(.GiveBytes { at: 6, many: 3 })
-        "nvnSamplerGetCompare" => .Some(.GiveBytes { at: 9, many: 2 })
-        "nvnSamplerGetReductionFilter" => .Some(.Get8 { at: 11 })
-        "nvnSamplerGetLodClamp" => .Some(.GiveWords { at: 12, many: 2 })
-        "nvnSamplerGetLodBias" => .Some(.GetFloat { at: 20 })
-        "nvnSamplerGetBorderColor"
-        | "nvnSamplerGetBorderColori"
-        | "nvnSamplerGetBorderColorui" => .Some(.GiveColor { at: 28 })
-        "nvnTextureBuilderSetFormat" => .Some(.Set32 { at: 12 })
-        "nvnTextureBuilderGetFormat"
-        | "nvnTextureGetFlags"
-        | "nvnDeviceGetDepthMode" => .Some(.Get32 { at: 12 })
-        "nvnTextureBuilderSetFlags" => .Some(.Set32 { at: 16 })
-        "nvnTextureBuilderGetFlags"
-        | "nvnTextureGetSamples"
-        | "nvnTexturePoolGetSize"
-        | "nvnSamplerPoolGetSize"
-        | "nvnWindowBuilderGetNumTextures" => .Some(.Get32 { at: 16 })
-        "nvnTextureBuilderSetSamples" => .Some(.Set32 { at: 20 })
-        "nvnTextureBuilderGetSamples"
-        | "nvnTextureGetWidth"
-        | "nvnWindowBuilderGetPresentInterval" => .Some(.Get32 { at: 20 })
-        "nvnTextureBuilderSetHeight" => .Some(.Set32 { at: 28 })
-        "nvnTextureBuilderGetHeight"
-        | "nvnTextureGetDepth" => .Some(.Get32 { at: 28 })
-        "nvnTextureBuilderSetDepth" => .Some(.Set32 { at: 32 })
-        "nvnTextureBuilderGetDepth"
-        | "nvnTextureGetLevels" => .Some(.Get32 { at: 32 })
-        "nvnTextureBuilderSetLevels" => .Some(.Set32 { at: 36 })
-        "nvnTextureBuilderGetLevels"
-        | "nvnTextureGetStride" => .Some(.Get32 { at: 36 })
-        "nvnTextureBuilderSetStride" => .Some(.Set32 { at: 40 })
-        "nvnTextureBuilderGetStride" => .Some(.Get32 { at: 40 })
-        "nvnTextureBuilderSetDepthStencilMode" => .Some(.SetBytes { at: 73, many: 1 })
-        "nvnTextureBuilderGetDepthStencilMode" => .Some(.Get8 { at: 73 })
-        "nvnTextureBuilderSetPackagedTextureData" => .Some(.Set64s { at: 80, many: 1 })
-        "nvnTextureBuilderGetPackagedTextureData" => .Some(.Get64 { at: 80 })
-        "nvnTextureBuilderGetRawStorageClass"
-        | "nvnTextureGetRawStorageClass" => .Some(.Answer { value: 1 })
-        "nvnTextureBuilderGetZCullStorageSize"
-        | "nvnTextureGetZCullStorageSize"
-        | "nvnDeviceIsExternalDebuggerAttached"
-        | "nvnDeviceRegisterFastClearColor"
-        | "nvnDeviceRegisterFastClearColori"
-        | "nvnDeviceRegisterFastClearColorui"
-        | "nvnDeviceRegisterFastClearColorIndex"
-        | "nvnDeviceRegisterFastClearColoriIndex"
-        | "nvnDeviceRegisterFastClearColoruiIndex"
-        | "nvnDeviceRegisterFastClearDepth"
-        | "nvnDeviceRegisterFastClearStencil" => .Some(.Answer { value: 0 })
-        "nvnTextureGetDepthStencilMode" => .Some(.Get8 { at: 53 })
-        "nvnTextureGetDebugID" => .Some(.Get64 { at: 120 })
-        "nvnTextureGetTextureAddress" => .Some(.Get64 { at: 96 })
-        "nvnTextureGetMemoryPool" => .Some(.Get64 { at: 104 })
-        "nvnTextureGetMemoryOffset" => .Some(.Get64 { at: 112 })
-        "nvnTexturePoolFinalize"
-        | "nvnSamplerPoolFinalize" => .Some(.Clear { bytes: 24 })
-        "nvnProgramBuilderSetDevice"
-        | "nvnWindowBuilderSetNativeWindow" => .Some(.Set64s { at: 8, many: 1 })
-        _ => .None
-    }
-}
+const FIELD_CALLS: [(str, FieldCall); 166] = [
+    ("nvnDeviceBuilderSetDefaults", .Clear { bytes: 4 }),
+    ("nvnBufferFinalize", .Clear { bytes: 4 }),
+    ("nvnSamplerFinalize", .Clear { bytes: 4 }),
+    ("nvnDeviceFinalize", .Clear { bytes: 4 }),
+    ("nvnSyncFinalize", .Clear { bytes: 4 }),
+    ("nvnDeviceBuilderSetFlags", .Set32 { at: 0 }),
+    ("nvnDeviceBuilderGetFlags", .Get32 { at: 0 }),
+    ("nvnBufferBuilderSetDefaults", .Clear { bytes: 32 }),
+    ("nvnMemoryPoolBuilderSetDefaults", .Clear { bytes: 32 }),
+    ("nvnBufferBuilderSetDevice", .Set64s { at: 0, many: 1 }),
+    ("nvnMemoryPoolBuilderSetDevice", .Set64s { at: 0, many: 1 }),
+    ("nvnQueueBuilderSetDevice", .Set64s { at: 0, many: 1 }),
+    ("nvnSamplerBuilderSetDevice", .Set64s { at: 0, many: 1 }),
+    ("nvnTextureBuilderSetDevice", .Set64s { at: 0, many: 1 }),
+    ("nvnWindowBuilderSetDevice", .Set64s { at: 0, many: 1 }),
+    ("nvnBufferBuilderSetStorage", .Set64s { at: 8, many: 3 }),
+    ("nvnBufferBuilderGetDevice", .Get64 { at: 0 }),
+    ("nvnMemoryPoolBuilderGetDevice", .Get64 { at: 0 }),
+    ("nvnEventBuilderGetMemoryPool", .Get64 { at: 0 }),
+    ("nvnQueueBuilderGetDevice", .Get64 { at: 0 }),
+    ("nvnSamplerBuilderGetDevice", .Get64 { at: 0 }),
+    ("nvnTextureBuilderGetDevice", .Get64 { at: 0 }),
+    ("nvnTexturePoolGetMemoryPool", .Get64 { at: 0 }),
+    ("nvnSamplerPoolGetMemoryPool", .Get64 { at: 0 }),
+    ("nvnWindowBuilderGetDevice", .Get64 { at: 0 }),
+    ("nvnBufferBuilderGetMemoryPool", .Get64 { at: 8 }),
+    ("nvnBufferGetMemoryPool", .Get64 { at: 8 }),
+    ("nvnMemoryPoolBuilderGetMemory", .Get64 { at: 8 }),
+    ("nvnMemoryPoolGetBufferAddress", .Get64 { at: 8 }),
+    ("nvnEventBuilderGetMemoryOffset", .Get64 { at: 8 }),
+    ("nvnTexturePoolGetMemoryOffset", .Get64 { at: 8 }),
+    ("nvnSamplerPoolGetMemoryOffset", .Get64 { at: 8 }),
+    ("nvnProgramBuilderGetDevice", .Get64 { at: 8 }),
+    ("nvnWindowBuilderGetNativeWindow", .Get64 { at: 8 }),
+    ("nvnBufferBuilderGetMemoryOffset", .Get64 { at: 16 }),
+    ("nvnBufferGetMemoryOffset", .Get64 { at: 16 }),
+    ("nvnMemoryPoolBuilderGetSize", .Get64 { at: 16 }),
+    ("nvnMemoryPoolGetSize", .Get64 { at: 16 }),
+    ("nvnQueueBuilderGetCommandMemorySize", .Get64 { at: 16 }),
+    ("nvnBufferBuilderGetSize", .Get64 { at: 24 }),
+    ("nvnBufferGetSize", .Get64 { at: 24 }),
+    ("nvnQueueBuilderGetComputeMemorySize", .Get64 { at: 24 }),
+    ("nvnBufferGetAddress", .Get64 { at: 40 }),
+    ("nvnQueueBuilderGetCommandFlushThreshold", .Get64 { at: 40 }),
+    ("nvnBufferGetDebugID", .Nothing),
+    ("nvnBufferSetDebugLabel", .Nothing),
+    ("nvnMemoryPoolSetDebugLabel", .Nothing),
+    ("nvnTextureSetDebugLabel", .Nothing),
+    ("nvnTexturePoolSetDebugLabel", .Nothing),
+    ("nvnSamplerPoolSetDebugLabel", .Nothing),
+    ("nvnDeviceFinalizeCommandHandle", .Nothing),
+    ("nvnMemoryPoolBuilderSetStorage", .Set64s { at: 8, many: 2 }),
+    ("nvnMemoryPoolBuilderSetFlags", .Set32 { at: 24 }),
+    ("nvnTextureBuilderSetWidth", .Set32 { at: 24 }),
+    ("nvnMemoryPoolBuilderGetFlags", .Get32 { at: 24 }),
+    ("nvnTextureBuilderGetWidth", .Get32 { at: 24 }),
+    ("nvnTextureGetHeight", .Get32 { at: 24 }),
+    ("nvnMemoryPoolGetFlags", .Get32 { at: 4 }),
+    ("nvnTextureGetTarget", .Get32 { at: 4 }),
+    ("nvnDeviceGetFlags", .Get32 { at: 4 }),
+    ("nvnProgramBuilderGetShaderCount", .Get32 { at: 4 }),
+    ("nvnEventBuilderSetDefaults", .Clear { bytes: 16 }),
+    ("nvnTextureViewSetDefaults", .Clear { bytes: 16 }),
+    ("nvnEventBuilderSetStorage", .Set64s { at: 0, many: 2 }),
+    ("nvnEventFinalize", .Clear { bytes: 8 }),
+    ("nvnQueueBuilderSetFlags", .Set32 { at: 8 }),
+    ("nvnTextureBuilderSetTarget", .Set32 { at: 8 }),
+    ("nvnQueueBuilderGetFlags", .Get32 { at: 8 }),
+    ("nvnTextureBuilderGetTarget", .Get32 { at: 8 }),
+    ("nvnTextureGetFormat", .Get32 { at: 8 }),
+    ("nvnDeviceGetWindowOriginMode", .Get32 { at: 8 }),
+    ("nvnQueueBuilderSetCommandMemorySize", .Set64s { at: 16, many: 1 }),
+    ("nvnQueueBuilderSetComputeMemorySize", .Set64s { at: 24, many: 1 }),
+    ("nvnQueueBuilderSetControlMemorySize", .Set64s { at: 32, many: 1 }),
+    ("nvnQueueBuilderGetControlMemorySize", .Get64 { at: 32 }),
+    ("nvnQueueBuilderSetCommandFlushThreshold", .Set64s { at: 40, many: 1 }),
+    ("nvnQueueBuilderSetQueueMemory", .Set64s { at: 48, many: 2 }),
+    ("nvnTextureBuilderSetStorage", .Set64s { at: 48, many: 2 }),
+    ("nvnQueueBuilderGetMemory", .Get64 { at: 48 }),
+    ("nvnTextureBuilderGetMemoryPool", .Get64 { at: 48 }),
+    ("nvnQueueBuilderGetMemorySize", .Get64 { at: 56 }),
+    ("nvnTextureBuilderGetMemoryOffset", .Get64 { at: 56 }),
+    ("nvnTextureGetStorageSize", .Get64 { at: 56 }),
+    ("nvnSamplerBuilderSetMinMagFilter", .SetBytes { at: 8, many: 2 }),
+    ("nvnSamplerBuilderSetWrapMode", .SetBytes { at: 10, many: 3 }),
+    ("nvnSamplerBuilderSetCompare", .SetBytes { at: 13, many: 2 }),
+    ("nvnSamplerBuilderSetReductionFilter", .SetBytes { at: 15, many: 1 }),
+    ("nvnSamplerBuilderSetLodClamp", .SetFloats { at: 16, many: 2 }),
+    ("nvnSamplerBuilderSetLodBias", .SetFloats { at: 24, many: 1 }),
+    ("nvnSamplerBuilderSetMaxAnisotropy", .SetFloats { at: 28, many: 1 }),
+    ("nvnSamplerBuilderSetLodSnap", .SetFloats { at: 48, many: 1 }),
+    ("nvnSamplerBuilderGetLodSnap", .GetFloat { at: 48 }),
+    ("nvnSamplerBuilderSetBorderColor", .TakeColor { at: 32 }),
+    ("nvnSamplerBuilderSetBorderColori", .TakeColor { at: 32 }),
+    ("nvnSamplerBuilderSetBorderColorui", .TakeColor { at: 32 }),
+    ("nvnSamplerBuilderGetMinMagFilter", .GiveBytes { at: 8, many: 2 }),
+    ("nvnSamplerBuilderGetWrapMode", .GiveBytes { at: 10, many: 3 }),
+    ("nvnSamplerBuilderGetCompare", .GiveBytes { at: 13, many: 2 }),
+    ("nvnSamplerBuilderGetReductionFilter", .Get8 { at: 15 }),
+    ("nvnSamplerBuilderGetLodClamp", .GiveWords { at: 16, many: 2 }),
+    ("nvnSamplerBuilderGetLodBias", .GetFloat { at: 24 }),
+    ("nvnSamplerGetMaxAnisotropy", .GetFloat { at: 24 }),
+    ("nvnSamplerBuilderGetMaxAnisotropy", .GetFloat { at: 28 }),
+    ("nvnSamplerBuilderGetBorderColor", .GiveColor { at: 32 }),
+    ("nvnSamplerBuilderGetBorderColori", .GiveColor { at: 32 }),
+    ("nvnSamplerBuilderGetBorderColorui", .GiveColor { at: 32 }),
+    ("nvnSamplerGetMinMagFilter", .GiveBytes { at: 4, many: 2 }),
+    ("nvnSamplerGetWrapMode", .GiveBytes { at: 6, many: 3 }),
+    ("nvnSamplerGetCompare", .GiveBytes { at: 9, many: 2 }),
+    ("nvnSamplerGetReductionFilter", .Get8 { at: 11 }),
+    ("nvnSamplerGetLodClamp", .GiveWords { at: 12, many: 2 }),
+    ("nvnSamplerGetLodBias", .GetFloat { at: 20 }),
+    ("nvnSamplerGetBorderColor", .GiveColor { at: 28 }),
+    ("nvnSamplerGetBorderColori", .GiveColor { at: 28 }),
+    ("nvnSamplerGetBorderColorui", .GiveColor { at: 28 }),
+    ("nvnTextureBuilderSetFormat", .Set32 { at: 12 }),
+    ("nvnTextureBuilderGetFormat", .Get32 { at: 12 }),
+    ("nvnTextureGetFlags", .Get32 { at: 12 }),
+    ("nvnDeviceGetDepthMode", .Get32 { at: 12 }),
+    ("nvnTextureBuilderSetFlags", .Set32 { at: 16 }),
+    ("nvnTextureBuilderGetFlags", .Get32 { at: 16 }),
+    ("nvnTextureGetSamples", .Get32 { at: 16 }),
+    ("nvnTexturePoolGetSize", .Get32 { at: 16 }),
+    ("nvnSamplerPoolGetSize", .Get32 { at: 16 }),
+    ("nvnWindowBuilderGetNumTextures", .Get32 { at: 16 }),
+    ("nvnTextureBuilderSetSamples", .Set32 { at: 20 }),
+    ("nvnTextureBuilderGetSamples", .Get32 { at: 20 }),
+    ("nvnTextureGetWidth", .Get32 { at: 20 }),
+    ("nvnWindowBuilderGetPresentInterval", .Get32 { at: 20 }),
+    ("nvnTextureBuilderSetHeight", .Set32 { at: 28 }),
+    ("nvnTextureBuilderGetHeight", .Get32 { at: 28 }),
+    ("nvnTextureGetDepth", .Get32 { at: 28 }),
+    ("nvnTextureBuilderSetDepth", .Set32 { at: 32 }),
+    ("nvnTextureBuilderGetDepth", .Get32 { at: 32 }),
+    ("nvnTextureGetLevels", .Get32 { at: 32 }),
+    ("nvnTextureBuilderSetLevels", .Set32 { at: 36 }),
+    ("nvnTextureBuilderGetLevels", .Get32 { at: 36 }),
+    ("nvnTextureGetStride", .Get32 { at: 36 }),
+    ("nvnTextureBuilderSetStride", .Set32 { at: 40 }),
+    ("nvnTextureBuilderGetStride", .Get32 { at: 40 }),
+    ("nvnTextureBuilderSetDepthStencilMode", .SetBytes { at: 73, many: 1 }),
+    ("nvnTextureBuilderGetDepthStencilMode", .Get8 { at: 73 }),
+    ("nvnTextureBuilderSetPackagedTextureData", .Set64s { at: 80, many: 1 }),
+    ("nvnTextureBuilderGetPackagedTextureData", .Get64 { at: 80 }),
+    ("nvnTextureBuilderGetRawStorageClass", .Answer { value: 1 }),
+    ("nvnTextureGetRawStorageClass", .Answer { value: 1 }),
+    ("nvnTextureBuilderGetZCullStorageSize", .Answer { value: 0 }),
+    ("nvnTextureGetZCullStorageSize", .Answer { value: 0 }),
+    ("nvnDeviceIsExternalDebuggerAttached", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearColor", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearColori", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearColorui", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearColorIndex", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearColoriIndex", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearColoruiIndex", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearDepth", .Answer { value: 0 }),
+    ("nvnDeviceRegisterFastClearStencil", .Answer { value: 0 }),
+    ("nvnTextureGetDepthStencilMode", .Get8 { at: 53 }),
+    ("nvnTextureGetDebugID", .Get64 { at: 120 }),
+    ("nvnTextureGetTextureAddress", .Get64 { at: 96 }),
+    ("nvnTextureGetMemoryPool", .Get64 { at: 104 }),
+    ("nvnTextureGetMemoryOffset", .Get64 { at: 112 }),
+    ("nvnTexturePoolFinalize", .Clear { bytes: 24 }),
+    ("nvnSamplerPoolFinalize", .Clear { bytes: 24 }),
+    ("nvnProgramBuilderSetDevice", .Set64s { at: 8, many: 1 }),
+    ("nvnWindowBuilderSetNativeWindow", .Set64s { at: 8, many: 1 })
+]

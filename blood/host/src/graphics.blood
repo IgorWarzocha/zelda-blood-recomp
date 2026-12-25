@@ -1,0 +1,256 @@
+namespace host
+
+// The game's graphics calls and its one display.
+
+@derive(Copy)
+enum GraphicsCall {
+    /// Memory and allocators for a driver this one does without.
+    Nothing, Start
+    /// Find a graphics function by name.
+    Bootstrap, FindForDevice
+    OpenViewer, OpenDisplay, CreateLayer, FindWindow, FindVsync
+    /// What the display cannot do.
+    Unable, PaperWhite
+    /// Wishes about the display that change nothing.
+    DisplayWish, LayerWish
+}
+
+const GRAPHICS_CALLS: [(str, GraphicsCall); 18] = [
+    ("_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", .Nothing),
+    ("_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", .Nothing),
+    ("_ZN2nv18InitializeGraphicsEPvm", .Start),
+    ("_ZN2nv9InitCheckEv", .Nothing),
+    ("nvnBootstrapLoader", .Bootstrap),
+    ("_ZN2nn2vi10InitializeEv", .OpenViewer),
+    ("_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE", .OpenDisplay),
+    ("_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayE", .CreateLayer),
+    ("_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE", .FindWindow),
+    ("_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", .FindVsync),
+    ("_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE", .Unable),
+    ("_ZN2nn2vi24QueryDisplayVrrSupportedEPbPKNS0_7DisplayE", .Unable),
+    ("_ZN2nn2vi25QueryDisplayHdrPaperWhiteEPtPKNS0_7DisplayE", .PaperWhite),
+    ("_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb", .DisplayWish),
+    ("_ZN2nn2vi28SetLayerExtendedSwapIntervalEPNS0_5LayerEii", .LayerWish),
+    ("_ZN2nn2vi30ClearLayerExtendedSwapIntervalEPNS0_5LayerE", .LayerWish),
+    ("_ZN2nn2vi52SetLayerNextHdrExtendedContentLuminanceRangeMetadataEPNS0_5LayerEtt", .LayerWish),
+    ("_ZN2nn2vi52SetLayerNextHdrStandardContentLuminanceRangeMetadataEPNS0_5LayerEtt", .LayerWish)
+]
+
+/// The game asks for this one like for the others, but the host answers it.
+const FIND_FOR_DEVICE: str = "nvnDeviceGetProcAddress"
+/// Functions the game may ask for that nothing here carries out. Asking is
+/// fine; only calling one ends the game.
+const MOST_UNKNOWN: u64 = 4096
+
+const NO_DISPLAY: u64 = 0xf601
+/// Reference white, in nits.
+const PAPER_WHITE: [u8; 2] = [203, 0]
+const REFRESH: u64 = 60
+const TICK_NS: u64 = SECOND / lifted.TICK_HZ
+/// Longer than any run, and short enough to add to a time.
+const FOREVER: u64 = 1 << 62
+
+struct Display {
+    /// What the game knows the display, its layer and its window by.
+    names: Option<[u64; 3]>
+    /// Where the game keeps the event for each refresh, and that event.
+    vsync: Option<u64>
+    refresh: Option<kernel.EventId>
+    /// Functions asked for in vain.
+    unknown: Vec<str>
+}
+
+fn Display.new() -> Display {
+    Display { names: .None, vsync: .None, refresh: .None, unknown: [] }
+}
+
+fn Host.graphics_call(h: Host, mut t: Thread, call: GraphicsCall) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+} fails { Halt } {
+    let first = t.lane.state.cpu.x[0]
+    let second = t.lane.state.cpu.x[1]
+    match call {
+        .Nothing => first
+        .Start => {
+            if (first == 0) != (second == 0) { fail .Fault { detail: "graphics memory without a size, or a size without memory" } }
+            first
+        }
+        .Bootstrap => h.find_function(first)?
+        .FindForDevice => h.find_function(second)?
+        .OpenViewer => {
+            h.open_viewer()?
+            first
+        }
+        .OpenDisplay => h.name_part(first, .None, 0)?
+        .CreateLayer => h.name_part(first, .Some(second), 1)?
+        .FindWindow => h.name_part(first, .Some(second), 2)?
+        .FindVsync => h.find_vsync(mut t, first, second)?
+        .Unable => {
+            if first != 0 { h.write(first, [0])? }
+            0
+        }
+        .PaperWhite => {
+            if first != 0 { h.write(first, PAPER_WHITE)? }
+            0
+        }
+        .DisplayWish => if h.is_named(first, 0) { 0 } else { NO_DISPLAY }
+        .LayerWish => if h.is_named(first, 1) { 0 } else { NO_DISPLAY }
+    }
+}
+
+/// Where the game finds the graphics function whose name is at `address`.
+fn Host.find_function(h: Host, address: u64) -> u64 needs { memory.GuestIo } fails { Halt } {
+    if address == 0 { return 0 }
+    let name = h.read_text(address, 128)?
+    if h.functions.lookup(name) is .Some(at) { return at }
+    let place = h.display.with { mut d =>
+        let seen: Option<u64> = .None
+        for i in 0..d.unknown.len() {
+            if d.unknown[i] == name { seen = .Some(i) }
+        }
+        if seen.is_none() && d.unknown.len() < MOST_UNKNOWN {
+            seen = .Some(d.unknown.len())
+            d.unknown.push(name.clone())
+        }
+        seen
+    }
+    if place is .Some(i) { address_of(CALLBACKS + h.natives.len() + i) } else { 0 }
+}
+
+/// The name of the function the game was told is at `function` though nothing
+/// carries it out.
+fn Host.unknown_function(h: Host, function: u64) -> Option<str> {
+    let first = CALLBACKS + h.natives.len()
+    if function < first { return .None }
+    h.display.with { mut d => d.unknown.get_cloned(function - first) }
+}
+
+fn Host.open_viewer(h: Host) needs { memory.GuestIo, platform.OsMem } fails { Halt } {
+    if h.display.with({ mut d => d.names.is_some() }) { return }
+    let made = std.sync.Shared.with_mutex(h.space) { mut space =>
+        try {
+            let names = [0u64; 3]
+            for i in 0..names.len() { names[i] = space.kernel_alloc(64, 16)?.get() }
+            names
+        }
+    }
+    match made {
+        .Ok(names) => h.display.with { mut d => d.names = .Some(names) }
+        .Err(e) => fail .Fault { detail: "display: ${e.message()}" }
+    }
+}
+
+fn Host.is_named(h: Host, name: u64, part: u64) -> bool {
+    h.display.with { mut d => if d.names is .Some(names) { names[part] == name } else { false } }
+}
+
+/// Give the game its name for a part of the display. `of` must name the part
+/// before it.
+fn Host.name_part(h: Host, out: u64, of: Option<u64>, part: u64) -> u64 needs { memory.GuestIo } fails { Halt } {
+    let .Some(names) = h.display.with({ mut d => d.names }) else { return NO_DISPLAY }
+    if out == 0 { return NO_DISPLAY }
+    if of is .Some(name) {
+        if name != names[part - 1] { return NO_DISPLAY }
+    }
+    h.store_u64(out, names[part])?
+    0
+}
+
+fn Host.find_vsync(h: Host, mut t: Thread, address: u64, display: u64) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+} fails { Halt } {
+    if address == 0 || !h.is_named(display, 0) { return NO_DISPLAY }
+    if h.display.with({ mut d => d.vsync }) == .Some(address) { return 0 }
+    h.create_event(mut t, address, true)?
+    let handle = kernel.Handle.from_raw((h.call(mut t, h.sdk.writable_handle, [address])? & 0xffff_ffff).to_u32())
+    let event = h.after(h.kernel.with { mut k =>
+        let done = try writable_event(mut k, handle)
+        leave(mut k, move done)
+    })?
+    h.display.with { mut d =>
+        d.vsync = .Some(address)
+        d.refresh = .Some(event)
+    }
+    0
+}
+
+/// The event behind a handle, kept alive for the host.
+fn writable_event(mut k: kernel.Kernel, handle: kernel.Handle) -> kernel.EventId fails { kernel.KernelError } {
+    let .Some(.Event { id, end: .Writable }) = k.handles.get(handle) else {
+        fail kernel.KernelError.guest(.BadHandle)
+    }
+    let _ = k.copy_readable_event(id)?
+    id
+}
+
+/// The console's display refreshes 60 times a second whatever the game does.
+/// A refresh this thread sleeps through is gone, as it is on the console.
+fn Host.refresh(h: Host) needs { lifted.LiftedRaw, std.sys.Clock, std.tasks.Tasks } {
+    let count: u64 = 0
+    while !h.stopping.load(.Relaxed) {
+        count = std.num.max(count + 1, h.now() * REFRESH / SECOND)
+        let due = count * SECOND / REFRESH + 1
+        let now = h.now()
+        if due > now { std.tasks.sleep(std.time.nanos(due - now)) ?? () }
+        if h.display.with({ mut d => d.refresh }) is .Some(event) {
+            match try h.signal(event) {
+                .Err(.Fault { detail }) => h.give_up("display: $detail")
+                _ => ()
+            }
+        }
+    }
+}
+
+/// Carry out one of the game's graphics functions. Its answer is in the
+/// registers.
+fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+} fails { Halt } {
+    while true {
+        match try nvn_api.call(h.front, call, mut t.lane.state.cpu) {
+            .Ok(.Return) => return
+            .Ok(.Clock) => {
+                t.lane.state.cpu.x[0] = lifted.ticks() * TICK_NS
+                return
+            }
+            .Ok(.Callback { address, args, retry }) => {
+                let x = t.lane.state.cpu.x
+                let v = t.lane.state.cpu.v
+                let _ = h.call(mut t, address, args)?
+                t.lane.state.cpu.x = x
+                t.lane.state.cpu.v = v
+                if !retry { return }
+            }
+            .Ok(.Wait { until, limit, next }) => {
+                let came = h.wait_card(mut t, until, limit)?
+                match next {
+                    .Carry => return
+                    .Report => {
+                        t.lane.state.cpu.x[0] = if came { 1 } else { 2 }
+                        return
+                    }
+                    .Again => ()
+                }
+            }
+            .Err(.Fault { why, value }) => {
+                h.check_stop()?
+                fail .Fault { detail: "$why: ${hex(value)}" }
+            }
+            .Err(.Refill { bytes }) => fail .Fault { detail: "a command buffer is $bytes bytes short and has nobody to ask" }
+        }
+    }
+}
+
+/// Wait for the card, with other threads on the core. Says whether it came in
+/// time.
+fn Host.wait_card(h: Host, mut t: Thread, until: nvn_api.Moment, limit: u64) -> bool needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    if h.front.board.is_done(until) { return true }
+    if limit == 0 { return false }
+    let away = h.step_away(t)?
+    let came = h.front.board.wait(until, std.num.min(limit, FOREVER))
+    if away { h.come_back(mut t)? }
+    h.check_stop()?
+    came
+}

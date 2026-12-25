@@ -16,9 +16,16 @@ pub struct Settings {
     pub language: u64
     /// Keep the game running when its window is not in front.
     pub assume_focus: bool
+    /// The window's size in pixels.
+    pub window: (i32, i32)
+    pub fullscreen: bool
 }
 
-pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move profile: str) -> Settings needs { std.sys.Env } {
+pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move profile: str) -> Settings needs {
+    std.sys.Env, std.sys.Fs
+} fails { cfg.Error } {
+    let player = cfg.Settings.at_path(std.path.join(profile, "totk.ini"))?
+    if !player.is_set("TOTK_FULLSCREEN") { player.set("TOTK_FULLSCREEN", "1") }
     let fonts = std.path.normalize(std.path.join(romfs, "../../firmware/shared-fonts"))
     Settings {
         library,
@@ -27,7 +34,9 @@ pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move pr
         profile,
         fonts,
         language: language_code(std.sys.Env.var("TOTK_LANG") ?? switch_language(this_locale())),
-        assume_focus: std.sys.Env.var("TOTK_ASSUME_FOCUS") == .Some("1")
+        assume_focus: std.sys.Env.var("TOTK_ASSUME_FOCUS") == .Some("1"),
+        window: (1920, 1080),
+        fullscreen: player.boolean("TOTK_FULLSCREEN")?
     }
 }
 

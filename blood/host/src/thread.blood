@@ -27,11 +27,32 @@ fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
     }
 }
 
-/// Run the main thread and every thread it leads to, until the game ends.
-fn Host.run(h: Host, main: Start) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
+/// Run the game from its main thread to its end. The window stays on this host
+/// thread; everything else has its own.
+fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen) needs {
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    sdl_sys.Sdl3, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
     h.launch(main)
+    let instance = card.instance
+    let cards: Vec<Card> = [card]
+    let desk = std.sync.Mutex.new(cards)
+    scope {
+        let drawing = fork { h.draw(desk) }
+        let refreshing = fork { h.refresh() }
+        let playing = fork { h.run_threads() }
+        h.mind(mut screen, instance)
+        playing.join_ok()
+        refreshing.join_ok()
+        drawing.join_ok()
+    }
+    let _ = desk.into_inner()
+}
+
+/// Give every guest thread a host thread until the game ends.
+fn Host.run_threads(h: Host) needs {
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
+} {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         while true {
@@ -43,7 +64,7 @@ fn Host.run(h: Host, main: Start) needs {
 }
 
 fn Host.run_next(h: Host) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } {
     let s = h.starts.recv() catch { std.sync.ChannelClosed { .. } => return }
     match try h.run_thread(s) {
@@ -55,7 +76,7 @@ fn Host.run_next(h: Host) needs {
 }
 
 fn Host.run_thread(h: Host, s: Start) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let t = h.open_thread(s.id)?
     let ended = try h.run_opened(mut t, s)
@@ -64,7 +85,7 @@ fn Host.run_thread(h: Host, s: Start) needs {
 }
 
 fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     t.lane.state.cpu.sp = s.stack_top
     t.lane.state.cpu.tpidr = s.tls
@@ -84,7 +105,7 @@ fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
 
 /// Run each module's constructors.
 fn Host.construct(h: Host, mut t: Thread) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     for i in 0..h.modules.len() {
         let _ = h.call(mut t, h.modules[i].entry, [])?
@@ -97,7 +118,7 @@ fn Host.construct(h: Host, mut t: Thread) needs {
 
 /// Call a guest function and see it through.
 pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     for i in 0..arguments.len() {
         t.lane.state.cpu.x[i] = arguments[i]
@@ -128,7 +149,7 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
 }
 
 fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     match event {
         .HostCall { address } => h.host_call(mut t, address)?

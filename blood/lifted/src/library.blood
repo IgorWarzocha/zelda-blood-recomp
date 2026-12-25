@@ -44,7 +44,14 @@ pub struct PatchTable {
     pub scene: Option<SceneParameters>
 }
 
+/// A file the library was built from.
+pub struct Source {
+    pub name: str
+    pub sha256: str
+}
+
 pub struct Library {
+    pub sources: Vec<Source>
     pub modules: Vec<Module>
     pub patches: Vec<Patch>
     pub table: PatchTable
@@ -72,6 +79,13 @@ priv struct RawModule {
     base: u64
     size: u64
     count: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RawSource {
+    name: u64
+    sha256: u64
 }
 
 @repr(C)
@@ -136,7 +150,13 @@ pub fn open(path: str, epoch_ns: u64) -> Library needs { LiftedRaw, std.Unsafe }
     for i in 0..raw.patch_count {
         patches.push(words.read_at(i))
     }
-    Library { modules, patches, table: patch_table()? }
+    let sources: Vec<Source> = []
+    let files = std.ffi.Ptr.from_raw<RawSource>(raw.hashes)
+    for i in 0..raw.hash_count {
+        let s = files.read_at(i)
+        sources.push(Source { name: text(s.name), sha256: text(s.sha256) })
+    }
+    Library { sources, modules, patches, table: patch_table()? }
 }
 
 priv fn patch_table() -> PatchTable needs { LiftedRaw, std.Unsafe } fails { Error } {

@@ -432,12 +432,13 @@ pub fn SharedBacking.new(len: u64) -> SharedBacking needs { platform.OsMem } fai
     if len == 0 {
         fail HostFail.new(0, 0)
     }
-    let fd = match move try platform.OsMem.memfd_create("guest-pages", platform.MFD_CLOEXEC) {
+    let fd = match move try platform.OsMem.memfd_create("guest-pages", platform.MFD_CLOEXEC | platform.MFD_ALLOW_SEALING) {
         .Ok(f) => f
         .Err(_) => fail HostFail.new(0, len)
     }
     errdefer platform.OsMem.memfd_close_quiet(move fd)
-    match try platform.OsMem.memfd_resize(fd, len) {
+    // The graphics driver shares only files that cannot shrink.
+    match try { platform.OsMem.memfd_resize(fd, len)?; platform.OsMem.memfd_seal_size(fd)? } {
         .Ok(_) => {}
         .Err(_) => fail HostFail.new(0, len)
     }

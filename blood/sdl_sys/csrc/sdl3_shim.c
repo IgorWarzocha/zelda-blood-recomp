@@ -173,6 +173,31 @@ uint64_t zsdl_vulkan_create_surface(uint64_t window, uint64_t vk_instance) {
     return (uint64_t)(uintptr_t)surface;
 }
 
+int32_t zsdl_set_hint(const char *name, const char *value) {
+    return SDL_SetHint(name, value) ? 0 : -1;
+}
+
+int32_t zsdl_set_fullscreen(uint64_t window, int32_t on) {
+    SDL_Window *win = (SDL_Window *)(uintptr_t)window;
+    bool ok = SDL_SetWindowFullscreen(win, on != 0);
+    SDL_SyncWindow(win);
+    return ok ? 0 : -1;
+}
+
+uint64_t zsdl_window_flags(uint64_t window) {
+    return (uint64_t)SDL_GetWindowFlags((SDL_Window *)(uintptr_t)window);
+}
+
+// Makes the window this many pixels large, whatever the display's scale.
+int32_t zsdl_set_window_pixels(uint64_t window, int32_t width, int32_t height) {
+    SDL_Window *win = (SDL_Window *)(uintptr_t)window;
+    float scale = SDL_GetWindowDisplayScale(win);
+    if (!(scale > 0.0f)) {
+        scale = 1.0f;
+    }
+    return SDL_SetWindowSize(win, (int)((float)width / scale + 0.5f), (int)((float)height / scale + 0.5f)) ? 0 : -1;
+}
+
 int32_t zsdl_show_window(uint64_t window) {
     if (window == 0) {
         return -1;
@@ -189,12 +214,13 @@ int32_t zsdl_raise_window(uint64_t window) {
 
 // --- Event Polling ---
 
-int32_t zsdl_poll_event(ZsdlEvent *out_event) {
+// Waits up to `ms` milliseconds for an event; 0 only looks.
+int32_t zsdl_wait_event(ZsdlEvent *out_event, int32_t ms) {
     if (out_event == NULL) {
         return 0;
     }
     SDL_Event ev;
-    if (!SDL_PollEvent(&ev)) {
+    if (!(ms > 0 ? SDL_WaitEventTimeout(&ev, ms) : SDL_PollEvent(&ev))) {
         return 0;
     }
     memset(out_event, 0, sizeof(*out_event));
@@ -302,6 +328,10 @@ int32_t zsdl_poll_event(ZsdlEvent *out_event) {
             break;
     }
     return 1;
+}
+
+int32_t zsdl_poll_event(ZsdlEvent *out_event) {
+    return zsdl_wait_event(out_event, 0);
 }
 
 // --- Gamepad ---
