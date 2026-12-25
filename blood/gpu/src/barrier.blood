@@ -70,7 +70,8 @@ pub fn Image.order(
 }
 
 /// Make a new image usable, holding zeros or, when the caller is about to fill
-/// all of it, anything. No render pass may be open.
+/// all of it, anything. Compressed ones cannot be cleared and hold anything
+/// too. No render pass may be open.
 pub fn Image.begin(
     i: Image,
     mut g: Gpu,
@@ -83,7 +84,8 @@ pub fn Image.begin(
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     let nothing = Use { stages: 0, access: 0 }
     i.order(command, nothing, Use { stages: ANY_STAGE, access: ANY_READ | ANY_WRITE }, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, general, mut a)
-    if !zeros {
+    let compressed = if format_block(i.format) is .Some(b) { b.width > 1 } else { false }
+    if !zeros || compressed {
         return
     }
     let b = Barrier {}

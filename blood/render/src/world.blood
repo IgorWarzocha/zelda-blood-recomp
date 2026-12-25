@@ -19,7 +19,7 @@ struct Signal {
 }
 
 /// Moments that are over when the card reaches `value`.
-struct Due {
+pub struct Due {
     value: u64
     moments: Vec<nvn_api.Moment>
     /// Somebody waits for the memory itself.
@@ -27,7 +27,7 @@ struct Due {
 }
 
 /// A picture for the window, or none when there was nothing to show.
-struct Frame {
+pub struct Frame {
     picture: Option<gpu.Picture>
     /// Screen refreshes it stays for, 0 for as few as possible.
     interval: u32
@@ -74,7 +74,7 @@ fn World.new(
     move screen: std.sync.Sink<Frame>
 ) -> World {
     World {
-        card, shaders, base, pipelines, layouts: Layouts.new(), upper_left: true, near_is_zero: false
+        card, shaders, base, pipelines, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         condition_of: 0, draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], signals: []
         listening: false, frame: .None, watch, screen, told_ahead: false, complaints: Map.new()
     }
@@ -265,7 +265,7 @@ fn World.submit(
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
     w.card.recorder.finish(mut w.card.gpu)?
-    if w.draws + w.dispatches > 0 && !w.told_ahead {
+    if !w.told_ahead && w.card.textures.has_written() {
         f.set_ahead(true)
         w.told_ahead = true
     }

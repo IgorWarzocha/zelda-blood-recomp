@@ -83,6 +83,16 @@ fn Card.copy_texels(
     }
 }
 
+priv fn slices(regions: [gpu.Region]) -> Vec<gpu.Region> {
+    let out: Vec<gpu.Region> = []
+    for r in regions {
+        for i in 0..r.depth {
+            out.push(gpu.Region { z: r.z + i, depth: 1, ..r })
+        }
+    }
+    out
+}
+
 fn Card.copy_textures(
     mut c: Card,
     from: nvn_api.Bound,
@@ -93,6 +103,11 @@ fn Card.copy_textures(
     let (a, b) = (c.known(from)?, c.known(to)?)
     let sources = c.box(from, source, false)?.regions(plane(a, from)?)
     let targets = c.box(to, target, false)?.regions(plane(b, to)?)
+    // Layers go to slices one at a time.
+    if sources.len() != targets.len() {
+        sources = slices(sources)
+        targets = slices(targets)
+    }
     if sources.len() != targets.len() {
         fail Fault { why: "copy between different numbers of layers", value: sources.len() }
     }
@@ -153,7 +168,7 @@ fn Card.take_texels(
 ) -> (gpu.Buffer, Packing) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
     let area = c.box(b, r, false)?
     let p = area.packing(c.known(b)?, 0, 0)?
-    let into = gpu.Buffer.staging(c.gpu.device, c.gpu.allocator, p.bytes)?
+    let into = gpu.Buffer.readback(c.gpu.device, c.gpu.allocator, p.bytes)?
     c.copy_box(b, area, p, into.span(), false)?
     (into, p)
 }

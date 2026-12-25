@@ -93,6 +93,8 @@ pub struct Ordering {
     /// Overwriting waits for them all, as the game's own hardware does when it
     /// switches from drawing to copying.
     reading: u64
+    /// Stages that already come after all of those.
+    waited: u64
     /// Those of the command being gathered, which its barrier does not cover.
     coming: u64
     images: Vec<ImageUse>
@@ -118,6 +120,7 @@ pub fn Ordering.new(device: Device) -> Ordering {
         shaders: shader_stages(device.caps)
         writes: []
         reading: 0
+        waited: 0
         coming: 0
         images: []
         fresh: false
@@ -152,13 +155,14 @@ pub fn shader_stages(c: Caps) -> u64 {
 /// Memory about to be read.
 pub fn Ordering.read(mut o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
     o.coming |= by.stages
-    o.after_writes(place, bytes, Use { stages: by.stages, access: ANY_READ }, mut b)
+    o.after_writes(place, bytes, Use { stages: by.stages, access: ANY_READ }, false, mut b)
 }
 
-priv fn Ordering.after_writes(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
+/// Whoever has seen a write must still wait to replace it.
+priv fn Ordering.after_writes(o: Ordering, place: u64, bytes: u64, by: Use, replaces: bool, mut b: Barrier) {
     let high = place + bytes
     for w in o.writes {
-        if w.low < high && place < w.high && by.stages & ~w.seen != 0 {
+        if w.low < high && place < w.high && (replaces || by.stages & ~w.seen != 0) {
             b.add(w.by, by)
         }
     }
@@ -170,10 +174,10 @@ pub fn Ordering.write(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barri
     if bytes == 0 {
         return
     }
-    if o.reading != 0 {
+    if o.reading != 0 && by.stages & ~o.waited != 0 {
         b.add(Use { stages: o.reading, access: 0 }, by)
     }
-    o.after_writes(place, bytes, Use { stages: by.stages, access: by.access | ANY_READ }, mut b)
+    o.after_writes(place, bytes, Use { stages: by.stages, access: by.access | ANY_READ }, true, mut b)
 }
 
 /// Remember a write.
@@ -200,7 +204,7 @@ pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
 pub fn Ordering.image(mut o: Ordering, image: u64, by: Use, writes: bool, mut b: Barrier) {
     let at = o.find_image(image)
     let u = o.images[at]
-    if u.written.stages != 0 && by.stages & ~u.seen != 0 {
+    if u.written.stages != 0 && (writes || by.stages & ~u.seen != 0) {
         b.add(u.written, by)
     }
     if writes {
@@ -419,8 +423,11 @@ pub fn Ordering.emit(
 
 /// What was gathered now counts as done, after the barrier.
 priv fn Ordering.command_follows(mut o: Ordering) {
-    o.reading |= o.coming
-    o.coming = 0
+    if o.coming != 0 {
+        o.reading |= o.coming
+        o.coming = 0
+        o.waited = 0
+    }
     for u in mut o.images {
         u.coming = false
     }
@@ -443,7 +450,10 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
         o.writes = left
     }
     if covers(b.before, Use { stages: o.reading, access: 0 }) {
-        o.reading = 0
+        o.waited |= stages
+        if o.waited == std.u64.MAX {
+            o.reading = 0
+        }
     }
     if any_read || b.after.access & SHADER_READS == SHADER_READS {
         let shaders = o.shaders

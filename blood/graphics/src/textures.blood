@@ -245,16 +245,16 @@ pub fn Textures.prepare(
         return
     }
     if overwrite is .Some(parts) {
+        if t.all[id].blank {
+            // What is about to be overwritten counts as arriving.
+            r.interrupt(mut g)?
+            t.start(mut g, mut r, id)?
+        }
         let numbers = t.all[id].numbers(parts)
         for part in numbers {
             let e = t.all[id].extent(part)
             t.all[id].stale.remove(e.start, e.end)
             t.all[id].pulls = without(t.all[id].pulls, part)
-        }
-        if t.all[id].blank && numbers.len() == t.all[id].parts.len() {
-            r.interrupt(mut g)?
-            t.all[id].image.begin(mut g, mut r.ordering, false)?
-            t.all[id].blank = false
         }
     }
     if !t.all[id].is_current() {
@@ -545,6 +545,11 @@ priv fn Textures.outdate(mut t: Textures, id: u64, place: u64, bytes: u64) {
     }
     t.all[id].noted = .None
     t.expect(id)
+}
+
+/// Whether any image was ever written to.
+pub fn Textures.has_written(t: Textures) -> bool {
+    t.clock > 0
 }
 
 /// Whether images hold anything newer than these bytes.

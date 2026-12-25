@@ -13,25 +13,6 @@ pub linear struct Worker {
     ready: u64
 }
 
-/// What each thread takes its work from.
-pub linear struct Channels {
-    pub work: std.sync.Channel<nvn_api.Work>
-    due: std.sync.Channel<Due>
-    frames: std.sync.Channel<Frame>
-}
-
-pub fn Channels.new() -> Channels {
-    Channels { work: std.sync.Channel.unbounded<nvn_api.Work>(), due: std.sync.Channel.unbounded<Due>(), frames: std.sync.Channel.unbounded<Frame>() }
-}
-
-/// Nobody uses them any more.
-pub fn Channels.close(move c: Channels) {
-    let Channels { work, due, frames } = c
-    work.release()
-    due.release()
-    frames.release()
-}
-
 /// `memory` is the file behind the game's memory, which starts at `base`, and
 /// `prepared` the directory of shaders compiled before.
 pub fn Worker.open(
@@ -41,7 +22,8 @@ pub fn Worker.open(
     bytes: u64,
     clock_hz: u64,
     prepared: str,
-    c: Channels
+    due: std.sync.Channel<Due>,
+    frames: std.sync.Channel<Frame>
 ) -> Worker needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Fs, std.sys.Stdio } fails { gpu.Error, shader.Error } {
     let shared = gpu.GuestMemory.new(g, memory, bytes)?
     let table = gpu.PageTable.new(mut g)?
@@ -50,20 +32,53 @@ pub fn Worker.open(
     let card = Card.new(move g, move recorder, graphics.Space.new(move shared, move table), move textures)
     let pipelines = Pipelines.new(card.gpu)?
     let shaders = Shaders.open(prepared)?
-    Worker { world: World.new(move card, move shaders, move pipelines, base, c.due.sink(), c.frames.sink()), queues: [], ready: 0 }
+    Worker { world: World.new(move card, move shaders, move pipelines, base, due.sink(), frames.sink()), queues: [], ready: 0 }
+}
+
+/// Finish what was handed over and let go of everything.
+pub fn Worker.close(
+    move r: Worker
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Fs, std.sys.Stdio } fails { gpu.Error } {
+    let Worker { world, .. } = r
+    let World { card, shaders, pipelines, watch, screen, .. } = world
+    let Card { gpu: g, recorder, space, textures, tables, .. } = card
+    watch.release()
+    screen.release()
+    let ended = try let_go(mut g, move recorder, move textures, move tables)
+    pipelines.close(g)
+    shaders.close(g)
+    space.close(g)
+    g.close()
+    ended?
+}
+
+/// Have the card finish with everything the game put on it.
+priv fn let_go(
+    mut g: gpu.Gpu,
+    move recorder: gpu.Recorder,
+    move textures: graphics.Textures,
+    move tables: graphics.Descriptors
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    tables.retire(mut g)?
+    textures.retire(mut g, mut recorder)?
+    recorder.finish(mut g)?
+    recorder.retire(mut g)?
+    let last = g.submit([], .None)?
+    g.wait(last)?
+    g.collect()?
 }
 
 /// Serve the game until it hangs up.
 pub fn Worker.run(
     mut r: Worker,
     f: nvn_api.Front,
-    c: Channels
+    work: std.sync.Channel<nvn_api.Work>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
     loop {
-        let next = c.work.try_recv()
+        let next = work.try_recv()
         match move next {
-            .Ok(work) => {
-                r.take(f, move work)?
+            .Ok(item) => {
+                r.take(f, move item)?
                 continue
             }
             .Err(why) => {
@@ -80,10 +95,10 @@ pub fn Worker.run(
         if r.read_ahead() {
             continue
         }
-        let work = c.work.recv() catch {
+        let item = work.recv() catch {
             std.sync.ChannelClosed { .. } => return
         }
-        r.take(f, move work)?
+        r.take(f, move item)?
     }
 }
 
@@ -287,14 +302,13 @@ pub fn watch(
     device: gpu.Device,
     timeline: gpu.Timeline,
     f: nvn_api.Front,
-    c: Channels
+    due: std.sync.Channel<Due>,
+    work: std.sync.Channel<nvn_api.Work>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
-    let again = c.work.sink()
-    defer std.sync.Sink.release(move again)
     loop {
-        let next = c.due.recv() catch {
+        let next = due.recv() catch {
             std.sync.ChannelClosed { .. } => return
         }
         while !timeline.wait_for(mut a, device, next.value, SLOW_NS)? {
@@ -304,7 +318,7 @@ pub fn watch(
             f.board.finish(m)
         }
         if next.wake {
-            let _ = again.send(.Flush)
+            let _ = work.send(.Flush)
         }
     }
 }

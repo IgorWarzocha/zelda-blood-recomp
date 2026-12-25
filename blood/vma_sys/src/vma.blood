@@ -40,7 +40,7 @@ pub const SEQUENTIAL_WRITE: u32 = 0x400
 pub const RANDOM_ACCESS: u32 = 0x800
 
 /// Safe to call from several threads at once; the library has its own lock.
-pub extern service Vma {
+pub shareable extern service Vma {
     fn create(instance: u64, physical: u64, device: u64, api_version: u32, flags: u32, mut allocator: u64) -> i32 = "zvma_create"
     fn destroy(allocator: u64) = "zvma_destroy"
     fn allocate_buffer(allocator: u64, buffer: u64, placement: Placement, mut out: Memory) -> i32 = "zvma_allocate_buffer"

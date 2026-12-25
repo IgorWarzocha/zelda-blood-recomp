@@ -62,6 +62,17 @@ pub fn Buffer.staging(
     Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, map: true })?
 }
 
+/// Memory the GPU copies to for the processor to read.
+pub fn Buffer.readback(
+    device: Device,
+    allocator: Allocator,
+    size: u64
+) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let cached = vulkan_sys.VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+    Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT | cached, map: true })?
+}
+
 /// The card's own memory, filled by the processor for shaders to read. The
 /// processor must never read it back.
 pub fn Buffer.operands(
