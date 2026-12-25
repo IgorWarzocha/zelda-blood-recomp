@@ -162,30 +162,18 @@ pub fn low_candidates(config: LayoutConfig, mods_lo: u64) -> Vec<u64> {
     }
 }
 
-pub fn alias_candidates(config: LayoutConfig, low: u64, mods_lo: u64) -> Vec<u64> {
-    let found: Vec<u64> = []
+/// Where the alias region goes for a stack and heap block at `low`.
+pub fn alias_after(config: LayoutConfig, low: u64, mods_lo: u64) -> Option<u64> {
     let .Some(start) = checked_add_u64(low, config.low_size) else {
-        return found
+        return .None
     }
-    let .Some(first) = align_up(start, config.alias_align) else {
-        return found
+    let .Some(at) = align_up(start, config.alias_align) else {
+        return .None
     }
-    if config.alias_align == 0 || config.alias_size == 0 {
-        return found
+    let .Some(end) = checked_add_u64(at, config.alias_size) else {
+        return .None
     }
-    loop (at: u64 = first) {
-        let .Some(end) = checked_add_u64(at, config.alias_size) else {
-            break found
-        }
-        if end > mods_lo {
-            break found
-        }
-        found.push(at)
-        let .Some(next) = checked_add_u64(at, config.alias_align) else {
-            break found
-        }
-        continue(next)
-    }
+    if config.alias_align == 0 || config.alias_size == 0 || end > mods_lo { .None } else { .Some(at) }
 }
 
 /// Reserves every region using the standard 39-bit Horizon layout (`mem_init`).
@@ -263,36 +251,17 @@ priv fn AddressSpace.try_reserve(
         HostFail { .. } => fail Error.RegionTaken { what: "the host-function window" }
     }
 
-    let low_cands = low_candidates(config, mods_lo)
-    let low_opt: Option<u64> = loop (i: u64 = 0) {
-        if i >= low_cands.len() {
-            break .None
+    // One file holds all of it, so that the graphics card can see all of it.
+    let placed: Option<(u64, u64)> = .None
+    for at in low_candidates(config, mods_lo) {
+        let .Some(alias) = alias_after(config, at, mods_lo) else { continue }
+        if (try sp.host.reserve(at, alias + config.alias_size - at, true)).is_ok() {
+            placed = .Some((at, alias))
+            break
         }
-        let at = low_cands[i]
-        let ok = try sp.host.reserve(at, config.low_size, true)
-        if ok.is_ok() {
-            break .Some(at)
-        }
-        continue(i + 1)
     }
-    let .Some(low) = low_opt else {
-        fail Error.RegionTaken { what: "the stack and heap block" }
-    }
-
-    let alias_cands = alias_candidates(config, low, mods_lo)
-    let alias_opt: Option<u64> = loop (i: u64 = 0) {
-        if i >= alias_cands.len() {
-            break .None
-        }
-        let at = alias_cands[i]
-        let ok = try sp.host.reserve(at, config.alias_size, true)
-        if ok.is_ok() {
-            break .Some(at)
-        }
-        continue(i + 1)
-    }
-    let .Some(alias) = alias_opt else {
-        fail Error.RegionTaken { what: "the alias region" }
+    let .Some((low, alias)) = placed else {
+        fail Error.RegionTaken { what: "the stack, heap and alias regions" }
     }
 
     sp.config = config.duplicate()
@@ -430,7 +399,7 @@ pub fn AddressSpace.read(sp: AddressSpace, addr: GuestAddr, mut out: [u8]) -> ()
     sp.host.read_guest(addr.raw, mut out)?
 }
 
-/// The file behind the heap and the stacks, for as long as the space lives.
+/// The file behind the heap, the stacks and the alias region, for as long as the space lives.
 pub fn AddressSpace.heap_file(sp: AddressSpace) -> Option<BackingFile> {
     sp.host.file_at(sp.layout.heap.base.raw)
 }
