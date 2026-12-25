@@ -1,0 +1,133 @@
+namespace render
+
+// Before the first game, has the driver compile every shader in the game's
+// files. The driver keeps what it compiles, so that later the game never
+// waits for it, wherever the player goes.
+
+/// How far the preparation is, for whoever shows it.
+pub struct Progress {
+    priv done: std.sync.Atomic<u64>
+    priv total: std.sync.Atomic<u64>
+    /// Give up; what is done stays done.
+    priv stop: std.sync.Atomic<bool>
+}
+
+pub fn Progress.new() -> Progress {
+    Progress { done: std.sync.Atomic.new(0), total: std.sync.Atomic.new(0), stop: std.sync.Atomic.new(false) }
+}
+
+/// Shaders done and all there are, both 0 until they have been counted.
+pub fn Progress.read(p: Progress) -> (u64, u64) {
+    (p.done.load(.Relaxed), p.total.load(.Relaxed))
+}
+
+pub fn Progress.cancel(p: Progress) {
+    p.stop.store(true, .Relaxed)
+}
+
+/// Every different shader found so far.
+priv struct Haul {
+    seen: Set<Digest>
+    found: Vec<shader.Found>
+    problems: Vec<str>
+}
+
+/// What the compiled shaders depend on: the driver, this program and the
+/// game's files. A file changes size or time when it is written again.
+priv fn stamp(d: gpu.Device, romfs: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let me = version("/proc/self/exe")?
+    let game = version(std.path.join(romfs, "romfs.bin"))?
+    let driver = if d.pipeline_key is .Some(k) { std.enc.hex_str(k) } else { "" }
+    "$driver $me $game"
+}
+
+/// The size and time of the file a path leads to.
+priv fn version(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let s = std.sys.Fs.stat_fd(fd)?
+    "${s.len} ${s.modified.ns}"
+}
+
+/// Whether everything has been compiled before.
+pub fn is_warm(g: gpu.Gpu, romfs: str, directory: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(std.path.join(directory, READY))? == stamp(g.device, romfs)?
+    } catch {
+        _ => false
+    }
+}
+
+/// The file that says so.
+priv const READY: str = "ready"
+
+/// Compile everything. `romfs` holds the game's files, `directory` what is
+/// remembered about shaders between runs.
+pub fn warm(
+    g: gpu.Gpu,
+    romfs: str,
+    directory: str,
+    progress: Progress
+) needs {
+    vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
+} fails { shader_prep.Error, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let kit = Kit.of(g)
+    let habits = Habits.load(std.path.join(directory, HABITS))
+    let library = shader_prep.Library.open(romfs)?
+    let haul = std.sync.Mutex.new(Haul { seen: Set.new(), found: [], problems: [] })
+    let width = std.tasks.Tasks.width()
+    std.tasks.for_n_unordered(library.len(), width) { at => read_file(library, at, haul) }
+    let Haul { found, problems, .. } = haul.into_inner()
+    for p in problems {
+        std.sys.Stdio.eprintln("render: $p")
+    }
+    progress.total.store(found.len(), .Relaxed)
+    std.sys.Stdio.eprintln("render: ${found.len()} shaders to prepare, found in ${(std.sys.Clock.now() - start) / 1_000_000} ms")
+    let broken = std.sync.Atomic.new(0u64)
+    std.tasks.for_n_unordered(found.len(), width) { at => warm_one(kit, found[at], habits, progress, broken) }
+    std.sys.Stdio.eprintln("render: prepared in ${(std.sys.Clock.now() - start) / 1_000_000} ms, ${broken.load(.Relaxed)} failed")
+    if !progress.stop.load(.Relaxed) {
+        std.sys.Fs.write_atomic(std.path.join(directory, READY), std.bytes.of_str(stamp(g.device, romfs)?))?
+    }
+}
+
+priv fn read_file(l: shader_prep.Library, at: u64, haul: std.sync.Mutex<Haul>) needs { std.sys.Fs } {
+    let all = l.shaders(at) catch {
+        shader_prep.Error { detail } => {
+            haul.with { mut h => h.problems.push(detail) }
+            return
+        }
+    }
+    haul.with { mut h =>
+        for f in move all {
+            if h.seen.insert(Digest.of(f.source.identity())) {
+                h.found.push(f)
+            }
+        }
+    }
+}
+
+priv fn warm_one(
+    k: Kit,
+    f: shader.Found,
+    habits: Habits,
+    progress: Progress,
+    broken: std.sync.Atomic<u64>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } {
+    if progress.stop.load(.Relaxed) {
+        return
+    }
+    let a = vulkan_sys.CallArena.new()
+    let before: Option<(u64, shader.Source)> = if f.task is .Some(t) { .Some((1, t.clone())) } else { .None }
+    match try_build(k, Job { at: 0, source: f.source.clone(), task: before, more: habits.of(f.source) }, mut a) {
+        .Ok(p) => p.drop_parts(k.device)
+        .Err(e) => {
+            if broken.fetch_add(1, .Relaxed) < 20_000 {
+                std.sys.Stdio.eprintln("render: ${e.why} (${std.enc.hex_32(f.source.identity())})")
+            }
+        }
+    }
+    a.clear()
+    let _ = progress.done.fetch_add(1, .Relaxed)
+}
