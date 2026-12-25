@@ -34,8 +34,8 @@ struct Verdicts {
     /// Byte envelope covering all valid entries in `made`.
     priv lo: u64
     priv hi: u64
-    /// 64-bit bloom over `(word_addr >> 4) & 63` for fast small-write rejection.
-    priv bloom: u64
+    /// 256-bit 4 KiB page bloom over `(word_addr >> 12) & 255` for fast rejection.
+    priv bloom: [u64; 4]
     /// Reusable scratch for `judge` and `foresee`.
     priv pairs: Vec<gpu.Pair>
     priv wanted: Vec<Condition>
@@ -45,7 +45,7 @@ struct Verdicts {
 
 fn Verdicts.new() -> Verdicts {
     Verdicts {
-        made: [], last: 0, within: 0, lo: std.u64.MAX, hi: 0, bloom: 0
+        made: [], last: 0, within: 0, lo: std.u64.MAX, hi: 0, bloom: [0; 4]
         pairs: Vec.with_capacity(TOGETHER), wanted: Vec.with_capacity(TOGETHER)
         known: Set.new(), reported: Set.new()
     }
@@ -57,7 +57,19 @@ fn Verdicts.clear(mut v: Verdicts) {
     v.last = 0
     v.lo = std.u64.MAX
     v.hi = 0
-    v.bloom = 0
+    v.bloom = [0; 4]
+}
+
+@inline
+priv fn Verdicts.mark_page(mut v: Verdicts, page: u64) {
+    let idx = page & 255
+    v.bloom[idx >> 6] |= 1u64 << (idx & 63)
+}
+
+@inline
+priv fn Verdicts.has_page(v: Verdicts, page: u64) -> bool {
+    let idx = page & 255
+    (v.bloom[idx >> 6] & (1u64 << (idx & 63))) != 0
 }
 
 /// This memory has changed.
@@ -68,14 +80,17 @@ fn Verdicts.wrote(mut v: Verdicts, place: u64, bytes: u64) {
     if place < v.lo && bytes <= v.lo - place {
         return
     }
-    if bytes <= 64 && place <= std.u64.MAX - bytes {
-        let b0 = place >> 4
-        let b1 = (place + bytes - 1) >> 4
-        let hit: u64 = 0
-        for b in b0..b1 + 1 {
-            hit |= 1u64 << (b & 63)
+    if bytes <= 65536 && place <= std.u64.MAX - bytes {
+        let p0 = place >> 12
+        let p1 = (place + bytes - 1) >> 12
+        let hit = false
+        for p in p0..p1 + 1 {
+            if v.has_page(p) {
+                hit = true
+                break
+            }
         }
-        if v.bloom & hit == 0 {
+        if !hit {
             return
         }
     }
@@ -140,8 +155,10 @@ priv fn Card.judge(
                 let second_end = second + 8
                 if first_end > c.verdicts.hi { c.verdicts.hi = first_end }
                 if second_end > c.verdicts.hi { c.verdicts.hi = second_end }
-                c.verdicts.bloom |= (1u64 << ((first >> 4) & 63)) | (1u64 << (((first + 7) >> 4) & 63))
-                    | (1u64 << ((second >> 4) & 63)) | (1u64 << (((second + 7) >> 4) & 63))
+                c.verdicts.mark_page(first >> 12)
+                c.verdicts.mark_page((first + 7) >> 12)
+                c.verdicts.mark_page(second >> 12)
+                c.verdicts.mark_page((second + 7) >> 12)
                 c.verdicts.made.push(Verdict {
                     of: wanted[i], first, second, holds: holds[i], valid: true
                 })

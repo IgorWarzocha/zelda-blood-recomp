@@ -45,6 +45,9 @@ linear struct World {
     due: Vec<nvn_api.Moment>
     gates: Gates
     frame: Option<Frame>
+    /// Recycled presentation copy images and those returned by `Screen`.
+    spare: Vec<(gpu.Image, gpu.Wait)>
+    returned: std.sync.Channel<(gpu.Image, gpu.Wait)>
     watch: std.sync.Sink<Due>
     screen: std.sync.Sink<Frame>
     /// How often each complaint came up.
@@ -58,12 +61,13 @@ fn World.new(
     move scene: Option<Scene>,
     base: u64,
     move watch: std.sync.Sink<Due>,
-    move screen: std.sync.Sink<Frame>
+    move screen: std.sync.Sink<Frame>,
+    move returned: std.sync.Channel<(gpu.Image, gpu.Wait)>
 ) -> World {
     World {
         card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
-        frame: .None, watch, screen, complaints: Map.new()
+        frame: .None, spare: Vec.with_capacity(3), returned, watch, screen, complaints: Map.new()
     }
 }
 
@@ -159,6 +163,43 @@ fn World.report(
     w.card.wrote(to)
 }
 
+priv const SPARE_FRAMES: u64 = 3
+
+priv fn World.take_spare_image(
+    mut w: World,
+    format: u32,
+    width: u32,
+    height: u32
+) -> Option<gpu.Image> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    while w.returned.try_recv() is .Ok(item) {
+        w.spare.push(item)
+    }
+    let found: Option<(gpu.Image, gpu.Wait)> = .None
+    let i: u64 = 0
+    while i < w.spare.len() {
+        let (img, wait) = w.spare[i]
+        if found.is_none() && img.format == format && img.width == width && img.height == height {
+            found = w.spare.try_remove(i)
+        } else if img.format != format || img.width != width || img.height != height || w.spare.len() > SPARE_FRAMES {
+            if w.spare.try_remove(i) is .Some((old, old_wait)) {
+                if old_wait.semaphore != 0 && old_wait.semaphore != w.card.gpu.timeline.semaphore {
+                    w.card.gpu.start_after(old_wait)
+                }
+                w.card.gpu.retire(.Image { image: old })?
+            }
+        } else {
+            i += 1
+        }
+    }
+    if found is .Some((img, wait)) {
+        if wait.semaphore != 0 && wait.semaphore != w.card.gpu.timeline.semaphore {
+            w.card.gpu.start_after(wait)
+        }
+        return .Some(img)
+    }
+    .None
+}
+
 /// Keep a finished picture for the window, apart from the texture so that the
 /// game can draw the next one.
 fn World.show(
@@ -183,8 +224,12 @@ fn World.show(
     }
     w.card.textures.prepare(mut w.card.gpu, mut w.card.recorder, k.id, .None)?
     let from = w.card.textures.image(k.id)
-    let spec = gpu.ImageSpec { format: from.format, width: from.width, height: from.height, usage: vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT }
-    let copy = gpu.Image.new(w.card.gpu.device, w.card.gpu.allocator, spec)?
+    let copy = if w.take_spare_image(from.format, from.width, from.height)? is .Some(reused) {
+        reused
+    } else {
+        let spec = gpu.ImageSpec { format: from.format, width: from.width, height: from.height, usage: vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT }
+        gpu.Image.new(w.card.gpu.device, w.card.gpu.allocator, spec)?
+    }
     w.card.recorder.interrupt(mut w.card.gpu)?
     copy.begin(mut w.card.gpu, mut w.card.recorder.ordering, false)?
     let all = gpu.Region { aspect: from.aspect, width: from.width, height: from.height }

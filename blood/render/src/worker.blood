@@ -16,9 +16,11 @@ fn Worker.open(
     s: Setup,
     due: std.sync.Channel<Due>,
     frames: std.sync.Channel<Frame>,
+    move returned: std.sync.Channel<(gpu.Image, gpu.Wait)>,
     move shaders: Shaders
 ) -> Worker needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Stdio } fails { gpu.Error, shader.Error } {
     errdefer shaders.abandon()
+    errdefer returned.release()
     let shared = gpu.GuestMemory.new(g, s.memory, s.bytes)?
     let table = gpu.PageTable.new(mut g)?
     let recorder = gpu.Recorder.new(mut g, s.clock_hz)?
@@ -34,7 +36,7 @@ fn Worker.open(
             .Err(_) => std.sys.Stdio.eprintln("render: playing without FSR")
         }
     }
-    Worker { world: World.new(move card, move shaders, move pipelines, move scene, s.base, due.sink(), frames.sink()), queues: [] }
+    Worker { world: World.new(move card, move shaders, move pipelines, move scene, s.base, due.sink(), frames.sink(), move returned), queues: [] }
 }
 
 /// Finish what was handed over and let go of everything.
@@ -42,11 +44,11 @@ fn Worker.close(
     move r: Worker
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Stdio } fails { gpu.Error } {
     let Worker { world, .. } = r
-    let World { card, shaders, pipelines, scene, watch, screen, .. } = world
+    let World { card, shaders, pipelines, scene, spare, returned, watch, screen, .. } = world
     let Card { gpu: g, recorder, space, textures, tables, .. } = card
     watch.release()
     screen.release()
-    let ended = try let_go(mut g, move recorder, move textures, move tables)
+    let ended = try let_go(mut g, move recorder, move textures, move tables, spare, move returned)
     if scene is .Some(s) {
         let Scene { upscaler, .. } = s
         upscaler.close(g)
@@ -63,8 +65,16 @@ priv fn let_go(
     mut g: gpu.Gpu,
     move recorder: gpu.Recorder,
     move textures: graphics.Textures,
-    move tables: graphics.Descriptors
+    move tables: graphics.Descriptors,
+    spare: Vec<(gpu.Image, gpu.Wait)>,
+    move returned: std.sync.Channel<(gpu.Image, gpu.Wait)>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    for (img, _) in returned.into_vec() {
+        g.retire(.Image { image: img })?
+    }
+    for (img, _) in spare {
+        g.retire(.Image { image: img })?
+    }
     tables.retire(mut g)?
     textures.retire(mut g, mut recorder)?
     recorder.finish(mut g)?

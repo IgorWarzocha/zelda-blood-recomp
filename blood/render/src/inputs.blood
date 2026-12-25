@@ -142,11 +142,21 @@ priv fn put_ranges(mut to: Vec<u32>, at: u64, from: [shader_banks.Range], count:
     }
 }
 
+priv fn put_dirty_ranges(mut to: Vec<u32>, at: u64, from: [shader_banks.Range], mask: u32) {
+    let left = mask
+    while left != 0 {
+        let i = left.trailing_zeros().to_u64()
+        put_address(mut to, at + i * 4, from[i].address)
+        to[at + i * 4 + 2] = from[i].size.to_u32()
+        left &= left - 1
+    }
+}
+
 /// The first table: buffers and, for compute, constants and handles too.
-priv fn Inputs.fill_driver(mut n: Inputs, b: Bindings, d: ampere_spirv.DriverLayout) {
+priv fn Inputs.fill_driver(mut n: Inputs, b: Bindings, d: ampere_spirv.DriverLayout, dirty: u32) {
     if d.kind is .Graphics { storage_byte } {
-        put_ranges(mut n.driver, 0x210 / 4, b.uniforms, 16)
-        put_ranges(mut n.driver, storage_byte.to_u64() / 4, b.storage, 16)
+        put_dirty_ranges(mut n.driver, 0x210 / 4, b.uniforms, dirty & 0xffff)
+        put_dirty_ranges(mut n.driver, storage_byte.to_u64() / 4, b.storage, dirty >> 16)
         n.driver[0x610 / 4] = 0x44ff_e000
         return
     }
@@ -252,13 +262,14 @@ priv fn Inputs.gather(
     p: Prepared,
     b: Bindings,
     stale: u32,
+    driver_dirty: u32,
     launch: Launch,
     outputs: Choice
 ) -> Choice needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
     let stage = p.analysis.program.stage
     let compute = stage == .Compute
     if stale & DRIVER_STALE != 0 || (compute && stale != 0) {
-        n.fill_driver(b, p.analysis.program.driver)
+        n.fill_driver(b, p.analysis.program.driver, driver_dirty)
     }
     if stale & HANDLES_STALE != 0 {
         n.handles_filled = 0
@@ -324,11 +335,12 @@ fn Inputs.prepare(
     let facts = s.prepare(mut c.gpu, at)?
     let fresh = n.shader != .Some(at) || n.submission != c.gpu.upcoming() || n.revision != c.space.revision
     let stale = if fresh { std.u32.MAX } else { b.stale }
+    let driver_dirty = if fresh { std.u32.MAX } else { b.driver_dirty }
     // Each indirect launch has the card write into tables of its own.
     let relaunched = fresh || !n.launch.same(launch) || launch.patch != .Nothing
     let compute = s.all[at].stage == .Compute
     if stale != 0 || relaunched || n.outputs != outputs {
-        let choice = n.gather(mut c, s.facts[facts], b, stale, launch, outputs)?
+        let choice = n.gather(mut c, s.facts[facts], b, stale, driver_dirty, launch, outputs)?
         let same = !fresh && s.facts[facts].variants[n.variant].choice == choice
         if !same {
             n.variant = s.variant(at, facts, choice)?
@@ -347,6 +359,7 @@ fn Inputs.prepare(
     n.launch = launch
     n.outputs = outputs
     b.stale = 0
+    b.driver_dirty = 0
     if n.dirty || n.shared != shared {
         n.shared = shared
         n.send_root(mut c, launch)?
@@ -544,7 +557,7 @@ priv fn Inputs.find_images(
         }
         let slot = handle & 0xfffff
         names.push(slot)
-        let .Some(at) = c.tables.find_stored(c.textures, mut c.gpu, table, slot)? else {
+        let .Some(at) = c.tables.find_stored(mut c.textures, mut c.gpu, mut c.recorder, table, slot)? else {
             fail Fault { why: "nothing to store to in slot", value: slot.to_u64() }
         }
         n.stored.push(gpu.Stored { image: c.textures.image(at.texture).raw, writes: i.writes })

@@ -33,6 +33,8 @@ struct Bindings {
     /// Eight banks of 64 words.
     constants: [u32; 512]
     stale: u32
+    /// Bits 0..15: dirty uniform slots; bits 16..31: dirty storage slots.
+    driver_dirty: u32
 }
 
 fn Bindings.new() -> Bindings {
@@ -45,6 +47,7 @@ fn Bindings.new() -> Bindings {
         images: [0; 32]
         constants: [0; 512]
         stale: std.u32.MAX
+        driver_dirty: std.u32.MAX
     }
 }
 
@@ -54,6 +57,9 @@ priv fn Bindings.set_uniforms(mut b: Bindings, slot: u64, to: shader_banks.Range
     if b.uniforms[slot] != to {
         b.uniforms[slot] = to
         b.stale |= DRIVER_STALE
+        if slot < 16 {
+            b.driver_dirty |= 1u32 << slot.to_u32()
+        }
     }
 }
 
@@ -61,6 +67,9 @@ priv fn Bindings.set_storage(mut b: Bindings, slot: u64, to: shader_banks.Range)
     if b.storage[slot] != to {
         b.storage[slot] = to
         b.stale |= DRIVER_STALE
+        if slot < 16 {
+            b.driver_dirty |= 1u32 << (16u32 + slot.to_u32())
+        }
     }
 }
 

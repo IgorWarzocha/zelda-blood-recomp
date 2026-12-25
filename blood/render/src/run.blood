@@ -34,8 +34,11 @@ pub fn run(
 } fails { gpu.Error, shader.Error } {
     let due = std.sync.Channel.unbounded<Due>()
     let frames = std.sync.Channel.unbounded<Frame>()
+    let returned = std.sync.Channel.unbounded<(gpu.Image, gpu.Wait)>()
+    let recycle = returned.sink()
     defer due.release()
     defer frames.release()
+    defer recycle.release()
     let device = g.device.clone()
     let timeline = g.timeline
     let ended: Result<(), gpu.Error> = .Ok(())
@@ -48,7 +51,7 @@ pub fn run(
     defer claims.release_mutex()
     let kit = Kit.of(g)
     let shaders = Shaders.new(Kit.of(g), std.path.join(setup.prepared, HABITS), jobs.sink(), claims.share(), move outcomes)
-    let w = Worker.open(move g, setup, due, frames, move shaders)?
+    let w = Worker.open(move g, setup, due, frames, move returned, move shaders)?
     let held: Vec<Option<gpu.Presenter>> = [presenter]
     let desk = std.sync.Mutex.new(held)
     scope {
@@ -59,7 +62,7 @@ pub fn run(
         }
         let showing = fork {
             let mine = desk.with { mut d => d.pop() ?? .None }
-            present(move mine, f, window, frames) catch {
+            present(move mine, f, window, frames, recycle) catch {
                 e => { std.sys.Stdio.eprintln("render: showing a picture failed, $e"); hang_up(f, work); fail e }
             }
         }

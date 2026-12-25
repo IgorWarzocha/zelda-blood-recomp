@@ -179,18 +179,23 @@ fn present(
     move presenter: Option<gpu.Presenter>,
     f: nvn_api.Front,
     w: Window,
-    frames: std.sync.Channel<Frame>
+    frames: std.sync.Channel<Frame>,
+    recycle: std.sync.Sink<(gpu.Image, gpu.Wait)>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { gpu.Error } {
     let .Some(p) = presenter else {
         loop {
             let frame = frames.recv() catch {
                 std.sync.ChannelClosed { .. } => return
             }
-            f.board.finish(frame.shown)
+            let Frame { picture, shown, .. } = frame
+            if move picture is .Some(pic) {
+                let _ = recycle.send((pic.image, pic.after))
+            }
+            f.board.finish(shown)
         }
     }
     let s = Screen { presenter: p, overlay: .None, size: 0, due: 0 }
-    let ended = try s.serve(f, w, frames)
+    let ended = try s.serve(f, w, frames, recycle)
     let Screen { presenter: last, .. } = s
     last.close()?
     ended?
@@ -200,7 +205,8 @@ priv fn Screen.serve(
     mut s: Screen,
     f: nvn_api.Front,
     w: Window,
-    frames: std.sync.Channel<Frame>
+    frames: std.sync.Channel<Frame>,
+    recycle: std.sync.Sink<(gpu.Image, gpu.Wait)>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { gpu.Error } {
     loop {
         match move frames.recv_timeout(IDLE_NS) {
@@ -216,7 +222,9 @@ priv fn Screen.serve(
                     continue
                 }
                 if move picture is .Some(p) {
-                    s.presenter.take(p)?
+                    if s.presenter.take(p) is .Some(old) {
+                        let _ = recycle.send(old)
+                    }
                 }
                 if s.show(w)? {
                     let now = std.sys.Clock.now()

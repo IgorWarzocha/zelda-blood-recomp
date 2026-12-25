@@ -1,6 +1,10 @@
 Package {
     name: "host"
-    ffi: Ffi {}
+    ffi: Ffi {
+        linux: Link {
+            libs: ["jemalloc"]
+        }
+    }
     deps: [
         Dep { name: "audio", source: .Path { path: "../audio" }, allow_ffi: true },
         Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },

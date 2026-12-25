@@ -13,17 +13,40 @@ struct Formats {
     stencil: u32
 }
 
-/// Numbers of the shader variants a draw runs, 0 for none.
+/// Numbers of the shader variants a draw runs, 0 for none, with interned output formats.
 @derive(Copy, Eq, Hash)
-struct Mix {
+priv struct MixKey {
     /// A vertex or mesh shader.
     front: u64
     task: u64
     fragment: u64
-    formats: Formats
+    format_id: u32
     /// It takes its shading rate from an image.
     rated: bool
     shape: u64
+}
+
+@derive(Copy)
+priv struct CachedPipeline {
+    front: u64
+    task: u64
+    fragment: u64
+    formats: Formats
+    rated: bool
+    shape: u64
+    pipeline: u64
+}
+
+priv fn formats_same(a: Formats, b: Formats) -> bool {
+    if a.count != b.count || a.depth != b.depth || a.stencil != b.stencil {
+        return false
+    }
+    for i in 0..a.count.to_u64() {
+        if a.colors[i] != b.colors[i] {
+            return false
+        }
+    }
+    true
 }
 
 /// The kinds of primitive a pipeline is tied to: points, lines and triangles.
@@ -48,8 +71,10 @@ struct Pipelines {
     priv vertices: [u64; 3]
     priv fronts: Map<(u64, u64), u64>
     priv fragments: Map<(u64, bool), u64>
-    priv outputs: Map<Formats, u64>
-    priv whole: Map<Mix, u64>
+    priv outputs: Map<Formats, (u64, u32)>
+    priv next_format_id: u32
+    priv whole: Map<MixKey, u64>
+    priv mru: [CachedPipeline; 4]
     priv computes: Map<u64, u64>
     priv arena: vulkan_sys.CallArena
     priv kit: Kit
@@ -104,12 +129,15 @@ fn Pipelines.new(g: gpu.Gpu) -> Pipelines needs { vulkan_sys.VulkanRaw, vulkan_s
         let r = gpu.Recipe { topology: SHAPES[i], ..recipe(NO_FORMATS) }
         vertices[i] = gpu.create_graphics(g.device, plan, .Some(.VertexInput), r, [], options(g.device, false), mut arena)?
     }
+    let empty_mru = CachedPipeline { front: 0, task: 0, fragment: 0, formats: NO_FORMATS, rated: false, shape: 0, pipeline: 0 }
     Pipelines {
         vertices
         fronts: Map.new()
         fragments: Map.new()
         outputs: Map.new()
+        next_format_id: 1
         whole: Map.new()
+        mru: [empty_mru; 4]
         computes: Map.new()
         arena
         kit: Kit.of(g)
@@ -220,33 +248,55 @@ fn Pipelines.graphics(
     rated: bool,
     topology: u32
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
-    let key = Mix {
-        front: front.id
-        task: if task is .Some(t) { t.id } else { 0 }
-        fragment: if fragment is .Some(f) { f.id } else { 0 }
-        formats
-        rated
-        shape: if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT { 2 } else { shape(topology) }
+    let front_id = front.id
+    let task_id: u64 = if task is .Some(t) { t.id } else { 0 }
+    let fragment_id: u64 = if fragment is .Some(f) { f.id } else { 0 }
+    let s: u64 = if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT { 2 } else { shape(topology) }
+    for i in 0..4u64 {
+        let e = p.mru[i]
+        if e.pipeline != 0 && e.front == front_id && e.task == task_id && e.fragment == fragment_id
+            && e.shape == s && e.rated == rated && formats_same(e.formats, formats) {
+            if i != 0 {
+                let j = i
+                while j > 0 {
+                    p.mru[j] = p.mru[j - 1]
+                    j -= 1
+                }
+                p.mru[0] = e
+            }
+            return e.pipeline
+        }
     }
-    if p.whole.lookup(key) is .Some(made) {
-        return made
-    }
-    let before = p.front(front, task)?
-    let after = p.fragment(fragment, rated)?
-    let output = if p.outputs.lookup(formats) is .Some(made) {
-        made
+    let (output, format_id) = if p.outputs.lookup(formats) is .Some(found) {
+        found
     } else {
         let none = gpu.HeapPlan.new(g.heap.limits, [], gpu.ROOT_BYTES)?
-        let made = gpu.create_graphics(g.device, none, .Some(.FragmentOutput), recipe(formats), [], options(g.device, rated), mut p.arena)?
-        p.outputs.insert(formats, made)
-        made
+        let out_pipe = gpu.create_graphics(g.device, none, .Some(.FragmentOutput), recipe(formats), [], options(g.device, rated), mut p.arena)?
+        let id = p.next_format_id
+        p.next_format_id += 1
+        p.outputs.insert(formats, (out_pipe, id))
+        (out_pipe, id)
     }
-    let made = if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT {
-        gpu.link_graphics(g.device, [before, after, output], false, mut p.arena)?
+    let key = MixKey { front: front_id, task: task_id, fragment: fragment_id, format_id, rated, shape: s }
+    let made = if p.whole.lookup(key) is .Some(cached) {
+        cached
     } else {
-        gpu.link_graphics(g.device, [p.vertices[key.shape], before, after, output], false, mut p.arena)?
+        let before = p.front(front, task)?
+        let after = p.fragment(fragment, rated)?
+        let linked = if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT {
+            gpu.link_graphics(g.device, [before, after, output], false, mut p.arena)?
+        } else {
+            gpu.link_graphics(g.device, [p.vertices[s], before, after, output], false, mut p.arena)?
+        }
+        p.whole.insert(key, linked)
+        linked
     }
-    p.whole.insert(key, made)
+    let j: u64 = 3
+    while j > 0 {
+        p.mru[j] = p.mru[j - 1]
+        j -= 1
+    }
+    p.mru[0] = CachedPipeline { front: front_id, task: task_id, fragment: fragment_id, formats, rated, shape: s, pipeline: made }
     made
 }
 
@@ -275,6 +325,6 @@ fn Pipelines.close(move p: Pipelines, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, 
     whole.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
     fronts.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
     fragments.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
-    outputs.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
+    outputs.for_each { _, pair => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pair.0, 0) }
     computes.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
 }

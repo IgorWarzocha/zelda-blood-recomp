@@ -186,10 +186,11 @@ fn Lane.draw(
     }
     let pixels = w.shaders.bound(q.registers, FRAGMENT)
 
-    if q.registers.targets_stale || q.revision != w.card.revision {
+    let rev = w.card.revision + w.card.textures.revision
+    if q.registers.targets_stale || q.revision != rev {
         q.registers.targets_stale = true
         q.attached = w.card.attach(q.registers)?
-        q.revision = w.card.revision
+        q.revision = rev
         q.registers.targets_stale = false
         q.output = .None
     }
@@ -242,6 +243,14 @@ fn Lane.draw(
     }
     if lent is .Some(old) {
         q.registers.take_back(old)
+    }
+    let post_rev = w.card.revision + w.card.textures.revision
+    if post_rev != q.revision {
+        q.registers.targets_stale = true
+        q.attached = w.card.attach(q.registers)?
+        q.revision = post_rev
+        q.registers.targets_stale = false
+        q.output = .None
     }
     let push = std.mem.replace(mut q.push, [])
     push.clear()
