@@ -23,6 +23,8 @@ enum Native {
     Graphics { call: GraphicsCall }
     Nvn { call: nvn_api.Call }
     Pad { call: PadCall }
+    Opus { call: OpusCall }
+    Movie { call: MovieCall }
 }
 
 /// One function and the name the game links to.
@@ -40,6 +42,8 @@ fn imports() -> Vec<Import> {
     for (name, call) in FILE_CALLS { out.push(Import { name: name.clone(), native: .File { call } }) }
     for (name, call) in GRAPHICS_CALLS { out.push(Import { name: name.clone(), native: .Graphics { call } }) }
     for (name, call) in PAD_CALLS { out.push(Import { name: name.clone(), native: .Pad { call } }) }
+    for (name, call) in OPUS_CALLS { out.push(Import { name: name.clone(), native: .Opus { call } }) }
+    for (name, call) in MOVIE_CALLS { out.push(Import { name: name.clone(), native: .Movie { call } }) }
     out
 }
 
@@ -56,7 +60,7 @@ fn address_of(function: u64) -> u64 {
 
 /// Carry out the function at `address`.
 fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
-    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     t.lane.state.cpu.pc = address
     let at = (address - FUNCTIONS) / 16
@@ -83,6 +87,8 @@ fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
             .File { call } => h.file_call(mut t, call)?
             .Graphics { call } => h.graphics_call(mut t, call)?
             .Pad { call } => h.pad_call(t, call)?
+            .Opus { call } => h.opus_call(t, call)?
+            .Movie { call } => h.movie_call(mut t, call)?
             .Nvn { call } => {
                 h.nvn_call(mut t, call)?
                 t.lane.state.cpu.x[0]

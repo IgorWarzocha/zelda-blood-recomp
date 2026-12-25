@@ -10,6 +10,7 @@ Package {
         Dep { name: "input", source: .Path { path: "../input" }, allow_ffi: true },
         Dep { name: "kernel", source: .Path { path: "../kernel" }, allow_ffi: true },
         Dep { name: "lifted", source: .Path { path: "../lifted" }, allow_ffi: true },
+        Dep { name: "media_codecs", source: .Path { path: "../media_codecs" }, allow_ffi: true },
         Dep { name: "memory", source: .Path { path: "../memory" }, allow_ffi: true },
         Dep { name: "nvn_api", source: .Path { path: "../nvn_api" }, allow_ffi: true },
         Dep { name: "os_asm", source: .Path { path: "../os_asm" }, allow_ffi: true },

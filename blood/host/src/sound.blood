@@ -234,6 +234,22 @@ fn Host.serve_speakers(h: Host, object: Object, event: kernel.EventId, r: Reques
     }
 }
 
+/// A result: there is no such microphone.
+const NO_MICROPHONE: u32 = 0x299
+
+/// The console has no microphone, and the game may not listen to the player's.
+fn Host.serve_microphones(h: Host, r: Request, mut rs: Reply) needs { memory.GuestIo } fails { Halt } {
+    if r.command != 0 {
+        rs.result = NO_MICROPHONE
+        return
+    }
+    let list = r.output(0)
+    if list.size > 1 << 20 { fail malformed("${list.size} bytes for microphones") }
+    if list.size != 0 { h.write(list.address, Vec.filled(list.size, 0u8))? }
+    rs.note_filled(r)
+    rs.data.push_u32_le(0)
+}
+
 fn Host.name_speakers(h: Host, r: Request, mut rs: Reply) needs { memory.GuestIo } fails { Halt } {
     let to = r.output(0)
     if to.size == 0 { return }

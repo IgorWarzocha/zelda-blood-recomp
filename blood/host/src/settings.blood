@@ -26,6 +26,9 @@ pub struct Settings {
     pub volume: f32
     /// Nobody should hear the game.
     pub silent: bool
+    pub movies_on_card: bool
+    /// For movies the processor decodes.
+    pub movie_threads: i32
 }
 
 pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move profile: str) -> Settings needs {
@@ -53,7 +56,9 @@ pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move pr
         controls: input.Options.of(controls),
         no_input: std.sys.Env.var("TOTK_INPUT") == .Some("none"),
         volume,
-        silent: std.sys.Env.var("TOTK_AUDIO") == .Some("none") || std.sys.Env.var("TOTK_AUDIO_OFF").is_some()
+        silent: std.sys.Env.var("TOTK_AUDIO") == .Some("none") || std.sys.Env.var("TOTK_AUDIO_OFF").is_some(),
+        movies_on_card: std.sys.Env.var("ZELDA_AV1_DECODER") != .Some("dav1d"),
+        movie_threads: 8
     }
 }
 

@@ -88,6 +88,10 @@ pub struct Host {
     sound: std.sync.Mutex<Sound>
     /// For the thread that plays `sound`.
     sound_news: Wake
+    opus: std.sync.Mutex<Map<u64, media_codecs.Opus>>
+    movies: std.sync.Mutex<Movies>
+    /// For the thread that decodes `movies`.
+    movie_news: Wake
     display: std.sync.Mutex<Display>
     /// Where the game finds each graphics function.
     functions: Map<str, u64>
@@ -101,6 +105,9 @@ pub struct Host {
 @derive(Copy)
 struct Sdk {
     create_event: u64
+    clear_event: u64
+    try_event: u64
+    hold_event: u64
     writable_handle: u64
     error_address: u64
 }
@@ -155,6 +162,9 @@ fn Host.new(
         pad: std.sync.Mutex.new(Pad { player, setup: PadSetup.new() }),
         sound: std.sync.Mutex.new(Sound.new(settings.volume)),
         sound_news: Wake.new(),
+        opus: std.sync.Mutex.new(Map.new()),
+        movies: std.sync.Mutex.new(Movies.new()),
+        movie_news: Wake.new(),
         display: std.sync.Mutex.new(Display.new()),
         functions: game.functions,
         memory,
@@ -163,8 +173,8 @@ fn Host.new(
 }
 
 /// Every guest thread must have ended.
-fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } {
-    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, display, waiting, .. } = move h
+fn Host.close(move h: Host) needs { media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
+    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, .. } = move h
     kernel.into_inner().close()
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()
@@ -180,6 +190,9 @@ fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } 
     window.close()
     let _ = pad.into_inner()
     let _ = sound.into_inner()
+    opus.into_inner().for_each { _, decoder => decoder.close() }
+    let films = movies.into_inner()
+    for place in 0..MOST_MOVIES { films.vacate(place) }
     let _ = display.into_inner()
     let _ = waiting.into_inner()
 }
@@ -246,6 +259,7 @@ pub fn Host.shut_down(h: Host) needs { lifted.LiftedRaw } {
         h.work.close()
     }
     h.sound_news.notify()
+    h.movie_news.notify()
     h.wake_all()
 }
 

@@ -1,0 +1,339 @@
+namespace host
+
+// Movies. The game gives packets of AV1 video and asks for numbered slots; a
+// thread of the host's own fills the slots with pictures in the order they are
+// shown and tells the game when each is ready.
+
+const MOVIE_SLOTS: u64 = 16
+const MOST_MOVIES: u64 = 4
+/// Packets the game may hand over ahead of the decoder.
+const MOST_PACKETS: u64 = 8
+/// Pictures decoded before the game has a slot for them.
+const MOST_AHEAD: u64 = 3
+/// Pictures the card works on at once.
+const CARD_WINDOW: u64 = 3
+/// A ticket names a slot of a decoder: this, the decoder << 8 and the slot.
+const TICKETS: u32 = 0xc0de_0000
+
+struct Packet {
+    time: i64
+    data: Vec<u8>
+    end: bool
+}
+
+/// A picture, and whether it is the movie's last.
+@derive(Copy)
+struct Shown {
+    picture: media_codecs.Picture
+    end: bool
+}
+
+@derive(Copy, Eq)
+enum SlotState { Free, Waiting, Filled }
+
+@derive(Copy)
+struct Slot {
+    /// The game's image pool for this slot, 0 before it registers one.
+    pool: u64
+    state: SlotState
+    sequence: u32
+    /// Stays until the next one is ready, also when the slot is free.
+    shown: Option<Shown>
+}
+
+/// What the game sees of a decoder.
+struct Decoder {
+    /// Never used again for another decoder.
+    id: u64
+    /// The game's object.
+    key: u64
+    slots: Vec<Slot>
+    packets: Vec<Packet>
+    ahead: Vec<Shown>
+    sequence: u32
+    /// Rises when the game wants everything under way forgotten.
+    epoch: u64
+}
+
+/// A game event to signal once a ticket's picture is ready.
+@derive(Copy)
+struct Waiter { ticket: u32, key: u64 }
+
+/// The SDK event the host made for a game object.
+@derive(Copy)
+struct GameEvent { address: u64, event: kernel.EventId }
+
+struct Movies {
+    started: bool
+    /// Tickets count in this order, so places stay.
+    places: Vec<Option<Decoder>>
+    made: u64
+    pools: Vec<u64>
+    waiters: Vec<Waiter>
+    events: Map<u64, GameEvent>
+}
+
+fn Movies.new() -> Movies {
+    let places: Vec<Option<Decoder>> = []
+    for _ in 0..MOST_MOVIES { places.push(.None) }
+    Movies { started: false, places, made: 0, pools: [], waiters: [], events: Map.new() }
+}
+
+fn ticket_of(place: u64, slot: u64) -> u32 {
+    TICKETS | place.to_u32() << 8 | slot.to_u32()
+}
+
+/// The place of the decoder with `key`.
+fn Movies.place_of(m: Movies, key: u64) -> Option<u64> {
+    for i in 0..m.places.len() {
+        if m.places[i] is .Some(d) && d.key == key { return .Some(i) }
+    }
+    .None
+}
+
+fn Decoder.oldest_wait(d: Decoder) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..d.slots.len() {
+        if d.slots[i].state != .Waiting { continue }
+        let older = if best is .Some(b) { d.slots[i].sequence.wrapping_sub(d.slots[b].sequence) >= 1u32 << 31 } else { true }
+        if older { best = .Some(i) }
+    }
+    best
+}
+
+fn Decoder.forget(mut d: Decoder) needs { media_codecs.CodecsRaw } {
+    for s in d.ahead { s.picture.close() }
+    d.ahead.clear()
+    d.packets.clear()
+    d.epoch += 1
+}
+
+/// Let the decoder at `place` go, if there is one.
+fn Movies.vacate(mut m: Movies, place: u64) needs { media_codecs.CodecsRaw } {
+    if m.places[place].take() is .Some(d) {
+        let gone = d
+        gone.forget()
+        for slot in gone.slots {
+            if slot.shown is .Some(s) { s.picture.close() }
+        }
+    }
+    m.waiters.retain { w => (w.ticket >> 8 & 0xff).to_u64() != place }
+}
+
+/// Put pictures that are ready into the slots that wait. Adds the events to
+/// signal to `news`.
+fn Movies.deliver(mut m: Movies, place: u64, mut news: Vec<kernel.EventId>) needs { media_codecs.CodecsRaw } {
+    let .Some(found) = m.places[place].take() else { return }
+    let d = found
+    let filled: Vec<u32> = []
+    while !d.ahead.is_empty() {
+        let .Some(at) = d.oldest_wait() else { break }
+        if d.slots[at].shown is .Some(old) { old.picture.close() }
+        d.slots[at].shown = .Some(d.ahead[0])
+        d.slots[at].state = .Filled
+        d.ahead = std.slice.to_vec(d.ahead[1..])
+        filled.push(ticket_of(place, at))
+    }
+    m.places[place] = .Some(d)
+    for ticket in filled {
+        for w in m.waiters {
+            if w.ticket == ticket && m.events.lookup(w.key) is .Some(e) { news.push(e.event) }
+        }
+        m.waiters.retain { w => w.ticket != ticket }
+    }
+}
+
+/// What the decoding thread keeps for a decoder.
+struct Engine {
+    id: u64
+    movie: media_codecs.Movie
+    epoch: u64
+    /// A packet the decoder had no room for.
+    held: Option<Packet>
+    /// No packets follow, and the decoder knows.
+    ending: bool
+    /// Everything has come out.
+    over: bool
+    /// Pictures that are being decoded.
+    under_way: Vec<media_codecs.Picture>
+    last: Option<media_codecs.Picture>
+}
+
+fn Engine.new(id: u64, movie: media_codecs.Movie) -> Engine {
+    Engine { id, movie, epoch: 0, held: .None, ending: false, over: false, under_way: [], last: .None }
+}
+
+fn Engine.forget(mut e: Engine) needs { media_codecs.CodecsRaw } {
+    for p in e.under_way { p.close() }
+    e.under_way.clear()
+    if e.last is .Some(p) { p.close() }
+    e.last = .None
+    e.held = .None
+    e.ending = false
+    e.over = false
+}
+
+/// What there is to do for an engine.
+struct Look {
+    epoch: u64
+    /// There is room for another picture.
+    room: bool
+    packet: Option<Packet>
+    news: Vec<kernel.EventId>
+}
+
+fn Movies.find(m: Movies, id: u64) -> Option<u64> {
+    for i in 0..m.places.len() {
+        if m.places[i] is .Some(d) && d.id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Look what the game wants, and take a packet if the engine could use one.
+fn Movies.look(mut m: Movies, id: u64, epoch: u64, hungry: bool) -> Option<Look> {
+    let .Some(place) = m.find(id) else { return .None }
+    let .Some(found) = m.places[place].take() else { return .None }
+    let d = found
+    let look = Look { epoch: d.epoch, room: d.ahead.len() < MOST_AHEAD, packet: .None, news: [] }
+    if hungry && d.epoch == epoch && !d.packets.is_empty() {
+        look.packet = .Some(d.packets.remove(0) catch { NotFound { .. } => return .None })
+        if m.events.lookup(d.key) is .Some(e) { look.news.push(e.event) }
+    }
+    m.places[place] = .Some(d)
+    .Some(look)
+}
+
+/// Take a picture the engine finished. Without one, the last was the movie's
+/// last after all, and `last` is another handle to it.
+fn Movies.show(mut m: Movies, id: u64, epoch: u64, shown: Shown, late: bool) -> Vec<kernel.EventId> needs { media_codecs.CodecsRaw } {
+    let news: Vec<kernel.EventId> = []
+    if m.find(id) is .Some(place) && m.places[place].take() is .Some(found) {
+        let d = found
+        let count = d.ahead.len()
+        if d.epoch != epoch {
+            shown.picture.close()
+        } else if late && count != 0 {
+            d.ahead[count - 1].end = true
+            shown.picture.close()
+        } else {
+            d.ahead.push(shown)
+        }
+        m.places[place] = .Some(d)
+        m.deliver(place, mut news)
+    } else {
+        shown.picture.close()
+    }
+    news
+}
+
+/// Decode movies until the game ends.
+fn Host.play_movies(h: Host) needs { lifted.LiftedRaw, media_codecs.CodecsRaw, std.sys.Stdio } {
+    let engines: Vec<Engine> = []
+    match try h.keep_decoding(mut engines) {
+        .Err(.Fault { detail }) => h.give_up("movie: $detail")
+        _ => ()
+    }
+    for e in mut engines {
+        e.forget()
+        e.movie.close()
+    }
+}
+
+fn Host.keep_decoding(h: Host, mut engines: Vec<Engine>) needs { media_codecs.CodecsRaw, std.sys.Stdio } fails { Halt } {
+    while !h.stopping.load(.Relaxed) {
+        let wanted = h.movies.with { mut m =>
+            let ids: Vec<u64> = []
+            for p in m.places {
+                if p is .Some(d) { ids.push(d.id) }
+            }
+            ids
+        }
+        h.staff(mut engines, wanted)?
+        let busy = false
+        for i in 0..engines.len() {
+            if h.step(mut engines[i])? { busy = true }
+        }
+        if !busy { h.movie_news.wait(.None) }
+    }
+}
+
+/// Have one engine for each decoder.
+fn Host.staff(h: Host, mut engines: Vec<Engine>, wanted: Vec<u64>) needs { media_codecs.CodecsRaw, std.sys.Stdio } fails { Halt } {
+    for e in mut engines {
+        if !wanted.contains(e.id) {
+            e.forget()
+            e.movie.close()
+        }
+    }
+    engines.retain { e => wanted.contains(e.id) }
+    for id in wanted {
+        let there = false
+        for e in engines { if e.id == id { there = true } }
+        if there { continue }
+        let movie = media_codecs.Movie.open(h.settings.movies_on_card, h.settings.movie_threads) catch {
+            e => fail Halt.Fault { detail: e.detail }
+        }
+        std.sys.Stdio.eprintln("movie: decoding on the ${if movie.on_card { "graphics card" } else { "processor" }}")
+        engines.push(Engine.new(id, movie))
+    }
+}
+
+/// Bring one decoder a little further. Says whether there was anything to do.
+fn Host.step(h: Host, mut e: Engine) -> bool needs { media_codecs.CodecsRaw } fails { Halt } {
+    let hungry = e.held.is_none() && !e.ending
+    let id = e.id
+    let epoch = e.epoch
+    let seen = h.movies.with { mut m => m.look(id, epoch, hungry) }
+    let .Some(look) = seen else { return false }
+    for event in look.news { h.signal(event)? }
+    if look.epoch != e.epoch {
+        e.forget()
+        e.movie.flush()
+        e.epoch = look.epoch
+        return true
+    }
+    if look.packet.is_some() { e.held = look.packet }
+    let window: u64 = if e.movie.on_card { CARD_WINDOW } else { 1 }
+    let moved = false
+    if e.under_way.len() < window && !e.over {
+        moved = e.feed() catch { bad => fail Halt.Fault { detail: bad.detail } }
+    }
+    if moved { return true }
+    if e.under_way.is_empty() {
+        if !e.over || e.last.is_none() { return false }
+        // The end came after the last picture was handed over.
+        if e.last is .Some(last) { h.show(e.id, e.epoch, Shown { picture: last, end: true }, true)? }
+        e.last = .None
+        return true
+    }
+    if !look.room { return false }
+    let first = e.under_way.remove(0) catch { NotFound { .. } => return false }
+    let picture = e.movie.fetch(first) catch { bad => fail Halt.Fault { detail: bad.detail } }
+    if e.last is .Some(old) { old.close() }
+    let end = e.over && e.under_way.is_empty()
+    e.last = if end { .None } else { .Some(picture.share()) }
+    h.show(e.id, e.epoch, Shown { picture, end }, false)?
+    true
+}
+
+fn Host.show(h: Host, id: u64, epoch: u64, shown: Shown, late: bool) needs { media_codecs.CodecsRaw } fails { Halt } {
+    for event in h.movies.with({ mut m => m.show(id, epoch, shown, late) }) { h.signal(event)? }
+}
+
+/// Move pictures out of the decoder and packets into it. Says whether any did.
+fn Engine.feed(mut e: Engine) -> bool needs { media_codecs.CodecsRaw } fails { media_codecs.Error } {
+    if e.movie.receive()? is .Some(p) {
+        e.under_way.push(p)
+        return true
+    }
+    if e.ending {
+        e.over = true
+        return true
+    }
+    let .Some(packet) = e.held.take() else { return false }
+    if !packet.data.is_empty() && !e.movie.send(packet.data, packet.time)? {
+        fail media_codecs.Error { detail: "the decoder neither takes nor gives" }
+    }
+    if packet.end { e.ending = e.movie.finish()? }
+    true
+}

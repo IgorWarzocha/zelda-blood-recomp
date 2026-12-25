@@ -218,15 +218,39 @@ __asm__(
     ".size zg_begin, .-zg_begin\n");
 extern char zg_begin[] __attribute__((visibility("hidden")));
 
+// What the thread itself left in `lane->cpu`, kept at the top of its stack
+// while a fiber's registers are there.
+typedef struct {
+    uint8_t registers[SHARED_BYTES];
+    uint64_t kept;
+} Aside;
+
+static Aside *aside(Lane *lane) {
+    return (Aside *)(lane->stack + lane->stack_bytes - sizeof(Aside));
+}
+
 // Park the guest on an event and come back with the host's reply.
 static void ask(Lane *lane, Cpu *cpu, uint32_t tag, uint64_t a, uint64_t b, Reply *out) {
     lane->tag = tag;
     lane->a = a;
     lane->b = b;
     lane->live = cpu;
-    if (cpu != &lane->cpu) memcpy(&lane->cpu, cpu, SHARED_BYTES);
+    Aside *own = aside(lane);
+    if (cpu != &lane->cpu) {
+        if (!own->kept) {
+            memcpy(own->registers, &lane->cpu, SHARED_BYTES);
+            own->kept = 1;
+        }
+        memcpy(&lane->cpu, cpu, SHARED_BYTES);
+    }
     zg_swap(&lane->guest_sp, lane->host_sp);
-    if (cpu != &lane->cpu) memcpy(cpu, &lane->cpu, SHARED_BYTES);
+    if (cpu != &lane->cpu) {
+        memcpy(cpu, &lane->cpu, SHARED_BYTES);
+        if (lane->reply.kind == 3 && lane->reply.value == 0) {
+            memcpy(&lane->cpu, own->registers, SHARED_BYTES);
+            own->kept = 0;
+        }
+    }
     out->value = lane->reply.value;
     out->kind = lane->reply.kind;
     out->code = lane->reply.code;
@@ -276,7 +300,7 @@ int32_t zg_lane_open(Lane *lane, uint64_t stack_bytes) {
     }
     lane->stack = stack;
     lane->stack_bytes = stack_bytes;
-    lane->guest_sp = stack + stack_bytes;
+    lane->guest_sp = aside(lane);
     return 0;
 }
 

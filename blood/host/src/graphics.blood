@@ -65,7 +65,7 @@ fn Display.new() -> Display {
 }
 
 fn Host.graphics_call(h: Host, mut t: Thread, call: GraphicsCall) -> u64 needs {
-    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let first = t.lane.state.cpu.x[0]
     let second = t.lane.state.cpu.x[1]
@@ -157,30 +157,17 @@ fn Host.name_part(h: Host, out: u64, of: Option<u64>, part: u64) -> u64 needs { 
 }
 
 fn Host.find_vsync(h: Host, mut t: Thread, address: u64, display: u64) -> u64 needs {
-    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if address == 0 || !h.is_named(display, 0) { return NO_DISPLAY }
     if h.display.with({ mut d => d.vsync }) == .Some(address) { return 0 }
     h.create_event(mut t, address, true)?
-    let handle = kernel.Handle.from_raw((h.call(mut t, h.sdk.writable_handle, [address])? & 0xffff_ffff).to_u32())
-    let event = h.after(h.kernel.with { mut k =>
-        let done = try writable_event(mut k, handle)
-        leave(mut k, move done)
-    })?
+    let event = h.host_end(mut t, address)?
     h.display.with { mut d =>
         d.vsync = .Some(address)
         d.refresh = .Some(event)
     }
     0
-}
-
-/// The event behind a handle, kept alive for the host.
-fn writable_event(mut k: kernel.Kernel, handle: kernel.Handle) -> kernel.EventId fails { kernel.KernelError } {
-    let .Some(.Event { id, end: .Writable }) = k.handles.get(handle) else {
-        fail kernel.KernelError.guest(.BadHandle)
-    }
-    let _ = k.copy_readable_event(id)?
-    id
 }
 
 /// The console's display refreshes 60 times a second whatever the game does.
@@ -204,7 +191,7 @@ fn Host.refresh(h: Host) needs { lifted.LiftedRaw, std.sys.Clock, std.tasks.Task
 /// Carry out one of the game's graphics functions. Its answer is in the
 /// registers.
 fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
-    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     while true {
         match try nvn_api.call(h.front, call, mut t.lane.state.cpu) {

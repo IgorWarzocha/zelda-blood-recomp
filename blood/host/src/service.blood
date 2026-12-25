@@ -26,7 +26,7 @@ const UNMAP_PHYSICAL: u32 = 0x2d
 /// Carry out one supervisor call. On return the thread holds a core and its
 /// registers hold the answer.
 fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
-    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if (number == SLEEP_THREAD || number == CURRENT_CORE) && t.lease is .Some(lease) {
         if lease.service(number, t.lane.state.cpu.x[0], h.now()) is .Some((value, _)) {
@@ -331,6 +331,10 @@ fn Host.load_u32(h: Host, address: u64) -> u32 needs { memory.GuestIo } fails { 
 
 fn Host.load_u64(h: Host, address: u64) -> u64 needs { memory.GuestIo } fails { Halt } {
     rt_module.read_u64_le(h.read(address, 8)?, 0) ?? 0
+}
+
+fn Host.store_u16(h: Host, address: u64, value: u16) needs { memory.GuestIo } fails { Halt } {
+    h.write(address, [(value & 0xff).to_u8(), (value >> 8).to_u8()])?
 }
 
 fn Host.store_u32(h: Host, address: u64, value: u32) needs { memory.GuestIo } fails { Halt } {

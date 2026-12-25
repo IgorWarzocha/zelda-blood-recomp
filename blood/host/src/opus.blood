@@ -1,0 +1,91 @@
+namespace host
+
+// The SDK's Opus decoders, which the game uses for music and speech.
+
+@derive(Copy)
+enum OpusCall { WorkSize, Open, Close, Rate, Channels, Reset, Decode }
+
+const OPUS_CALLS: [(str, OpusCall); 7] = [
+    ("_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEiii", .WorkSize),
+    ("_ZN2nn5codec29InitializeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeEiiPvmi", .Open),
+    ("_ZN2nn5codec27FinalizeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeE", .Close),
+    ("_ZN2nn5codec32GetHardwareOpusDecoderSampleRateEPKNS0_23HardwareOpusDecoderTypeE", .Rate),
+    ("_ZN2nn5codec34GetHardwareOpusDecoderChannelCountEPKNS0_23HardwareOpusDecoderTypeE", .Channels),
+    ("_ZN2nn5codec24ResetHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeE", .Reset),
+    ("_ZN2nn5codec33DecodeOpusInterleavedWithHardwareEPNS0_23HardwareOpusDecoderTypeEPmPiPsmPKvm", .Decode)
+]
+
+const OPUS_WORK: u64 = 0x9000
+const OPUS_INVALID: u64 = 0x1_fcd1
+/// The size of the packet, most significant byte first, and a check value.
+const OPUS_HEAD: u64 = 8
+/// No packet holds more sound than this.
+const LONGEST_MS: u64 = 120
+
+fn is_opus_form(rate: u32, channels: u32) -> bool {
+    let known = match rate {
+        8000 | 12000 | 16000 | 24000 | 48000 => true
+        _ => false
+    }
+    known && (channels == 1 || channels == 2)
+}
+
+fn Host.opus_call(h: Host, t: Thread, call: OpusCall) -> u64 needs { media_codecs.CodecsRaw, memory.GuestIo, std.Unsafe } fails { Halt } {
+    let x = t.lane.state.cpu.x
+    let first = x[0]
+    match call {
+        .WorkSize => if is_opus_form(low_word(first), low_word(x[1])) { OPUS_WORK } else { 0 }
+        .Open => {
+            let rate = low_word(x[1])
+            let channels = low_word(x[2])
+            if first == 0 || !is_opus_form(rate, channels) || x[4] < OPUS_WORK { return OPUS_INVALID }
+            let made = media_codecs.Opus.open(rate.to_i32(), channels.to_i32()) catch {
+                e => fail Halt.Fault { detail: e.detail }
+            }
+            let before: Option<media_codecs.Opus> = h.opus.with { mut all =>
+                let before = all.lookup(first)
+                all.insert(first, made)
+                before
+            }
+            if before is .Some(old) { old.close() }
+            0
+        }
+        .Close => {
+            let gone = h.opus.with { mut all => all.remove(first) }
+            let .Some(old) = gone else { fail no_opus(first) }
+            old.close()
+            0
+        }
+        .Rate => h.opus_at(first)?.rate
+        .Channels => h.opus_at(first)?.channels
+        .Reset => if h.opus_at(first)?.reset() { 0 } else { OPUS_INVALID }
+        .Decode => h.decode_opus(first, x[1], x[2], x[3], x[4], x[5], x[6])?
+    }
+}
+
+fn no_opus(address: u64) -> Halt {
+    .Fault { detail: "${hex(address)} is no Opus decoder" }
+}
+
+fn Host.opus_at(h: Host, address: u64) -> media_codecs.Opus fails { Halt } {
+    let found = h.opus.with { mut all => all.lookup(address) }
+    let .Some(d) = found else { fail no_opus(address) }
+    d
+}
+
+fn Host.decode_opus(
+    h: Host, decoder: u64, used: u64, made: u64, samples: u64, room: u64, packet: u64, size: u64
+) -> u64 needs { media_codecs.CodecsRaw, memory.GuestIo, std.Unsafe } fails { Halt } {
+    if used == 0 || made == 0 || samples == 0 || packet == 0 || size < OPUS_HEAD { return OPUS_INVALID }
+    let bytes = big_u32(h.read(packet, OPUS_HEAD)?, 0).to_u64()
+    if bytes > size - OPUS_HEAD { return OPUS_INVALID }
+    let d = h.opus_at(decoder)?
+    let frames = std.num.min(room / (2 * d.channels), d.rate * LONGEST_MS / 1000)
+    if !h.readable(packet, OPUS_HEAD + bytes) || !h.writable(samples, frames * d.channels * 2) {
+        fail .Fault { detail: "Opus: ${hex(packet)} or ${hex(samples)} is no memory" }
+    }
+    let .Some(count) = d.decode(packet + OPUS_HEAD, bytes, samples, frames) else { return OPUS_INVALID }
+    h.store_u64(used, OPUS_HEAD + bytes)?
+    h.store_u32(made, count)?
+    0
+}

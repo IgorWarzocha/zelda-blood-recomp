@@ -1,138 +1,167 @@
 namespace media_codecs
 
-// Linear-handle native media codecs over libopus, libvpx (VP9), and libdav1d (AV1).
+// The game's sound and movie decoders. One thread at a time may use a decoder;
+// pictures belong to whoever holds them.
 
-@derive(Copy, Eq, Show)
-pub enum CodecError {
-    InitFailed
-    DecodeFailed { code: i32 }
-    BufferTooSmall { width: u32, height: u32 }
+pub shareable extern service CodecsRaw {
+    fn opus_open(rate: i32, channels: i32) -> u64 = "zcod_opus_open"
+    fn opus_close(decoder: u64) = "zcod_opus_close"
+    fn opus_reset(decoder: u64) -> i32 = "zcod_opus_reset"
+    fn opus_decode(decoder: u64, packet: u64, bytes: i32, samples: u64, frames: i32) -> i32 = "zcod_opus_decode"
+
+    fn movie_open_card() -> u64 = "zcod_movie_open_card"
+    fn movie_open_threads(threads: i32) -> u64 = "zcod_movie_open_threads"
+    fn movie_close(movie: u64) = "zcod_movie_close"
+    fn movie_error(movie: u64, mut text: [u8]) -> u64 = "zcod_movie_error"
+    fn movie_send(movie: u64, data: [u8], time: i64) -> i32 = "zcod_movie_send"
+    fn movie_finish(movie: u64) -> i32 = "zcod_movie_finish"
+    fn movie_flush(movie: u64) = "zcod_movie_flush"
+    fn movie_receive(movie: u64) -> u64 = "zcod_movie_receive"
+    fn movie_failed(movie: u64) -> i32 = "zcod_movie_failed"
+    fn movie_fetch(movie: u64, picture: u64) -> u64 = "zcod_movie_fetch"
+
+    fn picture_close(picture: u64) = "zcod_picture_close"
+    fn picture_share(picture: u64) -> u64 = "zcod_picture_share"
+    fn picture_form(picture: u64, mut form: [i64]) = "zcod_picture_form"
+    fn picture_copy(picture: u64, part: [u64]) = "zcod_picture_copy"
 }
 
-pub extern service CodecsRaw {
-    fn opus_create(rate: i32, channels: i32) -> u64 = "zcod_opus_create"
-    fn opus_destroy(handle: u64) = "zcod_opus_destroy"
-    fn opus_reset(handle: u64) -> i32 = "zcod_opus_reset"
-    fn opus_decode(handle: u64, pkt: [u8], mut pcm: [i16], frame_size: i32) -> i32 = "zcod_opus_decode"
-
-    fn vp9_open(width: u32, height: u32, threads: u32) -> u64 = "zcod_vp9_open"
-    fn vp9_close(handle: u64) = "zcod_vp9_close"
-    fn vp9_decode_i420(handle: u64, pkt: [u8], mut dst: [u8], mut dims: [u32]) -> i32 = "zcod_vp9_decode_i420"
-
-    fn av1_open(threads: u32) -> u64 = "zcod_av1_open"
-    fn av1_close(handle: u64) = "zcod_av1_close"
-    fn av1_flush(handle: u64) = "zcod_av1_flush"
-    fn av1_decode_nv12(handle: u64, pkt: [u8], mut dst: [u8], mut dims: [u32]) -> i32 = "zcod_av1_decode_nv12"
+pub struct Error {
+    pub detail: str
 }
 
-pub linear struct OpusDecoder {
+@derive(Copy)
+pub struct Opus {
     priv raw: u64
-    pub rate: i32
-    pub channels: i32
+    pub rate: u64
+    pub channels: u64
 }
 
-pub fn OpusDecoder.open(rate: i32, channels: i32) -> OpusDecoder needs { CodecsRaw } fails { CodecError } {
-    let raw = CodecsRaw.opus_create(rate, channels)
-    if raw == 0 {
-        fail .InitFailed
+pub fn Opus.open(rate: i32, channels: i32) -> Opus needs { CodecsRaw } fails { Error } {
+    let raw = CodecsRaw.opus_open(rate, channels)
+    if raw == 0 { fail Error { detail: "no Opus decoder for $channels channels at $rate Hz" } }
+    Opus { raw, rate: rate.to_u64(), channels: channels.to_u64() }
+}
+
+pub fn Opus.close(d: Opus) needs { CodecsRaw } {
+    CodecsRaw.opus_close(d.raw)
+}
+
+pub fn Opus.reset(d: Opus) -> bool needs { CodecsRaw } {
+    CodecsRaw.opus_reset(d.raw) == 0
+}
+
+/// Decode the packet at `packet` to 16-bit samples at `samples`, at most
+/// `frames` for each channel. Gives how many; nothing for a bad packet.
+pub fn Opus.decode(d: Opus, packet: u64, bytes: u64, samples: u64, frames: u64) -> Option<u32> needs { CodecsRaw } {
+    let made = CodecsRaw.opus_decode(d.raw, packet, bytes.to_i32(), samples, frames.to_i32())
+    if made < 0 { .None } else { .Some(made.cast_unsigned()) }
+}
+
+/// An AV1 decoder.
+@derive(Copy)
+pub struct Movie {
+    priv raw: u64
+    /// The graphics card decodes. It works on several pictures at once.
+    pub on_card: bool
+}
+
+pub fn Movie.open(card: bool, threads: i32) -> Movie needs { CodecsRaw } fails { Error } {
+    if card {
+        let raw = CodecsRaw.movie_open_card()
+        if raw != 0 { return Movie { raw, on_card: true } }
     }
-    OpusDecoder { raw, rate, channels }
+    let raw = CodecsRaw.movie_open_threads(threads)
+    if raw == 0 { fail Error { detail: "no AV1 decoder" } }
+    Movie { raw, on_card: false }
 }
 
-pub fn OpusDecoder.reset(d: OpusDecoder) needs { CodecsRaw } fails { CodecError } {
-    let rc = CodecsRaw.opus_reset(d.raw)
-    if rc != 0 {
-        fail .DecodeFailed { code: rc }
-    }
+pub fn Movie.close(m: Movie) needs { CodecsRaw } {
+    CodecsRaw.movie_close(m.raw)
 }
 
-pub fn OpusDecoder.decode(d: OpusDecoder, pkt: [u8], mut pcm: [i16], frame_size: i32) -> i32 needs { CodecsRaw } fails { CodecError } {
-    let got = CodecsRaw.opus_decode(d.raw, pkt, mut pcm, frame_size)
-    if got < 0 {
-        fail .DecodeFailed { code: got }
-    }
-    got
+priv fn Movie.trouble(m: Movie) -> Error needs { CodecsRaw } {
+    let text: Vec<u8> = Vec.filled(64, 0)
+    let count = CodecsRaw.movie_error(m.raw, mut text)
+    Error { detail: std.text.from_utf8_lossy(text[..count]) }
 }
 
-pub fn OpusDecoder.close(move d: OpusDecoder) needs { CodecsRaw } {
-    let raw = d.raw
-    let OpusDecoder { .. } = d
-    CodecsRaw.opus_destroy(raw)
+/// Give the decoder a packet shown at `time`. Says no when a picture must be
+/// received first.
+pub fn Movie.send(m: Movie, data: [u8], time: i64) -> bool needs { CodecsRaw } fails { Error } {
+    let done = CodecsRaw.movie_send(m.raw, data, time)
+    if done < 0 { fail m.trouble() }
+    done == 1
 }
 
-@derive(Copy, Eq)
-pub struct DecodedFrameInfo {
-    pub width: u32
-    pub height: u32
-    pub bytes: u32
+/// No packets follow; the pictures still inside come out. Answers like `send`.
+pub fn Movie.finish(m: Movie) -> bool needs { CodecsRaw } fails { Error } {
+    let done = CodecsRaw.movie_finish(m.raw)
+    if done < 0 { fail m.trouble() }
+    done == 1
 }
 
-pub linear struct Vp9Decoder {
+/// Forget everything, to start elsewhere.
+pub fn Movie.flush(m: Movie) needs { CodecsRaw } {
+    CodecsRaw.movie_flush(m.raw)
+}
+
+/// The next picture in the order they are shown, if it is on its way.
+pub fn Movie.receive(m: Movie) -> Option<Picture> needs { CodecsRaw } fails { Error } {
+    let raw = CodecsRaw.movie_receive(m.raw)
+    if raw != 0 { return .Some(Picture { raw }) }
+    if CodecsRaw.movie_failed(m.raw) != 0 { fail m.trouble() }
+    .None
+}
+
+/// Wait until `p` is decoded and its pixels are in memory. Uses `p` up.
+pub fn Movie.fetch(m: Movie, p: Picture) -> Picture needs { CodecsRaw } fails { Error } {
+    let raw = CodecsRaw.movie_fetch(m.raw, p.raw)
+    if raw == 0 { fail m.trouble() }
+    Picture { raw }
+}
+
+/// One picture of a movie. Copies are the same handle; close it once.
+@derive(Copy)
+pub struct Picture {
     priv raw: u64
 }
 
-pub fn Vp9Decoder.open(width: u32, height: u32, threads: u32) -> Vp9Decoder needs { CodecsRaw } fails { CodecError } {
-    let raw = CodecsRaw.vp9_open(width, height, threads)
-    if raw == 0 {
-        fail .InitFailed
-    }
-    Vp9Decoder { raw }
+@derive(Copy)
+pub struct Form {
+    pub width: u64
+    pub height: u64
+    pub time: i64
 }
 
-pub fn Vp9Decoder.decode_i420(d: Vp9Decoder, pkt: [u8], mut dst: [u8]) -> Option<DecodedFrameInfo> needs { CodecsRaw } fails { CodecError } {
-    let dims: [u32; 2] = [0, 0]
-    let rc = CodecsRaw.vp9_decode_i420(d.raw, pkt, mut dst, mut dims)
-    if rc == 0 {
-        return .None
-    }
-    if rc == -4 {
-        fail .BufferTooSmall { width: dims[0], height: dims[1] }
-    }
-    if rc < 0 {
-        fail .DecodeFailed { code: rc }
-    }
-    .Some(DecodedFrameInfo { width: dims[0], height: dims[1], bytes: rc.to_u32() })
+pub fn Picture.close(p: Picture) needs { CodecsRaw } {
+    CodecsRaw.picture_close(p.raw)
 }
 
-pub fn Vp9Decoder.close(move d: Vp9Decoder) needs { CodecsRaw } {
-    let raw = d.raw
-    let Vp9Decoder { .. } = d
-    CodecsRaw.vp9_close(raw)
+/// Another handle to the same pixels.
+pub fn Picture.share(p: Picture) -> Picture needs { CodecsRaw } {
+    Picture { raw: CodecsRaw.picture_share(p.raw) }
 }
 
-pub linear struct Av1Decoder {
-    priv raw: u64
+pub fn Picture.form(p: Picture) -> Form needs { CodecsRaw } {
+    let form: [i64; 3] = [0, 0, 0]
+    CodecsRaw.picture_form(p.raw, mut form)
+    Form { width: form[0].to_u64(), height: form[1].to_u64(), time: form[2] }
 }
 
-pub fn Av1Decoder.open(threads: u32) -> Av1Decoder needs { CodecsRaw } fails { CodecError } {
-    let raw = CodecsRaw.av1_open(threads)
-    if raw == 0 {
-        fail .InitFailed
-    }
-    Av1Decoder { raw }
+/// Where a plane goes in memory.
+@derive(Copy)
+pub struct Plane {
+    pub address: u64
+    /// Bytes from one row to the next.
+    pub pitch: u64
+    pub size: u64
 }
 
-pub fn Av1Decoder.flush(d: Av1Decoder) needs { CodecsRaw } {
-    CodecsRaw.av1_flush(d.raw)
-}
-
-pub fn Av1Decoder.decode_nv12(d: Av1Decoder, pkt: [u8], mut dst: [u8]) -> Option<DecodedFrameInfo> needs { CodecsRaw } fails { CodecError } {
-    let dims: [u32; 2] = [0, 0]
-    let rc = CodecsRaw.av1_decode_nv12(d.raw, pkt, mut dst, mut dims)
-    if rc == 0 {
-        return .None
-    }
-    if rc == -4 {
-        fail .BufferTooSmall { width: dims[0], height: dims[1] }
-    }
-    if rc < 0 {
-        fail .DecodeFailed { code: rc }
-    }
-    .Some(DecodedFrameInfo { width: dims[0], height: dims[1], bytes: rc.to_u32() })
-}
-
-pub fn Av1Decoder.close(move d: Av1Decoder) needs { CodecsRaw } {
-    let raw = d.raw
-    let Av1Decoder { .. } = d
-    CodecsRaw.av1_close(raw)
+/// Copy the part of a fetched picture at `x`, `y` to memory: brightness, then
+/// colour at half the size in pairs of bytes. Leaves out what does not fit.
+pub fn Picture.place(p: Picture, x: u64, y: u64, width: u64, height: u64, light: Plane, colour: Plane) needs { CodecsRaw } {
+    CodecsRaw.picture_copy(p.raw, [
+        x, y, width, height, light.address, light.pitch, light.size, colour.address, colour.pitch, colour.size
+    ])
 }

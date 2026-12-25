@@ -7,7 +7,7 @@ const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 
 /// Run the game to its end. Fails with what went wrong, if something did.
 pub fn play(settings: Settings) needs {
-    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -24,7 +24,7 @@ pub fn play(settings: Settings) needs {
 }
 
 fn play_on(mut screen: Screen, settings: Settings, native: lifted.Library, move game: Game, epoch: u64) needs {
-    lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -113,6 +113,9 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
     let start = entry_of(symbols, START)?
     let sdk = Sdk {
         create_event: entry_of(symbols, "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb")?,
+        clear_event: entry_of(symbols, "_ZN2nn2os16ClearSystemEventEPNS0_15SystemEventTypeE")?,
+        try_event: entry_of(symbols, "_ZN2nn2os18TryWaitSystemEventEPNS0_15SystemEventTypeE")?,
+        hold_event: entry_of(symbols, "_ZN2nn2os25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_15SystemEventTypeE")?,
         writable_handle: entry_of(symbols, "_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE")?,
         error_address: entry_of(symbols, "__errno_location")?
     }
