@@ -5,4 +5,6 @@ pub shareable extern service Udmabuf {
     /// descriptor or a negative errno. The offset and size must be whole pages.
     fn export_memfd(memfd: i32, offset: u64, size: u64) -> i32 = "zvk_export_memfd"
     fn close_fd(fd: i32) = "zvk_close_fd"
+    /// Where the next page that holds anything is, or `std.u64.MAX`.
+    fn next_data(memfd: i32, at: u64) -> u64 = "zvk_next_data"
 }

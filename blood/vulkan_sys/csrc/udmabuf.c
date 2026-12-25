@@ -1,4 +1,5 @@
 /* Turn part of a sealed memfd into a DMA-BUF the GPU driver can import. */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/udmabuf.h>
@@ -24,3 +25,10 @@ int32_t zvk_export_memfd(int32_t memfd, uint64_t offset, uint64_t size) {
 }
 
 void zvk_close_fd(int32_t fd) { close(fd); }
+
+/* Where the first page at or after `at` that holds anything is, or the
+ * largest offset when there is none. */
+uint64_t zvk_next_data(int32_t memfd, uint64_t at) {
+    off_t found = lseek(memfd, (off_t)at, SEEK_DATA);
+    return found < 0 ? UINT64_MAX : (uint64_t)found;
+}

@@ -16,7 +16,9 @@ pub struct ImageSpec {
     /// Copying in and out is always possible.
     pub usage: u32
     /// Other formats it will be viewed as.
-    pub view_formats: Vec<u32>
+    pub view_formats: Vec<u32> = []
+    /// It may be viewed as any format its own can be.
+    pub any_view: bool = false
 }
 
 @derive(Copy)
@@ -93,7 +95,8 @@ pub fn Image.new(
         fail .Unsupported
     }
     let color = vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-    let blocks = false
+    let compressed = if format_block(s.format) is .Some(b) { b.width > 1 } else { false }
+    let blocks = s.any_view && compressed && s.kind == vulkan_sys.VK_IMAGE_TYPE_2D
     for view in s.view_formats {
         blocks = blocks || views_blocks(s.format, view)
     }
@@ -118,8 +121,10 @@ pub fn Image.new(
     if s.cube {
         info.flags |= vulkan_sys.VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT
     }
-    if s.view_formats.len() > 0 || s.samples > 1 {
+    if s.view_formats.len() > 0 || s.samples > 1 || s.any_view {
         info.flags |= vulkan_sys.VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | vulkan_sys.VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
+    }
+    if s.view_formats.len() > 0 || s.samples > 1 {
         let formats = s.view_formats.clone()
         if s.samples > 1 {
             for n in 1..124 {

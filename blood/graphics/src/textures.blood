@@ -1,0 +1,892 @@
+namespace graphics
+
+// Which image holds the newest version of the game's textures.
+//
+// The game lays textures over the same memory freely: a level of one is all of
+// another, a depth buffer is read as colour, a render target moves into the
+// space of an old one. Images do not share bytes the way that memory does, so
+// each image keeps track of what is newer elsewhere, and fetches it just
+// before it is needed: from memory, or directly from an image that has the
+// same bytes in the same arrangement. Memory gets an image's contents only
+// when something is about to read them there.
+
+/// A texture in memory only the card sees. Descriptions that agree name the
+/// same image, however many objects the game makes for it.
+@derive(Copy, Eq, Hash)
+priv struct Name {
+    place: u64
+    desc: guest_layout.TexDesc
+}
+
+@derive(Copy)
+priv struct TargetView {
+    texture: u64
+    spec: gpu.ViewSpec
+    raw: u64
+}
+
+pub struct Textures {
+    priv all: Vec<Texture>
+    priv vacant: Vec<u64>
+    /// Textures with bytes in each megabyte.
+    priv near: Map<u64, Vec<u64>>
+    priv named: Map<Name, u64>
+    /// Those that shaders can see and that are out of date.
+    priv waiting: Vec<u64>
+    /// Nobody uses these any more, but their contents may still matter.
+    priv idle: Vec<u64>
+    /// Memory only the card sees, where it is not just zeros.
+    priv filled: Ranges
+    /// Counts writes.
+    priv clock: u64
+    priv views: Vec<TargetView>
+    priv copier: gpu.TileCopier
+    priv decoder: gpu.AstcDecoder
+    priv complained: bool
+}
+
+priv const NEAR: u64 = 1 << 20
+/// Submissions an unused texture is kept for.
+priv const PATIENCE: u64 = 64
+
+pub fn Textures.new(
+    mut g: gpu.Gpu
+) -> Textures needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let copier = gpu.TileCopier.new(mut g)?
+    let decoder = gpu.AstcDecoder.new(mut g)?
+    Textures {
+        all: [], vacant: [], near: Map.new(), named: Map.new(), waiting: [], idle: []
+        filled: Ranges.none(), clock: 0, views: [], copier, decoder, complained: false
+    }
+}
+
+/// Textures with any byte in a run of memory.
+priv fn Textures.around(t: Textures, place: u64, bytes: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if bytes == 0 {
+        return out
+    }
+    for bucket in place / NEAR..(place + bytes - 1) / NEAR + 1 {
+        if t.near.get_view(bucket) is .Some(list) {
+            for i in 0..list.len() {
+                let id = list[i]
+                if !out.contains(id) && t.all[id].lies_in(place, bytes) {
+                    out.push(id)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn Textures.settle_in(mut t: Textures, id: u64) {
+    let spans = t.all[id].spans.clone()
+    for s in spans {
+        for bucket in s.place / NEAR..(s.place + s.bytes - 1) / NEAR + 1 {
+            let list = t.near.remove(bucket) ?? []
+            if !list.contains(id) {
+                list.push(id)
+            }
+            t.near.insert(bucket, list)
+        }
+    }
+}
+
+/// The texture described, made if there is none. Pair with `let_go`.
+pub fn Textures.open(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    move spec: TextureSpec
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let name: Option<Name> = if spec.hidden {
+        .Some(Name { place: spec.spans[0].place, desc: spec.desc })
+    } else { .None }
+    if name is .Some(n) {
+        if t.named.lookup(n) is .Some(id) {
+            if t.all[id].spans == spec.spans {
+                t.all[id].users += 1
+                return id
+            }
+        }
+    }
+    let made = Texture.open(move spec, g)?
+    let id = t.vacant.pop() ?? t.all.len()
+    t.recall(mut made, id, g.device)
+    made.users = 1
+    if id == t.all.len() {
+        t.all.push(made)
+    } else {
+        t.all[id] = made
+    }
+    if name is .Some(n) {
+        t.named.insert(n, id)
+    }
+    t.settle_in(id)
+    id
+}
+
+/// Find out where a new texture's contents are.
+priv fn Textures.recall(mut t: Textures, mut made: Texture, id: u64, device: gpu.Device) {
+    if made.hidden && made.parts[0].block.width == 1 {
+        let at: u64 = 0
+        for s in made.spans {
+            for run in t.filled.inside(s.place, s.place + s.bytes).runs {
+                made.stale.add(at + run.start, at + run.end)
+            }
+            at += s.bytes
+        }
+    } else if made.mirror != .Apart {
+        made.stale.add(0, made.layout.size)
+    }
+    let latest: Vec<u64> = Vec.filled(made.parts.len(), 0)
+    let others: Vec<u64> = []
+    for s in made.spans {
+        for other in t.around(s.place, s.bytes) {
+            if !others.contains(other) {
+                others.push(other)
+            }
+        }
+    }
+    for other in others {
+        for (own, theirs) in made.common(t.all[other], device) {
+            made.shared.push(Shared { with: other, own, other: theirs })
+            t.all[other].shared.push(Shared { with: id, own: theirs, other: own })
+            t.all[other].noted = .None
+            let when = t.all[other].written[theirs]
+            let exact = !t.all[other].bends(made)
+            // Memory has the same, and just as it was written.
+            if when == 0 || !exact && !t.all[other].unsaved[theirs] {
+                continue
+            }
+            if when > latest[own] || when == latest[own] && exact {
+                latest[own] = when
+                made.pulls = without(made.pulls, own)
+                made.pulls.push(Pull { from: other, source: theirs, target: own })
+            }
+        }
+    }
+    for p in made.pulls {
+        let e = made.extent(p.target)
+        let x = t.all[p.from].extent(p.source)
+        made.stale.remove(e.start, e.end)
+        for run in t.all[p.from].stale.inside(x.start, x.end).runs {
+            made.stale.add(e.start + run.start, e.start + run.end)
+        }
+    }
+}
+
+/// Whether bytes on their way to `to` could change by passing through this
+/// one: depth only holds numbers from zero to one.
+priv fn Texture.bends(t: Texture, to: Texture) -> bool {
+    t.image.aspect != vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT && to.image.aspect == vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+}
+
+priv fn without(pulls: [Pull], target: u64) -> Vec<Pull> {
+    let out: Vec<Pull> = []
+    for p in pulls {
+        if p.target != target {
+            out.push(p)
+        }
+    }
+    out
+}
+
+pub fn Textures.image(t: Textures, id: u64) -> gpu.Image {
+    t.all[id].image
+}
+
+/// Its memory is gone, and nothing can be read from it or drawn to it.
+pub fn Textures.is_lost(t: Textures, id: u64) -> bool {
+    !t.all[id].live
+}
+
+pub fn Textures.hold(mut t: Textures, id: u64) {
+    t.all[id].users += 1
+}
+
+/// Shaders can find it from now on, without anyone saying so. Pair with
+/// `hide`.
+pub fn Textures.show(mut t: Textures, id: u64) {
+    t.all[id].visible += 1
+    t.expect(id)
+}
+
+pub fn Textures.hide(mut t: Textures, id: u64) {
+    t.all[id].visible -= 1
+}
+
+/// Bring it up to date before the next draw, if shaders can see it.
+priv fn Textures.expect(mut t: Textures, id: u64) {
+    if t.all[id].live && t.all[id].visible > 0 && !t.all[id].waiting {
+        t.all[id].waiting = true
+        t.waiting.push(id)
+    }
+}
+
+priv fn Texture.is_current(t: Texture) -> bool {
+    !t.blank && t.stale.is_empty() && t.pulls.is_empty()
+}
+
+/// Make the image ready for use. With `overwrite`, every texel of those parts
+/// is about to be replaced and need not be fetched.
+pub fn Textures.prepare(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64,
+    overwrite: Option<Parts>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if !t.all[id].live {
+        std.sys.Stdio.eprintln("graphics: a texture is used after its memory is gone, ${describe_failure(t.all[id].desc)}")
+        fail .Memory
+    }
+    t.all[id].used = g.upcoming()
+    if t.all[id].is_current() {
+        return
+    }
+    if overwrite is .Some(parts) {
+        let numbers = t.all[id].numbers(parts)
+        for part in numbers {
+            let e = t.all[id].extent(part)
+            t.all[id].stale.remove(e.start, e.end)
+            t.all[id].pulls = without(t.all[id].pulls, part)
+        }
+        if t.all[id].blank && numbers.len() == t.all[id].parts.len() {
+            r.interrupt(mut g)?
+            t.all[id].image.begin(mut g, mut r.ordering, false)?
+            t.all[id].blank = false
+        }
+    }
+    if !t.all[id].is_current() {
+        t.bring(mut g, mut r, [id])?
+    }
+}
+
+/// Bring every texture that shaders can see up to date. Those that follow what
+/// is drawn to `targets` wait until that changes.
+pub fn Textures.settle(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    targets: [u64]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if t.waiting.is_empty() {
+        return
+    }
+    let now: Vec<u64> = []
+    let later: Vec<u64> = []
+    for id in t.waiting {
+        if !t.all[id].live || t.all[id].visible == 0 || t.all[id].is_current() {
+            t.all[id].waiting = false
+            continue
+        }
+        let held = false
+        for p in t.all[id].pulls {
+            for target in targets {
+                held = held || target == p.from
+            }
+        }
+        if held {
+            later.push(id)
+        } else {
+            t.all[id].waiting = false
+            now.push(id)
+        }
+    }
+    t.waiting = later
+    if !now.is_empty() {
+        t.bring(mut g, mut r, now)?
+    }
+}
+
+/// Fetch whatever is newer elsewhere.
+priv fn Textures.bring(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    ids: [u64]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    r.interrupt(mut g)?
+    let order: Vec<u64> = []
+    for id in ids {
+        t.trace(id, mut order)
+    }
+    for id in order {
+        let pulls = t.all[id].pulls.clone()
+        for p in pulls {
+            t.start(mut g, mut r, p.from)?
+        }
+        t.start(mut g, mut r, id)?
+    }
+    for id in order {
+        let pulls = std.mem.replace(mut t.all[id].pulls, [])
+        let to = t.all[id].image
+        for p in pulls {
+            let from = t.all[p.from].image
+            for aspect in planes(from.aspect, to.aspect) {
+                let (one, two) = aspect
+                let source = t.all[p.from].region(p.source, one)
+                let target = t.all[id].region(p.target, two)
+                g.copy_image(mut r.ordering, from, source, to, target)?
+            }
+            // It may write again before anyone else looks.
+            t.all[p.from].noted = .None
+        }
+        r.wrote_image(to.raw)
+    }
+    // What memory has is newer still.
+    for id in order {
+        t.load(mut g, mut r, id)?
+    }
+    t.run(mut g, mut r)?
+}
+
+/// List a texture after those it needs something from that they still have to
+/// fetch themselves.
+priv fn Textures.trace(t: Textures, id: u64, mut order: Vec<u64>) {
+    if order.contains(id) {
+        return
+    }
+    for p in t.all[id].pulls {
+        for q in t.all[p.from].pulls {
+            if q.target == p.source {
+                t.trace(p.from, mut order)
+                break
+            }
+        }
+    }
+    order.push(id)
+}
+
+/// The planes to copy one by one between images with these aspects.
+priv fn planes(from: u32, to: u32) -> Vec<(u32, u32)> {
+    if from != to {
+        return [(from, to)]
+    }
+    let out: Vec<(u32, u32)> = []
+    for bit in [vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT, vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT] {
+        if from & bit != 0 {
+            out.push((bit, bit))
+        }
+    }
+    out
+}
+
+/// Give a new image zeros, unless all of it is about to arrive.
+priv fn Textures.start(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    if !t.all[id].blank {
+        return
+    }
+    let whole = true
+    for part in 0..t.all[id].parts.len() {
+        let e = t.all[id].extent(part)
+        let arrives = t.all[id].stale.covers(e.start, e.end)
+        for p in t.all[id].pulls {
+            arrives = arrives || p.target == part
+        }
+        whole = whole && arrives
+    }
+    t.all[id].image.begin(mut g, mut r.ordering, !whole)?
+    t.all[id].blank = false
+}
+
+/// Queue copies of everything that is newer in memory, once nothing is left to
+/// fetch from other images.
+priv fn Textures.load(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if t.all[id].stale.is_empty() {
+        return
+    }
+    let stale = std.mem.replace(mut t.all[id].stale, Ranges.none())
+    if t.all[id].mirror == .Apart {
+        t.complain(id)
+        return
+    }
+    let image = t.all[id].image
+    let memory = t.gather(mut g, mut r, id)?
+    for part in 0..t.all[id].parts.len() {
+        let e = t.all[id].extent(part)
+        if !stale.meets(e.start, e.end) {
+            continue
+        }
+        let area = t.all[id].area(part)
+        if t.all[id].mirror == .Decoded {
+            t.decoder.add(mut g, mut r.ordering, memory, area, image)?
+        } else if stale.covers(e.start, e.end) {
+            t.copier.add(mut g, mut r.ordering, memory, area, [], image, true)?
+        } else {
+            t.copier.add(mut g, mut r.ordering, memory, area, stale.runs, image, true)?
+        }
+    }
+    r.wrote_image(image.raw)
+}
+
+priv fn Textures.complain(mut t: Textures, id: u64) needs { std.sys.Stdio } {
+    if !t.complained {
+        t.complained = true
+        std.sys.Stdio.eprintln("graphics: cannot move a texture between memory and its image, ${describe_failure(t.all[id].desc)}")
+    }
+}
+
+/// Record the queued copies.
+priv fn Textures.run(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    t.copier.run(mut g, mut r.ordering)?
+    t.decoder.run(mut g, mut r.ordering)?
+}
+
+/// Its memory in one piece, copied together if need be.
+priv fn Textures.gather(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) -> gpu.Span needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let spans = t.all[id].spans.clone()
+    if spans.len() == 1 {
+        return spans[0]
+    }
+    let request = gpu.Request { required: gpu.DEVICE_LOCAL, alignment: gpu.GUEST_PAGE }
+    let whole = gpu.Buffer.new(g.device, g.allocator, t.all[id].layout.size, gpu.GUEST_USAGE, request)?
+    let out = whole.span()
+    let at: u64 = 0
+    for s in spans {
+        r.copy_memory(mut g, s, out.part(at, s.bytes)?)?
+        at += s.bytes
+    }
+    g.retire(.Buffer { buffer: whole })?
+    out
+}
+
+/// Something is about to be written through these parts of the image, or just
+/// was. The image must be up to date.
+pub fn Textures.wrote(mut t: Textures, id: u64, parts: Parts) {
+    if t.all[id].noted == .Some(parts) {
+        return
+    }
+    t.clock += 1
+    let clock = t.clock
+    let numbers = t.all[id].numbers(parts)
+    for part in numbers {
+        t.all[id].written[part] = clock
+        t.all[id].unsaved[part] = true
+    }
+    for part in numbers {
+        t.tell(id, part)
+    }
+    t.all[id].noted = .Some(parts)
+}
+
+/// Let every image with these bytes know that this one has the newest. Not all
+/// of them can copy from it, but then one in between can.
+priv fn Textures.tell(mut t: Textures, id: u64, part: u64) {
+    let told: Vec<(u64, u64)> = [(id, part)]
+    let next: u64 = 0
+    while next < told.len() {
+        let (from, source) = told[next]
+        next += 1
+        let shared = t.all[from].shared.clone()
+        for s in shared {
+            if s.own != source || told.contains((s.with, s.other)) {
+                continue
+            }
+            told.push((s.with, s.other))
+            let rest = without(t.all[s.with].pulls, s.other)
+            rest.push(Pull { from, source, target: s.other })
+            t.all[s.with].pulls = rest
+            t.all[s.with].unsaved[s.other] = false
+            let e = t.all[s.with].extent(s.other)
+            t.all[s.with].stale.remove(e.start, e.end)
+            // One that may not have it exactly does not count as having it.
+            t.all[s.with].written[s.other] = if t.all[s.with].bends(t.all[id]) { 0 } else { t.all[id].written[part] }
+            t.all[s.with].noted = .None
+            t.expect(s.with)
+        }
+    }
+}
+
+/// Memory was written, by the game's processor or by a copy on the card.
+pub fn Textures.memory_wrote(mut t: Textures, place: u64, bytes: u64) {
+    if bytes == 0 {
+        return
+    }
+    if place & gpu.GUEST_PLACE == 0 {
+        t.filled.add(place, place + bytes)
+    }
+    for id in t.around(place, bytes) {
+        t.outdate(id, place, bytes)
+    }
+}
+
+priv fn Textures.outdate(mut t: Textures, id: u64, place: u64, bytes: u64) {
+    let fresh = t.all[id].within(place, bytes)
+    for part in 0..t.all[id].parts.len() {
+        let e = t.all[id].extent(part)
+        if fresh.covers(e.start, e.end) {
+            t.all[id].unsaved[part] = false
+            t.all[id].written[part] = 0
+            t.all[id].pulls = without(t.all[id].pulls, part)
+        }
+    }
+    for run in fresh.runs {
+        t.all[id].stale.add(run.start, run.end)
+    }
+    t.all[id].noted = .None
+    t.expect(id)
+}
+
+/// Memory is about to be read: give it whatever is newer in images.
+pub fn Textures.save(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    place: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    // Oldest first, so that the newest has the last word.
+    let found: Vec<(u64, u64)> = []
+    for id in t.around(place, bytes) {
+        let wanted = t.all[id].within(place, bytes)
+        let when: u64 = 0
+        for part in 0..t.all[id].parts.len() {
+            let e = t.all[id].extent(part)
+            if t.all[id].unsaved[part] && wanted.meets(e.start, e.end) {
+                when = std.num.max(when, t.all[id].written[part])
+            }
+        }
+        if when != 0 {
+            found.push((when, id))
+        }
+    }
+    found.sort_by { a, b =>
+        let (x, _) = a
+        let (y, _) = b
+        x.cmp(y)
+    }
+    for f in found {
+        let (_, id) = f
+        t.save_one(mut g, mut r, id)?
+    }
+}
+
+priv fn Textures.save_one(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if t.all[id].mirror != .Exact {
+        t.complain(id)
+        return
+    }
+    if t.all[id].is_current() {
+        r.interrupt(mut g)?
+    } else {
+        t.bring(mut g, mut r, [id])?
+    }
+    let image = t.all[id].image
+    let memory = t.gather(mut g, mut r, id)?
+    let saved: Vec<u64> = []
+    for part in 0..t.all[id].parts.len() {
+        if t.all[id].unsaved[part] {
+            t.copier.add(mut g, mut r.ordering, memory, t.all[id].area(part), [], image, false)?
+            t.all[id].unsaved[part] = false
+            saved.push(part)
+        }
+    }
+    t.run(mut g, mut r)?
+    t.all[id].noted = .None
+    let spans = t.all[id].spans.clone()
+    if spans.len() > 1 {
+        let at: u64 = 0
+        for s in spans {
+            r.copy_memory(mut g, memory.part(at, s.bytes)?, s)?
+            at += s.bytes
+        }
+    }
+    for part in saved {
+        t.publish(id, part, spans)
+    }
+}
+
+/// A part has just reached memory. Older textures that lie across it are out
+/// of date, except those that take it from the image.
+priv fn Textures.publish(mut t: Textures, id: u64, part: u64, spans: [gpu.Span]) {
+    let e = t.all[id].extent(part)
+    let when = t.all[id].written[part]
+    let at: u64 = 0
+    for s in spans {
+        let first = std.num.max(e.start, at)
+        let last = std.num.min(e.end, at + s.bytes)
+        if first < last {
+            let place = s.place + (first - at)
+            if t.all[id].hidden {
+                t.filled.add(place, place + (last - first))
+            }
+            for other in t.around(place, last - first) {
+                if other != id {
+                    t.supersede(id, part, when, other, place, last - first)
+                }
+            }
+        }
+        at += s.bytes
+    }
+}
+
+/// Outdate the parts of `other` that are older than what was saved.
+priv fn Textures.supersede(mut t: Textures, id: u64, part: u64, when: u64, other: u64, place: u64, bytes: u64) {
+    let fresh = t.all[other].within(place, bytes)
+    for i in 0..t.all[other].parts.len() {
+        let e = t.all[other].extent(i)
+        let skip = t.all[other].written[i] > when || !fresh.meets(e.start, e.end)
+        for x in t.all[id].shared {
+            skip = skip || x.with == other && x.own == part && x.other == i
+        }
+        if !skip {
+            for run in fresh.inside(e.start, e.end).runs {
+                t.all[other].stale.add(e.start + run.start, e.start + run.end)
+            }
+            if fresh.covers(e.start, e.end) {
+                t.all[other].unsaved[i] = false
+            }
+            t.all[other].noted = .None
+            t.expect(other)
+        }
+    }
+}
+
+/// A view to draw into.
+pub fn Textures.target(
+    mut t: Textures,
+    g: gpu.Gpu,
+    id: u64,
+    spec: gpu.ViewSpec
+) -> gpu.Target needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let image = t.all[id].image
+    for v in t.views {
+        if v.texture == id && v.spec == spec {
+            return gpu.Target { image: image.raw, view: v.raw }
+        }
+    }
+    let raw = image.target(g, spec)?
+    t.views.push(TargetView { texture: id, spec, raw })
+    gpu.Target { image: image.raw, view: raw }
+}
+
+/// One user fewer.
+pub fn Textures.let_go(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    t.all[id].users -= 1
+    if t.all[id].users > 0 {
+        return
+    }
+    if !t.all[id].live {
+        t.vacant.push(id)
+    } else if t.all[id].hidden {
+        if !t.idle.contains(id) {
+            t.idle.push(id)
+        }
+    } else {
+        // The game may already have put something else there, so memory must
+        // not be given what the image holds.
+        t.drop_image(mut g, mut r, id)?
+        t.vacant.push(id)
+    }
+}
+
+/// Drop textures nobody has used for a while. Call once for each submission.
+pub fn Textures.tidy(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let kept: Vec<u64> = []
+    let list = std.mem.replace(mut t.idle, [])
+    for id in list {
+        if t.all[id].users > 0 {
+            continue
+        }
+        if t.all[id].live && t.all[id].used + PATIENCE > g.upcoming() {
+            kept.push(id)
+            continue
+        }
+        if t.all[id].live {
+            if t.matters(id) {
+                t.save_one(mut g, mut r, id)?
+            }
+            t.drop_image(mut g, mut r, id)?
+        }
+        t.vacant.push(id)
+    }
+    t.idle.append_move(kept)
+}
+
+/// Whether the image has something that is nowhere else and that nothing has
+/// been drawn over since.
+priv fn Textures.matters(t: Textures, id: u64) -> bool {
+    if t.all[id].mirror != .Exact || t.all[id].spans.len() != 1 {
+        return t.all[id].mirror == .Exact
+    }
+    let base = t.all[id].spans[0].place
+    for part in 0..t.all[id].parts.len() {
+        if !t.all[id].unsaved[part] {
+            continue
+        }
+        let when = t.all[id].written[part]
+        let e = t.all[id].extent(part)
+        let over = Ranges.none()
+        for other in t.around(base + e.start, e.end - e.start) {
+            if t.all[other].spans.len() != 1 {
+                continue
+            }
+            for i in 0..t.all[other].parts.len() {
+                if t.all[other].written[i] > when {
+                    let x = t.all[other].extent(i)
+                    over.add(t.all[other].spans[0].place + x.start, t.all[other].spans[0].place + x.end)
+                }
+            }
+        }
+        if !over.covers(base + e.start, base + e.end) {
+            return true
+        }
+    }
+    false
+}
+
+/// Take the image away. Whoever was going to copy from it does so first.
+priv fn Textures.drop_image(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let peers: Vec<u64> = []
+    for s in t.all[id].shared {
+        if !peers.contains(s.with) {
+            peers.push(s.with)
+        }
+    }
+    for peer in peers {
+        let follows = false
+        for p in t.all[peer].pulls {
+            follows = follows || p.from == id
+        }
+        if follows {
+            t.bring(mut g, mut r, [peer])?
+        }
+        // It may have the only copy now.
+        for s in t.all[id].shared {
+            if s.with == peer && t.all[id].unsaved[s.own] && t.all[peer].written[s.other] == t.all[id].written[s.own] {
+                t.all[peer].unsaved[s.other] = true
+            }
+        }
+    }
+    t.detach(mut g, mut r, id)?
+}
+
+/// Forget the image and everything that refers to it.
+priv fn Textures.detach(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    r.interrupt(mut g)?
+    let shared = std.mem.replace(mut t.all[id].shared, [])
+    for s in shared {
+        let rest: Vec<Shared> = []
+        for x in t.all[s.with].shared {
+            if x.with != id {
+                rest.push(x)
+            }
+        }
+        t.all[s.with].shared = rest
+        let pulls: Vec<Pull> = []
+        for p in t.all[s.with].pulls {
+            if p.from != id {
+                pulls.push(p)
+            }
+        }
+        t.all[s.with].pulls = pulls
+    }
+    for span in t.all[id].spans {
+        for bucket in span.place / NEAR..(span.place + span.bytes - 1) / NEAR + 1 {
+            if t.near.remove(bucket) is .Some(list) {
+                let rest: Vec<u64> = []
+                for x in list {
+                    if x != id {
+                        rest.push(x)
+                    }
+                }
+                if !rest.is_empty() {
+                    t.near.insert(bucket, rest)
+                }
+            }
+        }
+    }
+    let name = Name { place: t.all[id].spans[0].place, desc: t.all[id].desc }
+    if t.named.lookup(name) == .Some(id) {
+        let _ = t.named.remove(name)
+    }
+    let kept: Vec<TargetView> = []
+    let views = std.mem.replace(mut t.views, [])
+    for v in views {
+        if v.texture == id {
+            g.retire(.View { raw: v.raw })?
+        } else {
+            kept.push(v)
+        }
+    }
+    t.views = kept
+    r.ordering.forget(t.all[id].image.raw)
+    g.retire(.Image { image: t.all[id].image })?
+    t.all[id].live = false
+    t.all[id].stale = Ranges.none()
+    t.all[id].pulls.clear()
+}
+
+/// The memory is going away, and every texture in it with it.
+pub fn Textures.forget(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    place: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    for id in t.around(place, bytes) {
+        t.detach(mut g, mut r, id)?
+    }
+    t.filled.remove(place, place + bytes)
+}
+
+/// Let go of everything once the commands recorded so far have finished.
+pub fn Textures.retire(
+    move t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    for id in 0..t.all.len() {
+        if t.all[id].live {
+            t.detach(mut g, mut r, id)?
+        }
+    }
+    let Textures { copier, decoder, .. } = t
+    copier.retire(mut g)?
+    decoder.retire(mut g)?
+}

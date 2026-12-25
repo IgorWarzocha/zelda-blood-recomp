@@ -82,7 +82,7 @@ pub fn TileCopier.retire(
 }
 
 /// Bytes from the level's base to its end, padding included.
-fn footprint(area: TileArea) -> u64 {
+pub fn footprint(area: TileArea) -> u64 {
     let l = area.geometry
     if area.stride != 0 {
         return area.stride.to_u64() * (l.rows - 1).to_u64() + l.row_bytes.to_u64()

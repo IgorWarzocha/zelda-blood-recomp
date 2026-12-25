@@ -62,8 +62,38 @@ pub fn Image.order(
     barrier.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
     barrier.image = i.raw
     barrier.subresource_range = i.whole()
+    barrier.subresource_range.layer_count = vulkan_sys.VK_REMAINING_ARRAY_LAYERS
     let info = vulkan_sys.VkDependencyInfo.empty()
     info.image_memory_barrier_count = 1
     info.p_image_memory_barriers = barrier.put(mut a)
     vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
+}
+
+/// Make a new image usable, holding zeros or, when the caller is about to fill
+/// all of it, anything. No render pass may be open.
+pub fn Image.begin(
+    i: Image,
+    mut g: Gpu,
+    mut o: Ordering,
+    zeros: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let command = g.command()?
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    let nothing = Use { stages: 0, access: 0 }
+    i.order(command, nothing, Use { stages: ANY_STAGE, access: ANY_READ | ANY_WRITE }, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, general, mut a)
+    if !zeros {
+        return
+    }
+    let b = Barrier {}
+    o.image(i.raw, COPY_WRITE, true, mut b)
+    o.emit(command, b, false, mut a)
+    let value = a.put_u32s([0, 0, 0, 0])
+    let range = i.whole().put(mut a)
+    if i.aspect == vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT {
+        vulkan_sys.VulkanRaw.cmd_clear_color_image(command, i.raw, general, value, 1, range)
+    } else {
+        vulkan_sys.VulkanRaw.cmd_clear_depth_stencil_image(command, i.raw, general, value, 1, range)
+    }
 }

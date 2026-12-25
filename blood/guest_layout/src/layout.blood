@@ -4,7 +4,7 @@ namespace guest_layout
 // (deko3d/MacNativeGames); see LICENSE.layout. Mirrors Rust
 // `nvn/src/guest_layout/{mod,storage}.rs`.
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub struct TexDesc {
     pub target: u32
     pub format: u32

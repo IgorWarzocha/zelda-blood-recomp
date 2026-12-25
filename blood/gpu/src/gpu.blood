@@ -46,6 +46,8 @@ pub struct Gpu {
     pub timeline: Timeline
     /// The GPU has finished everything up to here.
     pub completed: u64
+    /// What the next submission must wait for.
+    first: Vec<Wait>
     pool: u64
     idle: Vec<u64>
     open: Body
@@ -108,6 +110,7 @@ priv fn Gpu.start(
         heap
         timeline
         completed: 0
+        first: []
         pool: a.read_u64(out)
         idle: []
         open: Body.none()
@@ -156,6 +159,16 @@ pub fn Gpu.is_heavy(g: Gpu) -> bool {
         held += p.size
     }
     held >= PREFIX_BYTES
+}
+
+/// The value of the last commands the queue has been given.
+pub fn Gpu.submitted(g: Gpu) -> u64 {
+    if g.sealed.len() == 0 { g.timeline.signaled } else { g.sealed[0].value - 1 }
+}
+
+/// Hold the next submission back until something else is done.
+pub fn Gpu.start_after(mut g: Gpu, wait: Wait) {
+    g.first.push(wait)
 }
 
 /// The value the commands being recorded will complete at.
@@ -236,7 +249,11 @@ pub fn Gpu.submit(mut g: Gpu, waits: [Wait], ready: Option<u64>) -> u64 needs { 
     for body in g.sealed {
         batches.push(Batch { commands: [body.command], value: body.value })
     }
-    g.timeline.submit(mut g.arena, g.queue, batches, waits, ready)?
+    let all = std.mem.replace(mut g.first, [])
+    for w in waits {
+        all.push(w)
+    }
+    g.timeline.submit(mut g.arena, g.queue, batches, all, ready)?
     g.running.append_move(std.mem.replace(mut g.sealed, []))
     value
 }

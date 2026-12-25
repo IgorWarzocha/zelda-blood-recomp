@@ -17,6 +17,7 @@ Workspace {
         "guest_layout",
         "vma_sys",
         "gpu",
+        "graphics",
         "platform",
         "host_cb",
         "media_codecs",

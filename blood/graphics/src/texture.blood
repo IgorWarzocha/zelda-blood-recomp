@@ -1,0 +1,309 @@
+namespace graphics
+
+// One of the game's textures, as an image on the card.
+
+pub struct TextureSpec {
+    pub desc: guest_layout.TexDesc
+    /// Where it lies, in as many pieces as it takes.
+    pub spans: Vec<gpu.Span>
+    /// The game's processor cannot see this memory.
+    pub hidden: bool
+}
+
+/// How the bytes of a texture relate to its image.
+@derive(Copy, Eq)
+enum Mirror {
+    /// Texel for texel.
+    Exact
+    /// Decoded, so only memory can change it.
+    Decoded
+    /// Not at all: samples and packed depth have no single place.
+    Apart
+}
+
+/// The newest bytes of a level and layer are in another image.
+@derive(Copy)
+struct Pull {
+    from: u64
+    /// Which level and layer there, and here.
+    source: u64
+    target: u64
+}
+
+/// Another image that has levels and layers in common.
+@derive(Copy)
+struct Shared {
+    with: u64
+    own: u64
+    other: u64
+}
+
+struct Texture {
+    live: bool
+    desc: guest_layout.TexDesc
+    layout: guest_layout.Layout
+    spans: Vec<gpu.Span>
+    hidden: bool
+    image: gpu.Image
+    mirror: Mirror
+    /// Bytes between rows when it is not tiled.
+    stride: u32
+    /// Every level of the first layer, then of the next.
+    parts: Vec<guest_layout.LevelGeometry>
+    /// The image holds nothing yet.
+    blank: bool
+    /// Bytes that are newer in memory than in the image or in what it pulls.
+    stale: Ranges
+    pulls: Vec<Pull>
+    shared: Vec<Shared>
+    /// When the contents of each part were written, through this image or one
+    /// it gets them from, or zero.
+    written: Vec<u64>
+    /// Parts that memory has not been given.
+    unsaved: Vec<bool>
+    /// Parts written since anyone else last took notice.
+    noted: Option<Parts>
+    /// Texture objects and descriptors using it.
+    users: u32
+    /// Descriptors among them, which shaders may read at any time.
+    visible: u32
+    /// It is on the list of those to bring up to date.
+    waiting: bool
+    /// The submission that last used it.
+    used: u64
+}
+
+/// A block of levels and layers.
+@derive(Copy, Eq)
+pub struct Parts {
+    pub level: u32 = 0
+    pub levels: u32 = 1
+    pub layer: u32 = 0
+    pub layers: u32 = 1
+}
+
+priv fn halved(size: u32, level: u32) -> u32 {
+    std.num.max(size >> level, 1)
+}
+
+fn describe_failure(d: guest_layout.TexDesc) -> str {
+    "format ${d.format}, target ${d.target}, ${d.width}x${d.height}x${d.depth}, ${d.levels} levels, ${d.samples} samples"
+}
+
+/// The image to keep a texture in.
+priv fn image_spec(
+    device: gpu.Device,
+    d: guest_layout.TexDesc,
+    layers: u32,
+    info: guest_layout.FormatInfo
+) -> gpu.ImageSpec fails { gpu.Error } {
+    let kind = match d.target {
+        0 | 3 => vulkan_sys.VK_IMAGE_TYPE_1D
+        1 | 4 | 5 | 6 | 7 | 8 | 9 => vulkan_sys.VK_IMAGE_TYPE_2D
+        2 => vulkan_sys.VK_IMAGE_TYPE_3D
+        _ => fail .Unsupported
+    }
+    let usage = vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT
+    let format = info.format
+    if gpu.is_astc(format) {
+        format = gpu.astc_target(device, format, usage)
+    } else if info.depth || info.stencil {
+        usage |= vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    } else if info.block.width == 1 {
+        usage |= vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+        // This generation compresses images that shaders store to as well.
+        if d.samples <= 1 {
+            usage |= vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT
+        }
+    }
+    gpu.ImageSpec {
+        kind
+        format
+        width: d.width
+        height: if kind == vulkan_sys.VK_IMAGE_TYPE_1D { 1 } else { d.height }
+        depth: if kind == vulkan_sys.VK_IMAGE_TYPE_3D { d.depth } else { 1 }
+        levels: d.level_count()
+        layers
+        samples: std.num.max(d.samples, 1)
+        cube: d.target == 8 || d.target == 9
+        usage
+        any_view: !(info.depth || info.stencil)
+    }
+}
+
+/// What the game's description comes to.
+priv struct Shape {
+    info: guest_layout.FormatInfo
+    layout: guest_layout.Layout
+    parts: Vec<guest_layout.LevelGeometry>
+    stride: u32
+}
+
+priv fn work_out(d: guest_layout.TexDesc) -> Shape fails { guest_layout.Error } {
+    let layout = guest_layout.image_layout(d)?
+    let parts: Vec<guest_layout.LevelGeometry> = []
+    for layer in 0..layout.layers {
+        for level in 0..d.level_count() {
+            parts.push(layout.level_geometry(d, level, layer)?)
+        }
+    }
+    Shape { info: guest_layout.format_info(d.format)?, layout, parts, stride: if d.is_linear() { guest_layout.linear_stride(d)? } else { 0 } }
+}
+
+fn Texture.open(
+    move s: TextureSpec,
+    g: gpu.Gpu
+) -> Texture needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let d = s.desc
+    let shape = try { work_out(d)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("graphics: a texture that makes no sense, ${describe_failure(d)}: $e")
+            fail gpu.Error.Unsupported
+        }
+    }
+    let info = shape.info
+    let image = gpu.Image.new(g.device, g.allocator, image_spec(g.device, d, shape.layout.layers, info)?)?
+    let mirror: Mirror = if gpu.is_astc(info.format) {
+        .Decoded
+    } else if d.samples > 1 || info.expand_rgb || info.conversion != .None || (info.depth && info.stencil) {
+        .Apart
+    } else {
+        .Exact
+    }
+    let count = shape.parts.len()
+    Texture {
+        live: true
+        desc: d
+        layout: shape.layout
+        spans: s.spans
+        hidden: s.hidden
+        image
+        mirror
+        stride: shape.stride
+        parts: shape.parts
+        blank: true
+        stale: Ranges.none()
+        pulls: []
+        shared: []
+        written: Vec.filled(count, 0)
+        unsaved: Vec.filled(count, false)
+        noted: .None
+        users: 0
+        visible: 0
+        waiting: false
+        used: 0
+    }
+}
+
+/// Which part a level and layer is.
+fn Texture.part(t: Texture, level: u32, layer: u32) -> u64 {
+    (layer * t.desc.level_count() + level).to_u64()
+}
+
+/// The parts numbered here, clipped to those it has. Slices of a 3D texture
+/// all belong to its one layer.
+fn Texture.numbers(t: Texture, p: Parts) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let deep = t.desc.target == 2
+    let first = if deep { 0 } else { p.layer }
+    let last = if deep { 1 } else { std.num.min(p.layer + p.layers, t.layout.layers) }
+    for layer in first..last {
+        for level in p.level..std.num.min(p.level + p.levels, t.desc.level_count()) {
+            out.push(t.part(level, layer))
+        }
+    }
+    out
+}
+
+fn Texture.level(t: Texture, part: u64) -> u32 {
+    (part % t.desc.level_count().to_u64()).to_u32()
+}
+
+fn Texture.layer(t: Texture, part: u64) -> u32 {
+    (part / t.desc.level_count().to_u64()).to_u32()
+}
+
+/// All of a part, for copying it to or from memory.
+fn Texture.area(t: Texture, part: u64) -> gpu.TileArea {
+    let level = t.level(part)
+    gpu.TileArea {
+        geometry: t.parts[part]
+        stride: t.stride
+        level
+        layer: t.layer(part)
+        aspect: t.image.aspect
+        width: halved(t.image.width, level)
+        height: halved(t.image.height, level)
+        depth: halved(t.image.depth, level)
+    }
+}
+
+/// Where a part starts and ends within the texture, padding included.
+fn Texture.extent(t: Texture, part: u64) -> tiling.ByteRange {
+    let start = t.parts[part].base
+    tiling.ByteRange { start, end: start + gpu.footprint(t.area(part)) }
+}
+
+fn Texture.region(t: Texture, part: u64, aspect: u32) -> gpu.Region {
+    let level = t.level(part)
+    gpu.Region {
+        level
+        layer: t.layer(part)
+        aspect
+        width: halved(t.image.width, level)
+        height: halved(t.image.height, level)
+        depth: halved(t.image.depth, level)
+    }
+}
+
+/// Its bytes within a run of memory, counted from the texture's start.
+fn Texture.within(t: Texture, place: u64, bytes: u64) -> Ranges {
+    let out = Ranges.none()
+    let at: u64 = 0
+    for s in t.spans {
+        let first = std.num.max(s.place, place)
+        let last = std.num.min(s.place + s.bytes, place + bytes)
+        if first < last {
+            out.add(at + (first - s.place), at + (last - s.place))
+        }
+        at += s.bytes
+    }
+    out
+}
+
+/// Whether a part of each is made of the very same bytes, seen the same way.
+priv fn coincide(a: Texture, i: u64, b: Texture, j: u64) -> bool {
+    let (p, q) = (a.parts[i], b.parts[j])
+    a.spans[0].place + p.base == b.spans[0].place + q.base
+        && p.row_bytes == q.row_bytes && p.rows == q.rows && p.slices == q.slices
+        && p.tile_h == q.tile_h && p.tile_d == q.tile_d && p.block == q.block && a.stride == b.stride
+}
+
+/// The parts that can be copied straight from one image to the other.
+fn Texture.common(a: Texture, b: Texture, device: gpu.Device) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if a.spans.len() != 1 || b.spans.len() != 1 || a.mirror == .Decoded || b.mirror == .Decoded || a.desc.samples != b.desc.samples {
+        return out
+    }
+    let single = a.image.aspect.popcount() == 1 && b.image.aspect.popcount() == 1
+    if a.image.aspect != b.image.aspect && !single || !gpu.copies_exactly(device, a.image, a.image.aspect, b.image, b.image.aspect) {
+        return out
+    }
+    for i in 0..a.parts.len() {
+        for j in 0..b.parts.len() {
+            if coincide(a, i, b, j) {
+                out.push((i, j))
+            }
+        }
+    }
+    out
+}
+
+fn Texture.lies_in(t: Texture, place: u64, bytes: u64) -> bool {
+    for s in t.spans {
+        if s.meets(place, bytes) {
+            return true
+        }
+    }
+    false
+}

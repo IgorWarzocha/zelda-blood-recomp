@@ -5,7 +5,7 @@ namespace gpu
 @derive(Copy, Eq)
 pub struct Span {
     /// Which bytes these are, however they are reached: the game's own offset
-    /// with `GUEST_PLACE` set or, for buffers of ours, their address.
+    /// with `GUEST_PLACE` set or, for buffers of ours, their address without it.
     pub place: u64
     pub bytes: u64
     pub buffer: u64
@@ -15,8 +15,8 @@ pub struct Span {
 
 pub const NOWHERE: Span = Span { place: 0, bytes: 0, buffer: 0, offset: 0, address: 0 }
 
-/// Places in memory are the game's own offsets or, for buffers of ours, device
-/// addresses. This keeps the two apart.
+/// Tells the game's own offsets from the addresses of our buffers. The driver
+/// may set this bit in an address, where it says nothing: it repeats bit 47.
 pub const GUEST_PLACE: u64 = 1 << 63
 
 pub fn Span.part(s: Span, start: u64, bytes: u64) -> Span fails { Error } {
@@ -32,9 +32,9 @@ pub fn Span.meets(s: Span, place: u64, bytes: u64) -> bool {
 
 /// All of a buffer that shaders can reach.
 pub fn Buffer.span(b: Buffer) -> Span {
-    Span { place: b.address, bytes: b.size, buffer: b.raw, offset: 0, address: b.address }
+    Span { place: b.address & ~GUEST_PLACE, bytes: b.size, buffer: b.raw, offset: 0, address: b.address }
 }
 
 pub fn Staged.span(s: Staged, bytes: u64) -> Span {
-    Span { place: s.address, bytes, buffer: s.buffer, offset: s.offset, address: s.address }
+    Span { place: s.address & ~GUEST_PLACE, bytes, buffer: s.buffer, offset: s.offset, address: s.address }
 }

@@ -11,6 +11,8 @@ pub struct Request {
     pub type_bits: u32 = 0
     /// Give it an allocation of its own.
     pub dedicated: bool = false
+    /// Buffers only.
+    pub alignment: u64 = 1
     pub map: bool = false
 }
 
@@ -118,12 +120,11 @@ priv fn allocation(m: vma_sys.Memory) -> Allocation {
 pub fn Allocator.create_buffer(
     a: Allocator,
     info: u64,
-    request: Request,
-    alignment: u64
+    request: Request
 ) -> (u64, Allocation) needs { vma_sys.Vma } fails { Error } {
     let buffer: u64 = 0
     let out = vma_sys.Memory.empty()
-    let result = vma_sys.Vma.create_buffer(a.raw, info, a.placement(request), alignment, mut buffer, mut out)
+    let result = vma_sys.Vma.create_buffer(a.raw, info, a.placement(request), request.alignment, mut buffer, mut out)
     if result != vulkan_sys.VK_SUCCESS {
         fail allocation_error(result)
     }

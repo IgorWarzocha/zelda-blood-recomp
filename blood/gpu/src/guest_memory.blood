@@ -9,7 +9,8 @@ namespace gpu
 // with arithmetic. Pages are imported in chunks when first asked for and stay
 // until the end, so an address once given out never goes stale.
 
-priv const CHUNK_BYTES: u64 = 64 << 20
+/// Memory is shared in pieces this large, at multiples of it.
+pub const SHARED_BYTES: u64 = 64 << 20
 priv const STRIDE: u64 = 2 << 30
 /// The largest range that always lies in one buffer.
 pub const REACH: u64 = STRIDE - PAGE
@@ -33,7 +34,8 @@ pub struct GuestMemory {
     priv bound: Timeline
 }
 
-priv const USAGE: u32 = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+/// What the game may do with any memory.
+pub const GUEST_USAGE: u32 = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
     | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
     | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
     | vulkan_sys.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
@@ -58,7 +60,7 @@ pub fn GuestMemory.new(
     if bytes == 0 || bytes % PAGE != 0 {
         fail .Memory
     }
-    let m = GuestMemory { fd, bytes, windows: [], chunks: Vec.filled((bytes + CHUNK_BYTES - 1) / CHUNK_BYTES, 0), bound: Timeline.new(g.device)? }
+    let m = GuestMemory { fd, bytes, windows: [], chunks: Vec.filled((bytes + SHARED_BYTES - 1) / SHARED_BYTES, 0), bound: Timeline.new(g.device)? }
     try {
         m.open_windows(g)?
     } catch {
@@ -81,7 +83,7 @@ priv fn GuestMemory.open_windows(
         let info = vulkan_sys.VkBufferCreateInfo.empty()
         info.flags = vulkan_sys.VK_BUFFER_CREATE_SPARSE_BINDING_BIT | vulkan_sys.VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT
         info.size = std.num.min(WINDOW_BYTES, m.bytes - start)
-        info.usage = USAGE
+        info.usage = GUEST_USAGE
         let external = vulkan_sys.VkExternalMemoryBufferCreateInfo.empty()
         external.handle_types = vulkan_sys.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
         info.p_next = external.put(mut a)
@@ -116,8 +118,8 @@ priv fn GuestMemory.import(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
-    let start = index * CHUNK_BYTES
-    let size = std.num.min(CHUNK_BYTES, m.bytes - start)
+    let start = index * SHARED_BYTES
+    let size = std.num.min(SHARED_BYTES, m.bytes - start)
     let fd = vulkan_sys.Udmabuf.export_memfd(m.fd, start, size)
     if fd < 0 {
         std.sys.Stdio.eprintln("vk: /dev/udmabuf refused ${size >> 20} MiB of the game's memory at $start (errno ${0 - fd})")
@@ -167,9 +169,9 @@ priv fn GuestMemory.bind(
         let end = base + m.windows[w].bytes
         let binds: Vec<vulkan_sys.VkSparseMemoryBind> = []
         for c in chunks {
-            let start = c * CHUNK_BYTES
+            let start = c * SHARED_BYTES
             let low = std.num.max(start, base)
-            let high = std.num.min(std.num.min(start + CHUNK_BYTES, m.bytes), end)
+            let high = std.num.min(std.num.min(start + SHARED_BYTES, m.bytes), end)
             if low < high {
                 let bind = vulkan_sys.VkSparseMemoryBind.empty()
                 bind.resource_offset = low - base
@@ -214,7 +216,7 @@ pub fn GuestMemory.share(
     }
     let fresh: Vec<u64> = []
     try {
-        for index in at / CHUNK_BYTES..(at + bytes - 1) / CHUNK_BYTES + 1 {
+        for index in at / SHARED_BYTES..(at + bytes - 1) / SHARED_BYTES + 1 {
             if m.chunks[index] == 0 {
                 m.import(g, index)?
                 fresh.push(index)
@@ -239,12 +241,18 @@ pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
     if bytes == 0 || at >= m.bytes || bytes > m.bytes - at {
         return false
     }
-    for index in at / CHUNK_BYTES..(at + bytes - 1) / CHUNK_BYTES + 1 {
+    for index in at / SHARED_BYTES..(at + bytes - 1) / SHARED_BYTES + 1 {
         if m.chunks[index] == 0 {
             return false
         }
     }
     true
+}
+
+/// The next offset at which the game has touched its memory, if any.
+pub fn GuestMemory.next_touched(m: GuestMemory, at: u64) -> Option<u64> needs { vulkan_sys.Udmabuf } {
+    let found = vulkan_sys.Udmabuf.next_data(m.fd, at)
+    if found < m.bytes { .Some(found) } else { .None }
 }
 
 /// Where a shared range is for the card.

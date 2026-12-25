@@ -1,0 +1,211 @@
+namespace gpu
+
+// Where shaders find the game's addresses.
+//
+// One flat array holds an entry for every 4 KiB page the game can address, so
+// a shader gets from its address to ours with a single load. Nearly all of the
+// array is one run of zeros mapped again and again, so a stray address reads
+// "not mapped" from real memory; reading unbacked pages upsets this generation
+// of cards. A block gets memory of its own when something is mapped in it.
+
+/// Entries, one for each page. One more, always empty, catches what lies
+/// beyond them.
+pub const PAGE_ENTRIES: u64 = 36_864 * 4_096
+pub const GUEST_PAGE: u64 = 4_096
+
+priv const MAPPED: u64 = 1
+priv const READABLE: u64 = 4
+priv const WRITABLE: u64 = 8
+priv const BLOCK_BYTES: u64 = 64 << 10
+priv const BLOCK_ENTRIES: u64 = BLOCK_BYTES / 8
+/// Blocks come from the card in chunks this large.
+priv const CHUNK_BLOCKS: u64 = 64
+/// The driver takes about a third of a millisecond for each mapping, however
+/// large, so the zeros are long and few.
+priv const ZERO_BLOCKS: u64 = 256
+
+pub struct PageTable {
+    priv raw: u64
+    /// Where shaders see it.
+    pub address: u64
+    priv zeros: Buffer
+    priv chunks: Vec<Buffer>
+    /// Blocks used of the last chunk.
+    priv used: u64
+    /// Where the processor writes each block, or zero while it has none.
+    priv blocks: Vec<u64>
+    priv bound: Timeline
+}
+
+priv fn block_memory(
+    g: Gpu,
+    bytes: u64
+) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let usage = vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let request = Request { required: HOST_COHERENT, preferred: DEVICE_LOCAL, map: true, alignment: BLOCK_BYTES }
+    let b = Buffer.new(g.device, g.allocator, bytes, usage, request)?
+    empty_entries(b.memory.mapped, bytes / 8)
+    b
+}
+
+priv fn empty_entries(at: u64, count: u64) needs { vulkan_sys.VulkanMemory } {
+    let none: Vec<u64> = Vec.filled(count, 0)
+    vulkan_sys.VulkanMemory.store_u64(at, none, 8)
+}
+
+pub fn PageTable.new(
+    mut g: Gpu
+) -> PageTable needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let core = g.device.caps.core
+    if core.sparse_binding == 0 || core.sparse_residency_buffer == 0 || core.sparse_residency_aliased == 0 {
+        std.sys.Stdio.eprintln("vk: the driver cannot map one block of memory in many places")
+        fail .Unsupported
+    }
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let count = (PAGE_ENTRIES + 1 + BLOCK_ENTRIES - 1) / BLOCK_ENTRIES
+    let info = vulkan_sys.VkBufferCreateInfo.empty()
+    info.flags = vulkan_sys.VK_BUFFER_CREATE_SPARSE_BINDING_BIT
+        | vulkan_sys.VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT
+        | vulkan_sys.VK_BUFFER_CREATE_SPARSE_ALIASED_BIT
+    info.size = count * BLOCK_BYTES
+    info.usage = vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_buffer(g.device.raw, info.put(mut a), 0, out), "vkCreateBuffer for the page table")?
+    let raw = a.read_u64(out)
+    let of = vulkan_sys.VkBufferDeviceAddressInfo.empty()
+    of.buffer = raw
+    let address = vulkan_sys.VulkanRaw.get_buffer_device_address(g.device.raw, of.put(mut a))
+    let zeros = block_memory(g, ZERO_BLOCKS * BLOCK_BYTES)?
+    let t = PageTable { raw, address, zeros, chunks: [], used: CHUNK_BLOCKS, blocks: Vec.filled(count, 0), bound: Timeline.new(g.device)? }
+    let binds: Vec<vulkan_sys.VkSparseMemoryBind> = []
+    let next: u64 = 0
+    while next < count {
+        let run = std.num.min(count - next, ZERO_BLOCKS)
+        binds.push(binding(next, run, zeros, 0))
+        next += run
+    }
+    t.bind(mut g, binds)?
+    t
+}
+
+priv fn binding(block: u64, count: u64, from: Buffer, offset: u64) -> vulkan_sys.VkSparseMemoryBind {
+    let bind = vulkan_sys.VkSparseMemoryBind.empty()
+    bind.resource_offset = block * BLOCK_BYTES
+    bind.size = count * BLOCK_BYTES
+    bind.memory = from.memory.memory
+    bind.memory_offset = from.memory.offset + offset
+    bind
+}
+
+/// Work already submitted may be reading these blocks, so the change waits for
+/// it, and the next submission waits for the change.
+priv fn PageTable.bind(
+    mut t: PageTable,
+    mut g: Gpu,
+    binds: [vulkan_sys.VkSparseMemoryBind]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let buffer = vulkan_sys.VkSparseBufferMemoryBindInfo.empty()
+    buffer.buffer = t.raw
+    buffer.bind_count = binds.len().to_u32()
+    buffer.p_binds = vulkan_sys.VkSparseMemoryBind.put_all(binds, mut a)
+    let value = t.bound.next()
+    let when = vulkan_sys.VkTimelineSemaphoreSubmitInfo.empty()
+    when.wait_semaphore_value_count = 1
+    when.p_wait_semaphore_values = a.put_u64(g.submitted())
+    when.signal_semaphore_value_count = 1
+    when.p_signal_semaphore_values = a.put_u64(value)
+    let info = vulkan_sys.VkBindSparseInfo.empty()
+    info.p_next = when.put(mut a)
+    info.wait_semaphore_count = 1
+    info.p_wait_semaphores = a.put_u64(g.timeline.semaphore)
+    info.buffer_bind_count = 1
+    info.p_buffer_binds = buffer.put(mut a)
+    info.signal_semaphore_count = 1
+    info.p_signal_semaphores = a.put_u64(t.bound.semaphore)
+    succeed(vulkan_sys.VulkanRaw.queue_bind_sparse(g.device.queue, 1, info.put(mut a), 0), "vkQueueBindSparse for the page table")?
+    g.start_after(Wait { semaphore: t.bound.semaphore, value })
+}
+
+/// Point pages of the game's addresses at a run of memory.
+pub fn PageTable.map(
+    mut t: PageTable,
+    mut g: Gpu,
+    guest: u64,
+    to: Span
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if (guest | to.address | to.bytes) % GUEST_PAGE != 0 || to.bytes == 0 {
+        fail .Memory
+    }
+    let page = guest / GUEST_PAGE
+    let left = to.bytes / GUEST_PAGE
+    if page >= PAGE_ENTRIES || left > PAGE_ENTRIES - page {
+        fail .Memory
+    }
+    let next = to.address | MAPPED | READABLE | WRITABLE
+    let fresh: Vec<vulkan_sys.VkSparseMemoryBind> = []
+    let joined = false
+    while left > 0 {
+        let block = page / BLOCK_ENTRIES
+        let first = page % BLOCK_ENTRIES
+        let count = std.num.min(left, BLOCK_ENTRIES - first)
+        if t.blocks[block] == 0 {
+            if t.used == CHUNK_BLOCKS {
+                t.chunks.push(block_memory(g, CHUNK_BLOCKS * BLOCK_BYTES)?)
+                t.used = 0
+            }
+            let chunk = t.chunks[t.chunks.len() - 1]
+            let offset = t.used * BLOCK_BYTES
+            t.used += 1
+            t.blocks[block] = chunk.memory.mapped + offset
+            // Neighbours that follow each other in memory too go as one.
+            if joined {
+                fresh[fresh.len() - 1].size += BLOCK_BYTES
+            } else {
+                fresh.push(binding(block, 1, chunk, offset))
+            }
+            joined = t.used < CHUNK_BLOCKS
+        } else {
+            joined = false
+        }
+        let entries: Vec<u64> = Vec.with_capacity(count)
+        for i in 0..count {
+            entries.push(next + i * GUEST_PAGE)
+        }
+        vulkan_sys.VulkanMemory.store_u64(t.blocks[block] + first * 8, entries, 8)
+        next += count * GUEST_PAGE
+        page += count
+        left -= count
+    }
+    if !fresh.is_empty() {
+        t.bind(mut g, fresh)?
+    }
+}
+
+/// The game must have finished with these addresses.
+pub fn PageTable.unmap(t: PageTable, guest: u64, bytes: u64) needs { vulkan_sys.VulkanMemory } {
+    let page = guest / GUEST_PAGE
+    let end = std.num.min(page + bytes / GUEST_PAGE, PAGE_ENTRIES)
+    while page < end {
+        let block = page / BLOCK_ENTRIES
+        let first = page % BLOCK_ENTRIES
+        let count = std.num.min(end - page, BLOCK_ENTRIES - first)
+        if t.blocks[block] != 0 {
+            empty_entries(t.blocks[block] + first * 8, count)
+        }
+        page += count
+    }
+}
+
+/// The card must be finished with it.
+pub fn PageTable.close(move t: PageTable, g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    let PageTable { raw, zeros, chunks, bound, .. } = t
+    vulkan_sys.VulkanRaw.destroy_buffer(g.device.raw, raw, 0)
+    zeros.destroy(g.device, g.allocator)
+    for c in chunks {
+        c.destroy(g.device, g.allocator)
+    }
+    bound.destroy(g.device)
+}

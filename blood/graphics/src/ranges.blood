@@ -1,0 +1,97 @@
+namespace graphics
+
+// Sets of bytes, kept as sorted runs that neither touch nor overlap.
+
+pub struct Ranges {
+    pub runs: Vec<tiling.ByteRange>
+}
+
+pub fn Ranges.none() -> Ranges {
+    Ranges { runs: [] }
+}
+
+pub fn Ranges.is_empty(r: Ranges) -> bool {
+    r.runs.is_empty()
+}
+
+/// The first run that ends at or after `at`.
+priv fn Ranges.first(r: Ranges, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = r.runs.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if r.runs[middle].end < at {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+pub fn Ranges.add(mut r: Ranges, start: u64, end: u64) {
+    if start >= end {
+        return
+    }
+    let i = r.first(start)
+    if i == r.runs.len() || r.runs[i].start > end {
+        r.runs.insert(i, tiling.ByteRange { start, end }) ?? ()
+        return
+    }
+    r.runs[i].start = std.num.min(r.runs[i].start, start)
+    r.runs[i].end = std.num.max(r.runs[i].end, end)
+    while i + 1 < r.runs.len() && r.runs[i + 1].start <= r.runs[i].end {
+        r.runs[i].end = std.num.max(r.runs[i].end, r.runs[i + 1].end)
+        let _ = r.runs.try_remove(i + 1)
+    }
+}
+
+pub fn Ranges.remove(mut r: Ranges, start: u64, end: u64) {
+    if start >= end {
+        return
+    }
+    let i = r.first(start)
+    while i < r.runs.len() && r.runs[i].start < end {
+        let run = r.runs[i]
+        if run.start < start && run.end > end {
+            r.runs[i].end = start
+            r.runs.insert(i + 1, tiling.ByteRange { start: end, end: run.end }) ?? ()
+            return
+        }
+        if run.start < start {
+            r.runs[i].end = start
+            i += 1
+        } else if run.end > end {
+            r.runs[i].start = end
+            return
+        } else {
+            let _ = r.runs.try_remove(i)
+        }
+    }
+}
+
+/// Whether it has any byte of a range.
+pub fn Ranges.meets(r: Ranges, start: u64, end: u64) -> bool {
+    let i = r.first(start + 1)
+    i < r.runs.len() && r.runs[i].start < end
+}
+
+/// Whether it has every byte of a range.
+pub fn Ranges.covers(r: Ranges, start: u64, end: u64) -> bool {
+    let i = r.first(start + 1)
+    start >= end || i < r.runs.len() && r.runs[i].start <= start && r.runs[i].end >= end
+}
+
+/// What it has of a range, counted from the range's start.
+pub fn Ranges.inside(r: Ranges, start: u64, end: u64) -> Ranges {
+    let out = Ranges.none()
+    let i = r.first(start + 1)
+    while i < r.runs.len() && r.runs[i].start < end {
+        out.runs.push(tiling.ByteRange {
+            start: std.num.max(r.runs[i].start, start) - start
+            end: std.num.min(r.runs[i].end, end) - start
+        })
+        i += 1
+    }
+    out
+}

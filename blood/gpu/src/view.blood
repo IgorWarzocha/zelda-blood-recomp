@@ -3,7 +3,7 @@ namespace gpu
 // Ways of looking at an image. Shaders find images through descriptors, which
 // need no object of the driver's; only drawing into one does.
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct ViewSpec {
     /// `VK_IMAGE_VIEW_TYPE_*`.
     pub kind: u32

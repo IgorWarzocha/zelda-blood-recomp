@@ -27,7 +27,7 @@ pub fn Buffer.new(
     let info = vulkan_sys.VkBufferCreateInfo.empty()
     info.size = size
     info.usage = usage
-    let (raw, memory) = allocator.create_buffer(info.put(mut a), request, 1)?
+    let (raw, memory) = allocator.create_buffer(info.put(mut a), request)?
     if request.map && memory.mapped == 0 {
         vulkan_sys.VulkanRaw.destroy_buffer(device.raw, raw, 0)
         allocator.free(move memory)

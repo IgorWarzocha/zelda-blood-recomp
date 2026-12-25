@@ -1,0 +1,394 @@
+namespace graphics
+
+// What lies behind the game's graphics addresses.
+//
+// The game makes pools: of its own memory, of memory only the card sees, or of
+// bare addresses that it later points at other pools. Its own memory is shared
+// with the card piece by piece as it comes into use, because the largest pool
+// is mostly never touched.
+
+@derive(Copy)
+pub enum Backing {
+    /// The game's memory from this offset.
+    Guest { at: u64 }
+    /// Memory on the card.
+    Card
+    /// Addresses alone.
+    Nothing
+}
+
+pub struct PoolSpec {
+    pub id: u64
+    /// Where the game sees it, or zero when it cannot reach it directly.
+    pub address: u64
+    pub bytes: u64
+    pub backing: Backing
+}
+
+priv struct Pool {
+    spec: PoolSpec
+    buffer: Option<gpu.Buffer>
+}
+
+/// A run of addresses and the part of a pool it shows.
+@derive(Copy)
+priv struct Mapping {
+    address: u64
+    bytes: u64
+    pool: u64
+    offset: u64
+}
+
+@derive(Copy)
+priv struct Gap {
+    start: u64
+    end: u64
+}
+
+pub struct Space {
+    pub memory: gpu.GuestMemory
+    pub table: gpu.PageTable
+    priv pools: Map<u64, Pool>
+    /// By address, and apart.
+    priv mappings: Vec<Mapping>
+    /// Pieces of the game's memory in some pool that the card cannot see yet.
+    priv gaps: Vec<Gap>
+    /// Changes whenever an address may mean something else.
+    pub revision: u64
+}
+
+pub fn Space.new(move memory: gpu.GuestMemory, move table: gpu.PageTable) -> Space {
+    Space { memory, table, pools: Map.new(), mappings: [], gaps: [], revision: 1 }
+}
+
+/// The first mapping that ends after `address`.
+priv fn Space.after(s: Space, address: u64) -> u64 {
+    let low: u64 = 0
+    let high = s.mappings.len()
+    while low < high {
+        let middle = (low + high) / 2
+        let m = s.mappings[middle]
+        if m.address + m.bytes <= address {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Memory for the card alone starts as zeros.
+pub fn Space.add(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    move spec: PoolSpec
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let buffer: Option<gpu.Buffer> = .None
+    let mapped = spec.address != 0
+    match spec.backing {
+        .Guest { .. } => {}
+        .Card => {
+            let request = gpu.Request { required: gpu.DEVICE_LOCAL, alignment: gpu.GUEST_PAGE }
+            let fresh = gpu.Buffer.new(g.device, g.allocator, spec.bytes, gpu.GUEST_USAGE, request)?
+            buffer = .Some(fresh)
+            r.fill_memory(mut g, fresh.span(), 0)?
+        }
+        .Nothing => {
+            mapped = false
+        }
+    }
+    let m = Mapping { address: spec.address, bytes: spec.bytes, pool: spec.id, offset: 0 }
+    s.pools.insert(spec.id, Pool { spec, buffer })
+    if mapped {
+        s.insert(mut g, m)?
+    }
+    s.changed()
+}
+
+/// The game has finished with the pool and everything in it.
+pub fn Space.remove(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(p) = s.pools.remove(id) else {
+        fail .Memory
+    }
+    let kept: Vec<Mapping> = []
+    for m in s.mappings {
+        if m.pool == id || (p.spec.address != 0 && m.address >= p.spec.address && m.address < p.spec.address + p.spec.bytes) {
+            s.table.unmap(m.address, m.bytes)
+        } else {
+            kept.push(m)
+        }
+    }
+    s.mappings = kept
+    if p.buffer is .Some(buffer) {
+        g.retire(.Buffer { buffer })?
+    }
+    s.changed()
+}
+
+/// Point part of a pool of bare addresses at another pool, or at nothing.
+pub fn Space.redirect(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    address: u64,
+    bytes: u64,
+    to: Option<(u64, u64)>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    s.cut(address, bytes)
+    if to is .Some((pool, offset)) {
+        s.insert(mut g, Mapping { address, bytes, pool, offset })?
+    }
+    s.changed()
+}
+
+/// Make a run of addresses mean nothing.
+priv fn Space.cut(mut s: Space, address: u64, bytes: u64) needs { vulkan_sys.VulkanMemory } {
+    let end = address + bytes
+    let kept: Vec<Mapping> = []
+    for m in s.mappings {
+        let last = m.address + m.bytes
+        if last <= address || m.address >= end {
+            kept.push(m)
+            continue
+        }
+        if m.address < address {
+            kept.push(Mapping { bytes: address - m.address, ..m })
+        }
+        if last > end {
+            kept.push(Mapping { address: end, bytes: last - end, offset: m.offset + (end - m.address), ..m })
+        }
+    }
+    s.mappings = kept
+    s.table.unmap(address, bytes)
+}
+
+/// Nothing may be mapped there yet.
+priv fn Space.insert(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    m: Mapping
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let at = s.after(m.address)
+    if at < s.mappings.len() && s.mappings[at].address < m.address + m.bytes {
+        std.sys.Stdio.eprintln("graphics: a pool at ${m.address} covers another")
+        fail .Memory
+    }
+    s.show(mut g, m)?
+    if at > 0 {
+        let before = s.mappings[at - 1]
+        if before.address + before.bytes == m.address && before.pool == m.pool && before.offset + before.bytes == m.offset {
+            s.mappings[at - 1].bytes += m.bytes
+            return
+        }
+    }
+    s.mappings.insert(at, m) ?? ()
+}
+
+/// Let shaders through to whatever of a mapping the card can see.
+priv fn Space.show(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    m: Mapping
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(p) = s.pools.get_view(m.pool) else {
+        fail .Memory
+    }
+    if m.bytes > p.spec.bytes || m.offset > p.spec.bytes - m.bytes {
+        fail .Memory
+    }
+    if p.buffer is .Some(b) {
+        s.table.map(mut g, m.address, b.span().part(m.offset, m.bytes)?)?
+        return
+    }
+    let .Guest { at } = p.spec.backing else {
+        fail .Memory
+    }
+    let start = at + m.offset
+    let end = start + m.bytes
+    while start < end {
+        let next = std.num.min((start / gpu.SHARED_BYTES + 1) * gpu.SHARED_BYTES, end)
+        if s.memory.shared(start, next - start) {
+            s.table.map(mut g, m.address + (start - at - m.offset), s.memory.span(start, next - start)?)?
+        }
+        start = next
+    }
+}
+
+/// Make a range of the game's memory usable by the card.
+priv fn Space.share(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    at: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if s.memory.shared(at, bytes) {
+        return
+    }
+    for piece in at / gpu.SHARED_BYTES..(at + bytes - 1) / gpu.SHARED_BYTES + 1 {
+        let start = piece * gpu.SHARED_BYTES
+        let end = std.num.min(start + gpu.SHARED_BYTES, s.memory.bytes)
+        if s.memory.shared(start, end - start) {
+            continue
+        }
+        s.memory.share(g, start, end - start)?
+        for m in s.mappings {
+            if s.guest_offset(m.pool) is .Some(base) {
+                let first = std.num.max(base + m.offset, start)
+                let last = std.num.min(base + m.offset + m.bytes, end)
+                if first < last {
+                    s.table.map(mut g, m.address + (first - base - m.offset), s.memory.span(first, last - first)?)?
+                }
+            }
+        }
+    }
+    s.find_gaps()
+}
+
+priv fn Space.guest_offset(s: Space, pool: u64) -> Option<u64> {
+    if s.pools.get_view(pool) is .Some(p) {
+        if p.spec.backing is .Guest { at } {
+            return .Some(at)
+        }
+    }
+    .None
+}
+
+priv fn Space.changed(mut s: Space) {
+    s.revision += 1
+    s.find_gaps()
+}
+
+priv fn Space.find_gaps(mut s: Space) {
+    s.gaps.clear()
+    for m in s.mappings {
+        let .Some(base) = s.guest_offset(m.pool) else { continue }
+        let start = base + m.offset
+        let end = start + m.bytes
+        while start < end {
+            let next = std.num.min((start / gpu.SHARED_BYTES + 1) * gpu.SHARED_BYTES, end)
+            if !s.memory.shared(start, next - start) {
+                let last = s.gaps.len()
+                if last > 0 && s.gaps[last - 1].end == start {
+                    s.gaps[last - 1].end = next
+                } else {
+                    s.gaps.push(Gap { start, end: next })
+                }
+            }
+            start = next
+        }
+    }
+}
+
+/// Share whatever the game has started to use. Work about to be submitted may
+/// read it through addresses nobody here gets to see.
+pub fn Space.catch_up(
+    mut s: Space,
+    mut g: gpu.Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < s.gaps.len() {
+        let gap = s.gaps[i]
+        let .Some(found) = s.memory.next_touched(std.num.max(at, gap.start)) else {
+            return
+        }
+        if found >= gap.end {
+            i += 1
+            continue
+        }
+        // This looks for the gaps afresh.
+        s.share(mut g, found, 1)?
+        at = found
+        i = 0
+        while i < s.gaps.len() && s.gaps[i].end <= at {
+            i += 1
+        }
+    }
+}
+
+/// Part of a pool.
+pub fn Space.within(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    pool: u64,
+    offset: u64,
+    bytes: u64
+) -> gpu.Span needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if s.guest_offset(pool) is .Some(at) {
+        s.share(mut g, at + offset, bytes)?
+        return s.memory.span(at + offset, bytes)?
+    }
+    let .Some(p) = s.pools.get_view(pool) else {
+        fail .Memory
+    }
+    let .Some(b) = p.buffer else {
+        fail .Memory
+    }
+    b.span().part(offset, bytes)?
+}
+
+/// The memory at an address, when it is all in one piece.
+pub fn Space.span(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    address: u64,
+    bytes: u64
+) -> gpu.Span needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let i = s.after(address)
+    if i < s.mappings.len() {
+        let m = s.mappings[i]
+        if m.address <= address && bytes <= m.bytes - (address - m.address) {
+            return s.within(mut g, m.pool, m.offset + (address - m.address), bytes)?
+        }
+    }
+    std.sys.Stdio.eprintln("graphics: nothing holds all $bytes bytes at $address")
+    fail .Memory
+}
+
+/// How many bytes from an address on lie in one piece.
+pub fn Space.reach(s: Space, address: u64) -> u64 {
+    let i = s.after(address)
+    if i < s.mappings.len() && s.mappings[i].address <= address {
+        return s.mappings[i].bytes - (address - s.mappings[i].address)
+    }
+    0
+}
+
+/// The memory at an address, in as many pieces as it takes.
+pub fn Space.spans(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    address: u64,
+    bytes: u64
+) -> Vec<gpu.Span> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let out: Vec<gpu.Span> = []
+    let at = address
+    let left = bytes
+    while left > 0 {
+        let count = std.num.min(s.reach(at), left)
+        if count == 0 {
+            std.sys.Stdio.eprintln("graphics: nothing at $at, ${at - address} into $bytes bytes")
+            fail .Memory
+        }
+        out.push(s.span(mut g, at, count)?)
+        at += count
+        left -= count
+    }
+    out
+}
+
+/// The card must have finished with all of it.
+pub fn Space.close(move s: Space, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    let Space { memory, table, pools, .. } = s
+    pools.for_each { _, p =>
+        if p.buffer is .Some(b) {
+            b.destroy(g.device, g.allocator)
+        }
+    }
+    table.close(g)
+    memory.close(g)
+}
