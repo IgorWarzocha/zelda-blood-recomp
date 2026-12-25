@@ -44,6 +44,8 @@ pub struct ShaderSource {
 pub enum Work {
     PoolMade { pool: u64, address: u64, bytes: u64, backing: Backing }
     PoolGone { pool: u64 }
+    /// The game set an event itself.
+    Signalled { address: u64 }
     Placed { pieces: Vec<Piece> }
     TextureMade { texture: u64, desc: guest_layout.TexDesc, address: u64, swizzle: [u8; 4], stencil: bool }
     TextureGone { texture: u64 }

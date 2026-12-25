@@ -130,6 +130,7 @@ fn World.signal(
     add: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
     let to = w.card.space.span(mut w.card.gpu, address, 4)?
+    let _ = w.gates.by_card.insert(address)
     if w.gates.shut is .Some(e) {
         if e.address == address {
             w.force_gate()?

@@ -31,6 +31,14 @@ priv struct Pool {
     buffer: Option<gpu.Buffer>
 }
 
+/// Where a pool's bytes are.
+@derive(Copy)
+priv enum Home {
+    /// The game's memory from this offset.
+    Guest { at: u64 }
+    Card { all: gpu.Span }
+}
+
 /// A run of addresses and the part of a pool it shows.
 @derive(Copy)
 priv struct Mapping {
@@ -38,6 +46,7 @@ priv struct Mapping {
     bytes: u64
     pool: u64
     offset: u64
+    home: Home
 }
 
 @derive(Copy)
@@ -99,10 +108,11 @@ pub fn Space.add(
             mapped = false
         }
     }
-    let m = Mapping { address: spec.address, bytes: spec.bytes, pool: spec.id, offset: 0 }
-    s.pools.insert(spec.id, Pool { spec, buffer })
+    let (id, address, bytes) = (spec.id, spec.address, spec.bytes)
+    s.pools.insert(id, Pool { spec, buffer })
     if mapped {
-        s.insert(mut g, m)?
+        let home = s.home(id)?
+        s.insert(mut g, Mapping { address, bytes, pool: id, offset: 0, home })?
     }
     s.changed()
 }
@@ -141,7 +151,8 @@ pub fn Space.redirect(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
     s.cut(address, bytes)
     if to is .Some((pool, offset)) {
-        s.insert(mut g, Mapping { address, bytes, pool, offset })?
+        let home = s.home(pool)?
+        s.insert(mut g, Mapping { address, bytes, pool, offset, home })?
     }
     s.changed()
 }
@@ -249,6 +260,19 @@ priv fn Space.share(
     s.find_gaps()
 }
 
+priv fn Space.home(s: Space, pool: u64) -> Home fails { gpu.Error } {
+    let .Some(p) = s.pools.get_view(pool) else {
+        fail .Memory
+    }
+    if p.buffer is .Some(b) {
+        return .Card { all: b.span() }
+    }
+    if p.spec.backing is .Guest { at } {
+        return .Guest { at }
+    }
+    fail .Memory
+}
+
 priv fn Space.guest_offset(s: Space, pool: u64) -> Option<u64> {
     if s.pools.get_view(pool) is .Some(p) {
         if p.spec.backing is .Guest { at } {
@@ -339,15 +363,36 @@ pub fn Space.span(
     address: u64,
     bytes: u64
 ) -> gpu.Span needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
-    let i = s.after(address)
-    if i < s.mappings.len() {
-        let m = s.mappings[i]
-        if m.address <= address && bytes <= m.bytes - (address - m.address) {
-            return s.within(mut g, m.pool, m.offset + (address - m.address), bytes)?
-        }
+    if s.find(mut g, address, bytes)? is .Some(found) {
+        return found
     }
     std.sys.Stdio.eprintln("graphics: nothing holds all $bytes bytes at $address")
     fail .Memory
+}
+
+/// The memory at an address, or nothing when it is not all in one piece.
+pub fn Space.find(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    address: u64,
+    bytes: u64
+) -> Option<gpu.Span> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let i = s.after(address)
+    if i >= s.mappings.len() {
+        return .None
+    }
+    let m = s.mappings[i]
+    if m.address > address || bytes > m.bytes - (address - m.address) {
+        return .None
+    }
+    let offset = m.offset + (address - m.address)
+    match m.home {
+        .Guest { at } => {
+            s.share(mut g, at + offset, bytes)?
+            .Some(s.memory.span(at + offset, bytes)?)
+        }
+        .Card { all } => .Some(all.part(offset, bytes)?)
+    }
 }
 
 /// How many bytes from an address on lie in one piece.

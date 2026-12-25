@@ -253,5 +253,5 @@ fn event_signal(f: Front, x: [u64; 3]) needs { std.Unsafe, os_asm.OsAsmRaw } fai
         os_asm.atomic_add32(at, word(x[2]))
     }
     // Work on the card may have been held back for this.
-    f.send(.Flush)?
+    f.send(.Signalled { address: at })?
 }

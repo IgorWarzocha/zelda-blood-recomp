@@ -184,6 +184,9 @@ priv fn Reports.take(
     Query { page, slot: 0 }
 }
 
+/// Reports this close are remembered as one.
+priv const NEAR: u64 = 4096
+
 /// Count samples of the draws that follow, exactly or only whether there are
 /// any. Belongs inside the render pass, which must not end before `pause`.
 pub fn Reports.count(
@@ -370,6 +373,26 @@ pub fn Reports.is_full(r: Reports) -> bool {
     r.rows.len() >= MOST_ROWS * ROW
 }
 
+/// The same places in order, close ones taken together. Taking what lies between
+/// for written as well costs at most a wait, and there are far fewer to compare
+/// everything else with.
+priv fn runs(mut places: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    places.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<(u64, u64)> = []
+    for (at, size) in places {
+        let last = out.len()
+        if last > 0 {
+            let (start, bytes) = out[last - 1]
+            if at <= start + bytes + NEAR {
+                out[last - 1] = (start, std.num.max(bytes, at + size - start))
+                continue
+            }
+        }
+        out.push((at, size))
+    }
+    out
+}
+
 /// Write every report asked for. Must happen before the commands are
 /// submitted. No render pass may be open.
 pub fn Reports.write(
@@ -407,13 +430,14 @@ pub fn Reports.write(
         r.pages[c.page].last = g.upcoming()
         vulkan_sys.VulkanRaw.cmd_copy_query_pool_results(command, p.pool, c.first, c.count, p.results.raw, c.first.to_u64() * 8, 8, flags)
     }
+    let written = runs(mut r.places)
     let b = Barrier {}
     if !r.copies.is_empty() {
         b.add(COPY_WRITE, COMPUTE_READ)
     }
     o.after_shaders(mut b)
     o.write(r.counter.address, 8, COMPUTE_BOTH, mut b)
-    for (place, bytes) in r.places {
+    for (place, bytes) in written {
         o.write(place, bytes, COMPUTE_BOTH, mut b)
     }
     o.emit(command, b, false, mut a)
@@ -422,7 +446,7 @@ pub fn Reports.write(
     push_words(command, 8, [count.to_u32()], mut a)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
     o.wrote(r.counter.address, 8, COMPUTE_WRITE)
-    for (place, bytes) in r.places {
+    for (place, bytes) in written {
         o.wrote(place, bytes, COMPUTE_WRITE)
     }
     r.copies.clear()

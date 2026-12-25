@@ -36,10 +36,24 @@ struct Queue {
     lists: Vec<u64>
     /// Where it is in the list being run and in those that called it.
     calls: Vec<nvn_api.Reader>
+    /// Bytes of commands and control run since the game was last told.
+    ran: (u64, u64)
 }
 
 fn Queue.new(number: u32) -> Queue {
-    Queue { number, lane: Lane.new(), steps: [], lists: [], calls: [] }
+    Queue { number, lane: Lane.new(), steps: [], lists: [], calls: [], ran: (0, 0) }
+}
+
+priv fn Queue.count(mut q: Queue, commands: u64, control: u64) {
+    q.ran = (q.ran.0 + commands, q.ran.1 + control)
+}
+
+/// Tell the game how much has been run.
+fn Queue.report(mut q: Queue, f: nvn_api.Front) {
+    let (commands, control) = std.mem.replace(mut q.ran, (0, 0))
+    if commands + control > 0 {
+        f.count_list(q.number, commands, control)
+    }
 }
 
 fn Queue.is_idle(q: Queue) -> bool {
@@ -118,7 +132,7 @@ priv fn Queue.run_list(
         let before = c
         let .Some(head) = c.read() else {
             let _ = q.calls.pop() ?? c
-            f.count_list(q.number, bytes, CONTROL_BYTES)
+            q.count(bytes, CONTROL_BYTES)
             return true
         }
         if q.lane.registers.set(head, c) {
@@ -132,7 +146,7 @@ priv fn Queue.run_list(
             .Call => {
                 bytes += c.length()
                 q.calls[q.calls.len() - 1] = c
-                f.count_list(q.number, bytes, 0)
+                q.count(bytes, 0)
                 let list = c.get<u64>(1)
                 if q.calls.len() >= DEEPEST {
                     w.complain("lists that call each other", list)
@@ -150,7 +164,7 @@ priv fn Queue.run_list(
                 }
                 if !ready {
                     q.calls[q.calls.len() - 1] = before
-                    f.count_list(q.number, bytes, 0)
+                    q.count(bytes, 0)
                     return false
                 }
                 w.wait_on_card()?

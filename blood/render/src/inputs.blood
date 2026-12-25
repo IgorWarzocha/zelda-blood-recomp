@@ -197,14 +197,11 @@ priv fn Card.buffer(
     if r.address == 0 || r.size == 0 {
         return .None
     }
-    let whole = c.space.reach(r.address)
-    if whole == 0 {
-        return .None
-    }
-    if whole < r.size {
+    let found = c.space.find(mut c.gpu, r.address, r.size)?
+    if found.is_none() && c.space.reach(r.address) != 0 {
         fail Fault { why: "buffer in more than one piece", value: r.address }
     }
-    .Some(c.space.span(mut c.gpu, r.address, r.size)?)
+    found
 }
 
 /// Gather what a stage reads again where it has gone stale, and say what that
@@ -426,11 +423,13 @@ priv fn Card.find_storage(
     let found: Vec<shader_banks.SsboHint> = []
     for i in 0..std.num.min(a.program.driver.storage_buffers.to_u64(), 16) {
         let r = b.storage[i]
-        // Shaders find buffers in several pieces a page at a time.
-        if r.address == 0 || r.size == 0 || c.space.reach(r.address) < r.size {
+        if r.address == 0 || r.size == 0 {
             continue
         }
-        let s = c.space.span(mut c.gpu, r.address, r.size)?
+        // Shaders find buffers in several pieces a page at a time.
+        let .Some(s) = c.space.find(mut c.gpu, r.address, r.size)? else {
+            continue
+        }
         reads.push((s.place, s.bytes))
         if r.address % gpu.GUEST_PAGE == s.address % gpu.GUEST_PAGE && r.size <= std.u32.MAX.to_u64()
             && r.address + r.size <= gpu.PAGE_ENTRIES * gpu.GUEST_PAGE {

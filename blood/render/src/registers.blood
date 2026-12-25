@@ -48,6 +48,22 @@ fn Bindings.new() -> Bindings {
     }
 }
 
+// These work on the bindings where they are. Indexing through the list of
+// stages instead copies all of a stage's bindings to look at one.
+priv fn Bindings.set_uniforms(mut b: Bindings, slot: u64, to: shader_banks.Range) {
+    if b.uniforms[slot] != to {
+        b.uniforms[slot] = to
+        b.stale |= DRIVER_STALE
+    }
+}
+
+priv fn Bindings.set_storage(mut b: Bindings, slot: u64, to: shader_banks.Range) {
+    if b.storage[slot] != to {
+        b.storage[slot] = to
+        b.stale |= DRIVER_STALE
+    }
+}
+
 @derive(Copy, Eq)
 struct Condition {
     address: u64
@@ -181,20 +197,12 @@ fn Registers.set(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) -> boo
         .Uniform => {
             let slot = (head.a >> 8).to_u64()
             let to = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
-            let stage = (head.a & 7).to_u64()
-            if q.bindings[stage].uniforms[slot] != to {
-                q.bindings[stage].uniforms[slot] = to
-                q.bindings[stage].stale |= DRIVER_STALE
-            }
+            q.bindings[(head.a & 7).to_u64()].set_uniforms(slot, to)
         }
         .Storage => {
             let slot = (head.a >> 8).to_u64()
             let to = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
-            let stage = (head.a & 7).to_u64()
-            if q.bindings[stage].storage[slot] != to {
-                q.bindings[stage].storage[slot] = to
-                q.bindings[stage].stale |= DRIVER_STALE
-            }
+            q.bindings[(head.a & 7).to_u64()].set_storage(slot, to)
         }
         .Handle => q.set_handle(head.a, 0, head.b.to_u64())
         .HandlesLater => {
