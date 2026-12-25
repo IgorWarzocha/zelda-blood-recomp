@@ -1,3 +1,0 @@
-- Reserve compiler capacity until the entire owned call or child tree exits. Trimming and advisory RSS don't return credits. Train per-call estimates only on attributable growth.
-- Required retry admission cannot be starved by later work. Estimates bound a grant within actual host/cgroup capacity, not a proven minimum. Preserve cancellation and original required ticket across retries.
-- Cache-only Vulkan work omits cold compilation allowance only with real no-compilation control.

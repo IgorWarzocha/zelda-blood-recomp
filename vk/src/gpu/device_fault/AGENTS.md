@@ -1,2 +1,0 @@
-- One sticky fault verdict across cached and new work. Masked reset can signal a timeline with undefined writes and no device-lost error. Keep AMDGPU reset/watchdog coverage until replaced by equivalent selected-device evidence.
-- Bind observer to verified Vulkan render major/minor. QUERY_STATE2 compares reset/VRAM generations against context creation, doesn't clear reset and cannot name the culprit.

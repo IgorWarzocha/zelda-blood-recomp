@@ -1,3 +1,0 @@
-- The official SDK owns model selection, passes and history. Use the pinned bridge for Windows ABI and TLS, not a new adapter or legacy provider.
-- Use the renderer's logical device with the SDK's prerequisites actually enabled. Retire all users before context destruction, resize or reuse without a crate-local global wait.
-- Pass the exact ordered camera packet after its actual completion and fault verdict. Reset includes SDK history, not just shader constants.

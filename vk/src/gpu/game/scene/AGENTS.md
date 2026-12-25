@@ -1,2 +1,0 @@
-- Capture original GPU camera/depth inputs at their defining draw and consume at the proven HDR operation. Host snapshots are not live uniforms. Camera validation joins normal fault verdict before bytes, events or present.
-- Keep SDK history and extent-specific resources through last physical use including resize/failure. Preserve alpha-one sampled companion and exclude SDK raster from guest counters.

@@ -1,3 +1,0 @@
-- One logical-device allocator owns suballocation. Respect alignment, dedicated requirements and linear/optimal granularity. A returned lease is not released heap memory. Buffer/Image destruction returns storage only after all physical/CPU users.
-- This allocator's host-visible leases are coherent. Selecting noncoherent memory adds real flush/invalidate obligations. Mapping grants no byte authority.
-- vk-mem 0.5 cannot attach import pNext per allocation. DMA-BUF and host pointer imports need the actual external payload and dedicated/physical-lifetime contract.

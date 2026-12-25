@@ -1,31 +1,12 @@
 [workspace]
 resolver = "3"
-default-members = ["host"]
+default-members = ["lifter", "compiled-guest", "compiled-guest/bridge", "compiled-guest/image", "cpu"]
 members = [
-    "ampere-spirv",
-    "audio",
-    "blood-ffi",
-    "cfg",
     "compiled-guest",
-    "cpu",
-    "fs",
-    "fsr",
     "compiled-guest/bridge",
     "compiled-guest/image",
-    "host",
-    "host-cb",
-    "input",
-    "ipc",
-    "kernel",
+    "cpu",
     "lifter",
-    "memory",
-    "nvn",
-    "platform",
-    "player",
-    "rt-module",
-    "shader",
-    "shader-prep",
-    "vk",
 ]
 
 [workspace.package]

@@ -1,5 +1,0 @@
-- Keep the original scheduler grant, virtual core, priority and horizon through host transitions. Only an actual scheduler drive renews the horizon. Timer reads and non-driving calls do not.
-- Contention releases guest execution without leaving a data-owner lock in the producer's wait chain. Restore only after enclosing owners drop. An already-away caller owns its own restoration. Routed SVCs retain completed registers, not a stale CPU checkpoint. Restore on unwind without parking.
-- Wake is a reason to recheck, not a result. Keep the producer's original incarnation and notification proof through registration, wait and retry. Physical caller identity is not implied by Kernel::acting or a later service wake.
-- Start a child before the parent can park behind it. Heap/unmap SVCs give up their virtual core before waiting on the address-space lock. The actual page discard remains serialised.
-- Process(0) succeeds. Preserve callback failure ahead of the stop flag. Keep broker progress and page subscriptions alive through accepted-work drain.

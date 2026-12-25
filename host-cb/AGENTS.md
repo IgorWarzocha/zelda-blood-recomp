@@ -1,2 +1,0 @@
-- Publish or roll back slot and registration together. Direct functions, sentinels and malformed addresses retain exact dispatch semantics.
-- Ordinary and typed entries borrow original sealed registration. Typed eligibility needs function identity and blocking/observer policy, not a name. Invoke outside registration locks and count each call once through the original counter. Decline before effects falls through without repeating dispatch resolution.

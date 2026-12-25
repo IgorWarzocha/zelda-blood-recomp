@@ -1,4 +1,0 @@
-- Keep exact authoritative format blocks, byte masks, pitch holes and subresources. A narrowed rectangle may omit a mask only with complete coverage. Word-aligned physical RMW hazards include atomic edges, without expanding byte ownership.
-- Image seeding does not update guest raw authority. Emulated ASTC retains original encoded blocks. Identify actual transfer/compute writer and retain scratch, source, views and descriptors through their final use.
-- Non-graphics depth/stencil copy needs enabled maintenance10 and the exact target aspect's optimal compute-copy support. Unsupported or partially owned blocks keep original preservation.
-- D32 partial repair may borrow additional same-cut raw texels only with full mandatory coverage and complete native texels. No reading holes, rewriting unrelated raw bytes or discarding old image content on incomplete overwrite.

@@ -5,3 +5,4 @@
 /generated/
 __pycache__/
 .blood/
+.pi/agent-message-board.sqlite*

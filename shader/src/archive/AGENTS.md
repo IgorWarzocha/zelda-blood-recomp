@@ -1,3 +1,0 @@
-- Follow declared BAHS binary/program/macro ownership. Pair task and mesh by exact ownership and digests, never proximity.
-- BNSH 2.4.1 task/mesh extensions use header slots 7/8, not stage ordinals. Check native control kind and don't assume other versions match.
-- Existing group receipts don't prove membership in a different or partial archive selection. Keep valid unchanged groups and derive missing membership from current selection.

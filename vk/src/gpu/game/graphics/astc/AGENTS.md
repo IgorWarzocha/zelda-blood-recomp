@@ -1,2 +1,0 @@
-- Preserve exact encoded block window. Direct compute vs staged copy use actual read scope. Keep decoder scratch ordered across submissions and retire sets/buffers at their last real use.
-- Bound per-submit decode work. A barrier in a new command alone doesn't retire prior submission scratch use.

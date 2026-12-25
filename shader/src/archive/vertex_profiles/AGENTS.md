@@ -1,2 +1,0 @@
-- Shipped BFRES 10 and FSHA 9 dictionaries use a reserved-zero header, not _DIC. Preserve bounds and name checks.
-- All-zero shape-owned FVTX supplies no vertex formats. Reject a consumed unknown slot, not an unused placeholder. Several shipped FSHA providers retain exact per-declaration source/location candidates, not their union.

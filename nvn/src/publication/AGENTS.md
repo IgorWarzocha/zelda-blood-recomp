@@ -1,2 +1,0 @@
-- Assemble immutable shader banks in CPU memory, including omitted zeros. Stream the consumed prefix into write-combined ReBAR memory once. Never read or patch the mapped destination.
-- Keep publication slices out of long-lived caches. Slab reuse relies on every GPU consumer retaining the buffer through physical completion, then observing `Arc::strong_count == 1` with an Acquire fence.

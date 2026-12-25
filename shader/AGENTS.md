@@ -1,3 +1,0 @@
-- Identity covers code-changing inputs only, including the actual compiler binary and its invocation spelling when argv[0] affects the driver. Generated OUT_DIR products are not rebuild inputs.
-- Native shader cache is disposable. Rebuild affected output on product change rather than preserving an older codec solely for cache compatibility.
-- Ingest exact immutable control/code/task provenance. Complete task source participates in native identity. Compute NVNCOMP2 retains the read-only bank mask. V1 lends zero without rewriting original checksum/key identity. Fragment-only qualified domains cannot qualify compute.

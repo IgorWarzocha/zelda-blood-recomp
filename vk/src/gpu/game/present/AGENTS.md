@@ -1,4 +1,0 @@
-- Present retains exact producer and fault verdict. Private redraw is not a new acknowledgement. Never count replacement pixels or failed WSI as successful guest display or defer retries on that basis.
-- Retain copy/texture through final physical read. Host redraw and later WSI latency are not guest GPU time. If the measured span includes unrelated host work, guest duration is unavailable.
-- Keep one admitted frame credit through actual WSI callback or failure. Earlier display work can't prevent independent admission with capacity. Stop/failure drains every accepted callback without releasing unproved producer storage.
-- SDL creates replacement surfaces on the video thread. Surface loss isn't device failure. WSI acquired image readiness needs the actual acquire fence, not a fictitious queue wait. Do not destroy pending fences or let redraw overtake a retained guest frame.

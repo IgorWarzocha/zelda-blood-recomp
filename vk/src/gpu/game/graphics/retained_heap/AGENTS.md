@@ -1,4 +1,0 @@
-- Indexed graphics uses INDIRECT_INDEX_ARRAY and eight-byte table addresses after the stage roots, within maxPushDataSize. Otherwise use a qualified contiguous mapping. Heap layout comes from actual stage mapping, not owning the bytecode.
-- Match complete arrays by current original cell incarnations, kind/count/origin and device, not bytes or retired targets. Compose only disjoint suppliers on one physical heap. Preserve exact omitted rows and private/capability fallback.
-- Ordinals are four-byte aligned UNIFORM_BUFFER reads. Publish host writes before submit. Never rewrite words still accessible, including previously populated sparse rows. Table and reservation survive command reset, while targets and access remain current at launch.
-- Retain actual stage/table roots through generated execution. Same-heap binding reuse needs an unbroken state witness. A heap bind alone is insufficient unless region execution supplies every required root.

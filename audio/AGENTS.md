@@ -1,8 +1,0 @@
-- Audren can enter under the guest kernel lock. Mixer signal callbacks must not wait for that lock. Publish exact CPU visibility outside mixer DSP State and SharedSpace. A service mutation invalidates captured operands. Visibility waits cannot replay a mix or substitute silence for an original fault.
-- Treat an explicit SDL sample period as user policy. An automatic period adjustment must not leak into later opens or prevent playback at the original period.
-- AV1 output follows decoder display order and original slot/fence timing. EOS drains actual final pixels, including release/reacquire. Never revise guest-observed slot properties. Retain immutable pixels across unlocked copies and reset.
-- Use libavcodec's own RADV Vulkan device by default. An open failure visibly falls back to libdav1d through libavcodec. Do not change decoder midstream. The renderer queue is not imported.
-- REV15 float biquad enables and coefficients are selected together. Q14 gates do not apply. Guest feedback terms are additions, unlike the library denominator signs.
-- ADPCM history follows the sequential decoder, not ring slots. Preserve the coefficient pair (header >> 4) & 7, partial final frames, interpolation history and actual compressed-read fault order.
-- Reset movie pacing on flush/stop and on an observed backwards timestamp or a jump over one second, including unflushed seek/loop. Late-frame drops cannot cross that boundary.
-- Effect kind 9 retains the guest ±1.5 dB knee, ratio, 0.08 hysteresis, makeup formula threshold * 0.5 * (1/ratio - 1) - 3, channel link and statistics.

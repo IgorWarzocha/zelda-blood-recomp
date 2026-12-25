@@ -1,3 +1,0 @@
-- Keep original playback identity through decoded picture release and guest copies. Input EOS drains to real terminal release. Late copies cannot revive a stopped/flushed decoder. Delivered picture/PTS is not rendered acceptance.
-- Content diagnostics classify only the actually delivered shared Y/UV rectangle, with original odd crop and exact limited BT.709 predicate. Reuse immutable delivered pixels, not a second decode or readback.
-- Admit exact reached CPU input/output outside media, decoder and picture owners. Preserve partial outputs and retain decoded pixels/PCM across visibility waits. Never replay decode or deliver a packet twice.

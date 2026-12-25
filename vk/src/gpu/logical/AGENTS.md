@@ -1,3 +1,0 @@
-- Enabled logical features, not queried support, qualify compiler/pipeline/SDK use. Don't append linked query nodes to creation pNext or duplicate sTypes. Retain unrelated enabled features. The allocator outlives all physical users and is destroyed before its device.
-- F16 preservation, F32 FTZ, emitted FMA widths and matrix/subgroup support are separate. F64 FMA isn't emitted. Match exact enabled-device contracts through shader qualification.
-- Generated commands require actual heap/BDA and enabled limits. Multi-draw-indirect-count property is required for a COUNT token even for one command.

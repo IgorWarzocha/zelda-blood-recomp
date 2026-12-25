@@ -1,2 +1,0 @@
-- Map/unmap owner publishes immutable admitted incarnations and exact holes. Removal/replacement revokes old positive rows. Insertion can fill a hole without changing the removal epoch. Frozen absence isn't a current proof.
-- An affine loan preserves all original rows, offsets, owner and insertion visibility. A narrowed sparse piece cannot certify missing coverage. No authority from address alone. Release mutable map access before encoding, submit or destruction.

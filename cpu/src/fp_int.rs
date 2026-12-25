@@ -35,17 +35,8 @@ pub fn frint_s(cpu: &Cpu, value: f32, rm: i32) -> f32 {
     frint_f(cpu, value, rm)
 }
 /// `frint_d`.
-pub fn frint_d(cpu: &Cpu, value: f64, mut rm: i32) -> f64 {
-    let value = fz(cpu, value);
-    if rm >= 5 {
-        rm = fpcr_rmode(cpu.fpcr) as i32;
-    }
-    let rounded = blood_ffi::cpu_fp::round_d(value, rm);
-    if rounded.is_nan() {
-        nan1(cpu.fpcr, value)
-    } else {
-        rounded
-    }
+pub fn frint_d(cpu: &Cpu, value: f64, rm: i32) -> f64 {
+    frint_f(cpu, value, rm)
 }
 
 /// `vfrint_s`.

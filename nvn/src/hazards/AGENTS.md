@@ -1,3 +1,0 @@
-- Internal hazards preserve original VkBuffer and exact half-open ranges, holes, source/destination roles and stage/access. A broader API memory dependency does not widen byte authority. Native span entry acquires at its actual position, not again at the outer head.
-- A new write invalidates overlapping prior visibility. Admit dependencies from earlier effects before replacing their history. Effects of the same operation may overlap without discarding each other. Emit dependencies before the admitted operation.
-- Exact physical rows confer no alias/mapping, CPU visibility or completion authority. Reuse the original compatible union without losing logical rows and first fault order.

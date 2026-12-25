@@ -1,3 +1,0 @@
-- VkBuffer ranges are zero-relative even with nonzero VMA binding offsets. Sparse allocation granularity is not byte admission. Retire backing only after unbind and last physical use, and readback only after CPU use.
-- An unbound sparse spare retains virtual address budget through destruction. Any next bind or destroy follows the old unbind receipt. Reuse starts a new resource identity.
-- Initialise all exposed bytes before lending a private coherent snapshot. Copy-only source authority does not cover shader or destination use.

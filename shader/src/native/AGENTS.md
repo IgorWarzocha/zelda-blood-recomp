@@ -1,4 +1,0 @@
-- Keep observed exact live declarations, including rejects/interrupted first cold attempts, distinct from inferred archive inventory. Demand and preparation share the executable key but retain exact live schema separately.
-- Qualify final optimiser output before publication. Installed spirv-opt does not forward maintenance8 options. Reap owned children before releasing admission. Invalid cached products rebuild, not decode via a compatibility codec. A prepared-only lookup neither emits nor repairs.
-- Runtime sampler-array canonicalisation requires the actual directory route. Keep raw modes for software wrapping and fault payloads.
-- Decode historical request schemas without inventing device capabilities. Current schemas carry actual width-specific FMA, float controls and admitted bank mask through keys, workers and artifact requirements. Matrix support is independent of F16 preservation and F32 flush.

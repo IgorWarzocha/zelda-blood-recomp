@@ -1,3 +1,0 @@
-- Redraw retained, fault-validated guest output independently of guest execution. No redraw advances guest present, input or movie progress. Do not hold player ownership across SDL calls or present waits.
-- Count only successful guest-present completions, with actual timestamps. Keep no-event wall time, delivered movie PTS and GPU duration distinct. Repeated PTS does not reset progress. Missing/invalidated GPU duration is unavailable.
-- Movie metric visibility follows decoder incarnation and lifecycle, not picture arrival or elapsed time. Ignore stale decoder events.

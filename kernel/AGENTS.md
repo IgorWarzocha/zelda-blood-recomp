@@ -1,4 +1,0 @@
-- Kernel owns eligibility, admission and wake publication. Guest scratch follows the virtual core, which may change only at its owner's cooperative handoff. Preserve TLR preemption-disable, affinity and priority inheritance independently of host capacity.
-- Only actual scheduler drive renews a grant horizon. A parked return without an assigned core can await eligibility, but a target-change wake grants no core and cannot replace timed expiry.
-- Sync waits follow readable-object incarnation across duplicate handles. Due timers and sync wakes follow creation order. Mutex, condvar and address signals follow current raw priority, then original wait sequence. Freeze broadcast order, not mutex ownership or donation.
-- Priority, affinity and donation changes reconsider preemption and preserve the original donor relation. Native mutex owner observations follow creation order.

@@ -1,1 +1,0 @@
-- Collapse repeated separators at mounted guest request boundaries only. Keep canonical names strict. Reject dot components and backslashes.

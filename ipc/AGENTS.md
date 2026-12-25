@@ -1,3 +1,0 @@
-- Admitted work owns the original service, domain/endpoint identities and immutable input independently of handle close. Execute without Kernel, SessionStore or borrowed guest buffers. Finish once even after backend failure, retaining owners through guest publication and response encoding.
-- Same-endpoint waits register and recheck outside process locks. Stop wakes waiters, but does not cancel admitted work. Lost work/completion is a visible failure.
-- Prepared audren updates use the original runtime, descriptor selection and guest read/write contracts. Preserve C-buffer metadata, event ownership and mixer results.

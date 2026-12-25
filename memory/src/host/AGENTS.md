@@ -1,6 +1,0 @@
-- Keep mapping incarnation, CPU byte authority and physical completion separate. Arm guards before admitted writes, revoke PTEs where needed and preserve synchronous dirty history. A live internal alias does not confer CPU authority, including for SeqCst reads.
-- AddressSpace precedes history. Broker history must not acquire AddressSpace. Save pre-mutation pages and publish history only after a complete admitted read. Newer RAM cannot repair partial history.
-- Do not fault or wait for a producer while holding AddressSpace. Even unguarded shmem can lack PTEs. Nonfaulting copies retain exact source/destination exclusions and do not publish destination pages.
-- Keep the original page fault head and generation until publication or failure. Independent WP/COW progress cannot depend on GPU work. Resume only after the exact fault verdict and page visibility. Drain accepted materialisation before shutdown.
-- Synchronous write-minor COW records dirtiness before writable resume. PTE eviction does not harvest it. Sparse shared decommit punches holes. Keep guest reservations and canonical aliases out of core dumps, which can populate sparse memfds.
-- Raw fork/clone followed by process-VM I/O cannot reuse a cached parent PID. The libc child hook covers only libc fork.

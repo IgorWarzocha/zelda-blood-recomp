@@ -1,3 +1,0 @@
-- Exact format runs decide publication. Cover padded descriptor words and atomic RMW tails in hazards without publishing holes.
-- Reverse mode 5 narrow atomic tails need zeroed scratch unless complete aligned coverage is proved. Mode 6 touches only caller-proved aligned surviving words, with run tables visible before any store. Keep operands through completion.
-- GLSL edits regenerate owned SPIR-V with build.sh and validate Vulkan 1.4.
