@@ -50,13 +50,13 @@ pub struct TileCopier {
 priv const PIECE: u64 = 8 << 20
 priv const SCRATCH: u64 = 32 << 20
 /// Any block size divides it.
-priv const SPACING: u64 = 192
+const SPACING: u64 = 192
 priv const PUSH_BYTES: u32 = 96
-priv const COPY_BOTH: Use = Use {
+const COPY_BOTH: Use = Use {
     stages: COPY_READ.stages
     access: COPY_READ.access | COPY_WRITE.access
 }
-priv const COMPUTE_BOTH: Use = Use {
+const COMPUTE_BOTH: Use = Use {
     stages: COMPUTE_READ.stages
     access: COMPUTE_READ.access | COMPUTE_WRITE.access
 }
@@ -82,7 +82,7 @@ pub fn TileCopier.retire(
 }
 
 /// Bytes from the level's base to its end, padding included.
-priv fn footprint(area: TileArea) -> u64 {
+fn footprint(area: TileArea) -> u64 {
     let l = area.geometry
     if area.stride != 0 {
         return area.stride.to_u64() * (l.rows - 1).to_u64() + l.row_bytes.to_u64()
@@ -93,7 +93,8 @@ priv fn footprint(area: TileArea) -> u64 {
     across * down * deep * (512 << (l.tile_h + l.tile_d).to_u64())
 }
 
-priv fn fits(area: TileArea, image: Image) -> bool {
+/// Whether the area is inside both the memory described and the image.
+fn lies_within(area: TileArea, image: Image) -> bool {
     let l = area.geometry
     let b = l.block
     if b.bytes == 0 || b.width == 0 || b.height == 0 || l.row_bytes == 0 || l.rows == 0 || l.slices == 0 {
@@ -103,10 +104,6 @@ priv fn fits(area: TileArea, image: Image) -> bool {
         return false
     }
     if area.x % b.width != 0 || area.y % b.height != 0 || image.samples != 1 {
-        return false
-    }
-    let .Some(own) = plane_block(image.format, area.aspect) else { return false }
-    if own.bytes != b.bytes || own.width != b.width || own.height != b.height {
         return false
     }
     if area.stride != 0 && (area.stride < l.row_bytes || l.slices != 1) {
@@ -133,7 +130,7 @@ priv fn shape(l: guest_layout.LevelGeometry) -> tiling.LevelGeom {
     }
 }
 
-priv fn image_copy(area: TileArea, offset: u64) -> vulkan_sys.VkBufferImageCopy {
+fn image_copy(area: TileArea, offset: u64) -> vulkan_sys.VkBufferImageCopy {
     let c = vulkan_sys.VkBufferImageCopy.empty()
     c.buffer_offset = offset
     c.image_subresource.aspect_mask = area.aspect
@@ -165,7 +162,10 @@ pub fn TileCopier.add(
     image: Image,
     to_image: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    if !fits(area, image) {
+    let .Some(own) = plane_block(image.format, area.aspect) else { fail .Unsupported }
+    let block = area.geometry.block
+    let same = own.bytes == block.bytes && own.width == block.width && own.height == block.height
+    if !same || !lies_within(area, image) {
         std.sys.Stdio.eprintln("vk: impossible tile copy, format ${image.format}, ${area.width}x${area.height}x${area.depth}, level ${area.level}")
         fail .Unsupported
     }
@@ -345,9 +345,7 @@ priv fn covers_area(area: TileArea, owned: [tiling.ByteRange]) -> bool {
 priv fn TileCopier.conflicts(t: TileCopier, area: TileArea, image: u64, low: u64, high: u64) -> bool {
     for j in t.jobs {
         if t.to_image {
-            let s = j.copy.image_subresource
-            if j.image == image && s.mip_level == area.level && s.base_array_layer == area.layer
-                && s.aspect_mask & area.aspect != 0 && overlaps(j.copy, area) {
+            if hits(j.image, j.copy, image, area) {
                 return true
             }
         } else if j.low < high && low < j.high {
@@ -357,7 +355,12 @@ priv fn TileCopier.conflicts(t: TileCopier, area: TileArea, image: u64, low: u64
     false
 }
 
-priv fn overlaps(c: vulkan_sys.VkBufferImageCopy, area: TileArea) -> bool {
+/// Whether a queued copy into `target` shares texels with this area of `image`.
+fn hits(target: u64, c: vulkan_sys.VkBufferImageCopy, image: u64, area: TileArea) -> bool {
+    let s = c.image_subresource
+    if target != image || s.mip_level != area.level || s.base_array_layer != area.layer || s.aspect_mask & area.aspect == 0 {
+        return false
+    }
     let (x, y, z) = (c.image_offset.x.to_u32(), c.image_offset.y.to_u32(), c.image_offset.z.to_u32())
     x < area.x + area.width && area.x < x + c.image_extent.width
         && y < area.y + area.height && area.y < y + c.image_extent.height

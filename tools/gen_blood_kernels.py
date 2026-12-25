@@ -14,6 +14,8 @@ SHADERS = ROOT / "blood/gpu/shaders"
 KERNELS = {
     "TILE_COPY": GRAPHICS / "detile/alias.comp.spv",
     "RATE_LOOKUP": GRAPHICS / "shading_rate/lookup.comp.spv",
+    "ASTC_DECODE": SHADERS / "astc_decode.comp",
+    "BC7_ENCODE": GRAPHICS / "astc/bc7.comp",
     "OVERLAY_VERTEX": SHADERS / "overlay.vert",
     "OVERLAY_FRAGMENT": SHADERS / "overlay.frag",
 }
