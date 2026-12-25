@@ -61,6 +61,8 @@ pub struct Gpu {
 pub struct Staged {
     pub buffer: u64
     pub offset: u64
+    /// Where shaders see them.
+    pub address: u64
 }
 
 pub fn Gpu.open(
@@ -170,11 +172,11 @@ pub fn Gpu.stage(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw
         g.open.pages.push(fresh)
         fresh.write(0, bytes)?
         g.page_used = bytes.len()
-        return Staged { buffer: fresh.raw, offset: 0 }
+        return Staged { buffer: fresh.raw, offset: 0, address: fresh.address }
     }
     found.write(offset, bytes)?
     g.page_used = offset + bytes.len()
-    Staged { buffer: found.raw, offset }
+    Staged { buffer: found.raw, offset, address: found.address + offset }
 }
 
 priv fn Gpu.take_page(mut g: Gpu, size: u64) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {

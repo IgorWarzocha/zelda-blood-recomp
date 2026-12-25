@@ -1,6 +1,8 @@
 Package {
     name: "gpu"
     deps: [
+        Dep { name: "guest_layout", source: .Path { path: "../guest_layout" } },
+        Dep { name: "tiling", source: .Path { path: "../tiling" } },
         Dep { name: "vulkan_sys", source: .Path { path: "../vulkan_sys" }, allow_ffi: true },
         Dep { name: "vma_sys", source: .Path { path: "../vma_sys" }, allow_ffi: true }
     ]

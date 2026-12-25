@@ -48,7 +48,7 @@ pub fn Buffer.staging(
     allocator: Allocator,
     size: u64
 ) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
-    let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+    let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
     if allocator.system_types != 0 {
         let system = Request { required: HOST_COHERENT, map: true, type_bits: allocator.system_types }
         return try {

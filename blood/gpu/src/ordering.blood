@@ -101,6 +101,8 @@ pub struct Ordering {
     /// Shader stages that wrote through addresses since each of the game's
     /// kinds of barrier was last honoured.
     unordered: [u64; 6]
+    /// Shader stages that wrote through addresses since copies last waited.
+    stored: u64
     /// The game's barriers not yet honoured.
     asked: u32
     /// Copies since the last barrier that showed them to drawing.
@@ -124,6 +126,7 @@ pub fn Ordering.new(device: Device) -> Ordering {
         images: []
         fresh: false
         unordered: [0; 6]
+        stored: 0
         asked: 0
         copied: false
         drawn: false
@@ -276,6 +279,7 @@ pub fn Ordering.shaders_wrote(mut o: Ordering, stages: u64) {
     for d in mut o.unordered {
         d |= stages
     }
+    o.stored |= stages
     o.guest_written = true
 }
 
@@ -291,6 +295,17 @@ pub fn Ordering.ask(mut o: Ordering, bits: u32) {
         all |= ORDER_FRAGMENTS
     }
     o.asked |= all
+}
+
+/// Copies of ours come after everything shaders wrote, asked or not.
+pub fn Ordering.after_shaders(mut o: Ordering, mut b: Barrier) {
+    if o.stored != 0 {
+        b.add(
+            Use { stages: o.stored, access: vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT },
+            Use { stages: TRANSFER_STAGES | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access: ANY_READ | ANY_WRITE }
+        )
+        o.stored = 0
+    }
 }
 
 /// Show copies to whatever draws or dispatches next.
@@ -445,6 +460,7 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
     }
     if whole && b.before.stages & ANY_STAGE != 0 {
         o.unordered = [0; 6]
+        o.stored = 0
         o.copied = false
         o.asked = 0
         o.images.retain { u => u.coming }

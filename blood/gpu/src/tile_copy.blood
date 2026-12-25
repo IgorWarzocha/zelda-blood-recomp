@@ -1,0 +1,432 @@
+namespace gpu
+
+// Copies between images and the tiled memory the game keeps them in.
+//
+// Copies queue up and run together: every one that needs the image's old
+// contents fetches them, then all are rearranged at once, then all land.
+
+/// Part of one level and layer, in texels.
+@derive(Copy)
+pub struct TileArea {
+    pub geometry: guest_layout.LevelGeometry
+    /// Bytes between rows when the memory is not tiled, otherwise zero.
+    pub stride: u32 = 0
+    pub level: u32 = 0
+    pub layer: u32 = 0
+    pub aspect: u32 = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+    pub x: u32 = 0
+    pub y: u32 = 0
+    pub z: u32 = 0
+    pub width: u32
+    pub height: u32
+    pub depth: u32 = 1
+}
+
+@derive(Copy)
+priv struct Job {
+    image: u64
+    copy: vulkan_sys.VkBufferImageCopy
+    /// Offsets in the game's memory it may touch.
+    low: u64
+    high: u64
+    raw: u64
+    /// Where its list of owned bytes starts among all of them, when it has one.
+    owned: Option<u64>
+    words: [u32; 16]
+}
+
+pub struct TileCopier {
+    plan: HeapPlan
+    pipeline: u64
+    scratch: Buffer
+    /// Scratch the queued copies take.
+    used: u64
+    jobs: Vec<Job>
+    /// Owned bytes, as pairs of 32-bit offsets from each copy's start.
+    owned: Vec<u8>
+    to_image: bool
+}
+
+priv const PIECE: u64 = 8 << 20
+priv const SCRATCH: u64 = 32 << 20
+/// Any block size divides it.
+priv const SPACING: u64 = 192
+priv const PUSH_BYTES: u32 = 96
+priv const COPY_BOTH: Use = Use {
+    stages: COPY_READ.stages
+    access: COPY_READ.access | COPY_WRITE.access
+}
+priv const COMPUTE_BOTH: Use = Use {
+    stages: COMPUTE_READ.stages
+    access: COMPUTE_READ.access | COMPUTE_WRITE.access
+}
+
+pub fn TileCopier.new(
+    mut g: Gpu
+) -> TileCopier needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let plan = HeapPlan.new(g.heap, [], PUSH_BYTES)?
+    let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let scratch = Buffer.new(g.device, g.allocator, SCRATCH, usage, Request { required: DEVICE_LOCAL })?
+    errdefer scratch.destroy(g.device, g.allocator)
+    let pipeline = create_compute(g.device, plan, ShaderStage.kernel(TILE_COPY), false, mut g.arena)?
+    TileCopier { plan, pipeline, scratch, used: 0, jobs: [], owned: [], to_image: true }
+}
+
+pub fn TileCopier.retire(
+    move t: TileCopier,
+    mut g: Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    g.retire(.Pipeline { raw: t.pipeline })?
+    g.retire(.Buffer { buffer: t.scratch })?
+}
+
+/// Bytes from the level's base to its end, padding included.
+priv fn footprint(area: TileArea) -> u64 {
+    let l = area.geometry
+    if area.stride != 0 {
+        return area.stride.to_u64() * (l.rows - 1).to_u64() + l.row_bytes.to_u64()
+    }
+    let across = (l.row_bytes.to_u64() + 63) / 64
+    let down = (l.rows.to_u64() + (8 << l.tile_h.to_u64()) - 1) / (8 << l.tile_h.to_u64())
+    let deep = (l.slices.to_u64() + (1 << l.tile_d.to_u64()) - 1) / (1 << l.tile_d.to_u64())
+    across * down * deep * (512 << (l.tile_h + l.tile_d).to_u64())
+}
+
+priv fn fits(area: TileArea, image: Image) -> bool {
+    let l = area.geometry
+    let b = l.block
+    if b.bytes == 0 || b.width == 0 || b.height == 0 || l.row_bytes == 0 || l.rows == 0 || l.slices == 0 {
+        return false
+    }
+    if l.tile_h > 15 || l.tile_d > 15 || area.width == 0 || area.height == 0 || area.depth == 0 {
+        return false
+    }
+    if area.x % b.width != 0 || area.y % b.height != 0 || image.samples != 1 {
+        return false
+    }
+    let .Some(own) = plane_block(image.format, area.aspect) else { return false }
+    if own.bytes != b.bytes || own.width != b.width || own.height != b.height {
+        return false
+    }
+    if area.stride != 0 && (area.stride < l.row_bytes || l.slices != 1) {
+        return false
+    }
+    let row = (area.x / b.width + (area.width + b.width - 1) / b.width).to_u64() * b.bytes.to_u64()
+    let rows = area.y / b.height + (area.height + b.height - 1) / b.height
+    row <= l.row_bytes.to_u64() && rows <= l.rows && area.z + area.depth <= l.slices
+        && area.level < image.levels && area.layer < image.layers
+        && footprint(area) < std.u32.MAX.to_u64() - 3
+}
+
+priv fn shape(l: guest_layout.LevelGeometry) -> tiling.LevelGeom {
+    tiling.LevelGeom {
+        base: l.base
+        row_bytes: l.row_bytes
+        rows: l.rows
+        slices: l.slices
+        tile_h: l.tile_h
+        tile_d: l.tile_d
+        block_bytes: l.block.bytes
+        block_width: l.block.width
+        block_height: l.block.height
+    }
+}
+
+priv fn image_copy(area: TileArea, offset: u64) -> vulkan_sys.VkBufferImageCopy {
+    let c = vulkan_sys.VkBufferImageCopy.empty()
+    c.buffer_offset = offset
+    c.image_subresource.aspect_mask = area.aspect
+    c.image_subresource.mip_level = area.level
+    c.image_subresource.base_array_layer = area.layer
+    c.image_subresource.layer_count = 1
+    c.image_offset.x = area.x.to_i32()
+    c.image_offset.y = area.y.to_i32()
+    c.image_offset.z = area.z.to_i32()
+    c.image_extent.width = area.width
+    c.image_extent.height = area.height
+    c.image_extent.depth = area.depth
+    c
+}
+
+/// Queue a copy between `image` and the texture at `place` in the game's
+/// memory. `owned` lists the bytes, counted from `place`, that may be read or
+/// written, sorted and apart; none means all of the area. Bytes of the image
+/// outside it keep their value. Call `run` before recording anything that
+/// depends on it.
+pub fn TileCopier.add(
+    mut t: TileCopier,
+    mut g: Gpu,
+    mut o: Ordering,
+    m: GuestMemory,
+    place: u64,
+    area: TileArea,
+    owned: [tiling.ByteRange],
+    image: Image,
+    to_image: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if !fits(area, image) {
+        std.sys.Stdio.eprintln("vk: impossible tile copy, format ${image.format}, ${area.width}x${area.height}x${area.depth}, level ${area.level}")
+        fail .Unsupported
+    }
+    if t.jobs.len() > 0 && t.to_image != to_image {
+        t.run(mut g, mut o)?
+    }
+    t.to_image = to_image
+    let b = area.geometry.block
+    let row = ((area.width + b.width - 1) / b.width).to_u64() * b.bytes.to_u64()
+    let rows = (area.height + b.height - 1) / b.height
+    // Whole slices when they fit, otherwise rows of one slice.
+    let most_rows = PIECE / row
+    if most_rows == 0 {
+        fail .Unsupported
+    }
+    let most_slices = std.num.max(most_rows / rows.to_u64(), 1)
+    let z: u32 = 0
+    while z < area.depth {
+        let slices = std.num.min((area.depth - z).to_u64(), most_slices).to_u32()
+        let y: u32 = 0
+        while y < rows {
+            let lines = std.num.min((rows - y).to_u64(), most_rows).to_u32()
+            let top = y * b.height
+            t.piece(mut g, mut o, m, place, TileArea {
+                y: area.y + top
+                z: area.z + z
+                height: std.num.min(lines * b.height, area.height - top)
+                depth: slices
+                ..area
+            }, owned, image)?
+            y += lines
+        }
+        z += slices
+    }
+}
+
+priv fn TileCopier.piece(
+    mut t: TileCopier,
+    mut g: Gpu,
+    mut o: Ordering,
+    m: GuestMemory,
+    place: u64,
+    whole: TileArea,
+    owned: [tiling.ByteRange],
+    image: Image
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let l = whole.geometry
+    let b = l.block
+    let area = whole
+    let low = l.base
+    let high = l.base + footprint(whole)
+    let masked = owned.len() > 0
+    if masked {
+        let first = std.num.max(low, owned[0].start)
+        let last = std.num.min(high, owned[owned.len() - 1].end)
+        if first >= last {
+            return
+        }
+        low = first
+        high = last
+        area = narrowed(whole, owned)
+        masked = !covers_area(area, owned)
+    }
+    let x = area.x / b.width * b.bytes
+    let y = area.y / b.height
+    let row = (area.width + b.width - 1) / b.width * b.bytes
+    let rows = (area.height + b.height - 1) / b.height
+    let size = row * rows * area.depth
+    let start = (place + low) & ~3u64
+    let span = m.span(start, place + high - start)?
+
+    if t.conflicts(area, image.raw, start, place + high) {
+        t.run(mut g, mut o)?
+    }
+    let taken = (size.to_u64() + SPACING - 1) / SPACING * SPACING
+    if t.used + taken > SCRATCH {
+        t.run(mut g, mut o)?
+        t.used = 0
+    }
+    let list: Option<u64> = .None
+    let runs: u32 = 0
+    if masked {
+        list = .Some(t.owned.len())
+        for r in owned {
+            let first = std.num.max(place + r.start, start)
+            let last = std.num.min(place + r.end, place + high)
+            if first < last {
+                push_word(mut t.owned, first - start)
+                push_word(mut t.owned, last - start)
+                runs += 1
+            }
+        }
+    }
+    // The kernel adds with wrap-around, so the level may begin before the span.
+    let base = ((place + l.base).to_i64() - start.to_i64()) & 0xffffffff
+    let base32 = base.to_u32()
+    let words: [u32; 16] = [
+        base32, l.row_bytes, l.rows, l.tile_h, l.tile_d, area.stride,
+        x, y, area.z, row, rows, size, 0, on(!t.to_image),
+        runs,
+        on((base32 | x | row | area.stride) % 4 == 0)
+    ]
+    t.jobs.push(Job {
+        image: image.raw
+        copy: image_copy(area, t.used)
+        low: start
+        high: place + high
+        raw: span.address
+        owned: list
+        words
+    })
+    t.used += taken
+}
+
+priv fn push_word(mut bytes: Vec<u8>, word: u64) {
+    for shift in [0u64, 8, 16, 24] {
+        bytes.push(((word >> shift) & 255).to_u8())
+    }
+}
+
+/// The smallest part of the area that holds every owned byte in it.
+priv fn narrowed(area: TileArea, owned: [tiling.ByteRange]) -> TileArea {
+    let l = area.geometry
+    let b = l.block
+    let row = (area.width + b.width - 1) / b.width * b.bytes
+    let rows = (area.height + b.height - 1) / b.height
+    let out = tiling.WindowOut {
+        origin_x: 0, origin_y: 0, origin_z: 0, row: 0, rows: 0, size: 0
+        img_off_x: 0, img_off_y: 0, img_off_z: 0, img_ext_x: 0, img_ext_y: 0, img_ext_z: 0
+    }
+    let window = tiling.WindowIn {
+        origin_x: area.x / b.width * b.bytes
+        origin_y: area.y / b.height
+        origin_z: area.z
+        row
+        rows
+        depth: area.depth
+        size: row * rows * area.depth
+        img_off_x: area.x
+        img_off_y: area.y
+        img_off_z: area.z
+        img_ext_x: area.width
+        img_ext_y: area.height
+        img_ext_z: area.depth
+    }
+    if tiling.narrow_window(shape(l), area.stride, window, l.base, l.base + footprint(area), owned, mut out) != 1 {
+        return area
+    }
+    TileArea {
+        x: out.img_off_x
+        y: out.img_off_y
+        z: out.img_off_z
+        width: out.img_ext_x
+        height: out.img_ext_y
+        depth: out.img_ext_z
+        ..area
+    }
+}
+
+priv const MOST_RUNS: u64 = 65536
+
+/// Whether every byte of the area is owned.
+priv fn covers_area(area: TileArea, owned: [tiling.ByteRange]) -> bool {
+    let b = area.geometry.block
+    let row = (area.width + b.width - 1) / b.width * b.bytes
+    let rows = (area.height + b.height - 1) / b.height
+    let size = row.to_u64() * rows.to_u64() * area.depth.to_u64()
+    let runs = Vec.filled(std.num.min(size / 16 + 2 * rows.to_u64() * area.depth.to_u64(), MOST_RUNS), tiling.ByteRange { start: 0, end: 0 })
+    let n = tiling.coverage(
+        shape(area.geometry), area.stride, area.x / b.width * b.bytes, area.y / b.height, area.z,
+        row, rows, area.depth, mut runs
+    )
+    n > 0 && tiling.covered_bytes(runs[0..n.to_u64()], owned) == size
+}
+
+/// Whether running this beside the queued copies could change the outcome.
+priv fn TileCopier.conflicts(t: TileCopier, area: TileArea, image: u64, low: u64, high: u64) -> bool {
+    for j in t.jobs {
+        if t.to_image {
+            let s = j.copy.image_subresource
+            if j.image == image && s.mip_level == area.level && s.base_array_layer == area.layer
+                && s.aspect_mask & area.aspect != 0 && overlaps(j.copy, area) {
+                return true
+            }
+        } else if j.low < high && low < j.high {
+            return true
+        }
+    }
+    false
+}
+
+priv fn overlaps(c: vulkan_sys.VkBufferImageCopy, area: TileArea) -> bool {
+    let (x, y, z) = (c.image_offset.x.to_u32(), c.image_offset.y.to_u32(), c.image_offset.z.to_u32())
+    x < area.x + area.width && area.x < x + c.image_extent.width
+        && y < area.y + area.height && area.y < y + c.image_extent.height
+        && z < area.z + area.depth && area.z < z + c.image_extent.depth
+}
+
+/// Record every queued copy. No render pass may be open.
+pub fn TileCopier.run(
+    mut t: TileCopier,
+    mut g: Gpu,
+    mut o: Ordering
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if t.jobs.is_empty() {
+        return
+    }
+    let owned: u64 = 0
+    if !t.owned.is_empty() {
+        let staged = g.stage(t.owned)?
+        owned = staged.address
+    }
+    let command = g.command()?
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    // Scratch is reused from here on, so earlier users must be done with it.
+    let b = Barrier {}
+    b.add(COMPUTE_BOTH, COPY_BOTH)
+    b.add(COPY_BOTH, COMPUTE_BOTH)
+    o.after_shaders(mut b)
+    let fetched = false
+    for j in t.jobs {
+        let fetch = !t.to_image || j.owned.is_some()
+        fetched = fetched || fetch
+        if t.to_image {
+            o.read(GUEST_PLACE | j.low, j.high - j.low, COMPUTE_READ, mut b)
+            o.image(j.image, if fetch { COPY_BOTH } else { COPY_WRITE }, true, mut b)
+        } else {
+            o.write(GUEST_PLACE | j.low, j.high - j.low, COMPUTE_BOTH, mut b)
+            o.image(j.image, COPY_READ, false, mut b)
+        }
+    }
+    o.emit(command, b, false, mut a)
+    for j in t.jobs {
+        if !t.to_image || j.owned.is_some() {
+            vulkan_sys.VulkanRaw.cmd_copy_image_to_buffer(command, j.image, general, t.scratch.raw, 1, j.copy.put(mut a))
+        }
+    }
+    if fetched {
+        order(command, COPY_WRITE, COMPUTE_BOTH, mut a)
+    }
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, t.pipeline)
+    for j in t.jobs {
+        let list = if j.owned is .Some(at) { owned + at } else { 0 }
+        push_words(command, 0, j.words, mut a)
+        push_addresses(command, 64, [j.raw, t.scratch.address + j.copy.buffer_offset, list, 0], mut a)
+        vulkan_sys.VulkanRaw.cmd_dispatch(command, (j.words[11] + 255) / 256, 1, 1)
+    }
+    if t.to_image {
+        // Also after the old contents were fetched.
+        order(command, Use { stages: COMPUTE_WRITE.stages | COPY_READ.stages, access: COMPUTE_WRITE.access }, COPY_BOTH, mut a)
+        for j in t.jobs {
+            vulkan_sys.VulkanRaw.cmd_copy_buffer_to_image(command, t.scratch.raw, j.image, general, 1, j.copy.put(mut a))
+        }
+    } else {
+        for j in t.jobs {
+            o.wrote(GUEST_PLACE | j.low, j.high - j.low, COMPUTE_WRITE)
+        }
+    }
+    t.jobs.clear()
+    t.owned.clear()
+    t.used = 0
+}
