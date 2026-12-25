@@ -271,8 +271,8 @@ priv fn World.change(
                 if place & gpu.GUEST_PLACE != 0 {
                     w.card.textures.memory_wrote(place, n)
                 }
+                w.card.verdicts.wrote(place, n)
             }
-            w.card.writes += 1
         }
         .Upload { address, bytes } => w.card.upload(address, bytes)?
         .TexelsIn { to, texels, bytes } => w.card.put_texels(to, texels, bytes)?

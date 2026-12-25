@@ -190,14 +190,24 @@ pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
         o.guest_written = true
     }
     // It came after what it replaces.
-    let left: Vec<Written> = []
-    for w in o.writes {
+    let kept: u64 = 0
+    for i in 0..o.writes.len() {
+        let w = o.writes[i]
         if w.low < place || w.high > high {
-            left.push(w)
+            o.writes[kept] = w
+            kept += 1
         }
     }
-    left.push(Written { low: place, high, by, seen: 0 })
-    o.writes = left
+    o.writes.truncate(kept)
+    // Many small writes in a row are as good as one.
+    if kept > 0 {
+        let last = o.writes[kept - 1]
+        if last.high == place && last.by == by && last.seen == 0 {
+            o.writes[kept - 1].high = high
+            return
+        }
+    }
+    o.writes.push(Written { low: place, high, by, seen: 0 })
 }
 
 /// An image about to be used by name, not through the descriptor heap.
@@ -440,14 +450,16 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
     // Reads of every kind, or else only the ones named, which count for images.
     let any_read = b.after.access & ANY_READ != 0
     if any_read {
-        let left: Vec<Written> = []
-        for w in o.writes {
+        let kept: u64 = 0
+        for i in 0..o.writes.len() {
+            let w = o.writes[i]
             let seen = if covers(b.before, w.by) { w.seen | stages } else { w.seen }
             if seen != std.u64.MAX {
-                left.push(Written { seen, ..w })
+                o.writes[kept] = Written { seen, ..w }
+                kept += 1
             }
         }
-        o.writes = left
+        o.writes.truncate(kept)
     }
     if covers(b.before, Use { stages: o.reading, access: 0 }) {
         o.waited |= stages

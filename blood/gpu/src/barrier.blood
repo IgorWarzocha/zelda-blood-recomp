@@ -3,7 +3,7 @@ namespace gpu
 // Ordering between commands.
 
 /// Work at these stages, touching memory this way.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Use {
     pub stages: u64
     pub access: u64

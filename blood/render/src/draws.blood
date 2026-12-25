@@ -17,7 +17,6 @@ enum Launching {
 
 /// One of the game's queues, as far as launches care.
 struct Lane {
-    id: u64
     registers: Registers
     inputs: Vec<Inputs>
     attached: Attached
@@ -26,20 +25,16 @@ struct Lane {
     rates: Rates
     output: Option<Output>
     state: gpu.RasterState
-    condition: Option<gpu.Condition>
-    condition_at: u64
-    condition_writes: u64
     /// Somebody will ask how many samples pass.
     counting: bool
 }
 
-fn Lane.new(id: u64) -> Lane {
+fn Lane.new() -> Lane {
     let inputs: Vec<Inputs> = Vec.with_capacity(8)
     for _ in 0..8 {
         inputs.push(Inputs.new())
     }
     Lane {
-        id
         registers: Registers.new()
         inputs
         attached: Attached.none()
@@ -48,9 +43,6 @@ fn Lane.new(id: u64) -> Lane {
         rates: Rates.new()
         output: .None
         state: gpu.RasterState {}
-        condition: .None
-        condition_at: 0
-        condition_writes: 0
         counting: false
     }
 }
@@ -76,31 +68,6 @@ priv fn Launching.launch(l: Launching, first: bool) -> Launch {
             Launch { words: [0, 0, 0, rest, rest, 0], first_group: 0, patch: .Groups { one }, first }
         }
     }
-}
-
-/// Make what follows depend on the condition the game has set, if any.
-fn Lane.settle_condition(
-    mut q: Lane,
-    mut w: World
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
-    let .Some(c) = q.registers.condition else {
-        w.card.recorder.condition = .None
-        return
-    }
-    w.card.gpu.command()?
-    let now = w.card.gpu.upcoming()
-    if q.registers.condition_stale || q.condition_writes != w.card.writes || q.condition_at != now || w.condition_of != q.id {
-        let first = w.card.space.span(mut w.card.gpu, c.address, 8)?
-        let second = w.card.space.span(mut w.card.gpu, c.address + 16, 8)?
-        w.card.textures.save(mut w.card.gpu, mut w.card.recorder, first.place, 24)?
-        w.card.recorder.when(mut w.card.gpu, first, second, c.not_equal)?
-        q.condition = w.card.recorder.condition
-        q.condition_at = now
-        q.condition_writes = w.card.writes
-        q.registers.condition_stale = false
-        w.condition_of = q.id
-    }
-    w.card.recorder.condition = q.condition
 }
 
 fn Card.bound_tables(c: Card, q: Registers) -> Tables {
@@ -380,7 +347,7 @@ fn Lane.draw(
         w.stored(q.inputs[FRAGMENT])
     }
     if changes_memory {
-        w.card.writes += 1
+        w.card.verdicts.clear()
     }
     w.draws += 1
 }
@@ -498,6 +465,6 @@ fn Lane.dispatch(
     }
     w.card.recorder.dispatch(mut w.card.gpu, gpu.Dispatch { pipeline, push, groups: run, reach })?
     w.stored(q.inputs[COMPUTE])
-    w.card.writes += 1
+    w.card.verdicts.clear()
     w.dispatches += 1
 }

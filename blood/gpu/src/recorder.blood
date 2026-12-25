@@ -243,18 +243,10 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
     r.arena.clear()
 }
 
-/// Whether a report still to be written lands in something about to be read.
-priv fn Recorder.needs_reports(r: Recorder, reach: Reach, fetched: [Span]) -> bool {
-    if !r.reports.is_waiting() {
-        return false
-    }
+/// Whether a report still to be written lands in something shaders read.
+priv fn Recorder.needs_reports(r: Recorder, reach: Reach) -> bool {
     for (place, bytes) in reach.reads {
         if r.reports.touches(place, bytes) {
-            return true
-        }
-    }
-    for f in fetched {
-        if r.reports.touches(f.place, f.bytes) {
             return true
         }
     }
@@ -308,7 +300,7 @@ priv fn Recorder.begin_condition(mut r: Recorder, command: u64) needs { vulkan_s
     if r.under != r.condition {
         r.end_condition(command)
         if r.condition is .Some(c) {
-            c.begin(command)
+            c.begin(command, mut r.arena)
         }
         r.under = r.condition
     }
@@ -323,17 +315,17 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     d.state.check(g.device.caps)?
     let command = r.start(mut g)?
     if r.reports.is_waiting() {
-        let fetched: Vec<Span> = []
+        let needed = r.needs_reports(d.reach)
         for s in d.streams {
-            fetched.push(s.from)
+            needed = needed || r.reports.touches(s.from.place, s.from.bytes)
         }
         if d.index is .Some((from, _)) {
-            fetched.push(from)
+            needed = needed || r.reports.touches(from.place, from.bytes)
         }
         if d.call.source() is .Some(from) {
-            fetched.push(from)
+            needed = needed || r.reports.touches(from.place, from.bytes)
         }
-        if r.needs_reports(d.reach, fetched) {
+        if needed {
             r.write_reports(mut g)?
         }
     }
@@ -505,20 +497,22 @@ priv fn Recorder.open(
 
 pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
-    let fetched: Vec<Span> = []
-    if d.groups is .Indirect { from } {
-        fetched.push(from)
-    }
-    if r.needs_reports(d.reach, fetched) {
-        r.reports.write(mut g, mut r.ordering)?
+    if r.reports.is_waiting() {
+        let needed = r.needs_reports(d.reach)
+        if d.groups is .Indirect { from } {
+            needed = needed || r.reports.touches(from.place, from.bytes)
+        }
+        if needed {
+            r.reports.write(mut g, mut r.ordering)?
+        }
     }
     let compute = vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
     let kinds = ORDER_PRIMITIVES | ORDER_INDIRECT | ORDER_SHADERS
     let b = Barrier {}
     r.ordering.show_copies(mut b)
     r.ordering.honour(if d.reach.sampled != 0 { kinds | ORDER_TEXTURES } else { kinds }, d.reach.sampled, [], mut b)
-    for f in fetched {
-        r.ordering.read(f.place, f.bytes, INDIRECT_READ, mut b)
+    if d.groups is .Indirect { from } {
+        r.ordering.read(from.place, from.bytes, INDIRECT_READ, mut b)
     }
     if r.condition is .Some(c) {
         c.wait(mut r.ordering, mut b)
@@ -530,7 +524,7 @@ pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulka
         push_addresses(command, 0, d.push, mut r.arena)
     }
     if r.condition is .Some(c) {
-        c.begin(command)
+        c.begin(command, mut r.arena)
     }
     match d.groups {
         .Count { x, y, z } => {
@@ -555,14 +549,20 @@ pub fn Recorder.barrier(mut r: Recorder, mut g: Gpu, bits: u32) needs { vulkan_s
     r.ordering.ask(bits)
 }
 
-/// What follows runs only if two 64-bit words of the game's memory are equal
-/// now, or only if they are not.
-pub fn Recorder.when(mut r: Recorder, mut g: Gpu, first: Span, second: Span, not_equal: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+/// Conditions on 64-bit words of the game's memory as they are now, one for each
+/// pair. They last until the commands are submitted.
+pub fn Recorder.compare(
+    mut r: Recorder,
+    mut g: Gpu,
+    pairs: [Pair]
+) -> Vec<Condition> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     r.interrupt(mut g)?
-    if r.reports.touches(first.place, 8) || r.reports.touches(second.place, 8) {
-        r.reports.write(mut g, mut r.ordering)?
+    for p in pairs {
+        if r.reports.touches(p.first.place, 8) || r.reports.touches(p.second.place, 8) {
+            r.reports.write(mut g, mut r.ordering)?
+        }
     }
-    r.condition = .Some(r.conditions.compare(mut g, mut r.ordering, first, second, not_equal)?)
+    r.conditions.compare(mut g, mut r.ordering, pairs)?
 }
 
 /// Count samples from zero again.
@@ -725,7 +725,7 @@ priv fn Recorder.clear_now(
     // Opening a pass clears whether the condition holds or not.
     r.open_alone(command, w, layers, condition.is_none(), condition)
     if condition is .Some(c) {
-        c.begin(command)
+        c.begin(command, mut r.arena)
         r.clear_inside(command, w, 0, layers)
         c.end(command)
     }
@@ -872,7 +872,7 @@ priv fn Recorder.clear_masked(
     let command = r.interrupt(mut g)?
     r.open_alone(command, w, 1, false, r.condition)
     if r.condition is .Some(c) {
-        c.begin(command)
+        c.begin(command, mut r.arena)
     }
     r.masked.draw(mut g, image, format, mask, w.value, w.area)?
     if r.condition is .Some(c) {

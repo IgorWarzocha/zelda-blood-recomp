@@ -83,8 +83,6 @@ struct Registers {
     geometry_mode: u32
     draws: nvn_api.Draws
     condition: Option<Condition>
-    /// The condition has been set or its memory may have changed.
-    condition_stale: bool
     row_stride: u64
     image_stride: u64
 }
@@ -158,7 +156,6 @@ fn Registers.new() -> Registers {
         geometry_mode: 0
         draws: .Always
         condition: .None
-        condition_stale: false
         row_stride: 0
         image_stride: 0
     }
@@ -259,7 +256,6 @@ fn Registers.set(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) -> boo
         .RenderMode => {
             q.draws = if head.a == 0 { .Never } else if head.a == 1 { .Always } else if head.a == 2 { .IfEqual } else { .IfDifferent }
             q.condition = if head.a > 1 { .Some(Condition { address: c.get<u64>(1), not_equal: head.a == 3 }) } else { .None }
-            q.condition_stale = true
         }
         .GeometryMode => {
             q.geometry_mode = head.a.to_u32()

@@ -46,8 +46,6 @@ linear struct World {
     layouts: Layouts
     upper_left: bool
     near_is_zero: bool
-    /// The queue whose condition the recorder holds.
-    condition_of: u64
     /// Launches in the commands being recorded.
     draws: u64
     dispatches: u64
@@ -78,7 +76,7 @@ fn World.new(
 ) -> World {
     World {
         card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
-        condition_of: 0, draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], signals: []
+        draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], signals: []
         listening: false, frame: .None, watch, screen, told_ahead: false, complaints: Map.new()
     }
 }
@@ -115,7 +113,7 @@ fn World.is_ahead_of(w: World, f: nvn_api.Front, m: nvn_api.Moment) -> bool {
 /// What follows sees everything that was done before, on any queue.
 fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     w.card.recorder.barrier(mut w.card.gpu, ALL_BARRIERS)?
-    w.card.writes += 1
+    w.card.verdicts.clear()
 }
 
 /// Fence a sync from inside a list.

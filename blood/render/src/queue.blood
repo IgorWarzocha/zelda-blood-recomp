@@ -16,6 +16,8 @@ priv const HUNGRY_DRAWS: u64 = 96
 priv const HUNGRY_DISPATCHES: u64 = 64
 /// Lists called from lists called from lists.
 priv const DEEPEST: u64 = 8
+/// Bits of a barrier that show others arguments and shader writes.
+const SHOWS_WRITES: u32 = 0x28
 /// What a list's control memory counts for.
 priv const CONTROL_BYTES: u64 = 64
 enum Step {
@@ -37,7 +39,7 @@ struct Queue {
 }
 
 fn Queue.new(number: u32) -> Queue {
-    Queue { number, lane: Lane.new(number.to_u64() + 1), steps: [], lists: [], calls: [] }
+    Queue { number, lane: Lane.new(), steps: [], lists: [], calls: [] }
 }
 
 fn Queue.is_idle(q: Queue) -> bool {
@@ -159,6 +161,17 @@ priv fn Queue.run_list(
                 q.lane.counting = wants_samples(c)
             }
             _ => {
+                if q.lane.lacks_verdict(mut w, head.op)? {
+                    let ahead: Vec<nvn_api.Reader> = Vec.with_capacity(q.lists.len() + q.calls.len())
+                    for list in q.lists {
+                        ahead.push(nvn_api.Reader.new(list))
+                    }
+                    for i in 0..q.calls.len() - 1 {
+                        ahead.push(q.calls[i])
+                    }
+                    ahead.push(c)
+                    q.lane.foresee(mut w, move ahead)?
+                }
                 q.lane.perform(mut w, head, c) catch {
                     Fault { why, value } => w.complain(why, value)
                     _ => w.check_card(head.op)?
@@ -261,8 +274,8 @@ priv fn Lane.perform(
         .Barrier => {
             w.card.recorder.barrier(mut w.card.gpu, head.b)?
             // Arguments and shader writes that others may now see.
-            if head.b & 0x28 != 0 {
-                w.card.writes += 1
+            if head.b & SHOWS_WRITES != 0 {
+                w.card.verdicts.clear()
             }
         }
         .ReportTime => w.report(c.get<u64>(1), head)?

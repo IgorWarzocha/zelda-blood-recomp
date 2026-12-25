@@ -8,7 +8,7 @@ namespace gpu
 
 priv const PAGE_QUERIES: u32 = 4096
 priv const ROW: u64 = 8
-priv const MOST_ROWS: u64 = 1024
+priv const MOST_ROWS: u64 = 4096
 priv const RESET: u64 = 0
 priv const TIME: u64 = 2
 priv const SAMPLES: u64 = 3
@@ -56,7 +56,11 @@ pub struct Reports {
     pointers: Vec<u64>
     /// Words of `rows` that say where in `pointers` a list starts.
     lists: Vec<u64>
+    /// Where the reports go, neighbours as one.
     places: Vec<(u64, u64)>
+    /// Around all of those.
+    low: u64
+    high: u64
     /// The card's clock and the game's at one moment, before any time asked for.
     moment: Option<(u64, u64)>
 }
@@ -101,6 +105,8 @@ pub fn Reports.new(
         pointers: []
         lists: []
         places: []
+        low: std.u64.MAX
+        high: 0
         moment: .None
     }
 }
@@ -301,7 +307,21 @@ pub fn Reports.report_samples(
     for w in [SAMPLES, r.counter.address, to.address, 0, time, source, queries.len(), 0] {
         r.rows.push(w)
     }
-    r.places.push((to.place, 16))
+    r.lands(to.place)
+}
+
+priv fn Reports.lands(mut r: Reports, place: u64) {
+    r.low = std.num.min(r.low, place)
+    r.high = std.num.max(r.high, place + 16)
+    let last = r.places.len()
+    if last > 0 {
+        let (at, size) = r.places[last - 1]
+        if at + size == place {
+            r.places[last - 1] = (at, size + 16)
+            return
+        }
+    }
+    r.places.push((place, 16))
 }
 
 /// Report nothing and the time, 8 bytes each.
@@ -318,7 +338,7 @@ pub fn Reports.report_time(
     for w in [TIME, 0, to.address, 0, time, 0, 0, 0] {
         r.rows.push(w)
     }
-    r.places.push((to.place, 16))
+    r.lands(to.place)
 }
 
 priv fn Span.takes_report(s: Span) fails { Error } {
@@ -330,6 +350,9 @@ priv fn Span.takes_report(s: Span) fails { Error } {
 /// Whether `write` has to come before a command that reads or writes this
 /// part of memory.
 pub fn Reports.touches(r: Reports, place: u64, bytes: u64) -> bool {
+    if place >= r.high || place + bytes <= r.low {
+        return false
+    }
     for (at, size) in r.places {
         if at < place + bytes && place < at + size {
             return true
@@ -405,5 +428,7 @@ pub fn Reports.write(
     r.copies.clear()
     r.lists.clear()
     r.places.clear()
+    r.low = std.u64.MAX
+    r.high = 0
     r.moment = .None
 }

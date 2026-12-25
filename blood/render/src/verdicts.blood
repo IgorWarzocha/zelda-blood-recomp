@@ -1,0 +1,196 @@
+namespace render
+
+// Conditions on the game's memory, compared before they are needed.
+//
+// Comparing takes a compute shader, which ends the render pass. The game sets a
+// condition for nearly every object, so the first one it needs brings along
+// those further down its lists.
+
+/// Compared together at most.
+priv const TOGETHER: u64 = 256
+/// Commands looked through for them.
+priv const FARTHEST: u64 = 16384
+/// From the first word compared to the end of the second.
+priv const PAIR_BYTES: u64 = 24
+priv const SECOND: u64 = 16
+
+@derive(Copy)
+priv struct Verdict {
+    of: Condition
+    first: u64
+    second: u64
+    holds: gpu.Condition
+    /// Nothing has written either word since.
+    valid: bool
+}
+
+/// What has been compared in the commands being recorded.
+struct Verdicts {
+    priv made: Vec<Verdict>
+    /// Where the last one asked for was. The game goes through them in order.
+    priv last: u64
+    /// The submission they belong to.
+    priv within: u64
+}
+
+fn Verdicts.new() -> Verdicts {
+    Verdicts { made: [], last: 0, within: 0 }
+}
+
+/// Any memory may have changed.
+fn Verdicts.clear(mut v: Verdicts) {
+    v.made.clear()
+    v.last = 0
+}
+
+/// This memory has changed.
+fn Verdicts.wrote(mut v: Verdicts, place: u64, bytes: u64) {
+    for i in 0..v.made.len() {
+        let m = v.made[i]
+        if (m.first < place + bytes && place < m.first + 8) || (m.second < place + bytes && place < m.second + 8) {
+            v.made[i].valid = false
+        }
+    }
+}
+
+priv fn Verdicts.find(mut v: Verdicts, c: Condition, within: u64) -> Option<gpu.Condition> {
+    if v.within != within {
+        v.clear()
+        v.within = within
+    }
+    let n = v.made.len()
+    for i in 0..n {
+        let at = if v.last + i < n { v.last + i } else { v.last + i - n }
+        if v.made[at].valid && v.made[at].of == c {
+            v.last = at
+            return .Some(v.made[at].holds)
+        }
+    }
+    .None
+}
+
+/// Compare for all of these at this point.
+priv fn Card.judge(
+    mut c: Card,
+    wanted: [Condition]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let pairs: Vec<gpu.Pair> = Vec.with_capacity(wanted.len())
+    for w in wanted {
+        let first = c.space.span(mut c.gpu, w.address, 8)?
+        let second = c.space.span(mut c.gpu, w.address + SECOND, 8)?
+        c.textures.save(mut c.gpu, mut c.recorder, first.place, PAIR_BYTES)?
+        pairs.push(gpu.Pair { first, second, not_equal: w.not_equal })
+    }
+    let made = c.recorder.compare(mut c.gpu, pairs)?
+    let within = c.gpu.upcoming()
+    if c.verdicts.within != within {
+        c.verdicts.clear()
+        c.verdicts.within = within
+    }
+    c.verdicts.last = c.verdicts.made.len()
+    for i in 0..wanted.len() {
+        c.verdicts.made.push(Verdict {
+            of: wanted[i], first: pairs[i].first.place, second: pairs[i].second.place, holds: made[i], valid: true
+        })
+    }
+}
+
+/// Make what follows depend on the condition the game has set, if any.
+fn Lane.settle_condition(
+    q: Lane,
+    mut w: World
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(c) = q.registers.condition else {
+        w.card.recorder.condition = .None
+        return
+    }
+    w.card.gpu.command()?
+    let known = w.card.verdicts.find(c, w.card.gpu.upcoming())
+    if known.is_none() {
+        w.card.judge([c])?
+        known = w.card.verdicts.find(c, w.card.gpu.upcoming())
+    }
+    w.card.recorder.condition = known
+}
+
+/// Whether this command runs under a condition nobody has compared yet.
+fn Lane.lacks_verdict(
+    q: Lane,
+    mut w: World,
+    op: nvn_api.Op
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(c) = q.registers.condition else {
+        return false
+    }
+    let depends = match op {
+        .Draw | .DrawIndexed | .DrawIndirect | .DrawIndexedIndirect | .DrawMesh | .DrawMeshIndirect => true
+        .ClearColor | .ClearDepthStencil => true
+        _ => false
+    }
+    if !depends {
+        return false
+    }
+    w.card.gpu.command()?
+    w.card.verdicts.find(c, w.card.gpu.upcoming()).is_none()
+}
+
+/// Compare for the condition that is set and for those to come, up to the first
+/// command that may write memory in places unknown. `calls` is what is left to
+/// read, last first.
+fn Lane.foresee(
+    q: Lane,
+    mut w: World,
+    move calls: Vec<nvn_api.Reader>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let wanted: Vec<Condition> = []
+    let known: Set<(u64, bool)> = Set.new()
+    // What reports on the way write, which must come first.
+    let reported: Set<u64> = Set.new()
+    if q.registers.condition is .Some(c) {
+        w.card.want(c, mut wanted, mut known)
+    }
+    let looked: u64 = 0
+    while !calls.is_empty() && looked < FARTHEST && wanted.len() < TOGETHER {
+        let top = calls.len() - 1
+        let r = calls[top]
+        let .Some(head) = r.read() else {
+            let _ = calls.pop() ?? r
+            continue
+        }
+        calls[top] = r
+        looked += 1
+        match head.op {
+            .RenderMode => {
+                if head.a > 1 {
+                    let c = Condition { address: r.get<u64>(1), not_equal: head.a == 3 }
+                    if !reported.contains(c.address) && !reported.contains(c.address + SECOND) {
+                        w.card.want(c, mut wanted, mut known)
+                    }
+                }
+            }
+            .ReportSamples | .ReportTime => {
+                let _ = reported.insert(r.get<u64>(1))
+            }
+            .Call => {
+                calls.push(nvn_api.Reader.new(r.get<u64>(1)))
+            }
+            .Dispatch | .DispatchIndirect | .TextureToBuffer | .WaitFence | .WaitEvent => break
+            .Barrier => {
+                if head.b & SHOWS_WRITES != 0 {
+                    break
+                }
+            }
+            _ => {}
+        }
+    }
+    if !wanted.is_empty() {
+        w.card.judge(wanted)?
+    }
+}
+
+/// Add a condition, unless it is there already or cannot be compared.
+priv fn Card.want(c: Card, of: Condition, mut wanted: Vec<Condition>, mut known: Set<(u64, bool)>) {
+    if of.address % 8 == 0 && c.space.reach(of.address) >= PAIR_BYTES && known.insert((of.address, of.not_equal)) {
+        wanted.push(of)
+    }
+}

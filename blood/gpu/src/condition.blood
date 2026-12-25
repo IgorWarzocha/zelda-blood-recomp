@@ -11,6 +11,15 @@ pub struct Condition {
     address: u64
 }
 
+/// Two 64-bit words of memory to compare.
+@derive(Copy)
+pub struct Pair {
+    pub first: Span
+    pub second: Span
+    /// Hold when they differ, not when they are equal.
+    pub not_equal: bool
+}
+
 pub struct Conditions {
     pipeline: u64
     signal: u64
@@ -19,6 +28,8 @@ pub struct Conditions {
 }
 
 priv const WORDS_BYTES: u64 = 64 << 10
+/// What the shader reads for each pair.
+priv const PAIR_WORDS: u64 = 8
 /// RADV runs task shaders on a second queue that reads the condition for itself,
 /// and holds it back only for the indirect or task stage. Should the two queues
 /// read different values, each waits for the other for ever.
@@ -58,41 +69,60 @@ pub fn Conditions.retire(
     g.retire(.Buffer { buffer: c.words })?
 }
 
-/// Compare two 64-bit words of memory as they are at this point.
-/// Replaces the condition made before, which must not be used again. No render
-/// pass may be open.
+/// Compare pairs as they are at this point, one condition for each. They last
+/// until the commands are submitted. No render pass may be open.
 pub fn Conditions.compare(
     mut c: Conditions,
     mut g: Gpu,
     mut o: Ordering,
-    first: Span,
-    second: Span,
-    not_equal: bool
-) -> Condition needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    if first.place % 8 != 0 || second.place % 8 != 0 || first.bytes < 8 || second.bytes < 8 {
+    pairs: [Pair]
+) -> Vec<Condition> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let bytes = pairs.len() * 4
+    for p in pairs {
+        if p.first.place % 8 != 0 || p.second.place % 8 != 0 || p.first.bytes < 8 || p.second.bytes < 8 {
+            fail .Unsupported
+        }
+    }
+    if bytes == 0 || bytes > WORDS_BYTES {
         fail .Unsupported
     }
     let command = g.command()?
-    if c.used == WORDS_BYTES {
+    if bytes > WORDS_BYTES - c.used {
         let fresh = condition_words(g)?
         g.retire(.Buffer { buffer: c.words })?
         c.words = fresh
         c.used = 0
     }
-    let made = Condition { buffer: c.words.raw, offset: c.used, address: c.words.address + c.used }
-    c.used += 4
+    let start = c.words.address + c.used
+    let made: Vec<Condition> = Vec.with_capacity(pairs.len())
+    let table: Vec<u64> = Vec.with_capacity(pairs.len() * PAIR_WORDS)
+    for p in pairs {
+        let address = c.words.address + c.used
+        made.push(Condition { buffer: c.words.raw, offset: c.used, address })
+        for w in [4u64, (3 | on(p.not_equal) << 2).to_u64(), p.first.address, p.second.address, address, 0, 0, 0] {
+            table.push(w)
+        }
+        c.used += 4
+    }
+    let rows = g.stage_words(table)?
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
     let b = Barrier {}
     o.after_shaders(mut b)
-    o.read(first.place, 8, COMPUTE_READ, mut b)
-    o.read(second.place, 8, COMPUTE_READ, mut b)
+    for p in pairs {
+        o.read(p.first.place, 8, COMPUTE_READ, mut b)
+        o.read(p.second.place, 8, COMPUTE_READ, mut b)
+    }
     o.emit(command, b, false, mut a)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, c.pipeline)
-    push_addresses(command, 0, [first.address, second.address, made.address], mut a)
-    push_words(command, 24, [3 | on(not_equal) << 2], mut a)
-    vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
-    o.wrote(made.address, 4, COMPUTE_WRITE)
+    push_addresses(command, 0, [rows, pairs.len(), 0], mut a)
+    push_words(command, 24, [8], mut a)
+    vulkan_sys.VulkanRaw.cmd_dispatch(command, ((pairs.len() + 31) / 32).to_u32(), 1, 1)
+    o.wrote(start, bytes, COMPUTE_WRITE)
+    // Show them all now, so that no pass has to end for one of them.
+    let shown = Barrier {}
+    o.read(start, bytes, CONDITION_READ, mut shown)
+    o.emit(command, shown, false, mut a)
     made
 }
 
@@ -103,9 +133,7 @@ pub fn Condition.wait(c: Condition, mut o: Ordering, mut b: Barrier) {
 
 /// Commands up to `end` run only if the condition holds. Copies, fills and
 /// barriers take no notice of it. Begin and end on the same side of a pass.
-pub fn Condition.begin(c: Condition, command: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
-    let a = vulkan_sys.CallArena.new()
-    defer a.clear()
+pub fn Condition.begin(c: Condition, command: u64, mut a: vulkan_sys.CallArena) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let info = vulkan_sys.VkConditionalRenderingBeginInfoEXT.empty()
     info.buffer = c.buffer
     info.offset = c.offset
