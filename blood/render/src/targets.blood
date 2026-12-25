@@ -58,13 +58,18 @@ fn Card.canvas(
     let look = k.look(b.view)
     let spec = c.textures.view(c.gpu.device, k.id, look, .Drawn)?
     let image = c.textures.image(k.id)
+    // Drawing into a compressed texture fills one block for each pixel.
+    let (across, down) = match (gpu.format_block(image.format), gpu.format_block(spec.format)) {
+        (.Some(whole), .Some(seen)) if seen.width == 1 => (whole.width, whole.height)
+        _ => (1u32, 1u32)
+    }
     Canvas {
         texture: k.id
         parts: c.textures.parts_of(k.id, look, true)
         spec
         target: c.textures.target(c.gpu, k.id, spec)?
-        width: std.num.max(image.width >> spec.level, 1)
-        height: std.num.max(image.height >> spec.level, 1)
+        width: (std.num.max(image.width >> spec.level, 1) + across - 1) / across
+        height: (std.num.max(image.height >> spec.level, 1) + down - 1) / down
     }
 }
 
