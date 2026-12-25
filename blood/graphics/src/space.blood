@@ -55,6 +55,23 @@ priv struct Gap {
     end: u64
 }
 
+@derive(Copy)
+priv struct CachedMapping {
+    revision: u64
+    address: u64
+    end: u64
+    offset: u64
+    home: Home
+}
+
+priv const EMPTY_CACHED: CachedMapping = CachedMapping {
+    revision: 0
+    address: 0
+    end: 0
+    offset: 0
+    home: .Guest { at: 0 }
+}
+
 pub struct Space {
     pub memory: gpu.GuestMemory
     pub table: gpu.PageTable
@@ -63,12 +80,14 @@ pub struct Space {
     priv mappings: Vec<Mapping>
     /// Pieces of the game's memory in some pool that the card cannot see yet.
     priv gaps: Vec<Gap>
+    /// Recent lookup cache, keyed by `revision`.
+    priv mru: [CachedMapping; 8]
     /// Changes whenever an address may mean something else.
     pub revision: u64
 }
 
 pub fn Space.new(move memory: gpu.GuestMemory, move table: gpu.PageTable) -> Space {
-    Space { memory, table, pools: Map.new(), mappings: [], gaps: [], revision: 1 }
+    Space { memory, table, pools: Map.new(), mappings: [], gaps: [], mru: [EMPTY_CACHED; 8], revision: 1 }
 }
 
 /// The first mapping that ends after `address`.
@@ -370,13 +389,22 @@ pub fn Space.span(
     fail .Memory
 }
 
-/// The memory at an address, or nothing when it is not all in one piece.
-pub fn Space.find(
-    mut s: Space,
-    mut g: gpu.Gpu,
-    address: u64,
-    bytes: u64
-) -> Option<gpu.Span> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+priv fn Space.lookup_mapping(mut s: Space, address: u64, bytes: u64) -> Option<(u64, Home)> {
+    let rev = s.revision
+    for i in 0..8u64 {
+        let e = s.mru[i]
+        if e.revision == rev && address >= e.address && address < e.end && bytes <= e.end - address {
+            if i != 0 {
+                let j = i
+                while j > 0 {
+                    s.mru[j] = s.mru[j - 1]
+                    j -= 1
+                }
+                s.mru[0] = e
+            }
+            return .Some((e.offset + (address - e.address), e.home))
+        }
+    }
     let i = s.after(address)
     if i >= s.mappings.len() {
         return .None
@@ -385,11 +413,33 @@ pub fn Space.find(
     if m.address > address || bytes > m.bytes - (address - m.address) {
         return .None
     }
-    let offset = m.offset + (address - m.address)
-    match m.home {
+    let j: u64 = 7
+    while j > 0 {
+        s.mru[j] = s.mru[j - 1]
+        j -= 1
+    }
+    s.mru[0] = CachedMapping { revision: rev, address: m.address, end: m.address + m.bytes, offset: m.offset, home: m.home }
+    .Some((m.offset + (address - m.address), m.home))
+}
+
+/// The memory at an address, or nothing when it is not all in one piece.
+pub fn Space.find(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    address: u64,
+    bytes: u64
+) -> Option<gpu.Span> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let .Some((offset, home)) = s.lookup_mapping(address, bytes) else {
+        return .None
+    }
+    match home {
         .Guest { at } => {
-            s.share(mut g, at + offset, bytes)?
-            .Some(s.memory.span(at + offset, bytes)?)
+            let guest_at = at + offset
+            if s.memory.span_if_shared(guest_at, bytes) is .Some(found) {
+                return .Some(found)
+            }
+            s.share(mut g, guest_at, bytes)?
+            .Some(s.memory.span(guest_at, bytes)?)
         }
         .Card { all } => .Some(all.part(offset, bytes)?)
     }
@@ -397,6 +447,13 @@ pub fn Space.find(
 
 /// How many bytes from an address on lie in one piece.
 pub fn Space.reach(s: Space, address: u64) -> u64 {
+    let rev = s.revision
+    for i in 0..8u64 {
+        let e = s.mru[i]
+        if e.revision == rev && address >= e.address && address < e.end {
+            return e.end - address
+        }
+    }
     let i = s.after(address)
     if i < s.mappings.len() && s.mappings[i].address <= address {
         return s.mappings[i].bytes - (address - s.mappings[i].address)

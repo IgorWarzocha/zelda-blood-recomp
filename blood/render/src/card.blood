@@ -36,6 +36,8 @@ struct Card {
     known: Map<u64, Known>
     /// Tables by address, for textures and for samplers.
     pools: Map<(u64, bool), u64>
+    /// Bumped whenever `pools` changes.
+    pools_revision: u64
     /// Goes up when a texture goes away, so that nobody keeps one.
     revision: u64
     verdicts: Verdicts
@@ -57,7 +59,7 @@ struct Tables {
 fn Card.new(move g: gpu.Gpu, move r: gpu.Recorder, move space: graphics.Space, move textures: graphics.Textures) -> Card {
     Card {
         gpu: g, recorder: r, space, textures, tables: graphics.Descriptors.new(), known: Map.new()
-        pools: Map.new(), revision: 1, verdicts: Verdicts.new(), written: [], bare: [], floating: Map.new()
+        pools: Map.new(), pools_revision: 1, revision: 1, verdicts: Verdicts.new(), written: [], bare: [], floating: Map.new()
     }
 }
 
@@ -202,6 +204,7 @@ fn Card.add_table(
     }
     let (place, _) = at[0]
     c.pools.insert((address, samplers), c.tables.open(mut c.gpu, place, slots, samplers)?)
+    c.pools_revision += 1
 }
 
 priv fn Card.table(c: Card, address: u64, samplers: bool) -> u64 fails { Fault } {

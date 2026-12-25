@@ -18,7 +18,7 @@ enum Patch {
 }
 
 /// What a launch tells its shaders about itself.
-@derive(Copy, Eq)
+@derive(Copy)
 struct Launch {
     /// First instance, nothing, mesh groups, then the first task group.
     words: [u32; 6]
@@ -26,6 +26,12 @@ struct Launch {
     patch: Patch
     /// The first stage to run.
     first: bool
+}
+
+priv fn Launch.same(a: Launch, b: Launch) -> bool {
+    a.first_group == b.first_group && a.patch == b.patch && a.first == b.first
+        && a.words[0] == b.words[0] && a.words[1] == b.words[1] && a.words[2] == b.words[2]
+        && a.words[3] == b.words[3] && a.words[4] == b.words[4] && a.words[5] == b.words[5]
 }
 
 /// Bytes to copy from a launch's arguments.
@@ -44,6 +50,7 @@ struct Shared {
 }
 
 priv const NO_BANK: shader_banks.ConstantBank = shader_banks.ConstantBank { address: 0, bytes: 0, flags: 0 }
+priv const NO_RANGE: shader_banks.Range = shader_banks.Range { address: 0, size: 0 }
 priv const TRUSTED: u32 = ampere_spirv.ACCESS_READ | ampere_spirv.CBUF_IMMUTABLE
 
 /// What one stage was last given.
@@ -59,7 +66,11 @@ struct Inputs {
     shared: Shared
     driver: Vec<u32>
     handles: Vec<u32>
+    /// Bytes of `handles` currently matching the stage's bindings.
+    handles_filled: u64
     banks: [shader_banks.ConstantBank; 18]
+    ubo_cache: [(shader_banks.Range, gpu.Span, u64); 16]
+    ssbo_cache: [(shader_banks.Range, gpu.Span, u64); 16]
     hints: (u64, u32)
     directory: (u64, u32)
     /// Handles the directory and the lists were made for.
@@ -73,6 +84,9 @@ struct Inputs {
     written: Vec<(u64, graphics.Parts)>
     /// The game's memory it may read.
     reads: Vec<(u64, u64)>
+    /// Reusable scratch for `Card.find_storage`.
+    ssbo_found: Vec<shader_banks.SsboHint>
+    ssbo_words: Vec<u32>
     /// Only for the launch being prepared.
     patches: Vec<Patching>
     /// The first table is one the card writes into.
@@ -82,6 +96,7 @@ struct Inputs {
 }
 
 fn Inputs.new() -> Inputs {
+    let empty_cache = (NO_RANGE, gpu.NOWHERE, 0u64)
     Inputs {
         shader: .None
         facts: 0
@@ -93,7 +108,10 @@ fn Inputs.new() -> Inputs {
         shared: Shared { tables: Tables { textures: .None, samplers: .None }, alpha_test: 0, alpha_reference: 0 }
         driver: Vec.filled(GRAPHICS_DRIVER_WORDS, 0u32)
         handles: Vec.filled(HANDLE_WORDS, 0u32)
+        handles_filled: 0
         banks: [NO_BANK; 18]
+        ubo_cache: [empty_cache; 16]
+        ssbo_cache: [empty_cache; 16]
         hints: (0, 0)
         directory: (0, 0)
         named: []
@@ -103,6 +121,8 @@ fn Inputs.new() -> Inputs {
         stored: []
         written: []
         reads: []
+        ssbo_found: Vec.with_capacity(16)
+        ssbo_words: Vec.filled(16 * shader_banks.MEMORY_SPAN_WORDS, 0u32)
         patches: []
         patched: false
         dirty: true
@@ -166,15 +186,35 @@ priv fn Inputs.fill_launch(mut n: Inputs, compute: bool, l: Launch) {
     n.driver[0x8f0 / 4] = l.words[5]
 }
 
-priv fn Inputs.fill_handles(mut n: Inputs, b: Bindings) {
-    for i in 0..32 {
-        put_address(mut n.handles, 8 + i * 2, b.textures[i])
+priv fn Inputs.ensure_handles(mut n: Inputs, b: Bindings, bytes: u64) {
+    let needed = std.num.min(bytes, HANDLE_WORDS * 4)
+    if needed <= n.handles_filled {
+        return
     }
-    for i in 0..9 {
-        put_address(mut n.handles, 72 + i * 2, b.images[i])
+    if n.handles_filled < 288 && needed > 32 {
+        for i in 0..32 {
+            put_address(mut n.handles, 8 + i * 2, b.textures[i])
+        }
+        n.handles_filled = 288
+    } else if n.handles_filled < 32 {
+        n.handles_filled = 32
     }
-    for i in 0..128 {
-        put_address(mut n.handles, 90 + i * 2, b.samplers[i])
+    if needed <= n.handles_filled {
+        return
+    }
+    if n.handles_filled < 360 && needed > 288 {
+        for i in 0..9 {
+            put_address(mut n.handles, 72 + i * 2, b.images[i])
+        }
+        n.handles_filled = 360
+    }
+    if needed > 360 {
+        let first = (n.handles_filled - 360) / 8
+        let last = std.num.min((needed - 360 + 7) / 8, 128)
+        for i in first..last {
+            put_address(mut n.handles, 90 + i * 2, b.samplers[i])
+        }
+        n.handles_filled = 360 + last * 8
     }
 }
 
@@ -220,23 +260,38 @@ priv fn Inputs.gather(
     if stale & DRIVER_STALE != 0 || (compute && stale != 0) {
         n.fill_driver(b, p.analysis.program.driver)
     }
-    if stale & HANDLES_STALE != 0 && (p.banks >> 2) & 1 != 0 {
-        n.fill_handles(b)
+    if stale & HANDLES_STALE != 0 {
+        n.handles_filled = 0
     }
     if stale & DRIVER_STALE != 0 {
+        let rev = c.space.revision
         n.reads.clear()
         for bank in FIRST_BUFFER..ROOTS {
             n.banks[bank] = NO_BANK
             if (p.buffers >> bank.to_u32()) & 1 == 0 {
                 continue
             }
-            let r = b.uniforms[bank - FIRST_BUFFER]
-            if c.buffer(r)? is .Some(found) {
-                n.banks[bank] = shader_banks.ConstantBank { address: found.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
-                n.reads.push((found.place, found.bytes))
+            let slot = bank - FIRST_BUFFER
+            let r = b.uniforms[slot]
+            if r.address == 0 || r.size == 0 {
+                continue
+            }
+            let (cr, cs, crev) = n.ubo_cache[slot]
+            let found: Option<gpu.Span> = if crev == rev && cr == r {
+                .Some(cs)
+            } else {
+                let resolved = c.buffer(r)?
+                if resolved is .Some(sp) {
+                    n.ubo_cache[slot] = (r, sp, rev)
+                }
+                resolved
+            }
+            if found is .Some(sp) {
+                n.banks[bank] = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                n.reads.push((sp.place, sp.bytes))
             }
         }
-        n.hints = c.find_storage(p.analysis, b, mut n.reads)?
+        n.hints = c.find_storage(p.analysis, b, mut n.reads, mut n.ssbo_cache, mut n.ssbo_found, mut n.ssbo_words)?
     }
     let trusted: u32 = 0
     for bank in 0..18u64 {
@@ -270,7 +325,7 @@ fn Inputs.prepare(
     let fresh = n.shader != .Some(at) || n.submission != c.gpu.upcoming() || n.revision != c.space.revision
     let stale = if fresh { std.u32.MAX } else { b.stale }
     // Each indirect launch has the card write into tables of its own.
-    let relaunched = fresh || n.launch != launch || launch.patch != .Nothing
+    let relaunched = fresh || !n.launch.same(launch) || launch.patch != .Nothing
     let compute = s.all[at].stage == .Compute
     if stale != 0 || relaunched || n.outputs != outputs {
         let choice = n.gather(mut c, s.facts[facts], b, stale, launch, outputs)?
@@ -284,7 +339,7 @@ fn Inputs.prepare(
         n.upload(mut c, s.facts[facts], s.own_constants(facts), b, stale, launch, relaunched, fresh, !same)?
         n.dirty = true
     }
-    n.find_images(mut c, s.facts[facts].variants[n.variant], shared.tables)?
+    n.find_images(mut c, s.facts[facts].variants[n.variant], b, shared.tables)?
     n.facts = facts
     n.shader = .Some(at)
     n.submission = c.gpu.upcoming()
@@ -324,6 +379,9 @@ priv fn Inputs.upload(
     }
     n.patched = patch != 0
     if changed || stale & HANDLES_STALE != 0 {
+        if reads[HANDLES] > 0 {
+            n.ensure_handles(b, reads[HANDLES])
+        }
         n.banks[HANDLES] = send(mut c.gpu, n.handles, reads[HANDLES], HANDLE_WORDS)?
     }
     if changed || stale & CONSTANTS_STALE != 0 {
@@ -414,21 +472,32 @@ priv fn Card.find_storage(
     mut c: Card,
     a: ampere_spirv.Analysis,
     b: Bindings,
-    mut reads: Vec<(u64, u64)>
+    mut reads: Vec<(u64, u64)>,
+    mut cache: [(shader_banks.Range, gpu.Span, u64); 16],
+    mut found: Vec<shader_banks.SsboHint>,
+    mut words: Vec<u32>
 ) -> (u64, u32) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
     let access = a.global_access & (ampere_spirv.ACCESS_READ | ampere_spirv.ACCESS_WRITE)
     if access == 0 {
         return (0, 0)
     }
-    let found: Vec<shader_banks.SsboHint> = []
+    let rev = c.space.revision
+    found.clear()
     for i in 0..std.num.min(a.program.driver.storage_buffers.to_u64(), 16) {
         let r = b.storage[i]
         if r.address == 0 || r.size == 0 {
             continue
         }
-        // Shaders find buffers in several pieces a page at a time.
-        let .Some(s) = c.space.find(mut c.gpu, r.address, r.size)? else {
-            continue
+        let (cr, cs, crev) = cache[i]
+        let s: gpu.Span = if crev == rev && cr == r {
+            cs
+        } else {
+            // Shaders find buffers in several pieces a page at a time.
+            let .Some(resolved) = c.space.find(mut c.gpu, r.address, r.size)? else {
+                continue
+            }
+            cache[i] = (r, resolved, rev)
+            resolved
         }
         reads.push((s.place, s.bytes))
         if r.address % gpu.GUEST_PAGE == s.address % gpu.GUEST_PAGE && r.size <= std.u32.MAX.to_u64()
@@ -436,7 +505,9 @@ priv fn Card.find_storage(
             found.push(shader_banks.SsboHint { guest: r.address, phys: s.address, bytes: r.size.to_u32(), access: access.to_u16(), slot: i.to_u8(), _pad: 0 })
         }
     }
-    let words: Vec<u32> = Vec.filled(16 * shader_banks.MEMORY_SPAN_WORDS, 0u32)
+    if found.is_empty() {
+        return (0, 0)
+    }
     let count = shader_banks.pack_ssbo_hints(a.ssbo_hint_slots, found, mut words)
     if count == 0 {
         return (0, 0)
@@ -449,6 +520,7 @@ priv fn Inputs.find_images(
     mut n: Inputs,
     mut c: Card,
     v: Variant,
+    b: Bindings,
     t: Tables
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
     n.stored.clear()
@@ -462,7 +534,12 @@ priv fn Inputs.find_images(
     let names: Vec<u32> = Vec.with_capacity(v.images.len())
     for i in v.images {
         let word = (i.byte / 4).to_u64()
-        let handle = if i.bank == 0 { n.driver[word] } else if i.bank == 2 { n.handles[word] } else {
+        let handle = if i.bank == 0 {
+            n.driver[word]
+        } else if i.bank == 2 {
+            n.ensure_handles(b, (word + 1) * 4)
+            n.handles[word]
+        } else {
             fail Fault { why: "storage image handle outside the tables", value: i.bank.to_u64() }
         }
         let slot = handle & 0xfffff

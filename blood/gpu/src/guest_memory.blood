@@ -237,16 +237,47 @@ pub fn GuestMemory.share(
 }
 
 /// Whether the card can already use all of a range.
+@inline
 pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
     if bytes == 0 || at >= m.bytes || bytes > m.bytes - at {
         return false
     }
-    for index in at / SHARED_BYTES..(at + bytes - 1) / SHARED_BYTES + 1 {
+    let first = at / SHARED_BYTES
+    let last = (at + bytes - 1) / SHARED_BYTES
+    if first == last {
+        return m.chunks[first] != 0
+    }
+    for index in first..last + 1 {
         if m.chunks[index] == 0 {
             return false
         }
     }
     true
+}
+
+/// Where a shared range is for the card, without re-checking after sharing.
+@inline
+pub fn GuestMemory.span_if_shared(m: GuestMemory, at: u64, bytes: u64) -> Option<Span> {
+    if bytes == 0 || bytes > REACH || at >= m.bytes || bytes > m.bytes - at {
+        return .None
+    }
+    let first = at / SHARED_BYTES
+    let last = (at + bytes - 1) / SHARED_BYTES
+    if first == last {
+        if m.chunks[first] == 0 {
+            return .None
+        }
+    } else {
+        for index in first..last + 1 {
+            if m.chunks[index] == 0 {
+                return .None
+            }
+        }
+    }
+    let wi = std.num.min(at / STRIDE, m.windows.len() - 1)
+    let window = m.windows[wi]
+    let offset = at - wi * STRIDE
+    .Some(Span { place: GUEST_PLACE | at, bytes, buffer: window.raw, offset, address: window.address + offset })
 }
 
 /// The next offset at which the game has touched its memory, if any.
@@ -257,14 +288,7 @@ pub fn GuestMemory.next_touched(m: GuestMemory, at: u64) -> Option<u64> needs { 
 
 /// Where a shared range is for the card.
 pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> Span fails { Error } {
-    if bytes > REACH || !m.shared(at, bytes) {
-        fail .Memory
-    }
-    let last = m.windows.len() - 1
-    let index = std.num.min(at / STRIDE, last)
-    let window = m.windows[index]
-    let offset = at - index * STRIDE
-    Span { place: GUEST_PLACE | at, bytes, buffer: window.raw, offset, address: window.address + offset }
+    m.span_if_shared(at, bytes) ?? fail .Memory
 }
 
 /// The card must be finished with all of it.

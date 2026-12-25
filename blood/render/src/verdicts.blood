@@ -31,22 +31,59 @@ struct Verdicts {
     priv last: u64
     /// The submission they belong to.
     priv within: u64
+    /// Byte envelope covering all valid entries in `made`.
+    priv lo: u64
+    priv hi: u64
+    /// 64-bit bloom over `(word_addr >> 4) & 63` for fast small-write rejection.
+    priv bloom: u64
+    /// Reusable scratch for `judge` and `foresee`.
+    priv pairs: Vec<gpu.Pair>
+    priv wanted: Vec<Condition>
+    priv known: Set<(u64, bool)>
+    priv reported: Set<u64>
 }
 
 fn Verdicts.new() -> Verdicts {
-    Verdicts { made: [], last: 0, within: 0 }
+    Verdicts {
+        made: [], last: 0, within: 0, lo: std.u64.MAX, hi: 0, bloom: 0
+        pairs: Vec.with_capacity(TOGETHER), wanted: Vec.with_capacity(TOGETHER)
+        known: Set.new(), reported: Set.new()
+    }
 }
 
 /// Any memory may have changed.
 fn Verdicts.clear(mut v: Verdicts) {
     v.made.clear()
     v.last = 0
+    v.lo = std.u64.MAX
+    v.hi = 0
+    v.bloom = 0
 }
 
 /// This memory has changed.
 fn Verdicts.wrote(mut v: Verdicts, place: u64, bytes: u64) {
+    if v.made.is_empty() || bytes == 0 || place >= v.hi {
+        return
+    }
+    if place < v.lo && bytes <= v.lo - place {
+        return
+    }
+    if bytes <= 64 && place <= std.u64.MAX - bytes {
+        let b0 = place >> 4
+        let b1 = (place + bytes - 1) >> 4
+        let hit: u64 = 0
+        for b in b0..b1 + 1 {
+            hit |= 1u64 << (b & 63)
+        }
+        if v.bloom & hit == 0 {
+            return
+        }
+    }
     for i in 0..v.made.len() {
         let m = v.made[i]
+        if !m.valid {
+            continue
+        }
         if (m.first < place + bytes && place < m.first + 8) || (m.second < place + bytes && place < m.second + 8) {
             v.made[i].valid = false
         }
@@ -74,24 +111,46 @@ priv fn Card.judge(
     mut c: Card,
     wanted: [Condition]
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
-    let pairs: Vec<gpu.Pair> = Vec.with_capacity(wanted.len())
+    let pairs = std.mem.replace(mut c.verdicts.pairs, [])
+    pairs.clear()
     for w in wanted {
-        let first = c.space.span(mut c.gpu, w.address, 8)?
-        let second = c.space.span(mut c.gpu, w.address + SECOND, 8)?
+        let both = c.space.span(mut c.gpu, w.address, PAIR_BYTES)?
+        let first = both.part(0, 8)?
+        let second = both.part(SECOND, 8)?
         c.textures.save(mut c.gpu, mut c.recorder, first.place, PAIR_BYTES)?
         pairs.push(gpu.Pair { first, second, not_equal: w.not_equal })
     }
-    let made = c.recorder.compare(mut c.gpu, pairs)?
-    let within = c.gpu.upcoming()
-    if c.verdicts.within != within {
-        c.verdicts.clear()
-        c.verdicts.within = within
-    }
-    c.verdicts.last = c.verdicts.made.len()
-    for i in 0..wanted.len() {
-        c.verdicts.made.push(Verdict {
-            of: wanted[i], first: pairs[i].first.place, second: pairs[i].second.place, holds: made[i], valid: true
-        })
+    let made = try c.recorder.compare(mut c.gpu, pairs)
+    let kept_pairs = pairs
+    match made {
+        .Ok(holds) => {
+            c.verdicts.pairs = kept_pairs
+            let within = c.gpu.upcoming()
+            if c.verdicts.within != within {
+                c.verdicts.clear()
+                c.verdicts.within = within
+            }
+            c.verdicts.last = c.verdicts.made.len()
+            for i in 0..wanted.len() {
+                let first = c.verdicts.pairs[i].first.place
+                let second = c.verdicts.pairs[i].second.place
+                if first < c.verdicts.lo { c.verdicts.lo = first }
+                if second < c.verdicts.lo { c.verdicts.lo = second }
+                let first_end = first + 8
+                let second_end = second + 8
+                if first_end > c.verdicts.hi { c.verdicts.hi = first_end }
+                if second_end > c.verdicts.hi { c.verdicts.hi = second_end }
+                c.verdicts.bloom |= (1u64 << ((first >> 4) & 63)) | (1u64 << (((first + 7) >> 4) & 63))
+                    | (1u64 << ((second >> 4) & 63)) | (1u64 << (((second + 7) >> 4) & 63))
+                c.verdicts.made.push(Verdict {
+                    of: wanted[i], first, second, holds: holds[i], valid: true
+                })
+            }
+        }
+        .Err(e) => {
+            c.verdicts.pairs = kept_pairs
+            fail e
+        }
     }
 }
 
@@ -142,10 +201,12 @@ fn Lane.foresee(
     mut w: World,
     move calls: Vec<nvn_api.Reader>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
-    let wanted: Vec<Condition> = []
-    let known: Set<(u64, bool)> = Set.new()
-    // What reports on the way write, which must come first.
-    let reported: Set<u64> = Set.new()
+    let wanted = std.mem.replace(mut w.card.verdicts.wanted, [])
+    let known = std.mem.replace(mut w.card.verdicts.known, Set.new())
+    let reported = std.mem.replace(mut w.card.verdicts.reported, Set.new())
+    wanted.clear()
+    known.clear()
+    reported.clear()
     if q.registers.condition is .Some(c) {
         w.card.want(c, mut wanted, mut known)
     }
@@ -183,9 +244,14 @@ fn Lane.foresee(
             _ => {}
         }
     }
+    let res: Result<(), gpu.Error> = .Ok(())
     if !wanted.is_empty() {
-        w.card.judge(wanted)?
+        res = try w.card.judge(wanted)
     }
+    w.card.verdicts.wanted = wanted
+    w.card.verdicts.known = known
+    w.card.verdicts.reported = reported
+    res?
 }
 
 /// Add a condition, unless it is there already or cannot be compared.

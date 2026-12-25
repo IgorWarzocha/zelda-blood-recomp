@@ -64,6 +64,33 @@ priv fn Bindings.set_storage(mut b: Bindings, slot: u64, to: shader_banks.Range)
     }
 }
 
+priv fn Bindings.set_handle(mut b: Bindings, kind: u16, slot: u64, handle: u64) {
+    let changed = if kind == 0 {
+        std.mem.replace(mut b.textures[slot], handle) != handle
+    } else if kind == 1 {
+        std.mem.replace(mut b.samplers[slot], handle) != handle
+    } else {
+        std.mem.replace(mut b.images[slot], handle) != handle
+    }
+    if changed {
+        b.stale |= HANDLES_STALE
+    }
+}
+
+priv fn Bindings.set_constants(mut b: Bindings, from: u64, first: u64, count: u64) needs { std.Unsafe } {
+    let changed = false
+    for i in 0..count {
+        let word = guest.load<u32>(from + i * 4)
+        if b.constants[first + i] != word {
+            b.constants[first + i] = word
+            changed = true
+        }
+    }
+    if changed {
+        b.stale |= CONSTANTS_STALE
+    }
+}
+
 @derive(Copy, Eq)
 struct Condition {
     address: u64
@@ -289,33 +316,21 @@ priv fn Registers.set_handle(mut q: Registers, a: u16, at: u64, handle: u64) {
     let stage = (a & 7).to_u64()
     let slot = (a >> 8).to_u64() + at
     let kind = (a >> 3) & 3
-    let changed = if kind == 0 {
-        std.mem.replace(mut q.bindings[stage].textures[slot], handle) != handle
-    } else if kind == 1 {
-        std.mem.replace(mut q.bindings[stage].samplers[slot], handle) != handle
-    } else {
-        std.mem.replace(mut q.bindings[stage].images[slot], handle) != handle
-    }
-    if changed {
-        q.bindings[stage].stale |= HANDLES_STALE
-    }
+    q.bindings[stage].set_handle(kind, slot, handle)
 }
 
 priv fn Registers.set_constants(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) needs { std.Unsafe } {
     let bank = (head.a & 7).to_u64()
     let first = bank * 64 + (head.b & 0xffff).to_u64()
     let count = (head.b >> 16).to_u64()
-    let compute = head.a & 8 != 0
+    let from = c.at + 8
+    if head.a & 8 != 0 {
+        q.bindings[COMPUTE].set_constants(from, first, count)
+        return
+    }
     for stage in 0..8 {
-        if (stage == COMPUTE) != compute {
-            continue
-        }
-        for i in 0..count {
-            let word = guest.load<u32>(c.at + 8 + i * 4)
-            if q.bindings[stage].constants[first + i] != word {
-                q.bindings[stage].constants[first + i] = word
-                q.bindings[stage].stale |= CONSTANTS_STALE
-            }
+        if stage != COMPUTE {
+            q.bindings[stage].set_constants(from, first, count)
         }
     }
 }

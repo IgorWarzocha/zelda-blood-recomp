@@ -27,6 +27,16 @@ struct Lane {
     state: gpu.RasterState
     /// Somebody will ask how many samples pass.
     counting: bool
+    /// Reusable per-draw / per-dispatch scratch buffers.
+    push: Vec<u64>
+    stored: Vec<gpu.Stored>
+    reads: Vec<(u64, u64)>
+    streams: Vec<gpu.Stream>
+    /// Cached `Card.bound_tables` result keyed by `(textures, samplers, pools_revision)`.
+    tables_tex: u64
+    tables_sam: u64
+    tables_rev: u64
+    tables_val: Tables
 }
 
 fn Lane.new() -> Lane {
@@ -44,7 +54,30 @@ fn Lane.new() -> Lane {
         output: .None
         state: gpu.RasterState {}
         counting: false
+        push: Vec.with_capacity(16)
+        stored: []
+        reads: []
+        streams: Vec.with_capacity(16)
+        tables_tex: 0
+        tables_sam: 0
+        tables_rev: 0
+        tables_val: Tables { textures: .None, samplers: .None }
     }
+}
+
+priv fn Lane.bound_tables(mut q: Lane, c: Card) -> Tables {
+    let tex = q.registers.textures
+    let sam = q.registers.samplers
+    let rev = c.pools_revision
+    if q.tables_rev == rev && q.tables_tex == tex && q.tables_sam == sam {
+        return q.tables_val
+    }
+    let val = c.bound_tables(q.registers)
+    q.tables_tex = tex
+    q.tables_sam = sam
+    q.tables_rev = rev
+    q.tables_val = val
+    val
 }
 
 fn Launching.is_empty(l: Launching) -> bool {
@@ -196,7 +229,7 @@ fn Lane.draw(
     let lent: Option<[u64; 2]> = if part == .Some(.Composite) { q.lend_world(mut w)? } else { .None }
 
     // What every shader reads.
-    let tables = w.card.bound_tables(q.registers)
+    let tables = q.bound_tables(w.card)
     let alpha = (q.registers.raster.color >> 12) & 15
     let shared = Shared { tables, alpha_test: alpha, alpha_reference: q.registers.alpha_reference }
     let outputs = Choice { readonly: 0, qualified: 0, outputs: q.attached.outputs, colors: q.attached.formats.count, alpha_test: alpha != 0 && alpha != 8 }
@@ -210,8 +243,16 @@ fn Lane.draw(
     if lent is .Some(old) {
         q.registers.take_back(old)
     }
-    let push: Vec<u64> = Vec.filled(8, 0u64)
-    let reach = gpu.Reach { sampled: 0, stored: [], reads: [], writes: false }
+    let push = std.mem.replace(mut q.push, [])
+    push.clear()
+    for _ in 0..8 {
+        push.push(0u64)
+    }
+    let stored = std.mem.replace(mut q.stored, [])
+    stored.clear()
+    let reads = std.mem.replace(mut q.reads, [])
+    reads.clear()
+    let reach = gpu.Reach { sampled: 0, stored, reads, writes: false }
     w.take(q.inputs[front], if meshes { .Mesh } else { .Vertex }, mut push, mut reach)
     if before.is_some() {
         w.take(q.inputs[TASK], .Task, mut push, mut reach)
@@ -264,7 +305,8 @@ fn Lane.draw(
     let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, split.is_some(), topology)?
 
     // Vertices.
-    let streams: Vec<gpu.Stream> = []
+    let streams = std.mem.replace(mut q.streams, [])
+    streams.clear()
     if !meshes {
         if q.registers.layout_stale {
             q.layout = w.layouts.find(mut w.card.recorder, q.registers)?
@@ -276,6 +318,10 @@ fn Lane.draw(
             }
             let from = q.registers.vertices[slot]
             if from.address == 0 || from.size == 0 {
+                q.push = push
+                q.stored = reach.stored
+                q.reads = reach.reads
+                q.streams = streams
                 fail Fault { why: "draw without a vertex buffer it reads", value: slot }
             }
             streams.push(gpu.Stream {
@@ -319,7 +365,7 @@ fn Lane.draw(
 
     let writes = state.writes(q.attached.formats.count)
     let changes_memory = reach.writes
-    w.card.recorder.draw(mut w.card.gpu, targets, gpu.Draw {
+    let draw = gpu.Draw {
         pipeline
         rated: w.card.gpu.device.caps.shading_rate.is_some()
         layout: if meshes { 0 } else { q.layout.id }
@@ -332,7 +378,13 @@ fn Lane.draw(
         call
         count: if q.counting { .Every } else { .No }
         reach
-    })?
+    }
+    let drawn = try w.card.recorder.draw(mut w.card.gpu, targets, draw)
+    q.push = draw.push
+    q.stored = draw.reach.stored
+    q.reads = draw.reach.reads
+    q.streams = draw.streams
+    drawn?
     for d in q.attached.drawn {
         let changed = if d.slot == DEPTH_SLOT { writes.depth || writes.stencil } else { (writes.colors >> d.slot.to_u32()) & 1 != 0 }
         if changed {
@@ -449,11 +501,19 @@ fn Lane.dispatch(
         patch: if groups.is_some() { .Nothing } else { .Dispatch }
         first: true
     }
-    let shared = Shared { tables: w.card.bound_tables(q.registers), alpha_test: 0, alpha_reference: 0 }
+    let shared = Shared { tables: q.bound_tables(w.card), alpha_test: 0, alpha_reference: 0 }
     let outputs = Choice { readonly: 0, qualified: 0, outputs: 0, colors: 0, alpha_test: false }
     q.inputs[COMPUTE].prepare(mut w.card, mut w.shaders, main, mut q.registers.bindings[COMPUTE], shared, outputs, launch)?
-    let push: Vec<u64> = Vec.filled(8, 0u64)
-    let reach = gpu.Reach { sampled: 0, stored: [], reads: [], writes: false }
+    let push = std.mem.replace(mut q.push, [])
+    push.clear()
+    for _ in 0..8 {
+        push.push(0u64)
+    }
+    let stored = std.mem.replace(mut q.stored, [])
+    stored.clear()
+    let reads = std.mem.replace(mut q.reads, [])
+    reads.clear()
+    let reach = gpu.Reach { sampled: 0, stored, reads, writes: false }
     w.take(q.inputs[COMPUTE], .Compute, mut push, mut reach)
     let pipeline = w.pipelines.compute(w.shaders.used(q.inputs[COMPUTE]))?
     w.card.textures.settle(mut w.card.gpu, mut w.card.recorder, [])?
@@ -463,7 +523,12 @@ fn Lane.dispatch(
         w.patch(q.inputs[COMPUTE], from, 0)?
         run = .Indirect { from }
     }
-    w.card.recorder.dispatch(mut w.card.gpu, gpu.Dispatch { pipeline, push, groups: run, reach })?
+    let disp = gpu.Dispatch { pipeline, push, groups: run, reach }
+    let dispatched = try w.card.recorder.dispatch(mut w.card.gpu, disp)
+    q.push = disp.push
+    q.stored = disp.reach.stored
+    q.reads = disp.reach.reads
+    dispatched?
     w.stored(q.inputs[COMPUTE])
     w.card.verdicts.clear()
     w.dispatches += 1
