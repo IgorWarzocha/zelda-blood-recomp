@@ -194,13 +194,17 @@ fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
     lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     while true {
-        match try nvn_api.call(h.front, call, mut t.lane.state.cpu) {
-            .Ok(.Return) => return
-            .Ok(.Clock) => {
+        let status = nvn_api.call_fast(h.front, call, mut t.lane.state.cpu, mut t.nvn_pending)
+        match status {
+            .Return => return
+            .Clock => {
                 t.lane.state.cpu.x[0] = lifted.ticks() * TICK_NS
                 return
             }
-            .Ok(.Callback { address, args, retry }) => {
+            .Callback => {
+                let address = t.nvn_pending.callback_address
+                let args = t.nvn_pending.callback_args
+                let retry = t.nvn_pending.callback_retry
                 let x = t.lane.state.cpu.x
                 let v = t.lane.state.cpu.v
                 let _ = h.call(mut t, address, args)?
@@ -208,7 +212,10 @@ fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
                 t.lane.state.cpu.v = v
                 if !retry { return }
             }
-            .Ok(.Wait { until, limit, next }) => {
+            .Wait => {
+                let until = t.nvn_pending.wait_until
+                let limit = t.nvn_pending.wait_limit
+                let next = t.nvn_pending.wait_next
                 let came = h.wait_card(mut t, until, limit)?
                 match next {
                     .Carry => return
@@ -219,11 +226,11 @@ fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
                     .Again => ()
                 }
             }
-            .Err(.Fault { why, value }) => {
+            .Fault => {
                 h.check_stop()?
-                fail .Fault { detail: "$why: ${hex(value)}" }
+                fail .Fault { detail: "${t.nvn_pending.fault_why}: ${hex(t.nvn_pending.fault_value)}" }
             }
-            .Err(.Refill { bytes }) => fail .Fault { detail: "a command buffer is $bytes bytes short and has nobody to ask" }
+            .Refill => fail .Fault { detail: "a command buffer is ${t.nvn_pending.refill_bytes} bytes short and has nobody to ask" }
         }
     }
 }

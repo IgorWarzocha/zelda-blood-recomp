@@ -53,44 +53,72 @@ fn buffer(address: u64) -> Buffer needs { std.Unsafe } fails { Stop } {
 }
 
 /// Makes sure the buffer at `address` is recording.
-@inline
+@inline(always)
 fn recording(address: u64) needs { std.Unsafe } fails { Stop } {
     if guest.load<u64>(address) != OPEN {
         fail .Fault { why: "command buffer is not recording", value: address }
     }
 }
 
-/// Takes `bytes` of command memory and returns where they start. Nothing may
-/// fail between this and writing the commands.
-@inline
-fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
-    recording(address)?
+/// Reserves `bytes` of command memory and returns its address, or 0 if not
+/// recording or out of space. Avoids constructing `Result<u64, Stop>` on hot paths.
+@inline(always)
+fn try_room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
+    if guest.load<u64>(address) != OPEN {
+        return 0
+    }
     let next = guest.load<u64>(address + NEXT)
     let end = guest.load<u64>(address + NEXT + 8)
     if next + bytes + JUMP_BYTES > end {
-        fail .Refill { bytes: bytes + JUMP_BYTES }
+        return 0
     }
     guest.store<u64>(address + NEXT, next + bytes)
     next
 }
 
+/// Builds the exact `Stop` after `try_room` returned 0.
+fn room_stop(address: u64, bytes: u64) -> Stop needs { std.Unsafe } {
+    if guest.load<u64>(address) != OPEN {
+        .Fault { why: "command buffer is not recording", value: address }
+    } else {
+        .Refill { bytes: bytes + JUMP_BYTES }
+    }
+}
+
+/// Takes `bytes` of command memory and returns where they start. Nothing may
+/// fail between this and writing the commands.
+@inline(always)
+fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    let at = try_room(address, bytes)
+    if at == 0 {
+        fail room_stop(address, bytes)
+    }
+    at
+}
+
 /// Records a command that is only its head.
-@inline
+@inline(always)
 fn put(address: u64, op: Op, a: u64, b: u32) needs { std.Unsafe } fails { Stop } {
-    let at = room(address, 8)?
+    let at = try_room(address, 8)
+    if at == 0 {
+        fail room_stop(address, 8)
+    }
     guest.store<Head>(at, Head { op, words: 1, a: a.to_u16(), b })
 }
 
 /// Records a command with one word after its head.
-@inline
+@inline(always)
 fn put_word(address: u64, op: Op, a: u64, b: u32, value: u64) needs { std.Unsafe } fails { Stop } {
-    let at = room(address, 16)?
+    let at = try_room(address, 16)
+    if at == 0 {
+        fail room_stop(address, 16)
+    }
     guest.store<Head>(at, Head { op, words: 2, a: a.to_u16(), b })
     guest.store<u64>(at + 8, value)
 }
 
 /// Records a command with `T`, whole words long, after its head.
-@inline
+@inline(always)
 fn put_value<T: std.Copy>(
     address: u64,
     op: Op,
@@ -99,7 +127,10 @@ fn put_value<T: std.Copy>(
     move value: T
 ) needs { std.Unsafe } fails { Stop } {
     let bytes = 8 + std.mem.size_of<T>()
-    let at = room(address, bytes)?
+    let at = try_room(address, bytes)
+    if at == 0 {
+        fail room_stop(address, bytes)
+    }
     guest.store<Head>(at, Head { op, words: (bytes / 8).to_u8(), a: a.to_u16(), b })
     guest.store<T>(at + 8, move value)
 }

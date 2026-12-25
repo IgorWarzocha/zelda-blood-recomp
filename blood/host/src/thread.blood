@@ -9,6 +9,8 @@ pub linear struct Thread {
     pub id: kernel.ThreadId
     /// Says without a lock whether this thread still has its core.
     lease: Option<kernel.DispatchLease>
+    /// Slow-path payload buffer for `nvn_api.call_fast`.
+    nvn_pending: nvn_api.Pending
 }
 
 fn Host.open_thread(h: Host, id: kernel.ThreadId) -> Thread needs { lifted.LiftedRaw } fails { Halt } {
@@ -16,7 +18,7 @@ fn Host.open_thread(h: Host, id: kernel.ThreadId) -> Thread needs { lifted.Lifte
         lifted.Error { detail } => fail Halt.Fault { detail }
     }
     let lease = h.kernel.with { mut k => k.dispatch_lease(id) }
-    Thread { lane, id, lease }
+    Thread { lane, id, lease, nvn_pending: nvn_api.Pending.new() }
 }
 
 fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
@@ -205,9 +207,13 @@ fn Host.grant(h: Host, mut t: Thread) -> u64 needs {
 } fails { Halt } {
     h.check_stop()?
     if t.lease is .Some(lease) {
-        let left = lease.remaining(h.now())
-        if left != 0 {
-            return std.num.min(left, lifted.GRANT_NS)
+        if lease.horizon_if_owned() is .Some(end) {
+            let now = h.now()
+            if end > now {
+                return std.num.min(end - now, lifted.GRANT_NS)
+            }
+            h.checkpoint_at(mut t, now)?
+            return lifted.GRANT_NS
         }
     }
     h.checkpoint(mut t)?
@@ -218,17 +224,27 @@ fn Host.grant(h: Host, mut t: Thread) -> u64 needs {
 pub fn Host.checkpoint(h: Host, mut t: Thread) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
+    h.check_stop()?
+    h.checkpoint_at(mut t, h.now())?
+}
+
+priv fn Host.checkpoint_at(h: Host, mut t: Thread, first_now: u64) needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
     let id = t.id
+    let now = first_now
     while true {
-        h.check_stop()?
-        let now = h.now()
         let now_is = h.after(h.kernel.with { mut k =>
             let done = try { k.advance_to(now)?; standing(mut k, id)? }
             leave(mut k, move done)
         })?
         match now_is {
             .Running => return
-            .Waiting { until } => h.sleep(id, until)
+            .Waiting { until } => {
+                h.sleep(id, until)
+                h.check_stop()?
+                now = h.now()
+            }
             .Ended { halt } => fail halt
         }
     }

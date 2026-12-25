@@ -26,6 +26,78 @@ pub enum After {
     Clock
 }
 
+/// Compact 1-byte outcome returned by `call_fast` so the hot `.Return` path
+/// avoids copying `After`/`Stop` or running drop glue on every NVN call.
+@repr(u8) @derive(Copy, Eq)
+pub enum Status {
+    Return
+    Clock
+    Callback
+    Wait
+    Refill
+    Fault
+}
+
+/// Slow-path payload populated by `call_fast` only when returning non-`Return`.
+pub struct Pending {
+    pub callback_address: u64
+    pub callback_args: [u64; 4]
+    pub callback_retry: bool
+    pub wait_until: Moment
+    pub wait_limit: u64
+    pub wait_next: Next
+    pub refill_bytes: u64
+    pub fault_why: str
+    pub fault_value: u64
+}
+
+pub fn Pending.new() -> Pending {
+    Pending {
+        callback_address: 0
+        callback_args: [0; 4]
+        callback_retry: false
+        wait_until: Moment.never()
+        wait_limit: 0
+        wait_next: .Carry
+        refill_bytes: 0
+        fault_why: ""
+        fault_value: 0
+    }
+}
+
+fn Pending.set_after(mut p: Pending, a: After) -> Status {
+    match a {
+        .Return => .Return
+        .Clock => .Clock
+        .Callback { address, args, retry } => {
+            p.callback_address = address
+            p.callback_args = args
+            p.callback_retry = retry
+            .Callback
+        }
+        .Wait { until, limit, next } => {
+            p.wait_until = until
+            p.wait_limit = limit
+            p.wait_next = next
+            .Wait
+        }
+    }
+}
+
+fn Pending.set_stop(mut p: Pending, move s: Stop) -> Status {
+    match move s {
+        .Refill { bytes } => {
+            p.refill_bytes = bytes
+            .Refill
+        }
+        .Fault { why, value } => {
+            p.fault_why = why
+            p.fault_value = value
+            .Fault
+        }
+    }
+}
+
 /// What comes after a wait.
 @derive(Copy, Eq)
 pub enum Next {

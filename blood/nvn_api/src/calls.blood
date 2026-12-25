@@ -38,6 +38,56 @@ pub fn calls() -> Vec<(str, Call)> {
     out
 }
 
+/// Makes a call for the game thread whose registers are `c`, returning a 1-byte
+/// `Status` and writing `out` only on slow paths.
+pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
+    match op {
+        .Command { op: which } => {
+            let res = try command(which, mut c)
+            match move res {
+                .Ok(after) => out.set_after(after)
+                .Err(stop) => out.set_stop(move stop)
+            }
+        }
+        .State { op: which } => {
+            let res = try state(which, mut c)
+            match move res {
+                .Ok(_) => .Return
+                .Err(stop) => out.set_stop(move stop)
+            }
+        }
+        .Field { op: which } => {
+            field(which, mut c)
+            .Return
+        }
+        .SetView { part } => {
+            let res = try set_view(part, [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]])
+            match move res {
+                .Ok(_) => .Return
+                .Err(stop) => out.set_stop(move stop)
+            }
+        }
+        .GetView { part } => {
+            c.x[0] = get_view(part, [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]])
+            .Return
+        }
+        .Object { op: which } => {
+            let res = try object(f, which, mut c)
+            match move res {
+                .Ok(after) => {
+                    if after is .Wait { .. } {
+                        if f.board.is_stopped() {
+                            return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+                        }
+                    }
+                    out.set_after(after)
+                }
+                .Err(stop) => out.set_stop(move stop)
+            }
+        }
+    }
+}
+
 /// Makes a call for the game thread whose registers are `c`.
 pub fn call(f: Front, op: Call, mut c: cpu.Cpu) -> After needs { std.Unsafe, os_asm.OsAsmRaw } fails { Stop } {
     match op {

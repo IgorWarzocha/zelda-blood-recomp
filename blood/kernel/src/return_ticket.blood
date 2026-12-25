@@ -241,6 +241,25 @@ pub fn DispatchLease.release(move lease: DispatchLease) {
     std.sync.Shared.release_atomic(move waiting)
 }
 
+/// Uncontended lease horizon quantum when no thread is waiting for a virtual core.
+/// Still capped by `k.timers.next_deadline()` and cleared immediately by `revoke_native_owner`.
+priv const UNCONTENDED_QUANTUM_NS: u64 = 4_000_000
+
+/// Returns the published horizon if this thread currently owns its core and the
+/// horizon is armed, allowing callers to skip `clock_gettime` when unarmed.
+pub fn DispatchLease.horizon_if_owned(lease: DispatchLease) -> Option<u64> {
+    let owned = std.sync.Shared.with<std.sync.Atomic<u8>, u8>(lease.owner) { a =>
+        a.load(.Acquire)
+    }
+    if owned == 0u8 {
+        return .None
+    }
+    let end = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.horizon) { a =>
+        a.load(.Acquire)
+    }
+    if end == 0u64 { .None } else { .Some(end) }
+}
+
 pub fn DispatchLease.remaining(lease: DispatchLease, now: u64) -> u64 {
     let end = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.horizon) { a =>
         a.load(.Acquire)
@@ -340,7 +359,12 @@ pub fn Kernel.revoke_native_owner(k: Kernel, id: ThreadId) {
 /// Publishes the fast-path dispatch horizon based on the last actual scheduler drive.
 pub fn Kernel.publish_dispatch_horizon(k: Kernel, healthy: bool, quantum: u64) {
     let horizon: u64 = if healthy && k.process_exit.is_none() && k.progress.is_empty() {
-        let next = k.now_ns.saturating_add(quantum)
+        let span = if k.cores.wait.is_empty() && quantum < UNCONTENDED_QUANTUM_NS {
+            UNCONTENDED_QUANTUM_NS
+        } else {
+            quantum
+        }
+        let next = k.now_ns.saturating_add(span)
         let dl = k.timers.next_deadline()
         if next < dl { next } else { dl }
     } else {
