@@ -42,6 +42,9 @@ struct Buffer {
 }
 
 const NEXT: u64 = 8
+const QUIET_COMMAND: u64 = 28
+const CALLBACK: u64 = 48
+const CALLBACK_DATA: u64 = 56
 
 /// The buffer at `address`, recording or not.
 fn buffer(address: u64) -> Buffer needs { std.Unsafe } fails { Stop } {
@@ -156,6 +159,28 @@ fn initialize(mut c: cpu.Cpu) needs { std.Unsafe } {
         _rest: [0; 6]
     })
     c.x[0] = 1
+}
+
+/// Fast refill path that writes directly into `out` without copying `Buffer`
+/// or constructing/rehoming `Stop` and `After`.
+fn refill_fast(address: u64, bytes: u64, mut out: Pending) -> Status needs { std.Unsafe } {
+    let state = guest.load<u64>(address)
+    if state != IDLE && state != OPEN {
+        out.fault_why = "not a command buffer"
+        out.fault_value = address
+        return .Fault
+    }
+    let quiet = guest.load<u16>(address + QUIET_COMMAND)
+    let callback = guest.load<u64>(address + CALLBACK)
+    if quiet != 0 || callback == 0 {
+        out.fault_why = "command memory ran out"
+        out.fault_value = bytes
+        return .Fault
+    }
+    out.callback_address = callback
+    out.callback_args = [address, 0, std.num.max(COMMAND_LEAST, bytes), guest.load<u64>(address + CALLBACK_DATA)]
+    out.callback_retry = true
+    .Callback
 }
 
 /// Turns `stop` into the callback that supplies the memory, if that's all it was.

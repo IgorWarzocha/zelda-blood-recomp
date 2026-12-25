@@ -9,6 +9,10 @@ pub linear struct Thread {
     pub id: kernel.ThreadId
     /// Says without a lock whether this thread still has its core.
     lease: Option<kernel.DispatchLease>
+    /// Cached lease horizon/time for skipping redundant `clock_gettime` in `Host.grant`.
+    lease_end: u64
+    lease_now: u64
+    clock_stride: u8
     /// Slow-path payload buffer for `nvn_api.call_fast`.
     nvn_pending: nvn_api.Pending
 }
@@ -18,7 +22,7 @@ fn Host.open_thread(h: Host, id: kernel.ThreadId) -> Thread needs { lifted.Lifte
         lifted.Error { detail } => fail Halt.Fault { detail }
     }
     let lease = h.kernel.with { mut k => k.dispatch_lease(id) }
-    Thread { lane, id, lease, nvn_pending: nvn_api.Pending.new() }
+    Thread { lane, id, lease, lease_end: 0, lease_now: 0, clock_stride: 0, nvn_pending: nvn_api.Pending.new() }
 }
 
 fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
@@ -201,6 +205,8 @@ fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
     }
 }
 
+priv const GRANT_CLOCK_STRIDE: u8 = 7
+
 /// How long the thread may run on before it asks again.
 fn Host.grant(h: Host, mut t: Thread) -> u64 needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
@@ -208,14 +214,27 @@ fn Host.grant(h: Host, mut t: Thread) -> u64 needs {
     h.check_stop()?
     if t.lease is .Some(lease) {
         if lease.horizon_if_owned() is .Some(end) {
+            if end == t.lease_end && t.clock_stride > 0 && end > t.lease_now + lifted.GRANT_NS {
+                t.clock_stride -= 1
+                t.lease_now = t.lease_now.saturating_add(lifted.GRANT_NS)
+                return std.num.min(end - t.lease_now, lifted.GRANT_NS)
+            }
             let now = h.now()
             if end > now {
-                return std.num.min(end - now, lifted.GRANT_NS)
+                let left = end - now
+                t.lease_end = end
+                t.lease_now = now
+                t.clock_stride = if left > lifted.GRANT_NS * 2 { GRANT_CLOCK_STRIDE } else { 0 }
+                return std.num.min(left, lifted.GRANT_NS)
             }
+            t.lease_end = 0
+            t.clock_stride = 0
             h.checkpoint_at(mut t, now)?
             return lifted.GRANT_NS
         }
     }
+    t.lease_end = 0
+    t.clock_stride = 0
     h.checkpoint(mut t)?
     lifted.GRANT_NS
 }

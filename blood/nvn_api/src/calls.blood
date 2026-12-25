@@ -42,13 +42,7 @@ pub fn calls() -> Vec<(str, Call)> {
 /// `Status` and writing `out` only on slow paths.
 pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
     match op {
-        .Command { op: which } => {
-            let res = try command(which, mut c)
-            match move res {
-                .Ok(after) => out.set_after(after)
-                .Err(stop) => out.set_stop(move stop)
-            }
-        }
+        .Command { op: which } => command_fast(which, mut c, mut out)
         .State { op: which } => {
             let res = try state(which, mut c)
             match move res {

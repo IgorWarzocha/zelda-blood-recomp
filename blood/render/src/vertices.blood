@@ -60,12 +60,29 @@ struct Layout {
     streams: u32
 }
 
+priv const LAYOUT_SLOTS: u64 = 64
+priv const LAYOUT_MASK: u64 = LAYOUT_SLOTS - 1
+
 @derive(Copy)
 priv struct CachedLayout {
     valid: bool
+    hash: u64
     attributes: [u32; 16]
     streams: [(u32, u32); 16]
     layout: Layout
+}
+
+@overflow(wrap)
+priv fn layout_hash(attrs: [u32; 16], streams: [(u32, u32); 16]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..16u64 {
+        h = (h ^ attrs[i].to_u64()) * 0x100000001b3
+    }
+    for i in 0..16u64 {
+        let s = streams[i]
+        h = (h ^ (s.0.to_u64() | (s.1.to_u64() << 32))) * 0x100000001b3
+    }
+    h
 }
 
 priv fn layout_same(
@@ -89,28 +106,26 @@ priv fn layout_same(
 
 struct Layouts {
     known: Map<LayoutKey, Layout>
-    mru: [CachedLayout; 4]
+    last: CachedLayout
+    cache: Vec<CachedLayout>
 }
 
 fn Layouts.new() -> Layouts {
-    let empty = CachedLayout { valid: false, attributes: [0; 16], streams: [(0, 0); 16], layout: Layout { id: 0, streams: 0 } }
-    Layouts { known: Map.new(), mru: [empty; 4] }
+    let empty = CachedLayout { valid: false, hash: 0, attributes: [0; 16], streams: [(0, 0); 16], layout: Layout { id: 0, streams: 0 } }
+    Layouts { known: Map.new(), last: empty, cache: Vec.filled(LAYOUT_SLOTS, empty) }
 }
 
 fn Layouts.find(mut l: Layouts, mut r: gpu.Recorder, q: Registers) -> Layout fails { Fault } {
-    for i in 0..4u64 {
-        let e = l.mru[i]
-        if e.valid && layout_same(e.attributes, e.streams, q.attributes, q.streams) {
-            if i != 0 {
-                let j = i
-                while j > 0 {
-                    l.mru[j] = l.mru[j - 1]
-                    j -= 1
-                }
-                l.mru[0] = e
-            }
-            return e.layout
-        }
+    let h = layout_hash(q.attributes, q.streams)
+    let last = l.last
+    if last.valid && last.hash == h && layout_same(last.attributes, last.streams, q.attributes, q.streams) {
+        return last.layout
+    }
+    let slot = (h ^ (h >> 16)) & LAYOUT_MASK
+    let e = l.cache[slot]
+    if e.valid && e.hash == h && layout_same(e.attributes, e.streams, q.attributes, q.streams) {
+        l.last = e
+        return e.layout
     }
     let key = LayoutKey { attributes: q.attributes, streams: q.streams }
     let made = if l.known.lookup(key) is .Some(found) {
@@ -149,11 +164,8 @@ fn Layouts.find(mut l: Layouts, mut r: gpu.Recorder, q: Registers) -> Layout fai
         l.known.insert(key, created)
         created
     }
-    let j: u64 = 3
-    while j > 0 {
-        l.mru[j] = l.mru[j - 1]
-        j -= 1
-    }
-    l.mru[0] = CachedLayout { valid: true, attributes: q.attributes, streams: q.streams, layout: made }
+    let entry = CachedLayout { valid: true, hash: h, attributes: q.attributes, streams: q.streams, layout: made }
+    l.cache[slot] = entry
+    l.last = entry
     made
 }

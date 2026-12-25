@@ -16,6 +16,22 @@ const UNIFORM_LIMIT: u64 = 0x1_0000
 const FULL_RATE: u64 = 0x5555_5555_5555_5555
 const UPLOAD_LIMIT: u64 = 0x100_0000
 
+/// Fast command-buffer entry returning a 1-byte `Status` and avoiding `Stop`/`After`
+/// copies and `Buffer` loads on refill callbacks.
+fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
+    let address = c.x[0]
+    let stopped = try record(op, mut c)
+    match move stopped {
+        .Ok(after) => out.set_after(after)
+        .Err(.Refill { bytes }) => refill_fast(address, bytes, mut out)
+        .Err(.Fault { why, value }) => {
+            out.fault_why = why
+            out.fault_value = value
+            .Fault
+        }
+    }
+}
+
 /// Makes the command buffer call `op` for the game thread whose registers are `c`.
 pub fn command(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
     let address = c.x[0]
