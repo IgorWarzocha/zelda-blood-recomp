@@ -59,8 +59,6 @@ linear struct World {
     frame: Option<Frame>
     watch: std.sync.Sink<Due>
     screen: std.sync.Sink<Frame>
-    /// The game knows that images may be ahead of memory.
-    told_ahead: bool
     /// How often each complaint came up.
     complaints: Map<str, u64>
 }
@@ -77,7 +75,7 @@ fn World.new(
     World {
         card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], signals: []
-        listening: false, frame: .None, watch, screen, told_ahead: false, complaints: Map.new()
+        listening: false, frame: .None, watch, screen, complaints: Map.new()
     }
 }
 
@@ -273,9 +271,8 @@ fn World.submit(
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
     w.card.recorder.finish(mut w.card.gpu)?
-    if !w.told_ahead && w.card.textures.has_written() {
-        f.set_ahead(true)
-        w.told_ahead = true
+    for (place, bytes) in w.card.textures.take_drawn() {
+        f.may_run_ahead(w.base + (place & ~gpu.GUEST_PLACE), bytes)
     }
     let value = w.card.gpu.submit([], .None)?
     w.card.gpu.collect()?

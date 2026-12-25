@@ -37,6 +37,8 @@ pub struct Textures {
     priv idle: Vec<u64>
     /// Memory only the card sees, where it is not just zeros.
     priv filled: Ranges
+    /// The game's memory under images written for the first time.
+    priv drawn: Vec<(u64, u64)>
     /// Counts writes.
     priv clock: u64
     priv views: Vec<TargetView>
@@ -56,7 +58,7 @@ pub fn Textures.new(
     let decoder = gpu.AstcDecoder.new(mut g)?
     Textures {
         all: [], vacant: [], near: Map.new(), named: Map.new(), waiting: [], idle: []
-        filled: Ranges.none(), clock: 0, views: [], copier, decoder, complained: false
+        filled: Ranges.none(), drawn: [], clock: 0, views: [], copier, decoder, complained: false
     }
 }
 
@@ -485,6 +487,7 @@ pub fn Textures.wrote(mut t: Textures, id: u64, parts: Parts) {
     if t.all[id].noted == .Some(parts) {
         return
     }
+    t.cover(id)
     t.clock += 1
     let clock = t.clock
     let numbers = t.all[id].numbers(parts)
@@ -496,6 +499,19 @@ pub fn Textures.wrote(mut t: Textures, id: u64, parts: Parts) {
         t.tell(id, part)
     }
     t.all[id].noted = .Some(parts)
+}
+
+/// The image may get ahead of its memory from now on.
+priv fn Textures.cover(mut t: Textures, id: u64) {
+    if t.all[id].drawn {
+        return
+    }
+    t.all[id].drawn = true
+    for s in t.all[id].spans {
+        if s.place & gpu.GUEST_PLACE != 0 {
+            t.drawn.push((s.place, s.bytes))
+        }
+    }
 }
 
 /// Let every image with these bytes know that this one has the newest. Not all
@@ -556,9 +572,9 @@ priv fn Textures.outdate(mut t: Textures, id: u64, place: u64, bytes: u64) {
     t.expect(id)
 }
 
-/// Whether any image was ever written to.
-pub fn Textures.has_written(t: Textures) -> bool {
-    t.clock > 0
+/// The game's memory that images may have got ahead of since the last call.
+pub fn Textures.take_drawn(mut t: Textures) -> Vec<(u64, u64)> {
+    if t.drawn.is_empty() { [] } else { std.mem.replace(mut t.drawn, []) }
 }
 
 /// Whether images hold anything newer than these bytes.
@@ -819,10 +835,15 @@ priv fn Textures.drop_image(
             t.bring(mut g, mut r, [peer])?
         }
         // It may have the only copy now.
+        let last = false
         for s in t.all[id].shared {
             if s.with == peer && t.all[id].unsaved[s.own] && t.all[peer].written[s.other] == t.all[id].written[s.own] {
                 t.all[peer].unsaved[s.other] = true
+                last = true
             }
+        }
+        if last {
+            t.cover(peer)
         }
     }
     t.detach(mut g, mut r, id)?

@@ -117,8 +117,8 @@ pub struct Front {
     options: Options
     /// Keeps requests on the `REPLIES` line in order.
     priv asking: std.sync.Mutex<u64>
-    /// Whether any image may be ahead of memory the game can read.
-    ahead: std.sync.Atomic<bool>
+    /// The game's own memory that lies under images the card has written.
+    drawn: std.sync.Mutex<Vec<(u64, u64)>>
 }
 
 /// The game's side of the stream `work` drains.
@@ -138,23 +138,46 @@ pub fn Front.new(move work: std.sync.Sink<Work>, options: Options) -> Front {
         used
         options
         asking: std.sync.Mutex.new(0)
-        ahead: std.sync.Atomic.new(false)
+        drawn: std.sync.Mutex.new([])
     }
 }
 
 /// Once the render thread has stopped.
 pub fn Front.close(move f: Front) {
-    let Front { board, work, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, ahead: _ } = f
+    let Front { board, work, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, drawn } = f
     board.close()
     work.release()
     windows.into_inner()
     managed.into_inner()
     let _ = asking.into_inner()
+    let _ = drawn.into_inner()
 }
 
-/// The render thread says whether images may be ahead of the game's memory.
-pub fn Front.set_ahead(f: Front, ahead: bool) {
-    f.ahead.store(ahead, .Release)
+/// The render thread says that an image over this memory may be ahead of it, now
+/// or later. It must do so before the card can be done writing the image.
+pub fn Front.may_run_ahead(f: Front, address: u64, bytes: u64) {
+    f.drawn.with { mut all =>
+        for (at, size) in all {
+            if at <= address && address + bytes <= at + size {
+                return
+            }
+        }
+        all.push((address, bytes))
+    }
+}
+
+/// Whether memory may be behind what the card has drawn. The game must already
+/// have waited for the drawing, as it must on its own hardware.
+fn Front.is_behind(f: Front, address: u64, bytes: u64) -> bool {
+    f.drawn.with { all =>
+        for (at, size) in all {
+            // Only the render thread knows what lies at the card's own addresses.
+            if address >= CARD_BASE || (at < address + bytes && address < at + size) {
+                return true
+            }
+        }
+        false
+    }
 }
 
 /// The render thread has run a list of `queue`.

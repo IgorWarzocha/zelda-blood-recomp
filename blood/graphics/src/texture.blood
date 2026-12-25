@@ -61,6 +61,8 @@ struct Texture {
     written: Vec<u64>
     /// Parts that memory has not been given.
     unsaved: Vec<bool>
+    /// Its memory is known to be under an image that gets written.
+    drawn: bool
     /// Parts written since anyone else last took notice.
     noted: Option<Parts>
     /// Texture objects and descriptors using it.
@@ -190,6 +192,7 @@ fn Texture.open(
         shared: []
         written: Vec.filled(count, 0)
         unsaved: Vec.filled(count, false)
+        drawn: false
         noted: .None
         users: 0
         visible: 0

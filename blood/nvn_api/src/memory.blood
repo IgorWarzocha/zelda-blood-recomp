@@ -206,7 +206,8 @@ fn settle_range(f: Front, address: u64, bytes: u64, toward: Toward) -> After fai
         f.send(.Wrote { address, bytes })?
         return .Return
     }
-    if !f.ahead.load(.Acquire) {
+    // Asking the render thread means waiting for all it has yet to record.
+    if !f.is_behind(address, bytes) {
         return .Return
     }
     let until = f.request { done => Work.Fetch { address, bytes, done } }?
