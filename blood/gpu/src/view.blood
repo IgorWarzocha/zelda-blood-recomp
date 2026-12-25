@@ -3,7 +3,7 @@ namespace gpu
 // Ways of looking at an image. Shaders find images through descriptors, which
 // need no object of the driver's; only drawing into one does.
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct ViewSpec {
     /// `VK_IMAGE_VIEW_TYPE_*`.
     pub kind: u32
@@ -58,6 +58,18 @@ priv fn Image.describe(
     info.put(mut a)
 }
 
+/// A descriptor for shaders that sample or fetch from the image, reusing `a`.
+pub fn Image.sampled_in(
+    i: Image,
+    g: Gpu,
+    v: ViewSpec,
+    mut a: vulkan_sys.CallArena
+) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    a.clear()
+    let info = i.describe(v, vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT, mut a)?
+    encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
+}
+
 /// A descriptor for shaders that sample or fetch from the image.
 pub fn Image.sampled(
     i: Image,
@@ -66,8 +78,19 @@ pub fn Image.sampled(
 ) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
-    let info = i.describe(v, vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT, mut a)?
-    encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
+    i.sampled_in(g, v, mut a)?
+}
+
+/// A descriptor for shaders that load from and store to the image, reusing `a`.
+pub fn Image.stored_in(
+    i: Image,
+    g: Gpu,
+    v: ViewSpec,
+    mut a: vulkan_sys.CallArena
+) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    a.clear()
+    let info = i.describe(v, vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT, mut a)?
+    encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
 }
 
 /// A descriptor for shaders that load from and store to the image.
@@ -78,8 +101,26 @@ pub fn Image.stored(
 ) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
-    let info = i.describe(v, vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT, mut a)?
-    encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
+    i.stored_in(g, v, mut a)?
+}
+
+/// A view to draw into, reusing `a`, to be retired as `Garbage.View` before its image.
+pub fn Image.target_in(
+    i: Image,
+    g: Gpu,
+    v: ViewSpec,
+    mut a: vulkan_sys.CallArena
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    a.clear()
+    let usage = if i.aspect == vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT {
+        vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    } else {
+        vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    }
+    let info = i.describe(v, usage | i.usage & vulkan_sys.VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT, mut a)?
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_image_view(g.device.raw, info, 0, out), "vkCreateImageView")?
+    a.read_u64(out)
 }
 
 /// A view to draw into, to be retired as `Garbage.View` before its image.
@@ -90,13 +131,5 @@ pub fn Image.target(
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
-    let usage = if i.aspect == vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT {
-        vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-    } else {
-        vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-    }
-    let info = i.describe(v, usage | i.usage & vulkan_sys.VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT, mut a)?
-    let out = a.put_u64(0)
-    succeed(vulkan_sys.VulkanRaw.create_image_view(g.device.raw, info, 0, out), "vkCreateImageView")?
-    a.read_u64(out)
+    i.target_in(g, v, mut a)?
 }

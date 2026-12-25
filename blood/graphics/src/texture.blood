@@ -94,7 +94,7 @@ fn describe_failure(d: guest_layout.TexDesc) -> str {
 }
 
 /// The image to keep a texture in.
-priv fn image_spec(
+fn image_spec(
     device: gpu.Device,
     d: guest_layout.TexDesc,
     layers: u32,
@@ -114,8 +114,8 @@ priv fn image_spec(
         usage |= vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
     } else if info.block.width == 1 {
         usage |= vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-        // This generation compresses images that shaders store to as well.
-        if d.samples <= 1 {
+        // Non-image render targets retain RADV's attachment-only barrier paths.
+        if d.samples <= 1 && (d.flags & 0x04) != 0 {
             usage |= vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT
         }
     } else if gpu.draws_blocks(format, kind) {

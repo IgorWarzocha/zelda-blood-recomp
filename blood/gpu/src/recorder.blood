@@ -11,6 +11,8 @@ namespace gpu
 pub struct Target {
     pub image: u64 = 0
     pub view: u64 = 0
+    /// Full `VkImageAspectFlags` of `image` for `VkImageMemoryBarrier2`.
+    pub aspect: u32 = 0
 }
 
 @derive(Copy, Eq)
@@ -70,7 +72,7 @@ priv struct RateUse {
     width: u32
     height: u32
     flip_y: bool
-    pass: RatePass
+    pass: Option<RatePass>
     /// It holds what the source does now.
     made: bool
 }
@@ -97,9 +99,17 @@ pub struct Recorder {
     arena: vulkan_sys.CallArena
 }
 
+priv const DRAW_COLOR_READ: Use = Use {
+    stages: vulkan_sys.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+    access: vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+}
 priv const DRAW_DEPTH: Use = Use {
     stages: DEPTH_STAGES
     access: vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+}
+priv const DRAW_DEPTH_READ: Use = Use {
+    stages: DEPTH_STAGES
+    access: vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
 }
 priv const STREAM_READ: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, access: vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT }
 priv const INDEX_READ: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, access: vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT }
@@ -145,7 +155,7 @@ pub fn Recorder.layout(mut r: Recorder, move l: VertexLayout) -> u64 {
 }
 
 priv fn RateUse.serves(u: RateUse, source: Image, rates: [u32; 16], width: u32, height: u32, flip_y: bool) -> bool {
-    u.source.raw == source.raw && u.width == width && u.height == height && u.flip_y == flip_y && u.rates == rates
+    u.source.raw != 0 && u.pass.is_some() && u.source.raw == source.raw && u.width == width && u.height == height && u.flip_y == flip_y && u.rates == rates
 }
 
 /// The rates in `source` for a target of this size, for `Targets` to name.
@@ -165,7 +175,7 @@ pub fn Recorder.rate(
     }
     if r.rate_kernel is .Some(k) {
         let pass = k.prepare(mut g, source, rates, width, height, flip_y)?
-        r.rates.push(RateUse { source, rates, width, height, flip_y, pass, made: false })
+        r.rates.push(RateUse { source, rates, width, height, flip_y, pass: .Some(pass), made: false })
         return r.rates.len()
     }
     std.sys.Stdio.eprintln("vk: the driver has no shading rate images")
@@ -177,6 +187,20 @@ pub fn Recorder.wrote_image(mut r: Recorder, image: u64) {
     for u in mut r.rates {
         if u.source.raw == image {
             u.made = false
+        }
+    }
+}
+
+/// Drop cached shading-rate passes referencing an image that is being retired.
+/// Tombstones in place so existing `Targets.rate` indices stay valid.
+pub fn Recorder.forget_image(mut r: Recorder, mut g: Gpu, image: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    for u in mut r.rates {
+        if u.source.raw == image {
+            u.source.raw = 0
+            u.made = false
+            if std.mem.replace(mut u.pass, .None) is .Some(pass) {
+                pass.retire(mut g)?
+            }
         }
     }
 }
@@ -202,35 +226,46 @@ priv fn Recorder.leave(mut r: Recorder, command: u64) needs { vulkan_sys.VulkanR
     r.pass = .None
     let t = p.targets
     for i in 0..t.count {
-        let image = t.colors[i.to_u64()].image
-        if (p.writes.colors >> i) & 1 != 0 && image != 0 {
-            r.ordering.drew(image, DRAW_COLOR)
+        let c = t.colors[i.to_u64()]
+        if (p.writes.colors >> i) & 1 != 0 && c.image != 0 {
+            r.ordering.drew_aspect(c.image, if c.aspect != 0 { c.aspect } else { COLOR }, DRAW_COLOR)
         }
-        if (p.wrote.colors >> i) & 1 != 0 && image != 0 {
-            r.wrote_image(image)
+        if (p.wrote.colors >> i) & 1 != 0 && c.image != 0 {
+            r.wrote_image(c.image)
         }
     }
-    if t.depth.image != 0 {
-        if p.writes.depth {
-            r.ordering.drew(t.depth.image, DRAW_DEPTH)
+    let same_ds = t.depth.image != 0 && t.stencil.image == t.depth.image
+    if same_ds {
+        if p.writes.depth || p.writes.stencil {
+            let ds_aspect = t.depth.aspect | t.stencil.aspect
+            r.ordering.drew_aspect(t.depth.image, if ds_aspect != 0 { ds_aspect } else { DEPTH | STENCIL }, DRAW_DEPTH)
         }
-        if p.wrote.depth {
+        if p.wrote.depth || p.wrote.stencil {
             r.wrote_image(t.depth.image)
         }
-    }
-    if t.stencil.image != 0 {
-        if p.writes.stencil {
-            r.ordering.drew(t.stencil.image, DRAW_DEPTH)
+    } else {
+        if t.depth.image != 0 {
+            if p.writes.depth {
+                r.ordering.drew_aspect(t.depth.image, if t.depth.aspect != 0 { t.depth.aspect } else { DEPTH }, DRAW_DEPTH)
+            }
+            if p.wrote.depth {
+                r.wrote_image(t.depth.image)
+            }
         }
-        if p.wrote.stencil {
-            r.wrote_image(t.stencil.image)
+        if t.stencil.image != 0 {
+            if p.writes.stencil {
+                r.ordering.drew_aspect(t.stencil.image, if t.stencil.aspect != 0 { t.stencil.aspect } else { STENCIL }, DRAW_DEPTH)
+            }
+            if p.wrote.stencil {
+                r.wrote_image(t.stencil.image)
+            }
         }
     }
 }
 
-priv fn Recorder.drew(mut r: Recorder, image: u64, by: Use) {
+priv fn Recorder.drew(mut r: Recorder, image: u64, aspect: u32, by: Use) {
     if image != 0 {
-        r.ordering.drew(image, by)
+        r.ordering.drew_aspect(image, aspect, by)
         r.wrote_image(image)
     }
 }
@@ -296,14 +331,14 @@ priv fn Recorder.reach(mut r: Recorder, reach: Reach, stages: u64, ready: u64, m
                 own_len += 1
             }
         }
-        r.ordering.sample_in(missing, own[0..own_len], [], mut b)
+        r.ordering.sample_images_in(missing, own[0..own_len], [], mut b)
     }
     for s in reach.stored {
         let access = vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
         if s.writes {
             access |= vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         }
-        r.ordering.image(s.image, Use { stages, access }, s.writes, mut b)
+        r.ordering.image_aspect(s.image, COLOR, Use { stages, access }, s.writes, mut b)
     }
 }
 
@@ -368,7 +403,25 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     }
     let writes = if d.call.is_empty() { Writes { colors: 0, depth: false, stencil: false } } else { d.state.writes(t.count) }
     r.clears.clear()
-    if !r.continues(t, writes) {
+    let clear_clash = false
+    if !r.waiting.is_empty() {
+        if d.reach.sampled != 0 {
+            clear_clash = true
+        } else {
+            for s in d.reach.stored {
+                for w in r.waiting {
+                    if s.image == w.target.image {
+                        clear_clash = true
+                        break
+                    }
+                }
+                if clear_clash {
+                    break
+                }
+            }
+        }
+    }
+    if clear_clash || !r.continues(t, writes) {
         r.leave(command)
         r.take_clears(command, t, d.reach)
         r.make_rates(mut g, t)?
@@ -379,20 +432,22 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     let ready = if r.pass is .Some(p) { p.sampled } else { 0 }
     let local_own: [u64; 10] = [0; 10]
     let local_len: u64 = 0
-    if r.pass is .Some(p) {
-        for c in p.targets.colors {
-            if c.image != 0 {
-                local_own[local_len] = c.image
+    if in_pass && (r.ordering.asked & ORDER_TEXTURES) != 0 {
+        if r.pass is .Some(p) {
+            for c in p.targets.colors {
+                if c.image != 0 {
+                    local_own[local_len] = c.image
+                    local_len += 1
+                }
+            }
+            if p.targets.depth.image != 0 {
+                local_own[local_len] = p.targets.depth.image
                 local_len += 1
             }
-        }
-        if p.targets.depth.image != 0 {
-            local_own[local_len] = p.targets.depth.image
-            local_len += 1
-        }
-        if p.targets.stencil.image != 0 {
-            local_own[local_len] = p.targets.stencil.image
-            local_len += 1
+            if p.targets.stencil.image != 0 {
+                local_own[local_len] = p.targets.stencil.image
+                local_len += 1
+            }
         }
     }
     r.ordering.show_copies(mut b)
@@ -450,13 +505,15 @@ priv fn Recorder.make_rates(mut r: Recorder, mut g: Gpu, t: Targets) needs { vul
     if r.rates[t.rate - 1].made {
         return
     }
-    let source = r.rates[t.rate - 1].source.raw
+    let source = r.rates[t.rate - 1].source
     let command = g.command()?
     let b = Barrier {}
-    r.ordering.image(source, COMPUTE_READ, false, mut b)
+    r.ordering.image_aspect(source.raw, source.aspect, COMPUTE_READ, false, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
     if r.rate_kernel is .Some(k) {
-        r.rates[t.rate - 1].pass.record(k, mut g)?
+        if r.rates[t.rate - 1].pass is .Some(pass) {
+            pass.record(k, mut g)?
+        }
     }
     r.rates[t.rate - 1].made = true
     r.bound.clear_push()
@@ -487,40 +544,34 @@ priv fn Recorder.open(
     sampled: u64,
     b: Barrier
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
-    let wrote = first
+    let writes = first
     let depth_clear: Option<[u32; 4]> = .None
     let stencil_clear: Option<[u32; 4]> = .None
     let color_clears: [Option<[u32; 4]>; 8] = [.None; 8]
     for c in r.clears {
         if c.aspects & DEPTH != 0 {
             depth_clear = .Some(c.value)
-            wrote.depth = true
+            writes.depth = true
         }
         if c.aspects & STENCIL != 0 {
             stencil_clear = .Some(c.value)
-            wrote.stencil = true
+            writes.stencil = true
         }
         if c.aspects & COLOR != 0 {
             for i in 0..t.count {
                 if t.colors[i.to_u64()] == c.target {
                     color_clears[i.to_u64()] = .Some(c.value)
-                    wrote.colors |= 1 << i
+                    writes.colors |= 1 << i
                 }
             }
         }
     }
     r.clears.clear()
-    // Open every valid attachment with STORE_OP_STORE (and matching RW barrier)
-    // so later draws in the same pass can write without splitting it.
-    // Track actual writers in `wrote` so untouched attachments don't invalidate
-    // shading-rate caches on leave.
-    let all = Writes { colors: 0, depth: t.depth.view != 0, stencil: t.stencil.view != 0 }
     let own: [u64; 10] = [0; 10]
     let own_len: u64 = 0
     for i in 0..t.count {
         let c = t.colors[i.to_u64()]
         if c.view != 0 {
-            all.colors |= 1 << i
             own[own_len] = c.image
             own_len += 1
         }
@@ -534,24 +585,37 @@ priv fn Recorder.open(
         own_len += 1
     }
     let needed = b
-    // Flush external written images for all shader stages up front so later
-    // draws in this pass that sample from another stage never break the pass.
-    r.ordering.sample_in(r.ordering.shaders, own[0..own_len], [], mut needed)
+    // Flush external written images for the stage mask the first draw needs
+    // (defaulting to FRAGMENT_SHADER) so RADV keeps PWS acquire at PRE_DEPTH.
+    let flush_stages = if sampled == 0 { vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT } else { sampled }
+    r.ordering.sample_images_in(flush_stages, own[0..own_len], [], mut needed)
     r.colors.clear()
     for i in 0..t.count {
         let c = t.colors[i.to_u64()]
+        let writes_c = (writes.colors >> i) & 1 != 0
         if c.view != 0 {
-            r.ordering.image(c.image, DRAW_COLOR, true, mut needed)
+            let c_use = if writes_c { DRAW_COLOR } else { DRAW_COLOR_READ }
+            r.ordering.image_aspect(c.image, if c.aspect != 0 { c.aspect } else { COLOR }, c_use, writes_c, mut needed)
         }
-        r.colors.push(attachment(c, c.view != 0, color_clears[i.to_u64()]))
+        r.colors.push(attachment(c, writes_c, color_clears[i.to_u64()]))
     }
     // Depth and stencil are usually one image, whose uses must not be told
     // apart, or one would wait for the other.
-    if t.depth.view != 0 {
-        r.ordering.image(t.depth.image, DRAW_DEPTH, true, mut needed)
-    }
-    if t.stencil.view != 0 && (t.stencil.image != t.depth.image || t.depth.view == 0) {
-        r.ordering.image(t.stencil.image, DRAW_DEPTH, true, mut needed)
+    let same_ds = t.depth.view != 0 && t.stencil.view != 0 && t.depth.image == t.stencil.image
+    if same_ds {
+        let ds_writes = writes.depth || writes.stencil
+        let ds_use = if ds_writes { DRAW_DEPTH } else { DRAW_DEPTH_READ }
+        let ds_aspect = t.depth.aspect | t.stencil.aspect
+        r.ordering.image_aspect(t.depth.image, if ds_aspect != 0 { ds_aspect } else { DEPTH | STENCIL }, ds_use, ds_writes, mut needed)
+    } else {
+        if t.depth.view != 0 {
+            let d_use = if writes.depth { DRAW_DEPTH } else { DRAW_DEPTH_READ }
+            r.ordering.image_aspect(t.depth.image, if t.depth.aspect != 0 { t.depth.aspect } else { DEPTH }, d_use, writes.depth, mut needed)
+        }
+        if t.stencil.view != 0 {
+            let s_use = if writes.stencil { DRAW_DEPTH } else { DRAW_DEPTH_READ }
+            r.ordering.image_aspect(t.stencil.image, if t.stencil.aspect != 0 { t.stencil.aspect } else { STENCIL }, s_use, writes.stencil, mut needed)
+        }
     }
     r.ordering.emit(command, needed, false, mut r.arena)
 
@@ -561,21 +625,23 @@ priv fn Recorder.open(
     info.color_attachment_count = t.count
     info.p_color_attachments = vulkan_sys.VkRenderingAttachmentInfo.put_all(r.colors, mut r.arena)
     if t.depth.view != 0 {
-        info.p_depth_attachment = attachment(t.depth, true, depth_clear).put(mut r.arena)
+        info.p_depth_attachment = attachment(t.depth, writes.depth, depth_clear).put(mut r.arena)
     }
     if t.stencil.view != 0 {
-        info.p_stencil_attachment = attachment(t.stencil, true, stencil_clear).put(mut r.arena)
+        info.p_stencil_attachment = attachment(t.stencil, writes.stencil, stencil_clear).put(mut r.arena)
     }
     if t.rate != 0 {
-        let rate = vulkan_sys.VkRenderingFragmentShadingRateAttachmentInfoKHR.empty()
-        rate.image_view = r.rates[t.rate - 1].pass.view
-        rate.image_layout = vulkan_sys.VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR
-        rate.shading_rate_attachment_texel_size = r.rates[t.rate - 1].pass.cell
-        info.p_next = rate.put(mut r.arena)
+        if r.rates[t.rate - 1].pass is .Some(pass) {
+            let rate = vulkan_sys.VkRenderingFragmentShadingRateAttachmentInfoKHR.empty()
+            rate.image_view = pass.view
+            rate.image_layout = vulkan_sys.VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR
+            rate.shading_rate_attachment_texel_size = pass.cell
+            info.p_next = rate.put(mut r.arena)
+        }
     }
     vulkan_sys.VulkanRaw.cmd_begin_rendering(command, info.put(mut r.arena))
-    r.pass = .Some(Pass { targets: t, writes: all, wrote, sampled: sampled | r.ordering.shaders })
-    if all != (Writes { colors: 0, depth: false, stencil: false }) {
+    r.pass = .Some(Pass { targets: t, writes, wrote: writes, sampled: sampled | flush_stages })
+    if writes != (Writes { colors: 0, depth: false, stencil: false }) {
         r.ordering.drawing()
     }
 }
@@ -689,7 +755,9 @@ pub fn Recorder.retire(move r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRa
     masked.retire(mut g)?
     while rates.try_remove(0) is .Some(u) {
         let RateUse { pass, .. } = u
-        pass.retire(mut g)?
+        if pass is .Some(p) {
+            p.retire(mut g)?
+        }
     }
     if rate_kernel is .Some(k) {
         k.retire(mut g)?
@@ -733,9 +801,11 @@ priv fn Recorder.take_clears(
         r.waiting.clear()
         return
     }
-    // Clears of one image keep their order.
+    // Clears of one image keep their order; unrelated waiting clears stay
+    // queued when this draw does not sample images.
     let kept: Vec<Waiting> = []
-    let rest: Vec<Waiting> = []
+    let deferred: Vec<Waiting> = []
+    let flush: Vec<Waiting> = []
     for w in r.waiting {
         let folded = false
         for f in r.clears {
@@ -746,13 +816,30 @@ priv fn Recorder.take_clears(
         }
         if folded {
             kept.push(w)
+            continue
+        }
+        let clashes = reach.sampled != 0 || w.target.image == source
+        for i in 0..t.count {
+            clashes = clashes || t.colors[i.to_u64()].image == w.target.image
+        }
+        clashes = clashes || t.depth.image == w.target.image || t.stencil.image == w.target.image
+        for s in reach.stored {
+            clashes = clashes || s.image == w.target.image
+        }
+        for o in r.waiting {
+            clashes = clashes || (o.target.image == w.target.image && (o.target != w.target || o.area != w.area))
+        }
+        if clashes {
+            flush.push(w)
         } else {
-            rest.push(w)
+            deferred.push(w)
         }
     }
     r.clears = kept
-    r.waiting = rest
-    r.flush_clears(command)
+    r.waiting = deferred
+    for w in flush {
+        r.clear_now(command, w, 1, .None)
+    }
 }
 
 priv fn Recorder.flush_clears(mut r: Recorder, command: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
@@ -776,7 +863,8 @@ priv fn Recorder.open_alone(
     if condition is .Some(c) {
         c.wait(mut r.ordering, mut b)
     }
-    r.ordering.image(w.target.image, if w.aspects == COLOR { DRAW_COLOR } else { DRAW_DEPTH }, true, mut b)
+    let barrier_aspect = if w.target.aspect != 0 { w.target.aspect } else { w.aspects }
+    r.ordering.image_aspect(w.target.image, barrier_aspect, if w.aspects == COLOR { DRAW_COLOR } else { DRAW_DEPTH }, true, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
     let info = vulkan_sys.VkRenderingInfo.empty()
     info.render_area = w.area.rect()
@@ -797,7 +885,8 @@ priv fn Recorder.open_alone(
 
 priv fn Recorder.close_alone(mut r: Recorder, command: u64, w: Waiting) needs { vulkan_sys.VulkanRaw } {
     vulkan_sys.VulkanRaw.cmd_end_rendering(command)
-    r.drew(w.target.image, if w.aspects == COLOR { DRAW_COLOR } else { DRAW_DEPTH })
+    let barrier_aspect = if w.target.aspect != 0 { w.target.aspect } else { w.aspects }
+    r.drew(w.target.image, barrier_aspect, if w.aspects == COLOR { DRAW_COLOR } else { DRAW_DEPTH })
 }
 
 priv fn Recorder.clear_now(

@@ -119,6 +119,9 @@ pub struct Gpu {
     open: Body
     copies: Uploads
     operands: Uploads
+    op_page: Buffer
+    op_size: u64
+    op_used: u64
     sealed: Vec<Body>
     running: Vec<Body>
     arena: vulkan_sys.CallArena
@@ -181,6 +184,9 @@ priv fn Gpu.start(
         open: Body.none()
         copies: Uploads.new(false)
         operands: Uploads.new(true)
+        op_page: Buffer { raw: 0, size: 0, address: 0, memory: Allocation.none() }
+        op_size: 0
+        op_used: 0
         sealed: []
         running: []
         arena: a
@@ -213,6 +219,8 @@ pub fn Gpu.command(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.V
     g.heap.bind(command, mut g.arena)
     g.copies.used = 0
     g.operands.used = 0
+    g.op_size = 0
+    g.op_used = 0
     g.open.command = command
     command
 }
@@ -260,8 +268,15 @@ pub fn Gpu.put_operands(mut g: Gpu, words: [u32]) -> Staged needs { vulkan_sys.V
 
 /// Space for `bytes` in an upload page of the commands being recorded.
 priv fn Gpu.room(mut g: Gpu, on_card: bool, bytes: u64) -> (Buffer, u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if on_card && g.open.command != 0 {
+        let offset = align(g.op_used, UPLOAD_ALIGNMENT)
+        if offset <= g.op_size && bytes <= g.op_size - offset {
+            g.op_used = offset + bytes
+            return (g.op_page, offset)
+        }
+    }
     g.command()?
-    let found = if on_card { g.operands.find(bytes) } else { g.copies.find(bytes) }
+    let found: Option<(Buffer, u64)> = if on_card { .None } else { g.copies.find(bytes) }
     let (page, offset) = if found is .Some(f) {
         f
     } else {
@@ -271,6 +286,9 @@ priv fn Gpu.room(mut g: Gpu, on_card: bool, bytes: u64) -> (Buffer, u64) needs {
     }
     if on_card {
         g.operands.used = offset + bytes
+        g.op_page = page
+        g.op_size = page.size
+        g.op_used = offset + bytes
     } else {
         g.copies.used = offset + bytes
     }
@@ -301,6 +319,8 @@ pub fn Gpu.seal(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, std.sys.Stdio }
     body.value = g.timeline.next()
     body.copies = std.mem.take(mut g.copies.open)
     body.operands = std.mem.take(mut g.operands.open)
+    g.op_size = 0
+    g.op_used = 0
     g.sealed.push(body)
     g.timeline.signaled
 }

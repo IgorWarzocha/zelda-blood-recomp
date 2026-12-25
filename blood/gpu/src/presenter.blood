@@ -15,6 +15,8 @@ pub struct Presenter {
     abandoned: Vec<u64>
     overlay: Option<Overlay>
     picture: Option<Picture>
+    /// Last submission on `p.gpu.timeline` that drew a picture.
+    last_submit: u64
     /// The present mode `VK_PRESENT` names.
     mode: Option<str>
 }
@@ -49,6 +51,7 @@ pub fn Presenter.new(
         abandoned: []
         overlay: .None
         picture: .None
+        last_submit: 0
         mode: std.sys.Env.var("VK_PRESENT")
     }
 }
@@ -70,15 +73,24 @@ pub fn Presenter.replace_surface(mut p: Presenter, surface: u64) needs { vulkan_
     p.surface = surface
 }
 
-/// The picture to show from now on. The one before it is let go of.
+/// The picture to show from now on. Returns the previous picture's image and
+/// the wait guarding it, if there was one.
 pub fn Presenter.take(
     mut p: Presenter,
     move picture: Picture
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+) -> Option<(Image, Wait)> {
     let old = std.mem.replace(mut p.picture, .Some(picture))
     if old is .Some(before) {
-        p.drop_picture(move before)?
+        let wait = if before.after.semaphore != 0 {
+            before.after
+        } else if p.last_submit != 0 {
+            Wait { semaphore: p.gpu.timeline.semaphore, value: p.last_submit }
+        } else {
+            Wait { semaphore: 0, value: 0 }
+        }
+        return .Some((before.image, wait))
     }
+    .None
 }
 
 priv fn Presenter.drop_picture(
@@ -213,7 +225,11 @@ priv fn Presenter.draw(
     } else {
         target.order(command, COPY_WRITE, nothing, copying, show, mut p.gpu.arena)
     }
-    chain.values[index] = p.gpu.submit(waits, .Some(chain.ready[index]))?
+    let submitted = p.gpu.submit(waits, .Some(chain.ready[index]))?
+    chain.values[index] = submitted
+    if picture.is_some() {
+        p.last_submit = submitted
+    }
     p.picture = match move picture {
         .Some(v) => .Some(Picture { after: Wait { semaphore: 0, value: 0 }, ..v })
         .None => .None

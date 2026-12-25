@@ -51,7 +51,7 @@ pub fn Barrier.is_empty(b: Barrier) -> bool {
 
 /// Whether it can be recorded without ending the render pass.
 pub fn Barrier.fits_pass(b: Barrier) -> bool {
-    b.is_empty() || !b.outside
+    !b.outside
 }
 
 fn Barrier.add(mut b: Barrier, before: Use, after: Use) {
@@ -77,6 +77,8 @@ priv struct Written {
 @derive(Copy)
 priv struct ImageUse {
     image: u64
+    /// Union of `VkImageAspectFlags` seen for this image; 0 falls back to a memory barrier.
+    aspect: u32
     written: Use
     /// Stages that already come after the last write and see it.
     seen: u64
@@ -84,6 +86,14 @@ priv struct ImageUse {
     read: u64
     /// The last write belongs to the command being gathered, after its barrier.
     coming: bool
+}
+
+@derive(Copy)
+priv struct PendingImage {
+    image: u64
+    aspect: u32
+    before: Use
+    after: Use
 }
 
 pub struct Ordering {
@@ -101,6 +111,10 @@ pub struct Ordering {
     /// Those of the command being gathered, which its barrier does not cover.
     coming: u64
     images: Vec<ImageUse>
+    /// Per-image barriers gathered for the next `emit`.
+    pending_images: Vec<PendingImage>
+    /// Scratch buffer for `cmd_pipeline_barrier2`.
+    vk_images: Vec<vulkan_sys.VkImageMemoryBarrier2>
     /// At least one entry in `images` has `coming == true`.
     has_coming: bool
     /// Some image was written that some shader stage would not see yet.
@@ -131,6 +145,8 @@ pub fn Ordering.new(device: Device) -> Ordering {
         waited: 0
         coming: 0
         images: []
+        pending_images: []
+        vk_images: []
         has_coming: false
         fresh: false
         unordered: [0; 6]
@@ -320,18 +336,55 @@ pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
     o.sync_write_bounds()
 }
 
+priv fn Ordering.add_image_barrier(mut o: Ordering, image: u64, aspect: u32, before: Use, after: Use, mut b: Barrier) {
+    if before.stages == 0 || after.stages == 0 {
+        return
+    }
+    if (before.stages | after.stages) & ~PASS_STAGES != 0 {
+        b.outside = true
+    }
+    for p in mut o.pending_images {
+        if p.image == image {
+            p.aspect |= aspect
+            p.before.stages |= before.stages
+            p.before.access |= before.access
+            p.after.stages |= after.stages
+            p.after.access |= after.access
+            return
+        }
+    }
+    o.pending_images.push(PendingImage { image, aspect, before, after })
+}
+
 /// An image about to be used by name, not through the descriptor heap.
 pub fn Ordering.image(mut o: Ordering, image: u64, by: Use, writes: bool, mut b: Barrier) {
+    o.image_aspect(image, 0, by, writes, mut b)
+}
+
+/// Like `image`, emitting a per-image `VkImageMemoryBarrier2` when `aspect` is known.
+pub fn Ordering.image_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use, writes: bool, mut b: Barrier) {
     let at = o.find_image(image)
+    if aspect != 0 {
+        o.images[at].aspect |= aspect
+    }
+    let known = o.images[at].aspect
     let u = o.images[at]
     if u.written.stages != 0 && (writes || by.stages & ~u.seen != 0) {
-        b.add(u.written, by)
+        if known != 0 {
+            o.add_image_barrier(image, known, u.written, by, mut b)
+        } else {
+            b.add(u.written, by)
+        }
     }
     if writes {
         if u.read != 0 {
-            b.add(Use { stages: u.read, access: 0 }, by)
+            if known != 0 {
+                o.add_image_barrier(image, known, Use { stages: u.read, access: 0 }, by, mut b)
+            } else {
+                b.add(Use { stages: u.read, access: 0 }, by)
+            }
         }
-        o.images[at] = ImageUse { image, written: by, seen: 0, read: 0, coming: true }
+        o.images[at] = ImageUse { image, aspect: known, written: by, seen: 0, read: 0, coming: true }
         o.has_coming = true
         o.fresh = true
     } else {
@@ -346,7 +399,7 @@ priv fn Ordering.find_image(mut o: Ordering, image: u64) -> u64 {
             return i
         }
     }
-    o.images.push(ImageUse { image, written: Use { stages: 0, access: 0 }, seen: std.u64.MAX, read: 0, coming: false })
+    o.images.push(ImageUse { image, aspect: 0, written: Use { stages: 0, access: 0 }, seen: std.u64.MAX, read: 0, coming: false })
     o.images.len() - 1
 }
 
@@ -356,6 +409,9 @@ pub fn Ordering.forget(mut o: Ordering, image: u64) {
     let last = o.images.len() - 1
     o.images[at] = o.images[last]
     o.images.truncate(last)
+    if !o.pending_images.is_empty() {
+        o.pending_images.retain { p => p.image != image }
+    }
 }
 
 /// Shaders at these stages may sample any image, so every image written must be
@@ -373,10 +429,36 @@ pub fn Ordering.sample_in(o: Ordering, stages: u64, except: [u64], local_in_pass
     }
     for u in o.images {
         let missing = stages & ~u.seen
-        if u.written.stages != 0 && missing != 0 && !listed(except, u.image) {
+        if u.written.stages != 0 && !u.coming && missing != 0 && !listed(except, u.image) {
             let in_fb = (u.written.stages & ~PASS_STAGES) == 0 && (missing & ~PASS_STAGES) == 0
             let local_fb = o.local_read && in_fb && (u.written.access & PASS_WRITES) != 0 && listed(local_in_pass, u.image)
             b.add(u.written, Use { stages: missing, access: SHADER_READS })
+            if !local_fb {
+                b.outside = true
+            }
+        }
+    }
+}
+
+/// Like `sample_in`, emitting per-image `VkImageMemoryBarrier2` barriers for
+/// images whose aspect is known so GFX12 keeps L2 coherency without global flushes.
+pub fn Ordering.sample_images_in(mut o: Ordering, stages: u64, except: [u64], local_in_pass: [u64], mut b: Barrier) {
+    if stages == 0 || !o.fresh {
+        return
+    }
+    let count = o.images.len()
+    for i in 0..count {
+        let u = o.images[i]
+        let missing = stages & ~u.seen
+        if u.written.stages != 0 && !u.coming && missing != 0 && !listed(except, u.image) {
+            let in_fb = (u.written.stages & ~PASS_STAGES) == 0 && (missing & ~PASS_STAGES) == 0
+            let local_fb = o.local_read && in_fb && (u.written.access & PASS_WRITES) != 0 && listed(local_in_pass, u.image)
+            let after = Use { stages: missing, access: SHADER_READS }
+            if u.aspect != 0 {
+                o.add_image_barrier(u.image, u.aspect, u.written, after, mut b)
+            } else {
+                b.add(u.written, after)
+            }
             if !local_fb {
                 b.outside = true
             }
@@ -400,8 +482,14 @@ pub fn Ordering.drawing(mut o: Ordering) {
 
 /// An attachment the render pass that just ended wrote.
 pub fn Ordering.drew(mut o: Ordering, image: u64, by: Use) {
+    o.drew_aspect(image, 0, by)
+}
+
+/// Like `drew`, recording the image's `VkImageAspectFlags` for per-image barriers.
+pub fn Ordering.drew_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use) {
     let at = o.find_image(image)
-    o.images[at] = ImageUse { image, written: by, seen: 0, read: 0, coming: false }
+    let known = o.images[at].aspect | aspect
+    o.images[at] = ImageUse { image, aspect: known, written: by, seen: 0, read: 0, coming: false }
     o.fresh = true
     o.drawn = true
 }
@@ -471,7 +559,7 @@ pub fn Ordering.honour_in(mut o: Ordering, kinds: u32, sampled: u64, except: [u6
         }
     }
     if due & ORDER_TEXTURES != 0 {
-        o.sample_in(if sampled == 0 { o.shaders } else { sampled }, except, local_in_pass, mut b)
+        o.sample_images_in(if sampled == 0 { o.shaders } else { sampled }, except, local_in_pass, mut b)
     }
     if due & (ORDER_FRAGMENTS | ORDER_DEPTH) != 0 && o.drawn {
         before.stages |= PASS_STAGES
@@ -536,29 +624,82 @@ pub fn Ordering.emit(
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     defer o.command_follows()
-    if b.is_empty() {
+    let has_mem = !b.is_empty()
+    let has_imgs = !o.pending_images.is_empty()
+    if !has_mem && !has_imgs {
         return
     }
-    let barrier = vulkan_sys.VkMemoryBarrier2.empty()
-    barrier.src_stage_mask = b.before.stages
-    barrier.src_access_mask = b.before.access
-    barrier.dst_stage_mask = b.after.stages
-    barrier.dst_access_mask = b.after.access
     let info = vulkan_sys.VkDependencyInfo.empty()
     if in_pass {
         info.dependency_flags = vulkan_sys.VK_DEPENDENCY_BY_REGION_BIT
     }
-    info.memory_barrier_count = 1
-    info.p_memory_barriers = barrier.put(mut a)
+    if has_mem {
+        let barrier = vulkan_sys.VkMemoryBarrier2.empty()
+        barrier.src_stage_mask = b.before.stages
+        barrier.src_access_mask = b.before.access
+        barrier.dst_stage_mask = b.after.stages
+        barrier.dst_access_mask = b.after.access
+        info.memory_barrier_count = 1
+        info.p_memory_barriers = barrier.put(mut a)
+    }
+    if has_imgs {
+        o.vk_images.clear()
+        for p in o.pending_images {
+            let ib = vulkan_sys.VkImageMemoryBarrier2.empty()
+            ib.src_stage_mask = p.before.stages
+            ib.src_access_mask = p.before.access
+            ib.dst_stage_mask = p.after.stages
+            ib.dst_access_mask = p.after.access
+            ib.old_layout = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+            ib.new_layout = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+            ib.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+            ib.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+            ib.image = p.image
+            ib.subresource_range.aspect_mask = p.aspect
+            ib.subresource_range.level_count = vulkan_sys.VK_REMAINING_MIP_LEVELS
+            ib.subresource_range.layer_count = vulkan_sys.VK_REMAINING_ARRAY_LAYERS
+            o.vk_images.push(ib)
+        }
+        info.image_memory_barrier_count = o.vk_images.len().to_u32()
+        info.p_image_memory_barriers = vulkan_sys.VkImageMemoryBarrier2.put_all(o.vk_images, mut a)
+    }
     vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
     // Inside a pass it orders only what falls on the same pixels.
     if !in_pass {
-        o.settle(b)
+        if has_imgs {
+            let saw_read = false
+            for p in o.pending_images {
+                if p.after.access & SHADER_READS == SHADER_READS {
+                    let at = o.find_image(p.image)
+                    if o.images[at].written.stages != 0 && !o.images[at].coming {
+                        o.images[at].seen |= p.after.stages & o.shaders
+                        o.images[at].read |= p.after.stages & o.shaders
+                        saw_read = true
+                    }
+                }
+            }
+            if saw_read {
+                let fresh = false
+                for u in o.images {
+                    if u.written.stages != 0 && o.shaders & ~u.seen != 0 {
+                        fresh = true
+                        break
+                    }
+                }
+                o.fresh = fresh
+            }
+        }
+        if has_mem {
+            o.settle(b)
+        }
     }
 }
 
 /// What was gathered now counts as done, after the barrier.
 priv fn Ordering.command_follows(mut o: Ordering) {
+    if !o.pending_images.is_empty() {
+        o.pending_images.clear()
+    }
     if o.coming != 0 {
         o.reading |= o.coming
         o.coming = 0

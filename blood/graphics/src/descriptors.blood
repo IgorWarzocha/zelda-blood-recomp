@@ -52,10 +52,11 @@ pub struct Descriptors {
     /// The game uses few different samplers, so they are kept.
     priv samplers: Map<SamplerSpec, Pair>
     priv placed: Map<u64, SamplerSpec>
+    priv arena: vulkan_sys.CallArena
 }
 
 pub fn Descriptors.new() -> Descriptors {
-    Descriptors { tables: [], entries: Map.new(), samplers: Map.new(), placed: Map.new() }
+    Descriptors { tables: [], entries: Map.new(), samplers: Map.new(), placed: Map.new(), arena: vulkan_sys.CallArena.new() }
 }
 
 priv fn key(table: u64, slot: u32) -> u64 {
@@ -130,7 +131,14 @@ pub fn Descriptors.put_texture(
     t.show(texture)
     d.empty(mut t, mut g, mut r, table, slot)?
     d.entries.insert(at, Entry { texture, look, stored, open: false })
-    if stored { let _ = d.open_slot(t, mut g, table, slot)? }
+    if stored {
+        if (t.image(texture).usage & vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT) == 0 {
+            if t.promote_storage(mut g, mut r, texture)? {
+                d.refresh_texture(t, mut g, texture, at)?
+            }
+        }
+        let _ = d.open_slot(t, mut g, table, slot)?
+    }
     let spec = try {
         t.view(g.device, texture, look, .Sampled)?
     } catch {
@@ -143,13 +151,54 @@ pub fn Descriptors.put_texture(
     let arrayed = spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
         || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY
         || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
-    g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + slot, image.sampled(g, spec)?)?
+    g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + slot, image.sampled_in(g, spec, mut d.arena)?)?
     if spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D && spec.layers == 1 {
         // Shaders may declare it as an array all the same.
         let array = gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }
-        g.heap.place(to.base + to.count + slot, image.sampled(g, array)?)?
+        g.heap.place(to.base + to.count + slot, image.sampled_in(g, array, mut d.arena)?)?
     }
     d.tell(mut g, to, slot, t.facts(texture, spec))?
+}
+
+/// Re-encode existing descriptor slots referencing a texture after its backing
+/// image was replaced (e.g. promoted to include `VK_IMAGE_USAGE_STORAGE_BIT`).
+priv fn Descriptors.refresh_texture(
+    mut d: Descriptors,
+    t: Textures,
+    mut g: gpu.Gpu,
+    texture: u64,
+    skip: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let matching: Vec<u64> = []
+    d.entries.for_each { other_at, e =>
+        if other_at != skip && e.texture == texture {
+            matching.push(other_at)
+        }
+    }
+    let image = t.image(texture)
+    for other_at in matching {
+        let .Some(e) = d.entries.lookup(other_at) else { continue }
+        let other_table = other_at >> 32
+        let other_slot = (other_at & 0xffff_ffff).to_u32()
+        let to = d.tables[other_table]
+        let found: Option<gpu.ViewSpec> = try t.view(g.device, e.texture, e.look, .Sampled)
+        if found is .Some(spec) {
+            let arrayed = spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
+                || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+            g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + other_slot, image.sampled_in(g, spec, mut d.arena)?)?
+            if spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D && spec.layers == 1 {
+                let array = gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }
+                g.heap.place(to.base + to.count + other_slot, image.sampled_in(g, array, mut d.arena)?)?
+            }
+        }
+        if e.open {
+            let sfound: Option<gpu.ViewSpec> = try t.view(g.device, e.texture, e.look, .Stored)
+            if sfound is .Some(sspec) {
+                g.heap.place(to.base + 2 * to.count + other_slot, image.stored_in(g, sspec, mut d.arena)?)?
+            }
+        }
+    }
 }
 
 /// The texture in a slot.
@@ -175,8 +224,8 @@ pub fn Descriptors.lend(
             kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D, format: image.format
             swizzle: [0, 0, 0, vulkan_sys.VK_COMPONENT_SWIZZLE_ONE]
         }
-        g.heap.place(to.base + slot, image.sampled(g, spec)?)?
-        g.heap.place(to.base + to.count + slot, image.sampled(g, gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec })?)?
+        g.heap.place(to.base + slot, image.sampled_in(g, spec, mut d.arena)?)?
+        g.heap.place(to.base + to.count + slot, image.sampled_in(g, gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }, mut d.arena)?)?
         d.tell(mut g, to, slot, facts_of(spec, image.width, image.height, 1))?
         d.tables[table].lent = image.raw
     }
@@ -194,10 +243,11 @@ priv fn Descriptors.open_slot(
     let at = key(table, slot)
     let .Some(e) = d.entries.lookup(at) else { return false }
     if e.open { return true }
+    if (t.image(e.texture).usage & vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT) == 0 { return false }
     let found: Option<gpu.ViewSpec> = try t.view(g.device, e.texture, e.look, .Stored)
     let .Some(spec) = found else { return false }
     let to = d.tables[table]
-    g.heap.place(to.base + 2 * to.count + slot, t.image(e.texture).stored(g, spec)?)?
+    g.heap.place(to.base + 2 * to.count + slot, t.image(e.texture).stored_in(g, spec, mut d.arena)?)?
     d.entries.insert(at, Entry { open: true, ..e })
     true
 }
@@ -280,13 +330,21 @@ pub fn Descriptors.put_sampler(
 /// The texture in a slot shaders store to, and which parts of it they reach.
 pub fn Descriptors.find_stored(
     mut d: Descriptors,
-    t: Textures,
+    mut t: Textures,
     mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
     table: u64,
     slot: u32
 ) -> Option<Placed> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
-    let .Some(e) = d.entries.lookup(key(table, slot)) else { return .None }
-    if t.is_lost(e.texture) || !d.open_slot(t, mut g, table, slot)? { return .None }
+    let at = key(table, slot)
+    let .Some(e) = d.entries.lookup(at) else { return .None }
+    if t.is_lost(e.texture) { return .None }
+    if !e.open && (t.image(e.texture).usage & vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT) == 0 {
+        if t.promote_storage(mut g, mut r, e.texture)? {
+            d.refresh_texture(t, mut g, e.texture, std.u64.MAX)?
+        }
+    }
+    if !d.open_slot(t, mut g, table, slot)? { return .None }
     .Some(Placed { texture: e.texture, parts: t.parts_of(e.texture, e.look, true) })
 }
 
@@ -338,7 +396,8 @@ pub fn Descriptors.retire(
     move d: Descriptors,
     mut g: gpu.Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
-    let Descriptors { samplers, .. } = d
+    let Descriptors { samplers, arena, .. } = d
+    arena.clear()
     let specs: Vec<SamplerSpec> = []
     for s in samplers.keys_view() {
         specs.push(s)

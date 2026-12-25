@@ -18,6 +18,12 @@ priv struct Name {
     desc: guest_layout.TexDesc
 }
 
+@derive(Copy, Eq, Hash)
+priv struct TargetViewKey {
+    texture: u64
+    spec: gpu.ViewSpec
+}
+
 @derive(Copy)
 priv struct TargetView {
     texture: u64
@@ -42,6 +48,10 @@ pub struct Textures {
     /// Counts writes.
     priv clock: u64
     priv views: Vec<TargetView>
+    priv view_map: Map<TargetViewKey, u64>
+    priv arena: vulkan_sys.CallArena
+    /// Bumped whenever a texture's backing image is replaced (e.g. storage promotion).
+    pub revision: u64
     copier: gpu.TileCopier
     priv decoder: gpu.AstcDecoder
     priv complained: bool
@@ -58,7 +68,7 @@ pub fn Textures.new(
     let decoder = gpu.AstcDecoder.new(mut g)?
     Textures {
         all: [], vacant: [], near: Map.new(), named: Map.new(), waiting: [], idle: []
-        filled: Ranges.none(), drawn: [], clock: 0, views: [], copier, decoder, complained: false
+        filled: Ranges.none(), drawn: [], clock: 0, views: [], view_map: Map.new(), arena: vulkan_sys.CallArena.new(), revision: 0, copier, decoder, complained: false
     }
 }
 
@@ -711,6 +721,86 @@ priv fn Textures.supersede(mut t: Textures, id: u64, part: u64, when: u64, other
     }
 }
 
+/// Promote a non-storage image to include `VK_IMAGE_USAGE_STORAGE_BIT` when
+/// registered as a storage image without the builder `IMAGE` flag.
+pub fn Textures.promote_storage(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    id: u64
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if !t.all[id].live {
+        return false
+    }
+    let old = t.all[id].image
+    if old.usage & vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT != 0 {
+        return true
+    }
+    if t.all[id].mirror == .Decoded || old.samples > 1 {
+        return false
+    }
+    let info_opt: Option<guest_layout.FormatInfo> = try guest_layout.format_info(t.all[id].desc.format)
+    let .Some(info) = info_opt else {
+        return false
+    }
+    if info.depth || info.stencil || info.block.width != 1 {
+        return false
+    }
+    let spec = image_spec(g.device, t.all[id].desc, t.all[id].layout.layers, info)?
+    spec.usage |= vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT
+    let created: Option<gpu.Image> = try gpu.Image.new(g.device, g.allocator, spec)
+    let .Some(next) = created else {
+        return false
+    }
+    if next.usage & vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT == 0 {
+        g.retire(.Image { image: next })?
+        return false
+    }
+    r.interrupt(mut g)?
+    if !t.all[id].blank {
+        next.begin(mut g, mut r.ordering, false)?
+        for layer in 0..old.layers {
+            for level in 0..old.levels {
+                let part_region = gpu.Region {
+                    level
+                    layer
+                    aspect: old.aspect
+                    width: halved(old.width, level)
+                    height: halved(old.height, level)
+                    depth: halved(old.depth, level)
+                }
+                g.copy_image(mut r.ordering, old, part_region, next, part_region)?
+            }
+        }
+        r.wrote_image(next.raw)
+    }
+    t.drop_views(mut g, id)?
+    r.ordering.forget(old.raw)
+    r.forget_image(mut g, old.raw)?
+    g.retire(.Image { image: old })?
+    t.all[id].image = next
+    t.revision += 1
+    true
+}
+
+priv fn Textures.drop_views(
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    id: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let kept: Vec<TargetView> = []
+    let views = std.mem.replace(mut t.views, [])
+    for v in views {
+        if v.texture == id {
+            let _ = t.view_map.remove(TargetViewKey { texture: id, spec: v.spec })
+            g.retire(.View { raw: v.raw })?
+        } else {
+            kept.push(v)
+        }
+    }
+    t.views = kept
+}
+
 /// A view to draw into.
 pub fn Textures.target(
     mut t: Textures,
@@ -719,14 +809,14 @@ pub fn Textures.target(
     spec: gpu.ViewSpec
 ) -> gpu.Target needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     let image = t.all[id].image
-    for v in t.views {
-        if v.texture == id && v.spec == spec {
-            return gpu.Target { image: image.raw, view: v.raw }
-        }
+    let key = TargetViewKey { texture: id, spec }
+    if t.view_map.lookup(key) is .Some(raw) {
+        return gpu.Target { image: image.raw, view: raw, aspect: image.aspect }
     }
-    let raw = image.target(g, spec)?
+    let raw = image.target_in(g, spec, mut t.arena)?
+    t.view_map.insert(key, raw)
     t.views.push(TargetView { texture: id, spec, raw })
-    gpu.Target { image: image.raw, view: raw }
+    gpu.Target { image: image.raw, view: raw, aspect: image.aspect }
 }
 
 /// One user fewer.
@@ -893,16 +983,7 @@ priv fn Textures.detach(
     if t.named.lookup(name) == .Some(id) {
         let _ = t.named.remove(name)
     }
-    let kept: Vec<TargetView> = []
-    let views = std.mem.replace(mut t.views, [])
-    for v in views {
-        if v.texture == id {
-            g.retire(.View { raw: v.raw })?
-        } else {
-            kept.push(v)
-        }
-    }
-    t.views = kept
+    t.drop_views(mut g, id)?
     r.ordering.forget(t.all[id].image.raw)
     g.retire(.Image { image: t.all[id].image })?
     t.all[id].live = false
@@ -935,7 +1016,8 @@ pub fn Textures.retire(
             t.detach(mut g, mut r, id)?
         }
     }
-    let Textures { copier, decoder, .. } = t
+    let Textures { copier, decoder, arena, .. } = t
+    arena.clear()
     copier.retire(mut g)?
     decoder.retire(mut g)?
 }

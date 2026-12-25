@@ -63,6 +63,9 @@ pub struct Reports {
     high: u64
     /// The card's clock and the game's at one moment, before any time asked for.
     moment: Option<(u64, u64)>
+    /// Monotonic host time when `moment` was last calibrated.
+    moment_ns: u64
+    arena: vulkan_sys.CallArena
 }
 
 /// The game's clock at a time from `std.sys.Clock.now`.
@@ -108,6 +111,8 @@ pub fn Reports.new(
         low: std.u64.MAX
         high: 0
         moment: .None
+        moment_ns: 0
+        arena: vulkan_sys.CallArena.new()
     }
 }
 
@@ -119,6 +124,7 @@ pub fn Reports.retire(
         g.retire(.Queries { raw: p.pool })?
         g.retire(.Buffer { buffer: p.results })?
     }
+    r.arena.clear()
     g.retire(.Buffer { buffer: r.counter })?
     g.retire(.Pipeline { raw: r.pipeline })?
 }
@@ -241,8 +247,10 @@ priv fn Reports.tick(
     command: u64,
     top: bool
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
-    if r.moment.is_none() {
+    let now = std.sys.Clock.now()
+    if r.moment.is_none() || now < r.moment_ns || now - r.moment_ns >= 1_000_000_000 {
         r.moment = .Some(calibrate(g.device, r.hz)?)
+        r.moment_ns = now
     }
     let q = r.take(g, true)?
     let stage = if top { vulkan_sys.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT } else { vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT }
@@ -422,8 +430,7 @@ pub fn Reports.write(
     table.append_move(std.mem.replace(mut r.pointers, []))
     let address = g.stage_words(table)?
 
-    let a = vulkan_sys.CallArena.new()
-    defer a.clear()
+    r.arena.clear()
     let flags = vulkan_sys.VK_QUERY_RESULT_64_BIT | vulkan_sys.VK_QUERY_RESULT_WAIT_BIT
     for c in r.copies {
         let p = r.pages[c.page]
@@ -440,10 +447,10 @@ pub fn Reports.write(
     for (place, bytes) in written {
         o.write(place, bytes, COMPUTE_BOTH, mut b)
     }
-    o.emit(command, b, false, mut a)
+    o.emit(command, b, false, mut r.arena)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, r.pipeline)
-    push_addresses(command, 0, [address], mut a)
-    push_words(command, 8, [count.to_u32()], mut a)
+    push_addresses(command, 0, [address], mut r.arena)
+    push_words(command, 8, [count.to_u32()], mut r.arena)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
     o.wrote(r.counter.address, 8, COMPUTE_WRITE)
     for (place, bytes) in written {
@@ -454,5 +461,4 @@ pub fn Reports.write(
     r.places.clear()
     r.low = std.u64.MAX
     r.high = 0
-    r.moment = .None
 }
