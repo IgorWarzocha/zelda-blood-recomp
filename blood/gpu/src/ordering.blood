@@ -21,6 +21,12 @@ const PASS_WRITES: u64 = vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | vul
 const SHADER_READS: u64 = vulkan_sys.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
 const INDIRECT_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT
 const INDIRECT_READS: u64 = vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT
+const TRANSFER_READS: u64 = vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT
+    | vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT
+    | vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
+    | vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT
+    | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
+    | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
 const ANY_STAGE: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
 const ANY_READ: u64 = vulkan_sys.VK_ACCESS_2_MEMORY_READ_BIT
 const ANY_WRITE: u64 = vulkan_sys.VK_ACCESS_2_MEMORY_WRITE_BIT
@@ -96,7 +102,39 @@ priv struct PendingImage {
     after: Use
 }
 
+/// Opt-in per-interval Vulkan recording counters (`ZELDA_GPU_STATS=1`).
+@derive(Copy)
+pub struct GpuStats {
+    pub enabled: bool = false
+    pub submits: u64 = 0
+    pub draws: u64 = 0
+    pub dispatches: u64 = 0
+    pub rps_opened: u64 = 0
+    pub end_rp_target: u64 = 0
+    pub end_rp_writes: u64 = 0
+    pub end_rp_clear_clash: u64 = 0
+    pub end_rp_barrier: u64 = 0
+    pub end_rp_reports: u64 = 0
+    pub end_rp_clear: u64 = 0
+    pub end_rp_interrupt: u64 = 0
+    pub mem_barriers: u64 = 0
+    pub mem_any_read: u64 = 0
+    pub mem_copy_src: u64 = 0
+    pub img_barriers: u64 = 0
+    pub img_barrier_objs: u64 = 0
+    pub img_fallback_mem: u64 = 0
+    pub mem_honour_barriers: u64 = 0
+    pub mem_after_shaders: u64 = 0
+    pub mem_copy_wrote: u64 = 0
+    pub compare_batches: u64 = 0
+    pub compare_items: u64 = 0
+    pub query_flushes: u64 = 0
+    pub clears_folded: u64 = 0
+    pub clears_alone: u64 = 0
+}
+
 pub struct Ordering {
+    pub stats: GpuStats
     shaders: u64
     local_read: bool
     writes: Vec<Written>
@@ -136,6 +174,7 @@ pub struct Ordering {
 
 pub fn Ordering.new(device: Device) -> Ordering {
     Ordering {
+        stats: GpuStats {}
         shaders: shader_stages(device.caps)
         local_read: device.caps.local_read
         writes: []
@@ -180,7 +219,7 @@ pub fn shader_stages(c: Caps) -> u64 {
 /// Memory about to be read.
 pub fn Ordering.read(mut o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
     o.coming |= by.stages
-    o.after_writes(place, bytes, Use { stages: by.stages, access: ANY_READ }, false, mut b)
+    o.after_writes(place, bytes, by, false, mut b)
 }
 
 /// Smallest index whose entry ends strictly after `place`, or `o.writes.len()`.
@@ -230,7 +269,7 @@ pub fn Ordering.write(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barri
     if o.reading != 0 && by.stages & ~o.waited != 0 {
         b.add(Use { stages: o.reading, access: 0 }, by)
     }
-    o.after_writes(place, bytes, Use { stages: by.stages, access: by.access | ANY_READ }, true, mut b)
+    o.after_writes(place, bytes, by, true, mut b)
 }
 
 priv fn Ordering.sync_write_bounds(mut o: Ordering) {
@@ -374,6 +413,7 @@ pub fn Ordering.image_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use, 
             o.add_image_barrier(image, known, u.written, by, mut b)
         } else {
             b.add(u.written, by)
+            if o.stats.enabled { o.stats.img_fallback_mem += 1 }
         }
     }
     if writes {
@@ -382,6 +422,7 @@ pub fn Ordering.image_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use, 
                 o.add_image_barrier(image, known, Use { stages: u.read, access: 0 }, by, mut b)
             } else {
                 b.add(Use { stages: u.read, access: 0 }, by)
+                if o.stats.enabled { o.stats.img_fallback_mem += 1 }
             }
         }
         o.images[at] = ImageUse { image, aspect: known, written: by, seen: 0, read: 0, coming: true }
@@ -458,6 +499,7 @@ pub fn Ordering.sample_images_in(mut o: Ordering, stages: u64, except: [u64], lo
                 o.add_image_barrier(u.image, u.aspect, u.written, after, mut b)
             } else {
                 b.add(u.written, after)
+                if o.stats.enabled { o.stats.img_fallback_mem += 1 }
             }
             if !local_fb {
                 b.outside = true
@@ -520,9 +562,16 @@ pub fn Ordering.ask(mut o: Ordering, bits: u32) {
 /// Copies of ours come after everything shaders wrote, asked or not.
 pub fn Ordering.after_shaders(mut o: Ordering, mut b: Barrier) {
     if o.stored != 0 {
+        if o.stats.enabled { o.stats.mem_after_shaders += 1 }
         b.add(
             Use { stages: o.stored, access: vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT },
-            Use { stages: TRANSFER_STAGES | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access: ANY_READ | ANY_WRITE }
+            Use {
+                stages: TRANSFER_STAGES | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                access: vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT
+                    | vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT
+                    | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+                    | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+            }
         )
         o.stored = 0
     }
@@ -531,8 +580,9 @@ pub fn Ordering.after_shaders(mut o: Ordering, mut b: Barrier) {
 /// Show copies to whatever draws or dispatches next.
 pub fn Ordering.show_copies(mut o: Ordering, mut b: Barrier) {
     if o.copied {
+        if o.stats.enabled { o.stats.mem_copy_wrote += 1 }
         o.copied = false
-        b.add(COPY_WRITE, Use { stages: VERTEX_INPUT | INDIRECT_STAGES | o.shaders, access: ANY_READ })
+        b.add(COPY_WRITE, Use { stages: VERTEX_INPUT | INDIRECT_STAGES | o.shaders, access: TRANSFER_READS })
     }
 }
 
@@ -570,6 +620,7 @@ pub fn Ordering.honour_in(mut o: Ordering, kinds: u32, sampled: u64, except: [u6
     if live == 0 {
         return
     }
+    if o.stats.enabled { o.stats.mem_honour_barriers += 1 }
     let after = Use { stages: 0, access: 0 }
     if live & ORDER_PRIMITIVES != 0 {
         after.stages |= VERTEX_INPUT | o.shaders
@@ -628,6 +679,17 @@ pub fn Ordering.emit(
     let has_imgs = !o.pending_images.is_empty()
     if !has_mem && !has_imgs {
         return
+    }
+    if o.stats.enabled {
+        if has_mem {
+            o.stats.mem_barriers += 1
+            if b.after.access & ANY_READ != 0 { o.stats.mem_any_read += 1 }
+            if b.before.access & vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT != 0 { o.stats.mem_copy_src += 1 }
+        }
+        if has_imgs {
+            o.stats.img_barriers += 1
+            o.stats.img_barrier_objs += o.pending_images.len()
+        }
     }
     let info = vulkan_sys.VkDependencyInfo.empty()
     if in_pass {
@@ -717,13 +779,36 @@ priv fn Ordering.command_follows(mut o: Ordering) {
 priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
     let whole = b.after.stages & ANY_STAGE != 0
     let stages = if whole { std.u64.MAX } else { b.after.stages }
-    // Reads of every kind, or else only the ones named, which count for images.
     let any_read = b.after.access & ANY_READ != 0
-    if any_read && o.writes.len() > 0 {
+    let buf_stages: u64 = if any_read {
+        stages
+    } else {
+        let covered: u64 = 0
+        if b.after.access & vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT != 0 {
+            covered |= stages & vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT
+        }
+        if b.after.access & vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT != 0 {
+            covered |= stages & vulkan_sys.VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT
+        }
+        if b.after.access & vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT != 0 {
+            covered |= stages & vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT
+        }
+        if b.after.access & vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT != 0 {
+            covered |= stages & vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT
+        }
+        if b.after.access & vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT != 0 {
+            covered |= stages & TRANSFER_STAGES
+        }
+        if b.after.access & vulkan_sys.VK_ACCESS_2_SHADER_READ_BIT != 0 {
+            covered |= stages & o.shaders
+        }
+        covered
+    }
+    if buf_stages != 0 && o.writes.len() > 0 {
         let kept: u64 = 0
         for i in 0..o.writes.len() {
             let w = o.writes[i]
-            let seen = if covers(b.before, w.by) { w.seen | stages } else { w.seen }
+            let seen = if covers(b.before, w.by) { w.seen | buf_stages } else { w.seen }
             if seen != std.u64.MAX {
                 o.writes[kept] = Written { seen, ..w }
                 kept += 1

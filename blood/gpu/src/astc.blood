@@ -188,7 +188,7 @@ pub fn AstcDecoder.run(
     let encodes = false
     for j in d.jobs {
         o.read(j.low, j.high - j.low, COMPUTE_READ, mut b)
-        o.image(j.image, COPY_WRITE, true, mut b)
+        o.image_aspect(j.image, vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, COPY_WRITE, true, mut b)
         encodes = encodes || j.blocks.is_some()
     }
     o.emit(command, b, false, mut a)

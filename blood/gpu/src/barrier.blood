@@ -83,13 +83,14 @@ pub fn Image.begin(
     defer a.clear()
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     let nothing = Use { stages: 0, access: 0 }
-    i.order(command, nothing, Use { stages: ANY_STAGE, access: ANY_READ | ANY_WRITE }, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, general, mut a)
     let compressed = if format_block(i.format) is .Some(b) { b.width > 1 } else { false }
     if !zeros || compressed {
+        i.order(command, nothing, Use { stages: ANY_STAGE, access: ANY_READ | ANY_WRITE }, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, general, mut a)
         return
     }
+    i.order(command, nothing, COPY_WRITE, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, general, mut a)
     let b = Barrier {}
-    o.image(i.raw, COPY_WRITE, true, mut b)
+    o.image_aspect(i.raw, i.aspect, COPY_WRITE, true, mut b)
     o.emit(command, b, false, mut a)
     let value = a.put_u32s([0, 0, 0, 0])
     let range = i.whole().put(mut a)

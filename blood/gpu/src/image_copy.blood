@@ -112,10 +112,10 @@ pub fn Gpu.copy_image(
     let b = Barrier {}
     o.after_shaders(mut b)
     if from.raw == to.raw {
-        o.image(from.raw, COPY_BOTH, true, mut b)
+        o.image_aspect(from.raw, from.aspect | to.aspect, COPY_BOTH, true, mut b)
     } else {
-        o.image(from.raw, COPY_READ, false, mut b)
-        o.image(to.raw, COPY_WRITE, true, mut b)
+        o.image_aspect(from.raw, from.aspect, COPY_READ, false, mut b)
+        o.image_aspect(to.raw, to.aspect, COPY_WRITE, true, mut b)
     }
     o.emit(command, b, false, mut a)
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL

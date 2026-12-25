@@ -125,6 +125,7 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
         fail .Unsupported
     }
     let ordering = Ordering.new(g.device)
+    ordering.stats.enabled = g.stats_enabled
     let reports = Reports.new(mut g, mut ordering, hz)?
     let conditions = Conditions.new(mut g)?
     let rate_kernel: Option<RateKernel> = if g.device.caps.shading_rate.is_some() { .Some(RateKernel.new(mut g)?) } else { .None }
@@ -274,6 +275,9 @@ priv fn Recorder.drew(mut r: Recorder, image: u64, aspect: u32, by: Use) {
 /// may leave anything in push data.
 pub fn Recorder.interrupt(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let command = r.start(mut g)?
+    if r.ordering.stats.enabled && r.pass.is_some() {
+        r.ordering.stats.end_rp_interrupt += 1
+    }
     r.leave(command)
     r.flush_clears(command)
     r.bound.clear_push()
@@ -296,6 +300,14 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
     r.ordering.show_processor(mut b)
     r.ordering.emit(command, b, false, mut r.arena)
     r.arena.clear()
+    if r.ordering.stats.enabled {
+        r.ordering.stats.submits += 1
+        let s = r.ordering.stats
+        if s.submits % 250 == 0 {
+            std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone}")
+            r.ordering.stats = GpuStats { enabled: true }
+        }
+    }
 }
 
 /// Whether a report still to be written lands in something shaders read.
@@ -386,6 +398,7 @@ priv fn Recorder.continues(r: Recorder, t: Targets, w: Writes) -> bool {
 pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     d.state.check(g.device.caps)?
     let command = r.start(mut g)?
+    if r.ordering.stats.enabled { r.ordering.stats.draws += 1 }
     if r.reports.is_waiting() {
         let needed = r.needs_reports(d.reach)
         for s in d.streams {
@@ -398,6 +411,7 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
             needed = needed || r.reports.touches(from.place, from.bytes)
         }
         if needed {
+            if r.ordering.stats.enabled && r.pass.is_some() { r.ordering.stats.end_rp_reports += 1 }
             r.write_reports(mut g)?
         }
     }
@@ -422,6 +436,15 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
         }
     }
     if clear_clash || !r.continues(t, writes) {
+        if r.ordering.stats.enabled && r.pass is .Some(p) {
+            if clear_clash {
+                r.ordering.stats.end_rp_clear_clash += 1
+            } else if p.targets != t {
+                r.ordering.stats.end_rp_target += 1
+            } else {
+                r.ordering.stats.end_rp_writes += 1
+            }
+        }
         r.leave(command)
         r.take_clears(command, t, d.reach)
         r.make_rates(mut g, t)?
@@ -468,6 +491,7 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     }
     r.reach(d.reach, r.ordering.shaders, ready, mut b)
     if r.pass.is_some() && !b.fits_pass() {
+        if r.ordering.stats.enabled { r.ordering.stats.end_rp_barrier += 1 }
         r.leave(command)
         if r.condition is .Some(c) {
             c.wait(mut r.ordering, mut b)
@@ -545,6 +569,10 @@ priv fn Recorder.open(
     b: Barrier
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let writes = first
+    if r.ordering.stats.enabled {
+        r.ordering.stats.rps_opened += 1
+        r.ordering.stats.clears_folded += r.clears.len()
+    }
     let depth_clear: Option<[u32; 4]> = .None
     let stencil_clear: Option<[u32; 4]> = .None
     let color_clears: [Option<[u32; 4]>; 8] = [.None; 8]
@@ -648,6 +676,7 @@ priv fn Recorder.open(
 
 pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
+    if r.ordering.stats.enabled { r.ordering.stats.dispatches += 1 }
     if r.reports.is_waiting() {
         let needed = r.needs_reports(d.reach)
         if d.groups is .Indirect { from } {
@@ -708,6 +737,10 @@ pub fn Recorder.compare(
     pairs: [Pair]
 ) -> Vec<Condition> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     r.interrupt(mut g)?
+    if r.ordering.stats.enabled {
+        r.ordering.stats.compare_batches += 1
+        r.ordering.stats.compare_items += pairs.len()
+    }
     for p in pairs {
         if r.reports.touches(p.first.place, 8) || r.reports.touches(p.second.place, 8) {
             r.reports.write(mut g, mut r.ordering)?
@@ -896,6 +929,7 @@ priv fn Recorder.clear_now(
     layers: u32,
     condition: Option<Condition>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if r.ordering.stats.enabled { r.ordering.stats.clears_alone += 1 }
     // Opening a pass clears whether the condition holds or not.
     r.open_alone(command, w, layers, condition.is_none(), condition)
     if condition is .Some(c) {
@@ -989,9 +1023,11 @@ pub fn Recorder.clear(
                 return
             }
             r.leave(command)
+            if r.ordering.stats.enabled { r.ordering.stats.end_rp_clear += 1 }
             r.ordering.emit(command, b, false, mut r.arena)
         }
     }
+    if r.ordering.stats.enabled && r.pass.is_some() { r.ordering.stats.end_rp_clear += 1 }
     r.leave(command)
     if layers != 1 || r.condition.is_some() {
         r.flush_clears(command)

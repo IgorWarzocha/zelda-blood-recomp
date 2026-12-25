@@ -21,10 +21,10 @@ pub fn Recorder.copy_texels(
     let needed = Barrier {}
     if to_image {
         r.ordering.read(rows.at.place, rows.at.bytes, COPY_READ, mut needed)
-        r.ordering.image(image.raw, COPY_WRITE, true, mut needed)
+        r.ordering.image_aspect(image.raw, image.aspect, COPY_WRITE, true, mut needed)
     } else {
         r.ordering.write(rows.at.place, rows.at.bytes, COPY_WRITE, mut needed)
-        r.ordering.image(image.raw, COPY_READ, false, mut needed)
+        r.ordering.image_aspect(image.raw, image.aspect, COPY_READ, false, mut needed)
     }
     r.ordering.emit(command, needed, false, mut r.arena)
     let copies: Vec<vulkan_sys.VkBufferImageCopy> = []

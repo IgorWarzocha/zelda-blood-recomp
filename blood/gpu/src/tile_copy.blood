@@ -35,6 +35,7 @@ pub struct Rows {
 priv struct Job {
     /// Zero when there are rows instead.
     image: u64
+    aspect: u32
     rows: Option<Rows>
     copy: vulkan_sys.VkBufferImageCopy
     /// Places it may touch.
@@ -179,7 +180,7 @@ pub fn TileCopier.add(
         std.sys.Stdio.eprintln("vk: impossible tile copy, format ${image.format}, ${area.width}x${area.height}x${area.depth}, level ${area.level}")
         fail .Unsupported
     }
-    t.divide(mut g, mut o, memory, area, owned, image.raw, .None, to_image)?
+    t.divide(mut g, mut o, memory, area, owned, image.raw, image.aspect, .None, to_image)?
 }
 
 /// Queue a copy between the tiled memory of a texture and plain rows. The
@@ -198,7 +199,7 @@ pub fn TileCopier.add_rows(
         std.sys.Stdio.eprintln("vk: impossible copy of rows, ${area.width}x${area.height}x${area.depth}, level ${area.level}")
         fail .Unsupported
     }
-    t.divide(mut g, mut o, memory, area, [], 0, .Some(rows), !to_memory)?
+    t.divide(mut g, mut o, memory, area, [], 0, 0, .Some(rows), !to_memory)?
 }
 
 /// Queue a copy in pieces that fit.
@@ -210,6 +211,7 @@ priv fn TileCopier.divide(
     area: TileArea,
     owned: [tiling.ByteRange],
     image: u64,
+    aspect: u32,
     plain: Option<Rows>,
     to_image: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
@@ -245,7 +247,7 @@ priv fn TileCopier.divide(
                 height: std.num.min(lines * b.height, area.height - top)
                 depth: slices
                 ..area
-            }, owned, image, part)?
+            }, owned, image, aspect, part)?
             y += lines
         }
         z += slices
@@ -260,6 +262,7 @@ priv fn TileCopier.piece(
     whole: TileArea,
     owned: [tiling.ByteRange],
     image: u64,
+    aspect: u32,
     plain: Option<Rows>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let l = whole.geometry
@@ -321,6 +324,7 @@ priv fn TileCopier.piece(
     ]
     t.jobs.push(Job {
         image
+        aspect
         rows: plain
         copy: image_copy(area, t.used)
         low: start
@@ -465,9 +469,20 @@ pub fn TileCopier.run(
     defer a.clear()
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     // Scratch is reused from here on, so earlier users must be done with it.
+    let sbar = vulkan_sys.VkBufferMemoryBarrier2.empty()
+    sbar.src_stage_mask = COMPUTE_BOTH.stages | COPY_BOTH.stages
+    sbar.src_access_mask = COMPUTE_BOTH.access | COPY_BOTH.access
+    sbar.dst_stage_mask = COMPUTE_BOTH.stages | COPY_BOTH.stages
+    sbar.dst_access_mask = COMPUTE_BOTH.access | COPY_BOTH.access
+    sbar.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+    sbar.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+    sbar.buffer = t.scratch.raw
+    sbar.size = SCRATCH
+    let sdep = vulkan_sys.VkDependencyInfo.empty()
+    sdep.buffer_memory_barrier_count = 1
+    sdep.p_buffer_memory_barriers = sbar.put(mut a)
+    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, sdep.put(mut a))
     let b = Barrier {}
-    b.add(COMPUTE_BOTH, COPY_BOTH)
-    b.add(COPY_BOTH, COMPUTE_BOTH)
     o.after_shaders(mut b)
     let fetched = false
     for j in t.jobs {
@@ -485,10 +500,10 @@ pub fn TileCopier.run(
         }
         if t.to_image {
             o.read(j.low, j.high - j.low, COMPUTE_READ, mut b)
-            o.image(j.image, if fetch { COPY_BOTH } else { COPY_WRITE }, true, mut b)
+            o.image_aspect(j.image, j.aspect, if fetch { COPY_BOTH } else { COPY_WRITE }, true, mut b)
         } else {
             o.write(j.low, j.high - j.low, COMPUTE_BOTH, mut b)
-            o.image(j.image, COPY_READ, false, mut b)
+            o.image_aspect(j.image, j.aspect, COPY_READ, false, mut b)
         }
     }
     o.emit(command, b, false, mut a)

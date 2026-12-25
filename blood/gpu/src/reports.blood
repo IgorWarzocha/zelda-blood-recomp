@@ -411,6 +411,7 @@ pub fn Reports.write(
     if r.rows.is_empty() {
         return
     }
+    if o.stats.enabled { o.stats.query_flushes += 1 }
     let command = g.command()?
     let count = r.rows.len() / ROW
     let epoch: u64 = 0
@@ -432,16 +433,31 @@ pub fn Reports.write(
 
     r.arena.clear()
     let flags = vulkan_sys.VK_QUERY_RESULT_64_BIT | vulkan_sys.VK_QUERY_RESULT_WAIT_BIT
-    for c in r.copies {
-        let p = r.pages[c.page]
-        r.pages[c.page].last = g.upcoming()
-        vulkan_sys.VulkanRaw.cmd_copy_query_pool_results(command, p.pool, c.first, c.count, p.results.raw, c.first.to_u64() * 8, 8, flags)
+    if !r.copies.is_empty() {
+        let qbarriers: Vec<vulkan_sys.VkBufferMemoryBarrier2> = Vec.with_capacity(r.copies.len())
+        for c in r.copies {
+            let p = r.pages[c.page]
+            r.pages[c.page].last = g.upcoming()
+            vulkan_sys.VulkanRaw.cmd_copy_query_pool_results(command, p.pool, c.first, c.count, p.results.raw, c.first.to_u64() * 8, 8, flags)
+            let qb = vulkan_sys.VkBufferMemoryBarrier2.empty()
+            qb.src_stage_mask = vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT
+            qb.src_access_mask = vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT
+            qb.dst_stage_mask = vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+            qb.dst_access_mask = vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+            qb.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+            qb.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+            qb.buffer = p.results.raw
+            qb.offset = c.first.to_u64() * 8
+            qb.size = c.count.to_u64() * 8
+            qbarriers.push(qb)
+        }
+        let dep = vulkan_sys.VkDependencyInfo.empty()
+        dep.buffer_memory_barrier_count = qbarriers.len().to_u32()
+        dep.p_buffer_memory_barriers = vulkan_sys.VkBufferMemoryBarrier2.put_all(qbarriers, mut r.arena)
+        vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut r.arena))
     }
     let written = runs(mut r.places)
     let b = Barrier {}
-    if !r.copies.is_empty() {
-        b.add(COPY_WRITE, COMPUTE_READ)
-    }
     o.after_shaders(mut b)
     o.write(r.counter.address, 8, COMPUTE_BOTH, mut b)
     for (place, bytes) in written {
