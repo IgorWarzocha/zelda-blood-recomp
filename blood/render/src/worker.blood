@@ -1,0 +1,310 @@
+namespace render
+
+// The thread that owns the card. It takes the game's work in order, runs the
+// queues, and hands over what it recorded whenever it runs dry.
+
+/// The longest the card may take before we say so.
+priv const SLOW_NS: u64 = 5_000_000_000
+
+pub linear struct Worker {
+    world: World
+    queues: Vec<Queue>
+    /// Shaders read ahead of their first draw.
+    ready: u64
+}
+
+/// What each thread takes its work from.
+pub linear struct Channels {
+    pub work: std.sync.Channel<nvn_api.Work>
+    due: std.sync.Channel<Due>
+    frames: std.sync.Channel<Frame>
+}
+
+pub fn Channels.new() -> Channels {
+    Channels { work: std.sync.Channel.unbounded<nvn_api.Work>(), due: std.sync.Channel.unbounded<Due>(), frames: std.sync.Channel.unbounded<Frame>() }
+}
+
+/// Nobody uses them any more.
+pub fn Channels.close(move c: Channels) {
+    let Channels { work, due, frames } = c
+    work.release()
+    due.release()
+    frames.release()
+}
+
+/// `memory` is the file behind the game's memory, which starts at `base`, and
+/// `prepared` the directory of shaders compiled before.
+pub fn Worker.open(
+    move g: gpu.Gpu,
+    memory: i32,
+    base: u64,
+    bytes: u64,
+    clock_hz: u64,
+    prepared: str,
+    c: Channels
+) -> Worker needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Fs, std.sys.Stdio } fails { gpu.Error, shader.Error } {
+    let shared = gpu.GuestMemory.new(g, memory, bytes)?
+    let table = gpu.PageTable.new(mut g)?
+    let recorder = gpu.Recorder.new(mut g, clock_hz)?
+    let textures = graphics.Textures.new(mut g)?
+    let card = Card.new(move g, move recorder, graphics.Space.new(move shared, move table), move textures)
+    let pipelines = Pipelines.new(card.gpu)?
+    let shaders = Shaders.open(prepared)?
+    Worker { world: World.new(move card, move shaders, move pipelines, base, c.due.sink(), c.frames.sink()), queues: [], ready: 0 }
+}
+
+/// Serve the game until it hangs up.
+pub fn Worker.run(
+    mut r: Worker,
+    f: nvn_api.Front,
+    c: Channels
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    loop {
+        let next = c.work.try_recv()
+        match move next {
+            .Ok(work) => {
+                r.take(f, move work)?
+                continue
+            }
+            .Err(why) => {
+                if why == .Closed {
+                    return
+                }
+            }
+        }
+        // Out of work: let the card have what there is before anything else.
+        if r.world.is_wanted() {
+            let _ = r.world.submit(f)?
+            continue
+        }
+        if r.read_ahead() {
+            continue
+        }
+        let work = c.work.recv() catch {
+            std.sync.ChannelClosed { .. } => return
+        }
+        r.take(f, move work)?
+    }
+}
+
+/// Read one shader nobody has drawn with yet. False when all have been.
+priv fn Worker.read_ahead(
+    mut r: Worker
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } {
+    if r.ready >= r.world.shaders.all.len() {
+        return false
+    }
+    let at = r.ready
+    r.ready += 1
+    let _ = r.world.shaders.prepare(mut r.world.card.gpu, at) catch {
+        // The draw that needs it will say what is wrong.
+        _ => 0
+    }
+    true
+}
+
+/// Do one thing the game sent.
+priv fn Worker.take(
+    mut r: Worker,
+    f: nvn_api.Front,
+    move work: nvn_api.Work
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    match move work {
+        .QueueMade { queue } => {
+            while r.queues.len() <= queue.to_u64() {
+                r.queues.push(Queue.new(r.queues.len().to_u32()))
+            }
+        }
+        .Submit { queue, lists } => r.step(f, queue, .Lists { lists })?
+        .Mark { queue, done } => r.step(f, queue, .Mark { done })?
+        .Hold { queue, until } => r.step(f, queue, .Hold { until })?
+        .Show { queue, picture, crop, interval, shown, done } => {
+            r.step(f, queue, .Show { picture, crop, interval, shown, done })?
+        }
+        .Flush => r.run_queues(f)?
+        .Modes { upper_left, near_is_zero } => {
+            r.world.upper_left = upper_left
+            r.world.near_is_zero = near_is_zero
+            for q in mut r.queues {
+                q.lane.registers.raster_stale = true
+            }
+        }
+        .Fetch { address, bytes, done } => {
+            r.world.fetch(f, address, bytes) catch {
+                _ => r.world.check_work("memory the game wants to read")?
+            }
+            f.board.finish(done)
+        }
+        .TexelsOut { from, texels, address, row, image, done } => {
+            r.world.texels_out(f, from, texels, address, row, image) catch {
+                Fault { why, value } => r.world.complain(why, value)
+                _ => r.world.check_work("texels the game wants to read")?
+            }
+            f.board.finish(done)
+        }
+        other => {
+            r.world.change(move other) catch {
+                Fault { why, value } => r.world.complain(why, value)
+                _ => r.world.check_work("a change to the game's objects")?
+            }
+        }
+    }
+}
+
+priv fn Worker.step(
+    mut r: Worker,
+    f: nvn_api.Front,
+    queue: u32,
+    move step: Step
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let at = queue.to_u64()
+    if at >= r.queues.len() {
+        r.world.complain("work for a queue that is not there", at)
+        return
+    }
+    r.queues[at].steps.push(step)
+    r.run_queues(f)?
+}
+
+/// Let the queues take turns until all of them are done or waiting.
+priv fn Worker.run_queues(
+    mut r: Worker,
+    f: nvn_api.Front
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let moved = true
+    while moved {
+        moved = false
+        for i in 0..r.queues.len() {
+            if !r.queues[i].is_idle() && r.queues[i].run(mut r.world, f)? {
+                moved = true
+            }
+        }
+    }
+}
+
+/// Something other than a command failed. That is the end only if the card is
+/// gone.
+priv fn World.check_work(
+    mut w: World,
+    what: str
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    w.card.gpu.collect()?
+    w.complain(what, 0)
+}
+
+/// Bring the game's memory up to date with the images over it.
+priv fn World.fetch(
+    mut w: World,
+    f: nvn_api.Front,
+    address: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let saved = false
+    for (place, n) in w.card.space.places(address, bytes) {
+        if place & gpu.GUEST_PLACE != 0 && w.card.textures.is_ahead(place, n) {
+            w.card.textures.save(mut w.card.gpu, mut w.card.recorder, place, n)?
+            saved = true
+        }
+    }
+    if saved {
+        let value = w.submit(f)?
+        w.card.gpu.wait(value)?
+    }
+}
+
+priv fn World.texels_out(
+    mut w: World,
+    f: nvn_api.Front,
+    from: nvn_api.Bound,
+    texels: nvn_api.Region,
+    address: u64,
+    row: u64,
+    image: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error, Fault } {
+    let (buffer, p) = w.card.take_texels(from, texels)?
+    let value = w.submit(f)?
+    w.card.gpu.wait(value)?
+    let bytes = Vec.filled(p.bytes, 0u8)
+    buffer.read(0, mut bytes)?
+    let row = if row == 0 { p.row } else { row }
+    let rows = p.slice / p.row
+    let image = if image == 0 { row * rows } else { image }
+    for i in 0..p.bytes / p.slice {
+        for j in 0..rows {
+            let at = i * p.slice + j * p.row
+            guest.write(address + i * image + j * row, bytes[at..at + p.row])
+        }
+    }
+    w.card.gpu.retire(.Buffer { buffer })?
+}
+
+/// The game made, changed or let go of something.
+priv fn World.change(
+    mut w: World,
+    move work: nvn_api.Work
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+    match move work {
+        .PoolMade { pool, address, bytes, backing } => {
+            let behind: graphics.Backing = match backing {
+                .Game => {
+                    if address < w.base {
+                        fail Fault { why: "pool outside the game's shared memory", value: address }
+                    }
+                    .Guest { at: address - w.base }
+                }
+                .Card => .Card
+                .Nothing => .Nothing
+            }
+            w.card.add_pool(graphics.PoolSpec { id: pool, address, bytes, backing: behind })?
+        }
+        .PoolGone { pool } => w.card.drop_pool(pool)?
+        .Placed { pieces } => w.card.place(pieces)?
+        .TextureMade { texture, desc, address, swizzle, stencil } => {
+            w.card.add_texture(texture, Known { id: UNBACKED, desc, swizzle, stencil, address, bytes: 0 })?
+        }
+        .TextureGone { texture } => w.card.drop_texture(texture)?
+        .Wrote { address, bytes } => {
+            for (place, n) in w.card.space.places(address, bytes) {
+                if place & gpu.GUEST_PLACE != 0 {
+                    w.card.textures.memory_wrote(place, n)
+                }
+            }
+            w.card.writes += 1
+        }
+        .Upload { address, bytes } => w.card.upload(address, bytes)?
+        .TexelsIn { to, texels, bytes } => w.card.put_texels(to, texels, bytes)?
+        .TableMade { address, slots, samplers } => w.card.add_table(address, slots, samplers)?
+        .TextureSlot { address, slot, texture, stored } => w.card.put_texture(address, slot, texture, stored)?
+        .SamplerSlot { address, slot, words } => w.card.put_sampler(address, slot, words)?
+        .SlotFree { address, slot } => w.card.empty_slot(address, slot)?
+        .Program { program, shaders } => w.shaders.install(program, shaders)?
+        _ => fail Fault { why: "work of an unknown kind", value: 0 }
+    }
+}
+
+/// Tell the game's threads how far the card has got, until the worker hangs up.
+pub fn watch(
+    device: gpu.Device,
+    timeline: gpu.Timeline,
+    f: nvn_api.Front,
+    c: Channels
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let again = c.work.sink()
+    defer std.sync.Sink.release(move again)
+    loop {
+        let next = c.due.recv() catch {
+            std.sync.ChannelClosed { .. } => return
+        }
+        while !timeline.wait_for(mut a, device, next.value, SLOW_NS)? {
+            std.sys.Stdio.eprintln("render: the card has been at it for five seconds")
+        }
+        for m in next.moments {
+            f.board.finish(m)
+        }
+        if next.wake {
+            let _ = again.send(.Flush)
+        }
+    }
+}

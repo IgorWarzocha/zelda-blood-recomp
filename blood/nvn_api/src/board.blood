@@ -6,7 +6,7 @@ namespace nvn_api
 // has finished something reports it here.
 
 /// The lines there can be: two a queue, and the two below.
-const LINES: u64 = 64
+pub const LINES: u64 = 64
 /// Pictures handed over for display, and shown.
 pub const SHOWN: u32 = 0
 /// Requests the game waits on for their own sake.

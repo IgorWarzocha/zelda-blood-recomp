@@ -8,6 +8,11 @@ const CARD_BASE: u64 = 0x80_0000_0000
 const CARD_END: u64 = 0x90_0000_0000
 const PAGE: u64 = 0x1_0000
 
+/// Whether the game's processor cannot reach an address.
+pub fn is_card_only(address: u64) -> bool {
+    address >= CARD_BASE
+}
+
 /// Where a pool's bytes are.
 @derive(Copy, Eq, Show)
 pub enum Backing {

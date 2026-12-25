@@ -1,0 +1,422 @@
+namespace render
+
+// Which row of the shading rate palette a shader picks, proved from what it
+// stores rather than from what it declares. A shader that always picks the
+// same row lets the image alone decide the rate. Anything not understood
+// counts as able to pick any row.
+
+@derive(Copy)
+priv struct Op {
+    code: u32
+    /// First operand's place, and how many there are.
+    at: u64
+    count: u64
+}
+
+priv enum Exit {
+    Open
+    Return
+    Never
+    To(Vec<u32>)
+}
+
+priv struct Block {
+    id: u32
+    writes: bool
+    exit: Exit
+}
+
+priv struct Proof {
+    words: Vec<u32>
+    ops: Vec<Op>
+    /// Instructions by the value or type they make.
+    makes: Map<u32, u64>
+    push: u32
+    wide: u32
+}
+
+priv const RATE_BUILTIN: u32 = 4432
+
+fn chosen_row(words: [u32]) -> Row {
+    prove(words) ?? .Any
+}
+
+priv fn instructions(words: [u32]) -> Option<Vec<Op>> {
+    if words.len() < 5 || words[0] != 0x0723_0203 {
+        return .None
+    }
+    let out: Vec<Op> = []
+    let at: u64 = 5
+    while at < words.len() {
+        let count = (words[at] >> 16).to_u64()
+        if count == 0 || count > words.len() - at {
+            return .None
+        }
+        out.push(Op { code: words[at] & 0xffff, at: at + 1, count: count - 1 })
+        at += count
+    }
+    .Some(out)
+}
+
+priv fn Proof.arg(p: Proof, o: Op, i: u64) -> u32 {
+    p.words[o.at + i]
+}
+
+priv fn Proof.has(p: Proof, o: Op, value: u32) -> bool {
+    for i in 0..o.count {
+        if p.words[o.at + i] == value {
+            return true
+        }
+    }
+    false
+}
+
+/// The instruction that makes an id, if it is of this kind.
+priv fn Proof.maker(p: Proof, id: u32, code: u32) -> Option<Op> {
+    let .Some(i) = p.makes.lookup(id) else {
+        return .None
+    }
+    if p.ops[i].code == code { .Some(p.ops[i]) } else { .None }
+}
+
+priv fn Proof.is_int32(p: Proof, ty: u32) -> bool {
+    let .Some(o) = p.maker(ty, 21) else {
+        return false
+    }
+    o.count == 3 && p.arg(o, 1) == 32
+}
+
+priv fn Proof.literal(p: Proof, id: u32) -> Option<u32> {
+    if p.maker(id, 43) is .Some(o) {
+        if o.count == 3 && p.is_int32(p.arg(o, 0)) {
+            return .Some(p.arg(o, 2))
+        }
+    }
+    if p.maker(id, 46) is .Some(o) {
+        if p.is_int32(p.arg(o, 0)) {
+            return .Some(0)
+        }
+    }
+    .None
+}
+
+/// Find the push data, which must be the eight addresses our shaders declare.
+priv fn Proof.find_push(mut p: Proof) -> Option<()> {
+    let found: Option<(u32, u32)> = .None
+    for o in p.ops {
+        if o.code == 59 && o.count >= 3 && p.arg(o, 2) == 9 {
+            if found.is_some() {
+                return .None
+            }
+            found = .Some((p.arg(o, 0), p.arg(o, 1)))
+        }
+    }
+    let .Some((pointer, id)) = found else { return .None }
+    let .Some(to) = p.maker(pointer, 32) else { return .None }
+    let block = p.arg(to, 2)
+    let .Some(fields) = p.maker(block, 30) else { return .None }
+    if p.arg(to, 1) != 9 || fields.count != 2 {
+        return .None
+    }
+    let array = p.arg(fields, 1)
+    let .Some(list) = p.maker(array, 28) else { return .None }
+    let wide = p.arg(list, 1)
+    let .Some(number) = p.maker(wide, 21) else { return .None }
+    let is_block = false
+    let at_zero = false
+    let by_eight = false
+    for o in p.ops {
+        if o.code == 71 && o.count == 2 && p.arg(o, 0) == block && p.arg(o, 1) == 2 {
+            is_block = true
+        } else if o.code == 72 && o.count == 4 && p.arg(o, 0) == block && p.arg(o, 1) == 0 && p.arg(o, 2) == 35 && p.arg(o, 3) == 0 {
+            at_zero = true
+        } else if o.code == 71 && o.count == 3 && p.arg(o, 0) == array && p.arg(o, 1) == 6 && p.arg(o, 2) == 8 {
+            by_eight = true
+        }
+    }
+    if !is_block || !at_zero || !by_eight || p.arg(number, 1) != 64 || p.arg(number, 2) != 0
+        || p.literal(p.arg(list, 2)) != .Some(8) {
+        return .None
+    }
+    p.push = id
+    p.wide = wide
+    .Some(())
+}
+
+priv fn Proof.is_palette(p: Proof, id: u32) -> bool {
+    let .Some(i) = p.makes.lookup(id) else {
+        return false
+    }
+    let o = p.ops[i]
+    if (o.code != 65 && o.code != 66) || o.count != 5 {
+        return false
+    }
+    let .Some(to) = p.maker(p.arg(o, 0), 32) else {
+        return false
+    }
+    p.arg(o, 2) == p.push && p.literal(p.arg(o, 3)) == .Some(0)
+        && p.literal(p.arg(o, 4)) == .Some(ampere_spirv.RATE_PALETTE_SLOT.to_u32())
+        && p.arg(to, 1) == 9 && p.arg(to, 2) == p.wide
+}
+
+/// The row read by keeping four bits of the palette shifted down.
+priv fn Proof.masked(p: Proof, ty: u32, mask: u32, value: u32) -> Option<u64> {
+    if p.literal(mask) != .Some(15) {
+        return .None
+    }
+    let .Some(narrow) = p.maker(value, 113) else { return .None }
+    if narrow.count != 3 || p.arg(narrow, 0) != ty {
+        return .None
+    }
+    let bits = p.arg(narrow, 2)
+    let from = bits
+    let shift: u32 = 0
+    if p.maker(bits, 194) is .Some(s) {
+        let .Some(by) = p.literal(p.arg(s, 3)) else { return .None }
+        if p.arg(s, 0) != p.wide {
+            return .None
+        }
+        from = p.arg(s, 2)
+        shift = by
+    }
+    let .Some(load) = p.maker(from, 61) else { return .None }
+    if p.arg(load, 0) != p.wide || shift > 60 || shift % 4 != 0 || !p.is_palette(p.arg(load, 2)) {
+        return .None
+    }
+    .Some((shift / 4).to_u64())
+}
+
+/// The one row a value can be, however it gets there.
+priv fn Proof.row(p: Proof, id: u32, ty: u32, mut on_way: Vec<u32>) -> Option<u64> {
+    let .Some(i) = p.makes.lookup(id) else { return .None }
+    let o = p.ops[i]
+    if o.count < 3 || p.arg(o, 0) != ty {
+        return .None
+    }
+    if o.code == 199 && o.count == 4 {
+        let a = p.arg(o, 2)
+        let b = p.arg(o, 3)
+        let one = p.masked(ty, a, b)
+        return if one.is_some() { one } else { p.masked(ty, b, a) }
+    }
+    let inputs: Vec<u32> = []
+    if o.code == 83 && o.count == 3 {
+        inputs.push(p.arg(o, 2))
+    } else if o.code == 169 && o.count == 5 {
+        inputs.push(p.arg(o, 3))
+        inputs.push(p.arg(o, 4))
+    } else if o.code == 245 && o.count >= 4 && o.count % 2 == 0 {
+        for k in 1..o.count / 2 {
+            inputs.push(p.arg(o, k * 2))
+        }
+    } else {
+        return .None
+    }
+    if on_way.len() >= 64 || on_way.contains(id) {
+        return .None
+    }
+    on_way.push(id)
+    let all: Option<u64> = .None
+    for x in inputs {
+        let .Some(row) = p.row(x, ty, mut on_way) else { return .None }
+        if all.is_some() && all != .Some(row) {
+            return .None
+        }
+        all = .Some(row)
+    }
+    let _ = on_way.try_remove(on_way.len() - 1)
+    all
+}
+
+/// Words in each label of a switch on this value.
+priv fn Proof.label_words(p: Proof, value: u32) -> Option<u64> {
+    let .Some(i) = p.makes.lookup(value) else { return .None }
+    let .Some(ty) = p.maker(p.arg(p.ops[i], 0), 21) else { return .None }
+    let width = p.arg(ty, 1)
+    if width == 32 || width == 64 { .Some((width / 32).to_u64()) } else { .None }
+}
+
+/// Follow the entry function a step further. False when it does something
+/// that cannot be followed.
+priv fn Proof.step(p: Proof, mut blocks: Vec<Block>, o: Op) -> bool {
+    let line = o.code == 8 || o.code == 317
+    if o.code == 248 {
+        if blocks.len() > 0 {
+            if blocks[blocks.len() - 1].exit is .Open {
+                return false
+            }
+        }
+        blocks.push(Block { id: p.arg(o, 0), writes: false, exit: .Open })
+        return true
+    }
+    if blocks.len() == 0 {
+        return o.code == 55 || line
+    }
+    let last = blocks.len() - 1
+    let open = blocks[last].exit is .Open
+    if !open {
+        return line
+    }
+    match o.code {
+        249 => {
+            blocks[last].exit = .To([p.arg(o, 0)])
+        }
+        250 => {
+            blocks[last].exit = .To([p.arg(o, 1), p.arg(o, 2)])
+        }
+        251 => {
+            let .Some(words) = p.label_words(p.arg(o, 0)) else { return false }
+            let next: Vec<u32> = [p.arg(o, 1)]
+            let at: u64 = 2
+            while at < o.count {
+                if at + words >= o.count {
+                    return false
+                }
+                next.push(p.arg(o, at + words))
+                at += words + 1
+            }
+            blocks[last].exit = .To(next)
+        }
+        253 => {
+            blocks[last].exit = .Return
+        }
+        255 => {
+            blocks[last].exit = .Never
+        }
+        252 | 254 | 4416 => return false
+        _ => {}
+    }
+    true
+}
+
+/// Whether no way through returns without having stored.
+priv fn always_writes(blocks: [Block]) -> bool {
+    let places: Map<u32, u64> = Map.new()
+    for i in 0..blocks.len() {
+        places.insert(blocks[i].id, i)
+    }
+    if blocks.len() == 0 || places.len() != blocks.len() {
+        return false
+    }
+    let next: Vec<u64> = [0]
+    let seen: Set<u64> = Set.new()
+    let returns = false
+    for b in blocks {
+        returns = returns || b.exit is .Return
+    }
+    while next.len() > 0 {
+        let .Some(i) = next.try_remove(next.len() - 1) else { return false }
+        if !seen.insert(i) || blocks[i].writes {
+            continue
+        }
+        match blocks[i].exit {
+            .Open | .Return => return false
+            .Never => {}
+            .To(ids) => {
+                for id in ids {
+                    let .Some(to) = places.lookup(id) else { return false }
+                    next.push(to)
+                }
+            }
+        }
+    }
+    returns
+}
+
+priv fn prove(words: [u32]) -> Option<Row> {
+    let .Some(ops) = instructions(words) else { return .None }
+    let copy: Vec<u32> = Vec.with_capacity(words.len())
+    for w in words {
+        copy.push(w)
+    }
+    let p = Proof { words: copy, ops, makes: Map.new(), push: 0, wide: 0 }
+    let output: Option<u32> = .None
+    let entry: Option<Op> = .None
+    for i in 0..p.ops.len() {
+        let o = p.ops[i]
+        match o.code {
+            73 | 74 | 75 => return .None
+            72 if o.count == 4 && p.arg(o, 2) == 11 && p.arg(o, 3) == RATE_BUILTIN => return .None
+            71 if o.count == 3 && p.arg(o, 1) == 11 && p.arg(o, 2) == RATE_BUILTIN => {
+                if output.is_some() && output != .Some(p.arg(o, 0)) {
+                    return .None
+                }
+                output = .Some(p.arg(o, 0))
+            }
+            15 => {
+                if entry.is_some() {
+                    return .None
+                }
+                entry = .Some(o)
+            }
+            21 | 28 | 30 | 32 => p.makes.insert(p.arg(o, 0), i)
+            43 | 46 | 50 | 55 | 57 | 61 | 65 | 66 | 83 | 113 | 128 | 130 | 132 | 134 | 135
+                | 137 | 138 | 139 | 169 | 194 | 195 | 196 | 197 | 198 | 199 | 200 | 245 => p.makes.insert(p.arg(o, 1), i)
+            _ => {}
+        }
+    }
+    let .Some(out) = output else { return .Some(.First) }
+    let .Some(main) = entry else { return .None }
+    // Only a vertex shader's outputs are looked at when it returns.
+    if main.count < 4 || p.arg(main, 0) != 0 {
+        return .None
+    }
+    let function = p.arg(main, 1)
+    let ty: Option<u32> = .None
+    for o in p.ops {
+        if o.code == 59 && o.count == 3 && p.arg(o, 1) == out && p.arg(o, 2) == 3 {
+            if p.maker(p.arg(o, 0), 32) is .Some(to) {
+                ty = .Some(p.arg(to, 2))
+            }
+        }
+    }
+    let .Some(kind) = ty else { return .None }
+    if !p.is_int32(kind) {
+        return .None
+    }
+    p.find_push() ?? return .None
+    let blocks: Vec<Block> = []
+    let inside: u32 = 0
+    let row: Option<u64> = .None
+    for o in p.ops {
+        if o.code == 54 {
+            inside = p.arg(o, 1)
+            continue
+        }
+        if o.code == 56 {
+            inside = 0
+            continue
+        }
+        if inside == 0 {
+            if o.code == 59 && o.count == 4 && p.arg(o, 3) == out {
+                return .None
+            }
+            continue
+        }
+        let line = o.code == 8 || o.code == 317
+        if !line && p.has(o, out) {
+            if o.code == 62 && p.arg(o, 0) == out {
+                if inside != function || blocks.len() == 0 {
+                    return .None
+                }
+                let way: Vec<u32> = []
+                let .Some(one) = p.row(p.arg(o, 1), kind, mut way) else { return .None }
+                if row.is_some() && row != .Some(one) {
+                    return .None
+                }
+                row = .Some(one)
+                blocks[blocks.len() - 1].writes = true
+            } else if o.code != 61 || p.arg(o, 2) != out {
+                return .None
+            }
+        }
+        if inside == function && !p.step(mut blocks, o) {
+            return .None
+        }
+    }
+    if !always_writes(blocks) {
+        return .None
+    }
+    let .Some(n) = row else { return .None }
+    .Some(.Always(n))
+}

@@ -547,6 +547,20 @@ priv fn Textures.outdate(mut t: Textures, id: u64, place: u64, bytes: u64) {
     t.expect(id)
 }
 
+/// Whether images hold anything newer than these bytes.
+pub fn Textures.is_ahead(t: Textures, place: u64, bytes: u64) -> bool {
+    for id in t.around(place, bytes) {
+        let wanted = t.all[id].within(place, bytes)
+        for part in 0..t.all[id].parts.len() {
+            let e = t.all[id].extent(part)
+            if t.all[id].unsaved[part] && wanted.meets(e.start, e.end) {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// Memory is about to be read: give it whatever is newer in images.
 pub fn Textures.save(
     mut t: Textures,

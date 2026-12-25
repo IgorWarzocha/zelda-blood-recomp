@@ -1,0 +1,192 @@
+namespace render
+
+// Turning the game's packed state objects into what a draw tells the card.
+
+fn topology(primitive: u32) -> u32 fails { Fault } {
+    match primitive {
+        0 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+        1 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+        3 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
+        4 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+        5 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+        6 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN
+        10 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
+        11 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY
+        12 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY
+        13 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY
+        _ => fail Fault { why: "primitive", value: primitive.to_u64() }
+    }
+}
+
+/// The `VkIndexType` of the game's index format, and its bytes.
+fn index_format(kind: u32) -> (u32, u64) fails { Fault } {
+    match kind {
+        0 => (vulkan_sys.VK_INDEX_TYPE_UINT8, 1)
+        1 => (vulkan_sys.VK_INDEX_TYPE_UINT16, 2)
+        2 => (vulkan_sys.VK_INDEX_TYPE_UINT32, 4)
+        _ => fail Fault { why: "index format", value: kind.to_u64() }
+    }
+}
+
+/// The game numbers comparisons and stencil operations from one, in the
+/// card's order.
+priv fn from_one(value: u64) -> u32 fails { Fault } {
+    if value < 1 || value > 8 {
+        fail Fault { why: "comparison or stencil operation", value }
+    }
+    value.to_u32() - 1
+}
+
+priv fn factor(value: u64) -> u32 fails { Fault } {
+    match value {
+        1 => vulkan_sys.VK_BLEND_FACTOR_ZERO
+        2 => vulkan_sys.VK_BLEND_FACTOR_ONE
+        3 => vulkan_sys.VK_BLEND_FACTOR_SRC_COLOR
+        4 => vulkan_sys.VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR
+        5 => vulkan_sys.VK_BLEND_FACTOR_SRC_ALPHA
+        6 => vulkan_sys.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+        7 => vulkan_sys.VK_BLEND_FACTOR_DST_ALPHA
+        8 => vulkan_sys.VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA
+        9 => vulkan_sys.VK_BLEND_FACTOR_DST_COLOR
+        10 => vulkan_sys.VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR
+        11 => vulkan_sys.VK_BLEND_FACTOR_SRC_ALPHA_SATURATE
+        97 => vulkan_sys.VK_BLEND_FACTOR_CONSTANT_COLOR
+        98 => vulkan_sys.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR
+        99 => vulkan_sys.VK_BLEND_FACTOR_CONSTANT_ALPHA
+        100 => vulkan_sys.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA
+        _ => fail Fault { why: "blend factor", value }
+    }
+}
+
+priv fn equation(value: u64) -> u32 fails { Fault } {
+    match value {
+        1 => vulkan_sys.VK_BLEND_OP_ADD
+        2 => vulkan_sys.VK_BLEND_OP_SUBTRACT
+        3 => vulkan_sys.VK_BLEND_OP_REVERSE_SUBTRACT
+        4 => vulkan_sys.VK_BLEND_OP_MIN
+        5 => vulkan_sys.VK_BLEND_OP_MAX
+        _ => fail Fault { why: "blend equation", value }
+    }
+}
+
+priv fn Raster.side(s: Raster, face: u64) -> gpu.StencilSide fails { Fault } {
+    let at = (15 + face * 12).to_u32()
+    gpu.StencilSide {
+        fail: from_one((s.depth >> at) & 15)?
+        pass: from_one((s.depth >> (at + 4)) & 15)?
+        depth_fail: from_one((s.depth >> (at + 8)) & 15)?
+        compare: from_one((s.depth >> (7 + face.to_u32() * 4)) & 15)?
+        compare_mask: s.stencil[face * 3]
+        write_mask: s.stencil[face * 3 + 1]
+        reference: s.stencil[face * 3 + 2]
+    }
+}
+
+/// What the targets and shaders of a draw say about its raster state.
+@derive(Copy, Eq)
+struct Output {
+    /// Four bits for each target: channels the fragment shader writes and the
+    /// target has.
+    channels: u32
+    colors: u32
+    depth: bool
+    stencil: bool
+    samples: u32
+    /// Kind of primitive reaching the rasteriser.
+    raster_topology: u32
+    provoking_last: bool
+    negative_one_to_one: bool
+    rate_op: u32
+}
+
+fn Raster.state(s: Raster, o: Output) -> gpu.RasterState fails { Fault } {
+    let mode = (s.polygon >> 3) & 3
+    if mode > 2 {
+        fail Fault { why: "polygon mode", value: mode.to_u64() }
+    }
+    let biased = match o.raster_topology {
+        vulkan_sys.VK_PRIMITIVE_TOPOLOGY_POINT_LIST => 1u32
+        vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+            | vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
+            | vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
+            | vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => 2u32
+        _ => 1u32 << mode
+    }
+    let blends = [gpu.Blend {}; 8]
+    for i in 0..o.colors.to_u64() {
+        let on = (s.color >> i.to_u32()) & 1 != 0
+        let packed = if on { s.blends[i] } else { BLEND }
+        blends[i] = gpu.Blend {
+            on
+            write: (s.channels & o.channels) >> (i.to_u32() * 4) & 15
+            equation: [
+                factor((packed >> 3) & 127)?,
+                factor((packed >> 10) & 127)?,
+                equation((packed >> 31) & 7)?,
+                factor((packed >> 17) & 127)?,
+                factor((packed >> 24) & 127)?,
+                equation((packed >> 34) & 7)?
+            ]
+        }
+    }
+    let logic = (s.color >> 8) & 15
+    gpu.RasterState {
+        discard: s.discard
+        cull: s.polygon & 3
+        front: if s.polygon & 4 != 0 { vulkan_sys.VK_FRONT_FACE_COUNTER_CLOCKWISE } else { vulkan_sys.VK_FRONT_FACE_CLOCKWISE }
+        polygon: 2 - mode
+        line_width: s.line_width
+        depth_clamp: s.clamp
+        provoking_last: o.provoking_last
+        negative_one_to_one: o.negative_one_to_one
+        depth_bias: if (s.polygon >> 5) & biased != 0 { .Some(s.bias) } else { .None }
+        depth_test: s.depth & 1 != 0 && o.depth
+        depth_write: s.depth & 2 != 0 && o.depth
+        depth_compare: from_one((s.depth >> 2) & 15)?
+        depth_bounds: if o.depth { s.bounds } else { .None }
+        stencil: s.depth & 64 != 0 && o.stencil
+        stencil_front: s.side(0)?
+        stencil_back: s.side(1)?
+        samples: o.samples
+        sample_mask: s.sample_mask
+        alpha_to_coverage: s.alpha_to_coverage
+        logic_op: if logic == 3 { .None } else { .Some(logic) }
+        blend_constants: s.constants
+        blends
+        rate_op: o.rate_op
+    }
+}
+
+/// Bits of x, y, width, height, near and far, for a target `height` high.
+fn Registers.view(q: Registers, width: u32, height: u32, upper_left: bool) -> [u32; 6] fails { Fault } {
+    let v = q.viewport ?? [0.0, 0.0, width.to_f32(), height.to_f32()]
+    let (x, y, w, h) = (v[0], v[1], v[2], v[3])
+    let (near, far) = (q.depth_range[0], q.depth_range[1])
+    for v in [x, y, w, h, near, far] {
+        if !v.is_finite() {
+            fail Fault { why: "viewport", value: v.to_bits().to_u64() }
+        }
+    }
+    if w <= 0.0 || h <= 0.0 {
+        fail Fault { why: "empty viewport", value: 0 }
+    }
+    let top = if upper_left { y + h } else { height.to_f32() - y }
+    [x.to_bits(), top.to_bits(), w.to_bits(), (-h).to_bits(), near.to_bits(), far.to_bits()]
+}
+
+/// The game's scissor from the top left, within the target.
+fn Registers.cut(q: Registers, width: u32, height: u32, upper_left: bool) -> [u32; 4] {
+    let wide = width.to_i64()
+    let high = height.to_i64()
+    let (x, y, w, h) = if q.scissor is .Some(s) {
+        (s[0].to_i64(), s[1].to_i64(), s[2].to_i64(), s[3].to_i64())
+    } else {
+        (0i64, 0i64, wide, high)
+    }
+    let top = if upper_left { y } else { high - y - h }
+    let x0 = std.num.clamp(x, 0, wide)
+    let y0 = std.num.clamp(top, 0, high)
+    let x1 = std.num.clamp(x + w, x0, wide)
+    let y1 = std.num.clamp(top + h, y0, high)
+    [x0.to_u32(), y0.to_u32(), (x1 - x0).to_u32(), (y1 - y0).to_u32()]
+}

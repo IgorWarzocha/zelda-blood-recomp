@@ -1,0 +1,294 @@
+namespace render
+
+// What all queues share: how far the card has been asked to go, who wants to
+// know when it gets there, and handing it work.
+
+/// Ordinary shader writes and everything else a wait makes visible.
+priv const ALL_BARRIERS: u32 = 0xff
+/// Bytes of a report: a count and a time.
+priv const REPORT_BYTES: u64 = 16
+
+/// A word the card has been asked to write.
+@derive(Copy)
+struct Signal {
+    address: u64
+    /// Unknown when it was added to.
+    value: Option<u32>
+    /// When it will be there, 0 until handed over.
+    at: u64
+}
+
+/// Moments that are over when the card reaches `value`.
+struct Due {
+    value: u64
+    moments: Vec<nvn_api.Moment>
+    /// Somebody waits for the memory itself.
+    wake: bool
+}
+
+/// A picture for the window, or none when there was nothing to show.
+struct Frame {
+    picture: Option<gpu.Picture>
+    /// Screen refreshes it stays for, 0 for as few as possible.
+    interval: u32
+    shown: nvn_api.Moment
+}
+
+/// Everything draws of any queue need.
+linear struct World {
+    card: Card
+    shaders: Shaders
+    /// Where the game's shared memory starts.
+    base: u64
+    pipelines: Pipelines
+    layouts: Layouts
+    upper_left: bool
+    near_is_zero: bool
+    /// The queue whose condition the recorder holds.
+    condition_of: u64
+    /// Launches in the commands being recorded.
+    draws: u64
+    dispatches: u64
+    /// How far each line of moments has been handed over or recorded.
+    passed: Vec<u64>
+    /// Moments the commands being recorded lead up to.
+    due: Vec<nvn_api.Moment>
+    signals: Vec<Signal>
+    /// A queue waits for memory the card is still to write.
+    listening: bool
+    frame: Option<Frame>
+    watch: std.sync.Sink<Due>
+    screen: std.sync.Sink<Frame>
+    /// The game knows that images may be ahead of memory.
+    told_ahead: bool
+    /// How often each complaint came up.
+    complaints: Map<str, u64>
+}
+
+fn World.new(
+    move card: Card,
+    move shaders: Shaders,
+    move pipelines: Pipelines,
+    base: u64,
+    move watch: std.sync.Sink<Due>,
+    move screen: std.sync.Sink<Frame>
+) -> World {
+    World {
+        card, shaders, base, pipelines, layouts: Layouts.new(), upper_left: true, near_is_zero: false
+        condition_of: 0, draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], signals: []
+        listening: false, frame: .None, watch, screen, told_ahead: false, complaints: Map.new()
+    }
+}
+
+/// Say what the game asked that could not be done, but not every time.
+fn World.complain(mut w: World, why: str, value: u64) needs { std.sys.Stdio } {
+    let times = (w.complaints.lookup(why) ?? 0) + 1
+    w.complaints.insert(why.clone(), times)
+    if times <= 3 || times.popcount() == 1 {
+        std.sys.Stdio.eprintln("render: $why ($value), $times so far")
+    }
+}
+
+/// A command failed on our side. That is the end only if the card is gone.
+fn World.check_card(
+    mut w: World,
+    op: nvn_api.Op
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    w.card.gpu.collect()?
+    w.complain("a command that failed, $op", 0)
+}
+
+/// Everything recorded so far leads up to a moment.
+fn World.pass(mut w: World, m: nvn_api.Moment) {
+    w.passed[m.line().to_u64()] = m.count()
+    w.due.push(m)
+}
+
+/// Whether what a moment stands for has been given to the card, or is done.
+fn World.is_ahead_of(w: World, f: nvn_api.Front, m: nvn_api.Moment) -> bool {
+    !m.is_set() || w.passed[m.line().to_u64()] >= m.count() || f.board.is_done(m)
+}
+
+/// What follows sees everything that was done before, on any queue.
+fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    w.card.recorder.barrier(mut w.card.gpu, ALL_BARRIERS)?
+    w.card.writes += 1
+}
+
+/// Fence a sync from inside a list.
+fn World.fence(mut w: World, f: nvn_api.Front, queue: u32, address: u64) needs { std.Unsafe, std.sys.Stdio } {
+    let done = f.board.ask(nvn_api.queue_line(queue) + 1)
+    w.pass(done)
+    nvn_api.fence(address, done) catch {
+        nvn_api.Stop.Fault { why, value } => w.complain(why, value)
+        nvn_api.Stop.Refill { .. } => {}
+    }
+}
+
+fn World.is_past_fence(mut w: World, f: nvn_api.Front, address: u64) -> bool needs { std.Unsafe, std.sys.Stdio } {
+    let until = nvn_api.fenced(address) catch {
+        nvn_api.Stop.Fault { why, value } => {
+            w.complain(why, value)
+            return true
+        }
+        nvn_api.Stop.Refill { .. } => return true
+    }
+    w.is_ahead_of(f, until)
+}
+
+/// Whether an event has a value, or will have it by the time the card gets here.
+fn World.has_event(
+    mut w: World,
+    address: u64,
+    value: u32,
+    at_least: bool
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.Unsafe } fails { gpu.Error } {
+    if !w.signals.is_empty() {
+        w.card.gpu.collect()?
+        let done = w.card.gpu.completed
+        w.signals.retain { s => s.at == 0 || s.at > done }
+    }
+    let coming: Option<Signal> = .None
+    for s in w.signals {
+        if s.address == address {
+            coming = .Some(s)
+        }
+    }
+    let now: Option<u32> = if coming is .Some(s) {
+        s.value
+    } else if nvn_api.is_card_only(address) {
+        .None
+    } else {
+        .Some(guest.load_shared<u32>(address))
+    }
+    if now is .Some(n) {
+        if n == value || (at_least && difference(n, value) >= 0) {
+            return true
+        }
+    }
+    w.listening = w.listening || coming.is_some()
+    false
+}
+
+@overflow(wrap)
+priv fn difference(a: u32, b: u32) -> i32 {
+    (a - b).to_i32()
+}
+
+fn World.signal(
+    mut w: World,
+    address: u64,
+    value: u32,
+    add: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let to = w.card.space.span(mut w.card.gpu, address, 4)?
+    w.card.recorder.signal(mut w.card.gpu, to, value, add)?
+    w.card.wrote(to)
+    w.signals.push(Signal { address, value: if add { .None } else { .Some(value) }, at: 0 })
+}
+
+/// Write how many samples passed, or what the time is.
+fn World.report(
+    mut w: World,
+    address: u64,
+    head: nvn_api.Head
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.sys.Clock } fails { gpu.Error, Fault } {
+    if address % REPORT_BYTES != 0 {
+        fail Fault { why: "report that is not aligned", value: address }
+    }
+    let to = w.card.space.span(mut w.card.gpu, address, REPORT_BYTES)?
+    if head.op == .ReportSamples {
+        w.card.recorder.report_samples(mut w.card.gpu, to)?
+    } else {
+        w.card.recorder.report_time(mut w.card.gpu, to, head.a != 0)?
+    }
+    w.card.wrote(to)
+}
+
+/// Keep a finished picture for the window, apart from the texture so that the
+/// game can draw the next one.
+fn World.show(
+    mut w: World,
+    picture: nvn_api.Bound,
+    crop: Option<[u32; 4]>,
+    interval: u32,
+    shown: nvn_api.Moment
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    w.passed[shown.line().to_u64()] = shown.count()
+    let k = w.card.known(picture) catch {
+        Fault { why, value } => {
+            w.complain(why, value)
+            w.frame = .Some(Frame { picture: .None, interval, shown })
+            return
+        }
+    }
+    w.card.textures.prepare(mut w.card.gpu, mut w.card.recorder, k.id, .None)?
+    let from = w.card.textures.image(k.id)
+    let spec = gpu.ImageSpec { format: from.format, width: from.width, height: from.height, usage: vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT }
+    let copy = gpu.Image.new(w.card.gpu.device, w.card.gpu.allocator, spec)?
+    let all = gpu.Region { aspect: from.aspect, width: from.width, height: from.height }
+    w.card.recorder.copy_image(mut w.card.gpu, from, all, copy, all)?
+    let c = crop ?? [0, 0, from.width, from.height]
+    let area = vulkan_sys.VkRect2D {
+        offset: vulkan_sys.VkOffset2D { x: c[0].to_i32(), y: c[1].to_i32() }
+        extent: vulkan_sys.VkExtent2D { width: c[2], height: c[3] }
+    }
+    // Known once this is handed over.
+    let after = gpu.Wait { semaphore: 0, value: 0 }
+    w.frame = .Some(Frame { picture: .Some(gpu.Picture { image: copy, crop: area, after }), interval, shown })
+}
+
+/// Whether it pays to hand over what there is, now that the next draws go
+/// elsewhere anyway.
+fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
+    if w.draws + w.dispatches >= PLENTY || w.card.gpu.is_heavy() {
+        return true
+    }
+    if w.draws < HUNGRY_DRAWS && w.dispatches < HUNGRY_DISPATCHES {
+        return false
+    }
+    w.card.gpu.collect()?
+    w.card.gpu.submitted() <= w.card.gpu.completed + 1
+}
+
+/// Whether anything waits for the commands being recorded.
+fn World.is_wanted(w: World) -> bool {
+    !w.due.is_empty() || w.draws + w.dispatches > 0 || w.listening || w.frame.is_some()
+}
+
+/// Hand everything recorded to the card, and whoever waits for it to the
+/// thread that watches the card. Says when the card will be done.
+fn World.submit(
+    mut w: World,
+    f: nvn_api.Front
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
+    w.card.space.catch_up(mut w.card.gpu)?
+    w.card.recorder.finish(mut w.card.gpu)?
+    if w.draws + w.dispatches > 0 && !w.told_ahead {
+        f.set_ahead(true)
+        w.told_ahead = true
+    }
+    let value = w.card.gpu.submit([], .None)?
+    w.card.gpu.collect()?
+    w.draws = 0
+    w.dispatches = 0
+    for s in mut w.signals {
+        if s.at == 0 {
+            s.at = value
+        }
+    }
+    let moments = std.mem.replace(mut w.due, [])
+    let wake = std.mem.replace(mut w.listening, false)
+    if !moments.is_empty() || wake {
+        let _ = w.watch.send(Due { value, moments, wake })
+    }
+    if std.mem.replace(mut w.frame, .None) is .Some(frame) {
+        let Frame { picture, interval, shown } = frame
+        let ready: Option<gpu.Picture> = if picture is .Some(p) {
+            .Some(gpu.Picture { after: gpu.Wait { semaphore: w.card.gpu.timeline.semaphore, value }, ..p })
+        } else { .None }
+        let _ = w.screen.send(Frame { picture: ready, interval, shown })
+    }
+    value
+}

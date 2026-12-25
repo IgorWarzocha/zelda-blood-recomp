@@ -1,0 +1,562 @@
+namespace render
+
+// The tables a shader finds everything through, written into the card's own
+// memory. Most draws change little, so each stage keeps what it was last given
+// and only what has gone stale is written again.
+
+/// What an indirect launch writes into those tables once the card knows it.
+@derive(Copy, Eq)
+enum Patch {
+    Nothing
+    /// The first instance.
+    Instance
+    /// The size of a mesh launch, given as a count and a first group when
+    /// `one` is set.
+    Groups { one: bool }
+    /// The size of a dispatch.
+    Dispatch
+}
+
+/// What a launch tells its shaders about itself.
+@derive(Copy, Eq)
+struct Launch {
+    /// First instance, nothing, mesh groups, then the first task group.
+    words: [u32; 6]
+    first_group: u32
+    patch: Patch
+    /// The first stage to run.
+    first: bool
+}
+
+/// Bytes to copy from a launch's arguments.
+@derive(Copy)
+struct Patching {
+    to: gpu.Span
+    from: u64
+}
+
+/// What every stage of a launch shares.
+@derive(Copy, Eq)
+struct Shared {
+    tables: Tables
+    alpha_test: u32
+    alpha_reference: u32
+}
+
+priv const NO_BANK: shader_banks.ConstantBank = shader_banks.ConstantBank { address: 0, bytes: 0, flags: 0 }
+priv const TRUSTED: u32 = ampere_spirv.ACCESS_READ | ampere_spirv.CBUF_IMMUTABLE
+
+/// What one stage was last given.
+struct Inputs {
+    shader: Option<u64>
+    facts: u64
+    variant: u64
+    outputs: Choice
+    /// The submission and the state of the address space it holds for.
+    submission: u64
+    revision: u64
+    launch: Launch
+    shared: Shared
+    driver: Vec<u32>
+    handles: Vec<u32>
+    banks: [shader_banks.ConstantBank; 18]
+    hints: (u64, u32)
+    directory: (u64, u32)
+    /// Handles the directory and the lists were made for.
+    named: Vec<u32>
+    root: Vec<u32>
+    /// Where the root is.
+    address: u64
+    /// Push data beyond the roots, by word.
+    lists: Vec<(u64, u64)>
+    stored: Vec<gpu.Stored>
+    written: Vec<(u64, graphics.Parts)>
+    /// The game's memory it may read.
+    reads: Vec<(u64, u64)>
+    /// Only for the launch being prepared.
+    patches: Vec<Patching>
+    /// The first table is one the card writes into.
+    patched: bool
+    /// The root says something else now.
+    dirty: bool
+}
+
+fn Inputs.new() -> Inputs {
+    Inputs {
+        shader: .None
+        facts: 0
+        variant: 0
+        outputs: Choice { readonly: 0, qualified: 0, outputs: 0, colors: 0, alpha_test: false }
+        submission: 0
+        revision: 0
+        launch: Launch { words: [0; 6], first_group: 0, patch: .Nothing, first: false }
+        shared: Shared { tables: Tables { textures: .None, samplers: .None }, alpha_test: 0, alpha_reference: 0 }
+        driver: Vec.filled(GRAPHICS_DRIVER_WORDS, 0u32)
+        handles: Vec.filled(HANDLE_WORDS, 0u32)
+        banks: [NO_BANK; 18]
+        hints: (0, 0)
+        directory: (0, 0)
+        named: []
+        root: Vec.filled(shader_banks.ROOT_WORDS, 0u32)
+        address: 0
+        lists: []
+        stored: []
+        written: []
+        reads: []
+        patches: []
+        patched: false
+        dirty: true
+    }
+}
+
+@inline
+priv fn put_address(mut to: Vec<u32>, at: u64, value: u64) {
+    to[at] = (value & 0xffff_ffff).to_u32()
+    to[at + 1] = (value >> 32).to_u32()
+}
+
+priv fn put_ranges(mut to: Vec<u32>, at: u64, from: [shader_banks.Range], count: u64) {
+    for i in 0..count {
+        put_address(mut to, at + i * 4, from[i].address)
+        to[at + i * 4 + 2] = from[i].size.to_u32()
+    }
+}
+
+/// The first table: buffers and, for compute, constants and handles too.
+priv fn Inputs.fill_driver(mut n: Inputs, b: Bindings, d: ampere_spirv.DriverLayout) {
+    if d.kind is .Graphics { storage_byte } {
+        put_ranges(mut n.driver, 0x210 / 4, b.uniforms, 16)
+        put_ranges(mut n.driver, storage_byte.to_u64() / 4, b.storage, 16)
+        n.driver[0x610 / 4] = 0x44ff_e000
+        return
+    }
+    let at: u64 = 4
+    for bank in 0..8 {
+        let count = d.roots[bank].to_u64()
+        for i in 0..count {
+            n.driver[at + i] = b.constants[bank * 64 + i]
+        }
+        at = (at + count + 3) / 4 * 4
+    }
+    put_ranges(mut n.driver, at, b.uniforms, d.uniform_buffers.to_u64())
+    at += d.uniform_buffers.to_u64() * 4
+    put_ranges(mut n.driver, at, b.storage, d.storage_buffers.to_u64())
+    at += d.storage_buffers.to_u64() * 4
+    for i in 0..d.textures.to_u64() {
+        put_address(mut n.driver, at + i * 2, b.textures[i])
+    }
+    at += d.textures.to_u64() * 2
+    for i in 0..d.images.to_u64() {
+        put_address(mut n.driver, at + i * 2, b.images[i])
+    }
+}
+
+priv fn Inputs.fill_launch(mut n: Inputs, compute: bool, l: Launch) {
+    if compute {
+        for i in 0..3 {
+            n.driver[1 + i] = l.words[i]
+        }
+        return
+    }
+    n.driver[0x644 / 4] = l.words[0]
+    n.driver[0x648 / 4] = l.words[1]
+    n.driver[0x8e0 / 4] = l.words[2]
+    n.driver[0x8e4 / 4] = l.words[3]
+    n.driver[0x8e8 / 4] = l.words[4]
+    n.driver[0x8f0 / 4] = l.words[5]
+}
+
+priv fn Inputs.fill_handles(mut n: Inputs, b: Bindings) {
+    for i in 0..32 {
+        put_address(mut n.handles, 8 + i * 2, b.textures[i])
+    }
+    for i in 0..9 {
+        put_address(mut n.handles, 72 + i * 2, b.images[i])
+    }
+    for i in 0..128 {
+        put_address(mut n.handles, 90 + i * 2, b.samplers[i])
+    }
+}
+
+/// Bytes of the first table a launch will change, and whether this shader
+/// looks at any of them.
+priv fn patched_words(p: Prepared, l: Launch) -> u32 {
+    match l.patch {
+        .Nothing => 0
+        .Instance => if p.analysis.first_instance_constant { 1 } else { 0 }
+        .Groups { one } => p.analysis.mesh_group_reads.to_u32() & (if one && l.first { 15 } else { 7 })
+        .Dispatch => p.analysis.compute_group_reads.to_u32() & 7
+    }
+}
+
+/// Where the game's buffer is, or nothing when it has none.
+priv fn Card.buffer(
+    mut c: Card,
+    r: shader_banks.Range
+) -> Option<gpu.Span> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
+    if r.address == 0 || r.size == 0 {
+        return .None
+    }
+    let whole = c.space.reach(r.address)
+    if whole == 0 {
+        return .None
+    }
+    if whole < r.size {
+        fail Fault { why: "buffer in more than one piece", value: r.address }
+    }
+    .Some(c.space.span(mut c.gpu, r.address, r.size)?)
+}
+
+/// Gather what a stage reads again where it has gone stale, and say what that
+/// means for how the shader is compiled.
+priv fn Inputs.gather(
+    mut n: Inputs,
+    mut c: Card,
+    p: Prepared,
+    b: Bindings,
+    stale: u32,
+    launch: Launch,
+    outputs: Choice
+) -> Choice needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let stage = p.analysis.program.stage
+    let compute = stage == .Compute
+    if stale & DRIVER_STALE != 0 || (compute && stale != 0) {
+        n.fill_driver(b, p.analysis.program.driver)
+    }
+    if stale & HANDLES_STALE != 0 && (p.banks >> 2) & 1 != 0 {
+        n.fill_handles(b)
+    }
+    if stale & DRIVER_STALE != 0 {
+        n.reads.clear()
+        for bank in FIRST_BUFFER..ROOTS {
+            n.banks[bank] = NO_BANK
+            if (p.buffers >> bank.to_u32()) & 1 == 0 {
+                continue
+            }
+            let r = b.uniforms[bank - FIRST_BUFFER]
+            if c.buffer(r)? is .Some(found) {
+                n.banks[bank] = shader_banks.ConstantBank { address: found.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                n.reads.push((found.place, found.bytes))
+            }
+        }
+        n.hints = c.find_storage(p.analysis, b, mut n.reads)?
+    }
+    let trusted: u32 = 0
+    for bank in 0..18u64 {
+        let least = p.least[bank]
+        let there = n.banks[bank]
+        if least == 0 || (there.address != 0 && there.address % 4 == 0 && there.bytes >= least) {
+            trusted |= 1u32 << bank.to_u32()
+        }
+    }
+    // The card changes the first table of an indirect launch behind the
+    // shader's back, except for dispatches, whose copy is their own.
+    let moves = launch.patch != .Dispatch && patched_words(p, launch) != 0
+    let by_targets = stage == .Fragment
+    Choice {
+        readonly: if moves { p.readonly & ~1u32 } else { p.readonly }
+        qualified: p.qualified & trusted
+        outputs: if by_targets { outputs.outputs } else { 0 }
+        colors: if by_targets { outputs.colors } else { 0 }
+        alpha_test: by_targets && outputs.alpha_test
+    }
+}
+
+/// Bring what a stage reads up to date for a launch. `outputs` is what the
+/// targets decide about the shader.
+fn Inputs.prepare(
+    mut n: Inputs,
+    mut c: Card,
+    mut s: Shaders,
+    at: u64,
+    mut b: Bindings,
+    shared: Shared,
+    outputs: Choice,
+    launch: Launch
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+    n.patches.clear()
+    c.gpu.command()?
+    let facts = s.prepare(mut c.gpu, at)?
+    let fresh = n.shader != .Some(at) || n.submission != c.gpu.upcoming() || n.revision != c.space.revision
+    let stale = if fresh { std.u32.MAX } else { b.stale }
+    // Each indirect launch has the card write into tables of its own.
+    let relaunched = fresh || n.launch != launch || launch.patch != .Nothing
+    let compute = s.all[at].stage == .Compute
+    if stale != 0 || relaunched || n.outputs != outputs {
+        let choice = n.gather(mut c, s.facts[facts], b, stale, launch, outputs)?
+        let same = !fresh && s.facts[facts].variants[n.variant].choice == choice
+        if !same {
+            n.variant = s.variant(c.gpu, at, facts, choice)?
+        }
+        if relaunched || stale & DRIVER_STALE != 0 || compute {
+            n.fill_launch(compute, launch)
+        }
+        n.upload(mut c, s.facts[facts], b, stale, launch, relaunched, fresh, !same)?
+        n.dirty = true
+    }
+    n.find_images(mut c, s.facts[facts].variants[n.variant], shared.tables)?
+    n.facts = facts
+    n.shader = .Some(at)
+    n.submission = c.gpu.upcoming()
+    n.revision = c.space.revision
+    n.launch = launch
+    n.outputs = outputs
+    b.stale = 0
+    if n.dirty || n.shared != shared {
+        n.shared = shared
+        n.send_root(mut c, launch)?
+        n.dirty = false
+    }
+}
+
+/// Upload the tables that changed.
+priv fn Inputs.upload(
+    mut n: Inputs,
+    mut c: Card,
+    p: Prepared,
+    b: Bindings,
+    stale: u32,
+    launch: Launch,
+    relaunched: bool,
+    fresh: bool,
+    changed: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let compute = p.analysis.program.stage == .Compute
+    let prefixes = p.variants[n.variant].prefixes
+    let reads = reads_of(p.banks, prefixes)
+    let patch = patched_words(p, launch)
+    if patch != 0 {
+        // The card writes into this one, so it cannot be shared.
+        n.send_patched(mut c, compute, launch, patch, p.variants[n.variant].first_instance)?
+    } else if changed || stale & DRIVER_STALE != 0 || (compute && stale != 0) || (relaunched && (compute || reads[DRIVER] > 0x644)) || n.patched {
+        n.banks[DRIVER] = send(mut c.gpu, n.driver, reads[DRIVER], if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS })?
+    }
+    n.patched = patch != 0
+    if changed || stale & HANDLES_STALE != 0 {
+        n.banks[HANDLES] = send(mut c.gpu, n.handles, reads[HANDLES], HANDLE_WORDS)?
+    }
+    if changed || stale & CONSTANTS_STALE != 0 {
+        n.banks[ROOTS] = send(mut c.gpu, b.constants[0..64], reads[ROOTS], 64)?
+    }
+    if fresh {
+        n.banks[OWN] = if p.own is .Some(o) {
+            shader_banks.ConstantBank { address: o.address, bytes: p.analysis.program.constants_bytes, flags: TRUSTED }
+        } else { NO_BANK }
+    }
+    if changed {
+        n.lists.clear()
+        n.named.clear()
+        n.directory = (0, 0)
+    }
+}
+
+/// Bytes read of each bank, leaving out banks the shader does not have.
+priv fn reads_of(banks: u32, prefixes: [u64; 18]) -> [u64; 18] {
+    let out = prefixes
+    for i in 0..18u64 {
+        if (banks >> i.to_u32()) & 1 == 0 {
+            out[i] = 0
+        }
+    }
+    out
+}
+
+/// Upload as much of a table as the shader reads.
+priv fn send(
+    mut g: gpu.Gpu,
+    words: [u32],
+    bytes: u64,
+    most: u64
+) -> shader_banks.ConstantBank needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if bytes == 0 {
+        return NO_BANK
+    }
+    let count = std.num.min((bytes + 3) / 4, most)
+    let sent = g.put_operands(words[0..count])?
+    shader_banks.ConstantBank { address: sent.address, bytes: (count * 4).to_u32(), flags: TRUSTED }
+}
+
+/// Upload a first table that the card will write part of.
+priv fn Inputs.send_patched(
+    mut n: Inputs,
+    mut c: Card,
+    compute: bool,
+    l: Launch,
+    patch: u32,
+    first_instance: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let count = if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS }
+    let sent = c.gpu.put_operands(n.driver[0..count])?
+    let all = sent.span(count * 4)
+    n.banks[DRIVER] = shader_banks.ConstantBank { address: sent.address, bytes: (count * 4).to_u32(), flags: if compute { TRUSTED } else { ampere_spirv.ACCESS_READ } }
+    match l.patch {
+        .Nothing => {}
+        .Instance => {
+            if first_instance {
+                // Where it is among the arguments depends on the kind of draw.
+                n.patches.push(Patching { to: all.part(0x644, 4)?, from: 0 })
+            }
+        }
+        .Groups { one } => {
+            if one {
+                if patch & 1 != 0 {
+                    n.patches.push(Patching { to: all.part(0x8e0, 4)?, from: 0 })
+                }
+                if patch & 8 != 0 {
+                    n.patches.push(Patching { to: all.part(0x8f0, 4)?, from: 4 })
+                }
+            } else if patch & 7 != 0 {
+                n.patches.push(Patching { to: all.part(0x8e0, 12)?, from: 0 })
+            }
+        }
+        .Dispatch => {
+            if patch != 0 {
+                n.patches.push(Patching { to: all.part(4, 12)?, from: 0 })
+            }
+        }
+    }
+}
+
+/// Tell the shader directly where its storage buffers are, so that it need not
+/// look each access up.
+priv fn Card.find_storage(
+    mut c: Card,
+    a: ampere_spirv.Analysis,
+    b: Bindings,
+    mut reads: Vec<(u64, u64)>
+) -> (u64, u32) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let access = a.global_access & (ampere_spirv.ACCESS_READ | ampere_spirv.ACCESS_WRITE)
+    if access == 0 {
+        return (0, 0)
+    }
+    let found: Vec<shader_banks.SsboHint> = []
+    for i in 0..std.num.min(a.program.driver.storage_buffers.to_u64(), 16) {
+        let r = b.storage[i]
+        // Shaders find buffers in several pieces a page at a time.
+        if r.address == 0 || r.size == 0 || c.space.reach(r.address) < r.size {
+            continue
+        }
+        let s = c.space.span(mut c.gpu, r.address, r.size)?
+        reads.push((s.place, s.bytes))
+        if r.address % gpu.GUEST_PAGE == s.address % gpu.GUEST_PAGE && r.size <= std.u32.MAX.to_u64()
+            && r.address + r.size <= gpu.PAGE_ENTRIES * gpu.GUEST_PAGE {
+            found.push(shader_banks.SsboHint { guest: r.address, phys: s.address, bytes: r.size.to_u32(), access: access.to_u16(), slot: i.to_u8(), _pad: 0 })
+        }
+    }
+    let words: Vec<u32> = Vec.filled(16 * shader_banks.MEMORY_SPAN_WORDS, 0u32)
+    let count = shader_banks.pack_ssbo_hints(a.ssbo_hint_slots, found, mut words)
+    if count == 0 {
+        return (0, 0)
+    }
+    (c.gpu.put_operands(words[0..count.to_u64() * shader_banks.MEMORY_SPAN_WORDS])?.address, count)
+}
+
+/// Point the shader at the storage images its handles name.
+priv fn Inputs.find_images(
+    mut n: Inputs,
+    mut c: Card,
+    v: Variant,
+    t: Tables
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    n.stored.clear()
+    n.written.clear()
+    if v.images.is_empty() {
+        return
+    }
+    let .Some(table) = t.textures else {
+        fail Fault { why: "storage image without a texture pool", value: 0 }
+    }
+    let names: Vec<u32> = Vec.with_capacity(v.images.len())
+    for i in v.images {
+        let word = (i.byte / 4).to_u64()
+        let handle = if i.bank == 0 { n.driver[word] } else if i.bank == 2 { n.handles[word] } else {
+            fail Fault { why: "storage image handle outside the tables", value: i.bank.to_u64() }
+        }
+        let slot = handle & 0xfffff
+        names.push(slot)
+        let .Some(at) = c.tables.find(c.textures, table, slot) else {
+            fail Fault { why: "nothing in storage image slot", value: slot.to_u64() }
+        }
+        if !at.stored {
+            fail Fault { why: "texture used as a storage image", value: slot.to_u64() }
+        }
+        n.stored.push(gpu.Stored { image: c.textures.image(at.texture).raw, writes: i.writes })
+        if i.writes {
+            n.written.push((at.texture, at.parts))
+        }
+    }
+    if names == n.named {
+        return
+    }
+    n.lists.clear()
+    let entries: Vec<shader_banks.StorageEntry> = Vec.with_capacity(names.len())
+    let (first, count) = c.tables.size(table)
+    for i in 0..names.len() {
+        entries.push(shader_banks.StorageEntry { binding: v.images[i].binding, tic: names[i] })
+        let list = c.gpu.put_operands([c.gpu.heap.image_offset(first + 2 * count + names[i])])?
+        n.lists.push((v.images[i].push, list.address))
+    }
+    let bindings: Vec<u32> = []
+    for r in v.rows {
+        bindings.push(r.binding)
+    }
+    let words: Vec<u32> = Vec.filled((bindings.len() + 1) * 4, 0u32)
+    let used = if v.mapped {
+        shader_banks.pack_storage_dir_runtime(mut bindings, entries, c.gpu.heap.empty_indices, mut words)
+    } else {
+        shader_banks.pack_storage_dir_static(mut entries, mut words)
+    }
+    if used < 0 {
+        fail Fault { why: "too many storage images", value: names.len() }
+    }
+    n.directory = (c.gpu.put_operands(words[0..used.to_u64()])?.address, (used / 4).to_u32())
+    n.named = names
+    n.dirty = true
+}
+
+priv fn Inputs.send_root(
+    mut n: Inputs,
+    mut c: Card,
+    l: Launch
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let (hints, hint_count) = n.hints
+    let (images, image_count) = n.directory
+    let i = shader_banks.RootInputs {
+        flags: n.shared.alpha_test
+        memory_count: gpu.PAGE_ENTRIES.to_u32()
+        memory_address: c.space.table.address
+        image_count
+        alpha_reference: n.shared.alpha_reference
+        image_address: images
+        fault_address: 0
+        hint_address: hints
+        query_address: 0
+        tic_meta: 0
+        tsc_policy: 0
+        first_mesh_group: l.first_group
+        hint_count
+        image_pool_base: 0
+        image_pool_count: 0
+        sampler_pool_base: 0
+        sampler_pool_count: 0
+    }
+    if n.shared.tables.textures is .Some(t) {
+        let (first, count) = c.tables.size(t)
+        i.image_pool_base = first
+        i.image_pool_count = count
+        i.tic_meta = c.tables.facts(t)
+    }
+    if n.shared.tables.samplers is .Some(t) {
+        let (first, count) = c.tables.size(t)
+        i.sampler_pool_base = first
+        i.sampler_pool_count = count
+        i.tsc_policy = c.tables.facts(t)
+    }
+    shader_banks.encode_root_words(i, n.banks, mut n.root)
+    let sent = c.gpu.put_operands(n.root)?
+    n.address = sent.address
+    if l.patch == (Patch.Groups { one: true }) {
+        let word = shader_banks.ROOT_FIRST_MESH_WORD * 4
+        n.patches.push(Patching { to: sent.span(shader_banks.ROOT_WORDS * 4).part(word, 4)?, from: 4 })
+    }
+}

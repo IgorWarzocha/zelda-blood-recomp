@@ -1,0 +1,243 @@
+namespace render
+
+// The card and everything on it that belongs to the game.
+
+/// A texture object without memory behind all of it.
+priv const UNBACKED: u64 = std.u64.MAX
+
+/// A texture object of the game's.
+@derive(Copy)
+struct Known {
+    /// Its image, or `UNBACKED`.
+    id: u64
+    desc: guest_layout.TexDesc
+    swizzle: [u8; 4]
+    stencil: bool
+    address: u64
+    bytes: u64
+}
+
+/// A table slot that shows a texture.
+@derive(Copy)
+priv struct Showing {
+    table: u64
+    slot: u32
+    view: [u8; 16]
+    stored: bool
+}
+
+struct Card {
+    gpu: gpu.Gpu
+    recorder: gpu.Recorder
+    space: graphics.Space
+    textures: graphics.Textures
+    tables: graphics.Descriptors
+    /// The game's textures by the numbers it knows them by.
+    known: Map<u64, Known>
+    /// Tables by address, for textures and for samplers.
+    pools: Map<(u64, bool), u64>
+    /// Goes up when a texture goes away, so that nobody keeps one.
+    revision: u64
+    /// Goes up when the card may have written the game's memory.
+    writes: u64
+    /// Pools of bare addresses.
+    priv bare: Vec<graphics.PoolSpec>
+    /// Textures in those pools, and where shaders see them.
+    priv floating: Map<u64, Vec<Showing>>
+}
+
+/// The texture and sampler tables a queue has bound.
+@derive(Copy, Eq)
+struct Tables {
+    textures: Option<u64>
+    samplers: Option<u64>
+}
+
+fn Card.new(move g: gpu.Gpu, move r: gpu.Recorder, move space: graphics.Space, move textures: graphics.Textures) -> Card {
+    Card {
+        gpu: g, recorder: r, space, textures, tables: graphics.Descriptors.new(), known: Map.new()
+        pools: Map.new(), revision: 1, writes: 1, bare: [], floating: Map.new()
+    }
+}
+
+fn Card.known(c: Card, b: nvn_api.Bound) -> Known fails { Fault } {
+    let k = c.known.lookup(b.texture) ?? fail Fault { why: "a texture that is not there", value: b.texture }
+    if k.id == UNBACKED {
+        fail Fault { why: "a texture without memory", value: k.address }
+    }
+    k
+}
+
+fn Known.look(k: Known, view: [u8; 16]) -> graphics.Look {
+    graphics.Look.read(view, k.desc, k.swizzle, k.stencil)
+}
+
+/// The card is writing a range of the game's memory from outside its images.
+fn Card.wrote(mut c: Card, s: gpu.Span) {
+    c.textures.memory_wrote(s.place, s.bytes)
+    c.writes += 1
+}
+
+fn Card.add_pool(
+    mut c: Card,
+    spec: graphics.PoolSpec
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if spec.backing is .Nothing {
+        c.bare.push(spec)
+    }
+    c.space.add(mut c.gpu, mut c.recorder, spec)?
+}
+
+fn Card.drop_pool(
+    mut c: Card,
+    pool: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if c.space.place_of(pool) is .Some((place, bytes)) {
+        c.textures.forget(mut c.gpu, mut c.recorder, place, bytes)?
+        c.tables.forget(mut c.textures, mut c.gpu, mut c.recorder, place, bytes)?
+        c.revision += 1
+    }
+    c.bare.retain { p => p.id != pool }
+    c.space.remove(mut c.gpu, pool)?
+}
+
+/// The image of a texture, or `UNBACKED`.
+priv fn Card.open(
+    mut c: Card,
+    k: Known
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let there: u64 = 0
+    let hidden = true
+    for (place, bytes) in c.space.places(k.address, k.bytes) {
+        there += bytes
+        hidden = hidden && place & gpu.GUEST_PLACE == 0
+    }
+    if there != k.bytes {
+        return UNBACKED
+    }
+    let spans = c.space.spans(mut c.gpu, k.address, k.bytes)?
+    c.textures.open(mut c.gpu, graphics.TextureSpec { desc: k.desc, spans, hidden })?
+}
+
+fn Card.add_texture(
+    mut c: Card,
+    texture: u64,
+    k: Known
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let layout = guest_layout.layout(k.desc) catch {
+        _ => fail Fault { why: "texture layout", value: k.desc.format.to_u64() }
+    }
+    let made = Known { bytes: layout.size, ..k }
+    made.id = c.open(made)?
+    c.known.insert(texture, made)
+    for p in c.bare {
+        if made.address >= p.address && made.address - p.address < p.bytes {
+            c.floating.insert(texture, [])
+        }
+    }
+}
+
+fn Card.drop_texture(
+    mut c: Card,
+    texture: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let _ = c.floating.remove(texture)
+    if c.known.remove(texture) is .Some(k) {
+        if k.id != UNBACKED {
+            c.textures.let_go(mut c.gpu, mut c.recorder, k.id)?
+            c.revision += 1
+        }
+    }
+}
+
+/// Part of a pool of bare addresses has other memory behind it.
+fn Card.place(
+    mut c: Card,
+    pieces: [nvn_api.Piece]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    for p in pieces {
+        let to: Option<(u64, u64)> = if p.pool == 0 { .None } else { .Some((p.pool, p.offset)) }
+        c.space.redirect(mut c.gpu, p.address, p.bytes, to)?
+    }
+    let moved: Vec<u64> = []
+    for texture in c.floating.keys_view() {
+        if c.known.lookup(texture) is .Some(k) {
+            for p in pieces {
+                if k.address < p.address + p.bytes && p.address < k.address + k.bytes {
+                    moved.push(texture)
+                    break
+                }
+            }
+        }
+    }
+    for texture in moved {
+        let .Some(k) = c.known.lookup(texture) else { continue }
+        let next = Known { id: c.open(k)?, ..k }
+        c.known.insert(texture, next)
+        for s in c.floating.lookup(texture) ?? [] {
+            if next.id == UNBACKED {
+                c.tables.empty(mut c.textures, mut c.gpu, mut c.recorder, s.table, s.slot)?
+            } else {
+                c.tables.put_texture(mut c.textures, mut c.gpu, mut c.recorder, s.table, s.slot, next.id, next.look(s.view), s.stored)?
+            }
+        }
+        if k.id != UNBACKED {
+            c.textures.let_go(mut c.gpu, mut c.recorder, k.id)?
+        }
+        c.revision += 1
+    }
+}
+
+fn Card.add_table(
+    mut c: Card,
+    address: u64,
+    slots: u32,
+    samplers: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error, Fault } {
+    let at = c.space.places(address, 1)
+    if at.is_empty() {
+        fail Fault { why: "table without memory", value: address }
+    }
+    let (place, _) = at[0]
+    c.pools.insert((address, samplers), c.tables.open(mut c.gpu, place, slots, samplers)?)
+}
+
+priv fn Card.table(c: Card, address: u64, samplers: bool) -> u64 fails { Fault } {
+    c.pools.lookup((address, samplers)) ?? fail Fault { why: "a table that is not there", value: address }
+}
+
+fn Card.put_texture(
+    mut c: Card,
+    address: u64,
+    slot: u32,
+    b: nvn_api.Bound,
+    stored: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let table = c.table(address, false)?
+    if c.floating.remove(b.texture) is .Some(shown) {
+        shown.retain { s => s.table != table || s.slot != slot || s.stored != stored }
+        shown.push(Showing { table, slot, view: b.view, stored })
+        c.floating.insert(b.texture, shown)
+    }
+    let k = c.known(b)?
+    c.tables.put_texture(mut c.textures, mut c.gpu, mut c.recorder, table, slot, k.id, k.look(b.view), stored)?
+}
+
+fn Card.put_sampler(
+    mut c: Card,
+    address: u64,
+    slot: u32,
+    words: [u32; 11]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let table = c.table(address, true)?
+    c.tables.put_sampler(mut c.gpu, table, slot, graphics.SamplerSpec { words })?
+}
+
+fn Card.empty_slot(
+    mut c: Card,
+    address: u64,
+    slot: u32
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let table = c.table(address, false)?
+    c.tables.empty(mut c.textures, mut c.gpu, mut c.recorder, table, slot)?
+}

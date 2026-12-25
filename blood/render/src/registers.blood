@@ -1,0 +1,377 @@
+namespace render
+
+// What a queue remembers between commands: everything the game has set, in the
+// form it set it. Draws read it; nothing here knows about the card.
+
+/// The state a queue starts with, as the game's own objects would pack it.
+priv const BLEND: u64 = (2 << 3) | (1 << 10) | (2 << 17) | (1 << 24) | (1 << 31) | (1 << 34)
+priv const COLOR: u32 = (3 << 8) | (8 << 12)
+priv const POLYGON: u32 = (1 << 2) | (2 << 3)
+priv const DEPTH: u64 = 2 | (2 << 2) | (8 << 7) | (8 << 11) | (1 << 15) | (1 << 19) | (1 << 23) | (1 << 27) | (1 << 31) | (1 << 35)
+/// Every rate one fragment to a pixel.
+const FULL_RATE: u64 = 0x5555_5555_5555_5555
+priv const ONE: u32 = 0x3f80_0000
+
+const VERTEX: u64 = 0
+const FRAGMENT: u64 = 1
+const COMPUTE: u64 = 5
+const TASK: u64 = 6
+const MESH: u64 = 7
+
+/// Tables a shader reads that have changed since they were last sent.
+const DRIVER_STALE: u32 = 1
+const HANDLES_STALE: u32 = 2
+const CONSTANTS_STALE: u32 = 4
+
+/// Buffers, handles and constants for the shaders of one stage.
+struct Bindings {
+    uniforms: [shader_banks.Range; 18]
+    storage: [shader_banks.Range; 16]
+    textures: [u64; 128]
+    samplers: [u64; 128]
+    images: [u64; 32]
+    /// Eight banks of 64 words.
+    constants: [u32; 512]
+    stale: u32
+}
+
+fn Bindings.new() -> Bindings {
+    let none = shader_banks.Range { address: 0, size: 0 }
+    Bindings {
+        uniforms: [none; 18]
+        storage: [none; 16]
+        textures: [0; 128]
+        samplers: [0; 128]
+        images: [0; 32]
+        constants: [0; 512]
+        stale: std.u32.MAX
+    }
+}
+
+@derive(Copy, Eq)
+struct Condition {
+    address: u64
+    not_equal: bool
+}
+
+struct Registers {
+    /// The program that gave each stage its shader, 0 for none.
+    programs: [u32; 8]
+    bindings: Vec<Bindings>
+    textures: u64
+    samplers: u64
+    targets: [nvn_api.Bound; 8]
+    /// Targets there are, unused ones included.
+    colors: u32
+    depth: Option<nvn_api.Bound>
+    rate_image: Option<nvn_api.Bound>
+    palettes: [u64; 16]
+    palette_on: bool
+    raster: Raster
+    /// The raster state has changed since a draw last used it.
+    raster_stale: bool
+    targets_stale: bool
+    /// The front four are the viewport or scissor, and absent until set.
+    viewport: Option<[f32; 4]>
+    scissor: Option<[i32; 4]>
+    depth_range: [f32; 2]
+    alpha_reference: u32
+    vertices: [shader_banks.Range; 16]
+    attributes: [u32; 16]
+    streams: [(u32, u32); 16]
+    layout_stale: bool
+    geometry_mode: u32
+    draws: nvn_api.Draws
+    condition: Option<Condition>
+    /// The condition has been set or its memory may have changed.
+    condition_stale: bool
+    row_stride: u64
+    image_stride: u64
+}
+
+/// The packed state objects and single settings that only raster state reads.
+@derive(Copy)
+struct Raster {
+    blends: [u64; 8]
+    color: u32
+    channels: u32
+    polygon: u32
+    depth: u64
+    alpha_to_coverage: bool
+    bounds: Option<[u32; 2]>
+    constants: [u32; 4]
+    line_width: u32
+    /// Factor, clamp and slope factor.
+    bias: [u32; 3]
+    /// Compare mask, write mask and reference, front then back.
+    stencil: [u32; 6]
+    discard: bool
+    clamp: bool
+    restart: Option<u32>
+    sample_mask: u32
+}
+
+fn Registers.new() -> Registers {
+    let unbound = nvn_api.Bound { texture: 0, view: [0; 16] }
+    let bindings: Vec<Bindings> = Vec.with_capacity(8)
+    for _ in 0..8 {
+        bindings.push(Bindings.new())
+    }
+    Registers {
+        programs: [0; 8]
+        bindings
+        textures: 0
+        samplers: 0
+        targets: [unbound; 8]
+        colors: 0
+        depth: .None
+        rate_image: .None
+        palettes: [FULL_RATE; 16]
+        palette_on: false
+        raster: Raster {
+            blends: [BLEND; 8]
+            color: COLOR
+            channels: std.u32.MAX
+            polygon: POLYGON
+            depth: DEPTH
+            alpha_to_coverage: false
+            bounds: .None
+            constants: [0; 4]
+            line_width: ONE
+            bias: [0; 3]
+            stencil: [std.u32.MAX, std.u32.MAX, 0, std.u32.MAX, std.u32.MAX, 0]
+            discard: false
+            clamp: false
+            restart: .None
+            sample_mask: std.u32.MAX
+        }
+        raster_stale: true
+        targets_stale: true
+        viewport: .None
+        scissor: .None
+        depth_range: [0.0, 1.0]
+        alpha_reference: 0
+        vertices: [shader_banks.Range { address: 0, size: 0 }; 16]
+        attributes: [0; 16]
+        streams: [(0, 0); 16]
+        layout_stale: true
+        geometry_mode: 0
+        draws: .Always
+        condition: .None
+        condition_stale: false
+        row_stride: 0
+        image_stride: 0
+    }
+}
+
+/// Take a command that only sets something. False means it does more.
+fn Registers.set(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) -> bool needs { std.Unsafe } {
+    match head.op {
+        .Engine | .TiledCache | .PointSize | .PatchSize => {}
+        .TexturePool => {
+            q.textures = c.get<u64>(1)
+        }
+        .SamplerPool => {
+            q.samplers = c.get<u64>(1)
+        }
+        .Program => {
+            for stage in 0..8 {
+                if (head.a.to_u32() >> stage.to_u32()) & 1 != 0 {
+                    q.programs[stage] = head.b
+                }
+            }
+        }
+        .Uniform => {
+            let slot = (head.a >> 8).to_u64()
+            let to = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
+            let stage = (head.a & 7).to_u64()
+            if q.bindings[stage].uniforms[slot] != to {
+                q.bindings[stage].uniforms[slot] = to
+                q.bindings[stage].stale |= DRIVER_STALE
+            }
+        }
+        .Storage => {
+            let slot = (head.a >> 8).to_u64()
+            let to = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
+            let stage = (head.a & 7).to_u64()
+            if q.bindings[stage].storage[slot] != to {
+                q.bindings[stage].storage[slot] = to
+                q.bindings[stage].stale |= DRIVER_STALE
+            }
+        }
+        .Handle => q.set_handle(head.a, 0, head.b.to_u64())
+        .HandlesLater => {
+            let from = c.get<u64>(1)
+            for i in 0..head.b.to_u64() {
+                q.set_handle(head.a, i, guest.load<u64>(from + i * 8) & 0xffff_ffff)
+            }
+        }
+        .Constants => q.set_constants(head, c)
+        .Targets => {
+            q.colors = (head.a & 0xff).to_u32()
+            for i in 0..q.colors.to_u64() {
+                q.targets[i] = c.get<nvn_api.Bound>(1 + i * 3)
+            }
+            q.depth = if head.a & 0x100 != 0 { .Some(c.get<nvn_api.Bound>(1 + q.colors.to_u64() * 3)) } else { .None }
+            q.targets_stale = true
+            q.raster_stale = true
+        }
+        .RateImage => {
+            q.rate_image = if head.a != 0 { .Some(c.get<nvn_api.Bound>(1)) } else { .None }
+            q.targets_stale = true
+        }
+        .RatePalette => {
+            q.palettes[head.a.to_u64()] = c.get<u64>(1)
+        }
+        .RatePaletteOn => {
+            q.palette_on = head.a != 0
+        }
+        .VertexBuffer => {
+            q.vertices[head.a.to_u64()] = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
+        }
+        .VertexAttribs => {
+            q.attributes = [0; 16]
+            for i in 0..head.a.to_u64() {
+                q.attributes[i] = guest.load<u32>(c.at + 8 + i * 4)
+            }
+            q.layout_stale = true
+        }
+        .VertexStreams => {
+            q.streams = [(0, 0); 16]
+            for i in 0..head.a.to_u64() {
+                let at = c.at + 8 + i * 8
+                q.streams[i] = (guest.load<u32>(at), guest.load<u32>(at + 4))
+            }
+            q.layout_stale = true
+        }
+        .Viewport => {
+            q.viewport = .Some(c.get<[f32; 4]>(1))
+        }
+        .Scissor => {
+            q.scissor = .Some(c.get<[i32; 4]>(1))
+        }
+        .DepthRange => {
+            q.depth_range = c.get<[f32; 2]>(1)
+        }
+        .AlphaRef => {
+            q.alpha_reference = head.b
+        }
+        .RenderMode => {
+            q.draws = if head.a == 0 { .Never } else if head.a == 1 { .Always } else if head.a == 2 { .IfEqual } else { .IfDifferent }
+            q.condition = if head.a > 1 { .Some(Condition { address: c.get<u64>(1), not_equal: head.a == 3 }) } else { .None }
+            q.condition_stale = true
+        }
+        .GeometryMode => {
+            q.geometry_mode = head.a.to_u32()
+        }
+        .CopyRowStride => {
+            q.row_stride = c.get<u64>(1)
+        }
+        .CopyImageStride => {
+            q.image_stride = c.get<u64>(1)
+        }
+        _ => {
+            if !q.raster.set(head, c) {
+                return false
+            }
+            q.raster_stale = true
+        }
+    }
+    true
+}
+
+/// Handle `at` slots after the one `a` names.
+priv fn Registers.set_handle(mut q: Registers, a: u16, at: u64, handle: u64) {
+    let stage = (a & 7).to_u64()
+    let slot = (a >> 8).to_u64() + at
+    let kind = (a >> 3) & 3
+    let changed = if kind == 0 {
+        std.mem.replace(mut q.bindings[stage].textures[slot], handle) != handle
+    } else if kind == 1 {
+        std.mem.replace(mut q.bindings[stage].samplers[slot], handle) != handle
+    } else {
+        std.mem.replace(mut q.bindings[stage].images[slot], handle) != handle
+    }
+    if changed {
+        q.bindings[stage].stale |= HANDLES_STALE
+    }
+}
+
+priv fn Registers.set_constants(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) needs { std.Unsafe } {
+    let bank = (head.a & 7).to_u64()
+    let first = bank * 64 + (head.b & 0xffff).to_u64()
+    let count = (head.b >> 16).to_u64()
+    let compute = head.a & 8 != 0
+    for stage in 0..8 {
+        if (stage == COMPUTE) != compute {
+            continue
+        }
+        for i in 0..count {
+            let word = guest.load<u32>(c.at + 8 + i * 4)
+            if q.bindings[stage].constants[first + i] != word {
+                q.bindings[stage].constants[first + i] = word
+                q.bindings[stage].stale |= CONSTANTS_STALE
+            }
+        }
+    }
+}
+
+priv fn Raster.set(mut s: Raster, head: nvn_api.Head, c: nvn_api.Reader) -> bool needs { std.Unsafe } {
+    match head.op {
+        .BlendState => {
+            let packed = c.get<u64>(1)
+            s.blends[packed & 7] = packed
+        }
+        .DepthStencilState => {
+            s.depth = c.get<u64>(1)
+        }
+        .ColorState => {
+            s.color = head.b
+        }
+        .ChannelMask => {
+            s.channels = head.b
+        }
+        .PolygonState => {
+            s.polygon = head.b
+        }
+        .AlphaToCoverage => {
+            s.alpha_to_coverage = head.a != 0
+        }
+        .DepthBounds => {
+            s.bounds = if head.a != 0 { .Some(c.get<[u32; 2]>(1)) } else { .None }
+        }
+        .BlendColor => {
+            s.constants = c.get<[u32; 4]>(1)
+        }
+        .LineWidth => {
+            s.line_width = head.b
+        }
+        .DepthBias => {
+            let rest = c.get<[u32; 2]>(1)
+            // The game gives the slope factor first, the card wants it last.
+            s.bias = [rest[0], rest[1], head.b]
+        }
+        .Stencil => {
+            let field = (head.a & 0xff).to_u64()
+            for face in 0..2 {
+                if (head.a.to_u32() >> (8 + face.to_u32())) & 1 != 0 {
+                    s.stencil[face * 3 + field] = head.b
+                }
+            }
+        }
+        .RasterDiscard => {
+            s.discard = head.a != 0
+        }
+        .DepthClamp => {
+            s.clamp = head.a != 0
+        }
+        .Restart => {
+            s.restart = if head.a != 0 { .Some(head.b) } else { .None }
+        }
+        .SampleMask => {
+            s.sample_mask = head.b
+        }
+        _ => return false
+    }
+    true
+}

@@ -1,0 +1,175 @@
+namespace render
+
+// Copies and fills of the game's memory and textures.
+
+/// Check that texels can be copied as they are, and say which plane they are.
+priv fn plane(k: Known, b: nvn_api.Bound) -> u32 fails { Fault } {
+    let info = guest_layout.format_info(k.desc.format) catch {
+        _ => fail Fault { why: "texture format", value: k.desc.format.to_u64() }
+    }
+    if info.conversion != .None || info.expand_rgb || (info.depth && info.stencil) || k.desc.samples > 1 {
+        fail Fault { why: "copy of texels the card keeps differently", value: k.desc.format.to_u64() }
+    }
+    if b.view[0] & 4 != 0 && b.view[8].to_u32() | (b.view[9].to_u32() << 8) != k.desc.format {
+        fail Fault { why: "copy through a view in another format", value: k.desc.format.to_u64() }
+    }
+    if info.depth {
+        vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT
+    } else if info.stencil {
+        vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT
+    } else {
+        vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+    }
+}
+
+/// The rows of a box, packed where the game gives no distance.
+@derive(Copy)
+struct Packing {
+    row: u64
+    slice: u64
+    bytes: u64
+}
+
+fn Box.packing(b: Box, k: Known, row: u64, slice: u64) -> Packing fails { Fault } {
+    let block = guest_layout.block_geometry(k.desc.format) catch {
+        _ => fail Fault { why: "texture format", value: k.desc.format.to_u64() }
+    }
+    let across = ((b.width + block.width - 1) / block.width).to_u64() * block.bytes.to_u64()
+    let down = ((b.height + block.height - 1) / block.height).to_u64()
+    let row = if row == 0 { across } else { row }
+    let slice = if slice == 0 { row * down } else { slice }
+    if row < across || slice < row * down {
+        fail Fault { why: "rows closer together than they are long", value: row }
+    }
+    Packing { row, slice, bytes: (b.layers - 1).to_u64() * slice + (down - 1) * row + across }
+}
+
+/// Copy between a texture and rows of texels that nothing else shares.
+fn Card.copy_box(
+    mut c: Card,
+    b: nvn_api.Bound,
+    area: Box,
+    p: Packing,
+    memory: gpu.Span,
+    to_texture: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let k = c.known(b)?
+    let parts = area.regions(plane(k, b)?)
+    let last = parts.len() - 1
+    for i in 0..parts.len() {
+        let at = memory.part(i * p.slice, if i == last { p.bytes - i * p.slice } else { p.slice })?
+        c.textures.copy_rows(mut c.gpu, mut c.recorder, k.id, parts[i], gpu.Rows { at, row: p.row, slice: p.slice }, to_texture)?
+    }
+}
+
+/// Copy between a texture and the game's memory.
+fn Card.copy_texels(
+    mut c: Card,
+    address: u64,
+    b: nvn_api.Bound,
+    r: nvn_api.Region,
+    row: u64,
+    slice: u64,
+    to_texture: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let area = c.box(b, r, false)?
+    let p = area.packing(c.known(b)?, row, slice)?
+    let memory = c.space.span(mut c.gpu, address, p.bytes)?
+    // Gaps between rows keep what they had, so images give up theirs first.
+    c.textures.save(mut c.gpu, mut c.recorder, memory.place, memory.bytes)?
+    c.copy_box(b, area, p, memory, to_texture)?
+    if !to_texture {
+        c.wrote(memory)
+    }
+}
+
+fn Card.copy_textures(
+    mut c: Card,
+    from: nvn_api.Bound,
+    source: nvn_api.Region,
+    to: nvn_api.Bound,
+    target: nvn_api.Region
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let (a, b) = (c.known(from)?, c.known(to)?)
+    let sources = c.box(from, source, false)?.regions(plane(a, from)?)
+    let targets = c.box(to, target, false)?.regions(plane(b, to)?)
+    if sources.len() != targets.len() {
+        fail Fault { why: "copy between different numbers of layers", value: sources.len() }
+    }
+    for i in 0..sources.len() {
+        c.textures.copy_across(mut c.gpu, mut c.recorder, a.id, sources[i], b.id, targets[i])?
+    }
+}
+
+fn Card.copy_buffer(
+    mut c: Card,
+    from: u64,
+    to: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if bytes == 0 {
+        return
+    }
+    let source = c.space.span(mut c.gpu, from, bytes)?
+    let target = c.space.span(mut c.gpu, to, bytes)?
+    c.textures.save(mut c.gpu, mut c.recorder, source.place, bytes)?
+    c.recorder.copy_memory(mut c.gpu, source, target)?
+    c.wrote(target)
+}
+
+fn Card.clear_buffer(
+    mut c: Card,
+    to: u64,
+    bytes: u64,
+    word: u32
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if bytes == 0 {
+        return
+    }
+    let target = c.space.span(mut c.gpu, to, bytes)?
+    c.recorder.fill_memory(mut c.gpu, target, word)?
+    c.wrote(target)
+}
+
+fn Card.upload(
+    mut c: Card,
+    to: u64,
+    bytes: [u8]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if bytes.len() == 0 {
+        return
+    }
+    let target = c.space.span(mut c.gpu, to, bytes.len())?
+    c.recorder.write_memory(mut c.gpu, target, bytes)?
+    c.wrote(target)
+}
+
+/// Copy texels out for the game's processor, tightly packed. They are there
+/// once the card has done everything recorded so far.
+fn Card.take_texels(
+    mut c: Card,
+    b: nvn_api.Bound,
+    r: nvn_api.Region
+) -> (gpu.Buffer, Packing) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let area = c.box(b, r, false)?
+    let p = area.packing(c.known(b)?, 0, 0)?
+    let into = gpu.Buffer.staging(c.gpu.device, c.gpu.allocator, p.bytes)?
+    c.copy_box(b, area, p, into.span(), false)?
+    (into, p)
+}
+
+/// Put texels the game's processor holds, tightly packed, in a texture.
+fn Card.put_texels(
+    mut c: Card,
+    b: nvn_api.Bound,
+    r: nvn_api.Region,
+    bytes: [u8]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let area = c.box(b, r, false)?
+    let p = area.packing(c.known(b)?, 0, 0)?
+    if p.bytes != bytes.len() {
+        fail Fault { why: "texels that do not fill their box", value: bytes.len() }
+    }
+    let from = c.gpu.stage(bytes)?.span(p.bytes)
+    c.copy_box(b, area, p, from, true)?
+}

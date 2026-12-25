@@ -227,6 +227,11 @@ pub fn Reader.read(mut r: Reader) -> Option<Head> needs { std.Unsafe } {
     .Some(head)
 }
 
+/// Bytes the current command takes.
+pub fn Reader.length(r: Reader) -> u64 {
+    r.next - r.at
+}
+
 /// The value starting at word `index` of the current command.
 @inline
 pub fn Reader.get<T: std.Copy>(r: Reader, index: u64) -> T needs { std.Unsafe } {

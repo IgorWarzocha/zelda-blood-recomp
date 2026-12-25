@@ -1,0 +1,84 @@
+namespace render
+
+// The boxes of texels that copies and clears of textures cover.
+
+/// A box within one level. `layers` counts what `z` steps over, which is
+/// slices for 3D textures and layers for all others.
+@derive(Copy)
+struct Box {
+    level: u32
+    /// First layer, or zero for a 3D texture.
+    layer: u32
+    x: u32
+    y: u32
+    z: u32
+    width: u32
+    height: u32
+    layers: u32
+    deep: bool
+    whole: bool
+}
+
+/// How the game fills in what it leaves out when it clears.
+priv fn rest(size: u32, at: u32, limit: u32) -> u32 {
+    if size != 0 { size } else { limit - std.num.min(at, limit) }
+}
+
+/// Work out where a region of a texture is. Clears count zero sizes as all
+/// there is, and see the slices of 3D textures as layers.
+fn Card.box(c: Card, b: nvn_api.Bound, r: nvn_api.Region, clears: bool) -> Box fails { Fault } {
+    let k = c.known(b)?
+    let d = k.desc
+    let parts = c.textures.parts_of(k.id, k.look(b.view), true)
+    let image = c.textures.image(k.id)
+    let deep = d.target == 2
+    for n in [r.x, r.y, r.z, r.width, r.height, r.depth] {
+        if n < 0 {
+            fail Fault { why: "region that starts before its texture", value: 0 }
+        }
+    }
+    if parts.level >= image.levels || (!deep && parts.layer >= image.layers) {
+        fail Fault { why: "region outside its texture", value: parts.level.to_u64() }
+    }
+    let wide = std.num.max(image.width >> parts.level, 1)
+    let high = std.num.max(image.height >> parts.level, 1)
+    let slices = std.num.max(image.depth >> parts.level, 1)
+    let first = if deep && !clears { 0 } else { parts.layer }
+    // Without a view, a 3D texture has all its slices.
+    let count = if deep {
+        if clears && parts.layers != 0 && parts.layers < slices && b.view[0] & 2 != 0 { parts.layers } else { slices - std.num.min(first, slices) }
+    } else {
+        std.num.min(parts.layers, image.layers - first)
+    }
+    let (x, y, z) = (r.x.to_u32(), r.y.to_u32(), r.z.to_u32())
+    let width = if clears { rest(r.width.to_u32(), x, wide) } else { r.width.to_u32() }
+    let height = if clears { rest(r.height.to_u32(), y, high) } else { r.height.to_u32() }
+    let depth = if clears { std.num.max(r.depth.to_u32(), 1) } else { r.depth.to_u32() }
+    if width == 0 || height == 0 || depth == 0 || x > wide || width > wide - x || y > high || height > high - y || z > count || depth > count - z {
+        fail Fault { why: "region larger than its texture", value: (width.to_u64() << 32) | height.to_u64() }
+    }
+    Box {
+        level: parts.level
+        layer: if deep { 0 } else { first + z }
+        x
+        y
+        z: if deep { first + z } else { 0 }
+        width
+        height
+        layers: depth
+        deep
+        whole: x == 0 && y == 0 && width == wide && height == high
+    }
+}
+
+/// The regions of the image to copy, one for each layer.
+fn Box.regions(b: Box, aspect: u32) -> Vec<gpu.Region> {
+    if b.deep {
+        return [gpu.Region { level: b.level, aspect, x: b.x, y: b.y, z: b.z, width: b.width, height: b.height, depth: b.layers }]
+    }
+    let out: Vec<gpu.Region> = []
+    for i in 0..b.layers {
+        out.push(gpu.Region { level: b.level, layer: b.layer + i, aspect, x: b.x, y: b.y, width: b.width, height: b.height })
+    }
+    out
+}

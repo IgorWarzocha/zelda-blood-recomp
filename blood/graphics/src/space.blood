@@ -359,6 +359,35 @@ pub fn Space.reach(s: Space, address: u64) -> u64 {
     0
 }
 
+/// Which bytes lie at an address, as place and size, without making the card
+/// see them. What nothing holds is left out.
+pub fn Space.places(s: Space, address: u64, bytes: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let end = address + bytes
+    let i = s.after(address)
+    while i < s.mappings.len() && s.mappings[i].address < end {
+        let m = s.mappings[i]
+        let first = std.num.max(m.address, address)
+        let last = std.num.min(m.address + m.bytes, end)
+        if s.place_of(m.pool) is .Some((place, _)) {
+            out.push((place + m.offset + (first - m.address), last - first))
+        }
+        i += 1
+    }
+    out
+}
+
+/// Where a pool's own bytes are, and how many.
+pub fn Space.place_of(s: Space, pool: u64) -> Option<(u64, u64)> {
+    let .Some(p) = s.pools.get_view(pool) else {
+        return .None
+    }
+    if p.buffer is .Some(b) {
+        return .Some((b.span().place, p.spec.bytes))
+    }
+    if p.spec.backing is .Guest { at } { .Some((gpu.GUEST_PLACE | at, p.spec.bytes)) } else { .None }
+}
+
 /// The memory at an address, in as many pieces as it takes.
 pub fn Space.spans(
     mut s: Space,

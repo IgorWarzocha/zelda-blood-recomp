@@ -1,0 +1,223 @@
+namespace render
+
+// Coarse shading. The game gives a table: the shader picks a row, the rate
+// image picks a column. The card combines one rate from each instead, so the
+// table is split into a factor for rows and one for columns. Where it cannot
+// be split exactly, shading only ever gets finer than the game asked for.
+//
+// A rate is two bits of log2 width above two bits of log2 height.
+
+/// Which row a shader picks.
+@derive(Copy, Eq, Show)
+enum Row {
+    First
+    Always(u64)
+    Any
+}
+
+/// A palette as the card can apply it.
+@derive(Copy, Eq)
+struct Split {
+    /// Four bits for each row.
+    rows: u64
+    columns: [u32; 16]
+    op: u32
+}
+
+priv const NO_SPLIT: Split = Split { rows: 0, columns: [0; 16], op: vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR }
+
+fn Split.is_full(s: Split) -> bool {
+    s.rows == 0 && s.columns == [0; 16]
+}
+
+priv fn decode(palette: u64) -> [u32; 16] fails { Fault } {
+    let rates: [u32; 16] = [0; 16]
+    for column in 0..16 {
+        rates[column] = match (palette >> (column.to_u32() * 4)) & 15 {
+            5 => 0
+            6 => 4
+            7 => 1
+            8 => 5
+            9 => 9
+            10 => 6
+            11 => 10
+            _ => fail Fault { why: "shading rate palette", value: palette }
+        }
+    }
+    rates
+}
+
+priv fn finer(a: u32, b: u32) -> u32 {
+    (std.num.min(a >> 2, b >> 2) << 2) | std.num.min(a & 3, b & 3)
+}
+
+priv fn coarser(a: u32, b: u32) -> u32 {
+    (std.num.max(a >> 2, b >> 2) << 2) | std.num.max(a & 3, b & 3)
+}
+
+/// The largest rate which the finer of, with each of `others`, stays within
+/// `wanted`.
+priv fn within(others: [u32; 16], wanted: [u32; 16]) -> u32 {
+    let x: u32 = 2
+    let y: u32 = 2
+    for i in 0..16 {
+        if others[i] >> 2 > wanted[i] >> 2 {
+            x = std.num.min(x, wanted[i] >> 2)
+        }
+        if others[i] & 3 > wanted[i] & 3 {
+            y = std.num.min(y, wanted[i] & 3)
+        }
+    }
+    (x << 2) | y
+}
+
+priv fn column(table: [[u32; 16]; 16], c: u64) -> [u32; 16] {
+    let out: [u32; 16] = [0; 16]
+    for r in 0..16 {
+        out[r] = table[r][c]
+    }
+    out
+}
+
+/// Fragments saved, out of sixteen for each entry.
+priv fn saved(rows: [u32; 16], columns: [u32; 16], smallest: bool) -> u32 {
+    let total: u32 = 0
+    for r in rows {
+        for c in columns {
+            let rate = if smallest { finer(r, c) } else { coarser(r, c) }
+            total += 16 - (16u32 >> ((rate >> 2) + (rate & 3)))
+        }
+    }
+    total
+}
+
+priv fn packed(rows: [u32; 16]) -> u64 {
+    let bits: u64 = 0
+    for i in 0..16 {
+        bits |= rows[i].to_u64() << (i.to_u32() * 4)
+    }
+    bits
+}
+
+priv fn split(palettes: [u64; 16]) -> Split fails { Fault } {
+    let table: [[u32; 16]; 16] = [[0; 16]; 16]
+    let same = true
+    for r in 0..16 {
+        table[r] = decode(palettes[r])?
+        same = same && table[r] == table[0]
+    }
+    if same {
+        return Split { columns: table[0], ..NO_SPLIT }
+    }
+    let min = vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MIN_KHR
+    let max = vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MAX_KHR
+    for smallest in [true, false] {
+        let start: u32 = if smallest { 0 } else { 10 }
+        let rows = [start; 16]
+        let columns = [start; 16]
+        for r in 0..16 {
+            for c in 0..16 {
+                let rate = table[r][c]
+                rows[r] = if smallest { coarser(rows[r], rate) } else { finer(rows[r], rate) }
+                columns[c] = if smallest { coarser(columns[c], rate) } else { finer(columns[c], rate) }
+            }
+        }
+        let exact = true
+        for r in 0..16 {
+            for c in 0..16 {
+                let rate = if smallest { finer(rows[r], columns[c]) } else { coarser(rows[r], columns[c]) }
+                exact = exact && rate == table[r][c]
+            }
+        }
+        if exact {
+            return Split { rows: packed(rows), columns, op: if smallest { min } else { max } }
+        }
+    }
+    // The finest of each row and column never shades too little. Starting from
+    // any one row may save more.
+    let rows: [u32; 16] = [10; 16]
+    let columns: [u32; 16] = [10; 16]
+    for r in 0..16 {
+        for c in 0..16 {
+            rows[r] = finer(rows[r], table[r][c])
+            columns[c] = finer(columns[c], table[r][c])
+        }
+    }
+    let best = saved(rows, columns, false)
+    let op = max
+    for anchor in table {
+        let near: [u32; 16] = [0; 16]
+        for r in 0..16 {
+            near[r] = within(anchor, table[r])
+        }
+        let far: [u32; 16] = [0; 16]
+        for c in 0..16 {
+            far[c] = within(near, column(table, c))
+        }
+        let score = saved(near, far, true)
+        if score > best {
+            best = score
+            rows = near
+            columns = far
+            op = min
+        }
+    }
+    Split { rows: packed(rows), columns, op }
+}
+
+@derive(Copy, Eq)
+priv struct RateKey {
+    palettes: [u64; 16]
+    row: Row
+    samples: u32
+    masked: bool
+}
+
+/// The last palette worked out; the game rarely changes it.
+struct Rates {
+    key: Option<RateKey>
+    split: Split
+}
+
+fn Rates.new() -> Rates {
+    Rates { key: .None, split: NO_SPLIT }
+}
+
+/// `masked` says the fragment shader writes its own coverage.
+fn Rates.find(
+    mut r: Rates,
+    caps: gpu.Caps,
+    palettes: [u64; 16],
+    row: Row,
+    samples: u32,
+    masked: bool
+) -> Split fails { Fault, gpu.Error } {
+    let key = RateKey { palettes, row, samples, masked }
+    if r.key == .Some(key) {
+        return r.split
+    }
+    let made = match row {
+        .Any => split(palettes)?
+        .First => Split { columns: decode(palettes[0])?, ..NO_SPLIT }
+        .Always(n) => Split { columns: decode(palettes[n])?, ..NO_SPLIT }
+    }
+    if !made.is_full() {
+        let .Some(has) = caps.shading_rate else {
+            fail Fault { why: "the card has no coarse shading", value: 0 }
+        }
+        if made.op != NO_SPLIT.op && !has.combiners {
+            fail Fault { why: "the card cannot combine shading rates", value: 0 }
+        }
+        let full = masked && !has.with_shader_sample_mask
+        let rows: u64 = 0
+        for i in 0..16 {
+            let old = ((made.rows >> (i.to_u32() * 4)) & 15).to_u32()
+            rows |= has.refine(old, full, samples)?.to_u64() << (i.to_u32() * 4)
+            made.columns[i] = has.refine(made.columns[i], full, samples)?
+        }
+        made.rows = rows
+    }
+    r.split = made
+    r.key = .Some(key)
+    made
+}

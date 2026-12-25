@@ -1,0 +1,528 @@
+namespace render
+
+// The game's shaders. Each is read once, and compiled again only for what a
+// draw may change about it: which constants it may trust, what the targets
+// hold and whether pixels are tested by alpha.
+
+const DRIVER: u64 = 0
+const OWN: u64 = 1
+const HANDLES: u64 = 2
+const ROOTS: u64 = 17
+/// Banks from this one on are the game's uniform buffers.
+const FIRST_BUFFER: u64 = 3
+
+/// Words of the first table: what a launch sets, then buffers.
+const GRAPHICS_DRIVER_WORDS: u64 = 0x400
+const COMPUTE_DRIVER_WORDS: u64 = 0x200
+const HANDLE_WORDS: u64 = 0x15a
+
+/// A storage image a shader names, and where it finds its handle.
+@derive(Copy)
+struct StorageSlot {
+    binding: u32
+    bank: u8
+    byte: u32
+    writes: bool
+    /// Word of push data that points at its list.
+    push: u64
+}
+
+/// What a draw decides about how a shader is compiled.
+@derive(Copy, Eq)
+struct Choice {
+    readonly: u32
+    qualified: u32
+    /// Two bits for the kind of number each colour target holds.
+    outputs: u32
+    colors: u32
+    alpha_test: bool
+}
+
+struct Variant {
+    /// Different for every variant of every shader.
+    id: u64
+    choice: Choice
+    code: gpu.ShaderStage
+    rows: Vec<gpu.HeapRow>
+    images: Vec<StorageSlot>
+    /// It looks images up in a map, not a list.
+    mapped: bool
+    /// Bytes it reads of each constant bank.
+    prefixes: [u64; 18]
+    row: Row
+    /// The primitives a mesh shader makes.
+    topology: Option<u32>
+    /// Inputs that do not vary across a primitive.
+    flat: bool
+    writes_memory: bool
+    first_instance: bool
+}
+
+struct Shader {
+    source: shader.Source
+    stage: ampere_spirv.Stage
+    /// Its place among the shaders that have been read.
+    facts: Option<u64>
+}
+
+/// A shader's digest, as numbers.
+@derive(Copy, Eq, Hash)
+priv struct Digest {
+    a: u64
+    b: u64
+    c: u64
+    d: u64
+}
+
+priv fn Digest.of(bytes: [u8; 32]) -> Digest {
+    let n: [u64; 4] = [0; 4]
+    for i in 0..32 {
+        n[i / 8] |= bytes[i].to_u64() << ((i % 8).to_u32() * 8)
+    }
+    Digest { a: n[0], b: n[1], c: n[2], d: n[3] }
+}
+
+/// What reading a shader's code tells.
+struct Prepared {
+    analysis: ampere_spirv.Analysis
+    /// One bit for each constant bank it reads.
+    banks: u32
+    /// Banks that are the game's buffers.
+    buffers: u32
+    /// Least size of each buffer it may trust.
+    least: [u32; 18]
+    readonly: u32
+    qualified: u32
+    /// It carries constants of its own, uploaded when first needed.
+    own: Option<gpu.Buffer>
+    samples: bool
+    variants: Vec<Variant>
+}
+
+@derive(Copy)
+struct Program {
+    /// By the game's number for the stage; one more than the shader's place.
+    stages: [u64; 8]
+}
+
+linear struct Shaders {
+    all: Vec<Shader>
+    facts: Vec<Prepared>
+    priv known: Map<Digest, u64>
+    programs: Map<u32, Program>
+    compiler: shader.NativeCompiler
+    priv next: u64
+    /// Mesh shaders read together with the task shader before them.
+    priv pairs: Map<(u64, u64), u64>
+}
+
+/// `directory` holds everything prepared before.
+fn Shaders.open(directory: str) -> Shaders needs { std.sys.Fs } fails { shader.Error } {
+    Shaders {
+        all: []
+        facts: []
+        known: Map.new()
+        programs: Map.new()
+        compiler: shader.NativeCompiler.open(directory, .Direct)?
+        next: 1
+        pairs: Map.new()
+    }
+}
+
+fn Shaders.close(move s: Shaders, g: gpu.Gpu) needs { std.sys.Fs, vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    let Shaders { facts, compiler, .. } = s
+    compiler.close()
+    for p in facts {
+        if p.own is .Some(b) {
+            b.destroy(g.device, g.allocator)
+        }
+    }
+}
+
+priv fn Shaders.keep(mut s: Shaders, move source: shader.Source) -> u64 fails { shader.Error } {
+    let name = Digest.of(source.identity())
+    if s.known.lookup(name) is .Some(at) {
+        return at
+    }
+    let info = source.info()?
+    s.all.push(Shader { stage: info.stage, source, facts: .None })
+    s.known.insert(name, s.all.len() - 1)
+    s.all.len() - 1
+}
+
+fn Shaders.install(mut s: Shaders, id: u32, sources: [nvn_api.ShaderSource]) fails { shader.Error, Fault } {
+    let made = Program { stages: [0; 8] }
+    for x in sources {
+        let at = s.keep(shader.Source.new(x.control, x.code))?
+        let slot = s.all[at].stage.nvn_index()
+        if made.stages[slot] != 0 {
+            fail Fault { why: "program with two shaders for one stage", value: slot }
+        }
+        made.stages[slot] = at + 1
+    }
+    s.programs.insert(id, made)
+}
+
+/// The shader the bound programs give a stage.
+fn Shaders.bound(s: Shaders, q: Registers, stage: u64) -> Option<u64> {
+    let .Some(p) = s.programs.get_view(q.programs[stage]) else {
+        return .None
+    }
+    if p.stages[stage] == 0 { .None } else { .Some(p.stages[stage] - 1) }
+}
+
+/// The mesh shader as it is when this task shader runs before it.
+fn Shaders.pair(mut s: Shaders, mesh: u64, task: u64) -> u64 fails { shader.Error } {
+    if s.pairs.lookup((mesh, task)) is .Some(at) {
+        return at
+    }
+    let joined = shader.Source.new_with_task(
+        s.all[mesh].source.control, s.all[mesh].source.code,
+        s.all[task].source.control, s.all[task].source.code
+    )
+    let at = s.keep(joined)?
+    s.pairs.insert((mesh, task), at)
+    at
+}
+
+priv fn check_layout(i: ampere_spirv.ProgramInfo) fails { Fault } {
+    let d = i.driver
+    if i.stage != .Compute {
+        return
+    }
+    let roots = false
+    for n in d.roots {
+        roots = roots || n > 64
+    }
+    if roots || d.uniform_buffers > 16 || d.storage_buffers > 16 || d.textures > 128 || d.images > 32
+        || d.image_start() + d.images.to_u32() * 8 > 0x800 {
+        fail Fault { why: "compute shader with too many bindings", value: d.image_start().to_u64() }
+    }
+}
+
+/// Read a shader's code, if nobody has yet, and say where what it told is.
+fn Shaders.prepare(
+    mut s: Shaders,
+    mut g: gpu.Gpu,
+    at: u64
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { shader.Error, gpu.Error, Fault } {
+    if s.all[at].facts is .Some(f) {
+        return f
+    }
+    let analysis = s.all[at].source.analyze()?
+    let info = analysis.program
+    check_layout(info)?
+    let banks: u32 = 0
+    let buffers: u32 = 0
+    for u in analysis.constants {
+        let bank = u.bank.to_u64()
+        if bank >= 18 {
+            fail Fault { why: "constant bank", value: bank }
+        }
+        if (bank == OWN && info.constants_bytes == 0) || (bank == HANDLES && info.stage == .Compute) {
+            continue
+        }
+        banks |= 1u32 << bank.to_u32()
+        if bank >= FIRST_BUFFER && bank != ROOTS {
+            buffers |= 1u32 << bank.to_u32()
+        }
+    }
+    let least: [u32; 18] = [0; 18]
+    for u in analysis.native_constants {
+        let bank = u.bank.to_u64()
+        if bank >= FIRST_BUFFER && bank < ROOTS {
+            least[bank] = u.minimum_bytes
+        }
+    }
+    let own: Option<gpu.Buffer> = .None
+    if (banks >> 1) & 1 != 0 {
+        let words: Vec<u32> = []
+        let from = info.constants_offset.to_u64()
+        let code = s.all[at].source.code
+        if from + info.constants_bytes.to_u64() > code.len() {
+            fail Fault { why: "constants outside the shader", value: from }
+        }
+        for i in 0..(info.constants_bytes.to_u64() + 3) / 4 {
+            let word: u32 = 0
+            for b in 0..std.num.min(4, info.constants_bytes.to_u64() - i * 4) {
+                word |= code[from + i * 4 + b].to_u32() << (b.to_u32() * 8)
+            }
+            words.push(word)
+        }
+        let made = gpu.Buffer.operands(g.device, g.allocator, words.len() * 4)?
+        made.write_words(0, words)?
+        own = .Some(made)
+    }
+    let samples = false
+    for i in analysis.images {
+        samples = samples || i.kind == .Sampled
+    }
+    let (readonly, qualified) = shader.static_constant_policy(analysis)
+    s.facts.push(Prepared { analysis, banks, buffers, least, readonly, qualified, own, samples, variants: [] })
+    s.all[at].facts = .Some(s.facts.len() - 1)
+    s.facts.len() - 1
+}
+
+/// What the device means for how shaders are compiled.
+priv fn device_choice(g: gpu.Gpu, info: ampere_spirv.ProgramInfo) -> shader.NativeDeviceSpecialization {
+    let c = g.device.caps
+    shader.NativeDeviceSpecialization {
+        sampled_limit: sampled_limit(g)
+        subgroup_size: if can_pin(c, info.stage, info.local_size) { 32 } else { c.subgroup_size }
+        cooperative_matrix: c.matrix16 && c.subgroup32_stages & vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT != 0
+        vulkan_memory_model: c.memory_model
+        preserved_float16: c.preserved_float16
+        shader_fma: ampere_spirv.FmaFeatures { float16: c.fma16, float32: c.fma32 }
+        denorm_flush_32: c.flush_denorm32
+        dynamic_texture_offsets: c.maintenance8
+        canonical_vertex_inputs: true
+    }
+}
+
+priv fn sampled_limit(g: gpu.Gpu) -> u32 {
+    let l = g.device.limits
+    if g.device.caps.bindless { std.num.min(l.max_per_stage_descriptor_sampled_images, l.max_descriptor_set_sampled_images) } else { 0 }
+}
+
+fn stage_bit(s: ampere_spirv.Stage) -> u32 {
+    match s {
+        .Vertex => vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT
+        .TessControl => vulkan_sys.VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT
+        .TessEval => vulkan_sys.VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+        .Geometry => vulkan_sys.VK_SHADER_STAGE_GEOMETRY_BIT
+        .Fragment => vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT
+        .Compute => vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT
+        .Task => vulkan_sys.VK_SHADER_STAGE_TASK_BIT_EXT
+        .Mesh => vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT
+    }
+}
+
+priv fn can_pin(c: gpu.Caps, stage: ampere_spirv.Stage, size: [u32; 3]) -> bool {
+    if c.subgroup32_stages & stage_bit(stage) == 0 {
+        return false
+    }
+    if stage != .Compute && stage != .Task && stage != .Mesh {
+        return true
+    }
+    size[0].to_u64() * size[1].to_u64() * size[2].to_u64() <= 32 * c.max_compute_subgroups.to_u64()
+}
+
+/// Largest fragment shader worth running 64 pixels at a time.
+priv const WIDE_WORDS: u64 = 24000
+
+/// Whether the shader must run in groups of 32. Small fragment shaders whose
+/// pixels go the same way are quicker in the card's own 64.
+priv fn pins(c: gpu.Caps, a: ampere_spirv.Artifact) -> bool {
+    if !can_pin(c, a.stage, a.local_size) {
+        return false
+    }
+    if a.stage != .Fragment || a.spirv.len() > WIDE_WORDS || a.interface.required_subgroup.is_some()
+        || a.interface.control_flow != .Structured {
+        return true
+    }
+    for u in a.interface.image_uses {
+        if u.handle is .Register { index, uniform } {
+            if uniform && index < 63 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Fail on anything the shader needs and the card does not have.
+priv fn check_card(c: gpu.Caps, a: ampere_spirv.Artifact) fails { Fault } {
+    let i = a.interface
+    let n = i.required_features
+    let bit = stage_bit(a.stage)
+    let sampled = false
+    let stored = false
+    let extended = false
+    for b in i.images {
+        sampled = sampled || (b.kind == .Sampled && b.count > 1)
+        stored = stored || (b.kind == .Storage && b.count > 1)
+        extended = extended || b.requires_extended_storage_formats()
+    }
+    for b in i.samplers {
+        sampled = sampled || b.count > 1
+    }
+    let rate = if c.shading_rate is .Some(r) { r.primitive && (a.stage != .Mesh || c.mesh_rate) } else { false }
+    let missing = if i.writes_shading_rate && !rate {
+        "shading rates from shaders"
+    } else if (a.stage == .Task && !c.task) || (a.stage == .Mesh && !c.mesh) {
+        "mesh shaders"
+    } else if (n.shader_fma.float16 && !c.fma16) || (n.shader_fma.float32 && !c.fma32) {
+        "exact multiply-add"
+    } else if (n.storage8 && !c.storage8) || (n.storage16 && !c.storage16) {
+        "small numbers in memory"
+    } else if (n.buffer_int64_atomics && !c.buffer_atomics64) || (n.shared_int64_atomics && !c.shared_atomics64) {
+        "64-bit atomics"
+    } else if extended && c.core.shader_storage_image_extended_formats == 0 {
+        "more storage image formats"
+    } else if (n.storage_image_read_without_format && c.core.shader_storage_image_read_without_format == 0)
+        || (n.storage_image_write_without_format && c.core.shader_storage_image_write_without_format == 0) {
+        "storage images without a format"
+    } else if (sampled && !c.bindless) || (stored && !c.storage_nonuniform) {
+        "tables of images"
+    } else if i.required_subgroup.is_some() && c.subgroup_stages & bit == 0 {
+        "subgroups in this kind of shader"
+    } else if n.vulkan_memory_model && !c.memory_model {
+        "the Vulkan memory model"
+    } else if n.cooperative_matrix && !c.matrix16 {
+        "matrices"
+    } else {
+        return
+    }
+    fail Fault { why: "the driver has no $missing, which a shader needs", value: bit.to_u64() }
+}
+
+priv fn scalar(bits: u32) -> ampere_spirv.Scalar {
+    if bits == 1 { .Sint } else if bits == 2 { .Uint } else { .Float }
+}
+
+/// The variant of a prepared shader for a draw, compiled if it has to be.
+fn Shaders.variant(
+    mut s: Shaders,
+    g: gpu.Gpu,
+    at: u64,
+    facts: u64,
+    choice: Choice
+) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+    for i in 0..s.facts[facts].variants.len() {
+        if s.facts[facts].variants[i].choice == choice {
+            return i
+        }
+    }
+    let info = s.facts[facts].analysis.program
+    let limit = if g.device.caps.null_descriptor { sampled_limit(g) } else { 0 }
+    let fixed = shader.archive_shader_fixed(s.facts[facts].analysis, limit)?
+    let base = if fixed is .Some(_) { fixed } else { shader.archive_shader_base_for_domain(s.facts[facts].analysis, limit, .Float)? }
+    let .Some(spec) = base else {
+        fail Fault { why: "shader whose images cannot be found through tables", value: at }
+    }
+    spec.readonly_constant_banks = choice.readonly
+    spec.qualified_constant_banks = choice.qualified
+    if info.stage == .Fragment {
+        spec.alpha_test = choice.alpha_test
+        spec.fragment_outputs.clear()
+        for i in 0..choice.colors {
+            spec.fragment_outputs.push(scalar((choice.outputs >> (i * 2)) & 3))
+        }
+    }
+    let exact = device_choice(g, info).project(s.all[at].source, spec)?
+    let artifact = if s.compiler.load_prepared(s.all[at].source, exact)? is .Some((_, ready)) {
+        ready
+    } else {
+        let start = std.sys.Clock.now()
+        let (_, fresh) = s.compiler.compile(s.all[at].source, exact)?
+        std.sys.Stdio.eprintln("render: compiled a shader nobody prepared, ${(std.sys.Clock.now() - start) / 1000} us")
+        fresh
+    }
+    check_card(g.device.caps, artifact)?
+    let made = describe(g, s.facts[facts].analysis, exact, artifact, choice, s.next)?
+    s.next += 1
+    s.facts[facts].variants.push(made)
+    s.facts[facts].variants.len() - 1
+}
+
+priv fn describe(
+    g: gpu.Gpu,
+    a: ampere_spirv.Analysis,
+    spec: ampere_spirv.Specialization,
+    artifact: ampere_spirv.Artifact,
+    choice: Choice,
+    id: u64
+) -> Variant fails { gpu.Error, Fault } {
+    let bit = stage_bit(artifact.stage)
+    let mapped = spec.runtime_image_directory()
+    let rows: Vec<gpu.HeapRow> = []
+    for i in spec.images {
+        if i.shape == .Buffer {
+            fail Fault { why: "shader with a texel buffer", value: i.binding.to_u64() }
+        }
+        rows.push(gpu.HeapRow {
+            stage: bit
+            binding: i.binding
+            kind: if i.kind == .Sampled { vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE } else { vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE }
+            runtime: i.runtime_array(mapped)
+        })
+    }
+    for x in spec.samplers {
+        rows.push(gpu.HeapRow {
+            stage: bit
+            binding: x.binding
+            kind: vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER
+            runtime: x.runtime_array(mapped)
+        })
+    }
+    let plan = gpu.HeapPlan.new(g.heap, rows, gpu.ROOT_BYTES)?
+    let images: Vec<StorageSlot> = []
+    for row in rows {
+        if plan.list_at(row.binding).is_some() && row.kind != vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE {
+            fail Fault { why: "shader with a texture outside the tables", value: row.binding.to_u64() }
+        }
+    }
+    for i in spec.images {
+        if i.kind != .Storage {
+            continue
+        }
+        let push = plan.list_at(i.binding) ?? 0
+        if storage_handle(a, i) is .Some((bank, byte)) {
+            images.push(StorageSlot {
+                binding: i.binding, bank, byte
+                writes: i.access & ampere_spirv.ACCESS_WRITE != 0
+                push: (push / 8).to_u64()
+            })
+        }
+    }
+    let uses: Vec<shader_banks.ConstantUse> = []
+    for u in artifact.interface.constants {
+        uses.push(shader_banks.ConstantUse { bank: u.bank, indexed: if u.indexed { 1 } else { 0 }, _pad: 0, minimum_bytes: u.minimum_bytes })
+    }
+    let prefixes: [u64; 18] = [0; 18]
+    shader_banks.read_prefixes(uses, mut prefixes)
+    let flat = false
+    for i in artifact.interface.inputs {
+        flat = flat || i.flat
+    }
+    Variant {
+        id
+        choice
+        topology: if artifact.mesh_output is .Some(m) {
+            .Some(match m {
+                .Points => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                .Lines => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                .Triangles => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+            })
+        } else { .None }
+        flat
+        images
+        rows
+        mapped
+        prefixes
+        row: if artifact.interface.writes_shading_rate { chosen_row(artifact.spirv) } else { .First }
+        writes_memory: artifact.interface.global_access & ampere_spirv.ACCESS_WRITE != 0
+        first_instance: artifact.interface.first_instance_constant
+        code: gpu.ShaderStage {
+            stage: bit
+            spirv: artifact.spirv.clone()
+            constants: []
+            subgroup32: pins(g.device.caps, artifact)
+            full_subgroups: artifact.interface.required_features.cooperative_matrix
+        }
+    }
+}
+
+/// The constant that holds a storage image's handle.
+priv fn storage_handle(a: ampere_spirv.Analysis, i: ampere_spirv.ImageBinding) -> Option<(u8, u32)> {
+    for at in i.instructions {
+        for u in a.images {
+            if u.instruction == at {
+                if u.handle is .Constant { bank, byte } {
+                    return .Some((bank, byte))
+                }
+            }
+        }
+    }
+    .None
+}

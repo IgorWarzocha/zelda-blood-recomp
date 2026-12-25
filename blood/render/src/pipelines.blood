@@ -1,0 +1,216 @@
+namespace render
+
+// Pipelines for the game's shaders. What a draw sets for itself is left out of
+// them, so each shader is compiled for the card once, and a new combination
+// only joins finished pieces.
+
+/// What the targets of a draw hold.
+@derive(Copy, Eq, Hash)
+struct Formats {
+    colors: [u32; 8]
+    count: u32
+    depth: u32
+    stencil: u32
+}
+
+/// Numbers of the shader variants a draw runs, 0 for none.
+@derive(Copy, Eq, Hash)
+struct Mix {
+    /// A vertex or mesh shader.
+    front: u64
+    task: u64
+    fragment: u64
+    formats: Formats
+    /// It takes its shading rate from an image.
+    rated: bool
+}
+
+struct Pipelines {
+    priv vertices: u64
+    priv fronts: Map<(u64, u64), u64>
+    priv fragments: Map<(u64, bool), u64>
+    priv outputs: Map<Formats, u64>
+    priv whole: Map<Mix, u64>
+    priv computes: Map<u64, u64>
+    priv arena: vulkan_sys.CallArena
+}
+
+priv const NO_FORMATS: Formats = Formats { colors: [0; 8], count: 0, depth: 0, stencil: 0 }
+
+priv fn recipe(f: Formats) -> gpu.Recipe {
+    let formats: Vec<u32> = []
+    let blends: Vec<vulkan_sys.VkPipelineColorBlendAttachmentState> = []
+    for i in 0..f.count.to_u64() {
+        formats.push(f.colors[i])
+        blends.push(vulkan_sys.VkPipelineColorBlendAttachmentState.empty())
+    }
+    gpu.Recipe {
+        vertex_bindings: []
+        vertex_attributes: []
+        topology: vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+        primitive_restart: false
+        raster: gpu.Raster {}
+        depth: gpu.Depth.off()
+        depth_bounds: .None
+        color_formats: formats
+        blends
+        depth_format: f.depth
+        stencil_format: f.stencil
+        logic_op: .None
+        blend_constants: [0.0; 4]
+        sample_mask: std.u32.MAX
+        alpha_to_coverage: false
+        negative_one_to_one: false
+        samples: 1
+        sample_shading: false
+        patch_control_points: 0
+    }
+}
+
+priv fn options(g: gpu.Gpu, rated: bool) -> gpu.PipelineOptions {
+    gpu.PipelineOptions {
+        dynamic_vertices: true
+        dynamic_state: true
+        dynamic_rate: g.device.caps.shading_rate.is_some()
+        rate_op: if rated { .Some(vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR) } else { .None }
+    }
+}
+
+fn Pipelines.new(g: gpu.Gpu) -> Pipelines needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let arena = vulkan_sys.CallArena.new()
+    let plan = gpu.HeapPlan.new(g.heap, [], gpu.ROOT_BYTES)?
+    let vertices = gpu.create_graphics(g.device, plan, .Some(.VertexInput), recipe(NO_FORMATS), [], options(g, false), mut arena)?
+    Pipelines {
+        vertices
+        fronts: Map.new()
+        fragments: Map.new()
+        outputs: Map.new()
+        whole: Map.new()
+        computes: Map.new()
+        arena
+    }
+}
+
+/// Where a stage's shaders look for lists only depends on the stage, as long
+/// as there are few enough of them.
+priv fn plan(g: gpu.Gpu, v: Variant) -> gpu.HeapPlan fails { gpu.Error, Fault } {
+    let p = gpu.HeapPlan.new(g.heap, v.rows, gpu.ROOT_BYTES)?
+    if p.has_indirect && !p.stage_windows && v.code.stage != vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT {
+        fail Fault { why: "too many storage images in one shader", value: v.rows.len() }
+    }
+    p
+}
+
+/// The part before rasterising, made of a vertex or mesh shader and perhaps
+/// the task shader before it.
+fn Pipelines.front(
+    mut p: Pipelines,
+    g: gpu.Gpu,
+    v: Variant,
+    task: Option<view Variant>
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let key = (v.id, if task is .Some(t) { t.id } else { 0 })
+    if p.fronts.lookup(key) is .Some(made) {
+        return made
+    }
+    let part: Option<gpu.Part> = .Some(.PreRaster)
+    let made = if task is .Some(t) {
+        let _ = plan(g, v)?
+        let _ = plan(g, t)?
+        let rows = v.rows.clone()
+        for r in t.rows {
+            rows.push(r)
+        }
+        let both = gpu.HeapPlan.new(g.heap, rows, gpu.ROOT_BYTES)?
+        gpu.create_graphics(g.device, both, part, recipe(NO_FORMATS), [t.code.clone(), v.code.clone()], options(g, false), mut p.arena)?
+    } else {
+        gpu.create_graphics(g.device, plan(g, v)?, part, recipe(NO_FORMATS), [v.code.clone()], options(g, false), mut p.arena)?
+    }
+    p.fronts.insert(key, made)
+    made
+}
+
+fn Pipelines.fragment(
+    mut p: Pipelines,
+    g: gpu.Gpu,
+    v: Option<view Variant>,
+    rated: bool
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let key = (if v is .Some(x) { x.id } else { 0 }, rated)
+    if p.fragments.lookup(key) is .Some(made) {
+        return made
+    }
+    let part: Option<gpu.Part> = .Some(.FragmentShader)
+    let made = if v is .Some(x) {
+        gpu.create_graphics(g.device, plan(g, x)?, part, recipe(NO_FORMATS), [x.code.clone()], options(g, rated), mut p.arena)?
+    } else {
+        let none = gpu.HeapPlan.new(g.heap, [], gpu.ROOT_BYTES)?
+        gpu.create_graphics(g.device, none, part, recipe(NO_FORMATS), [], options(g, rated), mut p.arena)?
+    }
+    p.fragments.insert(key, made)
+    made
+}
+
+/// The pipeline for a draw.
+fn Pipelines.graphics(
+    mut p: Pipelines,
+    g: gpu.Gpu,
+    front: Variant,
+    task: Option<view Variant>,
+    fragment: Option<view Variant>,
+    formats: Formats,
+    rated: bool
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let key = Mix {
+        front: front.id
+        task: if task is .Some(t) { t.id } else { 0 }
+        fragment: if fragment is .Some(f) { f.id } else { 0 }
+        formats
+        rated
+    }
+    if p.whole.lookup(key) is .Some(made) {
+        return made
+    }
+    let before = p.front(g, front, task)?
+    let after = p.fragment(g, fragment, rated)?
+    let output = if p.outputs.lookup(formats) is .Some(made) {
+        made
+    } else {
+        let none = gpu.HeapPlan.new(g.heap, [], gpu.ROOT_BYTES)?
+        let made = gpu.create_graphics(g.device, none, .Some(.FragmentOutput), recipe(formats), [], options(g, rated), mut p.arena)?
+        p.outputs.insert(formats, made)
+        made
+    }
+    let made = if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT {
+        gpu.link_graphics(g.device, [before, after, output], false, mut p.arena)?
+    } else {
+        gpu.link_graphics(g.device, [p.vertices, before, after, output], false, mut p.arena)?
+    }
+    p.whole.insert(key, made)
+    made
+}
+
+fn Pipelines.compute(
+    mut p: Pipelines,
+    g: gpu.Gpu,
+    v: Variant
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
+    if p.computes.lookup(v.id) is .Some(made) {
+        return made
+    }
+    let made = gpu.create_compute(g.device, plan(g, v)?, v.code.clone(), false, mut p.arena)?
+    p.computes.insert(v.id, made)
+    made
+}
+
+/// The card must be finished with all of them.
+fn Pipelines.close(move p: Pipelines, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let Pipelines { vertices, fronts, fragments, outputs, whole, computes, arena } = p
+    arena.clear()
+    vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, vertices, 0)
+    whole.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
+    fronts.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
+    fragments.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
+    outputs.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
+    computes.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
+}

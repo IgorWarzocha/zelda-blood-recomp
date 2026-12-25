@@ -1,0 +1,158 @@
+namespace render
+
+// The images a queue draws into.
+
+/// A texture and the parts of it that draws may write.
+@derive(Copy)
+struct Drawn {
+    texture: u64
+    parts: graphics.Parts
+    /// Which colour target it is, or `DEPTH_SLOT`.
+    slot: u64
+}
+
+const DEPTH_SLOT: u64 = 8
+
+struct Attached {
+    targets: gpu.Targets
+    formats: Formats
+    /// The kind of number each colour target holds, two bits each.
+    outputs: u32
+    /// Channels there are to write, four bits for each colour target.
+    channels: u32
+    /// Nothing when there are no targets at all.
+    size: Option<[u32; 2]>
+    samples: u32
+    drawn: Vec<Drawn>
+    textures: Vec<u64>
+}
+
+fn Attached.none() -> Attached {
+    Attached {
+        targets: gpu.Targets { area: gpu.Rect { x: 0, y: 0, width: 0, height: 0 } }
+        formats: Formats { colors: [0; 8], count: 0, depth: 0, stencil: 0 }
+        outputs: 0
+        channels: 0
+        size: .None
+        samples: 1
+        drawn: []
+        textures: []
+    }
+}
+
+/// One of the game's textures as something to draw into.
+struct Canvas {
+    texture: u64
+    parts: graphics.Parts
+    spec: gpu.ViewSpec
+    target: gpu.Target
+    width: u32
+    height: u32
+}
+
+fn Card.canvas(
+    mut c: Card,
+    b: nvn_api.Bound
+) -> Canvas needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let k = c.known(b)?
+    let look = k.look(b.view)
+    let spec = c.textures.view(c.gpu.device, k.id, look, .Drawn)?
+    let image = c.textures.image(k.id)
+    Canvas {
+        texture: k.id
+        parts: c.textures.parts_of(k.id, look, true)
+        spec
+        target: c.textures.target(c.gpu, k.id, spec)?
+        width: std.num.max(image.width >> spec.level, 1)
+        height: std.num.max(image.height >> spec.level, 1)
+    }
+}
+
+priv fn Attached.add(mut a: Attached, c: Canvas, samples: u32, slot: u64) fails { Fault } {
+    if c.spec.layers != 1 || c.spec.levels != 1 {
+        fail Fault { why: "drawing into several layers at once", value: c.spec.layers.to_u64() }
+    }
+    a.size = if a.size is .Some(s) {
+        if samples != a.samples {
+            fail Fault { why: "targets with different sample counts", value: samples.to_u64() }
+        }
+        .Some([std.num.min(s[0], c.width), std.num.min(s[1], c.height)])
+    } else {
+        a.samples = samples
+        .Some([c.width, c.height])
+    }
+    a.drawn.push(Drawn { texture: c.texture, parts: c.parts, slot })
+    a.textures.push(c.texture)
+}
+
+fn Card.attach(
+    mut c: Card,
+    q: Registers
+) -> Attached needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let a = Attached.none()
+    a.targets.count = q.colors
+    a.formats.count = q.colors
+    for i in 0..q.colors.to_u64() {
+        if q.targets[i].texture == 0 {
+            continue
+        }
+        let v = c.canvas(q.targets[i])?
+        if v.spec.aspect != vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT {
+            fail Fault { why: "depth used as a colour target", value: i }
+        }
+        a.add(v, c.textures.image(v.texture).samples, i)?
+        a.targets.colors[i] = v.target
+        a.formats.colors[i] = v.spec.format
+        a.channels |= 15u32 << (i.to_u32() * 4)
+        let kind: u32 = match gpu.numeric_class(v.spec.format) { .Fraction => 0, .Signed => 1, .Unsigned => 2 }
+        a.outputs |= kind << (i.to_u32() * 2)
+    }
+    if q.depth is .Some(b) {
+        let v = c.canvas(b)?
+        let image = c.textures.image(v.texture)
+        a.add(v, image.samples, DEPTH_SLOT)?
+        if image.aspect & vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT != 0 {
+            a.targets.depth = v.target
+            a.formats.depth = image.format
+        }
+        if image.aspect & vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT != 0 {
+            a.targets.stencil = v.target
+            a.formats.stencil = image.format
+        }
+        if a.formats.depth == 0 && a.formats.stencil == 0 {
+            fail Fault { why: "colour used as a depth target", value: v.texture }
+        }
+    }
+    if a.size is .Some(s) {
+        a.targets.area.width = s[0]
+        a.targets.area.height = s[1]
+    }
+    a
+}
+
+/// How much there is to draw on without any targets: as far as the viewport
+/// and scissor go.
+fn Registers.open_size(q: Registers, l: vulkan_sys.VkPhysicalDeviceLimits) -> [u32; 2] fails { Fault } {
+    if q.viewport.is_none() && q.scissor.is_none() {
+        fail Fault { why: "nothing says how large a draw is", value: 0 }
+    }
+    let wide = 1.0f64
+    let high = 1.0f64
+    if q.viewport is .Some(v) {
+        for x in v {
+            if !x.is_finite() {
+                fail Fault { why: "viewport", value: x.to_bits().to_u64() }
+            }
+        }
+        wide = std.num.max(wide, (v[0].to_f64() + v[2].to_f64()).ceil())
+        high = std.num.max(high, (v[1].to_f64() + v[3].to_f64()).ceil())
+    }
+    if q.scissor is .Some(s) {
+        wide = std.num.max(wide, s[0].to_f64() + s[2].to_f64())
+        high = std.num.max(high, s[1].to_f64() + s[3].to_f64())
+    }
+    if wide > l.max_framebuffer_width.to_f64() || high > l.max_framebuffer_height.to_f64() {
+        fail Fault { why: "draw larger than the card allows", value: wide.to_u64() }
+    }
+    [wide.to_u32(), high.to_u32()]
+}

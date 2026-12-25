@@ -1,0 +1,9 @@
+namespace render
+
+/// Something the game asked for that it could not have meant, or that this
+/// renderer does not do.
+@derive(Show)
+pub struct Fault {
+    pub why: str
+    pub value: u64
+}

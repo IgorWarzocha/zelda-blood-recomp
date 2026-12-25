@@ -1,0 +1,108 @@
+namespace render
+
+// How vertex buffers are laid out, and which of them a draw reads.
+
+/// The `VkFormat` of a vertex attribute.
+priv fn vertex_format(format: u32) -> u32 fails { Fault } {
+    if (format >= 0x01 && format <= 0x18) || (format >= 0x25 && format <= 0x30)
+        || (format >= 0x3d && format <= 0x3f) || format == 0x69 || format == 0x6a || format == 0x9a {
+        let info = guest_layout.format_info(format) catch {
+            _ => fail Fault { why: "vertex format", value: format.to_u64() }
+        }
+        return info.format
+    }
+    match format {
+        0x19 => vulkan_sys.VK_FORMAT_R8G8B8_UNORM
+        0x1a => vulkan_sys.VK_FORMAT_R8G8B8_SNORM
+        0x1b => vulkan_sys.VK_FORMAT_R8G8B8_UINT
+        0x1c => vulkan_sys.VK_FORMAT_R8G8B8_SINT
+        0x1d => vulkan_sys.VK_FORMAT_R16G16B16_SFLOAT
+        0x1e => vulkan_sys.VK_FORMAT_R16G16B16_UNORM
+        0x1f => vulkan_sys.VK_FORMAT_R16G16B16_SNORM
+        0x20 => vulkan_sys.VK_FORMAT_R16G16B16_UINT
+        0x21 => vulkan_sys.VK_FORMAT_R16G16B16_SINT
+        0x22 => vulkan_sys.VK_FORMAT_R32G32B32_SFLOAT
+        0x23 => vulkan_sys.VK_FORMAT_R32G32B32_UINT
+        0x24 => vulkan_sys.VK_FORMAT_R32G32B32_SINT
+        0x51 => vulkan_sys.VK_FORMAT_R8_USCALED
+        0x52 => vulkan_sys.VK_FORMAT_R8_SSCALED
+        0x53 => vulkan_sys.VK_FORMAT_R16_USCALED
+        0x54 => vulkan_sys.VK_FORMAT_R16_SSCALED
+        0x57 => vulkan_sys.VK_FORMAT_R8G8_USCALED
+        0x58 => vulkan_sys.VK_FORMAT_R8G8_SSCALED
+        0x59 => vulkan_sys.VK_FORMAT_R16G16_USCALED
+        0x5a => vulkan_sys.VK_FORMAT_R16G16_SSCALED
+        0x5d => vulkan_sys.VK_FORMAT_R8G8B8_USCALED
+        0x5e => vulkan_sys.VK_FORMAT_R8G8B8_SSCALED
+        0x5f => vulkan_sys.VK_FORMAT_R16G16B16_USCALED
+        0x60 => vulkan_sys.VK_FORMAT_R16G16B16_SSCALED
+        0x63 => vulkan_sys.VK_FORMAT_R8G8B8A8_USCALED
+        0x64 => vulkan_sys.VK_FORMAT_R8G8B8A8_SSCALED
+        0x65 => vulkan_sys.VK_FORMAT_R16G16B16A16_USCALED
+        0x66 => vulkan_sys.VK_FORMAT_R16G16B16A16_SSCALED
+        0x6b => vulkan_sys.VK_FORMAT_A2B10G10R10_USCALED_PACK32
+        0x6c => vulkan_sys.VK_FORMAT_A2B10G10R10_SSCALED_PACK32
+        _ => fail Fault { why: "vertex format", value: format.to_u64() }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct LayoutKey {
+    attributes: [u32; 16]
+    streams: [(u32, u32); 16]
+}
+
+@derive(Copy)
+struct Layout {
+    /// The recorder's number for it.
+    id: u64
+    /// One bit for each buffer it reads.
+    streams: u32
+}
+
+struct Layouts {
+    known: Map<LayoutKey, Layout>
+}
+
+fn Layouts.new() -> Layouts {
+    Layouts { known: Map.new() }
+}
+
+fn Layouts.find(mut l: Layouts, mut r: gpu.Recorder, q: Registers) -> Layout fails { Fault } {
+    let key = LayoutKey { attributes: q.attributes, streams: q.streams }
+    if l.known.lookup(key) is .Some(found) {
+        return found
+    }
+    let bindings: Vec<vulkan_sys.VkVertexInputBindingDescription2EXT> = []
+    let attributes: Vec<vulkan_sys.VkVertexInputAttributeDescription2EXT> = []
+    let used: u32 = 0
+    for location in 0..16 {
+        let packed = q.attributes[location]
+        if packed & 255 == 0 {
+            continue
+        }
+        let binding = packed >> 27
+        if binding >= 16 {
+            fail Fault { why: "vertex stream", value: binding.to_u64() }
+        }
+        let (stride, divisor) = q.streams[binding.to_u64()]
+        if used & (1u32 << binding) == 0 {
+            used |= 1u32 << binding
+            let b = vulkan_sys.VkVertexInputBindingDescription2EXT.empty()
+            b.binding = binding
+            b.stride = stride
+            b.input_rate = if divisor == 0 { vulkan_sys.VK_VERTEX_INPUT_RATE_VERTEX } else { vulkan_sys.VK_VERTEX_INPUT_RATE_INSTANCE }
+            b.divisor = std.num.max(divisor, 1)
+            bindings.push(b)
+        }
+        let a = vulkan_sys.VkVertexInputAttributeDescription2EXT.empty()
+        a.location = location.to_u32()
+        a.binding = binding
+        a.format = vertex_format(packed & 255)?
+        a.offset = (packed >> 8) & 0x7ffff
+        attributes.push(a)
+    }
+    let made = Layout { id: r.layout(gpu.VertexLayout { bindings, attributes }), streams: used }
+    l.known.insert(key, made)
+    made
+}

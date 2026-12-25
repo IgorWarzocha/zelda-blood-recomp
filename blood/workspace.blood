@@ -20,6 +20,7 @@ Workspace {
         "gpu",
         "graphics",
         "nvn_api",
+        "render",
         "platform",
         "host_cb",
         "media_codecs",

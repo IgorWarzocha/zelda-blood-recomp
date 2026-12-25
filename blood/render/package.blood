@@ -1,0 +1,16 @@
+Package {
+    name: "render"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "ampere_spirv", source: .Path { path: "../ampere_spirv" } },
+        Dep { name: "gpu", source: .Path { path: "../gpu" }, allow_ffi: true },
+        Dep { name: "graphics", source: .Path { path: "../graphics" }, allow_ffi: true },
+        Dep { name: "guest", source: .Path { path: "../guest" }, allow_ffi: true },
+        Dep { name: "guest_layout", source: .Path { path: "../guest_layout" } },
+        Dep { name: "nvn_api", source: .Path { path: "../nvn_api" }, allow_ffi: true },
+        Dep { name: "shader", source: .Path { path: "../shader" }, caps: [.Clock, .Fs, .Stdio], allow_ffi: true },
+        Dep { name: "shader_banks", source: .Path { path: "../shader_banks" } },
+        Dep { name: "vulkan_sys", source: .Path { path: "../vulkan_sys" }, allow_ffi: true },
+        Dep { name: "vma_sys", source: .Path { path: "../vma_sys" }, allow_ffi: true }
+    ]
+}

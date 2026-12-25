@@ -1,0 +1,274 @@
+namespace render
+
+// Running the game's queues.
+//
+// Every queue is a list of steps. They take turns on the one queue the card
+// has, each going on until it is out of work or must wait for something that
+// has not been handed to the card yet. What has been handed over runs in
+// order, so waiting for that takes no more than a barrier.
+
+/// Launches that are worth handing over at once, and those that are when what
+/// is drawn into changes anyway.
+priv const FULL: u64 = 768
+priv const PLENTY: u64 = 256
+/// What is worth it when the card has little left to do.
+priv const HUNGRY_DRAWS: u64 = 96
+priv const HUNGRY_DISPATCHES: u64 = 64
+/// Lists called from lists called from lists.
+priv const DEEPEST: u64 = 8
+/// What a list's control memory counts for.
+priv const CONTROL_BYTES: u64 = 64
+priv const EVERYTHING: u32 = std.u32.MAX
+
+enum Step {
+    Lists { lists: Vec<u64> }
+    Mark { done: nvn_api.Moment }
+    Hold { until: nvn_api.Moment }
+    Show { picture: nvn_api.Bound, crop: Option<[u32; 4]>, interval: u32, shown: nvn_api.Moment, done: nvn_api.Moment }
+}
+
+struct Queue {
+    number: u32
+    lane: Lane
+    /// Oldest first.
+    steps: Vec<Step>
+    /// Lists of the step being run that are still to come, last first.
+    lists: Vec<u64>
+    /// Where it is in the list being run and in those that called it.
+    calls: Vec<nvn_api.Reader>
+}
+
+fn Queue.new(number: u32) -> Queue {
+    Queue { number, lane: Lane.new(number.to_u64() + 1), steps: [], lists: [], calls: [] }
+}
+
+fn Queue.is_idle(q: Queue) -> bool {
+    q.steps.is_empty() && q.lists.is_empty() && q.calls.is_empty()
+}
+
+/// Run until there is nothing left or something to wait for. Says whether
+/// anything was done.
+fn Queue.run(
+    mut q: Queue,
+    mut w: World,
+    f: nvn_api.Front
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let moved = false
+    loop {
+        if !q.calls.is_empty() {
+            if !q.run_list(mut w, f, mut moved)? {
+                return moved
+            }
+            continue
+        }
+        if !q.lists.is_empty() {
+            q.calls.push(nvn_api.Reader.new(q.lists.pop() ?? nvn_api.EMPTY_LIST))
+            // Nobody knows yet whether the samples will be asked for.
+            q.lane.counting = true
+            continue
+        }
+        if q.steps.is_empty() {
+            return moved
+        }
+        if q.steps[0] is .Hold { until } {
+            if !w.is_ahead_of(f, until) {
+                return moved
+            }
+            w.wait_on_card()?
+        }
+        let .Some(step) = q.steps.try_remove(0) else {
+            return moved
+        }
+        moved = true
+        match move step {
+            .Lists { lists } => {
+                for i in 0..lists.len() {
+                    q.lists.push(lists[lists.len() - 1 - i])
+                }
+            }
+            .Mark { done } => w.pass(done)
+            .Hold { .. } => {}
+            .Show { picture, crop, interval, shown, done } => {
+                w.show(picture, crop, interval, shown)?
+                w.pass(done)
+                let _ = w.submit(f)?
+            }
+        }
+    }
+}
+
+/// Run the list on top. False when it has to wait, which it then does before
+/// the same command.
+priv fn Queue.run_list(
+    mut q: Queue,
+    mut w: World,
+    f: nvn_api.Front,
+    mut moved: bool
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let c = q.calls[q.calls.len() - 1]
+    let bytes: u64 = 0
+    loop {
+        let before = c
+        let .Some(head) = c.read() else {
+            let _ = q.calls.pop() ?? c
+            f.count_list(q.number, bytes, CONTROL_BYTES)
+            return true
+        }
+        if q.lane.registers.set(head, c) {
+            bytes += c.length()
+            if head.op == .Targets && w.is_worth_submitting()? {
+                let _ = w.submit(f)?
+            }
+            continue
+        }
+        match head.op {
+            .Call => {
+                bytes += c.length()
+                q.calls[q.calls.len() - 1] = c
+                f.count_list(q.number, bytes, 0)
+                let list = c.get<u64>(1)
+                if q.calls.len() >= DEEPEST {
+                    w.complain("lists that call each other", list)
+                } else {
+                    q.calls.push(nvn_api.Reader.new(list))
+                }
+                moved = true
+                return true
+            }
+            .WaitFence | .WaitEvent => {
+                let ready = if head.op == .WaitFence {
+                    w.is_past_fence(f, c.get<u64>(1))
+                } else {
+                    w.has_event(c.get<u64>(1), head.b, head.a != 0)?
+                }
+                if !ready {
+                    q.calls[q.calls.len() - 1] = before
+                    f.count_list(q.number, bytes, 0)
+                    return false
+                }
+                w.wait_on_card()?
+            }
+            .Fence => w.fence(f, q.number, c.get<u64>(1))
+            .ResetSamples => {
+                w.card.recorder.reset_samples(mut w.card.gpu)?
+                q.lane.counting = wants_samples(c)
+            }
+            .ReportSamples => {
+                w.report(c.get<u64>(1), head) catch {
+                    Fault { why, value } => w.complain(why, value)
+                    _ => w.check_card(head.op)?
+                }
+                q.lane.counting = wants_samples(c)
+            }
+            _ => {
+                q.lane.perform(mut w, head, c) catch {
+                    Fault { why, value } => w.complain(why, value)
+                    _ => w.check_card(head.op)?
+                }
+                if w.draws + w.dispatches >= FULL {
+                    let _ = w.submit(f)?
+                }
+            }
+        }
+        bytes += c.length()
+        moved = true
+    }
+}
+
+/// Whether anything up to the next reset asks how many samples passed.
+priv fn wants_samples(c: nvn_api.Reader) -> bool needs { std.Unsafe } {
+    let ahead = c
+    while ahead.read() is .Some(head) {
+        if head.op == .ResetSamples {
+            return false
+        }
+        if head.op == .ReportSamples || head.op == .Call {
+            return true
+        }
+    }
+    true
+}
+
+/// Two words that share one of a command's.
+priv fn halves(word: u64) -> (u32, u32) {
+    ((word & 0xffff_ffff).to_u32(), (word >> 32).to_u32())
+}
+
+/// Do what a command asks of the card.
+priv fn Lane.perform(
+    mut q: Lane,
+    mut w: World,
+    head: nvn_api.Head,
+    c: nvn_api.Reader
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { shader.Error, gpu.Error, Fault } {
+    let low = (head.a & 0xff).to_u32()
+    let high = (head.a >> 8).to_u32()
+    match head.op {
+        .Draw => {
+            let (first, first_instance) = halves(c.get<u64>(1))
+            let (instances, _) = halves(c.get<u64>(2))
+            q.draw(mut w, .Vertices { primitive: low, count: head.b, first, instances, first_instance })?
+        }
+        .DrawIndexed => {
+            let (base, first_instance) = halves(c.get<u64>(2))
+            let (instances, _) = halves(c.get<u64>(3))
+            q.draw(mut w, .Indexed {
+                primitive: low, kind: high, count: head.b, address: c.get<u64>(1), base: base.to_i32(), instances, first_instance
+            })?
+        }
+        .DrawIndirect => q.draw(mut w, .Indirect { primitive: low, address: c.get<u64>(1) })?
+        .DrawIndexedIndirect => {
+            q.draw(mut w, .IndexedIndirect { primitive: low, kind: high, address: c.get<u64>(1), indices: c.get<u64>(2) })?
+        }
+        .DrawMesh => {
+            let (x, y) = halves(c.get<u64>(1))
+            let (z, _) = halves(c.get<u64>(2))
+            q.draw(mut w, .Mesh { first: head.b, x, y, z })?
+        }
+        .DrawMeshIndirect => q.draw(mut w, .MeshIndirect { one: head.a != 0, address: c.get<u64>(1) })?
+        .Dispatch => {
+            let (x, y) = halves(c.get<u64>(1))
+            q.dispatch(mut w, .Some([x, y, head.b]), 0)?
+        }
+        .DispatchIndirect => q.dispatch(mut w, .None, c.get<u64>(1))?
+        .ClearColor => {
+            q.clear_color(mut w, (low & 15).to_u64(), low >> 4, head.b, c.get<[u32; 4]>(1))?
+        }
+        .ClearDepthStencil => {
+            let (stencil, _) = halves(c.get<u64>(1))
+            let depth: Option<u32> = if low != 0 { .Some(head.b) } else { .None }
+            q.clear_depth(mut w, depth, high, stencil)?
+        }
+        .ClearTexture => {
+            w.clear_texture(c.get<nvn_api.Bound>(1), c.get<nvn_api.Region>(4), low & 15, low >> 4, c.get<[u32; 4]>(7))?
+        }
+        .BufferToTexture | .TextureToBuffer => {
+            let (row, slice) = (q.registers.row_stride, q.registers.image_stride)
+            w.card.copy_texels(
+                c.get<u64>(1), c.get<nvn_api.Bound>(2), c.get<nvn_api.Region>(5), row, slice, head.op == .BufferToTexture
+            )?
+        }
+        .TextureToTexture => {
+            w.card.copy_textures(
+                c.get<nvn_api.Bound>(1), c.get<nvn_api.Region>(4), c.get<nvn_api.Bound>(7), c.get<nvn_api.Region>(10)
+            )?
+        }
+        .CopyBuffer => w.card.copy_buffer(c.get<u64>(1), c.get<u64>(2), c.get<u64>(3))?
+        .ClearBuffer => w.card.clear_buffer(c.get<u64>(1), c.get<u64>(2), head.b)?
+        .Upload => {
+            let bytes = Vec.filled(head.b.to_u64(), 0u8)
+            guest.read(c.at + 16, mut bytes)
+            w.card.upload(c.get<u64>(1), bytes)?
+        }
+        .Barrier => {
+            w.card.recorder.barrier(mut w.card.gpu, head.b)?
+            // Arguments and shader writes that others may now see.
+            if head.b & 0x28 != 0 {
+                w.card.writes += 1
+            }
+        }
+        .ReportTime => w.report(c.get<u64>(1), head)?
+        .SignalEvent => w.signal(c.get<u64>(1), head.b, head.a != 0)?
+        _ => fail Fault { why: "unknown command", value: c.at }
+    }
+}
