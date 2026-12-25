@@ -1,8 +1,3 @@
 Package {
     name: "cpu"
-    deps: [
-        Dep { name: "os_asm", source: .Path { path: "../os_asm" }, allow_ffi: true },
-        Dep { name: "cpu_crypto", source: .Path { path: "../cpu_crypto" } },
-        Dep { name: "cpu_fp", source: .Path { path: "../cpu_fp" } }
-    ]
 }

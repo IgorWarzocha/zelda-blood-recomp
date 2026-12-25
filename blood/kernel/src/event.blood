@@ -59,11 +59,6 @@ priv fn Kernel.create_event(mut k: Kernel, mut regs: Registers) -> Exec fails { 
     .Done { handled: .Kernel }
 }
 
-/// A readable event that is already signaled. IPC replies hand this to the guest.
-pub fn Kernel.signaled_readable(mut k: Kernel) -> u32 fails { KernelError } {
-    k.readable_event(true)?
-}
-
 /// A readable manual-reset event.
 pub fn Kernel.readable_event(mut k: Kernel, signaled: bool) -> u32 fails { KernelError } {
     let id = k.alloc_event(1u32, false)
@@ -72,18 +67,6 @@ pub fn Kernel.readable_event(mut k: Kernel, signaled: bool) -> u32 fails { Kerne
     }
     let handle = k.handles.insert(.Event { id, end: .Readable })?
     handle.raw()
-}
-
-/// Creates a writable/readable auto-reset event pair. When a `WaitSynchronization`
-/// satisfies on this event, its signal bit clears automatically.
-pub fn Kernel.create_auto_reset_event(mut k: Kernel, signaled: bool) -> (Handle, Handle) fails { KernelError } {
-    let id = k.alloc_event(2u32, true)
-    if signaled {
-        k.set_event_signaled(id, true)
-    }
-    let writable = k.handles.insert(.Event { id, end: .Writable })?
-    let readable = k.handles.insert(.Event { id, end: .Readable })?
-    (writable, readable)
 }
 
 /// Gives the guest a distinct readable reference while the service retains its own handle.
@@ -119,18 +102,6 @@ pub fn Kernel.signal_event(mut k: Kernel, id: EventId) -> () fails { KernelError
         auto_reset: rec.auto_reset
     })
     k.wake_sync_object(.Event { id, end: .Readable })?
-}
-
-/// Clears an event's signal flag directly.
-pub fn Kernel.clear_event(mut k: Kernel, id: EventId) -> () fails { KernelError } {
-    let .Some(rec) = k.events.lookup(id) else {
-        fail KernelError.guest(.BadHandle)
-    }
-    k.events.insert(id, EventRec {
-        signaled: false
-        refs: rec.refs
-        auto_reset: rec.auto_reset
-    })
 }
 
 pub fn Kernel.alloc_event(mut k: Kernel, refs: u32, auto_reset: bool) -> EventId {

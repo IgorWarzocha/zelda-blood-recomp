@@ -126,7 +126,6 @@ fn hold_queue(f: Front, x: [u64; 2]) -> u64 needs { std.Unsafe } fails { Stop } 
 }
 
 const ALREADY: u64 = 0
-const IN_TIME: u64 = 1
 const TOO_LATE: u64 = 2
 const NEVER_FENCED: u64 = 3
 

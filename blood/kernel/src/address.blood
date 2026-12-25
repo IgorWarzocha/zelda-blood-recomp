@@ -5,40 +5,6 @@ namespace kernel
 // - SignalToAddress (0x35): Wake (0), IncrementIfEqual (1), ModifyByWaiters (2)
 // Mirrors `kernel/src/address.rs`.
 
-/// `WaitForAddress` arbitration type argument.
-@derive(Copy, Eq, Hash, Show)
-pub enum AddressWait {
-    IfLessThan
-    IfLessThanDecrement
-    IfEqual
-    IfEqual64
-}
-
-pub fn AddressWait.raw(w: AddressWait) -> i32 {
-    match w {
-        .IfLessThan => 0i32
-        .IfLessThanDecrement => 1i32
-        .IfEqual => 2i32
-        .IfEqual64 => 3i32
-    }
-}
-
-/// `SignalToAddress` signal type argument.
-@derive(Copy, Eq, Hash, Show)
-pub enum AddressSignal {
-    Wake
-    IncrementIfEqual
-    ModifyByWaiters
-}
-
-pub fn AddressSignal.raw(s: AddressSignal) -> i32 {
-    match s {
-        .Wake => 0i32
-        .IncrementIfEqual => 1i32
-        .ModifyByWaiters => 2i32
-    }
-}
-
 pub fn Kernel.svc_address(
     mut k: Kernel,
     id: ThreadId,

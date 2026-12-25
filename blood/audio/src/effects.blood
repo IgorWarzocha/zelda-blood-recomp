@@ -55,28 +55,6 @@ pub fn DelayParam.from_wire(bytes: [u8]) -> DelayParam fails { Error } {
     }
 }
 
-pub fn DelayParam.to_wire(p: DelayParam, mut out: [u8]) fails { Error } {
-    if out.len() < 53 {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    for i in 0u64..6 {
-        out[i] = p.input[i]
-        out[6 + i] = p.output[i]
-    }
-    put_u16_le(mut out, 12, p.channel_max)?
-    put_u16_le(mut out, 14, p.channels)?
-    put_u32_le(mut out, 16, p.delay_max)?
-    put_u32_le(mut out, 20, p.delay)?
-    put_u32_le(mut out, 24, p.sample_rate)?
-    put_u32_le(mut out, 28, p.in_gain)?
-    put_u32_le(mut out, 32, p.feedback)?
-    put_u32_le(mut out, 36, p.out_gain)?
-    put_u32_le(mut out, 40, p.dry_gain)?
-    put_u32_le(mut out, 44, p.spread)?
-    put_u32_le(mut out, 48, p.lowpass)?
-    out[52] = p.status
-}
-
 /// `ReverbParam` (`status` at byte 64).
 @derive(Copy, Eq)
 pub struct ReverbParam {
@@ -124,31 +102,6 @@ pub fn ReverbParam.from_wire(bytes: [u8]) -> ReverbParam fails { Error } {
     }
 }
 
-pub fn ReverbParam.to_wire(p: ReverbParam, mut out: [u8]) fails { Error } {
-    if out.len() < 65 {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    for i in 0u64..6 {
-        out[i] = p.input[i]
-        out[6 + i] = p.output[i]
-    }
-    put_u16_le(mut out, 12, p.channel_max)?
-    put_u16_le(mut out, 14, p.channels)?
-    put_i32_le(mut out, 16, p.sample_rate)?
-    put_i32_le(mut out, 20, p.early_mode)?
-    put_i32_le(mut out, 24, p.early_gain)?
-    put_i32_le(mut out, 28, p.pre_delay)?
-    put_i32_le(mut out, 32, p.late_mode)?
-    put_i32_le(mut out, 36, p.late_gain)?
-    put_i32_le(mut out, 40, p.decay)?
-    put_i32_le(mut out, 44, p.hf_decay)?
-    put_i32_le(mut out, 48, p.coloration)?
-    put_i32_le(mut out, 52, p.reverb_gain)?
-    put_i32_le(mut out, 56, p.out_gain)?
-    put_i32_le(mut out, 60, p.dry_gain)?
-    out[64] = p.status
-}
-
 /// `CompressorParam` (`status` at byte 52).
 @derive(Copy)
 pub struct CompressorParam {
@@ -194,31 +147,6 @@ pub fn CompressorParam.from_wire(bytes: [u8]) -> CompressorParam fails { Error }
         statistics: bytes[54],
         reset_statistics: bytes[55]
     }
-}
-
-pub fn CompressorParam.to_wire(p: CompressorParam, mut out: [u8]) fails { Error } {
-    if out.len() < 56 {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    for i in 0u64..6 {
-        out[i] = p.input[i]
-        out[6 + i] = p.output[i]
-    }
-    put_u16_le(mut out, 12, p.channel_max)?
-    put_u16_le(mut out, 14, p.channels)?
-    put_i32_le(mut out, 16, p.sample_rate)?
-    put_f32_le(mut out, 20, p.threshold)?
-    put_f32_le(mut out, 24, p.ratio)?
-    put_i32_le(mut out, 28, p.attack_time)?
-    put_i32_le(mut out, 32, p.release_time)?
-    put_f32_le(mut out, 36, p.input_gain)?
-    put_f32_le(mut out, 40, p.attack)?
-    put_f32_le(mut out, 44, p.release)?
-    put_f32_le(mut out, 48, p.output_gain)?
-    out[52] = p.status
-    out[53] = p.makeup
-    out[54] = p.statistics
-    out[55] = p.reset_statistics
 }
 
 /// `LimiterParam` (68 bytes).
@@ -274,34 +202,6 @@ pub fn LimiterParam.from_wire(bytes: [u8]) -> LimiterParam fails { Error } {
     }
 }
 
-pub fn LimiterParam.to_wire(p: LimiterParam, mut out: [u8]) fails { Error } {
-    if out.len() < 68 {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    for i in 0u64..6 {
-        out[i] = p.input[i]
-        out[6 + i] = p.output[i]
-    }
-    put_u16_le(mut out, 12, p.channel_max)?
-    put_u16_le(mut out, 14, p.channels)?
-    put_i32_le(mut out, 16, p.sample_rate)?
-    put_i32_le(mut out, 20, p.lookahead_max)?
-    put_i32_le(mut out, 24, p.attack_time)?
-    put_i32_le(mut out, 28, p.release_time)?
-    put_i32_le(mut out, 32, p.lookahead)?
-    put_f32_le(mut out, 36, p.attack)?
-    put_f32_le(mut out, 40, p.release)?
-    put_f32_le(mut out, 44, p.threshold)?
-    put_f32_le(mut out, 48, p.input_gain)?
-    put_f32_le(mut out, 52, p.output_gain)?
-    put_i32_le(mut out, 56, p.delay_min)?
-    put_i32_le(mut out, 60, p.delay_max)?
-    out[64] = p.status
-    out[65] = p.statistics_enabled
-    out[66] = p.statistics_reset
-    out[67] = p.reserved
-}
-
 /// Auxiliary effect routing (`send_info` at byte 64, 108 bytes).
 @derive(Copy, Eq)
 pub struct AuxParam {
@@ -345,27 +245,6 @@ pub fn AuxParam.from_wire(bytes: [u8]) -> AuxParam fails { Error } {
         total_samples: u32_at(bytes, 100)?,
         frame_samples: u32_at(bytes, 104)?
     }
-}
-
-pub fn AuxParam.to_wire(p: AuxParam, mut out: [u8]) fails { Error } {
-    if out.len() < 108 {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    for i in 0u64..24 {
-        out[i] = p.input[i]
-        out[24 + i] = p.output[i]
-    }
-    put_u32_le(mut out, 48, p.channels)?
-    put_u32_le(mut out, 52, p.sample_rate)?
-    put_u32_le(mut out, 56, p.capacity)?
-    put_u32_le(mut out, 60, p.channel_max)?
-    put_u64_le(mut out, 64, p.send_info)?
-    put_u64_le(mut out, 72, p.send_storage)?
-    put_u64_le(mut out, 80, p.return_info)?
-    put_u64_le(mut out, 88, p.return_storage)?
-    put_u32_le(mut out, 96, p.sample_size)?
-    put_u32_le(mut out, 100, p.total_samples)?
-    put_u32_le(mut out, 104, p.frame_samples)?
 }
 
 priv fn effect_channel_ok(n: u16, max_ch: u16) -> bool {
@@ -884,24 +763,6 @@ pub fn EffectDsp.reverb(param: ReverbParam, revision: u32) -> EffectDsp fails { 
 
 pub fn EffectDsp.compressor(param: CompressorParam, revision: u32) -> EffectDsp fails { Error } {
     EffectDsp { revision, delays: [], reverbs: [], compressors: [Compressor.new(param)?] }
-}
-
-pub fn EffectDsp.kind(dsp: EffectDsp) -> EffectKind {
-    if !dsp.delays.is_empty() {
-        .Delay
-    } else if !dsp.reverbs.is_empty() {
-        .Reverb
-    } else {
-        .Compressor
-    }
-}
-
-pub fn EffectDsp.channels(dsp: EffectDsp) -> u16 {
-    match dsp.kind() {
-        .Delay => dsp.delays[0].param.channels
-        .Reverb => dsp.reverbs[0].param.channels
-        _ => dsp.compressors[0].param.channels
-    }
 }
 
 pub fn EffectDsp.update_delay(mut dsp: EffectDsp, param: DelayParam) fails { Error } {

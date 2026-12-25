@@ -15,7 +15,6 @@ const START_THREAD: u32 = 0x09
 const SLEEP_THREAD: u32 = 0x0b
 const CURRENT_CORE: u32 = 0x10
 const CLOSE_HANDLE: u32 = 0x16
-const LEND_MEMORY: u32 = 0x15
 const CONNECT: u32 = 0x1f
 const SEND: u32 = 0x21
 const SEND_WITH_BUFFER: u32 = 0x22

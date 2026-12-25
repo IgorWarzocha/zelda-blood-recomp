@@ -20,11 +20,6 @@ namespace cpu
 //   360: _pad[152]        (152 bytes)
 //   512: v[32]            (512 bytes, 32 x 16-byte VReg)
 
-pub const V_OFFSET: u64 = 512
-pub const PAD_START: u64 = 360
-pub const CPU_SIZE: u64 = 1024
-pub const CPU_ALIGN: u64 = 16
-
 /// 16-byte aligned little-endian 128-bit SIMD register (`u128` ABI equivalent).
 @repr(C)
 @align(16)
@@ -32,48 +27,6 @@ pub const CPU_ALIGN: u64 = 16
 pub struct VReg {
     pub lo: u64
     pub hi: u64
-}
-
-/// Zeroed 128-bit register.
-@inline
-pub fn VReg.zero() -> VReg {
-    VReg { lo: 0u64, hi: 0u64 }
-}
-
-/// Zero-extended 64-bit value in the low half of a 128-bit register.
-@inline
-pub fn VReg.from_u64(v: u64) -> VReg {
-    VReg { lo: v, hi: 0u64 }
-}
-
-/// Builds a 128-bit register from low and high 64-bit halves.
-@inline
-pub fn VReg.from_halves(lo: u64, hi: u64) -> VReg {
-    VReg { lo, hi }
-}
-
-/// Converts from `os_asm.Word128`.
-@inline
-pub fn VReg.from_word128(w: os_asm.Word128) -> VReg {
-    VReg { lo: w.lo, hi: w.hi }
-}
-
-/// Converts to `os_asm.Word128`.
-@inline
-pub fn VReg.to_word128(v: VReg) -> os_asm.Word128 {
-    os_asm.Word128 { lo: v.lo, hi: v.hi }
-}
-
-/// Host-frame link recorded on `Cpu.guest_jumps`. C: `RtGuestJump` in `runtime/guest_jump.h`.
-///
-/// `host` is the caller's `jmp_buf` pointer; `previous` links to the enclosing frame.
-@repr(C)
-@derive(Copy, Eq, Show)
-pub struct RtGuestJump {
-    pub host: u64
-    pub previous: u64
-    pub pc: u64
-    pub sp: u64
 }
 
 /// Guest register file, 16-byte aligned, 1024 bytes total, with `v` at byte 512.
@@ -101,13 +54,6 @@ pub struct Cpu {
     pub v: [VReg; 32]
 }
 
-/// Register number in a 5-bit field. Indices wrap the way `tbl` and `ldm` mask them.
-@inline
-@overflow(wrap)
-priv fn reg_index(index: i32) -> u64 {
-    index.to_u32().to_u64() & 31u64
-}
-
 /// Zeroed register file. Pointers are null (0). This is the C zero-initialiser.
 pub fn Cpu.new() -> Cpu {
     Cpu {
@@ -128,145 +74,4 @@ pub fn Cpu.new() -> Cpu {
         _pad: [0u8; 152],
         v: [VReg { lo: 0u64, hi: 0u64 }; 32]
     }
-}
-
-/// `FLAG_N`.
-@inline
-pub fn Cpu.flag_n(cpu: Cpu) -> bool {
-    ((cpu.nzcv >> 31u64) & 1u64) != 0u64
-}
-
-/// `FLAG_Z`.
-@inline
-pub fn Cpu.flag_z(cpu: Cpu) -> bool {
-    ((cpu.nzcv >> 30u64) & 1u64) != 0u64
-}
-
-/// `FLAG_C`.
-@inline
-pub fn Cpu.flag_c(cpu: Cpu) -> bool {
-    ((cpu.nzcv >> 29u64) & 1u64) != 0u64
-}
-
-/// `FLAG_V`.
-@inline
-pub fn Cpu.flag_v(cpu: Cpu) -> bool {
-    ((cpu.nzcv >> 28u64) & 1u64) != 0u64
-}
-
-/// Unpacked NZCV flags from `cpu.nzcv`.
-@inline
-pub fn Cpu.nzcv_flags(cpu: Cpu) -> Nzcv {
-    Nzcv {
-        n: cpu.flag_n(),
-        z: cpu.flag_z(),
-        c: cpu.flag_c(),
-        v: cpu.flag_v()
-    }
-}
-
-/// `COND_*` for the packed `nzcv` field.
-@inline
-pub fn Cpu.cond(cpu: Cpu, cc: Cond) -> bool {
-    cc.eval(cpu.nzcv_flags())
-}
-
-/// `adds64`.
-@inline
-pub fn Cpu.adds64(mut cpu: Cpu, a: u64, b: u64) -> u64 {
-    let (r, nz) = add_flags64(a, b)
-    cpu.nzcv = nz
-    r
-}
-
-/// `adds32`.
-@inline
-pub fn Cpu.adds32(mut cpu: Cpu, a: u32, b: u32) -> u32 {
-    let (r, nz) = add_flags32(a, b)
-    cpu.nzcv = nz
-    r
-}
-
-/// `subs64`.
-@inline
-pub fn Cpu.subs64(mut cpu: Cpu, a: u64, b: u64) -> u64 {
-    let (r, nz) = sub_flags64(a, b)
-    cpu.nzcv = nz
-    r
-}
-
-/// `subs32`.
-@inline
-pub fn Cpu.subs32(mut cpu: Cpu, a: u32, b: u32) -> u32 {
-    let (r, nz) = sub_flags32(a, b)
-    cpu.nzcv = nz
-    r
-}
-
-/// `logic64`. Carry and overflow are cleared.
-@inline
-pub fn Cpu.logic64(mut cpu: Cpu, r: u64) -> u64 {
-    cpu.nzcv = logic_flags64(r)
-    r
-}
-
-/// `logic32`.
-@inline
-pub fn Cpu.logic32(mut cpu: Cpu, r: u32) -> u32 {
-    cpu.nzcv = logic_flags32(r)
-    r
-}
-
-/// `adc64`. Reads the carry and does not write flags.
-@inline
-@overflow(wrap)
-pub fn Cpu.adc64(cpu: Cpu, a: u64, b: u64) -> u64 {
-    a + b + (if cpu.flag_c() { 1u64 } else { 0u64 })
-}
-
-/// `adc32`.
-@inline
-@overflow(wrap)
-pub fn Cpu.adc32(cpu: Cpu, a: u32, b: u32) -> u32 {
-    a + b + (if cpu.flag_c() { 1u32 } else { 0u32 })
-}
-
-/// `sbc64`.
-@inline
-pub fn Cpu.sbc64(cpu: Cpu, a: u64, b: u64) -> u64 {
-    sbc64f(cpu.flag_c(), a, b)
-}
-
-/// `sbc32`.
-@inline
-pub fn Cpu.sbc32(cpu: Cpu, a: u32, b: u32) -> u32 {
-    sbc32f(cpu.flag_c(), a, b)
-}
-
-/// `adcs64`.
-@inline
-pub fn Cpu.adcs64(mut cpu: Cpu, a: u64, b: u64) -> u64 {
-    let (r, nz) = adcs_flags64(cpu.flag_c(), a, b)
-    cpu.nzcv = nz
-    r
-}
-
-/// `adcs32`.
-@inline
-pub fn Cpu.adcs32(mut cpu: Cpu, a: u32, b: u32) -> u32 {
-    let (r, nz) = adcs_flags32(cpu.flag_c(), a, b)
-    cpu.nzcv = nz
-    r
-}
-
-/// `sbcs64`. Implemented as `adcs64(a, ~b)`, as in the header.
-@inline
-pub fn Cpu.sbcs64(mut cpu: Cpu, a: u64, b: u64) -> u64 {
-    cpu.adcs64(a, ~b)
-}
-
-/// `sbcs32`.
-@inline
-pub fn Cpu.sbcs32(mut cpu: Cpu, a: u32, b: u32) -> u32 {
-    cpu.adcs32(a, ~b)
 }

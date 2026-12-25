@@ -14,14 +14,6 @@ pub fn checked_add_u64(a: u64, b: u64) -> Option<u64> {
     }
 }
 
-pub fn checked_sub_u64(a: u64, b: u64) -> Option<u64> {
-    if a < b {
-        .None
-    } else {
-        .Some(a - b)
-    }
-}
-
 pub fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
     if a == 0 || b == 0 {
         return .Some(0)
@@ -35,16 +27,6 @@ pub fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
 
 pub fn saturating_sub_u64(a: u64, b: u64) -> u64 {
     if a > b { a - b } else { 0 }
-}
-
-pub fn saturating_sub_i64(a: i64, b: i64) -> i64 {
-    if b < 0 && a > std.i64.MAX + b {
-        std.i64.MAX
-    } else if b > 0 && a < std.i64.MIN + b {
-        std.i64.MIN
-    } else {
-        a - b
-    }
 }
 
 // ============================================================================
@@ -87,29 +69,11 @@ pub fn u16_to_i16(v: u16) -> i16 {
 }
 
 @overflow(wrap)
-pub fn i16_to_u16(v: i16) -> u16 {
-    if v < 0 {
-        (v.to_i32() + 65536).to_u16()
-    } else {
-        v.to_u16()
-    }
-}
-
-@overflow(wrap)
 pub fn u32_to_i32(v: u32) -> i32 {
     if v >= 0x8000_0000u32 {
         (v.to_i64() - 4294967296i64).to_i32()
     } else {
         v.to_i32()
-    }
-}
-
-@overflow(wrap)
-pub fn i32_to_u32(v: i32) -> u32 {
-    if v < 0 {
-        (v.to_i64() + 4294967296i64).to_u32()
-    } else {
-        v.to_u32()
     }
 }
 
@@ -128,19 +92,6 @@ pub fn u32_at(bytes: [u8], at: u64) -> u32 fails { Error } {
         | (bytes[at + 1].to_u32() << 8)
         | (bytes[at + 2].to_u32() << 16)
         | (bytes[at + 3].to_u32() << 24)
-}
-
-pub fn u32_be_at(bytes: [u8], at: u64) -> u32 fails { Error } {
-    let .Some(end) = checked_add_u64(at, 4) else {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    if end > bytes.len() {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    (bytes[at].to_u32() << 24)
-        | (bytes[at + 1].to_u32() << 16)
-        | (bytes[at + 2].to_u32() << 8)
-        | bytes[at + 3].to_u32()
 }
 
 pub fn i32_at(bytes: [u8], at: u64) -> i32 fails { Error } {
@@ -168,21 +119,6 @@ pub fn f32_at(bytes: [u8], at: u64) -> f32 fails { Error } {
     std.f32.from_bits(u32_at(bytes, at)?)
 }
 
-pub fn put_u16_le(mut out: [u8], at: u64, v: u16) fails { Error } {
-    let .Some(end) = checked_add_u64(at, 2) else {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    if end > out.len() {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    out[at] = (v & 0xffu16).to_u8()
-    out[at + 1] = ((v >> 8) & 0xffu16).to_u8()
-}
-
-pub fn put_i16_le(mut out: [u8], at: u64, v: i16) fails { Error } {
-    put_u16_le(mut out, at, i16_to_u16(v))?
-}
-
 pub fn put_u32_le(mut out: [u8], at: u64, v: u32) fails { Error } {
     let .Some(end) = checked_add_u64(at, 4) else {
         fail .Rejected { reason: "audio record is short" }
@@ -194,10 +130,6 @@ pub fn put_u32_le(mut out: [u8], at: u64, v: u32) fails { Error } {
     out[at + 1] = ((v >> 8) & 0xffu32).to_u8()
     out[at + 2] = ((v >> 16) & 0xffu32).to_u8()
     out[at + 3] = ((v >> 24) & 0xffu32).to_u8()
-}
-
-pub fn put_i32_le(mut out: [u8], at: u64, v: i32) fails { Error } {
-    put_u32_le(mut out, at, i32_to_u32(v))?
 }
 
 pub fn put_u64_le(mut out: [u8], at: u64, v: u64) fails { Error } {
@@ -219,17 +151,4 @@ pub fn put_u64_le(mut out: [u8], at: u64, v: u64) fails { Error } {
 
 pub fn put_f32_le(mut out: [u8], at: u64, v: f32) fails { Error } {
     put_u32_le(mut out, at, v.to_bits())?
-}
-
-pub fn put_u32_be(mut out: [u8], at: u64, v: u32) fails { Error } {
-    let .Some(end) = checked_add_u64(at, 4) else {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    if end > out.len() {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    out[at] = ((v >> 24) & 0xffu32).to_u8()
-    out[at + 1] = ((v >> 16) & 0xffu32).to_u8()
-    out[at + 2] = ((v >> 8) & 0xffu32).to_u8()
-    out[at + 3] = (v & 0xffu32).to_u8()
 }

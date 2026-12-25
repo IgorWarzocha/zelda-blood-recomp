@@ -65,15 +65,6 @@ int32_t zvma_create(uint64_t instance, uint64_t physical, uint64_t device, uint3
 
 void zvma_destroy(uint64_t allocator) { vmaDestroyAllocator(allocator_of(allocator)); }
 
-int32_t zvma_allocate_buffer(uint64_t allocator, uint64_t buffer, const ZvmaPlacement *placement, ZvmaMemory *out) {
-    VmaAllocationCreateInfo info = placement_of(placement);
-    VmaAllocation allocation = nullptr;
-    VmaAllocationInfo found = {};
-    VkResult result = vmaAllocateMemoryForBuffer(allocator_of(allocator), reinterpret_cast<VkBuffer>(buffer), &info, &allocation, &found);
-    if (result == VK_SUCCESS) describe(allocator_of(allocator), allocation, found, out);
-    return result;
-}
-
 int32_t zvma_allocate_image(uint64_t allocator, uint64_t image, const ZvmaPlacement *placement, ZvmaMemory *out) {
     VmaAllocationCreateInfo info = placement_of(placement);
     VmaAllocation allocation = nullptr;
@@ -92,10 +83,6 @@ int32_t zvma_create_buffer(uint64_t allocator, uint64_t create_info, const ZvmaP
     *buffer = reinterpret_cast<uint64_t>(raw);
     if (result == VK_SUCCESS) describe(allocator_of(allocator), allocation, found, out);
     return result;
-}
-
-int32_t zvma_bind_buffer(uint64_t allocator, uint64_t allocation, uint64_t buffer) {
-    return vmaBindBufferMemory(allocator_of(allocator), reinterpret_cast<VmaAllocation>(allocation), reinterpret_cast<VkBuffer>(buffer));
 }
 
 int32_t zvma_bind_image(uint64_t allocator, uint64_t allocation, uint64_t image) {

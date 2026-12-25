@@ -145,33 +145,6 @@ pub fn Kernel.close(move k: Kernel) needs { platform.OsMem } {
     GuestWords.close(move words)
 }
 
-/// Consumes `Kernel`, releasing kernel-owned handles and returning the shared `AddressSpace`.
-pub fn Kernel.into_memory(move k: Kernel) -> std.sync.Shared<std.sync.Mutex<memory.AddressSpace>> {
-    let Kernel { cores, words, native_horizon, native_returns, native_owners, .. } = move k
-    Vec.drain_with(move native_returns) { move entry =>
-        NativeReturnEntry.close(move entry)
-    }
-    Vec.drain_with(move native_owners) { move entry =>
-        NativeOwnerEntry.close(move entry)
-    }
-    std.sync.Shared.release_atomic(move native_horizon)
-    VirtualCores.close(move cores)
-    GuestWords.into_shared(move words)
-}
-
-pub fn Kernel.now(k: Kernel) -> u64 {
-    k.now_ns
-}
-
-/// Guest 19.2 MHz ARMv8 system tick derived from the kernel clock (`GetSystemTick`).
-pub fn Kernel.system_tick(k: Kernel) -> u64 {
-    platform.ns_to_ticks(k.now_ns)
-}
-
-pub fn Kernel.threads_created(k: Kernel) -> u64 {
-    k.threads.created
-}
-
 // ============================================================================
 // SVC entry (`entry.rs`)
 // ============================================================================

@@ -59,8 +59,6 @@ pub shareable extern service LiftedRaw {
     fn fiber_new(address: u64, entry: u64, argument: u64, stack: u64, size: u64) -> u64 = "zg_fiber_new"
     fn fiber_finalize(fiber: u64) -> i32 = "zg_fiber_finalize"
     fn fiber_claim(fiber: u64) -> i32 = "zg_fiber_claim"
-    fn fiber_release(fiber: u64) = "zg_fiber_release"
-    fn fiber_status(fiber: u64) -> u32 = "zg_fiber_status"
     fn fiber_current() -> u64 = "zg_fiber_current"
 }
 
@@ -99,7 +97,6 @@ const TAG_ZERO_PAIR: u32 = 10
 
 const KIND_VALUE: u32 = 0
 const KIND_STOP: u32 = 1
-const KIND_FAULT: u32 = 2
 const KIND_SWITCH: u32 = 3
 
 /// A guest call in progress; end it with the event that finished it.
@@ -196,16 +193,6 @@ pub fn Lane.answer(mut lane: Lane, value: u64) {
 pub fn Lane.stop(mut lane: Lane, code: u32) {
     lane.state.reply.kind = KIND_STOP
     lane.state.reply.code = code
-}
-
-/// Unwind the call as a fault. `next` then reports the same words.
-pub fn Lane.fail_with(mut lane: Lane, detail: str) {
-    lane.state.reply.kind = KIND_FAULT
-    let n = std.num.min(detail.len(), 255)
-    for i in 0..n {
-        lane.state.reply.message[i] = detail.byte(i)
-    }
-    lane.state.reply.message[n] = 0
 }
 
 /// Answer a host call or a fiber's return by moving to another stack.

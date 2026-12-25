@@ -901,14 +901,6 @@ pub fn Mixer.closed() -> Mixer {
     }
 }
 
-pub fn Mixer.rate(m: Mixer) -> i32 {
-    m.rate
-}
-
-pub fn Mixer.running(m: Mixer) -> bool {
-    m.playing
-}
-
 pub fn Mixer.latest(m: Mixer) -> [f32] {
     m.last_output.view_of()
 }

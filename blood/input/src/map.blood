@@ -11,41 +11,22 @@ namespace input
 
 pub const KEY_NONE: u8 = 0
 pub const KEY_A: u8 = 1
-pub const KEY_B: u8 = 2
 pub const KEY_C: u8 = 3
 pub const KEY_D: u8 = 4
 pub const KEY_E: u8 = 5
 pub const KEY_F: u8 = 6
-pub const KEY_G: u8 = 7
-pub const KEY_H: u8 = 8
-pub const KEY_I: u8 = 9
-pub const KEY_J: u8 = 10
-pub const KEY_K: u8 = 11
-pub const KEY_L: u8 = 12
 pub const KEY_M: u8 = 13
-pub const KEY_N: u8 = 14
-pub const KEY_O: u8 = 15
-pub const KEY_P: u8 = 16
 pub const KEY_Q: u8 = 17
 pub const KEY_R: u8 = 18
 pub const KEY_S: u8 = 19
-pub const KEY_T: u8 = 20
-pub const KEY_U: u8 = 21
-pub const KEY_V: u8 = 22
 pub const KEY_W: u8 = 23
 pub const KEY_X: u8 = 24
-pub const KEY_Y: u8 = 25
 pub const KEY_Z: u8 = 26
 pub const KEY_N0: u8 = 27
 pub const KEY_N1: u8 = 28
 pub const KEY_N2: u8 = 29
 pub const KEY_N3: u8 = 30
 pub const KEY_N4: u8 = 31
-pub const KEY_N5: u8 = 32
-pub const KEY_N6: u8 = 33
-pub const KEY_N7: u8 = 34
-pub const KEY_N8: u8 = 35
-pub const KEY_N9: u8 = 36
 pub const KEY_SPACE: u8 = 37
 pub const KEY_TAB: u8 = 38
 pub const KEY_LSHIFT: u8 = 39
@@ -81,14 +62,6 @@ pub const KEY_F9: u8 = 68
 pub const KEY_F12: u8 = 69
 pub const KEY_NUM0: u8 = 70
 pub const KEY_NUM1: u8 = 71
-pub const KEY_NUM2: u8 = 72
-pub const KEY_NUM3: u8 = 73
-pub const KEY_NUM4: u8 = 74
-pub const KEY_NUM5: u8 = 75
-pub const KEY_NUM6: u8 = 76
-pub const KEY_NUM7: u8 = 77
-pub const KEY_NUM8: u8 = 78
-pub const KEY_NUM9: u8 = 79
 pub const KEY_NUM_ADD: u8 = 80
 pub const KEY_NUM_SUB: u8 = 81
 pub const KEY_NUM_MUL: u8 = 82
@@ -112,18 +85,6 @@ pub const KEY_COUNT: u64 = 96
 @derive(Copy, Eq, Hash, Show)
 pub struct KeyId {
     pub raw: u8
-}
-
-pub fn KeyId.none() -> KeyId {
-    KeyId { raw: KEY_NONE }
-}
-
-pub fn KeyId.from_raw(raw: u8) -> Option<KeyId> {
-    if raw.to_u64() < KEY_COUNT {
-        .Some(KeyId { raw })
-    } else {
-        .None
-    }
 }
 
 pub fn KeyId.index(k: KeyId) -> u64 {
@@ -248,7 +209,6 @@ pub fn key_from_name(name: str) -> Option<KeyId> {
 // PadId (0..21), PadLayout, PadFaceLabel (`map/pad.rs`)
 // ============================================================================
 
-pub const PAD_NONE: u8 = 0
 pub const PAD_SOUTH: u8 = 1
 pub const PAD_EAST: u8 = 2
 pub const PAD_WEST: u8 = 3
@@ -270,32 +230,14 @@ pub const PAD_RPADDLE1: u8 = 18
 pub const PAD_LPADDLE2: u8 = 19
 pub const PAD_RPADDLE2: u8 = 20
 pub const PAD_COUNT: u64 = 21
-pub const PAD_LAYOUT_COUNT: u64 = 2
-
 /// Physical gamepad control ID by position (`0..PAD_COUNT`).
 @derive(Copy, Eq, Hash, Show)
 pub struct PadId {
     pub raw: u8
 }
 
-pub fn PadId.none() -> PadId {
-    PadId { raw: PAD_NONE }
-}
-
-pub fn PadId.from_raw(raw: u8) -> Option<PadId> {
-    if raw.to_u64() < PAD_COUNT {
-        .Some(PadId { raw })
-    } else {
-        .None
-    }
-}
-
 pub fn PadId.index(p: PadId) -> u64 {
     p.raw.to_u64()
-}
-
-pub fn PadId.is_face(p: PadId) -> bool {
-    p.raw >= PAD_SOUTH && p.raw <= PAD_NORTH
 }
 
 /// Which physical face button maps to Switch A (`TOTK_PAD_LAYOUT`).
@@ -305,27 +247,6 @@ pub enum PadLayout {
     Nintendo
     /// South A, east B, west X, north Y.
     Xbox
-}
-
-pub fn PadLayout.index(l: PadLayout) -> u64 {
-    match l {
-        .Nintendo => 0
-        .Xbox => 1
-    }
-}
-
-/// Face button glyph label reported by SDL.
-@derive(Copy, Eq, Hash, Show)
-pub enum PadFaceLabel {
-    None
-    A
-    B
-    X
-    Y
-    Cross
-    Circle
-    Square
-    Triangle
 }
 
 pub fn pad_name(pad: PadId) -> Option<str> {
@@ -448,22 +369,6 @@ pub struct InputMap {
     pub pads_xbox: Vec<PadBinding>
 }
 
-pub fn InputMap.empty() -> InputMap {
-    InputMap {
-        keys: []
-        pads_nintendo: []
-        pads_xbox: []
-    }
-}
-
-pub fn InputMap.duplicate(m: InputMap) -> InputMap {
-    InputMap {
-        keys: [k for k in m.keys]
-        pads_nintendo: [p for p in m.pads_nintendo]
-        pads_xbox: [p for p in m.pads_xbox]
-    }
-}
-
 pub fn keys_of(map: InputMap, action: Action) -> Vec<KeyId> {
     [b.key for b in map.keys if b.action == action]
 }
@@ -502,54 +407,6 @@ pub fn put_pads(mut map: InputMap, layout: PadLayout, action: Action, list: [Pad
         .Nintendo => map.pads_nintendo = kept
         .Xbox => map.pads_xbox = kept
     }
-}
-
-priv fn same_key_set(left: [KeyId], right: [KeyId]) -> bool {
-    if left.len() != right.len() {
-        return false
-    }
-    for item in left {
-        let lc: u64 = 0
-        for c in left {
-            if c == item {
-                lc += 1
-            }
-        }
-        let rc: u64 = 0
-        for c in right {
-            if c == item {
-                rc += 1
-            }
-        }
-        if lc != rc {
-            return false
-        }
-    }
-    true
-}
-
-priv fn same_pad_set(left: [PadId], right: [PadId]) -> bool {
-    if left.len() != right.len() {
-        return false
-    }
-    for item in left {
-        let lc: u64 = 0
-        for c in left {
-            if c == item {
-                lc += 1
-            }
-        }
-        let rc: u64 = 0
-        for c in right {
-            if c == item {
-                rc += 1
-            }
-        }
-        if lc != rc {
-            return false
-        }
-    }
-    true
 }
 
 // ============================================================================
@@ -612,13 +469,6 @@ pub fn default_input_map() -> InputMap {
         pads_nintendo: make_layout_pads(.B, .A, .Y, .X)
         pads_xbox: make_layout_pads(.A, .B, .X, .Y)
     }
-}
-
-pub fn reset_input_map(mut map: InputMap) {
-    let base = default_input_map()
-    map.keys = base.keys
-    map.pads_nintendo = base.pads_nintendo
-    map.pads_xbox = base.pads_xbox
 }
 
 priv struct ParsedBind {
@@ -721,162 +571,9 @@ pub fn bind_setting(action: Action) -> Option<str> {
     .Some("BIND_$name")
 }
 
-/// Formats a bind-line override string. Empty when the action matches defaults.
-pub fn bind_line(map: InputMap, action: Action) -> str {
-    let base = default_input_map()
-    let keys = keys_of(map, action)
-    let key_default = same_key_set(keys.view_of(), keys_of(base, action).view_of())
-    let pad_default = same_pad_set(
-        pads_of(map, action, .Nintendo).view_of(),
-        pads_of(base, action, .Nintendo).view_of()
-    ) && same_pad_set(
-        pads_of(map, action, .Xbox).view_of(),
-        pads_of(base, action, .Xbox).view_of()
-    )
-    if key_default && pad_default {
-        return ""
-    }
-    let parts: Vec<str> = []
-    if key_default {
-        parts.push("key:default")
-    } else {
-        for k in keys {
-            let kn = key_name(k) ?? ""
-            parts.push("key:$kn")
-        }
-    }
-    if pad_default && !action.is_stick_direction() {
-        parts.push("pad:default")
-    } else if !pad_default {
-        for p in pads_of(map, action, .Nintendo) {
-            let pn = pad_name(p) ?? ""
-            parts.push("pad:$pn")
-        }
-    }
-    if parts.is_empty() {
-        "none"
-    } else {
-        std.text.join(parts, ", ")
-    }
-}
-
 // ============================================================================
 // Menu Remapping (`map/remap.rs`)
 // ============================================================================
-
-priv fn owner_of_key(map: InputMap, action: Action, key: KeyId) -> Option<Action> {
-    for b in map.keys {
-        if b.key == key && b.action != action {
-            return .Some(b.action)
-        }
-    }
-    .None
-}
-
-priv fn owner_of_pad(map: InputMap, action: Action, layout: PadLayout, pad: PadId) -> Option<Action> {
-    if pad.raw == PAD_NONE {
-        return .None
-    }
-    let rows = match layout {
-        .Nintendo => map.pads_nintendo.view_of()
-        .Xbox => map.pads_xbox.view_of()
-    }
-    for b in rows {
-        if b.pad == pad && b.action != action {
-            return .Some(b.action)
-        }
-    }
-    .None
-}
-
-priv fn layout_is_default(map: InputMap, layout: PadLayout) -> bool {
-    let base = default_input_map()
-    for raw in 0..16u64 {
-        if Action.from_raw(raw.to_u8()) is .Some(action) {
-            if !same_pad_set(
-                pads_of(map, action, layout).view_of(),
-                pads_of(base, action, layout).view_of()
-            ) {
-                return false
-            }
-        }
-    }
-    true
-}
-
-priv fn copy_pad_across(mut map: InputMap, layout: PadLayout, action: Action, other: Option<Action>) {
-    let pinned: Vec<Action> = [.A, .B, .X, .Y, action]
-    if other is .Some(oa) {
-        pinned.push(oa)
-    }
-    let other_layout = match layout {
-        .Nintendo => PadLayout.Xbox
-        .Xbox => PadLayout.Nintendo
-    }
-    for act in pinned {
-        let list = pads_of(map, act, layout)
-        put_pads(mut map, other_layout, act, list.view_of())
-    }
-}
-
-/// Remaps keyboard slot 0 or 1 for `action`. Returns the action that lost `key`.
-pub fn set_key_binding(mut map: InputMap, action: Action, slot: u8, key: KeyId) -> Option<Action> {
-    let list = keys_of(map, action)
-    let slot_idx = slot.to_u64()
-    if key.raw == KEY_NONE {
-        if slot_idx < list.len() {
-            let next: Vec<KeyId> = []
-            for i in 0..list.len() {
-                if i != slot_idx {
-                    next.push(list[i])
-                }
-            }
-            put_keys(mut map, action, next.view_of())
-        }
-        return .None
-    }
-    let previous = owner_of_key(map, action, key)
-    if previous is .Some(other) {
-        let kept: Vec<KeyId> = [k for k in keys_of(map, other) if k != key]
-        put_keys(mut map, other, kept.view_of())
-    }
-    let filtered: Vec<KeyId> = [k for k in list if k != key]
-    if slot_idx < filtered.len() {
-        filtered[slot_idx] = key
-    } else {
-        filtered.push(key)
-    }
-    put_keys(mut map, action, filtered.view_of())
-    previous
-}
-
-/// Remaps a physical gamepad button into every layout. Returns the swapped action.
-pub fn set_pad_binding(
-    mut map: InputMap,
-    action: Action,
-    layout: PadLayout,
-    pad: PadId
-) -> Option<Action> {
-    let mine = pads_of(map, action, layout)
-    let other = owner_of_pad(map, action, layout, pad)
-    if other is .Some(other_action) {
-        let kept: Vec<PadId> = [p for p in pads_of(map, other_action, layout) if p != pad]
-        if !mine.is_empty() && mine[0] != pad {
-            kept.push(mine[0])
-        }
-        put_pads(mut map, layout, other_action, kept.view_of())
-    }
-    let next: Vec<PadId> = if pad.raw == PAD_NONE { [] } else { [pad] }
-    put_pads(mut map, layout, action, next.view_of())
-    if layout_is_default(map, layout) {
-        let base = default_input_map()
-        map.pads_nintendo = base.pads_nintendo
-        map.pads_xbox = base.pads_xbox
-        return other
-    }
-    copy_pad_across(mut map, layout, action, other)
-    other
-}
 
 // ============================================================================
 // Evaluation: Buttons, Sticks, Deadzone, Curve, Mouse Camera (`map/eval.rs`)

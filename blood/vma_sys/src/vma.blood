@@ -43,10 +43,8 @@ pub const RANDOM_ACCESS: u32 = 0x800
 pub shareable extern service Vma {
     fn create(instance: u64, physical: u64, device: u64, api_version: u32, flags: u32, mut allocator: u64) -> i32 = "zvma_create"
     fn destroy(allocator: u64) = "zvma_destroy"
-    fn allocate_buffer(allocator: u64, buffer: u64, placement: Placement, mut out: Memory) -> i32 = "zvma_allocate_buffer"
     fn allocate_image(allocator: u64, image: u64, placement: Placement, mut out: Memory) -> i32 = "zvma_allocate_image"
     fn create_buffer(allocator: u64, info: u64, placement: Placement, alignment: u64, mut buffer: u64, mut out: Memory) -> i32 = "zvma_create_buffer"
-    fn bind_buffer(allocator: u64, allocation: u64, buffer: u64) -> i32 = "zvma_bind_buffer"
     fn bind_image(allocator: u64, allocation: u64, image: u64) -> i32 = "zvma_bind_image"
     fn free(allocator: u64, allocation: u64) = "zvma_free"
     fn budget(allocator: u64, mut usage: u64, mut budget: u64) = "zvma_budget"

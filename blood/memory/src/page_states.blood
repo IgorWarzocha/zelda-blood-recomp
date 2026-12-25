@@ -44,10 +44,6 @@ pub fn PageStates.new(pages: u64, state: u8) -> PageStates {
     }
 }
 
-pub fn PageStates.len(ps: PageStates) -> u64 {
-    ps.pages
-}
-
 priv fn make_chunk_pages(len: u64, fill: u8) -> Vec<u8> {
     let v = Vec.with_capacity<u8>(len)
     for _ in 0..len {

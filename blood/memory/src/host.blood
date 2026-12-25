@@ -44,10 +44,6 @@ pub fn HostMap.mapping_count(hm: HostMap) -> u64 {
     Vec.len_linear(hm.maps)
 }
 
-pub fn HostMap.fast_regions(hm: HostMap) -> FastRegions {
-    hm.fast_regions.share()
-}
-
 /// Releases all owned reservations and resets `FastRegions` (used on rollback).
 pub fn HostMap.clear(mut hm: HostMap) needs { platform.OsMem } {
     hm.fast_regions.clear()
@@ -168,103 +164,6 @@ pub fn HostMap.reserve(
         }
     }
     insert_sorted_mapping(mut hm.maps, move entry)
-}
-
-/// Maps `[dst_addr, dst_addr + len)` as a live mirror aliasing the `SharedBacking`
-/// of `[src_addr, src_addr + len)`. Writes to either VA are visible through both.
-pub fn HostMap.map_mirror(
-    mut hm: HostMap,
-    dst_addr: u64,
-    src_addr: u64,
-    len: u64,
-    prot: Protect
-) -> () needs { platform.OsMem } fails { HostFail } {
-    if !page_range(dst_addr, len) || !page_range(src_addr, len) {
-        fail HostFail.new(dst_addr, len)
-    }
-    let .Some(dst_end) = checked_add_u64(dst_addr, len) else {
-        fail HostFail.new(dst_addr, len)
-    }
-    if dst_end > ADDRESS_LIMIT {
-        fail HostFail.new(dst_addr, len)
-    }
-    let (src_idx, _, _) = hm.find_span(src_addr, len)?
-    let fd_offset = src_addr - hm.maps[src_idx].addr
-    let os_prot = protect_to_os(prot)
-    let page_state = protect_to_state(prot)
-    let flags = platform.MAP_SHARED | platform.MAP_NORESERVE | platform.MAP_FIXED_NOREPLACE
-    let mapped_res = match hm.maps[src_idx].shared {
-        .Some(sb) => try platform.OsMem.map_fd(
-            platform.Address.from_raw(dst_addr),
-            len,
-            os_prot,
-            flags,
-            sb.fd,
-            fd_offset
-        )
-        .None => fail HostFail.new(src_addr, len)
-    }
-    let mapping = match move mapped_res {
-        .Ok(m) => {
-            if m.addr().raw != dst_addr {
-                platform.OsMem.unmap_quiet(move m)
-                fail HostFail.new(dst_addr, len)
-            }
-            m
-        }
-        .Err(_) => fail HostFail.new(dst_addr, len)
-    }
-    let canon_base = match hm.maps[src_idx].shared {
-        .Some(sb) => sb.canonical_addr(fd_offset)
-        .None => 0
-    }
-    let entry = HostMapping {
-        addr: dst_addr
-        len
-        mapping
-        state: PageStates.new(len / PAGE_SIZE, page_state)
-        shared: .None
-    }
-    insert_sorted_mapping(mut hm.maps, move entry)
-    if page_state == ST_READ || page_state == ST_RW {
-        hm.fast_regions.set_region(memory_regions.FastRegion {
-            start: dst_addr
-            end: dst_addr + len
-            canonical: canon_base
-            has_canonical: if canon_base != 0 { 1u8 } else { 0u8 }
-            readable: 1u8
-            writable: if page_state == ST_RW { 1u8 } else { 0u8 }
-            _pad0: 0
-            _pad1: 0
-        })
-    }
-}
-
-/// Unmaps a previously mapped mirror or standalone reservation starting at `addr`.
-pub fn HostMap.unmap_region(mut hm: HostMap, addr: u64) -> () needs { platform.OsMem } fails { HostFail } {
-    let n = Vec.len_linear(hm.maps)
-    let found: Option<u64> = loop (i: u64 = 0) {
-        if i >= n {
-            break .None
-        }
-        if hm.maps[i].addr == addr {
-            break .Some(i)
-        }
-        continue(i + 1)
-    }
-    let .Some(idx) = found else {
-        fail HostFail.new(addr, 0)
-    }
-    let len = hm.maps[idx].len
-    if hm.pinned_overlap(addr, len) {
-        fail HostFail.new(addr, len)
-    }
-    hm.fast_regions.remove_region(addr, addr + len)
-    let removed = try Vec.remove(mut hm.maps, idx)
-    match move removed {
-        .Ok(m) => close_host_mapping(move m)
-        .Err(_) => fail HostFail.new(addr, len)
-    }
 }
 
 priv fn protect_to_os(p: Protect) -> platform.Prot {
@@ -616,50 +515,6 @@ pub fn HostMap.write(mut hm: HostMap, addr: u64, data: [u8]) -> () needs { Guest
     hm.store_cpu(addr, data)?
 }
 
-/// Publishes sorted, disjoint byte runs of `data`, validating every run first.
-pub fn HostMap.write_ranges(
-    mut hm: HostMap,
-    addr: u64,
-    data: [u8],
-    ranges: [ByteRange]
-) -> () needs { GuestIo } fails { HostFail } {
-    let total_size = data.len()
-    let prev_end: u64 = 0
-    let pages: Vec<(u64, u64)> = []
-    for r in ranges {
-        if r.start < prev_end || r.start >= r.end || r.end > total_size {
-            fail HostFail.new(addr, total_size)
-        }
-        let .Some(start) = checked_add_u64(addr, r.start) else {
-            fail HostFail.new(addr, total_size)
-        }
-        let .Some(last) = checked_add_u64(addr, r.end - 1) else {
-            fail HostFail.new(addr, total_size)
-        }
-        let lo = start & ~PAGE_MASK
-        let .Some(hi) = checked_add_u64(last & ~PAGE_MASK, PAGE_SIZE) else {
-            fail HostFail.new(addr, total_size)
-        }
-        let plen = pages.len()
-        if plen > 0 && lo <= pages[plen - 1].1 {
-            let old = pages[plen - 1]
-            let new_hi = if hi > old.1 { hi } else { old.1 }
-            pages[plen - 1] = (old.0, new_hi)
-        } else {
-            pages.push((lo, hi))
-        }
-        prev_end = r.end
-    }
-    for span in pages {
-        if !hm.is_writable(span.0, span.1 - span.0) {
-            fail HostFail.new(addr, total_size)
-        }
-    }
-    for r in ranges {
-        hm.store_cpu(addr + r.start, data[r.start..r.end])?
-    }
-}
-
 /// Non-overlapping verified guest copy (`memcpy`).
 pub fn HostMap.copy_bytes(mut hm: HostMap, dst: u64, src: u64, len: u64) -> () needs { GuestIo } fails { HostFail } {
     if len != 0 && range_overlaps(dst, len, src, len) {
@@ -755,25 +610,6 @@ pub fn HostMap.atomic_store_u32(mut hm: HostMap, addr: u64, value: u32) -> () ne
     }
 }
 
-pub fn HostMap.atomic_add_u32(mut hm: HostMap, addr: u64, value: u32) -> u32 needs { GuestIo } fails { HostFail } {
-    if (addr & 3) != 0 || !hm.is_writable(addr, 4) {
-        fail HostFail.new(addr, 4)
-    }
-    let .Some(loc) = hm.locate(addr) else {
-        fail HostFail.new(addr, 4)
-    }
-    let idx = loc.0
-    let off = addr - hm.maps[idx].addr
-    let res = match hm.maps[idx].shared {
-        .Some(sb) => try GuestIo.atomic_add_u32(sb.canonical, off, value)
-        .None => try GuestIo.atomic_add_u32(hm.maps[idx].mapping, off, value)
-    }
-    match res {
-        .Ok(v) => v
-        .Err(_) => fail HostFail.new(addr, 4)
-    }
-}
-
 pub fn HostMap.compare_exchange_u32(
     mut hm: HostMap,
     addr: u64,
@@ -801,56 +637,3 @@ pub fn HostMap.compare_exchange_u32(
 // ============================================================================
 // Canonical host-import lease acquisition
 // ============================================================================
-
-/// Acquires a `SharedBacking` canonical host-import lease for `[addr, addr + len)`.
-/// Returns `.None` when misaligned, unbacked by `SharedBacking`, or not fully RW.
-pub fn HostMap.host_import_lease(
-    hm: HostMap,
-    addr: u64,
-    len: u64,
-    alignment: u64
-) -> Option<HostImportLease> {
-    if len == 0 || !is_power_of_two(alignment) {
-        return .None
-    }
-    if (addr & (alignment - 1)) != 0 || (len & (alignment - 1)) != 0 {
-        return .None
-    }
-    let .Some(_) = checked_add_u64(addr, len) else {
-        return .None
-    }
-    let span = try hm.find_span(addr, len)
-    let .Ok(triple) = span else {
-        return .None
-    }
-    let idx = triple.0
-    let first = triple.1
-    let count = triple.2
-    if !hm.maps[idx].state.allow(first, count, true) {
-        return .None
-    }
-    let file_offset = addr - hm.maps[idx].addr
-    if (file_offset & (alignment - 1)) != 0 {
-        return .None
-    }
-    match hm.maps[idx].shared {
-        .Some(sb) => {
-            let c0 = sb.canonical_addr(0)
-            let cp = sb.canonical_addr(file_offset)
-            if c0 == 0 || cp == 0 {
-                return .None
-            }
-            let pin = sb.pin_range(file_offset, len)
-            .Some(HostImportLease {
-                pin
-                table: std.sync.Shared.share(sb.table)
-                canonical_zero: c0
-                memfd_raw: sb.fd_raw()
-                memfd_size: sb.len()
-                offset: file_offset
-                length: len
-            })
-        }
-        .None => .None
-    }
-}

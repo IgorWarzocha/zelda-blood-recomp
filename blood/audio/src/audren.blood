@@ -43,18 +43,6 @@ pub fn Renderer.from_parameter(parameter: Parameter) -> Renderer {
     }
 }
 
-pub fn Renderer.sample_rate(r: Renderer) -> i32 {
-    r.parameter.sample_rate
-}
-
-pub fn Renderer.sample_count(r: Renderer) -> i32 {
-    r.parameter.sample_count
-}
-
-pub fn Renderer.mix_buffer_count(r: Renderer) -> i32 {
-    r.parameter.mix_buffer_count
-}
-
 pub fn Renderer.time_limit_or_default(r: Renderer) -> u32 {
     if r.time_limit == 0 { 100u32 } else { r.time_limit }
 }

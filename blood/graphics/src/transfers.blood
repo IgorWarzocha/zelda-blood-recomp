@@ -3,13 +3,6 @@ namespace graphics
 // Copies the game asks for between its textures and plain rows of texels.
 // A texture the card holds decoded is copied where the game keeps it instead.
 
-/// Bytes that the rows of a region take, from the first to the last.
-pub fn rows_size(b: gpu.Block, part: gpu.Region, row: u64, slice: u64) -> u64 {
-    let across = ((part.width + b.width - 1) / b.width).to_u64() * b.bytes.to_u64()
-    let down = ((part.height + b.height - 1) / b.height).to_u64()
-    (part.depth - 1).to_u64() * slice + (down - 1) * row + across
-}
-
 priv fn Texture.piece(t: Texture, r: gpu.Region) -> gpu.TileArea {
     gpu.TileArea {
         geometry: t.parts[t.part(r.level, if t.desc.target == 2 { 0 } else { r.layer })]

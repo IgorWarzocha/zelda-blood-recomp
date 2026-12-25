@@ -94,8 +94,6 @@ static struct {
     void *(*fiber_new)(const void *, Reply *);
     int32_t (*fiber_finalize)(void *);
     int32_t (*fiber_claim)(void *);
-    void (*fiber_release)(void *);
-    uint32_t (*fiber_status)(const void *);
     uint64_t (*fiber_current)(void);
     uint64_t tick_hz;
     uint64_t epoch_ns;
@@ -141,8 +139,6 @@ int32_t zg_open(const char *path, uint64_t epoch_ns, uint8_t *why, size_t cap) {
         {"cg_fiber_new", &lib.fiber_new},
         {"cg_fiber_finalize", &lib.fiber_finalize},
         {"cg_fiber_claim", &lib.fiber_claim},
-        {"cg_fiber_release", &lib.fiber_release},
-        {"cg_fiber_status", &lib.fiber_status},
         {"cg_fiber_current", &lib.fiber_current},
     };
     for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); i++) {
@@ -410,6 +406,4 @@ uint64_t zg_fiber_new(uint64_t address, uint64_t entry, uint64_t argument, uint6
 }
 int32_t zg_fiber_finalize(uint64_t fiber) { return lib.fiber_finalize((void *)fiber); }
 int32_t zg_fiber_claim(uint64_t fiber) { return lib.fiber_claim((void *)fiber); }
-void zg_fiber_release(uint64_t fiber) { lib.fiber_release((void *)fiber); }
-uint32_t zg_fiber_status(uint64_t fiber) { return lib.fiber_status((void *)fiber); }
 uint64_t zg_fiber_current(void) { return lib.fiber_current(); }

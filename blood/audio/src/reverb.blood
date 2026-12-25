@@ -260,33 +260,6 @@ pub fn Reverb3dParam.from_wire(bytes: [u8]) -> Reverb3dParam fails { Error } {
     }
 }
 
-pub fn Reverb3dParam.to_wire(p: Reverb3dParam, mut out: [u8]) fails { Error } {
-    if out.len() < 73 {
-        fail .Rejected { reason: "audio record is short" }
-    }
-    for i in 0u64..6 {
-        out[i] = p.input[i]
-        out[6 + i] = p.output[i]
-    }
-    put_u16_le(mut out, 12, p.channel_max)?
-    put_u16_le(mut out, 14, p.channels)?
-    put_u32_le(mut out, 16, p.reserved)?
-    put_u32_le(mut out, 20, p.sample_rate)?
-    put_f32_le(mut out, 24, p.room_hf)?
-    put_f32_le(mut out, 28, p.hf_reference)?
-    put_f32_le(mut out, 32, p.decay_time)?
-    put_f32_le(mut out, 36, p.hf_decay_ratio)?
-    put_f32_le(mut out, 40, p.room_gain)?
-    put_f32_le(mut out, 44, p.reflections_gain)?
-    put_f32_le(mut out, 48, p.reverb_gain)?
-    put_f32_le(mut out, 52, p.diffusion)?
-    put_f32_le(mut out, 56, p.reflection_delay)?
-    put_f32_le(mut out, 60, p.reverb_delay)?
-    put_f32_le(mut out, 64, p.density)?
-    put_f32_le(mut out, 68, p.dry_gain)?
-    out[72] = p.status
-}
-
 // ============================================================================
 // Reverb3d network (Ryujinx.Audio, MIT)
 // ============================================================================

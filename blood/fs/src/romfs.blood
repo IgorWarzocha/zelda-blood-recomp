@@ -3,9 +3,6 @@ namespace fs
 // Read-only game RomFS: `TOTKRFS1` index, overlays, mount-relative paths,
 // file handles, and directory listings.
 
-/// `QueryMountRomCacheSize` writes this. The host keeps no RomFS cache.
-pub const MOUNT_CACHE_SIZE: u64 = 0
-
 priv const DIRECTORY_PREFIX_CAP: u64 = 4096
 priv const INDEX_SIZE_LIMIT: u64 = 128 * 1024 * 1024
 priv const INDEX_FILE_COUNT_LIMIT: u64 = 1_000_000
@@ -72,12 +69,6 @@ priv fn after_mount(mount: str, path: str) -> Option<str> {
         pos += 1
     }
     .Some(path[pos..path.len()].clone())
-}
-
-/// `"<mount>:/<path>"` to the relative path.
-pub fn relative_path(mount: str, path: str) -> Option<str> {
-    let .Some(rel) = after_mount(mount, path) else { return .None }
-    if relative_ok(rel) { .Some(rel) } else { .None }
 }
 
 priv fn alias_len(aliases: [str], path: str) -> Option<u64> {
@@ -558,35 +549,11 @@ pub fn RomFs.open_prepared(dir: str) -> RomFs needs { std.sys.Fs } fails { LoadE
     RomFs.load(opts)?
 }
 
-pub fn RomFs.image_path(rom: RomFs) -> Option<str> {
-    match rom.image_path {
-        .Some(p) => .Some(p.clone()),
-        .None => .None,
-    }
-}
-
 pub fn RomFs.file_count(rom: RomFs) -> u64 {
     match rom.index {
         .Some(idx) => idx.file_count(),
         .None => 0,
     }
-}
-
-pub fn RomFs.xbox_prompts_ready(rom: RomFs) -> bool {
-    rom.xbox_prompts_ready
-}
-
-pub fn RomFs.xbox_prompts_active(rom: RomFs) -> bool {
-    rom.xbox_prompts_active
-}
-
-pub fn RomFs.overlays(rom: RomFs) -> [Overlay] {
-    rom.overlays.view_of()
-}
-
-pub fn RomFs.query_mount_cache_size(rom: RomFs) -> u64 {
-    let _ = rom.file_count()
-    MOUNT_CACHE_SIZE
 }
 
 /// Path bytes, image offset, and size of one index row.

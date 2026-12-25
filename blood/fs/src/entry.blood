@@ -26,10 +26,6 @@ pub fn DirectoryEntry.new(kind: EntryKind, size: i64) -> DirectoryEntry {
     }
 }
 
-pub fn DirectoryEntry.default_entry() -> DirectoryEntry {
-    DirectoryEntry.new(.File, 0)
-}
-
 pub fn DirectoryEntry.duplicate(entry: DirectoryEntry) -> DirectoryEntry {
     let out = DirectoryEntry.new(entry.kind(), entry.size)
     let n = entry.name_len()
@@ -76,11 +72,6 @@ pub fn DirectoryEntry.name_bytes(entry: DirectoryEntry) -> Vec<u8> {
         out.push(entry.name[i])
     }
     out
-}
-
-pub fn DirectoryEntry.name_str(entry: DirectoryEntry) -> str fails { std.Malformed } {
-    let bytes = entry.name_bytes()
-    bytes.into_str()?
 }
 
 pub fn DirectoryEntry.cmp_guest(left: DirectoryEntry, right: DirectoryEntry) -> Ordering {

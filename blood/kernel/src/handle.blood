@@ -27,28 +27,6 @@ pub fn Handle.raw(h: Handle) -> u32 {
     h.value
 }
 
-/// Handle kinds. Session is 4 and transfer memory is 5, matching `host.h`.
-@derive(Copy, Eq, Hash, Show)
-pub enum HandleKind {
-    Free
-    Thread
-    EventReadable
-    EventWritable
-    Session
-    TransferMemory
-}
-
-pub fn HandleKind.raw(k: HandleKind) -> u8 {
-    match k {
-        .Free => 0u8
-        .Thread => 1u8
-        .EventReadable => 2u8
-        .EventWritable => 3u8
-        .Session => 4u8
-        .TransferMemory => 5u8
-    }
-}
-
 @derive(Copy, Eq, Hash, Show)
 pub enum EventEnd {
     Readable
@@ -61,16 +39,6 @@ pub enum HandleObject {
     Event { id: EventId, end: EventEnd }
     Session { id: SessionId }
     TransferMemory { id: TransferMemoryId }
-}
-
-pub fn HandleObject.kind(obj: HandleObject) -> HandleKind {
-    match obj {
-        .Thread { .. } => .Thread
-        .Event { end: .Readable, .. } => .EventReadable
-        .Event { end: .Writable, .. } => .EventWritable
-        .Session { .. } => .Session
-        .TransferMemory { .. } => .TransferMemory
-    }
 }
 
 /// Fixed handle table. Slot 0 is never issued.
@@ -86,14 +54,6 @@ pub fn HandleTable.new() -> HandleTable {
         slots.push(.None)
     }
     HandleTable { slots, used: 0u64 }
-}
-
-pub fn HandleTable.capacity(ht: HandleTable) -> u64 {
-    ht.slots.len()
-}
-
-pub fn HandleTable.used_count(ht: HandleTable) -> u64 {
-    ht.used
 }
 
 pub fn HandleTable.get(ht: HandleTable, handle: Handle) -> Option<HandleObject> {

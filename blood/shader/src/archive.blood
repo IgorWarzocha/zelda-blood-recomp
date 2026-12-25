@@ -48,7 +48,6 @@ priv const ZSTD: u32 = 0xfd2f_b528
 priv const DICTIONARY: u32 = 0xec30_a437
 priv const SARC: u32 = 0x4352_4153
 priv const SFAT: u32 = 0x5441_4653
-priv const SFNT: u32 = 0x544e_4653
 priv const BAHS: u32 = 0x5348_4142
 priv const NDSR: u32 = 0x5253_444e
 priv const NDVE: u32 = 0x4556_444e

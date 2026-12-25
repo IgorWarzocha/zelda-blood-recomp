@@ -257,13 +257,6 @@ pub fn DescriptorHeap.reserve_image_pool(
     h.images.reserve(count * 3)?
 }
 
-pub fn DescriptorHeap.reserve_image_slots(
-    mut h: DescriptorHeap,
-    count: u32
-) -> u32 needs { vulkan_sys.VulkanMemory } fails { Error } {
-    h.images.reserve(count)?
-}
-
 /// Sampler slots for a pool: float, then integer.
 pub fn DescriptorHeap.reserve_sampler_pool(
     mut h: DescriptorHeap,

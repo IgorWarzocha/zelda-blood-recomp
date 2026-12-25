@@ -2,7 +2,6 @@ namespace fs
 
 // Guest `nn::fs` results and host failures that the guest runtime would abort on.
 
-pub const FS_SUCCESS: u32 = 0
 pub const FS_PATH_NOT_FOUND: u32 = 0x202
 pub const FS_ALREADY_EXISTS: u32 = 0x402
 pub const FS_NOT_EMPTY: u32 = 0x1002
@@ -22,19 +21,10 @@ pub struct FsResult {
     pub raw: u32
 }
 
-pub fn FsResult.from_code(code: u32) -> FsResult {
-    FsResult { raw: code }
-}
-
 pub fn FsResult.code(res: FsResult) -> u32 {
     res.raw
 }
 
-pub fn FsResult.is_success(res: FsResult) -> bool {
-    res.raw == 0
-}
-
-pub fn FsResult.success() -> FsResult { FsResult { raw: FS_SUCCESS } }
 pub fn FsResult.path_not_found() -> FsResult { FsResult { raw: FS_PATH_NOT_FOUND } }
 pub fn FsResult.already_exists() -> FsResult { FsResult { raw: FS_ALREADY_EXISTS } }
 pub fn FsResult.not_empty() -> FsResult { FsResult { raw: FS_NOT_EMPTY } }

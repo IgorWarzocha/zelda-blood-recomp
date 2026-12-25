@@ -3,62 +3,6 @@ namespace kernel
 // Deterministic timer min-heap and `KernelClock` service (`Live` / `Sim`).
 // Mirrors `kernel/src/timers.rs` with one retained timer per live guest thread.
 
-/// Monotonic nanosecond clock for kernel timeouts, sleeps, and system ticks.
-pub service KernelClock {
-    fn now_ns() -> u64
-}
-
-/// Deterministic virtual-clock controls provided by `KernelClock.Sim`.
-pub service KernelClock.SimControl {
-    fn set_ns(ns: u64)
-    fn advance_ns(delta: u64) -> u64
-    fn current_ns() -> u64
-}
-
-/// Live monotonic clock backed by `platform.monotonic_ns`.
-pub layer KernelClock.Live: KernelClock needs { platform.OsSysRaw } {
-    fn now_ns() -> u64 {
-        platform.monotonic_ns()
-    }
-}
-
-priv fn release_clock_atomic(move a: std.sync.Shared<std.sync.Atomic<u64>>) {
-    std.sync.Shared.release_atomic(move a)
-}
-
-/// Deterministic virtual-nanosecond clock for reproducible tests and verification.
-pub layer KernelClock.Sim: KernelClock, KernelClock.SimControl {
-    let clock_ns: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0u64)
-    defer release_clock_atomic(move clock_ns)
-
-    fn now_ns() -> u64 {
-        std.sync.Shared.with<std.sync.Atomic<u64>, u64>(clock_ns) { a =>
-            a.load(.Acquire)
-        }
-    }
-
-    fn set_ns(ns: u64) {
-        std.sync.Shared.with<std.sync.Atomic<u64>, ()>(clock_ns) { a =>
-            a.store(ns, .Release)
-        }
-    }
-
-    fn advance_ns(delta: u64) -> u64 {
-        std.sync.Shared.with<std.sync.Atomic<u64>, u64>(clock_ns) { a =>
-            let cur = a.load(.Acquire)
-            let next = cur.saturating_add(delta)
-            a.store(next, .Release)
-            next
-        }
-    }
-
-    fn current_ns() -> u64 {
-        std.sync.Shared.with<std.sync.Atomic<u64>, u64>(clock_ns) { a =>
-            a.load(.Acquire)
-        }
-    }
-}
-
 /// Distinguishes blocked-wait timeouts from `SleepThread` deadlines.
 @derive(Copy, Eq, Hash, Show)
 pub enum TimerKind {
@@ -203,10 +147,6 @@ pub fn Timers.next_deadline(t: Timers) -> u64 {
     if w < s { w } else { s }
 }
 
-pub fn Timers.len(t: Timers) -> u64 {
-    t.armed.len()
-}
-
 pub fn Timers.arm(mut t: Timers, id: ThreadId, kind: TimerKind, deadline: Option<u64>) {
     t.cancel(id)
     if deadline is .Some(dl) {
@@ -261,11 +201,4 @@ pub fn Timers.take_due(mut t: Timers, kind: TimerKind, now: u64) -> Vec<(ThreadI
         }
     }
     due
-}
-
-/// Advances the kernel's clock from the active `KernelClock` service, expiring due timers.
-pub fn Kernel.sync_clock(mut k: Kernel) -> u64 needs { KernelClock, memory.GuestIo, platform.OsMem } fails { KernelError } {
-    let now = KernelClock.now_ns()
-    k.advance_to(now)?
-    k.now_ns
 }

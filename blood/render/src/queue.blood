@@ -18,8 +18,6 @@ priv const HUNGRY_DISPATCHES: u64 = 64
 priv const DEEPEST: u64 = 8
 /// What a list's control memory counts for.
 priv const CONTROL_BYTES: u64 = 64
-priv const EVERYTHING: u32 = std.u32.MAX
-
 enum Step {
     Lists { lists: Vec<u64> }
     Mark { done: nvn_api.Moment }

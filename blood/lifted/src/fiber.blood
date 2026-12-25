@@ -70,11 +70,3 @@ pub fn Fibers.target(f: Fibers, address: u64) -> Target needs { LiftedRaw } fail
         _ => fail Error { detail: "switch to fiber $address, which has finished" }
     }
 }
-
-/// Give up a switch that will not happen.
-pub fn Target.release(move target: Target) needs { LiftedRaw } {
-    let Target { fiber } = move target
-    if fiber != 0 {
-        LiftedRaw.fiber_release(fiber)
-    }
-}

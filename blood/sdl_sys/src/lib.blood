@@ -3,20 +3,9 @@ namespace sdl_sys
 // SDL3 subsystem init flags matching `<SDL3/SDL_init.h>`.
 pub const INIT_AUDIO: u32 = 0x0000_0010
 pub const INIT_VIDEO: u32 = 0x0000_0020
-pub const INIT_JOYSTICK: u32 = 0x0000_0200
-pub const INIT_HAPTIC: u32 = 0x0000_1000
 pub const INIT_GAMEPAD: u32 = 0x0000_2000
-pub const INIT_EVENTS: u32 = 0x0000_4000
-pub const INIT_SENSOR: u32 = 0x0000_8000
-
 // SDL3 window flags matching `<SDL3/SDL_video.h>`.
-pub const WINDOW_FULLSCREEN: u64 = 0x0000_0001
 pub const WINDOW_INPUT_FOCUS: u64 = 0x0000_0200
-pub const WINDOW_HIDDEN: u64 = 0x0000_0008
-pub const WINDOW_BORDERLESS: u64 = 0x0000_0010
-pub const WINDOW_RESIZABLE: u64 = 0x0000_0020
-pub const WINDOW_HIGH_PIXEL_DENSITY: u64 = 0x0000_2000
-pub const WINDOW_VULKAN: u64 = 0x1000_0000
 pub const WINDOW_DEFAULT_FLAGS: u64 = 0x1000_2020
 
 // Flat event kind tags matching `csrc/sdl3_shim.c`.
@@ -34,12 +23,6 @@ pub const EVENT_WINDOW_FOCUS_LOST: u32 = 10
 pub const EVENT_WINDOW_CLOSE_REQUESTED: u32 = 11
 pub const EVENT_GAMEPAD_ADDED: u32 = 12
 pub const EVENT_GAMEPAD_REMOVED: u32 = 13
-pub const EVENT_GAMEPAD_BUTTON_DOWN: u32 = 14
-pub const EVENT_GAMEPAD_BUTTON_UP: u32 = 15
-pub const EVENT_GAMEPAD_AXIS_MOTION: u32 = 16
-pub const EVENT_GAMEPAD_SENSOR_UPDATE: u32 = 17
-pub const EVENT_OTHER: u32 = 255
-
 /// Recoverable SDL3 host failure.
 @derive(Show, Eq)
 pub struct Error {
@@ -97,16 +80,6 @@ pub linear struct WindowHandle {
     priv id: u32
 }
 
-/// Returns the opaque native pointer value for Vulkan interop.
-pub fn WindowHandle.raw_ptr(w: WindowHandle) -> u64 {
-    w.raw
-}
-
-/// Returns the window identifier.
-pub fn WindowHandle.window_id(w: WindowHandle) -> u32 {
-    w.id
-}
-
 /// An open gamepad. It stays readable, as disconnected, until it is closed.
 @derive(Copy, Eq)
 pub struct Gamepad {
@@ -155,11 +128,8 @@ pub extern service Sdl3Raw {
     fn create_window(title: std.ffi.CStr, width: i32, height: i32, flags: u64) -> u64 = "zsdl_create_window";
     fn destroy_window(window: u64) = "zsdl_destroy_window";
     fn window_size_pixels(window: u64, mut out_size: PixelSize) -> i32 = "zsdl_window_size_pixels";
-    fn set_window_title(window: u64, title: std.ffi.CStr) -> i32 = "zsdl_set_window_title";
     fn vulkan_instance_extensions(mut buf: [u8]) -> i64 = "zsdl_vulkan_instance_extensions";
     fn vulkan_create_surface(window: u64, vk_instance: u64) -> u64 = "zsdl_vulkan_create_surface";
-    fn show_window(window: u64) -> i32 = "zsdl_show_window";
-    fn raise_window(window: u64) -> i32 = "zsdl_raise_window";
 
     fn poll_event(mut out_event: ZsdlEvent) -> i32 = "zsdl_poll_event";
     fn wait_event(mut out_event: ZsdlEvent, ms: i32) -> i32 = "zsdl_wait_event";
@@ -180,7 +150,6 @@ pub extern service Sdl3Raw {
     fn gamepad_rumble_triggers(gamepad: u64, both: u16, ms: u32) -> i32 = "zsdl_gamepad_rumble_triggers";
     fn gamepad_effect(gamepad: u64, packet: [u8]) -> i32 = "zsdl_gamepad_effect";
     fn hold_mouse(window: u64, on: i32) -> i32 = "zsdl_hold_mouse";
-
 }
 
 /// High-level SDL3 platform service for windowing, Vulkan surface creation,
@@ -188,16 +157,12 @@ pub extern service Sdl3Raw {
 pub service Sdl3 {
     fn init(flags: u32) fails { Error };
     fn quit();
-    fn last_error() -> str;
 
     fn create_window(title: str, config: WindowConfig) -> WindowHandle fails { Error };
     fn destroy_window(move window: WindowHandle);
     fn window_size_pixels(window: WindowHandle) -> PixelSize fails { Error };
-    fn set_window_title(window: WindowHandle, title: str) fails { Error };
     fn vulkan_instance_extensions() -> Vec<str> fails { Error };
     fn vulkan_create_surface(window: WindowHandle, vk_instance: u64) -> u64 fails { Error };
-    fn show_window(window: WindowHandle) fails { Error };
-    fn raise_window(window: WindowHandle) fails { Error };
 
     fn poll_event() -> Option<ZsdlEvent>;
     /// The next event, waiting at most `ms` milliseconds for one.
@@ -226,7 +191,6 @@ pub service Sdl3 {
     fn gamepad_effect(gamepad: Gamepad, packet: [u8]) -> bool;
     /// Keep the mouse in the window, hidden, and report only how far it moves.
     fn hold_mouse(window: WindowHandle, on: bool) -> bool;
-
 }
 
 priv fn read_raw_error() -> str needs { Sdl3Raw } {
@@ -256,10 +220,6 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
 
     fn quit() {
         Sdl3Raw.quit()
-    }
-
-    fn last_error() -> str {
-        read_raw_error()
     }
 
     fn create_window(title: str, config: WindowConfig) -> WindowHandle fails { Error } {
@@ -292,22 +252,6 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
         size
     }
 
-    fn set_window_title(window: WindowHandle, title: str) fails { Error } {
-        let rc = provide { std.mem.Arena } {
-            let ctitle = try {
-                std.ffi.CStr.from_str(title)?
-            } catch {
-                std.Malformed { .. } => {
-                    fail Error { op: "set_window_title", message: "window title contains NUL byte" }
-                }
-            }
-            Sdl3Raw.set_window_title(window.raw, ctitle)
-        }
-        if rc != 0 {
-            fail raw_fail("set_window_title")
-        }
-    }
-
     fn vulkan_instance_extensions() -> Vec<str> fails { Error } {
         let buf: Vec<u8> = Vec.with_capacity(4096)
         for _ in 0..4096 {
@@ -334,18 +278,6 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
             fail raw_fail("vulkan_create_surface")
         }
         surface
-    }
-
-    fn show_window(window: WindowHandle) fails { Error } {
-        if Sdl3Raw.show_window(window.raw) != 0 {
-            fail raw_fail("show_window")
-        }
-    }
-
-    fn raise_window(window: WindowHandle) fails { Error } {
-        if Sdl3Raw.raise_window(window.raw) != 0 {
-            fail raw_fail("raise_window")
-        }
     }
 
     fn poll_event() -> Option<ZsdlEvent> {

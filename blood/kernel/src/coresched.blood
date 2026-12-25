@@ -40,12 +40,6 @@ pub fn CoreMaskUpdate.from_guest(ideal: i32, affinity: u64) -> CoreMaskUpdate {
     CoreMaskUpdate { ideal: arg, affinity }
 }
 
-@derive(Copy, Eq, Hash, Show)
-pub struct CoreStats {
-    pub held_now: u64
-    pub held_max: u32
-}
-
 priv fn vec_insert_tid(mut v: Vec<ThreadId>, at: u64, id: ThreadId) {
     v.push(id)
     let cur = v.len() - 1u64
@@ -93,16 +87,6 @@ pub fn VirtualCores.close(move vc: VirtualCores) {
 
 pub fn VirtualCores.waiting_mask_shared(vc: VirtualCores) -> std.sync.Shared<std.sync.Atomic<u64>> {
     std.sync.Shared.share(vc.waiting_mask)
-}
-
-pub fn VirtualCores.stats(vc: VirtualCores) -> CoreStats {
-    let held: u64 = 0u64
-    for i in 0..CORE_COUNT {
-        if vc.owners[i].is_some() {
-            held += 1u64
-        }
-    }
-    CoreStats { held_now: held, held_max: vc.held_max }
 }
 
 pub fn VirtualCores.assign(mut vc: VirtualCores, core: CoreId, thread: ThreadId) {
@@ -365,21 +349,6 @@ pub fn Kernel.core_back(
     k.refresh_progress(id)
     let _ = k.core_take(id)?
     k.settle()?
-}
-
-/// Explicit thread suspend/resume helpers layered over `core_away`/`core_back`.
-pub fn Kernel.suspend_thread(
-    mut k: Kernel,
-    id: ThreadId
-) -> bool needs { memory.GuestIo } fails { KernelError } {
-    k.core_away(id)?
-}
-
-pub fn Kernel.resume_thread(
-    mut k: Kernel,
-    id: ThreadId
-) -> () needs { memory.GuestIo, platform.OsMem } fails { KernelError } {
-    k.core_back(id)?
 }
 
 /// One pass of a guest spin loop. Hands the core to any waiter after the threshold.

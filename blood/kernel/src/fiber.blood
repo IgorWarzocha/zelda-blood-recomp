@@ -4,8 +4,6 @@ namespace kernel
 // Switching copies `tpidr`, `tpidrro`, `fpcr`, and `fpsr`. A new fiber's stack starts
 // at the top of its guest stack (16-byte aligned).
 
-pub const FIBER_TABLE_CAP: u64 = 1024
-
 @derive(Copy, Eq, Hash, Show)
 pub struct FiberRegs {
     pub sp: u64
@@ -13,10 +11,6 @@ pub struct FiberRegs {
     pub tpidrro: u64
     pub fpcr: u64
     pub fpsr: u64
-}
-
-pub fn FiberRegs.zero() -> FiberRegs {
-    FiberRegs { sp: 0u64, tpidr: 0u64, tpidrro: 0u64, fpcr: 0u64, fpsr: 0u64 }
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -37,16 +31,6 @@ pub struct Fiber {
     pub state: FiberState
     pub running: bool
     pub ctx: FiberRegs
-}
-
-@derive(Copy, Eq, Show)
-pub struct FiberInit {
-    pub addr: u64
-    pub func: u64
-    pub arg: u64
-    pub stack: u64
-    pub size: u64
-    pub flags: u32
 }
 
 @derive(Eq, Show)
@@ -80,60 +64,6 @@ pub fn FiberTable.find_id_index(ft: FiberTable, id: FiberId) -> Option<u64> {
         }
     }
     .None
-}
-
-pub fn FiberTable.initialize(mut ft: FiberTable, init: FiberInit) -> FiberId fails { KernelError } {
-    let _ = init.flags
-    if ft.find_addr_index(init.addr) is .Some(idx) {
-        if ft.fibers[idx].running {
-            fail KernelError.fatal(.FiberRunning)
-        }
-        ft.fibers[idx].func = init.func
-        ft.fibers[idx].arg = init.arg
-        ft.fibers[idx].stack = init.stack
-        ft.fibers[idx].size = init.size
-        ft.fibers[idx].state = .New
-        ft.fibers[idx].running = false
-        ft.fibers[idx].ctx = FiberRegs.zero()
-        return ft.fibers[idx].id
-    }
-    if ft.fibers.len() >= FIBER_TABLE_CAP {
-        fail KernelError.fatal(.FiberLimit)
-    }
-    let id = FiberId.from_raw(ft.next)
-    ft.next += 1u64
-    ft.fibers.push(Fiber {
-        id
-        addr: init.addr
-        func: init.func
-        arg: init.arg
-        stack: init.stack
-        size: init.size
-        state: .New
-        running: false
-        ctx: FiberRegs.zero()
-    })
-    id
-}
-
-pub fn FiberTable.finalize(mut ft: FiberTable, addr: u64) -> () fails { KernelError } {
-    let .Some(idx) = ft.find_addr_index(addr) else {
-        fail KernelError.fatal(.FiberMissing)
-    }
-    if ft.fibers[idx].running {
-        fail KernelError.fatal(.FiberRunning)
-    }
-    ft.fibers.retain { fiber => fiber.addr != addr }
-}
-
-pub fn FiberTable.current_addr(ft: FiberTable, thread: GuestThread) -> u64 {
-    let .Some(fid) = thread.fiber else {
-        return 0u64
-    }
-    let .Some(idx) = ft.find_id_index(fid) else {
-        return 0u64
-    }
-    ft.fibers[idx].addr
 }
 
 @derive(Copy)
@@ -212,19 +142,6 @@ priv fn switch_fiber_inner(
         }
     }
     SwitchOut { regs, exit_now: false }
-}
-
-pub fn Kernel.initialize_fiber(mut k: Kernel, init: FiberInit) -> FiberId fails { KernelError } {
-    k.fibers.initialize(init)?
-}
-
-pub fn Kernel.finalize_fiber(mut k: Kernel, addr: u64) -> () fails { KernelError } {
-    k.fibers.finalize(addr)?
-}
-
-pub fn Kernel.current_fiber(k: Kernel, id: ThreadId) -> u64 fails { KernelError } {
-    let idx = k.thread_index(id)?
-    k.fibers.current_addr(k.threads.threads[idx])
 }
 
 pub fn Kernel.switch_fiber(

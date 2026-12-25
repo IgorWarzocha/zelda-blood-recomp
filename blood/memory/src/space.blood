@@ -81,10 +81,6 @@ pub fn AddressSpace.close(move sp: AddressSpace) needs { platform.OsMem } {
     HostMap.close(move host)
 }
 
-pub fn AddressSpace.phase(sp: AddressSpace) -> Phase {
-    sp.phase
-}
-
 pub fn AddressSpace.ready(sp: AddressSpace) -> () fails { Error } {
     if sp.phase == .Reserved {
         return
@@ -343,53 +339,6 @@ pub fn AddressSpace.commit_stack(
     sp.commit_internal(addr, size, "main stack")?
 }
 
-/// Returns a shared handle to the lock-free/RCU committed region table.
-pub fn AddressSpace.fast_regions(sp: AddressSpace) -> FastRegions {
-    sp.host.fast_regions()
-}
-
-/// Acquires a `SharedBacking` canonical host-import lease for `[address, address + size)`.
-pub fn AddressSpace.host_import_lease(
-    sp: AddressSpace,
-    address: GuestAddr,
-    size: u64,
-    alignment: u64
-) -> Option<HostImportLease> {
-    if sp.phase != .Reserved {
-        return .None
-    }
-    sp.host.host_import_lease(address.raw, size, alignment)
-}
-
-/// Maps `[dst, dst + size)` as a live mirror of a shared-backed `[src, src + size)`.
-pub fn AddressSpace.map_mirror(
-    mut sp: AddressSpace,
-    dst: GuestAddr,
-    src: GuestAddr,
-    size: u64,
-    prot: Protect
-) -> () needs { platform.OsMem } fails { Error } {
-    sp.ready()?
-    let _ = try {
-        sp.host.map_mirror(dst.raw, src.raw, size, prot)?
-    } catch {
-        HostFail { addr, size: sz } => fail Error.Host { what: "mirror mapping", addr, size: sz }
-    }
-}
-
-/// Unmaps a previously mapped mirror region at `addr`.
-pub fn AddressSpace.unmap_mirror(
-    mut sp: AddressSpace,
-    addr: GuestAddr
-) -> () needs { platform.OsMem } fails { Error } {
-    sp.ready()?
-    let _ = try {
-        sp.host.unmap_region(addr.raw)?
-    } catch {
-        HostFail { addr: a, size: sz } => fail Error.Host { what: "mirror unmap", addr: a, size: sz }
-    }
-}
-
 // ============================================================================
 // Guest byte & atomic access (`space/access.rs`)
 // ============================================================================
@@ -423,54 +372,6 @@ pub fn AddressSpace.write(mut sp: AddressSpace, addr: GuestAddr, data: [u8]) -> 
     }
 }
 
-/// Stores sorted disjoint ranges of `data`, preserving all holes.
-pub fn AddressSpace.write_ranges(
-    mut sp: AddressSpace,
-    addr: GuestAddr,
-    data: [u8],
-    ranges: [ByteRange]
-) -> () needs { GuestIo } fails { Error } {
-    let _ = try {
-        sp.host.write_ranges(addr.raw, data, ranges)?
-    } catch {
-        HostFail { .. } => fail Error.Host {
-            what: "invalid or unwritable masked store ranges"
-            addr: addr.raw
-            size: data.len()
-        }
-    }
-}
-
-/// Overlap-safe verified guest byte transfer (`memmove`).
-pub fn AddressSpace.move_bytes(
-    mut sp: AddressSpace,
-    dst: GuestAddr,
-    src: GuestAddr,
-    size: u64
-) -> () needs { GuestIo } fails { Error } {
-    if size == 0 {
-        return
-    }
-    if !sp.readable(src, size) {
-        fail Error.Unreadable { addr: src.raw, size }
-    }
-    let _ = try {
-        sp.host.move_bytes(dst.raw, src.raw, size)?
-    } catch {
-        HostFail { .. } => fail Error.NotWritable { addr: dst.raw, size }
-    }
-}
-
-/// Alias for verified guest memory transfer (`move_bytes`).
-pub fn AddressSpace.transfer(
-    mut sp: AddressSpace,
-    dst: GuestAddr,
-    src: GuestAddr,
-    size: u64
-) -> () needs { GuestIo } fails { Error } {
-    sp.move_bytes(dst, src, size)?
-}
-
 pub fn AddressSpace.atomic_load_u32(sp: AddressSpace, addr: GuestAddr) -> u32 needs { GuestIo } fails { Error } {
     try {
         sp.host.atomic_load_u32(addr.raw)?
@@ -486,18 +387,6 @@ pub fn AddressSpace.atomic_store_u32(
 ) -> () needs { GuestIo } fails { Error } {
     let _ = try {
         sp.host.atomic_store_u32(addr.raw, value)?
-    } catch {
-        HostFail { .. } => fail Error.NotWritable { addr: addr.raw, size: 4 }
-    }
-}
-
-pub fn AddressSpace.atomic_add_u32(
-    mut sp: AddressSpace,
-    addr: GuestAddr,
-    value: u32
-) -> u32 needs { GuestIo } fails { Error } {
-    try {
-        sp.host.atomic_add_u32(addr.raw, value)?
     } catch {
         HostFail { .. } => fail Error.NotWritable { addr: addr.raw, size: 4 }
     }

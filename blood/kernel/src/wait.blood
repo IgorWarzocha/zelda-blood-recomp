@@ -62,10 +62,6 @@ pub fn AddressQueue.ids(q: AddressQueue, address: u64) -> Vec<ThreadId> {
     out
 }
 
-pub fn AddressQueue.is_empty(q: AddressQueue) -> bool {
-    q.buckets.len() == 0u64
-}
-
 priv fn wait_deadline(now: u64, ns: i64) -> Option<u64> {
     if ns < 0i64 {
         return .None

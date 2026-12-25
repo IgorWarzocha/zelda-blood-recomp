@@ -12,7 +12,6 @@ const CMIF_OUT: u32 = 0x4f43_4653
 
 /// Results a service gives the game, rather than faults of the host.
 const BAD_HANDLE: u32 = 0xe401
-const UNKNOWN_COMMAND: u32 = 0xf601
 const INVALID_SIZE: u32 = 0xca01
 const INVALID_ADDRESS: u32 = 0xcc01
 

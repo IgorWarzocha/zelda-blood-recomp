@@ -29,59 +29,6 @@ pub struct DiskId {
     pub create_time: u64
 }
 
-/// Linear wrapper around an open `std.os.Fd` ensuring every opened descriptor is closed.
-pub linear struct DiskFile {
-    pub fd: std.os.Fd
-}
-
-pub fn DiskFile.open(path: str, how: std.sys.OpenHow) -> DiskFile needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, how)?
-    DiskFile { fd: move fd }
-}
-
-pub fn DiskFile.close(move file: DiskFile) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let DiskFile { fd } = move file
-    std.sys.Fs.close(move fd)?
-}
-
-pub fn DiskFile.close_quiet(move file: DiskFile) needs { std.sys.Fs } {
-    let DiskFile { fd } = move file
-    std.sys.Fs.close_quiet(move fd)
-}
-
-pub fn DiskFile.identity(file: DiskFile) -> DiskId needs { std.sys.Fs } fails { std.sys.IoError } {
-    disk_identity(file.fd)?
-}
-
-pub fn DiskFile.size(file: DiskFile) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.size(file.fd)?
-}
-
-pub fn DiskFile.read_at(
-    file: DiskFile,
-    offset: u64,
-    len: u64,
-    mut into: std.bytes.Bytes,
-) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.read_at(file.fd, offset, len, mut into)?
-}
-
-pub fn DiskFile.write_at(
-    file: DiskFile,
-    offset: u64,
-    data: [u8],
-) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_at(file.fd, offset, data)?
-}
-
-pub fn DiskFile.truncate(file: DiskFile, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.truncate(file.fd, len)?
-}
-
-pub fn DiskFile.sync(file: DiskFile) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.sync(file.fd, .Stable)?
-}
-
 pub fn disk_now_ns() -> u64 needs { std.sys.Clock } {
     let ts = std.sys.Clock.wall()
     if ts.ns < 0 { 0 } else { ts.ns.to_u64() }

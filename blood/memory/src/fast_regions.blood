@@ -66,19 +66,6 @@ priv fn inner_remove_region(mut st: FastRegionsInner, start: u64, end: u64) {
     st.epoch += 1
 }
 
-priv fn inner_find(mut st: FastRegionsInner, start: u64, end: u64) -> Option<memory_regions.FastRegion> {
-    let h0 = st.hint0
-    let h1 = st.hint1
-    let idx = memory_regions.find_region(st.regions.view_of(), start, end, mut h0, mut h1)
-    st.hint0 = h0
-    st.hint1 = h1
-    if idx < 0 {
-        .None
-    } else {
-        .Some(st.regions[idx.to_u64()])
-    }
-}
-
 /// Shareable handle to the live committed-region table.
 /// Linear: release cloned handles with `FastRegions.release`.
 pub linear struct FastRegions {
@@ -93,12 +80,6 @@ pub fn FastRegions.new() -> FastRegions {
             hint1: 1
             regions: []
         })
-    }
-}
-
-pub fn FastRegions.share(fr: FastRegions) -> FastRegions {
-    FastRegions {
-        inner: std.sync.Shared.share(fr.inner)
     }
 }
 
@@ -126,121 +107,4 @@ pub fn FastRegions.clear(fr: FastRegions) {
         st.hint1 = 1
         st.epoch += 1
     }
-}
-
-pub fn FastRegions.epoch(fr: FastRegions) -> u64 {
-    std.sync.Shared.with_mutex<FastRegionsInner, u64>(fr.inner) { mut st =>
-        st.epoch
-    }
-}
-
-pub fn FastRegions.region_count(fr: FastRegions) -> u64 {
-    std.sync.Shared.with_mutex<FastRegionsInner, u64>(fr.inner) { mut st =>
-        st.regions.len()
-    }
-}
-
-/// Looks up the single committed region covering `[address, address + len)`.
-pub fn FastRegions.lookup(fr: FastRegions, address: u64, len: u64) -> Option<memory_regions.FastRegion> {
-    if len == 0 {
-        return .None
-    }
-    let .Some(end) = checked_add_u64(address, len) else {
-        return .None
-    }
-    std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
-        inner_find(mut st, address, end)
-    }
-}
-
-/// Direct live guest read bypassing `AddressSpace` lock via `os_asm.atomic_read_bytes`.
-pub fn FastRegions.try_fast_read(fr: FastRegions, address: u64, mut out: [u8]) -> bool needs { os_asm.OsAsmRaw } {
-    let len = out.len()
-    if len == 0 {
-        return true
-    }
-    let .Some(end) = checked_add_u64(address, len) else {
-        return false
-    }
-    let found = std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
-        inner_find(mut st, address, end)
-    }
-    let .Some(reg) = found else {
-        return false
-    }
-    if reg.readable == 0 {
-        return false
-    }
-    let src = if reg.has_canonical != 0 {
-        reg.canonical + (address - reg.start)
-    } else {
-        address
-    }
-    os_asm.atomic_read_bytes(src, mut out)
-    true
-}
-
-/// Direct live guest write bypassing `AddressSpace` lock via `os_asm.atomic_write_bytes`.
-pub fn FastRegions.try_fast_write(fr: FastRegions, address: u64, data: [u8]) -> bool needs { os_asm.OsAsmRaw } {
-    let len = data.len()
-    if len == 0 {
-        return true
-    }
-    let .Some(end) = checked_add_u64(address, len) else {
-        return false
-    }
-    let found = std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
-        inner_find(mut st, address, end)
-    }
-    let .Some(reg) = found else {
-        return false
-    }
-    if reg.writable == 0 {
-        return false
-    }
-    let dst = if reg.has_canonical != 0 {
-        reg.canonical + (address - reg.start)
-    } else {
-        address
-    }
-    os_asm.atomic_write_bytes(dst, data)
-    true
-}
-
-/// Single-lookup little-endian read-modify-write (`width <= 8`) on live memory.
-pub fn FastRegions.try_fast_update_le(
-    fr: FastRegions,
-    address: u64,
-    width: u64,
-    update: (u64) -> u64
-) -> bool needs { os_asm.OsAsmRaw } {
-    if width == 0 {
-        return true
-    }
-    if width > 8 {
-        return false
-    }
-    let .Some(end) = checked_add_u64(address, width) else {
-        return false
-    }
-    let found = std.sync.Shared.with_mutex<FastRegionsInner, Option<memory_regions.FastRegion>>(fr.inner) { mut st =>
-        inner_find(mut st, address, end)
-    }
-    let .Some(reg) = found else {
-        return false
-    }
-    if reg.readable == 0 || reg.writable == 0 {
-        return false
-    }
-    let target = if reg.has_canonical != 0 {
-        reg.canonical + (address - reg.start)
-    } else {
-        address
-    }
-    let raw = [0u8; 8]
-    os_asm.atomic_read_bytes(target, mut raw[0..width])
-    let cur = read_le_u64(raw)
-    let next_bytes = write_le_u64(update(cur))
-    os_asm.atomic_write_bytes(target, next_bytes[0..width])
-    true
 }

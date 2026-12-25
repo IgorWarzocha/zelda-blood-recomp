@@ -63,10 +63,6 @@ pub fn DirectoryMode.from_bits(mode: u32) -> Option<DirectoryMode> {
     }
 }
 
-pub fn DirectoryMode.bits(mode: DirectoryMode) -> u32 {
-    mode.raw
-}
-
 pub fn DirectoryMode.lists_directories(mode: DirectoryMode) -> bool {
     (mode.raw & DIR_MODE_DIRECTORIES) != 0
 }
@@ -103,20 +99,8 @@ pub struct WriteOption {
     pub raw: i32
 }
 
-pub fn WriteOption.none() -> WriteOption {
-    WriteOption { raw: 0 }
-}
-
-pub fn WriteOption.flush_opt() -> WriteOption {
-    WriteOption { raw: 1 }
-}
-
 pub fn WriteOption.from_bits(bits: i32) -> WriteOption {
     WriteOption { raw: bits }
-}
-
-pub fn WriteOption.bits(opt: WriteOption) -> i32 {
-    opt.raw
 }
 
 pub fn WriteOption.flush(opt: WriteOption) -> bool {

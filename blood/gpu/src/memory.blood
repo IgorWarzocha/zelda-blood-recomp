@@ -169,14 +169,6 @@ pub fn Allocator.free(a: Allocator, move m: Allocation) needs { vma_sys.Vma } {
     vma_sys.Vma.free(a.raw, handle)
 }
 
-/// Bytes of the card's memory this process uses, and how many it may.
-pub fn Allocator.usage(a: Allocator) -> (u64, u64) needs { vma_sys.Vma } {
-    let usage: u64 = 0
-    let budget: u64 = 0
-    vma_sys.Vma.budget(a.raw, mut usage, mut budget)
-    (usage, budget)
-}
-
 pub fn Allocator.close(move a: Allocator) needs { vma_sys.Vma } {
     let Allocator { raw, .. } = a
     vma_sys.Vma.destroy(raw)

@@ -40,12 +40,6 @@ pub struct LevelGeometry {
     pub block: Block
 }
 
-@derive(Copy, Eq, Show)
-pub struct ByteRange {
-    pub start: u64
-    pub end: u64
-}
-
 @derive(Eq, Show)
 pub enum Error {
     Format { format: u32 }
@@ -255,27 +249,12 @@ pub fn layout(d: TexDesc) -> Layout fails { Error } {
     out
 }
 
-pub fn level_offset(d: TexDesc, level: u32) -> u64 fails { Error } {
-    if level >= d.level_count() {
-        fail .Bounds
-    }
-    let out = layout(d)?
-    if d.is_linear() || d.target == BUFFER {
-        return 0
-    }
-    levels_before(d, shape(d)?, block_geometry(d.format)?, level, out.tile_h, out.tile_d)?
-}
-
 /// Layout of anything but a buffer.
 pub fn image_layout(d: TexDesc) -> Layout fails { Error } {
     if d.target == BUFFER {
         fail .Unsupported { reason: "buffer detile" }
     }
     layout(d)?
-}
-
-pub fn level_geometry(d: TexDesc, level: u32, layer: u32) -> LevelGeometry fails { Error } {
-    image_layout(d)?.level_geometry(d, level, layer)?
 }
 
 /// Geometry within the allocation retained with its original description.

@@ -13,9 +13,6 @@ pub const CORE_MASK: u64 = 0x3f
 pub const PRIORITY_MIN: u8 = 28
 pub const PRIORITY_MAX: u8 = 59
 
-/// Number of priority levels tracked by `PriorityBitset` (0..63).
-pub const PRIORITY_LEVELS: u64 = 64
-
 /// GetInfo id 1. Bits `PRIORITY_MIN` through `PRIORITY_MAX`.
 pub const PRIORITY_MASK: u64 = 0x0FFF_FFFF_F000_0000
 
@@ -54,25 +51,6 @@ pub fn KernelResult.code(r: KernelResult) -> u32 {
         .InvalidEnum => 0xF001u32
         .BadState => 0xFA01u32
     }
-}
-
-pub fn KernelResult.from_code(raw: u32) -> Option<KernelResult> {
-    match raw {
-        0u32 => .Some(.Ok)
-        0xCC01u32 => .Some(.InvalidAddress)
-        0xCE01u32 => .Some(.OutOfResource)
-        0xD401u32 => .Some(.InvalidStateMem)
-        0xE401u32 => .Some(.BadHandle)
-        0xEA01u32 => .Some(.Timeout)
-        0xEC01u32 => .Some(.Cancelled)
-        0xF001u32 => .Some(.InvalidEnum)
-        0xFA01u32 => .Some(.BadState)
-        _ => .None
-    }
-}
-
-pub fn KernelResult.is_ok(r: KernelResult) -> bool {
-    r == .Ok
 }
 
 /// Process-fatal condition. The runtime aborts for these.
@@ -156,27 +134,6 @@ pub fn PriorityBitset.empty() -> PriorityBitset {
     PriorityBitset { bits: 0u64 }
 }
 
-pub fn PriorityBitset.from_bits(bits: u64) -> PriorityBitset {
-    PriorityBitset { bits }
-}
-
-pub fn PriorityBitset.is_empty(b: PriorityBitset) -> bool {
-    b.bits == 0u64
-}
-
-pub fn PriorityBitset.count(b: PriorityBitset) -> u64 {
-    std.u64.popcount(b.bits)
-}
-
-pub fn PriorityBitset.contains(b: PriorityBitset, level: u8) -> bool {
-    let idx = level.to_u64()
-    if idx >= 64u64 {
-        false
-    } else {
-        (b.bits & (1u64 << idx)) != 0u64
-    }
-}
-
 pub fn PriorityBitset.set(mut b: PriorityBitset, level: u8) {
     let idx = level.to_u64()
     if idx < 64u64 {
@@ -191,15 +148,6 @@ pub fn PriorityBitset.clear(mut b: PriorityBitset, level: u8) {
     }
 }
 
-/// Returns the best (lowest numeric) priority present in the set.
-pub fn PriorityBitset.highest(b: PriorityBitset) -> Option<u8> {
-    if b.bits == 0u64 {
-        .None
-    } else {
-        .Some(std.u64.trailing_zeros(b.bits).to_u8())
-    }
-}
-
 /// Returns the worst (highest numeric) priority present in the set.
 pub fn PriorityBitset.lowest(b: PriorityBitset) -> Option<u8> {
     if b.bits == 0u64 {
@@ -207,14 +155,6 @@ pub fn PriorityBitset.lowest(b: PriorityBitset) -> Option<u8> {
     } else {
         .Some((63u64 - std.u64.leading_zeros(b.bits)).to_u8())
     }
-}
-
-pub fn PriorityBitset.union(a: PriorityBitset, b: PriorityBitset) -> PriorityBitset {
-    PriorityBitset { bits: a.bits | b.bits }
-}
-
-pub fn PriorityBitset.intersect(a: PriorityBitset, b: PriorityBitset) -> PriorityBitset {
-    PriorityBitset { bits: a.bits & b.bits }
 }
 
 /// Virtual core index, `0..CORE_COUNT`.
@@ -225,14 +165,6 @@ pub struct CoreId {
 
 pub fn CoreId.main() -> CoreId {
     CoreId { value: 0u8 }
-}
-
-pub fn CoreId.new(raw: u8) -> Option<CoreId> {
-    if raw.to_u64() < CORE_COUNT {
-        .Some(CoreId { value: raw })
-    } else {
-        .None
-    }
 }
 
 pub fn CoreId.index(c: CoreId) -> u8 {
@@ -290,16 +222,8 @@ pub fn AffinityMask.single(core: CoreId) -> AffinityMask {
     AffinityMask { raw: 1u64 << core.index().to_u64() }
 }
 
-pub fn AffinityMask.all_cores() -> AffinityMask {
-    AffinityMask { raw: CORE_MASK }
-}
-
 pub fn AffinityMask.allows(m: AffinityMask, core: CoreId) -> bool {
     ((m.raw >> core.index().to_u64()) & 1u64) == 1u64
-}
-
-pub fn AffinityMask.is_empty(m: AffinityMask) -> bool {
-    (m.raw & CORE_MASK) == 0u64
 }
 
 /// Unique guest thread identifier.
@@ -326,16 +250,6 @@ pub enum WaitKind {
     Sync
 }
 
-pub fn WaitKind.raw(k: WaitKind) -> u8 {
-    match k {
-        .None => 0u8
-        .Lock => 1u8
-        .Condvar => 2u8
-        .Address => 3u8
-        .Sync => 4u8
-    }
-}
-
 /// Kernel event identifier.
 @derive(Copy, Eq, Ord, Hash, Show)
 pub struct EventId {
@@ -346,22 +260,10 @@ pub fn EventId.from_raw(raw: u64) -> EventId {
     EventId { value: raw }
 }
 
-pub fn EventId.raw(id: EventId) -> u64 {
-    id.value
-}
-
 /// Guest fiber identifier.
 @derive(Copy, Eq, Ord, Hash, Show)
 pub struct FiberId {
     pub value: u64
-}
-
-pub fn FiberId.from_raw(raw: u64) -> FiberId {
-    FiberId { value: raw }
-}
-
-pub fn FiberId.raw(id: FiberId) -> u64 {
-    id.value
 }
 
 /// IPC owns the session; the kernel stores the id in the handle table.

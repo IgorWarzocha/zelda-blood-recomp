@@ -7,9 +7,6 @@ namespace fs
 // That rename is the commit point. Later steps move the previous save aside and
 // swap the ready directory in.
 
-/// A save file open for writing, or a dirty save younger than this, is busy.
-pub const BUSY_WINDOW_NS: u64 = 3_000_000_000
-
 /// Committed saves retained under `save-backup`.
 pub const BACKUPS_KEPT: u64 = 3
 
@@ -32,17 +29,6 @@ pub fn SaveActivity.idle() -> SaveActivity {
     }
 }
 
-@overflow(wrap)
-pub fn SaveActivity.is_busy(activity: SaveActivity, now_ns: u64) -> bool {
-    if activity.writers > 0 {
-        return true
-    }
-    match activity.changed_at_ns {
-        .Some(then) if activity.dirty => (now_ns - then) < BUSY_WINDOW_NS,
-        _ => false,
-    }
-}
-
 /// Profile-relative locations of one account's save journal.
 @derive(Eq)
 pub struct SaveLayout {
@@ -52,17 +38,6 @@ pub struct SaveLayout {
     pub staging: str
     pub retired: str
     pub backup_root: str
-}
-
-pub fn SaveLayout.duplicate(layout: SaveLayout) -> SaveLayout {
-    SaveLayout {
-        committed: layout.committed.clone(),
-        transaction_root: layout.transaction_root.clone(),
-        working_copy: layout.working_copy.clone(),
-        staging: layout.staging.clone(),
-        retired: layout.retired.clone(),
-        backup_root: layout.backup_root.clone(),
-    }
 }
 
 pub fn SaveLayout.from_profile(profile: str, uid: AccountUid) -> SaveLayout {
@@ -111,16 +86,6 @@ pub fn SaveLayout.ready(layout: SaveLayout, seq: u32) -> str {
     push_dec_padded(mut buf, seq.to_u64(), 10)
     let leaf = buf.to_str() ?? "ready-0000000000"
     std.path.join(layout.transaction_root, leaf)
-}
-
-/// Ordered commit steps. `CommitStep.Finish` is the commit point.
-@derive(Copy, Eq)
-pub enum CommitStep {
-    Stage,
-    Finish,
-    RetireCommitted,
-    SwapIn,
-    Archive,
 }
 
 /// Stop after a step and leave the disk as a crash at that point would.
@@ -179,22 +144,6 @@ pub fn SaveTransaction.new(move layout: SaveLayout) -> SaveTransaction {
     }
 }
 
-pub fn SaveTransaction.activity(tx: SaveTransaction) -> SaveActivity {
-    tx.activity
-}
-
-pub fn SaveTransaction.ready_seq(tx: SaveTransaction) -> u32 {
-    tx.ready_seq
-}
-
-pub fn SaveTransaction.commit_pending(tx: SaveTransaction) -> bool {
-    tx.commit_pending
-}
-
-pub fn SaveTransaction.is_busy(tx: SaveTransaction, now_ns: u64) -> bool {
-    tx.activity.is_busy(now_ns)
-}
-
 pub fn SaveTransaction.note_change(mut tx: SaveTransaction, now_ns: u64) {
     tx.activity.dirty = true
     tx.activity.changed_at_ns = .Some(now_ns)
@@ -212,11 +161,6 @@ pub fn SaveTransaction.end_writer(mut tx: SaveTransaction, now_ns: u64) {
     if tx.activity.writers > 0 {
         tx.activity.writers -= 1
     }
-}
-
-/// Fixed backup clock for tests. `.None` uses the system clock.
-pub fn SaveTransaction.set_backup_clock_ns(mut tx: SaveTransaction, ns: Option<u64>) {
-    tx.backup_clock_ns = ns
 }
 
 /// Commit has already finished on the caller. This is the wait point the
@@ -656,13 +600,6 @@ pub fn SaveTransaction.commit(mut tx: SaveTransaction) needs { std.sys.Fs, std.s
         .Completed => (),
         .Stopped(_) => fail .Host(.SaveJournal),
     }
-}
-
-pub fn SaveTransaction.commit_stopping(
-    mut tx: SaveTransaction,
-    stop: CommitStop,
-) -> CommitProgress needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
-    commit_drive(mut tx, .Some(stop))?
 }
 
 priv fn ready_number(name: str) -> u32 {

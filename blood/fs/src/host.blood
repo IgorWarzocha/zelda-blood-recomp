@@ -38,10 +38,6 @@ pub fn MountName.parse(name: str) -> Option<MountName> {
     }
 }
 
-pub fn MountName.as_str(name: MountName) -> str {
-    name.value.clone()
-}
-
 @derive(Eq)
 pub struct Mount {
     pub kind: MountKind
@@ -78,20 +74,6 @@ pub fn path_component_ok(name: str) -> bool {
         }
     }
     true
-}
-
-pub fn rom_prefix(mounts: [Mount], path: str) -> Option<str> {
-    let colon = try { path.find(":")? } catch { NotFound => return .None }
-    if colon == 0 || colon >= 32 {
-        return .None
-    }
-    let name = path[0..colon]
-    for i in 0..mounts.len() {
-        if mounts[i].kind == .Rom && mounts[i].name.value == name {
-            return .Some(name.clone())
-        }
-    }
-    .None
 }
 
 priv fn join_host_path(root: str, rest: str) -> str fails { FsResult } {
@@ -232,32 +214,6 @@ pub fn HostFs.new() -> HostFs {
     }
 }
 
-pub fn HostFs.profile(fs: HostFs) -> Option<str> {
-    match fs.profile {
-        .Some(p) => .Some(p.clone()),
-        .None => .None,
-    }
-}
-
-pub fn HostFs.storage_ready(fs: HostFs) -> bool {
-    fs.storage_ready
-}
-
-pub fn HostFs.mounts(fs: HostFs) -> [Mount] {
-    fs.mounts.view_of()
-}
-
-pub fn HostFs.save_activity(fs: HostFs) -> SaveActivity {
-    match fs.save {
-        .Some(tx) => tx.activity(),
-        .None => SaveActivity.idle(),
-    }
-}
-
-pub fn HostFs.recovery(fs: HostFs) -> [RecoveredCommit] {
-    fs.recovered.view_of()
-}
-
 pub fn HostFs.set_profile(mut fs: HostFs, dir: str) fails { ProfileError } {
     if fs.storage_ready {
         fail .AlreadyInUse
@@ -273,26 +229,6 @@ pub fn HostFs.set_account(mut fs: HostFs, uid: AccountUid) fails { ProfileError 
         fail .AlreadyInUse
     }
     fs.account = .Some(uid)
-}
-
-pub fn HostFs.rom_prefix(fs: HostFs, path: str) -> Option<str> {
-    rom_prefix(fs.mounts.view_of(), path)
-}
-
-/// `nn::fs::SetPriorityOnCurrentThread`. Host I/O is not ordered by this value.
-pub fn HostFs.set_priority(fs: HostFs, priority: i32) {
-    let _ = fs.storage_ready
-    let _ = priority
-}
-
-pub fn HostFs.set_backup_clock_ns(mut fs: HostFs, ns: Option<u64>) {
-    match std.mem.replace(mut fs.save, .None) {
-        .Some(tx) => {
-            tx.set_backup_clock_ns(ns)
-            fs.save = .Some(tx)
-        }
-        .None => (),
-    }
 }
 
 priv fn host_touch_save(mut fs: HostFs) needs { std.sys.Clock } {
@@ -582,29 +518,6 @@ pub fn HostFs.save_data_exists(
 
 // --- Directories ---
 
-pub fn HostFs.open_directories(fs: HostFs) -> Vec<HostDirectory> {
-    let out = Vec.new<HostDirectory>()
-    for i in 0..fs.directories.len() {
-        if fs.directories[i] is .Some(d) {
-            let entries = Vec.with_capacity<ListedEntry>(d.entries.len())
-            for j in 0..d.entries.len() {
-                entries.push(ListedEntry {
-                    name: d.entries[j].name.clone(),
-                    kind: d.entries[j].kind,
-                    size: d.entries[j].size,
-                })
-            }
-            out.push(HostDirectory {
-                handle: d.handle,
-                entries: entries,
-                next: d.next,
-                mode: d.mode,
-            })
-        }
-    }
-    out
-}
-
 pub fn HostFs.entry_type(fs: HostFs, path: str) -> EntryKind needs { std.sys.Fs } fails { CallError } {
     let (_, host_path) = try { resolve_host_path(fs.mounts.view_of(), path)? } catch { c => fail .Guest(c) }
     let k = try { disk_kind(host_path)? } catch { e => fail map_io(e) }
@@ -766,16 +679,6 @@ pub fn HostFs.close_directory(mut fs: HostFs, handle: Handle) fails { CallError 
 }
 
 // --- Files ---
-
-pub fn HostFs.open_files(fs: HostFs) -> Vec<HostFile> {
-    let out = Vec.new<HostFile>()
-    for i in 0..fs.files.len() {
-        if fs.files[i] is .Some(open) {
-            out.push(open.meta)
-        }
-    }
-    out
-}
 
 priv fn host_file_slot(handle: Handle) -> u64 fails { CallError } {
     match handle.classify() {
@@ -1061,20 +964,6 @@ priv fn parse_cache_index(name: str) -> Option<i32> {
     } else {
         .Some(parsed.to_i32())
     }
-}
-
-pub fn HostFs.cache_lists(fs: HostFs) -> Vec<CacheList> {
-    let out = Vec.new<CacheList>()
-    for i in 0..fs.cache_lists.len() {
-        if fs.cache_lists[i] is .Some(c) {
-            let idxs = Vec.with_capacity<i32>(c.indexes.len())
-            for j in 0..c.indexes.len() {
-                idxs.push(c.indexes[j])
-            }
-            out.push(CacheList { indexes: idxs, next: c.next })
-        }
-    }
-    out
 }
 
 /// The size and journal arguments are accepted and not enforced.

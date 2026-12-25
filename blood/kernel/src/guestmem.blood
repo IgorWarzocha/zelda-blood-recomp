@@ -21,11 +21,6 @@ pub fn GuestWords.share(gw: GuestWords) -> std.sync.Shared<std.sync.Mutex<memory
     std.sync.Shared.share(gw.space)
 }
 
-pub fn GuestWords.into_shared(move gw: GuestWords) -> std.sync.Shared<std.sync.Mutex<memory.AddressSpace>> {
-    let GuestWords { space } = move gw
-    space
-}
-
 pub fn GuestWords.close(move gw: GuestWords) needs { platform.OsMem } {
     let GuestWords { space } = move gw
     std.sync.Shared.release_mutex_with<memory.AddressSpace>(move space) { move sp =>
@@ -182,28 +177,4 @@ pub fn GuestWords.read_u32s(gw: GuestWords, addr: u64, count: u64) -> Vec<u32> n
 
 pub fn Kernel.kalloc(k: Kernel, size: u64, align: u64) -> u64 needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
     k.words.alloc(size, align)?
-}
-
-pub fn Kernel.read_bytes(k: Kernel, addr: u64, len: u64) -> Vec<u8> needs { memory.GuestIo } fails { KernelError } {
-    k.words.read_bytes(addr, len)?
-}
-
-pub fn Kernel.write_bytes(k: Kernel, addr: u64, bytes: [u8]) -> () needs { memory.GuestIo } fails { KernelError } {
-    k.words.write_bytes(addr, bytes)?
-}
-
-pub fn Kernel.read_u32(k: Kernel, addr: u64) -> u32 needs { memory.GuestIo } fails { KernelError } {
-    k.words.read_u32(addr)?
-}
-
-pub fn Kernel.write_u32(k: Kernel, addr: u64, value: u32) -> () needs { memory.GuestIo } fails { KernelError } {
-    k.words.write_u32(addr, value)?
-}
-
-pub fn Kernel.read_u64(k: Kernel, addr: u64) -> u64 needs { memory.GuestIo } fails { KernelError } {
-    k.words.read_u64(addr)?
-}
-
-pub fn Kernel.write_u64(k: Kernel, addr: u64, value: u64) -> () needs { memory.GuestIo } fails { KernelError } {
-    k.words.write_u64(addr, value)?
 }

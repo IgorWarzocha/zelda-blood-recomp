@@ -6,9 +6,6 @@ namespace memory
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39 = 512 GiB).
 pub const ADDRESS_LIMIT: u64 = 1u64 << 39
 
-/// Start of the fixed module window (`0x70_0000_0000`).
-pub const MODULE_WINDOW_BASE_RAW: u64 = 0x70_0000_0000
-
 /// Kernel region (`RT_KERNEL_BASE`): TLR, TLS, and host objects the guest reads.
 pub const KERNEL_BASE_RAW: u64 = 0x70_1000_0000
 
@@ -78,10 +75,6 @@ pub fn GuestAddr.null() -> GuestAddr {
     GuestAddr { raw: 0 }
 }
 
-pub fn GuestAddr.module_window_base() -> GuestAddr {
-    GuestAddr { raw: MODULE_WINDOW_BASE_RAW }
-}
-
 pub fn GuestAddr.kernel_base() -> GuestAddr {
     GuestAddr { raw: KERNEL_BASE_RAW }
 }
@@ -94,98 +87,6 @@ pub fn GuestAddr.get(a: GuestAddr) -> u64 {
     a.raw
 }
 
-pub fn GuestAddr.is_null(a: GuestAddr) -> bool {
-    a.raw == 0
-}
-
-pub fn GuestAddr.is_page_aligned(a: GuestAddr) -> bool {
-    (a.raw & PAGE_MASK) == 0
-}
-
-pub fn GuestAddr.page_floor(a: GuestAddr) -> GuestAddr {
-    GuestAddr { raw: a.raw & ~PAGE_MASK }
-}
-
-pub fn GuestAddr.page_ceil(a: GuestAddr) -> Option<GuestAddr> {
-    match align_up(a.raw, PAGE_SIZE) {
-        .Some(v) => .Some(GuestAddr { raw: v })
-        .None => .None
-    }
-}
-
-pub fn GuestAddr.checked_add(a: GuestAddr, delta: u64) -> Option<GuestAddr> {
-    match checked_add_u64(a.raw, delta) {
-        .Some(v) => .Some(GuestAddr { raw: v })
-        .None => .None
-    }
-}
-
-@overflow(wrap)
-pub fn GuestAddr.wrapping_add(a: GuestAddr, delta: u64) -> GuestAddr {
-    GuestAddr { raw: a.raw + delta }
-}
-
-@overflow(wrap)
-pub fn GuestAddr.wrapping_sub(a: GuestAddr, other: GuestAddr) -> u64 {
-    a.raw - other.raw
-}
-
-pub fn GuestAddr.to_platform(a: GuestAddr) -> platform.Address {
-    platform.Address.from_raw(a.raw)
-}
-
-/// Direct width-preserving live guest load (`LD8`). Caller guarantees mapped readable.
-pub fn GuestAddr.load_u8(a: GuestAddr) -> u8 needs { os_asm.OsAsmRaw } {
-    let buf = [0u8; 1]
-    os_asm.atomic_read_bytes(a.raw, mut buf)
-    buf[0]
-}
-
-/// Direct width-preserving live guest load (`LD16`). Caller guarantees mapped readable.
-pub fn GuestAddr.load_u16(a: GuestAddr) -> u16 needs { os_asm.OsAsmRaw } {
-    let buf = [0u8; 2]
-    os_asm.atomic_read_bytes(a.raw, mut buf)
-    buf[0].to_u16() | (buf[1].to_u16() << 8)
-}
-
-/// Direct width-preserving live guest load (`LD32`). Caller guarantees mapped readable.
-pub fn GuestAddr.load_u32(a: GuestAddr) -> u32 needs { os_asm.OsAsmRaw } {
-    let buf = [0u8; 4]
-    os_asm.atomic_read_bytes(a.raw, mut buf)
-    read_le_u32(buf)
-}
-
-/// Direct width-preserving live guest load (`LD64`). Caller guarantees mapped readable.
-pub fn GuestAddr.load_u64(a: GuestAddr) -> u64 needs { os_asm.OsAsmRaw } {
-    let buf = [0u8; 8]
-    os_asm.atomic_read_bytes(a.raw, mut buf)
-    read_le_u64(buf)
-}
-
-/// Direct width-preserving live guest store (`ST8`). Caller guarantees mapped writable.
-pub fn GuestAddr.store_u8(a: GuestAddr, value: u8) needs { os_asm.OsAsmRaw } {
-    let buf = [value]
-    os_asm.atomic_write_bytes(a.raw, buf)
-}
-
-/// Direct width-preserving live guest store (`ST16`). Caller guarantees mapped writable.
-pub fn GuestAddr.store_u16(a: GuestAddr, value: u16) needs { os_asm.OsAsmRaw } {
-    let buf = [(value & 0xffu16).to_u8(), ((value >> 8) & 0xffu16).to_u8()]
-    os_asm.atomic_write_bytes(a.raw, buf)
-}
-
-/// Direct width-preserving live guest store (`ST32`). Caller guarantees mapped writable.
-pub fn GuestAddr.store_u32(a: GuestAddr, value: u32) needs { os_asm.OsAsmRaw } {
-    let buf = write_le_u32(value)
-    os_asm.atomic_write_bytes(a.raw, buf)
-}
-
-/// Direct width-preserving live guest store (`ST64`). Caller guarantees mapped writable.
-pub fn GuestAddr.store_u64(a: GuestAddr, value: u64) needs { os_asm.OsAsmRaw } {
-    let buf = write_le_u64(value)
-    os_asm.atomic_write_bytes(a.raw, buf)
-}
-
 /// Half-open guest interval (`RtRange`).
 @derive(Copy, Eq, Hash, Show)
 pub struct Range {
@@ -195,25 +96,6 @@ pub struct Range {
 
 pub fn Range.new(base: GuestAddr, size: u64) -> Range {
     Range { base, size }
-}
-
-pub fn Range.end(r: Range) -> Option<u64> {
-    checked_add_u64(r.base.raw, r.size)
-}
-
-pub fn Range.contains(r: Range, addr: GuestAddr, size: u64) -> bool {
-    range_contains(r.base.raw, r.size, addr.raw, size)
-}
-
-/// Half-open byte slice range `[start, end)` for masked `write_ranges`.
-@derive(Copy, Eq, Hash, Show)
-pub struct ByteRange {
-    pub start: u64
-    pub end: u64
-}
-
-pub fn ByteRange.new(start: u64, end: u64) -> ByteRange {
-    ByteRange { start, end }
 }
 
 /// One loaded module image (`RtLoaded` fields `mem_query` and `SetMemoryPermission` use).
@@ -307,30 +189,6 @@ pub fn LayoutConfig.horizon() -> LayoutConfig {
     }
 }
 
-pub fn LayoutConfig.compact() -> LayoutConfig {
-    // Starts at 0x4000_0000 so `platform.OsMem.Sim` auto-placed canonical
-    // mappings (starting at SIM_BASE_ADDR = 0x1000_0000) never collide.
-    LayoutConfig {
-        address_limit: ADDRESS_LIMIT
-        low_search_from: 0x4000_0000
-        low_step: 0x0040_0000
-        low_size: 0x0020_0000
-        stack_off: 0x0004_0000
-        stack_size: 0x0004_0000
-        heap_off: 0x0008_0000
-        heap_cap: 0x0010_0000
-        heap_quantum: 0x0001_0000
-        alias_size: 0x0010_0000
-        alias_align: 0x0010_0000
-        kernel_base: GuestAddr.new(0x5000_0000)
-        kernel_size: 0x0004_0000
-        hostfn_base: GuestAddr.new(0x5004_0000)
-        hostfn_size: 0x0001_0000
-        default_pool: 0x0018_0000
-        window_align: WINDOW_ALIGN
-    }
-}
-
 pub fn LayoutConfig.duplicate(cfg: LayoutConfig) -> LayoutConfig {
     LayoutConfig {
         address_limit: cfg.address_limit
@@ -401,15 +259,6 @@ pub fn Permission.from_raw(raw: u32) -> Permission {
         3 => .ReadWrite
         5 => .ReadExecute
         _ => .None
-    }
-}
-
-pub fn Permission.to_prot(p: Permission) -> platform.Prot {
-    match p {
-        .None => platform.Prot.none()
-        .Read => platform.Prot.read()
-        .ReadWrite => platform.Prot.read_write()
-        .ReadExecute => platform.Prot.read_exec()
     }
 }
 
@@ -489,16 +338,8 @@ pub fn SvcResult.limit_reached() -> SvcResult {
     SvcResult { raw: 0x10801 }
 }
 
-pub fn SvcResult.new(raw: u32) -> SvcResult {
-    SvcResult { raw }
-}
-
 pub fn SvcResult.get(r: SvcResult) -> u32 {
     r.raw
-}
-
-pub fn SvcResult.is_ok(r: SvcResult) -> bool {
-    r.raw == 0
 }
 
 /// Whether start-up has reserved the guest map.
@@ -536,10 +377,6 @@ pub fn align_up(value: u64, align: u64) -> Option<u64> {
         .Some(sum) => .Some(sum & ~(align - 1))
         .None => .None
     }
-}
-
-pub fn is_power_of_two(v: u64) -> bool {
-    v != 0 && (v & (v - 1)) == 0
 }
 
 pub fn page_range(addr: u64, len: u64) -> bool {

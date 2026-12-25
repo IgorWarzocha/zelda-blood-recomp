@@ -106,11 +106,6 @@ pub fn Upscaler.takes(u: Upscaler, i: Image) -> bool {
     i.width == width && i.height == height && i.samples == 1 && i.kind == vulkan_sys.VK_IMAGE_TYPE_2D
 }
 
-/// Whether it makes a larger picture than it is given.
-pub fn Upscaler.enlarges(u: Upscaler) -> bool {
-    u.setup.scene != u.setup.output
-}
-
 /// The shot is over: the next picture starts from nothing.
 pub fn Upscaler.cut(mut u: Upscaler) {
     u.before = .None

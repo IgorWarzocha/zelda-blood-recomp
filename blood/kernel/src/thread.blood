@@ -3,8 +3,6 @@ namespace kernel
 // Guest thread record and `ThreadSet` container.
 // Mirrors `kernel/src/thread.rs`.
 
-/// Host stack reserved for each guest thread (256 MiB).
-pub const HOST_STACK_BYTES: u64 = 256u64 << 20
 /// Thread-local region the SDK addresses through `tpidrro_el0`.
 pub const TLR_BYTES: u64 = 0x200
 /// Bytes after the TLR holding the current-thread object (`TLR+0x1F8`).
@@ -50,20 +48,6 @@ pub enum SchedState {
     Address
 }
 
-pub fn SchedState.name(s: SchedState) -> str {
-    match s {
-        .Off => "off"
-        .Run => "run"
-        .Core => "core"
-        .Host => "host"
-        .Sleep => "sleep"
-        .Sync => "sync"
-        .Condvar => "cv"
-        .Lock => "lock"
-        .Address => "addr"
-    }
-}
-
 @derive(Copy, Eq, Hash, Show)
 pub struct GuestSpan {
     pub base: u64
@@ -92,23 +76,6 @@ pub fn Wait.empty() -> Wait {
         seq: 0u64
         object: 0u64
     }
-}
-
-@derive(Copy, Eq, Show)
-pub struct CreateThreadArgs {
-    pub entry: u64
-    pub arg: u64
-    pub stack_top: u64
-    pub priority: Priority
-    pub core: CreateCore
-}
-
-/// Answer for `thread_state`. Exited is the C sentinel 100.
-@derive(Copy, Eq, Hash, Show)
-pub enum ThreadStateQuery {
-    Waiting { kind: WaitKind }
-    Exited
-    BadHandle
 }
 
 /// One guest thread record.
@@ -259,17 +226,6 @@ pub fn ThreadSet.contains(ts: ThreadSet, id: ThreadId) -> bool {
     ts.index_of(id).is_some()
 }
 
-pub fn ThreadSet.len(ts: ThreadSet) -> u64 {
-    ts.threads.len()
-}
-
-pub fn ThreadSet.get(ts: ThreadSet, id: ThreadId) -> Option<GuestThread> {
-    let .Some(idx) = ts.index_of(id) else {
-        return .None
-    }
-    .Some(ts.threads[idx].clone_thread())
-}
-
 pub fn ThreadSet.insert(mut ts: ThreadSet, move thread: GuestThread) {
     let .Some(off) = slot_offset(thread.id) else {
         return
@@ -329,23 +285,4 @@ pub fn Kernel.thread_index(k: Kernel, id: ThreadId) -> u64 fails { KernelError }
         fail KernelError.fatal(.NoGuestThread)
     }
     idx
-}
-
-pub fn Kernel.thread(k: Kernel, id: ThreadId) -> GuestThread fails { KernelError } {
-    let idx = k.thread_index(id)?
-    k.threads.threads[idx].clone_thread()
-}
-
-pub fn Kernel.thread_state(k: Kernel, handle: Handle) -> ThreadStateQuery {
-    let .Some(id) = k.thread_id(handle) else {
-        return .BadHandle
-    }
-    let .Some(idx) = k.threads.index_of(id) else {
-        return .BadHandle
-    }
-    if k.threads.threads[idx].exited {
-        .Exited
-    } else {
-        .Waiting { kind: k.threads.threads[idx].wait.kind }
-    }
 }
