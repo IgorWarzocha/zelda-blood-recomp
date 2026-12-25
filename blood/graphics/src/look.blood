@@ -1,0 +1,182 @@
+namespace graphics
+
+// How the game looks at one of its textures: which levels and layers, as what
+// shape, in what format.
+
+/// A texture view with everything the game left open filled in from the
+/// texture. No levels or layers means all there are.
+@derive(Copy, Eq)
+pub struct Look {
+    target: u32
+    format: u32
+    /// Zero, one, then the four channels.
+    swizzle: [u8; 4]
+    stencil: bool
+    level: u32
+    levels: u32
+    layer: u32
+    layers: u32
+}
+
+/// What a view is for.
+@derive(Copy, Eq)
+pub enum Purpose {
+    Sampled
+    Stored
+    Drawn
+}
+
+priv fn half_word(v: [u8; 16], at: u64) -> u32 {
+    v[at].to_u32() | (v[at + 1].to_u32() << 8)
+}
+
+/// Read a view object, all zeros when the game gave none, for a texture with
+/// this description, swizzle and depth-stencil mode.
+pub fn Look.read(v: [u8; 16], d: guest_layout.TexDesc, swizzle: [u8; 4], stencil: bool) -> Look {
+    let set = v[0].to_u32()
+    let some_levels = set & 1 != 0
+    let some_layers = set & 2 != 0
+    Look {
+        target: if set & 8 != 0 { v[3].to_u32() } else { d.target }
+        format: if set & 4 != 0 { half_word(v, 8) } else { d.format }
+        swizzle: if set & 16 != 0 { [v[10], v[11], v[12], v[13]] } else { swizzle }
+        stencil: if set & 32 != 0 { set >> 6 == 1 } else { stencil }
+        level: if some_levels { v[1].to_u32() } else { 0 }
+        levels: if some_levels { v[2].to_u32() } else { 0 }
+        layer: if some_layers { half_word(v, 4) } else { 0 }
+        layers: if some_layers { half_word(v, 6) } else { 0 }
+    }
+}
+
+/// How many of `available` a view has from `first` on.
+priv fn counted(first: u32, count: u32, available: u32) -> u32 fails { gpu.Error } {
+    if first >= available || count > available - first {
+        fail .Unsupported
+    }
+    if count == 0 { available - first } else { count }
+}
+
+priv fn shape_of(target: u32) -> u32 fails { gpu.Error } {
+    match target {
+        0 => vulkan_sys.VK_IMAGE_VIEW_TYPE_1D
+        1 | 5 | 7 => vulkan_sys.VK_IMAGE_VIEW_TYPE_2D
+        2 => vulkan_sys.VK_IMAGE_VIEW_TYPE_3D
+        3 => vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
+        4 | 6 => vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY
+        8 => vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE
+        9 => vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+        _ => fail .Unsupported
+    }
+}
+
+priv fn channels(info: guest_layout.FormatInfo, selectors: [u8; 4]) -> [u32; 4] fails { gpu.Error } {
+    let from = info.swizzle
+    if info.alpha_one || info.expand_rgb {
+        from[3] = vulkan_sys.VK_COMPONENT_SWIZZLE_ONE
+    }
+    let out: [u32; 4] = [0; 4]
+    for i in 0..4u64 {
+        out[i] = match selectors[i] {
+            0 => vulkan_sys.VK_COMPONENT_SWIZZLE_ZERO
+            1 => vulkan_sys.VK_COMPONENT_SWIZZLE_ONE
+            2 | 3 | 4 | 5 => from[selectors[i].to_u64() - 2]
+            _ => fail .Unsupported
+        }
+    }
+    out
+}
+
+/// The view of the texture's image that shows what the game asks for.
+fn Texture.view(t: Texture, device: gpu.Device, l: Look, use_: Purpose) -> gpu.ViewSpec fails { gpu.Error } {
+    let info = try { guest_layout.format_info(l.format)? } catch { _ => fail gpu.Error.Unsupported }
+    let deep = t.desc.target == 2
+    // Only samplers see more than one level when the game does not say.
+    let levels = if l.levels == 0 && use_ != .Sampled { 1 } else { l.levels }
+    levels = counted(l.level, levels, t.desc.level_count())?
+    // Drawing to layers of a volume means its slices at that level.
+    let slices = deep && use_ == .Drawn
+    let layers = counted(l.layer, l.layers, if slices { halved(t.desc.depth, l.level) } else { t.layout.layers })?
+    let kind = if slices {
+        if layers == 1 { vulkan_sys.VK_IMAGE_VIEW_TYPE_2D } else { vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY }
+    } else {
+        shape_of(l.target)?
+    }
+    let aspect = gpu.format_aspect(info.format)
+    if info.depth && info.stencil && use_ != .Drawn {
+        aspect = if l.stencil { vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT } else { vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT }
+    }
+    let format = info.format
+    if gpu.is_astc(format) {
+        format = gpu.astc_target(device, format, vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT)
+    } else if t.parts[0].block.width > 1 && info.block.width == 1 && (levels != 1 || layers != 1) {
+        // Whole blocks as texels only work one level and layer at a time.
+        fail .Unsupported
+    }
+    let identity: [u32; 4] = [0; 4]
+    gpu.ViewSpec {
+        kind, format, aspect, level: l.level, levels, layer: l.layer, layers
+        swizzle: if use_ == .Sampled { channels(info, l.swizzle)? } else { identity }
+    }
+}
+
+/// What shaders are told about a sampled view, since a descriptor cannot be
+/// asked: that it exists, its shape, the kind of its numbers, its swizzle, how
+/// many levels it has, and its size.
+fn Texture.facts(t: Texture, v: gpu.ViewSpec) -> [u32; 4] {
+    let shape: u32 = match v.kind {
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_1D | vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY => 0
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_2D | vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY => 1
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_3D => 2
+        _ => 3
+    }
+    let numbers: u32 = if v.aspect == vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT {
+        1
+    } else {
+        match gpu.numeric_class(v.format) { .Fraction => 0, .Unsigned => 1, .Signed => 2 }
+    }
+    let order: u32 = 0
+    for i in 0..4u32 {
+        // Vulkan counts zero and one from one, and means "as it is" by zero.
+        let c = v.swizzle[i.to_u64()]
+        order |= (if c == 0 { 2 + i } else { c - 1 }) << (i * 3)
+    }
+    let width = halved(t.image.width, v.level)
+    let height = halved(t.image.height, v.level)
+    let block = t.parts[0].block
+    if t.mirror != .Decoded && block.width > 1 && (gpu.format_block(v.format) ?? gpu.Block { width: 1, height: 1, bytes: 1 }).width == 1 {
+        width = (width + block.width - 1) / block.width
+        height = (height + block.height - 1) / block.height
+    }
+    let size: [u32; 3] = match v.kind {
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_1D => [width, 1, 1]
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY => [width, v.layers, 1]
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY => [width, height, v.layers]
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY => [width, height, v.layers / 6]
+        vulkan_sys.VK_IMAGE_VIEW_TYPE_3D => [width, height, halved(t.image.depth, v.level)]
+        _ => [width, height, 1]
+    }
+    let tag = 1 | (shape << 1) | (numbers << 8) | (order << 16) | (std.num.min(v.levels, 15) << 28)
+    [tag, size[0], size[1], size[2]]
+}
+
+/// The view of a texture that shows what the game asks for.
+pub fn Textures.view(t: Textures, device: gpu.Device, id: u64, l: Look, use_: Purpose) -> gpu.ViewSpec fails { gpu.Error } {
+    t.all[id].view(device, l, use_)?
+}
+
+fn Textures.facts(t: Textures, id: u64, v: gpu.ViewSpec) -> [u32; 4] {
+    t.all[id].facts(v)
+}
+
+/// The parts a view reaches. Without a count it is all the rest, or when
+/// shaders store to it, one level.
+fn Textures.parts_of(t: Textures, id: u64, l: Look, stored: bool) -> Parts {
+    let levels = t.all[id].desc.level_count()
+    let layers = t.all[id].layout.layers
+    Parts {
+        level: l.level
+        levels: if l.levels != 0 { l.levels } else if stored { 1 } else { levels - std.num.min(l.level, levels) }
+        layer: l.layer
+        layers: if l.layers != 0 { l.layers } else { layers - std.num.min(l.layer, layers) }
+    }
+}

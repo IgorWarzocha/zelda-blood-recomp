@@ -1,0 +1,300 @@
+namespace graphics
+
+// The tables shaders look textures and samplers up in.
+//
+// The game fills slots of its pools and hands shaders their numbers. Every pool
+// has a run of the device's own table, so a shader adds the pool's start to the
+// game's number. Slots the game leaves empty hold null descriptors.
+
+@derive(Copy)
+priv struct Table {
+    /// The memory the game set aside for the pool. We never write there, but it
+    /// tells pools apart.
+    place: u64
+    count: u32
+    sampler: bool
+    /// First slot in the device's table.
+    base: u32
+    live: bool
+    /// Where shaders find what descriptors cannot tell them.
+    facts: u64
+}
+
+@derive(Copy, Eq)
+priv struct Entry {
+    texture: u64
+    look: Look
+    stored: bool
+}
+
+/// What the game put in a slot.
+@derive(Copy)
+pub struct Placed {
+    pub texture: u64
+    pub parts: Parts
+    pub stored: bool
+}
+
+/// A sampler as shaders of fractions and of whole numbers need it.
+priv struct Pair {
+    fraction: gpu.Sampler
+    whole: gpu.Sampler
+}
+
+pub struct Descriptors {
+    priv tables: Vec<Table>
+    /// By table and slot.
+    priv entries: Map<u64, Entry>
+    /// The game uses few different samplers, so they are kept.
+    priv samplers: Map<SamplerSpec, Pair>
+    priv placed: Map<u64, SamplerSpec>
+}
+
+pub fn Descriptors.new() -> Descriptors {
+    Descriptors { tables: [], entries: Map.new(), samplers: Map.new(), placed: Map.new() }
+}
+
+priv fn key(table: u64, slot: u32) -> u64 {
+    (table << 32) | slot.to_u64()
+}
+
+/// The table for a pool of `count` slots at a place in memory.
+pub fn Descriptors.open(
+    mut d: Descriptors,
+    mut g: gpu.Gpu,
+    place: u64,
+    count: u32,
+    sampler: bool
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
+    let vacant: Option<u64> = .None
+    for i in 0..d.tables.len() {
+        let t = d.tables[i]
+        if t.sampler == sampler && t.count == count {
+            if t.live && t.place == place {
+                return i
+            }
+            if !t.live {
+                vacant = .Some(i)
+            }
+        }
+    }
+    if vacant is .Some(i) {
+        d.tables[i].place = place
+        d.tables[i].live = true
+        return i
+    }
+    let base = if sampler { g.heap.reserve_sampler_pool(count)? } else { g.heap.reserve_image_pool(count)? }
+    let bytes = count.to_u64() * (if sampler { 4 } else { 16 })
+    let facts = g.heap.sideband(g.device, g.allocator, sampler, base, bytes)?
+    d.tables.push(Table { place, count, sampler, base, live: true, facts })
+    d.tables.len() - 1
+}
+
+/// First slot of a table in the device's own.
+pub fn Descriptors.base(d: Descriptors, table: u64) -> u32 {
+    d.tables[table].base
+}
+
+pub fn Descriptors.facts(d: Descriptors, table: u64) -> u64 {
+    d.tables[table].facts
+}
+
+/// Put a texture in a slot for shaders to sample, or to store to.
+pub fn Descriptors.put_texture(
+    mut d: Descriptors,
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    table: u64,
+    slot: u32,
+    texture: u64,
+    look: Look,
+    stored: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let to = d.tables[table]
+    if slot >= to.count || to.sampler {
+        fail .Memory
+    }
+    let at = key(table, slot)
+    let next = Entry { texture, look, stored }
+    if d.entries.lookup(at) == .Some(next) {
+        return
+    }
+    t.hold(texture)
+    t.show(texture)
+    d.empty(mut t, mut g, mut r, table, slot)?
+    d.entries.insert(at, next)
+    let spec = try {
+        t.view(g.device, texture, look, if stored { .Stored } else { .Sampled })?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("graphics: a view that makes no sense, format ${look.format}, target ${look.target}, levels ${look.level}+${look.levels}, layers ${look.layer}+${look.layers}")
+            return
+        }
+    }
+    let image = t.image(texture)
+    if stored {
+        g.heap.place(to.base + 2 * to.count + slot, image.stored(g, spec)?)?
+        return
+    }
+    let arrayed = spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
+        || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY
+        || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+    g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + slot, image.sampled(g, spec)?)?
+    if spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D && spec.layers == 1 {
+        // Shaders may declare it as an array all the same.
+        let array = gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }
+        g.heap.place(to.base + to.count + slot, image.sampled(g, array)?)?
+    }
+    d.tell(mut g, to, slot, t.facts(texture, spec))?
+}
+
+/// Set what shaders know about a texture slot.
+priv fn Descriptors.tell(
+    d: Descriptors,
+    mut g: gpu.Gpu,
+    to: Table,
+    slot: u32,
+    facts: [u32; 4]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
+    let bytes: Vec<u8> = Vec.with_capacity(16)
+    for word in facts {
+        push_word(mut bytes, word)
+    }
+    g.heap.write_sideband(g.device, g.allocator, false, to.base, slot.to_u64() * 16, bytes)?
+}
+
+priv fn push_word(mut bytes: Vec<u8>, word: u32) {
+    for i in 0..4u32 {
+        bytes.push(((word >> (i * 8)) & 0xff).to_u8())
+    }
+}
+
+/// Take away what a texture slot has. The game must know that the card has
+/// finished with it, as it must before reusing one.
+pub fn Descriptors.empty(
+    mut d: Descriptors,
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    table: u64,
+    slot: u32
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(old) = d.entries.remove(key(table, slot)) else {
+        return
+    }
+    let from = d.tables[table]
+    if old.stored {
+        g.heap.clear_slot(false, from.base + 2 * from.count + slot)?
+    } else {
+        g.heap.clear_slot(false, from.base + slot)?
+        g.heap.clear_slot(false, from.base + from.count + slot)?
+        d.tell(mut g, from, slot, [0, 0, 0, 0])?
+    }
+    t.hide(old.texture)
+    t.let_go(mut g, mut r, old.texture)?
+}
+
+/// Put a sampler in a slot.
+pub fn Descriptors.put_sampler(
+    mut d: Descriptors,
+    mut g: gpu.Gpu,
+    table: u64,
+    slot: u32,
+    spec: SamplerSpec
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let to = d.tables[table]
+    if slot >= to.count || !to.sampler {
+        fail .Memory
+    }
+    let at = key(table, slot)
+    if d.placed.lookup(at) == .Some(spec) {
+        return
+    }
+    if !d.samplers.contains(spec) {
+        let fraction = spec.make(g, false)?
+        let whole = spec.make(g, true)?
+        d.samplers.insert(spec, Pair { fraction, whole })
+    }
+    let .Some(pair) = d.samplers.get_view(spec) else {
+        fail .Memory
+    }
+    g.heap.place(to.base + 2 * slot, pair.fraction.descriptor)?
+    g.heap.place(to.base + 2 * slot + 1, pair.whole.descriptor)?
+    let bytes: Vec<u8> = Vec.with_capacity(4)
+    push_word(mut bytes, ampere_spirv.SamplerBinding.encode_policy([spec.byte(2), spec.byte(3), spec.byte(4)]))
+    g.heap.write_sideband(g.device, g.allocator, true, to.base, slot.to_u64() * 4, bytes)?
+    d.placed.insert(at, spec)
+}
+
+/// The texture in a slot, and which parts of it shaders reach through it.
+pub fn Descriptors.find(d: Descriptors, t: Textures, table: u64, slot: u32) -> Option<Placed> {
+    let .Some(e) = d.entries.lookup(key(table, slot)) else {
+        return .None
+    }
+    if t.is_lost(e.texture) {
+        return .None
+    }
+    .Some(Placed { texture: e.texture, parts: t.parts_of(e.texture, e.look, e.stored), stored: e.stored })
+}
+
+/// The memory behind some pools, or behind textures in them, is gone.
+pub fn Descriptors.forget(
+    mut d: Descriptors,
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    place: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let gone: Vec<bool> = []
+    for table in d.tables {
+        gone.push(table.live && table.place >= place && table.place - place < bytes)
+    }
+    let found: Vec<u64> = []
+    d.entries.for_each { at, e =>
+        if gone[at >> 32] || t.is_lost(e.texture) {
+            found.push(at)
+        }
+    }
+    for at in found {
+        d.empty(mut t, mut g, mut r, at >> 32, (at & 0xffff_ffff).to_u32())?
+    }
+    let samplers: Vec<u64> = []
+    d.placed.for_each { at, _ =>
+        if gone[at >> 32] {
+            samplers.push(at)
+        }
+    }
+    for at in samplers {
+        let slot = (at & 0xffff_ffff).to_u32()
+        let base = d.tables[at >> 32].base
+        g.heap.clear_slot(true, base + 2 * slot)?
+        g.heap.clear_slot(true, base + 2 * slot + 1)?
+        let _ = d.placed.remove(at)
+    }
+    for i in 0..gone.len() {
+        if gone[i] {
+            d.tables[i].live = false
+        }
+    }
+}
+
+/// Let go of everything once the commands recorded so far have finished.
+/// The textures go on their own.
+pub fn Descriptors.retire(
+    move d: Descriptors,
+    mut g: gpu.Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let Descriptors { samplers, .. } = d
+    let specs: Vec<SamplerSpec> = []
+    for s in samplers.keys_view() {
+        specs.push(s)
+    }
+    for s in specs {
+        if samplers.remove(s) is .Some(pair) {
+            pair.fraction.retire(mut g)?
+            pair.whole.retire(mut g)?
+        }
+    }
+}

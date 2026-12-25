@@ -1,0 +1,81 @@
+namespace graphics
+
+// The game's samplers.
+
+/// A sampler object after its tag: two filters, three wraps, whether and how to
+/// compare, the reduction, then the level range, bias, anisotropy, border
+/// colour and level snap.
+@derive(Copy, Eq, Hash)
+pub struct SamplerSpec {
+    pub words: [u32; 11]
+}
+
+fn SamplerSpec.byte(s: SamplerSpec, at: u32) -> u8 {
+    ((s.words[(at / 4).to_u64()] >> (at % 4 * 8)) & 0xff).to_u8()
+}
+
+priv fn wrap(mode: u8) -> u32 fails { gpu.Error } {
+    match mode {
+        // Shaders make up the difference for the modes the card lacks.
+        0 | 2 | 4 | 5 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
+        1 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_REPEAT
+        3 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE
+        6 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
+        7 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+        _ => fail .Unsupported
+    }
+}
+
+priv fn filter(linear: bool) -> u32 {
+    if linear { vulkan_sys.VK_FILTER_LINEAR } else { vulkan_sys.VK_FILTER_NEAREST }
+}
+
+/// The driver's sampler for textures of fractions or of whole numbers. The game
+/// sets the same border words for either, and the texture decides what they
+/// mean.
+fn SamplerSpec.make(
+    s: SamplerSpec,
+    g: gpu.Gpu,
+    whole: bool
+) -> gpu.Sampler needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let (least, most, compare, test_, reduction) = (s.byte(0), s.byte(1), s.byte(5), s.byte(6), s.byte(7))
+    if least > 5 || most > 1 || compare > 1 || test_ < 1 || test_ > 8 || reduction > 2 {
+        fail .Unsupported
+    }
+    let info = vulkan_sys.VkSamplerCreateInfo.empty()
+    info.min_filter = filter(least % 2 != 0)
+    info.mag_filter = filter(most != 0)
+    info.mipmap_mode = if least >= 4 { vulkan_sys.VK_SAMPLER_MIPMAP_MODE_LINEAR } else { vulkan_sys.VK_SAMPLER_MIPMAP_MODE_NEAREST }
+    info.address_mode_u = wrap(s.byte(2))?
+    info.address_mode_v = wrap(s.byte(3))?
+    info.address_mode_w = wrap(s.byte(4))?
+    info.min_lod = std.f32.from_bits(s.words[2])
+    info.max_lod = if least < 2 { 0.0 } else { std.f32.from_bits(s.words[3]) }
+    info.mip_lod_bias = std.f32.from_bits(s.words[4])
+    let sharp = std.f32.from_bits(s.words[5])
+    info.anisotropy_enable = if sharp > 1.0 { 1 } else { 0 }
+    info.max_anisotropy = if sharp > 1.0 { sharp } else { 1.0 }
+    info.compare_enable = compare.to_u32()
+    info.compare_op = test_.to_u32() - 1
+    let edge = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
+    let border: [u32; 4] = if info.address_mode_u == edge || info.address_mode_v == edge || info.address_mode_w == edge {
+        [s.words[6], s.words[7], s.words[8], s.words[9]]
+    } else {
+        [0; 4]
+    }
+    let full: f32 = 1.0
+    let one = if whole { 1 } else { full.to_bits() }
+    let custom: Option<[u32; 4]> = .None
+    if border == [0, 0, 0, 0] {
+        info.border_color = if whole { vulkan_sys.VK_BORDER_COLOR_INT_TRANSPARENT_BLACK } else { vulkan_sys.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK }
+    } else if border == [0, 0, 0, one] {
+        info.border_color = if whole { vulkan_sys.VK_BORDER_COLOR_INT_OPAQUE_BLACK } else { vulkan_sys.VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK }
+    } else if border == [one, one, one, one] {
+        info.border_color = if whole { vulkan_sys.VK_BORDER_COLOR_INT_OPAQUE_WHITE } else { vulkan_sys.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE }
+    } else {
+        info.border_color = if whole { vulkan_sys.VK_BORDER_COLOR_INT_CUSTOM_EXT } else { vulkan_sys.VK_BORDER_COLOR_FLOAT_CUSTOM_EXT }
+        custom = .Some(border)
+    }
+    let options = gpu.SamplerOptions { reduction: reduction.to_u32(), border: custom }
+    gpu.Sampler.new(g, gpu.plain_sampler(g.device, info, options)?, options)?
+}

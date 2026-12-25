@@ -82,7 +82,7 @@ pub struct Parts {
     pub layers: u32 = 1
 }
 
-priv fn halved(size: u32, level: u32) -> u32 {
+fn halved(size: u32, level: u32) -> u32 {
     std.num.max(size >> level, 1)
 }
 

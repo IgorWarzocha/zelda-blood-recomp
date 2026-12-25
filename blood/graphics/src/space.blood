@@ -17,6 +17,7 @@ pub enum Backing {
     Nothing
 }
 
+@derive(Copy)
 pub struct PoolSpec {
     pub id: u64
     /// Where the game sees it, or zero when it cannot reach it directly.
