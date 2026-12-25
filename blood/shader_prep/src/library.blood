@@ -1,0 +1,100 @@
+namespace shader_prep
+
+// The game's files that hold shaders.
+
+/// A file could not be read; says which and why.
+@derive(Eq, Show)
+pub struct Error {
+    pub detail: str
+}
+
+/// What the other files are packed with.
+priv const DICTIONARIES: str = "Pack/ZsDic.pack.zs"
+priv const LARGEST: u64 = 1024 * 1024 * 1024
+
+@derive(Copy)
+priv struct Span {
+    at: u64
+    bytes: u64
+}
+
+pub struct Library {
+    priv image: str
+    priv spans: Vec<Span>
+    priv names: Vec<str>
+    priv known: shader.Dictionaries
+}
+
+priv fn holds_shaders(path: str) -> bool {
+    if path.starts_with("Shader/") || path.starts_with("Layout2Shader/") {
+        for end in [".zs", ".bfsha", ".bnsh", ".sarc", ".sharcb"] {
+            if path.ends_with(end) {
+                return true
+            }
+        }
+    }
+    (path.starts_with("Lib/") && path.ends_with(".sarc.zs")) || path.ends_with(".blarc.zs") || path.ends_with(".blarc")
+        || path.ends_with(".vsetb.byml.zs") || path.ends_with(".esetb.zs") || path == "Movie/Ndve/Ndve-Nvn2-vid_seq5.dat.zs"
+}
+
+/// `romfs` is the directory with the prepared image and its index.
+pub fn Library.open(romfs: str) -> Library needs { std.sys.Fs } fails { Error } {
+    let rom = fs.RomFs.open_prepared(romfs) catch {
+        e => fail Error { detail: e.message() }
+    }
+    let l = Library { image: std.path.join(romfs, "romfs.bin"), spans: [], names: [], known: shader.Dictionaries.none() }
+    let found: Vec<(Span, str)> = []
+    let packed: Option<Span> = .None
+    for i in 0..rom.file_count() {
+        let .Some((raw, at, bytes)) = rom.entry(i) else {
+            continue
+        }
+        let path = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => "" }
+        if path == DICTIONARIES {
+            packed = .Some(Span { at, bytes })
+        } else if holds_shaders(path) {
+            found.push((Span { at, bytes }, path))
+        }
+    }
+    rom.close_all()
+    // The largest take the longest, so they should not come last.
+    found.sort_by { a, b => b.0.bytes.cmp(a.0.bytes) }
+    for (span, path) in found {
+        l.spans.push(span)
+        l.names.push(path.clone())
+    }
+    if packed is .Some(span) {
+        let file = l.read(span, DICTIONARIES)?
+        l.known = shader.Dictionaries.read(file) catch {
+            e => fail Error { detail: "$DICTIONARIES: ${std.text.show(e)}" }
+        }
+    }
+    l
+}
+
+priv fn Library.read(l: Library, span: Span, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    if span.bytes > LARGEST {
+        fail Error { detail: "$path is larger than 1 GiB" }
+    }
+    try {
+        let fd = std.sys.Fs.open(l.image, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_exact_at(fd, span.at, span.bytes)?
+    } catch {
+        e => fail Error { detail: "cannot read $path" }
+    }
+}
+
+pub fn Library.len(l: Library) -> u64 {
+    l.spans.len()
+}
+
+/// Every shader in one of the files, some more than once.
+pub fn Library.shaders(l: Library, at: u64) -> Vec<shader.Source> needs { std.sys.Fs } fails { Error } {
+    let file = l.read(l.spans[at], l.names[at])?
+    let out: Vec<shader.Source> = []
+    shader.find_shaders(file, l.known, mut out) catch {
+        e => fail Error { detail: "${l.names[at]}: ${std.text.show(e)}" }
+    }
+    out
+}

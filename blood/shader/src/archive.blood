@@ -1,1705 +1,328 @@
 namespace shader
 
-// Static game-program archive discovery, container decompression, and bsqlite archive store.
-// Formats: Nintendo SARC/SFAT/SFNT, dictionary-backed zstd (via `std.compress.zstd`),
-// embedded BNSH (`grsc` variations), agl BAHS native-code records, NDSR neural-rendering
-// programs, and NDVE movie-decoder payloads (`NDSR` + `RLA1`).
-// Mirrors Rust `shader/src/archive/{mod,bahs,bnsh,container,inventory,ndsr,ndve,receipt,store}.rs`.
+// Finds the shaders inside the game's files.
 
-pub const ORIGINAL_STORE_FILE: str = "archive-sources.sqlite"
-pub const NATIVE_PROGRAMS_INVENTORY: str = "native-programs.inventory"
-pub const MAX_DECODED_ARCHIVE_BYTES: u64 = 1024u64 * 1024 * 1024
-pub const MAX_ARCHIVE_RECEIPT_BYTES: u64 = 128u64 * 1024 * 1024
-pub const RUNTIME_SPECIALIZATION: str = "texture shape/sample type; storage-image type/format; vertex attribute and fragment output scalar types; depth convention; geometry input topology; native render/vertex/target state"
+/// The most a compressed file may unpack to.
+priv const LARGEST: u64 = 1024u64 * 1024 * 1024
+priv const NAMED: [u8; 8] = [66, 78, 83, 72, 0, 0, 0, 0] // "BNSH"
+/// Shaders of a program by the place they are listed at; these follow the
+/// ones every program has.
+priv const EXTRA_SLOTS: u64 = 6
 
-priv const INVENTORY_MAGIC: [u8; 8] = [84, 75, 65, 83, 73, 48, 48, 50] // "TKASI002"
-priv const RECEIPT_MAGIC: [u8; 8] = [84, 75, 65, 73, 82, 48, 48, 49] // "TKAIR001"
-priv const ZSTD_FRAME_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd]
-priv const ZSTD_DICT_MAGIC: [u8; 4] = [0x37, 0xa4, 0x30, 0xec]
-priv const SARC_MAGIC: [u8; 4] = [83, 65, 82, 67] // "SARC"
-priv const SFAT_MAGIC: [u8; 4] = [83, 70, 65, 84] // "SFAT"
-priv const SFNT_MAGIC: [u8; 4] = [83, 70, 78, 84] // "SFNT"
-priv const BAHS_MAGIC: [u8; 4] = [66, 65, 72, 83] // "BAHS"
-priv const NDSR_MAGIC: [u8; 4] = [78, 68, 83, 82] // "NDSR"
-priv const NDVE_MAGIC: [u8; 4] = [78, 68, 86, 69] // "NDVE"
-const FSHA_MAGIC: [u8; 4] = [70, 83, 72, 65] // "FSHA"
-priv const BNSH_MAGIC: [u8; 8] = [66, 78, 83, 72, 0, 0, 0, 0] // "BNSH\0\0\0\0"
-priv const GRSC_MAGIC: [u8; 4] = [103, 114, 115, 99] // "grsc"
-priv const RLA1_MAGIC_BE: u32 = 0x524c_4131 // "RLA1"
+priv fn bad(detail: str) -> Error {
+    Error.Archive { detail: detail.clone() }
+}
 
-// ============================================================================
-// Container helpers: safe spans, zstd decompression, and SARC/SFAT/SFNT parser
-// ============================================================================
-
-pub fn archive_span_check(data: [u8], at: u64, len: u64) -> () fails { Error } {
-    if at > data.len() || len > data.len() - at {
-        fail Error.Archive { detail: "archive range $at..+${len} exceeds ${data.len()}" }
+priv fn check(data: [u8], at: u64, bytes: u64) fails { Error } {
+    if at > data.len() || bytes > data.len() - at {
+        fail bad("$bytes bytes at $at of ${data.len()}")
     }
 }
 
-pub fn archive_u32(data: [u8], at: u64) -> u32 fails { Error } {
-    archive_span_check(data, at, 4)?
-    read_u32_le(data, at)?
+priv fn read16(data: [u8], at: u64) -> u64 fails { Error } {
+    check(data, at, 2)?
+    data[at].to_u64() | (data[at + 1].to_u64() << 8)
 }
 
-pub fn archive_u16(data: [u8], at: u64) -> u16 fails { Error } {
-    archive_span_check(data, at, 2)?
-    read_u16_le(data, at)?
+priv fn read32(data: [u8], at: u64) -> u64 fails { Error } {
+    check(data, at, 4)?
+    word(data, at).to_u64()
 }
 
-pub fn archive_pointer(data: [u8], at: u64) -> u64 fails { Error } {
-    archive_span_check(data, at, 8)?
-    read_u64_le(data, at)?
+priv fn read64(data: [u8], at: u64) -> u64 fails { Error } {
+    check(data, at, 8)?
+    word(data, at).to_u64() | (word(data, at + 4).to_u64() << 32)
 }
 
-/// Decompress a plain or dictionary-backed zstd archive using Blood's native `std.compress.zstd`.
-/// Returns a copy of `bytes` directly when not a zstd frame.
-pub fn decode_container(
-    bytes: [u8],
-    dictionaries: Map<u32, Vec<u8>>
-) -> Vec<u8> fails { Error } {
-    if !bytes_starts_with(bytes, ZSTD_FRAME_MAGIC) {
-        return copy_slice(bytes)
-    }
-    let header = try {
-        std.compress.zstd.inspect_frame_header(bytes)?
-    } catch {
-        e => fail from_zstd_error(e, "zstd frame header")
-    }
-    let max_out: u64 = match header.content_size {
-        .Some(sz) => {
-            if sz > MAX_DECODED_ARCHIVE_BYTES {
-                fail Error.Archive { detail: "zstd archive expands beyond $MAX_DECODED_ARCHIVE_BYTES bytes" }
+priv fn part(data: [u8], at: u64, bytes: u64) -> [u8] fails { Error } {
+    check(data, at, bytes)?
+    data[at..at + bytes]
+}
+
+/// Whether `data` starts with four letters, given as they read in memory.
+priv fn starts(data: [u8], letters: u32) -> bool {
+    data.len() >= 4 && word(data, 0) == letters
+}
+
+priv const ZSTD: u32 = 0xfd2f_b528
+priv const DICTIONARY: u32 = 0xec30_a437
+priv const SARC: u32 = 0x4352_4153
+priv const SFAT: u32 = 0x5441_4653
+priv const SFNT: u32 = 0x544e_4653
+priv const BAHS: u32 = 0x5348_4142
+priv const NDSR: u32 = 0x5253_444e
+priv const NDVE: u32 = 0x4556_444e
+priv const GRSC: u32 = 0x6373_7267
+
+/// The dictionaries the game's files are packed with, by number.
+pub struct Dictionaries {
+    priv all: Map<u32, std.compress.zstd.Dict>
+}
+
+pub fn Dictionaries.none() -> Dictionaries {
+    Dictionaries { all: Map.new() }
+}
+
+/// Read them from the file that holds them.
+pub fn Dictionaries.read(file: [u8]) -> Dictionaries fails { Error } {
+    let out = Dictionaries.none()
+    let data = unpack(file, out)?
+    for (from, to) in members(data)? {
+        let one = data[from..to]
+        if starts(one, DICTIONARY) && one.len() >= 8 {
+            let made = std.compress.zstd.Dict.parse(one) catch {
+                e => fail bad("dictionary: ${std.text.show(e)}")
             }
-            sz
-        }
-        .None => MAX_DECODED_ARCHIVE_BYTES
-    }
-    if header.dict_id == 0 {
-        try {
-            std.compress.zstd.decompress(bytes, max_out)?
-        } catch {
-            e => fail from_zstd_error(e, "zstd archive decode")
-        }
-    } else {
-        let .Some(dict_raw) = dictionaries.get_view(header.dict_id) else {
-            fail Error.Archive { detail: "missing real game zstd dictionary ${header.dict_id}" }
-        }
-        let dict = try {
-            std.compress.zstd.Dict.parse(dict_raw.view_of())?
-        } catch {
-            e => fail from_zstd_error(e, "zstd dictionary ${header.dict_id}")
-        }
-        try {
-            std.compress.zstd.decompress_with_dict(bytes, dict, max_out)?
-        } catch {
-            e => fail from_zstd_error(e, "zstd dict archive decode")
+            out.all.insert(word(one, 4), made)
         }
     }
+    out
 }
 
-pub struct SarcMember {
-    pub name: str
-    pub start: u64
-    pub end: u64
-}
-
-/// Parse a Nintendo SARC/SFAT/SFNT container (little-endian or big-endian),
-/// validating header bounds and rejecting partially overlapping member ranges.
-pub fn parse_sarc(data: [u8]) -> Vec<SarcMember> fails { Error } {
-    archive_span_check(data, 0, 20)?
-    if !bytes_eq(data[0..4], SARC_MAGIC) {
-        fail Error.Archive { detail: "dictionary/archive is not SARC" }
-    }
-    let bom0 = data[6]
-    let bom1 = data[7]
-    let little = if bom0 == 0xff && bom1 == 0xfe {
-        true
-    } else if bom0 == 0xfe && bom1 == 0xff {
-        false
-    } else {
-        fail Error.Archive { detail: "SARC byte order marker" }
-    }
-    let header_len: u64 = if little { read_u16_le(data, 4)?.to_u64() } else { read_u16_be(data, 4)?.to_u64() }
-    let file_len: u64 = if little { read_u32_le(data, 8)?.to_u64() } else { read_u32_be(data, 8)?.to_u64() }
-    let payload: u64 = if little { read_u32_le(data, 12)?.to_u64() } else { read_u32_be(data, 12)?.to_u64() }
-    if file_len != data.len() || header_len < 0x14 || payload > file_len {
-        fail Error.Archive { detail: "SARC declared size/header/data offset" }
-    }
-    archive_span_check(data, header_len, 12)?
-    if !bytes_eq(data[header_len..header_len + 4], SFAT_MAGIC) {
-        fail Error.Archive { detail: "SARC SFAT missing" }
-    }
-    let sfat_hdr: u64 = if little {
-        read_u16_le(data, header_len + 4)?.to_u64()
-    } else {
-        read_u16_be(data, header_len + 4)?.to_u64()
-    }
-    let count: u64 = if little {
-        read_u16_le(data, header_len + 6)?.to_u64()
-    } else {
-        read_u16_be(data, header_len + 6)?.to_u64()
-    }
-    let nodes = header_len + sfat_hdr
-    archive_span_check(data, nodes, count * 16)?
-    let sfnt = nodes + count * 16
-    archive_span_check(data, sfnt, 8)?
-    if !bytes_eq(data[sfnt..sfnt + 4], SFNT_MAGIC) {
-        fail Error.Archive { detail: "SARC SFNT missing" }
-    }
-    let sfnt_hdr: u64 = if little {
-        read_u16_le(data, sfnt + 4)?.to_u64()
-    } else {
-        read_u16_be(data, sfnt + 4)?.to_u64()
-    }
-    let names = sfnt + sfnt_hdr
-    if names > payload {
-        fail Error.Archive { detail: "SARC names overlap file data" }
-    }
-    let members: Vec<SarcMember> = Vec.with_capacity(count)
-    let ranges: Vec<(u64, u64)> = Vec.with_capacity(count)
-    let data_cap = file_len - payload
-    for idx in 0..count {
-        let at = nodes + idx * 16
-        let attr = if little { read_u32_le(data, at + 4)? } else { read_u32_be(data, at + 4)? }
-        let start: u64 = if little { read_u32_le(data, at + 8)?.to_u64() } else { read_u32_be(data, at + 8)?.to_u64() }
-        let end: u64 = if little { read_u32_le(data, at + 12)?.to_u64() } else { read_u32_be(data, at + 12)?.to_u64() }
-        if start > end || end > data_cap {
-            fail Error.Archive { detail: "SARC member $idx data range" }
-        }
-        let name: str = if (attr >> 24) == 0 {
-            "#$idx"
-        } else {
-            let name_off = names + (attr & 0x00ff_ffff).to_u64() * 4
-            if name_off >= payload {
-                fail Error.Archive { detail: "SARC member name offset" }
-            }
-            let nul_pos: Option<u64> = .None
-            for pos in name_off..payload {
-                if data[pos] == 0 {
-                    nul_pos = .Some(pos)
-                    break
-                }
-            }
-            let .Some(name_end) = nul_pos else {
-                fail Error.Archive { detail: "SARC member name is not terminated" }
-            }
-            try {
-                std.text.from_utf8_slice(data[name_off..name_end])?
-            } catch {
-                std.Malformed { .. } => "#$idx"
-            }
-        }
-        ranges.push((start, end))
-        members.push(SarcMember {
-            name
-            start: payload + start
-            end: payload + end
-        })
-    }
-    ranges.sort_by { a, b =>
-        if a.0 < b.0 {
-            .Less
-        } else if a.0 > b.0 {
-            .Greater
-        } else if a.1 < b.1 {
-            .Less
-        } else if a.1 > b.1 {
-            .Greater
-        } else {
-            .Equal
-        }
-    }
-    if ranges.len() >= 2 {
-        for i in 1..ranges.len() {
-            let prev = ranges[i - 1]
-            let cur = ranges[i]
-            if cur.0 < prev.1 && (cur.0 != prev.0 || cur.1 != prev.1) {
-                fail Error.Archive { detail: "SARC members partially overlap" }
-            }
-        }
-    }
-    members
-}
-
-/// Extract `.zsdic` dictionaries from a `Pack/ZsDic.pack.zs` SARC archive.
-pub fn extract_zstd_dictionaries(
-    bytes: [u8],
-    mut dictionaries: Map<u32, Vec<u8>>
-) -> u64 fails { Error } {
-    let data = decode_container(bytes, dictionaries)?
-    let members = parse_sarc(data.view_of())?
-    let added: u64 = 0
-    for i in 0..members.len() {
-        let m = members[i]
-        let slice = data.view_of()[m.start..m.end]
-        if slice.len() >= 8 && bytes_starts_with(slice, ZSTD_DICT_MAGIC) {
-            let id = read_u32_le(slice, 4)?
-            dictionaries.insert(id, copy_slice(slice))
-            added += 1
-        }
-    }
-    added
-}
-
-// ============================================================================
-// SourceInventory (`TKASI002`)
-// ============================================================================
-
-@derive(Copy, Eq)
-pub struct SourceStage {
-    pub stage: Stage
-    pub source: [u8; 32]
-}
-
-@derive(Eq)
-pub struct SourceProgram {
-    pub name: str
-    pub stages: Vec<SourceStage>
-    /// Selected by a declared Model FSHA depth-shadow or Z-only program key.
-    pub model_shadow: bool
-}
-
-@derive(Eq)
-pub struct SourceInventory {
-    pub programs: Vec<SourceProgram>
-}
-
-pub fn SourceInventory.empty() -> SourceInventory {
-    SourceInventory { programs: [] }
-}
-
-pub fn SourceInventory.encode(inv: SourceInventory) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    out.push_bytes(INVENTORY_MAGIC)
-    out.push_u32_le(inv.programs.len().to_u32())
-    for i in 0..inv.programs.len() {
-        let p = inv.programs[i]
-        let name_bytes = std.bytes.of_str(p.name)
-        out.push_u32_le(name_bytes.len().to_u32())
-        out.push_bytes(name_bytes.view_of())
-        out.push_u32_le(if p.model_shadow { 1u32 } else { 0u32 })
-        out.push_u32_le(p.stages.len().to_u32())
-        for j in 0..p.stages.len() {
-            let s = p.stages[j]
-            out.push_u32_le(s.stage.to_u32())
-            out.push_bytes(s.source)
-        }
-    }
-    let cs = std.crypto.sha256(out.view_of())
-    out.push_bytes(cs)
-    std.bytes.Bytes.into_vec(move out)
-}
-
-pub fn SourceInventory.decode(data: [u8]) -> SourceInventory fails { Error } {
-    if data.len() < 44 || !bytes_eq(data[0..8], INVENTORY_MAGIC) {
-        fail Error.Archive { detail: "static inventory header" }
-    }
-    let end = data.len() - 32
-    let expected_cs = slice_to_digest(data[end..data.len()])?
-    let actual_cs = std.crypto.sha256(data[0..end])
-    if !digest_eq(actual_cs, expected_cs) {
-        fail Error.Archive { detail: "static inventory checksum" }
-    }
-    let count = read_u32_le(data, 8)?.to_u64()
-    let at: u64 = 12
-    let body = data[0..end]
-    let programs: Vec<SourceProgram> = Vec.new()
-    for _ in 0..count {
-        let name_len = archive_u32(body, at)?.to_u64()
-        at += 4
-        archive_span_check(body, at, name_len)?
-        let name = try {
-            std.text.from_utf8_slice(body[at..at + name_len])?
-        } catch {
-            std.Malformed { .. } => fail Error.Archive { detail: "static program name encoding" }
-        }
-        at += name_len
-        let shadow_flag = archive_u32(body, at)?
-        at += 4
-        let model_shadow = if shadow_flag == 0 {
-            false
-        } else if shadow_flag == 1 {
-            true
-        } else {
-            fail Error.Archive { detail: "static program assignment flags" }
-        }
-        let stage_count = archive_u32(body, at)?.to_u64()
-        at += 4
-        if stage_count > 8 {
-            fail Error.Archive { detail: "static program stage count" }
-        }
-        let stages: Vec<SourceStage> = Vec.with_capacity(stage_count)
-        for _ in 0..stage_count {
-            let st_val = archive_u32(body, at)?
-            at += 4
-            let .Some(stage) = Stage.from_u32(st_val) else {
-                fail Error.Archive { detail: "static inventory stage" }
-            }
-            archive_span_check(body, at, 32)?
-            let src = slice_to_digest(body[at..at + 32])?
-            at += 32
-            stages.push(SourceStage { stage, source: src })
-        }
-        programs.push(SourceProgram { name, stages, model_shadow })
-    }
-    if at != end {
-        fail Error.Archive { detail: "static inventory trailing data" }
-    }
-    SourceInventory { programs }
-}
-
-pub fn SourceInventory.load_native(root: str) -> SourceInventory needs { std.sys.Fs } fails { Error } {
-    let path = std.path.join(root, NATIVE_PROGRAMS_INVENTORY)
-    let bytes = read_bounded_file(path, MAX_ARCHIVE_RECEIPT_BYTES)?
-    SourceInventory.decode(bytes.view_of())?
-}
-
-pub fn SourceInventory.save_native(inv: SourceInventory, root: str) -> () needs { std.sys.Fs } fails { Error } {
-    let path = std.path.join(root, NATIVE_PROGRAMS_INVENTORY)
-    let bytes = inv.encode()
-    atomic_write(path, bytes.view_of())?
-}
-
-// ============================================================================
-// Archive bsqlite store (`archive-sources.sqlite` — replacing `rusqlite`)
-// ============================================================================
-
-/// Linear persistent store for archive discovery receipts and raw `TKNOR001` originals.
-/// Must be explicitly closed via `ArchiveStore.close(move store)`.
-pub linear struct ArchiveStore {
-    priv db: bsqlite.Database
-    pub path: str
-    pub read_only: bool
-}
-
-priv fn init_archive_store_schema(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails { Error } {
-    try {
-        let _ = db.exec(
-            "CREATE TABLE IF NOT EXISTS originals (
-                digest BLOB PRIMARY KEY NOT NULL,
-                payload BLOB NOT NULL
-            );"
-        )?
-        let _ = db.exec(
-            "CREATE TABLE IF NOT EXISTS archives (
-                name TEXT PRIMARY KEY NOT NULL,
-                key BLOB NOT NULL,
-                payload BLOB NOT NULL
-            );"
-        )?
-    } catch {
-        e => fail from_bsqlite_error(e, "init archive store schema")
-    }
-}
-
-pub fn ArchiveStore.open_rw(root: str) -> ArchiveStore needs { std.sys.Fs } fails { Error } {
-    try {
-        std.sys.Fs.make_dir_all(root)?
-    } catch {
-        e => fail from_io_error(e, "create archive source directory")
-    }
-    let db_path = std.path.join(root, ORIGINAL_STORE_FILE)
-    let db = try {
-        bsqlite.Database.open_rw(db_path)?
-    } catch {
-        e => fail from_bsqlite_error(e, "open archive store rw")
+priv fn unpack(file: [u8], known: Dictionaries) -> Vec<u8> fails { Error } {
+    if !starts(file, ZSTD) {
+        return std.slice.to_vec(file)
     }
     try {
-        init_archive_store_schema(mut db)?
+        let head = std.compress.zstd.inspect_frame_header(file)?
+        let most = std.num.min(head.content_size ?? LARGEST, LARGEST)
+        if head.dict_id == 0 {
+            return std.compress.zstd.decompress(file, most)?
+        }
+        let .Some(d) = known.all.get_view(head.dict_id) else {
+            fail bad("packed with dictionary ${head.dict_id}, which is missing")
+        }
+        std.compress.zstd.decompress_with_dict(file, d, most)?
     } catch {
-        e => {
-            db.close()
-            fail e
+        Error.Archive { detail } => fail Error.Archive { detail }
+        e => fail bad("cannot unpack")
+    }
+}
+
+/// Where each file inside a SARC starts and ends.
+priv fn members(data: [u8]) -> Vec<(u64, u64)> fails { Error } {
+    if !starts(data, SARC) || read16(data, 6)? != 0xfeff || read32(data, 8)? != data.len() {
+        fail bad("not a SARC")
+    }
+    let table = read16(data, 4)?
+    let from = read32(data, 12)?
+    if !starts(part(data, table, 12)?, SFAT) {
+        fail bad("SARC without a table")
+    }
+    let nodes = table + read16(data, table + 4)?
+    let out: Vec<(u64, u64)> = []
+    for i in 0..read16(data, table + 6)? {
+        let start = read32(data, nodes + i * 16 + 8)?
+        let end = read32(data, nodes + i * 16 + 12)?
+        if start > end {
+            fail bad("SARC member that ends before it starts")
         }
+        check(data, from + start, end - start)?
+        out.push((from + start, from + end))
     }
-    ArchiveStore { db: move db, path: db_path, read_only: false }
+    out
 }
 
-pub fn ArchiveStore.open_ro(root: str) -> Option<ArchiveStore> needs { std.sys.Fs } fails { Error } {
-    let db_path = std.path.join(root, ORIGINAL_STORE_FILE)
-    let stat_opt: Option<std.sys.Stat> = try {
-        .Some(std.sys.Fs.lstat(db_path)?)
-    } catch {
-        std.sys.IoError { kind: .NotFound, .. } => .None
-        e => fail from_io_error(e, "stat archive store")
-    }
-    let .Some(st) = stat_opt else {
-        return .None
-    }
-    if st.kind != .File {
-        fail Error.Archive { detail: "archive source owner not a file" }
-    }
-    let db = try {
-        bsqlite.Database.open(db_path)?
-    } catch {
-        e => fail from_bsqlite_error(e, "open archive store ro")
-    }
-    .Some(ArchiveStore { db: move db, path: db_path, read_only: true })
+/// Add every shader in `file` to `out`, once for each time it is there.
+pub fn find_shaders(file: [u8], known: Dictionaries, mut out: Vec<Source>) fails { Error } {
+    search(file, known, 0, mut out)?
 }
 
-pub fn ArchiveStore.read_original(
-    mut store: ArchiveStore,
-    digest: [u8; 32]
-) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Error } {
-    let rows = try {
-        store.db.query_params(
-            "SELECT payload FROM originals WHERE digest = ?1",
-            [bsqlite.OwnedVal.blob(digest)]
-        )?
-    } catch {
-        e => fail from_bsqlite_error(e, "read archive original")
-    }
-    if rows.is_empty() {
-        return .None
-    }
-    let .Some(cell) = rows.cell(0, 0) else { return .None }
-    let .Some(blob) = cell.as_blob() else { return .None }
-    if blob.len() < 104 || blob.len() > MAX_ORIGINAL_BYTES {
-        return .None
-    }
-    .Some(copy_slice(blob))
-}
-
-pub fn ArchiveStore.retain_original(
-    mut store: ArchiveStore,
-    root: str,
-    digest: [u8; 32],
-    payload: [u8]
-) -> () needs { std.sys.Fs } fails { Error } {
-    if store.read_only {
-        fail Error.Persistence { detail: "archive source store is read-only" }
-    }
-    let existing = store.read_original(digest)?
-    if existing is .Some(old) {
-        if bytes_eq(old.view_of(), payload) {
-            return ()
-        }
-        invalidate_stage_pass(root)?
-        try {
-            let _ = store.db.exec_params(
-                "UPDATE originals SET payload = ?2 WHERE digest = ?1",
-                [bsqlite.OwnedVal.blob(digest), bsqlite.OwnedVal.blob(payload)]
-            )?
-        } catch {
-            e => fail from_bsqlite_error(e, "update archive original")
-        }
-    } else {
-        try {
-            let _ = store.db.exec_params(
-                "INSERT INTO originals (digest, payload) VALUES (?1, ?2)",
-                [bsqlite.OwnedVal.blob(digest), bsqlite.OwnedVal.blob(payload)]
-            )?
-        } catch {
-            e => fail from_bsqlite_error(e, "insert archive original")
-        }
-    }
-}
-
-pub fn ArchiveStore.read_receipt(
-    mut store: ArchiveStore,
-    name: str,
-    key: [u8; 32]
-) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Error } {
-    let rows = try {
-        store.db.query_params(
-            "SELECT payload FROM archives WHERE name = ?1 AND key = ?2",
-            [bsqlite.OwnedVal.text(name), bsqlite.OwnedVal.blob(key)]
-        )?
-    } catch {
-        e => fail from_bsqlite_error(e, "read archive receipt")
-    }
-    if rows.is_empty() {
-        return .None
-    }
-    let .Some(cell) = rows.cell(0, 0) else { return .None }
-    let .Some(blob) = cell.as_blob() else { return .None }
-    if blob.len() > MAX_ARCHIVE_RECEIPT_BYTES {
-        return .None
-    }
-    .Some(copy_slice(blob))
-}
-
-pub fn ArchiveStore.publish_receipt(
-    mut store: ArchiveStore,
-    name: str,
-    key: [u8; 32],
-    payload: [u8]
-) -> () needs { std.sys.Fs } fails { Error } {
-    if store.read_only {
-        fail Error.Persistence { detail: "archive source store is read-only" }
-    }
-    try {
-        let _ = store.db.exec_params(
-            "INSERT OR REPLACE INTO archives (name, key, payload) VALUES (?1, ?2, ?3)",
-            [bsqlite.OwnedVal.text(name), bsqlite.OwnedVal.blob(key), bsqlite.OwnedVal.blob(payload)]
-        )?
-    } catch {
-        e => fail from_bsqlite_error(e, "publish archive receipt")
-    }
-}
-
-priv fn ArchiveStore.run(mut store: ArchiveStore, sql: str) -> () needs { std.sys.Fs } fails { Error } {
-    try {
-        let _ = store.db.exec(sql)?
-    } catch {
-        e => fail from_bsqlite_error(e, sql)
-    }
-}
-
-pub fn ArchiveStore.begin(mut store: ArchiveStore) -> () needs { std.sys.Fs } fails { Error } {
-    store.run("BEGIN IMMEDIATE")?
-}
-
-pub fn ArchiveStore.commit(mut store: ArchiveStore) -> () needs { std.sys.Fs } fails { Error } {
-    store.run("COMMIT")?
-}
-
-/// Abandons the open transaction. A failure leaves it to the next open.
-pub fn ArchiveStore.roll_back(mut store: ArchiveStore) needs { std.sys.Fs } {
-    store.run("ROLLBACK") catch { _ => () }
-}
-
-pub fn ArchiveStore.close(move store: ArchiveStore) needs { std.sys.Fs } {
-    let ArchiveStore { db, .. } = move store
-    db.close()
-}
-
-/// Read an original `TKNOR001` record from `archive-sources.sqlite` or loose `originals/<hex>.source`.
-pub fn load_original_record(root: str, source: [u8; 32]) -> DecodedOriginal needs { std.sys.Fs } fails { Error } {
-    let from_db: Option<Vec<u8>> = if ArchiveStore.open_ro(root)? is .Some(store) {
-        let res = try {
-            store.read_original(source)?
-        } catch {
-            e => {
-                store.close()
-                fail e
-            }
-        }
-        store.close()
-        res
-    } else {
-        .None
-    }
-    let raw = match from_db {
-        .Some(v) => v
-        .None => read_bounded_file(original_path(root, source), MAX_ORIGINAL_BYTES)?
-    }
-    decode_original(raw.view_of(), source)?
-}
-
-/// Persist an original `TKNOR001` record to loose `originals/<hex>.source` if not already in archive DB.
-pub fn remember_original_record(
-    root: str,
-    source: [u8; 32],
-    control: [u8],
-    code: [u8],
-    task_control: Option<[u8]>,
-    task_id: u64
-) -> () needs { std.sys.Fs } fails { Error } {
-    let data = encode_original(source, control, code, task_control, task_id)?
-    if ArchiveStore.open_ro(root)? is .Some(store) {
-        let existing = try {
-            store.read_original(source)?
-        } catch {
-            e => {
-                store.close()
-                fail e
-            }
-        }
-        store.close()
-        if existing is .Some(stored) {
-            if !bytes_eq(stored.view_of(), data.view_of()) {
-                fail Error.Persistence { detail: "original native archive and live source bytes conflict" }
-            }
-            return ()
-        }
-    }
-    let path = original_path(root, source)
-    if read_bounded_file_optional(path, MAX_ORIGINAL_BYTES)? is .Some(old) {
-        if bytes_eq(old.view_of(), data.view_of()) {
-            return ()
-        }
-    }
-    publish_stage_product(root, path, data.view_of())?
-}
-
-// ============================================================================
-// Archive Receipt (`TKAIR001`) codec
-// ============================================================================
-
-pub struct ArchiveReceipt {
-    pub visited_programs: u64
-    pub inventory: SourceInventory
-}
-
-pub fn encode_archive_receipt(
-    key: [u8; 32],
-    visited_programs: u64,
-    programs: [SourceProgram]
-) -> Vec<u8> fails { Error } {
-    let inv_vec: Vec<SourceProgram> = Vec.with_capacity(programs.len())
-    for i in 0..programs.len() {
-        inv_vec.push(programs[i].clone())
-    }
-    let inv_bytes = (SourceInventory { programs: inv_vec }).encode()
-    let out = std.bytes.Bytes.with_capacity(80 + inv_bytes.len())
-    out.push_bytes(RECEIPT_MAGIC)
-    out.push_bytes(key)
-    out.push_u64_le(visited_programs)
-    out.push_bytes(inv_bytes.view_of())
-    let cs = std.crypto.sha256(out.view_of())
-    out.push_bytes(cs)
-    let result = std.bytes.Bytes.into_vec(move out)
-    if result.len() > MAX_ARCHIVE_RECEIPT_BYTES {
-        fail Error.Archive { detail: "archive inventory receipt exceeds ingestion limit" }
-    }
-    result
-}
-
-pub fn decode_archive_receipt(bytes: [u8], expected_key: [u8; 32]) -> Option<ArchiveReceipt> fails { Error } {
-    if bytes.len() < 124 || !bytes_eq(bytes[0..8], RECEIPT_MAGIC) {
-        fail Error.Archive { detail: "archive receipt header/extent" }
-    }
-    let end = bytes.len() - 32
-    let actual_cs = std.crypto.sha256(bytes[0..end])
-    let stored_cs = slice_to_digest(bytes[end..bytes.len()])?
-    if !digest_eq(actual_cs, stored_cs) {
-        fail Error.Archive { detail: "archive receipt checksum" }
-    }
-    let key = slice_to_digest(bytes[8..40])?
-    if !digest_eq(key, expected_key) {
-        return .None
-    }
-    let visited_programs = read_u64_le(bytes, 40)?
-    let inventory = SourceInventory.decode(bytes[48..end])?
-    if visited_programs < inventory.programs.len() {
-        fail Error.Archive { detail: "archive receipt program ownership count" }
-    }
-    .Some(ArchiveReceipt { visited_programs, inventory })
-}
-
-// ============================================================================
-// BNSH, BAHS, NDSR, NDVE extracted stage representation & parsers
-// ============================================================================
-
-pub struct ExtractedStage {
-    pub stage: Stage
-    pub control: Vec<u8>
-    pub code: Vec<u8>
-}
-
-priv fn validate_stage_control_code(control: [u8], code: [u8]) -> () fails { Error } {
-    if archive_u32(control, 0)? != 0x9876_1234 {
-        fail Error.Archive { detail: "shader control magic" }
-    }
-    let expected_len: u64 = if is_native(control) {
-        archive_u32(control, 0x44)?.to_u64()
-    } else {
-        archive_u32(control, 0x704)?.to_u64()
-    }
-    if expected_len != code.len() {
-        fail Error.Archive { detail: "shader control/code lengths disagree" }
-    }
-}
-
-/// Extract a BNSH stage descriptor at byte offset `at` for program slot `slot`.
-pub fn parse_bnsh_descriptor(data: [u8], at: u64, slot: u64) -> ExtractedStage fails { Error } {
-    let ctl_off = archive_pointer(data, at + 8)?
-    let code_off = archive_pointer(data, at + 16)?
-    let code_len = archive_u32(data, at + 24)?.to_u64()
-    let ctl_len = archive_u32(data, at + 28)?.to_u64()
-    if ctl_len < 0x48 || ctl_len > 0x10000 || code_len == 0 || code_len > 0x400000 {
-        fail Error.Archive { detail: "BNSH stage size exceeds native program ingestion contract" }
-    }
-    archive_span_check(data, ctl_off, ctl_len)?
-    archive_span_check(data, code_off, code_len)?
-    let control = data[ctl_off..ctl_off + ctl_len]
-    let code = data[code_off..code_off + code_len]
-    validate_stage_control_code(control, code)?
-    let stage: Stage = match slot {
-        0 => .Vertex
-        1 => .TessControl
-        2 => .TessEval
-        3 => .Geometry
-        4 => .Fragment
-        5 => .Compute
-        _ => {
-            if is_native(control) && control.len() > 0x56 {
-                let kind = control[0x56]
-                if kind == 6 {
-                    .Task
-                } else if kind == 7 {
-                    .Mesh
-                } else {
-                    fail Error.Archive { detail: "BNSH extension is not a native task/mesh stage" }
-                }
-            } else {
-                fail Error.Archive { detail: "BNSH extension is not a native task/mesh stage" }
-            }
-        }
-    }
-    ExtractedStage {
-        stage
-        control: copy_slice(control)
-        code: copy_slice(code)
-    }
-}
-
-priv fn native_stage_from_control_code(control: [u8], code: [u8]) -> Option<Stage> {
-    if control.len() > 0x56 {
-        let kind = control[0x56]
-        if kind == 5 { return .Some(.Compute) }
-        if kind == 6 { return .Some(.Task) }
-        if kind == 7 { return .Some(.Mesh) }
-    }
-    if code.len() < 4 {
-        return .None
-    }
-    let w = u32_unchecked(code, 0)
-    let low5 = w & 31
-    if (low5 != 1 && low5 != 2) || ((w >> 5) & 31) != 4 {
-        return .None
-    }
-    match (w >> 10) & 15 {
-        1 => .Some(.Vertex)
-        2 => .Some(.TessControl)
-        3 => .Some(.TessEval)
-        4 => .Some(.Geometry)
-        5 => .Some(.Fragment)
-        _ => .None
-    }
-}
-
-// --- BAHS program ownership & macro-variation parser (`shader/src/archive/bahs.rs`) ---
-
-priv struct BahsProgram {
-    pub name: str
-    pub variants: Vec<Vec<u64>>
-}
-
-priv struct BahsDeclaration {
-    pub name: str
-    pub mask: u32
-    pub first: u64
-    pub variants: u64
-}
-
-priv fn bahs_array(data: [u8], at: u64, limit: u64) -> (u64, u64) fails { Error } {
-    let size = archive_u32(data, at)?.to_u64()
-    let count = archive_u32(data, at + 4)?.to_u64()
-    if size < 8 || at > limit || size > limit - at {
-        fail Error.Archive { detail: "BAHS array at $at has invalid size" }
-    }
-    archive_span_check(data, at, size)?
-    (at + size, count)
-}
-
-priv fn bahs_record(data: [u8], at: u64, limit: u64, minimum: u64) -> u64 fails { Error } {
-    let size = archive_u32(data, at)?.to_u64()
-    if size < minimum || at > limit || size > limit - at {
-        fail Error.Archive { detail: "BAHS record at $at has invalid size" }
-    }
-    at + size
-}
-
-priv fn bahs_macro_variants(data: [u8], at: u64, limit: u64) -> u64 fails { Error } {
-    let (end, count) = bahs_array(data, at, limit)?
-    if count > (end - at - 8) / 16 {
-        fail Error.Archive { detail: "BAHS macro count exceeds its array" }
-    }
-    let cursor = at + 8
-    let variants: u64 = 1
-    for _ in 0..count {
-        let next = bahs_record(data, cursor, end, 16)?
-        let name_len = archive_u32(data, cursor + 4)?.to_u64()
-        let choices = archive_u32(data, cursor + 8)?.to_u64()
-        if name_len == 0 || name_len > next - cursor - 16 || choices == 0 {
-            fail Error.Archive { detail: "BAHS macro at $cursor has invalid choices/name" }
-        }
-        archive_span_check(data, cursor + 16, name_len)?
-        if data[cursor + 16 + name_len - 1] != 0 {
-            fail Error.Archive { detail: "BAHS macro name is not terminated" }
-        }
-        if choices > std.u64.MAX / variants {
-            fail Error.Archive { detail: "BAHS macro variation count overflow" }
-        }
-        variants *= choices
-        cursor = next
-    }
-    if cursor != end {
-        fail Error.Archive { detail: "BAHS macro records do not fill their array" }
-    }
-    variants
-}
-
-priv fn bahs_stage_kind(kind: u32) -> Stage fails { Error } {
-    match kind {
-        0 => .Vertex
-        1 => .Fragment
-        2 => .Geometry
-        3 => .Compute
-        4 => .Task
-        5 => .Mesh
-        _ => fail Error.Archive { detail: "BAHS unsupported binary stage kind $kind" }
-    }
-}
-
-priv fn parse_bahs_programs(
-    data: [u8],
-    first_entry: u64,
-    pool: u64,
-    sources: Map<u64, Stage>
-) -> Vec<BahsProgram> fails { Error } {
-    if first_entry < 24 {
-        fail Error.Archive { detail: "BAHS binary array header precedes file" }
-    }
-    let array_at = first_entry - 24
-    let (binary_end, binary_count) = bahs_array(data, array_at, pool)?
-    if binary_count == 0 || binary_count > (binary_end - array_at - 8) / 32 {
-        fail Error.Archive { detail: "BAHS binary count exceeds its array" }
-    }
-    let binaries: Vec<(u64, u32)> = Vec.with_capacity(binary_count)
-    let cursor = array_at + 8
-    for _ in 0..binary_count {
-        let next = bahs_record(data, cursor, binary_end, 32)?
-        let kind = archive_u32(data, cursor + 4)?
-        let entry = cursor + 16
-        let expected = bahs_stage_kind(kind)?
-        if sources.lookup(entry) != .Some(expected) {
-            fail Error.Archive { detail: "BAHS binary at $entry lacks its declared stage source" }
-        }
-        binaries.push((entry, kind))
-        cursor = next
-    }
-    if cursor != binary_end {
-        fail Error.Archive { detail: "BAHS binary records do not fill their array" }
-    }
-
-    let (program_end, program_count) = bahs_array(data, binary_end, pool)?
-    if program_count == 0 || program_count > (program_end - binary_end - 8) / 16 {
-        fail Error.Archive { detail: "BAHS program count exceeds its array" }
-    }
-    let decls: Vec<BahsDeclaration> = Vec.with_capacity(program_count)
-    cursor = binary_end + 8
-    for _ in 0..program_count {
-        let next = bahs_record(data, cursor, program_end, 16)?
-        let name_len = archive_u32(data, cursor + 4)?.to_u64()
-        let mask = archive_u32(data, cursor + 8)?
-        let first = archive_u32(data, cursor + 12)?.to_u64()
-        if name_len == 0 || name_len > next - cursor - 16 || mask == 0 || (mask & 0xffff_ffc0u32) != 0 {
-            fail Error.Archive { detail: "BAHS program at $cursor has invalid name/stages" }
-        }
-        archive_span_check(data, cursor + 16, name_len)?
-        if data[cursor + 16 + name_len - 1] != 0 {
-            fail Error.Archive { detail: "BAHS program name is not terminated UTF-8" }
-        }
-        let name = try {
-            std.text.from_utf8_slice(data[cursor + 16..cursor + 16 + name_len - 1])?
-        } catch {
-            std.Malformed { .. } => fail Error.Archive { detail: "BAHS program name is not terminated UTF-8" }
-        }
-        let macros_at = cursor + 16 + name_len
-        let variants = bahs_macro_variants(data, macros_at, next)?
-        let (meta1, _) = bahs_array(data, macros_at, next)?
-        let (meta2, _) = bahs_array(data, meta1, next)?
-        let (meta3, _) = bahs_array(data, meta2, next)?
-        if meta3 != next {
-            fail Error.Archive { detail: "BAHS program metadata does not fill its record" }
-        }
-        decls.push(BahsDeclaration { name, mask, first, variants })
-        cursor = next
-    }
-    if cursor != program_end || decls[0].first != 0 {
-        fail Error.Archive { detail: "BAHS program array/binary ownership boundary" }
-    }
-
-    let result: Vec<BahsProgram> = Vec.with_capacity(program_count)
-    for idx in 0..program_count {
-        let decl = decls[idx]
-        let end = if idx + 1 < program_count { decls[idx + 1].first } else { binary_count }
-        let kinds: Vec<u32> = Vec.new()
-        for k in 0..6 {
-            let ku = k.to_u32()
-            if (decl.mask & (1u32 << ku)) != 0 {
-                kinds.push(ku)
-            }
-        }
-        let klen = kinds.len()
-        if klen == 0 || decl.variants > std.u64.MAX / klen {
-            fail Error.Archive { detail: "BAHS program binary count overflow" }
-        }
-        let expected_count = decl.variants * klen
-        if end > binary_count || end < decl.first || (end - decl.first) != expected_count {
-            fail Error.Archive { detail: "BAHS program ${decl.name} macro/stage cardinality differs from its binary range" }
-        }
-        let variants: Vec<Vec<u64>> = Vec.with_capacity(decl.variants)
-        for v in 0..decl.variants {
-            let group_base = decl.first + v * klen
-            let group_entries: Vec<u64> = Vec.with_capacity(klen)
-            for j in 0..klen {
-                let (entry, bkind) = binaries[group_base + j]
-                if bkind != kinds[j] {
-                    fail Error.Archive { detail: "BAHS program ${decl.name} binary kinds differ from its stage mask" }
-                }
-                group_entries.push(entry)
-            }
-            variants.push(group_entries)
-        }
-        result.push(BahsProgram { name: decl.name, variants })
-    }
-    result
-}
-
-// ============================================================================
-// Discovery engine (linear because it holds optional bsqlite `ArchiveStore`)
-// ============================================================================
-
-@derive(Copy, Eq, Show)
-pub struct DiscoveryProgress {
-    pub archives: u64
-    pub programs: u64
-    pub unique_stages: u64
-    pub compute_stages: u64
-    pub graphics_stages: u64
-    pub cache_hits: u64
-    pub cache_rebuilt: u64
-}
-
-pub fn DiscoveryProgress.zero() -> DiscoveryProgress {
-    DiscoveryProgress {
-        archives: 0
-        programs: 0
-        unique_stages: 0
-        compute_stages: 0
-        graphics_stages: 0
-        cache_hits: 0
-        cache_rebuilt: 0
-    }
-}
-
-pub linear struct Discovery {
-    priv dictionaries: Map<u32, Vec<u8>>
-    priv dictionary_hash: [u8; 32]
-    priv seen: Set<Vec<u8>>
-    priv progress: DiscoveryProgress
-    priv root: str
-    priv inventory: SourceInventory
-    /// Zero or one element.
-    priv store: Vec<ArchiveStore>
-    priv read_only_store: bool
-}
-
-pub fn Discovery.new_native(native_source_directory: str) -> Discovery {
-    Discovery {
-        dictionaries: Map.new()
-        dictionary_hash: ZERO_DIGEST
-        seen: Set.new()
-        progress: DiscoveryProgress.zero()
-        root: native_source_directory.clone()
-        inventory: SourceInventory.empty()
-        store: Vec.new_linear<ArchiveStore>()
-        read_only_store: false
-    }
-}
-
-pub fn Discovery.set_read_only(mut d: Discovery, ro: bool) {
-    d.read_only_store = ro
-}
-
-pub fn Discovery.progress(d: Discovery) -> DiscoveryProgress {
-    d.progress
-}
-
-pub fn Discovery.dictionary_count(d: Discovery) -> u64 {
-    d.dictionaries.len()
-}
-
-/// `Pack/ZsDic.pack.zs`: a plain-zstd SARC containing real `.zsdic` data.
-pub fn Discovery.dictionaries(mut d: Discovery, bytes: [u8]) -> () fails { Error } {
-    let _ = extract_zstd_dictionaries(bytes, mut d.dictionaries)?
-    let combined = std.bytes.Bytes.with_capacity(64)
-    combined.push_bytes(d.dictionary_hash)
-    combined.push_bytes(std.crypto.sha256(bytes))
-    d.dictionary_hash = std.crypto.sha256(combined.view_of())
-}
-
-priv fn Discovery.ensure_reader(mut d: Discovery) -> () needs { std.sys.Fs } fails { Error } {
-    if d.store.is_empty_linear() {
-        if ArchiveStore.open_ro(d.root)? is .Some(opened) {
-            d.store.push_linear(move opened)
-        }
-    }
-}
-
-priv fn Discovery.ensure_writer(mut d: Discovery) -> () needs { std.sys.Fs } fails { Error } {
-    if d.read_only_store {
-        fail Error.Persistence { detail: "archive source store is read-only" }
-    }
-    if !d.store.is_empty_linear() && !d.store[0].read_only {
-        return
-    }
-    let writable = ArchiveStore.open_rw(d.root)?
-    let old = std.mem.replace(mut d.store, Vec.new_linear<ArchiveStore>())
-    old.drain_with { move s => s.close() }
-    d.store.push_linear(move writable)
-}
-
-fn archive_receipt_key(dict_hash: [u8; 32], name: str, bytes: [u8]) -> [u8; 32] {
-    let id_str = discovery_identity()
-    let name_bytes = std.bytes.of_str(name)
-    let out = std.bytes.Bytes.with_capacity(8 + id_str.len() + 32 + 8 + name_bytes.len() + 32)
-    out.push_bytes(RECEIPT_MAGIC)
-    out.push_str(id_str)
-    out.push_bytes(dict_hash)
-    out.push_u64_le(name_bytes.len())
-    out.push_bytes(name_bytes.view_of())
-    out.push_bytes(std.crypto.sha256(bytes))
-    std.crypto.sha256(out.view_of())
-}
-
-pub fn Discovery.ingest(mut d: Discovery, name: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { Error } {
-    d.ingest_with_progress(name, bytes, { => () })?
-}
-
-pub fn Discovery.ingest_with_progress(
-    mut d: Discovery,
-    name: str,
-    bytes: [u8],
-    pulse: () -> ()
-) -> () needs { std.sys.Fs } fails { Error } {
-    d.ensure_reader()?
-    let key = archive_receipt_key(d.dictionary_hash, name, bytes)
-
-    // Check archive receipt cache first.
-    let cached_blob: Option<Vec<u8>> = if d.store.is_empty_linear() {
-        .None
-    } else {
-        d.store[0].read_receipt(name, key)?
-    }
-    if cached_blob is .Some(raw) {
-        let parsed: Option<ArchiveReceipt> = try {
-            decode_archive_receipt(raw.view_of(), key)?
-        } catch {
-            _ => .None
-        }
-        if parsed is .Some(receipt) {
-            d.restore_archive(receipt, pulse)?
-            d.progress.cache_hits += 1
-            d.progress.archives += 1
-            return ()
-        }
-    }
-
-    d.progress.cache_rebuilt += 1
-    let first_program = d.inventory.programs.len()
-    let visited_before = d.progress.programs
-    d.ensure_writer()?
-    // One transaction per archive: its originals and receipt land together.
-    d.store[0].begin()?
-    try {
-        d.scan_archive(name, bytes, 0, pulse)?
-    } catch {
-        e => {
-            d.store[0].roll_back()
-            fail e
-        }
-    }
-    let slice_len = d.inventory.programs.len() - first_program
-    let new_progs: Vec<SourceProgram> = Vec.with_capacity(slice_len)
-    for i in first_program..d.inventory.programs.len() {
-        new_progs.push(d.inventory.programs[i].clone())
-    }
-    let receipt_bytes = encode_archive_receipt(
-        key,
-        d.progress.programs - visited_before,
-        new_progs.view_of()
-    )?
-    d.store[0].publish_receipt(name, key, receipt_bytes)?
-    d.store[0].commit()?
-    d.progress.archives += 1
-}
-
-priv fn Discovery.restore_archive(
-    mut d: Discovery,
-    receipt: ArchiveReceipt,
-    pulse: () -> ()
-) -> () fails { Error } {
-    if receipt.visited_programs > std.u64.MAX - d.progress.programs {
-        fail Error.Archive { detail: "archive receipt program count overflow" }
-    }
-    d.progress.programs += receipt.visited_programs
-    for i in 0..receipt.inventory.programs.len() {
-        let prog = receipt.inventory.programs[i]
-        for j in 0..prog.stages.len() {
-            let st = prog.stages[j]
-            let key_vec = digest_to_vec(st.source)
-            if d.seen.insert(move key_vec) {
-                d.progress.unique_stages += 1
-                if st.stage == .Compute {
-                    d.progress.compute_stages += 1
-                } else {
-                    d.progress.graphics_stages += 1
-                }
-            }
-        }
-        if i % 128 == 127 {
-            pulse()
-        }
-        d.inventory.programs.push(prog.clone())
-    }
-}
-
-priv fn find_bnsh_from(data: [u8], start: u64) -> Option<u64> {
-    if data.len() < 8 || start + 8 > data.len() {
-        return .None
-    }
-    let limit = data.len() - 8
-    for pos in start..=limit {
-        if data[pos] == 66
-            && data[pos + 1] == 78
-            && data[pos + 2] == 83
-            && data[pos + 3] == 72
-            && data[pos + 4] == 0
-            && data[pos + 5] == 0
-            && data[pos + 6] == 0
-            && data[pos + 7] == 0
-        {
-            return .Some(pos)
-        }
-    }
-    .None
-}
-
-priv fn Discovery.scan_archive(
-    mut d: Discovery,
-    name: str,
-    bytes: [u8],
-    depth: u64,
-    pulse: () -> ()
-) -> () needs { std.sys.Fs } fails { Error } {
+priv fn search(file: [u8], known: Dictionaries, depth: u32, mut out: Vec<Source>) fails { Error } {
     if depth > 16 {
-        fail Error.Archive { detail: "archive nesting exceeds format safety limit" }
+        fail bad("files inside files without end")
     }
-    let decoded_vec = decode_container(bytes, d.dictionaries)?
-    let decoded = decoded_vec.view_of()
-    if bytes_starts_with(decoded, SARC_MAGIC) {
-        let members = parse_sarc(decoded)?
-        for i in 0..members.len() {
-            let m = members[i]
-            d.scan_archive("$name/${m.name}", decoded[m.start..m.end], depth + 1, pulse)?
+    let data = unpack(file, known)?
+    if starts(data, SARC) {
+        for (from, to) in members(data)? {
+            search(data[from..to], known, depth + 1, mut out)?
         }
-        return ()
-    }
-    if bytes_starts_with(decoded, BAHS_MAGIC) {
-        d.scan_bahs(name, decoded, pulse)?
-        return ()
-    }
-    if bytes_starts_with(decoded, NDSR_MAGIC) {
-        d.scan_ndsr(name, decoded, pulse)?
-        return ()
-    }
-    if bytes_starts_with(decoded, NDVE_MAGIC) {
-        d.scan_ndve(name, decoded, pulse)?
-        return ()
-    }
-
-    let shadow_map: Map<u64, Set<u64>> = Map.new()
-    if name.starts_with("Shader/Model.Product.") && bytes_starts_with(decoded, FSHA_MAGIC) {
-        let rows = model_shadow_variations(decoded)?
-        for i in 0..rows.len() {
-            let row = rows[i]
-            let existing = shadow_map.lookup(row.bnsh_offset)
-            let s: Set<u64> = match existing {
-                .Some(prev) => prev
-                .None => Set.new()
-            }
-            let _ = s.insert(row.variation)
-            shadow_map.insert(row.bnsh_offset, move s)
-        }
-    }
-
-    let at: u64 = 0
-    let found: u64 = 0
-    while find_bnsh_from(decoded, at) is .Some(base) {
-        if base + 0x64 <= decoded.len() && bytes_eq(decoded[base + 0x60..base + 0x64], GRSC_MAGIC) {
-            let length = archive_u32(decoded, base + 0x1c)?.to_u64()
-            if length < 0x88 {
-                fail Error.Archive { detail: "BNSH length excludes its variation header" }
-            }
-            archive_span_check(decoded, base, length)?
-            let shader_slice = decoded[base..base + length]
-            let assignments: Set<u64> = match shadow_map.remove(base) {
-                .Some(s) => s
-                .None => Set.new()
-            }
-            d.scan_bnsh("$name BNSH@${hex_number(base)}", shader_slice, mut assignments, pulse)?
-            if assignments.len() != 0 {
-                fail Error.Archive { detail: "declared Model shadow program missing native stages" }
-            }
-            found += 1
-            at = base + length
-        } else {
-            at = base + 8
-        }
-    }
-    if bytes_starts_with(decoded, FSHA_MAGIC) && found == 0 {
-        fail Error.Archive { detail: "FSHA shader archive contains no supported BNSH program blocks" }
-    }
-    if shadow_map.len() != 0 {
-        fail Error.Archive { detail: "declared Model shadow BNSH block not discovered" }
+    } else if starts(data, BAHS) {
+        listed(data, mut out)?
+    } else if starts(data, NDSR) {
+        rows(data, mut out)?
+    } else if starts(data, NDVE) {
+        movies(data, mut out)?
+    } else {
+        named(data, mut out)?
     }
 }
 
-priv fn Discovery.scan_bnsh(
-    mut d: Discovery,
-    label: str,
-    data: [u8],
-    mut shadow_variations: Set<u64>,
-    pulse: () -> ()
-) -> () needs { std.sys.Fs } fails { Error } {
-    archive_span_check(data, 0x0c, 2)?
-    if data[0x0c] != 0xff || data[0x0d] != 0xfe {
-        fail Error.Archive { detail: "BNSH non-little-endian format" }
+/// Blocks of programs, anywhere in the file.
+priv fn named(data: [u8], mut out: Vec<Source>) fails { Error } {
+    let at: u64 = 0
+    while at < data.len() {
+        let base = std.bytes.find(data, at, data.len(), NAMED)
+        if base + 0x64 > data.len() {
+            return
+        }
+        if !starts(data[base + 0x60..base + 0x64], GRSC) {
+            at = base + 8
+            continue
+        }
+        let size = read32(data, base + 0x1c)?
+        if size < 0x88 {
+            fail bad("block of programs too short for its header")
+        }
+        block(part(data, base, size)?, mut out)?
+        at = base + size
     }
-    archive_span_check(data, 8, 4)?
-    let extended_header = data[8] == 1 && data[9] == 4 && data[10] == 2 && data[11] == 0
-    let count = archive_u32(data, 0x7c)?.to_u64()
-    let table = archive_pointer(data, 0x80)?
-    if count > std.u64.MAX / 0x40 {
-        fail Error.Archive { detail: "BNSH variation count overflow" }
-    }
-    archive_span_check(data, table, count * 0x40)?
-    for idx in 0..count {
-        let program = archive_pointer(data, table + idx * 0x40 + 0x10)?
+}
+
+priv fn block(data: [u8], mut out: Vec<Source>) fails { Error } {
+    let slots: u64 = if word(data, 8) == 0x0002_0401 { 9 } else { 8 }
+    let table = read64(data, 0x80)?
+    for i in 0..read32(data, 0x7c)? {
+        let program = read64(data, table + i * 0x40 + 0x10)?
         if program == 0 {
             continue
         }
-        if extended_header {
-            archive_span_check(data, program, 0x50)?
-        }
-        let slots: u64 = if extended_header { 9 } else { 8 }
-        let stages: Vec<ExtractedStage> = Vec.with_capacity(slots)
+        let task: Option<Source> = .None
+        let mesh: Option<Source> = .None
         for slot in 0..slots {
-            let at = program + 8 + slot * 8
-            let ptr_opt: Option<u64> = try {
-                .Some(archive_pointer(data, at)?)
-            } catch {
-                e => {
-                    if slot >= 6 {
-                        .None
-                    } else {
-                        fail e
-                    }
-                }
+            // Older files end before the extra places.
+            let extra = slot >= EXTRA_SLOTS
+            let at = read64(data, program + 8 + slot * 8) catch {
+                e => { if extra { continue }; fail e }
             }
-            let .Some(ptr) = ptr_opt else { continue }
-            if ptr == 0 {
+            if at == 0 {
                 continue
             }
-            if slot < 6 {
-                let st = parse_bnsh_descriptor(data, ptr, slot)?
-                stages.push(st)
-            } else {
-                let st_opt: Option<ExtractedStage> = try {
-                    .Some(parse_bnsh_descriptor(data, ptr, slot)?)
-                } catch {
-                    _ => .None
-                }
-                if st_opt is .Some(st) {
-                    stages.push(st)
-                }
+            let found = described(data, at) catch {
+                e => { if extra { continue }; fail e }
+            }
+            let .Some(s) = found else {
+                continue
+            }
+            match s.kind() {
+                TASK => task = .Some(s)
+                MESH => mesh = .Some(s)
+                _ => out.push(s)
             }
         }
-        if !stages.is_empty() {
-            let is_shadow = shadow_variations.remove(idx)
-            d.record_program("$label BNSH variation $idx", stages.view_of(), is_shadow, pulse)?
+        join(move task, move mesh, mut out)
+    }
+}
+
+/// The shader one descriptor of a block points at.
+priv fn described(data: [u8], at: u64) -> Option<Source> fails { Error } {
+    let control = part(data, read64(data, at + 8)?, read32(data, at + 28)?)?
+    let code = part(data, read64(data, at + 16)?, read32(data, at + 24)?)?
+    native(control, code)
+}
+
+/// The shader, unless it is for the older card.
+priv fn native(control: [u8], code: [u8]) -> Option<Source> {
+    if is_native(control) && control.len() > 0x56 { .Some(Source.new(control, code)) } else { .None }
+}
+
+priv const TASK: u8 = 6
+priv const MESH: u8 = 7
+
+priv fn Source.kind(s: Source) -> u8 {
+    s.control[0x56]
+}
+
+/// A mesh shader is compiled together with the task shader before it.
+priv fn join(move task: Option<Source>, move mesh: Option<Source>, mut out: Vec<Source>) {
+    match mesh {
+        .Some(m) => {
+            match task {
+                .Some(t) => {
+                    out.push(m.after(t))
+                    out.push(t)
+                }
+                .None => out.push(m)
+            }
+        }
+        .None => {
+            if task is .Some(t) {
+                out.push(t)
+            }
         }
     }
 }
 
-priv struct BahsCandidate {
-    pub at: u64
-    pub ctl: u64
-    pub own_len: u64
-    pub stage: ExtractedStage
-}
-
-priv fn Discovery.scan_bahs(
-    mut d: Discovery,
-    label: str,
-    data: [u8],
-    pulse: () -> ()
-) -> () needs { std.sys.Fs } fails { Error } {
-    let length = archive_u32(data, 0x18)?.to_u64()
-    let pool = archive_u32(data, 0x1c)?.to_u64()
-    archive_span_check(data, pool, length)?
-    let found: Vec<BahsCandidate> = Vec.new()
-    let scan_limit = if pool > 16 { pool - 16 } else { 0 }
+/// A list of shaders that point back at their headers, with all code after it.
+/// A program's task shader comes right before its mesh shader.
+priv fn listed(data: [u8], mut out: Vec<Source>) fails { Error } {
+    let codes = part(data, read32(data, 0x1c)?, read32(data, 0x18)?)?
+    let end = read32(data, 0x1c)?
+    let task: Option<Source> = .None
     let at: u64 = 0
-    while at < scan_limit {
-        let offset = archive_u32(data, at)?.to_u64()
-        let zero = archive_u32(data, at + 4)?
-        let ctl_len = archive_u32(data, at + 8)?.to_u64()
-        let rel_i64 = archive_u32(data, at + 12)?.to_i32().to_i64()
-        let ctl_i64 = at.to_i64() + rel_i64
-        if zero == 0 && offset % 0x100 == 0 && ctl_len >= 0x48 && ctl_len <= 0x10000 && ctl_i64 >= 0 {
-            let ctl = ctl_i64.to_u64()
-            if ctl <= pool && ctl_len <= pool - ctl {
-                let control = data[ctl..ctl + ctl_len]
-                if is_native(control) {
-                    let code_len = archive_u32(control, 0x44)?.to_u64()
-                    if code_len > 0 && code_len <= 0x400000 && offset <= length && code_len <= length - offset {
-                        let code = data[pool + offset..pool + offset + code_len]
-                        if native_stage_from_control_code(control, code) is .Some(stage) {
-                            validate_stage_control_code(control, code)?
-                            let raw_own = archive_u32(control, 0x30)?
-                            let own_len: u64 = if raw_own == 0 { 0xd8 } else { raw_own.to_u64() }
-                            found.push(BahsCandidate {
-                                at
-                                ctl
-                                own_len
-                                stage: ExtractedStage {
-                                    stage
-                                    control: copy_slice(control)
-                                    code: copy_slice(code)
-                                }
-                            })
-                        }
-                    }
-                }
-            }
-        }
+    while at + 16 < end {
+        let from = word(data, at).to_u64()
+        let size = word(data, at + 8).to_u64()
+        let back = word(data, at + 12).to_i32().to_i64() + at.to_i64()
+        let sound = word(data, at + 4) == 0 && from % 0x100 == 0 && size >= 0x57 && size <= 0x1_0000 && back >= 0
         at += 4
-    }
-
-    let spans: Vec<(u64, u64)> = Vec.with_capacity(found.len())
-    for i in 0..found.len() {
-        spans.push((found[i].ctl, found[i].ctl + found[i].own_len))
-    }
-    spans.sort_by { a, b =>
-        if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater }
-        else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater }
-        else { .Equal }
-    }
-    let merged: Vec<(u64, u64)> = Vec.new()
-    for i in 0..spans.len() {
-        let s = spans[i]
-        if !merged.is_empty() && s.0 <= merged[merged.len() - 1].1 {
-            let last_idx = merged.len() - 1
-            if s.1 > merged[last_idx].1 {
-                merged[last_idx] = (merged[last_idx].0, s.1)
-            }
-        } else {
-            merged.push(s)
-        }
-    }
-
-    let active: u64 = 0
-    let sources: Map<u64, ExtractedStage> = Map.new()
-    let kinds: Map<u64, Stage> = Map.new()
-    let first_entry: Option<u64> = .None
-    for i in 0..found.len() {
-        let cand = found[i]
-        while active < merged.len() && merged[active].1 <= cand.at {
-            active += 1
-        }
-        if active == merged.len() || cand.at < merged[active].0 {
-            if first_entry is .None {
-                first_entry = .Some(cand.at)
-            }
-            kinds.insert(cand.at, cand.stage.stage)
-            sources.insert(cand.at, cand.stage)
-        }
-    }
-    let .Some(first) = first_entry else {
-        fail Error.Archive { detail: "$label: BAHS has no supported native shader records" }
-    }
-    let programs = parse_bahs_programs(data, first, pool, kinds)?
-    for p_idx in 0..programs.len() {
-        let group = programs[p_idx]
-        for v_idx in 0..group.variants.len() {
-            let entries = group.variants[v_idx]
-            let stages: Vec<ExtractedStage> = Vec.with_capacity(entries.len())
-            for e_idx in 0..entries.len() {
-                let .Some(st) = sources.lookup(entries[e_idx]) else {
-                    fail Error.Archive { detail: "$label: missing BAHS entry" }
-                }
-                stages.push(st)
-            }
-            let records: Vec<str> = []
-            for at in entries {
-                records.push(hex_number(at))
-            }
-            let offsets = std.text.join(records, ",")
-            d.record_program(
-                "$label BAHS program $p_idx ${group.name} variant $v_idx records=[$offsets]",
-                stages.view_of(),
-                false,
-                pulse
-            )?
-        }
-    }
-}
-
-priv fn ndsr_part(data: [u8], name: str, table_end: u64, row: u64, tag: u32) -> [u8] fails { Error } {
-    let at = 0x14 + row * 8
-    let offset = archive_u32(data, at)?.to_u64()
-    let packed = archive_u32(data, at + 4)?
-    if (packed & 0xf) != tag || offset < table_end {
-        fail Error.Archive { detail: "$name: invalid NDSR record $row" }
-    }
-    let len = (packed >> 4).to_u64()
-    archive_span_check(data, offset, len)?
-    data[offset..offset + len]
-}
-
-priv fn ndsr_stage(
-    data: [u8],
-    name: str,
-    table_end: u64,
-    row: u64,
-    tag: u32,
-    kind: u8,
-    stage: Stage
-) -> ExtractedStage fails { Error } {
-    let control = ndsr_part(data, name, table_end, row, tag)?
-    let code = ndsr_part(data, name, table_end, row + 1, tag + 1)?
-    if !is_native(control) || control.len() <= 0x56 || control[0x56] != kind {
-        fail Error.Archive { detail: "$name: invalid NDSR stage at record $row" }
-    }
-    ExtractedStage {
-        stage
-        control: copy_slice(control)
-        code: copy_slice(code)
-    }
-}
-
-priv fn Discovery.scan_ndsr(
-    mut d: Discovery,
-    name: str,
-    data: [u8],
-    pulse: () -> ()
-) -> () needs { std.sys.Fs } fails { Error } {
-    archive_span_check(data, 0x13, 1)?
-    let variant = data[0x13]
-    let fixed: u64 = if variant == 0 {
-        24
-    } else if variant == 5 || variant == 6 {
-        18
-    } else {
-        return ()
-    }
-    let count = archive_u32(data, 0xc)?.to_u64()
-    if count < fixed || (count - fixed) % 12 != 0 {
-        fail Error.Archive { detail: "$name: invalid NDSR record count $count" }
-    }
-    let records_bytes = count * 8
-    archive_span_check(data, 0x14, records_bytes)?
-    let table_end = 0x14 + records_bytes
-
-    if variant == 0 {
-        let row: u64 = 4
-        while row < fixed {
-            let vs = ndsr_stage(data, name, table_end, row, 0, 0, .Vertex)?
-            let fs = ndsr_stage(data, name, table_end, row + 2, 3, 1, .Fragment)?
-            d.record_program("$name NDSR[$row]", [vs, fs], false, pulse)?
-            row += 4
-        }
-    } else {
-        let fixed_rows: [u64; 5] = [2, 5, 8, 11, 14]
-        for i in 0..5 {
-            let r = fixed_rows[i]
-            let cs = ndsr_stage(data, name, table_end, r, 6, 5, .Compute)?
-            d.record_program("$name NDSR[$r]", [cs], false, pulse)?
-        }
-    }
-    let row = fixed + 2
-    while row < count {
-        let cs = ndsr_stage(data, name, table_end, row, 6, 5, .Compute)?
-        d.record_program("$name NDSR[$row]", [cs], false, pulse)?
-        row += 4
-    }
-}
-
-priv fn Discovery.scan_ndve(
-    mut d: Discovery,
-    name: str,
-    data: [u8],
-    pulse: () -> ()
-) -> () needs { std.sys.Fs } fails { Error } {
-    let ver = archive_u32(data, 4)?
-    let zero = archive_u32(data, 8)?
-    let first_len = archive_u32(data, 0xc)?.to_u64()
-    let second_len = archive_u32(data, 0x10)?.to_u64()
-    let first_at = 0x18 + 8 * archive_u32(data, 0x14)?.to_u64()
-    let second_at = first_at + first_len
-    if ver != 0x0ff0_0005 || zero != 0 || second_len == 0 || second_at + second_len != data.len() {
-        fail Error.Archive { detail: "unsupported NDVE version or payload lengths" }
-    }
-
-    // First payload: NDSR variant-1 movie setup.
-    archive_span_check(data, first_at, first_len)?
-    let ndsr = data[first_at..first_at + first_len]
-    archive_span_check(ndsr, 0, 0x14)?
-    let count = archive_u32(ndsr, 0xc)?.to_u64()
-    if !bytes_eq(ndsr[0..4], NDSR_MAGIC) || ndsr[0x13] != 1 || count != 9 {
-        fail Error.Archive { detail: "unsupported NDVE NDSR layout" }
-    }
-    let table_end = 0x14 + count * 8
-    archive_span_check(ndsr, 0, table_end)?
-    let ndsr_rows: [u64; 2] = [2, 7]
-    for i in 0..2 {
-        let row = ndsr_rows[i]
-        let ctrl = ndsr_part(ndsr, name, table_end, row, 6)?
-        let code = ndsr_part(ndsr, name, table_end, row + 1, 7)?
-        if !is_native(ctrl) || ctrl.len() <= 0x56 || ctrl[0x56] != 5 {
-            fail Error.Archive { detail: "$name NDSR[$row]: expected native compute control" }
-        }
-        let st = ExtractedStage { stage: .Compute, control: copy_slice(ctrl), code: copy_slice(code) }
-        d.record_program("$name NDSR[$row]", [st], false, pulse)?
-    }
-
-    // Second payload: RLA1 footer and directory.
-    archive_span_check(data, second_at, second_len)?
-    let archive = data[second_at..second_at + second_len]
-    if archive.len() < 8 {
-        fail Error.Archive { detail: "short NDVE RLA1 footer" }
-    }
-    let footer = archive.len() - 8
-    if archive_u32(archive, footer + 4)? != RLA1_MAGIC_BE {
-        fail Error.Archive { detail: "missing NDVE RLA1 footer" }
-    }
-    let directory = archive_u32(archive, footer)?.to_u64()
-    if directory > footer {
-        fail Error.Archive { detail: "invalid NDVE RLA1 directory offset" }
-    }
-    let dir = archive[directory..footer]
-    let entry_count = archive_u32(dir, 4)?.to_u64()
-    if entry_count > 64 {
-        fail Error.Archive { detail: "too many NDVE RLA1 entries" }
-    }
-    archive_span_check(dir, 8, entry_count * 12)?
-    for e in 0..entry_count {
-        let e_off = 8 + e * 12
-        let id = archive_u32(dir, e_off)?
-        let at = archive_u32(dir, e_off + 4)?.to_u64()
-        let len = archive_u32(dir, e_off + 8)?.to_u64()
-        archive_span_check(archive[0..directory], at, len)?
-        let payload = archive[at..at + len]
-        let progs = archive_u32(payload, 0)?.to_u64()
-        let aux = archive_u32(payload, 4)?.to_u64()
-        if progs > 16 || aux > 2 {
-            fail Error.Archive { detail: "invalid NDVE RLA1 entry $id counts" }
-        }
-        let rows_at = 8 + aux * 8
-        let rows_len = progs * 16
-        archive_span_check(payload, rows_at, rows_len)?
-        for r in 0..progs {
-            let r_off = rows_at + r * 16
-            let prog_at = archive_u32(payload, r_off)?.to_u64()
-            let ctl_len = archive_u32(payload, r_off + 4)?.to_u64()
-            let code_len = archive_u32(payload, r_off + 8)?.to_u64()
-            if prog_at < rows_at + rows_len {
-                fail Error.Archive { detail: "NDVE RLA1 entry $id overlaps its table" }
-            }
-            archive_span_check(payload, prog_at, ctl_len)?
-            archive_span_check(payload, prog_at + ctl_len, code_len)?
-            let ctrl = payload[prog_at..prog_at + ctl_len]
-            let code = payload[prog_at + ctl_len..prog_at + ctl_len + code_len]
-            if !is_native(ctrl) || ctrl.len() <= 0x56 || ctrl[0x56] != 5 {
-                fail Error.Archive { detail: "$name RLA1[${hex_number(id.to_u64())}][$r]: expected native compute control" }
-            }
-            let st = ExtractedStage { stage: .Compute, control: copy_slice(ctrl), code: copy_slice(code) }
-            d.record_program("$name RLA1[${hex_number(id.to_u64())}][$r]", [st], false, pulse)?
-        }
-    }
-}
-
-priv fn Discovery.record_program(
-    mut d: Discovery,
-    label: str,
-    stages: [ExtractedStage],
-    model_shadow: bool,
-    pulse: () -> ()
-) -> () needs { std.sys.Fs } fails { Error } {
-    d.progress.programs += 1
-    if d.progress.programs % 128 == 0 {
-        pulse()
-    }
-    let task_ctrl_opt: Option<Vec<u8>> = .None
-    let task_id: u64 = 0
-    for i in 0..stages.len() {
-        if stages[i].stage == .Task {
-            let (cl, cdl) = source_part_lens(stages[i].control.view_of(), stages[i].code.view_of())?
-            let tc = copy_slice(stages[i].control.view_of()[0..cl])
-            let tid = source_fnv64(tc.view_of(), stages[i].code.view_of()[0..cdl])?
-            task_ctrl_opt = .Some(tc)
-            task_id = tid
-            break
-        }
-    }
-
-    let program_stages: Vec<SourceStage> = Vec.new()
-    for i in 0..stages.len() {
-        let st = stages[i]
-        if !is_native(st.control.view_of()) {
+        if !sound || back.to_u64() + size > end {
             continue
         }
-        let pair_ctrl: Option<[u8]> = if st.stage == .Mesh {
-            match task_ctrl_opt {
-                .Some(tc) => .Some(tc.view_of())
-                .None => .None
-            }
-        } else {
-            .None
-        }
-        let pair_id: u64 = if st.stage == .Mesh { task_id } else { 0 }
-        let digest = source_digest(st.control.view_of(), st.code.view_of(), pair_ctrl, pair_id)?
-        program_stages.push(SourceStage { stage: st.stage, source: digest })
-        let key_vec = digest_to_vec(digest)
-        if !d.seen.insert(move key_vec) {
+        let control = data[back.to_u64()..back.to_u64() + size]
+        if !is_native(control) {
             continue
         }
-        let payload = encode_original(digest, st.control.view_of(), st.code.view_of(), pair_ctrl, pair_id)?
-        d.ensure_writer()?
-        if !d.store.is_empty_linear() {
-            d.store[0].retain_original(d.root, digest, payload.view_of())?
+        let bytes = word(control, 0x44).to_u64()
+        if bytes == 0 || from + bytes > codes.len() {
+            continue
         }
-        d.progress.unique_stages += 1
-        if st.stage == .Compute {
-            d.progress.compute_stages += 1
-        } else {
-            d.progress.graphics_stages += 1
+        let s = Source.new(control, codes[from..from + bytes])
+        if (try s.info()) is .Err(_) {
+            continue
+        }
+        match s.kind() {
+            TASK => {
+                join(move task, .None, mut out)
+                task = .Some(s)
+            }
+            MESH => {
+                join(move task, .Some(s), mut out)
+                task = .None
+            }
+            _ => out.push(s)
         }
     }
-    if !program_stages.is_empty() {
-        d.inventory.programs.push(SourceProgram {
-            name: label.clone()
-            stages: program_stages
-            model_shadow
-        })
-    } else if model_shadow {
-        fail Error.Archive { detail: "$label: no native Model shadow stages" }
+    join(move task, .None, mut out)
+}
+
+/// One row of an NDSR table.
+priv fn row(data: [u8], at: u64) -> [u8] fails { Error } {
+    part(data, read32(data, 0x14 + at * 8)?, read32(data, 0x18 + at * 8)? >> 4)?
+}
+
+/// Headers and code in turns, among rows of other things.
+priv fn rows(data: [u8], mut out: Vec<Source>) fails { Error } {
+    let count = read32(data, 0xc)?
+    check(data, 0x14, count * 8)?
+    for i in 1..count {
+        let control = row(data, i - 1)?
+        if native(control, row(data, i)?) is .Some(s) {
+            out.push(s)
+        }
     }
 }
 
-pub fn Discovery.finish(move d: Discovery) -> DiscoveryProgress needs { std.sys.Fs } fails { Error } {
-    d.finish_with_progress({ => () })?
-}
-
-pub fn Discovery.finish_with_progress(
-    move d: Discovery,
-    pulse: () -> ()
-) -> DiscoveryProgress needs { std.sys.Fs } fails { Error } {
-    let Discovery { inventory, root, progress, store, .. } = move d
-    store.drain_with { move s => s.close() }
-    pulse()
-    inventory.save_native(root)?
-    progress
-}
-
-pub fn Discovery.close(move d: Discovery) needs { std.sys.Fs } {
-    let Discovery { store, .. } = move d
-    store.drain_with { move s => s.close() }
+/// The movie player's shaders: a table of rows, then an archive of its own.
+priv fn movies(data: [u8], mut out: Vec<Source>) fails { Error } {
+    let first = 0x18 + 8 * read32(data, 0x14)?
+    let size = read32(data, 0xc)?
+    rows(part(data, first, size)?, mut out)?
+    let packed = part(data, first + size, read32(data, 0x10)?)?
+    if packed.len() < 8 {
+        fail bad("movie shaders cut short")
+    }
+    let list = read32(packed, packed.len() - 8)?
+    for e in 0..read32(packed, list + 4)? {
+        let entry = part(packed, read32(packed, list + 12 + e * 12)?, read32(packed, list + 16 + e * 12)?)?
+        let table = 8 + read32(entry, 4)? * 8
+        for r in 0..read32(entry, 0)? {
+            let at = read32(entry, table + r * 16)?
+            let header = read32(entry, table + r * 16 + 4)?
+            let code = read32(entry, table + r * 16 + 8)?
+            if native(part(entry, at, header)?, part(entry, at + header, code)?) is .Some(s) {
+                out.push(s)
+            }
+        }
+    }
 }

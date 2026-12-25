@@ -4,20 +4,15 @@ namespace ampere_scan
 // inspect CONTROL CODE     print the source analysis
 // flow CONTROL CODE        print the structured plan
 // verify SHARD             recompile a tools/shader_corpus shard and compare
-// sources SHARD ROOT COMPILER  compare source identities, specializations and keys
-// discover ROMFS CACHE         find every shader in the game files
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         try {
-            if args[0] == "verify" || args[0] == "sources" {
+            if args[0] == "verify" {
                 let data = std.sys.Fs.read(args[1])?
-                let tally = if args[0] == "verify" { verify_shard(data) } else { verify_sources(data, args[2], args[3]) }
+                let tally = verify_shard(data)
                 std.sys.Stdio.write_out("identical ${tally.identical} refused ${tally.refused} failed ${tally.failed}\n")?
                 return if tally.failed == 0 { 0u8 } else { 1u8 }
-            }
-            if args[0] == "discover" {
-                return discover(args[1], args[2])
             }
             let inspect = args[0] == "inspect"
             let flow = args[0] == "flow"
@@ -47,19 +42,6 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln(std.text.show(e))
                 1u8
             }
-        }
-    }
-}
-
-priv fn discover(romfs: str, cache: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    try {
-        let inventory = shader_prep.prepare_shader_sources(romfs, cache, { done, total => () })?
-        std.sys.Stdio.eprintln("declarations ${inventory.declarations.len()} profiles ${inventory.profiles.len()} issues ${inventory.issues.len()}")
-        0u8
-    } catch {
-        shader_prep.Error { detail } => {
-            std.sys.Stdio.eprintln(detail)
-            1u8
         }
     }
 }

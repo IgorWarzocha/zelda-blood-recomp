@@ -25,7 +25,7 @@ fn Worker.open(
     let textures = graphics.Textures.new(mut g)?
     let card = Card.new(move g, move recorder, graphics.Space.new(move shared, move table), move textures)
     let pipelines = Pipelines.new(card.gpu)?
-    let shaders = Shaders.open(s.prepared)?
+    let shaders = Shaders.new()
     Worker { world: World.new(move card, move shaders, move pipelines, s.base, due.sink(), frames.sink()), queues: [], ready: 0 }
 }
 

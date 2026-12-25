@@ -1,0 +1,108 @@
+namespace shader
+
+// A shader as the game ships it: what its header says and its code.
+
+/// Why a shader or an archive could not be used.
+@derive(Eq, Show)
+pub enum Error {
+    /// The file is not what its name promises.
+    Archive { detail: str }
+    Shader { cause: ampere_spirv.Error }
+    /// Its images cannot be found through the game's tables.
+    Images
+}
+
+@derive(Eq)
+pub struct Source {
+    pub control: Vec<u8>
+    pub code: Vec<u8>
+    /// The header of the task shader before a mesh shader.
+    pub task: Option<Vec<u8>>
+    priv name: [u8; 32]
+}
+
+priv fn name_of(control: [u8], code: [u8], task: Option<[u8]>) -> [u8; 32] {
+    let all = std.bytes.Bytes.with_capacity(control.len() + code.len() + 96)
+    all.push_str("NATIVE-AMPERE-SOURCE-1")
+    all.push_u64_le(control.len())
+    all.push_bytes(control)
+    all.push_u64_le(code.len())
+    all.push_bytes(code)
+    if task is .Some(t) {
+        all.push_bytes(t)
+    }
+    std.crypto.sha256(all.view_of())
+}
+
+/// Buffers may be longer than the shader; only what its header claims counts.
+pub fn Source.new(control: [u8], code: [u8]) -> Source {
+    let header = control
+    let body = code
+    if is_native(control) && control.len() >= 0x48 {
+        let said = word(control, 0x30).to_u64()
+        let long = if said == 0 { 0xd8 } else { said }
+        let size = std.num.max(word(control, 0x38), word(control, 0x44)).to_u64()
+        header = control[0..std.num.min(long, control.len())]
+        body = code[0..std.num.min(size, code.len())]
+    }
+    Source { control: std.slice.to_vec(header), code: std.slice.to_vec(body), task: .None, name: name_of(header, body, .None) }
+}
+
+/// The mesh shader `s` as it is when `task` runs before it.
+pub fn Source.after(s: Source, task: Source) -> Source {
+    Source {
+        control: s.control.clone()
+        code: s.code.clone()
+        task: .Some(task.control.clone())
+        name: name_of(s.control, s.code, .Some(task.control))
+    }
+}
+
+/// The same for the same shader, wherever it came from.
+pub fn Source.identity(s: Source) -> [u8; 32] {
+    s.name
+}
+
+pub fn Source.info(s: Source) -> ampere_spirv.ProgramInfo fails { Error } {
+    ampere_spirv.inspect(s.control, s.code) catch {
+        e => fail Error.Shader { cause: e }
+    }
+}
+
+pub fn Source.analyze(s: Source) -> ampere_spirv.Analysis fails { Error } {
+    ampere_spirv.analyze(s.control, s.code) catch {
+        e => fail Error.Shader { cause: e }
+    }
+}
+
+pub fn Source.compile(s: Source, spec: ampere_spirv.Specialization) -> ampere_spirv.Artifact fails { Error } {
+    let task: Option<[u8]> = match s.task {
+        .Some(t) => .Some(t.view_of())
+        .None => .None
+    }
+    ampere_spirv.compile(s.control, s.code, task, spec) catch {
+        e => fail Error.Shader { cause: e }
+    }
+}
+
+/// Whether a compute shader multiplies matrices.
+fn has_matrices(s: Source) -> bool {
+    let end = std.num.min(word(s.control, 0x38).to_u64(), s.code.len())
+    let at: u64 = 0
+    while at + 16 <= end {
+        if (s.code[at].to_u32() | (s.code[at + 1].to_u32() << 8)) & 0xfff == 0x23c {
+            return true
+        }
+        at += 16
+    }
+    false
+}
+
+/// Traps outside `data`.
+fn word(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+}
+
+fn is_native(control: [u8]) -> bool {
+    control.len() >= 8 && word(control, 0) == 0x9876_1234 && word(control, 4) == 0xc9
+}

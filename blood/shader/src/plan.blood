@@ -1,0 +1,215 @@
+namespace shader
+
+// How a shader is compiled for this card, as far as the shader alone decides.
+
+/// What the card means for every shader.
+@derive(Copy, Eq, Show)
+pub struct Target {
+    pub sampled_limit: u32
+    pub subgroup_size: u32
+    pub cooperative_matrix: bool
+    pub vulkan_memory_model: bool
+    pub preserved_float16: bool
+    pub shader_fma: ampere_spirv.FmaFeatures
+    pub denorm_flush_32: bool
+    pub dynamic_texture_offsets: bool
+}
+
+/// Constant banks nothing writes while a shader runs, and those it may read
+/// without checking, as long as the buffers behind them are large enough.
+pub fn trusted_banks(a: ampere_spirv.Analysis) -> (u32, u32) {
+    let info = a.program
+    let present: u32 = 0
+    for c in a.constants {
+        if c.bank.to_u64() < ampere_spirv.CBUF_COUNT {
+            present |= 1u32 << c.bank.to_u32()
+        }
+    }
+    let geometry = info.stage == .Geometry
+    let compute = info.stage == .Compute
+    let own = info.constants_bytes != 0 && info.constants_offset % 4 == 0
+    let trusted: u32 = 0
+    for c in a.native_constants {
+        let bank = c.bank.to_u32()
+        if bank.to_u64() >= ampere_spirv.CBUF_COUNT {
+            continue
+        }
+        let buffer = bank >= 3 && (bank < 17 || geometry)
+        let room: u32 = match bank {
+            0 => if compute { 0x800 } else { 0x1000 }
+            1 => if own { info.constants_bytes } else { 0 }
+            2 => if compute { 0 } else { 0x568 }
+            17 => if geometry { 0 } else { 256 }
+            _ => 0
+        }
+        let covers = if buffer { c.minimum_bytes != 0 } else {
+            (present >> bank) & 1 != 0 && room != 0 && room >= c.minimum_bytes
+        }
+        if covers {
+            trusted |= 1u32 << bank
+        }
+    }
+    if a.qualified_constant_bytes is .Some(bytes) {
+        if (present >> 1) & 1 != 0 && own && info.constants_bytes >= bytes {
+            trusted |= 2
+        } else {
+            trusted &= ~2u32
+        }
+    }
+    ((1u32 << ampere_spirv.CBUF_COUNT.to_u32()) - 1, trusted)
+}
+
+/// The two handles a vertex shader takes all its textures from, when that is
+/// all it does. They can then have a table each.
+priv fn two_handles(a: ampere_spirv.Analysis) -> Option<[ampere_spirv.ImageHandle; 2]> {
+    let d = a.program.driver
+    if a.program.stage != .Vertex || a.images.is_empty() || !(d.kind is .Graphics { .. }) {
+        return .None
+    }
+    let first = a.images[0].handle
+    let second: Option<ampere_spirv.ImageHandle> = .None
+    for u in a.images {
+        if u.opcode != 0xb60 || u.kind != .Sampled || u.access != ampere_spirv.ACCESS_READ || u.dimension != 1 || u.comparison {
+            return .None
+        }
+        let .Constant { bank, byte } = u.handle else { return .None }
+        if bank != d.handle_bank() || byte < d.texture_start() || byte >= d.image_start() || (byte - d.texture_start()) % 8 != 0 {
+            return .None
+        }
+        if u.handle != first {
+            if second is .Some(s) {
+                if s != u.handle {
+                    return .None
+                }
+            }
+            second = .Some(u.handle)
+        }
+    }
+    let .Some(s) = second else { return .None }
+    .Some([first, s])
+}
+
+/// Give each of the two handles its own binding.
+priv fn split(mut spec: ampere_spirv.Specialization, a: ampere_spirv.Analysis, handles: [ampere_spirv.ImageHandle; 2]) {
+    let whole = spec.images[0].clone()
+    spec.images.clear()
+    for i in 0..2 {
+        let uses: Vec<u32> = []
+        for u in a.images {
+            if u.handle == handles[i] {
+                uses.push(u.instruction)
+            }
+        }
+        spec.images.push(ampere_spirv.ImageBinding { binding: whole.binding + i.to_u32(), instructions: uses, ..whole.clone() })
+    }
+}
+
+/// Which tables the shader finds its images through.
+priv fn tables(a: ampere_spirv.Analysis, limit: u32) -> Option<ampere_spirv.Specialization> fails { Error } {
+    let spec = ampere_spirv.Specialization.empty()
+    if !a.has_typed_images() {
+        return .Some(spec)
+    }
+    let sampled = false
+    let integers = false
+    for u in a.images {
+        sampled = sampled || u.kind == .Sampled
+        integers = integers || u.supports_canonical_uint()
+    }
+    if limit == 0 && sampled {
+        fail Error.Images
+    }
+    let drawn = a.program.stage == .Vertex || a.program.stage == .Fragment
+    let mixed = integers && drawn
+    let found = ampere_spirv.CanonicalSampledLayout.for_domain(a, if mixed { .FloatAndUint2D } else { .Float })
+    if found.is_none() && mixed {
+        mixed = false
+        found = ampere_spirv.CanonicalSampledLayout.for_domain(a, .Float)
+    } else {
+        mixed = true
+    }
+    let .Some(layout) = found else {
+        return .None
+    }
+    layout.apply(mut spec)
+    if mixed && limit >= 2 && !spec.images.is_empty() {
+        if two_handles(a) is .Some(handles) {
+            split(mut spec, a, handles)
+        }
+    }
+    .Some(spec)
+}
+
+/// Address modes the card's own samplers do.
+priv fn in_hardware(s: ampere_spirv.SamplerBinding) -> bool {
+    if s.address_modes.len() != s.count.to_u64() {
+        return false
+    }
+    for m in s.address_modes {
+        for axis in m {
+            if axis != 1 && axis != 3 && axis != 5 && axis != 6 && axis != 7 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// How to compile a shader, but for what each draw adds.
+pub fn plan(s: Source, a: ampere_spirv.Analysis, t: Target) -> ampere_spirv.Specialization fails { Error } {
+    let info = a.program
+    let .Some(spec) = tables(a, t.sampled_limit)? else {
+        fail Error.Images
+    }
+    let (readonly, trusted) = trusted_banks(a)
+    spec.readonly_constant_banks = readonly
+    spec.qualified_constant_banks = trusted
+    spec.subgroup_size = t.subgroup_size
+    spec.preserved_float16 = t.preserved_float16
+    spec.shader_fma = t.shader_fma
+    spec.denorm_flush_32 = t.denorm_flush_32
+    spec.dynamic_texture_offsets = t.dynamic_texture_offsets
+    spec.vulkan_memory_model = t.vulkan_memory_model && info.stage == .Compute
+    spec.cooperative_matrix = t.cooperative_matrix && t.subgroup_size == 32 && info.stage == .Compute
+        && info.local_size[0] % 32 == 0 && has_matrices(s)
+
+    let unsized = false
+    let sampled: u64 = 0
+    for i in spec.images {
+        unsized = unsized || i.runtime_array(true)
+        if i.kind == .Sampled {
+            sampled += if i.count == ampere_spirv.RUNTIME_SAMPLED_COUNT { 1 } else { i.count.to_u64() }
+        }
+    }
+    let reaches = info.stage != .TessControl && info.stage != .TessEval && info.stage != .Geometry
+    spec.runtime_sampled_images = t.sampled_limit != 0 && reaches && unsized && sampled <= t.sampled_limit.to_u64()
+    let directory = spec.runtime_image_directory()
+    if spec.runtime_sampled_images {
+        spec.runtime_sampled_images = directory
+        for i in 0..spec.images.len() {
+            if spec.images[i].runtime_array(directory) {
+                spec.images[i].count = ampere_spirv.RUNTIME_SAMPLED_COUNT
+            }
+        }
+    }
+    for i in 0..spec.images.len() {
+        if spec.images[i].kind == .Sampled && spec.images[i].shape != .Buffer {
+            spec.images[i].format = 0
+        }
+    }
+    let mapped = spec.runtime_image_directory()
+    for i in 0..spec.samplers.len() {
+        if !in_hardware(spec.samplers[i]) {
+            continue
+        }
+        if spec.samplers[i].runtime_array(mapped) {
+            spec.samplers[i].count = 2
+            spec.samplers[i].address_modes = [[7, 7, 7], [7, 7, 7]]
+        } else {
+            for j in 0..spec.samplers[i].address_modes.len() {
+                spec.samplers[i].address_modes[j] = [7, 7, 7]
+            }
+        }
+    }
+    spec
+}

@@ -1,0 +1,252 @@
+namespace ampere_scan
+
+// How a shard spells the choices a shader was compiled with.
+
+@derive(Eq, Show)
+struct Garbled {
+    detail: str
+}
+
+@derive(Copy)
+struct CodecReader {
+    pos: u64
+}
+
+fn CodecReader.new() -> CodecReader {
+    CodecReader { pos: 0 }
+}
+
+fn CodecReader.remaining(r: CodecReader, data: [u8]) -> u64 {
+    if r.pos >= data.len() { 0 } else { data.len() - r.pos }
+}
+
+fn CodecReader.get_u8(mut r: CodecReader, data: [u8]) -> u8 fails { Garbled } {
+    if r.pos >= data.len() {
+        fail Garbled { detail: "truncated native artifact u8" }
+    }
+    let v = data[r.pos]
+    r.pos += 1
+    v
+}
+
+fn CodecReader.get_bool(mut r: CodecReader, data: [u8]) -> bool fails { Garbled } {
+    let b = r.get_u8(data)?
+    if b == 0 {
+        false
+    } else if b == 1 {
+        true
+    } else {
+        fail Garbled { detail: "invalid native boolean" }
+    }
+}
+
+fn CodecReader.get_u32(mut r: CodecReader, data: [u8]) -> u32 fails { Garbled } {
+    if r.remaining(data) < 4 {
+        fail Garbled { detail: "truncated native artifact u32" }
+    }
+    let v = word_at(data, r.pos)
+    r.pos += 4
+    v
+}
+
+fn CodecReader.get_vec_len(mut r: CodecReader, data: [u8]) -> u64 fails { Garbled } {
+    let n = r.get_u32(data)?.to_u64()
+    if n > r.remaining(data) {
+        fail Garbled { detail: "native vector extent exceeds payload" }
+    }
+    n
+}
+
+priv fn get_scalar(mut r: CodecReader, data: [u8]) -> ampere_spirv.Scalar fails { Garbled } {
+    match r.get_u8(data)? {
+        0 => .Float
+        1 => .Sint
+        2 => .Uint
+        _ => fail Garbled { detail: "native Scalar enum tag" }
+    }
+}
+
+priv fn get_image_shape(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageShape fails { Garbled } {
+    match r.get_u8(data)? {
+        0 => .D1
+        1 => .D2
+        2 => .D3
+        3 => .Cube
+        4 => .Buffer
+        _ => fail Garbled { detail: "native ImageShape enum tag" }
+    }
+}
+
+priv fn get_image_kind(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageKind fails { Garbled } {
+    match r.get_u8(data)? {
+        0 => .Sampled
+        1 => .Storage
+        _ => fail Garbled { detail: "native ImageKind enum tag" }
+    }
+}
+
+priv fn get_geometry_input(mut r: CodecReader, data: [u8]) -> ampere_spirv.GeometryInput fails { Garbled } {
+    match r.get_u8(data)? {
+        0 => .Points
+        1 => .Lines
+        2 => .LinesAdjacency
+        3 => .Triangles
+        4 => .TrianglesAdjacency
+        _ => fail Garbled { detail: "native GeometryInput enum tag" }
+    }
+}
+
+priv fn get_tess_domain(mut r: CodecReader, data: [u8]) -> ampere_spirv.TessDomain fails { Garbled } {
+    match r.get_u8(data)? {
+        0 => .Triangles
+        1 => .Quads
+        2 => .Isolines
+        _ => fail Garbled { detail: "native TessDomain enum tag" }
+    }
+}
+
+priv fn get_tess_spacing(mut r: CodecReader, data: [u8]) -> ampere_spirv.TessSpacing fails { Garbled } {
+    match r.get_u8(data)? {
+        0 => .Equal
+        1 => .FractionalEven
+        2 => .FractionalOdd
+        _ => fail Garbled { detail: "native TessSpacing enum tag" }
+    }
+}
+
+priv fn get_io(mut r: CodecReader, data: [u8]) -> ampere_spirv.Io fails { Garbled } {
+    ampere_spirv.Io {
+        location: r.get_u32(data)?
+        component: r.get_u8(data)?
+        scalar: get_scalar(mut r, data)?
+        flat: r.get_bool(data)?
+        per_primitive: r.get_bool(data)?
+    }
+}
+
+priv fn get_image_binding(mut r: CodecReader, data: [u8]) -> ampere_spirv.ImageBinding fails { Garbled } {
+    let binding = r.get_u32(data)?
+    let count = r.get_u32(data)?
+    let kind = get_image_kind(mut r, data)?
+    let shape = get_image_shape(mut r, data)?
+    let component = get_scalar(mut r, data)?
+    let arrayed = r.get_bool(data)?
+    let multisampled = r.get_bool(data)?
+    let depth = r.get_bool(data)?
+    let format = r.get_u32(data)?
+    let access = r.get_u32(data)?
+    let inst_len = r.get_vec_len(data)?
+    let instructions: Vec<u32> = Vec.with_capacity(inst_len)
+    for _ in 0..inst_len {
+        instructions.push(r.get_u32(data)?)
+    }
+    let swizzle: [u8; 4] = [
+        r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?
+    ]
+    ampere_spirv.ImageBinding {
+        binding
+        count
+        kind
+        shape
+        component
+        arrayed
+        multisampled
+        depth
+        format
+        access
+        instructions
+        texel_swizzle: swizzle
+    }
+}
+
+priv fn get_sampler_binding(mut r: CodecReader, data: [u8]) -> ampere_spirv.SamplerBinding fails { Garbled } {
+    let binding = r.get_u32(data)?
+    let count = r.get_u32(data)?
+    let mlen = r.get_vec_len(data)?
+    let modes: Vec<[u8; 3]> = Vec.with_capacity(mlen)
+    for _ in 0..mlen {
+        modes.push([r.get_u8(data)?, r.get_u8(data)?, r.get_u8(data)?])
+    }
+    let sampler = ampere_spirv.SamplerBinding { binding, count, address_modes: modes }
+    if !sampler.valid_policy() {
+        fail Garbled { detail: "native sampler policy layout" }
+    }
+    sampler
+}
+
+priv fn get_fma_features(mut r: CodecReader, data: [u8]) -> ampere_spirv.FmaFeatures fails { Garbled } {
+    ampere_spirv.FmaFeatures {
+        float16: r.get_bool(data)?
+        float32: r.get_bool(data)?
+    }
+}
+
+priv fn get_tess_eval(mut r: CodecReader, data: [u8]) -> ampere_spirv.TessEval fails { Garbled } {
+    ampere_spirv.TessEval {
+        domain: get_tess_domain(mut r, data)?
+        spacing: get_tess_spacing(mut r, data)?
+        clockwise: r.get_bool(data)?
+        point_mode: r.get_bool(data)?
+    }
+}
+
+fn get_specialization(mut r: CodecReader, data: [u8]) -> ampere_spirv.Specialization fails { Garbled } {
+    let fault_capture = r.get_bool(data)?
+    let cooperative_matrix = r.get_bool(data)?
+    let dynamic_texture_offsets = r.get_bool(data)?
+    let ilen = r.get_vec_len(data)?
+    let images: Vec<ampere_spirv.ImageBinding> = Vec.with_capacity(ilen)
+    for _ in 0..ilen { images.push(get_image_binding(mut r, data)?) }
+    let slen = r.get_vec_len(data)?
+    let samplers: Vec<ampere_spirv.SamplerBinding> = Vec.with_capacity(slen)
+    for _ in 0..slen { samplers.push(get_sampler_binding(mut r, data)?) }
+    let in_len = r.get_vec_len(data)?
+    let inputs: Vec<ampere_spirv.Io> = Vec.with_capacity(in_len)
+    for _ in 0..in_len { inputs.push(get_io(mut r, data)?) }
+    let f_len = r.get_vec_len(data)?
+    let fragment_outputs: Vec<ampere_spirv.Scalar> = Vec.with_capacity(f_len)
+    for _ in 0..f_len { fragment_outputs.push(get_scalar(mut r, data)?) }
+    let subgroup_size = r.get_u32(data)?
+    let geometry_input: Option<ampere_spirv.GeometryInput> = if r.get_bool(data)? {
+        .Some(get_geometry_input(mut r, data)?)
+    } else {
+        .None
+    }
+    let patch_vertices = r.get_u32(data)?
+    let tess_eval: Option<ampere_spirv.TessEval> = if r.get_bool(data)? {
+        .Some(get_tess_eval(mut r, data)?)
+    } else {
+        .None
+    }
+    let preserved_float16 = r.get_bool(data)?
+    let denorm_flush_32 = r.get_bool(data)?
+    let runtime_sampled_images = r.get_bool(data)?
+    let vulkan_memory_model = r.get_bool(data)?
+    let readonly_constant_banks = r.get_u32(data)?
+    let qualified_constant_banks = r.get_u32(data)?
+    let shader_fma = get_fma_features(mut r, data)?
+    let fault_reporting = r.get_bool(data)?
+    let alpha_test = r.get_bool(data)?
+    ampere_spirv.Specialization {
+        fault_capture
+        fault_reporting
+        cooperative_matrix
+        vulkan_memory_model
+        preserved_float16
+        shader_fma
+        denorm_flush_32
+        dynamic_texture_offsets
+        runtime_sampled_images
+        readonly_constant_banks
+        qualified_constant_banks
+        images
+        samplers
+        inputs
+        alpha_test
+        fragment_outputs
+        subgroup_size
+        geometry_input
+        patch_vertices
+        tess_eval
+    }
+}

@@ -110,28 +110,24 @@ linear struct Shaders {
     facts: Vec<Prepared>
     priv known: Map<Digest, u64>
     programs: Map<u32, Program>
-    compiler: shader.NativeCompiler
     priv next: u64
     /// Mesh shaders read together with the task shader before them.
     priv pairs: Map<(u64, u64), u64>
 }
 
-/// `directory` holds everything prepared before.
-fn Shaders.open(directory: str) -> Shaders needs { std.sys.Fs } fails { shader.Error } {
+fn Shaders.new() -> Shaders {
     Shaders {
         all: []
         facts: []
         known: Map.new()
         programs: Map.new()
-        compiler: shader.NativeCompiler.open(directory, .Direct)?
         next: 1
         pairs: Map.new()
     }
 }
 
-fn Shaders.close(move s: Shaders, g: gpu.Gpu) needs { std.sys.Fs, vulkan_sys.VulkanRaw, vma_sys.Vma } {
-    let Shaders { facts, compiler, .. } = s
-    compiler.close()
+fn Shaders.close(move s: Shaders, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    let Shaders { facts, .. } = s
     for p in facts {
         if p.own is .Some(b) {
             b.destroy(g.device, g.allocator)
@@ -176,10 +172,7 @@ fn Shaders.pair(mut s: Shaders, mesh: u64, task: u64) -> u64 fails { shader.Erro
     if s.pairs.lookup((mesh, task)) is .Some(at) {
         return at
     }
-    let joined = shader.Source.new_with_task(
-        s.all[mesh].source.control, s.all[mesh].source.code,
-        s.all[task].source.control, s.all[task].source.code
-    )
+    let joined = s.all[mesh].source.after(s.all[task].source)
     let at = s.keep(joined)?
     s.pairs.insert((mesh, task), at)
     at
@@ -257,17 +250,17 @@ fn Shaders.prepare(
     for i in analysis.images {
         samples = samples || i.kind == .Sampled
     }
-    let (readonly, qualified) = shader.static_constant_policy(analysis)
+    let (readonly, qualified) = shader.trusted_banks(analysis)
     s.facts.push(Prepared { analysis, banks, buffers, least, readonly, qualified, own, samples, variants: [] })
     s.all[at].facts = .Some(s.facts.len() - 1)
     s.facts.len() - 1
 }
 
-/// What the device means for how shaders are compiled.
-priv fn device_choice(g: gpu.Gpu, info: ampere_spirv.ProgramInfo) -> shader.NativeDeviceSpecialization {
+/// What the card means for how shaders are compiled.
+priv fn target(g: gpu.Gpu, info: ampere_spirv.ProgramInfo) -> shader.Target {
     let c = g.device.caps
-    shader.NativeDeviceSpecialization {
-        sampled_limit: sampled_limit(g)
+    shader.Target {
+        sampled_limit: if c.null_descriptor { sampled_limit(g) } else { 0 }
         subgroup_size: if can_pin(c, info.stage, info.local_size) { 32 } else { c.subgroup_size }
         cooperative_matrix: c.matrix16 && c.subgroup32_stages & vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT != 0
         vulkan_memory_model: c.memory_model
@@ -275,7 +268,6 @@ priv fn device_choice(g: gpu.Gpu, info: ampere_spirv.ProgramInfo) -> shader.Nati
         shader_fma: ampere_spirv.FmaFeatures { float16: c.fma16, float32: c.fma32 }
         denorm_flush_32: c.flush_denorm32
         dynamic_texture_offsets: c.maintenance8
-        canonical_vertex_inputs: true
     }
 }
 
@@ -387,19 +379,14 @@ fn Shaders.variant(
     at: u64,
     facts: u64,
     choice: Choice
-) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+) -> u64 needs { std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
     for i in 0..s.facts[facts].variants.len() {
         if s.facts[facts].variants[i].choice == choice {
             return i
         }
     }
     let info = s.facts[facts].analysis.program
-    let limit = if g.device.caps.null_descriptor { sampled_limit(g) } else { 0 }
-    let fixed = shader.archive_shader_fixed(s.facts[facts].analysis, limit)?
-    let base = if fixed is .Some(_) { fixed } else { shader.archive_shader_base_for_domain(s.facts[facts].analysis, limit, .Float)? }
-    let .Some(spec) = base else {
-        fail Fault { why: "shader whose images cannot be found through tables", value: at }
-    }
+    let spec = shader.plan(s.all[at].source, s.facts[facts].analysis, target(g, info))?
     spec.readonly_constant_banks = choice.readonly
     spec.qualified_constant_banks = choice.qualified
     if info.stage == .Fragment {
@@ -409,17 +396,9 @@ fn Shaders.variant(
             spec.fragment_outputs.push(scalar((choice.outputs >> (i * 2)) & 3))
         }
     }
-    let exact = device_choice(g, info).project(s.all[at].source, spec)?
-    let artifact = if s.compiler.load_prepared(s.all[at].source, exact)? is .Some((_, ready)) {
-        ready
-    } else {
-        let start = std.sys.Clock.now()
-        let (_, fresh) = s.compiler.compile(s.all[at].source, exact)?
-        std.sys.Stdio.eprintln("render: compiled a shader nobody prepared, ${(std.sys.Clock.now() - start) / 1000} us")
-        fresh
-    }
+    let artifact = s.all[at].source.compile(spec)?
     check_card(g.device.caps, artifact)?
-    let made = describe(g, s.facts[facts].analysis, exact, artifact, choice, s.next)?
+    let made = describe(g, s.facts[facts].analysis, spec, artifact, choice, s.next)?
     s.next += 1
     s.facts[facts].variants.push(made)
     s.facts[facts].variants.len() - 1
