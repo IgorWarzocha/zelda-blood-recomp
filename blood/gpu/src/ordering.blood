@@ -88,7 +88,10 @@ priv struct ImageUse {
 
 pub struct Ordering {
     shaders: u64
+    local_read: bool
     writes: Vec<Written>
+    writes_lo: u64
+    writes_hi: u64
     /// Stages that read memory by name since they were last waited for.
     /// Overwriting waits for them all, as the game's own hardware does when it
     /// switches from drawing to copying.
@@ -98,6 +101,8 @@ pub struct Ordering {
     /// Those of the command being gathered, which its barrier does not cover.
     coming: u64
     images: Vec<ImageUse>
+    /// At least one entry in `images` has `coming == true`.
+    has_coming: bool
     /// Some image was written that some shader stage would not see yet.
     fresh: bool
     /// Shader stages that wrote through addresses since each of the game's
@@ -118,11 +123,15 @@ pub struct Ordering {
 pub fn Ordering.new(device: Device) -> Ordering {
     Ordering {
         shaders: shader_stages(device.caps)
+        local_read: device.caps.local_read
         writes: []
+        writes_lo: std.u64.MAX
+        writes_hi: 0
         reading: 0
         waited: 0
         coming: 0
         images: []
+        has_coming: false
         fresh: false
         unordered: [0; 6]
         stored: 0
@@ -158,13 +167,41 @@ pub fn Ordering.read(mut o: Ordering, place: u64, bytes: u64, by: Use, mut b: Ba
     o.after_writes(place, bytes, Use { stages: by.stages, access: ANY_READ }, false, mut b)
 }
 
+/// Smallest index whose entry ends strictly after `place`, or `o.writes.len()`.
+priv fn Ordering.first_after(o: Ordering, place: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = o.writes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if o.writes[mid].high <= place {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
 /// Whoever has seen a write must still wait to replace it.
 priv fn Ordering.after_writes(o: Ordering, place: u64, bytes: u64, by: Use, replaces: bool, mut b: Barrier) {
+    if bytes == 0 || o.writes.len() == 0 {
+        return
+    }
     let high = place + bytes
-    for w in o.writes {
-        if w.low < high && place < w.high && (replaces || by.stages & ~w.seen != 0) {
+    if high <= o.writes_lo || place >= o.writes_hi {
+        return
+    }
+    let i = o.first_after(place)
+    let n = o.writes.len()
+    while i < n {
+        let w = o.writes[i]
+        if w.low >= high {
+            break
+        }
+        if replaces || by.stages & ~w.seen != 0 {
             b.add(w.by, by)
         }
+        i += 1
     }
 }
 
@@ -180,7 +217,18 @@ pub fn Ordering.write(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barri
     o.after_writes(place, bytes, Use { stages: by.stages, access: by.access | ANY_READ }, true, mut b)
 }
 
-/// Remember a write.
+priv fn Ordering.sync_write_bounds(mut o: Ordering) {
+    let n = o.writes.len()
+    if n == 0 {
+        o.writes_lo = std.u64.MAX
+        o.writes_hi = 0
+    } else {
+        o.writes_lo = o.writes[0].low
+        o.writes_hi = o.writes[n - 1].high
+    }
+}
+
+/// Remember a write, keeping `o.writes` disjoint and sorted by `low`.
 pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
     if bytes == 0 {
         return
@@ -189,25 +237,87 @@ pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
     if place >= GUEST_PLACE {
         o.guest_written = true
     }
-    // It came after what it replaces.
-    let kept: u64 = 0
-    for i in 0..o.writes.len() {
-        let w = o.writes[i]
-        if w.low < place || w.high > high {
-            o.writes[kept] = w
-            kept += 1
+    let n = o.writes.len()
+    // Fast path: empty or strictly after every existing write.
+    if n == 0 || place >= o.writes_hi {
+        if n > 0 {
+            let last = o.writes[n - 1]
+            if last.high == place && last.by == by && last.seen == 0 {
+                o.writes[n - 1].high = high
+                o.writes_hi = high
+                return
+            }
+        }
+        o.writes.push(Written { low: place, high, by, seen: 0 })
+        if n == 0 {
+            o.writes_lo = place
+        }
+        o.writes_hi = high
+        return
+    }
+    let start = o.first_after(place)
+    let end = start
+    while end < n && o.writes[end].low < high {
+        end += 1
+    }
+    let repl: [Written; 3] = [Written { low: 0, high: 0, by, seen: 0 }; 3]
+    let rlen: u64 = 0
+    let has_left = end > start && o.writes[start].low < place
+    let has_right = end > start && o.writes[end - 1].high > high
+    if has_left {
+        let l = o.writes[start]
+        repl[rlen] = Written { high: place, ..l }
+        rlen += 1
+    }
+    if !has_left && start > 0 {
+        let prev = o.writes[start - 1]
+        if prev.high == place && prev.by == by && prev.seen == 0 {
+            start -= 1
+            repl[rlen] = Written { low: prev.low, high, by, seen: 0 }
+            rlen += 1
+        } else {
+            repl[rlen] = Written { low: place, high, by, seen: 0 }
+            rlen += 1
+        }
+    } else {
+        repl[rlen] = Written { low: place, high, by, seen: 0 }
+        rlen += 1
+    }
+    if has_right {
+        let r = o.writes[end - 1]
+        repl[rlen] = Written { low: high, ..r }
+        rlen += 1
+    } else if end < n {
+        let next = o.writes[end]
+        if next.low == high && next.by == by && next.seen == 0 {
+            repl[rlen - 1].high = next.high
+            end += 1
         }
     }
-    o.writes.truncate(kept)
-    // Many small writes in a row are as good as one.
-    if kept > 0 {
-        let last = o.writes[kept - 1]
-        if last.high == place && last.by == by && last.seen == 0 {
-            o.writes[kept - 1].high = high
-            return
+    let removed = end - start
+    if rlen > removed {
+        let grow = rlen - removed
+        for _ in 0..grow {
+            o.writes.push(Written { low: 0, high: 0, by, seen: 0 })
         }
+        let i = n
+        while i > end {
+            i -= 1
+            o.writes[i + grow] = o.writes[i]
+        }
+    } else if rlen < removed {
+        let shrink = removed - rlen
+        let i = end
+        while i < n {
+            o.writes[i - shrink] = o.writes[i]
+            i += 1
+        }
+        o.writes.truncate(n - shrink)
     }
-    o.writes.push(Written { low: place, high, by, seen: 0 })
+    for k in 0..rlen {
+        o.writes[start + k] = repl[k]
+    }
+    o.sync_write_bounds()
 }
 
 /// An image about to be used by name, not through the descriptor heap.
@@ -222,6 +332,7 @@ pub fn Ordering.image(mut o: Ordering, image: u64, by: Use, writes: bool, mut b:
             b.add(Use { stages: u.read, access: 0 }, by)
         }
         o.images[at] = ImageUse { image, written: by, seen: 0, read: 0, coming: true }
+        o.has_coming = true
         o.fresh = true
     } else {
         o.images[at].read = u.read | by.stages
@@ -250,14 +361,25 @@ pub fn Ordering.forget(mut o: Ordering, image: u64) {
 /// Shaders at these stages may sample any image, so every image written must be
 /// ready for them. `except` are about to be drawn to and not sampled.
 pub fn Ordering.sample(o: Ordering, stages: u64, except: [u64], mut b: Barrier) {
+    o.sample_in(stages, except, [], mut b)
+}
+
+/// Like `sample`, staying inside the open render pass with `BY_REGION` only
+/// for framebuffer-local feedback reads of attachments listed in `local_in_pass`
+/// when `VK_KHR_dynamic_rendering_local_read` is enabled.
+pub fn Ordering.sample_in(o: Ordering, stages: u64, except: [u64], local_in_pass: [u64], mut b: Barrier) {
     if stages == 0 || !o.fresh {
         return
     }
     for u in o.images {
         let missing = stages & ~u.seen
         if u.written.stages != 0 && missing != 0 && !listed(except, u.image) {
+            let in_fb = (u.written.stages & ~PASS_STAGES) == 0 && (missing & ~PASS_STAGES) == 0
+            let local_fb = o.local_read && in_fb && (u.written.access & PASS_WRITES) != 0 && listed(local_in_pass, u.image)
             b.add(u.written, Use { stages: missing, access: SHADER_READS })
-            b.outside = true
+            if !local_fb {
+                b.outside = true
+            }
         }
     }
 }
@@ -328,6 +450,10 @@ pub fn Ordering.show_copies(mut o: Ordering, mut b: Barrier) {
 
 /// Add the game's own barriers that the next command falls under.
 pub fn Ordering.honour(mut o: Ordering, kinds: u32, sampled: u64, except: [u64], mut b: Barrier) {
+    o.honour_in(kinds, sampled, except, [], mut b)
+}
+
+pub fn Ordering.honour_in(mut o: Ordering, kinds: u32, sampled: u64, except: [u64], local_in_pass: [u64], mut b: Barrier) {
     let due = o.asked & kinds
     if due == 0 {
         return
@@ -345,7 +471,7 @@ pub fn Ordering.honour(mut o: Ordering, kinds: u32, sampled: u64, except: [u64],
         }
     }
     if due & ORDER_TEXTURES != 0 {
-        o.sample(if sampled == 0 { o.shaders } else { sampled }, except, mut b)
+        o.sample_in(if sampled == 0 { o.shaders } else { sampled }, except, local_in_pass, mut b)
     }
     if due & (ORDER_FRAGMENTS | ORDER_DEPTH) != 0 && o.drawn {
         before.stages |= PASS_STAGES
@@ -438,8 +564,11 @@ priv fn Ordering.command_follows(mut o: Ordering) {
         o.coming = 0
         o.waited = 0
     }
-    for u in mut o.images {
-        u.coming = false
+    if o.has_coming {
+        for u in mut o.images {
+            u.coming = false
+        }
+        o.has_coming = false
     }
 }
 
@@ -449,7 +578,7 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
     let stages = if whole { std.u64.MAX } else { b.after.stages }
     // Reads of every kind, or else only the ones named, which count for images.
     let any_read = b.after.access & ANY_READ != 0
-    if any_read {
+    if any_read && o.writes.len() > 0 {
         let kept: u64 = 0
         for i in 0..o.writes.len() {
             let w = o.writes[i]
@@ -460,6 +589,7 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
             }
         }
         o.writes.truncate(kept)
+        o.sync_write_bounds()
     }
     if covers(b.before, Use { stages: o.reading, access: 0 }) {
         o.waited |= stages
@@ -487,6 +617,7 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
         o.asked = 0
         o.images.retain { u => u.coming }
         o.fresh = !o.images.is_empty()
+        o.has_coming = o.fresh
     }
 }
 

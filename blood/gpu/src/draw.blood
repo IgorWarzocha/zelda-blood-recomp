@@ -129,6 +129,7 @@ fn Call.record(c: Call, command: u64) needs { vulkan_sys.VulkanRaw } {
 }
 
 priv const STREAMS: u64 = 16
+priv const INLINE_PUSH: u64 = 32
 
 /// What the command buffer already has set for drawing.
 struct Bound {
@@ -142,8 +143,11 @@ struct Bound {
     layout: u64
     streams: [Stream; 16]
     index: Option<(Span, u32)>
-    /// Empty when something else may have changed it.
-    push: Vec<u64>
+    /// Inline cache of last push data (`push_len == 0` when invalidated).
+    push_buf: [u64; 32]
+    push_len: u64
+    /// Fallback only when push data exceeds `INLINE_PUSH` words.
+    push_big: Vec<u64>
 }
 
 fn Bound.nothing() -> Bound {
@@ -159,7 +163,50 @@ fn Bound.nothing() -> Bound {
         layout: 0
         streams: [none; 16]
         index: .None
-        push: []
+        push_buf: [0; 32]
+        push_len: 0
+        push_big: []
+    }
+}
+
+fn Bound.clear_push(mut b: Bound) {
+    b.push_len = 0
+    if !b.push_big.is_empty() {
+        b.push_big.clear()
+    }
+}
+
+priv fn Bound.push_matches(b: Bound, words: [u64]) -> bool {
+    let n = words.len()
+    if n <= INLINE_PUSH {
+        if b.push_len != n {
+            return false
+        }
+        for i in 0..n {
+            if b.push_buf[i] != words[i] {
+                return false
+            }
+        }
+        return true
+    }
+    b.push_len == n && b.push_big == words
+}
+
+priv fn Bound.store_push(mut b: Bound, words: [u64]) {
+    let n = words.len()
+    b.push_len = n
+    if n <= INLINE_PUSH {
+        for i in 0..n {
+            b.push_buf[i] = words[i]
+        }
+        if !b.push_big.is_empty() {
+            b.push_big.clear()
+        }
+    } else {
+        b.push_big.clear()
+        for w in words {
+            b.push_big.push(w)
+        }
     }
 }
 
@@ -184,10 +231,14 @@ fn Bound.set(
             b.layout = 0
         }
     }
-    d.state.set(command, caps.dynamic, colors, b.state, b.fresh, b.colors, mut a)
-    b.colors = if b.fresh || d.state != b.state { colors } else { std.num.max(b.colors, colors) }
-    b.state = d.state
-    b.fresh = false
+    let changed = d.state.set(command, caps.dynamic, colors, b.state, b.fresh, b.colors, mut a)
+    if b.fresh || changed {
+        b.colors = colors
+        b.state = d.state
+        b.fresh = false
+    } else if colors > b.colors {
+        b.colors = colors
+    }
     if d.rated && b.rate_op != .Some(d.state.rate_op) {
         set_rate(command, d.state.rate_op, caps, mut a)
         b.rate_op = .Some(d.state.rate_op)
@@ -200,16 +251,18 @@ fn Bound.set(
         vulkan_sys.VulkanRaw.cmd_set_scissor(command, 0, 1, a.put_u32s(d.scissor))
         b.scissor = .Some(d.scissor)
     }
-    b.set_streams(command, d, layouts, mut a)
+    if d.layout != 0 {
+        b.set_streams(command, d, layouts, mut a)
+    }
     if d.index is .Some((from, kind)) {
         if b.index != d.index {
             vulkan_sys.VulkanRaw.cmd_bind_index_buffer(command, from.buffer, from.offset, kind)
             b.index = d.index
         }
     }
-    if d.push.len() > 0 && b.push != d.push {
+    if d.push.len() > 0 && !b.push_matches(d.push) {
         push_addresses(command, 0, d.push, mut a)
-        b.push = d.push.clone()
+        b.store_push(d.push)
     }
 }
 
@@ -233,10 +286,10 @@ priv fn Bound.set_streams(
         b.layout = d.layout
     }
     // Neighbouring slots go together.
-    let buffers: Vec<u64> = []
-    let offsets: Vec<u64> = []
-    let sizes: Vec<u64> = []
-    let strides: Vec<u64> = []
+    let buffers: [u64; 16] = [0; 16]
+    let offsets: [u64; 16] = [0; 16]
+    let strides: [u64; 16] = [0; 16]
+    let run: u64 = 0
     let first: u32 = 0
     for s in d.streams {
         let at = s.slot.to_u64()
@@ -245,24 +298,20 @@ priv fn Bound.set_streams(
             continue
         }
         b.streams[at] = s
-        let run = buffers.len().to_u32()
-        if run > 0 && s.slot != first + run {
-            bind_streams(command, first, buffers, offsets, sizes, strides, d.layout != 0, mut a)
-            buffers.clear()
-            offsets.clear()
-            sizes.clear()
-            strides.clear()
+        if run > 0 && s.slot != first + run.to_u32() {
+            bind_streams(command, first, buffers[0..run], offsets[0..run], strides[0..run], mut a)
+            run = 0
         }
-        if buffers.len() == 0 {
+        if run == 0 {
             first = s.slot
         }
-        buffers.push(s.from.buffer)
-        offsets.push(s.from.offset)
-        sizes.push(s.from.bytes)
-        strides.push(s.stride.to_u64())
+        buffers[run] = s.from.buffer
+        offsets[run] = s.from.offset
+        strides[run] = s.stride.to_u64()
+        run += 1
     }
-    if buffers.len() > 0 {
-        bind_streams(command, first, buffers, offsets, sizes, strides, d.layout != 0, mut a)
+    if run > 0 {
+        bind_streams(command, first, buffers[0..run], offsets[0..run], strides[0..run], mut a)
     }
 }
 
@@ -271,12 +320,9 @@ priv fn bind_streams(
     first: u32,
     buffers: [u64],
     offsets: [u64],
-    sizes: [u64],
     strides: [u64],
-    with_strides: bool,
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
-    let wide = if with_strides { a.put_u64s(strides) } else { 0 }
     let count = buffers.len().to_u32()
-    vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, count, a.put_u64s(buffers), a.put_u64s(offsets), a.put_u64s(sizes), wide)
+    vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, count, a.put_u64s(buffers), a.put_u64s(offsets), 0, a.put_u64s(strides))
 }

@@ -107,6 +107,13 @@ pub fn Buffer.write_words(b: Buffer, offset: u64, words: [u32]) needs { vulkan_s
     }
 }
 
+pub fn Buffer.write_u64s(b: Buffer, offset: u64, words: [u64]) needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let at = b.host_address(offset, words.len() * 8)?
+    if words.len() > 0 {
+        vulkan_sys.VulkanMemory.store_u64(at, words, 8)
+    }
+}
+
 pub fn Buffer.read(b: Buffer, offset: u64, mut out: [u8]) needs { vulkan_sys.VulkanMemory } fails { Error } {
     let at = b.host_address(offset, out.len())?
     if out.len() > 0 {

@@ -279,12 +279,9 @@ priv fn Gpu.room(mut g: Gpu, on_card: bool, bytes: u64) -> (Buffer, u64) needs {
 
 /// Copy words somewhere shaders can read them, and say where.
 fn Gpu.stage_words(mut g: Gpu, words: [u64]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    let halves: Vec<u32> = Vec.with_capacity(words.len() * 2)
-    for w in words {
-        halves.push((w & 0xffff_ffff).to_u32())
-        halves.push((w >> 32).to_u32())
-    }
-    g.put_operands(halves)?.address
+    let (page, offset) = g.room(true, words.len() * 8)?
+    page.write_u64s(offset, words)?
+    page.address + offset
 }
 
 /// Let go of something when the commands recorded so far have finished.

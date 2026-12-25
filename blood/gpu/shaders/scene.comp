@@ -73,33 +73,10 @@ vec2 old_mix(ivec2 at, vec2 f) {
     return mix(mix(old[i], old[i + 1], f.x), mix(old[i + 4], old[i + 5], f.x), f.y);
 }
 
-// Brightness seen in a neighbourhood, now and before.
-struct Seen {
-    vec2 low, high, sum;
-    float count;
-};
-
-Seen nothing_seen() {
-    return Seen(vec2(1e9), vec2(-1e9), vec2(0), 0);
-}
-void see(inout Seen s, vec2 both) {
-    s.low = min(s.low, both);
-    s.high = max(s.high, both);
-    s.sum += both;
-    s.count++;
-}
-
-// An edge may lie up to a pixel off from frame to frame. What there is now was
-// still among the neighbours before, which were about as bright together.
-bool looks_same(Seen s, float here) {
-    const float NOISE = 0.01;
-    vec2 mean = s.sum / s.count, range = s.high - s.low;
-    return here >= s.low.y - NOISE && here <= s.high.y + NOISE
-        && abs(mean.x - mean.y) < NOISE + 0.4 * max(range.x, range.y);
-}
-
 // The whole neighbourhood is one smooth surface that was there before. No
 // filter may reach across an edge, in either frame.
+// Matches Rust scene_motion.comp compatible_surface: strict per-tap residual
+// and cumulative contrast-scaled bound prevent mismatched history smears.
 bool same_surface(vec2 prev, float expected) {
     const float SPREAD = 0.015;
     vec2 f = fract(prev);
@@ -107,18 +84,18 @@ bool same_surface(vec2 prev, float expected) {
         if (!(abs(old[i].y - expected - beside(vec2(i & 3, i >> 2) - 1.0 - f)) < SPREAD)) return false;
     }
     if (!(abs(old_mix(ivec2(1), f).y - expected) < 0.004)) return false;
-    Seen seen = nothing_seen();
+    float center_luma = now[4].x;
+    float error = 0.0, contrast = 0.0;
     for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
         vec2 here = now[y * 3 + x];
         if (!(abs(here.y - now[4].y - beside(vec2(x, y) - 1.0)) < SPREAD)) return false;
-        see(seen, vec2(here.x, old_mix(ivec2(x, y), f).x));
+        float there = old_mix(ivec2(x, y), f).x;
+        float residual = abs(here.x - there);
+        if (!(residual < 0.025)) return false;
+        error += residual;
+        contrast = max(contrast, abs(here.x - center_luma));
     }
-    // Edges that filtering would soften count in full.
-    for (int i = 0; i < 16; i++) {
-        seen.low.y = min(seen.low.y, old[i].x);
-        seen.high.y = max(seen.high.y, old[i].x);
-    }
-    return looks_same(seen, now[4].x);
+    return error < 9.0 * (0.003 + 0.25 * contrast);
 }
 
 // The old surface at one distance, ignoring others beside it. Too little of
@@ -160,8 +137,10 @@ bool same_layer(ivec2 xy, ivec2 size, vec2 prev, float old_w, vec4 clip) {
     vec4 back = mix(camera.old_eye_in_clip, clip, exp2(old_center.y) / old_w);
     if (!(back.w > 0.0) || !(length(pixel(back, size) - vec2(xy)) <= 0.35)) return false;
 
-    Seen seen = nothing_seen();
-    see(seen, vec2(center.x, old_center.x));
+    float first = abs(center.x - old_center.x);
+    if (!(first < 0.025)) return false;
+    float residual = first, contrast = 0.0;
+    int count = 1;
     vec4 last_row = vec4(camera.world_from_clip[0].w, camera.world_from_clip[1].w,
         camera.world_from_clip[2].w, camera.world_from_clip[3].w);
     for (int i = 0; i < 9; i++) {
@@ -172,9 +151,14 @@ bool same_layer(ivec2 xy, ivec2 size, vec2 prev, float old_w, vec4 clip) {
         float w = dot(last_row, point);
         vec2 there;
         if (!(w > 1e-8 && then.w > 1e-8) || !old_layer(size, pixel(then, size), log2(then.w / w), there)) continue;
-        see(seen, vec2(now[i].x, there.x));
+        float error = abs(now[i].x - there.x);
+        if (!(error < 0.025)) return false;
+        residual += error;
+        contrast = max(contrast, abs(now[i].x - center.x));
+        count++;
     }
-    return seen.count >= 4.0 && looks_same(seen, center.x);
+    return count >= 4 && first < 0.004 + 0.30 * contrast
+        && residual < float(count) * (0.003 + 0.25 * contrast);
 }
 
 vec2 motion(ivec2 xy, ivec2 size) {
