@@ -1,0 +1,147 @@
+namespace gpu
+
+// Copies from one image to another.
+
+/// Part of one level and layer, in texels.
+@derive(Copy)
+pub struct Region {
+    pub level: u32 = 0
+    pub layer: u32 = 0
+    pub aspect: u32 = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+    pub x: u32 = 0
+    pub y: u32 = 0
+    pub z: u32 = 0
+    pub width: u32
+    pub height: u32
+    pub depth: u32 = 1
+}
+
+/// Whether it is inside the image and on whole blocks.
+pub fn Region.lies_in(r: Region, i: Image) -> bool {
+    if r.level >= i.levels || r.layer >= i.layers || r.aspect.popcount() != 1 || r.aspect & ~i.aspect != 0 {
+        return false
+    }
+    let .Some(b) = plane_block(i.format, r.aspect) else { return false }
+    spans(r.x, r.width, i.width >> r.level, b.width)
+        && spans(r.y, r.height, i.height >> r.level, b.height)
+        && spans(r.z, r.depth, i.depth >> r.level, 1)
+}
+
+priv fn spans(at: u32, size: u32, level: u32, block: u32) -> bool {
+    let limit = std.num.max(level, 1)
+    size > 0 && at < limit && size <= limit - at && at % block == 0 && (size % block == 0 || size == limit - at)
+}
+
+priv fn Region.layers(r: Region) -> vulkan_sys.VkImageSubresourceLayers {
+    let s = vulkan_sys.VkImageSubresourceLayers.empty()
+    s.aspect_mask = r.aspect
+    s.mip_level = r.level
+    s.base_array_layer = r.layer
+    s.layer_count = 1
+    s
+}
+
+priv fn Region.start(r: Region) -> vulkan_sys.VkOffset3D {
+    vulkan_sys.VkOffset3D { x: r.x.to_i32(), y: r.y.to_i32(), z: r.z.to_i32() }
+}
+
+priv fn Region.end(r: Region) -> vulkan_sys.VkOffset3D {
+    vulkan_sys.VkOffset3D { x: (r.x + r.width).to_i32(), y: (r.y + r.height).to_i32(), z: (r.z + r.depth).to_i32() }
+}
+
+/// The colour formats the driver can copy a depth format's bits to and from.
+priv fn depth_twin(depth: u32, color: u32) -> bool {
+    match depth {
+        vulkan_sys.VK_FORMAT_D32_SFLOAT => color == vulkan_sys.VK_FORMAT_R32_SFLOAT
+            || color == vulkan_sys.VK_FORMAT_R32_UINT || color == vulkan_sys.VK_FORMAT_R32_SINT
+        vulkan_sys.VK_FORMAT_D16_UNORM => color == vulkan_sys.VK_FORMAT_R16_UNORM
+            || color == vulkan_sys.VK_FORMAT_R16_SNORM || color == vulkan_sys.VK_FORMAT_R16_UINT
+            || color == vulkan_sys.VK_FORMAT_R16_SINT || color == vulkan_sys.VK_FORMAT_R16_SFLOAT
+        _ => false
+    }
+}
+
+/// Whether texels of one plane can be copied bit for bit into the other.
+pub fn copies_exactly(device: Device, from: Image, from_aspect: u32, to: Image, to_aspect: u32) -> bool {
+    let color = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+    if from.samples != to.samples {
+        return false
+    }
+    if from_aspect != to_aspect {
+        return device.caps.maintenance8 && from.samples == 1 && from.kind == to.kind
+            && (to_aspect == color && depth_twin(from.format, to.format)
+                || from_aspect == color && depth_twin(to.format, from.format))
+    }
+    if from_aspect != color {
+        return from.format == to.format
+    }
+    let .Some(a) = format_block(from.format) else { return false }
+    let .Some(b) = format_block(to.format) else { return false }
+    a.bytes == b.bytes && a.width == b.width && a.height == b.height
+}
+
+/// Copy between images, stretching with nearest texels when the sizes differ.
+/// Neither may hold a decoded ASTC texture: copy those in the game's memory and
+/// decode them again. No render pass may be open.
+pub fn Gpu.copy_image(
+    mut g: Gpu,
+    mut o: Ordering,
+    from: Image,
+    source: Region,
+    to: Image,
+    target: Region
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let same_size = source.width == target.width && source.height == target.height && source.depth == target.depth
+    let same_place = from.raw == to.raw && source.level == target.level && source.layer == target.layer
+    let overlap = same_place && source.x < target.x + target.width && target.x < source.x + source.width
+        && source.y < target.y + target.height && target.y < source.y + source.height
+        && source.z < target.z + target.depth && target.z < source.z + source.depth
+    let possible = if same_size {
+        copies_exactly(g.device, from, source.aspect, to, target.aspect)
+    } else {
+        from.format == to.format && source.aspect == target.aspect && from.samples == 1 && to.samples == 1
+            && from.kind == to.kind && stretches(g.device, from.format)
+    }
+    if overlap || !possible || !source.lies_in(from) || !target.lies_in(to) {
+        std.sys.Stdio.eprintln("vk: impossible image copy, format ${from.format} to ${to.format}, ${source.width}x${source.height}x${source.depth} to ${target.width}x${target.height}x${target.depth}")
+        fail .Unsupported
+    }
+    let command = g.command()?
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let b = Barrier {}
+    o.after_shaders(mut b)
+    if from.raw == to.raw {
+        o.image(from.raw, COPY_BOTH, true, mut b)
+    } else {
+        o.image(from.raw, COPY_READ, false, mut b)
+        o.image(to.raw, COPY_WRITE, true, mut b)
+    }
+    o.emit(command, b, false, mut a)
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    if same_size {
+        let c = vulkan_sys.VkImageCopy.empty()
+        c.src_subresource = source.layers()
+        c.src_offset = source.start()
+        c.dst_subresource = target.layers()
+        c.dst_offset = target.start()
+        c.extent = vulkan_sys.VkExtent3D { width: source.width, height: source.height, depth: source.depth }
+        vulkan_sys.VulkanRaw.cmd_copy_image(command, from.raw, general, to.raw, general, 1, c.put(mut a))
+    } else {
+        let c = vulkan_sys.VkImageBlit.empty()
+        c.src_subresource = source.layers()
+        c.src_offsets = [source.start(), source.end()]
+        c.dst_subresource = target.layers()
+        c.dst_offsets = [target.start(), target.end()]
+        vulkan_sys.VulkanRaw.cmd_blit_image(command, from.raw, general, to.raw, general, 1, c.put(mut a), vulkan_sys.VK_FILTER_NEAREST)
+    }
+}
+
+priv fn stretches(device: Device, format: u32) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let out = vulkan_sys.VkFormatProperties.empty().put(mut a)
+    vulkan_sys.VulkanRaw.get_physical_device_format_properties(device.physical, format, out)
+    let both = vulkan_sys.VK_FORMAT_FEATURE_BLIT_SRC_BIT | vulkan_sys.VK_FORMAT_FEATURE_BLIT_DST_BIT
+    vulkan_sys.VkFormatProperties.read(a, out).optimal_tiling_features & both == both
+}

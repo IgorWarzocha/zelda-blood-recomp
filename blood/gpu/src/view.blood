@@ -1,0 +1,102 @@
+namespace gpu
+
+// Ways of looking at an image. Shaders find images through descriptors, which
+// need no object of the driver's; only drawing into one does.
+
+@derive(Copy)
+pub struct ViewSpec {
+    /// `VK_IMAGE_VIEW_TYPE_*`.
+    pub kind: u32
+    pub format: u32
+    pub aspect: u32 = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+    pub level: u32 = 0
+    pub levels: u32 = 1
+    pub layer: u32 = 0
+    pub layers: u32 = 1
+    /// `VkComponentSwizzle` for each channel.
+    pub swizzle: [u32; 4] = [0; 4]
+}
+
+/// Whether the view stays inside the image and may be used this way.
+priv fn suits(i: Image, v: ViewSpec, usage: u32) -> bool {
+    // Slices of a 3D image can be viewed as layers.
+    let deep = i.kind == vulkan_sys.VK_IMAGE_TYPE_3D
+    let layers = if deep && v.kind != vulkan_sys.VK_IMAGE_VIEW_TYPE_3D && v.level < i.levels {
+        std.num.max(i.depth >> v.level, 1)
+    } else {
+        i.layers
+    }
+    v.levels > 0 && v.level < i.levels && v.levels <= i.levels - v.level
+        && v.layers > 0 && v.layer < layers && v.layers <= layers - v.layer
+        && v.aspect != 0 && v.aspect & ~i.aspect == 0
+        && usage & ~i.usage == 0 && formats_alias(i.format, v.format)
+}
+
+priv fn Image.describe(
+    i: Image,
+    v: ViewSpec,
+    usage: u32,
+    mut a: vulkan_sys.CallArena
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if !suits(i, v, usage) {
+        std.sys.Stdio.eprintln("vk: impossible view, format ${v.format} of ${i.format}, usage $usage of ${i.usage}, levels ${v.level}+${v.levels}, layers ${v.layer}+${v.layers}")
+        fail .Unsupported
+    }
+    let only = vulkan_sys.VkImageViewUsageCreateInfo.empty()
+    only.usage = usage
+    let info = i.view_info(v.kind, v.format)
+    info.p_next = only.put(mut a)
+    info.components.r = v.swizzle[0]
+    info.components.g = v.swizzle[1]
+    info.components.b = v.swizzle[2]
+    info.components.a = v.swizzle[3]
+    info.subresource_range.aspect_mask = v.aspect
+    info.subresource_range.base_mip_level = v.level
+    info.subresource_range.level_count = v.levels
+    info.subresource_range.base_array_layer = v.layer
+    info.subresource_range.layer_count = v.layers
+    info.put(mut a)
+}
+
+/// A descriptor for shaders that sample or fetch from the image.
+pub fn Image.sampled(
+    i: Image,
+    g: Gpu,
+    v: ViewSpec
+) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let info = i.describe(v, vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT, mut a)?
+    encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
+}
+
+/// A descriptor for shaders that load from and store to the image.
+pub fn Image.stored(
+    i: Image,
+    g: Gpu,
+    v: ViewSpec
+) -> Descriptor needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let info = i.describe(v, vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT, mut a)?
+    encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
+}
+
+/// A view to draw into, to be retired as `Garbage.View` before its image.
+pub fn Image.target(
+    i: Image,
+    g: Gpu,
+    v: ViewSpec
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let usage = if i.aspect == vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT {
+        vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    } else {
+        vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    }
+    let info = i.describe(v, usage | i.usage & vulkan_sys.VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT, mut a)?
+    let out = a.put_u64(0)
+    succeed(vulkan_sys.VulkanRaw.create_image_view(g.device.raw, info, 0, out), "vkCreateImageView")?
+    a.read_u64(out)
+}
