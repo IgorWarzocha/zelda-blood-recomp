@@ -30,7 +30,7 @@ fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
 /// Run the game from its main thread to its end. The window stays on this host
 /// thread; everything else has its own.
 fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: Interface) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     player.FontRaw, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
@@ -45,13 +45,29 @@ fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: In
         let filming = fork { h.play_movies() }
         let playing = fork { h.run_threads() }
         h.mind(mut screen, mut i, instance)
+        let insisting = fork { h.insist() }
         playing.join_ok()
         filming.join_ok()
         sounding.join_ok()
         refreshing.join_ok()
         drawing.join_ok()
+        h.settled.store(true, .Release)
+        insisting.join_ok()
     }
     let _ = desk.into_inner()
+}
+
+priv const PAUSES: u64 = 250
+priv const PAUSE_MS: i64 = 20
+
+/// Leave anyway when something never lets go, as a card that crashed may not.
+fn Host.insist(h: Host) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+    for _ in 0..PAUSES {
+        if h.settled.load(.Acquire) { return }
+        std.tasks.sleep(std.time.millis(PAUSE_MS)) ?? ()
+    }
+    std.sys.Stdio.eprintln("zelda: ${h.failure() ?? "the game"}, and stopping took too long")
+    std.os.exit(1)
 }
 
 /// Give every guest thread a host thread until the game ends.

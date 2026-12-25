@@ -54,17 +54,18 @@ pub fn run(
     scope {
         let watching = fork {
             watch(device, timeline, f, due, work) catch {
-                e => { hang_up(f, work); fail e }
+                e => { std.sys.Stdio.eprintln("render: waiting for the card failed, $e"); hang_up(f, work); fail e }
             }
         }
         let showing = fork {
             let mine = desk.with { mut d => d.pop() ?? .None }
             present(move mine, f, window, frames) catch {
-                e => { hang_up(f, work); fail e }
+                e => { std.sys.Stdio.eprintln("render: showing a picture failed, $e"); hang_up(f, work); fail e }
             }
         }
         let building = fork { run_builders(kit, jobs, claims, built) }
         ended = try w.run(f, work)
+        if ended is .Err(e) { std.sys.Stdio.eprintln("render: serving the game failed, $e") }
         hang_up(f, work)
         std.sync.Shared.with_mutex(claims, { mut c => c.over = true })
         jobs.close()

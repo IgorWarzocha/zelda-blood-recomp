@@ -8,7 +8,7 @@ const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 /// Run the game to its end. False if its time ran out first. Fails with what
 /// went wrong, if something did.
 pub fn play(settings: Settings, move store: player.Store) -> bool needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -32,7 +32,7 @@ fn play_on(
     move game: Game,
     epoch: u64
 ) -> bool needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {

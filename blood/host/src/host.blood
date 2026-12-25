@@ -71,6 +71,8 @@ pub struct Host {
     openings: std.sync.Channel<bool>
     fibers: std.sync.Mutex<lifted.Fibers>
     stopping: std.sync.Atomic<bool>
+    /// Every thread of the game has ended.
+    settled: std.sync.Atomic<bool>
     /// The run ended because its time was up.
     late: std.sync.Atomic<bool>
     failure: std.sync.Mutex<Option<str>>
@@ -155,6 +157,7 @@ fn Host.new(
         openings: std.sync.Channel.unbounded(),
         fibers: std.sync.Mutex.new(lifted.Fibers.new()),
         stopping: std.sync.Atomic.new(false),
+        settled: std.sync.Atomic.new(false),
         late: std.sync.Atomic.new(false),
         failure: std.sync.Mutex.new(nothing),
         reported: std.sync.Atomic.new(false),
