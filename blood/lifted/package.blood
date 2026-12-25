@@ -1,0 +1,13 @@
+Package {
+    name: "lifted"
+    deps: [
+        Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["zg_*"]
+        linux: Link {
+            c_sources: ["csrc/lifted.c"]
+            libs: ["dl"]
+        }
+    }
+}

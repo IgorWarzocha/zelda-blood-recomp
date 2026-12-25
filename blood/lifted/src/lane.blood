@@ -1,0 +1,216 @@
+namespace lifted
+
+// Running guest code. A lane is one guest thread's stack and registers. The
+// guest runs until it needs the host, and the host answers and lets it go on:
+// a guest thread is a loop over events, never a callback.
+
+/// Longest a guest thread may run between checkpoints.
+pub const GRANT_NS: u64 = 250_000
+
+/// Untouched pages cost nothing; deep guest recursion must not reach the end.
+const STACK_BYTES: u64 = 256 * 1024 * 1024
+
+@repr(C)
+pub struct Reply {
+    value: u64
+    kind: u32
+    code: u32
+    message: [u8; 256]
+}
+
+/// One guest thread: its registers and its stack. Stays on the host thread
+/// that opened it, and stays where it is while a call is in progress.
+pub linear struct Lane {
+    pub state: State
+}
+
+/// Laid out as `csrc/lifted.c` has it.
+@repr(C)
+pub struct State {
+    /// The registers of whatever the guest is running, thread or fiber.
+    /// Valid between events.
+    pub cpu: cpu.Cpu
+    a: u64
+    b: u64
+    tag: u32
+    depth: u32
+    reply: Reply
+    live: u64
+    host_sp: u64
+    guest_sp: u64
+    stack: u64
+    stack_bytes: u64
+}
+
+pub shareable extern service LiftedRaw {
+    fn open(path: std.ffi.CStr, epoch_ns: u64, mut why: [u8]) -> i32 = "zg_open"
+    fn describe() -> u64 = "zg_describe"
+    fn patch_table() -> u64 = "zg_patch_table"
+    fn configure_patches(on: [u8]) -> i32 = "zg_configure_patches"
+    fn text(address: u64, mut out: [u8]) -> u64 = "zg_text"
+    fn answer(addresses: [u64]) = "zg_answer"
+    fn stop(code: u32) = "zg_stop"
+    fn ticks() -> u64 = "zg_ticks"
+    fn lane_open(mut state: State, stack_bytes: u64) -> i32 = "zg_lane_open"
+    fn lane_close(mut state: State) = "zg_lane_close"
+    fn begin_call(mut state: State, entry: u64) -> u64 = "zg_begin_call"
+    fn end_call(mut state: State, outer: u64) = "zg_end_call"
+    fn run(mut state: State) = "zg_run"
+    fn fiber_new(address: u64, entry: u64, argument: u64, stack: u64, size: u64) -> u64 = "zg_fiber_new"
+    fn fiber_finalize(fiber: u64) -> i32 = "zg_fiber_finalize"
+    fn fiber_claim(fiber: u64) -> i32 = "zg_fiber_claim"
+    fn fiber_release(fiber: u64) = "zg_fiber_release"
+    fn fiber_status(fiber: u64) -> u32 = "zg_fiber_status"
+    fn fiber_current() -> u64 = "zg_fiber_current"
+}
+
+/// Why the guest stopped running.
+@derive(Eq, Show)
+pub enum Event {
+    /// The call returned; this is its `x0`.
+    Returned { value: u64 }
+    /// The call unwound because the host asked it to.
+    Stopped { code: u32 }
+    /// The call unwound because the guest did something impossible.
+    Fault { pc: u64, detail: str }
+    /// The guest called a function the host owns. Answer in the registers.
+    HostCall { address: u64 }
+    /// A supervisor call, with the address after it.
+    Service { number: u32, pc: u64 }
+    /// A spin loop came round again.
+    Spin { head: u64 }
+    /// The grant ran out: reply with the next one, at most `GRANT_NS`.
+    Checkpoint
+    /// A fiber's entry function returned; the next one is `next`, or 0 for
+    /// the thread's own stack. Reply with a switch.
+    FiberReturned { address: u64, next: u64 }
+    /// Something this host does not know. Reply with a fault.
+    Unknown { tag: u32 }
+}
+
+const TAG_FINISHED: u32 = 0
+const TAG_HOST_CALL: u32 = 1
+const TAG_SERVICE: u32 = 2
+const TAG_SPIN: u32 = 3
+const TAG_PACGA: u32 = 6
+const TAG_CHECKPOINT: u32 = 7
+const TAG_FIBER_RETURNED: u32 = 8
+const TAG_ZERO_PAIR: u32 = 10
+
+const KIND_VALUE: u32 = 0
+const KIND_STOP: u32 = 1
+const KIND_FAULT: u32 = 2
+const KIND_SWITCH: u32 = 3
+
+/// A guest call in progress; end it with the event that finished it.
+pub linear struct Call {
+    outer: u64
+}
+
+pub fn Lane.open() -> Lane needs { LiftedRaw } fails { Error } {
+    let state = State {
+        cpu: cpu.Cpu.new(),
+        a: 0,
+        b: 0,
+        tag: 0,
+        depth: 0,
+        reply: Reply { value: 0, kind: 0, code: 0, message: [0u8; 256] },
+        live: 0,
+        host_sp: 0,
+        guest_sp: 0,
+        stack: 0,
+        stack_bytes: 0
+    }
+    if LiftedRaw.lane_open(mut state, STACK_BYTES) != 0 {
+        fail Error { detail: "no room for a guest thread's stack" }
+    }
+    Lane { state }
+}
+
+pub fn Lane.close(move lane: Lane) needs { LiftedRaw } {
+    let Lane { state } = move lane
+    LiftedRaw.lane_close(mut state)
+}
+
+/// Set up a call of `entry`, arguments already in the registers. Allowed while
+/// the guest is parked on a host call; the new call runs in front of it.
+pub fn Lane.begin(mut lane: Lane, entry: u64) -> Call needs { LiftedRaw } {
+    lane.state.reply.kind = KIND_VALUE
+    Call { outer: LiftedRaw.begin_call(mut lane.state, entry) }
+}
+
+/// Leave a call that returned, stopped or faulted.
+pub fn Lane.end(mut lane: Lane, move call: Call) needs { LiftedRaw } {
+    let Call { outer } = move call
+    LiftedRaw.end_call(mut lane.state, outer)
+}
+
+/// Run the guest, with the last event answered, until the next one.
+pub fn Lane.next(mut lane: Lane) -> Event needs { LiftedRaw } {
+    let tag = lane.run_on()
+    while tag == TAG_PACGA || tag == TAG_ZERO_PAIR {
+        // Nobody has cleared a zero pair already.
+        lane.answer(if tag == TAG_PACGA { pacga(lane.state.a, lane.state.b) } else { 0 })
+        tag = lane.run_on()
+    }
+    match tag {
+        TAG_FINISHED => lane.finished()
+        TAG_HOST_CALL => .HostCall { address: lane.state.a }
+        TAG_SERVICE => .Service { number: lane.state.a.to_u32(), pc: lane.state.b }
+        TAG_SPIN => .Spin { head: lane.state.a }
+        TAG_CHECKPOINT => .Checkpoint
+        TAG_FIBER_RETURNED => .FiberReturned { address: lane.state.a, next: lane.state.b }
+        _ => .Unknown { tag }
+    }
+}
+
+@inline
+priv fn Lane.run_on(mut lane: Lane) -> u32 needs { LiftedRaw } {
+    LiftedRaw.run(mut lane.state)
+    lane.state.tag
+}
+
+priv fn Lane.finished(lane: Lane) -> Event {
+    if lane.state.reply.kind == KIND_VALUE {
+        return .Returned { value: lane.state.reply.value }
+    }
+    if lane.state.reply.kind == KIND_STOP {
+        return .Stopped { code: lane.state.reply.code }
+    }
+    .Fault { pc: lane.state.reply.value, detail: c_text(lane.state.reply.message) }
+}
+
+/// Whether the call is over, however it ended.
+pub fn Event.is_last(e: Event) -> bool {
+    e is .Returned { .. } || e is .Stopped { .. } || e is .Fault { .. }
+}
+
+/// Answer the event with a value.
+@inline
+pub fn Lane.answer(mut lane: Lane, value: u64) {
+    lane.state.reply.kind = KIND_VALUE
+    lane.state.reply.value = value
+}
+
+/// Unwind the call the guest is in. `next` then reports it stopped.
+pub fn Lane.stop(mut lane: Lane, code: u32) {
+    lane.state.reply.kind = KIND_STOP
+    lane.state.reply.code = code
+}
+
+/// Unwind the call as a fault. `next` then reports the same words.
+pub fn Lane.fail_with(mut lane: Lane, detail: str) {
+    lane.state.reply.kind = KIND_FAULT
+    let n = std.num.min(detail.len(), 255)
+    for i in 0..n {
+        lane.state.reply.message[i] = detail.byte(i)
+    }
+    lane.state.reply.message[n] = 0
+}
+
+/// Answer a host call or a fiber's return by moving to another stack.
+pub fn Lane.switch_to(mut lane: Lane, move target: Target) {
+    let Target { fiber } = move target
+    lane.state.reply.kind = KIND_SWITCH
+    lane.state.reply.value = fiber
+}

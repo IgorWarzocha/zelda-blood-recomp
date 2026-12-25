@@ -1,0 +1,185 @@
+namespace lifted
+
+// The lifted game library: what it was built from and its startup switches.
+
+/// Guest counter ticks per second the rest of the host is written for.
+pub const TICK_HZ: u64 = 31_250_000
+
+pub struct Error { pub detail: str }
+
+/// One game module at the address its code was lifted for.
+pub struct Module {
+    pub name: str
+    pub base: u64
+    pub size: u64
+}
+
+/// A word the build replaced: written over the image before it is sealed.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Patch {
+    pub address: u64
+    pub original: u32
+    pub replacement: u32
+}
+
+/// A group of patches that can be switched at startup.
+pub struct PatchSet {
+    pub name: str
+    pub variable: str
+    pub default_on: bool
+}
+
+/// Where a patch set keeps its scene parameters inside the patch page.
+@derive(Copy, Eq)
+pub struct SceneParameters {
+    pub set: u32
+    pub offset: u32
+}
+
+pub struct PatchTable {
+    pub sets: Vec<PatchSet>
+    /// Guest page the lifted patch code reads its parameters from; 0 for none.
+    pub page: u64
+    pub scene: Option<SceneParameters>
+}
+
+pub struct Library {
+    pub modules: Vec<Module>
+    pub patches: Vec<Patch>
+    pub table: PatchTable
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RawDescriptor {
+    version: u32
+    cpu_size: u32
+    cpu_align: u32
+    module_count: u32
+    modules: u64
+    hash_count: u64
+    hashes: u64
+    patch_count: u64
+    patches: u64
+    tick_hz: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RawModule {
+    name: u64
+    base: u64
+    size: u64
+    count: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RawSet {
+    name: u64
+    variable: u64
+    default_on: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RawTable {
+    version: u32
+    count: u32
+    sets: u64
+    page: u64
+    scene_set: u32
+    scene_offset: u32
+}
+
+/// The text a C buffer holds up to its NUL.
+fn c_text(bytes: [u8]) -> str {
+    let n: u64 = 0
+    while n < bytes.len() && bytes[n] != 0 {
+        n += 1
+    }
+    std.text.from_utf8_lossy(bytes[0..n])
+}
+
+priv fn text(address: u64) -> str needs { LiftedRaw } {
+    let out = [0u8; 256]
+    let n = LiftedRaw.text(address, mut out)
+    std.text.from_utf8_lossy(out[0..n])
+}
+
+/// Load the lifted library. One per process; guest time starts at `epoch_ns`
+/// on the host's monotonic clock.
+pub fn open(path: str, epoch_ns: u64) -> Library needs { LiftedRaw, std.Unsafe } fails { Error } {
+    let why = [0u8; 256]
+    let opened = provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(path) catch {
+            std.Malformed { .. } => fail Error { detail: "game library path holds a NUL" }
+        }
+        LiftedRaw.open(path, epoch_ns, mut why)
+    }
+    if opened != 0 {
+        fail Error { detail: "game library $path: ${c_text(why)}" }
+    }
+    let raw = std.ffi.Ptr.from_raw<RawDescriptor>(LiftedRaw.describe()).read()
+    if raw.tick_hz != TICK_HZ {
+        fail Error { detail: "game library counts ${raw.tick_hz} ticks a second" }
+    }
+    let modules: Vec<Module> = []
+    let rows = std.ffi.Ptr.from_raw<RawModule>(raw.modules)
+    for i in 0..raw.module_count.to_u64() {
+        let m = rows.read_at(i)
+        modules.push(Module { name: text(m.name), base: m.base, size: m.size })
+    }
+    let patches: Vec<Patch> = []
+    let words = std.ffi.Ptr.from_raw<Patch>(raw.patches)
+    for i in 0..raw.patch_count {
+        patches.push(words.read_at(i))
+    }
+    Library { modules, patches, table: patch_table()? }
+}
+
+priv fn patch_table() -> PatchTable needs { LiftedRaw, std.Unsafe } fails { Error } {
+    let raw = std.ffi.Ptr.from_raw<RawTable>(LiftedRaw.patch_table()).read()
+    if raw.version != 2 {
+        fail Error { detail: "game library patch table version ${raw.version}" }
+    }
+    let sets: Vec<PatchSet> = []
+    let rows = std.ffi.Ptr.from_raw<RawSet>(raw.sets)
+    for i in 0..raw.count.to_u64() {
+        let s = rows.read_at(i)
+        sets.push(PatchSet { name: text(s.name), variable: text(s.variable), default_on: s.default_on != 0 })
+    }
+    let scene: Option<SceneParameters> = if raw.scene_set == std.u32.MAX {
+        .None
+    } else {
+        .Some(SceneParameters { set: raw.scene_set, offset: raw.scene_offset })
+    }
+    PatchTable { sets, page: raw.page, scene }
+}
+
+/// Choose the patch sets, one flag each, before any guest code runs.
+pub fn configure_patches(on: [bool]) -> () needs { LiftedRaw } fails { Error } {
+    let flags: Vec<u8> = []
+    for flag in on {
+        flags.push(if flag { 1 } else { 0 })
+    }
+    if LiftedRaw.configure_patches(flags) != 1 {
+        fail Error { detail: "game library refused the patch selection" }
+    }
+}
+
+/// Guest addresses the host answers itself, sorted. Once, before any lane.
+pub fn answer(addresses: [u64]) needs { LiftedRaw } {
+    LiftedRaw.answer(addresses)
+}
+
+/// Make every guest thread return from its call at its next chance.
+pub fn stop(code: u32) needs { LiftedRaw } {
+    LiftedRaw.stop(code)
+}
+
+/// The guest's counter now.
+pub fn ticks() -> u64 needs { LiftedRaw } {
+    LiftedRaw.ticks()
+}

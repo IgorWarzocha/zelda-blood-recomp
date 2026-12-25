@@ -1,0 +1,80 @@
+namespace lifted
+
+// The SDK's fibers. Each has a guest stack of its own inside the game library;
+// any guest thread may pick one up where another left it.
+
+/// Same limit as the SDK's own table.
+const MOST_FIBERS: u64 = 1024
+
+/// Every fiber the game has set up, by its guest address.
+pub struct Fibers {
+    live: Map<u64, u64>
+}
+
+/// Somewhere to switch to, held for this switch alone. 0 is the thread itself.
+pub linear struct Target {
+    fiber: u64
+}
+
+pub fn Fibers.new() -> Fibers {
+    Fibers { live: Map.new() }
+}
+
+/// The fiber this host thread is running, or 0 on its own stack.
+pub fn current_fiber() -> u64 needs { LiftedRaw } {
+    LiftedRaw.fiber_current()
+}
+
+/// Set up a fiber, replacing an idle one at the same address.
+pub fn Fibers.create(
+    mut f: Fibers,
+    address: u64,
+    entry: u64,
+    argument: u64,
+    stack: u64,
+    size: u64
+) -> () needs { LiftedRaw } fails { Error } {
+    if f.live.contains(address) {
+        f.finalize(address)?
+    } else if f.live.len() >= MOST_FIBERS {
+        fail Error { detail: "more than $MOST_FIBERS fibers" }
+    }
+    let fiber = LiftedRaw.fiber_new(address, entry, argument, stack, size)
+    if fiber == 0 {
+        fail Error { detail: "fiber $address refused: entry $entry, stack $stack + $size" }
+    }
+    f.live.insert(address, fiber)
+}
+
+pub fn Fibers.finalize(mut f: Fibers, address: u64) -> () needs { LiftedRaw } fails { Error } {
+    let .Some(fiber) = f.live.lookup(address) else {
+        fail Error { detail: "fiber $address finalized but never set up" }
+    }
+    if LiftedRaw.fiber_finalize(fiber) != 0 {
+        fail Error { detail: "fiber $address finalized while running" }
+    }
+    let _ = f.live.remove(address)
+}
+
+/// Hold a fiber for a switch, so no other thread can take or finalize it.
+pub fn Fibers.target(f: Fibers, address: u64) -> Target needs { LiftedRaw } fails { Error } {
+    if address == 0 {
+        return Target { fiber: 0 }
+    }
+    let .Some(fiber) = f.live.lookup(address) else {
+        fail Error { detail: "switch to fiber $address, which was never set up" }
+    }
+    match LiftedRaw.fiber_claim(fiber) {
+        0 => Target { fiber }
+        1 => fail Error { detail: "switch to fiber $address, which is running" }
+        _ => fail Error { detail: "switch to fiber $address, which has finished" }
+    }
+}
+
+/// Give up a switch that will not happen.
+pub fn Target.release(move target: Target) needs { LiftedRaw } {
+    let Target { fiber } = move target
+    if fiber != 0 {
+        LiftedRaw.fiber_release(fiber)
+    }
+}
