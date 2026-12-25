@@ -1,0 +1,147 @@
+namespace gpu
+
+// Drawing that depends on a value in the game's memory, and the words its
+// commands signal there.
+
+/// Whether later commands should run.
+@derive(Copy, Eq)
+pub struct Condition {
+    buffer: u64
+    offset: u64
+    address: u64
+}
+
+pub struct Conditions {
+    pipeline: u64
+    signal: u64
+    words: Buffer
+    used: u64
+}
+
+priv const WORDS_BYTES: u64 = 64 << 10
+priv const CONDITION_READ: Use = Use {
+    stages: vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT
+    access: vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT
+}
+
+priv fn condition_words(g: Gpu) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let usage = vulkan_sys.VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT
+        | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    Buffer.new(g.device, g.allocator, WORDS_BYTES, usage, Request { required: DEVICE_LOCAL })?
+}
+
+pub fn Conditions.new(
+    mut g: Gpu
+) -> Conditions needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if !g.device.caps.conditional {
+        std.sys.Stdio.eprintln("vk: no conditional rendering")
+        fail .Unsupported
+    }
+    let plan = HeapPlan.new(g.heap, [], 32)?
+    let words = condition_words(g)?
+    errdefer words.destroy(g.device, g.allocator)
+    let pipeline = create_compute(g.device, plan, ShaderStage.kernel(CONDITIONS), false, mut g.arena)?
+    errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pipeline, 0)
+    let signal = create_compute(g.device, plan, ShaderStage.kernel(SIGNAL), false, mut g.arena)?
+    Conditions { pipeline, signal, words, used: 0 }
+}
+
+pub fn Conditions.retire(
+    move c: Conditions,
+    mut g: Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    g.retire(.Pipeline { raw: c.pipeline })?
+    g.retire(.Pipeline { raw: c.signal })?
+    g.retire(.Buffer { buffer: c.words })?
+}
+
+/// Compare two 64-bit words of the game's memory as they are at this point.
+/// Replaces the condition made before, which must not be used again. No render
+/// pass may be open.
+pub fn Conditions.compare(
+    mut c: Conditions,
+    mut g: Gpu,
+    mut o: Ordering,
+    m: GuestMemory,
+    first: u64,
+    second: u64,
+    not_equal: bool
+) -> Condition needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if first % 8 != 0 || second % 8 != 0 {
+        fail .Unsupported
+    }
+    let left = m.span(first, 8)?
+    let right = m.span(second, 8)?
+    let command = g.command()?
+    if c.used == WORDS_BYTES {
+        let fresh = condition_words(g)?
+        g.retire(.Buffer { buffer: c.words })?
+        c.words = fresh
+        c.used = 0
+    }
+    let made = Condition { buffer: c.words.raw, offset: c.used, address: c.words.address + c.used }
+    c.used += 4
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let b = Barrier {}
+    o.after_shaders(mut b)
+    o.read(GUEST_PLACE | first, 8, COMPUTE_READ, mut b)
+    o.read(GUEST_PLACE | second, 8, COMPUTE_READ, mut b)
+    o.emit(command, b, false, mut a)
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, c.pipeline)
+    push_addresses(command, 0, [left.address, right.address, made.address], mut a)
+    push_words(command, 24, [3 | on(not_equal) << 2], mut a)
+    vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
+    o.wrote(made.address, 4, COMPUTE_WRITE)
+    made
+}
+
+/// What reading the condition has to wait for.
+pub fn Condition.wait(c: Condition, mut o: Ordering, mut b: Barrier) {
+    o.read(c.address, 4, CONDITION_READ, mut b)
+}
+
+/// Commands up to `end` run only if the condition holds. Copies, fills and
+/// barriers take no notice of it. Begin and end on the same side of a pass.
+pub fn Condition.begin(c: Condition, command: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let info = vulkan_sys.VkConditionalRenderingBeginInfoEXT.empty()
+    info.buffer = c.buffer
+    info.offset = c.offset
+    vulkan_sys.VulkanRaw.cmd_begin_conditional_rendering_ext(command, info.put(mut a))
+}
+
+pub fn Condition.end(c: Condition, command: u64) needs { vulkan_sys.VulkanRaw } {
+    let _ = c
+    vulkan_sys.VulkanRaw.cmd_end_conditional_rendering_ext(command)
+}
+
+/// Set a word of the game's memory, or add to it, once everything recorded so
+/// far is done and visible. No render pass may be open.
+pub fn Conditions.signal(
+    c: Conditions,
+    mut g: Gpu,
+    mut o: Ordering,
+    m: GuestMemory,
+    place: u64,
+    value: u32,
+    add: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if place % 4 != 0 {
+        fail .Unsupported
+    }
+    let span = m.span(place, 4)?
+    let command = g.command()?
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let b = Barrier.everything()
+    // The processor may act on the word the moment it changes.
+    b.add(Use { stages: 0, access: 0 }, Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_HOST_BIT, access: vulkan_sys.VK_ACCESS_2_HOST_READ_BIT })
+    o.emit(command, b, false, mut a)
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, c.signal)
+    push_addresses(command, 0, [span.address], mut a)
+    push_words(command, 8, [value, on(add)], mut a)
+    vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
+    o.wrote(GUEST_PLACE | place, 4, COMPUTE_WRITE)
+}

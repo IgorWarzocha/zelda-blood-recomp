@@ -35,7 +35,7 @@ priv fn enabled_extensions(s: Support, c: Caps) -> Vec<str> {
         (matrices, "VK_KHR_cooperative_matrix"),
         (c.external_memory, "VK_KHR_external_memory_fd"),
         (c.external_memory, "VK_EXT_external_memory_dma_buf"),
-        (c.timestamps, "VK_EXT_calibrated_timestamps"),
+        (c.timestamps, "VK_KHR_calibrated_timestamps"),
         (c.provoking_last, "VK_EXT_provoking_vertex"),
         (c.mesh, "VK_EXT_mesh_shader"),
         (c.conditional, "VK_EXT_conditional_rendering"),

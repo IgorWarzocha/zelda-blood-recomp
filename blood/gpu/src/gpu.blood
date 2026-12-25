@@ -17,6 +17,7 @@ pub enum Garbage {
     Image { image: Image }
     View { raw: u64 }
     Pipeline { raw: u64 }
+    Queries { raw: u64 }
     Binding { binding: HeapBinding }
     BorderColor { index: u32 }
 }
@@ -147,15 +148,26 @@ pub fn Gpu.command(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.V
     command
 }
 
+/// Whether so much is waiting to be uploaded that it is worth submitting now.
+/// Nothing here submits by itself: only the caller knows no pass is open.
+pub fn Gpu.is_heavy(g: Gpu) -> bool {
+    let held: u64 = 0
+    for p in g.open.pages {
+        held += p.size
+    }
+    held >= PREFIX_BYTES
+}
+
+/// The value the commands being recorded will complete at.
+pub fn Gpu.upcoming(g: Gpu) -> u64 {
+    g.timeline.signaled + 1
+}
+
 /// Copy bytes somewhere the GPU can read them until the current commands finish.
 pub fn Gpu.stage(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     g.command()?
     let offset = align(g.page_used, UPLOAD_ALIGNMENT)
     let page: Option<Buffer> = .None
-    let held: u64 = 0
-    for p in g.open.pages {
-        held += p.size
-    }
     if g.open.pages.len() > 0 {
         let last = g.open.pages[g.open.pages.len() - 1]
         if offset <= last.size && bytes.len() <= last.size - offset {
@@ -163,9 +175,6 @@ pub fn Gpu.stage(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw
         }
     }
     let .Some(found) = page else {
-        if held >= PREFIX_BYTES {
-            g.submit([], .None)?
-        }
         g.collect()?
         g.command()?
         let fresh = g.take_page(bytes.len())?
@@ -177,6 +186,15 @@ pub fn Gpu.stage(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw
     found.write(offset, bytes)?
     g.page_used = offset + bytes.len()
     Staged { buffer: found.raw, offset, address: found.address + offset }
+}
+
+/// Copy words somewhere shaders can read them, and say where.
+fn Gpu.stage_words(mut g: Gpu, words: [u64]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(words.len() * 8)
+    for w in words {
+        bytes.push_u64_le(w)
+    }
+    g.stage(bytes)?.address
 }
 
 priv fn Gpu.take_page(mut g: Gpu, size: u64) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
@@ -256,6 +274,7 @@ priv fn Garbage.release(
         .Image { image } => image.destroy(device, allocator)
         .View { raw } => vulkan_sys.VulkanRaw.destroy_image_view(device.raw, raw, 0)
         .Pipeline { raw } => vulkan_sys.VulkanRaw.destroy_pipeline(device.raw, raw, 0)
+        .Queries { raw } => vulkan_sys.VulkanRaw.destroy_query_pool(device.raw, raw, 0)
         .Binding { binding } => binding.release(mut heap)
         .BorderColor { index } => vulkan_sys.VulkanRaw.unregister_custom_border_color_ext(device.raw, index)
     }

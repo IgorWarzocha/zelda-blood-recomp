@@ -338,7 +338,7 @@ pub fn choose_caps(
         conditional: s.conditional.conditional_rendering != 0
         index8: s.index8.index_type_uint8 != 0
         clip_control
-        timestamps: s.has("VK_EXT_calibrated_timestamps")
+        timestamps: s.has("VK_KHR_calibrated_timestamps")
         memory_budget: s.has("VK_EXT_memory_budget")
         external_memory: s.has("VK_KHR_external_memory_fd") && s.has("VK_EXT_external_memory_dma_buf")
         matrix16: matrix_usable(s, adapter.physical)

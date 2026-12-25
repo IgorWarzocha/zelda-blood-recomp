@@ -1,0 +1,412 @@
+namespace gpu
+
+// The counters and times the game asks the card to write: how many samples
+// passed the depth test, and when a point in its commands was reached.
+//
+// Reports queue up in the order asked and are written together, outside any
+// render pass. One of these belongs to each of the game's queues.
+
+priv const PAGE_QUERIES: u32 = 4096
+priv const ROW: u64 = 8
+priv const MOST_ROWS: u64 = 1024
+priv const RESET: u64 = 0
+priv const TIME: u64 = 2
+priv const SAMPLES: u64 = 3
+
+/// Queries and the memory their results are copied to.
+@derive(Copy)
+priv struct QueryPage {
+    pool: u64
+    results: Buffer
+    times: bool
+    used: u32
+    /// When the last commands using it finish.
+    last: u64
+}
+
+@derive(Copy)
+priv struct Query {
+    page: u64
+    slot: u32
+}
+
+@derive(Copy)
+priv struct Copies {
+    page: u64
+    first: u32
+    count: u32
+}
+
+pub struct Reports {
+    pipeline: u64
+    counter: Buffer
+    /// The game's ticks each second.
+    hz: u64
+    /// The game's ticks for each of the card's.
+    scale: f64
+    pages: Vec<QueryPage>
+    samples: Option<u64>
+    times: Option<u64>
+    active: Option<Query>
+    precise: bool
+    /// Finished sample queries no report has counted yet.
+    counted: Vec<Query>
+    copies: Vec<Copies>
+    rows: Vec<u64>
+    pointers: Vec<u64>
+    /// Words of `rows` that say where in `pointers` a list starts.
+    lists: Vec<u64>
+    places: Vec<(u64, u64)>
+    /// The card's clock and the game's at one moment, before any time asked for.
+    moment: Option<(u64, u64)>
+}
+
+/// The game's clock at a time from `std.sys.Clock.now`.
+pub fn game_ticks(now: u64, hz: u64) -> u64 {
+    let second: u64 = 1_000_000_000
+    now / second * hz + now % second * hz / second
+}
+
+pub fn Reports.new(
+    mut g: Gpu,
+    mut o: Ordering,
+    hz: u64
+) -> Reports needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let c = g.device.caps
+    if !c.timestamps || !c.host_query_reset || c.core.shader_float64 == 0 || c.core.shader_int64 == 0 || c.core.occlusion_query_precise == 0 {
+        std.sys.Stdio.eprintln("vk: the driver cannot count samples or tell the time")
+        fail .Unsupported
+    }
+    let plan = HeapPlan.new(g.heap, [], 16)?
+    let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let counter = Buffer.new(g.device, g.allocator, 8, usage, Request { required: DEVICE_LOCAL })?
+    errdefer counter.destroy(g.device, g.allocator)
+    let pipeline = create_compute(g.device, plan, ShaderStage.kernel(REPORTS), false, mut g.arena)?
+    vulkan_sys.VulkanRaw.cmd_fill_buffer(g.command()?, counter.raw, 0, 8, 0)
+    o.wrote(counter.address, 8, COPY_WRITE)
+    Reports {
+        pipeline
+        counter
+        hz
+        scale: g.device.limits.timestamp_period.to_f64() * hz.to_f64() / 1000000000.0
+        pages: []
+        samples: .None
+        times: .None
+        active: .None
+        precise: false
+        counted: []
+        copies: []
+        rows: []
+        pointers: []
+        lists: []
+        places: []
+        moment: .None
+    }
+}
+
+pub fn Reports.retire(
+    move r: Reports,
+    mut g: Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    for p in r.pages {
+        g.retire(.Queries { raw: p.pool })?
+        g.retire(.Buffer { buffer: p.results })?
+    }
+    g.retire(.Buffer { buffer: r.counter })?
+    g.retire(.Pipeline { raw: r.pipeline })?
+}
+
+/// Whether anything still needs the page.
+priv fn Reports.in_use(r: Reports, g: Gpu, page: u64) -> bool {
+    if r.pages[page].last > g.completed || r.samples == .Some(page) || r.times == .Some(page) {
+        return true
+    }
+    for q in r.counted {
+        if q.page == page {
+            return true
+        }
+    }
+    for c in r.copies {
+        if c.page == page {
+            return true
+        }
+    }
+    false
+}
+
+/// An unused query.
+priv fn Reports.take(
+    mut r: Reports,
+    g: Gpu,
+    times: bool
+) -> Query needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let current = if times { r.times } else { r.samples }
+    if current is .Some(page) {
+        if r.pages[page].used < PAGE_QUERIES {
+            let slot = r.pages[page].used
+            r.pages[page].used += 1
+            r.pages[page].last = g.upcoming()
+            return Query { page, slot }
+        }
+    }
+    if times { r.times = .None } else { r.samples = .None }
+    let idle = for i in 0..r.pages.len() {
+        if r.pages[i].times == times && !r.in_use(g, i) {
+            break Option.Some(i)
+        }
+    } else { .None }
+    let page = idle ?? r.pages.len()
+    if page == r.pages.len() {
+        let a = vulkan_sys.CallArena.new()
+        defer a.clear()
+        let info = vulkan_sys.VkQueryPoolCreateInfo.empty()
+        info.query_type = if times { vulkan_sys.VK_QUERY_TYPE_TIMESTAMP } else { vulkan_sys.VK_QUERY_TYPE_OCCLUSION }
+        info.query_count = PAGE_QUERIES
+        let out = a.put_u64(0)
+        let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+            | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+        let results = Buffer.new(g.device, g.allocator, PAGE_QUERIES.to_u64() * 8, usage, Request { required: DEVICE_LOCAL })?
+        errdefer results.destroy(g.device, g.allocator)
+        succeed(vulkan_sys.VulkanRaw.create_query_pool(g.device.raw, info.put(mut a), 0, out), "vkCreateQueryPool")?
+        r.pages.push(QueryPage { pool: a.read_u64(out), results, times, used: 0, last: 0 })
+    }
+    vulkan_sys.VulkanRaw.reset_query_pool(g.device.raw, r.pages[page].pool, 0, PAGE_QUERIES)
+    r.pages[page].used = 1
+    r.pages[page].last = g.upcoming()
+    if times { r.times = .Some(page) } else { r.samples = .Some(page) }
+    Query { page, slot: 0 }
+}
+
+/// Count samples of the draws that follow, exactly or only whether there are
+/// any. Belongs inside the render pass, which must not end before `pause`.
+pub fn Reports.count(
+    mut r: Reports,
+    g: Gpu,
+    command: u64,
+    precise: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if r.active.is_some() {
+        if r.precise == precise {
+            return
+        }
+        r.pause(command)
+    }
+    let q = r.take(g, false)?
+    vulkan_sys.VulkanRaw.cmd_begin_query(command, r.pages[q.page].pool, q.slot, if precise { vulkan_sys.VK_QUERY_CONTROL_PRECISE_BIT } else { 0 })
+    r.active = .Some(q)
+    r.precise = precise
+}
+
+/// Stop counting until `count`.
+pub fn Reports.pause(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw } {
+    if r.active is .Some(q) {
+        vulkan_sys.VulkanRaw.cmd_end_query(command, r.pages[q.page].pool, q.slot)
+        r.counted.push(q)
+        r.active = .None
+    }
+}
+
+/// Where a query's result will be, once `write` has copied it.
+priv fn Reports.result(mut r: Reports, q: Query) -> u64 {
+    let n = r.copies.len()
+    // Times and samples interleave, so look at the last run of each.
+    let run = for back in 1..std.num.min(n, 2) + 1 {
+        let c = r.copies[n - back]
+        if c.page == q.page && c.first + c.count == q.slot {
+            break Option.Some(n - back)
+        }
+    } else { .None }
+    if run is .Some(at) {
+        r.copies[at].count += 1
+    } else {
+        r.copies.push(Copies { page: q.page, first: q.slot, count: 1 })
+    }
+    r.pages[q.page].results.address + q.slot.to_u64() * 8
+}
+
+/// Take the time now. `top` is when earlier commands have only started.
+priv fn Reports.tick(
+    mut r: Reports,
+    g: Gpu,
+    command: u64,
+    top: bool
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    if r.moment.is_none() {
+        r.moment = .Some(calibrate(g.device, r.hz)?)
+    }
+    let q = r.take(g, true)?
+    let stage = if top { vulkan_sys.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT } else { vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT }
+    vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, stage, r.pages[q.page].pool, q.slot)
+    r.result(q)
+}
+
+/// The card's clock and the game's at one moment.
+priv fn calibrate(device: Device, hz: u64) -> (u64, u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let info = vulkan_sys.VkCalibratedTimestampInfoKHR.empty()
+    info.time_domain = vulkan_sys.VK_TIME_DOMAIN_DEVICE_KHR
+    let at = info.put(mut a)
+    let out = a.put_u64s([0, 0])
+    let best: (u64, u64) = (0, 0)
+    let least = std.u64.MAX
+    for _ in 0..4 {
+        let before = std.sys.Clock.now()
+        succeed(vulkan_sys.VulkanRaw.get_calibrated_timestamps_khr(device.raw, 1, at, out, out + 8), "vkGetCalibratedTimestampsKHR")?
+        let width = std.sys.Clock.now() - before
+        let doubt = width + a.read_u64(out + 8)
+        if doubt < least {
+            least = doubt
+            best = (a.read_u64(out), game_ticks(before + width / 2, hz))
+        }
+    }
+    best
+}
+
+/// Start counting from nothing.
+pub fn Reports.reset(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw } {
+    r.pause(command)
+    r.counted.clear()
+    for w in [RESET, r.counter.address, 0, 0, 0, 0, 0, 0] {
+        r.rows.push(w)
+    }
+}
+
+/// Report the samples counted since the reset and the time, 8 bytes each.
+pub fn Reports.report_samples(
+    mut r: Reports,
+    g: Gpu,
+    m: GuestMemory,
+    command: u64,
+    place: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    let span = destination(m, place)?
+    r.pause(command)
+    let time = r.tick(g, command, false)?
+    let queries = std.mem.replace(mut r.counted, [])
+    let source: u64 = 0
+    if queries.len() > 1 {
+        r.lists.push(r.rows.len() + 5)
+        source = r.pointers.len()
+    }
+    for q in queries {
+        r.pages[q.page].last = g.upcoming()
+        let address = r.result(q)
+        if queries.len() > 1 {
+            r.pointers.push(address)
+        } else {
+            source = address
+        }
+    }
+    for w in [SAMPLES, r.counter.address, span.address, 0, time, source, queries.len(), 0] {
+        r.rows.push(w)
+    }
+    r.places.push((place, 16))
+}
+
+/// Report nothing and the time, 8 bytes each.
+pub fn Reports.report_time(
+    mut r: Reports,
+    g: Gpu,
+    m: GuestMemory,
+    command: u64,
+    place: u64,
+    top: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    let span = destination(m, place)?
+    r.pause(command)
+    let time = r.tick(g, command, top)?
+    for w in [TIME, 0, span.address, 0, time, 0, 0, 0] {
+        r.rows.push(w)
+    }
+    r.places.push((place, 16))
+}
+
+priv fn destination(m: GuestMemory, place: u64) -> GuestSpan fails { Error } {
+    if place % 8 != 0 {
+        fail .Unsupported
+    }
+    m.span(place, 16)?
+}
+
+/// Whether `write` has to come before a command that reads or writes this
+/// part of the game's memory.
+pub fn Reports.touches(r: Reports, place: u64, bytes: u64) -> bool {
+    for (at, size) in r.places {
+        if at < place + bytes && place < at + size {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether there is anything to write, and enough of it not to wait.
+pub fn Reports.is_waiting(r: Reports) -> bool {
+    !r.rows.is_empty()
+}
+
+pub fn Reports.is_full(r: Reports) -> bool {
+    r.rows.len() >= MOST_ROWS * ROW
+}
+
+/// Write every report asked for. Must happen before the commands are
+/// submitted. No render pass may be open.
+pub fn Reports.write(
+    mut r: Reports,
+    mut g: Gpu,
+    mut o: Ordering
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if r.rows.is_empty() {
+        return
+    }
+    let command = g.command()?
+    let count = r.rows.len() / ROW
+    let epoch: u64 = 0
+    if r.moment is .Some(moment) {
+        let (card, game) = moment
+        epoch = g.stage_words([card, game, std.u64.MAX, r.scale.to_bits()])?
+        for i in 0..count {
+            if r.rows[i * ROW] != RESET {
+                r.rows[i * ROW + 3] = epoch
+            }
+        }
+    }
+    for at in r.lists {
+        r.rows[at] += count * ROW
+    }
+    let table = std.mem.replace(mut r.rows, [])
+    table.append_move(std.mem.replace(mut r.pointers, []))
+    let address = g.stage_words(table)?
+
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let flags = vulkan_sys.VK_QUERY_RESULT_64_BIT | vulkan_sys.VK_QUERY_RESULT_WAIT_BIT
+    for c in r.copies {
+        let p = r.pages[c.page]
+        r.pages[c.page].last = g.upcoming()
+        vulkan_sys.VulkanRaw.cmd_copy_query_pool_results(command, p.pool, c.first, c.count, p.results.raw, c.first.to_u64() * 8, 8, flags)
+    }
+    let b = Barrier {}
+    if !r.copies.is_empty() {
+        b.add(COPY_WRITE, COMPUTE_READ)
+    }
+    o.after_shaders(mut b)
+    o.write(r.counter.address, 8, COMPUTE_BOTH, mut b)
+    for (place, bytes) in r.places {
+        o.write(GUEST_PLACE | place, bytes, COMPUTE_BOTH, mut b)
+    }
+    o.emit(command, b, false, mut a)
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, r.pipeline)
+    push_addresses(command, 0, [address], mut a)
+    push_words(command, 8, [count.to_u32()], mut a)
+    vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
+    o.wrote(r.counter.address, 8, COMPUTE_WRITE)
+    for (place, bytes) in r.places {
+        o.wrote(GUEST_PLACE | place, bytes, COMPUTE_WRITE)
+    }
+    r.copies.clear()
+    r.lists.clear()
+    r.places.clear()
+    r.moment = .None
+}

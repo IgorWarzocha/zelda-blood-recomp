@@ -29,6 +29,8 @@ typedef struct {
     PFN_vkCmdPushDescriptorSet pfn_vkCmdPushDescriptorSet;
     PFN_vkCmdDrawMeshTasksEXT pfn_vkCmdDrawMeshTasksEXT;
     PFN_vkCmdDrawMeshTasksIndirectEXT pfn_vkCmdDrawMeshTasksIndirectEXT;
+    PFN_vkCmdBeginConditionalRenderingEXT pfn_vkCmdBeginConditionalRenderingEXT;
+    PFN_vkCmdEndConditionalRenderingEXT pfn_vkCmdEndConditionalRenderingEXT;
     PFN_vkCmdSetPolygonModeEXT pfn_vkCmdSetPolygonModeEXT;
     PFN_vkCmdSetRasterizationSamplesEXT pfn_vkCmdSetRasterizationSamplesEXT;
     PFN_vkCmdSetSampleMaskEXT pfn_vkCmdSetSampleMaskEXT;
@@ -83,6 +85,8 @@ void zvk_init_device(uint64_t device_raw) {
     g_zvk.pfn_vkCmdPushDescriptorSet = (PFN_vkCmdPushDescriptorSet)vkGetDeviceProcAddr(dev, "vkCmdPushDescriptorSet");
     g_zvk.pfn_vkCmdDrawMeshTasksEXT = (PFN_vkCmdDrawMeshTasksEXT)vkGetDeviceProcAddr(dev, "vkCmdDrawMeshTasksEXT");
     g_zvk.pfn_vkCmdDrawMeshTasksIndirectEXT = (PFN_vkCmdDrawMeshTasksIndirectEXT)vkGetDeviceProcAddr(dev, "vkCmdDrawMeshTasksIndirectEXT");
+    g_zvk.pfn_vkCmdBeginConditionalRenderingEXT = (PFN_vkCmdBeginConditionalRenderingEXT)vkGetDeviceProcAddr(dev, "vkCmdBeginConditionalRenderingEXT");
+    g_zvk.pfn_vkCmdEndConditionalRenderingEXT = (PFN_vkCmdEndConditionalRenderingEXT)vkGetDeviceProcAddr(dev, "vkCmdEndConditionalRenderingEXT");
     g_zvk.pfn_vkCmdSetPolygonModeEXT = (PFN_vkCmdSetPolygonModeEXT)vkGetDeviceProcAddr(dev, "vkCmdSetPolygonModeEXT");
     g_zvk.pfn_vkCmdSetRasterizationSamplesEXT = (PFN_vkCmdSetRasterizationSamplesEXT)vkGetDeviceProcAddr(dev, "vkCmdSetRasterizationSamplesEXT");
     g_zvk.pfn_vkCmdSetSampleMaskEXT = (PFN_vkCmdSetSampleMaskEXT)vkGetDeviceProcAddr(dev, "vkCmdSetSampleMaskEXT");
@@ -712,6 +716,16 @@ void zvk_cmd_reset_event2(uint64_t command_buffer, uint64_t event, uint64_t stag
 
 void zvk_cmd_wait_events2(uint64_t command_buffer, uint32_t event_count, uint64_t p_events, uint64_t p_dependency_infos) {
     vkCmdWaitEvents2((VkCommandBuffer)(uintptr_t)command_buffer, (uint32_t)event_count, (const VkEvent *)(uintptr_t)p_events, (const VkDependencyInfo *)(uintptr_t)p_dependency_infos);
+}
+
+void zvk_cmd_begin_conditional_rendering_ext(uint64_t command_buffer, uint64_t p_conditional_rendering_begin) {
+    if (!g_zvk.pfn_vkCmdBeginConditionalRenderingEXT) return;
+    g_zvk.pfn_vkCmdBeginConditionalRenderingEXT((VkCommandBuffer)(uintptr_t)command_buffer, (const VkConditionalRenderingBeginInfoEXT *)(uintptr_t)p_conditional_rendering_begin);
+}
+
+void zvk_cmd_end_conditional_rendering_ext(uint64_t command_buffer) {
+    if (!g_zvk.pfn_vkCmdEndConditionalRenderingEXT) return;
+    g_zvk.pfn_vkCmdEndConditionalRenderingEXT((VkCommandBuffer)(uintptr_t)command_buffer);
 }
 
 void zvk_cmd_begin_query(uint64_t command_buffer, uint64_t query_pool, uint32_t query, uint32_t flags) {

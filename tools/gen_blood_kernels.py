@@ -16,6 +16,9 @@ KERNELS = {
     "RATE_LOOKUP": GRAPHICS / "shading_rate/lookup.comp.spv",
     "ASTC_DECODE": SHADERS / "astc_decode.comp",
     "BC7_ENCODE": GRAPHICS / "astc/bc7.comp",
+    "REPORTS": ROOT / "nvn/src/timestamp/reports.comp",
+    "CONDITIONS": ROOT / "nvn/src/predicate/compare.comp",
+    "SIGNAL": ROOT / "nvn/src/event/signal.comp",
     "OVERLAY_VERTEX": SHADERS / "overlay.vert",
     "OVERLAY_FRAGMENT": SHADERS / "overlay.frag",
 }
