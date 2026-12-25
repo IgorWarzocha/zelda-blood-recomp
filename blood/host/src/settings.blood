@@ -1,0 +1,68 @@
+namespace host
+
+// What the player and this computer decide about a run.
+
+pub struct Settings {
+    /// The lifted game code.
+    pub library: str
+    /// The game's programs and its files.
+    pub exefs: str
+    pub romfs: str
+    /// Where saves and this computer's other lasting files go.
+    pub profile: str
+    /// The console's own fonts.
+    pub fonts: str
+    /// The SDK's code for the game's language.
+    pub language: u64
+    /// Keep the game running when its window is not in front.
+    pub assume_focus: bool
+}
+
+pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move profile: str) -> Settings needs { std.sys.Env } {
+    let fonts = std.path.normalize(std.path.join(romfs, "../../firmware/shared-fonts"))
+    Settings {
+        library,
+        exefs,
+        romfs,
+        profile,
+        fonts,
+        language: language_code(std.sys.Env.var("TOTK_LANG") ?? switch_language(this_locale())),
+        assume_focus: std.sys.Env.var("TOTK_ASSUME_FOCUS") == .Some("1")
+    }
+}
+
+fn this_locale() -> str needs { std.sys.Env } {
+    for name in ["TOTK_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var(name) is .Some(value) && value.len() != 0 { return value }
+    }
+    "en-US"
+}
+
+/// The language the game has for a locale such as `pl_PL.UTF-8`.
+fn switch_language(locale: str) -> str {
+    let parts = locale.replace("@", ".").split(".")[0].replace("_", "-").split("-")
+    let language = parts[0]
+    let place = if parts.len() > 1 { parts[parts.len() - 1] } else { "" }
+    match language {
+        "ja" | "de" | "it" | "nl" | "ru" | "ko" | "pt" => language.clone()
+        "fr" => if place == "CA" { "fr-CA" } else { "fr" }
+        "es" => if place == "" || place == "ES" { "es" } else { "es-419" }
+        "zh" => match place {
+            "TW" | "HK" | "MO" | "Hant" => "zh-Hant"
+            _ => "zh-Hans"
+        }
+        "en" => match place {
+            "GB" | "IE" | "AU" | "NZ" => "en-GB"
+            _ => "en-US"
+        }
+        _ => "en-US"
+    }
+}
+
+/// The SDK's language code: the letters, first one lowest.
+fn language_code(language: str) -> u64 {
+    let letters = std.bytes.of_str(language)
+    let code: u64 = 0
+    for i in 0..std.num.min(letters.len(), 8) { code |= letters[i].to_u64() << (8 * i).to_u32() }
+    code
+}

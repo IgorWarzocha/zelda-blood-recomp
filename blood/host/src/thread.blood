@@ -29,7 +29,7 @@ fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
 
 /// Run the main thread and every thread it leads to, until the game ends.
 fn Host.run(h: Host, main: Start) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
 } {
     h.launch(main)
     scope {
@@ -43,7 +43,7 @@ fn Host.run(h: Host, main: Start) needs {
 }
 
 fn Host.run_next(h: Host) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } {
     let s = h.starts.recv() catch { std.sync.ChannelClosed { .. } => return }
     match try h.run_thread(s) {
@@ -55,7 +55,7 @@ fn Host.run_next(h: Host) needs {
 }
 
 fn Host.run_thread(h: Host, s: Start) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
     let t = h.open_thread(s.id)?
     let ended = try h.run_opened(mut t, s)
@@ -64,7 +64,7 @@ fn Host.run_thread(h: Host, s: Start) needs {
 }
 
 fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
     t.lane.state.cpu.sp = s.stack_top
     t.lane.state.cpu.tpidr = s.tls
@@ -84,7 +84,7 @@ fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
 
 /// Run each module's constructors.
 fn Host.construct(h: Host, mut t: Thread) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
     for i in 0..h.modules.len() {
         let _ = h.call(mut t, h.modules[i].entry, [])?
@@ -97,7 +97,7 @@ fn Host.construct(h: Host, mut t: Thread) needs {
 
 /// Call a guest function and see it through.
 pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
     for i in 0..arguments.len() {
         t.lane.state.cpu.x[i] = arguments[i]
@@ -128,7 +128,7 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
 }
 
 fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
     match event {
         .HostCall { address } => h.host_call(mut t, address)?
@@ -257,6 +257,34 @@ pub fn Host.come_back(h: Host, mut t: Thread) needs {
         leave(mut k, move done)
     })?
     h.checkpoint(mut t)?
+}
+
+/// Wait until `look` finds something, or until guest time `end`. Whoever
+/// changes what it looks at calls `Host.news`.
+fn Host.until<T>(h: Host, mut t: Thread, end: Option<u64>, look: || -> Option<T> from { look }) -> Option<T> needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    let found = look()
+    if found.is_some() { return found }
+    let id = t.id
+    h.waiting.with { mut w => w.push(id) }
+    let away = h.step_away(t)?
+    while true {
+        h.check_stop()?
+        found = look()
+        if found.is_some() || (end is .Some(at) && h.now() >= at) { break }
+        h.sleep(id, end)
+    }
+    h.waiting.with { mut w => w.retain { other => other != id } }
+    if away { h.come_back(mut t)? }
+    found
+}
+
+/// Have every thread in `Host.until` look again.
+fn Host.news(h: Host) {
+    for id in h.waiting.with({ mut w => w.clone() }) {
+        h.wakes[id.raw() - FIRST_THREAD].notify()
+    }
 }
 
 fn hex(value: u64) -> str {

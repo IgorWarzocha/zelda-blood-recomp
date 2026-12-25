@@ -1,0 +1,397 @@
+namespace host
+
+// The console around the game: the user, focus, language, fonts, and the parts
+// a PC does not have.
+
+@derive(Copy)
+enum SystemCall {
+    /// Nothing to do here, and no result to give.
+    Nothing
+    /// Nothing to do here; reports success, none or false.
+    Zero
+    OpenUser, CloseUser, UserOfHandle, LastUser, UserExists, Nickname
+    Language, DisplayVersion, Docked, Focus, GraphicsScale, PreviousProgram, AppletUser, LaunchParameter
+    Balance, SetBalance, ActiveTime, TryNotification, Notification
+    ProxySetting
+    NfpStart, NfpStop, NfpState, NfpDevices, NfpEvent, NoNfpDevice
+    ShowError
+    FontState, FontAddress, FontSize
+}
+
+const SYSTEM_CALLS: [(str, SystemCall); 71] = [
+    ("_ZN2nn7account10InitializeEv", .Nothing),
+    ("_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE", .OpenUser),
+    ("_ZN2nn7account9CloseUserERKNS0_10UserHandleE", .CloseUser),
+    ("_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE", .UserOfHandle),
+    ("_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE", .LastUser),
+    ("_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE", .UserExists),
+    ("_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE", .Nickname),
+    ("_ZN2nn2oe10InitializeEv", .Nothing),
+    ("_ZN2nn2oe18GetDesiredLanguageEv", .Language),
+    ("_ZN2nn2oe17GetDisplayVersionEPNS0_14DisplayVersionE", .DisplayVersion),
+    ("_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi", .Nothing),
+    ("_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE", .Nothing),
+    ("_ZN2nn2oe16GetOperationModeEv", .Docked),
+    ("_ZN2nn2oe18GetPerformanceModeEv", .Docked),
+    ("_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE", .Nothing),
+    ("_ZN2nn2oe20GetCurrentFocusStateEv", .Focus),
+    ("_ZN2nn2oe28SetResumeNotificationEnabledEb", .Nothing),
+    ("_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb", .Nothing),
+    ("_ZN2nn2oe44SetPerformanceModeChangedNotificationEnabledEb", .Nothing),
+    ("_ZN2nn2oe42SetGraphicsScaleChangedNotificationEnabledEb", .Nothing),
+    ("_ZN2nn2oe23GetCurrentGraphicsScaleEv", .GraphicsScale),
+    ("_ZN2nn6applet23GetPreviousProgramIndexEv", .PreviousProgram),
+    ("_ZN2nn6applet23GetAppletResourceUserIdEv", .AppletUser),
+    ("_ZN2nn2am23GetAppletResourceUserIdEv", .AppletUser),
+    ("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", .LaunchParameter),
+    ("_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", .Balance),
+    ("_ZN2nn2oe24SetExpectedVolumeBalanceEff", .SetBalance),
+    ("_ZN2nn2oe25GetProgramTotalActiveTimeEv", .ActiveTime),
+    ("_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", .Nothing),
+    ("_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", .Nothing),
+    ("_ZN2nn2oe17FinishStartupLogoEv", .Nothing),
+    ("_ZN2nn2oe25TryPopNotificationMessageEPj", .TryNotification),
+    ("_ZN2nn2oe22PopNotificationMessageEv", .Notification),
+    ("_ZN2nn2oe24SetAlbumImageOrientationENS_5album16ImageOrientationE", .Nothing),
+    ("_ZN2nn2oe31EnterExitRequestHandlingSectionEv", .Nothing),
+    ("_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", .Nothing),
+    ("_ZN2nn4nifm10InitializeEv", .Zero),
+    ("_ZN2nn4nifm18IsNetworkAvailableEv", .Zero),
+    ("_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv", .Zero),
+    ("_ZN2nn4nifm20CancelNetworkRequestEv", .Zero),
+    ("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", .Zero),
+    ("_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", .ProxySetting),
+    ("_ZN2nn5prepo10PlayReport4SaveEv", .Zero),
+    ("_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", .Zero),
+    ("_ZN2nn5prepo28RequestImmediateTransmissionEv", .Zero),
+    ("_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", .Zero),
+    ("_ZN2nn3nfp10InitializeEv", .NfpStart),
+    ("_ZN2nn3nfp8FinalizeEv", .NfpStop),
+    ("_ZN2nn3nfp8GetStateEv", .NfpState),
+    ("_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", .NfpDevices),
+    ("_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", .NfpEvent),
+    ("_ZN2nn3nfp14GetDeviceStateERKNS0_12DeviceHandleE", .Zero),
+    ("_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeENS0_11MountTargetE", .NoNfpDevice),
+    ("_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", .NoNfpDevice),
+    ("_ZN2nn3nfp19AttachActivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", .NoNfpDevice),
+    ("_ZN2nn3nfp21AttachDeactivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", .NoNfpDevice),
+    ("_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", .NoNfpDevice),
+    ("_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", .NoNfpDevice),
+    ("_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", .NoNfpDevice),
+    ("_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", .NoNfpDevice),
+    ("_ZN2nn3err9ShowErrorENS_6ResultE", .ShowError),
+    ("nndiagStartup", .Nothing),
+    ("_ZN2nn3aoc10InitializeEv", .Nothing),
+    ("_ZN2nn3aoc17CountAddOnContentEv", .Zero),
+    ("_ZN2nn3aoc16ListAddOnContentEPiii", .Zero),
+    ("_ZN2nn3err26InitializeContextWriterApiEv", .Nothing),
+    ("_ZN2nn4pctl10InitializeEv", .Nothing),
+    ("_ZN2nn4diag34InitializeApplicationAbortObserverEv", .Nothing),
+    ("_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE", .FontState),
+    ("_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE", .FontAddress),
+    ("_ZN2nn2pl17GetSharedFontSizeENS0_14SharedFontTypeE", .FontSize)
+]
+
+const NO_USER: u64 = 0x7c67
+const NO_NFP_DEVICE: u64 = 0x8073
+const MOST_OPEN_USERS: u64 = 64
+const MOST_NOTIFICATIONS: u64 = 32
+const FOCUS_CHANGED: u32 = 15
+
+/// The one local user.
+@derive(Copy, Eq)
+struct UserId {
+    low: u64
+    high: u64
+}
+
+struct System {
+    user: UserId
+    /// Tokens of the user handles the game holds.
+    open: Vec<u64>
+    next_token: u64
+    focused: bool
+    balance: (f32, f32)
+    notifications: Vec<u32>
+    nfp_ready: bool
+    nfp_events: Set<u64>
+    fonts: [Option<Font>; 6]
+    clock_ready: bool
+    /// Names this run's steady clock.
+    clock_source: (u64, u64)
+}
+
+@derive(Copy)
+struct Font {
+    address: u64
+    size: u64
+}
+
+const FONTS: [str; 6] = [
+    "0-standard.bfttf",
+    "1-chinese-simplified.bfttf",
+    "2-chinese-simplified-extension.bfttf",
+    "3-chinese-traditional.bfttf",
+    "4-korean.bfttf",
+    "5-nintendo-extension.bfttf"
+]
+
+fn System.open(profile: str) -> System needs { std.sys.Fs, std.sys.Random } fails { Halt } {
+    let no_font: Option<Font> = .None
+    System {
+        user: local_user(profile)?,
+        open: [],
+        next_token: 1,
+        focused: true,
+        balance: (1.0, 1.0),
+        notifications: [],
+        nfp_ready: false,
+        nfp_events: Set.new(),
+        fonts: [no_font; 6],
+        clock_ready: false,
+        clock_source: (random()?, random()?)
+    }
+}
+
+/// The user the profile belongs to; a new profile gets a new one.
+fn local_user(profile: str) -> UserId needs { std.sys.Fs, std.sys.Random } fails { Halt } {
+    let path = std.path.join(profile, "account.uid")
+    let made = std.bytes.Bytes.new()
+    made.push_u64_le(random()?)
+    made.push_u64_le(random()?)
+    let kept = try {
+        std.sys.Fs.make_dir_all(profile)?
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move made))? }
+        std.sys.Fs.read(path)?
+    }
+    match kept {
+        .Ok(bytes) => {
+            let low = rt_module.read_u64_le(bytes, 0) ?? 0
+            let high = rt_module.read_u64_le(bytes, 8) ?? 0
+            if bytes.len() != 16 || (low == 0 && high == 0) { fail .Fault { detail: "$path is not a user identity" } }
+            UserId { low, high }
+        }
+        .Err(_) => fail .Fault { detail: "user identity $path cannot be kept" }
+    }
+}
+
+fn random() -> u64 needs { std.sys.Random } fails { Halt } {
+    let bytes = std.sys.Random.bytes(8) catch {
+        std.os.Errno { .. } => fail Halt.Fault { detail: "this computer gives no random numbers" }
+    }
+    rt_module.read_u64_le(bytes, 0) ?? 0
+}
+
+/// The game window gained or lost focus.
+pub fn Host.set_focus(h: Host, focused: bool) {
+    h.system.with { mut s =>
+        s.focused = focused || h.settings.assume_focus
+        if s.notifications.len() < MOST_NOTIFICATIONS { s.notifications.push(FOCUS_CHANGED) }
+    }
+    h.news()
+}
+
+fn Host.system_call(h: Host, mut t: Thread, call: SystemCall) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    let first = t.lane.state.cpu.x[0]
+    let second = t.lane.state.cpu.x[1]
+    match call {
+        .Nothing => first
+        .Zero => 0
+        .OpenUser => {
+            let opened: Option<(UserId, u64)> = h.system.with { mut s =>
+                if s.open.len() == MOST_OPEN_USERS {
+                    .None
+                } else {
+                    let token = s.next_token
+                    s.next_token += 1
+                    s.open.push(token)
+                    .Some((s.user, token))
+                }
+            }
+            let .Some((user, token)) = opened else { return 0 }
+            h.store_user(first, user)?
+            h.store_u64(first + 16, token)?
+            1
+        }
+        .CloseUser => {
+            let user = h.load_user(first)?
+            let token = h.load_u64(first + 16)?
+            let known = h.system.with { mut s =>
+                let known = user == s.user && s.open.contains(token)
+                s.open.retain { o => o != token }
+                known
+            }
+            if !known { fail .Fault { detail: "the game closed a user it did not open" } }
+            first
+        }
+        .UserOfHandle => {
+            if first == 0 || second == 0 { return NO_USER }
+            let user = h.load_user(second)?
+            let token = h.load_u64(second + 16)?
+            if !h.system.with({ mut s => user == s.user && s.open.contains(token) }) { return NO_USER }
+            h.store_user(first, user)?
+            0
+        }
+        .LastUser => {
+            h.store_user(first, h.system.with { mut s => s.user })?
+            0
+        }
+        .UserExists => {
+            if first == 0 || second == 0 { return NO_USER }
+            let user = h.load_user(second)?
+            h.write(first, [if h.system.with({ mut s => s.user == user }) { 1u8 } else { 0 }])?
+            0
+        }
+        .Nickname => {
+            if first == 0 || second == 0 { return NO_USER }
+            let user = h.load_user(second)?
+            if !h.system.with({ mut s => s.user == user }) { return NO_USER }
+            h.store_text(first, "Local", 33)?
+            0
+        }
+        .Language => h.settings.language
+        .DisplayVersion => {
+            h.store_text(first, "unknown", 16)?
+            0
+        }
+        // Docked, at full performance.
+        .Docked => 1
+        .Focus => if h.system.with({ mut s => s.focused }) { 1 } else { 2 }
+        .GraphicsScale => 2
+        .PreviousProgram => std.u64.MAX
+        .AppletUser => 1
+        .LaunchParameter => {
+            if first != 0 { h.store_u64(first, 0)? }
+            0
+        }
+        .Balance => {
+            let (left, right) = h.system.with { mut s => s.balance }
+            if first != 0 { h.store_u32(first, left.to_bits())? }
+            if second != 0 { h.store_u32(second, right.to_bits())? }
+            first
+        }
+        .SetBalance => {
+            let left = std.f32.from_bits((t.lane.state.cpu.v[0].lo & 0xffff_ffff).to_u32())
+            let right = std.f32.from_bits((t.lane.state.cpu.v[1].lo & 0xffff_ffff).to_u32())
+            h.system.with { mut s => s.balance = (left, right) }
+            first
+        }
+        .ActiveTime => h.now()
+        .TryNotification => {
+            let .Some(message) = h.next_notification() else { return 0 }
+            if first != 0 { h.store_u32(first, message)? }
+            1
+        }
+        .Notification => h.until(mut t, .None) { h.next_notification() }?.map { move m => m.to_u64() } ?? 0
+        .ProxySetting => {
+            h.write(first, Vec.filled(0xaa, 0u8))?
+            0
+        }
+        .NfpStart => {
+            h.system.with { mut s => s.nfp_ready = true }
+            0
+        }
+        .NfpStop => {
+            h.system.with { mut s => s.nfp_ready = false }
+            0
+        }
+        .NfpState => if h.system.with({ mut s => s.nfp_ready }) { 1 } else { 0 }
+        .NfpDevices => {
+            if second != 0 { h.store_u32(second, 0)? }
+            NO_NFP_DEVICE
+        }
+        .NfpEvent => {
+            if h.system.with({ mut s => s.nfp_events.insert(first) }) {
+                h.create_event(mut t, first, false)?
+            }
+            0
+        }
+        .NoNfpDevice => NO_NFP_DEVICE
+        .ShowError => {
+            let result = first & 0xffff_ffff
+            std.sys.Stdio.eprintln("game: error ${2000 + (result & 0x1ff)}-${(result >> 9) & 0x1fff}")
+            first
+        }
+        .FontState => {
+            let _ = font_index(first)?
+            1
+        }
+        .FontAddress => h.font(first)?.address
+        .FontSize => h.font(first)?.size
+    }
+}
+
+fn Host.next_notification(h: Host) -> Option<u32> {
+    h.system.with { mut s => s.notifications.try_remove(0) }
+}
+
+/// Make the game's event object at `address`, unset and shared with services.
+fn Host.create_event(h: Host, mut t: Thread, address: u64, clears_itself: bool) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    let result = h.call(mut t, h.sdk.create_event, [address, if clears_itself { 1 } else { 0 }, 1])?
+    if (result & 0xffff_ffff) != 0 { fail .Fault { detail: "the game could not create an event: ${hex(result)}" } }
+}
+
+fn font_index(kind: u64) -> u64 fails { Halt } {
+    let index = kind & 0xffff_ffff
+    if index >= FONTS.len() { fail .Fault { detail: "shared font $index" } }
+    index
+}
+
+/// A system font in guest memory, read on first use.
+fn Host.font(h: Host, kind: u64) -> Font needs {
+    memory.GuestIo, platform.OsMem, std.sys.Fs
+} fails { Halt } {
+    let index = font_index(kind)?
+    if h.system.with({ mut s => s.fonts[index] }) is .Some(font) { return font }
+    let path = std.path.join(h.settings.fonts, FONTS[index])
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail Halt.Fault { detail: "shared font $path cannot be read" }
+    }
+    let .Some(size) = font_bytes(bytes) else { fail .Fault { detail: "$path is not a shared font" } }
+    let placed = std.sync.Shared.with_mutex(h.space) { mut space =>
+        try {
+            let address = space.kernel_alloc(bytes.len(), 16)?
+            space.write(address, bytes)?
+            address.get()
+        }
+    }
+    match placed {
+        .Ok(address) => {
+            // Two threads may both have read it; the first one's copy counts.
+            h.system.with { mut s =>
+                if s.fonts[index] is .Some(font) { font } else {
+                    let font = Font { address: address + 8, size }
+                    s.fonts[index] = .Some(font)
+                    font
+                }
+            }
+        }
+        .Err(e) => fail .Fault { detail: "shared font $path: ${e.message()}" }
+    }
+}
+
+/// The size of the font inside a BFTTF file: two scrambled words, then the font.
+fn font_bytes(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 12 { return .None }
+    let key = big_u32(bytes, 0) ^ 0x7f9a_0218
+    let size = (big_u32(bytes, 4) ^ key).to_u64()
+    let start = big_u32(bytes, 8) ^ key
+    if size + 8 == bytes.len() && (start == 0x0001_0000 || start == 0x4f54_544f) { .Some(size) } else { .None }
+}
+
+fn big_u32(b: [u8], at: u64) -> u32 {
+    (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32()
+}
+
+fn Host.load_user(h: Host, address: u64) -> UserId needs { memory.GuestIo } fails { Halt } {
+    UserId { low: h.load_u64(address)?, high: h.load_u64(address + 8)? }
+}
+
+fn Host.store_user(h: Host, address: u64, user: UserId) needs { memory.GuestIo } fails { Halt } {
+    h.store_u64(address, user.low)?
+    h.store_u64(address + 8, user.high)?
+}

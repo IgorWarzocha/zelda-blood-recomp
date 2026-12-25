@@ -1,0 +1,394 @@
+namespace host
+
+// The SDK's sockets without a network. Only event descriptors work: the game's
+// libraries use them to wake their own threads.
+
+@derive(Copy)
+enum NetworkCall {
+    Start, Started, Stop, Error, SetError
+    Event, EventRead, EventWrite, Read, Write, Close, Control, Poll
+    /// Calls that need a socket, which there never is.
+    Socket, OnSocket, Resolve, Resolved, ResolverOption, Secure, Environment
+}
+
+const NETWORK_CALLS: [(str, NetworkCall); 54] = [
+    ("_ZN2nn6socket10InitializeERKNS0_6ConfigE", .Start),
+    ("_ZN2nn6socket10InitializeEPvmmi", .Start),
+    ("nnsocketInitialize", .Start),
+    ("_ZN2nn6socket13IsInitializedEv", .Started),
+    ("_ZN2nn6socket8FinalizeEv", .Stop),
+    ("nnsocketFinalize", .Stop),
+    ("nnsocketGetLastErrno", .Error),
+    ("_ZN2nn6socket12GetLastErrnoEv", .Error),
+    ("nnsocketSetLastErrno", .SetError),
+    ("_ZN2nn6socket12SetLastErrnoEi", .SetError),
+    ("_ZN2nn6socket12SetLastErrorENS0_5ErrnoE", .SetError),
+    ("_ZN2nn6socket7EventFdEmNS0_12EventFdFlagsE", .Event),
+    ("nnsocketEventFd", .Event),
+    ("_ZN2nn6socket11EventFdReadEiPm", .EventRead),
+    ("nnsocketEventFdRead", .EventRead),
+    ("_ZN2nn6socket12EventFdWriteEim", .EventWrite),
+    ("nnsocketEventFdWrite", .EventWrite),
+    ("_ZN2nn6socket4ReadEiPvm", .Read),
+    ("nnsocketRead", .Read),
+    ("_ZN2nn6socket5WriteEiPKvm", .Write),
+    ("nnsocketWrite", .Write),
+    ("nnsocketClose", .Close),
+    ("_ZN2nn6socket5CloseEi", .Close),
+    ("nnsocketFcntl", .Control),
+    ("_ZN2nn6socket5FcntlEiiz", .Control),
+    ("_ZN2nn6socket5FcntlEiNS0_12FcntlCommandEz", .Control),
+    ("nnsocketPoll", .Poll),
+    ("_ZN2nn6socket4PollEPNS0_6PollFdEmi", .Poll),
+    ("_ZN2nn6socket4PollEP6pollfdmi", .Poll),
+    ("nnsocketSocket", .Socket),
+    ("nnsocketConnect", .OnSocket),
+    ("nnsocketBind", .OnSocket),
+    ("nnsocketListen", .OnSocket),
+    ("nnsocketAccept", .OnSocket),
+    ("nnsocketShutdown", .OnSocket),
+    ("nnsocketSend", .OnSocket),
+    ("nnsocketRecv", .OnSocket),
+    ("nnsocketSendMsg", .OnSocket),
+    ("nnsocketRecvMsg", .OnSocket),
+    ("nnsocketSetSockOpt", .OnSocket),
+    ("_ZN2nn6socket10SetSockOptEiNS0_5LevelENS0_6OptionEPKvj", .OnSocket),
+    ("nnsocketGetSockOpt", .OnSocket),
+    ("nnsocketGetSockName", .OnSocket),
+    ("nnsocketGetPeerName", .OnSocket),
+    ("nnsocketGetAddrInfo", .Resolve),
+    ("nnsocketGetAddrInfoWithOptions", .Resolve),
+    ("nnsocketFreeAddrInfo", .Resolved),
+    ("nnsocketResolverSetOption", .ResolverOption),
+    ("nnsocketResolverGetOption", .ResolverOption),
+    ("_ZN2nn3ssl10InitializeEv", .Secure),
+    ("nnsslInitialize", .Secure),
+    ("_ZN2nn3ssl8FinalizeEv", .Secure),
+    ("nnsslFinalize", .Secure),
+    ("_ZN2nn3nsd24GetEnvironmentIdentifierEPNS0_21EnvironmentIdentifierE", .Environment)
+]
+
+const EBADF: u32 = 9
+const EAGAIN: u32 = 11
+const EFAULT: u32 = 14
+const EINVAL: u32 = 22
+const EMFILE: u32 = 24
+const ENOTSOCK: u32 = 88
+const EOPNOTSUPP: u32 = 95
+const ENETDOWN: u32 = 100
+
+const POLL_IN: u32 = 0x41
+const POLL_OUT: u32 = 4
+const POLL_NVAL: u32 = 32
+const MOST_POLLED: u64 = 1024
+const NONBLOCK: u32 = 0x800
+/// The most an event descriptor counts to.
+const FULL: u64 = 0xffff_ffff_ffff_fffe
+
+const RESOLVER_AGAIN: u64 = 2
+/// No secure sessions: module 123, description 101.
+const NOT_SECURE: u64 = 0xca7b
+/// No service environment: module 141, description 7.
+const NO_ENVIRONMENT: u64 = 0xe8d
+
+const FIRST_DESCRIPTOR: u64 = 3
+const DESCRIPTORS: u64 = 256
+
+@derive(Copy)
+struct Event {
+    open: bool
+    /// Goes up when the descriptor is closed or reused, so that whoever waits
+    /// for the old one notices.
+    generation: u64
+    count: u64
+    /// Reading takes one instead of all.
+    by_one: bool
+    flags: u32
+}
+
+struct Network {
+    started: bool
+    events: Vec<Event>
+}
+
+fn Network.new() -> Network {
+    let closed = Event { open: false, generation: 0, count: 0, by_one: false, flags: 0 }
+    Network { started: false, events: Vec.filled(DESCRIPTORS, closed) }
+}
+
+fn Network.slot(n: Network, descriptor: u32) -> Option<u64> {
+    let at = descriptor.to_u64()
+    if at < FIRST_DESCRIPTOR || at >= FIRST_DESCRIPTOR + DESCRIPTORS || !n.events[at - FIRST_DESCRIPTOR].open {
+        return .None
+    }
+    .Some(at - FIRST_DESCRIPTOR)
+}
+
+fn Network.generation(n: Network, descriptor: u32) -> u64 {
+    if n.slot(descriptor) is .Some(at) { n.events[at].generation } else { 0 }
+}
+
+fn Network.shut(mut n: Network, at: u64) {
+    n.events[at].open = false
+    n.events[at].generation += 1
+}
+
+fn Network.open(mut n: Network, count: u64, flags: u32) -> Result<u64, u32> {
+    if !n.started || count == std.u64.MAX || (flags & ~7) != 0 { return .Err(EINVAL) }
+    for at in 0..DESCRIPTORS {
+        if !n.events[at].open {
+            n.events[at] = Event {
+                open: true,
+                generation: n.events[at].generation + 1,
+                count,
+                by_one: (flags & 1) != 0,
+                flags: if (flags & 4) != 0 { NONBLOCK } else { 0 }
+            }
+            return .Ok(at + FIRST_DESCRIPTOR)
+        }
+    }
+    .Err(EMFILE)
+}
+
+/// Add `value` to an event, or take from it. Nothing means it has to wait.
+fn Network.move_count(
+    mut n: Network,
+    descriptor: u32,
+    generation: u64,
+    value: Option<u64>
+) -> Option<Result<u64, u32>> {
+    if value == .Some(std.u64.MAX) { return .Some(.Err(EINVAL)) }
+    let .Some(at) = n.slot(descriptor) else { return .Some(.Err(EBADF)) }
+    if n.events[at].generation != generation { return .Some(.Err(EBADF)) }
+    let count = n.events[at].count
+    match value {
+        .Some(more) => {
+            if more <= FULL - count {
+                n.events[at].count = count + more
+                return .Some(.Ok(more))
+            }
+        }
+        .None => {
+            if count != 0 {
+                let taken = if n.events[at].by_one { 1 } else { count }
+                n.events[at].count = count - taken
+                return .Some(.Ok(taken))
+            }
+        }
+    }
+    if (n.events[at].flags & NONBLOCK) != 0 { .Some(.Err(EAGAIN)) } else { .None }
+}
+
+@derive(Copy)
+struct Polled {
+    descriptor: u32
+    wanted: u32
+    generation: u64
+}
+
+/// What is ready on each descriptor, or nothing if none is.
+fn Network.ready(n: Network, polled: [Polled]) -> Option<Vec<u32>> {
+    let any = false
+    let out: Vec<u32> = []
+    for p in polled {
+        let ready: u32 = 0
+        if p.descriptor < 0x8000_0000 {
+            if n.slot(p.descriptor) is .Some(at) && n.events[at].generation == p.generation {
+                if n.events[at].count != 0 { ready |= p.wanted & POLL_IN }
+                if n.events[at].count < FULL { ready |= p.wanted & POLL_OUT }
+            } else {
+                ready = POLL_NVAL
+            }
+        }
+        any = any || ready != 0
+        out.push(ready)
+    }
+    if any { .Some(out) } else { .None }
+}
+
+fn Host.network_call(h: Host, mut t: Thread, call: NetworkCall) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    let first = t.lane.state.cpu.x[0]
+    let second = t.lane.state.cpu.x[1]
+    let third = t.lane.state.cpu.x[2]
+    let descriptor = (first & 0xffff_ffff).to_u32()
+    match call {
+        .Start => {
+            h.network.with { mut n => n.started = true }
+            0
+        }
+        .Started => if h.network.with({ mut n => n.started }) { 1 } else { 0 }
+        .Stop => {
+            h.network.with { mut n =>
+                n.started = false
+                for at in 0..DESCRIPTORS { n.shut(at) }
+            }
+            h.news()
+            0
+        }
+        .Error => h.load_u32(h.error_address(mut t)?)?.to_u64()
+        .SetError => {
+            let address = h.error_address(mut t)?
+            h.store_u32(address, descriptor)?
+            0
+        }
+        .Event => {
+            let opened = h.network.with { mut n => n.open(first, (second & 0xffff_ffff).to_u32()) }
+            match opened {
+                .Ok(made) => made
+                .Err(why) => h.refuse(mut t, why)?
+            }
+        }
+        .EventRead => {
+            if second == 0 { return h.refuse(mut t, EINVAL)? }
+            h.take_event(mut t, descriptor, second, 0)?
+        }
+        .Read => {
+            if third == 0 { return 0 }
+            if second == 0 || third < 8 { return h.refuse(mut t, EINVAL)? }
+            h.take_event(mut t, descriptor, second, 8)?
+        }
+        .EventWrite => h.add_event(mut t, descriptor, second, 0)?
+        .Write => {
+            if third == 0 { return 0 }
+            if second == 0 || third < 8 { return h.refuse(mut t, EINVAL)? }
+            if !h.readable(second, 8) { return h.refuse(mut t, EFAULT)? }
+            h.add_event(mut t, descriptor, h.load_u64(second)?, 8)?
+        }
+        .Close => {
+            let known = h.network.with { mut n =>
+                let found = n.slot(descriptor)
+                if found is .Some(at) { n.shut(at) }
+                found.is_some()
+            }
+            if !known { return h.refuse(mut t, EBADF)? }
+            h.news()
+            0
+        }
+        .Control => {
+            let command = second & 0xffff_ffff
+            let flags = (third & 0xffff_ffff).to_u32()
+            let done: Result<u64, u32> = h.network.with { mut n =>
+                let found = n.slot(descriptor)
+                if found is .Some(at) {
+                    if command == 3 {
+                        .Ok(n.events[at].flags.to_u64())
+                    } else if command == 4 && (flags & ~NONBLOCK) == 0 {
+                        n.events[at].flags = flags
+                        .Ok(0)
+                    } else {
+                        .Err(EINVAL)
+                    }
+                } else {
+                    .Err(EBADF)
+                }
+            }
+            h.news()
+            match done {
+                .Ok(value) => value
+                .Err(why) => h.refuse(mut t, why)?
+            }
+        }
+        .Poll => h.poll(mut t, first, second, (third & 0xffff_ffff).to_u32())?
+        .Socket => h.refuse(mut t, ENETDOWN)?
+        .OnSocket => {
+            let known = h.network.with { mut n => n.slot(descriptor).is_some() }
+            h.refuse(mut t, if known { ENOTSOCK } else { EBADF })?
+        }
+        .Resolve => {
+            h.store_u64(t.lane.state.cpu.x[3], 0)?
+            RESOLVER_AGAIN
+        }
+        .Resolved => {
+            if first != 0 { fail .Fault { detail: "the game frees a network address nobody gave it" } }
+            0
+        }
+        .ResolverOption => h.refuse(mut t, EOPNOTSUPP)?
+        .Secure => NOT_SECURE
+        .Environment => {
+            if first != 0 { h.store_u64(first, 0)? }
+            NO_ENVIRONMENT
+        }
+    }
+}
+
+/// Where this thread's error number is, which only the game's library knows.
+fn Host.error_address(h: Host, mut t: Thread) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    h.call(mut t, h.sdk.error_address, [])?
+}
+
+/// Fail a call the way the C library does.
+fn Host.refuse(h: Host, mut t: Thread, why: u32) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    let address = h.error_address(mut t)?
+    h.store_u32(address, why)?
+    std.u64.MAX
+}
+
+fn Host.take_event(h: Host, mut t: Thread, descriptor: u32, address: u64, moved: u64) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    if !h.writable(address, 8) { return h.refuse(mut t, EFAULT)? }
+    match h.move_event(mut t, descriptor, .None)? {
+        .Ok(value) => {
+            h.store_u64(address, value)?
+            moved
+        }
+        .Err(why) => h.refuse(mut t, why)?
+    }
+}
+
+fn Host.add_event(h: Host, mut t: Thread, descriptor: u32, value: u64, moved: u64) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    match h.move_event(mut t, descriptor, .Some(value))? {
+        .Ok(_) => moved
+        .Err(why) => h.refuse(mut t, why)?
+    }
+}
+
+fn Host.move_event(h: Host, mut t: Thread, descriptor: u32, value: Option<u64>) -> Result<u64, u32> needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    let generation = h.network.with { mut n => n.generation(descriptor) }
+    let done = h.until(mut t, .None) { h.move_count(descriptor, generation, value) }?
+    if done != .Some(.Ok(0)) { h.news() }
+    done ?? .Err(EBADF)
+}
+
+fn Host.poll(h: Host, mut t: Thread, address: u64, count: u64, limit_ms: u32) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    let started = h.network.with { mut n => n.started }
+    if count > MOST_POLLED || (address == 0 && count != 0) || !started { return h.refuse(mut t, EINVAL)? }
+    if count != 0 && !h.writable(address, count * 8) { return h.refuse(mut t, EFAULT)? }
+    let polled: Vec<Polled> = []
+    for i in 0..count {
+        let word = h.load_u64(address + i * 8)?
+        let descriptor = (word & 0xffff_ffff).to_u32()
+        let generation = h.network.with { mut n => n.generation(descriptor) }
+        polled.push(Polled { descriptor, wanted: ((word >> 32) & 0xffff).to_u32(), generation })
+    }
+    // A negative limit waits for as long as it takes.
+    let end: Option<u64> = if limit_ms < 0x8000_0000 { .Some(h.now() + limit_ms.to_u64() * 1_000_000) } else { .None }
+    let found = h.until(mut t, end) { h.ready(polled) }?
+    let ready: u64 = 0
+    for i in 0..count {
+        let bits: u32 = if found is .Some(all) { all[i] } else { 0 }
+        if bits != 0 { ready += 1 }
+        h.write(address + i * 8 + 6, [(bits & 0xff).to_u8(), (bits >> 8).to_u8()])?
+    }
+    ready
+}
+
+fn Host.move_count(h: Host, descriptor: u32, generation: u64, value: Option<u64>) -> Option<Result<u64, u32>> {
+    h.network.with { mut n => n.move_count(descriptor, generation, value) }
+}
+
+fn Host.ready(h: Host, polled: [Polled]) -> Option<Vec<u32>> {
+    h.network.with { mut n => n.ready(polled) }
+}

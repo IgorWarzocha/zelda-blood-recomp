@@ -6,16 +6,17 @@ namespace host
 const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 
 /// Run the game to its end. Fails with what went wrong, if something did.
-pub fn play(library: str, exefs: str) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks,
-    std.Unsafe
+pub fn play(settings: Settings) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio,
+    std.tasks.Tasks, std.Unsafe
 } fails { Halt } {
     let epoch = std.sys.Clock.now()
-    let native = lifted.open(library, epoch) catch {
+    let native = lifted.open(settings.library, epoch) catch {
         lifted.Error { detail } => fail Halt.Fault { detail }
     }
-    let game = load(native, exefs)?
-    choose_code(native)?
+    let game = load(native, settings.exefs)?
+    let system = System.open(settings.profile)?
+    choose_code(native, game.natives.len())?
     let main = game.start
     let space = lay_out(native, game.modules)?
     let stack = add_stack(mut space) catch {
@@ -26,7 +27,7 @@ pub fn play(library: str, exefs: str) needs {
         let id = k.spawn_main(stack.0, stack.1)?
         start_of(k, id)?
     }
-    let h = Host.new(move k, epoch, move game.constructs)
+    let h = Host.new(move k, epoch, move game, settings, move system)
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s })
         .Err(e) => h.give_up("guest kernel: $e")
@@ -42,6 +43,8 @@ struct Game {
     modules: Vec<rt_module.LoadedModule>
     constructs: Vec<Construct>
     start: u64
+    sdk: Sdk
+    natives: Vec<Native>
 }
 
 /// Read the game's modules and link them to each other and to the host.
@@ -57,7 +60,16 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
     for p in native.patches {
         patches.push(rt_module.ImagePatch { address: p.address, original: p.original, replacement: p.replacement })
     }
-    let bindings = rt_module.RelocationBindings { overrides: functions(), observers: [] }
+    let natives: Vec<Native> = []
+    let overrides: Vec<rt_module.HostSymbol> = []
+    for import in imports() {
+        overrides.push(rt_module.HostSymbol {
+            name: import.name.clone(),
+            address: rt_module.GuestAddr.new(address_of(CALLBACKS + natives.len()))
+        })
+        natives.push(import.native)
+    }
+    let bindings = rt_module.RelocationBindings { overrides, observers: [] }
     let (modules, symbols) = match try rt_module.load_patched_symbols(exefs, layout, bindings, patches) {
         .Ok(loaded) => loaded
         .Err(e) => fail .Fault { detail: "game modules in $exefs: $e" }
@@ -69,19 +81,28 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
         let .Some(flag) = m.module.ctor_flag else { fail .Fault { detail: "$name has no constructor flag" } }
         constructs.push(Construct { module: name, entry: entry.get(), flag: flag.get() })
     }
-    let .Some(start) = symbols.get(START) else { fail .Fault { detail: "the game has no startup function" } }
-    Game { modules, constructs, start: start.get() }
+    let start = entry_of(symbols, START)?
+    let sdk = Sdk {
+        create_event: entry_of(symbols, "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb")?,
+        error_address: entry_of(symbols, "__errno_location")?
+    }
+    Game { modules, constructs, start, sdk, natives }
+}
+
+fn entry_of(symbols: rt_module.SymbolTable, name: str) -> u64 fails { Halt } {
+    let .Some(address) = symbols.get(name) else { fail .Fault { detail: "the game has no function $name" } }
+    address.get()
 }
 
 /// Settle which variants of the lifted code run and what the host answers.
-fn choose_code(native: lifted.Library) needs { lifted.LiftedRaw } fails { Halt } {
+fn choose_code(native: lifted.Library, functions: u64) needs { lifted.LiftedRaw } fails { Halt } {
     let flags: Vec<bool> = Vec.filled(native.table.sets.len(), false)
     match try lifted.configure_patches(flags) {
         .Ok(_) => ()
         .Err(e) => fail .Fault { detail: e.detail }
     }
     let answers: Vec<u64> = []
-    for i in 0..CALLBACKS + NAMES.len() {
+    for i in 0..CALLBACKS + functions {
         answers.push(address_of(i))
     }
     lifted.answer(answers)

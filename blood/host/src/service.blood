@@ -15,6 +15,10 @@ const START_THREAD: u32 = 0x09
 const SLEEP_THREAD: u32 = 0x0b
 const CURRENT_CORE: u32 = 0x10
 const CLOSE_HANDLE: u32 = 0x16
+const LEND_MEMORY: u32 = 0x15
+const CONNECT: u32 = 0x1f
+const SEND: u32 = 0x21
+const SEND_WITH_BUFFER: u32 = 0x22
 const DEBUG_STRING: u32 = 0x27
 const MAP_PHYSICAL: u32 = 0x2c
 const UNMAP_PHYSICAL: u32 = 0x2d
@@ -22,7 +26,7 @@ const UNMAP_PHYSICAL: u32 = 0x2d
 /// Carry out one supervisor call. On return the thread holds a core and its
 /// registers hold the answer.
 fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
-    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
     if (number == SLEEP_THREAD || number == CURRENT_CORE) && t.lease is .Some(lease) {
         if lease.service(number, t.lane.state.cpu.x[0], h.now()) is .Some((value, _)) {
@@ -48,8 +52,12 @@ fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
         routed = true
         match owner {
             .Memory => h.memory_service(mut t, number, mut regs)?
+            .Ipc => h.session_service(mut t, number, mut regs)?
             _ => fail .Fault { detail: "supervisor call ${hex(number.to_u64())} at ${hex(pc)}" }
         }
+    }
+    if number == CLOSE_HANDLE {
+        h.drain_closed()?
     }
     if number == DEBUG_STRING {
         let said = h.kernel.with { mut k => k.take_debug_text() }
@@ -306,4 +314,40 @@ pub fn Host.read(h: Host, address: u64, count: u64) -> Vec<u8> needs { memory.Gu
         .Ok(bytes) => bytes
         .Err(e) => fail .Fault { detail: "guest memory: ${e.message()}" }
     }
+}
+
+/// Whether the game may write all of these bytes.
+fn Host.writable(h: Host, address: u64, size: u64) -> bool {
+    std.sync.Shared.with_mutex(h.space) { mut space => space.writable(memory.GuestAddr.new(address), size) }
+}
+
+fn Host.readable(h: Host, address: u64, size: u64) -> bool {
+    std.sync.Shared.with_mutex(h.space) { mut space => space.readable(memory.GuestAddr.new(address), size) }
+}
+
+fn Host.load_u32(h: Host, address: u64) -> u32 needs { memory.GuestIo } fails { Halt } {
+    rt_module.read_u32_le(h.read(address, 4)?, 0) ?? 0
+}
+
+fn Host.load_u64(h: Host, address: u64) -> u64 needs { memory.GuestIo } fails { Halt } {
+    rt_module.read_u64_le(h.read(address, 8)?, 0) ?? 0
+}
+
+fn Host.store_u32(h: Host, address: u64, value: u32) needs { memory.GuestIo } fails { Halt } {
+    let bytes = std.bytes.Bytes.with_capacity(4)
+    bytes.push_u32_le(value)
+    h.write(address, bytes)?
+}
+
+fn Host.store_u64(h: Host, address: u64, value: u64) needs { memory.GuestIo } fails { Halt } {
+    let bytes = std.bytes.Bytes.with_capacity(8)
+    bytes.push_u64_le(value)
+    h.write(address, bytes)?
+}
+
+/// Write `text` padded with zeros to `size` bytes, the last of which stays zero.
+fn Host.store_text(h: Host, address: u64, text: str, size: u64) needs { memory.GuestIo } fails { Halt } {
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    push_text(mut bytes, text, size)
+    h.write(address, bytes)?
 }

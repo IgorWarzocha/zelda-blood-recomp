@@ -1,0 +1,124 @@
+namespace host
+
+// The SDK functions the host carries out itself, and where the game finds them.
+
+/// Where the game sees the host's functions: one every 16 bytes.
+const FUNCTIONS: u64 = 0x70_2000_0000
+
+/// What the SDK calls back while it starts, ahead of the functions: modules
+/// are linked, run their constructors, and the game is leaving.
+const LINKED: u64 = 0
+const CONSTRUCT: u64 = 1
+const LEAVE: u64 = 2
+const CALLBACKS: u64 = 3
+
+/// Who carries a function out.
+@derive(Copy)
+enum Native {
+    Fiber { call: FiberCall }
+    System { call: SystemCall }
+    Clock { call: ClockCall }
+    Network { call: NetworkCall }
+}
+
+/// One function and the name the game links to.
+struct Import {
+    name: str
+    native: Native
+}
+
+fn imports() -> Vec<Import> {
+    let out: Vec<Import> = []
+    for (name, call) in FIBER_CALLS { out.push(Import { name: name.clone(), native: .Fiber { call } }) }
+    for (name, call) in SYSTEM_CALLS { out.push(Import { name: name.clone(), native: .System { call } }) }
+    for (name, call) in CLOCK_CALLS { out.push(Import { name: name.clone(), native: .Clock { call } }) }
+    for (name, call) in NETWORK_CALLS { out.push(Import { name: name.clone(), native: .Network { call } }) }
+    out
+}
+
+fn address_of(function: u64) -> u64 {
+    FUNCTIONS + 16 * function
+}
+
+/// Carry out the function at `address`.
+fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    t.lane.state.cpu.pc = address
+    let at = (address - FUNCTIONS) / 16
+    if at < CALLBACKS {
+        match at {
+            LINKED => ()
+            CONSTRUCT => h.construct(mut t)?
+            _ => fail .Fault { detail: "the game left by itself" }
+        }
+    } else {
+        if at - CALLBACKS >= h.natives.len() {
+            fail .Fault { detail: "host function ${hex(address)} from ${hex(t.lane.state.cpu.x[30])}" }
+        }
+        let answer = match h.natives[at - CALLBACKS] {
+            .Fiber { call } => {
+                // Changing fibers answers by itself.
+                let .Some(answer) = h.fiber_call(mut t, call)? else { return }
+                answer
+            }
+            .System { call } => h.system_call(mut t, call)?
+            .Clock { call } => h.clock_call(t, call)?
+            .Network { call } => h.network_call(mut t, call)?
+        }
+        t.lane.state.cpu.x[0] = answer
+    }
+    t.lane.answer(t.lane.state.cpu.x[0])
+}
+
+@derive(Copy)
+enum FiberCall { Create, Finalize, Switch, Current }
+
+const FIBER_CALLS: [(str, FiberCall); 4] = [
+    (kernel.SYM_INITIALIZE_FIBER, .Create),
+    (kernel.SYM_FINALIZE_FIBER, .Finalize),
+    (kernel.SYM_SWITCH_TO_FIBER, .Switch),
+    (kernel.SYM_GET_CURRENT_FIBER, .Current)
+]
+
+fn Host.fiber_call(h: Host, mut t: Thread, call: FiberCall) -> Option<u64> needs { lifted.LiftedRaw } fails { Halt } {
+    let first = t.lane.state.cpu.x[0]
+    match call {
+        .Create => {
+            let made = h.fibers.with { mut f =>
+                try f.create(
+                    first,
+                    t.lane.state.cpu.x[1],
+                    t.lane.state.cpu.x[2],
+                    t.lane.state.cpu.x[3],
+                    t.lane.state.cpu.x[4]
+                )
+            }
+            if made is .Err(e) { fail .Fault { detail: e.detail } }
+            .Some(first)
+        }
+        .Finalize => {
+            let gone = h.fibers.with { mut f => try f.finalize(first) }
+            if gone is .Err(e) { fail .Fault { detail: e.detail } }
+            .Some(first)
+        }
+        .Switch => {
+            if first == lifted.current_fiber() {
+                if first == 0 { fail .Fault { detail: "switch to the thread from the thread" } }
+                return .Some(first)
+            }
+            h.switch_fiber(mut t, first)?
+            .None
+        }
+        .Current => .Some(lifted.current_fiber())
+    }
+}
+
+/// Go on with fiber `address`, or with the thread itself for 0.
+fn Host.switch_fiber(h: Host, mut t: Thread, address: u64) needs { lifted.LiftedRaw } fails { Halt } {
+    let target = h.fibers.with { mut f => try f.target(address) }
+    match move target {
+        .Ok(target) => t.lane.switch_to(move target)
+        .Err(e) => fail .Fault { detail: e.detail }
+    }
+}

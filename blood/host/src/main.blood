@@ -6,11 +6,16 @@ pub fn main() -> u8 {
         platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw
     } {
         let arguments = std.os.args()
-        if arguments.len() != 2 {
-            std.sys.Stdio.eprintln("usage: zelda GAME-LIBRARY EXEFS")
+        if arguments.len() != 4 {
+            std.sys.Stdio.eprintln("usage: zelda GAME-LIBRARY EXEFS ROMFS PROFILE")
             return 2
         }
-        match try play(arguments[0], arguments[1]) {
+        match try play(Settings.new(
+            arguments[0].clone(),
+            arguments[1].clone(),
+            arguments[2].clone(),
+            arguments[3].clone()
+        )) {
             .Err(.Fault { detail }) => { std.sys.Stdio.eprintln("zelda: $detail"); 1 }
             _ => 0
         }

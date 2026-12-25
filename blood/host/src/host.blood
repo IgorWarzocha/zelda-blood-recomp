@@ -73,6 +73,21 @@ pub struct Host {
     stopping: std.sync.Atomic<bool>
     failure: std.sync.Mutex<Option<str>>
     modules: Vec<Construct>
+    sessions: std.sync.Mutex<Sessions>
+    settings: Settings
+    sdk: Sdk
+    natives: Vec<Native>
+    system: std.sync.Mutex<System>
+    network: std.sync.Mutex<Network>
+    /// Threads in `Host.until`.
+    waiting: std.sync.Mutex<Vec<kernel.ThreadId>>
+}
+
+/// Functions of the game's own libraries that the host calls.
+@derive(Copy)
+struct Sdk {
+    create_event: u64
+    error_address: u64
 }
 
 /// A module's constructors, and the word that reads 2 once they have run.
@@ -82,7 +97,14 @@ struct Construct {
     flag: u64
 }
 
-fn Host.new(move k: kernel.Kernel, epoch: u64, move modules: Vec<Construct>) -> Host {
+fn Host.new(
+    move k: kernel.Kernel,
+    epoch: u64,
+    move game: Game,
+    settings: Settings,
+    move system: System
+) -> Host {
+    let nobody: Vec<kernel.ThreadId> = []
     let wakes: Vec<Wake> = Vec.with_capacity(MOST_THREADS)
     for _ in 0..MOST_THREADS {
         wakes.push(Wake.new())
@@ -98,19 +120,30 @@ fn Host.new(move k: kernel.Kernel, epoch: u64, move modules: Vec<Construct>) -> 
         fibers: std.sync.Mutex.new(lifted.Fibers.new()),
         stopping: std.sync.Atomic.new(false),
         failure: std.sync.Mutex.new(nothing),
-        modules
+        modules: game.constructs,
+        sessions: std.sync.Mutex.new(Sessions.new()),
+        settings: settings.clone(),
+        sdk: game.sdk,
+        natives: game.natives,
+        system: std.sync.Mutex.new(system),
+        network: std.sync.Mutex.new(Network.new()),
+        waiting: std.sync.Mutex.new(nobody)
     }
 }
 
 /// Every guest thread must have ended.
 fn Host.close(move h: Host) needs { platform.OsMem } {
-    let Host { kernel, space, starts, openings, fibers, failure, .. } = move h
+    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, waiting, .. } = move h
     kernel.into_inner().close()
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()
     openings.release()
     let _ = fibers.into_inner()
     let _ = failure.into_inner()
+    let _ = sessions.into_inner()
+    let _ = system.into_inner()
+    let _ = network.into_inner()
+    let _ = waiting.into_inner()
 }
 
 /// Guest time in nanoseconds.

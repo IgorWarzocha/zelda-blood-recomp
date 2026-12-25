@@ -1,0 +1,284 @@
+namespace host
+
+// Date and time as the SDK gives them to the game.
+
+@derive(Copy)
+enum ClockCall {
+    Start, Stop, Ready, Now, NowParts, Steady, SteadyParts
+    Local, Utc, FromUtc
+    ClearSnapshot, Snapshot, SpanBetween, ChangeByUser
+}
+
+const CLOCK_CALLS: [(str, ClockCall); 16] = [
+    ("_ZN2nn4time10InitializeEv", .Start),
+    ("_ZN2nn4time8FinalizeEv", .Stop),
+    ("_ZN2nn4time13IsInitializedEv", .Ready),
+    ("_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", .Now),
+    ("_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", .Now),
+    ("_ZN2nn4time19StandardSteadyClock3nowEv", .Steady),
+    ("_ZN2nn4time37GetStandardSteadyClockCurrentTimespecEP8timespec", .SteadyParts),
+    ("_ZN2nn4time41GetStandardUserSystemClockCurrentTimespecEP8timespec", .NowParts),
+    ("_ZN2nn4time43GetAdjustableUserSystemClockCurrentTimespecEP8timespec", .NowParts),
+    ("_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE", .Local),
+    ("_ZN2nn4time19ToCalendarTimeInUtcERKNS0_9PosixTimeE", .Utc),
+    ("_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", .FromUtc),
+    ("_ZN2nn4time13ClockSnapshotC1Ev", .ClearSnapshot),
+    ("_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", .Snapshot),
+    ("_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", .SpanBetween),
+    ("_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", .ChangeByUser)
+]
+
+const BAD_TIME: u64 = 0x74
+const OTHER_CLOCK: u64 = 0x18074
+const SECOND: u64 = 1_000_000_000
+const DAY: i64 = 86_400
+
+/// Local time is given up to the year 3000.
+const LAST_LOCAL: i64 = 32_535_215_999
+
+/// Offsets in the SDK's snapshot of its clocks.
+const SNAPSHOT_BYTES: u64 = 0xd0
+const SNAPSHOT_CLOCK: u64 = 16
+const SNAPSHOT_STEADY: u64 = 144
+
+fn Host.clock_call(h: Host, t: Thread, call: ClockCall) -> u64 needs {
+    memory.GuestIo, std.sys.Clock
+} fails { Halt } {
+    let first = t.lane.state.cpu.x[0]
+    let second = t.lane.state.cpu.x[1]
+    let third = t.lane.state.cpu.x[2]
+    match call {
+        .Start => {
+            h.system.with { mut s => s.clock_ready = true }
+            0
+        }
+        .Stop => {
+            h.system.with { mut s => s.clock_ready = false }
+            0
+        }
+        .Ready => if h.system.with({ mut s => s.clock_ready }) { 1 } else { 0 }
+        .Now => {
+            if first == 0 { return BAD_TIME }
+            h.store_u64(first, unix_ns()? / SECOND)?
+            0
+        }
+        .NowParts => h.store_parts(first, unix_ns()?)?
+        .Steady => std.sys.Clock.now() / SECOND
+        .SteadyParts => h.store_parts(first, std.sys.Clock.now())?
+        .Local => {
+            if first == 0 || third == 0 { return BAD_TIME }
+            let .Some(date) = local_date(h.load_u64(third)?.to_i64()) else { return BAD_TIME }
+            h.store_u64(first, date.packed())?
+            if second != 0 { h.write(second, date.details())? }
+            0
+        }
+        .Utc => {
+            let at: i64 = if first == 0 { 0 } else { h.load_u64(first)?.to_i64() }
+            date_at(at, 0, false).packed()
+        }
+        .FromUtc => {
+            if first == 0 { fail .Fault { detail: "calendar time missing" } }
+            from_utc(h.load_u64(first)?).to_u64()
+        }
+        .ClearSnapshot => {
+            if first != 0 { h.write(first, Vec.filled(SNAPSHOT_BYTES, 0u8))? }
+            first
+        }
+        .Snapshot => {
+            if first == 0 { return BAD_TIME }
+            h.write(first, h.snapshot()?)?
+            0
+        }
+        .SpanBetween => {
+            if first == 0 || second == 0 || third == 0 { return BAD_TIME }
+            let before = h.read(second + SNAPSHOT_STEADY, 24)?
+            let after = h.read(third + SNAPSHOT_STEADY, 24)?
+            if !same(before[8..24], after[8..24]) { return OTHER_CLOCK }
+            let .Some(span) = seconds_between(before, after) else { return BAD_TIME }
+            h.store_u64(first, span.to_u64())?
+            0
+        }
+        .ChangeByUser => {
+            if first == 0 || second == 0 { fail .Fault { detail: "clock snapshot missing" } }
+            let before = h.read(first, 32)?
+            let after = h.read(second, 32)?
+            if !same(before[SNAPSHOT_CLOCK..32], after[SNAPSHOT_CLOCK..32]) { return 0 }
+            let .Some(span) = seconds_between(before, after) else { fail .Fault { detail: "clock snapshots too far apart" } }
+            span.to_u64()
+        }
+    }
+}
+
+fn unix_ns() -> u64 needs { std.sys.Clock } fails { Halt } {
+    let ns = std.time.wall_ns()
+    if ns < 0 { fail .Fault { detail: "this computer's clock is before 1970" } }
+    ns.to_u64()
+}
+
+fn Host.store_parts(h: Host, address: u64, ns: u64) -> u64 needs { memory.GuestIo } fails { Halt } {
+    if address == 0 { return BAD_TIME }
+    h.store_u64(address, ns / SECOND)?
+    h.store_u64(address + 8, ns % SECOND)?
+    0
+}
+
+/// A date as the SDK's two calendar structures need it.
+@derive(Copy)
+struct CalendarDate {
+    year: i64
+    month: u64
+    day: u64
+    hour: u8
+    minute: u8
+    second: u8
+    weekday: u32
+    /// Days since 1 January.
+    yearday: u32
+    /// Seconds east of UTC.
+    offset: i64
+    summer: bool
+}
+
+fn date_at(unix: i64, offset: i64, summer: bool) -> CalendarDate {
+    let days = floor_div(unix, DAY)
+    let left = unix - days * DAY
+    let days = std.num.clamp(days, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)
+    let date = std.time.civil_from_days(days)
+    let new_year = std.time.Date { year: date.year, month: std.time.Month(1), day: std.time.Day(1) }
+    CalendarDate {
+        year: date.year.to_i64(),
+        month: date.month.to_u64(),
+        day: date.day.to_u64(),
+        hour: (left / 3600).to_u8(),
+        minute: (left / 60 % 60).to_u8(),
+        second: (left % 60).to_u8(),
+        weekday: (days + 4 - floor_div(days + 4, 7) * 7).to_u32(),
+        yearday: (days - std.time.days_from_civil(new_year)).to_u32(),
+        offset,
+        summer
+    }
+}
+
+fn local_date(unix: i64) -> Option<CalendarDate> needs { std.sys.Clock } {
+    if unix < 0 || unix > LAST_LOCAL { return .None }
+    let .Some(offset) = zone(unix) else { return .None }
+    // Summer time is whatever is ahead of the lesser of winter's and summer's offsets.
+    let new_year = unix - date_at(unix, 0, false).yearday.to_i64() * DAY
+    let january = zone(new_year) ?? offset
+    let july = zone(new_year + 182 * DAY) ?? offset
+    .Some(date_at(unix + offset, offset, offset > std.num.min(january, july)))
+}
+
+/// Seconds east of UTC at this time. Timestamps end in 2262; later years use the last rule.
+fn zone(unix: i64) -> Option<i64> needs { std.sys.Clock } {
+    let at = std.time.Timestamp { ns: std.num.min(unix, 9_223_372_036) * SECOND.to_i64() }
+    match try std.sys.Clock.zone_offset(at) {
+        .Ok(offset) => .Some(offset)
+        .Err(_) => .None
+    }
+}
+
+/// The SDK's calendar time in one word.
+fn CalendarDate.packed(d: CalendarDate) -> u64 {
+    (d.year & 0xffff).to_u64() | (d.month << 16) | (d.day << 24) | (d.hour.to_u64() << 32)
+        | (d.minute.to_u64() << 40) | (d.second.to_u64() << 48)
+}
+
+/// The SDK's additional calendar information.
+fn CalendarDate.details(d: CalendarDate) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(24)
+    out.push_u32_le(d.weekday)
+    out.push_u32_le(d.yearday)
+    push_text(mut out, zone_name(d.offset), 8)
+    out.push_u32_le(if d.summer { 1 } else { 0 })
+    out.push_u32_le((d.offset & 0xffff_ffff).to_u32())
+    out
+}
+
+fn zone_name(offset: i64) -> str {
+    if offset == 0 { return "UTC" }
+    let out = if offset < 0 { "-" } else { "+" }
+    let ahead = if offset < 0 { -offset } else { offset }
+    push_two(mut out, ahead / 3600)
+    if ahead % 3600 != 0 { push_two(mut out, ahead / 60 % 60) }
+    out
+}
+
+fn push_two(mut out: str, value: i64) {
+    if value < 10 { out.push("0") }
+    out.push("$value")
+}
+
+/// `text` padded with zeros to `size` bytes, the last of which stays zero.
+fn push_text(mut out: std.bytes.Bytes, text: str, size: u64) {
+    let end = out.len() + size
+    let bytes = std.bytes.of_str(text)
+    out.push_bytes(bytes[0..std.num.min(bytes.len(), size - 1)])
+    while out.len() < end { out.push_byte(0) }
+}
+
+/// Seconds since 1970 for a packed calendar time, whose fields may be out of range.
+fn from_utc(packed: u64) -> i64 {
+    let months = signed(packed, 16, 8) - 1
+    let year = signed(packed, 0, 16) + floor_div(months, 12)
+    let month = months - floor_div(months, 12) * 12 + 1
+    let first = std.time.Date { year: year.to_i32(), month: std.time.Month(month.to_u8()), day: std.time.Day(1) }
+    (std.time.days_from_civil(first) + signed(packed, 24, 8) - 1) * DAY + signed(packed, 32, 8) * 3600
+        + signed(packed, 40, 8) * 60 + signed(packed, 48, 8)
+}
+
+fn signed(word: u64, at: u32, bits: u32) -> i64 {
+    let value = ((word >> at) & ((1u64 << bits) - 1)).to_i64()
+    let whole: i64 = (1u64 << bits).to_i64()
+    if value >= whole / 2 { value - whole } else { value }
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    a / b - (if a % b != 0 && (a < 0) != (b < 0) { 1 } else { 0 })
+}
+
+fn Host.snapshot(h: Host) -> std.bytes.Bytes needs { std.sys.Clock } fails { Halt } {
+    let now = (unix_ns()? / SECOND).to_i64()
+    let steady = (std.sys.Clock.now() / SECOND).to_i64()
+    let .Some(date) = local_date(now) else { fail .Fault { detail: "this computer's clock has no local time" } }
+    let (low, high) = h.system.with { mut s => s.clock_source }
+    let out = std.bytes.Bytes.with_capacity(SNAPSHOT_BYTES)
+    // The user's clock and the network's are the same one here.
+    for _ in 0..2 {
+        out.push_u64_le((now - steady).to_u64())
+        out.push_u64_le(steady.to_u64())
+        out.push_u64_le(low)
+        out.push_u64_le(high)
+    }
+    for _ in 0..2 { out.push_u64_le(now.to_u64()) }
+    for _ in 0..2 { out.push_u64_le(date.packed()) }
+    for _ in 0..2 { out.push_bytes(date.details()) }
+    out.push_u64_le(steady.to_u64())
+    out.push_u64_le(low)
+    out.push_u64_le(high)
+    // Zone names of this form count westwards.
+    let west = (if date.summer { 3600 } else { 0 }) - date.offset
+    let place = "UTC"
+    if west != 0 && west % 3600 == 0 {
+        place = if west > 0 { "Etc/GMT+${west / 3600}" } else { "Etc/GMT${west / 3600}" }
+    }
+    push_text(mut out, place, 0x24)
+    out.push_u32_le(1)
+    out
+}
+
+fn same(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Nanoseconds between the seconds two records start with.
+fn seconds_between(before: [u8], after: [u8]) -> Option<i64> {
+    let a = (rt_module.read_u64_le(before, 0) ?? 0).to_i64()
+    let b = (rt_module.read_u64_le(after, 0) ?? 0).to_i64()
+    let limit = std.i64.MAX / SECOND.to_i64()
+    if a < -limit / 2 || a > limit / 2 || b < -limit / 2 || b > limit / 2 { return .None }
+    .Some((b - a) * SECOND.to_i64())
+}

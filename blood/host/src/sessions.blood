@@ -1,0 +1,472 @@
+namespace host
+
+// The game's connections to system services. A session's handle lives in the
+// guest kernel; what it leads to is here.
+
+/// What a session leads to.
+@derive(Copy, Eq)
+enum Object {
+    /// `sm:`, which finds the others by name.
+    Names
+    Log
+    Logger { process: u64, shown: bool }
+    PlayReports
+}
+
+/// Services the game may ask `sm:` for.
+fn named(name: str) -> Option<Object> {
+    match name {
+        "lm" => .Some(.Log)
+        "prepo:u" => .Some(.PlayReports)
+        _ => .None
+    }
+}
+
+const MOST_OBJECTS: u64 = 128
+/// The object of a domain that is the session itself.
+const ROOT: u32 = 1
+
+struct Session {
+    object: Object
+    /// Handles and domains that lead here.
+    refs: u64
+    domain: Option<Domain>
+    /// Another session this one stands for and keeps.
+    keeps: Option<u64>
+}
+
+struct Domain {
+    objects: Map<u32, u64>
+    next: u32
+}
+
+/// Memory the game lent to a service.
+@derive(Copy)
+struct Loan {
+    address: u64
+    size: u64
+}
+
+struct Sessions {
+    all: Map<u64, Session>
+    loans: Map<u64, Loan>
+    next: u64
+}
+
+fn Sessions.new() -> Sessions {
+    Sessions { all: Map.new(), loans: Map.new(), next: 0 }
+}
+
+fn Sessions.name(mut s: Sessions) -> u64 {
+    s.next += 1
+    s.next
+}
+
+fn Sessions.add(mut s: Sessions, object: Object, keeps: Option<u64>) -> u64 {
+    let id = s.name()
+    s.all.insert(id, Session { object, refs: 1, domain: .None, keeps })
+    if keeps is .Some(other) { s.hold(other) }
+    id
+}
+
+fn Sessions.change(mut s: Sessions, id: u64, f: |mut Session| -> () from { f }) {
+    if s.all.remove(id) is .Some(found) {
+        f(mut found)
+        s.all.insert(id, move found)
+    }
+}
+
+fn Sessions.hold(mut s: Sessions, id: u64) {
+    s.change(id) { mut found => found.refs += 1 }
+}
+
+/// Let go of one lead to a session; gives the objects nothing leads to any more.
+fn Sessions.release(mut s: Sessions, id: u64, mut gone: Vec<Object>) {
+    let .Some(found) = s.all.remove(id) else { return }
+    if found.refs > 1 {
+        found.refs -= 1
+        s.all.insert(id, move found)
+        return
+    }
+    if found.keeps is .Some(other) {
+        s.release(other, mut gone)
+    } else {
+        gone.push(found.object)
+    }
+    if found.domain is .Some(domain) {
+        for object in domain.objects.keys_view() {
+            let child = domain.objects.lookup(object) ?? id
+            if child != id { s.release(child, mut gone) }
+        }
+    }
+}
+
+/// Make the session a domain; it stays its own first object.
+fn Sessions.into_domain(mut s: Sessions, id: u64) {
+    s.change(id) { mut found =>
+        if found.domain.is_none() {
+            let objects: Map<u32, u64> = Map.new()
+            objects.insert(ROOT, id)
+            found.domain = .Some(Domain { objects, next: ROOT + 1 })
+        }
+    }
+}
+
+fn Sessions.domain_object(s: Sessions, id: u64, object: u32) -> Option<u64> {
+    let .Some(found) = s.all.get_view(id) else { return .None }
+    let .Some(domain) = found.domain else { return .None }
+    domain.objects.lookup(object)
+}
+
+fn Sessions.drop_domain_object(mut s: Sessions, id: u64, object: u32, mut gone: Vec<Object>) {
+    let child = s.domain_object(id, object)
+    s.change(id) { mut found =>
+        if found.domain is .Some(domain) {
+            let objects = domain.objects.clone()
+            let _ = objects.remove(object)
+            found.domain = .Some(Domain { objects, next: domain.next })
+        }
+    }
+    if child is .Some(other) && other != id { s.release(other, mut gone) }
+}
+
+/// Give a domain another object; takes over a lead to `child`.
+fn Sessions.add_domain_object(mut s: Sessions, id: u64, child: u64) -> Option<u32> {
+    let .Some(found) = s.all.remove(id) else { return .None }
+    let given: Option<u32> = .None
+    if found.domain is .Some(domain) && domain.objects.len() < MOST_OBJECTS {
+        given = .Some(domain.next)
+        let objects = domain.objects.clone()
+        objects.insert(domain.next, child)
+        found.domain = .Some(Domain { objects, next: domain.next + 1 })
+    }
+    s.all.insert(id, move found)
+    given
+}
+
+fn Host.bad_kernel(e: kernel.KernelError) -> Halt {
+    .Fault { detail: "guest kernel: $e" }
+}
+
+/// Connect to `object`; gives the game's handle.
+fn Host.open_session(h: Host, object: Object, keeps: Option<u64>) -> u32 fails { Halt } {
+    let id = h.sessions.with { mut s => s.add(object, keeps) }
+    h.session_handle(id)?
+}
+
+fn Host.session_handle(h: Host, id: u64) -> u32 fails { Halt } {
+    let made = h.kernel.with { mut k => try k.handles.insert(.Session { id: kernel.SessionId.from_raw(id) }) }
+    match made {
+        .Ok(handle) => handle.raw()
+        .Err(e) => fail Host.bad_kernel(e)
+    }
+}
+
+fn Host.object_of(h: Host, handle: u32) -> Option<kernel.HandleObject> {
+    h.kernel.with { mut k => k.handles.get(kernel.Handle.from_raw(handle)) }
+}
+
+/// Act on the handles the game closed.
+fn Host.drain_closed(h: Host) fails { Halt } {
+    let closed = h.kernel.with { mut k => k.take_ipc_closed() }
+    for c in closed {
+        match c {
+            .Session { id } => h.let_go(id.raw())?
+            .Transfer { id } => {
+                let _ = h.sessions.with { mut s => s.loans.remove(id.raw()) }
+            }
+        }
+    }
+}
+
+fn Host.let_go(h: Host, id: u64) fails { Halt } {
+    let gone = h.sessions.with { mut s =>
+        let gone: Vec<Object> = []
+        s.release(id, mut gone)
+        gone
+    }
+    for object in gone { h.retire(object)? }
+}
+
+/// Supervisor calls about services.
+fn Host.session_service(h: Host, mut t: Thread, number: u32, mut regs: kernel.Registers) needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    match number {
+        CONNECT => {
+            let name = h.read_text(regs.x[1], 12)?
+            if name != "sm:" { fail .Fault { detail: "service port $name" } }
+            regs.x[1] = h.open_session(.Names, .None)?.to_u64()
+            regs.x[0] = 0
+        }
+        SEND => regs.x[0] = h.send(mut t, regs.x[0].to_u32(), t.lane.state.cpu.tpidrro)?.to_u64()
+        SEND_WITH_BUFFER => {
+            regs.x[0] = if regs.x[1] < MESSAGE_BYTES {
+                INVALID_SIZE.to_u64()
+            } else {
+                h.send(mut t, regs.x[2].to_u32(), regs.x[0])?.to_u64()
+            }
+        }
+        _ => h.lend(mut regs)?
+    }
+}
+
+/// CreateTransferMemory: the services share the game's memory, so lending it
+/// is only remembering where it is.
+fn Host.lend(h: Host, mut regs: kernel.Registers) fails { Halt } {
+    let address = regs.x[1]
+    let size = regs.x[2]
+    let permission = regs.x[3]
+    regs.x[0] = if (address & 0xfff) != 0 || address > ADDRESS_LIMIT || size > ADDRESS_LIMIT - address {
+        INVALID_ADDRESS.to_u64()
+    } else if size == 0 || (size & 0xfff) != 0 {
+        INVALID_SIZE.to_u64()
+    } else if permission != 0 && permission != 1 && permission != 3 {
+        memory.SvcResult.invalid_new_permission().get().to_u64()
+    } else if !h.writable(address, size) {
+        INVALID_ADDRESS.to_u64()
+    } else {
+        0
+    }
+    if regs.x[0] != 0 { return }
+    let id = h.sessions.with { mut s =>
+        let id = s.name()
+        s.loans.insert(id, Loan { address, size })
+        id
+    }
+    let made = h.kernel.with { mut k =>
+        try k.handles.insert(.TransferMemory { id: kernel.TransferMemoryId.from_raw(id) })
+    }
+    match made {
+        .Ok(handle) => regs.x[1] = handle.raw().to_u64()
+        .Err(e) => fail Host.bad_kernel(e)
+    }
+}
+
+/// Carry out the request at `address` on the session `handle` and write the
+/// reply over it.
+fn Host.send(h: Host, mut t: Thread, handle: u32, address: u64) -> u32 needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    h.drain_closed()?
+    let .Some(.Session { id }) = h.object_of(handle) else {
+        std.sys.Stdio.eprintln("services: ${hex(handle.to_u64())} is not a session")
+        return BAD_HANDLE
+    }
+    let id = id.raw()
+    let found: Option<(Object, bool)> = h.sessions.with { mut s =>
+        match s.all.get_view(id) {
+            .Some(session) => .Some((session.object, session.domain.is_some()))
+            .None => .None
+        }
+    }
+    let .Some((object, domain)) = found else { return BAD_HANDLE }
+    let r = parse(h.read(address, MESSAGE_BYTES)?, domain)?
+    if r.moves.len() != 0 { fail malformed("handles moved to a service") }
+    for copy in r.copies {
+        if copy != kernel.Handle.current_process().raw() && h.object_of(copy).is_none() {
+            std.sys.Stdio.eprintln("services: request with bad handle ${hex(copy.to_u64())}")
+            return BAD_HANDLE
+        }
+    }
+    let rs = Reply.new()
+    match r.kind {
+        // The handle itself is closed by a supervisor call of its own.
+        .Close => return 0
+        .Control => h.control(id, object, r, mut rs)?
+        _ => {
+            let target: Option<(u64, Object)> = .Some((id, object))
+            if r.domain is .Some(call) {
+                target = h.sessions.with { mut s =>
+                    match s.domain_object(id, call.object) {
+                        .Some(child) => match s.all.get_view(child) {
+                            .Some(session) => .Some((child, session.object))
+                            .None => .None
+                        }
+                        .None => .None
+                    }
+                }
+                if target.is_some() && call.close {
+                    let gone = h.sessions.with { mut s =>
+                        let gone: Vec<Object> = []
+                        s.drop_domain_object(id, call.object, mut gone)
+                        gone
+                    }
+                    for o in gone { h.retire(o)? }
+                    target = .None
+                } else if target.is_none() {
+                    std.sys.Stdio.eprintln("services: no object ${call.object} in domain ${hex(handle.to_u64())}")
+                    rs.result = BAD_HANDLE
+                }
+            }
+            if target is .Some((at, o)) { h.serve(mut t, at, o, r, mut rs)? }
+        }
+    }
+    let objects: Option<Vec<u32>> = if r.domain.is_some() { .Some(h.into_objects(id, mut rs)?) } else { .None }
+    h.write(address, encode(rs, r.kind == .Tipc, objects)?)?
+    0
+}
+
+/// Replace the session handles in a domain's reply with objects of the domain.
+fn Host.into_objects(h: Host, id: u64, mut rs: Reply) -> Vec<u32> fails { Halt } {
+    let objects: Vec<u32> = []
+    let kept: Vec<u32> = []
+    for handle in rs.moves {
+        if h.object_of(handle) is .Some(.Session { id: child }) {
+            // The domain takes over the lead the handle was.
+            let taken = h.sessions.with { mut s =>
+                // A domain holding itself would never end.
+                if child.raw() != id { s.hold(child.raw()) }
+                s.add_domain_object(id, child.raw())
+            }
+            let .Some(object) = taken else { fail malformed("domain is full") }
+            objects.push(object)
+            let _ = h.kernel.with { mut k => k.close_handle(kernel.Handle.from_raw(handle)) }
+        } else {
+            kept.push(handle)
+        }
+    }
+    rs.moves = kept
+    h.drain_closed()?
+    objects
+}
+
+/// Commands every session answers about itself.
+fn Host.control(h: Host, id: u64, object: Object, r: Request, mut rs: Reply) fails { Halt } {
+    match r.command {
+        0 => {
+            h.sessions.with { mut s => s.into_domain(id) }
+            rs.data.push_u32_le(ROOT)
+        }
+        1 => {
+            let wanted = r.u32_at(0)?
+            let found: Option<(u64, Object)> = h.sessions.with { mut s =>
+                match s.domain_object(id, wanted) {
+                    .Some(child) => match s.all.get_view(child) {
+                        .Some(session) => .Some((child, session.object))
+                        .None => .None
+                    }
+                    .None => .None
+                }
+            }
+            if found is .Some((child, o)) {
+                rs.moves.push(h.open_session(o, .Some(child))?)
+            } else {
+                rs.result = BAD_HANDLE
+            }
+        }
+        2 | 4 => {
+            h.sessions.with { mut s => s.hold(id) }
+            rs.moves.push(h.session_handle(id)?)
+        }
+        3 => rs.data.push_u16_le(0x8000)
+        _ => fail unknown(object, r.command)
+    }
+}
+
+fn unknown(object: Object, command: u32) -> Halt {
+    .Fault { detail: "service ${title(object)} command $command" }
+}
+
+fn title(object: Object) -> str {
+    match object {
+        .Names => "sm:"
+        .Log => "lm"
+        .Logger { .. } => "lm logger"
+        .PlayReports => "prepo:u"
+    }
+}
+
+/// Nothing leads to `object` any more.
+fn Host.retire(h: Host, object: Object) fails { Halt } {
+}
+
+/// Carry out one command.
+fn Host.serve(h: Host, mut t: Thread, id: u64, object: Object, r: Request, mut rs: Reply) needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
+} fails { Halt } {
+    match object {
+        .Names => match r.command {
+            0 => ()
+            1 => {
+                let name = text_of(r.data[0..std.num.min(r.data.len(), 8)])
+                let .Some(found) = named(name) else { fail .Fault { detail: "service $name" } }
+                rs.moves.push(h.open_session(found, .None)?)
+            }
+            _ => fail unknown(object, r.command)
+        }
+        .Log => {
+            if r.command != 0 { fail unknown(object, r.command) }
+            rs.moves.push(h.open_session(.Logger { process: r.u64_at(0)?, shown: true }, .None)?)
+        }
+        .Logger { process, shown } => match r.command {
+            0 => {
+                let packet = r.input(0)
+                if packet.size > 1 << 20 { fail malformed("log packet of ${packet.size} bytes") }
+                if shown { h.print_log(h.read(packet.address, packet.size)?)? }
+            }
+            1 => {
+                let changed = Object.Logger { process, shown: r.u32_at(0)? != 0 }
+                h.sessions.with { mut s => s.change(id) { mut found => found.object = changed } }
+            }
+            _ => fail unknown(object, r.command)
+        }
+        .PlayReports => {
+            if r.command != 10500 { fail unknown(object, r.command) }
+            // No network, so the game keeps its report.
+            rs.result = NETWORK_UNAVAILABLE
+        }
+    }
+}
+
+const NETWORK_UNAVAILABLE: u32 = 0xd281
+
+/// Print the text of a log packet: a header, then chunks of kind, length, bytes.
+fn Host.print_log(h: Host, packet: [u8]) needs { std.sys.Stdio } fails { Halt } {
+    let at: u64 = 24
+    if packet.len() < at { fail malformed("log packet cut short") }
+    while at < packet.len() {
+        let kind = counted(packet, mut at)?
+        let size = counted(packet, mut at)?
+        if size > packet.len() - at { fail malformed("log packet cut short") }
+        if kind == 2 {
+            std.sys.Stdio.eprintln("game: ${std.text.from_utf8_lossy(packet[at..at + size]).trim()}")
+        }
+        at += size
+    }
+}
+
+/// A number in groups of seven bits, lowest first.
+fn counted(bytes: [u8], mut at: u64) -> u64 fails { Halt } {
+    let value: u64 = 0
+    let shift: u32 = 0
+    while at < bytes.len() && shift < 63 {
+        let byte = bytes[at].to_u64()
+        at += 1
+        value |= (byte & 0x7f) << shift
+        if byte < 0x80 { return value }
+        shift += 7
+    }
+    fail malformed("log packet cut short")
+}
+
+/// The text up to the first NUL.
+fn text_of(bytes: [u8]) -> str {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(bytes[0..end])
+}
+
+/// The game's text at `address`, at most `most` bytes.
+fn Host.read_text(h: Host, address: u64, most: u64) -> str needs { memory.GuestIo } fails { Halt } {
+    let bytes: Vec<u8> = []
+    while bytes.len() < most {
+        // One page at a time: the text may end right before unmapped memory.
+        let at = address + bytes.len()
+        let more = h.read(at, std.num.min(most - bytes.len(), 4096 - (at & 4095)))?
+        let text = text_of(more)
+        bytes.push_str(text)
+        if text.len() < more.len() { break }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
