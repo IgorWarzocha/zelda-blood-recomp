@@ -148,6 +148,7 @@ pub extern service VulkanRaw {
     fn cmd_set_event2(command_buffer: u64, event: u64, p_dependency_info: u64) = "zvk_cmd_set_event2"
     fn cmd_reset_event2(command_buffer: u64, event: u64, stage_mask: u64) = "zvk_cmd_reset_event2"
     fn cmd_wait_events2(command_buffer: u64, event_count: u32, p_events: u64, p_dependency_infos: u64) = "zvk_cmd_wait_events2"
+    fn cmd_set_fragment_shading_rate_khr(command_buffer: u64, p_fragment_size: u64, combiner_ops: u64) = "zvk_cmd_set_fragment_shading_rate_khr"
     fn cmd_begin_conditional_rendering_ext(command_buffer: u64, p_conditional_rendering_begin: u64) = "zvk_cmd_begin_conditional_rendering_ext"
     fn cmd_end_conditional_rendering_ext(command_buffer: u64) = "zvk_cmd_end_conditional_rendering_ext"
     fn cmd_begin_query(command_buffer: u64, query_pool: u64, query: u32, flags: u32) = "zvk_cmd_begin_query"

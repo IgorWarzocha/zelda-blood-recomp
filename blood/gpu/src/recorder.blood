@@ -1,0 +1,884 @@
+namespace gpu
+
+// Turns the game's draws, clears and dispatches into commands.
+//
+// A render pass stays open for as long as draws keep the same attachments and
+// nothing has to happen between them. Clears wait for the draw that follows,
+// so that opening its pass can do them for free.
+
+/// One attachment, or none when the view is zero.
+@derive(Copy, Eq)
+pub struct Target {
+    pub image: u64 = 0
+    pub view: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: i32
+    pub y: i32
+    pub width: u32
+    pub height: u32
+}
+
+fn Rect.rect(a: Rect) -> vulkan_sys.VkRect2D {
+    vulkan_sys.VkRect2D { offset: vulkan_sys.VkOffset2D { x: a.x, y: a.y }, extent: vulkan_sys.VkExtent2D { width: a.width, height: a.height } }
+}
+
+priv fn Rect.holds(a: Rect, inner: Rect) -> bool {
+    inner.x >= a.x && inner.y >= a.y
+        && inner.x.to_i64() + inner.width.to_i64() <= a.x.to_i64() + a.width.to_i64()
+        && inner.y.to_i64() + inner.height.to_i64() <= a.y.to_i64() + a.height.to_i64()
+}
+
+@derive(Copy, Eq)
+pub struct Targets {
+    pub colors: [Target; 8] = [Target {}; 8]
+    /// Attachments the pipeline has, unused ones included.
+    pub count: u32 = 0
+    pub depth: Target = Target {}
+    pub stencil: Target = Target {}
+    pub area: Rect
+    /// From `Recorder.rate`, or zero.
+    pub rate: u64 = 0
+}
+
+/// A clear nothing has needed yet. It covers a single layer.
+@derive(Copy)
+priv struct Waiting {
+    target: Target
+    aspects: u32
+    value: [u32; 4]
+    area: Rect
+}
+
+@derive(Copy)
+priv struct Pass {
+    targets: Targets
+    /// What draws in it may write.
+    writes: Writes
+    /// Stages for which every image written before is ready.
+    sampled: u64
+}
+
+/// The shading rates for one image, one palette and one size of target.
+priv struct RateUse {
+    source: Image
+    rates: [u32; 16]
+    width: u32
+    height: u32
+    flip_y: bool
+    pass: RatePass
+    /// It holds what the source does now.
+    made: bool
+}
+
+pub struct Recorder {
+    pub ordering: Ordering
+    pub reports: Reports
+    pub conditions: Conditions
+    /// Draws, dispatches and clears run only if this holds.
+    pub condition: Option<Condition>
+    /// The condition commands inside the open pass are under.
+    under: Option<Condition>
+    masked: MaskedClears
+    rate_kernel: Option<RateKernel>
+    rates: Vec<RateUse>
+    layouts: Vec<VertexLayout>
+    pass: Option<Pass>
+    waiting: Vec<Waiting>
+    bound: Bound
+    /// The commands `bound` is true for.
+    recording: u64
+    arena: vulkan_sys.CallArena
+}
+
+priv const DRAW_DEPTH: Use = Use {
+    stages: DEPTH_STAGES
+    access: vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+}
+priv const STREAM_READ: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, access: vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT }
+priv const INDEX_READ: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, access: vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT }
+priv const INDIRECT_READ: Use = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, access: vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT }
+priv const COLOR: u32 = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+priv const DEPTH: u32 = vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT
+priv const STENCIL: u32 = vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT
+
+/// `hz` is the rate of the game's clock.
+pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if !g.device.caps.dynamic.color_blend || !g.device.caps.vertex_input {
+        std.sys.Stdio.eprintln("vk: the driver cannot take blending and vertex layouts from draws")
+        fail .Unsupported
+    }
+    let ordering = Ordering.new(g.device)
+    let reports = Reports.new(mut g, mut ordering, hz)?
+    let conditions = Conditions.new(mut g)?
+    let rate_kernel: Option<RateKernel> = if g.device.caps.shading_rate.is_some() { .Some(RateKernel.new(mut g)?) } else { .None }
+    Recorder {
+        ordering
+        reports
+        conditions
+        condition: .None
+        under: .None
+        masked: MaskedClears.new(g)?
+        rate_kernel
+        rates: []
+        layouts: []
+        pass: .None
+        waiting: []
+        bound: Bound.nothing()
+        recording: 0
+        arena: vulkan_sys.CallArena.new()
+    }
+}
+
+/// A number for draws to name the layout by. Ask once for each different one.
+pub fn Recorder.layout(mut r: Recorder, move l: VertexLayout) -> u64 {
+    r.layouts.push(l)
+    r.layouts.len()
+}
+
+priv fn RateUse.serves(u: RateUse, source: Image, rates: [u32; 16], width: u32, height: u32, flip_y: bool) -> bool {
+    u.source.raw == source.raw && u.width == width && u.height == height && u.flip_y == flip_y && u.rates == rates
+}
+
+/// The rates in `source` for a target of this size, for `Targets` to name.
+pub fn Recorder.rate(
+    mut r: Recorder,
+    mut g: Gpu,
+    source: Image,
+    rates: [u32; 16],
+    width: u32,
+    height: u32,
+    flip_y: bool
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    for i in 0..r.rates.len() {
+        if r.rates[i].serves(source, rates, width, height, flip_y) {
+            return i + 1
+        }
+    }
+    if r.rate_kernel is .Some(k) {
+        let pass = k.prepare(mut g, source, rates, width, height, flip_y)?
+        r.rates.push(RateUse { source, rates, width, height, flip_y, pass, made: false })
+        return r.rates.len()
+    }
+    std.sys.Stdio.eprintln("vk: the driver has no shading rate images")
+    fail .Unsupported
+}
+
+/// Something wrote an image outside the passes recorded here.
+pub fn Recorder.wrote_image(mut r: Recorder, image: u64) {
+    for u in mut r.rates {
+        if u.source.raw == image {
+            u.made = false
+        }
+    }
+}
+
+/// The command buffer, with `bound` telling the truth about it.
+priv fn Recorder.start(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let command = g.command()?
+    if g.upcoming() != r.recording {
+        r.recording = g.upcoming()
+        r.bound = Bound.nothing()
+    }
+    command
+}
+
+/// End the open pass, if there is one.
+priv fn Recorder.leave(mut r: Recorder, command: u64) needs { vulkan_sys.VulkanRaw } {
+    let .Some(p) = r.pass else {
+        return
+    }
+    r.reports.pause(command)
+    r.end_condition(command)
+    vulkan_sys.VulkanRaw.cmd_end_rendering(command)
+    r.pass = .None
+    let t = p.targets
+    for i in 0..t.count {
+        if (p.writes.colors >> i) & 1 != 0 {
+            r.drew(t.colors[i.to_u64()].image, DRAW_COLOR)
+        }
+    }
+    if p.writes.depth {
+        r.drew(t.depth.image, DRAW_DEPTH)
+    }
+    if p.writes.stencil {
+        r.drew(t.stencil.image, DRAW_DEPTH)
+    }
+}
+
+priv fn Recorder.drew(mut r: Recorder, image: u64, by: Use) {
+    if image != 0 {
+        r.ordering.drew(image, by)
+        r.wrote_image(image)
+    }
+}
+
+/// End the pass and settle clears, ready for commands from elsewhere. Those
+/// may leave anything in push data.
+pub fn Recorder.interrupt(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let command = r.start(mut g)?
+    r.leave(command)
+    r.flush_clears(command)
+    r.bound.push.clear()
+    command
+}
+
+/// Write the reports asked for so far.
+priv fn Recorder.write_reports(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    r.interrupt(mut g)?
+    r.reports.write(mut g, mut r.ordering)?
+}
+
+/// Everything recorded so far is about to be submitted.
+pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let command = r.interrupt(mut g)?
+    if r.reports.is_waiting() {
+        r.reports.write(mut g, mut r.ordering)?
+    }
+    let b = Barrier {}
+    r.ordering.show_processor(mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+    r.arena.clear()
+}
+
+/// Whether a report still to be written lands in something about to be read.
+priv fn Recorder.needs_reports(r: Recorder, reach: Reach, fetched: [Operand]) -> bool {
+    if !r.reports.is_waiting() {
+        return false
+    }
+    for (place, bytes) in reach.reads {
+        if r.reports.touches(place, bytes) {
+            return true
+        }
+    }
+    for f in fetched {
+        if f.place >= GUEST_PLACE && r.reports.touches(f.place ^ GUEST_PLACE, f.bytes) {
+            return true
+        }
+    }
+    false
+}
+
+/// What shaders reach for has to be ready.
+priv fn Recorder.reach(mut r: Recorder, reach: Reach, stages: u64, ready: u64, mut b: Barrier) {
+    let missing = reach.sampled & ~ready
+    if missing != 0 {
+        // Images of the open pass wait for the game to ask.
+        let own: Vec<u64> = []
+        if r.pass is .Some(p) {
+            for c in p.targets.colors {
+                own.push(c.image)
+            }
+            own.push(p.targets.depth.image)
+            own.push(p.targets.stencil.image)
+        }
+        r.ordering.sample(missing, own, mut b)
+    }
+    for s in reach.stored {
+        let access = vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+        if s.writes {
+            access |= vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        }
+        r.ordering.image(s.image, Use { stages, access }, s.writes, mut b)
+    }
+}
+
+priv fn Recorder.reached(mut r: Recorder, reach: Reach, stages: u64) {
+    if reach.writes {
+        r.ordering.shaders_wrote(stages)
+    }
+    for s in reach.stored {
+        if s.writes {
+            r.wrote_image(s.image)
+        }
+    }
+}
+
+priv fn Recorder.end_condition(mut r: Recorder, command: u64) needs { vulkan_sys.VulkanRaw } {
+    if r.under is .Some(c) {
+        c.end(command)
+        r.under = .None
+    }
+}
+
+/// Put what follows in the pass under the current condition.
+priv fn Recorder.begin_condition(mut r: Recorder, command: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if r.under != r.condition {
+        r.end_condition(command)
+        if r.condition is .Some(c) {
+            c.begin(command)
+        }
+        r.under = r.condition
+    }
+}
+
+/// Whether draws like these can go on in the open pass.
+priv fn Recorder.continues(r: Recorder, t: Targets, w: Writes) -> bool {
+    if r.pass is .Some(p) { p.targets == t && w.within(p.writes) } else { false }
+}
+
+pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    d.state.check(g.device.caps)?
+    let command = r.start(mut g)?
+    if r.reports.is_waiting() {
+        let fetched: Vec<Operand> = []
+        for s in d.streams {
+            fetched.push(s.from)
+        }
+        if d.index is .Some((from, _)) {
+            fetched.push(from)
+        }
+        if d.call.source() is .Some(from) {
+            fetched.push(from)
+        }
+        if r.needs_reports(d.reach, fetched) {
+            r.write_reports(mut g)?
+        }
+    }
+    let writes = if d.call.is_empty() { Writes { colors: 0, depth: false, stencil: false } } else { d.state.writes(t.count) }
+    let clears: Vec<Waiting> = []
+    if !r.continues(t, writes) {
+        r.leave(command)
+        clears = r.take_clears(command, t, d.reach)
+        r.make_rates(mut g, t)?
+    }
+
+    let b = Barrier {}
+    let ready = if r.pass is .Some(p) { p.sampled } else { 0 }
+    r.ordering.show_copies(mut b)
+    r.ordering.honour(ORDER_ALL, d.reach.sampled, [], mut b)
+    for s in d.streams {
+        r.ordering.read(s.from.place, s.from.bytes, STREAM_READ, mut b)
+    }
+    if d.index is .Some((from, _)) {
+        r.ordering.read(from.place, from.bytes, INDEX_READ, mut b)
+    }
+    if d.call.source() is .Some(from) {
+        r.ordering.read(from.place, from.bytes, INDIRECT_READ, mut b)
+    }
+    if r.under != r.condition || r.pass.is_none() {
+        if r.condition is .Some(c) {
+            c.wait(mut r.ordering, mut b)
+        }
+    }
+    r.reach(d.reach, r.ordering.shaders, ready, mut b)
+    if r.pass.is_some() && !b.fits_pass() {
+        r.leave(command)
+        if r.condition is .Some(c) {
+            c.wait(mut r.ordering, mut b)
+        }
+    }
+    if r.pass is .Some(p) {
+        r.ordering.emit(command, b, true, mut r.arena)
+        r.pass = .Some(Pass { sampled: p.sampled | d.reach.sampled, ..p })
+    } else {
+        r.open(command, t, writes, d.reach.sampled, clears, b)
+    }
+
+    r.begin_condition(command)
+    if d.count == .No {
+        r.reports.pause(command)
+    } else {
+        r.reports.count(g, command, d.count == .Every)?
+    }
+    r.bound.set(command, d, r.layouts, t.count, g.device.caps, mut r.arena)
+    d.call.record(command)
+    r.reached(d.reach, r.ordering.shaders)
+    r.arena.clear()
+}
+
+/// Bring the rate image up to date before a pass that uses it.
+priv fn Recorder.make_rates(mut r: Recorder, mut g: Gpu, t: Targets) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if t.rate == 0 {
+        return
+    }
+    if r.rates[t.rate - 1].made {
+        return
+    }
+    let source = r.rates[t.rate - 1].source.raw
+    let command = g.command()?
+    let b = Barrier {}
+    r.ordering.image(source, COMPUTE_READ, false, mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+    if r.rate_kernel is .Some(k) {
+        r.rates[t.rate - 1].pass.record(k, mut g)?
+    }
+    r.rates[t.rate - 1].made = true
+    r.bound.push.clear()
+}
+
+priv fn attachment(t: Target, writes: bool, clear: Option<[u32; 4]>) -> vulkan_sys.VkRenderingAttachmentInfo {
+    let info = vulkan_sys.VkRenderingAttachmentInfo.empty()
+    if t.view == 0 {
+        return info
+    }
+    info.image_view = t.view
+    info.image_layout = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    info.load_op = vulkan_sys.VK_ATTACHMENT_LOAD_OP_LOAD
+    info.store_op = if writes { vulkan_sys.VK_ATTACHMENT_STORE_OP_STORE } else { vulkan_sys.VK_ATTACHMENT_STORE_OP_NONE }
+    if clear is .Some(words) {
+        info.load_op = vulkan_sys.VK_ATTACHMENT_LOAD_OP_CLEAR
+        info.clear_value.words = words
+    }
+    info
+}
+
+/// Open a pass once what its first draw needs, in `b`, has been waited for.
+priv fn Recorder.open(
+    mut r: Recorder,
+    command: u64,
+    t: Targets,
+    first: Writes,
+    sampled: u64,
+    clears: [Waiting],
+    b: Barrier
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let writes = first
+    let depth_clear: Option<[u32; 4]> = .None
+    let stencil_clear: Option<[u32; 4]> = .None
+    let color_clears: [Option<[u32; 4]>; 8] = [.None; 8]
+    for c in clears {
+        if c.aspects & DEPTH != 0 {
+            depth_clear = .Some(c.value)
+            writes.depth = true
+        }
+        if c.aspects & STENCIL != 0 {
+            stencil_clear = .Some(c.value)
+            writes.stencil = true
+        }
+        if c.aspects & COLOR != 0 {
+            for i in 0..t.count {
+                if t.colors[i.to_u64()] == c.target {
+                    color_clears[i.to_u64()] = .Some(c.value)
+                    writes.colors |= 1 << i
+                }
+            }
+        }
+    }
+    let needed = b
+    let colors: Vec<vulkan_sys.VkRenderingAttachmentInfo> = []
+    for i in 0..t.count {
+        let c = t.colors[i.to_u64()]
+        let written = (writes.colors >> i) & 1 != 0
+        if c.view != 0 {
+            r.ordering.image(c.image, DRAW_COLOR, written, mut needed)
+        }
+        colors.push(attachment(c, written, color_clears[i.to_u64()]))
+    }
+    // Depth and stencil are usually one image, whose uses must not be told
+    // apart, or one would wait for the other.
+    if t.depth.view != 0 {
+        let shared = t.stencil.image == t.depth.image && t.stencil.view != 0
+        r.ordering.image(t.depth.image, DRAW_DEPTH, writes.depth || (shared && writes.stencil), mut needed)
+    }
+    if t.stencil.view != 0 && (t.stencil.image != t.depth.image || t.depth.view == 0) {
+        r.ordering.image(t.stencil.image, DRAW_DEPTH, writes.stencil, mut needed)
+    }
+    r.ordering.emit(command, needed, false, mut r.arena)
+
+    let info = vulkan_sys.VkRenderingInfo.empty()
+    info.render_area = t.area.rect()
+    info.layer_count = 1
+    info.color_attachment_count = t.count
+    info.p_color_attachments = vulkan_sys.VkRenderingAttachmentInfo.put_all(colors, mut r.arena)
+    if t.depth.view != 0 {
+        info.p_depth_attachment = attachment(t.depth, writes.depth, depth_clear).put(mut r.arena)
+    }
+    if t.stencil.view != 0 {
+        info.p_stencil_attachment = attachment(t.stencil, writes.stencil, stencil_clear).put(mut r.arena)
+    }
+    if t.rate != 0 {
+        let rate = vulkan_sys.VkRenderingFragmentShadingRateAttachmentInfoKHR.empty()
+        rate.image_view = r.rates[t.rate - 1].pass.view
+        rate.image_layout = vulkan_sys.VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR
+        rate.shading_rate_attachment_texel_size = r.rates[t.rate - 1].pass.cell
+        info.p_next = rate.put(mut r.arena)
+    }
+    vulkan_sys.VulkanRaw.cmd_begin_rendering(command, info.put(mut r.arena))
+    r.pass = .Some(Pass { targets: t, writes, sampled })
+    if writes != (Writes { colors: 0, depth: false, stencil: false }) {
+        r.ordering.drawing()
+    }
+}
+
+pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let command = r.interrupt(mut g)?
+    let fetched: Vec<Operand> = []
+    if d.groups is .Indirect { from } {
+        fetched.push(from)
+    }
+    if r.needs_reports(d.reach, fetched) {
+        r.reports.write(mut g, mut r.ordering)?
+    }
+    let compute = vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+    let kinds = ORDER_PRIMITIVES | ORDER_INDIRECT | ORDER_SHADERS
+    let b = Barrier {}
+    r.ordering.show_copies(mut b)
+    r.ordering.honour(if d.reach.sampled != 0 { kinds | ORDER_TEXTURES } else { kinds }, d.reach.sampled, [], mut b)
+    for f in fetched {
+        r.ordering.read(f.place, f.bytes, INDIRECT_READ, mut b)
+    }
+    if r.condition is .Some(c) {
+        c.wait(mut r.ordering, mut b)
+    }
+    r.reach(d.reach, compute, 0, mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, d.pipeline)
+    if d.push.len() > 0 {
+        push_addresses(command, 0, d.push, mut r.arena)
+    }
+    if r.condition is .Some(c) {
+        c.begin(command)
+    }
+    match d.groups {
+        .Count { x, y, z } => {
+            vulkan_sys.VulkanRaw.cmd_dispatch(command, x, y, z)
+        }
+        .Indirect { from } => {
+            vulkan_sys.VulkanRaw.cmd_dispatch_indirect(command, from.buffer, from.offset)
+        }
+    }
+    if r.condition is .Some(c) {
+        c.end(command)
+    }
+    r.reached(d.reach, compute)
+    r.arena.clear()
+}
+
+/// The game orders its commands.
+pub fn Recorder.barrier(mut r: Recorder, mut g: Gpu, bits: u32) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if bits & (ORDER_TEXTURES | ORDER_SHADERS) != 0 && r.waiting.len() > 0 {
+        r.interrupt(mut g)?
+    }
+    r.ordering.ask(bits)
+}
+
+/// What follows runs only if two 64-bit words of the game's memory are equal
+/// now, or only if they are not.
+pub fn Recorder.when(mut r: Recorder, mut g: Gpu, m: GuestMemory, first: u64, second: u64, not_equal: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    r.interrupt(mut g)?
+    if r.reports.touches(first, 8) || r.reports.touches(second, 8) {
+        r.reports.write(mut g, mut r.ordering)?
+    }
+    r.condition = .Some(r.conditions.compare(mut g, mut r.ordering, m, first, second, not_equal)?)
+}
+
+/// Count samples from zero again.
+pub fn Recorder.reset_samples(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    r.reports.reset(r.start(mut g)?)
+}
+
+/// Write how many samples have passed, and the time, at `place`.
+pub fn Recorder.report_samples(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.sys.Clock } fails { Error } {
+    if r.reports.is_full() {
+        r.write_reports(mut g)?
+    }
+    r.reports.report_samples(g, m, r.start(mut g)?, place)?
+}
+
+/// Write the time commands so far started or, unless `top`, finished.
+pub fn Recorder.report_time(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64, top: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.sys.Clock } fails { Error } {
+    if r.reports.is_full() {
+        r.write_reports(mut g)?
+    }
+    r.reports.report_time(g, m, r.start(mut g)?, place, top)?
+}
+
+/// Set a word of the game's memory once everything before is done.
+pub fn Recorder.signal(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64, value: u32, add: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    r.interrupt(mut g)?
+    if r.reports.is_waiting() {
+        r.reports.write(mut g, mut r.ordering)?
+    }
+    r.conditions.signal(mut g, mut r.ordering, m, place, value, add)?
+}
+
+/// Let go of everything once the commands recorded so far have finished.
+pub fn Recorder.retire(move r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let Recorder { reports, conditions, masked, rate_kernel, rates, arena, .. } = r
+    arena.clear()
+    reports.retire(mut g)?
+    conditions.retire(mut g)?
+    masked.retire(mut g)?
+    while rates.try_remove(0) is .Some(u) {
+        let RateUse { pass, .. } = u
+        pass.retire(mut g)?
+    }
+    if rate_kernel is .Some(k) {
+        k.retire(mut g)?
+    }
+}
+
+// Clears.
+
+/// Of the clears waiting, the ones a pass with these attachments can do as it
+/// opens. The others are done now.
+priv fn Recorder.take_clears(
+    mut r: Recorder,
+    command: u64,
+    t: Targets,
+    reach: Reach
+) -> Vec<Waiting> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if r.waiting.len() == 0 {
+        return []
+    }
+    let source = if t.rate != 0 { r.rates[t.rate - 1].source.raw } else { 0 }
+    let folds: Vec<Waiting> = []
+    for w in r.waiting {
+        let fits = w.area == t.area && w.target.image != source
+        for s in reach.stored {
+            fits = fits && s.image != w.target.image
+        }
+        if w.aspects == COLOR {
+            let found = false
+            for i in 0..t.count {
+                found = found || t.colors[i.to_u64()] == w.target
+            }
+            fits = fits && found
+        } else {
+            fits = fits && (w.aspects & DEPTH == 0 || t.depth == w.target) && (w.aspects & STENCIL == 0 || t.stencil == w.target)
+        }
+        if fits {
+            folds.push(w)
+        }
+    }
+    if folds.len() == r.waiting.len() {
+        r.waiting.clear()
+        return folds
+    }
+    // Clears of one image keep their order.
+    let kept: Vec<Waiting> = []
+    let rest: Vec<Waiting> = []
+    for w in r.waiting {
+        let folded = false
+        for f in folds {
+            folded = folded || (f.target == w.target && f.aspects == w.aspects && f.area == w.area)
+        }
+        for o in r.waiting {
+            folded = folded && (o.target.image != w.target.image || o.target == w.target && o.area == w.area)
+        }
+        if folded {
+            kept.push(w)
+        } else {
+            rest.push(w)
+        }
+    }
+    r.waiting = rest
+    r.flush_clears(command)
+    kept
+}
+
+priv fn Recorder.flush_clears(mut r: Recorder, command: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let waiting = std.mem.take(mut r.waiting)
+    for w in waiting {
+        r.clear_now(command, w, 1, .None)
+    }
+}
+
+/// Open a pass on one attachment.
+priv fn Recorder.open_alone(
+    mut r: Recorder,
+    command: u64,
+    w: Waiting,
+    layers: u32,
+    clear: bool,
+    condition: Option<Condition>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let b = Barrier {}
+    r.ordering.honour(ORDER_ALL, 0, [], mut b)
+    if condition is .Some(c) {
+        c.wait(mut r.ordering, mut b)
+    }
+    r.ordering.image(w.target.image, if w.aspects == COLOR { DRAW_COLOR } else { DRAW_DEPTH }, true, mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+    let info = vulkan_sys.VkRenderingInfo.empty()
+    info.render_area = w.area.rect()
+    info.layer_count = layers
+    let at = attachment(w.target, true, if clear { .Some(w.value) } else { .None }).put(mut r.arena)
+    if w.aspects == COLOR {
+        info.color_attachment_count = 1
+        info.p_color_attachments = at
+    }
+    if w.aspects & DEPTH != 0 {
+        info.p_depth_attachment = at
+    }
+    if w.aspects & STENCIL != 0 {
+        info.p_stencil_attachment = at
+    }
+    vulkan_sys.VulkanRaw.cmd_begin_rendering(command, info.put(mut r.arena))
+}
+
+priv fn Recorder.close_alone(mut r: Recorder, command: u64, w: Waiting) needs { vulkan_sys.VulkanRaw } {
+    vulkan_sys.VulkanRaw.cmd_end_rendering(command)
+    r.drew(w.target.image, if w.aspects == COLOR { DRAW_COLOR } else { DRAW_DEPTH })
+}
+
+priv fn Recorder.clear_now(
+    mut r: Recorder,
+    command: u64,
+    w: Waiting,
+    layers: u32,
+    condition: Option<Condition>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    // Opening a pass clears whether the condition holds or not.
+    r.open_alone(command, w, layers, condition.is_none(), condition)
+    if condition is .Some(c) {
+        c.begin(command)
+        r.clear_inside(command, w, 0, layers)
+        c.end(command)
+    }
+    r.close_alone(command, w)
+}
+
+priv fn Recorder.clear_inside(
+    mut r: Recorder,
+    command: u64,
+    w: Waiting,
+    slot: u32,
+    layers: u32
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let clear = vulkan_sys.VkClearAttachment.empty()
+    clear.aspect_mask = w.aspects
+    clear.color_attachment = slot
+    clear.clear_value.words = w.value
+    let rect = vulkan_sys.VkClearRect.empty()
+    rect.rect = w.area.rect()
+    rect.layer_count = layers
+    vulkan_sys.VulkanRaw.cmd_clear_attachments(command, 1, clear.put(mut r.arena), 1, rect.put(mut r.arena))
+}
+
+/// Where the open pass has this attachment, if it may be written there.
+priv fn Recorder.slot(r: Recorder, w: Waiting) -> Option<u32> {
+    let .Some(p) = r.pass else {
+        return .None
+    }
+    let t = p.targets
+    if !t.area.holds(w.area) {
+        return .None
+    }
+    if w.aspects == COLOR {
+        for i in 0..t.count {
+            if t.colors[i.to_u64()] == w.target && (p.writes.colors >> i) & 1 != 0 {
+                return .Some(i)
+            }
+        }
+        return .None
+    }
+    let depth = w.aspects & DEPTH == 0 || (t.depth == w.target && p.writes.depth)
+    let stencil = w.aspects & STENCIL == 0 || (t.stencil == w.target && p.writes.stencil)
+    if depth && stencil { .Some(0) } else { .None }
+}
+
+/// Clear all channels, or depth, stencil or both. `value` is the bits of
+/// `VkClearValue`.
+pub fn Recorder.clear(
+    mut r: Recorder,
+    mut g: Gpu,
+    target: Target,
+    aspects: u32,
+    value: [u32; 4],
+    area: Rect,
+    layers: u32
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if area.width == 0 || area.height == 0 {
+        return
+    }
+    let command = r.start(mut g)?
+    defer r.arena.clear()
+    let w = Waiting { target, aspects, value, area }
+    if layers == 1 {
+        if r.slot(w) is .Some(slot) {
+            let b = Barrier {}
+            r.ordering.honour(ORDER_FRAGMENTS | ORDER_DEPTH, 0, [], mut b)
+            if r.under != r.condition {
+                if r.condition is .Some(c) {
+                    c.wait(mut r.ordering, mut b)
+                }
+            }
+            if b.fits_pass() {
+                r.ordering.emit(command, b, true, mut r.arena)
+                r.reports.pause(command)
+                r.begin_condition(command)
+                r.clear_inside(command, w, slot, 1)
+                return
+            }
+            r.leave(command)
+            r.ordering.emit(command, b, false, mut r.arena)
+        }
+    }
+    r.leave(command)
+    if layers != 1 || r.condition.is_some() {
+        r.flush_clears(command)
+        r.clear_now(command, w, layers, r.condition)
+        return
+    }
+    let clash = false
+    for i in 0..r.waiting.len() {
+        let o = r.waiting[i]
+        if o.target.image == target.image {
+            if o.target == target && o.area == area && o.aspects == aspects {
+                r.waiting[i] = w
+                return
+            }
+            clash = clash || o.target != target || o.area != area || o.aspects & aspects != 0
+        }
+    }
+    if clash {
+        r.flush_clears(command)
+    }
+    r.waiting.push(w)
+}
+
+/// Clear some channels, given as a write mask.
+pub fn Recorder.clear_channels(
+    mut r: Recorder,
+    mut g: Gpu,
+    target: Target,
+    image: Image,
+    format: u32,
+    mask: u32,
+    value: [u32; 4],
+    area: Rect
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    r.clear_masked(mut g, Waiting { target, aspects: COLOR, value, area }, image, format, mask)?
+}
+
+/// Clear the stencil bits in `mask`.
+pub fn Recorder.clear_stencil_bits(
+    mut r: Recorder,
+    mut g: Gpu,
+    target: Target,
+    image: Image,
+    value: u32,
+    mask: u32,
+    area: Rect
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    r.clear_masked(mut g, Waiting { target, aspects: image.aspect, value: [value & 255, mask & 255, 0, 0], area }, image, image.format, 0)?
+}
+
+priv fn Recorder.clear_masked(
+    mut r: Recorder,
+    mut g: Gpu,
+    w: Waiting,
+    image: Image,
+    format: u32,
+    mask: u32
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if w.area.width == 0 || w.area.height == 0 {
+        return
+    }
+    let command = r.interrupt(mut g)?
+    r.open_alone(command, w, 1, false, r.condition)
+    if r.condition is .Some(c) {
+        c.begin(command)
+    }
+    r.masked.draw(mut g, image, format, mask, w.value, w.area)?
+    if r.condition is .Some(c) {
+        c.end(command)
+    }
+    r.close_alone(command, w)
+    r.bound = Bound.nothing()
+    r.arena.clear()
+}

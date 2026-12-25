@@ -118,3 +118,31 @@ pub fn formats_alias(base: u32, view: u32) -> bool {
     }
     texel_bytes(base).is_some() && texel_bytes(base) == texel_bytes(view)
 }
+
+/// What the numbers in a colour format are to a shader.
+@derive(Copy, Eq)
+pub enum Numbers {
+    Fraction
+    Unsigned
+    Signed
+}
+
+pub fn numeric_class(f: u32) -> Numbers {
+    // Formats come in runs that list the same kinds in the same order.
+    let kind = if within(f, 9, 57) {
+        (f - 9) % 7
+    } else if within(f, 58, 69) {
+        (f - 58) % 6
+    } else if within(f, 70, 97) {
+        (f - 70) % 7
+    } else if within(f, 98, 109) {
+        (f - 98) % 3 + 4
+    } else {
+        0
+    }
+    match kind {
+        4 => .Unsigned
+        5 => .Signed
+        _ => .Fraction
+    }
+}

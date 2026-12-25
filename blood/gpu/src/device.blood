@@ -238,7 +238,6 @@ priv fn enabled_features(
         f.extended_dynamic_state3_color_blend_enable = on(c.dynamic.color_blend)
         f.extended_dynamic_state3_color_blend_equation = on(c.dynamic.color_blend)
         f.extended_dynamic_state3_color_write_mask = on(c.dynamic.color_blend)
-        f.extended_dynamic_state3_depth_clip_enable = on(c.dynamic.depth_clip)
         f.extended_dynamic_state3_provoking_vertex_mode = on(c.dynamic.provoking_vertex)
         f.extended_dynamic_state3_depth_clip_negative_one_to_one = on(c.dynamic.depth_clip_range)
         f.chain(mut a, mut head)

@@ -324,11 +324,14 @@ pub fn Ordering.honour(mut o: Ordering, kinds: u32, sampled: u64, except: [u64],
     }
     o.asked = o.asked & ~due
     let before = Use { stages: 0, access: 0 }
+    // Only a kind with something to wait for makes anything wait.
+    let live: u32 = 0
     for i in 0..6 {
         if due & DOMAINS[i] != 0 && o.unordered[i] != 0 {
             before.stages |= o.unordered[i]
             before.access |= vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
             o.unordered[i] = 0
+            live |= DOMAINS[i]
         }
     }
     if due & ORDER_TEXTURES != 0 {
@@ -338,37 +341,38 @@ pub fn Ordering.honour(mut o: Ordering, kinds: u32, sampled: u64, except: [u64],
         before.stages |= PASS_STAGES
         before.access |= PASS_WRITES
         o.drawn = false
+        live |= due & (ORDER_FRAGMENTS | ORDER_DEPTH)
     }
-    if before.stages == 0 {
+    if live == 0 {
         return
     }
     let after = Use { stages: 0, access: 0 }
-    if due & ORDER_PRIMITIVES != 0 {
+    if live & ORDER_PRIMITIVES != 0 {
         after.stages |= VERTEX_INPUT | o.shaders
         after.access |= vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
     }
-    if due & ORDER_FRAGMENTS != 0 {
+    if live & ORDER_FRAGMENTS != 0 {
         after.stages |= PASS_STAGES
         after.access |= PASS_WRITES | SHADER_READS
             | vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
             | vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
     }
-    if due & ORDER_INDIRECT != 0 {
+    if live & ORDER_INDIRECT != 0 {
         after.stages |= INDIRECT_STAGES | vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
         after.access |= INDIRECT_READS | vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
     }
-    if due & ORDER_TEXTURES != 0 {
+    if live & ORDER_TEXTURES != 0 {
         after.stages |= o.shaders
         after.access |= SHADER_READS
     }
-    if due & ORDER_SHADERS != 0 {
+    if live & ORDER_SHADERS != 0 {
         after.stages |= o.shaders | vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT
         after.access |= vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
             | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
             | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
             | vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT
     }
-    if due & ORDER_DEPTH != 0 {
+    if live & ORDER_DEPTH != 0 {
         after.stages |= DEPTH_STAGES
         after.access |= vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vulkan_sys.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
     }

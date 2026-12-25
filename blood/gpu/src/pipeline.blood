@@ -119,7 +119,7 @@ priv fn Part.bit(p: Part) -> u32 {
 
 priv const NO_STATE: DynamicState = DynamicState {
     depth_clamp: false, polygon_mode: false, samples: false, sample_mask: false, alpha_to_coverage: false,
-    alpha_to_one: false, logic_op_enable: false, logic_op: false, color_blend: false, depth_clip: false,
+    alpha_to_one: false, logic_op_enable: false, logic_op: false, color_blend: false,
     provoking_vertex: false, depth_clip_range: false, any_topology: false
 }
 
@@ -205,7 +205,6 @@ priv fn dynamic_list(o: PipelineOptions, d: DynamicState, part: Option<Part>, me
             list.push(state)
         }
         add(mut list, d.depth_clamp, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT)
-        add(mut list, d.depth_clip, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_CLIP_ENABLE_EXT)
         add(mut list, d.polygon_mode, vulkan_sys.VK_DYNAMIC_STATE_POLYGON_MODE_EXT)
         add(mut list, d.provoking_vertex, vulkan_sys.VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT)
         add(mut list, d.depth_clip_range, vulkan_sys.VK_DYNAMIC_STATE_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT)

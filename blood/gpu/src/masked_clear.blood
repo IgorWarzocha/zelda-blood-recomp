@@ -1,0 +1,131 @@
+namespace gpu
+
+// Clearing only some channels, or some stencil bits. A clear replaces them
+// all, so these are drawn through a write mask instead.
+
+@derive(Copy)
+priv struct MaskPipeline {
+    format: u32
+    samples: u32
+    /// Channels, or zero for stencil.
+    mask: u32
+    raw: u64
+}
+
+pub struct MaskedClears {
+    plan: HeapPlan
+    made: Vec<MaskPipeline>
+}
+
+fn MaskedClears.new(g: Gpu) -> MaskedClears fails { Error } {
+    MaskedClears { plan: HeapPlan.new(g.heap, [], 16)?, made: [] }
+}
+
+fn MaskedClears.retire(
+    move m: MaskedClears,
+    mut g: Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    for p in m.made {
+        g.retire(.Pipeline { raw: p.raw })?
+    }
+}
+
+priv fn clear_shader(format: u32) -> ShaderStage {
+    let made = match numeric_class(format) {
+        .Unsigned => ShaderStage.kernel(CLEAR_UNSIGNED)
+        .Signed => ShaderStage.kernel(CLEAR_SIGNED)
+        .Fraction => ShaderStage.kernel(CLEAR_FLOAT)
+    }
+    made.stage = vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT
+    made
+}
+
+priv fn MaskedClears.pipeline(
+    mut m: MaskedClears,
+    mut g: Gpu,
+    image: Image,
+    format: u32,
+    mask: u32
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    for p in m.made {
+        if p.format == format && p.samples == image.samples && p.mask == mask {
+            return p.raw
+        }
+    }
+    let vertex = ShaderStage.kernel(CLEAR_VERTEX)
+    vertex.stage = vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT
+    let stages: Vec<ShaderStage> = [vertex]
+    let none = vulkan_sys.VK_FORMAT_UNDEFINED
+    let recipe = Recipe {
+        vertex_bindings: []
+        vertex_attributes: []
+        topology: vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+        primitive_restart: false
+        raster: Raster {}
+        depth: Depth.off()
+        depth_bounds: .None
+        color_formats: []
+        blends: []
+        depth_format: none
+        stencil_format: none
+        logic_op: .None
+        blend_constants: [0.0, 0.0, 0.0, 0.0]
+        sample_mask: std.u32.MAX
+        alpha_to_coverage: false
+        negative_one_to_one: false
+        samples: image.samples
+        sample_shading: false
+        patch_control_points: 0
+    }
+    if mask != 0 {
+        stages.push(clear_shader(format))
+        let blend = vulkan_sys.VkPipelineColorBlendAttachmentState.empty()
+        blend.color_write_mask = mask
+        recipe.color_formats.push(format)
+        recipe.blends.push(blend)
+    } else {
+        let face = vulkan_sys.VkStencilOpState.empty()
+        face.fail_op = vulkan_sys.VK_STENCIL_OP_REPLACE
+        face.pass_op = vulkan_sys.VK_STENCIL_OP_REPLACE
+        face.depth_fail_op = vulkan_sys.VK_STENCIL_OP_REPLACE
+        face.compare_op = vulkan_sys.VK_COMPARE_OP_ALWAYS
+        face.compare_mask = 255
+        recipe.depth = Depth { stencil: true, front: face, back: face, ..Depth.off() }
+        recipe.stencil_format = format
+        if image.aspect & vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT != 0 {
+            recipe.depth_format = format
+        }
+    }
+    let raw = create_graphics(g.device, m.plan, .None, recipe, stages, PipelineOptions { dynamic_stencil: mask == 0 }, mut g.arena)?
+    m.made.push(MaskPipeline { format, samples: image.samples, mask, raw })
+    raw
+}
+
+/// Inside a pass whose only attachment is the one to clear. For stencil,
+/// `mask` is zero and `value` holds the bits and which of them to write.
+fn MaskedClears.draw(
+    mut m: MaskedClears,
+    mut g: Gpu,
+    image: Image,
+    format: u32,
+    mask: u32,
+    value: [u32; 4],
+    area: Rect
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let raw = m.pipeline(mut g, image, format, mask)?
+    let command = g.command()?
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_GRAPHICS, raw)
+    let viewport = vulkan_sys.VkViewport { x: area.x.to_f32(), y: area.y.to_f32(), width: area.width.to_f32(), height: area.height.to_f32(), min_depth: 0.0, max_depth: 1.0 }
+    vulkan_sys.VulkanRaw.cmd_set_viewport(command, 0, 1, viewport.put(mut a))
+    vulkan_sys.VulkanRaw.cmd_set_scissor(command, 0, 1, area.rect().put(mut a))
+    if mask != 0 {
+        push_words(command, 0, value, mut a)
+    } else {
+        let both = vulkan_sys.VK_STENCIL_FACE_FRONT_AND_BACK
+        vulkan_sys.VulkanRaw.cmd_set_stencil_reference(command, both, value[0])
+        vulkan_sys.VulkanRaw.cmd_set_stencil_write_mask(command, both, value[1])
+    }
+    vulkan_sys.VulkanRaw.cmd_draw(command, 3, 1, 0, 0)
+}

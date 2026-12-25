@@ -29,6 +29,7 @@ typedef struct {
     PFN_vkCmdPushDescriptorSet pfn_vkCmdPushDescriptorSet;
     PFN_vkCmdDrawMeshTasksEXT pfn_vkCmdDrawMeshTasksEXT;
     PFN_vkCmdDrawMeshTasksIndirectEXT pfn_vkCmdDrawMeshTasksIndirectEXT;
+    PFN_vkCmdSetFragmentShadingRateKHR pfn_vkCmdSetFragmentShadingRateKHR;
     PFN_vkCmdBeginConditionalRenderingEXT pfn_vkCmdBeginConditionalRenderingEXT;
     PFN_vkCmdEndConditionalRenderingEXT pfn_vkCmdEndConditionalRenderingEXT;
     PFN_vkCmdSetPolygonModeEXT pfn_vkCmdSetPolygonModeEXT;
@@ -85,6 +86,7 @@ void zvk_init_device(uint64_t device_raw) {
     g_zvk.pfn_vkCmdPushDescriptorSet = (PFN_vkCmdPushDescriptorSet)vkGetDeviceProcAddr(dev, "vkCmdPushDescriptorSet");
     g_zvk.pfn_vkCmdDrawMeshTasksEXT = (PFN_vkCmdDrawMeshTasksEXT)vkGetDeviceProcAddr(dev, "vkCmdDrawMeshTasksEXT");
     g_zvk.pfn_vkCmdDrawMeshTasksIndirectEXT = (PFN_vkCmdDrawMeshTasksIndirectEXT)vkGetDeviceProcAddr(dev, "vkCmdDrawMeshTasksIndirectEXT");
+    g_zvk.pfn_vkCmdSetFragmentShadingRateKHR = (PFN_vkCmdSetFragmentShadingRateKHR)vkGetDeviceProcAddr(dev, "vkCmdSetFragmentShadingRateKHR");
     g_zvk.pfn_vkCmdBeginConditionalRenderingEXT = (PFN_vkCmdBeginConditionalRenderingEXT)vkGetDeviceProcAddr(dev, "vkCmdBeginConditionalRenderingEXT");
     g_zvk.pfn_vkCmdEndConditionalRenderingEXT = (PFN_vkCmdEndConditionalRenderingEXT)vkGetDeviceProcAddr(dev, "vkCmdEndConditionalRenderingEXT");
     g_zvk.pfn_vkCmdSetPolygonModeEXT = (PFN_vkCmdSetPolygonModeEXT)vkGetDeviceProcAddr(dev, "vkCmdSetPolygonModeEXT");
@@ -716,6 +718,11 @@ void zvk_cmd_reset_event2(uint64_t command_buffer, uint64_t event, uint64_t stag
 
 void zvk_cmd_wait_events2(uint64_t command_buffer, uint32_t event_count, uint64_t p_events, uint64_t p_dependency_infos) {
     vkCmdWaitEvents2((VkCommandBuffer)(uintptr_t)command_buffer, (uint32_t)event_count, (const VkEvent *)(uintptr_t)p_events, (const VkDependencyInfo *)(uintptr_t)p_dependency_infos);
+}
+
+void zvk_cmd_set_fragment_shading_rate_khr(uint64_t command_buffer, uint64_t p_fragment_size, uint64_t combiner_ops) {
+    if (!g_zvk.pfn_vkCmdSetFragmentShadingRateKHR) return;
+    g_zvk.pfn_vkCmdSetFragmentShadingRateKHR((VkCommandBuffer)(uintptr_t)command_buffer, (const VkExtent2D *)(uintptr_t)p_fragment_size, (const VkFragmentShadingRateCombinerOpKHR *)(uintptr_t)combiner_ops);
 }
 
 void zvk_cmd_begin_conditional_rendering_ext(uint64_t command_buffer, uint64_t p_conditional_rendering_begin) {

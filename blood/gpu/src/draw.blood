@@ -1,0 +1,300 @@
+namespace gpu
+
+// What the game asks of one draw or dispatch, and the bindings that carry over
+// from one draw to the next.
+
+/// Bytes the card fetches by itself. Not a shader's, which go by address.
+@derive(Copy, Eq)
+pub struct Operand {
+    /// Which bytes these are, as `Ordering` counts them.
+    pub place: u64
+    pub bytes: u64
+    pub buffer: u64
+    pub offset: u64
+}
+
+pub fn GuestSpan.operand(s: GuestSpan) -> Operand {
+    Operand { place: GUEST_PLACE | s.at, bytes: s.bytes, buffer: s.buffer, offset: s.offset }
+}
+
+pub fn Staged.operand(s: Staged, bytes: u64) -> Operand {
+    Operand { place: s.address, bytes, buffer: s.buffer, offset: s.offset }
+}
+
+/// One vertex buffer.
+@derive(Copy, Eq)
+pub struct Stream {
+    pub slot: u32
+    /// Ignored when the pipeline knows its own layout.
+    pub stride: u32
+    pub from: Operand
+}
+
+pub struct VertexLayout {
+    pub bindings: Vec<vulkan_sys.VkVertexInputBindingDescription2EXT>
+    pub attributes: Vec<vulkan_sys.VkVertexInputAttributeDescription2EXT>
+}
+
+/// An image shaders reach by name rather than through a sampler.
+@derive(Copy, Eq)
+pub struct Stored {
+    pub image: u64
+    pub writes: bool
+}
+
+@derive(Copy)
+pub enum Call {
+    Vertices { count: u32, instances: u32, first: u32, first_instance: u32 }
+    Indexed { count: u32, instances: u32, first: u32, offset: i32, first_instance: u32 }
+    Indirect { from: Operand, indexed: bool, count: u32, stride: u32 }
+    Mesh { x: u32, y: u32, z: u32 }
+    MeshIndirect { from: Operand }
+}
+
+/// Whether the samples a draw passes are counted, and how exactly.
+@derive(Copy, Eq)
+pub enum Count {
+    No
+    /// Only whether there were any.
+    Any
+    Every
+}
+
+/// What shaders may touch, whichever way they run.
+pub struct Reach {
+    /// Stages that sample images.
+    pub sampled: u64
+    pub stored: Vec<Stored>
+    /// Places and sizes in the game's memory that shaders may read.
+    pub reads: Vec<(u64, u64)>
+    /// Shaders may write through addresses.
+    pub writes: bool
+}
+
+pub struct Draw {
+    pub pipeline: u64
+    /// The pipeline reads the rate image.
+    pub rated: bool
+    /// From `Recorder.layout`; zero when the pipeline knows its own.
+    pub layout: u64
+    pub state: RasterState
+    /// The bits of `VkViewport` and `VkRect2D`.
+    pub viewport: [u32; 6]
+    pub scissor: [u32; 4]
+    /// All push data, stage roots first.
+    pub push: Vec<u64>
+    pub streams: Vec<Stream>
+    pub index: Option<(Operand, u32)>
+    pub call: Call
+    pub count: Count
+    pub reach: Reach
+}
+
+@derive(Copy)
+pub enum Groups {
+    Count { x: u32, y: u32, z: u32 }
+    Indirect { from: Operand }
+}
+
+pub struct Dispatch {
+    pub pipeline: u64
+    pub push: Vec<u64>
+    pub groups: Groups
+    pub reach: Reach
+}
+
+fn Call.source(c: Call) -> Option<Operand> {
+    match c {
+        .Indirect { from, .. } => .Some(from)
+        .MeshIndirect { from } => .Some(from)
+        _ => .None
+    }
+}
+
+/// Whether it certainly draws nothing.
+fn Call.is_empty(c: Call) -> bool {
+    match c {
+        .Vertices { count, instances, .. } => count == 0 || instances == 0
+        .Indexed { count, instances, .. } => count == 0 || instances == 0
+        .Indirect { count, .. } => count == 0
+        .Mesh { x, y, z } => x == 0 || y == 0 || z == 0
+        .MeshIndirect { .. } => false
+    }
+}
+
+fn Call.record(c: Call, command: u64) needs { vulkan_sys.VulkanRaw } {
+    match c {
+        .Vertices { count, instances, first, first_instance } => {
+            vulkan_sys.VulkanRaw.cmd_draw(command, count, instances, first, first_instance)
+        }
+        .Indexed { count, instances, first, offset, first_instance } => {
+            vulkan_sys.VulkanRaw.cmd_draw_indexed(command, count, instances, first, offset, first_instance)
+        }
+        .Indirect { from, indexed, count, stride } => {
+            if indexed {
+                vulkan_sys.VulkanRaw.cmd_draw_indexed_indirect(command, from.buffer, from.offset, count, stride)
+            } else {
+                vulkan_sys.VulkanRaw.cmd_draw_indirect(command, from.buffer, from.offset, count, stride)
+            }
+        }
+        .Mesh { x, y, z } => {
+            vulkan_sys.VulkanRaw.cmd_draw_mesh_tasks_ext(command, x, y, z)
+        }
+        .MeshIndirect { from } => {
+            vulkan_sys.VulkanRaw.cmd_draw_mesh_tasks_indirect_ext(command, from.buffer, from.offset, 1, 12)
+        }
+    }
+}
+
+priv const STREAMS: u64 = 16
+
+/// What the command buffer already has set for drawing.
+struct Bound {
+    pipeline: u64
+    fresh: bool
+    state: RasterState
+    colors: u32
+    rate_op: Option<u32>
+    viewport: Option<[u32; 6]>
+    scissor: Option<[u32; 4]>
+    layout: u64
+    streams: [Stream; 16]
+    index: Option<(Operand, u32)>
+    /// Empty when something else may have changed it.
+    push: Vec<u64>
+}
+
+fn Bound.nothing() -> Bound {
+    let none = Stream { slot: std.u32.MAX, stride: 0, from: Operand { place: 0, bytes: 0, buffer: 0, offset: 0 } }
+    Bound {
+        pipeline: 0
+        fresh: true
+        state: RasterState {}
+        colors: 0
+        rate_op: .None
+        viewport: .None
+        scissor: .None
+        layout: 0
+        streams: [none; 16]
+        index: .None
+        push: []
+    }
+}
+
+/// Bind everything but the attachments.
+fn Bound.set(
+    mut b: Bound,
+    command: u64,
+    d: Draw,
+    layouts: [VertexLayout],
+    colors: u32,
+    caps: Caps,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if b.pipeline != d.pipeline {
+        vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipeline)
+        b.pipeline = d.pipeline
+        // A pipeline that fixes something undoes what draws set.
+        if !d.rated {
+            b.rate_op = .None
+        }
+        if d.layout == 0 {
+            b.layout = 0
+        }
+    }
+    d.state.set(command, caps.dynamic, colors, b.state, b.fresh, b.colors, mut a)
+    b.colors = if b.fresh || d.state != b.state { colors } else { std.num.max(b.colors, colors) }
+    b.state = d.state
+    b.fresh = false
+    if d.rated && b.rate_op != .Some(d.state.rate_op) {
+        set_rate(command, d.state.rate_op, caps, mut a)
+        b.rate_op = .Some(d.state.rate_op)
+    }
+    if b.viewport != .Some(d.viewport) {
+        vulkan_sys.VulkanRaw.cmd_set_viewport(command, 0, 1, a.put_u32s(d.viewport))
+        b.viewport = .Some(d.viewport)
+    }
+    if b.scissor != .Some(d.scissor) {
+        vulkan_sys.VulkanRaw.cmd_set_scissor(command, 0, 1, a.put_u32s(d.scissor))
+        b.scissor = .Some(d.scissor)
+    }
+    b.set_streams(command, d, layouts, mut a)
+    if d.index is .Some((from, kind)) {
+        if b.index != d.index {
+            vulkan_sys.VulkanRaw.cmd_bind_index_buffer(command, from.buffer, from.offset, kind)
+            b.index = d.index
+        }
+    }
+    if d.push.len() > 0 && b.push != d.push {
+        push_addresses(command, 0, d.push, mut a)
+        b.push = d.push.clone()
+    }
+}
+
+priv fn Bound.set_streams(
+    mut b: Bound,
+    command: u64,
+    d: Draw,
+    layouts: [VertexLayout],
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let changed = b.layout != d.layout
+    if changed {
+        let l = layouts[d.layout - 1]
+        vulkan_sys.VulkanRaw.cmd_set_vertex_input_ext(
+            command,
+            l.bindings.len().to_u32(),
+            vulkan_sys.VkVertexInputBindingDescription2EXT.put_all(l.bindings, mut a),
+            l.attributes.len().to_u32(),
+            vulkan_sys.VkVertexInputAttributeDescription2EXT.put_all(l.attributes, mut a)
+        )
+        b.layout = d.layout
+    }
+    // Neighbouring slots go together.
+    let buffers: Vec<u64> = []
+    let offsets: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let strides: Vec<u64> = []
+    let first: u32 = 0
+    for s in d.streams {
+        let at = s.slot.to_u64()
+        // Setting a layout sets strides too, so they have to be set again.
+        if at >= STREAMS || (!changed && b.streams[at] == s) {
+            continue
+        }
+        b.streams[at] = s
+        let run = buffers.len().to_u32()
+        if run > 0 && s.slot != first + run {
+            bind_streams(command, first, buffers, offsets, sizes, strides, d.layout != 0, mut a)
+            buffers.clear()
+            offsets.clear()
+            sizes.clear()
+            strides.clear()
+        }
+        if buffers.len() == 0 {
+            first = s.slot
+        }
+        buffers.push(s.from.buffer)
+        offsets.push(s.from.offset)
+        sizes.push(s.from.bytes)
+        strides.push(s.stride.to_u64())
+    }
+    if buffers.len() > 0 {
+        bind_streams(command, first, buffers, offsets, sizes, strides, d.layout != 0, mut a)
+    }
+}
+
+priv fn bind_streams(
+    command: u64,
+    first: u32,
+    buffers: [u64],
+    offsets: [u64],
+    sizes: [u64],
+    strides: [u64],
+    with_strides: bool,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    let wide = if with_strides { a.put_u64s(strides) } else { 0 }
+    let count = buffers.len().to_u32()
+    vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, count, a.put_u64s(buffers), a.put_u64s(offsets), a.put_u64s(sizes), wide)
+}

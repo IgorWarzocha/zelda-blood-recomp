@@ -16,7 +16,6 @@ pub struct DynamicState {
     pub logic_op: bool
     /// Blend enable, equation and write mask, which are only useful together.
     pub color_blend: bool
-    pub depth_clip: bool
     pub provoking_vertex: bool
     pub depth_clip_range: bool
     pub any_topology: bool
@@ -25,7 +24,7 @@ pub struct DynamicState {
 /// Whether any state of the third dynamic state extension is usable.
 pub fn DynamicState.any(d: DynamicState) -> bool {
     d.depth_clamp || d.polygon_mode || d.samples || d.sample_mask || d.alpha_to_coverage || d.alpha_to_one
-        || d.logic_op_enable || d.color_blend || d.depth_clip || d.provoking_vertex || d.depth_clip_range
+        || d.logic_op_enable || d.color_blend || d.provoking_vertex || d.depth_clip_range
 }
 
 @derive(Copy, Eq, Show)
@@ -270,7 +269,6 @@ pub fn choose_caps(
             color_blend: d3.extended_dynamic_state3_color_blend_enable != 0
                 && d3.extended_dynamic_state3_color_blend_equation != 0
                 && d3.extended_dynamic_state3_color_write_mask != 0
-            depth_clip: d3.extended_dynamic_state3_depth_clip_enable != 0
             provoking_vertex: provoking_last && d3.extended_dynamic_state3_provoking_vertex_mode != 0
             depth_clip_range: clip_control && d3.extended_dynamic_state3_depth_clip_negative_one_to_one != 0
             any_topology: s.dynamic3_limits.dynamic_primitive_topology_unrestricted != 0
