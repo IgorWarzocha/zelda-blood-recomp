@@ -41,6 +41,8 @@ linear struct World {
     /// Where the game's shared memory starts.
     base: u64
     pipelines: Pipelines
+    /// Without FSR there is none.
+    scene: Option<Scene>
     layouts: Layouts
     upper_left: bool
     near_is_zero: bool
@@ -69,12 +71,13 @@ fn World.new(
     move card: Card,
     move shaders: Shaders,
     move pipelines: Pipelines,
+    move scene: Option<Scene>,
     base: u64,
     move watch: std.sync.Sink<Due>,
     move screen: std.sync.Sink<Frame>
 ) -> World {
     World {
-        card, shaders, base, pipelines, layouts: Layouts.new(), upper_left: false, near_is_zero: false
+        card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         condition_of: 0, draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], signals: []
         listening: false, frame: .None, watch, screen, told_ahead: false, complaints: Map.new()
     }
@@ -215,6 +218,11 @@ fn World.show(
     shown: nvn_api.Moment
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     w.passed[shown.line().to_u64()] = shown.count()
+    w.card.written.clear()
+    if w.scene.take() is .Some(s) {
+        s.end()
+        w.scene = .Some(move s)
+    }
     let k = w.card.known(picture) catch {
         Fault { why, value } => {
             w.complain(why, value)

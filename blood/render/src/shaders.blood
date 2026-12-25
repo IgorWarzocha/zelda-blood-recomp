@@ -16,6 +16,8 @@ priv enum Stand {
 struct Shader {
     source: shader.Source
     stage: ampere_spirv.Stage
+    /// Its part in making the picture, for the few that have one.
+    part: Option<shader.Part>
     stand: Stand
 }
 
@@ -110,7 +112,7 @@ priv fn Shaders.keep(mut s: Shaders, move source: shader.Source, task: Option<u6
     let at = s.all.len()
     let before: Option<(u64, shader.Source)> = if task is .Some(t) { .Some((t, s.all[t].source.clone())) } else { .None }
     let _ = s.jobs.send(Job { at, source: source.clone(), task: before, more: s.habits.of(source) })
-    s.all.push(Shader { stage: info.stage, source, stand: .Waiting })
+    s.all.push(Shader { stage: info.stage, part: source.part(info.stage), source, stand: .Waiting })
     s.known.insert(name, at)
     at
 }

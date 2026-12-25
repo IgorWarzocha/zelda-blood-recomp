@@ -5,7 +5,7 @@ pub fn main() -> u8 {
         std.sys.Host, std.tasks.PoolTasks, std.Unsafe,
         platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw, media_codecs.CodecsRaw, player.FontRaw,
         sdl_sys.Sdl3Raw, sdl_sys.Sdl3.Live, sdl_sys.SoundRaw,
-        vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, vma_sys.Vma
+        vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vma_sys.Vma
     } {
         let arguments = std.os.args()
         if arguments.len() != 4 {
@@ -29,7 +29,7 @@ const OUT_OF_TIME: u8 = 124
 fn start(arguments: [str]) -> bool needs {
     lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock,
     std.sys.Fs, std.sys.Stdio, std.Unsafe, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks,
-    vma_sys.Vma, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+    vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
     let profile = arguments[3].clone()
     try {

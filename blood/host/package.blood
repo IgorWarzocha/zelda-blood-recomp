@@ -5,6 +5,7 @@ Package {
         Dep { name: "audio", source: .Path { path: "../audio" }, allow_ffi: true },
         Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },
         Dep { name: "fs", source: .Path { path: "../fs" } },
+        Dep { name: "fsr_sys", source: .Path { path: "../fsr_sys" }, allow_ffi: true },
         Dep { name: "gpu", source: .Path { path: "../gpu" }, allow_ffi: true },
         Dep { name: "input", source: .Path { path: "../input" }, allow_ffi: true },
         Dep { name: "kernel", source: .Path { path: "../kernel" }, allow_ffi: true },

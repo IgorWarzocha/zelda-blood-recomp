@@ -1,0 +1,217 @@
+// Everything FSR needs to know about a frame besides its depth: its colours
+// without surprises, and where each pixel was in the frame before.
+//
+// Only the camera's movement is known. A pixel follows it if the surface it
+// would come from has the depth and brightness it should; any other gets a
+// motion that points outside the picture, which tells FSR to start it afresh.
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D scene;
+layout(set = 0, binding = 1) uniform texture2D depth;
+layout(set = 0, binding = 2) uniform texture2D before;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D color_out;
+layout(set = 0, binding = 4, rg16) uniform writeonly image2D surface_out;
+layout(set = 0, binding = 5, rg16f) uniform writeonly image2D motion_out;
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Camera {
+    mat4 world_from_clip;
+    mat4 old_clip_from_world;
+    mat4 old_clip_from_clip;
+    vec4 old_eye_in_clip;
+    vec2 jitter; // previous minus current, in pixels
+    float near, far;
+};
+layout(push_constant) uniform Root {
+    Camera camera;
+    uint history;
+};
+
+// A surface is its brightness and distance, both as logarithms. Sixteen bits
+// over a fixed range keep distances apart that half floats would merge.
+const vec2 SCALE = vec2(1.0 / 16.0, 1.0 / 32.0), OFFSET = vec2(0, 0.25);
+const float LAYER = 0.006;
+
+vec2 now[9];
+float now_depth[9];
+vec2 old[16];
+// How fast the surface comes closer from pixel to pixel, relative to itself.
+// One over the distance of a plane is linear on the screen, in both frames.
+vec2 slope;
+
+float beside(vec2 off) {
+    return -log2(max(1.0 + dot(slope, off), 0.05));
+}
+float gentler(float a, float b) {
+    return abs(a) < abs(b) ? a : b;
+}
+void find_slope() {
+    float left = exp2(now[4].y - now[3].y), right = exp2(now[4].y - now[5].y);
+    float up = exp2(now[4].y - now[1].y), down = exp2(now[4].y - now[7].y);
+    slope = vec2(gentler(1.0 - left, right - 1.0), gentler(1.0 - up, down - 1.0));
+}
+
+vec2 surface(vec3 rgb, float d) {
+    float z = camera.near / (1.0 - d * (1.0 - camera.near / camera.far));
+    return vec2(log2(1.0 + dot(rgb, vec3(0.2126, 0.7152, 0.0722))), log2(z));
+}
+vec3 clean(vec3 rgb) {
+    return min(max(rgb, vec3(0)), vec3(65024));
+}
+vec2 old_at(ivec2 xy) {
+    return (texelFetch(before, xy, 0).rg - OFFSET) / SCALE;
+}
+vec4 clip_point(ivec2 xy, ivec2 size, float d) {
+    vec2 uv = (vec2(xy) + 0.5) / vec2(size);
+    return vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d * 2.0 - 1.0, 1);
+}
+vec2 pixel(vec4 clip, ivec2 size) {
+    return (vec2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
+}
+vec2 old_mix(ivec2 at, vec2 f) {
+    int i = at.y * 4 + at.x;
+    return mix(mix(old[i], old[i + 1], f.x), mix(old[i + 4], old[i + 5], f.x), f.y);
+}
+
+// Brightness seen in a neighbourhood, now and before.
+struct Seen {
+    vec2 low, high, sum;
+    float count;
+};
+
+Seen nothing_seen() {
+    return Seen(vec2(1e9), vec2(-1e9), vec2(0), 0);
+}
+void see(inout Seen s, vec2 both) {
+    s.low = min(s.low, both);
+    s.high = max(s.high, both);
+    s.sum += both;
+    s.count++;
+}
+
+// An edge may lie up to a pixel off from frame to frame. What there is now was
+// still among the neighbours before, which were about as bright together.
+bool looks_same(Seen s, float here) {
+    const float NOISE = 0.01;
+    vec2 mean = s.sum / s.count, range = s.high - s.low;
+    return here >= s.low.y - NOISE && here <= s.high.y + NOISE
+        && abs(mean.x - mean.y) < NOISE + 0.4 * max(range.x, range.y);
+}
+
+// The whole neighbourhood is one smooth surface that was there before. No
+// filter may reach across an edge, in either frame.
+bool same_surface(vec2 prev, float expected) {
+    const float SPREAD = 0.015;
+    vec2 f = fract(prev);
+    for (int i = 0; i < 16; i++) {
+        if (!(abs(old[i].y - expected - beside(vec2(i & 3, i >> 2) - 1.0 - f)) < SPREAD)) return false;
+    }
+    if (!(abs(old_mix(ivec2(1), f).y - expected) < 0.004)) return false;
+    Seen seen = nothing_seen();
+    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
+        vec2 here = now[y * 3 + x];
+        if (!(abs(here.y - now[4].y - beside(vec2(x, y) - 1.0)) < SPREAD)) return false;
+        see(seen, vec2(here.x, old_mix(ivec2(x, y), f).x));
+    }
+    // Edges that filtering would soften count in full.
+    for (int i = 0; i < 16; i++) {
+        seen.low.y = min(seen.low.y, old[i].x);
+        seen.high.y = max(seen.high.y, old[i].x);
+    }
+    return looks_same(seen, now[4].x);
+}
+
+// The old surface at one distance, ignoring others beside it. Too little of
+// it, or something in front of it, is not good enough.
+bool old_layer(ivec2 size, vec2 prev, float expected, out vec2 found) {
+    if (!all(greaterThanEqual(prev, vec2(0))) || !all(lessThan(prev, vec2(size) - 1.0))) return false;
+    ivec2 anchor = ivec2(floor(prev));
+    vec2 f = fract(prev), sum = vec2(0);
+    float covered = 0, hidden = 0;
+    for (int y = 0; y <= 1; y++) for (int x = 0; x <= 1; x++) {
+        float weight = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
+        vec2 tap = old_at(anchor + ivec2(x, y));
+        tap.y -= beside(vec2(x, y) - f);
+        float error = tap.y - expected;
+        if (abs(error) < LAYER) {
+            covered += weight;
+            sum += tap * weight;
+        } else if (error < 0.0) {
+            hidden += weight;
+        }
+    }
+    if (covered < 0.60 || hidden > 0.08) return false;
+    found = sum / covered;
+    return abs(found.y - expected) < 0.004;
+}
+
+// At edges, compare only what lies at the pixel's own distance.
+bool same_layer(ivec2 xy, ivec2 size, vec2 prev, float old_w, vec4 clip) {
+    vec2 center = now[4], old_center;
+    float expected = log2(old_w);
+    // FSR reads its history without knowing about layers, so the nearest old
+    // pixel must be of this one.
+    vec2 f = fract(prev);
+    ivec2 nearest = ivec2(floor(f + 0.5));
+    if (!(abs(old[nearest.y * 4 + nearest.x + 5].y - expected - beside(vec2(nearest) - f)) < LAYER)
+        || !old_layer(size, prev, expected, old_center)) return false;
+
+    // Go back from the old depth to today's screen, and end up here.
+    vec4 back = mix(camera.old_eye_in_clip, clip, exp2(old_center.y) / old_w);
+    if (!(back.w > 0.0) || !(length(pixel(back, size) - vec2(xy)) <= 0.35)) return false;
+
+    Seen seen = nothing_seen();
+    see(seen, vec2(center.x, old_center.x));
+    vec4 last_row = vec4(camera.world_from_clip[0].w, camera.world_from_clip[1].w,
+        camera.world_from_clip[2].w, camera.world_from_clip[3].w);
+    for (int i = 0; i < 9; i++) {
+        float d = now_depth[i];
+        if (i == 4 || !(abs(now[i].y - center.y - beside(vec2(i % 3, i / 3) - 1.0)) < LAYER) || !(d >= 0.0 && d < 1.0)) continue;
+        vec4 point = clip_point(xy + ivec2(i % 3, i / 3) - 1, size, d);
+        vec4 then = camera.old_clip_from_clip * point;
+        float w = dot(last_row, point);
+        vec2 there;
+        if (!(w > 1e-8 && then.w > 1e-8) || !old_layer(size, pixel(then, size), log2(then.w / w), there)) continue;
+        see(seen, vec2(now[i].x, there.x));
+    }
+    return seen.count >= 4.0 && looks_same(seen, center.x);
+}
+
+vec2 motion(ivec2 xy, ivec2 size) {
+    vec2 none = min(vec2(size) * 4.0, vec2(60000));
+    float d = now_depth[4];
+    if (history == 0 || !(d >= 0.0 && d < 1.0)) return none;
+    vec4 clip = clip_point(xy, size, d);
+    vec4 world = camera.world_from_clip * clip;
+    if (!(abs(world.w) >= 1e-8)) return none;
+    vec4 then = camera.old_clip_from_world * (world / world.w);
+    if (!(then.w > 1e-8)) return none;
+    vec2 prev = pixel(then, size);
+    if (!all(greaterThanEqual(prev, vec2(1))) || !all(lessThan(prev, vec2(size) - 2.0))) return none;
+    ivec2 corner = ivec2(floor(prev)) - 1;
+    for (int i = 0; i < 16; i++) old[i] = old_at(corner + ivec2(i & 3, i >> 2));
+    if (!same_surface(prev, log2(then.w)) && !same_layer(xy, size, prev, then.w, clip / world.w)) return none;
+    // FSR wants to hear of movement, not of jitter.
+    return prev - vec2(xy) - camera.jitter;
+}
+
+void main() {
+    ivec2 xy = ivec2(gl_GlobalInvocationID.xy), size = imageSize(color_out);
+    if (any(greaterThanEqual(xy, size))) return;
+    vec3 rgb = clean(texelFetch(scene, xy, 0).rgb);
+    now_depth[4] = texelFetch(depth, xy, 0).r;
+    now[4] = surface(rgb, now_depth[4]);
+    imageStore(color_out, xy, vec4(rgb, 1));
+    imageStore(surface_out, xy, vec4(now[4] * SCALE + OFFSET, 0, 0));
+    bool inside = all(greaterThan(xy, ivec2(0))) && all(lessThan(xy, size - 1));
+    if (inside && history != 0) {
+        for (int i = 0; i < 9; i++) {
+            if (i == 4) continue;
+            ivec2 at = xy + ivec2(i % 3, i / 3) - 1;
+            now_depth[i] = texelFetch(depth, at, 0).r;
+            now[i] = surface(clean(texelFetch(scene, at, 0).rgb), now_depth[i]);
+        }
+        find_slope();
+    }
+    imageStore(motion_out, xy, vec4(inside ? motion(xy, size) : min(vec2(size) * 4.0, vec2(60000)), 0, 0));
+}

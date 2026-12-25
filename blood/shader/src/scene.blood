@@ -1,0 +1,68 @@
+namespace shader
+
+// The few shaders between the game's finished world and its picture. FSR has
+// to find them, and they are the same in every scene.
+
+@derive(Copy, Eq, Show)
+pub enum Part {
+    /// The first to read the world's colours, with its depth still there.
+    Origin
+    /// Makes a picture out of the world's colours.
+    Composite
+    /// Smooth the picture's edges, in three steps.
+    TileClassify
+    TileResolve
+    Pack
+    /// Enlarges the picture to the size of the screen.
+    Neural
+}
+
+priv const NAMES: [(str, u64); 5] = [
+    ("8f339d2ab6c6dd256d60e79757fc214c4348506b42ea941842d4e0d5af952a50", 0),
+    ("fd01a0c0c38870fd6d6f323e29f42651fcfbe72ba58a517a97f20093cc4e6c81", 1),
+    ("e56708812c5f7f49139149397d651cec85e3764b64e7a0d77fbb89e407eeabef", 2),
+    ("b51d54fbe8782e381a1ee42a2723cc2d37b7325f726a1dd44132b0340eefc369", 3),
+    ("a986cd4a1bd9ddea704e835cbd0101847353947b61cfafd02c5d619d396c1582", 4)
+]
+
+/// How the game's many composites all start: three interpolants, a division
+/// by the last of them, then two textures at that point.
+priv const OPENING: [u64; 8] = [0x326, 0x326, 0x326, 0x308, 0x220, 0x220, 0xb60, 0xb60]
+
+priv fn is_composite(code: [u8]) -> bool {
+    if code.len() < 0x100 || code.len() > 0x1800 {
+        return false
+    }
+    for i in 0..8u64 {
+        let at = 0x80 + i * 16
+        let low = word(code, at).to_u64() | (word(code, at + 4).to_u64() << 32)
+        let high = word(code, at + 8).to_u64() | (word(code, at + 12).to_u64() << 32)
+        if low & 0xfff != OPENING[i] || (i < 3 && high & 0xff != 0x1f + i) {
+            return false
+        }
+        if i >= 6 {
+            let handle: u64 = if i == 6 { 0x28 } else { 0x20 }
+            if (low >> 61) != 1 || (high >> 23) & 7 != 0 || (low >> 38) & 0xffff != handle {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// What the shader does for the picture, if it is one of those.
+pub fn Source.part(s: Source, stage: ampere_spirv.Stage) -> Option<Part> {
+    if stage != .Fragment && stage != .Compute {
+        return .None
+    }
+    if stage == .Fragment && is_composite(s.code) {
+        return .Some(.Composite)
+    }
+    let name = std.enc.hex_32(s.name)
+    for (known, which) in NAMES {
+        if name == known {
+            return .Some(match which { 0 => .Origin, 1 => .TileClassify, 2 => .TileResolve, 3 => .Pack, _ => .Neural })
+        }
+    }
+    .None
+}

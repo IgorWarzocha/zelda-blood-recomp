@@ -44,7 +44,7 @@ fn front_options(native: lifted.Library) -> nvn_api.Options needs { std.sys.Env 
 /// Serve the game's graphics until it ends. `desk` holds the card.
 fn Host.draw(h: Host, desk: std.sync.Mutex<Vec<Card>>) needs {
     lifted.LiftedRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.Unsafe,
-    vma_sys.Vma, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+    vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
     let taken = desk.with { mut d => try d.pop() }
     let .Ok(card) = move taken else { return }
@@ -55,6 +55,7 @@ fn Host.draw(h: Host, desk: std.sync.Mutex<Vec<Card>>) needs {
         bytes: h.memory.bytes
         clock_hz: lifted.TICK_HZ
         prepared: shaders_of(h.settings.profile)
+        upscaler: h.settings.upscaler()
     }
     render.run(move gpu, .Some(presenter), setup, h.front, h.work, h.window) catch {
         gpu.Error.DeviceLost => h.give_up("graphics: the card was lost")

@@ -1,0 +1,203 @@
+namespace render
+
+// Handing the game's finished world to FSR and its picture back to the game.
+//
+// Once a frame the game reads the world's colours while the depth is still
+// there, with its camera at hand; later it makes the picture out of those
+// colours. In between lies all that FSR needs.
+
+/// Where the shader that reads the world finds its colours and its camera.
+priv const WORLD_TEXTURE: u64 = 10
+priv const CAMERA_BUFFER: u64 = 0
+priv const SLOT_BITS: u64 = 0xf_ffff
+/// Where a composite has the world's colours, among other things.
+priv const COMPOSITE_TEXTURES: u64 = 2
+
+/// The world as the game finished drawing it.
+priv struct Caught {
+    texture: u64
+    camera: gpu.Camera
+}
+
+struct Scene {
+    upscaler: gpu.Upscaler
+    /// This frame's world. It is only caught once.
+    priv caught: Option<Caught>
+    /// FSR has made its picture of it.
+    priv made: bool
+    /// It failed, and is left alone from now on.
+    priv broken: bool
+}
+
+fn Scene.new(move upscaler: gpu.Upscaler) -> Scene {
+    Scene { upscaler, caught: .None, made: false, broken: false }
+}
+
+/// The frame is over. A world that never became a picture, or no world at all,
+/// ends the shot.
+fn Scene.end(mut s: Scene) {
+    if !s.made {
+        s.upscaler.cut()
+    }
+    s.caught = .None
+    s.made = false
+}
+
+/// What a draw has to do with the world, if anything.
+fn World.part_of(w: World, pixels: Option<u64>) -> Option<shader.Part> {
+    if w.scene is .Some(s) && !s.broken && pixels is .Some(f) { w.shaders.all[f].part } else { .None }
+}
+
+/// A draw is about to read the world for the first time: keep its depth and
+/// its camera.
+fn Lane.catch_world(
+    q: Lane,
+    mut w: World
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let .Some(s) = w.scene.take() else { return }
+    let failed: Option<gpu.Error> = .None
+    if s.caught.is_none() {
+        s.caught = q.find_world(mut w, mut s.upscaler) catch {
+            Fault { why, value } => {
+                w.complain(why, value)
+                .None
+            }
+            gpu.Error.Unsupported => {
+                s.broken = true
+                .None
+            }
+            e => {
+                failed = .Some(e)
+                .None
+            }
+        }
+    }
+    w.scene = .Some(move s)
+    if failed is .Some(e) {
+        fail e
+    }
+}
+
+priv fn Lane.find_world(
+    q: Lane,
+    mut w: World,
+    mut u: gpu.Upscaler
+) -> Option<Caught> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.Unsafe } fails { gpu.Error, Fault } {
+    if w.near_is_zero {
+        fail Fault { why: "a world with the other kind of depth, which FSR is not told about", value: 0 }
+    }
+    let b = q.registers.bindings[FRAGMENT]
+    let slot = (b.textures[WORLD_TEXTURE] & SLOT_BITS).to_u32()
+    let tables = w.card.bound_tables(q.registers)
+    let table = tables.textures ?? fail Fault { why: "a world without a table of textures", value: 0 }
+    let texture = w.card.tables.shown(table, slot) ?? fail Fault { why: "a world that is not in its table", value: slot.to_u64() }
+    let image = w.card.textures.image(texture)
+    if !u.takes(image) || image.format != vulkan_sys.VK_FORMAT_B10G11R11_UFLOAT_PACK32 {
+        fail Fault { why: "a world of the wrong size for FSR", value: (image.width.to_u64() << 32) | image.height.to_u64() }
+    }
+    let depth: Option<u64> = .None
+    for d in q.attached.drawn {
+        if d.slot == DEPTH_SLOT && d.parts.level == 0 && d.parts.layer == 0 {
+            depth = .Some(d.texture)
+        }
+    }
+    let .Some(behind) = depth else {
+        fail Fault { why: "a world without depth", value: 0 }
+    }
+    let at = b.uniforms[CAMERA_BUFFER]
+    if at.size < gpu.CAMERA_BYTES {
+        fail Fault { why: "a world without a camera", value: at.address }
+    }
+    let camera = gpu.Camera.read(w.camera_bytes(at.address)?) ?? fail Fault { why: "a camera FSR does not understand", value: at.address }
+    w.card.textures.prepare(mut w.card.gpu, mut w.card.recorder, behind, .None)?
+    u.keep_depth(mut w.card.recorder, mut w.card.gpu, w.card.textures.image(behind))?
+    .Some(Caught { texture, camera })
+}
+
+/// The camera, which the game writes itself.
+priv fn World.camera_bytes(w: World, address: u64) -> Vec<u8> needs { std.Unsafe } fails { Fault } {
+    let places = w.card.space.places(address, gpu.CAMERA_BYTES)
+    if places.len() != 1 || places[0].1 != gpu.CAMERA_BYTES || places[0].0 & gpu.GUEST_PLACE == 0 {
+        fail Fault { why: "a camera outside the game's shared memory", value: address }
+    }
+    let place = places[0].0
+    for (start, bytes) in w.card.written {
+        if start < place + gpu.CAMERA_BYTES && place < start + bytes {
+            fail Fault { why: "a camera the card is still to write", value: address }
+        }
+    }
+    let bytes = Vec.filled(gpu.CAMERA_BYTES, 0u8)
+    guest.read(w.base + (place & ~gpu.GUEST_PLACE), mut bytes)
+    bytes
+}
+
+/// A draw is about to make the picture. Have it read FSR's world in place of
+/// the game's, and say which handles that replaces.
+fn Lane.lend_world(
+    mut q: Lane,
+    mut w: World
+) -> Option<[u64; 2]> needs {
+    vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Clock, std.sys.Stdio
+} fails { gpu.Error } {
+    let .Some(table) = w.card.bound_tables(q.registers).textures else { return .None }
+    let .Some(s) = w.scene.take() else { return .None }
+    let lent = try q.swap_world(mut w, mut s, table)
+    if lent is .Err(gpu.Error.Unsupported) {
+        s.broken = true
+    }
+    w.scene = .Some(move s)
+    match lent {
+        .Err(gpu.Error.Unsupported) => .None
+        .Err(e) => fail e
+        .Ok(old) => old
+    }
+}
+
+priv fn Lane.swap_world(
+    mut q: Lane,
+    mut w: World,
+    mut s: Scene,
+    table: u64
+) -> Option<[u64; 2]> needs {
+    vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Clock, std.sys.Stdio
+} fails { gpu.Error } {
+    let .Some(c) = s.caught.take() else { return .None }
+    let texture = c.texture
+    let old: [u64; 2] = [0; 2]
+    let reads = false
+    for i in 0..COMPOSITE_TEXTURES {
+        old[i] = q.registers.bindings[FRAGMENT].textures[i]
+        reads = reads || w.card.tables.shown(table, (old[i] & SLOT_BITS).to_u32()) == .Some(texture)
+    }
+    let drawn_on = false
+    for d in q.attached.drawn {
+        drawn_on = drawn_on || d.texture == texture
+    }
+    if !reads || drawn_on {
+        s.caught = .Some(move c)
+        return .None
+    }
+    if !s.made {
+        w.card.textures.prepare(mut w.card.gpu, mut w.card.recorder, texture, .None)?
+        let from = w.card.textures.image(texture)
+        s.upscaler.make(mut w.card.recorder, mut w.card.gpu, from, c.camera.clone(), std.sys.Clock.now())?
+        s.made = true
+    }
+    s.caught = .Some(move c)
+    let slot = w.card.tables.lend(mut w.card.gpu, table, s.upscaler.output)?
+    for i in 0..COMPOSITE_TEXTURES {
+        if w.card.tables.shown(table, (old[i] & SLOT_BITS).to_u32()) == .Some(texture) {
+            q.registers.bindings[FRAGMENT].textures[i] = (old[i] & ~SLOT_BITS) | slot.to_u64()
+        }
+    }
+    q.registers.bindings[FRAGMENT].stale |= HANDLES_STALE
+    .Some(old)
+}
+
+/// Give a composite its own handles back.
+fn Registers.take_back(mut q: Registers, old: [u64; 2]) {
+    for i in 0..COMPOSITE_TEXTURES {
+        q.bindings[FRAGMENT].textures[i] = old[i]
+    }
+    q.bindings[FRAGMENT].stale |= HANDLES_STALE
+}

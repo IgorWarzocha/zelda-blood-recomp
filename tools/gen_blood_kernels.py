@@ -23,6 +23,7 @@ KERNELS = {
     "CLEAR_FLOAT": (ROOT / "nvn/shaders/color_clear.frag", "-DCLASS=0"),
     "CLEAR_UNSIGNED": (ROOT / "nvn/shaders/color_clear.frag", "-DCLASS=1"),
     "CLEAR_SIGNED": (ROOT / "nvn/shaders/color_clear.frag", "-DCLASS=2"),
+    "SCENE": SHADERS / "scene.comp",
     "OVERLAY_VERTEX": SHADERS / "overlay.vert",
     "OVERLAY_FRAGMENT": SHADERS / "overlay.frag",
 }

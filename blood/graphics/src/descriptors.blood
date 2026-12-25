@@ -18,6 +18,8 @@ priv struct Table {
     live: bool
     /// Where shaders find what descriptors cannot tell them.
     facts: u64
+    /// The image of ours in the last slot, if any.
+    lent: u64
 }
 
 @derive(Copy, Eq)
@@ -60,7 +62,8 @@ priv fn key(table: u64, slot: u32) -> u64 {
     (table << 32) | slot.to_u64()
 }
 
-/// The table for a pool of `count` slots at a place in memory.
+/// The table for a pool of `count` slots at a place in memory. One for textures
+/// has a slot more, which the game does not know of.
 pub fn Descriptors.open(
     mut d: Descriptors,
     mut g: gpu.Gpu,
@@ -68,6 +71,7 @@ pub fn Descriptors.open(
     count: u32,
     sampler: bool
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
+    let count = if sampler { count } else { count + 1 }
     let vacant: Option<u64> = .None
     for i in 0..d.tables.len() {
         let t = d.tables[i]
@@ -88,7 +92,7 @@ pub fn Descriptors.open(
     let base = if sampler { g.heap.reserve_sampler_pool(count)? } else { g.heap.reserve_image_pool(count)? }
     let bytes = count.to_u64() * (if sampler { 4 } else { 16 })
     let facts = g.heap.sideband(g.device, g.allocator, sampler, base, bytes)?
-    d.tables.push(Table { place, count, sampler, base, live: true, facts })
+    d.tables.push(Table { place, count, sampler, base, live: true, facts, lent: 0 })
     d.tables.len() - 1
 }
 
@@ -146,6 +150,37 @@ pub fn Descriptors.put_texture(
         g.heap.place(to.base + to.count + slot, image.sampled(g, array)?)?
     }
     d.tell(mut g, to, slot, t.facts(texture, spec))?
+}
+
+/// The texture in a slot.
+pub fn Descriptors.shown(d: Descriptors, table: u64, slot: u32) -> Option<u64> {
+    if d.entries.lookup(key(table, slot)) is .Some(e) { .Some(e.texture) } else { .None }
+}
+
+/// Have an opaque picture of ours in the slot the game does not know of, and
+/// say which that is.
+pub fn Descriptors.lend(
+    mut d: Descriptors,
+    mut g: gpu.Gpu,
+    table: u64,
+    image: gpu.Image
+) -> u32 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let to = d.tables[table]
+    let slot = to.count - 1
+    if to.sampler {
+        fail .Memory
+    }
+    if to.lent != image.raw {
+        let spec = gpu.ViewSpec {
+            kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D, format: image.format
+            swizzle: [0, 0, 0, vulkan_sys.VK_COMPONENT_SWIZZLE_ONE]
+        }
+        g.heap.place(to.base + slot, image.sampled(g, spec)?)?
+        g.heap.place(to.base + to.count + slot, image.sampled(g, gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec })?)?
+        d.tell(mut g, to, slot, facts_of(spec, image.width, image.height, 1))?
+        d.tables[table].lent = image.raw
+    }
+    slot
 }
 
 /// Let shaders store to the texture in a slot. Says no if they cannot.

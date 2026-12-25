@@ -12,6 +12,8 @@ pub struct Setup {
     pub clock_hz: u64
     /// A directory for what to remember about shaders between runs.
     pub prepared: str
+    /// How FSR rebuilds the game's world, if it should.
+    pub upscaler: Option<gpu.UpscalerSetup>
 }
 
 /// The file of how shaders were drawn with.
@@ -27,7 +29,7 @@ pub fn run(
     work: std.sync.Channel<nvn_api.Work>,
     window: Window
 ) needs {
-    vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
+    vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
     std.tasks.Tasks, std.Unsafe
 } fails { gpu.Error, shader.Error } {
     let due = std.sync.Channel.unbounded<Due>()

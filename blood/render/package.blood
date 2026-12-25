@@ -3,6 +3,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "ampere_spirv", source: .Path { path: "../ampere_spirv" } },
+        Dep { name: "fsr_sys", source: .Path { path: "../fsr_sys" }, allow_ffi: true },
         Dep { name: "gpu", source: .Path { path: "../gpu" }, allow_ffi: true },
         Dep { name: "graphics", source: .Path { path: "../graphics" }, allow_ffi: true },
         Dep { name: "guest", source: .Path { path: "../guest" }, allow_ffi: true },

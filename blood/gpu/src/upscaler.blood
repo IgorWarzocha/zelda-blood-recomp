@@ -1,0 +1,261 @@
+namespace gpu
+
+// Rebuilding the game's world out of several frames with AMD's FSR.
+//
+// FSR works from colours, depth and how far each pixel moved. The game may
+// draw over its depth before the picture is due, so that is copied early.
+
+pub struct UpscalerSetup {
+    /// Where AMD's libraries are.
+    pub directory: str
+    /// The size the game draws its world at, and the size to make of it.
+    pub scene: (u32, u32)
+    pub output: (u32, u32)
+    /// From 0 to 1.
+    pub sharpness: f32
+}
+
+pub struct Upscaler {
+    setup: UpscalerSetup
+    context: u64
+    plan: HeapPlan
+    pipeline: u64
+    color: Image
+    depth: Image
+    motion: Image
+    /// The surfaces of the frame before and of this one, taking turns.
+    surfaces: [Image; 2]
+    turn: u64
+    /// The rebuilt picture, from `Upscaler.make` on.
+    pub output: Image
+    /// The camera of the last picture made, unless the shot has ended since.
+    before: Option<Camera>
+    /// When that was.
+    made_ns: u64
+}
+
+priv const SCENE_PUSH_BYTES: u32 = 16
+priv const HALF_COLOR: u32 = vulkan_sys.VK_FORMAT_R16G16B16A16_SFLOAT
+priv const HALF_PAIR: u32 = vulkan_sys.VK_FORMAT_R16G16_SFLOAT
+priv const SURFACE_FORMAT: u32 = vulkan_sys.VK_FORMAT_R16G16_UNORM
+priv const PLAIN: u32 = vulkan_sys.VK_IMAGE_VIEW_TYPE_2D
+/// The library's own work, whatever kind it is.
+priv const LIBRARY: Use = Use {
+    stages: vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
+    access: vulkan_sys.VK_ACCESS_2_SHADER_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_WRITE_BIT
+        | vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT | vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT
+}
+
+/// Zero when it cannot be had.
+priv fn open_library(directory: str, s: fsr_sys.Setup) -> u64 needs { fsr_sys.FsrRaw } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(directory) catch {
+            std.Malformed { .. } => return 0
+        }
+        fsr_sys.FsrRaw.open(path, s)
+    }
+}
+
+/// Everything it draws from or into goes back when any of it cannot be made.
+pub fn Upscaler.open(
+    mut g: Gpu,
+    move setup: UpscalerSetup
+) -> Upscaler needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } fails { Error } {
+    let (width, height) = setup.scene
+    let (wide, high) = setup.output
+    if !g.device.caps.fsr || width < 32 || height < 32 || width > wide || height > high {
+        fail .Unsupported
+    }
+    let compute = vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT
+    let rows: Vec<HeapRow> = []
+    for binding in 0..6u32 {
+        let kind = if binding < 3 { vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE } else { vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE }
+        rows.push(HeapRow { stage: compute, binding, kind, runtime: false })
+    }
+    let plan = HeapPlan.new(g.heap.limits, rows, SCENE_PUSH_BYTES)?
+    let context = open_library(setup.directory, fsr_sys.Setup {
+        device: g.device.raw, physical: g.device.physical, width, height, output_width: wide, output_height: high
+    })
+    if context == 0 {
+        std.sys.Stdio.eprintln("vk: no FSR, ${fsr_sys.failure()}")
+        fail .Unsupported
+    }
+    errdefer { let _ = fsr_sys.FsrRaw.close(context) }
+    let both = vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT | vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT
+    let seen = vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT
+    let made: Vec<Image> = []
+    errdefer {
+        for n in 0..made.len() { made[n].destroy(g.device, g.allocator) }
+    }
+    for (format, usage, w, h) in [
+        (HALF_COLOR, both, width, height), (vulkan_sys.VK_FORMAT_D32_SFLOAT, seen, width, height), (HALF_PAIR, both, width, height),
+        (SURFACE_FORMAT, both, width, height), (SURFACE_FORMAT, both, width, height), (HALF_COLOR, both, wide, high)
+    ] {
+        made.push(Image.new(g.device, g.allocator, ImageSpec { format, width: w, height: h, usage })?)
+    }
+    let pipeline = create_compute(g.device, plan, ShaderStage.kernel(SCENE), false, mut g.arena)?
+    Upscaler {
+        setup, context, plan, pipeline, color: made[0], depth: made[1], motion: made[2], surfaces: [made[3], made[4]], turn: 0
+        output: made[5], before: .None, made_ns: 0
+    }
+}
+
+/// Whether an image is the size it expects the world to be.
+pub fn Upscaler.takes(u: Upscaler, i: Image) -> bool {
+    let (width, height) = u.setup.scene
+    i.width == width && i.height == height && i.samples == 1 && i.kind == vulkan_sys.VK_IMAGE_TYPE_2D
+}
+
+/// Whether it makes a larger picture than it is given.
+pub fn Upscaler.enlarges(u: Upscaler) -> bool {
+    u.setup.scene != u.setup.output
+}
+
+/// The shot is over: the next picture starts from nothing.
+pub fn Upscaler.cut(mut u: Upscaler) {
+    u.before = .None
+}
+
+/// Keep the world's depth as it is now.
+pub fn Upscaler.keep_depth(
+    mut u: Upscaler,
+    mut r: Recorder,
+    mut g: Gpu,
+    from: Image
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if from.format != u.depth.format || !u.takes(from) {
+        std.sys.Stdio.eprintln("vk: FSR cannot use depth of format ${from.format}")
+        fail .Unsupported
+    }
+    let command = r.interrupt(mut g)?
+    let b = Barrier {}
+    r.ordering.image(from.raw, COPY_READ, false, mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    u.depth.order(command, LIBRARY, COPY_WRITE, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, general, mut r.arena)
+    let whole = Region { aspect: vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT, width: from.width, height: from.height }
+    let c = vulkan_sys.VkImageCopy.empty()
+    c.src_subresource = whole.layers()
+    c.dst_subresource = whole.layers()
+    c.extent = vulkan_sys.VkExtent3D { width: from.width, height: from.height, depth: 1 }
+    vulkan_sys.VulkanRaw.cmd_copy_image(command, from.raw, general, u.depth.raw, general, 1, c.put(mut r.arena))
+    r.arena.clear()
+}
+
+/// Put descriptors for one run of the scene shader.
+priv fn Upscaler.place(
+    u: Upscaler,
+    mut g: Gpu,
+    from: Image
+) -> HeapBinding needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let depth = ViewSpec { kind: PLAIN, format: u.depth.format, aspect: vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT }
+    let surface = ViewSpec { kind: PLAIN, format: SURFACE_FORMAT }
+    let rows: Vec<FixedDescriptor> = [
+        FixedDescriptor { binding: 0, element: 0, descriptor: from.sampled(g, ViewSpec { kind: PLAIN, format: from.format })? },
+        FixedDescriptor { binding: 1, element: 0, descriptor: u.depth.sampled(g, depth)? },
+        FixedDescriptor { binding: 2, element: 0, descriptor: u.surfaces[1 - u.turn].sampled(g, surface)? },
+        FixedDescriptor { binding: 3, element: 0, descriptor: u.color.stored(g, ViewSpec { kind: PLAIN, format: HALF_COLOR })? },
+        FixedDescriptor { binding: 4, element: 0, descriptor: u.surfaces[u.turn].stored(g, surface)? },
+        FixedDescriptor { binding: 5, element: 0, descriptor: u.motion.stored(g, ViewSpec { kind: PLAIN, format: HALF_PAIR })? }
+    ]
+    u.plan.place(mut g.heap, rows)?
+}
+
+/// Rebuild the picture in `output` from the world's colours and the depth kept
+/// before. What draws next may sample it.
+pub fn Upscaler.make(
+    mut u: Upscaler,
+    mut r: Recorder,
+    mut g: Gpu,
+    from: Image,
+    move camera: Camera,
+    now_ns: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } fails { Error } {
+    let (width, height) = u.setup.scene
+    let last = u.before.take()
+    let fresh = if last is .Some(old) { camera.cuts(old) } else { true }
+    let words = if last is .Some(old) && !fresh { camera.words(old, width, height) } else { camera.words(camera, width, height) }
+    let .Some(told) = words else {
+        std.sys.Stdio.eprintln("vk: FSR got a camera that flattens the world")
+        fail .Unsupported
+    }
+    let command = r.interrupt(mut g)?
+    let b = Barrier {}
+    r.ordering.image(from.raw, COMPUTE_READ, false, mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+
+    // Everything but the last frame's surface is made afresh.
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    let nothing = vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED
+    let readable = vulkan_sys.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    let old = u.surfaces[1 - u.turn]
+    old.order(command, COMPUTE_WRITE, COMPUTE_READ, if fresh { nothing } else { general }, general, mut r.arena)
+    u.depth.order(command, COPY_WRITE, COMPUTE_READ, general, readable, mut r.arena)
+    for i in [u.color, u.motion, u.surfaces[u.turn]] {
+        i.order(command, LIBRARY, COMPUTE_WRITE, nothing, general, mut r.arena)
+    }
+    let binding = u.place(mut g, from)?
+    let at = g.put_operands(told)?.address
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, u.pipeline)
+    push_words(command, 0, [(at & 0xffff_ffff).to_u32(), (at >> 32).to_u32(), if fresh { 0u32 } else { 1u32 }, 0u32], mut r.arena)
+    binding.push(command, mut r.arena)
+    vulkan_sys.VulkanRaw.cmd_dispatch(command, (width + 7) / 8, (height + 7) / 8, 1)
+    g.retire(.Binding { binding })?
+
+    for i in [u.color, u.motion] {
+        i.order(command, COMPUTE_WRITE, COMPUTE_READ, general, readable, mut r.arena)
+    }
+    u.output.order(command, Use { stages: ANY_STAGE, access: ANY_READ }, COMPUTE_WRITE, nothing, general, mut r.arena)
+    // It leaves waiting for its own last frame to us.
+    order(command, LIBRARY, LIBRARY, mut r.arena)
+    let (x, y) = camera.jitter(width, height)
+    let (near, far) = camera.planes()
+    let waited = if fresh || now_ns <= u.made_ns { 16.667 } else { std.f64.clamp((now_ns - u.made_ns).to_f64() / 1_000_000.0, 0.1, 1000.0) }
+    let failed = fsr_sys.FsrRaw.record(u.context, fsr_sys.Frame {
+        command
+        color: u.color.raw
+        depth: u.depth.raw
+        motion: u.motion.raw
+        output: u.output.raw
+        width
+        height
+        output_width: u.output.width
+        output_height: u.output.height
+        jitter_x: x.to_f32()
+        jitter_y: y.to_f32()
+        sharpness: u.setup.sharpness
+        delta_ms: waited.to_f32()
+        near: near.to_f32()
+        far: far.to_f32()
+        fov_y: camera.fov().to_f32()
+        reset: if fresh { 1 } else { 0 }
+    }) != 0
+    // The library binds things its own way.
+    g.heap.bind(command, mut r.arena)
+    r.bound = Bound.nothing()
+    let shown = Use { stages: ANY_STAGE, access: ANY_READ }
+    order(command, LIBRARY, shown, mut r.arena)
+    r.arena.clear()
+    if failed {
+        std.sys.Stdio.eprintln("vk: FSR stopped, ${fsr_sys.failure()}")
+        fail .Unsupported
+    }
+    u.before = .Some(move camera)
+    u.made_ns = now_ns
+    u.turn = 1 - u.turn
+}
+
+/// The card must have finished with it.
+pub fn Upscaler.close(
+    move u: Upscaler,
+    g: Gpu
+) needs { vulkan_sys.VulkanRaw, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } {
+    let Upscaler { context, pipeline, color, depth, motion, surfaces, output, .. } = u
+    if fsr_sys.FsrRaw.close(context) != 0 {
+        std.sys.Stdio.eprintln("vk: FSR did not close, ${fsr_sys.failure()}")
+    }
+    vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pipeline, 0)
+    for i in [color, depth, motion, surfaces[0], surfaces[1], output] {
+        i.destroy(g.device, g.allocator)
+    }
+}

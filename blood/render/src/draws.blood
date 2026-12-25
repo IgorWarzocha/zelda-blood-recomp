@@ -103,7 +103,7 @@ fn Lane.settle_condition(
     w.card.recorder.condition = q.condition
 }
 
-priv fn Card.bound_tables(c: Card, q: Registers) -> Tables {
+fn Card.bound_tables(c: Card, q: Registers) -> Tables {
     Tables { textures: c.pools.lookup((q.textures, false)), samplers: c.pools.lookup((q.samplers, true)) }
 }
 
@@ -171,7 +171,7 @@ fn Lane.draw(
     mut q: Lane,
     mut w: World,
     l: Launching
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { shader.Error, gpu.Error, Fault } {
     if q.registers.draws == .Never || l.is_empty() {
         return
     }
@@ -222,6 +222,12 @@ fn Lane.draw(
         }
     }
 
+    let part = w.part_of(pixels)
+    if part == .Some(.Origin) {
+        q.catch_world(mut w)?
+    }
+    let lent: Option<[u64; 2]> = if part == .Some(.Composite) { q.lend_world(mut w)? } else { .None }
+
     // What every shader reads.
     let tables = w.card.bound_tables(q.registers)
     let alpha = (q.registers.raster.color >> 12) & 15
@@ -233,6 +239,9 @@ fn Lane.draw(
     }
     if pixels is .Some(f) {
         q.inputs[FRAGMENT].prepare(mut w.card, mut w.shaders, f, mut q.registers.bindings[FRAGMENT], shared, outputs, l.launch(false))?
+    }
+    if lent is .Some(old) {
+        q.registers.take_back(old)
     }
     let push: Vec<u64> = Vec.filled(8, 0u64)
     let reach = gpu.Reach { sampled: 0, stored: [], reads: [], writes: false }
@@ -455,7 +464,7 @@ fn Lane.dispatch(
     mut w: World,
     groups: Option<[u32; 3]>,
     address: u64
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
     if groups is .Some(n) {
         if n[0] == 0 || n[1] == 0 || n[2] == 0 {
             return

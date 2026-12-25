@@ -40,6 +40,8 @@ struct Card {
     revision: u64
     /// Goes up when the card may have written the game's memory.
     writes: u64
+    /// Where it did so in this frame, as far as it was told to.
+    written: Vec<(u64, u64)>
     /// Pools of bare addresses.
     priv bare: Vec<graphics.PoolSpec>
     /// Textures in those pools, and where shaders see them.
@@ -56,7 +58,7 @@ struct Tables {
 fn Card.new(move g: gpu.Gpu, move r: gpu.Recorder, move space: graphics.Space, move textures: graphics.Textures) -> Card {
     Card {
         gpu: g, recorder: r, space, textures, tables: graphics.Descriptors.new(), known: Map.new()
-        pools: Map.new(), revision: 1, writes: 1, bare: [], floating: Map.new()
+        pools: Map.new(), revision: 1, writes: 1, written: [], bare: [], floating: Map.new()
     }
 }
 
@@ -76,6 +78,7 @@ fn Known.look(k: Known, view: [u8; 16]) -> graphics.Look {
 fn Card.wrote(mut c: Card, s: gpu.Span) {
     c.textures.memory_wrote(s.place, s.bytes)
     c.writes += 1
+    c.written.push((s.place, s.bytes))
 }
 
 fn Card.add_pool(

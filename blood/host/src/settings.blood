@@ -12,6 +12,8 @@ pub struct Settings {
     pub profile: str
     /// The console's own fonts.
     pub fonts: str
+    /// AMD's FSR libraries.
+    pub sdk: str
     /// The SDK's code for the game's language.
     pub language: u64
     /// Keep the game running when its window is not in front.
@@ -95,6 +97,7 @@ pub fn Settings.new(
         "auto" => switch_language(this_locale())
         chosen => chosen.clone()
     }
+    let sdk = std.path.normalize(std.path.join(romfs, "../../fsr-sdk"))
     let fonts = std.path.normalize(std.path.join(romfs, "../../firmware/shared-fonts"))
     Settings {
         library,
@@ -102,6 +105,7 @@ pub fn Settings.new(
         romfs,
         profile,
         fonts,
+        sdk,
         language: language_code(language),
         background: store.on("ASSUME_FOCUS"),
         window: window_of(store),
@@ -116,6 +120,12 @@ pub fn Settings.new(
         movie_threads: 8,
         limit_ns: (std.num.parse_u64(std.sys.Env.var("ZELDA_RUN_LIMIT_MS") ?? "") ?? 0) * 1_000_000
     }
+}
+
+/// What FSR is to do, if the player wants it.
+fn Settings.upscaler(s: Settings) -> Option<gpu.UpscalerSetup> {
+    if !s.picture.upscaled { return .None }
+    .Some(gpu.UpscalerSetup { directory: s.sdk.clone(), scene: s.picture.scene, output: s.picture.output, sharpness: s.sharpness })
 }
 
 fn this_locale() -> str needs { std.sys.Env } {

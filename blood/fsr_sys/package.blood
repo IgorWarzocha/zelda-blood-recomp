@@ -9,7 +9,8 @@ Package {
                 "csrc/fsr_shim.c"
             ]
             libs: [
-                "dl"
+                "dl",
+                "vulkan"
             ]
         }
     }
