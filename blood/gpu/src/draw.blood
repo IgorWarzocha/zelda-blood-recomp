@@ -138,11 +138,16 @@ struct Bound {
     state: RasterState
     colors: u32
     rate_op: Option<u32>
-    viewport: Option<[u32; 6]>
-    scissor: Option<[u32; 4]>
+    viewport_set: bool
+    viewport: [u32; 6]
+    scissor_set: bool
+    scissor: [u32; 4]
     layout: u64
     streams: [Stream; 16]
-    index: Option<(Span, u32)>
+    index_set: bool
+    index_buffer: u64
+    index_offset: u64
+    index_kind: u32
     /// Inline cache of last push data (`push_len == 0` when invalidated).
     push_buf: [u64; 32]
     push_len: u64
@@ -158,15 +163,35 @@ fn Bound.nothing() -> Bound {
         state: RasterState {}
         colors: 0
         rate_op: .None
-        viewport: .None
-        scissor: .None
+        viewport_set: false
+        viewport: [0; 6]
+        scissor_set: false
+        scissor: [0; 4]
         layout: 0
         streams: [none; 16]
-        index: .None
+        index_set: false
+        index_buffer: 0
+        index_offset: 0
+        index_kind: 0
         push_buf: [0; 32]
         push_len: 0
         push_big: []
     }
+}
+
+@inline
+priv fn viewport_same(a: [u32; 6], b: [u32; 6]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[4] == b[4] && a[5] == b[5]
+}
+
+@inline
+priv fn scissor_same(a: [u32; 4], b: [u32; 4]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+@inline
+priv fn stream_same(a: Stream, b: Stream) -> bool {
+    a.slot == b.slot && a.stride == b.stride && a.from.buffer == b.from.buffer && a.from.offset == b.from.offset
 }
 
 fn Bound.clear_push(mut b: Bound) {
@@ -176,6 +201,7 @@ fn Bound.clear_push(mut b: Bound) {
     }
 }
 
+@inline
 priv fn Bound.push_matches(b: Bound, words: [u64]) -> bool {
     let n = words.len()
     if n <= INLINE_PUSH {
@@ -189,7 +215,15 @@ priv fn Bound.push_matches(b: Bound, words: [u64]) -> bool {
         }
         return true
     }
-    b.push_len == n && b.push_big == words
+    if b.push_len != n {
+        return false
+    }
+    for i in 0..n {
+        if b.push_big[i] != words[i] {
+            return false
+        }
+    }
+    true
 }
 
 priv fn Bound.store_push(mut b: Bound, words: [u64]) {
@@ -243,21 +277,26 @@ fn Bound.set(
         set_rate(command, d.state.rate_op, caps, mut a)
         b.rate_op = .Some(d.state.rate_op)
     }
-    if b.viewport != .Some(d.viewport) {
+    if !b.viewport_set || !viewport_same(b.viewport, d.viewport) {
         vulkan_sys.VulkanRaw.cmd_set_viewport(command, 0, 1, a.put_u32s(d.viewport))
-        b.viewport = .Some(d.viewport)
+        b.viewport_set = true
+        b.viewport = d.viewport
     }
-    if b.scissor != .Some(d.scissor) {
+    if !b.scissor_set || !scissor_same(b.scissor, d.scissor) {
         vulkan_sys.VulkanRaw.cmd_set_scissor(command, 0, 1, a.put_u32s(d.scissor))
-        b.scissor = .Some(d.scissor)
+        b.scissor_set = true
+        b.scissor = d.scissor
     }
     if d.layout != 0 {
         b.set_streams(command, d, layouts, mut a)
     }
     if d.index is .Some((from, kind)) {
-        if b.index != d.index {
+        if !b.index_set || b.index_buffer != from.buffer || b.index_offset != from.offset || b.index_kind != kind {
             vulkan_sys.VulkanRaw.cmd_bind_index_buffer(command, from.buffer, from.offset, kind)
-            b.index = d.index
+            b.index_set = true
+            b.index_buffer = from.buffer
+            b.index_offset = from.offset
+            b.index_kind = kind
         }
     }
     if d.push.len() > 0 && !b.push_matches(d.push) {
@@ -274,7 +313,19 @@ priv fn Bound.set_streams(
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let changed = b.layout != d.layout
-    if changed {
+    if !changed {
+        let dirty = false
+        for s in d.streams {
+            let at = s.slot.to_u64()
+            if at < STREAMS && !stream_same(b.streams[at], s) {
+                dirty = true
+                break
+            }
+        }
+        if !dirty {
+            return
+        }
+    } else {
         let l = layouts[d.layout - 1]
         vulkan_sys.VulkanRaw.cmd_set_vertex_input_ext(
             command,
@@ -284,6 +335,13 @@ priv fn Bound.set_streams(
             vulkan_sys.VkVertexInputAttributeDescription2EXT.put_all(l.attributes, mut a)
         )
         b.layout = d.layout
+        // Setting a layout updates binding strides in the driver; mirror that here.
+        for bd in l.bindings {
+            let at = bd.binding.to_u64()
+            if at < STREAMS {
+                b.streams[at].stride = bd.stride
+            }
+        }
     }
     // Neighbouring slots go together.
     let buffers: [u64; 16] = [0; 16]
@@ -293,8 +351,7 @@ priv fn Bound.set_streams(
     let first: u32 = 0
     for s in d.streams {
         let at = s.slot.to_u64()
-        // Setting a layout sets strides too, so they have to be set again.
-        if at >= STREAMS || (!changed && b.streams[at] == s) {
+        if at >= STREAMS || stream_same(b.streams[at], s) {
             continue
         }
         b.streams[at] = s
@@ -324,5 +381,10 @@ priv fn bind_streams(
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let count = buffers.len().to_u32()
+    if count == 1 {
+        let at = a.put_u64s([buffers[0], offsets[0], strides[0]])
+        vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, 1, at, at + 8, 0, at + 16)
+        return
+    }
     vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, count, a.put_u64s(buffers), a.put_u64s(offsets), 0, a.put_u64s(strides))
 }

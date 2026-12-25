@@ -112,6 +112,48 @@ fn RasterState.check(s: RasterState, c: Caps) needs { std.sys.Stdio } fails { Er
     fail .Unsupported
 }
 
+@inline
+priv fn stencil_same(a: StencilSide, b: StencilSide) -> bool {
+    a.fail == b.fail && a.pass == b.pass && a.depth_fail == b.depth_fail
+        && a.compare == b.compare && a.compare_mask == b.compare_mask
+        && a.write_mask == b.write_mask && a.reference == b.reference
+}
+
+@inline
+priv fn opt3_same(a: Option<[u32; 3]>, b: Option<[u32; 3]>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x[0] == y[0] && x[1] == y[1] && x[2] == y[2]
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+@inline
+priv fn opt2_same(a: Option<[u32; 2]>, b: Option<[u32; 2]>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x[0] == y[0] && x[1] == y[1]
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+@inline
+priv fn u32x4_same(a: [u32; 4], b: [u32; 4]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+@inline
+priv fn blend_same(x: Blend, y: Blend) -> bool {
+    x.on == y.on && x.write == y.write
+        && x.equation[0] == y.equation[0] && x.equation[1] == y.equation[1]
+        && x.equation[2] == y.equation[2] && x.equation[3] == y.equation[3]
+        && x.equation[4] == y.equation[4] && x.equation[5] == y.equation[5]
+}
+
 /// Set for both sides at once when they agree.
 priv fn set_sides(
     command: u64,
@@ -119,8 +161,8 @@ priv fn set_sides(
     old: RasterState,
     fresh: bool
 ) needs { vulkan_sys.VulkanRaw } {
-    if fresh || old.stencil_front != s.stencil_front || old.stencil_back != s.stencil_back {
-        if s.stencil_front == s.stencil_back {
+    if fresh || !stencil_same(old.stencil_front, s.stencil_front) || !stencil_same(old.stencil_back, s.stencil_back) {
+        if stencil_same(s.stencil_front, s.stencil_back) {
             s.stencil_front.set(command, vulkan_sys.VK_STENCIL_FACE_FRONT_AND_BACK)
         } else {
             s.stencil_front.set(command, vulkan_sys.VK_STENCIL_FACE_FRONT_BIT)
@@ -138,6 +180,7 @@ priv fn StencilSide.set(s: StencilSide, command: u64, side: u32) needs { vulkan_
 
 /// Compare two states over the first `colors` colour attachments, checking
 /// hot scalar fields first without derived slice comparison overhead.
+@inline
 priv fn RasterState.same(a: RasterState, b: RasterState, colors: u32) -> bool {
     if a.depth_test != b.depth_test || a.depth_write != b.depth_write || a.depth_compare != b.depth_compare
         || a.cull != b.cull || a.front != b.front || a.topology != b.topology || a.restart != b.restart
@@ -146,18 +189,13 @@ priv fn RasterState.same(a: RasterState, b: RasterState, colors: u32) -> bool {
         || a.negative_one_to_one != b.negative_one_to_one || a.line_width != b.line_width
         || a.samples != b.samples || a.sample_mask != b.sample_mask
         || a.alpha_to_coverage != b.alpha_to_coverage || a.rate_op != b.rate_op
-        || a.depth_bias != b.depth_bias || a.depth_bounds != b.depth_bounds
-        || a.logic_op != b.logic_op || a.blend_constants != b.blend_constants
-        || a.stencil_front != b.stencil_front || a.stencil_back != b.stencil_back {
+        || !opt3_same(a.depth_bias, b.depth_bias) || !opt2_same(a.depth_bounds, b.depth_bounds)
+        || a.logic_op != b.logic_op || !u32x4_same(a.blend_constants, b.blend_constants)
+        || !stencil_same(a.stencil_front, b.stencil_front) || !stencil_same(a.stencil_back, b.stencil_back) {
         return false
     }
     for i in 0..colors.to_u64() {
-        let x = a.blends[i]
-        let y = b.blends[i]
-        if x.on != y.on || x.write != y.write
-            || x.equation[0] != y.equation[0] || x.equation[1] != y.equation[1]
-            || x.equation[2] != y.equation[2] || x.equation[3] != y.equation[3]
-            || x.equation[4] != y.equation[4] || x.equation[5] != y.equation[5] {
+        if !blend_same(a.blends[i], b.blends[i]) {
             return false
         }
     }
@@ -190,10 +228,11 @@ fn RasterState.set(
     if fresh || old.depth_compare != s.depth_compare {
         vulkan_sys.VulkanRaw.cmd_set_depth_compare_op(command, s.depth_compare)
     }
-    if fresh || old.depth_bounds != s.depth_bounds {
+    if fresh || !opt2_same(old.depth_bounds, s.depth_bounds) {
         vulkan_sys.VulkanRaw.cmd_set_depth_bounds_test_enable(command, on(s.depth_bounds.is_some()))
-        let bounds = s.depth_bounds ?? [0, ONE]
-        vulkan_sys.VulkanRaw.cmd_set_depth_bounds(command, std.f32.from_bits(bounds[0]), std.f32.from_bits(bounds[1]))
+        if s.depth_bounds is .Some(bounds) {
+            vulkan_sys.VulkanRaw.cmd_set_depth_bounds(command, std.f32.from_bits(bounds[0]), std.f32.from_bits(bounds[1]))
+        }
     }
     if fresh || old.stencil != s.stencil {
         vulkan_sys.VulkanRaw.cmd_set_stencil_test_enable(command, on(s.stencil))
@@ -241,10 +280,11 @@ priv fn RasterState.set_shape(
     if fresh || old.line_width != s.line_width {
         vulkan_sys.VulkanRaw.cmd_set_line_width(command, std.f32.from_bits(s.line_width))
     }
-    if fresh || old.depth_bias != s.depth_bias {
+    if fresh || !opt3_same(old.depth_bias, s.depth_bias) {
         vulkan_sys.VulkanRaw.cmd_set_depth_bias_enable(command, on(s.depth_bias.is_some()))
-        let bias = s.depth_bias ?? [0; 3]
-        vulkan_sys.VulkanRaw.cmd_set_depth_bias(command, std.f32.from_bits(bias[0]), std.f32.from_bits(bias[1]), std.f32.from_bits(bias[2]))
+        if s.depth_bias is .Some(bias) {
+            vulkan_sys.VulkanRaw.cmd_set_depth_bias(command, std.f32.from_bits(bias[0]), std.f32.from_bits(bias[1]), std.f32.from_bits(bias[2]))
+        }
     }
     if d.polygon_mode && (fresh || old.polygon != s.polygon) {
         vulkan_sys.VulkanRaw.cmd_set_polygon_mode_ext(command, s.polygon)
@@ -273,7 +313,7 @@ priv fn RasterState.set_blend(
     old_colors: u32,
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
-    if fresh || old.blend_constants != s.blend_constants {
+    if fresh || !u32x4_same(old.blend_constants, s.blend_constants) {
         vulkan_sys.VulkanRaw.cmd_set_blend_constants(command, a.put_u32s(s.blend_constants))
     }
     if fresh || old.logic_op != s.logic_op {
@@ -291,12 +331,7 @@ priv fn RasterState.set_blend(
     let blends_same = !fresh && colors <= old_colors
     if blends_same {
         for i in 0..count {
-            let x = old.blends[i]
-            let y = s.blends[i]
-            if x.on != y.on || x.write != y.write
-                || x.equation[0] != y.equation[0] || x.equation[1] != y.equation[1]
-                || x.equation[2] != y.equation[2] || x.equation[3] != y.equation[3]
-                || x.equation[4] != y.equation[4] || x.equation[5] != y.equation[5] {
+            if !blend_same(old.blends[i], s.blends[i]) {
                 blends_same = false
                 break
             }
