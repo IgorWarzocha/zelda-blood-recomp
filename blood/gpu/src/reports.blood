@@ -12,6 +12,9 @@ priv const MOST_ROWS: u64 = 4096
 priv const RESET: u64 = 0
 priv const TIME: u64 = 2
 priv const SAMPLES: u64 = 3
+/// Recheck the host clock every this many timestamps instead of calling
+/// `clock_gettime` on every report; still recalibrates ~once per second.
+priv const MOMENT_CHECK_TICKS: u64 = 512
 
 /// Queries and the memory their results are copied to.
 @derive(Copy)
@@ -61,10 +64,22 @@ pub struct Reports {
     /// Around all of those.
     low: u64
     high: u64
+    /// 256-bit bloom filter over 16-byte blocks covered by `places`.
+    place_bloom: [u64; 4]
     /// The card's clock and the game's at one moment, before any time asked for.
     moment: Option<(u64, u64)>
     /// Monotonic host time when `moment` was last calibrated.
     moment_ns: u64
+    /// Timestamp calls since the last host clock check.
+    moment_ticks: u64
+    /// Cached staged epoch address for the current submission.
+    epoch_submission: u64
+    epoch_address: u64
+    /// Reused scratch buffers for `write` and `append_cohort_directory`.
+    qbarriers: Vec<vulkan_sys.VkBufferMemoryBarrier2>
+    written_runs: Vec<(u64, u64)>
+    cohort_starts: Vec<u64>
+    cohort_last: Vec<(u64, u64)>
     arena: vulkan_sys.CallArena
 }
 
@@ -102,16 +117,24 @@ pub fn Reports.new(
         times: .None
         active: .None
         precise: false
-        counted: []
-        copies: []
-        rows: []
-        pointers: []
-        lists: []
-        places: []
+        counted: Vec.with_capacity(16)
+        copies: Vec.with_capacity(16)
+        rows: Vec.with_capacity(512)
+        pointers: Vec.with_capacity(32)
+        lists: Vec.with_capacity(16)
+        places: Vec.with_capacity(32)
         low: std.u64.MAX
         high: 0
+        place_bloom: [0; 4]
         moment: .None
         moment_ns: 0
+        moment_ticks: 0
+        epoch_submission: 0
+        epoch_address: 0
+        qbarriers: Vec.with_capacity(16)
+        written_runs: Vec.with_capacity(16)
+        cohort_starts: Vec.with_capacity(32)
+        cohort_last: Vec.with_capacity(8)
         arena: vulkan_sys.CallArena.new()
     }
 }
@@ -148,17 +171,21 @@ priv fn Reports.in_use(r: Reports, g: Gpu, page: u64) -> bool {
 }
 
 /// An unused query.
+@inline
 priv fn Reports.take(
     mut r: Reports,
     g: Gpu,
     times: bool
 ) -> Query needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let next = g.upcoming()
     let current = if times { r.times } else { r.samples }
     if current is .Some(page) {
         if r.pages[page].used < PAGE_QUERIES {
             let slot = r.pages[page].used
             r.pages[page].used += 1
-            r.pages[page].last = g.upcoming()
+            if r.pages[page].last != next {
+                r.pages[page].last = next
+            }
             return Query { page, slot }
         }
     }
@@ -247,10 +274,16 @@ priv fn Reports.tick(
     command: u64,
     top: bool
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
-    let now = std.sys.Clock.now()
-    if r.moment.is_none() || now < r.moment_ns || now - r.moment_ns >= 1_000_000_000 {
-        r.moment = .Some(calibrate(g.device, r.hz)?)
-        r.moment_ns = now
+    if r.moment.is_none() || r.moment_ticks >= MOMENT_CHECK_TICKS {
+        r.moment_ticks = 0
+        let now = std.sys.Clock.now()
+        if r.moment.is_none() || now < r.moment_ns || now - r.moment_ns >= 1_000_000_000 {
+            r.moment = .Some(calibrate(g.device, r.hz)?)
+            r.moment_ns = now
+            r.epoch_submission = 0
+        }
+    } else {
+        r.moment_ticks += 1
     }
     let q = r.take(g, true)?
     let stage = if top { vulkan_sys.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT } else { vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT }
@@ -285,9 +318,14 @@ priv fn calibrate(device: Device, hz: u64) -> (u64, u64) needs { vulkan_sys.Vulk
 pub fn Reports.reset(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw } {
     r.pause(command)
     r.counted.clear()
-    for w in [RESET, r.counter.address, 0, 0, 0, 0, 0, 0] {
-        r.rows.push(w)
-    }
+    r.rows.push(RESET)
+    r.rows.push(r.counter.address)
+    r.rows.push(0)
+    r.rows.push(0)
+    r.rows.push(0)
+    r.rows.push(0)
+    r.rows.push(0)
+    r.rows.push(0)
 }
 
 /// Report the samples counted since the reset and the time, 8 bytes each.
@@ -300,30 +338,44 @@ pub fn Reports.report_samples(
     to.takes_report()?
     r.pause(command)
     let time = r.tick(g, command, false)?
-    let queries = std.mem.replace(mut r.counted, [])
+    let qlen = r.counted.len()
+    let next = g.upcoming()
     let source: u64 = 0
-    if queries.len() > 1 {
+    if qlen > 1 {
         r.lists.push(r.rows.len() + 5)
         source = r.pointers.len()
     }
-    for q in queries {
-        r.pages[q.page].last = g.upcoming()
+    for i in 0..qlen {
+        let q = r.counted[i]
+        if r.pages[q.page].last != next {
+            r.pages[q.page].last = next
+        }
         let address = r.result(q)
-        if queries.len() > 1 {
+        if qlen > 1 {
             r.pointers.push(address)
         } else {
             source = address
         }
     }
-    for w in [SAMPLES, r.counter.address, to.address, 0, time, source, queries.len(), 0] {
-        r.rows.push(w)
-    }
+    r.counted.clear()
+    r.rows.push(SAMPLES)
+    r.rows.push(r.counter.address)
+    r.rows.push(to.address)
+    r.rows.push(0)
+    r.rows.push(time)
+    r.rows.push(source)
+    r.rows.push(qlen)
+    r.rows.push(0)
     r.lands(to.place)
 }
 
 priv fn Reports.lands(mut r: Reports, place: u64) {
     r.low = std.num.min(r.low, place)
     r.high = std.num.max(r.high, place + 16)
+    let b0 = (place >> 4) & 255
+    let b1 = ((place + 15) >> 4) & 255
+    r.place_bloom[b0 / 64] |= 1u64 << (b0 & 63)
+    r.place_bloom[b1 / 64] |= 1u64 << (b1 & 63)
     let last = r.places.len()
     if last > 0 {
         let (at, size) = r.places[last - 1]
@@ -346,9 +398,14 @@ pub fn Reports.report_time(
     to.takes_report()?
     r.pause(command)
     let time = r.tick(g, command, top)?
-    for w in [TIME, 0, to.address, 0, time, 0, 0, 0] {
-        r.rows.push(w)
-    }
+    r.rows.push(TIME)
+    r.rows.push(0)
+    r.rows.push(to.address)
+    r.rows.push(0)
+    r.rows.push(time)
+    r.rows.push(0)
+    r.rows.push(0)
+    r.rows.push(0)
     r.lands(to.place)
 }
 
@@ -372,6 +429,29 @@ pub fn Reports.touches(r: Reports, place: u64, bytes: u64) -> bool {
     false
 }
 
+/// Fast 8-byte overlap test using the 256-bit block bloom filter before
+/// scanning `r.places`. Zero false negatives for any 8-byte range.
+@inline
+pub fn Reports.touches_8(r: Reports, place: u64) -> bool {
+    if place >= r.high || place + 8 <= r.low {
+        return false
+    }
+    let b0 = (place >> 4) & 255
+    let hit0 = (r.place_bloom[b0 / 64] >> (b0 & 63)) & 1 != 0
+    if !hit0 {
+        let b1 = ((place + 7) >> 4) & 255
+        if b1 == b0 || (r.place_bloom[b1 / 64] >> (b1 & 63)) & 1 == 0 {
+            return false
+        }
+    }
+    for (at, size) in r.places {
+        if at < place + 8 && place < at + size {
+            return true
+        }
+    }
+    false
+}
+
 /// Whether there is anything to write, and enough of it not to wait.
 pub fn Reports.is_waiting(r: Reports) -> bool {
     !r.rows.is_empty()
@@ -381,12 +461,40 @@ pub fn Reports.is_full(r: Reports) -> bool {
     r.rows.len() >= MOST_ROWS * ROW
 }
 
-/// Returns `(exact_bytes, barrier_runs)` after sorting `places`. `exact_bytes`
-/// is the exact non-overlapping byte union for cohort aliasing checks;
-/// `barrier_runs` merges gaps within `NEAR` so barriers have fewer ranges.
-priv fn merge_places(mut places: Vec<(u64, u64)>) -> (u64, Vec<(u64, u64)>) {
-    places.sort_by { a, b => a.0.cmp(b.0) }
-    let out: Vec<(u64, u64)> = []
+priv fn Reports.clear_pending(mut r: Reports) {
+    r.copies.clear()
+    r.rows.clear()
+    r.pointers.clear()
+    r.lists.clear()
+    r.places.clear()
+    r.low = std.u64.MAX
+    r.high = 0
+    r.place_bloom = [0; 4]
+}
+
+/// Fills `out` with `NEAR`-merged barrier runs and returns the exact
+/// non-overlapping byte union for cohort aliasing checks.
+priv fn merge_places(mut places: Vec<(u64, u64)>, mut out: Vec<(u64, u64)>) -> u64 {
+    out.clear()
+    let n = places.len()
+    if n == 0 {
+        return 0
+    }
+    if n == 1 {
+        let single = places[0]
+        out.push(single)
+        return single.1
+    }
+    let sorted = true
+    for i in 1..n {
+        if places[i - 1].0 > places[i].0 {
+            sorted = false
+            break
+        }
+    }
+    if !sorted {
+        places.sort_by { a, b => a.0.cmp(b.0) }
+    }
     let exact: u64 = 0
     let prev_end: u64 = 0
     for (at, size) in places {
@@ -407,12 +515,18 @@ priv fn merge_places(mut places: Vec<(u64, u64)>) -> (u64, Vec<(u64, u64)>) {
         }
         out.push((at, size))
     }
-    (exact, out)
+    exact
 }
 
 /// Each reset starts an independent phase. Parallelise non-overlapping phases
 /// across lanes in `reports.comp`; return the workgroup count to dispatch.
-priv fn append_cohort_directory(mut words: Vec<u64>, count: u64, bytes: u64) -> u32 {
+priv fn append_cohort_directory(
+    mut words: Vec<u64>,
+    count: u64,
+    bytes: u64,
+    mut starts: Vec<u64>,
+    mut last: Vec<(u64, u64)>
+) -> u32 {
     if bytes < 32 {
         return 1
     }
@@ -434,8 +548,8 @@ priv fn append_cohort_directory(mut words: Vec<u64>, count: u64, bytes: u64) -> 
     if carried.is_none() {
         prefix = 0
     }
-    let starts: Vec<u64> = []
-    let last: Vec<(u64, u64)> = []
+    starts.clear()
+    last.clear()
     let active: Option<u64> = .None
     let reports = prefix
     for row in prefix..count {
@@ -524,17 +638,21 @@ pub fn Reports.write(
         o.emit(command, b, false, mut r.arena)
         vulkan_sys.VulkanRaw.cmd_fill_buffer(command, r.counter.raw, 0, 8, 0)
         o.wrote(r.counter.address, 8, COPY_WRITE)
-        r.rows.clear()
-        r.lists.clear()
-        r.places.clear()
-        r.low = std.u64.MAX
-        r.high = 0
+        r.clear_pending()
         return
     }
+    let exact_bytes = merge_places(mut r.places, mut r.written_runs)
     let epoch: u64 = 0
-    if r.moment is .Some(moment) {
-        let (card, game) = moment
-        epoch = g.stage_words([card, game, std.u64.MAX, r.scale.to_bits()])?
+    if !r.written_runs.is_empty() && r.moment is .Some(moment) {
+        let sub = g.upcoming()
+        if r.epoch_address != 0 && r.epoch_submission == sub {
+            epoch = r.epoch_address
+        } else {
+            let (card, game) = moment
+            epoch = g.stage_words([card, game, std.u64.MAX, r.scale.to_bits()])?
+            r.epoch_address = epoch
+            r.epoch_submission = sub
+        }
         for i in 0..count {
             if r.rows[i * ROW] != RESET {
                 r.rows[i * ROW + 3] = epoch
@@ -544,19 +662,22 @@ pub fn Reports.write(
     for at in r.lists {
         r.rows[at] += count * ROW
     }
-    let (exact_bytes, written) = merge_places(mut r.places)
-    let table = std.mem.replace(mut r.rows, [])
-    table.append_move(std.mem.replace(mut r.pointers, []))
-    let groups = append_cohort_directory(mut table, count, exact_bytes)
-    let address = g.stage_words(table)?
+    for p in r.pointers {
+        r.rows.push(p)
+    }
+    let groups = append_cohort_directory(mut r.rows, count, exact_bytes, mut r.cohort_starts, mut r.cohort_last)
+    let address = g.stage_words(r.rows)?
 
     r.arena.clear()
     let flags = vulkan_sys.VK_QUERY_RESULT_64_BIT | vulkan_sys.VK_QUERY_RESULT_WAIT_BIT
-    let qbarriers: Vec<vulkan_sys.VkBufferMemoryBarrier2> = Vec.with_capacity(r.copies.len())
+    r.qbarriers.clear()
     if !r.copies.is_empty() {
+        let sub = g.upcoming()
         for c in r.copies {
             let p = r.pages[c.page]
-            r.pages[c.page].last = g.upcoming()
+            if r.pages[c.page].last != sub {
+                r.pages[c.page].last = sub
+            }
             vulkan_sys.VulkanRaw.cmd_copy_query_pool_results(command, p.pool, c.first, c.count, p.results.raw, c.first.to_u64() * 8, 8, flags)
             let qb = vulkan_sys.VkBufferMemoryBarrier2.empty()
             qb.src_stage_mask = vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT
@@ -568,29 +689,25 @@ pub fn Reports.write(
             qb.buffer = p.results.raw
             qb.offset = c.first.to_u64() * 8
             qb.size = c.count.to_u64() * 8
-            qbarriers.push(qb)
+            r.qbarriers.push(qb)
         }
     }
     let b = Barrier {}
-    if !written.is_empty() {
+    if !r.written_runs.is_empty() {
         o.after_shaders(mut b)
     }
     o.write_private(r.counter.address, 8, COMPUTE_BOTH, mut b)
-    for (place, bytes) in written {
+    for (place, bytes) in r.written_runs {
         o.write(place, bytes, COMPUTE_WRITE, mut b)
     }
-    o.emit_buffers(command, b, false, qbarriers, mut r.arena)
+    o.emit_buffers(command, b, false, r.qbarriers, mut r.arena)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, r.pipeline)
     push_addresses(command, 0, [address], mut r.arena)
     push_words(command, 8, [count.to_u32()], mut r.arena)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, groups, 1, 1)
     o.wrote(r.counter.address, 8, COMPUTE_WRITE)
-    for (place, bytes) in written {
+    for (place, bytes) in r.written_runs {
         o.wrote(place, bytes, COMPUTE_WRITE)
     }
-    r.copies.clear()
-    r.lists.clear()
-    r.places.clear()
-    r.low = std.u64.MAX
-    r.high = 0
+    r.clear_pending()
 }

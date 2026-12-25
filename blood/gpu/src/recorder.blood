@@ -922,9 +922,12 @@ pub fn Recorder.compare(
         r.ordering.stats.compare_batches += 1
         r.ordering.stats.compare_items += pairs.len()
     }
-    for p in pairs {
-        if r.reports.touches(p.first.place, 8) || r.reports.touches(p.second.place, 8) {
-            r.reports.write(mut g, mut r.ordering)?
+    if r.reports.is_waiting() {
+        for p in pairs {
+            if r.reports.touches_8(p.first.place) || r.reports.touches_8(p.second.place) {
+                r.reports.write(mut g, mut r.ordering)?
+                break
+            }
         }
     }
     r.cat_begin(command, CAT_CMP)

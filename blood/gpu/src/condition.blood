@@ -25,6 +25,8 @@ pub struct Conditions {
     signal: u64
     words: Buffer
     used: u64
+    table: Vec<u64>
+    arena: vulkan_sys.CallArena
 }
 
 priv const WORDS_BYTES: u64 = 64 << 10
@@ -57,13 +59,14 @@ pub fn Conditions.new(
     let pipeline = create_compute(g.device, plan, ShaderStage.kernel(CONDITIONS), false, mut g.arena)?
     errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pipeline, 0)
     let signal = create_compute(g.device, plan, ShaderStage.kernel(SIGNAL), false, mut g.arena)?
-    Conditions { pipeline, signal, words, used: 0 }
+    Conditions { pipeline, signal, words, used: 0, table: Vec.with_capacity(64 * PAIR_WORDS), arena: vulkan_sys.CallArena.new() }
 }
 
 pub fn Conditions.retire(
     move c: Conditions,
     mut g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    c.arena.clear()
     g.retire(.Pipeline { raw: c.pipeline })?
     g.retire(.Pipeline { raw: c.signal })?
     g.retire(.Buffer { buffer: c.words })?
@@ -78,11 +81,6 @@ pub fn Conditions.compare(
     pairs: [Pair]
 ) -> Vec<Condition> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let bytes = pairs.len() * 4
-    for p in pairs {
-        if p.first.place % 8 != 0 || p.second.place % 8 != 0 || p.first.bytes < 8 || p.second.bytes < 8 {
-            fail .Unsupported
-        }
-    }
     if bytes == 0 || bytes > WORDS_BYTES {
         fail .Unsupported
     }
@@ -95,28 +93,37 @@ pub fn Conditions.compare(
     }
     let start_offset = c.used
     let made: Vec<Condition> = Vec.with_capacity(pairs.len())
-    let table: Vec<u64> = Vec.with_capacity(pairs.len() * PAIR_WORDS)
+    c.table.clear()
+    let cursor = start_offset
     for p in pairs {
-        let address = c.words.address + c.used
-        made.push(Condition { buffer: c.words.raw, offset: c.used, address })
-        for w in [4u64, (3 | on(p.not_equal) << 2).to_u64(), p.first.address, p.second.address, address, 0, 0, 0] {
-            table.push(w)
+        if p.first.place % 8 != 0 || p.second.place % 8 != 0 || p.first.bytes < 8 || p.second.bytes < 8 {
+            fail .Unsupported
         }
-        c.used += 4
+        let address = c.words.address + cursor
+        made.push(Condition { buffer: c.words.raw, offset: cursor, address })
+        c.table.push(4u64)
+        c.table.push((3 | on(p.not_equal) << 2).to_u64())
+        c.table.push(p.first.address)
+        c.table.push(p.second.address)
+        c.table.push(address)
+        c.table.push(0)
+        c.table.push(0)
+        c.table.push(0)
+        cursor += 4
     }
-    let rows = g.stage_words(table)?
-    let a = vulkan_sys.CallArena.new()
-    defer a.clear()
+    let rows = g.stage_words(c.table)?
+    c.used = cursor
     let b = Barrier {}
     o.after_shaders(mut b)
     for p in pairs {
         o.read(p.first.place, 8, COMPUTE_READ, mut b)
         o.read(p.second.place, 8, COMPUTE_READ, mut b)
     }
-    o.emit(command, b, false, mut a)
+    c.arena.clear()
+    o.emit(command, b, false, mut c.arena)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, c.pipeline)
-    push_addresses(command, 0, [rows, pairs.len(), 0], mut a)
-    push_words(command, 24, [8], mut a)
+    push_addresses(command, 0, [rows, pairs.len(), 0], mut c.arena)
+    push_words(command, 24, [8], mut c.arena)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, ((pairs.len() + 31) / 32).to_u32(), 1, 1)
     // Show the freshly written condition words now via a scoped buffer barrier
     // (c.words is append-only), so no pass has to end for one of them.
@@ -132,8 +139,9 @@ pub fn Conditions.compare(
     buf.size = bytes
     let dep = vulkan_sys.VkDependencyInfo.empty()
     dep.buffer_memory_barrier_count = 1
-    dep.p_buffer_memory_barriers = buf.put(mut a)
-    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut a))
+    dep.p_buffer_memory_barriers = buf.put(mut c.arena)
+    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut c.arena))
+    c.arena.clear()
     made
 }
 

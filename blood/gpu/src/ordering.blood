@@ -693,6 +693,7 @@ priv fn covers(have: Use, need: Use) -> bool {
 
 /// Record the barrier gathered for a command, right before the command. Call it
 /// even when the barrier is empty.
+@inline
 pub fn Ordering.emit(
     mut o: Ordering,
     command: u64,
