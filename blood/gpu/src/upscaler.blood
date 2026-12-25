@@ -15,11 +15,21 @@ pub struct UpscalerSetup {
     pub sharpness: f32
 }
 
+struct CameraSlot {
+    raw: Buffer
+    derived: Buffer
+}
+
 pub struct Upscaler {
     setup: UpscalerSetup
     context: u64
     plan: HeapPlan
     pipeline: u64
+    camera_pipeline: u64
+    slots: Vec<CameraSlot>
+    slot: u64
+    has_previous: bool
+    pending_derived: u64
     color: Image
     depth: Image
     motion: Image
@@ -35,6 +45,9 @@ pub struct Upscaler {
 }
 
 priv const SCENE_PUSH_BYTES: u32 = 16
+priv const CAMERA_PUSH_BYTES: u32 = 40
+priv const CAMERA_SLOTS: u64 = 3
+priv const DERIVED_BYTES: u64 = 256
 priv const HALF_COLOR: u32 = vulkan_sys.VK_FORMAT_R16G16B16A16_SFLOAT
 priv const HALF_PAIR: u32 = vulkan_sys.VK_FORMAT_R16G16_SFLOAT
 priv const SURFACE_FORMAT: u32 = vulkan_sys.VK_FORMAT_R16G16_UNORM
@@ -94,8 +107,29 @@ pub fn Upscaler.open(
         made.push(Image.new(g.device, g.allocator, ImageSpec { format, width: w, height: h, usage })?)
     }
     let pipeline = create_compute(g.device, plan, ShaderStage.kernel(SCENE), false, mut g.arena)?
+    errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pipeline, 0)
+    let camera_plan = HeapPlan.new(g.heap.limits, [], CAMERA_PUSH_BYTES)?
+    let camera_pipeline = create_compute(g.device, camera_plan, ShaderStage.kernel(CAMERA), false, mut g.arena)?
+    errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, camera_pipeline, 0)
+    let raw_usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let derived_usage = vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let slots: Vec<CameraSlot> = []
+    errdefer {
+        for n in 0..slots.len() {
+            slots[n].raw.destroy(g.device, g.allocator)
+            slots[n].derived.destroy(g.device, g.allocator)
+        }
+    }
+    for _ in 0..CAMERA_SLOTS {
+        let raw = Buffer.new(g.device, g.allocator, CAMERA_BYTES, raw_usage, Request { required: DEVICE_LOCAL })?
+        errdefer raw.destroy(g.device, g.allocator)
+        let derived = Buffer.new(g.device, g.allocator, DERIVED_BYTES, derived_usage, Request { required: DEVICE_LOCAL })?
+        slots.push(CameraSlot { raw, derived })
+    }
     Upscaler {
-        setup, context, plan, pipeline, color: made[0], depth: made[1], motion: made[2], surfaces: [made[3], made[4]], turn: 0
+        setup, context, plan, pipeline, camera_pipeline, slots, slot: 0, has_previous: false, pending_derived: 0
+        color: made[0], depth: made[1], motion: made[2], surfaces: [made[3], made[4]], turn: 0
         output: made[5], before: .None, made_ns: 0
     }
 }
@@ -106,9 +140,58 @@ pub fn Upscaler.takes(u: Upscaler, i: Image) -> bool {
     i.width == width && i.height == height && i.samples == 1 && i.kind == vulkan_sys.VK_IMAGE_TYPE_2D
 }
 
+/// Whether a verified host-side camera snapshot is already available for FSR intrinsics.
+pub fn Upscaler.has_camera(u: Upscaler) -> bool {
+    u.before.is_some()
+}
+
 /// The shot is over: the next picture starts from nothing.
 pub fn Upscaler.cut(mut u: Upscaler) {
     u.before = .None
+    u.has_previous = false
+    u.pending_derived = 0
+}
+
+/// Snapshot the guest camera buffer on the GPU and derive `scene.comp`'s
+/// matrices via `camera.comp`, ordered purely on the graphics queue with no
+/// CPU wait or deadlock hazard.
+pub fn Upscaler.capture_camera(
+    mut u: Upscaler,
+    mut r: Recorder,
+    mut g: Gpu,
+    source: Span
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if source.bytes < CAMERA_BYTES {
+        fail .Unsupported
+    }
+    let next = (u.slot + 1) % CAMERA_SLOTS
+    let prior = u.slot
+    let command = r.interrupt(mut g)?
+    let b = Barrier {}
+    r.ordering.after_shaders(mut b)
+    r.ordering.read(source.place, CAMERA_BYTES, COPY_READ, mut b)
+    // Order GPU-only slot reuse on the single graphics queue (no CPU wait).
+    b.add(COMPUTE_READ, COPY_WRITE)
+    r.ordering.emit(command, b, false, mut r.arena)
+    let copy = vulkan_sys.VkBufferCopy { src_offset: source.offset, dst_offset: 0, size: CAMERA_BYTES }
+    vulkan_sys.VulkanRaw.cmd_copy_buffer(command, source.buffer, u.slots[next].raw.raw, 1, copy.put(mut r.arena))
+    order(
+        command,
+        Use { stages: COPY_WRITE.stages | COMPUTE_READ.stages, access: COPY_WRITE.access },
+        Use { stages: COMPUTE_READ.stages, access: COMPUTE_READ.access | COMPUTE_WRITE.access },
+        mut r.arena
+    )
+    let (width, height) = u.setup.scene
+    let prev_addr = if u.has_previous { u.slots[prior].raw.address } else { u.slots[next].raw.address }
+    vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, u.camera_pipeline)
+    push_addresses(command, 0, [u.slots[next].raw.address, prev_addr, u.slots[next].derived.address], mut r.arena)
+    push_words(command, 24, [width, height, if u.has_previous { 1u32 } else { 0u32 }, if u.has_previous { 0u32 } else { 1u32 }], mut r.arena)
+    vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
+    order(command, COMPUTE_WRITE, COMPUTE_READ, mut r.arena)
+    r.bound.clear_push()
+    r.arena.clear()
+    u.pending_derived = u.slots[next].derived.address
+    u.slot = next
 }
 
 /// Keep the world's depth as it is now.
@@ -157,23 +240,34 @@ priv fn Upscaler.place(
 }
 
 /// Rebuild the picture in `output` from the world's colours and the depth kept
-/// before. What draws next may sample it.
+/// before. `camera` is `None` when recording ahead of an unsignalled event, in
+/// which case `scene.comp` still uses the exact GPU-derived matrices from
+/// `capture_camera` while FSR intrinsics reuse the last verified snapshot.
 pub fn Upscaler.make(
     mut u: Upscaler,
     mut r: Recorder,
     mut g: Gpu,
     from: Image,
-    move camera: Camera,
+    move camera: Option<Camera>,
     now_ns: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } fails { Error } {
-    let (width, height) = u.setup.scene
-    let last = u.before.take()
-    let fresh = if last is .Some(old) { camera.cuts(old) } else { true }
-    let words = if last is .Some(old) && !fresh { camera.words(old, width, height) } else { camera.words(camera, width, height) }
-    let .Some(told) = words else {
-        std.sys.Stdio.eprintln("vk: FSR got a camera that flattens the world")
+    if u.pending_derived == 0 {
         fail .Unsupported
     }
+    let (width, height) = u.setup.scene
+    let had_previous = u.has_previous
+    let last = u.before.take()
+    let (active, fresh): (Camera, bool) = match move camera {
+        .Some(now) => {
+            let cut = if last is .Some(old) { !had_previous || now.cuts(old) } else { true }
+            (now, cut)
+        }
+        .None => match move last {
+            .Some(old) => (old, !had_previous)
+            .None => fail .Unsupported
+        }
+    }
+    let derived_addr = u.pending_derived
     let command = r.interrupt(mut g)?
     let b = Barrier {}
     r.ordering.image(from.raw, COMPUTE_READ, false, mut b)
@@ -190,9 +284,8 @@ pub fn Upscaler.make(
         i.order(command, LIBRARY, COMPUTE_WRITE, nothing, general, mut r.arena)
     }
     let binding = u.place(mut g, from)?
-    let at = g.put_operands(told)?.address
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, u.pipeline)
-    push_words(command, 0, [(at & 0xffff_ffff).to_u32(), (at >> 32).to_u32(), if fresh { 0u32 } else { 1u32 }, 0u32], mut r.arena)
+    push_words(command, 0, [(derived_addr & 0xffff_ffff).to_u32(), (derived_addr >> 32).to_u32(), if fresh { 0u32 } else { 1u32 }, 0u32], mut r.arena)
     binding.push(command, mut r.arena)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, (width + 7) / 8, (height + 7) / 8, 1)
     g.retire(.Binding { binding })?
@@ -203,8 +296,8 @@ pub fn Upscaler.make(
     u.output.order(command, Use { stages: ANY_STAGE, access: ANY_READ }, COMPUTE_WRITE, nothing, general, mut r.arena)
     // It leaves waiting for its own last frame to us.
     order(command, LIBRARY, LIBRARY, mut r.arena)
-    let (x, y) = camera.jitter(width, height)
-    let (near, far) = camera.planes()
+    let (x, y) = active.jitter(width, height)
+    let (near, far) = active.planes()
     let waited = if fresh || now_ns <= u.made_ns { 16.667 } else { std.f64.clamp((now_ns - u.made_ns).to_f64() / 1_000_000.0, 0.1, 1000.0) }
     let failed = fsr_sys.FsrRaw.record(u.context, fsr_sys.Frame {
         command
@@ -222,7 +315,7 @@ pub fn Upscaler.make(
         delta_ms: waited.to_f32()
         near: near.to_f32()
         far: far.to_f32()
-        fov_y: camera.fov().to_f32()
+        fov_y: active.fov().to_f32()
         reset: if fresh { 1 } else { 0 }
     }) != 0
     // The library binds things its own way.
@@ -235,7 +328,8 @@ pub fn Upscaler.make(
         std.sys.Stdio.eprintln("vk: FSR stopped, ${fsr_sys.failure()}")
         fail .Unsupported
     }
-    u.before = .Some(move camera)
+    u.before = .Some(move active)
+    u.has_previous = true
     u.made_ns = now_ns
     u.turn = 1 - u.turn
 }
@@ -245,11 +339,16 @@ pub fn Upscaler.close(
     move u: Upscaler,
     g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } {
-    let Upscaler { context, pipeline, color, depth, motion, surfaces, output, .. } = u
+    let Upscaler { context, pipeline, camera_pipeline, slots, color, depth, motion, surfaces, output, .. } = u
     if fsr_sys.FsrRaw.close(context) != 0 {
         std.sys.Stdio.eprintln("vk: FSR did not close, ${fsr_sys.failure()}")
     }
     vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pipeline, 0)
+    vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, camera_pipeline, 0)
+    for s in slots {
+        s.raw.destroy(g.device, g.allocator)
+        s.derived.destroy(g.device, g.allocator)
+    }
     for i in [color, depth, motion, surfaces[0], surfaces[1], output] {
         i.destroy(g.device, g.allocator)
     }

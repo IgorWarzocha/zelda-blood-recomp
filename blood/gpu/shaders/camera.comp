@@ -1,0 +1,121 @@
+// GPU-visible guest camera capture for FSR, including GPU-written uniforms.
+// Produces the exact 56-word Camera buffer read by `scene.comp`. Matrices use
+// the guest's [-W, +W] clip Z.
+#version 460
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer CameraBuf {
+    vec4 rows[21];
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer DerivedBuf {
+    uint words[56];
+};
+
+layout(push_constant) uniform Params {
+    CameraBuf cur;
+    CameraBuf prev;
+    DerivedBuf derived;
+    uint width;
+    uint height;
+    uint has_previous;
+    uint reset;
+} p;
+
+bool finite4(vec4 v) { return !any(isnan(v)) && !any(isinf(v)); }
+
+void put(uint at, float value) { p.derived.words[at] = floatBitsToUint(value); }
+
+mat4 clip_of(bool old) {
+    mat4 result;
+    for (uint r = 0; r < 4; r++) {
+        vec4 row = old ? p.prev.rows[r + 3] : p.cur.rows[r + 3];
+        for (uint c = 0; c < 4; c++) {
+            result[c][r] = row[c];
+        }
+    }
+    return result;
+}
+
+void main() {
+    vec4 cur_rows[21];
+    bool valid = true;
+    for (uint r = 0; r < 21; r++) {
+        cur_rows[r] = p.cur.rows[r];
+        valid = valid && finite4(cur_rows[r]);
+    }
+    float near_plane = cur_rows[14].x;
+    float far_plane = cur_rows[14].y;
+    valid = valid && near_plane > 0.0 && far_plane > near_plane
+        && cur_rows[7].x > 0.0 && cur_rows[8].y > 0.0
+        && abs(cur_rows[10].z + 1.0) < 1e-5
+        && abs(cur_rows[10].w) < 1e-5
+        && cur_rows[9].w < 0.0;
+    valid = valid
+        && abs(cur_rows[9].z + (far_plane + near_plane) / (far_plane - near_plane)) < 1e-4
+        && abs(cur_rows[9].w + 2.0 * far_plane * near_plane / (far_plane - near_plane)) < 1e-4;
+
+    mat4 now = clip_of(false);
+    float det = determinant(now);
+    valid = valid && !isnan(det) && !isinf(det) && abs(det) >= 1e-10;
+    mat4 inverse_now = valid ? inverse(now) : mat4(1.0);
+    if (valid) {
+        for (uint c = 0; c < 4; c++) {
+            valid = valid && finite4(inverse_now[c]);
+        }
+    }
+    if (!valid) {
+        inverse_now = mat4(1.0);
+        now = mat4(1.0);
+    }
+
+    bool old_valid = p.has_previous != 0u && valid;
+    vec4 prev_rows[21];
+    if (old_valid) {
+        for (uint r = 0; r < 21; r++) {
+            prev_rows[r] = p.prev.rows[r];
+            old_valid = old_valid && finite4(prev_rows[r]);
+        }
+    }
+    bool cut = !old_valid;
+    if (!cut) {
+        vec3 delta = vec3(
+            cur_rows[11].w - prev_rows[11].w,
+            cur_rows[12].w - prev_rows[12].w,
+            cur_rows[13].w - prev_rows[13].w
+        );
+        cut = dot(delta, delta) > 400.0
+            || dot(cur_rows[2].xyz, prev_rows[2].xyz) < 0.5
+            || prev_rows[7].x <= 0.0
+            || abs(cur_rows[7].x / prev_rows[7].x - 1.0) > 0.1;
+    }
+    bool reset = p.reset != 0u || cut || !valid;
+
+    vec2 size = vec2(p.width, p.height);
+    vec2 jitter = valid ? vec2(-cur_rows[7].z, cur_rows[8].z) * size * 0.5 : vec2(0.0);
+    vec2 old_jitter = reset ? jitter : vec2(-prev_rows[7].z, prev_rows[8].z) * size * 0.5;
+    // On reset (cut or invalid camera), zero old_clip_from_world so scene.comp
+    // sees `then.w == 0.0 <= 1e-8` and rejects every pixel's history even when
+    // recording ahead passes `history = 1`.
+    mat4 old_clip = reset ? mat4(0.0) : clip_of(true);
+    mat4 old_from_current = reset ? mat4(0.0) : (old_clip * inverse_now);
+    vec4 old_eye_in_clip = reset
+        ? vec4(0.0)
+        : (now * vec4(prev_rows[11].w, prev_rows[12].w, prev_rows[13].w, 1.0));
+
+    // Exact 56-word layout expected by blood/gpu/shaders/scene.comp.
+    for (uint c = 0; c < 4; c++) {
+        for (uint r = 0; r < 4; r++) {
+            put(c * 4u + r, inverse_now[c][r]);
+            put(16u + c * 4u + r, old_clip[c][r]);
+            put(32u + c * 4u + r, old_from_current[c][r]);
+        }
+    }
+    for (uint r = 0; r < 4; r++) {
+        put(48u + r, old_eye_in_clip[r]);
+    }
+    put(52u, old_jitter.x - jitter.x);
+    put(53u, old_jitter.y - jitter.y);
+    put(54u, valid ? near_plane : 0.1);
+    put(55u, valid ? far_plane : 1000.0);
+}

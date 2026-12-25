@@ -16,7 +16,7 @@ priv const COMPOSITE_TEXTURES: u64 = 2
 /// The world as the game finished drawing it.
 priv struct Caught {
     texture: u64
-    camera: gpu.Camera
+    camera: Option<gpu.Camera>
 }
 
 struct Scene {
@@ -53,7 +53,7 @@ fn World.part_of(w: World, pixels: Option<u64>) -> Option<shader.Part> {
 fn Lane.catch_world(
     q: Lane,
     mut w: World
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
     let .Some(s) = w.scene.take() else { return }
     let failed: Option<gpu.Error> = .None
     if s.caught.is_none() {
@@ -82,7 +82,7 @@ priv fn Lane.find_world(
     q: Lane,
     mut w: World,
     mut u: gpu.Upscaler
-) -> Option<Caught> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.Unsafe } fails { gpu.Error, Fault } {
+) -> Option<Caught> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error, Fault } {
     if w.near_is_zero {
         fail Fault { why: "a world with the other kind of depth, which FSR is not told about", value: 0 }
     }
@@ -108,9 +108,21 @@ priv fn Lane.find_world(
     if at.size < gpu.CAMERA_BYTES {
         fail Fault { why: "a world without a camera", value: at.address }
     }
-    let camera = gpu.Camera.read(w.camera_bytes(at.address)?) ?? fail Fault { why: "a camera FSR does not understand", value: at.address }
+    let camera_span = w.card.space.span(mut w.card.gpu, at.address, gpu.CAMERA_BYTES)?
+    let camera: Option<gpu.Camera> = if w.gates.shut.is_some() {
+        // Recording ahead of an unsignalled event: camera.comp reads the exact
+        // GPU-ordered buffer for scene.comp, and FSR intrinsics reuse the last
+        // verified snapshot instead of touching live guest CPU memory.
+        if !u.has_camera() {
+            return .None
+        }
+        .None
+    } else {
+        .Some(gpu.Camera.read(w.camera_bytes(at.address)?) ?? fail Fault { why: "a camera FSR does not understand", value: at.address })
+    }
     w.card.textures.prepare(mut w.card.gpu, mut w.card.recorder, behind, .None)?
     u.keep_depth(mut w.card.recorder, mut w.card.gpu, w.card.textures.image(behind))?
+    u.capture_camera(mut w.card.recorder, mut w.card.gpu, camera_span)?
     .Some(Caught { texture, camera })
 }
 
