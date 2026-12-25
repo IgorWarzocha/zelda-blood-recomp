@@ -28,7 +28,7 @@ pub fn RateKernel.new(
     mut g: Gpu
 ) -> RateKernel needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let compute = vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT
-    let plan = HeapPlan.new(g.heap, [
+    let plan = HeapPlan.new(g.heap.limits, [
         HeapRow { stage: compute, binding: 0, kind: vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, runtime: false },
         HeapRow { stage: compute, binding: 1, kind: vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, runtime: false }
     ], PARAMETER_BYTES)?

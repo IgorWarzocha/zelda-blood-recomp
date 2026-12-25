@@ -77,7 +77,7 @@ pub fn Reports.new(
         std.sys.Stdio.eprintln("vk: the driver cannot count samples or tell the time")
         fail .Unsupported
     }
-    let plan = HeapPlan.new(g.heap, [], 16)?
+    let plan = HeapPlan.new(g.heap.limits, [], 16)?
     let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
         | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
     let counter = Buffer.new(g.device, g.allocator, 8, usage, Request { required: DEVICE_LOCAL })?

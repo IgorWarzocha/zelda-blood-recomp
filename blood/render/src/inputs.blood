@@ -252,14 +252,7 @@ priv fn Inputs.gather(
     // The card changes the first table of an indirect launch behind the
     // shader's back, except for dispatches, whose copy is their own.
     let moves = launch.patch != .Dispatch && patched_words(p, launch) != 0
-    let by_targets = stage == .Fragment
-    Choice {
-        readonly: if moves { p.readonly & ~1u32 } else { p.readonly }
-        qualified: p.qualified & trusted
-        outputs: if by_targets { outputs.outputs } else { 0 }
-        colors: if by_targets { outputs.colors } else { 0 }
-        alpha_test: by_targets && outputs.alpha_test
-    }
+    p.settle(Choice { readonly: if moves { p.readonly & ~1u32 } else { p.readonly }, qualified: p.qualified & trusted, ..outputs })
 }
 
 /// Bring what a stage reads up to date for a launch. `outputs` is what the
@@ -286,12 +279,12 @@ fn Inputs.prepare(
         let choice = n.gather(mut c, s.facts[facts], b, stale, launch, outputs)?
         let same = !fresh && s.facts[facts].variants[n.variant].choice == choice
         if !same {
-            n.variant = s.variant(c.gpu, at, facts, choice)?
+            n.variant = s.variant(at, facts, choice)?
         }
         if relaunched || stale & DRIVER_STALE != 0 || compute {
             n.fill_launch(compute, launch)
         }
-        n.upload(mut c, s.facts[facts], b, stale, launch, relaunched, fresh, !same)?
+        n.upload(mut c, s.facts[facts], s.own_constants(facts), b, stale, launch, relaunched, fresh, !same)?
         n.dirty = true
     }
     n.find_images(mut c, s.facts[facts].variants[n.variant], shared.tables)?
@@ -314,6 +307,7 @@ priv fn Inputs.upload(
     mut n: Inputs,
     mut c: Card,
     p: Prepared,
+    own: u64,
     b: Bindings,
     stale: u32,
     launch: Launch,
@@ -339,8 +333,8 @@ priv fn Inputs.upload(
         n.banks[ROOTS] = send(mut c.gpu, b.constants[0..64], reads[ROOTS], 64)?
     }
     if fresh {
-        n.banks[OWN] = if p.own is .Some(o) {
-            shader_banks.ConstantBank { address: o.address, bytes: p.analysis.program.constants_bytes, flags: TRUSTED }
+        n.banks[OWN] = if own != 0 {
+            shader_banks.ConstantBank { address: own, bytes: p.analysis.program.constants_bytes, flags: TRUSTED }
         } else { NO_BANK }
     }
     if changed {

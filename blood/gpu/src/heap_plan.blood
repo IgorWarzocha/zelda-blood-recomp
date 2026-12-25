@@ -113,7 +113,7 @@ priv fn collect(rows: [HeapRow]) -> Vec<Slot> fails { Error } {
 
 /// Lists start after `root_bytes` of push data, a multiple of eight. Pipelines
 /// that draw use `ROOT_BYTES`.
-pub fn HeapPlan.new(h: DescriptorHeap, rows: [HeapRow], root_bytes: u32) -> HeapPlan fails { Error } {
+pub fn HeapPlan.new(h: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT, rows: [HeapRow], root_bytes: u32) -> HeapPlan fails { Error } {
     if root_bytes % RECORD_BYTES != 0 {
         fail .Mismatch
     }
@@ -146,7 +146,7 @@ pub fn HeapPlan.new(h: DescriptorHeap, rows: [HeapRow], root_bytes: u32) -> Heap
         }
         end = std.num.max(end, slots[i].push + RECORD_BYTES)
     }
-    if end.to_u64() > h.limits.max_push_data_size {
+    if end.to_u64() > h.max_push_data_size {
         fail .Memory
     }
     let mappings: Vec<Vec<vulkan_sys.VkDescriptorSetAndBindingMappingEXT>> = []
@@ -165,7 +165,7 @@ pub fn HeapPlan.new(h: DescriptorHeap, rows: [HeapRow], root_bytes: u32) -> Heap
         m.binding_count = 1
         m.resource_mask = mask
         if slots[i].direct {
-            let (origin, stride) = direct_map(h.limits, sampler)
+            let (origin, stride) = direct_map(h, sampler)
             m.source = vulkan_sys.VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT
             m.source_data.words[0] = origin | (stride << 32)
         } else {

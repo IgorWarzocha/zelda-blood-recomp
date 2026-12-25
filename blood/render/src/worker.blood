@@ -9,24 +9,23 @@ priv const SLOW_NS: u64 = 5_000_000_000
 linear struct Worker {
     world: World
     queues: Vec<Queue>
-    /// Shaders read ahead of their first draw.
-    ready: u64
 }
 
 fn Worker.open(
     move g: gpu.Gpu,
     s: Setup,
     due: std.sync.Channel<Due>,
-    frames: std.sync.Channel<Frame>
+    frames: std.sync.Channel<Frame>,
+    move shaders: Shaders
 ) -> Worker needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Fs, std.sys.Stdio } fails { gpu.Error, shader.Error } {
+    errdefer shaders.abandon()
     let shared = gpu.GuestMemory.new(g, s.memory, s.bytes)?
     let table = gpu.PageTable.new(mut g)?
     let recorder = gpu.Recorder.new(mut g, s.clock_hz)?
     let textures = graphics.Textures.new(mut g)?
     let card = Card.new(move g, move recorder, graphics.Space.new(move shared, move table), move textures)
     let pipelines = Pipelines.new(card.gpu)?
-    let shaders = Shaders.new()
-    Worker { world: World.new(move card, move shaders, move pipelines, s.base, due.sink(), frames.sink()), queues: [], ready: 0 }
+    Worker { world: World.new(move card, move shaders, move pipelines, s.base, due.sink(), frames.sink()), queues: [] }
 }
 
 /// Finish what was handed over and let go of everything.
@@ -86,30 +85,12 @@ fn Worker.run(
             let _ = r.world.submit(f)?
             continue
         }
-        if r.read_ahead() {
-            continue
-        }
+        r.world.shaders.collect(mut r.world.card.gpu)?
         let item = work.recv() catch {
             std.sync.ChannelClosed { .. } => return
         }
         r.take(f, move item)?
     }
-}
-
-/// Read one shader nobody has drawn with yet. False when all have been.
-priv fn Worker.read_ahead(
-    mut r: Worker
-) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } {
-    if r.ready >= r.world.shaders.all.len() {
-        return false
-    }
-    let at = r.ready
-    r.ready += 1
-    let _ = r.world.shaders.prepare(mut r.world.card.gpu, at) catch {
-        // The draw that needs it will say what is wrong.
-        _ => 0
-    }
-    true
 }
 
 /// Do one thing the game sent.

@@ -123,12 +123,18 @@ priv fn members(data: [u8]) -> Vec<(u64, u64)> fails { Error } {
     out
 }
 
+/// A shader, and the task shader that runs before it if there is one.
+pub struct Found {
+    pub source: Source
+    pub task: Option<Source>
+}
+
 /// Add every shader in `file` to `out`, once for each time it is there.
-pub fn find_shaders(file: [u8], known: Dictionaries, mut out: Vec<Source>) fails { Error } {
+pub fn find_shaders(file: [u8], known: Dictionaries, mut out: Vec<Found>) fails { Error } {
     search(file, known, 0, mut out)?
 }
 
-priv fn search(file: [u8], known: Dictionaries, depth: u32, mut out: Vec<Source>) fails { Error } {
+priv fn search(file: [u8], known: Dictionaries, depth: u32, mut out: Vec<Found>) fails { Error } {
     if depth > 16 {
         fail bad("files inside files without end")
     }
@@ -149,7 +155,7 @@ priv fn search(file: [u8], known: Dictionaries, depth: u32, mut out: Vec<Source>
 }
 
 /// Blocks of programs, anywhere in the file.
-priv fn named(data: [u8], mut out: Vec<Source>) fails { Error } {
+priv fn named(data: [u8], mut out: Vec<Found>) fails { Error } {
     let at: u64 = 0
     while at < data.len() {
         let base = std.bytes.find(data, at, data.len(), NAMED)
@@ -169,7 +175,7 @@ priv fn named(data: [u8], mut out: Vec<Source>) fails { Error } {
     }
 }
 
-priv fn block(data: [u8], mut out: Vec<Source>) fails { Error } {
+priv fn block(data: [u8], mut out: Vec<Found>) fails { Error } {
     let slots: u64 = if word(data, 8) == 0x0002_0401 { 9 } else { 8 }
     let table = read64(data, 0x80)?
     for i in 0..read32(data, 0x7c)? {
@@ -197,7 +203,7 @@ priv fn block(data: [u8], mut out: Vec<Source>) fails { Error } {
             match s.kind() {
                 TASK => task = .Some(s)
                 MESH => mesh = .Some(s)
-                _ => out.push(s)
+                _ => out.push(Found { source: s, task: .None })
             }
         }
         join(move task, move mesh, mut out)
@@ -224,20 +230,20 @@ priv fn Source.kind(s: Source) -> u8 {
 }
 
 /// A mesh shader is compiled together with the task shader before it.
-priv fn join(move task: Option<Source>, move mesh: Option<Source>, mut out: Vec<Source>) {
+priv fn join(move task: Option<Source>, move mesh: Option<Source>, mut out: Vec<Found>) {
     match mesh {
         .Some(m) => {
             match task {
                 .Some(t) => {
-                    out.push(m.after(t))
-                    out.push(t)
+                    out.push(Found { source: m.after(t), task: .Some(t.clone()) })
+                    out.push(Found { source: t, task: .None })
                 }
-                .None => out.push(m)
+                .None => out.push(Found { source: m, task: .None })
             }
         }
         .None => {
             if task is .Some(t) {
-                out.push(t)
+                out.push(Found { source: t, task: .None })
             }
         }
     }
@@ -245,7 +251,7 @@ priv fn join(move task: Option<Source>, move mesh: Option<Source>, mut out: Vec<
 
 /// A list of shaders that point back at their headers, with all code after it.
 /// A program's task shader comes right before its mesh shader.
-priv fn listed(data: [u8], mut out: Vec<Source>) fails { Error } {
+priv fn listed(data: [u8], mut out: Vec<Found>) fails { Error } {
     let codes = part(data, read32(data, 0x1c)?, read32(data, 0x18)?)?
     let end = read32(data, 0x1c)?
     let task: Option<Source> = .None
@@ -280,7 +286,7 @@ priv fn listed(data: [u8], mut out: Vec<Source>) fails { Error } {
                 join(move task, .Some(s), mut out)
                 task = .None
             }
-            _ => out.push(s)
+            _ => out.push(Found { source: s, task: .None })
         }
     }
     join(move task, .None, mut out)
@@ -292,19 +298,19 @@ priv fn row(data: [u8], at: u64) -> [u8] fails { Error } {
 }
 
 /// Headers and code in turns, among rows of other things.
-priv fn rows(data: [u8], mut out: Vec<Source>) fails { Error } {
+priv fn rows(data: [u8], mut out: Vec<Found>) fails { Error } {
     let count = read32(data, 0xc)?
     check(data, 0x14, count * 8)?
     for i in 1..count {
         let control = row(data, i - 1)?
         if native(control, row(data, i)?) is .Some(s) {
-            out.push(s)
+            out.push(Found { source: s, task: .None })
         }
     }
 }
 
 /// The movie player's shaders: a table of rows, then an archive of its own.
-priv fn movies(data: [u8], mut out: Vec<Source>) fails { Error } {
+priv fn movies(data: [u8], mut out: Vec<Found>) fails { Error } {
     let first = 0x18 + 8 * read32(data, 0x14)?
     let size = read32(data, 0xc)?
     rows(part(data, first, size)?, mut out)?
@@ -321,7 +327,7 @@ priv fn movies(data: [u8], mut out: Vec<Source>) fails { Error } {
             let header = read32(entry, table + r * 16 + 4)?
             let code = read32(entry, table + r * 16 + 8)?
             if native(part(entry, at, header)?, part(entry, at + header, code)?) is .Some(s) {
-                out.push(s)
+                out.push(Found { source: s, task: .None })
             }
         }
     }

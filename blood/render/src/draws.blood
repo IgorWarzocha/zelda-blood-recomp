@@ -479,7 +479,7 @@ fn Lane.dispatch(
     let push: Vec<u64> = Vec.filled(8, 0u64)
     let reach = gpu.Reach { sampled: 0, stored: [], reads: [], writes: false }
     w.take(q.inputs[COMPUTE], .Compute, mut push, mut reach)
-    let pipeline = w.pipelines.compute(w.card.gpu, w.shaders.used(q.inputs[COMPUTE]))?
+    let pipeline = w.pipelines.compute(w.shaders.used(q.inputs[COMPUTE]))?
     w.card.textures.settle(mut w.card.gpu, mut w.card.recorder, [])?
     let run: gpu.Groups = .Count { x: n[0], y: n[1], z: n[2] }
     if groups.is_none() {

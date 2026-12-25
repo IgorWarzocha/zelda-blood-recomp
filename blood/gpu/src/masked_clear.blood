@@ -18,7 +18,7 @@ pub struct MaskedClears {
 }
 
 fn MaskedClears.new(g: Gpu) -> MaskedClears fails { Error } {
-    MaskedClears { plan: HeapPlan.new(g.heap, [], 16)?, made: [] }
+    MaskedClears { plan: HeapPlan.new(g.heap.limits, [], 16)?, made: [] }
 }
 
 fn MaskedClears.retire(

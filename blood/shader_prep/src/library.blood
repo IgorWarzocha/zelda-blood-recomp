@@ -90,9 +90,9 @@ pub fn Library.len(l: Library) -> u64 {
 }
 
 /// Every shader in one of the files, some more than once.
-pub fn Library.shaders(l: Library, at: u64) -> Vec<shader.Source> needs { std.sys.Fs } fails { Error } {
+pub fn Library.shaders(l: Library, at: u64) -> Vec<shader.Found> needs { std.sys.Fs } fails { Error } {
     let file = l.read(l.spans[at], l.names[at])?
-    let out: Vec<shader.Source> = []
+    let out: Vec<shader.Found> = []
     shader.find_shaders(file, l.known, mut out) catch {
         e => fail Error { detail: "${l.names[at]}: ${std.text.show(e)}" }
     }

@@ -75,7 +75,7 @@ const COMPUTE_BOTH: Use = Use {
 pub fn TileCopier.new(
     mut g: Gpu
 ) -> TileCopier needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    let plan = HeapPlan.new(g.heap, [], PUSH_BYTES)?
+    let plan = HeapPlan.new(g.heap.limits, [], PUSH_BYTES)?
     let usage = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
         | vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
     let scratch = Buffer.new(g.device, g.allocator, SCRATCH, usage, Request { required: DEVICE_LOCAL })?

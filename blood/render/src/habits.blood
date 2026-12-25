@@ -1,0 +1,61 @@
+namespace render
+
+// Remembers between runs which shaders were drawn with in ways nobody would
+// have guessed, so that next time those are ready too.
+
+/// A shader's digest, then the five numbers of a choice.
+priv const ROW: u64 = 52
+
+struct Habits {
+    path: str
+    known: Map<Digest, Vec<Choice>>
+}
+
+priv fn field(row: [u8], at: u64) -> u32 {
+    row[at].to_u32() | (row[at + 1].to_u32() << 8) | (row[at + 2].to_u32() << 16) | (row[at + 3].to_u32() << 24)
+}
+
+fn Habits.load(path: str) -> Habits needs { std.sys.Fs } {
+    let h = Habits { path: path.clone(), known: Map.new() }
+    // There is none before the first run.
+    let all = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+    for i in 0..all.len() / ROW {
+        let row = all[i * ROW..(i + 1) * ROW]
+        let name: [u8; 32] = [0; 32]
+        for b in 0..32 {
+            name[b] = row[b]
+        }
+        h.learn(Digest.of(name), Choice {
+            readonly: field(row, 32), qualified: field(row, 36), outputs: field(row, 40), colors: field(row, 44)
+            alpha_test: field(row, 48) != 0
+        })
+    }
+    h
+}
+
+priv fn Habits.learn(mut h: Habits, name: Digest, c: Choice) {
+    let list = h.known.remove(name) ?? []
+    list.push(c)
+    h.known.insert(name, list)
+}
+
+fn Habits.of(h: Habits, source: shader.Source) -> Vec<Choice> {
+    h.known.lookup(Digest.of(source.identity())) ?? []
+}
+
+/// Remember one more.
+fn Habits.add(mut h: Habits, source: shader.Source, c: Choice) needs { std.sys.Fs, std.sys.Stdio } {
+    let row = std.bytes.Bytes.with_capacity(ROW)
+    row.push_bytes(source.identity())
+    for n in [c.readonly, c.qualified, c.outputs, c.colors, if c.alpha_test { 1u32 } else { 0 }] {
+        row.push_u32_le(n)
+    }
+    h.learn(Digest.of(source.identity()), c)
+    try {
+        let fd = std.sys.Fs.open(h.path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, row.view_of())?
+    } catch {
+        _ => std.sys.Stdio.eprintln("render: cannot write ${h.path}")
+    }
+}

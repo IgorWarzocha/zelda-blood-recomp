@@ -1,0 +1,135 @@
+namespace render
+
+// Builds shaders on spare threads as soon as the game hands them over, which
+// is long before it draws with them.
+
+/// Threads that build while the game runs.
+priv const BUILDERS: u64 = 6
+
+/// A shader to build.
+struct Job {
+    at: u64
+    source: shader.Source
+    /// The task shader before a mesh shader.
+    task: Option<(u64, shader.Source)>
+    /// Choices draws made before.
+    more: Vec<Choice>
+}
+
+/// What became of it.
+struct Outcome {
+    at: u64
+    made: Result<Prepared, Fault>
+}
+
+/// Which jobs somebody has started on.
+struct Claims {
+    taken: Vec<bool>
+    /// Nothing more is to be started.
+    over: bool
+}
+
+fn Claims.take(mut c: Claims, at: u64) -> bool {
+    if c.over {
+        return false
+    }
+    while c.taken.len() <= at {
+        c.taken.push(false)
+    }
+    let mine = !c.taken[at]
+    c.taken[at] = true
+    mine
+}
+
+/// Translate a shader every way it is known to be drawn with, and have the
+/// driver compile each.
+fn build(
+    k: Kit,
+    job: Job,
+    mut a: vulkan_sys.CallArena
+) -> Prepared needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+    let p = Prepared.read(job.source)?
+    let first = p.guess()
+    p.add(k, job.source, job.at, first)?
+    for c in job.more {
+        if p.find(c).is_none() {
+            p.add(k, job.source, job.at, c)?
+        }
+    }
+    let task: Option<Prepared> = .None
+    if job.task is .Some((at, source)) {
+        let t = Prepared.read(source)?
+        let c = t.guess()
+        t.add(k, source, at, c)?
+        task = .Some(t)
+    }
+    for i in 0..p.variants.len() {
+        let made: u64 = match p.analysis.program.stage {
+            .Compute => make_compute(k, p.variants[i], mut a)?
+            .Fragment => make_fragment(k, .Some(p.variants[i]), false, mut a)?
+            .Task => 0
+            _ => match task {
+                .Some(t) => {
+                    p.variants[i].ahead = t.variants[0].id
+                    make_front(k, p.variants[i], .Some(t.variants[0]), mut a)?
+                }
+                .None => make_front(k, p.variants[i], .None, mut a)?
+            }
+        }
+        p.variants[i].part = made
+    }
+    p
+}
+
+/// The same, with every failure said in words.
+fn try_build(
+    k: Kit,
+    job: Job,
+    mut a: vulkan_sys.CallArena
+) -> Result<Prepared, Fault> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } {
+    try {
+        .Ok(build(k, job, mut a)?)
+    } catch {
+        Fault { why, value } => .Err(Fault { why, value })
+        shader.Error.Archive { detail } => .Err(Fault { why: "shader: $detail", value: job.at })
+        shader.Error.Shader { cause } => .Err(Fault { why: "shader that cannot be translated: ${std.text.show(cause)}", value: job.at })
+        shader.Error.Images => .Err(Fault { why: "shader whose images cannot be found through tables", value: job.at })
+        _ => .Err(Fault { why: "shader the driver refuses", value: job.at })
+    }
+}
+
+/// Build whatever comes until there is no more.
+fn run_builders(
+    k: Kit,
+    jobs: std.sync.Channel<Job>,
+    claims: std.sync.Shared<std.sync.Mutex<Claims>>,
+    out: std.sync.Sink<Outcome>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio, std.tasks.Tasks } {
+    std.tasks.for_n_unordered(BUILDERS, BUILDERS) { _ => run_builder(k, jobs, claims, out) }
+}
+
+priv fn run_builder(
+    k: Kit,
+    jobs: std.sync.Channel<Job>,
+    claims: std.sync.Shared<std.sync.Mutex<Claims>>,
+    out: std.sync.Sink<Outcome>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } {
+    let a = vulkan_sys.CallArena.new()
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if !std.sync.Shared.with_mutex(claims, { mut c => c.take(job.at) }) {
+            continue
+        }
+        let _ = out.send(Outcome { at: job.at, made: try_build(k, job, mut a) })
+    }
+    a.clear()
+}
+
+/// Destroy the pieces of pipelines a shader came with.
+fn Prepared.drop_parts(p: Prepared, d: gpu.Device) needs { vulkan_sys.VulkanRaw } {
+    for v in p.variants {
+        if v.part != 0 {
+            vulkan_sys.VulkanRaw.destroy_pipeline(d.raw, v.part, 0)
+        }
+    }
+}

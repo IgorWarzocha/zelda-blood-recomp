@@ -92,7 +92,7 @@ fn Overlay.prepare(
         }
         o.retire(mut g)?
     }
-    let plan = HeapPlan.new(g.heap, [HeapRow {
+    let plan = HeapPlan.new(g.heap.limits, [HeapRow {
         stage: vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT
         binding: 0
         kind: vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE

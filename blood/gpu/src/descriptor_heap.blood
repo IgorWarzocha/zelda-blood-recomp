@@ -50,7 +50,7 @@ priv struct Sideband {
 }
 
 pub struct DescriptorHeap {
-    limits: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT
+    pub limits: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT
     images: Area
     samplers: Area
     /// A zero word for index tables with nothing in them.

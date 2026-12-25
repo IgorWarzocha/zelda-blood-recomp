@@ -37,7 +37,7 @@ pub fn Conditions.new(
         std.sys.Stdio.eprintln("vk: no conditional rendering")
         fail .Unsupported
     }
-    let plan = HeapPlan.new(g.heap, [], 32)?
+    let plan = HeapPlan.new(g.heap.limits, [], 32)?
     let words = condition_words(g)?
     errdefer words.destroy(g.device, g.allocator)
     let pipeline = create_compute(g.device, plan, ShaderStage.kernel(CONDITIONS), false, mut g.arena)?
