@@ -24,7 +24,10 @@ priv struct Table {
 priv struct Entry {
     texture: u64
     look: Look
+    /// The game put it there for shaders to store to.
     stored: bool
+    /// Shaders can store to it.
+    open: bool
 }
 
 /// What the game put in a slot.
@@ -32,7 +35,6 @@ priv struct Entry {
 pub struct Placed {
     pub texture: u64
     pub parts: Parts
-    pub stored: bool
 }
 
 /// A sampler as shaders of fractions and of whole numbers need it.
@@ -99,7 +101,8 @@ pub fn Descriptors.facts(d: Descriptors, table: u64) -> u64 {
     d.tables[table].facts
 }
 
-/// Put a texture in a slot for shaders to sample, or to store to.
+/// Put a texture in a slot for shaders to sample, or to store to. Shaders may
+/// use it the other way as well, as they can on the console.
 pub fn Descriptors.put_texture(
     mut d: Descriptors,
     mut t: Textures,
@@ -116,16 +119,16 @@ pub fn Descriptors.put_texture(
         fail .Memory
     }
     let at = key(table, slot)
-    let next = Entry { texture, look, stored }
-    if d.entries.lookup(at) == .Some(next) {
+    if d.entries.lookup(at) is .Some(old) && old.texture == texture && old.look == look && old.stored == stored {
         return
     }
     t.hold(texture)
     t.show(texture)
     d.empty(mut t, mut g, mut r, table, slot)?
-    d.entries.insert(at, next)
+    d.entries.insert(at, Entry { texture, look, stored, open: false })
+    if stored { let _ = d.open_slot(t, mut g, table, slot)? }
     let spec = try {
-        t.view(g.device, texture, look, if stored { .Stored } else { .Sampled })?
+        t.view(g.device, texture, look, .Sampled)?
     } catch {
         _ => {
             std.sys.Stdio.eprintln("graphics: a view that makes no sense, format ${look.format}, target ${look.target}, levels ${look.level}+${look.levels}, layers ${look.layer}+${look.layers}")
@@ -133,10 +136,6 @@ pub fn Descriptors.put_texture(
         }
     }
     let image = t.image(texture)
-    if stored {
-        g.heap.place(to.base + 2 * to.count + slot, image.stored(g, spec)?)?
-        return
-    }
     let arrayed = spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
         || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY
         || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
@@ -147,6 +146,25 @@ pub fn Descriptors.put_texture(
         g.heap.place(to.base + to.count + slot, image.sampled(g, array)?)?
     }
     d.tell(mut g, to, slot, t.facts(texture, spec))?
+}
+
+/// Let shaders store to the texture in a slot. Says no if they cannot.
+priv fn Descriptors.open_slot(
+    mut d: Descriptors,
+    t: Textures,
+    mut g: gpu.Gpu,
+    table: u64,
+    slot: u32
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let at = key(table, slot)
+    let .Some(e) = d.entries.lookup(at) else { return false }
+    if e.open { return true }
+    let found: Option<gpu.ViewSpec> = try t.view(g.device, e.texture, e.look, .Stored)
+    let .Some(spec) = found else { return false }
+    let to = d.tables[table]
+    g.heap.place(to.base + 2 * to.count + slot, t.image(e.texture).stored(g, spec)?)?
+    d.entries.insert(at, Entry { open: true, ..e })
+    true
 }
 
 /// Set what shaders know about a texture slot.
@@ -184,13 +202,10 @@ pub fn Descriptors.empty(
         return
     }
     let from = d.tables[table]
-    if old.stored {
-        g.heap.clear_slot(false, from.base + 2 * from.count + slot)?
-    } else {
-        g.heap.clear_slot(false, from.base + slot)?
-        g.heap.clear_slot(false, from.base + from.count + slot)?
-        d.tell(mut g, from, slot, [0, 0, 0, 0])?
-    }
+    if old.open { g.heap.clear_slot(false, from.base + 2 * from.count + slot)? }
+    g.heap.clear_slot(false, from.base + slot)?
+    g.heap.clear_slot(false, from.base + from.count + slot)?
+    d.tell(mut g, from, slot, [0, 0, 0, 0])?
     t.hide(old.texture)
     t.let_go(mut g, mut r, old.texture)?
 }
@@ -227,15 +242,17 @@ pub fn Descriptors.put_sampler(
     d.placed.insert(at, spec)
 }
 
-/// The texture in a slot, and which parts of it shaders reach through it.
-pub fn Descriptors.find(d: Descriptors, t: Textures, table: u64, slot: u32) -> Option<Placed> {
-    let .Some(e) = d.entries.lookup(key(table, slot)) else {
-        return .None
-    }
-    if t.is_lost(e.texture) {
-        return .None
-    }
-    .Some(Placed { texture: e.texture, parts: t.parts_of(e.texture, e.look, e.stored), stored: e.stored })
+/// The texture in a slot shaders store to, and which parts of it they reach.
+pub fn Descriptors.find_stored(
+    mut d: Descriptors,
+    t: Textures,
+    mut g: gpu.Gpu,
+    table: u64,
+    slot: u32
+) -> Option<Placed> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(e) = d.entries.lookup(key(table, slot)) else { return .None }
+    if t.is_lost(e.texture) || !d.open_slot(t, mut g, table, slot)? { return .None }
+    .Some(Placed { texture: e.texture, parts: t.parts_of(e.texture, e.look, true) })
 }
 
 /// The memory behind some pools, or behind textures in them, is gone.

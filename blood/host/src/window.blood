@@ -8,6 +8,7 @@ const TITLE: str = "Zelda"
 /// long with a gamepad that the game may want to shake.
 const LOOK_MS: i32 = 50
 const PAD_LOOK_MS: i32 = 4
+const COUNT_NS: u64 = 1_000_000_000
 const F11: u32 = 68
 /// Shift, Ctrl, Alt and Super, either side.
 const CHORD: u16 = 0x0fc3
@@ -83,6 +84,9 @@ fn Host.mind(h: Host, mut s: Screen, instance: u64) needs {
 } {
     h.set_focus(sdl_sys.Sdl3.window_flags(s.window) & sdl_sys.WINDOW_INPUT_FOCUS != 0)
     let pads = input.Pads.new()
+    let before = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("present.clock_bridge: private_ns=$before monotonic_before_ns=$before monotonic_after_ns=$before")
+    let counted = before
     while !h.stopping.load(.Relaxed) {
         let next = sdl_sys.Sdl3.wait_event(if pads.any() { PAD_LOOK_MS } else { LOOK_MS })
         let hotplug = false
@@ -92,6 +96,13 @@ fn Host.mind(h: Host, mut s: Screen, instance: u64) needs {
             next = sdl_sys.Sdl3.poll_event()
         }
         h.handle_pads(mut pads, hotplug)
+        // What `zelda bench` reads.
+        let now = std.sys.Clock.now()
+        if now - counted >= COUNT_NS {
+            counted = now
+            let tally = h.window.tally()
+            std.sys.Stdio.eprintln("present.counter: frames=${tally.shown} last_present_ns=${tally.last_ns}")
+        }
         h.hold_mouse(s)
         if h.window.needs_surface() {
             match try s.surface(instance) {

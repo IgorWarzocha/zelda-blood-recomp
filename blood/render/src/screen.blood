@@ -21,6 +21,7 @@ pub struct Window {
     /// The newest overlay not yet picked up.
     priv overlay: std.sync.Mutex<Vec<Option<gpu.OverlayPixels>>>
     priv shown: std.sync.Atomic<u64>
+    priv last: std.sync.Atomic<u64>
     priv acquire_ns: std.sync.Atomic<u64>
     priv present_ns: std.sync.Atomic<u64>
 }
@@ -30,6 +31,8 @@ pub struct Window {
 @derive(Copy)
 pub struct Tally {
     pub shown: u64
+    /// When the last one did.
+    pub last_ns: u64
     pub acquire_ns: u64
     pub present_ns: u64
 }
@@ -41,6 +44,7 @@ pub fn Window.new(width: u32, height: u32) -> Window {
         wants_surface: std.sync.Atomic.new(false)
         overlay: std.sync.Mutex.new([])
         shown: std.sync.Atomic.new(0)
+        last: std.sync.Atomic.new(0)
         acquire_ns: std.sync.Atomic.new(0)
         present_ns: std.sync.Atomic.new(0)
     }
@@ -78,7 +82,12 @@ pub fn Window.put_overlay(w: Window, move pixels: Option<gpu.OverlayPixels>) {
 }
 
 pub fn Window.tally(w: Window) -> Tally {
-    Tally { shown: w.shown.load(.Relaxed), acquire_ns: w.acquire_ns.load(.Relaxed), present_ns: w.present_ns.load(.Relaxed) }
+    Tally {
+        shown: w.shown.load(.Relaxed)
+        last_ns: w.last.load(.Relaxed)
+        acquire_ns: w.acquire_ns.load(.Relaxed)
+        present_ns: w.present_ns.load(.Relaxed)
+    }
 }
 
 priv struct Screen {
@@ -189,6 +198,7 @@ priv fn Screen.serve(
                     s.presenter.take(p)?
                 }
                 if s.show(w)? {
+                    w.last.store(std.sys.Clock.now(), .Relaxed)
                     let _ = w.shown.fetch_add(1, .Relaxed)
                 }
                 f.board.finish(shown)

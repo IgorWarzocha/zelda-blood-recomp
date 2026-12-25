@@ -468,11 +468,8 @@ priv fn Inputs.find_images(
         }
         let slot = handle & 0xfffff
         names.push(slot)
-        let .Some(at) = c.tables.find(c.textures, table, slot) else {
-            fail Fault { why: "nothing in storage image slot", value: slot.to_u64() }
-        }
-        if !at.stored {
-            fail Fault { why: "texture used as a storage image", value: slot.to_u64() }
+        let .Some(at) = c.tables.find_stored(c.textures, mut c.gpu, table, slot)? else {
+            fail Fault { why: "nothing to store to in slot", value: slot.to_u64() }
         }
         n.stored.push(gpu.Stored { image: c.textures.image(at.texture).raw, writes: i.writes })
         if i.writes {
