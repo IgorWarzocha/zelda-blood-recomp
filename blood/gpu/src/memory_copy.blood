@@ -1,13 +1,13 @@
 namespace gpu
 
-// Copies and fills of the game's memory, in order with everything else.
+// Copies and fills of memory, in order with everything else.
 
 /// Ready for a transfer: no pass open, and no report still to land in what it
 /// touches.
-priv fn Recorder.before_transfer(mut r: Recorder, mut g: Gpu, ranges: [(u64, u64)]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+priv fn Recorder.before_transfer(mut r: Recorder, mut g: Gpu, ranges: [Span]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
-    for (place, bytes) in ranges {
-        if r.reports.touches(place, bytes) {
+    for s in ranges {
+        if r.reports.touches(s.place, s.bytes) {
             r.reports.write(mut g, mut r.ordering)?
             return command
         }
@@ -15,73 +15,56 @@ priv fn Recorder.before_transfer(mut r: Recorder, mut g: Gpu, ranges: [(u64, u64
     command
 }
 
-priv fn Recorder.after_transfer(mut r: Recorder, place: u64, bytes: u64) {
-    r.ordering.wrote(GUEST_PLACE | place, bytes, COPY_WRITE)
+priv fn Recorder.after_transfer(mut r: Recorder, to: Span) {
+    r.ordering.wrote(to.place, to.bytes, COPY_WRITE)
     r.ordering.copy_wrote()
     r.arena.clear()
 }
 
-/// Copy within the game's memory. The ranges must not overlap.
-pub fn Recorder.copy_memory(mut r: Recorder, mut g: Gpu, m: GuestMemory, from: u64, to: u64, bytes: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    if bytes == 0 {
+/// Copy between two ranges of the same size that do not overlap.
+pub fn Recorder.copy_memory(mut r: Recorder, mut g: Gpu, from: Span, to: Span) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if from.bytes == 0 {
         return
     }
-    if from < to + bytes && to < from + bytes {
+    if from.bytes != to.bytes || from.meets(to.place, to.bytes) {
         fail .Memory
     }
-    let command = r.before_transfer(mut g, [(from, bytes), (to, bytes)])?
+    let command = r.before_transfer(mut g, [from, to])?
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
-    r.ordering.read(GUEST_PLACE | from, bytes, COPY_READ, mut b)
-    r.ordering.write(GUEST_PLACE | to, bytes, COPY_WRITE, mut b)
+    r.ordering.read(from.place, from.bytes, COPY_READ, mut b)
+    r.ordering.write(to.place, to.bytes, COPY_WRITE, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
-    let done: u64 = 0
-    while done < bytes {
-        let size = std.num.min(bytes - done, REACH)
-        let source = m.span(from + done, size)?
-        let target = m.span(to + done, size)?
-        let part = vulkan_sys.VkBufferCopy { src_offset: source.offset, dst_offset: target.offset, size }
-        vulkan_sys.VulkanRaw.cmd_copy_buffer(command, source.buffer, target.buffer, 1, part.put(mut r.arena))
-        done += size
-    }
-    r.after_transfer(to, bytes)
+    let part = vulkan_sys.VkBufferCopy { src_offset: from.offset, dst_offset: to.offset, size: to.bytes }
+    vulkan_sys.VulkanRaw.cmd_copy_buffer(command, from.buffer, to.buffer, 1, part.put(mut r.arena))
+    r.after_transfer(to)
 }
 
-/// Fill with one word. Both `place` and `bytes` are multiples of four.
-pub fn Recorder.fill_memory(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64, bytes: u64, word: u32) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    if bytes == 0 {
+/// Fill whole words of memory.
+pub fn Recorder.fill_memory(mut r: Recorder, mut g: Gpu, to: Span, word: u32) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if to.bytes == 0 {
         return
     }
-    if place % 4 != 0 || bytes % 4 != 0 {
+    if to.place % 4 != 0 || to.bytes % 4 != 0 {
         fail .Memory
     }
-    let command = r.before_transfer(mut g, [(place, bytes)])?
+    let command = r.before_transfer(mut g, [to])?
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
-    r.ordering.write(GUEST_PLACE | place, bytes, COPY_WRITE, mut b)
+    r.ordering.write(to.place, to.bytes, COPY_WRITE, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
-    let done: u64 = 0
-    while done < bytes {
-        let target = m.span(place + done, std.num.min(bytes - done, REACH - 4))?
-        vulkan_sys.VulkanRaw.cmd_fill_buffer(command, target.buffer, target.offset, target.bytes, word)
-        done += target.bytes
-    }
-    r.after_transfer(place, bytes)
+    vulkan_sys.VulkanRaw.cmd_fill_buffer(command, to.buffer, to.offset, to.bytes, word)
+    r.after_transfer(to)
 }
 
 /// Write bytes the game put in its commands.
-pub fn Recorder.write_memory(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64, bytes: [u8]) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+pub fn Recorder.write_memory(mut r: Recorder, mut g: Gpu, to: Span, bytes: [u8]) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if bytes.len() == 0 {
         return
     }
-    let target = m.span(place, bytes.len())?
+    if bytes.len() != to.bytes {
+        fail .Memory
+    }
     let staged = g.stage(bytes)?
-    let command = r.before_transfer(mut g, [(place, bytes.len())])?
-    let b = Barrier {}
-    r.ordering.after_shaders(mut b)
-    r.ordering.write(GUEST_PLACE | place, bytes.len(), COPY_WRITE, mut b)
-    r.ordering.emit(command, b, false, mut r.arena)
-    let part = vulkan_sys.VkBufferCopy { src_offset: staged.offset, dst_offset: target.offset, size: bytes.len() }
-    vulkan_sys.VulkanRaw.cmd_copy_buffer(command, staged.buffer, target.buffer, 1, part.put(mut r.arena))
-    r.after_transfer(place, bytes.len())
+    r.copy_memory(mut g, staged.span(to.bytes), to)?
 }

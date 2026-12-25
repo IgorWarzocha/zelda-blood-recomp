@@ -3,31 +3,13 @@ namespace gpu
 // What the game asks of one draw or dispatch, and the bindings that carry over
 // from one draw to the next.
 
-/// Bytes the card fetches by itself. Not a shader's, which go by address.
-@derive(Copy, Eq)
-pub struct Operand {
-    /// Which bytes these are, as `Ordering` counts them.
-    pub place: u64
-    pub bytes: u64
-    pub buffer: u64
-    pub offset: u64
-}
-
-pub fn GuestSpan.operand(s: GuestSpan) -> Operand {
-    Operand { place: GUEST_PLACE | s.at, bytes: s.bytes, buffer: s.buffer, offset: s.offset }
-}
-
-pub fn Staged.operand(s: Staged, bytes: u64) -> Operand {
-    Operand { place: s.address, bytes, buffer: s.buffer, offset: s.offset }
-}
-
 /// One vertex buffer.
 @derive(Copy, Eq)
 pub struct Stream {
     pub slot: u32
     /// Ignored when the pipeline knows its own layout.
     pub stride: u32
-    pub from: Operand
+    pub from: Span
 }
 
 pub struct VertexLayout {
@@ -46,9 +28,9 @@ pub struct Stored {
 pub enum Call {
     Vertices { count: u32, instances: u32, first: u32, first_instance: u32 }
     Indexed { count: u32, instances: u32, first: u32, offset: i32, first_instance: u32 }
-    Indirect { from: Operand, indexed: bool, count: u32, stride: u32 }
+    Indirect { from: Span, indexed: bool, count: u32, stride: u32 }
     Mesh { x: u32, y: u32, z: u32 }
-    MeshIndirect { from: Operand }
+    MeshIndirect { from: Span }
 }
 
 /// Whether the samples a draw passes are counted, and how exactly.
@@ -65,7 +47,7 @@ pub struct Reach {
     /// Stages that sample images.
     pub sampled: u64
     pub stored: Vec<Stored>
-    /// Places and sizes in the game's memory that shaders may read.
+    /// Places and sizes that shaders may read through addresses.
     pub reads: Vec<(u64, u64)>
     /// Shaders may write through addresses.
     pub writes: bool
@@ -84,7 +66,7 @@ pub struct Draw {
     /// All push data, stage roots first.
     pub push: Vec<u64>
     pub streams: Vec<Stream>
-    pub index: Option<(Operand, u32)>
+    pub index: Option<(Span, u32)>
     pub call: Call
     pub count: Count
     pub reach: Reach
@@ -93,7 +75,7 @@ pub struct Draw {
 @derive(Copy)
 pub enum Groups {
     Count { x: u32, y: u32, z: u32 }
-    Indirect { from: Operand }
+    Indirect { from: Span }
 }
 
 pub struct Dispatch {
@@ -103,7 +85,7 @@ pub struct Dispatch {
     pub reach: Reach
 }
 
-fn Call.source(c: Call) -> Option<Operand> {
+fn Call.source(c: Call) -> Option<Span> {
     match c {
         .Indirect { from, .. } => .Some(from)
         .MeshIndirect { from } => .Some(from)
@@ -159,13 +141,13 @@ struct Bound {
     scissor: Option<[u32; 4]>
     layout: u64
     streams: [Stream; 16]
-    index: Option<(Operand, u32)>
+    index: Option<(Span, u32)>
     /// Empty when something else may have changed it.
     push: Vec<u64>
 }
 
 fn Bound.nothing() -> Bound {
-    let none = Stream { slot: std.u32.MAX, stride: 0, from: Operand { place: 0, bytes: 0, buffer: 0, offset: 0 } }
+    let none = Stream { slot: std.u32.MAX, stride: 0, from: NOWHERE }
     Bound {
         pipeline: 0
         fresh: true

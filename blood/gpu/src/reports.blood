@@ -277,11 +277,10 @@ pub fn Reports.reset(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw 
 pub fn Reports.report_samples(
     mut r: Reports,
     g: Gpu,
-    m: GuestMemory,
     command: u64,
-    place: u64
+    to: Span
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
-    let span = destination(m, place)?
+    to.takes_report()?
     r.pause(command)
     let time = r.tick(g, command, false)?
     let queries = std.mem.replace(mut r.counted, [])
@@ -299,39 +298,37 @@ pub fn Reports.report_samples(
             source = address
         }
     }
-    for w in [SAMPLES, r.counter.address, span.address, 0, time, source, queries.len(), 0] {
+    for w in [SAMPLES, r.counter.address, to.address, 0, time, source, queries.len(), 0] {
         r.rows.push(w)
     }
-    r.places.push((place, 16))
+    r.places.push((to.place, 16))
 }
 
 /// Report nothing and the time, 8 bytes each.
 pub fn Reports.report_time(
     mut r: Reports,
     g: Gpu,
-    m: GuestMemory,
     command: u64,
-    place: u64,
+    to: Span,
     top: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
-    let span = destination(m, place)?
+    to.takes_report()?
     r.pause(command)
     let time = r.tick(g, command, top)?
-    for w in [TIME, 0, span.address, 0, time, 0, 0, 0] {
+    for w in [TIME, 0, to.address, 0, time, 0, 0, 0] {
         r.rows.push(w)
     }
-    r.places.push((place, 16))
+    r.places.push((to.place, 16))
 }
 
-priv fn destination(m: GuestMemory, place: u64) -> GuestSpan fails { Error } {
-    if place % 8 != 0 {
+priv fn Span.takes_report(s: Span) fails { Error } {
+    if s.place % 8 != 0 || s.bytes < 16 {
         fail .Unsupported
     }
-    m.span(place, 16)?
 }
 
 /// Whether `write` has to come before a command that reads or writes this
-/// part of the game's memory.
+/// part of memory.
 pub fn Reports.touches(r: Reports, place: u64, bytes: u64) -> bool {
     for (at, size) in r.places {
         if at < place + bytes && place < at + size {
@@ -394,7 +391,7 @@ pub fn Reports.write(
     o.after_shaders(mut b)
     o.write(r.counter.address, 8, COMPUTE_BOTH, mut b)
     for (place, bytes) in r.places {
-        o.write(GUEST_PLACE | place, bytes, COMPUTE_BOTH, mut b)
+        o.write(place, bytes, COMPUTE_BOTH, mut b)
     }
     o.emit(command, b, false, mut a)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, r.pipeline)
@@ -403,7 +400,7 @@ pub fn Reports.write(
     vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
     o.wrote(r.counter.address, 8, COMPUTE_WRITE)
     for (place, bytes) in r.places {
-        o.wrote(GUEST_PLACE | place, bytes, COMPUTE_WRITE)
+        o.wrote(place, bytes, COMPUTE_WRITE)
     }
     r.copies.clear()
     r.lists.clear()

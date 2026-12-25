@@ -33,18 +33,6 @@ pub struct GuestMemory {
     priv bound: Timeline
 }
 
-/// Where a range of the game's memory is for the card.
-@derive(Copy, Eq)
-pub struct GuestSpan {
-    /// Offset in the game's memory. This, not the buffer, says which bytes
-    /// these are.
-    pub at: u64
-    pub bytes: u64
-    pub buffer: u64
-    pub offset: u64
-    pub address: u64
-}
-
 priv const USAGE: u32 = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
     | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
     | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
@@ -260,7 +248,7 @@ pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
 }
 
 /// Where a shared range is for the card.
-pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> GuestSpan fails { Error } {
+pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> Span fails { Error } {
     if bytes > REACH || !m.shared(at, bytes) {
         fail .Memory
     }
@@ -268,7 +256,7 @@ pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> GuestSpan fails 
     let index = std.num.min(at / STRIDE, last)
     let window = m.windows[index]
     let offset = at - index * STRIDE
-    GuestSpan { at, bytes, buffer: window.raw, offset, address: window.address + offset }
+    Span { place: GUEST_PLACE | at, bytes, buffer: window.raw, offset, address: window.address + offset }
 }
 
 /// The card must be finished with all of it.

@@ -113,10 +113,6 @@ pub struct Ordering {
     guest_written: bool
 }
 
-/// Places in memory are the game's own offsets or, for buffers of ours, device
-/// addresses. This keeps the two apart.
-pub const GUEST_PLACE: u64 = 1 << 63
-
 pub fn Ordering.new(device: Device) -> Ordering {
     Ordering {
         shaders: shader_stages(device.caps)

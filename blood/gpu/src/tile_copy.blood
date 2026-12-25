@@ -26,7 +26,7 @@ pub struct TileArea {
 priv struct Job {
     image: u64
     copy: vulkan_sys.VkBufferImageCopy
-    /// Offsets in the game's memory it may touch.
+    /// Places it may touch.
     low: u64
     high: u64
     raw: u64
@@ -146,17 +146,16 @@ fn image_copy(area: TileArea, offset: u64) -> vulkan_sys.VkBufferImageCopy {
     c
 }
 
-/// Queue a copy between `image` and the texture at `place` in the game's
-/// memory. `owned` lists the bytes, counted from `place`, that may be read or
-/// written, sorted and apart; none means all of the area. Bytes of the image
+/// Queue a copy between `image` and the tiled texture that `memory` holds.
+/// `owned` lists the bytes of it that may be read or written, sorted and apart;
+/// none means all of the area. Bytes of the image
 /// outside it keep their value. Call `run` before recording anything that
 /// depends on it.
 pub fn TileCopier.add(
     mut t: TileCopier,
     mut g: Gpu,
     mut o: Ordering,
-    m: GuestMemory,
-    place: u64,
+    memory: Span,
     area: TileArea,
     owned: [tiling.ByteRange],
     image: Image,
@@ -165,7 +164,7 @@ pub fn TileCopier.add(
     let .Some(own) = plane_block(image.format, area.aspect) else { fail .Unsupported }
     let block = area.geometry.block
     let same = own.bytes == block.bytes && own.width == block.width && own.height == block.height
-    if !same || !lies_within(area, image) {
+    if !same || !lies_within(area, image) || memory.place % 4 != 0 {
         std.sys.Stdio.eprintln("vk: impossible tile copy, format ${image.format}, ${area.width}x${area.height}x${area.depth}, level ${area.level}")
         fail .Unsupported
     }
@@ -189,7 +188,7 @@ pub fn TileCopier.add(
         while y < rows {
             let lines = std.num.min((rows - y).to_u64(), most_rows).to_u32()
             let top = y * b.height
-            t.piece(mut g, mut o, m, place, TileArea {
+            t.piece(mut g, mut o, memory, TileArea {
                 y: area.y + top
                 z: area.z + z
                 height: std.num.min(lines * b.height, area.height - top)
@@ -206,14 +205,14 @@ priv fn TileCopier.piece(
     mut t: TileCopier,
     mut g: Gpu,
     mut o: Ordering,
-    m: GuestMemory,
-    place: u64,
+    memory: Span,
     whole: TileArea,
     owned: [tiling.ByteRange],
     image: Image
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let l = whole.geometry
     let b = l.block
+    let place = memory.place
     let area = whole
     let low = l.base
     let high = l.base + footprint(whole)
@@ -235,7 +234,7 @@ priv fn TileCopier.piece(
     let rows = (area.height + b.height - 1) / b.height
     let size = row * rows * area.depth
     let start = (place + low) & ~3u64
-    let span = m.span(start, place + high - start)?
+    let span = memory.part(start - place, place + high - start)?
 
     if t.conflicts(area, image.raw, start, place + high) {
         t.run(mut g, mut o)?
@@ -395,10 +394,10 @@ pub fn TileCopier.run(
         let fetch = !t.to_image || j.owned.is_some()
         fetched = fetched || fetch
         if t.to_image {
-            o.read(GUEST_PLACE | j.low, j.high - j.low, COMPUTE_READ, mut b)
+            o.read(j.low, j.high - j.low, COMPUTE_READ, mut b)
             o.image(j.image, if fetch { COPY_BOTH } else { COPY_WRITE }, true, mut b)
         } else {
-            o.write(GUEST_PLACE | j.low, j.high - j.low, COMPUTE_BOTH, mut b)
+            o.write(j.low, j.high - j.low, COMPUTE_BOTH, mut b)
             o.image(j.image, COPY_READ, false, mut b)
         }
     }
@@ -426,7 +425,7 @@ pub fn TileCopier.run(
         }
     } else {
         for j in t.jobs {
-            o.wrote(GUEST_PLACE | j.low, j.high - j.low, COMPUTE_WRITE)
+            o.wrote(j.low, j.high - j.low, COMPUTE_WRITE)
         }
     }
     t.jobs.clear()

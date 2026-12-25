@@ -74,15 +74,13 @@ priv fn common(block: u32) -> u32 {
     if block % 4 == 0 { block } else if block % 2 == 0 { block * 2 } else { block * 4 }
 }
 
-/// Queue decoding part of the texture at `place` in the game's memory into
-/// `image`, made with `astc_target`. Call `run` before recording anything that
+/// Queue decoding part of the tiled texture that `memory` holds into `image`, made with `astc_target`. Call `run` before recording anything that
 /// depends on it.
 pub fn AstcDecoder.add(
     mut d: AstcDecoder,
     mut g: Gpu,
     mut o: Ordering,
-    m: GuestMemory,
-    place: u64,
+    memory: Span,
     part: TileArea,
     image: Image
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
@@ -91,7 +89,7 @@ pub fn AstcDecoder.add(
     let l = part.geometry
     let b = l.block
     if !lies_within(part, image) || b.bytes != 16 || b.width < 4 || b.height < 4 || !(packed || plain)
-        || (place + l.base) % 16 != 0 || part.stride % 16 != 0 {
+        || (memory.place + l.base) % 16 != 0 || part.stride % 16 != 0 {
         std.sys.Stdio.eprintln("vk: impossible ASTC decode, ${part.width}x${part.height}x${part.depth}, level ${part.level}")
         fail .Unsupported
     }
@@ -118,7 +116,7 @@ pub fn AstcDecoder.add(
         let y: u32 = 0
         while y < area.height {
             let lines = std.num.min((area.height - y).to_u64(), most_rows).to_u32()
-            d.piece(mut g, mut o, m, place, TileArea { y: area.y + y, z: area.z + z, height: lines, depth: slices, ..area }, image, packed)?
+            d.piece(mut g, mut o, memory, TileArea { y: area.y + y, z: area.z + z, height: lines, depth: slices, ..area }, image, packed)?
             y += lines
         }
         z += slices
@@ -129,17 +127,15 @@ priv fn AstcDecoder.piece(
     mut d: AstcDecoder,
     mut g: Gpu,
     mut o: Ordering,
-    m: GuestMemory,
-    place: u64,
+    memory: Span,
     area: TileArea,
     image: Image,
     packed: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let l = area.geometry
     let b = l.block
-    let start = place + l.base
     let bytes = footprint(area)
-    let span = m.span(start, bytes)?
+    let span = memory.part(l.base, bytes)?
     let texels = area.width.to_u64() * area.height.to_u64() * area.depth.to_u64()
     let pixel_bytes = (texels * 4 + SPACING - 1) / SPACING * SPACING
     let quarter = ((area.width + 3) / 4).to_u64() * ((area.height + 3) / 4).to_u64() * area.depth.to_u64()
@@ -157,8 +153,8 @@ priv fn AstcDecoder.piece(
     d.jobs.push(Decode {
         image: image.raw
         copy: image_copy(area, if packed { blocks } else { d.used })
-        low: start
-        high: start + bytes
+        low: span.place
+        high: span.place + bytes
         raw: span.address
         pixels: d.used
         blocks: if packed { .Some(blocks) } else { .None }
@@ -191,7 +187,7 @@ pub fn AstcDecoder.run(
     o.after_shaders(mut b)
     let encodes = false
     for j in d.jobs {
-        o.read(GUEST_PLACE | j.low, j.high - j.low, COMPUTE_READ, mut b)
+        o.read(j.low, j.high - j.low, COMPUTE_READ, mut b)
         o.image(j.image, COPY_WRITE, true, mut b)
         encodes = encodes || j.blocks.is_some()
     }

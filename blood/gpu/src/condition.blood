@@ -55,23 +55,20 @@ pub fn Conditions.retire(
     g.retire(.Buffer { buffer: c.words })?
 }
 
-/// Compare two 64-bit words of the game's memory as they are at this point.
+/// Compare two 64-bit words of memory as they are at this point.
 /// Replaces the condition made before, which must not be used again. No render
 /// pass may be open.
 pub fn Conditions.compare(
     mut c: Conditions,
     mut g: Gpu,
     mut o: Ordering,
-    m: GuestMemory,
-    first: u64,
-    second: u64,
+    first: Span,
+    second: Span,
     not_equal: bool
 ) -> Condition needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    if first % 8 != 0 || second % 8 != 0 {
+    if first.place % 8 != 0 || second.place % 8 != 0 || first.bytes < 8 || second.bytes < 8 {
         fail .Unsupported
     }
-    let left = m.span(first, 8)?
-    let right = m.span(second, 8)?
     let command = g.command()?
     if c.used == WORDS_BYTES {
         let fresh = condition_words(g)?
@@ -85,11 +82,11 @@ pub fn Conditions.compare(
     defer a.clear()
     let b = Barrier {}
     o.after_shaders(mut b)
-    o.read(GUEST_PLACE | first, 8, COMPUTE_READ, mut b)
-    o.read(GUEST_PLACE | second, 8, COMPUTE_READ, mut b)
+    o.read(first.place, 8, COMPUTE_READ, mut b)
+    o.read(second.place, 8, COMPUTE_READ, mut b)
     o.emit(command, b, false, mut a)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, c.pipeline)
-    push_addresses(command, 0, [left.address, right.address, made.address], mut a)
+    push_addresses(command, 0, [first.address, second.address, made.address], mut a)
     push_words(command, 24, [3 | on(not_equal) << 2], mut a)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
     o.wrote(made.address, 4, COMPUTE_WRITE)
@@ -117,21 +114,19 @@ pub fn Condition.end(c: Condition, command: u64) needs { vulkan_sys.VulkanRaw } 
     vulkan_sys.VulkanRaw.cmd_end_conditional_rendering_ext(command)
 }
 
-/// Set a word of the game's memory, or add to it, once everything recorded so
+/// Set a word of memory, or add to it, once everything recorded so
 /// far is done and visible. No render pass may be open.
 pub fn Conditions.signal(
     c: Conditions,
     mut g: Gpu,
     mut o: Ordering,
-    m: GuestMemory,
-    place: u64,
+    word: Span,
     value: u32,
     add: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
-    if place % 4 != 0 {
+    if word.place % 4 != 0 || word.bytes < 4 {
         fail .Unsupported
     }
-    let span = m.span(place, 4)?
     let command = g.command()?
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
@@ -140,8 +135,8 @@ pub fn Conditions.signal(
     b.add(Use { stages: 0, access: 0 }, Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_HOST_BIT, access: vulkan_sys.VK_ACCESS_2_HOST_READ_BIT })
     o.emit(command, b, false, mut a)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, c.signal)
-    push_addresses(command, 0, [span.address], mut a)
+    push_addresses(command, 0, [word.address], mut a)
     push_words(command, 8, [value, on(add)], mut a)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
-    o.wrote(GUEST_PLACE | place, 4, COMPUTE_WRITE)
+    o.wrote(word.place, 4, COMPUTE_WRITE)
 }

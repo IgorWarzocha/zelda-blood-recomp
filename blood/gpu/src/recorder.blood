@@ -244,7 +244,7 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
 }
 
 /// Whether a report still to be written lands in something about to be read.
-priv fn Recorder.needs_reports(r: Recorder, reach: Reach, fetched: [Operand]) -> bool {
+priv fn Recorder.needs_reports(r: Recorder, reach: Reach, fetched: [Span]) -> bool {
     if !r.reports.is_waiting() {
         return false
     }
@@ -254,7 +254,7 @@ priv fn Recorder.needs_reports(r: Recorder, reach: Reach, fetched: [Operand]) ->
         }
     }
     for f in fetched {
-        if f.place >= GUEST_PLACE && r.reports.touches(f.place ^ GUEST_PLACE, f.bytes) {
+        if r.reports.touches(f.place, f.bytes) {
             return true
         }
     }
@@ -323,7 +323,7 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, d: Draw) needs { v
     d.state.check(g.device.caps)?
     let command = r.start(mut g)?
     if r.reports.is_waiting() {
-        let fetched: Vec<Operand> = []
+        let fetched: Vec<Span> = []
         for s in d.streams {
             fetched.push(s.from)
         }
@@ -505,7 +505,7 @@ priv fn Recorder.open(
 
 pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let command = r.interrupt(mut g)?
-    let fetched: Vec<Operand> = []
+    let fetched: Vec<Span> = []
     if d.groups is .Indirect { from } {
         fetched.push(from)
     }
@@ -557,12 +557,12 @@ pub fn Recorder.barrier(mut r: Recorder, mut g: Gpu, bits: u32) needs { vulkan_s
 
 /// What follows runs only if two 64-bit words of the game's memory are equal
 /// now, or only if they are not.
-pub fn Recorder.when(mut r: Recorder, mut g: Gpu, m: GuestMemory, first: u64, second: u64, not_equal: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+pub fn Recorder.when(mut r: Recorder, mut g: Gpu, first: Span, second: Span, not_equal: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     r.interrupt(mut g)?
-    if r.reports.touches(first, 8) || r.reports.touches(second, 8) {
+    if r.reports.touches(first.place, 8) || r.reports.touches(second.place, 8) {
         r.reports.write(mut g, mut r.ordering)?
     }
-    r.condition = .Some(r.conditions.compare(mut g, mut r.ordering, m, first, second, not_equal)?)
+    r.condition = .Some(r.conditions.compare(mut g, mut r.ordering, first, second, not_equal)?)
 }
 
 /// Count samples from zero again.
@@ -571,28 +571,28 @@ pub fn Recorder.reset_samples(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.Vu
 }
 
 /// Write how many samples have passed, and the time, at `place`.
-pub fn Recorder.report_samples(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.sys.Clock } fails { Error } {
+pub fn Recorder.report_samples(mut r: Recorder, mut g: Gpu, to: Span) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.sys.Clock } fails { Error } {
     if r.reports.is_full() {
         r.write_reports(mut g)?
     }
-    r.reports.report_samples(g, m, r.start(mut g)?, place)?
+    r.reports.report_samples(g, r.start(mut g)?, to)?
 }
 
 /// Write the time commands so far started or, unless `top`, finished.
-pub fn Recorder.report_time(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64, top: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.sys.Clock } fails { Error } {
+pub fn Recorder.report_time(mut r: Recorder, mut g: Gpu, to: Span, top: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio, std.sys.Clock } fails { Error } {
     if r.reports.is_full() {
         r.write_reports(mut g)?
     }
-    r.reports.report_time(g, m, r.start(mut g)?, place, top)?
+    r.reports.report_time(g, r.start(mut g)?, to, top)?
 }
 
 /// Set a word of the game's memory once everything before is done.
-pub fn Recorder.signal(mut r: Recorder, mut g: Gpu, m: GuestMemory, place: u64, value: u32, add: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+pub fn Recorder.signal(mut r: Recorder, mut g: Gpu, to: Span, value: u32, add: bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     r.interrupt(mut g)?
     if r.reports.is_waiting() {
         r.reports.write(mut g, mut r.ordering)?
     }
-    r.conditions.signal(mut g, mut r.ordering, m, place, value, add)?
+    r.conditions.signal(mut g, mut r.ordering, to, value, add)?
 }
 
 /// Let go of everything once the commands recorded so far have finished.
