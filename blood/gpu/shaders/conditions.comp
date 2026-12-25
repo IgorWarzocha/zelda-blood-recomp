@@ -1,0 +1,65 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 32) in;
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Word {
+    uint64_t value;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Word32 {
+    uint value;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Verdict {
+    uint value;
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
+    uint64_t words[];
+};
+layout(push_constant) uniform Operands {
+    uint64_t first;
+    uint64_t second;
+    Verdict result;
+    uint mask;
+} p;
+uint compare_words(uint64_t first, uint64_t second, uint mask) {
+    if ((mask & 1u) != 0u) first = Word(first).value;
+    if ((mask & 2u) != 0u) second = Word(second).value;
+    return uint((first != second) == ((mask & 4u) != 0u));
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    // Retained dynamic tape copy: table holds [src_bda, dst_bda] per copy.
+    if ((p.mask & 64u) != 0u) {
+        if (row >= uint(p.second)) return;
+        Table table = Table(p.first);
+        uint64_t offset = uint64_t(row) * 4ul;
+        Verdict(table.words[1] + offset).value = Word32(table.words[0] + offset).value;
+        return;
+    }
+    // These actions are dispatched inside the original native condition.
+    // Each lane accesses exactly one admitted, aligned 32-bit word.
+    if ((p.mask & 48u) != 0u) {
+        if (row >= uint(p.second)) return;
+        uint64_t offset = uint64_t(row) * 4ul;
+        uint value = (p.mask & 16u) != 0u ? Word32(p.first + offset).value : uint(p.first);
+        Verdict(uint64_t(p.result) + offset).value = value;
+        return;
+    }
+    if ((p.mask & 8u) == 0u) {
+        if (row == 0u) p.result.value = compare_words(p.first, p.second, p.mask);
+        return;
+    }
+    if (row >= uint(p.second)) return;
+    // This batch was proved independent at the native operation cut. The
+    // original word and optional retained tape mirror are owned by this row.
+    Table table = Table(p.first);
+    uint at = row * 8u;
+    if (table.words[at] == 5ul) {
+        Verdict(table.words[at + 2]).value = Word32(table.words[at + 1]).value;
+        return;
+    }
+    uint value = compare_words(table.words[at + 2], table.words[at + 3], uint(table.words[at + 1]));
+    Verdict(table.words[at + 4]).value = value;
+    uint64_t mirror = table.words[at + 5];
+    if (mirror != 0ul) Verdict(mirror).value = value;
+}

@@ -9,20 +9,19 @@ import struct
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GRAPHICS = ROOT / "vk/src/gpu/game/graphics"
 SHADERS = ROOT / "blood/gpu/shaders"
 KERNELS = {
-    "TILE_COPY": GRAPHICS / "detile/alias.comp.spv",
-    "RATE_LOOKUP": GRAPHICS / "shading_rate/lookup.comp.spv",
+    "TILE_COPY": SHADERS / "tile_copy.comp.spv",
+    "RATE_LOOKUP": SHADERS / "rate_lookup.comp.spv",
     "ASTC_DECODE": SHADERS / "astc_decode.comp",
-    "BC7_ENCODE": GRAPHICS / "astc/bc7.comp",
-    "REPORTS": ROOT / "nvn/src/timestamp/reports.comp",
-    "CONDITIONS": ROOT / "nvn/src/predicate/compare.comp",
-    "SIGNAL": ROOT / "nvn/src/event/signal.comp",
-    "CLEAR_VERTEX": ROOT / "nvn/shaders/color_clear.vert",
-    "CLEAR_FLOAT": (ROOT / "nvn/shaders/color_clear.frag", "-DCLASS=0"),
-    "CLEAR_UNSIGNED": (ROOT / "nvn/shaders/color_clear.frag", "-DCLASS=1"),
-    "CLEAR_SIGNED": (ROOT / "nvn/shaders/color_clear.frag", "-DCLASS=2"),
+    "BC7_ENCODE": SHADERS / "bc7_encode.comp",
+    "REPORTS": SHADERS / "reports.comp",
+    "CONDITIONS": SHADERS / "conditions.comp",
+    "SIGNAL": SHADERS / "signal.comp",
+    "CLEAR_VERTEX": SHADERS / "color_clear.vert",
+    "CLEAR_FLOAT": (SHADERS / "color_clear.frag", "-DCLASS=0"),
+    "CLEAR_UNSIGNED": (SHADERS / "color_clear.frag", "-DCLASS=1"),
+    "CLEAR_SIGNED": (SHADERS / "color_clear.frag", "-DCLASS=2"),
     "CAMERA": SHADERS / "camera.comp",
     "SCENE": SHADERS / "scene.comp",
     "OVERLAY_VERTEX": SHADERS / "overlay.vert",

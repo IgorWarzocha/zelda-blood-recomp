@@ -1,0 +1,352 @@
+// Fast, high-quality RGBA8 -> BC7 (Mode 6 + Mode 5 solid fast path) compute encoder.
+// One invocation per 4x4 BC7 block; descriptorless via GL_EXT_buffer_reference.
+#version 450
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Pixels {
+    uint px[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Blocks {
+    uvec4 blk[];
+};
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint height;
+    uint bx;
+    uint by;
+    Pixels input_pixels;
+    Blocks output_blocks;
+} pc;
+
+const int W4[16] = int[16](
+    0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64
+);
+
+const float W4F[16] = float[16](
+    0.0 / 64.0,  4.0 / 64.0,  9.0 / 64.0, 13.0 / 64.0,
+    17.0 / 64.0, 21.0 / 64.0, 26.0 / 64.0, 30.0 / 64.0,
+    34.0 / 64.0, 38.0 / 64.0, 43.0 / 64.0, 47.0 / 64.0,
+    51.0 / 64.0, 55.0 / 64.0, 60.0 / 64.0, 64.0 / 64.0
+);
+
+uvec4 pack_mode5_solid(uint r7, uint g7, uint b7, uint a8) {
+    // Mode 5: 6-bit mode (0x20), 2-bit rotation (0),
+    // 7-bit R0/R1, G0/G1, B0/B1, 8-bit A0/A1, all indices = 0.
+    uint w0 = 0x20u
+        | (r7 << 8)
+        | (r7 << 15)
+        | (g7 << 22)
+        | ((g7 & 0x7u) << 29);
+    uint w1 = (g7 >> 3)
+        | (b7 << 4)
+        | (b7 << 11)
+        | (a8 << 18)
+        | ((a8 & 0x3Fu) << 26);
+    uint w2 = a8 >> 6;
+    return uvec4(w0, w1, w2, 0u);
+}
+
+uvec4 pack_mode6(uvec4 q0, uvec4 q1, uint p0, uint p1, uint idx[16]) {
+    // Mode 6: 7-bit mode (0x40), 7-bit R0/R1/G0/G1/B0/B1/A0/A1,
+    // 1-bit P0 (bit 63), 1-bit P1 (bit 64), 3-bit idx[0] (bits 65..67),
+    // 4-bit idx[1..15] (bits 68..127).
+    uint w0 = 0x40u
+        | (q0.r << 7)
+        | (q1.r << 14)
+        | (q0.g << 21)
+        | ((q1.g & 0xFu) << 28);
+    uint w1 = (q1.g >> 4)
+        | (q0.b << 3)
+        | (q1.b << 10)
+        | (q0.a << 17)
+        | (q1.a << 24)
+        | (p0 << 31);
+    uint w2 = p1
+        | ((idx[0] & 0x7u) << 1)
+        | (idx[1] << 4)
+        | (idx[2] << 8)
+        | (idx[3] << 12)
+        | (idx[4] << 16)
+        | (idx[5] << 20)
+        | (idx[6] << 24)
+        | (idx[7] << 28);
+    uint w3 = idx[8]
+        | (idx[9] << 4)
+        | (idx[10] << 8)
+        | (idx[11] << 12)
+        | (idx[12] << 16)
+        | (idx[13] << 20)
+        | (idx[14] << 24)
+        | (idx[15] << 28);
+    return uvec4(w0, w1, w2, w3);
+}
+
+uint sq_err(ivec4 a, ivec4 b, uint alpha_weight) {
+    ivec4 d = a - b;
+    return uint(d.r * d.r + d.g * d.g + d.b * d.b) + uint(d.a * d.a) * alpha_weight;
+}
+
+uint best_index_for_pixel(
+    ivec4 pix,
+    ivec4 e0,
+    ivec4 e1,
+    vec4 f0,
+    vec4 dir,
+    float inv_len2,
+    uint alpha_weight,
+    out uint out_err
+) {
+    int est = 0;
+    if (inv_len2 > 0.0) {
+        float t = clamp(dot(vec4(pix) - f0, dir) * inv_len2, 0.0, 1.0);
+        est = clamp(int(floor(t * 15.0 + 0.5)), 0, 15);
+    }
+    int lo = max(est - 1, 0);
+    int hi = min(est + 1, 15);
+    uint best_i = uint(est);
+    uint best_e = 0xFFFFFFFFu;
+    for (int k = lo; k <= hi; k++) {
+        int w = W4[k];
+        ivec4 interp = ((64 - w) * e0 + w * e1 + 32) >> 6;
+        uint e = sq_err(pix, interp, alpha_weight);
+        if (e < best_e) {
+            best_e = e;
+            best_i = uint(k);
+        }
+    }
+    out_err = best_e;
+    return best_i;
+}
+
+void main() {
+    uint blk_x = gl_GlobalInvocationID.x;
+    uint blk_y = gl_GlobalInvocationID.y;
+    uint layer = gl_GlobalInvocationID.z;
+    if (blk_x >= pc.bx || blk_y >= pc.by) {
+        return;
+    }
+
+    uint layer_base = layer * pc.height;
+    ivec4 pi[16];
+    vec4 pf[16];
+    ivec4 bmin = ivec4(255);
+    ivec4 bmax = ivec4(0);
+    vec4 mean = vec4(0.0);
+
+    for (uint y = 0u; y < 4u; y++) {
+        uint py = min(blk_y * 4u + y, pc.height - 1u);
+        uint row_base = (layer_base + py) * pc.width;
+        for (uint x = 0u; x < 4u; x++) {
+            uint px = min(blk_x * 4u + x, pc.width - 1u);
+            uint packed = pc.input_pixels.px[row_base + px];
+            ivec4 c = ivec4(
+                int(packed & 0xFFu),
+                int((packed >> 8) & 0xFFu),
+                int((packed >> 16) & 0xFFu),
+                int((packed >> 24) & 0xFFu)
+            );
+            uint i = y * 4u + x;
+            pi[i] = c;
+            vec4 cf = vec4(c);
+            pf[i] = cf;
+            bmin = min(bmin, c);
+            bmax = max(bmax, c);
+            mean += cf;
+        }
+    }
+
+    uint out_index = (layer * pc.by + blk_y) * pc.bx + blk_x;
+
+    // Fast exact path for solid 4x4 blocks.
+    if (bmin == bmax) {
+        uvec4 c = uvec4(bmin);
+        bool rep_r = ((c.r & 0xFEu) | (c.r >> 7)) == c.r;
+        bool rep_g = ((c.g & 0xFEu) | (c.g >> 7)) == c.g;
+        bool rep_b = ((c.b & 0xFEu) | (c.b >> 7)) == c.b;
+        if (rep_r && rep_g && rep_b) {
+            pc.output_blocks.blk[out_index] = pack_mode5_solid(c.r >> 1, c.g >> 1, c.b >> 1, c.a);
+            return;
+        }
+        uint parity = c.r & 1u;
+        if ((c.g & 1u) == parity && (c.b & 1u) == parity && (c.a & 1u) == parity) {
+            uint zeros[16];
+            for (int i = 0; i < 16; i++) zeros[i] = 0u;
+            uvec4 q = c >> 1;
+            pc.output_blocks.blk[out_index] = pack_mode6(q, q, parity, parity, zeros);
+            return;
+        }
+        // Mixed parity solid block: Mode 6 index 5 (weight 21/64) represents
+        // almost all 8-bit RGBA values with 0 error.
+        uint fives[16];
+        for (int i = 0; i < 16; i++) fives[i] = 5u;
+        bool has_255 = any(equal(c, uvec4(255u)));
+        bool has_0 = any(equal(c, uvec4(0u)));
+        if (!has_255) {
+            // P0=0, P1=1: even 2k -> (2k, 2k+1); odd 2k+1 -> (2k, 2k+3).
+            uvec4 q0 = c >> 1;
+            uvec4 q1 = min(q0 + (c & 1u), uvec4(127u));
+            pc.output_blocks.blk[out_index] = pack_mode6(q0, q1, 0u, 1u, fives);
+            return;
+        } else if (!has_0) {
+            // P0=1, P1=0: odd 2k+1 -> (2k+1, 2k); even 2k -> (2k+1, 2k-2).
+            uvec4 q0 = c >> 1;
+            uvec4 q1 = q0 - (uvec4(1u) - (c & 1u));
+            pc.output_blocks.blk[out_index] = pack_mode6(q0, q1, 1u, 0u, fives);
+            return;
+        }
+        // Fallback for solid block containing both 0 and 255 in non-replicating RGB+A:
+        // preserve exact alpha (especially 0 or 255) via its parity.
+        uint ap = c.a & 1u;
+        uint zeros[16];
+        for (int i = 0; i < 16; i++) zeros[i] = 0u;
+        uvec4 q = clamp(uvec4(round((vec4(c) - float(ap)) * 0.5)), uvec4(0u), uvec4(127u));
+        pc.output_blocks.blk[out_index] = pack_mode6(q, q, ap, ap, zeros);
+        return;
+    }
+
+    mean *= (1.0 / 16.0);
+
+    // 4x4 covariance matrix for principal-axis endpoint initialization.
+    vec4 cov0 = vec4(0.0);
+    vec4 cov1 = vec4(0.0);
+    vec4 cov2 = vec4(0.0);
+    vec4 cov3 = vec4(0.0);
+    for (int i = 0; i < 16; i++) {
+        vec4 d = pf[i] - mean;
+        cov0 += d * d.x;
+        cov1 += d * d.y;
+        cov2 += d * d.z;
+        cov3 += d * d.w;
+    }
+
+    vec4 axis = vec4(bmax - bmin);
+    float axis_len2 = dot(axis, axis);
+    axis = axis_len2 > 1e-6 ? axis * inversesqrt(axis_len2) : vec4(1.0, 0.0, 0.0, 0.0);
+
+    // 4 power iterations converge cleanly to the dominant eigenvector.
+    for (int iter = 0; iter < 4; iter++) {
+        vec4 next = vec4(dot(cov0, axis), dot(cov1, axis), dot(cov2, axis), dot(cov3, axis));
+        float l2 = dot(next, next);
+        if (l2 > 1e-8) {
+            axis = next * inversesqrt(l2);
+        }
+    }
+
+    float tmin = 1e30;
+    float tmax = -1e30;
+    for (int i = 0; i < 16; i++) {
+        float t = dot(pf[i] - mean, axis);
+        tmin = min(tmin, t);
+        tmax = max(tmax, t);
+    }
+
+    vec4 e0 = clamp(mean + tmin * axis, 0.0, 255.0);
+    vec4 e1 = clamp(mean + tmax * axis, 0.0, 255.0);
+    bool opaque = bmin.a == 255;
+    bool zero_alpha = bmax.a == 0;
+    if (opaque) {
+        e0.a = 255.0;
+        e1.a = 255.0;
+    } else if (zero_alpha) {
+        e0.a = 0.0;
+        e1.a = 0.0;
+    }
+
+    // 2 least-squares endpoint refinement iterations using exact BC7 4-bit weights.
+    for (int iter = 0; iter < 2; iter++) {
+        vec4 dir = e1 - e0;
+        float len2 = dot(dir, dir);
+        if (len2 < 1e-5) {
+            break;
+        }
+        float inv_len2 = 1.0 / len2;
+        float aa = 0.0;
+        float bb = 0.0;
+        float ab = 0.0;
+        vec4 at = vec4(0.0);
+        vec4 bt = vec4(0.0);
+        for (int i = 0; i < 16; i++) {
+            float t = clamp(dot(pf[i] - e0, dir) * inv_len2, 0.0, 1.0);
+            int k = clamp(int(floor(t * 15.0 + 0.5)), 0, 15);
+            float w = W4F[k];
+            float a = 1.0 - w;
+            aa += a * a;
+            bb += w * w;
+            ab += a * w;
+            at += a * pf[i];
+            bt += w * pf[i];
+        }
+        float det = aa * bb - ab * ab;
+        if (det > 1e-4) {
+            float inv_det = 1.0 / det;
+            e0 = clamp((bb * at - ab * bt) * inv_det, 0.0, 255.0);
+            e1 = clamp((aa * bt - ab * at) * inv_det, 0.0, 255.0);
+            if (opaque) {
+                e0.a = 255.0;
+                e1.a = 255.0;
+            } else if (zero_alpha) {
+                e0.a = 0.0;
+                e1.a = 0.0;
+            }
+        }
+    }
+
+    // Weight constant-edge alpha higher so opaque (255) and fully transparent (0)
+    // blocks keep exact alpha endpoints when selecting P-bits.
+    uint alpha_weight = (opaque || zero_alpha) ? 8u : 1u;
+
+    uint best_err = 0xFFFFFFFFu;
+    uvec4 best_q0 = uvec4(0u);
+    uvec4 best_q1 = uvec4(0u);
+    uint best_p0 = 0u;
+    uint best_p1 = 0u;
+    uint best_idx[16];
+    for (int i = 0; i < 16; i++) best_idx[i] = 0u;
+
+    for (uint pair = 0u; pair < 4u; pair++) {
+        uint p0 = pair & 1u;
+        uint p1 = pair >> 1;
+        ivec4 q0 = clamp(ivec4(round((e0 - float(p0)) * 0.5)), ivec4(0), ivec4(127));
+        ivec4 q1 = clamp(ivec4(round((e1 - float(p1)) * 0.5)), ivec4(0), ivec4(127));
+        ivec4 eq0 = (q0 << 1) | int(p0);
+        ivec4 eq1 = (q1 << 1) | int(p1);
+        vec4 f0 = vec4(eq0);
+        vec4 dir = vec4(eq1 - eq0);
+        float len2 = dot(dir, dir);
+        float inv_len2 = len2 > 0.0 ? (1.0 / len2) : 0.0;
+
+        uint total_err = 0u;
+        uint cur_idx[16];
+        for (int i = 0; i < 16; i++) {
+            uint pe;
+            cur_idx[i] = best_index_for_pixel(pi[i], eq0, eq1, f0, dir, inv_len2, alpha_weight, pe);
+            total_err += pe;
+        }
+        if (total_err < best_err) {
+            best_err = total_err;
+            best_q0 = uvec4(q0);
+            best_q1 = uvec4(q1);
+            best_p0 = p0;
+            best_p1 = p1;
+            for (int i = 0; i < 16; i++) best_idx[i] = cur_idx[i];
+        }
+    }
+
+    // BC7 Mode 6 anchor rule: index[0] MSB must be 0.
+    if (best_idx[0] >= 8u) {
+        uvec4 tq = best_q0;
+        best_q0 = best_q1;
+        best_q1 = tq;
+        uint tp = best_p0;
+        best_p0 = best_p1;
+        best_p1 = tp;
+        for (int i = 0; i < 16; i++) {
+            best_idx[i] = 15u - best_idx[i];
+        }
+    }
+
+    pc.output_blocks.blk[out_index] = pack_mode6(best_q0, best_q1, best_p0, best_p1, best_idx);
+}

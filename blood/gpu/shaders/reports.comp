@@ -1,0 +1,134 @@
+// Materialize the original ordered observations at their existing physical cut.
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 32) in;
+
+#ifndef NVN_COUNTERS_ONLY
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Epoch {
+    uint64_t gpu;
+    uint64_t guest;
+    uint64_t mask;
+    double scale;
+};
+#endif
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
+    uint64_t words[];
+};
+// Different original operands can address the same physical word. Volatile
+// accesses and the per-step memory barrier preserve that original alias order.
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Value {
+    coherent volatile uint64_t word;
+};
+layout(push_constant) uniform Params {
+    Table table;
+    uint count;
+} p;
+
+shared uint64_t s_partial[32];
+
+uint64_t sum(uint at, uint64_t total) {
+    uint count = uint(p.table.words[at + 6]);
+    if (count == 0) return total;
+    uint64_t source = p.table.words[at + 5];
+    if (count == 1) return total + Value(source).word;
+    for (uint q = 0; q < count; ++q)
+        total += Value(p.table.words[uint(source) + q]).word;
+    return total;
+}
+
+#ifndef NVN_COUNTERS_ONLY
+void report(uint at, uint64_t total) {
+    Epoch epoch = Epoch(p.table.words[at + 3]);
+    uint64_t tick = Value(p.table.words[at + 4]).word;
+    uint64_t ticks = (tick - epoch.gpu) & epoch.mask;
+    uint64_t guest = epoch.guest
+        + uint64_t(floor(double(ticks) * epoch.scale + 0.5));
+    uint64_t dst = p.table.words[at + 2];
+    Value(dst).word = total;
+    Value(dst + 8ul).word = guest;
+}
+#endif
+
+// A phase after a reset has no counter input. Only its final publisher
+// also reads any carried total, before overwriting that same counter.
+uint64_t phase_rows(uint first, uint end, uint64_t total) {
+    for (uint row = first; row < end; ++row) {
+        uint at = row * 8;
+        uint kind = uint(p.table.words[at]);
+        if (kind == 3) total = sum(at, total);
+#ifndef NVN_COUNTERS_ONLY
+        if (kind != 0) report(at, kind == 2 ? 0ul : total);
+#endif
+    }
+    return total;
+}
+
+void cohort(uint64_t directory) {
+    uint lane = gl_GlobalInvocationID.x;
+    if (lane >= uint(directory >> 32)) return;
+    uint64_t phase = p.table.words[uint(directory) + lane];
+    uint first = uint(phase) & 0xffffu;
+    uint end = uint(phase >> 16) & 0xffffu;
+    uint prefix = uint(phase >> 33);
+    uint64_t counter = p.table.words[first * 8 + 1];
+    if (prefix != 0)
+        phase_rows(0, prefix, Value(counter).word);
+    uint64_t total = phase_rows(first, end, 0ul);
+    if ((phase & (1ul << 32)) != 0ul)
+        Value(counter).word = total;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    uint64_t directory = p.table.words[7];
+    if (directory != 0ul) {
+        cohort(directory);
+        return;
+    }
+    // Single-row multi-query reduction can parallelize across all 32 lanes.
+    if (p.count == 1u) {
+        uint kind = uint(p.table.words[0]);
+        uint64_t counter = p.table.words[1];
+        uint qcount = uint(p.table.words[6]);
+        if (counter != 0ul && qcount > 1u) {
+            uint src_base = uint(p.table.words[5]);
+            uint64_t partial = 0ul;
+            for (uint q = lane; q < qcount; q += gl_WorkGroupSize.x)
+                partial += Value(p.table.words[src_base + q]).word;
+            s_partial[lane] = partial;
+            memoryBarrierShared();
+            barrier();
+            for (uint stride = 16u; stride > 0u; stride >>= 1u) {
+                if (lane < stride)
+                    s_partial[lane] += s_partial[lane + stride];
+                memoryBarrierShared();
+                barrier();
+            }
+            if (lane == 0u) {
+                uint64_t total = (kind != 0u ? Value(counter).word : 0ul) + s_partial[0];
+                Value(counter).word = total;
+#ifndef NVN_COUNTERS_ONLY
+                if (p.table.words[2] != 0ul) report(0u, total);
+#endif
+            }
+            return;
+        }
+    }
+    if (lane != 0u) return;
+    for (uint i = 0; i < p.count; ++i) {
+        uint at = i * 8;
+        uint kind = uint(p.table.words[at]);
+        uint64_t counter = p.table.words[at + 1];
+        uint64_t total = 0ul;
+        if (counter != 0ul) {
+            if (kind != 0) total = Value(counter).word;
+            total = sum(at, total);
+            if (kind == 0 || p.table.words[at + 6] != 0ul) Value(counter).word = total;
+        }
+#ifndef NVN_COUNTERS_ONLY
+        if (p.table.words[at + 2] != 0ul) report(at, total);
+#endif
+        if (i + 1 < p.count) memoryBarrierBuffer();
+    }
+}
