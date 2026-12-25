@@ -115,7 +115,7 @@ priv fn image_spec(
         if d.samples <= 1 {
             usage |= vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT
         }
-    } else if kind == vulkan_sys.VK_IMAGE_TYPE_2D {
+    } else if gpu.draws_blocks(format, kind) {
         // The game compresses textures by drawing whole blocks as integers.
         usage |= vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
     }

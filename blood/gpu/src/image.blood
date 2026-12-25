@@ -62,6 +62,13 @@ priv fn valid(s: ImageSpec) -> bool {
     }
 }
 
+/// Whether whole blocks of a compressed image can be drawn as single pixels.
+/// The card cannot do it in volumes with blocks of 16 bytes.
+pub fn draws_blocks(format: u32, kind: u32) -> bool {
+    let .Some(b) = format_block(format) else { return false }
+    b.width > 1 && (kind == vulkan_sys.VK_IMAGE_TYPE_2D || (kind == vulkan_sys.VK_IMAGE_TYPE_3D && b.bytes == 8))
+}
+
 /// Whether the driver takes an image like this.
 priv fn supported(
     device: Device,
@@ -95,8 +102,7 @@ pub fn Image.new(
         fail .Unsupported
     }
     let color = vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-    let compressed = if format_block(s.format) is .Some(b) { b.width > 1 } else { false }
-    let blocks = s.any_view && compressed && s.kind == vulkan_sys.VK_IMAGE_TYPE_2D
+    let blocks = s.any_view && draws_blocks(s.format, s.kind)
     for view in s.view_formats {
         blocks = blocks || views_blocks(s.format, view)
     }
