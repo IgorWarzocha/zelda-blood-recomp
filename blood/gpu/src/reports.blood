@@ -414,6 +414,22 @@ pub fn Reports.write(
     if o.stats.enabled { o.stats.query_flushes += 1 }
     let command = g.command()?
     let count = r.rows.len() / ROW
+    // Isolated reset has no report and needs no staging or compute dispatch.
+    if count == 1 && r.rows[0] == RESET && r.copies.is_empty() {
+        r.arena.clear()
+        let b = Barrier {}
+        o.after_shaders(mut b)
+        o.write(r.counter.address, 8, COPY_WRITE, mut b)
+        o.emit(command, b, false, mut r.arena)
+        vulkan_sys.VulkanRaw.cmd_fill_buffer(command, r.counter.raw, 0, 8, 0)
+        o.wrote(r.counter.address, 8, COPY_WRITE)
+        r.rows.clear()
+        r.lists.clear()
+        r.places.clear()
+        r.low = std.u64.MAX
+        r.high = 0
+        return
+    }
     let epoch: u64 = 0
     if r.moment is .Some(moment) {
         let (card, game) = moment

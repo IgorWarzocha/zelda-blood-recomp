@@ -344,6 +344,7 @@ pub fn Device.open(
 ) -> Device needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio, std.sys.Env } fails { Error } {
     let s = query_support(adapter)?
     let c = choose_caps(s, adapter)
+    std.sys.Stdio.eprintln("vk: caps fsr=${c.fsr} fp8=${c.fsr_fp8} matrix16=${c.matrix16} fma16=${c.fma16} fma32=${c.fma32} f16=${c.preserved_float16} flush32=${c.flush_denorm32} m8=${c.maintenance8} null=${c.null_descriptor} local_read=${c.local_read}")
     if s.v12.timeline_semaphore == 0 || s.v13.dynamic_rendering == 0 || s.v13.synchronization2 == 0 {
         fail .Unsupported
     }

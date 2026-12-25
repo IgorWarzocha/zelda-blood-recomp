@@ -30,6 +30,7 @@ pub fn Recorder.copy_memory(mut r: Recorder, mut g: Gpu, from: Span, to: Span) n
         fail .Memory
     }
     let command = r.before_transfer(mut g, [from, to])?
+    r.cat_begin(command, CAT_COPY)
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
     r.ordering.read(from.place, from.bytes, COPY_READ, mut b)
@@ -37,6 +38,7 @@ pub fn Recorder.copy_memory(mut r: Recorder, mut g: Gpu, from: Span, to: Span) n
     r.ordering.emit(command, b, false, mut r.arena)
     let part = vulkan_sys.VkBufferCopy { src_offset: from.offset, dst_offset: to.offset, size: to.bytes }
     vulkan_sys.VulkanRaw.cmd_copy_buffer(command, from.buffer, to.buffer, 1, part.put(mut r.arena))
+    r.cat_end(command)
     r.after_transfer(to)
 }
 
@@ -49,11 +51,13 @@ pub fn Recorder.fill_memory(mut r: Recorder, mut g: Gpu, to: Span, word: u32) ne
         fail .Memory
     }
     let command = r.before_transfer(mut g, [to])?
+    r.cat_begin(command, CAT_COPY)
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
     r.ordering.write(to.place, to.bytes, COPY_WRITE, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
     vulkan_sys.VulkanRaw.cmd_fill_buffer(command, to.buffer, to.offset, to.bytes, word)
+    r.cat_end(command)
     r.after_transfer(to)
 }
 
@@ -66,5 +70,15 @@ pub fn Recorder.write_memory(mut r: Recorder, mut g: Gpu, to: Span, bytes: [u8])
         fail .Memory
     }
     let staged = g.stage(bytes)?
-    r.copy_memory(mut g, staged.span(to.bytes), to)?
+    let from = staged.span(to.bytes)
+    let command = r.before_transfer(mut g, [to])?
+    r.cat_begin(command, CAT_COPY)
+    let b = Barrier {}
+    r.ordering.after_shaders(mut b)
+    r.ordering.write(to.place, to.bytes, COPY_WRITE, mut b)
+    r.ordering.emit(command, b, false, mut r.arena)
+    let part = vulkan_sys.VkBufferCopy { src_offset: from.offset, dst_offset: to.offset, size: to.bytes }
+    vulkan_sys.VulkanRaw.cmd_copy_buffer(command, from.buffer, to.buffer, 1, part.put(mut r.arena))
+    r.cat_end(command)
+    r.after_transfer(to)
 }

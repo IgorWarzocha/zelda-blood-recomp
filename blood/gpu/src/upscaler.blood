@@ -42,6 +42,17 @@ pub struct Upscaler {
     before: Option<Camera>
     /// When that was.
     made_ns: u64
+    /// Opt-in GPU timestamp probe (`ZELDA_GPU_STATS=1`); zero when disabled.
+    time_pool: u64
+    time_slot: u64
+    time_values: [u64; 8]
+    time_used: [bool; 8]
+    time_cam_armed: bool
+    time_cam_ns: f64
+    time_scene_ns: f64
+    time_fsr_ns: f64
+    time_samples: u64
+    time_period: f64
 }
 
 priv const SCENE_PUSH_BYTES: u32 = 16
@@ -127,10 +138,23 @@ pub fn Upscaler.open(
         let derived = Buffer.new(g.device, g.allocator, DERIVED_BYTES, derived_usage, Request { required: DEVICE_LOCAL })?
         slots.push(CameraSlot { raw, derived })
     }
+    let time_pool: u64 = 0
+    if g.stats_enabled && g.device.caps.timestamps && g.device.caps.host_query_reset {
+        let info = vulkan_sys.VkQueryPoolCreateInfo.empty()
+        info.query_type = vulkan_sys.VK_QUERY_TYPE_TIMESTAMP
+        info.query_count = 40
+        let out = g.arena.put_u64(0)
+        if vulkan_sys.VulkanRaw.create_query_pool(g.device.raw, info.put(mut g.arena), 0, out) == vulkan_sys.VK_SUCCESS {
+            time_pool = g.arena.read_u64(out)
+        }
+    }
     Upscaler {
         setup, context, plan, pipeline, camera_pipeline, slots, slot: 0, has_previous: false, pending_derived: 0
         color: made[0], depth: made[1], motion: made[2], surfaces: [made[3], made[4]], turn: 0
         output: made[5], before: .None, made_ns: 0
+        time_pool, time_slot: 0, time_values: [0; 8], time_used: [false; 8], time_cam_armed: false
+        time_cam_ns: 0.0, time_scene_ns: 0.0, time_fsr_ns: 0.0, time_samples: 0
+        time_period: g.device.limits.timestamp_period.to_f64()
     }
 }
 
@@ -150,6 +174,10 @@ pub fn Upscaler.cut(mut u: Upscaler) {
     u.before = .None
     u.has_previous = false
     u.pending_derived = 0
+    if u.time_cam_armed {
+        u.time_cam_armed = false
+        u.time_slot = (u.time_slot + 1) % 8
+    }
 }
 
 /// Snapshot the guest camera buffer on the GPU and derive `scene.comp`'s
@@ -183,10 +211,24 @@ pub fn Upscaler.capture_camera(
     )
     let (width, height) = u.setup.scene
     let prev_addr = if u.has_previous { u.slots[prior].raw.address } else { u.slots[next].raw.address }
+    let armed_now = false
+    if u.time_pool != 0 && !u.time_cam_armed && u.time_values[u.time_slot] <= g.completed {
+        let base = (u.time_slot * 5).to_u32()
+        vulkan_sys.VulkanRaw.reset_query_pool(g.device.raw, u.time_pool, base, 5)
+        vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, u.time_pool, base)
+        u.time_used[u.time_slot] = false
+        u.time_values[u.time_slot] = g.upcoming()
+        u.time_cam_armed = true
+        armed_now = true
+    }
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, u.camera_pipeline)
     push_addresses(command, 0, [u.slots[next].raw.address, prev_addr, u.slots[next].derived.address], mut r.arena)
     push_words(command, 24, [width, height, if u.has_previous { 1u32 } else { 0u32 }, if u.has_previous { 0u32 } else { 1u32 }], mut r.arena)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, 1, 1, 1)
+    if armed_now {
+        let base = (u.time_slot * 5).to_u32()
+        vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, u.time_pool, base + 1)
+    }
     order(command, COMPUTE_WRITE, COMPUTE_READ, mut r.arena)
     r.bound.clear_push()
     r.arena.clear()
@@ -207,7 +249,7 @@ pub fn Upscaler.keep_depth(
     }
     let command = r.interrupt(mut g)?
     let b = Barrier {}
-    r.ordering.image(from.raw, COPY_READ, false, mut b)
+    r.ordering.image_aspect(from.raw, from.aspect, COPY_READ, false, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     u.depth.order(command, LIBRARY, COPY_WRITE, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, general, mut r.arena)
@@ -270,7 +312,7 @@ pub fn Upscaler.make(
     let derived_addr = u.pending_derived
     let command = r.interrupt(mut g)?
     let b = Barrier {}
-    r.ordering.image(from.raw, COMPUTE_READ, false, mut b)
+    r.ordering.image_aspect(from.raw, from.aspect, COMPUTE_READ, false, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
 
     // Everything but the last frame's surface is made afresh.
@@ -284,10 +326,17 @@ pub fn Upscaler.make(
         i.order(command, LIBRARY, COMPUTE_WRITE, nothing, general, mut r.arena)
     }
     let binding = u.place(mut g, from)?
+    let time_base = (u.time_slot * 5).to_u32()
+    if u.time_pool != 0 && u.time_cam_armed {
+        vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, u.time_pool, time_base + 2)
+    }
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, u.pipeline)
     push_words(command, 0, [(derived_addr & 0xffff_ffff).to_u32(), (derived_addr >> 32).to_u32(), if fresh { 0u32 } else { 1u32 }, 0u32], mut r.arena)
     binding.push(command, mut r.arena)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, (width + 7) / 8, (height + 7) / 8, 1)
+    if u.time_pool != 0 && u.time_cam_armed {
+        vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, u.time_pool, time_base + 3)
+    }
     g.retire(.Binding { binding })?
 
     for i in [u.color, u.motion] {
@@ -321,8 +370,50 @@ pub fn Upscaler.make(
     // The library binds things its own way.
     g.heap.bind(command, mut r.arena)
     r.bound = Bound.nothing()
-    let shown = Use { stages: ANY_STAGE, access: ANY_READ }
-    order(command, LIBRARY, shown, mut r.arena)
+    if u.time_pool != 0 {
+        if u.time_cam_armed {
+            vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, u.time_pool, time_base + 4)
+            u.time_values[u.time_slot] = g.upcoming()
+            u.time_used[u.time_slot] = true
+            u.time_cam_armed = false
+            u.time_slot = (u.time_slot + 1) % 8
+        }
+        for i in 0..8u64 {
+            if u.time_used[i] && u.time_values[i] <= g.completed {
+                let out = r.arena.put_u64s([0, 0, 0, 0, 0])
+                let rc = vulkan_sys.VulkanRaw.get_query_pool_results(
+                    g.device.raw, u.time_pool, (i * 5).to_u32(), 5, 40, out, 8, vulkan_sys.VK_QUERY_RESULT_64_BIT
+                )
+                if rc == vulkan_sys.VK_SUCCESS {
+                    let t0 = r.arena.read_u64(out)
+                    let t1 = r.arena.read_u64(out + 8)
+                    let t2 = r.arena.read_u64(out + 16)
+                    let t3 = r.arena.read_u64(out + 24)
+                    let t4 = r.arena.read_u64(out + 32)
+                    if t1 >= t0 && t3 >= t2 && t4 >= t3 {
+                        u.time_cam_ns += (t1 - t0).to_f64() * u.time_period
+                        u.time_scene_ns += (t3 - t2).to_f64() * u.time_period
+                        u.time_fsr_ns += (t4 - t3).to_f64() * u.time_period
+                        u.time_samples += 1
+                    }
+                    u.time_used[i] = false
+                }
+            }
+        }
+        if u.time_samples >= 120 {
+            let n = u.time_samples.to_f64() * 1_000_000.0
+            std.sys.Stdio.eprintln("gpu_upscale n=${u.time_samples} cam_ms=${u.time_cam_ns / n} scene_ms=${u.time_scene_ns / n} fsr_ms=${u.time_fsr_ns / n}")
+            u.time_cam_ns = 0.0
+            u.time_scene_ns = 0.0
+            u.time_fsr_ns = 0.0
+            u.time_samples = 0
+        }
+    }
+    let sampled_out = Use {
+        stages: vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+        access: vulkan_sys.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+    }
+    u.output.order(command, LIBRARY, sampled_out, general, general, mut r.arena)
     r.arena.clear()
     if failed {
         std.sys.Stdio.eprintln("vk: FSR stopped, ${fsr_sys.failure()}")
@@ -339,9 +430,12 @@ pub fn Upscaler.close(
     move u: Upscaler,
     g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } {
-    let Upscaler { context, pipeline, camera_pipeline, slots, color, depth, motion, surfaces, output, .. } = u
+    let Upscaler { context, pipeline, camera_pipeline, slots, color, depth, motion, surfaces, output, time_pool, .. } = u
     if fsr_sys.FsrRaw.close(context) != 0 {
         std.sys.Stdio.eprintln("vk: FSR did not close, ${fsr_sys.failure()}")
+    }
+    if time_pool != 0 {
+        vulkan_sys.VulkanRaw.destroy_query_pool(g.device.raw, time_pool, 0)
     }
     vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pipeline, 0)
     vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, camera_pipeline, 0)
