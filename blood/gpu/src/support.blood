@@ -19,6 +19,7 @@ pub struct Support {
     pub maintenance5: vulkan_sys.VkPhysicalDeviceMaintenance5Features
     pub maintenance8: vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR
     pub maintenance10: vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR
+    pub maintenance9: vulkan_sys.VkPhysicalDeviceMaintenance9FeaturesKHR
     pub matrix: vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR
     pub matrix2: vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV
     pub float8: vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT
@@ -30,6 +31,7 @@ pub struct Support {
     pub library: vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT
     pub local_read: vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures
     pub vertex_input: vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT
+    pub legacy_vertices: vulkan_sys.VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT
     pub divisor: vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures
     pub view_2d: vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT
     pub border: vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT
@@ -81,6 +83,7 @@ pub fn query_support(
     let maintenance5_at = if extensions.contains("VK_KHR_maintenance5") { vulkan_sys.VkPhysicalDeviceMaintenance5Features.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMaintenance5Features.empty().put(mut a) }
     let maintenance8_at = if extensions.contains("VK_KHR_maintenance8") { vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR.empty().put(mut a) }
     let maintenance10_at = if extensions.contains("VK_KHR_maintenance10") { vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR.empty().put(mut a) }
+    let maintenance9_at = if extensions.contains("VK_KHR_maintenance9") { vulkan_sys.VkPhysicalDeviceMaintenance9FeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceMaintenance9FeaturesKHR.empty().put(mut a) }
     let matrix_at = if extensions.contains("VK_KHR_cooperative_matrix") { vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR.empty().put(mut a) }
     let matrix2_at = if extensions.contains("VK_NV_cooperative_matrix2") { vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV.empty().put(mut a) }
     let float8_at = if extensions.contains("VK_EXT_shader_float8") { vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT.empty().put(mut a) }
@@ -92,6 +95,7 @@ pub fn query_support(
     let library_at = if extensions.contains("VK_EXT_graphics_pipeline_library") { vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.empty().put(mut a) }
     let local_read_at = if extensions.contains("VK_KHR_dynamic_rendering_local_read") { vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures.empty().put(mut a) }
     let vertex_input_at = if extensions.contains("VK_EXT_vertex_input_dynamic_state") { vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.empty().put(mut a) }
+    let legacy_vertices_at = if extensions.contains("VK_EXT_legacy_vertex_attributes") { vulkan_sys.VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.empty().put(mut a) }
     let divisor_at = if extensions.contains("VK_EXT_vertex_input_dynamic_state") { vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures.empty().put(mut a) }
     let view_2d_at = if extensions.contains("VK_EXT_image_2d_view_of_3d") { vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.empty().put(mut a) }
     let border_at = if extensions.contains("VK_EXT_custom_border_color") { vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT.empty().chain(mut a, mut head) } else { vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT.empty().put(mut a) }
@@ -138,6 +142,7 @@ pub fn query_support(
         maintenance5: vulkan_sys.VkPhysicalDeviceMaintenance5Features.read(a, maintenance5_at)
         maintenance8: vulkan_sys.VkPhysicalDeviceMaintenance8FeaturesKHR.read(a, maintenance8_at)
         maintenance10: vulkan_sys.VkPhysicalDeviceMaintenance10FeaturesKHR.read(a, maintenance10_at)
+        maintenance9: vulkan_sys.VkPhysicalDeviceMaintenance9FeaturesKHR.read(a, maintenance9_at)
         matrix: vulkan_sys.VkPhysicalDeviceCooperativeMatrixFeaturesKHR.read(a, matrix_at)
         matrix2: vulkan_sys.VkPhysicalDeviceCooperativeMatrix2FeaturesNV.read(a, matrix2_at)
         float8: vulkan_sys.VkPhysicalDeviceShaderFloat8FeaturesEXT.read(a, float8_at)
@@ -149,6 +154,7 @@ pub fn query_support(
         library: vulkan_sys.VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT.read(a, library_at)
         local_read: vulkan_sys.VkPhysicalDeviceDynamicRenderingLocalReadFeatures.read(a, local_read_at)
         vertex_input: vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.read(a, vertex_input_at)
+        legacy_vertices: vulkan_sys.VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.read(a, legacy_vertices_at)
         divisor: vulkan_sys.VkPhysicalDeviceVertexAttributeDivisorFeatures.read(a, divisor_at)
         view_2d: vulkan_sys.VkPhysicalDeviceImage2DViewOf3DFeaturesEXT.read(a, view_2d_at)
         border: vulkan_sys.VkPhysicalDeviceCustomBorderColorFeaturesEXT.read(a, border_at)

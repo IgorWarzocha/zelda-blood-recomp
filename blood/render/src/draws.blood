@@ -285,7 +285,7 @@ fn Lane.draw(
     let state = gpu.RasterState { topology, restart, ..q.state }
     let task: Option<view Variant> = if before.is_some() { .Some(w.shaders.used(q.inputs[TASK])) } else { .None }
     let fragment: Option<view Variant> = if pixels.is_some() { .Some(w.shaders.used(q.inputs[FRAGMENT])) } else { .None }
-    let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, split.is_some())?
+    let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, split.is_some(), topology)?
 
     // Vertices.
     let streams: Vec<gpu.Stream> = []

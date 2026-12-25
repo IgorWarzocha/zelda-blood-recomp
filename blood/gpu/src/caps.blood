@@ -84,7 +84,11 @@ pub struct Caps {
     pub maintenance5: bool
     pub maintenance8: bool
     pub maintenance10: bool
+    pub maintenance9: bool
     pub vertex_input: bool
+    /// A shader may read a vertex attribute as another kind of number, and
+    /// buffers may put it at any address, as the game's card allows.
+    pub legacy_vertices: bool
     pub divisors: bool
     pub max_divisor: u32
     pub divisor_first_instance: bool
@@ -320,7 +324,9 @@ pub fn choose_caps(
         maintenance5: s.maintenance5.maintenance5 != 0
         maintenance8: s.maintenance8.maintenance8 != 0
         maintenance10: s.maintenance10.maintenance10 != 0
+        maintenance9: s.maintenance9.maintenance9 != 0
         vertex_input
+        legacy_vertices: vertex_input && s.legacy_vertices.legacy_vertex_attributes != 0
         divisors
         max_divisor: if divisors { s.divisor_limits.max_vertex_attrib_divisor } else { 1 }
         divisor_first_instance: divisors && s.divisor_limits.supports_non_zero_first_instance != 0

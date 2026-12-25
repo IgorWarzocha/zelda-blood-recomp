@@ -23,10 +23,29 @@ struct Mix {
     formats: Formats
     /// It takes its shading rate from an image.
     rated: bool
+    shape: u64
+}
+
+/// The kinds of primitive a pipeline is tied to: points, lines and triangles.
+priv const SHAPES: [u32; 3] = [
+    vulkan_sys.VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
+    vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+    vulkan_sys.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+]
+
+priv fn shape(topology: u32) -> u64 {
+    match topology {
+        vulkan_sys.VK_PRIMITIVE_TOPOLOGY_POINT_LIST => 0
+        vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST | vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
+        | vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
+        | vulkan_sys.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => 1
+        _ => 2
+    }
 }
 
 struct Pipelines {
-    priv vertices: u64
+    /// One for each shape.
+    priv vertices: [u64; 3]
     priv fronts: Map<(u64, u64), u64>
     priv fragments: Map<(u64, bool), u64>
     priv outputs: Map<Formats, u64>
@@ -79,7 +98,11 @@ priv fn options(g: gpu.Gpu, rated: bool) -> gpu.PipelineOptions {
 fn Pipelines.new(g: gpu.Gpu) -> Pipelines needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     let arena = vulkan_sys.CallArena.new()
     let plan = gpu.HeapPlan.new(g.heap, [], gpu.ROOT_BYTES)?
-    let vertices = gpu.create_graphics(g.device, plan, .Some(.VertexInput), recipe(NO_FORMATS), [], options(g, false), mut arena)?
+    let vertices: [u64; 3] = [0; 3]
+    for i in 0..3 {
+        let r = gpu.Recipe { topology: SHAPES[i], ..recipe(NO_FORMATS) }
+        vertices[i] = gpu.create_graphics(g.device, plan, .Some(.VertexInput), r, [], options(g, false), mut arena)?
+    }
     Pipelines {
         vertices
         fronts: Map.new()
@@ -159,7 +182,8 @@ fn Pipelines.graphics(
     task: Option<view Variant>,
     fragment: Option<view Variant>,
     formats: Formats,
-    rated: bool
+    rated: bool,
+    topology: u32
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error, Fault } {
     let key = Mix {
         front: front.id
@@ -167,6 +191,7 @@ fn Pipelines.graphics(
         fragment: if fragment is .Some(f) { f.id } else { 0 }
         formats
         rated
+        shape: if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT { 2 } else { shape(topology) }
     }
     if p.whole.lookup(key) is .Some(made) {
         return made
@@ -184,7 +209,7 @@ fn Pipelines.graphics(
     let made = if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT {
         gpu.link_graphics(g.device, [before, after, output], false, mut p.arena)?
     } else {
-        gpu.link_graphics(g.device, [p.vertices, before, after, output], false, mut p.arena)?
+        gpu.link_graphics(g.device, [p.vertices[key.shape], before, after, output], false, mut p.arena)?
     }
     p.whole.insert(key, made)
     made
@@ -207,7 +232,9 @@ fn Pipelines.compute(
 fn Pipelines.close(move p: Pipelines, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let Pipelines { vertices, fronts, fragments, outputs, whole, computes, arena } = p
     arena.clear()
-    vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, vertices, 0)
+    for x in vertices {
+        vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0)
+    }
     whole.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
     fronts.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }
     fragments.for_each { _, x => vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, x, 0) }

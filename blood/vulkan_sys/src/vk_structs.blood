@@ -2764,6 +2764,22 @@ pub fn VkPhysicalDeviceIndexTypeUint8Features.empty() -> VkPhysicalDeviceIndexTy
 }
 
 @repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT {
+    pub s_type: u32
+    pub p_next: u64
+    pub legacy_vertex_attributes: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.empty() -> VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT {
+    VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LEGACY_VERTEX_ATTRIBUTES_FEATURES_EXT
+        p_next: 0
+        legacy_vertex_attributes: 0
+    }
+}
+
+@repr(C) @derive(Copy)
 pub struct VkPhysicalDeviceLimits {
     pub max_image_dimension1_d: u32
     pub max_image_dimension2_d: u32
@@ -5222,6 +5238,22 @@ pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.empty() -> VkPhysicalDeviceMainte
         s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR
         p_next: 0
         maintenance8: 0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VkPhysicalDeviceMaintenance9FeaturesKHR {
+    pub s_type: u32
+    pub p_next: u64
+    pub maintenance9: u32
+}
+
+/// Zeroed, with its structure type set.
+pub fn VkPhysicalDeviceMaintenance9FeaturesKHR.empty() -> VkPhysicalDeviceMaintenance9FeaturesKHR {
+    VkPhysicalDeviceMaintenance9FeaturesKHR {
+        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_9_FEATURES_KHR
+        p_next: 0
+        maintenance9: 0
     }
 }
 

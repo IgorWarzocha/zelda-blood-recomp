@@ -273,6 +273,8 @@ pub shareable extern service VulkanMemory {
     fn load_vk_physical_device_image_format_info2(at: u64, mut values: [VkPhysicalDeviceImageFormatInfo2], size: u64) = "zvk_load"
     fn store_vk_physical_device_index_type_uint8_features(at: u64, values: [VkPhysicalDeviceIndexTypeUint8Features], size: u64) = "zvk_store"
     fn load_vk_physical_device_index_type_uint8_features(at: u64, mut values: [VkPhysicalDeviceIndexTypeUint8Features], size: u64) = "zvk_load"
+    fn store_vk_physical_device_legacy_vertex_attributes_features_ext(at: u64, values: [VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT], size: u64) = "zvk_store"
+    fn load_vk_physical_device_legacy_vertex_attributes_features_ext(at: u64, mut values: [VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT], size: u64) = "zvk_load"
     fn store_vk_physical_device_limits(at: u64, values: [VkPhysicalDeviceLimits], size: u64) = "zvk_store"
     fn load_vk_physical_device_limits(at: u64, mut values: [VkPhysicalDeviceLimits], size: u64) = "zvk_load"
     fn store_vk_physical_device_maintenance3_properties(at: u64, values: [VkPhysicalDeviceMaintenance3Properties], size: u64) = "zvk_store"
@@ -459,6 +461,8 @@ pub shareable extern service VulkanMemory {
     fn load_vk_device_fault_info_khr(at: u64, mut values: [VkDeviceFaultInfoKHR], size: u64) = "zvk_load"
     fn store_vk_physical_device_maintenance8_features_khr(at: u64, values: [VkPhysicalDeviceMaintenance8FeaturesKHR], size: u64) = "zvk_store"
     fn load_vk_physical_device_maintenance8_features_khr(at: u64, mut values: [VkPhysicalDeviceMaintenance8FeaturesKHR], size: u64) = "zvk_load"
+    fn store_vk_physical_device_maintenance9_features_khr(at: u64, values: [VkPhysicalDeviceMaintenance9FeaturesKHR], size: u64) = "zvk_store"
+    fn load_vk_physical_device_maintenance9_features_khr(at: u64, mut values: [VkPhysicalDeviceMaintenance9FeaturesKHR], size: u64) = "zvk_load"
     fn store_vk_physical_device_shader_fma_features_khr(at: u64, values: [VkPhysicalDeviceShaderFmaFeaturesKHR], size: u64) = "zvk_store"
     fn load_vk_physical_device_shader_fma_features_khr(at: u64, mut values: [VkPhysicalDeviceShaderFmaFeaturesKHR], size: u64) = "zvk_load"
     fn store_vk_physical_device_maintenance10_features_khr(at: u64, values: [VkPhysicalDeviceMaintenance10FeaturesKHR], size: u64) = "zvk_store"
@@ -5256,6 +5260,44 @@ pub fn VkPhysicalDeviceIndexTypeUint8Features.read_all(a: CallArena, at: u64, co
     out
 }
 
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.chain(move v: VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.put(v: VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>())
+    VulkanMemory.store_vk_physical_device_legacy_vertex_attributes_features_ext(at, [v], std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.put_all(values: [VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>() * values.len())
+    VulkanMemory.store_vk_physical_device_legacy_vertex_attributes_features_ext(at, values, std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>())
+    at
+}
+
+pub fn VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.read(a: CallArena, at: u64) -> VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>())
+    let out: [VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT; 1] = [VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.empty(); 1]
+    VulkanMemory.load_vk_physical_device_legacy_vertex_attributes_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT> = Vec.filled(count, VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>() * count)
+        VulkanMemory.load_vk_physical_device_legacy_vertex_attributes_features_ext(at, mut out, std.mem.size_of<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>())
+    }
+    out
+}
+
 pub fn VkPhysicalDeviceLimits.put(v: VkPhysicalDeviceLimits, mut a: CallArena) -> u64 needs { VulkanMemory } {
     let at = a.reserve(std.mem.size_of<VkPhysicalDeviceLimits>())
     VulkanMemory.store_vk_physical_device_limits(at, [v], std.mem.size_of<VkPhysicalDeviceLimits>())
@@ -8604,6 +8646,44 @@ pub fn VkPhysicalDeviceMaintenance8FeaturesKHR.read_all(a: CallArena, at: u64, c
     if count > 0 {
         a.check(at, std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>() * count)
         VulkanMemory.load_vk_physical_device_maintenance8_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance8FeaturesKHR>())
+    }
+    out
+}
+
+/// Put this at the front of a `pNext` chain and return its own address.
+pub fn VkPhysicalDeviceMaintenance9FeaturesKHR.chain(move v: VkPhysicalDeviceMaintenance9FeaturesKHR, mut a: CallArena, mut head: u64) -> u64 needs { VulkanMemory } {
+    v.p_next = head
+    head = v.put(mut a)
+    head
+}
+
+pub fn VkPhysicalDeviceMaintenance9FeaturesKHR.put(v: VkPhysicalDeviceMaintenance9FeaturesKHR, mut a: CallArena) -> u64 needs { VulkanMemory } {
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>())
+    VulkanMemory.store_vk_physical_device_maintenance9_features_khr(at, [v], std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceMaintenance9FeaturesKHR.put_all(values: [VkPhysicalDeviceMaintenance9FeaturesKHR], mut a: CallArena) -> u64 needs { VulkanMemory } {
+    if values.len() == 0 {
+        return 0
+    }
+    let at = a.reserve(std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>() * values.len())
+    VulkanMemory.store_vk_physical_device_maintenance9_features_khr(at, values, std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>())
+    at
+}
+
+pub fn VkPhysicalDeviceMaintenance9FeaturesKHR.read(a: CallArena, at: u64) -> VkPhysicalDeviceMaintenance9FeaturesKHR needs { VulkanMemory } {
+    a.check(at, std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>())
+    let out: [VkPhysicalDeviceMaintenance9FeaturesKHR; 1] = [VkPhysicalDeviceMaintenance9FeaturesKHR.empty(); 1]
+    VulkanMemory.load_vk_physical_device_maintenance9_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>())
+    out[0]
+}
+
+pub fn VkPhysicalDeviceMaintenance9FeaturesKHR.read_all(a: CallArena, at: u64, count: u64) -> Vec<VkPhysicalDeviceMaintenance9FeaturesKHR> needs { VulkanMemory } {
+    let out: Vec<VkPhysicalDeviceMaintenance9FeaturesKHR> = Vec.filled(count, VkPhysicalDeviceMaintenance9FeaturesKHR.empty())
+    if count > 0 {
+        a.check(at, std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>() * count)
+        VulkanMemory.load_vk_physical_device_maintenance9_features_khr(at, mut out, std.mem.size_of<VkPhysicalDeviceMaintenance9FeaturesKHR>())
     }
     out
 }

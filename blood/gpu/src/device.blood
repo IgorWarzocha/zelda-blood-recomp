@@ -25,6 +25,7 @@ priv fn enabled_extensions(s: Support, c: Caps) -> Vec<str> {
     let choices = [
         (c.maintenance8, "VK_KHR_maintenance8"),
         (c.maintenance10, "VK_KHR_maintenance10"),
+        (c.maintenance9, "VK_KHR_maintenance9"),
         (c.fault_reports, "VK_KHR_device_fault"),
         (c.maintenance5, "VK_KHR_maintenance5"),
         (c.stencil_export, "VK_EXT_shader_stencil_export"),
@@ -43,6 +44,7 @@ priv fn enabled_extensions(s: Support, c: Caps) -> Vec<str> {
         (c.view_2d, "VK_EXT_image_2d_view_of_3d"),
         (c.descriptor_heap, "VK_EXT_descriptor_heap"),
         (c.vertex_input, "VK_EXT_vertex_input_dynamic_state"),
+        (c.legacy_vertices, "VK_EXT_legacy_vertex_attributes"),
         (c.dynamic.logic_op, "VK_EXT_extended_dynamic_state2"),
         (c.dynamic.any(), "VK_EXT_extended_dynamic_state3"),
         (c.pipeline_library, "VK_KHR_pipeline_library"),
@@ -200,6 +202,11 @@ priv fn enabled_features(
         f.maintenance10 = 1
         f.chain(mut a, mut head)
     }
+    if c.maintenance9 {
+        let f = vulkan_sys.VkPhysicalDeviceMaintenance9FeaturesKHR.empty()
+        f.maintenance9 = 1
+        f.chain(mut a, mut head)
+    }
     if c.generated.is_some() {
         let f = vulkan_sys.VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT.empty()
         f.device_generated_commands = 1
@@ -245,6 +252,11 @@ priv fn enabled_features(
     if c.vertex_input {
         let f = vulkan_sys.VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT.empty()
         f.vertex_input_dynamic_state = 1
+        f.chain(mut a, mut head)
+    }
+    if c.legacy_vertices {
+        let f = vulkan_sys.VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT.empty()
+        f.legacy_vertex_attributes = 1
         f.chain(mut a, mut head)
     }
     if c.divisors {
