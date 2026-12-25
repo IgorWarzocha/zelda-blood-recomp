@@ -53,7 +53,7 @@ priv fn present_failed(result: i32) -> bool fails { Error } {
 }
 
 /// Mailbox unless told otherwise: the newest picture is shown without waiting.
-priv fn present_mode(modes: [u32]) -> u32 needs { std.sys.Env, std.sys.Stdio } {
+priv fn present_mode(modes: [u32], wanted: Option<str>) -> u32 needs { std.sys.Stdio } {
     let has = Vec<u32>.with_capacity(modes.len())
     for m in modes {
         has.push(m)
@@ -61,7 +61,7 @@ priv fn present_mode(modes: [u32]) -> u32 needs { std.sys.Env, std.sys.Stdio } {
     let mailbox = vulkan_sys.VK_PRESENT_MODE_MAILBOX_KHR
     let immediate = vulkan_sys.VK_PRESENT_MODE_IMMEDIATE_KHR
     let fifo = vulkan_sys.VK_PRESENT_MODE_FIFO_KHR
-    if std.sys.Env.var("VK_PRESENT") is .Some(asked) {
+    if wanted is .Some(asked) {
         if asked == "fifo" {
             return fifo
         }
@@ -75,15 +75,16 @@ priv fn present_mode(modes: [u32]) -> u32 needs { std.sys.Env, std.sys.Stdio } {
     if has.contains(mailbox) { mailbox } else { fifo }
 }
 
-/// None when the surface is lost or has no size.
+/// None when the surface is lost or has no size. `present_as` names a present mode.
 fn Swapchain.new(
     device: Device,
     surface: u64,
     width: u32,
     height: u32,
     want_srgb: bool,
+    present_as: Option<str>,
     mut a: vulkan_sys.CallArena
-) -> Option<Swapchain> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Env, std.sys.Stdio } fails { Error } {
+) -> Option<Swapchain> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     a.clear()
     if width == 0 || height == 0 {
         return .None
@@ -138,7 +139,7 @@ fn Swapchain.new(
     if present_failed(vulkan_sys.VulkanRaw.get_physical_device_surface_present_modes_khr(device.physical, surface, count, modes_at))? {
         return .None
     }
-    let mode = present_mode(a.read_u32s(modes_at, a.read_u32(count).to_u64()))
+    let mode = present_mode(a.read_u32s(modes_at, a.read_u32(count).to_u64()), present_as)
 
     let info = vulkan_sys.VkSwapchainCreateInfoKHR.empty()
     info.surface = surface

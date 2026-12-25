@@ -15,6 +15,8 @@ pub struct Presenter {
     abandoned: Vec<u64>
     overlay: Option<Overlay>
     picture: Option<Picture>
+    /// The present mode `VK_PRESENT` names.
+    mode: Option<str>
 }
 
 /// A finished image, already encoded for display and in the general layout.
@@ -38,7 +40,7 @@ pub fn Presenter.new(
     g: Gpu,
     instance: u64,
     surface: u64
-) -> Presenter needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+) -> Presenter needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Env, std.sys.Stdio } fails { Error } {
     Presenter {
         gpu: Gpu.window_peer(g)?
         instance
@@ -47,6 +49,7 @@ pub fn Presenter.new(
         abandoned: []
         overlay: .None
         picture: .None
+        mode: std.sys.Env.var("VK_PRESENT")
     }
 }
 
@@ -153,9 +156,7 @@ priv fn Presenter.draw(
     let .Some(chain) = std.mem.replace(mut p.chain, .None) else {
         fail .Surface
     }
-    let .Some(picture) = std.mem.replace(mut p.picture, .None) else {
-        fail .Mismatch
-    }
+    let picture = std.mem.replace(mut p.picture, .None)
     p.gpu.wait(chain.values[index])?
     if overlay is .Some(pixels) {
         p.overlay = .Some(Overlay.prepare(std.mem.replace(mut p.overlay, .None), mut p.gpu, pixels, chain.format)?)
@@ -163,31 +164,37 @@ priv fn Presenter.draw(
     let command = p.gpu.command()?
     p.gpu.arena.clear()
     let target = Image { raw: chain.images[index], kind: vulkan_sys.VK_IMAGE_TYPE_2D, format: chain.format, width: chain.width, height: chain.height,
-        depth: 1, levels: 1, layers: 1, samples: 1, aspect: vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, usage: 0, memory: picture.image.memory }
+        depth: 1, levels: 1, layers: 1, samples: 1, aspect: vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, usage: 0, memory: Allocation.none() }
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     let copying = vulkan_sys.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
     target.order(command, COPY_WRITE, COPY_WRITE, vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED, copying, mut p.gpu.arena)
-    let (x, y, width, height) = fit(picture.crop.extent, chain.width, chain.height)
+    let (x, y, width, height) = if picture is .Some(v) { fit(v.crop.extent, chain.width, chain.height) } else { (0u32, 0u32, 0u32, 0u32) }
     if width != chain.width || height != chain.height {
         let black = vulkan_sys.VkClearColorValue { words: [0, 0, 0, 0x3f800000] }
         let whole = one_level()
         vulkan_sys.VulkanRaw.cmd_clear_color_image(command, target.raw, copying, black.put(mut p.gpu.arena), 1, whole.put(mut p.gpu.arena))
         target.order(command, COPY_WRITE, COPY_WRITE, copying, copying, mut p.gpu.arena)
     }
-    let blit = vulkan_sys.VkImageBlit.empty()
-    blit.src_subresource.aspect_mask = picture.image.aspect
-    blit.src_subresource.layer_count = 1
-    blit.dst_subresource = blit.src_subresource
-    let from = picture.crop.offset
-    blit.src_offsets = [
-        vulkan_sys.VkOffset3D { x: from.x, y: from.y, z: 0 },
-        vulkan_sys.VkOffset3D { x: from.x + picture.crop.extent.width.to_i32(), y: from.y + picture.crop.extent.height.to_i32(), z: 1 }
-    ]
-    blit.dst_offsets = [
-        vulkan_sys.VkOffset3D { x: x.to_i32(), y: y.to_i32(), z: 0 },
-        vulkan_sys.VkOffset3D { x: (x + width).to_i32(), y: (y + height).to_i32(), z: 1 }
-    ]
-    vulkan_sys.VulkanRaw.cmd_blit_image(command, picture.image.raw, general, target.raw, copying, 1, blit.put(mut p.gpu.arena), vulkan_sys.VK_FILTER_LINEAR)
+    let waits: Vec<Wait> = []
+    if picture is .Some(v) {
+        let blit = vulkan_sys.VkImageBlit.empty()
+        blit.src_subresource.aspect_mask = v.image.aspect
+        blit.src_subresource.layer_count = 1
+        blit.dst_subresource = blit.src_subresource
+        let from = v.crop.offset
+        blit.src_offsets = [
+            vulkan_sys.VkOffset3D { x: from.x, y: from.y, z: 0 },
+            vulkan_sys.VkOffset3D { x: from.x + v.crop.extent.width.to_i32(), y: from.y + v.crop.extent.height.to_i32(), z: 1 }
+        ]
+        blit.dst_offsets = [
+            vulkan_sys.VkOffset3D { x: x.to_i32(), y: y.to_i32(), z: 0 },
+            vulkan_sys.VkOffset3D { x: (x + width).to_i32(), y: (y + height).to_i32(), z: 1 }
+        ]
+        vulkan_sys.VulkanRaw.cmd_blit_image(command, v.image.raw, general, target.raw, copying, 1, blit.put(mut p.gpu.arena), vulkan_sys.VK_FILTER_LINEAR)
+        if v.after.semaphore != 0 {
+            waits.push(v.after)
+        }
+    }
     let show = vulkan_sys.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
     let nothing = Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_NONE, access: 0 }
     let drawn = overlay.is_some()
@@ -201,13 +208,11 @@ priv fn Presenter.draw(
     } else {
         target.order(command, COPY_WRITE, nothing, copying, show, mut p.gpu.arena)
     }
-    let waits: Vec<Wait> = []
-    if picture.after.semaphore != 0 {
-        waits.push(picture.after)
-        picture.after = Wait { semaphore: 0, value: 0 }
-    }
     chain.values[index] = p.gpu.submit(waits, .Some(chain.ready[index]))?
-    p.picture = .Some(picture)
+    p.picture = match move picture {
+        .Some(v) => .Some(Picture { after: Wait { semaphore: 0, value: 0 }, ..v })
+        .None => .None
+    }
     p.chain = .Some(chain)
 }
 
@@ -249,7 +254,7 @@ pub fn Presenter.close(
     }
 }
 
-/// Show the current picture in a window of this size, trying for at most
+/// Show the current picture, or black before the first, in a window of this size, trying for at most
 /// `patience` nanoseconds to get an image from the window.
 pub fn Presenter.show(
     mut p: Presenter,
@@ -257,10 +262,10 @@ pub fn Presenter.show(
     height: u32,
     overlay: Option<OverlayPixels>,
     patience: u64
-) -> Shown needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Error } {
+) -> Shown needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
     p.collect_fences()
     p.gpu.collect()?
-    let encoded = if p.picture is .Some(picture) { srgb(picture.image.format) } else { fail .Mismatch }
+    let encoded = if p.picture is .Some(picture) { srgb(picture.image.format) } else { false }
     let started = std.sys.Clock.now()
     let ready: Option<Held> = .None
     let fresh = false
@@ -271,7 +276,7 @@ pub fn Presenter.show(
         let current = if p.chain is .Some(c) { c.asked == (width, height) && srgb(c.format) == encoded } else { false }
         if !current {
             p.drop_chain()?
-            p.chain = Swapchain.new(p.gpu.device, p.surface, width, height, encoded, mut p.gpu.arena)?
+            p.chain = Swapchain.new(p.gpu.device, p.surface, width, height, encoded, p.mode, mut p.gpu.arena)?
             fresh = true
         }
         let got = p.acquire(patience)?

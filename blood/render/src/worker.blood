@@ -6,37 +6,31 @@ namespace render
 /// The longest the card may take before we say so.
 priv const SLOW_NS: u64 = 5_000_000_000
 
-pub linear struct Worker {
+linear struct Worker {
     world: World
     queues: Vec<Queue>
     /// Shaders read ahead of their first draw.
     ready: u64
 }
 
-/// `memory` is the file behind the game's memory, which starts at `base`, and
-/// `prepared` the directory of shaders compiled before.
-pub fn Worker.open(
+fn Worker.open(
     move g: gpu.Gpu,
-    memory: i32,
-    base: u64,
-    bytes: u64,
-    clock_hz: u64,
-    prepared: str,
+    s: Setup,
     due: std.sync.Channel<Due>,
     frames: std.sync.Channel<Frame>
 ) -> Worker needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Fs, std.sys.Stdio } fails { gpu.Error, shader.Error } {
-    let shared = gpu.GuestMemory.new(g, memory, bytes)?
+    let shared = gpu.GuestMemory.new(g, s.memory, s.bytes)?
     let table = gpu.PageTable.new(mut g)?
-    let recorder = gpu.Recorder.new(mut g, clock_hz)?
+    let recorder = gpu.Recorder.new(mut g, s.clock_hz)?
     let textures = graphics.Textures.new(mut g)?
     let card = Card.new(move g, move recorder, graphics.Space.new(move shared, move table), move textures)
     let pipelines = Pipelines.new(card.gpu)?
-    let shaders = Shaders.open(prepared)?
-    Worker { world: World.new(move card, move shaders, move pipelines, base, due.sink(), frames.sink()), queues: [], ready: 0 }
+    let shaders = Shaders.open(s.prepared)?
+    Worker { world: World.new(move card, move shaders, move pipelines, s.base, due.sink(), frames.sink()), queues: [], ready: 0 }
 }
 
 /// Finish what was handed over and let go of everything.
-pub fn Worker.close(
+fn Worker.close(
     move r: Worker
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Fs, std.sys.Stdio } fails { gpu.Error } {
     let Worker { world, .. } = r
@@ -69,7 +63,7 @@ priv fn let_go(
 }
 
 /// Serve the game until it hangs up.
-pub fn Worker.run(
+fn Worker.run(
     mut r: Worker,
     f: nvn_api.Front,
     work: std.sync.Channel<nvn_api.Work>
@@ -298,7 +292,7 @@ priv fn World.change(
 }
 
 /// Tell the game's threads how far the card has got, until the worker hangs up.
-pub fn watch(
+fn watch(
     device: gpu.Device,
     timeline: gpu.Timeline,
     f: nvn_api.Front,

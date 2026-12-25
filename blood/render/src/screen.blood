@@ -1,0 +1,206 @@
+namespace render
+
+// The window's thread. It shows each picture when the game's clock says so,
+// and keeps the window alive while the game shows nothing.
+
+/// How long to go without a picture before looking at the window again.
+priv const IDLE_NS: u64 = 100_000_000
+/// How long the window may keep all its images before a picture is dropped.
+priv const PATIENCE_NS: u64 = 100_000_000
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const REFRESH: u64 = 60
+
+/// What the thread with the window and the one that shows pictures tell each
+/// other.
+pub struct Window {
+    /// Width, and height from bit 32.
+    priv size: std.sync.Atomic<u64>
+    /// A surface to use from now on.
+    priv offered: std.sync.Atomic<u64>
+    priv wants_surface: std.sync.Atomic<bool>
+    /// The newest overlay not yet picked up.
+    priv overlay: std.sync.Mutex<Vec<Option<gpu.OverlayPixels>>>
+    priv shown: std.sync.Atomic<u64>
+    priv acquire_ns: std.sync.Atomic<u64>
+    priv present_ns: std.sync.Atomic<u64>
+}
+
+/// The game's pictures that reached the window, and nanoseconds spent getting
+/// images from the window and giving them back.
+@derive(Copy)
+pub struct Tally {
+    pub shown: u64
+    pub acquire_ns: u64
+    pub present_ns: u64
+}
+
+pub fn Window.new(width: u32, height: u32) -> Window {
+    Window {
+        size: std.sync.Atomic.new(pack(width, height))
+        offered: std.sync.Atomic.new(0)
+        wants_surface: std.sync.Atomic.new(false)
+        overlay: std.sync.Mutex.new([])
+        shown: std.sync.Atomic.new(0)
+        acquire_ns: std.sync.Atomic.new(0)
+        present_ns: std.sync.Atomic.new(0)
+    }
+}
+
+pub fn Window.close(move w: Window) {
+    let Window { overlay, .. } = w
+    let _ = overlay.into_inner()
+}
+
+priv fn pack(width: u32, height: u32) -> u64 {
+    width.to_u64() | (height.to_u64() << 32)
+}
+
+pub fn Window.resize(w: Window, width: u32, height: u32) {
+    w.size.store(pack(width, height), .Release)
+}
+
+/// Whether to make a new surface and `offer` it.
+pub fn Window.needs_surface(w: Window) -> bool {
+    w.wants_surface.load(.Acquire)
+}
+
+pub fn Window.offer(w: Window, surface: u64) {
+    w.wants_surface.store(false, .Release)
+    w.offered.store(surface, .Release)
+}
+
+/// Put pixels over the game's picture, or nothing.
+pub fn Window.put_overlay(w: Window, move pixels: Option<gpu.OverlayPixels>) {
+    w.overlay.with { mut waiting =>
+        waiting.clear()
+        waiting.push(pixels)
+    }
+}
+
+pub fn Window.tally(w: Window) -> Tally {
+    Tally { shown: w.shown.load(.Relaxed), acquire_ns: w.acquire_ns.load(.Relaxed), present_ns: w.present_ns.load(.Relaxed) }
+}
+
+priv struct Screen {
+    presenter: gpu.Presenter
+    overlay: Option<gpu.OverlayPixels>
+    /// The window size last shown at.
+    size: u64
+    /// When the last picture was due.
+    due: u64
+}
+
+/// Pick up what the window's thread left. True if the window looks different.
+priv fn Screen.catch_up(mut s: Screen, w: Window) -> bool needs { vulkan_sys.VulkanRaw } {
+    let offered = w.offered.swap(0, .AcqRel)
+    if offered != 0 {
+        s.presenter.replace_surface(offered)
+    }
+    let fresh = w.overlay.with { mut waiting => waiting.pop() ?? .Some(gpu.OverlayPixels { version: std.u64.MAX, width: 0, height: 0, rgba: [] }) }
+    let changed = if fresh is .Some(o) { o.version != std.u64.MAX } else { true }
+    if changed {
+        s.overlay = fresh
+    }
+    changed || offered != 0 || w.size.load(.Acquire) != s.size
+}
+
+/// Show what there is. True if it reached the window.
+priv fn Screen.show(
+    mut s: Screen,
+    w: Window
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
+    s.size = w.size.load(.Acquire)
+    let (width, height) = ((s.size & 0xffff_ffff).to_u32(), (s.size >> 32).to_u32())
+    if width == 0 || height == 0 {
+        return false
+    }
+    let shown = s.presenter.show(width, height, s.overlay, PATIENCE_NS)?
+    if s.presenter.lost_surface() {
+        w.wants_surface.store(true, .Release)
+    }
+    match shown {
+        .Displayed { acquire_ns, present_ns } => {
+            let _ = w.acquire_ns.fetch_add(acquire_ns, .Relaxed)
+            let _ = w.present_ns.fetch_add(present_ns, .Relaxed)
+            true
+        }
+        .Skipped { .. } => false
+    }
+}
+
+/// Wait until the picture after the last one is due, `interval` refreshes
+/// later. One that comes late starts the count anew.
+priv fn Screen.pace(mut s: Screen, interval: u32) needs { std.sys.Clock, std.tasks.Tasks } {
+    let gap = interval.to_u64() * SECOND_NS / REFRESH
+    let now = std.sys.Clock.now()
+    let due = s.due + gap
+    if due > now {
+        std.tasks.sleep(std.time.nanos(due - now)) ?? ()
+        s.due = due
+    } else {
+        // A little late must not make every later one late as well.
+        s.due = if now - due < gap / 2 { due } else { now }
+    }
+}
+
+/// Show the game's pictures until the thread that owns the card hangs up.
+/// Without a presenter nothing is shown and nothing waits.
+fn present(
+    move presenter: Option<gpu.Presenter>,
+    f: nvn_api.Front,
+    w: Window,
+    frames: std.sync.Channel<Frame>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { gpu.Error } {
+    let .Some(p) = presenter else {
+        loop {
+            let frame = frames.recv() catch {
+                std.sync.ChannelClosed { .. } => return
+            }
+            f.board.finish(frame.shown)
+        }
+    }
+    let s = Screen { presenter: p, overlay: .None, size: 0, due: 0 }
+    let ended = try s.serve(f, w, frames)
+    let Screen { presenter: last, .. } = s
+    last.close()?
+    ended?
+}
+
+priv fn Screen.serve(
+    mut s: Screen,
+    f: nvn_api.Front,
+    w: Window,
+    frames: std.sync.Channel<Frame>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { gpu.Error } {
+    loop {
+        match move frames.recv_timeout(IDLE_NS) {
+            .Ok(frame) => {
+                let Frame { picture, interval, shown } = frame
+                let _ = s.catch_up(w)
+                if interval > 0 {
+                    s.pace(interval)
+                }
+                if picture is .None {
+                    // It could not be made, and the game must not wait for it.
+                    f.board.finish(shown)
+                    continue
+                }
+                if move picture is .Some(p) {
+                    s.presenter.take(p)?
+                }
+                if s.show(w)? {
+                    let _ = w.shown.fetch_add(1, .Relaxed)
+                }
+                f.board.finish(shown)
+            }
+            .Err(why) => {
+                if why == .Closed {
+                    return
+                }
+                if s.catch_up(w) {
+                    let _ = s.show(w)?
+                }
+            }
+        }
+    }
+}

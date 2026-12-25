@@ -19,7 +19,7 @@ struct Signal {
 }
 
 /// Moments that are over when the card reaches `value`.
-pub struct Due {
+struct Due {
     value: u64
     moments: Vec<nvn_api.Moment>
     /// Somebody waits for the memory itself.
@@ -27,7 +27,7 @@ pub struct Due {
 }
 
 /// A picture for the window, or none when there was nothing to show.
-pub struct Frame {
+struct Frame {
     picture: Option<gpu.Picture>
     /// Screen refreshes it stays for, 0 for as few as possible.
     interval: u32
@@ -226,6 +226,8 @@ fn World.show(
     let from = w.card.textures.image(k.id)
     let spec = gpu.ImageSpec { format: from.format, width: from.width, height: from.height, usage: vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT }
     let copy = gpu.Image.new(w.card.gpu.device, w.card.gpu.allocator, spec)?
+    w.card.recorder.interrupt(mut w.card.gpu)?
+    copy.begin(mut w.card.gpu, mut w.card.recorder.ordering, false)?
     let all = gpu.Region { aspect: from.aspect, width: from.width, height: from.height }
     w.card.recorder.copy_image(mut w.card.gpu, from, all, copy, all)?
     let c = crop ?? [0, 0, from.width, from.height]

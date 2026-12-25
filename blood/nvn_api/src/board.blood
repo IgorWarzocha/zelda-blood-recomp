@@ -61,6 +61,8 @@ pub struct Board {
     priv lines: Vec<Line>
     priv waiters: std.sync.Mutex<Vec<Waiter>>
     priv tickets: std.sync.Atomic<u64>
+    /// Nothing more will be reported.
+    priv stopped: std.sync.Atomic<bool>
 }
 
 pub fn Board.new() -> Board {
@@ -68,7 +70,7 @@ pub fn Board.new() -> Board {
     for _ in 0..LINES {
         lines.push(Line { asked: std.sync.Atomic.new(0), done: std.sync.Atomic.new(0) })
     }
-    Board { lines, waiters: std.sync.Mutex.new(Vec.new_linear<Waiter>()), tickets: std.sync.Atomic.new(0) }
+    Board { lines, waiters: std.sync.Mutex.new(Vec.new_linear<Waiter>()), tickets: std.sync.Atomic.new(0), stopped: std.sync.Atomic.new(false) }
 }
 
 /// The next point on `line`. Points must reach the render thread in order.
@@ -119,7 +121,8 @@ pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
     let woken = std.sync.Shared.new(std.sync.WaitFlag.new())
     let late = b.waiters.with { mut all =>
         // `finish` stores before it takes this lock, so one of the two sees the other.
-        if b.is_done(m) { true } else {
+        // So does `stop`.
+        if b.is_done(m) || b.is_stopped() { true } else {
             all.push_linear(Waiter { ticket, until: m, woken: woken.share() })
             false
         }
@@ -142,8 +145,25 @@ pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
     b.is_done(m)
 }
 
+/// Nothing more is coming, so nobody should wait for it.
+pub fn Board.stop(b: Board) {
+    b.stopped.store(true, .SeqCst)
+    b.waiters.with { mut all =>
+        while all.len() > 0 {
+            match try all.swap_remove(0) {
+                .Ok(w) => w.let_go(true)
+                .Err(_) => ()
+            }
+        }
+    }
+}
+
+pub fn Board.is_stopped(b: Board) -> bool {
+    b.stopped.load(.SeqCst)
+}
+
 /// Nothing may be waiting any more.
 pub fn Board.close(move b: Board) {
-    let Board { lines: _, waiters, tickets: _ } = b
+    let Board { lines: _, waiters, tickets: _, stopped: _ } = b
     waiters.into_inner().drain_with { move w => w.let_go(true) }
 }

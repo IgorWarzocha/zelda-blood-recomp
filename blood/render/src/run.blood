@@ -1,0 +1,69 @@
+namespace render
+
+// Everything between the game's calls and the window: one thread that owns the
+// card, one that watches it and one that shows pictures.
+
+pub struct Setup {
+    /// The file behind the game's memory, which starts at `base`.
+    pub memory: i32
+    pub base: u64
+    pub bytes: u64
+    /// Ticks of the game's clock in a second.
+    pub clock_hz: u64
+    /// The directory of shaders compiled before.
+    pub prepared: str
+}
+
+/// Serve the game on this thread until `work` closes. Whatever way it ends,
+/// nobody is left waiting on `f`.
+pub fn run(
+    move g: gpu.Gpu,
+    move presenter: Option<gpu.Presenter>,
+    setup: Setup,
+    f: nvn_api.Front,
+    work: std.sync.Channel<nvn_api.Work>,
+    window: Window
+) needs {
+    vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
+    std.tasks.Tasks, std.Unsafe
+} fails { gpu.Error, shader.Error } {
+    let due = std.sync.Channel.unbounded<Due>()
+    let frames = std.sync.Channel.unbounded<Frame>()
+    defer due.release()
+    defer frames.release()
+    let device = g.device.clone()
+    let timeline = g.timeline
+    let ended: Result<(), gpu.Error> = .Ok(())
+    let w = Worker.open(move g, setup, due, frames)?
+    let held: Vec<Option<gpu.Presenter>> = [presenter]
+    let desk = std.sync.Mutex.new(held)
+    scope {
+        let watching = fork {
+            watch(device, timeline, f, due, work) catch {
+                e => { hang_up(f, work); fail e }
+            }
+        }
+        let showing = fork {
+            let mine = desk.with { mut d => d.pop() ?? .None }
+            present(move mine, f, window, frames) catch {
+                e => { hang_up(f, work); fail e }
+            }
+        }
+        ended = try w.run(f, work)
+        hang_up(f, work)
+        due.close()
+        frames.close()
+        if watching.join() is .Err(e) { ended = .Err(e) }
+        if showing.join() is .Err(e) { ended = .Err(e) }
+    }
+    let _ = desk.into_inner()
+    let closed = try w.close()
+    ended?
+    closed?
+}
+
+/// Have the game's threads fail rather than wait for a card nobody serves.
+priv fn hang_up(f: nvn_api.Front, work: std.sync.Channel<nvn_api.Work>) {
+    work.close()
+    f.board.stop()
+}

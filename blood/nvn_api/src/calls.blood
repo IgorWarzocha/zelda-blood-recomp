@@ -52,7 +52,15 @@ pub fn call(f: Front, op: Call, mut c: cpu.Cpu) -> After needs { std.Unsafe, os_
         .Field { op: which } => field(which, mut c)
         .SetView { part } => set_view(part, [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]])?
         .GetView { part } => c.x[0] = get_view(part, [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]])
-        .Object { op: which } => return object(f, which, mut c)?
+        .Object { op: which } => {
+            let after = object(f, which, mut c)?
+            if after is .Wait { .. } {
+                if f.board.is_stopped() {
+                    fail .Fault { why: "graphics have stopped", value: 0 }
+                }
+            }
+            return after
+        }
     }
     .Return
 }
