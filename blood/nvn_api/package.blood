@@ -5,6 +5,7 @@ Package {
         Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },
         Dep { name: "guest", source: .Path { path: "../guest" }, allow_ffi: true },
         Dep { name: "guest_layout", source: .Path { path: "../guest_layout" } },
-        Dep { name: "os_asm", source: .Path { path: "../os_asm" }, allow_ffi: true }
+        Dep { name: "os_asm", source: .Path { path: "../os_asm" }, allow_ffi: true },
+        Dep { name: "tiling", source: .Path { path: "../tiling" } }
     ]
 }

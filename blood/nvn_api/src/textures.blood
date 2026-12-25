@@ -334,7 +334,52 @@ fn write_texels(f: Front, x: [u64; 6], strided: bool) needs { std.Unsafe } fails
             at += r.bytes
         }
     }
+    lay_texels(guest.load<Texture>(x[0]), to.view, texels, r, bytes)?
     f.send(.TexelsIn { to, texels, bytes })?
+}
+
+/// Put texels where they lie in the game's memory, if it can see that. It may
+/// go on to say that this memory is what counts.
+priv fn lay_texels(t: Texture, view: [u8; 16], b: Region, r: Rows, bytes: [u8]) needs { std.Unsafe } fails { Stop } {
+    let base = pool_at(t.pool)?.reachable()
+    if base == 0 { return }
+    let d = t.shape.desc()
+    let l = laid(d)?
+    let first = view[4].to_u32() | (view[5].to_u32() << 8)
+    let deep = d.target == VOLUME
+    let stride = if !d.is_linear() { 0u32 } else {
+        try { guest_layout.linear_stride(d)? } catch { _ => fail Stop.Fault { why: "unknown texture format", value: d.format.to_u64() } }
+    }
+    let at: u64 = 0
+    for i in 0..r.images {
+        let slice = b.z.to_u32() + i.to_u32()
+        let g = geometry(d, l, view[1].to_u32(), if deep { first } else { first + slice })?
+        let left = b.x.to_u64() / g.block.width.to_u64() * g.block.bytes.to_u64()
+        let top = b.y.to_u32() / g.block.height
+        if left + r.bytes > g.row_bytes.to_u64() || top + r.rows.to_u32() > g.rows || deep && slice >= g.slices {
+            fail .Fault { why: "box of texels outside its texture", value: t.id }
+        }
+        let start = base + t.offset + g.base
+        for j in 0..r.rows {
+            let y = top + j.to_u32()
+            if d.is_linear() {
+                guest.write(start + y.to_u64() * stride.to_u64() + left, bytes[at..at + r.bytes])
+                at += r.bytes
+                continue
+            }
+            let x = left
+            let end = left + r.bytes
+            while x < end {
+                // Sixteen bytes beside each other stay together.
+                let next = std.num.min((x | 15) + 1, end)
+                let place = tiling.block_linear_offset(x.to_u32(), y, if deep { slice } else { 0 }, g.row_bytes, g.rows, g.tile_h, g.tile_d)
+                if place < 0 { fail .Fault { why: "texel outside its texture", value: t.id } }
+                guest.write(start + place.to_u64(), bytes[at..at + next - x])
+                at += next - x
+                x = next
+            }
+        }
+    }
 }
 
 /// The game wants texels in its own memory.
