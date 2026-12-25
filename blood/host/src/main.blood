@@ -1,0 +1,18 @@
+namespace host
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Unsafe,
+        platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw
+    } {
+        let arguments = std.os.args()
+        if arguments.len() != 2 {
+            std.sys.Stdio.eprintln("usage: zelda GAME-LIBRARY EXEFS")
+            return 2
+        }
+        match try play(arguments[0], arguments[1]) {
+            .Err(.Fault { detail }) => { std.sys.Stdio.eprintln("zelda: $detail"); 1 }
+            _ => 0
+        }
+    }
+}

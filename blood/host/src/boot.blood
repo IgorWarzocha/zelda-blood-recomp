@@ -1,0 +1,124 @@
+namespace host
+
+// From the game's files to its first instruction.
+
+/// The SDK's startup function, which calls the game's `nnMain`.
+const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
+
+/// Run the game to its end. Fails with what went wrong, if something did.
+pub fn play(library: str, exefs: str) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks,
+    std.Unsafe
+} fails { Halt } {
+    let epoch = std.sys.Clock.now()
+    let native = lifted.open(library, epoch) catch {
+        lifted.Error { detail } => fail Halt.Fault { detail }
+    }
+    let game = load(native, exefs)?
+    choose_code(native)?
+    let main = game.start
+    let space = lay_out(native, game.modules)?
+    let stack = add_stack(mut space) catch {
+        e => { space.close(); fail Halt.Fault { detail: "guest memory: ${e.message()}" } }
+    }
+    let k = kernel.Kernel.with_memory(move space)
+    let first = try {
+        let id = k.spawn_main(stack.0, stack.1)?
+        start_of(k, id)?
+    }
+    let h = Host.new(move k, epoch, move game.constructs)
+    match first {
+        .Ok(s) => h.run(Start { entry: main, ..s })
+        .Err(e) => h.give_up("guest kernel: $e")
+    }
+    let failure = h.failure()
+    h.close()
+    if failure is .Some(detail) {
+        fail .Fault { detail }
+    }
+}
+
+struct Game {
+    modules: Vec<rt_module.LoadedModule>
+    constructs: Vec<Construct>
+    start: u64
+}
+
+/// Read the game's modules and link them to each other and to the host.
+fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails { Halt } {
+    let layout: Vec<rt_module.LayoutEntry> = []
+    for m in native.modules {
+        let .Some(name) = rt_module.ModuleName.from_exefs_name(m.name) else {
+            fail .Fault { detail: "game library holds a module ${m.name}" }
+        }
+        layout.push(rt_module.LayoutEntry { name, base: rt_module.GuestAddr.new(m.base), size: m.size })
+    }
+    let patches: Vec<rt_module.ImagePatch> = []
+    for p in native.patches {
+        patches.push(rt_module.ImagePatch { address: p.address, original: p.original, replacement: p.replacement })
+    }
+    let bindings = rt_module.RelocationBindings { overrides: functions(), observers: [] }
+    let (modules, symbols) = match try rt_module.load_patched_symbols(exefs, layout, bindings, patches) {
+        .Ok(loaded) => loaded
+        .Err(e) => fail .Fault { detail: "game modules in $exefs: $e" }
+    }
+    let constructs: Vec<Construct> = []
+    for m in modules {
+        let name = m.module.name.as_str()
+        let .Some(entry) = m.module.init else { fail .Fault { detail: "$name has no constructors" } }
+        let .Some(flag) = m.module.ctor_flag else { fail .Fault { detail: "$name has no constructor flag" } }
+        constructs.push(Construct { module: name, entry: entry.get(), flag: flag.get() })
+    }
+    let .Some(start) = symbols.get(START) else { fail .Fault { detail: "the game has no startup function" } }
+    Game { modules, constructs, start: start.get() }
+}
+
+/// Settle which variants of the lifted code run and what the host answers.
+fn choose_code(native: lifted.Library) needs { lifted.LiftedRaw } fails { Halt } {
+    let flags: Vec<bool> = Vec.filled(native.table.sets.len(), false)
+    match try lifted.configure_patches(flags) {
+        .Ok(_) => ()
+        .Err(e) => fail .Fault { detail: e.detail }
+    }
+    let answers: Vec<u64> = []
+    for i in 0..CALLBACKS + NAMES.len() {
+        answers.push(address_of(i))
+    }
+    lifted.answer(answers)
+}
+
+/// Guest memory with the game's modules in place.
+fn lay_out(native: lifted.Library, modules: [rt_module.LoadedModule]) -> memory.AddressSpace needs {
+    memory.GuestIo, platform.OsMem
+} fails { Halt } {
+    let ranges: Vec<memory.Range> = []
+    for m in native.modules {
+        ranges.push(memory.Range { base: memory.GuestAddr.new(m.base), size: m.size })
+    }
+    let space = memory.AddressSpace.unreserved()
+    let filled = try {
+        space.reserve(ranges, .None, 0)?
+        for m in modules {
+            space.install_image(memory.ModuleImage {
+                name: m.module.name.as_str(),
+                base: memory.GuestAddr.new(m.module.base.get()),
+                size: m.module.size,
+                text_end: m.module.text_end,
+                data_off: m.module.data_off
+            }, m.image)?
+        }
+    }
+    if filled is .Err(e) {
+        space.close()
+        fail .Fault { detail: "guest memory: ${e.message()}" }
+    }
+    space
+}
+
+/// Back the main thread's stack; gives the stack region.
+fn add_stack(mut space: memory.AddressSpace) -> (u64, u64) needs { platform.OsMem } fails { memory.Error } {
+    let stack = space.layout()?.stack
+    let base = stack.base.get()
+    space.commit_stack(memory.GuestAddr.new(base + stack.size - kernel.MAIN_STACK_BYTES), kernel.MAIN_STACK_BYTES)?
+    (base, stack.size)
+}

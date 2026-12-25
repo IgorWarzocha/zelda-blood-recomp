@@ -25,7 +25,7 @@ pub enum Protect {
 /// - `GuestIo.Live` routes through `os_asm` width-preserving atomic CPU I/O
 ///   and hardware `cas128` (works on `OsMem.Live`, including sub-ranges
 ///   committed via `protect_range`).
-pub service GuestIo {
+pub shareable service GuestIo {
     fn read_bytes(mapping: platform.MemMapping, offset: u64, mut dst: [u8]) -> () fails { platform.Error }
     fn write_bytes(mapping: platform.MemMapping, offset: u64, src: [u8]) -> () fails { platform.Error }
     fn atomic_load_u32(mapping: platform.MemMapping, offset: u64) -> u32 fails { platform.Error }

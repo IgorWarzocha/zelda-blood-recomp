@@ -1,0 +1,309 @@
+namespace host
+
+// Supervisor calls. The guest kernel answers most of them; memory and service
+// calls are routed back here because they can take a while.
+
+const EXIT_THREAD: u32 = 0x0a
+
+const SET_HEAP_SIZE: u32 = 0x01
+const SET_PERMISSION: u32 = 0x02
+const SET_ATTRIBUTE: u32 = 0x03
+const MAP_MEMORY: u32 = 0x04
+const UNMAP_MEMORY: u32 = 0x05
+const QUERY_MEMORY: u32 = 0x06
+const START_THREAD: u32 = 0x09
+const SLEEP_THREAD: u32 = 0x0b
+const CURRENT_CORE: u32 = 0x10
+const CLOSE_HANDLE: u32 = 0x16
+const DEBUG_STRING: u32 = 0x27
+const MAP_PHYSICAL: u32 = 0x2c
+const UNMAP_PHYSICAL: u32 = 0x2d
+
+/// Carry out one supervisor call. On return the thread holds a core and its
+/// registers hold the answer.
+fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} fails { Halt } {
+    if (number == SLEEP_THREAD || number == CURRENT_CORE) && t.lease is .Some(lease) {
+        if lease.service(number, t.lane.state.cpu.x[0], h.now()) is .Some((value, _)) {
+            t.lane.state.cpu.x[0] = value
+            return
+        }
+    }
+    let regs = kernel.Registers.zero()
+    regs.pc = pc
+    for i in 0..regs.x.len() {
+        regs.x[i] = t.lane.state.cpu.x[i]
+    }
+    // The thread to start is looked up first: its handle may be closed right after.
+    let starting: Option<kernel.ThreadId> = if number == START_THREAD {
+        let handle = kernel.Handle.from_raw(regs.x[0].to_u32())
+        h.kernel.with { mut k => k.thread_id(handle) }
+    } else {
+        .None
+    }
+    let (handled, kept) = h.ask_kernel(t.id, number, mut regs)?
+    let routed = false
+    if handled is .Routed { owner } {
+        routed = true
+        match owner {
+            .Memory => h.memory_service(mut t, number, mut regs)?
+            _ => fail .Fault { detail: "supervisor call ${hex(number.to_u64())} at ${hex(pc)}" }
+        }
+    }
+    if number == DEBUG_STRING {
+        let said = h.kernel.with { mut k => k.take_debug_text() }
+        for line in said {
+            std.sys.Stdio.eprintln("game: ${std.text.from_utf8_lossy(line).trim()}")
+        }
+    }
+    for i in 0..regs.x.len() {
+        t.lane.state.cpu.x[i] = regs.x[i]
+    }
+    // The new thread must be on its way before this one can wait for it.
+    if starting is .Some(id) && regs.x[0] == 0 {
+        h.start(id)?
+    }
+    if routed {
+        h.checkpoint(mut t)?
+    } else if !kept {
+        h.keep_core(mut t)?
+    } else {
+        h.check_stop()?
+    }
+}
+
+/// Have the kernel answer, waiting as long as the call waits. Also says
+/// whether the thread is known to still hold its core.
+fn Host.ask_kernel(
+    h: Host,
+    id: kernel.ThreadId,
+    number: u32,
+    mut regs: kernel.Registers
+) -> (kernel.SvcHandled, bool) needs { memory.GuestIo, platform.OsMem, std.sys.Clock } fails { Halt } {
+    let asked = false
+    while true {
+        h.check_stop()?
+        let now = h.now()
+        let before = regs
+        let begun = asked
+        let turn = h.after(h.kernel.with { mut k =>
+            let done = try ask(mut k, id, number, before, begun, now)
+            leave(mut k, move done)
+        })?
+        regs = turn.regs
+        asked = turn.asked
+        match turn.step {
+            .Returned { handled } => return (handled, turn.kept)
+            .Stopped { stop: .Thread } => fail .Thread
+            .Stopped { stop: .Process { code } } => fail .Process { code }
+            .Parked => h.sleep(id, turn.until)
+        }
+    }
+    fail .Thread
+}
+
+struct Turn {
+    step: kernel.SvcStep
+    regs: kernel.Registers
+    /// The kernel has taken the call; from now on only its answer is missing.
+    asked: bool
+    /// The thread was seen holding its core after the answer.
+    kept: bool
+    until: Option<u64>
+}
+
+fn ask(
+    mut k: kernel.Kernel,
+    id: kernel.ThreadId,
+    number: u32,
+    before: kernel.Registers,
+    begun: bool,
+    now: u64
+) -> Turn needs { memory.GuestIo, platform.OsMem } fails { kernel.KernelError } {
+    let turn = Turn { step: .Parked, regs: before, asked: begun, kept: false, until: .None }
+    k.advance_to(now)?
+    if begun {
+        turn.step = k.poll(id, mut turn.regs)?
+    } else if k.process_exit_code() is .Some(code) {
+        turn.step = .Stopped { stop: .Process { code } }
+    } else if k.threads.threads[k.thread_index(id)?].phase == .Running {
+        turn.asked = true
+        turn.step = k.call_svc(id, number, mut turn.regs)?
+    }
+    match turn.step {
+        .Returned { handled } => {
+            let more = handled is .Routed { .. }
+                || number == START_THREAD || number == CLOSE_HANDLE || number == DEBUG_STRING
+            turn.kept = !more && standing(mut k, id)? is .Running
+        }
+        .Parked => turn.until = k.next_wake_ns(id)
+        .Stopped { .. } => ()
+    }
+    turn
+}
+
+/// Hand a thread the kernel has started to a host thread.
+fn Host.start(h: Host, id: kernel.ThreadId) fails { Halt } {
+    h.launch(h.after(h.kernel.with { mut k =>
+        let done = try start_of(k, id)
+        leave(mut k, move done)
+    })?)
+}
+
+/// Give a guest thread a host thread of its own.
+fn Host.launch(h: Host, s: Start) {
+    // Refused only once the game is ending.
+    let _ = h.starts.send(s)
+    let _ = h.openings.send(true)
+}
+
+fn start_of(k: kernel.Kernel, id: kernel.ThreadId) -> Start fails { kernel.KernelError } {
+    let at = k.thread_index(id)?
+    Start {
+        id,
+        entry: k.threads.threads[at].entry,
+        argument: k.threads.threads[at].arg,
+        stack_top: k.threads.threads[at].stack_top,
+        tls: k.threads.threads[at].tls,
+        tlr: k.threads.threads[at].tlr,
+        handle: k.threads.threads[at].handle.raw(),
+        is_main: k.threads.threads[at].is_main
+    }
+}
+
+/// Memory calls. Those that give pages back to the system can take
+/// milliseconds, so the core goes to others meanwhile.
+fn Host.memory_service(h: Host, mut t: Thread, number: u32, mut regs: kernel.Registers) needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    if number == QUERY_MEMORY {
+        h.query_memory(mut regs)?
+        return
+    }
+    let slow = number == SET_HEAP_SIZE || number == UNMAP_MEMORY || number == UNMAP_PHYSICAL
+    let away = slow && h.step_away(t)?
+    let done = try h.change_memory(number, mut regs)
+    if away {
+        let id = t.id
+        h.after(h.kernel.with { mut k =>
+            let done = try k.core_back(id)
+            leave(mut k, move done)
+        })?
+    }
+    match done {
+        .Ok(_) => ()
+        .Err(halt) => fail halt
+    }
+}
+
+fn Host.change_memory(h: Host, number: u32, mut regs: kernel.Registers) needs {
+    memory.GuestIo, platform.OsMem
+} fails { Halt } {
+    let first = memory.GuestAddr.new(regs.x[0])
+    let second = memory.GuestAddr.new(regs.x[1])
+    let regs_in = regs
+    if number == SET_HEAP_SIZE {
+        let grown = std.sync.Shared.with_mutex(h.space) { mut space => try space.set_heap_size(regs_in.x[1]) }
+        match grown {
+            .Ok(base) => {
+                regs.x[0] = 0
+                regs.x[1] = base.get()
+            }
+            .Err(.HeapSize { result }) => regs.x[0] = result.get().to_u64()
+            .Err(e) => fail .Fault { detail: "guest memory: ${e.message()}" }
+        }
+        return
+    }
+    let result = std.sync.Shared.with_mutex(h.space) { mut space =>
+        try {
+            match number {
+                SET_PERMISSION => {
+                    if permission(regs_in.x[2]) is .Some(p) {
+                        space.set_permission(first, regs_in.x[1], p)?
+                    } else {
+                        memory.SvcResult.invalid_new_permission()
+                    }
+                }
+                SET_ATTRIBUTE => space.set_attribute(
+                    first,
+                    regs_in.x[1],
+                    memory.MemoryAttr.new(regs_in.x[2].to_u32()),
+                    memory.MemoryAttr.new(regs_in.x[3].to_u32())
+                )?
+                MAP_MEMORY => space.map(first, second, regs_in.x[2])?
+                UNMAP_MEMORY => space.unmap(first, second, regs_in.x[2])?
+                MAP_PHYSICAL => space.map_physical(first, regs_in.x[1])?
+                _ => space.unmap_physical(first, regs_in.x[1])?
+            }
+        }
+    }
+    match result {
+        .Ok(code) => regs.x[0] = code.get().to_u64()
+        .Err(e) => fail .Fault { detail: "guest memory: ${e.message()}" }
+    }
+}
+
+fn permission(raw: u64) -> Option<memory.Permission> {
+    match raw.to_u32() {
+        0 => .Some(.None)
+        1 => .Some(.Read)
+        3 => .Some(.ReadWrite)
+        5 => .Some(.ReadExecute)
+        _ => .None
+    }
+}
+
+fn Host.query_memory(h: Host, mut regs: kernel.Registers) needs { memory.GuestIo } fails { Halt } {
+    let out = regs.x[0]
+    let address = regs.x[2]
+    let found = std.sync.Shared.with_mutex(h.space) { mut space => try space.query(memory.GuestAddr.new(address)) }
+    let info = match found {
+        .Ok(info) => info
+        .Err(e) => fail .Fault { detail: "guest memory: ${e.message()}" }
+    }
+    // The main thread's stack is not a mapping of its own.
+    let view = h.kernel.with { mut k =>
+        k.finish_query(address, kernel.QueryView {
+            base: info.base.get(),
+            size: info.size,
+            state: info.state.raw(),
+            perm: info.perm.raw()
+        })
+    }
+    let attribute = if view.state == memory.MemoryState.Stack.raw() { 0 } else { info.attr.get() }
+    if out != 0 {
+        let record = std.bytes.Bytes.with_capacity(40)
+        record.push_u64_le(view.base)
+        record.push_u64_le(view.size)
+        record.push_u32_le(view.state)
+        record.push_u32_le(attribute)
+        record.push_u32_le(view.perm)
+        record.push_u32_le(info.ipc)
+        record.push_u32_le(info.device)
+        record.push_u32_le(0)
+        h.write(out, record)?
+    }
+    regs.x[0] = 0
+    regs.x[1] = 0
+}
+
+/// Copy into guest memory.
+pub fn Host.write(h: Host, address: u64, bytes: [u8]) needs { memory.GuestIo } fails { Halt } {
+    let done = std.sync.Shared.with_mutex(h.space) { mut space => try space.write(memory.GuestAddr.new(address), bytes) }
+    if done is .Err(e) {
+        fail .Fault { detail: "guest memory: ${e.message()}" }
+    }
+}
+
+/// Copy `count` bytes out of guest memory.
+pub fn Host.read(h: Host, address: u64, count: u64) -> Vec<u8> needs { memory.GuestIo } fails { Halt } {
+    let done = std.sync.Shared.with_mutex(h.space) { mut space =>
+        let out: Vec<u8> = Vec.filled(count, 0)
+        try { space.read(memory.GuestAddr.new(address), mut out)?; out }
+    }
+    match done {
+        .Ok(bytes) => bytes
+        .Err(e) => fail .Fault { detail: "guest memory: ${e.message()}" }
+    }
+}

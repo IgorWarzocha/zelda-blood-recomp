@@ -1,0 +1,13 @@
+Package {
+    name: "host"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },
+        Dep { name: "kernel", source: .Path { path: "../kernel" }, allow_ffi: true },
+        Dep { name: "lifted", source: .Path { path: "../lifted" }, allow_ffi: true },
+        Dep { name: "memory", source: .Path { path: "../memory" }, allow_ffi: true },
+        Dep { name: "os_asm", source: .Path { path: "../os_asm" }, allow_ffi: true },
+        Dep { name: "platform", source: .Path { path: "../platform" }, allow_ffi: true },
+        Dep { name: "rt_module", source: .Path { path: "../rt_module" }, allow_ffi: true }
+    ]
+}

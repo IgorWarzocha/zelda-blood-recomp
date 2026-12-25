@@ -1,0 +1,86 @@
+namespace host
+
+// Functions of the game's SDK that the host carries out itself.
+
+/// Where the game sees the host's functions: one every 16 bytes.
+const FUNCTIONS: u64 = 0x70_2000_0000
+
+/// The SDK functions, in the order of their addresses, which start after the
+/// loader's callbacks.
+const NAMES: [str; 4] = [
+    kernel.SYM_INITIALIZE_FIBER,
+    kernel.SYM_FINALIZE_FIBER,
+    kernel.SYM_SWITCH_TO_FIBER,
+    kernel.SYM_GET_CURRENT_FIBER
+]
+
+/// What the SDK calls back while it starts: modules are linked, run their
+/// constructors, and the game is leaving.
+const LINKED: u64 = 0
+const CONSTRUCT: u64 = 1
+const LEAVE: u64 = 2
+const CALLBACKS: u64 = 3
+
+fn address_of(function: u64) -> u64 {
+    FUNCTIONS + 16 * function
+}
+
+/// The addresses to link the game's imports to.
+fn functions() -> Vec<rt_module.HostSymbol> {
+    let out: Vec<rt_module.HostSymbol> = []
+    for i in 0..NAMES.len() {
+        out.push(rt_module.HostSymbol {
+            name: NAMES[i].clone(),
+            address: rt_module.GuestAddr.new(address_of(CALLBACKS + i))
+        })
+    }
+    out
+}
+
+fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} fails { Halt } {
+    t.lane.state.cpu.pc = address
+    let at = (address - FUNCTIONS) / 16
+    match at {
+        LINKED => ()
+        CONSTRUCT => h.construct(mut t)?
+        LEAVE => fail .Fault { detail: "the game left by itself" }
+        3 => {
+            let made = h.fibers.with { mut f =>
+                try f.create(
+                    t.lane.state.cpu.x[0],
+                    t.lane.state.cpu.x[1],
+                    t.lane.state.cpu.x[2],
+                    t.lane.state.cpu.x[3],
+                    t.lane.state.cpu.x[4]
+                )
+            }
+            if made is .Err(e) { fail .Fault { detail: e.detail } }
+        }
+        4 => {
+            let gone = h.fibers.with { mut f => try f.finalize(t.lane.state.cpu.x[0]) }
+            if gone is .Err(e) { fail .Fault { detail: e.detail } }
+        }
+        5 => {
+            let to = t.lane.state.cpu.x[0]
+            if to != lifted.current_fiber() {
+                h.switch_fiber(mut t, to)?
+                return
+            }
+            if to == 0 { fail .Fault { detail: "switch to the thread from the thread" } }
+        }
+        6 => t.lane.state.cpu.x[0] = lifted.current_fiber()
+        _ => fail .Fault { detail: "host function ${hex(address)} from ${hex(t.lane.state.cpu.x[30])}" }
+    }
+    t.lane.answer(t.lane.state.cpu.x[0])
+}
+
+/// Go on with fiber `address`, or with the thread itself for 0.
+fn Host.switch_fiber(h: Host, mut t: Thread, address: u64) needs { lifted.LiftedRaw } fails { Halt } {
+    let target = h.fibers.with { mut f => try f.target(address) }
+    match move target {
+        .Ok(target) => t.lane.switch_to(move target)
+        .Err(e) => fail .Fault { detail: e.detail }
+    }
+}

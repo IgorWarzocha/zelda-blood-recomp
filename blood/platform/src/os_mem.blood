@@ -145,7 +145,7 @@ pub shareable extern service OsMemRaw {
 }
 
 /// Virtual memory operations, switchable between `OsMem.Live` and `OsMem.Sim`.
-pub service OsMem {
+pub shareable service OsMem {
     fn page_size() -> u64
     fn map(hint: Address, len: u64, prot: Prot, flags: i32) -> MemMapping fails { Error }
     fn map_fd(hint: Address, len: u64, prot: Prot, flags: i32, fd: MemFd, offset: u64) -> MemMapping fails { Error }

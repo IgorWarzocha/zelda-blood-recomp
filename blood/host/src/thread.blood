@@ -1,0 +1,276 @@
+namespace host
+
+// One guest thread: run the game's code, answer what it asks for, and stay in
+// step with the guest kernel, which decides who holds the four virtual cores.
+
+/// A guest thread on the host thread that runs it.
+pub linear struct Thread {
+    pub lane: lifted.Lane
+    pub id: kernel.ThreadId
+    /// Says without a lock whether this thread still has its core.
+    lease: Option<kernel.DispatchLease>
+}
+
+fn Host.open_thread(h: Host, id: kernel.ThreadId) -> Thread needs { lifted.LiftedRaw } fails { Halt } {
+    let lane = lifted.Lane.open() catch {
+        lifted.Error { detail } => fail Halt.Fault { detail }
+    }
+    let lease = h.kernel.with { mut k => k.dispatch_lease(id) }
+    Thread { lane, id, lease }
+}
+
+fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
+    let Thread { lane, lease, .. } = move t
+    lane.close()
+    if move lease is .Some(l) {
+        l.release()
+    }
+}
+
+/// Run the main thread and every thread it leads to, until the game ends.
+fn Host.run(h: Host, main: Start) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
+} {
+    h.launch(main)
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        while true {
+            let _ = h.openings.recv() catch { std.sync.ChannelClosed { .. } => break }
+            running.push_linear(fork { h.run_next() })
+        }
+        running.drain_with { move t => t.join_ok() }
+    }
+}
+
+fn Host.run_next(h: Host) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} {
+    let s = h.starts.recv() catch { std.sync.ChannelClosed { .. } => return }
+    match try h.run_thread(s) {
+        .Ok(_) => ()
+        .Err(.Thread) => ()
+        .Err(.Process { .. }) => h.shut_down()
+        .Err(.Fault { detail }) => h.give_up("guest thread ${s.id.raw()}: $detail")
+    }
+}
+
+fn Host.run_thread(h: Host, s: Start) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} fails { Halt } {
+    let t = h.open_thread(s.id)?
+    let ended = try h.run_opened(mut t, s)
+    t.close()
+    ended?
+}
+
+fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} fails { Halt } {
+    t.lane.state.cpu.sp = s.stack_top
+    t.lane.state.cpu.tpidr = s.tls
+    t.lane.state.cpu.tpidrro = s.tlr
+    t.lane.state.cpu.excl_addr = std.u64.MAX
+    h.checkpoint(mut t)?
+    if s.is_main {
+        let _ = h.call(mut t, s.entry, [
+            s.handle.to_u64(), 0, address_of(LINKED), address_of(CONSTRUCT), address_of(LEAVE)
+        ])?
+        fail .Fault { detail: "the game's main function returned" }
+    }
+    let _ = h.call(mut t, s.entry, [s.argument, s.handle.to_u64()])?
+    // Returning from the entry function is ExitThread.
+    h.service(mut t, EXIT_THREAD, t.lane.state.cpu.pc)?
+}
+
+/// Run each module's constructors.
+fn Host.construct(h: Host, mut t: Thread) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} fails { Halt } {
+    for i in 0..h.modules.len() {
+        let _ = h.call(mut t, h.modules[i].entry, [])?
+        let flag = h.read(h.modules[i].flag, 4)?
+        if flag[0] != 2 {
+            fail .Fault { detail: "constructors of ${h.modules[i].module} left ${flag[0]}" }
+        }
+    }
+}
+
+/// Call a guest function and see it through.
+pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} fails { Halt } {
+    for i in 0..arguments.len() {
+        t.lane.state.cpu.x[i] = arguments[i]
+    }
+    let call = t.lane.begin(entry)
+    let why: Option<Halt> = .None
+    let event = t.lane.next()
+    while !event.is_last() {
+        match try h.answer(mut t, event) {
+            .Ok(_) => ()
+            .Err(halt) => {
+                // The game's own frames unwind before this call reports it.
+                t.lane.stop(1)
+                why = .Some(halt)
+            }
+        }
+        event = t.lane.next()
+    }
+    t.lane.end(move call)
+    if why is .Some(halt) {
+        fail halt
+    }
+    match event {
+        .Returned { value } => value
+        .Fault { pc, detail } => fail .Fault { detail: "at ${hex(pc)}: $detail" }
+        _ => fail .Process { code: 0 }
+    }
+}
+
+fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
+    lifted.LiftedRaw, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Stdio
+} fails { Halt } {
+    match event {
+        .HostCall { address } => h.host_call(mut t, address)?
+        .Service { number, pc } => {
+            h.service(mut t, number, pc)?
+            t.lane.answer(t.lane.state.cpu.x[0])
+        }
+        .Checkpoint => t.lane.answer(h.grant(mut t)?)
+        .Spin { head } => {
+            h.checkpoint(mut t)?
+            h.after(h.kernel.with { mut k =>
+                let done = try k.spin_gate(t.id, head)
+                leave(mut k, move done)
+            })?
+            h.keep_core(mut t)?
+            t.lane.answer(0)
+        }
+        .FiberReturned { next, .. } => h.switch_fiber(mut t, next)?
+        .Unknown { tag } => fail .Fault { detail: "event $tag from the game library" }
+        _ => ()
+    }
+}
+
+/// How long the thread may run on before it asks again.
+fn Host.grant(h: Host, mut t: Thread) -> u64 needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    h.check_stop()?
+    if t.lease is .Some(lease) {
+        let left = lease.remaining(h.now())
+        if left != 0 {
+            return std.num.min(left, lifted.GRANT_NS)
+        }
+    }
+    h.checkpoint(mut t)?
+    lifted.GRANT_NS
+}
+
+/// Bring the kernel up to date and wait until this thread holds a core.
+pub fn Host.checkpoint(h: Host, mut t: Thread) needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    let id = t.id
+    while true {
+        h.check_stop()?
+        let now = h.now()
+        let now_is = h.after(h.kernel.with { mut k =>
+            let done = try { k.advance_to(now)?; standing(mut k, id)? }
+            leave(mut k, move done)
+        })?
+        match now_is {
+            .Running => return
+            .Waiting { until } => h.sleep(id, until)
+            .Ended { halt } => fail halt
+        }
+    }
+}
+
+/// Give way if another thread is owed this one's core.
+fn Host.keep_core(h: Host, mut t: Thread) needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    h.check_stop()?
+    let id = t.id
+    let now_is = h.after(h.kernel.with { mut k =>
+        let done = try standing(mut k, id)
+        leave(mut k, move done)
+    })?
+    match now_is {
+        .Running => ()
+        .Waiting { .. } => h.checkpoint(mut t)?
+        .Ended { halt } => fail halt
+    }
+}
+
+/// Where a thread stands with the kernel.
+enum Standing {
+    /// It holds a core.
+    Running
+    /// It must wait to be woken, or until this guest time.
+    Waiting { until: Option<u64> }
+    Ended { halt: Halt }
+}
+
+fn standing(mut k: kernel.Kernel, id: kernel.ThreadId) -> Standing needs {
+    memory.GuestIo, platform.OsMem
+} fails { kernel.KernelError } {
+    if why_ended(k, id) is .Some(halt) {
+        return .Ended { halt }
+    }
+    if k.native_checkpoint(id)? { .Running } else { .Waiting { until: k.next_wake_ns(id) } }
+}
+
+fn why_ended(k: kernel.Kernel, id: kernel.ThreadId) -> Option<Halt> {
+    if k.process_exit_code() is .Some(code) {
+        return .Some(.Process { code })
+    }
+    let .Some(at) = k.threads.index_of(id) else { return .Some(.Thread) }
+    if k.threads.threads[at].phase == .Exited { .Some(.Thread) } else { .None }
+}
+
+/// Sleep until the kernel has something for this thread, or guest time `until`.
+fn Host.sleep(h: Host, id: kernel.ThreadId, until: Option<u64>) needs { std.sys.Clock } {
+    let limit: Option<u64> = if until is .Some(end) { .Some(end.saturating_sub(h.now())) } else { .None }
+    if limit != .Some(0) {
+        h.wakes[id.raw() - FIRST_THREAD].wait(limit)
+    }
+}
+
+/// Lend the core to others while the host does something slow for this thread.
+/// Says whether there was a core to lend; if so, take it back with `come_back`.
+pub fn Host.step_away(h: Host, t: Thread) -> bool needs { memory.GuestIo } fails { Halt } {
+    let id = t.id
+    h.after(h.kernel.with { mut k =>
+        let done = try k.core_away(id)
+        leave(mut k, move done)
+    })?
+}
+
+pub fn Host.come_back(h: Host, mut t: Thread) needs {
+    memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    let id = t.id
+    h.after(h.kernel.with { mut k =>
+        let done = try k.core_back(id)
+        leave(mut k, move done)
+    })?
+    h.checkpoint(mut t)?
+}
+
+fn hex(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    let shift: u32 = 60
+    while shift > 0 && (value >> shift) == 0 {
+        shift -= 4
+    }
+    let out = "0x"
+    while true {
+        let d = (value >> shift) & 15
+        out.push(digits[d..d + 1])
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}

@@ -1,0 +1,195 @@
+namespace host
+
+// What every guest thread shares: the guest kernel, the guest's memory and a
+// way to wake each other.
+
+/// Why a guest thread stops running.
+pub enum Halt {
+    /// The thread exited.
+    Thread
+    /// The process is ending, with this code.
+    Process { code: u32 }
+    /// Something the host cannot carry on from.
+    Fault { detail: str }
+}
+
+/// Guest thread ids are handed out from here and never reused.
+const FIRST_THREAD: u64 = kernel.FIRST_THREAD_ID
+/// More threads than the game makes in a session.
+const MOST_THREADS: u64 = 4096
+
+/// Lets one thread sleep until another has news. News that arrives early is
+/// kept, so at worst the sleeper looks once too often.
+pub struct Wake {
+    pending: std.sync.Atomic<bool>
+    permits: std.sync.Semaphore
+}
+
+fn Wake.new() -> Wake {
+    Wake { pending: std.sync.Atomic.new(false), permits: std.sync.Semaphore.new(0) }
+}
+
+pub fn Wake.notify(w: Wake) {
+    if !w.pending.swap(true, .SeqCst) {
+        w.permits.release(1)
+    }
+}
+
+/// Sleep until news, or for `limit` nanoseconds. Look for the news afterwards.
+fn Wake.wait(w: Wake, limit: Option<u64>) {
+    let came = match limit {
+        .Some(ns) => w.permits.acquire_timeout(1, std.time.nanos(ns))
+        .None => { w.permits.acquire(1); true }
+    }
+    if came {
+        w.pending.store(false, .SeqCst)
+    }
+}
+
+/// A guest thread ready to run.
+@derive(Copy)
+struct Start {
+    id: kernel.ThreadId
+    entry: u64
+    argument: u64
+    stack_top: u64
+    tls: u64
+    tlr: u64
+    handle: u32
+    /// The main thread enters the SDK's startup rather than a thread function.
+    is_main: bool
+}
+
+pub struct Host {
+    pub kernel: std.sync.Mutex<kernel.Kernel>
+    pub space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>
+    /// When guest time started on the host's clock.
+    pub epoch: u64
+    wakes: Vec<Wake>
+    starts: std.sync.Channel<Start>
+    /// One entry for each of `starts`, for whoever makes the host threads.
+    openings: std.sync.Channel<bool>
+    fibers: std.sync.Mutex<lifted.Fibers>
+    stopping: std.sync.Atomic<bool>
+    failure: std.sync.Mutex<Option<str>>
+    modules: Vec<Construct>
+}
+
+/// A module's constructors, and the word that reads 2 once they have run.
+struct Construct {
+    module: str
+    entry: u64
+    flag: u64
+}
+
+fn Host.new(move k: kernel.Kernel, epoch: u64, move modules: Vec<Construct>) -> Host {
+    let wakes: Vec<Wake> = Vec.with_capacity(MOST_THREADS)
+    for _ in 0..MOST_THREADS {
+        wakes.push(Wake.new())
+    }
+    let nothing: Option<str> = .None
+    Host {
+        space: k.shared_memory(),
+        kernel: std.sync.Mutex.new(k),
+        epoch,
+        wakes,
+        starts: std.sync.Channel.unbounded(),
+        openings: std.sync.Channel.unbounded(),
+        fibers: std.sync.Mutex.new(lifted.Fibers.new()),
+        stopping: std.sync.Atomic.new(false),
+        failure: std.sync.Mutex.new(nothing),
+        modules
+    }
+}
+
+/// Every guest thread must have ended.
+fn Host.close(move h: Host) needs { platform.OsMem } {
+    let Host { kernel, space, starts, openings, fibers, failure, .. } = move h
+    kernel.into_inner().close()
+    std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
+    starts.release()
+    openings.release()
+    let _ = fibers.into_inner()
+    let _ = failure.into_inner()
+}
+
+/// Guest time in nanoseconds.
+pub fn Host.now(h: Host) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now().saturating_sub(h.epoch)
+}
+
+/// What a visit to the guest kernel leaves to do outside its lock.
+pub linear struct Left<R> {
+    result: Result<R, kernel.KernelError>
+    woken: Vec<kernel.ThreadId>
+    over: bool
+}
+
+/// Ends a visit to the guest kernel that changed something. Everything done to
+/// `h.kernel` ends with this, and its answer goes to `Host.after`.
+/// A visit must not run guest code or wait.
+pub fn leave<R: ?Discard>(mut k: kernel.Kernel, move result: Result<R, kernel.KernelError>) -> Left<R> {
+    k.publish_dispatch_horizon(result.is_ok(), lifted.GRANT_NS)
+    let woken = k.take_native_wakes()
+    Left { result: move result, woken, over: k.process_exit_code().is_some() }
+}
+
+/// Wakes the threads a visit let go and gives its result.
+pub fn Host.after<R: ?Discard>(h: Host, move left: Left<R>) -> R fails { Halt } {
+    let Left { result, woken, over } = move left
+    if over {
+        h.wake_all()
+    } else {
+        for id in woken {
+            h.wakes[id.raw() - FIRST_THREAD].notify()
+        }
+    }
+    match move result {
+        .Ok(value) => move value
+        .Err(e) => fail .Fault { detail: "guest kernel: $e" }
+    }
+}
+
+fn Host.wake_all(h: Host) {
+    for i in 0..h.wakes.len() {
+        h.wakes[i].notify()
+    }
+}
+
+/// Signal a guest event from any host thread.
+pub fn Host.signal(h: Host, event: kernel.EventId) fails { Halt } {
+    h.after(h.kernel.with { mut k =>
+        let done = try k.signal_event(event)
+        leave(mut k, move done)
+    })?
+}
+
+/// End the game: every guest thread returns from its call soon.
+pub fn Host.shut_down(h: Host) needs { lifted.LiftedRaw } {
+    if !h.stopping.swap(true, .SeqCst) {
+        lifted.stop(1)
+        h.openings.close()
+        h.starts.close()
+    }
+    h.wake_all()
+}
+
+/// End the game because of a fault. The first one is the one reported.
+pub fn Host.give_up(h: Host, detail: str) needs { lifted.LiftedRaw } {
+    h.failure.with { mut f =>
+        if f.is_none() {
+            f = .Some(detail.clone())
+        }
+    }
+    h.shut_down()
+}
+
+pub fn Host.failure(h: Host) -> Option<str> {
+    h.failure.with { mut f => f.clone() }
+}
+
+fn Host.check_stop(h: Host) fails { Halt } {
+    if h.stopping.load(.Relaxed) {
+        fail .Process { code: 0 }
+    }
+}
