@@ -38,8 +38,11 @@ fn Walk.skip_empty(mut w: Walk, buffers: [WaveBuffer; 4]) {
     }
 }
 
-/// Go on to the next sample.
-fn Walk.step(mut w: Walk, buffers: [WaveBuffer; 4]) {
+/// Go on to the next sample. A pitch may pass over the last ones of a buffer,
+/// but ADPCM decodes what follows from them.
+fn Walk.step(mut w: Walk, buffers: [WaveBuffer; 4], coefficients: Option<[i16; 16]>) needs {
+    std.Unsafe
+} fails { Error } {
     if w.is_over() {
         w.ended = true
         return
@@ -48,6 +51,9 @@ fn Walk.step(mut w: Walk, buffers: [WaveBuffer; 4]) {
     let length = (buffer.end - buffer.start).to_u64()
     w.offset += 1
     if w.offset < length { return }
+    if coefficients is .Some(c) && length > 0 {
+        let _ = adpcm_sample(mut w.cursor, buffer, w.index, buffer.start.to_u64() + length - 1, c)?
+    }
     if buffer.looped != 0 && (buffer.loop_count < 0 || w.loops < buffer.loop_count) {
         w.loops += 1
         let inside = buffer.loop_start > buffer.start && buffer.loop_start < buffer.end
@@ -111,6 +117,21 @@ fn Walk.samples(mut w: Walk, v: ServerVoice, coefficients: Option<[i16; 16]>, ch
 
 const ADPCM: u8 = 6
 
+/// What an ADPCM voice decodes with.
+priv fn ServerVoice.coefficients(v: ServerVoice) -> Option<[i16; 16]> needs { std.Unsafe } {
+    let given = v.input.channel_count == 1 && v.input.extra_address != 0 && v.input.extra_size >= 32
+    if v.input.sample_format != ADPCM || !given { return .None }
+    .Some(guest.load<[i16; 16]>(v.input.extra_address))
+}
+
+/// Decode what is left of the buffer a voice is about to leave.
+fn ServerVoice.finish_buffer(mut v: ServerVoice, length: u64) needs { std.Unsafe } fails { Error } {
+    if length == 0 { return }
+    let .Some(c) = v.coefficients() else { return }
+    let buffer = v.buffers[v.index.to_u64()]
+    let _ = adpcm_sample(mut v.adpcm, buffer, v.index.to_u64(), buffer.start.to_u64() + length - 1, c)?
+}
+
 /// Render one voice: each channel has `MAX_FRAME` samples in `out`.
 pub fn voice_render(mut v: ServerVoice, output_rate: i32, frames: u64, mut out: [f32]) needs {
     std.Unsafe
@@ -118,18 +139,13 @@ pub fn voice_render(mut v: ServerVoice, output_rate: i32, frames: u64, mut out: 
     let pitch = if v.input.pitch > 0.0 { v.input.pitch } else { 1.0 }
     let advance = v.input.sample_rate.to_f64() * pitch.to_f64() / output_rate.to_f64()
     let channels = std.num.min(v.input.channel_count.to_u64(), VOICE_CHANNELS)
-    let coefficients: Option<[i16; 16]> = .None
-    if v.input.sample_format == ADPCM {
-        if v.input.channel_count == 1 && v.input.extra_address != 0 && v.input.extra_size >= 32 {
-            coefficients = .Some(guest.load<[i16; 16]>(v.input.extra_address))
-        }
-    }
+    let coefficients = v.coefficients()
     let fraction = v.fraction
     let here = Walk.of(v)
     here.skip_empty(v.buffers)
     let first = here.samples(v, coefficients, channels)?
     let after = here
-    after.step(v.buffers)
+    after.step(v.buffers, coefficients)?
     let second = after.samples(v, coefficients, channels)?
     for frame in 0..frames {
         for ch in 0..channels {
@@ -146,12 +162,12 @@ pub fn voice_render(mut v: ServerVoice, output_rate: i32, frames: u64, mut out: 
         if fraction >= 1.0 {
             while fraction >= 1.0 {
                 fraction -= 1.0
-                here.step(v.buffers)
+                here.step(v.buffers, coefficients)?
             }
             first = here.samples(v, coefficients, channels)?
         }
         after = here
-        after.step(v.buffers)
+        after.step(v.buffers, coefficients)?
         second = after.samples(v, coefficients, channels)?
     }
 }

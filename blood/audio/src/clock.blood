@@ -94,7 +94,7 @@ pub fn voices_prepare(mut voices: [ServerVoice]) {
     }
 }
 
-priv fn advance_one_voice(mut voice: ServerVoice, seconds: f64) {
+priv fn advance_one_voice(mut voice: ServerVoice, seconds: f64) needs { std.Unsafe } fails { Error } {
     if voice.input.in_use == 0 || voice.state != .Started || voice.input.sample_rate == 0 {
         return
     }
@@ -110,6 +110,8 @@ priv fn advance_one_voice(mut voice: ServerVoice, seconds: f64) {
         let idx = voice.index.to_u64()
         let buffer = voice.buffers[idx]
         let length = (buffer.end - buffer.start).to_u64()
+        // An empty wave that loops for ever plays nothing.
+        if length == 0 && buffer.looped != 0 && buffer.loop_count < 0 { break }
         let left = saturating_sub_u64(length, voice.offset)
         let step = std.num.min(samples, left)
         voice.offset += step
@@ -118,6 +120,7 @@ priv fn advance_one_voice(mut voice: ServerVoice, seconds: f64) {
         if voice.offset < length {
             break
         }
+        voice.finish_buffer(length)?
         if buffer.looped != 0 && (buffer.loop_count < 0 || voice.loops_done < buffer.loop_count) {
             voice.loops_done += 1
             voice.offset = if buffer.loop_start > buffer.start && buffer.loop_start < buffer.end {
@@ -142,8 +145,8 @@ priv fn advance_one_voice(mut voice: ServerVoice, seconds: f64) {
 }
 
 /// Advances all started voices by `seconds` of playback time.
-pub fn voices_advance(mut voices: [ServerVoice], seconds: f64) {
+pub fn voices_advance(mut voices: [ServerVoice], seconds: f64) needs { std.Unsafe } fails { Error } {
     for i in 0..voices.len() {
-        advance_one_voice(mut voices[i], seconds)
+        advance_one_voice(mut voices[i], seconds)?
     }
 }
