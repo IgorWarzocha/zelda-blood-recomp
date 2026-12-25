@@ -60,6 +60,8 @@ pub struct Textures {
 priv const NEAR: u64 = 1 << 20
 /// Submissions an unused texture is kept for.
 priv const PATIENCE: u64 = 64
+/// Scratch decode/tile-copy bytes that justify submitting an early prefix.
+priv const UPLOAD_PREFIX_BYTES: u64 = 32 << 20
 
 pub fn Textures.new(
     mut g: gpu.Gpu
@@ -844,12 +846,19 @@ pub fn Textures.let_go(
     }
 }
 
+/// Whether enough decode/tile-copy work is recorded to submit a prefix early.
+pub fn Textures.is_heavy(t: Textures) -> bool {
+    t.copier.recorded_bytes() + t.decoder.recorded_bytes() >= UPLOAD_PREFIX_BYTES
+}
+
 /// Drop textures nobody has used for a while. Call once for each submission.
 pub fn Textures.tidy(
     mut t: Textures,
     mut g: gpu.Gpu,
     mut r: gpu.Recorder
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    t.copier.clear_recorded()
+    t.decoder.clear_recorded()
     let kept: Vec<u64> = []
     let list = std.mem.replace(mut t.idle, [])
     for id in list {

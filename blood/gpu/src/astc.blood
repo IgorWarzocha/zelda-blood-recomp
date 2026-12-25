@@ -24,6 +24,9 @@ pub struct AstcDecoder {
     encode: u64
     scratch: Buffer
     used: u64
+    /// Scratch bytes recorded since the last submission.
+    recorded: u64
+    arena: vulkan_sys.CallArena
     jobs: Vec<Decode>
 }
 
@@ -57,13 +60,22 @@ pub fn AstcDecoder.new(
     let decode = create_compute(g.device, plan, ShaderStage.kernel(ASTC_DECODE), false, mut g.arena)?
     errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, decode, 0)
     let encode = create_compute(g.device, plan, ShaderStage.kernel(BC7_ENCODE), false, mut g.arena)?
-    AstcDecoder { decode, encode, scratch, used: 0, jobs: [] }
+    AstcDecoder { decode, encode, scratch, used: 0, recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [] }
+}
+
+pub fn AstcDecoder.recorded_bytes(d: AstcDecoder) -> u64 {
+    d.recorded
+}
+
+pub fn AstcDecoder.clear_recorded(mut d: AstcDecoder) {
+    d.recorded = 0
 }
 
 pub fn AstcDecoder.retire(
     move d: AstcDecoder,
     mut g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    d.arena.clear()
     g.retire(.Pipeline { raw: d.decode })?
     g.retire(.Pipeline { raw: d.encode })?
     g.retire(.Buffer { buffer: d.scratch })?
@@ -165,6 +177,7 @@ priv fn AstcDecoder.piece(
         ]
     })
     d.used += pixel_bytes + block_bytes
+    d.recorded += pixel_bytes + block_bytes
 }
 
 /// Record every queued decode. No render pass may be open.
@@ -177,13 +190,9 @@ pub fn AstcDecoder.run(
         return
     }
     let command = g.command()?
-    let a = vulkan_sys.CallArena.new()
-    defer a.clear()
+    let a = std.mem.replace(mut d.arena, vulkan_sys.CallArena.new())
     let compute = vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE
     let b = Barrier {}
-    // Scratch is reused from here on.
-    b.add(COMPUTE_BOTH, COMPUTE_BOTH)
-    b.add(COPY_READ, COMPUTE_BOTH)
     o.after_shaders(mut b)
     let encodes = false
     for j in d.jobs {
@@ -192,6 +201,12 @@ pub fn AstcDecoder.run(
         encodes = encodes || j.blocks.is_some()
     }
     o.emit(command, b, false, mut a)
+    // Scratch is reused from here on, so earlier users must be done with it.
+    let scratch_prev = Use {
+        stages: COMPUTE_BOTH.stages | COPY_READ.stages
+        access: COMPUTE_BOTH.access | COPY_READ.access
+    }
+    scratch_barrier(command, d.scratch.raw, ASTC_SCRATCH, scratch_prev, COMPUTE_BOTH, mut a)
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, compute, d.decode)
     for j in d.jobs {
         push_words(command, 0, j.words, mut a)
@@ -204,7 +219,7 @@ pub fn AstcDecoder.run(
         )
     }
     if encodes {
-        order(command, COMPUTE_WRITE, COMPUTE_READ, mut a)
+        scratch_barrier(command, d.scratch.raw, d.used, COMPUTE_WRITE, COMPUTE_READ, mut a)
         vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, compute, d.encode)
         for j in d.jobs {
             if j.blocks is .Some(at) {
@@ -215,12 +230,14 @@ pub fn AstcDecoder.run(
             }
         }
     }
-    order(command, COMPUTE_WRITE, COPY_READ, mut a)
+    scratch_barrier(command, d.scratch.raw, d.used, COMPUTE_WRITE, COPY_READ, mut a)
     for j in d.jobs {
         vulkan_sys.VulkanRaw.cmd_copy_buffer_to_image(
             command, d.scratch.raw, j.image, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, 1, j.copy.put(mut a)
         )
     }
+    a.clear()
+    d.arena = a
     d.jobs.clear()
     d.used = 0
 }

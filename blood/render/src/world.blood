@@ -247,7 +247,7 @@ fn World.show(
 /// Whether it pays to hand over what there is, now that the next draws go
 /// elsewhere anyway.
 fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
-    w.draws + w.dispatches >= PLENTY || w.card.gpu.is_heavy() || w.is_starving()?
+    w.draws + w.dispatches >= PLENTY || w.card.gpu.is_heavy() || w.card.textures.is_heavy() || w.is_starving()?
 }
 
 /// Whether there is something for a card that has little left to do.
@@ -262,7 +262,7 @@ fn World.is_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_
 
 /// Whether anything waits for the commands being recorded.
 fn World.is_wanted(w: World) -> bool {
-    !w.due.is_empty() || w.draws + w.dispatches > 0 || w.gates.listening || w.frame.is_some()
+    !w.due.is_empty() || w.draws + w.dispatches > 0 || w.gates.listening || w.frame.is_some() || w.card.textures.is_heavy()
 }
 
 /// Hand everything recorded to the card, or keep it ready behind a shut gate, and

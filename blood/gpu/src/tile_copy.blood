@@ -53,6 +53,9 @@ pub struct TileCopier {
     scratch: Buffer
     /// Scratch the queued copies take.
     used: u64
+    /// Scratch bytes recorded since the last submission.
+    recorded: u64
+    arena: vulkan_sys.CallArena
     jobs: Vec<Job>
     /// Owned bytes, as pairs of 32-bit offsets from each copy's start.
     owned: Vec<u8>
@@ -82,13 +85,22 @@ pub fn TileCopier.new(
     let scratch = Buffer.new(g.device, g.allocator, SCRATCH, usage, Request { required: DEVICE_LOCAL })?
     errdefer scratch.destroy(g.device, g.allocator)
     let pipeline = create_compute(g.device, plan, ShaderStage.kernel(TILE_COPY), false, mut g.arena)?
-    TileCopier { plan, pipeline, scratch, used: 0, jobs: [], owned: [], to_image: true }
+    TileCopier { plan, pipeline, scratch, used: 0, recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [], owned: [], to_image: true }
+}
+
+pub fn TileCopier.recorded_bytes(t: TileCopier) -> u64 {
+    t.recorded
+}
+
+pub fn TileCopier.clear_recorded(mut t: TileCopier) {
+    t.recorded = 0
 }
 
 pub fn TileCopier.retire(
     move t: TileCopier,
     mut g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    t.arena.clear()
     g.retire(.Pipeline { raw: t.pipeline })?
     g.retire(.Buffer { buffer: t.scratch })?
 }
@@ -334,6 +346,7 @@ priv fn TileCopier.piece(
         words
     })
     t.used += taken
+    t.recorded += taken
 }
 
 priv fn push_word(mut bytes: Vec<u8>, word: u64) {
@@ -450,6 +463,33 @@ priv fn Job.copy_rows(
     vulkan_sys.VulkanRaw.cmd_copy_buffer(command, from, to, parts.len().to_u32(), vulkan_sys.VkBufferCopy.put_all(parts, mut a))
 }
 
+/// Order accesses to a scratch buffer without flushing unrelated work.
+fn scratch_barrier(
+    command: u64,
+    buffer: u64,
+    size: u64,
+    before: Use,
+    after: Use,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if size == 0 {
+        return
+    }
+    let bar = vulkan_sys.VkBufferMemoryBarrier2.empty()
+    bar.src_stage_mask = before.stages
+    bar.src_access_mask = before.access
+    bar.dst_stage_mask = after.stages
+    bar.dst_access_mask = after.access
+    bar.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+    bar.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+    bar.buffer = buffer
+    bar.size = size
+    let dep = vulkan_sys.VkDependencyInfo.empty()
+    dep.buffer_memory_barrier_count = 1
+    dep.p_buffer_memory_barriers = bar.put(mut a)
+    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut a))
+}
+
 /// Record every queued copy. No render pass may be open.
 pub fn TileCopier.run(
     mut t: TileCopier,
@@ -465,23 +505,14 @@ pub fn TileCopier.run(
         owned = staged.address
     }
     let command = g.command()?
-    let a = vulkan_sys.CallArena.new()
-    defer a.clear()
+    let a = std.mem.replace(mut t.arena, vulkan_sys.CallArena.new())
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     // Scratch is reused from here on, so earlier users must be done with it.
-    let sbar = vulkan_sys.VkBufferMemoryBarrier2.empty()
-    sbar.src_stage_mask = COMPUTE_BOTH.stages | COPY_BOTH.stages
-    sbar.src_access_mask = COMPUTE_BOTH.access | COPY_BOTH.access
-    sbar.dst_stage_mask = COMPUTE_BOTH.stages | COPY_BOTH.stages
-    sbar.dst_access_mask = COMPUTE_BOTH.access | COPY_BOTH.access
-    sbar.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
-    sbar.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
-    sbar.buffer = t.scratch.raw
-    sbar.size = SCRATCH
-    let sdep = vulkan_sys.VkDependencyInfo.empty()
-    sdep.buffer_memory_barrier_count = 1
-    sdep.p_buffer_memory_barriers = sbar.put(mut a)
-    vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, sdep.put(mut a))
+    let scratch_all = Use {
+        stages: COMPUTE_BOTH.stages | COPY_BOTH.stages
+        access: COMPUTE_BOTH.access | COPY_BOTH.access
+    }
+    scratch_barrier(command, t.scratch.raw, SCRATCH, scratch_all, scratch_all, mut a)
     let b = Barrier {}
     o.after_shaders(mut b)
     let fetched = false
@@ -517,7 +548,7 @@ pub fn TileCopier.run(
         }
     }
     if fetched {
-        order(command, COPY_WRITE, COMPUTE_BOTH, mut a)
+        scratch_barrier(command, t.scratch.raw, t.used, COPY_WRITE, COMPUTE_BOTH, mut a)
     }
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE, t.pipeline)
     for j in t.jobs {
@@ -527,8 +558,47 @@ pub fn TileCopier.run(
         vulkan_sys.VulkanRaw.cmd_dispatch(command, (j.words[11] + 255) / 256, 1, 1)
     }
     if t.to_image {
-        // Also after the old contents were fetched.
-        order(command, Use { stages: COMPUTE_WRITE.stages | COPY_READ.stages, access: COMPUTE_WRITE.access }, COPY_BOTH, mut a)
+        // Scratch is ready to copy out, and fetched images must finish reading before writeback.
+        let bar = vulkan_sys.VkBufferMemoryBarrier2.empty()
+        bar.src_stage_mask = COMPUTE_WRITE.stages
+        bar.src_access_mask = COMPUTE_WRITE.access
+        bar.dst_stage_mask = COPY_READ.stages
+        bar.dst_access_mask = COPY_READ.access
+        bar.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+        bar.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+        bar.buffer = t.scratch.raw
+        bar.size = t.used
+        let images: Vec<vulkan_sys.VkImageMemoryBarrier2> = []
+        if fetched {
+            for j in t.jobs {
+                if j.rows.is_none() && j.owned.is_some() {
+                    let ib = vulkan_sys.VkImageMemoryBarrier2.empty()
+                    ib.src_stage_mask = COPY_READ.stages
+                    ib.src_access_mask = 0
+                    ib.dst_stage_mask = COPY_WRITE.stages
+                    ib.dst_access_mask = COPY_WRITE.access
+                    ib.old_layout = general
+                    ib.new_layout = general
+                    ib.src_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+                    ib.dst_queue_family_index = vulkan_sys.VK_QUEUE_FAMILY_IGNORED
+                    ib.image = j.image
+                    ib.subresource_range.aspect_mask = j.aspect
+                    ib.subresource_range.base_mip_level = j.copy.image_subresource.mip_level
+                    ib.subresource_range.level_count = 1
+                    ib.subresource_range.base_array_layer = j.copy.image_subresource.base_array_layer
+                    ib.subresource_range.layer_count = j.copy.image_subresource.layer_count
+                    images.push(ib)
+                }
+            }
+        }
+        let dep = vulkan_sys.VkDependencyInfo.empty()
+        dep.buffer_memory_barrier_count = 1
+        dep.p_buffer_memory_barriers = bar.put(mut a)
+        if !images.is_empty() {
+            dep.image_memory_barrier_count = images.len().to_u32()
+            dep.p_image_memory_barriers = vulkan_sys.VkImageMemoryBarrier2.put_all(images, mut a)
+        }
+        vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut a))
         for j in t.jobs {
             if j.rows is .Some(r) {
                 j.copy_rows(command, r, t.scratch.raw, false, mut a)
@@ -542,6 +612,8 @@ pub fn TileCopier.run(
             o.wrote(j.low, j.high - j.low, COMPUTE_WRITE)
         }
     }
+    a.clear()
+    t.arena = a
     t.jobs.clear()
     t.owned.clear()
     t.used = 0
