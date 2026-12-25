@@ -1,0 +1,245 @@
+namespace host
+
+// The game's sound services, and the thread that plays what the game mixes.
+
+const SOUND_IDLE_NS: u64 = 50_000_000
+const MOST_UPDATE: u64 = 16 << 20
+const SPEAKERS: str = "AudioTvOutput\0"
+
+struct Sound {
+    /// The one renderer, once the game made it.
+    renderer: Vec<audio.Renderer>
+    /// Tells the game that its next block is wanted.
+    event: kernel.EventId
+    /// The game's volume, and the player's.
+    volume: f32
+    master: f32
+}
+
+fn Sound.new(master: f32) -> Sound {
+    Sound { renderer: [], event: kernel.EventId.from_raw(0), volume: 1.0, master }
+}
+
+fn Sound.set_volume(mut s: Sound) {
+    if !s.renderer.is_empty() { s.renderer[0].mixer.set_volume(s.volume * s.master) }
+}
+
+/// Play until the game ends.
+fn Host.play_sound(h: Host) needs { lifted.LiftedRaw, sdl_sys.SoundRaw, std.sys.Clock, std.sys.Stdio, std.Unsafe } {
+    match try h.keep_playing() {
+        .Err(.Fault { detail }) => h.give_up("sound: $detail")
+        _ => ()
+    }
+}
+
+fn Host.keep_playing(h: Host) needs { sdl_sys.SoundRaw, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { Halt } {
+    while !h.stopping.load(.Relaxed) {
+        let form: Option<audio.Parameter> = h.sound.with { mut s =>
+            if s.renderer.is_empty() { .None } else { .Some(s.renderer[0].parameter) }
+        }
+        let .Some(p) = form else {
+            h.sound_news.wait(.Some(SOUND_IDLE_NS))
+            continue
+        }
+        let out = audio.Output.open(p.sample_rate.to_u64(), p.sample_count.to_u64(), h.settings.silent, std.sys.Clock.now())
+        let played = try h.play_renderer(mut out)
+        out.close()
+        played?
+    }
+}
+
+/// Play what the renderer mixes until it is gone.
+fn Host.play_renderer(h: Host, mut out: audio.Output) needs { sdl_sys.SoundRaw, std.sys.Clock, std.Unsafe } fails { Halt } {
+    let playing = false
+    while !h.stopping.load(.Relaxed) {
+        let wait = out.wait(std.sys.Clock.now(), playing)
+        if wait != 0 {
+            h.sound_news.wait(.Some(wait))
+            continue
+        }
+        let mixed = h.sound.with { mut s => try s.mix() }
+        let block = heard(move mixed)?
+        let .Some((event, samples)) = block else { return }
+        if samples is .Some(sound) {
+            out.play(sound)
+        } else if playing {
+            out.hush()
+        }
+        playing = samples.is_some()
+        h.signal(event)?
+    }
+}
+
+/// Mix one block, if there is a renderer. One that is stopped gives no samples.
+fn Sound.mix(mut s: Sound) -> Option<(kernel.EventId, Option<Vec<f32>>)> needs { std.Unsafe } fails { audio.Error } {
+    if s.renderer.is_empty() { return .None }
+    s.renderer[0].mix()?
+    let samples: Option<Vec<f32>> = if s.renderer[0].phase == .Started {
+        .Some(std.slice.to_vec(s.renderer[0].mixer.latest()))
+    } else {
+        .None
+    }
+    .Some((s.event, samples))
+}
+
+/// What the renderer answered.
+fn heard<T>(move answer: Result<T, audio.Error>) -> T fails { Halt } {
+    match move answer {
+        .Ok(value) => move value
+        .Err(e) => fail sound_fault(e)
+    }
+}
+
+fn sound_fault(e: audio.Error) -> Halt {
+    .Fault { detail: "sound: ${e.message()}" }
+}
+
+/// An event a service keeps: the service's own handle and the event.
+fn Host.new_event(h: Host) -> (u32, kernel.EventId) fails { Halt } {
+    let made = h.kernel.with { mut k => try k.readable_event(false) }
+    let .Ok(handle) = made else { fail .Fault { detail: "sound: no room for an event" } }
+    let .Some(.Event { id, .. }) = h.object_of(handle) else { fail .Fault { detail: "sound: no event" } }
+    (handle, id)
+}
+
+fn Host.share_event(h: Host, event: kernel.EventId) -> u32 fails { Halt } {
+    let made = h.kernel.with { mut k => try k.copy_readable_event(event) }
+    let .Ok(handle) = made else { fail .Fault { detail: "sound: no room for an event" } }
+    handle
+}
+
+fn Host.drop_event(h: Host, handle: u32) {
+    let _ = h.kernel.with { mut k => k.close_handle(kernel.Handle.from_raw(handle)) }
+}
+
+fn parameter_of(r: Request) -> audio.Parameter fails { Halt } {
+    audio.Parameter.from_wire(r.data) catch { e => fail sound_fault(e) }
+}
+
+/// `audren:u`: renderers and the devices they play on.
+fn Host.serve_sound(h: Host, object: Object, r: Request, mut rs: Reply) fails { Halt } {
+    match r.command {
+        0 => {
+            let p = parameter_of(r)?
+            let work = r.u64_at(0x38)?
+            if r.copies.is_empty() || h.loan(r.copies[0])?.size < work {
+                fail .Fault { detail: "sound: the renderer's memory is too small" }
+            }
+            let made = audio.Renderer.from_parameter(p)
+            made.start_service() catch { e => fail sound_fault(e) }
+            let (handle, event) = h.new_event()?
+            let first = h.sound.with { mut s =>
+                let first = s.renderer.is_empty()
+                if first {
+                    s.renderer.push(made)
+                    s.event = event
+                    s.set_volume()
+                }
+                first
+            }
+            if !first { fail .Fault { detail: "sound: a second renderer" } }
+            h.sound_news.notify()
+            rs.moves.push(h.open_session(.Renderer { handle, event }, .None)?)
+        }
+        1 => {
+            let _ = parameter_of(r)?
+            rs.data.push_u64_le(0x10000)
+        }
+        2 | 4 => rs.moves.push(h.open_session(.Speakers { events: h.new_event()? }, .None)?)
+        _ => fail unknown(object, r.command)
+    }
+}
+
+fn Host.serve_renderer(h: Host, object: Object, event: kernel.EventId, r: Request, mut rs: Reply) needs {
+    memory.GuestIo
+} fails { Halt } {
+    match r.command {
+        4 | 10 => {
+            let from = r.input(0)
+            let to = r.output(0)
+            let times = r.output(1)
+            if from.size == 0 || to.size == 0 || std.num.max(from.size, std.num.max(to.size, times.size)) > MOST_UPDATE {
+                fail .Fault { detail: "sound: update of ${from.size} bytes for ${to.size}" }
+            }
+            let update = h.read(from.address, from.size)?
+            let done = h.sound.with { mut s => try s.update(update, to.size, times.size) }
+            let answer = heard(move done)?
+            h.write(to.address, answer)?
+            if r.command == 10 { rs.note_filled(r) }
+        }
+        7 => rs.copies.push(h.share_event(event)?)
+        // Memory pools come and go with each update.
+        14 => ()
+        _ => {
+            let word = if r.data.is_empty() { 0 } else { r.u32_at(0)? }
+            let answer = h.sound.with { mut s => try s.ask(r.command, word) }
+            let known = heard(move answer)?
+            let .Some(value) = known else { fail unknown(object, r.command) }
+            if r.command != 5 && r.command != 6 && r.command != 8 && r.command != 12 { rs.data.push_u32_le(value) }
+            h.sound_news.notify()
+        }
+    }
+}
+
+fn Sound.update(mut s: Sound, update: [u8], size: u64, times: u64) -> Vec<u8> fails { audio.Error } {
+    let answer = Vec.filled(size, 0u8)
+    s.renderer[0].request_update(update, mut answer, times)?
+    answer
+}
+
+/// Carry out a command of a word or less. Nothing if there is no such command.
+fn Sound.ask(mut s: Sound, command: u32, word: u32) -> Option<u32> fails { audio.Error } {
+    let form = s.renderer[0].parameter
+    let answer: u32 = 0
+    match command {
+        0 => answer = form.sample_rate.cast_unsigned()
+        1 => answer = form.sample_count.cast_unsigned()
+        2 => answer = form.mix_buffer_count.cast_unsigned()
+        3 => answer = if s.renderer[0].phase == .Started { 0 } else { 1 }
+        5 => s.renderer[0].start()?
+        6 => s.renderer[0].stop()?
+        8 => s.renderer[0].set_time_limit(word)
+        9 => answer = s.renderer[0].time_limit_or_default()
+        12 => s.renderer[0].set_voice_drop(std.f32.from_bits(word))
+        13 => answer = std.f32.to_bits(s.renderer[0].voice_drop)
+        _ => return .None
+    }
+    .Some(answer)
+}
+
+/// The one device there is.
+fn Host.serve_speakers(h: Host, object: Object, event: kernel.EventId, r: Request, mut rs: Reply) needs {
+    memory.GuestIo
+} fails { Halt } {
+    match r.command {
+        0 | 6 | 14 => {
+            let listed = r.output(0).size >= 0x100
+            if listed { h.name_speakers(r, mut rs)? }
+            rs.data.push_u32_le(if listed { 1 } else { 0 })
+        }
+        1 | 7 => {
+            let volume = std.f32.from_bits(r.u32_at(0)?)
+            h.sound.with { mut s =>
+                s.volume = if std.f32.is_finite(volume) { volume } else { 0.0 }
+                s.set_volume()
+            }
+        }
+        2 | 8 => rs.data.push_u32_le(std.f32.to_bits(h.sound.with { mut s => s.volume }))
+        3 | 10 | 13 => h.name_speakers(r, mut rs)?
+        5 => rs.data.push_u32_le(2) // Stereo.
+        4 | 11 | 12 | 15 | 17 => rs.copies.push(h.share_event(event)?)
+        16 | 18 | 19 => ()
+        20 | 21 => rs.data.push(0)
+        _ => fail unknown(object, r.command)
+    }
+}
+
+fn Host.name_speakers(h: Host, r: Request, mut rs: Reply) needs { memory.GuestIo } fails { Halt } {
+    let to = r.output(0)
+    if to.size == 0 { return }
+    if to.size > 1 << 20 { fail malformed("${to.size} bytes for a name") }
+    let name = std.bytes.of_str(SPEAKERS)
+    name.resize_u8(to.size, 0)
+    h.write(to.address, name)?
+    if r.b.is_empty() || r.b[0].size == 0 { rs.filled.push(to) }
+}

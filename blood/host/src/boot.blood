@@ -8,7 +8,7 @@ const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 /// Run the game to its end. Fails with what went wrong, if something did.
 pub fn play(settings: Settings) needs {
     lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
-    sdl_sys.Sdl3, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
+    sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
     let epoch = std.sys.Clock.now()
@@ -25,7 +25,7 @@ pub fn play(settings: Settings) needs {
 
 fn play_on(mut screen: Screen, settings: Settings, native: lifted.Library, move game: Game, epoch: u64) needs {
     lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
-    sdl_sys.Sdl3, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
+    sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
     let card = Card.open(screen)?

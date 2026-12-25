@@ -62,13 +62,6 @@ pub struct WindowConfig {
     pub flags: u64 = WINDOW_DEFAULT_FLAGS
 }
 
-/// Configuration for opening an SDL3 F32 playback audio stream.
-@repr(C) @derive(Copy, Eq, Show)
-pub struct AudioConfig {
-    pub sample_rate: i32 = 48000
-    pub channels: i32 = 2
-}
-
 /// Flat C-ABI event record populated by `zsdl_poll_event`.
 @repr(C) @derive(Eq)
 pub struct ZsdlEvent {
@@ -112,28 +105,6 @@ pub fn WindowHandle.raw_ptr(w: WindowHandle) -> u64 {
 /// Returns the window identifier.
 pub fn WindowHandle.window_id(w: WindowHandle) -> u32 {
     w.id
-}
-
-/// Linear handle to a live SDL3 audio stream. Must be consumed by `Sdl3.destroy_audio_stream`.
-pub linear struct AudioStreamHandle {
-    priv raw: u64
-    priv sample_rate: i32
-    priv channels: i32
-}
-
-/// Returns the opaque native audio stream handle.
-pub fn AudioStreamHandle.raw_ptr(s: AudioStreamHandle) -> u64 {
-    s.raw
-}
-
-/// Returns the configured sample rate in Hz.
-pub fn AudioStreamHandle.sample_rate(s: AudioStreamHandle) -> i32 {
-    s.sample_rate
-}
-
-/// Returns the configured channel count.
-pub fn AudioStreamHandle.channels(s: AudioStreamHandle) -> i32 {
-    s.channels
 }
 
 /// An open gamepad. It stays readable, as disconnected, until it is closed.
@@ -210,13 +181,6 @@ pub extern service Sdl3Raw {
     fn gamepad_effect(gamepad: u64, packet: [u8]) -> i32 = "zsdl_gamepad_effect";
     fn hold_mouse(window: u64, on: i32) -> i32 = "zsdl_hold_mouse";
 
-    fn open_audio_stream(freq: i32, channels: i32) -> u64 = "zsdl_open_audio_stream";
-    fn destroy_audio_stream(stream: u64) = "zsdl_destroy_audio_stream";
-    fn put_audio_f32(stream: u64, samples: [f32]) -> i32 = "zsdl_put_audio_f32";
-    fn get_audio_queued_bytes(stream: u64) -> i32 = "zsdl_get_audio_queued_bytes";
-    fn clear_audio_stream(stream: u64) -> i32 = "zsdl_clear_audio_stream";
-    fn resume_audio_device(stream: u64) -> i32 = "zsdl_resume_audio_device";
-    fn pause_audio_device(stream: u64) -> i32 = "zsdl_pause_audio_device";
 }
 
 /// High-level SDL3 platform service for windowing, Vulkan surface creation,
@@ -263,13 +227,6 @@ pub service Sdl3 {
     /// Keep the mouse in the window, hidden, and report only how far it moves.
     fn hold_mouse(window: WindowHandle, on: bool) -> bool;
 
-    fn open_audio_stream(config: AudioConfig) -> AudioStreamHandle fails { Error };
-    fn destroy_audio_stream(move stream: AudioStreamHandle);
-    fn put_audio_f32(stream: AudioStreamHandle, samples: [f32]) fails { Error };
-    fn audio_queued_bytes(stream: AudioStreamHandle) -> u32 fails { Error };
-    fn clear_audio_stream(stream: AudioStreamHandle) fails { Error };
-    fn resume_audio_device(stream: AudioStreamHandle) fails { Error };
-    fn pause_audio_device(stream: AudioStreamHandle) fails { Error };
 }
 
 priv fn read_raw_error() -> str needs { Sdl3Raw } {
@@ -486,54 +443,5 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
 
     fn hold_mouse(window: WindowHandle, on: bool) -> bool {
         Sdl3Raw.hold_mouse(window.raw, if on { 1 } else { 0 }) != 0
-    }
-
-    fn open_audio_stream(config: AudioConfig) -> AudioStreamHandle fails { Error } {
-        let raw = Sdl3Raw.open_audio_stream(config.sample_rate, config.channels)
-        if raw == 0 {
-            fail raw_fail("open_audio_stream")
-        }
-        AudioStreamHandle {
-            raw,
-            sample_rate: config.sample_rate,
-            channels: config.channels
-        }
-    }
-
-    fn destroy_audio_stream(move stream: AudioStreamHandle) {
-        let AudioStreamHandle { raw, .. } = move stream
-        Sdl3Raw.destroy_audio_stream(raw)
-    }
-
-    fn put_audio_f32(stream: AudioStreamHandle, samples: [f32]) fails { Error } {
-        if Sdl3Raw.put_audio_f32(stream.raw, samples) != 0 {
-            fail raw_fail("put_audio_f32")
-        }
-    }
-
-    fn audio_queued_bytes(stream: AudioStreamHandle) -> u32 fails { Error } {
-        let n = Sdl3Raw.get_audio_queued_bytes(stream.raw)
-        if n < 0 {
-            fail raw_fail("audio_queued_bytes")
-        }
-        n.to_u32()
-    }
-
-    fn clear_audio_stream(stream: AudioStreamHandle) fails { Error } {
-        if Sdl3Raw.clear_audio_stream(stream.raw) != 0 {
-            fail raw_fail("clear_audio_stream")
-        }
-    }
-
-    fn resume_audio_device(stream: AudioStreamHandle) fails { Error } {
-        if Sdl3Raw.resume_audio_device(stream.raw) != 0 {
-            fail raw_fail("resume_audio_device")
-        }
-    }
-
-    fn pause_audio_device(stream: AudioStreamHandle) fails { Error } {
-        if Sdl3Raw.pause_audio_device(stream.raw) != 0 {
-            fail raw_fail("pause_audio_device")
-        }
     }
 }

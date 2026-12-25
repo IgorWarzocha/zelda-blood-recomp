@@ -85,6 +85,9 @@ pub struct Host {
     work: std.sync.Channel<nvn_api.Work>
     window: render.Window
     pad: std.sync.Mutex<Pad>
+    sound: std.sync.Mutex<Sound>
+    /// For the thread that plays `sound`.
+    sound_news: Wake
     display: std.sync.Mutex<Display>
     /// Where the game finds each graphics function.
     functions: Map<str, u64>
@@ -150,6 +153,8 @@ fn Host.new(
         work,
         window: render.Window.new(window.0, window.1),
         pad: std.sync.Mutex.new(Pad { player, setup: PadSetup.new() }),
+        sound: std.sync.Mutex.new(Sound.new(settings.volume)),
+        sound_news: Wake.new(),
         display: std.sync.Mutex.new(Display.new()),
         functions: game.functions,
         memory,
@@ -159,7 +164,7 @@ fn Host.new(
 
 /// Every guest thread must have ended.
 fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } {
-    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, display, waiting, .. } = move h
+    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, display, waiting, .. } = move h
     kernel.into_inner().close()
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()
@@ -174,6 +179,7 @@ fn Host.close(move h: Host) needs { platform.OsMem, std.sys.Fs, std.sys.Stdio } 
     work.release()
     window.close()
     let _ = pad.into_inner()
+    let _ = sound.into_inner()
     let _ = display.into_inner()
     let _ = waiting.into_inner()
 }
@@ -239,6 +245,7 @@ pub fn Host.shut_down(h: Host) needs { lifted.LiftedRaw } {
         h.front.board.stop()
         h.work.close()
     }
+    h.sound_news.notify()
     h.wake_all()
 }
 

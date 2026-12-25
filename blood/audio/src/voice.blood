@@ -1,72 +1,11 @@
 namespace audio
 
-// Resampled voice walk: PCM8/PCM16/PCM24/PCM32/PCM_F32 & DSP-ADPCM decoding
-// with a pure Blood two-point linear resampler (replacing `rubato` completely)
-// and frame-local DMA snapshotting.
+// A voice plays up to four wave buffers in a ring, each perhaps looped, at a
+// pitch of its own. Samples in between are on a straight line.
 
-// ============================================================================
-// Pure Blood linear interpolation kernel (exact replacement for `rubato::interp_lin`)
-// ============================================================================
-
-/// Two-point linear kernel `y0 + x * (y1 - y0)` in `f64`, matching `rubato`.
-@inline(always)
-pub fn interp_lin(fraction: f64, y0: f64, y1: f64) -> f64 {
-    y0 + fraction * (y1 - y0)
-}
-
-// ============================================================================
-// PCM format width and normalization
-// ============================================================================
-
-pub fn pcm_width(format: u8) -> u64 {
-    if format == SampleFormat.Pcm8.to_wire() {
-        1u64
-    } else if format == SampleFormat.Pcm16.to_wire() {
-        2u64
-    } else if format == SampleFormat.Pcm24.to_wire() {
-        3u64
-    } else if format == SampleFormat.Pcm32.to_wire() || format == SampleFormat.PcmF32.to_wire() {
-        4u64
-    } else {
-        0u64
-    }
-}
-
-pub fn pcm_normalize(format: u8, sample: [u8]) -> f32 {
-    if format == SampleFormat.Pcm8.to_wire() {
-        let raw = sample[0]
-        let signed = if raw >= 128u8 { raw.to_i32() - 256 } else { raw.to_i32() }
-        signed.to_f32() / 128.0f32
-    } else if format == SampleFormat.Pcm16.to_wire() {
-        let u = sample[0].to_u16() | (sample[1].to_u16() << 8)
-        u16_to_i16(u).to_f32() / 32768.0f32
-    } else if format == SampleFormat.Pcm24.to_wire() {
-        let word = sample[0].to_u32()
-            | (sample[1].to_u32() << 8)
-            | (sample[2].to_u32() << 16)
-        let shifted = u32_to_i32(word << 8) >> 8
-        shifted.to_f32() / 8_388_608.0f32
-    } else if format == SampleFormat.Pcm32.to_wire() {
-        let u = sample[0].to_u32()
-            | (sample[1].to_u32() << 8)
-            | (sample[2].to_u32() << 16)
-            | (sample[3].to_u32() << 24)
-        (u32_to_i32(u).to_f64() / 2_147_483_648.0f64).to_f32()
-    } else {
-        let u = sample[0].to_u32()
-            | (sample[1].to_u32() << 8)
-            | (sample[2].to_u32() << 16)
-            | (sample[3].to_u32() << 24)
-        std.f32.from_bits(u)
-    }
-}
-
-// ============================================================================
-// Voice walk state
-// ============================================================================
-
+/// Where in its buffers a voice is.
 @derive(Copy)
-priv struct VoiceWalk {
+struct Walk {
     index: u64
     offset: u64
     loops: i32
@@ -75,302 +14,144 @@ priv struct VoiceWalk {
     cursor: AdpcmCursor
 }
 
-priv fn VoiceWalk.from_voice(voice: ServerVoice) -> VoiceWalk {
-    VoiceWalk {
-        index: voice.index.to_u64(),
-        offset: voice.offset,
-        loops: voice.loops_done,
-        valid: voice.valid,
-        ended: false,
-        cursor: voice.adpcm
+fn Walk.of(v: ServerVoice) -> Walk {
+    Walk { index: v.index.to_u64(), offset: v.offset, loops: v.loops_done, valid: v.valid, ended: false, cursor: v.adpcm }
+}
+
+fn Walk.is_over(w: Walk) -> bool {
+    w.ended || w.index >= 4 || !w.valid[w.index]
+}
+
+fn Walk.leave_buffer(mut w: Walk, buffer: WaveBuffer) {
+    w.valid[w.index] = false
+    w.offset = 0
+    w.loops = 0
+    w.index = (w.index + 1) & 3
+    if buffer.end_of_stream != 0 { w.ended = true }
+}
+
+fn Walk.skip_empty(mut w: Walk, buffers: [WaveBuffer; 4]) {
+    while !w.is_over() {
+        let buffer = buffers[w.index]
+        if !buffer.is_empty() || (buffer.looped != 0 && buffer.loop_count < 0) { return }
+        w.leave_buffer(buffer)
     }
 }
 
-priv fn walk_skip_empty(mut walk: VoiceWalk, voice: ServerVoice) {
-    while !walk.ended && walk.index < 4 && walk.valid[walk.index] && voice.buffers[walk.index].is_empty() {
-        let buffer = voice.buffers[walk.index]
-        if buffer.looped != 0 && buffer.loop_count < 0 {
-            break
-        }
-        let end = buffer.end_of_stream != 0
-        walk.valid[walk.index] = false
-        walk.offset = 0
-        walk.loops = 0
-        walk.index = (walk.index + 1) & 3u64
-        if end {
-            walk.ended = true
-        }
-    }
-}
-
-priv fn walk_step(mut walk: VoiceWalk, voice: ServerVoice) {
-    if walk.ended || walk.index >= 4 || !walk.valid[walk.index] {
-        walk.ended = true
+/// Go on to the next sample.
+fn Walk.step(mut w: Walk, buffers: [WaveBuffer; 4]) {
+    if w.is_over() {
+        w.ended = true
         return
     }
-    let buffer = voice.buffers[walk.index]
+    let buffer = buffers[w.index]
     let length = (buffer.end - buffer.start).to_u64()
-    walk.offset += 1
-    if walk.offset < length {
+    w.offset += 1
+    if w.offset < length { return }
+    if buffer.looped != 0 && (buffer.loop_count < 0 || w.loops < buffer.loop_count) {
+        w.loops += 1
+        let inside = buffer.loop_start > buffer.start && buffer.loop_start < buffer.end
+        w.offset = if inside { (buffer.loop_start - buffer.start).to_u64() } else { 0 }
         return
     }
-    if buffer.looped != 0 && (buffer.loop_count < 0 || walk.loops < buffer.loop_count) {
-        walk.loops += 1
-        walk.offset = if buffer.loop_start > buffer.start && buffer.loop_start < buffer.end {
-            (buffer.loop_start - buffer.start).to_u64()
-        } else {
-            0u64
-        }
-        return
-    }
-    let end = buffer.end_of_stream != 0
-    walk.valid[walk.index] = false
-    walk.offset = 0
-    walk.loops = 0
-    walk.index = (walk.index + 1) & 3u64
-    if end {
-        walk.ended = true
-    }
-    walk_skip_empty(mut walk, voice)
+    w.leave_buffer(buffer)
+    w.skip_empty(buffers)
 }
 
-priv fn walk_pcm_address(
-    walk: VoiceWalk,
-    voice: ServerVoice,
-    channel: u64
-) -> Option<(u64, u64)> fails { Error } {
-    if walk.ended || walk.index >= 4 || !walk.valid[walk.index] {
-        return .None
+/// The bytes of one sample.
+fn pcm_width(format: u8) -> u64 {
+    match format {
+        1 => 1
+        2 => 2
+        3 => 3
+        4 | 5 => 4
+        _ => 0
     }
-    let buffer = voice.buffers[walk.index]
-    let bytes = pcm_width(voice.input.sample_format)
-    let channels = voice.input.channel_count.to_u64()
-    if bytes == 0 || channel >= channels {
-        return .None
-    }
-    if buffer.start < 0 {
-        fail .Rejected { reason: "negative PCM wave sample start" }
-    }
-    let start = buffer.start.to_u64()
-    let .Some(s1) = checked_add_u64(start, walk.offset) else {
-        fail .Rejected { reason: "PCM wave sample offset wraps" }
-    }
-    let .Some(s2) = checked_mul_u64(s1, channels) else {
-        fail .Rejected { reason: "PCM wave sample offset wraps" }
-    }
-    let .Some(s3) = checked_add_u64(s2, channel) else {
-        fail .Rejected { reason: "PCM wave sample offset wraps" }
-    }
-    let .Some(at) = checked_mul_u64(s3, bytes) else {
-        fail .Rejected { reason: "PCM wave sample offset wraps" }
-    }
-    let .Some(end) = checked_add_u64(at, bytes) else {
-        return .None
-    }
-    if end > buffer.size {
-        return .None
-    }
-    let .Some(address) = checked_add_u64(buffer.address, at) else {
-        fail .Rejected { reason: "PCM wave address wraps" }
-    }
-    .Some((address, bytes))
 }
 
-// ============================================================================
-// Frame-local PCM DMA snapshot (`PcmReads`)
-// ============================================================================
-
-priv struct PcmRegion {
-    address: u64
-    bytes: Vec<u8>
+/// The sample at `address`, from -1 to 1.
+fn pcm_sample(format: u8, address: u64) -> f32 needs { std.Unsafe } {
+    match format {
+        1 => guest.load<i8>(address).to_f32() / 128.0
+        2 => guest.load<i16>(address).to_f32() / 32768.0
+        3 => {
+            let low = guest.load<u16>(address).to_u32()
+            let high = guest.load<i8>(address + 2).to_i32()
+            (high * 65536 + low.to_i32()).to_f32() / 8_388_608.0
+        }
+        4 => (guest.load<i32>(address).to_f64() / 2_147_483_648.0).to_f32()
+        _ => guest.load<f32>(address)
+    }
 }
 
-@derive(Copy)
-priv struct PcmSpan {
-    start: u64
-    end: u64
-}
-
-priv struct PcmReads {
-    regions: Vec<PcmRegion>
-}
-
-priv fn PcmReads.capture(
-    voice: ServerVoice,
-    start_walk: VoiceWalk,
-    frames: u64,
-    start_fraction: f64,
-    advance: f64
-) -> Option<PcmReads> needs { GuestMem } fails { Error } {
-    let width = pcm_width(voice.input.sample_format)
-    if width == 0 {
-        return .None
-    }
-    let channels = std.num.min(voice.input.channel_count.to_u64(), VOICE_CHANNELS)
-    let walk = start_walk
-    let fraction = start_fraction
-    let addresses: Vec<u64> = []
-    for _ in 0..frames {
-        let next = walk
-        walk_step(mut next, voice)
-        for ch in 0..channels {
-            if walk_pcm_address(walk, voice, ch)? is .Some((addr, _)) {
-                addresses.push(addr)
-            }
-            if walk_pcm_address(next, voice, ch)? is .Some((addr, _)) {
-                addresses.push(addr)
-            }
+/// What every channel plays where `w` is.
+fn Walk.samples(mut w: Walk, v: ServerVoice, coefficients: Option<[i16; 16]>, channels: u64) -> [f32; 6] needs {
+    std.Unsafe
+} fails { Error } {
+    let out = [0.0f32; 6]
+    if w.is_over() { return out }
+    let buffer = v.buffers[w.index]
+    if v.input.sample_format == ADPCM {
+        if coefficients is .Some(c) {
+            out[0] = adpcm_sample(mut w.cursor, buffer, w.index, buffer.start.to_u64() + w.offset, c)?
         }
-        fraction = fraction + advance
-        while fraction >= 1.0f64 {
-            fraction = fraction - 1.0f64
-            walk_step(mut walk, voice)
-        }
+        return out
     }
-    if addresses.is_empty() {
-        return .Some(PcmReads { regions: [] })
-    }
-    addresses.sort()
-    let spans: Vec<PcmSpan> = []
-    for i in 0..addresses.len() {
-        let addr = addresses[i]
-        let .Some(end) = checked_add_u64(addr, width) else {
-            fail .Rejected { reason: "PCM sample address wraps" }
-        }
-        if spans.len() > 0 && addr <= spans[spans.len() - 1].end {
-            let last_idx = spans.len() - 1
-            if end > spans[last_idx].end {
-                spans[last_idx].end = end
-            }
-        } else {
-            spans.push(PcmSpan { start: addr, end })
-        }
-    }
-    let regions = Vec.with_capacity<PcmRegion>(spans.len())
-    for i in 0..spans.len() {
-        let span = spans[i]
-        let length = span.end - span.start
-        let buf = Vec.with_capacity<u8>(length)
-        for _ in 0..length {
-            buf.push(0u8)
-        }
-        let read_res = try GuestMem.read_into(span.start, mut buf)
-        if read_res.is_err() {
-            // Preserve first-fault ordering by falling back to ordered scalar reads.
-            return .None
-        }
-        regions.push(PcmRegion { address: span.start, bytes: buf })
-    }
-    .Some(PcmReads { regions })
-}
-
-priv fn PcmReads.sample(reads: PcmReads, address: u64, width: u64) -> [u8; 4] fails { Error } {
-    // Binary search for last region with region.address <= address.
-    let lo: u64 = 0
-    let hi: u64 = reads.regions.len()
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if reads.regions[mid].address <= address {
-            lo = mid + 1
-        } else {
-            hi = mid
-        }
-    }
-    if lo == 0 {
-        fail .Rejected { reason: "PCM render snapshot missing sample" }
-    }
-    let reg = reads.regions[lo - 1]
-    let offset = address - reg.address
-    let .Some(end) = checked_add_u64(offset, width) else {
-        fail .Rejected { reason: "PCM render snapshot offset" }
-    }
-    if end > reg.bytes.len() || width > 4 {
-        fail .Rejected { reason: "PCM render snapshot missing sample" }
-    }
-    let out = [0u8; 4]
-    for i in 0..width {
-        out[i] = reg.bytes[offset + i]
+    let width = pcm_width(v.input.sample_format)
+    if width == 0 || channels == 0 { return out }
+    if buffer.start < 0 { fail .Rejected { reason: "a wave starts before its buffer" } }
+    let frame = width * v.input.channel_count.to_u64()
+    let at = (buffer.start.to_u64() + w.offset) * frame
+    for ch in 0..channels {
+        let sample = at + ch * width
+        if sample + width <= buffer.size { out[ch] = pcm_sample(v.input.sample_format, buffer.address + sample) }
     }
     out
 }
 
-// ============================================================================
-// Sample fetch and voice rendering
-// ============================================================================
+const ADPCM: u8 = 6
 
-priv fn walk_sample_at(
-    mut walk: VoiceWalk,
-    voice: ServerVoice,
-    channel: u64,
-    reads: Option<PcmReads>,
-    mut adpcm_reads: AdpcmReads
-) -> f32 needs { GuestMem } fails { Error } {
-    if walk.ended || walk.index >= 4 || !walk.valid[walk.index] {
-        return 0.0f32
-    }
-    let buffer = voice.buffers[walk.index]
-    let index = buffer.start.to_u64() + walk.offset
-    let format = voice.input.sample_format
-    let channels = voice.input.channel_count.to_u64()
-    if format == SampleFormat.Adpcm.to_wire() {
-        if channels != 1 || voice.input.extra_address == 0 || voice.input.extra_size < 32 {
-            return 0.0f32
+/// Render one voice: each channel has `MAX_FRAME` samples in `out`.
+pub fn voice_render(mut v: ServerVoice, output_rate: i32, frames: u64, mut out: [f32]) needs {
+    std.Unsafe
+} fails { Error } {
+    let pitch = if v.input.pitch > 0.0 { v.input.pitch } else { 1.0 }
+    let advance = v.input.sample_rate.to_f64() * pitch.to_f64() / output_rate.to_f64()
+    let channels = std.num.min(v.input.channel_count.to_u64(), VOICE_CHANNELS)
+    let coefficients: Option<[i16; 16]> = .None
+    if v.input.sample_format == ADPCM {
+        if v.input.channel_count == 1 && v.input.extra_address != 0 && v.input.extra_size >= 32 {
+            coefficients = .Some(guest.load<[i16; 16]>(v.input.extra_address))
         }
-        return adpcm_sample(
-            mut walk.cursor,
-            buffer,
-            walk.index,
-            index,
-            voice.input.extra_address,
-            mut adpcm_reads
-        )?
     }
-    let .Some((address, bytes)) = walk_pcm_address(walk, voice, channel)? else {
-        return 0.0f32
-    }
-    let sample = [0u8; 4]
-    if reads is .Some(r) {
-        sample = r.sample(address, bytes)?
-    } else {
-        GuestMem.read_into(address, mut sample[0..bytes])?
-    }
-    pcm_normalize(format, sample)
-}
-
-/// Renders one voice's channels into `out` (`VOICE_CHANNELS * MAX_FRAME` flat
-/// scratch buffer, row-major `[channel * MAX_FRAME + frame]`), writing back
-/// only the updated ADPCM cursor.
-pub fn voice_render(
-    mut voice: ServerVoice,
-    output_rate: i32,
-    frames: u64,
-    mut out: [f32]
-) needs { GuestMem } fails { Error } {
-    if frames > MAX_FRAME || out.len() < VOICE_CHANNELS * MAX_FRAME {
-        fail .Rejected { reason: "audio voice frame exceeds scratch capacity" }
-    }
-    let pitch = if voice.input.pitch > 0.0f32 { voice.input.pitch } else { 1.0f32 }
-    let advance = voice.input.sample_rate.to_f64() * pitch.to_f64() / output_rate.to_f64()
-    let walk = VoiceWalk.from_voice(voice)
-    walk_skip_empty(mut walk, voice)
-    let reads = PcmReads.capture(voice, walk, frames, voice.fraction, advance)?
-    let adpcm_reads = AdpcmReads.new()
-    let channels = std.num.min(voice.input.channel_count.to_u64(), VOICE_CHANNELS)
-    let fraction = voice.fraction
+    let fraction = v.fraction
+    let here = Walk.of(v)
+    here.skip_empty(v.buffers)
+    let first = here.samples(v, coefficients, channels)?
+    let after = here
+    after.step(v.buffers)
+    let second = after.samples(v, coefficients, channels)?
     for frame in 0..frames {
         for ch in 0..channels {
-            let first = walk_sample_at(mut walk, voice, ch, reads, mut adpcm_reads)?
-            let next = walk
-            walk_step(mut next, voice)
-            let second = walk_sample_at(mut next, voice, ch, reads, mut adpcm_reads)?
-            let mixed = interp_lin(fraction, first.to_f64(), second.to_f64())
-            out[ch * MAX_FRAME + frame] = mixed.to_f32()
+            let from = first[ch].to_f64()
+            out[ch * MAX_FRAME + frame] = (from + fraction * (second[ch].to_f64() - from)).to_f32()
         }
-        fraction = fraction + advance
-        while fraction >= 1.0f64 {
-            fraction = fraction - 1.0f64
-            walk_step(mut walk, voice)
+        // The voice's own place moves on once the mixer is done.
+        v.adpcm = here.cursor
+        fraction += advance
+        if fraction < 1.0 { continue }
+        fraction -= 1.0
+        here = after
+        first = second
+        if fraction >= 1.0 {
+            while fraction >= 1.0 {
+                fraction -= 1.0
+                here.step(v.buffers)
+            }
+            first = here.samples(v, coefficients, channels)?
         }
+        after = here
+        after.step(v.buffers)
+        second = after.samples(v, coefficients, channels)?
     }
-    voice.adpcm = walk.cursor
 }

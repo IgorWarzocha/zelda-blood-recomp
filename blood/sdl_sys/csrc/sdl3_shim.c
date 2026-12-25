@@ -467,70 +467,49 @@ int32_t zsdl_hold_mouse(uint64_t window, int32_t on) {
     return SDL_SetWindowRelativeMouseMode((SDL_Window *)(uintptr_t)window, on != 0);
 }
 
-// --- Audio Stream ---
+// --- Sound ---
 
-uint64_t zsdl_open_audio_stream(int32_t freq, int32_t channels) {
-    if (freq <= 0 || channels <= 0) {
-        return 0;
+static SDL_AudioStream *sound_of(uint64_t sound) {
+    return (SDL_AudioStream *)(uintptr_t)sound;
+}
+
+uint64_t zsdl_sound_open(int32_t rate, int32_t block) {
+    // Speakers that take sound in pieces the blocks do not fill evenly click.
+    // A size the player set in the environment wins.
+    char frames[16];
+    SDL_snprintf(frames, sizeof(frames), "%d", (int)block);
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames, SDL_HINT_DEFAULT);
+    SDL_AudioSpec spec = { SDL_AUDIO_F32, 2, rate };
+    SDL_AudioStream *stream =
+        SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (stream != NULL && !SDL_ResumeAudioStreamDevice(stream)) {
+        SDL_DestroyAudioStream(stream);
+        stream = NULL;
     }
-    SDL_AudioSpec spec;
-    spec.format = SDL_AUDIO_F32;
-    spec.channels = (int)channels;
-    spec.freq = (int)freq;
-    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(
-        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-        &spec,
-        NULL,
-        NULL
-    );
     return (uint64_t)(uintptr_t)stream;
 }
 
-void zsdl_destroy_audio_stream(uint64_t stream) {
-    if (stream == 0) {
-        return;
-    }
-    SDL_DestroyAudioStream((SDL_AudioStream *)(uintptr_t)stream);
+void zsdl_sound_close(uint64_t sound) {
+    SDL_DestroyAudioStream(sound_of(sound));
 }
 
-int32_t zsdl_put_audio_f32(uint64_t stream, const float *samples, size_t sample_count) {
-    if (stream == 0) {
-        return -1;
-    }
-    if (sample_count == 0) {
+int32_t zsdl_sound_period(uint64_t sound, int32_t rate) {
+    SDL_AudioSpec spec;
+    int frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(sound_of(sound)), &spec, &frames) || spec.freq <= 0) {
         return 0;
     }
-    if (samples == NULL || sample_count > (size_t)(INT32_MAX / (int32_t)sizeof(float))) {
-        return -1;
-    }
-    int byte_len = (int)(sample_count * sizeof(float));
-    return SDL_PutAudioStreamData((SDL_AudioStream *)(uintptr_t)stream, samples, byte_len) ? 0 : -1;
+    return (int32_t)((int64_t)frames * rate / spec.freq);
 }
 
-int32_t zsdl_get_audio_queued_bytes(uint64_t stream) {
-    if (stream == 0) {
-        return -1;
-    }
-    return (int32_t)SDL_GetAudioStreamQueued((SDL_AudioStream *)(uintptr_t)stream);
+int32_t zsdl_sound_put(uint64_t sound, const float *samples, size_t count) {
+    return SDL_PutAudioStreamData(sound_of(sound), samples, (int)(count * sizeof(float)));
 }
 
-int32_t zsdl_clear_audio_stream(uint64_t stream) {
-    if (stream == 0) {
-        return -1;
-    }
-    return SDL_ClearAudioStream((SDL_AudioStream *)(uintptr_t)stream) ? 0 : -1;
+int32_t zsdl_sound_queued(uint64_t sound) {
+    return SDL_GetAudioStreamQueued(sound_of(sound)) / (int)(2 * sizeof(float));
 }
 
-int32_t zsdl_resume_audio_device(uint64_t stream) {
-    if (stream == 0) {
-        return -1;
-    }
-    return SDL_ResumeAudioStreamDevice((SDL_AudioStream *)(uintptr_t)stream) ? 0 : -1;
-}
-
-int32_t zsdl_pause_audio_device(uint64_t stream) {
-    if (stream == 0) {
-        return -1;
-    }
-    return SDL_PauseAudioStreamDevice((SDL_AudioStream *)(uintptr_t)stream) ? 0 : -1;
+void zsdl_sound_clear(uint64_t sound) {
+    SDL_ClearAudioStream(sound_of(sound));
 }

@@ -11,6 +11,11 @@ enum Object {
     Log
     Logger { process: u64, shown: bool }
     PlayReports
+    /// `aud:u`, which leads to the next.
+    SoundUser
+    SoundManager
+    Renderer { handle: u32, event: kernel.EventId }
+    Speakers { events: (u32, kernel.EventId) }
 }
 
 /// Services the game may ask `sm:` for.
@@ -18,6 +23,8 @@ fn named(name: str) -> Option<Object> {
     match name {
         "lm" => .Some(.Log)
         "prepo:u" => .Some(.PlayReports)
+        "aud:u" => .Some(.SoundUser)
+        "audren:u" => .Some(.SoundManager)
         _ => .None
     }
 }
@@ -167,6 +174,15 @@ fn Host.object_of(h: Host, handle: u32) -> Option<kernel.HandleObject> {
 }
 
 /// Act on the handles the game closed.
+/// The memory the game lent with `handle`.
+fn Host.loan(h: Host, handle: u32) -> Loan fails { Halt } {
+    if h.object_of(handle) is .Some(.TransferMemory { id }) {
+        let found = h.sessions.with { mut s => s.loans.lookup(id.raw()) }
+        if found is .Some(loan) { return loan }
+    }
+    fail malformed("${hex(handle.to_u64())} is no lent memory")
+}
+
 fn Host.drain_closed(h: Host) fails { Halt } {
     let closed = h.kernel.with { mut k => k.take_ipc_closed() }
     for c in closed {
@@ -185,7 +201,7 @@ fn Host.let_go(h: Host, id: u64) fails { Halt } {
         s.release(id, mut gone)
         gone
     }
-    for object in gone { h.retire(object)? }
+    for object in gone { h.retire(object) }
 }
 
 /// Supervisor calls about services.
@@ -292,7 +308,7 @@ fn Host.send(h: Host, mut t: Thread, handle: u32, address: u64) -> u32 needs {
                         s.drop_domain_object(id, call.object, mut gone)
                         gone
                     }
-                    for o in gone { h.retire(o)? }
+                    for o in gone { h.retire(o) }
                     target = .None
                 } else if target.is_none() {
                     std.sys.Stdio.eprintln("services: no object ${call.object} in domain ${hex(handle.to_u64())}")
@@ -374,11 +390,24 @@ fn title(object: Object) -> str {
         .Log => "lm"
         .Logger { .. } => "lm logger"
         .PlayReports => "prepo:u"
+        .SoundUser => "aud:u"
+        .SoundManager => "audren:u"
+        .Renderer { .. } => "sound renderer"
+        .Speakers { .. } => "sound device"
     }
 }
 
 /// Nothing leads to `object` any more.
-fn Host.retire(h: Host, object: Object) fails { Halt } {
+fn Host.retire(h: Host, object: Object) {
+    match object {
+        .Renderer { handle, .. } => {
+            h.sound.with { mut s => s.renderer.clear() }
+            h.sound_news.notify()
+            h.drop_event(handle)
+        }
+        .Speakers { events } => h.drop_event(events.0)
+        _ => ()
+    }
 }
 
 /// Carry out one command.
@@ -416,6 +445,13 @@ fn Host.serve(h: Host, mut t: Thread, id: u64, object: Object, r: Request, mut r
             // No network, so the game keeps its report.
             rs.result = NETWORK_UNAVAILABLE
         }
+        .SoundUser => {
+            if r.command != 2 { fail unknown(object, r.command) }
+            rs.moves.push(h.open_session(.SoundManager, .None)?)
+        }
+        .SoundManager => h.serve_sound(object, r, mut rs)?
+        .Renderer { event, .. } => h.serve_renderer(object, event, r, mut rs)?
+        .Speakers { events } => h.serve_speakers(object, events.1, r, mut rs)?
     }
 }
 

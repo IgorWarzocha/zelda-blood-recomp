@@ -31,7 +31,7 @@ fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
 /// thread; everything else has its own.
 fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen) needs {
     lifted.LiftedRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
-    sdl_sys.Sdl3, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+    sdl_sys.Sdl3, sdl_sys.SoundRaw, std.tasks.Tasks, vma_sys.Vma, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
     h.launch(main)
     let instance = card.instance
@@ -40,9 +40,11 @@ fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen) needs {
     scope {
         let drawing = fork { h.draw(desk) }
         let refreshing = fork { h.refresh() }
+        let sounding = fork { h.play_sound() }
         let playing = fork { h.run_threads() }
         h.mind(mut screen, instance)
         playing.join_ok()
+        sounding.join_ok()
         refreshing.join_ok()
         drawing.join_ok()
     }

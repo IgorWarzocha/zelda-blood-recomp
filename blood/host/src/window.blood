@@ -25,6 +25,8 @@ fn Screen.open(settings: Settings) -> Screen needs { sdl_sys.Sdl3, std.sys.Env, 
     sdl_sys.Sdl3.set_hint(c"SDL_APP_ID", c"zelda-rust-recomp")
     sdl_sys.Sdl3.set_hint(c"SDL_VIDEO_ALLOW_SCREENSAVER", c"0")
     sdl_sys.Sdl3.init(sdl_sys.INIT_VIDEO) catch { e => fail said(e) }
+    // Without speakers the game is silent and says so when it starts to play.
+    let _ = try sdl_sys.Sdl3.init(sdl_sys.INIT_AUDIO)
     let (width, height) = settings.window
     let window = sdl_sys.Sdl3.create_window(TITLE, sdl_sys.WindowConfig { width, height }) catch {
         e => { sdl_sys.Sdl3.quit(); fail said(e) }

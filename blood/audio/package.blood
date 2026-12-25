@@ -1,9 +1,9 @@
 Package {
     name: "audio"
+    ffi: Ffi {}
     deps: [
         Dep { name: "audio_dsp", source: .Path { path: "../audio_dsp" } },
-        Dep { name: "memory", source: .Path { path: "../memory" }, allow_ffi: true },
-        Dep { name: "sdl_sys", source: .Path { path: "../sdl_sys" }, allow_ffi: true },
-        Dep { name: "media_codecs", source: .Path { path: "../media_codecs" }, allow_ffi: true }
+        Dep { name: "guest", source: .Path { path: "../guest" }, allow_ffi: true },
+        Dep { name: "sdl_sys", source: .Path { path: "../sdl_sys" }, allow_ffi: true }
     ]
 }

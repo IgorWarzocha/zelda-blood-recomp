@@ -139,7 +139,7 @@ pub fn Renderer.stop(mut r: Renderer) fails { Error } {
 }
 
 /// One render tick: prepare voices, render mixer frame, advance voice clock.
-pub fn Renderer.mix(mut r: Renderer) needs { GuestMem } fails { Error } {
+pub fn Renderer.mix(mut r: Renderer) needs { std.Unsafe } fails { Error } {
     if r.phase != .Started {
         return
     }

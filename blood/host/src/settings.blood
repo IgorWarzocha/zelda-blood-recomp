@@ -22,6 +22,10 @@ pub struct Settings {
     pub controls: input.Options
     /// Nothing the player holds or types reaches the game.
     pub no_input: bool
+    /// From 0 to 1.
+    pub volume: f32
+    /// Nobody should hear the game.
+    pub silent: bool
 }
 
 pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move profile: str) -> Settings needs {
@@ -33,6 +37,8 @@ pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move pr
     for name in input.setting_names() {
         if player.get("TOTK_$name") is .Some(value) { controls.insert(name.clone(), value) }
     }
+    let percent: Option<f64> = if player.get("TOTK_VOLUME") is .Some(text) { try std.num.parse_f64(text) } else { .None }
+    let volume = ((percent ?? 100.0).clamp(0.0, 100.0) / 100.0).to_f32()
     let fonts = std.path.normalize(std.path.join(romfs, "../../firmware/shared-fonts"))
     Settings {
         library,
@@ -45,7 +51,9 @@ pub fn Settings.new(move library: str, move exefs: str, move romfs: str, move pr
         window: (1920, 1080),
         fullscreen: player.boolean("TOTK_FULLSCREEN")?,
         controls: input.Options.of(controls),
-        no_input: std.sys.Env.var("TOTK_INPUT") == .Some("none")
+        no_input: std.sys.Env.var("TOTK_INPUT") == .Some("none"),
+        volume,
+        silent: std.sys.Env.var("TOTK_AUDIO") == .Some("none") || std.sys.Env.var("TOTK_AUDIO_OFF").is_some()
     }
 }
 

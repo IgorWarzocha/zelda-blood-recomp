@@ -7,7 +7,7 @@ namespace audio
 // - Limiter (lookahead peak/envelope limiter with statistics)
 // - BiquadEffect (Q14 V1 and float V2 via `audio_dsp`)
 // - BufferMixEffect (bus-to-bus volume mixing)
-// - AuxiliaryBuffer & Capture guest ring exchange over `GuestMem`
+// - AuxiliaryBuffer & Capture guest ring exchange in its memory
 // - EffectSlot lifecycle & parameter updates
 
 // ============================================================================
@@ -1461,7 +1461,7 @@ pub fn biquad_effect_apply(
 }
 
 // ============================================================================
-// Guest AUX (kind 2) & Capture (kind 8) ring exchange over `GuestMem`
+// Guest AUX (kind 2) & Capture (kind 8) ring exchange in its memory
 // ============================================================================
 
 @derive(Copy)
@@ -1470,82 +1470,59 @@ priv struct AuxRing {
     capacity: u32
 }
 
-priv fn AuxRing.open(base: u64, capacity: u32) -> AuxRing needs { GuestMem } fails { Error } {
+priv fn AuxRing.open(base: u64, capacity: u32) -> AuxRing fails { Error } {
     if (base & 3) != 0 || capacity == 0 {
         fail .Rejected { reason: "audio auxiliary ring alignment or capacity" }
     }
-    guest_check_readable(base, 128 + capacity.to_u64() * 4)?
     AuxRing { base, capacity }
 }
 
-priv fn AuxRing.cpu(r: AuxRing, index: u64) -> u32 needs { GuestMem } fails { Error } {
-    GuestMem.atomic_load_u32(r.base + index * 4)?
+/// The game's counters, and after them those of the sound processor.
+priv fn AuxRing.cpu(r: AuxRing, index: u64) -> u32 needs { std.Unsafe } {
+    guest.load_shared<u32>(r.base + index * 4)
 }
 
-priv fn AuxRing.dsp(r: AuxRing, index: u64) -> u32 needs { GuestMem } fails { Error } {
-    GuestMem.atomic_load_u32(r.base + 64 + index * 4)?
+priv fn AuxRing.dsp(r: AuxRing, index: u64) -> u32 needs { std.Unsafe } {
+    guest.load_shared<u32>(r.base + 64 + index * 4)
 }
 
-priv fn AuxRing.publish(r: AuxRing, index: u64, value: u32) needs { GuestMem } fails { Error } {
-    GuestMem.atomic_store_u32(r.base + 64 + index * 4, value)?
+priv fn AuxRing.publish(r: AuxRing, index: u64, value: u32) needs { std.Unsafe } {
+    guest.store_shared<u32>(r.base + 64 + index * 4, value)
 }
 
-priv fn AuxRing.reset(r: AuxRing) needs { GuestMem } fails { Error } {
-    r.publish(0, 0)?
-    r.publish(1, 0)?
-    r.publish(3, 0)?
+priv fn AuxRing.reset(r: AuxRing) needs { std.Unsafe } {
+    r.publish(0, 0)
+    r.publish(1, 0)
+    r.publish(3, 0)
 }
 
-priv fn AuxRing.write_samples(r: AuxRing, start: u32, values: [i32]) needs { GuestMem } fails { Error } {
-    let total_bytes = values.len() * 4
-    let bytes = Vec.with_capacity<u8>(total_bytes)
-    for _ in 0..total_bytes {
-        bytes.push(0u8)
-    }
-    for i in 0..values.len() {
-        put_i32_le(mut bytes, i * 4, values[i])?
-    }
-    let done: u64 = 0
-    let cursor: u32 = start % r.capacity
-    while done < values.len() {
-        let take = std.num.min((r.capacity - cursor).to_u64(), values.len() - done)
-        let chunk = bytes.slice(done * 4, (done + take) * 4)
-        GuestMem.write(r.base + 128 + cursor.to_u64() * 4, chunk)?
-        done += take
-        cursor = 0
-    }
-}
-
-priv fn AuxRing.read_samples(r: AuxRing, start: u32, count: u64) -> Vec<i32> needs { GuestMem } fails { Error } {
-    let total_bytes = count * 4
-    let bytes = Vec.with_capacity<u8>(total_bytes)
-    for _ in 0..total_bytes {
-        bytes.push(0u8)
-    }
-    let done: u64 = 0
-    let cursor: u32 = start % r.capacity
-    while done < count {
-        let take = std.num.min((r.capacity - cursor).to_u64(), count - done)
-        let dst_slice = bytes.items.slice_mut(done * 4, (done + take) * 4)
-        GuestMem.read_into(r.base + 128 + cursor.to_u64() * 4, mut dst_slice)?
-        done += take
-        cursor = 0
-    }
-    let out = Vec.with_capacity<i32>(count)
-    for i in 0..count {
-        out.push(i32_at(bytes, i * 4)?)
-    }
-    out
+/// Where the ring holds sample `index`.
+priv fn AuxRing.place(r: AuxRing, index: u64) -> u64 {
+    r.base + 128 + index % r.capacity.to_u64() * 4
 }
 
 @overflow(wrap)
-priv fn AuxRing.add_counter(r: AuxRing, index: u64, count: u32) needs { GuestMem } fails { Error } {
-    let cpu = r.cpu(index)?
-    let dsp = r.dsp(index)?
+priv fn AuxRing.add_counter(r: AuxRing, index: u64, count: u32) needs { std.Unsafe } {
+    let cpu = r.cpu(index)
+    let dsp = r.dsp(index)
     let previous = dsp - cpu
     let next = dsp + count
     let sat = if (next - cpu) < previous { cpu - 1u32 } else { next }
-    r.publish(index, sat)?
+    r.publish(index, sat)
+}
+
+/// A sample as the game's rings hold it.
+priv fn whole_sample(sample: f32) -> i32 {
+    let scaled = (sample.to_f64() * 32768.0).trunc()
+    if scaled >= 2_147_483_647.0 {
+        std.i32.MAX
+    } else if scaled <= -2_147_483_648.0 {
+        std.i32.MIN
+    } else if scaled == scaled {
+        scaled.to_i32()
+    } else {
+        0
+    }
 }
 
 /// Applies guest AuxiliaryBuffer (kind 2) or Capture (kind 8) ring exchange.
@@ -1557,7 +1534,7 @@ pub fn aux_and_capture_apply(
     mix_id: i32,
     mixes: [MixIn],
     effect: EffectIn
-) needs { GuestMem } fails { Error } {
+) needs { std.Unsafe } fails { Error } {
     let param = AuxParam.from_wire(effect.specific)?
     let is_capture = effect.kind == 8
     if param.send_info == 0
@@ -1585,39 +1562,35 @@ pub fn aux_and_capture_apply(
 
     if is_capture {
         if !enabled {
-            send.reset()?
+            send.reset()
             return
         }
-        let wr = send.dsp(1)?
+        let wr = send.dsp(1)
         for ch in 0..param.channels.to_u64() {
             let inp = dsp_buf_start(buf.len(), frame, base, limit, param.input[ch])?
             let at = wr.to_u64() + ch * frame
-            let samples = Vec.with_capacity<i32>(frame)
+            let fits = at <= param.capacity.to_u64()
             for k in 0..frame {
-                let scaled = (buf[inp + k].to_f64() * 32768.0f64).trunc()
-                let q = if scaled.is_finite() { scaled.to_i32() } else { 0i32 }
-                samples.push(q)
+                let q = whole_sample(buf[inp + k])
+                if fits { guest.store<i32>(send.place(at + k), q) }
                 buf[inp + k] = q.to_f32() / 32768.0f32
-            }
-            if at <= param.capacity.to_u64() {
-                send.write_samples(at.to_u32(), samples)?
             }
         }
         if wr.to_u64() + (param.channels.to_u64() - 1) * frame <= param.capacity.to_u64() {
-            let dsp3 = send.dsp(3)?
-            let cpu3 = send.cpu(3)?
+            let dsp3 = send.dsp(3)
+            let cpu3 = send.cpu(3)
             if (dsp3 - cpu3) >= param.capacity {
-                send.add_counter(2, total)?
+                send.add_counter(2, total)
             }
-            send.publish(1, (wr + total) % param.capacity)?
-            send.add_counter(3, total)?
+            send.publish(1, (wr + total) % param.capacity)
+            send.add_counter(3, total)
         }
         return
     }
 
     let ret = AuxRing.open(param.return_info, param.capacity)?
-    let wr = send.dsp(1)?
-    let rd = ret.dsp(0)?
+    let wr = send.dsp(1)
+    let rd = ret.dsp(0)
     for ch in 0..param.channels.to_u64() {
         let inp = dsp_buf_start(buf.len(), frame, base, limit, param.input[ch])?
         let outp = dsp_buf_start(buf.len(), frame, base, limit, param.output[ch])?
@@ -1629,19 +1602,14 @@ pub fn aux_and_capture_apply(
         }
         let w = wr.to_u64() + ch * frame
         let at = rd.to_u64() + ch * frame
-        let samples = Vec.with_capacity<i32>(frame)
         for k in 0..frame {
-            let q = (buf[inp + k].to_f64() * 32768.0f64).trunc().to_i32()
-            samples.push(q)
+            let q = whole_sample(buf[inp + k])
+            if w <= param.capacity.to_u64() { guest.store<i32>(send.place(w + k), q) }
             buf[inp + k] = q.to_f32() / 32768.0f32
         }
-        if w <= param.capacity.to_u64() {
-            send.write_samples(w.to_u32(), samples)?
-        }
         if at <= param.capacity.to_u64() {
-            let returned = ret.read_samples(at.to_u32(), frame)?
             for k in 0..frame {
-                buf[outp + k] = returned[k].to_f32() / 32768.0f32
+                buf[outp + k] = guest.load<i32>(ret.place(at + k)).to_f32() / 32768.0f32
             }
         } else {
             for k in 0..frame {
@@ -1650,15 +1618,15 @@ pub fn aux_and_capture_apply(
         }
         if ch + 1 == param.channels.to_u64() {
             if w <= param.capacity.to_u64() {
-                send.publish(1, (wr + total) % param.capacity)?
+                send.publish(1, (wr + total) % param.capacity)
             }
             if at <= param.capacity.to_u64() {
-                ret.publish(0, (rd + total) % param.capacity)?
+                ret.publish(0, (rd + total) % param.capacity)
             }
         }
     }
     if !enabled {
-        send.reset()?
-        ret.reset()?
+        send.reset()
+        ret.reset()
     }
 }

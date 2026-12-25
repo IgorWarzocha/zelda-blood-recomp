@@ -2,6 +2,7 @@ Package {
     name: "host"
     ffi: Ffi {}
     deps: [
+        Dep { name: "audio", source: .Path { path: "../audio" }, allow_ffi: true },
         Dep { name: "cfg", source: .Path { path: "../cfg" } },
         Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },
         Dep { name: "fs", source: .Path { path: "../fs" } },

@@ -305,7 +305,7 @@ priv fn apply_mix_effects(
     mut slots: [EffectSlot],
     revision: u32,
     mut reported: u32
-) needs { GuestMem } fails { Error } {
+) needs { std.Unsafe } fails { Error } {
     let rev_num = revision_number(revision)
     for i in 0..order.entries.len() {
         let entry = order.entries[i]
@@ -448,7 +448,7 @@ priv fn mix_voices(
     splits: [SplitInfo],
     mut dests: [SplitDest],
     mut reported: u32
-) needs { GuestMem } fails { Error } {
+) needs { std.Unsafe } fails { Error } {
     let scratch = Vec.with_capacity<f32>(VOICE_CHANNELS * MAX_FRAME)
     for _ in 0..(VOICE_CHANNELS * MAX_FRAME) {
         scratch.push(0.0f32)
@@ -648,7 +648,7 @@ priv fn mix_fold(
     mut slots: [EffectSlot],
     revision: u32,
     mut reported: u32
-) needs { GuestMem } fails { Error } {
+) needs { std.Unsafe } fails { Error } {
     let order = submix_order(mixes, submix_count, splits, dests)?
     let input_scratch = Vec.with_capacity<f32>(frame)
     let filtered = Vec.with_capacity<f32>(frame)
@@ -763,7 +763,7 @@ priv fn write_circular_sink(
     mixes: [MixIn],
     sink: SinkIn,
     mut cursor: SinkCursor
-) needs { GuestMem } fails { Error } {
+) needs { std.Unsafe } fails { Error } {
     let address = u64_at(sink.name, 0)?
     let size = u32_at(sink.name, 8)?
     let channels = u32_at(sink.name, 12)?
@@ -779,7 +779,6 @@ priv fn write_circular_sink(
     }
     let at = cursor.offset
     let gain = if mixes.len() > 0 && mixes[0].in_use != 0 { mixes[0].volume } else { 1.0f32 }
-    let two = [0u8; 2]
     for ch in 0..channels.to_u64() {
         let inp = sink.name[28 + ch]
         if inp.to_i32() >= nbuf {
@@ -797,8 +796,7 @@ priv fn write_circular_sink(
             } else {
                 scaled.to_i16()
             }
-            put_i16_le(mut two, 0, val)?
-            GuestMem.write(address + at.to_u64(), two)?
+            guest.store<i16>(address + at.to_u64(), val)
             at = (at + 2) % size
         }
     }
@@ -814,7 +812,6 @@ pub fn sink_downmix(
     nbuf: i32,
     sink: SinkIn,
     mix_volume: f32,
-    host_gain: f32,
     device_volume: f32
 ) -> Vec<f32> {
     let interleaved = Vec.with_capacity<f32>(frame * 2)
@@ -825,7 +822,7 @@ pub fn sink_downmix(
     if count < 1 || count > 6 {
         return interleaved
     }
-    let gain = host_gain * device_volume * mix_volume
+    let gain = device_volume * mix_volume
     let front = if sink.downmix_enabled != 0 { sink.downmix[0] } else { 1.0f32 }
     let center = if sink.downmix_enabled != 0 { sink.downmix[1] } else { 0.7071f32 }
     let surround = if sink.downmix_enabled != 0 { sink.downmix[2] } else { 0.7071f32 }
@@ -878,19 +875,9 @@ pub struct Mixer {
     priv dest: Vec<SplitDest>
     priv slots: Vec<EffectSlot>
     priv cursors: Vec<SinkCursor>
-    priv ring: Vec<f32>
-    pub wr: u64
     pub playing: bool
-    pub target: i32
-    pub period: i32
-    pub stall_ns: u64
-    pub pulled_ns: u64
-    pub flush_until: u64
-    pub stop_epoch: u32
-    pub prefill: i32
     pub rate: i32
     pub volume: f32
-    pub master_gain: f32
     pub reported: u32
     priv last_output: Vec<f32>
 }
@@ -906,19 +893,9 @@ pub fn Mixer.closed() -> Mixer {
         dest: [],
         slots: [],
         cursors: [],
-        ring: [],
-        wr: 0,
         playing: false,
-        target: 0,
-        period: 0,
-        stall_ns: 50_000_000,
-        pulled_ns: 0,
-        flush_until: 0,
-        stop_epoch: 0,
-        prefill: 4,
         rate: 0,
         volume: 1.0f32,
-        master_gain: 1.0f32,
         reported: 0,
         last_output: []
     }
@@ -932,10 +909,6 @@ pub fn Mixer.running(m: Mixer) -> bool {
     m.playing
 }
 
-pub fn Mixer.queued_blocks(m: Mixer) -> i32 {
-    m.prefill
-}
-
 pub fn Mixer.latest(m: Mixer) -> [f32] {
     m.last_output.view_of()
 }
@@ -944,19 +917,10 @@ pub fn Mixer.set_volume(mut m: Mixer, volume: f32) {
     m.volume = if volume.is_finite() { volume } else { 0.0f32 }
 }
 
-pub fn Mixer.set_master_gain(mut m: Mixer, gain: f32) {
-    m.master_gain = if gain.is_finite() { gain.clamp(0.0f32, 1.0f32) } else { 1.0f32 }
-}
-
-pub fn Mixer.open(mut m: Mixer, parameter: Parameter, playing: bool) fails { Error } {
-    m.open_with_prefill(parameter, playing, 4)?
-}
-
-pub fn Mixer.open_with_prefill(
+pub fn Mixer.open(
     mut m: Mixer,
     parameter: Parameter,
-    playing: bool,
-    prefill_in: i32
+    playing: bool
 ) fails { Error } {
     let frame = parameter.sample_count
     let buffers = parameter.mix_buffer_count
@@ -973,7 +937,6 @@ pub fn Mixer.open_with_prefill(
     {
         fail .Rejected { reason: "audio mixer tables" }
     }
-    let prefill = if prefill_in < 0 { 4i32 } else { prefill_in }
     let buf_len = buffers.to_u64() * frame.to_u64()
     let buf = Vec.with_capacity<f32>(buf_len)
     for _ in 0..buf_len {
@@ -1000,12 +963,7 @@ pub fn Mixer.open_with_prefill(
     for _ in 0..parameter.sink_count.to_u64() {
         cursors.push(SinkCursor {})
     }
-    let ring = Vec.with_capacity<f32>(RING_FRAMES * 2)
-    for _ in 0..(RING_FRAMES * 2) {
-        ring.push(0.0f32)
-    }
     let keep_vol = m.volume
-    let keep_master = m.master_gain
     m = Mixer {
         phase: .Open,
         buf,
@@ -1016,19 +974,9 @@ pub fn Mixer.open_with_prefill(
         dest,
         slots,
         cursors,
-        ring,
-        wr: 0,
         playing,
-        target: frame * prefill,
-        period: 0,
-        stall_ns: 50_000_000,
-        pulled_ns: 0,
-        flush_until: 0,
-        stop_epoch: 0,
-        prefill,
         rate: parameter.sample_rate,
         volume: keep_vol,
-        master_gain: keep_master,
         reported: 0,
         last_output: []
     }
@@ -1037,20 +985,8 @@ pub fn Mixer.open_with_prefill(
 @overflow(wrap)
 pub fn Mixer.set_running(mut m: Mixer, running: bool) {
     if m.phase == .Open {
-        if !running {
-            m.flush_until = m.wr
-            m.stop_epoch = m.stop_epoch + 1u32
-        }
         m.playing = running
     }
-}
-
-pub fn Mixer.close(mut m: Mixer) {
-    let vol = m.volume
-    let master = m.master_gain
-    m = Mixer.closed()
-    m.volume = vol
-    m.master_gain = master
 }
 
 pub fn Mixer.load_splitters(mut m: Mixer, revision: u32, splitters: [u8]) fails { Error } {
@@ -1095,26 +1031,8 @@ pub fn Mixer.write_effect_statistics(m: Mixer, id: u64, mut output: [u8]) {
     }
 }
 
-pub fn Mixer.pace(m: Mixer, now_ns: u64) -> Pace {
-    if m.phase != .Open {
-        return .Timer
-    }
-    compute_pace(
-        false,
-        m.playing,
-        m.pulled_ns,
-        m.stall_ns,
-        m.wr,
-        m.target,
-        m.period,
-        m.frame,
-        m.rate,
-        now_ns
-    )
-}
-
 /// Renders one complete audio frame: clear buses, mix voices, fold submixes,
-/// run final mix effects, service circular/device sinks, and push to ring.
+/// run final mix effects and give the sinks their sound.
 pub fn Mixer.render(
     mut m: Mixer,
     mut voices: [ServerVoice],
@@ -1125,7 +1043,7 @@ pub fn Mixer.render(
     revision: u32,
     voice_count: i32,
     submix_count: i32
-) needs { GuestMem } fails { Error } {
+) needs { std.Unsafe } fails { Error } {
     if m.phase != .Open {
         return
     }
@@ -1216,7 +1134,7 @@ pub fn Mixer.render(
     }
     let mix_vol = if mixes.len() > 0 && mixes[0].in_use != 0 { mixes[0].volume } else { 1.0f32 }
     let output = match device_sink {
-        .Some(sink) => sink_downmix(m.buf, frame, m.nbuf, sink, mix_vol, m.master_gain, m.volume)
+        .Some(sink) => sink_downmix(m.buf, frame, m.nbuf, sink, mix_vol, m.volume)
         .None => {
             let zeros = Vec.with_capacity<f32>(frame * 2)
             for _ in 0..(frame * 2) {
@@ -1225,6 +1143,5 @@ pub fn Mixer.render(
             zeros
         }
     }
-    m.wr = ring_push(mut m.ring, m.wr, output)
     m.last_output = output
 }
