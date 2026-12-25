@@ -1,0 +1,44 @@
+namespace guest
+
+// The game's memory. Its addresses are this process's addresses, so a plain
+// value is one load or store. Nothing here synchronises: words two threads
+// share go through `atomic`.
+
+/// The value at `address`, laid out as C would.
+@inline
+pub fn load<T: std.Copy>(address: u64) -> T needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<T>(address).read()
+}
+
+/// Puts `value` at `address`, laid out as C would.
+@inline
+pub fn store<T: std.Copy>(address: u64, move value: T) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<T>(address).write(move value)
+}
+
+/// Fills `into` from `address`.
+pub fn read(address: u64, mut into: [u8]) needs { std.Unsafe } {
+    let from = std.ffi.Ptr.from_raw<u8>(address)
+    for i in 0..into.len() {
+        into[i] = from.read_at(i)
+    }
+}
+
+/// Copies `bytes` to `address`.
+pub fn write(address: u64, bytes: [u8]) needs { std.Unsafe } {
+    let to = std.ffi.MutPtr.from_raw<u8>(address)
+    for i in 0..bytes.len() {
+        to.write_at(i, bytes[i])
+    }
+}
+
+/// Copies `bytes` between two places that don't overlap.
+pub fn copy(from: u64, to: u64, bytes: u64) needs { std.Unsafe } {
+    let whole = bytes / 32
+    for i in 0..whole {
+        store<[u64; 4]>(to + i * 32, load<[u64; 4]>(from + i * 32))
+    }
+    for i in whole * 32..bytes {
+        store<u8>(to + i, load<u8>(from + i))
+    }
+}

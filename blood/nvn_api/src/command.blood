@@ -1,0 +1,245 @@
+namespace nvn_api
+
+// How a recorded command looks in command memory: one 8-byte `Head`, then as
+// many 8-byte words as the operation needs. A list starts at the address the
+// game holds as its handle and runs to `Finish`, following each `Jump` to
+// the next piece of command memory.
+
+/// The handle of a list recorded without any command memory: nothing to do.
+pub const EMPTY_LIST: u64 = 1
+
+/// Room kept free after the last command, so that a list can always go on
+/// elsewhere or finish.
+const JUMP_BYTES: u64 = 16
+
+/// What a command does. The comments say what `a`, `b` and the words hold.
+@repr(u8) @derive(Copy, Eq, Show)
+pub enum Op {
+    /// The list ends.
+    Finish
+    /// It goes on at the address in word 1.
+    Jump
+    /// Runs the list in word 1, then carries on.
+    Call
+    /// a: recording mode.
+    Engine
+    /// b: the game's barrier bits.
+    Barrier
+    /// a: tiled cache action.
+    TiledCache
+    /// b: slots; word 1: address of the table.
+    TexturePool
+    SamplerPool
+    /// a: stage mask; b: program, 0 for none.
+    Program
+    /// a: stage, slot << 8; b: size; word 1: address.
+    Uniform
+    Storage
+    /// a: stage, `HandleKind` << 3, slot << 8; b: handle.
+    Handle
+    /// a: as `Handle`, first slot; b: count; word 1: where the handles will be.
+    HandlesLater
+    /// a: bank, 8 for compute; b: first word, count << 16; then the words.
+    Constants
+    /// a: colours, 0x100 with depth; then one `Bound` each.
+    Targets
+    /// a: 1 with an image; then its `Bound`.
+    RateImage
+    /// Word 1: the packed state.
+    BlendState
+    DepthStencilState
+    /// b: the packed state.
+    ColorState
+    ChannelMask
+    PolygonState
+    /// a: whether it's on.
+    AlphaToCoverage
+    /// a: slot; b: size; word 1: address.
+    VertexBuffer
+    /// a: count; then 4 bytes each.
+    VertexAttribs
+    /// a: count; then stride and divisor each.
+    VertexStreams
+    /// Words 1 and 2: four floats.
+    Viewport
+    /// Words 1 and 2: four integers.
+    Scissor
+    /// Word 1: two floats.
+    DepthRange
+    /// a: whether it's on; word 1: two floats.
+    DepthBounds
+    /// a: `Draws`; word 1: address of the pair compared.
+    RenderMode
+    /// a: index; word 1: sixteen 4-bit rates.
+    RatePalette
+    /// Words 1 and 2: four floats.
+    BlendColor
+    /// b: a float.
+    AlphaRef
+    LineWidth
+    PointSize
+    /// b: factor; word 1: units, clamp.
+    DepthBias
+    /// a: 0 compare mask, 1 write mask, 2 reference; faces << 8; b: value.
+    Stencil
+    /// a: whether it's on.
+    RasterDiscard
+    DepthClamp
+    RatePaletteOn
+    /// a: whether it's on; b: the index.
+    Restart
+    /// a: mode.
+    GeometryMode
+    /// b: the mask.
+    SampleMask
+    /// a: vertices.
+    PatchSize
+    /// a: primitive; b: vertices; word 1: first vertex, first instance; word 2: instances.
+    Draw
+    /// a: primitive, index format << 8; b: indices; word 1: address of the
+    /// indices; word 2: base vertex, first instance; word 3: instances.
+    DrawIndexed
+    /// a: primitive; word 1: address of the arguments.
+    DrawIndirect
+    /// a: as `DrawIndexed`; word 1: address of the arguments; word 2: of the indices.
+    DrawIndexedIndirect
+    /// a: 1 when the arguments are a first task and a count; word 1: their address.
+    DrawMeshIndirect
+    /// b: first task; word 1: x, y; word 2: z.
+    DrawMesh
+    /// b: z; word 1: x, y.
+    Dispatch
+    /// Word 1: address of the arguments.
+    DispatchIndirect
+    /// a: slot, `Number` << 4; b: channel mask; words 1 and 2: the colour.
+    ClearColor
+    /// a: 1 for depth, stencil mask << 8; b: depth; word 1: stencil.
+    ClearDepthStencil
+    /// a: `Number`, channel mask << 4; then a `Bound`, a `Region` and the colour.
+    ClearTexture
+    /// Word 1: address; then a `Bound` and a `Region`.
+    BufferToTexture
+    TextureToBuffer
+    /// Two `Bound`s with their `Region`s, source first.
+    TextureToTexture
+    /// Word 1: bytes.
+    CopyRowStride
+    CopyImageStride
+    /// Words 1 to 3: source, destination, size.
+    CopyBuffer
+    /// b: the word; words 1 and 2: address, size.
+    ClearBuffer
+    /// b: bytes; word 1: address; then the bytes, to a whole word.
+    Upload
+    ResetSamples
+    /// Word 1: address.
+    ReportSamples
+    /// a: 1 for the top of the pipe; word 1: address.
+    ReportTime
+    /// b: sync.
+    Fence
+    WaitFence
+    /// a: 1 to wait for at least, or to add; b: value; word 1: address.
+    WaitEvent
+    SignalEvent
+}
+
+@repr(C) @derive(Copy)
+pub struct Head {
+    pub op: Op
+    /// Words in the command, itself included. `Upload` goes by its bytes.
+    pub words: u8
+    pub a: u16
+    pub b: u32
+}
+
+@derive(Copy, Eq, Show)
+pub enum HandleKind {
+    Texture
+    Sampler
+    Image
+}
+
+/// Whether draws happen.
+@repr(u8) @derive(Copy, Eq, Show)
+pub enum Draws {
+    Never
+    Always
+    /// Only if the two values at the address are equal, or aren't.
+    IfEqual
+    IfDifferent
+}
+
+@repr(u8) @derive(Copy, Eq, Show)
+pub enum Number {
+    Float
+    Signed
+    Unsigned
+}
+
+/// A texture a command uses, with the view the game gave for it.
+@repr(C) @derive(Copy)
+pub struct Bound {
+    /// The texture's serial, 0 for none.
+    pub texture: u64
+    pub view: [u8; 16]
+}
+
+/// The box of texels a copy or clear covers.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Region {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub width: i32
+    pub height: i32
+    pub depth: i32
+}
+
+/// Walks a recorded list, one command at a time.
+@derive(Copy)
+pub struct Reader {
+    next: u64
+    /// Where the current command is.
+    pub at: u64
+}
+
+/// The list the game holds as `handle`.
+pub fn Reader.new(handle: u64) -> Reader {
+    Reader { next: handle, at: 0 }
+}
+
+/// The next command, or none at the end. Jumps are followed on the way.
+pub fn Reader.read(mut r: Reader) -> Option<Head> needs { std.Unsafe } {
+    if r.next == EMPTY_LIST {
+        return .None
+    }
+    let head = guest.load<Head>(r.next)
+    while head.op == .Jump {
+        r.next = guest.load<u64>(r.next + 8)
+        head = guest.load<Head>(r.next)
+    }
+    if head.op == .Finish {
+        return .None
+    }
+    r.at = r.next
+    r.next += size(head)
+    .Some(head)
+}
+
+/// The value starting at word `index` of the current command.
+@inline
+pub fn Reader.get<T: std.Copy>(r: Reader, index: u64) -> T needs { std.Unsafe } {
+    guest.load<T>(r.at + index * 8)
+}
+
+@inline
+fn size(head: Head) -> u64 {
+    if head.op == .Upload { 16 + padded(head.b) } else { head.words.to_u64() * 8 }
+}
+
+/// `bytes` rounded up to a whole word.
+@inline
+fn padded(bytes: u32) -> u64 {
+    (bytes.to_u64() + 7) & ~7
+}

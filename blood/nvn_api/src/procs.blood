@@ -1,0 +1,265 @@
+namespace nvn_api
+
+// Every call the game can make, by name. A name is looked up once, when the
+// game asks for the function.
+
+@derive(Copy, Eq, Show)
+pub enum CommandCall {
+    AddCommandMemory
+    AddControlMemory
+    Barrier
+    BeginRecording
+    BindBlendState
+    BindChannelMaskState
+    BindColorState
+    BindDepthStencilState
+    BindImage
+    BindImages
+    BindImagesDeferred
+    BindMultisampleState
+    BindPolygonState
+    BindProgram
+    BindSeparateSampler
+    BindSeparateSamplers
+    BindSeparateSamplersDeferred
+    BindSeparateTexture
+    BindSeparateTextures
+    BindSeparateTexturesDeferred
+    BindShadingRateImage
+    BindStorageBuffer
+    BindStorageBuffers
+    BindStorageBuffersDeferred
+    BindTexture
+    BindTextures
+    BindTexturesDeferred
+    BindUniformBuffer
+    BindUniformBuffers
+    BindUniformBuffersDeferred
+    BindVertexAttribState
+    BindVertexBuffer
+    BindVertexBuffers
+    BindVertexStreamState
+    CallCommands
+    ClearBuffer
+    ClearColor
+    ClearColori
+    ClearColorui
+    ClearDepthStencil
+    ClearTexture
+    ClearTexturei
+    ClearTextureui
+    CopyBufferToBuffer
+    CopyBufferToTexture
+    CopyCommands
+    CopyTextureToBuffer
+    CopyTextureToTexture
+    DispatchCompute
+    DispatchComputeIndirect
+    DrawArrays
+    DrawArraysIndirect
+    DrawArraysInstanced
+    DrawElements
+    DrawElementsBaseVertex
+    DrawElementsIndirect
+    DrawElementsInstanced
+    DrawMeshTasks
+    DrawMeshTasks3D
+    DrawMeshTasks3DIndirect
+    DrawMeshTasksIndirect
+    EndRecording
+    FenceSync
+    Finalize
+    GetCommandMemoryFree
+    GetCommandMemorySize
+    GetCommandMemoryUsed
+    GetControlMemoryFree
+    GetControlMemorySize
+    GetControlMemoryUsed
+    GetMemoryCallback
+    GetMemoryCallbackData
+    Initialize
+    IsRecording
+    PushComputeConstants
+    PushGraphicsConstants
+    ReportCounter
+    ReportValue
+    ResetCounter
+    SetAlphaRef
+    SetBlendColor
+    SetCommandMemoryCallbackEnabled
+    SetComputeOverlapMode
+    SetComputeWorkloadPriority
+    SetConservativeRasterDilate
+    SetConservativeRasterEnable
+    SetControlMemoryCallbackEnabled
+    SetCopyImageStride
+    SetCopyRowStride
+    SetDepthBounds
+    SetDepthClamp
+    SetDepthRange
+    SetDepthRanges
+    SetGeometryProcessingMode
+    SetLineWidth
+    SetMemoryCallback
+    SetMemoryCallbackData
+    SetPatchSize
+    SetPointSize
+    SetPolygonOffsetClamp
+    SetPrimitiveRestart
+    SetRasterizerDiscard
+    SetRecordingMode
+    SetRenderEnable
+    SetRenderEnableConditional
+    SetRenderTargets
+    SetSampleMask
+    SetSamplerPool
+    SetScissor
+    SetScissors
+    SetShaderScratchMemory
+    SetShadingRatePaletteMode
+    SetStencilMask
+    SetStencilRef
+    SetStencilValueMask
+    SetTexturePool
+    SetTiledCacheAction
+    SetTiledCacheTileSize
+    SetViewport
+    SetViewports
+    ShadingRateImagePalette
+    SignalEvent
+    UpdateUniformBuffer
+    WaitEvent
+    WaitSync
+}
+
+/// The command buffer call the game knows as `name`.
+pub fn CommandCall.named(name: str) -> Option<CommandCall> {
+    match name {
+        "nvnCommandBufferAddCommandMemory" => .Some(.AddCommandMemory)
+        "nvnCommandBufferAddControlMemory" => .Some(.AddControlMemory)
+        "nvnCommandBufferBarrier" => .Some(.Barrier)
+        "nvnCommandBufferBeginRecording" => .Some(.BeginRecording)
+        "nvnCommandBufferBindBlendState" => .Some(.BindBlendState)
+        "nvnCommandBufferBindChannelMaskState" => .Some(.BindChannelMaskState)
+        "nvnCommandBufferBindColorState" => .Some(.BindColorState)
+        "nvnCommandBufferBindDepthStencilState" => .Some(.BindDepthStencilState)
+        "nvnCommandBufferBindImage" => .Some(.BindImage)
+        "nvnCommandBufferBindImages" => .Some(.BindImages)
+        "nvnCommandBufferBindImagesDeferred" => .Some(.BindImagesDeferred)
+        "nvnCommandBufferBindMultisampleState" => .Some(.BindMultisampleState)
+        "nvnCommandBufferBindPolygonState" => .Some(.BindPolygonState)
+        "nvnCommandBufferBindProgram" => .Some(.BindProgram)
+        "nvnCommandBufferBindSeparateSampler" => .Some(.BindSeparateSampler)
+        "nvnCommandBufferBindSeparateSamplers" => .Some(.BindSeparateSamplers)
+        "nvnCommandBufferBindSeparateSamplersDeferred" => .Some(.BindSeparateSamplersDeferred)
+        "nvnCommandBufferBindSeparateTexture" => .Some(.BindSeparateTexture)
+        "nvnCommandBufferBindSeparateTextures" => .Some(.BindSeparateTextures)
+        "nvnCommandBufferBindSeparateTexturesDeferred" => .Some(.BindSeparateTexturesDeferred)
+        "nvnCommandBufferBindShadingRateImage" => .Some(.BindShadingRateImage)
+        "nvnCommandBufferBindStorageBuffer" => .Some(.BindStorageBuffer)
+        "nvnCommandBufferBindStorageBuffers" => .Some(.BindStorageBuffers)
+        "nvnCommandBufferBindStorageBuffersDeferred" => .Some(.BindStorageBuffersDeferred)
+        "nvnCommandBufferBindTexture" => .Some(.BindTexture)
+        "nvnCommandBufferBindTextures" => .Some(.BindTextures)
+        "nvnCommandBufferBindTexturesDeferred" => .Some(.BindTexturesDeferred)
+        "nvnCommandBufferBindUniformBuffer" => .Some(.BindUniformBuffer)
+        "nvnCommandBufferBindUniformBuffers" => .Some(.BindUniformBuffers)
+        "nvnCommandBufferBindUniformBuffersDeferred" => .Some(.BindUniformBuffersDeferred)
+        "nvnCommandBufferBindVertexAttribState" => .Some(.BindVertexAttribState)
+        "nvnCommandBufferBindVertexBuffer" => .Some(.BindVertexBuffer)
+        "nvnCommandBufferBindVertexBuffers" => .Some(.BindVertexBuffers)
+        "nvnCommandBufferBindVertexStreamState" => .Some(.BindVertexStreamState)
+        "nvnCommandBufferCallCommands" => .Some(.CallCommands)
+        "nvnCommandBufferClearBuffer" => .Some(.ClearBuffer)
+        "nvnCommandBufferClearColor" => .Some(.ClearColor)
+        "nvnCommandBufferClearColori" => .Some(.ClearColori)
+        "nvnCommandBufferClearColorui" => .Some(.ClearColorui)
+        "nvnCommandBufferClearDepthStencil" => .Some(.ClearDepthStencil)
+        "nvnCommandBufferClearTexture" => .Some(.ClearTexture)
+        "nvnCommandBufferClearTexturei" => .Some(.ClearTexturei)
+        "nvnCommandBufferClearTextureui" => .Some(.ClearTextureui)
+        "nvnCommandBufferCopyBufferToBuffer" => .Some(.CopyBufferToBuffer)
+        "nvnCommandBufferCopyBufferToTexture" => .Some(.CopyBufferToTexture)
+        "nvnCommandBufferCopyCommands" => .Some(.CopyCommands)
+        "nvnCommandBufferCopyTextureToBuffer" => .Some(.CopyTextureToBuffer)
+        "nvnCommandBufferCopyTextureToTexture" => .Some(.CopyTextureToTexture)
+        "nvnCommandBufferDispatchCompute" => .Some(.DispatchCompute)
+        "nvnCommandBufferDispatchComputeIndirect" => .Some(.DispatchComputeIndirect)
+        "nvnCommandBufferDrawArrays" => .Some(.DrawArrays)
+        "nvnCommandBufferDrawArraysIndirect" => .Some(.DrawArraysIndirect)
+        "nvnCommandBufferDrawArraysInstanced" => .Some(.DrawArraysInstanced)
+        "nvnCommandBufferDrawElements" => .Some(.DrawElements)
+        "nvnCommandBufferDrawElementsBaseVertex" => .Some(.DrawElementsBaseVertex)
+        "nvnCommandBufferDrawElementsIndirect" => .Some(.DrawElementsIndirect)
+        "nvnCommandBufferDrawElementsInstanced" => .Some(.DrawElementsInstanced)
+        "nvnCommandBufferDrawMeshTasks" => .Some(.DrawMeshTasks)
+        "nvnCommandBufferDrawMeshTasks3D" => .Some(.DrawMeshTasks3D)
+        "nvnCommandBufferDrawMeshTasks3DIndirect" => .Some(.DrawMeshTasks3DIndirect)
+        "nvnCommandBufferDrawMeshTasksIndirect" => .Some(.DrawMeshTasksIndirect)
+        "nvnCommandBufferEndRecording" => .Some(.EndRecording)
+        "nvnCommandBufferFenceSync" => .Some(.FenceSync)
+        "nvnCommandBufferFinalize" => .Some(.Finalize)
+        "nvnCommandBufferGetCommandMemoryFree" => .Some(.GetCommandMemoryFree)
+        "nvnCommandBufferGetCommandMemorySize" => .Some(.GetCommandMemorySize)
+        "nvnCommandBufferGetCommandMemoryUsed" => .Some(.GetCommandMemoryUsed)
+        "nvnCommandBufferGetControlMemoryFree" => .Some(.GetControlMemoryFree)
+        "nvnCommandBufferGetControlMemorySize" => .Some(.GetControlMemorySize)
+        "nvnCommandBufferGetControlMemoryUsed" => .Some(.GetControlMemoryUsed)
+        "nvnCommandBufferGetMemoryCallback" => .Some(.GetMemoryCallback)
+        "nvnCommandBufferGetMemoryCallbackData" => .Some(.GetMemoryCallbackData)
+        "nvnCommandBufferInitialize" => .Some(.Initialize)
+        "nvnCommandBufferIsRecording" => .Some(.IsRecording)
+        "nvnCommandBufferPushComputeConstants" => .Some(.PushComputeConstants)
+        "nvnCommandBufferPushGraphicsConstants" => .Some(.PushGraphicsConstants)
+        "nvnCommandBufferReportCounter" => .Some(.ReportCounter)
+        "nvnCommandBufferReportValue" => .Some(.ReportValue)
+        "nvnCommandBufferResetCounter" => .Some(.ResetCounter)
+        "nvnCommandBufferSetAlphaRef" => .Some(.SetAlphaRef)
+        "nvnCommandBufferSetBlendColor" => .Some(.SetBlendColor)
+        "nvnCommandBufferSetCommandMemoryCallbackEnabled" => .Some(.SetCommandMemoryCallbackEnabled)
+        "nvnCommandBufferSetComputeOverlapMode" => .Some(.SetComputeOverlapMode)
+        "nvnCommandBufferSetComputeWorkloadPriority" => .Some(.SetComputeWorkloadPriority)
+        "nvnCommandBufferSetConservativeRasterDilate" => .Some(.SetConservativeRasterDilate)
+        "nvnCommandBufferSetConservativeRasterEnable" => .Some(.SetConservativeRasterEnable)
+        "nvnCommandBufferSetControlMemoryCallbackEnabled" => .Some(.SetControlMemoryCallbackEnabled)
+        "nvnCommandBufferSetCopyImageStride" => .Some(.SetCopyImageStride)
+        "nvnCommandBufferSetCopyRowStride" => .Some(.SetCopyRowStride)
+        "nvnCommandBufferSetDepthBounds" => .Some(.SetDepthBounds)
+        "nvnCommandBufferSetDepthClamp" => .Some(.SetDepthClamp)
+        "nvnCommandBufferSetDepthRange" => .Some(.SetDepthRange)
+        "nvnCommandBufferSetDepthRanges" => .Some(.SetDepthRanges)
+        "nvnCommandBufferSetGeometryProcessingMode" => .Some(.SetGeometryProcessingMode)
+        "nvnCommandBufferSetLineWidth" => .Some(.SetLineWidth)
+        "nvnCommandBufferSetMemoryCallback" => .Some(.SetMemoryCallback)
+        "nvnCommandBufferSetMemoryCallbackData" => .Some(.SetMemoryCallbackData)
+        "nvnCommandBufferSetPatchSize" => .Some(.SetPatchSize)
+        "nvnCommandBufferSetPointSize" => .Some(.SetPointSize)
+        "nvnCommandBufferSetPolygonOffsetClamp" => .Some(.SetPolygonOffsetClamp)
+        "nvnCommandBufferSetPrimitiveRestart" => .Some(.SetPrimitiveRestart)
+        "nvnCommandBufferSetRasterizerDiscard" => .Some(.SetRasterizerDiscard)
+        "nvnCommandBufferSetRecordingMode" => .Some(.SetRecordingMode)
+        "nvnCommandBufferSetRenderEnable" => .Some(.SetRenderEnable)
+        "nvnCommandBufferSetRenderEnableConditional" => .Some(.SetRenderEnableConditional)
+        "nvnCommandBufferSetRenderTargets" => .Some(.SetRenderTargets)
+        "nvnCommandBufferSetSampleMask" => .Some(.SetSampleMask)
+        "nvnCommandBufferSetSamplerPool" => .Some(.SetSamplerPool)
+        "nvnCommandBufferSetScissor" => .Some(.SetScissor)
+        "nvnCommandBufferSetScissors" => .Some(.SetScissors)
+        "nvnCommandBufferSetShaderScratchMemory" => .Some(.SetShaderScratchMemory)
+        "nvnCommandBufferSetShadingRatePaletteMode" => .Some(.SetShadingRatePaletteMode)
+        "nvnCommandBufferSetStencilMask" => .Some(.SetStencilMask)
+        "nvnCommandBufferSetStencilRef" => .Some(.SetStencilRef)
+        "nvnCommandBufferSetStencilValueMask" => .Some(.SetStencilValueMask)
+        "nvnCommandBufferSetTexturePool" => .Some(.SetTexturePool)
+        "nvnCommandBufferSetTiledCacheAction" => .Some(.SetTiledCacheAction)
+        "nvnCommandBufferSetTiledCacheTileSize" => .Some(.SetTiledCacheTileSize)
+        "nvnCommandBufferSetViewport" => .Some(.SetViewport)
+        "nvnCommandBufferSetViewports" => .Some(.SetViewports)
+        "nvnCommandBufferShadingRateImagePalette" => .Some(.ShadingRateImagePalette)
+        "nvnCommandBufferSignalEvent" => .Some(.SignalEvent)
+        "nvnCommandBufferUpdateUniformBuffer" => .Some(.UpdateUniformBuffer)
+        "nvnCommandBufferWaitEvent" => .Some(.WaitEvent)
+        "nvnCommandBufferWaitSync" => .Some(.WaitSync)
+        _ => .None
+    }
+}

@@ -1,0 +1,379 @@
+namespace nvn_api
+
+// The longer commands, and the checks several of them share.
+
+/// The largest range one binding can cover.
+const LARGEST: u64 = 0xffff_ffff
+
+@repr(C) @derive(Copy)
+struct Between {
+    from: Bound
+    from_texels: Region
+    to: Bound
+    to_texels: Region
+}
+
+@repr(C) @derive(Copy)
+struct MemoryCopy {
+    address: u64
+    texture: Bound
+    texels: Region
+}
+
+@repr(C) @derive(Copy)
+struct TextureClear {
+    texture: Bound
+    texels: Region
+    color: [u32; 4]
+}
+
+@inline
+fn single(c: cpu.Cpu, register: u64) -> f32 {
+    std.f32.from_bits(word(c.v[register].lo))
+}
+
+@inline
+fn signed(raw: u64) -> i32 {
+    word(raw).to_i32()
+}
+
+@inline
+fn flag(raw: u64) -> u64 {
+    if truth(raw) { 1 } else { 0 }
+}
+
+/// A 32-bit argument that can't be negative.
+@inline
+fn whole(raw: u64) -> u32 fails { Stop } {
+    if raw & 0x8000_0000 != 0 {
+        fail .Fault { why: "negative draw argument", value: raw }
+    }
+    word(raw)
+}
+
+fn only_first(first: u64, n: u64) fails { Stop } {
+    if word(first) != 0 || word(n) != 1 {
+        fail .Fault { why: "more than one viewport", value: n }
+    }
+}
+
+fn width(c: cpu.Cpu) -> u32 fails { Stop } {
+    let w = single(c, 0)
+    if !(w > 0.0 && w < std.f32.INFINITY) {
+        fail .Fault { why: "invalid line or point width", value: c.v[0].lo }
+    }
+    w.to_bits()
+}
+
+fn faces(raw: u64) -> u64 fails { Stop } {
+    if word(raw) == 0 {
+        fail .Fault { why: "stencil state without a face", value: 0 }
+    }
+    count(raw, 3)?
+}
+
+fn stride(raw: u64) -> u64 fails { Stop } {
+    if raw >> 63 != 0 {
+        fail .Fault { why: "negative copy stride", value: raw }
+    }
+    raw
+}
+
+/// Which engine copies doesn't matter; filtering and mirroring would.
+fn plain_copy(flags: u64) fails { Stop } {
+    if word(flags) & ~2 != 0 {
+        fail .Fault { why: "texture copy with filtering or mirroring", value: flags }
+    }
+}
+
+fn primitive(raw: u64) -> u64 fails { Stop } {
+    let p = word(raw).to_u64()
+    // Loops, quads and polygons have no counterpart.
+    if p == 2 || (p >= 7 && p <= 9) || p > 14 {
+        fail .Fault { why: "unsupported primitive", value: raw }
+    }
+    p
+}
+
+/// The index format `raw`, for indices at `address`.
+fn index_format(raw: u64, address: u64) -> u64 fails { Stop } {
+    let format = count(word(raw).to_u64(), 2)?
+    if address & ((1u64 << format.to_u32()) - 1) != 0 {
+        fail .Fault { why: "indices are not aligned", value: address }
+    }
+    format
+}
+
+/// The slot operand of `Uniform`, `Storage` and the handle commands.
+@inline
+fn place(stage: u64, slot: u64, slots: u64) -> u64 fails { Stop } {
+    count(stage, LAST_STAGE)? | (count(slot, slots - 1)? << 8)
+}
+
+fn table(to: u64, op: Op, at: u64) needs { std.Unsafe } fails { Stop } {
+    let t = guest.load<Table>(at)
+    let p = pool_at(t.pool)?
+    put_word(to, op, 0, sized(t.slots, 1 << 20)?, p.address + t.offset)?
+}
+
+/// Uniform blocks are bound in whole 256-byte steps, up to 64 KiB.
+fn uniform_size(bytes: u64) -> u32 fails { Stop } {
+    (sized(bytes, UNIFORM_LIMIT)? + 255) & ~255
+}
+
+fn uniform(to: u64, stage: u64, slot: u64, address: u64, bytes: u64) needs { std.Unsafe } fails { Stop } {
+    let a = place(stage, slot, UNIFORM_SLOTS)?
+    put_word(to, .Uniform, a, uniform_size(bytes)?, address)?
+}
+
+fn storage(to: u64, stage: u64, slot: u64, address: u64, bytes: u64) needs { std.Unsafe } fails { Stop } {
+    let a = place(stage, slot, STORAGE_SLOTS)?
+    put_word(to, .Storage, a, sized(bytes, LARGEST)?, address)?
+}
+
+fn uniforms(to: u64, stage: u64, from: u64, many: u64, ranges: u64) needs { std.Unsafe } fails { Stop } {
+    let first = count(from, UNIFORM_SLOTS)?
+    let n = count(many, UNIFORM_SLOTS - first)?
+    for i in 0..n {
+        uniform_size(guest.load<u64>(ranges + i * 16 + 8))?
+    }
+    let at = room(to, n * 16)?
+    for i in 0..n {
+        let r = guest.load<[u64; 2]>(ranges + i * 16)
+        let a = place(stage, first + i, UNIFORM_SLOTS)?
+        let head = Head { op: .Uniform, words: 2, a: a.to_u16(), b: uniform_size(r[1])? }
+        guest.store<Head>(at + i * 16, head)
+        guest.store<u64>(at + i * 16 + 8, r[0])
+    }
+}
+
+fn storages(to: u64, stage: u64, from: u64, many: u64, ranges: u64) needs { std.Unsafe } fails { Stop } {
+    let first = count(from, STORAGE_SLOTS)?
+    let n = count(many, STORAGE_SLOTS - first)?
+    for i in 0..n {
+        sized(guest.load<u64>(ranges + i * 16 + 8), LARGEST)?
+    }
+    let at = room(to, n * 16)?
+    for i in 0..n {
+        let r = guest.load<[u64; 2]>(ranges + i * 16)
+        let a = place(stage, first + i, STORAGE_SLOTS)?
+        let head = Head { op: .Storage, words: 2, a: a.to_u16(), b: word(r[1]) }
+        guest.store<Head>(at + i * 16, head)
+        guest.store<u64>(at + i * 16 + 8, r[0])
+    }
+}
+
+fn slots_of(kind: HandleKind) -> u64 {
+    match kind {
+        .Image => IMAGE_SLOTS
+        _ => HANDLE_SLOTS
+    }
+}
+
+@inline
+fn handle_place(kind: HandleKind, stage: u64, slot: u64) -> u64 fails { Stop } {
+    let number: u64 = match kind {
+        .Texture => 0
+        .Sampler => 1 << 3
+        .Image => 2 << 3
+    }
+    place(stage, slot, slots_of(kind))? | number
+}
+
+/// Handles are a texture and a sampler number in 32 bits.
+@inline
+fn handle_bits(raw: u64) -> u32 fails { Stop } {
+    sized(raw, LARGEST)?
+}
+
+fn handle(to: u64, kind: HandleKind, stage: u64, slot: u64, value: u64) needs { std.Unsafe } fails { Stop } {
+    put(to, .Handle, handle_place(kind, stage, slot)?, handle_bits(value)?)?
+}
+
+fn handles(
+    to: u64,
+    kind: HandleKind,
+    stage: u64,
+    start: u64,
+    many: u64,
+    from: u64
+) needs { std.Unsafe } fails { Stop } {
+    let first = count(start, slots_of(kind))?
+    let n = count(many, slots_of(kind) - first)?
+    for i in 0..n {
+        handle_bits(guest.load<u64>(from + i * 8))?
+    }
+    let at = room(to, n * 8)?
+    for i in 0..n {
+        let a = handle_place(kind, stage, first + i)?
+        let b = handle_bits(guest.load<u64>(from + i * 8))?
+        guest.store<Head>(at + i * 8, Head { op: .Handle, words: 1, a: a.to_u16(), b })
+    }
+}
+
+fn handles_later(
+    to: u64,
+    kind: HandleKind,
+    stage: u64,
+    start: u64,
+    many: u64,
+    from: u64
+) needs { std.Unsafe } fails { Stop } {
+    let first = count(start, slots_of(kind))?
+    let n = count(many, slots_of(kind) - first)?
+    if n == 0 {
+        return recording(to)?
+    }
+    put_word(to, .HandlesLater, handle_place(kind, stage, first)?, word(n), from)?
+}
+
+fn constants(to: u64, bank: u64, at_byte: u64, many: u64, from: u64) needs { std.Unsafe } fails { Stop } {
+    let offset = count(at_byte, 256)?
+    let bytes = count(many, 256 - offset)?
+    if offset % 4 != 0 || bytes % 4 != 0 {
+        fail .Fault { why: "constants are not whole words", value: offset }
+    }
+    if bytes == 0 {
+        return recording(to)?
+    }
+    let long = 8 + padded(word(bytes))
+    let into = room(to, long)?
+    let b = word((offset / 4) | (bytes / 4 << 16))
+    let head = Head { op: .Constants, words: (long / 8).to_u8(), a: bank.to_u16(), b }
+    guest.store<Head>(into, head)
+    guest.copy(from, into + 8, bytes)
+}
+
+/// Records `n` packed states of `each` bytes.
+fn array(to: u64, op: Op, n: u64, each: u64, from: u64) needs { std.Unsafe } fails { Stop } {
+    let long = 8 + padded(word(n * each))
+    let at = room(to, long)?
+    guest.store<Head>(at, Head { op, words: (long / 8).to_u8(), a: n.to_u16(), b: 0 })
+    guest.copy(from, at + 8, n * each)
+}
+
+fn targets(
+    to: u64,
+    raw: u64,
+    colors: u64,
+    views: u64,
+    depth: u64,
+    depth_view: u64
+) needs { std.Unsafe } fails { Stop } {
+    let n = count(raw, 8)?
+    let all = [Bound { texture: 0, view: [0; 16] }; 9]
+    for i in 0..n {
+        let color = if colors == 0 { 0 } else { guest.load<u64>(colors + i * 8) }
+        let view = if views == 0 { 0 } else { guest.load<u64>(views + i * 8) }
+        all[i] = bound(color, view)?
+    }
+    let used = n
+    if depth != 0 {
+        all[n] = bound(depth, depth_view)?
+        used += 1
+    }
+    let each = std.mem.size_of<Bound>()
+    let at = room(to, 8 + used * each)?
+    let a = n | if depth != 0 { 0x100 } else { 0 }
+    let head = Head { op: .Targets, words: (1 + used * each / 8).to_u8(), a: a.to_u16(), b: 0 }
+    guest.store<Head>(at, head)
+    for i in 0..used {
+        guest.store<Bound>(at + 8 + i * each, all[i])
+    }
+}
+
+fn multisample(to: u64, state: u64) needs { std.Unsafe } fails { Stop } {
+    let s = guest.load<[u8; 10]>(state)
+    let places = s[5] | s[6] | s[7] | s[8] | s[9]
+    if s[1] > 1 || s[4] > 1 || places != 0 || (s[2] != 0 && s[3] != 0) {
+        fail .Fault { why: "unsupported multisample state", value: state }
+    }
+    put(to, .AlphaToCoverage, if s[2] != 0 { 1 } else { 0 }, 0)?
+}
+
+/// A palette starts out at full rate and takes the rates the game lists.
+fn palette(to: u64, index: u64, n: u64, rates: u64) needs { std.Unsafe } fails { Stop } {
+    let which = count(word(index).to_u64(), 15)?
+    let all: u64 = FULL_RATE
+    if rates != 0 {
+        for i in 0..count(word(n).to_u64(), 16)? {
+            let rate = guest.load<u32>(rates + i * 4).to_u64()
+            let shift = (i * 4).to_u32()
+            all = (all & ~(15u64 << shift)) | (count(rate, 11)? << shift)
+        }
+    }
+    put_word(to, .RatePalette, which, 0, all)?
+}
+
+fn draw(to: u64, kind: u64, first: u64, n: u64, first_instance: u64, instances: u64) needs { std.Unsafe } fails { Stop } {
+    let a = primitive(kind)?
+    let words = [
+        pair(whole(first)?, whole(first_instance)?),
+        whole(instances)?.to_u64()
+    ]
+    put_value<[u64; 2]>(to, .Draw, a, whole(n)?, words)?
+}
+
+fn draw_indexed(to: u64, x: [u64], base: u64, first_instance: u64, instances: u64) needs { std.Unsafe } fails { Stop } {
+    let a = primitive(x[1])? | (index_format(x[2], x[4])? << 8)
+    let words = [
+        x[4],
+        pair(word(base), whole(first_instance)?),
+        whole(instances)?.to_u64()
+    ]
+    put_value<[u64; 3]>(to, .DrawIndexed, a, whole(x[3])?, words)?
+}
+
+fn mesh(to: u64, first: u32, x: u32, y: u32, z: u32) needs { std.Unsafe } fails { Stop } {
+    put_value<[u64; 2]>(to, .DrawMesh, 0, first, [pair(x, y), z.to_u64()])?
+}
+
+fn number_bits(n: Number) -> u64 {
+    match n {
+        .Float => 0
+        .Signed => 1
+        .Unsigned => 2
+    }
+}
+
+fn clear_color(to: u64, number: Number, slot: u64, color: u64, channels: u64) needs { std.Unsafe } fails { Stop } {
+    let a = count(slot, 7)? | (number_bits(number) << 4)
+    put_value<[u32; 4]>(to, .ClearColor, a, word(channels), guest.load<[u32; 4]>(color))?
+}
+
+fn clear_texture(to: u64, number: Number, x: [u64]) needs { std.Unsafe } fails { Stop } {
+    let channels = count(word(x[5]).to_u64(), 15)?
+    put_value<TextureClear>(to, .ClearTexture, number_bits(number) | (channels << 4), 0, TextureClear {
+        texture: needed(x[1], x[2])?
+        texels: guest.load<Region>(x[3])
+        color: guest.load<[u32; 4]>(x[4])
+    })?
+}
+
+fn copy_memory(to: u64, op: Op, address: u64, texture: u64, view: u64, box: u64) needs { std.Unsafe } fails { Stop } {
+    put_value<MemoryCopy>(to, op, 0, 0, MemoryCopy {
+        address
+        texture: needed(texture, view)?
+        texels: guest.load<Region>(box)
+    })?
+}
+
+fn fill(to: u64, address: u64, bytes: u64, value: u32) needs { std.Unsafe } fails { Stop } {
+    if address % 4 != 0 || bytes % 4 != 0 {
+        fail .Fault { why: "buffer clear is not aligned", value: address }
+    }
+    put_value<[u64; 2]>(to, .ClearBuffer, 0, value, [address, bytes])?
+}
+
+fn upload(to: u64, buffer: u64, limit: u64, offset: u64, bytes: u64, from: u64) needs { std.Unsafe } fails { Stop } {
+    if bytes > UPLOAD_LIMIT || offset > limit || bytes > limit - offset {
+        fail .Fault { why: "uniform update outside its buffer", value: offset }
+    }
+    if bytes == 0 {
+        return recording(to)?
+    }
+    let at = room(to, 16 + padded(word(bytes)))?
+    guest.store<Head>(at, Head { op: .Upload, words: 0, a: 0, b: word(bytes) })
+    guest.store<u64>(at + 8, buffer + offset)
+    guest.copy(from, at + 16, bytes)
+}

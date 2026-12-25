@@ -1,0 +1,9 @@
+Package {
+    name: "nvn_api"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "cpu", source: .Path { path: "../cpu" }, allow_ffi: true },
+        Dep { name: "guest", source: .Path { path: "../guest" }, allow_ffi: true },
+        Dep { name: "guest_layout", source: .Path { path: "../guest_layout" } }
+    ]
+}

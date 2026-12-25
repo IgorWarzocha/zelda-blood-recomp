@@ -1,0 +1,140 @@
+namespace nvn_api
+
+// The objects commands refer to, as they sit in the game's memory. Each has a
+// number no other has had, which is how the thread that owns the card knows it.
+
+const POOL: u32 = 0x4c4f_4f50
+const TEXTURE: u32 = 0x0058_4554
+const PROGRAM: u32 = 0x474f_5250
+const SYNC: u32 = 0x434e_5953
+
+/// A range of memory both sides use.
+@repr(C) @derive(Copy)
+struct Pool {
+    kind: u32
+    flags: u32
+    /// What the card calls it.
+    address: u64
+    size: u64
+    /// What the game calls it, 0 if it can't reach it.
+    guest: u64
+    id: u64
+}
+
+/// A texture's description, as the builder and the texture both hold it.
+@repr(C) @derive(Copy, Eq)
+struct Shape {
+    target: u32
+    format: u32
+    flags: u32
+    samples: u32
+    width: u32
+    height: u32
+    depth: u32
+    levels: u32
+    stride: u32
+    /// The packaged layout, then four 3-bit channel choices from bit 8.
+    extra: u32
+}
+
+@repr(C) @derive(Copy)
+struct Texture {
+    kind: u32
+    shape: Shape
+    packaged: [u8; 12]
+    size: u64
+    layer_size: u64
+    alignment: u32
+    layers: u32
+    _gap: u64
+    tile_h: u32
+    tile_d: u32
+    address: u64
+    pool: u64
+    offset: u64
+    id: u64
+}
+
+/// A table of textures or samplers.
+@repr(C) @derive(Copy)
+struct Table {
+    pool: u64
+    offset: u64
+    slots: u64
+}
+
+/// A program or a sync: only its number matters here.
+@repr(C) @derive(Copy)
+struct Numbered {
+    kind: u32
+    id: u32
+}
+
+fn pool_at(address: u64) -> Pool needs { std.Unsafe } fails { Stop } {
+    if address != 0 {
+        let p = guest.load<Pool>(address)
+        if p.kind == POOL {
+            return p
+        }
+    }
+    fail .Fault { why: "not a memory pool", value: address }
+}
+
+/// The number of the `kind` of object at `address`.
+fn number_of(address: u64, kind: u32) -> u32 needs { std.Unsafe } fails { Stop } {
+    if address != 0 {
+        let o = guest.load<Numbered>(address)
+        if o.kind == kind {
+            return o.id
+        }
+    }
+    fail .Fault {
+        why: if kind == PROGRAM { "not a program" } else { "not a sync" }
+        value: address
+    }
+}
+
+/// An event: the marker and where it was made, then the word it stands for.
+@repr(C) @derive(Copy)
+struct Event {
+    /// "EV", then the pool's address in the low 48 bits.
+    pool: u64
+    word: u64
+}
+
+const EVENT: u64 = 0x5645
+
+/// Where the event at `address` keeps its value.
+fn event_word(address: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    if address != 0 {
+        let e = guest.load<Event>(address)
+        if e.pool >> 48 == EVENT {
+            return e.word
+        }
+    }
+    fail .Fault { why: "not an event", value: address }
+}
+
+/// The texture at `address` through the view at `view`, or none for neither.
+fn bound(address: u64, view: u64) -> Bound needs { std.Unsafe } fails { Stop } {
+    let whole = [0u8; 16]
+    if address == 0 {
+        return Bound { texture: 0, view: whole }
+    }
+    if guest.load<u32>(address) != TEXTURE {
+        fail .Fault { why: "not a texture", value: address }
+    }
+    Bound {
+        texture: guest.load<u64>(address + 120)
+        view: if view == 0 { whole } else { guest.load<[u8; 16]>(view) }
+    }
+}
+
+/// Like `bound`, but there has to be a texture.
+fn needed(address: u64, view: u64) -> Bound needs { std.Unsafe } fails { Stop } {
+    let b = bound(address, view)?
+    if b.texture == 0 {
+        fail .Fault { why: "command needs a texture", value: address }
+    }
+    b
+}

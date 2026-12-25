@@ -1,0 +1,354 @@
+namespace nvn_api
+
+// Recording: each call checks what it was given and writes one command. What a
+// command means is up to the thread that reads it back.
+
+/// Stages with bindings: vertex, fragment, geometry, two of tessellation,
+/// compute, task, mesh.
+const LAST_STAGE: u64 = 7
+const UNIFORM_SLOTS: u64 = 18
+const STORAGE_SLOTS: u64 = 16
+const HANDLE_SLOTS: u64 = 128
+const IMAGE_SLOTS: u64 = 32
+const VERTEX_SLOTS: u64 = 16
+const UNIFORM_LIMIT: u64 = 0x1_0000
+/// Every rate one sample per pixel.
+const FULL_RATE: u64 = 0x5555_5555_5555_5555
+const UPLOAD_LIMIT: u64 = 0x100_0000
+
+/// Makes the command buffer call `op` for the game thread whose registers are `c`.
+pub fn command(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
+    let address = c.x[0]
+    let stopped = try record(op, mut c)
+    match move stopped {
+        .Ok(after) => after
+        .Err(stop) => refill(address, move stop)?
+    }
+}
+
+priv fn record(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
+    let x = c.x[0..8]
+    let to = x[0]
+    match op {
+        .Initialize => initialize(mut c)
+        .Finalize => {
+            if buffer(to)?.state == OPEN {
+                fail .Fault { why: "command buffer is still recording", value: to }
+            }
+            guest.store<u64>(to, 0)
+        }
+        .BeginRecording => return begin(to)?
+        .EndRecording => return finish(mut c)?
+        .AddCommandMemory => add_command_memory(to, x[1], x[2], x[3])?
+        .AddControlMemory => {
+            guest.store<Buffer>(to, Buffer { control_size: x[2], control_used: 0, ..buffer(to)? })
+        }
+        .SetMemoryCallback => {
+            guest.store<Buffer>(to, Buffer { callback: x[1], ..buffer(to)? })
+        }
+        .SetMemoryCallbackData => {
+            guest.store<Buffer>(to, Buffer { callback_data: x[1], ..buffer(to)? })
+        }
+        .SetCommandMemoryCallbackEnabled => {
+            let quiet: u16 = if truth(x[1]) { 0 } else { 1 }
+            guest.store<Buffer>(to, Buffer { quiet_command: quiet, ..buffer(to)? })
+        }
+        .SetControlMemoryCallbackEnabled => {
+            let quiet: u16 = if truth(x[1]) { 0 } else { 1 }
+            guest.store<Buffer>(to, Buffer { quiet_control: quiet, ..buffer(to)? })
+        }
+        .GetMemoryCallback => c.x[0] = buffer(to)?.callback
+        .GetMemoryCallbackData => c.x[0] = buffer(to)?.callback_data
+        .GetCommandMemorySize => c.x[0] = buffer(to)?.size
+        .GetCommandMemoryUsed => c.x[0] = command_used(buffer(to)?)
+        .GetCommandMemoryFree => {
+            let b = buffer(to)?
+            c.x[0] = b.end - std.num.min(b.end, b.next + JUMP_BYTES)
+        }
+        .GetControlMemorySize => c.x[0] = buffer(to)?.control_size
+        .GetControlMemoryUsed => {
+            let b = buffer(to)?
+            c.x[0] = std.num.min(b.control_used, b.control_size)
+        }
+        .GetControlMemoryFree => {
+            let b = buffer(to)?
+            c.x[0] = b.control_size - std.num.min(b.control_used, b.control_size)
+        }
+        .IsRecording => c.x[0] = if buffer(to)?.state == OPEN { 1 } else { 0 }
+        .SetRecordingMode => {
+            let b = buffer(to)?
+            let mode = count(x[1], 4)?
+            if b.state == OPEN {
+                put(to, .Engine, mode, 0)?
+            }
+            guest.store<u32>(to + 0x18, mode.to_u32())
+        }
+        .CallCommands => append(to, x[1], x[2], false)?
+        .CopyCommands => append(to, x[1], x[2], true)?
+
+        .Barrier => put(to, .Barrier, 0, word(x[1]))?
+        .SetTiledCacheAction => {
+            if word(x[1]) < 1 || word(x[1]) > 6 {
+                fail .Fault { why: "unknown tiled cache action", value: x[1] }
+            }
+            put(to, .TiledCache, x[1] & 7, 0)?
+        }
+        // The card decides these for itself.
+        .SetTiledCacheTileSize => recording(to)?
+        .SetComputeOverlapMode => recording(to)?
+        .SetComputeWorkloadPriority => recording(to)?
+        .SetShaderScratchMemory => recording(to)?
+        .SetConservativeRasterEnable => {
+            if truth(x[1]) {
+                fail .Fault { why: "conservative rasterization", value: x[1] }
+            }
+            recording(to)?
+        }
+        .SetConservativeRasterDilate => {
+            if single(c, 0) != 0.0 {
+                fail .Fault { why: "conservative rasterization", value: c.v[0].lo }
+            }
+            recording(to)?
+        }
+
+        .SetTexturePool => table(to, .TexturePool, x[1])?
+        .SetSamplerPool => table(to, .SamplerPool, x[1])?
+        .BindProgram => {
+            let stages = count(x[2], 0xff)?
+            let program = if x[1] == 0 { 0 } else { number_of(x[1], PROGRAM)? }
+            put(to, .Program, stages, program)?
+        }
+        .BindUniformBuffer => uniform(to, x[1], x[2], x[3], x[4])?
+        .BindStorageBuffer => storage(to, x[1], x[2], x[3], x[4])?
+        .BindUniformBuffers | .BindUniformBuffersDeferred => {
+            uniforms(to, x[1], x[2], x[3], x[4])?
+        }
+        .BindStorageBuffers | .BindStorageBuffersDeferred => {
+            storages(to, x[1], x[2], x[3], x[4])?
+        }
+        .BindTexture | .BindSeparateTexture => handle(to, .Texture, x[1], x[2], x[3])?
+        .BindSeparateSampler => handle(to, .Sampler, x[1], x[2], x[3])?
+        .BindImage => handle(to, .Image, x[1], x[2], x[3])?
+        .BindTextures | .BindSeparateTextures => handles(to, .Texture, x[1], x[2], x[3], x[4])?
+        .BindSeparateSamplers => handles(to, .Sampler, x[1], x[2], x[3], x[4])?
+        .BindImages => handles(to, .Image, x[1], x[2], x[3], x[4])?
+        .BindTexturesDeferred | .BindSeparateTexturesDeferred => {
+            handles_later(to, .Texture, x[1], x[2], x[3], x[4])?
+        }
+        .BindSeparateSamplersDeferred => handles_later(to, .Sampler, x[1], x[2], x[3], x[4])?
+        .BindImagesDeferred => handles_later(to, .Image, x[1], x[2], x[3], x[4])?
+        .PushGraphicsConstants => constants(to, x[1] & 7, x[2], x[3], x[4])?
+        .PushComputeConstants => constants(to, (x[1] & 7) | 8, x[2], x[3], x[4])?
+
+        .SetRenderTargets => targets(to, x[1], x[2], x[3], x[4], x[5])?
+        .BindShadingRateImage => {
+            if x[1] == 0 {
+                put(to, .RateImage, 0, 0)?
+            } else {
+                put_value<Bound>(to, .RateImage, 1, 0, needed(x[1], x[2])?)?
+            }
+        }
+
+        .BindBlendState => put_word(to, .BlendState, 0, 0, guest.load<u64>(x[1]))?
+        .BindDepthStencilState => {
+            put_word(to, .DepthStencilState, 0, 0, guest.load<u64>(x[1]))?
+        }
+        .BindColorState => put(to, .ColorState, 0, guest.load<u32>(x[1]))?
+        .BindChannelMaskState => put(to, .ChannelMask, 0, guest.load<u32>(x[1]))?
+        .BindPolygonState => put(to, .PolygonState, 0, guest.load<u32>(x[1]))?
+        .BindMultisampleState => multisample(to, x[1])?
+        .BindVertexBuffer => {
+            let slot = count(x[1], VERTEX_SLOTS - 1)?
+            put_word(to, .VertexBuffer, slot, word(std.num.min(x[3], LARGEST)), x[2])?
+        }
+        .BindVertexBuffers => {
+            let first = count(x[1], VERTEX_SLOTS)?
+            let n = count(x[2], VERTEX_SLOTS - first)?
+            let at = room(to, n * 16)?
+            for i in 0..n {
+                let r = guest.load<[u64; 2]>(x[3] + i * 16)
+                let head = Head {
+                    op: .VertexBuffer
+                    words: 2
+                    a: (first + i).to_u16()
+                    b: word(std.num.min(r[1], LARGEST))
+                }
+                guest.store<Head>(at + i * 16, head)
+                guest.store<u64>(at + i * 16 + 8, r[0])
+            }
+        }
+        .BindVertexAttribState => array(to, .VertexAttribs, count(x[1], VERTEX_SLOTS)?, 4, x[2])?
+        .BindVertexStreamState => array(to, .VertexStreams, count(x[1], VERTEX_SLOTS)?, 8, x[2])?
+
+        .SetViewport => {
+            let box = [
+                signed(x[1]).to_f32(),
+                signed(x[2]).to_f32(),
+                signed(x[3]).to_f32(),
+                signed(x[4]).to_f32()
+            ]
+            put_value<[f32; 4]>(to, .Viewport, 0, 0, box)?
+        }
+        .SetViewports => {
+            only_first(x[1], x[2])?
+            put_value<[f32; 4]>(to, .Viewport, 0, 0, guest.load<[f32; 4]>(x[3]))?
+        }
+        .SetScissor => {
+            let box = [signed(x[1]), signed(x[2]), signed(x[3]), signed(x[4])]
+            put_value<[i32; 4]>(to, .Scissor, 0, 0, box)?
+        }
+        .SetScissors => {
+            only_first(x[1], x[2])?
+            put_value<[i32; 4]>(to, .Scissor, 0, 0, guest.load<[i32; 4]>(x[3]))?
+        }
+        .SetDepthRange => {
+            put_value<[f32; 2]>(to, .DepthRange, 0, 0, [single(c, 0), single(c, 1)])?
+        }
+        .SetDepthRanges => {
+            only_first(x[1], x[2])?
+            put_value<[f32; 2]>(to, .DepthRange, 0, 0, guest.load<[f32; 2]>(x[3]))?
+        }
+        .SetDepthBounds => {
+            let low = single(c, 0)
+            let high = single(c, 1)
+            let inside = low >= 0.0 && low <= 1.0 && high >= 0.0 && high <= 1.0
+            if truth(x[1]) && !inside {
+                fail .Fault { why: "depth bounds outside 0 to 1", value: c.v[0].lo }
+            }
+            put_value<[f32; 2]>(to, .DepthBounds, flag(x[1]), 0, [low, high])?
+        }
+        .SetRenderEnable => put_word(to, .RenderMode, flag(x[1]), 0, 0)?
+        .SetRenderEnableConditional => {
+            if word(x[1]) > 1 || x[2] % 8 != 0 {
+                fail .Fault { why: "render condition", value: x[2] }
+            }
+            put_word(to, .RenderMode, 2 + (x[1] & 1), 0, x[2])?
+        }
+        .ShadingRateImagePalette => palette(to, x[1], x[2], x[3])?
+        .SetShadingRatePaletteMode => {
+            put(to, .RatePaletteOn, if word(x[1]) == 1 { 1 } else { 0 }, 0)?
+        }
+        .SetBlendColor => {
+            put_value<[f32; 4]>(to, .BlendColor, 0, 0, guest.load<[f32; 4]>(x[1]))?
+        }
+        .SetAlphaRef => put(to, .AlphaRef, 0, single(c, 0).to_bits())?
+        .SetLineWidth => put(to, .LineWidth, 0, width(c)?)?
+        .SetPointSize => put(to, .PointSize, 0, width(c)?)?
+        .SetPolygonOffsetClamp => {
+            // The game gives factor, units, clamp.
+            let rest = [single(c, 1), single(c, 2)]
+            put_value<[f32; 2]>(to, .DepthBias, 0, single(c, 0).to_bits(), rest)?
+        }
+        .SetStencilValueMask => put(to, .Stencil, faces(x[1])? << 8, word(x[2]))?
+        .SetStencilMask => put(to, .Stencil, (faces(x[1])? << 8) | 1, word(x[2]))?
+        .SetStencilRef => put(to, .Stencil, (faces(x[1])? << 8) | 2, word(x[2]))?
+        .SetRasterizerDiscard => put(to, .RasterDiscard, flag(x[1]), 0)?
+        .SetDepthClamp => put(to, .DepthClamp, flag(x[1]), 0)?
+        .SetPrimitiveRestart => put(to, .Restart, flag(x[1]), word(x[2]))?
+        .SetGeometryProcessingMode => put(to, .GeometryMode, count(x[1], 2)?, 0)?
+        .SetSampleMask => put(to, .SampleMask, 0, word(x[1]))?
+        .SetPatchSize => {
+            if word(x[1]) == 0 {
+                fail .Fault { why: "tessellation patch without vertices", value: 0 }
+            }
+            put(to, .PatchSize, count(x[1], 32)?, 0)?
+        }
+
+        .DrawArrays => draw(to, x[1], x[2], x[3], 0, 1)?
+        .DrawArraysInstanced => draw(to, x[1], x[2], x[3], x[4], x[5])?
+        .DrawElements => draw_indexed(to, x, 0, 0, 1)?
+        .DrawElementsBaseVertex => draw_indexed(to, x, x[5], 0, 1)?
+        .DrawElementsInstanced => draw_indexed(to, x, x[5], x[6], x[7])?
+        .DrawArraysIndirect => put_word(to, .DrawIndirect, primitive(x[1])?, 0, x[2])?
+        .DrawElementsIndirect => {
+            let a = primitive(x[1])? | (index_format(x[2], x[3])? << 8)
+            put_value<[u64; 2]>(to, .DrawIndexedIndirect, a, 0, [x[4], x[3]])?
+        }
+        .DrawMeshTasks => mesh(to, word(x[1]), word(x[2]), 1, 1)?
+        .DrawMeshTasks3D => mesh(to, 0, word(x[1]), word(x[2]), word(x[3]))?
+        .DrawMeshTasksIndirect => put_word(to, .DrawMeshIndirect, 1, 0, x[1])?
+        .DrawMeshTasks3DIndirect => put_word(to, .DrawMeshIndirect, 0, 0, x[1])?
+        .DispatchCompute => {
+            put_word(to, .Dispatch, 0, word(x[3]), pair(word(x[1]), word(x[2])))?
+        }
+        .DispatchComputeIndirect => put_word(to, .DispatchIndirect, 0, 0, x[1])?
+
+        .ClearColor => clear_color(to, .Float, x[1], x[2], x[3])?
+        .ClearColori => clear_color(to, .Signed, x[1], x[2], x[3])?
+        .ClearColorui => clear_color(to, .Unsigned, x[1], x[2], x[3])?
+        .ClearDepthStencil => {
+            let a = flag(x[1]) | ((x[3] & 0xff) << 8)
+            put_word(to, .ClearDepthStencil, a, single(c, 0).to_bits(), x[2] & 0xffff_ffff)?
+        }
+        .ClearTexture => clear_texture(to, .Float, x)?
+        .ClearTexturei => clear_texture(to, .Signed, x)?
+        .ClearTextureui => clear_texture(to, .Unsigned, x)?
+        .CopyBufferToTexture => {
+            plain_copy(x[5])?
+            copy_memory(to, .BufferToTexture, x[1], x[2], x[3], x[4])?
+        }
+        .CopyTextureToBuffer => {
+            plain_copy(x[5])?
+            copy_memory(to, .TextureToBuffer, x[4], x[1], x[2], x[3])?
+        }
+        .CopyTextureToTexture => {
+            plain_copy(x[7])?
+            put_value<Between>(to, .TextureToTexture, 0, 0, Between {
+                from: needed(x[1], x[2])?
+                from_texels: guest.load<Region>(x[3])
+                to: needed(x[4], x[5])?
+                to_texels: guest.load<Region>(x[6])
+            })?
+        }
+        .SetCopyRowStride => put_word(to, .CopyRowStride, 0, 0, stride(x[1])?)?
+        .SetCopyImageStride => put_word(to, .CopyImageStride, 0, 0, stride(x[1])?)?
+        .CopyBufferToBuffer => {
+            put_value<[u64; 3]>(to, .CopyBuffer, 0, 0, [x[1], x[2], x[3]])?
+        }
+        .ClearBuffer => fill(to, x[1], x[2], word(x[3]))?
+        .ReportValue => fill(to, x[2], 4, word(x[1]))?
+        .UpdateUniformBuffer => upload(to, x[1], x[2], x[3], x[4], x[5])?
+
+        .ResetCounter => {
+            // Resetting the clock means nothing.
+            if word(x[1]) == 1 {
+                put(to, .ResetSamples, 0, 0)?
+            } else if word(x[1]) == 0 || word(x[1]) == 16 {
+                recording(to)?
+            } else {
+                fail .Fault { why: "unknown counter", value: x[1] }
+            }
+        }
+        .ReportCounter => {
+            if x[2] % 16 != 0 {
+                fail .Fault { why: "counter report is not aligned", value: x[2] }
+            }
+            if word(x[1]) == 1 {
+                put_word(to, .ReportSamples, 0, 0, x[2])?
+            } else if word(x[1]) == 0 || word(x[1]) == 16 {
+                put_word(to, .ReportTime, x[1] >> 4 & 1, 0, x[2])?
+            } else {
+                fail .Fault { why: "unknown counter", value: x[1] }
+            }
+        }
+        .FenceSync => {
+            if word(x[2]) > 1 || word(x[3]) > 1 {
+                fail .Fault { why: "unknown fence condition", value: x[2] }
+            }
+            put(to, .Fence, 0, number_of(x[1], SYNC)?)?
+        }
+        .WaitSync => put(to, .WaitFence, 0, number_of(x[1], SYNC)?)?
+        .WaitEvent => {
+            let at = event_word(x[1])?
+            put_word(to, .WaitEvent, count(x[2], 1)?, word(x[3]), at)?
+        }
+        .SignalEvent => {
+            if word(x[3]) > 2 || word(x[4]) > 1 {
+                fail .Fault { why: "unknown event signal", value: x[3] }
+            }
+            let at = event_word(x[1])?
+            put_word(to, .SignalEvent, count(x[2], 1)?, word(x[5]), at)?
+        }
+    }
+    .Return
+}

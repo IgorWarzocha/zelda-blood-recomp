@@ -1,0 +1,61 @@
+namespace nvn_api
+
+// The game's side of its graphics API. These calls run on the game's own
+// threads and touch only the game's memory: every object lives in the bytes
+// the game set aside for it, and commands are written into the command memory
+// the game supplies. The thread that owns the card reads them from there.
+
+/// Why a call didn't finish.
+pub enum Stop {
+    /// The game asked for something this doesn't do, or something no game may ask.
+    Fault { why: str, value: u64 }
+    /// The command buffer needs `bytes` more memory. Once its callback has
+    /// supplied it, the same call is made again.
+    Refill { bytes: u64 }
+}
+
+/// What the caller must do before the game carries on.
+@derive(Copy, Eq)
+pub enum After {
+    Return
+    /// Run the game's function at `address`, then make the call again if `retry`.
+    Callback { address: u64, args: [u64; 4], retry: bool }
+}
+
+/// A 32-bit argument that must lie from 0 to `limit`. The rest of its register
+/// may hold anything.
+@inline
+fn count(raw: u64, limit: u64) -> u64 fails { Stop } {
+    let n = raw & 0xffff_ffff
+    if n > limit {
+        fail .Fault { why: "graphics argument out of range", value: raw }
+    }
+    n
+}
+
+/// A size no larger than `limit`, as a word.
+@inline
+fn sized(bytes: u64, limit: u64) -> u32 fails { Stop } {
+    if bytes > limit {
+        fail .Fault { why: "graphics range too large", value: bytes }
+    }
+    word(bytes)
+}
+
+/// The low half of a register, which is all a 32-bit argument fills.
+@inline
+fn word(raw: u64) -> u32 {
+    (raw & 0xffff_ffff).to_u32()
+}
+
+/// A C `bool` argument.
+@inline
+fn truth(raw: u64) -> bool {
+    raw & 0xff != 0
+}
+
+/// Two words as one.
+@inline
+fn pair(low: u32, high: u32) -> u64 {
+    low.to_u64() | (high.to_u64() << 32)
+}

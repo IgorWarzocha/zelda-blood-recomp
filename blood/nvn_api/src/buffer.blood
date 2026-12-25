@@ -1,0 +1,264 @@
+namespace nvn_api
+
+// Command buffers: where the next command goes, and which memory it goes in.
+
+const IDLE: u64 = 0x4244_4d43
+const OPEN: u64 = 0x1_4244_4d43
+/// The least memory a callback is asked for.
+const COMMAND_LEAST: u64 = 512
+const CONTROL_LEAST: u64 = 256
+/// Control memory one finished list counts for.
+const CONTROL_LIST: u64 = 64
+
+/// A command buffer, as it sits in the game's object.
+@repr(C) @derive(Copy)
+struct Buffer {
+    /// "CMDB", then 1 while recording.
+    state: u64
+    /// Where the next command goes.
+    next: u64
+    /// The end of the usable command memory.
+    end: u64
+    mode: u32
+    /// Set while the game doesn't want its callback for command memory, or control.
+    quiet_command: u16
+    quiet_control: u16
+    _ones: u64
+    /// Where the current command memory starts.
+    base: u64
+    callback: u64
+    callback_data: u64
+    device: u64
+    /// Where the open list starts, 0 before it has any memory.
+    start: u64
+    /// How much command memory the game said it gave.
+    size: u64
+    control_size: u64
+    control_used: u64
+    /// Where the open list still has to jump from, if the memory it was last
+    /// given is too small to go on in.
+    stranded: u64
+    _rest: [u64; 6]
+}
+
+const NEXT: u64 = 8
+
+/// The buffer at `address`, recording or not.
+fn buffer(address: u64) -> Buffer needs { std.Unsafe } fails { Stop } {
+    let b = guest.load<Buffer>(address)
+    if b.state != IDLE && b.state != OPEN {
+        fail .Fault { why: "not a command buffer", value: address }
+    }
+    b
+}
+
+/// Makes sure the buffer at `address` is recording.
+@inline
+fn recording(address: u64) needs { std.Unsafe } fails { Stop } {
+    if guest.load<u64>(address) != OPEN {
+        fail .Fault { why: "command buffer is not recording", value: address }
+    }
+}
+
+/// Takes `bytes` of command memory and returns where they start. Nothing may
+/// fail between this and writing the commands.
+@inline
+fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
+    recording(address)?
+    let next = guest.load<u64>(address + NEXT)
+    let end = guest.load<u64>(address + NEXT + 8)
+    if next + bytes + JUMP_BYTES > end {
+        fail .Refill { bytes: bytes + JUMP_BYTES }
+    }
+    guest.store<u64>(address + NEXT, next + bytes)
+    next
+}
+
+/// Records a command that is only its head.
+@inline
+fn put(address: u64, op: Op, a: u64, b: u32) needs { std.Unsafe } fails { Stop } {
+    let at = room(address, 8)?
+    guest.store<Head>(at, Head { op, words: 1, a: a.to_u16(), b })
+}
+
+/// Records a command with one word after its head.
+@inline
+fn put_word(address: u64, op: Op, a: u64, b: u32, value: u64) needs { std.Unsafe } fails { Stop } {
+    let at = room(address, 16)?
+    guest.store<Head>(at, Head { op, words: 2, a: a.to_u16(), b })
+    guest.store<u64>(at + 8, value)
+}
+
+/// Records a command with `T`, whole words long, after its head.
+@inline
+fn put_value<T: std.Copy>(
+    address: u64,
+    op: Op,
+    a: u64,
+    b: u32,
+    move value: T
+) needs { std.Unsafe } fails { Stop } {
+    let bytes = 8 + std.mem.size_of<T>()
+    let at = room(address, bytes)?
+    guest.store<Head>(at, Head { op, words: (bytes / 8).to_u8(), a: a.to_u16(), b })
+    guest.store<T>(at + 8, move value)
+}
+
+fn initialize(mut c: cpu.Cpu) needs { std.Unsafe } {
+    guest.store<Buffer>(c.x[0], Buffer {
+        state: IDLE
+        next: 0
+        end: 0
+        mode: 0
+        quiet_command: 0
+        quiet_control: 0
+        _ones: std.u64.MAX
+        base: 0
+        callback: 0
+        callback_data: 0
+        device: c.x[1]
+        start: 0
+        size: 0
+        control_size: 0
+        control_used: 0
+        stranded: 0
+        _rest: [0; 6]
+    })
+    c.x[0] = 1
+}
+
+/// Turns `stop` into the callback that supplies the memory, if that's all it was.
+fn refill(address: u64, move stop: Stop) -> After needs { std.Unsafe } fails { Stop } {
+    match move stop {
+        .Fault { why, value } => fail .Fault { why, value }
+        .Refill { bytes } => {
+            let b = buffer(address)?
+            if b.quiet_command != 0 || b.callback == 0 {
+                fail .Fault { why: "command memory ran out", value: bytes }
+            }
+            .Callback {
+                address: b.callback
+                args: [address, 0, std.num.max(COMMAND_LEAST, bytes), b.callback_data]
+                retry: true
+            }
+        }
+    }
+}
+
+fn begin(address: u64) -> After needs { std.Unsafe } fails { Stop } {
+    let b = buffer(address)?
+    if b.state == OPEN {
+        fail .Fault { why: "command buffer is already recording", value: address }
+    }
+    let fits = b.next != 0 && b.next + JUMP_BYTES <= b.end
+    guest.store<Buffer>(address, Buffer { state: OPEN, start: if fits { b.next } else { 0 }, ..b })
+    if b.size == 0 && b.quiet_command == 0 && b.callback != 0 {
+        return .Callback {
+            address: b.callback
+            args: [address, 0, COMMAND_LEAST, b.callback_data]
+            retry: false
+        }
+    }
+    .Return
+}
+
+fn finish(mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
+    let address = c.x[0]
+    recording(address)?
+    let b = guest.load<Buffer>(address)
+    if b.control_size == 0 && b.quiet_control == 0 && b.callback != 0 {
+        return .Callback {
+            address: b.callback
+            args: [address, 1, CONTROL_LEAST, b.callback_data]
+            retry: true
+        }
+    }
+    let next = b.next
+    let last = Head { op: .Finish, words: 1, a: 0, b: 0 }
+    if b.stranded != 0 {
+        guest.store<Head>(b.stranded, last)
+    } else if b.start != 0 {
+        guest.store<Head>(next, last)
+        next += 8
+    }
+    guest.store<Buffer>(address, Buffer {
+        state: IDLE
+        next
+        start: 0
+        stranded: 0
+        control_used: b.control_used + CONTROL_LIST
+        ..b
+    })
+    c.x[0] = if b.start == 0 { EMPTY_LIST } else { b.start }
+    .Return
+}
+
+/// Gives the buffer more command memory. An open list carries on in it.
+fn add_command_memory(address: u64, pool: u64, offset: u64, size: u64) needs { std.Unsafe } fails { Stop } {
+    let b = buffer(address)?
+    if offset % 4 != 0 {
+        fail .Fault { why: "command memory is not aligned", value: offset }
+    }
+    let p = pool_at(pool)?
+    if offset > p.size {
+        fail .Fault { why: "command memory lies outside its pool", value: offset }
+    }
+    if p.guest == 0 {
+        fail .Fault { why: "command memory the processor can't reach", value: p.address }
+    }
+    // The game may name the least it's allowed to and have less than that left.
+    let base = p.guest + offset
+    let end = base + std.num.min(size, p.size - offset)
+    let next = std.num.min((base + 7) & ~7, end)
+    let start = b.start
+    let from = if b.stranded != 0 { b.stranded } else if start != 0 { b.next } else { 0 }
+    if b.state == OPEN && next + JUMP_BYTES <= end {
+        if from != 0 {
+            guest.store<Head>(from, Head { op: .Jump, words: 2, a: 0, b: 0 })
+            guest.store<u64>(from + 8, next)
+            from = 0
+        } else {
+            start = next
+        }
+    }
+    guest.store<Buffer>(address, Buffer { next, end, base, size, start, stranded: from, ..b })
+}
+
+/// The command memory used so far. While a list is open this counts the room
+/// its jump will need, because the game places its next memory after this.
+fn command_used(b: Buffer) -> u64 {
+    let jump = if b.start != 0 && b.stranded == 0 { JUMP_BYTES } else { 0 }
+    b.next + jump - b.base
+}
+
+/// Appends the lists at `handles`: run where they are, or copied in.
+fn append(address: u64, raw: u64, handles: u64, copied: bool) needs { std.Unsafe } fails { Stop } {
+    recording(address)?
+    let lists = word(raw).to_u64()
+    if lists == 0 {
+        return
+    }
+    if !copied {
+        let at = room(address, lists * 16)?
+        for i in 0..lists {
+            guest.store<Head>(at + i * 16, Head { op: .Call, words: 2, a: 0, b: 0 })
+            guest.store<u64>(at + i * 16 + 8, guest.load<u64>(handles + i * 8))
+        }
+        return
+    }
+    let bytes: u64 = 0
+    for i in 0..lists {
+        let r = Reader.new(guest.load<u64>(handles + i * 8))
+        while r.read() is .Some(head) {
+            bytes += size(head)
+        }
+    }
+    let at = room(address, bytes)?
+    for i in 0..lists {
+        let r = Reader.new(guest.load<u64>(handles + i * 8))
+        while r.read() is .Some(head) {
+            guest.copy(r.at, at, size(head))
+            at += size(head)
+        }
+    }
+}
