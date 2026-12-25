@@ -19,8 +19,11 @@ pub struct Conditions {
 }
 
 priv const WORDS_BYTES: u64 = 64 << 10
+/// RADV runs task shaders on a second queue that reads the condition for itself,
+/// and holds it back only for the indirect or task stage. Should the two queues
+/// read different values, each waits for the other for ever.
 priv const CONDITION_READ: Use = Use {
-    stages: vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT
+    stages: vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT | vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT
     access: vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT
 }
 
