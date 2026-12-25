@@ -202,9 +202,11 @@ fn World.show(
 /// Whether it pays to hand over what there is, now that the next draws go
 /// elsewhere anyway.
 fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
-    if w.draws + w.dispatches >= PLENTY || w.card.gpu.is_heavy() {
-        return true
-    }
+    w.draws + w.dispatches >= PLENTY || w.card.gpu.is_heavy() || w.is_starving()?
+}
+
+/// Whether there is something for a card that has little left to do.
+fn World.is_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
     // The card gets none of it while a gate is shut.
     if w.gates.shut.is_some() || (w.draws < HUNGRY_DRAWS && w.dispatches < HUNGRY_DISPATCHES) {
         return false

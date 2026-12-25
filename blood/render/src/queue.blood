@@ -14,6 +14,8 @@ priv const PLENTY: u64 = 256
 /// What is worth it when the card has little left to do.
 priv const HUNGRY_DRAWS: u64 = 96
 priv const HUNGRY_DISPATCHES: u64 = 64
+/// Launches between looks at how the card is doing.
+priv const GLANCE: u64 = 32
 /// Lists called from lists called from lists.
 priv const DEEPEST: u64 = 8
 /// Bits of a barrier that show others arguments and shader writes.
@@ -198,7 +200,9 @@ priv fn Queue.run_list(
                     Fault { why, value } => w.complain(why, value)
                     _ => w.check_card(head.op)?
                 }
-                if w.draws + w.dispatches >= FULL {
+                // Stopping halfway through a pass costs the card less than waiting
+                // for the rest of it.
+                if w.draws + w.dispatches >= FULL || ((w.draws + w.dispatches) % GLANCE == GLANCE - 1 && w.is_starving()?) {
                     let _ = w.submit(f)?
                 }
             }
