@@ -32,8 +32,10 @@ layout(push_constant) uniform Root {
 const vec2 SCALE = vec2(1.0 / 16.0, 1.0 / 32.0), OFFSET = vec2(0, 0.25);
 const float LAYER = 0.006;
 
-vec2 now[9];
-float now_depth[9];
+// 10x10 workgroup tile of current-frame surfaces and depths (8x8 core + 1-pixel halo),
+// eliminating redundant neighbor texelFetches and per-thread Function scratch arrays.
+shared vec2 s_now[10][10];
+shared float s_depth[10][10];
 vec2 old[16];
 // How fast the surface comes closer from pixel to pixel, relative to itself.
 // One over the distance of a plane is linear on the screen, in both frames.
@@ -45,9 +47,10 @@ float beside(vec2 off) {
 float gentler(float a, float b) {
     return abs(a) < abs(b) ? a : b;
 }
-void find_slope() {
-    float left = exp2(now[4].y - now[3].y), right = exp2(now[4].y - now[5].y);
-    float up = exp2(now[4].y - now[1].y), down = exp2(now[4].y - now[7].y);
+void find_slope(ivec2 lid) {
+    float cy = s_now[lid.y + 1][lid.x + 1].y;
+    float left = exp2(cy - s_now[lid.y + 1][lid.x].y), right = exp2(cy - s_now[lid.y + 1][lid.x + 2].y);
+    float up = exp2(cy - s_now[lid.y][lid.x + 1].y), down = exp2(cy - s_now[lid.y + 2][lid.x + 1].y);
     slope = vec2(gentler(1.0 - left, right - 1.0), gentler(1.0 - up, down - 1.0));
 }
 
@@ -77,18 +80,19 @@ vec2 old_mix(ivec2 at, vec2 f) {
 // filter may reach across an edge, in either frame.
 // Matches Rust scene_motion.comp compatible_surface: strict per-tap residual
 // and cumulative contrast-scaled bound prevent mismatched history smears.
-bool same_surface(vec2 prev, float expected) {
+bool same_surface(ivec2 lid, vec2 prev, float expected) {
     const float SPREAD = 0.015;
     vec2 f = fract(prev);
     for (int i = 0; i < 16; i++) {
         if (!(abs(old[i].y - expected - beside(vec2(i & 3, i >> 2) - 1.0 - f)) < SPREAD)) return false;
     }
     if (!(abs(old_mix(ivec2(1), f).y - expected) < 0.004)) return false;
-    float center_luma = now[4].x;
+    vec2 center = s_now[lid.y + 1][lid.x + 1];
+    float center_luma = center.x;
     float error = 0.0, contrast = 0.0;
     for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
-        vec2 here = now[y * 3 + x];
-        if (!(abs(here.y - now[4].y - beside(vec2(x, y) - 1.0)) < SPREAD)) return false;
+        vec2 here = s_now[lid.y + y][lid.x + x];
+        if (!(abs(here.y - center.y - beside(vec2(x, y) - 1.0)) < SPREAD)) return false;
         float there = old_mix(ivec2(x, y), f).x;
         float residual = abs(here.x - there);
         if (!(residual < 0.025)) return false;
@@ -123,8 +127,8 @@ bool old_layer(ivec2 size, vec2 prev, float expected, out vec2 found) {
 }
 
 // At edges, compare only what lies at the pixel's own distance.
-bool same_layer(ivec2 xy, ivec2 size, vec2 prev, float old_w, vec4 clip) {
-    vec2 center = now[4], old_center;
+bool same_layer(ivec2 xy, ivec2 lid, ivec2 size, vec2 prev, float old_w, vec4 clip) {
+    vec2 center = s_now[lid.y + 1][lid.x + 1], old_center;
     float expected = log2(old_w);
     // FSR reads its history without knowing about layers, so the nearest old
     // pixel must be of this one.
@@ -144,26 +148,28 @@ bool same_layer(ivec2 xy, ivec2 size, vec2 prev, float old_w, vec4 clip) {
     vec4 last_row = vec4(camera.world_from_clip[0].w, camera.world_from_clip[1].w,
         camera.world_from_clip[2].w, camera.world_from_clip[3].w);
     for (int i = 0; i < 9; i++) {
-        float d = now_depth[i];
-        if (i == 4 || !(abs(now[i].y - center.y - beside(vec2(i % 3, i / 3) - 1.0)) < LAYER) || !(d >= 0.0 && d < 1.0)) continue;
-        vec4 point = clip_point(xy + ivec2(i % 3, i / 3) - 1, size, d);
+        int ox = i % 3, oy = i / 3;
+        float d = s_depth[lid.y + oy][lid.x + ox];
+        vec2 nb = s_now[lid.y + oy][lid.x + ox];
+        if (i == 4 || !(abs(nb.y - center.y - beside(vec2(ox, oy) - 1.0)) < LAYER) || !(d >= 0.0 && d < 1.0)) continue;
+        vec4 point = clip_point(xy + ivec2(ox, oy) - 1, size, d);
         vec4 then = camera.old_clip_from_clip * point;
         float w = dot(last_row, point);
         vec2 there;
         if (!(w > 1e-8 && then.w > 1e-8) || !old_layer(size, pixel(then, size), log2(then.w / w), there)) continue;
-        float error = abs(now[i].x - there.x);
+        float error = abs(nb.x - there.x);
         if (!(error < 0.025)) return false;
         residual += error;
-        contrast = max(contrast, abs(now[i].x - center.x));
+        contrast = max(contrast, abs(nb.x - center.x));
         count++;
     }
     return count >= 4 && first < 0.004 + 0.30 * contrast
         && residual < float(count) * (0.003 + 0.25 * contrast);
 }
 
-vec2 motion(ivec2 xy, ivec2 size) {
+vec2 motion(ivec2 xy, ivec2 lid, ivec2 size) {
     vec2 none = min(vec2(size) * 4.0, vec2(60000));
-    float d = now_depth[4];
+    float d = s_depth[lid.y + 1][lid.x + 1];
     if (history == 0 || !(d >= 0.0 && d < 1.0)) return none;
     vec4 clip = clip_point(xy, size, d);
     vec4 world = camera.world_from_clip * clip;
@@ -174,28 +180,63 @@ vec2 motion(ivec2 xy, ivec2 size) {
     if (!all(greaterThanEqual(prev, vec2(1))) || !all(lessThan(prev, vec2(size) - 2.0))) return none;
     ivec2 corner = ivec2(floor(prev)) - 1;
     for (int i = 0; i < 16; i++) old[i] = old_at(corner + ivec2(i & 3, i >> 2));
-    if (!same_surface(prev, log2(then.w)) && !same_layer(xy, size, prev, then.w, clip / world.w)) return none;
+    if (!same_surface(lid, prev, log2(then.w)) && !same_layer(xy, lid, size, prev, then.w, clip / world.w)) return none;
     // FSR wants to hear of movement, not of jitter.
     return prev - vec2(xy) - camera.jitter;
 }
 
 void main() {
-    ivec2 xy = ivec2(gl_GlobalInvocationID.xy), size = imageSize(color_out);
-    if (any(greaterThanEqual(xy, size))) return;
-    vec3 rgb = clean(texelFetch(scene, xy, 0).rgb);
-    now_depth[4] = texelFetch(depth, xy, 0).r;
-    now[4] = surface(rgb, now_depth[4]);
-    imageStore(color_out, xy, vec4(rgb, 1));
-    imageStore(surface_out, xy, vec4(now[4] * SCALE + OFFSET, 0, 0));
-    bool inside = all(greaterThan(xy, ivec2(0))) && all(lessThan(xy, size - 1));
-    if (inside && history != 0) {
-        for (int i = 0; i < 9; i++) {
-            if (i == 4) continue;
-            ivec2 at = xy + ivec2(i % 3, i / 3) - 1;
-            now_depth[i] = texelFetch(depth, at, 0).r;
-            now[i] = surface(clean(texelFetch(scene, at, 0).rgb), now_depth[i]);
-        }
-        find_slope();
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 wg_base = ivec2(gl_WorkGroupID.xy) * 8;
+    ivec2 xy = wg_base + lid;
+    ivec2 size = imageSize(color_out);
+    bool in_bounds = all(lessThan(xy, size));
+
+    float center_depth = 0.0;
+    vec2 center_surf = vec2(0.0);
+    if (in_bounds) {
+        vec3 rgb = clean(texelFetch(scene, xy, 0).rgb);
+        center_depth = texelFetch(depth, xy, 0).r;
+        center_surf = surface(rgb, center_depth);
+        imageStore(color_out, xy, vec4(rgb, 1));
+        imageStore(surface_out, xy, vec4(center_surf * SCALE + OFFSET, 0, 0));
     }
-    imageStore(motion_out, xy, vec4(inside ? motion(xy, size) : min(vec2(size) * 4.0, vec2(60000)), 0, 0));
+
+    if (history == 0u) {
+        if (in_bounds) {
+            imageStore(motion_out, xy, vec4(min(vec2(size) * 4.0, vec2(60000)), 0, 0));
+        }
+        return;
+    }
+
+    s_depth[lid.y + 1][lid.x + 1] = center_depth;
+    s_now[lid.y + 1][lid.x + 1] = center_surf;
+
+    uint li = gl_LocalInvocationIndex;
+    if (li < 36u) {
+        int tx, ty;
+        if (li < 10u) { tx = int(li); ty = 0; }
+        else if (li < 20u) { tx = int(li) - 10; ty = 9; }
+        else if (li < 28u) { tx = 0; ty = int(li) - 19; }
+        else { tx = 9; ty = int(li) - 27; }
+        ivec2 p = wg_base + ivec2(tx - 1, ty - 1);
+        if (all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, size))) {
+            float hd = texelFetch(depth, p, 0).r;
+            vec3 hrgb = clean(texelFetch(scene, p, 0).rgb);
+            s_depth[ty][tx] = hd;
+            s_now[ty][tx] = surface(hrgb, hd);
+        } else {
+            s_depth[ty][tx] = 0.0;
+            s_now[ty][tx] = vec2(0.0);
+        }
+    }
+
+    barrier();
+
+    if (!in_bounds) return;
+    bool inside = all(greaterThan(xy, ivec2(0))) && all(lessThan(xy, size - 1));
+    if (inside) {
+        find_slope(lid);
+    }
+    imageStore(motion_out, xy, vec4(inside ? motion(xy, lid, size) : min(vec2(size) * 4.0, vec2(60000)), 0, 0));
 }

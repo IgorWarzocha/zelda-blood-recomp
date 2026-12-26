@@ -28,6 +28,7 @@ priv struct ImageInit {
 pub struct AstcDecoder {
     decode: u64
     encode: u64
+    table: Buffer
     scratch: [Buffer; 2]
     scratch_values: [u64; 2]
     scratch_gfx: [u64; 2]
@@ -70,6 +71,51 @@ priv const ASTC_SCRATCH: u64 = 64 << 20
 priv const ASTC_PIECE: u64 = 32 << 20
 priv const ASYNC_SLOTS: u64 = 8
 
+/// Unquantization lookup table for `astc_decode.comp` (298 u32s: byte offsets
+/// for weight rows QUANT_2..QUANT_32, colour rows QUANT_6..QUANT_256, and the
+/// packed unquantization bytes). Kept in a single readonly device buffer so the
+/// shader has zero per-thread Function scratch copies.
+priv const ASTC_TAB: [u32; 298] = [
+    0x70, 0x72, 0x75, 0x79, 0x7e, 0x84, 0x8c, 0x96,
+    0xa2, 0xb2, 0xc6, 0xde, 0x100, 0x106, 0x10e, 0x118,
+    0x124, 0x134, 0x148, 0x160, 0x180, 0x1a8, 0x1d8, 0x218,
+    0x268, 0x2c8, 0x348, 0x3e8, 0x20004000, 0x2b150040, 0x20100040, 0x40004030,
+    0x2719340c, 0x1b120900, 0x40372e25, 0x39074000, 0x2b15320e, 0x4000241c, 0x3b052f11, 0x350b2917,
+    0x400241c, 0x15110c08, 0x27231d19, 0x38342f2b, 0x4000403c, 0x3d033010, 0x3a062d13, 0x37092917,
+    0x330d261a, 0x4000231d, 0x30103808, 0x3e022818, 0x2d13350b, 0x3b05251b, 0x2a16330d, 0x200221e,
+    0xa080604, 0x12100e0c, 0x1a181614, 0x24221e1c, 0x2c2a2826, 0x3432302e, 0x3c3a3836, 0x403e,
+    0xcc33ff00, 0x24009966, 0xb6926d49, 0xff00ffdb, 0xc738e31c, 0x8e71ab54, 0xba45ff00, 0xa35ce817,
+    0x8b74d12e, 0x33221100, 0x77665544, 0xbbaa9988, 0xffeeddcc, 0xbc43ff00, 0xaf50f20d, 0xa15ee41b,
+    0x946bd728, 0x8679c936, 0xde21ff00, 0x9c63bd42, 0xd32cf40b, 0x916eb24d, 0xc837e916, 0x8679a758,
+    0x18100800, 0x39312921, 0x5a524a42, 0x7b736b63, 0x9c948c84, 0xbdb5ada5, 0xded6cec6, 0xfff7efe7,
+    0xdf20ff00, 0x9e61be41, 0xd827f906, 0x9768b847, 0xd22df20d, 0x916eb14e, 0xcb34ec13, 0x8a75ab54,
+    0xc53ae51a, 0x847ba45b, 0xef10ff00, 0xcf30df20, 0xae51be41, 0x8e719e61, 0xea15fa05, 0xc936d926,
+    0xa956b946, 0x88779867, 0xe41bf40b, 0xc43bd42b, 0xa35cb34c, 0x837c936c, 0xc080400, 0x1c181410,
+    0x2c282420, 0x3c383430, 0x4d494541, 0x5d595551, 0x6d696561, 0x7d797571, 0x8e8a8682, 0x9e9a9692,
+    0xaeaaa6a2, 0xbebab6b2, 0xcfcbc7c3, 0xdfdbd7d3, 0xefebe7e3, 0xfffbf7f3, 0xef10ff00, 0xcf30df20,
+    0xaf50bf40, 0x8f709f60, 0xec13fc03, 0xcc33dc23, 0xac53bc43, 0x8b749b64, 0xe916f906, 0xc936d926,
+    0xa857b847, 0x88779867, 0xe619f609, 0xc53ad52a, 0xa55ab54a, 0x857a956a, 0xe21df20d, 0xc23dd22d,
+    0xa25db24d, 0x827d926d, 0xf708ff00, 0xe718ef10, 0xd728df20, 0xc738cf30, 0xb748bf40, 0xa758af50,
+    0x97689f60, 0x87788f70, 0xf50afd02, 0xe51aed12, 0xd42bdc23, 0xc43bcc33, 0xb44bbc43, 0xa45bac53,
+    0x946b9c63, 0x847b8c73, 0xf20dfa05, 0xe21dea15, 0xd22dda25, 0xc23dca35, 0xb14eb946, 0xa15ea956,
+    0x916e9966, 0x817e8976, 0x6040200, 0xe0c0a08, 0x16141210, 0x1e1c1a18, 0x26242220, 0x2e2c2a28,
+    0x36343230, 0x3e3c3a38, 0x46444240, 0x4e4c4a48, 0x56545250, 0x5e5c5a58, 0x66646260, 0x6e6c6a68,
+    0x76747270, 0x7e7c7a78, 0x87858381, 0x8f8d8b89, 0x97959391, 0x9f9d9b99, 0xa7a5a3a1, 0xafadaba9,
+    0xb7b5b3b1, 0xbfbdbbb9, 0xc7c5c3c1, 0xcfcdcbc9, 0xd7d5d3d1, 0xdfdddbd9, 0xe7e5e3e1, 0xefedebe9,
+    0xf7f5f3f1, 0xfffdfbf9, 0xf708ff00, 0xe718ef10, 0xd728df20, 0xc738cf30, 0xb748bf40, 0xa758af50,
+    0x97689f60, 0x87788f70, 0xf609fe01, 0xe619ee11, 0xd629de21, 0xc639ce31, 0xb649be41, 0xa659ae51,
+    0x96699e61, 0x86798e71, 0xf40bfc03, 0xe41bec13, 0xd42bdc23, 0xc43bcc33, 0xb44bbc43, 0xa45bac53,
+    0x946b9c63, 0x847b8c73, 0xf30cfb04, 0xe31ceb14, 0xd32cdb24, 0xc33ccb34, 0xb34cbb44, 0xa35cab54,
+    0x936c9b64, 0x837c8b74, 0xf10ef906, 0xe11ee916, 0xd12ed926, 0xc13ec936, 0xb14eb946, 0xa15ea956,
+    0x916e9966, 0x817e8976, 0xfb04ff00, 0xf30cf708, 0xeb14ef10, 0xe31ce718, 0xdb24df20, 0xd32cd728,
+    0xcb34cf30, 0xc33cc738, 0xbb44bf40, 0xb34cb748, 0xab54af50, 0xa35ca758, 0x9b649f60, 0x936c9768,
+    0x8b748f70, 0x837c8778, 0xfa05fe01, 0xf20df609, 0xea15ee11, 0xe21de619, 0xda25de21, 0xd22dd629,
+    0xca35ce31, 0xc23dc639, 0xba45be41, 0xb24db649, 0xaa55ae51, 0xa25da659, 0x9a659e61, 0x926d9669,
+    0x8a758e71, 0x827d8679, 0xf906fd02, 0xf10ef50a, 0xe916ed12, 0xe11ee51a, 0xd926dd22, 0xd12ed52a,
+    0xc936cd32, 0xc13ec53a, 0xb946bd42, 0xb14eb54a, 0xa956ad52, 0xa15ea55a, 0x99669d62, 0x916e956a,
+    0x89768d72, 0x817e857a
+]
+
 pub fn is_astc(format: u32) -> bool {
     format >= vulkan_sys.VK_FORMAT_ASTC_4x4_UNORM_BLOCK && format <= vulkan_sys.VK_FORMAT_ASTC_12x12_SRGB_BLOCK
 }
@@ -106,13 +152,47 @@ priv fn create_scratch(
     Buffer { raw, size: ASTC_SCRATCH, address: addr, memory: mem }
 }
 
+priv fn create_table(
+    mut g: Gpu,
+    compute_family: Option<u32>
+) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let usage = vulkan_sys.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let info = vulkan_sys.VkBufferCreateInfo.empty()
+    info.size = ASTC_TAB.len() * 4
+    info.usage = usage
+    if compute_family is .Some(cf) {
+        info.sharing_mode = vulkan_sys.VK_SHARING_MODE_CONCURRENT
+        info.queue_family_index_count = 2
+        info.p_queue_family_indices = g.arena.put_u32s([g.device.family, cf])
+    }
+    let request = Request { required: HOST_COHERENT, preferred: DEVICE_LOCAL, map: true }
+    let (raw, mem) = g.allocator.create_buffer(info.put(mut g.arena), request)?
+    if mem.mapped == 0 {
+        vulkan_sys.VulkanRaw.destroy_buffer(g.device.raw, raw, 0)
+        g.allocator.free(move mem)
+        fail .Memory
+    }
+    let addr_info = vulkan_sys.VkBufferDeviceAddressInfo.empty()
+    addr_info.buffer = raw
+    let addr = vulkan_sys.VulkanRaw.get_buffer_device_address(g.device.raw, addr_info.put(mut g.arena))
+    let buf = Buffer { raw, size: info.size, address: addr, memory: mem }
+    let wrote = try buf.write_words(0, ASTC_TAB)
+    if wrote is .Err(e) {
+        buf.destroy(g.device, g.allocator)
+        fail e
+    }
+    buf
+}
+
 pub fn AstcDecoder.new(
     mut g: Gpu
 ) -> AstcDecoder needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
-    let plan = HeapPlan.new(g.heap.limits, [], 80)?
+    let plan = HeapPlan.new(g.heap.limits, [], 88)?
     let async_family: Option<u32> = if g.device.compute_family is .Some(cf) {
         if cf != g.device.family && g.device.compute_queue != 0 { .Some(cf) } else { .None }
     } else { .None }
+    let table = create_table(mut g, async_family)?
+    errdefer table.destroy(g.device, g.allocator)
     let s0 = create_scratch(mut g, async_family)?
     errdefer s0.destroy(g.device, g.allocator)
     let s1 = if async_family.is_some() {
@@ -151,7 +231,7 @@ pub fn AstcDecoder.new(
         std.sys.Stdio.eprintln("vk: astc async compute family $cf")
     }
     AstcDecoder {
-        decode, encode, scratch: [s0, s1], scratch_values: [0; 2], scratch_gfx: [0; 2], scratch_slot: 0
+        decode, encode, table, scratch: [s0, s1], scratch_values: [0; 2], scratch_gfx: [0; 2], scratch_slot: 0
         used: 0, recorded: 0, sync_recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [], inits: []
         prev_inits: [], prev_inits_value: 0
         compute_queue, async_pool, async_cbs, async_values: [0; 8], async_slot: 0
@@ -206,6 +286,7 @@ pub fn AstcDecoder.retire(
     d.arena.clear()
     g.retire(.Pipeline { raw: d.decode })?
     g.retire(.Pipeline { raw: d.encode })?
+    g.retire(.Buffer { buffer: d.table })?
     g.retire(.Buffer { buffer: d.scratch[0] })?
     if d.scratch[1].raw != 0 {
         g.retire(.Buffer { buffer: d.scratch[1] })?
@@ -381,7 +462,7 @@ priv fn AstcDecoder.record_work(
     vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, compute, d.decode)
     for j in d.jobs {
         push_words(command, 0, j.words, mut a)
-        push_addresses(command, 64, [j.raw, scratch.address + j.pixels], mut a)
+        push_addresses(command, 64, [j.raw, scratch.address + j.pixels, d.table.address], mut a)
         // Small blocks share a group of 64.
         let shared_blocks = std.num.max(64 / (j.words[11] * j.words[12]), 1)
         vulkan_sys.VulkanRaw.cmd_dispatch(
