@@ -4,13 +4,13 @@ This `rust` branch preserves the earlier Rust host runtime and Vulkan renderer f
 
 Built by orchestrating teams of coding agents and kept public alongside `blood` so readers can compare both versions directly. The full story is in [I Built a Software Factory Instead of Buying a Switch](https://howaboua.dev/writing/i-built-a-software-factory-instead-of-buying-a-switch/).
 
-Fair warning: I still have not actually played through the game. Testing focused on the title screen, intro movies, and Kokiri Forest in front of Saria, so expect unverified areas, cutscenes, and rough edges further in.
+Fair warning: I still have not actually played through the whole game. I have run around Kokiri Forest, the Lost Woods, menus, shops, and intro movies, but most of the game beyond the opening areas has not been played through yet. Expect unverified areas, cutscenes, and rough edges further in.
 
 No Nintendo game files, ROMs, keys, firmware, saves or AMD SDK binaries are included in this repository. You must supply your own legally dumped game files locally to build the guest library and run the game.
 
 ## Performance and Rust vs Blood comparison
 
-Both branches run the same lifted ARM64-to-x86-64 native guest library and the same Kokiri Forest save. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at 1080p output with FSR Quality and uncapped presentation:
+Both branches run the same lifted ARM64-to-x86-64 native guest library and the same Kokiri Forest save. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at native 1080p with FSR 4.1 Native AA and uncapped presentation:
 
 | Metric | Blood on branch `blood`, rev `914323c80` | Rust on branch `rust`, Dec 2026 baseline |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ python3 tools/run-game.py play
 
 ### Rendering settings
 
-FSR Quality is on by default when the local AMD FidelityFX SDK 2.4 provider is present, rendering the 3D scene at 1280x720 and upscaling to 1920x1080. Set `TOTK_FSR411_PRESET=balanced` for 1130x636, `performance` for 960x540, or `off` for native 1080p. Preset changes require a restart. Movies and UI stay outside FSR input.
+FSR 4.1 Native AA is on by default when the local AMD FidelityFX SDK 2.4 provider is present, rendering the 3D scene at native 1920x1080. Set `TOTK_FSR411_PRESET=quality` for 1280x720, `balanced` for 1130x636, `performance` for 960x540, or `off` to disable FSR at native 1080p. Preset changes require a restart. Movies and UI stay outside FSR input.
 
 ## Acknowledgements
 
