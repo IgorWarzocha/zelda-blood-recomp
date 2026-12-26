@@ -79,6 +79,7 @@ zelda bench --static --no-build              # headless Gamescope Forest benchma
 zelda bench --static --no-build --gpu-stats --gpu-shaders --profile-cpu
 zelda ab LIB_A LIB_B --rounds 2              # alternating A/B comparison to cancel clock drift
 zelda verdict [RUN]                          # headline FPS, GPU busy/bubble, clocks, memory, warnings
+zelda report [RUN]                           # write committed PERF-REPORT.md from a clean bench run
 zelda compare [BASE] [CAND]                  # compare candidate against pinned baseline
 zelda pin [RUN]                              # pin a run as the new baseline
 zelda runs                                   # list recent performance runs
@@ -99,12 +100,22 @@ On the first launch after a driver update or host rebuild, the runtime compiles 
 
 - **`/dev/udmabuf refused ...`:** grant your user access to `/dev/udmabuf` with a udev rule or membership in `kvm` or `render`.
 - **`playing without FSR`:** `private-game/fsr-sdk/` is missing or incomplete, or the GPU lacks required FSR features. The game continues at native resolution.
-- **Shader cache rebuilds after updating:** preparation keys on the host binary, `romfs.bin`, and Vulkan driver pipeline cache UUID. Clearing `build/profile-blood/prepared/` forces a clean pre-compile without touching saves.
+- **Shader cache rebuilds after updating:** preparation keys on the host binary, `romfs.bin`, and Vulkan driver pipeline cache UUID. Clearing `build/profile-blood/shaders/` forces a clean pre-compile without touching saves.
 - **Low headless `mclk` warning:** `zelda verdict` warns when median GPU memory clock sits below 900 MHz during a run so clock-floor quirks do not silently skew comparisons.
+
+## Contributing
+
+Pull requests that change the runtime, renderer, shader compiler, or guest compiler must commit an updated [PERF-REPORT.md](PERF-REPORT.md) from a clean unprobed benchmark run:
+
+```sh
+zelda bench --static && zelda report
+```
+
+Inspect the run's `window-*.webp` screenshots before opening the PR, run `~/.blood/bin/blood check --all-errors` plus tests for any touched package, and keep `private-game/`, `build/`, raw `perf.data`, and shader hashes out of Git.
 
 ## Agent skills
 
-Project skills for runtime performance, frame-waste hunting, GPU dataflow, concurrency overlap, proof retention, recompiled code shaping, and visual debugging live under [`.agents/skills/`](.agents/skills/).
+Project skills for runtime performance, frame-waste hunting, GPU dataflow, concurrency overlap, proof retention, recompiled code shaping, the Blood guest compiler, and visual debugging live under [`.agents/skills/`](.agents/skills/).
 
 ## Acknowledgements
 

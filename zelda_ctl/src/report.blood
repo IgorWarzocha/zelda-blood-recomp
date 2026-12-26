@@ -518,6 +518,167 @@ pub fn format_compare(base: RunSummary, cand: RunSummary) -> str {
     out.to_str() catch { _ => "RESULT FAILED\n" }
 }
 
+pub fn format_perf_report(s: RunSummary, base: Option<RunSummary>, env: ReportEnv) -> str {
+    let status = if !s.ok { "FAILED" } else if !s.warnings.is_empty() { "DEGRADED" } else { "OK" }
+    let bubble_ms = if s.frame_ms > s.gpu_busy_ms_f { s.frame_ms - s.gpu_busy_ms_f } else { 0.0 }
+    let out = std.bytes.Bytes.new()
+    out.push_str("# Performance Report\n\n")
+    out.push_str("## Environment\n\n")
+    out.push_str("| Field | Value |\n| --- | --- |\n")
+    out.push_str("| Commit | `${env.git_rev}` |\n")
+    out.push_str("| Run | `${s.name}` |\n")
+    out.push_str("| Pacing | ${s.pacing} |\n")
+    out.push_str("| CPU | ${env.cpu} |\n")
+    out.push_str("| GPU | ${env.gpu} |\n")
+    out.push_str("| Driver | ${env.driver} |\n")
+    out.push_str("| Kernel | `${env.kernel}` |\n")
+    out.push_str("| Blood | `${env.blood}` |\n")
+    out.push_str("\n## Headline metrics\n\n")
+    out.push_str("| Metric | Value |\n| --- | --- |\n")
+    out.push_str("| Status | $status |\n")
+    out.push_str("| Clean FPS | **${fmt_fixed(s.fps_mean, 2)} ±${fmt_fixed(s.fps_se, 2)}** mean, median ${fmt_fixed(s.fps_median, 1)}, p10 ${fmt_fixed(s.fps_p10, 1)}, min ${fmt_fixed(s.fps_min, 1)} (${fmt_fixed(s.window_s, 0)}s clean window) |\n")
+    out.push_str("| Frame time | ${fmt_fixed(s.frame_ms, 2)} ms/f |\n")
+    if s.intervals > 0u64 {
+        out.push_str("| Frame pacing | ${s.intervals} intervals, p50 ${fmt_fixed(s.p50_ms, 2)} ms, p95 ${fmt_fixed(s.p95_ms, 2)} ms, p99 ${fmt_fixed(s.p99_ms, 2)} ms, max ${fmt_fixed(s.max_ms, 1)} ms (`>18 ms`: ${s.over_18ms}, `>25 ms`: ${s.over_25ms}) |\n")
+    }
+    out.push_str("| GPU gfx | ${fmt_fixed(s.gpu_busy_ms_f, 2)} ms/f busy (${fmt_fixed(s.gpu_util * 100.0, 0)}%), bubble ${fmt_fixed(bubble_ms, 2)} ms/f |\n")
+    out.push_str("| GPU clocks | mclk median ${fmt_fixed(s.mclk_mhz, 0)} MHz, sclk median ${fmt_fixed(s.sclk_mhz, 0)} MHz |\n")
+    out.push_str("| Memory | VRAM ${fmt_fixed(s.vram_gib, 2)} GiB, GTT ${fmt_fixed(s.gtt_gib, 2)} GiB, RSS peak ${fmt_fixed(s.rss_peak_gib, 2)} GiB |\n")
+    out.push_str("| Compiles | ${s.live_compiles} live, ${s.unimplemented} unimplemented NVN |\n")
+    if !s.warnings.is_empty() {
+        out.push_str("\n## Warnings\n\n")
+        for i in 0..s.warnings.len() {
+            out.push_str("- ${s.warnings[i]}\n")
+        }
+    }
+    if !s.gpu_stats_line.is_empty() || !s.gpu_cat_line.is_empty() {
+        out.push_str("\n## Aggregate GPU counters\n\n```\n")
+        if !s.gpu_cat_line.is_empty() {
+            out.push_str("${s.gpu_cat_line}\n")
+        }
+        if !s.gpu_stats_line.is_empty() {
+            out.push_str("${s.gpu_stats_line}\n")
+        }
+        out.push_str("```\n")
+    }
+    if base is .Some(b) && b.name != s.name {
+        out.push_str("\n## Delta vs pinned baseline\n\n")
+        out.push_str("Baseline: `${b.name}`\n\n")
+        out.push_str("| Metric | Baseline | Current | Delta |\n| --- | --- | --- | --- |\n")
+        out.push_str("| FPS (clean mean) | ${fmt_fixed(b.fps_mean, 2)} | ${fmt_fixed(s.fps_mean, 2)} | ${fmt_signed(s.fps_mean - b.fps_mean, 2)} |\n")
+        out.push_str("| FPS p10 | ${fmt_fixed(b.fps_p10, 2)} | ${fmt_fixed(s.fps_p10, 2)} | ${fmt_signed(s.fps_p10 - b.fps_p10, 2)} |\n")
+        out.push_str("| Frame time (ms/f) | ${fmt_fixed(b.frame_ms, 2)} | ${fmt_fixed(s.frame_ms, 2)} | ${fmt_signed(s.frame_ms - b.frame_ms, 2)} |\n")
+        out.push_str("| GPU gfx busy (ms/f) | ${fmt_fixed(b.gpu_busy_ms_f, 2)} | ${fmt_fixed(s.gpu_busy_ms_f, 2)} | ${fmt_signed(s.gpu_busy_ms_f - b.gpu_busy_ms_f, 2)} |\n")
+        out.push_str("| RSS peak (GiB) | ${fmt_fixed(b.rss_peak_gib, 2)} | ${fmt_fixed(s.rss_peak_gib, 2)} | ${fmt_signed(s.rss_peak_gib - b.rss_peak_gib, 2)} |\n")
+        out.push_str("| Live compiles | ${b.live_compiles} | ${s.live_compiles} | ${s.live_compiles.to_i64() - b.live_compiles.to_i64()} |\n")
+    }
+    out.push_str("\nRegenerate with `zelda bench --static && zelda report`.\n")
+    out.to_str() catch { _ => "# Performance Report\n" }
+}
+
+pub struct ReportEnv {
+    pub git_rev: str
+    pub cpu: str
+    pub gpu: str
+    pub driver: str
+    pub kernel: str
+    pub blood: str
+}
+
+fn capture_trimmed_or(program: str, args: [str], fallback: str) -> str needs { std.sys.Process } {
+    match try run_capture(program, args) {
+        .Ok(bytes) => {
+            let txt = std.text.from_utf8_lossy(bytes.view_of()).trim()
+            if txt.is_empty() { fallback.clone() } else { txt }
+        }
+        .Err(_) => fallback.clone()
+    }
+}
+
+fn detect_cpu_model() -> str needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text("/proc/cpuinfo") catch { _ => return "unknown" }
+    let lines = txt.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.starts_with("model name") {
+            let pos = line.find(":") catch { _ => continue }
+            let name = line[(pos + 1u64)..line.len()].trim()
+            if !name.is_empty() { return name }
+        }
+    }
+    "unknown"
+}
+
+fn detect_gpu_name() -> str needs { std.sys.Process } {
+    match try run_capture("lspci", []) {
+        .Ok(bytes) => {
+            let txt = std.text.from_utf8_lossy(bytes.view_of())
+            let lines = txt.lines()
+            for i in 0..lines.len() {
+                let line = lines[i].trim()
+                if line.contains("VGA") || line.contains("3D controller") || line.contains("Display controller") {
+                    let pos = line.find(": ") catch { _ => return line }
+                    return line[(pos + 2u64)..line.len()].trim()
+                }
+            }
+            "unknown"
+        }
+        .Err(_) => "unknown"
+    }
+}
+
+pub fn collect_report_env(root: str) -> ReportEnv needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let git_rev = capture_trimmed_or("git", ["-C", root.clone(), "rev-parse", "--short", "HEAD"], "unknown")
+    let cpu = detect_cpu_model()
+    let gpu = detect_gpu_name()
+    let driver = capture_trimmed_or("pacman", ["-Q", "vulkan-radeon"], "unknown")
+    let kernel = capture_trimmed_or("uname", ["-r"], "unknown")
+    let blood_bin = match std.sys.Env.var("HOME") {
+        .Some(h) if !h.is_empty() => std.path.join(h, ".blood/bin/blood")
+        _ => "blood"
+    }
+    let blood = capture_trimmed_or(blood_bin, ["-V"], "unknown")
+    ReportEnv { git_rev, cpu, gpu, driver, kernel, blood }
+}
+
+pub fn cmd_report(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let run_spec: Option<str> = .None
+    let out_path = std.path.join(root, "PERF-REPORT.md")
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if !a.starts_with("-") && run_spec.is_none() {
+            run_spec = .Some(a.clone())
+            i += 1u64
+        } else {
+            fail err_msg("usage: zelda report [RUN] [--out PATH]")
+        }
+    }
+    let run_dir = resolve_run(root, run_spec, "latest")?
+    let s = summarize_run(run_dir)?
+    if !s.ok {
+        fail err_msg("run ${s.name} has no present.counter samples; cannot write performance report")
+    }
+    if !s.cpu_top_leaves.is_empty() || !s.gpu_stats_line.is_empty() || !s.shader_top_lines.is_empty() {
+        std.sys.Stdio.eprintln("zelda: note: ${s.name} includes probe overhead; use a clean `zelda bench --static` run for throughput PRs")
+    }
+    let base: Option<RunSummary> = if find_baseline(root) is .Some(bdir) && bdir != s.run_dir {
+        match try summarize_run(bdir) {
+            .Ok(bs) => .Some(bs)
+            .Err(_) => .None
+        }
+    } else {
+        .None
+    }
+    let env = collect_report_env(root)
+    let md = format_perf_report(s, base, env)
+    write_atomic_str(out_path, md)?
+    println("wrote $out_path (${s.name}, ${fmt_fixed(s.fps_mean, 2)} fps)")
+}
+
 pub fn cmd_verdict(root: str, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
     let spec: Option<str> = if !args.is_empty() { .Some(args[0].clone()) } else { .None }
     let run = resolve_run(root, spec, "latest")?

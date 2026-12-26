@@ -6,6 +6,7 @@ fn print_usage() needs { std.sys.Stdio } {
     println("  bench [--static] [--paced] [--no-build] [--ordinary-rx] [--gpu-stats] [--gpu-shaders] [--profile-cpu] [--seconds N]")
     println("  ab LIB_A LIB_B [--rounds N] [--ordinary-rx] [--seconds N]")
     println("  verdict [RUN]")
+    println("  report [RUN] [--out PATH]")
     println("  compare [BASE] [CAND]")
     println("  pin [RUN]")
     println("  runs")
@@ -30,6 +31,8 @@ pub fn main() -> u8 {
             try cmd_ab(root, rest)
         } else if cmd == "verdict" {
             try cmd_verdict(root, rest)
+        } else if cmd == "report" {
+            try cmd_report(root, rest)
         } else if cmd == "compare" {
             try cmd_compare(root, rest)
         } else if cmd == "pin" {
