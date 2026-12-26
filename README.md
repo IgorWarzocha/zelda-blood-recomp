@@ -93,6 +93,10 @@ On the first run after a driver update or host rebuild, the runtime pre-compiles
 - **`playing without FSR`**: `private-game/fsr-sdk/` is missing or incomplete, or the active Vulkan device lacks required FSR features. The game continues at native resolution.
 - **Shader cache rebuilds after updating**: shader preparation keys on the host binary, `romfs.bin`, and Vulkan driver pipeline cache UUID. Clearing `build/profile-blood/prepared/` forces a clean pre-compile without touching your saves.
 
+## Agent skills and workflow
+
+The repository includes the project-specific agent skills used to profile, debug, and optimise the runtime under [`.agents/skills/`](.agents/skills/), covering runtime performance benchmarking, frame-anatomy waste hunting, GPU dataflow, concurrency overlap, proof retention, recompiled code shaping, and visual debugging.
+
 ## Acknowledgements
 
 Even where our architecture went its own way, this runtime and Vulkan renderer owe a lot to an open Switch and graphics community whose work saved weeks of guesswork:

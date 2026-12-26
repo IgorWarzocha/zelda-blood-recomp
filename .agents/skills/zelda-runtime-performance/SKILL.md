@@ -4,7 +4,7 @@ description: "Read before investigating Zelda runtime performance or integrating
 ---
 
 ## Standard Forest validation (Herdr only)
-Launch builds and runs via Herdr (`hc run --bg`, `hc wait`, `hc read`, `hc ls`), never shell waits or polling. Check `pgrep -af "target/release/host|gamescope"` is clean after any interrupted run. Batch `ampere-spirv` edits into dedicated compiler waves so local shader/pipeline prep runs once per wave.
+Launch builds and runs via Herdr (`hc run --bg`, `hc wait`, `hc read`, `hc ls`), never shell waits or polling. Check `pgrep -af "build/blood/zelda|gamescope"` is clean after any interrupted run. Batch `blood/ampere_spirv` edits into dedicated compiler waves so local shader/pipeline prep runs once per wave. Run `cd blood && ~/.blood/bin/blood check --all-errors && ~/.blood/bin/blood test ampere_spirv` before launching a benchmark.
 
 `tools/zelda.py` (installed as `zelda`) is the single entry point; `zelda help` lists commands. Standard loop:
 
@@ -26,7 +26,7 @@ Use `zelda bench --static` on both revisions for a repeatable Forest comparison.
 3. `zelda frames RUN` shows the slowest traced frames. Add `--all` to compare them with steady frames. Use `zelda sql RUN` for the schema and extend `tools/zelda_trace.py` before adding a separate parser.
 4. Inspect the contact sheet before accepting a batch. For motion, inspect `gameplay.mp4` directly or decode a sequence of frames inside the run directory. Check `effective_fps` in `video-capture.json`. A sparse capture can reveal broken geometry but cannot establish smooth pacing.
 5. Treat any `WARNING` line (schema drift, pan not executed, sparse GPU source, dropped records, live compiles) as a broken measurement until explained. When an emitter changes trace kinds, update `tools/zelda_trace.py` in the same change.
-6. For any `ampere-spirv` wave, run `spirv-val --target-env vulkan1.3 --scalar-block-layout` on compiled `TKNSPV03` blobs in `native-products.sqlite` and verify the target execution mode / opcode (`EarlyFragmentTests`, zero `OpAtomicIAdd`/`OpKill`) actually activated in live shaders before assuming the optimization fired.
+6. For any `blood/ampere_spirv` wave, run `~/.blood/bin/blood test ampere_spirv`, validate emitted SPIR-V with `spirv-val --target-env vulkan1.3 --scalar-block-layout`, and verify activation in live gameplay with opt-in `ZELDA_GPU_SHADER_STATS=1` (per-shader GPU timestamps, word count, wave32, control flow, `gwrites`, `early_z`) and `ZELDA_GPU_STATS=1` (render-pass cut reasons, barrier counts, idle gaps) — keeping normal runs free of opt-in probe overhead.
 
 ## Regression & correctness guards
 - **Startup:** zero live compiles only describes the visited route. Check prewarm coverage separately. A reused receipt can still report incomplete coverage.
