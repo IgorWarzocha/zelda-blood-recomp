@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::mem::offset_of;
 
 const FIELD_BYTES: usize = 8;
-const FIELD_WORDS: usize = size_of::<cpu::Cpu>().div_ceil(64 * FIELD_BYTES);
+const FIELD_WORDS: usize = size_of::<crate::cpu_abi::Cpu>().div_ceil(64 * FIELD_BYTES);
 
 /// Offsets belong to the immutable Cpu ABI, not a per-entry catalogue.
 /// Preserve ascending publication order and independent vector halves.
@@ -17,7 +17,7 @@ pub(super) struct CpuFields([u64; FIELD_WORDS]);
 
 impl CpuFields {
     fn bit(off: usize) -> (usize, u64) {
-        assert!(off.is_multiple_of(FIELD_BYTES) && off < size_of::<cpu::Cpu>());
+        assert!(off.is_multiple_of(FIELD_BYTES) && off < size_of::<crate::cpu_abi::Cpu>());
         let bit = off / FIELD_BYTES;
         (bit / 64, 1 << (bit % 64))
     }
@@ -162,8 +162,8 @@ impl Transfer {
     fn output(&self, incoming: State) -> State {
         let mut result = self.generated;
         if !self.reset {
-            if !result.dirty.contains(offset_of!(cpu::Cpu, nzcv))
-                && !result.dirty.contains(offset_of!(cpu::Cpu, fpcr))
+            if !result.dirty.contains(offset_of!(crate::cpu_abi::Cpu, nzcv))
+                && !result.dirty.contains(offset_of!(crate::cpu_abi::Cpu, fpcr))
             {
                 result.comparison = incoming.comparison;
             }

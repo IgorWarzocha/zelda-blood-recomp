@@ -88,7 +88,7 @@ pub(super) fn function(
     });
     let entire_entry = continuations.entire_entry().then(|| {
         let initial_pc = e.iconst(*insns.first_key_value().unwrap().0);
-        e.store_cpu(offset_of!(cpu::Cpu, pc), initial_pc);
+        e.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), initial_pc);
         let jump = e.b.create_block();
         let address = e.b.append_block_param(jump, types::I64);
         (jump, address)
@@ -244,7 +244,7 @@ pub(super) fn function(
 
 fn projection_fields(p: &super::Projection) -> ([usize; 4], [usize; 2]) {
     (
-        [p.manager, p.index, p.view, p.kind].map(|r| offset_of!(cpu::Cpu, x) + r as usize * 8),
+        [p.manager, p.index, p.view, p.kind].map(|r| offset_of!(crate::cpu_abi::Cpu, x) + r as usize * 8),
         [
             vector_offset(p.vector, true),
             vector_offset(p.vector + 1, true),
@@ -359,7 +359,7 @@ impl Emitter<'_, '_> {
         select.emit(self.b, target, external);
         self.b.switch_to_block(external);
         if let Some(local) = local_fallback {
-            self.store_cpu(offset_of!(cpu::Cpu, pc), target);
+            self.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), target);
             self.b.ins().jump(local, &[target.into()]);
         } else {
             self.tail_exit(target, dirty, None);
@@ -373,7 +373,7 @@ impl Emitter<'_, '_> {
         bound: Option<ir::FuncRef>,
     ) {
         self.registers.flush(self.b, self.cpu, dirty);
-        self.store_cpu(offset_of!(cpu::Cpu, pc), target);
+        self.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), target);
         let tail = match bound {
             Some(entry) => self.b.ins().func_addr(types::I64, entry),
             None => self.action(1),
@@ -401,9 +401,9 @@ impl Emitter<'_, '_> {
     pub(super) fn expr(&mut self, expr: &Expr, t: &Temps) -> Value {
         match expr {
             Expr::Const(v) => self.iconst(*v),
-            Expr::Reg(n) => self.load_cpu(offset_of!(cpu::Cpu, x) + *n as usize * 8),
-            Expr::Sp => self.load_cpu(offset_of!(cpu::Cpu, sp)),
-            Expr::Nzcv => self.load_cpu(offset_of!(cpu::Cpu, nzcv)),
+            Expr::Reg(n) => self.load_cpu(offset_of!(crate::cpu_abi::Cpu, x) + *n as usize * 8),
+            Expr::Sp => self.load_cpu(offset_of!(crate::cpu_abi::Cpu, sp)),
+            Expr::Nzcv => self.load_cpu(offset_of!(crate::cpu_abi::Cpu, nzcv)),
             Expr::Tmp(n) => t[*n as usize].expect("lifter temporary defined before use"),
             Expr::V { reg, hi } => self.load_cpu(vector_offset(*reg, *hi)),
             Expr::SysReg(reg) => self.load_cpu(tls_offset(*reg)),

@@ -1,6 +1,6 @@
 # Zelda Recomp
 
-A native Linux PC recompilation runtime and Vulkan renderer for the Switch 2 Ocarina of Time remake, written in [Blood](https://github.com/anomalyco/blood) with a Rust ARM64-to-x86-64 guest lifter.
+A native Linux PC recompilation runtime and Vulkan renderer for the Switch 2 Ocarina of Time remake, written in [Blood](https://github.com/anomalyco/blood) with zero Rust executing at runtime. Blood owns the host runtime, Vulkan renderer, guest execution bridge, ARM64 runtime helpers, and ELF `guest_image` CLI. Only the offline Cranelift ARM64-to-x86-64 guest lifter remains in Rust.
 
 Built by orchestrating teams of coding agents and published so people curious about [Blood](https://github.com/anomalyco/blood) can inspect a real Vulkan renderer and compare it side by side with the earlier Rust version on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch. The full story is in [I Built a Software Factory Instead of Buying a Switch](https://howaboua.dev/writing/i-built-a-software-factory-instead-of-buying-a-switch/).
 
@@ -30,8 +30,8 @@ Both branches share the same lifted guest library and test save, while the Blood
 - **OS and CPU:** x86-64 Linux with `/dev/udmabuf` readable by your user for zero-copy guest memory sharing.
 - **GPU and driver:** Vulkan 1.4 capable GPU with descriptor heaps, graphics pipeline libraries, sparse buffer residency and cooperative matrix support on RDNA 4. Tested on AMD Radeon RX 9070 XT with Mesa RADV `26.3.1`.
 - **Toolchains:**
-  - Blood `0.0.23` at `~/.blood/bin/blood` for the host runtime and Vulkan renderer.
-  - Rust and Cargo `1.100.1`, Clang and LLD for building the lifted native guest library.
+  - Blood `0.0.23` at `~/.blood/bin/blood` for the host runtime, Vulkan renderer, guest execution bridge, ARM64 runtime helpers, and `guest_image` CLI.
+  - Rust and Cargo `1.100.1`, Clang and LLD for the offline `native-guest` Cranelift lifter and linking the guest library.
   - Python 3 and `glslc` from `shaderc` for kernel shader generation and the launcher scripts.
 - **System libraries:** `SDL3`, `libopus`, `libavcodec`, `libavutil`, `libvulkan`, `SPIRV-Tools`, and optional `gamescope` for the managed 1080p window mode.
 - **Optional FSR:** AMD FidelityFX SDK 2.4 Vulkan binaries and [DuIslingr/ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) placed locally in `private-game/fsr-sdk/`. Without them, the game runs without FSR upscaling.
@@ -48,7 +48,7 @@ Keep all private game inputs under `private-game/`, which Git ignores:
 
 ### 2. Build the native guest library
 
-Follow [compiled-guest/README.md](compiled-guest/README.md) to lift your ExeFS modules and link `build/compiled-guest/oot-rust-native.so`.
+Follow [compiled-guest/README.md](compiled-guest/README.md) to lift your ExeFS modules with `native-guest` and link `build/compiled-guest/oot-rust-native.so` against the Blood guest bridge and `guest_image` metadata.
 
 ### 3. Build the Blood host
 
@@ -81,7 +81,7 @@ Useful modes and environment flags:
 
 - `python3 tools/zelda.py play --visible-gamescope` opens a managed 1080p window on Hyprland workspace 5.
 - `ZELDA_UNCAPPED_PRESENT=1` uncaps frame pacing beyond the game's default refresh interval.
-- `TOTK_FSR411_PRESET=native|quality|balanced|performance|off` picks the FSR render scale. `native` renders at 1920x1080 with FSR 4.1 Native AA by default when the local FSR provider is present, `quality` renders at 1280x720, `balanced` renders at 1130x636, `performance` renders at 960x540, and `off` disables FSR at native 1080p. Changing the preset requires a restart.
+- `ZELDA_FSR411_PRESET=native|quality|balanced|performance|off` picks the FSR render scale. `native` renders at 1920x1080 with FSR 4.1 Native AA by default when the local FSR provider is present, `quality` renders at 1280x720, `balanced` renders at 1130x636, `performance` renders at 960x540, and `off` disables FSR at native 1080p. Changing the preset requires a restart.
 
 ### First launch
 
@@ -106,7 +106,7 @@ Even where our architecture went its own way, this runtime and Vulkan renderer o
 - **[DKB Recomp](https://github.com/Lucas-blip-png/dkb-pc-recomp)**, **LAS Recomp**, **MacNativeGames**, and **TotK Recomp** for early bring-up reference alongside adapted texture layout, ASTC decoding, audio effects, Horizon IPC framing, and guest codegen utilities.
 - **Ryujinx** for audio DSP effects lineage and shader metadata reference.
 - **deko3d**, **[Mesa](https://mesa3d.org)** RADV and NAK, **[QEMU](https://www.qemu.org)** for zero-key QARMA5 pointer authentication, **[SDL](https://libsdl.org)** for Switch HD rumble amplitude encoding, and **[DuIslingr/ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux)** for the Linux FidelityFX Vulkan bridge.
-- **[Blood](https://github.com/anomalyco/blood)** for the language behind the host runtime, shader compiler, and Vulkan renderer.
+- **[Blood](https://github.com/anomalyco/blood)** for the language behind the host runtime, guest bridge, ARM64 runtime helpers, shader compiler, and Vulkan renderer.
 
 ## Licensing
 

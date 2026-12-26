@@ -42,7 +42,7 @@ pub(super) fn read_fields(stmt: &Stmt) -> CpuFields {
         Stmt::Service { args, .. } => args.iter().for_each(|e| reads(e, &mut used)),
         Stmt::FpCompare(plan) => {
             if plan.conditional.is_some() {
-                used.insert(offset_of!(cpu::Cpu, nzcv));
+                used.insert(offset_of!(crate::cpu_abi::Cpu, nzcv));
             }
             used.insert(vector_offset(plan.n, false));
             if let Some(m) = plan.m {
@@ -139,9 +139,9 @@ pub(super) fn read_fields(stmt: &Stmt) -> CpuFields {
 
 pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
     let primary = match stmt {
-        Stmt::SetReg(n, _) => Some(offset_of!(cpu::Cpu, x) + *n as usize * 8),
-        Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
-        Stmt::SetNzcv(_) | Stmt::FpCompare(_) => Some(offset_of!(cpu::Cpu, nzcv)),
+        Stmt::SetReg(n, _) => Some(offset_of!(crate::cpu_abi::Cpu, x) + *n as usize * 8),
+        Stmt::SetSp(_) => Some(offset_of!(crate::cpu_abi::Cpu, sp)),
+        Stmt::SetNzcv(_) | Stmt::FpCompare(_) => Some(offset_of!(crate::cpu_abi::Cpu, nzcv)),
         Stmt::SetSysReg(reg, _) => Some(tls_offset(*reg)),
         Stmt::SetVHalf { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
         Stmt::VectorLaneCopy {
@@ -150,7 +150,7 @@ pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
         Stmt::SetV { reg, .. } | Stmt::SetPackedV { reg, .. } => Some(vector_offset(*reg, true)),
         Stmt::FpToInt(plan) => match plan.destination {
             Destination::General(n) if n != 31 => {
-                Some(offset_of!(cpu::Cpu, x) + usize::from(n) * 8)
+                Some(offset_of!(crate::cpu_abi::Cpu, x) + usize::from(n) * 8)
             }
             Destination::Vector(n) => Some(vector_offset(n, true)),
             _ => None,
@@ -182,13 +182,13 @@ pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
 fn reads(e: &Expr, used: &mut CpuFields) {
     match e {
         Expr::Reg(n) => {
-            used.insert(offset_of!(cpu::Cpu, x) + *n as usize * 8);
+            used.insert(offset_of!(crate::cpu_abi::Cpu, x) + *n as usize * 8);
         }
         Expr::Sp => {
-            used.insert(offset_of!(cpu::Cpu, sp));
+            used.insert(offset_of!(crate::cpu_abi::Cpu, sp));
         }
         Expr::Nzcv => {
-            used.insert(offset_of!(cpu::Cpu, nzcv));
+            used.insert(offset_of!(crate::cpu_abi::Cpu, nzcv));
         }
         Expr::V { reg, hi } => {
             used.insert(vector_offset(*reg, *hi));

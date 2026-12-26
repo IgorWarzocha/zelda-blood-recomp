@@ -50,7 +50,7 @@ impl Emitter<'_, '_> {
             return self.fp_integer_hardware(plan, source, ty, result);
         }
         let fpcr = self.load_cpu(tls_offset(SysReg::Fpcr));
-        let mode = self.b.ins().band_imm_u(fpcr, cpu::FPCR_RM as i64);
+        let mode = self.b.ins().band_imm_u(fpcr, crate::cpu_abi::FPCR_RM as i64);
         let directed = self.b.ins().icmp_imm_u(IntCC::NotEqual, mode, 0);
         let native = self.b.create_block();
         let exact = self.b.create_block();

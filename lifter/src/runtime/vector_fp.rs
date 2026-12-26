@@ -1,6 +1,6 @@
-//! FP arithmetic shares the Rust CPU's rounding, NaN, and denormal policy.
+//! Offline decoder for vector FP arithmetic.
 use crate::bits::bits;
-use cpu::{Cpu, Fop, Vf32, Vf64, lane_get, lane_set};
+use crate::cpu_abi::Fop;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Shape {
@@ -86,87 +86,4 @@ pub(crate) fn decode(w: u32) -> Option<Plan> {
         return None;
     };
     Some(Plan { size, lanes, shape })
-}
-
-pub(super) fn execute(c: &mut Cpu, w: u32, plan: Plan) {
-    let d = bits(w, 0, 5) as usize;
-    let n = bits(w, 5, 5) as usize;
-    let m = bits(w, 16, 5) as usize;
-    let (a, b, old) = (c.v[n], c.v[m], c.v[d]);
-    let mut result = 0;
-    for i in 0..plan.lanes {
-        let unpack = |reg, lane| lane_get(reg, plan.size, lane);
-        let x = unpack(a, i);
-        let y = unpack(b, i);
-        let o = unpack(old, i);
-        let value = match plan.shape {
-            Shape::Binary(op) => {
-                let x = if matches!(op, Fop::Recps | Fop::Rsqrts) {
-                    neg(plan.size, x)
-                } else {
-                    x
-                };
-                binary(c, plan.size, op, x, y, 0)
-            }
-            Shape::Compare(op) => compare(c, plan.size, op, x, y),
-            Shape::Pair(op) => {
-                let (source, lane) = if i < plan.lanes / 2 {
-                    (a, i)
-                } else {
-                    (b, i - plan.lanes / 2)
-                };
-                binary(
-                    c,
-                    plan.size,
-                    op,
-                    unpack(source, 2 * lane),
-                    unpack(source, 2 * lane + 1),
-                    0,
-                )
-            }
-            Shape::MultiplyAdd { subtract, lane } => {
-                let x = if subtract { neg(plan.size, x) } else { x };
-                binary(
-                    c,
-                    plan.size,
-                    Fop::Madd,
-                    o,
-                    x,
-                    lane.map_or(y, |lane| unpack(b, lane)),
-                )
-            }
-            Shape::MultiplyLane { extend, lane } => binary(
-                c,
-                plan.size,
-                if extend { Fop::Mulx } else { Fop::Mul },
-                x,
-                unpack(b, lane),
-                0,
-            ),
-        };
-        lane_set(&mut result, plan.size, i, value);
-    }
-    c.v[d] = result;
-}
-
-pub(super) fn binary(c: &Cpu, size: u32, op: Fop, a: u64, b: u64, d: u64) -> u64 {
-    if size == 2 {
-        let fp = |x| f32::from_bits(x as u32);
-        cpu::op_s(c, op, fp(a), fp(b), fp(d)).to_bits().into()
-    } else {
-        let fp = f64::from_bits;
-        cpu::op_d(c, op, fp(a), fp(b), fp(d)).to_bits()
-    }
-}
-
-pub(super) fn compare(c: &Cpu, size: u32, op: i32, a: u64, b: u64) -> u64 {
-    if size == 2 {
-        cpu::vcmp_s(c, op, Vf32::from_u128(a.into()), Vf32::from_u128(b.into())).0[0].into()
-    } else {
-        cpu::vcmp_d(c, op, Vf64::from_u128(a.into()), Vf64::from_u128(b.into())).0[0]
-    }
-}
-
-pub(super) fn neg(size: u32, x: u64) -> u64 {
-    x ^ (1 << ((8 << size) - 1))
 }

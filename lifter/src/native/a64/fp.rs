@@ -5,7 +5,7 @@ use super::{
 };
 use crate::bits::bits;
 use crate::runtime::{float, vector_fp, vector_fp_misc};
-use cpu::{Estimate, Fop};
+use crate::cpu_abi::{Estimate, Fop};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Lane {

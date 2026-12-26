@@ -185,7 +185,7 @@ pub(super) fn clear_upper(b: &mut FunctionBuilder<'_>, bits: Value) -> Value {
 }
 
 fn vector_half_base(off: usize) -> Option<usize> {
-    let base = offset_of!(cpu::Cpu, v);
+    let base = offset_of!(crate::cpu_abi::Cpu, v);
     let delta = off.checked_sub(base)?;
     (delta < 32 * 16 && delta % 8 == 0).then_some(base + (delta & !15))
 }
@@ -275,15 +275,15 @@ pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> Cp
 }
 
 pub(super) fn vector_offset(reg: u8, hi: bool) -> usize {
-    offset_of!(cpu::Cpu, v) + reg as usize * 16 + usize::from(hi) * 8
+    offset_of!(crate::cpu_abi::Cpu, v) + reg as usize * 16 + usize::from(hi) * 8
 }
 
 pub(super) fn tls_offset(reg: SysReg) -> usize {
     match reg {
-        SysReg::TpidrEl0 => offset_of!(cpu::Cpu, tpidr),
-        SysReg::TpidrroEl0 => offset_of!(cpu::Cpu, tpidrro),
-        SysReg::Fpcr => offset_of!(cpu::Cpu, fpcr),
-        SysReg::Fpsr => offset_of!(cpu::Cpu, fpsr),
+        SysReg::TpidrEl0 => offset_of!(crate::cpu_abi::Cpu, tpidr),
+        SysReg::TpidrroEl0 => offset_of!(crate::cpu_abi::Cpu, tpidrro),
+        SysReg::Fpcr => offset_of!(crate::cpu_abi::Cpu, fpcr),
+        SysReg::Fpsr => offset_of!(crate::cpu_abi::Cpu, fpsr),
         _ => unreachable!("validated private CPU register"),
     }
 }

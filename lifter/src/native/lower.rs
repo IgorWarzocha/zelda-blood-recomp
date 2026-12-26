@@ -61,11 +61,11 @@ impl Lowering<'_> {
                 Stmt::Let(n, expr) => temps[*n as usize] = Some(e.expr(expr, &temps)),
                 Stmt::SetReg(n, expr) => {
                     let v = e.expr(expr, &temps);
-                    e.store_cpu(offset_of!(cpu::Cpu, x) + *n as usize * 8, v);
+                    e.store_cpu(offset_of!(crate::cpu_abi::Cpu, x) + *n as usize * 8, v);
                 }
                 Stmt::SetSp(expr) => {
                     let v = e.expr(expr, &temps);
-                    e.store_cpu(offset_of!(cpu::Cpu, sp), v);
+                    e.store_cpu(offset_of!(crate::cpu_abi::Cpu, sp), v);
                 }
                 Stmt::SetNzcv(expr) => {
                     e.set_comparison_or_flags(expr, &temps);
@@ -130,7 +130,7 @@ impl Lowering<'_> {
                 }
                 Stmt::Call(target) => {
                     let address = e.iconst(*target);
-                    e.store_cpu(offset_of!(cpu::Cpu, pc), address);
+                    e.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), address);
                     if continuations.setjmp_target(*pc).is_some() {
                         e.registers.flush(e.b, e.cpu, &dirty);
                         let checkpoint = e.action(2);
@@ -155,7 +155,7 @@ impl Lowering<'_> {
                 }
                 Stmt::CallIndirect(target) => {
                     let target = e.expr(target, &temps);
-                    e.store_cpu(offset_of!(cpu::Cpu, pc), target);
+                    e.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), target);
                     e.registers.flush(e.b, e.cpu, &dirty);
                     e.b.ins().call(dispatch, &[e.cpu]);
                 }
@@ -252,7 +252,7 @@ impl Lowering<'_> {
                 }
                 Stmt::ClearExclusive => {
                     let clear = e.iconst(!0);
-                    e.store_cpu(offset_of!(cpu::Cpu, excl_addr), clear);
+                    e.store_cpu(offset_of!(crate::cpu_abi::Cpu, excl_addr), clear);
                 }
                 Stmt::Trap(kind) => {
                     e.registers.flush(e.b, e.cpu, &dirty);
@@ -273,7 +273,7 @@ impl Lowering<'_> {
                     let target = e.expr(target, &temps);
                     if continuations.is_longjmp(*pc) {
                         e.registers.flush(e.b, e.cpu, &dirty);
-                        e.store_cpu(offset_of!(cpu::Cpu, pc), target);
+                        e.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), target);
                         e.b.ins().call(special.as_ref().unwrap().longjmp, &[e.cpu]);
                         e.b.ins().trap(user_trap());
                         continue;
@@ -286,7 +286,7 @@ impl Lowering<'_> {
                             entire_entry.map(|(block, _)| block),
                         ),
                         Some(IndirectTargets::EntireEntry) => {
-                            e.store_cpu(offset_of!(cpu::Cpu, pc), target);
+                            e.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), target);
                             e.b.ins().jump(entire_entry.unwrap().0, &[target.into()]);
                         }
                         None => {

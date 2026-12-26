@@ -54,18 +54,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "compiled-guest"
-version = "0.0.0"
-dependencies = [
- "cpu",
- "libc",
-]
-
-[[package]]
-name = "cpu"
-version = "0.0.0"
-
-[[package]]
 name = "cranelift-assembler-x64"
 version = "0.137.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -277,25 +265,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "guest-bridge"
-version = "0.0.0"
-dependencies = [
- "cpu",
- "libc",
- "lifter",
-]
-
-[[package]]
-name = "guest-image"
-version = "0.0.0"
-dependencies = [
- "cpu",
- "object",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -348,7 +317,6 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 name = "lifter"
 version = "0.0.0"
 dependencies = [
- "cpu",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-module",

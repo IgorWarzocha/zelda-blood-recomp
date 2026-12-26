@@ -1,9 +1,10 @@
-//! Integer two-register and across-lane AdvSIMD.
-use super::vector_int::{Lane, Lanes, Other, mask, signed};
+//! Offline decoder for integer two-register and across-lane AdvSIMD.
+use super::vector_int::{Lane, Lanes, Other};
 use crate::bits::bits;
-use cpu::{Cpu, Lop, lane_get, lane_set};
+use crate::cpu_abi::Lop;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) enum Kind {
     Lanes(Lanes),
     Reverse(u32, u32, u32),
@@ -115,52 +116,4 @@ pub(crate) fn decode(w: u32) -> Option<Kind> {
         count,
         Other::Immediate(0),
     )))
-}
-
-pub(super) fn execute(c: &mut Cpu, w: u32, kind: Kind) {
-    let d = bits(w, 0, 5) as usize;
-    let n = bits(w, 5, 5) as usize;
-    let src = c.v[n];
-    match kind {
-        Kind::Lanes(plan) => plan.execute(c, w),
-        Kind::Not(q) => c.vw(d, q, !src),
-        Kind::PairAdd(sz, q, u, accum) => {
-            cpu::sl_addlp(c, u, accum, i32::from(q), sz as i32, d as i32, n as i32)
-        }
-        Kind::Reduce(op, sz, q, u) => {
-            cpu::sl_across(c, op, u, i32::from(q), sz as i32, d as i32, n as i32)
-        }
-        Kind::ScalarAddPair => c.v[d] = c.vs64(n).wrapping_add(c.vhi64(n)).into(),
-        Kind::Reverse(sz, group, count) => {
-            let group = 1 << (group - sz);
-            let mut output = 0;
-            for i in 0..count {
-                lane_set(
-                    &mut output,
-                    sz,
-                    i,
-                    lane_get(src, sz, (i & !(group - 1)) + group - 1 - (i & (group - 1))),
-                );
-            }
-            c.v[d] = output;
-        }
-        Kind::Compare(sz, count, opc, u) => {
-            let mut output = 0;
-            for i in 0..count {
-                let x = lane_get(src, sz, i);
-                let sign = signed(x, sz);
-                let result = match (opc, u) {
-                    (8, false) => mask(sign > 0),
-                    (8, true) => mask(sign >= 0),
-                    (9, false) => mask(sign == 0),
-                    (9, true) => mask(sign <= 0),
-                    (10, _) => mask(sign < 0),
-                    (11, false) if sign >= 0 => x,
-                    _ => x.wrapping_neg(),
-                };
-                lane_set(&mut output, sz, i, result);
-            }
-            c.v[d] = output;
-        }
-    }
 }

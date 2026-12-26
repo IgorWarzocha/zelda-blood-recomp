@@ -203,7 +203,7 @@ impl Emitter<'_, '_> {
         self.b.set_cold_block(declined);
         self.b.ins().brif(admitted, active, &[], declined, &[]);
         self.b.switch_to_block(active);
-        self.store_cpu(offset_of!(cpu::Cpu, pc), target);
+        self.store_cpu(offset_of!(crate::cpu_abi::Cpu, pc), target);
         self.b.ins().jump(next, &[]);
         self.b.switch_to_block(declined);
         // Only the ordinary dispatcher may enter the host, see published

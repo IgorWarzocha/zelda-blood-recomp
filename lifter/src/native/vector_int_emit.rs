@@ -4,7 +4,7 @@ use super::{
     emit::Emitter,
     registers::{clear_upper, vector_offset},
 };
-use cpu::Lop;
+use crate::cpu_abi::Lop;
 use cranelift_codegen::ir::{InstBuilder, Type, Value, condcodes::IntCC, types::*};
 
 impl Emitter<'_, '_> {

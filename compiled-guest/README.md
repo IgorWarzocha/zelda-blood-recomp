@@ -1,28 +1,32 @@
 # Compiled guest execution
 
 Build the game's native execution library from its trusted immutable ExeFS and
-execution manifest. The normal product uses the Rust `native-guest` compiler,
-Rust image metadata and Rust execution bridge. Small assembly gateways own
-stack transfers after Rust returns. Generated C and the C bridge are migration
-controls.
+execution manifest. The offline Rust `native-guest` compiler (`lifter/`) lowers
+ARM64 modules to x86-64 relocatable objects, while Blood owns the ELF metadata
+tool (`blood/guest_image/`), execution bridge (`blood/guest_bridge/`), and
+ARM64 runtime helpers (`blood/cpu_runtime/`). Small assembly gateways under
+`blood/guest_bridge/asm/` own stack transfers after Blood returns. Zero Rust
+executes at runtime.
 
 ## Build the normal library
 
-Use Rust and Cargo 1.100.1 on x86-64 Linux, Clang and LLD. Generate the private execution
-manifest with the [bundled frontend](codegen/README.md), preserving the original
-image and optional patch definitions.
+Use Rust and Cargo 1.100.1 for the offline `native-guest` compiler, Blood
+0.0.23 for `guest_image` and `guest_bridge`, plus Clang and LLD on x86-64
+Linux. Generate the private execution manifest with the
+[bundled frontend](codegen/README.md), preserving the original image and
+optional patch definitions.
 
 ```sh
 cargo build --release -p lifter --features native --bin native-guest
-cargo build --release -p guest-image -p guest-bridge
+(cd blood && ~/.blood/bin/blood build guest_image.main --release -o ../build/blood/guest-image)
+(cd blood && ~/.blood/bin/blood build guest_bridge --emit staticlib --release --rt-prefix zelda_guest_rt -o ../build/blood/libguest_bridge.a)
 python3 compiled-guest/tools/link_guest.py \
   --manifest /path/to/private/execution.json \
   --expected /path/to/private/expected.json \
   --exefs /path/to/private/exefs \
-  --image-tool target/release/guest-image \
+  --image-tool build/blood/guest-image \
   --native-compiler target/release/native-guest \
-  --bridge target/release/libguest_bridge.a \
-  --rustc "$(rustup which rustc)" \
+  --bridge build/blood/libguest_bridge.a \
   --tick-hz 31250000 \
   --execution-revision "$(git rev-parse HEAD)" \
   --out build/compiled-guest/current/oot-rust-native.so
@@ -129,26 +133,16 @@ keep ordinary dispatch. Procedure seams retain their live guards.
 
 Each native thread has a base guest stack. Blocking callbacks park that stack.
 Native fibres have separate execution stacks and register files and can migrate
-between workers. Rust returns a switch or jump action before assembly changes
-stacks. Nested guest entries keep separate continuation chains. The receiving
-worker supplies the complete host floating-point environment to host callbacks.
-See the [bridge ABI](bridge/ABI.md) for the continuation contract.
+between workers. The Blood bridge (`blood/guest_bridge/`) returns a switch or
+jump action before assembly (`blood/guest_bridge/asm/gateway.s` and
+`blood/guest_bridge/asm/continuation.s`) changes stacks. Nested guest entries
+keep separate continuation chains. The receiving worker supplies the complete
+host floating-point environment to host callbacks.
 
 Native memory accesses use mapped guest addresses directly. The host validates
 the loaded modules, expected hashes and original image patch words before guest
 workers start. Optional patch switches must be configured before execution.
 Stop remains cooperative at dispatch and service boundaries.
-
-## Migration controls
-
-`tools/build.py` builds explicit generated-C or mixed execution controls. Its
-`--native-compiler` expects `native-object`, unlike the production linker's
-`native-guest`. Keep those controls separate from normal acceptance.
-
-The mixed builder retains its older profile-ordering control with the exact
-`--native-retain-entries` inventory. Historical mixed-image measurements do not
-qualify the current Rust-only image. Use the production linker for normal native
-layout work.
 
 Keep the game inputs, generated code, binary products and raw execution captures
 private. A successful build establishes complete linking, not playable Forest,

@@ -1,9 +1,10 @@
-//! Fixed-point conversion, immediate shifts and narrowing/widening.
-use super::vector_int::{Lane, Lanes, Other, signed};
+//! Offline decoder for fixed-point conversion, immediate shifts and narrowing/widening.
+use super::vector_int::{Lane, Lanes, Other};
 use crate::bits::bits;
-use cpu::{Cpu, Lop, lane_get, lane_set};
+use crate::cpu_abi::Lop;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) enum Kind {
     Lanes(Lanes),
     Shift {
@@ -20,7 +21,9 @@ pub(crate) enum Kind {
         to_float: bool,
     },
 }
+
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) enum Shift {
     Left,
     Right { unsigned: bool, add: bool },
@@ -138,66 +141,4 @@ pub(crate) fn decode(w: u32) -> Option<Kind> {
         count,
         Other::Immediate(amt.into()),
     )))
-}
-
-pub(super) fn execute(c: &mut Cpu, w: u32, kind: Kind) {
-    let d = bits(w, 0, 5) as usize;
-    let n = bits(w, 5, 5) as usize;
-    let mut result = 0;
-    match kind {
-        Kind::Lanes(plan) => {
-            plan.execute(c, w);
-            return;
-        }
-        Kind::Shift {
-            size,
-            count,
-            amount,
-            op,
-        } => {
-            for i in 0..count {
-                let x = lane_get(c.v[n], size, i);
-                let width = 8 << size;
-                let value = match op {
-                    Shift::Left => x << amount,
-                    Shift::Right { unsigned, add } => {
-                        let term = if unsigned {
-                            if amount >= width { 0 } else { x >> amount }
-                        } else {
-                            (signed(x, size) >> amount.min(width - 1)) as u64
-                        };
-                        if add {
-                            lane_get(c.v[d], size, i).wrapping_add(term)
-                        } else {
-                            term
-                        }
-                    }
-                };
-                lane_set(&mut result, size, i, value);
-            }
-        }
-        Kind::Fixed {
-            size,
-            count,
-            bits,
-            unsigned,
-            to_float,
-        } => {
-            for i in 0..count {
-                let value = lane_get(c.v[n], size, i);
-                let converted = match (size, to_float) {
-                    (2, true) => cpu::fromint_s(c, value, 32, unsigned, bits)
-                        .to_bits()
-                        .into(),
-                    (2, false) => {
-                        cpu::toint_s(c, f32::from_bits(value as u32), 3, bits, 32, unsigned)
-                    }
-                    (_, true) => cpu::fromint_d(c, value, 64, unsigned, bits).to_bits(),
-                    (_, false) => cpu::toint_d(c, f64::from_bits(value), 3, bits, 64, unsigned),
-                };
-                lane_set(&mut result, size, i, converted);
-            }
-        }
-    }
-    c.v[d] = result;
 }

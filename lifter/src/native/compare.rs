@@ -96,7 +96,7 @@ impl Emitter<'_, '_> {
             }
             None => self.expr(expr, temps),
         };
-        self.store_cpu(offset_of!(cpu::Cpu, nzcv), packed);
+        self.store_cpu(offset_of!(crate::cpu_abi::Cpu, nzcv), packed);
     }
 
     pub(super) fn comparison_condition(&mut self, cc: u64) -> Option<Value> {
@@ -154,19 +154,19 @@ fn float_condition(cc: u64) -> Option<FloatCC> {
     })
 }
 
-fn condition(cc: u64) -> Option<(IntCC, cpu::Cond)> {
+fn condition(cc: u64) -> Option<(IntCC, crate::cpu_abi::Cond)> {
     use IntCC::*;
     Some(match cc {
-        0 => (Equal, cpu::Cond::Eq),
-        1 => (NotEqual, cpu::Cond::Ne),
-        2 => (UnsignedGreaterThanOrEqual, cpu::Cond::Cs),
-        3 => (UnsignedLessThan, cpu::Cond::Cc),
-        8 => (UnsignedGreaterThan, cpu::Cond::Hi),
-        9 => (UnsignedLessThanOrEqual, cpu::Cond::Ls),
-        10 => (SignedGreaterThanOrEqual, cpu::Cond::Ge),
-        11 => (SignedLessThan, cpu::Cond::Lt),
-        12 => (SignedGreaterThan, cpu::Cond::Gt),
-        13 => (SignedLessThanOrEqual, cpu::Cond::Le),
+        0 => (Equal, crate::cpu_abi::Cond::Eq),
+        1 => (NotEqual, crate::cpu_abi::Cond::Ne),
+        2 => (UnsignedGreaterThanOrEqual, crate::cpu_abi::Cond::Cs),
+        3 => (UnsignedLessThan, crate::cpu_abi::Cond::Cc),
+        8 => (UnsignedGreaterThan, crate::cpu_abi::Cond::Hi),
+        9 => (UnsignedLessThanOrEqual, crate::cpu_abi::Cond::Ls),
+        10 => (SignedGreaterThanOrEqual, crate::cpu_abi::Cond::Ge),
+        11 => (SignedLessThan, crate::cpu_abi::Cond::Lt),
+        12 => (SignedGreaterThan, crate::cpu_abi::Cond::Gt),
+        13 => (SignedLessThanOrEqual, crate::cpu_abi::Cond::Le),
         _ => return None,
     })
 }

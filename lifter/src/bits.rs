@@ -5,16 +5,6 @@ pub(crate) fn bits(word: u32, lo: u32, n: u32) -> u32 {
     (word >> lo) & mask
 }
 
-pub(crate) fn sext(value: u32, n: u32) -> i64 {
-    let value = value as i64;
-    let sign = 1i64 << (n - 1);
-    if (value & sign) != 0 {
-        value - (1i64 << n)
-    } else {
-        value
-    }
-}
-
 pub(crate) fn vfp_expand_imm(imm8: u32, n: u32) -> u64 {
     let e = if n == 32 { 8 } else { 11 };
     let frac_bits = n - e - 1;

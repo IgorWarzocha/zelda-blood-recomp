@@ -32,7 +32,7 @@ impl Emitter<'_, '_> {
         } else {
             self.fp_compare_flags(plan)
         };
-        self.store_cpu(offset_of!(cpu::Cpu, nzcv), result);
+        self.store_cpu(offset_of!(crate::cpu_abi::Cpu, nzcv), result);
     }
 
     fn fp_compare_flags(&mut self, p: Compare) -> Value {
@@ -102,7 +102,7 @@ impl Emitter<'_, '_> {
             Destination::General(31) => {}
             Destination::General(reg) => {
                 let bits = if p.wide { value } else { self.z64(value) };
-                self.store_cpu(offset_of!(cpu::Cpu, x) + usize::from(reg) * 8, bits);
+                self.store_cpu(offset_of!(crate::cpu_abi::Cpu, x) + usize::from(reg) * 8, bits);
             }
             Destination::Vector(reg) => {
                 let bits = self.fp_packed_bits(value);

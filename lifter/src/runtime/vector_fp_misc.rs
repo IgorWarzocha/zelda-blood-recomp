@@ -1,9 +1,9 @@
-//! FP conversions, estimates, reductions, and unary vector operations.
-use super::vector_fp::{binary, compare, neg};
+//! Offline decoder for FP conversions, estimates, reductions, and unary vector operations.
 use crate::bits::bits;
-use cpu::{Cpu, Fop, Lop, lane_get, lane_set, lop};
+use crate::cpu_abi::{Fop, Lop};
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) enum Kind {
     Narrow { odd: bool },
     Widen,
@@ -116,120 +116,4 @@ pub(crate) fn decode(w: u32) -> Option<Plan> {
         size,
         unsigned: u,
     })
-}
-
-pub(super) fn execute(c: &mut Cpu, w: u32, p: Plan) {
-    use Kind::*;
-    let d = bits(w, 0, 5) as usize;
-    let n = bits(w, 5, 5) as usize;
-    match p.kind {
-        Narrow { .. } if p.scalar => {
-            c.fp_set_s(d, cpu::simd_d2s_odd(c, c.vsf64(n)));
-            return;
-        }
-        Narrow { odd } => {
-            cpu::sv_fcvtn(
-                c,
-                (p.size - 2) as i32,
-                i32::from(p.q),
-                odd,
-                d as i32,
-                n as i32,
-            );
-            return;
-        }
-        Widen => {
-            cpu::sv_fcvtl(c, (p.size - 2) as i32, i32::from(p.q), d as i32, n as i32);
-            return;
-        }
-        Reduce(op) => {
-            cpu::sv_fred_s(c, op, d as i32, n as i32);
-            return;
-        }
-        Pair(op) => {
-            if p.size == 2 {
-                let values = cpu::Vf32::from_u128(c.v[n]).0;
-                c.fp_set_s(d, cpu::pair_s(c, op, values[0], values[1]));
-            } else {
-                let values = cpu::Vf64::from_u128(c.v[n]).0;
-                c.fp_set_d(d, cpu::pair_d(c, op, values[0], values[1]));
-            }
-            return;
-        }
-        _ => {}
-    }
-    let size = if matches!(p.kind, HalfAbs | HalfNeg) {
-        1
-    } else {
-        p.size
-    };
-    let lanes = if p.scalar {
-        1
-    } else {
-        (8 << u32::from(p.q)) >> size
-    };
-    let mut result = 0;
-    for i in 0..lanes {
-        let x = lane_get(c.v[n], size, i);
-        let fp32 = f32::from_bits(x as u32);
-        let fp64 = f64::from_bits(x);
-        let value = match p.kind {
-            Abs | HalfAbs => x & !(1 << ((8 << size) - 1)),
-            Neg | HalfNeg => neg(size, x),
-            CompareZero(op, swap) => {
-                if swap {
-                    compare(c, size, op, 0, x)
-                } else {
-                    compare(c, size, op, x, 0)
-                }
-            }
-            Sqrt => binary(c, size, Fop::Sqrt, x, x, 0),
-            IntegerEstimate(op) => lop(op as i32, size, x, 0, 0),
-            Round(rm) => {
-                if size == 2 {
-                    cpu::frint_s(c, fp32, rm).to_bits().into()
-                } else {
-                    cpu::frint_d(c, fp64, rm).to_bits()
-                }
-            }
-            IntToFp => {
-                if size == 2 {
-                    cpu::fromint_s(c, x, 32, p.unsigned, 0).to_bits().into()
-                } else {
-                    cpu::fromint_d(c, x, 64, p.unsigned, 0).to_bits()
-                }
-            }
-            FpToInt(rm) => {
-                if size == 2 {
-                    cpu::toint_s(c, fp32, rm, 0, 32, p.unsigned)
-                } else {
-                    cpu::toint_d(c, fp64, rm, 0, 64, p.unsigned)
-                }
-            }
-            Recip => {
-                if size == 2 {
-                    cpu::recpe_s(c, fp32).to_bits().into()
-                } else {
-                    cpu::recpe_d(c, fp64).to_bits()
-                }
-            }
-            Rsqrt => {
-                if size == 2 {
-                    cpu::rsqrte_s(c, fp32).to_bits().into()
-                } else {
-                    cpu::rsqrte_d(c, fp64).to_bits()
-                }
-            }
-            RecipExponent => {
-                if size == 2 {
-                    cpu::recpx_s(c, fp32).to_bits().into()
-                } else {
-                    cpu::recpx_d(c, fp64).to_bits()
-                }
-            }
-            _ => unreachable!(),
-        };
-        lane_set(&mut result, size, i, value);
-    }
-    c.v[d] = result;
 }

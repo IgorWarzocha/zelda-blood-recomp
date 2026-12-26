@@ -1,8 +1,5 @@
-//! Structure accesses use the owning Rust CPU helpers on the actual mapped
-//! guest address, with the address captured before any access/writeback.
-use super::{base, gpr, put_base};
+//! Offline decoder for AdvSIMD structure load/store instructions.
 use crate::bits::bits;
-use cpu::Cpu;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -63,66 +60,4 @@ pub(crate) fn decode(w: u32) -> Option<Kind> {
         elements,
         index,
     })
-}
-
-pub(super) unsafe fn execute(c: &mut Cpu, w: u32, kind: Kind) {
-    let n = bits(w, 5, 5) as usize;
-    let address = base(c, n);
-    let t = bits(w, 0, 5) as i32;
-    let q = bits(w, 30, 1) as i32;
-    let load = bits(w, 22, 1) != 0;
-    let total = unsafe {
-        match kind {
-            Kind::Multiple {
-                size,
-                elements,
-                repeat,
-            } => {
-                if elements == 1 {
-                    let step = 8 << q;
-                    for i in 0..repeat {
-                        let dst = (t + i) as usize & 31;
-                        let a = address.wrapping_add((step * i) as u64);
-                        if load {
-                            c.v[dst] = if q != 0 {
-                                cpu::ld128(a)
-                            } else {
-                                cpu::ld64(a).into()
-                            };
-                        } else if q != 0 {
-                            cpu::st128(a, c.v[dst]);
-                        } else {
-                            cpu::st64(a, c.v[dst] as u64);
-                        }
-                    }
-                } else if load {
-                    cpu::sl_ldm(c, q, size, elements, repeat, t, address);
-                } else {
-                    cpu::sl_stm(c, q, size, elements, repeat, t, address);
-                }
-                (8 << q) * elements * repeat
-            }
-            Kind::Single {
-                size,
-                elements,
-                index,
-            } => {
-                if load {
-                    cpu::sl_lds(c, size, elements, index, t, address);
-                } else {
-                    cpu::sl_sts(c, size, elements, index, t, address);
-                }
-                elements << size
-            }
-            Kind::Replicate { size, elements } => {
-                cpu::sl_ldr(c, q, size, elements, t, address);
-                elements << size
-            }
-        }
-    };
-    if bits(w, 23, 1) != 0 {
-        let m = bits(w, 16, 5) as usize;
-        let offset = if m == 31 { total as u64 } else { gpr(c, m) };
-        put_base(c, n, address.wrapping_add(offset));
-    }
 }

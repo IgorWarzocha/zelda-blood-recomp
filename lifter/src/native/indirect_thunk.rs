@@ -79,8 +79,8 @@ impl Emitter<'_, '_> {
         let target = self.b.ins().load(types::I64, MemFlagsData::new(), cell, 0);
         // Like the standalone native core, commit x16, x17 and PC only
         // after the load succeeds. The original BL is the only LR write.
-        let x = offset_of!(cpu::Cpu, x) as i32;
-        let pc = offset_of!(cpu::Cpu, pc) as i32;
+        let x = offset_of!(crate::cpu_abi::Cpu, x) as i32;
+        let pc = offset_of!(crate::cpu_abi::Cpu, pc) as i32;
         for (value, at) in [(cell, x + 16 * 8), (target, x + 17 * 8), (target, pc)] {
             self.b
                 .ins()

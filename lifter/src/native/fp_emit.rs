@@ -10,7 +10,7 @@ use super::{
     registers::{clear_upper, tls_offset, vector_offset},
 };
 use crate::runtime::{FP_ESTIMATE_BASE, FP_VALUE_OUTPUT, FP_VALUE_WORDS};
-use cpu::Fop;
+use crate::cpu_abi::Fop;
 use cranelift_codegen::ir::{
     Endianness, FuncRef, InstBuilder, MemFlagsData, Type, Value,
     condcodes::{FloatCC, IntCC},
@@ -98,7 +98,7 @@ impl Emitter<'_, '_> {
         // (FTZ/DAZ). Guest FPSR is separate. As in cpu::fp_arith, only the
         // accepted result is observable; redo exceptions from the original bits.
         let bad = self.fp_reject(op, v, &args);
-        let mode = self.b.ins().band_imm_u(fpcr, cpu::FPCR_RM as i64);
+        let mode = self.b.ins().band_imm_u(fpcr, crate::cpu_abi::FPCR_RM as i64);
         let reject = if scalar {
             let directed = self.b.ins().icmp_imm_u(IntCC::NotEqual, mode, 0);
             self.b.ins().bor(directed, bad)

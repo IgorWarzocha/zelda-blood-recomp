@@ -1,15 +1,16 @@
-//! Typed lane plan for integer AdvSIMD. The CPU helper snapshots all operands
-//! before a write so aliasing Vd with either source preserves the instruction.
+//! Offline lane plan decoder for integer AdvSIMD.
 use crate::bits::bits;
-use cpu::{Cpu, LOP_U, Lop, lane_get, lane_set};
+use crate::cpu_abi::Lop;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) struct Lane {
     pub size: u32,
     pub offset: u32,
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) enum Other {
     Register {
         reg: u32,
@@ -20,6 +21,7 @@ pub(crate) enum Other {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) struct Lanes {
     pub op: Lop,
     pub unsigned: bool,
@@ -50,41 +52,10 @@ impl Lanes {
             rhs,
         }
     }
-    pub fn execute(self, c: &mut Cpu, w: u32) {
-        let d = bits(w, 0, 5) as i32;
-        let n = bits(w, 5, 5) as i32;
-        let (m, s, off, idx, imm) = match self.rhs {
-            Other::Register { reg, lane, index } => (
-                reg as i32,
-                lane.size as i32,
-                lane.offset as i32,
-                index.map_or(-1, |i| i as i32),
-                0,
-            ),
-            Other::Immediate(imm) => (-1, 0, 0, -1, imm),
-        };
-        cpu::sl_gen(
-            c,
-            self.op as i32 | if self.unsigned { LOP_U } else { 0 },
-            self.width as i32,
-            self.count as i32,
-            d,
-            self.dst.size as i32,
-            self.dst.offset as i32,
-            self.keep,
-            n,
-            self.src.size as i32,
-            self.src.offset as i32,
-            m,
-            s,
-            off,
-            idx,
-            imm,
-        );
-    }
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(crate) enum Kind {
     Lanes(Lanes),
     Same {
@@ -320,89 +291,4 @@ fn indexed(w: u32, scalar: bool, q: u32, u: bool, sz: u32) -> Option<Kind> {
             index: Some(idx),
         },
     }))
-}
-
-pub(super) fn execute(c: &mut Cpu, w: u32, kind: Kind) {
-    let d = bits(w, 0, 5) as usize;
-    let n = bits(w, 5, 5) as usize;
-    let m = bits(w, 16, 5) as usize;
-    match kind {
-        Kind::Lanes(plan) => plan.execute(c, w),
-        Kind::Dot { unsigned, q } => {
-            cpu::sl_dot(c, unsigned, q as i32, d as i32, n as i32, m as i32)
-        }
-        Kind::Pmull { part } => cpu::sl_pmull64(c, part as i32, d as i32, n as i32, m as i32),
-        Kind::Logic { count, op } => {
-            let (a, b, d0) = (c.v[n], c.v[m], c.v[d]);
-            let bits = match op {
-                0 => a & b,
-                1 => a & !b,
-                2 => a | b,
-                3 => a | !b,
-                4 => a ^ b,
-                5 => (d0 & a) | (!d0 & b),
-                6 => (d0 & !b) | (a & b),
-                _ => (d0 & b) | (a & !b),
-            };
-            c.vw(d, count == 2, bits);
-        }
-        Kind::Same {
-            size,
-            count,
-            opc,
-            unsigned,
-            index,
-            m,
-        } => {
-            let (a, b, old) = (c.v[n], c.v[m as usize], c.v[d]);
-            let mut result = 0;
-            for i in 0..count {
-                let (x, y) = if matches!(opc, 20 | 21 | 23) {
-                    let (src, lane) = if i < count / 2 {
-                        (a, i)
-                    } else {
-                        (b, i - count / 2)
-                    };
-                    (
-                        lane_get(src, size, 2 * lane),
-                        lane_get(src, size, 2 * lane + 1),
-                    )
-                } else {
-                    (lane_get(a, size, i), lane_get(b, size, index.unwrap_or(i)))
-                };
-                let cmp = if unsigned {
-                    x.cmp(&y)
-                } else {
-                    signed(x, size).cmp(&signed(y, size))
-                };
-                let o = lane_get(old, size, i);
-                let v = match opc {
-                    6 => mask(cmp.is_gt()),
-                    7 => mask(cmp.is_ge()),
-                    12 | 20 if cmp.is_ge() => x,
-                    12 | 20 => y,
-                    13 | 21 if cmp.is_le() => x,
-                    13 | 21 => y,
-                    16 if unsigned => x.wrapping_sub(y),
-                    16 | 23 => x.wrapping_add(y),
-                    17 => mask(if unsigned { x == y } else { x & y != 0 }),
-                    18 if unsigned => o.wrapping_sub(x.wrapping_mul(y)),
-                    18 => o.wrapping_add(x.wrapping_mul(y)),
-                    19 => x.wrapping_mul(y),
-                    _ => unreachable!(),
-                };
-                lane_set(&mut result, size, i, v);
-            }
-            c.v[d] = result;
-        }
-    }
-}
-
-pub(super) fn mask(condition: bool) -> u64 {
-    0u64.wrapping_sub(u64::from(condition))
-}
-
-pub(super) fn signed(value: u64, size: u32) -> i64 {
-    let shift = 64 - (8 << size);
-    ((value << shift) as i64) >> shift
 }

@@ -5,7 +5,7 @@ use crate::runtime::{
     Operation, vector_fp, vector_fp_misc as fp_misc, vector_int as three, vector_int_misc as two,
     vector_shift as shifts,
 };
-use cpu::Lop;
+use crate::cpu_abi::Lop;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
