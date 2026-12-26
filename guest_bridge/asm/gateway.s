@@ -68,15 +68,91 @@ bridge_init_hot:
     .size \name, .-\name
 .endm
 
-gate rt_dispatch, 0
-gate cg_dispatch_bound, 8
+.globl rt_dispatch
+.hidden rt_dispatch
+.type rt_dispatch,@function
+rt_dispatch:
+    .cfi_startproc
+    pushq %rdi
+    .cfi_def_cfa_offset 16
+    call *bridge_hot+0(%rip)
+    cmpq $1, %rdx
+    jne bridge_finish_action
+    popq %rdi
+    .cfi_def_cfa_offset 8
+    jmp *%rax
+    .cfi_endproc
+.size rt_dispatch, .-rt_dispatch
+
+.globl cg_dispatch_bound
+.hidden cg_dispatch_bound
+.type cg_dispatch_bound,@function
+cg_dispatch_bound:
+    .cfi_startproc
+    pushq %rdi
+    .cfi_def_cfa_offset 16
+    call *bridge_hot+8(%rip)
+    cmpq $1, %rdx
+    jne bridge_finish_action
+    popq %rdi
+    .cfi_def_cfa_offset 8
+    jmp *%rax
+    .cfi_endproc
+.size cg_dispatch_bound, .-cg_dispatch_bound
+
 gate bridge_guest_returned, 16
-gate cg_callback, 24
+
+.globl cg_callback
+.hidden cg_callback
+.type cg_callback,@function
+cg_callback:
+    .cfi_startproc
+    pushq %rdi
+    .cfi_def_cfa_offset 16
+    call *bridge_hot+24(%rip)
+    testq %rdx, %rdx
+    jnz bridge_finish_action
+    addq $8, %rsp
+    .cfi_def_cfa_offset 8
+    ret
+    .cfi_endproc
+.size cg_callback, .-cg_callback
+
 gate cg_stop_check, 32
 gate cg_checkpoint, 40
-gate cg_checkpoint_host_call, 48, 1
+
+.globl cg_checkpoint_host_call
+.hidden cg_checkpoint_host_call
+.type cg_checkpoint_host_call,@function
+cg_checkpoint_host_call:
+    .cfi_startproc
+    pushq %rdi
+    .cfi_def_cfa_offset 16
+    call *bridge_hot+48(%rip)
+    cmpq $2, %rdx
+    ja .Lswitch_completed
+    jmp bridge_finish_action
+    .cfi_endproc
+.size cg_checkpoint_host_call, .-cg_checkpoint_host_call
+
 gate cg_try_service, 56
-gate rt_svc, 64
+
+.globl rt_svc
+.hidden rt_svc
+.type rt_svc,@function
+rt_svc:
+    .cfi_startproc
+    pushq %rdi
+    .cfi_def_cfa_offset 16
+    call *bridge_hot+64(%rip)
+    testq %rdx, %rdx
+    jnz bridge_finish_action
+    addq $8, %rsp
+    .cfi_def_cfa_offset 8
+    ret
+    .cfi_endproc
+.size rt_svc, .-rt_svc
+
 gate rt_spin_gate, 72
 gate rt_try_zero_pair, 80
 gate rt_ticks, 88
@@ -91,7 +167,13 @@ gate bridge_cont_fault, 152
 gate fnprof_hit, 160
 
 tramp cg_lookup, 216
-tramp cg_native_leaf_admit, 224
+
+.globl cg_native_leaf_admit
+.hidden cg_native_leaf_admit
+.type cg_native_leaf_admit,@function
+cg_native_leaf_admit:
+    jmp *bridge_hot+224(%rip)
+.size cg_native_leaf_admit, .-cg_native_leaf_admit
 tramp cg_guest_cpu_op, 232
 tramp cg_guest_fp_value_v2, 240
 tramp rt_scene_projection_phase, 248

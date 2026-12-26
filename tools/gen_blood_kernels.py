@@ -2,14 +2,14 @@
 """Write the renderer's own shaders as Blood constants.
 
 Blood cannot embed files. Run this again after changing a shader. Sources in
-blood/gpu/shaders are compiled here with glslc.
+gpu/shaders are compiled here with glslc.
 """
 import pathlib
 import struct
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SHADERS = ROOT / "blood/gpu/shaders"
+SHADERS = ROOT / "gpu/shaders"
 KERNELS = {
     "TILE_COPY": (SHADERS / "tile_copy.comp", "--target-env=vulkan1.3"),
     "RATE_LOOKUP": SHADERS / "rate_lookup.comp",
@@ -27,7 +27,7 @@ KERNELS = {
     "OVERLAY_VERTEX": SHADERS / "overlay.vert",
     "OVERLAY_FRAGMENT": SHADERS / "overlay.frag",
 }
-OUT = ROOT / "blood/gpu/src/kernels.blood"
+OUT = ROOT / "gpu/src/kernels.blood"
 
 
 def spirv(path: pathlib.Path, flags: list[str]) -> bytes:

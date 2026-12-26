@@ -171,33 +171,29 @@ pub fn callback(cpu_addr: u64, tag: u32, a: u64, b: u64) -> StepU64 needs { Brid
 
 @overflow(wrap)
 pub fn callback_in(frame_addr: u64, cpu_addr: u64, tag: u32, a: u64, b: u64) -> StepU64 needs { BridgeSys } {
-    match stop_check_in(frame_addr) {
-        .Err { control } => return .Err { control }
-        .Ok => {}
+    let out_val: u64 = 0
+    let status = BridgeSys.callback_step(frame_addr, cpu_addr, tag, a, b, mut out_val)
+    if status == 0 {
+        return .Ok { value: out_val }
     }
-    if tag == 1 {
-        let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_HOST_CALLS)
-        BridgeSys.write_u64(frame_addr + FRAME_CNT_HOST_CALLS, n + 1)
-    } else if tag == 2 {
-        let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_SVC)
-        BridgeSys.write_u64(frame_addr + FRAME_CNT_SVC, n + 1)
-    } else if tag == 3 {
-        let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_SPIN)
-        BridgeSys.write_u64(frame_addr + FRAME_CNT_SPIN, n + 1)
+    if status == 1 {
+        return .Err { control: .Jump { addr: frame_addr + FRAME_STOP } }
     }
-    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
-    let invoke = BridgeSys.read_u64(call_addr + CALL_CALLBACK)
-    if invoke == 0 {
+    if status == 2 {
         return .Err { control: fault_str("guest call has no callback") }
     }
-    let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
-    let reply_addr = call_addr + CALL_REPLY
-    let guest_fp = fp_capture()
-    let caller_fp = BridgeSys.read_u32(frame_addr + FRAME_CALLER_FP)
-    fp_restore_from(caller_fp, guest_fp)
-    BridgeSys.call_callback(invoke, ctx, cpu_addr, tag, a, b, reply_addr)
-    fp_restore_and_sync(guest_fp, cpu_addr)
-    finish_callback(frame_addr, reply_addr, tag, false)
+    finish_switch(cpu_addr, tag, out_val)
+}
+
+pub fn finish_switch(cpu_addr: u64, tag: u32, target: u64) -> StepU64 needs { BridgeSys } {
+    if tag != 1 && tag != 8 {
+        if target != 0 {
+            fiber_release_raw(target)
+        }
+        return .Err { control: fault_str("fiber switch requested outside SDK switch or fiber return") }
+    }
+    let _ = cpu_addr
+    .Err { control: .Switch { target } }
 }
 
 pub fn callback_counters(frame_addr: u64, cpu_addr: u64, snapshot: Counters) -> StepU64 needs { BridgeSys } {
@@ -212,11 +208,7 @@ pub fn callback_counters(frame_addr: u64, cpu_addr: u64, snapshot: Counters) -> 
     }
     let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
     let reply_addr = call_addr + CALL_REPLY
-    let guest_fp = fp_capture()
-    let caller_fp = BridgeSys.read_u32(frame_addr + FRAME_CALLER_FP)
-    fp_restore_from(caller_fp, guest_fp)
-    BridgeSys.call_callback_counters(invoke, ctx, cpu_addr, snapshot, reply_addr)
-    fp_restore_and_sync(guest_fp, cpu_addr)
+    BridgeSys.call_callback_counters_fp(frame_addr, invoke, ctx, cpu_addr, snapshot, reply_addr)
     finish_callback(frame_addr, reply_addr, 7, false)
 }
 
@@ -233,11 +225,7 @@ pub fn callback_dispatch(frame_addr: u64, cpu_addr: u64, mut dispatch: Dispatch)
     }
     let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
     let reply_addr = call_addr + CALL_REPLY
-    let guest_fp = fp_capture()
-    let caller_fp = BridgeSys.read_u32(frame_addr + FRAME_CALLER_FP)
-    fp_restore_from(caller_fp, guest_fp)
-    BridgeSys.call_callback_dispatch(invoke, ctx, cpu_addr, mut dispatch, reply_addr)
-    fp_restore_and_sync(guest_fp, cpu_addr)
+    BridgeSys.call_callback_dispatch_fp(frame_addr, invoke, ctx, cpu_addr, mut dispatch, reply_addr)
 
     let dispatched = if dispatch.dispatched != 0 {
         let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_HOST_CALLS)

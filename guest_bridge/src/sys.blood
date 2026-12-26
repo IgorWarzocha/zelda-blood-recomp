@@ -18,6 +18,9 @@ pub shareable extern service BridgeSys {
     // MXCSR
     fn stmxcsr() -> u32 = "zg_br_stmxcsr"
     fn ldmxcsr(v: u32) = "zg_br_ldmxcsr"
+    fn fp_restore(saved: u32) = "zg_br_fp_restore"
+    fn fp_reset(cpu_addr: u64) = "zg_br_fp_reset"
+    fn fp_sync(cpu_addr: u64) = "zg_br_fp_sync"
 
     // Clock & OS
     fn monotonic_ns(mut out_ns: u64) -> i32 = "zg_br_monotonic_ns"
@@ -67,9 +70,12 @@ pub shareable extern service BridgeSys {
     fn abort() = "zg_br_abort"
 
     // Indirect host function-pointer dispatchers
+    fn callback_step(frame_addr: u64, cpu_addr: u64, tag: u32, a: u64, b: u64, mut out_val: u64) -> i32 = "zg_br_callback_step"
     fn call_callback(fn_addr: u64, ctx: u64, cpu: u64, tag: u32, a: u64, b: u64, reply: u64) = "zg_br_call_callback"
     fn call_callback_counters(fn_addr: u64, ctx: u64, cpu: u64, snapshot: Counters, reply: u64) = "zg_br_call_callback_counters"
+    fn call_callback_counters_fp(frame_addr: u64, fn_addr: u64, ctx: u64, cpu: u64, snapshot: Counters, reply: u64) = "zg_br_call_callback_counters_fp"
     fn call_callback_dispatch(fn_addr: u64, ctx: u64, cpu: u64, mut dispatch: Dispatch, reply: u64) = "zg_br_call_callback_dispatch"
+    fn call_callback_dispatch_fp(frame_addr: u64, fn_addr: u64, ctx: u64, cpu: u64, mut dispatch: Dispatch, reply: u64) = "zg_br_call_callback_dispatch_fp"
     fn call_lease(fn_addr: u64, ctx: u64, imm: u32, x0: u64, pc: u64) -> ServiceLease = "zg_br_call_lease"
     fn call_recorder(fn_addr: u64, ctx: u64, cpu: u64, ordinary: u64, recorder: u64) -> RecorderReceipt = "zg_br_call_recorder"
     fn call_ticks(fn_addr: u64) -> u64 = "zg_br_call_ticks"

@@ -1,6 +1,6 @@
 # FSR bridge third-party notices
 
-`blood/fsr_sys/csrc/fsr_shim.c` loads AMD's official FidelityFX SDK 2.4 Vulkan
+`fsr_sys/csrc/fsr_shim.c` loads AMD's official FidelityFX SDK 2.4 Vulkan
 provider through the [ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux)
 bridge (`e1d5a415ed78dd5db7c6d00258d06acccb424307`). Its C ABI struct and API
 declarations are adapted from the bridge's MIT-licensed declarations and the

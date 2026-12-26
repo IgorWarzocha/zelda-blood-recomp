@@ -1,0 +1,26 @@
+# OoT native 1080p scene resolution and AMD FSR 4.1 camera projection jitter.
+# Switchable at runtime via ZELDA_OUTPUT_RES / ZELDA_FSR411_PRESET.
+build main e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348
+
+# FHD canvas with integer renderer extent published in the host patch page before guest execution.
+set oot_native1080 ZELDA_PATCH_OOT_NATIVE1080 0
+site oot_native1080 main 6505fc 290227e8 5280f008 52808709 290227e8
+scene oot_native1080 16
+site oot_native1080 main e82fa4 1e380015 @page:x23 b94012f7 @page:x21 b94016b5
+site oot_native1080 main e83014 1a98b2e8 2a1703e8
+site oot_native1080 main e8301c 1a99b2a9 2a1503e9
+site oot_native1080 main 805bcc b9409508 2a1f03e8
+
+# An explicit scene size owns the float scene fields even when game dynamic scaling is disabled.
+site oot_native1080 main e8300c 3946a6ca 5280002a
+
+# Main-view allocation dimensions and their mapping ratios share this selection boundary.
+# Saved caller x20 at sp+32 is the view index; secondary views retain their selected sizes.
+# Preserve the original store and subsequent geometry/selected-size ratio calculations.
+# CLZ(index)>>5 is one only for index zero; negation produces its bit-selection mask without NZCV writes.
+site oot_native1080 main 654f70 2d000281 b94023ea 5ac0114a 53057d4a 4b0a03ea @page:x13 294231ab 1e230162 1e230183 1e26004b 1e26006c 1e26002d 4a0d016b 0a0a016b 4a0d016b 1e270161 1e26000d 4a0d018c 0a0a018c 4a0d018c 1e270180 2d000281
+
+# The verified render-manager pair owns geometry depth (0) and FSR camera resolve (1).
+# Preserve the original q21/q22 load; phase adjusts q19/q20 before both VP and P rebuilds.
+set oot_fsr_projection ZELDA_FSR_PROJECTION_JITTER 0
+scene_projection oot_fsr_projection main 6bc520 6bc708 ad415915 27 23 28 11 19 28 0x10 0x18 0x480 0x46a 0x3e0 0x28 0x1a8

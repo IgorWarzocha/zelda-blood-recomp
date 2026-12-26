@@ -158,6 +158,21 @@ pub fn bridge_gate_cont_fault() -> Action needs { BridgeSys } {
     finish_no_switch(.Err { control: fault_str("invalid native setjmp continuation") })
 }
 
+@c_fn("bridge_finish_switch", signal_safe: true)
+pub fn bridge_finish_switch(cpu_addr: u64, tag: u32, target: u64) -> Action needs { BridgeSys } {
+    finish_cpu(cpu_addr, finish_switch(cpu_addr, tag, target))
+}
+
+@c_fn("bridge_fault_no_callback", signal_safe: true)
+pub fn bridge_fault_no_callback(cpu_addr: u64) -> Action needs { BridgeSys } {
+    action_control(cpu_addr, fault_str("guest call has no callback"))
+}
+
+@c_fn("bridge_fault_bad_service_grant", signal_safe: true)
+pub fn bridge_fault_bad_service_grant(cpu_addr: u64) -> Action needs { BridgeSys } {
+    action_control(cpu_addr, fault_str("invalid cooperative service grant"))
+}
+
 @c_fn("bridge_gate_fnprof", signal_safe: true)
 pub fn bridge_gate_fnprof() -> Action needs { BridgeSys } {
     finish_no_switch(.Err { control: fault_str("unexpected generated-code profiler entry") })

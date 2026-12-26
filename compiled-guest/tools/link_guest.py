@@ -19,8 +19,8 @@ PUBLIC = (
 NATIVE_LIBS = ('-lgcc_s', '-lutil', '-lrt', '-lpthread', '-lm', '-ldl', '-lc')
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
-DEFAULT_GATEWAY_ASM = REPO / 'blood/guest_bridge/asm/gateway.s'
-DEFAULT_CONTINUATION_ASM = REPO / 'blood/guest_bridge/asm/continuation.s'
+DEFAULT_GATEWAY_ASM = REPO / 'guest_bridge/asm/gateway.s'
+DEFAULT_CONTINUATION_ASM = REPO / 'guest_bridge/asm/continuation.s'
 LAYOUT_PROFILE = REPO / 'build/compiled-guest/layout-profile'
 
 
@@ -130,10 +130,10 @@ def main():
                         help=argparse.SUPPRESS)
     parser.add_argument('--gateway-asm', type=lambda s: Path(s).resolve(),
                         default=DEFAULT_GATEWAY_ASM,
-                        help='x86-64 gateway assembly (default: blood/guest_bridge/asm/gateway.s)')
+                        help='x86-64 gateway assembly (default: guest_bridge/asm/gateway.s)')
     parser.add_argument('--continuation-asm', type=lambda s: Path(s).resolve(),
                         default=DEFAULT_CONTINUATION_ASM,
-                        help='x86-64 continuation assembly (default: blood/guest_bridge/asm/continuation.s)')
+                        help='x86-64 continuation assembly (default: guest_bridge/asm/continuation.s)')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--clang', default='clang')
     parser.add_argument('--tick-hz', type=int, required=True)

@@ -5,7 +5,7 @@
 // Vulkan headers (`ffx_api.h`, `ffx_api_vk.h`, `ffx_upscale.h`, MIT,
 // Copyright (c) 2026 Advanced Micro Devices, Inc.) and DuIslingr's
 // `ffx-vk-linux` bridge (`e1d5a415ed78dd5db7c6d00258d06acccb424307`, MIT,
-// Copyright (c) 2026 DuIslingr). See `blood/fsr_sys/THIRD_PARTY_NOTICES.md`.
+// Copyright (c) 2026 DuIslingr). See `fsr_sys/THIRD_PARTY_NOTICES.md`.
 
 #include <dlfcn.h>
 #include <stdbool.h>

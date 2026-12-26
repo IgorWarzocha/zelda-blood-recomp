@@ -3,23 +3,24 @@
 Build the game's native execution library from its trusted immutable ExeFS and
 execution manifest. The offline Rust `native-guest` compiler (`lifter/`) lowers
 ARM64 modules to x86-64 relocatable objects, while Blood owns the ELF metadata
-tool (`blood/guest_image/`), execution bridge (`blood/guest_bridge/`), and
-ARM64 runtime helpers (`blood/cpu_runtime/`). Small assembly gateways under
-`blood/guest_bridge/asm/` own stack transfers after Blood returns. Zero Rust
+tool (`guest_image/`), execution bridge (`guest_bridge/`), and
+ARM64 runtime helpers (`cpu_runtime/`). Small assembly gateways under
+`guest_bridge/asm/` own stack transfers after Blood returns. Zero Rust
 executes at runtime.
 
 ## Build the normal library
 
 Use Rust and Cargo 1.100.1 for the offline `native-guest` compiler, Blood
 0.0.23 for `guest_image` and `guest_bridge`, plus Clang and LLD on x86-64
-Linux. Generate the private execution manifest with the
-[bundled frontend](codegen/README.md), preserving the original image and
-optional patch definitions.
+Linux. Generate the execution manifest with the
+[bundled frontend](codegen/README.md), passing
+`--patches compiled-guest/patches/oot-native1080.patches` for native 1080p
+rendering and FSR 4.1 camera projection jitter.
 
 ```sh
 cargo build --release -p lifter --features native --bin native-guest
-(cd blood && ~/.blood/bin/blood build guest_image.main --release -o ../build/blood/guest-image)
-(cd blood && ~/.blood/bin/blood build guest_bridge --emit staticlib --release --rt-prefix zelda_guest_rt -o ../build/blood/libguest_bridge.a)
+~/.blood/bin/blood build guest_image.main --release -o build/blood/guest-image
+~/.blood/bin/blood build guest_bridge --emit staticlib --release --rt-prefix zelda_guest_rt -o build/blood/libguest_bridge.a
 python3 compiled-guest/tools/link_guest.py \
   --manifest /path/to/private/execution.json \
   --expected /path/to/private/expected.json \
@@ -133,9 +134,9 @@ keep ordinary dispatch. Procedure seams retain their live guards.
 
 Each native thread has a base guest stack. Blocking callbacks park that stack.
 Native fibres have separate execution stacks and register files and can migrate
-between workers. The Blood bridge (`blood/guest_bridge/`) returns a switch or
-jump action before assembly (`blood/guest_bridge/asm/gateway.s` and
-`blood/guest_bridge/asm/continuation.s`) changes stacks. Nested guest entries
+between workers. The Blood bridge (`guest_bridge/`) returns a switch or
+jump action before assembly (`guest_bridge/asm/gateway.s` and
+`guest_bridge/asm/continuation.s`) changes stacks. Nested guest entries
 keep separate continuation chains. The receiving worker supplies the complete
 host floating-point environment to host callbacks.
 

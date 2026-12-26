@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Generate typed Blood Vulkan bindings (`blood/vulkan_sys/`) from `vk.xml`.
+"""Generate typed Blood Vulkan bindings (`vulkan_sys/`) from `vk.xml`.
 
 Reads `/usr/share/vulkan/registry/vk.xml` (or `--xml PATH`) and generates:
-  - blood/vulkan_sys/src/vk_constants.blood  (Vulkan enums & bitflags)
-  - blood/vulkan_sys/src/vk_structs.blood    (exact @repr(C) Vulkan structs)
-  - blood/vulkan_sys/src/records.blood       (copies to and from C memory)
-  - blood/vulkan_sys/src/raw.blood           (extern service VulkanRaw)
-  - blood/vulkan_sys/csrc/vk_dispatch.c      (C11 libvulkan + EXT/KHR proc dispatch)
+  - vulkan_sys/src/vk_constants.blood  (Vulkan enums & bitflags)
+  - vulkan_sys/src/vk_structs.blood    (exact @repr(C) Vulkan structs)
+  - vulkan_sys/src/records.blood       (copies to and from C memory)
+  - vulkan_sys/src/raw.blood           (extern service VulkanRaw)
+  - vulkan_sys/csrc/vk_dispatch.c      (C11 libvulkan + EXT/KHR proc dispatch)
 
 The Vulkan API Registry (`vk.xml`) is Copyright 2015-2026 The Khronos Group Inc.
 and licensed under Apache-2.0 OR MIT. Checked-in outputs were generated from
 `vulkan-headers` 1:1.4.363.0-1 (`vk.xml` SHA-256
 `55ec60950cfb18c3575dcf5fd52741b2bb70eb1e466408f803a91049973ee6fb`). See
-`blood/vulkan_sys/NOTICE`.
+`vulkan_sys/NOTICE`.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_XML = pathlib.Path("/usr/share/vulkan/registry/vk.xml")
-OUT_DIR = ROOT / "blood" / "vulkan_sys"
+OUT_DIR = ROOT / "vulkan_sys"
 
 # Exact Vulkan commands needed across vk/, nvn/, fsr/, and host/graphics.
 TARGET_COMMANDS = [

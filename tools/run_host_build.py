@@ -34,7 +34,7 @@ def build_blood(out, env, executable):
     started = time.monotonic()
     with (out / "build.log").open("x") as log:
         code = subprocess.run([blood_compiler(), "build", "host.main", "--symbols", "-o", str(executable)],
-                              cwd="blood", env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+                              env=env, stdout=log, stderr=subprocess.STDOUT).returncode
     version = subprocess.run([blood_compiler(), "--version"], capture_output=True, text=True).stdout.strip()
     (out / "build-result.json").write_text(json.dumps(dict(
         exit_code=code, elapsed_seconds=time.monotonic() - started, source_at_start=source,

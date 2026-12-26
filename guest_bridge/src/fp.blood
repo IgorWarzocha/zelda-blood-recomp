@@ -14,10 +14,7 @@ pub fn fp_capture() -> u32 needs { BridgeSys } {
 
 @inline
 pub fn fp_restore(saved: u32) needs { BridgeSys } {
-    let cur = BridgeSys.stmxcsr()
-    if cur != saved {
-        BridgeSys.ldmxcsr(saved)
-    }
+    BridgeSys.fp_restore(saved)
 }
 
 @inline
@@ -40,24 +37,12 @@ pub fn fp_restore_and_sync(saved: u32, cpu_addr: u64) needs { BridgeSys } {
 
 @inline
 pub fn fp_reset(cpu_addr: u64) needs { BridgeSys } {
-    let fpcr = BridgeSys.read_u64(cpu_addr + CPU_FPCR)
-    let flush = if (fpcr & FPCR_FZ_BIT) != 0 { MXCSR_FLUSH_BITS } else { 0u32 }
-    let wanted = MXCSR_DEFAULT | flush
-    let cur = BridgeSys.stmxcsr()
-    if cur != wanted {
-        BridgeSys.ldmxcsr(wanted)
-    }
+    BridgeSys.fp_reset(cpu_addr)
 }
 
 @inline
 pub fn fp_sync(cpu_addr: u64) needs { BridgeSys } {
-    let cur = BridgeSys.stmxcsr()
-    let fpcr = BridgeSys.read_u64(cpu_addr + CPU_FPCR)
-    let flush = if (fpcr & FPCR_FZ_BIT) != 0 { MXCSR_FLUSH_BITS } else { 0u32 }
-    let wanted = (cur & MXCSR_CLEAR_MASK) | flush
-    if cur != wanted {
-        BridgeSys.ldmxcsr(wanted)
-    }
+    BridgeSys.fp_sync(cpu_addr)
 }
 
 @inline

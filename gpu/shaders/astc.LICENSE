@@ -4,10 +4,10 @@ via zelda-pc runtime/shaders/astc_decode.comp and runtime/vk_astc.c
 @ 597b0f9e29ac18d91a707928076a9f0aa88eb06f (MIT lineage documented
 in its THIRD_PARTY_NOTICES.md).
 
-Altered in this repository: `blood/gpu/shaders/astc_decode.comp` adapts the
+Altered in this repository: `gpu/shaders/astc_decode.comp` adapts the
 decoder for direct tiled-memory reads and a device-buffer unquantization table,
-compiled locally by `tools/gen_blood_kernels.py` into `blood/gpu/src/kernels.blood`.
-The Blood GPU decoder host (`blood/gpu/src/astc.blood`) is new.
+compiled locally by `tools/gen_blood_kernels.py` into `gpu/src/kernels.blood`.
+The Blood GPU decoder host (`gpu/src/astc.blood`) is new.
 
 MIT License
 

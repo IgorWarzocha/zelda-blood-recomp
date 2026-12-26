@@ -2,5 +2,5 @@ Roboto Medium, Copyright 2011 Google Inc. All Rights Reserved.
 Licensed under Apache-2.0; see LICENSE-Roboto.txt.
 The .alpha files are rasterized ASCII glyph atlases derived from Roboto-Medium.ttf.
 Regenerate from a local copy of Roboto-Medium.ttf with:
-  python3 tools/bake-hud-font.py /path/to/Roboto-Medium.ttf blood/player/assets
+  python3 tools/bake-hud-font.py /path/to/Roboto-Medium.ttf player/assets
 (requires Pillow; not a runtime dependency).

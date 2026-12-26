@@ -103,7 +103,7 @@ void main() {
         ? vec4(0.0)
         : (now * vec4(prev_rows[11].w, prev_rows[12].w, prev_rows[13].w, 1.0));
 
-    // Exact 56-word layout expected by blood/gpu/shaders/scene.comp.
+    // Exact 56-word layout expected by gpu/shaders/scene.comp.
     for (uint c = 0; c < 4; c++) {
         for (uint r = 0; r < 4; r++) {
             put(c * 4u + r, inverse_now[c][r]);

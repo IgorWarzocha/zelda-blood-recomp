@@ -48,16 +48,15 @@ Keep all private game inputs under `private-game/`, which Git ignores:
 
 ### 2. Build the native guest library
 
-Follow [compiled-guest/README.md](compiled-guest/README.md) to lift your ExeFS modules with `native-guest` and link `build/compiled-guest/oot-rust-native.so` against the Blood guest bridge and `guest_image` metadata.
+Follow [compiled-guest/README.md](compiled-guest/README.md) to lift your ExeFS modules with `native-guest`, apply [compiled-guest/patches/oot-native1080.patches](compiled-guest/patches/oot-native1080.patches) for native 1080p rendering and FSR 4.1 camera jitter, and link `build/compiled-guest/oot-rust-native.so` against the Blood guest bridge and `guest_image` metadata.
 
 ### 3. Build the Blood host
 
 ```sh
-cd blood
-~/.blood/bin/blood build --release
+~/.blood/bin/blood build host.main --symbols -o build/blood/zelda
 ```
 
-If you edit any internal shader under `blood/gpu/shaders/`, regenerate `blood/gpu/src/kernels.blood` first:
+If you edit any internal shader under `gpu/shaders/`, regenerate `gpu/src/kernels.blood` first:
 
 ```sh
 python3 tools/gen_blood_kernels.py
