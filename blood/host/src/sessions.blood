@@ -511,14 +511,23 @@ fn text_of(bytes: [u8]) -> str {
 
 /// The game's text at `address`, at most `most` bytes.
 fn Host.read_text(h: Host, address: u64, most: u64) -> str needs { memory.GuestIo } fails { Halt } {
-    let bytes: Vec<u8> = []
+    if most == 0 { return "" }
+    let first_len = std.num.min(most, std.num.min(256, 4096 - (address & 4095)))
+    let first = h.read(address, first_len)?
+    let nul: u64 = 0
+    while nul < first.len() && first[nul] != 0 { nul += 1 }
+    if nul < first.len() || first.len() == most {
+        return std.text.from_utf8_lossy(first[0..nul])
+    }
+    let bytes: Vec<u8> = first
     while bytes.len() < most {
         // One page at a time: the text may end right before unmapped memory.
         let at = address + bytes.len()
         let more = h.read(at, std.num.min(most - bytes.len(), 4096 - (at & 4095)))?
-        let text = text_of(more)
-        bytes.push_str(text)
-        if text.len() < more.len() { break }
+        let end: u64 = 0
+        while end < more.len() && more[end] != 0 { end += 1 }
+        for i in 0..end { bytes.push(more[i]) }
+        if end < more.len() { break }
     }
     std.text.from_utf8_lossy(bytes)
 }

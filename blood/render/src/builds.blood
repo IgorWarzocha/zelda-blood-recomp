@@ -4,7 +4,7 @@ namespace render
 // is long before it draws with them.
 
 /// Threads that build while the game runs.
-priv const BUILDERS: u64 = 6
+const BUILDERS: u64 = 6
 
 /// A shader to build.
 struct Job {

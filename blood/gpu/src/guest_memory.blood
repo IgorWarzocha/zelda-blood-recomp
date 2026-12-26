@@ -154,11 +154,21 @@ priv fn GuestMemory.import(
     }
 }
 
-/// Bind chunks into every window that covers them, and wait for it. Nothing on
-/// the card can be using these pages yet.
+/// The timeline wait for the latest sparse binding submission, if any.
+pub fn GuestMemory.bound_wait(m: GuestMemory) -> Option<Wait> {
+    if m.bound.signaled > 0 {
+        .Some(Wait { semaphore: m.bound.semaphore, value: m.bound.signaled })
+    } else {
+        .None
+    }
+}
+
+/// Bind chunks into every window that covers them without blocking the CPU.
+/// The graphics queue waits on `m.bound` before its next submission; any other
+/// queue reading guest memory waits on `GuestMemory.bound_wait`.
 priv fn GuestMemory.bind(
     mut m: GuestMemory,
-    g: Gpu,
+    mut g: Gpu,
     chunks: [u64]
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
@@ -189,7 +199,7 @@ priv fn GuestMemory.bind(
             buffers.push(info)
         }
     }
-    let value = m.bound.next()
+    let value = m.bound.signaled + 1
     let when = vulkan_sys.VkTimelineSemaphoreSubmitInfo.empty()
     when.signal_semaphore_value_count = 1
     when.p_signal_semaphore_values = a.put_u64(value)
@@ -200,14 +210,59 @@ priv fn GuestMemory.bind(
     info.signal_semaphore_count = 1
     info.p_signal_semaphores = a.put_u64(m.bound.semaphore)
     succeed(vulkan_sys.VulkanRaw.queue_bind_sparse(g.device.queue, 1, info.put(mut a), 0), "vkQueueBindSparse")?
-    m.bound.wait(mut a, g.device, value)?
+    m.bound.signaled = value
+    let found = false
+    for w in mut g.first {
+        if w.semaphore == m.bound.semaphore {
+            if value > w.value {
+                w.value = value
+            }
+            found = true
+            break
+        }
+    }
+    if !found {
+        g.start_after(Wait { semaphore: m.bound.semaphore, value })
+    }
+}
+
+/// Make the given chunk indices usable by the card in one sparse-bind batch.
+/// The game's pages under them must not be punched out of the memfd afterwards.
+pub fn GuestMemory.share_chunks(
+    mut m: GuestMemory,
+    mut g: Gpu,
+    indices: [u64]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
+    let fresh: Vec<u64> = []
+    try {
+        for index in indices {
+            if index >= m.chunks.len() {
+                fail .Memory
+            }
+            if m.chunks[index] == 0 {
+                m.import(g, index)?
+                fresh.push(index)
+            }
+        }
+        if !fresh.is_empty() {
+            m.bind(mut g, fresh)?
+        }
+    } catch {
+        e => {
+            for index in fresh {
+                vulkan_sys.VulkanRaw.free_memory(g.device.raw, m.chunks[index], 0)
+                m.chunks[index] = 0
+            }
+            fail e
+        }
+    }
 }
 
 /// Make a range usable by the card, for as long as this lives. The game's pages
 /// under it must not be punched out of the memfd afterwards.
 pub fn GuestMemory.share(
     mut m: GuestMemory,
-    g: Gpu,
+    mut g: Gpu,
     at: u64,
     bytes: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
@@ -223,7 +278,7 @@ pub fn GuestMemory.share(
             }
         }
         if !fresh.is_empty() {
-            m.bind(g, fresh)?
+            m.bind(mut g, fresh)?
         }
     } catch {
         e => {
@@ -324,7 +379,12 @@ pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> Span fails { Err
 }
 
 /// The card must be finished with all of it.
-pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanRaw } {
+pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if m.bound.signaled > 0 {
+        let a = vulkan_sys.CallArena.new()
+        defer a.clear()
+        let _ = try m.bound.wait(mut a, g.device, m.bound.signaled)
+    }
     for w in m.windows {
         vulkan_sys.VulkanRaw.destroy_buffer(g.device.raw, w.raw, 0)
     }

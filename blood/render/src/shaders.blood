@@ -18,6 +18,8 @@ struct Shader {
     stage: ampere_spirv.Stage
     /// Its part in making the picture, for the few that have one.
     part: Option<shader.Part>
+    /// Task shader paired before a mesh shader, if any.
+    task: Option<u64>
     stand: Stand
 }
 
@@ -105,6 +107,7 @@ linear struct Shaders {
     priv jobs: std.sync.Sink<Job>
     priv claims: std.sync.Shared<std.sync.Mutex<Claims>>
     priv outcomes: std.sync.Channel<Outcome>
+    priv arena: vulkan_sys.CallArena
 }
 
 /// `habits` is the file that remembers how shaders were drawn with.
@@ -121,13 +124,14 @@ fn Shaders.new(
         prog_mask: PROG_TABLE_INIT - 1
         prog_overflow: false
         has_zero_program: false, pairs: Map.new()
-        kit, habits: Habits.load(habits), jobs, claims, outcomes
+        kit, habits: Habits.load(habits), jobs, claims, outcomes, arena: vulkan_sys.CallArena.new()
     }
 }
 
 /// The builders must have finished.
 fn Shaders.close(move s: Shaders, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
-    let Shaders { facts, own, jobs, claims, outcomes, .. } = s
+    let Shaders { facts, own, jobs, claims, outcomes, arena, .. } = s
+    arena.clear()
     jobs.release()
     claims.release_mutex()
     for o in outcomes.into_vec() {
@@ -147,7 +151,8 @@ fn Shaders.close(move s: Shaders, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vma_
 
 /// Let go of one that never got a shader.
 fn Shaders.abandon(move s: Shaders) {
-    let Shaders { jobs, claims, outcomes, .. } = s
+    let Shaders { jobs, claims, outcomes, arena, .. } = s
+    arena.clear()
     jobs.release()
     claims.release_mutex()
     outcomes.release()
@@ -163,7 +168,7 @@ priv fn Shaders.keep(mut s: Shaders, move source: shader.Source, task: Option<u6
     let at = s.all.len()
     let before: Option<(u64, shader.Source)> = if task is .Some(t) { .Some((t, s.all[t].source.clone())) } else { .None }
     let _ = s.jobs.send(Job { at, source: source.clone(), task: before, more: s.habits.of(source) })
-    s.all.push(Shader { stage: info.stage, part: source.part(info.stage), source, stand: .Waiting })
+    s.all.push(Shader { stage: info.stage, part: source.part(info.stage), source, task, stand: .Waiting })
     s.known.insert(name, at)
     at
 }
@@ -250,14 +255,21 @@ fn Shaders.pair(mut s: Shaders, mesh: u64, task: u64) -> u64 fails { shader.Erro
     at
 }
 
-/// Take in what the builders finished.
-fn Shaders.collect(
+priv fn Shaders.drain(
     mut s: Shaders,
     mut g: gpu.Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
     while s.outcomes.try_recv() is .Ok(o) {
         s.accept(mut g, move o)?
     }
+}
+
+/// Take in what the builders finished.
+fn Shaders.collect(
+    mut s: Shaders,
+    mut g: gpu.Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
+    s.drain(mut g)?
 }
 
 priv fn Shaders.accept(
@@ -282,18 +294,41 @@ priv fn Shaders.accept(
     }
 }
 
-/// Where what a shader's code says is. Waits for the background builder so the
-/// shader arrives with its guessed and remembered variants already built.
+/// Where what a shader's code says is. Steals unclaimed shaders directly on the
+/// calling thread to avoid FIFO head-of-line blocking, only waiting on the
+/// background pool when a builder has already claimed `at`.
 fn Shaders.prepare(
     mut s: Shaders,
     mut g: gpu.Gpu,
     at: u64
-) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { shader.Error, gpu.Error, Fault } {
-    while s.all[at].stand is .Waiting {
-        let o = s.outcomes.recv() catch {
-            std.sync.ChannelClosed { .. } => fail Fault { why: "shader nobody will build", value: at }
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+    if s.all[at].stand is .Waiting {
+        s.drain(mut g)?
+        if s.all[at].stand is .Waiting {
+            if std.sync.Shared.with_mutex(s.claims, { mut c => c.take(at) }) {
+                let before: Option<(u64, shader.Source)> = if s.all[at].task is .Some(t) {
+                    .Some((t, s.all[t].source.clone()))
+                } else {
+                    .None
+                }
+                let job = Job {
+                    at
+                    source: s.all[at].source.clone()
+                    task: before
+                    more: s.habits.of(s.all[at].source)
+                }
+                let made = try_build(s.kit, job, mut s.arena)
+                s.arena.clear()
+                s.accept(mut g, Outcome { at, made })?
+            } else {
+                while s.all[at].stand is .Waiting {
+                    let o = s.outcomes.recv() catch {
+                        std.sync.ChannelClosed { .. } => fail Fault { why: "shader nobody will build", value: at }
+                    }
+                    s.accept(mut g, move o)?
+                }
+            }
         }
-        s.accept(mut g, move o)?
     }
     match s.all[at].stand {
         .Read { facts } => facts

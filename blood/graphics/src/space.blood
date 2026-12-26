@@ -269,23 +269,20 @@ priv fn Space.show(
     }
 }
 
-/// Make a range of the game's memory usable by the card.
-priv fn Space.share(
+/// Share a batch of chunk indices in one sparse-bind call, map them into the
+/// page table, and recompute gaps once.
+priv fn Space.share_chunks(
     mut s: Space,
     mut g: gpu.Gpu,
-    at: u64,
-    bytes: u64
+    pieces: [u64]
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
-    if s.memory.shared(at, bytes) {
+    if pieces.is_empty() {
         return
     }
-    for piece in at / gpu.SHARED_BYTES..(at + bytes - 1) / gpu.SHARED_BYTES + 1 {
+    s.memory.share_chunks(mut g, pieces)?
+    for piece in pieces {
         let start = piece * gpu.SHARED_BYTES
         let end = std.num.min(start + gpu.SHARED_BYTES, s.memory.bytes)
-        if s.memory.shared(start, end - start) {
-            continue
-        }
-        s.memory.share(g, start, end - start)?
         for m in s.mappings {
             if s.guest_offset(m.pool) is .Some(base) {
                 let first = std.num.max(base + m.offset, start)
@@ -297,6 +294,30 @@ priv fn Space.share(
         }
     }
     s.find_gaps()
+}
+
+/// Make a range of the game's memory usable by the card.
+priv fn Space.share(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    at: u64,
+    bytes: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if s.memory.shared(at, bytes) {
+        return
+    }
+    if bytes == 0 || at >= s.memory.bytes || bytes > s.memory.bytes - at {
+        fail .Memory
+    }
+    let pieces: Vec<u64> = []
+    for piece in at / gpu.SHARED_BYTES..(at + bytes - 1) / gpu.SHARED_BYTES + 1 {
+        let start = piece * gpu.SHARED_BYTES
+        let end = std.num.min(start + gpu.SHARED_BYTES, s.memory.bytes)
+        if !s.memory.shared(start, end - start) {
+            pieces.push(piece)
+        }
+    }
+    s.share_chunks(mut g, pieces)?
 }
 
 priv fn Space.home(s: Space, pool: u64) -> Home fails { gpu.Error } {
@@ -347,30 +368,37 @@ priv fn Space.find_gaps(mut s: Space) {
     }
 }
 
-/// Share whatever the game has started to use. Work about to be submitted may
-/// read it through addresses nobody here gets to see.
+/// Share whatever the game has started to use in one batched sparse-bind call.
+/// Work about to be submitted may read it through addresses nobody here gets to see.
 pub fn Space.catch_up(
     mut s: Space,
     mut g: gpu.Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
-    let i: u64 = 0
-    let at: u64 = 0
-    while i < s.gaps.len() {
-        let gap = s.gaps[i]
-        let .Some(found) = s.memory.next_touched(std.num.max(at, gap.start)) else {
-            return
+    let pieces: Vec<u64> = []
+    let last_query: u64 = std.u64.MAX
+    let last_found: u64 = 0
+    for gap in s.gaps {
+        let cursor = gap.start
+        while cursor < gap.end {
+            let found = if cursor >= last_query && cursor < last_found {
+                last_found
+            } else {
+                last_query = cursor
+                last_found = s.memory.next_touched(cursor) ?? s.memory.bytes
+                last_found
+            }
+            if found >= gap.end {
+                break
+            }
+            let piece = found / gpu.SHARED_BYTES
+            if !pieces.contains(piece) {
+                pieces.push(piece)
+            }
+            cursor = (piece + 1) * gpu.SHARED_BYTES
         }
-        if found >= gap.end {
-            i += 1
-            continue
-        }
-        // This looks for the gaps afresh.
-        s.share(mut g, found, 1)?
-        at = found
-        i = 0
-        while i < s.gaps.len() && s.gaps[i].end <= at {
-            i += 1
-        }
+    }
+    if !pieces.is_empty() {
+        s.share_chunks(mut g, pieces)?
     }
 }
 
@@ -591,7 +619,7 @@ pub fn Space.spans(
 }
 
 /// The card must have finished with all of it.
-pub fn Space.close(move s: Space, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+pub fn Space.close(move s: Space, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } {
     let Space { memory, table, pools, .. } = s
     pools.for_each { _, p =>
         if p.buffer is .Some(b) {

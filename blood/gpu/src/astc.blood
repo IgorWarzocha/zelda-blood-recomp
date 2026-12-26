@@ -48,14 +48,20 @@ pub struct AstcDecoder {
     compute_queue: u64
     async_pool: u64
     async_cbs: Vec<u64>
-    async_values: [u64; 8]
+    async_values: [u64; 32]
     async_slot: u64
     async_timeline: Timeline
     async_completed: u64
+    /// Latest sparse-bind timeline wait for `GuestMemory`, waited GPU-side until complete.
+    bound_wait: Option<Wait>
+    bound_completed: u64
     /// Every job currently in `d.jobs` is eligible for async compute.
     batch_async: bool
     /// Images that fell back to the graphics queue since the last submission.
     gfx_images: Vec<u64>
+    /// In-flight graphics-queue writes to guest memory `(low, high, submit_val)`
+    /// so async compute orders behind overlapping GPU writes without global lockstep.
+    gpu_writes: Vec<(u64, u64, u64)>
     /// True once the graphics queue recorded into `d.scratch` since the last submit.
     scratch_on_gfx: bool
     stats_enabled: bool
@@ -69,7 +75,7 @@ pub struct AstcDecoder {
 priv const ASTC_SCRATCH: u64 = 64 << 20
 /// Decoded colours one job may take. With its blocks it always fits.
 priv const ASTC_PIECE: u64 = 32 << 20
-priv const ASYNC_SLOTS: u64 = 8
+priv const ASYNC_SLOTS: u64 = 32
 
 /// Unquantization lookup table for `astc_decode.comp` (298 u32s: byte offsets
 /// for weight rows QUANT_2..QUANT_32, colour rows QUANT_6..QUANT_256, and the
@@ -234,15 +240,21 @@ pub fn AstcDecoder.new(
         decode, encode, table, scratch: [s0, s1], scratch_values: [0; 2], scratch_gfx: [0; 2], scratch_slot: 0
         used: 0, recorded: 0, sync_recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [], inits: []
         prev_inits: [], prev_inits_value: 0
-        compute_queue, async_pool, async_cbs, async_values: [0; 8], async_slot: 0
-        async_timeline, async_completed: 0, batch_async: true, gfx_images: []
-        scratch_on_gfx: false, stats_enabled: g.stats_enabled
+        compute_queue, async_pool, async_cbs, async_values: [0; 32], async_slot: 0
+        async_timeline, async_completed: 0, bound_wait: .None, bound_completed: 0, batch_async: true, gfx_images: []
+        gpu_writes: [], scratch_on_gfx: false, stats_enabled: g.stats_enabled
         async_batches: 0, sync_batches: 0, total_jobs: 0, total_bytes: 0, small_batches: 0
     }
 }
 
 pub fn AstcDecoder.is_async(d: AstcDecoder) -> bool {
     d.compute_queue != 0
+}
+
+/// Record the latest `GuestMemory` sparse-bind timeline wait so async compute
+/// batches wait GPU-side until newly shared chunks are bound.
+pub fn AstcDecoder.set_bound_wait(mut d: AstcDecoder, wait: Option<Wait>) {
+    d.bound_wait = wait
 }
 
 pub fn AstcDecoder.recorded_bytes(d: AstcDecoder) -> u64 {
@@ -253,12 +265,33 @@ pub fn AstcDecoder.sync_recorded_bytes(d: AstcDecoder) -> u64 {
     d.sync_recorded
 }
 
-pub fn AstcDecoder.clear_recorded(mut d: AstcDecoder) {
+/// Record a graphics-queue write to `place..place+bytes` at submission `upcoming`
+/// so async compute orders behind overlapping GPU writes without global lockstep.
+pub fn AstcDecoder.note_gpu_write(mut d: AstcDecoder, place: u64, bytes: u64, upcoming: u64) {
+    if d.compute_queue == 0 || bytes == 0 || place < GUEST_PLACE {
+        return
+    }
+    let hi = if place <= std.u64.MAX - bytes { place + bytes } else { std.u64.MAX }
+    let n = d.gpu_writes.len()
+    if n > 0 {
+        let last = d.gpu_writes[n - 1]
+        if last.2 == upcoming && place <= last.1 && hi >= last.0 {
+            d.gpu_writes[n - 1] = (std.num.min(last.0, place), std.num.max(last.1, hi), upcoming)
+            return
+        }
+    }
+    d.gpu_writes.push((place, hi, upcoming))
+}
+
+pub fn AstcDecoder.clear_recorded(mut d: AstcDecoder, completed: u64) {
     d.recorded = 0
     d.sync_recorded = 0
     d.scratch_on_gfx = false
     if !d.gfx_images.is_empty() {
         d.gfx_images.clear()
+    }
+    if !d.gpu_writes.is_empty() {
+        d.gpu_writes.retain { w => w.2 > completed }
     }
 }
 
@@ -494,7 +527,8 @@ priv fn AstcDecoder.record_work(
 priv fn AstcDecoder.run_async(
     mut d: AstcDecoder,
     mut g: Gpu,
-    encodes: bool
+    encodes: bool,
+    dep_gfx: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = std.mem.replace(mut d.arena, vulkan_sys.CallArena.new())
     let slot = d.async_slot
@@ -551,9 +585,24 @@ priv fn AstcDecoder.run_async(
     if wait_async > 0 {
         waits.push(Wait { semaphore: d.async_timeline.semaphore, value: wait_async })
     }
-    let gfx_sub = g.submitted()
-    if gfx_sub > d.scratch_gfx[buf] && gfx_sub > g.completed {
-        waits.push(Wait { semaphore: g.timeline.semaphore, value: gfx_sub })
+    if d.scratch_gfx[buf] > 0 && d.scratch_gfx[buf] <= g.completed {
+        d.scratch_gfx[buf] = 0
+    }
+    let gfx_wait = std.num.max(d.scratch_gfx[buf], dep_gfx)
+    if gfx_wait > g.completed {
+        waits.push(Wait { semaphore: g.timeline.semaphore, value: gfx_wait })
+    }
+    if d.bound_wait is .Some(bw) && bw.value > d.bound_completed {
+        let out = a.put_u64(0)
+        if vulkan_sys.VulkanRaw.get_semaphore_counter_value(g.device.raw, bw.semaphore, out) == vulkan_sys.VK_SUCCESS {
+            let done = a.read_u64(out)
+            if done > d.bound_completed {
+                d.bound_completed = done
+            }
+        }
+        if bw.value > d.bound_completed {
+            waits.push(bw)
+        }
     }
     let value = d.async_timeline.next()
     let submitted = try d.async_timeline.submit(mut a, d.compute_queue, [Batch { commands: [command], value }], waits, .None)
@@ -561,7 +610,6 @@ priv fn AstcDecoder.run_async(
     d.arena = a
     submitted?
     d.scratch_values[buf] = value
-    d.scratch_gfx[buf] = gfx_sub
     if d.scratch[1].raw != 0 {
         d.scratch_slot = 1 - buf
     }
@@ -626,8 +674,30 @@ pub fn AstcDecoder.run(
         }
         o.coming = saved_coming
     }
+    let dep_gfx: u64 = 0
+    if can_async && !d.gpu_writes.is_empty() {
+        let sub = g.submitted()
+        for w in d.gpu_writes {
+            if w.2 <= g.completed {
+                continue
+            }
+            for j in d.jobs {
+                if j.low < w.1 && w.0 < j.high {
+                    if w.2 > sub {
+                        can_async = false
+                    } else if w.2 > dep_gfx {
+                        dep_gfx = w.2
+                    }
+                    break
+                }
+            }
+            if !can_async {
+                break
+            }
+        }
+    }
     if can_async {
-        d.run_async(mut g, encodes)?
+        d.run_async(mut g, encodes, dep_gfx)?
         d.jobs.clear()
         d.inits.clear()
         d.used = 0
@@ -649,6 +719,10 @@ pub fn AstcDecoder.run(
     d.record_work(command, d.scratch[0], encodes, mut a)
     if d.compute_queue != 0 {
         d.scratch_on_gfx = true
+        let upcoming = g.upcoming()
+        if upcoming > d.scratch_gfx[0] {
+            d.scratch_gfx[0] = upcoming
+        }
     }
     d.sync_recorded += d.used
     a.clear()

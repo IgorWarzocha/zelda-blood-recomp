@@ -62,6 +62,8 @@ const CACHE_BYTES: u64 = 0x20
 
 /// The most the game may write in one go.
 const MOST_WRITTEN: u64 = 256 << 20
+/// RomFS reads up to this size run inline without surrendering the virtual core.
+const ROMFS_INLINE_READ_CAP: u64 = 4 << 20
 
 struct Files {
     rom: std.sync.Mutex<fs.RomFs>
@@ -146,10 +148,36 @@ fn Host.file_call(h: Host, mut t: Thread, call: FileCall) -> u64 needs {
 } fails { Halt } {
     let first = t.lane.state.cpu.x[0]
     if call is .Priority { return first }
-    let away = h.step_away(t)?
-    let arguments = [
-        first, t.lane.state.cpu.x[1], t.lane.state.cpu.x[2], t.lane.state.cpu.x[3], t.lane.state.cpu.x[4]
-    ]
+    let second = t.lane.state.cpu.x[1]
+    let third = t.lane.state.cpu.x[2]
+    let fourth = t.lane.state.cpu.x[3]
+    let fifth = t.lane.state.cpu.x[4]
+    // Purely in-memory RomFS path lookups (`OpenFile`, `EntryType`, `OpenDirectory`)
+    // never block on disk/save commits; handle them inline before surrendering the core.
+    if call is .OpenFile || call is .EntryType || call is .OpenDirectory {
+        let inline_res = try h.try_rom_path_call(call, first, second, third)
+        match inline_res {
+            .Ok(true) => return 0
+            .Ok(false) => ()
+            .Err(.Game { result }) => {
+                if call.is_silent() { fail .Fault { detail: "a file function failed with ${hex(result.to_u64())}" } }
+                return result.to_u64()
+            }
+            .Err(.Host { halt }) => fail halt
+        }
+    }
+    let inline_rom = match call {
+        .RomCacheSize => true
+        .FileSize => fs.Handle.from_raw(second).is_romfs_file()
+        .CloseFile => fs.Handle.from_raw(first).is_romfs_file()
+        .DirectoryCount => fs.Handle.from_raw(second).is_romfs_directory()
+        .CloseDirectory => fs.Handle.from_raw(first).is_romfs_directory()
+        .ReadFile => fs.Handle.from_raw(second).is_romfs_file() && fifth <= ROMFS_INLINE_READ_CAP
+        .ReadWhole => fs.Handle.from_raw(first).is_romfs_file() && fourth <= ROMFS_INLINE_READ_CAP
+        _ => false
+    }
+    let away = if inline_rom { false } else { h.step_away(t)? }
+    let arguments = [first, second, third, fourth, fifth]
     let worked = try h.file_work(call, arguments)
     if away { h.come_back(mut t)? }
     match worked {
@@ -159,6 +187,53 @@ fn Host.file_call(h: Host, mut t: Thread, call: FileCall) -> u64 needs {
             result.to_u64()
         }
         .Err(.Host { halt }) => fail halt
+    }
+}
+
+/// Handles `OpenFile`, `EntryType`, and `OpenDirectory` inline without virtual-core
+/// surrender when the path belongs to RomFS. Returns `false` for non-RomFS paths.
+fn Host.try_rom_path_call(h: Host, call: FileCall, out_addr: u64, path_addr: u64, mode_raw: u64) -> bool needs {
+    memory.GuestIo, std.sys.Fs
+} fails { Refusal } {
+    let path = h.path(path_addr)?
+    match call {
+        .OpenFile => {
+            let mode = (mode_raw & 0xffff_ffff).to_u32()
+            let read_bits = fs.OpenMode.read().bits()
+            let from_rom: Option<Result<fs.Handle, fs.CallError>> = h.files.rom.with { mut r =>
+                if !r.owns(path) {
+                    Option.None
+                } else if mode != read_bits {
+                    Option.Some(.Err(.Guest(fs.FsResult.unsupported_open())))
+                } else {
+                    Option.Some(try r.open(path, fs.OpenMode.read()))
+                }
+            }
+            let .Some(res) = move from_rom else { return false }
+            let opened = done(move res)?
+            held(try h.store_u64(out_addr, opened.raw_value()))?
+            true
+        }
+        .EntryType => {
+            let from_rom: Option<Result<fs.EntryKind, fs.CallError>> = h.files.rom.with { mut r =>
+                if r.owns(path) { Option.Some(try r.entry_type(path)) } else { Option.None }
+            }
+            let .Some(res) = move from_rom else { return false }
+            let kind = done(move res)?
+            held(try h.store_u32(out_addr, if kind == .Directory { 0 } else { 1 }))?
+            true
+        }
+        .OpenDirectory => {
+            let mode = (mode_raw & 0xffff_ffff).to_u32()
+            let from_rom: Option<Result<fs.Handle, fs.CallError>> = h.files.rom.with { mut r =>
+                if r.owns(path) { Option.Some(try r.open_directory(path, mode)) } else { Option.None }
+            }
+            let .Some(res) = move from_rom else { return false }
+            let opened = done(move res)?
+            held(try h.store_u64(out_addr, opened.raw_value()))?
+            true
+        }
+        _ => false
     }
 }
 
@@ -223,10 +298,12 @@ fn Host.file_work(h: Host, call: FileCall, a: [u64]) -> u64 needs {
         }
         .EntryType => {
             let path = h.path(a[1])?
-            let kind = if h.files.rom.with({ mut r => r.owns(path) }) {
-                done(h.files.rom.with { mut r => try r.entry_type(path) })?
-            } else {
-                done(h.files.saves.with { mut s => try s.entry_type(path) })?
+            let from_rom: Option<Result<fs.EntryKind, fs.CallError>> = h.files.rom.with { mut r =>
+                if r.owns(path) { Option.Some(try r.entry_type(path)) } else { Option.None }
+            }
+            let kind = match move from_rom {
+                .Some(res) => done(move res)?
+                .None => done(h.files.saves.with { mut s => try s.entry_type(path) })?
             }
             held(try h.store_u32(a[0], if kind == .Directory { 0 } else { 1 }))?
         }
@@ -241,10 +318,12 @@ fn Host.file_work(h: Host, call: FileCall, a: [u64]) -> u64 needs {
         .OpenDirectory => {
             let path = h.path(a[1])?
             let mode = (a[2] & 0xffff_ffff).to_u32()
-            let opened = if h.files.rom.with({ mut r => r.owns(path) }) {
-                done(h.files.rom.with { mut r => try r.open_directory(path, mode) })?
-            } else {
-                done(h.files.saves.with { mut s => try s.open_directory(path, mode) })?
+            let from_rom: Option<Result<fs.Handle, fs.CallError>> = h.files.rom.with { mut r =>
+                if r.owns(path) { Option.Some(try r.open_directory(path, mode)) } else { Option.None }
+            }
+            let opened = match move from_rom {
+                .Some(res) => done(move res)?
+                .None => done(h.files.saves.with { mut s => try s.open_directory(path, mode) })?
             }
             held(try h.store_u64(a[0], opened.raw_value()))?
         }
@@ -364,9 +443,18 @@ fn low_i32(word: u64) -> i32 {
 fn Host.open_file(h: Host, path: str, mode: u32) -> fs.Handle needs {
     std.sys.Clock, std.sys.Fs
 } fails { Refusal } {
-    if h.files.rom.with({ mut r => r.owns(path) }) {
-        if mode != fs.OpenMode.read().bits() { fail .Game { result: fs.FsResult.unsupported_open().code() } }
-        return done(h.files.rom.with { mut r => try r.open(path, fs.OpenMode.read()) })?
+    let read_bits = fs.OpenMode.read().bits()
+    let from_rom: Option<Result<fs.Handle, fs.CallError>> = h.files.rom.with { mut r =>
+        if !r.owns(path) {
+            Option.None
+        } else if mode != read_bits {
+            Option.Some(.Err(.Guest(fs.FsResult.unsupported_open())))
+        } else {
+            Option.Some(try r.open(path, fs.OpenMode.read()))
+        }
+    }
+    if move from_rom is .Some(res) {
+        return done(move res)?
     }
     let .Some(mode) = fs.OpenMode.from_bits(mode) else { fail invalid() }
     done(h.files.saves.with { mut s => try s.open_file(path, mode) })?

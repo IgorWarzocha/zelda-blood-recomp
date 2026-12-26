@@ -2,7 +2,7 @@ namespace player
 
 // How well the game runs, measured from the pictures it shows.
 
-const RECENT_NS: u64 = 2_000_000_000
+const RECENT_NS: u64 = 1_000_000_000
 const SYSTEM_NS: u64 = 500_000_000
 
 /// What the host knows about a run, since it started.

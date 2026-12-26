@@ -78,6 +78,8 @@ linear struct World {
     /// How often each complaint came up.
     complaints: Map<str, u64>
     idle_stats: IdleStats
+    /// Whether `refresh_linear_r8` already ran in the current frame.
+    lin_r8_checked: bool
     /// Frame counter for opt-in `ZELDA_GPU_SHADER_STATS=1` sampling.
     shader_frames: u64
 }
@@ -97,7 +99,7 @@ fn World.new(
         card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
         frame: .None, spare: Vec.with_capacity(3), returned, watch, screen, complaints: Map.new()
-        idle_stats: IdleStats.new(stats_enabled), shader_frames: 0
+        idle_stats: IdleStats.new(stats_enabled), lin_r8_checked: false, shader_frames: 0
     }
 }
 
@@ -244,6 +246,7 @@ fn World.show(
     interval: u32,
     shown: nvn_api.Moment
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    w.lin_r8_checked = false
     w.card.flush_uploads()?
     w.passed[shown.line().to_u64()] = shown.count()
     w.card.written.clear()
@@ -289,7 +292,7 @@ fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw,
     if w.gates.shut.is_some() {
         // Seal at most one initial batch behind a shut gate so `check_gate`
         // can hand it straight to the GPU the moment the event signals.
-        return w.card.gpu.submitted() == w.card.gpu.timeline.signaled && w.draws + w.dispatches >= PLENTY
+        return w.card.gpu.submitted() == w.card.gpu.timeline.signaled && w.draws + w.dispatches >= HUNGRY_DRAWS
     }
     w.draws + w.dispatches >= PLENTY || w.is_starving()?
 }
@@ -328,6 +331,7 @@ fn World.submit(
     w.card.flush_uploads()?
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
+    w.card.textures.set_bound_wait(w.card.space.memory.bound_wait())
     w.card.recorder.finish(mut w.card.gpu)?
     for (place, bytes) in w.card.textures.take_drawn() {
         f.may_run_ahead(w.base + (place & ~gpu.GUEST_PLACE), bytes)

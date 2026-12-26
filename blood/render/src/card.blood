@@ -282,6 +282,7 @@ fn Known.look(k: Known, view: [u8; 16]) -> graphics.Look {
 /// The card is writing a range of the game's memory from outside its images.
 fn Card.wrote(mut c: Card, s: gpu.Span) {
     c.textures.memory_wrote(s.place, s.bytes)
+    c.textures.gpu_wrote(s.place, s.bytes, c.gpu.upcoming())
     c.verdicts.wrote(s.place, s.bytes)
     c.mesh_sizes.wrote(s.place, s.bytes)
     c.written.push((s.place, s.bytes))
@@ -469,6 +470,7 @@ priv fn Card.open(
         return UNBACKED
     }
     let spans = c.space.spans(mut c.gpu, k.address, k.bytes)?
+    c.textures.set_bound_wait(c.space.memory.bound_wait())
     c.textures.open(mut c.gpu, graphics.TextureSpec { desc: k.desc, spans, hidden })?
 }
 

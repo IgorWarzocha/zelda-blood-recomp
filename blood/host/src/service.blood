@@ -365,14 +365,26 @@ fn Host.store_u16(h: Host, address: u64, value: u16) needs { memory.GuestIo } fa
 }
 
 fn Host.store_u32(h: Host, address: u64, value: u32) needs { memory.GuestIo } fails { Halt } {
-    let bytes = std.bytes.Bytes.with_capacity(4)
-    bytes.push_u32_le(value)
+    let bytes: [u8; 4] = [
+        (value & 0xff).to_u8(),
+        ((value >> 8) & 0xff).to_u8(),
+        ((value >> 16) & 0xff).to_u8(),
+        ((value >> 24) & 0xff).to_u8()
+    ]
     h.write(address, bytes)?
 }
 
 fn Host.store_u64(h: Host, address: u64, value: u64) needs { memory.GuestIo } fails { Halt } {
-    let bytes = std.bytes.Bytes.with_capacity(8)
-    bytes.push_u64_le(value)
+    let bytes: [u8; 8] = [
+        (value & 0xff).to_u8(),
+        ((value >> 8) & 0xff).to_u8(),
+        ((value >> 16) & 0xff).to_u8(),
+        ((value >> 24) & 0xff).to_u8(),
+        ((value >> 32) & 0xff).to_u8(),
+        ((value >> 40) & 0xff).to_u8(),
+        ((value >> 48) & 0xff).to_u8(),
+        ((value >> 56) & 0xff).to_u8()
+    ]
     h.write(address, bytes)?
 }
 

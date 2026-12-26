@@ -67,6 +67,48 @@ fn Queue.is_idle(q: Queue) -> bool {
     q.steps.is_empty() && q.lists.is_empty() && q.calls.is_empty()
 }
 
+@overflow(wrap)
+priv fn hash_guest_bytes(base_ptr: u64, bytes: u64) -> u64 needs { std.Unsafe } {
+    let h0: u64 = 0xcbf29ce484222325 ^ bytes
+    let h1: u64 = 0x9e3779b97f4a7c15
+    let h2: u64 = 0xbf58476d1ce4e5b9
+    let h3: u64 = 0x94d049bb133111eb
+    let i: u64 = 0
+    while i + 32 <= bytes {
+        h0 = (h0 ^ std.ffi.Ptr.from_raw<u64>(base_ptr + i).read()) * 0x100000001b3
+        h1 = (h1 ^ std.ffi.Ptr.from_raw<u64>(base_ptr + i + 8).read()) * 0x100000001b3
+        h2 = (h2 ^ std.ffi.Ptr.from_raw<u64>(base_ptr + i + 16).read()) * 0x100000001b3
+        h3 = (h3 ^ std.ffi.Ptr.from_raw<u64>(base_ptr + i + 24).read()) * 0x100000001b3
+        i += 32
+    }
+    let h = h0 ^ (h1 * 0x9e3779b97f4a7c15) ^ (h2 * 0xbf58476d1ce4e5b9) ^ (h3 * 0x94d049bb133111eb)
+    while i + 8 <= bytes {
+        h = (h ^ std.ffi.Ptr.from_raw<u64>(base_ptr + i).read()) * 0x100000001b3
+        i += 8
+    }
+    while i < bytes {
+        h = (h ^ std.ffi.Ptr.from_raw<u8>(base_ptr + i).read().to_u64()) * 0x100000001b3
+        i += 1
+    }
+    h ^ (h >> 33)
+}
+
+/// Detect in-place CPU repaints of visible pitch-linear R8 2D glyph atlases
+/// once per frame without heap allocations.
+priv fn World.refresh_linear_r8(mut w: World) needs { std.Unsafe } {
+    let n = w.card.textures.linear_r8_count()
+    if n == 0 {
+        return
+    }
+    let mem_bytes = w.card.space.memory.bytes
+    for i in 0..n {
+        if w.card.textures.linear_r8_target(i, mem_bytes) is .Some((offset, bytes)) {
+            let h = hash_guest_bytes(w.base + offset, bytes)
+            w.card.textures.linear_r8_observe(i, h)
+        }
+    }
+}
+
 /// Run until there is nothing left or something to wait for. Says whether
 /// anything was done.
 fn Queue.run(
@@ -115,6 +157,10 @@ fn Queue.run(
         moved = true
         match move step {
             .Lists { lists } => {
+                if !w.lin_r8_checked {
+                    w.refresh_linear_r8()
+                    w.lin_r8_checked = true
+                }
                 for i in 0..lists.len() {
                     q.lists.push(lists[lists.len() - 1 - i])
                 }

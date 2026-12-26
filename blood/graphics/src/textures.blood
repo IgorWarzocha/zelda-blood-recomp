@@ -31,12 +31,25 @@ priv struct TargetView {
     raw: u64
 }
 
+/// CPU-visible pitch-linear R8 2D texture (dynamic font/caption glyph atlas)
+/// tracked for in-place guest memory repaints without `.Wrote` notifications.
+@derive(Copy)
+priv struct LinearR8 {
+    id: u64
+    guest_offset: u64
+    bytes: u64
+    last_hash: u64
+    has_hash: bool
+}
+
 pub struct Textures {
     all: Vec<Texture>
     priv vacant: Vec<u64>
     /// Textures with bytes in each megabyte.
     priv near: Map<u64, Vec<u64>>
     priv named: Map<Name, u64>
+    /// Live CPU-visible pitch-linear R8 2D textures watched for in-place repaints.
+    priv linear_r8: Vec<LinearR8>
     /// Those that shaders can see and that are out of date.
     priv waiting: Vec<u64>
     /// Nobody uses these any more, but their contents may still matter.
@@ -69,8 +82,54 @@ pub fn Textures.new(
     let copier = gpu.TileCopier.new(mut g)?
     let decoder = gpu.AstcDecoder.new(mut g)?
     Textures {
-        all: [], vacant: [], near: Map.new(), named: Map.new(), waiting: [], idle: []
+        all: [], vacant: [], near: Map.new(), named: Map.new(), linear_r8: [], waiting: [], idle: []
         filled: Ranges.none(), drawn: [], clock: 0, views: [], view_map: Map.new(), arena: vulkan_sys.CallArena.new(), revision: 0, copier, decoder, complained: false
+    }
+}
+
+pub fn Textures.set_bound_wait(mut t: Textures, wait: Option<gpu.Wait>) {
+    t.decoder.set_bound_wait(wait)
+}
+
+pub fn Textures.linear_r8_count(t: Textures) -> u64 {
+    t.linear_r8.len()
+}
+
+/// Returns `(guest_offset, bytes)` for tracked linear-R8 entry `idx` when it is
+/// live, visible to shaders, and within `mem_bytes`.
+pub fn Textures.linear_r8_target(t: Textures, idx: u64, mem_bytes: u64) -> Option<(u64, u64)> {
+    let entry = t.linear_r8[idx]
+    let id = entry.id
+    if !t.all[id].live || t.all[id].visible == 0 {
+        return .None
+    }
+    if entry.guest_offset > mem_bytes || entry.bytes > mem_bytes - entry.guest_offset {
+        return .None
+    }
+    .Some((entry.guest_offset, entry.bytes))
+}
+
+/// Record the latest CPU memory hash for tracked linear-R8 entry `idx` and
+/// schedule a GPU upload whenever its contents changed in place.
+pub fn Textures.linear_r8_observe(mut t: Textures, idx: u64, hash: u64) {
+    let entry = t.linear_r8[idx]
+    let id = entry.id
+    if !entry.has_hash {
+        t.linear_r8[idx].last_hash = hash
+        t.linear_r8[idx].has_hash = true
+        if t.all[id].written[0] == 0 && t.all[id].stale.is_empty() {
+            t.all[id].stale.add(0, entry.bytes)
+            t.all[id].noted = .None
+            t.expect(id)
+        }
+    } else if hash != entry.last_hash {
+        t.linear_r8[idx].last_hash = hash
+        t.all[id].written[0] = 0
+        t.all[id].unsaved[0] = false
+        t.all[id].pulls.clear()
+        t.all[id].stale.add(0, entry.bytes)
+        t.all[id].noted = .None
+        t.expect(id)
     }
 }
 
@@ -124,6 +183,16 @@ pub fn Textures.open(
     let id = t.vacant.pop() ?? t.all.len()
     t.recall(mut made, id, g.device)
     made.users = 1
+    let is_lin_r8 = !made.hidden
+        && made.desc.is_linear()
+        && made.desc.format == 1
+        && made.desc.target == 1
+        && made.desc.level_count() == 1
+        && made.desc.samples <= 1
+        && made.spans.len() == 1
+        && (made.spans[0].place & gpu.GUEST_PLACE) != 0
+    let lin_offset: u64 = if is_lin_r8 { made.spans[0].place & ~gpu.GUEST_PLACE } else { 0 }
+    let lin_bytes: u64 = if is_lin_r8 { made.layout.size } else { 0 }
     if id == t.all.len() {
         t.all.push(made)
     } else {
@@ -131,6 +200,18 @@ pub fn Textures.open(
     }
     t.named.insert(name, id)
     t.settle_in(id)
+    if is_lin_r8 {
+        let already = false
+        for e in t.linear_r8 {
+            if e.id == id {
+                already = true
+                break
+            }
+        }
+        if !already {
+            t.linear_r8.push(LinearR8 { id, guest_offset: lin_offset, bytes: lin_bytes, last_hash: 0, has_hash: false })
+        }
+    }
     id
 }
 
@@ -142,6 +223,12 @@ priv fn Textures.reread(mut t: Textures, id: u64) {
         if t.all[id].written[part] == 0 {
             let e = t.all[id].extent(part)
             t.all[id].stale.add(e.start, e.end)
+        }
+    }
+    for i in 0..t.linear_r8.len() {
+        if t.linear_r8[i].id == id {
+            t.linear_r8[i].has_hash = false
+            break
         }
     }
     t.all[id].noted = .None
@@ -566,6 +653,11 @@ priv fn Textures.tell(mut t: Textures, id: u64, part: u64) {
     }
 }
 
+/// Record a graphics-queue write to guest memory so async ASTC decode waits if overlapping.
+pub fn Textures.gpu_wrote(mut t: Textures, place: u64, bytes: u64, upcoming: u64) {
+    t.decoder.note_gpu_write(place, bytes, upcoming)
+}
+
 /// Memory was written, by the game's processor or by a copy on the card.
 pub fn Textures.memory_wrote(mut t: Textures, place: u64, bytes: u64) {
     if bytes == 0 {
@@ -682,6 +774,12 @@ priv fn Textures.save_one(
         for s in spans {
             r.copy_memory(mut g, memory.part(at, s.bytes)?, s)?
             at += s.bytes
+        }
+    }
+    if !saved.is_empty() {
+        let upcoming = g.upcoming()
+        for s in spans {
+            t.decoder.note_gpu_write(s.place, s.bytes, upcoming)
         }
     }
     for part in saved {
@@ -870,7 +968,7 @@ pub fn Textures.tidy(
     mut r: gpu.Recorder
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     t.copier.clear_recorded()
-    t.decoder.clear_recorded()
+    t.decoder.clear_recorded(g.completed)
     let kept: Vec<u64> = []
     let list = std.mem.replace(mut t.idle, [])
     for id in list {
@@ -1003,6 +1101,9 @@ priv fn Textures.detach(
     let name = Name { place: t.all[id].spans[0].place, desc: t.all[id].desc }
     if t.named.lookup(name) == .Some(id) {
         let _ = t.named.remove(name)
+    }
+    if !t.linear_r8.is_empty() {
+        t.linear_r8.retain { e => e.id != id }
     }
     t.drop_views(mut g, id)?
     r.ordering.forget(t.all[id].image.raw)
