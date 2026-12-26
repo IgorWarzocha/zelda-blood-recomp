@@ -10,12 +10,15 @@ namespace render
 /// Launches that are worth handing over at once, and those that are when what
 /// is drawn into changes anyway.
 priv const FULL: u64 = 768
-priv const PLENTY: u64 = 256
-/// What is worth it when the card has little left to do.
-priv const HUNGRY_DRAWS: u64 = 16
-priv const HUNGRY_DISPATCHES: u64 = 8
-/// Launches between looks at how the card is doing.
-priv const GLANCE: u64 = 16
+priv const PLENTY: u64 = 384
+/// What is worth it at a pass boundary when the card is idle.
+priv const HUNGRY_DRAWS: u64 = 64
+priv const HUNGRY_DISPATCHES: u64 = 16
+/// What is worth splitting an open pass for when the card is truly idle.
+priv const MID_PASS_DRAWS: u64 = 128
+priv const MID_PASS_DISPATCHES: u64 = 32
+/// Launches between mid-pass checks for an idle card.
+priv const GLANCE: u64 = 64
 /// Lists called from lists called from lists.
 priv const DEEPEST: u64 = 8
 /// Bits of a barrier that show others arguments and shader writes.
@@ -36,8 +39,8 @@ struct Queue {
     steps: Vec<Step>
     /// Lists of the step being run that are still to come, last first.
     lists: Vec<u64>
-    /// Where it is in the list being run and in those that called it.
-    calls: Vec<nvn_api.Reader>
+    /// Next command address in the list being run and in those that called it.
+    calls: Vec<u64>
     /// Reusable scratch list of readers for `Lane.foresee`.
     ahead: Vec<nvn_api.Reader>
     /// Bytes of commands and control run since the game was last told.
@@ -80,7 +83,7 @@ fn Queue.run(
             continue
         }
         if !q.lists.is_empty() {
-            q.calls.push(nvn_api.Reader.new(q.lists.pop() ?? nvn_api.EMPTY_LIST))
+            q.calls.push(q.lists.pop() ?? nvn_api.EMPTY_LIST)
             // Nobody knows yet whether the samples will be asked for.
             q.lane.counting = true
             continue
@@ -130,17 +133,29 @@ priv fn Queue.run_list(
     f: nvn_api.Front,
     mut moved: bool
 ) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
-    let c = q.calls[q.calls.len() - 1]
+    let next = q.calls[q.calls.len() - 1]
     let bytes: u64 = 0
     loop {
-        let before = c
-        let .Some(head) = c.read() else {
-            let _ = q.calls.pop() ?? c
+        if next == nvn_api.EMPTY_LIST {
+            let _ = q.calls.pop() ?? nvn_api.EMPTY_LIST
             q.count(bytes, CONTROL_BYTES)
             return true
         }
-        if q.lane.registers.set(head, c) {
-            bytes += c.length()
+        let head = std.ffi.Ptr.from_raw<nvn_api.Head>(next).read()
+        while head.op == .Jump {
+            next = std.ffi.Ptr.from_raw<u64>(next + 8).read()
+            head = std.ffi.Ptr.from_raw<nvn_api.Head>(next).read()
+        }
+        if head.op == .Finish {
+            let _ = q.calls.pop() ?? nvn_api.EMPTY_LIST
+            q.count(bytes, CONTROL_BYTES)
+            return true
+        }
+        let at = next
+        let len: u64 = if head.op == .Upload { 16 + ((head.b.to_u64() + 7) & ~7) } else { head.words.to_u64() * 8 }
+        next += len
+        if q.lane.registers.set(head, at) {
+            bytes += len
             if head.op == .Targets && w.is_worth_submitting()? {
                 let _ = w.submit(f)?
             }
@@ -148,42 +163,42 @@ priv fn Queue.run_list(
         }
         match head.op {
             .Call => {
-                bytes += c.length()
-                q.calls[q.calls.len() - 1] = c
+                bytes += len
+                q.calls[q.calls.len() - 1] = next
                 q.count(bytes, 0)
-                let list = c.get<u64>(1)
+                let list = cmd_get<u64>(at, 1)
                 if q.calls.len() >= DEEPEST {
                     w.complain("lists that call each other", list)
                 } else {
-                    q.calls.push(nvn_api.Reader.new(list))
+                    q.calls.push(list)
                 }
                 moved = true
                 return true
             }
             .WaitFence | .WaitEvent => {
                 let ready = if head.op == .WaitFence {
-                    w.is_past_fence(f, c.get<u64>(1))
+                    w.is_past_fence(f, cmd_get<u64>(at, 1))
                 } else {
-                    w.has_event(Event { address: c.get<u64>(1), value: head.b, at_least: head.a != 0 })?
+                    w.has_event(Event { address: cmd_get<u64>(at, 1), value: head.b, at_least: head.a != 0 })?
                 }
                 if !ready {
-                    q.calls[q.calls.len() - 1] = before
+                    q.calls[q.calls.len() - 1] = at
                     q.count(bytes, 0)
                     return false
                 }
                 w.wait_on_card()?
             }
-            .Fence => w.fence(f, q.number, c.get<u64>(1))
+            .Fence => w.fence(f, q.number, cmd_get<u64>(at, 1))
             .ResetSamples => {
                 w.card.recorder.reset_samples(mut w.card.gpu)?
-                q.lane.counting = wants_samples(c)
+                q.lane.counting = wants_samples(next)
             }
             .ReportSamples => {
-                w.report(c.get<u64>(1), head) catch {
+                w.report(cmd_get<u64>(at, 1), head) catch {
                     Fault { why, value } => w.complain(why, value)
                     _ => w.check_card(head.op)?
                 }
-                q.lane.counting = wants_samples(c)
+                q.lane.counting = wants_samples(next)
             }
             _ => {
                 w.check_gate()?
@@ -193,30 +208,33 @@ priv fn Queue.run_list(
                         q.ahead.push(nvn_api.Reader.new(list))
                     }
                     for i in 0..q.calls.len() - 1 {
-                        q.ahead.push(q.calls[i])
+                        q.ahead.push(nvn_api.Reader.new(q.calls[i]))
                     }
-                    q.ahead.push(c)
+                    q.ahead.push(nvn_api.Reader.new(next))
                     q.lane.foresee(mut w, mut q.ahead)?
                 }
-                q.lane.perform(mut w, head, c) catch {
+                let launches_before = w.draws + w.dispatches
+                q.lane.perform(mut w, head, at) catch {
                     Fault { why, value } => w.complain(why, value)
                     _ => w.check_card(head.op)?
                 }
-                // Stopping halfway through a pass costs the card less than waiting
-                // for the rest of it.
-                if w.draws + w.dispatches >= FULL || ((w.draws + w.dispatches) % GLANCE == GLANCE - 1 && w.is_starving()?) {
+                // Stopping halfway through a pass only pays off for huge passes
+                // or when the card is completely idle with enough work to feed it.
+                let launches = w.draws + w.dispatches
+                if launches != launches_before && w.gates.shut.is_none()
+                    && (launches >= FULL || (launches % GLANCE == 0 && w.is_mid_pass_starving()?)) {
                     let _ = w.submit(f)?
                 }
             }
         }
-        bytes += c.length()
+        bytes += len
         moved = true
     }
 }
 
 /// Whether anything up to the next reset asks how many samples passed.
-priv fn wants_samples(c: nvn_api.Reader) -> bool needs { std.Unsafe } {
-    let ahead = c
+priv fn wants_samples(start: u64) -> bool needs { std.Unsafe } {
+    let ahead = nvn_api.Reader.new(start)
     while ahead.read() is .Some(head) {
         if head.op == .ResetSamples {
             return false
@@ -238,66 +256,66 @@ priv fn Lane.perform(
     mut q: Lane,
     mut w: World,
     head: nvn_api.Head,
-    c: nvn_api.Reader
+    at: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { shader.Error, gpu.Error, Fault } {
     let low = (head.a & 0xff).to_u32()
     let high = (head.a >> 8).to_u32()
     match head.op {
         .Draw => {
-            let (first, first_instance) = halves(c.get<u64>(1))
-            let (instances, _) = halves(c.get<u64>(2))
+            let (first, first_instance) = halves(cmd_get<u64>(at, 1))
+            let (instances, _) = halves(cmd_get<u64>(at, 2))
             q.draw(mut w, .Vertices { primitive: low, count: head.b, first, instances, first_instance })?
         }
         .DrawIndexed => {
-            let (base, first_instance) = halves(c.get<u64>(2))
-            let (instances, _) = halves(c.get<u64>(3))
+            let (base, first_instance) = halves(cmd_get<u64>(at, 2))
+            let (instances, _) = halves(cmd_get<u64>(at, 3))
             q.draw(mut w, .Indexed {
-                primitive: low, kind: high, count: head.b, address: c.get<u64>(1), base: base.to_i32(), instances, first_instance
+                primitive: low, kind: high, count: head.b, address: cmd_get<u64>(at, 1), base: base.to_i32(), instances, first_instance
             })?
         }
-        .DrawIndirect => q.draw(mut w, .Indirect { primitive: low, address: c.get<u64>(1) })?
+        .DrawIndirect => q.draw(mut w, .Indirect { primitive: low, address: cmd_get<u64>(at, 1) })?
         .DrawIndexedIndirect => {
-            q.draw(mut w, .IndexedIndirect { primitive: low, kind: high, address: c.get<u64>(1), indices: c.get<u64>(2) })?
+            q.draw(mut w, .IndexedIndirect { primitive: low, kind: high, address: cmd_get<u64>(at, 1), indices: cmd_get<u64>(at, 2) })?
         }
         .DrawMesh => {
-            let (x, y) = halves(c.get<u64>(1))
-            let (z, _) = halves(c.get<u64>(2))
+            let (x, y) = halves(cmd_get<u64>(at, 1))
+            let (z, _) = halves(cmd_get<u64>(at, 2))
             q.draw(mut w, .Mesh { first: head.b, x, y, z })?
         }
-        .DrawMeshIndirect => q.draw(mut w, .MeshIndirect { one: head.a != 0, address: c.get<u64>(1) })?
+        .DrawMeshIndirect => q.draw(mut w, .MeshIndirect { one: head.a != 0, address: cmd_get<u64>(at, 1) })?
         .Dispatch => {
-            let (x, y) = halves(c.get<u64>(1))
+            let (x, y) = halves(cmd_get<u64>(at, 1))
             q.dispatch(mut w, .Some([x, y, head.b]), 0)?
         }
-        .DispatchIndirect => q.dispatch(mut w, .None, c.get<u64>(1))?
+        .DispatchIndirect => q.dispatch(mut w, .None, cmd_get<u64>(at, 1))?
         .ClearColor => {
-            q.clear_color(mut w, (low & 15).to_u64(), low >> 4, head.b, c.get<[u32; 4]>(1))?
+            q.clear_color(mut w, (low & 15).to_u64(), low >> 4, head.b, cmd_get<[u32; 4]>(at, 1))?
         }
         .ClearDepthStencil => {
-            let (stencil, _) = halves(c.get<u64>(1))
+            let (stencil, _) = halves(cmd_get<u64>(at, 1))
             let depth: Option<u32> = if low != 0 { .Some(head.b) } else { .None }
             q.clear_depth(mut w, depth, high, stencil)?
         }
         .ClearTexture => {
-            w.clear_texture(c.get<nvn_api.Bound>(1), c.get<nvn_api.Region>(4), low & 15, low >> 4, c.get<[u32; 4]>(7))?
+            w.clear_texture(cmd_get<nvn_api.Bound>(at, 1), cmd_get<nvn_api.Region>(at, 4), low & 15, low >> 4, cmd_get<[u32; 4]>(at, 7))?
         }
         .BufferToTexture | .TextureToBuffer => {
             let (row, slice) = (q.registers.row_stride, q.registers.image_stride)
             w.card.copy_texels(
-                c.get<u64>(1), c.get<nvn_api.Bound>(2), c.get<nvn_api.Region>(5), row, slice, head.op == .BufferToTexture
+                cmd_get<u64>(at, 1), cmd_get<nvn_api.Bound>(at, 2), cmd_get<nvn_api.Region>(at, 5), row, slice, head.op == .BufferToTexture
             )?
         }
         .TextureToTexture => {
             w.card.copy_textures(
-                c.get<nvn_api.Bound>(1), c.get<nvn_api.Region>(4), c.get<nvn_api.Bound>(7), c.get<nvn_api.Region>(10)
+                cmd_get<nvn_api.Bound>(at, 1), cmd_get<nvn_api.Region>(at, 4), cmd_get<nvn_api.Bound>(at, 7), cmd_get<nvn_api.Region>(at, 10)
             )?
         }
-        .CopyBuffer => w.card.copy_buffer(c.get<u64>(1), c.get<u64>(2), c.get<u64>(3))?
-        .ClearBuffer => w.card.clear_buffer(c.get<u64>(1), c.get<u64>(2), head.b)?
+        .CopyBuffer => w.card.copy_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), cmd_get<u64>(at, 3))?
+        .ClearBuffer => w.card.clear_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), head.b)?
         .Upload => {
             let bytes = Vec.filled(head.b.to_u64(), 0u8)
-            guest.read(c.at + 16, mut bytes)
-            w.card.upload(c.get<u64>(1), bytes)?
+            guest.read(at + 16, mut bytes)
+            w.card.upload(cmd_get<u64>(at, 1), bytes)?
         }
         .Barrier => {
             w.card.recorder.barrier(mut w.card.gpu, head.b)?
@@ -306,8 +324,8 @@ priv fn Lane.perform(
                 w.card.verdicts.clear()
             }
         }
-        .ReportTime => w.report(c.get<u64>(1), head)?
-        .SignalEvent => w.signal(c.get<u64>(1), head.b, head.a != 0)?
-        _ => fail Fault { why: "unknown command", value: c.at }
+        .ReportTime => w.report(cmd_get<u64>(at, 1), head)?
+        .SignalEvent => w.signal(cmd_get<u64>(at, 1), head.b, head.a != 0)?
+        _ => fail Fault { why: "unknown command", value: at }
     }
 }

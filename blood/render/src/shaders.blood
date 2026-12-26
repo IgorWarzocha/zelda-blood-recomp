@@ -44,6 +44,17 @@ struct Program {
     stages: [u64; 8]
 }
 
+priv const PROG_CACHE_SIZE: u64 = 1024
+priv const PROG_CACHE_MASK: u64 = PROG_CACHE_SIZE - 1
+
+@derive(Copy)
+priv struct ProgSlot {
+    /// `program_id + 1`, or 0 when empty.
+    key: u64
+    /// `shader_index + 1`, or 0 when none.
+    stages: [u32; 8]
+}
+
 linear struct Shaders {
     all: Vec<Shader>
     facts: Vec<Prepared>
@@ -51,6 +62,11 @@ linear struct Shaders {
     priv own: Vec<Option<gpu.Buffer>>
     priv known: Map<Digest, u64>
     programs: Map<u32, Program>
+    /// Bumped whenever `programs` changes.
+    programs_rev: u64
+    /// Direct-mapped program lookup cache to avoid `Map` hashing per draw.
+    priv prog_cache: Vec<ProgSlot>
+    priv has_zero_program: bool
     /// Mesh shaders read together with the task shader before them.
     priv pairs: Map<(u64, u64), u64>
     priv kit: Kit
@@ -69,7 +85,9 @@ fn Shaders.new(
     move outcomes: std.sync.Channel<Outcome>
 ) -> Shaders needs { std.sys.Fs } {
     Shaders {
-        all: [], facts: [], own: [], known: Map.new(), programs: Map.new(), pairs: Map.new()
+        all: [], facts: [], own: [], known: Map.new(), programs: Map.new(), programs_rev: 1
+        prog_cache: Vec.filled(PROG_CACHE_SIZE, ProgSlot { key: 0, stages: [0; 8] })
+        has_zero_program: false, pairs: Map.new()
         kit, habits: Habits.load(habits), jobs, claims, outcomes
     }
 }
@@ -131,14 +149,48 @@ fn Shaders.install(mut s: Shaders, id: u32, sources: [nvn_api.ShaderSource]) fai
         let _ = s.pair(made.stages[MESH] - 1, made.stages[TASK] - 1)?
     }
     s.programs.insert(id, made)
+    s.programs_rev += 1
+    if id == 0 {
+        s.has_zero_program = true
+    }
+    let idx = id.to_u64() & PROG_CACHE_MASK
+    let key = id.to_u64() + 1
+    let packed: [u32; 8] = [0; 8]
+    let fits = true
+    for i in 0..8 {
+        if made.stages[i] > std.u32.MAX.to_u64() {
+            fits = false
+            break
+        }
+        packed[i] = made.stages[i].to_u32()
+    }
+    if fits {
+        s.prog_cache[idx] = ProgSlot { key, stages: packed }
+    } else if s.prog_cache[idx].key == key {
+        s.prog_cache[idx].key = 0
+    }
+}
+
+/// The shader a program ID gives a stage.
+@inline
+fn Shaders.bound_id(s: Shaders, id: u32, stage: u64) -> Option<u64> {
+    if id == 0 && !s.has_zero_program {
+        return .None
+    }
+    let slot = s.prog_cache[id.to_u64() & PROG_CACHE_MASK]
+    if slot.key == id.to_u64() + 1 {
+        let v = slot.stages[stage]
+        return if v == 0 { .None } else { .Some(v.to_u64() - 1) }
+    }
+    let .Some(p) = s.programs.get_view(id) else {
+        return .None
+    }
+    if p.stages[stage] == 0 { .None } else { .Some(p.stages[stage] - 1) }
 }
 
 /// The shader the bound programs give a stage.
 fn Shaders.bound(s: Shaders, q: Registers, stage: u64) -> Option<u64> {
-    let .Some(p) = s.programs.get_view(q.programs[stage]) else {
-        return .None
-    }
-    if p.stages[stage] == 0 { .None } else { .Some(p.stages[stage] - 1) }
+    s.bound_id(q.programs[stage], stage)
 }
 
 /// The mesh shader as it is when this task shader runs before it.

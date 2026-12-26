@@ -24,6 +24,31 @@ struct Frame {
     shown: nvn_api.Moment
 }
 
+/// Opt-in render-thread idle & submission-gap counters (`ZELDA_GPU_STATS=1`).
+struct IdleStats {
+    enabled: bool
+    frames: u64
+    idle_wait_ns: u64
+    gate_shut_ns: u64
+    gate_shut_t0: u64
+    first_submit_ns: u64
+    first_submit_t0: u64
+    woke_from_idle: bool
+    submits: u64
+    sealed_hands: u64
+    draws: u64
+    dispatches: u64
+    window_start_ns: u64
+}
+
+fn IdleStats.new(enabled: bool) -> IdleStats {
+    IdleStats {
+        enabled, frames: 0, idle_wait_ns: 0, gate_shut_ns: 0, gate_shut_t0: 0
+        first_submit_ns: 0, first_submit_t0: 0, woke_from_idle: false
+        submits: 0, sealed_hands: 0, draws: 0, dispatches: 0, window_start_ns: 0
+    }
+}
+
 /// Everything draws of any queue need.
 linear struct World {
     card: Card
@@ -52,6 +77,7 @@ linear struct World {
     screen: std.sync.Sink<Frame>
     /// How often each complaint came up.
     complaints: Map<str, u64>
+    idle_stats: IdleStats
 }
 
 fn World.new(
@@ -64,10 +90,12 @@ fn World.new(
     move screen: std.sync.Sink<Frame>,
     move returned: std.sync.Channel<(gpu.Image, gpu.Wait)>
 ) -> World {
+    let stats_enabled = card.gpu.stats_enabled
     World {
         card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
         frame: .None, spare: Vec.with_capacity(3), returned, watch, screen, complaints: Map.new()
+        idle_stats: IdleStats.new(stats_enabled)
     }
 }
 
@@ -132,7 +160,7 @@ fn World.signal(
     address: u64,
     value: u32,
     add: bool
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     let to = w.card.space.span(mut w.card.gpu, address, 4)?
     let _ = w.gates.by_card.insert(address)
     if w.gates.shut is .Some(e) {
@@ -247,17 +275,32 @@ fn World.show(
 /// Whether it pays to hand over what there is, now that the next draws go
 /// elsewhere anyway.
 fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
-    w.draws + w.dispatches >= PLENTY || w.card.gpu.is_heavy() || w.card.textures.is_heavy() || w.is_starving()?
+    if w.card.gpu.is_heavy() || w.card.textures.is_heavy() {
+        return true
+    }
+    if w.gates.shut.is_some() {
+        return false
+    }
+    w.draws + w.dispatches >= PLENTY || w.is_starving()?
 }
 
-/// Whether there is something for a card that has little left to do.
+/// Whether there is enough work at a pass boundary to feed an idle card.
 fn World.is_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
     // The card gets none of it while a gate is shut.
     if w.gates.shut.is_some() || (w.draws < HUNGRY_DRAWS && w.dispatches < HUNGRY_DISPATCHES) {
         return false
     }
     w.card.gpu.collect()?
-    w.card.gpu.submitted() <= w.card.gpu.completed + 1
+    w.card.gpu.submitted() <= w.card.gpu.completed
+}
+
+/// Whether an open pass has enough work to justify splitting for an idle card.
+fn World.is_mid_pass_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
+    if w.gates.shut.is_some() || (w.draws < MID_PASS_DRAWS && w.dispatches < MID_PASS_DISPATCHES) {
+        return false
+    }
+    w.card.gpu.collect()?
+    w.card.gpu.submitted() <= w.card.gpu.completed
 }
 
 /// Whether anything waits for the commands being recorded.
@@ -271,7 +314,7 @@ fn World.is_wanted(w: World) -> bool {
 fn World.submit(
     mut w: World,
     f: nvn_api.Front
-) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
     w.card.recorder.finish(mut w.card.gpu)?
@@ -280,6 +323,16 @@ fn World.submit(
     }
     let value = if w.gates.shut.is_some() { w.card.gpu.seal()? } else { w.card.gpu.submit([], .None)? }
     w.card.gpu.collect()?
+    if w.idle_stats.enabled {
+        if w.idle_stats.first_submit_t0 != 0 {
+            w.idle_stats.first_submit_ns += std.sys.Clock.now() - w.idle_stats.first_submit_t0
+            w.idle_stats.first_submit_t0 = 0
+            w.idle_stats.woke_from_idle = false
+        }
+        w.idle_stats.submits += 1
+        w.idle_stats.draws += w.draws
+        w.idle_stats.dispatches += w.dispatches
+    }
     w.draws = 0
     w.dispatches = 0
     for s in mut w.gates.signals {
@@ -298,6 +351,27 @@ fn World.submit(
             .Some(gpu.Picture { after: gpu.Wait { semaphore: w.card.gpu.timeline.semaphore, value }, ..p })
         } else { .None }
         let _ = w.screen.send(Frame { picture: ready, interval, shown })
+        if w.idle_stats.enabled {
+            let now = std.sys.Clock.now()
+            if w.idle_stats.window_start_ns == 0 {
+                w.idle_stats.window_start_ns = now
+            }
+            w.idle_stats.frames += 1
+            if w.idle_stats.frames % 60 == 0 {
+                let wall_ns = now - w.idle_stats.window_start_ns
+                std.sys.Stdio.eprintln(
+                    "render_idle frames=60 wall_ns=$wall_ns idle_wait_ns=${w.idle_stats.idle_wait_ns} gate_shut_ns=${w.idle_stats.gate_shut_ns} first_submit_ns=${w.idle_stats.first_submit_ns} submits=${w.idle_stats.submits} sealed_hands=${w.idle_stats.sealed_hands} draws=${w.idle_stats.draws} dispatches=${w.idle_stats.dispatches}"
+                )
+                w.idle_stats.idle_wait_ns = 0
+                w.idle_stats.gate_shut_ns = 0
+                w.idle_stats.first_submit_ns = 0
+                w.idle_stats.submits = 0
+                w.idle_stats.sealed_hands = 0
+                w.idle_stats.draws = 0
+                w.idle_stats.dispatches = 0
+                w.idle_stats.window_start_ns = now
+            }
+        }
     }
     value
 }

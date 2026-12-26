@@ -1261,7 +1261,7 @@ def main() -> int:
     c_lines.append("void zvk_default_env(const char *name, const char *value) { setenv(name, value, 0); }")
     c_lines.append("void zvk_store(uint64_t at, const void *p, uint64_t len, uint64_t size) {")
     c_lines.append("    uint64_t bytes = len * size;")
-    c_lines.append("    if (bytes <= 128 && (((uintptr_t)at | (uintptr_t)p) & 7) == 0) {")
+    c_lines.append("    if (bytes <= 512 && (((uintptr_t)at | (uintptr_t)p) & 7) == 0) {")
     c_lines.append("        uint64_t *dst = (uint64_t *)(uintptr_t)at;")
     c_lines.append("        const uint64_t *src = (const uint64_t *)p;")
     c_lines.append("        uint64_t words = bytes >> 3;")

@@ -127,6 +127,8 @@ pub struct Gpu {
     sealed: Vec<Body>
     running: Vec<Body>
     arena: vulkan_sys.CallArena
+    submit_scratch: SubmitScratch
+    submit_batches: Vec<(u64, u64)>
 }
 
 /// Bytes ready for the GPU to copy from.
@@ -198,6 +200,8 @@ priv fn Gpu.start(
         sealed: []
         running: []
         arena: a
+        submit_scratch: SubmitScratch.new()
+        submit_batches: Vec.with_capacity(4)
     }
 }
 
@@ -364,15 +368,16 @@ pub fn Gpu.hand_over(mut g: Gpu, waits: [Wait], ready: Option<u64>) needs { vulk
     if g.sealed.len() == 0 {
         return
     }
-    let batches: Vec<Batch> = []
+    g.submit_batches.clear()
     for body in g.sealed {
-        batches.push(Batch { commands: [body.command], value: body.value })
+        g.submit_batches.push((body.command, body.value))
     }
-    let all = std.mem.replace(mut g.first, [])
     for w in waits {
-        all.push(w)
+        g.first.push(w)
     }
-    g.timeline.submit(mut g.arena, g.queue, batches, all, ready)?
+    let submitted = try g.timeline.submit_commands(mut g.arena, mut g.submit_scratch, g.queue, g.submit_batches, g.first, ready)
+    g.first.clear()
+    submitted?
     g.running.append_move(std.mem.replace(mut g.sealed, []))
 }
 

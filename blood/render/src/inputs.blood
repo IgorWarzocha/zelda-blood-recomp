@@ -70,6 +70,11 @@ priv fn shared_same(a: Shared, b: Shared) -> bool {
         && a.tables.textures == b.tables.textures && a.tables.samplers == b.tables.samplers
 }
 
+@inline
+priv fn bank_same(a: shader_banks.ConstantBank, b: shader_banks.ConstantBank) -> bool {
+    a.address == b.address && a.bytes == b.bytes && a.flags == b.flags
+}
+
 priv fn Launch.same(a: Launch, b: Launch) -> bool {
     a.first_group == b.first_group && patch_same(a.patch, b.patch) && a.first == b.first
         && a.words[0] == b.words[0] && a.words[1] == b.words[1] && a.words[2] == b.words[2]
@@ -140,6 +145,12 @@ struct Inputs {
     patched: bool
     /// The root says something else now.
     dirty: bool
+    /// At least one entry of `banks` changed since the last `send_root`.
+    banks_dirty: bool
+    /// Submission for which `address` holds a valid unpatched root copy (0 = none/patched).
+    root_submission: u64
+    root_first_group: u32
+    root_pools_rev: u64
 }
 
 fn Inputs.new() -> Inputs {
@@ -178,6 +189,18 @@ fn Inputs.new() -> Inputs {
         patches: []
         patched: false
         dirty: true
+        banks_dirty: true
+        root_submission: 0
+        root_first_group: 0
+        root_pools_rev: 0
+    }
+}
+
+@inline
+priv fn Inputs.set_bank(mut n: Inputs, slot: u64, value: shader_banks.ConstantBank) {
+    if !bank_same(n.banks[slot], value) {
+        n.banks[slot] = value
+        n.banks_dirty = true
     }
 }
 
@@ -343,30 +366,29 @@ priv fn Inputs.gather(
         if full {
             n.ubo_reads_mask = 0
             for bank in FIRST_BUFFER..ROOTS {
-                n.banks[bank] = NO_BANK
-                if (p.buffers >> bank.to_u32()) & 1 == 0 {
-                    continue
-                }
-                let slot = bank - FIRST_BUFFER
-                let r = b.uniforms[slot]
-                if r.address == 0 || r.size == 0 {
-                    continue
-                }
-                let (cr, cs, crev) = n.ubo_cache[slot]
-                let found: Option<gpu.Span> = if crev == rev && cr.address == r.address && cr.size == r.size {
-                    .Some(cs)
-                } else {
-                    let resolved = c.buffer(r)?
-                    if resolved is .Some(sp) {
-                        n.ubo_cache[slot] = (r, sp, rev)
+                let next_bank = NO_BANK
+                if (p.buffers >> bank.to_u32()) & 1 != 0 {
+                    let slot = bank - FIRST_BUFFER
+                    let r = b.uniforms[slot]
+                    if r.address != 0 && r.size != 0 {
+                        let (cr, cs, crev) = n.ubo_cache[slot]
+                        let found: Option<gpu.Span> = if crev == rev && cr.address == r.address && cr.size == r.size {
+                            .Some(cs)
+                        } else {
+                            let resolved = c.buffer(r)?
+                            if resolved is .Some(sp) {
+                                n.ubo_cache[slot] = (r, sp, rev)
+                            }
+                            resolved
+                        }
+                        if found is .Some(sp) {
+                            next_bank = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                            n.ubo_reads[slot] = (sp.place, sp.bytes)
+                            n.ubo_reads_mask |= 1u32 << slot.to_u32()
+                        }
                     }
-                    resolved
                 }
-                if found is .Some(sp) {
-                    n.banks[bank] = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
-                    n.ubo_reads[slot] = (sp.place, sp.bytes)
-                    n.ubo_reads_mask |= 1u32 << slot.to_u32()
-                }
+                n.set_bank(bank, next_bank)
             }
         } else {
             let left = driver_dirty & 0xffff
@@ -377,36 +399,39 @@ priv fn Inputs.gather(
                 if bank >= ROOTS {
                     break
                 }
-                n.banks[bank] = NO_BANK
                 let bit = 1u32 << slot.to_u32()
                 n.ubo_reads_mask &= ~bit
-                if (p.buffers >> bank.to_u32()) & 1 == 0 {
-                    continue
-                }
-                let r = b.uniforms[slot]
-                if r.address == 0 || r.size == 0 {
-                    continue
-                }
-                let (cr, cs, crev) = n.ubo_cache[slot]
-                let found: Option<gpu.Span> = if crev == rev && cr.address == r.address && cr.size == r.size {
-                    .Some(cs)
-                } else {
-                    let resolved = c.buffer(r)?
-                    if resolved is .Some(sp) {
-                        n.ubo_cache[slot] = (r, sp, rev)
+                let next_bank = NO_BANK
+                if (p.buffers >> bank.to_u32()) & 1 != 0 {
+                    let r = b.uniforms[slot]
+                    if r.address != 0 && r.size != 0 {
+                        let (cr, cs, crev) = n.ubo_cache[slot]
+                        let found: Option<gpu.Span> = if crev == rev && cr.address == r.address && cr.size == r.size {
+                            .Some(cs)
+                        } else {
+                            let resolved = c.buffer(r)?
+                            if resolved is .Some(sp) {
+                                n.ubo_cache[slot] = (r, sp, rev)
+                            }
+                            resolved
+                        }
+                        if found is .Some(sp) {
+                            next_bank = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                            n.ubo_reads[slot] = (sp.place, sp.bytes)
+                            n.ubo_reads_mask |= bit
+                        }
                     }
-                    resolved
                 }
-                if found is .Some(sp) {
-                    n.banks[bank] = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
-                    n.ubo_reads[slot] = (sp.place, sp.bytes)
-                    n.ubo_reads_mask |= bit
-                }
+                n.set_bank(bank, next_bank)
             }
         }
         if full || (driver_dirty >> 16) != 0 {
             n.ssbo_reads_mask = 0
-            n.hints = c.find_storage(p.analysis, b, mut n.ssbo_reads, mut n.ssbo_reads_mask, mut n.ssbo_cache, mut n.ssbo_found, mut n.ssbo_words)?
+            let next_hints = c.find_storage(p.analysis, b, mut n.ssbo_reads, mut n.ssbo_reads_mask, mut n.ssbo_cache, mut n.ssbo_found, mut n.ssbo_words)?
+            if next_hints.0 != n.hints.0 || next_hints.1 != n.hints.1 {
+                n.hints = next_hints
+                n.dirty = true
+            }
             n.hints_rev = rev
         }
     }
@@ -458,21 +483,33 @@ fn Inputs.prepare(
             n.fill_launch(compute, launch)
         }
         n.upload(mut c, s.facts[facts], s.own_constants(facts), b, stale, launch, relaunched, fresh, !same)?
-        n.dirty = true
     }
     n.find_images(mut c, s.facts[facts].variants[n.variant], b, shared.tables)?
+    let upcoming = c.gpu.upcoming()
     n.facts = facts
     n.shader = .Some(at)
-    n.submission = c.gpu.upcoming()
+    n.submission = upcoming
     n.revision = c.space.revision
     n.launch = launch
     n.outputs = outputs
     b.stale = 0
     b.driver_dirty = 0
-    if n.dirty || !shared_same(n.shared, shared) {
+    let patched_root = patch_is_groups_one(launch.patch)
+    let need_root = n.root_submission != upcoming
+        || patched_root
+        || n.banks_dirty
+        || n.dirty
+        || !shared_same(n.shared, shared)
+        || n.root_first_group != launch.first_group
+        || n.root_pools_rev != c.pools_revision
+    if need_root {
         n.shared = shared
         n.send_root(mut c, launch)?
         n.dirty = false
+        n.banks_dirty = false
+        n.root_first_group = launch.first_group
+        n.root_pools_rev = c.pools_revision
+        n.root_submission = if patched_root { 0 } else { upcoming }
     }
 }
 
@@ -497,27 +534,34 @@ priv fn Inputs.upload(
         // The card writes into this one, so it cannot be shared.
         n.send_patched(mut c, compute, launch, patch, p.variants[n.variant].first_instance)?
     } else if changed || stale & DRIVER_STALE != 0 || (compute && stale != 0) || (relaunched && (compute || reads[DRIVER] > 0x644)) || n.patched {
-        n.banks[DRIVER] = send(mut c.gpu, n.driver, reads[DRIVER], if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS })?
+        let driver_bank = send(mut c.gpu, n.driver, reads[DRIVER], if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS })?
+        n.set_bank(DRIVER, driver_bank)
     }
     n.patched = patch != 0
     if changed || stale & HANDLES_STALE != 0 {
         if reads[HANDLES] > 0 {
             n.ensure_handles(b, reads[HANDLES])
         }
-        n.banks[HANDLES] = send(mut c.gpu, n.handles, reads[HANDLES], HANDLE_WORDS)?
+        let handles_bank = send(mut c.gpu, n.handles, reads[HANDLES], HANDLE_WORDS)?
+        n.set_bank(HANDLES, handles_bank)
     }
     if changed || stale & CONSTANTS_STALE != 0 {
-        n.banks[ROOTS] = send(mut c.gpu, b.constants[0..64], reads[ROOTS], 64)?
+        let roots_bank = send(mut c.gpu, b.constants[0..64], reads[ROOTS], 64)?
+        n.set_bank(ROOTS, roots_bank)
     }
     if fresh {
-        n.banks[OWN] = if own != 0 {
+        let own_bank = if own != 0 {
             shader_banks.ConstantBank { address: own, bytes: p.analysis.program.constants_bytes, flags: TRUSTED }
         } else { NO_BANK }
+        n.set_bank(OWN, own_bank)
     }
     if changed {
         n.lists.clear()
         n.named.clear()
-        n.directory = (0, 0)
+        if n.directory.0 != 0 || n.directory.1 != 0 {
+            n.directory = (0, 0)
+            n.dirty = true
+        }
     }
 }
 
@@ -559,7 +603,7 @@ priv fn Inputs.send_patched(
     let count = if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS }
     let sent = c.gpu.put_operands(n.driver[0..count])?
     let all = sent.span(count * 4)
-    n.banks[DRIVER] = shader_banks.ConstantBank { address: sent.address, bytes: (count * 4).to_u32(), flags: if compute { TRUSTED } else { ampere_spirv.ACCESS_READ } }
+    n.set_bank(DRIVER, shader_banks.ConstantBank { address: sent.address, bytes: (count * 4).to_u32(), flags: if compute { TRUSTED } else { ampere_spirv.ACCESS_READ } })
     match l.patch {
         .Nothing => {}
         .Instance => {

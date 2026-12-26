@@ -125,7 +125,7 @@ uint64_t zvk_ptr_any(const void *p, uint64_t len) { (void)len; return (uint64_t)
 void zvk_default_env(const char *name, const char *value) { setenv(name, value, 0); }
 void zvk_store(uint64_t at, const void *p, uint64_t len, uint64_t size) {
     uint64_t bytes = len * size;
-    if (bytes <= 128 && (((uintptr_t)at | (uintptr_t)p) & 7) == 0) {
+    if (bytes <= 512 && (((uintptr_t)at | (uintptr_t)p) & 7) == 0) {
         uint64_t *dst = (uint64_t *)(uintptr_t)at;
         const uint64_t *src = (const uint64_t *)p;
         uint64_t words = bytes >> 3;

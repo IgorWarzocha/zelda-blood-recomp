@@ -112,17 +112,36 @@ fn Worker.run(
         let gate = r.world.gates.find()
         if gate.is_some() {
             r.world.gates.shut = gate
+            if r.world.idle_stats.enabled {
+                r.world.idle_stats.gate_shut_t0 = std.sys.Clock.now()
+            }
             r.run_queues(f)?
             continue
         }
         if r.world.gates.shut.is_none() {
+            let wait_t0: u64 = if r.world.idle_stats.enabled {
+                r.world.idle_stats.first_submit_t0 = 0
+                std.sys.Clock.now()
+            } else { 0 }
             let item = work.recv() catch {
                 std.sync.ChannelClosed { .. } => return
+            }
+            if r.world.idle_stats.enabled {
+                r.world.idle_stats.idle_wait_ns += std.sys.Clock.now() - wait_t0
+                r.world.idle_stats.woke_from_idle = true
             }
             r.take(f, move item)?
             continue
         }
+        let wait_t0: u64 = if r.world.idle_stats.enabled {
+            r.world.idle_stats.first_submit_t0 = 0
+            std.sys.Clock.now()
+        } else { 0 }
         let waited = work.recv_timeout(GATE_PATIENCE_NS)
+        if r.world.idle_stats.enabled {
+            r.world.idle_stats.idle_wait_ns += std.sys.Clock.now() - wait_t0
+            r.world.idle_stats.woke_from_idle = true
+        }
         match move waited {
             .Ok(item) => r.take(f, move item)?
             .Err(why) => {
@@ -150,7 +169,12 @@ priv fn Worker.take(
                 r.queues.push(Queue.new(r.queues.len().to_u32()))
             }
         }
-        .Submit { queue, lists } => r.step(f, queue, .Lists { lists })?
+        .Submit { queue, lists } => {
+            if r.world.idle_stats.enabled && r.world.idle_stats.woke_from_idle && r.world.idle_stats.first_submit_t0 == 0 {
+                r.world.idle_stats.first_submit_t0 = std.sys.Clock.now()
+            }
+            r.step(f, queue, .Lists { lists })?
+        }
         .Mark { queue, done } => r.step(f, queue, .Mark { done })?
         .Hold { queue, until } => r.step(f, queue, .Hold { until })?
         .Show { queue, picture, crop, interval, shown, done } => {
@@ -242,7 +266,7 @@ priv fn World.fetch(
     f: nvn_api.Front,
     address: u64,
     bytes: u64
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     let saved = false
     for (place, n) in w.card.space.places(address, bytes) {
         if place & gpu.GUEST_PLACE != 0 && w.card.textures.is_ahead(place, n) {
@@ -265,7 +289,7 @@ priv fn World.texels_out(
     address: u64,
     row: u64,
     image: u64
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error, Fault } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error, Fault } {
     let (buffer, p) = w.card.take_texels(from, texels)?
     let value = w.submit(f)?
     w.force_gate()?

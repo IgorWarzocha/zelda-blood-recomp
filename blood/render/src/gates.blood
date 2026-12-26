@@ -99,23 +99,41 @@ fn World.has_event(
 /// Hand over what was kept back if its gate has opened.
 fn World.check_gate(
     mut w: World
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
     let .Some(e) = w.gates.shut else {
         return
     }
     if e.is_met(guest.load_shared<u32>(e.address)) {
         w.gates.shut = .None
+        if w.idle_stats.enabled {
+            if w.idle_stats.gate_shut_t0 != 0 {
+                w.idle_stats.gate_shut_ns += std.sys.Clock.now() - w.idle_stats.gate_shut_t0
+                w.idle_stats.gate_shut_t0 = 0
+            }
+            if w.card.gpu.submitted() < w.card.gpu.timeline.signaled {
+                w.idle_stats.sealed_hands += 1
+            }
+        }
         w.card.gpu.hand_over([], .None)?
     }
 }
 
 /// Someone needs the card to get on whether the gate is open or not.
-fn World.force_gate(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+fn World.force_gate(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     let .Some(e) = w.gates.shut else {
         return
     }
     w.complain("work ahead of an event that did not come", e.address)
     w.gates.shut = .None
+    if w.idle_stats.enabled {
+        if w.idle_stats.gate_shut_t0 != 0 {
+            w.idle_stats.gate_shut_ns += std.sys.Clock.now() - w.idle_stats.gate_shut_t0
+            w.idle_stats.gate_shut_t0 = 0
+        }
+        if w.card.gpu.submitted() < w.card.gpu.timeline.signaled {
+            w.idle_stats.sealed_hands += 1
+        }
+    }
     w.card.gpu.hand_over([], .None)?
 }
 

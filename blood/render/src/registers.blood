@@ -256,15 +256,21 @@ fn Registers.new() -> Registers {
     }
 }
 
+/// Read a command operand word at `index` from a command starting at `at`.
+@inline(always)
+fn cmd_get<T: std.Copy>(at: u64, index: u64) -> T needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<T>(at + index * 8).read()
+}
+
 /// Take a command that only sets something. False means it does more.
-fn Registers.set(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) -> bool needs { std.Unsafe } {
+fn Registers.set(mut q: Registers, head: nvn_api.Head, at: u64) -> bool needs { std.Unsafe } {
     match head.op {
         .Engine | .TiledCache | .PointSize | .PatchSize => {}
         .TexturePool => {
-            q.textures = c.get<u64>(1)
+            q.textures = cmd_get<u64>(at, 1)
         }
         .SamplerPool => {
-            q.samplers = c.get<u64>(1)
+            q.samplers = cmd_get<u64>(at, 1)
         }
         .Program => {
             for stage in 0..8 {
@@ -275,87 +281,87 @@ fn Registers.set(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) -> boo
         }
         .Uniform => {
             let slot = (head.a >> 8).to_u64()
-            let to = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
+            let to = shader_banks.Range { address: cmd_get<u64>(at, 1), size: head.b.to_u64() }
             q.bindings[(head.a & 7).to_u64()].set_uniforms(slot, to)
         }
         .Storage => {
             let slot = (head.a >> 8).to_u64()
-            let to = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
+            let to = shader_banks.Range { address: cmd_get<u64>(at, 1), size: head.b.to_u64() }
             q.bindings[(head.a & 7).to_u64()].set_storage(slot, to)
         }
         .Handle => q.set_handle(head.a, 0, head.b.to_u64())
         .HandlesLater => {
-            let from = c.get<u64>(1)
+            let from = cmd_get<u64>(at, 1)
             let stage = (head.a & 7).to_u64()
             let base = (head.a >> 8).to_u64()
             let kind = (head.a >> 3) & 3
             q.bindings[stage].set_handles_later(kind, base, from, head.b.to_u64())
         }
-        .Constants => q.set_constants(head, c)
+        .Constants => q.set_constants(head, at)
         .Targets => {
             q.colors = (head.a & 0xff).to_u32()
             for i in 0..q.colors.to_u64() {
-                q.targets[i] = c.get<nvn_api.Bound>(1 + i * 3)
+                q.targets[i] = cmd_get<nvn_api.Bound>(at, 1 + i * 3)
             }
-            q.depth = if head.a & 0x100 != 0 { .Some(c.get<nvn_api.Bound>(1 + q.colors.to_u64() * 3)) } else { .None }
+            q.depth = if head.a & 0x100 != 0 { .Some(cmd_get<nvn_api.Bound>(at, 1 + q.colors.to_u64() * 3)) } else { .None }
             q.targets_stale = true
             q.raster_stale = true
         }
         .RateImage => {
-            q.rate_image = if head.a != 0 { .Some(c.get<nvn_api.Bound>(1)) } else { .None }
+            q.rate_image = if head.a != 0 { .Some(cmd_get<nvn_api.Bound>(at, 1)) } else { .None }
             q.targets_stale = true
         }
         .RatePalette => {
-            q.palettes[head.a.to_u64()] = c.get<u64>(1)
+            q.palettes[head.a.to_u64()] = cmd_get<u64>(at, 1)
         }
         .RatePaletteOn => {
             q.palette_on = head.a != 0
         }
         .VertexBuffer => {
-            q.vertices[head.a.to_u64()] = shader_banks.Range { address: c.get<u64>(1), size: head.b.to_u64() }
+            q.vertices[head.a.to_u64()] = shader_banks.Range { address: cmd_get<u64>(at, 1), size: head.b.to_u64() }
         }
         .VertexAttribs => {
             q.attributes = [0; 16]
             for i in 0..head.a.to_u64() {
-                q.attributes[i] = guest.load<u32>(c.at + 8 + i * 4)
+                q.attributes[i] = std.ffi.Ptr.from_raw<u32>(at + 8 + i * 4).read()
             }
             q.layout_stale = true
         }
         .VertexStreams => {
             q.streams = [(0, 0); 16]
             for i in 0..head.a.to_u64() {
-                let at = c.at + 8 + i * 8
-                q.streams[i] = (guest.load<u32>(at), guest.load<u32>(at + 4))
+                let p = at + 8 + i * 8
+                q.streams[i] = (std.ffi.Ptr.from_raw<u32>(p).read(), std.ffi.Ptr.from_raw<u32>(p + 4).read())
             }
             q.layout_stale = true
         }
         .Viewport => {
-            q.viewport = .Some(c.get<[f32; 4]>(1))
+            q.viewport = .Some(cmd_get<[f32; 4]>(at, 1))
         }
         .Scissor => {
-            q.scissor = .Some(c.get<[i32; 4]>(1))
+            q.scissor = .Some(cmd_get<[i32; 4]>(at, 1))
         }
         .DepthRange => {
-            q.depth_range = c.get<[f32; 2]>(1)
+            q.depth_range = cmd_get<[f32; 2]>(at, 1)
         }
         .AlphaRef => {
             q.alpha_reference = head.b
         }
         .RenderMode => {
             q.draws = if head.a == 0 { .Never } else if head.a == 1 { .Always } else if head.a == 2 { .IfEqual } else { .IfDifferent }
-            q.condition = if head.a > 1 { .Some(Condition { address: c.get<u64>(1), not_equal: head.a == 3 }) } else { .None }
+            q.condition = if head.a > 1 { .Some(Condition { address: cmd_get<u64>(at, 1), not_equal: head.a == 3 }) } else { .None }
         }
         .GeometryMode => {
             q.geometry_mode = head.a.to_u32()
         }
         .CopyRowStride => {
-            q.row_stride = c.get<u64>(1)
+            q.row_stride = cmd_get<u64>(at, 1)
         }
         .CopyImageStride => {
-            q.image_stride = c.get<u64>(1)
+            q.image_stride = cmd_get<u64>(at, 1)
         }
         _ => {
-            if !q.raster.set(head, c) {
+            if !q.raster.set(head, at) {
                 return false
             }
             q.raster_stale = true
@@ -372,11 +378,11 @@ priv fn Registers.set_handle(mut q: Registers, a: u16, at: u64, handle: u64) {
     q.bindings[stage].set_handle(kind, slot, handle)
 }
 
-priv fn Registers.set_constants(mut q: Registers, head: nvn_api.Head, c: nvn_api.Reader) needs { std.Unsafe } {
+priv fn Registers.set_constants(mut q: Registers, head: nvn_api.Head, at: u64) needs { std.Unsafe } {
     let bank = (head.a & 7).to_u64()
     let first = bank * 64 + (head.b & 0xffff).to_u64()
     let count = (head.b >> 16).to_u64()
-    let from = c.at + 8
+    let from = at + 8
     if head.a & 8 != 0 {
         q.bindings[COMPUTE].set_constants(from, first, count)
         return
@@ -388,14 +394,14 @@ priv fn Registers.set_constants(mut q: Registers, head: nvn_api.Head, c: nvn_api
     }
 }
 
-priv fn Raster.set(mut s: Raster, head: nvn_api.Head, c: nvn_api.Reader) -> bool needs { std.Unsafe } {
+priv fn Raster.set(mut s: Raster, head: nvn_api.Head, at: u64) -> bool needs { std.Unsafe } {
     match head.op {
         .BlendState => {
-            let packed = c.get<u64>(1)
+            let packed = cmd_get<u64>(at, 1)
             s.blends[packed & 7] = packed
         }
         .DepthStencilState => {
-            s.depth = c.get<u64>(1)
+            s.depth = cmd_get<u64>(at, 1)
         }
         .ColorState => {
             s.color = head.b
@@ -410,16 +416,16 @@ priv fn Raster.set(mut s: Raster, head: nvn_api.Head, c: nvn_api.Reader) -> bool
             s.alpha_to_coverage = head.a != 0
         }
         .DepthBounds => {
-            s.bounds = if head.a != 0 { .Some(c.get<[u32; 2]>(1)) } else { .None }
+            s.bounds = if head.a != 0 { .Some(cmd_get<[u32; 2]>(at, 1)) } else { .None }
         }
         .BlendColor => {
-            s.constants = c.get<[u32; 4]>(1)
+            s.constants = cmd_get<[u32; 4]>(at, 1)
         }
         .LineWidth => {
             s.line_width = head.b
         }
         .DepthBias => {
-            let rest = c.get<[u32; 2]>(1)
+            let rest = cmd_get<[u32; 2]>(at, 1)
             // The game gives the slope factor first, the card wants it last.
             s.bias = [rest[0], rest[1], head.b]
         }

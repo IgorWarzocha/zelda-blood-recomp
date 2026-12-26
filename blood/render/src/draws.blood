@@ -37,6 +37,11 @@ struct Lane {
     tables_sam: u64
     tables_rev: u64
     tables_val: Tables
+    /// Cached per-stage `Shaders.bound` lookup keyed by `(programs_rev, registers.programs[stage])`.
+    bound_rev: u64
+    bound_valid: u32
+    bound_prog: [u32; 8]
+    bound_shader: [u64; 8]
 }
 
 fn Lane.new() -> Lane {
@@ -54,7 +59,7 @@ fn Lane.new() -> Lane {
         output: .None
         state: gpu.RasterState {}
         counting: false
-        push: Vec.with_capacity(16)
+        push: Vec.filled(8, 0u64)
         stored: []
         reads: []
         streams: Vec.with_capacity(16)
@@ -62,7 +67,29 @@ fn Lane.new() -> Lane {
         tables_sam: 0
         tables_rev: 0
         tables_val: Tables { textures: .None, samplers: .None }
+        bound_rev: 0
+        bound_valid: 0
+        bound_prog: [0; 8]
+        bound_shader: [0; 8]
     }
+}
+
+@inline
+priv fn Lane.bound_shader(mut q: Lane, s: Shaders, stage: u64) -> Option<u64> {
+    let pid = q.registers.programs[stage]
+    let bit = 1u32 << stage.to_u32()
+    if q.bound_rev != s.programs_rev {
+        q.bound_rev = s.programs_rev
+        q.bound_valid = 0
+    } else if (q.bound_valid & bit) != 0 && q.bound_prog[stage] == pid {
+        let cached = q.bound_shader[stage]
+        return if cached == 0 { .None } else { .Some(cached - 1) }
+    }
+    let found = s.bound_id(pid, stage)
+    q.bound_prog[stage] = pid
+    q.bound_shader[stage] = match found { .Some(at) => at + 1, .None => 0 }
+    q.bound_valid |= bit
+    found
 }
 
 priv fn Lane.bound_tables(mut q: Lane, c: Card) -> Tables {
@@ -107,53 +134,62 @@ fn Card.bound_tables(c: Card, q: Registers) -> Tables {
     Tables { textures: c.pools.lookup((q.textures, false)), samplers: c.pools.lookup((q.samplers, true)) }
 }
 
-/// The stages of the card that run a shader stage.
-priv fn pipeline_stage(vk: u32) -> u64 {
-    match vk {
-        vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT => vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
-        vulkan_sys.VK_SHADER_STAGE_FRAGMENT_BIT => vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-        vulkan_sys.VK_SHADER_STAGE_COMPUTE_BIT => vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
-        vulkan_sys.VK_SHADER_STAGE_TASK_BIT_EXT => vulkan_sys.VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT
-        _ => vulkan_sys.VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT
+@inline
+priv fn reset_push(mut push: Vec<u64>) {
+    if push.len() == 8 {
+        for i in 0..8 {
+            push[i] = 0
+        }
+    } else {
+        push.clear()
+        for _ in 0..8 {
+            push.push(0u64)
+        }
     }
 }
 
 /// Add what one stage uses to a launch.
-priv fn World.take(
-    w: World,
+@inline
+priv fn take_stage(
     n: Inputs,
-    stage: ampere_spirv.Stage,
+    v: Variant,
+    slot: u64,
+    stage_bit: u64,
     mut push: Vec<u64>,
     mut reach: gpu.Reach
 ) {
-    let v = w.shaders.facts[n.facts].variants[n.variant]
-    push[stage.native_index()] = n.address
-    for (word, address) in n.lists {
-        if push.len() <= word {
-            push.append_move(Vec.filled(word + 1 - push.len(), 0u64))
+    push[slot] = n.address
+    if !n.lists.is_empty() {
+        for (word, address) in n.lists {
+            if push.len() <= word {
+                push.append_move(Vec.filled(word + 1 - push.len(), 0u64))
+            }
+            push[word] = address
         }
-        push[word] = address
     }
     if !v.rows.is_empty() {
-        reach.sampled |= pipeline_stage(v.code.stage)
+        reach.sampled |= stage_bit
     }
-    for s in n.stored {
-        reach.stored.push(s)
+    if !n.stored.is_empty() {
+        for s in n.stored {
+            reach.stored.push(s)
+        }
     }
     reach.writes = reach.writes || v.writes_memory
-    if w.card.recorder.reports.is_waiting() {
-        let um = n.ubo_reads_mask
-        while um != 0 {
-            let slot = um.trailing_zeros().to_u64()
-            um &= um - 1
-            reach.reads.push(n.ubo_reads[slot])
-        }
-        let sm = n.ssbo_reads_mask
-        while sm != 0 {
-            let slot = sm.trailing_zeros().to_u64()
-            sm &= sm - 1
-            reach.reads.push(n.ssbo_reads[slot])
-        }
+}
+
+priv fn take_reads(n: Inputs, mut reads: Vec<(u64, u64)>) {
+    let um = n.ubo_reads_mask
+    while um != 0 {
+        let slot = um.trailing_zeros().to_u64()
+        um &= um - 1
+        reads.push(n.ubo_reads[slot])
+    }
+    let sm = n.ssbo_reads_mask
+    while sm != 0 {
+        let slot = sm.trailing_zeros().to_u64()
+        sm &= sm - 1
+        reads.push(n.ssbo_reads[slot])
     }
 }
 
@@ -194,14 +230,14 @@ fn Lane.draw(
     }
     let meshes = l is .Mesh { .. } || l is .MeshIndirect { .. }
     let front = if meshes { MESH } else { VERTEX }
-    let .Some(main) = w.shaders.bound(q.registers, front) else {
+    let .Some(main) = q.bound_shader(w.shaders, front) else {
         fail Fault { why: "draw without a shader to start with", value: front }
     }
-    let before = if meshes && q.registers.geometry_mode == 1 { w.shaders.bound(q.registers, TASK) } else { Option<u64>.None }
+    let before = if meshes && q.registers.geometry_mode == 1 { q.bound_shader(w.shaders, TASK) } else { Option<u64>.None }
     if before is .Some(t) {
         main = w.shaders.pair(main, t)?
     }
-    let pixels = w.shaders.bound(q.registers, FRAGMENT)
+    let pixels = q.bound_shader(w.shaders, FRAGMENT)
 
     let rev = w.card.revision + w.card.textures.revision
     if q.registers.targets_stale || q.revision != rev {
@@ -270,36 +306,46 @@ fn Lane.draw(
         q.output = .None
     }
     let push = std.mem.replace(mut q.push, [])
-    push.clear()
-    for _ in 0..8 {
-        push.push(0u64)
-    }
+    reset_push(mut push)
     let stored = std.mem.replace(mut q.stored, [])
     stored.clear()
     let reads = std.mem.replace(mut q.reads, [])
     reads.clear()
     let reach = gpu.Reach { sampled: 0, stored, reads, writes: false }
-    w.take(q.inputs[front], if meshes { .Mesh } else { .Vertex }, mut push, mut reach)
-    if before.is_some() {
-        w.take(q.inputs[TASK], .Task, mut push, mut reach)
+    let vary = w.shaders.used(q.inputs[front])
+    let task: Option<view Variant> = if before.is_some() { .Some(w.shaders.used(q.inputs[TASK])) } else { .None }
+    let fragment: Option<view Variant> = if pixels.is_some() { .Some(w.shaders.used(q.inputs[FRAGMENT])) } else { .None }
+    let front_stage: ampere_spirv.Stage = if meshes { .Mesh } else { .Vertex }
+    let front_bit: u64 = if meshes { vulkan_sys.VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT } else { vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT }
+    take_stage(q.inputs[front], vary, front_stage.native_index(), front_bit, mut push, mut reach)
+    if task is .Some(tv) {
+        take_stage(q.inputs[TASK], tv, ampere_spirv.Stage.Task.native_index(), vulkan_sys.VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT, mut push, mut reach)
     }
-    if pixels.is_some() {
-        w.take(q.inputs[FRAGMENT], .Fragment, mut push, mut reach)
+    if fragment is .Some(fv) {
+        take_stage(q.inputs[FRAGMENT], fv, ampere_spirv.Stage.Fragment.native_index(), vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, mut push, mut reach)
+    }
+    if w.card.recorder.reports.is_waiting() {
+        take_reads(q.inputs[front], mut reach.reads)
+        if before.is_some() {
+            take_reads(q.inputs[TASK], mut reach.reads)
+        }
+        if pixels.is_some() {
+            take_reads(q.inputs[FRAGMENT], mut reach.reads)
+        }
     }
 
     // Size, shading rate and pipeline.
     let size = q.attached.size ?? q.registers.open_size(w.card.gpu.device.limits)?
     q.attached.targets.area = gpu.Rect { x: 0, y: 0, width: size[0], height: size[1] }
     q.attached.targets.rate = 0
-    let vary = w.shaders.used(q.inputs[front])
     let masked = false
     let written: u32 = 0
     let flat = false
-    if pixels.is_some() {
+    if fragment is .Some(fv) {
         let info = w.shaders.facts[q.inputs[FRAGMENT].facts].analysis.program
         masked = info.fragment_sample_mask
         written = info.fragment_mask
-        flat = w.shaders.used(q.inputs[FRAGMENT]).flat
+        flat = fv.flat
     }
     let split = q.rates.shade(q.registers, w.card.gpu.device.caps, vary.row, q.attached.samples, masked)?
     if split is .Some(s) {
@@ -332,8 +378,6 @@ fn Lane.draw(
     }
     q.state.topology = topology.to_u8()
     q.state.restart = restart
-    let task: Option<view Variant> = if before.is_some() { .Some(w.shaders.used(q.inputs[TASK])) } else { .None }
-    let fragment: Option<view Variant> = if pixels.is_some() { .Some(w.shaders.used(q.inputs[FRAGMENT])) } else { .None }
     let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, split.is_some(), topology)?
 
     // Vertices.
@@ -520,7 +564,7 @@ fn Lane.dispatch(
             return
         }
     }
-    let .Some(main) = w.shaders.bound(q.registers, COMPUTE) else {
+    let .Some(main) = q.bound_shader(w.shaders, COMPUTE) else {
         fail Fault { why: "dispatch without a shader", value: 0 }
     }
     // Conditions are for draws and clears only.
@@ -536,17 +580,18 @@ fn Lane.dispatch(
     let outputs = Choice { readonly: 0, qualified: 0, outputs: 0, colors: 0, alpha_test: false }
     q.inputs[COMPUTE].prepare(mut w.card, mut w.shaders, main, mut q.registers.bindings[COMPUTE], shared, outputs, launch)?
     let push = std.mem.replace(mut q.push, [])
-    push.clear()
-    for _ in 0..8 {
-        push.push(0u64)
-    }
+    reset_push(mut push)
     let stored = std.mem.replace(mut q.stored, [])
     stored.clear()
     let reads = std.mem.replace(mut q.reads, [])
     reads.clear()
     let reach = gpu.Reach { sampled: 0, stored, reads, writes: false }
-    w.take(q.inputs[COMPUTE], .Compute, mut push, mut reach)
-    let pipeline = w.pipelines.compute(w.shaders.used(q.inputs[COMPUTE]))?
+    let comp = w.shaders.used(q.inputs[COMPUTE])
+    take_stage(q.inputs[COMPUTE], comp, ampere_spirv.Stage.Compute.native_index(), vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, mut push, mut reach)
+    if w.card.recorder.reports.is_waiting() {
+        take_reads(q.inputs[COMPUTE], mut reach.reads)
+    }
+    let pipeline = w.pipelines.compute(comp)?
     w.card.textures.settle(mut w.card.gpu, mut w.card.recorder, [])?
     let run: gpu.Groups = .Count { x: n[0], y: n[1], z: n[2] }
     if groups.is_none() {

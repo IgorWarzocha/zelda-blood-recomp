@@ -28,6 +28,23 @@ pub struct Wait {
     pub value: u64
 }
 
+/// Reusable submission scratch buffers so `Timeline.submit_commands` avoids per-submit allocations.
+pub struct SubmitScratch {
+    pub wait_infos: Vec<vulkan_sys.VkSemaphoreSubmitInfo>
+    pub infos: Vec<vulkan_sys.VkSubmitInfo2>
+    pub commands: Vec<vulkan_sys.VkCommandBufferSubmitInfo>
+    pub signals: Vec<vulkan_sys.VkSemaphoreSubmitInfo>
+}
+
+pub fn SubmitScratch.new() -> SubmitScratch {
+    SubmitScratch {
+        wait_infos: Vec.with_capacity(4)
+        infos: Vec.with_capacity(4)
+        commands: Vec.with_capacity(4)
+        signals: Vec.with_capacity(4)
+    }
+}
+
 pub fn Timeline.new(
     device: Device
 ) -> Timeline needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
@@ -103,6 +120,74 @@ pub fn Timeline.submit(
     }
     let at = vulkan_sys.VkSubmitInfo2.put_all(infos, mut a)
     let result = vulkan_sys.VulkanRaw.queue_submit2(queue, infos.len().to_u32(), at, 0)
+    if result == vulkan_sys.VK_SUCCESS {
+        return
+    }
+    std.sys.Stdio.eprintln("vk: vkQueueSubmit2 failed: $result")
+    if result == vulkan_sys.VK_ERROR_DEVICE_LOST {
+        fail .DeviceLost
+    }
+    fail .Submit
+}
+
+/// Hand single-command-buffer batches `(command, value)` to the queue in one submission,
+/// reusing `scratch` to avoid heap allocations per submit.
+pub fn Timeline.submit_commands(
+    t: Timeline,
+    mut a: vulkan_sys.CallArena,
+    mut scratch: SubmitScratch,
+    queue: u64,
+    batches: [(u64, u64)],
+    waits: [Wait],
+    ready: Option<u64>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    a.clear()
+    let all = vulkan_sys.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+    scratch.wait_infos.clear()
+    for w in waits {
+        let info = vulkan_sys.VkSemaphoreSubmitInfo.empty()
+        info.semaphore = w.semaphore
+        info.value = w.value
+        info.stage_mask = all
+        scratch.wait_infos.push(info)
+    }
+    let wait_ptr = vulkan_sys.VkSemaphoreSubmitInfo.put_all(scratch.wait_infos, mut a)
+    let wait_count = scratch.wait_infos.len().to_u32()
+    scratch.infos.clear()
+    for i in 0..batches.len() {
+        let (command, value) = batches[i]
+        scratch.commands.clear()
+        let cmd_info = vulkan_sys.VkCommandBufferSubmitInfo.empty()
+        cmd_info.command_buffer = command
+        scratch.commands.push(cmd_info)
+        scratch.signals.clear()
+        let done = vulkan_sys.VkSemaphoreSubmitInfo.empty()
+        done.semaphore = t.semaphore
+        done.value = value
+        done.stage_mask = all
+        scratch.signals.push(done)
+        if i + 1 == batches.len() {
+            if ready is .Some(semaphore) {
+                let shown = vulkan_sys.VkSemaphoreSubmitInfo.empty()
+                shown.semaphore = semaphore
+                shown.stage_mask = all
+                scratch.signals.push(shown)
+            }
+        }
+        let info = vulkan_sys.VkSubmitInfo2.empty()
+        // A wait covers every later batch of the same submission too.
+        if i == 0 {
+            info.wait_semaphore_info_count = wait_count
+            info.p_wait_semaphore_infos = wait_ptr
+        }
+        info.command_buffer_info_count = scratch.commands.len().to_u32()
+        info.p_command_buffer_infos = vulkan_sys.VkCommandBufferSubmitInfo.put_all(scratch.commands, mut a)
+        info.signal_semaphore_info_count = scratch.signals.len().to_u32()
+        info.p_signal_semaphore_infos = vulkan_sys.VkSemaphoreSubmitInfo.put_all(scratch.signals, mut a)
+        scratch.infos.push(info)
+    }
+    let at = vulkan_sys.VkSubmitInfo2.put_all(scratch.infos, mut a)
+    let result = vulkan_sys.VulkanRaw.queue_submit2(queue, scratch.infos.len().to_u32(), at, 0)
     if result == vulkan_sys.VK_SUCCESS {
         return
     }
