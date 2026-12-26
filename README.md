@@ -87,7 +87,7 @@ On the first run after a driver update or host rebuild, the runtime pre-compiles
 
 ## Acknowledgements
 
-This runtime and Vulkan renderer were built from the ground up for this project, and they stand on the shoulders of a generous open-source Switch and graphics community. Even where our architecture went its own way, reading these projects saved weeks of guesswork:
+Even where our architecture went its own way, this runtime and Vulkan renderer owe a lot to an open Switch and graphics community whose work saved weeks of guesswork:
 
 - **[Kirikae](https://github.com/Cor3Duo/kirikae)** for ARM64 scalar decoding and Cranelift lowering foundations adapted in `lifter/`.
 - **[Echora](https://github.com/Mars7x/echora)** for reachable-instruction discovery, call-summary ideas in `lifter/`, and Mesa-derived float multiply and FMA patterns in the shader compiler.
