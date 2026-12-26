@@ -2,9 +2,12 @@ ASTC GLSL decoder and unquantization tables ported from LAS Recomp
 runtime/nvn/astc.c @ da35b83a9611d046a9a681aae668d7085954d37f
 via zelda-pc runtime/shaders/astc_decode.comp and runtime/vk_astc.c
 @ 597b0f9e29ac18d91a707928076a9f0aa88eb06f (MIT lineage documented
-in its THIRD_PARTY_NOTICES.md). GLSL copied unchanged. decode.comp.spv
-was extracted without modification from that revision's astc_decode_spv.h;
-its recorded source SHA-256 matches decode.comp. The Rust recorder is new.
+in its THIRD_PARTY_NOTICES.md).
+
+Altered in this repository: `blood/gpu/shaders/astc_decode.comp` adapts the
+decoder for direct tiled-memory reads and a device-buffer unquantization table,
+compiled locally by `tools/gen_blood_kernels.py` into `blood/gpu/src/kernels.blood`.
+The Blood GPU decoder host (`blood/gpu/src/astc.blood`) is new.
 
 MIT License
 

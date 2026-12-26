@@ -1,5 +1,11 @@
 // AMD's FSR 4.1.2 through the Linux bridge around its Windows libraries.
 // One context at a time, used from the thread that opened it.
+//
+// FFI struct and API declarations are adapted from AMD FidelityFX SDK 2.4
+// Vulkan headers (`ffx_api.h`, `ffx_api_vk.h`, `ffx_upscale.h`, MIT,
+// Copyright (c) 2026 Advanced Micro Devices, Inc.) and DuIslingr's
+// `ffx-vk-linux` bridge (`e1d5a415ed78dd5db7c6d00258d06acccb424307`, MIT,
+// Copyright (c) 2026 DuIslingr). See `blood/fsr_sys/THIRD_PARTY_NOTICES.md`.
 
 #include <dlfcn.h>
 #include <stdbool.h>

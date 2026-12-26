@@ -7,6 +7,12 @@ Reads `/usr/share/vulkan/registry/vk.xml` (or `--xml PATH`) and generates:
   - blood/vulkan_sys/src/records.blood       (copies to and from C memory)
   - blood/vulkan_sys/src/raw.blood           (extern service VulkanRaw)
   - blood/vulkan_sys/csrc/vk_dispatch.c      (C11 libvulkan + EXT/KHR proc dispatch)
+
+The Vulkan API Registry (`vk.xml`) is Copyright 2015-2026 The Khronos Group Inc.
+and licensed under Apache-2.0 OR MIT. Checked-in outputs were generated from
+`vulkan-headers` 1:1.4.363.0-1 (`vk.xml` SHA-256
+`55ec60950cfb18c3575dcf5fd52741b2bb70eb1e466408f803a91049973ee6fb`). See
+`blood/vulkan_sys/NOTICE`.
 """
 
 from __future__ import annotations

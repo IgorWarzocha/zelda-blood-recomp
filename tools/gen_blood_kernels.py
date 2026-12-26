@@ -11,8 +11,8 @@ import subprocess
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHADERS = ROOT / "blood/gpu/shaders"
 KERNELS = {
-    "TILE_COPY": SHADERS / "tile_copy.comp.spv",
-    "RATE_LOOKUP": SHADERS / "rate_lookup.comp.spv",
+    "TILE_COPY": (SHADERS / "tile_copy.comp", "--target-env=vulkan1.3"),
+    "RATE_LOOKUP": SHADERS / "rate_lookup.comp",
     "ASTC_DECODE": SHADERS / "astc_decode.comp",
     "BC7_ENCODE": SHADERS / "bc7_encode.comp",
     "REPORTS": SHADERS / "reports.comp",
@@ -33,7 +33,9 @@ OUT = ROOT / "blood/gpu/src/kernels.blood"
 def spirv(path: pathlib.Path, flags: list[str]) -> bytes:
     if path.suffix == ".spv":
         return path.read_bytes()
-    command = ["glslc", "--target-env=vulkan1.4", "-O", *flags, str(path), "-o", "-"]
+    has_env = any(f.startswith("--target-env=") for f in flags)
+    env_flag = [] if has_env else ["--target-env=vulkan1.4"]
+    command = ["glslc", *env_flag, "-O", *flags, str(path), "-o", "-"]
     return subprocess.run(command, check=True, capture_output=True).stdout
 
 
