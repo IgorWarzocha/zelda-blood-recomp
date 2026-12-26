@@ -29,7 +29,16 @@ fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
 } fails { Halt } {
     if (number == SLEEP_THREAD || number == CURRENT_CORE) && t.lease is .Some(lease) {
         if lease.service_if_owned(number, t.lane.state.cpu.x[0]) is .Some((value, end)) {
-            if end > h.now() {
+            if end == t.lease_end && t.clock_stride > 0 && end > t.lease_now + lifted.GRANT_NS {
+                t.clock_stride -= 1
+                t.lane.state.cpu.x[0] = value
+                return
+            }
+            let now = h.now()
+            if end > now {
+                t.lease_end = end
+                t.lease_now = now
+                t.clock_stride = if end - now > lifted.GRANT_NS * 2 { GRANT_CLOCK_STRIDE } else { 0 }
                 t.lane.state.cpu.x[0] = value
                 return
             }

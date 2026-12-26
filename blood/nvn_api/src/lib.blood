@@ -129,19 +129,19 @@ fn sized(bytes: u64, limit: u64) -> u32 fails { Stop } {
 }
 
 /// The low half of a register, which is all a 32-bit argument fills.
-@inline
+@inline(always)
 fn word(raw: u64) -> u32 {
     (raw & 0xffff_ffff).to_u32()
 }
 
 /// A C `bool` argument.
-@inline
+@inline(always)
 fn truth(raw: u64) -> bool {
     raw & 0xff != 0
 }
 
 /// Two words as one.
-@inline
+@inline(always)
 fn pair(low: u32, high: u32) -> u64 {
     low.to_u64() | (high.to_u64() << 32)
 }

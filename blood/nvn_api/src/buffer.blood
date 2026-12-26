@@ -77,7 +77,7 @@ fn recording(address: u64) needs { std.Unsafe } fails { Stop } {
 
 /// Reserves `bytes` of command memory and returns its address, or 0 if not
 /// recording or out of space. Avoids constructing `Result<u64, Stop>` on hot paths.
-@inline(always)
+@inline
 fn try_room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
     if guest.load<u64>(address) != OPEN {
         return 0
@@ -102,7 +102,7 @@ fn room_stop(address: u64, bytes: u64) -> Stop needs { std.Unsafe } {
 
 /// Takes `bytes` of command memory and returns where they start. Nothing may
 /// fail between this and writing the commands.
-@inline(always)
+@inline
 fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     let at = try_room(address, bytes)
     if at == 0 {
@@ -112,7 +112,7 @@ fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
 }
 
 /// Records a command that is only its head without constructing `Result`/`Stop`.
-@inline(always)
+@inline
 fn try_put(address: u64, op: Op, a: u64, b: u32) -> bool needs { std.Unsafe } {
     let at = try_room(address, 8)
     if at == 0 {
@@ -123,7 +123,7 @@ fn try_put(address: u64, op: Op, a: u64, b: u32) -> bool needs { std.Unsafe } {
 }
 
 /// Records a command with one word after its head without constructing `Result`/`Stop`.
-@inline(always)
+@inline
 fn try_put_word(address: u64, op: Op, a: u64, b: u32, value: u64) -> bool needs { std.Unsafe } {
     let at = try_room(address, 16)
     if at == 0 {
@@ -135,7 +135,7 @@ fn try_put_word(address: u64, op: Op, a: u64, b: u32, value: u64) -> bool needs 
 }
 
 /// Records a command with `T`, whole words long, after its head without constructing `Result`/`Stop`.
-@inline(always)
+@inline
 fn try_put_value<T: std.Copy>(
     address: u64,
     op: Op,

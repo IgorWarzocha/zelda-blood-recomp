@@ -54,7 +54,7 @@ fn Wake.wait(w: Wake, limit: Option<u64>) {
     // Brief bounded spin on untimed waits catches peer-core handoffs before
     // paying `pool_p_handoff` + futex(WAIT/WAKE); `state` remains `WAKE_IDLE`
     // so a racing `notify` skips `permits.release(1)` cleanly.
-    if limit.is_none() {
+    if limit is .None {
         let spin: u32 = 0
         while spin < WAKE_SPIN_ITERS {
             if w.state.load(.Acquire) == WAKE_NOTIFIED {

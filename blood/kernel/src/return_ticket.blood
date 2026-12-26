@@ -465,20 +465,27 @@ priv fn Kernel.publish_waiter_prios(k: Kernel) {
 /// based on the last actual scheduler drive.
 pub fn Kernel.publish_dispatch_horizon(k: Kernel, healthy: bool, quantum: u64) {
     k.publish_waiter_prios()
+    let span = if k.cores.wait.is_empty() && quantum < UNCONTENDED_QUANTUM_NS {
+        UNCONTENDED_QUANTUM_NS
+    } else {
+        quantum
+    }
     let horizon: u64 = if healthy && k.process_exit.is_none() && k.progress.is_empty() {
-        let span = if k.cores.wait.is_empty() && quantum < UNCONTENDED_QUANTUM_NS {
-            UNCONTENDED_QUANTUM_NS
-        } else {
-            quantum
-        }
         let next = k.now_ns.saturating_add(span)
         let dl = k.timers.next_deadline()
         if next < dl { next } else { dl }
     } else {
         0u64
     }
+    // Avoid dirtying the shared `native_horizon` cache line on every SVC when the
+    // already-published horizon is still strictly tighter and at least half fresh.
     std.sync.Shared.with<std.sync.Atomic<u64>, ()>(k.native_horizon) { a =>
-        if a.load(.Relaxed) != horizon {
+        let old = a.load(.Relaxed)
+        let must_write = horizon == 0u64
+            || old == 0u64
+            || horizon < old
+            || horizon > old.saturating_add(span >> 1u32)
+        if must_write && old != horizon {
             a.store(horizon, .Release)
         }
     }

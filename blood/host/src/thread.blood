@@ -341,7 +341,7 @@ fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
     }
 }
 
-priv const GRANT_CLOCK_STRIDE: u8 = 7
+const GRANT_CLOCK_STRIDE: u8 = 7
 
 /// How long the thread may run on before it asks again.
 fn Host.grant(h: Host, mut t: Thread) -> u64 needs {

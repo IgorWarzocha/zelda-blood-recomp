@@ -181,6 +181,22 @@ priv fn Kernel.should_yield(
         }
         return false
     }
+    if waiters.len() < 16u64 {
+        let all = [id; 16]
+        let count: u64 = 1u64
+        for w in waiters {
+            all[count] = w
+            count += 1u64
+        }
+        let prios = k.priorities(all[0..count])?
+        let mine = prios.get(id)?
+        for w in waiters {
+            if prios.get(w)? <= mine {
+                return true
+            }
+        }
+        return false
+    }
     let all = Vec.with_capacity<ThreadId>(waiters.len() + 1u64)
     all.push(id)
     for w in waiters {

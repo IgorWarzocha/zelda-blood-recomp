@@ -14,8 +14,19 @@ pub fn ProgressQueue.new() -> ProgressQueue {
     ProgressQueue { ids: [] }
 }
 
+@inline
 pub fn ProgressQueue.is_empty(pq: ProgressQueue) -> bool {
     pq.ids.is_empty()
+}
+
+@inline
+pub fn ProgressQueue.len(pq: ProgressQueue) -> u64 {
+    pq.ids.len()
+}
+
+@inline
+pub fn ProgressQueue.at(pq: ProgressQueue, i: u64) -> u64 {
+    pq.ids[i]
 }
 
 pub fn ProgressQueue.insert(mut pq: ProgressQueue, id: ThreadId) {
@@ -332,19 +343,45 @@ pub fn Kernel.settle(mut k: Kernel) -> () needs { platform.OsMem, memory.GuestIo
         return
     }
     for _ in 0..64 {
-        if k.progress.is_empty() {
+        let n = k.progress.len()
+        if n == 0u64 {
             break
         }
-        let ids = k.progress.batch()
         let moved = false
-        for id in ids {
-            if k.acting == .Some(id) {
-                continue
+        if n == 1u64 {
+            let id = ThreadId.from_raw(k.progress.at(0u64))
+            if k.acting != .Some(id) {
+                if k.try_progress(id)? {
+                    moved = true
+                }
+                k.refresh_progress(id)
             }
-            if k.try_progress(id)? {
-                moved = true
+        } else if n <= 16u64 {
+            let snap = [0u64; 16]
+            for i in 0..n {
+                snap[i] = k.progress.at(i)
             }
-            k.refresh_progress(id)
+            for i in 0..n {
+                let id = ThreadId.from_raw(snap[i])
+                if k.acting == .Some(id) {
+                    continue
+                }
+                if k.try_progress(id)? {
+                    moved = true
+                }
+                k.refresh_progress(id)
+            }
+        } else {
+            let ids = k.progress.batch()
+            for id in ids {
+                if k.acting == .Some(id) {
+                    continue
+                }
+                if k.try_progress(id)? {
+                    moved = true
+                }
+                k.refresh_progress(id)
+            }
         }
         if !moved {
             break

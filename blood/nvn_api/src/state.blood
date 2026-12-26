@@ -101,13 +101,13 @@ const STATE_CALLS: [(str, StateCall); 62] = [
     ("nvnMultisampleStateGetSampleLocationsEnable", .GetSampleByte { at: 8 })
 ]
 
-@inline
+@inline(always)
 fn get(address: u64, bytes: u8) -> u64 needs { std.Unsafe } {
     if bytes == 4 { guest.load<u32>(address).to_u64() } else { guest.load<u64>(address) }
 }
 
 /// Replaces the bits of `mask` with those of `value`.
-@inline
+@inline(always)
 fn change(address: u64, bytes: u8, mask: u64, value: u64) needs { std.Unsafe } {
     let next = (get(address, bytes) & ~mask) | (value & mask)
     if bytes == 4 {
@@ -118,12 +118,12 @@ fn change(address: u64, bytes: u8, mask: u64, value: u64) needs { std.Unsafe } {
 }
 
 /// Gives the game `bits` as a 32-bit value at `address`.
-@inline
+@inline(always)
 fn give(address: u64, bits: u64) needs { std.Unsafe } {
     guest.store<u32>(address, word(bits))
 }
 
-@inline
+@inline(always)
 fn low_bits(width: u8) -> u64 {
     (1u64 << width.to_u32()) - 1
 }
@@ -366,7 +366,7 @@ pub fn state(op: StateCall, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } 
 }
 
 /// `bits` for the front face, the back face `width` bits up, or both.
-@inline
+@inline(always)
 fn both(faces: u64, bits: u64, width: u32) -> u64 {
     let front = if faces & 1 != 0 { bits } else { 0 }
     let back = if faces & 2 != 0 { bits << width } else { 0 }

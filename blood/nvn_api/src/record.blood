@@ -16,23 +16,32 @@ const UNIFORM_LIMIT: u64 = 0x1_0000
 const FULL_RATE: u64 = 0x5555_5555_5555_5555
 const UPLOAD_LIMIT: u64 = 0x100_0000
 
-/// Fast command-buffer entry returning a 1-byte `Status` directly for hot recording
-/// operations without constructing `Result<After, Stop>`, running `__blood_rehome`,
-/// or calling `Pending.set_after`. Cold ops, refill requests, and validation faults
-/// fall through to `command_slow`.
+/// Fast command-buffer entry for hot per-draw recording operations, returning a
+/// 1-byte `Status` directly without constructing `Result<After, Stop>`, running
+/// `__blood_rehome`, or calling `Pending.set_after`. Shares single 1-word and
+/// 2-word emit tails to keep code size compact for full inlining; lifecycle/pass
+/// ops dispatch to `command_fast_more` and refills/faults to `command_slow`.
 pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
     let x = c.x[0..8]
     let to = x[0]
+    let emit: u8 = 0
+    let e_op: Op = .Finish
+    let e_a: u64 = 0
+    let e_b: u32 = 0
+    let e_w: u64 = 0
     match op {
         .BindUniformBuffer => {
             let stage = x[1] & 0xffff_ffff
             let slot = x[2] & 0xffff_ffff
             let bytes = x[4]
             if stage <= LAST_STAGE && slot < UNIFORM_SLOTS && bytes <= UNIFORM_LIMIT {
-                let sz = (word(bytes) + 255) & ~255
-                if try_put_word(to, .Uniform, stage | (slot << 8), sz, x[3]) {
-                    return .Return
-                }
+                emit = 2
+                e_op = .Uniform
+                e_a = stage | (slot << 8)
+                e_b = (word(bytes) + 255) & ~255
+                e_w = x[3]
+            } else {
+                return command_slow(op, mut c, mut out)
             }
         }
         .BindStorageBuffer => {
@@ -40,10 +49,269 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
             let slot = x[2] & 0xffff_ffff
             let bytes = x[4]
             if stage <= LAST_STAGE && slot < STORAGE_SLOTS && bytes <= LARGEST {
-                if try_put_word(to, .Storage, stage | (slot << 8), word(bytes), x[3]) {
-                    return .Return
-                }
+                emit = 2
+                e_op = .Storage
+                e_a = stage | (slot << 8)
+                e_b = word(bytes)
+                e_w = x[3]
+            } else {
+                return command_slow(op, mut c, mut out)
             }
+        }
+        .BindTexture | .BindSeparateTexture => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            if stage <= LAST_STAGE && slot < HANDLE_SLOTS {
+                emit = 1
+                e_op = .Handle
+                e_a = stage | (slot << 8)
+                e_b = word(x[3])
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindSeparateSampler => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            if stage <= LAST_STAGE && slot < HANDLE_SLOTS {
+                emit = 1
+                e_op = .Handle
+                e_a = stage | (slot << 8) | (1 << 3)
+                e_b = word(x[3])
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindImage => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            if stage <= LAST_STAGE && slot < IMAGE_SLOTS {
+                emit = 1
+                e_op = .Handle
+                e_a = stage | (slot << 8) | (2 << 3)
+                e_b = word(x[3])
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindTexturesDeferred | .BindSeparateTexturesDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
+                if n == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                    return command_slow(op, mut c, mut out)
+                }
+                emit = 2
+                e_op = .HandlesLater
+                e_a = stage | (first << 8)
+                e_b = word(n)
+                e_w = x[4]
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindSeparateSamplersDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
+                if n == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                    return command_slow(op, mut c, mut out)
+                }
+                emit = 2
+                e_op = .HandlesLater
+                e_a = stage | (first << 8) | (1 << 3)
+                e_b = word(n)
+                e_w = x[4]
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindImagesDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= IMAGE_SLOTS && n <= IMAGE_SLOTS - first {
+                if n == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                    return command_slow(op, mut c, mut out)
+                }
+                emit = 2
+                e_op = .HandlesLater
+                e_a = stage | (first << 8) | (2 << 3)
+                e_b = word(n)
+                e_w = x[4]
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindProgram => {
+            let stages = x[2] & 0xffff_ffff
+            if stages <= 0xff {
+                if x[1] == 0 {
+                    emit = 1
+                    e_op = .Program
+                    e_a = stages
+                    e_b = 0
+                } else {
+                    let o = guest.load<Numbered>(x[1])
+                    if o.kind == PROGRAM {
+                        emit = 1
+                        e_op = .Program
+                        e_a = stages
+                        e_b = o.id
+                    } else {
+                        return command_slow(op, mut c, mut out)
+                    }
+                }
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindVertexBuffer => {
+            let slot = x[1] & 0xffff_ffff
+            if slot < VERTEX_SLOTS {
+                emit = 2
+                e_op = .VertexBuffer
+                e_a = slot
+                e_b = word(std.num.min(x[3], LARGEST))
+                e_w = x[2]
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .BindBlendState => {
+            emit = 2
+            e_op = .BlendState
+            e_w = guest.load<u64>(x[1])
+        }
+        .BindDepthStencilState => {
+            emit = 2
+            e_op = .DepthStencilState
+            e_w = guest.load<u64>(x[1])
+        }
+        .BindColorState => {
+            emit = 1
+            e_op = .ColorState
+            e_b = guest.load<u32>(x[1])
+        }
+        .BindChannelMaskState => {
+            emit = 1
+            e_op = .ChannelMask
+            e_b = guest.load<u32>(x[1])
+        }
+        .BindPolygonState => {
+            emit = 1
+            e_op = .PolygonState
+            e_b = guest.load<u32>(x[1])
+        }
+        .SetAlphaRef => {
+            emit = 1
+            e_op = .AlphaRef
+            e_b = single(c, 0).to_bits()
+        }
+        .SetStencilValueMask => {
+            let f = x[1] & 0xffff_ffff
+            if f >= 1 && f <= 3 {
+                emit = 1
+                e_op = .Stencil
+                e_a = f << 8
+                e_b = word(x[2])
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .SetStencilMask => {
+            let f = x[1] & 0xffff_ffff
+            if f >= 1 && f <= 3 {
+                emit = 1
+                e_op = .Stencil
+                e_a = (f << 8) | 1
+                e_b = word(x[2])
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .SetStencilRef => {
+            let f = x[1] & 0xffff_ffff
+            if f >= 1 && f <= 3 {
+                emit = 1
+                e_op = .Stencil
+                e_a = (f << 8) | 2
+                e_b = word(x[2])
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .SetRasterizerDiscard => {
+            emit = 1
+            e_op = .RasterDiscard
+            e_a = flag(x[1])
+        }
+        .SetDepthClamp => {
+            emit = 1
+            e_op = .DepthClamp
+            e_a = flag(x[1])
+        }
+        .SetPrimitiveRestart => {
+            emit = 1
+            e_op = .Restart
+            e_a = flag(x[1])
+            e_b = word(x[2])
+        }
+        .SetSampleMask => {
+            emit = 1
+            e_op = .SampleMask
+            e_b = word(x[1])
+        }
+        .SetRenderEnable => {
+            emit = 2
+            e_op = .RenderMode
+            e_a = flag(x[1])
+        }
+        .DrawArraysIndirect => {
+            let p = word(x[1]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14 {
+                emit = 2
+                e_op = .DrawIndirect
+                e_a = p
+                e_w = x[2]
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .DispatchCompute => {
+            emit = 2
+            e_op = .Dispatch
+            e_b = word(x[3])
+            e_w = pair(word(x[1]), word(x[2]))
+        }
+        .DispatchComputeIndirect => {
+            emit = 2
+            e_op = .DispatchIndirect
+            e_w = x[1]
+        }
+        .Barrier => {
+            emit = 1
+            e_op = .Barrier
+            e_b = word(x[1])
+        }
+        .SetTiledCacheAction => {
+            let a = word(x[1])
+            if a >= 1 && a <= 6 {
+                emit = 1
+                e_op = .TiledCache
+                e_a = x[1] & 7
+            } else {
+                return command_slow(op, mut c, mut out)
+            }
+        }
+        .SetTiledCacheTileSize | .SetComputeOverlapMode | .SetComputeWorkloadPriority | .SetShaderScratchMemory => {
+            if guest.load<u64>(to) == OPEN { return .Return }
+            return command_slow(op, mut c, mut out)
         }
         .BindUniformBuffers | .BindUniformBuffersDeferred => {
             let stage = x[1] & 0xffff_ffff
@@ -72,6 +340,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     }
                 }
             }
+            return command_slow(op, mut c, mut out)
         }
         .BindStorageBuffers | .BindStorageBuffersDeferred => {
             let stage = x[1] & 0xffff_ffff
@@ -99,33 +368,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     }
                 }
             }
-        }
-        .BindTexture | .BindSeparateTexture => {
-            let stage = x[1] & 0xffff_ffff
-            let slot = x[2] & 0xffff_ffff
-            if stage <= LAST_STAGE && slot < HANDLE_SLOTS {
-                if try_put(to, .Handle, stage | (slot << 8), word(x[3])) {
-                    return .Return
-                }
-            }
-        }
-        .BindSeparateSampler => {
-            let stage = x[1] & 0xffff_ffff
-            let slot = x[2] & 0xffff_ffff
-            if stage <= LAST_STAGE && slot < HANDLE_SLOTS {
-                if try_put(to, .Handle, stage | (slot << 8) | (1 << 3), word(x[3])) {
-                    return .Return
-                }
-            }
-        }
-        .BindImage => {
-            let stage = x[1] & 0xffff_ffff
-            let slot = x[2] & 0xffff_ffff
-            if stage <= LAST_STAGE && slot < IMAGE_SLOTS {
-                if try_put(to, .Handle, stage | (slot << 8) | (2 << 3), word(x[3])) {
-                    return .Return
-                }
-            }
+            return command_slow(op, mut c, mut out)
         }
         .BindTextures | .BindSeparateTextures => {
             let stage = x[1] & 0xffff_ffff
@@ -143,42 +386,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     return .Return
                 }
             }
-        }
-        .BindTexturesDeferred | .BindSeparateTexturesDeferred => {
-            let stage = x[1] & 0xffff_ffff
-            let first = x[2] & 0xffff_ffff
-            let n = x[3] & 0xffff_ffff
-            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
-                if n == 0 {
-                    if guest.load<u64>(to) == OPEN { return .Return }
-                } else if try_put_word(to, .HandlesLater, stage | (first << 8), word(n), x[4]) {
-                    return .Return
-                }
-            }
-        }
-        .BindSeparateSamplersDeferred => {
-            let stage = x[1] & 0xffff_ffff
-            let first = x[2] & 0xffff_ffff
-            let n = x[3] & 0xffff_ffff
-            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
-                if n == 0 {
-                    if guest.load<u64>(to) == OPEN { return .Return }
-                } else if try_put_word(to, .HandlesLater, stage | (first << 8) | (1 << 3), word(n), x[4]) {
-                    return .Return
-                }
-            }
-        }
-        .BindImagesDeferred => {
-            let stage = x[1] & 0xffff_ffff
-            let first = x[2] & 0xffff_ffff
-            let n = x[3] & 0xffff_ffff
-            if stage <= LAST_STAGE && first <= IMAGE_SLOTS && n <= IMAGE_SLOTS - first {
-                if n == 0 {
-                    if guest.load<u64>(to) == OPEN { return .Return }
-                } else if try_put_word(to, .HandlesLater, stage | (first << 8) | (2 << 3), word(n), x[4]) {
-                    return .Return
-                }
-            }
+            return command_slow(op, mut c, mut out)
         }
         .PushGraphicsConstants => {
             let offset = x[2] & 0xffff_ffff
@@ -197,6 +405,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     }
                 }
             }
+            return command_slow(op, mut c, mut out)
         }
         .PushComputeConstants => {
             let offset = x[2] & 0xffff_ffff
@@ -215,27 +424,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     }
                 }
             }
-        }
-        .BindProgram => {
-            let stages = x[2] & 0xffff_ffff
-            if stages <= 0xff {
-                if x[1] == 0 {
-                    if try_put(to, .Program, stages, 0) { return .Return }
-                } else {
-                    let o = guest.load<Numbered>(x[1])
-                    if o.kind == PROGRAM && try_put(to, .Program, stages, o.id) {
-                        return .Return
-                    }
-                }
-            }
-        }
-        .BindVertexBuffer => {
-            let slot = x[1] & 0xffff_ffff
-            if slot < VERTEX_SLOTS {
-                if try_put_word(to, .VertexBuffer, slot, word(std.num.min(x[3], LARGEST)), x[2]) {
-                    return .Return
-                }
-            }
+            return command_slow(op, mut c, mut out)
         }
         .BindVertexBuffers => {
             let first = x[1] & 0xffff_ffff
@@ -257,6 +446,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     return .Return
                 }
             }
+            return command_slow(op, mut c, mut out)
         }
         .BindVertexAttribState => {
             let n = x[1] & 0xffff_ffff
@@ -269,6 +459,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     return .Return
                 }
             }
+            return command_slow(op, mut c, mut out)
         }
         .BindVertexStreamState => {
             let n = x[1] & 0xffff_ffff
@@ -281,84 +472,39 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     return .Return
                 }
             }
-        }
-        .BindBlendState => {
-            if try_put_word(to, .BlendState, 0, 0, guest.load<u64>(x[1])) { return .Return }
-        }
-        .BindDepthStencilState => {
-            if try_put_word(to, .DepthStencilState, 0, 0, guest.load<u64>(x[1])) { return .Return }
-        }
-        .BindColorState => {
-            if try_put(to, .ColorState, 0, guest.load<u32>(x[1])) { return .Return }
-        }
-        .BindChannelMaskState => {
-            if try_put(to, .ChannelMask, 0, guest.load<u32>(x[1])) { return .Return }
-        }
-        .BindPolygonState => {
-            if try_put(to, .PolygonState, 0, guest.load<u32>(x[1])) { return .Return }
+            return command_slow(op, mut c, mut out)
         }
         .SetViewport => {
             let box = [signed(x[1]).to_f32(), signed(x[2]).to_f32(), signed(x[3]).to_f32(), signed(x[4]).to_f32()]
             if try_put_value<[f32; 4]>(to, .Viewport, 0, 0, box) { return .Return }
+            return command_slow(op, mut c, mut out)
         }
         .SetViewports => {
             if word(x[1]) == 0 && word(x[2]) == 1 {
                 if try_put_value<[f32; 4]>(to, .Viewport, 0, 0, guest.load<[f32; 4]>(x[3])) { return .Return }
             }
+            return command_slow(op, mut c, mut out)
         }
         .SetScissor => {
             let box = [signed(x[1]), signed(x[2]), signed(x[3]), signed(x[4])]
             if try_put_value<[i32; 4]>(to, .Scissor, 0, 0, box) { return .Return }
+            return command_slow(op, mut c, mut out)
         }
         .SetScissors => {
             if word(x[1]) == 0 && word(x[2]) == 1 {
                 if try_put_value<[i32; 4]>(to, .Scissor, 0, 0, guest.load<[i32; 4]>(x[3])) { return .Return }
             }
+            return command_slow(op, mut c, mut out)
         }
         .SetDepthRange => {
             if try_put_value<[f32; 2]>(to, .DepthRange, 0, 0, [single(c, 0), single(c, 1)]) { return .Return }
+            return command_slow(op, mut c, mut out)
         }
         .SetDepthRanges => {
             if word(x[1]) == 0 && word(x[2]) == 1 {
                 if try_put_value<[f32; 2]>(to, .DepthRange, 0, 0, guest.load<[f32; 2]>(x[3])) { return .Return }
             }
-        }
-        .SetBlendColor => {
-            if try_put_value<[f32; 4]>(to, .BlendColor, 0, 0, guest.load<[f32; 4]>(x[1])) { return .Return }
-        }
-        .SetAlphaRef => {
-            if try_put(to, .AlphaRef, 0, single(c, 0).to_bits()) { return .Return }
-        }
-        .SetPolygonOffsetClamp => {
-            let rest = [single(c, 1), single(c, 2)]
-            if try_put_value<[f32; 2]>(to, .DepthBias, 0, single(c, 0).to_bits(), rest) { return .Return }
-        }
-        .SetStencilValueMask => {
-            let f = x[1] & 0xffff_ffff
-            if f >= 1 && f <= 3 && try_put(to, .Stencil, f << 8, word(x[2])) { return .Return }
-        }
-        .SetStencilMask => {
-            let f = x[1] & 0xffff_ffff
-            if f >= 1 && f <= 3 && try_put(to, .Stencil, (f << 8) | 1, word(x[2])) { return .Return }
-        }
-        .SetStencilRef => {
-            let f = x[1] & 0xffff_ffff
-            if f >= 1 && f <= 3 && try_put(to, .Stencil, (f << 8) | 2, word(x[2])) { return .Return }
-        }
-        .SetRasterizerDiscard => {
-            if try_put(to, .RasterDiscard, flag(x[1]), 0) { return .Return }
-        }
-        .SetDepthClamp => {
-            if try_put(to, .DepthClamp, flag(x[1]), 0) { return .Return }
-        }
-        .SetPrimitiveRestart => {
-            if try_put(to, .Restart, flag(x[1]), word(x[2])) { return .Return }
-        }
-        .SetSampleMask => {
-            if try_put(to, .SampleMask, 0, word(x[1])) { return .Return }
-        }
-        .SetRenderEnable => {
-            if try_put_word(to, .RenderMode, flag(x[1]), 0, 0) { return .Return }
+            return command_slow(op, mut c, mut out)
         }
         .DrawArrays => {
             let p = word(x[1]).to_u64()
@@ -368,6 +514,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                 let words = [pair(word(x[2]), 0), 1u64]
                 if try_put_value<[u64; 2]>(to, .Draw, p, word(x[3]), words) { return .Return }
             }
+            return command_slow(op, mut c, mut out)
         }
         .DrawArraysInstanced => {
             let p = word(x[1]).to_u64()
@@ -378,6 +525,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                 let words = [pair(word(x[2]), word(x[4])), word(x[5]).to_u64()]
                 if try_put_value<[u64; 2]>(to, .Draw, p, word(x[3]), words) { return .Return }
             }
+            return command_slow(op, mut c, mut out)
         }
         .DrawElements => {
             let p = word(x[1]).to_u64()
@@ -389,6 +537,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                 let words = [x[4], 0u64, 1u64]
                 if try_put_value<[u64; 3]>(to, .DrawIndexed, p | (fmt << 8), word(x[3]), words) { return .Return }
             }
+            return command_slow(op, mut c, mut out)
         }
         .DrawElementsBaseVertex => {
             let p = word(x[1]).to_u64()
@@ -400,6 +549,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                 let words = [x[4], pair(word(x[5]), 0), 1u64]
                 if try_put_value<[u64; 3]>(to, .DrawIndexed, p | (fmt << 8), word(x[3]), words) { return .Return }
             }
+            return command_slow(op, mut c, mut out)
         }
         .DrawElementsInstanced => {
             let p = word(x[1]).to_u64()
@@ -412,12 +562,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                 let words = [x[4], pair(word(x[5]), word(x[6])), word(x[7]).to_u64()]
                 if try_put_value<[u64; 3]>(to, .DrawIndexed, p | (fmt << 8), word(x[3]), words) { return .Return }
             }
-        }
-        .DrawArraysIndirect => {
-            let p = word(x[1]).to_u64()
-            if p != 2 && (p < 7 || p > 9) && p <= 14 {
-                if try_put_word(to, .DrawIndirect, p, 0, x[2]) { return .Return }
-            }
+            return command_slow(op, mut c, mut out)
         }
         .DrawElementsIndirect => {
             let p = word(x[1]).to_u64()
@@ -427,22 +572,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
             {
                 if try_put_value<[u64; 2]>(to, .DrawIndexedIndirect, p | (fmt << 8), 0, [x[4], x[3]]) { return .Return }
             }
-        }
-        .DispatchCompute => {
-            if try_put_word(to, .Dispatch, 0, word(x[3]), pair(word(x[1]), word(x[2]))) { return .Return }
-        }
-        .DispatchComputeIndirect => {
-            if try_put_word(to, .DispatchIndirect, 0, 0, x[1]) { return .Return }
-        }
-        .Barrier => {
-            if try_put(to, .Barrier, 0, word(x[1])) { return .Return }
-        }
-        .SetTiledCacheAction => {
-            let a = word(x[1])
-            if a >= 1 && a <= 6 && try_put(to, .TiledCache, x[1] & 7, 0) { return .Return }
-        }
-        .SetTiledCacheTileSize | .SetComputeOverlapMode | .SetComputeWorkloadPriority | .SetShaderScratchMemory => {
-            if guest.load<u64>(to) == OPEN { return .Return }
+            return command_slow(op, mut c, mut out)
         }
         .CallCommands => {
             let lists = word(x[1]).to_u64()
@@ -458,6 +588,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     return .Return
                 }
             }
+            return command_slow(op, mut c, mut out)
         }
         .UpdateUniformBuffer => {
             let limit = x[2]
@@ -476,6 +607,30 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                     }
                 }
             }
+            return command_slow(op, mut c, mut out)
+        }
+        _ => return command_fast_more(op, mut c, mut out)
+    }
+    if emit == 1 {
+        if try_put(to, e_op, e_a, e_b) { return .Return }
+    } else if emit == 2 {
+        if try_put_word(to, e_op, e_a, e_b, e_w) { return .Return }
+    }
+    command_slow(op, mut c, mut out)
+}
+
+/// Secondary fast path for per-pass and command-buffer lifecycle operations,
+/// kept separate from `command_fast` so both functions stay compact for inlining.
+priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
+    let x = c.x[0..8]
+    let to = x[0]
+    match op {
+        .SetBlendColor => {
+            if try_put_value<[f32; 4]>(to, .BlendColor, 0, 0, guest.load<[f32; 4]>(x[1])) { return .Return }
+        }
+        .SetPolygonOffsetClamp => {
+            let rest = [single(c, 1), single(c, 2)]
+            if try_put_value<[f32; 2]>(to, .DepthBias, 0, single(c, 0).to_bits(), rest) { return .Return }
         }
         .CopyBufferToBuffer => {
             if try_put_value<[u64; 3]>(to, .CopyBuffer, 0, 0, [x[1], x[2], x[3]]) { return .Return }

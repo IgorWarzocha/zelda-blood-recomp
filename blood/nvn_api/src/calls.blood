@@ -76,10 +76,10 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
                     if c.x[2] == 0 || p.reachable() == 0 || (p.flags & GPU_NO_ACCESS) != 0 {
                         return .Return
                     }
-                    if f.work.send(.Wrote { address: p.address + c.x[1], bytes: c.x[2] }).is_ok() {
-                        return .Return
+                    match move f.work.send(.Wrote { address: p.address + c.x[1], bytes: c.x[2] }) {
+                        .Ok(_) => return .Return
+                        .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                     }
-                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                 }
             }
         }
@@ -106,10 +106,10 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
                     if c.x[2] == 0 || p.reachable() == 0 || (p.flags & GPU_NO_ACCESS) != 0 {
                         return .Return
                     }
-                    if f.work.send(.Wrote { address: p.address + b.offset + c.x[1], bytes: c.x[2] }).is_ok() {
-                        return .Return
+                    match move f.work.send(.Wrote { address: p.address + b.offset + c.x[1], bytes: c.x[2] }) {
+                        .Ok(_) => return .Return
+                        .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                     }
-                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                 }
             }
         }
@@ -194,18 +194,18 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
                     } else {
                         os_asm.atomic_add32(e.word, word(c.x[2]))
                     }
-                    if f.work.send(.Signalled { address: e.word }).is_ok() {
-                        return .Return
+                    match move f.work.send(.Signalled { address: e.word }) {
+                        .Ok(_) => return .Return
+                        .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                     }
-                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                 }
             }
         }
         .QueueFlush => {
-            if f.work.send(.Flush).is_ok() {
-                return .Return
+            match move f.work.send(.Flush) {
+                .Ok(_) => return .Return
+                .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
             }
-            return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
         }
         .SyncWait => {
             if c.x[0] != 0 {
@@ -242,10 +242,10 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
                             lists.push(list)
                         }
                     }
-                    if f.work.send(.Submit { queue: q.number, lists }).is_ok() {
-                        return .Return
+                    match move f.work.send(.Submit { queue: q.number, lists }) {
+                        .Ok(_) => return .Return
+                        .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                     }
-                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                 }
             }
         }
