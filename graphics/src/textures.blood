@@ -125,7 +125,7 @@ pub fn Textures.linear_r8_observe(mut t: Textures, idx: u64, hash: u64) {
     } else if hash != entry.last_hash {
         t.linear_r8[idx].last_hash = hash
         t.all[id].written[0] = 0
-        t.all[id].unsaved[0] = false
+        t.relinquish(id, 0)
         t.all[id].pulls.clear()
         t.all[id].stale.add(0, entry.bytes)
         t.all[id].noted = .None
@@ -642,7 +642,7 @@ priv fn Textures.tell(mut t: Textures, id: u64, part: u64) {
             let rest = without(t.all[s.with].pulls, s.other)
             rest.push(Pull { from, source, target: s.other })
             t.all[s.with].pulls = rest
-            t.all[s.with].unsaved[s.other] = false
+            t.relinquish(s.with, s.other)
             let e = t.all[s.with].extent(s.other)
             t.all[s.with].stale.remove(e.start, e.end)
             // One that may not have it exactly does not count as having it.
@@ -676,7 +676,7 @@ priv fn Textures.outdate(mut t: Textures, id: u64, place: u64, bytes: u64) {
     for part in 0..t.all[id].parts.len() {
         let e = t.all[id].extent(part)
         if fresh.covers(e.start, e.end) {
-            t.all[id].unsaved[part] = false
+            t.relinquish(id, part)
             t.all[id].written[part] = 0
             t.all[id].pulls = without(t.all[id].pulls, part)
         }
@@ -762,7 +762,7 @@ priv fn Textures.save_one(
     for part in 0..t.all[id].parts.len() {
         if t.all[id].unsaved[part] {
             t.copier.add(mut g, mut r.ordering, memory, t.all[id].area(part), [], image, false)?
-            t.all[id].unsaved[part] = false
+            t.relinquish(id, part)
             saved.push(part)
         }
     }
@@ -825,7 +825,7 @@ priv fn Textures.supersede(mut t: Textures, id: u64, part: u64, when: u64, other
                 t.all[other].stale.add(e.start + run.start, e.start + run.end)
             }
             if fresh.covers(e.start, e.end) {
-                t.all[other].unsaved[i] = false
+                t.relinquish(other, i)
             }
             t.all[other].noted = .None
             t.expect(other)
@@ -931,6 +931,26 @@ pub fn Textures.target(
     gpu.Target { image: image.raw, view: raw, aspect: image.aspect }
 }
 
+/// Dropping a view does not end the lifetime of the bytes in its pool.
+/// Only an exact mirror can supply those bytes to a later view or fetch.
+priv fn owns_guest_bytes(hidden: bool, mirror: Mirror, unsaved: [bool]) -> bool {
+    if hidden || mirror != .Exact { return false }
+    for dirty in unsaved {
+        if dirty { return true }
+    }
+    false
+}
+
+/// A write elsewhere or a recorded copy to memory takes over this part.
+/// Reconsider an orphan only when it loses data, not on every submission.
+priv fn Textures.relinquish(mut t: Textures, id: u64, part: u64) {
+    if !t.all[id].unsaved[part] { return }
+    t.all[id].unsaved[part] = false
+    if t.all[id].users == 0 && !t.all[id].hidden && !t.idle.contains(id) {
+        t.idle.push(id)
+    }
+}
+
 /// One user fewer.
 pub fn Textures.let_go(
     mut t: Textures,
@@ -942,13 +962,12 @@ pub fn Textures.let_go(
     if t.all[id].users > 0 {
         return
     }
+    if t.idle.contains(id) { return }
     if !t.all[id].live {
         t.vacant.push(id)
     } else if t.all[id].hidden {
-        if !t.idle.contains(id) {
-            t.idle.push(id)
-        }
-    } else {
+        t.idle.push(id)
+    } else if !owns_guest_bytes(false, t.all[id].mirror, t.all[id].unsaved) {
         // The game may already have put something else there, so memory must
         // not be given what the image holds.
         t.drop_image(mut g, mut r, id)?
@@ -975,12 +994,15 @@ pub fn Textures.tidy(
         if t.all[id].users > 0 {
             continue
         }
-        if t.all[id].live && t.all[id].used + PATIENCE > g.upcoming() {
+        if t.all[id].live && owns_guest_bytes(t.all[id].hidden, t.all[id].mirror, t.all[id].unsaved) {
+            continue
+        }
+        if t.all[id].live && t.all[id].hidden && t.all[id].used + PATIENCE > g.upcoming() {
             kept.push(id)
             continue
         }
         if t.all[id].live {
-            if t.matters(id) {
+            if t.all[id].hidden && t.matters(id) {
                 t.save_one(mut g, mut r, id)?
             }
             t.drop_image(mut g, mut r, id)?
@@ -988,6 +1010,18 @@ pub fn Textures.tidy(
         t.vacant.push(id)
     }
     t.idle.append_move(kept)
+}
+
+test "a guest texture's last unsaved level outlives the view, not a replacement write" {
+    let levels = [true, false, true]
+    assert(owns_guest_bytes(false, .Exact, levels))
+    levels[0] = false
+    assert(owns_guest_bytes(false, .Exact, levels))
+    assert(!owns_guest_bytes(true, .Exact, levels))
+    assert(!owns_guest_bytes(false, .Apart, levels))
+    assert(!owns_guest_bytes(false, .Decoded, levels))
+    levels[2] = false
+    assert(!owns_guest_bytes(false, .Exact, levels))
 }
 
 /// Whether the image has something that is nowhere else and that nothing has
@@ -1123,6 +1157,9 @@ pub fn Textures.forget(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     for id in t.around(place, bytes) {
         t.detach(mut g, mut r, id)?
+        if t.all[id].users == 0 && !t.idle.contains(id) {
+            t.vacant.push(id)
+        }
     }
     t.filled.remove(place, place + bytes)
 }
