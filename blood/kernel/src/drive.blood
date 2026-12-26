@@ -42,8 +42,24 @@ pub fn ProgressQueue.insert(mut pq: ProgressQueue, id: ThreadId) {
 }
 
 pub fn ProgressQueue.remove(mut pq: ProgressQueue, id: ThreadId) {
+    if pq.ids.is_empty() {
+        return
+    }
     let raw = id.raw()
-    pq.ids.retain { queued => queued != raw }
+    let n = pq.ids.len()
+    let i: u64 = 0u64
+    while i < n {
+        if pq.ids[i] == raw {
+            let j = i
+            while j + 1u64 < n {
+                pq.ids[j] = pq.ids[j + 1u64]
+                j += 1u64
+            }
+            let _ = pq.ids.try_pop()
+            return
+        }
+        i += 1u64
+    }
 }
 
 pub fn ProgressQueue.batch(pq: ProgressQueue) -> Vec<ThreadId> {
@@ -162,8 +178,10 @@ pub fn Kernel.call_svc(
     if k.process_exit is .Some(code) {
         return .Stopped { stop: .Process { code } }
     }
-    k.revoke_native_return(caller)
     let idx = k.thread_index(caller)?
+    if k.threads.threads[idx].native_return_armed {
+        k.revoke_native_return(caller)
+    }
     if k.threads.threads[idx].ready.is_some() {
         fail KernelError.fatal(.Pending)
     }
@@ -172,16 +190,24 @@ pub fn Kernel.call_svc(
     }
     let previous = k.acting
     k.acting = .Some(caller)
-    k.checkpoint(caller)?
-    let idx2 = k.thread_index(caller)?
-    let parked = k.threads.threads[idx2].phase != .Running
+    let parked = if k.threads.threads[idx].affinity_handoff || k.threads.threads[idx].prefix.preempt != 0i32 {
+        k.checkpoint(caller)?
+        let idx2 = k.thread_index(caller)?
+        if k.threads.threads[idx2].phase != .Running {
+            k.threads.threads[idx2].after = .Deferred { imm, regs }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    }
     let exec = if parked {
-        k.threads.threads[idx2].after = .Deferred { imm, regs }
         Exec.Parked
     } else {
         k.exec(caller, imm, mut regs)?
     }
-    if exec == .Parked {
+    if exec is .Parked {
         if k.threads.index_of(caller) is .Some(idx3) {
             k.threads.threads[idx3].inflight = .Some(regs)
         }
@@ -199,7 +225,7 @@ pub fn Kernel.exec(
 ) -> Exec needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
     k.enter_body(id)
     let result = k.dispatch(id, imm, mut regs)?
-    if result != .Parked {
+    if !(result is .Parked) {
         k.leave_body(id)
     }
     result
@@ -225,6 +251,7 @@ priv fn Kernel.dispatch(
     }
 }
 
+@inline
 priv fn Kernel.enter_body(mut k: Kernel, id: ThreadId) {
     let .Some(idx) = k.threads.index_of(id) else {
         return
@@ -236,6 +263,7 @@ priv fn Kernel.enter_body(mut k: Kernel, id: ThreadId) {
     k.threads.threads[idx].in_svc = true
 }
 
+@inline
 priv fn Kernel.leave_body(mut k: Kernel, id: ThreadId) {
     let .Some(idx) = k.threads.index_of(id) else {
         return

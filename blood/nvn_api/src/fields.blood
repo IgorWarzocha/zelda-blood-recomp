@@ -26,7 +26,7 @@ pub enum FieldCall {
 }
 
 @inline
-fn field(op: FieldCall, mut c: cpu.Cpu) needs { std.Unsafe } {
+pub fn field(op: FieldCall, mut c: cpu.Cpu) needs { std.Unsafe } {
     let to = c.x[0]
     match op {
         .Nothing => ()

@@ -21,12 +21,15 @@ const MOST_THREADS: u64 = 4096
 priv const WAKE_IDLE: u32 = 0
 priv const WAKE_NOTIFIED: u32 = 1
 priv const WAKE_SLEEPING: u32 = 2
+/// Brief L1-local user-space spin (~0.5-1 us) on untimed wakes before entering
+/// `Semaphore.acquire` (`pool_p_handoff` + futex).
+priv const WAKE_SPIN_ITERS: u32 = 256
 
 /// Lets one thread sleep until another has news. News that arrives early is
 /// kept, so at worst the sleeper looks once too often.
-/// Tracks a 3-state atomic (`IDLE` / `NOTIFIED` / `SLEEPING`) so `notify` skips
-/// `Semaphore.release` (futex wake) when the consumer is not asleep and `wait`
-/// consumes pending wakes without entering `Semaphore.acquire`.
+/// Tracks a 3-state atomic (`IDLE` / `NOTIFIED` / `SLEEPING`) padded to its own
+/// cache lines so adjacent guest threads never false-share `Wake` slots.
+@align(128)
 pub struct Wake {
     state: std.sync.Atomic<u32>
     permits: std.sync.Semaphore
@@ -47,6 +50,20 @@ fn Wake.wait(w: Wake, limit: Option<u64>) {
     // Fast path: consume an early wake without touching the semaphore.
     if w.state.compare_exchange(WAKE_NOTIFIED, WAKE_IDLE, .SeqCst, .Relaxed).1 {
         return
+    }
+    // Brief bounded spin on untimed waits catches peer-core handoffs before
+    // paying `pool_p_handoff` + futex(WAIT/WAKE); `state` remains `WAKE_IDLE`
+    // so a racing `notify` skips `permits.release(1)` cleanly.
+    if limit.is_none() {
+        let spin: u32 = 0
+        while spin < WAKE_SPIN_ITERS {
+            if w.state.load(.Acquire) == WAKE_NOTIFIED {
+                if w.state.compare_exchange(WAKE_NOTIFIED, WAKE_IDLE, .SeqCst, .Relaxed).1 {
+                    return
+                }
+            }
+            spin += 1
+        }
     }
     // Transition IDLE -> SLEEPING only if not already NOTIFIED.
     if !w.state.compare_exchange(WAKE_IDLE, WAKE_SLEEPING, .SeqCst, .Acquire).1 {
@@ -109,8 +126,11 @@ pub struct Host {
     natives: Vec<Native>
     /// Contiguous NVN slice of `natives` for zero-indirection fast dispatch.
     nvn_first: u64
-    /// Prefix of `nvn_calls` holding dense 4-byte `CommandCall` opcodes.
+    /// Dense contiguous tables covering Command, State, Field, and Object NVN calls.
     nvn_cmd_calls: Vec<nvn_api.CommandCall>
+    nvn_state_calls: Vec<nvn_api.StateCall>
+    nvn_field_calls: Vec<nvn_api.FieldCall>
+    nvn_obj_calls: Vec<nvn_api.ObjectCall>
     nvn_calls: Vec<nvn_api.Call>
     system: std.sync.Mutex<System>
     network: std.sync.Mutex<Network>
@@ -199,6 +219,9 @@ fn Host.new(
         natives: game.natives,
         nvn_first: game.nvn_first,
         nvn_cmd_calls: game.nvn_cmd_calls,
+        nvn_state_calls: game.nvn_state_calls,
+        nvn_field_calls: game.nvn_field_calls,
+        nvn_obj_calls: game.nvn_obj_calls,
         nvn_calls: game.nvn_calls,
         system: std.sync.Mutex.new(system),
         network: std.sync.Mutex.new(Network.new()),

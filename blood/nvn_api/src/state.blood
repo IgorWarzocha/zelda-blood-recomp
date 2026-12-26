@@ -128,6 +128,156 @@ fn low_bits(width: u8) -> u64 {
     (1u64 << width.to_u32()) - 1
 }
 
+/// Fast state-object entry returning a 1-byte `Status` directly without
+/// constructing `Result<(), Stop>` on valid calls. Faults fall through to `state`.
+pub fn state_fast(op: StateCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
+    let x = c.x[0..6]
+    let at = x[0]
+    match op {
+        .Reset { bytes, value } => {
+            change(at, bytes, std.u64.MAX, value)
+            return .Return
+        }
+        .Set { bytes, shift, width, truth: is_truth } => {
+            let value = if is_truth { flag(x[1]) } else { x[1] & low_bits(width) }
+            change(at, bytes, low_bits(width) << shift.to_u32(), value << shift.to_u32())
+            return .Return
+        }
+        .Get { bytes, shift, width } => {
+            c.x[0] = (get(at, bytes) >> shift.to_u32()) & low_bits(width)
+            return .Return
+        }
+        .SetBlendEnable => {
+            let target = x[1] & 0xffff_ffff
+            if target <= 7 {
+                let s = target.to_u32()
+                change(at, 4, 1u64 << s, flag(x[2]) << s)
+                return .Return
+            }
+        }
+        .GetBlendEnable => {
+            let target = x[1] & 0xffff_ffff
+            if target <= 7 {
+                c.x[0] = (get(at, 4) >> target.to_u32()) & 1
+                return .Return
+            }
+        }
+        .SetBlendFunc => {
+            let colors = (x[1] & 0x7f) | ((x[2] & 0x7f) << 7)
+            let alphas = (x[3] & 0x7f) | ((x[4] & 0x7f) << 7)
+            change(at, 8, 0xfff_ffff << 3, (colors | (alphas << 14)) << 3)
+            return .Return
+        }
+        .GetBlendFunc => {
+            let bits = get(at, 8)
+            for i in 0..4 {
+                give(x[i + 1], (bits >> (3 + 7 * i).to_u32()) & 0x7f)
+            }
+            return .Return
+        }
+        .SetBlendEquation => {
+            change(at, 8, 0x3f << 31, ((x[1] & 7) | ((x[2] & 7) << 3)) << 31)
+            return .Return
+        }
+        .GetBlendEquation => {
+            let bits = get(at, 8)
+            give(x[1], (bits >> 31) & 7)
+            give(x[2], (bits >> 34) & 7)
+            return .Return
+        }
+        .SetChannelMask => {
+            let target = x[1] & 0xffff_ffff
+            if target <= 7 {
+                let shift = (target * 4).to_u32()
+                let channels = flag(x[2]) | (flag(x[3]) << 1) | (flag(x[4]) << 2) | (flag(x[5]) << 3)
+                change(at, 4, 0xfu64 << shift, channels << shift)
+                return .Return
+            }
+        }
+        .GetChannelMask => {
+            let target = x[1] & 0xffff_ffff
+            if target <= 7 {
+                let bits = get(at, 4) >> (target * 4).to_u32()
+                for i in 0..4 {
+                    guest.store<u8>(x[i + 2], ((bits >> i.to_u32()) & 1).to_u8())
+                }
+                return .Return
+            }
+        }
+        .SetAttribFormat => {
+            if x[2] < (1 << 19) {
+                change(at, 4, 0x7ff_ffff, (x[1] & 0xff) | (x[2] << 8))
+                return .Return
+            }
+        }
+        .GetAttribFormat => {
+            let bits = get(at, 4)
+            give(x[1], bits & 0xff)
+            give(x[2], (bits >> 8) & 0x7_ffff)
+            return .Return
+        }
+        .SetStencilFunc => {
+            let which = x[1] & 0xffff_ffff
+            if which >= 1 && which <= 3 {
+                let mask = both(which, 0xf, 4)
+                change(at, 8, mask << 7, both(which, x[2] & 0xf, 4) << 7)
+                return .Return
+            }
+        }
+        .GetStencilFunc => {
+            let which = x[1] & 0xffff_ffff
+            if which >= 1 && which <= 3 {
+                let shift: u32 = if which == 2 { 11 } else { 7 }
+                c.x[0] = (get(at, 8) >> shift) & 0xf
+                return .Return
+            }
+        }
+        .SetStencilOp => {
+            let which = x[1] & 0xffff_ffff
+            if which >= 1 && which <= 3 {
+                let ops = (x[2] & 0xf) | ((x[3] & 0xf) << 4) | ((x[4] & 0xf) << 8)
+                change(at, 8, both(which, 0xfff, 12) << 15, both(which, ops, 12) << 15)
+                return .Return
+            }
+        }
+        .GetStencilOp => {
+            let which = x[1] & 0xffff_ffff
+            if which >= 1 && which <= 3 {
+                let shift: u32 = if which == 2 { 27 } else { 15 }
+                let ops = get(at, 8) >> shift
+                for i in 0..3 {
+                    give(x[i + 2], (ops >> (i * 4).to_u32()) & 0xf)
+                }
+                return .Return
+            }
+        }
+        .ResetSamples => {
+            guest.store<[u8; 10]>(at, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            return .Return
+        }
+        .SetSampleByte { at: offset, truth: is_truth } => {
+            if is_truth {
+                guest.store<u8>(at + offset.to_u64(), flag(x[1]).to_u8())
+                return .Return
+            }
+            let v = x[1] & 0xffff_ffff
+            if v <= 16 {
+                guest.store<u8>(at + offset.to_u64(), v.to_u8())
+                return .Return
+            }
+        }
+        .GetSampleByte { at: offset } => {
+            c.x[0] = guest.load<u8>(at + offset.to_u64()).to_u64()
+            return .Return
+        }
+    }
+    let res = try state(op, mut c)
+    match move res {
+        .Ok(_) => .Return
+        .Err(stop) => out.set_stop(move stop)
+    }
+}
+
 /// Carries out `op` for the game thread whose registers are `c`.
 pub fn state(op: StateCall, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     let x = c.x[0..6]

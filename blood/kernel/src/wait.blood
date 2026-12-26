@@ -51,9 +51,37 @@ pub fn AddressQueue.remove(mut q: AddressQueue, address: u64, id: ThreadId) {
     let .Some(i) = q.find_bucket(address) else {
         return
     }
-    q.buckets[i].waiters.retain { waiter => waiter != id }
-    if q.buckets[i].waiters.is_empty() {
-        let _ = try q.buckets.swap_remove(i)
+    let n = q.buckets[i].waiters.len()
+    if n == 1u64 {
+        if q.buckets[i].waiters[0] == id {
+            let _ = try q.buckets.swap_remove(i)
+        }
+        return
+    }
+    let j: u64 = 0u64
+    while j < n {
+        if q.buckets[i].waiters[j] == id {
+            let _ = try q.buckets[i].waiters.swap_remove(j)
+            if q.buckets[i].waiters.is_empty() {
+                let _ = try q.buckets.swap_remove(i)
+            }
+            return
+        }
+        j += 1u64
+    }
+}
+
+pub fn AddressQueue.len_and_first(q: AddressQueue, address: u64) -> (u64, Option<ThreadId>) {
+    match q.find_bucket(address) {
+        .Some(i) => {
+            let n = q.buckets[i].waiters.len()
+            if n == 0u64 {
+                (0u64, .None)
+            } else {
+                (n, .Some(q.buckets[i].waiters[0]))
+            }
+        }
+        .None => (0u64, .None)
     }
 }
 
@@ -180,8 +208,19 @@ pub fn Kernel.wake(mut k: Kernel, id: ThreadId, result: u32) -> () fails { Kerne
     if k.threads.threads[idx].phase != .Blocked {
         return
     }
-    k.clear_wait_membership(id)?
-    k.timers.cancel(id)
+    let kind = k.threads.threads[idx].wait.kind
+    let address = k.threads.threads[idx].wait.address
+    let key = k.threads.threads[idx].wait.key
+    match kind {
+        .Address => k.address_waiters.remove(address, id)
+        .Lock => k.lock_waiters.remove(address, id)
+        .Condvar => k.condvar_waiters.remove(key, id)
+        .Sync => k.sync_waiters.remove(id)
+        .None => {}
+    }
+    if k.threads.threads[idx].deadline.is_some() {
+        k.timers.cancel(id)
+    }
     k.native_wake(id)
     let waker: u32 = match k.acting {
         .Some(actor) => match k.threads.index_of(actor) {
@@ -190,15 +229,19 @@ pub fn Kernel.wake(mut k: Kernel, id: ThreadId, result: u32) -> () fails { Kerne
         }
         .None => 0u32
     }
-    let idx2 = k.thread_index(id)?
-    k.threads.threads[idx2].wait.kind = .None
-    k.threads.threads[idx2].woke = true
-    k.threads.threads[idx2].wait.result = result
-    k.threads.threads[idx2].waker = waker
-    k.threads.threads[idx2].phase = .NeedsCore
-    k.threads.threads[idx2].deadline = .None
-    k.refresh_progress(id)
-    k.park_result(id, result)?
+    k.threads.threads[idx].wait.kind = .None
+    k.threads.threads[idx].woke = true
+    k.threads.threads[idx].wait.result = result
+    k.threads.threads[idx].waker = waker
+    k.threads.threads[idx].phase = .NeedsCore
+    k.threads.threads[idx].deadline = .None
+    k.progress.insert(id)
+    let has_sync = k.threads.threads[idx].sync.is_some()
+    k.threads.threads[idx].after = if has_sync {
+        .Sync { code: result }
+    } else {
+        .Finish { finish: Finish.with_x0(result.to_u64()) }
+    }
 }
 
 pub fn Kernel.begin_wait(
@@ -219,6 +262,7 @@ pub fn Kernel.begin_wait(
     }
     let seq = k.bump_seq()
     let idx = k.thread_index(id)?
+    let had_dl = k.threads.threads[idx].deadline.is_some()
     k.threads.threads[idx].phase = .Blocked
     k.threads.threads[idx].sched = sched_of(kind)
     k.threads.threads[idx].wait.kind = kind
@@ -227,7 +271,9 @@ pub fn Kernel.begin_wait(
     k.threads.threads[idx].waker = 0u32
     k.threads.threads[idx].deadline = dl
     k.threads.threads[idx].after = .None
-    k.timers.arm(id, .Wait, dl)
+    if dl.is_some() || had_dl {
+        k.timers.arm(id, .Wait, dl)
+    }
     k.progress.remove(id)
     k.admit_blocked(id, kind)?
     if kind == .Lock {

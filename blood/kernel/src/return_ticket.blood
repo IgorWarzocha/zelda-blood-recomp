@@ -64,6 +64,7 @@ pub fn NativeOwnerEntry.close(move entry: NativeOwnerEntry) {
 
 priv const OWNER_EMPTY: u32 = 0xFFFF_FFFFu32
 
+@inline
 priv fn owner_slot_offset(id: ThreadId) -> Option<u64> {
     if id.raw() < FIRST_THREAD_ID {
         .None
@@ -82,6 +83,7 @@ priv fn find_return_entry(entries: Vec<NativeReturnEntry>, id: ThreadId) -> Opti
     .None
 }
 
+@inline
 priv fn find_owner_entry(slots: Vec<u32>, id: ThreadId) -> Option<u64> {
     let .Some(off) = owner_slot_offset(id) else {
         return .None
@@ -206,6 +208,7 @@ pub fn Kernel.cleanup_native_slots(mut k: Kernel, id: ThreadId) {
 /// Whether waking `id` after a kernel visit can make forward progress.
 /// Skips self-wakes (caller is already running) and threads parked in `CoreWait`
 /// without a granted core or ready SVC result.
+@inline
 pub fn Kernel.should_wake(k: Kernel, id: ThreadId, skip: Option<ThreadId>) -> bool {
     if skip == .Some(id) {
         return false

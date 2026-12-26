@@ -98,19 +98,21 @@ fn Host.ask_kernel(
     mut regs: kernel.Registers
 ) -> (kernel.SvcHandled, bool) needs { memory.GuestIo, platform.OsMem, std.sys.Clock } fails { Halt } {
     let asked = false
+    let lr = regs.lr
+    let pc = regs.pc
     while true {
         h.check_stop()?
         let now = h.now()
-        let before = regs
+        let before = regs.x
         let begun = asked
         let turn = h.after(h.kernel.with { mut ks =>
-            let done = try ask(mut ks[0], id, number, before, begun, now)
+            let done = try ask(mut ks[0], id, number, before, lr, pc, begun, now)
             // Keep self-wake if parking so a core granted back during `settle()` while
             // `k.acting == Some(id)` is never lost before `h.sleep`.
             let skip: Option<kernel.ThreadId> = if done is .Ok(t) && t.step is .Parked { .None } else { .Some(id) }
             leave_for(mut ks[0], skip, move done)
         })?
-        regs = turn.regs
+        regs.x = turn.x
         asked = turn.asked
         match turn.step {
             .Returned { handled } => return (handled, turn.kept)
@@ -124,7 +126,7 @@ fn Host.ask_kernel(
 
 struct Turn {
     step: kernel.SvcStep
-    regs: kernel.Registers
+    x: [u64; 6]
     /// The kernel has taken the call; from now on only its answer is missing.
     asked: bool
     /// The thread was seen holding its core after the answer.
@@ -136,20 +138,24 @@ fn ask(
     mut k: kernel.Kernel,
     id: kernel.ThreadId,
     number: u32,
-    before: kernel.Registers,
+    before: [u64; 6],
+    lr: u64,
+    pc: u64,
     begun: bool,
     now: u64
 ) -> Turn needs { memory.GuestIo, platform.OsMem } fails { kernel.KernelError } {
-    let turn = Turn { step: .Parked, regs: before, asked: begun, kept: false, until: .None }
+    let regs = kernel.Registers { x: before, lr, pc }
+    let turn = Turn { step: .Parked, x: before, asked: begun, kept: false, until: .None }
     k.advance_to(now)?
     if begun {
-        turn.step = k.poll(id, mut turn.regs)?
+        turn.step = k.poll(id, mut regs)?
     } else if k.process_exit_code() is .Some(code) {
         turn.step = .Stopped { stop: .Process { code } }
     } else if k.threads.threads[k.thread_index(id)?].phase == .Running {
         turn.asked = true
-        turn.step = k.call_svc(id, number, mut turn.regs)?
+        turn.step = k.call_svc(id, number, mut regs)?
     }
+    turn.x = regs.x
     match turn.step {
         .Returned { handled } => {
             let more = handled is .Routed { .. }

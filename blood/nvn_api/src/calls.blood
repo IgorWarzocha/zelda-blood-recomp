@@ -44,13 +44,7 @@ pub fn calls() -> Vec<(str, Call)> {
 pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
     match op {
         .Command { op: which } => command_fast(which, mut c, mut out)
-        .State { op: which } => {
-            let res = try state(which, mut c)
-            match move res {
-                .Ok(_) => .Return
-                .Err(stop) => out.set_stop(move stop)
-            }
-        }
+        .State { op: which } => state_fast(which, mut c, mut out)
         .Field { op: which } => {
             field(which, mut c)
             .Return
@@ -66,23 +60,215 @@ pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status
             c.x[0] = get_view(part, [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4]])
             .Return
         }
-        .Object { op: which } => {
-            let res = try object(f, which, mut c)
-            match move res {
-                .Ok(after) => {
-                    if after is .Return {
+        .Object { op: which } => object_fast(f, which, mut c, mut out)
+    }
+}
+
+/// Fast object-call entry bypassing `Result<After, Stop>` and `__blood_rehome`
+/// on hot non-blocking calls. Cold ops, card waits, and faults fall through to `object_slow`.
+pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
+    match op {
+        .MemoryPoolFlushMappedRange => {
+            let addr = c.x[0]
+            if addr != 0 {
+                let p = guest.load<Pool>(addr)
+                if p.kind == POOL && fits(c.x[1], c.x[2], p.size) {
+                    if c.x[2] == 0 || p.reachable() == 0 || (p.flags & GPU_NO_ACCESS) != 0 {
                         return .Return
                     }
-                    if after is .Wait { .. } {
-                        if f.board.is_stopped() {
-                            return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
-                        }
+                    if f.work.send(.Wrote { address: p.address + c.x[1], bytes: c.x[2] }).is_ok() {
+                        return .Return
                     }
-                    out.set_after(after)
+                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
                 }
-                .Err(stop) => out.set_stop(move stop)
             }
         }
+        .MemoryPoolInvalidateMappedRange => {
+            let addr = c.x[0]
+            if addr != 0 {
+                let p = guest.load<Pool>(addr)
+                if p.kind == POOL && fits(c.x[1], c.x[2], p.size) {
+                    if c.x[2] == 0 || p.reachable() == 0 || (p.flags & GPU_NO_ACCESS) != 0 {
+                        return .Return
+                    }
+                    if !f.is_behind(p.address + c.x[1], c.x[2]) {
+                        return .Return
+                    }
+                }
+            }
+        }
+        .BufferFlushMappedRange => {
+            let addr = c.x[0]
+            let b = guest.load<Block>(addr)
+            if b.kind == BUFFER && b.pool != 0 {
+                let p = guest.load<Pool>(b.pool)
+                if p.kind == POOL && p.id == b.pool_id && fits(c.x[1], c.x[2], b.size) {
+                    if c.x[2] == 0 || p.reachable() == 0 || (p.flags & GPU_NO_ACCESS) != 0 {
+                        return .Return
+                    }
+                    if f.work.send(.Wrote { address: p.address + b.offset + c.x[1], bytes: c.x[2] }).is_ok() {
+                        return .Return
+                    }
+                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+                }
+            }
+        }
+        .BufferInvalidateMappedRange => {
+            let addr = c.x[0]
+            let b = guest.load<Block>(addr)
+            if b.kind == BUFFER && b.pool != 0 {
+                let p = guest.load<Pool>(b.pool)
+                if p.kind == POOL && p.id == b.pool_id && fits(c.x[1], c.x[2], b.size) {
+                    if c.x[2] == 0 || p.reachable() == 0 || (p.flags & GPU_NO_ACCESS) != 0 {
+                        return .Return
+                    }
+                    if !f.is_behind(p.address + b.offset + c.x[1], c.x[2]) {
+                        return .Return
+                    }
+                }
+            }
+        }
+        .BufferInitialize => {
+            let b = guest.load<[u64; 4]>(c.x[1])
+            if b[1] != 0 {
+                let p = guest.load<Pool>(b[1])
+                if p.kind == POOL && (p.flags & GPU_NO_ACCESS) == 0 && fits(b[2], b[3], p.size) {
+                    guest.store<Block>(c.x[0], Block {
+                        kind: BUFFER, _gap: 0, pool: b[1], offset: b[2], size: b[3], pool_id: p.id, address: p.address + b[2]
+                    })
+                    c.x[0] = 1
+                    return .Return
+                }
+            }
+        }
+        .BufferMap => {
+            let b = guest.load<Block>(c.x[0])
+            if b.kind == BUFFER && b.pool != 0 {
+                let p = guest.load<Pool>(b.pool)
+                if p.kind == POOL && p.id == b.pool_id {
+                    let at = p.reachable()
+                    c.x[0] = if at == 0 { 0 } else { at + b.offset }
+                    return .Return
+                }
+            }
+        }
+        .MemoryPoolMap => {
+            c.x[0] = pool_map(c.x[0])
+            return .Return
+        }
+        .DeviceGetCurrentTimestampInNanoseconds => return .Clock
+        .DeviceGetTimestampInNanoseconds => {
+            c.x[0] = nanoseconds(guest.load<u64>(c.x[1] + 8))
+            return .Return
+        }
+        .DeviceGetTextureHandle => {
+            let tex = c.x[1] & 0xffff_ffff
+            let smp = c.x[2] & 0xffff_ffff
+            if tex < TEXTURE_SLOTS && smp < SAMPLER_SLOTS {
+                c.x[0] = tex | (smp << SAMPLER_SHIFT.to_u32())
+                return .Return
+            }
+        }
+        .DeviceGetImageHandle | .DeviceGetTexelFetchHandle => {
+            let tex = c.x[1] & 0xffff_ffff
+            if tex < TEXTURE_SLOTS {
+                c.x[0] = tex
+                return .Return
+            }
+        }
+        .DeviceGetSeparateTextureHandle => {
+            c.x[0] = signed_word(c.x[1])
+            return .Return
+        }
+        .DeviceGetSeparateSamplerHandle => {
+            c.x[0] = signed_word(c.x[1]) << SAMPLER_SHIFT.to_u32()
+            return .Return
+        }
+        .EventSignal => {
+            let mode = c.x[1] & 0xffff_ffff
+            if mode <= 1 && c.x[0] != 0 {
+                let e = guest.load<Event>(c.x[0])
+                if e.pool >> 48 == EVENT {
+                    if mode == 0 {
+                        guest.store_shared<u32>(e.word, word(c.x[2]))
+                    } else {
+                        os_asm.atomic_add32(e.word, word(c.x[2]))
+                    }
+                    if f.work.send(.Signalled { address: e.word }).is_ok() {
+                        return .Return
+                    }
+                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+                }
+            }
+        }
+        .QueueFlush => {
+            if f.work.send(.Flush).is_ok() {
+                return .Return
+            }
+            return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+        }
+        .SyncWait => {
+            if c.x[0] != 0 {
+                let o = guest.load<Numbered>(c.x[0])
+                if o.kind == SYNC {
+                    let until = guest.load_shared<Moment>(c.x[0] + 8)
+                    if !until.is_set() {
+                        c.x[0] = NEVER_FENCED
+                        return .Return
+                    }
+                    if f.board.is_done(until) {
+                        c.x[0] = ALREADY
+                        return .Return
+                    }
+                    if c.x[1] == 0 {
+                        c.x[0] = TOO_LATE
+                        return .Return
+                    }
+                }
+            }
+        }
+        .QueueSubmitCommands => {
+            let many = c.x[1] & 0xffff_ffff
+            if c.x[0] != 0 && many <= 65536 {
+                let q = guest.load<Queue>(c.x[0])
+                if q.kind == QUEUE {
+                    if many == 0 {
+                        return .Return
+                    }
+                    let lists: Vec<u64> = Vec.with_capacity(many)
+                    for i in 0..many {
+                        let list = guest.load<u64>(c.x[2] + i * 8)
+                        if list != EMPTY_LIST {
+                            lists.push(list)
+                        }
+                    }
+                    if f.work.send(.Submit { queue: q.number, lists }).is_ok() {
+                        return .Return
+                    }
+                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+                }
+            }
+        }
+        _ => ()
+    }
+    object_slow(f, op, mut c, mut out)
+}
+
+priv fn object_slow(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
+    let res = try object(f, op, mut c)
+    match move res {
+        .Ok(after) => {
+            if after is .Return {
+                return .Return
+            }
+            if after is .Wait { .. } {
+                if f.board.is_stopped() {
+                    return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+                }
+            }
+            out.set_after(after)
+        }
+        .Err(stop) => out.set_stop(move stop)
     }
 }
 

@@ -53,8 +53,24 @@ pub fn LockQueue.insert(mut lq: LockQueue, address: u64, id: ThreadId) {
 
 pub fn LockQueue.remove(mut lq: LockQueue, address: u64, id: ThreadId) {
     lq.addresses.remove(address, id)
+    let n = lq.donors_sorted.len()
+    if n == 0u64 {
+        return
+    }
     let raw = id.raw()
-    lq.donors_sorted.retain { donor => donor != raw }
+    let i: u64 = 0u64
+    while i < n {
+        if lq.donors_sorted[i] == raw {
+            let j = i
+            while j + 1u64 < n {
+                lq.donors_sorted[j] = lq.donors_sorted[j + 1u64]
+                j += 1u64
+            }
+            let _ = lq.donors_sorted.try_pop()
+            return
+        }
+        i += 1u64
+    }
 }
 
 pub fn LockQueue.is_empty(lq: LockQueue) -> bool {
@@ -207,15 +223,23 @@ pub fn Kernel.lock_handoff(
     mut k: Kernel,
     addr: u64
 ) -> () needs { memory.GuestIo } fails { KernelError } {
-    let best: Option<ThreadId> = match k.lock_waiters.ids_view(addr) {
-        .Some(ids) => k.best_of(ids)?
-        .None => .None
+    let (best, more): (Option<ThreadId>, bool) = match k.lock_waiters.ids_view(addr) {
+        .Some(ids) => {
+            let n = ids.len()
+            if n == 0u64 {
+                (.None, false)
+            } else if n == 1u64 {
+                (.Some(ids[0]), false)
+            } else {
+                (k.best_of(ids)?, true)
+            }
+        }
+        .None => (.None, false)
     }
     let .Some(wid) = best else {
         k.words.write_u32(addr, 0u32)?
         return
     }
-    let more = k.lock_waiters.len(addr) > 1u64
     let widx = k.thread_index(wid)?
     let tag = k.threads.threads[widx].wait.tag
     let word = if more { tag | WAITERS_BIT } else { tag }

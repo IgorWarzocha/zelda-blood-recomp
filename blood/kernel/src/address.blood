@@ -98,7 +98,7 @@ priv fn Kernel.signal_address(
         regs.x[0] = KernelResult.InvalidEnum.code().to_u64()
         return .Done { handled: .Kernel }
     }
-    let waiting = k.address_waiters.len(addr)
+    let (waiting, first_waiter) = k.address_waiters.len_and_first(addr)
     let failed = false
     if kind != 0i32 {
         let next = signal_value(kind, value, count, waiting)
@@ -107,7 +107,7 @@ priv fn Kernel.signal_address(
     }
     if !failed && waiting != 0u64 {
         if waiting == 1u64 {
-            if k.address_waiters.first_id(addr) is .Some(wid) {
+            if first_waiter is .Some(wid) {
                 k.wake(wid, 0u32)?
             }
         } else if count == 1i32 {

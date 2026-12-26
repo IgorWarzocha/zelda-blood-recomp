@@ -45,9 +45,17 @@ struct Buffer {
 }
 
 const NEXT: u64 = 8
+const MODE: u64 = 24
 const QUIET_COMMAND: u64 = 28
+const QUIET_CONTROL: u64 = 30
+const BASE: u64 = 40
 const CALLBACK: u64 = 48
 const CALLBACK_DATA: u64 = 56
+const START: u64 = 72
+const SIZE: u64 = 80
+const CONTROL_SIZE: u64 = 88
+const CONTROL_USED: u64 = 96
+const STRANDED: u64 = 104
 const END: u64 = 112
 
 /// The buffer at `address`, recording or not.

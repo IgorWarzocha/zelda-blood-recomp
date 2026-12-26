@@ -163,15 +163,66 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
                     let at = (address - FUNCTIONS) / 16
                     if at >= h.nvn_first {
                         let rel = at - h.nvn_first
-                        if rel < h.nvn_cmd_calls.len() {
-                            t.lane.state.cpu.pc = address
+                        let cmd_end = h.nvn_cmd_calls.len()
+                        if rel < cmd_end {
                             let op = h.nvn_cmd_calls[rel]
                             let status = nvn_api.command_fast(op, mut t.lane.state.cpu, mut t.nvn_pending)
                             if status == .Return {
                                 t.lane.answer(t.lane.state.cpu.x[0])
                                 continue
                             }
+                            t.lane.state.cpu.pc = address
                             match try h.nvn_slow(mut t, .Command { op }, status) {
+                                .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
+                                .Err(halt) => {
+                                    if halt is .Fault { detail } { h.report(t, detail) }
+                                    t.lane.stop(1)
+                                    why = .Some(halt)
+                                }
+                            }
+                            continue
+                        }
+                        let state_end = cmd_end + h.nvn_state_calls.len()
+                        if rel < state_end {
+                            let op = h.nvn_state_calls[rel - cmd_end]
+                            let status = nvn_api.state_fast(op, mut t.lane.state.cpu, mut t.nvn_pending)
+                            if status == .Return {
+                                t.lane.answer(t.lane.state.cpu.x[0])
+                                continue
+                            }
+                            t.lane.state.cpu.pc = address
+                            match try h.nvn_slow(mut t, .State { op }, status) {
+                                .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
+                                .Err(halt) => {
+                                    if halt is .Fault { detail } { h.report(t, detail) }
+                                    t.lane.stop(1)
+                                    why = .Some(halt)
+                                }
+                            }
+                            continue
+                        }
+                        let field_end = state_end + h.nvn_field_calls.len()
+                        if rel < field_end {
+                            nvn_api.field(h.nvn_field_calls[rel - state_end], mut t.lane.state.cpu)
+                            t.lane.answer(t.lane.state.cpu.x[0])
+                            continue
+                        }
+                        let obj_end = field_end + h.nvn_obj_calls.len()
+                        if rel < obj_end {
+                            let op = h.nvn_obj_calls[rel - field_end]
+                            let status = nvn_api.object_fast(h.front, op, mut t.lane.state.cpu, mut t.nvn_pending)
+                            if status == .Return {
+                                t.lane.answer(t.lane.state.cpu.x[0])
+                                continue
+                            }
+                            if status == .Clock {
+                                let ticks = lifted.ticks() * TICK_NS
+                                t.lane.state.cpu.x[0] = ticks
+                                t.lane.answer(ticks)
+                                continue
+                            }
+                            t.lane.state.cpu.pc = address
+                            match try h.nvn_slow(mut t, .Object { op }, status) {
                                 .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
                                 .Err(halt) => {
                                     if halt is .Fault { detail } { h.report(t, detail) }
@@ -382,6 +433,7 @@ enum Standing {
     Ended { halt: Halt }
 }
 
+@inline
 fn standing(mut k: kernel.Kernel, id: kernel.ThreadId) -> Standing needs {
     memory.GuestIo, platform.OsMem
 } fails { kernel.KernelError } {
@@ -391,6 +443,7 @@ fn standing(mut k: kernel.Kernel, id: kernel.ThreadId) -> Standing needs {
     if k.native_checkpoint(id)? { .Running } else { .Waiting { until: k.next_wake_ns(id) } }
 }
 
+@inline
 fn why_ended(k: kernel.Kernel, id: kernel.ThreadId) -> Option<Halt> {
     if k.process_exit_code() is .Some(code) {
         return .Some(.Process { code })
@@ -421,11 +474,22 @@ pub fn Host.come_back(h: Host, mut t: Thread) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
     let id = t.id
-    h.after(h.kernel.with { mut ks =>
-        let done = try ks[0].core_back(id)
-        leave_for(mut ks[0], .Some(id), move done)
+    let now_is = h.after(h.kernel.with { mut ks =>
+        let done = try {
+            ks[0].core_back(id)?
+            standing(mut ks[0], id)?
+        }
+        let skip: Option<kernel.ThreadId> = if done is .Ok(.Waiting { .. }) { .None } else { .Some(id) }
+        leave_for(mut ks[0], skip, move done)
     })?
-    h.checkpoint(mut t)?
+    match now_is {
+        .Running => h.check_stop()?
+        .Waiting { until } => {
+            h.sleep(id, until)
+            h.checkpoint(mut t)?
+        }
+        .Ended { halt } => fail halt
+    }
 }
 
 /// Wait until `look` finds something, or until guest time `end`. Whoever

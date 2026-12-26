@@ -490,6 +490,392 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
                 if try_put_value<[u64; 2]>(to, .ClearBuffer, 0, word(x[1]), [x[2], 4]) { return .Return }
             }
         }
+        .BeginRecording => {
+            if guest.load<u64>(to) == IDLE {
+                let next = guest.load<u64>(to + NEXT)
+                let end = guest.load<u64>(to + END)
+                let fits = next != 0 && next + JUMP_BYTES <= end
+                guest.store<u64>(to, OPEN)
+                guest.store<u64>(to + START, if fits { next } else { 0 })
+                if guest.load<u64>(to + SIZE) == 0 && guest.load<u16>(to + QUIET_COMMAND) == 0 {
+                    let cb = guest.load<u64>(to + CALLBACK)
+                    if cb != 0 {
+                        out.callback_address = cb
+                        out.callback_args = [to, 0, COMMAND_LEAST, guest.load<u64>(to + CALLBACK_DATA)]
+                        out.callback_retry = false
+                        return .Callback
+                    }
+                }
+                return .Return
+            }
+        }
+        .EndRecording => {
+            if guest.load<u64>(to) == OPEN {
+                let need_cb = guest.load<u64>(to + CONTROL_SIZE) == 0
+                    && guest.load<u16>(to + QUIET_CONTROL) == 0
+                    && guest.load<u64>(to + CALLBACK) != 0
+                if !need_cb {
+                    let next = guest.load<u64>(to + NEXT)
+                    let start = guest.load<u64>(to + START)
+                    let stranded = guest.load<u64>(to + STRANDED)
+                    let last = Head { op: .Finish, words: 1, a: 0, b: 0 }
+                    if stranded != 0 {
+                        guest.store<Head>(stranded, last)
+                    } else if start != 0 {
+                        guest.store<Head>(next, last)
+                        next += 8
+                    }
+                    guest.store<u64>(to, IDLE)
+                    guest.store<u64>(to + NEXT, next)
+                    guest.store<u64>(to + START, 0)
+                    guest.store<u64>(to + STRANDED, 0)
+                    guest.store<u64>(to + CONTROL_USED, guest.load<u64>(to + CONTROL_USED) + CONTROL_LIST)
+                    c.x[0] = if start == 0 { EMPTY_LIST } else { start }
+                    return .Return
+                }
+            }
+        }
+        .AddCommandMemory => {
+            let st = guest.load<u64>(to)
+            if (st == IDLE || st == OPEN) && x[2] % 4 == 0 && x[1] != 0 {
+                let p = guest.load<Pool>(x[1])
+                if p.kind == POOL && x[2] <= p.size && p.guest != 0 {
+                    let base = p.guest + x[2]
+                    let end = base + std.num.min(x[3], p.size - x[2])
+                    let next = std.num.min((base + 7) & ~7, end)
+                    let start = guest.load<u64>(to + START)
+                    let stranded = guest.load<u64>(to + STRANDED)
+                    let from = if stranded != 0 { stranded } else if start != 0 { guest.load<u64>(to + NEXT) } else { 0 }
+                    if st == OPEN && next + JUMP_BYTES <= end {
+                        if from != 0 {
+                            guest.store<Head>(from, Head.jump(next))
+                            from = 0
+                        } else {
+                            start = next
+                        }
+                    }
+                    guest.store<u64>(to + NEXT, next)
+                    guest.store<u64>(to + END, end)
+                    guest.store<u64>(to + BASE, base)
+                    guest.store<u64>(to + SIZE, x[3])
+                    guest.store<u64>(to + START, start)
+                    guest.store<u64>(to + STRANDED, from)
+                    return .Return
+                }
+            }
+        }
+        .AddControlMemory => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                guest.store<u64>(to + CONTROL_SIZE, x[2])
+                guest.store<u64>(to + CONTROL_USED, 0)
+                return .Return
+            }
+        }
+        .SetMemoryCallback => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                guest.store<u64>(to + CALLBACK, x[1])
+                return .Return
+            }
+        }
+        .SetMemoryCallbackData => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                guest.store<u64>(to + CALLBACK_DATA, x[1])
+                return .Return
+            }
+        }
+        .SetCommandMemoryCallbackEnabled => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                guest.store<u16>(to + QUIET_COMMAND, if truth(x[1]) { 0 } else { 1 })
+                return .Return
+            }
+        }
+        .SetControlMemoryCallbackEnabled => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                guest.store<u16>(to + QUIET_CONTROL, if truth(x[1]) { 0 } else { 1 })
+                return .Return
+            }
+        }
+        .GetMemoryCallback => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                c.x[0] = guest.load<u64>(to + CALLBACK)
+                return .Return
+            }
+        }
+        .GetMemoryCallbackData => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                c.x[0] = guest.load<u64>(to + CALLBACK_DATA)
+                return .Return
+            }
+        }
+        .GetCommandMemorySize => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                c.x[0] = guest.load<u64>(to + SIZE)
+                return .Return
+            }
+        }
+        .GetCommandMemoryUsed => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                let start = guest.load<u64>(to + START)
+                let stranded = guest.load<u64>(to + STRANDED)
+                let jump = if start != 0 && stranded == 0 { JUMP_BYTES } else { 0 }
+                c.x[0] = guest.load<u64>(to + NEXT) + jump - guest.load<u64>(to + BASE)
+                return .Return
+            }
+        }
+        .GetCommandMemoryFree => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                let next = guest.load<u64>(to + NEXT)
+                let end = guest.load<u64>(to + END)
+                c.x[0] = end - std.num.min(end, next + JUMP_BYTES)
+                return .Return
+            }
+        }
+        .GetControlMemorySize => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                c.x[0] = guest.load<u64>(to + CONTROL_SIZE)
+                return .Return
+            }
+        }
+        .GetControlMemoryUsed => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                c.x[0] = std.num.min(guest.load<u64>(to + CONTROL_USED), guest.load<u64>(to + CONTROL_SIZE))
+                return .Return
+            }
+        }
+        .GetControlMemoryFree => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                let cap = guest.load<u64>(to + CONTROL_SIZE)
+                c.x[0] = cap - std.num.min(guest.load<u64>(to + CONTROL_USED), cap)
+                return .Return
+            }
+        }
+        .IsRecording => {
+            let st = guest.load<u64>(to)
+            if st == IDLE || st == OPEN {
+                c.x[0] = if st == OPEN { 1 } else { 0 }
+                return .Return
+            }
+        }
+        .SetTexturePool => {
+            let t = guest.load<Table>(x[1])
+            if t.pool != 0 && t.slots <= (1 << 20) {
+                let p = guest.load<Pool>(t.pool)
+                if p.kind == POOL && try_put_word(to, .TexturePool, 0, word(t.slots), p.address + t.offset) {
+                    return .Return
+                }
+            }
+        }
+        .SetSamplerPool => {
+            let t = guest.load<Table>(x[1])
+            if t.pool != 0 && t.slots <= (1 << 20) {
+                let p = guest.load<Pool>(t.pool)
+                if p.kind == POOL && try_put_word(to, .SamplerPool, 0, word(t.slots), p.address + t.offset) {
+                    return .Return
+                }
+            }
+        }
+        .BindSeparateSamplers => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
+                let at = try_room(to, n * 8)
+                if at != 0 {
+                    let from = x[4]
+                    for i in 0..n {
+                        let a = stage | ((first + i) << 8) | (1 << 3)
+                        let b = word(guest.load<u64>(from + i * 8))
+                        guest.store<Head>(at + i * 8, Head { op: .Handle, words: 1, a: a.to_u16(), b })
+                    }
+                    return .Return
+                }
+            }
+        }
+        .BindImages => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= IMAGE_SLOTS && n <= IMAGE_SLOTS - first {
+                let at = try_room(to, n * 8)
+                if at != 0 {
+                    let from = x[4]
+                    for i in 0..n {
+                        let a = stage | ((first + i) << 8) | (2 << 3)
+                        let b = word(guest.load<u64>(from + i * 8))
+                        guest.store<Head>(at + i * 8, Head { op: .Handle, words: 1, a: a.to_u16(), b })
+                    }
+                    return .Return
+                }
+            }
+        }
+        .SetRenderTargets => {
+            let n = x[1] & 0xffff_ffff
+            if n <= 8 {
+                let colors = x[2]
+                let views = x[3]
+                let depth = x[4]
+                let depth_view = x[5]
+                let all = [Bound { texture: 0, view: NO_VIEW }; 9]
+                let ok = true
+                for i in 0..n {
+                    let color = if colors == 0 { 0 } else { guest.load<u64>(colors + i * 8) }
+                    if color != 0 {
+                        if guest.load<u32>(color) != TEXTURE {
+                            ok = false
+                            break
+                        }
+                        let view = if views == 0 { 0 } else { guest.load<u64>(views + i * 8) }
+                        all[i] = Bound { texture: guest.load<u64>(color + 120), view: view_at(view) }
+                    }
+                }
+                let used = n
+                if ok && depth != 0 {
+                    if guest.load<u32>(depth) != TEXTURE {
+                        ok = false
+                    } else {
+                        all[n] = Bound { texture: guest.load<u64>(depth + 120), view: view_at(depth_view) }
+                        used += 1
+                    }
+                }
+                if ok {
+                    let each = std.mem.size_of<Bound>()
+                    let at = try_room(to, 8 + used * each)
+                    if at != 0 {
+                        let a = n | if depth != 0 { 0x100 } else { 0 }
+                        guest.store<Head>(at, Head { op: .Targets, words: (1 + used * each / 8).to_u8(), a: a.to_u16(), b: 0 })
+                        for i in 0..used {
+                            guest.store<Bound>(at + 8 + i * each, all[i])
+                        }
+                        return .Return
+                    }
+                }
+            }
+        }
+        .BindMultisampleState => {
+            let s = guest.load<[u8; 10]>(x[1])
+            let places = s[5] | s[6] | s[7] | s[8] | s[9]
+            if s[1] <= 1 && s[4] <= 1 && places == 0 && !(s[2] != 0 && s[3] != 0) {
+                if try_put(to, .AlphaToCoverage, if s[2] != 0 { 1 } else { 0 }, 0) {
+                    return .Return
+                }
+            }
+        }
+        .ClearColor => {
+            let slot = x[1] & 0xffff_ffff
+            if slot <= 7 && try_put_value<[u32; 4]>(to, .ClearColor, slot, word(x[3]), guest.load<[u32; 4]>(x[2])) {
+                return .Return
+            }
+        }
+        .ClearColori => {
+            let slot = x[1] & 0xffff_ffff
+            if slot <= 7 && try_put_value<[u32; 4]>(to, .ClearColor, slot | (1 << 4), word(x[3]), guest.load<[u32; 4]>(x[2])) {
+                return .Return
+            }
+        }
+        .ClearColorui => {
+            let slot = x[1] & 0xffff_ffff
+            if slot <= 7 && try_put_value<[u32; 4]>(to, .ClearColor, slot | (2 << 4), word(x[3]), guest.load<[u32; 4]>(x[2])) {
+                return .Return
+            }
+        }
+        .ClearDepthStencil => {
+            let a = flag(x[1]) | ((x[3] & 0xff) << 8)
+            if try_put_word(to, .ClearDepthStencil, a, single(c, 0).to_bits(), x[2] & 0xffff_ffff) {
+                return .Return
+            }
+        }
+        .SetDepthBounds => {
+            let low = single(c, 0)
+            let high = single(c, 1)
+            let inside = low >= 0.0 && low <= 1.0 && high >= 0.0 && high <= 1.0
+            if !truth(x[1]) || inside {
+                if try_put_value<[f32; 2]>(to, .DepthBounds, flag(x[1]), 0, [low, high]) {
+                    return .Return
+                }
+            }
+        }
+        .SetRenderEnableConditional => {
+            if word(x[1]) <= 1 && x[2] % 8 == 0 {
+                if try_put_word(to, .RenderMode, 2 + (x[1] & 1), 0, x[2]) {
+                    return .Return
+                }
+            }
+        }
+        .SetCopyRowStride => {
+            if x[1] >> 63 == 0 && try_put_word(to, .CopyRowStride, 0, 0, x[1]) {
+                return .Return
+            }
+        }
+        .SetCopyImageStride => {
+            if x[1] >> 63 == 0 && try_put_word(to, .CopyImageStride, 0, 0, x[1]) {
+                return .Return
+            }
+        }
+        .FenceSync => {
+            if word(x[2]) <= 1 && word(x[3]) <= 1 && x[1] != 0 {
+                let o = guest.load<Numbered>(x[1])
+                if o.kind == SYNC && try_put_word(to, .Fence, 0, o.id, x[1]) {
+                    return .Return
+                }
+            }
+        }
+        .WaitSync => {
+            if x[1] != 0 {
+                let o = guest.load<Numbered>(x[1])
+                if o.kind == SYNC && try_put_word(to, .WaitFence, 0, o.id, x[1]) {
+                    return .Return
+                }
+            }
+        }
+        .WaitEvent => {
+            let mode = x[2] & 0xffff_ffff
+            if mode <= 1 && x[1] != 0 {
+                let e = guest.load<Event>(x[1])
+                if e.pool >> 48 == EVENT && try_put_word(to, .WaitEvent, mode, word(x[3]), e.word) {
+                    return .Return
+                }
+            }
+        }
+        .SignalEvent => {
+            let mode = x[2] & 0xffff_ffff
+            if mode <= 1 && word(x[3]) <= 2 && word(x[4]) <= 1 && x[1] != 0 {
+                let e = guest.load<Event>(x[1])
+                if e.pool >> 48 == EVENT && try_put_word(to, .SignalEvent, mode, word(x[5]), e.word) {
+                    return .Return
+                }
+            }
+        }
+        .ResetCounter => {
+            let k = word(x[1])
+            if k == 1 {
+                if try_put(to, .ResetSamples, 0, 0) { return .Return }
+            } else if k == 0 || k == 16 {
+                if guest.load<u64>(to) == OPEN { return .Return }
+            }
+        }
+        .ReportCounter => {
+            if x[2] % 16 == 0 {
+                let k = word(x[1])
+                if k == 1 {
+                    if try_put_word(to, .ReportSamples, 0, 0, x[2]) { return .Return }
+                } else if k == 0 || k == 16 {
+                    if try_put_word(to, .ReportTime, x[1] >> 4 & 1, 0, x[2]) { return .Return }
+                }
+            }
+        }
         _ => ()
     }
     command_slow(op, mut c, mut out)

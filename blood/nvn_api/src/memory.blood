@@ -141,7 +141,13 @@ priv struct Block {
 fn make_buffer(mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     let b = guest.load<[u64; 4]>(c.x[1])
     let p = pool_at(b[1])?
-    let address = pool_range(b[1], b[2], b[3])?
+    if p.flags & GPU_NO_ACCESS != 0 {
+        fail .Fault { why: "the card can't reach this pool", value: b[1] }
+    }
+    if !fits(b[2], b[3], p.size) {
+        fail .Fault { why: "range outside its pool", value: b[2] }
+    }
+    let address = p.address + b[2]
     guest.store<Block>(c.x[0], Block {
         kind: BUFFER, _gap: 0, pool: b[1], offset: b[2], size: b[3], pool_id: p.id, address
     })

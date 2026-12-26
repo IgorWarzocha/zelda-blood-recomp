@@ -30,6 +30,7 @@ priv fn TimerHeap.new() -> TimerHeap {
     TimerHeap { items: [] }
 }
 
+@inline
 priv fn TimerHeap.peek(h: TimerHeap) -> Option<TimerNode> {
     if h.items.is_empty() {
         .None
@@ -135,6 +136,7 @@ pub fn Timers.new() -> Timers {
     }
 }
 
+@inline
 pub fn Timers.next_deadline(t: Timers) -> u64 {
     let w = match t.waits.peek() {
         .Some(n) => n.deadline
@@ -160,6 +162,9 @@ pub fn Timers.arm(mut t: Timers, id: ThreadId, kind: TimerKind, deadline: Option
 }
 
 pub fn Timers.cancel(mut t: Timers, id: ThreadId) {
+    if t.armed.is_empty() {
+        return
+    }
     if t.armed.remove(id) is .Some(entry) {
         let node = TimerNode { deadline: entry.1, thread_raw: id.raw() }
         let _ = match entry.0 {

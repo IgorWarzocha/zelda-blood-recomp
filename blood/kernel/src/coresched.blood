@@ -50,9 +50,21 @@ priv fn vec_insert_tid(mut v: Vec<ThreadId>, at: u64, id: ThreadId) {
 }
 
 priv fn vec_remove_tid(mut v: Vec<ThreadId>, target: ThreadId) -> bool {
-    let before = v.len()
-    v.retain { id => id != target }
-    v.len() != before
+    let n = v.len()
+    let i: u64 = 0u64
+    while i < n {
+        if v[i] == target {
+            let j = i
+            while j + 1u64 < n {
+                v[j] = v[j + 1u64]
+                j += 1u64
+            }
+            let _ = v.try_pop()
+            return true
+        }
+        i += 1u64
+    }
+    false
 }
 
 /// Packed per-core minimum waiter priority when no core has any waiter (0xFF per core 0..5).
@@ -92,6 +104,7 @@ pub fn VirtualCores.waiting_best_prio_shared(vc: VirtualCores) -> std.sync.Share
     std.sync.Shared.share(vc.waiting_best_prio)
 }
 
+@inline
 pub fn VirtualCores.publish_best_prios(vc: VirtualCores, packed: u64) {
     std.sync.Shared.with<std.sync.Atomic<u64>, ()>(vc.waiting_best_prio) { a =>
         if a.load(.Relaxed) != packed {
@@ -185,6 +198,9 @@ pub fn VirtualCores.reindex(mut vc: VirtualCores, thread: ThreadId, old_mask: Af
 }
 
 pub fn VirtualCores.dequeue(mut vc: VirtualCores, thread: ThreadId) {
+    if vc.wait.is_empty() {
+        return
+    }
     if vec_remove_tid(mut vc.wait, thread) {
         for i in 0..CORE_COUNT {
             let _ = vec_remove_tid(mut vc.eligible[i], thread)
