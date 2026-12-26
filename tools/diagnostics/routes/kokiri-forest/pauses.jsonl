@@ -1,7 +1,0 @@
-{"pause": 1, "detected_monotonic_ns": 16422498033779, "image": "pause-001.png", "finished_monotonic_ns": 16422896539180}
-{"pause": 2, "detected_monotonic_ns": 16433003044291, "image": "pause-002.png", "finished_monotonic_ns": 16433399591980}
-{"pause": 3, "detected_monotonic_ns": 16494504024490, "image": "pause-003.png", "finished_monotonic_ns": 16494997643533}
-{"pause": 4, "detected_monotonic_ns": 16514616028808, "image": "pause-004.png", "finished_monotonic_ns": 16515108154857}
-{"pause": 5, "detected_monotonic_ns": 16550558634404, "image": "pause-005.png", "finished_monotonic_ns": 16551054571515}
-{"pause": 6, "detected_monotonic_ns": 16563488025279, "image": "pause-006.png", "finished_monotonic_ns": 16563981804033}
-{"pause": 7, "detected_monotonic_ns": 16589616177445, "image": "pause-007.png", "finished_monotonic_ns": 16590172430730}

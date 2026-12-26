@@ -1,8 +1,0 @@
-{"pause": 1, "detected_monotonic_ns": 21318998026161, "pause_seconds": 5, "image": "pause-001.png", "finished_monotonic_ns": 21319400170453}
-{"pause": 2, "detected_monotonic_ns": 21328965966224, "pause_seconds": 5, "image": "pause-002.png", "finished_monotonic_ns": 21329365326895}
-{"pause": 3, "detected_monotonic_ns": 21342661614458, "pause_seconds": 5, "image": "pause-003.png", "finished_monotonic_ns": 21342850055586}
-{"pause": 4, "detected_monotonic_ns": 21382821725459, "pause_seconds": 5, "image": "pause-004.png", "finished_monotonic_ns": 21383285812412}
-{"pause": 5, "detected_monotonic_ns": 21402949618796, "pause_seconds": 5, "image": "pause-005.png", "finished_monotonic_ns": 21403415084306}
-{"pause": 6, "detected_monotonic_ns": 21420677738598, "pause_seconds": 5, "image": "pause-006.png", "finished_monotonic_ns": 21421144177239}
-{"pause": 7, "detected_monotonic_ns": 21435621789223, "pause_seconds": 5, "image": "pause-007.png", "finished_monotonic_ns": 21436082326747}
-{"pause": 8, "detected_monotonic_ns": 21463214034217, "pause_seconds": 5, "image": "pause-008.png", "finished_monotonic_ns": 21463743189117}

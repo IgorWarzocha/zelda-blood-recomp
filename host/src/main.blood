@@ -1,5 +1,104 @@
 namespace host
 
+fn resolve_root() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("ZELDA_ROOT") is .Some(r) && !r.is_empty() {
+        return r
+    }
+    let self_p = std.sys.Process.self_path() catch {
+        std.sys.IoError { .. } => return "."
+    }
+    if self_p.ends_with("/build/blood/zelda") {
+        let p1 = std.path.parent(self_p) catch { std.NotFound { .. } => return "." }
+        let p2 = std.path.parent(p1) catch { std.NotFound { .. } => return "." }
+        let p3 = std.path.parent(p2) catch { std.NotFound { .. } => return "." }
+        return p3
+    }
+    "."
+}
+
+fn is_ctl_cmd(cmd: str) -> bool {
+    cmd == "build" || cmd == "bench" || cmd == "verdict" || cmd == "compare"
+        || cmd == "pin" || cmd == "runs" || cmd == "gen-kernels"
+}
+
+fn exec_ctl(root: str, args: [str]) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let ctl_path = std.path.join(root, "build/blood/zelda-ctl")
+    let argv: Vec<std.bytes.Bytes> = []
+    let p0 = std.bytes.Bytes.new()
+    p0.push_str(ctl_path)
+    argv.push(move p0)
+    for i in 0..args.len() {
+        let b = std.bytes.Bytes.new()
+        b.push_str(args[i])
+        argv.push(move b)
+    }
+    let cmd = std.sys.RawCommand { argv: move argv, cwd: "" }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let status = std.sys.run_raw_inherit(cmd, opts) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("zelda: failed to run $ctl_path (build it with: blood build zelda_ctl --release -o build/blood/zelda-ctl)")
+            return 1
+        }
+    }
+    match status {
+        .Code { code } => code
+        .Signal { number } => (128u8 + number)
+        .Unknown => 1
+    }
+}
+
+fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage:")
+    std.sys.Stdio.eprintln("  zelda [--library SO] [--exefs DIR] [--romfs DIR] [--profile DIR] [--uncapped]")
+    std.sys.Stdio.eprintln("  zelda play [same flags]")
+    std.sys.Stdio.eprintln("  zelda build [host|bridge|lift|ctl|guest|all]")
+    std.sys.Stdio.eprintln("  zelda bench [--static] [--paced] [--no-build] [--ordinary-rx] [--seconds N]")
+    std.sys.Stdio.eprintln("  zelda verdict [RUN] | compare [BASE] [CAND] | pin [RUN] | runs | gen-kernels")
+}
+
+fn parse_play_args(root: str, args: [str]) -> Option<(str, str, str, str)> needs { std.sys.Stdio, vulkan_sys.VulkanRaw } {
+    // Backwards-compatible 4 positional arguments: LIBRARY EXEFS ROMFS PROFILE
+    if args.len() == 4u64 && !args[0].starts_with("-") && !args[1].starts_with("-")
+        && !args[2].starts_with("-") && !args[3].starts_with("-") {
+        return .Some((args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone()))
+    }
+    let library = std.path.join(root, "build/compiled-guest/oot-rust-native.so")
+    let exefs = std.path.join(root, "private-game/oot-update/exefs")
+    let romfs = std.path.join(root, "private-game/oot-update/romfs")
+    let profile = std.path.join(root, "build/profile-blood")
+    let i: u64 = if !args.is_empty() && args[0] == "play" { 1u64 } else { 0u64 }
+    while i < args.len() {
+        let a = args[i]
+        if a == "--library" && i + 1u64 < args.len() {
+            library = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--exefs" && i + 1u64 < args.len() {
+            exefs = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--romfs" && i + 1u64 < args.len() {
+            romfs = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--profile" && i + 1u64 < args.len() {
+            profile = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--uncapped" {
+            vulkan_sys.VulkanRaw.default_env(c"ZELDA_UNCAPPED_PRESENT", c"1")
+            i += 1u64
+        } else {
+            std.sys.Stdio.eprintln("zelda: unknown option: $a")
+            print_usage()
+            return .None
+        }
+    }
+    .Some((library, exefs, romfs, profile))
+}
+
 pub fn main() -> u8 {
     provide {
         std.sys.Host, std.os.Libc, std.tasks.PoolTasks, std.Unsafe,
@@ -8,11 +107,22 @@ pub fn main() -> u8 {
         vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vma_sys.Vma
     } {
         let arguments = std.os.args()
-        if arguments.len() != 4 {
-            std.sys.Stdio.eprintln("usage: zelda GAME-LIBRARY EXEFS ROMFS PROFILE")
+        if !arguments.is_empty() {
+            let cmd = arguments[0]
+            if cmd == "help" || cmd == "-h" || cmd == "--help" {
+                print_usage()
+                return 0
+            }
+            if is_ctl_cmd(cmd) {
+                let root = resolve_root()
+                return exec_ctl(root, arguments.view_of())
+            }
+        }
+        let root = resolve_root()
+        let .Some((library, exefs, romfs, profile)) = parse_play_args(root, arguments.view_of()) else {
             return 2
         }
-        match try start(arguments) {
+        match try start(library, exefs, romfs, profile) {
             .Ok(true) => 0
             .Ok(false) => { std.sys.Stdio.eprintln("zelda: the time for this run is up"); OUT_OF_TIME }
             .Err(.Fault { detail }) => { std.sys.Stdio.eprintln("zelda: $detail"); 1 }
@@ -25,12 +135,11 @@ pub fn main() -> u8 {
 const OUT_OF_TIME: u8 = 124
 
 /// Play with the player's settings, one game at a time in a profile.
-fn start(arguments: [str]) -> bool needs {
+fn start(library: str, exefs: str, romfs: str, profile: str) -> bool needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock,
     std.sys.Fs, std.sys.Stdio, std.Unsafe, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks,
     vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
-    let profile = arguments[3].clone()
     try {
         std.sys.Fs.make_dir_all(profile)?
         std.sys.Fs.with_lock(std.path.join(profile, "native-profile.lock"), .ExclusiveNonBlocking) {
@@ -41,7 +150,7 @@ fn start(arguments: [str]) -> bool needs {
                 if (try std.ffi.CStr.from_str(compiled)) is .Ok(folder) { gpu.configure_driver(folder) }
             }
             let store = player.Store.open(std.path.join(profile, "zelda.ini"))?
-            let settings = Settings.new(arguments[0].clone(), arguments[1].clone(), arguments[2].clone(), profile.clone(), store)?
+            let settings = Settings.new(library.clone(), exefs.clone(), romfs.clone(), profile.clone(), store)?
             play(settings, move store)?
         }?
     } catch {

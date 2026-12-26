@@ -1,0 +1,125 @@
+namespace zelda_ctl
+
+// Build orchestration for `zelda build [host|bridge|lift|ctl|guest|all]`.
+// Always builds `host` and `guest_bridge` with `BLOOD_CPU=znver3 --release --opt 3`.
+
+fn blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("HOME") is .Some(h) {
+        let p = std.path.join(h, ".blood/bin/blood")
+        let ok = std.sys.Fs.exists(p) catch { _ => false }
+        if ok { return p }
+    }
+    "blood"
+}
+
+pub fn build_bridge(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let blood = blood_bin()
+    let out = std.path.join(root, "build/blood/libguest_bridge.a")
+    println("building libguest_bridge.a (znver3, release, opt=3)...")
+    run_inherit_ok(blood, [
+        "build", "guest_bridge", "--emit", "staticlib", "--release", "--opt", "3",
+        "--rt-prefix", "zelda_guest_rt", "-o", out,
+    ], [("BLOOD_CPU", "znver3")])?
+}
+
+pub fn build_host(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let blood = blood_bin()
+    let out = std.path.join(root, "build/blood/zelda")
+    println("building zelda (znver3, release, opt=3, lto=thin, symbols)...")
+    let code = run_inherit(blood, [
+        "build", "host.main", "--release", "--opt", "3", "--lto", "thin", "--symbols", "-o", out.clone(),
+    ], [("BLOOD_CPU", "znver3")])?
+    if code != 0u8 {
+        println("lto=thin with --symbols failed; retrying without --lto thin...")
+        run_inherit_ok(blood, [
+            "build", "host.main", "--release", "--opt", "3", "--symbols", "-o", out,
+        ], [("BLOOD_CPU", "znver3")])?
+    }
+}
+
+pub fn build_lift(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let blood = blood_bin()
+    let out = std.path.join(root, "build/blood/guest-lift")
+    println("building guest-lift (release)...")
+    run_inherit_ok(blood, ["build", "guest_lift", "--release", "-o", out], [])?
+}
+
+pub fn build_ctl(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let blood = blood_bin()
+    let out = std.path.join(root, "build/blood/zelda-ctl")
+    println("building zelda-ctl (release)...")
+    run_inherit_ok(blood, ["build", "zelda_ctl", "--release", "-o", out], [])?
+}
+
+pub fn build_guest(root: str, extra: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let bridge = std.path.join(root, "build/blood/libguest_bridge.a")
+    let lift = std.path.join(root, "build/blood/guest-lift")
+    if !(std.sys.Fs.exists(bridge) catch { _ => false }) { build_bridge(root)? }
+    if !(std.sys.Fs.exists(lift) catch { _ => false }) { build_lift(root)? }
+
+    let has_patches = false
+    let has_expected = false
+    let has_out = false
+    let has_cpu = false
+    let has_opt = false
+    let has_jobs = false
+    for i in 0..extra.len() {
+        let a = extra[i]
+        if a == "--patches" || a == "--no-patches" { has_patches = true }
+        else if a == "--expected" { has_expected = true }
+        else if a == "--out" { has_out = true }
+        else if a == "--cpu" { has_cpu = true }
+        else if a == "--opt" { has_opt = true }
+        else if a == "--jobs" { has_jobs = true }
+    }
+
+    let args: Vec<str> = [
+        "build",
+        "--exefs", std.path.join(root, "private-game/oot-update/exefs"),
+        "--bridge-lib", bridge,
+        "--tick-hz", "31250000",
+    ]
+    if !has_patches {
+        let priv_p = std.path.join(root, "private-game/oot-fsr-projection-v13.patches")
+        let pub_p = std.path.join(root, "compiled-guest/patches/oot-native1080.patches")
+        let use_p = if std.sys.Fs.exists(priv_p) catch { _ => false } { priv_p } else { pub_p }
+        args.push("--patches")
+        args.push(use_p)
+    }
+    if !has_expected {
+        let exp = std.path.join(root, "build/compiled-guest/inputs/expected.json")
+        if std.sys.Fs.exists(exp) catch { _ => false } {
+            args.push("--expected")
+            args.push(exp)
+        }
+    }
+    if !has_cpu { args.push("--cpu"); args.push("native") }
+    if !has_opt { args.push("--opt"); args.push("O1") }
+    if !has_jobs { args.push("--jobs"); args.push("16") }
+    if !has_out {
+        args.push("--out")
+        args.push(std.path.join(root, "build/compiled-guest/result-blood-znver3/oot-rust-native.so"))
+    }
+    for i in 0..extra.len() {
+        args.push(extra[i].clone())
+    }
+    run_inherit_ok(lift, args.view_of(), [])?
+}
+
+pub fn cmd_build(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let target = if args.is_empty() { "host" } else { args[0] }
+    let rest = if args.len() > 1u64 { args[1..args.len()] } else { [] }
+    if target == "host" { build_host(root)? }
+    else if target == "bridge" { build_bridge(root)? }
+    else if target == "lift" { build_lift(root)? }
+    else if target == "ctl" { build_ctl(root)? }
+    else if target == "guest" { build_guest(root, rest)? }
+    else if target == "all" {
+        build_bridge(root)?
+        build_host(root)?
+        build_lift(root)?
+        build_guest(root, rest)?
+    } else {
+        fail err_msg("unknown build target: $target (expected host|bridge|lift|ctl|guest|all)")
+    }
+}

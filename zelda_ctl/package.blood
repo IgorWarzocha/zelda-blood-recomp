@@ -1,0 +1,4 @@
+Package {
+    name: "zelda_ctl"
+    entry: "zelda_ctl.main"
+}

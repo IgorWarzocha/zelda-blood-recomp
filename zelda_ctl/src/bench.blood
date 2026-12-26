@@ -1,0 +1,432 @@
+namespace zelda_ctl
+
+// Headless Gamescope Kokiri Forest benchmark supervisor in pure Blood.
+// Replaces `tools/run-game.py` + `tools/profile_causal.py` + `tools/run_gamescope.py`.
+
+fn find_child_zelda_pid(root_pid: u32) -> Option<u32> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/proc") catch { _ => return .None }
+    let target = root_pid.to_u64()
+    for i in 0..entries.len() {
+        let nm = entries[i].name
+        let pid = std.num.parse_u64(nm) catch { _ => continue }
+        let comm = (std.sys.Fs.read_text("/proc/$nm/comm") catch { _ => continue }).trim()
+        if comm != "zelda" { continue }
+        // Walk up parent chain to confirm it belongs to our gamescope instance.
+        let cur = pid
+        let depth: u64 = 0u64
+        while cur > 1u64 && depth < 12u64 {
+            if cur == target { return .Some(pid.to_u32()) }
+            let stat = std.sys.Fs.read_text("/proc/$cur/stat") catch { _ => break }
+            let rp = stat.find(") ") catch { _ => break }
+            let rest = stat[(rp + 2u64)..stat.len()].clone()
+            let toks = rest.split(" ")
+            if toks.len() < 2u64 { break }
+            let ppid = std.num.parse_u64(toks[1]) catch { _ => break }
+            if ppid == cur { break }
+            cur = ppid
+            depth += 1u64
+        }
+    }
+    .None
+}
+
+fn read_proc_env_var(pid: u32, key: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("/proc/$pid/environ") catch { _ => return .None }
+    let prefix = "$key="
+    let start: u64 = 0u64
+    for i in 0..raw.len() {
+        if raw[i] == 0u8 || i + 1u64 == raw.len() {
+            let end = if raw[i] == 0u8 { i } else { i + 1u64 }
+            if end > start {
+                let entry = std.text.from_utf8_lossy(raw.view_of()[start..end])
+                if entry.starts_with(prefix) {
+                    return .Some(entry[prefix.len()..entry.len()].clone())
+                }
+            }
+            start = i + 1u64
+        }
+    }
+    .None
+}
+
+fn parse_kib_field(val: str) -> u64 {
+    let toks = val.trim().split(" ")
+    if toks.is_empty() { return 0u64 }
+    let n = std.num.parse_u64(toks[0]) catch { _ => return 0u64 }
+    if toks.len() >= 2u64 {
+        let u = toks[1]
+        if u == "GiB" { n * 1024u64 * 1024u64 }
+        else if u == "MiB" { n * 1024u64 }
+        else if u == "B" { n / 1024u64 }
+        else { n }
+    } else {
+        n
+    }
+}
+
+fn sample_gpu_line(pid: u32, mono_ns: u64, elapsed: f64) -> Option<str> needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/$pid/status") catch { _ => return .None }
+    let rss_kib: u64 = 0u64
+    let hwm_kib: u64 = 0u64
+    let slines = status.lines()
+    for i in 0..slines.len() {
+        let l = slines[i]
+        if l.starts_with("VmRSS:") { rss_kib = parse_kib_field(l[6..l.len()]) }
+        else if l.starts_with("VmHWM:") { hwm_kib = parse_kib_field(l[6..l.len()]) }
+    }
+
+    let gfx_ns: u64 = 0u64
+    let compute_ns: u64 = 0u64
+    let vram_kib: u64 = 0u64
+    let gtt_kib: u64 = 0u64
+    let pdev = ""
+    let seen: Set<str> = Set.new()
+    let fd_entries = std.sys.Fs.list("/proc/$pid/fdinfo") catch { _ => [] }
+    for i in 0..fd_entries.len() {
+        let txt = std.sys.Fs.read_text("/proc/$pid/fdinfo/${fd_entries[i].name}") catch { _ => continue }
+        if !txt.contains("drm-client-id") { continue }
+        let cid = ""
+        let c_pdev = ""
+        let c_gfx: u64 = 0u64
+        let c_cmp: u64 = 0u64
+        let c_vram: u64 = 0u64
+        let c_gtt: u64 = 0u64
+        let flines = txt.lines()
+        for j in 0..flines.len() {
+            let fl = flines[j]
+            if fl.starts_with("drm-client-id:") { cid = fl[14..fl.len()].trim() }
+            else if fl.starts_with("drm-pdev:") { c_pdev = fl[9..fl.len()].trim() }
+            else if fl.starts_with("drm-engine-gfx:") { c_gfx = parse_kib_field(fl[15..fl.len()]) }
+            else if fl.starts_with("drm-engine-compute:") { c_cmp = parse_kib_field(fl[19..fl.len()]) }
+            else if fl.starts_with("drm-resident-vram:") { c_vram = parse_kib_field(fl[18..fl.len()]) }
+            else if fl.starts_with("drm-resident-gtt:") { c_gtt = parse_kib_field(fl[17..fl.len()]) }
+        }
+        let key = "$c_pdev:$cid"
+        if !seen.contains(key) {
+            seen.insert(key)
+            gfx_ns += c_gfx
+            compute_ns += c_cmp
+            vram_kib += c_vram
+            gtt_kib += c_gtt
+            if pdev.is_empty() && !c_pdev.is_empty() { pdev = c_pdev }
+        }
+    }
+
+    let sclk_mhz = 0.0
+    let mclk_mhz = 0.0
+    if !pdev.is_empty() {
+        let hw_root = "/sys/bus/pci/devices/$pdev/hwmon"
+        let hws = std.sys.Fs.list(hw_root) catch { _ => [] }
+        for i in 0..hws.len() {
+            let hd = std.path.join(hw_root, hws[i].name)
+            let files = std.sys.Fs.list(hd) catch { _ => continue }
+            for j in 0..files.len() {
+                let fnm = files[j].name
+                if fnm.starts_with("freq") && fnm.ends_with("_label") {
+                    let lbl = (std.sys.Fs.read_text(std.path.join(hd, fnm)) catch { _ => continue }).trim()
+                    if lbl == "sclk" || lbl == "mclk" {
+                        let inp = fnm.replace("_label", "_input")
+                        let hz_s = (std.sys.Fs.read_text(std.path.join(hd, inp)) catch { _ => continue }).trim()
+                        let hz = std.num.parse_u64(hz_s) catch { _ => continue }
+                        if lbl == "sclk" { sclk_mhz = hz.to_f64() / 1_000_000.0 }
+                        else { mclk_mhz = hz.to_f64() / 1_000_000.0 }
+                    }
+                }
+            }
+        }
+    }
+
+    .Some("{\"monotonic_ns\": $mono_ns, \"elapsed\": ${fmt_fixed(elapsed, 3)}, \"gfx_ns\": $gfx_ns, \"compute_ns\": $compute_ns, \"vram_kib\": $vram_kib, \"gtt_kib\": $gtt_kib, \"resident_vram_kib\": $vram_kib, \"resident_gtt_kib\": $gtt_kib, \"rss_kib\": $rss_kib, \"hwm_kib\": $hwm_kib, \"sclk_mhz\": ${fmt_fixed(sclk_mhz, 1)}, \"mclk_mhz\": ${fmt_fixed(mclk_mhz, 1)}}\n")
+}
+
+fn capture_screenshot(zelda_pid: u32, out_dir: str, tag: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let .Some(gs_disp) = read_proc_env_var(zelda_pid, "GAMESCOPE_WAYLAND_DISPLAY") else { return false }
+    let .Some(runtime) = read_proc_env_var(zelda_pid, "XDG_RUNTIME_DIR") else { return false }
+    let png_path = std.path.join(out_dir, ".tmp-$tag.png")
+    let webp_path = std.path.join(out_dir, "$tag.webp")
+
+    let env_v = build_env_vec([("XDG_RUNTIME_DIR", runtime), ("GAMESCOPE_WAYLAND_DISPLAY", gs_disp)])
+    let cmd = std.sys.command("gamescopectl")
+    cmd.args = ["screenshot", png_path.clone()]
+    cmd.env = .Some(move env_v)
+    let res = std.sys.run_bytes(cmd, 0u64) catch { _ => return false }
+    if res.status != (std.sys.Exit.Code { code: 0u8 }) { return false }
+
+    // Wait briefly for gamescope's PNG writer to finish flushing.
+    for _ in 0..30 {
+        let sz = (std.sys.Fs.stat(png_path) catch { _ => { std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 }); continue } }).len
+        if sz > 12u64 {
+            let b = std.sys.Fs.read(png_path) catch { _ => break }
+            let n = b.len()
+            if n >= 12u64 && b[n - 8u64] == 73u8 && b[n - 7u64] == 69u8 && b[n - 6u64] == 78u8 && b[n - 5u64] == 68u8 {
+                break
+            }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+
+    let ff = std.sys.command("ffmpeg")
+    ff.args = ["-y", "-loglevel", "error", "-i", png_path.clone(), "-c:v", "libwebp", "-quality", "85", webp_path]
+    let f_res = std.sys.run_bytes(ff, 0u64) catch { _ => { std.sys.Fs.remove(png_path) catch { _ => () }; return false } }
+    std.sys.Fs.remove(png_path) catch { _ => () }
+    f_res.status == (std.sys.Exit.Code { code: 0u8 })
+}
+
+fn append_checkpoint(mut buf: std.bytes.Bytes, out_dir: str, stage: str, elapsed: f64) needs { std.sys.Fs } {
+    buf.push_str("{\"stage\": ${json_quote(stage)}, \"elapsed\": ${fmt_fixed(elapsed, 3)}}\n")
+    std.sys.Fs.write_atomic(std.path.join(out_dir, "checkpoints.jsonl"), buf.view_of()) catch { _ => () }
+}
+
+pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Error } {
+    let paced = false
+    let no_build = false
+    let ordinary_rx = false
+    let post_seconds: f64 = 60.0
+    let native_code = std.path.join(root, "build/compiled-guest/oot-rust-native.so")
+    let profile = std.path.join(root, "build/profile-blood")
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--static" { i += 1u64 }
+        else if a == "--paced" { paced = true; i += 1u64 }
+        else if a == "--no-build" { no_build = true; i += 1u64 }
+        else if a == "--ordinary-rx" { ordinary_rx = true; i += 1u64 }
+        else if a == "--seconds" && i + 1u64 < args.len() {
+            let s = std.num.parse_u64(args[i + 1u64]) catch { _ => fail err_msg("invalid --seconds") }
+            post_seconds = s.to_f64()
+            i += 2u64
+        } else if a == "--native-code" && i + 1u64 < args.len() {
+            native_code = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--profile" && i + 1u64 < args.len() {
+            profile = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            fail err_msg("unknown bench option: $a")
+        }
+    }
+
+    if !no_build {
+        build_host(root)?
+    }
+
+    let zelda_bin = std.path.join(root, "build/blood/zelda")
+    let exefs = std.path.join(root, "private-game/oot-update/exefs")
+    let romfs = std.path.join(root, "private-game/oot-update/romfs")
+    let stamp = utc_stamp()?
+    let out_dir = std.path.join(diagnostics_dir(root), "$stamp-performance")
+    std.sys.Fs.make_dir_all(out_dir) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to create $out_dir")
+    }
+    prune_runs(root, out_dir)
+    println("Run artifacts: $out_dir")
+
+    let live_input = std.path.join(out_dir, "live-input.txt")
+    write_atomic_str(live_input, "\n")?
+    let game_out = std.path.join(out_dir, "game.out")
+    let game_err = std.path.join(out_dir, "game.err")
+    let disp_out = std.path.join(out_dir, "display.out")
+    let disp_err = std.path.join(out_dir, "display.err")
+
+    let run_json = "{\n  \"mode\": \"performance\",\n  \"display\": \"gamescope-headless\",\n  \"pacing\": \"${if paced { "guest-paced" } else { "uncapped" }}\",\n  \"profile\": ${json_quote(profile)},\n  \"native_code\": { \"path\": ${json_quote(native_code)} }\n}\n"
+    write_atomic_str(std.path.join(out_dir, "run.json"), run_json)?
+
+    let ckpt_buf = std.bytes.Bytes.new()
+    let gpu_buf = std.bytes.Bytes.new()
+    let inp_buf = std.bytes.Bytes.new()
+    append_checkpoint(mut ckpt_buf, out_dir, "runner-started", 0.0)
+
+    let overrides: Vec<(str, str)> = [
+        ("DISPLAY", ""),
+        ("WAYLAND_DISPLAY", ""),
+        ("HYPRLAND_INSTANCE_SIGNATURE", ""),
+        ("SDL_VIDEO_DRIVER", "wayland"),
+        ("ZELDA_LIVE_INPUT", live_input.clone()),
+        ("radv_cooperative_matrix2_nv", "true"),
+    ]
+    if !paced { overrides.push(("ZELDA_UNCAPPED_PRESENT", "1")) }
+    if ordinary_rx { overrides.push(("ZELDA_GUEST_ORDINARY_RX", "1")) }
+    let env_v = build_env_vec(overrides.view_of())
+
+    let wrap_cmd = "exec \"$@\" >\"$game_out\" 2>\"$game_err\""
+    let cmd = std.sys.command("gamescope")
+    cmd.args = [
+        "--backend", "headless", "--expose-wayland",
+        "-w", "1920", "-h", "1080", "-W", "1920", "-H", "1080",
+        "-r", "75", "-o", "75", "--",
+        "sh", "-c", wrap_cmd, "--",
+        zelda_bin, native_code, exefs, romfs, profile,
+    ]
+    cmd.env = .Some(move env_v)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: disp_out, append: false },
+        stderr: .File { path: disp_err, append: false },
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to launch gamescope")
+    }
+    let gs_pid = child.pid()
+    let t0 = std.sys.Clock.now()
+
+    let zelda_pid: Option<u32> = .None
+    let saw_first_present = false
+    let first_present_el = 0.0
+    let saw_movie = false
+    let captured_movie = false
+    let press_count: u64 = 0u64
+    let held = false
+    let last_edge_el = 0.0
+    let a3_done_el: Option<f64> = .None
+    let post_return_el: Option<f64> = .None
+    let captured_post = false
+    let last_gpu_el = -1.0
+    let last_frame_count: u64 = 0u64
+    let saw_load_gap = false
+    let ended_early = false
+
+    while true {
+        std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
+        let now_ns = std.sys.Clock.now()
+        let elapsed = (now_ns - t0).to_f64() / 1_000_000_000.0
+
+        if (child.try_wait() catch { _ => .None }).is_some() {
+            ended_early = true
+            break
+        }
+        if zelda_pid.is_none() {
+            zelda_pid = find_child_zelda_pid(gs_pid)
+        }
+
+        // Tail game.err for milestones & present counter.
+        let err_txt = std.sys.Fs.read_text(game_err) catch { _ => "" }
+        if !saw_first_present && err_txt.contains("zelda: the game's first picture") {
+            saw_first_present = true
+            first_present_el = elapsed
+            append_checkpoint(mut ckpt_buf, out_dir, "first-guest-present", elapsed)
+            println("${fmt_fixed(elapsed, 1)}s: first-guest-present")
+        }
+        if !saw_movie && err_txt.contains("movie: decoding on ") {
+            saw_movie = true
+            append_checkpoint(mut ckpt_buf, out_dir, "video-delivery-started", elapsed)
+            println("${fmt_fixed(elapsed, 1)}s: video-delivery-started")
+        }
+
+        if zelda_pid is .Some(zp) {
+            if elapsed - last_gpu_el >= 1.0 {
+                last_gpu_el = elapsed
+                if sample_gpu_line(zp, now_ns, elapsed) is .Some(line) {
+                    gpu_buf.push_str(line)
+                    std.sys.Fs.write_atomic(std.path.join(out_dir, "gpu-samples.jsonl"), gpu_buf.view_of()) catch { _ => () }
+                }
+            }
+            if saw_movie && !captured_movie && elapsed >= first_present_el + 4.0 {
+                captured_movie = true
+                let _ = capture_screenshot(zp, out_dir, "window-${elapsed.to_u64()}")
+            }
+        }
+
+        // Drive the 3 timed A presses (Continue -> save -> Load).
+        if saw_first_present && a3_done_el.is_none() && elapsed >= first_present_el + 30.0 {
+            if !held && press_count < 3u64 && (press_count == 0u64 || elapsed >= last_edge_el + 4.0) {
+                held = true
+                press_count += 1u64
+                last_edge_el = elapsed
+                write_atomic_str(live_input, "A\n") catch { _ => break }
+                inp_buf.push_str("{\"elapsed\": ${fmt_fixed(elapsed, 3)}, \"press\": $press_count, \"buttons\": \"A\"}\n")
+                std.sys.Fs.write_atomic(std.path.join(out_dir, "input.log"), inp_buf.view_of()) catch { _ => () }
+                if press_count == 1u64 {
+                    append_checkpoint(mut ckpt_buf, out_dir, "menu-gameplay-input-started", elapsed)
+                    println("${fmt_fixed(elapsed, 1)}s: menu-gameplay-input-started")
+                }
+            } else if held && elapsed >= last_edge_el + 0.5 {
+                held = false
+                last_edge_el = elapsed
+                write_atomic_str(live_input, "\n") catch { _ => break }
+                inp_buf.push_str("{\"elapsed\": ${fmt_fixed(elapsed, 3)}, \"press\": $press_count, \"buttons\": \"\"}\n")
+                std.sys.Fs.write_atomic(std.path.join(out_dir, "input.log"), inp_buf.view_of()) catch { _ => () }
+                if press_count == 3u64 {
+                    a3_done_el = .Some(elapsed)
+                    append_checkpoint(mut ckpt_buf, out_dir, "automatic-input-complete", elapsed)
+                    println("${fmt_fixed(elapsed, 1)}s: automatic-input-complete")
+                }
+            }
+        }
+
+        // Detect transition out of load into Forest.
+        if a3_done_el is .Some(a3_el) {
+            let gl_lines = err_txt.lines()
+            let cur_frames = last_frame_count
+            let li = gl_lines.len()
+            while li > 0u64 {
+                li -= 1u64
+                if parse_present_counter(gl_lines[li]) is .Some(cs) {
+                    cur_frames = cs.frames
+                    break
+                }
+            }
+            if post_return_el.is_none() {
+                if cur_frames == last_frame_count && elapsed >= a3_el + 2.0 {
+                    saw_load_gap = true
+                }
+                if (saw_load_gap && cur_frames > last_frame_count + 5u64) || elapsed >= a3_el + 12.0 {
+                    post_return_el = .Some(elapsed)
+                    append_checkpoint(mut ckpt_buf, out_dir, "post-input-visual-return", elapsed)
+                    println("${fmt_fixed(elapsed, 1)}s: post-input-visual-return")
+                }
+            }
+            last_frame_count = cur_frames
+
+            if post_return_el is .Some(_) && !captured_post && zelda_pid is .Some(zp) {
+                captured_post = true
+                let _ = capture_screenshot(zp, out_dir, "window-${elapsed.to_u64()}")
+            }
+
+            if elapsed >= a3_el + post_seconds {
+                if zelda_pid is .Some(zp) {
+                    let _ = capture_screenshot(zp, out_dir, "window-${elapsed.to_u64()}")
+                }
+                break
+            }
+        }
+
+        // Hard safety ceiling (5 minutes) so a stalled boot never hangs forever.
+        if elapsed > 300.0 {
+            println("bench: reached 300s safety ceiling")
+            break
+        }
+    }
+
+    // Stop child cleanly.
+    if !ended_early {
+        if zelda_pid is .Some(zp) {
+            std.sys.Process.kill(zp.to_u64(), 15) catch { _ => () }
+            std.sys.Clock.sleep(std.time.Duration { ns: 1_500_000_000 })
+        }
+        child.abort()
+    } else {
+        let _ = try child.close_exit()
+    }
+
+    let result_json = "{\n  \"status\": \"ended\",\n  \"runner_exit\": 0,\n  \"outcome\": \"ended\"\n}\n"
+    write_atomic_str(std.path.join(out_dir, "result.json"), result_json)?
+
+    let summary = summarize_run(out_dir)?
+    let txt = write_summary(summary)?
+    println("")
+    println("========================================================================")
+    std.sys.Stdio.write_out(std.bytes.of_str(txt).view_of()) catch { _ => () }
+    if find_baseline(root) is .Some(bdir) && bdir != out_dir {
+        if (try summarize_run(bdir)) is .Ok(bs) {
+            println("")
+            println("--- against pinned baseline ---")
+            let cmp = format_compare(bs, summary)
+            std.sys.Stdio.write_out(std.bytes.of_str(cmp).view_of()) catch { _ => () }
+        }
+    }
+    println("========================================================================")
+    println("artifacts: $out_dir")
+}

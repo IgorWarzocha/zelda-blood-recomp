@@ -52,7 +52,7 @@ Pass `--layout-profile /path/to/completed-run` (and optionally
 
 ## Activating a candidate
 
-Qualify a new library with `tools/zelda.py` (passing `-- --native-code <path>`),
+Qualify a new library with `zelda bench --static --no-build --native-code <path>`,
 then point `build/compiled-guest/oot-rust-native.so` at the qualified library.
 Keep the adjacent `oot-rust-native-objects/` directory and any `.so.hot-rx`
 companion beside the target `.so`.

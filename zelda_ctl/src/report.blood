@@ -1,0 +1,505 @@
+namespace zelda_ctl
+
+// Headline run verdict, baseline comparison, pinning, and listing (replaces `tools/zelda_report.py`).
+
+pub const SETTLE_S: f64 = 8.0
+
+@derive(Copy, Eq)
+pub struct CounterSample {
+    pub frames: u64
+    pub ns: u64
+}
+
+pub struct GpuSample {
+    pub monotonic_ns: u64
+    pub elapsed: f64
+    pub gfx_ns: u64
+    pub compute_ns: u64
+    pub vram_kib: u64
+    pub gtt_kib: u64
+    pub rss_kib: u64
+    pub hwm_kib: u64
+    pub sclk_mhz: f64
+    pub mclk_mhz: f64
+}
+
+pub struct GameLog {
+    pub counters: Vec<CounterSample>
+    pub times_ns: Vec<u64>
+    pub has_origin: bool
+    pub origin_ns: i64
+    pub pacing: str
+    pub live_pso: u64
+    pub artifact: u64
+    pub driver: u64
+    pub unimplemented: u64
+}
+
+pub struct RunSummary {
+    pub run_dir: str
+    pub name: str
+    pub ok: bool
+    pub pacing: str
+    pub fps_mean: f64
+    pub fps_median: f64
+    pub fps_p10: f64
+    pub fps_min: f64
+    pub fps_se: f64
+    pub window_s: f64
+    pub frame_ms: f64
+    pub intervals: u64
+    pub p50_ms: f64
+    pub p95_ms: f64
+    pub p99_ms: f64
+    pub max_ms: f64
+    pub over_18ms: u64
+    pub over_25ms: u64
+    pub gpu_util: f64
+    pub gpu_busy_ms_f: f64
+    pub mclk_mhz: f64
+    pub sclk_mhz: f64
+    pub vram_gib: f64
+    pub gtt_gib: f64
+    pub rss_peak_gib: f64
+    pub live_compiles: u64
+    pub unimplemented: u64
+    pub last_image: str
+    pub warnings: Vec<str>
+}
+
+pub fn parse_u64_after(line: str, key: str) -> Option<u64> {
+    let pos = line.find(key) catch { std.NotFound { .. } => return .None }
+    let start = pos + key.len()
+    let end = start
+    while end < line.len() {
+        let c = line.byte(end)
+        if c >= 48u8 && c <= 57u8 { end += 1u64 } else { break }
+    }
+    if end == start { return .None }
+    let v = std.num.parse_u64(line[start..end]) catch { _ => return .None }
+    .Some(v)
+}
+
+pub fn parse_present_counter(line: str) -> Option<CounterSample> {
+    if !line.contains("present.counter:") { return .None }
+    let .Some(frames) = parse_u64_after(line, "frames=") else { return .None }
+    let .Some(ns) = parse_u64_after(line, "last_present_ns=") else { return .None }
+    if ns == 0u64 { return .None }
+    .Some(CounterSample { frames, ns })
+}
+
+pub fn parse_present_times_into(line: str, mut out: Vec<u64>) {
+    if !line.starts_with("present.times:") { return }
+    let pos = line.find("ns=[") catch { std.NotFound { .. } => return }
+    let p = pos + 4u64
+    while p < line.len() {
+        let c = line.byte(p)
+        if c == 93u8 { break } // ']'
+        if c >= 48u8 && c <= 57u8 {
+            let start = p
+            while p < line.len() {
+                let d = line.byte(p)
+                if d >= 48u8 && d <= 57u8 { p += 1u64 } else { break }
+            }
+            if (try { std.num.parse_u64(line[start..p])? }.ok()) is .Some(v) {
+                out.push(v)
+            }
+        } else {
+            p += 1u64
+        }
+    }
+}
+
+pub fn parse_game_log(run_dir: str) -> GameLog needs { std.sys.Fs } {
+    let counters: Vec<CounterSample> = []
+    let times_ns: Vec<u64> = []
+    let has_origin = false
+    let origin_ns: i64 = 0
+    let pacing = "unknown"
+    let live_pso: u64 = 0u64
+    let artifact: u64 = 0u64
+    let driver: u64 = 0u64
+    let unimplemented: u64 = 0u64
+
+    let text = std.sys.Fs.read_text(std.path.join(run_dir, "game.err")) catch { _ => "" }
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if parse_present_counter(line) is .Some(cs) {
+            counters.push(cs)
+        } else if line.starts_with("present.times:") {
+            parse_present_times_into(line, mut times_ns)
+        } else if !has_origin && line.contains("present.clock_bridge:") {
+            if parse_u64_after(line, "private_ns=") is .Some(priv_ns) {
+                if parse_u64_after(line, "monotonic_before_ns=") is .Some(mono_ns) {
+                    origin_ns = mono_ns.to_i64() - priv_ns.to_i64()
+                    has_origin = true
+                }
+            }
+        } else if line.starts_with("nvn.window interval=") && line.contains("uncapped=") {
+            pacing = if line.contains("uncapped=true") { "uncapped" } else { "guest-paced" }
+        } else if line.contains("native.live_graphics_pso") {
+            live_pso += 1u64
+        } else if line.contains("native.artifact_compile") || line.contains("render: translated a shader during a draw") {
+            artifact += 1u64
+        } else if line.contains("compiler.driver") {
+            driver += 1u64
+        } else if line.contains("nvn.unimplemented") {
+            unimplemented += 1u64
+        }
+    }
+    GameLog { counters, times_ns, has_origin, origin_ns, pacing, live_pso, artifact, driver, unimplemented }
+}
+
+pub fn load_gpu_samples(run_dir: str) -> Vec<GpuSample> needs { std.sys.Fs } {
+    let out: Vec<GpuSample> = []
+    let text = std.sys.Fs.read_text(std.path.join(run_dir, "gpu-samples.jsonl")) catch { _ => return out }
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.starts_with("{") { continue }
+        let cur = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+        let m_ns = cur.u64_or("monotonic_ns", 0u64) catch { _ => 0u64 }
+        let el = cur.f64_or("elapsed", 0.0) catch { _ => 0.0 }
+        let gfx = cur.u64_or("gfx_ns", 0u64) catch { _ => 0u64 }
+        let cmp = cur.u64_or("compute_ns", 0u64) catch { _ => 0u64 }
+        let vram = cur.u64_or("resident_vram_kib", 0u64) catch { _ => 0u64 }
+        let gtt = cur.u64_or("resident_gtt_kib", 0u64) catch { _ => 0u64 }
+        let rss = cur.u64_or("rss_kib", 0u64) catch { _ => 0u64 }
+        let hwm = cur.u64_or("hwm_kib", 0u64) catch { _ => 0u64 }
+        let sclk = cur.f64_or("sclk_mhz", 0.0) catch { _ => 0.0 }
+        let mclk = cur.f64_or("mclk_mhz", 0.0) catch { _ => 0.0 }
+        if m_ns > 0u64 {
+            out.push(GpuSample { monotonic_ns: m_ns, elapsed: el, gfx_ns: gfx, compute_ns: cmp, vram_kib: vram, gtt_kib: gtt, rss_kib: rss, hwm_kib: hwm, sclk_mhz: sclk, mclk_mhz: mclk })
+        }
+    }
+    out
+}
+
+fn find_checkpoint_elapsed(run_dir: str, stage: str) -> Option<f64> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(run_dir, "checkpoints.jsonl")) catch { _ => return .None }
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.starts_with("{") { continue }
+        let cur = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+        let st = cur.str_or("stage", "") catch { _ => "" }
+        if st == stage {
+            let el = cur.f64_or("elapsed", 0.0) catch { _ => 0.0 }
+            return .Some(el)
+        }
+    }
+    .None
+}
+
+fn find_last_window_webp(run_dir: str) -> str needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(run_dir) catch { _ => return "" }
+    let best = ""
+    let best_num: u64 = 0u64
+    for i in 0..entries.len() {
+        let nm = entries[i].name
+        if nm.starts_with("window-") && nm.ends_with(".webp") && nm.len() > 12u64 {
+            let num_s = nm[7..(nm.len() - 5u64)]
+            let n = std.num.parse_u64(num_s) catch { _ => 0u64 }
+            if n >= best_num {
+                best_num = n
+                best = nm.clone()
+            }
+        }
+    }
+    best
+}
+
+pub fn sort_f64(mut xs: Vec<f64>) {
+    xs.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+}
+
+pub fn percentile_sorted(xs: [f64], p: f64) -> f64 {
+    if xs.is_empty() { return 0.0 }
+    if xs.len() == 1u64 { return xs[0] }
+    let pos = p * (xs.len() - 1u64).to_f64()
+    let lo = pos.to_u64()
+    let hi = if lo + 1u64 < xs.len() { lo + 1u64 } else { lo }
+    let frac = pos - lo.to_f64()
+    xs[lo] * (1.0 - frac) + xs[hi] * frac
+}
+
+pub fn mean_and_se(xs: [f64]) -> (f64, f64) {
+    if xs.is_empty() { return (0.0, 0.0) }
+    let sum = 0.0
+    for i in 0..xs.len() { sum += xs[i] }
+    let mean = sum / xs.len().to_f64()
+    if xs.len() < 2u64 { return (mean, 0.0) }
+    let var_sum = 0.0
+    for i in 0..xs.len() {
+        let d = xs[i] - mean
+        var_sum += d * d
+    }
+    let sd = std.f64.sqrt(var_sum / (xs.len() - 1u64).to_f64())
+    let se = sd / std.f64.sqrt(xs.len().to_f64())
+    (mean, se)
+}
+
+fn frames_at(counters: [CounterSample], ns: u64) -> Option<f64> {
+    if counters.len() < 2u64 { return .None }
+    for i in 1..counters.len() {
+        let a = counters[i - 1u64]
+        let b = counters[i]
+        if ns >= a.ns && ns <= b.ns {
+            let dt = if b.ns > a.ns { (b.ns - a.ns).to_f64() } else { 1.0 }
+            let df = (b.frames.to_i64() - a.frames.to_i64()).to_f64()
+            return .Some(a.frames.to_f64() + df * (ns - a.ns).to_f64() / dt)
+        }
+    }
+    .None
+}
+
+pub fn summarize_run(run_dir: str) -> RunSummary needs { std.sys.Fs } fails { Error } {
+    let name = std.path.file_name(run_dir) catch { _ => run_dir.clone() }
+    let gl = parse_game_log(run_dir)
+    let gs = load_gpu_samples(run_dir)
+    let warnings: Vec<str> = []
+
+    // Map checkpoint `post-input-visual-return` elapsed time into present.counter ns.
+    let settle_el = find_checkpoint_elapsed(run_dir, "post-input-visual-return").map { move x => x + SETTLE_S } ?? 0.0
+    let start_ns: u64 = 0u64
+    let end_ns: u64 = if !gl.counters.is_empty() { gl.counters[gl.counters.len() - 1u64].ns } else { 0u64 }
+    if !gs.is_empty() {
+        let first_mono = gs[0].monotonic_ns
+        let first_el = gs[0].elapsed
+        if settle_el > 0.0 {
+            let target_mono = first_mono.to_i64() + ((settle_el - first_el) * 1_000_000_000.0).to_i64()
+            let target_present = if gl.has_origin { target_mono - gl.origin_ns } else { target_mono }
+            if target_present > 0 { start_ns = target_present.to_u64() }
+        } else if end_ns > 30_000_000_000u64 {
+            start_ns = end_ns - 30_000_000_000u64
+        }
+    } else if end_ns > 30_000_000_000u64 {
+        start_ns = end_ns - 30_000_000_000u64
+    }
+
+    let rates: Vec<f64> = []
+    let window_s = 0.0
+    let total_df: u64 = 0u64
+    for i in 1..gl.counters.len() {
+        let a = gl.counters[i - 1u64]
+        let b = gl.counters[i]
+        if a.ns >= start_ns && b.ns > a.ns && b.frames >= a.frames {
+            let dt = (b.ns - a.ns).to_f64() / 1_000_000_000.0
+            let df = b.frames - a.frames
+            if dt > 0.2 {
+                rates.push(df.to_f64() / dt)
+                window_s += dt
+                total_df += df
+            }
+        }
+    }
+    let fps_mean = if window_s > 0.0 { total_df.to_f64() / window_s } else { 0.0 }
+    let (_, fps_se) = mean_and_se(rates.view_of())
+    sort_f64(mut rates)
+    let fps_median = percentile_sorted(rates.view_of(), 0.5)
+    let fps_p10 = percentile_sorted(rates.view_of(), 0.1)
+    let fps_min = if !rates.is_empty() { rates[0] } else { 0.0 }
+    let frame_ms = if fps_mean > 0.0 { 1000.0 / fps_mean } else { 0.0 }
+
+    // Frame pacing intervals from `present.times`.
+    let ivs: Vec<f64> = []
+    let over_18: u64 = 0u64
+    let over_25: u64 = 0u64
+    for i in 1..gl.times_ns.len() {
+        let t0 = gl.times_ns[i - 1u64]
+        let t1 = gl.times_ns[i]
+        if t0 >= start_ns && t1 > t0 {
+            let ms = (t1 - t0).to_f64() / 1_000_000.0
+            ivs.push(ms)
+            if ms > 18.0 { over_18 += 1u64 }
+            if ms > 25.0 { over_25 += 1u64 }
+        }
+    }
+    let intervals = ivs.len()
+    sort_f64(mut ivs)
+    let p50_ms = percentile_sorted(ivs.view_of(), 0.50)
+    let p95_ms = percentile_sorted(ivs.view_of(), 0.95)
+    let p99_ms = percentile_sorted(ivs.view_of(), 0.99)
+    let max_ms = if !ivs.is_empty() { ivs[ivs.len() - 1u64] } else { 0.0 }
+
+    // GPU / memory summary over steady state.
+    let vram_max: u64 = 0u64
+    let gtt_max: u64 = 0u64
+    let hwm_max: u64 = 0u64
+    let sclk_list: Vec<f64> = []
+    let mclk_list: Vec<f64> = []
+    let gfx_delta_ns: u64 = 0u64
+    let wall_delta_ns: u64 = 0u64
+    let frames_gpu = 0.0
+    let first_steady_idx: Option<u64> = .None
+    let last_steady_idx: Option<u64> = .None
+
+    for i in 0..gs.len() {
+        let s = gs[i]
+        if s.vram_kib > vram_max { vram_max = s.vram_kib }
+        if s.gtt_kib > gtt_max { gtt_max = s.gtt_kib }
+        if s.hwm_kib > hwm_max { hwm_max = s.hwm_kib }
+        else if s.rss_kib > hwm_max { hwm_max = s.rss_kib }
+        if settle_el == 0.0 || s.elapsed >= settle_el {
+            if first_steady_idx.is_none() { first_steady_idx = .Some(i) }
+            last_steady_idx = .Some(i)
+            if s.sclk_mhz > 0.0 { sclk_list.push(s.sclk_mhz) }
+            if s.mclk_mhz > 0.0 { mclk_list.push(s.mclk_mhz) }
+        }
+    }
+    if first_steady_idx is .Some(i0) && last_steady_idx is .Some(i1) && i1 > i0 {
+        let a = gs[i0]
+        let b = gs[i1]
+        if b.gfx_ns >= a.gfx_ns { gfx_delta_ns = b.gfx_ns - a.gfx_ns }
+        if b.monotonic_ns > a.monotonic_ns { wall_delta_ns = b.monotonic_ns - a.monotonic_ns }
+        if gl.has_origin {
+            let fa = frames_at(gl.counters.view_of(), (a.monotonic_ns.to_i64() - gl.origin_ns).to_u64())
+            let fb = frames_at(gl.counters.view_of(), (b.monotonic_ns.to_i64() - gl.origin_ns).to_u64())
+            if fa is .Some(v0) && fb is .Some(v1) && v1 > v0 { frames_gpu = v1 - v0 }
+        }
+        if frames_gpu <= 0.0 && fps_mean > 0.0 && wall_delta_ns > 0u64 {
+            frames_gpu = fps_mean * (wall_delta_ns.to_f64() / 1_000_000_000.0)
+        }
+    }
+    sort_f64(mut sclk_list)
+    sort_f64(mut mclk_list)
+    let gpu_util = if wall_delta_ns > 0u64 { gfx_delta_ns.to_f64() / wall_delta_ns.to_f64() } else { 0.0 }
+    let gpu_busy_ms_f = if frames_gpu > 0.0 { (gfx_delta_ns.to_f64() / 1_000_000.0) / frames_gpu } else { 0.0 }
+    let sclk_med = percentile_sorted(sclk_list.view_of(), 0.5)
+    let mclk_med = percentile_sorted(mclk_list.view_of(), 0.5)
+    let kib_to_gib = 1024.0 * 1024.0
+    let live_compiles = gl.live_pso + gl.artifact + gl.driver
+
+    if gl.counters.is_empty() { warnings.push("no present.counter samples in game.err") }
+    if live_compiles > 0u64 { warnings.push("live shader compiles observed: $live_compiles") }
+
+    let last_img = find_last_window_webp(run_dir)
+    RunSummary {
+        run_dir: run_dir.clone(), name, ok: !gl.counters.is_empty(), pacing: gl.pacing,
+        fps_mean, fps_median, fps_p10, fps_min, fps_se, window_s, frame_ms,
+        intervals, p50_ms, p95_ms, p99_ms, max_ms, over_18ms: over_18, over_25ms: over_25,
+        gpu_util, gpu_busy_ms_f, mclk_mhz: mclk_med, sclk_mhz: sclk_med,
+        vram_gib: vram_max.to_f64() / kib_to_gib,
+        gtt_gib: gtt_max.to_f64() / kib_to_gib,
+        rss_peak_gib: hwm_max.to_f64() / kib_to_gib,
+        live_compiles, unimplemented: gl.unimplemented, last_image: last_img, warnings,
+    }
+}
+
+pub fn format_summary(s: RunSummary) -> str {
+    let status = if !s.ok { "FAILED" } else if !s.warnings.is_empty() { "DEGRADED" } else { "OK" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("RESULT $status\n")
+    out.push_str("${s.name}  ${s.pacing}\n")
+    out.push_str("FPS       ${fmt_fixed(s.fps_mean, 2)} ±${fmt_fixed(s.fps_se, 2)} mean | median ${fmt_fixed(s.fps_median, 1)} | p10 ${fmt_fixed(s.fps_p10, 1)} | min ${fmt_fixed(s.fps_min, 1)} | ${fmt_fixed(s.window_s, 0)}s clean window  -> ${fmt_fixed(s.frame_ms, 1)} ms/f\n")
+    if s.intervals > 0u64 {
+        out.push_str("Steady    ${s.intervals} intervals | p50 ${fmt_fixed(s.p50_ms, 2)} p95 ${fmt_fixed(s.p95_ms, 2)} p99 ${fmt_fixed(s.p99_ms, 2)} max ${fmt_fixed(s.max_ms, 1)} ms | >18 ms ${s.over_18ms} | >25 ms ${s.over_25ms}\n")
+    }
+    out.push_str("GPU       gfx ${fmt_fixed(s.gpu_busy_ms_f, 1)} ms/f busy (${fmt_fixed(s.gpu_util * 100.0, 0)}%) | mclk median ${fmt_fixed(s.mclk_mhz, 0)} MHz | sclk median ${fmt_fixed(s.sclk_mhz, 0)} MHz\n")
+    out.push_str("Memory    VRAM ${fmt_fixed(s.vram_gib, 2)} GiB | GTT ${fmt_fixed(s.gtt_gib, 2)} GiB | RSS peak ${fmt_fixed(s.rss_peak_gib, 2)} GiB\n")
+    out.push_str("Compiles  ${s.live_compiles} live | unimplemented NVN ${s.unimplemented}\n")
+    if !s.last_image.is_empty() {
+        out.push_str("Visual    ${s.last_image} (end of run)\n")
+    }
+    for i in 0..s.warnings.len() {
+        out.push_str("WARNING   ${s.warnings[i]}\n")
+    }
+    out.to_str() catch { _ => "RESULT FAILED\n" }
+}
+
+pub fn write_summary(s: RunSummary) -> str needs { std.sys.Fs } fails { Error } {
+    let txt = format_summary(s)
+    write_atomic_str(std.path.join(s.run_dir, "summary.txt"), txt)?
+    let j = std.bytes.Bytes.new()
+    j.push_str("{\n")
+    j.push_str("  \"run\": ${json_quote(s.run_dir)},\n")
+    j.push_str("  \"name\": ${json_quote(s.name)},\n")
+    j.push_str("  \"fps\": { \"mean\": ${fmt_fixed(s.fps_mean, 4)}, \"median\": ${fmt_fixed(s.fps_median, 4)}, \"p10\": ${fmt_fixed(s.fps_p10, 4)}, \"min\": ${fmt_fixed(s.fps_min, 4)}, \"se\": ${fmt_fixed(s.fps_se, 4)}, \"seconds\": ${fmt_fixed(s.window_s, 3)} },\n")
+    j.push_str("  \"frame_ms\": ${fmt_fixed(s.frame_ms, 4)},\n")
+    j.push_str("  \"pacing\": { \"intervals\": ${s.intervals}, \"p50_ms\": ${fmt_fixed(s.p50_ms, 3)}, \"p95_ms\": ${fmt_fixed(s.p95_ms, 3)}, \"p99_ms\": ${fmt_fixed(s.p99_ms, 3)}, \"max_ms\": ${fmt_fixed(s.max_ms, 3)}, \"over_18ms\": ${s.over_18ms}, \"over_25ms\": ${s.over_25ms} },\n")
+    j.push_str("  \"gpu\": { \"util\": ${fmt_fixed(s.gpu_util, 4)}, \"busy_ms_f\": ${fmt_fixed(s.gpu_busy_ms_f, 4)}, \"mclk_mhz\": ${fmt_fixed(s.mclk_mhz, 1)}, \"sclk_mhz\": ${fmt_fixed(s.sclk_mhz, 1)} },\n")
+    j.push_str("  \"memory\": { \"vram_gib\": ${fmt_fixed(s.vram_gib, 3)}, \"gtt_gib\": ${fmt_fixed(s.gtt_gib, 3)}, \"rss_peak_gib\": ${fmt_fixed(s.rss_peak_gib, 3)} },\n")
+    j.push_str("  \"live_compiles\": ${s.live_compiles},\n")
+    j.push_str("  \"unimplemented\": ${s.unimplemented}\n")
+    j.push_str("}\n")
+    std.sys.Fs.write_atomic(std.path.join(s.run_dir, "summary.json"), j.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write summary.json")
+    }
+    txt
+}
+
+pub fn format_compare(base: RunSummary, cand: RunSummary) -> str {
+    let dfps = cand.fps_mean - base.fps_mean
+    let noise = 2.0 * std.f64.sqrt(base.fps_se * base.fps_se + cand.fps_se * cand.fps_se)
+    let verdict = if noise > 0.0 && dfps > noise {
+        "FPS better"
+    } else if noise > 0.0 && dfps < -noise {
+        "FPS WORSE"
+    } else {
+        "no significant FPS change"
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("RESULT $verdict: ${fmt_fixed(base.fps_mean, 2)} -> ${fmt_fixed(cand.fps_mean, 2)} fps (${fmt_signed(dfps, 2)}, noise ±${fmt_fixed(noise, 2)})\n")
+    out.push_str("baseline  ${base.name}\n")
+    out.push_str("candidate ${cand.name}\n")
+    out.push_str("  FPS (clean mean)   ${fmt_fixed(base.fps_mean, 2)} -> ${fmt_fixed(cand.fps_mean, 2)} fps  (${fmt_signed(dfps, 2)})\n")
+    out.push_str("  FPS p10            ${fmt_fixed(base.fps_p10, 2)} -> ${fmt_fixed(cand.fps_p10, 2)} fps  (${fmt_signed(cand.fps_p10 - base.fps_p10, 2)})\n")
+    out.push_str("  frame time         ${fmt_fixed(base.frame_ms, 2)} -> ${fmt_fixed(cand.frame_ms, 2)} ms   (${fmt_signed(cand.frame_ms - base.frame_ms, 2)})\n")
+    out.push_str("  GPU gfx busy       ${fmt_fixed(base.gpu_busy_ms_f, 2)} -> ${fmt_fixed(cand.gpu_busy_ms_f, 2)} ms/f (${fmt_signed(cand.gpu_busy_ms_f - base.gpu_busy_ms_f, 2)})\n")
+    out.push_str("  RSS peak           ${fmt_fixed(base.rss_peak_gib, 2)} -> ${fmt_fixed(cand.rss_peak_gib, 2)} GiB  (${fmt_signed(cand.rss_peak_gib - base.rss_peak_gib, 2)})\n")
+    out.push_str("  live compiles      ${base.live_compiles} -> ${cand.live_compiles}\n")
+    out.to_str() catch { _ => "RESULT FAILED\n" }
+}
+
+pub fn cmd_verdict(root: str, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let spec: Option<str> = if !args.is_empty() { .Some(args[0].clone()) } else { .None }
+    let run = resolve_run(root, spec, "latest")?
+    let s = summarize_run(run)?
+    let txt = write_summary(s)?
+    std.sys.Stdio.write_out(std.bytes.of_str(txt).view_of()) catch { _ => () }
+}
+
+pub fn cmd_compare(root: str, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let (base_spec, cand_spec): (Option<str>, Option<str>) = if args.len() >= 2u64 {
+        (.Some(args[0].clone()), .Some(args[1].clone()))
+    } else if args.len() == 1u64 {
+        (.Some("baseline"), .Some(args[0].clone()))
+    } else {
+        (.Some("baseline"), .Some("latest"))
+    }
+    let base_dir = resolve_run(root, base_spec, "baseline")?
+    let cand_dir = resolve_run(root, cand_spec, "latest")?
+    let txt = format_compare(summarize_run(base_dir)?, summarize_run(cand_dir)?)
+    std.sys.Stdio.write_out(std.bytes.of_str(txt).view_of()) catch { _ => () }
+}
+
+pub fn cmd_pin(root: str, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let spec: Option<str> = if !args.is_empty() { .Some(args[0].clone()) } else { .None }
+    let target = resolve_run(root, spec, "latest")?
+    let prev = find_baseline(root)
+    if prev is .Some(p) && p != target {
+        std.sys.Fs.remove(std.path.join(p, ".keep")) catch { _ => () }
+    }
+    write_atomic_str(std.path.join(target, ".keep"), "zelda baseline\n")?
+    let nm = std.path.file_name(target) catch { _ => target.clone() }
+    println("baseline: $nm")
+}
+
+pub fn cmd_runs(root: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let pinned = find_baseline(root)
+    let all = list_runs(root, "performance")
+    let start = if all.len() > 8u64 { all.len() - 8u64 } else { 0u64 }
+    for i in start..all.len() {
+        let dir = all[i]
+        let nm = std.path.file_name(dir) catch { _ => dir.clone() }
+        let fps_txt = "     ?"
+        if (try summarize_run(dir)) is .Ok(s) && s.fps_mean > 0.0 {
+            fps_txt = fmt_fixed(s.fps_mean, 2)
+        }
+        let mark = if pinned is .Some(p) && p == dir { "  <- baseline" } else { "" }
+        println("$nm  $fps_txt fps$mark")
+    }
+}

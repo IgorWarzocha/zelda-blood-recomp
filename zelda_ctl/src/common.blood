@@ -1,0 +1,330 @@
+namespace zelda_ctl
+
+// Shared helpers for the Blood `zelda-ctl` CLI (paths, child processes, JSON, run discovery).
+
+pub enum Error {
+    Message { detail: str }
+}
+
+pub fn err_msg(detail: str) -> Error {
+    .Message { detail: detail.clone() }
+}
+
+pub fn println(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$s\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+}
+
+pub fn repo_root() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("ZELDA_ROOT") is .Some(r) && !r.is_empty() {
+        return r
+    }
+    let self_p = std.sys.Process.self_path() catch {
+        std.sys.IoError { .. } => return "."
+    }
+    if self_p.ends_with("/build/blood/zelda-ctl") {
+        let p1 = std.path.parent(self_p) catch { std.NotFound { .. } => return "." }
+        let p2 = std.path.parent(p1) catch { std.NotFound { .. } => return "." }
+        let p3 = std.path.parent(p2) catch { std.NotFound { .. } => return "." }
+        return p3
+    }
+    "."
+}
+
+pub fn diagnostics_dir(root: str) -> str {
+    std.path.join(root, "build/diagnostics")
+}
+
+pub fn run_capture(program: str, args: [str]) -> Vec<u8> needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command(program)
+    let argv: Vec<str> = []
+    for i in 0..args.len() { argv.push(args[i].clone()) }
+    cmd.args = move argv
+    let out = std.sys.run_bytes(cmd, 0u64) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to run $program")
+    }
+    match out.status {
+        .Code { code: 0u8 } => out.stdout
+        .Code { code } => {
+            let err_txt = std.text.from_utf8_lossy(out.stderr.view_of())
+            fail err_msg("$program failed (exit $code): $err_txt")
+        }
+        _ => fail err_msg("$program terminated abnormally")
+    }
+}
+
+pub fn build_env_vec(overrides: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
+    let base = std.sys.Env.vars()
+    let out: Vec<str> = []
+    for i in 0..base.len() {
+        let (k, v) = base[i]
+        let replaced = false
+        for j in 0..overrides.len() {
+            if overrides[j].0 == k {
+                replaced = true
+                break
+            }
+        }
+        if !replaced {
+            out.push("$k=$v")
+        }
+    }
+    for j in 0..overrides.len() {
+        let (k, v) = overrides[j]
+        if !v.is_empty() {
+            out.push("$k=$v")
+        }
+    }
+    out
+}
+
+pub fn run_inherit(program: str, args: [str], extra_env: [(str, str)]) -> u8 needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let argv: Vec<std.bytes.Bytes> = []
+    let p0 = std.bytes.Bytes.new()
+    p0.push_str(program)
+    argv.push(move p0)
+    for i in 0..args.len() {
+        let b = std.bytes.Bytes.new()
+        b.push_str(args[i])
+        argv.push(move b)
+    }
+    let env_opt: Option<std.sys.EnvMap> = if extra_env.is_empty() {
+        .None
+    } else {
+        let em = std.sys.Env.snapshot()
+        for i in 0..extra_env.len() {
+            let (k, v) = extra_env[i]
+            em = em.set(k.clone(), v.clone()) catch {
+                std.Malformed { .. } => fail err_msg("invalid env var $k")
+            }
+        }
+        .Some(move em)
+    }
+    let cmd = std.sys.RawCommand { argv: move argv, cwd: "", env: move env_opt }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let status = std.sys.run_raw_inherit(cmd, opts) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to run $program")
+    }
+    match status {
+        .Code { code } => code
+        .Signal { number } => 128u8 + number
+        .Unknown => 1u8
+    }
+}
+
+pub fn run_inherit_ok(program: str, args: [str], extra_env: [(str, str)]) needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let code = run_inherit(program, args, extra_env)?
+    if code != 0u8 {
+        fail err_msg("$program exited with code $code")
+    }
+}
+
+pub fn utc_stamp() -> str needs { std.sys.Process } fails { Error } {
+    let out = run_capture("date", ["-u", "+%Y%m%dT%H%M%S.%6NZ"])?
+    std.text.from_utf8_lossy(out.view_of()).trim()
+}
+
+pub fn json_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4u64)
+    out.push_byte(34u8)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 || c == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(c)
+        } else if c == 10u8 {
+            out.push_str("\\n")
+        } else if c == 13u8 {
+            out.push_str("\\r")
+        } else if c == 9u8 {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { _ => "\"\"" }
+}
+
+pub fn hex_u32(v: u32) -> str {
+    let digits = "0123456789abcdef"
+    if v == 0u32 { return "0" }
+    let tmp: Vec<u8> = []
+    let x = v
+    while x > 0u32 {
+        tmp.push(digits.byte((x & 0xfu32).to_u64()))
+        x >>= 4u32
+    }
+    let out = std.bytes.Bytes.with_capacity(tmp.len())
+    let i = tmp.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(tmp[i])
+    }
+    out.to_str() catch { _ => "0" }
+}
+
+pub fn fmt_fixed(v: f64, decimals: u64) -> str {
+    let neg = v < 0.0
+    let x = if neg { -v } else { v }
+    let scale: u64 = 1u64
+    for _ in 0..decimals { scale *= 10u64 }
+    let scaled = (x * scale.to_f64() + 0.5).to_u64()
+    let whole = scaled / scale
+    let frac = scaled % scale
+    let frac_s = std.text.show(frac)
+    let pad = std.bytes.Bytes.new()
+    if neg { pad.push_byte(45u8) }
+    pad.push_str(std.text.show(whole))
+    if decimals > 0u64 {
+        pad.push_byte(46u8)
+        let k = frac_s.len()
+        while k < decimals {
+            pad.push_byte(48u8)
+            k += 1u64
+        }
+        pad.push_str(frac_s)
+    }
+    pad.to_str() catch { _ => "0" }
+}
+
+pub fn fmt_signed(v: f64, decimals: u64) -> str {
+    if v >= 0.0 {
+        "+${fmt_fixed(v, decimals)}"
+    } else {
+        fmt_fixed(v, decimals)
+    }
+}
+
+pub fn is_run_name(name: str, kind: str) -> bool {
+    // Pattern: YYYYMMDDTHHMMSS.uuuuuuZ-<kind>
+    if name.len() < 26u64 || name.byte(8u64) != 84u8 || name.byte(15u64) != 46u8 || name.byte(22u64) != 90u8 || name.byte(23u64) != 45u8 {
+        return false
+    }
+    if kind.is_empty() {
+        name.ends_with("-performance") || name.ends_with("-load") || name.ends_with("-play")
+    } else {
+        name.ends_with("-$kind")
+    }
+}
+
+pub fn list_runs(root: str, kind: str) -> Vec<str> needs { std.sys.Fs } {
+    let dir = diagnostics_dir(root)
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => return []
+    }
+    let out: Vec<str> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.kind == .Dir && is_run_name(e.name, kind) {
+            out.push(std.path.join(dir, e.name))
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn find_baseline(root: str) -> Option<str> needs { std.sys.Fs } {
+    let all = list_runs(root, "")
+    let i = all.len()
+    while i > 0u64 {
+        i -= 1u64
+        let keep_p = std.path.join(all[i], ".keep")
+        let txt = std.sys.Fs.read_text(keep_p) catch { _ => "" }
+        if txt.trim() == "zelda baseline" {
+            return .Some(all[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn resolve_run(root: str, spec: Option<str>, default_name: str) -> str needs { std.sys.Fs } fails { Error } {
+    let want = spec ?? default_name
+    if want == "baseline" {
+        if find_baseline(root) is .Some(b) {
+            return b
+        }
+        fail err_msg("no pinned baseline; run `zelda pin [RUN]`")
+    }
+    if want == "latest" {
+        let all = list_runs(root, "performance")
+        let i = all.len()
+        while i > 0u64 {
+            i -= 1u64
+            let res_p = std.path.join(all[i], "result.json")
+            let exists = std.sys.Fs.exists(res_p) catch { _ => false }
+            if exists {
+                return all[i].clone()
+            }
+        }
+        fail err_msg("no finished performance runs under ${diagnostics_dir(root)}")
+    }
+    let is_dir = std.sys.Fs.stat(want) catch { _ => return find_run_by_prefix(root, want)? }
+    if is_dir.kind == .Dir {
+        return want.clone()
+    }
+    find_run_by_prefix(root, want)?
+}
+
+fn find_run_by_prefix(root: str, prefix: str) -> str needs { std.sys.Fs } fails { Error } {
+    let all = list_runs(root, "")
+    let found: Vec<str> = []
+    for i in 0..all.len() {
+        let nm = std.path.file_name(all[i]) catch { _ => "" }
+        if nm.starts_with(prefix) {
+            found.push(all[i].clone())
+        }
+    }
+    if found.len() == 1u64 {
+        found[0].clone()
+    } else {
+        fail err_msg("run not found or ambiguous: $prefix")
+    }
+}
+
+pub fn remove_dir_recursive(path: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(path) catch { _ => return }
+    for i in 0..entries.len() {
+        let child = std.path.join(path, entries[i].name)
+        if entries[i].kind == .Dir {
+            remove_dir_recursive(child)
+        } else {
+            std.sys.Fs.remove(child) catch { _ => () }
+        }
+    }
+    std.sys.Fs.remove(path) catch { _ => () }
+}
+
+pub fn prune_runs(root: str, active: str) needs { std.sys.Fs } {
+    let all = list_runs(root, "performance")
+    let keep_unpinned: u64 = 5u64
+    let unpinned: Vec<str> = []
+    for i in 0..all.len() {
+        let p = all[i]
+        if p == active { continue }
+        let keep_exists = std.sys.Fs.exists(std.path.join(p, ".keep")) catch { _ => false }
+        if keep_exists { continue }
+        let res_exists = std.sys.Fs.exists(std.path.join(p, "result.json")) catch { _ => false }
+        if !res_exists { continue }
+        unpinned.push(p.clone())
+    }
+    if unpinned.len() > keep_unpinned {
+        let drop_n = unpinned.len() - keep_unpinned
+        for i in 0..drop_n {
+            remove_dir_recursive(unpinned[i])
+        }
+    }
+}
+
+pub fn write_atomic_str(path: str, content: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(content).view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $path")
+    }
+}

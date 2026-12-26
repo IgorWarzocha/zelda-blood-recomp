@@ -40,6 +40,7 @@ Workspace {
         "guest_bridge",
         "guest_image",
         "llvm_sys",
-        "guest_lift"
+        "guest_lift",
+        "zelda_ctl"
     ]
 }
