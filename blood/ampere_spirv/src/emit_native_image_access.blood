@@ -2,8 +2,7 @@ namespace ampere_spirv
 
 fn Gen.native_query_lod0(mut g: Gen, word: Word, handle: u32, key: u32, _row: u64) {
     let table = g.native_root64(ROOT_TIC_META_WORD)
-    let zero = g.native_u64(0)
-    let table_present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [table, zero])
+    let table_present = g.native_tic_meta_present()
     let count = g.native_root32(ROOT_IMAGE_POOL_COUNT_WORD)
     let in_range = g.module.result(OP_U_LESS_THAN, g.bool_ty, [key, count])
     let present = g.module.result(OP_LOGICAL_AND, g.bool_ty, [table_present, in_range])

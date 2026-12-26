@@ -40,7 +40,7 @@ priv fn Gen.image_candidates(g: Gen, usage: ImageUse, typed: bool) -> Vec<Declar
 
 /// Runtime image tags do not distinguish depth, so for ordinary sampling the
 /// same float slice wins or misses identically on both arms.
-priv fn redundant_depth(images: [Declaration]) -> bool {
+fn redundant_depth(images: [Declaration]) -> bool {
     if images.len() < 2 {
         return false
     }
@@ -78,6 +78,24 @@ priv fn implicit_modes(sampler: Sampler) -> bool {
     true
 }
 
+priv fn Gen.cached_const_handle(g: Gen, usage: ImageUse) -> Option<(u8, u32, u32)> {
+    let .Constant { bank, byte } = usage.handle else { return .None }
+    if g.native.image_cache.const_handles.get_cloned((bank, byte)) is .Some(h) {
+        .Some((bank, byte, h))
+    } else {
+        .None
+    }
+}
+
+priv fn Gen.lookup_image_element(mut g: Gen, range: Range, handle: u32, hoisted: Option<(u8, u32, u32)>) -> u32 {
+    if hoisted is .Some((bank, byte, _)) {
+        if g.native.image_cache.const_elements.get_cloned((range.binding, bank, byte)) is .Some(elem) {
+            return elem
+        }
+    }
+    g.native_image_element(range, handle)
+}
+
 fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fails { Error } {
     let op = word.opcode()
     let operands = tex_operands(word)
@@ -94,11 +112,36 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
     }
     let usage = required(image_use(word, g.native.site))
     let non_uniform = !g.native_image_handle_uniform(usage)
-    let handle = if c2_handle is .Some(found) { found } else { g.native_image_handle(usage) }
-    let mask = g.uconst(0xfffff)
-    let texture = g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
-    let shift = g.uconst(20)
-    let sampler_handle = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [handle, shift])
+    let hoisted = g.cached_const_handle(usage)
+    let handle = if hoisted is .Some((_, _, h)) {
+        h
+    } else if c2_handle is .Some(found) {
+        found
+    } else {
+        g.native_image_handle(usage)
+    }
+    let texture = if hoisted is .Some((bank, byte, _)) {
+        if g.native.image_cache.const_tex_keys.get_cloned((bank, byte)) is .Some(k) {
+            k
+        } else {
+            let mask = g.uconst(0xfffff)
+            g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+        }
+    } else {
+        let mask = g.uconst(0xfffff)
+        g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+    }
+    let sampler_handle = if hoisted is .Some((bank, byte, _)) {
+        if g.native.image_cache.const_samp_keys.get_cloned((bank, byte)) is .Some(k) {
+            k
+        } else {
+            let shift = g.uconst(20)
+            g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [handle, shift])
+        }
+    } else {
+        let shift = g.uconst(20)
+        g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [handle, shift])
+    }
     let images = g.image_candidates(usage, true)
     if ordinary && !usage.comparison && g.native.samplers.len() == 1 {
         if g.native.samplers[0].lookup.runtime() && redundant_depth(images) {
@@ -113,8 +156,6 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
         && g.immutable_handle(usage)
         && !images.is_empty()
         && declared.len() == 1
-        && operands.offset.is_none()
-        && operands.reference.is_none()
         && implicit_modes(declared[0])
     // Derivatives belong to the guest quad, not to a descriptor's divergent
     // dispatch branch. Compute them before any directory selection.
@@ -123,7 +164,7 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
     // Sampler selection is independent of the image type group.
     let samplers: Vec<SelectedSampler> = []
     for sampler in declared {
-        let element = g.native_image_element(sampler.lookup, sampler_handle)
+        let element = g.lookup_image_element(sampler.lookup, sampler_handle, hoisted)
         let count = g.uconst(sampler.descriptor_count)
         let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
         let policy = g.native_sampler_policy(sampler.binding, element)
@@ -137,7 +178,7 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
     let merges: Vec<u32> = []
     // A handle belongs to at most one class, so each miss tries the next one.
     for image in images {
-        let element = g.native_image_element(image.lookup, texture)
+        let element = g.lookup_image_element(image.lookup, texture, hoisted)
         let count = g.uconst(if image.lookup.runtime() { std.u32.MAX } else { image.binding.count })
         let image_valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
         for selected in samplers {
@@ -285,8 +326,16 @@ fn Gen.native_texture_pair(mut g: Gen, insts: [Inst], start: u64) -> bool fails 
         return false
     }
     let next_site = (start + 1).to_u32() * 16
-    let first = g.native_cbuf(bank, first_byte, start.to_u32() * 16)
-    let second = g.native_cbuf(bank, second_byte, next_site)
+    let first = if g.native.image_cache.const_handles.get_cloned((2, x)) is .Some(h) {
+        h
+    } else {
+        g.native_cbuf(bank, first_byte, start.to_u32() * 16)
+    }
+    let second = if g.native.image_cache.const_handles.get_cloned((2, y)) is .Some(h) {
+        h
+    } else {
+        g.native_cbuf(bank, second_byte, next_site)
+    }
     g.native_texture(first_word, .Some(first))?
     g.native.site = next_site
     g.native.instruction = .Some(second_word)
@@ -439,11 +488,21 @@ fn Gen.native_image_operation(mut g: Gen, word: Word) -> () fails { Error } {
     let site = g.native.site
     let usage = required(image_use(word, site))
     let non_uniform = !g.native_image_handle_uniform(usage)
-    let handle = g.native_image_handle(usage)
+    let hoisted = g.cached_const_handle(usage)
+    let handle = if hoisted is .Some((_, _, h)) { h } else { g.native_image_handle(usage) }
     let key = handle
     if usage.kind == .Sampled {
-        let mask = g.uconst(0xfffff)
-        key = g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+        key = if hoisted is .Some((bank, byte, _)) {
+            if g.native.image_cache.const_tex_keys.get_cloned((bank, byte)) is .Some(k) {
+                k
+            } else {
+                let mask = g.uconst(0xfffff)
+                g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+            }
+        } else {
+            let mask = g.uconst(0xfffff)
+            g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+        }
     }
     if position_of(g.native.metadata_queries, site) is .Some(row) {
         g.native_query_lod0(word, handle, key, row)
@@ -454,7 +513,7 @@ fn Gen.native_image_operation(mut g: Gen, word: Word) -> () fails { Error } {
     let merges: Vec<u32> = []
     for index in 0..images.len() {
         let image = images[index].clone()
-        let element = g.native_image_element(image.lookup, key)
+        let element = g.lookup_image_element(image.lookup, key, hoisted)
         let count = g.uconst(if image.lookup.runtime() { std.u32.MAX } else { image.binding.count })
         let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
         let last = !reporting && index + 1 == images.len()

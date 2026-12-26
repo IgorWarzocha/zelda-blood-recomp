@@ -193,9 +193,9 @@ fn Gen.native_packed_half(mut g: Gen, operation: PackedHalfOperation, sources: [
 // --- Uniform register copies ---
 
 /// Sites of register-to-uniform copies whose source is already uniform in the
-/// vertex entry prefix.
+/// entry prefix.
 fn uniform_broadcast_copies(stage: Stage, insts: [Inst], words: [Word]) -> Vec<u32> {
-    if stage != .Vertex || insts.len() != words.len() {
+    if !(stage == .Vertex || stage == .Fragment || stage == .Compute) || insts.len() != words.len() {
         return []
     }
     let end = insts.len()

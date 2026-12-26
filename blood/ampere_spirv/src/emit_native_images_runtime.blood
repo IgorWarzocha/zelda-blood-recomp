@@ -21,31 +21,13 @@ fn Gen.native_direct_index(mut g: Gen, sampler: bool, binding: u32, handle: u32)
     if sampler {
         let count = g.native_root32(ROOT_SAMPLER_POOL_COUNT_WORD)
         let in_range = g.module.result(OP_U_LESS_THAN, g.bool_ty, [handle, count])
-        let hit = g.module.id()
-        let miss = g.module.id()
-        let done = g.module.id()
-        g.module.selection_merge(done)
-        g.module.branch_cond(in_range, hit, miss)
-        g.module.label_id(hit)
         let base = g.native_root32(ROOT_SAMPLER_POOL_WORD)
-        let two = g.uconst(2)
-        let scaled = g.module.result(OP_I_MUL, g.uint_ty, [handle, two])
+        let scaled = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [handle, g.one])
         let element = g.module.result(OP_I_ADD, g.uint_ty, [base, scaled])
-        let hit_block = g.module.current_block
-        g.module.branch(done)
-        g.module.label_id(miss)
-        g.module.branch(done)
-        g.module.label_id(done)
-        return g.module.result(OP_PHI, g.uint_ty, [element, hit_block, absent, miss])
+        return g.module.select(g.uint_ty, in_range, element, absent)
     }
     let count = g.native_root32(ROOT_IMAGE_POOL_COUNT_WORD)
     let in_range = g.module.result(OP_U_LESS_THAN, g.bool_ty, [handle, count])
-    let hit = g.module.id()
-    let miss = g.module.id()
-    let done = g.module.id()
-    g.module.selection_merge(done)
-    g.module.branch_cond(in_range, hit, miss)
-    g.module.label_id(hit)
     let base = g.native_root32(ROOT_IMAGE_POOL_WORD)
     let element = g.module.result(OP_I_ADD, g.uint_ty, [base, handle])
     if (arrayed || storage) {
@@ -57,29 +39,37 @@ fn Gen.native_direct_index(mut g: Gen, sampler: bool, binding: u32, handle: u32)
         let shift = g.module.result(OP_I_MUL, g.uint_ty, [count, slices])
         element = g.module.result(OP_I_ADD, g.uint_ty, [element, shift])
     }
-    if !storage && component is .Some(component) && shape is .Some(shape) {
-        element = g.native_tic_meta_match(handle, component, shape, element, absent)
+    if storage {
+        return g.module.select(g.uint_ty, in_range, element, absent)
     }
+    let .Some(comp) = component else {
+        return g.module.select(g.uint_ty, in_range, element, absent)
+    }
+    let .Some(sh) = shape else {
+        return g.module.select(g.uint_ty, in_range, element, absent)
+    }
+    let present = g.native_tic_meta_present()
+    let can_load = g.module.result(OP_LOGICAL_AND, g.bool_ty, [in_range, present])
+    let hit = g.module.id()
+    let miss = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(can_load, hit, miss)
+    g.module.label_id(hit)
+    let chosen = g.native_tic_meta_match_loaded(handle, comp, sh, element, absent)
     let hit_block = g.module.current_block
     g.module.branch(done)
     g.module.label_id(miss)
     g.module.branch(done)
     g.module.label_id(done)
-    g.module.result(OP_PHI, g.uint_ty, [element, hit_block, absent, miss])
+    g.module.result(OP_PHI, g.uint_ty, [chosen, hit_block, absent, miss])
 }
 
 /// `tic_meta` tag: bit 0 valid, bits 1..3 shape (D1=0, D2=1, D3=2, Cube=3),
-/// bits 8..15 scalar (Float=0, Uint=1, Sint=2).
-fn Gen.native_tic_meta_match(mut g: Gen, tic: u32, component: Scalar, shape: ImageShape, element: u32, absent: u32) -> u32 {
+/// bits 8..15 scalar (Float=0, Uint=1, Sint=2). Caller guarantees `tic_meta != 0`
+/// and `tic < image_pool_count`.
+fn Gen.native_tic_meta_match_loaded(mut g: Gen, tic: u32, component: Scalar, shape: ImageShape, element: u32, absent: u32) -> u32 {
     let table = g.native_root64(ROOT_TIC_META_WORD)
-    let zero64 = g.native_u64(0)
-    let present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [table, zero64])
-    let hit = g.module.id()
-    let miss = g.module.id()
-    let done = g.module.id()
-    g.module.selection_merge(done)
-    g.module.branch_cond(present, hit, miss)
-    g.module.label_id(hit)
     let ty = g.native.uint64
     let wide = g.native_widen(tic)
     let shift = g.native_u64(4)
@@ -102,13 +92,7 @@ fn Gen.native_tic_meta_match(mut g: Gen, tic: u32, component: Scalar, shape: Ima
     let masked = g.module.result(OP_BITWISE_AND, g.uint_ty, [tag, mask])
     let want = g.uconst(1 | (shape_bits << 1) | (scalar_bits << 8))
     let ok = g.module.result(OP_I_EQUAL, g.bool_ty, [masked, want])
-    let chosen = g.module.select(g.uint_ty, ok, element, absent)
-    let hit_block = g.module.current_block
-    g.module.branch(done)
-    g.module.label_id(miss)
-    g.module.branch(done)
-    g.module.label_id(done)
-    g.module.result(OP_PHI, g.uint_ty, [chosen, hit_block, absent, miss])
+    g.module.select(g.uint_ty, ok, element, absent)
 }
 
 fn Gen.native_direct_indexed_lookup(mut g: Gen, group: DirectGroup, handle: u32) -> u32 {

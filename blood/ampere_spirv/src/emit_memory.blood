@@ -38,7 +38,7 @@ fn Gen.native_constant_domain(mut g: Gen, source_bytes: u32, uses: [ConstantUse]
 }
 
 /// Bytes of a driver-qualified bank every invocation may read.
-priv fn static_extent(guest: Guest, usage: ConstantUse) -> u32 {
+fn static_extent(guest: Guest, usage: ConstantUse) -> u32 {
     let bank = usage.bank.to_u32()
     let compute = guest.stage == .Compute
     let geometry = guest.stage == .Geometry
@@ -264,7 +264,7 @@ priv fn Gen.hint_address(mut g: Gen, hint: SsboHintIds, immediate: u32) -> u32 {
 
 priv fn Gen.whole_wave(mut g: Gen, lane: u32) -> u32 {
     let subgroup = g.uconst(SCOPE_SUBGROUP)
-    g.module.result(OP_GROUP_NON_UNIFORM_ALL, g.bool_ty, [subgroup, lane])
+    g.module.result_wave_agnostic(OP_GROUP_NON_UNIFORM_ALL, g.bool_ty, [subgroup, lane])
 }
 
 fn Gen.ssbo_direct_route(mut g: Gen, target: SsboDirectTarget, word: Word, want: SsboAccess) -> SsboRoute {

@@ -287,7 +287,7 @@ priv fn Gen.schedule_ready(mut g: Gen, p: Prepared, regions: [DispatchRegion], p
         key = g.module.select(g.uint_ty, in_callee, pc, main_key)
     }
     let scope = g.uconst(SCOPE_SUBGROUP)
-    let lowest = g.module.result(OP_GROUP_NON_UNIFORM_U_MIN, g.uint_ty, [scope, GROUP_REDUCE, key])
+    let lowest = g.module.result_wave_agnostic(OP_GROUP_NON_UNIFORM_U_MIN, g.uint_ty, [scope, GROUP_REDUCE, key])
     g.module.result(OP_I_EQUAL, g.bool_ty, [key, lowest])
 }
 

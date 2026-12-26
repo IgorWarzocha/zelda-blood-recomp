@@ -41,6 +41,28 @@ priv fn Gen.straight_run(g: Gen, nodes: [Node], cursor: u64) -> u64 {
     count
 }
 
+/// True when a structured node strictly reconverges every active lane of every
+/// 2x2 quad at its merge point (never exits, kills, breaks, or branches out).
+priv fn node_reconverges(node: Node) -> bool {
+    match node {
+        .Instruction { .. } | .TokenEdge { .. } => true
+        .Skip { body, falls, .. } | .SinglePass { body, falls, .. } => falls && nodes_reconverge(body)
+        .Diamond { left, left_falls, right, right_falls, .. } => {
+            left_falls && right_falls && nodes_reconverge(left) && nodes_reconverge(right)
+        }
+        _ => false
+    }
+}
+
+priv fn nodes_reconverge(nodes: [Node]) -> bool {
+    for n in nodes {
+        if !node_reconverges(n) {
+            return false
+        }
+    }
+    true
+}
+
 fn Gen.forward_nodes(mut g: Gen, p: Prepared, plan: FlowPlan, nodes: [Node], mut exits: LoopExits) -> () fails { Error } {
     let cursor: u64 = 0
     // End of the straight run the cursor is in.
@@ -53,8 +75,12 @@ fn Gen.forward_nodes(mut g: Gen, p: Prepared, plan: FlowPlan, nodes: [Node], mut
             cursor += g.guest_sequence(p, index, run_end - cursor)?
             continue
         }
+        let was_uniform = g.fragment_uniform_entry
         g.fragment_uniform_entry = false
         g.forward_node(p, plan, nodes[cursor], mut exits)?
+        if was_uniform && node_reconverges(nodes[cursor]) {
+            g.fragment_uniform_entry = true
+        }
         cursor += 1
     }
 }

@@ -99,6 +99,7 @@ fn Gen.native_barrier(mut g: Gen, word: Word) -> () fails { Error } {
 }
 
 fn Gen.subgroup_shared_barrier(mut g: Gen) {
+    g.module.note_warp32()
     let scope = g.uconst(3)
     let semantics = g.memory_semantics(0x108)
     g.module.void(OP_CONTROL_BARRIER, [scope, scope, semantics])

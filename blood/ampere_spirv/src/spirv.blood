@@ -22,6 +22,7 @@ pub struct ReflectedInterface {
     pub denorm_flush_32: bool
     pub shader_fma: FmaFeatures
     pub mesh_output: Option<MeshOutput>
+    pub uses_warp32: bool
 }
 
 pub struct EmittedSpirv {
@@ -76,6 +77,7 @@ priv struct Reflection {
     denorm_flush_32: bool
     shader_fma: FmaFeatures
     mesh_output: Option<MeshOutput>
+    uses_warp32: bool
     bad_literal: bool
 }
 
@@ -91,6 +93,7 @@ priv fn Reflection.new() -> Reflection {
         denorm_flush_32: false
         shader_fma: FmaFeatures.none()
         mesh_output: .None
+        uses_warp32: false
         bad_literal: false
     }
 }
@@ -206,6 +209,7 @@ priv fn Reflection.finish(r: Reflection) -> ReflectedInterface fails { Error } {
         denorm_flush_32: r.denorm_flush_32
         shader_fma: r.shader_fma
         mesh_output: r.mesh_output
+        uses_warp32: r.uses_warp32
     }
 }
 
@@ -298,13 +302,20 @@ fn Module.enable_fma(mut m: Module, features: FmaFeatures) {
 
 fn Module.capability(mut m: Module, capability: u32) {
     match capability {
-        CAP_COOPERATIVE_MATRIX_KHR => m.reflection.cooperative_matrix = true
+        CAP_COOPERATIVE_MATRIX_KHR => {
+            m.reflection.cooperative_matrix = true
+            m.reflection.uses_warp32 = true
+        }
         CAP_VULKAN_MEMORY_MODEL => m.reflection.vulkan_memory_model = true
         CAP_DENORM_PRESERVE => m.reflection.preserved_float16 = true
         CAP_DENORM_FLUSH_TO_ZERO => m.reflection.denorm_flush_32 = true
         _ => {}
     }
     put(mut m.capabilities, OP_CAPABILITY, [capability], [])
+}
+
+fn Module.note_warp32(mut m: Module) {
+    m.reflection.uses_warp32 = true
 }
 
 fn Module.extension(mut m: Module, name: str) {
@@ -389,6 +400,9 @@ fn Module.decorate(mut m: Module, target: u32, decoration: u32, operands: [u32])
         } else if decoration == DEC_BUILT_IN {
             held.has_builtin = true
             held.builtin = operands[0]
+            if operands[0] == BUILTIN_SUBGROUP_ID || operands[0] == BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID {
+                m.reflection.uses_warp32 = true
+            }
         } else if decoration == DEC_FLAT {
             held.flat = true
         } else {
@@ -568,6 +582,15 @@ fn Module.variable(mut m: Module, pointer: u32, storage: u32) -> u32 {
 
 /// Emits an instruction with a result.
 fn Module.result(mut m: Module, opcode: u32, ty: u32, operands: [u32]) -> u32 {
+    if opcode >= 333 && opcode <= 363 {
+        m.reflection.uses_warp32 = true
+    }
+    m.result_wave_agnostic(opcode, ty, operands)
+}
+
+/// Emits an instruction with a result without marking the module warp32-bound
+/// (for internal wave-size-agnostic subgroup ops like `whole_wave`).
+fn Module.result_wave_agnostic(mut m: Module, opcode: u32, ty: u32, operands: [u32]) -> u32 {
     let id = m.id()
     put(mut m.code, opcode, [ty, id], operands)
     match opcode {

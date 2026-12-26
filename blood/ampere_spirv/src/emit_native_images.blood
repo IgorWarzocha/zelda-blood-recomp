@@ -90,6 +90,14 @@ fn images_declare(mut module: Module, spec: Specialization, uint: u32) -> (Vec<D
         let variable = module.variable(array_pointer, STORAGE_UNIFORM_CONSTANT)
         module.decorate(variable, DEC_DESCRIPTOR_SET, [0])
         module.decorate(variable, DEC_BINDING, [binding.binding])
+        if storage && binding.access != 0 {
+            if (binding.access & ACCESS_WRITE) == 0 {
+                module.decorate(variable, DEC_NON_WRITABLE, [])
+            }
+            if (binding.access & ACCESS_READ) == 0 {
+                module.decorate(variable, DEC_NON_READABLE, [])
+            }
+        }
         let pointer = module.type_pointer(STORAGE_UNIFORM_CONSTANT, image)
         let binding = binding.clone()
         if binding.runtime_array(spec.runtime_sampled_images) {

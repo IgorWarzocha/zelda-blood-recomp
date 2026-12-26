@@ -56,7 +56,7 @@ fn Gen.prepare(
     let zero = module.constant(uint_ty, 0)
     let one = module.constant(uint_ty, 1)
     let _ = module.constant(uint_ty, 4096)
-    let native = NativeState.declare(mut module, guest, prepared.insts, prepared.analysis, spec, uint_ty)?
+    let native = NativeState.declare(mut module, guest, prepared.insts, prepared.analysis, prepared.flow, spec, uint_ty)?
     let types = SlotTypes { out_float, float_ty, vec2, vec4, uint_ty, bool_ty }
     let maps = SlotMaps { inputs: std.BTreeMap.new(), outputs: std.BTreeMap.new(), position: .None }
     let builtins: std.BTreeMap<u32, u32> = std.BTreeMap.new()
@@ -425,6 +425,7 @@ fn NativeState.declare(
     guest: Guest,
     insts: [Inst],
     analysis: Analysis,
+    flow: SourceFlow,
     spec: Specialization,
     uint: u32
 ) -> NativeState fails { Error } {
@@ -470,7 +471,7 @@ fn NativeState.declare(
     let shared_pointer = module.type_pointer(STORAGE_WORKGROUP, uint)
     let (fragment_outputs, fragment_depth, fragment_mask) = fragment_declarations(mut module, guest, spec)
     let (images, samplers) = images_declare(mut module, spec, uint)?
-    let image_cache = Cache.plan(guest, images, samplers)
+    let image_cache = Cache.plan(guest, insts.len(), analysis, flow, spec, images, samplers)
     let mesh: Option<MeshState> = if guest.mesh is .Some(info) {
         Option.Some(MeshState.declare(mut module, info, uint)?)
     } else {
@@ -695,7 +696,184 @@ priv fn samples_texture(word: Word) -> bool {
     }
 }
 
-fn Cache.plan(guest: Guest, images: Vec<Declaration>, samplers: Vec<Sampler>) -> Cache {
+priv fn mark_loop_nodes(
+    plan: FlowPlan,
+    nodes: [Node],
+    in_loop: bool,
+    mut flags: Vec<bool>,
+    mut visited_procs: Vec<bool>
+) {
+    for node in nodes {
+        match node {
+            .Instruction { index } => {
+                if in_loop && index < flags.len() {
+                    flags[index] = true
+                }
+            }
+            .Skip { body, .. } | .SinglePass { body, .. } | .Scope { body, .. } => {
+                mark_loop_nodes(plan, body, in_loop, mut flags, mut visited_procs)
+            }
+            .Diamond { left, right, .. } => {
+                mark_loop_nodes(plan, left, in_loop, mut flags, mut visited_procs)
+                mark_loop_nodes(plan, right, in_loop, mut flags, mut visited_procs)
+            }
+            .Loop { body, .. } => {
+                mark_loop_nodes(plan, body, true, mut flags, mut visited_procs)
+            }
+            .Switch { cases, .. } => {
+                for c in cases {
+                    mark_loop_nodes(plan, c.body, in_loop, mut flags, mut visited_procs)
+                }
+            }
+            .Router { cases, local_merge, compact, .. } => {
+                let looped = in_loop || (local_merge && !compact)
+                for c in cases {
+                    mark_loop_nodes(plan, c.body, looped, mut flags, mut visited_procs)
+                }
+            }
+            .Call { procedure, .. } => {
+                if in_loop && procedure < visited_procs.len() && !visited_procs[procedure] {
+                    visited_procs[procedure] = true
+                    mark_loop_nodes(plan, plan.procedures[procedure].body, true, mut flags, mut visited_procs)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn plan_hoisted_handles(
+    guest: Guest,
+    inst_count: u64,
+    analysis: Analysis,
+    flow: SourceFlow,
+    spec: Specialization,
+    images: [Declaration],
+    samplers: [Sampler]
+) -> Vec<HoistPlan> {
+    if spec.fault_reporting || spec.fault_capture || images.is_empty() {
+        return []
+    }
+    let extents: [u32; 18] = [0; 18]
+    for usage in analysis.native_constants {
+        let bank = usage.bank.to_u64()
+        if bank >= CBUF_COUNT {
+            continue
+        }
+        let bit = 1u32 << usage.bank.to_u32()
+        if (spec.readonly_constant_banks & bit) != 0 && (spec.qualified_constant_banks & bit) != 0 && usage.minimum_bytes != 0 {
+            let limit = std.num.min(static_extent(guest, usage), usage.minimum_bytes)
+            extents[bank] = std.num.max(extents[bank], limit)
+        }
+    }
+    let loop_insts = if flow.structured is .Some(plan) {
+        let flags = Vec.filled<bool>(inst_count, false)
+        let visited = Vec.filled<bool>(plan.procedures.len(), false)
+        mark_loop_nodes(plan, plan.main.nodes, false, mut flags, mut visited)
+        flags
+    } else if flow.qualified is .Some(q) {
+        let flags = Vec.filled<bool>(inst_count, false)
+        let visited = Vec.filled<bool>(q.plan.procedures.len(), false)
+        mark_loop_nodes(q.plan, q.plan.main.nodes, false, mut flags, mut visited)
+        flags
+    } else {
+        Vec.filled<bool>(inst_count, true)
+    }
+    let plans: Vec<HoistPlan> = []
+    for u in analysis.images {
+        let .Constant { bank, byte } = u.handle else { continue }
+        if bank.to_u64() >= CBUF_COUNT || byte % 4 != 0 {
+            continue
+        }
+        let .Some(end) = checked_add(byte, 4) else { continue }
+        if end > extents[bank.to_u64()] {
+            continue
+        }
+        let inst_idx = (u.instruction / 16).to_u64()
+        if inst_idx >= guest.words.len() {
+            continue
+        }
+        let word = guest.words[inst_idx]
+        let op = word.opcode()
+        let is_sampled_op = samples_texture(word)
+        let ordinary = op == 0xb60 || op == 0xf60 || op == 0x361
+        let is_loop = inst_idx < loop_insts.len() && loop_insts[inst_idx]
+        let is_meta_query = !is_sampled_op && position_of(analysis.metadata_queries, u.instruction).is_some()
+        let cands: Vec<Declaration> = []
+        if !is_meta_query {
+            for depth in [false, true] {
+                for image in images {
+                    if image.binding.depth == depth
+                        && image.binding.instructions.contains(u.instruction)
+                        && (!is_sampled_op || u.accepts_binding(image.binding))
+                    {
+                        cands.push(image.clone())
+                    }
+                }
+            }
+            if is_sampled_op && ordinary && !u.comparison && samplers.len() == 1 {
+                if samplers[0].lookup.runtime() && redundant_depth(cands) {
+                    cands.truncate(cands.len() - 1)
+                }
+            }
+        }
+        let found: Option<u64> = .None
+        for idx in 0..plans.len() {
+            if plans[idx].bank == bank && plans[idx].byte == byte {
+                found = .Some(idx)
+                break
+            }
+        }
+        let at = if found is .Some(idx) {
+            idx
+        } else {
+            plans.push(HoistPlan {
+                bank, byte, count: 0, in_loop: false, needs_tex_key: false, needs_samp_key: false, bindings: []
+            })
+            plans.len() - 1
+        }
+        plans[at].count += 1
+        plans[at].in_loop = plans[at].in_loop || is_loop
+        plans[at].needs_tex_key = plans[at].needs_tex_key || u.kind == .Sampled
+        plans[at].needs_samp_key = plans[at].needs_samp_key || (is_sampled_op && !cands.is_empty())
+        for c in cands {
+            if !plans[at].bindings.contains(c.binding.binding) {
+                plans[at].bindings.push(c.binding.binding)
+            }
+        }
+    }
+    let kept: Vec<HoistPlan> = []
+    for p in plans {
+        if p.count >= 2 || p.in_loop {
+            kept.push(p.clone())
+        }
+    }
+    kept.sort_by { a, b =>
+        if a.in_loop != b.in_loop {
+            if a.in_loop { Ordering.Less } else { Ordering.Greater }
+        } else if a.count != b.count {
+            b.count.cmp(a.count)
+        } else if a.bank != b.bank {
+            a.bank.cmp(b.bank)
+        } else {
+            a.byte.cmp(b.byte)
+        }
+    }
+    if kept.len() > MAX_HOISTED_HANDLES {
+        kept.truncate(MAX_HOISTED_HANDLES)
+    }
+    kept
+}
+
+fn Cache.plan(
+    guest: Guest,
+    inst_count: u64,
+    analysis: Analysis,
+    flow: SourceFlow,
+    spec: Specialization,
+    images: Vec<Declaration>,
+    samplers: Vec<Sampler>
+) -> Cache {
     let runtime_headers: Vec<(u32, Header)> = []
     let groups: Vec<(u64, Range)> = []
     let sampled: u64 = 0
@@ -727,12 +905,27 @@ fn Cache.plan(guest: Guest, images: Vec<Declaration>, samplers: Vec<Sampler>) ->
     for index in 0..std.num.min(groups.len(), MAX_IMAGE_GROUPS) {
         planned.push(groups[index].1)
     }
-    Cache { planned, entries: std.BTreeMap.new(), runtime_headers, direct: .None }
+    let hoist_plans = plan_hoisted_handles(guest, inst_count, analysis, flow, spec, images, samplers)
+    Cache {
+        planned
+        entries: std.BTreeMap.new()
+        runtime_headers
+        direct: .None
+        hoist_plans
+        const_handles: Map.new()
+        const_tex_keys: Map.new()
+        const_samp_keys: Map.new()
+        const_elements: Map.new()
+    }
 }
 
 fn Gen.native_image_cache_open(mut g: Gen) {
     g.native.image_cache.direct = .None
     g.native.image_cache.entries.clear()
+    g.native.image_cache.const_handles.clear()
+    g.native.image_cache.const_tex_keys.clear()
+    g.native.image_cache.const_samp_keys.clear()
+    g.native.image_cache.const_elements.clear()
     let exact: Vec<(u32, Header)> = []
     for item in g.native.image_cache.runtime_headers {
         if !(item.1.count is .Runtime) {
@@ -745,6 +938,51 @@ fn Gen.native_image_cache_open(mut g: Gen) {
     for range in g.native.image_cache.planned.clone() {
         g.native_image_singleton_open(range)
     }
+    let plans = g.native.image_cache.hoist_plans.clone()
+    if plans.is_empty() {
+        return
+    }
+    let mask = g.uconst(0xfffff)
+    let shift = g.uconst(20)
+    let samplers = g.native.samplers.clone()
+    let images = g.native.images.clone()
+    for hp in plans {
+        let bank_id = g.uconst(hp.bank.to_u32())
+        let (physical, _) = g.native_cbuf_descriptor(bank_id)
+        let at = if hp.byte == 0 {
+            physical
+        } else {
+            let off = g.native_u64(hp.byte.to_u64())
+            g.native_add(physical, off)
+        }
+        let handle = g.native_readonly_data(g.uint_ty, at, 4)
+        g.native.image_cache.const_handles.insert((hp.bank, hp.byte), handle)
+        let tex_key: u32 = 0
+        if hp.needs_tex_key {
+            tex_key = g.module.result(OP_BITWISE_AND, g.uint_ty, [handle, mask])
+            g.native.image_cache.const_tex_keys.insert((hp.bank, hp.byte), tex_key)
+        }
+        if hp.needs_samp_key {
+            let samp_key = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [handle, shift])
+            g.native.image_cache.const_samp_keys.insert((hp.bank, hp.byte), samp_key)
+            for sampler in samplers {
+                let elem = g.native_image_element(sampler.lookup, samp_key)
+                g.native.image_cache.const_elements.insert((sampler.binding.binding, hp.bank, hp.byte), elem)
+            }
+        }
+        for binding in hp.bindings {
+            for image in images {
+                if image.binding.binding == binding {
+                    let key = if image.binding.kind == .Sampled { tex_key } else { handle }
+                    let elem = g.native_image_element(image.lookup, key)
+                    g.native.image_cache.const_elements.insert((binding, hp.bank, hp.byte), elem)
+                    break
+                }
+            }
+        }
+    }
+    g.native.image_lookup_cache.clear()
+    g.native.image_lookup_block = 0
 }
 
 // --- Module assembly ---

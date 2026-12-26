@@ -233,6 +233,7 @@ pub const DEC_NO_CONTRACTION: u32 = 42
 pub const DEC_NO_PERSPECTIVE: u32 = 13
 pub const DEC_NON_UNIFORM: u32 = 5300
 pub const DEC_NON_WRITABLE: u32 = 24
+pub const DEC_NON_READABLE: u32 = 25
 pub const DEC_OFFSET: u32 = 35
 pub const DEC_PATCH: u32 = 15
 pub const DEC_PER_PRIMITIVE_EXT: u32 = 5271

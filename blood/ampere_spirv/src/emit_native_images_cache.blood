@@ -1,6 +1,7 @@
 namespace ampere_spirv
 
 const MAX_GROUPS: u64 = 8
+const MAX_HOISTED_HANDLES: u64 = 16
 
 @derive(Copy)
 struct DirectGroup {
@@ -14,11 +15,26 @@ struct DirectDirectory {
     groups: std.BTreeMap<u32, DirectGroup>
 }
 
+struct HoistPlan {
+    bank: u8
+    byte: u32
+    count: u32
+    in_loop: bool
+    needs_tex_key: bool
+    needs_samp_key: bool
+    bindings: Vec<u32>
+}
+
 struct Cache {
     planned: Vec<Range>
     entries: std.BTreeMap<u32, (u32, u32)>
     runtime_headers: Vec<(u32, Header)>
     direct: Option<DirectDirectory>
+    hoist_plans: Vec<HoistPlan>
+    const_handles: Map<(u8, u32), u32>
+    const_tex_keys: Map<(u8, u32), u32>
+    const_samp_keys: Map<(u8, u32), u32>
+    const_elements: Map<(u32, u8, u32), u32>
 }
 
 fn Gen.native_direct_directory_open(mut g: Gen, runtime_headers: [(u32, Header)]) {

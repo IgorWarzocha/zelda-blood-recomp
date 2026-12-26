@@ -4,10 +4,11 @@ struct Snapshot {
     words32: std.BTreeMap<u32, u32>
     words64: std.BTreeMap<u32, u32>
     banks: [Option<(u32, u32)>; 18]
+    tic_meta_present: u32
 }
 
 fn Snapshot.empty() -> Snapshot {
-    Snapshot { words32: std.BTreeMap.new(), words64: std.BTreeMap.new(), banks: [Option<(u32, u32)>.None; 18] }
+    Snapshot { words32: std.BTreeMap.new(), words64: std.BTreeMap.new(), banks: [Option<(u32, u32)>.None; 18], tic_meta_present: 0 }
 }
 
 /// Resets first: cached ids must dominate their uses in the current function.
@@ -29,7 +30,10 @@ fn Gen.native_root_snapshot_open(mut g: Gen, used_banks: u32) {
         snapshot.words32.insert(ROOT_IMAGE_POOL_COUNT_WORD, g.native_root32(ROOT_IMAGE_POOL_COUNT_WORD))
         snapshot.words32.insert(ROOT_SAMPLER_POOL_WORD, g.native_root32(ROOT_SAMPLER_POOL_WORD))
         snapshot.words32.insert(ROOT_SAMPLER_POOL_COUNT_WORD, g.native_root32(ROOT_SAMPLER_POOL_COUNT_WORD))
-        snapshot.words64.insert(ROOT_TIC_META_WORD, g.native_root64(ROOT_TIC_META_WORD))
+        let tic_meta = g.native_root64(ROOT_TIC_META_WORD)
+        snapshot.words64.insert(ROOT_TIC_META_WORD, tic_meta)
+        let zero64 = g.native_u64(0)
+        snapshot.tic_meta_present = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [tic_meta, zero64])
         snapshot.words64.insert(ROOT_TSC_POLICY_WORD, g.native_root64(ROOT_TSC_POLICY_WORD))
     }
     if g.stage == .Fragment && alpha_test {
@@ -77,6 +81,15 @@ fn Gen.native_root64(mut g: Gen, word: u32) -> u32 {
     let offset = g.native_u64(word.to_u64() * 4)
     let address = g.native_add(g.native.root, offset)
     g.native_metadata64(address)
+}
+
+fn Gen.native_tic_meta_present(mut g: Gen) -> u32 {
+    if g.native.root_snapshot.tic_meta_present != 0 {
+        return g.native.root_snapshot.tic_meta_present
+    }
+    let table = g.native_root64(ROOT_TIC_META_WORD)
+    let zero64 = g.native_u64(0)
+    g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [table, zero64])
 }
 
 fn Gen.native_cbuf_descriptor(mut g: Gen, bank: u32) -> (u32, u32) {

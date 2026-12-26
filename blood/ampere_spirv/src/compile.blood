@@ -2,34 +2,17 @@ namespace ampere_spirv
 
 // The public compile entry points. Mirrors Rust `lib.rs`.
 
-priv fn guest_requirements(words: [Word]) -> (bool, bool) {
-    let warps = false
-    let buf64_atomics = false
+priv fn guest_buf64_atomics(words: [Word]) -> bool {
     for w in words {
         let op = w.opcode()
-        if !warps {
-            if op == 0x23c || op == 0x83b || op == 0x23a || op == 0x806 || op == 0x886
-                || op == 0x589 || op == 0x989 || op == 0xf89 || op == 0x3a1 || op == 0x3c4 || op == 0x3c2
-            {
-                warps = true
-            } else if op == 0x919 || op == 0x9c3 {
-                let id = w.bits(72, 8)
-                if id == 0 || (id >= 56 && id <= 60) {
-                    warps = true
-                }
-            }
-        }
-        if !buf64_atomics && (op == 0x98e || op == 0x9a8 || op == 0x3a8 || op == 0x3a9) {
+        if op == 0x98e || op == 0x9a8 || op == 0x3a8 || op == 0x3a9 {
             let k = w.bits(73, 3)
             if k == 2 || k == 5 {
-                buf64_atomics = true
+                return true
             }
         }
-        if warps && buf64_atomics {
-            break
-        }
     }
-    (warps, buf64_atomics)
+    false
 }
 
 // --- Module Compilation Driver ---
@@ -62,7 +45,7 @@ pub fn PreparedSource.compile(source: PreparedSource, spec: Specialization) -> A
     let EmittedSpirv { words, interface: reflected } = move emitted
     let guest = source.prepared.guest
     let analysis = source.prepared.analysis
-    let (warps, buffer_int64_atomics) = guest_requirements(guest.words.view_of())
+    let buffer_int64_atomics = guest_buf64_atomics(guest.words.view_of())
     let formatless: u32 = 0
     for image in spec.images {
         formatless |= image.formatless_storage_access()
@@ -86,7 +69,7 @@ pub fn PreparedSource.compile(source: PreparedSource, spec: Specialization) -> A
             global_access: analysis.global_access
             local_bytes: guest.info.local_bytes
             shared_bytes: guest.info.shared_bytes
-            required_subgroup: if warps { .Some(32) } else { .None }
+            required_subgroup: if reflected.uses_warp32 { .Some(32) } else { .None }
             writes_shading_rate: reflected.writes_shading_rate
             required_features: RequiredFeatures {
                 cooperative_matrix: reflected.cooperative_matrix
