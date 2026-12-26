@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-import subprocess
+import shutil
 import time
 
 ROOT = Path(__file__).resolve().parents[1] / "build/diagnostics"
@@ -84,15 +84,16 @@ def prune(root=ROOT, keep=KEEP, apply=True, *, active=None, max_age_hours=MAX_AG
     selected = sorted(set(selected))
     report = dict(keep_latest=keep, max_age_hours=max_age_hours, apply=apply,
                   eligible=len(selected), pinned_older=pinned_older, errors=[])
-    if selected:
-        # Preserve indexed summaries, even if the rest of their run is ignored.
-        # Restrict cleanup to the diagnosed paths, never the build or profile roots.
-        clean = subprocess.run(["git", "clean", "-fdXq" if apply else "-ndX", "--", *selected],
-                               cwd=root, stdout=subprocess.DEVNULL if apply else None,
-                               stderr=subprocess.PIPE, text=True)
-        if clean.returncode:
-            report["errors"].append(clean.stderr.strip() or f"git clean exited {clean.returncode}")
-            print(f"Artifact retention failed: {report['errors'][0]}", flush=True)
+    if selected and apply:
+        for name in selected:
+            target = root / name
+            if target.is_symlink() or not target.is_dir():
+                continue
+            try:
+                shutil.rmtree(target)
+            except OSError as error:
+                report["errors"].append(f"{name}: {error}")
+                print(f"Artifact retention failed: {name}: {error}", flush=True)
     if apply:
         pending = root / "retention.pending"
         pending.write_text(json.dumps(report, indent=2) + "\n")
