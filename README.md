@@ -8,14 +8,20 @@ No Nintendo game files, ROMs, keys, firmware, saves or AMD SDK binaries are incl
 
 The Blood runtime on this branch reaches playable 60+ FPS gameplay in Kokiri Forest on desktop AMD Linux hardware with full-resolution rendering, audio, gamepad input and video playback. Whole-game completion has not been verified across every area and cutscene yet.
 
-Measured on a Ryzen 7 5800X3D with an RX 9070 XT on Mesa RADV 26.3.1 at 1080p with FSR Quality and uncapped presentation:
+## Performance and Blood vs Rust comparison
 
-| Runtime | Static Kokiri Forest | 360-degree camera pan | VRAM | Peak RAM | Live shader compiles |
-| --- | --- | --- | --- | --- | --- |
-| Blood on branch `blood`, rev `914323c80` | 91.5 FPS, 10.9 ms/f, p99 15.2 ms | 100.7 FPS, 17.6 ms max | 6.7 GiB | 9.1 GiB | 0 |
-| Rust on branch `main`, Dec 2026 baseline | 67.9 to 71.4 FPS | 73.4 FPS, 82.1 ms max | 13.3 GiB | 10.6 GiB | 0 |
+The earlier Rust runtime lives on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch so you can compare both snapshots directly. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at 1080p with FSR Quality and uncapped presentation, using the same Kokiri Forest save and lifted native guest library:
 
-The Blood port and the earlier Rust runtime on `main` share the same lifted guest library and test save, but the Blood renderer also drops several compatibility layers and adds newer GPU and host optimisations. Treat those figures as a comparison of the two snapshots as built, not a pure compiler benchmark.
+| Metric | Blood on branch `blood`, rev `914323c80` | Rust on branch `rust`, Dec 2026 baseline |
+| --- | --- | --- |
+| Static Kokiri Forest | 91.5 FPS, 10.9 ms/f, p99 15.2 ms | 67.9 to 71.4 FPS |
+| 360-degree camera pan | 100.7 FPS, 17.6 ms max | 73.4 FPS, 82.1 ms max |
+| Resident VRAM | 6.7 GiB | 13.3 GiB |
+| Peak RAM | 9.1 GiB | 10.6 GiB |
+| Live shader compiles | 0 | 0 |
+| Forest entry worst hitch | 58.5 ms | 197.7 ms in earlier Blood build |
+
+Both branches share the same lifted guest library and test save, while the Blood runtime also strips away older compatibility layers, uses a slimmer descriptor-heap Vulkan renderer, and adds newer GPU and host optimisations. Read those numbers as a comparison of the two working snapshots on one desktop machine rather than a pure language benchmark.
 
 ## Requirements
 
