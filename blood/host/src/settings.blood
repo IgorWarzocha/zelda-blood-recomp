@@ -113,9 +113,9 @@ pub fn Settings.new(
         picture: picture_of(store)?,
         sharpness: (std.f64.clamp(store.number("SHARPNESS"), 0.0, 100.0) / 100.0).to_f32(),
         controls: controls_of(store),
-        no_input: std.sys.Env.var("TOTK_INPUT") == .Some("none"),
+        no_input: std.sys.Env.var("ZELDA_INPUT") == .Some("none"),
         volume: volume_of(store),
-        silent: std.sys.Env.var("TOTK_AUDIO") == .Some("none") || std.sys.Env.var("TOTK_AUDIO_OFF").is_some(),
+        silent: std.sys.Env.var("ZELDA_AUDIO") == .Some("none") || std.sys.Env.var("ZELDA_AUDIO_OFF").is_some(),
         movies_on_card: std.sys.Env.var("ZELDA_AV1_DECODER") != .Some("dav1d"),
         movie_threads: 8,
         limit_ns: (std.num.parse_u64(std.sys.Env.var("ZELDA_RUN_LIMIT_MS") ?? "") ?? 0) * 1_000_000
@@ -129,7 +129,7 @@ fn Settings.upscaler(s: Settings) -> Option<gpu.UpscalerSetup> {
 }
 
 fn this_locale() -> str needs { std.sys.Env } {
-    for name in ["TOTK_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+    for name in ["ZELDA_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"] {
         if std.sys.Env.var(name) is .Some(value) && value.len() != 0 { return value }
     }
     "en-US"

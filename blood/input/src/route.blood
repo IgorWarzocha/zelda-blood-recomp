@@ -1,8 +1,8 @@
 namespace input
 
 // A player who is not there: the controller follows a file, for recordings and
-// benchmarks. TOTK_LIVE_INPUT names a file whose first line is what is held.
-// TOTK_INPUT_REPLAY names one with a route, a leg at a time, each state with
+// benchmarks. ZELDA_LIVE_INPUT names a file whose first line is what is held.
+// ZELDA_INPUT_REPLAY names one with a route, a leg at a time, each state with
 // the time it starts on the computer's monotonic clock.
 
 /// Look at the live file once in this many samples.
@@ -44,10 +44,10 @@ struct Astray {
 
 pub fn Route.from_env() -> Route needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let r = Route {
-        live: std.sys.Env.var("TOTK_LIVE_INPUT"),
+        live: std.sys.Env.var("ZELDA_LIVE_INPUT"),
         held: Sample.neutral(),
         samples: 0,
-        replay: std.sys.Env.var("TOTK_INPUT_REPLAY"),
+        replay: std.sys.Env.var("ZELDA_INPUT_REPLAY"),
         trace: "",
         number: 0,
         leg: .None,

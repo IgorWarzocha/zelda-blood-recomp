@@ -87,7 +87,7 @@ def photograph(out, index, log, pause_seconds):
 
 def copy_profile(source, target):
     target.mkdir(mode=0o700)
-    for name in ("account.uid", "totk.ini"):
+    for name in ("account.uid", "zelda.ini"):
         shutil.copy2(source / name, target / name)
     shutil.copytree(source / "save", target / "save")
 
@@ -156,10 +156,10 @@ def record(args, pad, out, raw, log, clock, profile):
         pauses.event(now, KEY, code, True)
     for code, info in axes.items():
         pauses.event(now, ABS, code, axis_active(code, info.value, info))
-    env = os.environ | {"TOTK_INPUT_RECORD": str(out / "guest-input.txt"),
+    env = os.environ | {"ZELDA_INPUT_RECORD": str(out / "guest-input.txt"),
                         "ZELDA_NPAD_PUBLICATION": str(out / NPAD_FILENAME)}
     for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_REPLAY", "INPUT_NPAD_REPLAY"):
-        env.pop("TOTK_" + key, None)
+        env.pop("ZELDA_" + key, None)
     command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
                "--visible-gamescope", "--movie-only", "--cpu-limit", str(args.cpu_limit),
                "--seconds", str(args.seconds), "--profile", str(profile),
@@ -268,11 +268,11 @@ def replay(args, out):
     env = os.environ.copy()
     for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY",
                 "INPUT_REPLAY_OBSERVED", "INPUT_NPAD_REPLAY"):
-        env.pop("TOTK_" + key, None)
+        env.pop("ZELDA_" + key, None)
     # Ordinary live input is bypassed by the replay owner. The runner still
     # uses its path to witness an external controller request during load.
-    env.update(TOTK_LIVE_INPUT=str(spool), TOTK_INPUT_REPLAY=str(spool),
-               TOTK_INPUT_RECORD=str(out / "guest-input.txt"), TOTK_INPUT="none")
+    env.update(ZELDA_LIVE_INPUT=str(spool), ZELDA_INPUT_REPLAY=str(spool),
+               ZELDA_INPUT_RECORD=str(out / "guest-input.txt"), ZELDA_INPUT="none")
     env["ZELDA_NPAD_PUBLICATION"] = str(out / "npad-publication.tsv")
     native = plan.manifest["native_code"]
     command = [sys.executable, str(ROOT / "tools/run-game.py"), "performance",
@@ -361,9 +361,9 @@ def timed_npad(args, out):
     spool.touch(exist_ok=False)
     env = os.environ.copy()
     for key in ("INPUT_SCRIPT", "LIVE_INPUT", "INPUT_RECORD", "INPUT", "INPUT_REPLAY", "INPUT_NPAD_REPLAY"):
-        env.pop("TOTK_" + key, None)
-    env.update(TOTK_INPUT="none", TOTK_INPUT_REPLAY=str(spool), TOTK_LIVE_INPUT=str(spool),
-               TOTK_INPUT_REPLAY_OBSERVED="1",
+        env.pop("ZELDA_" + key, None)
+    env.update(ZELDA_INPUT="none", ZELDA_INPUT_REPLAY=str(spool), ZELDA_LIVE_INPUT=str(spool),
+               ZELDA_INPUT_REPLAY_OBSERVED="1",
                ZELDA_NPAD_PUBLICATION=str(out / NPAD_FILENAME))
     if cache_only:
         env["ZELDA_REPLAY_CACHE_ONLY"] = "1"

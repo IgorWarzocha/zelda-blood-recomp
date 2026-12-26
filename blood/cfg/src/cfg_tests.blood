@@ -33,7 +33,7 @@ test "ini row parsing, key normalization, section bounds, and crlf" {
     assert(row.key_lo == 0 && row.key_hi == 3)
     assert(row.val_lo == 7 && row.val_hi == 9)
 
-    let raw_key = b"totk_fov"
+    let raw_key = b"zelda_fov"
     let dst = [0u8; 8]
     let len = norm_file_key(raw_key, mut dst)
     assert(len == 3 && dst[0] == 'F' && dst[1] == 'O' && dst[2] == 'V')
@@ -93,7 +93,7 @@ test "ini parse and preserving roundtrip render" {
     assert(std.text.from_utf8_lossy(crlf_out) == "[display]\r\nfov = 120\r\n")
 }
 
-test "resolution accepted, is_16x9, decide_totk, decide_oot, publish_math" {
+test "resolution accepted, is_16x9, decide_scaled, decide_oot, publish_math" {
     let w: u32 = 0
     let h: u32 = 0
     assert(parse_accepted_res(b"1921x1081", mut w, mut h) == 1 && w == 1920 && h == 1080)
@@ -102,7 +102,7 @@ test "resolution accepted, is_16x9, decide_totk, decide_oot, publish_math" {
     assert(is_16x9(3440, 1440) == 0)
 
     let dec = ResDecision { ow: 0, oh: 0, sw: 0, sh: 0, scene_set: 0, oot: 0 }
-    decide_totk(3840, 2160, 200.0, 1, mut dec)
+    decide_scaled(3840, 2160, 200.0, 1, mut dec)
     assert(dec.sw == 4096 && dec.sh == 2304 && dec.scene_set == 1)
 
     assert(decide_oot(b"game", FSR_NATIVE, mut dec) == -2)
@@ -115,7 +115,7 @@ test "resolution accepted, is_16x9, decide_totk, decide_oot, publish_math" {
     assert(pub_out.output_on == 1 && pub_out.scene_on == 1 && pub_out.aspect_on == 1)
 }
 
-test "fsr presets and high-level resolution for totk and oot" {
+test "fsr presets and high-level resolution for scaled and oot" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         // Preset scene dimensions & parsing
         assert(FsrPreset.Off.enabled() == false)
@@ -126,19 +126,19 @@ test "fsr presets and high-level resolution for totk and oot" {
 
         // Invalid FSR preset fails with Error.FsrPreset
         let s_bad = Settings.new()
-        s_bad.set("TOTK_FSR411_PRESET", "ultra")
+        s_bad.set("ZELDA_FSR411_PRESET", "ultra")
         let bad_res = try FsrPreset.from_settings(s_bad)
         assert(bad_res == .Err(.FsrPreset))
 
-        // TotK ultrawide + v143 + fov_live
+        // Ultrawide + v143 + fov_live
         let s = Settings.new()
-        s.set("TOTK_OUTPUT_RES", "3440x1440")
-        s.set("TOTK_RENDER_SCALE", "100")
+        s.set("ZELDA_OUTPUT_RES", "3440x1440")
+        s.set("ZELDA_RENDER_SCALE", "100")
         let sets = [
-            PatchSet { name: "output", env: "TOTK_PATCH_OUT", default_on: false },
-            PatchSet { name: "scene", env: "TOTK_PATCH_SCENE", default_on: false },
-            PatchSet { name: "aspect", env: "TOTK_PATCH_ASPECT", default_on: false },
-            PatchSet { name: "fov", env: "TOTK_PATCH_FOV", default_on: false }
+            PatchSet { name: "output", env: "ZELDA_PATCH_OUT", default_on: false },
+            PatchSet { name: "scene", env: "ZELDA_PATCH_SCENE", default_on: false },
+            PatchSet { name: "aspect", env: "ZELDA_PATCH_ASPECT", default_on: false },
+            PatchSet { name: "fov", env: "ZELDA_PATCH_FOV", default_on: false }
         ]
         let empty_img: [ImageWord; 0] = []
         let patches = PatchTable.with_sets(mut s, sets, .Some(0x7000100000), empty_img, { _ => .None })?
@@ -157,7 +157,7 @@ test "fsr presets and high-level resolution for totk and oot" {
         assert(patches.enabled(out_id) && patches.enabled(asp_id))
 
         // Live FOV clamping (180 -> 140)
-        s.set("TOTK_FOV", "180")
+        s.set("ZELDA_FOV", "180")
         res.fov_live(s, mut patches)?
         let fov_id = patches.id("fov") ?? PatchId.from_index(99)
         assert(patches.enabled(fov_id))
@@ -165,9 +165,9 @@ test "fsr presets and high-level resolution for totk and oot" {
 
         // OoT mode with FSR balanced + SceneParams bytes
         let s_oot = Settings.new()
-        s_oot.set("TOTK_OUTPUT_RES", "1920x1080")
-        s_oot.set("TOTK_FSR411_PRESET", "balanced")
-        let oot_sets = [PatchSet { name: "oot_native1080", env: "TOTK_OOT", default_on: false }]
+        s_oot.set("ZELDA_OUTPUT_RES", "1920x1080")
+        s_oot.set("ZELDA_FSR411_PRESET", "balanced")
+        let oot_sets = [PatchSet { name: "oot_native1080", env: "ZELDA_OOT", default_on: false }]
         let oot_patches = PatchTable.with_sets(mut s_oot, oot_sets, .Some(0x7000200000), empty_img, { _ => .None })?
         assert(s_oot.is_oot() && Resolution.oot_supported(oot_patches))
         let oot_res = Resolution.init(s_oot, mut oot_patches)?
@@ -198,16 +198,16 @@ test "device profile detection, deck defaults, and patches errors" {
 
         let s = Settings.new()
         assert(s.device_profile() == .Deck)
-        assert(s.value("TOTK_FPS_LIMIT")? == "40")
-        assert(s.value("TOTK_OUTPUT_RES")? == "1280x800")
+        assert(s.value("ZELDA_FPS_LIMIT")? == "40")
+        assert(s.value("ZELDA_OUTPUT_RES")? == "1280x800")
 
         // OoT Deck keeps OUTPUT_RES = "game"
         s.note_oot()
-        assert(s.value("TOTK_OUTPUT_RES")? == "game")
+        assert(s.value("ZELDA_OUTPUT_RES")? == "game")
 
         // PatchTable image conflict & missing patch page errors
         let s2 = Settings.new()
-        let sets = [PatchSet { name: "fps60", env: "TOTK_FPS60", default_on: true }]
+        let sets = [PatchSet { name: "fps60", env: "ZELDA_FPS60", default_on: true }]
         let words = [ImageWord { address: 0x1000, original: 0xdeadbeefu32, replacement: 0x14000001u32 }]
         let conflict = try PatchTable.with_sets(mut s2, sets, .Some(0x2000), words, { _ => .Some(0x11111111u32) })
         assert(conflict.err() == .Some(.ImageConflict { address: 0x1000 }))
@@ -237,54 +237,54 @@ test "menu, lookup, env precedence, mutation, and MemFs save/load" {
         assert(section_heading("BIND_A") == .Some("input"))
 
         // Missing file at_path succeeds with empty table
-        let s = Settings.at_path("/cfg/totk.ini")?
+        let s = Settings.at_path("/cfg/zelda.ini")?
         assert(s.version() == 0)
-        assert(s.int("TOTK_FOV")? == 100)
-        assert(s.double("TOTK_RUMBLE_CURVE")? == 0.6)
-        assert(s.boolean("TOTK_FPS60")? == true)
+        assert(s.int("ZELDA_FOV")? == 100)
+        assert(s.double("ZELDA_RUMBLE_CURVE")? == 0.6)
+        assert(s.boolean("ZELDA_FPS60")? == true)
 
         // Unknown menu row fails NoMenuRow
-        let no_row = try s.value("TOTK_DOES_NOT_EXIST")
+        let no_row = try s.value("ZELDA_DOES_NOT_EXIST")
         assert(no_row == .Err(.NoMenuRow))
 
         // Invalid numeric value falls back to default prefix
-        s.set("TOTK_FOV", "garbage")
-        assert(s.int("TOTK_FOV")? == 100)
-        s.set("TOTK_FOV", "115")
-        assert(s.int("TOTK_FOV")? == 115)
+        s.set("ZELDA_FOV", "garbage")
+        assert(s.int("ZELDA_FOV")? == 100)
+        s.set("ZELDA_FOV", "115")
+        assert(s.int("ZELDA_FOV")? == 115)
         assert(s.version() == 2)
 
-        // Non-TOTK_ key is ignored without bumping version
+        // Non-ZELDA_ key is ignored without bumping version
         s.set("PLAIN_KEY", "1")
         assert(s.version() == 2)
 
         // Env wins over file and blocks reset
-        std.sys.Env.Test.set("TOTK_VOLUME", "42")
-        s.set("TOTK_VOLUME", "70")
-        assert(s.from_env("TOTK_VOLUME"))
-        assert(s.int("TOTK_VOLUME")? == 42)
-        assert(s.reset(["TOTK_VOLUME"]) == 0)
-        std.sys.Env.Test.unset("TOTK_VOLUME")
-        assert(s.int("TOTK_VOLUME")? == 70)
+        std.sys.Env.Test.set("ZELDA_VOLUME", "42")
+        s.set("ZELDA_VOLUME", "70")
+        assert(s.from_env("ZELDA_VOLUME"))
+        assert(s.int("ZELDA_VOLUME")? == 42)
+        assert(s.reset(["ZELDA_VOLUME"]) == 0)
+        std.sys.Env.Test.unset("ZELDA_VOLUME")
+        assert(s.int("ZELDA_VOLUME")? == 70)
 
         // Save to MemFs and reload via Settings.at_path
         std.sys.Fs.make_dir_all("/cfg")?
         s.save()?
         assert(s.last_save_ok())
 
-        let reloaded = Settings.at_path("/cfg/totk.ini")?
-        assert(reloaded.int("TOTK_FOV")? == 115)
-        assert(reloaded.int("TOTK_VOLUME")? == 70)
+        let reloaded = Settings.at_path("/cfg/zelda.ini")?
+        assert(reloaded.int("ZELDA_FOV")? == 115)
+        assert(reloaded.int("ZELDA_VOLUME")? == 70)
 
         // Reset FOV and save; reloaded falls back to default 100
-        assert(reloaded.reset(["TOTK_FOV"]) == 1)
+        assert(reloaded.reset(["ZELDA_FOV"]) == 1)
         reloaded.save()?
-        let after_reset = Settings.at_path("/cfg/totk.ini")?
-        assert(after_reset.int("TOTK_FOV")? == 100)
-        assert(after_reset.int("TOTK_VOLUME")? == 70)
+        let after_reset = Settings.at_path("/cfg/zelda.ini")?
+        assert(after_reset.int("ZELDA_FOV")? == 100)
+        assert(after_reset.int("ZELDA_VOLUME")? == 70)
 
         // each_active visits file entries and env overrides
-        std.sys.Env.Test.set("TOTK_UPSCALER", "bilinear")
+        std.sys.Env.Test.set("ZELDA_UPSCALER", "bilinear")
         let active = after_reset.active_settings()
         let saw_file_vol = false
         let saw_env_upscaler = false
@@ -300,7 +300,7 @@ test "menu, lookup, env precedence, mutation, and MemFs save/load" {
 
         // Save without ini_path fails SaveFailed and marks last_save_ok = false
         let detached = Settings.new()
-        detached.set("TOTK_FOV", "95")
+        detached.set("ZELDA_FOV", "95")
         let save_err = try detached.save()
         assert(save_err.err() == .Some(.SaveFailed))
         assert(!detached.last_save_ok())

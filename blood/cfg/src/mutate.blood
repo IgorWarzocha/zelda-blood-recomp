@@ -29,9 +29,9 @@ pub fn Settings.load(mut s: Settings, path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-/// Sets a `TOTK_*` key in memory and bumps the generation counter.
+/// Sets a `ZELDA_*` key in memory and bumps the generation counter.
 pub fn Settings.set(mut s: Settings, name: str, value: str) {
-    let .Some(suffix) = strip_prefix_str(name, "TOTK_") else { return }
+    let .Some(suffix) = strip_prefix_str(name, "ZELDA_") else { return }
     let key = ascii_to_upper(take_chars(suffix, 63))
     let found = for slot in mut s.slots {
         if slot.key == key {

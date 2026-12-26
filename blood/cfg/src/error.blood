@@ -6,17 +6,17 @@ namespace cfg
 pub enum Error {
     /// `cfg_value` was asked for a name with no menu row.
     NoMenuRow
-    /// `totk.ini` was not written. Memory is unchanged.
+    /// `zelda.ini` was not written. Memory is unchanged.
     SaveFailed
     /// The requested settings file exists but could not be loaded safely.
     LoadFailed
     /// The loaded instruction at `address` is not the original word.
     ImageConflict { address: u64 }
-    /// OoT was asked for a `TOTK_OUTPUT_RES` other than `game` or `1920x1080`.
+    /// OoT was asked for a `ZELDA_OUTPUT_RES` other than `game` or `1920x1080`.
     OutputRes
     /// Generated sets were given without the patch-page address.
     NoPatchPage
-    /// `TOTK_FSR411_PRESET` was not a known preset name.
+    /// `ZELDA_FSR411_PRESET` was not a known preset name.
     FsrPreset
     /// FSR presets require 1920x1080 output on OoT.
     FsrOutput
@@ -26,8 +26,8 @@ impl std.Show for Error {
     fn show(x: Error, mut s: str) {
         match x {
             .NoMenuRow => s.push("setting has no menu row")
-            .SaveFailed => s.push("totk.ini was not written")
-            .LoadFailed => s.push("totk.ini could not be loaded")
+            .SaveFailed => s.push("zelda.ini was not written")
+            .LoadFailed => s.push("zelda.ini could not be loaded")
             .ImageConflict { address } => {
                 let b = std.bytes.Bytes.new()
                 b.push_str("loaded image conflicts at 0x")

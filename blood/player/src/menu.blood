@@ -11,7 +11,7 @@ pub struct Row {
     pub usual: str
     /// Words with `|` between them, or `least..most/step`.
     pub options: str
-    /// Where it goes in `totk.ini`.
+    /// Where it goes in `zelda.ini`.
     pub heading: str
     /// Only looked at when the game starts.
     pub at_start: bool

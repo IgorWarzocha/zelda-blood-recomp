@@ -1,12 +1,12 @@
 namespace cfg
 
-// `TOTK_*` environment variables and `totk.ini` (`cfg/src/settings.rs`).
+// `ZELDA_*` environment variables and `zelda.ini` (`cfg/src/settings.rs`).
 // The environment wins over the file. The device profile sits below both and
 // above the menu default. An empty value counts as unset.
 
-pub const ENV_PREFIX: str = "TOTK_"
+pub const ENV_PREFIX: str = "ZELDA_"
 
-/// Deck defaults, below the environment and `totk.ini` and above the menu table.
+/// Deck defaults, below the environment and `zelda.ini` and above the menu table.
 /// Resetting a key on Deck returns to this row. OoT does not take the Deck
 /// `OUTPUT_RES`; `game` stays unless the player set it.
 pub fn deck_defaults() -> Vec<(str, str)> {
@@ -94,7 +94,7 @@ pub fn Settings.at_path(path: str) -> Settings needs { std.sys.Fs } fails { Erro
     settings
 }
 
-/// Initializes `Settings`, loading `totk.ini` beside the executable if present.
+/// Initializes `Settings`, loading `zelda.ini` beside the executable if present.
 pub fn Settings.init() -> Settings needs { std.sys.Fs, std.sys.Process } {
     let settings = Settings.new()
     if ini_beside_exe() is .Some(path) {

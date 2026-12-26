@@ -1,6 +1,6 @@
 namespace cfg
 
-// `totk.ini` section a changed key is written under when the file lacks it.
+// `zelda.ini` section a changed key is written under when the file lacks it.
 
 @derive(Copy, Eq)
 pub enum Section {
@@ -13,7 +13,7 @@ pub enum Section {
     Diagnostics
 }
 
-/// Heading as it appears in `totk.ini`, including spaces.
+/// Heading as it appears in `zelda.ini`, including spaces.
 pub fn Section.heading(s: Section) -> str {
     match s {
         .FrameRate => "frame rate"

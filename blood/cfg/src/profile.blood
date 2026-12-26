@@ -1,7 +1,7 @@
 namespace cfg
 
 // Device profile: `deck` or `desktop` (`cfg/src/profile.rs`).
-// `TOTK_DEVICE_PROFILE=deck` selects the Deck. Any other set value except
+// `ZELDA_DEVICE_PROFILE=deck` selects the Deck. Any other set value except
 // `auto` selects the desktop. `auto` follows the machine: `SteamDeck=1`, or a
 // Valve board whose product is Jupiter or Galileo.
 
@@ -51,7 +51,7 @@ pub fn effective_device_profile(s: Settings) -> DeviceProfile needs { std.sys.En
     if s.profile is .Some(p) {
         return p
     }
-    let set = s.raw_get("TOTK_DEVICE_PROFILE")
+    let set = s.raw_get("ZELDA_DEVICE_PROFILE")
     let steam_deck = match std.sys.Env.var("SteamDeck") {
         .Some(v) => v == "1"
         .None => false

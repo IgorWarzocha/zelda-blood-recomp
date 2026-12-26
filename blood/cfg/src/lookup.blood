@@ -5,19 +5,19 @@ namespace cfg
 // `value` uses the menu default when that result is missing or empty. A set
 // number that does not consume the whole string uses the default's prefix.
 
-/// Normalizes a setting key: takes up to 63 chars, uppercases ASCII, strips leading `TOTK_`.
+/// Normalizes a setting key: takes up to 63 chars, uppercases ASCII, strips leading `ZELDA_`.
 pub fn norm_key(raw: str) -> str {
     let truncated = take_chars(raw, 63)
     let upper = ascii_to_upper(truncated)
-    match strip_prefix_str(upper, "TOTK_") {
+    match strip_prefix_str(upper, "ZELDA_") {
         .Some(rest) => rest
         .None => upper
     }
 }
 
-/// Prefixes a key with `TOTK_`, taking at most 74 chars of `key`.
+/// Prefixes a key with `ZELDA_`, taking at most 74 chars of `key`.
 pub fn prefixed(key: str) -> str {
-    let out = "TOTK_"
+    let out = "ZELDA_"
     out.push(take_chars(key, 74))
     out
 }
@@ -102,7 +102,7 @@ pub fn Settings.raw_get(s: Settings, name: str) -> Option<str> needs { std.sys.E
     if s.env_of(name) is .Some(v) {
         return .Some(v)
     }
-    let .Some(suffix) = strip_prefix_str(name, "TOTK_") else { return .None }
+    let .Some(suffix) = strip_prefix_str(name, "ZELDA_") else { return .None }
     for i in 0..s.slots.len() {
         if ascii_eq_ignore_case(s.slots[i].key, suffix) {
             if s.slots[i].value is .Some(v) {
@@ -118,7 +118,7 @@ pub fn Settings.get(s: Settings, name: str) -> Option<str> needs { std.sys.Env, 
     if s.raw_get(name) is .Some(v) {
         return .Some(v)
     }
-    let .Some(suffix) = strip_prefix_str(name, "TOTK_") else { return .None }
+    let .Some(suffix) = strip_prefix_str(name, "ZELDA_") else { return .None }
     if effective_device_profile(s) != .Deck {
         return .None
     }
@@ -194,7 +194,7 @@ pub fn Settings.boolean(s: Settings, name: str) -> bool needs { std.sys.Env, std
     s.value(name)? != "0"
 }
 
-/// Collects all active settings (file slots first, then known `TOTK_*` env overrides).
+/// Collects all active settings (file slots first, then known `ZELDA_*` env overrides).
 pub fn Settings.active_settings(s: Settings) -> Vec<ActiveSetting> needs { std.sys.Env } {
     let out: Vec<ActiveSetting> = []
     for i in 0..s.slots.len() {
@@ -208,7 +208,7 @@ pub fn Settings.active_settings(s: Settings) -> Vec<ActiveSetting> needs { std.s
     }
     let known = known_env_keys()
     for i in 0..known.len() {
-        let env_name = "TOTK_${known[i]}"
+        let env_name = "ZELDA_${known[i]}"
         if s.env_of(env_name) is .Some(v) {
             out.push(ActiveSetting {
                 key: known[i].clone(),

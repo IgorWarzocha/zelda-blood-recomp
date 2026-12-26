@@ -45,7 +45,7 @@ pub struct FrameSizes {
     pub scene: Extent
 }
 
-/// OoT renderer parameters use integer pixels, unlike TotK's float page fields.
+/// OoT renderer parameters use integer pixels rather than float page fields.
 @derive(Copy, Eq)
 pub struct SceneParams {
     pub page: u64
@@ -93,7 +93,7 @@ priv fn take_u32_at(s: [u8], start: u64, mut out_val: u32, mut out_next: u64) ->
     true
 }
 
-/// Parses an accepted TotK `WxH` output resolution (even-rounded, 1280..=7680 x 720..=4320).
+/// Parses an accepted `WxH` output resolution (even-rounded, 1280..=7680 x 720..=4320).
 /// Returns `1` on valid match, `0` otherwise.
 @overflow(wrap)
 pub fn parse_accepted_res(s: [u8], mut out_w: u32, mut out_h: u32) -> i32 {
@@ -132,8 +132,8 @@ pub fn is_16x9(w: u32, h: u32) -> u32 {
     if rel >= 0.99 && rel <= 1.01 { 1 } else { 0 }
 }
 
-/// Computes TotK output and scene resolution (clamped at 4096 max scene dimension).
-pub fn decide_totk(
+/// Computes scaled output and scene resolution (clamped at 4096 max scene dimension).
+pub fn decide_scaled(
     ow: u32,
     oh: u32,
     scale_pct: f64,
@@ -193,7 +193,7 @@ pub fn decide_oot(res_text: [u8], preset: i32, mut out: ResDecision) -> i32 {
     0
 }
 
-/// Computes TotK patch-page scene dimensions, aspect factor, and switch flags.
+/// Computes patch-page scene dimensions, aspect factor, and switch flags.
 pub fn publish_math(
     ow: u32,
     oh: u32,
@@ -239,7 +239,7 @@ pub struct Resolution {
 priv fn decide_resolution(settings: Settings, oot: bool) -> ResDecision needs { std.sys.Env, std.sys.Fs } fails { Error } {
     let dec = ResDecision { ow: 0, oh: 0, sw: 0, sh: 0, scene_set: 0, oot: 0 }
     if oot {
-        let res_text = settings.value("TOTK_OUTPUT_RES")?
+        let res_text = settings.value("ZELDA_OUTPUT_RES")?
         let preset = FsrPreset.from_settings(settings)?
         let rc = decide_oot(res_text, preset.code(), mut dec)
         if rc == -2 {
@@ -250,11 +250,11 @@ priv fn decide_resolution(settings: Settings, oot: bool) -> ResDecision needs { 
         }
         return dec
     }
-    let res_text = settings.value("TOTK_OUTPUT_RES")?
+    let res_text = settings.value("ZELDA_OUTPUT_RES")?
     let ow: u32 = 1920
     let oh: u32 = 1080
     let _ = parse_accepted_res(res_text, mut ow, mut oh)
-    let scale_text = settings.value("TOTK_RENDER_SCALE")?
+    let scale_text = settings.value("ZELDA_RENDER_SCALE")?
     let scale_pct: f64 = 0.0
     let has_scale: u32 = 0
     if scale_text != "game" {
@@ -263,7 +263,7 @@ priv fn decide_resolution(settings: Settings, oot: bool) -> ResDecision needs { 
             has_scale = 1
         }
     }
-    decide_totk(ow, oh, scale_pct, has_scale, mut dec)
+    decide_scaled(ow, oh, scale_pct, has_scale, mut dec)
     dec
 }
 
@@ -394,7 +394,7 @@ pub fn Resolution.fov_live(
     settings: Settings,
     mut patches: PatchTable
 ) needs { std.sys.Env, std.sys.Fs } fails { Error } {
-    let raw_pct = settings.int("TOTK_FOV")?
+    let raw_pct = settings.int("ZELDA_FOV")?
     let pct = std.num.clamp(raw_pct, RES_FOV_MIN_PERCENT, RES_FOV_MAX_PERCENT)
     if pct == r.shown_fov {
         return

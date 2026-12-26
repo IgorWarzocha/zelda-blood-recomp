@@ -40,7 +40,7 @@ fn start(arguments: [str]) -> bool needs {
             provide { std.mem.Arena } {
                 if (try std.ffi.CStr.from_str(compiled)) is .Ok(folder) { gpu.configure_driver(folder) }
             }
-            let store = player.Store.open(std.path.join(profile, "totk.ini"))?
+            let store = player.Store.open(std.path.join(profile, "zelda.ini"))?
             let settings = Settings.new(arguments[0].clone(), arguments[1].clone(), arguments[2].clone(), profile.clone(), store)?
             play(settings, move store)?
         }?

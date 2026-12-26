@@ -1,4 +1,4 @@
-# Recorded input (TOTK_INPUT_RECORD); frame = 60 Hz ticks of game time, @ms = world clock.
+# Recorded input (ZELDA_INPUT_RECORD); frame = 60 Hz ticks of game time, @ms = world clock.
 0 A 1
 0 DOWN 1
 0 DOWN 1

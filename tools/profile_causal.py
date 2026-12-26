@@ -113,7 +113,7 @@ def launch(command, *, causal=True):
         deadline = time.monotonic() + 120
     prewarm_lock = run / "prewarm.lock"
     expected = (f"ZELDA_FRAME_CAUSAL_TRIGGER={run / 'frame-causal-now'}" if causal
-                else f"TOTK_LIVE_INPUT={run / 'live-input.txt'}").encode()
+                else f"ZELDA_LIVE_INPUT={run / 'live-input.txt'}").encode()
     executable = None
     while time.monotonic() < deadline and child.poll() is None:
         if prewarm_lock.exists():
@@ -300,7 +300,7 @@ def main():
             host_sha256 = hashlib.file_digest(executable, "sha256").hexdigest()
         if host_sha256 != manifest["executable"]["sha256"]:
             parser.error("live host differs from the recorded executable")
-        if load_mode and f"TOTK_LIVE_INPUT={args.run / 'live-input.txt'}".encode() not in live_flags:
+        if load_mode and f"ZELDA_LIVE_INPUT={args.run / 'live-input.txt'}".encode() not in live_flags:
             parser.error("live host does not own the runner's automatic input route")
     output = run / "cpu-profile-private"
     output.mkdir(mode=0o700, exist_ok=True)

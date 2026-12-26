@@ -1,7 +1,7 @@
 namespace input
 
 // Platform-neutral key/pad IDs, Switch action name tables, default Zelda
-// control scheme, `TOTK_BIND_*` / `ZELDA_BIND_*` parsing & formatting, menu
+// control scheme, `ZELDA_BIND_*` parsing & formatting, menu
 // remapping, deadzone/curve evaluation, and two-button chord gates
 // (porting `input/map/{action,bind,bits,eval,gate,key,model,pad,remap}.rs`).
 
@@ -240,7 +240,7 @@ pub fn PadId.index(p: PadId) -> u64 {
     p.raw.to_u64()
 }
 
-/// Which physical face button maps to Switch A (`TOTK_PAD_LAYOUT`).
+/// Which physical face button maps to Switch A (`ZELDA_PAD_LAYOUT`).
 @derive(Copy, Eq, Hash, Show)
 pub enum PadLayout {
     /// East A, south B, west Y, north X.

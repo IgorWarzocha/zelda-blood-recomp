@@ -78,7 +78,7 @@ pub fn menu_len() -> u64 {
     menu_screen_rows().len() + menu_play_rows().len() + menu_runtime_rows().len()
 }
 
-/// Looks up one menu row by normalized uppercase key (without `TOTK_`).
+/// Looks up one menu row by normalized uppercase key (without `ZELDA_`).
 pub fn menu_by_key(key: str) -> Option<SettingMeta> {
     let screen = menu_screen_rows()
     for row in screen {

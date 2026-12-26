@@ -75,12 +75,12 @@ pub fn write_atomic(path: str, data: [u8]) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Returns `<exe_dir>/totk.ini` if the executable path and parent directory can be determined.
+/// Returns `<exe_dir>/zelda.ini` if the executable path and parent directory can be determined.
 pub fn ini_beside_exe() -> Option<str> needs { std.sys.Process } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return .None }
     let dir = try { std.path.parent(exe)? } catch { NotFound { .. } => return .None }
     if dir.is_empty() {
         return .None
     }
-    .Some(std.path.join(dir, "totk.ini"))
+    .Some(std.path.join(dir, "zelda.ini"))
 }

@@ -68,20 +68,21 @@ pub fn has_crlf(text: [u8]) -> u32 {
     }
 }
 
-/// Uppercases ASCII bytes from `src` into `dst`, stripping a leading `TOTK_` prefix.
+/// Uppercases ASCII bytes from `src` into `dst`, stripping a leading `ZELDA_` prefix.
 /// Returns written length.
 @overflow(wrap)
 pub fn norm_file_key(src: [u8], mut dst: [u8]) -> u64 {
     let n = src.len()
     let start: u64 = 0
-    if n >= 5
-        && to_ascii_upper(src[0]) == 'T'
-        && to_ascii_upper(src[1]) == 'O'
-        && to_ascii_upper(src[2]) == 'T'
-        && to_ascii_upper(src[3]) == 'K'
-        && src[4] == '_'
+    if n >= 6
+        && to_ascii_upper(src[0]) == 'Z'
+        && to_ascii_upper(src[1]) == 'E'
+        && to_ascii_upper(src[2]) == 'L'
+        && to_ascii_upper(src[3]) == 'D'
+        && to_ascii_upper(src[4]) == 'A'
+        && src[5] == '_'
     {
-        start = 5
+        start = 6
     }
     let out_len = std.num.min(n - start, dst.len())
     for i in 0..out_len {
@@ -211,18 +212,19 @@ priv fn has_utf8_bom(bytes: [u8]) -> bool {
     bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf
 }
 
-/// Uppercases a file key byte slice and strips any leading `TOTK_` prefix.
+/// Uppercases a file key byte slice and strips any leading `ZELDA_` prefix.
 pub fn norm_file_key_str(key: [u8]) -> str {
     let n = key.len()
     let start: u64 = 0
-    if n >= 5
-        && to_ascii_upper(key[0]) == 'T'
-        && to_ascii_upper(key[1]) == 'O'
-        && to_ascii_upper(key[2]) == 'T'
-        && to_ascii_upper(key[3]) == 'K'
-        && key[4] == '_'
+    if n >= 6
+        && to_ascii_upper(key[0]) == 'Z'
+        && to_ascii_upper(key[1]) == 'E'
+        && to_ascii_upper(key[2]) == 'L'
+        && to_ascii_upper(key[3]) == 'D'
+        && to_ascii_upper(key[4]) == 'A'
+        && key[5] == '_'
     {
-        start = 5
+        start = 6
     }
     let b = std.bytes.Bytes.with_capacity(n - start)
     for i in start..n {

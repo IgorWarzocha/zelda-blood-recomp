@@ -17,7 +17,7 @@ pub enum FsrPreset {
     Performance
 }
 
-/// Parses `TOTK_FSR411_PRESET` text into `0..=4` (or `-1` on unknown preset).
+/// Parses `ZELDA_FSR411_PRESET` text into `0..=4` (or `-1` on unknown preset).
 pub fn fsr_preset_parse(s: [u8]) -> i32 {
     if s.len() == 0 { return FSR_NATIVE }
     if s.eq(b"off") { return FSR_OFF }
@@ -75,7 +75,7 @@ pub fn FsrPreset.from_code(code: i32) -> Option<FsrPreset> {
 }
 
 pub fn FsrPreset.from_settings(settings: Settings) -> FsrPreset needs { std.sys.Env, std.sys.Fs } fails { Error } {
-    let configured = settings.get("TOTK_FSR411_PRESET")
+    let configured = settings.get("ZELDA_FSR411_PRESET")
     let .Some(text) = configured else { return FsrPreset.default_preset() }
     if text.is_empty() {
         return FsrPreset.default_preset()
