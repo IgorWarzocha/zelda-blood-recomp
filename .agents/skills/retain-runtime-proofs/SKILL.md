@@ -3,16 +3,14 @@ name: retain-runtime-proofs
 description: "Use when hot paths repeat validation, scan unchanged metadata, copy immutable data or move unexpectedly large values."
 ---
 
-Trust inputs their owner guarantees are immutable (including dumped game images and sealed shader metadata) — never rehash or revalidate them downstream.
+Trust inputs their owner guarantees are immutable (including dumped game images, sealed RomFS entries, and cached shader metadata) — never rehash or revalidate them downstream.
 
 ## Keep proofs cheap and flat
-- Prefer **flat sorted vectors, chunked arrays, or a single `AtomicBool`/`u64` generation** over `BTreeMap`s, recursive `SharedOwner` graphs, `Weak` closure slabs, or dual shadow indexes.
-- Invalidate at the actual mutation boundary using exact owner identity + byte range; remember same-value/ABA writes can still invalidate, whereas read-only replica acquires do not.
-- Separate immutable structure (shader source, binding layout, input plan) from mutable execution operands and completion lifetimes. Retain immutable products directly on their owning object (`OnceLock` / direct slot) rather than rebuilding keys in a downstream cache.
-- Size caches and amortization intervals (`trim`, weak-pointer sweeping, extent rebuilds) together from real working-set size: enlarging a sharded cache without relaxing its O(N) write-lock stale-sweep cadence multiplies lock contention.
-- Verify thread-local cache layout changes in `samples.txt`: batch per-draw TLS lookups into one `LocalKey::with` borrow, and keep hot small-way lookup tables inline rather than heap-backed `Vec` scans.
-- Lend repeated draw windows individually from a content-keyed table into inline scratch and allocate `Arc` only on actual change. Load-check hot `Relaxed` atomic metadata (`checked_revision`, `referenced`) before storing so parallel workers keep read-hit cache lines shared.
-- Account for physical vs logical retirement: logical eviction does not free GPU memory while a command buffer is still in flight.
-- **Borrow large worker outputs in-place instead of staging moves:** box rare large optional payloads (`Option<Box<Marker>>`), keep worker slabs in-place (`PreparedChunk`), borrow `&PreparedDraw` directly on the serial recorder, and offload slab drops instead of copying multi-KB structs through intermediate `Vec`s.
-- **Guard every COW `Arc::make_mut` and versioned `Table` write with exact equality first:** mutating an unchanged graphics/binding field both allocates/copies while parallel workers hold snapshots and spuriously bumps table versions (busting downstream caches). Compare float state bitwise (`f32::to_bits`) to preserve `-0.0` and NaN payloads.
-- **Keep per-batch retention O(1) and pre-validate on workers:** replace linear `SmallVec::contains` on large per-batch pointer sets (buffers, gates) with a direct-mapped `[usize; 64]` filter or `FastHashSet`; bind pure-direct descriptor heaps straight from `pipeline.0.heap` without `OnceLock`/`Arc<Bound>` clone-drop per draw; run immutable draw checks (`validate_draw`) once on prep workers.
+- Prefer **flat vectors, direct-indexed arrays, bitmasks, or a single atomic epoch/generation** over pointer-chasing trees, deep wrapper graphs, or dual shadow indexes.
+- Invalidate at the actual mutation boundary using exact owner identity + byte range; remember same-value/ABA writes can still invalidate, whereas read-only accesses do not.
+- Separate immutable structure (shader bytecode, descriptor layout, vertex/pipeline shape) from mutable per-draw operands and completion lifetimes. Retain immutable products directly on their owning object or fixed slot instead of rebuilding lookup keys on every draw.
+- Keep hot struct footprints compact: avoid embedding cold diagnostic counters or oversized scratch structs directly inside hot `Host`, `Queue`, or draw-state records (cache-line bloat shows up directly in steady-state FPS).
+- When dirty-checking CPU-writable surfaces (such as pitch-linear R8 dynamic font atlases), gate the check once per frame and use an unrolled word hash rather than hashing per draw or per-byte loops.
+- Account for physical vs logical retirement: logical eviction does not free GPU memory or staging slices while a command buffer is still in flight.
+- **Guard state mutations with exact equality first:** mutating an unchanged graphics or binding field needlessly dirties downstream descriptor/pipeline state. Compare float state bitwise when `-0.0` or NaN payloads matter.
+- **Keep per-batch retention O(1):** use small direct-mapped filters, bitsets, or flat generation stamps instead of linear scans over per-batch resource lists, and keep hot lookup tables inline rather than heap-allocated per draw.
