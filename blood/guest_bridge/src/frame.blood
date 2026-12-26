@@ -1,0 +1,146 @@
+namespace guest_bridge
+
+// Per-entry bridge frame on the guest stack (`gateway.s:.Lenter`, 256 bytes).
+
+pub const RET_HOST: u64 = 0x70200ff000
+
+/// Exact 256-byte frame allocated by `gateway.s:.Lenter` (`subq $256, %rsp`).
+/// `stop` MUST be at offset 0 (passed directly to `__wrap__setjmp`).
+@repr(C)
+@derive(Copy)
+pub struct Frame {
+    pub stop: [u64; 8]               //   0..64
+    pub call: u64                    //  64..72
+    pub previous: u64                //  72..80
+    pub caller_fp: u32               //  80..84
+    pub clock_stride: u32            //  84..88
+    pub checkpoint_after_ns: u64     //  88..96
+    pub last_clock_ns: u64           //  96..104
+    pub counters: Counters           // 104..184
+    pub first_override: u64          // 184..192
+    pub lease: u64                   // 192..200
+    pub recorder: u64                // 200..208
+    pub stop_word: u64               // 208..216
+    pub saved_base: u64              // 216..224
+    pub saved_pc: u64                // 224..232
+    pub saved_lr: u64                // 232..240
+    pub saved_jumps: u64             // 240..248
+    pub fused: u8                    // 248
+    pub leaf_clock_failed: u8        // 249
+    pub _pad: [u8; 6]                // 250..256
+}
+
+// Byte offsets into `Frame` (for cold/aliasing-safe raw-address helpers).
+pub const FRAME_STOP: u64 = 0
+pub const FRAME_CALL: u64 = 64
+pub const FRAME_PREVIOUS: u64 = 72
+pub const FRAME_CALLER_FP: u64 = 80
+pub const FRAME_CLOCK_STRIDE: u64 = 84
+pub const FRAME_CHECKPOINT_AFTER_NS: u64 = 88
+pub const FRAME_LAST_CLOCK_NS: u64 = 96
+pub const FRAME_COUNTERS: u64 = 104
+pub const FRAME_CNT_REQUESTED: u64 = 104
+pub const FRAME_CNT_ACTUAL: u64 = 112
+pub const FRAME_CNT_LOOKUP_HITS: u64 = 120
+pub const FRAME_CNT_LOOKUP_MISSES: u64 = 128
+pub const FRAME_CNT_TICKS: u64 = 136
+pub const FRAME_CNT_TICK_HZ: u64 = 144
+pub const FRAME_CNT_PACGA: u64 = 152
+pub const FRAME_CNT_HOST_CALLS: u64 = 160
+pub const FRAME_CNT_SVC: u64 = 168
+pub const FRAME_CNT_SPIN: u64 = 176
+pub const FRAME_FIRST_OVERRIDE: u64 = 184
+pub const FRAME_LEASE: u64 = 192
+pub const FRAME_RECORDER: u64 = 200
+pub const FRAME_STOP_WORD: u64 = 208
+pub const FRAME_SAVED_BASE: u64 = 216
+pub const FRAME_SAVED_PC: u64 = 224
+pub const FRAME_SAVED_LR: u64 = 232
+pub const FRAME_SAVED_JUMPS: u64 = 240
+pub const FRAME_FUSED: u64 = 248
+pub const FRAME_LEAF_CLOCK_FAILED: u64 = 249
+pub const FRAME_SIZE: u64 = 256
+
+@c_fn("bridge_enter_begin", signal_safe: true)
+pub fn bridge_enter_begin(
+    frame_addr: u64,
+    call_addr: u64,
+    fused: u32,
+    lease: u64,
+    recorder: u64
+) -> u64 needs { BridgeSys } {
+    enter_begin_core(frame_addr, call_addr, fused, lease, recorder)
+}
+
+pub fn enter_begin_core(
+    frame_addr: u64,
+    call_addr: u64,
+    fused: u32,
+    lease: u64,
+    recorder: u64
+) -> u64 needs { BridgeSys } {
+    let c = BridgeSys.read_u64(call_addr + CALL_CPU)
+    let previous = BridgeSys.current_frame()
+    let saved_base = BridgeSys.base_frame()
+    // A new fiber starts with guest FP state. Its host is the receiving
+    // worker's base, not the environment installed on the new stack.
+    let caller_fp = if previous == 0 && saved_base != 0 {
+        BridgeSys.read_u32(saved_base + FRAME_CALLER_FP)
+    } else {
+        fp_capture()
+    }
+    BridgeSys.memset(frame_addr, 0, FRAME_SIZE)
+    BridgeSys.write_u64(frame_addr + FRAME_CALL, call_addr)
+    BridgeSys.write_u64(frame_addr + FRAME_PREVIOUS, previous)
+    BridgeSys.write_u32(frame_addr + FRAME_CALLER_FP, caller_fp)
+    let ov_count = BridgeSys.read_u64(call_addr + CALL_OVERRIDE_COUNT)
+    let first_ov = if ov_count == 0 {
+        std.u64.MAX
+    } else {
+        BridgeSys.read_u64(BridgeSys.read_u64(call_addr + CALL_OVERRIDES))
+    }
+    BridgeSys.write_u64(frame_addr + FRAME_FIRST_OVERRIDE, first_ov)
+    BridgeSys.write_u64(frame_addr + FRAME_LEASE, lease)
+    BridgeSys.write_u64(frame_addr + FRAME_RECORDER, recorder)
+    BridgeSys.write_u64(frame_addr + FRAME_STOP_WORD, BridgeSys.read_u64(call_addr + CALL_STOP))
+    BridgeSys.write_u64(frame_addr + FRAME_SAVED_BASE, saved_base)
+    BridgeSys.write_u64(frame_addr + FRAME_SAVED_PC, BridgeSys.read_u64(c + CPU_PC))
+    BridgeSys.write_u64(frame_addr + FRAME_SAVED_LR, BridgeSys.read_u64(c + CPU_X30))
+    BridgeSys.write_u64(frame_addr + FRAME_SAVED_JUMPS, BridgeSys.read_u64(c + CPU_GUEST_JUMPS))
+    BridgeSys.write_u8(frame_addr + FRAME_FUSED, if fused != 0 { 1u8 } else { 0u8 })
+
+    BridgeSys.set_current_frame(frame_addr)
+    if BridgeSys.current_fiber() == 0 && previous == 0 {
+        BridgeSys.set_base_frame(frame_addr)
+    }
+    BridgeSys.write_u64(c + CPU_GUEST_JUMPS, 0)
+    BridgeSys.write_u64(c + CPU_PC, BridgeSys.read_u64(call_addr + CALL_ENTRY))
+    BridgeSys.write_u64(c + CPU_X30, RET_HOST)
+    fp_reset(c)
+    c
+}
+
+@c_fn("bridge_enter_end", signal_safe: true)
+pub fn bridge_enter_end(frame_addr: u64) needs { BridgeSys } {
+    enter_end_core(frame_addr)
+}
+
+pub fn enter_end_core(frame_addr: u64) needs { BridgeSys } {
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let c = BridgeSys.read_u64(call_addr + CALL_CPU)
+    let kind = BridgeSys.read_u32(call_addr + CALL_REPLY_KIND)
+    let reply_val = if kind != 0 {
+        BridgeSys.read_u64(c + CPU_PC)
+    } else {
+        BridgeSys.read_u64(c + CPU_X0)
+    }
+    BridgeSys.write_u64(call_addr + CALL_REPLY_VALUE, reply_val)
+    BridgeSys.write_u64(c + CPU_GUEST_JUMPS, BridgeSys.read_u64(frame_addr + FRAME_SAVED_JUMPS))
+    BridgeSys.write_u64(c + CPU_PC, BridgeSys.read_u64(frame_addr + FRAME_SAVED_PC))
+    BridgeSys.write_u64(c + CPU_X30, BridgeSys.read_u64(frame_addr + FRAME_SAVED_LR))
+    fp_restore(BridgeSys.read_u32(frame_addr + FRAME_CALLER_FP))
+    BridgeSys.set_current_frame(BridgeSys.read_u64(frame_addr + FRAME_PREVIOUS))
+    if BridgeSys.base_frame() == frame_addr {
+        BridgeSys.set_base_frame(BridgeSys.read_u64(frame_addr + FRAME_SAVED_BASE))
+    }
+}

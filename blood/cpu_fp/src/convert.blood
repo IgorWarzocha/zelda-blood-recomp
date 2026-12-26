@@ -1,0 +1,178 @@
+namespace cpu_fp
+
+// Precision conversions between half, single, and double precision.
+// Ported from `cpu/src/convert.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+/// `simd_rnd_shift`. `rm` is FPCR.RMode. `sh <= 0` returns `m`; `sh >= 64` keeps only a sticky bump.
+@overflow(wrap)
+pub fn simd_rnd_shift(m: u64, sh: i32, rm: i32, neg: bool) -> u64 {
+    if sh <= 0i32 {
+        return m
+    }
+    if sh >= 64i32 {
+        let bump = (rm == 1i32 && !neg && m != 0u64) || (rm == 2i32 && neg && m != 0u64)
+        return if bump { 1u64 } else { 0u64 }
+    }
+    let sh_u = sh.to_u64()
+    let q = m >> sh_u
+    let rem = m & ((1u64 << sh_u) - 1u64)
+    let half = 1u64 << (sh_u - 1u64)
+    if rm == 0i32 {
+        if rem > half || (rem == half && (q & 1u64) == 1u64) {
+            q += 1u64
+        }
+    } else if rm == 1i32 {
+        if rem != 0u64 && !neg {
+            q += 1u64
+        }
+    } else if rm == 2i32 {
+        if rem != 0u64 && neg {
+            q += 1u64
+        }
+    }
+    q
+}
+
+/// `simd_d2h`. `bits` is the IEEE-754 binary64 encoding.
+@overflow(wrap)
+pub fn simd_d2h(fpcr: u64, bits: u64) -> u16 {
+    let ahp = (fpcr & FPCR_AHP) != 0u64
+    let rm = fpcr_rmode(fpcr).to_i32()
+    let neg = (bits >> 63u64) != 0u64
+    let sign: u16 = if neg { 0x8000u16 } else { 0u16 }
+    let exp = ((bits >> 52u64) & 0x7ffu64).to_i32()
+    let frac = bits & ((1u64 << 52u64) - 1u64)
+    if exp == 0x7ffi32 {
+        if frac != 0u64 {
+            if ahp {
+                return sign
+            }
+            if (fpcr & FPCR_DN) != 0u64 {
+                return 0x7e00u16
+            }
+            return sign | 0x7e00u16 | (frac >> 42u64).to_u16()
+        }
+        return if ahp { sign | 0x7fffu16 } else { sign | 0x7c00u16 }
+    }
+    if exp == 0i32 && frac == 0u64 {
+        return sign
+    }
+    let mant = if exp != 0i32 { frac | (1u64 << 52u64) } else { frac }
+    let scale = if exp != 0i32 { exp - 1075i32 } else { -1074i32 }
+    let unbiased = if exp != 0i32 { exp - 1023i32 } else { -1023i32 }
+    let rounded: i32 = if unbiased < -14i32 {
+        simd_rnd_shift(mant, -24i32 - scale, rm, neg).to_i32()
+    } else {
+        ((unbiased + 14i32) << 10i32) + simd_rnd_shift(mant, 42i32, rm, neg).to_i32()
+    }
+    if ahp {
+        let clamped: u16 = if rounded > 0x7fffi32 { 0x7fffu16 } else { rounded.to_u16() }
+        return sign | clamped
+    }
+    if rounded >= 0x7c00i32 {
+        let inf = rm == 0i32 || (rm == 1i32 && !neg) || (rm == 2i32 && neg)
+        return sign | (if inf { 0x7c00u16 } else { 0x7bffu16 })
+    }
+    sign | rounded.to_u16()
+}
+
+/// `simd_s2h`.
+@overflow(wrap)
+pub fn simd_s2h(fpcr: u64, value: f32) -> u16 {
+    let bits = fz_s(fpcr, value).to_bits()
+    let wide = if is_nan_bits_s(bits) {
+        ((bits >> 31u32).to_u64() << 63u64)
+            | 0x7ff0_0000_0000_0000u64
+            | ((bits & 0x007f_ffffu32).to_u64() << 29u64)
+    } else {
+        std.f32.from_bits(bits).to_f64().to_bits()
+    }
+    simd_d2h(fpcr, wide)
+}
+
+/// `simd_dd2h`.
+pub fn simd_dd2h(fpcr: u64, value: f64) -> u16 {
+    simd_d2h(fpcr, fz_d(fpcr, value).to_bits())
+}
+
+/// `simd_h2dbits`.
+@overflow(wrap)
+pub fn simd_h2dbits(fpcr: u64, half: u16) -> u64 {
+    let sign = (half >> 15u16).to_u64() << 63u64
+    let exp = (half >> 10u16) & 31u16
+    let frac = (half & 0x3ffu16).to_u64()
+    if exp == 31u16 && (fpcr & FPCR_AHP) == 0u64 {
+        if frac == 0u64 {
+            return sign | 0x7ff0_0000_0000_0000u64
+        }
+        if (fpcr & FPCR_DN) != 0u64 {
+            return 0x7ff8_0000_0000_0000u64
+        }
+        return sign | 0x7ff8_0000_0000_0000u64 | (frac << 42u64)
+    }
+    if exp == 0u16 {
+        let signed = if sign != 0u64 { -1.0f64 } else { 1.0f64 }
+        return (signed * frac.to_f64() * std.f64.from_bits(999u64 << 52u64)).to_bits()
+    }
+    let dexp = (exp.to_i32() - 15i32 + 1023i32).to_u32().to_u64()
+    sign | (dexp << 52u64) | (frac << 42u64)
+}
+
+/// `simd_h2d`.
+pub fn simd_h2d(fpcr: u64, half: u16) -> f64 {
+    std.f64.from_bits(simd_h2dbits(fpcr, half))
+}
+
+/// `simd_h2s`.
+@overflow(wrap)
+pub fn simd_h2s(fpcr: u64, half: u16) -> f32 {
+    let bits = simd_h2dbits(fpcr, half)
+    if is_nan_bits_d(bits) {
+        let low = (bits >> 63u64).to_u32()
+        return std.f32.from_bits((low << 31u32) | 0x7fc0_0000u32 | ((bits >> 29u64).to_u32() & 0x003f_ffffu32))
+    }
+    std.f64.from_bits(bits).to_f32()
+}
+
+/// `simd_s2d`.
+@overflow(wrap)
+pub fn simd_s2d(fpcr: u64, value: f32) -> f64 {
+    let bits = fz_s(fpcr, value).to_bits()
+    if is_nan_bits_s(bits) {
+        if (fpcr & FPCR_DN) != 0u64 {
+            return std.f64.from_bits(F64_DEFAULT_NAN)
+        }
+        let sign = (bits >> 31u32).to_u64() << 63u64
+        let payload = (bits & 0x003f_ffffu32).to_u64() << 29u64
+        return std.f64.from_bits(sign | F64_DEFAULT_NAN | payload)
+    }
+    std.f32.from_bits(bits).to_f64()
+}
+
+/// `simd_d2s_odd`. Round to odd (independent of FPCR.RMode).
+@overflow(wrap)
+pub fn simd_d2s_odd(fpcr: u64, value_in: f64) -> f32 {
+    let bits = fz_d(fpcr, value_in).to_bits()
+    if is_nan_bits_d(bits) {
+        if (fpcr & FPCR_DN) != 0u64 {
+            return std.f32.from_bits(F32_DEFAULT_NAN)
+        }
+        let sign = (bits >> 63u64).to_u32()
+        let payload = (bits >> 29u64).to_u32() & 0x003f_ffffu32
+        return std.f32.from_bits((sign << 31u32) | F32_DEFAULT_NAN | payload)
+    }
+    let value = std.f64.from_bits(bits)
+    let f32_min_pos = std.f32.from_bits(F32_MIN_NORMAL).to_f64()
+    if (fpcr & FPCR_FZ) != 0u64 && abs_d(value) < f32_min_pos && value != 0.0f64 {
+        return std.f32.from_bits((bits >> 63u64).to_u32() << 31u32)
+    }
+    let narrow = value.to_f32()
+    if narrow.to_f64() != value && value == value {
+        let encoded = narrow.to_bits()
+        if abs_d(narrow.to_f64()) > abs_d(value) {
+            encoded -= 1u32
+        }
+        return std.f32.from_bits(encoded | 1u32)
+    }
+    narrow
+}

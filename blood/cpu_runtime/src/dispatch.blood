@@ -1,0 +1,48 @@
+namespace cpu_runtime
+
+// Top-level `cg_guest_cpu_op` instruction dispatcher.
+// Ported from `lifter/src/runtime/mod.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+pub const OP_SCALAR_FP: u32 = 1u32
+pub const OP_VECTOR_COPY: u32 = 2u32
+pub const OP_VECTOR_MEMORY: u32 = 3u32
+pub const OP_VECTOR_FP: u32 = 4u32
+pub const OP_VECTOR_FP_MISC: u32 = 5u32
+pub const OP_VECTOR_INT: u32 = 6u32
+pub const OP_VECTOR_INT_MISC: u32 = 7u32
+pub const OP_VECTOR_SHIFT: u32 = 8u32
+pub const OP_EXCLUSIVE: u32 = 9u32
+pub const OP_CRYPTO: u32 = 10u32
+
+@inline(always)
+pub fn simd_scalar(word: u32) -> Option<bool> {
+    if (word & 0x0e00_0000u32) != 0x0e00_0000u32 {
+        return .None
+    }
+    let tag = (word >> 28u32) & 13u32
+    if tag == 0u32 || tag == 4u32 {
+        .Some(false)
+    } else if tag == 5u32 {
+        .Some(true)
+    } else {
+        .None
+    }
+}
+
+/// Execute a single admitted AArch64 instruction against the published `Cpu`.
+/// Compatible with `@c_fn(..., signal_safe: true)`: zero allocs, zero `Unsafe`.
+pub fn guest_cpu_op(mut c: cpu.Cpu, operation: u32, word: u32) needs { CpuHwRaw } {
+    match operation {
+        1u32 => exec_scalar_fp(mut c, word)
+        2u32 => exec_vector_copy(mut c, word)
+        3u32 => exec_vector_memory(mut c, word)
+        4u32 => exec_vector_fp(mut c, word)
+        5u32 => exec_vector_fp_misc(mut c, word)
+        6u32 => exec_vector_int(mut c, word)
+        7u32 => exec_vector_int_misc(mut c, word)
+        8u32 => exec_vector_shift(mut c, word)
+        9u32 => exec_exclusive(mut c, word)
+        10u32 => exec_crypto(mut c, word)
+        _ => CpuHwRaw.trap()
+    }
+}

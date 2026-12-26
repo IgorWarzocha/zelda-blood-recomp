@@ -35,6 +35,9 @@ Workspace {
         "audio",
         "shader",
         "shader_prep",
-        "ampere_scan"
+        "ampere_scan",
+        "cpu_runtime",
+        "guest_bridge",
+        "guest_image"
     ]
 }

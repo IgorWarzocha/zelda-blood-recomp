@@ -1,0 +1,152 @@
+namespace cpu_runtime
+
+// Guest unaligned loads/stores and AdvSIMD structure memory helpers.
+// Ported from `cpu/src/mem.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@inline(always)
+pub fn ld128(addr: u64) -> cpu.VReg needs { CpuHwRaw } {
+    let hi: u64 = 0u64
+    let lo = CpuHwRaw.ld128(addr, mut hi)
+    cpu.VReg.from_parts(lo, hi)
+}
+
+@inline(always)
+pub fn st128(addr: u64, v: cpu.VReg) needs { CpuHwRaw } {
+    CpuHwRaw.st128(addr, v.lo, v.hi)
+}
+
+@inline(always)
+pub fn simd_ld(addr: u64, sz: i32) -> u64 needs { CpuHwRaw } {
+    if sz == 0i32 {
+        CpuHwRaw.ld8(addr).to_u64()
+    } else if sz == 1i32 {
+        CpuHwRaw.ld16(addr).to_u64()
+    } else if sz == 2i32 {
+        CpuHwRaw.ld32(addr).to_u64()
+    } else {
+        CpuHwRaw.ld64(addr)
+    }
+}
+
+@inline(always)
+pub fn simd_st(addr: u64, sz: i32, value: u64) needs { CpuHwRaw } {
+    if sz == 0i32 {
+        CpuHwRaw.st8(addr, value.to_u8())
+    } else if sz == 1i32 {
+        CpuHwRaw.st16(addr, value.to_u16())
+    } else if sz == 2i32 {
+        CpuHwRaw.st32(addr, value.to_u32())
+    } else {
+        CpuHwRaw.st64(addr, value)
+    }
+}
+
+/// `sl_ldm`. Multiple structures. `selem` registers are interleaved, `rpt` times.
+@overflow(wrap)
+pub fn sl_ldm(mut c: cpu.Cpu, q: i32, sz: i32, selem: i32, rpt: i32, t: i32, addr_in: u64) needs { CpuHwRaw } {
+    let regs: [cpu.VReg; 4] = [cpu.VReg.zero(); 4]
+    let addr = addr_in
+    let lanes = (8i32 << q) >> sz
+    let step = 1u64 << sz.to_u64()
+    let repeat: i32 = 0i32
+    while repeat < rpt {
+        let lane: i32 = 0i32
+        while lane < lanes {
+            let element: i32 = 0i32
+            while element < selem {
+                let loaded = simd_ld(addr, sz)
+                let idx = (repeat + element).to_u64()
+                let r = regs[idx]
+                cpu.lane_set(mut r, sz.to_u32(), lane.to_u32(), loaded)
+                regs[idx] = r
+                addr += step
+                element += 1i32
+            }
+            lane += 1i32
+        }
+        repeat += 1i32
+    }
+    let total = rpt + selem - 1i32
+    let i: i32 = 0i32
+    while i < total {
+        c.set_vreg(t + i, regs[i.to_u64()])
+        i += 1i32
+    }
+}
+
+/// `sl_stm`.
+@overflow(wrap)
+pub fn sl_stm(c: cpu.Cpu, q: i32, sz: i32, selem: i32, rpt: i32, t: i32, addr_in: u64) needs { CpuHwRaw } {
+    let regs: [cpu.VReg; 4] = [cpu.VReg.zero(); 4]
+    let total = rpt + selem - 1i32
+    let i: i32 = 0i32
+    while i < total {
+        regs[i.to_u64()] = c.vreg(t + i)
+        i += 1i32
+    }
+    let addr = addr_in
+    let lanes = (8i32 << q) >> sz
+    let step = 1u64 << sz.to_u64()
+    let repeat: i32 = 0i32
+    while repeat < rpt {
+        let lane: i32 = 0i32
+        while lane < lanes {
+            let element: i32 = 0i32
+            while element < selem {
+                let value = cpu.lane_get(regs[(repeat + element).to_u64()], sz.to_u32(), lane.to_u32())
+                simd_st(addr, sz, value)
+                addr += step
+                element += 1i32
+            }
+            lane += 1i32
+        }
+        repeat += 1i32
+    }
+}
+
+/// `sl_lds`. One lane of each of `selem` registers.
+@overflow(wrap)
+pub fn sl_lds(mut c: cpu.Cpu, sz: i32, selem: i32, index: i32, t: i32, addr: u64) needs { CpuHwRaw } {
+    let element: i32 = 0i32
+    while element < selem {
+        let value = c.vreg(t + element)
+        let loaded = simd_ld(addr + (element.to_u64() << sz.to_u64()), sz)
+        cpu.lane_set(mut value, sz.to_u32(), index.to_u32(), loaded)
+        c.set_vreg(t + element, value)
+        element += 1i32
+    }
+}
+
+/// `sl_sts`.
+@overflow(wrap)
+pub fn sl_sts(c: cpu.Cpu, sz: i32, selem: i32, index: i32, t: i32, addr: u64) needs { CpuHwRaw } {
+    let element: i32 = 0i32
+    while element < selem {
+        let value = cpu.lane_get(c.vreg(t + element), sz.to_u32(), index.to_u32())
+        simd_st(addr + (element.to_u64() << sz.to_u64()), sz, value)
+        element += 1i32
+    }
+}
+
+/// `sl_ldr`. Replicate one loaded element into every lane.
+@overflow(wrap)
+pub fn sl_ldr(mut c: cpu.Cpu, q: i32, sz: i32, selem: i32, t: i32, addr: u64) needs { CpuHwRaw } {
+    let loaded: [u64; 4] = [0u64; 4]
+    let element: i32 = 0i32
+    while element < selem {
+        loaded[element.to_u64()] = simd_ld(addr + (element.to_u64() << sz.to_u64()), sz)
+        element += 1i32
+    }
+    let lanes = (8i32 << q) >> sz
+    element = 0i32
+    while element < selem {
+        let value = cpu.VReg.zero()
+        let lane: i32 = 0i32
+        while lane < lanes {
+            cpu.lane_set(mut value, sz.to_u32(), lane.to_u32(), loaded[element.to_u64()])
+            lane += 1i32
+        }
+        c.set_vreg(t + element, value)
+        element += 1i32
+    }
+}

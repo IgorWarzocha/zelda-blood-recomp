@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link an ABI4 guest DSO with Rust-owned image metadata and execution bridge."""
+"""Link an ABI4 guest DSO with Blood-owned image metadata and execution bridge."""
 import argparse
 import json
 import os
@@ -18,7 +18,10 @@ PUBLIC = (
 )
 NATIVE_LIBS = ('-lgcc_s', '-lutil', '-lrt', '-lpthread', '-lm', '-ldl', '-lc')
 ROOT = Path(__file__).resolve().parents[1]
-LAYOUT_PROFILE = ROOT.parent / 'build/compiled-guest/layout-profile'
+REPO = ROOT.parent
+DEFAULT_GATEWAY_ASM = REPO / 'blood/guest_bridge/asm/gateway.s'
+DEFAULT_CONTINUATION_ASM = REPO / 'blood/guest_bridge/asm/continuation.s'
+LAYOUT_PROFILE = REPO / 'build/compiled-guest/layout-profile'
 
 
 def run(*args):
@@ -49,25 +52,25 @@ def link(args):
         path.exists() or path.is_symlink() for path in (out, out.with_suffix('.so.hot-rx'))
     ):
         raise ValueError('use a new guest .so output with no adjacent hot-RX companion')
-    rust = subprocess.check_output([args.rustc, '--version'], text=True).split()
-    if rust[:2] not in (['rustc', '1.100.0'], ['rustc', '1.100.1']):
-        raise ValueError(f'guest dispatch needs Rust 1.100.x, got {" ".join(rust)}')
     work = out.parent / (out.stem + '-objects')
     work.mkdir(mode=0o700, parents=True)
     manifest_sha = digest(args.manifest)
-    data, dispatch = work / 'image.o', work / 'dispatch.o'
+    data = work / 'image.o'
+    gateway_obj = work / 'gateway.o'
+    continuation_obj = work / 'continuation.o'
     run(args.image_tool, args.manifest, args.expected, str(args.tick_hz), data)
-    run(args.rustc, '--edition=2024', '--crate-name=guest_image_dispatch', '--crate-type=lib',
-        '--target=x86_64-unknown-linux-gnu', '--emit=obj', '-O', '-Cpanic=abort',
-        '-Crelocation-model=pic', ROOT / 'image/dispatch.rs', '-o', dispatch)
+    run(args.clang, '-c', '-fPIC', args.gateway_asm, '-o', gateway_obj)
+    run(args.clang, '-c', '-fPIC', args.continuation_asm, '-o', continuation_obj)
     objects, lowering = native_products(args, work, manifest_sha)
     # Compiled offsets in the source map are those of the emitted core.
     route_flags = ['-Wl,--no-relax', '-Wl,--icf=none']
     if digest(args.manifest) != manifest_sha:
         raise ValueError('execution manifest changed during guest build')
     response = work / 'link.rsp'
-    response.write_text(''.join(json.dumps(str(obj), ensure_ascii=False) + '\n'
-                                for obj in [*objects, data, dispatch, args.bridge.resolve()]))
+    response.write_text(''.join(
+        json.dumps(str(obj), ensure_ascii=False) + '\n'
+        for obj in [*objects, data, gateway_obj, continuation_obj, args.bridge.resolve()]
+    ))
     exports = work / 'exports.map'
     exports.write_text('{ global: ' + '; '.join(PUBLIC) + '; local: *; };\n')
     command = [args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
@@ -75,7 +78,9 @@ def link(args):
                '-Wl,--gc-sections', '-Wl,--build-id=sha1',
                '-Wl,--version-script=' + str(exports), *route_flags,
                '@' + str(response), *NATIVE_LIBS]
-    inputs = objects | {path: digest(path) for path in (data, dispatch, args.bridge)}
+    inputs = objects | {
+        path: digest(path) for path in (data, gateway_obj, continuation_obj, args.bridge)
+    }
     sidecar = None
     layout, admission = select_layout(args, manifest_sha, objects, lowering)
     if layout:
@@ -119,8 +124,16 @@ def link(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('manifest', 'expected', 'exefs', 'image-tool', 'rustc', 'bridge'):
+    for name in ('manifest', 'expected', 'exefs', 'image-tool', 'bridge'):
         parser.add_argument('--' + name, type=lambda s: Path(s).resolve(), required=True)
+    parser.add_argument('--rustc', type=lambda s: Path(s).resolve(), default=None,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--gateway-asm', type=lambda s: Path(s).resolve(),
+                        default=DEFAULT_GATEWAY_ASM,
+                        help='x86-64 gateway assembly (default: blood/guest_bridge/asm/gateway.s)')
+    parser.add_argument('--continuation-asm', type=lambda s: Path(s).resolve(),
+                        default=DEFAULT_CONTINUATION_ASM,
+                        help='x86-64 continuation assembly (default: blood/guest_bridge/asm/continuation.s)')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--clang', default='clang')
     parser.add_argument('--tick-hz', type=int, required=True)

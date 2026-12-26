@@ -2,9 +2,18 @@ namespace cpu_fp
 
 // Pure scalar AArch64 floating-point reciprocal/rsqrt/recpx estimates and
 // bit-exact IEEE-754 flush-to-zero / NaN propagation / rounding kernels.
+// Tables and bit formulas follow `runtime/simd.h` and `runtime/simd_fp.h`
+// (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
-const FPCR_FZ: u64 = 1 << 24
-const FPCR_DN: u64 = 1 << 25
+pub const FPCR_AHP: u64 = 1u64 << 26u64
+pub const FPCR_DN: u64 = 1u64 << 25u64
+pub const FPCR_FZ: u64 = 1u64 << 24u64
+pub const FPCR_RM: u64 = 3u64 << 22u64
+
+@inline(always)
+pub fn fpcr_rmode(fpcr: u64) -> u32 {
+    ((fpcr >> 22u64) & 3u64).to_u32()
+}
 
 @overflow(wrap)
 @inline(always)

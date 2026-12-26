@@ -1,0 +1,330 @@
+namespace guest_bridge
+
+// Migratable guest fibers, matching `compiled-guest/bridge/src/fiber.rs`.
+
+const HOST_STACK: u64 = 268_435_456 // 256 << 20
+
+/// Internal fiber state (1440 bytes, 16-byte aligned).
+@repr(C)
+@align(16)
+pub struct Fiber {
+    pub cpu: cpu.Cpu            //    0..1024
+    pub call: Call              // 1024..1376
+    pub root: u64               // 1376..1384
+    pub saved_sp: u64           // 1384..1392
+    pub mapping: u64            // 1392..1400
+    pub mapping_size: u64       // 1400..1408
+    pub address: u64            // 1408..1416
+    pub owner: u64              // 1416..1424
+    pub references: u32         // 1424..1428 (atomic)
+    pub running: u32            // 1428..1432 (atomic)
+    pub finished: u32           // 1432..1436 (atomic)
+    pub _pad: u32               // 1436..1440
+}
+
+pub const FIBER_CPU: u64 = 0
+pub const FIBER_CALL: u64 = 1024
+pub const FIBER_ROOT: u64 = 1376
+pub const FIBER_SAVED_SP: u64 = 1384
+pub const FIBER_MAPPING: u64 = 1392
+pub const FIBER_MAPPING_SIZE: u64 = 1400
+pub const FIBER_ADDRESS: u64 = 1408
+pub const FIBER_OWNER: u64 = 1416
+pub const FIBER_REFERENCES: u64 = 1424
+pub const FIBER_RUNNING: u64 = 1428
+pub const FIBER_FINISHED: u64 = 1432
+pub const FIBER_SIZE: u64 = 1440
+
+pub fn fiber_unref_raw(fiber: u64) needs { BridgeSys } {
+    if BridgeSys.atomic_fetch_sub_u32_acq_rel(fiber + FIBER_REFERENCES, 1) == 1 {
+        let mapping = BridgeSys.read_u64(fiber + FIBER_MAPPING)
+        let mapping_size = BridgeSys.read_u64(fiber + FIBER_MAPPING_SIZE)
+        BridgeSys.fiber_free(fiber, mapping, mapping_size)
+    }
+}
+
+pub fn fiber_release_raw(fiber: u64) needs { BridgeSys } {
+    BridgeSys.atomic_store_u32_release(fiber + FIBER_RUNNING, 0)
+    fiber_unref_raw(fiber)
+}
+
+@export("cg_fiber_unref")
+pub fn cg_fiber_unref(fiber: u64) needs { BridgeSys } {
+    fiber_unref_raw(fiber)
+}
+
+@export("cg_fiber_claim")
+pub fn cg_fiber_claim(fiber: u64) -> i32 needs { BridgeSys } {
+    fiber_claim_core(fiber)
+}
+
+pub fn fiber_claim_core(fiber: u64) -> i32 needs { BridgeSys } {
+    if BridgeSys.atomic_load_u32_acquire(fiber + FIBER_FINISHED) != 0 {
+        return 2
+    }
+    if BridgeSys.atomic_cas_u32_acq_rel(fiber + FIBER_RUNNING, 0, 1) == 0 {
+        return 1
+    }
+    let _ = BridgeSys.atomic_fetch_add_u32_relaxed(fiber + FIBER_REFERENCES, 1)
+    // Completion may race the first finished read while the caller is paused
+    // before the CAS. A successful claim must check it again.
+    if BridgeSys.atomic_load_u32_acquire(fiber + FIBER_FINISHED) != 0 {
+        fiber_release_raw(fiber)
+        return 2
+    }
+    0
+}
+
+@export("cg_fiber_release")
+pub fn cg_fiber_release(fiber: u64) needs { BridgeSys } {
+    fiber_release_raw(fiber)
+}
+
+@export("cg_fiber_status")
+pub fn cg_fiber_status(fiber: u64) -> u32 needs { BridgeSys } {
+    fiber_status_core(fiber)
+}
+
+pub fn fiber_status_core(fiber: u64) -> u32 needs { BridgeSys } {
+    let running = BridgeSys.atomic_load_u32_acquire(fiber + FIBER_RUNNING)
+    let finished = BridgeSys.atomic_load_u32_acquire(fiber + FIBER_FINISHED)
+    running | (finished << 1)
+}
+
+@export("cg_fiber_current")
+pub fn cg_fiber_current() -> u64 needs { BridgeSys } {
+    let fiber = BridgeSys.current_fiber()
+    if fiber == 0 { 0 } else { BridgeSys.read_u64(fiber + FIBER_ADDRESS) }
+}
+
+@export("cg_fiber_finalize")
+pub fn cg_fiber_finalize(fiber: u64) -> i32 needs { BridgeSys } {
+    fiber_finalize_core(fiber)
+}
+
+pub fn fiber_finalize_core(fiber: u64) -> i32 needs { BridgeSys } {
+    if BridgeSys.atomic_load_u32_acquire(fiber + FIBER_RUNNING) != 0 {
+        return 1
+    }
+    fiber_unref_raw(fiber)
+    0
+}
+
+// The departing context remains claimed until execution is off its stack.
+// Runs after either an initial stack entry or a transfer.
+fn resumed() needs { BridgeSys } {
+    let previous = BridgeSys.swap_leaving_fiber(0)
+    if previous != 0 {
+        fiber_release_raw(previous)
+    }
+    let fiber = BridgeSys.current_fiber()
+    let cpu_addr = if fiber == 0 {
+        let base_call = BridgeSys.read_u64(BridgeSys.base_frame() + FRAME_CALL)
+        BridgeSys.read_u64(base_call + CALL_CPU)
+    } else {
+        fiber + FIBER_CPU
+    }
+    fp_sync(cpu_addr)
+}
+
+@c_fn("bridge_resumed", signal_safe: true)
+pub fn bridge_resumed(cpu_addr: u64) -> Action needs { BridgeSys } {
+    resumed()
+    let frame_addr = BridgeSys.current_frame()
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    if BridgeSys.read_u32(call_addr + CALL_REPLY_KIND) != 0 {
+        Action.jump(frame_addr + FRAME_STOP)
+    } else {
+        Action.value(BridgeSys.read_u64(cpu_addr + CPU_X0))
+    }
+}
+
+fn rebind(fiber: u64) needs { BridgeSys } {
+    let base = BridgeSys.base_frame()
+    let call = BridgeSys.read_u64(base + FRAME_CALL)
+    let stop_word = BridgeSys.read_u64(call + CALL_STOP)
+    let fcall = fiber + FIBER_CALL
+    BridgeSys.write_u64(fcall + CALL_OVERRIDES, BridgeSys.read_u64(call + CALL_OVERRIDES))
+    BridgeSys.write_u64(fcall + CALL_OVERRIDE_COUNT, BridgeSys.read_u64(call + CALL_OVERRIDE_COUNT))
+    BridgeSys.write_u64(fcall + CALL_STOP, stop_word)
+    BridgeSys.write_u64(fcall + CALL_CONTEXT, BridgeSys.read_u64(call + CALL_CONTEXT))
+    BridgeSys.write_u64(fcall + CALL_CALLBACK, BridgeSys.read_u64(call + CALL_CALLBACK))
+    BridgeSys.write_u64(fcall + CALL_TICKS, BridgeSys.read_u64(call + CALL_TICKS))
+    BridgeSys.write_u64(fcall + CALL_TICK_HZ, BridgeSys.read_u64(call + CALL_TICK_HZ))
+    BridgeSys.write_u64(fcall + CALL_PACGA, BridgeSys.read_u64(call + CALL_PACGA))
+    let root = BridgeSys.read_u64(fiber + FIBER_ROOT)
+    if root != 0 {
+        BridgeSys.write_u32(root + FRAME_CALLER_FP, BridgeSys.read_u32(base + FRAME_CALLER_FP))
+        BridgeSys.write_u64(root + FRAME_STOP_WORD, stop_word)
+        BridgeSys.write_u64(root + FRAME_CHECKPOINT_AFTER_NS, 0)
+        BridgeSys.write_u64(root + FRAME_FIRST_OVERRIDE, BridgeSys.read_u64(base + FRAME_FIRST_OVERRIDE))
+        BridgeSys.write_u8(root + FRAME_FUSED, BridgeSys.read_u8(base + FRAME_FUSED))
+        BridgeSys.write_u64(root + FRAME_LEASE, BridgeSys.read_u64(base + FRAME_LEASE))
+        BridgeSys.write_u64(root + FRAME_RECORDER, BridgeSys.read_u64(base + FRAME_RECORDER))
+    }
+}
+
+fn transfer(from_cpu: u64, to: u64) -> Action needs { BridgeSys } {
+    let from = BridgeSys.current_fiber()
+    let base = BridgeSys.base_frame()
+    let next = if to == 0 {
+        let base_call = BridgeSys.read_u64(base + FRAME_CALL)
+        BridgeSys.read_u64(base_call + CALL_CPU)
+    } else {
+        to + FIBER_CPU
+    }
+    BridgeSys.write_u64(next + CPU_TPIDR, BridgeSys.read_u64(from_cpu + CPU_TPIDR))
+    BridgeSys.write_u64(next + CPU_TPIDRRO, BridgeSys.read_u64(from_cpu + CPU_TPIDRRO))
+    BridgeSys.write_u64(next + CPU_FPCR, BridgeSys.read_u64(from_cpu + CPU_FPCR))
+    BridgeSys.write_u64(next + CPU_FPSR, BridgeSys.read_u64(from_cpu + CPU_FPSR))
+    BridgeSys.write_u64(next + CPU_EXCL_ADDR, std.u64.MAX)
+    BridgeSys.write_u64(next + CPU_THREAD, BridgeSys.read_u64(from_cpu + CPU_THREAD))
+    if from != 0 {
+        BridgeSys.write_u64(from + FIBER_ROOT, BridgeSys.current_frame())
+    }
+    if to != 0 {
+        rebind(to)
+    }
+    let save = if from == 0 {
+        BridgeSys.base_sp_addr()
+    } else {
+        from + FIBER_SAVED_SP
+    }
+    let load = if to == 0 {
+        BridgeSys.base_sp()
+    } else {
+        BridgeSys.read_u64(to + FIBER_SAVED_SP)
+    }
+    let _ = BridgeSys.swap_leaving_fiber(from)
+    BridgeSys.set_current_fiber(to)
+    BridgeSys.set_current_frame(if to == 0 { base } else { BridgeSys.read_u64(to + FIBER_ROOT) })
+    Action.transfer(save, load)
+}
+
+pub fn fiber_switch(cpu_addr: u64, target: u64) -> Action needs { BridgeSys } {
+    let frame_addr = BridgeSys.current_frame()
+    let base = BridgeSys.base_frame()
+    let err: Option<str> = if base == 0 || frame_addr == 0 || BridgeSys.read_u64(frame_addr + FRAME_PREVIOUS) != 0 {
+        .Some("fiber switch from nested guest entry is unsupported")
+    } else if target != 0
+        && (BridgeSys.read_u64(target + FIBER_OWNER) != BridgeSys.owner_token()
+            || BridgeSys.atomic_load_u32_acquire(target + FIBER_RUNNING) == 0)
+    {
+        .Some("fiber switch target is not reserved by this library")
+    } else if target == 0 && BridgeSys.current_fiber() == 0 {
+        .Some("SwitchToFiber(NULL) outside a fiber")
+    } else {
+        .None
+    }
+    if err is .Some(msg) {
+        if target != 0 {
+            fiber_release_raw(target)
+        }
+        let .Jump { addr } = fault_str(msg) else {
+            return Action.jump(frame_addr + FRAME_STOP)
+        }
+        return Action.jump(addr)
+    }
+    transfer(cpu_addr, target)
+}
+
+pub fn fiber_mark_returned() -> Option<u64> needs { BridgeSys } {
+    let fiber = BridgeSys.current_fiber()
+    if fiber == 0 || BridgeSys.read_u64(BridgeSys.current_frame() + FRAME_CALL) != fiber + FIBER_CALL {
+        .None
+    } else {
+        BridgeSys.atomic_store_u32_release(fiber + FIBER_FINISHED, 1)
+        .Some(BridgeSys.read_u64(fiber + FIBER_ADDRESS))
+    }
+}
+
+@c_fn("bridge_fiber_start", signal_safe: true)
+pub fn bridge_fiber_start(fiber: u64, start_addr: u64) needs { BridgeSys } {
+    resumed()
+    let base = BridgeSys.base_frame()
+    BridgeSys.write_u64(start_addr, fiber + FIBER_CALL)
+    BridgeSys.write_u32(start_addr + 8, BridgeSys.read_u8(base + FRAME_FUSED).to_u32())
+    BridgeSys.write_u32(start_addr + 12, 0)
+    BridgeSys.write_u64(start_addr + 16, BridgeSys.read_u64(base + FRAME_LEASE))
+    BridgeSys.write_u64(start_addr + 24, BridgeSys.read_u64(base + FRAME_RECORDER))
+}
+
+@c_fn("bridge_fiber_finish", signal_safe: true)
+pub fn bridge_fiber_finish(fiber: u64) -> Action needs { BridgeSys } {
+    // Faults and ExitThread are published to the *current* base. No bridge
+    // resource survives on the terminal stack, which the next worker releases.
+    BridgeSys.atomic_store_u32_release(fiber + FIBER_FINISHED, 1)
+    let base_call = BridgeSys.read_u64(BridgeSys.base_frame() + FRAME_CALL)
+    BridgeSys.memcpy(base_call + CALL_REPLY, fiber + FIBER_CALL + CALL_REPLY, 272)
+    let base_cpu = BridgeSys.read_u64(base_call + CALL_CPU)
+    let reply_val = BridgeSys.read_u64(fiber + FIBER_CALL + CALL_REPLY_VALUE)
+    BridgeSys.write_u64(base_cpu + CPU_PC, reply_val)
+    transfer(fiber + FIBER_CPU, 0)
+}
+
+@export("cg_fiber_new")
+pub fn cg_fiber_new(spec_addr: u64, reply_addr: u64) -> u64 needs { BridgeSys } {
+    fiber_new_core(spec_addr, reply_addr)
+}
+
+pub fn fiber_new_core(spec_addr: u64, reply_addr: u64) -> u64 needs { BridgeSys } {
+    let address = BridgeSys.read_u64(spec_addr)
+    let entry = BridgeSys.read_u64(spec_addr + 8)
+    let argument = BridgeSys.read_u64(spec_addr + 16)
+    let stack = BridgeSys.read_u64(spec_addr + 24)
+    let size = BridgeSys.read_u64(spec_addr + 32)
+    if address == 0 || entry == 0 || size < 16 || stack > std.u64.MAX - size {
+        write_reply_fault(reply_addr, "invalid guest fiber specification")
+        return 0
+    }
+    let top = stack + size
+    let mapping: u64 = 0
+    let mapping_size: u64 = 0
+    let err: i32 = 0
+    let fiber = BridgeSys.fiber_alloc(
+        FIBER_SIZE,
+        HOST_STACK,
+        mut mapping,
+        mut mapping_size,
+        mut err
+    )
+    if fiber == 0 {
+        if err == 1 {
+            write_reply_fault(reply_addr, "cannot allocate native fiber state")
+        } else {
+            write_reply_fault(reply_addr, "cannot reserve guarded native fiber stack")
+        }
+        return 0
+    }
+    // `fiber_alloc` zeroed Fiber via calloc. Populate nonzero Cpu/Call/Fiber fields.
+    BridgeSys.write_u64(fiber + FIBER_CPU + CPU_SP, top & 0xffff_ffff_ffff_fff0)
+    BridgeSys.write_u64(fiber + FIBER_CPU + CPU_X0, argument)
+    BridgeSys.write_u64(fiber + FIBER_CPU + CPU_EXCL_ADDR, std.u64.MAX)
+    BridgeSys.write_u64(fiber + FIBER_CALL + CALL_CPU, fiber + FIBER_CPU)
+    BridgeSys.write_u64(fiber + FIBER_CALL + CALL_ENTRY, entry)
+
+    // fx controls, r15/r14/r13/r12/rbx/rbp and return PC as consumed by
+    // `.Lswap_stack`. The final pad gives entry SysV `rsp % 16 == 8`.
+    let stack_top = mapping + mapping_size - 80
+    BridgeSys.write_u64(stack_top, 0x037f)
+    BridgeSys.write_u64(stack_top + 8, 0x1f80)
+    BridgeSys.write_u64(stack_top + 16, 0)
+    BridgeSys.write_u64(stack_top + 24, 0)
+    BridgeSys.write_u64(stack_top + 32, fiber)
+    BridgeSys.write_u64(stack_top + 40, 0)
+    BridgeSys.write_u64(stack_top + 48, 0)
+    BridgeSys.write_u64(stack_top + 56, 0)
+    BridgeSys.write_u64(stack_top + 64, BridgeSys.stack_entry_addr())
+    BridgeSys.write_u64(stack_top + 72, 0)
+
+    BridgeSys.write_u64(fiber + FIBER_ROOT, 0)
+    BridgeSys.write_u64(fiber + FIBER_SAVED_SP, stack_top)
+    BridgeSys.write_u64(fiber + FIBER_MAPPING, mapping)
+    BridgeSys.write_u64(fiber + FIBER_MAPPING_SIZE, mapping_size)
+    BridgeSys.write_u64(fiber + FIBER_ADDRESS, address)
+    BridgeSys.write_u64(fiber + FIBER_OWNER, BridgeSys.owner_token())
+    BridgeSys.write_u32(fiber + FIBER_REFERENCES, 1)
+    BridgeSys.write_u32(fiber + FIBER_RUNNING, 0)
+    BridgeSys.write_u32(fiber + FIBER_FINISHED, 0)
+    fiber
+}

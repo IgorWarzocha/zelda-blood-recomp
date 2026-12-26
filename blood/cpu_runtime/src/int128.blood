@@ -1,0 +1,150 @@
+namespace cpu_runtime
+
+// Compact, inline 128-bit two's-complement / unsigned integer arithmetic
+// for bit-exact AdvSIMD saturating, widening, narrowing, and rounding shifts.
+
+@derive(Copy, Eq)
+pub struct W128 {
+    pub lo: u64
+    pub hi: u64
+}
+
+@inline(always)
+pub fn w128_from_u64(v: u64) -> W128 {
+    W128 { lo: v, hi: 0u64 }
+}
+
+@inline(always)
+pub fn w128_from_i64(v: i64) -> W128 {
+    let hi = if v < 0i64 { std.u64.MAX } else { 0u64 }
+    W128 { lo: v.to_u64(), hi: hi }
+}
+
+@inline(always)
+pub fn w128_is_neg(a: W128) -> bool {
+    (a.hi >> 63u64) != 0u64
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_add(a: W128, b: W128) -> W128 {
+    let (lo, carry) = a.lo.carrying_add(b.lo, false)
+    let hi = a.hi + b.hi + (if carry { 1u64 } else { 0u64 })
+    W128 { lo: lo, hi: hi }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_sub(a: W128, b: W128) -> W128 {
+    let (lo, borrow) = a.lo.borrowing_sub(b.lo, false)
+    let hi = a.hi - b.hi - (if borrow { 1u64 } else { 0u64 })
+    W128 { lo: lo, hi: hi }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_neg(a: W128) -> W128 {
+    w128_sub(W128 { lo: 0u64, hi: 0u64 }, a)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_mul_u64(a: u64, b: u64) -> W128 {
+    let w = a.mul_wide(b)
+    W128 { lo: w.lo, hi: w.hi }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_mul_i64(a: i64, b: i64) -> W128 {
+    let au = a.to_u64()
+    let bu = b.to_u64()
+    let w = au.mul_wide(bu)
+    let hi = w.hi
+    if a < 0i64 { hi -= bu }
+    if b < 0i64 { hi -= au }
+    W128 { lo: w.lo, hi: hi }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_mul_s(a: W128, b: W128) -> W128 {
+    // General 128x128 -> low 128 bits (two's-complement identical to unsigned low 128).
+    let w = a.lo.mul_wide(b.lo)
+    let hi = w.hi + (a.lo * b.hi) + (a.hi * b.lo)
+    W128 { lo: w.lo, hi: hi }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_shl(a: W128, shift: u32) -> W128 {
+    if shift == 0u32 {
+        a
+    } else if shift >= 128u32 {
+        W128 { lo: 0u64, hi: 0u64 }
+    } else if shift >= 64u32 {
+        W128 { lo: 0u64, hi: a.lo << (shift - 64u32).to_u64() }
+    } else {
+        let s = shift.to_u64()
+        W128 { lo: a.lo << s, hi: (a.hi << s) | (a.lo >> (64u64 - s)) }
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_shr_u(a: W128, shift: u32) -> W128 {
+    if shift == 0u32 {
+        a
+    } else if shift >= 128u32 {
+        W128 { lo: 0u64, hi: 0u64 }
+    } else if shift >= 64u32 {
+        W128 { lo: a.hi >> (shift - 64u32).to_u64(), hi: 0u64 }
+    } else {
+        let s = shift.to_u64()
+        W128 { lo: (a.lo >> s) | (a.hi << (64u64 - s)), hi: a.hi >> s }
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn w128_shr_s(a: W128, shift: u32) -> W128 {
+    let sign_fill = if w128_is_neg(a) { std.u64.MAX } else { 0u64 }
+    if shift == 0u32 {
+        a
+    } else if shift >= 128u32 {
+        W128 { lo: sign_fill, hi: sign_fill }
+    } else if shift >= 64u32 {
+        let s = (shift - 64u32).to_i64()
+        W128 { lo: (a.hi.to_i64() >> s).to_u64(), hi: sign_fill }
+    } else {
+        let s = shift.to_u64()
+        W128 {
+            lo: (a.lo >> s) | (a.hi << (64u64 - s)),
+            hi: (a.hi.to_i64() >> s.to_i64()).to_u64()
+        }
+    }
+}
+
+@inline(always)
+pub fn w128_gt_u(a: W128, b: W128) -> bool {
+    a.hi > b.hi || (a.hi == b.hi && a.lo > b.lo)
+}
+
+@inline(always)
+pub fn w128_gt_s(a: W128, b: W128) -> bool {
+    let ahi = a.hi.to_i64()
+    let bhi = b.hi.to_i64()
+    ahi > bhi || (ahi == bhi && a.lo > b.lo)
+}
+
+@inline(always)
+pub fn w128_lt_s(a: W128, b: W128) -> bool {
+    let ahi = a.hi.to_i64()
+    let bhi = b.hi.to_i64()
+    ahi < bhi || (ahi == bhi && a.lo < b.lo)
+}
+
+@inline(always)
+pub fn w128_abs_diff_s(a: W128, b: W128) -> W128 {
+    if w128_gt_s(a, b) { w128_sub(a, b) } else { w128_sub(b, a) }
+}

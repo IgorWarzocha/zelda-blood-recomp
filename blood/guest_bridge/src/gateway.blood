@@ -1,0 +1,164 @@
+namespace guest_bridge
+
+// Gateway helpers called by `asm/gateway.s` and `asm/continuation.s`.
+// Every helper finishes completely and returns an `Action` in `(RAX, RDX)`
+// before assembly returns, tail-jumps, longjmps, or swaps stacks.
+
+@export("bridge_hot_table")
+pub fn bridge_hot_table() -> u64 needs { BridgeSys } {
+    BridgeSys.hot_table()
+}
+
+pub fn action_control(cpu_addr: u64, control: Control) -> Action needs { BridgeSys } {
+    match control {
+        .Jump { addr } => Action.jump(addr)
+        .Switch { target } => fiber_switch(cpu_addr, target)
+    }
+}
+
+fn finish_cpu(cpu_addr: u64, step: StepU64) -> Action needs { BridgeSys } {
+    match step {
+        .Ok { value } => Action.value(value)
+        .Err { control } => action_control(cpu_addr, control)
+    }
+}
+
+fn finish_no_switch(step: StepU64) -> Action needs { BridgeSys } {
+    match step {
+        .Ok { value } => Action.value(value)
+        .Err { control } => match control {
+            .Jump { addr } => Action.jump(addr)
+            .Switch { .. } => {
+                BridgeSys.abort()
+                Action.value(0)
+            }
+        }
+    }
+}
+
+@c_fn("bridge_gate_returned", signal_safe: true)
+pub fn bridge_gate_returned(cpu_addr: u64) -> Action needs { BridgeSys } {
+    finish_cpu(cpu_addr, svc_returned(cpu_addr))
+}
+
+@c_fn("bridge_gate_callback", signal_safe: true)
+pub fn bridge_gate_callback(cpu_addr: u64, tag: u32, a: u64, b: u64) -> Action needs { BridgeSys } {
+    finish_cpu(cpu_addr, callback(cpu_addr, tag, a, b))
+}
+
+@c_fn("bridge_gate_stop", signal_safe: true)
+pub fn bridge_gate_stop() -> Action needs { BridgeSys } {
+    match stop_check() {
+        .Ok => Action.value(0)
+        .Err { control } => finish_no_switch(.Err { control })
+    }
+}
+
+@c_fn("bridge_gate_poll", signal_safe: true)
+pub fn bridge_gate_poll(cpu_addr: u64) -> Action needs { BridgeSys } {
+    match checkpoint_raw(BridgeSys.current_frame(), cpu_addr) {
+        .Ok { .. } => Action.value(0)
+        .Err { control } => action_control(cpu_addr, control)
+    }
+}
+
+@c_fn("bridge_gate_checkpoint_host", signal_safe: true)
+pub fn bridge_gate_checkpoint_host(cpu_addr: u64, address: u64) -> Action needs { BridgeSys } {
+    match checkpoint_host_call(BridgeSys.current_frame(), cpu_addr, address, host_slot(address)) {
+        .Ok { value } => Action.value(if value { 1 } else { 0 })
+        .Err { control } => action_control(cpu_addr, control)
+    }
+}
+
+@c_fn("bridge_gate_try_service", signal_safe: true)
+pub fn bridge_gate_try_service(cpu_addr: u64, imm: u32) -> Action needs { BridgeSys } {
+    match try_service(cpu_addr, imm) {
+        .Ok { value } => Action.value(if value { 1 } else { 0 })
+        .Err { control } => action_control(cpu_addr, control)
+    }
+}
+
+@c_fn("bridge_gate_svc", signal_safe: true)
+pub fn bridge_gate_svc(cpu_addr: u64, imm: u32, pc: u64) -> Action needs { BridgeSys } {
+    match try_service(cpu_addr, imm) {
+        .Err { control } => action_control(cpu_addr, control)
+        .Ok { value } => {
+            if value {
+                Action.value(0)
+            } else {
+                finish_cpu(cpu_addr, callback(cpu_addr, 2, imm.to_u64(), pc))
+            }
+        }
+    }
+}
+
+@c_fn("bridge_gate_spin", signal_safe: true)
+pub fn bridge_gate_spin(cpu_addr: u64, address: u64) -> Action needs { BridgeSys } {
+    finish_cpu(cpu_addr, callback(cpu_addr, 3, address, 0))
+}
+
+@c_fn("bridge_gate_zero_pair", signal_safe: true)
+pub fn bridge_gate_zero_pair(cpu_addr: u64, address: u64) -> Action needs { BridgeSys } {
+    match callback(cpu_addr, 10, address, 0) {
+        .Err { control } => action_control(cpu_addr, control)
+        .Ok { value } => Action.value(if value != 0 { 1 } else { 0 })
+    }
+}
+
+@c_fn("bridge_gate_ticks", signal_safe: true)
+pub fn bridge_gate_ticks() -> Action needs { BridgeSys } {
+    finish_no_switch(svc_ticks())
+}
+
+@c_fn("bridge_gate_tick_hz", signal_safe: true)
+pub fn bridge_gate_tick_hz() -> Action needs { BridgeSys } {
+    finish_no_switch(svc_tick_hz())
+}
+
+@c_fn("bridge_gate_pacga", signal_safe: true)
+pub fn bridge_gate_pacga(data: u64, modifier: u64) -> Action needs { BridgeSys } {
+    finish_no_switch(svc_pacga(data, modifier))
+}
+
+@c_fn("bridge_gate_ticks_to_ns", signal_safe: true)
+pub fn bridge_gate_ticks_to_ns(ticks: u64) -> Action needs { BridgeSys } {
+    match svc_tick_hz() {
+        .Err { control } => finish_no_switch(.Err { control })
+        .Ok { value } => Action.value(BridgeSys.muldiv_u64(ticks, 1_000_000_000, value))
+    }
+}
+
+@c_fn("bridge_gate_ns_to_ticks", signal_safe: true)
+pub fn bridge_gate_ns_to_ticks(ns: u64) -> Action needs { BridgeSys } {
+    match svc_tick_hz() {
+        .Err { control } => finish_no_switch(.Err { control })
+        .Ok { value } => Action.value(BridgeSys.muldiv_u64(ns, value, 1_000_000_000))
+    }
+}
+
+@c_fn("bridge_gate_brk", signal_safe: true)
+pub fn bridge_gate_brk(cpu_addr: u64, imm: u32, pc: u64) -> Action needs { BridgeSys } {
+    BridgeSys.write_u64(cpu_addr + CPU_PC, pc)
+    action_control(cpu_addr, fault_hex1("guest BRK ", imm.to_u64(), ""))
+}
+
+@c_fn("bridge_gate_udf", signal_safe: true)
+pub fn bridge_gate_udf(cpu_addr: u64, pc: u64) -> Action needs { BridgeSys } {
+    BridgeSys.write_u64(cpu_addr + CPU_PC, pc)
+    action_control(cpu_addr, fault_str("guest undefined instruction"))
+}
+
+@c_fn("bridge_gate_longjmp", signal_safe: true)
+pub fn bridge_gate_longjmp(cpu_addr: u64) -> Action needs { BridgeSys } {
+    action_control(cpu_addr, jump_restore(cpu_addr))
+}
+
+@c_fn("bridge_gate_cont_fault", signal_safe: true)
+pub fn bridge_gate_cont_fault() -> Action needs { BridgeSys } {
+    finish_no_switch(.Err { control: fault_str("invalid native setjmp continuation") })
+}
+
+@c_fn("bridge_gate_fnprof", signal_safe: true)
+pub fn bridge_gate_fnprof() -> Action needs { BridgeSys } {
+    finish_no_switch(.Err { control: fault_str("unexpected generated-code profiler entry") })
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "guest_bridge"
+    deps: [
+        Dep { name: "cpu", source: .Path { path: "../cpu" } }
+        Dep { name: "cpu_runtime", source: .Path { path: "../cpu_runtime" }, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["zg_br_*", "bridge_*", "cg_*"]
+        linux: Link {
+            c_sources: ["csrc/bridge_sys.c"]
+            c_flags: ["-fPIC"]
+        }
+    }
+}

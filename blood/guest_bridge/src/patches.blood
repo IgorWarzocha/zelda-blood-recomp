@@ -1,0 +1,132 @@
+namespace guest_bridge
+
+// Patch table configuration and scene projection phase helper.
+// Matches `compiled-guest/bridge/src/patches.rs`.
+
+@export("cg_patch_table")
+pub fn cg_patch_table() -> u64 needs { BridgeSys } {
+    cg_patch_metadata()
+}
+
+// The exclusive loader calls this before any guest worker enters.
+@export("cg_configure_patches")
+pub fn cg_configure_patches(flags_addr: u64, count: u64) -> i32 needs { BridgeSys } {
+    let table = cg_patch_metadata()
+    if table == 0 {
+        return 0
+    }
+    let expected = BridgeSys.read_u32(table + RAW_TABLE_COUNT).to_u64()
+    if count != expected || (count != 0 && flags_addr == 0) {
+        return 0
+    }
+    let i: u64 = 0
+    while i < count {
+        if BridgeSys.read_u8(flags_addr + i) > 1u8 {
+            return 0
+        }
+        i += 1
+    }
+    if count != 0 {
+        BridgeSys.memcpy(BridgeSys.patch_on_addr(), flags_addr, count)
+    }
+    1
+}
+
+// Halton(2,3), 18 phases at Quality (8*(1920/1280)^2), packed
+// P02=-2*jx/1280 and P12=+2*jy/720 without changing guest FP state.
+const SCENE_PHASES: [u64; 18] = [
+    0xb9f2b9d600000000,
+    0x39f2b9d639cccccd,
+    0xba8d9712b9cccccd,
+    0xb921d13a3a19999a,
+    0x3a4a4588b94ccccd,
+    0xba4a4588394ccccd,
+    0x3921d13aba19999a,
+    0x3a8d97123a333333,
+    0xbaa88f47b8cccccd,
+    0xb9bcc96e3999999a,
+    0x3a14551fba000000,
+    0xba801af83a000000,
+    0xb857c1a2b999999a,
+    0x3a653dbc38cccccd,
+    0xba2f4d54ba333333,
+    0x3986d9053a400000,
+    0x3a9b132cb84ccccd,
+    0xba9b132c39b33333
+]
+
+@c_fn("bridge_scene_projection_phase", signal_safe: true)
+pub fn bridge_scene_projection_phase(
+    manager: u64,
+    view: u64,
+    kind: u64,
+    layout: u64
+) -> u64 needs { BridgeSys } {
+    scene_projection_phase_core(manager, view, kind, layout)
+}
+
+@overflow(wrap)
+pub fn scene_projection_phase_core(
+    manager: u64,
+    view: u64,
+    kind: u64,
+    layout: u64
+) -> u64 needs { BridgeSys } {
+    let l0 = BridgeSys.read_u16(layout).to_u64()
+    let l1 = BridgeSys.read_u16(layout + 2).to_u64()
+    let l2 = BridgeSys.read_u16(layout + 4).to_u64()
+    let l3 = BridgeSys.read_u16(layout + 6).to_u64()
+    let l4 = BridgeSys.read_u16(layout + 8).to_u64()
+    let l5 = BridgeSys.read_u16(layout + 10).to_u64()
+    let l6 = BridgeSys.read_u16(layout + 12).to_u64()
+    let l7 = BridgeSys.read_u16(layout + 14).to_u64()
+
+    // Keep direct guest mapping accesses and the original short-circuit order.
+    if BridgeSys.read_u32(manager + l1) != l0.to_u32() || BridgeSys.read_u64(manager + l2) != view {
+        return 0
+    }
+    let companion = view + l3
+    if (BridgeSys.read_u8(companion + l4) & 1u8) == 0u8 {
+        return 0
+    }
+    let first_kind = BridgeSys.read_u64(view + l5)
+    let second_kind = BridgeSys.read_u64(companion + l5)
+    if kind == 0
+        || first_kind == 0
+        || second_kind == 0
+        || BridgeSys.read_u64(first_kind + l6) != kind
+        || BridgeSys.read_u64(second_kind + l6) != kind
+    {
+        return 0
+    }
+    let projection = view + l7
+    if BridgeSys.memcmp(view, companion, 48) != 0
+        || BridgeSys.memcmp(projection, companion + l7, 64) != 0
+    {
+        return 0
+    }
+    // Only conventional symmetric perspective: P[3,2] = -1 and the
+    // off-diagonal entries other than P[0,2]/P[1,2] are zero.
+    let i: u64 = 0
+    while i < 16 {
+        let word = BridgeSys.read_u32(projection + i * 4)
+        if (word & 0x7f800000) == 0x7f800000
+            || ((i == 0 || i == 5) && (word == 0 || (word >> 31) != 0))
+        {
+            return 0
+        }
+        let invalid = if i == 14 {
+            word != 0xbf800000
+        } else if i == 0 || i == 5 || i == 10 || i == 11 {
+            false
+        } else {
+            (word << 1) != 0
+        }
+        if invalid {
+            return 0
+        }
+        i += 1
+    }
+    let seq = BridgeSys.scene_seq_next().to_u64()
+    SCENE_PHASES[seq % 18]
+}

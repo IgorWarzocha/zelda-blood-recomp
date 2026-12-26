@@ -1,0 +1,18 @@
+namespace guest_bridge
+
+// CPU / FP runtime callouts for lifted native code.
+// Matches `compiled-guest/bridge/src/cpu_op.rs` with zero-prologue `signal_safe: true` ABI.
+
+@c_fn("bridge_guest_cpu_op", signal_safe: true)
+pub fn bridge_guest_cpu_op(mut c: cpu.Cpu, operation: u32, word: u32) needs { cpu_runtime.CpuHwRaw } {
+    cpu_runtime.guest_cpu_op(mut c, operation, word)
+}
+
+@c_fn("bridge_guest_fp_value_v2", signal_safe: true)
+pub fn bridge_guest_fp_value_v2(
+    fpcr: u64,
+    recipe: u32,
+    mut slot: cpu_runtime.FpValueSlot
+) needs { cpu_runtime.CpuHwRaw } {
+    cpu_runtime.fp_value(fpcr, recipe, mut slot)
+}

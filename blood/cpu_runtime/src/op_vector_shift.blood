@@ -1,0 +1,163 @@
+namespace cpu_runtime
+
+// AdvSIMD fixed-point conversions, immediate shifts, and narrowing/widening shifts.
+// Ported from `lifter/src/runtime/vector_shift.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum ShiftKind {
+    Lanes { plan: LanesPlan }
+    ShiftLeft { size: u32, count: u32, amount: u32 }
+    ShiftRight { size: u32, count: u32, amount: u32, unsigned: bool, add: bool }
+    Fixed { size: u32, count: u32, fbits: u32, unsigned: bool, to_float: bool }
+}
+
+@overflow(wrap)
+priv fn decode_vector_shift(w: u32) -> Option<ShiftKind> {
+    if (w & 0x0100_0400u32) != 0x0100_0400u32 {
+        return .None
+    }
+    let .Some(scalar) = simd_scalar(w) else { return .None }
+    let q = cpu.bits(w, 30u32, 1u32)
+    let u = cpu.bits(w, 29u32, 1u32) != 0u32
+    let h = cpu.bits(w, 19u32, 4u32)
+    if h == 0u32 {
+        return .None
+    }
+    let sz = 31u32 - h.leading_zeros()
+    let width = 8u32 << sz
+    let imm = (h << 3u32) | cpu.bits(w, 16u32, 3u32)
+    let rsh = 2u32 * width - imm
+    let lsh = imm - width
+    let opc = cpu.bits(w, 11u32, 5u32)
+    let count = if scalar { 1u32 } else { (8u32 << q) >> sz }
+
+    if opc == 28u32 || opc == 31u32 {
+        return if sz >= 2u32 && count != 0u32 {
+            .Some(.Fixed { size: sz, count: count, fbits: rsh, unsigned: u, to_float: opc == 28u32 })
+        } else {
+            .None
+        }
+    }
+    if opc >= 16u32 && opc <= 19u32 {
+        if sz == 3u32 || (scalar && !u && opc < 18u32) {
+            return .None
+        }
+        let op = if opc == 16u32 && !u { LOP_SHRN }
+            else if opc == 17u32 && !u { LOP_RSHRN }
+            else if opc == 16u32 { LOP_QSHRUN }
+            else if opc == 17u32 { LOP_QRSHRUN }
+            else if opc == 18u32 { LOP_QSHRN }
+            else { LOP_QRSHRN }
+        let cnt = if scalar { 1u32 } else { 8u32 >> sz }
+        let part = if scalar { 0u32 } else { q }
+        return .Some(.Lanes {
+            plan: LanesPlan {
+                op: op,
+                unsigned: opc >= 18u32 && u,
+                width: sz,
+                count: cnt,
+                dst: LaneSpec { size: sz, offset: part * cnt },
+                keep: part != 0u32,
+                src: lane_low(sz + 1u32),
+                is_reg: false,
+                rhs_reg: 0u32,
+                rhs_lane: lane_low(0u32),
+                rhs_bidx: -1i32,
+                rhs_imm: rsh.to_u64()
+            }
+        })
+    }
+    if opc == 20u32 {
+        if scalar || sz == 3u32 {
+            return .None
+        }
+        let cnt = 8u32 >> sz
+        return .Some(.Lanes {
+            plan: LanesPlan {
+                op: LOP_SHLLI,
+                unsigned: u,
+                width: sz,
+                count: cnt,
+                dst: lane_low(sz + 1u32),
+                keep: false,
+                src: LaneSpec { size: sz, offset: q * cnt },
+                is_reg: false,
+                rhs_reg: 0u32,
+                rhs_lane: lane_low(0u32),
+                rhs_bidx: -1i32,
+                rhs_imm: lsh.to_u64()
+            }
+        })
+    }
+    if count == 0u32 || (scalar && sz != 3u32 && opc != 12u32 && opc != 14u32) {
+        return .None
+    }
+    if opc == 0u32 || opc == 2u32 {
+        return .Some(.ShiftRight { size: sz, count: count, amount: rsh, unsigned: u, add: opc == 2u32 })
+    }
+    if opc == 4u32 { return .Some(.Lanes { plan: lanes_same_imm(LOP_RSHRI, u, sz, count, rsh.to_u64()) }) }
+    if opc == 6u32 { return .Some(.Lanes { plan: lanes_same_imm(LOP_RSRAI, u, sz, count, rsh.to_u64()) }) }
+    if opc == 8u32 && u { return .Some(.Lanes { plan: lanes_same_imm(LOP_SRI, false, sz, count, rsh.to_u64()) }) }
+    if opc == 10u32 && u { return .Some(.Lanes { plan: lanes_same_imm(LOP_SLI, false, sz, count, lsh.to_u64()) }) }
+    if opc == 10u32 { return .Some(.ShiftLeft { size: sz, count: count, amount: lsh }) }
+    if opc == 12u32 && u { return .Some(.Lanes { plan: lanes_same_imm(LOP_QSHLUI, false, sz, count, lsh.to_u64()) }) }
+    if opc == 14u32 { return .Some(.Lanes { plan: lanes_same_imm(LOP_QSHLI, u, sz, count, lsh.to_u64()) }) }
+    .None
+}
+
+@overflow(wrap)
+pub fn exec_vector_shift(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(kind) = decode_vector_shift(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let d = cpu.bits(w, 0u32, 5u32).to_u64()
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+    let src = c.v[n]
+    let old = c.v[d]
+    let result = cpu.VReg.zero()
+
+    match kind {
+        .Lanes { plan } => {
+            plan.execute(mut c, w)
+            return
+        }
+        .ShiftLeft { size, count, amount } => {
+            for i in 0u32..count {
+                let x = cpu.lane_get(src, size, i)
+                cpu.lane_set(mut result, size, i, x << amount.to_u64())
+            }
+        }
+        .ShiftRight { size, count, amount, unsigned, add } => {
+            let width = 8u32 << size
+            let sclamp = if amount > width - 1u32 { width - 1u32 } else { amount }
+            for i in 0u32..count {
+                let x = cpu.lane_get(src, size, i)
+                let term = if unsigned {
+                    if amount >= width { 0u64 } else { x >> amount.to_u64() }
+                } else {
+                    (lsx(x, size) >> sclamp.to_i64()).to_u64()
+                }
+                let val = if add { cpu.lane_get(old, size, i) + term } else { term }
+                cpu.lane_set(mut result, size, i, val)
+            }
+        }
+        .Fixed { size, count, fbits, unsigned, to_float } => {
+            let fpcr = c.fpcr
+            for i in 0u32..count {
+                let value = cpu.lane_get(src, size, i)
+                let converted: u64 = if size == 2u32 && to_float {
+                    fromint_s_fpcr(fpcr, value, 32i32, unsigned, fbits).to_bits().to_u64()
+                } else if size == 2u32 {
+                    cpu_fp.toint_s(fpcr, std.f32.from_bits(value.to_u32()), 3i32, fbits, 32i32, unsigned)
+                } else if to_float {
+                    fromint_d_fpcr(fpcr, value, 64i32, unsigned, fbits).to_bits()
+                } else {
+                    cpu_fp.toint_d(fpcr, std.f64.from_bits(value), 3i32, fbits, 64i32, unsigned)
+                }
+                cpu.lane_set(mut result, size, i, converted)
+            }
+        }
+    }
+    c.v[d] = result
+}

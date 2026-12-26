@@ -1,0 +1,588 @@
+namespace guest_image
+
+pub enum Error {
+    Message { detail: str },
+}
+
+pub struct Manifest {
+    pub schema: u32,
+    pub modules: Vec<Module>,
+    pub image: Vec<Word>,
+    pub sets: Vec<Set>,
+    pub page: u64,
+    pub scene: Option<Scene>,
+}
+
+pub struct Module {
+    pub name: str,
+    pub base: u64,
+    pub size: u64,
+    pub text_start: u64,
+    pub text_end: u64,
+    pub entries: Vec<u64>,
+}
+
+@derive(Copy)
+pub struct Word {
+    pub pc: u64,
+    pub original: u32,
+    pub replacement: u32,
+}
+
+pub struct Set {
+    pub name: str,
+    pub env: str,
+    pub default_on: bool,
+}
+
+@derive(Copy)
+pub struct Scene {
+    pub set: u32,
+    pub offset: u32,
+}
+
+pub struct HashEntry {
+    pub name: str,
+    pub sha256: str,
+}
+
+pub struct Expected {
+    pub exefs_sha256: Vec<HashEntry>,
+}
+
+fn err(detail: str) -> Error {
+    .Message { detail: detail.clone() }
+}
+
+fn fail_msg<T>(detail: str) -> T fails { Error } {
+    fail err(detail)
+}
+
+fn read_u32(mut p: std.json.Pull, field: str) -> u32 fails { Error } {
+    let v = p.read_u64() catch {
+        std.json.Bad { .. } => fail err("invalid u32 field: $field")
+    }
+    if v > 0xFFFF_FFFF {
+        fail err("u32 overflow in field: $field")
+    }
+    v.to_u32()
+}
+
+fn read_u64(mut p: std.json.Pull, field: str) -> u64 fails { Error } {
+    p.read_u64() catch {
+        std.json.Bad { .. } => fail err("invalid u64 field: $field")
+    }
+}
+
+fn read_str(mut p: std.json.Pull, field: str) -> str fails { Error } {
+    p.read_str() catch {
+        std.json.Bad { .. } => fail err("invalid string field: $field")
+    }
+}
+
+fn read_bool(mut p: std.json.Pull, field: str) -> bool fails { Error } {
+    p.read_bool() catch {
+        std.json.Bad { .. } => fail err("invalid bool field: $field")
+    }
+}
+
+fn eq_ascii(raw: [u8], want: str) -> bool {
+    if raw.len() != want.len() {
+        return false
+    }
+    for i in 0..raw.len() {
+        if raw[i] != want.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_module(mut p: std.json.Pull) -> Module fails { Error } {
+    p.enter_object() catch {
+        std.json.Bad { .. } => fail err("expected module object")
+    }
+    let name: Option<str> = .None
+    let base: Option<u64> = .None
+    let size: Option<u64> = .None
+    let text_start: Option<u64> = .None
+    let text_end: Option<u64> = .None
+    let entries: Option<Vec<u64>> = .None
+    let scratch = std.bytes.Bytes.new()
+    loop {
+        let key_opt = p.next_field_key_bytes(mut scratch) catch {
+            std.json.Bad { .. } => fail err("invalid module field")
+        }
+        let .Some(key) = key_opt else { break }
+        if eq_ascii(key, "name") {
+            name = .Some(read_str(mut p, "module.name")?)
+        } else if eq_ascii(key, "base") {
+            base = .Some(read_u64(mut p, "module.base")?)
+        } else if eq_ascii(key, "size") {
+            size = .Some(read_u64(mut p, "module.size")?)
+        } else if eq_ascii(key, "text") {
+            p.enter_array() catch {
+                std.json.Bad { .. } => fail err("expected module.text array")
+            }
+            let first_opt = p.next_elem_kind() catch {
+                std.json.Bad { .. } => fail err("invalid module.text[0]")
+            }
+            if first_opt is .None {
+                fail err("module.text requires 2 elements")
+            }
+            let t0 = read_u64(mut p, "module.text[0]")?
+            let second_opt = p.next_elem_kind() catch {
+                std.json.Bad { .. } => fail err("invalid module.text[1]")
+            }
+            if second_opt is .None {
+                fail err("module.text requires 2 elements")
+            }
+            let t1 = read_u64(mut p, "module.text[1]")?
+            let extra_opt = p.next_elem_kind() catch {
+                std.json.Bad { .. } => fail err("invalid module.text trailing")
+            }
+            if extra_opt is .Some(_) {
+                fail err("module.text requires exactly 2 elements")
+            }
+            text_start = .Some(t0)
+            text_end = .Some(t1)
+        } else if eq_ascii(key, "entries") {
+            p.enter_array() catch {
+                std.json.Bad { .. } => fail err("expected module.entries array")
+            }
+            let list: Vec<u64> = Vec.with_capacity(4096)
+            loop {
+                let kind_opt = p.next_elem_kind() catch {
+                    std.json.Bad { .. } => fail err("invalid module.entries element")
+                }
+                if kind_opt is .None {
+                    break
+                }
+                list.push(read_u64(mut p, "module.entries[]")?)
+            }
+            entries = .Some(move list)
+        } else {
+            p.skip_value() catch {
+                std.json.Bad { .. } => fail err("invalid skipped field in module")
+            }
+        }
+    }
+    let .Some(m_name) = name else { return fail_msg("missing module.name")? }
+    let .Some(m_base) = base else { return fail_msg("missing module.base")? }
+    let .Some(m_size) = size else { return fail_msg("missing module.size")? }
+    let .Some(m_t0) = text_start else { return fail_msg("missing module.text")? }
+    let .Some(m_t1) = text_end else { return fail_msg("missing module.text")? }
+    let .Some(m_entries) = entries else { return fail_msg("missing module.entries")? }
+    Module {
+        name: move m_name,
+        base: m_base,
+        size: m_size,
+        text_start: m_t0,
+        text_end: m_t1,
+        entries: move m_entries,
+    }
+}
+
+fn parse_word(mut p: std.json.Pull) -> Word fails { Error } {
+    p.enter_object() catch {
+        std.json.Bad { .. } => fail err("expected image word object")
+    }
+    let pc: Option<u64> = .None
+    let original: Option<u32> = .None
+    let replacement: Option<u32> = .None
+    let scratch = std.bytes.Bytes.new()
+    loop {
+        let key_opt = p.next_field_key_bytes(mut scratch) catch {
+            std.json.Bad { .. } => fail err("invalid image word field")
+        }
+        let .Some(key) = key_opt else { break }
+        if eq_ascii(key, "pc") {
+            pc = .Some(read_u64(mut p, "image.pc")?)
+        } else if eq_ascii(key, "original") {
+            original = .Some(read_u32(mut p, "image.original")?)
+        } else if eq_ascii(key, "replacement") {
+            replacement = .Some(read_u32(mut p, "image.replacement")?)
+        } else {
+            p.skip_value() catch {
+                std.json.Bad { .. } => fail err("invalid skipped field in image word")
+            }
+        }
+    }
+    let .Some(w_pc) = pc else { return fail_msg("missing image.pc")? }
+    let .Some(w_orig) = original else { return fail_msg("missing image.original")? }
+    let .Some(w_repl) = replacement else { return fail_msg("missing image.replacement")? }
+    Word { pc: w_pc, original: w_orig, replacement: w_repl }
+}
+
+fn parse_set(mut p: std.json.Pull) -> Set fails { Error } {
+    p.enter_object() catch {
+        std.json.Bad { .. } => fail err("expected patch set object")
+    }
+    let name: Option<str> = .None
+    let env: Option<str> = .None
+    let default_on: Option<bool> = .None
+    let scratch = std.bytes.Bytes.new()
+    loop {
+        let key_opt = p.next_field_key_bytes(mut scratch) catch {
+            std.json.Bad { .. } => fail err("invalid patch set field")
+        }
+        let .Some(key) = key_opt else { break }
+        if eq_ascii(key, "name") {
+            name = .Some(read_str(mut p, "set.name")?)
+        } else if eq_ascii(key, "env") {
+            env = .Some(read_str(mut p, "set.env")?)
+        } else if eq_ascii(key, "default_on") {
+            default_on = .Some(read_bool(mut p, "set.default_on")?)
+        } else {
+            p.skip_value() catch {
+                std.json.Bad { .. } => fail err("invalid skipped field in set")
+            }
+        }
+    }
+    let .Some(s_name) = name else { return fail_msg("missing set.name")? }
+    let .Some(s_env) = env else { return fail_msg("missing set.env")? }
+    let .Some(s_on) = default_on else { return fail_msg("missing set.default_on")? }
+    Set { name: move s_name, env: move s_env, default_on: s_on }
+}
+
+fn parse_scene(mut p: std.json.Pull) -> Option<Scene> fails { Error } {
+    let kind = p.peek_kind() catch {
+        std.json.Bad { .. } => fail err("invalid scene field")
+    }
+    if kind == .Null {
+        p.read_null() catch {
+            std.json.Bad { .. } => fail err("invalid null scene")
+        }
+        return .None
+    }
+    p.enter_object() catch {
+        std.json.Bad { .. } => fail err("expected scene object or null")
+    }
+    let set: Option<u32> = .None
+    let offset: Option<u32> = .None
+    let scratch = std.bytes.Bytes.new()
+    loop {
+        let key_opt = p.next_field_key_bytes(mut scratch) catch {
+            std.json.Bad { .. } => fail err("invalid scene field")
+        }
+        let .Some(key) = key_opt else { break }
+        if eq_ascii(key, "set") {
+            set = .Some(read_u32(mut p, "scene.set")?)
+        } else if eq_ascii(key, "offset") {
+            offset = .Some(read_u32(mut p, "scene.offset")?)
+        } else {
+            p.skip_value() catch {
+                std.json.Bad { .. } => fail err("invalid skipped field in scene")
+            }
+        }
+    }
+    let .Some(sc_set) = set else { return fail_msg("missing scene.set")? }
+    let .Some(sc_off) = offset else { return fail_msg("missing scene.offset")? }
+    .Some(Scene { set: sc_set, offset: sc_off })
+}
+
+pub fn parse_manifest(bytes: [u8]) -> Manifest fails { Error } {
+    let p = std.json.Pull.new(bytes)
+    p.enter_object() catch {
+        std.json.Bad { .. } => fail err("expected manifest JSON object")
+    }
+    let schema: Option<u32> = .None
+    let modules: Option<Vec<Module>> = .None
+    let image: Option<Vec<Word>> = .None
+    let sets: Option<Vec<Set>> = .None
+    let page: Option<u64> = .None
+    let scene: Option<Scene> = .None
+    let scratch = std.bytes.Bytes.new()
+    loop {
+        let key_opt = p.next_field_key_bytes(mut scratch) catch {
+            std.json.Bad { .. } => fail err("invalid manifest field")
+        }
+        let .Some(key) = key_opt else { break }
+        if eq_ascii(key, "schema") {
+            schema = .Some(read_u32(mut p, "schema")?)
+        } else if eq_ascii(key, "modules") {
+            p.enter_array() catch {
+                std.json.Bad { .. } => fail err("expected modules array")
+            }
+            let list: Vec<Module> = []
+            loop {
+                let kind_opt = p.next_elem_kind() catch {
+                    std.json.Bad { .. } => fail err("invalid modules element")
+                }
+                if kind_opt is .None {
+                    break
+                }
+                list.push(parse_module(mut p)?)
+            }
+            modules = .Some(move list)
+        } else if eq_ascii(key, "image") {
+            p.enter_array() catch {
+                std.json.Bad { .. } => fail err("expected image array")
+            }
+            let list: Vec<Word> = []
+            loop {
+                let kind_opt = p.next_elem_kind() catch {
+                    std.json.Bad { .. } => fail err("invalid image element")
+                }
+                if kind_opt is .None {
+                    break
+                }
+                list.push(parse_word(mut p)?)
+            }
+            image = .Some(move list)
+        } else if eq_ascii(key, "sets") {
+            p.enter_array() catch {
+                std.json.Bad { .. } => fail err("expected sets array")
+            }
+            let list: Vec<Set> = []
+            loop {
+                let kind_opt = p.next_elem_kind() catch {
+                    std.json.Bad { .. } => fail err("invalid sets element")
+                }
+                if kind_opt is .None {
+                    break
+                }
+                list.push(parse_set(mut p)?)
+            }
+            sets = .Some(move list)
+        } else if eq_ascii(key, "page") {
+            page = .Some(read_u64(mut p, "page")?)
+        } else if eq_ascii(key, "scene") {
+            scene = parse_scene(mut p)?
+        } else {
+            p.skip_value() catch {
+                std.json.Bad { .. } => fail err("invalid skipped field in manifest")
+            }
+        }
+    }
+    let trailing = p.next_doc() catch {
+        std.json.Bad { .. } => fail err("trailing garbage in manifest JSON")
+    }
+    if trailing is .Some(_) {
+        fail err("unexpected trailing document in manifest JSON")
+    }
+    let .Some(m_schema) = schema else { return fail_msg("missing manifest.schema")? }
+    let .Some(m_modules) = modules else { return fail_msg("missing manifest.modules")? }
+    let .Some(m_image) = image else { return fail_msg("missing manifest.image")? }
+    let .Some(m_sets) = sets else { return fail_msg("missing manifest.sets")? }
+    let .Some(m_page) = page else { return fail_msg("missing manifest.page")? }
+    Manifest {
+        schema: m_schema,
+        modules: move m_modules,
+        image: move m_image,
+        sets: move m_sets,
+        page: m_page,
+        scene,
+    }
+}
+
+fn compare_str_bytes(a: str, b: str) -> Ordering {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab < bb {
+            return .Less
+        }
+        if ab > bb {
+            return .Greater
+        }
+    }
+    if a.len() < b.len() {
+        .Less
+    } else if a.len() > b.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+pub fn parse_expected(bytes: [u8]) -> Expected fails { Error } {
+    let p = std.json.Pull.new(bytes)
+    p.enter_object() catch {
+        std.json.Bad { .. } => fail err("expected ExeFS JSON object")
+    }
+    let found_map = false
+    let entries_map: Map<str, str> = Map.new()
+    let scratch = std.bytes.Bytes.new()
+    loop {
+        let key_opt = p.next_field_key_bytes(mut scratch) catch {
+            std.json.Bad { .. } => fail err("invalid expected JSON field")
+        }
+        let .Some(key) = key_opt else { break }
+        if eq_ascii(key, "exefs_sha256") {
+            p.enter_object() catch {
+                std.json.Bad { .. } => fail err("expected exefs_sha256 object")
+            }
+            let inner_scratch = std.bytes.Bytes.new()
+            loop {
+                let name_opt = p.next_field_key_bytes(mut inner_scratch) catch {
+                    std.json.Bad { .. } => fail err("invalid exefs_sha256 key")
+                }
+                let .Some(name_bytes) = name_opt else { break }
+                let name = std.text.from_utf8_slice(name_bytes) catch {
+                    std.Malformed { .. } => fail err("invalid UTF-8 in exefs_sha256 key")
+                }
+                let hash = read_str(mut p, "exefs_sha256 value")?
+                entries_map.insert(move name, move hash)
+            }
+            found_map = true
+        } else {
+            p.skip_value() catch {
+                std.json.Bad { .. } => fail err("invalid skipped field in expected JSON")
+            }
+        }
+    }
+    let trailing = p.next_doc() catch {
+        std.json.Bad { .. } => fail err("trailing garbage in expected JSON")
+    }
+    if trailing is .Some(_) {
+        fail err("unexpected trailing document in expected JSON")
+    }
+    if !found_map {
+        fail err("missing exefs_sha256")
+    }
+    // Emit entries in lexicographical key order to match Rust BTreeMap<String, String>.
+    let list: Vec<HashEntry> = Vec.with_capacity(entries_map.len())
+    let keys = entries_map.keys_view()
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let v = entries_map.lookup(k) ?? ""
+        list.push(HashEntry { name: k.clone(), sha256: move v })
+    }
+    list.sort_by { a, b => compare_str_bytes(a.name, b.name) }
+    Expected { exefs_sha256: move list }
+}
+
+fn is_valid_exefs_name_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+        || b == '.'
+}
+
+fn is_ascii_hexdigit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+fn contains_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0 {
+            return true
+        }
+    }
+    false
+}
+
+fn expected_contains(expected: Expected, name: str) -> bool {
+    for i in 0..expected.exefs_sha256.len() {
+        if expected.exefs_sha256[i].name == name {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Manifest.validate(m: Manifest, expected: Expected) fails { Error } {
+    if m.schema != 1 || m.modules.len() < 1 || m.modules.len() > 16 {
+        fail err("invalid execution manifest schema or module count")
+    }
+    if expected.exefs_sha256.len() < 1 || expected.exefs_sha256.len() > 32 {
+        fail err("invalid ExeFS inventory size")
+    }
+    for i in 0..expected.exefs_sha256.len() {
+        let name = expected.exefs_sha256[i].name
+        let hash = expected.exefs_sha256[i].sha256
+        if name == "" || name == "." || name == ".." || hash.len() != 64 {
+            fail err("invalid ExeFS inventory metadata")
+        }
+        for j in 0..name.len() {
+            if !is_valid_exefs_name_byte(name.byte(j)) {
+                fail err("invalid ExeFS inventory metadata")
+            }
+        }
+        for j in 0..hash.len() {
+            if !is_ascii_hexdigit(hash.byte(j)) {
+                fail err("invalid ExeFS inventory metadata")
+            }
+        }
+    }
+    let last_end: u64 = 0
+    let names: std.Set<str> = std.Set.new()
+    for i in 0..m.modules.len() {
+        let module = m.modules[i]
+        if module.size > std.u64.MAX - module.base {
+            fail err("module address overflow")
+        }
+        let image_end = module.base + module.size
+        let t0 = module.text_start
+        let t1 = module.text_end
+        if !names.insert(module.name.clone())
+            || !expected_contains(expected, module.name)
+            || module.base < last_end
+            || t0 < module.base
+            || t1 > image_end
+            || t0 >= t1
+            || ((t0 | t1) & 3) != 0
+            || module.entries.is_empty()
+        {
+            fail err("invalid declared entries, range or identity: ${module.name}")
+        }
+        let prev: u64 = 0
+        for j in 0..module.entries.len() {
+            let pc = module.entries[j]
+            if (pc & 3) != 0 || pc < t0 || pc >= t1 {
+                fail err("invalid declared entries, range or identity: ${module.name}")
+            }
+            if j > 0 && prev >= pc {
+                fail err("invalid declared entries, range or identity: ${module.name}")
+            }
+            prev = pc
+        }
+        last_end = image_end
+    }
+    if m.image.len() > 1_000_000 {
+        fail err("invalid image patch inventory")
+    }
+    let words: std.Set<u64> = std.Set.new()
+    for i in 0..m.image.len() {
+        let word = m.image[i]
+        if (word.pc & 3) != 0 || !words.insert(word.pc) {
+            fail err("invalid image patch inventory")
+        }
+        let in_module = for j in 0..m.modules.len() {
+            let module = m.modules[j]
+            if word.pc >= module.base
+                && word.pc <= std.u64.MAX - 4
+                && word.pc + 4 <= module.base + module.size
+            {
+                break true
+            }
+        } else {
+            false
+        }
+        if !in_module {
+            fail err("invalid image patch inventory")
+        }
+    }
+    if m.sets.len() > 65536 || (m.page & 4095) != 0 || (!m.sets.is_empty() && m.page == 0) {
+        fail err("invalid runtime patch inventory")
+    }
+    let seen_sets: std.Set<str> = std.Set.new()
+    for i in 0..m.sets.len() {
+        let s = m.sets[i]
+        if s.name.is_empty()
+            || contains_nul(s.name)
+            || contains_nul(s.env)
+            || !seen_sets.insert(s.name.clone())
+        {
+            fail err("invalid runtime patch inventory")
+        }
+    }
+    if m.scene is .Some(sc) {
+        if sc.set.to_u64() >= m.sets.len() || (sc.offset & 3) != 0 || sc.offset > 4088 {
+            fail err("invalid runtime patch inventory")
+        }
+    }
+}

@@ -1,0 +1,222 @@
+namespace cpu_runtime
+
+// Exclusive monitor, 128-bit compare-and-swap, LSE min/max, and exclusive instruction dispatch.
+// Ported from `cpu/src/exclusive.rs` and `lifter/src/runtime/exclusive.rs`
+// (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@inline(always)
+pub fn ldx8(mut c: cpu.Cpu, addr: u64) -> u64 needs { CpuHwRaw } {
+    let v = CpuHwRaw.load_acq8(addr).to_u64()
+    c.excl_addr = addr
+    c.excl_val = v
+    v
+}
+
+@inline(always)
+pub fn ldx16(mut c: cpu.Cpu, addr: u64) -> u64 needs { CpuHwRaw } {
+    let v = CpuHwRaw.load_acq16(addr).to_u64()
+    c.excl_addr = addr
+    c.excl_val = v
+    v
+}
+
+@inline(always)
+pub fn ldx32(mut c: cpu.Cpu, addr: u64) -> u64 needs { CpuHwRaw } {
+    let v = CpuHwRaw.load_acq32(addr).to_u64()
+    c.excl_addr = addr
+    c.excl_val = v
+    v
+}
+
+@inline(always)
+pub fn ldx64(mut c: cpu.Cpu, addr: u64) -> u64 needs { CpuHwRaw } {
+    let v = CpuHwRaw.load_acq64(addr)
+    c.excl_addr = addr
+    c.excl_val = v
+    v
+}
+
+@inline(always)
+pub fn stx8(mut c: cpu.Cpu, addr: u64, val: u64) -> u32 needs { CpuHwRaw } {
+    if c.excl_addr != addr { return 1u32 }
+    c.excl_addr = std.u64.MAX
+    let expected = c.excl_val.to_u8()
+    if CpuHwRaw.cas8(addr, mut expected, val.to_u8()) != 0u32 { 0u32 } else { 1u32 }
+}
+
+@inline(always)
+pub fn stx16(mut c: cpu.Cpu, addr: u64, val: u64) -> u32 needs { CpuHwRaw } {
+    if c.excl_addr != addr { return 1u32 }
+    c.excl_addr = std.u64.MAX
+    let expected = c.excl_val.to_u16()
+    if CpuHwRaw.cas16(addr, mut expected, val.to_u16()) != 0u32 { 0u32 } else { 1u32 }
+}
+
+@inline(always)
+pub fn stx32(mut c: cpu.Cpu, addr: u64, val: u64) -> u32 needs { CpuHwRaw } {
+    if c.excl_addr != addr { return 1u32 }
+    c.excl_addr = std.u64.MAX
+    let expected = c.excl_val.to_u32()
+    if CpuHwRaw.cas32(addr, mut expected, val.to_u32()) != 0u32 { 0u32 } else { 1u32 }
+}
+
+@inline(always)
+pub fn stx64(mut c: cpu.Cpu, addr: u64, val: u64) -> u32 needs { CpuHwRaw } {
+    if c.excl_addr != addr { return 1u32 }
+    c.excl_addr = std.u64.MAX
+    let expected = c.excl_val
+    if CpuHwRaw.cas64(addr, mut expected, val) != 0u32 { 0u32 } else { 1u32 }
+}
+
+@inline(always)
+pub fn ldxp128(mut c: cpu.Cpu, addr: u64) -> (u64, u64) needs { CpuHwRaw } {
+    let hi: u64 = 0u64
+    let lo = CpuHwRaw.load128(addr, mut hi)
+    c.excl_addr = addr
+    c.excl_val = lo
+    c.excl_val_hi = hi
+    (lo, hi)
+}
+
+@inline(always)
+pub fn stxp128(mut c: cpu.Cpu, addr: u64, lo: u64, hi: u64) -> u32 needs { CpuHwRaw } {
+    if c.excl_addr != addr { return 1u32 }
+    c.excl_addr = std.u64.MAX
+    let exp_lo = c.excl_val
+    let exp_hi = c.excl_val_hi
+    if CpuHwRaw.cas128(addr, mut exp_lo, mut exp_hi, lo, hi) != 0u32 { 0u32 } else { 1u32 }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn pair32(a: u64, b: u64) -> u64 {
+    (a & 0xffff_ffffu64) | (b << 32u64)
+}
+
+/// Decode and execute an AArch64 exclusive / load-acquire / store-release / CAS / CASP word.
+/// Traps via `CpuHwRaw.trap()` if the word does not decode (corrupt compiler product).
+@overflow(wrap)
+pub fn exec_exclusive(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    if (w & 0x3f00_0000u32) != 0x0800_0000u32 {
+        CpuHwRaw.trap()
+    }
+    let size = cpu.bits(w, 30u32, 2u32)
+    let ordered = cpu.bits(w, 23u32, 1u32) != 0u32
+    let load = cpu.bits(w, 22u32, 1u32) != 0u32
+    let pair = cpu.bits(w, 21u32, 1u32) != 0u32
+    let rs = cpu.bits(w, 16u32, 5u32).to_u64()
+    let rt2 = cpu.bits(w, 10u32, 5u32).to_u64()
+    let rn = cpu.bits(w, 5u32, 5u32).to_u64()
+    let rt = cpu.bits(w, 0u32, 5u32).to_u64()
+
+    let addr = c.base(rn)
+    let a = c.gpr(rt)
+    let b = c.gpr(rt2)
+    let expected = c.gpr(rs)
+
+    if pair {
+        if ordered && rt2 == 31u64 {
+            // CAS
+            let observed: u64 = if size == 0u32 {
+                let exp = expected.to_u8()
+                let _ = CpuHwRaw.cas8(addr, mut exp, a.to_u8())
+                exp.to_u64()
+            } else if size == 1u32 {
+                let exp = expected.to_u16()
+                let _ = CpuHwRaw.cas16(addr, mut exp, a.to_u16())
+                exp.to_u64()
+            } else if size == 2u32 {
+                let exp = expected.to_u32()
+                let _ = CpuHwRaw.cas32(addr, mut exp, a.to_u32())
+                exp.to_u64()
+            } else {
+                let exp = expected
+                let _ = CpuHwRaw.cas64(addr, mut exp, a)
+                exp
+            }
+            c.put_gpr(rs, size == 3u32, observed)
+            return
+        }
+        if ordered {
+            CpuHwRaw.trap()
+        }
+        if size >= 2u32 {
+            let wide = size == 3u32
+            if load && rs == 31u64 {
+                // LDXP / LDAXP
+                if wide {
+                    let (lo, hi) = ldxp128(mut c, addr)
+                    c.put_gpr(rt, true, lo)
+                    c.put_gpr(rt2, true, hi)
+                } else {
+                    let v = ldx64(mut c, addr)
+                    c.put_gpr(rt, false, v)
+                    c.put_gpr(rt2, false, v >> 32u64)
+                }
+                return
+            }
+            if !load {
+                // STXP / STLXP
+                let status = if wide {
+                    stxp128(mut c, addr, a, b)
+                } else {
+                    stx64(mut c, addr, pair32(a, b))
+                }
+                c.put_gpr(rs, false, status.to_u64())
+                return
+            }
+            CpuHwRaw.trap()
+        }
+        if rt2 == 31u64 && ((rs | rt) & 1u64) == 0u64 {
+            // CASP
+            let wide = size == 1u32
+            let expect_hi = c.gpr(rs + 1u64)
+            let next_hi = c.gpr(rt + 1u64)
+            if wide {
+                let exp_lo = expected
+                let exp_hi = expect_hi
+                let _ = CpuHwRaw.cas128(addr, mut exp_lo, mut exp_hi, a, next_hi)
+                c.put_gpr(rs, true, exp_lo)
+                c.put_gpr(rs + 1u64, true, exp_hi)
+            } else {
+                let exp = pair32(expected, expect_hi)
+                let _ = CpuHwRaw.cas64(addr, mut exp, pair32(a, next_hi))
+                c.put_gpr(rs, false, exp)
+                c.put_gpr(rs + 1u64, false, exp >> 32u64)
+            }
+            return
+        }
+        CpuHwRaw.trap()
+    }
+
+    if rt2 != 31u64 || ((load || ordered) && rs != 31u64) {
+        CpuHwRaw.trap()
+    }
+
+    let monitor = !ordered
+    if load {
+        let value: u64 = if monitor {
+            if size == 0u32 { ldx8(mut c, addr) }
+            else if size == 1u32 { ldx16(mut c, addr) }
+            else if size == 2u32 { ldx32(mut c, addr) }
+            else { ldx64(mut c, addr) }
+        } else {
+            if size == 0u32 { CpuHwRaw.load_acq8(addr).to_u64() }
+            else if size == 1u32 { CpuHwRaw.load_acq16(addr).to_u64() }
+            else if size == 2u32 { CpuHwRaw.load_acq32(addr).to_u64() }
+            else { CpuHwRaw.load_acq64(addr) }
+        }
+        c.put_gpr(rt, size == 3u32, value)
+    } else if monitor {
+        let status: u32 = if size == 0u32 { stx8(mut c, addr, a) }
+            else if size == 1u32 { stx16(mut c, addr, a) }
+            else if size == 2u32 { stx32(mut c, addr, a) }
+            else { stx64(mut c, addr, a) }
+        c.put_gpr(rs, false, status.to_u64())
+    } else {
+        if size == 0u32 { CpuHwRaw.store_rel8(addr, a.to_u8()) }
+        else if size == 1u32 { CpuHwRaw.store_rel16(addr, a.to_u16()) }
+        else if size == 2u32 { CpuHwRaw.store_rel32(addr, a.to_u32()) }
+        else { CpuHwRaw.store_rel64(addr, a) }
+    }
+}

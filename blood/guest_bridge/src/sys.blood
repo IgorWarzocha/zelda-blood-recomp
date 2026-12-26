@@ -1,0 +1,81 @@
+namespace guest_bridge
+
+// Machine/OS/TLS primitives provided by `csrc/bridge_sys.c`.
+
+pub shareable extern service BridgeSys {
+    // TLS
+    fn current_frame() -> u64 = "zg_br_current_frame"
+    fn set_current_frame(frame: u64) = "zg_br_set_current_frame"
+    fn base_frame() -> u64 = "zg_br_base_frame"
+    fn set_base_frame(frame: u64) = "zg_br_set_base_frame"
+    fn current_fiber() -> u64 = "zg_br_current_fiber"
+    fn set_current_fiber(fiber: u64) = "zg_br_set_current_fiber"
+    fn swap_leaving_fiber(fiber: u64) -> u64 = "zg_br_swap_leaving_fiber"
+    fn base_sp_addr() -> u64 = "zg_br_base_sp_addr"
+    fn base_sp() -> u64 = "zg_br_base_sp"
+    fn code_cache_addr() -> u64 = "zg_br_code_cache_addr"
+
+    // MXCSR
+    fn stmxcsr() -> u32 = "zg_br_stmxcsr"
+    fn ldmxcsr(v: u32) = "zg_br_ldmxcsr"
+
+    // Clock & OS
+    fn monotonic_ns(mut out_ns: u64) -> i32 = "zg_br_monotonic_ns"
+    fn fiber_alloc(
+        fiber_bytes: u64,
+        stack_bytes: u64,
+        mut out_mapping: u64,
+        mut out_mapping_size: u64,
+        mut out_err: i32
+    ) -> u64 = "zg_br_fiber_alloc"
+    fn fiber_free(fiber: u64, mapping: u64, mapping_size: u64) = "zg_br_fiber_free"
+    fn owner_token() -> u64 = "zg_br_owner_token"
+    fn stack_entry_addr() -> u64 = "zg_br_stack_entry_addr"
+    fn prepare_host_call_addr() -> u64 = "zg_br_prepare_host_call_addr"
+
+    // Atomics
+    fn atomic_load_u32_relaxed(addr: u64) -> u32 = "zg_br_atomic_load_u32_relaxed"
+    fn atomic_load_u32_acquire(addr: u64) -> u32 = "zg_br_atomic_load_u32_acquire"
+    fn atomic_store_u32_release(addr: u64, val: u32) = "zg_br_atomic_store_u32_release"
+    fn atomic_fetch_add_u32_relaxed(addr: u64, val: u32) -> u32 = "zg_br_atomic_fetch_add_u32_relaxed"
+    fn atomic_fetch_sub_u32_acq_rel(addr: u64, val: u32) -> u32 = "zg_br_atomic_fetch_sub_u32_acq_rel"
+    fn atomic_cas_u32_acq_rel(addr: u64, expected: u32, desired: u32) -> u32 = "zg_br_atomic_cas_u32_acq_rel"
+    fn scene_seq_next() -> u32 = "zg_br_scene_seq_next"
+
+    // Image metadata & raw memory
+    fn image_descriptor() -> u64 = "zg_br_image_descriptor"
+    fn image_patch_table() -> u64 = "zg_br_image_patch_table"
+    fn image_entries() -> u64 = "zg_br_image_entries"
+    fn patch_on_addr() -> u64 = "zg_br_patch_on_addr"
+    fn lookup_pc(pc: u64) -> u64 = "zg_br_lookup_pc"
+    fn search_overrides(overrides_addr: u64, count: u64, pc: u64) -> i32 = "zg_br_search_overrides"
+    fn read_u8(addr: u64) -> u8 = "zg_br_read_u8"
+    fn write_u8(addr: u64, v: u8) = "zg_br_write_u8"
+    fn read_u16(addr: u64) -> u16 = "zg_br_read_u16"
+    fn read_u32(addr: u64) -> u32 = "zg_br_read_u32"
+    fn write_u32(addr: u64, v: u32) = "zg_br_write_u32"
+    fn read_u64(addr: u64) -> u64 = "zg_br_read_u64"
+    fn write_u64(addr: u64, v: u64) = "zg_br_write_u64"
+    fn read_u64_vol(addr: u64) -> u64 = "zg_br_read_u64_vol"
+    fn write_u64_vol(addr: u64, v: u64) = "zg_br_write_u64_vol"
+    fn memcmp(a: u64, b: u64, n: u64) -> i32 = "zg_br_memcmp"
+    fn memcpy(dst: u64, src: u64, n: u64) = "zg_br_memcpy"
+    fn memset(dst: u64, val: u8, n: u64) = "zg_br_memset"
+    fn alloc_zero(n: u64) -> u64 = "zg_br_alloc_zero"
+    fn free_raw(ptr: u64) = "zg_br_free"
+    fn muldiv_u64(a: u64, b: u64, d: u64) -> u64 = "zg_br_muldiv_u64"
+    fn abort() = "zg_br_abort"
+
+    // Indirect host function-pointer dispatchers
+    fn call_callback(fn_addr: u64, ctx: u64, cpu: u64, tag: u32, a: u64, b: u64, reply: u64) = "zg_br_call_callback"
+    fn call_callback_counters(fn_addr: u64, ctx: u64, cpu: u64, snapshot: Counters, reply: u64) = "zg_br_call_callback_counters"
+    fn call_callback_dispatch(fn_addr: u64, ctx: u64, cpu: u64, mut dispatch: Dispatch, reply: u64) = "zg_br_call_callback_dispatch"
+    fn call_lease(fn_addr: u64, ctx: u64, imm: u32, x0: u64, pc: u64) -> ServiceLease = "zg_br_call_lease"
+    fn call_recorder(fn_addr: u64, ctx: u64, cpu: u64, ordinary: u64, recorder: u64) -> RecorderReceipt = "zg_br_call_recorder"
+    fn call_ticks(fn_addr: u64) -> u64 = "zg_br_call_ticks"
+    fn call_tick_hz(fn_addr: u64) -> u32 = "zg_br_call_tick_hz"
+    fn call_pacga(fn_addr: u64, data: u64, modifier: u64) -> u64 = "zg_br_call_pacga"
+
+    // Hot table address
+    fn hot_table() -> u64 = "zg_br_hot_table"
+}

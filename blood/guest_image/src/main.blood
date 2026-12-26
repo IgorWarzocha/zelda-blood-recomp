@@ -1,0 +1,179 @@
+namespace guest_image
+
+pub struct BuiltImage {
+    pub bytes: std.bytes.Bytes,
+    pub module_count: u64,
+    pub entry_count: u64,
+}
+
+fn emit_metadata(mut records: Records, manifest: Manifest, expected: Expected, tick_hz: u32) {
+    let module_rows: Vec<Row> = Vec.with_capacity(manifest.modules.len())
+    for i in 0..manifest.modules.len() {
+        let module = manifest.modules[i]
+        let row = Row.new(RAW_MODULE_SIZE)
+        row.put_ptr(0, records.string(module.name))
+        row.put_u64(8, module.base)
+        row.put_u64(16, module.size)
+        row.put_u64(24, module.entries.len())
+        module_rows.push(move row)
+    }
+    let modules = records.table("", RAW_MODULE_SIZE, 8, module_rows)
+
+    let hash_rows: Vec<Row> = Vec.with_capacity(expected.exefs_sha256.len())
+    for i in 0..expected.exefs_sha256.len() {
+        let entry = expected.exefs_sha256[i]
+        let row = Row.new(RAW_HASH_SIZE)
+        row.put_ptr(0, records.string(entry.name))
+        row.put_ptr(8, records.string(entry.sha256))
+        hash_rows.push(move row)
+    }
+    let hashes = records.table("", RAW_HASH_SIZE, 8, hash_rows)
+
+    let patch_rows: Vec<Row> = Vec.with_capacity(manifest.image.len())
+    for i in 0..manifest.image.len() {
+        let word = manifest.image[i]
+        let row = Row.new(IMAGE_PATCH_SIZE)
+        row.put_u64(0, word.pc)
+        row.put_u32(8, word.original)
+        row.put_u32(12, word.replacement)
+        patch_rows.push(move row)
+    }
+    let patches = records.table("", IMAGE_PATCH_SIZE, 8, patch_rows)
+
+    let desc = Row.new(DESCRIPTOR_SIZE)
+    desc.put_u32(0, IMAGE_ABI_VERSION)
+    desc.put_u32(4, CPU_SIZE)
+    desc.put_u32(8, CPU_ALIGN)
+    desc.put_u32(12, manifest.modules.len().to_u32())
+    desc.put_ptr(16, modules)
+    desc.put_u64(24, expected.exefs_sha256.len())
+    desc.put_ptr(32, hashes)
+    desc.put_u64(40, manifest.image.len())
+    desc.put_ptr(48, patches)
+    desc.put_u64(56, tick_hz.to_u64())
+    let desc_rows: Vec<Row> = [move desc]
+    let _ = records.table("cg_image_descriptor", DESCRIPTOR_SIZE, 8, desc_rows)
+}
+
+fn emit_patch_table(mut records: Records, manifest: Manifest) {
+    let set_rows: Vec<Row> = Vec.with_capacity(manifest.sets.len())
+    for i in 0..manifest.sets.len() {
+        let s = manifest.sets[i]
+        let row = Row.new(RAW_SET_SIZE)
+        row.put_ptr(0, records.string(s.name))
+        row.put_ptr(8, records.string(s.env))
+        let on_u32: u32 = if s.default_on { 1 } else { 0 }
+        row.put_u32(16, on_u32)
+        set_rows.push(move row)
+    }
+    let sets = records.table("", RAW_SET_SIZE, 8, set_rows)
+
+    let scene_set: u32 = match manifest.scene {
+        .Some(sc) => sc.set
+        .None => 0xFFFF_FFFF
+    }
+    let scene_offset: u32 = match manifest.scene {
+        .Some(sc) => sc.offset
+        .None => 0
+    }
+    let row = Row.new(RAW_TABLE_V2_SIZE)
+    row.put_u32(0, 2)
+    row.put_u32(4, manifest.sets.len().to_u32())
+    row.put_ptr(8, sets)
+    row.put_u64(16, manifest.page)
+    row.put_u32(24, scene_set)
+    row.put_u32(28, scene_offset)
+    let rows: Vec<Row> = [move row]
+    let _ = records.table("cg_image_patch_table", RAW_TABLE_V2_SIZE, 8, rows)
+    records.patch_flags(manifest.sets.len())
+}
+
+fn emit_directory(mut records: Records, manifest: Manifest) -> u64 {
+    let pcs = records.pc_table(manifest.modules.view_of())
+    let (functions, count) = records.function_table(manifest.modules.view_of())
+    let row = Row.new(ENTRY_TABLE_SIZE)
+    row.put_u64(0, count)
+    row.put_ptr(8, pcs)
+    row.put_ptr(16, functions)
+    let rows: Vec<Row> = [move row]
+    let _ = records.table("cg_image_entries", ENTRY_TABLE_SIZE, 8, rows)
+    count
+}
+
+pub fn compile_bytes(manifest_bytes: [u8], expected_bytes: [u8], tick_hz: u32) -> BuiltImage fails { Error } {
+    if tick_hz == 0 {
+        fail .Message { detail: "counter frequency must be nonzero" }
+    }
+    let manifest = parse_manifest(manifest_bytes)?
+    let expected = parse_expected(expected_bytes)?
+    manifest.validate(expected)?
+
+    let total_entries: u64 = 0
+    for i in 0..manifest.modules.len() {
+        total_entries += manifest.modules[i].entries.len()
+    }
+    let records = Records.new(total_entries)
+    emit_metadata(mut records, manifest, expected, tick_hz)
+    emit_patch_table(mut records, manifest)
+    let count = emit_directory(mut records, manifest)
+    let bytes = records.emit()
+    BuiltImage {
+        bytes: move bytes,
+        module_count: manifest.modules.len(),
+        entry_count: count,
+    }
+}
+
+fn compile_files(manifest_path: str, expected_path: str, tick_hz: u32, out_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let manifest_bytes = std.sys.Fs.read(manifest_path) catch {
+        std.sys.IoError { .. } => fail .Message { detail: "failed to read manifest: $manifest_path" }
+    }
+    let expected_bytes = std.sys.Fs.read(expected_path) catch {
+        std.sys.IoError { .. } => fail .Message { detail: "failed to read expected: $expected_path" }
+    }
+    let built = compile_bytes(manifest_bytes.view_of(), expected_bytes.view_of(), tick_hz)?
+    let fd = std.sys.Fs.open(out_path, .CreateNew) catch {
+        std.sys.IoError { .. } => fail .Message { detail: "failed to create output file: $out_path" }
+    }
+    let write_res = try std.sys.Fs.write_all(fd, built.bytes.view_of())
+    std.sys.Fs.close_quiet(move fd)
+    match write_res {
+        .Ok(_) => ()
+        .Err(_) => fail .Message { detail: "failed to write output file: $out_path" }
+    }
+    let line = "ELF guest metadata: ${built.module_count} verified modules, ${built.entry_count} required entries\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of()) catch {
+        std.sys.IoError { .. } => fail .Message { detail: "failed to write stdout" }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 4 {
+            std.sys.Stdio.eprintln("usage: guest-image MANIFEST EXPECTED TICK_HZ OUT.o")
+            return 1
+        }
+        let tick_hz = std.num.parse_u32(args[2]) catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("guest-image: invalid counter frequency: ${args[2]}")
+                return 1
+            }
+            std.Overflow { .. } => {
+                std.sys.Stdio.eprintln("guest-image: counter frequency out of range: ${args[2]}")
+                return 1
+            }
+        }
+        if tick_hz == 0 {
+            std.sys.Stdio.eprintln("guest-image: counter frequency must be nonzero")
+            return 1
+        }
+        match try compile_files(args[0], args[1], tick_hz, args[3]) {
+            .Ok(_) => 0
+            .Err(.Message { detail }) => {
+                std.sys.Stdio.eprintln("guest-image: $detail")
+                1
+            }
+        }
+    }
+}

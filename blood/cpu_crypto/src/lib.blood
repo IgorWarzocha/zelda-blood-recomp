@@ -1,7 +1,8 @@
 namespace cpu_crypto
 
-// Pure AArch64 CRC32, CRC32C, AES (AESE/AESD/AESMC/AESIMC), and SHA-1/SHA-256
+// Pure AArch64 CRC32, CRC32C, AES (AESE/AESD/AESMC/AESIMC), PMULL, and SHA-1/SHA-256
 // instruction kernels replacing `cpu/src/crypto.rs`.
+// Tables and algorithms follow `runtime/simd.h` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @overflow(wrap)
 @inline(always)
@@ -267,4 +268,18 @@ pub fn sha_misc(
         out_lo = b0.rotate_left(30).to_u64()
         out_hi = 0
     }
+}
+
+
+/// 64x64 carry-less (GF(2)) polynomial multiplication returning `(lo, hi)`.
+@overflow(wrap)
+pub fn pmul64(a: u64, b: u64) -> (u64, u64) {
+    let lo = a.clmul(b)
+    let hi: u64 = 0u64
+    for bit in 1u64..64u64 {
+        if ((b >> bit) & 1u64) != 0u64 {
+            hi ^= a >> (64u64 - bit)
+        }
+    }
+    (lo, hi)
 }

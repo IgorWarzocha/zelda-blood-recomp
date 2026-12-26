@@ -1,0 +1,203 @@
+namespace cpu_runtime
+
+// AdvSIMD vector & scalar FP binary, compare, pairwise, and FMA instruction execution.
+// Ported from `lifter/src/runtime/vector_fp.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum VfpShape {
+    Binary { op: i32 }
+    Compare { op: i32 }
+    Pair { op: i32 }
+    MultiplyAdd { subtract: bool, has_lane: bool, lane: u32 }
+    MultiplyLane { extend: bool, lane: u32 }
+}
+
+@derive(Copy, Eq)
+priv struct VfpPlan {
+    size: u32
+    lanes: u32
+    shape: VfpShape
+}
+
+@inline(always)
+pub fn vfp_binary_lane(fpcr: u64, size: u32, op: i32, a: u64, b: u64, d: u64) -> u64 needs { CpuHwRaw } {
+    if size == 2u32 {
+        op_s_fpcr(
+            fpcr,
+            op,
+            std.f32.from_bits(a.to_u32()),
+            std.f32.from_bits(b.to_u32()),
+            std.f32.from_bits(d.to_u32())
+        ).to_bits().to_u64()
+    } else {
+        op_d_fpcr(
+            fpcr,
+            op,
+            std.f64.from_bits(a),
+            std.f64.from_bits(b),
+            std.f64.from_bits(d)
+        ).to_bits()
+    }
+}
+
+@inline(always)
+pub fn vfp_compare_lane(fpcr: u64, size: u32, op: i32, a: u64, b: u64) -> u64 {
+    if size == 2u32 {
+        cpu_fp.vcmp_lane_s(fpcr, op, std.f32.from_bits(a.to_u32()), std.f32.from_bits(b.to_u32())).to_u64()
+    } else {
+        cpu_fp.vcmp_lane_d(fpcr, op, std.f64.from_bits(a), std.f64.from_bits(b))
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn vfp_neg_bits(size: u32, x: u64) -> u64 {
+    x ^ (1u64 << ((8u32 << size) - 1u32).to_u64())
+}
+
+@overflow(wrap)
+priv fn decode_vector_fp(w: u32) -> Option<VfpPlan> {
+    let .Some(scalar) = simd_scalar(w) else { return .None }
+    let q = cpu.bits(w, 30u32, 1u32)
+    let size = 2u32 + cpu.bits(w, 22u32, 1u32)
+    if !scalar && size == 3u32 && q == 0u32 {
+        return .None
+    }
+    let lanes = if scalar { 1u32 } else { (8u32 << q) >> size }
+    let u = cpu.bits(w, 29u32, 1u32)
+    let a = cpu.bits(w, 23u32, 1u32)
+    let op = cpu.bits(w, 11u32, 5u32)
+
+    if (w & 0x0120_0400u32) == 0x0020_0400u32 && op >= 24u32 {
+        let shape: VfpShape = if u == 0u32 && a == 0u32 && op == 28u32 {
+            .Compare { op: 0i32 }
+        } else if u == 1u32 && a == 0u32 && op == 28u32 {
+            .Compare { op: 1i32 }
+        } else if u == 1u32 && a == 1u32 && op == 28u32 {
+            .Compare { op: 2i32 }
+        } else if u == 1u32 && a == 0u32 && op == 29u32 {
+            .Compare { op: 3i32 }
+        } else if u == 1u32 && a == 1u32 && op == 29u32 {
+            .Compare { op: 4i32 }
+        } else if u == 0u32 && a == 0u32 && op == 27u32 {
+            .Binary { op: cpu_fp.FOP_MULX }
+        } else if u == 0u32 && a == 0u32 && op == 31u32 {
+            .Binary { op: cpu_fp.FOP_RECPS }
+        } else if u == 0u32 && a == 1u32 && op == 31u32 {
+            .Binary { op: cpu_fp.FOP_RSQRTS }
+        } else if u == 1u32 && a == 1u32 && op == 26u32 {
+            .Binary { op: cpu_fp.FOP_ABD }
+        } else if scalar {
+            return .None
+        } else if u == 1u32 && a == 0u32 && op == 24u32 {
+            .Pair { op: cpu_fp.FOP_MAXNM }
+        } else if u == 1u32 && a == 1u32 && op == 24u32 {
+            .Pair { op: cpu_fp.FOP_MINNM }
+        } else if u == 1u32 && a == 0u32 && op == 26u32 {
+            .Pair { op: cpu_fp.FOP_ADD }
+        } else if u == 1u32 && a == 0u32 && op == 30u32 {
+            .Pair { op: cpu_fp.FOP_MAX }
+        } else if u == 1u32 && a == 1u32 && op == 30u32 {
+            .Pair { op: cpu_fp.FOP_MIN }
+        } else if u == 0u32 && op == 25u32 {
+            .MultiplyAdd { subtract: a != 0u32, has_lane: false, lane: 0u32 }
+        } else if u == 0u32 && a == 0u32 && op == 24u32 {
+            .Binary { op: cpu_fp.FOP_MAXNM }
+        } else if u == 0u32 && a == 0u32 && op == 26u32 {
+            .Binary { op: cpu_fp.FOP_ADD }
+        } else if u == 0u32 && a == 0u32 && op == 30u32 {
+            .Binary { op: cpu_fp.FOP_MAX }
+        } else if u == 0u32 && a == 1u32 && op == 24u32 {
+            .Binary { op: cpu_fp.FOP_MINNM }
+        } else if u == 0u32 && a == 1u32 && op == 26u32 {
+            .Binary { op: cpu_fp.FOP_SUB }
+        } else if u == 0u32 && a == 1u32 && op == 30u32 {
+            .Binary { op: cpu_fp.FOP_MIN }
+        } else if u == 1u32 && a == 0u32 && op == 27u32 {
+            .Binary { op: cpu_fp.FOP_MUL }
+        } else if u == 1u32 && a == 0u32 && op == 31u32 {
+            .Binary { op: cpu_fp.FOP_DIV }
+        } else {
+            return .None
+        }
+        return .Some(VfpPlan { size: size, lanes: lanes, shape: shape })
+    }
+    if (w & 0x0100_0400u32) == 0x0100_0000u32 && a != 0u32 {
+        let l = cpu.bits(w, 21u32, 1u32)
+        let h = cpu.bits(w, 11u32, 1u32)
+        if size == 3u32 && l != 0u32 {
+            return .None
+        }
+        let lane = if size == 3u32 { h } else { (h << 1u32) | l }
+        let opc4 = cpu.bits(w, 12u32, 4u32)
+        let shape: VfpShape = if u == 0u32 && opc4 == 1u32 {
+            .MultiplyAdd { subtract: false, has_lane: true, lane: lane }
+        } else if u == 0u32 && opc4 == 5u32 {
+            .MultiplyAdd { subtract: true, has_lane: true, lane: lane }
+        } else if opc4 == 9u32 {
+            .MultiplyLane { extend: u != 0u32, lane: lane }
+        } else {
+            return .None
+        }
+        return .Some(VfpPlan { size: size, lanes: lanes, shape: shape })
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn exec_vector_fp(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(plan) = decode_vector_fp(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let d = cpu.bits(w, 0u32, 5u32).to_u64()
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+    let m = cpu.bits(w, 16u32, 5u32).to_u64()
+    let a = c.v[n]
+    let b = c.v[m]
+    let old = c.v[d]
+    let result = cpu.VReg.zero()
+    let fpcr = c.fpcr
+    for i in 0u32..plan.lanes {
+        let x = cpu.lane_get(a, plan.size, i)
+        let y = cpu.lane_get(b, plan.size, i)
+        let o = cpu.lane_get(old, plan.size, i)
+        let value: u64 = match plan.shape {
+            .Binary { op } => {
+                let x2 = if op == cpu_fp.FOP_RECPS || op == cpu_fp.FOP_RSQRTS {
+                    vfp_neg_bits(plan.size, x)
+                } else {
+                    x
+                }
+                vfp_binary_lane(fpcr, plan.size, op, x2, y, 0u64)
+            }
+            .Compare { op } => {
+                vfp_compare_lane(fpcr, plan.size, op, x, y)
+            }
+            .Pair { op } => {
+                let half = plan.lanes / 2u32
+                let src = if i < half { a } else { b }
+                let lane = if i < half { i } else { i - half }
+                vfp_binary_lane(
+                    fpcr,
+                    plan.size,
+                    op,
+                    cpu.lane_get(src, plan.size, 2u32 * lane),
+                    cpu.lane_get(src, plan.size, 2u32 * lane + 1u32),
+                    0u64
+                )
+            }
+            .MultiplyAdd { subtract, has_lane, lane } => {
+                let x2 = if subtract { vfp_neg_bits(plan.size, x) } else { x }
+                let rhs = if has_lane { cpu.lane_get(b, plan.size, lane) } else { y }
+                vfp_binary_lane(fpcr, plan.size, cpu_fp.FOP_MADD, o, x2, rhs)
+            }
+            .MultiplyLane { extend, lane } => {
+                let op = if extend { cpu_fp.FOP_MULX } else { cpu_fp.FOP_MUL }
+                vfp_binary_lane(fpcr, plan.size, op, x, cpu.lane_get(b, plan.size, lane), 0u64)
+            }
+        }
+        cpu.lane_set(mut result, plan.size, i, value)
+    }
+    c.v[d] = result
+}

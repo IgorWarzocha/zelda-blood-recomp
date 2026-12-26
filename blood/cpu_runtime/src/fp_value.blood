@@ -1,0 +1,191 @@
+namespace cpu_runtime
+
+// Value-only cold lane evaluator (`cg_guest_fp_value_v2`), borrowing the lifter's slot.
+// Ported from `lifter/src/runtime/fp_value.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+pub const FP_VALUE_OPERANDS: u64 = 3u64
+pub const FP_VALUE_OUTPUT: u64 = 6u64
+pub const FP_VALUE_WORDS: u64 = 8u64
+
+const INT_CAST: u32 = 0x80u32
+const FP_ESTIMATE_BASE: u32 = 16u32
+const RECPE_CODE: u32 = 16u32
+const RSQRTE_CODE: u32 = 17u32
+const RECPX_CODE: u32 = 18u32
+
+/// Slot ABI v2: 64 bytes (align 8).
+/// Words 0..2 = operand 0, 2..4 = operand 1, 4..6 = operand 2, 6..8 = output.
+/// Unused operand words and initial output may be uninitialized and are never read.
+@repr(C)
+@derive(Copy, Eq)
+pub struct FpValueSlot {
+    pub words: [u64; 8]
+}
+
+@inline(always)
+priv fn lane_f32(lo: u64, hi: u64, lane: u32) -> f32 {
+    let w = if lane < 2u32 { lo } else { hi }
+    let shift = (lane & 1u32).to_u64() * 32u64
+    std.f32.from_bits((w >> shift).to_u32())
+}
+
+@overflow(wrap)
+priv fn eval_estimate(fpcr: u64, kind: u8, in_lo: u64, in_hi: u64, wide: bool, lanes: u32) -> (u64, u64) {
+    if wide {
+        let r0 = cpu_fp.estimate_d(fpcr, in_lo, kind)
+        let r1 = if lanes == 2u32 { cpu_fp.estimate_d(fpcr, in_hi, kind) } else { 0u64 }
+        (r0, r1)
+    } else {
+        let lo = cpu_fp.estimate_s(fpcr, in_lo.to_u32(), kind).to_u64()
+        if lanes >= 2u32 {
+            lo |= cpu_fp.estimate_s(fpcr, (in_lo >> 32u64).to_u32(), kind).to_u64() << 32u64
+        }
+        let hi: u64 = 0u64
+        if lanes >= 3u32 {
+            hi = cpu_fp.estimate_s(fpcr, in_hi.to_u32(), kind).to_u64()
+            if lanes >= 4u32 {
+                hi |= cpu_fp.estimate_s(fpcr, (in_hi >> 32u64).to_u32(), kind).to_u64() << 32u64
+            }
+        }
+        (lo, hi)
+    }
+}
+
+@overflow(wrap)
+priv fn eval_int_cast(fpcr: u64, recipe: u32, in_lo: u64, in_hi: u64) -> (u64, u64) needs { CpuHwRaw } {
+    let uns = (recipe & 0x20u32) != 0u32
+    let source: u32 = if (recipe & 0x10u32) != 0u32 { 64u32 } else { 32u32 }
+    let wide = (recipe & 0x100u32) != 0u32
+    let lanes = (recipe >> 9u32) & 7u32
+    let fraction = recipe >> 12u32
+    let max_lanes: u32 = if wide { 2u32 } else { 4u32 }
+    let expected_src: u32 = if wide { 64u32 } else { 32u32 }
+    if fraction > source || lanes < 1u32 || lanes > max_lanes || (lanes != 1u32 && source != expected_src) {
+        CpuHwRaw.trap()
+    }
+    let ib = source.to_i32()
+    if wide {
+        let r0 = fromint_d_fpcr(fpcr, in_lo, ib, uns, fraction).to_bits()
+        let r1 = if lanes == 2u32 { fromint_d_fpcr(fpcr, in_hi, ib, uns, fraction).to_bits() } else { 0u64 }
+        (r0, r1)
+    } else {
+        let lo = fromint_s_fpcr(fpcr, in_lo, ib, uns, fraction).to_bits().to_u64()
+        if lanes >= 2u32 {
+            lo |= fromint_s_fpcr(fpcr, in_lo >> 32u64, ib, uns, fraction).to_bits().to_u64() << 32u64
+        }
+        let hi: u64 = 0u64
+        if lanes >= 3u32 {
+            hi = fromint_s_fpcr(fpcr, in_hi, ib, uns, fraction).to_bits().to_u64()
+            if lanes >= 4u32 {
+                hi |= fromint_s_fpcr(fpcr, in_hi >> 32u64, ib, uns, fraction).to_bits().to_u64() << 32u64
+            }
+        }
+        (lo, hi)
+    }
+}
+
+/// Evaluate a checked compiler recipe on its active inputs, writing `slot.words[6..8]`.
+/// Compatible with `@c_fn(..., signal_safe: true)`: zero allocs, zero `Unsafe`.
+@overflow(wrap)
+pub fn fp_value(fpcr: u64, recipe: u32, mut slot: FpValueSlot) needs { CpuHwRaw } {
+    if (recipe & INT_CAST) != 0u32 {
+        let (r0, r1) = eval_int_cast(fpcr, recipe, slot.words[0], slot.words[1])
+        slot.words[6] = r0
+        slot.words[7] = r1
+        return
+    }
+    let code = recipe & 0xffu32
+    let wide = (recipe & 0x100u32) != 0u32
+    let lanes = recipe >> 9u32
+    let max_lanes: u32 = if wide { 2u32 } else { 4u32 }
+    if lanes < 1u32 || lanes > max_lanes {
+        CpuHwRaw.trap()
+    }
+    if code == RECPE_CODE || code == RSQRTE_CODE || code == RECPX_CODE {
+        let kind: u8 = if code == RECPE_CODE {
+            cpu_fp.EST_RECPE
+        } else if code == RSQRTE_CODE {
+            cpu_fp.EST_RSQRTE
+        } else {
+            cpu_fp.EST_RECPX
+        }
+        let (r0, r1) = eval_estimate(fpcr, kind, slot.words[0], slot.words[1], wide, lanes)
+        slot.words[6] = r0
+        slot.words[7] = r1
+        return
+    }
+    if code > 14u32 {
+        CpuHwRaw.trap()
+    }
+    let op = code.to_i32()
+    let operands: u32 = if op == cpu_fp.FOP_SQRT { 1u32 } else if op == cpu_fp.FOP_MADD { 3u32 } else { 2u32 }
+
+    let a_lo = slot.words[0]
+    let a_hi = slot.words[1]
+    let b_lo = if operands >= 2u32 { slot.words[2] } else { 0u64 }
+    let b_hi = if operands >= 2u32 { slot.words[3] } else { 0u64 }
+    let c_lo = if operands >= 3u32 { slot.words[4] } else { 0u64 }
+    let c_hi = if operands >= 3u32 { slot.words[5] } else { 0u64 }
+
+    if wide {
+        let r0 = op_d_fpcr(fpcr, op, std.f64.from_bits(a_lo), std.f64.from_bits(b_lo), std.f64.from_bits(c_lo)).to_bits()
+        let r1 = if lanes == 2u32 {
+            op_d_fpcr(fpcr, op, std.f64.from_bits(a_hi), std.f64.from_bits(b_hi), std.f64.from_bits(c_hi)).to_bits()
+        } else {
+            0u64
+        }
+        slot.words[6] = r0
+        slot.words[7] = r1
+        return
+    }
+
+    if lanes == 4u32 && fpcr == cpu_fp.FPCR_FZ
+        && (op == cpu_fp.FOP_ADD || op == cpu_fp.FOP_SUB || op == cpu_fp.FOP_MUL)
+    {
+        let out_lo: u64 = 0u64
+        let out_hi: u64 = 0u64
+        if CpuHwRaw.canonical_nan_4s(op, a_lo, a_hi, b_lo, b_hi, mut out_lo, mut out_hi) != 0u32 {
+            slot.words[6] = out_lo
+            slot.words[7] = out_hi
+            return
+        }
+    }
+
+    let r_lo = op_s_fpcr(
+        fpcr,
+        op,
+        lane_f32(a_lo, a_hi, 0u32),
+        lane_f32(b_lo, b_hi, 0u32),
+        lane_f32(c_lo, c_hi, 0u32)
+    ).to_bits().to_u64()
+    if lanes >= 2u32 {
+        r_lo |= op_s_fpcr(
+            fpcr,
+            op,
+            lane_f32(a_lo, a_hi, 1u32),
+            lane_f32(b_lo, b_hi, 1u32),
+            lane_f32(c_lo, c_hi, 1u32)
+        ).to_bits().to_u64() << 32u64
+    }
+    let r_hi: u64 = 0u64
+    if lanes >= 3u32 {
+        r_hi = op_s_fpcr(
+            fpcr,
+            op,
+            lane_f32(a_lo, a_hi, 2u32),
+            lane_f32(b_lo, b_hi, 2u32),
+            lane_f32(c_lo, c_hi, 2u32)
+        ).to_bits().to_u64()
+        if lanes >= 4u32 {
+            r_hi |= op_s_fpcr(
+                fpcr,
+                op,
+                lane_f32(a_lo, a_hi, 3u32),
+                lane_f32(b_lo, b_hi, 3u32),
+                lane_f32(c_lo, c_hi, 3u32)
+            ).to_bits().to_u64() << 32u64
+        }
+    }
+    slot.words[6] = r_lo
+    slot.words[7] = r_hi
+}

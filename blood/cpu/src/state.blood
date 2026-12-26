@@ -1,6 +1,8 @@
 namespace cpu
 
 // Guest register file matching `cpu/src/state.rs` and `runtime/cpu.h` byte-for-byte.
+// Layout and results follow `runtime/cpu.h`, `runtime/simd.h`, and `runtime/simd_fp.h`
+// (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 //
 // `Cpu` is `@repr(C)` + `@align(16)`, total size 1024 bytes, with `v` at byte 512:
 //   0:   x[32]            (256 bytes)
@@ -20,6 +22,37 @@ namespace cpu
 //   360: _pad[152]        (152 bytes)
 //   512: v[32]            (512 bytes, 32 x 16-byte VReg)
 
+/// `FPCR.AHP`. Alternate half-precision format.
+pub const FPCR_AHP: u64 = 1u64 << 26u64
+/// `FPCR.DN`. Default NaN.
+pub const FPCR_DN: u64 = 1u64 << 25u64
+/// `FPCR.FZ`. Flush denormal inputs and tiny results to zero.
+pub const FPCR_FZ: u64 = 1u64 << 24u64
+/// `FPCR.RMode` mask. 0 nearest, 1 toward +inf, 2 toward -inf, 3 toward zero.
+pub const FPCR_RM: u64 = 3u64 << 22u64
+
+/// `FPCR.RMode` as 0..3.
+@inline(always)
+pub fn fpcr_rmode(fpcr: u64) -> u32 {
+    ((fpcr >> 22u64) & 3u64).to_u32()
+}
+
+/// Register number in a 5-bit field. Indices wrap the way `tbl` and `ldm` mask them.
+@inline(always)
+pub fn reg_index(index: i32) -> u64 {
+    (index.to_u32() & 31u32).to_u64()
+}
+
+/// Host-frame link recorded on `Cpu.guest_jumps`. C: `RtGuestJump` in `runtime/guest_jump.h`.
+@repr(C)
+@derive(Copy, Eq)
+pub struct RtGuestJump {
+    pub host: u64
+    pub previous: u64
+    pub pc: u64
+    pub sp: u64
+}
+
 /// 16-byte aligned little-endian 128-bit SIMD register (`u128` ABI equivalent).
 @repr(C)
 @align(16)
@@ -27,6 +60,131 @@ namespace cpu
 pub struct VReg {
     pub lo: u64
     pub hi: u64
+}
+
+@inline(always)
+pub fn VReg.zero() -> VReg {
+    VReg { lo: 0u64, hi: 0u64 }
+}
+
+@inline(always)
+pub fn VReg.from_u64(lo: u64) -> VReg {
+    VReg { lo: lo, hi: 0u64 }
+}
+
+@inline(always)
+pub fn VReg.from_u32(v: u32) -> VReg {
+    VReg { lo: v.to_u64(), hi: 0u64 }
+}
+
+@inline(always)
+pub fn VReg.from_parts(lo: u64, hi: u64) -> VReg {
+    VReg { lo: lo, hi: hi }
+}
+
+@inline(always)
+pub fn VReg.bit_and(a: VReg, b: VReg) -> VReg {
+    VReg { lo: a.lo & b.lo, hi: a.hi & b.hi }
+}
+
+@inline(always)
+pub fn VReg.bit_or(a: VReg, b: VReg) -> VReg {
+    VReg { lo: a.lo | b.lo, hi: a.hi | b.hi }
+}
+
+@inline(always)
+pub fn VReg.bit_xor(a: VReg, b: VReg) -> VReg {
+    VReg { lo: a.lo ^ b.lo, hi: a.hi ^ b.hi }
+}
+
+@inline(always)
+pub fn VReg.bit_not(a: VReg) -> VReg {
+    VReg { lo: a.lo ^ std.u64.MAX, hi: a.hi ^ std.u64.MAX }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn VReg.shl(a: VReg, shift: u32) -> VReg {
+    if shift == 0u32 {
+        a
+    } else if shift >= 128u32 {
+        VReg.zero()
+    } else if shift >= 64u32 {
+        VReg { lo: 0u64, hi: a.lo << (shift - 64u32).to_u64() }
+    } else {
+        let s = shift.to_u64()
+        VReg { lo: a.lo << s, hi: (a.hi << s) | (a.lo >> (64u64 - s)) }
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn VReg.shr(a: VReg, shift: u32) -> VReg {
+    if shift == 0u32 {
+        a
+    } else if shift >= 128u32 {
+        VReg.zero()
+    } else if shift >= 64u32 {
+        VReg { lo: a.hi >> (shift - 64u32).to_u64(), hi: 0u64 }
+    } else {
+        let s = shift.to_u64()
+        VReg { lo: (a.lo >> s) | (a.hi << (64u64 - s)), hi: a.hi >> s }
+    }
+}
+
+/// `VQ`: the whole register, or only its low 64 bits when `q` is false.
+@inline(always)
+pub fn vq_bits(v: VReg, q: bool) -> VReg {
+    if q { v } else { VReg { lo: v.lo, hi: 0u64 } }
+}
+
+/// Extract little-endian lane `index` of size `8 << sz` bits (sz clamped to 3).
+@overflow(wrap)
+@inline(always)
+pub fn lane_get(v: VReg, sz_raw: u32, index: u32) -> u64 {
+    let sz = if sz_raw > 3u32 { 3u32 } else { sz_raw }
+    let width = 8u32 << sz
+    let shift = index.to_u64() * width.to_u64()
+    if shift >= 128u64 {
+        return 0u64
+    }
+    let word = if shift < 64u64 { v.lo } else { v.hi }
+    let sub = shift & 63u64
+    let piece = word >> sub
+    if width == 64u32 {
+        piece
+    } else {
+        piece & ((1u64 << width.to_u64()) - 1u64)
+    }
+}
+
+/// Write little-endian lane `index` of size `8 << sz` bits. Bits outside the lane are ignored.
+@overflow(wrap)
+@inline(always)
+pub fn lane_set(mut v: VReg, sz_raw: u32, index: u32, bits: u64) {
+    let sz = if sz_raw > 3u32 { 3u32 } else { sz_raw }
+    let width = 8u32 << sz
+    let shift = index.to_u64() * width.to_u64()
+    if shift >= 128u64 {
+        return
+    }
+    if width == 64u32 {
+        if shift == 0u64 {
+            v.lo = bits
+        } else {
+            v.hi = bits
+        }
+        return
+    }
+    let mask = (1u64 << width.to_u64()) - 1u64
+    let sub = shift & 63u64
+    let clear = (mask << sub) ^ std.u64.MAX
+    let ins = (bits & mask) << sub
+    if shift < 64u64 {
+        v.lo = (v.lo & clear) | ins
+    } else {
+        v.hi = (v.hi & clear) | ins
+    }
 }
 
 /// Guest register file, 16-byte aligned, 1024 bytes total, with `v` at byte 512.
@@ -74,4 +232,259 @@ pub fn Cpu.new() -> Cpu {
         _pad: [0u8; 152],
         v: [VReg { lo: 0u64, hi: 0u64 }; 32]
     }
+}
+
+/// True when rounding is not round-to-nearest. `simd_directed`.
+@inline(always)
+pub fn Cpu.simd_directed(c: Cpu) -> bool {
+    (c.fpcr & FPCR_RM) != 0u64
+}
+
+@inline(always)
+pub fn Cpu.flag_n(c: Cpu) -> bool {
+    ((c.nzcv >> 31u64) & 1u64) != 0u64
+}
+
+@inline(always)
+pub fn Cpu.flag_z(c: Cpu) -> bool {
+    ((c.nzcv >> 30u64) & 1u64) != 0u64
+}
+
+@inline(always)
+pub fn Cpu.flag_c(c: Cpu) -> bool {
+    ((c.nzcv >> 29u64) & 1u64) != 0u64
+}
+
+@inline(always)
+pub fn Cpu.flag_v(c: Cpu) -> bool {
+    ((c.nzcv >> 28u64) & 1u64) != 0u64
+}
+
+@inline(always)
+pub fn Cpu.cond(c: Cpu, cc: Cond) -> bool {
+    cc.eval_packed(c.nzcv)
+}
+
+@inline(always)
+pub fn Cpu.cond_u32(c: Cpu, cc: u32) -> bool {
+    cond_eval_packed(cc, c.nzcv)
+}
+
+@inline(always)
+pub fn Cpu.gpr(c: Cpu, n: u64) -> u64 {
+    if n == 31u64 { 0u64 } else { c.x[n & 31u64] }
+}
+
+@inline(always)
+pub fn Cpu.base(c: Cpu, n: u64) -> u64 {
+    if n == 31u64 { c.sp } else { c.x[n & 31u64] }
+}
+
+@inline(always)
+pub fn Cpu.put_base(mut c: Cpu, n: u64, value: u64) {
+    if n == 31u64 {
+        c.sp = value
+    } else {
+        c.x[n & 31u64] = value
+    }
+}
+
+@inline(always)
+pub fn Cpu.put_gpr(mut c: Cpu, d: u64, wide: bool, value: u64) {
+    if d != 31u64 {
+        c.x[d & 31u64] = if wide { value } else { value.to_u32().to_u64() }
+    }
+}
+
+@inline(always)
+pub fn Cpu.vreg(c: Cpu, index: i32) -> VReg {
+    c.v[reg_index(index)]
+}
+
+@inline(always)
+pub fn Cpu.set_vreg(mut c: Cpu, index: i32, value: VReg) {
+    c.v[reg_index(index)] = value
+}
+
+@inline(always)
+pub fn Cpu.vq(c: Cpu, n: u64, q: bool) -> VReg {
+    vq_bits(c.v[n & 31u64], q)
+}
+
+@inline(always)
+pub fn Cpu.vw(mut c: Cpu, n: u64, q: bool, value: VReg) {
+    c.v[n & 31u64] = vq_bits(value, q)
+}
+
+@inline(always)
+pub fn Cpu.vs8(c: Cpu, n: u64) -> u8 {
+    (c.v[n & 31u64].lo & 0xffu64).to_u8()
+}
+
+@inline(always)
+pub fn Cpu.set_vs8(mut c: Cpu, n: u64, value: u8) {
+    let idx = n & 31u64
+    let v = c.v[idx]
+    lane_set(mut v, 0u32, 0u32, value.to_u64())
+    c.v[idx] = v
+}
+
+@inline(always)
+pub fn Cpu.vs16(c: Cpu, n: u64) -> u16 {
+    (c.v[n & 31u64].lo & 0xffffu64).to_u16()
+}
+
+@inline(always)
+pub fn Cpu.set_vs16(mut c: Cpu, n: u64, value: u16) {
+    let idx = n & 31u64
+    let v = c.v[idx]
+    lane_set(mut v, 1u32, 0u32, value.to_u64())
+    c.v[idx] = v
+}
+
+@inline(always)
+pub fn Cpu.vs32(c: Cpu, n: u64) -> u32 {
+    (c.v[n & 31u64].lo & 0xffffffffu64).to_u32()
+}
+
+@inline(always)
+pub fn Cpu.set_vs32(mut c: Cpu, n: u64, value: u32) {
+    let idx = n & 31u64
+    let v = c.v[idx]
+    lane_set(mut v, 2u32, 0u32, value.to_u64())
+    c.v[idx] = v
+}
+
+@inline(always)
+pub fn Cpu.vs64(c: Cpu, n: u64) -> u64 {
+    c.v[n & 31u64].lo
+}
+
+@inline(always)
+pub fn Cpu.set_vs64(mut c: Cpu, n: u64, value: u64) {
+    let idx = n & 31u64
+    let v = c.v[idx]
+    v.lo = value
+    c.v[idx] = v
+}
+
+@inline(always)
+pub fn Cpu.vhi64(c: Cpu, n: u64) -> u64 {
+    c.v[n & 31u64].hi
+}
+
+@inline(always)
+pub fn Cpu.vsf32(c: Cpu, n: u64) -> f32 {
+    std.f32.from_bits(c.vs32(n))
+}
+
+@inline(always)
+pub fn Cpu.set_vsf32(mut c: Cpu, n: u64, value: f32) {
+    c.set_vs32(n, value.to_bits())
+}
+
+@inline(always)
+pub fn Cpu.vsf64(c: Cpu, n: u64) -> f64 {
+    std.f64.from_bits(c.vs64(n))
+}
+
+@inline(always)
+pub fn Cpu.set_vsf64(mut c: Cpu, n: u64, value: f64) {
+    c.set_vs64(n, value.to_bits())
+}
+
+@inline(always)
+pub fn Cpu.fp_set_s(mut c: Cpu, n: u64, value: f32) {
+    c.v[n & 31u64] = VReg { lo: value.to_bits().to_u64(), hi: 0u64 }
+}
+
+@inline(always)
+pub fn Cpu.fp_set_d(mut c: Cpu, n: u64, value: f64) {
+    c.v[n & 31u64] = VReg { lo: value.to_bits(), hi: 0u64 }
+}
+
+@inline(always)
+pub fn Cpu.adds64(mut c: Cpu, a: u64, b: u64) -> u64 {
+    let (r, nz) = add_flags64(a, b)
+    c.nzcv = nz
+    r
+}
+
+@inline(always)
+pub fn Cpu.adds32(mut c: Cpu, a: u32, b: u32) -> u32 {
+    let (r, nz) = add_flags32(a, b)
+    c.nzcv = nz
+    r
+}
+
+@inline(always)
+pub fn Cpu.subs64(mut c: Cpu, a: u64, b: u64) -> u64 {
+    let (r, nz) = sub_flags64(a, b)
+    c.nzcv = nz
+    r
+}
+
+@inline(always)
+pub fn Cpu.subs32(mut c: Cpu, a: u32, b: u32) -> u32 {
+    let (r, nz) = sub_flags32(a, b)
+    c.nzcv = nz
+    r
+}
+
+@inline(always)
+pub fn Cpu.logic64(mut c: Cpu, r: u64) -> u64 {
+    c.nzcv = logic_flags64(r)
+    r
+}
+
+@inline(always)
+pub fn Cpu.logic32(mut c: Cpu, r: u32) -> u32 {
+    c.nzcv = logic_flags32(r)
+    r
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn Cpu.adc64(c: Cpu, a: u64, b: u64) -> u64 {
+    a + b + (if c.flag_c() { 1u64 } else { 0u64 })
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn Cpu.adc32(c: Cpu, a: u32, b: u32) -> u32 {
+    a + b + (if c.flag_c() { 1u32 } else { 0u32 })
+}
+
+@inline(always)
+pub fn Cpu.sbc64(c: Cpu, a: u64, b: u64) -> u64 {
+    sbc64f(c.flag_c(), a, b)
+}
+
+@inline(always)
+pub fn Cpu.sbc32(c: Cpu, a: u32, b: u32) -> u32 {
+    sbc32f(c.flag_c(), a, b)
+}
+
+@inline(always)
+pub fn Cpu.adcs64(mut c: Cpu, a: u64, b: u64) -> u64 {
+    let (r, nz) = adcs_flags64(c.flag_c(), a, b)
+    c.nzcv = nz
+    r
+}
+
+@inline(always)
+pub fn Cpu.adcs32(mut c: Cpu, a: u32, b: u32) -> u32 {
+    let (r, nz) = adcs_flags32(c.flag_c(), a, b)
+    c.nzcv = nz
+    r
+}
+
+@inline(always)
+pub fn Cpu.sbcs64(mut c: Cpu, a: u64, b: u64) -> u64 {
+    c.adcs64(a, b ^ std.u64.MAX)
+}
+
+@inline(always)
+pub fn Cpu.sbcs32(mut c: Cpu, a: u32, b: u32) -> u32 {
+    c.adcs32(a, b ^ std.u32.MAX)
 }

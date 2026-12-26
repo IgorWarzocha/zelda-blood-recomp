@@ -1,0 +1,97 @@
+namespace guest_image
+
+fn read_u16_le(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+fn read_u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32()
+        | (b[at + 1].to_u32() << 8)
+        | (b[at + 2].to_u32() << 16)
+        | (b[at + 3].to_u32() << 24)
+}
+
+fn read_u64_le(b: [u8], at: u64) -> u64 {
+    read_u32_le(b, at).to_u64() | (read_u32_le(b, at + 4).to_u64() << 32)
+}
+
+fn valid_expected_json() -> str {
+    """
+    {"exefs_sha256":{"zmod":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","amod":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}}
+    """
+}
+
+fn valid_manifest_json() -> str {
+    """
+    {"schema":1,"modules":[{"name":"amod","base":4096,"size":4096,"text":[4096,8192],"entries":[4096,4100]}],"image":[{"pc":4096,"original":1,"replacement":2}],"sets":[{"name":"s0","env":"ENV0","default_on":true}],"page":8192,"scene":{"set":0,"offset":16},"extra_ignored":[1,2,3]}
+    """
+}
+
+test "compile minimal manifest produces valid ELF64 relocatable object" {
+    let m = std.bytes.of_str(valid_manifest_json())
+    let e = std.bytes.of_str(valid_expected_json())
+    let built = compile_bytes(m.view_of(), e.view_of(), 31250000) catch {
+        Error.Message { .. } => {
+            assert(false)
+            return
+        }
+    }
+    assert(built.module_count == 1)
+    assert(built.entry_count == 2)
+    let b = built.bytes.view_of()
+    // ELF magic + class64 + little endian + ET_REL + EM_X86_64
+    assert(b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F')
+    assert(b[4] == 2 && b[5] == 1 && b[6] == 1)
+    assert(read_u16_le(b, 16) == 1)
+    assert(read_u16_le(b, 18) == 62)
+    assert(read_u16_le(b, 60) == 8)
+    assert(read_u16_le(b, 62) == 7)
+    // Verify .rodata starts with "amod\0" then sorted expected hashes ("amod\0...", "zmod\0...")
+    let shoff = read_u64_le(b, 40)
+    let ro_off = read_u64_le(b, shoff + 64 + 24)
+    assert(b[ro_off] == 'a' && b[ro_off + 1] == 'm' && b[ro_off + 4] == 0)
+    assert(b[ro_off + 5] == 'a' && b[ro_off + 6] == 'm' && b[ro_off + 9] == 0)
+    assert(b[ro_off + 10] == 'f' && b[ro_off + 11] == 'e')
+}
+
+test "compile empty image patches and empty sets without scene" {
+    let m_str = """
+    {"schema":1,"modules":[{"name":"amod","base":4096,"size":4096,"text":[4096,8192],"entries":[4096]}],"image":[],"sets":[],"page":0,"scene":null}
+    """
+    let m = std.bytes.of_str(m_str)
+    let e = std.bytes.of_str(valid_expected_json())
+    let built = compile_bytes(m.view_of(), e.view_of(), 19200000) catch {
+        Error.Message { .. } => {
+            assert(false)
+            return
+        }
+    }
+    assert(built.module_count == 1)
+    assert(built.entry_count == 1)
+    let b = built.bytes.view_of()
+    let shoff = read_u64_le(b, 40)
+    // .bss size is max(0, 1) == 1
+    let bss_size = read_u64_le(b, shoff + 4 * 64 + 32)
+    assert(bss_size == 1)
+}
+
+test "rejects unsorted entries and bad schema and invalid scene" {
+    let e = std.bytes.of_str(valid_expected_json())
+    let bad_schema = std.bytes.of_str("""
+    {"schema":2,"modules":[{"name":"amod","base":4096,"size":4096,"text":[4096,8192],"entries":[4096]}],"image":[],"sets":[],"page":0,"scene":null}
+    """)
+    assert((try compile_bytes(bad_schema.view_of(), e.view_of(), 1)) is .Err(_))
+
+    let unsorted = std.bytes.of_str("""
+    {"schema":1,"modules":[{"name":"amod","base":4096,"size":4096,"text":[4096,8192],"entries":[4100,4096]}],"image":[],"sets":[],"page":0,"scene":null}
+    """)
+    assert((try compile_bytes(unsorted.view_of(), e.view_of(), 1)) is .Err(_))
+
+    let bad_scene = std.bytes.of_str("""
+    {"schema":1,"modules":[{"name":"amod","base":4096,"size":4096,"text":[4096,8192],"entries":[4096]}],"image":[],"sets":[{"name":"s0","env":"E","default_on":false}],"page":4096,"scene":{"set":1,"offset":0}}
+    """)
+    assert((try compile_bytes(bad_scene.view_of(), e.view_of(), 1)) is .Err(_))
+
+    let zero_tick = std.bytes.of_str(valid_manifest_json())
+    assert((try compile_bytes(zero_tick.view_of(), e.view_of(), 0)) is .Err(_))
+}

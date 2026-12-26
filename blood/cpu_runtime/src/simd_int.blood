@@ -1,0 +1,528 @@
+namespace cpu_runtime
+
+// Integer AdvSIMD lane operations, vector walks, table lookups, and reductions.
+// Ported from `cpu/src/simd_int.rs` and `cpu/src/simd.rs::sv_tbl`
+// (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+/// Unsigned-variant flag OR'd into a `LOP_*` value.
+pub const LOP_U: i32 = 256
+
+pub const LOP_SQADD: i32 = 0
+pub const LOP_UQADD: i32 = 1
+pub const LOP_SQSUB: i32 = 2
+pub const LOP_UQSUB: i32 = 3
+pub const LOP_SUQADD: i32 = 4
+pub const LOP_USQADD: i32 = 5
+pub const LOP_SHL: i32 = 6
+pub const LOP_RSHL: i32 = 7
+pub const LOP_QSHL: i32 = 8
+pub const LOP_QRSHL: i32 = 9
+pub const LOP_SHLI: i32 = 10
+pub const LOP_QSHLI: i32 = 11
+pub const LOP_QSHLUI: i32 = 12
+pub const LOP_SHRI: i32 = 13
+pub const LOP_RSHRI: i32 = 14
+pub const LOP_SRAI: i32 = 15
+pub const LOP_RSRAI: i32 = 16
+pub const LOP_SRI: i32 = 17
+pub const LOP_SLI: i32 = 18
+pub const LOP_SQDMULH: i32 = 19
+pub const LOP_SQRDMULH: i32 = 20
+pub const LOP_PMUL: i32 = 21
+pub const LOP_SQABS: i32 = 22
+pub const LOP_SQNEG: i32 = 23
+pub const LOP_ABS: i32 = 24
+pub const LOP_NEG: i32 = 25
+pub const LOP_CLS: i32 = 26
+pub const LOP_CLZ: i32 = 27
+pub const LOP_CNT: i32 = 28
+pub const LOP_RBIT: i32 = 29
+pub const LOP_URECPE: i32 = 30
+pub const LOP_URSQRTE: i32 = 31
+pub const LOP_HADD: i32 = 32
+pub const LOP_RHADD: i32 = 33
+pub const LOP_HSUB: i32 = 34
+pub const LOP_ABD: i32 = 35
+pub const LOP_ABA: i32 = 36
+pub const LOP_ADDL: i32 = 37
+pub const LOP_SUBL: i32 = 38
+pub const LOP_ABDL: i32 = 39
+pub const LOP_ABAL: i32 = 40
+pub const LOP_MLAL: i32 = 41
+pub const LOP_MLSL: i32 = 42
+pub const LOP_MULL: i32 = 43
+pub const LOP_ADDW: i32 = 44
+pub const LOP_SUBW: i32 = 45
+pub const LOP_SQDMULL: i32 = 46
+pub const LOP_SQDMLAL: i32 = 47
+pub const LOP_SQDMLSL: i32 = 48
+pub const LOP_PMULL: i32 = 49
+pub const LOP_SHLL: i32 = 50
+pub const LOP_XTN: i32 = 51
+pub const LOP_SQXTN: i32 = 52
+pub const LOP_UQXTN: i32 = 53
+pub const LOP_SQXTUN: i32 = 54
+pub const LOP_SHRN: i32 = 55
+pub const LOP_RSHRN: i32 = 56
+pub const LOP_QSHRN: i32 = 57
+pub const LOP_QRSHRN: i32 = 58
+pub const LOP_QSHRUN: i32 = 59
+pub const LOP_QRSHRUN: i32 = 60
+pub const LOP_ADDHN: i32 = 61
+pub const LOP_RADDHN: i32 = 62
+pub const LOP_SUBHN: i32 = 63
+pub const LOP_RSUBHN: i32 = 64
+pub const LOP_SHLLI: i32 = 65
+
+@overflow(wrap)
+@inline(always)
+priv fn lmask(sz: u32) -> u64 {
+    if sz >= 3u32 { std.u64.MAX } else { (1u64 << (8u32 << sz).to_u64()) - 1u64 }
+}
+
+@inline(always)
+priv fn ebits(sz: u32) -> u32 {
+    let s = if sz > 3u32 { 3u32 } else { sz }
+    8u32 << s
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn lsx(v: u64, sz: u32) -> i64 {
+    if sz >= 3u32 {
+        return v.to_i64()
+    }
+    let shift = (64u32 - ebits(sz)).to_u64()
+    (v << shift).to_i64() >> shift.to_i64()
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn sat_s(v: W128, sz: u32) -> u64 {
+    let bits = ebits(sz)
+    let hi = w128_sub(w128_shl(w128_from_u64(1u64), bits - 1u32), w128_from_u64(1u64))
+    let lo = w128_sub(w128_neg(hi), w128_from_u64(1u64))
+    let clamped = if w128_gt_s(v, hi) {
+        hi
+    } else if w128_lt_s(v, lo) {
+        lo
+    } else {
+        v
+    }
+    clamped.lo & lmask(sz)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn sat_u(v: W128, sz: u32) -> u64 {
+    if w128_is_neg(v) {
+        return 0u64
+    }
+    let hi_u = lmask(sz)
+    if v.hi != 0u64 || v.lo > hi_u { hi_u } else { v.lo }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn sat_uu(v: W128, sz: u32) -> u64 {
+    let mask = lmask(sz)
+    if v.hi != 0u64 || v.lo > mask { mask } else { v.lo }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn shl_i128(v: W128, shift: i32) -> W128 {
+    if shift <= 0i32 {
+        v
+    } else if shift >= 128i32 {
+        W128 { lo: 0u64, hi: 0u64 }
+    } else {
+        w128_shl(v, shift.to_u32())
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn shl_u128(v: u64, shift: u64) -> W128 {
+    if shift >= 128u64 {
+        W128 { lo: 0u64, hi: 0u64 }
+    } else {
+        w128_shl(w128_from_u64(v), shift.to_u32())
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn lshr_s(v: i64, shift_in: i32, round: bool) -> W128 {
+    let shift = if shift_in > 100i32 { 100i32 } else { shift_in }
+    if shift <= 0i32 {
+        return w128_from_i64(v)
+    }
+    let x = w128_from_i64(v)
+    let su = shift.to_u32()
+    if round {
+        w128_shr_s(w128_add(x, w128_shl(w128_from_u64(1u64), su - 1u32)), su)
+    } else {
+        w128_shr_s(x, su)
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn lshr_u(v: u64, shift_in: i32, round: bool) -> W128 {
+    let shift = if shift_in > 100i32 { 100i32 } else { shift_in }
+    if shift <= 0i32 {
+        return w128_from_u64(v)
+    }
+    let x = w128_from_u64(v)
+    let su = shift.to_u32()
+    if round {
+        w128_shr_u(w128_add(x, w128_shl(w128_from_u64(1u64), su - 1u32)), su)
+    } else {
+        w128_shr_u(x, su)
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn shl_u64(v: u64, shift: u32) -> u64 {
+    if shift >= 64u32 { 0u64 } else { v << shift.to_u64() }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn shr_u64(v: u64, shift: u32) -> u64 {
+    if shift >= 64u32 { 0u64 } else { v >> shift.to_u64() }
+}
+
+@inline(always)
+priv fn right_shift(unsigned: bool, a: u64, sa: i64, shift: i32, round: bool) -> u64 {
+    if unsigned { lshr_u(a, shift, round).lo } else { lshr_s(sa, shift, round).lo }
+}
+
+/// Evaluate one integer AdvSIMD lane operation (`op` = `LOP_*` optionally OR'd with `LOP_U`).
+@overflow(wrap)
+pub fn lop(op: i32, sz_in: u32, a: u64, b: u64, d: u64) -> u64 {
+    let sz = if sz_in > 3u32 { 3u32 } else { sz_in }
+    let unsigned = (op >> 8i32) != 0i32
+    let kind = op & 255i32
+    let sa = lsx(a, sz)
+    let sb = lsx(b, sz)
+    let xa = if unsigned { w128_from_u64(a) } else { w128_from_i64(sa) }
+    let xb = if unsigned { w128_from_u64(b) } else { w128_from_i64(sb) }
+    let sh = b.to_i8().to_i32()
+    let bits = ebits(sz)
+    match kind {
+        0i32 => sat_s(w128_add(w128_from_i64(sa), w128_from_i64(sb)), sz)
+        1i32 => sat_u(w128_add(w128_from_u64(a), w128_from_u64(b)), sz)
+        2i32 => sat_s(w128_sub(w128_from_i64(sa), w128_from_i64(sb)), sz)
+        3i32 => sat_u(w128_sub(w128_from_u64(a), w128_from_u64(b)), sz)
+        4i32 => sat_s(w128_add(w128_from_i64(lsx(d, sz)), w128_from_u64(a)), sz)
+        5i32 => sat_u(w128_add(w128_from_u64(d), w128_from_i64(sa)), sz)
+        6i32 | 7i32 | 8i32 | 9i32 => {
+            let saturating = kind == 8i32 || kind == 9i32
+            let round = kind == 7i32 || kind == 9i32
+            if sh >= 0i32 {
+                if saturating {
+                    let amount = if sh > 64i32 { 64i32 } else { sh }
+                    if unsigned {
+                        sat_uu(shl_u128(a, amount.to_u64()), sz)
+                    } else {
+                        sat_s(shl_i128(w128_from_i64(sa), amount), sz)
+                    }
+                } else if sh.to_u32() >= bits {
+                    0u64
+                } else {
+                    shl_u64(a, sh.to_u32())
+                }
+            } else {
+                right_shift(unsigned, a, sa, 0i32 - sh, round)
+            }
+        }
+        10i32 => shl_u64(a, b.to_u32())
+        11i32 => {
+            if unsigned {
+                sat_uu(shl_u128(a, b), sz)
+            } else {
+                sat_s(shl_i128(w128_from_i64(sa), b.to_i32()), sz)
+            }
+        }
+        12i32 => sat_u(shl_i128(w128_from_i64(sa), b.to_i32()), sz)
+        13i32 => right_shift(unsigned, a, sa, b.to_i32(), false)
+        14i32 => right_shift(unsigned, a, sa, b.to_i32(), true)
+        15i32 => d + right_shift(unsigned, a, sa, b.to_i32(), false)
+        16i32 => d + right_shift(unsigned, a, sa, b.to_i32(), true)
+        17i32 => {
+            let shift = b.to_u32()
+            if shift >= bits {
+                d
+            } else {
+                let mask = lmask(sz) >> shift.to_u64()
+                (d & (mask ^ std.u64.MAX)) | shr_u64(a, shift)
+            }
+        }
+        18i32 => {
+            let shift = b.to_u32()
+            if shift >= 64u32 {
+                d
+            } else {
+                let mask = shl_u64(lmask(sz), shift) & lmask(sz)
+                (d & (mask ^ std.u64.MAX)) | (shl_u64(a, shift) & mask)
+            }
+        }
+        19i32 => sat_s(w128_shr_s(w128_shl(w128_mul_i64(sa, sb), 1u32), bits), sz)
+        20i32 => {
+            let round = w128_shl(w128_from_u64(1u64), bits - 1u32)
+            let prod2 = w128_shl(w128_mul_i64(sa, sb), 1u32)
+            sat_s(w128_shr_s(w128_add(prod2, round), bits), sz)
+        }
+        21i32 | 49i32 => cpu_crypto.pmul64(a, b).0
+        22i32 => {
+            let v = if sa < 0i64 { w128_neg(w128_from_i64(sa)) } else { w128_from_i64(sa) }
+            sat_s(v, sz)
+        }
+        23i32 => sat_s(w128_neg(w128_from_i64(sa)), sz)
+        24i32 => if sa < 0i64 { (0i64 - sa).to_u64() } else { sa.to_u64() }
+        25i32 => 0u64 - a
+        26i32 => {
+            let x = (sa ^ (sa >> 1i64)).to_u64() & lmask(sz)
+            let zeros = if x == 0u64 {
+                bits.to_u64()
+            } else {
+                (x << (64u32 - bits).to_u64()).leading_zeros()
+            }
+            zeros - 1u64
+        }
+        27i32 => {
+            let x = a & lmask(sz)
+            if x == 0u64 {
+                bits.to_u64()
+            } else {
+                (x << (64u32 - bits).to_u64()).leading_zeros()
+            }
+        }
+        28i32 => a.popcount()
+        29i32 => a.to_u8().reverse_bits().to_u64()
+        30i32 => {
+            if (a >> 31u64) == 0u64 {
+                0xffff_ffffu64
+            } else {
+                let index = (a >> 23u64) & 255u64
+                (256u64 + cpu_fp.recip_tab(index)) << 23u64
+            }
+        }
+        31i32 => {
+            if (a >> 30u64) == 0u64 {
+                0xffff_ffffu64
+            } else {
+                let index = ((a >> 23u64) & 511u64) - 128u64
+                (256u64 + cpu_fp.rsqrt_tab(index)) << 23u64
+            }
+        }
+        32i32 => w128_shr_s(w128_add(xa, xb), 1u32).lo
+        33i32 => w128_shr_s(w128_add(w128_add(xa, xb), w128_from_u64(1u64)), 1u32).lo
+        34i32 => w128_shr_s(w128_sub(xa, xb), 1u32).lo
+        35i32 | 39i32 => w128_abs_diff_s(xa, xb).lo
+        36i32 | 40i32 => d + w128_abs_diff_s(xa, xb).lo
+        37i32 => w128_add(xa, xb).lo
+        38i32 => w128_sub(xa, xb).lo
+        41i32 => d + w128_mul_s(xa, xb).lo
+        42i32 => d - w128_mul_s(xa, xb).lo
+        43i32 => w128_mul_s(xa, xb).lo
+        44i32 => a + xb.lo
+        45i32 => a - xb.lo
+        46i32 => sat_s(w128_shl(w128_mul_i64(sa, sb), 1u32), sz + 1u32)
+        47i32 => {
+            let prod = sat_s(w128_shl(w128_mul_i64(sa, sb), 1u32), sz + 1u32)
+            sat_s(w128_add(w128_from_i64(lsx(d, sz + 1u32)), w128_from_i64(lsx(prod, sz + 1u32))), sz + 1u32)
+        }
+        48i32 => {
+            let prod = sat_s(w128_shl(w128_mul_i64(sa, sb), 1u32), sz + 1u32)
+            sat_s(w128_sub(w128_from_i64(lsx(d, sz + 1u32)), w128_from_i64(lsx(prod, sz + 1u32))), sz + 1u32)
+        }
+        50i32 => shl_u64(a, bits)
+        51i32 => a
+        52i32 => sat_s(w128_from_i64(lsx(a, sz + 1u32)), sz)
+        53i32 => sat_u(w128_from_u64(a), sz)
+        54i32 => sat_u(w128_from_i64(lsx(a, sz + 1u32)), sz)
+        55i32 => shr_u64(a, b.to_u32())
+        56i32 => lshr_u(a, b.to_i32(), true).lo
+        57i32 | 58i32 => {
+            let round = kind == 58i32
+            if unsigned {
+                sat_u(lshr_u(a, b.to_i32(), round), sz)
+            } else {
+                sat_s(lshr_s(lsx(a, sz + 1u32), b.to_i32(), round), sz)
+            }
+        }
+        59i32 => sat_u(lshr_s(lsx(a, sz + 1u32), b.to_i32(), false), sz)
+        60i32 => sat_u(lshr_s(lsx(a, sz + 1u32), b.to_i32(), true), sz)
+        61i32 => shr_u64(a + b, bits)
+        62i32 => shr_u64(a + b + (1u64 << (bits - 1u32).to_u64()), bits)
+        63i32 => shr_u64(a - b, bits)
+        64i32 => shr_u64(a - b + (1u64 << (bits - 1u32).to_u64()), bits)
+        65i32 => shl_u64(xa.lo, b.to_u32())
+        _ => 0u64
+    }
+}
+
+/// Multi-lane integer walk (`sl_gen`).
+@overflow(wrap)
+pub fn sl_gen(
+    mut c: cpu.Cpu,
+    op: i32,
+    sz: i32,
+    ne: i32,
+    d: i32,
+    szd: i32,
+    offd: i32,
+    keep: bool,
+    n: i32,
+    szn: i32,
+    offn: i32,
+    m: i32,
+    szm: i32,
+    offm: i32,
+    bidx: i32,
+    bimm: u64
+) {
+    let source = c.vreg(n)
+    let other = if m >= 0i32 { c.vreg(m) } else { cpu.VReg.zero() }
+    let old = c.vreg(d)
+    let result = if keep { old } else { cpu.VReg.zero() }
+    let lane: i32 = 0i32
+    while lane < ne {
+        let y = if m < 0i32 {
+            bimm
+        } else {
+            let index = if bidx >= 0i32 { bidx } else { offm + lane }
+            cpu.lane_get(other, szm.to_u32(), index.to_u32())
+        }
+        let value = lop(
+            op,
+            sz.to_u32(),
+            cpu.lane_get(source, szn.to_u32(), (offn + lane).to_u32()),
+            y,
+            cpu.lane_get(old, szd.to_u32(), (offd + lane).to_u32())
+        )
+        cpu.lane_set(mut result, szd.to_u32(), (offd + lane).to_u32(), value)
+        lane += 1i32
+    }
+    c.set_vreg(d, result)
+}
+
+/// `sl_dot`. Four byte products accumulate into each 32-bit lane (SSE2 fast path).
+pub fn sl_dot(mut c: cpu.Cpu, unsigned: bool, q: i32, d: i32, n: i32, m: i32) needs { CpuHwRaw } {
+    let a = c.vreg(n)
+    let b = c.vreg(m)
+    let acc = c.vreg(d)
+    let out_lo: u64 = 0u64
+    let out_hi: u64 = 0u64
+    CpuHwRaw.sl_dot_sse2(
+        if unsigned { 1u32 } else { 0u32 },
+        q,
+        a.lo,
+        a.hi,
+        b.lo,
+        b.hi,
+        acc.lo,
+        acc.hi,
+        mut out_lo,
+        mut out_hi
+    )
+    c.set_vreg(d, cpu.VReg.from_parts(out_lo, out_hi))
+}
+
+/// `sl_addlp`. Pairwise long add.
+@overflow(wrap)
+priv fn sl_addlp(mut c: cpu.Cpu, unsigned: bool, accumulate: bool, q: i32, sz: i32, d: i32, n: i32) {
+    let a = c.vreg(n)
+    let old = c.vreg(d)
+    let result = cpu.VReg.zero()
+    let pairs = (4i32 << q) >> sz
+    let i: i32 = 0i32
+    while i < pairs {
+        let x = cpu.lane_get(a, sz.to_u32(), (2i32 * i).to_u32())
+        let y = cpu.lane_get(a, sz.to_u32(), (2i32 * i + 1i32).to_u32())
+        let sum = if unsigned {
+            x + y
+        } else {
+            (lsx(x, sz.to_u32()) + lsx(y, sz.to_u32())).to_u64()
+        }
+        let acc = if accumulate {
+            cpu.lane_get(old, (sz + 1i32).to_u32(), i.to_u32())
+        } else {
+            0u64
+        }
+        cpu.lane_set(mut result, (sz + 1i32).to_u32(), i.to_u32(), sum + acc)
+        i += 1i32
+    }
+    c.set_vreg(d, result)
+}
+
+/// `sl_across`. `op` 0 ADDV, 1 ADDLV, 2 MAXV, 3 MINV.
+@overflow(wrap)
+pub fn sl_across(mut c: cpu.Cpu, op: i32, unsigned: bool, q: i32, sz: i32, d: i32, n: i32) {
+    let a = c.vreg(n)
+    let lanes = (8i32 << q) >> sz
+    let first = cpu.lane_get(a, sz.to_u32(), 0u32)
+    let acc: i64 = if unsigned { first.to_i64() } else { lsx(first, sz.to_u32()) }
+    let i: i32 = 1i32
+    while i < lanes {
+        let lane = cpu.lane_get(a, sz.to_u32(), i.to_u32())
+        let x: i64 = if unsigned { lane.to_i64() } else { lsx(lane, sz.to_u32()) }
+        if op <= 1i32 {
+            acc += x
+        } else if op == 2i32 {
+            if unsigned {
+                if x.to_u64() > acc.to_u64() { acc = x }
+            } else if x > acc {
+                acc = x
+            }
+        } else if unsigned {
+            if x.to_u64() < acc.to_u64() { acc = x }
+        } else if x < acc {
+            acc = x
+        }
+        i += 1i32
+    }
+    let mask_sz = if op == 1i32 { (sz + 1i32).to_u32() } else { sz.to_u32() }
+    c.set_vreg(d, cpu.VReg.from_u64(acc.to_u64() & lmask(mask_sz)))
+}
+
+/// `sl_pmull64`. 64x64 carry-less product into a 128-bit register.
+pub fn sl_pmull64(mut c: cpu.Cpu, part: i32, d: i32, n: i32, m: i32) {
+    let a = cpu.lane_get(c.vreg(n), 3u32, part.to_u32())
+    let b = cpu.lane_get(c.vreg(m), 3u32, part.to_u32())
+    let (lo, hi) = cpu_crypto.pmul64(a, b)
+    c.set_vreg(d, cpu.VReg.from_parts(lo, hi))
+}
+
+/// `sv_tbl`. `len` is 0..3 (1..4 table registers). Out-of-range indexes write 0, or old dest if `tbx`.
+@overflow(wrap)
+priv fn sv_tbl(mut c: cpu.Cpu, q: bool, len: i32, tbx: bool, d: i32, n: i32, m: i32) {
+    let regs = if len + 1i32 < 1i32 { 1i32 } else if len + 1i32 > 4i32 { 4i32 } else { len + 1i32 }
+    let table: [cpu.VReg; 4] = [
+        c.vreg(n),
+        if regs > 1i32 { c.vreg(n + 1i32) } else { cpu.VReg.zero() },
+        if regs > 2i32 { c.vreg(n + 2i32) } else { cpu.VReg.zero() },
+        if regs > 3i32 { c.vreg(n + 3i32) } else { cpu.VReg.zero() }
+    ]
+    let index = c.vreg(m)
+    let old = c.vreg(d)
+    let result = cpu.VReg.zero()
+    let bytes: u32 = if q { 16u32 } else { 8u32 }
+    let limit = (16i32 * regs).to_u64()
+    for i in 0u32..bytes {
+        let key = cpu.lane_get(index, 0u32, i)
+        let value = if key < limit {
+            cpu.lane_get(table[key >> 4u64], 0u32, (key & 15u64).to_u32())
+        } else if tbx {
+            cpu.lane_get(old, 0u32, i)
+        } else {
+            0u64
+        }
+        cpu.lane_set(mut result, 0u32, i, value)
+    }
+    c.set_vreg(d, result)
+}

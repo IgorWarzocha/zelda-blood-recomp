@@ -1,0 +1,87 @@
+namespace cpu_runtime
+
+// Hardware FFI boundary (`csrc/cpu_hw.c`) for unaligned guest memory,
+// atomics/exclusives, directed-rounding MXCSR FP evaluation, and SSE2 fast paths.
+// All functions are non-`@indirect`, zero-alloc, and `signal_safe: true` compatible.
+
+pub shareable extern service CpuHwRaw {
+    fn trap() = "zcpu_trap"
+
+    fn ld8(addr: u64) -> u8 = "zcpu_ld8"
+    fn ld16(addr: u64) -> u16 = "zcpu_ld16"
+    fn ld32(addr: u64) -> u32 = "zcpu_ld32"
+    fn ld64(addr: u64) -> u64 = "zcpu_ld64"
+    fn ld128(addr: u64, mut out_hi: u64) -> u64 = "zcpu_ld128"
+
+    fn st8(addr: u64, val: u8) = "zcpu_st8"
+    fn st16(addr: u64, val: u16) = "zcpu_st16"
+    fn st32(addr: u64, val: u32) = "zcpu_st32"
+    fn st64(addr: u64, val: u64) = "zcpu_st64"
+    fn st128(addr: u64, lo: u64, hi: u64) = "zcpu_st128"
+
+    fn load_acq8(addr: u64) -> u8 = "zcpu_load_acq8"
+    fn load_acq16(addr: u64) -> u16 = "zcpu_load_acq16"
+    fn load_acq32(addr: u64) -> u32 = "zcpu_load_acq32"
+    fn load_acq64(addr: u64) -> u64 = "zcpu_load_acq64"
+
+    fn store_rel8(addr: u64, val: u8) = "zcpu_store_rel8"
+    fn store_rel16(addr: u64, val: u16) = "zcpu_store_rel16"
+    fn store_rel32(addr: u64, val: u32) = "zcpu_store_rel32"
+    fn store_rel64(addr: u64, val: u64) = "zcpu_store_rel64"
+
+    fn cas8(addr: u64, mut expected: u8, desired: u8) -> u32 = "zcpu_cas8"
+    fn cas16(addr: u64, mut expected: u16, desired: u16) -> u32 = "zcpu_cas16"
+    fn cas32(addr: u64, mut expected: u32, desired: u32) -> u32 = "zcpu_cas32"
+    fn cas64(addr: u64, mut expected: u64, desired: u64) -> u32 = "zcpu_cas64"
+    fn cas128(addr: u64, mut exp_lo: u64, mut exp_hi: u64, new_lo: u64, new_hi: u64) -> u32 = "zcpu_cas128"
+    fn load128(addr: u64, mut out_hi: u64) -> u64 = "zcpu_load128"
+
+    fn atomic_smax8(addr: u64, val: u8) -> u8 = "zcpu_atomic_smax8"
+    fn atomic_smin8(addr: u64, val: u8) -> u8 = "zcpu_atomic_smin8"
+    fn atomic_umax8(addr: u64, val: u8) -> u8 = "zcpu_atomic_umax8"
+    fn atomic_umin8(addr: u64, val: u8) -> u8 = "zcpu_atomic_umin8"
+
+    fn atomic_smax16(addr: u64, val: u16) -> u16 = "zcpu_atomic_smax16"
+    fn atomic_smin16(addr: u64, val: u16) -> u16 = "zcpu_atomic_smin16"
+    fn atomic_umax16(addr: u64, val: u16) -> u16 = "zcpu_atomic_umax16"
+    fn atomic_umin16(addr: u64, val: u16) -> u16 = "zcpu_atomic_umin16"
+
+    fn atomic_smax32(addr: u64, val: u32) -> u32 = "zcpu_atomic_smax32"
+    fn atomic_smin32(addr: u64, val: u32) -> u32 = "zcpu_atomic_smin32"
+    fn atomic_umax32(addr: u64, val: u32) -> u32 = "zcpu_atomic_umax32"
+    fn atomic_umin32(addr: u64, val: u32) -> u32 = "zcpu_atomic_umin32"
+
+    fn atomic_smax64(addr: u64, val: u64) -> u64 = "zcpu_atomic_smax64"
+    fn atomic_smin64(addr: u64, val: u64) -> u64 = "zcpu_atomic_smin64"
+    fn atomic_umax64(addr: u64, val: u64) -> u64 = "zcpu_atomic_umax64"
+    fn atomic_umin64(addr: u64, val: u64) -> u64 = "zcpu_atomic_umin64"
+
+    fn fop_rm_s(rmode: u32, op: i32, a: f32, b: f32, d: f32, careful_rsqrts: u32) -> f32 = "zcpu_fop_rm_s"
+    fn fop_rm_d(rmode: u32, op: i32, a: f64, b: f64, d: f64, careful_rsqrts: u32) -> f64 = "zcpu_fop_rm_d"
+    fn d2s_rm(rmode: u32, value: f64) -> f32 = "zcpu_d2s_rm"
+    fn fromint_s_rm(rmode: u32, val: u64, ib: i32, uns: u32) -> f32 = "zcpu_fromint_s_rm"
+    fn fromint_d_rm(rmode: u32, val: u64, ib: i32, uns: u32) -> f64 = "zcpu_fromint_d_rm"
+
+    fn canonical_nan_4s(
+        op: i32,
+        a_lo: u64,
+        a_hi: u64,
+        b_lo: u64,
+        b_hi: u64,
+        mut out_lo: u64,
+        mut out_hi: u64
+    ) -> u32 = "zcpu_canonical_nan_4s"
+
+    fn sl_dot_sse2(
+        uns: u32,
+        q: i32,
+        a_lo: u64,
+        a_hi: u64,
+        b_lo: u64,
+        b_hi: u64,
+        acc_lo: u64,
+        acc_hi: u64,
+        mut out_lo: u64,
+        mut out_hi: u64
+    ) = "zcpu_sl_dot_sse2"
+}

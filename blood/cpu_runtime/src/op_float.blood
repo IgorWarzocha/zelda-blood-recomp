@@ -1,0 +1,261 @@
+namespace cpu_runtime
+
+// Scalar floating-point instruction decode and execution.
+// Ported from `lifter/src/runtime/float.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum FloatKind {
+    Fma
+    Binary { op: i32 }
+    Compare
+    CompareIf
+    Select
+    MoveImmediate
+    Move
+    Abs
+    Neg
+    Sqrt
+    Convert { to: u32 }
+    Round { rm: i32 }
+    IntToFp { fbits: u32 }
+    FpToInt { fbits: u32, rm: i32 }
+    MoveFromVector
+    MoveToVector
+}
+
+@overflow(wrap)
+priv fn decode_float(word: u32) -> Option<FloatKind> {
+    let sf = cpu.bits(word, 31u32, 1u32)
+    let ty = cpu.bits(word, 22u32, 2u32)
+    let op1 = cpu.bits(word, 23u32, 2u32)
+    let op2 = cpu.bits(word, 19u32, 4u32)
+    let op3 = cpu.bits(word, 10u32, 9u32)
+    if cpu.bits(word, 29u32, 1u32) != 0u32
+        || (sf != 0u32 && ((op1 & 2u32) != 0u32 || ((op2 & 4u32) != 0u32 && (op3 & 63u32) != 0u32)))
+    {
+        return .None
+    }
+    if (op1 & 2u32) != 0u32 {
+        return if ty < 2u32 { .Some(.Fma) } else { .None }
+    }
+    let opc = cpu.bits(word, 16u32, 3u32)
+    let rm = cpu.bits(word, 19u32, 2u32)
+    if (op2 & 4u32) == 0u32 {
+        let scale = cpu.bits(word, 10u32, 6u32)
+        if ty >= 2u32 || (sf == 0u32 && scale < 32u32) {
+            return .None
+        }
+        if rm == 0u32 && (opc == 2u32 || opc == 3u32) {
+            return .Some(.IntToFp { fbits: 64u32 - scale })
+        }
+        if rm == 3u32 && (opc == 0u32 || opc == 1u32) {
+            return .Some(.FpToInt { fbits: 64u32 - scale, rm: 3i32 })
+        }
+        return .None
+    }
+    if (op3 & 63u32) == 0u32 {
+        if opc == 6u32 || opc == 7u32 {
+            let valid = (ty == 2u32 && sf == 1u32 && rm == 1u32)
+                || (ty == sf && ty < 2u32 && rm == 0u32)
+            if valid {
+                return .Some(if opc == 6u32 { .MoveFromVector } else { .MoveToVector })
+            }
+            return .None
+        }
+        if ty >= 2u32 {
+            return .None
+        }
+        if (opc == 2u32 || opc == 3u32) && rm == 0u32 {
+            return .Some(.IntToFp { fbits: 0u32 })
+        }
+        if (opc == 4u32 || opc == 5u32) && rm == 0u32 {
+            return .Some(.FpToInt { fbits: 0u32, rm: 4i32 })
+        }
+        if opc == 0u32 || opc == 1u32 {
+            return .Some(.FpToInt { fbits: 0u32, rm: rm.to_i32() })
+        }
+        return .None
+    }
+    if (op3 & 31u32) == 16u32 {
+        let opc6 = cpu.bits(word, 15u32, 6u32)
+        if opc6 == 4u32 || opc6 == 5u32 || opc6 == 7u32 {
+            let to = if opc6 == 4u32 { 0u32 } else if opc6 == 5u32 { 1u32 } else { 3u32 }
+            return if ty != 2u32 && to != ty { .Some(.Convert { to: to }) } else { .None }
+        }
+        if ty >= 2u32 {
+            return .None
+        }
+        if opc6 == 0u32 { return .Some(.Move) }
+        if opc6 == 1u32 { return .Some(.Abs) }
+        if opc6 == 2u32 { return .Some(.Neg) }
+        if opc6 == 3u32 { return .Some(.Sqrt) }
+        if opc6 >= 8u32 && opc6 <= 12u32 { return .Some(.Round { rm: (opc6 - 8u32).to_i32() }) }
+        if opc6 == 14u32 || opc6 == 15u32 { return .Some(.Round { rm: (opc6 - 9u32).to_i32() }) }
+        return .None
+    }
+    if ty >= 2u32 {
+        return .None
+    }
+    if (op3 & 15u32) == 8u32 {
+        return if cpu.bits(word, 14u32, 2u32) == 0u32 && (word & 7u32) == 0u32 {
+            .Some(.Compare)
+        } else {
+            .None
+        }
+    }
+    if (op3 & 7u32) == 4u32 {
+        return if cpu.bits(word, 5u32, 5u32) == 0u32 { .Some(.MoveImmediate) } else { .None }
+    }
+    let low2 = op3 & 3u32
+    if low2 == 1u32 {
+        return .Some(.CompareIf)
+    }
+    if low2 == 2u32 {
+        let bop = match cpu.bits(word, 12u32, 4u32) {
+            0u32 => cpu_fp.FOP_MUL
+            1u32 => cpu_fp.FOP_DIV
+            2u32 => cpu_fp.FOP_ADD
+            3u32 => cpu_fp.FOP_SUB
+            4u32 => cpu_fp.FOP_MAX
+            5u32 => cpu_fp.FOP_MIN
+            6u32 => cpu_fp.FOP_MAXNM
+            7u32 => cpu_fp.FOP_MINNM
+            8u32 => cpu_fp.FOP_NMUL
+            _ => return .None
+        }
+        return .Some(.Binary { op: bop })
+    }
+    if low2 == 3u32 {
+        return .Some(.Select)
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn exec_scalar_fp(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(kind) = decode_float(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let d = cpu.bits(w, 0u32, 5u32).to_u64()
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+    let m = cpu.bits(w, 16u32, 5u32).to_u64()
+    let ty = cpu.bits(w, 22u32, 2u32)
+    let wide = cpu.bits(w, 31u32, 1u32) != 0u32
+    let fp64 = ty == 1u32
+    let fp_bits: u32 = if fp64 { 64u32 } else { 32u32 }
+    let fp_mask: u64 = if fp64 { std.u64.MAX } else { 0xffff_ffffu64 }
+    let sign: u64 = if fp64 { 1u64 << 63u64 } else { 1u64 << 31u64 }
+    let cc = cpu.bits(w, 12u32, 4u32)
+
+    match kind {
+        .Fma => {
+            let a = cpu.bits(w, 10u32, 5u32).to_u64()
+            let neg_a = cpu.bits(w, 21u32, 1u32) != 0u32
+            let neg_n = neg_a != (cpu.bits(w, 15u32, 1u32) != 0u32)
+            if fp64 {
+                fp_fma_d(mut c, neg_a, neg_n, d, n, m, a)
+            } else {
+                fp_fma_s(mut c, neg_a, neg_n, d, n, m, a)
+            }
+        }
+        .Binary { op } => {
+            if fp64 { fp_op_d(mut c, op, d, n, m) } else { fp_op_s(mut c, op, d, n, m) }
+        }
+        .Sqrt => {
+            if fp64 {
+                fp_op_d(mut c, cpu_fp.FOP_SQRT, d, n, n)
+            } else {
+                fp_op_s(mut c, cpu_fp.FOP_SQRT, d, n, n)
+            }
+        }
+        .Compare => {
+            let zero = cpu.bits(w, 3u32, 1u32) != 0u32
+            c.nzcv = if fp64 {
+                cpu_fp.cmp_d(c.fpcr, c.vsf64(n), if zero { 0.0f64 } else { c.vsf64(m) })
+            } else {
+                cpu_fp.cmp_s(c.fpcr, c.vsf32(n), if zero { 0.0f32 } else { c.vsf32(m) })
+            }
+        }
+        .CompareIf => {
+            c.nzcv = if !c.cond_u32(cc) {
+                (w.to_u64() & 15u64) << 28u64
+            } else if fp64 {
+                cpu_fp.cmp_d(c.fpcr, c.vsf64(n), c.vsf64(m))
+            } else {
+                cpu_fp.cmp_s(c.fpcr, c.vsf32(n), c.vsf32(m))
+            }
+        }
+        .Select => {
+            let src = if c.cond_u32(cc) { n } else { m }
+            c.v[d] = cpu.VReg.from_u64(c.v[src].lo & fp_mask)
+        }
+        .MoveImmediate => {
+            c.v[d] = cpu.VReg.from_u64(cpu.vfp_expand_imm(cpu.bits(w, 13u32, 8u32), fp_bits))
+        }
+        .Move => {
+            c.v[d] = cpu.VReg.from_u64(c.v[n].lo & fp_mask)
+        }
+        .Abs => {
+            c.v[d] = cpu.VReg.from_u64(c.v[n].lo & (fp_mask ^ sign))
+        }
+        .Neg => {
+            c.v[d] = cpu.VReg.from_u64((c.v[n].lo & fp_mask) ^ sign)
+        }
+        .Convert { to } => {
+            if ty == 0u32 && to == 1u32 {
+                c.fp_set_d(d, cpu_fp.simd_s2d(c.fpcr, c.vsf32(n)))
+            } else if ty == 1u32 && to == 0u32 {
+                c.fp_set_s(d, simd_d2s(c.fpcr, c.vsf64(n)))
+            } else if ty == 3u32 && to == 0u32 {
+                c.fp_set_s(d, cpu_fp.simd_h2s(c.fpcr, c.vs16(n)))
+            } else if ty == 3u32 && to == 1u32 {
+                c.fp_set_d(d, cpu_fp.simd_h2d(c.fpcr, c.vs16(n)))
+            } else if ty == 0u32 && to == 3u32 {
+                c.v[d] = cpu.VReg.from_u64(cpu_fp.simd_s2h(c.fpcr, c.vsf32(n)).to_u64())
+            } else if ty == 1u32 && to == 3u32 {
+                c.v[d] = cpu.VReg.from_u64(cpu_fp.simd_dd2h(c.fpcr, c.vsf64(n)).to_u64())
+            } else {
+                CpuHwRaw.trap()
+            }
+        }
+        .Round { rm } => {
+            if fp64 {
+                c.fp_set_d(d, cpu_fp.frint_d(c.fpcr, c.vsf64(n), rm))
+            } else {
+                c.fp_set_s(d, cpu_fp.frint_s(c.fpcr, c.vsf32(n), rm))
+            }
+        }
+        .IntToFp { fbits } => {
+            let ib = if wide { 64i32 } else { 32i32 }
+            let uns = cpu.bits(w, 16u32, 1u32) != 0u32
+            let src = c.gpr(n)
+            if fp64 {
+                c.fp_set_d(d, fromint_d_fpcr(c.fpcr, src, ib, uns, fbits))
+            } else {
+                c.fp_set_s(d, fromint_s_fpcr(c.fpcr, src, ib, uns, fbits))
+            }
+        }
+        .FpToInt { fbits, rm } => {
+            let ib = if wide { 64i32 } else { 32i32 }
+            let uns = cpu.bits(w, 16u32, 1u32) != 0u32
+            let result = if fp64 {
+                cpu_fp.toint_d(c.fpcr, c.vsf64(n), rm, fbits, ib, uns)
+            } else {
+                cpu_fp.toint_s(c.fpcr, c.vsf32(n), rm, fbits, ib, uns)
+            }
+            c.put_gpr(d, wide, result)
+        }
+        .MoveFromVector => {
+            c.put_gpr(d, wide, if ty == 2u32 { c.vhi64(n) } else { c.vs64(n) })
+        }
+        .MoveToVector => {
+            let src = c.gpr(n)
+            if ty == 2u32 {
+                c.v[d] = cpu.VReg.from_parts(c.v[d].lo, src)
+            } else {
+                c.v[d] = cpu.VReg.from_u64(src & fp_mask)
+            }
+        }
+    }
+}

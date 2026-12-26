@@ -1,0 +1,248 @@
+namespace cpu_runtime
+
+// AdvSIMD FP conversions, estimates, reductions, and unary operations.
+// Ported from `lifter/src/runtime/vector_fp_misc.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum VfpMiscKind {
+    Narrow { odd: bool }
+    Widen
+    Round { rm: i32 }
+    IntToFp
+    FpToInt { rm: i32 }
+    Recip
+    Rsqrt
+    RecipExponent
+    Sqrt
+    IntegerEstimate { op: i32 }
+    Abs
+    Neg
+    CompareZero { op: i32, swap: bool }
+    HalfAbs
+    HalfNeg
+    Pair { op: i32 }
+    Reduce { op: i32 }
+}
+
+@derive(Copy, Eq)
+priv struct VfpMiscPlan {
+    kind: VfpMiscKind
+    q: bool
+    scalar: bool
+    size: u32
+    unsigned: bool
+}
+
+@overflow(wrap)
+priv fn decode_vector_fp_misc(w: u32) -> Option<VfpMiscPlan> {
+    let .Some(scalar) = simd_scalar(w) else { return .None }
+    let q = cpu.bits(w, 30u32, 1u32) != 0u32
+    let u = cpu.bits(w, 29u32, 1u32) != 0u32
+    let a = cpu.bits(w, 23u32, 1u32) != 0u32
+    let size = 2u32 + cpu.bits(w, 22u32, 1u32)
+    let opc = cpu.bits(w, 12u32, 5u32)
+
+    let kind: VfpMiscKind = if (w & 0x9fff_fc00u32) == 0x0ef8_f800u32 {
+        if u { .HalfNeg } else { .HalfAbs }
+    } else if (w & 0x013e_0c00u32) == 0x0030_0800u32 {
+        let op = if opc == 12u32 && !a {
+            cpu_fp.FOP_MAXNM
+        } else if opc == 12u32 && a {
+            cpu_fp.FOP_MINNM
+        } else if opc == 13u32 && !a && scalar {
+            cpu_fp.FOP_ADD
+        } else if opc == 15u32 && !a {
+            cpu_fp.FOP_MAX
+        } else if opc == 15u32 && a {
+            cpu_fp.FOP_MIN
+        } else {
+            return .None
+        }
+        if !u {
+            return .None
+        }
+        if scalar {
+            .Pair { op: op }
+        } else if q && size == 2u32 {
+            .Reduce { op: op }
+        } else {
+            return .None
+        }
+    } else if (w & 0x013e_0c00u32) == 0x0020_0800u32 {
+        if opc == 22u32 || opc == 23u32 {
+            if opc == 22u32 && !a && u && size == 3u32 {
+                .Narrow { odd: true }
+            } else if opc == 22u32 && !a && !scalar && !u {
+                .Narrow { odd: false }
+            } else if opc == 23u32 && !a && !scalar && !u {
+                .Widen
+            } else {
+                return .None
+            }
+        } else {
+            if !scalar && size == 3u32 && !q {
+                return .None
+            }
+            if opc == 12u32 && a && !u {
+                .CompareZero { op: 2i32, swap: false }
+            } else if opc == 12u32 && a && u {
+                .CompareZero { op: 1i32, swap: false }
+            } else if opc == 13u32 && a && !u {
+                .CompareZero { op: 0i32, swap: false }
+            } else if opc == 13u32 && a && u {
+                .CompareZero { op: 1i32, swap: true }
+            } else if opc == 14u32 && a && !u {
+                .CompareZero { op: 2i32, swap: true }
+            } else if opc == 15u32 && a && !u && !scalar {
+                .Abs
+            } else if opc == 15u32 && a && u && !scalar {
+                .Neg
+            } else if (opc == 24u32 || opc == 25u32) && !scalar {
+                let bit0 = opc & 1u32
+                let rm = if !u && !a && bit0 == 0u32 { 0i32 }
+                    else if !u && !a && bit0 == 1u32 { 2i32 }
+                    else if !u && a && bit0 == 0u32 { 1i32 }
+                    else if !u && a && bit0 == 1u32 { 3i32 }
+                    else if u && !a && bit0 == 0u32 { 4i32 }
+                    else if u && !a && bit0 == 1u32 { 5i32 }
+                    else if u && a && bit0 == 1u32 { 6i32 }
+                    else { return .None }
+                .Round { rm: rm }
+            } else if opc == 26u32 {
+                .FpToInt { rm: if a { 1i32 } else { 0i32 } }
+            } else if opc == 27u32 {
+                .FpToInt { rm: 2i32 + (if a { 1i32 } else { 0i32 }) }
+            } else if opc == 28u32 && !a {
+                .FpToInt { rm: 4i32 }
+            } else if opc == 28u32 && a && !scalar && size == 2u32 {
+                .IntegerEstimate { op: if u { LOP_URSQRTE } else { LOP_URECPE } }
+            } else if opc == 29u32 && !a {
+                .IntToFp
+            } else if opc == 29u32 && a && !u {
+                .Recip
+            } else if opc == 29u32 && a && u {
+                .Rsqrt
+            } else if opc == 31u32 && a && u && !scalar {
+                .Sqrt
+            } else if opc == 31u32 && a && !u && scalar {
+                .RecipExponent
+            } else {
+                return .None
+            }
+        }
+    } else {
+        return .None
+    }
+    .Some(VfpMiscPlan { kind: kind, q: q, scalar: scalar, size: size, unsigned: u })
+}
+
+@overflow(wrap)
+pub fn exec_vector_fp_misc(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(p) = decode_vector_fp_misc(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let d = cpu.bits(w, 0u32, 5u32).to_u64()
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+
+    match p.kind {
+        .Narrow { odd } => {
+            if p.scalar {
+                c.fp_set_s(d, cpu_fp.simd_d2s_odd(c.fpcr, c.vsf64(n)))
+            } else {
+                sv_fcvtn(mut c, (p.size - 2u32).to_i32(), if p.q { 1i32 } else { 0i32 }, odd, d.to_i32(), n.to_i32())
+            }
+            return
+        }
+        .Widen => {
+            sv_fcvtl(mut c, (p.size - 2u32).to_i32(), if p.q { 1i32 } else { 0i32 }, d.to_i32(), n.to_i32())
+            return
+        }
+        .Reduce { op } => {
+            sv_fred_s(mut c, op, d, n)
+            return
+        }
+        .Pair { op } => {
+            let vn = c.v[n]
+            if p.size == 2u32 {
+                let a = std.f32.from_bits((vn.lo & 0xffff_ffffu64).to_u32())
+                let b = std.f32.from_bits((vn.lo >> 32u64).to_u32())
+                c.fp_set_s(d, op_s_fpcr(c.fpcr, op, a, b, 0.0f32))
+            } else {
+                let a = std.f64.from_bits(vn.lo)
+                let b = std.f64.from_bits(vn.hi)
+                c.fp_set_d(d, op_d_fpcr(c.fpcr, op, a, b, 0.0f64))
+            }
+            return
+        }
+        _ => {}
+    }
+
+    let size = if p.kind == .HalfAbs || p.kind == .HalfNeg { 1u32 } else { p.size }
+    let lanes = if p.scalar { 1u32 } else { (if p.q { 16u32 } else { 8u32 }) >> size }
+    let src = c.v[n]
+    let fpcr = c.fpcr
+    let result = cpu.VReg.zero()
+    for i in 0u32..lanes {
+        let x = cpu.lane_get(src, size, i)
+        let fp32 = std.f32.from_bits(x.to_u32())
+        let fp64 = std.f64.from_bits(x)
+        let value: u64 = match p.kind {
+            .Abs | .HalfAbs => {
+                let sign_bit = 1u64 << ((8u32 << size) - 1u32).to_u64()
+                x & (sign_bit ^ std.u64.MAX)
+            }
+            .Neg | .HalfNeg => vfp_neg_bits(size, x)
+            .CompareZero { op, swap } => {
+                if swap { vfp_compare_lane(fpcr, size, op, 0u64, x) } else { vfp_compare_lane(fpcr, size, op, x, 0u64) }
+            }
+            .Sqrt => vfp_binary_lane(fpcr, size, cpu_fp.FOP_SQRT, x, x, 0u64)
+            .IntegerEstimate { op } => lop(op, size, x, 0u64, 0u64)
+            .Round { rm } => {
+                if size == 2u32 {
+                    cpu_fp.frint_s(fpcr, fp32, rm).to_bits().to_u64()
+                } else {
+                    cpu_fp.frint_d(fpcr, fp64, rm).to_bits()
+                }
+            }
+            .IntToFp => {
+                if size == 2u32 {
+                    fromint_s_fpcr(fpcr, x, 32i32, p.unsigned, 0u32).to_bits().to_u64()
+                } else {
+                    fromint_d_fpcr(fpcr, x, 64i32, p.unsigned, 0u32).to_bits()
+                }
+            }
+            .FpToInt { rm } => {
+                if size == 2u32 {
+                    cpu_fp.toint_s(fpcr, fp32, rm, 0u32, 32i32, p.unsigned)
+                } else {
+                    cpu_fp.toint_d(fpcr, fp64, rm, 0u32, 64i32, p.unsigned)
+                }
+            }
+            .Recip => {
+                if size == 2u32 {
+                    cpu_fp.estimate_s(fpcr, x.to_u32(), cpu_fp.EST_RECPE).to_u64()
+                } else {
+                    cpu_fp.estimate_d(fpcr, x, cpu_fp.EST_RECPE)
+                }
+            }
+            .Rsqrt => {
+                if size == 2u32 {
+                    cpu_fp.estimate_s(fpcr, x.to_u32(), cpu_fp.EST_RSQRTE).to_u64()
+                } else {
+                    cpu_fp.estimate_d(fpcr, x, cpu_fp.EST_RSQRTE)
+                }
+            }
+            .RecipExponent => {
+                if size == 2u32 {
+                    cpu_fp.estimate_s(fpcr, x.to_u32(), cpu_fp.EST_RECPX).to_u64()
+                } else {
+                    cpu_fp.estimate_d(fpcr, x, cpu_fp.EST_RECPX)
+                }
+            }
+            _ => 0u64
+        }
+        cpu.lane_set(mut result, size, i, value)
+    }
+    c.v[d] = result
+}

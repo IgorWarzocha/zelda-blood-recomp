@@ -1,0 +1,119 @@
+namespace cpu_runtime
+
+// AdvSIMD structure load/store instruction decode and execution.
+// Ported from `lifter/src/runtime/vector_memory.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum MemKind {
+    Multiple { size: i32, elements: i32, repeat: i32 }
+    Single { size: i32, elements: i32, index: i32 }
+    Replicate { size: i32, elements: i32 }
+}
+
+@overflow(wrap)
+priv fn decode_vector_memory(w: u32) -> Option<MemKind> {
+    if (w & 0xbe00_0000u32) != 0x0c00_0000u32
+        || (cpu.bits(w, 23u32, 1u32) == 0u32 && cpu.bits(w, 16u32, 5u32) != 0u32)
+    {
+        return .None
+    }
+    let q = cpu.bits(w, 30u32, 1u32).to_i32()
+    let size = cpu.bits(w, 10u32, 2u32).to_i32()
+    let r = cpu.bits(w, 21u32, 1u32).to_i32()
+    if cpu.bits(w, 24u32, 1u32) == 0u32 {
+        let opc = cpu.bits(w, 12u32, 4u32)
+        let elements: i32 = 0i32
+        let repeat: i32 = 0i32
+        if opc == 0u32 { elements = 4i32; repeat = 1i32 }
+        else if opc == 2u32 { elements = 1i32; repeat = 4i32 }
+        else if opc == 4u32 { elements = 3i32; repeat = 1i32 }
+        else if opc == 6u32 { elements = 1i32; repeat = 3i32 }
+        else if opc == 7u32 { elements = 1i32; repeat = 1i32 }
+        else if opc == 8u32 { elements = 2i32; repeat = 1i32 }
+        else if opc == 10u32 { elements = 1i32; repeat = 2i32 }
+        else { return .None }
+        if r == 0i32 && (size != 3i32 || q != 0i32 || elements == 1i32) {
+            return .Some(.Multiple { size: size, elements: elements, repeat: repeat })
+        }
+        return .None
+    }
+    let op = cpu.bits(w, 13u32, 3u32).to_i32()
+    let s = cpu.bits(w, 12u32, 1u32).to_i32()
+    let scale = op >> 1i32
+    let elements = (((op & 1i32) << 1i32) | r) + 1i32
+    if scale == 0i32 {
+        return .Some(.Single { size: 0i32, elements: elements, index: (q << 3i32) | (s << 2i32) | size })
+    }
+    if scale == 1i32 && (size & 1i32) == 0i32 {
+        return .Some(.Single { size: 1i32, elements: elements, index: (q << 2i32) | (s << 1i32) | (size >> 1i32) })
+    }
+    if scale == 2i32 && size == 0i32 {
+        return .Some(.Single { size: 2i32, elements: elements, index: (q << 1i32) | s })
+    }
+    if scale == 2i32 && size == 1i32 && s == 0i32 {
+        return .Some(.Single { size: 3i32, elements: elements, index: q })
+    }
+    if scale == 3i32 && s == 0i32 && cpu.bits(w, 22u32, 1u32) != 0u32 {
+        return .Some(.Replicate { size: size, elements: elements })
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn exec_vector_memory(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(kind) = decode_vector_memory(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+    let address = c.base(n)
+    let t = cpu.bits(w, 0u32, 5u32).to_i32()
+    let q = cpu.bits(w, 30u32, 1u32).to_i32()
+    let load = cpu.bits(w, 22u32, 1u32) != 0u32
+    let total: i32 = match kind {
+        .Multiple { size, elements, repeat } => {
+            if elements == 1i32 {
+                let step = 8i32 << q
+                let i: i32 = 0i32
+                while i < repeat {
+                    let dst = ((t + i).to_u32() & 31u32).to_u64()
+                    let a = address + (step * i).to_u64()
+                    if load {
+                        c.v[dst] = if q != 0i32 {
+                            ld128(a)
+                        } else {
+                            cpu.VReg.from_u64(CpuHwRaw.ld64(a))
+                        }
+                    } else if q != 0i32 {
+                        st128(a, c.v[dst])
+                    } else {
+                        CpuHwRaw.st64(a, c.v[dst].lo)
+                    }
+                    i += 1i32
+                }
+            } else if load {
+                sl_ldm(mut c, q, size, elements, repeat, t, address)
+            } else {
+                sl_stm(c, q, size, elements, repeat, t, address)
+            }
+            (8i32 << q) * elements * repeat
+        }
+        .Single { size, elements, index } => {
+            if load {
+                sl_lds(mut c, size, elements, index, t, address)
+            } else {
+                sl_sts(c, size, elements, index, t, address)
+            }
+            elements << size
+        }
+        .Replicate { size, elements } => {
+            sl_ldr(mut c, q, size, elements, t, address)
+            elements << size
+        }
+    }
+    if cpu.bits(w, 23u32, 1u32) != 0u32 {
+        let m = cpu.bits(w, 16u32, 5u32).to_u64()
+        let offset = if m == 31u64 { total.to_u64() } else { c.gpr(m) }
+        c.put_base(n, address + offset)
+    }
+}

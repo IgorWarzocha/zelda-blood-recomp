@@ -1,0 +1,352 @@
+namespace guest_bridge
+
+// Host service callbacks, stop checks, zero-alloc fault formatting, and host-window classification.
+
+pub const HOST_BASE: u64 = 0x7020000000
+pub const HOST_SIZE: u64 = 0x100000
+
+@derive(Copy)
+pub enum Control {
+    Jump { addr: u64 }
+    Switch { target: u64 }
+}
+
+@derive(Copy)
+pub enum StepUnit {
+    Ok
+    Err { control: Control }
+}
+
+@derive(Copy)
+pub enum StepBool {
+    Ok { value: bool }
+    Err { control: Control }
+}
+
+@derive(Copy)
+pub enum StepU64 {
+    Ok { value: u64 }
+    Err { control: Control }
+}
+
+@derive(Copy)
+pub enum StepClock {
+    Ok { due: bool, now: u64 }
+    Err { control: Control }
+}
+
+@inline
+pub fn stop_value(frame_addr: u64) -> u32 needs { BridgeSys } {
+    let stop_word = BridgeSys.read_u64(frame_addr + FRAME_STOP_WORD)
+    BridgeSys.atomic_load_u32_relaxed(stop_word)
+}
+
+@inline
+pub fn stop_check() -> StepUnit needs { BridgeSys } {
+    stop_check_in(BridgeSys.current_frame())
+}
+
+@inline
+pub fn stop_check_in(frame_addr: u64) -> StepUnit needs { BridgeSys } {
+    let code = stop_value(frame_addr)
+    if code != 0 {
+        let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+        BridgeSys.write_u32(call_addr + CALL_REPLY_KIND, 1)
+        BridgeSys.write_u32(call_addr + CALL_REPLY_CODE, code)
+        return .Err { control: .Jump { addr: frame_addr + FRAME_STOP } }
+    }
+    .Ok
+}
+
+// ---- Zero-alloc fault message formatting into Reply.message[256] ----
+
+pub fn write_msg_str(msg_addr: u64, pos: u64, s: str) -> u64 needs { BridgeSys } {
+    let p = pos
+    let n = s.len()
+    let i: u64 = 0
+    while i < n && p < 255 {
+        BridgeSys.write_u8(msg_addr + p, s.byte(i))
+        p += 1
+        i += 1
+    }
+    p
+}
+
+pub fn write_msg_hex(msg_addr: u64, pos: u64, val: u64) -> u64 needs { BridgeSys } {
+    let p = write_msg_str(msg_addr, pos, "0x")
+    let buf = [0u8; 16]
+    let len: u64 = 0
+    if val == 0 {
+        buf[0] = 48u8 // '0'
+        len = 1
+    } else {
+        let x = val
+        while x != 0 {
+            let d = (x & 15).to_u8()
+            buf[len] = if d < 10 { 48u8 + d } else { 87u8 + d }
+            len += 1
+            x = x >> 4
+        }
+    }
+    let j = len
+    while j > 0 && p < 255 {
+        j -= 1
+        BridgeSys.write_u8(msg_addr + p, buf[j])
+        p += 1
+    }
+    p
+}
+
+pub fn write_reply_fault(reply_addr: u64, text: str) needs { BridgeSys } {
+    BridgeSys.write_u32(reply_addr + 8, 2) // reply.kind = 2
+    let msg_addr = reply_addr + 16
+    BridgeSys.memset(msg_addr, 0, 256)
+    let _ = write_msg_str(msg_addr, 0, text)
+}
+
+pub fn fault_str(text: str) -> Control needs { BridgeSys } {
+    fp_host()
+    let frame_addr = BridgeSys.current_frame()
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    write_reply_fault(call_addr + CALL_REPLY, text)
+    .Jump { addr: frame_addr + FRAME_STOP }
+}
+
+pub fn fault_hex1(prefix: str, val: u64, suffix: str) -> Control needs { BridgeSys } {
+    fp_host()
+    let frame_addr = BridgeSys.current_frame()
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let reply_addr = call_addr + CALL_REPLY
+    BridgeSys.write_u32(reply_addr + 8, 2)
+    let msg_addr = reply_addr + 16
+    BridgeSys.memset(msg_addr, 0, 256)
+    let p = write_msg_str(msg_addr, 0, prefix)
+    let p2 = write_msg_hex(msg_addr, p, val)
+    let _ = write_msg_str(msg_addr, p2, suffix)
+    .Jump { addr: frame_addr + FRAME_STOP }
+}
+
+pub fn fault_hex2(p1: str, v1: u64, p2: str, v2: u64, p3: str) -> Control needs { BridgeSys } {
+    fp_host()
+    let frame_addr = BridgeSys.current_frame()
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let reply_addr = call_addr + CALL_REPLY
+    BridgeSys.write_u32(reply_addr + 8, 2)
+    let msg_addr = reply_addr + 16
+    BridgeSys.memset(msg_addr, 0, 256)
+    let pos = write_msg_str(msg_addr, 0, p1)
+    let pos2 = write_msg_hex(msg_addr, pos, v1)
+    let pos3 = write_msg_str(msg_addr, pos2, p2)
+    let pos4 = write_msg_hex(msg_addr, pos3, v2)
+    let _ = write_msg_str(msg_addr, pos4, p3)
+    .Jump { addr: frame_addr + FRAME_STOP }
+}
+
+// ---- Host callbacks ----
+
+fn finish_callback(frame_addr: u64, reply_addr: u64, tag: u32, dispatched: bool) -> StepU64 needs { BridgeSys } {
+    let kind = BridgeSys.read_u32(reply_addr + 8)
+    if kind == 3 {
+        let target = BridgeSys.read_u64(reply_addr)
+        // The switch is a command, not an exit status. Consume it before
+        // resumption can inspect this entry's reply on another worker.
+        BridgeSys.write_u32(reply_addr + 8, 0)
+        if tag != 1 && tag != 8 && !dispatched {
+            if target != 0 {
+                fiber_release_raw(target)
+            }
+            return .Err { control: fault_str("fiber switch requested outside SDK switch or fiber return") }
+        }
+        return .Err { control: .Switch { target } }
+    }
+    if kind != 0 {
+        return .Err { control: .Jump { addr: frame_addr + FRAME_STOP } }
+    }
+    .Ok { value: BridgeSys.read_u64(reply_addr) }
+}
+
+pub fn callback(cpu_addr: u64, tag: u32, a: u64, b: u64) -> StepU64 needs { BridgeSys } {
+    callback_in(BridgeSys.current_frame(), cpu_addr, tag, a, b)
+}
+
+@overflow(wrap)
+pub fn callback_in(frame_addr: u64, cpu_addr: u64, tag: u32, a: u64, b: u64) -> StepU64 needs { BridgeSys } {
+    match stop_check_in(frame_addr) {
+        .Err { control } => return .Err { control }
+        .Ok => {}
+    }
+    if tag == 1 {
+        let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_HOST_CALLS)
+        BridgeSys.write_u64(frame_addr + FRAME_CNT_HOST_CALLS, n + 1)
+    } else if tag == 2 {
+        let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_SVC)
+        BridgeSys.write_u64(frame_addr + FRAME_CNT_SVC, n + 1)
+    } else if tag == 3 {
+        let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_SPIN)
+        BridgeSys.write_u64(frame_addr + FRAME_CNT_SPIN, n + 1)
+    }
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let invoke = BridgeSys.read_u64(call_addr + CALL_CALLBACK)
+    if invoke == 0 {
+        return .Err { control: fault_str("guest call has no callback") }
+    }
+    let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
+    let reply_addr = call_addr + CALL_REPLY
+    let guest_fp = fp_capture()
+    let caller_fp = BridgeSys.read_u32(frame_addr + FRAME_CALLER_FP)
+    fp_restore_from(caller_fp, guest_fp)
+    BridgeSys.call_callback(invoke, ctx, cpu_addr, tag, a, b, reply_addr)
+    fp_restore_and_sync(guest_fp, cpu_addr)
+    finish_callback(frame_addr, reply_addr, tag, false)
+}
+
+pub fn callback_counters(frame_addr: u64, cpu_addr: u64, snapshot: Counters) -> StepU64 needs { BridgeSys } {
+    match stop_check_in(frame_addr) {
+        .Err { control } => return .Err { control }
+        .Ok => {}
+    }
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let invoke = BridgeSys.read_u64(call_addr + CALL_CALLBACK)
+    if invoke == 0 {
+        return .Err { control: fault_str("guest call has no callback") }
+    }
+    let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
+    let reply_addr = call_addr + CALL_REPLY
+    let guest_fp = fp_capture()
+    let caller_fp = BridgeSys.read_u32(frame_addr + FRAME_CALLER_FP)
+    fp_restore_from(caller_fp, guest_fp)
+    BridgeSys.call_callback_counters(invoke, ctx, cpu_addr, snapshot, reply_addr)
+    fp_restore_and_sync(guest_fp, cpu_addr)
+    finish_callback(frame_addr, reply_addr, 7, false)
+}
+
+@overflow(wrap)
+pub fn callback_dispatch(frame_addr: u64, cpu_addr: u64, mut dispatch: Dispatch) -> StepU64 needs { BridgeSys } {
+    match stop_check_in(frame_addr) {
+        .Err { control } => return .Err { control }
+        .Ok => {}
+    }
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let invoke = BridgeSys.read_u64(call_addr + CALL_CALLBACK)
+    if invoke == 0 {
+        return .Err { control: fault_str("guest call has no callback") }
+    }
+    let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
+    let reply_addr = call_addr + CALL_REPLY
+    let guest_fp = fp_capture()
+    let caller_fp = BridgeSys.read_u32(frame_addr + FRAME_CALLER_FP)
+    fp_restore_from(caller_fp, guest_fp)
+    BridgeSys.call_callback_dispatch(invoke, ctx, cpu_addr, mut dispatch, reply_addr)
+    fp_restore_and_sync(guest_fp, cpu_addr)
+
+    let dispatched = if dispatch.dispatched != 0 {
+        let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_HOST_CALLS)
+        BridgeSys.write_u64(frame_addr + FRAME_CNT_HOST_CALLS, n + 1)
+        true
+    } else {
+        if dispatch.remaining_ns <= 250_000 {
+            BridgeSys.write_u64(
+                frame_addr + FRAME_CHECKPOINT_AFTER_NS,
+                dispatch.start_ns + dispatch.remaining_ns
+            )
+        }
+        false
+    }
+    finish_callback(frame_addr, reply_addr, 9, dispatched)
+}
+
+@overflow(wrap)
+pub fn svc_ticks() -> StepU64 needs { BridgeSys } {
+    let frame_addr = BridgeSys.current_frame()
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_TICKS)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_TICKS, n + 1)
+    let fn_addr = BridgeSys.read_u64(call_addr + CALL_TICKS)
+    let cpu_addr = BridgeSys.read_u64(call_addr + CALL_CPU)
+    if fn_addr != 0 {
+        match checkpoint_raw(frame_addr, cpu_addr) {
+            .Err { control } => return .Err { control }
+            .Ok { .. } => {}
+        }
+        return .Ok { value: BridgeSys.call_ticks(fn_addr) }
+    }
+    callback(cpu_addr, 4, 0, 0)
+}
+
+@overflow(wrap)
+pub fn svc_tick_hz() -> StepU64 needs { BridgeSys } {
+    let frame_addr = BridgeSys.current_frame()
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_TICK_HZ)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_TICK_HZ, n + 1)
+    let cpu_addr = BridgeSys.read_u64(call_addr + CALL_CPU)
+    let fn_addr = BridgeSys.read_u64(call_addr + CALL_TICK_HZ)
+    let hz: u64 = if fn_addr != 0 {
+        match checkpoint_raw(frame_addr, cpu_addr) {
+            .Err { control } => return .Err { control }
+            .Ok { .. } => {}
+        }
+        BridgeSys.call_tick_hz(fn_addr).to_u64()
+    } else {
+        match callback(cpu_addr, 5, 0, 0) {
+            .Err { control } => return .Err { control }
+            .Ok { value } => value
+        }
+    }
+    if hz == 0 || hz > std.u32.MAX.to_u64() {
+        return .Err { control: fault_str("invalid guest counter frequency") }
+    }
+    .Ok { value: hz }
+}
+
+@overflow(wrap)
+pub fn svc_pacga(data: u64, modifier: u64) -> StepU64 needs { BridgeSys } {
+    let frame_addr = BridgeSys.current_frame()
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let n = BridgeSys.read_u64(frame_addr + FRAME_CNT_PACGA)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_PACGA, n + 1)
+    let cpu_addr = BridgeSys.read_u64(call_addr + CALL_CPU)
+    let fn_addr = BridgeSys.read_u64(call_addr + CALL_PACGA)
+    if fn_addr != 0 {
+        match checkpoint_raw(frame_addr, cpu_addr) {
+            .Err { control } => return .Err { control }
+            .Ok { .. } => {}
+        }
+        return .Ok { value: BridgeSys.call_pacga(fn_addr, data, modifier) }
+    }
+    callback(cpu_addr, 6, data, modifier)
+}
+
+pub fn svc_returned(cpu_addr: u64) -> StepU64 needs { BridgeSys } {
+    let .Some(address) = fiber_mark_returned() else {
+        return .Ok { value: 0 }
+    }
+    let x0 = BridgeSys.read_u64(cpu_addr + CPU_X0)
+    match callback(cpu_addr, 8, address, x0) {
+        .Err { control } => return .Err { control }
+        .Ok { .. } => {}
+    }
+    .Err { control: fault_str("finished fiber resumed or return handler did not switch") }
+}
+
+@overflow(wrap)
+@inline
+pub fn in_host_window(pc: u64) -> bool {
+    (pc - HOST_BASE) < HOST_SIZE
+}
+
+@overflow(wrap)
+@inline
+pub fn host_slot(pc: u64) -> Option<u64> {
+    let offset = pc - HOST_BASE
+    if offset < HOST_SIZE && (offset & 15) == 0 {
+        .Some(offset >> 4)
+    } else {
+        .None
+    }
+}
+
+@inline
+pub fn reserved_leaf(pc: u64) -> bool {
+    pc == RET_HOST || in_host_window(pc)
+}

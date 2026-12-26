@@ -1,0 +1,612 @@
+namespace cpu_fp
+
+// Pure-Blood IEEE-754 bit classification, NaN propagation, minmax, compare,
+// rounding-to-integral, and FP-to-integer saturation helpers.
+// Ported from `cpu/src/fp_format.rs`, `cpu/src/fp_arith.rs`, and `cpu/src/fp_int.rs`
+// (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+/// Scalar FP / AdvSIMD arithmetic kind matching `FOP_*`.
+pub const FOP_ADD: i32 = 0
+pub const FOP_SUB: i32 = 1
+pub const FOP_MUL: i32 = 2
+pub const FOP_MULX: i32 = 3
+pub const FOP_NMUL: i32 = 4
+pub const FOP_DIV: i32 = 5
+pub const FOP_ABD: i32 = 6
+pub const FOP_SQRT: i32 = 7
+pub const FOP_MADD: i32 = 8
+pub const FOP_RECPS: i32 = 9
+pub const FOP_RSQRTS: i32 = 10
+pub const FOP_MAX: i32 = 11
+pub const FOP_MIN: i32 = 12
+pub const FOP_MAXNM: i32 = 13
+pub const FOP_MINNM: i32 = 14
+
+pub const EST_RECPE: u8 = 0u8
+pub const EST_RSQRTE: u8 = 1u8
+pub const EST_RECPX: u8 = 2u8
+
+pub const F32_SIGN: u32 = 0x8000_0000u32
+pub const F32_EXP_MASK: u32 = 0x7f80_0000u32
+pub const F32_QUIET_BIT: u32 = 0x0040_0000u32
+pub const F32_MIN_NORMAL: u32 = 0x0080_0000u32
+pub const F32_DEFAULT_NAN: u32 = 0x7fc0_0000u32
+
+pub const F64_SIGN: u64 = 0x8000_0000_0000_0000u64
+pub const F64_EXP_MASK: u64 = 0x7ff0_0000_0000_0000u64
+pub const F64_QUIET_BIT: u64 = 0x0008_0000_0000_0000u64
+pub const F64_MIN_NORMAL: u64 = 0x0010_0000_0000_0000u64
+pub const F64_DEFAULT_NAN: u64 = 0x7ff8_0000_0000_0000u64
+
+@inline(always)
+pub fn neg_s(v: f32) -> f32 {
+    std.f32.from_bits(v.to_bits() ^ F32_SIGN)
+}
+
+@inline(always)
+pub fn abs_s(v: f32) -> f32 {
+    std.f32.from_bits(v.to_bits() & 0x7fff_ffffu32)
+}
+
+@inline(always)
+pub fn neg_d(v: f64) -> f64 {
+    std.f64.from_bits(v.to_bits() ^ F64_SIGN)
+}
+
+@inline(always)
+pub fn abs_d(v: f64) -> f64 {
+    std.f64.from_bits(v.to_bits() & 0x7fff_ffff_ffff_ffffu64)
+}
+
+@inline(always)
+pub fn is_nan_bits_s(b: u32) -> bool {
+    (b & 0x7fff_ffffu32) > F32_EXP_MASK
+}
+
+@inline(always)
+pub fn is_inf_bits_s(b: u32) -> bool {
+    (b & 0x7fff_ffffu32) == F32_EXP_MASK
+}
+
+@inline(always)
+pub fn is_zero_bits_s(b: u32) -> bool {
+    (b & 0x7fff_ffffu32) == 0u32
+}
+
+@inline(always)
+pub fn is_denormal_s(b: u32) -> bool {
+    (b & F32_EXP_MASK) == 0u32 && (b & 0x7fff_ffffu32) != 0u32
+}
+
+@inline(always)
+pub fn is_snan_s(b: u32) -> bool {
+    is_nan_bits_s(b) && (b & F32_QUIET_BIT) == 0u32
+}
+
+@inline(always)
+pub fn is_qnan_s(b: u32) -> bool {
+    is_nan_bits_s(b) && (b & F32_QUIET_BIT) != 0u32
+}
+
+@inline(always)
+pub fn is_nan_bits_d(b: u64) -> bool {
+    (b & 0x7fff_ffff_ffff_ffffu64) > F64_EXP_MASK
+}
+
+@inline(always)
+pub fn is_inf_bits_d(b: u64) -> bool {
+    (b & 0x7fff_ffff_ffff_ffffu64) == F64_EXP_MASK
+}
+
+@inline(always)
+pub fn is_zero_bits_d(b: u64) -> bool {
+    (b & 0x7fff_ffff_ffff_ffffu64) == 0u64
+}
+
+@inline(always)
+pub fn is_denormal_d(b: u64) -> bool {
+    (b & F64_EXP_MASK) == 0u64 && (b & 0x7fff_ffff_ffff_ffffu64) != 0u64
+}
+
+@inline(always)
+pub fn is_snan_d(b: u64) -> bool {
+    is_nan_bits_d(b) && (b & F64_QUIET_BIT) == 0u64
+}
+
+@inline(always)
+pub fn is_qnan_d(b: u64) -> bool {
+    is_nan_bits_d(b) && (b & F64_QUIET_BIT) != 0u64
+}
+
+@inline(always)
+pub fn flush_s(v: f32) -> f32 {
+    let b = v.to_bits()
+    if is_denormal_s(b) { std.f32.from_bits(b & F32_SIGN) } else { v }
+}
+
+@inline(always)
+pub fn flush_d(v: f64) -> f64 {
+    let b = v.to_bits()
+    if is_denormal_d(b) { std.f64.from_bits(b & F64_SIGN) } else { v }
+}
+
+@inline(always)
+pub fn fz_s(fpcr: u64, v: f32) -> f32 {
+    if (fpcr & FPCR_FZ) != 0u64 { flush_s(v) } else { v }
+}
+
+@inline(always)
+pub fn fz_d(fpcr: u64, v: f64) -> f64 {
+    if (fpcr & FPCR_FZ) != 0u64 { flush_d(v) } else { v }
+}
+
+@inline(always)
+pub fn nan1_s(fpcr: u64, v: f32) -> f32 {
+    let b = v.to_bits()
+    if (fpcr & FPCR_DN) == 0u64 && is_nan_bits_s(b) {
+        std.f32.from_bits(b | F32_QUIET_BIT)
+    } else {
+        std.f32.from_bits(F32_DEFAULT_NAN)
+    }
+}
+
+@inline(always)
+pub fn nan1_d(fpcr: u64, v: f64) -> f64 {
+    let b = v.to_bits()
+    if (fpcr & FPCR_DN) == 0u64 && is_nan_bits_d(b) {
+        std.f64.from_bits(b | F64_QUIET_BIT)
+    } else {
+        std.f64.from_bits(F64_DEFAULT_NAN)
+    }
+}
+
+@inline(always)
+pub fn nan2_s(fpcr: u64, a: f32, b: f32) -> f32 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_s(x) { return std.f32.from_bits(x | F32_QUIET_BIT) }
+        if is_snan_s(y) { return std.f32.from_bits(y | F32_QUIET_BIT) }
+        if is_nan_bits_s(x) { return a }
+        if is_nan_bits_s(y) { return b }
+    }
+    std.f32.from_bits(F32_DEFAULT_NAN)
+}
+
+@inline(always)
+pub fn nan2_d(fpcr: u64, a: f64, b: f64) -> f64 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_d(x) { return std.f64.from_bits(x | F64_QUIET_BIT) }
+        if is_snan_d(y) { return std.f64.from_bits(y | F64_QUIET_BIT) }
+        if is_nan_bits_d(x) { return a }
+        if is_nan_bits_d(y) { return b }
+    }
+    std.f64.from_bits(F64_DEFAULT_NAN)
+}
+
+@inline(always)
+pub fn nan3_s(fpcr: u64, a: f32, b: f32, d: f32) -> f32 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    let z = d.to_bits()
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_s(x) { return std.f32.from_bits(x | F32_QUIET_BIT) }
+        if is_snan_s(y) { return std.f32.from_bits(y | F32_QUIET_BIT) }
+        if is_snan_s(z) { return std.f32.from_bits(z | F32_QUIET_BIT) }
+        if is_nan_bits_s(x) { return a }
+        if is_nan_bits_s(y) { return b }
+        if is_nan_bits_s(z) { return d }
+    }
+    std.f32.from_bits(F32_DEFAULT_NAN)
+}
+
+@inline(always)
+pub fn nan3_d(fpcr: u64, a: f64, b: f64, d: f64) -> f64 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    let z = d.to_bits()
+    if (fpcr & FPCR_DN) == 0u64 {
+        if is_snan_d(x) { return std.f64.from_bits(x | F64_QUIET_BIT) }
+        if is_snan_d(y) { return std.f64.from_bits(y | F64_QUIET_BIT) }
+        if is_snan_d(z) { return std.f64.from_bits(z | F64_QUIET_BIT) }
+        if is_nan_bits_d(x) { return a }
+        if is_nan_bits_d(y) { return b }
+        if is_nan_bits_d(z) { return d }
+    }
+    std.f64.from_bits(F64_DEFAULT_NAN)
+}
+
+@inline(always)
+pub fn is_minmax_op(op: i32) -> bool {
+    op >= FOP_MAX && op <= FOP_MINNM
+}
+
+@inline(always)
+pub fn minmax_s(fpcr: u64, op: i32, a: f32, b: f32) -> f32 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    if is_nan_bits_s(x) || is_nan_bits_s(y) {
+        if op == FOP_MAXNM || op == FOP_MINNM {
+            if is_qnan_s(x) && !is_nan_bits_s(y) { return b }
+            if is_qnan_s(y) && !is_nan_bits_s(x) { return a }
+        }
+        return nan2_s(fpcr, a, b)
+    }
+    if op == FOP_MAX || op == FOP_MAXNM {
+        if a == b { std.f32.from_bits(x & y) } else if a > b { a } else { b }
+    } else {
+        if a == b { std.f32.from_bits(x | y) } else if a < b { a } else { b }
+    }
+}
+
+@inline(always)
+pub fn minmax_d(fpcr: u64, op: i32, a: f64, b: f64) -> f64 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    if is_nan_bits_d(x) || is_nan_bits_d(y) {
+        if op == FOP_MAXNM || op == FOP_MINNM {
+            if is_qnan_d(x) && !is_nan_bits_d(y) { return b }
+            if is_qnan_d(y) && !is_nan_bits_d(x) { return a }
+        }
+        return nan2_d(fpcr, a, b)
+    }
+    if op == FOP_MAX || op == FOP_MAXNM {
+        if a == b { std.f64.from_bits(x & y) } else if a > b { a } else { b }
+    } else {
+        if a == b { std.f64.from_bits(x | y) } else if a < b { a } else { b }
+    }
+}
+
+@inline(always)
+pub fn rsqrts_s(a: f32, b: f32) -> f32 {
+    let threshold = std.f32.from_bits(F32_MIN_NORMAL << 1u32)
+    if abs_s(a) >= threshold {
+        return std.f32.fma(a * 0.5f32, b, 1.5f32)
+    }
+    if abs_s(b) >= threshold {
+        return std.f32.fma(a, b * 0.5f32, 1.5f32)
+    }
+    std.f32.fma(a, b, 3.0f32) * 0.5f32
+}
+
+@inline(always)
+pub fn rsqrts_d(a: f64, b: f64) -> f64 {
+    let threshold = std.f64.from_bits(F64_MIN_NORMAL << 1u64)
+    if abs_d(a) >= threshold {
+        return std.f64.fma(a * 0.5f64, b, 1.5f64)
+    }
+    if abs_d(b) >= threshold {
+        return std.f64.fma(a, b * 0.5f64, 1.5f64)
+    }
+    std.f64.fma(a, b, 3.0f64) * 0.5f64
+}
+
+@inline(always)
+pub fn fcalc_s(op: i32, a: f32, b: f32, d: f32) -> f32 {
+    match op {
+        0i32 => a + b
+        1i32 => a - b
+        2i32 => a * b
+        3i32 => a * b
+        4i32 => neg_s(a * b)
+        5i32 => a / b
+        6i32 => abs_s(a - b)
+        7i32 => a.sqrt()
+        8i32 => std.f32.fma(b, d, a)
+        9i32 => std.f32.fma(a, b, 2.0f32)
+        10i32 => std.f32.fma(a, b, 3.0f32) * 0.5f32
+        _ => a
+    }
+}
+
+@inline(always)
+pub fn fcalc_d(op: i32, a: f64, b: f64, d: f64) -> f64 {
+    match op {
+        0i32 => a + b
+        1i32 => a - b
+        2i32 => a * b
+        3i32 => a * b
+        4i32 => neg_d(a * b)
+        5i32 => a / b
+        6i32 => abs_d(a - b)
+        7i32 => a.sqrt()
+        8i32 => std.f64.fma(b, d, a)
+        9i32 => std.f64.fma(a, b, 2.0f64)
+        10i32 => std.f64.fma(a, b, 3.0f64) * 0.5f64
+        _ => a
+    }
+}
+
+@inline(always)
+pub fn bad_s(op: i32, r: f32) -> bool {
+    let b = r.to_bits()
+    if op == FOP_RSQRTS {
+        is_nan_bits_s(b) || is_inf_bits_s(b)
+    } else {
+        is_nan_bits_s(b)
+    }
+}
+
+@inline(always)
+pub fn bad_d(op: i32, r: f64) -> bool {
+    let b = r.to_bits()
+    if op == FOP_RSQRTS {
+        is_nan_bits_d(b) || is_inf_bits_d(b)
+    } else {
+        is_nan_bits_d(b)
+    }
+}
+
+@inline(always)
+pub fn fix_s(fpcr: u64, op: i32, a: f32, b: f32, d: f32) -> f32 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    let z = d.to_bits()
+    let nan = is_nan_bits_s(x) || is_nan_bits_s(y)
+    if op == FOP_SQRT {
+        return nan1_s(fpcr, a)
+    }
+    if op == FOP_MADD {
+        if is_nan_bits_s(x) || is_nan_bits_s(y) || is_nan_bits_s(z) {
+            let invalid_prod = (is_inf_bits_s(y) && is_zero_bits_s(z))
+                || (is_zero_bits_s(y) && is_inf_bits_s(z))
+            if is_qnan_s(x) && invalid_prod {
+                return std.f32.from_bits(F32_DEFAULT_NAN)
+            }
+            return nan3_s(fpcr, a, b, d)
+        }
+        return std.f32.from_bits(F32_DEFAULT_NAN)
+    }
+    if op == FOP_MULX && !nan {
+        return std.f32.from_bits(((x ^ y) & F32_SIGN) | 2.0f32.to_bits())
+    }
+    if op == FOP_RECPS && !nan {
+        return 2.0f32
+    }
+    if op == FOP_RSQRTS && !nan {
+        let cancelled = (is_inf_bits_s(x) && is_zero_bits_s(y))
+            || (is_zero_bits_s(x) && is_inf_bits_s(y))
+        return if cancelled { 1.5f32 } else { rsqrts_s(a, b) }
+    }
+    if op == FOP_NMUL {
+        return neg_s(nan2_s(fpcr, a, b))
+    }
+    if op == FOP_ABD {
+        return abs_s(nan2_s(fpcr, a, b))
+    }
+    nan2_s(fpcr, a, b)
+}
+
+@inline(always)
+pub fn fix_d(fpcr: u64, op: i32, a: f64, b: f64, d: f64) -> f64 {
+    let x = a.to_bits()
+    let y = b.to_bits()
+    let z = d.to_bits()
+    let nan = is_nan_bits_d(x) || is_nan_bits_d(y)
+    if op == FOP_SQRT {
+        return nan1_d(fpcr, a)
+    }
+    if op == FOP_MADD {
+        if is_nan_bits_d(x) || is_nan_bits_d(y) || is_nan_bits_d(z) {
+            let invalid_prod = (is_inf_bits_d(y) && is_zero_bits_d(z))
+                || (is_zero_bits_d(y) && is_inf_bits_d(z))
+            if is_qnan_d(x) && invalid_prod {
+                return std.f64.from_bits(F64_DEFAULT_NAN)
+            }
+            return nan3_d(fpcr, a, b, d)
+        }
+        return std.f64.from_bits(F64_DEFAULT_NAN)
+    }
+    if op == FOP_MULX && !nan {
+        return std.f64.from_bits(((x ^ y) & F64_SIGN) | 2.0f64.to_bits())
+    }
+    if op == FOP_RECPS && !nan {
+        return 2.0f64
+    }
+    if op == FOP_RSQRTS && !nan {
+        let cancelled = (is_inf_bits_d(x) && is_zero_bits_d(y))
+            || (is_zero_bits_d(x) && is_inf_bits_d(y))
+        return if cancelled { 1.5f64 } else { rsqrts_d(a, b) }
+    }
+    if op == FOP_NMUL {
+        return neg_d(nan2_d(fpcr, a, b))
+    }
+    if op == FOP_ABD {
+        return abs_d(nan2_d(fpcr, a, b))
+    }
+    nan2_d(fpcr, a, b)
+}
+
+/// `cmp_s`. NZCV for FCMP: equal `Z|C`, less `N`, greater `C`, unordered `C|V`.
+@inline(always)
+pub fn cmp_s(fpcr: u64, a_in: f32, b_in: f32) -> u64 {
+    let a = fz_s(fpcr, a_in)
+    let b = fz_s(fpcr, b_in)
+    if a == b {
+        0x6000_0000u64
+    } else if a < b {
+        0x8000_0000u64
+    } else if a > b {
+        0x2000_0000u64
+    } else {
+        0x3000_0000u64
+    }
+}
+
+/// `cmp_d`.
+@inline(always)
+pub fn cmp_d(fpcr: u64, a_in: f64, b_in: f64) -> u64 {
+    let a = fz_d(fpcr, a_in)
+    let b = fz_d(fpcr, b_in)
+    if a == b {
+        0x6000_0000u64
+    } else if a < b {
+        0x8000_0000u64
+    } else if a > b {
+        0x2000_0000u64
+    } else {
+        0x3000_0000u64
+    }
+}
+
+/// AdvSIMD scalar lane FP compare: `op` 0 eq, 1 ge, 2 gt, 3 abs-ge, 4 abs-gt.
+@inline(always)
+pub fn vcmp_lane_s(fpcr: u64, op: i32, a_in: f32, b_in: f32) -> u32 {
+    let a = fz_s(fpcr, a_in)
+    let b = fz_s(fpcr, b_in)
+    if op >= 3i32 {
+        a = abs_s(a)
+        b = abs_s(b)
+    }
+    let hold = if op == 0i32 {
+        a == b
+    } else if op == 1i32 || op == 3i32 {
+        a >= b
+    } else {
+        a > b
+    }
+    if hold { 0xffff_ffffu32 } else { 0u32 }
+}
+
+/// AdvSIMD scalar lane FP64 compare.
+@inline(always)
+pub fn vcmp_lane_d(fpcr: u64, op: i32, a_in: f64, b_in: f64) -> u64 {
+    let a = fz_d(fpcr, a_in)
+    let b = fz_d(fpcr, b_in)
+    if op >= 3i32 {
+        a = abs_d(a)
+        b = abs_d(b)
+    }
+    let hold = if op == 0i32 {
+        a == b
+    } else if op == 1i32 || op == 3i32 {
+        a >= b
+    } else {
+        a > b
+    }
+    if hold { std.u64.MAX } else { 0u64 }
+}
+
+@inline(always)
+pub fn rnd_s(v: f32, rm: i32) -> f32 {
+    if rm == 0i32 {
+        std.f32.round_ties_even(v)
+    } else if rm == 1i32 {
+        std.f32.ceil(v)
+    } else if rm == 2i32 {
+        std.f32.floor(v)
+    } else if rm == 3i32 {
+        std.f32.trunc(v)
+    } else {
+        std.f32.round(v)
+    }
+}
+
+@inline(always)
+pub fn rnd_d(v: f64, rm: i32) -> f64 {
+    if rm == 0i32 {
+        std.f64.round_ties_even(v)
+    } else if rm == 1i32 {
+        std.f64.ceil(v)
+    } else if rm == 2i32 {
+        std.f64.floor(v)
+    } else if rm == 3i32 {
+        std.f64.trunc(v)
+    } else {
+        std.f64.round(v)
+    }
+}
+
+/// `frint_s`. `rm` 0 nearest, 1 +inf, 2 -inf, 3 zero, 4 away, 5 and 6 use FPCR.
+pub fn frint_s(fpcr: u64, value_in: f32, rm_in: i32) -> f32 {
+    let value = fz_s(fpcr, value_in)
+    let rm = if rm_in >= 5i32 { fpcr_rmode(fpcr).to_i32() } else { rm_in }
+    let rounded = rnd_s(value, rm)
+    if is_nan_bits_s(rounded.to_bits()) { nan1_s(fpcr, value) } else { rounded }
+}
+
+/// `frint_d`.
+pub fn frint_d(fpcr: u64, value_in: f64, rm_in: i32) -> f64 {
+    let value = fz_d(fpcr, value_in)
+    let rm = if rm_in >= 5i32 { fpcr_rmode(fpcr).to_i32() } else { rm_in }
+    let rounded = rnd_d(value, rm)
+    if is_nan_bits_d(rounded.to_bits()) { nan1_d(fpcr, value) } else { rounded }
+}
+
+/// `toint_s`. Saturating FP32-to-integer. NaN becomes 0. `fbits` is fixed-point scale.
+@overflow(wrap)
+pub fn toint_s(fpcr: u64, value_in: f32, rm: i32, fbits: u32, ib: i32, uns: bool) -> u64 {
+    let value = fz_s(fpcr, value_in)
+    if fbits != 0u32 {
+        let scale = (1u64 << (fbits - 1u32).to_u64()).to_f32()
+        value = value * scale * 2.0f32
+    }
+    let rounded = rnd_s(value, rm)
+    if is_nan_bits_s(rounded.to_bits()) {
+        return 0u64
+    }
+    if uns {
+        if rounded <= 0.0f32 {
+            return 0u64
+        }
+        if ib == 32i32 {
+            return if rounded >= 4294967296.0f32 { 0xffff_ffffu64 } else { rounded.to_u32().to_u64() }
+        }
+        return if rounded >= 18446744073709551616.0f32 { std.u64.MAX } else { rounded.to_u64() }
+    }
+    if ib == 32i32 {
+        if rounded >= 2147483648.0f32 {
+            0x7fff_ffffu64
+        } else if rounded < -2147483648.0f32 {
+            0x8000_0000u64
+        } else {
+            rounded.to_i32().to_u32().to_u64()
+        }
+    } else if rounded >= 9223372036854775808.0f32 {
+        0x7fff_ffff_ffff_ffffu64
+    } else if rounded < -9223372036854775808.0f32 {
+        0x8000_0000_0000_0000u64
+    } else {
+        rounded.to_i64().to_u64()
+    }
+}
+
+/// `toint_d`. Saturating FP64-to-integer. NaN becomes 0. `fbits` is fixed-point scale.
+@overflow(wrap)
+pub fn toint_d(fpcr: u64, value_in: f64, rm: i32, fbits: u32, ib: i32, uns: bool) -> u64 {
+    let value = fz_d(fpcr, value_in)
+    if fbits != 0u32 {
+        let scale = (1u64 << (fbits - 1u32).to_u64()).to_f64()
+        value = value * scale * 2.0f64
+    }
+    let rounded = rnd_d(value, rm)
+    if is_nan_bits_d(rounded.to_bits()) {
+        return 0u64
+    }
+    if uns {
+        if rounded <= 0.0f64 {
+            return 0u64
+        }
+        if ib == 32i32 {
+            return if rounded >= 4294967296.0f64 { 0xffff_ffffu64 } else { rounded.to_u32().to_u64() }
+        }
+        return if rounded >= 18446744073709551616.0f64 { std.u64.MAX } else { rounded.to_u64() }
+    }
+    if ib == 32i32 {
+        if rounded >= 2147483648.0f64 {
+            0x7fff_ffffu64
+        } else if rounded < -2147483648.0f64 {
+            0x8000_0000u64
+        } else {
+            rounded.to_i32().to_u32().to_u64()
+        }
+    } else if rounded >= 9223372036854775808.0f64 {
+        0x7fff_ffff_ffff_ffffu64
+    } else if rounded < -9223372036854775808.0f64 {
+        0x8000_0000_0000_0000u64
+    } else {
+        rounded.to_i64().to_u64()
+    }
+}

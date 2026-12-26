@@ -1,0 +1,303 @@
+namespace cpu_runtime
+
+// Scalar FP arithmetic, directed rounding, flush-to-zero, and FP conversions.
+// Ported from `cpu/src/{fp_arith,fp_int,convert}.rs`
+// (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@inline(always)
+priv fn round_eval_s(rmode: u32, op: i32, a: f32, b: f32, d: f32, careful_rsqrts: bool) -> f32 needs { CpuHwRaw } {
+    if rmode == 0u32 {
+        if careful_rsqrts && op == cpu_fp.FOP_RSQRTS {
+            cpu_fp.rsqrts_s(a, b)
+        } else {
+            cpu_fp.fcalc_s(op, a, b, d)
+        }
+    } else {
+        CpuHwRaw.fop_rm_s(rmode, op, a, b, d, if careful_rsqrts { 1u32 } else { 0u32 })
+    }
+}
+
+@inline(always)
+priv fn round_eval_d(rmode: u32, op: i32, a: f64, b: f64, d: f64, careful_rsqrts: bool) -> f64 needs { CpuHwRaw } {
+    if rmode == 0u32 {
+        if careful_rsqrts && op == cpu_fp.FOP_RSQRTS {
+            cpu_fp.rsqrts_d(a, b)
+        } else {
+            cpu_fp.fcalc_d(op, a, b, d)
+        }
+    } else {
+        CpuHwRaw.fop_rm_d(rmode, op, a, b, d, if careful_rsqrts { 1u32 } else { 0u32 })
+    }
+}
+
+priv fn flush_tiny_s(op: i32, a: f32, b: f32, d: f32, result: f32) -> f32 needs { CpuHwRaw } {
+    let bits = result.to_bits()
+    let mag = bits & 0x7fff_ffffu32
+    if mag == 0u32 || mag > cpu_fp.F32_MIN_NORMAL {
+        return result
+    }
+    if mag < cpu_fp.F32_MIN_NORMAL {
+        return std.f32.from_bits(bits & cpu_fp.F32_SIGN)
+    }
+    let toward_zero = round_eval_s(3u32, op, a, b, d, false)
+    if (toward_zero.to_bits() & 0x7fff_ffffu32) < cpu_fp.F32_MIN_NORMAL {
+        std.f32.from_bits(bits & cpu_fp.F32_SIGN)
+    } else {
+        result
+    }
+}
+
+priv fn flush_tiny_d(op: i32, a: f64, b: f64, d: f64, result: f64) -> f64 needs { CpuHwRaw } {
+    let bits = result.to_bits()
+    let mag = bits & 0x7fff_ffff_ffff_ffffu64
+    if mag == 0u64 || mag > cpu_fp.F64_MIN_NORMAL {
+        return result
+    }
+    if mag < cpu_fp.F64_MIN_NORMAL {
+        return std.f64.from_bits(bits & cpu_fp.F64_SIGN)
+    }
+    let toward_zero = round_eval_d(3u32, op, a, b, d, false)
+    if (toward_zero.to_bits() & 0x7fff_ffff_ffff_ffffu64) < cpu_fp.F64_MIN_NORMAL {
+        std.f64.from_bits(bits & cpu_fp.F64_SIGN)
+    } else {
+        result
+    }
+}
+
+priv fn slow_s(fpcr: u64, op: i32, a_in: f32, b_in: f32, d_in: f32) -> f32 needs { CpuHwRaw } {
+    let a = a_in
+    let b = b_in
+    let d = d_in
+    if (fpcr & cpu_fp.FPCR_FZ) != 0u64 {
+        a = cpu_fp.flush_s(a)
+        b = cpu_fp.flush_s(b)
+        d = cpu_fp.flush_s(d)
+    }
+    if cpu_fp.is_minmax_op(op) {
+        return cpu_fp.minmax_s(fpcr, op, a, b)
+    }
+    let rmode = cpu_fp.fpcr_rmode(fpcr)
+    let result = round_eval_s(rmode, op, a, b, d, true)
+    if cpu_fp.bad_s(op, result) {
+        let x = a.to_bits()
+        let y = b.to_bits()
+        let nan = cpu_fp.is_nan_bits_s(x) || cpu_fp.is_nan_bits_s(y)
+        let cancelled = (cpu_fp.is_inf_bits_s(x) && cpu_fp.is_zero_bits_s(y))
+            || (cpu_fp.is_zero_bits_s(x) && cpu_fp.is_inf_bits_s(y))
+        if rmode != 0u32 && op == cpu_fp.FOP_RSQRTS && !nan && !cancelled {
+            result = CpuHwRaw.fop_rm_s(rmode, cpu_fp.FOP_RSQRTS, a, b, d, 1u32)
+        } else {
+            result = cpu_fp.fix_s(fpcr, op, a, b, d)
+        }
+    }
+    if (fpcr & cpu_fp.FPCR_FZ) != 0u64 {
+        result = flush_tiny_s(op, a, b, d, result)
+    }
+    result
+}
+
+priv fn slow_d(fpcr: u64, op: i32, a_in: f64, b_in: f64, d_in: f64) -> f64 needs { CpuHwRaw } {
+    let a = a_in
+    let b = b_in
+    let d = d_in
+    if (fpcr & cpu_fp.FPCR_FZ) != 0u64 {
+        a = cpu_fp.flush_d(a)
+        b = cpu_fp.flush_d(b)
+        d = cpu_fp.flush_d(d)
+    }
+    if cpu_fp.is_minmax_op(op) {
+        return cpu_fp.minmax_d(fpcr, op, a, b)
+    }
+    let rmode = cpu_fp.fpcr_rmode(fpcr)
+    let result = round_eval_d(rmode, op, a, b, d, true)
+    if cpu_fp.bad_d(op, result) {
+        let x = a.to_bits()
+        let y = b.to_bits()
+        let nan = cpu_fp.is_nan_bits_d(x) || cpu_fp.is_nan_bits_d(y)
+        let cancelled = (cpu_fp.is_inf_bits_d(x) && cpu_fp.is_zero_bits_d(y))
+            || (cpu_fp.is_zero_bits_d(x) && cpu_fp.is_inf_bits_d(y))
+        if rmode != 0u32 && op == cpu_fp.FOP_RSQRTS && !nan && !cancelled {
+            result = CpuHwRaw.fop_rm_d(rmode, cpu_fp.FOP_RSQRTS, a, b, d, 1u32)
+        } else {
+            result = cpu_fp.fix_d(fpcr, op, a, b, d)
+        }
+    }
+    if (fpcr & cpu_fp.FPCR_FZ) != 0u64 {
+        result = flush_tiny_d(op, a, b, d, result)
+    }
+    result
+}
+
+/// Single-precision AArch64 FP op with explicit `fpcr`.
+@inline
+pub fn op_s_fpcr(fpcr: u64, op: i32, a: f32, b: f32, d: f32) -> f32 needs { CpuHwRaw } {
+    if (fpcr & (cpu_fp.FPCR_RM | cpu_fp.FPCR_FZ)) != 0u64 {
+        return slow_s(fpcr, op, a, b, d)
+    }
+    if cpu_fp.is_minmax_op(op) {
+        return cpu_fp.minmax_s(fpcr, op, a, b)
+    }
+    let result = cpu_fp.fcalc_s(op, a, b, d)
+    if cpu_fp.bad_s(op, result) { cpu_fp.fix_s(fpcr, op, a, b, d) } else { result }
+}
+
+/// Double-precision AArch64 FP op with explicit `fpcr`.
+@inline
+pub fn op_d_fpcr(fpcr: u64, op: i32, a: f64, b: f64, d: f64) -> f64 needs { CpuHwRaw } {
+    if (fpcr & (cpu_fp.FPCR_RM | cpu_fp.FPCR_FZ)) != 0u64 {
+        return slow_d(fpcr, op, a, b, d)
+    }
+    if cpu_fp.is_minmax_op(op) {
+        return cpu_fp.minmax_d(fpcr, op, a, b)
+    }
+    let result = cpu_fp.fcalc_d(op, a, b, d)
+    if cpu_fp.bad_d(op, result) { cpu_fp.fix_d(fpcr, op, a, b, d) } else { result }
+}
+
+pub fn fp_op_s(mut c: cpu.Cpu, op: i32, d: u64, n: u64, m: u64) needs { CpuHwRaw } {
+    let result = op_s_fpcr(c.fpcr, op, c.vsf32(n), c.vsf32(m), 0.0f32)
+    c.fp_set_s(d, result)
+}
+
+pub fn fp_op_d(mut c: cpu.Cpu, op: i32, d: u64, n: u64, m: u64) needs { CpuHwRaw } {
+    let result = op_d_fpcr(c.fpcr, op, c.vsf64(n), c.vsf64(m), 0.0f64)
+    c.fp_set_d(d, result)
+}
+
+priv fn fp_fma_s(mut c: cpu.Cpu, neg_a: bool, neg_n: bool, d: u64, n: u64, m: u64, a: u64) needs { CpuHwRaw } {
+    let addend = c.vsf32(a)
+    let factor = c.vsf32(n)
+    if neg_a { addend = cpu_fp.neg_s(addend) }
+    if neg_n { factor = cpu_fp.neg_s(factor) }
+    let result = op_s_fpcr(c.fpcr, cpu_fp.FOP_MADD, addend, factor, c.vsf32(m))
+    c.fp_set_s(d, result)
+}
+
+priv fn fp_fma_d(mut c: cpu.Cpu, neg_a: bool, neg_n: bool, d: u64, n: u64, m: u64, a: u64) needs { CpuHwRaw } {
+    let addend = c.vsf64(a)
+    let factor = c.vsf64(n)
+    if neg_a { addend = cpu_fp.neg_d(addend) }
+    if neg_n { factor = cpu_fp.neg_d(factor) }
+    let result = op_d_fpcr(c.fpcr, cpu_fp.FOP_MADD, addend, factor, c.vsf64(m))
+    c.fp_set_d(d, result)
+}
+
+@overflow(wrap)
+pub fn fromint_s_fpcr(fpcr: u64, value: u64, ib: i32, uns: bool, fbits: u32) -> f32 needs { CpuHwRaw } {
+    let rmode = cpu_fp.fpcr_rmode(fpcr)
+    let result: f32 = if rmode != 0u32 {
+        CpuHwRaw.fromint_s_rm(rmode, value, ib, if uns { 1u32 } else { 0u32 })
+    } else if uns {
+        if ib == 32i32 { value.to_u32().to_f32() } else { value.to_f32() }
+    } else {
+        if ib == 32i32 { value.to_u32().to_i32().to_f32() } else { value.to_i64().to_f32() }
+    }
+    if fbits != 0u32 {
+        let scale = (1u64 << (fbits - 1u32).to_u64()).to_f32()
+        result = (result / scale) / 2.0f32
+    }
+    result
+}
+
+@overflow(wrap)
+pub fn fromint_d_fpcr(fpcr: u64, value: u64, ib: i32, uns: bool, fbits: u32) -> f64 needs { CpuHwRaw } {
+    let rmode = cpu_fp.fpcr_rmode(fpcr)
+    let result: f64 = if rmode != 0u32 {
+        CpuHwRaw.fromint_d_rm(rmode, value, ib, if uns { 1u32 } else { 0u32 })
+    } else if uns {
+        if ib == 32i32 { value.to_u32().to_f64() } else { value.to_f64() }
+    } else {
+        if ib == 32i32 { value.to_u32().to_i32().to_f64() } else { value.to_i64().to_f64() }
+    }
+    if fbits != 0u32 {
+        let scale = (1u64 << (fbits - 1u32).to_u64()).to_f64()
+        result = (result / scale) / 2.0f64
+    }
+    result
+}
+
+/// `simd_d2s` with FPCR directed rounding and FTZ/DN support.
+@overflow(wrap)
+pub fn simd_d2s(fpcr: u64, value_in: f64) -> f32 needs { CpuHwRaw } {
+    let flushed = cpu_fp.fz_d(fpcr, value_in)
+    let bits = flushed.to_bits()
+    if cpu_fp.is_nan_bits_d(bits) {
+        if (fpcr & cpu_fp.FPCR_DN) != 0u64 {
+            return std.f32.from_bits(cpu_fp.F32_DEFAULT_NAN)
+        }
+        let sign = (bits >> 63u64).to_u32()
+        let payload = (bits >> 29u64).to_u32() & 0x003f_ffffu32
+        return std.f32.from_bits((sign << 31u32) | cpu_fp.F32_DEFAULT_NAN | payload)
+    }
+    let value = std.f64.from_bits(bits)
+    let f32_min_pos = std.f32.from_bits(cpu_fp.F32_MIN_NORMAL).to_f64()
+    if (fpcr & cpu_fp.FPCR_FZ) != 0u64 && cpu_fp.abs_d(value) < f32_min_pos && value != 0.0f64 {
+        return std.f32.from_bits((bits >> 63u64).to_u32() << 31u32)
+    }
+    let rmode = cpu_fp.fpcr_rmode(fpcr)
+    if rmode != 0u32 {
+        CpuHwRaw.d2s_rm(rmode, value)
+    } else {
+        value.to_f32()
+    }
+}
+
+/// `sv_fcvtl`. `sz` 0 widens half to single, otherwise single to double.
+pub fn sv_fcvtl(mut c: cpu.Cpu, sz: i32, part: i32, d: i32, n: i32) {
+    let source = c.vreg(n)
+    let result = cpu.VReg.zero()
+    if sz == 0i32 {
+        for i in 0u32..4u32 {
+            let half = cpu.lane_get(source, 1u32, (4i32 * part + i.to_i32()).to_u32()).to_u16()
+            let s = cpu_fp.simd_h2s(c.fpcr, half)
+            cpu.lane_set(mut result, 2u32, i, s.to_bits().to_u64())
+        }
+    } else {
+        for i in 0u32..2u32 {
+            let bits = cpu.lane_get(source, 2u32, (2i32 * part + i.to_i32()).to_u32()).to_u32()
+            let w = cpu_fp.simd_s2d(c.fpcr, std.f32.from_bits(bits))
+            cpu.lane_set(mut result, 3u32, i, w.to_bits())
+        }
+    }
+    c.set_vreg(d, result)
+}
+
+/// `sv_fcvtn`. `odd` selects round-to-odd for double-to-single.
+pub fn sv_fcvtn(mut c: cpu.Cpu, sz: i32, part: i32, odd: bool, d: i32, n: i32) needs { CpuHwRaw } {
+    let source = c.vreg(n)
+    let result = if part != 0i32 {
+        cpu.VReg.from_u64(c.vreg(d).lo)
+    } else {
+        cpu.VReg.zero()
+    }
+    if sz == 0i32 {
+        for i in 0u32..4u32 {
+            let bits = cpu.lane_get(source, 2u32, i).to_u32()
+            let half = cpu_fp.simd_s2h(c.fpcr, std.f32.from_bits(bits)).to_u64()
+            cpu.lane_set(mut result, 1u32, (4i32 * part + i.to_i32()).to_u32(), half)
+        }
+    } else {
+        for i in 0u32..2u32 {
+            let wide = std.f64.from_bits(cpu.lane_get(source, 3u32, i))
+            let narrow = if odd {
+                cpu_fp.simd_d2s_odd(c.fpcr, wide)
+            } else {
+                simd_d2s(c.fpcr, wide)
+            }
+            cpu.lane_set(mut result, 2u32, (2i32 * part + i.to_i32()).to_u32(), narrow.to_bits().to_u64())
+        }
+    }
+    c.set_vreg(d, result)
+}
+
+/// `sv_fred_s`. Pairwise reduction of four single lanes into the low word of `d`.
+pub fn sv_fred_s(mut c: cpu.Cpu, op: i32, d: u64, n: u64) needs { CpuHwRaw } {
+    let v = c.v[n & 31u64]
+    let f0 = std.f32.from_bits((v.lo & 0xffff_ffffu64).to_u32())
+    let f1 = std.f32.from_bits((v.lo >> 32u64).to_u32())
+    let f2 = std.f32.from_bits((v.hi & 0xffff_ffffu64).to_u32())
+    let f3 = std.f32.from_bits((v.hi >> 32u64).to_u32())
+    let low = op_s_fpcr(c.fpcr, op, f0, f1, 0.0f32)
+    let high = op_s_fpcr(c.fpcr, op, f2, f3, 0.0f32)
+    c.fp_set_s(d, op_s_fpcr(c.fpcr, op, low, high, 0.0f32))
+}

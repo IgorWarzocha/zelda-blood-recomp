@@ -1,0 +1,245 @@
+namespace guest_bridge
+
+// Resident image dispatch (`cg_describe`, `cg_lookup`) and fast/slow guest branch resolution.
+// Replaces `compiled-guest/image/dispatch.rs` and `compiled-guest/bridge/src/dispatch.rs`.
+
+@export("cg_describe")
+pub fn cg_describe() -> u64 needs { BridgeSys } {
+    BridgeSys.image_descriptor()
+}
+
+pub fn cg_patch_metadata() -> u64 needs { BridgeSys } {
+    BridgeSys.image_patch_table()
+}
+
+/// Binary search over sorted guest PCs in `cg_image_entries`.
+/// Pure slice indexing in Blood (zero C calls per iteration).
+@c_fn("bridge_lookup_in", signal_safe: true)
+pub fn bridge_lookup_in(pc: u64, pcs: [u64], functions: [u64]) -> u64 {
+    lookup_sorted(pc, pcs, functions)
+}
+
+pub fn lookup_sorted(pc: u64, pcs: [u64], functions: [u64]) -> u64 {
+    let first: u64 = 0
+    let rest: u64 = pcs.len()
+    while rest != 0 {
+        let half = rest >> 1
+        let idx = first + half
+        let cur = pcs[idx]
+        if cur == pc {
+            return functions[idx]
+        } else if cur < pc {
+            first = idx + 1
+            rest = rest - half - 1
+        } else {
+            rest = half
+        }
+    }
+    0
+}
+
+@c_fn("bridge_search_overrides", signal_safe: true)
+pub fn bridge_search_overrides(overrides: [u64], pc: u64) -> i32 {
+    if contains_sorted(overrides, pc) { 1 } else { 0 }
+}
+
+pub fn contains_sorted(xs: [u64], target: u64) -> bool {
+    let first: u64 = 0
+    let rest: u64 = xs.len()
+    while rest != 0 {
+        let half = rest >> 1
+        let idx = first + half
+        let cur = xs[idx]
+        if cur == target {
+            return true
+        } else if cur < target {
+            first = idx + 1
+            rest = rest - half - 1
+        } else {
+            rest = half
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+fn search_overrides_for_call(call_addr: u64, pc: u64) -> bool needs { BridgeSys } {
+    let count = BridgeSys.read_u64(call_addr + CALL_OVERRIDE_COUNT)
+    if count == 0 {
+        return false
+    }
+    let ptr = BridgeSys.read_u64(call_addr + CALL_OVERRIDES)
+    BridgeSys.search_overrides(ptr, count, pc) != 0
+}
+
+@inline
+pub fn overridden_in_frame(frame: Frame, pc: u64) -> bool needs { BridgeSys } {
+    if pc < frame.first_override {
+        return false
+    }
+    search_overrides_for_call(frame.call, pc)
+}
+
+@inline
+pub fn overridden_in_raw(frame_addr: u64, pc: u64) -> bool needs { BridgeSys } {
+    if pc < BridgeSys.read_u64(frame_addr + FRAME_FIRST_OVERRIDE) {
+        return false
+    }
+    search_overrides_for_call(BridgeSys.read_u64(frame_addr + FRAME_CALL), pc)
+}
+
+@overflow(wrap)
+@inline
+fn cache_index(pc: u64) -> u64 {
+    ((pc >> 2) ^ (pc >> 14)) & 4095
+}
+
+// 99%+ hot dispatch path: zero host callbacks, direct struct field access in Blood.
+// Falls back to `bridge_dispatch_slow` via `Action.slow()` (op == 3) whenever a
+// host call, override, checkpoint, stop, unfused mode, or missing target occurs.
+@c_fn("bridge_dispatch_fast", signal_safe: true)
+pub fn bridge_dispatch_fast(
+    c: cpu.Cpu,
+    mut frame: Frame,
+    mut cache: CodeCache,
+    stop_val: u32,
+    has_bound: u32,
+    bound_pc: u64,
+    bound_entry: u64
+) -> Action needs { BridgeSys } {
+    dispatch_fast_core(c, mut frame, mut cache, stop_val, has_bound, bound_pc, bound_entry)
+}
+
+@overflow(wrap)
+pub fn dispatch_fast_core(
+    c: cpu.Cpu,
+    mut frame: Frame,
+    mut cache: CodeCache,
+    stop_val: u32,
+    has_bound: u32,
+    bound_pc: u64,
+    bound_entry: u64
+) -> Action needs { BridgeSys } {
+    let initial = c.pc
+    if frame.fused == 0 || initial == RET_HOST || stop_val != 0 {
+        return Action.slow()
+    }
+    if host_slot(initial) is .Some(_) || overridden_in_frame(frame, initial) {
+        return Action.slow()
+    }
+    let req = frame.counters.requested
+    if frame.leaf_clock_failed != 0 || frame.checkpoint_after_ns == 0 || (req & 127) == 0 {
+        return Action.slow()
+    }
+    frame.counters.requested = req + 1
+    if has_bound != 0 && initial == bound_pc {
+        return Action.tail(bound_entry)
+    }
+    let idx = cache_index(initial)
+    let old = cache.entries[idx]
+    if old.pc == initial && old.entry != 0 {
+        frame.counters.lookup_hits = frame.counters.lookup_hits + 1
+        return Action.tail(old.entry)
+    }
+    let entry = BridgeSys.lookup_pc(initial)
+    if entry != 0 {
+        frame.counters.lookup_misses = frame.counters.lookup_misses + 1
+        cache.entries[idx] = CodeEntry { pc: initial, entry }
+        return Action.tail(entry)
+    }
+    // Missing function fault: undo requested increment and let slow path emit the fault.
+    frame.counters.requested = req
+    Action.slow()
+}
+
+@overflow(wrap)
+fn cached_lookup_raw(frame_addr: u64, pc: u64) -> u64 needs { BridgeSys } {
+    let cache_addr = BridgeSys.code_cache_addr()
+    let slot_addr = cache_addr + cache_index(pc) * 16
+    let old_pc = BridgeSys.read_u64(slot_addr)
+    let old_entry = BridgeSys.read_u64(slot_addr + 8)
+    if old_pc == pc && old_entry != 0 {
+        let hits = BridgeSys.read_u64(frame_addr + FRAME_CNT_LOOKUP_HITS)
+        BridgeSys.write_u64(frame_addr + FRAME_CNT_LOOKUP_HITS, hits + 1)
+        return old_entry
+    }
+    let misses = BridgeSys.read_u64(frame_addr + FRAME_CNT_LOOKUP_MISSES)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_LOOKUP_MISSES, misses + 1)
+    let entry = BridgeSys.lookup_pc(pc)
+    if entry != 0 {
+        BridgeSys.write_u64(slot_addr, pc)
+        BridgeSys.write_u64(slot_addr + 8, entry)
+    }
+    entry
+}
+
+fn native_entry_raw(
+    frame_addr: u64,
+    cpu_addr: u64,
+    pc: u64,
+    has_bound: u32,
+    bound_pc: u64,
+    bound_entry: u64
+) -> Action needs { BridgeSys } {
+    if has_bound != 0 && pc == bound_pc {
+        return Action.tail(bound_entry)
+    }
+    let entry = cached_lookup_raw(frame_addr, pc)
+    if entry != 0 {
+        return Action.tail(entry)
+    }
+    let lr = BridgeSys.read_u64(cpu_addr + CPU_X30)
+    action_control(cpu_addr, fault_hex2("no compiled function at ", pc, " (lr ", lr, ")"))
+}
+
+// Full dispatch path (aliasing-safe across host callbacks & nested reentries).
+@c_fn("bridge_dispatch_slow", signal_safe: true)
+pub fn bridge_dispatch_slow(
+    cpu_addr: u64,
+    has_bound: u32,
+    bound_pc: u64,
+    bound_entry: u64
+) -> Action needs { BridgeSys } {
+    let initial = BridgeSys.read_u64(cpu_addr + CPU_PC)
+    let frame_addr = BridgeSys.current_frame()
+    if BridgeSys.read_u8(frame_addr + FRAME_FUSED) != 0 && initial != RET_HOST {
+        let slot = host_slot(initial)
+        if slot is .Some(_) || overridden_in_raw(frame_addr, initial) {
+            match checkpoint_host_call(frame_addr, cpu_addr, initial, slot) {
+                .Err { control } => return action_control(cpu_addr, control)
+                .Ok { value } => {
+                    if value {
+                        return Action.value(0)
+                    }
+                }
+            }
+        } else {
+            match checkpoint_raw(frame_addr, cpu_addr) {
+                .Err { control } => return action_control(cpu_addr, control)
+                .Ok { value } => {
+                    if !value {
+                        return native_entry_raw(frame_addr, cpu_addr, initial, has_bound, bound_pc, bound_entry)
+                    }
+                }
+            }
+        }
+    } else {
+        match checkpoint_raw(frame_addr, cpu_addr) {
+            .Err { control } => return action_control(cpu_addr, control)
+            .Ok { .. } => {}
+        }
+    }
+    // Reentry can rebind the override owner even without redirecting PC.
+    let frame_after = BridgeSys.current_frame()
+    let pc = BridgeSys.read_u64(cpu_addr + CPU_PC)
+    if pc == RET_HOST {
+        return action_control(cpu_addr, fault_str("guest jumped to return-to-host sentinel"))
+    }
+    if host_slot(pc) is .Some(_) || overridden_in_raw(frame_after, pc) {
+        match callback(cpu_addr, 1, pc, 0) {
+            .Err { control } => return action_control(cpu_addr, control)
+            .Ok { .. } => return Action.value(0)
+        }
+    }
+    native_entry_raw(frame_after, cpu_addr, pc, has_bound, bound_pc, bound_entry)
+}

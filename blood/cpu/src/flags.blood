@@ -1,0 +1,377 @@
+namespace cpu
+
+// NZCV flags in the register file and function-local `Flags` record.
+// Ported from `cpu/src/flags.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+/// Operands of one flag definition, plus packed NZCV for forms that are only known packed.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Flags {
+    pub a: u64
+    pub b: u64
+    pub nz: u64
+}
+
+/// Condition code matching `CC_EQ`..`CC_LE`.
+@derive(Copy, Eq)
+pub enum Cond {
+    Eq
+    Ne
+    Cs
+    Cc
+    Mi
+    Pl
+    Vs
+    Vc
+    Hi
+    Ls
+    Ge
+    Lt
+    Gt
+    Le
+}
+
+/// `MKFLAGS`. Packed flags occupy bits 31..28 of a `u64`.
+@inline(always)
+priv fn mkflags(n: bool, z: bool, c: bool, v: bool) -> u64 {
+    let bn = if n { 1u64 << 31u64 } else { 0u64 }
+    let bz = if z { 1u64 << 30u64 } else { 0u64 }
+    let bc = if c { 1u64 << 29u64 } else { 0u64 }
+    let bv = if v { 1u64 << 28u64 } else { 0u64 }
+    bn | bz | bc | bv
+}
+
+@inline(always)
+priv fn Cond.eval(cc: Cond, n: bool, z: bool, c: bool, v: bool) -> bool {
+    match cc {
+        .Eq => z
+        .Ne => !z
+        .Cs => c
+        .Cc => !c
+        .Mi => n
+        .Pl => !n
+        .Vs => v
+        .Vc => !v
+        .Hi => c && !z
+        .Ls => !c || z
+        .Ge => n == v
+        .Lt => n != v
+        .Gt => !z && (n == v)
+        .Le => z || (n != v)
+    }
+}
+
+@inline(always)
+pub fn Cond.eval_packed(cc: Cond, nzcv: u64) -> bool {
+    cc.eval(
+        ((nzcv >> 31u64) & 1u64) != 0u64,
+        ((nzcv >> 30u64) & 1u64) != 0u64,
+        ((nzcv >> 29u64) & 1u64) != 0u64,
+        ((nzcv >> 28u64) & 1u64) != 0u64
+    )
+}
+
+/// Evaluate AArch64 4-bit condition code `cc` against packed `nzcv` (14 and 15 are AL/always).
+@inline(always)
+pub fn cond_eval_packed(cc: u32, nzcv: u64) -> bool {
+    let n = ((nzcv >> 31u64) & 1u64) != 0u64
+    let z = ((nzcv >> 30u64) & 1u64) != 0u64
+    let c = ((nzcv >> 29u64) & 1u64) != 0u64
+    let v = ((nzcv >> 28u64) & 1u64) != 0u64
+    match cc & 15u32 {
+        0u32 => z
+        1u32 => !z
+        2u32 => c
+        3u32 => !c
+        4u32 => n
+        5u32 => !n
+        6u32 => v
+        7u32 => !v
+        8u32 => c && !z
+        9u32 => !c || z
+        10u32 => n == v
+        11u32 => n != v
+        12u32 => !z && (n == v)
+        13u32 => z || (n != v)
+        _ => true
+    }
+}
+
+@inline(always)
+priv fn fl_cond(cc: Cond, n: bool, z: bool, c: bool, v: bool) -> bool {
+    cc.eval(n, z, c, v)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn add_flags64(a: u64, b: u64) -> (u64, u64) {
+    let r = a + b
+    let nz = mkflags(
+        r.to_i64() < 0i64,
+        r == 0u64,
+        r < a,
+        ((a ^ r) & (b ^ r)).to_i64() < 0i64
+    )
+    (r, nz)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn add_flags32(a: u32, b: u32) -> (u32, u64) {
+    let r = a + b
+    let nz = mkflags(
+        r.to_i32() < 0i32,
+        r == 0u32,
+        r < a,
+        ((a ^ r) & (b ^ r)).to_i32() < 0i32
+    )
+    (r, nz)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn sub_flags64(a: u64, b: u64) -> (u64, u64) {
+    let r = a - b
+    let nz = mkflags(
+        r.to_i64() < 0i64,
+        r == 0u64,
+        a >= b,
+        ((a ^ b) & (a ^ r)).to_i64() < 0i64
+    )
+    (r, nz)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn sub_flags32(a: u32, b: u32) -> (u32, u64) {
+    let r = a - b
+    let nz = mkflags(
+        r.to_i32() < 0i32,
+        r == 0u32,
+        a >= b,
+        ((a ^ b) & (a ^ r)).to_i32() < 0i32
+    )
+    (r, nz)
+}
+
+@inline(always)
+pub fn logic_flags64(r: u64) -> u64 {
+    mkflags(r.to_i64() < 0i64, r == 0u64, false, false)
+}
+
+@inline(always)
+pub fn logic_flags32(r: u32) -> u64 {
+    mkflags(r.to_i32() < 0i32, r == 0u32, false, false)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn adcs_flags64(cin: bool, a: u64, b: u64) -> (u64, u64) {
+    let c = if cin { 1u64 } else { 0u64 }
+    let r = a + b + c
+    let carry = if cin { r <= a } else { r < a }
+    let nz = mkflags(
+        (r >> 63u64) != 0u64,
+        r == 0u64,
+        carry,
+        (((a ^ r) & (b ^ r)) >> 63u64) != 0u64
+    )
+    (r, nz)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn adcs_flags32(cin: bool, a: u32, b: u32) -> (u32, u64) {
+    let c = if cin { 1u32 } else { 0u32 }
+    let r = a + b + c
+    let carry = if cin { r <= a } else { r < a }
+    let nz = mkflags(
+        (r >> 31u32) != 0u32,
+        r == 0u32,
+        carry,
+        (((a ^ r) & (b ^ r)) >> 31u32) != 0u32
+    )
+    (r, nz)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn adc64f(cin: bool, a: u64, b: u64) -> u64 {
+    a + b + (if cin { 1u64 } else { 0u64 })
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn sbc64f(cin: bool, a: u64, b: u64) -> u64 {
+    a - b - 1u64 + (if cin { 1u64 } else { 0u64 })
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn adc32f(cin: bool, a: u32, b: u32) -> u32 {
+    a + b + (if cin { 1u32 } else { 0u32 })
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn sbc32f(cin: bool, a: u32, b: u32) -> u32 {
+    a - b - 1u32 + (if cin { 1u32 } else { 0u32 })
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn fsub64(mut f: Flags, a: u64, b: u64) -> u64 {
+    f.a = a
+    f.b = b
+    a - b
+}
+
+@inline(always)
+pub fn nz_sub64(a: u64, b: u64) -> u64 {
+    sub_flags64(a, b).1
+}
+
+@inline(always)
+pub fn fc_sub64(f: Flags, cc: Cond) -> bool {
+    cc.eval_packed(nz_sub64(f.a, f.b))
+}
+
+@inline(always)
+pub fn fnz_sub64(f: Flags) -> u64 {
+    nz_sub64(f.a, f.b)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn fsub32(mut f: Flags, a: u32, b: u32) -> u32 {
+    f.a = a.to_u64()
+    f.b = b.to_u64()
+    a - b
+}
+
+@inline(always)
+pub fn nz_sub32(a: u32, b: u32) -> u64 {
+    sub_flags32(a, b).1
+}
+
+@inline(always)
+pub fn fc_sub32(f: Flags, cc: Cond) -> bool {
+    cc.eval_packed(nz_sub32(f.a.to_u32(), f.b.to_u32()))
+}
+
+@inline(always)
+pub fn fnz_sub32(f: Flags) -> u64 {
+    nz_sub32(f.a.to_u32(), f.b.to_u32())
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn fadd64(mut f: Flags, a: u64, b: u64) -> u64 {
+    f.a = a
+    f.b = b
+    a + b
+}
+
+@inline(always)
+pub fn nz_add64(a: u64, b: u64) -> u64 {
+    add_flags64(a, b).1
+}
+
+@inline(always)
+pub fn fc_add64(f: Flags, cc: Cond) -> bool {
+    cc.eval_packed(nz_add64(f.a, f.b))
+}
+
+@inline(always)
+pub fn fnz_add64(f: Flags) -> u64 {
+    nz_add64(f.a, f.b)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn fadd32(mut f: Flags, a: u32, b: u32) -> u32 {
+    f.a = a.to_u64()
+    f.b = b.to_u64()
+    a + b
+}
+
+@inline(always)
+pub fn nz_add32(a: u32, b: u32) -> u64 {
+    add_flags32(a, b).1
+}
+
+@inline(always)
+pub fn fc_add32(f: Flags, cc: Cond) -> bool {
+    cc.eval_packed(nz_add32(f.a.to_u32(), f.b.to_u32()))
+}
+
+@inline(always)
+pub fn fnz_add32(f: Flags) -> u64 {
+    nz_add32(f.a.to_u32(), f.b.to_u32())
+}
+
+@inline(always)
+pub fn flogic64(mut f: Flags, r: u64) -> u64 {
+    f.a = r
+    r
+}
+
+@inline(always)
+pub fn fc_logic64(f: Flags, cc: Cond) -> bool {
+    cc.eval_packed(logic_flags64(f.a))
+}
+
+@inline(always)
+pub fn fnz_logic64(f: Flags) -> u64 {
+    logic_flags64(f.a)
+}
+
+@inline(always)
+pub fn flogic32(mut f: Flags, r: u32) -> u32 {
+    f.a = r.to_u64()
+    r
+}
+
+@inline(always)
+pub fn fc_logic32(f: Flags, cc: Cond) -> bool {
+    cc.eval_packed(logic_flags32(f.a.to_u32()))
+}
+
+@inline(always)
+pub fn fnz_logic32(f: Flags) -> u64 {
+    logic_flags32(f.a.to_u32())
+}
+
+@inline(always)
+pub fn fc_nz(f: Flags, cc: Cond) -> bool {
+    cc.eval_packed(f.nz)
+}
+
+@inline(always)
+pub fn fnz_nz(f: Flags) -> u64 {
+    f.nz
+}
+
+@inline(always)
+pub fn adcs64f(mut f: Flags, cin: bool, a: u64, b: u64) -> u64 {
+    let (r, nz) = adcs_flags64(cin, a, b)
+    f.nz = nz
+    r
+}
+
+@inline(always)
+pub fn sbcs64f(mut f: Flags, cin: bool, a: u64, b: u64) -> u64 {
+    adcs64f(mut f, cin, a, b ^ std.u64.MAX)
+}
+
+@inline(always)
+pub fn adcs32f(mut f: Flags, cin: bool, a: u32, b: u32) -> u32 {
+    let (r, nz) = adcs_flags32(cin, a, b)
+    f.nz = nz
+    r
+}
+
+@inline(always)
+pub fn sbcs32f(mut f: Flags, cin: bool, a: u32, b: u32) -> u32 {
+    adcs32f(mut f, cin, a, b ^ std.u32.MAX)
+}

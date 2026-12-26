@@ -1,0 +1,65 @@
+namespace guest_bridge
+
+// Host-side setjmp/longjmp continuation records, matching `compiled-guest/bridge/src/jump.rs`.
+
+@c_fn("bridge_guest_jump_link", signal_safe: true)
+pub fn bridge_guest_jump_link(cpu_addr: u64, jump_addr: u64, host_addr: u64, pc: u64) needs { BridgeSys } {
+    guest_jump_link(cpu_addr, jump_addr, host_addr, pc)
+}
+
+pub fn guest_jump_link(cpu_addr: u64, jump_addr: u64, host_addr: u64, pc: u64) needs { BridgeSys } {
+    let link_ptr = cpu_addr + CPU_GUEST_JUMPS
+    let cur = BridgeSys.read_u64_vol(link_ptr)
+    while cur != 0 && cur != jump_addr {
+        link_ptr = cur + JUMP_PREVIOUS
+        cur = BridgeSys.read_u64_vol(link_ptr)
+    }
+    if cur != 0 {
+        BridgeSys.write_u64_vol(link_ptr, BridgeSys.read_u64_vol(jump_addr + JUMP_PREVIOUS))
+    }
+    let head = BridgeSys.read_u64(cpu_addr + CPU_GUEST_JUMPS)
+    let sp = BridgeSys.read_u64(cpu_addr + CPU_SP)
+    BridgeSys.write_u64_vol(jump_addr + JUMP_HOST, host_addr)
+    BridgeSys.write_u64_vol(jump_addr + JUMP_PREVIOUS, head)
+    BridgeSys.write_u64_vol(jump_addr + JUMP_PC, pc)
+    BridgeSys.write_u64_vol(jump_addr + JUMP_SP, sp)
+    BridgeSys.write_u64(cpu_addr + CPU_GUEST_JUMPS, jump_addr)
+}
+
+pub fn jump_restore(cpu_addr: u64) -> Control needs { BridgeSys } {
+    let target_pc = BridgeSys.read_u64(cpu_addr + CPU_PC)
+    let target_sp = BridgeSys.read_u64(cpu_addr + CPU_SP)
+    let link = BridgeSys.read_u64(cpu_addr + CPU_GUEST_JUMPS)
+    while link != 0 {
+        let host = BridgeSys.read_u64_vol(link + JUMP_HOST)
+        let prev = BridgeSys.read_u64_vol(link + JUMP_PREVIOUS)
+        let rec_pc = BridgeSys.read_u64_vol(link + JUMP_PC)
+        let rec_sp = BridgeSys.read_u64_vol(link + JUMP_SP)
+        if rec_pc == target_pc && rec_sp == target_sp {
+            BridgeSys.write_u64(cpu_addr + CPU_GUEST_JUMPS, link)
+            return .Jump { addr: host }
+        }
+        link = prev
+    }
+    fault_hex1("guest longjmp has no live continuation (sp ", target_sp, ")")
+}
+
+@c_fn("bridge_cont_slot", signal_safe: true)
+pub fn bridge_cont_slot(cpu_addr: u64, slots_addr: u64, count: u64, resume: u64) -> u64 needs { BridgeSys } {
+    cont_slot_core(cpu_addr, slots_addr, count, resume)
+}
+
+pub fn cont_slot_core(cpu_addr: u64, slots_addr: u64, count: u64, resume: u64) -> u64 needs { BridgeSys } {
+    let i: u64 = 0
+    while i < count {
+        let slot = slots_addr + i * SITE_BYTES
+        let link = slot + SITE_LINK
+        let slot_pc = BridgeSys.read_u64(link + JUMP_PC)
+        if slot_pc == 0 || slot_pc == resume {
+            guest_jump_link(cpu_addr, link, slot, resume)
+            return slot
+        }
+        i += 1
+    }
+    0
+}

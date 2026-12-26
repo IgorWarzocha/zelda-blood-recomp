@@ -1,0 +1,191 @@
+namespace cpu_runtime
+
+// Integer two-register miscellaneous and across-lane AdvSIMD decode/exec.
+// Ported from `lifter/src/runtime/vector_int_misc.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum VintMiscKind {
+    Lanes { plan: LanesPlan }
+    Reverse { sz: u32, group: u32, count: u32 }
+    Not { q: bool }
+    PairAdd { sz: u32, q: bool, u: bool, accum: bool }
+    Reduce { op: i32, sz: u32, q: bool, u: bool }
+    Compare { sz: u32, count: u32, opc: u32, u: bool }
+    ScalarAddPair
+}
+
+@overflow(wrap)
+priv fn decode_vector_int_misc(w: u32) -> Option<VintMiscKind> {
+    let .Some(scalar) = simd_scalar(w) else { return .None }
+    let q = cpu.bits(w, 30u32, 1u32) != 0u32
+    let u = cpu.bits(w, 29u32, 1u32) != 0u32
+    let sz = cpu.bits(w, 22u32, 2u32)
+    let opc = cpu.bits(w, 12u32, 5u32)
+    let count = if scalar { 1u32 } else { (if q { 16u32 } else { 8u32 }) >> sz }
+
+    if (w & 0x013e_0c00u32) == 0x0030_0800u32 {
+        if scalar {
+            return if !u && sz == 3u32 && opc == 27u32 { .Some(.ScalarAddPair) } else { .None }
+        }
+        let op = if opc == 3u32 { 1i32 }
+            else if opc == 10u32 { 2i32 }
+            else if opc == 26u32 { 3i32 }
+            else if opc == 27u32 && !u { 0i32 }
+            else { return .None }
+        return if sz < 3u32 && (sz < 2u32 || q) {
+            .Some(.Reduce { op: op, sz: sz, q: q, u: u })
+        } else {
+            .None
+        }
+    }
+    if (w & 0x013e_0c00u32) != 0x0020_0800u32 {
+        return .None
+    }
+    if opc == 18u32 || opc == 20u32 {
+        if sz == 3u32 || (scalar && opc == 18u32 && !u) {
+            return .None
+        }
+        let op = if opc == 18u32 && !u { LOP_XTN }
+            else if opc == 18u32 { LOP_SQXTUN }
+            else if !u { LOP_SQXTN }
+            else { LOP_UQXTN }
+        let cnt = if scalar { 1u32 } else { 8u32 >> sz }
+        let part = q && !scalar
+        return .Some(.Lanes {
+            plan: LanesPlan {
+                op: op,
+                unsigned: false,
+                width: sz,
+                count: cnt,
+                dst: LaneSpec { size: sz, offset: if part { cnt } else { 0u32 } },
+                keep: part,
+                src: lane_low(sz + 1u32),
+                is_reg: false,
+                rhs_reg: 0u32,
+                rhs_lane: lane_low(0u32),
+                rhs_bidx: -1i32,
+                rhs_imm: 0u64
+            }
+        })
+    }
+    if opc == 19u32 {
+        if scalar || sz == 3u32 || !u {
+            return .None
+        }
+        let cnt = 8u32 >> sz
+        return .Some(.Lanes {
+            plan: LanesPlan {
+                op: LOP_SHLL,
+                unsigned: false,
+                width: sz,
+                count: cnt,
+                dst: lane_low(sz + 1u32),
+                keep: false,
+                src: LaneSpec { size: sz, offset: if q { cnt } else { 0u32 } },
+                is_reg: false,
+                rhs_reg: 0u32,
+                rhs_lane: lane_low(0u32),
+                rhs_bidx: -1i32,
+                rhs_imm: 0u64
+            }
+        })
+    }
+    if count == 0u32 {
+        return .None
+    }
+    if opc == 0u32 || (opc == 1u32 && !u) {
+        let group = if opc == 1u32 { 1u32 } else if u { 2u32 } else { 3u32 }
+        return if !scalar && sz < group {
+            .Some(.Reverse { sz: sz, group: group, count: count })
+        } else {
+            .None
+        }
+    }
+    if (opc == 2u32 || opc == 6u32) && !scalar && sz < 3u32 {
+        return .Some(.PairAdd { sz: sz, q: q, u: u, accum: opc == 6u32 })
+    }
+    if opc == 3u32 {
+        return .Some(.Lanes { plan: lanes_same_imm(if u { LOP_USQADD } else { LOP_SUQADD }, false, sz, count, 0u64) })
+    }
+    if opc == 4u32 && sz <= 2u32 && !scalar {
+        return .Some(.Lanes { plan: lanes_same_imm(if u { LOP_CLZ } else { LOP_CLS }, false, sz, count, 0u64) })
+    }
+    if opc == 5u32 && sz == 0u32 && !scalar && !u {
+        return .Some(.Lanes { plan: lanes_same_imm(LOP_CNT, false, 0u32, count, 0u64) })
+    }
+    if opc == 5u32 && sz == 0u32 && !scalar {
+        return .Some(.Not { q: q })
+    }
+    if opc == 5u32 && sz == 1u32 && !scalar && u {
+        return .Some(.Lanes { plan: lanes_same_imm(LOP_RBIT, false, 0u32, if q { 16u32 } else { 8u32 }, 0u64) })
+    }
+    if opc == 7u32 {
+        return .Some(.Lanes { plan: lanes_same_imm(if u { LOP_SQNEG } else { LOP_SQABS }, false, sz, count, 0u64) })
+    }
+    if (opc == 8u32 || opc == 9u32 || opc == 11u32) && (!scalar || sz == 3u32) {
+        return .Some(.Compare { sz: sz, count: count, opc: opc, u: u })
+    }
+    if opc == 10u32 && !u && (!scalar || sz == 3u32) {
+        return .Some(.Compare { sz: sz, count: count, opc: opc, u: u })
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn exec_vector_int_misc(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(kind) = decode_vector_int_misc(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let d = cpu.bits(w, 0u32, 5u32).to_u64()
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+    let src = c.v[n]
+
+    match kind {
+        .Lanes { plan } => plan.execute(mut c, w)
+        .Not { q } => c.vw(d, q, src.bit_not())
+        .PairAdd { sz, q, u, accum } => {
+            sl_addlp(mut c, u, accum, if q { 1i32 } else { 0i32 }, sz.to_i32(), d.to_i32(), n.to_i32())
+        }
+        .Reduce { op, sz, q, u } => {
+            sl_across(mut c, op, u, if q { 1i32 } else { 0i32 }, sz.to_i32(), d.to_i32(), n.to_i32())
+        }
+        .ScalarAddPair => {
+            c.v[d] = cpu.VReg.from_u64(c.vs64(n) + c.vhi64(n))
+        }
+        .Reverse { sz, group, count } => {
+            let g = 1u32 << (group - sz)
+            let gmask = g - 1u32
+            let output = cpu.VReg.zero()
+            for i in 0u32..count {
+                let idx = (i & (gmask ^ std.u32.MAX)) + g - 1u32 - (i & gmask)
+                cpu.lane_set(mut output, sz, i, cpu.lane_get(src, sz, idx))
+            }
+            c.v[d] = output
+        }
+        .Compare { sz, count, opc, u } => {
+            let output = cpu.VReg.zero()
+            for i in 0u32..count {
+                let x = cpu.lane_get(src, sz, i)
+                let sign = lsx(x, sz)
+                let result: u64 = if opc == 8u32 && !u {
+                    mask_u64(sign > 0i64)
+                } else if opc == 8u32 {
+                    mask_u64(sign >= 0i64)
+                } else if opc == 9u32 && !u {
+                    mask_u64(sign == 0i64)
+                } else if opc == 9u32 {
+                    mask_u64(sign <= 0i64)
+                } else if opc == 10u32 {
+                    mask_u64(sign < 0i64)
+                } else if opc == 11u32 && !u && sign >= 0i64 {
+                    x
+                } else {
+                    0u64 - x
+                }
+                cpu.lane_set(mut output, sz, i, result)
+            }
+            c.v[d] = output
+        }
+    }
+}

@@ -14,7 +14,7 @@ test "crc32 and crc32c match IEEE and Castagnoli vectors" {
     assert((cacc ^ 0xffffffffu32) == 0xe3069283u32)
 }
 
-test "aes mixcolumns and inverse roundtrip" {
+test "aes aese/aesd and mixcolumns/inv roundtrip" {
     let mc_lo: u64 = 0u64
     let mc_hi: u64 = 0u64
     let rt_lo: u64 = 0u64
@@ -23,9 +23,23 @@ test "aes mixcolumns and inverse roundtrip" {
     aes(3i32, 0u64, 0u64, mc_lo, mc_hi, mut rt_lo, mut rt_hi)
     assert(rt_lo == 0x0102030405060708u64)
     assert(rt_hi == 0x1112131415161718u64)
+
+    // AESE(state, key) followed by AESD(out, 0) recovers state ^ key
+    let enc_lo: u64 = 0u64
+    let enc_hi: u64 = 0u64
+    let dec_lo: u64 = 0u64
+    let dec_hi: u64 = 0u64
+    let st_lo = 0x3322110077665544u64
+    let st_hi = 0xbbaa9988ffeeddccu64
+    let k_lo = 0x0706050403020100u64
+    let k_hi = 0x0f0e0d0c0b0a0908u64
+    aes(0i32, st_lo, st_hi, k_lo, k_hi, mut enc_lo, mut enc_hi)
+    aes(1i32, enc_lo, enc_hi, 0u64, 0u64, mut dec_lo, mut dec_hi)
+    assert(dec_lo == (st_lo ^ k_lo))
+    assert(dec_hi == (st_hi ^ k_hi))
 }
 
-test "sha1 and sha256 helpers execute cleanly" {
+test "sha1, sha256, and pmul64 match expected vectors" {
     let olo: u64 = 0u64
     let ohi: u64 = 0u64
     sha1hash(0i32, 0xefcdab8967452301u64, 0x1032547698badcfeu64, 0xc3d2e1f0u32, 0u64, 0u64, mut olo, mut ohi)
@@ -34,4 +48,13 @@ test "sha1 and sha256 helpers execute cleanly" {
     assert(olo != 0u64 || ohi != 0u64)
     sha_misc(4i32, 0u64, 0u64, 1u64, 0u64, 0u64, 0u64, mut olo, mut ohi)
     assert(olo == (1u64 << 30u64) && ohi == 0u64)
+
+    // PMULL: (x^63 + 1) * (x^63 + 1) in GF(2)[x] = x^126 + 1 -> hi = 1<<62, lo = 1
+    let (plo, phi) = pmul64(0x8000_0000_0000_0001u64, 0x8000_0000_0000_0001u64)
+    assert(plo == 1u64)
+    assert(phi == (1u64 << 62u64))
+    // Cross-check low half against clmul
+    let (plo2, phi2) = pmul64(0x1234_5678_9abc_def0u64, 0xfedc_ba98_7654_3210u64)
+    assert(plo2 == 0x1234_5678_9abc_def0u64.clmul(0xfedc_ba98_7654_3210u64))
+    assert(phi2 != 0u64)
 }

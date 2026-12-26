@@ -1,0 +1,116 @@
+namespace cpu_runtime
+
+// CRC32, CRC32C, AES, and SHA-1/SHA-256 instruction decode and execution.
+// Ported from `lifter/src/runtime/crypto.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum CryptoKind {
+    Crc
+    Aes { op: i32 }
+    Sha1 { op: i32 }
+    Sha256 { part1: bool }
+    ShaMisc { op: i32, three: bool }
+}
+
+@overflow(wrap)
+priv fn decode_crypto(w: u32) -> Option<CryptoKind> {
+    if (w & 0x7fe0_e000u32) == 0x1ac0_4000u32 {
+        let valid = (cpu.bits(w, 10u32, 2u32) == 3u32) == ((w >> 31u32) != 0u32)
+        return if valid { .Some(.Crc) } else { .None }
+    }
+    if cpu.bits(w, 22u32, 2u32) != 0u32 {
+        return .None
+    }
+    let op0 = cpu.bits(w, 28u32, 4u32)
+    let op1 = cpu.bits(w, 23u32, 2u32)
+    let op2 = cpu.bits(w, 19u32, 4u32)
+    let op3 = cpu.bits(w, 10u32, 9u32)
+    if (op1 & 2u32) != 0u32 || (w & 0x0e00_0000u32) != 0x0e00_0000u32 {
+        return .None
+    }
+    let opc = cpu.bits(w, 12u32, 5u32).to_i32()
+    if (op2 & 7u32) == 5u32 && (op3 & 0x183u32) == 2u32 {
+        if op0 == 4u32 && opc >= 4i32 && opc <= 7i32 {
+            return .Some(.Aes { op: opc - 4i32 })
+        }
+        if op0 == 5u32 && opc == 0i32 {
+            return .Some(.ShaMisc { op: 4i32, three: false })
+        }
+        if op0 == 5u32 && (opc == 1i32 || opc == 2i32) {
+            return .Some(.ShaMisc { op: opc, three: false })
+        }
+        return .None
+    }
+    if op0 == 5u32 && (op2 & 4u32) == 0u32 && (op3 & 0x023u32) == 0u32 {
+        let sub = opc & 7i32
+        if sub >= 0i32 && sub <= 2i32 { return .Some(.Sha1 { op: sub }) }
+        if sub == 3i32 { return .Some(.ShaMisc { op: 0i32, three: true }) }
+        if sub == 4i32 || sub == 5i32 { return .Some(.Sha256 { part1: sub == 4i32 }) }
+        if sub == 6i32 { return .Some(.ShaMisc { op: 3i32, three: true }) }
+        return .None
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn exec_crypto(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(kind) = decode_crypto(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let d = cpu.bits(w, 0u32, 5u32).to_u64()
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+    let m = cpu.bits(w, 16u32, 5u32).to_u64()
+    match kind {
+        .Crc => {
+            let acc = c.gpr(n).to_u32()
+            let val = c.gpr(m)
+            let bytes = 1i32 << cpu.bits(w, 10u32, 2u32).to_i32()
+            let v = if cpu.bits(w, 12u32, 1u32) == 0u32 {
+                cpu_crypto.crc32(acc, val, bytes)
+            } else {
+                cpu_crypto.crc32c(acc, val, bytes)
+            }
+            c.put_gpr(d, false, v.to_u64())
+        }
+        .Aes { op } => {
+            let vd = c.v[d]
+            let vn = c.v[n]
+            let olo: u64 = 0u64
+            let ohi: u64 = 0u64
+            cpu_crypto.aes(op, vd.lo, vd.hi, vn.lo, vn.hi, mut olo, mut ohi)
+            c.v[d] = cpu.VReg.from_parts(olo, ohi)
+        }
+        .Sha1 { op } => {
+            let vd = c.v[d]
+            let vn = c.v[n]
+            let vm = c.v[m]
+            let olo: u64 = 0u64
+            let ohi: u64 = 0u64
+            cpu_crypto.sha1hash(op, vd.lo, vd.hi, vn.lo.to_u32(), vm.lo, vm.hi, mut olo, mut ohi)
+            c.v[d] = cpu.VReg.from_parts(olo, ohi)
+        }
+        .Sha256 { part1 } => {
+            let vd = c.v[d]
+            let vn = c.v[n]
+            let vm = c.v[m]
+            let olo: u64 = 0u64
+            let ohi: u64 = 0u64
+            cpu_crypto.sha256hash(
+                if part1 { 1u32 } else { 0u32 },
+                vd.lo, vd.hi, vn.lo, vn.hi, vm.lo, vm.hi,
+                mut olo, mut ohi
+            )
+            c.v[d] = cpu.VReg.from_parts(olo, ohi)
+        }
+        .ShaMisc { op, three } => {
+            let vd = c.v[d]
+            let vn = c.v[n]
+            let vm = if three { c.v[m] } else { c.v[0u64] }
+            let olo: u64 = 0u64
+            let ohi: u64 = 0u64
+            cpu_crypto.sha_misc(op, vd.lo, vd.hi, vn.lo, vn.hi, vm.lo, vm.hi, mut olo, mut ohi)
+            c.v[d] = cpu.VReg.from_parts(olo, ohi)
+        }
+    }
+}

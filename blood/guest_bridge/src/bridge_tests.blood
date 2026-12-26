@@ -1,0 +1,328 @@
+namespace guest_bridge
+
+// Unit tests for ABI layouts, binary search, host-window classification,
+// fast-path leaf admission & dispatch, MXCSR sync, jumps, scene projection, and fibers.
+
+test "abi struct sizes and critical field offsets" {
+    assert(std.mem.size_of<cpu.Cpu>() == 1024)
+    assert(std.mem.align_of<cpu.Cpu>() == 16)
+    assert(std.mem.size_of<Reply>() == 272)
+    assert(std.mem.size_of<Call>() == 352)
+    assert(std.mem.size_of<ServiceLease>() == 16)
+    assert(std.mem.size_of<Counters>() == 80)
+    assert(std.mem.size_of<Dispatch>() == 120)
+    assert(std.mem.size_of<RecorderReceipt>() == 16)
+    assert(std.mem.size_of<HostCallSlot>() == 16)
+    assert(std.mem.size_of<RecorderService>() == 24)
+    assert(std.mem.size_of<RawTableV2>() == 32)
+    assert(std.mem.size_of<EntryTable>() == 24)
+    assert(std.mem.size_of<FiberSpec>() == 40)
+    assert(std.mem.size_of<FiberStart>() == 32)
+    assert(std.mem.size_of<Action>() == 16)
+    assert(std.mem.size_of<RtGuestJump>() == 32)
+    assert(std.mem.size_of<Site>() == 96)
+    assert(std.mem.size_of<Frame>() == 256)
+    assert(std.mem.size_of<Fiber>() == 1440)
+    assert(std.mem.align_of<Fiber>() == 16)
+    assert(std.mem.size_of<cpu_runtime.FpValueSlot>() == 64)
+}
+
+test "sorted pc lookup and override binary search" {
+    let pcs: [u64; 5] = [0x100, 0x200, 0x300, 0x400, 0x500]
+    let fns: [u64; 5] = [11, 22, 33, 44, 55]
+    assert(lookup_sorted(0x100, pcs, fns) == 11)
+    assert(lookup_sorted(0x300, pcs, fns) == 33)
+    assert(lookup_sorted(0x500, pcs, fns) == 55)
+    assert(lookup_sorted(0x0ff, pcs, fns) == 0)
+    assert(lookup_sorted(0x250, pcs, fns) == 0)
+    assert(lookup_sorted(0x600, pcs, fns) == 0)
+
+    let empty: [u64; 0] = []
+    assert(lookup_sorted(0x100, empty, empty) == 0)
+    assert(!contains_sorted(empty, 0x100))
+
+    assert(contains_sorted(pcs, 0x100))
+    assert(contains_sorted(pcs, 0x400))
+    assert(!contains_sorted(pcs, 0x350))
+}
+
+test "host window, host slot, and reserved leaf classification" {
+    assert(in_host_window(HOST_BASE))
+    assert(in_host_window(HOST_BASE + HOST_SIZE - 1))
+    assert(!in_host_window(HOST_BASE - 1))
+    assert(!in_host_window(HOST_BASE + HOST_SIZE))
+
+    assert(host_slot(HOST_BASE) == .Some(0))
+    assert(host_slot(HOST_BASE + 16 * 42) == .Some(42))
+    assert(host_slot(HOST_BASE + 4) == .None)
+    assert(host_slot(RET_HOST) == .Some(0xff00))
+
+    assert(reserved_leaf(RET_HOST))
+    assert(reserved_leaf(HOST_BASE))
+    assert(!reserved_leaf(0x7100000000))
+}
+
+test "zero-alloc fault message formatting" {
+    provide { BridgeSys } {
+        let addr = BridgeSys.alloc_zero(256)
+        defer BridgeSys.free_raw(addr)
+        let p = write_msg_str(addr, 0, "no compiled function at ")
+        let p2 = write_msg_hex(addr, p, 0x7100001234)
+        let p3 = write_msg_str(addr, p2, " (lr ")
+        let p4 = write_msg_hex(addr, p3, 0)
+        let p5 = write_msg_str(addr, p4, ")")
+        let expected = "no compiled function at 0x7100001234 (lr 0x0)"
+        assert(p5 == expected.len())
+        for i in 0..expected.len() {
+            assert(BridgeSys.read_u8(addr + i) == expected.byte(i))
+        }
+        assert(BridgeSys.read_u8(addr + expected.len()) == 0u8)
+    }
+}
+
+test "mxcsr capture, reset, sync, and restore" {
+    provide { BridgeSys } {
+        let orig = fp_capture()
+        let c_addr = BridgeSys.alloc_zero(1024)
+        defer BridgeSys.free_raw(c_addr)
+        BridgeSys.write_u64(c_addr + CPU_FPCR, 0x0100_0000) // FZ = 1
+        fp_reset(c_addr)
+        let with_fz = fp_capture()
+        assert((with_fz & 0x8040) == 0x8040)
+
+        BridgeSys.write_u64(c_addr + CPU_FPCR, 0) // FZ = 0
+        fp_sync(c_addr)
+        let without_fz = fp_capture()
+        assert((without_fz & 0x8040) == 0)
+
+        fp_restore(orig)
+        assert(fp_capture() == orig)
+    }
+}
+
+test "leaf admission fast path and guard checks" {
+    provide { BridgeSys } {
+        let f = Frame {
+            stop: [0u64; 8],
+            call: 0,
+            previous: 0,
+            caller_fp: 0x1f80,
+            clock_stride: 0,
+            checkpoint_after_ns: std.u64.MAX,
+            last_clock_ns: 0,
+            counters: Counters.zero(),
+            first_override: std.u64.MAX,
+            lease: 0,
+            recorder: 0,
+            stop_word: 0,
+            saved_base: 0,
+            saved_pc: 0,
+            saved_lr: 0,
+            saved_jumps: 0,
+            fused: 1,
+            leaf_clock_failed: 0,
+            _pad: [0u8; 6]
+        }
+        assert(leaf_admit_core(mut f, 0x7100001000, 1) == 0)
+        assert(leaf_admit_core(mut f, RET_HOST, 0) == 0)
+        assert(leaf_admit_core(mut f, HOST_BASE + 16, 0) == 0)
+        assert(leaf_admit_core(mut f, 0x7100001000, 0) == 1)
+        assert(f.counters.requested == 1)
+        assert(f.last_clock_ns > 0)
+        let prev_clock = f.last_clock_ns
+        assert(leaf_admit_core(mut f, 0x7100001004, 0) == 1)
+        assert(f.counters.requested == 2)
+        assert(f.last_clock_ns == prev_clock)
+        f.checkpoint_after_ns = 0
+        assert(leaf_admit_core(mut f, 0x7100001004, 0) == 0)
+    }
+}
+
+test "fast dispatch bound hit, cache hit, and slow fallbacks" {
+    provide { BridgeSys } {
+        let c = cpu.Cpu.new()
+        c.pc = 0x7100002000
+        let f = Frame {
+            stop: [0u64; 8],
+            call: 0,
+            previous: 0,
+            caller_fp: 0x1f80,
+            clock_stride: 0,
+            checkpoint_after_ns: std.u64.MAX,
+            last_clock_ns: 0,
+            counters: Counters.zero(),
+            first_override: std.u64.MAX,
+            lease: 0,
+            recorder: 0,
+            stop_word: 0,
+            saved_base: 0,
+            saved_pc: 0,
+            saved_lr: 0,
+            saved_jumps: 0,
+            fused: 1,
+            leaf_clock_failed: 0,
+            _pad: [0u8; 6]
+        }
+        let cache = CodeCache { entries: [CodeEntry { pc: 0, entry: 0 }; 4096] }
+        let a0 = dispatch_fast_core(c, mut f, mut cache, 0, 1, 0x7100002000, 0xdeadbeef)
+        assert(a0.op == 3)
+
+        f.counters.requested = 1
+        let a1 = dispatch_fast_core(c, mut f, mut cache, 0, 1, 0x7100002000, 0xdeadbeef)
+        assert(a1.op == 1 && a1.value == 0xdeadbeef && f.counters.requested == 2)
+
+        let idx = ((0x7100002000u64 >> 2) ^ (0x7100002000u64 >> 14)) & 4095
+        cache.entries[idx] = CodeEntry { pc: 0x7100002000, entry: 0xcafebabe }
+        let a2 = dispatch_fast_core(c, mut f, mut cache, 0, 0, 0, 0)
+        assert(a2.op == 1 && a2.value == 0xcafebabe && f.counters.lookup_hits == 1)
+
+        let a3 = dispatch_fast_core(c, mut f, mut cache, 1, 0, 0, 0)
+        assert(a3.op == 3)
+    }
+}
+
+test "guest setjmp link, dedup, and restore" {
+    provide { BridgeSys } {
+        let c_addr = BridgeSys.alloc_zero(1024)
+        defer BridgeSys.free_raw(c_addr)
+        let sites_addr = BridgeSys.alloc_zero(SITE_BYTES * 2)
+        defer BridgeSys.free_raw(sites_addr)
+        BridgeSys.write_u64(c_addr + CPU_SP, 0x8000_1000)
+
+        let s0 = cont_slot_core(c_addr, sites_addr, 2, 0x7100010000)
+        assert(s0 == sites_addr)
+        let s1 = cont_slot_core(c_addr, sites_addr, 2, 0x7100020000)
+        assert(s1 == sites_addr + SITE_BYTES)
+        let s0_again = cont_slot_core(c_addr, sites_addr, 2, 0x7100010000)
+        assert(s0_again == sites_addr)
+        assert(cont_slot_core(c_addr, sites_addr, 2, 0x7100030000) == 0)
+
+        BridgeSys.write_u64(c_addr + CPU_PC, 0x7100020000)
+        match jump_restore(c_addr) {
+            .Jump { addr } => assert(addr == s1)
+            .Switch { .. } => assert(false)
+        }
+    }
+}
+
+test "scene projection phase validation and Halton cycling" {
+    provide { BridgeSys } {
+        let mem = BridgeSys.alloc_zero(1024)
+        defer BridgeSys.free_raw(mem)
+        let layout = mem
+        let mgr = mem + 64
+        let view = mem + 128
+        let companion = view + 256
+        let kind_obj = mem + 768
+        let kind_val: u64 = 0x12345678
+
+        // l0=magic(7), l1=0, l2=8, l3=256(companion off), l4=48(flag off),
+        // l5=56(kind ptr off), l6=0(kind tag off), l7=64(proj mat off)
+        BridgeSys.write_u32(layout, 7u32 | (0u32 << 16))
+        BridgeSys.write_u32(layout + 4, 8u32 | (256u32 << 16))
+        BridgeSys.write_u32(layout + 8, 48u32 | (56u32 << 16))
+        BridgeSys.write_u32(layout + 12, 0u32 | (64u32 << 16))
+
+        BridgeSys.write_u32(mgr, 7)
+        BridgeSys.write_u64(mgr + 8, view)
+        BridgeSys.write_u8(companion + 48, 1)
+        BridgeSys.write_u64(view + 56, kind_obj)
+        BridgeSys.write_u64(companion + 56, kind_obj)
+        BridgeSys.write_u64(kind_obj, kind_val)
+
+        // Valid symmetric perspective matrix: P[0,0]=1.0, P[1,1]=1.0, P[2,2]=-1.0, P[2,3]=-1.0, P[3,2]=-1.0
+        let p_view = view + 64
+        let p_comp = companion + 64
+        BridgeSys.write_u32(p_view + 0 * 4, 0x3f800000)
+        BridgeSys.write_u32(p_view + 5 * 4, 0x3f800000)
+        BridgeSys.write_u32(p_view + 10 * 4, 0xbf800000)
+        BridgeSys.write_u32(p_view + 11 * 4, 0xbf800000)
+        BridgeSys.write_u32(p_view + 14 * 4, 0xbf800000)
+        BridgeSys.memcpy(p_comp, p_view, 64)
+
+        let ph0 = scene_projection_phase_core(mgr, view, kind_val, layout)
+        let ph1 = scene_projection_phase_core(mgr, view, kind_val, layout)
+        assert(ph0 == 0xb9f2b9d600000000)
+        assert(ph1 == 0x39f2b9d639cccccd)
+
+        // Corrupt P[3,2] != -1.0 -> rejected (0).
+        BridgeSys.write_u32(p_view + 14 * 4, 0x3f800000)
+        BridgeSys.write_u32(p_comp + 14 * 4, 0x3f800000)
+        assert(scene_projection_phase_core(mgr, view, kind_val, layout) == 0)
+    }
+}
+
+test "fiber lifecycle: new, claim, status, release, finalize" {
+    provide { BridgeSys } {
+        let reply = BridgeSys.alloc_zero(272)
+        defer BridgeSys.free_raw(reply)
+        let spec = BridgeSys.alloc_zero(40)
+        defer BridgeSys.free_raw(spec)
+
+        // Invalid spec (entry == 0) faults cleanly.
+        BridgeSys.write_u64(spec, 0x1000)
+        BridgeSys.write_u64(spec + 8, 0)
+        BridgeSys.write_u64(spec + 24, 0x2000)
+        BridgeSys.write_u64(spec + 32, 64)
+        assert(fiber_new_core(spec, reply) == 0)
+        assert(BridgeSys.read_u32(reply + 8) == 2)
+
+        // Valid spec allocates, claims, releases, finalizes.
+        BridgeSys.write_u64(spec, 0x12340000)
+        BridgeSys.write_u64(spec + 8, 0x7100005000)
+        BridgeSys.write_u64(spec + 16, 0x42)
+        BridgeSys.write_u64(spec + 24, 0x80000000)
+        BridgeSys.write_u64(spec + 32, 4096)
+        let fiber = fiber_new_core(spec, reply)
+        assert(fiber != 0)
+        assert(fiber_status_core(fiber) == 0)
+        assert(fiber_claim_core(fiber) == 0)
+        assert(fiber_status_core(fiber) == 1)
+        assert(fiber_claim_core(fiber) == 1)
+        assert(fiber_finalize_core(fiber) == 1)
+        fiber_release_raw(fiber)
+        assert(fiber_status_core(fiber) == 0)
+        assert(fiber_finalize_core(fiber) == 0)
+    }
+}
+
+test "enter_begin and enter_end save and restore cpu and frame state" {
+    provide { BridgeSys } {
+        let orig_fp = fp_capture()
+        let c_addr = BridgeSys.alloc_zero(1024)
+        defer BridgeSys.free_raw(c_addr)
+        let call_addr = BridgeSys.alloc_zero(352)
+        defer BridgeSys.free_raw(call_addr)
+        let frame_addr = BridgeSys.alloc_zero(FRAME_SIZE)
+        defer BridgeSys.free_raw(frame_addr)
+        let stop_addr = BridgeSys.alloc_zero(4)
+        defer BridgeSys.free_raw(stop_addr)
+
+        BridgeSys.write_u64(c_addr + CPU_PC, 0x1111)
+        BridgeSys.write_u64(c_addr + CPU_X30, 0x2222)
+        BridgeSys.write_u64(c_addr + CPU_GUEST_JUMPS, 0x3333)
+        BridgeSys.write_u64(c_addr + CPU_X0, 0x9999)
+        BridgeSys.write_u64(call_addr + CALL_CPU, c_addr)
+        BridgeSys.write_u64(call_addr + CALL_ENTRY, 0x7100008000)
+        BridgeSys.write_u64(call_addr + CALL_STOP, stop_addr)
+
+        let ret_cpu = enter_begin_core(frame_addr, call_addr, 1, 0, 0)
+        assert(ret_cpu == c_addr)
+        assert(BridgeSys.current_frame() == frame_addr)
+        assert(BridgeSys.base_frame() == frame_addr)
+        assert(BridgeSys.read_u64(c_addr + CPU_PC) == 0x7100008000)
+        assert(BridgeSys.read_u64(c_addr + CPU_X30) == RET_HOST)
+        assert(BridgeSys.read_u64(c_addr + CPU_GUEST_JUMPS) == 0)
+        assert(BridgeSys.read_u64(frame_addr + FRAME_STOP_WORD) == stop_addr)
+        assert(BridgeSys.read_u8(frame_addr + FRAME_FUSED) == 1u8)
+
+        enter_end_core(frame_addr)
+        assert(BridgeSys.read_u64(call_addr + CALL_REPLY_VALUE) == 0x9999)
+        assert(BridgeSys.read_u64(c_addr + CPU_PC) == 0x1111)
+        assert(BridgeSys.read_u64(c_addr + CPU_X30) == 0x2222)
+        assert(BridgeSys.read_u64(c_addr + CPU_GUEST_JUMPS) == 0x3333)
+        assert(BridgeSys.current_frame() == 0)
+        assert(BridgeSys.base_frame() == 0)
+        assert(fp_capture() == orig_fp)
+    }
+}

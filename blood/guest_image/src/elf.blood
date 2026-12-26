@@ -1,0 +1,482 @@
+namespace guest_image
+
+// ABI constants matching compiled-guest/src/image_abi.rs and cpu/src/state.rs.
+pub const IMAGE_ABI_VERSION: u32 = 4
+pub const CPU_SIZE: u32 = 1024
+pub const CPU_ALIGN: u32 = 16
+
+pub const RAW_MODULE_SIZE: u64 = 32
+pub const RAW_HASH_SIZE: u64 = 16
+pub const IMAGE_PATCH_SIZE: u64 = 16
+pub const DESCRIPTOR_SIZE: u64 = 64
+pub const RAW_SET_SIZE: u64 = 24
+pub const RAW_TABLE_V2_SIZE: u64 = 32
+pub const ENTRY_SIZE: u64 = 8
+pub const ENTRY_TABLE_SIZE: u64 = 24
+
+// ELF64 constants.
+const ELF_HEADER_SIZE: u64 = 64
+const SHDR_SIZE: u64 = 64
+const SYM_SIZE: u64 = 24
+const RELA_SIZE: u64 = 24
+
+const ET_REL: u16 = 1
+const EM_X86_64: u16 = 62
+const EV_CURRENT: u32 = 1
+
+const SHT_NULL: u32 = 0
+const SHT_PROGBITS: u32 = 1
+const SHT_SYMTAB: u32 = 2
+const SHT_STRTAB: u32 = 3
+const SHT_RELA: u32 = 4
+const SHT_NOBITS: u32 = 8
+
+const SHF_WRITE: u64 = 0x1
+const SHF_ALLOC: u64 = 0x2
+const SHF_INFO_LINK: u64 = 0x40
+
+const SHN_UNDEF: u16 = 0
+const SEC_RODATA: u16 = 1
+const SEC_RELRO: u16 = 2
+const SEC_RELA_RELRO: u16 = 3
+const SEC_BSS: u16 = 4
+const SEC_SYMTAB: u16 = 5
+const SEC_STRTAB: u16 = 6
+const SEC_SHSTRTAB: u16 = 7
+const NUM_SECTIONS: u16 = 8
+
+// st_info = (bind << 4) | type
+const SYM_INFO_LOCAL_OBJECT: u8 = 0x01
+const SYM_INFO_GLOBAL_NOTYPE: u8 = 0x10
+const SYM_INFO_GLOBAL_OBJECT: u8 = 0x11
+
+const STV_DEFAULT: u8 = 0
+const STV_HIDDEN: u8 = 2
+
+const R_X86_64_64: u64 = 1
+
+@derive(Copy)
+pub struct SymRef {
+    pub is_global: bool,
+    pub index: u64,
+}
+
+@derive(Copy)
+struct SymDef {
+    name_off: u32,
+    info: u8,
+    other: u8,
+    shndx: u16,
+    value: u64,
+    size: u64,
+}
+
+@derive(Copy)
+struct Reloc {
+    offset: u64,
+    target: SymRef,
+}
+
+pub struct Row {
+    pub bytes: std.bytes.Bytes,
+    pub relocs: Vec<RowReloc>,
+}
+
+@derive(Copy)
+pub struct RowReloc {
+    pub at: u64,
+    pub target: SymRef,
+}
+
+pub fn Row.new(size: u64) -> Row {
+    Row { bytes: std.bytes.Bytes.zeroed(size), relocs: [] }
+}
+
+pub fn Row.put_u32(mut r: Row, at: u64, value: u32) {
+    r.bytes.put_u32_le(at, value)
+}
+
+pub fn Row.put_u64(mut r: Row, at: u64, value: u64) {
+    r.bytes.put_u64_le(at, value)
+}
+
+pub fn Row.put_ptr(mut r: Row, at: u64, target: SymRef) {
+    r.relocs.push(RowReloc { at, target })
+}
+
+pub struct Records {
+    ro: std.bytes.Bytes,
+    ro_align: u64,
+    relro: std.bytes.Bytes,
+    relro_align: u64,
+    bss_size: u64,
+    relas: Vec<Reloc>,
+    locals: Vec<SymDef>,
+    globals: Vec<SymDef>,
+    strtab: std.bytes.Bytes,
+}
+
+pub fn Records.new(expected_entries: u64) -> Records {
+    let strtab = std.bytes.Bytes.with_capacity(expected_entries * 14 + 256)
+    strtab.push_byte(0)
+    Records {
+        ro: std.bytes.Bytes.with_capacity(expected_entries * 8 + 4096),
+        ro_align: 1,
+        relro: std.bytes.Bytes.with_capacity(expected_entries * 8 + 1024),
+        relro_align: 1,
+        bss_size: 0,
+        relas: Vec.with_capacity(expected_entries + 64),
+        locals: Vec.with_capacity(64),
+        globals: Vec.with_capacity(expected_entries + 16),
+        strtab: move strtab,
+    }
+}
+
+fn align_up(value: u64, align: u64) -> u64 {
+    if align <= 1 {
+        return value
+    }
+    let rem = value % align
+    if rem == 0 { value } else { value + (align - rem) }
+}
+
+fn pad_bytes(mut buf: std.bytes.Bytes, align: u64) -> u64 {
+    let target = align_up(buf.len(), align)
+    while buf.len() < target {
+        buf.push_byte(0)
+    }
+    target
+}
+
+fn add_symbol(mut r: Records, name: str, shndx: u16, offset: u64, size: u64) -> SymRef {
+    if name.is_empty() {
+        let idx = r.locals.len()
+        r.locals.push(SymDef {
+            name_off: 0,
+            info: SYM_INFO_LOCAL_OBJECT,
+            other: STV_DEFAULT,
+            shndx,
+            value: offset,
+            size,
+        })
+        SymRef { is_global: false, index: idx }
+    } else {
+        let name_off = r.strtab.len().to_u32()
+        r.strtab.push_str(name)
+        r.strtab.push_byte(0)
+        let idx = r.globals.len()
+        r.globals.push(SymDef {
+            name_off,
+            info: SYM_INFO_GLOBAL_OBJECT,
+            other: STV_HIDDEN,
+            shndx,
+            value: offset,
+            size,
+        })
+        SymRef { is_global: true, index: idx }
+    }
+}
+
+pub fn Records.string(mut r: Records, value: str) -> SymRef {
+    let offset = r.ro.len()
+    r.ro.push_str(value)
+    r.ro.push_byte(0)
+    add_symbol(mut r, "", SEC_RODATA, offset, value.len() + 1)
+}
+
+pub fn Records.table(mut r: Records, name: str, elem_size: u64, elem_align: u64, rows: Vec<Row>) -> SymRef {
+    let use_relro = !rows.is_empty() && !rows[0].relocs.is_empty()
+    if rows.is_empty() {
+        let offset = pad_bytes(mut r.ro, 8)
+        if r.ro_align < 8 {
+            r.ro_align = 8
+        }
+        for _ in 0..elem_size {
+            r.ro.push_byte(0)
+        }
+        return add_symbol(mut r, name, SEC_RODATA, offset, elem_size)
+    }
+    if use_relro {
+        if r.relro_align < elem_align {
+            r.relro_align = elem_align
+        }
+        let start: u64 = 0
+        let total: u64 = 0
+        for i in 0..rows.len() {
+            let offset = pad_bytes(mut r.relro, elem_align)
+            if i == 0 {
+                start = offset
+            }
+            r.relro.push_bytes(rows[i].bytes.view_of())
+            total += rows[i].bytes.len()
+            for j in 0..rows[i].relocs.len() {
+                let rel = rows[i].relocs[j]
+                r.relas.push(Reloc { offset: offset + rel.at, target: rel.target })
+            }
+        }
+        let sym_size = if total > elem_size { total } else { elem_size }
+        add_symbol(mut r, name, SEC_RELRO, start, sym_size)
+    } else {
+        if r.ro_align < elem_align {
+            r.ro_align = elem_align
+        }
+        let start: u64 = 0
+        let total: u64 = 0
+        for i in 0..rows.len() {
+            let offset = pad_bytes(mut r.ro, elem_align)
+            if i == 0 {
+                start = offset
+            }
+            r.ro.push_bytes(rows[i].bytes.view_of())
+            total += rows[i].bytes.len()
+        }
+        let sym_size = if total > elem_size { total } else { elem_size }
+        add_symbol(mut r, name, SEC_RODATA, start, sym_size)
+    }
+}
+
+pub fn Records.patch_flags(mut r: Records, count: u64) {
+    let size = if count > 1 { count } else { 1 }
+    let offset = r.bss_size
+    r.bss_size += size
+    let _ = add_symbol(mut r, "rt_patch_on", SEC_BSS, offset, size)
+}
+
+fn push_hex_lower(mut buf: std.bytes.Bytes, value: u64) {
+    if value == 0 {
+        buf.push_byte('0')
+        return
+    }
+    let digits: [u8; 16] = [0; 16]
+    let len: u64 = 0
+    let v = value
+    while v > 0 {
+        let nib = (v & 0xF).to_u8()
+        let ch = if nib < 10 { '0' + nib } else { 'a' + (nib - 10) }
+        digits[len] = ch
+        len += 1
+        v = v >> 4
+    }
+    let i = len
+    while i > 0 {
+        i -= 1
+        buf.push_byte(digits[i])
+    }
+}
+
+fn add_function_symbol(mut r: Records, pc: u64) -> SymRef {
+    let name_off = r.strtab.len().to_u32()
+    r.strtab.push_byte('f')
+    r.strtab.push_byte('_')
+    push_hex_lower(mut r.strtab, pc)
+    r.strtab.push_byte(0)
+    let idx = r.globals.len()
+    r.globals.push(SymDef {
+        name_off,
+        info: SYM_INFO_GLOBAL_NOTYPE,
+        other: STV_HIDDEN,
+        shndx: SHN_UNDEF,
+        value: 0,
+        size: 0,
+    })
+    SymRef { is_global: true, index: idx }
+}
+
+/// Emit the packed PC table into .rodata (matching Records::table<u64>).
+pub fn Records.pc_table(mut r: Records, modules: [Module]) -> SymRef {
+    let start = pad_bytes(mut r.ro, 8)
+    if r.ro_align < 8 {
+        r.ro_align = 8
+    }
+    let count: u64 = 0
+    for i in 0..modules.len() {
+        let entries = modules[i].entries.view_of()
+        for j in 0..entries.len() {
+            r.ro.push_u64_le(entries[j])
+            count += 1
+        }
+    }
+    if count == 0 {
+        r.ro.push_u64_le(0)
+        return add_symbol(mut r, "", SEC_RODATA, start, 8)
+    }
+    add_symbol(mut r, "", SEC_RODATA, start, count * 8)
+}
+
+/// Emit the relocated function pointer table into .data.rel.ro (matching Records::table<Entry>).
+pub fn Records.function_table(mut r: Records, modules: [Module]) -> (SymRef, u64) {
+    let total: u64 = 0
+    for i in 0..modules.len() {
+        total += modules[i].entries.len()
+    }
+    if total == 0 {
+        let start = pad_bytes(mut r.ro, 8)
+        if r.ro_align < 8 {
+            r.ro_align = 8
+        }
+        r.ro.push_u64_le(0)
+        return (add_symbol(mut r, "", SEC_RODATA, start, ENTRY_SIZE), 0)
+    }
+    let start = pad_bytes(mut r.relro, 8)
+    if r.relro_align < 8 {
+        r.relro_align = 8
+    }
+    for i in 0..modules.len() {
+        let entries = modules[i].entries.view_of()
+        for j in 0..entries.len() {
+            let sym = add_function_symbol(mut r, entries[j])
+            let off = r.relro.len()
+            r.relro.push_u64_le(0)
+            r.relas.push(Reloc { offset: off, target: sym })
+        }
+    }
+    (add_symbol(mut r, "", SEC_RELRO, start, total * ENTRY_SIZE), total)
+}
+
+fn push_shdr(
+    mut out: std.bytes.Bytes,
+    name: u32,
+    sh_type: u32,
+    flags: u64,
+    offset: u64,
+    size: u64,
+    link: u32,
+    info: u32,
+    align: u64,
+    entsize: u64,
+) {
+    out.push_u32_le(name)
+    out.push_u32_le(sh_type)
+    out.push_u64_le(flags)
+    out.push_u64_le(0)
+    out.push_u64_le(offset)
+    out.push_u64_le(size)
+    out.push_u32_le(link)
+    out.push_u32_le(info)
+    out.push_u64_le(align)
+    out.push_u64_le(entsize)
+}
+
+fn push_sym(mut out: std.bytes.Bytes, s: SymDef) {
+    out.push_u32_le(s.name_off)
+    out.push_byte(s.info)
+    out.push_byte(s.other)
+    out.push_u16_le(s.shndx)
+    out.push_u64_le(s.value)
+    out.push_u64_le(s.size)
+}
+
+fn push_shstr(mut shstrtab: std.bytes.Bytes, name: str) -> u32 {
+    let off = shstrtab.len().to_u32()
+    shstrtab.push_str(name)
+    shstrtab.push_byte(0)
+    off
+}
+
+pub fn Records.emit(r: Records) -> std.bytes.Bytes {
+    let shstrtab = std.bytes.Bytes.with_capacity(96)
+    shstrtab.push_byte(0)
+    let sh_rodata = push_shstr(mut shstrtab, ".rodata")
+    let sh_rela_relro = push_shstr(mut shstrtab, ".rela.data.rel.ro")
+    // ".data.rel.ro" is the exact suffix starting 5 bytes into ".rela.data.rel.ro".
+    let sh_relro = sh_rela_relro + 5
+    let sh_bss = push_shstr(mut shstrtab, ".bss")
+    let sh_symtab = push_shstr(mut shstrtab, ".symtab")
+    let sh_strtab = push_shstr(mut shstrtab, ".strtab")
+    let sh_shstrtab = push_shstr(mut shstrtab, ".shstrtab")
+
+    let first_global = 1 + r.locals.len()
+    let sym_count = first_global + r.globals.len()
+    let symtab_size = sym_count * SYM_SIZE
+    let rela_size = r.relas.len() * RELA_SIZE
+
+    let ro_off = align_up(ELF_HEADER_SIZE, r.ro_align)
+    let relro_off = align_up(ro_off + r.ro.len(), r.relro_align)
+    let bss_off = relro_off + r.relro.len()
+    let symtab_off = align_up(bss_off, 8)
+    let strtab_off = symtab_off + symtab_size
+    let rela_off = align_up(strtab_off + r.strtab.len(), 8)
+    let shstrtab_off = rela_off + rela_size
+    let shoff = align_up(shstrtab_off + shstrtab.len(), 8)
+    let total_size = shoff + NUM_SECTIONS.to_u64() * SHDR_SIZE
+
+    let out = std.bytes.Bytes.with_capacity(total_size)
+
+    // ELF64 header (64 bytes).
+    out.push_byte(0x7f)
+    out.push_byte('E')
+    out.push_byte('L')
+    out.push_byte('F')
+    out.push_byte(2) // ELFCLASS64
+    out.push_byte(1) // ELFDATA2LSB
+    out.push_byte(1) // EV_CURRENT
+    out.push_byte(0) // ELFOSABI_NONE
+    for _ in 0..8 {
+        out.push_byte(0)
+    }
+    out.push_u16_le(ET_REL)
+    out.push_u16_le(EM_X86_64)
+    out.push_u32_le(EV_CURRENT)
+    out.push_u64_le(0) // e_entry
+    out.push_u64_le(0) // e_phoff
+    out.push_u64_le(shoff)
+    out.push_u32_le(0) // e_flags
+    out.push_u16_le(ELF_HEADER_SIZE.to_u16())
+    out.push_u16_le(0) // e_phentsize
+    out.push_u16_le(0) // e_phnum
+    out.push_u16_le(SHDR_SIZE.to_u16())
+    out.push_u16_le(NUM_SECTIONS)
+    out.push_u16_le(SEC_SHSTRTAB)
+
+    // Section 1: .rodata
+    let _ = pad_bytes(mut out, r.ro_align)
+    out.push_bytes(r.ro.view_of())
+
+    // Section 2: .data.rel.ro
+    let _ = pad_bytes(mut out, r.relro_align)
+    out.push_bytes(r.relro.view_of())
+
+    // Section 5: .symtab (null + locals + globals)
+    let _ = pad_bytes(mut out, 8)
+    push_sym(mut out, SymDef { name_off: 0, info: 0, other: 0, shndx: 0, value: 0, size: 0 })
+    for i in 0..r.locals.len() {
+        push_sym(mut out, r.locals[i])
+    }
+    for i in 0..r.globals.len() {
+        push_sym(mut out, r.globals[i])
+    }
+
+    // Section 6: .strtab
+    out.push_bytes(r.strtab.view_of())
+
+    // Section 3: .rela.data.rel.ro
+    let _ = pad_bytes(mut out, 8)
+    for i in 0..r.relas.len() {
+        let rel = r.relas[i]
+        let sym_idx = if rel.target.is_global {
+            first_global + rel.target.index
+        } else {
+            1 + rel.target.index
+        }
+        let info = (sym_idx << 32) | R_X86_64_64
+        out.push_u64_le(rel.offset)
+        out.push_u64_le(info)
+        out.push_u64_le(0) // addend = 0
+    }
+
+    // Section 7: .shstrtab
+    out.push_bytes(shstrtab.view_of())
+
+    // Section header table
+    let _ = pad_bytes(mut out, 8)
+    push_shdr(mut out, 0, SHT_NULL, 0, 0, 0, 0, 0, 0, 0)
+    push_shdr(mut out, sh_rodata, SHT_PROGBITS, SHF_ALLOC, ro_off, r.ro.len(), 0, 0, r.ro_align, 0)
+    push_shdr(mut out, sh_relro, SHT_PROGBITS, SHF_WRITE | SHF_ALLOC, relro_off, r.relro.len(), 0, 0, r.relro_align, 0)
+    push_shdr(mut out, sh_rela_relro, SHT_RELA, SHF_INFO_LINK, rela_off, rela_size, SEC_SYMTAB.to_u32(), SEC_RELRO.to_u32(), 8, RELA_SIZE)
+    push_shdr(mut out, sh_bss, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, bss_off, r.bss_size, 0, 0, 1, 0)
+    push_shdr(mut out, sh_symtab, SHT_SYMTAB, 0, symtab_off, symtab_size, SEC_STRTAB.to_u32(), first_global.to_u32(), 8, SYM_SIZE)
+    push_shdr(mut out, sh_strtab, SHT_STRTAB, 0, strtab_off, r.strtab.len(), 0, 0, 1, 0)
+    push_shdr(mut out, sh_shstrtab, SHT_STRTAB, 0, shstrtab_off, shstrtab.len(), 0, 0, 1, 0)
+
+    out
+}

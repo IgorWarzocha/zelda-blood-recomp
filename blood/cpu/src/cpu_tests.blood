@@ -1,0 +1,70 @@
+namespace cpu
+
+test "Cpu, VReg, RtGuestJump, and Flags ABI sizes and alignments" {
+    assert(std.mem.size_of<Cpu>() == 1024u64)
+    assert(std.mem.align_of<Cpu>() == 16u64)
+    assert(std.mem.size_of<VReg>() == 16u64)
+    assert(std.mem.align_of<VReg>() == 16u64)
+    assert(std.mem.size_of<RtGuestJump>() == 32u64)
+    assert(std.mem.align_of<RtGuestJump>() == 8u64)
+    assert(std.mem.size_of<Flags>() == 24u64)
+    assert(std.mem.align_of<Flags>() == 8u64)
+}
+
+test "VReg lane_get, lane_set, and shifts match little-endian AdvSIMD layout" {
+    let v = VReg.zero()
+    lane_set(mut v, 0u32, 0u32, 0x11u64)
+    lane_set(mut v, 0u32, 7u32, 0x88u64)
+    lane_set(mut v, 0u32, 8u32, 0x99u64)
+    lane_set(mut v, 0u32, 15u32, 0xffu64)
+    assert(lane_get(v, 0u32, 0u32) == 0x11u64)
+    assert(lane_get(v, 0u32, 7u32) == 0x88u64)
+    assert(lane_get(v, 0u32, 8u32) == 0x99u64)
+    assert(lane_get(v, 0u32, 15u32) == 0xffu64)
+    assert(v.lo == 0x8800_0000_0000_0011u64)
+    assert(v.hi == 0xff00_0000_0000_0099u64)
+
+    lane_set(mut v, 2u32, 1u32, 0xdead_beefu64)
+    assert(lane_get(v, 2u32, 1u32) == 0xdead_beefu64)
+    lane_set(mut v, 3u32, 1u32, 0xcafe_babe_1234_5678u64)
+    assert(lane_get(v, 3u32, 1u32) == 0xcafe_babe_1234_5678u64)
+
+    let shifted = VReg.from_parts(0x0123_4567_89ab_cdefu64, 0xfedc_ba98_7654_3210u64).shl(16u32)
+    assert(shifted.lo == 0x4567_89ab_cdef_0000u64)
+    assert(shifted.hi == 0xba98_7654_3210_0123u64)
+    let back = shifted.shr(16u32)
+    assert(back.lo == 0x0123_4567_89ab_cdefu64)
+    assert(back.hi == 0x0000_ba98_7654_3210u64)
+}
+
+test "bit manipulation, division edge cases, and vfp_expand_imm" {
+    assert(clz64(0u64) == 64u64)
+    assert(clz32(0u32) == 32u32)
+    assert(cls64(0u64) == 63u64)
+    assert(cls64(std.u64.MAX) == 63u64)
+    assert(cls32(0x8000_0000u32) == 0u32)
+    assert(rev16_32(0x1234_5678u32) == 0x3412_7856u32)
+    assert(rev32_64(0x0102_0304_0506_0708u64) == 0x0403_0201_0807_0605u64)
+    assert(udiv64(10u64, 0u64) == 0u64)
+    assert(sdiv64(std.i64.MIN.to_u64(), std.u64.MAX) == std.i64.MIN.to_u64())
+    assert(sdiv32(std.i32.MIN.to_u32(), std.u32.MAX) == std.i32.MIN.to_u32())
+    assert(sext(0xffu32, 8u32) == -1i64)
+    assert(sext(0x7fu32, 8u32) == 127i64)
+    // vfp_expand_imm(0x70, 32) == +1.0f32 (0x3f800000)
+    assert(vfp_expand_imm(0x70u32, 32u32) == 0x3f80_0000u64)
+    // vfp_expand_imm(0xf0, 64) == -1.0f64 (0xbff0000000000000)
+    assert(vfp_expand_imm(0xf0u32, 64u32) == 0xbff0_0000_0000_0000u64)
+}
+
+test "NZCV flags and condition evaluation" {
+    let c = Cpu.new()
+    let r1 = c.adds32(0x7fff_ffffu32, 1u32)
+    assert(r1 == 0x8000_0000u32)
+    assert(c.flag_n() && !c.flag_z() && !c.flag_c() && c.flag_v())
+    assert(c.cond(.Ge) && !c.cond(.Lt))
+
+    let r2 = c.subs64(5u64, 5u64)
+    assert(r2 == 0u64)
+    assert(!c.flag_n() && c.flag_z() && c.flag_c() && !c.flag_v())
+    assert(c.cond(.Eq) && c.cond(.Cs) && c.cond(.Ge) && c.cond(.Le) && !c.cond(.Gt))
+}

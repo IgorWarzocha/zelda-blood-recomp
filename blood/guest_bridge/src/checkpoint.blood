@@ -1,0 +1,342 @@
+namespace guest_bridge
+
+// Cooperative checkpoints, leaf admission, service leases, and scalar recorder fast path.
+// Matches `compiled-guest/bridge/src/checkpoint.rs`.
+
+pub const MAX_GRANT: u64 = 250_000
+const HOST_CLOCK_STRIDE: u32 = 64
+const CLOCK_SAFETY_MARGIN_NS: u64 = 24_000
+
+@inline
+fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
+}
+
+// Fast-path leaf probe: cannot call host, fault, or switch stacks.
+@c_fn("bridge_leaf_admit_in", signal_safe: true)
+pub fn bridge_leaf_admit_in(mut frame: Frame, pc: u64, stop_val: u32) -> i32 needs { BridgeSys } {
+    leaf_admit_core(mut frame, pc, stop_val)
+}
+
+@overflow(wrap)
+pub fn leaf_admit_core(mut frame: Frame, pc: u64, stop_val: u32) -> i32 needs { BridgeSys } {
+    if stop_val != 0
+        || frame.checkpoint_after_ns == 0
+        || frame.leaf_clock_failed != 0
+    {
+        return 0
+    }
+    if reserved_leaf(pc) || overridden_in_frame(frame, pc) {
+        return 0
+    }
+    let req = frame.counters.requested
+    frame.counters.requested = req + 1
+    if (req & 255) == 0 {
+        let now: u64 = 0
+        if BridgeSys.monotonic_ns(mut now) == 0 {
+            frame.leaf_clock_failed = 1
+            return 0
+        }
+        frame.last_clock_ns = now
+        if now >= frame.checkpoint_after_ns {
+            return 0
+        }
+    }
+    1
+}
+
+fn take_counters(frame_addr: u64) -> Counters needs { BridgeSys } {
+    let c = Counters {
+        requested: BridgeSys.read_u64(frame_addr + FRAME_CNT_REQUESTED),
+        actual: BridgeSys.read_u64(frame_addr + FRAME_CNT_ACTUAL),
+        lookup_hits: BridgeSys.read_u64(frame_addr + FRAME_CNT_LOOKUP_HITS),
+        lookup_misses: BridgeSys.read_u64(frame_addr + FRAME_CNT_LOOKUP_MISSES),
+        ticks: BridgeSys.read_u64(frame_addr + FRAME_CNT_TICKS),
+        tick_hz: BridgeSys.read_u64(frame_addr + FRAME_CNT_TICK_HZ),
+        pacga: BridgeSys.read_u64(frame_addr + FRAME_CNT_PACGA),
+        host_calls: BridgeSys.read_u64(frame_addr + FRAME_CNT_HOST_CALLS),
+        svc: BridgeSys.read_u64(frame_addr + FRAME_CNT_SVC),
+        spin: BridgeSys.read_u64(frame_addr + FRAME_CNT_SPIN)
+    }
+    BridgeSys.memset(frame_addr + FRAME_COUNTERS, 0, COUNTERS_SIZE)
+    c
+}
+
+@overflow(wrap)
+fn checkpoint_clock(frame_addr: u64) -> StepClock needs { BridgeSys } {
+    match stop_check_in(frame_addr) {
+        .Err { control } => return .Err { control }
+        .Ok => {}
+    }
+    let req = BridgeSys.read_u64(frame_addr + FRAME_CNT_REQUESTED)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_REQUESTED, req + 1)
+    if BridgeSys.read_u8(frame_addr + FRAME_LEAF_CLOCK_FAILED) != 0 {
+        return .Err { control: fault_str("cooperative checkpoint clock failed") }
+    }
+    let deadline = BridgeSys.read_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS)
+    let cached = BridgeSys.read_u64(frame_addr + FRAME_LAST_CLOCK_NS)
+    let stride = BridgeSys.read_u32(frame_addr + FRAME_CLOCK_STRIDE)
+    if deadline != 0
+        && cached != 0
+        && stride != 0
+        && saturating_add_u64(cached, CLOCK_SAFETY_MARGIN_NS) < deadline
+    {
+        BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, stride - 1)
+        return .Ok { due: false, now: cached }
+    }
+    let now: u64 = 0
+    if BridgeSys.monotonic_ns(mut now) != 0 {
+        BridgeSys.write_u64(frame_addr + FRAME_LAST_CLOCK_NS, now)
+        let due = now >= deadline
+        let next_stride = if !due && saturating_add_u64(now, CLOCK_SAFETY_MARGIN_NS) < deadline {
+            HOST_CLOCK_STRIDE - 1
+        } else {
+            0u32
+        }
+        BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, next_stride)
+        return .Ok { due, now }
+    }
+    .Err { control: fault_str("cooperative checkpoint clock failed") }
+}
+
+@overflow(wrap)
+pub fn try_service(cpu_addr: u64, imm: u32) -> StepBool needs { BridgeSys } {
+    let frame_addr = BridgeSys.current_frame()
+    let lease = BridgeSys.read_u64(frame_addr + FRAME_LEASE)
+    if lease == 0 || (imm != 0x0b && imm != 0x10) {
+        return .Ok { value: false }
+    }
+    match stop_check_in(frame_addr) {
+        .Err { control } => return .Err { control }
+        .Ok => {}
+    }
+    if BridgeSys.read_u8(frame_addr + FRAME_LEAF_CLOCK_FAILED) != 0 {
+        return .Ok { value: false }
+    }
+    let deadline = BridgeSys.read_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS)
+    let cached = BridgeSys.read_u64(frame_addr + FRAME_LAST_CLOCK_NS)
+    let stride = BridgeSys.read_u32(frame_addr + FRAME_CLOCK_STRIDE)
+    let start: u64 = if deadline != 0
+        && cached != 0
+        && stride != 0
+        && saturating_add_u64(cached, CLOCK_SAFETY_MARGIN_NS) < deadline
+    {
+        BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, stride - 1)
+        cached
+    } else {
+        let now: u64 = 0
+        if BridgeSys.monotonic_ns(mut now) == 0 {
+            return .Ok { value: false }
+        }
+        BridgeSys.write_u64(frame_addr + FRAME_LAST_CLOCK_NS, now)
+        BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, HOST_CLOCK_STRIDE - 1)
+        now
+    }
+    let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+    let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
+    let x0 = BridgeSys.read_u64(cpu_addr + CPU_X0)
+    let pc = BridgeSys.read_u64(cpu_addr + CPU_PC)
+    let receipt = BridgeSys.call_lease(lease, ctx, imm, x0, pc)
+    if receipt.remaining_ns == 0 {
+        BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, 0)
+        return .Ok { value: false }
+    }
+    if receipt.remaining_ns > MAX_GRANT {
+        return .Err { control: fault_str("invalid cooperative service grant") }
+    }
+    BridgeSys.write_u64(cpu_addr + CPU_X0, receipt.value)
+    let svc_cnt = BridgeSys.read_u64(frame_addr + FRAME_CNT_SVC)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_SVC, svc_cnt + 1)
+    BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, start + receipt.remaining_ns)
+    if receipt.remaining_ns <= CLOCK_SAFETY_MARGIN_NS {
+        BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, 0)
+    }
+    .Ok { value: true }
+}
+
+@overflow(wrap)
+pub fn checkpoint_raw(frame_addr: u64, cpu_addr: u64) -> StepBool needs { BridgeSys } {
+    match stop_check_in(frame_addr) {
+        .Err { control } => return .Err { control }
+        .Ok => {}
+    }
+    let req = BridgeSys.read_u64(frame_addr + FRAME_CNT_REQUESTED)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_REQUESTED, req + 1)
+    if BridgeSys.read_u8(frame_addr + FRAME_LEAF_CLOCK_FAILED) == 0
+        && BridgeSys.read_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS) != 0
+        && (req & 127) != 0
+    {
+        return .Ok { value: false }
+    }
+    checkpoint_due(frame_addr, cpu_addr)
+}
+
+@overflow(wrap)
+fn checkpoint_due(frame_addr: u64, cpu_addr: u64) -> StepBool needs { BridgeSys } {
+    if BridgeSys.read_u8(frame_addr + FRAME_LEAF_CLOCK_FAILED) != 0 {
+        return .Err { control: fault_str("cooperative checkpoint clock failed") }
+    }
+    let start: u64 = 0
+    if BridgeSys.monotonic_ns(mut start) == 0 {
+        return .Err { control: fault_str("cooperative checkpoint clock failed") }
+    }
+    BridgeSys.write_u64(frame_addr + FRAME_LAST_CLOCK_NS, start)
+    if start < BridgeSys.read_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS) {
+        return .Ok { value: false }
+    }
+    let act = BridgeSys.read_u64(frame_addr + FRAME_CNT_ACTUAL)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_ACTUAL, act + 1)
+    let snapshot = take_counters(frame_addr)
+    let remaining: u64 = match callback_counters(frame_addr, cpu_addr, snapshot) {
+        .Err { control } => return .Err { control }
+        .Ok { value } => value
+    }
+    if remaining > MAX_GRANT {
+        return .Err { control: fault_str("invalid cooperative checkpoint grant") }
+    }
+    // Anchor before the callback: scheduling/return time cannot extend a grant.
+    BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, start + remaining)
+    let stride = if remaining > CLOCK_SAFETY_MARGIN_NS {
+        HOST_CLOCK_STRIDE - 1
+    } else {
+        0u32
+    }
+    BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, stride)
+    .Ok { value: true }
+}
+
+// Host callback calls this between its two logical operations, before a
+// possible nested guest entry. It must return normally even when stopped.
+@overflow(wrap)
+@c_fn("bridge_prepare_host_call", signal_safe: true)
+pub fn bridge_prepare_host_call(dispatch_addr: u64) -> u32 needs { BridgeSys } {
+    let frame_addr = BridgeSys.current_frame()
+    let start_ns = BridgeSys.read_u64(dispatch_addr + DISPATCH_START_NS)
+    let rem_ns = BridgeSys.read_u64(dispatch_addr + DISPATCH_REMAINING_NS)
+    BridgeSys.write_u64(frame_addr + FRAME_LAST_CLOCK_NS, start_ns)
+    BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, start_ns + rem_ns)
+    let stride = if rem_ns > CLOCK_SAFETY_MARGIN_NS {
+        HOST_CLOCK_STRIDE - 1
+    } else {
+        0u32
+    }
+    BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, stride)
+    let stop = stop_value(frame_addr)
+    fp_host()
+    stop
+}
+
+pub fn checkpoint_host_call(
+    frame_addr: u64,
+    cpu_addr: u64,
+    address: u64,
+    slot: Option<u64>
+) -> StepBool needs { BridgeSys } {
+    let (due, start) = match checkpoint_clock(frame_addr) {
+        .Err { control } => return .Err { control }
+        .Ok { due, now } => (due, now)
+    }
+    if !due {
+        let ordinary: u64 = 0
+        if slot is .Some(index) {
+            let rec_addr = BridgeSys.read_u64(frame_addr + FRAME_RECORDER)
+            if rec_addr != 0 {
+                let slot_count = BridgeSys.read_u64(rec_addr + REC_SLOT_COUNT)
+                if index < slot_count {
+                    let slots_base = BridgeSys.read_u64(rec_addr + REC_SLOTS)
+                    let slot_addr = slots_base + index * SLOT_SIZE
+                    ordinary = BridgeSys.read_u64(slot_addr)
+                    let rec_tok = BridgeSys.read_u64(slot_addr + 8)
+                    if rec_tok != 0 {
+                        let invoke = BridgeSys.read_u64(rec_addr + REC_INVOKE)
+                        let call_addr = BridgeSys.read_u64(frame_addr + FRAME_CALL)
+                        let ctx = BridgeSys.read_u64(call_addr + CALL_CONTEXT)
+                        let receipt = BridgeSys.call_recorder(invoke, ctx, cpu_addr, ordinary, rec_tok)
+                        match complete_recorder(cpu_addr, frame_addr, start, receipt) {
+                            .Err { control } => return .Err { control }
+                            .Ok { value } => {
+                                if value {
+                                    return .Ok { value: true }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match callback_in(frame_addr, cpu_addr, 1, address, ordinary) {
+            .Err { control } => return .Err { control }
+            .Ok { .. } => {}
+        }
+        return .Ok { value: true }
+    }
+    dispatch_due(frame_addr, cpu_addr, address, start)
+}
+
+@overflow(wrap)
+fn dispatch_due(frame_addr: u64, cpu_addr: u64, address: u64, start: u64) -> StepBool needs { BridgeSys } {
+    let act = BridgeSys.read_u64(frame_addr + FRAME_CNT_ACTUAL)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_ACTUAL, act + 1)
+    let dispatch = Dispatch {
+        counters: take_counters(frame_addr),
+        start_ns: start,
+        remaining_ns: std.u64.MAX,
+        address: address,
+        prepare: BridgeSys.prepare_host_call_addr(),
+        dispatched: 0,
+        _pad: 0
+    }
+    match callback_dispatch(frame_addr, cpu_addr, mut dispatch) {
+        .Err { control } => return .Err { control }
+        .Ok { .. } => {}
+    }
+    // Re-resolve Cpu.pc when the checkpoint redirected execution.
+    .Ok { value: dispatch.dispatched != 0 }
+}
+
+@overflow(wrap)
+fn complete_recorder(
+    cpu_addr: u64,
+    frame_addr: u64,
+    start: u64,
+    receipt: RecorderReceipt
+) -> StepBool needs { BridgeSys } {
+    if receipt.result == 0 {
+        return .Ok { value: false }
+    }
+    if receipt.result > 2 || receipt.reserved != 0 || receipt.remaining_ns > MAX_GRANT {
+        return .Err { control: fault_str("invalid recorder service result") }
+    }
+    let hc = BridgeSys.read_u64(frame_addr + FRAME_CNT_HOST_CALLS)
+    BridgeSys.write_u64(frame_addr + FRAME_CNT_HOST_CALLS, hc + 1)
+    if receipt.result == 2 || receipt.remaining_ns == 0 {
+        // Only the rendezvous remains. Redispatch would repeat the setter.
+        let act = BridgeSys.read_u64(frame_addr + FRAME_CNT_ACTUAL)
+        BridgeSys.write_u64(frame_addr + FRAME_CNT_ACTUAL, act + 1)
+        BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, 0)
+        BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, 0)
+        let now: u64 = 0
+        let anchor = if BridgeSys.monotonic_ns(mut now) != 0 { now } else { start }
+        BridgeSys.write_u64(frame_addr + FRAME_LAST_CLOCK_NS, anchor)
+        let remaining: u64 = match callback(cpu_addr, 11, 0, 0) {
+            .Err { control } => return .Err { control }
+            .Ok { value } => value
+        }
+        if remaining > MAX_GRANT {
+            return .Err { control: fault_str("invalid cooperative recorder grant") }
+        }
+        BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, anchor + remaining)
+        if remaining > CLOCK_SAFETY_MARGIN_NS {
+            BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, HOST_CLOCK_STRIDE - 1)
+        }
+    } else {
+        let cur_dl = BridgeSys.read_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS)
+        let new_dl = start + receipt.remaining_ns
+        let min_dl = if cur_dl < new_dl { cur_dl } else { new_dl }
+        BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, min_dl)
+        if receipt.remaining_ns <= CLOCK_SAFETY_MARGIN_NS {
+            BridgeSys.write_u32(frame_addr + FRAME_CLOCK_STRIDE, 0)
+        }
+    }
+    .Ok { value: true }
+}

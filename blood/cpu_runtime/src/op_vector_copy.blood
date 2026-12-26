@@ -1,0 +1,164 @@
+namespace cpu_runtime
+
+// AdvSIMD lane copies, permutes, extract, and table lookups.
+// Ported from `lifter/src/runtime/vector_copy.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+
+@derive(Copy, Eq)
+priv enum CopyKind {
+    ScalarDup
+    Dup
+    DupGeneral
+    Insert
+    InsertGeneral
+    Smov
+    Umov
+    Permute
+    Extract
+    Table
+}
+
+@overflow(wrap)
+priv fn decode_vector_copy(w: u32) -> Option<CopyKind> {
+    let q = cpu.bits(w, 30u32, 1u32)
+    let op = cpu.bits(w, 29u32, 1u32)
+    let size = cpu.bits(w, 22u32, 2u32)
+    if (w & 0xdfe0_8400u32) == 0x5e00_0400u32 {
+        let valid = op == 0u32 && cpu.bits(w, 11u32, 4u32) == 0u32 && cpu.bits(w, 16u32, 5u32).trailing_zeros() <= 3u32
+        return if valid { .Some(.ScalarDup) } else { .None }
+    }
+    if (w & 0x9fe0_8400u32) == 0x0e00_0400u32 {
+        let sz = cpu.bits(w, 16u32, 5u32).trailing_zeros()
+        if sz > 3u32 {
+            return .None
+        }
+        if op != 0u32 {
+            return if q != 0u32 { .Some(.Insert) } else { .None }
+        }
+        let imm4 = cpu.bits(w, 11u32, 4u32)
+        if imm4 == 0u32 && (sz < 3u32 || q != 0u32) { return .Some(.Dup) }
+        if imm4 == 1u32 && (sz < 3u32 || q != 0u32) { return .Some(.DupGeneral) }
+        if imm4 == 3u32 && q != 0u32 { return .Some(.InsertGeneral) }
+        if imm4 == 5u32 && sz < 2u32 + q { return .Some(.Smov) }
+        if imm4 == 7u32 && ((sz == 3u32) == (q != 0u32)) { return .Some(.Umov) }
+        return .None
+    }
+    if (w & 0xbf20_8c00u32) == 0x0e00_0800u32 {
+        let valid = cpu.bits(w, 12u32, 2u32) != 0u32 && (q != 0u32 || size < 3u32)
+        return if valid { .Some(.Permute) } else { .None }
+    }
+    if (w & 0xbfe0_8400u32) == 0x2e00_0000u32 {
+        return if q != 0u32 || cpu.bits(w, 11u32, 4u32) < 8u32 { .Some(.Extract) } else { .None }
+    }
+    if (w & 0xbfe0_8c00u32) == 0x0e00_0000u32 {
+        return .Some(.Table)
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn exec_vector_copy(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
+    let .Some(kind) = decode_vector_copy(w) else {
+        CpuHwRaw.trap()
+        return
+    }
+    let q = cpu.bits(w, 30u32, 1u32) != 0u32
+    let d = cpu.bits(w, 0u32, 5u32).to_u64()
+    let n = cpu.bits(w, 5u32, 5u32).to_u64()
+    let m = cpu.bits(w, 16u32, 5u32).to_u64()
+    let imm5 = m.to_u32()
+    let imm4 = cpu.bits(w, 11u32, 4u32)
+
+    match kind {
+        .Table => {
+            sv_tbl(
+                mut c,
+                q,
+                cpu.bits(w, 13u32, 2u32).to_i32(),
+                cpu.bits(w, 12u32, 1u32) != 0u32,
+                d.to_i32(),
+                n.to_i32(),
+                m.to_i32()
+            )
+        }
+        .Extract => {
+            let shift = imm4 * 8u32
+            let width: u32 = if q { 128u32 } else { 64u32 }
+            let a = c.vq(n, q)
+            let b = c.vq(m, q)
+            let out = if shift == 0u32 {
+                a
+            } else {
+                a.shr(shift).bit_or(b.shl(width - shift))
+            }
+            c.vw(d, q, out)
+        }
+        .Permute => {
+            let size = cpu.bits(w, 22u32, 2u32)
+            let count = (if q { 16u32 } else { 8u32 }) >> size
+            let op = cpu.bits(w, 12u32, 3u32)
+            let part = op >> 2u32
+            let a = c.v[n]
+            let b = c.v[m]
+            let output = cpu.VReg.zero()
+            let op_lo = op & 3u32
+            for i in 0u32..count {
+                let source = a
+                let index: u32 = 0u32
+                if op_lo == 1u32 {
+                    let j = i * 2u32 + part
+                    if j < count {
+                        source = a
+                        index = j
+                    } else {
+                        source = b
+                        index = j - count
+                    }
+                } else if op_lo == 2u32 {
+                    source = if (i & 1u32) == 0u32 { a } else { b }
+                    index = (i & 0xffff_fffeu32) + part
+                } else {
+                    source = if (i & 1u32) == 0u32 { a } else { b }
+                    index = (part * count / 2u32) + (i / 2u32)
+                }
+                cpu.lane_set(mut output, size, i, cpu.lane_get(source, size, index))
+            }
+            c.v[d] = output
+        }
+        _ => {
+            let size = imm5.trailing_zeros()
+            let lane = imm5 >> (size + 1u32)
+            let src = cpu.lane_get(c.v[n], size, lane)
+            match kind {
+                .ScalarDup => {
+                    c.v[d] = cpu.VReg.from_u64(src)
+                }
+                .Dup | .DupGeneral => {
+                    let v = if kind == .DupGeneral { c.gpr(n) } else { src }
+                    let dst = cpu.VReg.zero()
+                    let count = (if q { 16u32 } else { 8u32 }) >> size
+                    for i in 0u32..count {
+                        cpu.lane_set(mut dst, size, i, v)
+                    }
+                    c.v[d] = dst
+                }
+                .Insert | .InsertGeneral => {
+                    let v = if kind == .InsertGeneral {
+                        c.gpr(n)
+                    } else {
+                        cpu.lane_get(c.v[n], size, imm4 >> size)
+                    }
+                    let dst = c.v[d]
+                    cpu.lane_set(mut dst, size, lane, v)
+                    c.v[d] = dst
+                }
+                .Smov => {
+                    c.put_gpr(d, q, cpu.sext(src.to_u32(), 8u32 << size).to_u64())
+                }
+                .Umov => {
+                    c.put_gpr(d, q, src)
+                }
+                _ => CpuHwRaw.trap()
+            }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+Package {
+    name: "cpu_runtime"
+    deps: [
+        Dep { name: "cpu", source: .Path { path: "../cpu" } },
+        Dep { name: "cpu_fp", source: .Path { path: "../cpu_fp" } },
+        Dep { name: "cpu_crypto", source: .Path { path: "../cpu_crypto" } }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "zcpu_*"
+        ]
+        linux: Link {
+            c_sources: [
+                "csrc/cpu_hw.c"
+            ]
+            c_flags: [
+                "-fPIC",
+                "-O2"
+            ]
+        }
+    }
+}
