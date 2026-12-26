@@ -545,16 +545,19 @@ fn Gen.native_global(mut g: Gen, word: Word) -> () fails { Error } {
     if data != 255 && data.to_u32() + words > 255 {
         fail g.native_mode(word)
     }
-    // STRONG.CTA makes this access coherent within the workgroup without
-    // ordering other locations. Use scoped operands when Vulkan can express
-    // that; keep the fences for other modes and memory models.
-    let cta_scope: Option<u32> = if order == 5 && g.vulkan_memory_model && g.stage == .Compute {
+    // STRONG.CTA (`order == 5`) orders accesses only within the same workgroup
+    // (CTA). When the shader never writes global memory (`!global_writes`), no
+    // invocation in the CTA can produce a global write to observe, so CTA-scope
+    // coherence is a no-op and loads stay cached/NonWritable. Keep STRONG.GPU
+    // (`7`) and STRONG.SYS (`10`) fences unconditionally.
+    let strong_cta = order == 5 && g.native.global_writes
+    let cta_scope: Option<u32> = if strong_cta && g.vulkan_memory_model && g.stage == .Compute {
         Option.Some(g.uconst(2))
     } else {
         .None
     }
     let scope: u32 = if order == 5 { 2 } else { 1 }
-    let fence = (order == 5 || order == 7 || order == 10) && cta_scope.is_none()
+    let fence = (strong_cta || order == 7 || order == 10) && cta_scope.is_none()
     if fence {
         g.native_fence(scope)
     }

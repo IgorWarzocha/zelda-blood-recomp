@@ -61,9 +61,12 @@ struct NativeState {
     local: u32
     local_pointer: u32
     local_bytes: u32
+    local_dummy: u32
     shared: u32
     shared_pointer: u32
     shared_bytes: u32
+    shared_dummy: u32
+    shared_u16: bool
     cas_seen: u32
     cas_seen64: u32
     fragment_outputs: Vec<FragmentOutput>

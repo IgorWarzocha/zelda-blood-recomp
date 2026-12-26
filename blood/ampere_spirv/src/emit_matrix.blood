@@ -52,7 +52,7 @@ fn MatrixState.declare(mut module: Module, guest: Guest, spec: Specialization, u
         }
     }
     let subgroups = threads / 32
-    let guest_bytes = div_ceil_u64(guest.info.shared_bytes.to_u64(), 4) * 4
+    let guest_bytes = div_ceil_u64(guest.info.shared_bytes.to_u64() + 4, 4) * 4
     // Extra quartet scratch must fit next to the guest's shared storage in the
     // guaranteed budget; larger workgroups keep the pair footprint.
     let quartets = guest_bytes + subgroups * 640 * 4 <= SHARED_BUDGET && has_quartet(guest.words)
@@ -492,8 +492,9 @@ priv fn Gen.export_live(mut g: Gen, mut r: MatrixRegion, export: [Accumulator]) 
         // An older fragment does not depend on the latest batch's loads.
         g.native_matrix_barrier()
     }
-    g.native_matrix_export(export, r.layouts[r.bank])
-    r.reusable = true
+    g.native_matrix_export(export, r.layouts[r.bank], false)
+    r.current = []
+    r.reusable = false
 }
 
 priv fn Gen.region_extent(g: Gen, p: Prepared, start: u64, available: u64) -> u64 {
@@ -628,10 +629,16 @@ fn Gen.native_cooperative_hmma_region(mut g: Gen, p: Prepared, start: u64, avail
         g.inst(p.guest.stage, p.insts[site])?
         site += 1
     }
-    if !same_scratch_slots(r.live, r.current) {
-        g.native_matrix_barrier()
+    if r.live.is_empty() {
+        if !r.reusable {
+            g.native_matrix_barrier()
+        }
+    } else {
+        if !r.reusable && !same_scratch_slots(r.live, r.current) {
+            g.native_matrix_barrier()
+        }
+        g.native_matrix_export(r.live, r.layouts[r.bank], true)
     }
-    g.native_matrix_export(r.live, r.layouts[r.bank])
     count
 }
 
@@ -672,7 +679,7 @@ fn Gen.native_cooperative_hmma(mut g: Gen, word: Word, depth: u8) {
     let layout = g.native_matrix_layout(1, 0)
     let operands = Operands.new([word], depth)
     let values = g.native_matrix_batch([word], [0], layout, mut operands)
-    g.native_matrix_export(values, layout)
+    g.native_matrix_export(values, layout, true)
 }
 
 /// Row pairs of each staged plane of one input.
@@ -790,7 +797,7 @@ priv fn Gen.matrix_stage(mut g: Gen, groups: u64, k: u64, plane: u64, layout: La
     }
 }
 
-fn Gen.native_matrix_export(mut g: Gen, values: [Accumulator], layout: Layout) {
+fn Gen.native_matrix_export(mut g: Gen, values: [Accumulator], layout: Layout, keep_reusable: bool) {
     let width = layout.ids.tiles.len()
     let first: u64 = 0
     while first < values.len() {
@@ -813,7 +820,9 @@ fn Gen.native_matrix_export(mut g: Gen, values: [Accumulator], layout: Layout) {
                 }
             }
         }
-        g.native_matrix_barrier()
+        if end < values.len() || keep_reusable {
+            g.native_matrix_barrier()
+        }
         for item in packed {
             g.write(.Reg { index: item.0 }, item.1, Guard.always())
         }

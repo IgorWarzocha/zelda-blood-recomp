@@ -419,6 +419,29 @@ priv fn writes_shading_rate(guest: Guest, insts: [Inst]) -> bool {
     if guest.mesh is .Some(mesh) { mesh.primitive_lines.contains(23) } else { false }
 }
 
+priv fn uses_u16_shared(guest: Guest) -> bool {
+    if guest.info.shared_bytes == 0 {
+        return false
+    }
+    let has_u16 = false
+    for word in guest.words {
+        match word.opcode() {
+            0x984 | 0x388 | 0x988 => {
+                let kind = word.bits(73, 3)
+                if kind < 2 {
+                    return false
+                }
+                if kind < 4 {
+                    has_u16 = true
+                }
+            }
+            0x83b | 0xfae | 0xf8c | 0x38c | 0x38d => return false
+            _ => {}
+        }
+    }
+    has_u16
+}
+
 fn NativeState.declare(
     mut module: Module,
     guest: Guest,
@@ -454,20 +477,31 @@ fn NativeState.declare(
     let push = module.variable(push_ty, STORAGE_PUSH_CONSTANT)
     let local_bytes = local_extent(guest)
     let shared_bytes = guest.info.shared_bytes
-    let local_words = module.constant(uint, std.num.max(div_ceil(local_bytes, 4), 1))
-    let shared_words = module.constant(uint, std.num.max(div_ceil(shared_bytes, 4), 1))
+    let has_shared = guest.stage == .Compute || guest.stage == .Task || guest.stage == .Mesh
+    let shared_u16 = has_shared && uses_u16_shared(guest)
+    let local_dummy = if local_bytes == 0 { 0u32 } else { div_ceil(local_bytes, 4) }
+    let shared_dummy = if shared_bytes == 0 {
+        0u32
+    } else if shared_u16 {
+        div_ceil(shared_bytes, 2)
+    } else {
+        div_ceil(shared_bytes, 4)
+    }
+    let local_words = module.constant(uint, local_dummy + 1)
+    let shared_words = module.constant(uint, shared_dummy + 1)
     let local_array = module.type_array(uint, local_words)
-    let shared_array = module.type_array(uint, shared_words)
+    let shared_elem = if shared_u16 { uint16 } else { uint }
+    let shared_array = module.type_array(shared_elem, shared_words)
     let local_ty = module.type_pointer(STORAGE_PRIVATE, local_array)
     let shared_ty = module.type_pointer(STORAGE_WORKGROUP, shared_array)
     let local = module.variable(local_ty, STORAGE_PRIVATE)
-    let shared: u32 = if guest.stage == .Compute || guest.stage == .Task || guest.stage == .Mesh {
+    let shared: u32 = if has_shared {
         module.variable(shared_ty, STORAGE_WORKGROUP)
     } else {
         0
     }
     let local_pointer = module.type_pointer(STORAGE_PRIVATE, uint)
-    let shared_pointer = module.type_pointer(STORAGE_WORKGROUP, uint)
+    let shared_pointer = module.type_pointer(STORAGE_WORKGROUP, shared_elem)
     let (fragment_outputs, fragment_depth, fragment_mask) = fragment_declarations(mut module, guest, spec)
     let (images, samplers) = images_declare(mut module, spec, uint)?
     let image_cache = Cache.plan(guest, insts.len(), analysis, flow, spec, images, samplers)
@@ -548,9 +582,12 @@ fn NativeState.declare(
         local
         local_pointer
         local_bytes
+        local_dummy
         shared
         shared_pointer
         shared_bytes
+        shared_dummy
+        shared_u16
         cas_seen: 0
         cas_seen64: 0
         fragment_outputs
@@ -1053,7 +1090,8 @@ fn emit_module(prepared: Prepared, spec: Specialization) -> (EmittedSpirv, Contr
     }
     let glsl = module.import_glsl()
     let vulkan = spec.cooperative_matrix
-        || (spec.vulkan_memory_model && guest.stage == .Compute && uses_scoped_global(guest))
+        || (spec.vulkan_memory_model && guest.stage == .Compute
+            && (analysis.global_access & ACCESS_WRITE) != 0 && uses_scoped_global(guest))
     module.physical_memory_model(vulkan)
     let main = module.id()
     let g = Gen.prepare(move module, glsl, prepared, spec, vulkan)?

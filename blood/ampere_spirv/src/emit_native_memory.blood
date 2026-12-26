@@ -174,10 +174,16 @@ fn Gen.native_local(mut g: Gen, word: Word) -> () fails { Error } {
     }
     let offset_imm = word.bits(40, 24)
     let extent = bytes * components
+    let dummy_slot = if shared { g.native.shared_dummy } else { g.native.local_dummy }
+    let u16_shared = shared && g.native.shared_u16
     let static_offset = (if (base_reg == 255 && uniform_reg == 63) { Option.Some(offset_imm) } else { Option<u32>.None })
     let statically_in_bounds = (if static_offset is .Some(off) { size >= extent && off <= size - extent } else { false })
-    let (address, done): (u32, Option<u32>) = if statically_in_bounds {
-        (g.uconst(offset_imm), .None)
+    if !store && !g.native_fault_reporting() && (data == 255 || size < extent) {
+        return
+    }
+    let branchless = !store && !g.native_fault_reporting() && !statically_in_bounds
+    let (address, done, load_valid): (u32, Option<u32>, Option<u32>) = if statically_in_bounds {
+        (g.uconst(offset_imm), .None, .None)
     } else {
         let base = g.reg(base_reg)
         if shared && word.bits(78, 2) != 0 {
@@ -196,29 +202,108 @@ fn Gen.native_local(mut g: Gen, word: Word) -> () fails { Error } {
         } else {
             g.false_id
         }
-        let body = g.module.id()
-        let done = g.module.id()
-        g.module.selection_merge(done)
-        if g.native_fault_reporting() {
-            let fault = g.module.id()
-            g.module.branch_cond(valid, body, fault)
-            g.module.label_id(fault)
-            let guest = g.native_widen(address)
-            g.native_fault(guest, extent, (if store {
-                ACCESS_WRITE
-            } else {
-                ACCESS_READ
-            }) | (if shared {
-                ACCESS_SHARED
-            } else {
-                ACCESS_LOCAL
-            }), site)
-            g.module.branch(done)
+        if branchless {
+            (address, .None, .Some(valid))
         } else {
-            g.module.branch_cond(valid, body, done)
+            let body = g.module.id()
+            let done = g.module.id()
+            g.module.selection_merge(done)
+            if g.native_fault_reporting() {
+                let fault = g.module.id()
+                g.module.branch_cond(valid, body, fault)
+                g.module.label_id(fault)
+                let guest = g.native_widen(address)
+                g.native_fault(guest, extent, (if store {
+                    ACCESS_WRITE
+                } else {
+                    ACCESS_READ
+                }) | (if shared {
+                    ACCESS_SHARED
+                } else {
+                    ACCESS_LOCAL
+                }), site)
+                g.module.branch(done)
+            } else {
+                g.module.branch_cond(valid, body, done)
+            }
+            g.module.label_id(body)
+            (address, .Some(done), .None)
         }
-        g.module.label_id(body)
-        (address, .Some(done))
+    }
+    let dummy_id = if load_valid.is_some() { g.uconst(dummy_slot) } else { 0 }
+    if u16_shared {
+        let u16_ty = g.native.uint16
+        for component in 0..components {
+            let h0 = if static_offset is .Some(static_off) {
+                g.uconst((static_off + component * bytes) >> 1)
+            } else {
+                let bump = g.uconst(component * bytes)
+                let at = g.module.result(OP_I_ADD, g.uint_ty, [address, bump])
+                g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [at, g.one])
+            }
+            if store {
+                let value = if data == 255 || data.to_u32() + component >= 255 {
+                    g.zero
+                } else {
+                    g.reg(data + component.to_u8())
+                }
+                if bytes == 2 {
+                    let lo = g.module.result(OP_U_CONVERT, u16_ty, [value])
+                    let ptr0 = g.module.access_chain(pointer_ty, space, [h0])
+                    g.coherent_store(ptr0, lo, STORAGE_WORKGROUP)
+                } else {
+                    let lo = g.module.result(OP_U_CONVERT, u16_ty, [value])
+                    let sixteen = g.uconst(16)
+                    let hi_u32 = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [value, sixteen])
+                    let hi = g.module.result(OP_U_CONVERT, u16_ty, [hi_u32])
+                    let h1 = g.module.result(OP_I_ADD, g.uint_ty, [h0, g.one])
+                    let ptr0 = g.module.access_chain(pointer_ty, space, [h0])
+                    let ptr1 = g.module.access_chain(pointer_ty, space, [h1])
+                    g.coherent_store(ptr0, lo, STORAGE_WORKGROUP)
+                    g.coherent_store(ptr1, hi, STORAGE_WORKGROUP)
+                }
+            } else if data != 255 && data.to_u32() + component < 255 {
+                let safe_h0 = if load_valid is .Some(v) {
+                    g.module.select(g.uint_ty, v, h0, dummy_id)
+                } else {
+                    h0
+                }
+                let ptr0 = g.module.access_chain(pointer_ty, space, [safe_h0])
+                let value = if bytes == 2 {
+                    let lo16 = g.coherent_load(u16_ty, ptr0, STORAGE_WORKGROUP)
+                    let lo = g.module.result(OP_U_CONVERT, g.uint_ty, [lo16])
+                    if kind == 3 { g.sign_extend(lo, 2) } else { lo }
+                } else {
+                    let h1 = g.module.result(OP_I_ADD, g.uint_ty, [h0, g.one])
+                    let safe_h1 = if load_valid is .Some(v) {
+                        g.module.select(g.uint_ty, v, h1, dummy_id)
+                    } else {
+                        h1
+                    }
+                    let ptr1 = g.module.access_chain(pointer_ty, space, [safe_h1])
+                    let lo16 = g.coherent_load(u16_ty, ptr0, STORAGE_WORKGROUP)
+                    let hi16 = g.coherent_load(u16_ty, ptr1, STORAGE_WORKGROUP)
+                    let lo = g.module.result(OP_U_CONVERT, g.uint_ty, [lo16])
+                    let hi = g.module.result(OP_U_CONVERT, g.uint_ty, [hi16])
+                    let sixteen = g.uconst(16)
+                    let hi_s = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [hi, sixteen])
+                    g.module.result(OP_BITWISE_OR, g.uint_ty, [lo, hi_s])
+                }
+                let dst = (data + component.to_u8()).to_u64()
+                if load_valid is .Some(v) {
+                    let old = g.module.load(g.uint_ty, g.regs[dst])
+                    let out = g.module.select(g.uint_ty, v, value, old)
+                    g.module.store(g.regs[dst], out)
+                } else {
+                    g.write(.Reg { index: data + component.to_u8() }, value, Guard.always())
+                }
+            }
+        }
+        if done is .Some(done) {
+            g.module.branch(done)
+            g.module.label_id(done)
+        }
+        return
     }
     for component in 0..components {
         let (at, index) = if static_offset is .Some(static_off) {
@@ -231,9 +316,14 @@ fn Gen.native_local(mut g: Gen, word: Word) -> () fails { Error } {
             let index = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [at, two])
             (at, index)
         }
-        let pointer = g.module.access_chain(pointer_ty, space, [index])
+        let safe_index = if load_valid is .Some(v) {
+            g.module.select(g.uint_ty, v, index, dummy_id)
+        } else {
+            index
+        }
+        let pointer = g.module.access_chain(pointer_ty, space, [safe_index])
         if store {
-            let value = if data == 255 {
+            let value = if data == 255 || data.to_u32() + component >= 255 {
                 g.zero
             } else {
                 g.reg(data + (component.to_u8()))
@@ -247,7 +337,7 @@ fn Gen.native_local(mut g: Gen, word: Word) -> () fails { Error } {
             } else {
                 g.native_subword_store(pointer, at, value, bytes, shared)
             }
-        } else if data != 255 {
+        } else if data != 255 && data.to_u32() + component < 255 {
             let value = if shared && bytes < 4 {
                 let scope = g.uconst(2)
                 let semantics = g.shared_rmw_semantics().0
@@ -274,7 +364,14 @@ fn Gen.native_local(mut g: Gen, word: Word) -> () fails { Error } {
                     value = g.sign_extend(value, bytes.to_u8())
                 }
             }
-            g.write(.Reg { index: data + (component.to_u8()) }, value, Guard.always())
+            let dst = (data + component.to_u8()).to_u64()
+            if load_valid is .Some(v) {
+                let old = g.module.load(g.uint_ty, g.regs[dst])
+                let out = g.module.select(g.uint_ty, v, value, old)
+                g.module.store(g.regs[dst], out)
+            } else {
+                g.write(.Reg { index: data + (component.to_u8()) }, value, Guard.always())
+            }
         }
     }
     if done is .Some(done) {
