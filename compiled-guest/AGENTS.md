@@ -1,4 +1,4 @@
-- The Rust bridge owns native continuation and fibre state. Machine gateways switch stacks only after helper return. Keep tails stack-bounded and return-twice records alive through continuation.
+- `guest_bridge/` owns native continuation and fibre state. Machine gateways switch stacks only after helper return. Keep tails stack-bounded and return-twice records alive through continuation.
 - Bind code to the loaded ELF and original ExeFS/patch manifest. Link identity is not live execution authority. Check checkpoint, sentinel, stop and override at the original boundary, including host reentry with unchanged PC.
 - Ordinary callbacks, guest reentry and host-owned destruction use the receiving worker's host FP environment. Integer-only paths need their negotiated contract and live grant. A miss before effects can use ordinary dispatch. Expiry after effects drives the completed continuation once, never redispatches it.
 - Install checkpoint grants before deferred fibre switch. Rebinding clears prior grants and override verdicts, even at reused addresses. Timer reads cannot renew the scheduler horizon.

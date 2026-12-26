@@ -1,6 +1,6 @@
 ---
 name: debug-zelda-visuals
-description: "Read before investigating Zelda visual, lighting, culling, or foliage rendering bugs with shader X-rays, SPIR-V inspection, or recorded route replays."
+description: "Read before investigating Zelda visual, lighting, culling, or foliage rendering bugs with shader X-rays or SPIR-V inspection."
 ---
 
 Goal: isolate visual bugs to their true SASS/SPIR-V, texture/memory, or NVN root cause against real Switch 2 references (`build/references/`).
@@ -17,8 +17,5 @@ Goal: isolate visual bugs to their true SASS/SPIR-V, texture/memory, or NVN root
 
 ## 3. Safe SPIR-V iteration and validation
 - Validate every shader compiler change or patched SPIR-V module with `spirv-val --target-env vulkan1.4` (and `spirv-opt -O` when hand-patching SPIR-V).
-- Keep shader-cache experiments isolated in a disposable profile dir (`build/profile-blood-*`) or clear stale cached entries under `build/profile-blood/shader-cache/` when changing SPIR-V emission so you never benchmark or inspect stale pre-edit binaries.
+- Keep shader-cache experiments isolated in a disposable profile dir (`build/profile-blood-*`) or clear stale cached entries under `build/profile-blood/shaders/` when changing SPIR-V emission so you never benchmark or inspect stale pre-edit binaries.
 - Batch validated fixes, revert all temporary X-ray or diagnostic edits, rebuild `build/blood/zelda` once, and qualify with a clean capture and inspected `window-*.webp` screenshots.
-
-## 4. Replaying recorded gamepad takes
-- `run_retention.py` prunes older source runs, which can break strict baseline replay checks on older takes in `build/gamepad-routes/`. For diagnostic A/B replays against a take's `npad-publication.tsv`, keep `strict` timing on leg 1 (reliable title-screen load) and non-strict sequential replay on legs 2+ so FPS or visual changes do not abort the capture.

@@ -15,6 +15,6 @@ Locate the real serialisation point before adding worker threads or changing que
 
 ## Locate the actual waiter
 
-For a shifting hot core or frame-pacing hitch, use `zelda bench --switch-events` and join `cpu_slices` to `threads` by TID in `zelda sql`, or capture per-thread `perf.data` stacks alongside `present.counter` deltas. Clip complete on-CPU intervals to GPU gaps. To distinguish sleeping from waiting for a CPU, compare the same live thread's `/proc/PID/task/TID/schedstat` deltas: runtime first, runnable delay second, both in ns. Migrations alone do not measure lost time.
+For a shifting hot core or frame-pacing hitch, run `zelda bench --static --no-build --gpu-stats --profile-cpu` to correlate render-thread `sub_ms`, GPU bubble `ms/f`, and `cpu-profile-private/perf.data` stacks alongside `present.counter` deltas. To distinguish sleeping from waiting for a CPU, compare the same live thread's `/proc/PID/task/TID/schedstat` deltas: runtime first, runnable delay second, both in ns. Migrations alone do not measure lost time.
 
 Follow the thread that actually unblocks the next present. Parked guest workers are often idle. Keep slow work outside broad locks, check fast atomic flags before taking a mutex, and recheck only mutable facts that could change before publication.
