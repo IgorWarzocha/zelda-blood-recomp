@@ -1,27 +1,29 @@
 # Zelda Recomp
 
-A native Linux PC recompilation runtime and Vulkan renderer for the Switch 2 Ocarina of Time remake, written in [Blood](https://blood-lang.org) with a Rust ARM64-to-x86-64 guest lifter.
+A native Linux PC recompilation runtime and Vulkan renderer for the Switch 2 Ocarina of Time remake, written in [Blood](https://github.com/anomalyco/blood) with a Rust ARM64-to-x86-64 guest lifter.
+
+Built by orchestrating teams of coding agents and published so people curious about [Blood](https://github.com/anomalyco/blood) can inspect a real Vulkan renderer and compare it side by side with the earlier Rust version on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch. The full story is in [I Built a Software Factory Instead of Buying a Switch](https://howaboua.dev/writing/i-built-a-software-factory-instead-of-buying-a-switch/).
 
 No Nintendo game files, ROMs, keys, firmware, saves or AMD SDK binaries are included in this repository. You must supply your own legally dumped game files locally to build the guest library and run the game.
 
 ## Status
 
-The Blood runtime on this branch reaches playable 60+ FPS gameplay in Kokiri Forest on desktop AMD Linux hardware with full-resolution rendering, audio, gamepad input and video playback. Whole-game completion has not been verified across every area and cutscene yet.
+Fair warning: I still have not actually played through the game. Almost all testing so far has focused on the title screen, intro movies, and Kokiri Forest in front of Saria, where the Blood runtime hits playable 60+ FPS with full audio, gamepad input, and video playback. Expect unverified areas, cutscenes, and rough edges once you leave the start of the game.
 
 ## Performance and Blood vs Rust comparison
 
-The earlier Rust runtime lives on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch so you can compare both snapshots directly. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at 1080p with FSR Quality and uncapped presentation, using the same Kokiri Forest save and lifted native guest library:
+The earlier Rust runtime lives on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch so you can compare both snapshots directly. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at 1080p output with FSR Quality and uncapped presentation, using the same Kokiri Forest save and lifted native guest library:
 
 | Metric | Blood on branch `blood`, rev `914323c80` | Rust on branch `rust`, Dec 2026 baseline |
 | --- | --- | --- |
 | Static Kokiri Forest | 91.5 FPS, 10.9 ms/f, p99 15.2 ms | 67.9 to 71.4 FPS |
-| 360-degree camera pan | 100.7 FPS, 17.6 ms max | 73.4 FPS, 82.1 ms max |
-| Resident VRAM | 6.7 GiB | 13.3 GiB |
+| 360-degree camera pan | 100.7 FPS, 17.6 ms max, 0 frames over 25 ms | 73.4 FPS, 82.1 ms max, 24 frames over 25 ms |
+| Resident VRAM | 6.7 GiB static, 7.8 GiB post-pan | 13.3 GiB |
 | Peak RAM | 9.1 GiB | 10.6 GiB |
 | Live shader compiles | 0 | 0 |
 | Forest entry worst hitch | 58.5 ms | 197.7 ms in earlier Blood build |
 
-Both branches share the same lifted guest library and test save, while the Blood runtime also strips away older compatibility layers, uses a slimmer descriptor-heap Vulkan renderer, and adds newer GPU and host optimisations. Read those numbers as a comparison of the two working snapshots on one desktop machine rather than a pure language benchmark.
+Both branches share the same lifted guest library and test save, while the Blood runtime also strips away older compatibility layers, uses a slimmer descriptor-heap Vulkan renderer, and adds newer GPU and host optimisations. Type-checking the whole Blood workspace takes a couple of seconds. Read those numbers as a comparison of the two working snapshots on one desktop machine rather than a pure language benchmark.
 
 ## Requirements
 
@@ -100,7 +102,7 @@ Even where our architecture went its own way, this runtime and Vulkan renderer o
 - **[DKB Recomp](https://github.com/Lucas-blip-png/dkb-pc-recomp)**, **LAS Recomp**, **MacNativeGames**, and **TotK Recomp** for early bring-up reference alongside adapted texture layout, ASTC decoding, audio effects, Horizon IPC framing, and guest codegen utilities.
 - **Ryujinx** for audio DSP effects lineage and shader metadata reference.
 - **deko3d**, **[Mesa](https://mesa3d.org)** RADV and NAK, **[QEMU](https://www.qemu.org)** for zero-key QARMA5 pointer authentication, **[SDL](https://libsdl.org)** for Switch HD rumble amplitude encoding, and **[DuIslingr/ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux)** for the Linux FidelityFX Vulkan bridge.
-- **[Blood](https://blood-lang.org)** for the language behind the host runtime, shader compiler, and Vulkan renderer.
+- **[Blood](https://github.com/anomalyco/blood)** for the language behind the host runtime, shader compiler, and Vulkan renderer.
 
 ## Licensing
 
