@@ -1,18 +1,22 @@
 # Zelda Recomp (Rust runtime snapshot)
 
-This `rust` branch preserves the earlier Rust host runtime and Vulkan renderer for the Switch 2 Ocarina of Time native Linux PC recompilation. Active development moved to the default [`blood`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/blood) branch, where the host runtime, shader compiler, and Vulkan renderer were rewritten in [Blood](https://blood-lang.org).
+This `rust` branch preserves the earlier Rust host runtime and Vulkan renderer for the Switch 2 Ocarina of Time native Linux PC recompilation. Active development moved to the default [`blood`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/blood) branch, where the host runtime, shader compiler, and Vulkan renderer were rewritten in [Blood](https://github.com/anomalyco/blood).
+
+Built by orchestrating teams of coding agents and kept public alongside `blood` so readers can compare both versions directly. The full story is in [I Built a Software Factory Instead of Buying a Switch](https://howaboua.dev/writing/i-built-a-software-factory-instead-of-buying-a-switch/).
+
+Fair warning: I still have not actually played through the game. Testing focused on the title screen, intro movies, and Kokiri Forest in front of Saria, so expect unverified areas, cutscenes, and rough edges further in.
 
 No Nintendo game files, ROMs, keys, firmware, saves or AMD SDK binaries are included in this repository. You must supply your own legally dumped game files locally to build the guest library and run the game.
 
 ## Performance and Rust vs Blood comparison
 
-Both branches run the same lifted ARM64-to-x86-64 native guest library and the same Kokiri Forest save. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at 1080p with FSR Quality and uncapped presentation:
+Both branches run the same lifted ARM64-to-x86-64 native guest library and the same Kokiri Forest save. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at 1080p output with FSR Quality and uncapped presentation:
 
 | Metric | Blood on branch `blood`, rev `914323c80` | Rust on branch `rust`, Dec 2026 baseline |
 | --- | --- | --- |
 | Static Kokiri Forest | 91.5 FPS, 10.9 ms/f, p99 15.2 ms | 67.9 to 71.4 FPS |
-| 360-degree camera pan | 100.7 FPS, 17.6 ms max | 73.4 FPS, 82.1 ms max |
-| Resident VRAM | 6.7 GiB | 13.3 GiB |
+| 360-degree camera pan | 100.7 FPS, 17.6 ms max, 0 frames over 25 ms | 73.4 FPS, 82.1 ms max, 24 frames over 25 ms |
+| Resident VRAM | 6.7 GiB static, 7.8 GiB post-pan | 13.3 GiB |
 | Peak RAM | 9.1 GiB | 10.6 GiB |
 | Live shader compiles | 0 | 0 |
 
