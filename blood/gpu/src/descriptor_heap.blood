@@ -210,6 +210,9 @@ pub fn DescriptorHeap.new(
         device, allocator, std.num.min(sampler_bytes, p.max_sampler_heap_size), p.sampler_heap_alignment,
         p.min_sampler_heap_reserved_range, direct_map(p, true), move no_sampler.bytes
     )?
+    // Permanently reserve slot 0 as hardware null image / edge sampler for branchless TEX.
+    let _ = images.reserve(1)?
+    let _ = samplers.reserve(1)?
     let empty = align(p.min_resource_heap_reserved_range, 4)
     images.buffer.write(images.base + empty, [0, 0, 0, 0])?
     DescriptorHeap {
@@ -266,7 +269,7 @@ pub fn DescriptorHeap.reserve_sampler_pool(
 }
 
 priv fn Area.write(h: Area, index: u32, bytes: [u8]) needs { vulkan_sys.VulkanMemory } fails { Error } {
-    if index.to_u64() >= h.slots {
+    if index == 0 || index.to_u64() >= h.slots {
         fail .Memory
     }
     h.buffer.write(h.base + h.origin + index.to_u64() * h.stride, bytes)?
@@ -419,7 +422,7 @@ priv fn Area.bind_info(h: Area) -> vulkan_sys.VkBindHeapInfoEXT {
     info
 }
 
-priv fn push_from(
+pub fn push_from(
     command: u64,
     offset: u32,
     address: u64,

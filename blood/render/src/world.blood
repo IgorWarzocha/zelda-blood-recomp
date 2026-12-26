@@ -134,6 +134,7 @@ fn World.is_ahead_of(w: World, f: nvn_api.Front, m: nvn_api.Moment) -> bool {
 fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     w.card.recorder.barrier(mut w.card.gpu, ALL_BARRIERS)?
     w.card.verdicts.clear()
+    w.card.mesh_sizes.clear()
 }
 
 /// Fence a sync from inside a list.

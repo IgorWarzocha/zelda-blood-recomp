@@ -23,6 +23,9 @@ struct Launch {
     /// First instance, nothing, mesh groups, then the first task group.
     words: [u32; 6]
     first_group: u32
+    /// GPU BDA of `first_mesh_group` (`from.address + 4`) for indirect 1D mesh
+    /// draws on the first stage, or 0 to use immediate `first_group`.
+    first_mesh_group_ptr: u64
     patch: Patch
     /// The first stage to run.
     first: bool
@@ -77,7 +80,8 @@ priv fn bank_same(a: shader_banks.ConstantBank, b: shader_banks.ConstantBank) ->
 
 @inline
 priv fn Launch.same(a: Launch, b: Launch) -> bool {
-    a.first_group == b.first_group && patch_same(a.patch, b.patch) && a.first == b.first
+    a.first_group == b.first_group && a.first_mesh_group_ptr == b.first_mesh_group_ptr
+        && patch_same(a.patch, b.patch) && a.first == b.first
         && a.words[0] == b.words[0] && a.words[1] == b.words[1] && a.words[2] == b.words[2]
         && a.words[3] == b.words[3] && a.words[4] == b.words[4] && a.words[5] == b.words[5]
 }
@@ -152,9 +156,10 @@ struct Inputs {
     dirty: bool
     /// At least one entry of `banks` changed since the last `send_root`.
     banks_dirty: bool
-    /// Submission for which `address` holds a valid unpatched root copy (0 = none/patched).
+    /// Submission for which `address` holds a valid root copy (0 = none).
     root_submission: u64
     root_first_group: u32
+    root_first_group_ptr: u64
     root_pools_rev: u64
     /// Cached bitmask of qualified constant banks whose addresses/sizes pass `least`.
     trusted: u32
@@ -169,7 +174,7 @@ fn Inputs.new() -> Inputs {
         outputs: Choice { readonly: 0, qualified: 0, outputs: 0, colors: 0, alpha_test: false }
         submission: 0
         revision: 0
-        launch: Launch { words: [0; 6], first_group: 0, patch: .Nothing, first: false }
+        launch: Launch { words: [0; 6], first_group: 0, first_mesh_group_ptr: 0, patch: .Nothing, first: false }
         shared: Shared { tables: Tables { textures: .None, samplers: .None }, alpha_test: 0, alpha_reference: 0 }
         driver: Vec.filled(GRAPHICS_DRIVER_WORDS, 0u32)
         driver_storage: -1
@@ -203,6 +208,7 @@ fn Inputs.new() -> Inputs {
         banks_dirty: true
         root_submission: 0
         root_first_group: 0
+        root_first_group_ptr: 0
         root_pools_rev: 0
         trusted: 0
     }
@@ -502,8 +508,9 @@ fn Inputs.prepare(
     let compute = s.all[at].stage == .Compute
     let need_update = stale != 0 || relaunched || !choice_same(n.outputs, outputs)
     if need_update
-        && !fresh && stale == 0 && !n.patched && patch_is_nothing(launch.patch) && !compute
+        && !fresh && stale == 0 && !n.patched && !compute
         && choice_same(n.outputs, outputs)
+        && (patch_is_nothing(launch.patch) || patched_words(s.facts[facts], launch) == 0)
         && ((s.facts[facts].banks & 1) == 0 || s.facts[facts].variants[n.variant].prefixes[DRIVER] <= 0x644) {
         need_update = false
     }
@@ -528,13 +535,12 @@ fn Inputs.prepare(
     n.outputs = outputs
     b.stale = 0
     b.driver_dirty = 0
-    let patched_root = patch_is_groups_one(launch.patch)
     let need_root = n.root_submission != upcoming
-        || patched_root
         || n.banks_dirty
         || n.dirty
         || !shared_same(n.shared, shared)
         || n.root_first_group != launch.first_group
+        || n.root_first_group_ptr != launch.first_mesh_group_ptr
         || n.root_pools_rev != c.pools_revision
     if need_root {
         n.shared = shared
@@ -542,8 +548,9 @@ fn Inputs.prepare(
         n.dirty = false
         n.banks_dirty = false
         n.root_first_group = launch.first_group
+        n.root_first_group_ptr = launch.first_mesh_group_ptr
         n.root_pools_rev = c.pools_revision
-        n.root_submission = if patched_root { 0 } else { upcoming }
+        n.root_submission = upcoming
     }
 }
 
@@ -794,7 +801,7 @@ priv fn Inputs.send_root(
         image_address: images
         fault_address: 0
         hint_address: hints
-        query_address: 0
+        query_address: l.first_mesh_group_ptr
         tic_meta: 0
         tsc_policy: 0
         first_mesh_group: l.first_group
@@ -819,8 +826,4 @@ priv fn Inputs.send_root(
     shader_banks.encode_root_words(i, n.banks, mut n.root)
     let sent = c.gpu.put_operands(n.root)?
     n.address = sent.address
-    if patch_is_groups_one(l.patch) {
-        let word = shader_banks.ROOT_FIRST_MESH_WORD * 4
-        n.patches.push(Patching { to: sent.span(shader_banks.ROOT_WORDS * 4).part(word, 4)?, from: 4 })
-    }
 }

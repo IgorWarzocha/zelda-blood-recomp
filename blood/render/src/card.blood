@@ -26,6 +26,148 @@ priv struct Showing {
     stored: bool
 }
 
+/// Pre-patched 3D `[count, 1, 1]` indirect mesh arguments for upcoming
+/// `DrawMeshIndirect { one: true }` commands in the current submission.
+@derive(Copy)
+priv struct MeshSizeEntry {
+    address: u64
+    place: u64
+    sizes: gpu.Span
+    valid: bool
+}
+
+const MESH_TOGETHER: u64 = 256
+
+struct MeshSizes {
+    priv made: Vec<MeshSizeEntry>
+    priv last: u64
+    priv within: u64
+    priv lo: u64
+    priv hi: u64
+    wanted: Vec<u64>
+    seen: Set<u64>
+    priv words: Vec<u32>
+    priv copies: Vec<(gpu.Span, gpu.Span)>
+    priv sources: Vec<gpu.Span>
+}
+
+fn MeshSizes.new() -> MeshSizes {
+    MeshSizes {
+        made: []
+        last: 0
+        within: 0
+        lo: std.u64.MAX
+        hi: 0
+        wanted: Vec.with_capacity(64)
+        seen: Set.new()
+        words: Vec.with_capacity(64 * 3)
+        copies: Vec.with_capacity(64)
+        sources: Vec.with_capacity(64)
+    }
+}
+
+fn MeshSizes.clear(mut m: MeshSizes) {
+    m.made.clear()
+    m.last = 0
+    m.lo = std.u64.MAX
+    m.hi = 0
+}
+
+fn MeshSizes.wrote(mut m: MeshSizes, place: u64, bytes: u64) {
+    if m.made.is_empty() || bytes == 0 || place >= m.hi {
+        return
+    }
+    if place < m.lo && bytes <= m.lo - place {
+        return
+    }
+    let end = if place <= std.u64.MAX - bytes { place + bytes } else { std.u64.MAX }
+    for i in 0..m.made.len() {
+        if !m.made[i].valid {
+            continue
+        }
+        let p = m.made[i].place
+        if p < end && place < p + 4 {
+            m.made[i].valid = false
+        }
+    }
+}
+
+fn MeshSizes.find(mut m: MeshSizes, address: u64, within: u64) -> Option<gpu.Span> {
+    if m.within != within {
+        m.clear()
+        m.within = within
+    }
+    let n = m.made.len()
+    for i in 0..n {
+        let at = if m.last + i < n { m.last + i } else { m.last + i - n }
+        if m.made[at].valid && m.made[at].address == address {
+            m.last = at
+            return .Some(m.made[at].sizes)
+        }
+    }
+    .None
+}
+
+fn MeshSizes.seed_seen(m: MeshSizes, within: u64, mut seen: Set<u64>) {
+    if m.within == within {
+        for e in m.made {
+            if e.valid {
+                let _ = seen.insert(e.address)
+            }
+        }
+    }
+}
+
+/// Pre-patch `[count, 1, 1]` indirect mesh argument spans for `wanted` in one
+/// coalesced transfer batch before a render pass opens.
+fn Card.prepare_mesh_sizes(
+    mut c: Card,
+    wanted: [u64]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if wanted.is_empty() {
+        return
+    }
+    let words = std.mem.replace(mut c.mesh_sizes.words, [])
+    let copies = std.mem.replace(mut c.mesh_sizes.copies, [])
+    let sources = std.mem.replace(mut c.mesh_sizes.sources, [])
+    words.clear()
+    copies.clear()
+    sources.clear()
+    let count = wanted.len()
+    let prep_res: Result<(), gpu.Error> = try {
+        for addr in wanted {
+            let from = c.space.span(mut c.gpu, addr, 8)?
+            sources.push(from)
+            words.push(0u32)
+            words.push(1u32)
+            words.push(1u32)
+        }
+        let base = c.gpu.put_operands(words)?.span(count * 12)
+        for i in 0..count {
+            let dst = base.part(i * 12, 4)?
+            copies.push((sources[i].part(0, 4)?, dst))
+        }
+        c.recorder.patch_operands_batch(mut c.gpu, copies)?
+        let within = c.gpu.upcoming()
+        if c.mesh_sizes.within != within {
+            c.mesh_sizes.clear()
+            c.mesh_sizes.within = within
+        }
+        c.mesh_sizes.last = c.mesh_sizes.made.len()
+        for i in 0..count {
+            let place = sources[i].place
+            if place < c.mesh_sizes.lo { c.mesh_sizes.lo = place }
+            if place + 4 > c.mesh_sizes.hi { c.mesh_sizes.hi = place + 4 }
+            let sizes = base.part(i * 12, 12)?
+            c.mesh_sizes.made.push(MeshSizeEntry { address: wanted[i], place, sizes, valid: true })
+        }
+    }
+    c.mesh_sizes.words = words
+    c.mesh_sizes.copies = copies
+    c.mesh_sizes.sources = sources
+    prep_res?
+}
+
 struct Card {
     gpu: gpu.Gpu
     recorder: gpu.Recorder
@@ -43,6 +185,7 @@ struct Card {
     /// Goes up when a texture goes away, so that nobody keeps one.
     revision: u64
     verdicts: Verdicts
+    mesh_sizes: MeshSizes
     /// Where it did so in this frame, as far as it was told to.
     written: Vec<(u64, u64)>
     /// Pools of bare addresses.
@@ -76,7 +219,7 @@ fn Card.new(move g: gpu.Gpu, move r: gpu.Recorder, move space: graphics.Space, m
     Card {
         gpu: g, recorder: r, space, textures, tables: graphics.Descriptors.new(), known: Map.new()
         known_cache: Vec.filled(KNOWN_CACHE_SLOTS, (0u64, EMPTY_KNOWN))
-        pools: Map.new(), pools_revision: 1, revision: 1, verdicts: Verdicts.new(), written: [], bare: [], floating: Map.new()
+        pools: Map.new(), pools_revision: 1, revision: 1, verdicts: Verdicts.new(), mesh_sizes: MeshSizes.new(), written: [], bare: [], floating: Map.new()
     }
 }
 
@@ -105,6 +248,7 @@ fn Known.look(k: Known, view: [u8; 16]) -> graphics.Look {
 fn Card.wrote(mut c: Card, s: gpu.Span) {
     c.textures.memory_wrote(s.place, s.bytes)
     c.verdicts.wrote(s.place, s.bytes)
+    c.mesh_sizes.wrote(s.place, s.bytes)
     c.written.push((s.place, s.bytes))
 }
 
@@ -128,6 +272,7 @@ fn Card.drop_pool(
         c.revision += 1
     }
     c.bare.retain { p => p.id != pool }
+    c.mesh_sizes.clear()
     c.space.remove(mut c.gpu, pool)?
 }
 
@@ -195,6 +340,7 @@ fn Card.place(
         let to: Option<(u64, u64)> = if p.pool == 0 { .None } else { .Some((p.pool, p.offset)) }
         c.space.redirect(mut c.gpu, p.address, p.bytes, to)?
     }
+    c.mesh_sizes.clear()
     let moved: Vec<u64> = []
     for texture in c.floating.keys_view() {
         if c.known.lookup(texture) is .Some(k) {

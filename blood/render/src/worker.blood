@@ -339,6 +339,7 @@ priv fn World.change(
                     w.card.textures.memory_wrote(place, n)
                 }
                 w.card.verdicts.wrote(place, n)
+                w.card.mesh_sizes.wrote(place, n)
             }
         }
         .Upload { address, bytes } => w.card.upload(address, bytes)?

@@ -32,6 +32,7 @@ struct Lane {
     stored: Vec<gpu.Stored>
     reads: Vec<(u64, u64)>
     streams: Vec<gpu.Stream>
+    upload_buf: Vec<u8>
     /// Cached `Card.bound_tables` result keyed by `(textures, samplers, pools_revision)`.
     tables_tex: u64
     tables_sam: u64
@@ -63,6 +64,7 @@ fn Lane.new() -> Lane {
         stored: []
         reads: []
         streams: Vec.with_capacity(16)
+        upload_buf: []
         tables_tex: 0
         tables_sam: 0
         tables_rev: 0
@@ -117,15 +119,21 @@ fn Launching.is_empty(l: Launching) -> bool {
 }
 
 /// What the stage a launch starts with is told, and those after it.
-priv fn Launching.launch(l: Launching, first: bool) -> Launch {
+priv fn Launching.launch(l: Launching, first: bool, first_group_ptr: u64) -> Launch {
     match l {
-        .Vertices { first_instance, .. } => Launch { words: [first_instance, 0, 0, 0, 0, 0], first_group: 0, patch: .Nothing, first }
-        .Indexed { first_instance, .. } => Launch { words: [first_instance, 0, 0, 0, 0, 0], first_group: 0, patch: .Nothing, first }
-        .Indirect { .. } | .IndexedIndirect { .. } => Launch { words: [0; 6], first_group: 0, patch: .Instance, first }
-        .Mesh { first: from, x, y, z } => Launch { words: [0, 0, x, y, z, if first { from } else { 0 }], first_group: from, patch: .Nothing, first }
+        .Vertices { first_instance, .. } => Launch { words: [first_instance, 0, 0, 0, 0, 0], first_group: 0, first_mesh_group_ptr: 0, patch: .Nothing, first }
+        .Indexed { first_instance, .. } => Launch { words: [first_instance, 0, 0, 0, 0, 0], first_group: 0, first_mesh_group_ptr: 0, patch: .Nothing, first }
+        .Indirect { .. } | .IndexedIndirect { .. } => Launch { words: [0; 6], first_group: 0, first_mesh_group_ptr: 0, patch: .Instance, first }
+        .Mesh { first: from, x, y, z } => Launch { words: [0, 0, x, y, z, if first { from } else { 0 }], first_group: if first { from } else { 0 }, first_mesh_group_ptr: 0, patch: .Nothing, first }
         .MeshIndirect { one, .. } => {
             let rest: u32 = if one { 1 } else { 0 }
-            Launch { words: [0, 0, 0, rest, rest, 0], first_group: 0, patch: .Groups { one }, first }
+            Launch {
+                words: [0, 0, 0, rest, rest, 0]
+                first_group: 0
+                first_mesh_group_ptr: if one && first { first_group_ptr } else { 0 }
+                patch: .Groups { one }
+                first
+            }
         }
     }
 }
@@ -224,8 +232,85 @@ priv fn World.patch(
     from: gpu.Span,
     start: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
-    for p in n.patches {
+    if n.patches.is_empty() {
+        return
+    }
+    if n.patches.len() == 1 {
+        let p = n.patches[0]
         w.card.recorder.patch_operand(mut w.card.gpu, from.part(start + p.from, p.to.bytes)?, p.to)?
+        return
+    }
+    let copies: Vec<(gpu.Span, gpu.Span)> = Vec.with_capacity(n.patches.len())
+    for p in n.patches {
+        copies.push((from.part(start + p.from, p.to.bytes)?, p.to))
+    }
+    w.card.recorder.patch_operands_batch(mut w.card.gpu, copies)?
+}
+
+/// Refresh cached attachments when targets or textures changed.
+priv fn Lane.sync_targets(
+    mut q: Lane,
+    mut w: World,
+    rev: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
+    q.registers.targets_stale = true
+    q.attached = w.card.attach(q.registers)?
+    q.revision = rev
+    q.registers.targets_stale = false
+    q.output = .None
+}
+
+/// Recompute cached `RasterState` when raster registers or output shape changed.
+priv fn Lane.refresh_raster(mut q: Lane, output: Output) fails { Fault } {
+    q.state = q.registers.raster.state(output)?
+    q.output = .Some(output)
+    q.registers.raster_stale = false
+}
+
+/// Apply fragment shading rate image if active. Returns false when no rate image
+/// is bound so the draw should be skipped.
+priv fn Lane.apply_rate(
+    mut q: Lane,
+    mut w: World,
+    row: Row,
+    masked: bool,
+    size: [u32; 2],
+    mut push: Vec<u64>
+) -> Option<u32> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error, Fault } {
+    let split = q.rates.shade(q.registers, w.card.gpu.device.caps, row, q.attached.samples, masked)?
+    if split is .Some(s) {
+        let .Some(b) = q.registers.rate_image else {
+            return .None
+        }
+        push[ampere_spirv.RATE_PALETTE_SLOT] = s.rows
+        q.attached.targets.rate = w.card.rate(b, s.columns, size, !w.upper_left)?
+        return .Some(s.op)
+    }
+    .Some(vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR)
+}
+
+/// Resolve active vertex streams and vertex layout for non-mesh draws.
+priv fn Lane.fill_streams(
+    mut q: Lane,
+    mut w: World
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
+    if q.registers.layout_stale {
+        q.layout = w.layouts.find(mut w.card.recorder, q.registers)?
+        q.registers.layout_stale = false
+    }
+    let mask = q.layout.streams
+    while mask != 0 {
+        let slot = mask.trailing_zeros().to_u64()
+        mask &= mask - 1
+        let from = q.registers.vertices[slot]
+        if from.address == 0 || from.size == 0 {
+            fail Fault { why: "draw without a vertex buffer it reads", value: slot }
+        }
+        q.streams.push(gpu.Stream {
+            slot: slot.to_u32()
+            stride: q.registers.streams[slot].0
+            from: w.card.space.span(mut w.card.gpu, from.address, from.size)?
+        })
     }
 }
 
@@ -236,6 +321,7 @@ priv fn World.stored(mut w: World, n: Inputs) {
     }
 }
 
+@inline
 fn Lane.draw(
     mut q: Lane,
     mut w: World,
@@ -244,6 +330,14 @@ fn Lane.draw(
     if q.registers.draws == .Never || l.is_empty() {
         return
     }
+    q.draw_active(mut w, l)?
+}
+
+priv fn Lane.draw_active(
+    mut q: Lane,
+    mut w: World,
+    l: Launching
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { shader.Error, gpu.Error, Fault } {
     let meshes = l is .Mesh { .. } || l is .MeshIndirect { .. }
     let front = if meshes { MESH } else { VERTEX }
     let .Some(main) = q.bound_shader(w.shaders, front) else {
@@ -257,11 +351,7 @@ fn Lane.draw(
 
     let rev = w.card.revision + w.card.textures.revision
     if q.registers.targets_stale || q.revision != rev {
-        q.registers.targets_stale = true
-        q.attached = w.card.attach(q.registers)?
-        q.revision = rev
-        q.registers.targets_stale = false
-        q.output = .None
+        q.sync_targets(mut w, rev)?
     }
     q.settle_condition(mut w)?
 
@@ -271,6 +361,12 @@ fn Lane.draw(
         .IndexedIndirect { address, .. } => .Some(w.card.fetch(address, 20)?)
         .MeshIndirect { one, address } => .Some(w.card.fetch(address, if one { 8 } else { 12 })?)
         _ => .None
+    }
+    let first_group_ptr: u64 = match l {
+        .MeshIndirect { one, .. } => if one {
+            match arguments { .Some(from) => from.address + 4, .None => 0 }
+        } else { 0 }
+        _ => 0
     }
     let index: Option<(gpu.Span, u32)> = match l {
         .Indexed { kind, count, address, .. } => .Some(w.card.indices(address, kind, count.to_u64())?)
@@ -303,23 +399,19 @@ fn Lane.draw(
     let alpha = (q.registers.raster.color >> 12) & 15
     let shared = Shared { tables, alpha_test: alpha, alpha_reference: q.registers.alpha_reference }
     let outputs = Choice { readonly: 0, qualified: 0, outputs: q.attached.outputs, colors: q.attached.formats.count, alpha_test: alpha != 0 && alpha != 8 }
-    q.inputs[front].prepare(mut w.card, mut w.shaders, main, mut q.registers.bindings[front], shared, outputs, l.launch(before.is_none()))?
+    q.inputs[front].prepare(mut w.card, mut w.shaders, main, mut q.registers.bindings[front], shared, outputs, l.launch(before.is_none(), first_group_ptr))?
     if before is .Some(t) {
-        q.inputs[TASK].prepare(mut w.card, mut w.shaders, t, mut q.registers.bindings[TASK], shared, outputs, l.launch(true))?
+        q.inputs[TASK].prepare(mut w.card, mut w.shaders, t, mut q.registers.bindings[TASK], shared, outputs, l.launch(true, first_group_ptr))?
     }
     if pixels is .Some(f) {
-        q.inputs[FRAGMENT].prepare(mut w.card, mut w.shaders, f, mut q.registers.bindings[FRAGMENT], shared, outputs, l.launch(false))?
+        q.inputs[FRAGMENT].prepare(mut w.card, mut w.shaders, f, mut q.registers.bindings[FRAGMENT], shared, outputs, l.launch(false, 0))?
     }
     if lent is .Some(old) {
         q.registers.take_back(old)
     }
     let post_rev = w.card.revision + w.card.textures.revision
     if post_rev != q.revision {
-        q.registers.targets_stale = true
-        q.attached = w.card.attach(q.registers)?
-        q.revision = post_rev
-        q.registers.targets_stale = false
-        q.output = .None
+        q.sync_targets(mut w, post_rev)?
     }
     let push = std.mem.replace(mut q.push, [])
     reset_push(mut push)
@@ -364,16 +456,17 @@ fn Lane.draw(
         written = info.fragment_mask
         flat = fv.flat
     }
-    let split = q.rates.shade(q.registers, w.card.gpu.device.caps, vary.row, q.attached.samples, masked)?
-    if split is .Some(s) {
-        let .Some(b) = q.registers.rate_image else {
+    let rate_op: u32 = vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR
+    let has_rate = false
+    if q.registers.rate_image.is_some() {
+        let .Some(op) = q.apply_rate(mut w, vary.row, masked, size, mut push)? else {
             q.push = push
             q.stored = reach.stored
             q.reads = reach.reads
             return
         }
-        push[ampere_spirv.RATE_PALETTE_SLOT] = s.rows
-        q.attached.targets.rate = w.card.rate(b, s.columns, size, !w.upper_left)?
+        rate_op = op
+        has_rate = q.attached.targets.rate != 0
     }
     let topology = l.topology()?
     let output = Output {
@@ -385,45 +478,22 @@ fn Lane.draw(
         raster_topology: vary.topology ?? topology
         provoking_last: flat && !meshes
         negative_one_to_one: !w.near_is_zero
-        rate_op: if split is .Some(s) { s.op } else { vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR }
+        rate_op
     }
     let same_output = match q.output { .Some(cur) => output_same(cur, output), .None => false }
     if q.registers.raster_stale || !same_output {
-        q.state = q.registers.raster.state(output)?
-        q.output = .Some(output)
-        q.registers.raster_stale = false
+        q.refresh_raster(output)?
     }
     q.state.topology = topology.to_u8()
     q.state.restart = restart
-    let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, split.is_some(), topology)?
+    let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, has_rate, topology)?
 
     // Vertices.
-    let streams = std.mem.replace(mut q.streams, [])
-    streams.clear()
+    q.streams.clear()
     if !meshes {
-        if q.registers.layout_stale {
-            q.layout = w.layouts.find(mut w.card.recorder, q.registers)?
-            q.registers.layout_stale = false
-        }
-        for slot in 0..16 {
-            if (q.layout.streams >> slot.to_u32()) & 1 == 0 {
-                continue
-            }
-            let from = q.registers.vertices[slot]
-            if from.address == 0 || from.size == 0 {
-                q.push = push
-                q.stored = reach.stored
-                q.reads = reach.reads
-                q.streams = streams
-                fail Fault { why: "draw without a vertex buffer it reads", value: slot }
-            }
-            streams.push(gpu.Stream {
-                slot: slot.to_u32()
-                stride: q.registers.streams[slot].0
-                from: w.card.space.span(mut w.card.gpu, from.address, from.size)?
-            })
-        }
+        q.fill_streams(mut w)?
     }
+    let streams = std.mem.replace(mut q.streams, [])
 
     // Bring the images it touches up to date.
     for t in q.attached.textures {
@@ -436,23 +506,31 @@ fn Lane.draw(
         .Mesh { x, y, z, .. } => .Mesh { x, y, z }
         .Indirect { .. } => .Indirect { from: arguments ?? gpu.NOWHERE, indexed: false, count: 1, stride: 16 }
         .IndexedIndirect { .. } => .Indirect { from: arguments ?? gpu.NOWHERE, indexed: true, count: 1, stride: 20 }
-        .MeshIndirect { .. } => .MeshIndirect { from: arguments ?? gpu.NOWHERE }
+        .MeshIndirect { .. } => .MeshIndirect { from: arguments ?? gpu.NOWHERE, first_group: .None }
     }
     if arguments is .Some(from) {
         let start: u64 = match l { .Indirect { .. } => 12, .IndexedIndirect { .. } => 16, _ => 0 }
-        if l is .MeshIndirect { one, .. } {
+        if l is .MeshIndirect { one, address } {
             if one {
                 // The card wants three sizes where the game gives one.
-                let sizes = w.card.gpu.put_operands([0u32, 1, 1])?.span(12)
-                w.card.recorder.patch_operand(mut w.card.gpu, from.part(0, 4)?, sizes.part(0, 4)?)?
-                call = .MeshIndirect { from: sizes }
+                let sizes = if w.card.mesh_sizes.find(address, w.card.gpu.upcoming()) is .Some(cached) {
+                    cached
+                } else {
+                    let s = w.card.gpu.put_operands([0u32, 1, 1])?.span(12)
+                    w.card.recorder.patch_operand(mut w.card.gpu, from.part(0, 4)?, s.part(0, 4)?)?
+                    s
+                }
+                call = .MeshIndirect { from: sizes, first_group: .Some(from.part(4, 4)?) }
             }
         }
-        for stage in [front, TASK, FRAGMENT] {
-            if (stage == TASK && before.is_none()) || (stage == FRAGMENT && pixels.is_none()) {
-                continue
-            }
-            w.patch(q.inputs[stage], from, start)?
+        if !q.inputs[front].patches.is_empty() {
+            w.patch(q.inputs[front], from, start)?
+        }
+        if before.is_some() && !q.inputs[TASK].patches.is_empty() {
+            w.patch(q.inputs[TASK], from, start)?
+        }
+        if pixels.is_some() && !q.inputs[FRAGMENT].patches.is_empty() {
+            w.patch(q.inputs[FRAGMENT], from, start)?
         }
     }
 
@@ -498,6 +576,7 @@ fn Lane.draw(
     }
     if changes_memory {
         w.card.verdicts.clear()
+        w.card.mesh_sizes.clear()
     }
     w.draws += 1
 }
@@ -596,6 +675,7 @@ fn Lane.dispatch(
     let launch = Launch {
         words: [n[0], n[1], n[2], 0, 0, 0]
         first_group: 0
+        first_mesh_group_ptr: 0
         patch: if groups.is_some() { .Nothing } else { .Dispatch }
         first: true
     }
@@ -632,5 +712,6 @@ fn Lane.dispatch(
     dispatched?
     w.stored(q.inputs[COMPUTE])
     w.card.verdicts.clear()
+    w.card.mesh_sizes.clear()
     w.dispatches += 1
 }

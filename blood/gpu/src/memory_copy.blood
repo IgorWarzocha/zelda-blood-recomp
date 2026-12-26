@@ -15,6 +15,22 @@ fn Recorder.before_transfer(mut r: Recorder, mut g: Gpu, ranges: [Span]) -> u64 
     command
 }
 
+/// Like `before_transfer`, but leaves deferred image clears queued. Safe ONLY
+/// for pure buffer transfers (`patch_operand`, `write_memory`) that never touch
+/// or observe any Vulkan image.
+fn Recorder.before_buffer_transfer(mut r: Recorder, mut g: Gpu, ranges: [Span]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let command = r.interrupt_keep_clears(mut g)?
+    if r.reports.has_places() {
+        for s in ranges {
+            if r.reports.touches(s.place, s.bytes) {
+                r.reports.write(mut g, mut r.ordering)?
+                return command
+            }
+        }
+    }
+    command
+}
+
 fn Recorder.after_transfer(mut r: Recorder, to: Span) {
     r.ordering.wrote(to.place, to.bytes, COPY_WRITE)
     r.ordering.copy_wrote()
@@ -29,6 +45,7 @@ pub fn Recorder.copy_memory(mut r: Recorder, mut g: Gpu, from: Span, to: Span) n
     if from.bytes != to.bytes || from.meets(to.place, to.bytes) {
         fail .Memory
     }
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_copy += 1 }
     let command = r.before_transfer(mut g, [from, to])?
     if r.cat_active { r.cat_copies += 1 }
     r.cat_begin(command, CAT_COPY)
@@ -52,7 +69,8 @@ pub fn Recorder.patch_operand(mut r: Recorder, mut g: Gpu, from: Span, to: Span)
     if to.place >= GUEST_PLACE || from.bytes != to.bytes || from.meets(to.place, to.bytes) {
         fail .Memory
     }
-    let command = r.before_transfer(mut g, [from])?
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_patch += 1 }
+    let command = r.before_buffer_transfer(mut g, [from])?
     if r.cat_active { r.cat_copies += 1 }
     r.cat_begin(command, CAT_COPY)
     let b = Barrier {}
@@ -67,6 +85,72 @@ pub fn Recorder.patch_operand(mut r: Recorder, mut g: Gpu, from: Span, to: Span)
     r.arena.clear()
 }
 
+/// Batch-copy multiple disjoint source spans into brand-new bump-allocated
+/// `Gpu.operands` destinations (`to.place < GUEST_PLACE`), coalescing barriers
+/// and consecutive `(src_buffer, dst_buffer)` copy commands.
+pub fn Recorder.patch_operands_batch(mut r: Recorder, mut g: Gpu, copies: [(Span, Span)]) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if copies.is_empty() {
+        return
+    }
+    for (from, to) in copies {
+        if from.bytes == 0 {
+            continue
+        }
+        if to.place >= GUEST_PLACE || from.bytes != to.bytes || from.meets(to.place, to.bytes) {
+            fail .Memory
+        }
+    }
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_patch += 1 }
+    let command = r.interrupt_keep_clears(mut g)?
+    if r.reports.has_places() {
+        for (from, _) in copies {
+            if from.bytes != 0 && r.reports.touches(from.place, from.bytes) {
+                r.reports.write(mut g, mut r.ordering)?
+                break
+            }
+        }
+    }
+    if r.cat_active { r.cat_copies += 1 }
+    r.cat_begin(command, CAT_COPY)
+    let b = Barrier {}
+    r.ordering.after_shaders(mut b)
+    for (from, _) in copies {
+        if from.bytes != 0 {
+            r.ordering.read(from.place, from.bytes, COPY_READ, mut b)
+        }
+    }
+    r.ordering.emit(command, b, false, mut r.arena)
+    r.copy_regions.clear()
+    let cur_src: u64 = 0
+    let cur_dst: u64 = 0
+    for (from, to) in copies {
+        if from.bytes == 0 {
+            continue
+        }
+        if !r.copy_regions.is_empty() && (from.buffer != cur_src || to.buffer != cur_dst) {
+            let ptr = vulkan_sys.VkBufferCopy.put_all(r.copy_regions, mut r.arena)
+            vulkan_sys.VulkanRaw.cmd_copy_buffer(command, cur_src, cur_dst, r.copy_regions.len().to_u32(), ptr)
+            r.copy_regions.clear()
+        }
+        cur_src = from.buffer
+        cur_dst = to.buffer
+        r.copy_regions.push(vulkan_sys.VkBufferCopy { src_offset: from.offset, dst_offset: to.offset, size: to.bytes })
+    }
+    if !r.copy_regions.is_empty() {
+        let ptr = vulkan_sys.VkBufferCopy.put_all(r.copy_regions, mut r.arena)
+        vulkan_sys.VulkanRaw.cmd_copy_buffer(command, cur_src, cur_dst, r.copy_regions.len().to_u32(), ptr)
+        r.copy_regions.clear()
+    }
+    r.cat_end(command)
+    for (_, to) in copies {
+        if to.bytes != 0 {
+            r.ordering.wrote(to.place, to.bytes, COPY_WRITE)
+        }
+    }
+    r.ordering.operand_copy_wrote()
+    r.arena.clear()
+}
+
 /// Fill whole words of memory.
 pub fn Recorder.fill_memory(mut r: Recorder, mut g: Gpu, to: Span, word: u32) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if to.bytes == 0 {
@@ -75,6 +159,7 @@ pub fn Recorder.fill_memory(mut r: Recorder, mut g: Gpu, to: Span, word: u32) ne
     if to.place % 4 != 0 || to.bytes % 4 != 0 {
         fail .Memory
     }
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_copy += 1 }
     let command = r.before_transfer(mut g, [to])?
     if r.cat_active { r.cat_copies += 1 }
     r.cat_begin(command, CAT_COPY)
@@ -97,7 +182,8 @@ pub fn Recorder.write_memory(mut r: Recorder, mut g: Gpu, to: Span, bytes: [u8])
     }
     let staged = g.stage(bytes)?
     let from = staged.span(to.bytes)
-    let command = r.before_transfer(mut g, [to])?
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_upload += 1 }
+    let command = r.before_buffer_transfer(mut g, [to])?
     if r.cat_active { r.cat_copies += 1 }
     r.cat_begin(command, CAT_COPY)
     let b = Barrier {}

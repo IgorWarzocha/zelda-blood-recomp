@@ -144,6 +144,7 @@ pub struct Recorder {
     shader_count: u32
     shader_dropped: u32
     shader_tags: Vec<(u64, u64)>
+    copy_regions: Vec<vulkan_sys.VkBufferCopy>
     arena: vulkan_sys.CallArena
 }
 
@@ -262,6 +263,7 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
         shader_count: 0
         shader_dropped: 0
         shader_tags: if shader_pool != 0 { Vec.with_capacity(SHADER_MAX_SPANS.to_u64()) } else { [] }
+        copy_regions: []
         arena: vulkan_sys.CallArena.new()
     }
 }
@@ -441,6 +443,19 @@ pub fn Recorder.interrupt(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys
     command
 }
 
+/// End the open pass without flushing deferred image clears. Safe ONLY for
+/// pure buffer operations (`compare`, `patch_operand`, `write_memory`) that
+/// never touch or observe any Vulkan image.
+fn Recorder.interrupt_keep_clears(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let command = r.start(mut g)?
+    if r.ordering.stats.enabled && r.pass_open {
+        r.ordering.stats.end_rp_interrupt += 1
+    }
+    r.leave(command)
+    r.bound.clear_push()
+    command
+}
+
 /// Write the reports asked for so far.
 priv fn Recorder.write_reports(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_rep += 1 }
@@ -532,7 +547,8 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
         if s.submits % 250 == 0 {
             let sub_ms = if r.time_samples > 0 { r.time_total_ns / (r.time_samples.to_f64() * 1_000_000.0) } else { 0.0 }
             let int_other = s.end_rp_interrupt - s.end_rp_int_disp - s.end_rp_int_cmp - s.end_rp_int_rep
-            std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} int_disp=${s.end_rp_int_disp} int_cmp=${s.end_rp_int_cmp} int_rep=${s.end_rp_int_rep} int_other=${int_other} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} sub_ms=${sub_ms}")
+                - s.end_rp_int_patch - s.end_rp_int_upload - s.end_rp_int_copy
+            std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} int_disp=${s.end_rp_int_disp} int_cmp=${s.end_rp_int_cmp} int_rep=${s.end_rp_int_rep} int_patch=${s.end_rp_int_patch} int_upload=${s.end_rp_int_upload} int_copy=${s.end_rp_int_copy} int_other=${int_other} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} sub_ms=${sub_ms}")
             r.ordering.stats = GpuStats { enabled: true }
             r.time_total_ns = 0.0
             r.time_samples = 0
@@ -702,6 +718,9 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
         if d.call.source() is .Some(from) {
             needed = needed || r.reports.touches(from.place, from.bytes)
         }
+        if d.call.first_group_source() is .Some(fg) {
+            needed = needed || r.reports.touches(fg.place, fg.bytes)
+        }
         if needed {
             if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_reports += 1 }
             r.write_reports(mut g)?
@@ -780,6 +799,12 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
     }
     if d.call.source() is .Some(from) {
         r.ordering.read(from.place, from.bytes, INDIRECT_READ, mut b)
+    }
+    if d.call.first_group_source() is .Some(fg) {
+        let stages = r.ordering.shaders & (vulkan_sys.VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT | vulkan_sys.VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT)
+        if stages != 0 {
+            r.ordering.read(fg.place, fg.bytes, Use { stages, access: vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT }, mut b)
+        }
     }
     if r.under != r.condition || !in_pass {
         if r.condition is .Some(c) {
@@ -1071,7 +1096,7 @@ pub fn Recorder.compare(
     pairs: [Pair]
 ) -> Vec<Condition> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_cmp += 1 }
-    let command = r.interrupt(mut g)?
+    let command = r.interrupt_keep_clears(mut g)?
     if r.ordering.stats.enabled {
         r.ordering.stats.compare_batches += 1
         r.ordering.stats.compare_items += pairs.len()

@@ -30,7 +30,7 @@ pub enum Call {
     Indexed { count: u32, instances: u32, first: u32, offset: i32, first_instance: u32 }
     Indirect { from: Span, indexed: bool, count: u32, stride: u32 }
     Mesh { x: u32, y: u32, z: u32 }
-    MeshIndirect { from: Span }
+    MeshIndirect { from: Span, first_group: Option<Span> }
 }
 
 /// Whether the samples a draw passes are counted, and how exactly.
@@ -92,7 +92,14 @@ pub struct Dispatch {
 fn Call.source(c: Call) -> Option<Span> {
     match c {
         .Indirect { from, .. } => .Some(from)
-        .MeshIndirect { from } => .Some(from)
+        .MeshIndirect { from, .. } => .Some(from)
+        _ => .None
+    }
+}
+
+fn Call.first_group_source(c: Call) -> Option<Span> {
+    match c {
+        .MeshIndirect { first_group, .. } => first_group
         _ => .None
     }
 }
@@ -126,7 +133,7 @@ fn Call.record(c: Call, command: u64) needs { vulkan_sys.VulkanRaw } {
         .Mesh { x, y, z } => {
             vulkan_sys.VulkanRaw.cmd_draw_mesh_tasks_ext(command, x, y, z)
         }
-        .MeshIndirect { from } => {
+        .MeshIndirect { from, .. } => {
             vulkan_sys.VulkanRaw.cmd_draw_mesh_tasks_indirect_ext(command, from.buffer, from.offset, 1, 12)
         }
     }
@@ -306,8 +313,14 @@ fn Bound.set(
         }
     }
     if d.push.len() > 0 && !b.push_matches(d.push) {
-        push_addresses(command, 0, d.push, mut a)
         b.store_push(d.push)
+        let n = d.push.len()
+        if n <= INLINE_PUSH {
+            let addr = vulkan_sys.VulkanMemory.address_of_words(mut b.push_buf[0..n])
+            push_from(command, 0, addr, n * 8, mut a)
+        } else {
+            push_addresses(command, 0, d.push, mut a)
+        }
     }
 }
 
@@ -331,7 +344,8 @@ priv fn Bound.set_streams(
                 return
             }
             b.streams[at] = s
-            let ptr = a.put_u64s([s.from.buffer, s.from.offset, s.stride.to_u64()])
+            let args: [u64; 3] = [s.from.buffer, s.from.offset, s.stride.to_u64()]
+            let ptr = vulkan_sys.VulkanMemory.address_of_words(mut args)
             vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, s.slot, 1, ptr, ptr + 8, 0, ptr + 16)
             return
         }
@@ -355,7 +369,8 @@ priv fn Bound.set_streams(
             let s = d.streams[dirty_idx]
             let at = s.slot.to_u64()
             b.streams[at] = s
-            let ptr = a.put_u64s([s.from.buffer, s.from.offset, s.stride.to_u64()])
+            let args: [u64; 3] = [s.from.buffer, s.from.offset, s.stride.to_u64()]
+            let ptr = vulkan_sys.VulkanMemory.address_of_words(mut args)
             vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, s.slot, 1, ptr, ptr + 8, 0, ptr + 16)
             return
         }
@@ -416,7 +431,8 @@ priv fn bind_streams(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let n = buffers.len()
     if n == 1 {
-        let at = a.put_u64s([buffers[0], offsets[0], strides[0]])
+        let args: [u64; 3] = [buffers[0], offsets[0], strides[0]]
+        let at = vulkan_sys.VulkanMemory.address_of_words(mut args)
         vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, 1, at, at + 8, 0, at + 16)
         return
     }
@@ -426,6 +442,6 @@ priv fn bind_streams(
         packed[n + i] = offsets[i]
         packed[2 * n + i] = strides[i]
     }
-    let at = a.put_u64s(packed[0..n * 3])
+    let at = vulkan_sys.VulkanMemory.address_of_words(mut packed[0..n * 3])
     vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, n.to_u32(), at, at + n * 8, 0, at + n * 16)
 }

@@ -213,6 +213,22 @@ priv fn Queue.run_list(
                     q.ahead.push(nvn_api.Reader.new(next))
                     q.lane.foresee(mut w, mut q.ahead)?
                 }
+                if head.op == .DrawMeshIndirect && head.a != 0 && q.lane.registers.draws != .Never {
+                    let mesh_addr = cmd_get<u64>(at, 1)
+                    w.card.gpu.command()?
+                    if mesh_addr % 4 == 0 && w.card.space.reach(mesh_addr) >= 8
+                        && w.card.mesh_sizes.find(mesh_addr, w.card.gpu.upcoming()).is_none() {
+                        q.ahead.clear()
+                        for list in q.lists {
+                            q.ahead.push(nvn_api.Reader.new(list))
+                        }
+                        for i in 0..q.calls.len() - 1 {
+                            q.ahead.push(nvn_api.Reader.new(q.calls[i]))
+                        }
+                        q.ahead.push(nvn_api.Reader.new(next))
+                        q.lane.foresee_mesh_sizes(mut w, mesh_addr, mut q.ahead)?
+                    }
+                }
                 let launches_before = w.draws + w.dispatches
                 q.lane.perform(mut w, head, at) catch {
                     Fault { why, value } => w.complain(why, value)
@@ -249,6 +265,73 @@ priv fn wants_samples(start: u64) -> bool needs { std.Unsafe } {
         }
     }
     true
+}
+
+/// Pre-patch `[count, 1, 1]` indirect mesh arguments for the current and
+/// upcoming `DrawMeshIndirect { one: true }` commands up to the next memory
+/// write or barrier, preventing mid-pass `patch_operand` render-pass splits.
+priv fn Lane.foresee_mesh_sizes(
+    q: Lane,
+    mut w: World,
+    first_addr: u64,
+    mut calls: Vec<nvn_api.Reader>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+    let _ = q
+    let wanted = std.mem.replace(mut w.card.mesh_sizes.wanted, [])
+    let seen = std.mem.replace(mut w.card.mesh_sizes.seen, Set.new())
+    wanted.clear()
+    seen.clear()
+    w.card.mesh_sizes.seed_seen(w.card.gpu.upcoming(), mut seen)
+    if first_addr % 4 == 0 && w.card.space.reach(first_addr) >= 8 && seen.insert(first_addr) {
+        wanted.push(first_addr)
+    }
+    let looked: u64 = 0
+    let done = false
+    while !done && !calls.is_empty() && looked < 16384 && wanted.len() < MESH_TOGETHER {
+        let r = calls.pop() catch {
+            std.NotFound { .. } => break
+        }
+        while looked < 16384 && wanted.len() < MESH_TOGETHER {
+            let .Some(head) = r.read() else {
+                break
+            }
+            looked += 1
+            match head.op {
+                .DrawMeshIndirect => {
+                    if head.a != 0 {
+                        let addr = r.get<u64>(1)
+                        if addr % 4 == 0 && w.card.space.reach(addr) >= 8 && seen.insert(addr) {
+                            wanted.push(addr)
+                        }
+                    }
+                }
+                .Call => {
+                    let next = nvn_api.Reader.new(r.get<u64>(1))
+                    calls.push(r)
+                    r = next
+                }
+                .Dispatch | .DispatchIndirect | .TextureToBuffer | .CopyBuffer | .ClearBuffer
+                    | .Upload | .WaitFence | .WaitEvent | .ReportSamples | .ReportTime | .SignalEvent => {
+                    done = true
+                    break
+                }
+                .Barrier => {
+                    if head.b & SHOWS_WRITES != 0 {
+                        done = true
+                        break
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let res: Result<(), gpu.Error> = .Ok(())
+    if !wanted.is_empty() {
+        res = try w.card.prepare_mesh_sizes(wanted)
+    }
+    w.card.mesh_sizes.wanted = wanted
+    w.card.mesh_sizes.seen = seen
+    res?
 }
 
 /// Two words that share one of a command's.
@@ -318,15 +401,19 @@ priv fn Lane.perform(
         .CopyBuffer => w.card.copy_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), cmd_get<u64>(at, 3))?
         .ClearBuffer => w.card.clear_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), head.b)?
         .Upload => {
-            let bytes = Vec.filled(head.b.to_u64(), 0u8)
-            guest.read(at + 16, mut bytes)
-            w.card.upload(cmd_get<u64>(at, 1), bytes)?
+            let n = head.b.to_u64()
+            if q.upload_buf.len() < n {
+                q.upload_buf = Vec.filled(n, 0u8)
+            }
+            guest.read(at + 16, mut q.upload_buf[0..n])
+            w.card.upload(cmd_get<u64>(at, 1), q.upload_buf[0..n])?
         }
         .Barrier => {
             w.card.recorder.barrier(mut w.card.gpu, head.b)?
             // Arguments and shader writes that others may now see.
             if head.b & SHOWS_WRITES != 0 {
                 w.card.verdicts.clear()
+                w.card.mesh_sizes.clear()
             }
         }
         .ReportTime => w.report(cmd_get<u64>(at, 1), head)?

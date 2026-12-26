@@ -126,6 +126,9 @@ pub struct GpuStats {
     pub end_rp_int_disp: u64 = 0
     pub end_rp_int_cmp: u64 = 0
     pub end_rp_int_rep: u64 = 0
+    pub end_rp_int_patch: u64 = 0
+    pub end_rp_int_upload: u64 = 0
+    pub end_rp_int_copy: u64 = 0
     pub mem_barriers: u64 = 0
     pub mem_any_read: u64 = 0
     pub mem_copy_src: u64 = 0
@@ -706,6 +709,7 @@ pub fn Ordering.honour_in(mut o: Ordering, kinds: u32, sampled: u64, except: [u6
     }
     if live & ORDER_INDIRECT != 0 {
         after.stages |= INDIRECT_STAGES | vulkan_sys.VK_PIPELINE_STAGE_2_COPY_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+            | (o.shaders & (vulkan_sys.VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT | vulkan_sys.VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT))
         after.access |= INDIRECT_READS | vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
     }
     if live & ORDER_TEXTURES != 0 {
