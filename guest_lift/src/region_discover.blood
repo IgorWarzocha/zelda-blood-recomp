@@ -1,0 +1,384 @@
+namespace guest_lift
+
+// Region reachability discovery, patch decoding, and procedure planning.
+// Mirrors `lifter/src/native/discover.rs`, `patch.rs`, `procedure.rs`, and `native-guest/procedures.rs`.
+
+@derive(Eq)
+pub struct CodeSpace {
+    pub base: u64
+    pub bytes: Vec<u8>
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn CodeSpace.word(s: CodeSpace, pc: u64) -> Option<u32> {
+    if (pc & 3u64) != 0u64 || pc < s.base {
+        return .None
+    }
+    let at = pc - s.base
+    rt_module.read_u32_le(s.bytes.view_of(), at)
+}
+
+@derive(Eq)
+pub struct DecodedPatch {
+    pub pc: u64
+    pub switch_idx: u32
+    pub insns: Vec<Insn>
+}
+
+pub fn decode_control_patches(space: CodeSpace, controls: Continuations) -> Vec<DecodedPatch> fails { Error } {
+    if controls.has_projection {
+        let p = controls.projection
+        if space.word(p.pc) != .Some(p.original) {
+            fail err_msg("projection original word mismatch at 0x${hex_lower(p.pc)}")
+        }
+        let orig = route_insn(p.pc, p.original)?
+        match orig.control() {
+            .Fallthrough => ()
+            _ => fail err_msg("projection site is not fallthrough at 0x${hex_lower(p.pc)}")
+        }
+    }
+    let out: Vec<DecodedPatch> = []
+    for i in 0..controls.patches.len() {
+        let p = controls.patches[i]
+        if space.word(p.pc) != .Some(p.original) {
+            fail err_msg("patch original word mismatch at 0x${hex_lower(p.pc)}")
+        }
+        let orig = route_insn(p.pc, p.original)?
+        match orig.control() {
+            .Fallthrough => ()
+            .Call { .. } => ()
+            _ => fail err_msg("unsupported original patch control at 0x${hex_lower(p.pc)}")
+        }
+        let decoded: Vec<Insn> = Vec.with_capacity(p.replacements.len())
+        for j in 0..p.replacements.len() {
+            let di = route_insn(p.pc, p.replacements[j])?
+            match di.control() {
+                .Fallthrough => ()
+                .Call { .. } => {
+                    if j + 1u64 != p.replacements.len() {
+                        fail err_msg("only final BL can transfer control in patch at 0x${hex_lower(p.pc)}")
+                    }
+                }
+                _ => fail err_msg("unsupported patch control at 0x${hex_lower(p.pc)}")
+            }
+            decoded.push(move di)
+        }
+        out.push(DecodedPatch { pc: p.pc, switch_idx: p.switch_idx, insns: move decoded })
+    }
+    out
+}
+
+@derive(Eq)
+pub struct DiscoveredRegion {
+    pub entry: u64
+    pub insns: Vec<Insn> // sorted by addr
+    pub patches: Vec<DecodedPatch>
+}
+
+pub fn DiscoveredRegion.find_insn(r: DiscoveredRegion, pc: u64) -> Option<u64> {
+    let lo: u64 = 0u64
+    let hi = r.insns.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        let a = r.insns[mid].addr
+        if a == pc {
+            return .Some(mid)
+        } else if a < pc {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn discover_region_continuations(
+    space: CodeSpace,
+    entry: u64,
+    end: u64,
+    controls: Continuations
+) -> DiscoveredRegion fails { Error } {
+    controls.validate(entry, end)?
+    let patches = decode_control_patches(space, controls)?
+    if entry >= end || (entry & 3u64) != 0u64 || (end & 3u64) != 0u64 {
+        fail err_msg("invalid native region bounds")
+    }
+    let all_local = controls.entire_entry()
+    let pending: Vec<u64> = []
+    if all_local {
+        let p = entry
+        while p < end {
+            pending.push(p)
+            p += 4u64
+        }
+    } else {
+        pending.push(entry)
+    }
+    let seen: Set<u64> = Set.new()
+    let insns: Vec<Insn> = []
+    let head: u64 = 0u64
+    while head < pending.len() {
+        let pc = pending[head]
+        head += 1u64
+        if seen.contains(pc) || pc < entry || pc >= end {
+            continue
+        }
+        let .Some(word) = space.word(pc) else {
+            fail err_msg("unreadable instruction at 0x${hex_lower(pc)}")
+        }
+        let insn = route_insn(pc, word)?
+        let ctrl = insn.control()
+        if controls.indirect_at(pc).is_some() {
+            if !(ctrl is .JumpIndirect) {
+                fail err_msg("0x${hex_lower(pc)}: declared computed branch is not BR")
+            }
+        }
+        if controls.is_longjmp(pc) {
+            if !(ctrl is .JumpIndirect) {
+                fail err_msg("0x${hex_lower(pc)}: declared longjmp is not BR")
+            }
+        }
+        if controls.setjmp_target(pc) is .Some(want_t) {
+            let ok = match ctrl {
+                .Call { target } => target == want_t
+                _ => false
+            }
+            if !ok {
+                fail err_msg("0x${hex_lower(pc)}: setjmp target mismatch")
+            }
+        }
+        if controls.spin_target(pc) is .Some(want_h) {
+            let ok = match ctrl {
+                .Jump { target } => target == want_h
+                .JumpIf { target } => target == want_h
+                _ => false
+            }
+            if !ok {
+                fail err_msg("0x${hex_lower(pc)}: spin head mismatch")
+            }
+        }
+        seen.insert(pc)
+        if !all_local {
+            let succs = insn_successors(insn, controls)
+            for i in 0..succs.len() {
+                let s = succs[i]
+                if s >= entry && s < end && !seen.contains(s) {
+                    pending.push(s)
+                }
+            }
+        }
+        insns.push(move insn)
+    }
+    insns.sort_by { a, b =>
+        if a.addr < b.addr { .Less } else if a.addr > b.addr { .Greater } else { .Equal }
+    }
+    DiscoveredRegion { entry, insns: move insns, patches: move patches }
+}
+
+@derive(Copy, Eq)
+pub struct SeamEdge {
+    pub source: u64
+    pub target: u64
+}
+
+@derive(Eq)
+pub struct IndirectCand {
+    pub source: u64
+    pub targets: Vec<u64>
+}
+
+@derive(Eq)
+pub struct ProvedProcedure {
+    pub entries: Vec<u64>
+    pub fragment_counts: Vec<u64>
+    pub insns: Vec<Insn>
+    pub seams: Vec<SeamEdge>
+    pub seam_targets: Vec<u64>
+    pub indirect: Vec<IndirectCand>
+}
+
+pub fn ProvedProcedure.is_seam(p: ProvedProcedure, src: u64, dst: u64) -> bool {
+    for i in 0..p.seams.len() {
+        if p.seams[i].source == src && p.seams[i].target == dst {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ProvedProcedure.indirect_targets(p: ProvedProcedure, src: u64) -> Vec<u64> {
+    for i in 0..p.indirect.len() {
+        if p.indirect[i].source == src {
+            return p.indirect[i].targets.clone()
+        }
+    }
+    []
+}
+
+fn contains_u64_sorted(xs: [u64], target: u64) -> bool {
+    let lo: u64 = 0u64
+    let hi = xs.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        if xs[mid] == target {
+            return true
+        } else if xs[mid] < target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+pub fn prove_procedure(
+    space: CodeSpace,
+    entries: [u64],
+    end: u64,
+    fragment_end: u64,
+    control_map: Map<u64, Continuations>
+) -> ProvedProcedure fails { Error } {
+    if entries.len() < 2u64 || entries[entries.len() - 1u64] >= end || end > fragment_end
+        || end - entries[0] > 0xffff_ffffu64
+    {
+        fail err_msg("invalid procedure fragment inventory")
+    }
+    for i in 1..entries.len() {
+        if entries[i - 1u64] >= entries[i] {
+            fail err_msg("unsorted procedure entries")
+        }
+    }
+    let all_insns: Vec<Insn> = []
+    let frag_counts: Vec<u64> = []
+    let seams: Vec<SeamEdge> = []
+    let seam_set: Set<u64> = Set.new()
+    let seam_edge_set: Vec<SeamEdge> = []
+    let ordinary = Continuations.empty()
+    let base_entry = entries[0]
+
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if control_map.lookup(entry) is .Some(ctrl) {
+            if ctrl.has_special() {
+                fail err_msg("special continuation at 0x${hex_lower(entry)}")
+            }
+        }
+        let limit = if i + 1u64 < entries.len() { entries[i + 1u64] } else { fragment_end }
+        let frag = discover_region_continuations(space, entry, limit, ordinary)?
+        frag_counts.push(frag.insns.len())
+        for j in 0..frag.insns.len() {
+            let insn = frag.insns[j]
+            if insn.addr >= end {
+                fail err_msg("fragment reaches beyond extent at 0x${hex_lower(insn.addr)}")
+            }
+            let tgts: Vec<u64> = []
+            match insn.control() {
+                .Jump { target } => tgts.push(target)
+                .JumpIf { target } => {
+                    tgts.push(target)
+                    tgts.push(insn.next())
+                }
+                .Fallthrough => tgts.push(insn.next())
+                .Call { .. } => tgts.push(insn.next())
+                .CallIndirect => tgts.push(insn.next())
+                _ => ()
+            }
+            for k in 0..tgts.len() {
+                let target = tgts[k]
+                if (target >= entry && target < limit) || target < base_entry || target >= end {
+                    continue
+                }
+                if !contains_u64_sorted(entries, target) {
+                    fail err_msg("edge enters foreign fragment without public entry: 0x${hex_lower(target)}")
+                }
+                let se = SeamEdge { source: insn.addr, target }
+                let dup = false
+                for si in 0..seam_edge_set.len() {
+                    if seam_edge_set[si].source == se.source && seam_edge_set[si].target == se.target {
+                        dup = true
+                        break
+                    }
+                }
+                if !dup {
+                    seam_edge_set.push(se)
+                    seams.push(se)
+                }
+                seam_set.insert(target)
+            }
+        all_insns.push(insn.clone())
+        }
+    }
+    all_insns.sort_by { a, b =>
+        if a.addr < b.addr { .Less } else if a.addr > b.addr { .Greater } else { .Equal }
+    }
+
+    // ADR-nominated local indirect candidates (matching procedure.rs:local_indirect_candidates)
+    let reg_names: Vec<Vec<u64>> = Vec.with_capacity(32)
+    for _ in 0u64..32 { reg_names.push([]) }
+    for i in 0..all_insns.len() {
+        let insn = all_insns[i]
+        if (insn.word & 0x9f00_0000u32) == 0x1000_0000u32 && insn.stmts.len() == 1u64 {
+            if insn.stmts[0] is .SetReg { reg, expr } {
+                if insn.exprs[expr.to_u64()] is .Const { val: pc } {
+                    if contains_u64_sorted(entries, pc) {
+                        reg_names[reg.to_u64()].push(pc)
+                    }
+                }
+            }
+        }
+    }
+    for r in 0u64..32 {
+        sort_dedup_u64(mut reg_names[r])
+    }
+    let indirect: Vec<IndirectCand> = []
+    for i in 0..all_insns.len() {
+        let insn = all_insns[i]
+        if insn.stmts.len() == 1u64 {
+            if insn.stmts[0] is .JumpIndirect { target } {
+                if insn.exprs[target.to_u64()] is .Reg { reg } {
+                    let cands = reg_names[reg.to_u64()].view_of()
+                    if !cands.is_empty() && cands.len() <= 4u64 {
+                        for ci in 0..cands.len() {
+                            let t = cands[ci]
+                            let dup = false
+                            for si in 0..seams.len() {
+                                if seams[si].source == insn.addr && seams[si].target == t {
+                                    dup = true
+                                    break
+                                }
+                            }
+                            if !dup {
+                                seams.push(SeamEdge { source: insn.addr, target: t })
+                            }
+                            seam_set.insert(t)
+                        }
+                        let tv: Vec<u64> = []
+                        for ci in 0..cands.len() { tv.push(cands[ci]) }
+                        indirect.push(IndirectCand { source: insn.addr, targets: move tv })
+                    }
+                }
+            }
+        }
+    }
+
+    if seams.is_empty() {
+        fail err_msg("procedure has no qualified local continuations")
+    }
+    let seam_targets: Vec<u64> = []
+    seam_set.for_each { t => seam_targets.push(t) }
+    std.slice.sort_u64(mut seam_targets)
+
+    let entry_vec: Vec<u64> = []
+    for i in 0..entries.len() { entry_vec.push(entries[i]) }
+    ProvedProcedure {
+        entries: move entry_vec,
+        fragment_counts: move frag_counts,
+        insns: move all_insns,
+        seams: move seams,
+        seam_targets: move seam_targets,
+        indirect: move indirect,
+    }
+}

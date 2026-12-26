@@ -4,7 +4,7 @@ namespace cpu_runtime
 // Ported from `lifter/src/runtime/float.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)
-priv enum FloatKind {
+pub enum FloatKind {
     Fma
     Binary { op: i32 }
     Compare
@@ -24,7 +24,7 @@ priv enum FloatKind {
 }
 
 @overflow(wrap)
-priv fn decode_float(word: u32) -> Option<FloatKind> {
+pub fn decode_float(word: u32) -> Option<FloatKind> {
     let sf = cpu.bits(word, 31u32, 1u32)
     let ty = cpu.bits(word, 22u32, 2u32)
     let op1 = cpu.bits(word, 23u32, 2u32)

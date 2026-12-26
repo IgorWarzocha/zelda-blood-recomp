@@ -1,0 +1,471 @@
+namespace guest_lift
+
+// Backend-neutral AArch64 guest IR. ZERO backend (LLVM/Cranelift) types or handles here.
+// Expressions live inside each `Insn`'s flat `exprs: Vec<IrExpr>` indexed by `u32` IDs
+// (`NO_IR_EXPR` for unused slots).
+
+pub const NO_IR_EXPR: u32 = 0xffff_ffffu32
+
+@derive(Copy, Eq, Hash)
+pub enum SysReg {
+    TpidrEl0,
+    TpidrroEl0,
+    CntvctEl0,
+    CntpctEl0,
+    CntfrqEl0,
+    Fpcr,
+    Fpsr,
+    DczidEl0,
+    CtrEl0,
+}
+
+@derive(Copy, Eq)
+pub enum AtomicRmwOp {
+    Add,
+    And,
+    Xor,
+    Or,
+    Smax,
+    Smin,
+    Umax,
+    Umin,
+    Xchg,
+}
+
+@derive(Copy, Eq)
+pub enum IntCond {
+    Equal,
+    NotEqual,
+    SignedLessThan,
+    SignedGreaterThanOrEqual,
+    SignedGreaterThan,
+    SignedLessThanOrEqual,
+    UnsignedLessThan,
+    UnsignedGreaterThanOrEqual,
+    UnsignedGreaterThan,
+    UnsignedLessThanOrEqual,
+}
+
+@derive(Copy, Eq)
+pub enum FloatCond {
+    Equal,
+    GreaterThan,
+    GreaterThanOrEqual,
+    NotEqual,
+    LessThan,
+    LessThanOrEqual,
+    Ordered,
+    Unordered,
+    UnorderedOrGreaterThan,
+    UnorderedOrGreaterThanOrEqual,
+    UnorderedOrLessThan,
+    UnorderedOrLessThanOrEqual,
+}
+
+@derive(Copy, Eq)
+pub enum IrOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Not,
+    Mul,
+    Zext8,
+    Zext16,
+    Zext32,
+    Sext8,
+    Sext16,
+    Sext32,
+    Lsl64,
+    Lsr64,
+    Asr64,
+    Ror64,
+    Lsl32,
+    Lsr32,
+    Asr32,
+    Ror32,
+    Udiv64,
+    Sdiv64,
+    Udiv32,
+    Sdiv32,
+    Smulh,
+    Umulh,
+    Clz64,
+    Clz32,
+    Cls64,
+    Cls32,
+    Rbit64,
+    Rbit32,
+    Rev64,
+    Rev32,
+    Rev32x2,
+    Rev16x4,
+    Rev16x2,
+    Ubfm64,
+    Ubfm32,
+    Sbfm64,
+    Sbfm32,
+    Bfm64,
+    Bfm32,
+    Extr64,
+    Extr32,
+    FlagsAdd64,
+    FlagsAdd32,
+    FlagsLogic64,
+    FlagsLogic32,
+    Carry,
+    Cond,
+    Select,
+    Eq,
+    Ne,
+    Bit,
+    Crc32,
+    Crc32c,
+}
+
+@derive(Copy, Eq)
+pub struct OpArgs {
+    pub len: u8
+    pub a0: u32
+    pub a1: u32
+    pub a2: u32
+    pub a3: u32
+    pub a4: u32
+}
+
+@derive(Copy, Eq)
+pub enum IrExpr {
+    Const { val: u64 },
+    Reg { reg: u8 },
+    Sp,
+    Nzcv,
+    Tmp { id: u8 },
+    Op { op: IrOp, args: OpArgs },
+    Load { size: u8, addr: u32 },
+    AtomicLoad { size: u8, addr: u32 },
+    AtomicCas { size: u8, addr: u32, expected: u32, value: u32 },
+    AtomicRmw { size: u8, op: AtomicRmwOp, addr: u32, value: u32 },
+    SysReg { reg: SysReg },
+    V { reg: u8, hi: bool },
+}
+
+@derive(Copy, Eq)
+pub struct FpLane {
+    pub valid: bool
+    pub reg: u8
+    pub index: u8
+    pub negate: bool
+}
+
+pub fn FpLane.none() -> FpLane {
+    FpLane { valid: false, reg: 0u8, index: 0u8, negate: false }
+}
+
+@derive(Copy, Eq)
+pub enum FpArithOp {
+    Math { fop: i32 },
+    Estimate { kind: u8 },
+}
+
+@derive(Copy, Eq)
+pub struct FpArith {
+    pub op: FpArithOp
+    pub wide: bool
+    pub lanes: u8
+    pub op0: [FpLane; 4]
+    pub op1: [FpLane; 4]
+    pub op2: [FpLane; 4]
+}
+
+@derive(Copy, Eq)
+pub struct FpIntConv {
+    pub source: u32
+    pub source_wide: bool
+    pub wide: bool
+    pub unsigned: bool
+    pub lanes: u8
+    pub fraction: u8
+}
+
+@derive(Copy, Eq)
+pub struct FpCompare {
+    pub n: u8
+    pub has_m: bool
+    pub m: u8
+    pub wide: bool
+    pub has_cond: bool
+    pub cc: u8
+    pub nzcv_fallback: u8
+}
+
+@derive(Copy, Eq)
+pub enum FpToIntDest {
+    General { reg: u8 },
+    Vector { reg: u8 },
+}
+
+@derive(Copy, Eq)
+pub struct FpToInt {
+    pub source: u8
+    pub source_wide: bool
+    pub wide: bool
+    pub unsigned: bool
+    pub count: u8
+    pub fraction: u8
+    pub round: u8
+    pub destination: FpToIntDest
+}
+
+pub fn FpToInt.uses_high(p: FpToInt) -> bool {
+    p.count == (if p.source_wide { 2u8 } else { 4u8 })
+}
+
+@derive(Copy, Eq)
+pub enum VecMemLayout {
+    Contiguous { registers: u8 },
+    Interleaved { size: u8, registers: u8 },
+    Lane { size: u8, registers: u8, index: u8 },
+    Replicate { size: u8, registers: u8 },
+}
+
+@derive(Copy, Eq)
+pub struct VecMemPlan {
+    pub layout: VecMemLayout
+    pub load: bool
+    pub wide: bool
+    pub first: u8
+}
+
+pub fn VecMemPlan.reg_count(p: VecMemPlan) -> u8 {
+    match p.layout {
+        .Contiguous { registers } => registers
+        .Interleaved { registers, .. } => registers
+        .Lane { registers, .. } => registers
+        .Replicate { registers, .. } => registers
+    }
+}
+
+pub fn VecMemPlan.uses_half(p: VecMemPlan, hi: bool) -> bool {
+    match p.layout {
+        .Lane { size, index, .. } => hi == (((index.to_u16()) << size.to_u16()) >= 8u16)
+        _ => !hi || p.load || p.wide
+    }
+}
+
+@derive(Copy, Eq)
+pub struct VecInput {
+    pub valid: bool
+    pub reg: u8
+    pub size: u8
+    pub start: u8
+    pub splat: bool
+}
+
+pub fn VecInput.none() -> VecInput {
+    VecInput { valid: false, reg: 0u8, size: 0u8, start: 0u8, splat: false }
+}
+
+pub fn VecInput.span_hi(inp: VecInput, count: u8) -> (bool, bool) {
+    let bits_w = 8u16 << inp.size.to_u16()
+    let start = inp.start.to_u16() * bits_w
+    let cnt = if inp.splat { 1u16 } else { count.to_u16() }
+    let end = start + cnt * bits_w
+    (start < 64u16, end > 64u16)
+}
+
+@derive(Copy, Eq)
+pub enum VecPairOp {
+    Add,
+    MinMax { max: bool, unsigned: bool },
+}
+
+@derive(Copy, Eq)
+pub enum VecIntOp {
+    Add,
+    Sub,
+    Mul,
+    Saturate { sub: bool, unsigned: bool },
+    NarrowSat { in_unsigned: bool, out_unsigned: bool },
+    ShiftSat { amount: u8, in_unsigned: bool, out_unsigned: bool },
+    ShiftNarrowSat { amount: u8, round: bool, in_unsigned: bool, out_unsigned: bool },
+    SaturateUnary { absolute: bool },
+    HalfSub { unsigned: bool },
+    WidenPair { unsigned: bool },
+    Reduce { op: u8, unsigned: bool },
+    AccMul { sub: bool },
+    Compare { cond: IntCond },
+    TestBits,
+    MinMax { max: bool, unsigned: bool },
+    Pair { op: VecPairOp },
+    Logic { op: u8 },
+    Abs,
+    Neg,
+    Not,
+    FpSign { negate: bool },
+    FpMask { relation: FloatCond, absolute: bool, swap: bool },
+    Left { amount: u8 },
+    Right { amount: u8, unsigned: bool, round: bool, add: bool },
+    WidenLeft { amount: u8, unsigned: bool },
+    NarrowRight { amount: u8, round: bool },
+    NarrowHigh { sub: bool, round: bool },
+    ShiftInsert { amount: u8, left: bool },
+    VariableShift { unsigned: bool, round: bool },
+    Widen { lop: i32, unsigned: bool },
+    AbsDiff { unsigned: bool, add: bool },
+    HalfAdd { unsigned: bool, round: bool },
+}
+
+@derive(Copy, Eq)
+pub struct VecIntPlan {
+    pub op: VecIntOp
+    pub left: VecInput
+    pub right: VecInput
+    pub acc: VecInput
+    pub size: u8
+    pub count: u8
+}
+
+@derive(Copy, Eq)
+pub enum TrapKind {
+    Undefined,
+    Break { imm: u16 },
+}
+
+@derive(Copy, Eq)
+pub enum ServiceKind {
+    Ticks,
+    TickHz,
+    Pacga,
+    FpcrSync,
+}
+
+@derive(Copy, Eq)
+pub struct ServiceArgs {
+    pub len: u8
+    pub a0: u32
+    pub a1: u32
+}
+
+@derive(Copy, Eq)
+pub enum Stmt {
+    Let { tmp: u8, expr: u32 },
+    SetReg { reg: u8, expr: u32 },
+    SetSp { expr: u32 },
+    SetNzcv { expr: u32 },
+    SetSysReg { reg: SysReg, expr: u32 },
+    SetV { reg: u8, lo: u32, hi: u32 },
+    SetVHalf { reg: u8, hi: bool, expr: u32 },
+    Store { size: u8, addr: u32, value: u32 },
+    AtomicStore { size: u8, addr: u32, value: u32 },
+    Monitor { addr: u32, lo: u32, hi: u32 },
+    StoreExclusive { size: u8, addr: u32, lo: u32, hi: u32, status: u8 },
+    Fence,
+    ClearExclusive,
+    Svc { imm: u16 },
+    CpuOp { op: u32 },
+    Fp { plan: FpArith },
+    FpFromInt { plan: FpIntConv },
+    FpCompare { plan: FpCompare },
+    FpToInt { plan: FpToInt },
+    VectorInt { plan: VecIntPlan },
+    VectorLaneCopy { dst: u8, d_index: u8, src: u8, s_index: u8, size: u8 },
+    VectorMemory { plan: VecMemPlan, address: u32 },
+    SetPackedV { reg: u8, upper: bool },
+    VectorTable { first: u8, count: u8, indices: u8, has_keep: bool, keep: u8, wide: bool },
+    VectorShuffle { s0: u8, s1: u8, mask: [u8; 16], wide: bool },
+    Service { kind: ServiceKind, args: ServiceArgs, has_result: bool, result: u8 },
+    Trap { kind: TrapKind },
+    Jump { target: u64 },
+    JumpIf { cond: u32, target: u64 },
+    JumpIndirect { target: u32 },
+    Call { target: u64 },
+    CallIndirect { target: u32 },
+    Return { target: u32 },
+    Undefined { word: u32 },
+}
+
+@derive(Copy, Eq)
+pub enum Control {
+    Fallthrough,
+    Jump { target: u64 },
+    JumpIf { target: u64 },
+    JumpIndirect,
+    Call { target: u64 },
+    CallIndirect,
+    Return,
+    Undefined,
+}
+
+@derive(Eq)
+pub struct Insn {
+    pub addr: u64
+    pub word: u32
+    pub exprs: Vec<IrExpr>
+    pub stmts: Vec<Stmt>
+}
+
+pub fn Insn.new(addr: u64, word: u32) -> Insn {
+    Insn { addr, word, exprs: [], stmts: [] }
+}
+
+pub fn Insn.control(i: Insn) -> Control {
+    if i.stmts.is_empty() {
+        return .Fallthrough
+    }
+    match i.stmts[i.stmts.len() - 1u64] {
+        .Jump { target } => .Jump { target }
+        .JumpIf { target, .. } => .JumpIf { target }
+        .JumpIndirect { .. } => .JumpIndirect
+        .Call { target } => .Call { target }
+        .CallIndirect { .. } => .CallIndirect
+        .Return { .. } => .Return
+        .Undefined { .. } => .Undefined
+        .Trap { .. } => .Undefined
+        _ => .Fallthrough
+    }
+}
+
+pub fn Insn.body_len(i: Insn) -> u64 {
+    match i.control() {
+        .Fallthrough => i.stmts.len()
+        _ => i.stmts.len() - 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn Insn.next(i: Insn) -> u64 {
+    i.addr + 4u64
+}
+
+pub fn Insn.add_expr(mut i: Insn, e: IrExpr) -> u32 {
+    let id = i.exprs.len().to_u32()
+    i.exprs.push(e)
+    id
+}
+
+pub fn Insn.c(mut i: Insn, v: u64) -> u32 { i.add_expr(.Const { val: v }) }
+pub fn Insn.t(mut i: Insn, n: u8) -> u32 { i.add_expr(.Tmp { id: n }) }
+pub fn Insn.vlo(mut i: Insn, reg: u32) -> u32 { i.add_expr(.V { reg: reg.to_u8(), hi: false }) }
+pub fn Insn.vhi(mut i: Insn, reg: u32) -> u32 { i.add_expr(.V { reg: reg.to_u8(), hi: true }) }
+pub fn Insn.load(mut i: Insn, size: u8, addr: u32) -> u32 { i.add_expr(.Load { size, addr }) }
+
+pub fn Insn.op1(mut i: Insn, op: IrOp, a0: u32) -> u32 {
+    i.add_expr(.Op { op, args: OpArgs { len: 1u8, a0, a1: NO_IR_EXPR, a2: NO_IR_EXPR, a3: NO_IR_EXPR, a4: NO_IR_EXPR } })
+}
+
+pub fn Insn.op2(mut i: Insn, op: IrOp, a0: u32, a1: u32) -> u32 {
+    i.add_expr(.Op { op, args: OpArgs { len: 2u8, a0, a1, a2: NO_IR_EXPR, a3: NO_IR_EXPR, a4: NO_IR_EXPR } })
+}
+
+pub fn Insn.op3(mut i: Insn, op: IrOp, a0: u32, a1: u32, a2: u32) -> u32 {
+    i.add_expr(.Op { op, args: OpArgs { len: 3u8, a0, a1, a2, a3: NO_IR_EXPR, a4: NO_IR_EXPR } })
+}
+
+pub fn Insn.op4(mut i: Insn, op: IrOp, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
+    i.add_expr(.Op { op, args: OpArgs { len: 4u8, a0, a1, a2, a3, a4: NO_IR_EXPR } })
+}
+
+pub fn Insn.op5(mut i: Insn, op: IrOp, a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
+    i.add_expr(.Op { op, args: OpArgs { len: 5u8, a0, a1, a2, a3, a4 } })
+}

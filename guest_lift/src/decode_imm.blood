@@ -1,0 +1,138 @@
+namespace guest_lift
+
+// Data-processing immediate decoder (plain bitfields, no yaxpeax dependency).
+// Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
+
+@overflow(wrap)
+pub fn decode_dp_imm(pc: u64, w: u32) -> Option<Insn> {
+    let insn = Insn.new(pc, w)
+    let rd = bits(w, 0u32, 5u32)
+    let rn = bits(w, 5u32, 5u32)
+    let sf = (w >> 31u32) == 1u32
+
+    if bits(w, 24u32, 5u32) == 0b10000u32 {
+        let imm = sext_u64(((bits(w, 5u32, 19u32) << 2u32) | bits(w, 29u32, 2u32)).to_u64(), 21u32)
+        let page_mask = 0xfffu64 ^ std.u64.MAX
+        let value = if (w >> 31u32) == 0u32 {
+            pc + imm
+        } else {
+            (pc & page_mask) + (imm << 12u64)
+        }
+        let c = insn.c(value)
+        ir_wz(mut insn, rd, c)
+        return .Some(insn)
+    }
+
+    match bits(w, 23u32, 6u32) {
+        0b100010u32 => {
+            let sub = bits(w, 30u32, 1u32) == 1u32
+            let set_flags = bits(w, 29u32, 1u32) == 1u32
+            let sh = bits(w, 22u32, 1u32)
+            let imm = bits(w, 10u32, 12u32).to_u64() << (if sh == 1u32 { 12u64 } else { 0u64 })
+            let a = ir_rsp(mut insn, rn)
+            let b = insn.c(imm)
+            ir_addsub(mut insn, sf, sub, set_flags, a, b, rd, true)
+            .Some(insn)
+        }
+        0b100100u32 => {
+            let n = bits(w, 22u32, 1u32)
+            if !sf && n == 1u32 {
+                return .None
+            }
+            let datasize = if sf { 64u32 } else { 32u32 }
+            let .Some(bm) = decode_a64_bit_masks(n, bits(w, 10u32, 6u32), bits(w, 16u32, 6u32), true, datasize) else {
+                return .None
+            }
+            let opc = bits(w, 29u32, 2u32)
+            let o: IrOp = match opc {
+                0u32 => .And
+                1u32 => .Or
+                2u32 => .Xor
+                _ => .And
+            }
+            let a = ir_rz(mut insn, rn)
+            let b = insn.c(bm.wmask)
+            let raw = insn.op2(o, a, b)
+            let val = ir_width(mut insn, raw, sf)
+            insn.stmts.push(.Let { tmp: 0u8, expr: val })
+            let t0 = insn.t(0u8)
+            if opc == 3u32 {
+                let fl = ir_logic_flags(mut insn, sf, t0)
+                insn.stmts.push(.SetNzcv { expr: fl })
+                ir_wz(mut insn, rd, t0)
+            } else {
+                ir_wsp(mut insn, rd, t0)
+            }
+            .Some(insn)
+        }
+        0b100101u32 => {
+            let opc = bits(w, 29u32, 2u32)
+            let hw = bits(w, 21u32, 2u32)
+            if opc == 1u32 || (!sf && hw >= 2u32) {
+                return .None
+            }
+            let shift = (hw * 16u32).to_u64()
+            let imm = bits(w, 5u32, 16u32).to_u64() << shift
+            let mask = if sf { std.u64.MAX } else { 0xffff_ffffu64 }
+            let val = match opc {
+                0u32 => insn.c((imm ^ std.u64.MAX) & mask)
+                2u32 => insn.c(imm)
+                _ => {
+                    let old = ir_rz(mut insn, rd)
+                    let clr = insn.c((0xffffu64 << shift) ^ std.u64.MAX)
+                    let kept = insn.op2(.And, old, clr)
+                    let ic = insn.c(imm)
+                    let orr = insn.op2(.Or, kept, ic)
+                    ir_width(mut insn, orr, sf)
+                }
+            }
+            ir_wz(mut insn, rd, val)
+            .Some(insn)
+        }
+        0b100110u32 => {
+            let opc = bits(w, 29u32, 2u32)
+            let n = bits(w, 22u32, 1u32)
+            let immr = bits(w, 16u32, 6u32)
+            let imms = bits(w, 10u32, 6u32)
+            let sf_u: u32 = if sf { 1u32 } else { 0u32 }
+            if opc == 3u32 || sf_u != n || (!sf && (immr >= 32u32 || imms >= 32u32)) {
+                return .None
+            }
+            let datasize = if sf { 64u32 } else { 32u32 }
+            let .Some(bm) = decode_a64_bit_masks(n, imms, immr, false, datasize) else {
+                return .None
+            }
+            let src = ir_rz(mut insn, rn)
+            let r = insn.c(immr.to_u64())
+            let s = insn.c(imms.to_u64())
+            let wm = insn.c(bm.wmask)
+            let tm = insn.c(bm.tmask)
+            let val = if opc == 0u32 {
+                insn.op5(if sf { .Sbfm64 } else { .Sbfm32 }, src, r, s, wm, tm)
+            } else if opc == 1u32 {
+                let dst = ir_rz(mut insn, rd)
+                insn.op5(if sf { .Bfm64 } else { .Bfm32 }, dst, src, r, wm, tm)
+            } else {
+                insn.op4(if sf { .Ubfm64 } else { .Ubfm32 }, src, r, wm, tm)
+            }
+            ir_wz(mut insn, rd, val)
+            .Some(insn)
+        }
+        0b100111u32 => {
+            let n = bits(w, 22u32, 1u32)
+            let lsb = bits(w, 10u32, 6u32)
+            let sf_u: u32 = if sf { 1u32 } else { 0u32 }
+            if bits(w, 29u32, 2u32) != 0u32 || bits(w, 21u32, 1u32) != 0u32 || sf_u != n || (!sf && lsb >= 32u32) {
+                return .None
+            }
+            let rm = bits(w, 16u32, 5u32)
+            let a = ir_rz(mut insn, rn)
+            let b = ir_rz(mut insn, rm)
+            let lc = insn.c(lsb.to_u64())
+            let val = insn.op3(if sf { .Extr64 } else { .Extr32 }, a, b, lc)
+            ir_wz(mut insn, rd, val)
+            .Some(insn)
+        }
+        _ => .None
+    }
+}

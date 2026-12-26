@@ -1,0 +1,191 @@
+namespace guest_lift
+
+// Top-level AArch64 instruction decoder and validator
+// (mirrors `lifter/src/native/a64/mod.rs`, `validate.rs`, and `discover.rs:route_insn`).
+
+pub fn lift_scalar(pc: u64, w: u32) -> Option<Insn> {
+    let cls = (w >> 25u32) & 0x0fu32
+    if cls == 0b1000u32 || cls == 0b1001u32 {
+        decode_dp_imm(pc, w)
+    } else if cls == 0b1010u32 || cls == 0b1011u32 {
+        decode_branch_sys(pc, w)
+    } else if cls == 0b0100u32 || cls == 0b0110u32 || cls == 0b1100u32 || cls == 0b1110u32 {
+        decode_load_store(pc, w)
+    } else if cls == 0b0101u32 || cls == 0b1101u32 {
+        decode_dp_reg(pc, w)
+    } else if cls == 0b1111u32 {
+        decode_fmov_transfer(pc, w)
+    } else {
+        .None
+    }
+}
+
+fn validate_expr(exprs: [IrExpr], id: u32) -> bool {
+    match exprs[id.to_u64()] {
+        .Const { .. } => true
+        .Reg { .. } => true
+        .Sp => true
+        .Nzcv => true
+        .Tmp { .. } => true
+        .V { .. } => true
+        .SysReg { reg } => reg == .TpidrEl0 || reg == .TpidrroEl0
+        .Load { size, addr } => (size == 1u8 || size == 2u8 || size == 4u8 || size == 8u8) && validate_expr(exprs, addr)
+        .AtomicLoad { size, addr } => (size == 1u8 || size == 2u8 || size == 4u8 || size == 8u8) && validate_expr(exprs, addr)
+        .AtomicCas { size, addr, expected, value } => {
+            (size == 1u8 || size == 2u8 || size == 4u8 || size == 8u8)
+                && validate_expr(exprs, addr)
+                && validate_expr(exprs, expected)
+                && validate_expr(exprs, value)
+        }
+        .Op { op, args } => {
+            match op {
+                .Crc32 => return false
+                .Crc32c => return false
+                .Cls64 => ()
+                _ => ()
+            }
+            let const_start: u8 = match op {
+                .Ubfm64 => 1u8
+                .Ubfm32 => 1u8
+                .Sbfm64 => 1u8
+                .Sbfm32 => 1u8
+                .Cond => 1u8
+                .Bfm64 => 2u8
+                .Bfm32 => 2u8
+                .Extr64 => 2u8
+                .Extr32 => 2u8
+                _ => args.len
+            }
+            let slots = [args.a0, args.a1, args.a2, args.a3, args.a4]
+            for i in 0..args.len {
+                let aid = slots[i.to_u64()]
+                if i >= const_start {
+                    match exprs[aid.to_u64()] {
+                        .Const { .. } => ()
+                        _ => return false
+                    }
+                }
+                if !validate_expr(exprs, aid) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn validate_scalar(insn: Insn) -> bool {
+    let w = insn.word
+    if (((w >> 24u32) & 0x3fu32) == 0b001000u32 && !ordered_supported(w))
+        || (w & 0xffff_f01fu32) == 0xd503_301fu32
+    {
+        return false
+    }
+    if (w & 0xffff_f01fu32) == 0xd503_201fu32 && w != 0xd503_201fu32 && !pauth_is_hint(w) {
+        return false
+    }
+    if (w & 0xfff8_0000u32) == 0xd508_0000u32 {
+        return false
+    }
+    let exprs = insn.exprs.view_of()
+    for i in 0..insn.stmts.len() {
+        let ok = match insn.stmts[i] {
+            .Let { expr, .. } => validate_expr(exprs, expr)
+            .SetReg { expr, .. } => validate_expr(exprs, expr)
+            .SetSp { expr } => validate_expr(exprs, expr)
+            .SetNzcv { expr } => validate_expr(exprs, expr)
+            .SetSysReg { reg, expr } => reg == .TpidrEl0 && validate_expr(exprs, expr)
+            .SetVHalf { expr, .. } => validate_expr(exprs, expr)
+            .JumpIf { cond, .. } => validate_expr(exprs, cond)
+            .JumpIndirect { target } => validate_expr(exprs, target)
+            .CallIndirect { target } => validate_expr(exprs, target)
+            .Return { target } => validate_expr(exprs, target)
+            .SetV { lo, hi, .. } => validate_expr(exprs, lo) && validate_expr(exprs, hi)
+            .Store { size, addr, value } => {
+                (size == 1u8 || size == 2u8 || size == 4u8 || size == 8u8)
+                    && validate_expr(exprs, addr) && validate_expr(exprs, value)
+            }
+            .AtomicStore { size, addr, value } => {
+                (size == 1u8 || size == 2u8 || size == 4u8 || size == 8u8)
+                    && validate_expr(exprs, addr) && validate_expr(exprs, value)
+            }
+            .Jump { .. } => true
+            .Call { .. } => true
+            .Svc { .. } => true
+            _ => false
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn is_unallocated_trap(word: u32) -> bool {
+    let cls = (word >> 25u32) & 0x0fu32
+    (cls & 0b1110u32) != 0b1000u32
+        && (cls & 0b1110u32) != 0b1010u32
+        && (cls & 0b0101u32) != 0b0100u32
+        && (cls & 0b0111u32) != 0b0101u32
+        && (cls & 0b0111u32) != 0b0111u32
+}
+
+pub fn route_insn(pc: u64, word: u32) -> Insn fails { Error } {
+    if decode_extended(pc, word) is .Some(i) {
+        return i
+    }
+    if lift_scalar(pc, word) is .Some(i) {
+        match i.control() {
+            .Undefined => ()
+            _ => {
+                if validate_scalar(i) {
+                    return i
+                }
+            }
+        }
+    }
+    if decode_fp(pc, word) is .Some(i) {
+        return i
+    }
+    if decode_vector_copy(pc, word) is .Some(i) {
+        return i
+    }
+    if cpu_runtime.classify_operation(word) is .Some(op) {
+        if op == cpu_runtime.OP_VECTOR_FP_MISC || op == cpu_runtime.OP_SCALAR_FP {
+            if decode_fp_status(pc, word, op == cpu_runtime.OP_SCALAR_FP) is .Some(i) {
+                return i
+            }
+            if decode_fp_int_cast(pc, word) is .Some(i) {
+                return i
+            }
+        }
+        if op == cpu_runtime.OP_VECTOR_MEMORY {
+            if decode_vector_memory(pc, word) is .Some(i) {
+                return i
+            }
+        }
+        if op == cpu_runtime.OP_VECTOR_FP_MISC {
+            if decode_fp_misc(pc, word) is .Some(i) {
+                return i
+            }
+        }
+        if decode_vector_int(pc, word, op) is .Some(i) {
+            return i
+        }
+        let insn = Insn.new(pc, word)
+        insn.stmts.push(.CpuOp { op })
+        return insn
+    }
+    if (word & 0xffe0_001fu32) == 0xd420_0000u32 {
+        let insn = Insn.new(pc, word)
+        insn.stmts.push(.Trap { kind: .Break { imm: ((word >> 5u32) & 0xffffu32).to_u16() } })
+        return insn
+    }
+    if is_unallocated_trap(word) {
+        let insn = Insn.new(pc, word)
+        insn.stmts.push(.Trap { kind: .Undefined })
+        return insn
+    }
+    fail err_msg("unsupported lowering (0x${hex_lower(word.to_u64())})")
+}

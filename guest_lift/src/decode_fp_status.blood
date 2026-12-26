@@ -1,0 +1,75 @@
+namespace guest_lift
+
+// Typed FP compares and saturating FP-to-integer conversions.
+// Reuses `cpu_runtime.decode_float` and `cpu_runtime.decode_vector_fp_misc`.
+
+@overflow(wrap)
+pub fn decode_fp_status(pc: u64, word: u32, scalar: bool) -> Option<Insn> {
+    let n = bits(word, 5u32, 5u32).to_u8()
+    let m = bits(word, 16u32, 5u32).to_u8()
+    let fp64 = bits(word, 22u32, 1u32) != 0u32
+    let insn = Insn.new(pc, word)
+    if scalar {
+        let .Some(kind) = cpu_runtime.decode_float(word) else { return .None }
+        match kind {
+            .Compare => {
+                let cmp_zero = (word & 8u32) != 0u32
+                insn.stmts.push(.FpCompare {
+                    plan: FpCompare { n, has_m: !cmp_zero, m, wide: fp64, has_cond: false, cc: 0u8, nzcv_fallback: 0u8 },
+                })
+            }
+            .CompareIf => {
+                let cc = bits(word, 12u32, 4u32).to_u8()
+                insn.stmts.push(.FpCompare {
+                    plan: FpCompare {
+                        n,
+                        has_m: true,
+                        m,
+                        wide: fp64,
+                        has_cond: cc < 14u8,
+                        cc,
+                        nzcv_fallback: (word & 15u32).to_u8(),
+                    },
+                })
+            }
+            .FpToInt { fbits, rm } => {
+                if rm < 0i32 || rm > 3i32 {
+                    return .None
+                }
+                insn.stmts.push(.FpToInt {
+                    plan: FpToInt {
+                        source: n,
+                        source_wide: fp64,
+                        wide: (word >> 31u32) != 0u32,
+                        unsigned: (word & (1u32 << 16u32)) != 0u32,
+                        count: 1u8,
+                        fraction: fbits.to_u8(),
+                        round: rm.to_u8(),
+                        destination: .General { reg: (word & 31u32).to_u8() },
+                    },
+                })
+            }
+            _ => return .None
+        }
+    } else {
+        let .Some(p) = cpu_runtime.decode_vector_fp_misc(word) else { return .None }
+        let .FpToInt { rm } = p.kind else { return .None }
+        if rm < 0i32 || rm > 3i32 {
+            return .None
+        }
+        let count = (if p.scalar { 1u32 } else { (8u32 << (if p.q { 1u32 } else { 0u32 })) >> p.size }).to_u8()
+        insn.stmts.push(.FpToInt {
+            plan: FpToInt {
+                source: n,
+                source_wide: fp64,
+                wide: fp64,
+                unsigned: p.unsigned,
+                count,
+                fraction: 0u8,
+                round: rm.to_u8(),
+                destination: .Vector { reg: (word & 31u32).to_u8() },
+            },
+        })
+    }
+    .Some(insn)
+}

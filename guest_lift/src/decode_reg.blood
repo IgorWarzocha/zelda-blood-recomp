@@ -1,0 +1,238 @@
+namespace guest_lift
+
+// Data-processing register decoder.
+// Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
+
+@overflow(wrap)
+pub fn decode_dp_reg(pc: u64, w: u32) -> Option<Insn> {
+    let insn = Insn.new(pc, w)
+    let sf = (w >> 31u32) == 1u32
+    let rd = bits(w, 0u32, 5u32)
+    let rn = bits(w, 5u32, 5u32)
+    let rm = bits(w, 16u32, 5u32)
+
+    match bits(w, 24u32, 5u32) {
+        0b01010u32 => {
+            let imm6 = bits(w, 10u32, 6u32)
+            if !sf && imm6 >= 32u32 {
+                return .None
+            }
+            let r_m = ir_rz(mut insn, rm)
+            let b = ir_shifted(mut insn, r_m, bits(w, 22u32, 2u32), imm6, sf)
+            if bits(w, 21u32, 1u32) == 1u32 {
+                b = insn.op1(.Not, b)
+            }
+            let opc = bits(w, 29u32, 2u32)
+            let o: IrOp = match opc {
+                0u32 => .And
+                1u32 => .Or
+                2u32 => .Xor
+                _ => .And
+            }
+            let a = ir_rz(mut insn, rn)
+            let raw = insn.op2(o, a, b)
+            let val = ir_width(mut insn, raw, sf)
+            insn.stmts.push(.Let { tmp: 0u8, expr: val })
+            let t0 = insn.t(0u8)
+            if opc == 3u32 {
+                let fl = ir_logic_flags(mut insn, sf, t0)
+                insn.stmts.push(.SetNzcv { expr: fl })
+            }
+            ir_wz(mut insn, rd, t0)
+            return .Some(insn)
+        }
+        0b01011u32 => {
+            let sub = bits(w, 30u32, 1u32) == 1u32
+            let s = bits(w, 29u32, 1u32) == 1u32
+            if bits(w, 21u32, 1u32) == 0u32 {
+                let kind = bits(w, 22u32, 2u32)
+                let imm6 = bits(w, 10u32, 6u32)
+                if kind == 3u32 || (!sf && imm6 >= 32u32) {
+                    return .None
+                }
+                let a = ir_rz(mut insn, rn)
+                let r_m = ir_rz(mut insn, rm)
+                let b = ir_shifted(mut insn, r_m, kind, imm6, sf)
+                ir_addsub(mut insn, sf, sub, s, a, b, rd, false)
+                return .Some(insn)
+            }
+            let imm3 = bits(w, 10u32, 3u32)
+            if bits(w, 22u32, 2u32) != 0u32 || imm3 > 4u32 {
+                return .None
+            }
+            let a = ir_rsp(mut insn, rn)
+            let r_m = ir_rz(mut insn, rm)
+            let b = ir_extended(mut insn, r_m, bits(w, 13u32, 3u32), imm3)
+            ir_addsub(mut insn, sf, sub, s, a, b, rd, true)
+            return .Some(insn)
+        }
+        0b11011u32 => {
+            if bits(w, 29u32, 2u32) != 0u32 {
+                return .None
+            }
+            let o0 = bits(w, 15u32, 1u32) == 1u32
+            let ra = ir_rz(mut insn, bits(w, 10u32, 5u32))
+            let a = ir_rz(mut insn, rn)
+            let b = ir_rz(mut insn, rm)
+            let op3 = bits(w, 21u32, 3u32)
+            let val: u32 = if op3 == 0b000u32 {
+                let prod = insn.op2(.Mul, a, b)
+                let res = insn.op2(if o0 { .Sub } else { .Add }, ra, prod)
+                ir_width(mut insn, res, sf)
+            } else if op3 == 0b001u32 && sf {
+                let sa = insn.op1(.Sext32, a)
+                let sb = insn.op1(.Sext32, b)
+                let prod = insn.op2(.Mul, sa, sb)
+                insn.op2(if o0 { .Sub } else { .Add }, ra, prod)
+            } else if op3 == 0b101u32 && sf {
+                let za = insn.op1(.Zext32, a)
+                let zb = insn.op1(.Zext32, b)
+                let prod = insn.op2(.Mul, za, zb)
+                insn.op2(if o0 { .Sub } else { .Add }, ra, prod)
+            } else if op3 == 0b010u32 && !o0 && sf {
+                insn.op2(.Smulh, a, b)
+            } else if op3 == 0b110u32 && !o0 && sf {
+                insn.op2(.Umulh, a, b)
+            } else {
+                return .None
+            }
+            ir_wz(mut insn, rd, val)
+            return .Some(insn)
+        }
+        _ => ()
+    }
+
+    match bits(w, 21u32, 8u32) {
+        0b1101_0000u32 => {
+            if bits(w, 10u32, 6u32) != 0u32 {
+                return .None
+            }
+            let sub = bits(w, 30u32, 1u32) == 1u32
+            let s = bits(w, 29u32, 1u32) == 1u32
+            let a = ir_rz(mut insn, rn)
+            let b_raw = ir_rz(mut insn, rm)
+            let b = if sub { insn.op1(.Not, b_raw) } else { b_raw }
+            let nz = insn.add_expr(.Nzcv)
+            let carry = insn.op1(.Carry, nz)
+            insn.stmts.push(.Let { tmp: 0u8, expr: a })
+            insn.stmts.push(.Let { tmp: 1u8, expr: b })
+            insn.stmts.push(.Let { tmp: 2u8, expr: carry })
+            let t0 = insn.t(0u8)
+            let t1 = insn.t(1u8)
+            let t2 = insn.t(2u8)
+            if s {
+                let fl = ir_add_flags(mut insn, sf, t0, t1, t2)
+                insn.stmts.push(.SetNzcv { expr: fl })
+            }
+            let s1 = insn.op2(.Add, t0, t1)
+            let s2 = insn.op2(.Add, s1, t2)
+            let res = ir_width(mut insn, s2, sf)
+            ir_wz(mut insn, rd, res)
+            .Some(insn)
+        }
+        0b1101_0010u32 => {
+            if bits(w, 29u32, 1u32) != 1u32 || bits(w, 10u32, 1u32) != 0u32 || bits(w, 4u32, 1u32) != 0u32 {
+                return .None
+            }
+            let sub = bits(w, 30u32, 1u32) == 1u32
+            let b_raw = if bits(w, 11u32, 1u32) == 1u32 {
+                insn.c(rm.to_u64())
+            } else {
+                ir_rz(mut insn, rm)
+            }
+            let b = if sub { insn.op1(.Not, b_raw) } else { b_raw }
+            let carry = insn.c(if sub { 1u64 } else { 0u64 })
+            let a = ir_rz(mut insn, rn)
+            let flags = ir_add_flags(mut insn, sf, a, b, carry)
+            let cc = insn.c(bits(w, 12u32, 4u32).to_u64())
+            let nz = insn.add_expr(.Nzcv)
+            let cond = insn.op2(.Cond, nz, cc)
+            let fallback = insn.c(bits(w, 0u32, 4u32).to_u64() << 28u64)
+            let sel = insn.op3(.Select, cond, flags, fallback)
+            insn.stmts.push(.SetNzcv { expr: sel })
+            .Some(insn)
+        }
+        0b1101_0100u32 => {
+            let op2bits = bits(w, 10u32, 2u32)
+            if bits(w, 29u32, 1u32) != 0u32 || op2bits > 1u32 {
+                return .None
+            }
+            let b_raw = ir_rz(mut insn, rm)
+            let op30 = bits(w, 30u32, 1u32)
+            let b = if op30 == 0u32 && op2bits == 0u32 {
+                b_raw
+            } else if op30 == 0u32 {
+                let one = insn.c(1u64)
+                insn.op2(.Add, b_raw, one)
+            } else if op2bits == 0u32 {
+                insn.op1(.Not, b_raw)
+            } else {
+                let zero = insn.c(0u64)
+                insn.op2(.Sub, zero, b_raw)
+            }
+            let cc = insn.c(bits(w, 12u32, 4u32).to_u64())
+            let nz = insn.add_expr(.Nzcv)
+            let cond = insn.op2(.Cond, nz, cc)
+            let a = ir_rz(mut insn, rn)
+            let sel = insn.op3(.Select, cond, a, b)
+            let res = ir_width(mut insn, sel, sf)
+            ir_wz(mut insn, rd, res)
+            .Some(insn)
+        }
+        0b1101_0110u32 => {
+            if bits(w, 29u32, 1u32) != 0u32 {
+                return .None
+            }
+            let opcode = bits(w, 10u32, 6u32)
+            let val: u32 = if bits(w, 30u32, 1u32) == 0u32 {
+                if opcode >= 0x10u32 && opcode <= 0x17u32 {
+                    if ((opcode & 3u32) == 3u32) != sf {
+                        return .None
+                    }
+                    let o: IrOp = if (opcode & 4u32) == 0u32 { .Crc32 } else { .Crc32c }
+                    let a = ir_rz(mut insn, rn)
+                    let b = ir_rz(mut insn, rm)
+                    let sz = insn.c((opcode & 3u32).to_u64())
+                    let res = insn.op3(o, a, b, sz)
+                    ir_wz(mut insn, rd, res)
+                    return .Some(insn)
+                }
+                let o: IrOp = if opcode == 2u32 {
+                    if sf { .Udiv64 } else { .Udiv32 }
+                } else if opcode == 3u32 {
+                    if sf { .Sdiv64 } else { .Sdiv32 }
+                } else if opcode >= 8u32 && opcode <= 11u32 {
+                    ir_shift_op(opcode - 8u32, sf)
+                } else {
+                    return .None
+                }
+                let a = ir_rz(mut insn, rn)
+                let b = ir_rz(mut insn, rm)
+                insn.op2(o, a, b)
+            } else {
+                if rm != 0u32 {
+                    return .None
+                }
+                let o: IrOp = match (opcode, sf) {
+                    (0u32, true) => .Rbit64
+                    (0u32, false) => .Rbit32
+                    (1u32, true) => .Rev16x4
+                    (1u32, false) => .Rev16x2
+                    (2u32, true) => .Rev32x2
+                    (2u32, false) => .Rev32
+                    (3u32, true) => .Rev64
+                    (4u32, true) => .Clz64
+                    (4u32, false) => .Clz32
+                    (5u32, true) => .Cls64
+                    (5u32, false) => .Cls32
+                    _ => return .None
+                }
+                let a = ir_rz(mut insn, rn)
+                insn.op1(o, a)
+            }
+            ir_wz(mut insn, rd, val)
+            .Some(insn)
+        }
+        _ => .None
+    }
+}

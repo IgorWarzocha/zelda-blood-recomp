@@ -1,0 +1,198 @@
+namespace guest_lift
+
+// Extended direct lowerings: LSE atomics, MTE tag stores, SIMD immediate, system ops.
+// Mirrors `lifter/src/native/a64/extended.rs`.
+
+@overflow(wrap)
+fn decode_lse(pc: u64, w: u32) -> Option<Insn> {
+    if (w & 0x3f20_0c00u32) != 0x3820_0000u32 {
+        return .None
+    }
+    let size = (1u32 << bits(w, 30u32, 2u32)).to_u8()
+    let rt = bits(w, 0u32, 5u32)
+    let rs = bits(w, 16u32, 5u32)
+    let op_code = bits(w, 12u32, 4u32)
+    let insn = Insn.new(pc, w)
+    let addr = ir_rsp(mut insn, bits(w, 5u32, 5u32))
+    let access: u32 = if op_code == 12u32 && rs == 31u32 && bits(w, 22u32, 2u32) == 2u32 {
+        insn.add_expr(.AtomicLoad { size, addr })
+    } else {
+        let op: AtomicRmwOp = match op_code {
+            0u32 => .Add
+            1u32 => .And
+            2u32 => .Xor
+            3u32 => .Or
+            4u32 => .Smax
+            5u32 => .Smin
+            6u32 => .Umax
+            7u32 => .Umin
+            8u32 => .Xchg
+            _ => return .None
+        }
+        let rs_e = ir_rz(mut insn, rs)
+        let val = if op_code == 1u32 { insn.op1(.Not, rs_e) } else { rs_e }
+        insn.add_expr(.AtomicRmw { size, op, addr, value: val })
+    }
+    insn.stmts.push(.Let { tmp: 0u8, expr: access })
+    let t0 = insn.t(0u8)
+    ir_wz(mut insn, rt, t0)
+    .Some(insn)
+}
+
+@overflow(wrap)
+fn decode_tag_store(pc: u64, w: u32) -> Option<Insn> {
+    if (w & 0xffe0_0000u32) != 0xd920_0000u32 || bits(w, 10u32, 2u32) == 0u32 {
+        return .None
+    }
+    let insn = Insn.new(pc, w)
+    if bits(w, 10u32, 2u32) != 2u32 {
+        let rn = bits(w, 5u32, 5u32)
+        let off = sext_u64(bits(w, 12u32, 9u32).to_u64(), 9u32) << 4u64
+        let base = ir_rsp(mut insn, rn)
+        let oc = insn.c(off)
+        let sum = insn.op2(.Add, base, oc)
+        ir_wsp(mut insn, rn, sum)
+    }
+    .Some(insn)
+}
+
+fn simd_imm_half(mut ins: Insn, d: u32, mode: u32, op: u32, imm: u64, hi: bool) -> u32 {
+    if mode < 12u32 && (mode & 1u32) != 0u32 {
+        let src = if hi { ins.vhi(d) } else { ins.vlo(d) }
+        if op == 0u32 {
+            let ic = ins.c(imm)
+            ins.op2(.Or, src, ic)
+        } else {
+            let ic = ins.c(imm ^ std.u64.MAX)
+            ins.op2(.And, src, ic)
+        }
+    } else if op != 0u32 && mode < 14u32 {
+        ins.c(imm ^ std.u64.MAX)
+    } else {
+        ins.c(imm)
+    }
+}
+
+@overflow(wrap)
+fn decode_simd_immediate(pc: u64, w: u32) -> Option<Insn> {
+    if (w & 0x9ff8_0c00u32) != 0x0f00_0400u32 {
+        return .None
+    }
+    let q = bits(w, 30u32, 1u32)
+    let op = bits(w, 29u32, 1u32)
+    let mode = bits(w, 12u32, 4u32)
+    if mode == 15u32 && q == 0u32 && op != 0u32 {
+        return .None
+    }
+    let d = bits(w, 0u32, 5u32)
+    let imm8 = (bits(w, 16u32, 3u32) << 5u32) | bits(w, 5u32, 5u32)
+    let imm = simd_expand_imm(op, mode, imm8)
+    let insn = Insn.new(pc, w)
+    let lo = simd_imm_half(mut insn, d, mode, op, imm, false)
+    let hi = if q == 0u32 { insn.c(0u64) } else { simd_imm_half(mut insn, d, mode, op, imm, true) }
+    insn.stmts.push(.SetV { reg: d.to_u8(), lo, hi })
+    .Some(insn)
+}
+
+@overflow(wrap)
+fn decode_system_ext(pc: u64, w: u32) -> Option<Insn> {
+    let reg = bits(w, 0u32, 5u32)
+    if (w & 0xffff_0000u32) == 0xdac1_0000u32 && bits(w, 10u32, 6u32) <= 17u32 {
+        return .Some(Insn.new(pc, w))
+    }
+    if (w & 0xffe0_fc00u32) == 0x9ac0_3000u32 {
+        let insn = Insn.new(pc, w)
+        let a0 = ir_rz(mut insn, bits(w, 5u32, 5u32))
+        let a1 = ir_rsp(mut insn, bits(w, 16u32, 5u32))
+        insn.stmts.push(.Service {
+            kind: .Pacga,
+            args: ServiceArgs { len: 2u8, a0, a1 },
+            has_result: true,
+            result: 0u8,
+        })
+        let t0 = insn.t(0u8)
+        ir_wz(mut insn, reg, t0)
+        return .Some(insn)
+    }
+    if (w & 0xffff_f01fu32) == 0xd503_201fu32 {
+        return .Some(Insn.new(pc, w))
+    }
+    if (w & 0xffff_f01fu32) == 0xd503_301fu32 {
+        let insn = Insn.new(pc, w)
+        if bits(w, 5u32, 3u32) == 2u32 {
+            insn.stmts.push(.ClearExclusive)
+        } else {
+            insn.stmts.push(.Fence)
+        }
+        return .Some(insn)
+    }
+    let m31 = 0x1fu32 ^ 0xffff_ffffu32
+    if (w & 0xfff8_0000u32) == 0xd508_0000u32 {
+        if (w & m31) == 0xd50b_7420u32 {
+            return decode_branch_sys(pc, w)
+        }
+        return .Some(Insn.new(pc, w))
+    }
+    let insn = Insn.new(pc, w)
+    let key = w & m31
+    if key == 0xd53b_e040u32 || key == 0xd53b_e020u32 || key == 0xd53b_e000u32 {
+        let kind: ServiceKind = if key == 0xd53b_e000u32 { .TickHz } else { .Ticks }
+        insn.stmts.push(.Service {
+            kind,
+            args: ServiceArgs { len: 0u8, a0: NO_IR_EXPR, a1: NO_IR_EXPR },
+            has_result: true,
+            result: 0u8,
+        })
+        let t0 = insn.t(0u8)
+        ir_wz(mut insn, reg, t0)
+        return .Some(insn)
+    }
+    if key == 0xd53b_4400u32 {
+        let e = insn.add_expr(.SysReg { reg: .Fpcr })
+        ir_wz(mut insn, reg, e)
+        return .Some(insn)
+    }
+    if key == 0xd53b_4420u32 {
+        let e = insn.add_expr(.SysReg { reg: .Fpsr })
+        ir_wz(mut insn, reg, e)
+        return .Some(insn)
+    }
+    if key == 0xd53b_00e0u32 {
+        let c = insn.c(4u64)
+        ir_wz(mut insn, reg, c)
+        return .Some(insn)
+    }
+    if key == 0xd53b_0020u32 {
+        let c = insn.c(0x8444_c004u64)
+        ir_wz(mut insn, reg, c)
+        return .Some(insn)
+    }
+    if key == 0xd51b_4400u32 {
+        let r = ir_rz(mut insn, reg)
+        let m = insn.c(0x07c0_0000u64)
+        let v = insn.op2(.And, r, m)
+        insn.stmts.push(.SetSysReg { reg: .Fpcr, expr: v })
+        insn.stmts.push(.Service {
+            kind: .FpcrSync,
+            args: ServiceArgs { len: 0u8, a0: NO_IR_EXPR, a1: NO_IR_EXPR },
+            has_result: false,
+            result: 0u8,
+        })
+        return .Some(insn)
+    }
+    if key == 0xd51b_4420u32 {
+        let r = ir_rz(mut insn, reg)
+        let m = insn.c(0xf800_009fu64)
+        let v = insn.op2(.And, r, m)
+        insn.stmts.push(.SetSysReg { reg: .Fpsr, expr: v })
+        return .Some(insn)
+    }
+    .None
+}
+
+pub fn decode_extended(pc: u64, w: u32) -> Option<Insn> {
+    if decode_lse(pc, w) is .Some(i) { return .Some(i) }
+    if decode_tag_store(pc, w) is .Some(i) { return .Some(i) }
+    if decode_simd_immediate(pc, w) is .Some(i) { return .Some(i) }
+    decode_system_ext(pc, w)
+}

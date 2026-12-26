@@ -4,7 +4,7 @@ namespace cpu_runtime
 // Ported from `lifter/src/runtime/vector_copy.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)
-priv enum CopyKind {
+pub enum CopyKind {
     ScalarDup
     Dup
     DupGeneral
@@ -18,7 +18,7 @@ priv enum CopyKind {
 }
 
 @overflow(wrap)
-priv fn decode_vector_copy(w: u32) -> Option<CopyKind> {
+pub fn decode_vector_copy(w: u32) -> Option<CopyKind> {
     let q = cpu.bits(w, 30u32, 1u32)
     let op = cpu.bits(w, 29u32, 1u32)
     let size = cpu.bits(w, 22u32, 2u32)

@@ -1,0 +1,222 @@
+namespace guest_lift
+
+// Declared non-fallthrough continuations, patch alternatives, and projections per entry.
+// Mirrors `lifter/src/native/control.rs` and `patch.rs`.
+
+@derive(Eq)
+pub enum IndirectTargets {
+    None,
+    Cases { targets: Vec<u64> },
+    EntireEntry,
+}
+
+@derive(Eq)
+pub struct EntryPatch {
+    pub pc: u64
+    pub switch_idx: u32
+    pub original: u32
+    pub replacements: Vec<u32>
+}
+
+@derive(Copy, Eq)
+pub struct EntryProjection {
+    pub pc: u64
+    pub switch_idx: u32
+    pub original: u32
+    pub manager: u8
+    pub index: u8
+    pub view: u8
+    pub kind: u8
+    pub vector: u8
+    pub layout: [u16; 8]
+}
+
+@derive(Copy, Eq)
+pub struct PcTarget {
+    pub pc: u64
+    pub target: u64
+}
+
+@derive(Eq)
+pub struct IndirectSite {
+    pub pc: u64
+    pub targets: IndirectTargets
+}
+
+@derive(Eq)
+pub struct Continuations {
+    pub indirect: Vec<IndirectSite>
+    pub setjmp: Vec<PcTarget>
+    pub longjmp: Vec<u64>
+    pub spins: Vec<PcTarget>
+    pub patches: Vec<EntryPatch>
+    pub has_projection: bool
+    pub projection: EntryProjection
+}
+
+pub fn Continuations.empty() -> Continuations {
+    Continuations {
+        indirect: [],
+        setjmp: [],
+        longjmp: [],
+        spins: [],
+        patches: [],
+        has_projection: false,
+        projection: EntryProjection {
+            pc: 0u64, switch_idx: 0u32, original: 0u32,
+            manager: 0u8, index: 0u8, view: 0u8, kind: 0u8, vector: 0u8,
+            layout: [0u16; 8],
+        },
+    }
+}
+
+pub fn Continuations.has_indirect(c: Continuations) -> bool {
+    !c.indirect.is_empty()
+}
+
+pub fn Continuations.entire_entry(c: Continuations) -> bool {
+    for i in 0..c.indirect.len() {
+        if c.indirect[i].targets is .EntireEntry {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Continuations.opaque_edges(c: Continuations) -> bool {
+    c.entire_entry()
+        || !c.setjmp.is_empty()
+        || !c.longjmp.is_empty()
+        || !c.spins.is_empty()
+        || !c.patches.is_empty()
+        || c.has_projection
+}
+
+pub fn Continuations.has_special(c: Continuations) -> bool {
+    c.has_indirect() || c.opaque_edges()
+}
+
+pub fn Continuations.indirect_at(c: Continuations, pc: u64) -> Option<IndirectTargets> {
+    for i in 0..c.indirect.len() {
+        if c.indirect[i].pc == pc {
+            return .Some(c.indirect[i].targets.clone())
+        }
+    }
+    .None
+}
+
+pub fn Continuations.setjmp_target(c: Continuations, pc: u64) -> Option<u64> {
+    for i in 0..c.setjmp.len() {
+        if c.setjmp[i].pc == pc {
+            return .Some(c.setjmp[i].target)
+        }
+    }
+    .None
+}
+
+pub fn Continuations.is_longjmp(c: Continuations, pc: u64) -> bool {
+    for i in 0..c.longjmp.len() {
+        if c.longjmp[i] == pc {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Continuations.spin_target(c: Continuations, pc: u64) -> Option<u64> {
+    for i in 0..c.spins.len() {
+        if c.spins[i].pc == pc {
+            return .Some(c.spins[i].target)
+        }
+    }
+    .None
+}
+
+pub fn Continuations.patch_at(c: Continuations, pc: u64) -> Option<u64> {
+    for i in 0..c.patches.len() {
+        if c.patches[i].pc == pc {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn pc_in_entry(pc: u64, entry: u64, end: u64) -> bool {
+    pc >= entry && pc < end && (pc & 3u64) == 0u64
+}
+
+pub fn Continuations.validate(c: Continuations, entry: u64, end: u64) fails { Error } {
+    for i in 0..c.setjmp.len() {
+        if !pc_in_entry(c.setjmp[i].pc, entry, end) { fail err_msg("setjmp outside entry") }
+    }
+    for i in 0..c.longjmp.len() {
+        if !pc_in_entry(c.longjmp[i], entry, end) { fail err_msg("longjmp outside entry") }
+    }
+    for i in 0..c.spins.len() {
+        if !pc_in_entry(c.spins[i].pc, entry, end) || !pc_in_entry(c.spins[i].target, entry, end) || c.spins[i].target > c.spins[i].pc {
+            fail err_msg("invalid spin gate")
+        }
+    }
+    for i in 0..c.patches.len() {
+        let pc = c.patches[i].pc
+        if !pc_in_entry(pc, entry, end) || c.patches[i].replacements.is_empty() {
+            fail err_msg("invalid patch site")
+        }
+        if c.setjmp_target(pc).is_some() || c.is_longjmp(pc) || c.indirect_at(pc).is_some() || c.spin_target(pc).is_some() {
+            fail err_msg("patch overlaps control site")
+        }
+    }
+    if c.has_projection {
+        let p = c.projection
+        if !pc_in_entry(p.pc, entry, end) || c.has_indirect() || !c.setjmp.is_empty()
+            || p.vector >= 31u8 || p.manager >= 31u8 || p.index >= 31u8 || p.view >= 31u8 || p.kind >= 31u8
+            || c.patch_at(p.pc).is_some()
+        {
+            fail err_msg("invalid projection owner")
+        }
+    }
+    for i in 0..c.longjmp.len() {
+        if c.indirect_at(c.longjmp[i]).is_some() {
+            fail err_msg("longjmp overlaps computed branch")
+        }
+    }
+    for i in 0..c.indirect.len() {
+        let pc = c.indirect[i].pc
+        if !pc_in_entry(pc, entry, end) { fail err_msg("computed branch outside entry") }
+        match c.indirect[i].targets {
+            .Cases { targets } => {
+                if targets.is_empty() { fail err_msg("empty jump table") }
+                for j in 0..targets.len() {
+                    if !pc_in_entry(targets[j], entry, end) { fail err_msg("jump table target outside entry") }
+                    if j > 0u64 && targets[j - 1u64] >= targets[j] {
+                        fail err_msg("unsorted or duplicate jump table target")
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn insn_successors(insn: Insn, controls: Continuations) -> Vec<u64> {
+    let out: Vec<u64> = []
+    match insn.control() {
+        .Jump { target } => out.push(target)
+        .JumpIf { target } => {
+            out.push(target)
+            out.push(insn.next())
+        }
+        .Fallthrough => out.push(insn.next())
+        .Call { .. } => out.push(insn.next())
+        .CallIndirect => out.push(insn.next())
+        .JumpIndirect => {
+            if controls.indirect_at(insn.addr) is .Some(.Cases { targets }) {
+                for i in 0..targets.len() {
+                    out.push(targets[i])
+                }
+            }
+        }
+        _ => ()
+    }
+    out
+}

@@ -1,0 +1,203 @@
+namespace guest_lift
+
+// Branches, system registers, hints, barriers, and pointer authentication control flow.
+// Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
+
+pub fn pauth_is_hint(word: u32) -> bool {
+    word == 0xd503_20ffu32
+        || word == 0xd503_211fu32 || word == 0xd503_215fu32
+        || word == 0xd503_219fu32 || word == 0xd503_21dfu32
+        || word == 0xd503_231fu32 || word == 0xd503_233fu32
+        || word == 0xd503_235fu32 || word == 0xd503_237fu32
+        || word == 0xd503_239fu32 || word == 0xd503_23bfu32
+        || word == 0xd503_23dfu32 || word == 0xd503_23ffu32
+}
+
+@overflow(wrap)
+fn pauth_branch(mut insn: Insn, pc: u64, word: u32) -> bool {
+    if word == 0xd65f_0bffu32 || word == 0xd65f_0fffu32 {
+        let lr = insn.add_expr(.Reg { reg: 30u8 })
+        insn.stmts.push(.Return { target: lr })
+        return true
+    }
+    let hi10 = word & 0xffff_fc00u32
+    let two_reg = hi10 == 0xd71f_0800u32 || hi10 == 0xd71f_0c00u32
+        || hi10 == 0xd73f_0800u32 || hi10 == 0xd73f_0c00u32
+    let hi5 = word & 0xffff_fc1fu32
+    let zero_mod = hi5 == 0xd61f_081fu32 || hi5 == 0xd61f_0c1fu32
+        || hi5 == 0xd63f_081fu32 || hi5 == 0xd63f_0c1fu32
+    if !two_reg && !zero_mod {
+        return false
+    }
+    let target = ir_rz(mut insn, bits(word, 5u32, 5u32))
+    if (word & (1u32 << 21u32)) != 0u32 {
+        insn.stmts.push(.Let { tmp: 0u8, expr: target })
+        let lr_val = insn.c(pc + 4u64)
+        insn.stmts.push(.SetReg { reg: 30u8, expr: lr_val })
+        let t0 = insn.t(0u8)
+        insn.stmts.push(.CallIndirect { target: t0 })
+    } else {
+        insn.stmts.push(.JumpIndirect { target })
+    }
+    true
+}
+
+@overflow(wrap)
+pub fn decode_sysreg(w: u32) -> Option<SysReg> {
+    let key = (w | (1u32 << 21u32)) & (0x1fu32 ^ 0xffff_ffffu32)
+    match key {
+        0xd53b_d040u32 => .Some(.TpidrEl0)
+        0xd53b_d060u32 => .Some(.TpidrroEl0)
+        0xd53b_e040u32 => .Some(.CntvctEl0)
+        0xd53b_e020u32 => .Some(.CntpctEl0)
+        0xd53b_e000u32 => .Some(.CntfrqEl0)
+        0xd53b_4400u32 => .Some(.Fpcr)
+        0xd53b_4420u32 => .Some(.Fpsr)
+        0xd53b_00e0u32 => .Some(.DczidEl0)
+        0xd53b_0020u32 => .Some(.CtrEl0)
+        _ => .None
+    }
+}
+
+@overflow(wrap)
+pub fn decode_branch_sys(pc: u64, w: u32) -> Option<Insn> {
+    let insn = Insn.new(pc, w)
+
+    if bits(w, 26u32, 5u32) == 0b00101u32 {
+        let target = pc + sext_u64(bits(w, 0u32, 26u32).to_u64() << 2u64, 28u32)
+        if (w >> 31u32) == 1u32 {
+            let lr_val = insn.c(pc + 4u64)
+            insn.stmts.push(.SetReg { reg: 30u8, expr: lr_val })
+            insn.stmts.push(.Call { target })
+        } else {
+            insn.stmts.push(.Jump { target })
+        }
+        return .Some(insn)
+    }
+    if bits(w, 25u32, 6u32) == 0b011010u32 {
+        let sf = (w >> 31u32) == 1u32
+        let target = pc + sext_u64(bits(w, 5u32, 19u32).to_u64() << 2u64, 21u32)
+        let r = ir_rz(mut insn, bits(w, 0u32, 5u32))
+        let val = ir_width(mut insn, r, sf)
+        let z = insn.c(0u64)
+        let o: IrOp = if bits(w, 24u32, 1u32) == 1u32 { .Ne } else { .Eq }
+        let cond = insn.op2(o, val, z)
+        insn.stmts.push(.JumpIf { cond, target })
+        return .Some(insn)
+    }
+    if bits(w, 25u32, 6u32) == 0b011011u32 {
+        let bit = (bits(w, 31u32, 1u32) << 5u32) | bits(w, 19u32, 5u32)
+        let target = pc + sext_u64(bits(w, 5u32, 14u32).to_u64() << 2u64, 16u32)
+        let r = ir_rz(mut insn, bits(w, 0u32, 5u32))
+        let b = insn.c(bit.to_u64())
+        let tested = insn.op2(.Bit, r, b)
+        let cond = if bits(w, 24u32, 1u32) == 1u32 {
+            tested
+        } else {
+            let z = insn.c(0u64)
+            insn.op2(.Eq, tested, z)
+        }
+        insn.stmts.push(.JumpIf { cond, target })
+        return .Some(insn)
+    }
+    if (w & 0xff00_0010u32) == 0x5400_0000u32 {
+        let target = pc + sext_u64(bits(w, 5u32, 19u32).to_u64() << 2u64, 21u32)
+        let cc = bits(w, 0u32, 4u32)
+        if cc >= 14u32 {
+            insn.stmts.push(.Jump { target })
+        } else {
+            let nz = insn.add_expr(.Nzcv)
+            let cc_e = insn.c(cc.to_u64())
+            let cond = insn.op2(.Cond, nz, cc_e)
+            insn.stmts.push(.JumpIf { cond, target })
+        }
+        return .Some(insn)
+    }
+    if (w & 0xffe0_001fu32) == 0xd400_0001u32 {
+        insn.stmts.push(.Svc { imm: bits(w, 5u32, 16u32).to_u16() })
+        return .Some(insn)
+    }
+    let rn = bits(w, 5u32, 5u32)
+    let br_key = w & 0xffff_fc1fu32
+    if br_key == 0xd61f_0000u32 {
+        let target = ir_rz(mut insn, rn)
+        insn.stmts.push(.JumpIndirect { target })
+        return .Some(insn)
+    }
+    if br_key == 0xd63f_0000u32 {
+        let target = ir_rz(mut insn, rn)
+        insn.stmts.push(.Let { tmp: 0u8, expr: target })
+        let lr_val = insn.c(pc + 4u64)
+        insn.stmts.push(.SetReg { reg: 30u8, expr: lr_val })
+        let t0 = insn.t(0u8)
+        insn.stmts.push(.CallIndirect { target: t0 })
+        return .Some(insn)
+    }
+    if br_key == 0xd65f_0000u32 {
+        let target = ir_rz(mut insn, rn)
+        insn.stmts.push(.Return { target })
+        return .Some(insn)
+    }
+    if pauth_branch(mut insn, pc, w) {
+        return .Some(insn)
+    }
+    if (w & 0xffff_f01fu32) == 0xd503_201fu32 {
+        return .Some(insn)
+    }
+    if (w & 0xffff_f01fu32) == 0xd503_301fu32 {
+        let crm = bits(w, 8u32, 4u32)
+        let op2 = bits(w, 5u32, 3u32)
+        if op2 == 0b010u32 {
+            let max_c = insn.c(std.u64.MAX)
+            let z = insn.c(0u64)
+            insn.stmts.push(.Monitor { addr: max_c, lo: z, hi: z })
+        } else if (op2 == 0b100u32 || op2 == 0b101u32) && (crm & 3u32) == 3u32 {
+            insn.stmts.push(.Fence)
+        }
+        return .Some(insn)
+    }
+    let rt = bits(w, 0u32, 5u32)
+    let m31 = 0x1fu32 ^ 0xffff_ffffu32
+    if (w & m31) == 0xd50b_7420u32 {
+        let base_r = ir_rz(mut insn, rt)
+        let align_m = insn.c(63u64 ^ std.u64.MAX)
+        let aligned = insn.op2(.And, base_r, align_m)
+        insn.stmts.push(.Let { tmp: 0u8, expr: aligned })
+        let z = insn.c(0u64)
+        for i in 0u64..8 {
+            let t0 = insn.t(0u8)
+            let off = insn.c(i * 8u64)
+            let addr = insn.op2(.Add, t0, off)
+            insn.stmts.push(.Store { size: 8u8, addr, value: z })
+        }
+        return .Some(insn)
+    }
+    if (w & 0xfff8_0000u32) == 0xd508_0000u32 {
+        return .Some(insn)
+    }
+    if (w & m31) == 0xd53b_4200u32 {
+        let nz = insn.add_expr(.Nzcv)
+        ir_wz(mut insn, rt, nz)
+        return .Some(insn)
+    }
+    if (w & m31) == 0xd51b_4200u32 {
+        let src = ir_rz(mut insn, rt)
+        let mask = insn.c(0xf000_0000u64)
+        let masked = insn.op2(.And, src, mask)
+        insn.stmts.push(.SetNzcv { expr: masked })
+        return .Some(insn)
+    }
+    if (w & 0xfff0_0000u32) == 0xd530_0000u32 {
+        let .Some(sr) = decode_sysreg(w) else { return .None }
+        let se = insn.add_expr(.SysReg { reg: sr })
+        ir_wz(mut insn, rt, se)
+        return .Some(insn)
+    }
+    if (w & 0xfff0_0000u32) == 0xd510_0000u32 {
+        let .Some(sr) = decode_sysreg(w) else { return .None }
+        let src = ir_rz(mut insn, rt)
+        insn.stmts.push(.SetSysReg { reg: sr, expr: src })
+        return .Some(insn)
+    }
+    .None
+}

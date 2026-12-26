@@ -1,0 +1,182 @@
+namespace guest_lift
+
+// Closed return-only call DAG (mirrors `lifter/src/native/call_graph.rs` and `leaf.rs`)
+// and indirect import thunk proofs (mirrors `lifter/src/native/indirect_thunk.rs`).
+
+pub const CALL_GRAPH_MAX_DEPTH: u64 = 32u64
+
+@derive(Copy, Eq)
+pub struct IndirectThunk {
+    pub cell: u64
+}
+
+@overflow(wrap)
+pub fn prove_indirect_thunk(insns: [Insn]) -> Option<IndirectThunk> {
+    if insns.len() != 4u64 {
+        return .None
+    }
+    let adrp = insns[0]
+    let ld = insns[1]
+    let add = insns[2]
+    let br = insns[3]
+    if ld.addr != adrp.addr + 4u64 || add.addr != adrp.addr + 8u64 || br.addr != adrp.addr + 12u64 {
+        return .None
+    }
+    let imm12_mask: u32 = 0xfffu32 << 10u32
+    let not_imm12 = imm12_mask ^ 0xffff_ffffu32
+    if (adrp.word & 0x9f00_001fu32) != 0x9000_0010u32
+        || (ld.word & not_imm12) != 0xf940_0211u32
+        || (add.word & not_imm12) != 0x9100_0210u32
+        || br.word != 0xd61f_0220u32
+    {
+        return .None
+    }
+    if adrp.stmts.len() != 1u64 {
+        return .None
+    }
+    let .SetReg { reg: 16u8, expr } = adrp.stmts[0] else { return .None }
+    let .Const { val: page } = adrp.exprs[expr.to_u64()] else { return .None }
+    let offset = ((ld.word & imm12_mask) >> 10u32) * 8u32
+    if ((add.word & imm12_mask) >> 10u32) != offset {
+        return .None
+    }
+    .Some(IndirectThunk { cell: page + offset.to_u64() })
+}
+
+fn contains_insn_pc(insns: [Insn], pc: u64) -> bool {
+    let lo: u64 = 0u64
+    let hi = insns.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        let a = insns[mid].addr
+        if a == pc {
+            return true
+        } else if a < pc {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+pub fn is_closed_body(insns: [Insn]) -> bool {
+    if insns.is_empty() {
+        return false
+    }
+    for i in 0..insns.len() {
+        let insn = insns[i]
+        for j in 0..insn.stmts.len() {
+            match insn.stmts[j] {
+                .CallIndirect { .. } => return false
+                .Svc { .. } => return false
+                .CpuOp { .. } => return false
+                .Service { .. } => return false
+                _ => ()
+            }
+        }
+        match insn.control() {
+            .Fallthrough => if !contains_insn_pc(insns, insn.next()) { return false }
+            .Call { .. } => if !contains_insn_pc(insns, insn.next()) { return false }
+            .Jump { target } => if !contains_insn_pc(insns, target) { return false }
+            .JumpIf { target } => {
+                if !contains_insn_pc(insns, target) || !contains_insn_pc(insns, insn.next()) {
+                    return false
+                }
+            }
+            .Return => {
+                let w = insn.word
+                if w != 0xd65f_03c0u32 && w != 0xd65f_0bffu32 && w != 0xd65f_0fffu32 {
+                    return false
+                }
+            }
+            _ => return false
+        }
+    }
+    true
+}
+
+pub fn direct_call_targets(insns: [Insn]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..insns.len() {
+        let stmts = insns[i].stmts.view_of()
+        for j in 0..stmts.len() {
+            if stmts[j] is .Call { target } {
+                out.push(target)
+            }
+        }
+    }
+    sort_dedup_u64(mut out)
+    out
+}
+
+@derive(Copy, Eq)
+pub struct SummaryOrder {
+    pub entry: u64
+    pub depth: u64
+}
+
+pub struct CallGraph {
+    pub entries: Vec<u64>
+    pub calls: Vec<Vec<u64>>
+}
+
+pub fn CallGraph.new() -> CallGraph {
+    CallGraph { entries: [], calls: [] }
+}
+
+pub fn CallGraph.consider(mut g: CallGraph, entry: u64, insns: [Insn]) {
+    if is_closed_body(insns) {
+        g.entries.push(entry)
+        g.calls.push(direct_call_targets(insns))
+    }
+}
+
+pub fn CallGraph.closed_order(g: CallGraph) -> Vec<SummaryOrder> {
+    let n = g.entries.len()
+    let idx_map: Map<u64, u64> = Map.new()
+    for i in 0..n {
+        idx_map.insert(g.entries[i], i)
+    }
+    let remaining: Vec<u64> = Vec.with_capacity(n)
+    let depths: Vec<u64> = Vec.with_capacity(n)
+    let parents: Vec<Vec<u64>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        remaining.push(0u64)
+        depths.push(0u64)
+        parents.push([])
+    }
+    let ready: Vec<u64> = []
+    for i in 0..n {
+        let cs = g.calls[i].view_of()
+        remaining[i] = cs.len()
+        if cs.is_empty() {
+            ready.push(i)
+        }
+        for j in 0..cs.len() {
+            if idx_map.lookup(cs[j]) is .Some(ti) {
+                parents[ti].push(i)
+            }
+        }
+    }
+    let out: Vec<SummaryOrder> = []
+    let head: u64 = 0u64
+    while head < ready.len() {
+        let i = ready[head]
+        head += 1u64
+        out.push(SummaryOrder { entry: g.entries[i], depth: depths[i] })
+        let ps = parents[i].view_of()
+        for j in 0..ps.len() {
+            let caller = ps[j]
+            let d = depths[i] + 1u64
+            if d > depths[caller] {
+                depths[caller] = d
+            }
+            remaining[caller] -= 1u64
+            if remaining[caller] == 0u64 && depths[caller] <= CALL_GRAPH_MAX_DEPTH {
+                ready.push(caller)
+            }
+        }
+    }
+    out
+}

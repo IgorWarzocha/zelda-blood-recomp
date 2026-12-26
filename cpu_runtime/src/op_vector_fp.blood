@@ -4,7 +4,7 @@ namespace cpu_runtime
 // Ported from `lifter/src/runtime/vector_fp.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)
-priv enum VfpShape {
+pub enum VfpShape {
     Binary { op: i32 }
     Compare { op: i32 }
     Pair { op: i32 }
@@ -13,10 +13,10 @@ priv enum VfpShape {
 }
 
 @derive(Copy, Eq)
-priv struct VfpPlan {
-    size: u32
-    lanes: u32
-    shape: VfpShape
+pub struct VfpPlan {
+    pub size: u32
+    pub lanes: u32
+    pub shape: VfpShape
 }
 
 @inline(always)
@@ -56,7 +56,7 @@ pub fn vfp_neg_bits(size: u32, x: u64) -> u64 {
 }
 
 @overflow(wrap)
-priv fn decode_vector_fp(w: u32) -> Option<VfpPlan> {
+pub fn decode_vector_fp(w: u32) -> Option<VfpPlan> {
     let .Some(scalar) = simd_scalar(w) else { return .None }
     let q = cpu.bits(w, 30u32, 1u32)
     let size = 2u32 + cpu.bits(w, 22u32, 1u32)

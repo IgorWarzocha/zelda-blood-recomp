@@ -43,16 +43,120 @@ fn run_manifest(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error }
     }
 }
 
+fn find_manifest_module(m: ExecutionManifest, name: str) -> ManifestModule fails { Error } {
+    for i in 0..m.modules.len() {
+        if m.modules[i].name == name {
+            return m.modules[i].clone()
+        }
+    }
+    fail err_msg("module not declared in execution manifest: $name")
+}
+
+fn run_audit(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    if args.len() != 5u64 {
+        fail err_msg("usage: guest-lift audit EXECUTION_JSON EXEFS MODULE OUT_DIR")
+    }
+    let manifest_bytes = std.sys.Fs.read(args[1]) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to read manifest: ${args[1]}")
+    }
+    let manifest = read_manifest_json(manifest_bytes.view_of())?
+    let mod_ = find_manifest_module(manifest, args[3])?
+    let controls = build_module_controls(mod_, manifest)?
+    let space = load_module_code_space(args[2], mod_, manifest.image.view_of())?
+    let out_dir = args[4]
+    std.sys.Fs.make_dir_all(out_dir) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to create $out_dir")
+    }
+
+    let empty_ctrl = Continuations.empty()
+    let admitted: u64 = 0u64
+    let rejected: u64 = 0u64
+    let instructions: u64 = 0u64
+    let rej_buf = std.bytes.Bytes.new()
+    let graph = CallGraph.new()
+    let thunk_count: u64 = 0u64
+    let proc_roots: u64 = 0u64
+    let proc_grouped: u64 = 0u64
+    let proc_seams: u64 = 0u64
+    let proc_brs: u64 = 0u64
+
+    for i in 0..mod_.entries.len() {
+        let (entry, end) = module_bounds(mod_, i)
+        let ctrl = controls.lookup(entry) ?? empty_ctrl.clone()
+        match try discover_region_continuations(space, entry, end, ctrl) {
+            .Ok(reg) => {
+                admitted += 1u64
+                instructions += reg.insns.len()
+                if prove_indirect_thunk(reg.insns.view_of()).is_some() {
+                    thunk_count += 1u64
+                }
+                if !controls.contains(entry) {
+                    graph.consider(entry, reg.insns.view_of())
+                }
+            }
+            .Err(.Message { detail }) => {
+                rejected += 1u64
+                rej_buf.push_str("${hex_lower(entry)} $detail\n")
+            }
+        }
+    }
+
+    for i in 0..mod_.procedures.len() {
+        let p = mod_.procedures[i]
+        let first = lower_bound_u64(mod_.entries.view_of(), p.start)
+        let after = lower_bound_u64(mod_.entries.view_of(), p.end)
+        if first < mod_.entries.len() && mod_.entries[first] == p.start && after > first {
+            let (_, frag_end) = module_bounds(mod_, after - 1u64)
+            let p_entries: Vec<u64> = []
+            for j in first..after { p_entries.push(mod_.entries[j]) }
+            let hits_patch = false
+            for j in 0..manifest.image.len() {
+                let pc = manifest.image[j].pc
+                if pc >= p.start && pc < frag_end { hits_patch = true; break }
+            }
+            if !hits_patch {
+                match try prove_procedure(space, p_entries.view_of(), p.end, frag_end, controls) {
+                    .Ok(pr) => {
+                        proc_roots += 1u64
+                        proc_grouped += p_entries.len()
+                        proc_seams += pr.seams.len()
+                        proc_brs += pr.indirect.len()
+                    }
+                    .Err(_) => ()
+                }
+            }
+        }
+    }
+
+    let closed = graph.closed_order()
+    let summary = "${mod_.name} declared=${mod_.entries.len()} admitted=$admitted native_region_instructions=$instructions rejected=$rejected control_owners=${controls.len()}\n"
+    let detail = "procedures=${proc_roots} grouped_entries=${proc_grouped} seams=${proc_seams} compared_brs=${proc_brs} closed_summaries=${closed.len()} indirect_thunks=${thunk_count}\n"
+    std.sys.Fs.write_atomic(std.path.join(out_dir, "${mod_.name}.summary"), std.bytes.of_str(summary).view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write summary")
+    }
+    std.sys.Fs.write_atomic(std.path.join(out_dir, "${mod_.name}.private.rejected"), rej_buf.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write rejected")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(summary).view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write stdout")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(detail).view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write stdout")
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.is_empty() {
-            std.sys.Stdio.eprintln("usage: guest-lift manifest --exefs DIR [--patches FILE] [--modules LIST] --out DIR")
+            std.sys.Stdio.eprintln("usage: guest-lift manifest|audit ...")
             return 1
         }
         let cmd = args[0]
         let res: Result<(), Error> = if cmd == "manifest" {
             try run_manifest(args.view_of())
+        } else if cmd == "audit" {
+            try run_audit(args.view_of())
         } else {
             .Err(.Message { detail: "unknown command: $cmd" })
         }

@@ -1,0 +1,324 @@
+namespace guest_lift
+
+// Scalar and ordered load/store decoder.
+// Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
+
+@inline(always)
+pub fn ordered_acquire_release(word: u32) -> bool {
+    (word & 0x3fbf_fc00u32) == 0x089f_fc00u32
+}
+
+@inline(always)
+pub fn ordered_compare_exchange(word: u32) -> bool {
+    (word & 0x3fa0_7c00u32) == 0x08a0_7c00u32
+}
+
+@inline(always)
+pub fn ordered_supported(word: u32) -> bool {
+    ordered_acquire_release(word) || ordered_compare_exchange(word)
+}
+
+@overflow(wrap)
+fn decode_ordered(pc: u64, word: u32) -> Option<Insn> {
+    if !ordered_supported(word) {
+        return .None
+    }
+    let insn = Insn.new(pc, word)
+    let size = (1u32 << bits(word, 30u32, 2u32)).to_u8()
+    let rn = bits(word, 5u32, 5u32)
+    let rt = bits(word, 0u32, 5u32)
+    let base = ir_rsp(mut insn, rn)
+    insn.stmts.push(.Let { tmp: 0u8, expr: base })
+    let t0 = insn.t(0u8)
+    if ordered_compare_exchange(word) {
+        let rs = bits(word, 16u32, 5u32)
+        let exp = ir_rz(mut insn, rs)
+        let val = ir_rz(mut insn, rt)
+        let cas = insn.add_expr(.AtomicCas { size, addr: t0, expected: exp, value: val })
+        insn.stmts.push(.Let { tmp: 1u8, expr: cas })
+        let t1 = insn.t(1u8)
+        ir_wz(mut insn, rs, t1)
+    } else if bits(word, 22u32, 1u32) != 0u32 {
+        let ld = insn.add_expr(.AtomicLoad { size, addr: t0 })
+        insn.stmts.push(.Let { tmp: 1u8, expr: ld })
+        let t1 = insn.t(1u8)
+        ir_wz(mut insn, rt, t1)
+    } else {
+        let val = ir_rz(mut insn, rt)
+        insn.stmts.push(.AtomicStore { size, addr: t0, value: val })
+    }
+    .Some(insn)
+}
+
+// Access kind tags: 0 = Store, 1 = Load, 2 = LoadSigned64, 3 = LoadSigned32, 4 = Prefetch
+fn ldst_access_kind(size: u32, opc: u32) -> Option<u8> {
+    match opc {
+        0u32 => .Some(0u8)
+        1u32 => .Some(1u8)
+        2u32 => .Some(if size == 3u32 { 4u8 } else { 2u8 })
+        3u32 => if size < 2u32 { .Some(3u8) } else { .None }
+        _ => .None
+    }
+}
+
+fn sign_ext_op(bytes: u8) -> IrOp {
+    match bytes {
+        1u8 => .Sext8
+        2u8 => .Sext16
+        _ => .Sext32
+    }
+}
+
+fn emit_single_ldst(
+    mut insn: Insn,
+    kind: u8,
+    bytes: u8,
+    rt: u32,
+    rn: u32,
+    addr: u32,
+    has_wb: bool,
+    wb: u32
+) {
+    insn.stmts.push(.Let { tmp: 0u8, expr: addr })
+    let t0 = insn.t(0u8)
+    if kind == 0u8 {
+        let rv = ir_rz(mut insn, rt)
+        insn.stmts.push(.Let { tmp: 1u8, expr: rv })
+        let t1 = insn.t(1u8)
+        insn.stmts.push(.Store { size: bytes, addr: t0, value: t1 })
+    } else if kind != 4u8 {
+        let raw = insn.load(bytes, t0)
+        let val = if kind == 2u8 {
+            insn.op1(sign_ext_op(bytes), raw)
+        } else if kind == 3u8 {
+            let sx = insn.op1(sign_ext_op(bytes), raw)
+            insn.op1(.Zext32, sx)
+        } else {
+            raw
+        }
+        insn.stmts.push(.Let { tmp: 1u8, expr: val })
+    }
+    if has_wb {
+        ir_wsp(mut insn, rn, wb)
+    }
+    if kind != 0u8 && kind != 4u8 {
+        let t1 = insn.t(1u8)
+        ir_wz(mut insn, rt, t1)
+    }
+}
+
+@overflow(wrap)
+pub fn decode_load_store(pc: u64, w: u32) -> Option<Insn> {
+    if bits(w, 26u32, 1u32) == 1u32 {
+        return decode_load_store_simd(pc, w)
+    }
+    let rt = bits(w, 0u32, 5u32)
+    let rn = bits(w, 5u32, 5u32)
+    let size = bits(w, 30u32, 2u32)
+    let bytes = (1u32 << size).to_u8()
+
+    if bits(w, 24u32, 6u32) == 0b001000u32 {
+        if decode_ordered(pc, w) is .Some(ord_insn) {
+            return .Some(ord_insn)
+        }
+        let insn = Insn.new(pc, w)
+        let o2 = bits(w, 23u32, 1u32)
+        let l = bits(w, 22u32, 1u32)
+        let o1 = bits(w, 21u32, 1u32)
+        let rs = bits(w, 16u32, 5u32).to_u8()
+        let rt2 = bits(w, 10u32, 5u32)
+        let base = ir_rsp(mut insn, rn)
+        insn.stmts.push(.Let { tmp: 0u8, expr: base })
+        let t0 = insn.t(0u8)
+        if o2 == 0u32 && o1 == 0u32 {
+            if l == 1u32 {
+                let lv = insn.load(bytes, t0)
+                insn.stmts.push(.Let { tmp: 1u8, expr: lv })
+                let t1 = insn.t(1u8)
+                let z = insn.c(0u64)
+                insn.stmts.push(.Monitor { addr: t0, lo: t1, hi: z })
+                ir_wz(mut insn, rt, t1)
+            } else {
+                let lo = ir_rz(mut insn, rt)
+                let z = insn.c(0u64)
+                insn.stmts.push(.StoreExclusive { size: bytes, addr: t0, lo, hi: z, status: rs })
+            }
+            return .Some(insn)
+        }
+        if o2 == 0u32 && o1 == 1u32 && size == 2u32 {
+            if l == 1u32 {
+                let lv = insn.load(8u8, t0)
+                insn.stmts.push(.Let { tmp: 1u8, expr: lv })
+                let t1 = insn.t(1u8)
+                let z = insn.c(0u64)
+                insn.stmts.push(.Monitor { addr: t0, lo: t1, hi: z })
+                let lo = insn.op1(.Zext32, t1)
+                let sh = insn.c(32u64)
+                let hi = insn.op2(.Lsr64, t1, sh)
+                ir_wz(mut insn, rt, lo)
+                ir_wz(mut insn, rt2, hi)
+            } else {
+                let r1 = ir_rz(mut insn, rt)
+                let r2 = ir_rz(mut insn, rt2)
+                let lo = insn.op1(.Zext32, r1)
+                let sh = insn.c(32u64)
+                let hi = insn.op2(.Lsl64, r2, sh)
+                let pair = insn.op2(.Or, lo, hi)
+                let z = insn.c(0u64)
+                insn.stmts.push(.StoreExclusive { size: 8u8, addr: t0, lo: pair, hi: z, status: rs })
+            }
+            return .Some(insn)
+        }
+        if o2 == 0u32 && o1 == 1u32 && size == 3u32 {
+            if l == 1u32 {
+                let lv1 = insn.load(8u8, t0)
+                insn.stmts.push(.Let { tmp: 1u8, expr: lv1 })
+                let e8 = insn.c(8u64)
+                let a2 = insn.op2(.Add, t0, e8)
+                let lv2 = insn.load(8u8, a2)
+                insn.stmts.push(.Let { tmp: 2u8, expr: lv2 })
+                let t1 = insn.t(1u8)
+                let t2 = insn.t(2u8)
+                insn.stmts.push(.Monitor { addr: t0, lo: t1, hi: t2 })
+                ir_wz(mut insn, rt, t1)
+                ir_wz(mut insn, rt2, t2)
+            } else {
+                let r1 = ir_rz(mut insn, rt)
+                let r2 = ir_rz(mut insn, rt2)
+                insn.stmts.push(.StoreExclusive { size: 16u8, addr: t0, lo: r1, hi: r2, status: rs })
+            }
+            return .Some(insn)
+        }
+        return .None
+    }
+
+    if bits(w, 24u32, 6u32) == 0b011000u32 {
+        let insn = Insn.new(pc, w)
+        let addr = pc + sext_u64(bits(w, 5u32, 19u32).to_u64() << 2u64, 21u32)
+        if size == 3u32 {
+            return .Some(insn)
+        }
+        let ac = insn.c(addr)
+        let val = if size == 0u32 {
+            insn.load(4u8, ac)
+        } else if size == 1u32 {
+            insn.load(8u8, ac)
+        } else {
+            let l = insn.load(4u8, ac)
+            insn.op1(.Sext32, l)
+        }
+        ir_wz(mut insn, rt, val)
+        return .Some(insn)
+    }
+
+    if bits(w, 27u32, 3u32) == 0b101u32 {
+        let idx = bits(w, 23u32, 2u32)
+        let l = bits(w, 22u32, 1u32) == 1u32
+        let opc = bits(w, 30u32, 2u32)
+        let rt2 = bits(w, 10u32, 5u32)
+        let pbytes: u8 = 0u8
+        let signed = false
+        if opc == 0u32 {
+            pbytes = 4u8
+        } else if opc == 1u32 && l {
+            pbytes = 4u8
+            signed = true
+        } else if opc == 2u32 {
+            pbytes = 8u8
+        } else {
+            return .None
+        }
+        let insn = Insn.new(pc, w)
+        let offset = sext_u64(bits(w, 15u32, 7u32).to_u64(), 7u32) * pbytes.to_u64()
+        let base = ir_rsp(mut insn, rn)
+        let off_c = insn.c(offset)
+        let addr = if idx == 1u32 { base } else { insn.op2(.Add, base, off_c) }
+        let has_wb = idx == 1u32 || idx == 3u32
+        let wb = if has_wb { insn.op2(.Add, base, off_c) } else { NO_IR_EXPR }
+        insn.stmts.push(.Let { tmp: 0u8, expr: addr })
+        let t0 = insn.t(0u8)
+        let pb_c = insn.c(pbytes.to_u64())
+        let second = insn.op2(.Add, t0, pb_c)
+        if l {
+            let v1 = if signed {
+                let raw = insn.load(4u8, t0)
+                insn.op1(.Sext32, raw)
+            } else {
+                insn.load(pbytes, t0)
+            }
+            let v2 = if signed {
+                let raw = insn.load(4u8, second)
+                insn.op1(.Sext32, raw)
+            } else {
+                insn.load(pbytes, second)
+            }
+            insn.stmts.push(.Let { tmp: 1u8, expr: v1 })
+            insn.stmts.push(.Let { tmp: 2u8, expr: v2 })
+            if has_wb {
+                ir_wsp(mut insn, rn, wb)
+            }
+            let t1 = insn.t(1u8)
+            let t2 = insn.t(2u8)
+            ir_wz(mut insn, rt, t1)
+            ir_wz(mut insn, rt2, t2)
+        } else {
+            let r1 = ir_rz(mut insn, rt)
+            let r2 = ir_rz(mut insn, rt2)
+            insn.stmts.push(.Let { tmp: 1u8, expr: r1 })
+            insn.stmts.push(.Let { tmp: 2u8, expr: r2 })
+            let t1 = insn.t(1u8)
+            let t2 = insn.t(2u8)
+            insn.stmts.push(.Store { size: pbytes, addr: t0, value: t1 })
+            insn.stmts.push(.Store { size: pbytes, addr: second, value: t2 })
+            if has_wb {
+                ir_wsp(mut insn, rn, wb)
+            }
+        }
+        return .Some(insn)
+    }
+
+    let opc = bits(w, 22u32, 2u32)
+    if bits(w, 24u32, 6u32) == 0b111001u32 {
+        let .Some(kind) = ldst_access_kind(size, opc) else { return .None }
+        let insn = Insn.new(pc, w)
+        let base = ir_rsp(mut insn, rn)
+        let off = insn.c(bits(w, 10u32, 12u32).to_u64() << size.to_u64())
+        let addr = insn.op2(.Add, base, off)
+        emit_single_ldst(mut insn, kind, bytes, rt, rn, addr, false, NO_IR_EXPR)
+        return .Some(insn)
+    }
+    if bits(w, 24u32, 6u32) == 0b111000u32 {
+        let .Some(kind) = ldst_access_kind(size, opc) else { return .None }
+        if bits(w, 21u32, 1u32) == 0u32 {
+            let insn = Insn.new(pc, w)
+            let imm = sext_u64(bits(w, 12u32, 9u32).to_u64(), 9u32)
+            let base = ir_rsp(mut insn, rn)
+            let ic = insn.c(imm)
+            let with_imm = insn.op2(.Add, base, ic)
+            let mode = bits(w, 10u32, 2u32)
+            if mode == 1u32 {
+                emit_single_ldst(mut insn, kind, bytes, rt, rn, base, true, with_imm)
+            } else if mode == 3u32 {
+                emit_single_ldst(mut insn, kind, bytes, rt, rn, with_imm, true, with_imm)
+            } else {
+                emit_single_ldst(mut insn, kind, bytes, rt, rn, with_imm, false, NO_IR_EXPR)
+            }
+            return .Some(insn)
+        }
+        if bits(w, 10u32, 2u32) == 0b10u32 {
+            let option = bits(w, 13u32, 3u32)
+            if (option & 0b010u32) == 0u32 {
+                return .None
+            }
+            let insn = Insn.new(pc, w)
+            let shift = if bits(w, 12u32, 1u32) == 1u32 { size } else { 0u32 }
+            let rm_e = ir_rz(mut insn, bits(w, 16u32, 5u32))
+            let offset = ir_extended(mut insn, rm_e, option, shift)
+            let base = ir_rsp(mut insn, rn)
+            let addr = insn.op2(.Add, base, offset)
+            emit_single_ldst(mut insn, kind, bytes, rt, rn, addr, false, NO_IR_EXPR)
+            return .Some(insn)
+        }
+    }
+    .None
+}

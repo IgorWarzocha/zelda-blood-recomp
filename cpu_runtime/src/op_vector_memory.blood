@@ -4,14 +4,14 @@ namespace cpu_runtime
 // Ported from `lifter/src/runtime/vector_memory.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)
-priv enum MemKind {
+pub enum MemKind {
     Multiple { size: i32, elements: i32, repeat: i32 }
     Single { size: i32, elements: i32, index: i32 }
     Replicate { size: i32, elements: i32 }
 }
 
 @overflow(wrap)
-priv fn decode_vector_memory(w: u32) -> Option<MemKind> {
+pub fn decode_vector_memory(w: u32) -> Option<MemKind> {
     if (w & 0xbe00_0000u32) != 0x0c00_0000u32
         || (cpu.bits(w, 23u32, 1u32) == 0u32 && cpu.bits(w, 16u32, 5u32) != 0u32)
     {

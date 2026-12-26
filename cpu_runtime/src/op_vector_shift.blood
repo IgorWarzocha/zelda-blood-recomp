@@ -4,7 +4,7 @@ namespace cpu_runtime
 // Ported from `lifter/src/runtime/vector_shift.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)
-priv enum ShiftKind {
+pub enum ShiftKind {
     Lanes { plan: LanesPlan }
     ShiftLeft { size: u32, count: u32, amount: u32 }
     ShiftRight { size: u32, count: u32, amount: u32, unsigned: bool, add: bool }
@@ -12,7 +12,7 @@ priv enum ShiftKind {
 }
 
 @overflow(wrap)
-priv fn decode_vector_shift(w: u32) -> Option<ShiftKind> {
+pub fn decode_vector_shift(w: u32) -> Option<ShiftKind> {
     if (w & 0x0100_0400u32) != 0x0100_0400u32 {
         return .None
     }

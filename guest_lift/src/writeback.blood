@@ -1,0 +1,545 @@
+namespace guest_lift
+
+// Register effect bitset, compare-kind tracking, and writeback fixed-point planner.
+// Mirrors `lifter/src/native/{register_effects,compare,writeback}.rs`.
+
+@derive(Copy, Eq)
+pub struct CpuFields {
+    pub w0: u64
+    pub w1: u64
+}
+
+pub fn CpuFields.empty() -> CpuFields {
+    CpuFields { w0: 0u64, w1: 0u64 }
+}
+
+pub fn CpuFields.is_empty(f: CpuFields) -> bool {
+    f.w0 == 0u64 && f.w1 == 0u64
+}
+
+@overflow(wrap)
+pub fn CpuFields.insert(mut f: CpuFields, off: u64) {
+    let bit = off / 8u64
+    if bit < 64u64 {
+        f.w0 = f.w0 | (1u64 << bit)
+    } else {
+        f.w1 = f.w1 | (1u64 << (bit - 64u64))
+    }
+}
+
+@overflow(wrap)
+pub fn CpuFields.contains(f: CpuFields, off: u64) -> bool {
+    let bit = off / 8u64
+    if bit < 64u64 {
+        (f.w0 & (1u64 << bit)) != 0u64
+    } else {
+        (f.w1 & (1u64 << (bit - 64u64))) != 0u64
+    }
+}
+
+pub fn CpuFields.union(f: CpuFields, o: CpuFields) -> CpuFields {
+    CpuFields { w0: f.w0 | o.w0, w1: f.w1 | o.w1 }
+}
+
+pub fn CpuFields.intersect(f: CpuFields, o: CpuFields) -> CpuFields {
+    CpuFields { w0: f.w0 & o.w0, w1: f.w1 & o.w1 }
+}
+
+pub fn CpuFields.diff(f: CpuFields, o: CpuFields) -> CpuFields {
+    CpuFields { w0: f.w0 & (o.w0 ^ std.u64.MAX), w1: f.w1 & (o.w1 ^ std.u64.MAX) }
+}
+
+pub fn CpuFields.offsets(f: CpuFields) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let w = f.w0
+    while w != 0u64 {
+        let b = w.trailing_zeros()
+        out.push(b * 8u64)
+        w = w & (w - 1u64)
+    }
+    let w2 = f.w1
+    while w2 != 0u64 {
+        let b = w2.trailing_zeros()
+        out.push((64u64 + b) * 8u64)
+        w2 = w2 & (w2 - 1u64)
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum CompareKind {
+    None,
+    Integer { narrow: bool, has_fallback: bool, fallback: u8 },
+    Float { wide: bool },
+}
+
+fn is_pure_cmp_operand(exprs: [IrExpr], id: u32) -> bool {
+    match exprs[id.to_u64()] {
+        .Tmp { .. } => true
+        .Const { .. } => true
+        .Reg { .. } => true
+        .Sp => true
+        _ => false
+    }
+}
+
+pub fn cmp_kind_of_expr(exprs: [IrExpr], id: u32) -> CompareKind {
+    let target = id
+    let has_fb = false
+    let fb: u8 = 0u8
+    if exprs[id.to_u64()] is .Op { op: .Select, args } {
+        if args.len != 3u8 {
+            return .None
+        }
+        let .Op { op: .Cond, args: cargs } = exprs[args.a0.to_u64()] else { return .None }
+        if cargs.len != 2u8 { return .None }
+        if !(exprs[cargs.a0.to_u64()] is .Nzcv) { return .None }
+        let .Const { val: cc } = exprs[cargs.a1.to_u64()] else { return .None }
+        if cc > 15u64 { return .None }
+        let .Const { val: lit } = exprs[args.a2.to_u64()] else { return .None }
+        if (lit & (0xf000_0000u64 ^ std.u64.MAX)) != 0u64 { return .None }
+        target = args.a1
+        has_fb = true
+        fb = (lit >> 28u64).to_u8()
+    }
+    let .Op { op, args } = exprs[target.to_u64()] else { return .None }
+    let narrow = match op {
+        .FlagsAdd32 => true
+        .FlagsAdd64 => false
+        _ => return .None
+    }
+    if args.len != 3u8 { return .None }
+    let .Op { op: .Not, args: nargs } = exprs[args.a1.to_u64()] else { return .None }
+    if nargs.len != 1u8 { return .None }
+    let .Const { val: 1u64 } = exprs[args.a2.to_u64()] else { return .None }
+    if !is_pure_cmp_operand(exprs, args.a0) || !is_pure_cmp_operand(exprs, nargs.a0) {
+        return .None
+    }
+    .Integer { narrow, has_fallback: has_fb, fallback: fb }
+}
+
+fn expr_reads(exprs: [IrExpr], id: u32, mut used: CpuFields) {
+    match exprs[id.to_u64()] {
+        .Reg { reg } => used.insert(gpr_offset(reg))
+        .Sp => used.insert(OFF_SP)
+        .Nzcv => used.insert(OFF_NZCV)
+        .V { reg, hi } => used.insert(vector_offset(reg, hi))
+        .SysReg { reg } => used.insert(sysreg_offset(reg))
+        .Op { args, .. } => {
+            let slots = [args.a0, args.a1, args.a2, args.a3, args.a4]
+            for i in 0..args.len {
+                expr_reads(exprs, slots[i.to_u64()], mut used)
+            }
+        }
+        .Load { addr, .. } => expr_reads(exprs, addr, mut used)
+        .AtomicLoad { addr, .. } => expr_reads(exprs, addr, mut used)
+        .AtomicRmw { addr, value, .. } => {
+            expr_reads(exprs, addr, mut used)
+            expr_reads(exprs, value, mut used)
+        }
+        .AtomicCas { addr, expected, value, .. } => {
+            expr_reads(exprs, addr, mut used)
+            expr_reads(exprs, expected, mut used)
+            expr_reads(exprs, value, mut used)
+        }
+        _ => ()
+    }
+}
+
+pub fn stmt_read_fields(exprs: [IrExpr], stmt: Stmt) -> CpuFields {
+    let used = CpuFields.empty()
+    match stmt {
+        .Let { expr, .. } => expr_reads(exprs, expr, mut used)
+        .SetReg { expr, .. } => expr_reads(exprs, expr, mut used)
+        .SetSp { expr } => expr_reads(exprs, expr, mut used)
+        .SetNzcv { expr } => expr_reads(exprs, expr, mut used)
+        .SetSysReg { expr, .. } => expr_reads(exprs, expr, mut used)
+        .SetVHalf { expr, .. } => expr_reads(exprs, expr, mut used)
+        .JumpIf { cond, .. } => expr_reads(exprs, cond, mut used)
+        .JumpIndirect { target } => expr_reads(exprs, target, mut used)
+        .CallIndirect { target } => expr_reads(exprs, target, mut used)
+        .Return { target } => expr_reads(exprs, target, mut used)
+        .SetV { lo, hi, .. } => {
+            expr_reads(exprs, lo, mut used)
+            expr_reads(exprs, hi, mut used)
+        }
+        .Store { addr, value, .. } => {
+            expr_reads(exprs, addr, mut used)
+            expr_reads(exprs, value, mut used)
+        }
+        .AtomicStore { addr, value, .. } => {
+            expr_reads(exprs, addr, mut used)
+            expr_reads(exprs, value, mut used)
+        }
+        .Service { args, .. } => {
+            if args.len >= 1u8 { expr_reads(exprs, args.a0, mut used) }
+            if args.len >= 2u8 { expr_reads(exprs, args.a1, mut used) }
+        }
+        .FpCompare { plan } => {
+            if plan.has_cond { used.insert(OFF_NZCV) }
+            used.insert(vector_offset(plan.n, false))
+            if plan.has_m { used.insert(vector_offset(plan.m, false)) }
+        }
+        .FpToInt { plan } => {
+            used.insert(vector_offset(plan.source, false))
+            if plan.uses_high() { used.insert(vector_offset(plan.source, true)) }
+        }
+        .FpFromInt { plan } => {
+            expr_reads(exprs, plan.source, mut used)
+            if exprs[plan.source.to_u64()] is .V { reg, .. } {
+                let total = plan.lanes.to_u16() * (if plan.source_wide { 64u16 } else { 32u16 })
+                if total == 128u16 { used.insert(vector_offset(reg, true)) }
+            }
+            if !plan.wide || plan.source_wide { used.insert(OFF_FPCR) }
+        }
+        .Fp { plan } => {
+            used.insert(OFF_FPCR)
+            let ops = [plan.op0, plan.op1, plan.op2]
+            for oi in 0u64..3 {
+                for li in 0u64..4 {
+                    let lane = ops[oi][li]
+                    if lane.valid {
+                        let hi = lane.index >= (if plan.wide { 1u8 } else { 2u8 })
+                        used.insert(vector_offset(lane.reg, hi))
+                    }
+                }
+            }
+        }
+        .VectorLaneCopy { dst, d_index, src, s_index, size } => {
+            used.insert(vector_offset(src, (s_index.to_u16() << size.to_u16()) >= 8u16))
+            if size < 3u8 {
+                used.insert(vector_offset(dst, (d_index.to_u16() << size.to_u16()) >= 8u16))
+            }
+        }
+        .VectorMemory { plan, address } => {
+            expr_reads(exprs, address, mut used)
+            let is_lane = match plan.layout { .Lane { .. } => true, _ => false }
+            if !plan.load || is_lane {
+                let cnt = plan.reg_count()
+                for i in 0..cnt {
+                    let reg = (plan.first + i) & 31u8
+                    if plan.uses_half(false) { used.insert(vector_offset(reg, false)) }
+                    if plan.uses_half(true) { used.insert(vector_offset(reg, true)) }
+                }
+            }
+        }
+        .VectorInt { plan } => {
+            let inputs = [plan.left, plan.right, plan.acc]
+            for i in 0u64..3 {
+                let inp = inputs[i]
+                if inp.valid {
+                    let (lo, hi) = inp.span_hi(plan.count)
+                    if lo { used.insert(vector_offset(inp.reg, false)) }
+                    if hi { used.insert(vector_offset(inp.reg, true)) }
+                }
+            }
+        }
+        .VectorTable { first, count, indices, has_keep, keep, wide } => {
+            for i in 0..count {
+                let r = (first + i) & 31u8
+                used.insert(vector_offset(r, false))
+                used.insert(vector_offset(r, true))
+            }
+            used.insert(vector_offset(indices, false))
+            if wide { used.insert(vector_offset(indices, true)) }
+            if has_keep {
+                used.insert(vector_offset(keep, false))
+                if wide { used.insert(vector_offset(keep, true)) }
+            }
+        }
+        .VectorShuffle { s0, s1, wide, .. } => {
+            used.insert(vector_offset(s0, false))
+            used.insert(vector_offset(s1, false))
+            if wide {
+                used.insert(vector_offset(s0, true))
+                used.insert(vector_offset(s1, true))
+            }
+        }
+        _ => ()
+    }
+    used
+}
+
+pub fn stmt_written_fields(stmt: Stmt) -> CpuFields {
+    let w = CpuFields.empty()
+    match stmt {
+        .SetReg { reg, .. } => w.insert(gpr_offset(reg))
+        .SetSp { .. } => w.insert(OFF_SP)
+        .SetNzcv { .. } => w.insert(OFF_NZCV)
+        .FpCompare { .. } => w.insert(OFF_NZCV)
+        .SetSysReg { reg, .. } => w.insert(sysreg_offset(reg))
+        .SetVHalf { reg, hi, .. } => w.insert(vector_offset(reg, hi))
+        .VectorLaneCopy { dst, d_index, size, .. } => {
+            w.insert(vector_offset(dst, (d_index.to_u16() << size.to_u16()) >= 8u16))
+        }
+        .SetV { reg, .. } => {
+            w.insert(vector_offset(reg, false))
+            w.insert(vector_offset(reg, true))
+        }
+        .SetPackedV { reg, upper } => {
+            w.insert(vector_offset(reg, true))
+            if !upper { w.insert(vector_offset(reg, false)) }
+        }
+        .FpToInt { plan } => {
+            match plan.destination {
+                .General { reg } => if reg != 31u8 { w.insert(gpr_offset(reg)) }
+                .Vector { reg } => {
+                    w.insert(vector_offset(reg, false))
+                    w.insert(vector_offset(reg, true))
+                }
+            }
+        }
+        .VectorMemory { plan, .. } => {
+            if plan.load {
+                let cnt = plan.reg_count()
+                for i in 0..cnt {
+                    let reg = (plan.first + i) & 31u8
+                    if plan.uses_half(false) { w.insert(vector_offset(reg, false)) }
+                    if plan.uses_half(true) { w.insert(vector_offset(reg, true)) }
+                }
+            }
+        }
+        _ => ()
+    }
+    w
+}
+
+pub fn insns_used_fields(insns: [Insn]) -> CpuFields {
+    let used = CpuFields.empty()
+    for i in 0..insns.len() {
+        let ex = insns[i].exprs.view_of()
+        let st = insns[i].stmts.view_of()
+        for j in 0..st.len() {
+            used = used.union(stmt_written_fields(st[j]))
+            used = used.union(stmt_read_fields(ex, st[j]))
+        }
+    }
+    used
+}
+
+@derive(Copy, Eq)
+pub struct WbState {
+    pub resident: CpuFields
+    pub dirty: CpuFields
+    pub cmp: CompareKind
+}
+
+pub fn WbState.empty() -> WbState {
+    WbState { resident: CpuFields.empty(), dirty: CpuFields.empty(), cmp: .None }
+}
+
+@derive(Copy, Eq)
+pub struct WbAccess {
+    pub load: CpuFields
+    pub dirty: CpuFields
+    pub boundary: bool
+}
+
+pub fn WbState.advance(mut s: WbState, exprs: [IrExpr], stmt: Stmt) -> WbAccess {
+    let reads = stmt_read_fields(exprs, stmt)
+    let load = reads.diff(s.resident)
+    let writes = stmt_written_fields(stmt)
+    s.dirty = s.dirty.union(writes)
+    s.resident = s.resident.union(reads).union(s.dirty)
+    let dirty = s.dirty
+    let boundary = match stmt {
+        .Call { .. } => true
+        .CallIndirect { .. } => true
+        .Svc { .. } => true
+        .CpuOp { .. } => true
+        .Service { .. } => true
+        _ => false
+    }
+    match stmt {
+        .SetNzcv { expr } => s.cmp = cmp_kind_of_expr(exprs, expr)
+        .FpCompare { plan } => {
+            s.cmp = if !plan.has_cond { .Float { wide: plan.wide } } else { .None }
+        }
+        .SetSysReg { reg: .Fpcr, .. } => s.cmp = .None
+        _ => ()
+    }
+    if boundary {
+        s = WbState.empty()
+    }
+    WbAccess { load, dirty, boundary }
+}
+
+fn WbState.meet(a: WbState, b: WbState) -> WbState {
+    let cmp: CompareKind = if a.cmp == b.cmp { a.cmp } else { .None }
+    WbState {
+        resident: a.resident.intersect(b.resident),
+        dirty: a.dirty.intersect(b.dirty),
+        cmp,
+    }
+}
+
+struct WbTransfer {
+    reset: bool
+    gen: WbState
+    edge_start: u64
+    edge_end: u64
+}
+
+fn WbTransfer.apply(t: WbTransfer, incoming: WbState) -> WbState {
+    let res = t.gen
+    if !t.reset {
+        if !res.dirty.contains(OFF_NZCV) && !res.dirty.contains(OFF_FPCR) {
+            res.cmp = incoming.cmp
+        }
+        res.resident = res.resident.union(incoming.resident)
+        res.dirty = res.dirty.union(incoming.dirty)
+    }
+    res
+}
+
+pub struct WbPlan {
+    pub pcs: Vec<u64>
+    pub incoming: Vec<WbState>
+    pub spill_src: Vec<u64>
+    pub spill_dst: Vec<u64>
+    pub spill_fields: Vec<CpuFields>
+}
+
+pub fn WbPlan.incoming_for(p: WbPlan, pc: u64) -> WbState {
+    for i in 0..p.pcs.len() {
+        if p.pcs[i] == pc {
+            return p.incoming[i]
+        }
+    }
+    WbState.empty()
+}
+
+pub fn WbPlan.spill_for(p: WbPlan, src: u64, dst: u64) -> CpuFields {
+    for i in 0..p.spill_src.len() {
+        if p.spill_src[i] == src && p.spill_dst[i] == dst {
+            return p.spill_fields[i]
+        }
+    }
+    CpuFields.empty()
+}
+
+pub fn build_wb_plan(
+    insns: [Insn],
+    controls: Continuations,
+    entries: [u64],
+    has_proc: bool,
+    proc: ProvedProcedure
+) -> WbPlan {
+    let n = insns.len()
+    let pcs: Vec<u64> = Vec.with_capacity(n)
+    let id_map: Map<u64, u64> = Map.new()
+    for i in 0..n {
+        pcs.push(insns[i].addr)
+        id_map.insert(insns[i].addr, i)
+    }
+    let edges: Vec<u64> = []
+    let transfers: Vec<WbTransfer> = Vec.with_capacity(n)
+    for i in 0..n {
+        let start = edges.len()
+        let succs = insn_successors(insns[i], controls)
+        for j in 0..succs.len() {
+            let t = succs[j]
+            let tid = match id_map.lookup(t) {
+                .Some(id) => id
+                .None => {
+                    let id = pcs.len()
+                    pcs.push(t)
+                    id_map.insert(t, id)
+                    id
+                }
+            }
+            edges.push(tid)
+        }
+        if has_proc {
+            let cands = proc.indirect_targets(insns[i].addr)
+            for j in 0..cands.len() {
+                let t = cands[j]
+                let tid = match id_map.lookup(t) {
+                    .Some(id) => id
+                    .None => {
+                        let id = pcs.len()
+                        pcs.push(t)
+                        id_map.insert(t, id)
+                        id
+                    }
+                }
+                edges.push(tid)
+            }
+        }
+        let gen = WbState.empty()
+        let reset = false
+        let ex = insns[i].exprs.view_of()
+        let st = insns[i].stmts.view_of()
+        for j in 0..st.len() {
+            if gen.advance(ex, st[j]).boundary {
+                reset = true
+            }
+        }
+        transfers.push(WbTransfer { reset, gen, edge_start: start, edge_end: edges.len() })
+    }
+
+    let total = pcs.len()
+    let seen: Vec<bool> = Vec.with_capacity(total)
+    let states: Vec<WbState> = Vec.with_capacity(total)
+    let queued: Vec<bool> = Vec.with_capacity(total)
+    for _ in 0..total {
+        seen.push(false)
+        states.push(WbState.empty())
+        queued.push(false)
+    }
+    let pending: Vec<u64> = []
+    for i in 0..entries.len() {
+        if id_map.lookup(entries[i]) is .Some(id) {
+            seen[id] = true
+            states[id] = WbState.empty()
+            if !queued[id] {
+                pending.push(id)
+                queued[id] = true
+            }
+        }
+    }
+    let head: u64 = 0u64
+    while head < pending.len() {
+        let i = pending[head]
+        head += 1u64
+        queued[i] = false
+        let tr = transfers[i]
+        let out_s = tr.apply(states[i])
+        for ei in tr.edge_start..tr.edge_end {
+            let tid = edges[ei]
+            let next_s = if seen[tid] { WbState.meet(states[tid], out_s) } else { out_s }
+            if !seen[tid] || states[tid] != next_s {
+                seen[tid] = true
+                states[tid] = next_s
+                if tid < n && !queued[tid] {
+                    pending.push(tid)
+                    queued[tid] = true
+                }
+            }
+        }
+    }
+
+    let spill_src: Vec<u64> = []
+    let spill_dst: Vec<u64> = []
+    let spill_fields: Vec<CpuFields> = []
+    for i in 0..n {
+        let tr = transfers[i]
+        let out_s = tr.apply(states[i])
+        for ei in tr.edge_start..tr.edge_end {
+            let tid = edges[ei]
+            let sp = out_s.dirty.diff(states[tid].dirty)
+            if !sp.is_empty() {
+                spill_src.push(pcs[i])
+                spill_dst.push(pcs[tid])
+                spill_fields.push(sp)
+            }
+        }
+    }
+    WbPlan {
+        pcs: move pcs,
+        incoming: move states,
+        spill_src: move spill_src,
+        spill_dst: move spill_dst,
+        spill_fields: move spill_fields,
+    }
+}

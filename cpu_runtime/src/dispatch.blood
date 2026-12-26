@@ -29,6 +29,89 @@ pub fn simd_scalar(word: u32) -> Option<bool> {
     }
 }
 
+@overflow(wrap)
+pub fn exclusive_matches(w: u32) -> bool {
+    if (w & 0x3f00_0000u32) != 0x0800_0000u32 {
+        return false
+    }
+    let size = cpu.bits(w, 30u32, 2u32)
+    let ordered = cpu.bits(w, 23u32, 1u32) != 0u32
+    let load = cpu.bits(w, 22u32, 1u32) != 0u32
+    let pair = cpu.bits(w, 21u32, 1u32) != 0u32
+    let rs = cpu.bits(w, 16u32, 5u32)
+    let rt2 = cpu.bits(w, 10u32, 5u32)
+    let rt = cpu.bits(w, 0u32, 5u32)
+    if pair {
+        if ordered {
+            return rt2 == 31u32
+        }
+        if size >= 2u32 {
+            return !load || rs == 31u32
+        }
+        return rt2 == 31u32 && ((rs | rt) & 1u32) == 0u32
+    }
+    rt2 == 31u32 && (!(load || ordered) || rs == 31u32)
+}
+
+@overflow(wrap)
+pub fn crypto_matches(w: u32) -> bool {
+    if (w & 0x7fe0_e000u32) == 0x1ac0_4000u32 {
+        return (cpu.bits(w, 10u32, 2u32) == 3u32) == ((w >> 31u32) != 0u32)
+    }
+    if cpu.bits(w, 22u32, 2u32) != 0u32 {
+        return false
+    }
+    let op0 = cpu.bits(w, 28u32, 4u32)
+    let op1 = cpu.bits(w, 23u32, 2u32)
+    let op2 = cpu.bits(w, 19u32, 4u32)
+    let op3 = cpu.bits(w, 10u32, 9u32)
+    if (op1 & 2u32) != 0u32 || (w & 0x0e00_0000u32) != 0x0e00_0000u32 {
+        return false
+    }
+    let opc = cpu.bits(w, 12u32, 5u32).to_i32()
+    if (op2 & 7u32) == 5u32 && (op3 & 0x183u32) == 2u32 {
+        return (op0 == 4u32 && opc >= 4i32 && opc <= 7i32) || (op0 == 5u32 && opc >= 0i32 && opc <= 2i32)
+    }
+    op0 == 5u32 && (op2 & 4u32) == 0u32 && (op3 & 0x023u32) == 0u32 && (opc & 7i32) <= 6i32
+}
+
+/// Classify an AArch64 instruction word into its `OP_*` runtime handler, matching
+/// the offline lifter's exact precedence order.
+@overflow(wrap)
+pub fn classify_operation(word: u32) -> Option<u32> {
+    if exclusive_matches(word) {
+        return .Some(OP_EXCLUSIVE)
+    }
+    if crypto_matches(word) {
+        return .Some(OP_CRYPTO)
+    }
+    if (word & 0x5e00_0000u32) == 0x1e00_0000u32 && decode_float(word).is_some() {
+        return .Some(OP_SCALAR_FP)
+    }
+    if decode_vector_copy(word).is_some() {
+        return .Some(OP_VECTOR_COPY)
+    }
+    if decode_vector_memory(word).is_some() {
+        return .Some(OP_VECTOR_MEMORY)
+    }
+    if decode_vector_fp(word).is_some() {
+        return .Some(OP_VECTOR_FP)
+    }
+    if decode_vector_fp_misc(word).is_some() {
+        return .Some(OP_VECTOR_FP_MISC)
+    }
+    if decode_vector_int(word).is_some() {
+        return .Some(OP_VECTOR_INT)
+    }
+    if decode_vector_int_misc(word).is_some() {
+        return .Some(OP_VECTOR_INT_MISC)
+    }
+    if decode_vector_shift(word).is_some() {
+        return .Some(OP_VECTOR_SHIFT)
+    }
+    .None
+}
+
 /// Execute a single admitted AArch64 instruction against the published `Cpu`.
 /// Compatible with `@c_fn(..., signal_safe: true)`: zero allocs, zero `Unsafe`.
 pub fn guest_cpu_op(mut c: cpu.Cpu, operation: u32, word: u32) needs { CpuHwRaw } {

@@ -4,7 +4,7 @@ namespace cpu_runtime
 // Ported from `lifter/src/runtime/vector_int_misc.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)
-priv enum VintMiscKind {
+pub enum VintMiscKind {
     Lanes { plan: LanesPlan }
     Reverse { sz: u32, group: u32, count: u32 }
     Not { q: bool }
@@ -15,7 +15,7 @@ priv enum VintMiscKind {
 }
 
 @overflow(wrap)
-priv fn decode_vector_int_misc(w: u32) -> Option<VintMiscKind> {
+pub fn decode_vector_int_misc(w: u32) -> Option<VintMiscKind> {
     let .Some(scalar) = simd_scalar(w) else { return .None }
     let q = cpu.bits(w, 30u32, 1u32) != 0u32
     let u = cpu.bits(w, 29u32, 1u32) != 0u32

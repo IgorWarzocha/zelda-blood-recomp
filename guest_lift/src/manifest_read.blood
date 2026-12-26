@@ -1,0 +1,472 @@
+namespace guest_lift
+
+// Streaming reader for schema-1 `execution.json` using `std.json.Pull`,
+// plus helper to build per-entry `Continuations` maps and load patched `.text`.
+
+fn jr_eq(raw: [u8], want: str) -> bool {
+    if raw.len() != want.len() { return false }
+    for i in 0..raw.len() {
+        if raw[i] != want.byte(i) { return false }
+    }
+    true
+}
+
+fn jr_u64(mut p: std.json.Pull, field: str) -> u64 fails { Error } {
+    p.read_u64() catch { std.json.Bad { .. } => fail err_msg("invalid u64 field: $field") }
+}
+
+fn jr_u32(mut p: std.json.Pull, field: str) -> u32 fails { Error } {
+    let v = jr_u64(mut p, field)?
+    if v > 0xffff_ffffu64 { fail err_msg("u32 overflow: $field") }
+    v.to_u32()
+}
+
+fn jr_str(mut p: std.json.Pull, field: str) -> str fails { Error } {
+    p.read_str() catch { std.json.Bad { .. } => fail err_msg("invalid str field: $field") }
+}
+
+fn jr_skip(mut p: std.json.Pull) fails { Error } {
+    p.skip_value() catch { std.json.Bad { .. } => fail err_msg("invalid JSON value") }
+}
+
+fn jr_u64_array(mut p: std.json.Pull, field: str) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    p.enter_array() catch { std.json.Bad { .. } => fail err_msg("expected array for $field") }
+    loop {
+        let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad array for $field") }
+        if more is .None { break }
+        out.push(jr_u64(mut p, field)?)
+    }
+    out
+}
+
+fn jr_next_key(mut p: std.json.Pull, mut scratch: std.bytes.Bytes) -> Option<str> fails { Error } {
+    let kopt = p.next_field_key_bytes(mut scratch) catch { std.json.Bad { .. } => fail err_msg("bad JSON key") }
+    let .Some(kb) = kopt else { return .None }
+    let s = std.text.from_utf8_slice(kb) catch { std.Malformed { .. } => fail err_msg("non-UTF8 JSON key") }
+    .Some(s)
+}
+
+fn jr_module(mut p: std.json.Pull) -> ManifestModule fails { Error } {
+    let name = ""
+    let base: u64 = 0u64
+    let size: u64 = 0u64
+    let text_lo: u64 = 0u64
+    let text_hi: u64 = 0u64
+    let entries: Vec<u64> = []
+    let jump_tables: Vec<ManifestJumpTable> = []
+    let local_indirect: Vec<ManifestLocalIndirect> = []
+    let setjmp_calls: Vec<ManifestSetjmpCall> = []
+    let longjmp_branches: Vec<u64> = []
+    let procedures: Vec<RangeU64> = []
+    let scratch = std.bytes.Bytes.new()
+    p.enter_object() catch { std.json.Bad { .. } => fail err_msg("expected module object") }
+    loop {
+        let .Some(key) = jr_next_key(mut p, mut scratch)? else { break }
+        if key == "name" {
+            name = jr_str(mut p, "name")?
+        } else if key == "base" {
+            base = jr_u64(mut p, "base")?
+        } else if key == "size" {
+            size = jr_u64(mut p, "size")?
+        } else if key == "text" {
+            let t = jr_u64_array(mut p, "text")?
+            if t.len() != 2u64 { fail err_msg("text must have 2 elements") }
+            text_lo = t[0]
+            text_hi = t[1]
+        } else if key == "entries" {
+            entries = jr_u64_array(mut p, "entries")?
+        } else if key == "jump_tables" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad jump_tables") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad jump_tables elem") }
+                if more is .None { break }
+                let pc: u64 = 0u64
+                let targets: Vec<u64> = []
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad jt object") }
+                loop {
+                    let .Some(jk) = jr_next_key(mut p, mut ks)? else { break }
+                    if jk == "pc" { pc = jr_u64(mut p, "pc")? }
+                    else if jk == "targets" { targets = jr_u64_array(mut p, "targets")? }
+                    else { jr_skip(mut p)? }
+                }
+                jump_tables.push(ManifestJumpTable { pc, targets: move targets })
+            }
+        } else if key == "local_indirect" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad local_indirect") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad li elem") }
+                if more is .None { break }
+                let pc: u64 = 0u64
+                let lo: u64 = 0u64
+                let hi: u64 = 0u64
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad li object") }
+                loop {
+                    let .Some(lk) = jr_next_key(mut p, mut ks)? else { break }
+                    if lk == "pc" { pc = jr_u64(mut p, "pc")? }
+                    else if lk == "lo" { lo = jr_u64(mut p, "lo")? }
+                    else if lk == "hi" { hi = jr_u64(mut p, "hi")? }
+                    else { jr_skip(mut p)? }
+                }
+                local_indirect.push(ManifestLocalIndirect { pc, lo, hi })
+            }
+        } else if key == "setjmp_calls" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad setjmp_calls") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad sj elem") }
+                if more is .None { break }
+                let pc: u64 = 0u64
+                let target: u64 = 0u64
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad sj object") }
+                loop {
+                    let .Some(sk) = jr_next_key(mut p, mut ks)? else { break }
+                    if sk == "pc" { pc = jr_u64(mut p, "pc")? }
+                    else if sk == "target" { target = jr_u64(mut p, "target")? }
+                    else { jr_skip(mut p)? }
+                }
+                setjmp_calls.push(ManifestSetjmpCall { pc, target })
+            }
+        } else if key == "longjmp_branches" {
+            longjmp_branches = jr_u64_array(mut p, "longjmp_branches")?
+        } else if key == "procedures" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad procedures") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad proc elem") }
+                if more is .None { break }
+                let start: u64 = 0u64
+                let end: u64 = 0u64
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad proc object") }
+                loop {
+                    let .Some(pk) = jr_next_key(mut p, mut ks)? else { break }
+                    if pk == "entry" { start = jr_u64(mut p, "entry")? }
+                    else if pk == "end" { end = jr_u64(mut p, "end")? }
+                    else { jr_skip(mut p)? }
+                }
+                procedures.push(RangeU64 { start, end })
+            }
+        } else {
+            jr_skip(mut p)?
+        }
+    }
+    ManifestModule {
+        name: move name, base, size, text_lo, text_hi,
+        entries: move entries, jump_tables: move jump_tables,
+        local_indirect: move local_indirect, setjmp_calls: move setjmp_calls,
+        longjmp_branches: move longjmp_branches, procedures: move procedures,
+    }
+}
+
+pub fn read_manifest_json(bytes: [u8]) -> ExecutionManifest fails { Error } {
+    let p = std.json.Pull.new(bytes)
+    let schema: u32 = 0u32
+    let modules: Vec<ManifestModule> = []
+    let image: Vec<ManifestImageWord> = []
+    let sites: Vec<ManifestSite> = []
+    let spins: Vec<ManifestSpin> = []
+    let projections: Vec<ManifestProjection> = []
+    let sets: Vec<PatchSet> = []
+    let page: u64 = 0u64
+    let scratch = std.bytes.Bytes.new()
+    p.enter_object() catch { std.json.Bad { .. } => fail err_msg("expected manifest object") }
+    loop {
+        let .Some(key) = jr_next_key(mut p, mut scratch)? else { break }
+        if key == "schema" {
+            schema = jr_u32(mut p, "schema")?
+        } else if key == "page" {
+            page = jr_u64(mut p, "page")?
+        } else if key == "modules" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad modules") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad modules elem") }
+                if more is .None { break }
+                modules.push(jr_module(mut p)?)
+            }
+        } else if key == "image" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad image") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad image elem") }
+                if more is .None { break }
+                let pc: u64 = 0u64
+                let original: u32 = 0u32
+                let replacement: u32 = 0u32
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad image obj") }
+                loop {
+                    let .Some(ik) = jr_next_key(mut p, mut ks)? else { break }
+                    if ik == "pc" { pc = jr_u64(mut p, "pc")? }
+                    else if ik == "original" { original = jr_u32(mut p, "original")? }
+                    else if ik == "replacement" { replacement = jr_u32(mut p, "replacement")? }
+                    else { jr_skip(mut p)? }
+                }
+                image.push(ManifestImageWord { pc, original, replacement })
+            }
+        } else if key == "sites" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad sites") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad sites elem") }
+                if more is .None { break }
+                let pc: u64 = 0u64
+                let set_idx: u32 = 0u32
+                let original: u32 = 0u32
+                let repls: Vec<u32> = []
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad site obj") }
+                loop {
+                    let .Some(sk) = jr_next_key(mut p, mut ks)? else { break }
+                    if sk == "pc" { pc = jr_u64(mut p, "pc")? }
+                    else if sk == "set" { set_idx = jr_u32(mut p, "set")? }
+                    else if sk == "original" { original = jr_u32(mut p, "original")? }
+                    else if sk == "replacements" {
+                        let rs = jr_u64_array(mut p, "replacements")?
+                        for j in 0..rs.len() { repls.push(rs[j].to_u32()) }
+                    } else { jr_skip(mut p)? }
+                }
+                sites.push(ManifestSite { pc, set_index: set_idx, original, replacements: move repls })
+            }
+        } else if key == "spins" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad spins") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad spins elem") }
+                if more is .None { break }
+                let pc: u64 = 0u64
+                let head: u64 = 0u64
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad spin obj") }
+                loop {
+                    let .Some(sk) = jr_next_key(mut p, mut ks)? else { break }
+                    if sk == "pc" { pc = jr_u64(mut p, "pc")? }
+                    else if sk == "head" { head = jr_u64(mut p, "head")? }
+                    else { jr_skip(mut p)? }
+                }
+                spins.push(ManifestSpin { pc, head })
+            }
+        } else if key == "projections" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad projections") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad proj elem") }
+                if more is .None { break }
+                let pr = ManifestProjection {
+                    set_index: 0u32, pc: 0u64, manager_register: 0u32, index_register: 0u32,
+                    view_register: 0u32, kind_register: 0u32, vector_register: 0u32,
+                    view_count: 0u32, count_offset: 0u32, views_offset: 0u32, view_stride: 0u32,
+                    flags_offset: 0u32, kind_pointer_offset: 0u32, kind_offset: 0u32,
+                    projection_offset: 0u32, entry: 0u64, original: 0u32,
+                }
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad proj obj") }
+                loop {
+                    let .Some(pk) = jr_next_key(mut p, mut ks)? else { break }
+                    if pk == "set" { pr.set_index = jr_u32(mut p, "set")? }
+                    else if pk == "pc" { pr.pc = jr_u64(mut p, "pc")? }
+                    else if pk == "manager_register" { pr.manager_register = jr_u32(mut p, "manager_register")? }
+                    else if pk == "index_register" { pr.index_register = jr_u32(mut p, "index_register")? }
+                    else if pk == "view_register" { pr.view_register = jr_u32(mut p, "view_register")? }
+                    else if pk == "kind_register" { pr.kind_register = jr_u32(mut p, "kind_register")? }
+                    else if pk == "vector_register" { pr.vector_register = jr_u32(mut p, "vector_register")? }
+                    else if pk == "view_count" { pr.view_count = jr_u32(mut p, "view_count")? }
+                    else if pk == "count_offset" { pr.count_offset = jr_u32(mut p, "count_offset")? }
+                    else if pk == "views_offset" { pr.views_offset = jr_u32(mut p, "views_offset")? }
+                    else if pk == "view_stride" { pr.view_stride = jr_u32(mut p, "view_stride")? }
+                    else if pk == "flags_offset" { pr.flags_offset = jr_u32(mut p, "flags_offset")? }
+                    else if pk == "kind_pointer_offset" { pr.kind_pointer_offset = jr_u32(mut p, "kind_pointer_offset")? }
+                    else if pk == "kind_offset" { pr.kind_offset = jr_u32(mut p, "kind_offset")? }
+                    else if pk == "projection_offset" { pr.projection_offset = jr_u32(mut p, "projection_offset")? }
+                    else if pk == "entry" { pr.entry = jr_u64(mut p, "entry")? }
+                    else if pk == "original" { pr.original = jr_u32(mut p, "original")? }
+                    else { jr_skip(mut p)? }
+                }
+                projections.push(pr)
+            }
+        } else if key == "sets" {
+            p.enter_array() catch { std.json.Bad { .. } => fail err_msg("bad sets") }
+            loop {
+                let more = p.next_elem_kind() catch { std.json.Bad { .. } => fail err_msg("bad sets elem") }
+                if more is .None { break }
+                let sname = ""
+                let env = ""
+                let def = false
+                let ks = std.bytes.Bytes.new()
+                p.enter_object() catch { std.json.Bad { .. } => fail err_msg("bad set obj") }
+                loop {
+                    let .Some(sk) = jr_next_key(mut p, mut ks)? else { break }
+                    if sk == "name" { sname = jr_str(mut p, "name")? }
+                    else if sk == "env" { env = jr_str(mut p, "env")? }
+                    else if sk == "default_on" {
+                        def = p.read_bool() catch { std.json.Bad { .. } => fail err_msg("bad default_on") }
+                    } else { jr_skip(mut p)? }
+                }
+                sets.push(PatchSet { name: move sname, env: move env, default_on: def })
+            }
+        } else {
+            jr_skip(mut p)?
+        }
+    }
+    if schema != 1u32 {
+        fail err_msg("unsupported execution manifest schema: $schema")
+    }
+    ExecutionManifest {
+        schema, modules: move modules, image: move image, sites: move sites,
+        spins: move spins, projections: move projections, sets: move sets,
+        page, scene: .None,
+    }
+}
+
+pub fn module_bounds(mod_: ManifestModule, idx: u64) -> (u64, u64) {
+    let start = mod_.entries[idx]
+    let end = if idx + 1u64 < mod_.entries.len() { mod_.entries[idx + 1u64] } else { mod_.text_hi }
+    (start, end)
+}
+
+fn module_owner(mod_: ManifestModule, pc: u64) -> (u64, u64) fails { Error } {
+    if (pc & 3u64) != 0u64 || pc >= mod_.text_hi {
+        fail err_msg("site 0x${hex_lower(pc)} outside executable bounds")
+    }
+    let idx = upper_bound_u64(mod_.entries.view_of(), pc)
+    if idx == 0u64 {
+        fail err_msg("site 0x${hex_lower(pc)} precedes first entry")
+    }
+    module_bounds(mod_, idx - 1u64)
+}
+
+fn get_or_empty_ctrl(m: Map<u64, Continuations>, k: u64) -> Continuations {
+    match m.lookup(k) {
+        .Some(c) => c
+        .None => Continuations.empty()
+    }
+}
+
+pub fn build_module_controls(mod_: ManifestModule, manifest: ExecutionManifest) -> Map<u64, Continuations> fails { Error } {
+    let cmap: Map<u64, Continuations> = Map.new()
+    for i in 0..mod_.jump_tables.len() {
+        let jt = mod_.jump_tables[i]
+        let (owner, _) = module_owner(mod_, jt.pc)?
+        let c = get_or_empty_ctrl(cmap, owner)
+        c.indirect.push(IndirectSite { pc: jt.pc, targets: .Cases { targets: jt.targets.clone() } })
+        cmap.insert(owner, move c)
+    }
+    for i in 0..mod_.local_indirect.len() {
+        let li = mod_.local_indirect[i]
+        let (owner, hi) = module_owner(mod_, li.pc)?
+        if owner != li.lo || hi != li.hi {
+            fail err_msg("local indirect owner mismatch at 0x${hex_lower(li.pc)}")
+        }
+        let c = get_or_empty_ctrl(cmap, li.lo)
+        c.indirect.push(IndirectSite { pc: li.pc, targets: .EntireEntry })
+        cmap.insert(li.lo, move c)
+    }
+    for i in 0..mod_.setjmp_calls.len() {
+        let sj = mod_.setjmp_calls[i]
+        let (owner, _) = module_owner(mod_, sj.pc)?
+        let c = get_or_empty_ctrl(cmap, owner)
+        c.setjmp.push(PcTarget { pc: sj.pc, target: sj.target })
+        cmap.insert(owner, move c)
+    }
+    for i in 0..mod_.longjmp_branches.len() {
+        let pc = mod_.longjmp_branches[i]
+        let (owner, _) = module_owner(mod_, pc)?
+        let c = get_or_empty_ctrl(cmap, owner)
+        c.longjmp.push(pc)
+        cmap.insert(owner, move c)
+    }
+    for i in 0..manifest.spins.len() {
+        let sp = manifest.spins[i]
+        if sp.pc >= mod_.text_lo && sp.pc < mod_.text_hi {
+            let (owner, _) = module_owner(mod_, sp.pc)?
+            let c = get_or_empty_ctrl(cmap, owner)
+            c.spins.push(PcTarget { pc: sp.pc, target: sp.head })
+            cmap.insert(owner, move c)
+        }
+    }
+    for i in 0..manifest.sites.len() {
+        let s = manifest.sites[i]
+        if s.pc >= mod_.text_lo && s.pc < mod_.text_hi {
+            let (owner, _) = module_owner(mod_, s.pc)?
+            let c = get_or_empty_ctrl(cmap, owner)
+            c.patches.push(EntryPatch {
+                pc: s.pc,
+                switch_idx: s.set_index,
+                original: s.original,
+                replacements: s.replacements.clone(),
+            })
+            cmap.insert(owner, move c)
+        }
+    }
+    for i in 0..manifest.projections.len() {
+        let pr = manifest.projections[i]
+        if pr.pc >= mod_.text_lo && pr.pc < mod_.text_hi {
+            let (owner, _) = module_owner(mod_, pr.pc)?
+            if owner != pr.entry {
+                fail err_msg("projection entry mismatch at 0x${hex_lower(pr.pc)}")
+            }
+            let c = get_or_empty_ctrl(cmap, pr.entry)
+            c.has_projection = true
+            c.projection = EntryProjection {
+                pc: pr.pc,
+                switch_idx: pr.set_index,
+                original: pr.original,
+                manager: pr.manager_register.to_u8(),
+                index: pr.index_register.to_u8(),
+                view: pr.view_register.to_u8(),
+                kind: pr.kind_register.to_u8(),
+                vector: pr.vector_register.to_u8(),
+                layout: [
+                    pr.view_count.to_u16(), pr.count_offset.to_u16(),
+                    pr.views_offset.to_u16(), pr.view_stride.to_u16(),
+                    pr.flags_offset.to_u16(), pr.kind_pointer_offset.to_u16(),
+                    pr.kind_offset.to_u16(), pr.projection_offset.to_u16(),
+                ],
+            }
+            cmap.insert(pr.entry, move c)
+        }
+    }
+    cmap
+}
+
+@overflow(wrap)
+pub fn load_module_code_space(
+    exefs_dir: str,
+    mod_: ManifestModule,
+    image_patches: [ManifestImageWord]
+) -> CodeSpace needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(exefs_dir, mod_.name)
+    let raw = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to read $path")
+    }
+    let hdr = read_nso_header(raw.view_of())?
+    let t_start = mod_.base + hdr.text_off
+    if mod_.text_lo != t_start || mod_.text_hi < t_start + hdr.text_size {
+        fail err_msg("NSO text extent does not match manifest for ${mod_.name}")
+    }
+    let flags = rt_module.read_u32_le(raw.view_of(), 0x0cu64) ?? 0u32
+    let file_off = (rt_module.read_u32_le(raw.view_of(), 0x10u64) ?? 0u32).to_u64()
+    let comp_sz = if (flags & 1u32) != 0u32 {
+        (rt_module.read_u32_le(raw.view_of(), 0x60u64) ?? 0u32).to_u64()
+    } else {
+        hdr.text_size
+    }
+    let buf: Vec<u8> = Vec.with_capacity(mod_.text_hi - mod_.base)
+    buf.resize_u8(mod_.text_hi - mod_.base, 0u8)
+    if (flags & 1u32) != 0u32 {
+        let rc = rt_module.decompress_range(raw.view_of(), file_off, comp_sz, mut buf, hdr.text_off, hdr.text_size)
+        if rc != hdr.text_size.to_i64() {
+            fail err_msg("invalid LZ4 NSO text for ${mod_.name}")
+        }
+    } else {
+        let _ = std.slice.copy_bytes(mut buf[hdr.text_off..(hdr.text_off + hdr.text_size)], raw[file_off..(file_off + hdr.text_size)])
+    }
+    for i in 0..image_patches.len() {
+        let p = image_patches[i]
+        if p.pc >= mod_.text_lo && p.pc < mod_.text_hi {
+            let off = p.pc - mod_.base
+            if (p.pc & 3u64) != 0u64 || rt_module.read_u32_le(buf.view_of(), off) != .Some(p.original) {
+                fail err_msg("original text patch mismatch at 0x${hex_lower(p.pc)}")
+            }
+            let _ = rt_module.write_u32_le(mut buf, off, p.replacement)
+        }
+    }
+    CodeSpace { base: mod_.base, bytes: move buf }
+}

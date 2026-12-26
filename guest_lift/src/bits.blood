@@ -175,7 +175,68 @@ pub fn hex_bytes_lower(xs: [u8]) -> str {
         b.push_byte(if hi < 10u8 { '0' + hi } else { 'a' + (hi - 10u8) })
         b.push_byte(if lo < 10u8 { '0' + lo } else { 'a' + (lo - 10u8) })
     }
-    b.to_str() catch { std.Malformed { .. } => "" }
+    b.to_str() catch { std.Malformed { .. } => "hex-err" }
+}
+
+@overflow(wrap)
+pub fn vfp_expand_imm(imm8: u32, n: u32) -> u64 {
+    let e = if n == 32u32 { 8u32 } else { 11u32 }
+    let frac_bits = n - e - 1u32
+    let sign = (imm8 >> 7u32).to_u64()
+    let b6 = (imm8 >> 6u32) & 1u32
+    let mid = if b6 == 0u32 { 0u64 } else { (1u64 << (e - 3u32).to_u64()) - 1u64 }
+    let exp = (((b6 ^ 1u32).to_u64()) << (e - 1u32).to_u64())
+        | (mid << 2u64)
+        | (((imm8 >> 4u32) & 3u32).to_u64())
+    let frac = (imm8 & 15u32).to_u64() << (frac_bits - 4u32).to_u64()
+    (sign << (n - 1u32).to_u64()) | (exp << frac_bits.to_u64()) | frac
+}
+
+@overflow(wrap)
+pub fn simd_expand_imm(op: u32, cmode: u32, imm8_u32: u32) -> u64 {
+    let c = cmode >> 1u32
+    let imm8 = imm8_u32.to_u64()
+    if c == 0u32 {
+        (imm8 << 32u64) | imm8
+    } else if c == 1u32 {
+        ((imm8 << 8u64) << 32u64) | (imm8 << 8u64)
+    } else if c == 2u32 {
+        ((imm8 << 16u64) << 32u64) | (imm8 << 16u64)
+    } else if c == 3u32 {
+        ((imm8 << 24u64) << 32u64) | (imm8 << 24u64)
+    } else if c == 4u32 {
+        let acc: u64 = 0u64
+        for i in 0u64..4 { acc = acc | (imm8 << (16u64 * i)) }
+        acc
+    } else if c == 5u32 {
+        let acc: u64 = 0u64
+        for i in 0u64..4 { acc = acc | ((imm8 << 8u64) << (16u64 * i)) }
+        acc
+    } else if c == 6u32 {
+        let v = if (cmode & 1u32) == 0u32 {
+            (imm8 << 8u64) | 0xffu64
+        } else {
+            (imm8 << 16u64) | 0xffffu64
+        }
+        (v << 32u64) | v
+    } else if (cmode & 1u32) == 0u32 && op == 0u32 {
+        let acc: u64 = 0u64
+        for i in 0u64..8 { acc = acc | (imm8 << (8u64 * i)) }
+        acc
+    } else if (cmode & 1u32) == 0u32 {
+        let imm: u64 = 0u64
+        for i in 0u64..8 {
+            if ((imm8 >> i) & 1u64) != 0u64 {
+                imm = imm | (0xffu64 << (8u64 * i))
+            }
+        }
+        imm
+    } else if op == 0u32 {
+        let v = vfp_expand_imm(imm8_u32, 32u32)
+        (v << 32u64) | v
+    } else {
+        vfp_expand_imm(imm8_u32, 64u32)
+    }
 }
 
 pub fn parse_hex_u64(s: str) -> u64 fails { Error } {

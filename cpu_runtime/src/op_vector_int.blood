@@ -102,7 +102,7 @@ pub fn mask_u64(condition: bool) -> u64 {
 }
 
 @derive(Copy, Eq)
-priv enum VintKind {
+pub enum VintKind {
     Lanes { plan: LanesPlan }
     Same { size: u32, count: u32, opc: u32, unsigned: bool, has_index: bool, index: u32, m: u32 }
     Logic { count: u32, op: u32 }
@@ -247,7 +247,7 @@ priv fn decode_indexed(w: u32, scalar: bool, q: u32, u: bool, sz: u32) -> Option
 }
 
 @overflow(wrap)
-priv fn decode_vector_int(w: u32) -> Option<VintKind> {
+pub fn decode_vector_int(w: u32) -> Option<VintKind> {
     if (w & 0x9fe0_fc00u32) == 0x0e80_9400u32 {
         return .Some(.Dot { unsigned: cpu.bits(w, 29u32, 1u32) != 0u32, q: cpu.bits(w, 30u32, 1u32) })
     }

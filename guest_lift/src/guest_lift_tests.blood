@@ -1,0 +1,55 @@
+namespace guest_lift
+
+test "cpu_offsets match cpu.Cpu layout constants" {
+    assert(CPU_SIZE == 1024u64)
+    assert(CPU_ALIGN == 16u64)
+    assert(OFF_X == 0u64)
+    assert(OFF_SP == 256u64)
+    assert(OFF_PC == 264u64)
+    assert(OFF_NZCV == 272u64)
+    assert(OFF_TPIDR == 280u64)
+    assert(OFF_TPIDRRO == 288u64)
+    assert(OFF_EXCL_ADDR == 296u64)
+    assert(OFF_EXCL_VAL == 304u64)
+    assert(OFF_THREAD == 312u64)
+    assert(OFF_FPCR == 320u64)
+    assert(OFF_FPSR == 328u64)
+    assert(OFF_EXCL_VAL_HI == 336u64)
+    assert(OFF_GUEST_JUMPS == 344u64)
+    assert(OFF_GPU_OPERAND_PAGE == 352u64)
+    assert(OFF_V == 512u64)
+    assert(gpr_offset(30u8) == 240u64)
+    assert(vector_offset(0u8, false) == 512u64)
+    assert(vector_offset(0u8, true) == 520u64)
+    assert(vector_offset(31u8, true) == 1016u64)
+}
+
+test "bitfield ADD/SUB immediate decoding replaces yaxpeax" {
+    // ADD x0, x1, #0x10  (sf=1, op=0, S=0, sh=0, imm12=0x10, rn=1, rd=0)
+    let .Some(i_add) = decode_dp_imm(0x1000u64, 0x9100_4020u32) else { assert(false); return }
+    assert(i_add.stmts.len() == 3u64)
+    // SUBS w2, w3, #1, lsl #12  (sf=0, op=1, S=1, sh=1, imm12=1, rn=3, rd=2)
+    let .Some(i_subs) = decode_dp_imm(0x1004u64, 0x7140_0462u32) else { assert(false); return }
+    assert(i_subs.stmts.len() == 4u64)
+    let found_imm = false
+    for j in 0..i_subs.exprs.len() {
+        if i_subs.exprs[j] is .Const { val: 4096u64 } {
+            found_imm = true
+        }
+    }
+    assert(found_imm)
+    // ADD sp, sp, #0x20
+    let .Some(i_sp) = decode_dp_imm(0x1008u64, 0x9100_83ffu32) else { assert(false); return }
+    assert(i_sp.stmts[2] is .SetSp { .. })
+}
+
+test "indirect thunk proof matches ADRP/LDR/ADD/BR veneer" {
+    let base: u64 = 0x7000_0000_00u64
+    let i0 = route_insn(base, 0x9000_0010u32)? // ADRP x16, base
+    let i1 = route_insn(base + 4u64, 0xf940_0611u32)? // LDR x17, [x16, #8]
+    let i2 = route_insn(base + 8u64, 0x9100_2210u32)? // ADD x16, x16, #8
+    let i3 = route_insn(base + 12u64, 0xd61f_0220u32)? // BR x17
+    let seq = [move i0, move i1, move i2, move i3]
+    let .Some(th) = prove_indirect_thunk(seq) else { assert(false); return }
+    assert(th.cell == base + 8u64)
+}

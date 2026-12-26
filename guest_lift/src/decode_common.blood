@@ -1,0 +1,117 @@
+namespace guest_lift
+
+// Shared IR builder helpers for AArch64 instruction decoding
+// (adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11, MIT).
+
+pub fn ir_rz(mut insn: Insn, n: u32) -> u32 {
+    if n == 31u32 { insn.c(0u64) } else { insn.add_expr(.Reg { reg: n.to_u8() }) }
+}
+
+pub fn ir_rsp(mut insn: Insn, n: u32) -> u32 {
+    if n == 31u32 { insn.add_expr(.Sp) } else { insn.add_expr(.Reg { reg: n.to_u8() }) }
+}
+
+pub fn ir_wz(mut insn: Insn, n: u32, e: u32) {
+    if n != 31u32 {
+        insn.stmts.push(.SetReg { reg: n.to_u8(), expr: e })
+    }
+}
+
+pub fn ir_wsp(mut insn: Insn, n: u32, e: u32) {
+    if n == 31u32 {
+        insn.stmts.push(.SetSp { expr: e })
+    } else {
+        insn.stmts.push(.SetReg { reg: n.to_u8(), expr: e })
+    }
+}
+
+pub fn ir_width(mut insn: Insn, e: u32, sf: bool) -> u32 {
+    if sf { e } else { insn.op1(.Zext32, e) }
+}
+
+pub fn ir_shift_op(kind: u32, sf: bool) -> IrOp {
+    match (kind, sf) {
+        (0u32, true) => .Lsl64
+        (1u32, true) => .Lsr64
+        (2u32, true) => .Asr64
+        (3u32, true) => .Ror64
+        (0u32, false) => .Lsl32
+        (1u32, false) => .Lsr32
+        (2u32, false) => .Asr32
+        _ => .Ror32
+    }
+}
+
+pub fn ir_shifted(mut insn: Insn, e: u32, kind: u32, amount: u32, sf: bool) -> u32 {
+    if amount == 0u32 {
+        e
+    } else {
+        let amt = insn.c(amount.to_u64())
+        insn.op2(ir_shift_op(kind, sf), e, amt)
+    }
+}
+
+pub fn ir_extended(mut insn: Insn, e_in: u32, option: u32, shift: u32) -> u32 {
+    let e = match option {
+        0u32 => insn.op1(.Zext8, e_in)
+        1u32 => insn.op1(.Zext16, e_in)
+        2u32 => insn.op1(.Zext32, e_in)
+        4u32 => insn.op1(.Sext8, e_in)
+        5u32 => insn.op1(.Sext16, e_in)
+        6u32 => insn.op1(.Sext32, e_in)
+        _ => e_in
+    }
+    if shift == 0u32 {
+        e
+    } else {
+        let s = insn.c(shift.to_u64())
+        insn.op2(.Lsl64, e, s)
+    }
+}
+
+pub fn ir_add_flags(mut insn: Insn, sf: bool, a: u32, b: u32, carry: u32) -> u32 {
+    insn.op3(if sf { .FlagsAdd64 } else { .FlagsAdd32 }, a, b, carry)
+}
+
+pub fn ir_logic_flags(mut insn: Insn, sf: bool, r: u32) -> u32 {
+    insn.op1(if sf { .FlagsLogic64 } else { .FlagsLogic32 }, r)
+}
+
+pub fn ir_addsub(
+    mut insn: Insn,
+    sf: bool,
+    sub: bool,
+    set_flags: bool,
+    a: u32,
+    b: u32,
+    rd: u32,
+    dest_sp: bool
+) {
+    insn.stmts.push(.Let { tmp: 0u8, expr: a })
+    insn.stmts.push(.Let { tmp: 1u8, expr: b })
+    let t0 = insn.t(0u8)
+    let t1 = insn.t(1u8)
+    let raw = insn.op2(if sub { .Sub } else { .Add }, t0, t1)
+    let res = ir_width(mut insn, raw, sf)
+    if set_flags {
+        let b2 = if sub { insn.op1(.Not, t1) } else { t1 }
+        let carry = insn.c(if sub { 1u64 } else { 0u64 })
+        let fl = ir_add_flags(mut insn, sf, t0, b2, carry)
+        insn.stmts.push(.SetNzcv { expr: fl })
+    }
+    if dest_sp && !set_flags {
+        ir_wsp(mut insn, rd, res)
+    } else {
+        ir_wz(mut insn, rd, res)
+    }
+}
+
+pub fn decode_a64_bit_masks(n: u32, imms: u32, immr: u32, immediate: bool, datasize: u32) -> Option<BitMasks> {
+    let bm = decode_bit_masks(n, imms, immr, datasize, immediate)?
+    let combined = (n << 6u32) | ((imms ^ 0xffff_ffffu32) & 0x3fu32)
+    let len = highest_set_bit_u32(combined)
+    if (1u32 << len) > datasize {
+        return .None
+    }
+    .Some(bm)
+}

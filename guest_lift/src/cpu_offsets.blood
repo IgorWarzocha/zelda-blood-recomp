@@ -1,0 +1,46 @@
+namespace guest_lift
+
+// Authoritative byte offsets into `cpu.Cpu` (`cpu/src/state.blood`, 1024 bytes, align 16).
+// Kept in sync with `cpu.Cpu` via tests in `guest_lift_tests.blood`.
+
+pub const CPU_SIZE: u64 = 1024u64
+pub const CPU_ALIGN: u64 = 16u64
+pub const CPU_FIELD_BYTES: u64 = 8u64
+pub const CPU_FIELD_WORDS: u64 = 2u64 // 1024 / (64 * 8) == 2
+
+pub const OFF_X: u64 = 0u64
+pub const OFF_SP: u64 = 256u64
+pub const OFF_PC: u64 = 264u64
+pub const OFF_NZCV: u64 = 272u64
+pub const OFF_TPIDR: u64 = 280u64
+pub const OFF_TPIDRRO: u64 = 288u64
+pub const OFF_EXCL_ADDR: u64 = 296u64
+pub const OFF_EXCL_VAL: u64 = 304u64
+pub const OFF_THREAD: u64 = 312u64
+pub const OFF_FPCR: u64 = 320u64
+pub const OFF_FPSR: u64 = 328u64
+pub const OFF_EXCL_VAL_HI: u64 = 336u64
+pub const OFF_GUEST_JUMPS: u64 = 344u64
+pub const OFF_GPU_OPERAND_PAGE: u64 = 352u64
+pub const OFF_V: u64 = 512u64
+
+@inline(always)
+pub fn gpr_offset(reg: u8) -> u64 {
+    OFF_X + reg.to_u64() * 8u64
+}
+
+@inline(always)
+pub fn vector_offset(reg: u8, hi: bool) -> u64 {
+    OFF_V + reg.to_u64() * 16u64 + (if hi { 8u64 } else { 0u64 })
+}
+
+@inline(always)
+pub fn sysreg_offset(reg: SysReg) -> u64 {
+    match reg {
+        .TpidrEl0 => OFF_TPIDR
+        .TpidrroEl0 => OFF_TPIDRRO
+        .Fpcr => OFF_FPCR
+        .Fpsr => OFF_FPSR
+        _ => OFF_TPIDR
+    }
+}

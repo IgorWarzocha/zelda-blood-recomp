@@ -1,0 +1,197 @@
+namespace guest_lift
+
+// Vector structure load/store decoder & scalar SIMD load/store decoder.
+// Reuses `cpu_runtime.decode_vector_memory`.
+
+@overflow(wrap)
+pub fn decode_vector_memory(pc: u64, word: u32) -> Option<Insn> {
+    let .Some(kind) = cpu_runtime.decode_vector_memory(word) else { return .None }
+    let wide = bits(word, 30u32, 1u32) != 0u32
+    let width: u64 = if wide { 16u64 } else { 8u64 }
+    let layout: VecMemLayout = .Contiguous { registers: 1u8 }
+    let bytes: u64 = 0u64
+    match kind {
+        .Multiple { size, elements, repeat } => {
+            if elements == 1i32 {
+                layout = .Contiguous { registers: repeat.to_u8() }
+                bytes = width * repeat.to_u64()
+            } else if repeat == 1i32 {
+                layout = .Interleaved { size: size.to_u8(), registers: elements.to_u8() }
+                bytes = width * elements.to_u64()
+            } else {
+                return .None
+            }
+        }
+        .Single { size, elements, index } => {
+            layout = .Lane { size: size.to_u8(), registers: elements.to_u8(), index: index.to_u8() }
+            bytes = elements.to_u64() << size.to_u64()
+        }
+        .Replicate { size, elements } => {
+            layout = .Replicate { size: size.to_u8(), registers: elements.to_u8() }
+            bytes = elements.to_u64() << size.to_u64()
+        }
+    }
+    let insn = Insn.new(pc, word)
+    let n = bits(word, 5u32, 5u32)
+    let base = ir_rsp(mut insn, n)
+    insn.stmts.push(.Let { tmp: 0u8, expr: base })
+    let t0 = insn.t(0u8)
+    insn.stmts.push(.VectorMemory {
+        plan: VecMemPlan {
+            layout,
+            load: bits(word, 22u32, 1u32) != 0u32,
+            wide,
+            first: bits(word, 0u32, 5u32).to_u8(),
+        },
+        address: t0,
+    })
+    if bits(word, 23u32, 1u32) != 0u32 {
+        let m = bits(word, 16u32, 5u32)
+        let inc = if m == 31u32 { insn.c(bytes) } else { ir_rz(mut insn, m) }
+        let wb = insn.op2(.Add, t0, inc)
+        ir_wsp(mut insn, n, wb)
+    }
+    .Some(insn)
+}
+
+fn emit_load_v(mut insn: Insn, rt: u32, bytes: u8, addr: u32) {
+    if bytes == 16u8 {
+        let lo = insn.load(8u8, addr)
+        let e8 = insn.c(8u64)
+        let a2 = insn.op2(.Add, addr, e8)
+        let hi = insn.load(8u8, a2)
+        insn.stmts.push(.SetV { reg: rt.to_u8(), lo, hi })
+    } else {
+        let lo = insn.load(bytes, addr)
+        let hi = insn.c(0u64)
+        insn.stmts.push(.SetV { reg: rt.to_u8(), lo, hi })
+    }
+}
+
+fn emit_store_v(mut insn: Insn, rt: u32, bytes: u8, addr: u32) {
+    if bytes == 16u8 {
+        let lo = insn.vlo(rt)
+        insn.stmts.push(.Store { size: 8u8, addr, value: lo })
+        let e8 = insn.c(8u64)
+        let a2 = insn.op2(.Add, addr, e8)
+        let hi = insn.vhi(rt)
+        insn.stmts.push(.Store { size: 8u8, addr: a2, value: hi })
+    } else {
+        let lo = insn.vlo(rt)
+        insn.stmts.push(.Store { size: bytes, addr, value: lo })
+    }
+}
+
+@overflow(wrap)
+pub fn decode_load_store_simd(pc: u64, w: u32) -> Option<Insn> {
+    let rt = bits(w, 0u32, 5u32)
+    let rn = bits(w, 5u32, 5u32)
+    let size = bits(w, 30u32, 2u32)
+
+    if bits(w, 24u32, 6u32) == 0b011100u32 {
+        if size == 3u32 {
+            return .None
+        }
+        let insn = Insn.new(pc, w)
+        let bytes = (4u32 << size).to_u8()
+        let addr = pc + sext_u64(bits(w, 5u32, 19u32).to_u64() << 2u64, 21u32)
+        let ac = insn.c(addr)
+        emit_load_v(mut insn, rt, bytes, ac)
+        return .Some(insn)
+    }
+
+    if bits(w, 27u32, 3u32) == 0b101u32 {
+        let opc = bits(w, 30u32, 2u32)
+        if opc == 3u32 {
+            return .None
+        }
+        let insn = Insn.new(pc, w)
+        let bytes = (4u32 << opc).to_u8()
+        let idx = bits(w, 23u32, 2u32)
+        let l = bits(w, 22u32, 1u32) == 1u32
+        let rt2 = bits(w, 10u32, 5u32)
+        let offset = sext_u64(bits(w, 15u32, 7u32).to_u64(), 7u32) * bytes.to_u64()
+        let base = ir_rsp(mut insn, rn)
+        let oc = insn.c(offset)
+        let addr = if idx == 1u32 { base } else { insn.op2(.Add, base, oc) }
+        let has_wb = idx == 1u32 || idx == 3u32
+        let wb = if has_wb { insn.op2(.Add, base, oc) } else { NO_IR_EXPR }
+        insn.stmts.push(.Let { tmp: 0u8, expr: addr })
+        let t0 = insn.t(0u8)
+        let bc = insn.c(bytes.to_u64())
+        let second = insn.op2(.Add, t0, bc)
+        if l {
+            emit_load_v(mut insn, rt, bytes, t0)
+            emit_load_v(mut insn, rt2, bytes, second)
+        } else {
+            emit_store_v(mut insn, rt, bytes, t0)
+            emit_store_v(mut insn, rt2, bytes, second)
+        }
+        if has_wb {
+            ir_wsp(mut insn, rn, wb)
+        }
+        return .Some(insn)
+    }
+
+    let opc = bits(w, 22u32, 2u32)
+    let is_load = (opc & 1u32) == 1u32
+    let bytes: u8 = if (opc >> 1u32) == 0u32 {
+        (1u32 << size).to_u8()
+    } else if size == 0u32 {
+        16u8
+    } else {
+        return .None
+    }
+    let shift = bytes.to_u32().trailing_zeros()
+    let insn = Insn.new(pc, w)
+    let addr: u32 = NO_IR_EXPR
+    let has_wb = false
+    let wb: u32 = NO_IR_EXPR
+    if bits(w, 24u32, 6u32) == 0b111101u32 {
+        let base = ir_rsp(mut insn, rn)
+        let off = insn.c(bits(w, 10u32, 12u32).to_u64() << shift.to_u64())
+        addr = insn.op2(.Add, base, off)
+    } else if bits(w, 24u32, 6u32) == 0b111100u32 && bits(w, 21u32, 1u32) == 0u32 {
+        let imm = sext_u64(bits(w, 12u32, 9u32).to_u64(), 9u32)
+        let base = ir_rsp(mut insn, rn)
+        let ic = insn.c(imm)
+        let with_imm = insn.op2(.Add, base, ic)
+        let mode = bits(w, 10u32, 2u32)
+        if mode == 1u32 {
+            addr = base
+            has_wb = true
+            wb = with_imm
+        } else if mode == 3u32 {
+            addr = with_imm
+            has_wb = true
+            wb = with_imm
+        } else if mode == 0u32 {
+            addr = with_imm
+        } else {
+            return .None
+        }
+    } else if bits(w, 24u32, 6u32) == 0b111100u32 && bits(w, 10u32, 2u32) == 0b10u32 {
+        let option = bits(w, 13u32, 3u32)
+        if (option & 0b010u32) == 0u32 {
+            return .None
+        }
+        let s = if bits(w, 12u32, 1u32) == 1u32 { shift } else { 0u32 }
+        let rm = ir_rz(mut insn, bits(w, 16u32, 5u32))
+        let off = ir_extended(mut insn, rm, option, s)
+        let base = ir_rsp(mut insn, rn)
+        addr = insn.op2(.Add, base, off)
+    } else {
+        return .None
+    }
+    insn.stmts.push(.Let { tmp: 0u8, expr: addr })
+    let t0 = insn.t(0u8)
+    if is_load {
+        emit_load_v(mut insn, rt, bytes, t0)
+    } else {
+        emit_store_v(mut insn, rt, bytes, t0)
+    }
+    if has_wb {
+        ir_wsp(mut insn, rn, wb)
+    }
+    .Some(insn)
+}

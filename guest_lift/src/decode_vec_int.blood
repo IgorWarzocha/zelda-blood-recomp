@@ -1,0 +1,273 @@
+namespace guest_lift
+
+// Native integer SIMD plan decoder.
+// Reuses `cpu_runtime.decode_vector_*`, `cpu_runtime.LanesPlan`, and `cpu_runtime.LOP_*`.
+
+fn vi_input(reg: u8, size: u32) -> VecInput {
+    VecInput { valid: true, reg, size: size.to_u8(), start: 0u8, splat: false }
+}
+
+fn vi_simple(n: u8, d: u8, size: u32, count: u32, op: VecIntOp, right: VecInput, accum: bool) -> VecIntPlan {
+    VecIntPlan {
+        op,
+        left: vi_input(n, size),
+        right,
+        acc: if accum { vi_input(d, size) } else { VecInput.none() },
+        size: size.to_u8(),
+        count: count.to_u8(),
+    }
+}
+
+fn vi_fp_mask(condition: i32, swap: bool) -> VecIntOp {
+    let rel: FloatCond = if condition == 0i32 {
+        .Equal
+    } else if condition == 1i32 || condition == 3i32 {
+        .GreaterThanOrEqual
+    } else {
+        .GreaterThan
+    }
+    .FpMask { relation: rel, absolute: condition >= 3i32, swap }
+}
+
+@overflow(wrap)
+fn vi_from_lanes(l: cpu_runtime.LanesPlan, n: u8, d: u8) -> Option<VecIntPlan> {
+    let lop = l.op
+    let immediate = if !l.is_reg { l.rhs_imm.to_u8() } else { 0u8 }
+    let op: VecIntOp = if lop == cpu_runtime.LOP_ADDL || lop == cpu_runtime.LOP_SUBL
+        || lop == cpu_runtime.LOP_ADDW || lop == cpu_runtime.LOP_SUBW
+        || lop == cpu_runtime.LOP_MULL || lop == cpu_runtime.LOP_MLAL
+        || lop == cpu_runtime.LOP_MLSL || lop == cpu_runtime.LOP_ABDL
+        || lop == cpu_runtime.LOP_ABAL
+    {
+        .Widen { lop, unsigned: l.unsigned }
+    } else if lop == cpu_runtime.LOP_SHLLI {
+        .WidenLeft { amount: immediate, unsigned: l.unsigned }
+    } else if lop == cpu_runtime.LOP_SHLL {
+        .WidenLeft { amount: (8u32 << l.width).to_u8(), unsigned: true }
+    } else if lop == cpu_runtime.LOP_SQADD || lop == cpu_runtime.LOP_UQADD
+        || lop == cpu_runtime.LOP_SQSUB || lop == cpu_runtime.LOP_UQSUB
+    {
+        .Saturate {
+            sub: lop == cpu_runtime.LOP_SQSUB || lop == cpu_runtime.LOP_UQSUB,
+            unsigned: lop == cpu_runtime.LOP_UQADD || lop == cpu_runtime.LOP_UQSUB,
+        }
+    } else if lop == cpu_runtime.LOP_QSHLI || lop == cpu_runtime.LOP_QSHLUI {
+        .ShiftSat {
+            amount: immediate,
+            in_unsigned: l.unsigned,
+            out_unsigned: l.unsigned || lop == cpu_runtime.LOP_QSHLUI,
+        }
+    } else if lop == cpu_runtime.LOP_QSHRN || lop == cpu_runtime.LOP_QRSHRN
+        || lop == cpu_runtime.LOP_QSHRUN || lop == cpu_runtime.LOP_QRSHRUN
+    {
+        .ShiftNarrowSat {
+            amount: immediate,
+            round: lop == cpu_runtime.LOP_QRSHRN || lop == cpu_runtime.LOP_QRSHRUN,
+            in_unsigned: l.unsigned,
+            out_unsigned: l.unsigned || lop == cpu_runtime.LOP_QSHRUN || lop == cpu_runtime.LOP_QRSHRUN,
+        }
+    } else if lop == cpu_runtime.LOP_SQABS || lop == cpu_runtime.LOP_SQNEG {
+        .SaturateUnary { absolute: lop == cpu_runtime.LOP_SQABS }
+    } else if lop == cpu_runtime.LOP_HSUB {
+        .HalfSub { unsigned: l.unsigned }
+    } else if lop == cpu_runtime.LOP_SQXTN || lop == cpu_runtime.LOP_UQXTN || lop == cpu_runtime.LOP_SQXTUN {
+        .NarrowSat {
+            in_unsigned: lop == cpu_runtime.LOP_UQXTN,
+            out_unsigned: lop != cpu_runtime.LOP_SQXTN,
+        }
+    } else if lop == cpu_runtime.LOP_XTN || lop == cpu_runtime.LOP_SHRN || lop == cpu_runtime.LOP_RSHRN {
+        .NarrowRight { amount: immediate, round: lop == cpu_runtime.LOP_RSHRN }
+    } else if lop == cpu_runtime.LOP_ADDHN || lop == cpu_runtime.LOP_SUBHN
+        || lop == cpu_runtime.LOP_RADDHN || lop == cpu_runtime.LOP_RSUBHN
+    {
+        .NarrowHigh {
+            sub: lop == cpu_runtime.LOP_SUBHN || lop == cpu_runtime.LOP_RSUBHN,
+            round: lop == cpu_runtime.LOP_RADDHN || lop == cpu_runtime.LOP_RSUBHN,
+        }
+    } else if (lop == cpu_runtime.LOP_SHL || lop == cpu_runtime.LOP_RSHL) && l.count <= 4u32 {
+        .VariableShift { unsigned: l.unsigned, round: lop == cpu_runtime.LOP_RSHL }
+    } else if lop == cpu_runtime.LOP_RSHRI || lop == cpu_runtime.LOP_RSRAI {
+        .Right { amount: immediate, unsigned: l.unsigned, round: true, add: lop == cpu_runtime.LOP_RSRAI }
+    } else if lop == cpu_runtime.LOP_SRI || lop == cpu_runtime.LOP_SLI {
+        .ShiftInsert { amount: immediate, left: lop == cpu_runtime.LOP_SLI }
+    } else if lop == cpu_runtime.LOP_ABD || lop == cpu_runtime.LOP_ABA {
+        .AbsDiff { unsigned: l.unsigned, add: lop == cpu_runtime.LOP_ABA }
+    } else if lop == cpu_runtime.LOP_HADD || lop == cpu_runtime.LOP_RHADD {
+        .HalfAdd { unsigned: l.unsigned, round: lop == cpu_runtime.LOP_RHADD }
+    } else {
+        return .None
+    }
+
+    let left = VecInput { valid: true, reg: n, size: l.src.size.to_u8(), start: l.src.offset.to_u8(), splat: false }
+    let right = if !l.is_reg {
+        VecInput.none()
+    } else {
+        VecInput {
+            valid: true,
+            reg: l.rhs_reg.to_u8(),
+            size: l.rhs_lane.size.to_u8(),
+            start: if l.rhs_bidx >= 0i32 { l.rhs_bidx.to_u8() } else { l.rhs_lane.offset.to_u8() },
+            splat: l.rhs_bidx >= 0i32,
+        }
+    }
+    let accumulate = lop == cpu_runtime.LOP_MLAL || lop == cpu_runtime.LOP_MLSL
+        || lop == cpu_runtime.LOP_ABAL || lop == cpu_runtime.LOP_ABA
+        || lop == cpu_runtime.LOP_RSRAI || lop == cpu_runtime.LOP_SRI || lop == cpu_runtime.LOP_SLI
+    let acc = if accumulate {
+        VecInput { valid: true, reg: d, size: l.dst.size.to_u8(), start: l.dst.offset.to_u8(), splat: false }
+    } else {
+        VecInput.none()
+    }
+    .Some(VecIntPlan {
+        op,
+        left,
+        right,
+        acc,
+        size: l.dst.size.to_u8(),
+        count: l.count.to_u8(),
+    })
+}
+
+@overflow(wrap)
+pub fn decode_vector_int(pc: u64, word: u32, operation: u32) -> Option<Insn> {
+    let d = bits(word, 0u32, 5u32).to_u8()
+    let n = bits(word, 5u32, 5u32).to_u8()
+    let upper = false
+    let plan: VecIntPlan = VecIntPlan {
+        op: .Add, left: VecInput.none(), right: VecInput.none(), acc: VecInput.none(), size: 0u8, count: 0u8
+    }
+
+    if operation == cpu_runtime.OP_VECTOR_FP {
+        let .Some(p) = cpu_runtime.decode_vector_fp(word) else { return .None }
+        let .Compare { op: condition } = p.shape else { return .None }
+        plan = vi_simple(n, d, p.size, p.lanes, vi_fp_mask(condition, false), vi_input(bits(word, 16u32, 5u32).to_u8(), p.size), false)
+    } else if operation == cpu_runtime.OP_VECTOR_FP_MISC {
+        let .Some(p) = cpu_runtime.decode_vector_fp_misc(word) else { return .None }
+        let size: u32 = match p.kind {
+            .HalfAbs => 1u32
+            .HalfNeg => 1u32
+            _ => p.size
+        }
+        let count = if p.scalar { 1u32 } else { (8u32 << (if p.q { 1u32 } else { 0u32 })) >> size }
+        let op: VecIntOp = match p.kind {
+            .Abs => .FpSign { negate: false }
+            .HalfAbs => .FpSign { negate: false }
+            .Neg => .FpSign { negate: true }
+            .HalfNeg => .FpSign { negate: true }
+            .CompareZero { op: cond, swap } => vi_fp_mask(cond, swap)
+            _ => return .None
+        }
+        plan = vi_simple(n, d, size, count, op, VecInput.none(), false)
+    } else if operation == cpu_runtime.OP_VECTOR_INT {
+        let .Some(kind) = cpu_runtime.decode_vector_int(word) else { return .None }
+        match kind {
+            .Lanes { plan: l } => {
+                upper = l.keep
+                let .Some(vp) = vi_from_lanes(l, n, d) else { return .None }
+                plan = vp
+            }
+            .Logic { count, op } => {
+                plan = vi_simple(n, d, 3u32, count, .Logic { op: op.to_u8() }, vi_input(bits(word, 16u32, 5u32).to_u8(), 3u32), op >= 5u32)
+            }
+            .Same { size, count, opc, unsigned, has_index, index, m } => {
+                let rhs = vi_input(m.to_u8(), size)
+                if has_index {
+                    rhs.start = index.to_u8()
+                    rhs.splat = true
+                }
+                let op: VecIntOp = match opc {
+                    6u32 => .Compare { cond: if unsigned { .UnsignedGreaterThan } else { .SignedGreaterThan } }
+                    7u32 => .Compare { cond: if unsigned { .UnsignedGreaterThanOrEqual } else { .SignedGreaterThanOrEqual } }
+                    12u32 => .MinMax { max: true, unsigned }
+                    13u32 => .MinMax { max: false, unsigned }
+                    16u32 => if unsigned { .Sub } else { .Add }
+                    17u32 => if unsigned { .Compare { cond: .Equal } } else { .TestBits }
+                    18u32 => .AccMul { sub: unsigned }
+                    19u32 => .Mul
+                    20u32 => .Pair { op: .MinMax { max: true, unsigned } }
+                    21u32 => .Pair { op: .MinMax { max: false, unsigned } }
+                    23u32 => .Pair { op: .Add }
+                    _ => return .None
+                }
+                plan = vi_simple(n, d, size, count, op, rhs, opc == 18u32)
+            }
+            _ => return .None
+        }
+    } else if operation == cpu_runtime.OP_VECTOR_INT_MISC {
+        let .Some(kind) = cpu_runtime.decode_vector_int_misc(word) else { return .None }
+        match kind {
+            .Lanes { plan: l } => {
+                upper = l.keep
+                let .Some(vp) = vi_from_lanes(l, n, d) else { return .None }
+                plan = vp
+            }
+            .PairAdd { sz, q, u, accum } => {
+                plan = vi_simple(n, d, sz + 1u32, (4u32 << (if q { 1u32 } else { 0u32 })) >> sz, .WidenPair { unsigned: u }, VecInput.none(), accum)
+            }
+            .Reduce { op, sz, q, u } => {
+                plan = vi_simple(n, d, sz, (8u32 << (if q { 1u32 } else { 0u32 })) >> sz, .Reduce { op: op.to_u8(), unsigned: u }, VecInput.none(), false)
+            }
+            .ScalarAddPair => {
+                plan = vi_simple(n, d, 3u32, 2u32, .Reduce { op: 0u8, unsigned: false }, VecInput.none(), false)
+            }
+            .Not { q } => {
+                plan = vi_simple(n, d, 3u32, 1u32 + (if q { 1u32 } else { 0u32 }), .Not, VecInput.none(), false)
+            }
+            .Reverse { sz, group, count } => {
+                let bytes = 1u32 << sz
+                let width = count * bytes
+                let g = 1u32 << group
+                let mask = [0u8; 16]
+                for i in 0u32..16 {
+                    if i >= width {
+                        mask[i.to_u64()] = 0u8
+                    } else {
+                        let gmask = (g - 1u32) ^ 0xffff_ffffu32
+                        let val = (i & gmask) + g - bytes - (i & (g - bytes)) + (i & (bytes - 1u32))
+                        mask[i.to_u64()] = val.to_u8()
+                    }
+                }
+                let insn = Insn.new(pc, word)
+                insn.stmts.push(.VectorShuffle { s0: n, s1: n, mask, wide: width == 16u32 })
+                insn.stmts.push(.SetPackedV { reg: d, upper: false })
+                return .Some(insn)
+            }
+            .Compare { sz, count, opc, u } => {
+                let op: VecIntOp = match (opc, u) {
+                    (8u32, false) => .Compare { cond: .SignedGreaterThan }
+                    (8u32, true) => .Compare { cond: .SignedGreaterThanOrEqual }
+                    (9u32, false) => .Compare { cond: .Equal }
+                    (9u32, true) => .Compare { cond: .SignedLessThanOrEqual }
+                    (10u32, _) => .Compare { cond: .SignedLessThan }
+                    (11u32, false) => .Abs
+                    (11u32, true) => .Neg
+                    _ => return .None
+                }
+                plan = vi_simple(n, d, sz, count, op, VecInput.none(), false)
+            }
+        }
+    } else if operation == cpu_runtime.OP_VECTOR_SHIFT {
+        let .Some(kind) = cpu_runtime.decode_vector_shift(word) else { return .None }
+        match kind {
+            .Lanes { plan: l } => {
+                upper = l.keep
+                let .Some(vp) = vi_from_lanes(l, n, d) else { return .None }
+                plan = vp
+            }
+            .ShiftLeft { size, count, amount } => {
+                plan = vi_simple(n, d, size, count, .Left { amount: amount.to_u8() }, VecInput.none(), false)
+            }
+            .ShiftRight { size, count, amount, unsigned, add } => {
+                plan = vi_simple(n, d, size, count, .Right { amount: amount.to_u8(), unsigned, round: false, add }, VecInput.none(), add)
+            }
+            _ => return .None
+        }
+    } else {
+        return .None
+    }
+
+    let insn = Insn.new(pc, word)
+    insn.stmts.push(.VectorInt { plan })
+    insn.stmts.push(.SetPackedV { reg: d, upper })
+    .Some(insn)
+}

@@ -1,0 +1,164 @@
+namespace guest_lift
+
+// Typed FP arithmetic and integer-to-FP conversion decoder.
+// Reuses `cpu_runtime.decode_float`, `decode_vector_fp`, `decode_vector_fp_misc`, and `cpu_fp` constants.
+
+fn mk_fp_lane(reg: u8, index: u8, negate: bool) -> FpLane {
+    FpLane { valid: true, reg, index, negate }
+}
+
+@overflow(wrap)
+pub fn decode_fp_int_cast(pc: u64, word: u32) -> Option<Insn> {
+    let insn = Insn.new(pc, word)
+    let n = bits(word, 5u32, 5u32)
+    let plan: FpIntConv = if (word & 0x5e00_0000u32) == 0x1e00_0000u32 {
+        let .Some(.IntToFp { fbits }) = cpu_runtime.decode_float(word) else { return .None }
+        let src = ir_rz(mut insn, n)
+        FpIntConv {
+            source: src,
+            source_wide: bits(word, 31u32, 1u32) != 0u32,
+            wide: bits(word, 22u32, 1u32) != 0u32,
+            unsigned: bits(word, 16u32, 1u32) != 0u32,
+            lanes: 1u8,
+            fraction: fbits.to_u8(),
+        }
+    } else {
+        let .Some(p) = cpu_runtime.decode_vector_fp_misc(word) else { return .None }
+        match p.kind {
+            .IntToFp => ()
+            _ => return .None
+        }
+        let wide = p.size == 3u32
+        let lanes = if p.scalar { 1u32 } else { (8u32 << (if p.q { 1u32 } else { 0u32 })) >> p.size }
+        let src = insn.vlo(n)
+        FpIntConv {
+            source: src,
+            source_wide: wide,
+            wide,
+            unsigned: p.unsigned,
+            lanes: lanes.to_u8(),
+            fraction: 0u8,
+        }
+    }
+    insn.stmts.push(.FpFromInt { plan })
+    insn.stmts.push(.SetPackedV { reg: bits(word, 0u32, 5u32).to_u8(), upper: false })
+    .Some(insn)
+}
+
+@overflow(wrap)
+pub fn decode_fp(pc: u64, word: u32) -> Option<Insn> {
+    let d = bits(word, 0u32, 5u32).to_u8()
+    let n = bits(word, 5u32, 5u32).to_u8()
+    let m = bits(word, 16u32, 5u32).to_u8()
+    let op0 = [FpLane.none(); 4]
+    let op1 = [FpLane.none(); 4]
+    let op2 = [FpLane.none(); 4]
+    let fop: i32 = 0i32
+    let wide = false
+    let lanes: u8 = 1u8
+    if (word & 0x5e00_0000u32) == 0x1e00_0000u32 {
+        wide = bits(word, 22u32, 1u32) != 0u32
+        let .Some(kind) = cpu_runtime.decode_float(word) else { return .None }
+        match kind {
+            .Fma => {
+                let a = bits(word, 10u32, 5u32).to_u8()
+                let neg_a = bits(word, 21u32, 1u32) != 0u32
+                let neg_n = neg_a != (bits(word, 15u32, 1u32) != 0u32)
+                op0[0] = mk_fp_lane(a, 0u8, neg_a)
+                op1[0] = mk_fp_lane(n, 0u8, neg_n)
+                op2[0] = mk_fp_lane(m, 0u8, false)
+                fop = cpu_fp.FOP_MADD
+            }
+            .Binary { op } => {
+                op0[0] = mk_fp_lane(n, 0u8, false)
+                op1[0] = mk_fp_lane(m, 0u8, false)
+                fop = op
+            }
+            .Sqrt => {
+                op0[0] = mk_fp_lane(n, 0u8, false)
+                fop = cpu_fp.FOP_SQRT
+            }
+            _ => return .None
+        }
+    } else {
+        let .Some(plan) = cpu_runtime.decode_vector_fp(word) else { return .None }
+        lanes = plan.lanes.to_u8()
+        wide = plan.size == 3u32
+        match plan.shape {
+            .Binary { op } => {
+                fop = op
+                let neg = op == cpu_fp.FOP_RECPS || op == cpu_fp.FOP_RSQRTS
+                for i in 0..lanes {
+                    op0[i.to_u64()] = mk_fp_lane(n, i, neg)
+                    op1[i.to_u64()] = mk_fp_lane(m, i, false)
+                }
+            }
+            .Pair { op } => {
+                fop = op
+                let half = lanes / 2u8
+                for i in 0..lanes {
+                    let reg = if i < half { n } else { m }
+                    let idx = if i < half { i } else { i - half }
+                    op0[i.to_u64()] = mk_fp_lane(reg, 2u8 * idx, false)
+                    op1[i.to_u64()] = mk_fp_lane(reg, 2u8 * idx + 1u8, false)
+                }
+            }
+            .MultiplyAdd { subtract, has_lane, lane } => {
+                fop = cpu_fp.FOP_MADD
+                for i in 0..lanes {
+                    let mi = if has_lane { lane.to_u8() } else { i }
+                    op0[i.to_u64()] = mk_fp_lane(d, i, false)
+                    op1[i.to_u64()] = mk_fp_lane(n, i, subtract)
+                    op2[i.to_u64()] = mk_fp_lane(m, mi, false)
+                }
+            }
+            .MultiplyLane { extend, lane } => {
+                fop = if extend { cpu_fp.FOP_MULX } else { cpu_fp.FOP_MUL }
+                for i in 0..lanes {
+                    op0[i.to_u64()] = mk_fp_lane(n, i, false)
+                    op1[i.to_u64()] = mk_fp_lane(m, lane.to_u8(), false)
+                }
+            }
+            .Compare { .. } => return .None
+        }
+    }
+    let insn = Insn.new(pc, word)
+    insn.stmts.push(.Fp { plan: FpArith { op: .Math { fop }, wide, lanes, op0, op1, op2 } })
+    insn.stmts.push(.SetPackedV { reg: d, upper: false })
+    .Some(insn)
+}
+
+@overflow(wrap)
+pub fn decode_fp_misc(pc: u64, word: u32) -> Option<Insn> {
+    let .Some(p) = cpu_runtime.decode_vector_fp_misc(word) else { return .None }
+    let reg = bits(word, 5u32, 5u32).to_u8()
+    let d = bits(word, 0u32, 5u32).to_u8()
+    let wide = p.size == 3u32
+    let op0 = [FpLane.none(); 4]
+    let op1 = [FpLane.none(); 4]
+    let op2 = [FpLane.none(); 4]
+    let is_pair = false
+    let op: FpArithOp = match p.kind {
+        .Sqrt => .Math { fop: cpu_fp.FOP_SQRT }
+        .Recip => .Estimate { kind: cpu_fp.EST_RECPE }
+        .Rsqrt => .Estimate { kind: cpu_fp.EST_RSQRTE }
+        .RecipExponent => .Estimate { kind: cpu_fp.EST_RECPX }
+        .Pair { op: fop } => {
+            is_pair = true
+            op0[0] = mk_fp_lane(reg, 0u8, false)
+            op1[0] = mk_fp_lane(reg, 1u8, false)
+            .Math { fop }
+        }
+        _ => return .None
+    }
+    let lanes = (if p.scalar { 1u32 } else { (8u32 << (if p.q { 1u32 } else { 0u32 })) >> p.size }).to_u8()
+    if !is_pair {
+        for i in 0..lanes {
+            op0[i.to_u64()] = mk_fp_lane(reg, i, false)
+        }
+    }
+    let insn = Insn.new(pc, word)
+    insn.stmts.push(.Fp { plan: FpArith { op, wide, lanes, op0, op1, op2 } })
+    insn.stmts.push(.SetPackedV { reg: d, upper: false })
+    .Some(insn)
+}
