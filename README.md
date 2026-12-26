@@ -50,6 +50,10 @@ python3 tools/run-game.py play
 
 FSR 4.1 Native AA is on by default when the local AMD FidelityFX SDK 2.4 provider is present, rendering the 3D scene at native 1920x1080. Set `TOTK_FSR411_PRESET=quality` for 1280x720, `balanced` for 1130x636, `performance` for 960x540, or `off` to disable FSR at native 1080p. Preset changes require a restart. Movies and UI stay outside FSR input.
 
+## Agent skills and workflow
+
+The repository includes the project-specific agent skills used to profile, debug, and optimise the runtime under [`.agents/skills/`](.agents/skills/), covering runtime performance benchmarking, frame-anatomy waste hunting, GPU dataflow, concurrency overlap, proof retention, recompiled code shaping, and visual debugging.
+
 ## Acknowledgements
 
 Even where our architecture went its own way, this runtime and Vulkan renderer owe a lot to an open Switch and graphics community whose work saved weeks of guesswork:
