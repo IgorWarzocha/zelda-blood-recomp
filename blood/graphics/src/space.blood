@@ -97,8 +97,6 @@ pub struct Space {
     priv mappings: Vec<Mapping>
     /// Pieces of the game's memory in some pool that the card cannot see yet.
     priv gaps: Vec<Gap>
-    /// Last resolved span, checked before the direct-mapped cache.
-    priv last: CachedSpan
     /// Direct-mapped O(1) span cache keyed by `revision`.
     priv cache: Vec<CachedSpan>
     /// Changes whenever an address may mean something else.
@@ -108,7 +106,7 @@ pub struct Space {
 pub fn Space.new(move memory: gpu.GuestMemory, move table: gpu.PageTable) -> Space {
     Space {
         memory, table, pools: Map.new(), mappings: [], gaps: []
-        last: EMPTY_CACHED, cache: Vec.filled(CACHE_SLOTS, EMPTY_CACHED), revision: 1
+        cache: Vec.filled(CACHE_SLOTS, EMPTY_CACHED), revision: 1
     }
 }
 
@@ -398,6 +396,7 @@ pub fn Space.within(
 }
 
 /// The memory at an address, when it is all in one piece.
+@inline
 pub fn Space.span(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -423,7 +422,7 @@ priv fn span_from_cache(e: CachedSpan, address: u64, bytes: u64) -> gpu.Span {
     }
 }
 
-priv fn Space.cache_guest(mut s: Space, slot: u64, rev: u64, m: Mapping, at: u64, address: u64, run: gpu.SharedRun) {
+priv fn Space.cache_guest(mut s: Space, slot: u64, rev: u64, m: Mapping, at: u64, address: u64, run: gpu.SharedRun) -> CachedSpan {
     let off_in_map = address - m.address
     let guest_at = at + m.offset + off_in_map
     let back = std.num.min(guest_at - run.lo, off_in_map)
@@ -441,10 +440,11 @@ priv fn Space.cache_guest(mut s: Space, slot: u64, rev: u64, m: Mapping, at: u64
         gpu_addr: run.address + run_delta
     }
     s.cache[slot] = entry
-    s.last = entry
+    entry
 }
 
 /// The memory at an address, or nothing when it is not all in one piece.
+@inline
 pub fn Space.find(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -453,17 +453,22 @@ pub fn Space.find(
 ) -> Option<gpu.Span> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
     let rev = s.revision
     if bytes != 0 {
-        let last = s.last
-        if last.revision == rev && address >= last.lo && address < last.hi && bytes <= last.hi - address {
-            return .Some(span_from_cache(last, address, bytes))
-        }
         let slot = cache_slot(address)
         let e = s.cache[slot]
         if e.revision == rev && address >= e.lo && address < e.hi && bytes <= e.hi - address {
-            s.last = e
             return .Some(span_from_cache(e, address, bytes))
         }
     }
+    s.find_slow(mut g, address, bytes, rev)?
+}
+
+priv fn Space.find_slow(
+    mut s: Space,
+    mut g: gpu.Gpu,
+    address: u64,
+    bytes: u64,
+    rev: u64
+) -> Option<gpu.Span> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
     let i = s.after(address)
     if i >= s.mappings.len() {
         return .None
@@ -480,8 +485,8 @@ pub fn Space.find(
             if bytes != 0 {
                 if s.memory.shared_run(guest_at) is .Some(run) {
                     if bytes <= run.hi - guest_at {
-                        s.cache_guest(slot, rev, m, at, address, run)
-                        return .Some(span_from_cache(s.last, address, bytes))
+                        let entry = s.cache_guest(slot, rev, m, at, address, run)
+                        return .Some(span_from_cache(entry, address, bytes))
                     }
                     if s.memory.span_if_shared(guest_at, bytes) is .Some(found) {
                         return .Some(found)
@@ -492,8 +497,8 @@ pub fn Space.find(
             if bytes != 0 {
                 if s.memory.shared_run(guest_at) is .Some(run) {
                     if bytes <= run.hi - guest_at {
-                        s.cache_guest(slot, rev, m, at, address, run)
-                        return .Some(span_from_cache(s.last, address, bytes))
+                        let entry = s.cache_guest(slot, rev, m, at, address, run)
+                        return .Some(span_from_cache(entry, address, bytes))
                     }
                 }
             }
@@ -513,7 +518,6 @@ pub fn Space.find(
                     gpu_addr: all.address + m.offset
                 }
                 s.cache[slot] = entry
-                s.last = entry
             }
             .Some(found)
         }
@@ -523,10 +527,6 @@ pub fn Space.find(
 /// How many bytes from an address on lie in one piece.
 pub fn Space.reach(s: Space, address: u64) -> u64 {
     let rev = s.revision
-    let last = s.last
-    if last.revision == rev && address >= last.lo && address < last.hi {
-        return last.map_end - address
-    }
     let e = s.cache[cache_slot(address)]
     if e.revision == rev && address >= e.lo && address < e.hi {
         return e.map_end - address
