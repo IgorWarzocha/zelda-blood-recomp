@@ -36,7 +36,6 @@ const float LAYER = 0.006;
 // eliminating redundant neighbor texelFetches and per-thread Function scratch arrays.
 shared vec2 s_now[10][10];
 shared float s_depth[10][10];
-vec2 old[16];
 // How fast the surface comes closer from pixel to pixel, relative to itself.
 // One over the distance of a plane is linear on the screen, in both frames.
 vec2 slope;
@@ -71,29 +70,40 @@ vec4 clip_point(ivec2 xy, ivec2 size, float d) {
 vec2 pixel(vec4 clip, ivec2 size) {
     return (vec2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
 }
-vec2 old_mix(ivec2 at, vec2 f) {
-    int i = at.y * 4 + at.x;
-    return mix(mix(old[i], old[i + 1], f.x), mix(old[i + 4], old[i + 5], f.x), f.y);
-}
-
 // The whole neighbourhood is one smooth surface that was there before. No
 // filter may reach across an edge, in either frame.
 // Matches Rust scene_motion.comp compatible_surface: strict per-tap residual
 // and cumulative contrast-scaled bound prevent mismatched history smears.
-bool same_surface(ivec2 lid, vec2 prev, float expected) {
+bool same_surface(ivec2 lid, ivec2 corner, vec2 f, float expected, vec2 c00, vec2 c10, vec2 c01, vec2 c11) {
     const float SPREAD = 0.015;
-    vec2 f = fract(prev);
-    for (int i = 0; i < 16; i++) {
-        if (!(abs(old[i].y - expected - beside(vec2(i & 3, i >> 2) - 1.0 - f)) < SPREAD)) return false;
-    }
-    if (!(abs(old_mix(ivec2(1), f).y - expected) < 0.004)) return false;
     vec2 center = s_now[lid.y + 1][lid.x + 1];
+    // Reject depth edges from LDS and the already-fetched 2x2 center before
+    // fetching the 12 outer texels of the 4x4 history neighbourhood.
+    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
+        if (!(abs(s_now[lid.y + y][lid.x + x].y - center.y - beside(vec2(x, y) - 1.0)) < SPREAD)) return false;
+    }
+    if (!(abs(c00.y - expected - beside(vec2(0.0, 0.0) - f)) < SPREAD)
+        || !(abs(c10.y - expected - beside(vec2(1.0, 0.0) - f)) < SPREAD)
+        || !(abs(c01.y - expected - beside(vec2(0.0, 1.0) - f)) < SPREAD)
+        || !(abs(c11.y - expected - beside(vec2(1.0, 1.0) - f)) < SPREAD)) return false;
+    vec2 mid = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+    if (!(abs(mid.y - expected) < 0.004) || !(abs(center.x - mid.x) < 0.025)) return false;
+
+    float old_luma[16];
+    old_luma[5] = c00.x; old_luma[6] = c10.x; old_luma[9] = c01.x; old_luma[10] = c11.x;
+    for (int i = 0; i < 16; i++) {
+        if (i == 5 || i == 6 || i == 9 || i == 10) continue;
+        vec2 tap = old_at(corner + ivec2(i & 3, i >> 2));
+        if (!(abs(tap.y - expected - beside(vec2(i & 3, i >> 2) - 1.0 - f)) < SPREAD)) return false;
+        old_luma[i] = tap.x;
+    }
+
     float center_luma = center.x;
     float error = 0.0, contrast = 0.0;
     for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
         vec2 here = s_now[lid.y + y][lid.x + x];
-        if (!(abs(here.y - center.y - beside(vec2(x, y) - 1.0)) < SPREAD)) return false;
-        float there = old_mix(ivec2(x, y), f).x;
+        int i = y * 4 + x;
+        float there = mix(mix(old_luma[i], old_luma[i + 1], f.x), mix(old_luma[i + 4], old_luma[i + 5], f.x), f.y);
         float residual = abs(here.x - there);
         if (!(residual < 0.025)) return false;
         error += residual;
@@ -102,16 +112,14 @@ bool same_surface(ivec2 lid, vec2 prev, float expected) {
     return error < 9.0 * (0.003 + 0.25 * contrast);
 }
 
-// The old surface at one distance, ignoring others beside it. Too little of
-// it, or something in front of it, is not good enough.
-bool old_layer(ivec2 size, vec2 prev, float expected, out vec2 found) {
-    if (!all(greaterThanEqual(prev, vec2(0))) || !all(lessThan(prev, vec2(size) - 1.0))) return false;
-    ivec2 anchor = ivec2(floor(prev));
-    vec2 f = fract(prev), sum = vec2(0);
+// The old surface at one distance from an already-fetched 2x2 quad, ignoring
+// others beside it. Too little of it, or something in front of it, is not good enough.
+bool old_layer_quad(vec2 c00, vec2 c10, vec2 c01, vec2 c11, vec2 f, float expected, out vec2 found) {
+    vec2 sum = vec2(0);
     float covered = 0, hidden = 0;
     for (int y = 0; y <= 1; y++) for (int x = 0; x <= 1; x++) {
         float weight = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
-        vec2 tap = old_at(anchor + ivec2(x, y));
+        vec2 tap = (y == 0) ? (x == 0 ? c00 : c10) : (x == 0 ? c01 : c11);
         tap.y -= beside(vec2(x, y) - f);
         float error = tap.y - expected;
         if (abs(error) < LAYER) {
@@ -126,16 +134,29 @@ bool old_layer(ivec2 size, vec2 prev, float expected, out vec2 found) {
     return abs(found.y - expected) < 0.004;
 }
 
+bool old_layer(ivec2 size, vec2 prev, float expected, out vec2 found) {
+    if (!all(greaterThanEqual(prev, vec2(0))) || !all(lessThan(prev, vec2(size) - 1.0))) return false;
+    ivec2 anchor = ivec2(floor(prev));
+    return old_layer_quad(
+        old_at(anchor + ivec2(0, 0)),
+        old_at(anchor + ivec2(1, 0)),
+        old_at(anchor + ivec2(0, 1)),
+        old_at(anchor + ivec2(1, 1)),
+        fract(prev), expected, found
+    );
+}
+
 // At edges, compare only what lies at the pixel's own distance.
-bool same_layer(ivec2 xy, ivec2 lid, ivec2 size, vec2 prev, float old_w, vec4 clip) {
+bool same_layer(ivec2 xy, ivec2 lid, ivec2 size, vec2 prev, float old_w, vec4 clip, vec2 c00, vec2 c10, vec2 c01, vec2 c11) {
     vec2 center = s_now[lid.y + 1][lid.x + 1], old_center;
     float expected = log2(old_w);
     // FSR reads its history without knowing about layers, so the nearest old
     // pixel must be of this one.
     vec2 f = fract(prev);
     ivec2 nearest = ivec2(floor(f + 0.5));
-    if (!(abs(old[nearest.y * 4 + nearest.x + 5].y - expected - beside(vec2(nearest) - f)) < LAYER)
-        || !old_layer(size, prev, expected, old_center)) return false;
+    vec2 near_tap = (nearest.y == 0) ? (nearest.x == 0 ? c00 : c10) : (nearest.x == 0 ? c01 : c11);
+    if (!(abs(near_tap.y - expected - beside(vec2(nearest) - f)) < LAYER)
+        || !old_layer_quad(c00, c10, c01, c11, f, expected, old_center)) return false;
 
     // Go back from the old depth to today's screen, and end up here.
     vec4 back = mix(camera.old_eye_in_clip, clip, exp2(old_center.y) / old_w);
@@ -178,9 +199,14 @@ vec2 motion(ivec2 xy, ivec2 lid, ivec2 size) {
     if (!(then.w > 1e-8)) return none;
     vec2 prev = pixel(then, size);
     if (!all(greaterThanEqual(prev, vec2(1))) || !all(lessThan(prev, vec2(size) - 2.0))) return none;
-    ivec2 corner = ivec2(floor(prev)) - 1;
-    for (int i = 0; i < 16; i++) old[i] = old_at(corner + ivec2(i & 3, i >> 2));
-    if (!same_surface(lid, prev, log2(then.w)) && !same_layer(xy, lid, size, prev, then.w, clip / world.w)) return none;
+    ivec2 anchor = ivec2(floor(prev));
+    ivec2 corner = anchor - 1;
+    vec2 c00 = old_at(anchor + ivec2(0, 0));
+    vec2 c10 = old_at(anchor + ivec2(1, 0));
+    vec2 c01 = old_at(anchor + ivec2(0, 1));
+    vec2 c11 = old_at(anchor + ivec2(1, 1));
+    if (!same_surface(lid, corner, fract(prev), log2(then.w), c00, c10, c01, c11)
+        && !same_layer(xy, lid, size, prev, then.w, clip / world.w, c00, c10, c01, c11)) return none;
     // FSR wants to hear of movement, not of jitter.
     return prev - vec2(xy) - camera.jitter;
 }
