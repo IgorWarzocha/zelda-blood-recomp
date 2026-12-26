@@ -149,14 +149,47 @@ fn Gen.native_half_minmax(mut g: Gen, word: Word, guard: Guard) -> () fails { Er
     let b = (if decode_half_source(word, 1) is .Some(found) { found } else { fail g.native_mode(word) })
     let left = g.operand(a.value, false)?
     let right = g.operand(b.value, false)?
-    let condition = g.guard(Guard { slot: word.bits(87, 3).to_u8(), negate: word.bits(90, 1) != 0, uniform: false })
+    let pred_slot = word.bits(87, 3)
+    let pred_neg = word.bits(90, 1) != 0
+    if g.native.packed_half && a.swizzle != 1 && b.swizzle != 1 {
+        let pair = g.native_packed_half_pair()
+        let lv = g.native_packed_half_operand(pair, a, left)
+        let rv = g.native_packed_half_operand(pair, b, right)
+        let res = if pred_slot == 7 && !pred_neg {
+            g.module.ext(pair, g.glsl, GLSL_N_MIN, [lv, rv])
+        } else if pred_slot == 7 && pred_neg {
+            g.module.ext(pair, g.glsl, GLSL_N_MAX, [lv, rv])
+        } else {
+            let min_v = g.module.ext(pair, g.glsl, GLSL_N_MIN, [lv, rv])
+            let max_v = g.module.ext(pair, g.glsl, GLSL_N_MAX, [lv, rv])
+            let cond = g.guard(Guard { slot: pred_slot.to_u8(), negate: pred_neg, uniform: false })
+            let bvec2 = g.module.type_vector(g.bool_ty, 2)
+            let cond2 = g.module.construct(bvec2, [cond, cond])
+            g.module.select(pair, cond2, min_v, max_v)
+        }
+        let packed = g.bitcast(g.uint_ty, res)
+        g.write(.Reg { index: word.bits(16, 8).to_u8() }, packed, guard)
+        return
+    }
+    let condition = if pred_slot < 7 {
+        g.guard(Guard { slot: pred_slot.to_u8(), negate: pred_neg, uniform: false })
+    } else {
+        g.true_id
+    }
     let output: Vec<u32> = []
     for lane in 0..2 {
         let left = g.native_half_lane(left, a.swizzle, lane, a.absolute, a.negate)
         let right = g.native_half_lane(right, b.swizzle, lane, b.absolute, b.negate)
-        let min = g.module.ext(g.float_ty, g.glsl, 79, [left, right])
-        let max = g.module.ext(g.float_ty, g.glsl, 80, [left, right])
-        output.push(g.module.select(g.float_ty, condition, min, max))
+        let val = if pred_slot == 7 && !pred_neg {
+            g.module.ext(g.float_ty, g.glsl, GLSL_N_MIN, [left, right])
+        } else if pred_slot == 7 && pred_neg {
+            g.module.ext(g.float_ty, g.glsl, GLSL_N_MAX, [left, right])
+        } else {
+            let min = g.module.ext(g.float_ty, g.glsl, GLSL_N_MIN, [left, right])
+            let max = g.module.ext(g.float_ty, g.glsl, GLSL_N_MAX, [left, right])
+            g.module.select(g.float_ty, condition, min, max)
+        }
+        output.push(val)
     }
     let pair = g.module.construct(g.vec2, output)
     let packed = g.module.ext(g.uint_ty, g.glsl, 58, [pair])

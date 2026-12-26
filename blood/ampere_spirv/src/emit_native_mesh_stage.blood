@@ -14,6 +14,27 @@ fn Gen.native_linear_mesh_group(mut g: Gen, mesh: MeshState) -> u32 {
     g.module.result(OP_I_ADD, g.uint_ty, [x, yz])
 }
 
+/// First guest mesh group: indirect BDA `u32` at `ROOT_QUERY_WORD` when non-zero,
+/// otherwise the immediate `root[83]`.
+priv fn Gen.native_mesh_first_group(mut g: Gen) -> u32 {
+    let ptr = g.native_root64(ROOT_QUERY_WORD)
+    let zero64 = g.native_u64(0)
+    let has_ptr = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [ptr, zero64])
+    let load_blk = g.module.id()
+    let direct_blk = g.module.id()
+    let done = g.module.id()
+    g.module.selection_merge(done)
+    g.module.branch_cond(has_ptr, load_blk, direct_blk)
+    g.module.label_id(load_blk)
+    let from_ptr = g.native_metadata32(ptr)
+    g.module.branch(done)
+    g.module.label_id(direct_blk)
+    let from_root = g.native_root32(83)
+    g.module.branch(done)
+    g.module.label_id(done)
+    g.module.result(OP_PHI, g.uint_ty, [from_ptr, load_blk, from_root, direct_blk])
+}
+
 fn Gen.native_stage_buffer(mut g: Gen, word: Word) -> () fails { Error } {
     let .Some(mesh) = (g.native.mesh) else {
         fail g.native_mode(word)
@@ -59,7 +80,7 @@ fn Gen.native_stage_buffer(mut g: Gen, word: Word) -> () fails { Error } {
     }, 8).to_u8()
     if input_group {
         let group = g.native_linear_mesh_group(mesh)
-        let first = g.native_root32(83)
+        let first = g.native_mesh_first_group()
         let group = g.module.result(OP_I_ADD, g.uint_ty, [group, first])
         let group = if wide {
             group
@@ -120,7 +141,7 @@ fn Gen.native_stage_buffer(mut g: Gen, word: Word) -> () fails { Error } {
         if group_override {
             let group = g.native_linear_mesh_group(mesh)
             if !mesh.info.paired_task {
-                let first = g.native_root32(83)
+                let first = g.native_mesh_first_group()
                 group = g.module.result(OP_I_ADD, g.uint_ty, [group, first])
             }
             let zero = g.module.result(OP_I_EQUAL, g.bool_ty, [address, g.zero])

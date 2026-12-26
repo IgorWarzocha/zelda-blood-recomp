@@ -47,7 +47,7 @@ fn Gen.native_float_coordinate(mut g: Gen, values: [u32]) -> u32 {
     }
 }
 
-fn Gen.native_gradient(mut g: Gen, word: Word, image: Declaration, sampled: u32, policy: Policy) -> () fails { Error } {
+fn Gen.native_gradient(mut g: Gen, word: Word, image: Declaration, sampled: u32, policy: Policy, valid_guard: Option<u32>) -> () fails { Error } {
     let array = word.bits(61, 3) == 5
     if (((!(match word.bits(61, 3) {
         1 | 5 => true
@@ -79,10 +79,10 @@ fn Gen.native_gradient(mut g: Gen, word: Word, image: Declaration, sampled: u32,
         image_operands
     }))
     let values = g.native_sample_components(word, image, result)
-    g.native_texture_results(word, values)
+    g.native_texture_results_guarded(word, values, valid_guard)
 }
 
-fn Gen.native_query_lod(mut g: Gen, word: Word, image: Declaration, sampled: u32) -> () fails { Error } {
+fn Gen.native_query_lod(mut g: Gen, word: Word, image: Declaration, sampled: u32, valid_guard: Option<u32>) -> () fails { Error } {
     let dim = word.bits(61, 3)
     if (((g.stage != .Fragment || dim > 3) || (word.bits(72, 4) & ~3) != 0) || image.binding.arrayed) {
         fail g.native_mode(word)
@@ -119,10 +119,10 @@ fn Gen.native_query_lod(mut g: Gen, word: Word, image: Declaration, sampled: u32
         let value = g.module.result(OP_CONVERT_F_TO_S, g.int_ty, [value])
         values.push(g.bitcast(g.uint_ty, value))
     }
-    g.native_texture_results(word, values)
+    g.native_texture_results_guarded(word, values, valid_guard)
 }
 
-fn Gen.native_gather(mut g: Gen, word: Word, image: Declaration, sampled: u32, policy: Policy) -> () fails { Error } {
+fn Gen.native_gather(mut g: Gen, word: Word, image: Declaration, sampled: u32, policy: Policy, valid_guard: Option<u32>) -> () fails { Error } {
     let array = word.bits(61, 3) == 5
     let offset_mode = word.bits(76, 2)
     let depth = word.bits(78, 1) != 0
@@ -222,7 +222,7 @@ fn Gen.native_gather(mut g: Gen, word: Word, image: Declaration, sampled: u32, p
             value
         })
     }
-    g.native_texture_results(word, values)
+    g.native_texture_results_guarded(word, values, valid_guard)
 }
 
 fn Gen.native_sample_components(mut g: Gen, word: Word, image: Declaration, result: u32) -> Vec<u32> {

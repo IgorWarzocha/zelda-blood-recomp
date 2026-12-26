@@ -55,6 +55,39 @@ fn Gen.unpack(mut g: Gen, value: u32) -> (u32, u32) {
 fn Gen.swz(mut g: Gen, dest: u8, a: u8, b: u8, lanes: u32, guard: Guard) -> () fails { Error } {
     let a_bits = g.reg(a)
     let b_bits = g.reg(b)
+    if g.native.packed_half {
+        let pair = g.native_packed_half_pair()
+        let av = g.bitcast(pair, a_bits)
+        let bv = g.bitcast(pair, b_bits)
+        let c0 = lanes & 3
+        let c1 = (lanes >> 2) & 3
+        let res = if c0 == c1 {
+            match c0 {
+                1 => g.module.result(OP_F_SUB, pair, [av, bv])
+                2 => g.module.result(OP_F_SUB, pair, [bv, av])
+                3 => bv
+                _ => g.module.result(OP_F_ADD, pair, [av, bv])
+            }
+        } else {
+            let half = g.module.type_float(16)
+            let out = [g.zero, g.zero]
+            for lane in 0u32..2 {
+                let code = (lanes >> (lane * 2)) & 3
+                let left = g.module.extract(half, av, lane)
+                let right = g.module.extract(half, bv, lane)
+                out[lane.to_u64()] = match code {
+                    1 => g.module.result(OP_F_SUB, half, [left, right])
+                    2 => g.module.result(OP_F_SUB, half, [right, left])
+                    3 => right
+                    _ => g.module.result(OP_F_ADD, half, [left, right])
+                }
+            }
+            g.module.construct(pair, out)
+        }
+        let packed = g.bitcast(g.uint_ty, res)
+        g.write(.Reg { index: dest }, packed, guard)
+        return
+    }
     let a = g.unpack(a_bits)
     let b = g.unpack(b_bits)
     let zero = g.fconst(0)

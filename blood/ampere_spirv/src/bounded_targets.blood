@@ -206,6 +206,22 @@ priv fn TableDomain.shifted(d: TableDomain, shift: u32) -> Option<TableDomain> {
     })
 }
 
+/// Scale a table domain by an immediate unsigned multiplier, rejecting wrap.
+priv fn TableDomain.scaled(d: TableDomain, factor: u32) -> Option<TableDomain> {
+    if factor == 0 {
+        return .Some(TableDomain { first: 0, last: 0, stride: 1, definition: d.definition })
+    }
+    if d.last > std.u32.MAX / factor || d.stride > std.u32.MAX / factor {
+        return .None
+    }
+    .Some(TableDomain {
+        first: d.first * factor
+        last: d.last * factor
+        stride: d.stride * factor
+        definition: d.definition
+    })
+}
+
 priv fn register_domain(guest: Guest, insts: [Inst], at: u64, register: u8, depth: u64) -> Option<TableDomain> {
     if register == 255 {
         return .Some(TableDomain { first: 0, last: 0, stride: 1, definition: at })
@@ -248,6 +264,20 @@ priv fn register_domain(guest: Guest, insts: [Inst], at: u64, register: u8, dept
                     }
                     return value.shifted(word.word(1))
                 }
+                // IMAD rd, ra, imm, RZ (no carry-in/negate/carry-out) scales by `imm`.
+                if word.opcode() == 0x824
+                    && guard.is_always()
+                    && word.bits(16, 8) == register.to_u32()
+                    && word.bits(64, 8) == 255
+                    && word.bits(72, 1) == 0
+                    && word.bits(74, 7) == 0
+                    && word.bits(81, 3) == 7
+                {
+                    let .Some(value) = register_domain(guest, insts, cur, word.bits(24, 8).to_u8(), depth + 1) else {
+                        return .None
+                    }
+                    return value.scaled(word.word(1))
+                }
             }
             _ => {}
         }
@@ -281,6 +311,23 @@ priv fn uniform_domain(guest: Guest, insts: [Inst], at: u64, register: u8, depth
                         return .None
                     }
                     return value.shifted(word.word(1))
+                }
+                if word.opcode() == 0x8a4
+                    && guard.is_always()
+                    && word.bits(16, 8) == register.to_u32()
+                    && word.bits(64, 8) == 63
+                    && word.bits(72, 1) == 0
+                    && word.bits(74, 7) == 0
+                    && word.bits(81, 3) == 7
+                {
+                    let src = word.bits(24, 8)
+                    if src > 63 {
+                        return .None
+                    }
+                    let .Some(value) = uniform_domain(guest, insts, cur, src.to_u8(), depth + 1) else {
+                        return .None
+                    }
+                    return value.scaled(word.word(1))
                 }
             }
             .Sel { dest: .Ur { index }, floating, cond, a, b, guard } => {

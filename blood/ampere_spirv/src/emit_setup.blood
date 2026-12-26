@@ -220,15 +220,14 @@ priv fn declare_instruction_inputs(
                     declare_slot(mut module, mut maps, types, address + lane * 4, guest.stage, false, spec)?
                 }
             }
-            .Transpose { .. } | .Native { .. } | .Vote { .. } | .Shuffle { .. } | .Match { .. } =>
-                declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, 0, fragment)
-            .Alu { op, .. } => {
-                if op is .Redux {
-                    declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, 0, fragment)
+            .Special { id, .. } => {
+                // Subgroup lane IDs (`0 | 56..=60`) are declared lazily in
+                // `Gen.builtin_uint` only when emitted code actually loads them,
+                // so shaders without real warp32 dependencies stay wave64-eligible.
+                if id != 0 && !(id >= 56 && id <= 60) {
+                    declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, id, fragment)
                 }
             }
-            .Special { id, .. } =>
-                declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, id, fragment)
             _ => {}
         }
     }

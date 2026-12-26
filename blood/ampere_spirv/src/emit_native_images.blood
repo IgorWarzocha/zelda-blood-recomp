@@ -163,12 +163,19 @@ fn Gen.native_image_handle(mut g: Gen, usage: ImageUse) -> u32 {
     }
 }
 
-fn Gen.native_image_handle_uniform(g: Gen, usage: ImageUse) -> bool {
+fn Gen.native_image_handle_uniform(mut g: Gen, usage: ImageUse) -> bool {
     match usage.handle {
         .Constant { .. } => true
         .Register { index, uniform } => {
             if uniform {
-                index >= 63 || (g.native.warp32)
+                if index >= 63 {
+                    return true
+                }
+                if g.native.warp32 {
+                    g.module.note_warp32()
+                    return true
+                }
+                false
             } else {
                 index == 255
             }

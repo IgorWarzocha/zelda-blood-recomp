@@ -139,6 +139,35 @@ priv fn Gen.mesh_indices(mut g: Gen, mesh: MeshState, index: u32) {
 
 // --- Packed half arithmetic ---
 
+fn Gen.native_packed_half_pair(mut g: Gen) -> u32 {
+    if !g.native.packed_half_used {
+        g.module.capability(CAP_FLOAT16)
+        g.module.capability(CAP_DENORM_PRESERVE)
+        g.module.capability(CAP_ROUNDING_MODE_RTE)
+        g.native.packed_half_used = true
+    }
+    let half = g.module.type_float(16)
+    g.module.type_vector(half, 2)
+}
+
+fn Gen.native_packed_half_operand(mut g: Gen, pair: u32, source: HalfSource, raw_bits: u32) -> u32 {
+    let bits = raw_bits
+    if source.absolute {
+        let magnitude = g.uconst(0x7fff_7fff)
+        bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, magnitude])
+    }
+    if source.negate {
+        let sign = g.uconst(0x8000_8000)
+        bits = g.module.result(OP_BITWISE_XOR, g.uint_ty, [bits, sign])
+    }
+    let value = g.bitcast(pair, bits)
+    if source.swizzle >= 2 {
+        let lane = source.swizzle - 2
+        value = g.module.result(OP_VECTOR_SHUFFLE, pair, [value, value, lane, lane])
+    }
+    value
+}
+
 fn Gen.native_packed_half(mut g: Gen, operation: PackedHalfOperation, sources: [(HalfSource, u32)], saturate: bool) -> Option<u32> {
     if !g.native.packed_half {
         return .None
@@ -149,31 +178,10 @@ fn Gen.native_packed_half(mut g: Gen, operation: PackedHalfOperation, sources: [
             return .None
         }
     }
-    if !g.native.packed_half_used {
-        g.module.capability(CAP_FLOAT16)
-        g.module.capability(CAP_DENORM_PRESERVE)
-        g.module.capability(CAP_ROUNDING_MODE_RTE)
-        g.native.packed_half_used = true
-    }
-    let half = g.module.type_float(16)
-    let pair = g.module.type_vector(half, 2)
+    let pair = g.native_packed_half_pair()
     let operands: Vec<u32> = []
     for item in sources {
-        let (source, bits) = item
-        if source.absolute {
-            let magnitude = g.uconst(0x7fff_7fff)
-            bits = g.module.result(OP_BITWISE_AND, g.uint_ty, [bits, magnitude])
-        }
-        if source.negate {
-            let sign = g.uconst(0x8000_8000)
-            bits = g.module.result(OP_BITWISE_XOR, g.uint_ty, [bits, sign])
-        }
-        let value = g.bitcast(pair, bits)
-        if source.swizzle >= 2 {
-            let lane = source.swizzle - 2
-            value = g.module.result(OP_VECTOR_SHUFFLE, pair, [value, value, lane, lane])
-        }
-        operands.push(value)
+        operands.push(g.native_packed_half_operand(pair, item.0, item.1))
     }
     let value = match operation {
         .Add => g.module.result(OP_F_ADD, pair, operands)

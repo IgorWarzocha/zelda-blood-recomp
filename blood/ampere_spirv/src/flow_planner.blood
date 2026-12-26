@@ -1376,6 +1376,23 @@ fn plan_diamond(
             return .Some((diamond(at, guard, target - 1, .None, move left, move right), join))
         }
     }
+    // A diamond whose left arm has early branches straight to `join` (without
+    // jumping into the right arm) can structure its left arm as a single-pass
+    // scope breaking to `join`, preserving active-lane sets at any leading
+    // collectives in the left arm.
+    if can_diamond_left_single_pass(src, graph, at, target, join) {
+        let owner = LoopSpan.scope_of(at + 1, join - 1)
+        if plan_region(src, opts, graph, mut procedures, at + 1, target - 1, .Some(owner), .None) is .Some(left_inner) {
+            if plan_region(src, opts, graph, mut procedures, target, join, active, .None) is .Some(right) {
+                let Region { nodes: body, falls } = move left_inner
+                let left = Region {
+                    nodes: [.SinglePass { start: at + 1, end: target, body, falls }]
+                    falls: true
+                }
+                return .Some((diamond(at, guard, target - 1, .None, move left, move right), join))
+            }
+        }
+    }
     // A self-contained private forward multi-exit diamond (an if/else-if chain
     // whose interior branches jump straight to `join`) structures via a
     // single-pass scope whose break target is `join`.
@@ -1400,6 +1417,49 @@ fn plan_diamond(
         }
     }
     try_router(src, opts, graph, mut procedures, at, target, end, active)
+}
+
+fn can_diamond_left_single_pass(src: FlowSource, graph: RangeGraph, at: u64, target: u64, join: u64) -> bool {
+    let left_start = at + 1
+    let left_end = target - 1
+    if left_start >= left_end
+        || graph.index.incoming.query(left_start, left_end).outside(at, left_end)
+        || !tokens_balanced(src.words, left_start, left_end, .None)
+    {
+        return false
+    }
+    let seen_break = false
+    let last_collective: Option<u64> = .None
+    for i in left_start..left_end {
+        let inst = src.insts[i]
+        if is_barrier(inst, src.words[i]) {
+            return false
+        }
+        if is_collective(inst) {
+            if seen_break {
+                return false
+            }
+            last_collective = .Some(i)
+        }
+        match inst {
+            .Exit { .. } | .Kill { .. } | .Indirect { .. } => return false
+            _ => {}
+        }
+        if graph.has(i) {
+            for to in graph.targets_of(i) {
+                if to == join {
+                    seen_break = true
+                } else if to < left_start || to > left_end {
+                    return false
+                } else if last_collective is .Some(c) {
+                    if to <= c {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    seen_break
 }
 
 fn diamond(index: u64, guard: BranchGuard, jump: u64, copied_tail_end: Option<u64>, move left: Region, move right: Region) -> Node {

@@ -135,6 +135,9 @@ fn Gen.special(mut g: Gen, id: u32) -> u32 fails { Error } {
 }
 
 fn Gen.builtin_uint(mut g: Gen, builtin: u32) -> u32 {
+    if builtin == BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID && !g.builtins.contains(builtin) {
+        declare_builtin(mut g.module, mut g.builtins, g.uint_ty, g.vec3u, g.bool_ty, 0, g.stage == .Fragment)
+    }
     let .Some(var) = g.builtins.get_cloned(builtin) else {
         return g.zero
     }

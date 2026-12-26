@@ -62,7 +62,7 @@ fn Gen.native_coordinate(mut g: Gen, values: [u32]) -> u32 {
     }
 }
 
-fn Gen.native_image_query(mut g: Gen, word: Word, image: Declaration, descriptor: u32) -> () fails { Error } {
+fn Gen.native_image_query(mut g: Gen, word: Word, image: Declaration, descriptor: u32, valid_guard: Option<u32>) -> () fails { Error } {
     if ((((word.bits(59, 5) != bit(word.opcode() == 0x370) || word.bits(76, 14) != 0) || word.bits(91, 1) != 0) || word.bits(72, 4) == 0) || image.binding.kind != .Sampled) {
         fail g.native_mode(word)
     }
@@ -103,7 +103,7 @@ fn Gen.native_image_query(mut g: Gen, word: Word, image: Declaration, descriptor
         }
         values.push(value)
     }
-    g.native_texture_results(word, values)
+    g.native_texture_results_guarded(word, values, valid_guard)
 }
 
 fn Gen.native_surface(mut g: Gen, word: Word, image: Declaration, descriptor: u32) -> () fails { Error } {

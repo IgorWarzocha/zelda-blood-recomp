@@ -173,6 +173,32 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
     let offset = if op == 0xb63 || op == 0xf63 { word.bits(76, 2) != 0 } else { operands.offset.is_some() }
     let shared = TextureUse { word, operands, gradients, sampler_handle, non_uniform, offset }
     let reporting = g.native_fault_reporting()
+    let branchless = !reporting
+        && images.len() == 1
+        && samplers.len() == 1
+        && images[0].lookup.runtime()
+        && samplers[0].sampler.lookup.runtime()
+        && images[0].binding.count != 1
+        && samplers[0].sampler.physical_count != 1
+    if branchless {
+        let image = images[0].clone()
+        let selected = samplers[0]
+        let element = g.lookup_image_element(image.lookup, texture, hoisted)
+        let count = g.uconst(std.u32.MAX)
+        let image_valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
+        let valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [image_valid, selected.valid])
+        let supported = g.native_sampler_supported(word, image, selected.policy, shared.offset, g.true_id, shared.sampler_handle)
+        let run = if supported == g.true_id {
+            valid
+        } else {
+            g.module.result(OP_LOGICAL_AND, g.bool_ty, [valid, supported])
+        }
+        let safe_element = g.module.select(g.uint_ty, run, element, g.zero)
+        let row = g.sampler_row(selected, image)
+        let safe_row = g.module.select(g.uint_ty, run, row, g.zero)
+        g.texture_pair_sample(shared, image, safe_element, selected, safe_row, .Some(run))?
+        return
+    }
     let total = images.len() * samplers.len()
     let pair: u64 = 0
     let merges: Vec<u32> = []
@@ -247,10 +273,28 @@ priv fn Gen.texture_pair_body(
         g.module.branch_cond(supported, run, hit_done)
         g.module.label_id(run)
     }
+    let row = g.sampler_row(selected, image)
+    g.texture_pair_sample(shared, image, element, selected, row, .None)?
+    if hit_done != 0 {
+        g.module.branch(hit_done)
+        g.module.label_id(hit_done)
+    }
+}
+
+priv fn Gen.texture_pair_sample(
+    mut g: Gen,
+    shared: TextureUse,
+    image: Declaration,
+    element: u32,
+    selected: SelectedSampler,
+    row: u32,
+    valid_guard: Option<u32>
+) -> () fails { Error } {
+    let word = shared.word
+    let policy = selected.policy
     let image_id = g.native_descriptor(
         image.variable, image.pointer, image.image, element, image.binding.count, shared.non_uniform
     )
-    let row = g.sampler_row(selected, image)
     let sampler_id = g.native_descriptor(
         selected.sampler.variable, selected.sampler.pointer, selected.sampler.ty, row,
         selected.sampler.physical_count, shared.non_uniform
@@ -261,14 +305,10 @@ priv fn Gen.texture_pair_body(
         g.module.decorate(sampled, DEC_NON_UNIFORM, [])
     }
     match word.opcode() {
-        0xb63 | 0xf63 => g.native_gather(word, image, sampled, policy)?
-        0xb69 | 0xf69 | 0x36a => g.native_query_lod(word, image, sampled)?
-        0xb6c | 0xf6c => g.native_gradient(word, image, sampled, policy)?
-        _ => g.native_sample(shared, image, sampled, policy)?
-    }
-    if hit_done != 0 {
-        g.module.branch(hit_done)
-        g.module.label_id(hit_done)
+        0xb63 | 0xf63 => g.native_gather(word, image, sampled, policy, valid_guard)?
+        0xb69 | 0xf69 | 0x36a => g.native_query_lod(word, image, sampled, valid_guard)?
+        0xb6c | 0xf6c => g.native_gradient(word, image, sampled, policy, valid_guard)?
+        _ => g.native_sample(shared, image, sampled, policy, valid_guard)?
     }
 }
 
@@ -364,7 +404,14 @@ priv fn shape_dimensions(shape: ImageShape) -> u32 {
     }
 }
 
-priv fn Gen.native_sample(mut g: Gen, shared: TextureUse, image: Declaration, sampled: u32, policy: Policy) -> () fails { Error } {
+priv fn Gen.native_sample(
+    mut g: Gen,
+    shared: TextureUse,
+    image: Declaration,
+    sampled: u32,
+    policy: Policy,
+    valid_guard: Option<u32>
+) -> () fails { Error } {
     let word = shared.word
     let operands = shared.operands
     let coordinates: Vec<u32> = []
@@ -448,7 +495,7 @@ priv fn Gen.native_sample(mut g: Gen, shared: TextureUse, image: Declaration, sa
         let value = if depth { result } else { g.module.extract(image.scalar, result, component) }
         values.push(if depth || image.binding.component != .Uint { g.bitcast(g.uint_ty, value) } else { value })
     }
-    g.native_texture_results(word, values)
+    g.native_texture_results_guarded(word, values, valid_guard)
 }
 
 /// Moves the array layer from the first guest operand to the last coordinate.
@@ -462,11 +509,22 @@ priv fn rotate_layer(values: [u32], layer: u32) -> Vec<u32> {
 }
 
 fn Gen.native_texture_results(mut g: Gen, word: Word, values: [u32]) {
+    g.native_texture_results_guarded(word, values, .None)
+}
+
+fn Gen.native_texture_results_guarded(mut g: Gen, word: Word, values: [u32], valid_guard: Option<u32>) {
     let destinations = tex_destinations(word, values.len())
     if word.bits(79, 1) == 0 {
         for index in 0..std.num.min(destinations.len(), values.len()) {
             if destinations[index] < 255 {
-                g.module.store(g.regs[destinations[index].to_u64()], values[index])
+                let ptr = g.regs[destinations[index].to_u64()]
+                let out = if valid_guard is .Some(v) {
+                    let old = g.module.load(g.uint_ty, ptr)
+                    g.module.select(g.uint_ty, v, values[index], old)
+                } else {
+                    values[index]
+                }
+                g.module.store(ptr, out)
             }
         }
         return
@@ -477,7 +535,14 @@ fn Gen.native_texture_results(mut g: Gen, word: Word, values: [u32]) {
         let vector = g.module.construct(g.vec2, [low, high])
         let packed = g.module.ext(g.uint_ty, g.glsl, GLSL_PACK_HALF2X16, [vector])
         if destinations[index] != 255 {
-            g.module.store(g.regs[destinations[index].to_u64()], packed)
+            let ptr = g.regs[destinations[index].to_u64()]
+            let out = if valid_guard is .Some(v) {
+                let old = g.module.load(g.uint_ty, ptr)
+                g.module.select(g.uint_ty, v, packed, old)
+            } else {
+                packed
+            }
+            g.module.store(ptr, out)
         }
     }
 }
@@ -510,6 +575,28 @@ fn Gen.native_image_operation(mut g: Gen, word: Word) -> () fails { Error } {
     }
     let images = g.image_candidates(usage, false)
     let reporting = g.native_fault_reporting()
+    let op = word.opcode()
+    let branchless = !reporting
+        && images.len() == 1
+        && images[0].lookup.runtime()
+        && images[0].binding.kind == .Sampled
+        && images[0].binding.count != 1
+        && (op == 0xb66 || op == 0xf66 || op == 0x367 || op == 0xb6f || op == 0x370)
+    if branchless {
+        let image = images[0].clone()
+        let element = g.lookup_image_element(image.lookup, key, hoisted)
+        let count = g.uconst(std.u32.MAX)
+        let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [element, count])
+        let safe_element = g.module.select(g.uint_ty, valid, element, g.zero)
+        let descriptor = g.native_descriptor(
+            image.variable, image.pointer, image.image, safe_element, image.binding.count, non_uniform
+        )
+        match op {
+            0xb6f | 0x370 => g.native_image_query(word, image, descriptor, .Some(valid))?
+            _ => g.native_fetch(word, image, descriptor, .Some(valid))?
+        }
+        return
+    }
     let merges: Vec<u32> = []
     for index in 0..images.len() {
         let image = images[index].clone()
@@ -555,9 +642,9 @@ priv fn Gen.image_access(mut g: Gen, word: Word, image: Declaration, element: u3
         image.variable, image.pointer, image.image, element, image.binding.count, non_uniform
     )
     match op {
-        0xb6f | 0x370 => g.native_image_query(word, image, descriptor)?
+        0xb6f | 0x370 => g.native_image_query(word, image, descriptor, .None)?
         0xb97 | 0xb9b => g.native_surface(word, image, descriptor)?
-        _ => g.native_fetch(word, image, descriptor)?
+        _ => g.native_fetch(word, image, descriptor, .None)?
     }
 }
 
@@ -592,7 +679,7 @@ priv fn Gen.clamped_reg(mut g: Gen, register: u32) -> u32 {
     g.reg(std.num.min(register, 255).to_u8())
 }
 
-priv fn Gen.native_fetch(mut g: Gen, word: Word, image: Declaration, descriptor: u32) -> () fails { Error } {
+priv fn Gen.native_fetch(mut g: Gen, word: Word, image: Declaration, descriptor: u32, valid_guard: Option<u32>) -> () fails { Error } {
     let dim = word.bits(61, 3)
     let base_b = word.bits(32, 8)
     let level = word.bits(87, 3) == 3
@@ -639,7 +726,7 @@ priv fn Gen.native_fetch(mut g: Gen, word: Word, image: Declaration, descriptor:
     let ty = g.module.type_vector(image.scalar, 4)
     let result = g.module.result_with(OP_IMAGE_FETCH, ty, [descriptor, coordinate], operand_words(extra))
     let values = g.native_image_components(word, image, result)
-    g.native_texture_results(word, values)
+    g.native_texture_results_guarded(word, values, valid_guard)
 }
 
 fn Gen.native_runtime_image_lookup(mut g: Gen, binding: u32, header: Header, handle: u32) -> u32 {
