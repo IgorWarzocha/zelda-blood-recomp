@@ -1,12 +1,10 @@
 # Zelda recompilation source map
 
-The desktop checkout at `~/Documents/zelda-rust` owns compilation and play. No server checkout or mount is required.
-
 ## Local inputs
 
 Keep `private-game/` out of Git and separate from disposable build outputs. Never publish the dump, prepared modules, saves, game-derived binaries or caches.
 
-- `private-game/zelda_oot_igor.nup` is the backing file for the relative link `private-game/oot-update/romfs/romfs.bin`. Keep the link and its adjacent asset index together.
+- `private-game/oot-update/romfs/romfs.bin` and its adjacent asset index hold the user-supplied RomFS data.
 - `private-game/oot-update/exefs/` holds the prepared executable modules. Trace the matching original instructions here.
 - `private-game/fsr-sdk/` holds the [Vulkan provider and Linux bridge](fsr/sdk/README.md).
 

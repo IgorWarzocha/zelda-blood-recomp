@@ -16,6 +16,9 @@ here=$(dirname "$(realpath "$0")")
     --allowlist-type 'SdkDescriptor|FfxApi(Resource(Type|Usage|State|Flags)|SurfaceFormat|CreateContextUpscaleFlags|QueryResourceIdentifiers|ReturnCodes)' \
     --allowlist-var 'FFX_API_(QUERY_DESC_TYPE_(GET_VERSIONS|GET_PROVIDER_VERSION)|DESC_TYPE_OVERRIDE_VERSION)' \
     --blocklist-type 'Vk(Device|PhysicalDevice)(_T)?|PFN_vk(VoidFunction|GetDeviceProcAddr)' \
+    --raw-line '// Generated from MIT-licensed headers in DuIslingr/ffx-vk-linux (Copyright (c) 2026 DuIslingr)' \
+    --raw-line '// and AMD FidelityFX SDK 2.4 public Vulkan headers (Copyright (c) 2026 Advanced Micro Devices, Inc.).' \
+    --raw-line '// Full MIT notices and SDK binary terms: see `fsr/THIRD_PARTY_NOTICES.md`.' \
     --raw-line '#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]' \
     --raw-line 'use ash::vk::{Device as VkDevice, PhysicalDevice as VkPhysicalDevice};' \
     --raw-line 'type PFN_vkGetDeviceProcAddr = Option<ash::vk::PFN_vkGetDeviceProcAddr>;' \

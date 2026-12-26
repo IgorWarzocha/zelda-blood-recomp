@@ -27,8 +27,9 @@ SPIRV-Tools supplies optimisation and Vulkan-target validation through its
 maintained public API. It remains an external build and runtime dependency
 under the Apache License 2.0.
 
-rspirv 0.13 parses emitted SPIR-V once for interface reflection. It remains an
-external crate under the Apache License 2.0 and is not relicensed by this tree.
+`rspirv2` and `rspirv2-types` (`0.2.0+sdk-1.4.363`) are used by `ampere-spirv`
+for SPIR-V encoding and types. They remain external crates under
+`MIT OR Apache-2.0` and are not relicensed by this tree.
 
 No game code, shader dump or proprietary game asset is part of this source tree.
 

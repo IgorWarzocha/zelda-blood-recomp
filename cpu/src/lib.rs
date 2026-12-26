@@ -1,8 +1,10 @@
 //! Guest CPU core.
 //!
 //! Register file, NZCV, integer and FP helpers, and the AdvSIMD views used by
-//! recompiled code. Layout and results follow `runtime/cpu.h`, `runtime/simd.h`,
-//! and `runtime/simd_fp.h` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
+//! recompiled code (`state.rs`, `flags.rs`, `convert.rs`, `fp_*.rs`, `simd*.rs`,
+//! `tables.rs`). Layout and results follow `runtime/cpu.h`, `runtime/simd.h`,
+//! and `runtime/simd_fp.h` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai; full
+//! licence text in `compiled-guest/codegen/LICENSE-LAS-Recomp`).
 //!
 //! Host services (`rt_dispatch`, `rt_svc`, ticks, PAC) stay in their own crates.
 //! Cumulative FPSR flags are not updated.

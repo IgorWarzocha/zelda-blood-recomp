@@ -18,7 +18,8 @@
 
 // Rust adaptation of runtime/pauth.c: QEMU v9.2.0
 // target/arm/tcg/pauth_helper.c @ ae35f033b874c627d81d51070187fbf55f0bf1a7.
-// Only the zero-key QARMA5 PACGA path is needed by the lifted SDK.
+// Modified 2026-11-10: ported to Rust with only the zero-key QARMA5 PACGA path
+// required by the lifted SDK. Full LGPL-2.1 text: `compiled-guest/LICENSE-LGPL-2.1`.
 
 const CELL: [u8; 16] = [13, 6, 11, 0, 7, 12, 1, 10, 8, 3, 14, 5, 2, 9, 4, 15];
 const INV_CELL: [u8; 16] = [3, 6, 12, 9, 14, 11, 1, 4, 8, 13, 7, 2, 5, 0, 10, 15];

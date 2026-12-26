@@ -4,6 +4,7 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+license = "GPL-3.0-or-later"
 description = "ELF metadata and original guest address directory"
 
 [dependencies]

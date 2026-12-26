@@ -20,7 +20,7 @@ The checked-in Rust FFI is generated from the pinned bridge headers. To regenera
 
 ## Radeon qualification
 
-On the RX 9070 XT with RADV 26.3.1, stock RADV does not advertise `VK_NV_cooperative_matrix2`. Set `radv_cooperative_matrix2_nv=true` on the qualification invocation and confirm that the game reports FP8 feature admission. This is a process-level driver option. It does not prove implementation or model selection. Verify the reported 4.1.2 provider, dump the actual shaders using `FFXVK_SHADER_DUMP` into a new private directory, and confirm Float8 and cooperative matrix work on the game dispatch.
+On the RX 9070 XT with RADV 26.3.1, stock RADV does not advertise `VK_NV_cooperative_matrix2`. Set `radv_cooperative_matrix2_nv=true` on the qualification invocation and confirm that the game reports FP8 feature admission and the expected 4.1.2 provider version through the public query API. This is a process-level driver option.
 
 The public SDK takes camera scalars on the CPU and may clear additional history on reset. The existing origin submission releases one exact 28-byte camera packet. A pending camera parks only its consumer on the original submission and fault verdict, without a new submission or a synchronous wait inside the recorder. Measure that dependency against the previous GPU-only camera path before accepting the migration. Do not replace the scalars with placeholders.
 

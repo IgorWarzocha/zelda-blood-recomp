@@ -1,9 +1,10 @@
 //! Host filesystem, read-only RomFS, and journaled save transactions.
 //!
 //! Guest `nn::fs` codes and handle spaces follow `runtime/fs.h`
-//! (MacNativeGames, MIT). [`host`] serves profile storage, [`romfs`] reads an
-//! index and image supplied by the caller, and [`save`] commits that profile's
-//! working copy.
+//! (MacNativeGames, MIT; full licence text in `ipc/LICENSE-MIT` and provenance
+//! notes in `ipc/THIRD_PARTY_NOTICES.md`). [`host`] serves profile storage,
+//! [`romfs`] reads an index and image supplied by the caller, and [`save`]
+//! commits that profile's working copy.
 
 #![forbid(unsafe_code)]
 
