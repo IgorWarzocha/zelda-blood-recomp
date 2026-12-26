@@ -92,7 +92,7 @@ Useful play flags and environment variables:
 
 - `--library PATH`, `--exefs DIR`, `--romfs DIR`, `--profile DIR`, `--uncapped`
 - `ZELDA_UNCAPPED_PRESENT=1` uncaps frame pacing beyond the game's refresh interval.
-- `ZELDA_FSR411_PRESET=native|quality|balanced|performance|off` picks the FSR render scale (`native` renders 1920x1080 with FSR 4.1 Native AA when `private-game/fsr-sdk/` is present). Restart after changing it.
+- `ZELDA_FSR411_PRESET=native|quality|balanced|performance|off` picks the FSR render scale (`native` renders 1920x1080 with FSR 4.1 Native AA when `private-game/fsr-sdk/` is present). Sharpness and FSR on/off switch live in the `F1` menu; changing between render-scale presets applies on restart.
 
 On the first launch after a driver update or host rebuild, the runtime compiles the game's shader library locally with an on-screen progress bar. Later launches reuse the cached pipelines and boot straight into the game.
 

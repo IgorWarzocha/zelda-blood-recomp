@@ -23,6 +23,10 @@ pub struct Session {
     size: (u32, u32)
     /// Settings changed that wait for the next start.
     later: Set<str>
+    /// Normalized FSR preset active when the session started.
+    start_fsr: str
+    /// True when the game was launched with patched 1080p scene extents.
+    can_live_fsr: bool
     /// How the last thing the player asked for went, when it went wrong.
     notice: str
     /// The menu looks different from the last time it was drawn.
@@ -41,7 +45,23 @@ pub struct Asked {
     pub quit: bool = false
 }
 
-pub fn Session.new(move store: Store, move log: str) -> Session {
+fn normalize_fsr_preset(value: str) -> str {
+    match value {
+        "native_aa" | "native-aa" => "native"
+        other => other.clone()
+    }
+}
+
+fn Session.fsr_needs_restart(s: Session, chosen: str) -> bool {
+    let c = normalize_fsr_preset(chosen)
+    if c == "off" { return false }
+    if !s.can_live_fsr { return true }
+    if s.start_fsr == "off" { return c != "native" }
+    c != s.start_fsr
+}
+
+pub fn Session.new(move store: Store, move log: str, can_live_fsr: bool) -> Session needs { std.sys.Env } {
+    let start_fsr = normalize_fsr_preset(store.value("FSR411_PRESET"))
     Session {
         store,
         log,
@@ -49,6 +69,8 @@ pub fn Session.new(move store: Store, move log: str) -> Session {
         meter: Meter.new(),
         size: (0, 0),
         later: Set.new(),
+        start_fsr,
+        can_live_fsr,
         notice: "",
         stale: true,
         drawn: 0,
@@ -116,7 +138,15 @@ fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked)
             if s.store.forced(row.name) { return }
             let .Some(next) = beside(row, s.store.value(row.name), forward) else { return }
             s.choose(row.name, next)
-            if row.at_start { let _ = s.later.insert(row.name.clone()) }
+            if row.name == "FSR411_PRESET" {
+                if s.fsr_needs_restart(next) {
+                    let _ = s.later.insert(row.name.clone())
+                } else {
+                    let _ = s.later.remove(row.name)
+                }
+            } else if row.at_start {
+                let _ = s.later.insert(row.name.clone())
+            }
             asked.settings = true
         }
         .StartLog => s.meter.log = .Some([])

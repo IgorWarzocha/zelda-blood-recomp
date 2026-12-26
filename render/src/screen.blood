@@ -10,6 +10,12 @@ priv const PATIENCE_NS: u64 = 100_000_000
 priv const SECOND_NS: u64 = 1_000_000_000
 priv const REFRESH: u64 = 60
 
+priv fn pack_fsr(enabled: bool, sharpness: f32) -> u64 {
+    let clamped = std.f32.clamp(sharpness, 0.0, 1.0)
+    let milli = (clamped * 1000.0 + 0.5).to_u64()
+    (if enabled { 1u64 << 32 } else { 0u64 }) | milli
+}
+
 /// What the thread with the window and the one that shows pictures tell each
 /// other.
 pub struct Window {
@@ -28,6 +34,8 @@ pub struct Window {
     priv times: std.sync.Mutex<Vec<u64>>
     priv memory_used: std.sync.Atomic<u64>
     priv memory_there: std.sync.Atomic<u64>
+    /// Live FSR toggle and sharpening strength: `(enabled << 32) | sharpness_milli`.
+    priv fsr_packed: std.sync.Atomic<u64>
 }
 
 /// The most times kept while nobody takes them.
@@ -57,6 +65,7 @@ pub fn Window.new(width: u32, height: u32) -> Window {
         times: std.sync.Mutex.new([])
         memory_used: std.sync.Atomic.new(0)
         memory_there: std.sync.Atomic.new(0)
+        fsr_packed: std.sync.Atomic.new(pack_fsr(false, 0.8))
     }
 }
 
@@ -109,6 +118,19 @@ pub fn Window.take_times(w: Window) -> Vec<u64> {
 /// The card's memory this program uses, and what it may use.
 pub fn Window.card_memory(w: Window) -> (u64, u64) {
     (w.memory_used.load(.Relaxed), w.memory_there.load(.Relaxed))
+}
+
+/// Publish live FSR on/off and sharpening strength (0 to 1) from the host thread.
+pub fn Window.set_fsr(w: Window, enabled: bool, sharpness: f32) {
+    w.fsr_packed.store(pack_fsr(enabled, sharpness), .Release)
+}
+
+pub fn Window.fsr_enabled(w: Window) -> bool {
+    (w.fsr_packed.load(.Acquire) >> 32) != 0
+}
+
+pub fn Window.sharpness(w: Window) -> f32 {
+    (w.fsr_packed.load(.Acquire) & 0xffff_ffff).to_u32().to_f32() / 1000.0
 }
 
 priv struct Screen {

@@ -16,9 +16,9 @@ struct Interface {
     journal: Journal
 }
 
-fn Interface.new(move store: player.Store, profile: str, uncapped: bool) -> Interface needs { std.sys.Clock, std.sys.Stdio } {
+fn Interface.new(move store: player.Store, profile: str, uncapped: bool, can_live_fsr: bool) -> Interface needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     Interface {
-        session: player.Session.new(store, std.path.join(profile, "perf-log.txt")),
+        session: player.Session.new(store, std.path.join(profile, "perf-log.txt"), can_live_fsr),
         version: 0,
         held: input.NpadButtons.empty(),
         journal: Journal.start(uncapped)
@@ -92,6 +92,7 @@ fn Host.settle(h: Host, mut s: Screen, store: player.Store) needs { sdl_sys.Sdl3
         s.wanted = size
         sdl_sys.Sdl3.set_window_pixels(s.window, size.0, size.1) catch { _ => () }
     }
+    h.window.set_fsr(store.value("FSR411_PRESET") != "off", sharpness_of(store))
 }
 
 /// Look at the gamepad for the menu and draw what changed.

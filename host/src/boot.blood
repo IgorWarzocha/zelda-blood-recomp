@@ -66,7 +66,7 @@ fn play_on(
     let options = front_options(native)
     let player = input.Player.new(settings.controls, input.Route.from_env())
     let h = Host.new(move k, epoch, move game, settings, move system, move files, options, memory, size, move player)
-    let interface = Interface.new(move store, settings.profile, options.uncapped)
+    let interface = Interface.new(move store, settings.profile, options.uncapped, settings.picture.patched)
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen, mut interface)
         .Err(e) => h.give_up("guest kernel: $e")

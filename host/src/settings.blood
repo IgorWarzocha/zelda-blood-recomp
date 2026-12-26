@@ -77,6 +77,10 @@ fn volume_of(store: player.Store) -> f32 needs { std.sys.Env } {
     (std.f64.clamp(store.number("VOLUME"), 0.0, 100.0) / 100.0).to_f32()
 }
 
+fn sharpness_of(store: player.Store) -> f32 needs { std.sys.Env } {
+    (std.f64.clamp(store.number("SHARPNESS"), 0.0, 100.0) / 100.0).to_f32()
+}
+
 fn window_of(store: player.Store) -> (i32, i32) needs { std.sys.Env } {
     let sides = store.value("WINDOW_SIZE").split("x")
     if sides.len() != 2 { return (1920, 1080) }
@@ -111,7 +115,7 @@ pub fn Settings.new(
         window: window_of(store),
         fullscreen: store.on("FULLSCREEN"),
         picture: picture_of(store)?,
-        sharpness: (std.f64.clamp(store.number("SHARPNESS"), 0.0, 100.0) / 100.0).to_f32(),
+        sharpness: sharpness_of(store),
         controls: controls_of(store),
         no_input: std.sys.Env.var("ZELDA_INPUT") == .Some("none"),
         volume: volume_of(store),
@@ -122,9 +126,10 @@ pub fn Settings.new(
     }
 }
 
-/// What FSR is to do, if the player wants it.
+/// What FSR is to do when enabled (kept available on patched 1080p launches so
+/// turning FSR on live works without restarting).
 fn Settings.upscaler(s: Settings) -> Option<gpu.UpscalerSetup> {
-    if !s.picture.upscaled { return .None }
+    if !s.picture.patched { return .None }
     .Some(gpu.UpscalerSetup { directory: s.sdk.clone(), scene: s.picture.scene, output: s.picture.output, sharpness: s.sharpness })
 }
 

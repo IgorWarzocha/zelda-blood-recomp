@@ -164,6 +164,11 @@ pub fn Upscaler.takes(u: Upscaler, i: Image) -> bool {
     i.width == width && i.height == height && i.samples == 1 && i.kind == vulkan_sys.VK_IMAGE_TYPE_2D
 }
 
+/// Update sharpening strength (0 to 1) for subsequent frames.
+pub fn Upscaler.set_sharpness(mut u: Upscaler, sharpness: f32) {
+    u.setup.sharpness = std.f32.clamp(sharpness, 0.0, 1.0)
+}
+
 /// Whether a verified host-side camera snapshot is already available for FSR intrinsics.
 pub fn Upscaler.has_camera(u: Upscaler) -> bool {
     u.before.is_some()

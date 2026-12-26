@@ -45,7 +45,7 @@ fn Scene.end(mut s: Scene) {
 
 /// What a draw has to do with the world, if anything.
 fn World.part_of(w: World, pixels: Option<u64>) -> Option<shader.Part> {
-    if w.scene is .Some(s) && !s.broken && pixels is .Some(f) { w.shaders.all[f].part } else { .None }
+    if w.fsr_active && w.scene is .Some(s) && !s.broken && pixels is .Some(f) { w.shaders.all[f].part } else { .None }
 }
 
 /// A draw is about to read the world for the first time: keep its depth and
@@ -200,6 +200,7 @@ priv fn Lane.swap_world(
     if !s.made {
         w.card.textures.prepare(mut w.card.gpu, mut w.card.recorder, texture, .None)?
         let from = w.card.textures.image(texture)
+        s.upscaler.set_sharpness(w.fsr_sharpness)
         s.upscaler.make(mut w.card.recorder, mut w.card.gpu, from, c.camera.clone(), std.sys.Clock.now())?
         s.made = true
     }

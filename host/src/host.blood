@@ -202,6 +202,8 @@ fn Host.new(
     let space = k.shared_memory()
     let kernels = Vec.new_linear<kernel.Kernel>()
     Vec.push_linear(mut kernels, move k)
+    let win = render.Window.new(window.0, window.1)
+    win.set_fsr(settings.picture.upscaled, settings.sharpness)
     Host {
         space,
         kernel: std.sync.Mutex.new(move kernels),
@@ -232,7 +234,7 @@ fn Host.new(
         files,
         front: nvn_api.Front.new(work.sink(), options),
         work,
-        window: render.Window.new(window.0, window.1),
+        window: win,
         pad: std.sync.Mutex.new(Pad { player, setup: PadSetup.new() }),
         sound: std.sync.Mutex.new(Sound.new(settings.volume)),
         sound_news: Wake.new(),

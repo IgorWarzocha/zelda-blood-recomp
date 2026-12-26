@@ -27,7 +27,7 @@ const ROWS: [(u64, str, str, str, str, str, bool); 17] = [
     (0, "FULLSCREEN", "Fullscreen", "1", "0|1", "display", false),
     (0, "WINDOW_SIZE", "Window", "1920x1080", WINDOWS, "display", false),
     (0, "FSR411_PRESET", "FSR 4.1", "native", "off|native|quality|balanced|performance", "display", true),
-    (0, "SHARPNESS", "Sharpness", "80", "0..100/5", "display", true),
+    (0, "SHARPNESS", "Sharpness", "80", "0..100/5", "display", false),
     (0, "PERF_OVERLAY", "Performance", "off", "off|fps|full", "display", false),
     (1, "LANG", "Language", "auto", LANGUAGES, "language", true),
     (1, "OPERATION_MODE", "Mode", "docked", "docked|handheld", "language", true),

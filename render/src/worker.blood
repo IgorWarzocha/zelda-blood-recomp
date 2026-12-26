@@ -14,6 +14,7 @@ linear struct Worker {
 fn Worker.open(
     move g: gpu.Gpu,
     s: Setup,
+    window: Window,
     due: std.sync.Channel<Due>,
     frames: std.sync.Channel<Frame>,
     move returned: std.sync.Channel<(gpu.Image, gpu.Wait)>,
@@ -28,15 +29,23 @@ fn Worker.open(
     let card = Card.new(move g, move recorder, graphics.Space.new(move shared, move table), move textures)
     let pipelines = Pipelines.new(card.gpu)?
     let scene: Option<Scene> = .None
-    if s.upscaler is .Some(wanted) {
+    let upscaler_setup = s.upscaler.clone()
+    let upscaler_failed = false
+    let fsr_want = window.fsr_enabled()
+    let fsr_sharpness = window.sharpness()
+    if s.upscaler is .Some(wanted) && fsr_want {
         // The game has a picture without it too.
         let opened = try gpu.Upscaler.open(mut card.gpu, wanted.clone())
         match move opened {
             .Ok(u) => scene = .Some(Scene.new(move u))
-            .Err(_) => std.sys.Stdio.eprintln("render: playing without FSR")
+            .Err(_) => {
+                upscaler_failed = true
+                std.sys.Stdio.eprintln("render: playing without FSR")
+            }
         }
     }
-    Worker { world: World.new(move card, move shaders, move pipelines, move scene, s.base, due.sink(), frames.sink(), move returned), queues: [] }
+    let fsr_active = scene.is_some()
+    Worker { world: World.new(move card, move shaders, move pipelines, move scene, fsr_want, fsr_sharpness, move upscaler_setup, upscaler_failed, fsr_active, s.base, due.sink(), frames.sink(), move returned), queues: [] }
 }
 
 /// Finish what was handed over and let go of everything.
@@ -84,13 +93,20 @@ priv fn let_go(
     g.collect()?
 }
 
+priv fn Worker.sync_window(mut r: Worker, window: Window) {
+    r.world.fsr_want = window.fsr_enabled()
+    r.world.fsr_sharpness = window.sharpness()
+}
+
 /// Serve the game until it hangs up.
 fn Worker.run(
     mut r: Worker,
     f: nvn_api.Front,
-    work: std.sync.Channel<nvn_api.Work>
+    work: std.sync.Channel<nvn_api.Work>,
+    window: Window
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
     loop {
+        r.sync_window(window)
         let next = work.try_recv()
         match move next {
             .Ok(item) => {
@@ -130,6 +146,7 @@ fn Worker.run(
                 r.world.idle_stats.idle_wait_ns += std.sys.Clock.now() - wait_t0
                 r.world.idle_stats.woke_from_idle = true
             }
+            r.sync_window(window)
             r.take(f, move item)?
             continue
         }
@@ -148,7 +165,10 @@ fn Worker.run(
             r.world.idle_stats.woke_from_idle = true
         }
         match move waited {
-            .Ok(item) => r.take(f, move item)?
+            .Ok(item) => {
+                r.sync_window(window)
+                r.take(f, move item)?
+            }
             .Err(why) => {
                 if why == .Closed {
                     return

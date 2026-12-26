@@ -58,6 +58,11 @@ linear struct World {
     pipelines: Pipelines
     /// Without FSR there is none.
     scene: Option<Scene>
+    fsr_want: bool
+    fsr_sharpness: f32
+    upscaler_setup: Option<gpu.UpscalerSetup>
+    upscaler_failed: bool
+    fsr_active: bool
     layouts: Layouts
     upper_left: bool
     near_is_zero: bool
@@ -89,6 +94,11 @@ fn World.new(
     move shaders: Shaders,
     move pipelines: Pipelines,
     move scene: Option<Scene>,
+    fsr_want: bool,
+    fsr_sharpness: f32,
+    move upscaler_setup: Option<gpu.UpscalerSetup>,
+    upscaler_failed: bool,
+    fsr_active: bool,
     base: u64,
     move watch: std.sync.Sink<Due>,
     move screen: std.sync.Sink<Frame>,
@@ -96,7 +106,7 @@ fn World.new(
 ) -> World {
     let stats_enabled = card.gpu.stats_enabled
     World {
-        card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
+        card, shaders, base, pipelines, scene, fsr_want, fsr_sharpness, upscaler_setup, upscaler_failed, fsr_active, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
         frame: .None, spare: Vec.with_capacity(3), returned, watch, screen, complaints: Map.new()
         idle_stats: IdleStats.new(stats_enabled), lin_r8_checked: false, shader_frames: 0
@@ -245,7 +255,7 @@ fn World.show(
     crop: Option<[u32; 4]>,
     interval: u32,
     shown: nvn_api.Moment
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } fails { gpu.Error } {
     w.lin_r8_checked = false
     w.card.flush_uploads()?
     w.passed[shown.line().to_u64()] = shown.count()
@@ -254,6 +264,26 @@ fn World.show(
         s.end()
         w.scene = .Some(move s)
     }
+    let want_fsr = w.fsr_want
+    if want_fsr && w.scene.is_none() && !w.upscaler_failed {
+        if w.upscaler_setup is .Some(wanted) {
+            let opened = try gpu.Upscaler.open(mut w.card.gpu, wanted.clone())
+            match move opened {
+                .Ok(u) => w.scene = .Some(Scene.new(move u))
+                .Err(_) => {
+                    w.upscaler_failed = true
+                    std.sys.Stdio.eprintln("render: playing without FSR")
+                }
+            }
+        }
+    }
+    if !want_fsr && w.fsr_active {
+        if w.scene.take() is .Some(s) {
+            s.upscaler.cut()
+            w.scene = .Some(move s)
+        }
+    }
+    w.fsr_active = want_fsr && w.scene.is_some()
     let k = w.card.known(picture) catch {
         Fault { why, value } => {
             w.complain(why, value)
