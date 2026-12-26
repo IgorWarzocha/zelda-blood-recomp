@@ -389,6 +389,7 @@ priv fn Host.checkpoint_at(h: Host, mut t: Thread, first_now: u64) needs {
     let id = t.id
     let now = first_now
     while true {
+        h.wait_kernel_free()
         let now_is = h.after(h.kernel.with { mut ks =>
             let done = try { ks[0].advance_to(now)?; standing(mut ks[0], id)? }
             // Keep self-wake if about to wait so a pending progress/core grant isn't lost before `h.sleep`.
@@ -413,6 +414,7 @@ fn Host.keep_core(h: Host, mut t: Thread) needs {
 } fails { Halt } {
     h.check_stop()?
     let id = t.id
+    h.wait_kernel_free()
     let now_is = h.after(h.kernel.with { mut ks =>
         let done = try standing(mut ks[0], id)
         leave_for(mut ks[0], .Some(id), move done)
@@ -464,6 +466,7 @@ fn Host.sleep(h: Host, id: kernel.ThreadId, until: Option<u64>) needs { std.sys.
 /// Says whether there was a core to lend; if so, take it back with `come_back`.
 pub fn Host.step_away(h: Host, t: Thread) -> bool needs { memory.GuestIo } fails { Halt } {
     let id = t.id
+    h.wait_kernel_free()
     h.after(h.kernel.with { mut ks =>
         let done = try ks[0].core_away(id)
         leave_for(mut ks[0], .Some(id), move done)
@@ -474,6 +477,7 @@ pub fn Host.come_back(h: Host, mut t: Thread) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
     let id = t.id
+    h.wait_kernel_free()
     let now_is = h.after(h.kernel.with { mut ks =>
         let done = try {
             ks[0].core_back(id)?

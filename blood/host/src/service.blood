@@ -114,6 +114,7 @@ fn Host.ask_kernel(
         let now = h.now()
         let before = regs.x
         let begun = asked
+        h.wait_kernel_free()
         let turn = h.after(h.kernel.with { mut ks =>
             let done = try ask(mut ks[0], id, number, before, lr, pc, begun, now)
             // Keep self-wake if parking so a core granted back during `settle()` while

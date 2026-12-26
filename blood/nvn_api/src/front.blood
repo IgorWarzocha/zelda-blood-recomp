@@ -121,6 +121,10 @@ pub struct Front {
     priv asking: std.sync.Mutex<u64>
     /// The game's own memory that lies under images the card has written.
     drawn: std.sync.Mutex<Vec<(u64, u64)>>
+    /// Monotonic lock-free bounding envelope of `drawn` (`[drawn_lo, drawn_hi)`).
+    /// `drawn_hi == 0` means `drawn` is empty.
+    drawn_lo: std.sync.Atomic<u64>
+    drawn_hi: std.sync.Atomic<u64>
 }
 
 /// The game's side of the stream `work` drains.
@@ -141,12 +145,14 @@ pub fn Front.new(move work: std.sync.Sink<Work>, options: Options) -> Front {
         options
         asking: std.sync.Mutex.new(0)
         drawn: std.sync.Mutex.new([])
+        drawn_lo: std.sync.Atomic.new(std.u64.MAX)
+        drawn_hi: std.sync.Atomic.new(0)
     }
 }
 
 /// Once the render thread has stopped.
 pub fn Front.close(move f: Front) {
-    let Front { board, work, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, drawn } = f
+    let Front { board, work, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, drawn, drawn_lo: _, drawn_hi: _ } = f
     board.close()
     work.release()
     windows.into_inner()
@@ -165,12 +171,30 @@ pub fn Front.may_run_ahead(f: Front, address: u64, bytes: u64) {
             }
         }
         all.push((address, bytes))
+        let end = address.saturating_add(bytes)
+        if address < f.drawn_lo.load(.Relaxed) {
+            f.drawn_lo.store(address, .Release)
+        }
+        if end > f.drawn_hi.load(.Relaxed) {
+            f.drawn_hi.store(end, .Release)
+        }
     }
 }
 
 /// Whether memory may be behind what the card has drawn. The game must already
 /// have waited for the drawing, as it must on its own hardware.
 fn Front.is_behind(f: Front, address: u64, bytes: u64) -> bool {
+    let hi = f.drawn_hi.load(.Acquire)
+    if hi == 0 {
+        return false
+    }
+    if address >= CARD_BASE {
+        return true
+    }
+    let lo = f.drawn_lo.load(.Acquire)
+    if address >= hi || (bytes <= lo && address <= lo - bytes) {
+        return false
+    }
     f.drawn.with { all =>
         for (at, size) in all {
             // Only the render thread knows what lies at the card's own addresses.

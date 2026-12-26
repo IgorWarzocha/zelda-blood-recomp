@@ -24,6 +24,10 @@ priv const WAKE_SLEEPING: u32 = 2
 /// Brief L1-local user-space spin (~0.5-1 us) on untimed wakes before entering
 /// `Semaphore.acquire` (`pool_p_handoff` + futex).
 priv const WAKE_SPIN_ITERS: u32 = 256
+/// Brief TTAS pre-spin on `h.kernel.is_locked()` before entering `h.kernel.with`
+/// (bridges the ~0.4-1.0 us kernel SVC critical section so contenders avoid
+/// `std.sync.Mutex`'s 40-iter ~20 ns cutoff and `MUTEX_LOCKED_CONTENDED` futex convoys).
+priv const KERNEL_SPIN_ITERS: u32 = 512
 
 /// Lets one thread sleep until another has news. News that arrives early is
 /// kept, so at worst the sleeper looks once too often.
@@ -344,8 +348,21 @@ fn Host.wake_all(h: Host) {
     }
 }
 
+/// Briefly wait for `h.kernel` to become free before entering `h.kernel.with`
+/// so short SVC critical sections hand off on the uncontended mutex fast path.
+@inline
+fn Host.wait_kernel_free(h: Host) {
+    if h.kernel.is_locked() {
+        let spin: u32 = 0
+        while spin < KERNEL_SPIN_ITERS && h.kernel.is_locked() {
+            spin += 1
+        }
+    }
+}
+
 /// Signal a guest event from any host thread.
 pub fn Host.signal(h: Host, event: kernel.EventId) fails { Halt } {
+    h.wait_kernel_free()
     h.after(h.kernel.with { mut ks =>
         let done = try ks[0].signal_event(event)
         leave(mut ks[0], move done)

@@ -107,19 +107,22 @@ pub fn Board.finish(b: Board, m: Moment) {
     if b.waiting.load(.SeqCst) == 0 {
         return
     }
-    b.waiters.with { mut all =>
+    let woke = b.waiters.with { mut all =>
+        let ready: Vec<Waiter> = Vec.new_linear<Waiter>()
         let i: u64 = 0
         while i < all.len() {
             if all[i].until.line() == m.line() && all[i].until.count() <= m.count() {
                 match try all.swap_remove(i) {
-                    .Ok(w) => w.let_go(true)
+                    .Ok(w) => ready.push_linear(move w)
                     .Err(_) => ()
                 }
             } else {
                 i += 1
             }
         }
+        move ready
     }
+    woke.drain_with { move w => w.let_go(true) }
 }
 
 /// Waits for `m`, at most `limit` nanoseconds, and says whether it came.
@@ -168,14 +171,17 @@ pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
 /// Nothing more is coming, so nobody should wait for it.
 pub fn Board.stop(b: Board) {
     b.stopped.store(true, .SeqCst)
-    b.waiters.with { mut all =>
+    let woke = b.waiters.with { mut all =>
+        let ready: Vec<Waiter> = Vec.new_linear<Waiter>()
         while all.len() > 0 {
             match try all.swap_remove(0) {
-                .Ok(w) => w.let_go(true)
+                .Ok(w) => ready.push_linear(move w)
                 .Err(_) => ()
             }
         }
+        move ready
     }
+    woke.drain_with { move w => w.let_go(true) }
 }
 
 pub fn Board.is_stopped(b: Board) -> bool {

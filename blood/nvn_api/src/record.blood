@@ -624,6 +624,11 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
 priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
     let x = c.x[0..8]
     let to = x[0]
+    let emit: u8 = 0
+    let e_op: Op = .Finish
+    let e_a: u64 = 0
+    let e_b: u32 = 0
+    let e_w: u64 = 0
     match op {
         .SetBlendColor => {
             if try_put_value<[f32; 4]>(to, .BlendColor, 0, 0, guest.load<[f32; 4]>(x[1])) { return .Return }
@@ -828,8 +833,11 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
             let t = guest.load<Table>(x[1])
             if t.pool != 0 && t.slots <= (1 << 20) {
                 let p = guest.load<Pool>(t.pool)
-                if p.kind == POOL && try_put_word(to, .TexturePool, 0, word(t.slots), p.address + t.offset) {
-                    return .Return
+                if p.kind == POOL {
+                    emit = 2
+                    e_op = .TexturePool
+                    e_b = word(t.slots)
+                    e_w = p.address + t.offset
                 }
             }
         }
@@ -837,8 +845,11 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
             let t = guest.load<Table>(x[1])
             if t.pool != 0 && t.slots <= (1 << 20) {
                 let p = guest.load<Pool>(t.pool)
-                if p.kind == POOL && try_put_word(to, .SamplerPool, 0, word(t.slots), p.address + t.offset) {
-                    return .Return
+                if p.kind == POOL {
+                    emit = 2
+                    e_op = .SamplerPool
+                    e_b = word(t.slots)
+                    e_w = p.address + t.offset
                 }
             }
         }
@@ -923,9 +934,9 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
             let s = guest.load<[u8; 10]>(x[1])
             let places = s[5] | s[6] | s[7] | s[8] | s[9]
             if s[1] <= 1 && s[4] <= 1 && places == 0 && !(s[2] != 0 && s[3] != 0) {
-                if try_put(to, .AlphaToCoverage, if s[2] != 0 { 1 } else { 0 }, 0) {
-                    return .Return
-                }
+                emit = 1
+                e_op = .AlphaToCoverage
+                e_a = if s[2] != 0 { 1 } else { 0 }
             }
         }
         .ClearColor => {
@@ -947,10 +958,11 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
             }
         }
         .ClearDepthStencil => {
-            let a = flag(x[1]) | ((x[3] & 0xff) << 8)
-            if try_put_word(to, .ClearDepthStencil, a, single(c, 0).to_bits(), x[2] & 0xffff_ffff) {
-                return .Return
-            }
+            emit = 2
+            e_op = .ClearDepthStencil
+            e_a = flag(x[1]) | ((x[3] & 0xff) << 8)
+            e_b = single(c, 0).to_bits()
+            e_w = x[2] & 0xffff_ffff
         }
         .SetDepthBounds => {
             let low = single(c, 0)
@@ -964,34 +976,45 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
         }
         .SetRenderEnableConditional => {
             if word(x[1]) <= 1 && x[2] % 8 == 0 {
-                if try_put_word(to, .RenderMode, 2 + (x[1] & 1), 0, x[2]) {
-                    return .Return
-                }
+                emit = 2
+                e_op = .RenderMode
+                e_a = 2 + (x[1] & 1)
+                e_w = x[2]
             }
         }
         .SetCopyRowStride => {
-            if x[1] >> 63 == 0 && try_put_word(to, .CopyRowStride, 0, 0, x[1]) {
-                return .Return
+            if x[1] >> 63 == 0 {
+                emit = 2
+                e_op = .CopyRowStride
+                e_w = x[1]
             }
         }
         .SetCopyImageStride => {
-            if x[1] >> 63 == 0 && try_put_word(to, .CopyImageStride, 0, 0, x[1]) {
-                return .Return
+            if x[1] >> 63 == 0 {
+                emit = 2
+                e_op = .CopyImageStride
+                e_w = x[1]
             }
         }
         .FenceSync => {
             if word(x[2]) <= 1 && word(x[3]) <= 1 && x[1] != 0 {
                 let o = guest.load<Numbered>(x[1])
-                if o.kind == SYNC && try_put_word(to, .Fence, 0, o.id, x[1]) {
-                    return .Return
+                if o.kind == SYNC {
+                    emit = 2
+                    e_op = .Fence
+                    e_b = o.id
+                    e_w = x[1]
                 }
             }
         }
         .WaitSync => {
             if x[1] != 0 {
                 let o = guest.load<Numbered>(x[1])
-                if o.kind == SYNC && try_put_word(to, .WaitFence, 0, o.id, x[1]) {
-                    return .Return
+                if o.kind == SYNC {
+                    emit = 2
+                    e_op = .WaitFence
+                    e_b = o.id
+                    e_w = x[1]
                 }
             }
         }
@@ -999,8 +1022,12 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
             let mode = x[2] & 0xffff_ffff
             if mode <= 1 && x[1] != 0 {
                 let e = guest.load<Event>(x[1])
-                if e.pool >> 48 == EVENT && try_put_word(to, .WaitEvent, mode, word(x[3]), e.word) {
-                    return .Return
+                if e.pool >> 48 == EVENT {
+                    emit = 2
+                    e_op = .WaitEvent
+                    e_a = mode
+                    e_b = word(x[3])
+                    e_w = e.word
                 }
             }
         }
@@ -1008,15 +1035,20 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
             let mode = x[2] & 0xffff_ffff
             if mode <= 1 && word(x[3]) <= 2 && word(x[4]) <= 1 && x[1] != 0 {
                 let e = guest.load<Event>(x[1])
-                if e.pool >> 48 == EVENT && try_put_word(to, .SignalEvent, mode, word(x[5]), e.word) {
-                    return .Return
+                if e.pool >> 48 == EVENT {
+                    emit = 2
+                    e_op = .SignalEvent
+                    e_a = mode
+                    e_b = word(x[5])
+                    e_w = e.word
                 }
             }
         }
         .ResetCounter => {
             let k = word(x[1])
             if k == 1 {
-                if try_put(to, .ResetSamples, 0, 0) { return .Return }
+                emit = 1
+                e_op = .ResetSamples
             } else if k == 0 || k == 16 {
                 if guest.load<u64>(to) == OPEN { return .Return }
             }
@@ -1025,13 +1057,23 @@ priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> 
             if x[2] % 16 == 0 {
                 let k = word(x[1])
                 if k == 1 {
-                    if try_put_word(to, .ReportSamples, 0, 0, x[2]) { return .Return }
+                    emit = 2
+                    e_op = .ReportSamples
+                    e_w = x[2]
                 } else if k == 0 || k == 16 {
-                    if try_put_word(to, .ReportTime, x[1] >> 4 & 1, 0, x[2]) { return .Return }
+                    emit = 2
+                    e_op = .ReportTime
+                    e_a = x[1] >> 4 & 1
+                    e_w = x[2]
                 }
             }
         }
         _ => ()
+    }
+    if emit == 1 {
+        if try_put(to, e_op, e_a, e_b) { return .Return }
+    } else if emit == 2 {
+        if try_put_word(to, e_op, e_a, e_b, e_w) { return .Return }
     }
     command_slow(op, mut c, mut out)
 }

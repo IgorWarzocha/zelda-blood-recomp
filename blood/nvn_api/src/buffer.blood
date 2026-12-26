@@ -111,10 +111,26 @@ fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     at
 }
 
+/// Inline variant of `try_room` used only at the factored single/double-word
+/// emit tails so `command_fast` avoids out-of-line calls without bloating.
+@inline(always)
+fn try_room_fixed(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
+    if guest.load<u64>(address) != OPEN {
+        return 0
+    }
+    let next = guest.load<u64>(address + NEXT)
+    let end = guest.load<u64>(address + END)
+    if next + bytes + JUMP_BYTES > end {
+        return 0
+    }
+    guest.store<u64>(address + NEXT, next + bytes)
+    next
+}
+
 /// Records a command that is only its head without constructing `Result`/`Stop`.
-@inline
+@inline(always)
 fn try_put(address: u64, op: Op, a: u64, b: u32) -> bool needs { std.Unsafe } {
-    let at = try_room(address, 8)
+    let at = try_room_fixed(address, 8)
     if at == 0 {
         return false
     }
@@ -123,9 +139,9 @@ fn try_put(address: u64, op: Op, a: u64, b: u32) -> bool needs { std.Unsafe } {
 }
 
 /// Records a command with one word after its head without constructing `Result`/`Stop`.
-@inline
+@inline(always)
 fn try_put_word(address: u64, op: Op, a: u64, b: u32, value: u64) -> bool needs { std.Unsafe } {
-    let at = try_room(address, 16)
+    let at = try_room_fixed(address, 16)
     if at == 0 {
         return false
     }

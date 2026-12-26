@@ -41,14 +41,38 @@ pub fn field(op: FieldCall, mut c: cpu.Cpu) needs { std.Unsafe } {
         .Get64 { at } => c.x[0] = guest.load<u64>(to + at.to_u64())
         .GetFloat { at } => c.v[0] = cpu.VReg { lo: guest.load<u32>(to + at.to_u64()).to_u64(), hi: 0 }
         .SetBytes { at, many } => {
-            for i in 0..many.to_u64() {
-                guest.store<u8>(to + at.to_u64() + i, (c.x[1 + i] & 0xff).to_u8())
+            let base = to + at.to_u64()
+            if many == 1 {
+                guest.store<u8>(base, (c.x[1] & 0xff).to_u8())
+            } else if many == 2 {
+                guest.store<u8>(base, (c.x[1] & 0xff).to_u8())
+                guest.store<u8>(base + 1, (c.x[2] & 0xff).to_u8())
+            } else if many == 3 {
+                guest.store<u8>(base, (c.x[1] & 0xff).to_u8())
+                guest.store<u8>(base + 1, (c.x[2] & 0xff).to_u8())
+                guest.store<u8>(base + 2, (c.x[3] & 0xff).to_u8())
+            } else {
+                for i in 0..many.to_u64() {
+                    guest.store<u8>(base + i, (c.x[1 + i] & 0xff).to_u8())
+                }
             }
         }
         .Set32 { at } => guest.store<u32>(to + at.to_u64(), word(c.x[1]))
         .Set64s { at, many } => {
-            for i in 0..many.to_u64() {
-                guest.store<u64>(to + at.to_u64() + i * 8, c.x[1 + i])
+            let base = to + at.to_u64()
+            if many == 1 {
+                guest.store<u64>(base, c.x[1])
+            } else if many == 2 {
+                guest.store<u64>(base, c.x[1])
+                guest.store<u64>(base + 8, c.x[2])
+            } else if many == 3 {
+                guest.store<u64>(base, c.x[1])
+                guest.store<u64>(base + 8, c.x[2])
+                guest.store<u64>(base + 16, c.x[3])
+            } else {
+                for i in 0..many.to_u64() {
+                    guest.store<u64>(base + i * 8, c.x[1 + i])
+                }
             }
         }
         .SetFloats { at, many } => {

@@ -306,6 +306,8 @@ fn Host.log_stuck_nvn_callback(
     )
 }
 
+priv const WAIT_CARD_SPINS: u32 = 256
+
 /// Wait for the card, with other threads on the core. Says whether it came in
 /// time.
 fn Host.wait_card(h: Host, mut t: Thread, until: nvn_api.Moment, limit: u64) -> bool needs {
@@ -313,6 +315,13 @@ fn Host.wait_card(h: Host, mut t: Thread, until: nvn_api.Moment, limit: u64) -> 
 } fails { Halt } {
     if h.front.board.is_done(until) { return true }
     if limit == 0 { return false }
+    // Brief L1-local poll avoids core surrender + WaitFlag allocation + core reclaim
+    // when a GPU timeline moment completes within ~0.5 us.
+    let spin: u32 = 0
+    while spin < WAIT_CARD_SPINS {
+        if h.front.board.is_done(until) { return true }
+        spin += 1
+    }
     let away = h.step_away(t)?
     let came = h.front.board.wait(until, std.num.min(limit, FOREVER))
     if away { h.come_back(mut t)? }
