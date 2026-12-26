@@ -117,15 +117,13 @@ fn Layouts.new() -> Layouts {
 
 fn Layouts.find(mut l: Layouts, mut r: gpu.Recorder, q: Registers) -> Layout fails { Fault } {
     let h = layout_hash(q.attributes, q.streams)
-    let last = l.last
-    if last.valid && last.hash == h && layout_same(last.attributes, last.streams, q.attributes, q.streams) {
-        return last.layout
+    if l.last.valid && l.last.hash == h && layout_same(l.last.attributes, l.last.streams, q.attributes, q.streams) {
+        return l.last.layout
     }
     let slot = (h ^ (h >> 16)) & LAYOUT_MASK
-    let e = l.cache[slot]
-    if e.valid && e.hash == h && layout_same(e.attributes, e.streams, q.attributes, q.streams) {
-        l.last = e
-        return e.layout
+    if l.cache[slot].valid && l.cache[slot].hash == h && layout_same(l.cache[slot].attributes, l.cache[slot].streams, q.attributes, q.streams) {
+        l.last = l.cache[slot]
+        return l.last.layout
     }
     let key = LayoutKey { attributes: q.attributes, streams: q.streams }
     let made = if l.known.lookup(key) is .Some(found) {

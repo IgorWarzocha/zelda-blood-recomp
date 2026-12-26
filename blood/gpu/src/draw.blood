@@ -225,6 +225,7 @@ priv fn Bound.push_matches(b: Bound, words: [u64]) -> bool {
     true
 }
 
+@inline
 priv fn Bound.store_push(mut b: Bound, words: [u64]) {
     let n = words.len()
     b.push_len = n
@@ -314,15 +315,43 @@ priv fn Bound.set_streams(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let changed = b.layout != d.layout
     if !changed {
-        let dirty = false
-        for s in d.streams {
+        let n = d.streams.len()
+        if n == 0 {
+            return
+        }
+        if n == 1 {
+            let s = d.streams[0]
+            let at = s.slot.to_u64()
+            if at >= STREAMS || stream_same(b.streams[at], s) {
+                return
+            }
+            b.streams[at] = s
+            let ptr = a.put_u64s([s.from.buffer, s.from.offset, s.stride.to_u64()])
+            vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, s.slot, 1, ptr, ptr + 8, 0, ptr + 16)
+            return
+        }
+        let dirty_count: u64 = 0
+        let dirty_idx: u64 = 0
+        for i in 0..n {
+            let s = d.streams[i]
             let at = s.slot.to_u64()
             if at < STREAMS && !stream_same(b.streams[at], s) {
-                dirty = true
-                break
+                dirty_idx = i
+                dirty_count += 1
+                if dirty_count > 1 {
+                    break
+                }
             }
         }
-        if !dirty {
+        if dirty_count == 0 {
+            return
+        }
+        if dirty_count == 1 {
+            let s = d.streams[dirty_idx]
+            let at = s.slot.to_u64()
+            b.streams[at] = s
+            let ptr = a.put_u64s([s.from.buffer, s.from.offset, s.stride.to_u64()])
+            vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, s.slot, 1, ptr, ptr + 8, 0, ptr + 16)
             return
         }
     } else {
@@ -380,11 +409,18 @@ priv fn bind_streams(
     strides: [u64],
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
-    let count = buffers.len().to_u32()
-    if count == 1 {
+    let n = buffers.len()
+    if n == 1 {
         let at = a.put_u64s([buffers[0], offsets[0], strides[0]])
         vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, 1, at, at + 8, 0, at + 16)
         return
     }
-    vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, count, a.put_u64s(buffers), a.put_u64s(offsets), 0, a.put_u64s(strides))
+    let packed: [u64; 48] = [0; 48]
+    for i in 0..n {
+        packed[i] = buffers[i]
+        packed[n + i] = offsets[i]
+        packed[2 * n + i] = strides[i]
+    }
+    let at = a.put_u64s(packed[0..n * 3])
+    vulkan_sys.VulkanRaw.cmd_bind_vertex_buffers2(command, first, n.to_u32(), at, at + n * 8, 0, at + n * 16)
 }

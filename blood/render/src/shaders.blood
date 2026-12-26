@@ -44,7 +44,7 @@ struct Program {
     stages: [u64; 8]
 }
 
-priv const PROG_CACHE_SIZE: u64 = 1024
+priv const PROG_CACHE_SIZE: u64 = 4096
 priv const PROG_CACHE_MASK: u64 = PROG_CACHE_SIZE - 1
 
 @derive(Copy)
@@ -177,11 +177,15 @@ fn Shaders.bound_id(s: Shaders, id: u32, stage: u64) -> Option<u64> {
     if id == 0 && !s.has_zero_program {
         return .None
     }
-    let slot = s.prog_cache[id.to_u64() & PROG_CACHE_MASK]
-    if slot.key == id.to_u64() + 1 {
-        let v = slot.stages[stage]
+    let idx = id.to_u64() & PROG_CACHE_MASK
+    if s.prog_cache[idx].key == id.to_u64() + 1 {
+        let v = s.prog_cache[idx].stages[stage]
         return if v == 0 { .None } else { .Some(v.to_u64() - 1) }
     }
+    s.bound_id_slow(id, stage)
+}
+
+priv fn Shaders.bound_id_slow(s: Shaders, id: u32, stage: u64) -> Option<u64> {
     let .Some(p) = s.programs.get_view(id) else {
         return .None
     }

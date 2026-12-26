@@ -221,9 +221,14 @@ priv fn Queue.run_list(
                 // Stopping halfway through a pass only pays off for huge passes
                 // or when the card is completely idle with enough work to feed it.
                 let launches = w.draws + w.dispatches
-                if launches != launches_before && w.gates.shut.is_none()
-                    && (launches >= FULL || (launches % GLANCE == 0 && w.is_mid_pass_starving()?)) {
-                    let _ = w.submit(f)?
+                if launches != launches_before {
+                    if w.gates.shut.is_none() {
+                        if launches >= FULL || (launches % GLANCE == 0 && w.is_mid_pass_starving()?) {
+                            let _ = w.submit(f)?
+                        }
+                    } else if launches >= FULL && w.card.gpu.submitted() == w.card.gpu.timeline.signaled {
+                        let _ = w.submit(f)?
+                    }
                 }
             }
         }

@@ -158,6 +158,7 @@ priv fn targets(p: Prepared) -> u32 {
 }
 
 /// The same choice for all draws the shader cannot tell apart.
+@inline
 fn Prepared.settle(p: Prepared, c: Choice) -> Choice {
     if p.analysis.program.stage != .Fragment {
         return Choice { outputs: 0, colors: 0, alpha_test: false, ..c }
@@ -323,7 +324,7 @@ fn Prepared.add(mut p: Prepared, k: Kit, source: shader.Source, at: u64, choice:
 
 fn Prepared.find(p: Prepared, choice: Choice) -> Option<u64> {
     for i in 0..p.variants.len() {
-        if p.variants[i].choice == choice {
+        if choice_same(p.variants[i].choice, choice) {
             return .Some(i)
         }
     }

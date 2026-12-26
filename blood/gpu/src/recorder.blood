@@ -599,7 +599,7 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
     let command = r.start(mut g)?
     if r.ordering.stats.enabled { r.ordering.stats.draws += 1 }
     if r.cat_active { r.cat_draws += 1 }
-    if r.reports.is_waiting() {
+    if r.reports.has_places() {
         let needed = r.needs_reports(d.reach)
         for s in d.streams {
             needed = needed || r.reports.touches(s.from.place, s.from.bytes)
@@ -616,7 +616,9 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
         }
     }
     let writes = if d.call.is_empty() { Writes { colors: 0, depth: false, stencil: false } } else { state.writes(t.count) }
-    r.clears.clear()
+    if !r.clears.is_empty() {
+        r.clears.clear()
+    }
     let clear_clash = false
     if !r.waiting.is_empty() {
         if d.reach.sampled != 0 {
@@ -653,27 +655,31 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
     let b = Barrier {}
     let in_pass = r.pass_open
     let ready = if in_pass { r.pass_sampled } else { 0 }
-    let local_own: [u64; 10] = [0; 10]
-    let local_len: u64 = 0
-    if in_pass && (r.ordering.asked & ORDER_TEXTURES) != 0 {
-        for i in 0..r.pass_targets.count.to_u64() {
-            let c = r.pass_targets.colors[i]
-            if c.image != 0 {
-                local_own[local_len] = c.image
+    r.ordering.show_copies(mut b)
+    if r.ordering.asked != 0 {
+        if in_pass && (r.ordering.asked & ORDER_TEXTURES) != 0 {
+            let local_own: [u64; 10] = [0; 10]
+            let local_len: u64 = 0
+            for i in 0..r.pass_targets.count.to_u64() {
+                let c = r.pass_targets.colors[i]
+                if c.image != 0 {
+                    local_own[local_len] = c.image
+                    local_len += 1
+                }
+            }
+            if r.pass_targets.depth.image != 0 {
+                local_own[local_len] = r.pass_targets.depth.image
                 local_len += 1
             }
-        }
-        if r.pass_targets.depth.image != 0 {
-            local_own[local_len] = r.pass_targets.depth.image
-            local_len += 1
-        }
-        if r.pass_targets.stencil.image != 0 {
-            local_own[local_len] = r.pass_targets.stencil.image
-            local_len += 1
+            if r.pass_targets.stencil.image != 0 {
+                local_own[local_len] = r.pass_targets.stencil.image
+                local_len += 1
+            }
+            r.ordering.honour_in(ORDER_ALL, d.reach.sampled, [], local_own[0..local_len], mut b)
+        } else {
+            r.ordering.honour_in(ORDER_ALL, d.reach.sampled, [], [], mut b)
         }
     }
-    r.ordering.show_copies(mut b)
-    r.ordering.honour_in(ORDER_ALL, d.reach.sampled, [], local_own[0..local_len], mut b)
     for s in d.streams {
         r.ordering.read(s.from.place, s.from.bytes, STREAM_READ, mut b)
     }
@@ -688,7 +694,9 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
             c.wait(mut r.ordering, mut b)
         }
     }
-    r.reach(d.reach, r.ordering.shaders, ready, mut b)
+    if (d.reach.sampled & ~ready) != 0 || !d.reach.stored.is_empty() {
+        r.reach(d.reach, r.ordering.shaders, ready, mut b)
+    }
     if r.pass_open && !b.fits_pass() {
         if r.ordering.stats.enabled { r.ordering.stats.end_rp_barrier += 1 }
         r.leave(command)
@@ -714,7 +722,9 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
     }
     r.bound.set(command, state, d, r.layouts, t.count, g.device.caps, mut r.arena)
     d.call.record(command)
-    r.reached(d.reach, r.ordering.shaders)
+    if d.reach.writes || !d.reach.stored.is_empty() {
+        r.reached(d.reach, r.ordering.shaders)
+    }
     r.arena.clear()
 }
 
@@ -880,7 +890,7 @@ pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulka
     let command = r.interrupt(mut g)?
     if r.ordering.stats.enabled { r.ordering.stats.dispatches += 1 }
     if r.cat_active { r.cat_disps += 1 }
-    if r.reports.is_waiting() {
+    if r.reports.has_places() {
         let needed = r.needs_reports(d.reach)
         if d.groups is .Indirect { from } {
             needed = needed || r.reports.touches(from.place, from.bytes)
@@ -946,7 +956,7 @@ pub fn Recorder.compare(
         r.ordering.stats.compare_batches += 1
         r.ordering.stats.compare_items += pairs.len()
     }
-    if r.reports.is_waiting() {
+    if r.reports.has_places() {
         for p in pairs {
             if r.reports.touches_8(p.first.place) || r.reports.touches_8(p.second.place) {
                 r.reports.write(mut g, mut r.ordering)?

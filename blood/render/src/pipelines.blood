@@ -66,6 +66,20 @@ priv fn shape(topology: u32) -> u64 {
     }
 }
 
+priv const FAST_PIPELINES: u64 = 256
+priv const FAST_PIPELINES_MASK: u64 = FAST_PIPELINES - 1
+
+@overflow(wrap)
+@inline
+priv fn pipeline_slot(front: u64, task: u64, fragment: u64, shape: u64, rated: bool) -> u64 {
+    let h = front * 0x9e3779b97f4a7c15
+        ^ fragment * 0xbf58476d1ce4e5b9
+        ^ task * 0x94d049bb133111eb
+        ^ (shape << 1)
+        ^ (if rated { 1u64 } else { 0u64 })
+    (h ^ (h >> 16) ^ (h >> 32)) & FAST_PIPELINES_MASK
+}
+
 struct Pipelines {
     /// One for each shape.
     priv vertices: [u64; 3]
@@ -74,7 +88,8 @@ struct Pipelines {
     priv outputs: Map<Formats, (u64, u32)>
     priv next_format_id: u32
     priv whole: Map<MixKey, u64>
-    priv mru: [CachedPipeline; 4]
+    priv last: CachedPipeline
+    priv fast: Vec<CachedPipeline>
     priv computes: Map<u64, u64>
     priv arena: vulkan_sys.CallArena
     priv kit: Kit
@@ -129,7 +144,7 @@ fn Pipelines.new(g: gpu.Gpu) -> Pipelines needs { vulkan_sys.VulkanRaw, vulkan_s
         let r = gpu.Recipe { topology: SHAPES[i], ..recipe(NO_FORMATS) }
         vertices[i] = gpu.create_graphics(g.device, plan, .Some(.VertexInput), r, [], options(g.device, false), mut arena)?
     }
-    let empty_mru = CachedPipeline { front: 0, task: 0, fragment: 0, formats: NO_FORMATS, rated: false, shape: 0, pipeline: 0 }
+    let empty_cached = CachedPipeline { front: 0, task: 0, fragment: 0, formats: NO_FORMATS, rated: false, shape: 0, pipeline: 0 }
     Pipelines {
         vertices
         fronts: Map.new()
@@ -137,7 +152,8 @@ fn Pipelines.new(g: gpu.Gpu) -> Pipelines needs { vulkan_sys.VulkanRaw, vulkan_s
         outputs: Map.new()
         next_format_id: 1
         whole: Map.new()
-        mru: [empty_mru; 4]
+        last: empty_cached
+        fast: Vec.filled(FAST_PIPELINES, empty_cached)
         computes: Map.new()
         arena
         kit: Kit.of(g)
@@ -252,20 +268,17 @@ fn Pipelines.graphics(
     let task_id: u64 = if task is .Some(t) { t.id } else { 0 }
     let fragment_id: u64 = if fragment is .Some(f) { f.id } else { 0 }
     let s: u64 = if front.code.stage == vulkan_sys.VK_SHADER_STAGE_MESH_BIT_EXT { 2 } else { shape(topology) }
-    for i in 0..4u64 {
-        let e = p.mru[i]
-        if e.pipeline != 0 && e.front == front_id && e.task == task_id && e.fragment == fragment_id
-            && e.shape == s && e.rated == rated && formats_same(e.formats, formats) {
-            if i != 0 {
-                let j = i
-                while j > 0 {
-                    p.mru[j] = p.mru[j - 1]
-                    j -= 1
-                }
-                p.mru[0] = e
-            }
-            return e.pipeline
-        }
+    if p.last.pipeline != 0 && p.last.front == front_id && p.last.task == task_id && p.last.fragment == fragment_id
+        && p.last.shape == s && p.last.rated == rated && formats_same(p.last.formats, formats) {
+        return p.last.pipeline
+    }
+    let slot = pipeline_slot(front_id, task_id, fragment_id, s, rated)
+    if p.fast[slot].pipeline != 0 && p.fast[slot].front == front_id && p.fast[slot].task == task_id
+        && p.fast[slot].fragment == fragment_id && p.fast[slot].shape == s && p.fast[slot].rated == rated
+        && formats_same(p.fast[slot].formats, formats) {
+        let hit = p.fast[slot]
+        p.last = hit
+        return hit.pipeline
     }
     let (output, format_id) = if p.outputs.lookup(formats) is .Some(found) {
         found
@@ -291,12 +304,9 @@ fn Pipelines.graphics(
         p.whole.insert(key, linked)
         linked
     }
-    let j: u64 = 3
-    while j > 0 {
-        p.mru[j] = p.mru[j - 1]
-        j -= 1
-    }
-    p.mru[0] = CachedPipeline { front: front_id, task: task_id, fragment: fragment_id, formats, rated, shape: s, pipeline: made }
+    let cached = CachedPipeline { front: front_id, task: task_id, fragment: fragment_id, formats, rated, shape: s, pipeline: made }
+    p.fast[slot] = cached
+    p.last = cached
     made
 }
 

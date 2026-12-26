@@ -241,6 +241,7 @@ pub fn Reports.count(
 }
 
 /// Stop counting until `count`.
+@inline
 pub fn Reports.pause(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw } {
     if r.active is .Some(q) {
         vulkan_sys.VulkanRaw.cmd_end_query(command, r.pages[q.page].pool, q.slot)
@@ -453,8 +454,15 @@ pub fn Reports.touches_8(r: Reports, place: u64) -> bool {
 }
 
 /// Whether there is anything to write, and enough of it not to wait.
+@inline
 pub fn Reports.is_waiting(r: Reports) -> bool {
     !r.rows.is_empty()
+}
+
+/// Whether any pending report writes to a guest memory range (can alias reads/writes).
+@inline
+pub fn Reports.has_places(r: Reports) -> bool {
+    !r.places.is_empty()
 }
 
 pub fn Reports.is_full(r: Reports) -> bool {

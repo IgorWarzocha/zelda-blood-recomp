@@ -324,7 +324,7 @@ fn Lane.draw(
     if fragment is .Some(fv) {
         take_stage(q.inputs[FRAGMENT], fv, ampere_spirv.Stage.Fragment.native_index(), vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, mut push, mut reach)
     }
-    if w.card.recorder.reports.is_waiting() {
+    if w.card.recorder.reports.has_places() {
         take_reads(q.inputs[front], mut reach.reads)
         if before.is_some() {
             take_reads(q.inputs[TASK], mut reach.reads)
@@ -588,7 +588,7 @@ fn Lane.dispatch(
     let reach = gpu.Reach { sampled: 0, stored, reads, writes: false }
     let comp = w.shaders.used(q.inputs[COMPUTE])
     take_stage(q.inputs[COMPUTE], comp, ampere_spirv.Stage.Compute.native_index(), vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, mut push, mut reach)
-    if w.card.recorder.reports.is_waiting() {
+    if w.card.recorder.reports.has_places() {
         take_reads(q.inputs[COMPUTE], mut reach.reads)
     }
     let pipeline = w.pipelines.compute(comp)?

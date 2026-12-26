@@ -279,7 +279,9 @@ fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw,
         return true
     }
     if w.gates.shut.is_some() {
-        return false
+        // Seal at most one initial batch behind a shut gate so `check_gate`
+        // can hand it straight to the GPU the moment the event signals.
+        return w.card.gpu.submitted() == w.card.gpu.timeline.signaled && w.draws + w.dispatches >= PLENTY
     }
     w.draws + w.dispatches >= PLENTY || w.is_starving()?
 }

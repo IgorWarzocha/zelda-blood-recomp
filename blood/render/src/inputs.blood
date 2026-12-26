@@ -59,7 +59,7 @@ priv fn patch_is_groups_one(p: Patch) -> bool {
 }
 
 @inline
-priv fn choice_same(a: Choice, b: Choice) -> bool {
+fn choice_same(a: Choice, b: Choice) -> bool {
     a.readonly == b.readonly && a.qualified == b.qualified && a.outputs == b.outputs
         && a.colors == b.colors && a.alpha_test == b.alpha_test
 }
@@ -75,6 +75,7 @@ priv fn bank_same(a: shader_banks.ConstantBank, b: shader_banks.ConstantBank) ->
     a.address == b.address && a.bytes == b.bytes && a.flags == b.flags
 }
 
+@inline
 priv fn Launch.same(a: Launch, b: Launch) -> bool {
     a.first_group == b.first_group && patch_same(a.patch, b.patch) && a.first == b.first
         && a.words[0] == b.words[0] && a.words[1] == b.words[1] && a.words[2] == b.words[2]
@@ -151,6 +152,8 @@ struct Inputs {
     root_submission: u64
     root_first_group: u32
     root_pools_rev: u64
+    /// Cached bitmask of qualified constant banks whose addresses/sizes pass `least`.
+    trusted: u32
 }
 
 fn Inputs.new() -> Inputs {
@@ -193,6 +196,7 @@ fn Inputs.new() -> Inputs {
         root_submission: 0
         root_first_group: 0
         root_pools_rev: 0
+        trusted: 0
     }
 }
 
@@ -435,21 +439,24 @@ priv fn Inputs.gather(
             n.hints_rev = rev
         }
     }
-    let trusted: u32 = 0
-    let check = p.qualified
-    while check != 0 {
-        let bank = check.trailing_zeros().to_u64()
-        check &= check - 1
-        let least = p.least[bank]
-        let there = n.banks[bank]
-        if least == 0 || (there.address != 0 && there.address % 4 == 0 && there.bytes >= least) {
-            trusted |= 1u32 << bank.to_u32()
+    if stale & DRIVER_STALE != 0 {
+        let trusted: u32 = 0
+        let check = p.qualified
+        while check != 0 {
+            let bank = check.trailing_zeros().to_u64()
+            check &= check - 1
+            let least = p.least[bank]
+            let there = n.banks[bank]
+            if least == 0 || (there.address != 0 && there.address % 4 == 0 && there.bytes >= least) {
+                trusted |= 1u32 << bank.to_u32()
+            }
         }
+        n.trusted = trusted
     }
     // The card changes the first table of an indirect launch behind the
     // shader's back, except for dispatches, whose copy is their own.
     let moves = !patch_is_dispatch(launch.patch) && patched_words(p, launch) != 0
-    p.settle(Choice { readonly: if moves { p.readonly & ~1u32 } else { p.readonly }, qualified: p.qualified & trusted, ..outputs })
+    p.settle(Choice { readonly: if moves { p.readonly & ~1u32 } else { p.readonly }, qualified: p.qualified & n.trusted, ..outputs })
 }
 
 /// Bring what a stage reads up to date for a launch. `outputs` is what the
@@ -473,7 +480,14 @@ fn Inputs.prepare(
     // Each indirect launch has the card write into tables of its own.
     let relaunched = fresh || !n.launch.same(launch) || !patch_is_nothing(launch.patch)
     let compute = s.all[at].stage == .Compute
-    if stale != 0 || relaunched || !choice_same(n.outputs, outputs) {
+    let need_update = stale != 0 || relaunched || !choice_same(n.outputs, outputs)
+    if need_update
+        && !fresh && stale == 0 && !n.patched && patch_is_nothing(launch.patch) && !compute
+        && choice_same(n.outputs, outputs)
+        && ((s.facts[facts].banks & 1) == 0 || s.facts[facts].variants[n.variant].prefixes[DRIVER] <= 0x644) {
+        need_update = false
+    }
+    if need_update {
         let choice = n.gather(mut c, s.facts[facts], b, stale, driver_dirty, b.driver_dirty, launch, outputs)?
         let same = !fresh && choice_same(s.facts[facts].variants[n.variant].choice, choice)
         if !same {
@@ -483,6 +497,7 @@ fn Inputs.prepare(
             n.fill_launch(compute, launch)
         }
         n.upload(mut c, s.facts[facts], s.own_constants(facts), b, stale, launch, relaunched, fresh, !same)?
+        n.launch = launch
     }
     n.find_images(mut c, s.facts[facts].variants[n.variant], b, shared.tables)?
     let upcoming = c.gpu.upcoming()
@@ -490,7 +505,6 @@ fn Inputs.prepare(
     n.shader = .Some(at)
     n.submission = upcoming
     n.revision = c.space.revision
-    n.launch = launch
     n.outputs = outputs
     b.stale = 0
     b.driver_dirty = 0
@@ -528,25 +542,27 @@ priv fn Inputs.upload(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     let compute = p.analysis.program.stage == .Compute
     let prefixes = p.variants[n.variant].prefixes
-    let reads = reads_of(p.banks, prefixes)
+    let read_driver = if (p.banks & 1) != 0 { prefixes[DRIVER] } else { 0 }
+    let read_handles = if (p.banks & (1u32 << HANDLES.to_u32())) != 0 { prefixes[HANDLES] } else { 0 }
+    let read_roots = if (p.banks & (1u32 << ROOTS.to_u32())) != 0 { prefixes[ROOTS] } else { 0 }
     let patch = patched_words(p, launch)
     if patch != 0 {
         // The card writes into this one, so it cannot be shared.
         n.send_patched(mut c, compute, launch, patch, p.variants[n.variant].first_instance)?
-    } else if changed || stale & DRIVER_STALE != 0 || (compute && stale != 0) || (relaunched && (compute || reads[DRIVER] > 0x644)) || n.patched {
-        let driver_bank = send(mut c.gpu, n.driver, reads[DRIVER], if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS })?
+    } else if changed || stale & DRIVER_STALE != 0 || (compute && stale != 0) || (relaunched && (compute || read_driver > 0x644)) || n.patched {
+        let driver_bank = send(mut c.gpu, n.driver, read_driver, if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS })?
         n.set_bank(DRIVER, driver_bank)
     }
     n.patched = patch != 0
     if changed || stale & HANDLES_STALE != 0 {
-        if reads[HANDLES] > 0 {
-            n.ensure_handles(b, reads[HANDLES])
+        if read_handles > 0 {
+            n.ensure_handles(b, read_handles)
         }
-        let handles_bank = send(mut c.gpu, n.handles, reads[HANDLES], HANDLE_WORDS)?
+        let handles_bank = send(mut c.gpu, n.handles, read_handles, HANDLE_WORDS)?
         n.set_bank(HANDLES, handles_bank)
     }
     if changed || stale & CONSTANTS_STALE != 0 {
-        let roots_bank = send(mut c.gpu, b.constants[0..64], reads[ROOTS], 64)?
+        let roots_bank = send(mut c.gpu, b.constants[0..64], read_roots, 64)?
         n.set_bank(ROOTS, roots_bank)
     }
     if fresh {
@@ -563,17 +579,6 @@ priv fn Inputs.upload(
             n.dirty = true
         }
     }
-}
-
-/// Bytes read of each bank, leaving out banks the shader does not have.
-priv fn reads_of(banks: u32, prefixes: [u64; 18]) -> [u64; 18] {
-    let out = prefixes
-    for i in 0..18u64 {
-        if (banks >> i.to_u32()) & 1 == 0 {
-            out[i] = 0
-        }
-    }
-    out
 }
 
 /// Upload as much of a table as the shader reads.
