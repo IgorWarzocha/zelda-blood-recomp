@@ -1,19 +1,17 @@
-# Zelda recompilation source map
-
-The desktop checkout at `~/Documents/zelda-rust` owns compilation and play. No server checkout or mount is required.
+# Source map
 
 ## Local inputs
 
-Keep `private-game/` out of Git and separate from disposable build outputs. Never publish the dump, prepared modules, saves, game-derived binaries or caches.
+Keep `private-game/` out of Git and separate from disposable build outputs. Never publish game dumps, prepared executable modules, saves, game-derived binaries or driver caches.
 
-- `private-game/zelda_oot_igor.nup` is the backing file for the relative link `private-game/oot-update/romfs/romfs.bin`. Keep the link and its adjacent asset index together.
-- `private-game/oot-update/exefs/` holds the prepared executable modules. Trace the matching original instructions here.
-- `private-game/fsr-sdk/` holds the [Vulkan provider and Linux bridge](fsr/sdk/README.md).
+- `private-game/oot-update/romfs/romfs.bin` and its adjacent asset index hold the user-supplied RomFS data.
+- `private-game/oot-update/exefs/` holds the prepared executable modules used by the guest lifter and instruction tracing.
+- `private-game/fsr-sdk/` holds the optional local AMD FidelityFX SDK 2.4 Vulkan provider and `ffx-vk-linux` bridge.
 
-## Execution
+## Build and execution
 
-- `tools/zelda.py` delegates to `tools/run-game.py`. Launch with `zelda`. Use `zelda play --visible-gamescope` for workspace 5.
-- `tools/run_prewarm.py` owns the default game root and checks preparation receipts. The [shader compiler](shader/README.md) translates Ampere shaders for Vulkan.
-- `target/release/host` loads `build/compiled-guest/oot-rust-native.so`. Keep the [selected guest library](compiled-guest/README.md), its symlink target and its adjacent object directory together.
-- `build/profile-rust/` holds live saves, settings, identity and shader caches. Never clear the entire profile to reset caches.
-- See [runner guidance](tools/AGENTS.md) for captures and benchmarks.
+- `blood/` holds the Blood workspace for the host runtime, OS services, audio, input, NVN translation, Ampere-to-SPIR-V compiler and Vulkan renderer.
+- `tools/zelda.py` delegates to `tools/run-game.py` for play and benchmark runs.
+- `build/blood/zelda` is the compiled Blood host binary. It loads the locally linked native guest library at `build/compiled-guest/oot-rust-native.so` (see [compiled-guest/README.md](compiled-guest/README.md)).
+- `build/profile-blood/` holds local saves, settings, identity and prepared shader state.
+- Host Vulkan bindings are generated from `vk.xml` by `tools/gen_blood_vulkan.py`, and internal compute and clear shaders in `blood/gpu/shaders/` are compiled into `blood/gpu/src/kernels.blood` by `tools/gen_blood_kernels.py`.
