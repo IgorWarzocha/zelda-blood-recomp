@@ -103,6 +103,7 @@ struct Game {
     sdk: Sdk
     natives: Vec<Native>
     nvn_first: u64
+    nvn_cmd_calls: Vec<nvn_api.CommandCall>
     nvn_calls: Vec<nvn_api.Call>
     functions: Map<str, u64>
 }
@@ -131,6 +132,7 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
     }
     let found: Map<str, u64> = Map.new()
     let nvn_first: u64 = 0
+    let nvn_cmd_calls: Vec<nvn_api.CommandCall> = []
     let nvn_calls: Vec<nvn_api.Call> = []
     for f in functions() {
         let slot = CALLBACKS + natives.len()
@@ -138,6 +140,9 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
         if f.native is .Nvn { call } {
             if nvn_calls.is_empty() {
                 nvn_first = slot
+            }
+            if nvn_cmd_calls.len() == nvn_calls.len() && call is .Command { op } {
+                nvn_cmd_calls.push(op)
             }
             nvn_calls.push(call)
         }
@@ -164,7 +169,7 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
         writable_handle: entry_of(symbols, "_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE")?,
         error_address: entry_of(symbols, "__errno_location")?
     }
-    Game { modules, constructs, start, sdk, natives, nvn_first, nvn_calls, functions: found }
+    Game { modules, constructs, start, sdk, natives, nvn_first, nvn_cmd_calls, nvn_calls, functions: found }
 }
 
 fn entry_of(symbols: rt_module.SymbolTable, name: str) -> u64 fails { Halt } {

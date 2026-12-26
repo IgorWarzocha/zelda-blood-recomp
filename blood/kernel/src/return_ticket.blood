@@ -257,9 +257,12 @@ pub fn Kernel.native_checkpoint(
     mut k: Kernel,
     id: ThreadId
 ) -> bool needs { memory.GuestIo, platform.OsMem } fails { KernelError } {
-    k.checkpoint(id)?
-    k.confirm_native_owner(id)
     let idx = k.thread_index(id)?
+    if k.threads.threads[idx].affinity_handoff || k.threads.threads[idx].prefix.preempt != 0i32 {
+        k.checkpoint(id)?
+        idx = k.thread_index(id)?
+    }
+    k.confirm_native_owner(id)
     if k.threads.threads[idx].phase == .Running {
         return true
     }

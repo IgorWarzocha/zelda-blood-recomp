@@ -16,13 +16,492 @@ const UNIFORM_LIMIT: u64 = 0x1_0000
 const FULL_RATE: u64 = 0x5555_5555_5555_5555
 const UPLOAD_LIMIT: u64 = 0x100_0000
 
-/// Fast command-buffer entry returning a 1-byte `Status` and avoiding `Stop`/`After`
-/// copies and `Buffer` loads on refill callbacks.
-fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
+/// Fast command-buffer entry returning a 1-byte `Status` directly for hot recording
+/// operations without constructing `Result<After, Stop>`, running `__blood_rehome`,
+/// or calling `Pending.set_after`. Cold ops, refill requests, and validation faults
+/// fall through to `command_slow`.
+pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
+    let x = c.x[0..8]
+    let to = x[0]
+    match op {
+        .BindUniformBuffer => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            let bytes = x[4]
+            if stage <= LAST_STAGE && slot < UNIFORM_SLOTS && bytes <= UNIFORM_LIMIT {
+                let sz = (word(bytes) + 255) & ~255
+                if try_put_word(to, .Uniform, stage | (slot << 8), sz, x[3]) {
+                    return .Return
+                }
+            }
+        }
+        .BindStorageBuffer => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            let bytes = x[4]
+            if stage <= LAST_STAGE && slot < STORAGE_SLOTS && bytes <= LARGEST {
+                if try_put_word(to, .Storage, stage | (slot << 8), word(bytes), x[3]) {
+                    return .Return
+                }
+            }
+        }
+        .BindUniformBuffers | .BindUniformBuffersDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= UNIFORM_SLOTS && n <= UNIFORM_SLOTS - first {
+                let ranges = x[4]
+                let ok = true
+                for i in 0..n {
+                    if guest.load<u64>(ranges + i * 16 + 8) > UNIFORM_LIMIT {
+                        ok = false
+                        break
+                    }
+                }
+                if ok {
+                    let at = try_room(to, n * 16)
+                    if at != 0 {
+                        for i in 0..n {
+                            let r = guest.load<[u64; 2]>(ranges + i * 16)
+                            let a = stage | ((first + i) << 8)
+                            let sz = (word(r[1]) + 255) & ~255
+                            guest.store<Head>(at + i * 16, Head { op: .Uniform, words: 2, a: a.to_u16(), b: sz })
+                            guest.store<u64>(at + i * 16 + 8, r[0])
+                        }
+                        return .Return
+                    }
+                }
+            }
+        }
+        .BindStorageBuffers | .BindStorageBuffersDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= STORAGE_SLOTS && n <= STORAGE_SLOTS - first {
+                let ranges = x[4]
+                let ok = true
+                for i in 0..n {
+                    if guest.load<u64>(ranges + i * 16 + 8) > LARGEST {
+                        ok = false
+                        break
+                    }
+                }
+                if ok {
+                    let at = try_room(to, n * 16)
+                    if at != 0 {
+                        for i in 0..n {
+                            let r = guest.load<[u64; 2]>(ranges + i * 16)
+                            let a = stage | ((first + i) << 8)
+                            guest.store<Head>(at + i * 16, Head { op: .Storage, words: 2, a: a.to_u16(), b: word(r[1]) })
+                            guest.store<u64>(at + i * 16 + 8, r[0])
+                        }
+                        return .Return
+                    }
+                }
+            }
+        }
+        .BindTexture | .BindSeparateTexture => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            if stage <= LAST_STAGE && slot < HANDLE_SLOTS {
+                if try_put(to, .Handle, stage | (slot << 8), word(x[3])) {
+                    return .Return
+                }
+            }
+        }
+        .BindSeparateSampler => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            if stage <= LAST_STAGE && slot < HANDLE_SLOTS {
+                if try_put(to, .Handle, stage | (slot << 8) | (1 << 3), word(x[3])) {
+                    return .Return
+                }
+            }
+        }
+        .BindImage => {
+            let stage = x[1] & 0xffff_ffff
+            let slot = x[2] & 0xffff_ffff
+            if stage <= LAST_STAGE && slot < IMAGE_SLOTS {
+                if try_put(to, .Handle, stage | (slot << 8) | (2 << 3), word(x[3])) {
+                    return .Return
+                }
+            }
+        }
+        .BindTextures | .BindSeparateTextures => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
+                let at = try_room(to, n * 8)
+                if at != 0 {
+                    let from = x[4]
+                    for i in 0..n {
+                        let a = stage | ((first + i) << 8)
+                        let b = word(guest.load<u64>(from + i * 8))
+                        guest.store<Head>(at + i * 8, Head { op: .Handle, words: 1, a: a.to_u16(), b })
+                    }
+                    return .Return
+                }
+            }
+        }
+        .BindTexturesDeferred | .BindSeparateTexturesDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
+                if n == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                } else if try_put_word(to, .HandlesLater, stage | (first << 8), word(n), x[4]) {
+                    return .Return
+                }
+            }
+        }
+        .BindSeparateSamplersDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= HANDLE_SLOTS && n <= HANDLE_SLOTS - first {
+                if n == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                } else if try_put_word(to, .HandlesLater, stage | (first << 8) | (1 << 3), word(n), x[4]) {
+                    return .Return
+                }
+            }
+        }
+        .BindImagesDeferred => {
+            let stage = x[1] & 0xffff_ffff
+            let first = x[2] & 0xffff_ffff
+            let n = x[3] & 0xffff_ffff
+            if stage <= LAST_STAGE && first <= IMAGE_SLOTS && n <= IMAGE_SLOTS - first {
+                if n == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                } else if try_put_word(to, .HandlesLater, stage | (first << 8) | (2 << 3), word(n), x[4]) {
+                    return .Return
+                }
+            }
+        }
+        .PushGraphicsConstants => {
+            let offset = x[2] & 0xffff_ffff
+            let bytes = x[3] & 0xffff_ffff
+            if offset <= 256 && bytes <= 256 - offset && offset % 4 == 0 && bytes % 4 == 0 {
+                if bytes == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                } else {
+                    let long = 8 + padded(word(bytes))
+                    let into = try_room(to, long)
+                    if into != 0 {
+                        let b = word((offset / 4) | (bytes / 4 << 16))
+                        guest.store<Head>(into, Head { op: .Constants, words: (long / 8).to_u8(), a: (x[1] & 7).to_u16(), b })
+                        guest.copy(x[4], into + 8, bytes)
+                        return .Return
+                    }
+                }
+            }
+        }
+        .PushComputeConstants => {
+            let offset = x[2] & 0xffff_ffff
+            let bytes = x[3] & 0xffff_ffff
+            if offset <= 256 && bytes <= 256 - offset && offset % 4 == 0 && bytes % 4 == 0 {
+                if bytes == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                } else {
+                    let long = 8 + padded(word(bytes))
+                    let into = try_room(to, long)
+                    if into != 0 {
+                        let b = word((offset / 4) | (bytes / 4 << 16))
+                        guest.store<Head>(into, Head { op: .Constants, words: (long / 8).to_u8(), a: ((x[1] & 7) | 8).to_u16(), b })
+                        guest.copy(x[4], into + 8, bytes)
+                        return .Return
+                    }
+                }
+            }
+        }
+        .BindProgram => {
+            let stages = x[2] & 0xffff_ffff
+            if stages <= 0xff {
+                if x[1] == 0 {
+                    if try_put(to, .Program, stages, 0) { return .Return }
+                } else {
+                    let o = guest.load<Numbered>(x[1])
+                    if o.kind == PROGRAM && try_put(to, .Program, stages, o.id) {
+                        return .Return
+                    }
+                }
+            }
+        }
+        .BindVertexBuffer => {
+            let slot = x[1] & 0xffff_ffff
+            if slot < VERTEX_SLOTS {
+                if try_put_word(to, .VertexBuffer, slot, word(std.num.min(x[3], LARGEST)), x[2]) {
+                    return .Return
+                }
+            }
+        }
+        .BindVertexBuffers => {
+            let first = x[1] & 0xffff_ffff
+            let n = x[2] & 0xffff_ffff
+            if first <= VERTEX_SLOTS && n <= VERTEX_SLOTS - first {
+                let at = try_room(to, n * 16)
+                if at != 0 {
+                    for i in 0..n {
+                        let r = guest.load<[u64; 2]>(x[3] + i * 16)
+                        let head = Head {
+                            op: .VertexBuffer
+                            words: 2
+                            a: (first + i).to_u16()
+                            b: word(std.num.min(r[1], LARGEST))
+                        }
+                        guest.store<Head>(at + i * 16, head)
+                        guest.store<u64>(at + i * 16 + 8, r[0])
+                    }
+                    return .Return
+                }
+            }
+        }
+        .BindVertexAttribState => {
+            let n = x[1] & 0xffff_ffff
+            if n <= VERTEX_SLOTS {
+                let long = 8 + padded(word(n * 4))
+                let at = try_room(to, long)
+                if at != 0 {
+                    guest.store<Head>(at, Head { op: .VertexAttribs, words: (long / 8).to_u8(), a: n.to_u16(), b: 0 })
+                    guest.copy(x[2], at + 8, n * 4)
+                    return .Return
+                }
+            }
+        }
+        .BindVertexStreamState => {
+            let n = x[1] & 0xffff_ffff
+            if n <= VERTEX_SLOTS {
+                let long = 8 + n * 8
+                let at = try_room(to, long)
+                if at != 0 {
+                    guest.store<Head>(at, Head { op: .VertexStreams, words: (long / 8).to_u8(), a: n.to_u16(), b: 0 })
+                    guest.copy(x[2], at + 8, n * 8)
+                    return .Return
+                }
+            }
+        }
+        .BindBlendState => {
+            if try_put_word(to, .BlendState, 0, 0, guest.load<u64>(x[1])) { return .Return }
+        }
+        .BindDepthStencilState => {
+            if try_put_word(to, .DepthStencilState, 0, 0, guest.load<u64>(x[1])) { return .Return }
+        }
+        .BindColorState => {
+            if try_put(to, .ColorState, 0, guest.load<u32>(x[1])) { return .Return }
+        }
+        .BindChannelMaskState => {
+            if try_put(to, .ChannelMask, 0, guest.load<u32>(x[1])) { return .Return }
+        }
+        .BindPolygonState => {
+            if try_put(to, .PolygonState, 0, guest.load<u32>(x[1])) { return .Return }
+        }
+        .SetViewport => {
+            let box = [signed(x[1]).to_f32(), signed(x[2]).to_f32(), signed(x[3]).to_f32(), signed(x[4]).to_f32()]
+            if try_put_value<[f32; 4]>(to, .Viewport, 0, 0, box) { return .Return }
+        }
+        .SetViewports => {
+            if word(x[1]) == 0 && word(x[2]) == 1 {
+                if try_put_value<[f32; 4]>(to, .Viewport, 0, 0, guest.load<[f32; 4]>(x[3])) { return .Return }
+            }
+        }
+        .SetScissor => {
+            let box = [signed(x[1]), signed(x[2]), signed(x[3]), signed(x[4])]
+            if try_put_value<[i32; 4]>(to, .Scissor, 0, 0, box) { return .Return }
+        }
+        .SetScissors => {
+            if word(x[1]) == 0 && word(x[2]) == 1 {
+                if try_put_value<[i32; 4]>(to, .Scissor, 0, 0, guest.load<[i32; 4]>(x[3])) { return .Return }
+            }
+        }
+        .SetDepthRange => {
+            if try_put_value<[f32; 2]>(to, .DepthRange, 0, 0, [single(c, 0), single(c, 1)]) { return .Return }
+        }
+        .SetDepthRanges => {
+            if word(x[1]) == 0 && word(x[2]) == 1 {
+                if try_put_value<[f32; 2]>(to, .DepthRange, 0, 0, guest.load<[f32; 2]>(x[3])) { return .Return }
+            }
+        }
+        .SetBlendColor => {
+            if try_put_value<[f32; 4]>(to, .BlendColor, 0, 0, guest.load<[f32; 4]>(x[1])) { return .Return }
+        }
+        .SetAlphaRef => {
+            if try_put(to, .AlphaRef, 0, single(c, 0).to_bits()) { return .Return }
+        }
+        .SetPolygonOffsetClamp => {
+            let rest = [single(c, 1), single(c, 2)]
+            if try_put_value<[f32; 2]>(to, .DepthBias, 0, single(c, 0).to_bits(), rest) { return .Return }
+        }
+        .SetStencilValueMask => {
+            let f = x[1] & 0xffff_ffff
+            if f >= 1 && f <= 3 && try_put(to, .Stencil, f << 8, word(x[2])) { return .Return }
+        }
+        .SetStencilMask => {
+            let f = x[1] & 0xffff_ffff
+            if f >= 1 && f <= 3 && try_put(to, .Stencil, (f << 8) | 1, word(x[2])) { return .Return }
+        }
+        .SetStencilRef => {
+            let f = x[1] & 0xffff_ffff
+            if f >= 1 && f <= 3 && try_put(to, .Stencil, (f << 8) | 2, word(x[2])) { return .Return }
+        }
+        .SetRasterizerDiscard => {
+            if try_put(to, .RasterDiscard, flag(x[1]), 0) { return .Return }
+        }
+        .SetDepthClamp => {
+            if try_put(to, .DepthClamp, flag(x[1]), 0) { return .Return }
+        }
+        .SetPrimitiveRestart => {
+            if try_put(to, .Restart, flag(x[1]), word(x[2])) { return .Return }
+        }
+        .SetSampleMask => {
+            if try_put(to, .SampleMask, 0, word(x[1])) { return .Return }
+        }
+        .SetRenderEnable => {
+            if try_put_word(to, .RenderMode, flag(x[1]), 0, 0) { return .Return }
+        }
+        .DrawArrays => {
+            let p = word(x[1]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14
+                && (x[2] & 0x8000_0000) == 0 && (x[3] & 0x8000_0000) == 0
+            {
+                let words = [pair(word(x[2]), 0), 1u64]
+                if try_put_value<[u64; 2]>(to, .Draw, p, word(x[3]), words) { return .Return }
+            }
+        }
+        .DrawArraysInstanced => {
+            let p = word(x[1]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14
+                && (x[2] & 0x8000_0000) == 0 && (x[3] & 0x8000_0000) == 0
+                && (x[4] & 0x8000_0000) == 0 && (x[5] & 0x8000_0000) == 0
+            {
+                let words = [pair(word(x[2]), word(x[4])), word(x[5]).to_u64()]
+                if try_put_value<[u64; 2]>(to, .Draw, p, word(x[3]), words) { return .Return }
+            }
+        }
+        .DrawElements => {
+            let p = word(x[1]).to_u64()
+            let fmt = word(x[2]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14 && fmt <= 2
+                && (x[4] & ((1u64 << fmt.to_u32()) - 1)) == 0
+                && (x[3] & 0x8000_0000) == 0
+            {
+                let words = [x[4], 0u64, 1u64]
+                if try_put_value<[u64; 3]>(to, .DrawIndexed, p | (fmt << 8), word(x[3]), words) { return .Return }
+            }
+        }
+        .DrawElementsBaseVertex => {
+            let p = word(x[1]).to_u64()
+            let fmt = word(x[2]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14 && fmt <= 2
+                && (x[4] & ((1u64 << fmt.to_u32()) - 1)) == 0
+                && (x[3] & 0x8000_0000) == 0
+            {
+                let words = [x[4], pair(word(x[5]), 0), 1u64]
+                if try_put_value<[u64; 3]>(to, .DrawIndexed, p | (fmt << 8), word(x[3]), words) { return .Return }
+            }
+        }
+        .DrawElementsInstanced => {
+            let p = word(x[1]).to_u64()
+            let fmt = word(x[2]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14 && fmt <= 2
+                && (x[4] & ((1u64 << fmt.to_u32()) - 1)) == 0
+                && (x[3] & 0x8000_0000) == 0
+                && (x[6] & 0x8000_0000) == 0 && (x[7] & 0x8000_0000) == 0
+            {
+                let words = [x[4], pair(word(x[5]), word(x[6])), word(x[7]).to_u64()]
+                if try_put_value<[u64; 3]>(to, .DrawIndexed, p | (fmt << 8), word(x[3]), words) { return .Return }
+            }
+        }
+        .DrawArraysIndirect => {
+            let p = word(x[1]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14 {
+                if try_put_word(to, .DrawIndirect, p, 0, x[2]) { return .Return }
+            }
+        }
+        .DrawElementsIndirect => {
+            let p = word(x[1]).to_u64()
+            let fmt = word(x[2]).to_u64()
+            if p != 2 && (p < 7 || p > 9) && p <= 14 && fmt <= 2
+                && (x[3] & ((1u64 << fmt.to_u32()) - 1)) == 0
+            {
+                if try_put_value<[u64; 2]>(to, .DrawIndexedIndirect, p | (fmt << 8), 0, [x[4], x[3]]) { return .Return }
+            }
+        }
+        .DispatchCompute => {
+            if try_put_word(to, .Dispatch, 0, word(x[3]), pair(word(x[1]), word(x[2]))) { return .Return }
+        }
+        .DispatchComputeIndirect => {
+            if try_put_word(to, .DispatchIndirect, 0, 0, x[1]) { return .Return }
+        }
+        .Barrier => {
+            if try_put(to, .Barrier, 0, word(x[1])) { return .Return }
+        }
+        .SetTiledCacheAction => {
+            let a = word(x[1])
+            if a >= 1 && a <= 6 && try_put(to, .TiledCache, x[1] & 7, 0) { return .Return }
+        }
+        .SetTiledCacheTileSize | .SetComputeOverlapMode | .SetComputeWorkloadPriority | .SetShaderScratchMemory => {
+            if guest.load<u64>(to) == OPEN { return .Return }
+        }
+        .CallCommands => {
+            let lists = word(x[1]).to_u64()
+            if lists == 0 {
+                if guest.load<u64>(to) == OPEN { return .Return }
+            } else {
+                let at = try_room(to, lists * 16)
+                if at != 0 {
+                    for i in 0..lists {
+                        guest.store<Head>(at + i * 16, Head { op: .Call, words: 2, a: 0, b: 0 })
+                        guest.store<u64>(at + i * 16 + 8, guest.load<u64>(x[2] + i * 8))
+                    }
+                    return .Return
+                }
+            }
+        }
+        .UpdateUniformBuffer => {
+            let limit = x[2]
+            let offset = x[3]
+            let bytes = x[4]
+            if bytes <= UPLOAD_LIMIT && offset <= limit && bytes <= limit - offset {
+                if bytes == 0 {
+                    if guest.load<u64>(to) == OPEN { return .Return }
+                } else {
+                    let at = try_room(to, 16 + padded(word(bytes)))
+                    if at != 0 {
+                        guest.store<Head>(at, Head { op: .Upload, words: 0, a: 0, b: word(bytes) })
+                        guest.store<u64>(at + 8, x[1] + offset)
+                        guest.copy(x[5], at + 16, bytes)
+                        return .Return
+                    }
+                }
+            }
+        }
+        .CopyBufferToBuffer => {
+            if try_put_value<[u64; 3]>(to, .CopyBuffer, 0, 0, [x[1], x[2], x[3]]) { return .Return }
+        }
+        .ClearBuffer => {
+            if x[1] % 4 == 0 && x[2] % 4 == 0 {
+                if try_put_value<[u64; 2]>(to, .ClearBuffer, 0, word(x[3]), [x[1], x[2]]) { return .Return }
+            }
+        }
+        .ReportValue => {
+            if x[2] % 4 == 0 {
+                if try_put_value<[u64; 2]>(to, .ClearBuffer, 0, word(x[1]), [x[2], 4]) { return .Return }
+            }
+        }
+        _ => ()
+    }
+    command_slow(op, mut c, mut out)
+}
+
+priv fn command_slow(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
     let address = c.x[0]
     let stopped = try record(op, mut c)
     match move stopped {
-        .Ok(after) => out.set_after(after)
+        .Ok(after) => {
+            if after is .Return { .Return } else { out.set_after(after) }
+        }
         .Err(.Refill { bytes }) => refill_fast(address, bytes, mut out)
         .Err(.Fault { why, value }) => {
             out.fault_why = why

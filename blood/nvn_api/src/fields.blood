@@ -25,6 +25,7 @@ pub enum FieldCall {
     TakeColor { at: u8 }
 }
 
+@inline
 fn field(op: FieldCall, mut c: cpu.Cpu) needs { std.Unsafe } {
     let to = c.x[0]
     match op {

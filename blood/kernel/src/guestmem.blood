@@ -116,13 +116,37 @@ pub fn GuestWords.cas_u32(
 }
 
 pub fn GuestWords.read_u16(gw: GuestWords, addr: u64) -> u16 needs { memory.GuestIo } fails { KernelError } {
-    let bytes = gw.read_bytes(addr, 2u64)?
-    bytes[0].to_u16() | (bytes[1].to_u16() << 8u16)
+    if memory.checked_add_u64(addr, 2u64).is_none() {
+        fail mem_fault(addr, 2u64, false)
+    }
+    let buf = [0u8; 2]
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<[u8; 2], memory.Error>>(gw.space) { sp =>
+        let b = buf
+        try {
+            sp.read(memory.GuestAddr.new(addr), mut b)?
+            Result<[u8; 2], memory.Error>.Ok(b)
+        } catch {
+            e => Result<[u8; 2], memory.Error>.Err(e)
+        }
+    }
+    match res {
+        .Ok(b) => b[0].to_u16() | (b[1].to_u16() << 8u16)
+        .Err(_) => fail mem_fault(addr, 2u64, false)
+    }
 }
 
 pub fn GuestWords.write_u16(gw: GuestWords, addr: u64, value: u16) -> () needs { memory.GuestIo } fails { KernelError } {
+    if memory.checked_add_u64(addr, 2u64).is_none() {
+        fail mem_fault(addr, 2u64, true)
+    }
     let bytes = [(value & 0xffu16).to_u8(), ((value >> 8u16) & 0xffu16).to_u8()]
-    gw.write_bytes(addr, bytes)?
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<(), memory.Error>>(gw.space) { mut sp =>
+        try sp.write(memory.GuestAddr.new(addr), bytes)
+    }
+    match res {
+        .Ok(_) => ()
+        .Err(_) => fail mem_fault(addr, 2u64, true)
+    }
 }
 
 pub fn GuestWords.read_u32(gw: GuestWords, addr: u64) -> u32 needs { memory.GuestIo } fails { KernelError } {
@@ -146,13 +170,37 @@ pub fn GuestWords.write_u32(gw: GuestWords, addr: u64, value: u32) -> () needs {
 }
 
 pub fn GuestWords.read_u64(gw: GuestWords, addr: u64) -> u64 needs { memory.GuestIo } fails { KernelError } {
-    let bytes = gw.read_bytes(addr, 8u64)?
-    memory.read_le_u64(bytes.view_of())
+    if memory.checked_add_u64(addr, 8u64).is_none() {
+        fail mem_fault(addr, 8u64, false)
+    }
+    let buf = [0u8; 8]
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<[u8; 8], memory.Error>>(gw.space) { sp =>
+        let b = buf
+        try {
+            sp.read(memory.GuestAddr.new(addr), mut b)?
+            Result<[u8; 8], memory.Error>.Ok(b)
+        } catch {
+            e => Result<[u8; 8], memory.Error>.Err(e)
+        }
+    }
+    match res {
+        .Ok(b) => memory.read_le_u64(b)
+        .Err(_) => fail mem_fault(addr, 8u64, false)
+    }
 }
 
 pub fn GuestWords.write_u64(gw: GuestWords, addr: u64, value: u64) -> () needs { memory.GuestIo } fails { KernelError } {
+    if memory.checked_add_u64(addr, 8u64).is_none() {
+        fail mem_fault(addr, 8u64, true)
+    }
     let bytes = memory.write_le_u64(value)
-    gw.write_bytes(addr, bytes)?
+    let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<(), memory.Error>>(gw.space) { mut sp =>
+        try sp.write(memory.GuestAddr.new(addr), bytes)
+    }
+    match res {
+        .Ok(_) => ()
+        .Err(_) => fail mem_fault(addr, 8u64, true)
+    }
 }
 
 pub fn GuestWords.read_u32s(gw: GuestWords, addr: u64, count: u64) -> Vec<u32> needs { memory.GuestIo } fails { KernelError } {

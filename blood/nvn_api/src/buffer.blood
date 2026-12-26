@@ -103,6 +103,48 @@ fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     at
 }
 
+/// Records a command that is only its head without constructing `Result`/`Stop`.
+@inline(always)
+fn try_put(address: u64, op: Op, a: u64, b: u32) -> bool needs { std.Unsafe } {
+    let at = try_room(address, 8)
+    if at == 0 {
+        return false
+    }
+    guest.store<Head>(at, Head { op, words: 1, a: a.to_u16(), b })
+    true
+}
+
+/// Records a command with one word after its head without constructing `Result`/`Stop`.
+@inline(always)
+fn try_put_word(address: u64, op: Op, a: u64, b: u32, value: u64) -> bool needs { std.Unsafe } {
+    let at = try_room(address, 16)
+    if at == 0 {
+        return false
+    }
+    guest.store<Head>(at, Head { op, words: 2, a: a.to_u16(), b })
+    guest.store<u64>(at + 8, value)
+    true
+}
+
+/// Records a command with `T`, whole words long, after its head without constructing `Result`/`Stop`.
+@inline(always)
+fn try_put_value<T: std.Copy>(
+    address: u64,
+    op: Op,
+    a: u64,
+    b: u32,
+    move value: T
+) -> bool needs { std.Unsafe } {
+    let bytes = 8 + std.mem.size_of<T>()
+    let at = try_room(address, bytes)
+    if at == 0 {
+        return false
+    }
+    guest.store<Head>(at, Head { op, words: (bytes / 8).to_u8(), a: a.to_u16(), b })
+    guest.store<T>(at + 8, move value)
+    true
+}
+
 /// Records a command that is only its head.
 @inline(always)
 fn put(address: u64, op: Op, a: u64, b: u32) needs { std.Unsafe } fails { Stop } {

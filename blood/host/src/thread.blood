@@ -161,29 +161,50 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
             .HostCall { address } => {
                 if address >= FUNCTIONS {
                     let at = (address - FUNCTIONS) / 16
-                    if at >= h.nvn_first && at - h.nvn_first < h.nvn_calls.len() {
-                        t.lane.state.cpu.pc = address
-                        let nvn = h.nvn_calls[at - h.nvn_first]
-                        let status = nvn_api.call_fast(h.front, nvn, mut t.lane.state.cpu, mut t.nvn_pending)
-                        if status == .Return {
-                            t.lane.answer(t.lane.state.cpu.x[0])
-                            continue
-                        }
-                        if status == .Clock {
-                            let ticks = lifted.ticks() * TICK_NS
-                            t.lane.state.cpu.x[0] = ticks
-                            t.lane.answer(ticks)
-                            continue
-                        }
-                        match try h.nvn_slow(mut t, nvn, status) {
-                            .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
-                            .Err(halt) => {
-                                if halt is .Fault { detail } { h.report(t, detail) }
-                                t.lane.stop(1)
-                                why = .Some(halt)
+                    if at >= h.nvn_first {
+                        let rel = at - h.nvn_first
+                        if rel < h.nvn_cmd_calls.len() {
+                            t.lane.state.cpu.pc = address
+                            let op = h.nvn_cmd_calls[rel]
+                            let status = nvn_api.command_fast(op, mut t.lane.state.cpu, mut t.nvn_pending)
+                            if status == .Return {
+                                t.lane.answer(t.lane.state.cpu.x[0])
+                                continue
                             }
+                            match try h.nvn_slow(mut t, .Command { op }, status) {
+                                .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
+                                .Err(halt) => {
+                                    if halt is .Fault { detail } { h.report(t, detail) }
+                                    t.lane.stop(1)
+                                    why = .Some(halt)
+                                }
+                            }
+                            continue
                         }
-                        continue
+                        if rel < h.nvn_calls.len() {
+                            t.lane.state.cpu.pc = address
+                            let nvn = h.nvn_calls[rel]
+                            let status = nvn_api.call_fast(h.front, nvn, mut t.lane.state.cpu, mut t.nvn_pending)
+                            if status == .Return {
+                                t.lane.answer(t.lane.state.cpu.x[0])
+                                continue
+                            }
+                            if status == .Clock {
+                                let ticks = lifted.ticks() * TICK_NS
+                                t.lane.state.cpu.x[0] = ticks
+                                t.lane.answer(ticks)
+                                continue
+                            }
+                            match try h.nvn_slow(mut t, nvn, status) {
+                                .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
+                                .Err(halt) => {
+                                    if halt is .Fault { detail } { h.report(t, detail) }
+                                    t.lane.stop(1)
+                                    why = .Some(halt)
+                                }
+                            }
+                            continue
+                        }
                     }
                 }
                 match try h.host_call(mut t, address) {

@@ -199,6 +199,7 @@ pub fn ThreadSet.new() -> ThreadSet {
     }
 }
 
+@inline
 priv fn slot_offset(id: ThreadId) -> Option<u64> {
     if id.raw() < FIRST_THREAD_ID {
         .None
@@ -207,6 +208,7 @@ priv fn slot_offset(id: ThreadId) -> Option<u64> {
     }
 }
 
+@inline
 pub fn ThreadSet.index_of(ts: ThreadSet, id: ThreadId) -> Option<u64> {
     let .Some(off) = slot_offset(id) else {
         return .None
@@ -280,6 +282,7 @@ pub fn Kernel.thread_id(k: Kernel, handle: Handle) -> Option<ThreadId> {
     }
 }
 
+@inline
 pub fn Kernel.thread_index(k: Kernel, id: ThreadId) -> u64 fails { KernelError } {
     let .Some(idx) = k.threads.index_of(id) else {
         fail KernelError.fatal(.NoGuestThread)

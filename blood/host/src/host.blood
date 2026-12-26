@@ -18,31 +18,51 @@ const FIRST_THREAD: u64 = kernel.FIRST_THREAD_ID
 /// More threads than the game makes in a session.
 const MOST_THREADS: u64 = 4096
 
+priv const WAKE_IDLE: u32 = 0
+priv const WAKE_NOTIFIED: u32 = 1
+priv const WAKE_SLEEPING: u32 = 2
+
 /// Lets one thread sleep until another has news. News that arrives early is
 /// kept, so at worst the sleeper looks once too often.
+/// Tracks a 3-state atomic (`IDLE` / `NOTIFIED` / `SLEEPING`) so `notify` skips
+/// `Semaphore.release` (futex wake) when the consumer is not asleep and `wait`
+/// consumes pending wakes without entering `Semaphore.acquire`.
 pub struct Wake {
-    pending: std.sync.Atomic<bool>
+    state: std.sync.Atomic<u32>
     permits: std.sync.Semaphore
 }
 
 fn Wake.new() -> Wake {
-    Wake { pending: std.sync.Atomic.new(false), permits: std.sync.Semaphore.new(0) }
+    Wake { state: std.sync.Atomic.new(WAKE_IDLE), permits: std.sync.Semaphore.new(0) }
 }
 
 pub fn Wake.notify(w: Wake) {
-    if !w.pending.swap(true, .SeqCst) {
+    if w.state.swap(WAKE_NOTIFIED, .SeqCst) == WAKE_SLEEPING {
         w.permits.release(1)
     }
 }
 
 /// Sleep until news, or for `limit` nanoseconds. Look for the news afterwards.
 fn Wake.wait(w: Wake, limit: Option<u64>) {
+    // Fast path: consume an early wake without touching the semaphore.
+    if w.state.compare_exchange(WAKE_NOTIFIED, WAKE_IDLE, .SeqCst, .Relaxed).1 {
+        return
+    }
+    // Transition IDLE -> SLEEPING only if not already NOTIFIED.
+    if !w.state.compare_exchange(WAKE_IDLE, WAKE_SLEEPING, .SeqCst, .Acquire).1 {
+        w.state.store(WAKE_IDLE, .SeqCst)
+        return
+    }
     let came = match limit {
         .Some(ns) => w.permits.acquire_timeout(1, std.time.nanos(ns))
         .None => { w.permits.acquire(1); true }
     }
     if came {
-        w.pending.store(false, .SeqCst)
+        w.state.store(WAKE_IDLE, .SeqCst)
+    } else if w.state.swap(WAKE_IDLE, .SeqCst) == WAKE_NOTIFIED {
+        // A producer transitioned SLEEPING -> NOTIFIED during timeout and will
+        // release 1 permit; drain it so semaphore permits stay 0 outside `wait`.
+        w.permits.acquire(1)
     }
 }
 
@@ -89,6 +109,8 @@ pub struct Host {
     natives: Vec<Native>
     /// Contiguous NVN slice of `natives` for zero-indirection fast dispatch.
     nvn_first: u64
+    /// Prefix of `nvn_calls` holding dense 4-byte `CommandCall` opcodes.
+    nvn_cmd_calls: Vec<nvn_api.CommandCall>
     nvn_calls: Vec<nvn_api.Call>
     system: std.sync.Mutex<System>
     network: std.sync.Mutex<Network>
@@ -176,6 +198,7 @@ fn Host.new(
         sdk: game.sdk,
         natives: game.natives,
         nvn_first: game.nvn_first,
+        nvn_cmd_calls: game.nvn_cmd_calls,
         nvn_calls: game.nvn_calls,
         system: std.sync.Mutex.new(system),
         network: std.sync.Mutex.new(Network.new()),

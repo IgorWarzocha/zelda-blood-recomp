@@ -70,6 +70,9 @@ pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status
             let res = try object(f, which, mut c)
             match move res {
                 .Ok(after) => {
+                    if after is .Return {
+                        return .Return
+                    }
                     if after is .Wait { .. } {
                         if f.board.is_stopped() {
                             return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
