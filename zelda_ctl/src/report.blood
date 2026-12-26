@@ -33,6 +33,9 @@ pub struct GameLog {
     pub artifact: u64
     pub driver: u64
     pub unimplemented: u64
+    pub gpu_cat_line: str
+    pub gpu_stats_line: str
+    pub shader_top_lines: Vec<str>
 }
 
 pub struct RunSummary {
@@ -64,6 +67,10 @@ pub struct RunSummary {
     pub live_compiles: u64
     pub unimplemented: u64
     pub last_image: str
+    pub gpu_cat_line: str
+    pub gpu_stats_line: str
+    pub shader_top_lines: Vec<str>
+    pub cpu_top_leaves: Vec<str>
     pub warnings: Vec<str>
 }
 
@@ -120,6 +127,9 @@ pub fn parse_game_log(run_dir: str) -> GameLog needs { std.sys.Fs } {
     let artifact: u64 = 0u64
     let driver: u64 = 0u64
     let unimplemented: u64 = 0u64
+    let gpu_cat_line = ""
+    let gpu_stats_line = ""
+    let shader_top_lines: Vec<str> = []
 
     let text = std.sys.Fs.read_text(std.path.join(run_dir, "game.err")) catch { _ => "" }
     let lines = text.lines()
@@ -138,6 +148,16 @@ pub fn parse_game_log(run_dir: str) -> GameLog needs { std.sys.Fs } {
             }
         } else if line.starts_with("nvn.window interval=") && line.contains("uncapped=") {
             pacing = if line.contains("uncapped=true") { "uncapped" } else { "guest-paced" }
+        } else if line.starts_with("gpu_cat ") {
+            gpu_cat_line = line.clone()
+        } else if line.starts_with("gpu_stats ") {
+            gpu_stats_line = line.clone()
+        } else if line.starts_with("gpu_shader_stats ") {
+            shader_top_lines.clear()
+        } else if line.starts_with("gpu_shader_top ") {
+            if shader_top_lines.len() < 8u64 {
+                shader_top_lines.push(line.clone())
+            }
         } else if line.contains("native.live_graphics_pso") {
             live_pso += 1u64
         } else if line.contains("native.artifact_compile") || line.contains("render: translated a shader during a draw") {
@@ -148,7 +168,23 @@ pub fn parse_game_log(run_dir: str) -> GameLog needs { std.sys.Fs } {
             unimplemented += 1u64
         }
     }
-    GameLog { counters, times_ns, has_origin, origin_ns, pacing, live_pso, artifact, driver, unimplemented }
+    GameLog { counters, times_ns, has_origin, origin_ns, pacing, live_pso, artifact, driver, unimplemented, gpu_cat_line, gpu_stats_line, shader_top_lines }
+}
+
+pub fn load_cpu_top_leaves(run_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let path = std.path.join(run_dir, "cpu-profile-private/report.txt")
+    let txt = std.sys.Fs.read_text(path) catch { _ => return out }
+    let lines = txt.lines()
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        if t.contains("%") && (t.contains("[.]") || t.contains("[k]") || t.contains("[g]")) {
+            out.push(t)
+            if out.len() >= 8u64 { break }
+        }
+    }
+    out
 }
 
 pub fn load_gpu_samples(run_dir: str) -> Vec<GpuSample> needs { std.sys.Fs } {
@@ -375,8 +411,15 @@ pub fn summarize_run(run_dir: str) -> RunSummary needs { std.sys.Fs } fails { Er
 
     if gl.counters.is_empty() { warnings.push("no present.counter samples in game.err") }
     if live_compiles > 0u64 { warnings.push("live shader compiles observed: $live_compiles") }
+    if mclk_med > 0.0 && mclk_med < 900.0 {
+        warnings.push("low GPU mclk median (${fmt_fixed(mclk_med, 0)} MHz); check power profile / headless clock floor")
+    }
+    if fps_se > 2.5 {
+        warnings.push("high FPS variance (±${fmt_fixed(fps_se, 2)})")
+    }
 
     let last_img = find_last_window_webp(run_dir)
+    let cpu_top_leaves = load_cpu_top_leaves(run_dir)
     RunSummary {
         run_dir: run_dir.clone(), name, ok: !gl.counters.is_empty(), pacing: gl.pacing,
         fps_mean, fps_median, fps_p10, fps_min, fps_se, window_s, frame_ms,
@@ -385,12 +428,15 @@ pub fn summarize_run(run_dir: str) -> RunSummary needs { std.sys.Fs } fails { Er
         vram_gib: vram_max.to_f64() / kib_to_gib,
         gtt_gib: gtt_max.to_f64() / kib_to_gib,
         rss_peak_gib: hwm_max.to_f64() / kib_to_gib,
-        live_compiles, unimplemented: gl.unimplemented, last_image: last_img, warnings,
+        live_compiles, unimplemented: gl.unimplemented, last_image: last_img,
+        gpu_cat_line: gl.gpu_cat_line, gpu_stats_line: gl.gpu_stats_line,
+        shader_top_lines: gl.shader_top_lines, cpu_top_leaves, warnings,
     }
 }
 
 pub fn format_summary(s: RunSummary) -> str {
     let status = if !s.ok { "FAILED" } else if !s.warnings.is_empty() { "DEGRADED" } else { "OK" }
+    let bubble_ms = if s.frame_ms > s.gpu_busy_ms_f { s.frame_ms - s.gpu_busy_ms_f } else { 0.0 }
     let out = std.bytes.Bytes.new()
     out.push_str("RESULT $status\n")
     out.push_str("${s.name}  ${s.pacing}\n")
@@ -398,11 +444,29 @@ pub fn format_summary(s: RunSummary) -> str {
     if s.intervals > 0u64 {
         out.push_str("Steady    ${s.intervals} intervals | p50 ${fmt_fixed(s.p50_ms, 2)} p95 ${fmt_fixed(s.p95_ms, 2)} p99 ${fmt_fixed(s.p99_ms, 2)} max ${fmt_fixed(s.max_ms, 1)} ms | >18 ms ${s.over_18ms} | >25 ms ${s.over_25ms}\n")
     }
-    out.push_str("GPU       gfx ${fmt_fixed(s.gpu_busy_ms_f, 1)} ms/f busy (${fmt_fixed(s.gpu_util * 100.0, 0)}%) | mclk median ${fmt_fixed(s.mclk_mhz, 0)} MHz | sclk median ${fmt_fixed(s.sclk_mhz, 0)} MHz\n")
+    out.push_str("GPU       gfx ${fmt_fixed(s.gpu_busy_ms_f, 1)} ms/f busy (${fmt_fixed(s.gpu_util * 100.0, 0)}%) | bubble ${fmt_fixed(bubble_ms, 2)} ms/f | mclk median ${fmt_fixed(s.mclk_mhz, 0)} MHz | sclk median ${fmt_fixed(s.sclk_mhz, 0)} MHz\n")
     out.push_str("Memory    VRAM ${fmt_fixed(s.vram_gib, 2)} GiB | GTT ${fmt_fixed(s.gtt_gib, 2)} GiB | RSS peak ${fmt_fixed(s.rss_peak_gib, 2)} GiB\n")
     out.push_str("Compiles  ${s.live_compiles} live | unimplemented NVN ${s.unimplemented}\n")
     if !s.last_image.is_empty() {
         out.push_str("Visual    ${s.last_image} (end of run)\n")
+    }
+    if !s.gpu_cat_line.is_empty() {
+        out.push_str("GPU Cat   ${s.gpu_cat_line}\n")
+    }
+    if !s.gpu_stats_line.is_empty() {
+        out.push_str("GPU Stats ${s.gpu_stats_line}\n")
+    }
+    if !s.shader_top_lines.is_empty() {
+        out.push_str("Top GPU shaders (last sampled frame):\n")
+        for i in 0..s.shader_top_lines.len() {
+            out.push_str("  ${s.shader_top_lines[i]}\n")
+        }
+    }
+    if !s.cpu_top_leaves.is_empty() {
+        out.push_str("Top CPU leaves (perf report):\n")
+        for i in 0..s.cpu_top_leaves.len() {
+            out.push_str("  ${s.cpu_top_leaves[i]}\n")
+        }
     }
     for i in 0..s.warnings.len() {
         out.push_str("WARNING   ${s.warnings[i]}\n")

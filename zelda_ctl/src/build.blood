@@ -22,18 +22,30 @@ pub fn build_bridge(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process,
     ], [("BLOOD_CPU", "znver3")])?
 }
 
-pub fn build_host(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+pub fn build_host(root: str, pgo_arg: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
     let blood = blood_bin()
     let out = std.path.join(root, "build/blood/zelda")
+    let args_lto: Vec<str> = [
+        "build", "host.main", "--release", "--opt", "3", "--lto", "thin", "--symbols",
+    ]
+    let args_nolto: Vec<str> = [
+        "build", "host.main", "--release", "--opt", "3", "--symbols",
+    ]
+    if pgo_arg is .Some(pgo) {
+        args_lto.push("--pgo")
+        args_lto.push(pgo.clone())
+        args_nolto.push("--pgo")
+        args_nolto.push(pgo.clone())
+    }
+    args_lto.push("-o")
+    args_lto.push(out.clone())
+    args_nolto.push("-o")
+    args_nolto.push(out)
     println("building zelda (znver3, release, opt=3, lto=thin, symbols)...")
-    let code = run_inherit(blood, [
-        "build", "host.main", "--release", "--opt", "3", "--lto", "thin", "--symbols", "-o", out.clone(),
-    ], [("BLOOD_CPU", "znver3")])?
+    let code = run_inherit(blood, args_lto.view_of(), [("BLOOD_CPU", "znver3")])?
     if code != 0u8 {
         println("lto=thin with --symbols failed; retrying without --lto thin...")
-        run_inherit_ok(blood, [
-            "build", "host.main", "--release", "--opt", "3", "--symbols", "-o", out,
-        ], [("BLOOD_CPU", "znver3")])?
+        run_inherit_ok(blood, args_nolto.view_of(), [("BLOOD_CPU", "znver3")])?
     }
 }
 
@@ -109,14 +121,17 @@ pub fn build_guest(root: str, extra: [str]) needs { std.sys.Env, std.sys.Fs, std
 pub fn cmd_build(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
     let target = if args.is_empty() { "host" } else { args[0] }
     let rest = if args.len() > 1u64 { args[1..args.len()] } else { [] }
-    if target == "host" { build_host(root)? }
+    if target == "host" {
+        let pgo_arg: Option<str> = if rest.len() >= 2u64 && rest[0] == "--pgo" { .Some(rest[1].clone()) } else { .None }
+        build_host(root, pgo_arg)?
+    }
     else if target == "bridge" { build_bridge(root)? }
     else if target == "lift" { build_lift(root)? }
     else if target == "ctl" { build_ctl(root)? }
     else if target == "guest" { build_guest(root, rest)? }
     else if target == "all" {
         build_bridge(root)?
-        build_host(root)?
+        build_host(root, .None)?
         build_lift(root)?
         build_guest(root, rest)?
     } else {

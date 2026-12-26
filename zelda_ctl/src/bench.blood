@@ -177,40 +177,80 @@ fn append_checkpoint(mut buf: std.bytes.Bytes, out_dir: str, stage: str, elapsed
     std.sys.Fs.write_atomic(std.path.join(out_dir, "checkpoints.jsonl"), buf.view_of()) catch { _ => () }
 }
 
-pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Error } {
-    let paced = false
-    let no_build = false
-    let ordinary_rx = false
-    let post_seconds: f64 = 60.0
-    let native_code = std.path.join(root, "build/compiled-guest/oot-rust-native.so")
-    let profile = std.path.join(root, "build/profile-blood")
-
-    let i: u64 = 0u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "--static" { i += 1u64 }
-        else if a == "--paced" { paced = true; i += 1u64 }
-        else if a == "--no-build" { no_build = true; i += 1u64 }
-        else if a == "--ordinary-rx" { ordinary_rx = true; i += 1u64 }
-        else if a == "--seconds" && i + 1u64 < args.len() {
-            let s = std.num.parse_u64(args[i + 1u64]) catch { _ => fail err_msg("invalid --seconds") }
-            post_seconds = s.to_f64()
-            i += 2u64
-        } else if a == "--native-code" && i + 1u64 < args.len() {
-            native_code = args[i + 1u64].clone()
-            i += 2u64
-        } else if a == "--profile" && i + 1u64 < args.len() {
-            profile = args[i + 1u64].clone()
-            i += 2u64
-        } else {
-            fail err_msg("unknown bench option: $a")
-        }
+fn hex_to_u64(s: str) -> u64 {
+    let acc: u64 = 0u64
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let d: u64 = if c >= 48u8 && c <= 57u8 { (c - 48u8).to_u64() }
+        else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_u64() }
+        else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_u64() }
+        else { return acc }
+        acc = (acc << 4u64) | d
     }
+    acc
+}
 
-    if !no_build {
-        build_host(root)?
+fn write_maps_snapshot(zelda_pid: u32, native_code: str, prof_dir: str) needs { std.sys.Fs } {
+    let maps_txt = std.sys.Fs.read_text("/proc/$zelda_pid/maps") catch { _ => return }
+    let resolved = std.sys.Fs.resolve(native_code) catch { _ => native_code.clone() }
+    let owners = std.bytes.Bytes.new()
+    let mlines = maps_txt.lines()
+    for i in 0..mlines.len() {
+        let line = mlines[i]
+        if !line.contains(" r-xp ") || !line.contains(resolved) { continue }
+        let toks = line.split(" ")
+        if toks.len() < 3u64 { continue }
+        let rng = toks[0].split("-")
+        if rng.len() != 2u64 { continue }
+        let start = hex_to_u64(rng[0])
+        let end = hex_to_u64(rng[1])
+        let foff = hex_to_u64(toks[2])
+        if owners.len() > 0u64 { owners.push_str(",\n") }
+        owners.push_str("    {\"path\": ${json_quote(resolved)}, \"start\": $start, \"end\": $end, \"file_offset\": $foff, \"permissions\": \"r-xp\"}")
     }
+    let threads = std.bytes.Bytes.new()
+    let t_entries = std.sys.Fs.list("/proc/$zelda_pid/task") catch { _ => [] }
+    for i in 0..t_entries.len() {
+        let tid_s = t_entries[i].name
+        let tid = std.num.parse_u64(tid_s) catch { _ => continue }
+        let tname = (std.sys.Fs.read_text("/proc/$zelda_pid/task/$tid_s/comm") catch { _ => continue }).trim()
+        if threads.len() > 0u64 { threads.push_str(",\n") }
+        threads.push_str("      {\"tid\": $tid, \"process_id\": $zelda_pid, \"name\": ${json_quote(tname)}, \"status\": \"captured\"}")
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n  \"status\": \"captured\",\n  \"pid\": $zelda_pid,\n  \"clock\": \"CLOCK_MONOTONIC\",\n  \"executable_owners\": [\n")
+    out.push_bytes(owners.view_of())
+    out.push_str("\n  ],\n  \"thread_snapshot\": {\n    \"threads\": [\n")
+    out.push_bytes(threads.view_of())
+    out.push_str("\n    ]\n  }\n}\n")
+    std.sys.Fs.write_atomic(std.path.join(prof_dir, "maps-at-trigger-private.json"), out.view_of()) catch { _ => () }
+}
 
+fn finalize_perf_report(prof_dir: str, zelda_pid: u32, begin_ns: u64, end_ns: u64) needs { std.sys.Fs, std.sys.Process } {
+    let sync = "{\n  \"pid\": $zelda_pid,\n  \"clock\": \"CLOCK_MONOTONIC\",\n  \"cpu_event\": \"cpu-clock:u\",\n  \"sample_begin_ns\": $begin_ns,\n  \"sample_end_ns\": $end_ns\n}\n"
+    std.sys.Fs.write_atomic(std.path.join(prof_dir, "synchronization.json"), std.bytes.of_str(sync).view_of()) catch { _ => () }
+    let perf_data = std.path.join(prof_dir, "perf.data")
+    if !(std.sys.Fs.exists(perf_data) catch { _ => false }) { return }
+    let cmd = std.sys.command("perf")
+    cmd.args = ["report", "--stdio", "--no-children", "--percent-limit", "0.3", "-i", perf_data]
+    let out = std.sys.run_bytes(cmd, 0u64) catch { _ => return }
+    if out.status == (std.sys.Exit.Code { code: 0u8 }) {
+        std.sys.Fs.write_atomic(std.path.join(prof_dir, "report.txt"), out.stdout.view_of()) catch { _ => () }
+    }
+}
+
+pub struct BenchOpts {
+    pub paced: bool
+    pub ordinary_rx: bool
+    pub gpu_stats: bool
+    pub gpu_shaders: bool
+    pub profile_cpu: bool
+    pub post_seconds: f64
+    pub native_code: str
+    pub profile: str
+}
+
+pub fn run_bench_once(root: str, opts_b: BenchOpts) -> RunSummary needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Error } {
     let zelda_bin = std.path.join(root, "build/blood/zelda")
     let exefs = std.path.join(root, "private-game/oot-update/exefs")
     let romfs = std.path.join(root, "private-game/oot-update/romfs")
@@ -229,7 +269,7 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
     let disp_out = std.path.join(out_dir, "display.out")
     let disp_err = std.path.join(out_dir, "display.err")
 
-    let run_json = "{\n  \"mode\": \"performance\",\n  \"display\": \"gamescope-headless\",\n  \"pacing\": \"${if paced { "guest-paced" } else { "uncapped" }}\",\n  \"profile\": ${json_quote(profile)},\n  \"native_code\": { \"path\": ${json_quote(native_code)} }\n}\n"
+    let run_json = "{\n  \"mode\": \"performance\",\n  \"display\": \"gamescope-headless\",\n  \"pacing\": \"${if opts_b.paced { "guest-paced" } else { "uncapped" }}\",\n  \"profile\": ${json_quote(opts_b.profile)},\n  \"native_code\": { \"path\": ${json_quote(opts_b.native_code)} }\n}\n"
     write_atomic_str(std.path.join(out_dir, "run.json"), run_json)?
 
     let ckpt_buf = std.bytes.Bytes.new()
@@ -245,8 +285,10 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
         ("ZELDA_LIVE_INPUT", live_input.clone()),
         ("radv_cooperative_matrix2_nv", "true"),
     ]
-    if !paced { overrides.push(("ZELDA_UNCAPPED_PRESENT", "1")) }
-    if ordinary_rx { overrides.push(("ZELDA_GUEST_ORDINARY_RX", "1")) }
+    if !opts_b.paced { overrides.push(("ZELDA_UNCAPPED_PRESENT", "1")) }
+    if opts_b.ordinary_rx { overrides.push(("ZELDA_GUEST_ORDINARY_RX", "1")) }
+    if opts_b.gpu_stats { overrides.push(("ZELDA_GPU_STATS", "1")) }
+    if opts_b.gpu_shaders { overrides.push(("ZELDA_GPU_SHADER_STATS", "1")) }
     let env_v = build_env_vec(overrides.view_of())
 
     let wrap_cmd = "exec \"$@\" >\"$game_out\" 2>\"$game_err\""
@@ -256,7 +298,7 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
         "-w", "1920", "-h", "1080", "-W", "1920", "-H", "1080",
         "-r", "75", "-o", "75", "--",
         "sh", "-c", wrap_cmd, "--",
-        zelda_bin, native_code, exefs, romfs, profile,
+        zelda_bin, opts_b.native_code.clone(), exefs, romfs, opts_b.profile.clone(),
     ]
     cmd.env = .Some(move env_v)
     let opts = std.sys.SpawnOptions {
@@ -285,8 +327,9 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
     let captured_post = false
     let last_gpu_el = -1.0
     let last_frame_count: u64 = 0u64
-    let saw_load_gap = false
     let ended_early = false
+    let perf_dir = std.path.join(out_dir, "cpu-profile-private")
+    let perf_done = false
 
     while true {
         std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
@@ -368,24 +411,41 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
                     break
                 }
             }
-            if post_return_el.is_none() {
-                if cur_frames == last_frame_count && elapsed >= a3_el + 2.0 {
-                    saw_load_gap = true
-                }
-                if (saw_load_gap && cur_frames > last_frame_count + 5u64) || elapsed >= a3_el + 12.0 {
-                    post_return_el = .Some(elapsed)
-                    append_checkpoint(mut ckpt_buf, out_dir, "post-input-visual-return", elapsed)
-                    println("${fmt_fixed(elapsed, 1)}s: post-input-visual-return")
-                }
+            if post_return_el.is_none() && elapsed >= a3_el + 11.0 && cur_frames > last_frame_count {
+                post_return_el = .Some(elapsed)
+                append_checkpoint(mut ckpt_buf, out_dir, "post-input-visual-return", elapsed)
+                println("${fmt_fixed(elapsed, 1)}s: post-input-visual-return")
             }
             last_frame_count = cur_frames
 
-            if post_return_el is .Some(_) && !captured_post && zelda_pid is .Some(zp) {
-                captured_post = true
-                let _ = capture_screenshot(zp, out_dir, "window-${elapsed.to_u64()}")
+            if post_return_el is .Some(pr_el) {
+                if !captured_post && zelda_pid is .Some(zp) {
+                    captured_post = true
+                    let _ = capture_screenshot(zp, out_dir, "window-${elapsed.to_u64()}")
+                }
+                if opts_b.profile_cpu && !perf_done && elapsed >= pr_el + 12.0 {
+                    perf_done = true
+                    if zelda_pid is .Some(zp) {
+                        std.sys.Fs.make_dir_all(perf_dir) catch { _ => () }
+                        write_maps_snapshot(zp, opts_b.native_code, perf_dir)
+                        let p_begin = std.sys.Clock.now()
+                        println("${fmt_fixed(elapsed, 1)}s: cpu-profile-started (15s)")
+                        let pcmd = std.sys.command("perf")
+                        pcmd.args = [
+                            "record", "-F", "999", "-e", "cpu-clock:u",
+                            "-p", std.text.show(zp),
+                            "-o", std.path.join(perf_dir, "perf.data"),
+                            "--", "sleep", "15",
+                        ]
+                        let _ = std.sys.run_bytes(pcmd, 0u64) catch { _ => std.sys.BytesOutput { status: .Unknown, stdout: [] } }
+                        let p_end = std.sys.Clock.now()
+                        finalize_perf_report(perf_dir, zp, p_begin, p_end)
+                        println("${fmt_fixed((p_end - t0).to_f64() / 1_000_000_000.0, 1)}s: cpu-profile-complete")
+                    }
+                }
             }
 
-            if elapsed >= a3_el + post_seconds {
+            if elapsed >= a3_el + opts_b.post_seconds {
                 if zelda_pid is .Some(zp) {
                     let _ = capture_screenshot(zp, out_dir, "window-${elapsed.to_u64()}")
                 }
@@ -415,11 +475,59 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
     write_atomic_str(std.path.join(out_dir, "result.json"), result_json)?
 
     let summary = summarize_run(out_dir)?
-    let txt = write_summary(summary)?
+    let _ = write_summary(summary)?
+    summary
+}
+
+pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Error } {
+    let paced = false
+    let no_build = false
+    let ordinary_rx = false
+    let gpu_stats = false
+    let gpu_shaders = false
+    let profile_cpu = false
+    let post_seconds: f64 = 60.0
+    let native_code = std.path.join(root, "build/compiled-guest/oot-rust-native.so")
+    let profile = std.path.join(root, "build/profile-blood")
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--static" { i += 1u64 }
+        else if a == "--paced" { paced = true; i += 1u64 }
+        else if a == "--no-build" { no_build = true; i += 1u64 }
+        else if a == "--ordinary-rx" { ordinary_rx = true; i += 1u64 }
+        else if a == "--gpu-stats" { gpu_stats = true; i += 1u64 }
+        else if a == "--gpu-shaders" { gpu_shaders = true; i += 1u64 }
+        else if a == "--profile-cpu" { profile_cpu = true; i += 1u64 }
+        else if a == "--seconds" && i + 1u64 < args.len() {
+            let s = std.num.parse_u64(args[i + 1u64]) catch { _ => fail err_msg("invalid --seconds") }
+            post_seconds = s.to_f64()
+            i += 2u64
+        } else if a == "--native-code" && i + 1u64 < args.len() {
+            native_code = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--profile" && i + 1u64 < args.len() {
+            profile = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            fail err_msg("unknown bench option: $a")
+        }
+    }
+
+    if !no_build {
+        build_host(root, .None)?
+    }
+
+    let summary = run_bench_once(root, BenchOpts {
+        paced, ordinary_rx, gpu_stats, gpu_shaders, profile_cpu,
+        post_seconds, native_code, profile,
+    })?
+    let txt = format_summary(summary)
     println("")
     println("========================================================================")
     std.sys.Stdio.write_out(std.bytes.of_str(txt).view_of()) catch { _ => () }
-    if find_baseline(root) is .Some(bdir) && bdir != out_dir {
+    if find_baseline(root) is .Some(bdir) && bdir != summary.run_dir {
         if (try summarize_run(bdir)) is .Ok(bs) {
             println("")
             println("--- against pinned baseline ---")
@@ -428,5 +536,87 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
         }
     }
     println("========================================================================")
-    println("artifacts: $out_dir")
+    println("artifacts: ${summary.run_dir}")
+}
+
+pub fn cmd_ab(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Error } {
+    if args.len() < 2u64 {
+        fail err_msg("usage: zelda ab LIB_A LIB_B [--rounds N] [--ordinary-rx] [--seconds N]")
+    }
+    let lib_a = args[0].clone()
+    let lib_b = args[1].clone()
+    let rounds: u64 = 2u64
+    let ordinary_rx = false
+    let post_seconds: f64 = 60.0
+    let profile = std.path.join(root, "build/profile-blood")
+
+    let i: u64 = 2u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--rounds" && i + 1u64 < args.len() {
+            rounds = std.num.parse_u64(args[i + 1u64]) catch { _ => fail err_msg("invalid --rounds") }
+            i += 2u64
+        } else if a == "--ordinary-rx" { ordinary_rx = true; i += 1u64 }
+        else if a == "--seconds" && i + 1u64 < args.len() {
+            let s = std.num.parse_u64(args[i + 1u64]) catch { _ => fail err_msg("invalid --seconds") }
+            post_seconds = s.to_f64()
+            i += 2u64
+        } else if a == "--profile" && i + 1u64 < args.len() {
+            profile = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            fail err_msg("unknown ab option: $a")
+        }
+    }
+
+    let a_fps: Vec<f64> = []
+    let b_fps: Vec<f64> = []
+    let a_p10: Vec<f64> = []
+    let b_p10: Vec<f64> = []
+    let a_gpu: Vec<f64> = []
+    let b_gpu: Vec<f64> = []
+    let a_rss: Vec<f64> = []
+    let b_rss: Vec<f64> = []
+
+    for r in 0..rounds {
+        println("=== A/B ROUND ${r + 1u64}/$rounds: A ===")
+        let sa = run_bench_once(root, BenchOpts {
+            paced: false, ordinary_rx, gpu_stats: false, gpu_shaders: false, profile_cpu: false,
+            post_seconds, native_code: lib_a.clone(), profile: profile.clone(),
+        })?
+        println("  A: ${fmt_fixed(sa.fps_mean, 2)} fps | p10 ${fmt_fixed(sa.fps_p10, 1)} | gpu ${fmt_fixed(sa.gpu_busy_ms_f, 2)} ms/f")
+        a_fps.push(sa.fps_mean); a_p10.push(sa.fps_p10); a_gpu.push(sa.gpu_busy_ms_f); a_rss.push(sa.rss_peak_gib)
+
+        println("=== A/B ROUND ${r + 1u64}/$rounds: B ===")
+        let sb = run_bench_once(root, BenchOpts {
+            paced: false, ordinary_rx, gpu_stats: false, gpu_shaders: false, profile_cpu: false,
+            post_seconds, native_code: lib_b.clone(), profile: profile.clone(),
+        })?
+        println("  B: ${fmt_fixed(sb.fps_mean, 2)} fps | p10 ${fmt_fixed(sb.fps_p10, 1)} | gpu ${fmt_fixed(sb.gpu_busy_ms_f, 2)} ms/f")
+        b_fps.push(sb.fps_mean); b_p10.push(sb.fps_p10); b_gpu.push(sb.gpu_busy_ms_f); b_rss.push(sb.rss_peak_gib)
+    }
+
+    let (am, ase) = mean_and_se(a_fps.view_of())
+    let (bm, bse) = mean_and_se(b_fps.view_of())
+    let (ap10, _) = mean_and_se(a_p10.view_of())
+    let (bp10, _) = mean_and_se(b_p10.view_of())
+    let (agpu, _) = mean_and_se(a_gpu.view_of())
+    let (bgpu, _) = mean_and_se(b_gpu.view_of())
+    let (arss, _) = mean_and_se(a_rss.view_of())
+    let (brss, _) = mean_and_se(b_rss.view_of())
+    let diff = bm - am
+    let noise = 2.0 * std.f64.sqrt(ase * ase + bse * bse)
+    let verdict = if noise > 0.0 && diff > noise { "B faster" }
+        else if noise > 0.0 && diff < -noise { "B slower" }
+        else { "no significant difference" }
+    println("")
+    println("========================================================================")
+    println("RESULT A/B $verdict ($rounds rounds): ${fmt_fixed(am, 2)} -> ${fmt_fixed(bm, 2)} fps (${fmt_signed(diff, 2)}, noise ±${fmt_fixed(noise, 2)})")
+    println("  A: $lib_a")
+    println("  B: $lib_b")
+    println("  FPS mean   ${fmt_fixed(am, 2)} -> ${fmt_fixed(bm, 2)} (${fmt_signed(diff, 2)})")
+    println("  FPS p10    ${fmt_fixed(ap10, 2)} -> ${fmt_fixed(bp10, 2)} (${fmt_signed(bp10 - ap10, 2)})")
+    println("  GPU busy   ${fmt_fixed(agpu, 2)} -> ${fmt_fixed(bgpu, 2)} ms/f (${fmt_signed(bgpu - agpu, 2)})")
+    println("  RSS peak   ${fmt_fixed(arss, 2)} -> ${fmt_fixed(brss, 2)} GiB (${fmt_signed(brss - arss, 2)})")
+    println("========================================================================")
 }

@@ -6,8 +6,8 @@ description: "Use for inflated generated IR, native fallback, repeated dispatch 
 Cut guest/bridge execution overhead and compiled shader waste based on real `samples.txt` and `perf.data` measurements.
 
 ## Guest bridge & emission fast paths
-- **ARM64 `FPCR.FZ=1` → x86 HW AVX/FMA lowering (`lifter/src/native/fp_emit.rs`):** the bridge already installs `MXCSR` `FTZ+DAZ` (`0x8040`) whenever `FPCR.FZ=1`, matching ARM64 subnormal input flushing identically. For `Mul`/`Mulx`/`Nmul`/`Madd`/`Div`/`Rsqrts`, the *only* discrepancy between ARM pre-rounding FZ and x86 post-rounding FTZ is an exact subnormal rounding up to `min_normal` (`0x0080_0000` f32 / `1<<52` f64). Use a 3-instruction `|v| == min_normal` post-check to `slow` instead of multi-dozen-instruction pre-guards, admitting all ops under `FPCR.FZ=1` bit-exactly.
-- **Minimize per-call/per-leaf bridge overhead (`compiled-guest/bridge`):**
+- **ARM64 `FPCR.FZ=1` → x86 HW AVX/FMA lowering (`guest_lift/src/llvm_fp.blood`):** the bridge already installs `MXCSR` `FTZ+DAZ` (`0x8040`) whenever `FPCR.FZ=1`, matching ARM64 subnormal input flushing identically. For `Mul`/`Mulx`/`Nmul`/`Madd`/`Div`/`Rsqrts`, the *only* discrepancy between ARM pre-rounding FZ and x86 post-rounding FTZ is an exact subnormal rounding up to `min_normal` (`0x0080_0000` f32 / `1<<52` f64). Use a 3-instruction `|v| == min_normal` post-check to `slow` instead of multi-dozen-instruction pre-guards, admitting all ops under `FPCR.FZ=1` bit-exactly.
+- **Minimize per-call/per-leaf bridge overhead (`guest_bridge/`):**
   - Throttle `clock_gettime(CLOCK_MONOTONIC)` inside high-frequency leaf/checkpoint probes using frame request counters rather than calling vDSO on every single basic block/leaf.
   - Use MXCSR-only `stmxcsr` / `ldmxcsr` (~3 cycles, skipping `ldmxcsr` when unchanged) instead of legacy x87 `fegetenv` / `fesetenv` (~60 cycles), while preserving `Frame` ABI layout (`#[repr(C)]` `Env` size/alignment). Pass captured `mxcsr` into `host_from(cur)` and fuse `restore_and_sync(cpu)` on callbacks to halve `stmxcsr`/`ldmxcsr` stalls.
 

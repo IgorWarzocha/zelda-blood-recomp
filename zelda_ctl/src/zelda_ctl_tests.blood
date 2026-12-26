@@ -33,7 +33,7 @@ test "compare verdict detects significant FPS win" {
         window_s: 56.0, frame_ms: 11.54, intervals: 100u64, p50_ms: 11.3, p95_ms: 15.2, p99_ms: 17.2, max_ms: 29.0,
         over_18ms: 32u64, over_25ms: 1u64, gpu_util: 0.82, gpu_busy_ms_f: 9.47, mclk_mhz: 1258.0, sclk_mhz: 3212.0,
         vram_gib: 6.71, gtt_gib: 7.42, rss_peak_gib: 9.78, live_compiles: 0u64, unimplemented: 0u64,
-        last_image: "window-151.webp", warnings: [],
+        last_image: "window-151.webp", gpu_cat_line: "", gpu_stats_line: "", shader_top_lines: [], cpu_top_leaves: [], warnings: [],
     }
     let cand = RunSummary {
         run_dir: "b", name: "cand", ok: true, pacing: "uncapped",
@@ -41,8 +41,15 @@ test "compare verdict detects significant FPS win" {
         window_s: 56.0, frame_ms: 10.94, intervals: 100u64, p50_ms: 10.8, p95_ms: 13.7, p99_ms: 15.4, max_ms: 22.8,
         over_18ms: 11u64, over_25ms: 0u64, gpu_util: 0.89, gpu_busy_ms_f: 9.77, mclk_mhz: 772.0, sclk_mhz: 3232.0,
         vram_gib: 6.70, gtt_gib: 7.35, rss_peak_gib: 8.72, live_compiles: 0u64, unimplemented: 0u64,
-        last_image: "window-149.webp", warnings: [],
+        last_image: "window-149.webp", gpu_cat_line: "gpu_cat rp_ms=7.2", gpu_stats_line: "",
+        shader_top_lines: ["gpu_shader_top 1 ms=1.2"], cpu_top_leaves: ["12.34% zelda foo [.] bar"], warnings: ["low GPU mclk median (772 MHz)"],
     }
     let out = format_compare(base, cand)
     assert(out.contains("RESULT FPS better"))
+    let sum = format_summary(cand)
+    assert(sum.contains("bubble 1.17 ms/f"))
+    assert(sum.contains("GPU Cat   gpu_cat rp_ms=7.2"))
+    assert(sum.contains("Top GPU shaders"))
+    assert(sum.contains("Top CPU leaves"))
+    assert(sum.contains("WARNING   low GPU mclk"))
 }

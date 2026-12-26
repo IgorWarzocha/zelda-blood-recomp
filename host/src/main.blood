@@ -17,8 +17,8 @@ fn resolve_root() -> str needs { std.sys.Env, std.sys.Process } {
 }
 
 fn is_ctl_cmd(cmd: str) -> bool {
-    cmd == "build" || cmd == "bench" || cmd == "verdict" || cmd == "compare"
-        || cmd == "pin" || cmd == "runs" || cmd == "gen-kernels"
+    cmd == "build" || cmd == "bench" || cmd == "ab" || cmd == "verdict"
+        || cmd == "compare" || cmd == "pin" || cmd == "runs" || cmd == "gen-kernels"
 }
 
 fn exec_ctl(root: str, args: [str]) -> u8 needs { std.sys.Process, std.sys.Stdio } {
@@ -58,7 +58,8 @@ fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  zelda [--library SO] [--exefs DIR] [--romfs DIR] [--profile DIR] [--uncapped]")
     std.sys.Stdio.eprintln("  zelda play [same flags]")
     std.sys.Stdio.eprintln("  zelda build [host|bridge|lift|ctl|guest|all]")
-    std.sys.Stdio.eprintln("  zelda bench [--static] [--paced] [--no-build] [--ordinary-rx] [--seconds N]")
+    std.sys.Stdio.eprintln("  zelda bench [--static] [--paced] [--no-build] [--ordinary-rx] [--gpu-stats] [--gpu-shaders] [--profile-cpu] [--seconds N]")
+    std.sys.Stdio.eprintln("  zelda ab LIB_A LIB_B [--rounds N] [--ordinary-rx] [--seconds N]")
     std.sys.Stdio.eprintln("  zelda verdict [RUN] | compare [BASE] [CAND] | pin [RUN] | runs | gen-kernels")
 }
 
