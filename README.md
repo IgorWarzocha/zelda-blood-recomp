@@ -8,11 +8,11 @@ No Nintendo game files, ROMs, keys, firmware, saves or AMD SDK binaries are incl
 
 ## Status
 
-Fair warning: I still have not actually played through the game. Almost all testing so far has focused on the title screen, intro movies, and Kokiri Forest in front of Saria, where the Blood runtime hits playable 60+ FPS with full audio, gamepad input, and video playback. Expect unverified areas, cutscenes, and rough edges once you leave the start of the game.
+Fair warning: I still have not actually played through the whole game. I have run around Kokiri Forest, the Lost Woods, menus, shops, and intro movies, where the Blood runtime hits playable 60+ FPS with full audio, gamepad input, and video playback, but most of the game beyond the opening areas has not been played through yet. Expect unverified areas, cutscenes, and rough edges further in.
 
 ## Performance and Blood vs Rust comparison
 
-The earlier Rust runtime lives on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch so you can compare both snapshots directly. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at 1080p output with FSR Quality and uncapped presentation, using the same Kokiri Forest save and lifted native guest library:
+The earlier Rust runtime lives on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch so you can compare both snapshots directly. Measured on an AMD Ryzen 7 5800X3D with an AMD Radeon RX 9070 XT on Mesa RADV 26.3.1 at native 1080p with FSR 4.1 Native AA and uncapped presentation, using the same Kokiri Forest save and lifted native guest library:
 
 | Metric | Blood on branch `blood`, rev `914323c80` | Rust on branch `rust`, Dec 2026 baseline |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ Useful modes and environment flags:
 
 - `python3 tools/zelda.py play --visible-gamescope` opens a managed 1080p window on Hyprland workspace 5.
 - `ZELDA_UNCAPPED_PRESENT=1` uncaps frame pacing beyond the game's default refresh interval.
-- `TOTK_FSR411_PRESET=quality|balanced|performance|off` picks the FSR render scale. `quality` renders at 1280x720 and upscales to 1920x1080 by default when the local FSR provider is present, `balanced` renders at 1130x636, `performance` renders at 960x540, and `off` renders native 1080p. Changing the preset requires a restart.
+- `TOTK_FSR411_PRESET=native|quality|balanced|performance|off` picks the FSR render scale. `native` renders at 1920x1080 with FSR 4.1 Native AA by default when the local FSR provider is present, `quality` renders at 1280x720, `balanced` renders at 1130x636, `performance` renders at 960x540, and `off` disables FSR at native 1080p. Changing the preset requires a restart.
 
 ### First launch
 
