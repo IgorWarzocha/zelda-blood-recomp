@@ -123,6 +123,9 @@ pub struct GpuStats {
     pub end_rp_reports: u64 = 0
     pub end_rp_clear: u64 = 0
     pub end_rp_interrupt: u64 = 0
+    pub end_rp_int_disp: u64 = 0
+    pub end_rp_int_cmp: u64 = 0
+    pub end_rp_int_rep: u64 = 0
     pub mem_barriers: u64 = 0
     pub mem_any_read: u64 = 0
     pub mem_copy_src: u64 = 0
@@ -232,7 +235,7 @@ pub fn shader_stages(c: Caps) -> u64 {
 @inline
 pub fn Ordering.read(mut o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
     o.coming |= by.stages
-    if bytes != 0 && o.writes.len() != 0 {
+    if bytes != 0 && place < o.writes_hi && place + bytes > o.writes_lo {
         o.after_writes(place, bytes, by, false, mut b)
     }
 }

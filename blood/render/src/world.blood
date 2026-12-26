@@ -78,6 +78,8 @@ linear struct World {
     /// How often each complaint came up.
     complaints: Map<str, u64>
     idle_stats: IdleStats
+    /// Frame counter for opt-in `ZELDA_GPU_SHADER_STATS=1` sampling.
+    shader_frames: u64
 }
 
 fn World.new(
@@ -95,7 +97,7 @@ fn World.new(
         card, shaders, base, pipelines, scene, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
         frame: .None, spare: Vec.with_capacity(3), returned, watch, screen, complaints: Map.new()
-        idle_stats: IdleStats.new(stats_enabled)
+        idle_stats: IdleStats.new(stats_enabled), shader_frames: 0
     }
 }
 
@@ -325,6 +327,11 @@ fn World.submit(
     }
     let value = if w.gates.shut.is_some() { w.card.gpu.seal()? } else { w.card.gpu.submit([], .None)? }
     w.card.gpu.collect()?
+    if w.card.recorder.shader_stats_enabled {
+        if w.card.recorder.shader_take_results(w.card.gpu) is .Some((spans, dropped)) {
+            w.report_shader_stats(spans, dropped)
+        }
+    }
     if w.idle_stats.enabled {
         if w.idle_stats.first_submit_t0 != 0 {
             w.idle_stats.first_submit_ns += std.sys.Clock.now() - w.idle_stats.first_submit_t0
@@ -374,6 +381,95 @@ fn World.submit(
                 w.idle_stats.window_start_ns = now
             }
         }
+        if w.card.recorder.shader_stats_enabled {
+            if w.card.recorder.shader_active {
+                w.card.recorder.shader_end_frame(value)
+            }
+            w.shader_frames += 1
+            if w.shader_frames % 120 == 60 {
+                w.card.recorder.shader_begin_frame(w.card.gpu)
+            }
+        }
     }
     value
+}
+
+priv fn hex_prefix8(bytes: [u8; 32]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0..8u64 {
+        let b = bytes[i].to_u64()
+        out.push_byte(digits.byte(b >> 4))
+        out.push_byte(digits.byte(b & 15))
+    }
+    out.to_str() catch { _ => "" }
+}
+
+priv fn sort_shader_totals(mut items: Vec<(u64, u64, f64)>) {
+    let n = items.len()
+    for i in 1..n {
+        let key = items[i]
+        let j = i
+        while j > 0 && items[j - 1].2 < key.2 {
+            items[j] = items[j - 1]
+            j -= 1
+        }
+        items[j] = key
+    }
+}
+
+priv fn World.print_shader_row(w: World, prefix: str, rank: u64, tag: u64, count: u64, ms: f64) needs { std.sys.Stdio } {
+    let at = tag >> 16
+    let var = tag & 0xffff
+    if at >= w.shaders.all.len() {
+        return
+    }
+    let sh = w.shaders.all[at]
+    let hash = hex_prefix8(sh.source.identity())
+    if sh.stand is .Read { facts } {
+        if var < w.shaders.facts[facts].variants.len() {
+            let v = w.shaders.facts[facts].variants[var]
+            std.sys.Stdio.eprintln(
+                "$prefix rank=$rank stage=${sh.stage} id=$at hash=$hash var=$var launches=$count gpu_ms=$ms words=${v.code.spirv.len()} wave32=${v.code.subgroup32} cf=${v.control_flow} gwrites=${v.writes_memory} early_z=${v.early_z}"
+            )
+            return
+        }
+    }
+    std.sys.Stdio.eprintln("$prefix rank=$rank stage=${sh.stage} id=$at hash=$hash var=$var launches=$count gpu_ms=$ms")
+}
+
+/// Aggregate and print top GPU-heaviest shaders for a sampled frame (`ZELDA_GPU_SHADER_STATS=1`).
+priv fn World.report_shader_stats(w: World, spans: Vec<(u64, u64, f64)>, dropped: u32) needs { std.sys.Stdio } {
+    let primary: Map<u64, (u64, f64)> = Map.new()
+    let front_paired: Map<u64, (u64, f64)> = Map.new()
+    let total_ms: f64 = 0.0
+    for (front, frag, ms) in spans {
+        total_ms += ms
+        let key = if frag != std.u64.MAX { frag } else { front }
+        if key != std.u64.MAX {
+            let (c, t) = primary.lookup(key) ?? (0u64, 0.0)
+            primary.insert(key, (c + 1, t + ms))
+        }
+        if frag != std.u64.MAX && front != std.u64.MAX {
+            let (c, t) = front_paired.lookup(front) ?? (0u64, 0.0)
+            front_paired.insert(front, (c + 1, t + ms))
+        }
+    }
+    let prim_rows: Vec<(u64, u64, f64)> = Vec.with_capacity(primary.len())
+    primary.for_each { k, v => prim_rows.push((k, v.0, v.1)) }
+    sort_shader_totals(mut prim_rows)
+    std.sys.Stdio.eprintln("gpu_shader_stats frame=${w.shader_frames} spans=${spans.len()} dropped=$dropped total_ms=$total_ms unique=${prim_rows.len()}")
+    let top_n = std.num.min(prim_rows.len(), 25)
+    for i in 0..top_n {
+        let (tag, count, ms) = prim_rows[i]
+        w.print_shader_row("gpu_shader_top", i + 1, tag, count, ms)
+    }
+    let front_rows: Vec<(u64, u64, f64)> = Vec.with_capacity(front_paired.len())
+    front_paired.for_each { k, v => front_rows.push((k, v.0, v.1)) }
+    sort_shader_totals(mut front_rows)
+    let front_n = std.num.min(front_rows.len(), 8)
+    for i in 0..front_n {
+        let (tag, count, ms) = front_rows[i]
+        w.print_shader_row("gpu_shader_front", i + 1, tag, count, ms)
+    }
 }

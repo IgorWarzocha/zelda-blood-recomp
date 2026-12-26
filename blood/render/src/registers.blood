@@ -173,7 +173,9 @@ struct Registers {
     alpha_reference: u32
     vertices: [shader_banks.Range; 16]
     attributes: [u32; 16]
+    attr_count: u64
     streams: [(u32, u32); 16]
+    stream_count: u64
     layout_stale: bool
     geometry_mode: u32
     draws: nvn_api.Draws
@@ -246,7 +248,9 @@ fn Registers.new() -> Registers {
         alpha_reference: 0
         vertices: [shader_banks.Range { address: 0, size: 0 }; 16]
         attributes: [0; 16]
+        attr_count: 0
         streams: [(0, 0); 16]
+        stream_count: 0
         layout_stale: true
         geometry_mode: 0
         draws: .Always
@@ -321,19 +325,46 @@ fn Registers.set(mut q: Registers, head: nvn_api.Head, at: u64) -> bool needs { 
             q.vertices[head.a.to_u64()] = shader_banks.Range { address: cmd_get<u64>(at, 1), size: head.b.to_u64() }
         }
         .VertexAttribs => {
-            q.attributes = [0; 16]
-            for i in 0..head.a.to_u64() {
-                q.attributes[i] = std.ffi.Ptr.from_raw<u32>(at + 8 + i * 4).read()
+            let n = head.a.to_u64()
+            let changed = n != q.attr_count
+            for i in 0..n {
+                let v = std.ffi.Ptr.from_raw<u32>(at + 8 + i * 4).read()
+                if q.attributes[i] != v {
+                    q.attributes[i] = v
+                    changed = true
+                }
             }
-            q.layout_stale = true
+            if n < q.attr_count {
+                for i in n..q.attr_count {
+                    q.attributes[i] = 0
+                }
+            }
+            q.attr_count = n
+            if changed {
+                q.layout_stale = true
+            }
         }
         .VertexStreams => {
-            q.streams = [(0, 0); 16]
-            for i in 0..head.a.to_u64() {
+            let n = head.a.to_u64()
+            let changed = n != q.stream_count
+            for i in 0..n {
                 let p = at + 8 + i * 8
-                q.streams[i] = (std.ffi.Ptr.from_raw<u32>(p).read(), std.ffi.Ptr.from_raw<u32>(p + 4).read())
+                let stride = std.ffi.Ptr.from_raw<u32>(p).read()
+                let divisor = std.ffi.Ptr.from_raw<u32>(p + 4).read()
+                if q.streams[i].0 != stride || q.streams[i].1 != divisor {
+                    q.streams[i] = (stride, divisor)
+                    changed = true
+                }
             }
-            q.layout_stale = true
+            if n < q.stream_count {
+                for i in n..q.stream_count {
+                    q.streams[i] = (0, 0)
+                }
+            }
+            q.stream_count = n
+            if changed {
+                q.layout_stale = true
+            }
         }
         .Viewport => {
             q.viewport = .Some(cmd_get<[f32; 4]>(at, 1))

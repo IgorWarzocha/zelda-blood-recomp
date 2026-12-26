@@ -135,6 +135,15 @@ pub struct Recorder {
     cat_disps: u32
     cat_copies: u32
     cat_flushes: u32
+    /// Opt-in per-shader GPU timestamp profiler (`ZELDA_GPU_SHADER_STATS=1`).
+    pub shader_stats_enabled: bool
+    shader_pool: u64
+    pub shader_active: bool
+    shader_in_flight: bool
+    shader_timeline: u64
+    shader_count: u32
+    shader_dropped: u32
+    shader_tags: Vec<(u64, u64)>
     arena: vulkan_sys.CallArena
 }
 
@@ -145,6 +154,7 @@ const CAT_COPY: u8 = 3
 const CAT_CMP: u8 = 4
 const CAT_REP: u8 = 5
 priv const CAT_MAX_SPANS: u32 = 128
+priv const SHADER_MAX_SPANS: u32 = 4096
 
 priv const DRAW_COLOR_READ: Use = Use {
     stages: vulkan_sys.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
@@ -178,6 +188,7 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
     let rate_kernel: Option<RateKernel> = if g.device.caps.shading_rate.is_some() { .Some(RateKernel.new(mut g)?) } else { .None }
     let time_pool: u64 = 0
     let cat_pool: u64 = 0
+    let shader_pool: u64 = 0
     if g.stats_enabled && g.device.caps.timestamps && g.device.caps.host_query_reset {
         let info = vulkan_sys.VkQueryPoolCreateInfo.empty()
         info.query_type = vulkan_sys.VK_QUERY_TYPE_TIMESTAMP
@@ -192,6 +203,15 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
         let cout = g.arena.put_u64(0)
         if vulkan_sys.VulkanRaw.create_query_pool(g.device.raw, cinfo.put(mut g.arena), 0, cout) == vulkan_sys.VK_SUCCESS {
             cat_pool = g.arena.read_u64(cout)
+        }
+    }
+    if g.shader_stats_enabled && g.device.caps.timestamps && g.device.caps.host_query_reset {
+        let sinfo = vulkan_sys.VkQueryPoolCreateInfo.empty()
+        sinfo.query_type = vulkan_sys.VK_QUERY_TYPE_TIMESTAMP
+        sinfo.query_count = SHADER_MAX_SPANS * 2
+        let sout = g.arena.put_u64(0)
+        if vulkan_sys.VulkanRaw.create_query_pool(g.device.raw, sinfo.put(mut g.arena), 0, sout) == vulkan_sys.VK_SUCCESS {
+            shader_pool = g.arena.read_u64(sout)
         }
     }
     Recorder {
@@ -234,6 +254,14 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
         cat_disps: 0
         cat_copies: 0
         cat_flushes: 0
+        shader_stats_enabled: shader_pool != 0
+        shader_pool
+        shader_active: false
+        shader_in_flight: false
+        shader_timeline: 0
+        shader_count: 0
+        shader_dropped: 0
+        shader_tags: if shader_pool != 0 { Vec.with_capacity(SHADER_MAX_SPANS.to_u64()) } else { [] }
         arena: vulkan_sys.CallArena.new()
     }
 }
@@ -415,6 +443,7 @@ pub fn Recorder.interrupt(mut r: Recorder, mut g: Gpu) -> u64 needs { vulkan_sys
 
 /// Write the reports asked for so far.
 priv fn Recorder.write_reports(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_rep += 1 }
     let command = r.interrupt(mut g)?
     if r.cat_active { r.cat_flushes += 1 }
     r.cat_begin(command, CAT_REP)
@@ -424,6 +453,7 @@ priv fn Recorder.write_reports(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.V
 
 /// Everything recorded so far is about to be submitted.
 pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_rep += 1 }
     let command = r.interrupt(mut g)?
     if r.reports.is_waiting() {
         if r.cat_active { r.cat_flushes += 1 }
@@ -501,12 +531,74 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
         let s = r.ordering.stats
         if s.submits % 250 == 0 {
             let sub_ms = if r.time_samples > 0 { r.time_total_ns / (r.time_samples.to_f64() * 1_000_000.0) } else { 0.0 }
-            std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} sub_ms=${sub_ms}")
+            let int_other = s.end_rp_interrupt - s.end_rp_int_disp - s.end_rp_int_cmp - s.end_rp_int_rep
+            std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} int_disp=${s.end_rp_int_disp} int_cmp=${s.end_rp_int_cmp} int_rep=${s.end_rp_int_rep} int_other=${int_other} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} sub_ms=${sub_ms}")
             r.ordering.stats = GpuStats { enabled: true }
             r.time_total_ns = 0.0
             r.time_samples = 0
         }
     }
+}
+
+/// Begin per-shader GPU timestamp capture for the upcoming frame (`ZELDA_GPU_SHADER_STATS=1`).
+pub fn Recorder.shader_begin_frame(mut r: Recorder, g: Gpu) needs { vulkan_sys.VulkanRaw } {
+    if r.shader_pool == 0 || r.shader_in_flight || r.shader_active {
+        return
+    }
+    vulkan_sys.VulkanRaw.reset_query_pool(g.device.raw, r.shader_pool, 0, SHADER_MAX_SPANS * 2)
+    r.shader_count = 0
+    r.shader_dropped = 0
+    r.shader_tags.clear()
+    r.shader_active = true
+}
+
+/// Finish per-shader GPU timestamp capture for the frame completing at `timeline_value`.
+pub fn Recorder.shader_end_frame(mut r: Recorder, timeline_value: u64) {
+    if !r.shader_active {
+        return
+    }
+    r.shader_active = false
+    if r.shader_count > 0 {
+        r.shader_in_flight = true
+        r.shader_timeline = timeline_value
+    }
+}
+
+/// Collect completed per-shader GPU timestamps once the sampled frame has retired on GPU.
+pub fn Recorder.shader_take_results(
+    mut r: Recorder,
+    g: Gpu
+) -> Option<(Vec<(u64, u64, f64)>, u32)> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
+    if !r.shader_in_flight || r.shader_timeline > g.completed {
+        return .None
+    }
+    let n = r.shader_count.to_u64()
+    if n == 0 {
+        r.shader_in_flight = false
+        return .None
+    }
+    let qwords = n * 2
+    r.arena.clear()
+    let out = r.arena.reserve(qwords * 8)
+    let rc = vulkan_sys.VulkanRaw.get_query_pool_results(
+        g.device.raw, r.shader_pool, 0, qwords.to_u32(), qwords * 8, out, 8, vulkan_sys.VK_QUERY_RESULT_64_BIT
+    )
+    if rc != vulkan_sys.VK_SUCCESS {
+        r.arena.clear()
+        return .None
+    }
+    let spans: Vec<(u64, u64, f64)> = Vec.with_capacity(n)
+    for k in 0..n {
+        let t0 = r.arena.read_u64(out + (k * 2) * 8)
+        let t1 = r.arena.read_u64(out + (k * 2 + 1) * 8)
+        let ms = if t1 >= t0 { (t1 - t0).to_f64() * r.time_period / 1_000_000.0 } else { 0.0 }
+        let (a, b) = r.shader_tags[k]
+        spans.push((a, b, ms))
+    }
+    r.arena.clear()
+    let dropped = r.shader_dropped
+    r.shader_in_flight = false
+    .Some((spans, dropped))
 }
 
 /// Whether a report still to be written lands in something shaders read.
@@ -721,7 +813,21 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
         r.reports.count(g, command, d.count == .Every)?
     }
     r.bound.set(command, state, d, r.layouts, t.count, g.device.caps, mut r.arena)
-    d.call.record(command)
+    if r.shader_active {
+        if r.shader_count < SHADER_MAX_SPANS {
+            let q = r.shader_count * 2
+            vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, r.shader_pool, q)
+            d.call.record(command)
+            vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, r.shader_pool, q + 1)
+            r.shader_tags.push((d.shader_front, d.shader_frag))
+            r.shader_count += 1
+        } else {
+            r.shader_dropped += 1
+            d.call.record(command)
+        }
+    } else {
+        d.call.record(command)
+    }
     if d.reach.writes || !d.reach.stored.is_empty() {
         r.reached(d.reach, r.ordering.shaders)
     }
@@ -887,6 +993,7 @@ priv fn Recorder.open(
 }
 
 pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_disp += 1 }
     let command = r.interrupt(mut g)?
     if r.ordering.stats.enabled { r.ordering.stats.dispatches += 1 }
     if r.cat_active { r.cat_disps += 1 }
@@ -920,6 +1027,13 @@ pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulka
     if r.condition is .Some(c) {
         c.begin(command, mut r.arena)
     }
+    let timed = r.shader_active && r.shader_count < SHADER_MAX_SPANS
+    if r.shader_active && !timed {
+        r.shader_dropped += 1
+    }
+    if timed {
+        vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, r.shader_pool, r.shader_count * 2)
+    }
     match d.groups {
         .Count { x, y, z } => {
             vulkan_sys.VulkanRaw.cmd_dispatch(command, x, y, z)
@@ -927,6 +1041,11 @@ pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulka
         .Indirect { from } => {
             vulkan_sys.VulkanRaw.cmd_dispatch_indirect(command, from.buffer, from.offset)
         }
+    }
+    if timed {
+        vulkan_sys.VulkanRaw.cmd_write_timestamp2(command, vulkan_sys.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, r.shader_pool, r.shader_count * 2 + 1)
+        r.shader_tags.push((d.shader_tag, std.u64.MAX))
+        r.shader_count += 1
     }
     if r.condition is .Some(c) {
         c.end(command)
@@ -951,6 +1070,7 @@ pub fn Recorder.compare(
     mut g: Gpu,
     pairs: [Pair]
 ) -> Vec<Condition> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_cmp += 1 }
     let command = r.interrupt(mut g)?
     if r.ordering.stats.enabled {
         r.ordering.stats.compare_batches += 1
@@ -1002,13 +1122,16 @@ pub fn Recorder.signal(mut r: Recorder, mut g: Gpu, to: Span, value: u32, add: b
 
 /// Let go of everything once the commands recorded so far have finished.
 pub fn Recorder.retire(move r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
-    let Recorder { reports, conditions, masked, rate_kernel, rates, time_pool, cat_pool, arena, .. } = r
+    let Recorder { reports, conditions, masked, rate_kernel, rates, time_pool, cat_pool, shader_pool, arena, .. } = r
     arena.clear()
     if time_pool != 0 {
         g.retire(.Queries { raw: time_pool })?
     }
     if cat_pool != 0 {
         g.retire(.Queries { raw: cat_pool })?
+    }
+    if shader_pool != 0 {
+        g.retire(.Queries { raw: shader_pool })?
     }
     reports.retire(mut g)?
     conditions.retire(mut g)?

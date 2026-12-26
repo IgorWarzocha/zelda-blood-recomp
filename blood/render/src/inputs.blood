@@ -125,6 +125,10 @@ struct Inputs {
     ssbo_reads: [(u64, u64); 16]
     ubo_reads_mask: u32
     ssbo_reads_mask: u32
+    ubo_lo: u64
+    ubo_hi: u64
+    ssbo_lo: u64
+    ssbo_hi: u64
     hints: (u64, u32)
     hints_rev: u64
     directory: (u64, u32)
@@ -178,6 +182,10 @@ fn Inputs.new() -> Inputs {
         ssbo_reads: [(0, 0); 16]
         ubo_reads_mask: 0
         ssbo_reads_mask: 0
+        ubo_lo: std.u64.MAX
+        ubo_hi: 0
+        ssbo_lo: std.u64.MAX
+        ssbo_hi: 0
         hints: (0, 0)
         hints_rev: 0
         directory: (0, 0)
@@ -369,6 +377,8 @@ priv fn Inputs.gather(
         let full = driver_dirty == std.u32.MAX || n.hints_rev != rev
         if full {
             n.ubo_reads_mask = 0
+            n.ubo_lo = std.u64.MAX
+            n.ubo_hi = 0
             for bank in FIRST_BUFFER..ROOTS {
                 let next_bank = NO_BANK
                 if (p.buffers >> bank.to_u32()) & 1 != 0 {
@@ -389,6 +399,8 @@ priv fn Inputs.gather(
                             next_bank = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
                             n.ubo_reads[slot] = (sp.place, sp.bytes)
                             n.ubo_reads_mask |= 1u32 << slot.to_u32()
+                            if sp.place < n.ubo_lo { n.ubo_lo = sp.place }
+                            if sp.place + sp.bytes > n.ubo_hi { n.ubo_hi = sp.place + sp.bytes }
                         }
                     }
                 }
@@ -423,15 +435,23 @@ priv fn Inputs.gather(
                             next_bank = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
                             n.ubo_reads[slot] = (sp.place, sp.bytes)
                             n.ubo_reads_mask |= bit
+                            if sp.place < n.ubo_lo { n.ubo_lo = sp.place }
+                            if sp.place + sp.bytes > n.ubo_hi { n.ubo_hi = sp.place + sp.bytes }
                         }
                     }
                 }
                 n.set_bank(bank, next_bank)
             }
+            if n.ubo_reads_mask == 0 {
+                n.ubo_lo = std.u64.MAX
+                n.ubo_hi = 0
+            }
         }
         if full || (driver_dirty >> 16) != 0 {
             n.ssbo_reads_mask = 0
-            let next_hints = c.find_storage(p.analysis, b, mut n.ssbo_reads, mut n.ssbo_reads_mask, mut n.ssbo_cache, mut n.ssbo_found, mut n.ssbo_words)?
+            n.ssbo_lo = std.u64.MAX
+            n.ssbo_hi = 0
+            let next_hints = c.find_storage(p.analysis, b, mut n.ssbo_reads, mut n.ssbo_reads_mask, mut n.ssbo_lo, mut n.ssbo_hi, mut n.ssbo_cache, mut n.ssbo_found, mut n.ssbo_words)?
             if next_hints.0 != n.hints.0 || next_hints.1 != n.hints.1 {
                 n.hints = next_hints
                 n.dirty = true
@@ -645,6 +665,8 @@ priv fn Card.find_storage(
     b: Bindings,
     mut ssbo_reads: [(u64, u64); 16],
     mut ssbo_reads_mask: u32,
+    mut ssbo_lo: u64,
+    mut ssbo_hi: u64,
     mut cache: [(shader_banks.Range, gpu.Span, u64); 16],
     mut found: Vec<shader_banks.SsboHint>,
     mut words: Vec<u32>
@@ -673,6 +695,8 @@ priv fn Card.find_storage(
         }
         ssbo_reads[i] = (s.place, s.bytes)
         ssbo_reads_mask |= 1u32 << i.to_u32()
+        if s.place < ssbo_lo { ssbo_lo = s.place }
+        if s.place + s.bytes > ssbo_hi { ssbo_hi = s.place + s.bytes }
         if r.address % gpu.GUEST_PAGE == s.address % gpu.GUEST_PAGE && r.size <= std.u32.MAX.to_u64()
             && r.address + r.size <= gpu.PAGE_ENTRIES * gpu.GUEST_PAGE {
             found.push(shader_banks.SsboHint { guest: r.address, phys: s.address, bytes: r.size.to_u32(), access: access.to_u16(), slot: i.to_u8(), _pad: 0 })

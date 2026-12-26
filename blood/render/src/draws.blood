@@ -178,18 +178,34 @@ priv fn take_stage(
     reach.writes = reach.writes || v.writes_memory
 }
 
-priv fn take_reads(n: Inputs, mut reads: Vec<(u64, u64)>) {
-    let um = n.ubo_reads_mask
-    while um != 0 {
-        let slot = um.trailing_zeros().to_u64()
-        um &= um - 1
-        reads.push(n.ubo_reads[slot])
+@inline
+priv fn pack_shader_tag(at: u64, variant: u64) -> u64 {
+    (at << 16) | (variant & 0xffff)
+}
+
+@inline
+priv fn take_reads(n: Inputs, rlo: u64, rhi: u64, mut reads: Vec<(u64, u64)>) {
+    if n.ubo_reads_mask != 0 && n.ubo_lo < rhi && n.ubo_hi > rlo {
+        let um = n.ubo_reads_mask
+        while um != 0 {
+            let slot = um.trailing_zeros().to_u64()
+            um &= um - 1
+            let r = n.ubo_reads[slot]
+            if r.0 < rhi && r.0 + r.1 > rlo {
+                reads.push(r)
+            }
+        }
     }
-    let sm = n.ssbo_reads_mask
-    while sm != 0 {
-        let slot = sm.trailing_zeros().to_u64()
-        sm &= sm - 1
-        reads.push(n.ssbo_reads[slot])
+    if n.ssbo_reads_mask != 0 && n.ssbo_lo < rhi && n.ssbo_hi > rlo {
+        let sm = n.ssbo_reads_mask
+        while sm != 0 {
+            let slot = sm.trailing_zeros().to_u64()
+            sm &= sm - 1
+            let r = n.ssbo_reads[slot]
+            if r.0 < rhi && r.0 + r.1 > rlo {
+                reads.push(r)
+            }
+        }
     }
 }
 
@@ -325,12 +341,13 @@ fn Lane.draw(
         take_stage(q.inputs[FRAGMENT], fv, ampere_spirv.Stage.Fragment.native_index(), vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, mut push, mut reach)
     }
     if w.card.recorder.reports.has_places() {
-        take_reads(q.inputs[front], mut reach.reads)
+        let (rlo, rhi) = w.card.recorder.reports.bounds()
+        take_reads(q.inputs[front], rlo, rhi, mut reach.reads)
         if before.is_some() {
-            take_reads(q.inputs[TASK], mut reach.reads)
+            take_reads(q.inputs[TASK], rlo, rhi, mut reach.reads)
         }
         if pixels.is_some() {
-            take_reads(q.inputs[FRAGMENT], mut reach.reads)
+            take_reads(q.inputs[FRAGMENT], rlo, rhi, mut reach.reads)
         }
     }
 
@@ -441,6 +458,10 @@ fn Lane.draw(
 
     let writes = q.state.writes(q.attached.formats.count)
     let changes_memory = reach.writes
+    let shader_front = if w.card.recorder.shader_active { pack_shader_tag(main, q.inputs[front].variant) } else { std.u64.MAX }
+    let shader_frag = if w.card.recorder.shader_active {
+        if pixels is .Some(f) { pack_shader_tag(f, q.inputs[FRAGMENT].variant) } else { std.u64.MAX }
+    } else { std.u64.MAX }
     let draw = gpu.Draw {
         pipeline
         rated: w.card.gpu.device.caps.shading_rate.is_some()
@@ -453,6 +474,8 @@ fn Lane.draw(
         call
         count: if q.counting { .Every } else { .No }
         reach
+        shader_front
+        shader_frag
     }
     let drawn = try w.card.recorder.draw(mut w.card.gpu, q.attached.targets, q.state, draw)
     q.push = draw.push
@@ -589,7 +612,8 @@ fn Lane.dispatch(
     let comp = w.shaders.used(q.inputs[COMPUTE])
     take_stage(q.inputs[COMPUTE], comp, ampere_spirv.Stage.Compute.native_index(), vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, mut push, mut reach)
     if w.card.recorder.reports.has_places() {
-        take_reads(q.inputs[COMPUTE], mut reach.reads)
+        let (rlo, rhi) = w.card.recorder.reports.bounds()
+        take_reads(q.inputs[COMPUTE], rlo, rhi, mut reach.reads)
     }
     let pipeline = w.pipelines.compute(comp)?
     w.card.textures.settle(mut w.card.gpu, mut w.card.recorder, [])?
@@ -599,7 +623,8 @@ fn Lane.dispatch(
         w.patch(q.inputs[COMPUTE], from, 0)?
         run = .Indirect { from }
     }
-    let disp = gpu.Dispatch { pipeline, push, groups: run, reach }
+    let shader_tag = if w.card.recorder.shader_active { pack_shader_tag(main, q.inputs[COMPUTE].variant) } else { std.u64.MAX }
+    let disp = gpu.Dispatch { pipeline, push, groups: run, reach, shader_tag }
     let dispatched = try w.card.recorder.dispatch(mut w.card.gpu, disp)
     q.push = disp.push
     q.stored = disp.reach.stored

@@ -44,8 +44,7 @@ struct Program {
     stages: [u64; 8]
 }
 
-priv const PROG_CACHE_SIZE: u64 = 4096
-priv const PROG_CACHE_MASK: u64 = PROG_CACHE_SIZE - 1
+priv const PROG_TABLE_INIT: u64 = 256
 
 @derive(Copy)
 priv struct ProgSlot {
@@ -53,6 +52,36 @@ priv struct ProgSlot {
     key: u64
     /// `shader_index + 1`, or 0 when none.
     stages: [u32; 8]
+}
+
+@overflow(wrap)
+@inline
+priv fn prog_hash(id: u32) -> u64 {
+    let x = id.to_u64() * 0x9e3779b97f4a7c15
+    x ^ (x >> 32)
+}
+
+priv fn pack_program(id: u32, p: Program) -> Option<ProgSlot> {
+    let packed: [u32; 8] = [0; 8]
+    for i in 0..8 {
+        if p.stages[i] > std.u32.MAX.to_u64() {
+            return .None
+        }
+        packed[i] = p.stages[i].to_u32()
+    }
+    .Some(ProgSlot { key: id.to_u64() + 1, stages: packed })
+}
+
+priv fn prog_table_put(mut table: Vec<ProgSlot>, mask: u64, slot: ProgSlot) {
+    let idx = prog_hash((slot.key - 1).to_u32()) & mask
+    loop {
+        let k = table[idx].key
+        if k == 0 || k == slot.key {
+            table[idx] = slot
+            return
+        }
+        idx = (idx + 1) & mask
+    }
 }
 
 linear struct Shaders {
@@ -64,8 +93,10 @@ linear struct Shaders {
     programs: Map<u32, Program>
     /// Bumped whenever `programs` changes.
     programs_rev: u64
-    /// Direct-mapped program lookup cache to avoid `Map` hashing per draw.
-    priv prog_cache: Vec<ProgSlot>
+    /// Collision-free open-addressed lookup table of all installed programs (<= 25% load).
+    priv prog_table: Vec<ProgSlot>
+    priv prog_mask: u64
+    priv prog_overflow: bool
     priv has_zero_program: bool
     /// Mesh shaders read together with the task shader before them.
     priv pairs: Map<(u64, u64), u64>
@@ -86,7 +117,9 @@ fn Shaders.new(
 ) -> Shaders needs { std.sys.Fs } {
     Shaders {
         all: [], facts: [], own: [], known: Map.new(), programs: Map.new(), programs_rev: 1
-        prog_cache: Vec.filled(PROG_CACHE_SIZE, ProgSlot { key: 0, stages: [0; 8] })
+        prog_table: Vec.filled(PROG_TABLE_INIT, ProgSlot { key: 0, stages: [0; 8] })
+        prog_mask: PROG_TABLE_INIT - 1
+        prog_overflow: false
         has_zero_program: false, pairs: Map.new()
         kit, habits: Habits.load(habits), jobs, claims, outcomes
     }
@@ -153,21 +186,22 @@ fn Shaders.install(mut s: Shaders, id: u32, sources: [nvn_api.ShaderSource]) fai
     if id == 0 {
         s.has_zero_program = true
     }
-    let idx = id.to_u64() & PROG_CACHE_MASK
-    let key = id.to_u64() + 1
-    let packed: [u32; 8] = [0; 8]
-    let fits = true
-    for i in 0..8 {
-        if made.stages[i] > std.u32.MAX.to_u64() {
-            fits = false
-            break
+    if pack_program(id, made) is .Some(slot) {
+        if s.programs.len() * 4 >= s.prog_table.len() {
+            let new_len = s.prog_table.len() * 2
+            let new_mask = new_len - 1
+            let grown: Vec<ProgSlot> = Vec.filled(new_len, ProgSlot { key: 0, stages: [0; 8] })
+            for existing in s.prog_table {
+                if existing.key != 0 {
+                    prog_table_put(mut grown, new_mask, existing)
+                }
+            }
+            s.prog_table = grown
+            s.prog_mask = new_mask
         }
-        packed[i] = made.stages[i].to_u32()
-    }
-    if fits {
-        s.prog_cache[idx] = ProgSlot { key, stages: packed }
-    } else if s.prog_cache[idx].key == key {
-        s.prog_cache[idx].key = 0
+        prog_table_put(mut s.prog_table, s.prog_mask, slot)
+    } else {
+        s.prog_overflow = true
     }
 }
 
@@ -177,12 +211,20 @@ fn Shaders.bound_id(s: Shaders, id: u32, stage: u64) -> Option<u64> {
     if id == 0 && !s.has_zero_program {
         return .None
     }
-    let idx = id.to_u64() & PROG_CACHE_MASK
-    if s.prog_cache[idx].key == id.to_u64() + 1 {
-        let v = s.prog_cache[idx].stages[stage]
-        return if v == 0 { .None } else { .Some(v.to_u64() - 1) }
+    let key = id.to_u64() + 1
+    let mask = s.prog_mask
+    let idx = prog_hash(id) & mask
+    loop {
+        let k = s.prog_table[idx].key
+        if k == key {
+            let v = s.prog_table[idx].stages[stage]
+            return if v == 0 { .None } else { .Some(v.to_u64() - 1) }
+        }
+        if k == 0 {
+            return if s.prog_overflow { s.bound_id_slow(id, stage) } else { .None }
+        }
+        idx = (idx + 1) & mask
     }
-    s.bound_id_slow(id, stage)
 }
 
 priv fn Shaders.bound_id_slow(s: Shaders, id: u32, stage: u64) -> Option<u64> {

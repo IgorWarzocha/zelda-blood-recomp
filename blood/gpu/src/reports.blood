@@ -465,6 +465,12 @@ pub fn Reports.has_places(r: Reports) -> bool {
     !r.places.is_empty()
 }
 
+/// Envelope `[low, high)` covering all pending report destinations.
+@inline
+pub fn Reports.bounds(r: Reports) -> (u64, u64) {
+    (r.low, r.high)
+}
+
 pub fn Reports.is_full(r: Reports) -> bool {
     r.rows.len() >= MOST_ROWS * ROW
 }

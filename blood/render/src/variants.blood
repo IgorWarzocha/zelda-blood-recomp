@@ -68,6 +68,8 @@ struct Variant {
     flat: bool
     writes_memory: bool
     first_instance: bool
+    control_flow: ampere_spirv.ControlFlow
+    early_z: bool
 }
 
 /// What reading a shader's code tells.
@@ -331,6 +333,25 @@ fn Prepared.find(p: Prepared, choice: Choice) -> Option<u64> {
     .None
 }
 
+/// True when the SPIR-V header declares `OpExecutionMode ... EarlyFragmentTests`.
+priv fn has_early_z(spirv: [u32]) -> bool {
+    let i: u64 = 5
+    let n = spirv.len()
+    while i < n {
+        let word = spirv[i]
+        let op = word & 0xffff
+        let wc = (word >> 16).to_u64()
+        if wc == 0 || i + wc > n || op == 54 {
+            break
+        }
+        if op == 16 && wc >= 3 && spirv[i + 2] == 9 {
+            return true
+        }
+        i += wc
+    }
+    false
+}
+
 priv fn describe(
     k: Kit,
     a: ampere_spirv.Analysis,
@@ -411,6 +432,8 @@ priv fn describe(
         row: if artifact.interface.writes_shading_rate { chosen_row(artifact.spirv) } else { .First }
         writes_memory: artifact.interface.global_access & ampere_spirv.ACCESS_WRITE != 0
         first_instance: artifact.interface.first_instance_constant
+        control_flow: artifact.interface.control_flow
+        early_z: if artifact.stage == .Fragment { has_early_z(artifact.spirv) } else { false }
         code: gpu.ShaderStage {
             stage: bit
             spirv: artifact.spirv.clone()

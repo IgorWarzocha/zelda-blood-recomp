@@ -114,6 +114,8 @@ pub struct Gpu {
     pub completed: u64
     /// True when `ZELDA_GPU_STATS` is enabled at startup.
     pub stats_enabled: bool
+    /// True when `ZELDA_GPU_SHADER_STATS` is enabled at startup.
+    pub shader_stats_enabled: bool
     /// What the next submission must wait for.
     first: Vec<Wait>
     pool: u64
@@ -152,7 +154,11 @@ pub fn Gpu.open(
         .Some(v) => v != "" && v != "0"
         .None => false
     }
-    Gpu.start(move device, queue, true, allocator, move heap, stats_enabled)?
+    let shader_stats_enabled = match std.sys.Env.var("ZELDA_GPU_SHADER_STATS") {
+        .Some(v) => v != "" && v != "0"
+        .None => false
+    }
+    Gpu.start(move device, queue, true, allocator, move heap, stats_enabled, shader_stats_enabled)?
 }
 
 /// A second recorder on the same device for the window's own thread. It must be
@@ -161,7 +167,7 @@ pub fn Gpu.window_peer(
     g: Gpu
 ) -> Gpu needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let heap = DescriptorHeap.new(g.device, g.allocator, WINDOW_HEAP_BYTES, WINDOW_HEAP_BYTES)?
-    Gpu.start(g.device.clone(), g.device.host_queue, false, g.allocator, move heap, false)?
+    Gpu.start(g.device.clone(), g.device.host_queue, false, g.allocator, move heap, false, false)?
 }
 
 priv fn Gpu.start(
@@ -170,7 +176,8 @@ priv fn Gpu.start(
     owner: bool,
     allocator: Allocator,
     move heap: DescriptorHeap,
-    stats_enabled: bool
+    stats_enabled: bool,
+    shader_stats_enabled: bool
 ) -> Gpu needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let timeline = Timeline.new(device)?
     let a = vulkan_sys.CallArena.new()
@@ -188,6 +195,7 @@ priv fn Gpu.start(
         timeline
         completed: 0
         stats_enabled
+        shader_stats_enabled
         first: []
         pool: a.read_u64(out)
         idle: []
