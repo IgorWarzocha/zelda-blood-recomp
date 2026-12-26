@@ -131,7 +131,8 @@ fn World.is_ahead_of(w: World, f: nvn_api.Front, m: nvn_api.Moment) -> bool {
 }
 
 /// What follows sees everything that was done before, on any queue.
-fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    w.card.flush_uploads()?
     w.card.recorder.barrier(mut w.card.gpu, ALL_BARRIERS)?
     w.card.verdicts.clear()
     w.card.mesh_sizes.clear()
@@ -186,6 +187,9 @@ fn World.report(
         fail Fault { why: "report that is not aligned", value: address }
     }
     let to = w.card.space.span(mut w.card.gpu, address, REPORT_BYTES)?
+    if w.card.upload_overlaps_place(to.place, to.bytes) {
+        w.card.flush_uploads()?
+    }
     if head.op == .ReportSamples {
         w.card.recorder.report_samples(mut w.card.gpu, to)?
     } else {
@@ -240,6 +244,7 @@ fn World.show(
     interval: u32,
     shown: nvn_api.Moment
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    w.card.flush_uploads()?
     w.passed[shown.line().to_u64()] = shown.count()
     w.card.written.clear()
     if w.scene.take() is .Some(s) {
@@ -320,6 +325,7 @@ fn World.submit(
     mut w: World,
     f: nvn_api.Front
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
+    w.card.flush_uploads()?
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
     w.card.recorder.finish(mut w.card.gpu)?

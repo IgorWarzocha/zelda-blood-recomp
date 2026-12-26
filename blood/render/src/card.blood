@@ -46,6 +46,7 @@ struct MeshSizes {
     priv hi: u64
     wanted: Vec<u64>
     seen: Set<u64>
+    written: Vec<(u64, u64)>
     priv words: Vec<u32>
     priv copies: Vec<(gpu.Span, gpu.Span)>
     priv sources: Vec<gpu.Span>
@@ -60,6 +61,7 @@ fn MeshSizes.new() -> MeshSizes {
         hi: 0
         wanted: Vec.with_capacity(64)
         seen: Set.new()
+        written: Vec.with_capacity(32)
         words: Vec.with_capacity(64 * 3)
         copies: Vec.with_capacity(64)
         sources: Vec.with_capacity(64)
@@ -168,6 +170,28 @@ fn Card.prepare_mesh_sizes(
     prep_res?
 }
 
+/// A deferred `Op.Upload` (`nvnCommandBufferUpdateUniformBuffer`) whose bytes
+/// live in a host-written `Gpu.operands` slice for in-pass UBO reads until
+/// flushed to real guest VRAM at pass end or before any BDA/non-UBO observer.
+@derive(Copy)
+struct PendingUpload {
+    guest_addr: u64
+    place: u64
+    bytes: u64
+    target: gpu.Span
+    operand: gpu.Span
+}
+
+@derive(Copy)
+enum UploadLookup {
+    None
+    Exact { address: u64 }
+    Partial
+}
+
+priv const MAX_DEFERRED_UPLOAD_BYTES: u64 = 65536
+priv const MAX_PENDING_UPLOADS: u64 = 32
+
 struct Card {
     gpu: gpu.Gpu
     recorder: gpu.Recorder
@@ -186,6 +210,14 @@ struct Card {
     revision: u64
     verdicts: Verdicts
     mesh_sizes: MeshSizes
+    /// Deferred in-pass uniform-buffer uploads not yet copied to real guest VRAM.
+    pending_uploads: Vec<PendingUpload>
+    uploads_rev: u64
+    uploads_lo: u64
+    uploads_hi: u64
+    uploads_guest_lo: u64
+    uploads_guest_hi: u64
+    priv upload_copies: Vec<(gpu.Span, gpu.Span)>
     /// Where it did so in this frame, as far as it was told to.
     written: Vec<(u64, u64)>
     /// Pools of bare addresses.
@@ -219,7 +251,10 @@ fn Card.new(move g: gpu.Gpu, move r: gpu.Recorder, move space: graphics.Space, m
     Card {
         gpu: g, recorder: r, space, textures, tables: graphics.Descriptors.new(), known: Map.new()
         known_cache: Vec.filled(KNOWN_CACHE_SLOTS, (0u64, EMPTY_KNOWN))
-        pools: Map.new(), pools_revision: 1, revision: 1, verdicts: Verdicts.new(), mesh_sizes: MeshSizes.new(), written: [], bare: [], floating: Map.new()
+        pools: Map.new(), pools_revision: 1, revision: 1, verdicts: Verdicts.new(), mesh_sizes: MeshSizes.new()
+        pending_uploads: Vec.with_capacity(8), uploads_rev: 1
+        uploads_lo: std.u64.MAX, uploads_hi: 0, uploads_guest_lo: std.u64.MAX, uploads_guest_hi: 0
+        upload_copies: Vec.with_capacity(8), written: [], bare: [], floating: Map.new()
     }
 }
 
@@ -252,6 +287,148 @@ fn Card.wrote(mut c: Card, s: gpu.Span) {
     c.written.push((s.place, s.bytes))
 }
 
+@inline
+fn Card.upload_overlaps_guest(c: Card, addr: u64, bytes: u64) -> bool {
+    if c.pending_uploads.is_empty() || bytes == 0 || addr >= c.uploads_guest_hi {
+        return false
+    }
+    if addr < c.uploads_guest_lo && bytes <= c.uploads_guest_lo - addr {
+        return false
+    }
+    let end = if addr <= std.u64.MAX - bytes { addr + bytes } else { std.u64.MAX }
+    for u in c.pending_uploads {
+        if addr < u.guest_addr + u.bytes && u.guest_addr < end {
+            return true
+        }
+    }
+    false
+}
+
+@inline
+fn Card.upload_overlaps_place(c: Card, place: u64, bytes: u64) -> bool {
+    if c.pending_uploads.is_empty() || bytes == 0 || place >= c.uploads_hi {
+        return false
+    }
+    if place < c.uploads_lo && bytes <= c.uploads_lo - place {
+        return false
+    }
+    let end = if place <= std.u64.MAX - bytes { place + bytes } else { std.u64.MAX }
+    for u in c.pending_uploads {
+        if place < u.place + u.bytes && u.place < end {
+            return true
+        }
+    }
+    false
+}
+
+fn Card.find_pending_upload(c: Card, addr: u64, bytes: u64) -> UploadLookup {
+    if c.pending_uploads.is_empty() || bytes == 0 || addr >= c.uploads_guest_hi {
+        return .None
+    }
+    if addr < c.uploads_guest_lo && bytes <= c.uploads_guest_lo - addr {
+        return .None
+    }
+    let end = if addr <= std.u64.MAX - bytes { addr + bytes } else { std.u64.MAX }
+    for u in c.pending_uploads {
+        let u_end = u.guest_addr + u.bytes
+        if addr < u_end && u.guest_addr < end {
+            if addr >= u.guest_addr && end <= u_end {
+                return .Exact { address: u.operand.address + (addr - u.guest_addr) }
+            }
+            return .Partial
+        }
+    }
+    .None
+}
+
+/// Flush all deferred in-pass `Op.Upload`s into real guest VRAM in one
+/// coalesced batch transfer.
+fn Card.flush_uploads(
+    mut c: Card
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    if c.pending_uploads.is_empty() {
+        return
+    }
+    let copies = std.mem.replace(mut c.upload_copies, [])
+    copies.clear()
+    for u in c.pending_uploads {
+        copies.push((u.operand, u.target))
+    }
+    let res = try c.recorder.write_memory_spans_batch(mut c.gpu, copies)
+    c.upload_copies = copies
+    res?
+    for u in c.pending_uploads {
+        c.wrote(u.target)
+    }
+    c.pending_uploads.clear()
+    c.uploads_lo = std.u64.MAX
+    c.uploads_hi = 0
+    c.uploads_guest_lo = std.u64.MAX
+    c.uploads_guest_hi = 0
+    c.uploads_rev += 1
+}
+
+/// Defer a small aligned `Op.Upload` (`nvnCommandBufferUpdateUniformBuffer`)
+/// into `Gpu.operands` so in-pass non-BDA draws can read it directly without
+/// tearing down the render pass, flushing to real guest VRAM on pass exit or
+/// before any BDA/non-UBO observer.
+fn Card.defer_upload(
+    mut c: Card,
+    address: u64,
+    bytes: [u8]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    let n = bytes.len()
+    if n == 0 {
+        return
+    }
+    if n > MAX_DEFERRED_UPLOAD_BYTES || address % 4 != 0 || n % 4 != 0 || c.pending_uploads.len() >= MAX_PENDING_UPLOADS {
+        c.flush_uploads()?
+        c.upload(address, bytes)?
+        return
+    }
+    let target = c.space.span(mut c.gpu, address, n)?
+    if c.textures.is_ahead(target.place, target.bytes)
+        || (c.recorder.reports.has_places() && c.recorder.reports.touches(target.place, target.bytes)) {
+        c.flush_uploads()?
+        c.upload(address, bytes)?
+        return
+    }
+    let addr_end = if address <= std.u64.MAX - n { address + n } else { std.u64.MAX }
+    let place_end = if target.place <= std.u64.MAX - n { target.place + n } else { std.u64.MAX }
+    let exact_idx: Option<u64> = .None
+    let partial = false
+    for i in 0..c.pending_uploads.len() {
+        let u = c.pending_uploads[i]
+        let g_hit = address < u.guest_addr + u.bytes && u.guest_addr < addr_end
+        let p_hit = target.place < u.place + u.bytes && u.place < place_end
+        if g_hit || p_hit {
+            if u.guest_addr == address && u.place == target.place && u.bytes == n {
+                exact_idx = .Some(i)
+            } else {
+                partial = true
+                break
+            }
+        }
+    }
+    if partial {
+        c.flush_uploads()?
+        exact_idx = .None
+    }
+    let operand = c.gpu.put_operand_bytes(bytes)?.span(n)
+    if exact_idx is .Some(i) {
+        c.pending_uploads[i].operand = operand
+    } else {
+        c.pending_uploads.push(PendingUpload { guest_addr: address, place: target.place, bytes: n, target, operand })
+        if target.place < c.uploads_lo { c.uploads_lo = target.place }
+        if place_end > c.uploads_hi { c.uploads_hi = place_end }
+        if address < c.uploads_guest_lo { c.uploads_guest_lo = address }
+        if addr_end > c.uploads_guest_hi { c.uploads_guest_hi = addr_end }
+    }
+    c.verdicts.wrote(target.place, n)
+    c.mesh_sizes.wrote(target.place, n)
+    c.uploads_rev += 1
+}
+
 fn Card.add_pool(
     mut c: Card,
     spec: graphics.PoolSpec
@@ -266,6 +443,7 @@ fn Card.drop_pool(
     mut c: Card,
     pool: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    c.flush_uploads()?
     if c.space.place_of(pool) is .Some((place, bytes)) {
         c.textures.forget(mut c.gpu, mut c.recorder, place, bytes)?
         c.tables.forget(mut c.textures, mut c.gpu, mut c.recorder, place, bytes)?
@@ -336,6 +514,7 @@ fn Card.place(
     mut c: Card,
     pieces: [nvn_api.Piece]
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    c.flush_uploads()?
     for p in pieces {
         let to: Option<(u64, u64)> = if p.pool == 0 { .None } else { .Some((p.pool, p.offset)) }
         c.space.redirect(mut c.gpu, p.address, p.bytes, to)?

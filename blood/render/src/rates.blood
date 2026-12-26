@@ -100,6 +100,16 @@ priv fn packed(rows: [u32; 16]) -> u64 {
 }
 
 priv fn split(palettes: [u64; 16]) -> Split fails { Fault } {
+    let all_full = true
+    for r in 0..16 {
+        if palettes[r] != FULL_RATE {
+            all_full = false
+            break
+        }
+    }
+    if all_full {
+        return NO_SPLIT
+    }
     let table: [[u32; 16]; 16] = [[0; 16]; 16]
     let same = true
     for r in 0..16 {
@@ -165,43 +175,105 @@ priv fn split(palettes: [u64; 16]) -> Split fails { Fault } {
     Split { rows: packed(rows), columns, op }
 }
 
-@derive(Copy, Eq)
-priv struct RateKey {
-    palettes: [u64; 16]
+priv const RATE_CACHE_SLOTS: u64 = 8
+
+@derive(Copy)
+priv struct RateEntry {
     row: Row
     samples: u32
     masked: bool
-}
-
-/// The last palette worked out; the game rarely changes it.
-struct Rates {
-    key: Option<RateKey>
+    full: bool
+    palettes: [u64; 16]
     split: Split
 }
 
+priv const EMPTY_RATE_ENTRY: RateEntry = RateEntry {
+    row: .First
+    samples: 0
+    masked: false
+    full: true
+    palettes: [0; 16]
+    split: NO_SPLIT
+}
+
+@inline
+priv fn rate_entry_matches(e: RateEntry, palettes: [u64; 16], row: Row, samples: u32, masked: bool) -> bool {
+    if e.samples != samples || e.masked != masked || e.row != row {
+        return false
+    }
+    match row {
+        .First => e.palettes[0] == palettes[0]
+        .Always(n) => e.palettes[n] == palettes[n]
+        .Any => {
+            for i in 0..16 {
+                if e.palettes[i] != palettes[i] {
+                    return false
+                }
+            }
+            true
+        }
+    }
+}
+
+/// Small cache of recently resolved shading-rate palettes so alternating
+/// shaders inside a render pass never thrash `split()`.
+struct Rates {
+    entries: [RateEntry; 8]
+    count: u64
+    last: u64
+    next: u64
+}
+
 fn Rates.new() -> Rates {
-    Rates { key: .None, split: NO_SPLIT }
+    Rates { entries: [EMPTY_RATE_ENTRY; 8], count: 0, last: 0, next: 0 }
 }
 
 /// `masked` says the fragment shader writes its own coverage.
-fn Rates.find(
+/// Returns `.None` when every pixel is shaded at full 1x1 rate.
+fn Rates.find_in(
     mut r: Rates,
     caps: gpu.Caps,
-    palettes: [u64; 16],
+    q: Registers,
     row: Row,
     samples: u32,
     masked: bool
-) -> Split fails { Fault, gpu.Error } {
-    let key = RateKey { palettes, row, samples, masked }
-    if r.key == .Some(key) {
-        return r.split
+) -> Option<Split> fails { Fault, gpu.Error } {
+    match row {
+        .First => {
+            if q.palettes[0] == FULL_RATE {
+                return .None
+            }
+        }
+        .Always(n) => {
+            if q.palettes[n] == FULL_RATE {
+                return .None
+            }
+        }
+        .Any => {}
+    }
+    let count = r.count
+    if count > 0 {
+        let last = r.last
+        if rate_entry_matches(r.entries[last], q.palettes, row, samples, masked) {
+            return if r.entries[last].full { .None } else { .Some(r.entries[last].split) }
+        }
+        for i in 0..count {
+            if i == last {
+                continue
+            }
+            if rate_entry_matches(r.entries[i], q.palettes, row, samples, masked) {
+                r.last = i
+                return if r.entries[i].full { .None } else { .Some(r.entries[i].split) }
+            }
+        }
     }
     let made = match row {
-        .Any => split(palettes)?
-        .First => Split { columns: decode(palettes[0])?, ..NO_SPLIT }
-        .Always(n) => Split { columns: decode(palettes[n])?, ..NO_SPLIT }
+        .Any => split(q.palettes)?
+        .First => Split { columns: decode(q.palettes[0])?, ..NO_SPLIT }
+        .Always(n) => Split { columns: decode(q.palettes[n])?, ..NO_SPLIT }
     }
-    if !made.is_full() {
+    let full_rate = made.is_full()
+    if !full_rate {
         let .Some(has) = caps.shading_rate else {
             fail Fault { why: "the card has no coarse shading", value: 0 }
         }
@@ -216,8 +288,17 @@ fn Rates.find(
             made.columns[i] = has.refine(made.columns[i], full, samples)?
         }
         made.rows = rows
+        full_rate = made.is_full()
     }
-    r.split = made
-    r.key = .Some(key)
-    made
+    let slot = if count < RATE_CACHE_SLOTS {
+        r.count = count + 1
+        count
+    } else {
+        let s = r.next
+        r.next = (s + 1) % RATE_CACHE_SLOTS
+        s
+    }
+    r.entries[slot] = RateEntry { row, samples, masked, full: full_rate, palettes: q.palettes, split: made }
+    r.last = slot
+    if full_rate { .None } else { .Some(made) }
 }

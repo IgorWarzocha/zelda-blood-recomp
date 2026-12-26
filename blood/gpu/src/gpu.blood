@@ -295,6 +295,24 @@ pub fn Gpu.put_operands(mut g: Gpu, words: [u32]) -> Staged needs { vulkan_sys.V
     Staged { buffer: page.raw, offset, address: page.address + offset }
 }
 
+/// Copy raw bytes into the card's own operand memory (host-coherent,
+/// device-local, `SHADER_DEVICE_ADDRESS | TRANSFER_SRC`) for the current
+/// submission.
+pub fn Gpu.put_operand_bytes(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    let n = bytes.len()
+    if g.open.command != 0 {
+        let offset = align(g.op_used, UPLOAD_ALIGNMENT)
+        if offset <= g.op_size && n <= g.op_size - offset {
+            g.op_used = offset + n
+            g.op_page.write(offset, bytes)?
+            return Staged { buffer: g.op_page.raw, offset, address: g.op_page.address + offset }
+        }
+    }
+    let (page, offset) = g.room(true, n)?
+    page.write(offset, bytes)?
+    Staged { buffer: page.raw, offset, address: page.address + offset }
+}
+
 /// Space for `bytes` in an upload page of the commands being recorded.
 priv fn Gpu.room(mut g: Gpu, on_card: bool, bytes: u64) -> (Buffer, u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if on_card && g.open.command != 0 {

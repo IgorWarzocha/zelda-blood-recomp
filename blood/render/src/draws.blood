@@ -351,7 +351,15 @@ priv fn Lane.draw_active(
 
     let rev = w.card.revision + w.card.textures.revision
     if q.registers.targets_stale || q.revision != rev {
+        w.card.flush_uploads()?
         q.sync_targets(mut w, rev)?
+    }
+    if !w.card.pending_uploads.is_empty() {
+        if q.registers.condition is .Some(cond) {
+            if w.card.upload_overlaps_guest(cond.address, 24) {
+                w.card.flush_uploads()?
+            }
+        }
     }
     q.settle_condition(mut w)?
 
@@ -373,6 +381,34 @@ priv fn Lane.draw_active(
         .IndexedIndirect { kind, indices, .. } => .Some(w.card.indices(indices, kind, 0)?)
         _ => .None
     }
+    if !w.card.pending_uploads.is_empty() {
+        let must_flush = false
+        if arguments is .Some(from) {
+            must_flush = must_flush || w.card.upload_overlaps_place(from.place, from.bytes)
+        }
+        if index is .Some((idx_span, _)) {
+            must_flush = must_flush || w.card.upload_overlaps_place(idx_span.place, idx_span.bytes)
+        }
+        if !must_flush {
+            let f_front = w.shaders.prepare(mut w.card.gpu, main)?
+            must_flush = (w.shaders.facts[f_front].analysis.global_access & (ampere_spirv.ACCESS_READ | ampere_spirv.ACCESS_WRITE)) != 0
+        }
+        if !must_flush {
+            if before is .Some(t) {
+                let f_task = w.shaders.prepare(mut w.card.gpu, t)?
+                must_flush = (w.shaders.facts[f_task].analysis.global_access & (ampere_spirv.ACCESS_READ | ampere_spirv.ACCESS_WRITE)) != 0
+            }
+        }
+        if !must_flush {
+            if pixels is .Some(f) {
+                let f_frag = w.shaders.prepare(mut w.card.gpu, f)?
+                must_flush = (w.shaders.facts[f_frag].analysis.global_access & (ampere_spirv.ACCESS_READ | ampere_spirv.ACCESS_WRITE)) != 0
+            }
+        }
+        if must_flush {
+            w.card.flush_uploads()?
+        }
+    }
     let restart = false
     if index is .Some((_, format)) {
         if q.registers.raster.restart is .Some(value) {
@@ -389,6 +425,9 @@ priv fn Lane.draw_active(
     }
 
     let part = w.part_of(pixels)
+    if part.is_some() {
+        w.card.flush_uploads()?
+    }
     if part == .Some(.Origin) {
         q.catch_world(mut w)?
     }
@@ -411,6 +450,7 @@ priv fn Lane.draw_active(
     }
     let post_rev = w.card.revision + w.card.textures.revision
     if post_rev != q.revision {
+        w.card.flush_uploads()?
         q.sync_targets(mut w, post_rev)?
     }
     let push = std.mem.replace(mut q.push, [])
@@ -492,6 +532,14 @@ priv fn Lane.draw_active(
     q.streams.clear()
     if !meshes {
         q.fill_streams(mut w)?
+        if !w.card.pending_uploads.is_empty() {
+            for s in q.streams {
+                if w.card.upload_overlaps_place(s.from.place, s.from.bytes) {
+                    w.card.flush_uploads()?
+                    break
+                }
+            }
+        }
     }
     let streams = std.mem.replace(mut q.streams, [])
 
@@ -535,7 +583,6 @@ priv fn Lane.draw_active(
     }
 
     let writes = q.state.writes(q.attached.formats.count)
-    let changes_memory = reach.writes
     let shader_front = if w.card.recorder.shader_active { pack_shader_tag(main, q.inputs[front].variant) } else { std.u64.MAX }
     let shader_frag = if w.card.recorder.shader_active {
         if pixels is .Some(f) { pack_shader_tag(f, q.inputs[FRAGMENT].variant) } else { std.u64.MAX }
@@ -574,10 +621,6 @@ priv fn Lane.draw_active(
     if pixels.is_some() {
         w.stored(q.inputs[FRAGMENT])
     }
-    if changes_memory {
-        w.card.verdicts.clear()
-        w.card.mesh_sizes.clear()
-    }
     w.draws += 1
 }
 
@@ -598,8 +641,7 @@ priv fn Rates.shade(
     if q.rate_image.is_none() {
         return .None
     }
-    let s = r.find(caps, q.palettes, if q.palette_on { .First } else { row }, samples, masked)?
-    if s.is_full() { .None } else { .Some(s) }
+    r.find_in(caps, q, if q.palette_on { .First } else { row }, samples, masked)?
 }
 
 /// What kind of primitive the card is asked to assemble.

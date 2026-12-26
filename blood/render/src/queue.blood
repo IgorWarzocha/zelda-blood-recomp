@@ -78,6 +78,7 @@ fn Queue.run(
     loop {
         if !q.calls.is_empty() {
             if !q.run_list(mut w, f, mut moved)? {
+                w.card.flush_uploads()?
                 return moved
             }
             continue
@@ -89,10 +90,12 @@ fn Queue.run(
             continue
         }
         if q.steps.is_empty() {
+            w.card.flush_uploads()?
             return moved
         }
         if q.steps[0] is .Hold { until } {
             if !w.is_ahead_of(f, until) {
+                w.card.flush_uploads()?
                 return moved
             }
             w.wait_on_card()?
@@ -101,10 +104,12 @@ fn Queue.run(
             // The window's thread must not wait for what the card may never get.
             w.check_gate()?
             if w.gates.shut.is_some() {
+                w.card.flush_uploads()?
                 return moved
             }
         }
         let .Some(step) = q.steps.try_remove(0) else {
+            w.card.flush_uploads()?
             return moved
         }
         moved = true
@@ -194,7 +199,11 @@ priv fn Queue.run_list(
                 q.lane.counting = wants_samples(next)
             }
             .ReportSamples => {
-                w.report(cmd_get<u64>(at, 1), head) catch {
+                let rep_addr = cmd_get<u64>(at, 1)
+                if w.card.upload_overlaps_guest(rep_addr, 16) {
+                    w.card.flush_uploads()?
+                }
+                w.report(rep_addr, head) catch {
                     Fault { why, value } => w.complain(why, value)
                     _ => w.check_card(head.op)?
                 }
@@ -203,6 +212,7 @@ priv fn Queue.run_list(
             _ => {
                 w.check_gate()?
                 if q.lane.lacks_verdict(mut w, head.op)? {
+                    w.card.flush_uploads()?
                     q.ahead.clear()
                     for list in q.lists {
                         q.ahead.push(nvn_api.Reader.new(list))
@@ -218,6 +228,7 @@ priv fn Queue.run_list(
                     w.card.gpu.command()?
                     if mesh_addr % 4 == 0 && w.card.space.reach(mesh_addr) >= 8
                         && w.card.mesh_sizes.find(mesh_addr, w.card.gpu.upcoming()).is_none() {
+                        w.card.flush_uploads()?
                         q.ahead.clear()
                         for list in q.lists {
                             q.ahead.push(nvn_api.Reader.new(list))
@@ -267,9 +278,20 @@ priv fn wants_samples(start: u64) -> bool needs { std.Unsafe } {
     true
 }
 
+priv fn addr_hits_written(written: [(u64, u64)], addr: u64) -> bool {
+    let end = if addr <= std.u64.MAX - 4 { addr + 4 } else { std.u64.MAX }
+    for (w_addr, w_len) in written {
+        let w_end = if w_addr <= std.u64.MAX - w_len { w_addr + w_len } else { std.u64.MAX }
+        if addr < w_end && w_addr < end {
+            return true
+        }
+    }
+    false
+}
+
 /// Pre-patch `[count, 1, 1]` indirect mesh arguments for the current and
-/// upcoming `DrawMeshIndirect { one: true }` commands up to the next memory
-/// write or barrier, preventing mid-pass `patch_operand` render-pass splits.
+/// upcoming `DrawMeshIndirect { one: true }` commands up to the next barrier
+/// or unknown-range write, preventing mid-pass `patch_operand` render-pass splits.
 priv fn Lane.foresee_mesh_sizes(
     q: Lane,
     mut w: World,
@@ -279,8 +301,10 @@ priv fn Lane.foresee_mesh_sizes(
     let _ = q
     let wanted = std.mem.replace(mut w.card.mesh_sizes.wanted, [])
     let seen = std.mem.replace(mut w.card.mesh_sizes.seen, Set.new())
+    let written = std.mem.replace(mut w.card.mesh_sizes.written, [])
     wanted.clear()
     seen.clear()
+    written.clear()
     w.card.mesh_sizes.seed_seen(w.card.gpu.upcoming(), mut seen)
     if first_addr % 4 == 0 && w.card.space.reach(first_addr) >= 8 && seen.insert(first_addr) {
         wanted.push(first_addr)
@@ -300,9 +324,31 @@ priv fn Lane.foresee_mesh_sizes(
                 .DrawMeshIndirect => {
                     if head.a != 0 {
                         let addr = r.get<u64>(1)
-                        if addr % 4 == 0 && w.card.space.reach(addr) >= 8 && seen.insert(addr) {
+                        if addr % 4 == 0 && w.card.space.reach(addr) >= 8
+                            && (written.is_empty() || !addr_hits_written(written, addr))
+                            && seen.insert(addr) {
                             wanted.push(addr)
                         }
+                    }
+                }
+                .ReportSamples | .ReportTime => {
+                    written.push((r.get<u64>(1), 16))
+                }
+                .Upload => {
+                    if head.b != 0 {
+                        written.push((r.get<u64>(1), head.b.to_u64()))
+                    }
+                }
+                .CopyBuffer => {
+                    let bytes = r.get<u64>(3)
+                    if bytes != 0 {
+                        written.push((r.get<u64>(2), bytes))
+                    }
+                }
+                .ClearBuffer => {
+                    let bytes = r.get<u64>(2)
+                    if bytes != 0 {
+                        written.push((r.get<u64>(1), bytes))
                     }
                 }
                 .Call => {
@@ -310,8 +356,7 @@ priv fn Lane.foresee_mesh_sizes(
                     calls.push(r)
                     r = next
                 }
-                .Dispatch | .DispatchIndirect | .TextureToBuffer | .CopyBuffer | .ClearBuffer
-                    | .Upload | .WaitFence | .WaitEvent | .ReportSamples | .ReportTime | .SignalEvent => {
+                .Dispatch | .DispatchIndirect | .TextureToBuffer | .WaitFence | .WaitEvent | .SignalEvent => {
                     done = true
                     break
                 }
@@ -331,6 +376,7 @@ priv fn Lane.foresee_mesh_sizes(
     }
     w.card.mesh_sizes.wanted = wanted
     w.card.mesh_sizes.seen = seen
+    w.card.mesh_sizes.written = written
     res?
 }
 
@@ -372,43 +418,59 @@ priv fn Lane.perform(
         }
         .DrawMeshIndirect => q.draw(mut w, .MeshIndirect { one: head.a != 0, address: cmd_get<u64>(at, 1) })?
         .Dispatch => {
+            w.card.flush_uploads()?
             let (x, y) = halves(cmd_get<u64>(at, 1))
             q.dispatch(mut w, .Some([x, y, head.b]), 0)?
         }
-        .DispatchIndirect => q.dispatch(mut w, .None, cmd_get<u64>(at, 1))?
+        .DispatchIndirect => {
+            w.card.flush_uploads()?
+            q.dispatch(mut w, .None, cmd_get<u64>(at, 1))?
+        }
         .ClearColor => {
+            w.card.flush_uploads()?
             q.clear_color(mut w, (low & 15).to_u64(), low >> 4, head.b, cmd_get<[u32; 4]>(at, 1))?
         }
         .ClearDepthStencil => {
+            w.card.flush_uploads()?
             let (stencil, _) = halves(cmd_get<u64>(at, 1))
             let depth: Option<u32> = if low != 0 { .Some(head.b) } else { .None }
             q.clear_depth(mut w, depth, high, stencil)?
         }
         .ClearTexture => {
+            w.card.flush_uploads()?
             w.clear_texture(cmd_get<nvn_api.Bound>(at, 1), cmd_get<nvn_api.Region>(at, 4), low & 15, low >> 4, cmd_get<[u32; 4]>(at, 7))?
         }
         .BufferToTexture | .TextureToBuffer => {
+            w.card.flush_uploads()?
             let (row, slice) = (q.registers.row_stride, q.registers.image_stride)
             w.card.copy_texels(
                 cmd_get<u64>(at, 1), cmd_get<nvn_api.Bound>(at, 2), cmd_get<nvn_api.Region>(at, 5), row, slice, head.op == .BufferToTexture
             )?
         }
         .TextureToTexture => {
+            w.card.flush_uploads()?
             w.card.copy_textures(
                 cmd_get<nvn_api.Bound>(at, 1), cmd_get<nvn_api.Region>(at, 4), cmd_get<nvn_api.Bound>(at, 7), cmd_get<nvn_api.Region>(at, 10)
             )?
         }
-        .CopyBuffer => w.card.copy_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), cmd_get<u64>(at, 3))?
-        .ClearBuffer => w.card.clear_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), head.b)?
+        .CopyBuffer => {
+            w.card.flush_uploads()?
+            w.card.copy_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), cmd_get<u64>(at, 3))?
+        }
+        .ClearBuffer => {
+            w.card.flush_uploads()?
+            w.card.clear_buffer(cmd_get<u64>(at, 1), cmd_get<u64>(at, 2), head.b)?
+        }
         .Upload => {
             let n = head.b.to_u64()
             if q.upload_buf.len() < n {
                 q.upload_buf = Vec.filled(n, 0u8)
             }
             guest.read(at + 16, mut q.upload_buf[0..n])
-            w.card.upload(cmd_get<u64>(at, 1), q.upload_buf[0..n])?
+            w.card.defer_upload(cmd_get<u64>(at, 1), q.upload_buf[0..n])?
         }
         .Barrier => {
+            w.card.flush_uploads()?
             w.card.recorder.barrier(mut w.card.gpu, head.b)?
             // Arguments and shader writes that others may now see.
             if head.b & SHOWS_WRITES != 0 {
@@ -416,8 +478,17 @@ priv fn Lane.perform(
                 w.card.mesh_sizes.clear()
             }
         }
-        .ReportTime => w.report(cmd_get<u64>(at, 1), head)?
-        .SignalEvent => w.signal(cmd_get<u64>(at, 1), head.b, head.a != 0)?
+        .ReportTime => {
+            let rep_addr = cmd_get<u64>(at, 1)
+            if w.card.upload_overlaps_guest(rep_addr, 16) {
+                w.card.flush_uploads()?
+            }
+            w.report(rep_addr, head)?
+        }
+        .SignalEvent => {
+            w.card.flush_uploads()?
+            w.signal(cmd_get<u64>(at, 1), head.b, head.a != 0)?
+        }
         _ => fail Fault { why: "unknown command", value: at }
     }
 }

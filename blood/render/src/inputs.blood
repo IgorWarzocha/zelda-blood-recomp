@@ -163,6 +163,9 @@ struct Inputs {
     root_pools_rev: u64
     /// Cached bitmask of qualified constant banks whose addresses/sizes pass `least`.
     trusted: u32
+    /// Last observed `Card.uploads_rev` and whether any bound UBO used a deferred overlay.
+    uploads_rev: u64
+    used_upload_overlay: bool
 }
 
 fn Inputs.new() -> Inputs {
@@ -211,6 +214,8 @@ fn Inputs.new() -> Inputs {
         root_first_group_ptr: 0
         root_pools_rev: 0
         trusted: 0
+        uploads_rev: 0
+        used_upload_overlay: false
     }
 }
 
@@ -367,6 +372,7 @@ priv fn Inputs.gather(
     stale: u32,
     driver_dirty: u32,
     fill_dirty: u32,
+    uploads_changed: bool,
     launch: Launch,
     outputs: Choice
 ) -> Choice needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error, Fault } {
@@ -378,13 +384,129 @@ priv fn Inputs.gather(
     if stale & HANDLES_STALE != 0 {
         n.handles_filled = 0
     }
-    if stale & DRIVER_STALE != 0 {
+    if stale & DRIVER_STALE != 0 || uploads_changed {
         let rev = c.space.revision
-        let full = driver_dirty == std.u32.MAX || n.hints_rev != rev
+        let full = driver_dirty == std.u32.MAX || uploads_changed || n.hints_rev != rev
+        let rev_before = c.uploads_rev
         if full {
             n.ubo_reads_mask = 0
             n.ubo_lo = std.u64.MAX
             n.ubo_hi = 0
+            n.used_upload_overlay = false
+            for bank in FIRST_BUFFER..ROOTS {
+                let next_bank = NO_BANK
+                if (p.buffers >> bank.to_u32()) & 1 != 0 {
+                    let slot = bank - FIRST_BUFFER
+                    let r = b.uniforms[slot]
+                    if r.address != 0 && r.size != 0 {
+                        let resolved_overlay = false
+                        if !c.pending_uploads.is_empty() {
+                            match c.find_pending_upload(r.address, r.size) {
+                                .Exact { address } => {
+                                    next_bank = shader_banks.ConstantBank { address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                                    n.used_upload_overlay = true
+                                    resolved_overlay = true
+                                }
+                                .Partial => {
+                                    c.flush_uploads()?
+                                }
+                                .None => {}
+                            }
+                        }
+                        if !resolved_overlay {
+                            let (cr, cs, crev) = n.ubo_cache[slot]
+                            let found: Option<gpu.Span> = if crev == rev && cr.address == r.address && cr.size == r.size {
+                                .Some(cs)
+                            } else {
+                                let resolved = c.buffer(r)?
+                                if resolved is .Some(sp) {
+                                    n.ubo_cache[slot] = (r, sp, rev)
+                                }
+                                resolved
+                            }
+                            if found is .Some(sp) {
+                                if !c.pending_uploads.is_empty() && c.upload_overlaps_place(sp.place, sp.bytes) {
+                                    c.flush_uploads()?
+                                }
+                                next_bank = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                                n.ubo_reads[slot] = (sp.place, sp.bytes)
+                                n.ubo_reads_mask |= 1u32 << slot.to_u32()
+                                if sp.place < n.ubo_lo { n.ubo_lo = sp.place }
+                                if sp.place + sp.bytes > n.ubo_hi { n.ubo_hi = sp.place + sp.bytes }
+                            }
+                        }
+                    }
+                }
+                n.set_bank(bank, next_bank)
+            }
+        } else {
+            let left = driver_dirty & 0xffff
+            while left != 0 {
+                let slot = left.trailing_zeros().to_u64()
+                left &= left - 1
+                let bank = slot + FIRST_BUFFER
+                if bank >= ROOTS {
+                    break
+                }
+                let bit = 1u32 << slot.to_u32()
+                n.ubo_reads_mask &= ~bit
+                let next_bank = NO_BANK
+                if (p.buffers >> bank.to_u32()) & 1 != 0 {
+                    let r = b.uniforms[slot]
+                    if r.address != 0 && r.size != 0 {
+                        let resolved_overlay = false
+                        if !c.pending_uploads.is_empty() {
+                            match c.find_pending_upload(r.address, r.size) {
+                                .Exact { address } => {
+                                    next_bank = shader_banks.ConstantBank { address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                                    n.used_upload_overlay = true
+                                    resolved_overlay = true
+                                }
+                                .Partial => {
+                                    c.flush_uploads()?
+                                }
+                                .None => {}
+                            }
+                        }
+                        if !resolved_overlay {
+                            let (cr, cs, crev) = n.ubo_cache[slot]
+                            let found: Option<gpu.Span> = if crev == rev && cr.address == r.address && cr.size == r.size {
+                                .Some(cs)
+                            } else {
+                                let resolved = c.buffer(r)?
+                                if resolved is .Some(sp) {
+                                    n.ubo_cache[slot] = (r, sp, rev)
+                                }
+                                resolved
+                            }
+                            if found is .Some(sp) {
+                                if !c.pending_uploads.is_empty() && c.upload_overlaps_place(sp.place, sp.bytes) {
+                                    c.flush_uploads()?
+                                }
+                                next_bank = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
+                                n.ubo_reads[slot] = (sp.place, sp.bytes)
+                                n.ubo_reads_mask |= bit
+                                if sp.place < n.ubo_lo { n.ubo_lo = sp.place }
+                                if sp.place + sp.bytes > n.ubo_hi { n.ubo_hi = sp.place + sp.bytes }
+                            }
+                        }
+                    }
+                }
+                n.set_bank(bank, next_bank)
+            }
+            if n.ubo_reads_mask == 0 {
+                n.ubo_lo = std.u64.MAX
+                n.ubo_hi = 0
+            }
+        }
+        // If `flush_uploads()` fired mid-gather, `c.pending_uploads` is now empty;
+        // rebind every UBO bank to real guest VRAM so no earlier bank stays on a
+        // flushed `Gpu.operands` slice within this submission.
+        if c.uploads_rev != rev_before {
+            n.ubo_reads_mask = 0
+            n.ubo_lo = std.u64.MAX
+            n.ubo_hi = 0
+            n.used_upload_overlay = false
             for bank in FIRST_BUFFER..ROOTS {
                 let next_bank = NO_BANK
                 if (p.buffers >> bank.to_u32()) & 1 != 0 {
@@ -412,48 +534,8 @@ priv fn Inputs.gather(
                 }
                 n.set_bank(bank, next_bank)
             }
-        } else {
-            let left = driver_dirty & 0xffff
-            while left != 0 {
-                let slot = left.trailing_zeros().to_u64()
-                left &= left - 1
-                let bank = slot + FIRST_BUFFER
-                if bank >= ROOTS {
-                    break
-                }
-                let bit = 1u32 << slot.to_u32()
-                n.ubo_reads_mask &= ~bit
-                let next_bank = NO_BANK
-                if (p.buffers >> bank.to_u32()) & 1 != 0 {
-                    let r = b.uniforms[slot]
-                    if r.address != 0 && r.size != 0 {
-                        let (cr, cs, crev) = n.ubo_cache[slot]
-                        let found: Option<gpu.Span> = if crev == rev && cr.address == r.address && cr.size == r.size {
-                            .Some(cs)
-                        } else {
-                            let resolved = c.buffer(r)?
-                            if resolved is .Some(sp) {
-                                n.ubo_cache[slot] = (r, sp, rev)
-                            }
-                            resolved
-                        }
-                        if found is .Some(sp) {
-                            next_bank = shader_banks.ConstantBank { address: sp.address, bytes: r.size.to_u32(), flags: ampere_spirv.ACCESS_READ }
-                            n.ubo_reads[slot] = (sp.place, sp.bytes)
-                            n.ubo_reads_mask |= bit
-                            if sp.place < n.ubo_lo { n.ubo_lo = sp.place }
-                            if sp.place + sp.bytes > n.ubo_hi { n.ubo_hi = sp.place + sp.bytes }
-                        }
-                    }
-                }
-                n.set_bank(bank, next_bank)
-            }
-            if n.ubo_reads_mask == 0 {
-                n.ubo_lo = std.u64.MAX
-                n.ubo_hi = 0
-            }
         }
-        if full || (driver_dirty >> 16) != 0 {
+        if (stale & DRIVER_STALE != 0) && (driver_dirty == std.u32.MAX || n.hints_rev != rev || (driver_dirty >> 16) != 0) {
             n.ssbo_reads_mask = 0
             n.ssbo_lo = std.u64.MAX
             n.ssbo_hi = 0
@@ -465,7 +547,7 @@ priv fn Inputs.gather(
             n.hints_rev = rev
         }
     }
-    if stale & DRIVER_STALE != 0 {
+    if stale & DRIVER_STALE != 0 || uploads_changed {
         let trusted: u32 = 0
         let check = p.qualified
         while check != 0 {
@@ -505,17 +587,18 @@ fn Inputs.prepare(
     let driver_dirty = if fresh { std.u32.MAX } else { b.driver_dirty }
     // Each indirect launch has the card write into tables of its own.
     let relaunched = fresh || !n.launch.same(launch) || !patch_is_nothing(launch.patch)
+    let uploads_changed = n.uploads_rev != c.uploads_rev && (!c.pending_uploads.is_empty() || n.used_upload_overlay)
     let compute = s.all[at].stage == .Compute
-    let need_update = stale != 0 || relaunched || !choice_same(n.outputs, outputs)
+    let need_update = stale != 0 || relaunched || uploads_changed || !choice_same(n.outputs, outputs)
     if need_update
-        && !fresh && stale == 0 && !n.patched && !compute
+        && !fresh && stale == 0 && !uploads_changed && !n.patched && !compute
         && choice_same(n.outputs, outputs)
         && (patch_is_nothing(launch.patch) || patched_words(s.facts[facts], launch) == 0)
         && ((s.facts[facts].banks & 1) == 0 || s.facts[facts].variants[n.variant].prefixes[DRIVER] <= 0x644) {
         need_update = false
     }
     if need_update {
-        let choice = n.gather(mut c, s.facts[facts], b, stale, driver_dirty, b.driver_dirty, launch, outputs)?
+        let choice = n.gather(mut c, s.facts[facts], b, stale, driver_dirty, b.driver_dirty, uploads_changed, launch, outputs)?
         let same = !fresh && choice_same(s.facts[facts].variants[n.variant].choice, choice)
         if !same {
             n.variant = s.variant(at, facts, choice)?
@@ -526,6 +609,7 @@ fn Inputs.prepare(
         n.upload(mut c, s.facts[facts], s.own_constants(facts), b, stale, launch, relaunched, fresh, !same)?
         n.launch = launch
     }
+    n.uploads_rev = c.uploads_rev
     n.find_images(mut c, s.facts[facts].variants[n.variant], b, shared.tables)?
     let upcoming = c.gpu.upcoming()
     n.facts = facts

@@ -195,3 +195,69 @@ pub fn Recorder.write_memory(mut r: Recorder, mut g: Gpu, to: Span, bytes: [u8])
     r.cat_end(command)
     r.after_transfer(to)
 }
+
+/// Batch-copy pre-staged host-written operand spans into disjoint guest memory
+/// destinations, coalescing barriers and consecutive `(src_buffer, dst_buffer)`
+/// copy commands.
+pub fn Recorder.write_memory_spans_batch(mut r: Recorder, mut g: Gpu, copies: [(Span, Span)]) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if copies.is_empty() {
+        return
+    }
+    for (from, to) in copies {
+        if from.bytes == 0 {
+            continue
+        }
+        if from.bytes != to.bytes || from.meets(to.place, to.bytes) {
+            fail .Memory
+        }
+    }
+    if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_upload += 1 }
+    let command = r.interrupt_keep_clears(mut g)?
+    if r.reports.has_places() {
+        for (_, to) in copies {
+            if to.bytes != 0 && r.reports.touches(to.place, to.bytes) {
+                r.reports.write(mut g, mut r.ordering)?
+                break
+            }
+        }
+    }
+    if r.cat_active { r.cat_copies += 1 }
+    r.cat_begin(command, CAT_COPY)
+    let b = Barrier {}
+    r.ordering.after_shaders(mut b)
+    for (_, to) in copies {
+        if to.bytes != 0 {
+            r.ordering.write(to.place, to.bytes, COPY_WRITE, mut b)
+        }
+    }
+    r.ordering.emit(command, b, false, mut r.arena)
+    r.copy_regions.clear()
+    let cur_src: u64 = 0
+    let cur_dst: u64 = 0
+    for (from, to) in copies {
+        if from.bytes == 0 {
+            continue
+        }
+        if !r.copy_regions.is_empty() && (from.buffer != cur_src || to.buffer != cur_dst) {
+            let ptr = vulkan_sys.VkBufferCopy.put_all(r.copy_regions, mut r.arena)
+            vulkan_sys.VulkanRaw.cmd_copy_buffer(command, cur_src, cur_dst, r.copy_regions.len().to_u32(), ptr)
+            r.copy_regions.clear()
+        }
+        cur_src = from.buffer
+        cur_dst = to.buffer
+        r.copy_regions.push(vulkan_sys.VkBufferCopy { src_offset: from.offset, dst_offset: to.offset, size: to.bytes })
+    }
+    if !r.copy_regions.is_empty() {
+        let ptr = vulkan_sys.VkBufferCopy.put_all(r.copy_regions, mut r.arena)
+        vulkan_sys.VulkanRaw.cmd_copy_buffer(command, cur_src, cur_dst, r.copy_regions.len().to_u32(), ptr)
+        r.copy_regions.clear()
+    }
+    r.cat_end(command)
+    for (_, to) in copies {
+        if to.bytes != 0 {
+            r.ordering.wrote(to.place, to.bytes, COPY_WRITE)
+        }
+    }
+    r.ordering.copy_wrote()
+    r.arena.clear()
+}
