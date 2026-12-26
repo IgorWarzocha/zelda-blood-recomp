@@ -92,7 +92,6 @@ class Table:
         mod.hi = mod.base + self.text_ends.get(name, mod.hi - mod.base)
         # Keep the text view on the same immutable bytes as literal and jump-table reads.
         mod.refresh_words()
-        mod._cache.clear()
 
     def spins_for(self, name, base):
         """{absolute back-edge address: absolute head address}."""
