@@ -1,0 +1,567 @@
+namespace guest_lift
+
+// Floating-point arithmetic, integer<->FP conversions, FP compares, and cold exact fallback.
+// Mirrors `lifter/src/native/{fp_emit,fp_convert,fp_status_emit}.rs`.
+
+const FP_ESTIMATE_BASE_U32: u32 = 16u32
+const FP_INT_CAST_U32: u32 = 0x80u32
+const FP_VALUE_OUTPUT_BYTES: u64 = 48u64 // FP_VALUE_OUTPUT (6) * 8
+
+pub fn fp_scalar_bits(s: LlvmShard, bits: u64, wide: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    if wide {
+        llvm_sys.LlvmRaw.bitcast(s.b, bits, s.ty_f64)
+    } else {
+        llvm_sys.LlvmRaw.bitcast(s.b, r32(s, bits), s.ty_f32)
+    }
+}
+
+pub fn fp_packed_bits(s: LlvmShard, val: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = llvm_sys.LlvmRaw.type_of(val)
+    if ty == s.ty_i32 {
+        let lo = z64(s, val)
+        llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), lo, s.ci32(0u64))
+    } else if ty == s.ty_i64 {
+        llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), val, s.ci32(0u64))
+    } else {
+        llvm_sys.LlvmRaw.bitcast(s.b, val, s.ty_v2i64)
+    }
+}
+
+pub fn fp_exact_call(
+    mut e: FnEmit,
+    mut s: LlvmShard,
+    fpcr: u64,
+    recipe: u64,
+    args: [u64]
+) -> u64 needs { llvm_sys.LlvmRaw } {
+    let slot = e.get_fp_slot(s)
+    for i in 0..args.len() {
+        let p = if i == 0u64 {
+            slot
+        } else {
+            llvm_sys.LlvmRaw.build_gep_i8(s.b, s.ty_i8, slot, s.ci64(i * 16u64), 1)
+        }
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, args[i], p, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    }
+    let fn_v = s.get_fp_val()
+    let cargs = [fpcr, s.ci32(recipe), slot]
+    let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_fp_val, fn_v, cargs)
+    let out_p = llvm_sys.LlvmRaw.build_gep_i8(s.b, s.ty_i8, slot, s.ci64(FP_VALUE_OUTPUT_BYTES), 1)
+    llvm_sys.LlvmRaw.build_load(s.b, s.ty_v2i64, out_p, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+}
+
+fn fp_lane_src(mut e: FnEmit, s: LlvmShard, reg: u8, halves: u8) -> (u64, u64) needs { llvm_sys.LlvmRaw } {
+    if e.is_packed(reg) || halves == 3u8 {
+        return (e.read_vec(s, reg, true), 0u64)
+    }
+    let hi = halves == 2u8
+    let half = e.read_reg(s, vector_offset(reg, hi))
+    let vec = llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), half, s.ci32(0u64))
+    (vec, if hi { 8u64 } else { 0u64 })
+}
+
+fn fp_operand(
+    mut e: FnEmit,
+    s: LlvmShard,
+    ops: [FpLane; 4],
+    plan: FpArith,
+    pad: u64
+) -> u64 needs { llvm_sys.LlvmRaw } {
+    let lanes = plan.lanes.to_u64()
+    let first = ops[0]
+    let size: u8 = if plan.wide { 3u8 } else { 2u8 }
+    let sign_mask: u64 = 1u64 << ((8u64 << size.to_u64()) - 1u64)
+    if lanes == 1u64 {
+        let v = read_vec_lane(mut e, s, first.reg, size, first.index)
+        return if first.negate {
+            let ty = if plan.wide { s.ty_i64 } else { s.ty_i32 }
+            llvm_sys.LlvmRaw.xor_op(s.b, v, s.ci(ty, sign_mask))
+        } else {
+            v
+        }
+    }
+    let vty = if plan.wide { s.ty_v2i64 } else { s.ty_v4i32 }
+    let sequential = true
+    for i in 0..lanes {
+        if !ops[i].valid || ops[i].reg != first.reg || ops[i].index.to_u64() != i {
+            sequential = false
+        }
+    }
+    let out_v: u64 = if sequential {
+        let v = e.read_vec(s, first.reg, plan.wide || lanes == 4u64)
+        llvm_sys.LlvmRaw.bitcast(s.b, v, vty)
+    } else {
+        let src_valid: [bool; 2] = [false, false]
+        let src_reg: [u8; 2] = [0u8, 0u8]
+        let src_halves: [u8; 2] = [0u8, 0u8]
+        let bytes = 1u64 << size.to_u64()
+        let sel: [i32; 16] = [0; 16]
+        for i in 0..lanes {
+            let ln = ops[i]
+            if !ln.valid { continue }
+            let slot_idx: u64 = if src_valid[0] && src_reg[0] == ln.reg {
+                0u64
+            } else if !src_valid[0] {
+                src_valid[0] = true
+                src_reg[0] = ln.reg
+                0u64
+            } else {
+                src_valid[1] = true
+                src_reg[1] = ln.reg
+                1u64
+            }
+            let hbit = 1u8 << ((ln.index.to_u64() * bytes) / 8u64).to_u8()
+            src_halves[slot_idx] = src_halves[slot_idx] | hbit
+            for bi in 0..bytes {
+                sel[i * bytes + bi] = (slot_idx * 16u64 + ln.index.to_u64() * bytes + bi).to_i32()
+            }
+        }
+        let vals: [u64; 2] = [0u64, 0u64]
+        for i in 0u64..2 {
+            if !src_valid[i] { continue }
+            let (vv, off) = fp_lane_src(mut e, s, src_reg[i], src_halves[i])
+            if off != 0u64 {
+                for si in 0..(lanes * bytes) {
+                    if (sel[si].to_u64() / 16u64) == i {
+                        sel[si] = sel[si] - off.to_i32()
+                    }
+                }
+            }
+            vals[i] = llvm_sys.LlvmRaw.bitcast(s.b, vv, s.ty_v16i8)
+        }
+        let a = vals[0]
+        let b = if src_valid[1] { vals[1] } else { a }
+        let mask_v = llvm_sys.LlvmRaw.const_vec_i32(s.ctx, sel)
+        let sh = llvm_sys.LlvmRaw.shuffle_vec(s.b, a, b, mask_v)
+        let bits = llvm_sys.LlvmRaw.bitcast(s.b, sh, s.ty_v2i64)
+        let bits2 = if lanes * bytes == 8u64 { clear_upper_v2i64(s, bits) } else { bits }
+        llvm_sys.LlvmRaw.bitcast(s.b, bits2, vty)
+    }
+    let any_neg = false
+    for i in 0..lanes {
+        if ops[i].valid && ops[i].negate { any_neg = true }
+    }
+    if any_neg {
+        let bytes = 1u64 << size.to_u64()
+        let mask_b: [u8; 16] = [0u8; 16]
+        for i in 0u64..16 {
+            let li = i / bytes
+            if ((i + 1u64) % bytes) == 0u64 && li < lanes && ops[li].valid && ops[li].negate {
+                mask_b[i] = 0x80u8
+            }
+        }
+        let mv = llvm_sys.LlvmRaw.bitcast(s.b, llvm_sys.LlvmRaw.const_vec_u8(s.ctx, mask_b), vty)
+        out_v = llvm_sys.LlvmRaw.xor_op(s.b, out_v, mv)
+    }
+    if !plan.wide && lanes == 2u64 && pad != 0u64 {
+        let high = s.ci64(pad | (pad << 32u64))
+        let bits = llvm_sys.LlvmRaw.bitcast(s.b, out_v, s.ty_v2i64)
+        let bits2 = llvm_sys.LlvmRaw.insert_elem(s.b, bits, high, s.ci32(1u64))
+        out_v = llvm_sys.LlvmRaw.bitcast(s.b, bits2, vty)
+    }
+    out_v
+}
+
+fn fp_reject_cond(s: LlvmShard, fop: i32, v: u64, fv: u64, scalar: bool, wide: bool, args: [u64]) -> u64 needs { llvm_sys.LlvmRaw } {
+    let min_pos: f64 = if wide { 2.2250738585072014e-308 } else { 1.1754943508222875e-38 }
+    let inf_val: f64 = std.f64.from_bits(0x7ff0_0000_0000_0000u64)
+    if fop == cpu_fp.FOP_MUL || fop == cpu_fp.FOP_MULX || fop == cpu_fp.FOP_NMUL
+        || fop == cpu_fp.FOP_MADD || fop == cpu_fp.FOP_DIV || fop == cpu_fp.FOP_RSQRTS
+    {
+        let ov = [fv]
+        let fargs = [v]
+        let mag = s.call_intrinsic("llvm.fabs", ov, fargs)
+        let bound = s.const_splat_real(fv, min_pos)
+        if scalar && fop != cpu_fp.FOP_RSQRTS {
+            return llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UEQ, mag, bound)
+        }
+        let tiny = llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_OEQ, mag, bound)
+        let bad = if fop == cpu_fp.FOP_RSQRTS {
+            let inf_c = s.const_splat_real(fv, inf_val)
+            llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UGE, mag, inf_c)
+        } else {
+            llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UNO, v, v)
+        }
+        return llvm_sys.LlvmRaw.or_op(s.b, tiny, bad)
+    }
+    if fop == cpu_fp.FOP_MAX || fop == cpu_fp.FOP_MAXNM || fop == cpu_fp.FOP_MIN || fop == cpu_fp.FOP_MINNM {
+        let bad = llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UNO, v, v)
+        let iv = llvm_sys.LlvmRaw.type_of(args[0])
+        let lim_val: u64 = if wide { (1u64 << 52u64) - 1u64 } else { (1u64 << 23u64) - 1u64 }
+        let abs_val: u64 = if wide { 0x7fff_ffff_ffff_ffffu64 } else { 0x7fff_ffffu64 }
+        let lim = s.const_splat_int(iv, lim_val)
+        let mask = s.const_splat_int(iv, abs_val)
+        let one = s.const_splat_int(iv, 1u64)
+        for i in 0..args.len() {
+            let mag = llvm_sys.LlvmRaw.and_op(s.b, args[i], mask)
+            let below = llvm_sys.LlvmRaw.sub(s.b, mag, one)
+            let denorm = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_ULT, below, lim)
+            bad = llvm_sys.LlvmRaw.or_op(s.b, bad, denorm)
+        }
+        return bad
+    }
+    llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UNO, v, v)
+}
+
+pub fn emit_fp_arith(mut e: FnEmit, mut s: LlvmShard, plan: FpArith) -> u64 needs { llvm_sys.LlvmRaw } {
+    let scalar = plan.lanes == 1u8
+    let fv = if plan.wide {
+        if scalar { s.ty_f64 } else { s.ty_v2f64 }
+    } else {
+        if scalar { s.ty_f32 } else { s.ty_v4f32 }
+    }
+    let vec_f = if plan.wide { s.ty_v2f64 } else { s.ty_v4f32 }
+    let fpcr = e.read_reg(s, OFF_FPCR)
+    let shape: u64 = ((if plan.wide { 1u64 } else { 0u64 }) << 8u64) | (plan.lanes.to_u64() << 9u64)
+    let fop = match plan.op {
+        .Math { fop } => fop
+        .Estimate { kind } => {
+            let v = fp_operand(mut e, s, plan.op0, plan, 0u64)
+            let pk = fp_packed_bits(s, v)
+            let recipe = shape | (FP_ESTIMATE_BASE_U32 + kind.to_u32()).to_u64()
+            return fp_exact_call(mut e, mut s, fpcr, recipe, [pk])
+        }
+    }
+    let raw_ops = [plan.op0, plan.op1, plan.op2]
+    let args: Vec<u64> = []
+    let floats: Vec<u64> = []
+    for i in 0u64..3 {
+        if !raw_ops[i][0].valid { break }
+        let pad: u64 = if fop == cpu_fp.FOP_DIV && i == 1u64 {
+            if plan.wide { 0x3ff0_0000_0000_0000u64 } else { 0x3f80_0000u64 }
+        } else {
+            0u64
+        }
+        let a = fp_operand(mut e, s, raw_ops[i], plan, pad)
+        args.push(a)
+        floats.push(llvm_sys.LlvmRaw.bitcast(s.b, a, fv))
+    }
+    let a = floats[0]
+    let b = if floats.len() > 1u64 { floats[1] } else { a }
+    let ov = [fv]
+    let v: u64 = if fop == cpu_fp.FOP_ADD {
+        llvm_sys.LlvmRaw.fadd(s.b, a, b)
+    } else if fop == cpu_fp.FOP_SUB {
+        llvm_sys.LlvmRaw.fsub(s.b, a, b)
+    } else if fop == cpu_fp.FOP_MUL || fop == cpu_fp.FOP_MULX {
+        llvm_sys.LlvmRaw.fmul(s.b, a, b)
+    } else if fop == cpu_fp.FOP_NMUL {
+        llvm_sys.LlvmRaw.fneg(s.b, llvm_sys.LlvmRaw.fmul(s.b, a, b))
+    } else if fop == cpu_fp.FOP_DIV {
+        llvm_sys.LlvmRaw.fdiv(s.b, a, b)
+    } else if fop == cpu_fp.FOP_ABD {
+        s.call_intrinsic("llvm.fabs", ov, [llvm_sys.LlvmRaw.fsub(s.b, a, b)])
+    } else if fop == cpu_fp.FOP_SQRT {
+        s.call_intrinsic("llvm.sqrt", ov, [a])
+    } else if fop == cpu_fp.FOP_MADD {
+        s.call_intrinsic("llvm.fma", ov, [b, floats[2], a])
+    } else if fop == cpu_fp.FOP_RECPS {
+        let two = s.const_splat_real(fv, 2.0)
+        s.call_intrinsic("llvm.fma", ov, [a, b, two])
+    } else if fop == cpu_fp.FOP_RSQRTS {
+        let three = s.const_splat_real(fv, 3.0)
+        let half = s.const_splat_real(fv, 0.5)
+        let step = s.call_intrinsic("llvm.fma", ov, [a, b, three])
+        llvm_sys.LlvmRaw.fmul(s.b, step, half)
+    } else if fop == cpu_fp.FOP_MAX || fop == cpu_fp.FOP_MAXNM {
+        s.call_intrinsic("llvm.maximum", ov, [a, b])
+    } else {
+        s.call_intrinsic("llvm.minimum", ov, [a, b])
+    }
+
+    let bad = fp_reject_cond(s, fop, v, fv, scalar, plan.wide, args.view_of())
+    let mode = llvm_sys.LlvmRaw.and_op(s.b, fpcr, s.ci64(cpu_fp.FPCR_RM))
+    let reject = if scalar {
+        let dir = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, mode, s.ci64(0u64))
+        llvm_sys.LlvmRaw.or_op(s.b, dir, bad)
+    } else {
+        let cnt = llvm_sys.LlvmRaw.vec_len(fv)
+        let bad_ext = llvm_sys.LlvmRaw.sext(s.b, bad, llvm_sys.LlvmRaw.ty_vec(if plan.wide { s.ty_i64 } else { s.ty_i32 }, cnt))
+        let bad_128 = llvm_sys.LlvmRaw.bitcast(s.b, bad_ext, s.ty_i128)
+        let bad_any = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, bad_128, s.ci(s.ty_i128, 0u64))
+        let dir = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, mode, s.ci64(0u64))
+        llvm_sys.LlvmRaw.or_op(s.b, dir, bad_any)
+    }
+    let fast_bb = e.new_bb(s)
+    let slow_bb = e.new_bb(s)
+    let join_bb = e.new_bb(s)
+    let br = llvm_sys.LlvmRaw.cond_br(s.b, reject, slow_bb, fast_bb)
+    s.tag_cold_br(br, true)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, fast_bb)
+    let v_vec = if scalar {
+        llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(vec_f), v, s.ci32(0u64))
+    } else {
+        v
+    }
+    let bits = llvm_sys.LlvmRaw.bitcast(s.b, v_vec, s.ty_v2i64)
+    let fast_pk = if !plan.wide && plan.lanes == 2u8 { clear_upper_v2i64(s, bits) } else { bits }
+    let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, slow_bb)
+    let pk_args: Vec<u64> = []
+    for i in 0..args.len() { pk_args.push(fp_packed_bits(s, args[i])) }
+    let recipe = shape | fop.to_u64()
+    let slow_pk = fp_exact_call(mut e, mut s, fpcr, recipe, pk_args.view_of())
+    let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, join_bb)
+    let phi = llvm_sys.LlvmRaw.phi(s.b, s.ty_v2i64)
+    llvm_sys.LlvmRaw.phi_add_incoming(phi, fast_pk, fast_bb)
+    llvm_sys.LlvmRaw.phi_add_incoming(phi, slow_pk, slow_bb)
+    phi
+}
+
+fn fp_int_hardware(s: LlvmShard, plan: FpIntConv, src: u64, is_vec: bool, out_ty: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let v = if plan.unsigned {
+        llvm_sys.LlvmRaw.uitofp(s.b, src, out_ty)
+    } else {
+        llvm_sys.LlvmRaw.sitofp(s.b, src, out_ty)
+    }
+    if plan.fraction != 0u8 {
+        let bias: u64 = if plan.wide { 1023u64 } else { 127u64 }
+        let mant: u64 = if plan.wide { 52u64 } else { 23u64 }
+        let bits = (bias - plan.fraction.to_u64()) << mant
+        let lane_f = if plan.wide { s.ty_f64 } else { s.ty_f32 }
+        let lane_i = if plan.wide { s.ty_i64 } else { s.ty_i32 }
+        let sc = llvm_sys.LlvmRaw.bitcast(s.b, s.ci(lane_i, bits), lane_f)
+        let scale = if is_vec {
+            llvm_sys.LlvmRaw.const_splat(sc, llvm_sys.LlvmRaw.vec_len(out_ty))
+        } else {
+            sc
+        }
+        v = llvm_sys.LlvmRaw.fmul(s.b, v, scale)
+    }
+    let pk = if is_vec {
+        fp_packed_bits(s, v)
+    } else {
+        fp_packed_bits(s, llvm_sys.LlvmRaw.bitcast(s.b, v, if plan.wide { s.ty_i64 } else { s.ty_i32 }))
+    }
+    if plan.lanes == 2u8 && !plan.wide { clear_upper_v2i64(s, pk) } else { pk }
+}
+
+pub fn emit_fp_from_int(mut e: FnEmit, mut s: LlvmShard, exprs: [IrExpr], plan: FpIntConv, temps: [u64; 256]) -> u64 needs { llvm_sys.LlvmRaw } {
+    let is_vec = plan.lanes != 1u8
+    let out_ty = if plan.wide {
+        if is_vec { s.ty_v2f64 } else { s.ty_f64 }
+    } else {
+        if is_vec { s.ty_v4f32 } else { s.ty_f32 }
+    }
+    let src: u64 = if !is_vec {
+        let raw = match exprs[plan.source.to_u64()] {
+            .V { reg, .. } => e.read_reg(s, vector_offset(reg, false))
+            _ => eval_expr(mut e, s, exprs, plan.source, temps)
+        }
+        if plan.source_wide { raw } else { r32(s, raw) }
+    } else {
+        let .V { reg, .. } = exprs[plan.source.to_u64()] else { return llvm_sys.LlvmRaw.const_null(s.ty_v2i64) }
+        let v = e.read_vec(s, reg, plan.source_wide || plan.lanes == 4u8)
+        llvm_sys.LlvmRaw.bitcast(s.b, v, if plan.wide { s.ty_v2i64 } else { s.ty_v4i32 })
+    }
+    if plan.wide && !plan.source_wide {
+        return fp_int_hardware(s, plan, src, is_vec, out_ty)
+    }
+    let fpcr = e.read_reg(s, OFF_FPCR)
+    let mode = llvm_sys.LlvmRaw.and_op(s.b, fpcr, s.ci64(cpu_fp.FPCR_RM))
+    let dir = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, mode, s.ci64(0u64))
+    let fast_bb = e.new_bb(s)
+    let slow_bb = e.new_bb(s)
+    let join_bb = e.new_bb(s)
+    let br = llvm_sys.LlvmRaw.cond_br(s.b, dir, slow_bb, fast_bb)
+    s.tag_cold_br(br, true)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, fast_bb)
+    let fast_pk = fp_int_hardware(s, plan, src, is_vec, out_ty)
+    let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, slow_bb)
+    let pk_src = fp_packed_bits(s, src)
+    let recipe = (FP_INT_CAST_U32
+        | ((if plan.source_wide { 1u32 } else { 0u32 }) << 4u32)
+        | ((if plan.unsigned { 1u32 } else { 0u32 }) << 5u32)
+        | ((if plan.wide { 1u32 } else { 0u32 }) << 8u32)
+        | (plan.lanes.to_u32() << 9u32)
+        | (plan.fraction.to_u32() << 12u32)).to_u64()
+    let slow_pk = fp_exact_call(mut e, mut s, fpcr, recipe, [pk_src])
+    let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, join_bb)
+    let phi = llvm_sys.LlvmRaw.phi(s.b, s.ty_v2i64)
+    llvm_sys.LlvmRaw.phi_add_incoming(phi, fast_pk, fast_bb)
+    llvm_sys.LlvmRaw.phi_add_incoming(phi, slow_pk, slow_bb)
+    phi
+}
+
+fn fp_compare_flags(mut e: FnEmit, s: LlvmShard, p: FpCompare) -> u64 needs { llvm_sys.LlvmRaw } {
+    let left_b = e.read_reg(s, vector_offset(p.n, false))
+    let right_b = if p.has_m { e.read_reg(s, vector_offset(p.m, false)) } else { s.ci64(0u64) }
+    if !p.has_cond {
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, left_b, e.cmp_slots[0], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, right_b, e.cmp_slots[1], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    }
+    let l = fp_scalar_bits(s, left_b, p.wide)
+    let r = fp_scalar_bits(s, right_b, p.wide)
+    let lt = llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_OGT, r, l)
+    let eq_un = llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UEQ, r, l)
+    let un = llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UNO, r, l)
+    let ord_b = z64(s, eq_un)
+    let un_b = z64(s, un)
+    let z = llvm_sys.LlvmRaw.shl(s.b, llvm_sys.LlvmRaw.sub(s.b, ord_b, un_b), s.ci64(30u64))
+    let v = llvm_sys.LlvmRaw.shl(s.b, un_b, s.ci64(28u64))
+    let ge_un = llvm_sys.LlvmRaw.or_op(s.b, llvm_sys.LlvmRaw.or_op(s.b, z, v), s.ci64(0x2000_0000u64))
+    llvm_sys.LlvmRaw.select(s.b, lt, s.ci64(0x8000_0000u64), ge_un)
+}
+
+pub fn emit_fp_set_flags(mut e: FnEmit, s: LlvmShard, p: FpCompare) needs { llvm_sys.LlvmRaw } {
+    let result = if p.has_cond {
+        let cond_v = match eval_comparison_cond(e, s, p.cc.to_u64()) {
+            .Some(v) => v
+            .None => eval_packed_cond(s, e.read_reg(s, OFF_NZCV), p.cc.to_u64())
+        }
+        let cond_i1 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, cond_v, s.ci64(0u64))
+        let yes_bb = e.new_bb(s)
+        let no_bb = e.new_bb(s)
+        let join_bb = e.new_bb(s)
+        let _ = llvm_sys.LlvmRaw.cond_br(s.b, cond_i1, yes_bb, no_bb)
+        llvm_sys.LlvmRaw.position_at_end(s.b, yes_bb)
+        let f_yes = fp_compare_flags(mut e, s, p)
+        let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+        llvm_sys.LlvmRaw.position_at_end(s.b, no_bb)
+        let f_no = s.ci64(p.nzcv_fallback.to_u64() << 28u64)
+        let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+        llvm_sys.LlvmRaw.position_at_end(s.b, join_bb)
+        let phi = llvm_sys.LlvmRaw.phi(s.b, s.ty_i64)
+        llvm_sys.LlvmRaw.phi_add_incoming(phi, f_yes, yes_bb)
+        llvm_sys.LlvmRaw.phi_add_incoming(phi, f_no, no_bb)
+        phi
+    } else {
+        fp_compare_flags(mut e, s, p)
+    }
+    e.write_reg(s, OFF_NZCV, result)
+}
+
+fn fp_sat_cast(s: LlvmShard, p: FpToInt, dst_ty: u64, inp: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let fty = llvm_sys.LlvmRaw.type_of(inp)
+    let scaled = if p.fraction == 0u8 {
+        inp
+    } else {
+        let exp = p.fraction.to_u64()
+        let sc = if p.source_wide {
+            llvm_sys.LlvmRaw.bitcast(s.b, s.ci64((1023u64 + exp) << 52u64), s.ty_f64)
+        } else {
+            llvm_sys.LlvmRaw.bitcast(s.b, s.ci32((127u64 + exp) << 23u64), s.ty_f32)
+        }
+        let scale = if llvm_sys.LlvmRaw.is_vector(fty) != 0 {
+            llvm_sys.LlvmRaw.const_splat(sc, llvm_sys.LlvmRaw.vec_len(fty))
+        } else {
+            sc
+        }
+        llvm_sys.LlvmRaw.fmul(s.b, inp, scale)
+    }
+    let ov_f = [fty]
+    let rounded = match p.round {
+        0u8 => s.call_intrinsic("llvm.roundeven", ov_f, [scaled])
+        1u8 => s.call_intrinsic("llvm.ceil", ov_f, [scaled])
+        2u8 => s.call_intrinsic("llvm.floor", ov_f, [scaled])
+        _ => scaled
+    }
+    let ov_cast = [dst_ty, fty]
+    if p.unsigned {
+        s.call_intrinsic("llvm.fptoui.sat", ov_cast, [rounded])
+    } else {
+        s.call_intrinsic("llvm.fptosi.sat", ov_cast, [rounded])
+    }
+}
+
+pub fn emit_fp_to_int(mut e: FnEmit, s: LlvmShard, p: FpToInt) needs { llvm_sys.LlvmRaw } {
+    let ty = if p.wide { s.ty_i64 } else { s.ty_i32 }
+    let val = if p.count == 1u8 {
+        let bits = e.read_reg(s, vector_offset(p.source, false))
+        let inp = fp_scalar_bits(s, bits, p.source_wide)
+        fp_sat_cast(s, p, ty, inp)
+    } else {
+        let vals = e.read_vec(s, p.source, p.uses_high())
+        if p.source_wide {
+            let lo = llvm_sys.LlvmRaw.bitcast(s.b, llvm_sys.LlvmRaw.extract_elem(s.b, vals, s.ci32(0u64)), s.ty_f64)
+            let hi = llvm_sys.LlvmRaw.bitcast(s.b, llvm_sys.LlvmRaw.extract_elem(s.b, vals, s.ci32(1u64)), s.ty_f64)
+            let lout = fp_sat_cast(s, p, s.ty_i64, lo)
+            let hout = fp_sat_cast(s, p, s.ty_i64, hi)
+            let v0 = llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), lout, s.ci32(0u64))
+            llvm_sys.LlvmRaw.insert_elem(s.b, v0, hout, s.ci32(1u64))
+        } else {
+            let inp = llvm_sys.LlvmRaw.bitcast(s.b, vals, s.ty_v4f32)
+            fp_sat_cast(s, p, s.ty_v4i32, inp)
+        }
+    }
+    match p.destination {
+        .General { reg } => {
+            if reg != 31u8 {
+                let bits = if p.wide { val } else { z64(s, val) }
+                e.write_reg(s, gpr_offset(reg), bits)
+            }
+        }
+        .Vector { reg } => {
+            let pk = fp_packed_bits(s, val)
+            let out = if p.count == 2u8 && !p.wide { clear_upper_v2i64(s, pk) } else { pk }
+            e.write_vec(s, reg, false, out)
+        }
+    }
+}
+
+pub fn float_cond_to_llvm(c: FloatCond) -> i32 {
+    match c {
+        .Equal => llvm_sys.FCMP_OEQ
+        .GreaterThan => llvm_sys.FCMP_OGT
+        .GreaterThanOrEqual => llvm_sys.FCMP_OGE
+        .NotEqual => llvm_sys.FCMP_UNE
+        .LessThan => llvm_sys.FCMP_OLT
+        .LessThanOrEqual => llvm_sys.FCMP_OLE
+        .Ordered => llvm_sys.FCMP_ORD
+        .Unordered => llvm_sys.FCMP_UNO
+        .UnorderedOrGreaterThan => llvm_sys.FCMP_UGT
+        .UnorderedOrGreaterThanOrEqual => llvm_sys.FCMP_UGE
+        .UnorderedOrLessThan => llvm_sys.FCMP_ULT
+        .UnorderedOrLessThanOrEqual => llvm_sys.FCMP_ULE
+    }
+}
+
+pub fn fp_ordered_mask(s: LlvmShard, ty: u64, a: u64, b: u64, rel: FloatCond, absolute: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let is_vec = llvm_sys.LlvmRaw.is_vector(ty) != 0
+    let is_64 = (if is_vec { llvm_sys.LlvmRaw.elem_type(ty) } else { ty }) == s.ty_i64
+    let fty = if is_vec {
+        if is_64 { s.ty_v2f64 } else { s.ty_v4f32 }
+    } else {
+        if is_64 { s.ty_f64 } else { s.ty_f32 }
+    }
+    let (av, bv) = if absolute {
+        let keep_v: u64 = if is_64 { 0x7fff_ffff_ffff_ffffu64 } else { 0x7fff_ffffu64 }
+        let keep = s.const_splat_int(ty, keep_v)
+        (llvm_sys.LlvmRaw.and_op(s.b, a, keep), llvm_sys.LlvmRaw.and_op(s.b, b, keep))
+    } else {
+        (a, b)
+    }
+    let pred = float_cond_to_llvm(rel)
+    if !is_vec && !is_64 {
+        let vx = llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v4i32), av, s.ci32(0u64))
+        let vy = llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v4i32), bv, s.ci32(0u64))
+        let cmp = llvm_sys.LlvmRaw.fcmp(s.b, pred, llvm_sys.LlvmRaw.bitcast(s.b, vx, s.ty_v4f32), llvm_sys.LlvmRaw.bitcast(s.b, vy, s.ty_v4f32))
+        let m = llvm_sys.LlvmRaw.sext(s.b, cmp, s.ty_v4i32)
+        return llvm_sys.LlvmRaw.extract_elem(s.b, m, s.ci32(0u64))
+    }
+    let x = llvm_sys.LlvmRaw.bitcast(s.b, av, fty)
+    let y = llvm_sys.LlvmRaw.bitcast(s.b, bv, fty)
+    if !is_vec {
+        let c = llvm_sys.LlvmRaw.fcmp(s.b, pred, x, y)
+        return llvm_sys.LlvmRaw.sext(s.b, c, ty)
+    }
+    if !is_64 || (rel is .Equal) {
+        let c = llvm_sys.LlvmRaw.fcmp(s.b, pred, x, y)
+        return llvm_sys.LlvmRaw.sext(s.b, c, ty)
+    }
+    let un = llvm_sys.LlvmRaw.sext(s.b, llvm_sys.LlvmRaw.fcmp(s.b, llvm_sys.FCMP_UNO, x, y), ty)
+    let not_un = llvm_sys.LlvmRaw.not_op(s.b, un)
+    let a2 = llvm_sys.LlvmRaw.and_op(s.b, av, not_un)
+    let b2 = llvm_sys.LlvmRaw.and_op(s.b, bv, not_un)
+    let ord = llvm_sys.LlvmRaw.sext(s.b, llvm_sys.LlvmRaw.fcmp(s.b, pred, llvm_sys.LlvmRaw.bitcast(s.b, a2, fty), llvm_sys.LlvmRaw.bitcast(s.b, b2, fty)), ty)
+    llvm_sys.LlvmRaw.and_op(s.b, ord, not_un)
+}

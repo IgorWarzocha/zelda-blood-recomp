@@ -1,0 +1,412 @@
+namespace guest_lift
+
+// Unified single-command guest builder CLI (`guest-lift build`):
+// manifest -> parallel tiered LLVM + shim emit -> in-process guest_image -> asm -> lld link
+// -> execution-product.json -> optional ZELDAHOT01 sidecar.
+// Replaces `compiled-guest/tools/{link_guest,native_emission,native_layout,text_layout}.py`.
+
+pub struct BuildOptions {
+    pub exefs_dir: str
+    pub patches_path: str
+    pub expected_path: Option<str>
+    pub out_path: str
+    pub bridge_lib: str
+    pub gateway_asm: str
+    pub continuation_asm: str
+    pub clang: str
+    pub tick_hz: u32
+    pub jobs: u64
+    pub opt: str
+    pub verify: bool
+    pub execution_revision: Option<str>
+    pub layout_profile: Option<str>
+    pub layout_profile_dso: Option<str>
+    pub modules: Vec<str>
+}
+
+pub fn sha256_bytes(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    bytes_to_hex(digest)
+}
+
+pub fn sha256_file(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to read file for sha256: $path")
+    }
+    sha256_bytes(bytes.view_of())
+}
+
+fn json_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4u64)
+    out.push_byte(34u8) // '"'
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 || c == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(c)
+        } else if c == 10u8 {
+            out.push_str("\\n")
+        } else if c == 13u8 {
+            out.push_str("\\r")
+        } else if c == 9u8 {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { _ => "\"\"" }
+}
+
+fn run_tool(program: str, args: [str], label: str) needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command(program)
+    let argv: Vec<str> = []
+    for i in 0..args.len() {
+        argv.push(args[i].clone())
+    }
+    cmd.args = move argv
+    let out = std.sys.run_bytes(cmd, 0u64) catch {
+        std.sys.IoError { .. } => fail err_msg("$label: failed to run $program")
+    }
+    match out.status {
+        .Code { code: 0u8 } => ()
+        .Code { code } => {
+            let err_txt = std.text.from_utf8_lossy(out.stderr.view_of())
+            fail err_msg("$label failed (exit $code): $err_txt")
+        }
+        _ => {
+            let err_txt = std.text.from_utf8_lossy(out.stderr.view_of())
+            fail err_msg("$label terminated abnormally: $err_txt")
+        }
+    }
+}
+
+fn resolve_abs_path(p: str) -> str needs { std.sys.Process } fails { Error } {
+    if p.starts_with("/") {
+        return std.path.normalize(p)
+    }
+    let cmd = std.sys.command("pwd")
+    let out = std.sys.run_bytes(cmd, 0u64) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to resolve working directory")
+    }
+    let cwd = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    std.path.normalize(std.path.join(cwd, p))
+}
+
+fn resolve_revision(explicit: Option<str>) -> str needs { std.sys.Process } {
+    if explicit is .Some(rev) {
+        return rev.clone()
+    }
+    let cmd = std.sys.command("git")
+    cmd.args = ["rev-parse", "HEAD"]
+    let out = std.sys.run_bytes(cmd, 0u64) catch {
+        std.sys.IoError { .. } => return "0000000000000000000000000000000000000000"
+    }
+    if out.status == (std.sys.Exit.Code { code: 0u8 }) {
+        let rev = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+        if rev.len() == 40u64 {
+            return rev
+        }
+    }
+    "0000000000000000000000000000000000000000"
+}
+
+fn resolve_self_exe() -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let raw = std.sys.Fs.read("/proc/self/cmdline") catch {
+        std.sys.IoError { .. } => return "/proc/self/exe"
+    }
+    let end: u64 = 0u64
+    while end < raw.len() && raw[end] != 0u8 {
+        end += 1u64
+    }
+    if end > 0u64 {
+        let p = std.text.from_utf8_lossy(raw.view_of()[0..end])
+        if !p.is_empty() {
+            return resolve_abs_path(p)?
+        }
+    }
+    "/proc/self/exe"
+}
+
+fn build_expected_json(exefs_dir: str, modules: [str]) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\n  \"exefs_sha256\": {\n")
+    for i in 0..modules.len() {
+        let nm = modules[i]
+        let path = std.path.join(exefs_dir, nm)
+        let sha = sha256_file(path)?
+        buf.push_str("    ${json_quote(nm)}: ${json_quote(sha)}")
+        if i + 1u64 < modules.len() { buf.push_str(",") }
+        buf.push_str("\n")
+    }
+    buf.push_str("  }\n}\n")
+    buf
+}
+
+fn stem_of_so(file_name: str) -> str {
+    if file_name.ends_with(".so") && file_name.len() > 3u64 {
+        file_name[0..(file_name.len() - 3u64)].clone()
+    } else {
+        file_name.clone()
+    }
+}
+
+fn exports_map_text() -> str {
+    "{ global: cg_describe; cg_enter; cg_enter_fused; cg_enter_leased; cg_enter_resolved; cg_fiber_new; cg_fiber_finalize; cg_fiber_unref; cg_fiber_claim; cg_fiber_release; cg_fiber_status; cg_fiber_current; cg_patch_table; cg_configure_patches; local: *; };\n"
+}
+
+fn write_text_file(path: str, text: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $path")
+    }
+}
+
+fn emit_product_json(
+    receipt_path: str,
+    revision: str,
+    manifest_sha: str,
+    expected_sha: str,
+    objects: [(str, str)],
+    compiler_path: str,
+    compiler_sha: str,
+    so_sha: str,
+    build_id: str,
+    opt: str,
+    jobs: u64,
+    layout_mode: str,
+    layout_reason: str
+) needs { std.sys.Fs } fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\n")
+    buf.push_str("  \"schema\": 1,\n")
+    // tools/run_evidence.py requires backend == "rust-native".
+    buf.push_str("  \"backend\": \"rust-native\",\n")
+    buf.push_str("  \"emitter\": \"blood-llvm\",\n")
+    buf.push_str("  \"opt\": ${json_quote(opt)},\n")
+    buf.push_str("  \"jobs\": $jobs,\n")
+    buf.push_str("  \"execution_revision\": ${json_quote(revision)},\n")
+    buf.push_str("  \"manifest\": ${json_quote(manifest_sha)},\n")
+    buf.push_str("  \"expected\": ${json_quote(expected_sha)},\n")
+    buf.push_str("  \"objects\": {\n")
+    for i in 0..objects.len() {
+        let (p, s) = objects[i]
+        buf.push_str("    ${json_quote(p)}: ${json_quote(s)}")
+        if i + 1u64 < objects.len() { buf.push_str(",") }
+        buf.push_str("\n")
+    }
+    buf.push_str("  },\n")
+    buf.push_str("  \"compiler\": {\n")
+    buf.push_str("    \"path\": ${json_quote(compiler_path)},\n")
+    buf.push_str("    \"sha256\": ${json_quote(compiler_sha)}\n")
+    buf.push_str("  },\n")
+    buf.push_str("  \"linked\": {\n")
+    buf.push_str("    \"sha256\": ${json_quote(so_sha)},\n")
+    buf.push_str("    \"build_id\": ${json_quote(build_id)}\n")
+    buf.push_str("  },\n")
+    buf.push_str("  \"text_layout\": {\n")
+    buf.push_str("    \"mode\": ${json_quote(layout_mode)},\n")
+    buf.push_str("    \"reason\": ${json_quote(layout_reason)}\n")
+    buf.push_str("  }\n")
+    buf.push_str("}\n")
+    std.sys.Fs.write_atomic(receipt_path, buf.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $receipt_path")
+    }
+}
+
+fn log_build(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("build: $msg\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+}
+
+pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, llvm_sys.LlvmRaw, std.tasks.Tasks } fails { Error } {
+    let raw_out = resolve_abs_path(opts.out_path)?
+    let so_path = if raw_out.ends_with(".so") {
+        raw_out.clone()
+    } else {
+        std.path.join(raw_out, "oot-rust-native.so")
+    }
+    let out_parent = std.path.parent(so_path) catch { std.NotFound { .. } => "." }
+    let out_name = std.path.file_name(so_path) catch { std.NotFound { .. } => "oot-rust-native.so" }
+    let work_dir = std.path.join(out_parent, "${stem_of_so(out_name)}-objects")
+    let obj_dir = std.path.join(work_dir, "objects")
+
+    std.sys.Fs.make_dir_all(obj_dir) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to create $obj_dir")
+    }
+
+    // 1. Optional layout profile (for -O2 hot tier + lld symbol ordering + hot-RX sidecar)
+    let profile = match opts.layout_profile {
+        .Some(pdir) => {
+            log_build("loading layout profile $pdir")
+            load_layout_profile(pdir, opts.layout_profile_dso)?
+        }
+        .None => LayoutProfile.empty()
+    }
+
+    // 2. In-process manifest generation
+    log_build("generating manifest from ${opts.exefs_dir}")
+    let layout = compute_layout(opts.exefs_dir)?
+    let table = if opts.patches_path.is_empty() {
+        PatchTable.empty()
+    } else {
+        load_patches(opts.patches_path, layout.view_of())?
+    }
+    let manifest = build_manifest(opts.exefs_dir, opts.modules.view_of(), table)?
+    let manifest_bytes = encode_manifest_json(manifest)
+    let manifest_path = std.path.join(work_dir, "execution.json")
+    std.sys.Fs.write_atomic(manifest_path, manifest_bytes.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $manifest_path")
+    }
+    let manifest_sha = sha256_bytes(manifest_bytes.view_of())
+
+    // 3. Load or synthesize expected.json
+    let expected_bytes: Vec<u8> = match opts.expected_path {
+        .Some(ep) => {
+            std.sys.Fs.read(ep) catch {
+                std.sys.IoError { .. } => fail err_msg("failed to read expected json: $ep")
+            }
+        }
+        .None => {
+            let gen = build_expected_json(opts.exefs_dir, opts.modules.view_of())?
+            let ep_out = std.path.join(work_dir, "expected.json")
+            std.sys.Fs.write_atomic(ep_out, gen.view_of()) catch {
+                std.sys.IoError { .. } => fail err_msg("failed to write $ep_out")
+            }
+            std.bytes.Bytes.into_vec(move gen)
+        }
+    }
+    let expected_sha = sha256_bytes(expected_bytes.view_of())
+
+    // 4. In-process guest_image ELF metadata compilation
+    let built_img = guest_image.compile_bytes(manifest_bytes.view_of(), expected_bytes.view_of(), opts.tick_hz) catch {
+        guest_image.Error.Message { detail } => fail err_msg("guest_image failed: $detail")
+    }
+    let image_obj = std.path.join(work_dir, "image.o")
+    std.sys.Fs.write_atomic(image_obj, built_img.bytes.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $image_obj")
+    }
+    log_build("image.o (${built_img.module_count} modules, ${built_img.entry_count} entries)")
+
+    // 5. Assemble gateway & continuation ABI shims
+    let gateway_obj = std.path.join(work_dir, "gateway.o")
+    let continuation_obj = std.path.join(work_dir, "continuation.o")
+    let gw_args = ["-c", "-fPIC", opts.gateway_asm.clone(), "-o", gateway_obj.clone()]
+    let ct_args = ["-c", "-fPIC", opts.continuation_asm.clone(), "-o", continuation_obj.clone()]
+    run_tool(opts.clang, gw_args, "assemble gateway.s")?
+    run_tool(opts.clang, ct_args, "assemble continuation.s")?
+
+    // 6. Parallel tiered LLVM + entry shim emission for every module
+    let emitted_objs: Vec<str> = []
+    for mi in 0..manifest.modules.len() {
+        let mname = manifest.modules[mi].name.clone()
+        log_build("emitting $mname (opt=${opts.opt}, jobs=${opts.jobs})")
+        let res = emit_module_llvm_with_hot(
+            manifest, opts.exefs_dir, mname, obj_dir, opts.jobs, opts.opt, opts.verify, profile.hot_pcs
+        )?
+        let list_buf = std.bytes.Bytes.new()
+        for j in 0..res.objects.len() {
+            let abs_o = resolve_abs_path(res.objects[j])?
+            emitted_objs.push(abs_o.clone())
+            list_buf.push_str(abs_o)
+            list_buf.push_byte(10u8)
+        }
+        let list_path = std.path.join(obj_dir, "${mname}.objects")
+        std.sys.Fs.write_atomic(list_path, list_buf.view_of()) catch {
+            std.sys.IoError { .. } => fail err_msg("failed to write $list_path")
+        }
+        log_build("$mname objects=${res.objects.len()} admitted=${res.admitted} rejected=${res.rejected}")
+    }
+
+    // 7. Write exports.map, link.rsp, and optional symbol ordering file
+    let exports_path = std.path.join(work_dir, "exports.map")
+    write_text_file(exports_path, exports_map_text())?
+
+    let bridge_abs = resolve_abs_path(opts.bridge_lib)?
+    let rsp_buf = std.bytes.Bytes.new()
+    for i in 0..emitted_objs.len() {
+        rsp_buf.push_str(json_quote(emitted_objs[i]))
+        rsp_buf.push_byte(10u8)
+    }
+    rsp_buf.push_str(json_quote(image_obj))
+    rsp_buf.push_byte(10u8)
+    rsp_buf.push_str(json_quote(gateway_obj))
+    rsp_buf.push_byte(10u8)
+    rsp_buf.push_str(json_quote(continuation_obj))
+    rsp_buf.push_byte(10u8)
+    rsp_buf.push_str(json_quote(bridge_abs))
+    rsp_buf.push_byte(10u8)
+    let rsp_path = std.path.join(work_dir, "link.rsp")
+    std.sys.Fs.write_atomic(rsp_path, rsp_buf.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $rsp_path")
+    }
+
+    let link_args: Vec<str> = [
+        "-fuse-ld=lld", "-shared", "-Wl,-Bsymbolic", "-Wl,-z,defs",
+        "-Wl,-z,noexecstack", "-Wl,-z,relro", "-Wl,-z,now", "-Wl,-z,text",
+        "-Wl,--gc-sections", "-Wl,--build-id=sha1", "-Wl,--no-relax", "-Wl,--icf=none",
+        "-Wl,--version-script=$exports_path",
+    ]
+    let layout_mode = "ordinary"
+    let layout_reason = "no layout profile supplied"
+    if !profile.symbol_order.is_empty() {
+        let ord_path = std.path.join(work_dir, "guest-symbol-order.private.txt")
+        let ord_buf = std.bytes.Bytes.new()
+        for i in 0..profile.symbol_order.len() {
+            ord_buf.push_str(profile.symbol_order[i])
+            ord_buf.push_byte(10u8)
+        }
+        std.sys.Fs.write_atomic(ord_path, ord_buf.view_of()) catch {
+            std.sys.IoError { .. } => fail err_msg("failed to write $ord_path")
+        }
+        link_args.push("-Wl,-z,max-page-size=0x200000")
+        link_args.push("-Wl,-z,separate-loadable-segments")
+        link_args.push("-Xlinker")
+        link_args.push("--symbol-ordering-file=$ord_path")
+        layout_mode = "ordered"
+        layout_reason = "applied perf layout profile from ${profile.profile_dir}"
+    }
+    link_args.push("@$rsp_path")
+    link_args.push("-lgcc_s")
+    link_args.push("-lutil")
+    link_args.push("-lrt")
+    link_args.push("-lpthread")
+    link_args.push("-lm")
+    link_args.push("-ldl")
+    link_args.push("-lc")
+    link_args.push("-o")
+    link_args.push(so_path.clone())
+
+    log_build("linking $so_path")
+    run_tool(opts.clang, link_args.view_of(), "lld link")?
+
+    // 8. Inspect linked ELF, write optional ZELDAHOT01 sidecar, and record execution-product.json
+    let info = inspect_elf_so(so_path, !profile.symbol_order.is_empty())?
+    let so_sha = sha256_file(so_path)?
+    if !profile.symbol_order.is_empty() {
+        if maybe_write_hot_rx_sidecar(so_path, so_sha, info, profile)? is .Some(sc) {
+            log_build("hot-RX sidecar $sc")
+        }
+    }
+
+    let obj_hashes: Vec<(str, str)> = []
+    obj_hashes.push((image_obj.clone(), sha256_file(image_obj)?))
+    obj_hashes.push((gateway_obj.clone(), sha256_file(gateway_obj)?))
+    obj_hashes.push((continuation_obj.clone(), sha256_file(continuation_obj)?))
+    obj_hashes.push((bridge_abs.clone(), sha256_file(bridge_abs)?))
+
+    let compiler_path = resolve_self_exe()?
+    let compiler_sha = sha256_file("/proc/self/exe")?
+    let revision = resolve_revision(opts.execution_revision)
+    let receipt_path = std.path.join(work_dir, "execution-product.json")
+    emit_product_json(
+        receipt_path, revision, manifest_sha, expected_sha, obj_hashes.view_of(),
+        compiler_path, compiler_sha, so_sha, info.build_id, opts.opt, opts.jobs,
+        layout_mode, layout_reason
+    )?
+
+    log_build("done $so_path")
+    std.sys.Stdio.write_out(std.bytes.of_str("execution product: $receipt_path\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+}

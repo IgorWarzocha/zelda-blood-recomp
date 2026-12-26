@@ -1,0 +1,907 @@
+namespace guest_lift
+
+// Full function emission & statement lowering for standalone entries and proved procedures.
+// Mirrors `lifter/src/native/{emit,lower,calls,procedure,indirect_thunk,routes}.rs`.
+
+pub struct EmitEnv {
+    pub all_entries: [u64]
+    pub verify: bool
+}
+
+@derive(Copy, Eq, Hash)
+struct SpillEdge {
+    pub src: u64
+    pub dst: u64
+}
+
+fn is_declared_entry(entries: [u64], pc: u64) -> bool {
+    let lo: u64 = 0u64
+    let hi = entries.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        let a = entries[mid]
+        if a == pc { return true }
+        if a < pc { lo = mid + 1u64 } else { hi = mid }
+    }
+    false
+}
+
+fn collect_packed_regs(insns: [Insn]) -> u32 {
+    let mask: u32 = 0u32
+    for i in 0..insns.len() {
+        let stmts = insns[i].stmts.view_of()
+        for j in 0..stmts.len() {
+            match stmts[j] {
+                .SetPackedV { reg, .. } => { mask = mask | (1u32 << reg.to_u32()) }
+                .Fp { plan } => {
+                    if plan.lanes > 1u8 {
+                        let ops = [plan.op0, plan.op1, plan.op2]
+                        for oi in 0u64..3 {
+                            for li in 0u64..4 {
+                                if ops[oi][li].valid {
+                                    mask = mask | (1u32 << ops[oi][li].reg.to_u32())
+                                }
+                            }
+                        }
+                    }
+                }
+                .FpFromInt { plan } => {
+                    if plan.lanes > 1u8 && (insns[i].exprs[plan.source.to_u64()] is .V { reg, .. }) {
+                        mask = mask | (1u32 << reg.to_u32())
+                    }
+                }
+                .FpToInt { plan } => {
+                    if plan.count > 1u8 {
+                        mask = mask | (1u32 << plan.source.to_u32())
+                    }
+                }
+                .VectorInt { plan } => {
+                    if plan.count > 1u8 {
+                        let inputs = [plan.left, plan.right, plan.acc]
+                        for k in 0u64..3 {
+                            if inputs[k].valid && !inputs[k].splat {
+                                mask = mask | (1u32 << inputs[k].reg.to_u32())
+                            }
+                        }
+                    }
+                }
+                .VectorTable { first, count, indices, has_keep, keep, .. } => {
+                    for k in 0..count { mask = mask | (1u32 << ((first + k) & 31u8).to_u32()) }
+                    mask = mask | (1u32 << indices.to_u32())
+                    if has_keep { mask = mask | (1u32 << keep.to_u32()) }
+                }
+                .VectorShuffle { s0, s1, .. } => {
+                    mask = mask | (1u32 << s0.to_u32()) | (1u32 << s1.to_u32())
+                }
+                .VectorMemory { plan, .. } => {
+                    if plan.wide {
+                        let cnt = plan.reg_count()
+                        for k in 0..cnt {
+                            mask = mask | (1u32 << ((plan.first + k) & 31u8).to_u32())
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+    mask
+}
+
+fn projection_read_offsets(p: EntryProjection) -> [u64; 4] {
+    [gpr_offset(p.manager), gpr_offset(p.index), gpr_offset(p.view), gpr_offset(p.kind)]
+}
+
+fn projection_write_offsets(p: EntryProjection) -> [u64; 2] {
+    [vector_offset(p.vector, true), vector_offset(p.vector + 1u8, true)]
+}
+
+fn emit_tail_exit(mut e: FnEmit, mut s: LlvmShard, target: u64, dirty: CpuFields, bound_pc: Option<u64>) needs { llvm_sys.LlvmRaw } {
+    e.flush_fields(s, dirty)
+    e.store_cpu_raw(s, OFF_PC, target)
+    let ret_val = match bound_pc {
+        .Some(pc) => {
+            let f = s.get_extern_f(pc)
+            llvm_sys.LlvmRaw.ptrtoint(s.b, f, s.ty_i64)
+        }
+        .None => s.ci64(1u64)
+    }
+    let _ = llvm_sys.LlvmRaw.ret(s.b, ret_val)
+}
+
+fn emit_dispatch_call(e: FnEmit, mut s: LlvmShard, target_val: u64, bound_pc: Option<u64>) needs { llvm_sys.LlvmRaw } {
+    match bound_pc {
+        .Some(pc) => {
+            let f = s.get_extern_f(pc)
+            let addr = llvm_sys.LlvmRaw.ptrtoint(s.b, f, s.ty_i64)
+            let gw = s.get_disp_bound()
+            let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_disp_bound, gw, [e.cpu, target_val, addr])
+        }
+        .None => {
+            let disp = s.get_dispatch()
+            let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_dispatch, disp, [e.cpu])
+        }
+    }
+}
+
+fn emit_admitted_call(
+    mut e: FnEmit,
+    mut s: LlvmShard,
+    closed_leaves: Set<u64>,
+    target_val: u64,
+    target_pc: u64
+) needs { llvm_sys.LlvmRaw } {
+    let admit = s.get_leaf_admit()
+    let ok_i32 = llvm_sys.LlvmRaw.call(s.b, s.ft_leaf_admit, admit, [target_val])
+    let ok = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, ok_i32, s.ci32(0u64))
+    let fast_bb = e.new_bb(s)
+    let slow_bb = e.new_bb(s)
+    let join_bb = e.new_bb(s)
+    let br = llvm_sys.LlvmRaw.cond_br(s.b, ok, fast_bb, slow_bb)
+    s.tag_cold_br(br, false)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, fast_bb)
+    if closed_leaves.contains(target_pc) {
+        let core_fn = s.get_core_fn(target_pc)
+        let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_core1, core_fn, [e.cpu])
+    } else {
+        let f = s.get_extern_f(target_pc)
+        let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_shim, f, [e.cpu])
+    }
+    let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, slow_bb)
+    emit_dispatch_call(e, mut s, target_val, .Some(target_pc))
+    let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, join_bb)
+}
+
+fn emit_select_thunk(mut e: FnEmit, mut s: LlvmShard, thunk_pc: u64, thunk: IndirectThunk) needs { llvm_sys.LlvmRaw } {
+    let pc_v = s.ci64(thunk_pc)
+    let admit = s.get_leaf_admit()
+    let ok_i32 = llvm_sys.LlvmRaw.call(s.b, s.ft_leaf_admit, admit, [pc_v])
+    let ok = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, ok_i32, s.ci32(0u64))
+    let fast_bb = e.new_bb(s)
+    let disp_bb = e.new_bb(s)
+    let br = llvm_sys.LlvmRaw.cond_br(s.b, ok, fast_bb, disp_bb)
+    s.tag_cold_br(br, false)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, fast_bb)
+    let cell = s.ci64(thunk.cell)
+    let cell_p = llvm_sys.LlvmRaw.inttoptr(s.b, cell, s.ty_ptr)
+    let tgt = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, cell_p, 1u32, llvm_sys.ORD_NOT_ATOMIC)
+    s.tag_ram(tgt)
+    e.store_cpu_raw(s, gpr_offset(16u8), cell)
+    e.store_cpu_raw(s, gpr_offset(17u8), tgt)
+    e.store_cpu_raw(s, OFF_PC, tgt)
+    let _ = llvm_sys.LlvmRaw.br(s.b, disp_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, disp_bb)
+}
+
+fn emit_patch_branch(mut s: LlvmShard, switch_idx: u32, on_bb: u64, off_bb: u64) needs { llvm_sys.LlvmRaw } {
+    let gv = s.get_patch_on()
+    let p = if switch_idx == 0u32 {
+        gv
+    } else {
+        llvm_sys.LlvmRaw.build_gep_i8(s.b, s.ty_i8, gv, s.ci64(switch_idx.to_u64()), 1)
+    }
+    let v = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i8, p, 1u32, llvm_sys.ORD_NOT_ATOMIC)
+    let on = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, v, s.ci8(0u64))
+    let _ = llvm_sys.LlvmRaw.cond_br(s.b, on, on_bb, off_bb)
+}
+
+fn emit_projection(mut e: FnEmit, mut s: LlvmShard, p: EntryProjection) needs { llvm_sys.LlvmRaw } {
+    let active_bb = e.new_bb(s)
+    let capture_bb = e.new_bb(s)
+    let check_bb = e.new_bb(s)
+    let apply_bb = e.new_bb(s)
+    let done_bb = e.new_bb(s)
+    emit_patch_branch(mut s, p.switch_idx, active_bb, done_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, active_bb)
+    let r_offs = projection_read_offsets(p)
+    let w_offs = projection_write_offsets(p)
+    let ordinal = e.read_reg(s, r_offs[1])
+    let is_zero = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, ordinal, s.ci64(0u64))
+    let _ = llvm_sys.LlvmRaw.cond_br(s.b, is_zero, capture_bb, check_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, capture_bb)
+    for i in 0u64..8 {
+        let lp = if i == 0u64 {
+            e.proj_slot
+        } else {
+            llvm_sys.LlvmRaw.build_gep_i8(s.b, s.ty_i8, e.proj_slot, s.ci64(i * 2u64), 1)
+        }
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, s.ci16(p.layout[i].to_u64()), lp, 2u32, llvm_sys.ORD_NOT_ATOMIC)
+    }
+    let proj_fn = s.get_project()
+    let args = [e.read_reg(s, r_offs[0]), e.read_reg(s, r_offs[2]), e.read_reg(s, r_offs[3]), e.proj_slot]
+    let res = llvm_sys.LlvmRaw.call(s.b, s.ft_project, proj_fn, args)
+    let _ = llvm_sys.LlvmRaw.build_store(s.b, res, e.phase_slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    let _ = llvm_sys.LlvmRaw.br(s.b, check_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, check_bb)
+    let pv = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, e.phase_slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    let ready = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, pv, s.ci64(0u64))
+    let allowed = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_ULT, ordinal, s.ci64(2u64))
+    let qual = llvm_sys.LlvmRaw.and_op(s.b, ready, allowed)
+    let _ = llvm_sys.LlvmRaw.cond_br(s.b, qual, apply_bb, done_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, apply_bb)
+    let lo = llvm_sys.LlvmRaw.and_op(s.b, pv, s.ci64(0xffff_ffffu64))
+    let hi = llvm_sys.LlvmRaw.lshr(s.b, pv, s.ci64(32u64))
+    let keep_m = s.ci64(0xffff_ffff_0000_0000u64)
+    let old0 = e.read_reg(s, w_offs[0])
+    e.write_reg(s, w_offs[0], llvm_sys.LlvmRaw.or_op(s.b, llvm_sys.LlvmRaw.and_op(s.b, old0, keep_m), lo))
+    let old1 = e.read_reg(s, w_offs[1])
+    e.write_reg(s, w_offs[1], llvm_sys.LlvmRaw.or_op(s.b, llvm_sys.LlvmRaw.and_op(s.b, old1, keep_m), hi))
+    let _ = llvm_sys.LlvmRaw.br(s.b, done_bb)
+
+    llvm_sys.LlvmRaw.position_at_end(s.b, done_bb)
+}
+
+fn emit_indirect_switch(
+    mut e: FnEmit,
+    mut s: LlvmShard,
+    target_val: u64,
+    case_pcs: [u64],
+    case_bbs: [u64],
+    dirty: CpuFields,
+    has_local_fb: bool,
+    local_fb_bb: u64,
+    local_fb_slot: u64
+) needs { llvm_sys.LlvmRaw } {
+    let ext_bb = e.new_bb(s)
+    let sw = llvm_sys.LlvmRaw.switch_inst(s.b, target_val, ext_bb, case_pcs.len().to_u32())
+    for i in 0..case_pcs.len() {
+        llvm_sys.LlvmRaw.switch_add_case(sw, s.ci64(case_pcs[i]), case_bbs[i])
+    }
+    llvm_sys.LlvmRaw.position_at_end(s.b, ext_bb)
+    if has_local_fb {
+        e.store_cpu_raw(s, OFF_PC, target_val)
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, target_val, local_fb_slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+        let _ = llvm_sys.LlvmRaw.br(s.b, local_fb_bb)
+    } else {
+        emit_tail_exit(mut e, mut s, target_val, dirty, .None)
+    }
+}
+
+struct RouteTables {
+    pub spill_map: Map<SpillEdge, u64>
+    pub guarded_map: Map<u64, u64>
+    pub edge_map: Map<u64, u64>
+}
+
+fn lookup_route(rt: RouteTables, src: u64, dst: u64, has_proc: bool, proc: ProvedProcedure) -> u64 {
+    let sk = SpillEdge { src, dst }
+    if rt.spill_map.lookup(sk) is .Some(bb) {
+        return bb
+    }
+    if has_proc && proc.is_seam(src, dst) {
+        if rt.guarded_map.lookup(dst) is .Some(bb) {
+            return bb
+        }
+    }
+    rt.edge_map.lookup(dst) ?? 0u64
+}
+
+@overflow(wrap)
+fn lower_insn_stmts(
+    mut e: FnEmit,
+    mut s: LlvmShard,
+    env: EmitEnv,
+    thunks: Map<u64, IndirectThunk>,
+    closed_leaves: Set<u64>,
+    insn: Insn,
+    state: WbState,
+    eager: bool,
+    controls: Continuations,
+    has_proc: bool,
+    proc: ProvedProcedure,
+    rt: RouteTables,
+    entire_bb: u64,
+    entire_slot: u64
+) needs { llvm_sys.LlvmRaw } {
+    let pc = insn.addr
+    let exprs = insn.exprs.view_of()
+    let stmts = insn.stmts.view_of()
+    let temps: [u64; 256] = [0u64; 256]
+    let packed_val: u64 = 0u64
+    let cur = state
+    for si in 0..stmts.len() {
+        let cur_bb = llvm_sys.LlvmRaw.get_insert_bb(s.b)
+        if llvm_sys.LlvmRaw.bb_has_terminator(cur_bb) != 0 {
+            break
+        }
+        e.cmp_kind = cur.cmp
+        let stmt = stmts[si]
+        let acc = cur.advance(exprs, stmt)
+        if !eager {
+            e.reload_fields(s, acc.load)
+        }
+        match stmt {
+            .Let { tmp, expr } => {
+                temps[tmp.to_u64()] = eval_expr(mut e, s, exprs, expr, temps)
+            }
+            .SetReg { reg, expr } => {
+                let v = eval_expr(mut e, s, exprs, expr, temps)
+                e.write_reg(s, gpr_offset(reg), v)
+            }
+            .SetSp { expr } => {
+                let v = eval_expr(mut e, s, exprs, expr, temps)
+                e.write_reg(s, OFF_SP, v)
+            }
+            .SetNzcv { expr } => {
+                set_comparison_or_flags(mut e, s, exprs, expr, temps)
+            }
+            .SetSysReg { reg, expr } => {
+                let v = eval_expr(mut e, s, exprs, expr, temps)
+                e.write_reg(s, sysreg_offset(reg), v)
+            }
+            .SetV { reg, lo, hi } => {
+                let lv = eval_expr(mut e, s, exprs, lo, temps)
+                if e.is_packed(reg) {
+                    let v0 = llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), lv, s.ci32(0u64))
+                    let out = if exprs[hi.to_u64()] is .Const { val: 0u64 } {
+                        v0
+                    } else {
+                        let hv = eval_expr(mut e, s, exprs, hi, temps)
+                        llvm_sys.LlvmRaw.insert_elem(s.b, v0, hv, s.ci32(1u64))
+                    }
+                    e.write_vec(s, reg, false, out)
+                } else {
+                    let hv = eval_expr(mut e, s, exprs, hi, temps)
+                    e.write_reg(s, vector_offset(reg, false), lv)
+                    e.write_reg(s, vector_offset(reg, true), hv)
+                }
+            }
+            .SetVHalf { reg, hi, expr } => {
+                let v = eval_expr(mut e, s, exprs, expr, temps)
+                e.write_reg(s, vector_offset(reg, hi), v)
+            }
+            .Store { size, addr, value } => {
+                let av = eval_expr(mut e, s, exprs, addr, temps)
+                let vv = eval_expr(mut e, s, exprs, value, temps)
+                let ty = s.int_ty(size)
+                let vn = if size == 8u8 { vv } else { llvm_sys.LlvmRaw.trunc(s.b, vv, ty) }
+                let p = llvm_sys.LlvmRaw.inttoptr(s.b, av, s.ty_ptr)
+                let st = llvm_sys.LlvmRaw.build_store(s.b, vn, p, 1u32, llvm_sys.ORD_NOT_ATOMIC)
+                s.tag_ram(st)
+            }
+            .AtomicStore { size, addr, value } => {
+                let av = eval_expr(mut e, s, exprs, addr, temps)
+                let vv = eval_expr(mut e, s, exprs, value, temps)
+                let ty = s.int_ty(size)
+                let vn = if size == 8u8 { vv } else { llvm_sys.LlvmRaw.trunc(s.b, vv, ty) }
+                let p = llvm_sys.LlvmRaw.inttoptr(s.b, av, s.ty_ptr)
+                let st = llvm_sys.LlvmRaw.build_store(s.b, vn, p, size.to_u32(), llvm_sys.ORD_SEQ_CST)
+                s.tag_ram(st)
+            }
+            .Monitor { addr, lo, hi } => {
+                let av = eval_expr(mut e, s, exprs, addr, temps)
+                let lv = eval_expr(mut e, s, exprs, lo, temps)
+                let hv = eval_expr(mut e, s, exprs, hi, temps)
+                e.store_cpu_raw(s, OFF_EXCL_ADDR, av)
+                e.store_cpu_raw(s, OFF_EXCL_VAL, lv)
+                e.store_cpu_raw(s, OFF_EXCL_VAL_HI, hv)
+            }
+            .StoreExclusive { size, addr, lo, hi, status } => {
+                let av = eval_expr(mut e, s, exprs, addr, temps)
+                let lv = eval_expr(mut e, s, exprs, lo, temps)
+                let hv = eval_expr(mut e, s, exprs, hi, temps)
+                let ea = e.load_cpu_raw(s, OFF_EXCL_ADDR)
+                let el = e.load_cpu_raw(s, OFF_EXCL_VAL)
+                let eh = e.load_cpu_raw(s, OFF_EXCL_VAL_HI)
+                e.store_cpu_raw(s, OFF_EXCL_ADDR, s.ci64(std.u64.MAX))
+                let same_addr = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, ea, av)
+                let try_bb = e.new_bb(s)
+                let fail_bb = e.new_bb(s)
+                let join_bb = e.new_bb(s)
+                let _ = llvm_sys.LlvmRaw.cond_br(s.b, same_addr, try_bb, fail_bb)
+                llvm_sys.LlvmRaw.position_at_end(s.b, try_bb)
+                let p = llvm_sys.LlvmRaw.inttoptr(s.b, av, s.ty_ptr)
+                let ok: u64 = if size == 16u8 {
+                    let exp = llvm_sys.LlvmRaw.or_op(
+                        s.b,
+                        llvm_sys.LlvmRaw.zext(s.b, el, s.ty_i128),
+                        llvm_sys.LlvmRaw.shl(s.b, llvm_sys.LlvmRaw.zext(s.b, eh, s.ty_i128), s.ci(s.ty_i128, 64u64))
+                    )
+                    let nv = llvm_sys.LlvmRaw.or_op(
+                        s.b,
+                        llvm_sys.LlvmRaw.zext(s.b, lv, s.ty_i128),
+                        llvm_sys.LlvmRaw.shl(s.b, llvm_sys.LlvmRaw.zext(s.b, hv, s.ty_i128), s.ci(s.ty_i128, 64u64))
+                    )
+                    let cx = llvm_sys.LlvmRaw.atomic_cmpxchg(s.b, p, exp, nv, llvm_sys.ORD_SEQ_CST, llvm_sys.ORD_SEQ_CST)
+                    llvm_sys.LlvmRaw.extract_value(s.b, cx, 1u32)
+                } else {
+                    let ty = s.int_ty(size)
+                    let exp = if size == 8u8 { el } else { llvm_sys.LlvmRaw.trunc(s.b, el, ty) }
+                    let nv = if size == 8u8 { lv } else { llvm_sys.LlvmRaw.trunc(s.b, lv, ty) }
+                    let cx = llvm_sys.LlvmRaw.atomic_cmpxchg(s.b, p, exp, nv, llvm_sys.ORD_SEQ_CST, llvm_sys.ORD_SEQ_CST)
+                    llvm_sys.LlvmRaw.extract_value(s.b, cx, 1u32)
+                }
+                let ok_st = llvm_sys.LlvmRaw.select(s.b, ok, s.ci64(0u64), s.ci64(1u64))
+                let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+                llvm_sys.LlvmRaw.position_at_end(s.b, fail_bb)
+                let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+                llvm_sys.LlvmRaw.position_at_end(s.b, join_bb)
+                let phi = llvm_sys.LlvmRaw.phi(s.b, s.ty_i64)
+                llvm_sys.LlvmRaw.phi_add_incoming(phi, ok_st, try_bb)
+                llvm_sys.LlvmRaw.phi_add_incoming(phi, s.ci64(1u64), fail_bb)
+                if status != 31u8 { e.write_reg(s, gpr_offset(status), phi) }
+            }
+            .Jump { target } => {
+                if controls.spin_target(pc).is_some() {
+                    e.flush_fields(s, acc.dirty)
+                    let spin_fn = s.get_spin()
+                    let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_spin, spin_fn, [e.cpu, s.ci64(target)])
+                    e.reload_all(s)
+                }
+                let _ = llvm_sys.LlvmRaw.br(s.b, lookup_route(rt, pc, target, has_proc, proc))
+            }
+            .JumpIf { cond, target } => {
+                let cv = eval_expr(mut e, s, exprs, cond, temps)
+                let c_i1 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, cv, s.ci64(0u64))
+                let t_bb = lookup_route(rt, pc, target, has_proc, proc)
+                let f_bb = lookup_route(rt, pc, insn.next(), has_proc, proc)
+                if controls.spin_target(pc).is_some() {
+                    let gate_bb = e.new_bb(s)
+                    let _ = llvm_sys.LlvmRaw.cond_br(s.b, c_i1, gate_bb, f_bb)
+                    llvm_sys.LlvmRaw.position_at_end(s.b, gate_bb)
+                    e.flush_fields(s, acc.dirty)
+                    let spin_fn = s.get_spin()
+                    let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_spin, spin_fn, [e.cpu, s.ci64(target)])
+                    e.reload_all(s)
+                    let _ = llvm_sys.LlvmRaw.br(s.b, t_bb)
+                } else {
+                    let _ = llvm_sys.LlvmRaw.cond_br(s.b, c_i1, t_bb, f_bb)
+                }
+            }
+            .Call { target } => {
+                let addr_v = s.ci64(target)
+                e.store_cpu_raw(s, OFF_PC, addr_v)
+                e.flush_fields(s, acc.dirty)
+                if controls.setjmp_target(pc).is_some() {
+                    let _ = llvm_sys.LlvmRaw.ret(s.b, s.ci64(2u64))
+                } else if thunks.lookup(target) is .Some(thunk) {
+                    emit_select_thunk(mut e, mut s, target, thunk)
+                    emit_dispatch_call(e, mut s, addr_v, if is_declared_entry(env.all_entries, target) { .Some(target) } else { .None })
+                } else if is_declared_entry(env.all_entries, target) {
+                    emit_admitted_call(mut e, mut s, closed_leaves, addr_v, target)
+                } else {
+                    emit_dispatch_call(e, mut s, addr_v, .None)
+                }
+            }
+            .CallIndirect { target } => {
+                let tv = eval_expr(mut e, s, exprs, target, temps)
+                e.store_cpu_raw(s, OFF_PC, tv)
+                e.flush_fields(s, acc.dirty)
+                let disp = s.get_dispatch()
+                let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_dispatch, disp, [e.cpu])
+            }
+            .Svc { imm } => {
+                e.flush_fields(s, acc.dirty)
+                let svc_fn = s.get_svc()
+                let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_svc, svc_fn, [e.cpu, s.ci32(imm.to_u64()), s.ci64(pc)])
+            }
+            .CpuOp { op } => {
+                e.flush_fields(s, acc.dirty)
+                let op_fn = s.get_cpu_op()
+                let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_cpu_op, op_fn, [e.cpu, s.ci32(op.to_u64()), s.ci32(insn.word.to_u64())])
+            }
+            .FpCompare { plan } => emit_fp_set_flags(mut e, s, plan)
+            .FpToInt { plan } => emit_fp_to_int(mut e, s, plan)
+            .FpFromInt { plan } => { packed_val = emit_fp_from_int(mut e, mut s, exprs, plan, temps) }
+            .Fp { plan } => { packed_val = emit_fp_arith(mut e, mut s, plan) }
+            .VectorLaneCopy { dst, d_index, src, s_index, size } => {
+                copy_vec_lane(mut e, s, dst, d_index, src, s_index, size)
+            }
+            .VectorMemory { plan, address } => {
+                let base = eval_expr(mut e, s, exprs, address, temps)
+                emit_vector_memory(mut e, s, plan, base)
+            }
+            .VectorInt { plan } => { packed_val = emit_vector_int(mut e, s, plan) }
+            .SetPackedV { reg, upper } => { e.write_vec(s, reg, upper, packed_val) }
+            .VectorTable { first, count, indices, has_keep, keep, wide } => {
+                packed_val = emit_vector_table(mut e, s, first, count, indices, has_keep, keep, wide)
+            }
+            .VectorShuffle { s0, s1, mask, wide } => {
+                let va = e.read_vec(s, s0, wide)
+                let vb = e.read_vec(s, s1, wide)
+                let m32: [i32; 16] = [0; 16]
+                for i in 0u64..16 { m32[i] = mask[i].to_i32() }
+                let sh = lane_shuffle(s, va, vb, m32, s.ty_v2i64)
+                packed_val = if wide { sh } else { clear_upper_v2i64(s, sh) }
+            }
+            .Service { kind, args, has_result, result } => {
+                e.flush_fields(s, acc.dirty)
+                let rv: u64 = match kind {
+                    .Ticks => {
+                        let empty: [u64; 0] = []
+                        llvm_sys.LlvmRaw.call(s.b, s.ft_ticks, s.get_ticks(), empty)
+                    }
+                    .TickHz => {
+                        let empty: [u64; 0] = []
+                        z64(s, llvm_sys.LlvmRaw.call(s.b, s.ft_tick_hz, s.get_tick_hz(), empty))
+                    }
+                    .Pacga => {
+                        let a0 = eval_expr(mut e, s, exprs, args.a0, temps)
+                        let a1 = eval_expr(mut e, s, exprs, args.a1, temps)
+                        llvm_sys.LlvmRaw.call(s.b, s.ft_pacga, s.get_pacga(), [a0, a1])
+                    }
+                    .FpcrSync => {
+                        let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_fpcr_sync, s.get_fpcr_sync(), [e.cpu])
+                        0u64
+                    }
+                }
+                if has_result {
+                    temps[result.to_u64()] = rv
+                }
+            }
+            .Fence => { let _ = llvm_sys.LlvmRaw.fence(s.b, llvm_sys.ORD_SEQ_CST) }
+            .ClearExclusive => { e.store_cpu_raw(s, OFF_EXCL_ADDR, s.ci64(std.u64.MAX)) }
+            .Trap { kind } => {
+                e.flush_fields(s, acc.dirty)
+                match kind {
+                    .Undefined => {
+                        let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_udf, s.get_udf(), [e.cpu, s.ci64(pc)])
+                    }
+                    .Break { imm } => {
+                        let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_brk, s.get_brk(), [e.cpu, s.ci32(imm.to_u64()), s.ci64(pc)])
+                    }
+                }
+                let _ = llvm_sys.LlvmRaw.unreachable(s.b)
+            }
+            .JumpIndirect { target } => {
+                let tv = eval_expr(mut e, s, exprs, target, temps)
+                if controls.is_longjmp(pc) {
+                    e.flush_fields(s, acc.dirty)
+                    e.store_cpu_raw(s, OFF_PC, tv)
+                    let _ = llvm_sys.LlvmRaw.call(s.b, s.ft_longjmp, s.get_longjmp(), [e.cpu])
+                    let _ = llvm_sys.LlvmRaw.unreachable(s.b)
+                } else {
+                    match controls.indirect_at(pc) {
+                        .Some(.Cases { targets }) => {
+                            let bbs: Vec<u64> = Vec.with_capacity(targets.len())
+                            for i in 0..targets.len() {
+                                bbs.push(lookup_route(rt, pc, targets[i], has_proc, proc))
+                            }
+                            emit_indirect_switch(mut e, mut s, tv, targets.view_of(), bbs.view_of(), acc.dirty, entire_bb != 0u64, entire_bb, entire_slot)
+                        }
+                        .Some(.EntireEntry) => {
+                            e.store_cpu_raw(s, OFF_PC, tv)
+                            let _ = llvm_sys.LlvmRaw.build_store(s.b, tv, entire_slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+                            let _ = llvm_sys.LlvmRaw.br(s.b, entire_bb)
+                        }
+                        _ => {
+                            let cands = if has_proc { proc.indirect_targets(pc) } else { [] }
+                            if cands.is_empty() {
+                                emit_tail_exit(mut e, mut s, tv, acc.dirty, .None)
+                            } else {
+                                let bbs: Vec<u64> = Vec.with_capacity(cands.len())
+                                for i in 0..cands.len() {
+                                    bbs.push(lookup_route(rt, pc, cands[i], has_proc, proc))
+                                }
+                                emit_indirect_switch(mut e, mut s, tv, cands.view_of(), bbs.view_of(), acc.dirty, false, 0u64, 0u64)
+                            }
+                        }
+                    }
+                }
+            }
+            .Return { target } => {
+                let w = insn.word
+                if w == 0xd65f_03c0u32 || w == 0xd65f_0bffu32 || w == 0xd65f_0fffu32 {
+                    e.flush_fields(s, acc.dirty)
+                    let _ = llvm_sys.LlvmRaw.ret(s.b, s.ci64(0u64))
+                } else {
+                    let tv = eval_expr(mut e, s, exprs, target, temps)
+                    emit_tail_exit(mut e, mut s, tv, acc.dirty, .None)
+                }
+            }
+            .Undefined { .. } => {
+                let _ = llvm_sys.LlvmRaw.unreachable(s.b)
+            }
+        }
+        if eager && acc.boundary && controls.setjmp_target(pc).is_none() {
+            let after_bb = llvm_sys.LlvmRaw.get_insert_bb(s.b)
+            if llvm_sys.LlvmRaw.bb_has_terminator(after_bb) == 0 {
+                e.reload_all(s)
+            }
+        }
+    }
+}
+
+fn emit_core_body(
+    mut s: LlvmShard,
+    env: EmitEnv,
+    thunks: Map<u64, IndirectThunk>,
+    closed_leaves: Set<u64>,
+    core_pc: u64,
+    insns: [Insn],
+    controls: Continuations,
+    patches: [DecodedPatch],
+    has_proc: bool,
+    proc: ProvedProcedure,
+    entries: [u64]
+) needs { llvm_sys.LlvmRaw } {
+    let resumable = has_proc || !controls.setjmp.is_empty()
+    let func = s.declare_core_fn(core_pc, resumable)
+
+    // Compute union of used Cpu fields and packed vector registers across all insns & patch alts.
+    let fields = insns_used_fields(insns)
+    let packed_regs = collect_packed_regs(insns)
+    for pi in 0..patches.len() {
+        fields = fields.union(insns_used_fields(patches[pi].insns.view_of()))
+        packed_regs = packed_regs | collect_packed_regs(patches[pi].insns.view_of())
+    }
+    if controls.has_projection {
+        let ro = projection_read_offsets(controls.projection)
+        let wo = projection_write_offsets(controls.projection)
+        for i in 0u64..4 { fields.insert(ro[i]) }
+        for i in 0u64..2 { fields.insert(wo[i]) }
+    }
+
+    let e = FnEmit.new(s, func, resumable, fields, packed_regs)
+    if controls.has_projection {
+        e.phase_slot = llvm_sys.LlvmRaw.build_alloca(s.b, s.ty_i64, 8u32)
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, s.ci64(0u64), e.phase_slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+        e.proj_slot = llvm_sys.LlvmRaw.build_alloca(s.b, llvm_sys.LlvmRaw.ty_array(s.ty_i16, 8u64), 2u32)
+    }
+    let eager = controls.opaque_edges()
+    let wb = if !eager {
+        build_wb_plan(insns, controls, entries, has_proc, proc)
+    } else {
+        WbPlan { pcs: [], incoming: [], spill_src: [], spill_dst: [], spill_fields: [] }
+    }
+    let conservative = WbState.empty()
+    if eager {
+        e.reload_all(s)
+        conservative.resident = fields
+        let dirty = CpuFields.empty()
+        for i in 0..insns.len() {
+            let st = insns[i].stmts.view_of()
+            for j in 0..st.len() { dirty = dirty.union(stmt_written_fields(st[j])) }
+        }
+        for pi in 0..patches.len() {
+            let pins = patches[pi].insns.view_of()
+            for i in 0..pins.len() {
+                let st = pins[i].stmts.view_of()
+                for j in 0..st.len() { dirty = dirty.union(stmt_written_fields(st[j])) }
+            }
+        }
+        if controls.has_projection {
+            let wo = projection_write_offsets(controls.projection)
+            for i in 0u64..2 { dirty.insert(wo[i]) }
+        }
+        conservative.dirty = dirty
+    }
+
+    // Create basic blocks for every instruction and external exit edge.
+    let block_map: Map<u64, u64> = Map.new()
+    let edge_map: Map<u64, u64> = Map.new()
+    let ext_targets: Vec<u64> = []
+    for i in 0..insns.len() {
+        let bb = e.new_bb(s)
+        let pc = insns[i].addr
+        block_map.insert(pc, bb)
+        edge_map.insert(pc, bb)
+    }
+    for i in 0..insns.len() {
+        let insn = insns[i]
+        let succs = insn_successors(insn, controls)
+        for j in 0..succs.len() {
+            let t = succs[j]
+            if !edge_map.contains(t) {
+                let bb = e.new_bb(s)
+                edge_map.insert(t, bb)
+                ext_targets.push(t)
+            }
+        }
+        if !controls.setjmp.is_empty() && controls.setjmp_target(insn.addr).is_some() {
+            let r_pc = insn.next()
+            if !edge_map.contains(r_pc) {
+                let bb = e.new_bb(s)
+                edge_map.insert(r_pc, bb)
+                ext_targets.push(r_pc)
+            }
+        }
+    }
+
+    // Guarded seam blocks for procedures.
+    let guarded_map: Map<u64, u64> = Map.new()
+    if has_proc {
+        for i in 0..proc.seam_targets.len() {
+            guarded_map.insert(proc.seam_targets[i], e.new_bb(s))
+        }
+    }
+
+    // Spill blocks on CFG edges that owe dirty writes.
+    let spill_map: Map<SpillEdge, u64> = Map.new()
+    let spill_bbs: Vec<u64> = Vec.with_capacity(wb.spill_src.len())
+    if !eager {
+        for i in 0..wb.spill_src.len() {
+            let bb = e.new_bb(s)
+            spill_bbs.push(bb)
+            let sk = SpillEdge { src: wb.spill_src[i], dst: wb.spill_dst[i] }
+            spill_map.insert(sk, bb)
+        }
+    }
+
+    let rt = RouteTables { spill_map, guarded_map, edge_map }
+
+    let entire_bb: u64 = 0u64
+    let entire_slot: u64 = 0u64
+    if controls.entire_entry() {
+        e.store_cpu_raw(s, OFF_PC, s.ci64(insns[0].addr))
+        entire_bb = e.new_bb(s)
+        entire_slot = e.entry_alloca(s, s.ty_i64, 8u32)
+    }
+
+    // Emit function entry dispatch.
+    let initial_bb = block_map.lookup(insns[0].addr) ?? 0u64
+    if has_proc {
+        let sel = llvm_sys.LlvmRaw.get_param(func, 2u32)
+        let bad_bb = e.new_bb(s)
+        let sw = llvm_sys.LlvmRaw.switch_inst(s.b, sel, bad_bb, proc.entries.len().to_u32())
+        for i in 0..proc.entries.len() {
+            let epc = proc.entries[i]
+            llvm_sys.LlvmRaw.switch_add_case(sw, s.ci64(epc - proc.entries[0]), block_map.lookup(epc) ?? 0u64)
+        }
+        llvm_sys.LlvmRaw.position_at_end(s.b, bad_bb)
+        let _ = llvm_sys.LlvmRaw.unreachable(s.b)
+    } else if resumable {
+        let resume = llvm_sys.LlvmRaw.get_param(func, 2u32)
+        let bad_bb = e.new_bb(s)
+        let sw = llvm_sys.LlvmRaw.switch_inst(s.b, resume, bad_bb, (controls.setjmp.len() + 1u64).to_u32())
+        llvm_sys.LlvmRaw.switch_add_case(sw, s.ci64(0u64), initial_bb)
+        for i in 0..controls.setjmp.len() {
+            let r_pc = controls.setjmp[i].pc + 4u64
+            llvm_sys.LlvmRaw.switch_add_case(sw, s.ci64(r_pc), rt.edge_map.lookup(r_pc) ?? 0u64)
+        }
+        llvm_sys.LlvmRaw.position_at_end(s.b, bad_bb)
+        let _ = llvm_sys.LlvmRaw.unreachable(s.b)
+    } else {
+        let _ = llvm_sys.LlvmRaw.br(s.b, initial_bb)
+    }
+
+    // Build patch index map by PC.
+    let patch_map: Map<u64, u64> = Map.new()
+    for pi in 0..patches.len() { patch_map.insert(patches[pi].pc, pi) }
+
+    // Emit each instruction basic block.
+    for i in 0..insns.len() {
+        let insn = insns[i]
+        let pc = insn.addr
+        let bb = block_map.lookup(pc) ?? 0u64
+        llvm_sys.LlvmRaw.position_at_end(s.b, bb)
+        let in_state = if eager { conservative } else { wb.incoming_for(pc) }
+        if patch_map.lookup(pc) is .Some(pi) {
+            let dp = patches[pi]
+            let on_bb = e.new_bb(s)
+            let off_bb = e.new_bb(s)
+            let join_bb = e.new_bb(s)
+            emit_patch_branch(mut s, dp.switch_idx, on_bb, off_bb)
+            llvm_sys.LlvmRaw.position_at_end(s.b, on_bb)
+            for ri in 0..dp.insns.len() {
+                lower_insn_stmts(mut e, mut s, env, thunks, closed_leaves, dp.insns[ri], in_state, eager, controls, has_proc, proc, rt, entire_bb, entire_slot)
+            }
+            if llvm_sys.LlvmRaw.bb_has_terminator(llvm_sys.LlvmRaw.get_insert_bb(s.b)) == 0 {
+                let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+            }
+            llvm_sys.LlvmRaw.position_at_end(s.b, off_bb)
+            lower_insn_stmts(mut e, mut s, env, thunks, closed_leaves, insn, in_state, eager, controls, has_proc, proc, rt, entire_bb, entire_slot)
+            if llvm_sys.LlvmRaw.bb_has_terminator(llvm_sys.LlvmRaw.get_insert_bb(s.b)) == 0 {
+                let _ = llvm_sys.LlvmRaw.br(s.b, join_bb)
+            }
+            llvm_sys.LlvmRaw.position_at_end(s.b, join_bb)
+        } else {
+            lower_insn_stmts(mut e, mut s, env, thunks, closed_leaves, insn, in_state, eager, controls, has_proc, proc, rt, entire_bb, entire_slot)
+        }
+        if controls.has_projection && controls.projection.pc == pc {
+            emit_projection(mut e, mut s, controls.projection)
+        }
+        let cur_bb = llvm_sys.LlvmRaw.get_insert_bb(s.b)
+        if llvm_sys.LlvmRaw.bb_has_terminator(cur_bb) == 0 {
+            let falls = match insn.control() {
+                .Fallthrough => true
+                .Call { .. } => true
+                .CallIndirect => true
+                _ => false
+            }
+            if controls.setjmp_target(pc).is_none() && falls {
+                let _ = llvm_sys.LlvmRaw.br(s.b, lookup_route(rt, pc, insn.next(), has_proc, proc))
+            } else {
+                let _ = llvm_sys.LlvmRaw.unreachable(s.b)
+            }
+        }
+    }
+
+    // Emit spill blocks.
+    if !eager {
+        for i in 0..wb.spill_src.len() {
+            llvm_sys.LlvmRaw.position_at_end(s.b, spill_bbs[i])
+            e.flush_fields(s, wb.spill_fields[i])
+            let src = wb.spill_src[i]
+            let dst = wb.spill_dst[i]
+            let dest_bb = if has_proc && proc.is_seam(src, dst) {
+                rt.guarded_map.lookup(dst) ?? 0u64
+            } else {
+                rt.edge_map.lookup(dst) ?? 0u64
+            }
+            let _ = llvm_sys.LlvmRaw.br(s.b, dest_bb)
+        }
+    }
+
+    let allow_tail_bind = !resumable || has_proc
+
+    // Emit guarded seam blocks for procedures.
+    if has_proc {
+        for i in 0..proc.seam_targets.len() {
+            let tgt = proc.seam_targets[i]
+            let gbb = rt.guarded_map.lookup(tgt) ?? 0u64
+            llvm_sys.LlvmRaw.position_at_end(s.b, gbb)
+            let tv = s.ci64(tgt)
+            let ok_i32 = llvm_sys.LlvmRaw.call(s.b, s.ft_leaf_admit, s.get_leaf_admit(), [tv])
+            let ok = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, ok_i32, s.ci32(0u64))
+            let act_bb = e.new_bb(s)
+            let dec_bb = e.new_bb(s)
+            let br = llvm_sys.LlvmRaw.cond_br(s.b, ok, act_bb, dec_bb)
+            s.tag_cold_br(br, false)
+            llvm_sys.LlvmRaw.position_at_end(s.b, act_bb)
+            e.store_cpu_raw(s, OFF_PC, tv)
+            let _ = llvm_sys.LlvmRaw.br(s.b, block_map.lookup(tgt) ?? 0u64)
+            llvm_sys.LlvmRaw.position_at_end(s.b, dec_bb)
+            let in_dirty = if eager { conservative.dirty } else { wb.incoming_for(tgt).dirty }
+            let bpc: Option<u64> = if allow_tail_bind && is_declared_entry(env.all_entries, tgt) { .Some(tgt) } else { .None }
+            emit_tail_exit(mut e, mut s, tv, in_dirty, bpc)
+        }
+    }
+
+    // Emit external exit blocks.
+    for i in 0..ext_targets.len() {
+        let tgt = ext_targets[i]
+        let bb = rt.edge_map.lookup(tgt) ?? 0u64
+        llvm_sys.LlvmRaw.position_at_end(s.b, bb)
+        let in_dirty = if eager { conservative.dirty } else { wb.incoming_for(tgt).dirty }
+        let bpc: Option<u64> = if allow_tail_bind && is_declared_entry(env.all_entries, tgt) { .Some(tgt) } else { .None }
+        emit_tail_exit(mut e, mut s, s.ci64(tgt), in_dirty, bpc)
+    }
+
+    // Emit entire-entry dispatch block if used.
+    if entire_bb != 0u64 {
+        llvm_sys.LlvmRaw.position_at_end(s.b, entire_bb)
+        let addr_v = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, entire_slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+        let pcs: Vec<u64> = Vec.with_capacity(insns.len())
+        let bbs: Vec<u64> = Vec.with_capacity(insns.len())
+        for i in 0..insns.len() {
+            pcs.push(insns[i].addr)
+            bbs.push(block_map.lookup(insns[i].addr) ?? 0u64)
+        }
+        emit_indirect_switch(mut e, mut s, addr_v, pcs.view_of(), bbs.view_of(), conservative.dirty, false, 0u64, 0u64)
+    }
+}
+
+pub fn emit_region_fn(
+    mut s: LlvmShard,
+    env: EmitEnv,
+    thunks: Map<u64, IndirectThunk>,
+    closed_leaves: Set<u64>,
+    reg: DiscoveredRegion,
+    controls: Continuations
+) needs { llvm_sys.LlvmRaw } {
+    let dummy_proc = ProvedProcedure { entries: [], fragment_counts: [], insns: [], seams: [], seam_targets: [], indirect: [] }
+    let entries = [reg.entry]
+    emit_core_body(mut s, env, thunks, closed_leaves, reg.entry, reg.insns.view_of(), controls, reg.patches.view_of(), false, dummy_proc, entries)
+}
+
+pub fn emit_procedure_fn(
+    mut s: LlvmShard,
+    env: EmitEnv,
+    thunks: Map<u64, IndirectThunk>,
+    closed_leaves: Set<u64>,
+    proc: ProvedProcedure
+) needs { llvm_sys.LlvmRaw } {
+    emit_core_body(mut s, env, thunks, closed_leaves, proc.entries[0], proc.insns.view_of(), Continuations.empty(), [], true, proc, proc.entries.view_of())
+}

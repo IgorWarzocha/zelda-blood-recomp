@@ -1,0 +1,176 @@
+namespace llvm_sys
+
+// Thin FFI wrapper over system libLLVM-23 C API (`csrc/llvm_shim.c`).
+// Marked `shareable` so parallel worker threads can build independent LLVMContexts concurrently.
+
+// LLVMIntPredicate
+pub const ICMP_EQ: i32 = 32
+pub const ICMP_NE: i32 = 33
+pub const ICMP_UGT: i32 = 34
+pub const ICMP_UGE: i32 = 35
+pub const ICMP_ULT: i32 = 36
+pub const ICMP_ULE: i32 = 37
+pub const ICMP_SGT: i32 = 38
+pub const ICMP_SGE: i32 = 39
+pub const ICMP_SLT: i32 = 40
+pub const ICMP_SLE: i32 = 41
+
+// LLVMRealPredicate
+pub const FCMP_OEQ: i32 = 1
+pub const FCMP_OGT: i32 = 2
+pub const FCMP_OGE: i32 = 3
+pub const FCMP_OLT: i32 = 4
+pub const FCMP_OLE: i32 = 5
+pub const FCMP_ONE: i32 = 6
+pub const FCMP_ORD: i32 = 7
+pub const FCMP_UNO: i32 = 8
+pub const FCMP_UEQ: i32 = 9
+pub const FCMP_UGT: i32 = 10
+pub const FCMP_UGE: i32 = 11
+pub const FCMP_ULT: i32 = 12
+pub const FCMP_ULE: i32 = 13
+pub const FCMP_UNE: i32 = 14
+
+// LLVMAtomicOrdering
+pub const ORD_NOT_ATOMIC: i32 = 0
+pub const ORD_UNORDERED: i32 = 1
+pub const ORD_MONOTONIC: i32 = 2
+pub const ORD_ACQUIRE: i32 = 4
+pub const ORD_RELEASE: i32 = 5
+pub const ORD_ACQ_REL: i32 = 6
+pub const ORD_SEQ_CST: i32 = 7
+
+// LLVMAtomicRMWBinOp
+pub const RMW_XCHG: i32 = 0
+pub const RMW_ADD: i32 = 1
+pub const RMW_SUB: i32 = 2
+pub const RMW_AND: i32 = 3
+pub const RMW_NAND: i32 = 4
+pub const RMW_OR: i32 = 5
+pub const RMW_XOR: i32 = 6
+pub const RMW_MAX: i32 = 7
+pub const RMW_MIN: i32 = 8
+pub const RMW_UMAX: i32 = 9
+pub const RMW_UMIN: i32 = 10
+
+pub shareable extern service LlvmRaw {
+    fn init_x86() -> i32 = "zllvm_init_x86";
+
+    fn context_create() -> u64 = "zllvm_context_create";
+    fn context_dispose(ctx: u64) = "zllvm_context_dispose";
+    fn module_create(ctx: u64, name: [u8]) -> u64 = "zllvm_module_create";
+    fn module_dispose(m: u64) = "zllvm_module_dispose";
+    fn builder_create(ctx: u64) -> u64 = "zllvm_builder_create";
+    fn builder_dispose(b: u64) = "zllvm_builder_dispose";
+    fn tm_create_x86_v3(opt_level: i32) -> u64 = "zllvm_tm_create_x86_v3";
+    fn tm_dispose(tm: u64) = "zllvm_tm_dispose";
+    fn module_setup_tm(m: u64, tm: u64) = "zllvm_module_setup_tm";
+
+    fn ty_int(ctx: u64, bits: u32) -> u64 = "zllvm_ty_int";
+    fn ty_f32(ctx: u64) -> u64 = "zllvm_ty_f32";
+    fn ty_f64(ctx: u64) -> u64 = "zllvm_ty_f64";
+    fn ty_void(ctx: u64) -> u64 = "zllvm_ty_void";
+    fn ty_ptr(ctx: u64) -> u64 = "zllvm_ty_ptr";
+    fn ty_vec(elem: u64, count: u32) -> u64 = "zllvm_ty_vec";
+    fn ty_array(elem: u64, count: u64) -> u64 = "zllvm_ty_array";
+    fn ty_fn(ret: u64, params: [u64]) -> u64 = "zllvm_ty_fn";
+    fn type_of(val: u64) -> u64 = "zllvm_type_of";
+    fn int_width(ty: u64) -> u32 = "zllvm_int_width";
+    fn is_vector(ty: u64) -> i32 = "zllvm_is_vector";
+    fn vec_len(ty: u64) -> u32 = "zllvm_vec_len";
+    fn elem_type(ty: u64) -> u64 = "zllvm_elem_type";
+
+    fn const_int(ty: u64, val: u64, sext: i32) -> u64 = "zllvm_const_int";
+    fn const_real(ty: u64, val: f64) -> u64 = "zllvm_const_real";
+    fn const_null(ty: u64) -> u64 = "zllvm_const_null";
+    fn undef(ty: u64) -> u64 = "zllvm_undef";
+    fn poison(ty: u64) -> u64 = "zllvm_poison";
+    fn const_vec_u8(ctx: u64, bytes: [u8]) -> u64 = "zllvm_const_vec_u8";
+    fn const_vec_i32(ctx: u64, vals: [i32]) -> u64 = "zllvm_const_vec_i32";
+    fn const_splat(scalar: u64, count: u32) -> u64 = "zllvm_const_splat";
+
+    fn add_function(m: u64, name: [u8], fn_ty: u64) -> u64 = "zllvm_add_function";
+    fn add_global(m: u64, name: [u8], ty: u64) -> u64 = "zllvm_add_global";
+    fn set_linkage_internal(val: u64) = "zllvm_set_linkage_internal";
+    fn set_linkage_external(val: u64) = "zllvm_set_linkage_external";
+    fn set_visibility_hidden(val: u64) = "zllvm_set_visibility_hidden";
+    fn set_section(val: u64, sec: [u8]) = "zllvm_set_section";
+    fn set_cpu_param_attrs(ctx: u64, func: u64) = "zllvm_set_cpu_param_attrs";
+    fn set_fn_nounwind(ctx: u64, func: u64) = "zllvm_set_fn_nounwind";
+    fn get_param(func: u64, idx: u32) -> u64 = "zllvm_get_param";
+
+    fn init_metadata(ctx: u64, @ptr mut out7: [u64]) = "zllvm_init_metadata";
+    fn tag_alias(ctx: u64, inst: u64, scope_kind: u32, noalias_kind: u32, scope_list: u64, noalias_list: u64) = "zllvm_tag_alias";
+    fn tag_prof(ctx: u64, br_inst: u64, prof_kind: u32, prof_md: u64) = "zllvm_tag_prof";
+
+    fn append_bb(ctx: u64, func: u64, name: [u8]) -> u64 = "zllvm_append_bb";
+    fn position_at_end(b: u64, bb: u64) = "zllvm_position_at_end";
+    fn position_before_first(b: u64, bb: u64) = "zllvm_position_before_first";
+    fn get_insert_bb(b: u64) -> u64 = "zllvm_get_insert_bb";
+    fn bb_has_terminator(bb: u64) -> i32 = "zllvm_bb_has_terminator";
+
+    fn build_alloca(b: u64, ty: u64, align: u32) -> u64 = "zllvm_build_alloca";
+    fn build_load(b: u64, ty: u64, ptr: u64, align: u32, ordering: i32) -> u64 = "zllvm_build_load";
+    fn build_store(b: u64, val: u64, ptr: u64, align: u32, ordering: i32) -> u64 = "zllvm_build_store";
+    fn build_gep_i8(b: u64, i8_ty: u64, ptr: u64, idx: u64, inbounds: i32) -> u64 = "zllvm_build_gep_i8";
+
+    fn add(b: u64, a: u64, c: u64) -> u64 = "zllvm_add";
+    fn sub(b: u64, a: u64, c: u64) -> u64 = "zllvm_sub";
+    fn mul(b: u64, a: u64, c: u64) -> u64 = "zllvm_mul";
+    fn udiv(b: u64, a: u64, c: u64) -> u64 = "zllvm_udiv";
+    fn sdiv(b: u64, a: u64, c: u64) -> u64 = "zllvm_sdiv";
+    fn and_op(b: u64, a: u64, c: u64) -> u64 = "zllvm_and";
+    fn or_op(b: u64, a: u64, c: u64) -> u64 = "zllvm_or";
+    fn xor_op(b: u64, a: u64, c: u64) -> u64 = "zllvm_xor";
+    fn shl(b: u64, a: u64, c: u64) -> u64 = "zllvm_shl";
+    fn lshr(b: u64, a: u64, c: u64) -> u64 = "zllvm_lshr";
+    fn ashr(b: u64, a: u64, c: u64) -> u64 = "zllvm_ashr";
+    fn neg(b: u64, a: u64) -> u64 = "zllvm_neg";
+    fn not_op(b: u64, a: u64) -> u64 = "zllvm_not";
+
+    fn fadd(b: u64, a: u64, c: u64) -> u64 = "zllvm_fadd";
+    fn fsub(b: u64, a: u64, c: u64) -> u64 = "zllvm_fsub";
+    fn fmul(b: u64, a: u64, c: u64) -> u64 = "zllvm_fmul";
+    fn fdiv(b: u64, a: u64, c: u64) -> u64 = "zllvm_fdiv";
+    fn fneg(b: u64, a: u64) -> u64 = "zllvm_fneg";
+
+    fn icmp(b: u64, pred: i32, a: u64, c: u64) -> u64 = "zllvm_icmp";
+    fn fcmp(b: u64, pred: i32, a: u64, c: u64) -> u64 = "zllvm_fcmp";
+    fn select(b: u64, cond: u64, t: u64, f: u64) -> u64 = "zllvm_select";
+    fn trunc(b: u64, v: u64, ty: u64) -> u64 = "zllvm_trunc";
+    fn zext(b: u64, v: u64, ty: u64) -> u64 = "zllvm_zext";
+    fn sext(b: u64, v: u64, ty: u64) -> u64 = "zllvm_sext";
+    fn bitcast(b: u64, v: u64, ty: u64) -> u64 = "zllvm_bitcast";
+    fn inttoptr(b: u64, v: u64, ty: u64) -> u64 = "zllvm_inttoptr";
+    fn ptrtoint(b: u64, v: u64, ty: u64) -> u64 = "zllvm_ptrtoint";
+    fn sitofp(b: u64, v: u64, ty: u64) -> u64 = "zllvm_sitofp";
+    fn uitofp(b: u64, v: u64, ty: u64) -> u64 = "zllvm_uitofp";
+    fn fptosi(b: u64, v: u64, ty: u64) -> u64 = "zllvm_fptosi";
+    fn fptoui(b: u64, v: u64, ty: u64) -> u64 = "zllvm_fptoui";
+
+    fn extract_elem(b: u64, v: u64, idx: u64) -> u64 = "zllvm_extract_elem";
+    fn insert_elem(b: u64, v: u64, elt: u64, idx: u64) -> u64 = "zllvm_insert_elem";
+    fn shuffle_vec(b: u64, v1: u64, v2: u64, mask_vec: u64) -> u64 = "zllvm_shuffle_vec";
+    fn splat(ctx: u64, b: u64, scalar: u64, count: u32) -> u64 = "zllvm_splat";
+
+    fn phi(b: u64, ty: u64) -> u64 = "zllvm_phi";
+    fn phi_add_incoming(phi_val: u64, val: u64, bb: u64) = "zllvm_phi_add_incoming";
+    fn br(b: u64, bb: u64) -> u64 = "zllvm_br";
+    fn cond_br(b: u64, cond: u64, t_bb: u64, f_bb: u64) -> u64 = "zllvm_cond_br";
+    fn switch_inst(b: u64, v: u64, def_bb: u64, num_cases: u32) -> u64 = "zllvm_switch";
+    fn switch_add_case(sw: u64, on_val: u64, dest_bb: u64) = "zllvm_switch_add_case";
+    fn ret(b: u64, v: u64) -> u64 = "zllvm_ret";
+    fn ret_void(b: u64) -> u64 = "zllvm_ret_void";
+    fn unreachable(b: u64) -> u64 = "zllvm_unreachable";
+    fn call(b: u64, fn_ty: u64, fn_val: u64, args: [u64]) -> u64 = "zllvm_call";
+    fn atomic_rmw(b: u64, op: i32, ptr: u64, val: u64, ordering: i32) -> u64 = "zllvm_atomic_rmw";
+    fn atomic_cmpxchg(b: u64, ptr: u64, cmp: u64, new_val: u64, succ_ord: i32, fail_ord: i32) -> u64 = "zllvm_atomic_cmpxchg";
+    fn extract_value(b: u64, agg: u64, idx: u32) -> u64 = "zllvm_extract_value";
+    fn fence(b: u64, ordering: i32) -> u64 = "zllvm_fence";
+
+    fn intrinsic_decl(m: u64, name: [u8], tys: [u64], mut out_fn_ty: u64) -> u64 = "zllvm_intrinsic_decl";
+
+    fn verify_module(m: u64, mut err_buf: [u8], mut out_len: u64) -> i32 = "zllvm_verify_module";
+    fn run_passes(m: u64, tm: u64, passes: [u8], mut err_buf: [u8], mut out_len: u64) -> i32 = "zllvm_run_passes";
+    fn emit_obj(m: u64, tm: u64, path: [u8], mut err_buf: [u8], mut out_len: u64) -> i32 = "zllvm_emit_obj";
+}

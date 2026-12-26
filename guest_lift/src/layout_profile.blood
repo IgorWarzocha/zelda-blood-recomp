@@ -1,0 +1,437 @@
+namespace guest_lift
+
+// ELF64 DSO inspection, optional perf-based layout profile loading (replacing
+// `compiled-guest/tools/{text_layout,native_layout}.py`), and ZELDAHOT01 hot-RX sidecar emission.
+
+pub const HOT_RX_PAGE_SIZE: u64 = 2u64 * 1024u64 * 1024u64
+pub const HOT_RX_MAX_PAGES: u64 = 16u64
+
+pub struct ElfFuncSpan {
+    pub name: str
+    pub start: u64
+    pub end: u64
+}
+
+pub struct ElfSoInfo {
+    pub build_id: str
+    pub rx_offset: u64
+    pub rx_vaddr: u64
+    pub rx_filesz: u64
+    pub rx_align: u64
+    pub funcs: Vec<ElfFuncSpan>
+}
+
+pub struct LayoutProfile {
+    pub hot_pcs: Set<u64>
+    pub symbol_order: Vec<str>
+    pub sym_counts: Map<str, u64>
+    pub total_samples: u64
+    pub profile_dir: str
+    pub profile_dso: str
+}
+
+pub fn LayoutProfile.empty() -> LayoutProfile {
+    LayoutProfile {
+        hot_pcs: Set.new(),
+        symbol_order: [],
+        sym_counts: Map.new(),
+        total_samples: 0u64,
+        profile_dir: "",
+        profile_dso: "",
+    }
+}
+
+fn read_u16_le(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16)
+}
+
+fn read_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+}
+
+fn read_u64_le(b: [u8], off: u64) -> u64 {
+    read_u32_le(b, off).to_u64() | (read_u32_le(b, off + 4u64).to_u64() << 32u64)
+}
+
+pub fn bytes_to_hex(b: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(b.len() * 2u64)
+    for i in 0..b.len() {
+        let v = b[i]
+        out.push_byte(digits.byte((v >> 4u8).to_u64()))
+        out.push_byte(digits.byte((v & 0x0fu8).to_u64()))
+    }
+    out.to_str() catch { _ => "" }
+}
+
+fn read_cstr_at(b: [u8], off: u64, end: u64) -> str {
+    if off >= end || end > b.len() {
+        return ""
+    }
+    let p = off
+    while p < end && b[p] != 0u8 {
+        p += 1u64
+    }
+    std.text.from_utf8_lossy(b[off..p])
+}
+
+fn parse_guest_symbol_pc(name: str) -> Option<u64> {
+    let hex = if name.starts_with("f_") {
+        name[2..name.len()]
+    } else if name.starts_with("cg_core_") {
+        name[8..name.len()]
+    } else {
+        return .None
+    }
+    if hex.is_empty() {
+        return .None
+    }
+    try { parse_hex_u64(hex)? }.ok()
+}
+
+fn find_build_id_in_note(b: [u8], off: u64, sz: u64) -> Option<str> {
+    let end = off + sz
+    if end > b.len() {
+        return .None
+    }
+    let p = off
+    while p + 12u64 <= end {
+        let namesz = read_u32_le(b, p).to_u64()
+        let descsz = read_u32_le(b, p + 4u64).to_u64()
+        let ntype = read_u32_le(b, p + 8u64)
+        let name_off = p + 12u64
+        let desc_off = align_up(name_off + namesz, 4u64)
+        let next = align_up(desc_off + descsz, 4u64)
+        if next > end || next <= p {
+            break
+        }
+        if ntype == 3u32 && namesz == 4u64 && b[name_off] == 71u8 && b[name_off + 1u64] == 78u8
+            && b[name_off + 2u64] == 85u8 && b[name_off + 3u64] == 0u8 && descsz > 0u64 {
+            return .Some(bytes_to_hex(b[desc_off..(desc_off + descsz)]))
+        }
+        p = next
+    }
+    .None
+}
+
+pub fn inspect_elf_so(so_path: str, with_symbols: bool) -> ElfSoInfo needs { std.sys.Fs } fails { Error } {
+    let raw = std.sys.Fs.read(so_path) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to read ELF DSO: $so_path")
+    }
+    let b = raw.view_of()
+    if b.len() < 64u64 || b[0] != 0x7fu8 || b[1] != 0x45u8 || b[2] != 0x4cu8 || b[3] != 0x46u8
+        || b[4] != 2u8 || b[5] != 1u8 {
+        fail err_msg("not a little-endian ELF64 object: $so_path")
+    }
+    let e_type = read_u16_le(b, 16u64)
+    let e_machine = read_u16_le(b, 18u64)
+    if e_type != 3u16 || e_machine != 62u16 {
+        fail err_msg("expected ET_DYN EM_X86_64 shared object: $so_path")
+    }
+    let e_phoff = read_u64_le(b, 32u64)
+    let e_shoff = read_u64_le(b, 40u64)
+    let e_phentsize = read_u16_le(b, 54u64).to_u64()
+    let e_phnum = read_u16_le(b, 56u64).to_u64()
+    let e_shentsize = read_u16_le(b, 58u64).to_u64()
+    let e_shnum = read_u16_le(b, 60u64).to_u64()
+
+    let rx_count: u64 = 0u64
+    let rx_offset: u64 = 0u64
+    let rx_vaddr: u64 = 0u64
+    let rx_filesz: u64 = 0u64
+    let rx_align: u64 = 0u64
+    let build_id: Option<str> = .None
+
+    for i in 0..e_phnum {
+        let off = e_phoff + i * e_phentsize
+        if off + 56u64 > b.len() { break }
+        let p_type = read_u32_le(b, off)
+        let p_flags = read_u32_le(b, off + 4u64)
+        let p_offset = read_u64_le(b, off + 8u64)
+        let p_vaddr = read_u64_le(b, off + 16u64)
+        let p_filesz = read_u64_le(b, off + 32u64)
+        let p_align = read_u64_le(b, off + 48u64)
+        if p_type == 1u32 && (p_flags & 1u32) != 0u32 {
+            if p_flags != 5u32 {
+                fail err_msg("executable PT_LOAD has unexpected flags in $so_path")
+            }
+            rx_count += 1u64
+            rx_offset = p_offset
+            rx_vaddr = p_vaddr
+            rx_filesz = p_filesz
+            rx_align = p_align
+        } else if p_type == 4u32 && build_id.is_none() {
+            build_id = find_build_id_in_note(b, p_offset, p_filesz)
+        }
+    }
+    if rx_count != 1u64 {
+        fail err_msg("expected exactly 1 executable PT_LOAD in $so_path, found $rx_count")
+    }
+    let .Some(bid) = build_id else {
+        fail err_msg("missing NT_GNU_BUILD_ID in $so_path")
+    }
+
+    let funcs: Vec<ElfFuncSpan> = []
+    if with_symbols && e_shoff > 0u64 && e_shnum > 0u64 && e_shentsize >= 64u64 {
+        let sym_off: u64 = 0u64
+        let sym_sz: u64 = 0u64
+        let sym_entsz: u64 = 0u64
+        let sym_link: u64 = 0u64
+        for i in 0..e_shnum {
+            let off = e_shoff + i * e_shentsize
+            if off + 64u64 > b.len() { break }
+            let sh_type = read_u32_le(b, off + 4u64)
+            if sh_type == 2u32 { // SHT_SYMTAB
+                sym_off = read_u64_le(b, off + 24u64)
+                sym_sz = read_u64_le(b, off + 32u64)
+                sym_link = read_u32_le(b, off + 40u64).to_u64()
+                sym_entsz = read_u64_le(b, off + 56u64)
+                break
+            }
+        }
+        if sym_off > 0u64 && sym_entsz >= 24u64 && sym_link < e_shnum {
+            let str_sh = e_shoff + sym_link * e_shentsize
+            let str_off = read_u64_le(b, str_sh + 24u64)
+            let str_sz = read_u64_le(b, str_sh + 32u64)
+            let str_end = str_off + str_sz
+            let rx_end = rx_vaddr + rx_filesz
+            let n_syms = sym_sz / sym_entsz
+            for si in 0..n_syms {
+                let soff = sym_off + si * sym_entsz
+                if soff + 24u64 > b.len() { break }
+                let st_name = read_u32_le(b, soff).to_u64()
+                let st_info = b[soff + 4u64]
+                let st_value = read_u64_le(b, soff + 8u64)
+                let st_size = read_u64_le(b, soff + 16u64)
+                if (st_info & 0x0fu8) != 2u8 || st_size == 0u64 { continue } // STT_FUNC
+                if st_value < rx_vaddr || st_value + st_size > rx_end { continue }
+                let nm = read_cstr_at(b, str_off + st_name, str_end)
+                if parse_guest_symbol_pc(nm).is_some() {
+                    funcs.push(ElfFuncSpan { name: nm, start: st_value, end: st_value + st_size })
+                }
+            }
+            funcs.sort_by { a, c =>
+                if a.start < c.start { .Less } else if a.start > c.start { .Greater } else { .Equal }
+            }
+        }
+    }
+
+    ElfSoInfo { build_id: bid, rx_offset, rx_vaddr, rx_filesz, rx_align, funcs: move funcs }
+}
+
+fn find_func_at(spans: [ElfFuncSpan], vma: u64) -> Option<str> {
+    let lo: u64 = 0u64
+    let hi: u64 = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if spans[mid].start <= vma {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0u64 { return .None }
+    let sp = spans[lo - 1u64]
+    if vma >= sp.start && vma < sp.end {
+        .Some(sp.name.clone())
+    } else {
+        .None
+    }
+}
+
+fn prefix_90pct_pages(info: ElfSoInfo, counts: Map<str, u64>) -> u64 {
+    let total: u64 = 0u64
+    let ends: Vec<(u64, u64)> = []
+    for i in 0..info.funcs.len() {
+        let sp = info.funcs[i]
+        if counts.lookup(sp.name) is .Some(c) && c > 0u64 {
+            total += c
+            ends.push((sp.end - info.rx_vaddr, c))
+        }
+    }
+    if total == 0u64 { return 0u64 }
+    ends.sort_by { a, b =>
+        if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal }
+    }
+    let done: u64 = 0u64
+    for i in 0..ends.len() {
+        done += ends[i].1
+        if done * 10u64 >= total * 9u64 {
+            return (ends[i].0 + HOT_RX_PAGE_SIZE - 1u64) / HOT_RX_PAGE_SIZE
+        }
+    }
+    0u64
+}
+
+pub fn load_layout_profile(profile_dir: str, profile_dso_opt: Option<str>) -> LayoutProfile needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let run_bytes = std.sys.Fs.read(std.path.join(profile_dir, "run.json")) catch {
+        std.sys.IoError { .. } => fail err_msg("missing run.json in layout profile: $profile_dir")
+    }
+    let run_cur = std.json.Cursor.new(run_bytes.view_of())
+    let nc = run_cur.field("native_code") catch { _ => fail err_msg("layout profile run.json lacks native_code") }
+    let orig_path = nc.field("path").as_str() catch { _ => fail err_msg("layout profile run.json lacks native_code.path") }
+    let profile_dso = match profile_dso_opt {
+        .Some(p) => p.clone()
+        .None => orig_path.clone()
+    }
+
+    let prof_sub = std.path.join(profile_dir, "cpu-profile-private")
+    let sync_bytes = std.sys.Fs.read(std.path.join(prof_sub, "synchronization.json")) catch {
+        std.sys.IoError { .. } => fail err_msg("missing synchronization.json in $prof_sub")
+    }
+    let sc = std.json.Cursor.new(sync_bytes.view_of())
+    let pid = sc.field("pid").as_u64() catch { _ => fail err_msg("invalid pid in synchronization.json") }
+    let begin_ns = sc.field("sample_begin_ns").as_u64() catch { _ => fail err_msg("invalid sample_begin_ns") }
+    let end_ns = sc.field("sample_end_ns").as_u64() catch { _ => fail err_msg("invalid sample_end_ns") }
+
+    let maps_bytes = std.sys.Fs.read(std.path.join(prof_sub, "maps-at-trigger-private.json")) catch {
+        std.sys.IoError { .. } => fail err_msg("missing maps-at-trigger-private.json in $prof_sub")
+    }
+    // Locate the matching executable owner mapping for orig_path.
+    let map_start: u64 = 0u64
+    let map_end: u64 = 0u64
+    let map_foff: u64 = 0u64
+    let found_owner = false
+    let maps_cur = std.json.Cursor.new(maps_bytes.view_of())
+    let owners_cur = maps_cur.field("executable_owners") catch {
+        _ => fail err_msg("maps-at-trigger-private.json lacks executable_owners")
+    }
+    while true {
+        let next_o = owners_cur.next_elem() catch { _ => .None }
+        let .Some(o) = next_o else { break }
+        let p = o.field("path").as_str() catch { _ => "" }
+        if p == orig_path {
+            map_start = o.field("start").as_u64() catch { _ => 0u64 }
+            map_end = o.field("end").as_u64() catch { _ => 0u64 }
+            map_foff = o.field("file_offset").as_u64() catch { _ => 0u64 }
+            found_owner = true
+            break
+        }
+    }
+    if !found_owner || map_end <= map_start {
+        fail err_msg("layout profile maps do not contain executable owner for $orig_path")
+    }
+    let guest_tids: Set<u64> = Set.new()
+    let ts_cur = maps_cur.field("thread_snapshot").field("threads") catch {
+        _ => maps_cur
+    }
+    while true {
+        let next_t = ts_cur.next_elem() catch { _ => .None }
+        let .Some(t) = next_t else { break }
+        let tname = t.field("name").as_str() catch { _ => "" }
+        if tname.starts_with("guest-") {
+            let tid = t.field("tid").as_u64() catch { _ => 0u64 }
+            if tid > 0u64 { guest_tids.insert(tid) }
+        }
+    }
+
+    let info = inspect_elf_so(profile_dso, true)?
+    let perf_data = std.path.join(prof_sub, "perf.data")
+    let cmd = std.sys.command("perf")
+    cmd.args = ["script", "-i", perf_data.clone(), "-G", "--no-inline", "--no-demangle", "--ns", "-F", "pid,tid,time,event,ip,dso"]
+    let out = std.sys.run_bytes(cmd, 0u64) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to execute perf script on $perf_data")
+    }
+    if out.status != (std.sys.Exit.Code { code: 0u8 }) {
+        fail err_msg("perf script failed on $perf_data")
+    }
+    let text = std.text.from_utf8_lossy(out.stdout.view_of())
+    let lines = text.lines()
+    let counts: Map<str, u64> = Map.new()
+    let total_samples: u64 = 0u64
+    let rx_end_off = info.rx_offset + info.rx_filesz
+    for li in 0..lines.len() {
+        let line = lines[li].trim()
+        if !line.contains("cpu-clock:u:") { continue }
+        let toks = line.split(" ")
+        let clean: Vec<str> = []
+        for ti in 0..toks.len() {
+            let t = toks[ti].trim()
+            if !t.is_empty() { clean.push(t) }
+        }
+        if clean.len() < 5u64 { continue }
+        let pt = clean[0].split("/")
+        if pt.len() != 2u64 { continue }
+        let s_pid = std.num.parse_u64(pt[0]) catch { _ => continue }
+        if s_pid != pid { continue }
+        let s_tid = std.num.parse_u64(pt[1]) catch { _ => continue }
+        if !guest_tids.is_empty() && !guest_tids.contains(s_tid) { continue }
+        let dso_tok = clean[4].replace("(", "").replace(")", "")
+        if dso_tok != orig_path { continue }
+        let time_tok = clean[1].replace(":", "")
+        let ts = time_tok.split(".")
+        if ts.len() != 2u64 { continue }
+        let sec = std.num.parse_u64(ts[0]) catch { _ => continue }
+        let nsec = std.num.parse_u64(ts[1]) catch { _ => continue }
+        let t_ns = sec * 1_000_000_000u64 + nsec
+        if t_ns < begin_ns || t_ns >= end_ns { continue }
+        let ip = parse_hex_u64(clean[3]) catch { _ => 0u64 }
+        if ip < map_start || ip >= map_end { continue }
+        let foff = ip - map_start + map_foff
+        if foff < info.rx_offset || foff >= rx_end_off { continue }
+        let vma = foff - info.rx_offset + info.rx_vaddr
+        if find_func_at(info.funcs.view_of(), vma) is .Some(fname) {
+            let prev = counts.lookup(fname) ?? 0u64
+            counts.insert(fname, prev + 1u64)
+            total_samples += 1u64
+        }
+    }
+
+    let ranked: Vec<(str, u64)> = []
+    let keys = counts.keys_view()
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let c = counts.lookup(k) ?? 0u64
+        if c > 0u64 { ranked.push((k.clone(), c)) }
+    }
+    ranked.sort_by { a, b =>
+        if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal }
+    }
+
+    let symbol_order: Vec<str> = []
+    let hot_pcs: Set<u64> = Set.new()
+    let hot_acc: u64 = 0u64
+    for i in 0..ranked.len() {
+        let (nm, cnt) = ranked[i]
+        symbol_order.push(nm.clone())
+        // Promote functions covering the top 85% of samples (capped at 512) to -O2.
+        if hot_pcs.len() < 512u64 && hot_acc * 100u64 < total_samples * 85u64 {
+            if parse_guest_symbol_pc(nm) is .Some(pc) {
+                hot_pcs.insert(pc)
+            }
+            hot_acc += cnt
+        }
+    }
+
+    LayoutProfile {
+        hot_pcs,
+        symbol_order: move symbol_order,
+        sym_counts: counts,
+        total_samples,
+        profile_dir: profile_dir.clone(),
+        profile_dso,
+    }
+}
+
+pub fn maybe_write_hot_rx_sidecar(
+    so_path: str,
+    so_sha256: str,
+    info: ElfSoInfo,
+    profile: LayoutProfile
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if profile.total_samples == 0u64 { return .None }
+    let pages = prefix_90pct_pages(info, profile.sym_counts)
+    if pages < 1u64 || pages > HOT_RX_MAX_PAGES || pages * HOT_RX_PAGE_SIZE >= info.rx_filesz {
+        return .None
+    }
+    let hot_bytes = pages * HOT_RX_PAGE_SIZE
+    let content = "ZELDAHOT01 $so_sha256 ${info.build_id} ${hex_lower(info.rx_offset)} ${hex_lower(info.rx_vaddr)} ${hex_lower(info.rx_filesz)} ${hex_lower(hot_bytes)}\n"
+    let sidecar = "${so_path}.hot-rx"
+    std.sys.Fs.write_atomic(sidecar, std.bytes.of_str(content).view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write hot-RX sidecar: $sidecar")
+    }
+    .Some(sidecar)
+}

@@ -145,11 +145,155 @@ fn run_audit(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
     }
 }
 
+fn run_emit(args: [str]) needs { std.sys.Fs, std.sys.Stdio, llvm_sys.LlvmRaw, std.tasks.Tasks } fails { Error } {
+    if args.len() < 5u64 {
+        fail err_msg("usage: guest-lift emit EXECUTION_JSON EXEFS MODULE OUT_DIR [--jobs N] [--opt O1|O2] [--no-verify]")
+    }
+    let manifest_bytes = std.sys.Fs.read(args[1]) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to read manifest: ${args[1]}")
+    }
+    let manifest = read_manifest_json(manifest_bytes.view_of())?
+    let exefs_dir = args[2]
+    let mod_name = args[3]
+    let out_dir = args[4]
+    let jobs: u64 = 8u64
+    let opt = "O1"
+    let verify = false
+    let i: u64 = 5u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--jobs" && i + 1u64 < args.len() {
+            jobs = std.num.parse_u64(args[i + 1u64]) catch {
+                _ => fail err_msg("invalid --jobs: ${args[i + 1u64]}")
+            }
+            i += 2u64
+        } else if a == "--opt" && i + 1u64 < args.len() {
+            opt = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--verify" {
+            verify = true
+            i += 1u64
+        } else if a == "--no-verify" {
+            verify = false
+            i += 1u64
+        } else {
+            fail err_msg("unknown emit argument: $a")
+        }
+    }
+    let res = emit_module_llvm(manifest, exefs_dir, mod_name, out_dir, jobs, opt, verify)?
+    let list_buf = std.bytes.Bytes.new()
+    for j in 0..res.objects.len() {
+        list_buf.push_str(res.objects[j])
+        list_buf.push_byte(10u8)
+    }
+    let list_path = std.path.join(out_dir, "${mod_name}.objects")
+    std.sys.Fs.write_atomic(list_path, list_buf.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $list_path")
+    }
+    let summary = "${mod_name} emitted objects=${res.objects.len()} admitted=${res.admitted} rejected=${res.rejected} shims=${res.shims} opt=$opt jobs=$jobs\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(summary).view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write stdout")
+    }
+}
+
+fn run_build(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, llvm_sys.LlvmRaw, std.tasks.Tasks } fails { Error } {
+    let exefs_dir = "private-game/oot-update/exefs"
+    let patches_path = "compiled-guest/patches/oot-native1080.patches"
+    let expected_path: Option<str> = .None
+    let out_path = "build/compiled-guest/result-blood-unified/oot-rust-native.so"
+    let bridge_lib = "build/blood/libguest_bridge.a"
+    let gateway_asm = "guest_bridge/asm/gateway.s"
+    let continuation_asm = "guest_bridge/asm/continuation.s"
+    let clang = "clang"
+    let tick_hz: u32 = 31250000u32
+    let jobs: u64 = 16u64
+    let opt = "O1"
+    let verify = false
+    let execution_revision: Option<str> = .None
+    let layout_profile: Option<str> = .None
+    let layout_profile_dso: Option<str> = .None
+    let mods_arg = "main,subsdk0,sdk"
+
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--exefs" && i + 1u64 < args.len() {
+            exefs_dir = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--patches" && i + 1u64 < args.len() {
+            patches_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--no-patches" {
+            patches_path = ""
+            i += 1u64
+        } else if a == "--expected" && i + 1u64 < args.len() {
+            expected_path = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--bridge-lib" && i + 1u64 < args.len() {
+            bridge_lib = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--gateway-asm" && i + 1u64 < args.len() {
+            gateway_asm = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--continuation-asm" && i + 1u64 < args.len() {
+            continuation_asm = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--clang" && i + 1u64 < args.len() {
+            clang = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--tick-hz" && i + 1u64 < args.len() {
+            tick_hz = std.num.parse_u32(args[i + 1u64]) catch {
+                _ => fail err_msg("invalid --tick-hz: ${args[i + 1u64]}")
+            }
+            i += 2u64
+        } else if a == "--jobs" && i + 1u64 < args.len() {
+            jobs = std.num.parse_u64(args[i + 1u64]) catch {
+                _ => fail err_msg("invalid --jobs: ${args[i + 1u64]}")
+            }
+            i += 2u64
+        } else if a == "--opt" && i + 1u64 < args.len() {
+            opt = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--verify" {
+            verify = true
+            i += 1u64
+        } else if a == "--no-verify" {
+            verify = false
+            i += 1u64
+        } else if a == "--execution-revision" && i + 1u64 < args.len() {
+            execution_revision = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--layout-profile" && i + 1u64 < args.len() {
+            layout_profile = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--layout-profile-dso" && i + 1u64 < args.len() {
+            layout_profile_dso = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--modules" && i + 1u64 < args.len() {
+            mods_arg = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            fail err_msg("unknown build argument: $a")
+        }
+    }
+
+    let modules = mods_arg.split(",")
+    let opts = BuildOptions {
+        exefs_dir, patches_path, expected_path, out_path, bridge_lib,
+        gateway_asm, continuation_asm, clang, tick_hz, jobs, opt, verify,
+        execution_revision, layout_profile, layout_profile_dso, modules,
+    }
+    run_build_pipeline(opts)?
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks, llvm_sys.LlvmRaw } {
         let args = std.os.args()
         if args.is_empty() {
-            std.sys.Stdio.eprintln("usage: guest-lift manifest|audit ...")
+            std.sys.Stdio.eprintln("usage: guest-lift manifest|audit|emit|build ...")
             return 1
         }
         let cmd = args[0]
@@ -157,6 +301,10 @@ pub fn main() -> u8 {
             try run_manifest(args.view_of())
         } else if cmd == "audit" {
             try run_audit(args.view_of())
+        } else if cmd == "emit" {
+            try run_emit(args.view_of())
+        } else if cmd == "build" {
+            try run_build(args.view_of())
         } else {
             .Err(.Message { detail: "unknown command: $cmd" })
         }

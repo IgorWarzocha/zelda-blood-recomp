@@ -1,0 +1,639 @@
+namespace guest_lift
+
+// Per-shard LLVM context, module, cached types, alias scopes, imported bridge/runtime symbols,
+// and per-function register/compare alloca state.
+
+pub struct LlvmShard {
+    pub ctx: u64
+    pub mod_ref: u64
+    pub b: u64
+    pub alloca_b: u64
+    pub tm: u64
+
+    // Cached LLVM types
+    pub ty_i1: u64
+    pub ty_i8: u64
+    pub ty_i16: u64
+    pub ty_i32: u64
+    pub ty_i64: u64
+    pub ty_i128: u64
+    pub ty_f32: u64
+    pub ty_f64: u64
+    pub ty_void: u64
+    pub ty_ptr: u64
+    pub ty_v16i8: u64
+    pub ty_v8i16: u64
+    pub ty_v4i32: u64
+    pub ty_v2i64: u64
+    pub ty_v4f32: u64
+    pub ty_v2f64: u64
+
+    // Common function types
+    pub ft_core1: u64       // i64 (ptr)
+    pub ft_core3: u64       // i64 (ptr, i64, i64)
+    pub ft_shim: u64        // void (ptr)
+    pub ft_dispatch: u64    // void (ptr)
+    pub ft_disp_bound: u64  // void (ptr, i64, i64)
+    pub ft_leaf_admit: u64  // i32 (i64)
+    pub ft_svc: u64         // void (ptr, i32, i64)
+    pub ft_cpu_op: u64      // void (ptr, i32, i32)
+    pub ft_fp_val: u64      // void (i64, i32, ptr)
+    pub ft_udf: u64         // void (ptr, i64)
+    pub ft_brk: u64         // void (ptr, i32, i64)
+    pub ft_ticks: u64       // i64 ()
+    pub ft_tick_hz: u64     // i32 ()
+    pub ft_pacga: u64       // i64 (i64, i64)
+    pub ft_fpcr_sync: u64   // void (ptr)
+    pub ft_longjmp: u64     // void (ptr)
+    pub ft_spin: u64        // void (ptr, i64)
+    pub ft_project: u64     // i64 (i64, i64, i64, ptr)
+
+    // Metadata for Cpu vs RAM alias separation and cold branch hints
+    pub md_scope_kind: u32
+    pub md_noalias_kind: u32
+    pub md_prof_kind: u32
+    pub md_cpu_list: u64
+    pub md_ram_list: u64
+    pub md_cold_true: u64
+    pub md_cold_false: u64
+
+    // Imported bridge / runtime symbols (lazily created on first use)
+    pub fn_dispatch: u64
+    pub fn_disp_bound: u64
+    pub fn_leaf_admit: u64
+    pub fn_svc: u64
+    pub fn_cpu_op: u64
+    pub fn_fp_val: u64
+    pub fn_udf: u64
+    pub fn_brk: u64
+    pub fn_ticks: u64
+    pub fn_tick_hz: u64
+    pub fn_pacga: u64
+    pub fn_fpcr_sync: u64
+    pub fn_longjmp: u64
+    pub fn_spin: u64
+    pub fn_project: u64
+    pub gv_patch_on: u64
+
+    // Cached external declarations for f_<pc> and local cg_core_<pc>
+    pub extern_f: Map<u64, u64>
+    pub local_core: Map<u64, u64>
+}
+
+pub fn LlvmShard.new_with_tm(name: str, tm: u64) -> LlvmShard needs { llvm_sys.LlvmRaw } {
+    let ctx = llvm_sys.LlvmRaw.context_create()
+    let nm = std.bytes.of_str(name)
+    let mod_ref = llvm_sys.LlvmRaw.module_create(ctx, nm.view_of())
+    let b = llvm_sys.LlvmRaw.builder_create(ctx)
+    let alloca_b = llvm_sys.LlvmRaw.builder_create(ctx)
+    llvm_sys.LlvmRaw.module_setup_tm(mod_ref, tm)
+
+    let ty_i1 = llvm_sys.LlvmRaw.ty_int(ctx, 1u32)
+    let ty_i8 = llvm_sys.LlvmRaw.ty_int(ctx, 8u32)
+    let ty_i16 = llvm_sys.LlvmRaw.ty_int(ctx, 16u32)
+    let ty_i32 = llvm_sys.LlvmRaw.ty_int(ctx, 32u32)
+    let ty_i64 = llvm_sys.LlvmRaw.ty_int(ctx, 64u32)
+    let ty_i128 = llvm_sys.LlvmRaw.ty_int(ctx, 128u32)
+    let ty_f32 = llvm_sys.LlvmRaw.ty_f32(ctx)
+    let ty_f64 = llvm_sys.LlvmRaw.ty_f64(ctx)
+    let ty_void = llvm_sys.LlvmRaw.ty_void(ctx)
+    let ty_ptr = llvm_sys.LlvmRaw.ty_ptr(ctx)
+
+    let ty_v16i8 = llvm_sys.LlvmRaw.ty_vec(ty_i8, 16u32)
+    let ty_v8i16 = llvm_sys.LlvmRaw.ty_vec(ty_i16, 8u32)
+    let ty_v4i32 = llvm_sys.LlvmRaw.ty_vec(ty_i32, 4u32)
+    let ty_v2i64 = llvm_sys.LlvmRaw.ty_vec(ty_i64, 2u32)
+    let ty_v4f32 = llvm_sys.LlvmRaw.ty_vec(ty_f32, 4u32)
+    let ty_v2f64 = llvm_sys.LlvmRaw.ty_vec(ty_f64, 2u32)
+
+    let p1 = [ty_ptr]
+    let p3 = [ty_ptr, ty_i64, ty_i64]
+    let p_admit = [ty_i64]
+    let p_svc = [ty_ptr, ty_i32, ty_i64]
+    let p_cpu_op = [ty_ptr, ty_i32, ty_i32]
+    let p_fp_val = [ty_i64, ty_i32, ty_ptr]
+    let p_udf = [ty_ptr, ty_i64]
+    let p_brk = [ty_ptr, ty_i32, ty_i64]
+    let p_empty: [u64; 0] = []
+    let p_pacga = [ty_i64, ty_i64]
+    let p_proj = [ty_i64, ty_i64, ty_i64, ty_ptr]
+
+    let ft_core1 = llvm_sys.LlvmRaw.ty_fn(ty_i64, p1)
+    let ft_core3 = llvm_sys.LlvmRaw.ty_fn(ty_i64, p3)
+    let ft_shim = llvm_sys.LlvmRaw.ty_fn(ty_void, p1)
+    let ft_dispatch = ft_shim
+    let ft_disp_bound = llvm_sys.LlvmRaw.ty_fn(ty_void, p3)
+    let ft_leaf_admit = llvm_sys.LlvmRaw.ty_fn(ty_i32, p_admit)
+    let ft_svc = llvm_sys.LlvmRaw.ty_fn(ty_void, p_svc)
+    let ft_cpu_op = llvm_sys.LlvmRaw.ty_fn(ty_void, p_cpu_op)
+    let ft_fp_val = llvm_sys.LlvmRaw.ty_fn(ty_void, p_fp_val)
+    let ft_udf = llvm_sys.LlvmRaw.ty_fn(ty_void, p_udf)
+    let ft_brk = llvm_sys.LlvmRaw.ty_fn(ty_void, p_brk)
+    let ft_ticks = llvm_sys.LlvmRaw.ty_fn(ty_i64, p_empty)
+    let ft_tick_hz = llvm_sys.LlvmRaw.ty_fn(ty_i32, p_empty)
+    let ft_pacga = llvm_sys.LlvmRaw.ty_fn(ty_i64, p_pacga)
+    let ft_fpcr_sync = ft_shim
+    let ft_longjmp = ft_shim
+    let ft_spin = ft_udf
+    let ft_project = llvm_sys.LlvmRaw.ty_fn(ty_i64, p_proj)
+
+    let md7: [u64; 7] = [0u64; 7]
+    llvm_sys.LlvmRaw.init_metadata(ctx, mut md7)
+
+    LlvmShard {
+        ctx, mod_ref, b, alloca_b, tm,
+        ty_i1, ty_i8, ty_i16, ty_i32, ty_i64, ty_i128, ty_f32, ty_f64, ty_void, ty_ptr,
+        ty_v16i8, ty_v8i16, ty_v4i32, ty_v2i64, ty_v4f32, ty_v2f64,
+        ft_core1, ft_core3, ft_shim, ft_dispatch, ft_disp_bound, ft_leaf_admit,
+        ft_svc, ft_cpu_op, ft_fp_val, ft_udf, ft_brk, ft_ticks, ft_tick_hz,
+        ft_pacga, ft_fpcr_sync, ft_longjmp, ft_spin, ft_project,
+        md_scope_kind: md7[0].to_u32(),
+        md_noalias_kind: md7[1].to_u32(),
+        md_prof_kind: md7[2].to_u32(),
+        md_cpu_list: md7[3],
+        md_ram_list: md7[4],
+        md_cold_true: md7[5],
+        md_cold_false: md7[6],
+        fn_dispatch: 0u64, fn_disp_bound: 0u64, fn_leaf_admit: 0u64,
+        fn_svc: 0u64, fn_cpu_op: 0u64, fn_fp_val: 0u64,
+        fn_udf: 0u64, fn_brk: 0u64, fn_ticks: 0u64, fn_tick_hz: 0u64,
+        fn_pacga: 0u64, fn_fpcr_sync: 0u64, fn_longjmp: 0u64, fn_spin: 0u64,
+        fn_project: 0u64, gv_patch_on: 0u64,
+        extern_f: Map.new(),
+        local_core: Map.new(),
+    }
+}
+
+pub fn LlvmShard.new(name: str, opt_level: i32) -> LlvmShard needs { llvm_sys.LlvmRaw } fails { Error } {
+    if llvm_sys.LlvmRaw.init_x86() != 0 {
+        fail err_msg("LLVM X86 target initialization failed")
+    }
+    let tm = llvm_sys.LlvmRaw.tm_create_x86_v3(opt_level)
+    if tm == 0u64 {
+        fail err_msg("failed to create LLVM x86-64-v3 TargetMachine")
+    }
+    LlvmShard.new_with_tm(name, tm)
+}
+
+pub fn LlvmShard.dispose_keep_tm(s: LlvmShard) needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.builder_dispose(s.alloca_b)
+    llvm_sys.LlvmRaw.builder_dispose(s.b)
+    llvm_sys.LlvmRaw.module_dispose(s.mod_ref)
+    llvm_sys.LlvmRaw.context_dispose(s.ctx)
+}
+
+pub fn LlvmShard.dispose(s: LlvmShard) needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.builder_dispose(s.alloca_b)
+    llvm_sys.LlvmRaw.builder_dispose(s.b)
+    llvm_sys.LlvmRaw.module_dispose(s.mod_ref)
+    llvm_sys.LlvmRaw.tm_dispose(s.tm)
+    llvm_sys.LlvmRaw.context_dispose(s.ctx)
+}
+
+fn decl_import_fn(s: LlvmShard, name: str, fn_ty: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let nb = std.bytes.of_str(name)
+    let f = llvm_sys.LlvmRaw.add_function(s.mod_ref, nb.view_of(), fn_ty)
+    llvm_sys.LlvmRaw.set_linkage_external(f)
+    llvm_sys.LlvmRaw.set_visibility_hidden(f)
+    f
+}
+
+pub fn LlvmShard.get_dispatch(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_dispatch == 0u64 { s.fn_dispatch = decl_import_fn(s, "rt_dispatch", s.ft_dispatch) }
+    s.fn_dispatch
+}
+pub fn LlvmShard.get_disp_bound(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_disp_bound == 0u64 { s.fn_disp_bound = decl_import_fn(s, "cg_dispatch_bound", s.ft_disp_bound) }
+    s.fn_disp_bound
+}
+pub fn LlvmShard.get_leaf_admit(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_leaf_admit == 0u64 { s.fn_leaf_admit = decl_import_fn(s, "cg_native_leaf_admit", s.ft_leaf_admit) }
+    s.fn_leaf_admit
+}
+pub fn LlvmShard.get_svc(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_svc == 0u64 { s.fn_svc = decl_import_fn(s, "rt_svc", s.ft_svc) }
+    s.fn_svc
+}
+pub fn LlvmShard.get_cpu_op(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_cpu_op == 0u64 { s.fn_cpu_op = decl_import_fn(s, "cg_guest_cpu_op", s.ft_cpu_op) }
+    s.fn_cpu_op
+}
+pub fn LlvmShard.get_fp_val(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_fp_val == 0u64 { s.fn_fp_val = decl_import_fn(s, "cg_guest_fp_value_v2", s.ft_fp_val) }
+    s.fn_fp_val
+}
+pub fn LlvmShard.get_udf(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_udf == 0u64 { s.fn_udf = decl_import_fn(s, "rt_udf", s.ft_udf) }
+    s.fn_udf
+}
+pub fn LlvmShard.get_brk(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_brk == 0u64 { s.fn_brk = decl_import_fn(s, "rt_brk", s.ft_brk) }
+    s.fn_brk
+}
+pub fn LlvmShard.get_ticks(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_ticks == 0u64 { s.fn_ticks = decl_import_fn(s, "rt_ticks", s.ft_ticks) }
+    s.fn_ticks
+}
+pub fn LlvmShard.get_tick_hz(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_tick_hz == 0u64 { s.fn_tick_hz = decl_import_fn(s, "rt_tick_hz", s.ft_tick_hz) }
+    s.fn_tick_hz
+}
+pub fn LlvmShard.get_pacga(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_pacga == 0u64 { s.fn_pacga = decl_import_fn(s, "rt_pacga", s.ft_pacga) }
+    s.fn_pacga
+}
+pub fn LlvmShard.get_fpcr_sync(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_fpcr_sync == 0u64 { s.fn_fpcr_sync = decl_import_fn(s, "cg_guest_fpcr_sync", s.ft_fpcr_sync) }
+    s.fn_fpcr_sync
+}
+pub fn LlvmShard.get_longjmp(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_longjmp == 0u64 { s.fn_longjmp = decl_import_fn(s, "rt_guest_longjmp", s.ft_longjmp) }
+    s.fn_longjmp
+}
+pub fn LlvmShard.get_spin(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_spin == 0u64 { s.fn_spin = decl_import_fn(s, "rt_spin_gate", s.ft_spin) }
+    s.fn_spin
+}
+pub fn LlvmShard.get_project(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.fn_project == 0u64 { s.fn_project = decl_import_fn(s, "rt_scene_projection_phase", s.ft_project) }
+    s.fn_project
+}
+pub fn LlvmShard.get_patch_on(mut s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.gv_patch_on == 0u64 {
+        let nb = std.bytes.of_str("rt_patch_on")
+        let g = llvm_sys.LlvmRaw.add_global(s.mod_ref, nb.view_of(), s.ty_i8)
+        llvm_sys.LlvmRaw.set_linkage_external(g)
+        llvm_sys.LlvmRaw.set_visibility_hidden(g)
+        s.gv_patch_on = g
+    }
+    s.gv_patch_on
+}
+
+pub fn LlvmShard.get_extern_f(mut s: LlvmShard, pc: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.extern_f.lookup(pc) is .Some(f) {
+        return f
+    }
+    let f = decl_import_fn(s, "f_${hex_lower(pc)}", s.ft_shim)
+    s.extern_f.insert(pc, f)
+    f
+}
+
+pub fn LlvmShard.get_core_fn(mut s: LlvmShard, pc: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    if s.local_core.lookup(pc) is .Some(f) {
+        return f
+    }
+    let f = decl_import_fn(s, "cg_core_${hex_lower(pc)}", s.ft_core1)
+    s.local_core.insert(pc, f)
+    f
+}
+
+pub fn LlvmShard.declare_core_fn(mut s: LlvmShard, pc: u64, resumable: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let name = "cg_core_${hex_lower(pc)}"
+    let f = match s.local_core.lookup(pc) {
+        .Some(existing) => existing
+        .None => {
+            let nb = std.bytes.of_str(name)
+            let ft = if resumable { s.ft_core3 } else { s.ft_core1 }
+            let created = llvm_sys.LlvmRaw.add_function(s.mod_ref, nb.view_of(), ft)
+            s.local_core.insert(pc, created)
+            created
+        }
+    }
+    // External + hidden so the separate `.shims.NNNN.o` object and cross-shard closed calls link cleanly.
+    llvm_sys.LlvmRaw.set_linkage_external(f)
+    llvm_sys.LlvmRaw.set_visibility_hidden(f)
+    let sec = std.bytes.of_str(".text.$name")
+    llvm_sys.LlvmRaw.set_section(f, sec.view_of())
+    llvm_sys.LlvmRaw.set_cpu_param_attrs(s.ctx, f)
+    llvm_sys.LlvmRaw.set_fn_nounwind(s.ctx, f)
+    f
+}
+
+pub fn LlvmShard.int_ty(s: LlvmShard, bytes: u8) -> u64 {
+    match bytes {
+        1u8 => s.ty_i8
+        2u8 => s.ty_i16
+        4u8 => s.ty_i32
+        _ => s.ty_i64
+    }
+}
+
+pub fn LlvmShard.vec_int_ty(s: LlvmShard, size: u8) -> u64 {
+    match size {
+        0u8 => s.ty_v16i8
+        1u8 => s.ty_v8i16
+        2u8 => s.ty_v4i32
+        _ => s.ty_v2i64
+    }
+}
+
+pub fn LlvmShard.lane_ty(s: LlvmShard, size: u8, packed: bool) -> u64 {
+    if packed {
+        s.vec_int_ty(size)
+    } else {
+        match size {
+            0u8 => s.ty_i8
+            1u8 => s.ty_i16
+            2u8 => s.ty_i32
+            _ => s.ty_i64
+        }
+    }
+}
+
+pub fn LlvmShard.ci(s: LlvmShard, ty: u64, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.const_int(ty, v, 0)
+}
+
+pub fn LlvmShard.ci64(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.const_int(s.ty_i64, v, 0)
+}
+
+pub fn LlvmShard.ci32(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.const_int(s.ty_i32, v, 0)
+}
+
+pub fn LlvmShard.ci16(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.const_int(s.ty_i16, v, 0)
+}
+
+pub fn LlvmShard.ci8(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.const_int(s.ty_i8, v, 0)
+}
+
+pub fn LlvmShard.const_splat_int(s: LlvmShard, ty: u64, val: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    if llvm_sys.LlvmRaw.is_vector(ty) != 0 {
+        let elem = llvm_sys.LlvmRaw.elem_type(ty)
+        let cnt = llvm_sys.LlvmRaw.vec_len(ty)
+        llvm_sys.LlvmRaw.const_splat(llvm_sys.LlvmRaw.const_int(elem, val, 0), cnt)
+    } else {
+        llvm_sys.LlvmRaw.const_int(ty, val, 0)
+    }
+}
+
+pub fn LlvmShard.const_splat_real(s: LlvmShard, ty: u64, val: f64) -> u64 needs { llvm_sys.LlvmRaw } {
+    if llvm_sys.LlvmRaw.is_vector(ty) != 0 {
+        let elem = llvm_sys.LlvmRaw.elem_type(ty)
+        let cnt = llvm_sys.LlvmRaw.vec_len(ty)
+        llvm_sys.LlvmRaw.const_splat(llvm_sys.LlvmRaw.const_real(elem, val), cnt)
+    } else {
+        llvm_sys.LlvmRaw.const_real(ty, val)
+    }
+}
+
+pub fn LlvmShard.splat_val(s: LlvmShard, scalar: u64, count: u32) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.splat(s.ctx, s.b, scalar, count)
+}
+
+pub fn LlvmShard.tag_cpu(s: LlvmShard, inst: u64) needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.tag_alias(s.ctx, inst, s.md_scope_kind, s.md_noalias_kind, s.md_cpu_list, s.md_ram_list)
+}
+
+pub fn LlvmShard.tag_ram(s: LlvmShard, inst: u64) needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.tag_alias(s.ctx, inst, s.md_scope_kind, s.md_noalias_kind, s.md_ram_list, s.md_cpu_list)
+}
+
+pub fn LlvmShard.tag_cold_br(s: LlvmShard, br_inst: u64, true_is_cold: bool) needs { llvm_sys.LlvmRaw } {
+    let md = if true_is_cold { s.md_cold_true } else { s.md_cold_false }
+    llvm_sys.LlvmRaw.tag_prof(s.ctx, br_inst, s.md_prof_kind, md)
+}
+
+pub fn LlvmShard.call_intrinsic(s: LlvmShard, name: str, overloads: [u64], args: [u64]) -> u64 needs { llvm_sys.LlvmRaw } {
+    let nb = std.bytes.of_str(name)
+    let fn_ty: u64 = 0u64
+    let f = llvm_sys.LlvmRaw.intrinsic_decl(s.mod_ref, nb.view_of(), overloads, mut fn_ty)
+    llvm_sys.LlvmRaw.call(s.b, fn_ty, f, args)
+}
+
+pub fn LlvmShard.verify_and_emit(s: LlvmShard, passes: str, out_path: str, verify: bool) needs { llvm_sys.LlvmRaw } fails { Error } {
+    let err_buf: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let err_len: u64 = 0u64
+    if verify {
+        if llvm_sys.LlvmRaw.verify_module(s.mod_ref, mut err_buf, mut err_len) != 0 {
+            let msg = std.text.from_utf8_lossy(err_buf.slice(0u64, err_len))
+            fail err_msg("LLVM verify failed: $msg")
+        }
+    }
+    let pb = std.bytes.of_str(passes)
+    if llvm_sys.LlvmRaw.run_passes(s.mod_ref, s.tm, pb.view_of(), mut err_buf, mut err_len) != 0 {
+        let msg = std.text.from_utf8_lossy(err_buf.slice(0u64, err_len))
+        fail err_msg("LLVM passes ($passes) failed: $msg")
+    }
+    let op = std.bytes.of_str(out_path)
+    if llvm_sys.LlvmRaw.emit_obj(s.mod_ref, s.tm, op.view_of(), mut err_buf, mut err_len) != 0 {
+        let msg = std.text.from_utf8_lossy(err_buf.slice(0u64, err_len))
+        fail err_msg("LLVM emit failed ($out_path): $msg")
+    }
+}
+
+// Per-function emitter state holding entry-block allocas for resident Cpu fields.
+// LLVM SROA / mem2reg promotes all of these to SSA registers automatically.
+pub struct FnEmit {
+    pub func: u64
+    pub entry_bb: u64
+    pub cpu: u64
+    pub is_resumable: bool
+    pub fields: CpuFields
+    pub slots: [u64; 128]      // entry-block `alloca i64` per Cpu 8-byte slot
+    pub cmp_slots: [u64; 3]    // entry-block `alloca i64` for CMP/CCMP/FCMP fast reuse
+    pub cmp_kind: CompareKind
+    pub fp_slot: u64           // entry-block `alloca [8 x i64], align 16` (lazy)
+    pub proj_slot: u64         // entry-block `alloca [8 x i16], align 2` (lazy)
+    pub phase_slot: u64        // entry-block `alloca i64` (lazy)
+    pub packed_mask: u32       // bitmask of vector regs currently owned in packed_slots
+    pub packed_regs: u32       // bitmask of vector regs that have packed ownership in this fn
+    pub packed_slots: [u64; 32] // entry-block `alloca <2 x i64>` for packed vector regs
+    pub bb_seq: u64
+}
+
+pub fn FnEmit.new(s: LlvmShard, func: u64, is_resumable: bool, fields: CpuFields, packed_regs: u32) -> FnEmit needs { llvm_sys.LlvmRaw } {
+    let entry_bb = llvm_sys.LlvmRaw.append_bb(s.ctx, func, [101u8, 110u8, 116u8, 114u8, 121u8]) // "entry"
+    llvm_sys.LlvmRaw.position_at_end(s.b, entry_bb)
+    let cpu = llvm_sys.LlvmRaw.get_param(func, 0u32)
+    let slots: [u64; 128] = [0u64; 128]
+    let offs = fields.offsets()
+    for i in 0..offs.len() {
+        let slot_idx = offs[i] / 8u64
+        slots[slot_idx] = llvm_sys.LlvmRaw.build_alloca(s.b, s.ty_i64, 8u32)
+    }
+    let cmp_slots: [u64; 3] = [
+        llvm_sys.LlvmRaw.build_alloca(s.b, s.ty_i64, 8u32),
+        llvm_sys.LlvmRaw.build_alloca(s.b, s.ty_i64, 8u32),
+        llvm_sys.LlvmRaw.build_alloca(s.b, s.ty_i64, 8u32),
+    ]
+    let packed_slots: [u64; 32] = [0u64; 32]
+    let zero_v = llvm_sys.LlvmRaw.const_null(s.ty_v2i64)
+    for r in 0u64..32 {
+        if ((packed_regs >> r.to_u32()) & 1u32) != 0u32 {
+            let slot = llvm_sys.LlvmRaw.build_alloca(s.b, s.ty_v2i64, 16u32)
+            let _ = llvm_sys.LlvmRaw.build_store(s.b, zero_v, slot, 16u32, llvm_sys.ORD_NOT_ATOMIC)
+            packed_slots[r] = slot
+        }
+    }
+    FnEmit {
+        func, entry_bb, cpu, is_resumable, fields, slots, cmp_slots,
+        cmp_kind: .None, fp_slot: 0u64, proj_slot: 0u64, phase_slot: 0u64,
+        packed_mask: 0u32, packed_regs, packed_slots, bb_seq: 0u64,
+    }
+}
+
+pub fn FnEmit.new_bb(mut e: FnEmit, s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    e.bb_seq += 1u64
+    let empty: [u8; 0] = []
+    llvm_sys.LlvmRaw.append_bb(s.ctx, e.func, empty)
+}
+
+pub fn FnEmit.entry_alloca(e: FnEmit, s: LlvmShard, ty: u64, align: u32) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.position_before_first(s.alloca_b, e.entry_bb)
+    llvm_sys.LlvmRaw.build_alloca(s.alloca_b, ty, align)
+}
+
+pub fn FnEmit.get_fp_slot(mut e: FnEmit, s: LlvmShard) -> u64 needs { llvm_sys.LlvmRaw } {
+    if e.fp_slot == 0u64 {
+        let arr_ty = llvm_sys.LlvmRaw.ty_array(s.ty_i64, 8u64)
+        e.fp_slot = e.entry_alloca(s, arr_ty, 16u32)
+    }
+    e.fp_slot
+}
+
+pub fn FnEmit.cpu_ptr(e: FnEmit, s: LlvmShard, off: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    if off == 0u64 {
+        e.cpu
+    } else {
+        llvm_sys.LlvmRaw.build_gep_i8(s.b, s.ty_i8, e.cpu, s.ci64(off), 1)
+    }
+}
+
+pub fn FnEmit.load_cpu_raw(e: FnEmit, s: LlvmShard, off: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let p = e.cpu_ptr(s, off)
+    let inst = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, p, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    s.tag_cpu(inst)
+    inst
+}
+
+pub fn FnEmit.store_cpu_raw(e: FnEmit, s: LlvmShard, off: u64, val: u64) needs { llvm_sys.LlvmRaw } {
+    let p = e.cpu_ptr(s, off)
+    let inst = llvm_sys.LlvmRaw.build_store(s.b, val, p, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    s.tag_cpu(inst)
+}
+
+pub fn FnEmit.is_packed(e: FnEmit, reg: u8) -> bool {
+    ((e.packed_regs >> reg.to_u32()) & 1u32) != 0u32
+}
+
+pub fn FnEmit.read_reg(e: FnEmit, s: LlvmShard, off: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    // Check if this offset belongs to a packed vector register.
+    if off >= OFF_V && off < OFF_V + 512u64 {
+        let reg = ((off - OFF_V) / 16u64).to_u8()
+        if e.is_packed(reg) {
+            let v = llvm_sys.LlvmRaw.build_load(s.b, s.ty_v2i64, e.packed_slots[reg.to_u64()], 16u32, llvm_sys.ORD_NOT_ATOMIC)
+            let lane: u64 = if (off & 8u64) != 0u64 { 1u64 } else { 0u64 }
+            return llvm_sys.LlvmRaw.extract_elem(s.b, v, s.ci32(lane))
+        }
+    }
+    let slot = e.slots[off / 8u64]
+    if slot != 0u64 {
+        llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    } else {
+        e.load_cpu_raw(s, off)
+    }
+}
+
+pub fn FnEmit.write_reg(e: FnEmit, s: LlvmShard, off: u64, val: u64) needs { llvm_sys.LlvmRaw } {
+    if off >= OFF_V && off < OFF_V + 512u64 {
+        let reg = ((off - OFF_V) / 16u64).to_u8()
+        if e.is_packed(reg) {
+            let slot = e.packed_slots[reg.to_u64()]
+            let old = llvm_sys.LlvmRaw.build_load(s.b, s.ty_v2i64, slot, 16u32, llvm_sys.ORD_NOT_ATOMIC)
+            let lane: u64 = if (off & 8u64) != 0u64 { 1u64 } else { 0u64 }
+            let upd = llvm_sys.LlvmRaw.insert_elem(s.b, old, val, s.ci32(lane))
+            let _ = llvm_sys.LlvmRaw.build_store(s.b, upd, slot, 16u32, llvm_sys.ORD_NOT_ATOMIC)
+            return
+        }
+    }
+    let slot = e.slots[off / 8u64]
+    if slot != 0u64 {
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, val, slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)
+    } else {
+        e.store_cpu_raw(s, off, val)
+    }
+}
+
+pub fn FnEmit.read_vec(e: FnEmit, s: LlvmShard, reg: u8, wide: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    if e.is_packed(reg) {
+        let v = llvm_sys.LlvmRaw.build_load(s.b, s.ty_v2i64, e.packed_slots[reg.to_u64()], 16u32, llvm_sys.ORD_NOT_ATOMIC)
+        return if wide { v } else { clear_upper_v2i64(s, v) }
+    }
+    let lo = e.read_reg(s, vector_offset(reg, false))
+    let v = llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), lo, s.ci32(0u64))
+    if wide {
+        let hi = e.read_reg(s, vector_offset(reg, true))
+        llvm_sys.LlvmRaw.insert_elem(s.b, v, hi, s.ci32(1u64))
+    } else {
+        v
+    }
+}
+
+pub fn FnEmit.write_vec(e: FnEmit, s: LlvmShard, reg: u8, upper: bool, val: u64) needs { llvm_sys.LlvmRaw } {
+    if e.is_packed(reg) {
+        let slot = e.packed_slots[reg.to_u64()]
+        let out = if upper {
+            let old = llvm_sys.LlvmRaw.build_load(s.b, s.ty_v2i64, slot, 16u32, llvm_sys.ORD_NOT_ATOMIC)
+            let lo = llvm_sys.LlvmRaw.extract_elem(s.b, val, s.ci32(0u64))
+            llvm_sys.LlvmRaw.insert_elem(s.b, old, lo, s.ci32(1u64))
+        } else {
+            val
+        }
+        let _ = llvm_sys.LlvmRaw.build_store(s.b, out, slot, 16u32, llvm_sys.ORD_NOT_ATOMIC)
+        return
+    }
+    let lo = llvm_sys.LlvmRaw.extract_elem(s.b, val, s.ci32(0u64))
+    if upper {
+        e.write_reg(s, vector_offset(reg, true), lo)
+    } else {
+        let hi = llvm_sys.LlvmRaw.extract_elem(s.b, val, s.ci32(1u64))
+        e.write_reg(s, vector_offset(reg, false), lo)
+        e.write_reg(s, vector_offset(reg, true), hi)
+    }
+}
+
+pub fn FnEmit.reload_fields(e: FnEmit, s: LlvmShard, f: CpuFields) needs { llvm_sys.LlvmRaw } {
+    let offs = f.offsets()
+    for i in 0..offs.len() {
+        let off = offs[i]
+        let slot_idx = off / 8u64
+        if e.slots[slot_idx] != 0u64 {
+            let v = e.load_cpu_raw(s, off)
+            if off >= OFF_V && off < OFF_V + 512u64 {
+                let reg = ((off - OFF_V) / 16u64).to_u8()
+                if e.is_packed(reg) {
+                    e.write_reg(s, off, v)
+                    continue
+                }
+            }
+            let _ = llvm_sys.LlvmRaw.build_store(s.b, v, e.slots[slot_idx], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+        }
+    }
+}
+
+pub fn FnEmit.reload_all(e: FnEmit, s: LlvmShard) needs { llvm_sys.LlvmRaw } {
+    e.reload_fields(s, e.fields)
+}
+
+pub fn FnEmit.flush_fields(e: FnEmit, s: LlvmShard, f: CpuFields) needs { llvm_sys.LlvmRaw } {
+    let offs = f.offsets()
+    for i in 0..offs.len() {
+        let off = offs[i]
+        if e.slots[off / 8u64] != 0u64 {
+            let v = e.read_reg(s, off)
+            e.store_cpu_raw(s, off, v)
+        }
+    }
+}
+
+pub fn FnEmit.flush_all(e: FnEmit, s: LlvmShard) needs { llvm_sys.LlvmRaw } {
+    e.flush_fields(s, e.fields)
+}
+
+pub fn clear_upper_v2i64(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.insert_elem(s.b, v, s.ci64(0u64), s.ci32(1u64))
+}

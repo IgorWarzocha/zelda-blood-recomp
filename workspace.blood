@@ -39,6 +39,7 @@ Workspace {
         "cpu_runtime",
         "guest_bridge",
         "guest_image",
+        "llvm_sys",
         "guest_lift"
     ]
 }

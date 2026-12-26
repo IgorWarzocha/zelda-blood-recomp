@@ -10,8 +10,7 @@ Keep `private-game/` out of Git and separate from disposable build outputs. Neve
 
 ## Build and execution
 
-- `workspace.blood` at the repository root owns the Blood packages for the host runtime, OS services, audio, input, NVN translation, Ampere-to-SPIR-V compiler, Vulkan renderer, guest execution bridge (`guest_bridge/`), ARM64 runtime helpers (`cpu_runtime/`), and ELF metadata tool (`guest_image/`).
-- `lifter/` holds the offline Rust Cranelift ARM64-to-x86-64 guest compiler (`native-guest`). Zero Rust executes at runtime.
+- `workspace.blood` at the repository root owns the Blood packages for the host runtime, OS services, audio, input, NVN translation, Ampere-to-SPIR-V compiler, Vulkan renderer, guest execution bridge (`guest_bridge/`), ARM64 runtime helpers (`cpu_runtime/`), ELF metadata tool (`guest_image/`), LLVM C API shim (`llvm_sys/`), and offline ARM64-to-x86-64 guest compiler (`guest_lift/`).
 - `compiled-guest/patches/oot-native1080.patches` holds the native 1080p scene resolution and FSR 4.1 camera projection jitter patch definitions.
 - `tools/zelda.py` delegates to `tools/run-game.py` for play and benchmark runs.
 - `build/blood/zelda` is the compiled Blood host binary. It loads the locally linked native guest library at `build/compiled-guest/oot-rust-native.so` (see [compiled-guest/README.md](compiled-guest/README.md)).

@@ -1,0 +1,171 @@
+namespace guest_lift
+
+// Single-lane vector helpers and ordered guest SIMD memory accesses (LD1-LD4 / ST1-ST4).
+// Mirrors `lifter/src/native/{vector_lane,vector_memory_emit}.rs`.
+
+pub fn read_vec_lane(mut e: FnEmit, s: LlvmShard, reg: u8, size: u8, index: u8) -> u64 needs { llvm_sys.LlvmRaw } {
+    if e.is_packed(reg) {
+        let bits = e.read_vec(s, reg, true)
+        let lanes = llvm_sys.LlvmRaw.bitcast(s.b, bits, s.vec_int_ty(size))
+        return llvm_sys.LlvmRaw.extract_elem(s.b, lanes, s.ci32(index.to_u64()))
+    }
+    let byte = index.to_u64() << size.to_u64()
+    let half = e.read_reg(s, vector_offset(reg, byte >= 8u64))
+    let shift = (byte & 7u64) << 3u64
+    let bits = if shift == 0u64 { half } else { llvm_sys.LlvmRaw.lshr(s.b, half, s.ci64(shift)) }
+    let ty = s.lane_ty(size, false)
+    if ty == s.ty_i64 { bits } else { llvm_sys.LlvmRaw.trunc(s.b, bits, ty) }
+}
+
+pub fn write_vec_lane(mut e: FnEmit, s: LlvmShard, reg: u8, size: u8, index: u8, val: u64) needs { llvm_sys.LlvmRaw } {
+    if e.is_packed(reg) {
+        let bits = e.read_vec(s, reg, true)
+        let lanes = llvm_sys.LlvmRaw.bitcast(s.b, bits, s.vec_int_ty(size))
+        let upd = llvm_sys.LlvmRaw.insert_elem(s.b, lanes, val, s.ci32(index.to_u64()))
+        e.write_vec(s, reg, false, llvm_sys.LlvmRaw.bitcast(s.b, upd, s.ty_v2i64))
+        return
+    }
+    let byte = index.to_u64() << size.to_u64()
+    let off = vector_offset(reg, byte >= 8u64)
+    let shift = (byte & 7u64) << 3u64
+    let bits = if size == 3u8 {
+        val
+    } else {
+        let mask = (((1u64 << (8u64 << size.to_u64())) - 1u64) << shift) ^ std.u64.MAX
+        let old = e.read_reg(s, off)
+        let keep = llvm_sys.LlvmRaw.and_op(s.b, old, s.ci64(mask))
+        let part = llvm_sys.LlvmRaw.shl(s.b, z64(s, val), s.ci64(shift))
+        llvm_sys.LlvmRaw.or_op(s.b, keep, part)
+    }
+    e.write_reg(s, off, bits)
+}
+
+pub fn copy_vec_lane(mut e: FnEmit, s: LlvmShard, dst: u8, d_idx: u8, src: u8, s_idx: u8, size: u8) needs { llvm_sys.LlvmRaw } {
+    if e.is_packed(dst) && e.is_packed(src) {
+        let bytes = 1u64 << size.to_u64()
+        let d = d_idx.to_u64() * bytes
+        let sv = s_idx.to_u64() * bytes
+        let mask: [i32; 16] = [0; 16]
+        for i in 0u64..16 {
+            if i >= d && i < d + bytes {
+                mask[i] = (16u64 + sv + (i - d)).to_i32()
+            } else {
+                mask[i] = i.to_i32()
+            }
+        }
+        let old = e.read_vec(s, dst, true)
+        let src_v = e.read_vec(s, src, true)
+        let res = lane_shuffle(s, old, src_v, mask, s.ty_v2i64)
+        e.write_vec(s, dst, false, res)
+    } else {
+        let v = read_vec_lane(mut e, s, src, size, s_idx)
+        write_vec_lane(mut e, s, dst, size, d_idx, v)
+    }
+}
+
+fn ram_ptr_at(s: LlvmShard, base: u64, off: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let addr = if off == 0u64 { base } else { llvm_sys.LlvmRaw.add(s.b, base, s.ci64(off)) }
+    llvm_sys.LlvmRaw.inttoptr(s.b, addr, s.ty_ptr)
+}
+
+fn ram_load(s: LlvmShard, ty: u64, base: u64, off: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let p = ram_ptr_at(s, base, off)
+    let ld = llvm_sys.LlvmRaw.build_load(s.b, ty, p, 1u32, llvm_sys.ORD_NOT_ATOMIC)
+    s.tag_ram(ld)
+    ld
+}
+
+fn ram_store(s: LlvmShard, val: u64, base: u64, off: u64) needs { llvm_sys.LlvmRaw } {
+    let p = ram_ptr_at(s, base, off)
+    let st = llvm_sys.LlvmRaw.build_store(s.b, val, p, 1u32, llvm_sys.ORD_NOT_ATOMIC)
+    s.tag_ram(st)
+}
+
+pub fn emit_vector_memory(mut e: FnEmit, s: LlvmShard, plan: VecMemPlan, base: u64) needs { llvm_sys.LlvmRaw } {
+    let width: u64 = if plan.wide { 16u64 } else { 8u64 }
+    let cnt = plan.reg_count()
+    match plan.layout {
+        .Contiguous { .. } => {
+            for i in 0..cnt {
+                let reg = (plan.first + i) & 31u8
+                let off = i.to_u64() * width
+                if plan.load {
+                    let v = if plan.wide {
+                        ram_load(s, s.ty_v2i64, base, off)
+                    } else {
+                        let lo = ram_load(s, s.ty_i64, base, off)
+                        llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), lo, s.ci32(0u64))
+                    }
+                    e.write_vec(s, reg, false, v)
+                } else {
+                    let v = if plan.wide {
+                        e.read_vec(s, reg, true)
+                    } else {
+                        e.read_reg(s, vector_offset(reg, false))
+                    }
+                    ram_store(s, v, base, off)
+                }
+            }
+        }
+        .Interleaved { size, registers } => {
+            let lty = s.lane_ty(size, false)
+            let vty = s.vec_int_ty(size)
+            let empty = s.const_splat_int(vty, 0u64)
+            let vals: [u64; 4] = [empty, empty, empty, empty]
+            if !plan.load {
+                for i in 0..registers {
+                    let reg = (plan.first + i) & 31u8
+                    vals[i.to_u64()] = llvm_sys.LlvmRaw.bitcast(s.b, e.read_vec(s, reg, plan.wide), vty)
+                }
+            }
+            let elem_cnt = width >> size.to_u64()
+            for idx in 0..elem_cnt {
+                for i in 0..registers {
+                    let off = (idx * registers.to_u64() + i.to_u64()) << size.to_u64()
+                    if plan.load {
+                        let ld = ram_load(s, lty, base, off)
+                        vals[i.to_u64()] = llvm_sys.LlvmRaw.insert_elem(s.b, vals[i.to_u64()], ld, s.ci32(idx))
+                    } else {
+                        let part = llvm_sys.LlvmRaw.extract_elem(s.b, vals[i.to_u64()], s.ci32(idx))
+                        ram_store(s, part, base, off)
+                    }
+                }
+            }
+            if plan.load {
+                for i in 0..registers {
+                    let reg = (plan.first + i) & 31u8
+                    e.write_vec(s, reg, false, llvm_sys.LlvmRaw.bitcast(s.b, vals[i.to_u64()], s.ty_v2i64))
+                }
+            }
+        }
+        .Lane { size, index, .. } => {
+            let lty = s.lane_ty(size, false)
+            for i in 0..cnt {
+                let reg = (plan.first + i) & 31u8
+                let off = i.to_u64() << size.to_u64()
+                if plan.load {
+                    let part = ram_load(s, lty, base, off)
+                    write_vec_lane(mut e, s, reg, size, index, part)
+                } else {
+                    let part = read_vec_lane(mut e, s, reg, size, index)
+                    ram_store(s, part, base, off)
+                }
+            }
+        }
+        .Replicate { size, .. } => {
+            let lty = s.lane_ty(size, false)
+            let vty = s.vec_int_ty(size)
+            let loaded: [u64; 4] = [0u64; 4]
+            for i in 0..cnt {
+                loaded[i.to_u64()] = ram_load(s, lty, base, i.to_u64() << size.to_u64())
+            }
+            for i in 0..cnt {
+                let reg = (plan.first + i) & 31u8
+                let sp = s.splat_val(loaded[i.to_u64()], llvm_sys.LlvmRaw.vec_len(vty))
+                let bits = llvm_sys.LlvmRaw.bitcast(s.b, sp, s.ty_v2i64)
+                let out = if plan.wide { bits } else { clear_upper_v2i64(s, bits) }
+                e.write_vec(s, reg, false, out)
+            }
+        }
+    }
+}

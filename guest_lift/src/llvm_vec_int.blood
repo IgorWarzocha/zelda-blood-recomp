@@ -1,0 +1,565 @@
+namespace guest_lift
+
+// Packed integer vector ALU, table lookups, widening/narrowing, shifts, and reductions.
+// Mirrors `lifter/src/native/vector_int_emit.rs`.
+
+pub fn lane_shuffle(s: LlvmShard, a: u64, b: u64, mask: [i32; 16], out_ty: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ab = llvm_sys.LlvmRaw.bitcast(s.b, a, s.ty_v16i8)
+    let bb = llvm_sys.LlvmRaw.bitcast(s.b, b, s.ty_v16i8)
+    let mv = llvm_sys.LlvmRaw.const_vec_i32(s.ctx, mask)
+    let sh = llvm_sys.LlvmRaw.shuffle_vec(s.b, ab, bb, mv)
+    llvm_sys.LlvmRaw.bitcast(s.b, sh, out_ty)
+}
+
+fn pshufb(s: LlvmShard, row: u64, keys: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    // x86 PSHUFB zeros a byte when bit 7 of its index is set, and masks low 4 bits otherwise.
+    // ARM TBL zeros a byte whenever the unsigned index >= 16.
+    let ge16 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_UGE, keys, s.const_splat_int(s.ty_v16i8, 16u64))
+    let hi_bit = llvm_sys.LlvmRaw.select(s.b, ge16, s.const_splat_int(s.ty_v16i8, 0x80u64), keys)
+    let empty_ov: [u64; 0] = []
+    s.call_intrinsic("llvm.x86.ssse3.pshuf.b.128", empty_ov, [row, hi_bit])
+}
+
+pub fn emit_vector_table(
+    mut e: FnEmit,
+    s: LlvmShard,
+    first: u8,
+    count: u8,
+    indices: u8,
+    has_keep: bool,
+    keep: u8,
+    wide: bool
+) -> u64 needs { llvm_sys.LlvmRaw } {
+    let keys = llvm_sys.LlvmRaw.bitcast(s.b, e.read_vec(s, indices, wide), s.ty_v16i8)
+    let r0 = llvm_sys.LlvmRaw.bitcast(s.b, e.read_vec(s, first, true), s.ty_v16i8)
+    let out_v = pshufb(s, r0, keys)
+    let cur_keys = keys
+    for i in 1..count {
+        let row = llvm_sys.LlvmRaw.bitcast(s.b, e.read_vec(s, (first + i) & 31u8, true), s.ty_v16i8)
+        cur_keys = llvm_sys.LlvmRaw.sub(s.b, cur_keys, s.const_splat_int(s.ty_v16i8, 16u64))
+        let bytes = pshufb(s, row, cur_keys)
+        out_v = llvm_sys.LlvmRaw.or_op(s.b, out_v, bytes)
+    }
+    if has_keep {
+        let old = llvm_sys.LlvmRaw.bitcast(s.b, e.read_vec(s, keep, wide), s.ty_v16i8)
+        let end = s.const_splat_int(s.ty_v16i8, 16u64 * count.to_u64())
+        let miss = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_UGE, keys, end)
+        out_v = llvm_sys.LlvmRaw.select(s.b, miss, old, out_v)
+    }
+    pack_integer(s, out_v, 0u8, if wide { 16u8 } else { 8u8 })
+}
+
+fn int_cond_to_llvm(c: IntCond) -> i32 {
+    match c {
+        .Equal => llvm_sys.ICMP_EQ
+        .NotEqual => llvm_sys.ICMP_NE
+        .SignedLessThan => llvm_sys.ICMP_SLT
+        .SignedGreaterThanOrEqual => llvm_sys.ICMP_SGE
+        .SignedGreaterThan => llvm_sys.ICMP_SGT
+        .SignedLessThanOrEqual => llvm_sys.ICMP_SLE
+        .UnsignedLessThan => llvm_sys.ICMP_ULT
+        .UnsignedGreaterThanOrEqual => llvm_sys.ICMP_UGE
+        .UnsignedGreaterThan => llvm_sys.ICMP_UGT
+        .UnsignedLessThanOrEqual => llvm_sys.ICMP_ULE
+    }
+}
+
+fn lane_bits_of(s: LlvmShard, ty: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let elem = if llvm_sys.LlvmRaw.is_vector(ty) != 0 { llvm_sys.LlvmRaw.elem_type(ty) } else { ty }
+    llvm_sys.LlvmRaw.int_width(elem).to_u64()
+}
+
+fn vec_input(mut e: FnEmit, s: LlvmShard, inp: VecInput, count: u8) -> u64 needs { llvm_sys.LlvmRaw } {
+    let bits_w = 8u64 << inp.size.to_u64()
+    let start = inp.start.to_u64() * bits_w
+    let cnt = if inp.splat { 1u64 } else { count.to_u64() }
+    let end = start + cnt * bits_w
+    if count == 1u8 || inp.splat {
+        let half = e.read_reg(s, vector_offset(inp.reg, start >= 64u64))
+        let off = start % 64u64
+        let bits = if off == 0u64 { half } else { llvm_sys.LlvmRaw.lshr(s.b, half, s.ci64(off)) }
+        let sty = s.lane_ty(inp.size, false)
+        let sc = if sty == s.ty_i64 { bits } else { llvm_sys.LlvmRaw.trunc(s.b, bits, sty) }
+        return if count > 1u8 { s.splat_val(sc, llvm_sys.LlvmRaw.vec_len(s.vec_int_ty(inp.size))) } else { sc }
+    }
+    let src = if start == 0u64 {
+        e.read_vec(s, inp.reg, end > 64u64)
+    } else {
+        let hi = e.read_reg(s, vector_offset(inp.reg, true))
+        llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), hi, s.ci32(0u64))
+    }
+    llvm_sys.LlvmRaw.bitcast(s.b, src, s.vec_int_ty(inp.size))
+}
+
+fn extend_low_lanes(s: LlvmShard, x: u64, to_ty: u64, unsigned: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let from_ty = llvm_sys.LlvmRaw.type_of(x)
+    if from_ty == to_ty { return x }
+    if llvm_sys.LlvmRaw.is_vector(from_ty) != 0 {
+        let n = llvm_sys.LlvmRaw.vec_len(to_ty)
+        let mask: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+        let mv = llvm_sys.LlvmRaw.const_vec_i32(s.ctx, mask)
+        // Only take `n` elements by slicing to correct length
+        let lo = if n == 8u32 {
+            llvm_sys.LlvmRaw.shuffle_vec(s.b, x, llvm_sys.LlvmRaw.undef(from_ty), mv)
+        } else if n == 4u32 {
+            let m4: [i32; 4] = [0, 1, 2, 3]
+            llvm_sys.LlvmRaw.shuffle_vec(s.b, x, llvm_sys.LlvmRaw.undef(from_ty), llvm_sys.LlvmRaw.const_vec_i32(s.ctx, m4))
+        } else {
+            let m2: [i32; 2] = [0, 1]
+            llvm_sys.LlvmRaw.shuffle_vec(s.b, x, llvm_sys.LlvmRaw.undef(from_ty), llvm_sys.LlvmRaw.const_vec_i32(s.ctx, m2))
+        }
+        if unsigned { llvm_sys.LlvmRaw.zext(s.b, lo, to_ty) } else { llvm_sys.LlvmRaw.sext(s.b, lo, to_ty) }
+    } else if unsigned {
+        llvm_sys.LlvmRaw.zext(s.b, x, to_ty)
+    } else {
+        llvm_sys.LlvmRaw.sext(s.b, x, to_ty)
+    }
+}
+
+fn extend_high_lanes(s: LlvmShard, x: u64, to_ty: u64, unsigned: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let from_ty = llvm_sys.LlvmRaw.type_of(x)
+    let n = llvm_sys.LlvmRaw.vec_len(to_ty)
+    let hi = if n == 8u32 {
+        let m8: [i32; 8] = [8, 9, 10, 11, 12, 13, 14, 15]
+        llvm_sys.LlvmRaw.shuffle_vec(s.b, x, llvm_sys.LlvmRaw.undef(from_ty), llvm_sys.LlvmRaw.const_vec_i32(s.ctx, m8))
+    } else if n == 4u32 {
+        let m4: [i32; 4] = [4, 5, 6, 7]
+        llvm_sys.LlvmRaw.shuffle_vec(s.b, x, llvm_sys.LlvmRaw.undef(from_ty), llvm_sys.LlvmRaw.const_vec_i32(s.ctx, m4))
+    } else {
+        let m2: [i32; 2] = [2, 3]
+        llvm_sys.LlvmRaw.shuffle_vec(s.b, x, llvm_sys.LlvmRaw.undef(from_ty), llvm_sys.LlvmRaw.const_vec_i32(s.ctx, m2))
+    }
+    if unsigned { llvm_sys.LlvmRaw.zext(s.b, hi, to_ty) } else { llvm_sys.LlvmRaw.sext(s.b, hi, to_ty) }
+}
+
+pub fn pack_integer(s: LlvmShard, x: u64, size: u8, count: u8) -> u64 needs { llvm_sys.LlvmRaw } {
+    let scalar = s.lane_ty(size, false)
+    let ty = llvm_sys.LlvmRaw.type_of(x)
+    if llvm_sys.LlvmRaw.is_vector(ty) == 0 {
+        let lo = if scalar != ty { llvm_sys.LlvmRaw.trunc(s.b, x, scalar) } else { x }
+        let lo64 = if scalar != s.ty_i64 { z64(s, lo) } else { lo }
+        return llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), lo64, s.ci32(0u64))
+    }
+    let packed = if llvm_sys.LlvmRaw.elem_type(ty) != scalar {
+        let bytes = 1u64 << size.to_u64()
+        let mask: [i32; 16] = [0; 16]
+        for i in 0u64..16 {
+            if i < count.to_u64() * bytes {
+                mask[i] = ((i / bytes) * 2u64 * bytes + (i % bytes)).to_i32()
+            }
+        }
+        lane_shuffle(s, x, x, mask, s.ty_v2i64)
+    } else {
+        llvm_sys.LlvmRaw.bitcast(s.b, x, s.ty_v2i64)
+    }
+    if count.to_u64() * (8u64 << size.to_u64()) > 64u64 {
+        packed
+    } else {
+        clear_upper_v2i64(s, packed)
+    }
+}
+
+fn minmax_vec(s: LlvmShard, a: u64, b: u64, max: bool, unsigned: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ov = [llvm_sys.LlvmRaw.type_of(a)]
+    let name = if max {
+        if unsigned { "llvm.umax" } else { "llvm.smax" }
+    } else {
+        if unsigned { "llvm.umin" } else { "llvm.smin" }
+    }
+    s.call_intrinsic(name, ov, [a, b])
+}
+
+fn lane_mask_val(s: LlvmShard, pred: i32, a: u64, b: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = llvm_sys.LlvmRaw.type_of(a)
+    llvm_sys.LlvmRaw.sext(s.b, llvm_sys.LlvmRaw.icmp(s.b, pred, a, b), ty)
+}
+
+fn bit_select(s: LlvmShard, mask: u64, a: u64, b: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let on = llvm_sys.LlvmRaw.and_op(s.b, mask, a)
+    let off = llvm_sys.LlvmRaw.and_op(s.b, b, llvm_sys.LlvmRaw.not_op(s.b, mask))
+    llvm_sys.LlvmRaw.or_op(s.b, on, off)
+}
+
+@overflow(wrap)
+fn shift_right_vec(s: LlvmShard, x: u64, amount: u8, unsigned: bool, round: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    if amount == 0u8 { return x }
+    let ty = llvm_sys.LlvmRaw.type_of(x)
+    let width = lane_bits_of(s, ty)
+    let amt = amount.to_u64()
+    if round && amt >= width {
+        return if unsigned && amt == width {
+            llvm_sys.LlvmRaw.lshr(s.b, x, s.const_splat_int(ty, width - 1u64))
+        } else {
+            s.const_splat_int(ty, 0u64)
+        }
+    }
+    if !round {
+        if unsigned && amt >= width {
+            return s.const_splat_int(ty, 0u64)
+        }
+        let clamped = if amt > width - 1u64 { width - 1u64 } else { amt }
+        let sc = s.const_splat_int(ty, clamped)
+        return if unsigned { llvm_sys.LlvmRaw.lshr(s.b, x, sc) } else { llvm_sys.LlvmRaw.ashr(s.b, x, sc) }
+    }
+    let one = s.const_splat_int(ty, 1u64)
+    if amt > 1u64 && (unsigned || (ty != s.ty_v16i8 && ty != s.ty_v2i64)) {
+        let sc1 = s.const_splat_int(ty, amt - 1u64)
+        let early = if unsigned { llvm_sys.LlvmRaw.lshr(s.b, x, sc1) } else { llvm_sys.LlvmRaw.ashr(s.b, x, sc1) }
+        let rounded = llvm_sys.LlvmRaw.add(s.b, early, one)
+        return if unsigned { llvm_sys.LlvmRaw.lshr(s.b, rounded, one) } else { llvm_sys.LlvmRaw.ashr(s.b, rounded, one) }
+    }
+    let sc = s.const_splat_int(ty, amt)
+    let q = if unsigned { llvm_sys.LlvmRaw.lshr(s.b, x, sc) } else { llvm_sys.LlvmRaw.ashr(s.b, x, sc) }
+    let prev = if amt == 1u64 { x } else { llvm_sys.LlvmRaw.lshr(s.b, x, s.const_splat_int(ty, amt - 1u64)) }
+    let rbit = llvm_sys.LlvmRaw.and_op(s.b, prev, one)
+    llvm_sys.LlvmRaw.add(s.b, q, rbit)
+}
+
+fn sat_lanes_vec(s: LlvmShard, ty: u64, a: u64, b: u64, sub: bool, unsigned: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ov = [ty]
+    let name = if sub {
+        if unsigned { "llvm.usub.sat" } else { "llvm.ssub.sat" }
+    } else {
+        if unsigned { "llvm.uadd.sat" } else { "llvm.sadd.sat" }
+    }
+    s.call_intrinsic(name, ov, [a, b])
+}
+
+@overflow(wrap)
+fn sat_narrow_vec(s: LlvmShard, src: u64, size: u8, in_u: bool, out_u: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = llvm_sys.LlvmRaw.type_of(src)
+    let bits = 8u64 << size.to_u64()
+    if in_u {
+        let max_v = s.const_splat_int(ty, (1u64 << bits) - 1u64)
+        return minmax_vec(s, src, max_v, false, true)
+    }
+    let (min_v, max_v): (u64, u64) = if out_u {
+        (0u64, (1u64 << bits) - 1u64)
+    } else {
+        ((std.u64.MAX << (bits - 1u64)), (1u64 << (bits - 1u64)) - 1u64)
+    }
+    let lo = minmax_vec(s, src, s.const_splat_int(ty, min_v), true, false)
+    minmax_vec(s, lo, s.const_splat_int(ty, max_v), false, false)
+}
+
+@overflow(wrap)
+fn sat_shift_vec(s: LlvmShard, val: u64, amount: u8, in_u: bool, out_u: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = llvm_sys.LlvmRaw.type_of(val)
+    let width = lane_bits_of(s, ty)
+    let amt = amount.to_u64()
+    let v = if !in_u && out_u {
+        minmax_vec(s, val, s.const_splat_int(ty, 0u64), true, false)
+    } else {
+        val
+    }
+    if amount == 0u8 { return v }
+    let upper_bits = if out_u { std.u64.MAX >> (64u64 - width) } else { std.u64.MAX >> (65u64 - width) }
+    let upper = s.const_splat_int(ty, upper_bits >> amt)
+    let upper_res = s.const_splat_int(ty, upper_bits)
+    let shifted = llvm_sys.LlvmRaw.shl(s.b, v, s.const_splat_int(ty, amt))
+    let over = lane_mask_val(s, if out_u { llvm_sys.ICMP_UGT } else { llvm_sys.ICMP_SGT }, v, upper)
+    let res = bit_select(s, over, upper_res, shifted)
+    if out_u { return res }
+    let min_bits: u64 = 0x8000_0000_0000_0000u64 >> (64u64 - width)
+    // Sign-extend minimum within lane width using arithmetic right shift on i64.
+    let min_s = ((0x8000_0000_0000_0000u64.to_i64()) >> (64i64 - width.to_i64())).to_u64()
+    let low_lim = (min_s.to_i64() >> amt.to_i64()).to_u64()
+    let _ = min_bits
+    let under = lane_mask_val(s, llvm_sys.ICMP_SLT, v, s.const_splat_int(ty, low_lim))
+    bit_select(s, under, s.const_splat_int(ty, min_s), res)
+}
+
+fn pair_add_vec(s: LlvmShard, a: u64, b: u64, size: u8) -> u64 needs { llvm_sys.LlvmRaw } {
+    let bytes = 1u64 << size.to_u64()
+    let n = 16u64 / bytes
+    let pairs = n / 2u64
+    let m0: [i32; 16] = [0; 16]
+    let m1: [i32; 16] = [0; 16]
+    for i in 0u64..16 {
+        let lane = i / bytes
+        let v = if lane >= pairs { 16u64 } else { 0u64 }
+        m0[i] = (v + ((lane % pairs) * 2u64) * bytes + (i % bytes)).to_i32()
+        m1[i] = (v + ((lane % pairs) * 2u64 + 1u64) * bytes + (i % bytes)).to_i32()
+    }
+    let ty = s.vec_int_ty(size)
+    let x = lane_shuffle(s, a, b, m0, ty)
+    let y = lane_shuffle(s, a, b, m1, ty)
+    llvm_sys.LlvmRaw.add(s.b, x, y)
+}
+
+fn widen_pairs_vec(s: LlvmShard, x: u64, size: u8, unsigned: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    if size < 2u8 {
+        let dst = s.vec_int_ty(size + 1u8)
+        let lo = extend_low_lanes(s, x, dst, unsigned)
+        let hi = extend_high_lanes(s, x, dst, unsigned)
+        return pair_add_vec(s, lo, hi, size + 1u8)
+    }
+    let wide = llvm_sys.LlvmRaw.bitcast(s.b, x, s.ty_v2i64)
+    let lo = if unsigned {
+        llvm_sys.LlvmRaw.and_op(s.b, wide, s.const_splat_int(s.ty_v2i64, 0xffff_ffffu64))
+    } else {
+        llvm_sys.LlvmRaw.ashr(s.b, llvm_sys.LlvmRaw.shl(s.b, wide, s.const_splat_int(s.ty_v2i64, 32u64)), s.const_splat_int(s.ty_v2i64, 32u64))
+    }
+    let hi = if unsigned {
+        llvm_sys.LlvmRaw.lshr(s.b, wide, s.const_splat_int(s.ty_v2i64, 32u64))
+    } else {
+        llvm_sys.LlvmRaw.ashr(s.b, wide, s.const_splat_int(s.ty_v2i64, 32u64))
+    }
+    llvm_sys.LlvmRaw.add(s.b, lo, hi)
+}
+
+fn shift_lane_scalar(s: LlvmShard, x: u64, count: u64, unsigned: bool, round: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = llvm_sys.LlvmRaw.type_of(x)
+    let width = lane_bits_of(s, ty)
+    let c8 = if ty == s.ty_i8 { count } else { llvm_sys.LlvmRaw.trunc(s.b, count, s.ty_i8) }
+    let c32 = llvm_sys.LlvmRaw.sext(s.b, c8, s.ty_i32)
+    let pos = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_SGE, c32, s.ci32(0u64))
+    let zero = s.ci(ty, 0u64)
+    let w32 = s.ci32(width)
+    let c_ty = if ty == s.ty_i64 { z64(s, c32) } else if ty == s.ty_i32 { c32 } else { llvm_sys.LlvmRaw.trunc(s.b, c32, ty) }
+
+    let valid_l = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_ULT, c32, w32)
+    let sh_l = llvm_sys.LlvmRaw.shl(s.b, x, llvm_sys.LlvmRaw.and_op(s.b, c_ty, s.ci(ty, width - 1u64)))
+    let left = llvm_sys.LlvmRaw.select(s.b, valid_l, sh_l, zero)
+
+    let dist = llvm_sys.LlvmRaw.neg(s.b, c32)
+    let last = s.ci32(width - 1u64)
+    let at32 = minmax_vec(s, dist, last, false, true)
+    let at_ty = if ty == s.ty_i64 { z64(s, at32) } else if ty == s.ty_i32 { at32 } else { llvm_sys.LlvmRaw.trunc(s.b, at32, ty) }
+    let right = if unsigned {
+        let valid_r = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_ULT, dist, w32)
+        llvm_sys.LlvmRaw.select(s.b, valid_r, llvm_sys.LlvmRaw.lshr(s.b, x, at_ty), zero)
+    } else {
+        llvm_sys.LlvmRaw.ashr(s.b, x, at_ty)
+    }
+    if round {
+        let prev32 = llvm_sys.LlvmRaw.sub(s.b, dist, s.ci32(1u64))
+        let prev_ty = if ty == s.ty_i64 { z64(s, prev32) } else if ty == s.ty_i32 { prev32 } else { llvm_sys.LlvmRaw.trunc(s.b, prev32, ty) }
+        let prev_m = llvm_sys.LlvmRaw.and_op(s.b, prev_ty, s.ci(ty, width - 1u64))
+        let bit = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, x, prev_m), s.ci(ty, 1u64))
+        let inside = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_ULE, dist, w32)
+        right = llvm_sys.LlvmRaw.select(s.b, inside, llvm_sys.LlvmRaw.add(s.b, right, bit), zero)
+    }
+    llvm_sys.LlvmRaw.select(s.b, pos, left, right)
+}
+
+@overflow(wrap)
+pub fn emit_vector_int(mut e: FnEmit, s: LlvmShard, plan: VecIntPlan) -> u64 needs { llvm_sys.LlvmRaw } {
+    let packed = plan.count > 1u8
+    let ty = s.lane_ty(plan.size, packed)
+    let a = vec_input(mut e, s, plan.left, plan.count)
+    let b: u64 = if plan.right.valid { vec_input(mut e, s, plan.right, plan.count) } else { 0u64 }
+    let acc: u64 = if plan.acc.valid { vec_input(mut e, s, plan.acc, plan.count) } else { 0u64 }
+    let res: u64 = match plan.op {
+        .Add => llvm_sys.LlvmRaw.add(s.b, a, b)
+        .Sub => llvm_sys.LlvmRaw.sub(s.b, a, b)
+        .Mul => llvm_sys.LlvmRaw.mul(s.b, a, b)
+        .Saturate { sub, unsigned } => sat_lanes_vec(s, ty, a, b, sub, unsigned)
+        .NarrowSat { in_unsigned, out_unsigned } => sat_narrow_vec(s, a, plan.size, in_unsigned, out_unsigned)
+        .ShiftSat { amount, in_unsigned, out_unsigned } => sat_shift_vec(s, a, amount, in_unsigned, out_unsigned)
+        .ShiftNarrowSat { amount, round, in_unsigned, out_unsigned } => {
+            let sh = shift_right_vec(s, a, amount, in_unsigned, round)
+            sat_narrow_vec(s, sh, plan.size, in_unsigned, out_unsigned)
+        }
+        .SaturateUnary { absolute } => {
+            let neg = sat_lanes_vec(s, ty, s.const_splat_int(ty, 0u64), a, true, false)
+            if absolute { minmax_vec(s, a, neg, true, false) } else { neg }
+        }
+        .HalfSub { unsigned } => {
+            let one = s.const_splat_int(ty, 1u64)
+            let ah = if unsigned { llvm_sys.LlvmRaw.lshr(s.b, a, one) } else { llvm_sys.LlvmRaw.ashr(s.b, a, one) }
+            let bh = if unsigned { llvm_sys.LlvmRaw.lshr(s.b, b, one) } else { llvm_sys.LlvmRaw.ashr(s.b, b, one) }
+            let diff = llvm_sys.LlvmRaw.sub(s.b, ah, bh)
+            let borrow = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.and_op(s.b, b, llvm_sys.LlvmRaw.not_op(s.b, a)), one)
+            llvm_sys.LlvmRaw.sub(s.b, diff, borrow)
+        }
+        .WidenPair { unsigned } => {
+            let bits = if packed { a } else { llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), a, s.ci32(0u64)) }
+            let x = llvm_sys.LlvmRaw.bitcast(s.b, bits, s.vec_int_ty(plan.size - 1u8))
+            let sum = widen_pairs_vec(s, x, plan.size - 1u8, unsigned)
+            if plan.acc.valid {
+                let acc_v = if packed { acc } else { llvm_sys.LlvmRaw.insert_elem(s.b, llvm_sys.LlvmRaw.const_null(s.ty_v2i64), acc, s.ci32(0u64)) }
+                llvm_sys.LlvmRaw.add(s.b, sum, acc_v)
+            } else {
+                sum
+            }
+        }
+        .Reduce { op, unsigned } => {
+            let sz = plan.size
+            let cnt = plan.count
+            let x = a
+            if op == 1u8 {
+                x = widen_pairs_vec(s, x, sz, unsigned)
+                sz += 1u8
+                cnt /= 2u8
+            }
+            let rty = s.vec_int_ty(sz)
+            let bytes = 1u64 << sz.to_u64()
+            let dist = cnt.to_u64() / 2u64
+            while dist != 0u64 {
+                let mask: [i32; 16] = [0; 16]
+                for i in 0u64..16 {
+                    mask[i] = (((i / bytes) ^ dist) * bytes + (i % bytes)).to_i32()
+                }
+                let other = lane_shuffle(s, x, x, mask, rty)
+                x = if op <= 1u8 {
+                    llvm_sys.LlvmRaw.add(s.b, x, other)
+                } else {
+                    minmax_vec(s, x, other, op == 2u8, unsigned)
+                }
+                dist /= 2u64
+            }
+            let sc = llvm_sys.LlvmRaw.extract_elem(s.b, x, s.ci32(0u64))
+            return pack_integer(s, sc, sz, 1u8)
+        }
+        .AccMul { sub } => {
+            let prod = llvm_sys.LlvmRaw.mul(s.b, a, b)
+            if sub { llvm_sys.LlvmRaw.sub(s.b, acc, prod) } else { llvm_sys.LlvmRaw.add(s.b, acc, prod) }
+        }
+        .Compare { cond } => {
+            let rhs = if plan.right.valid { b } else { s.const_splat_int(ty, 0u64) }
+            lane_mask_val(s, int_cond_to_llvm(cond), a, rhs)
+        }
+        .TestBits => {
+            let bits = llvm_sys.LlvmRaw.and_op(s.b, a, b)
+            lane_mask_val(s, llvm_sys.ICMP_NE, bits, s.const_splat_int(ty, 0u64))
+        }
+        .MinMax { max, unsigned } => minmax_vec(s, a, b, max, unsigned)
+        .Pair { op } => {
+            let bytes = 1u64 << plan.size.to_u64()
+            let pairs = plan.count.to_u64() / 2u64
+            let m0: [i32; 16] = [0; 16]
+            let m1: [i32; 16] = [0; 16]
+            for i in 0u64..16 {
+                let lane = i / bytes
+                if lane < 2u64 * pairs {
+                    let v = if lane >= pairs { 16u64 } else { 0u64 }
+                    m0[i] = (v + ((lane % pairs) * 2u64) * bytes + (i % bytes)).to_i32()
+                    m1[i] = (v + ((lane % pairs) * 2u64 + 1u64) * bytes + (i % bytes)).to_i32()
+                }
+            }
+            let x = lane_shuffle(s, a, b, m0, ty)
+            let y = lane_shuffle(s, a, b, m1, ty)
+            match op {
+                .Add => llvm_sys.LlvmRaw.add(s.b, x, y)
+                .MinMax { max, unsigned } => minmax_vec(s, x, y, max, unsigned)
+            }
+        }
+        .Logic { op } => match op {
+            0u8 => llvm_sys.LlvmRaw.and_op(s.b, a, b)
+            1u8 => llvm_sys.LlvmRaw.and_op(s.b, a, llvm_sys.LlvmRaw.not_op(s.b, b))
+            2u8 => llvm_sys.LlvmRaw.or_op(s.b, a, b)
+            3u8 => llvm_sys.LlvmRaw.or_op(s.b, a, llvm_sys.LlvmRaw.not_op(s.b, b))
+            4u8 => llvm_sys.LlvmRaw.xor_op(s.b, a, b)
+            5u8 => bit_select(s, acc, a, b)
+            6u8 => bit_select(s, b, a, acc)
+            _ => bit_select(s, b, acc, a)
+        }
+        .Abs => minmax_vec(s, a, llvm_sys.LlvmRaw.neg(s.b, a), true, false)
+        .Neg => llvm_sys.LlvmRaw.neg(s.b, a)
+        .Not => llvm_sys.LlvmRaw.not_op(s.b, a)
+        .FpSign { negate } => {
+            let sign = s.const_splat_int(ty, 1u64 << (lane_bits_of(s, ty) - 1u64))
+            if negate { llvm_sys.LlvmRaw.xor_op(s.b, a, sign) } else { llvm_sys.LlvmRaw.and_op(s.b, a, llvm_sys.LlvmRaw.not_op(s.b, sign)) }
+        }
+        .FpMask { relation, absolute, swap } => {
+            let rhs = if plan.right.valid { b } else { s.const_splat_int(ty, 0u64) }
+            let (x, y) = if swap { (rhs, a) } else { (a, rhs) }
+            fp_ordered_mask(s, ty, x, y, relation, absolute)
+        }
+        .Left { amount } => llvm_sys.LlvmRaw.shl(s.b, a, s.const_splat_int(ty, amount.to_u64()))
+        .Right { amount, unsigned, round, add } => {
+            let sh = shift_right_vec(s, a, amount, unsigned, round)
+            if add { llvm_sys.LlvmRaw.add(s.b, acc, sh) } else { sh }
+        }
+        .WidenLeft { amount, unsigned } => {
+            let x = extend_low_lanes(s, a, ty, unsigned)
+            llvm_sys.LlvmRaw.shl(s.b, x, s.const_splat_int(ty, amount.to_u64()))
+        }
+        .NarrowRight { amount, round } => {
+            if amount == 0u8 {
+                a
+            } else {
+                let src_ty = llvm_sys.LlvmRaw.type_of(a)
+                let biased = if round {
+                    llvm_sys.LlvmRaw.add(s.b, a, s.const_splat_int(src_ty, 1u64 << (amount.to_u64() - 1u64)))
+                } else {
+                    a
+                }
+                llvm_sys.LlvmRaw.lshr(s.b, biased, s.const_splat_int(src_ty, amount.to_u64()))
+            }
+        }
+        .NarrowHigh { sub, round } => {
+            let x = if sub { llvm_sys.LlvmRaw.sub(s.b, a, b) } else { llvm_sys.LlvmRaw.add(s.b, a, b) }
+            let half = 8u64 << plan.size.to_u64()
+            let biased = if round {
+                llvm_sys.LlvmRaw.add(s.b, x, s.const_splat_int(llvm_sys.LlvmRaw.type_of(x), 1u64 << (half - 1u64)))
+            } else {
+                x
+            }
+            shift_right_vec(s, biased, half.to_u8(), true, false)
+        }
+        .ShiftInsert { amount, left } => {
+            let w = lane_bits_of(s, ty)
+            if amount.to_u64() >= w {
+                acc
+            } else {
+                let ones = s.const_splat_int(ty, std.u64.MAX)
+                let sc = s.const_splat_int(ty, amount.to_u64())
+                let (mask, sh) = if left {
+                    (llvm_sys.LlvmRaw.shl(s.b, ones, sc), llvm_sys.LlvmRaw.shl(s.b, a, sc))
+                } else {
+                    (llvm_sys.LlvmRaw.lshr(s.b, ones, sc), llvm_sys.LlvmRaw.lshr(s.b, a, sc))
+                }
+                llvm_sys.LlvmRaw.or_op(s.b, llvm_sys.LlvmRaw.and_op(s.b, acc, llvm_sys.LlvmRaw.not_op(s.b, mask)), sh)
+            }
+        }
+        .VariableShift { unsigned, round } => {
+            if plan.count == 1u8 {
+                shift_lane_scalar(s, a, b, unsigned, round)
+            } else {
+                let out_v = s.const_splat_int(ty, 0u64)
+                for i in 0..plan.count {
+                    let li = s.ci32(i.to_u64())
+                    let la = llvm_sys.LlvmRaw.extract_elem(s.b, a, li)
+                    let lb = llvm_sys.LlvmRaw.extract_elem(s.b, b, li)
+                    out_v = llvm_sys.LlvmRaw.insert_elem(s.b, out_v, shift_lane_scalar(s, la, lb, unsigned, round), li)
+                }
+                out_v
+            }
+        }
+        .Widen { lop, unsigned } => {
+            let wa = extend_low_lanes(s, a, ty, unsigned)
+            let wb = extend_low_lanes(s, b, ty, unsigned)
+            if lop == cpu_runtime.LOP_ADDL || lop == cpu_runtime.LOP_ADDW {
+                llvm_sys.LlvmRaw.add(s.b, wa, wb)
+            } else if lop == cpu_runtime.LOP_SUBL || lop == cpu_runtime.LOP_SUBW {
+                llvm_sys.LlvmRaw.sub(s.b, wa, wb)
+            } else if lop == cpu_runtime.LOP_MULL {
+                llvm_sys.LlvmRaw.mul(s.b, wa, wb)
+            } else if lop == cpu_runtime.LOP_MLAL {
+                llvm_sys.LlvmRaw.add(s.b, acc, llvm_sys.LlvmRaw.mul(s.b, wa, wb))
+            } else if lop == cpu_runtime.LOP_MLSL {
+                llvm_sys.LlvmRaw.sub(s.b, acc, llvm_sys.LlvmRaw.mul(s.b, wa, wb))
+            } else {
+                let lo = minmax_vec(s, wa, wb, false, unsigned)
+                let hi = minmax_vec(s, wa, wb, true, unsigned)
+                let diff = llvm_sys.LlvmRaw.sub(s.b, hi, lo)
+                if plan.acc.valid { llvm_sys.LlvmRaw.add(s.b, acc, diff) } else { diff }
+            }
+        }
+        .AbsDiff { unsigned, .. } => {
+            let lo = minmax_vec(s, a, b, false, unsigned)
+            let hi = minmax_vec(s, a, b, true, unsigned)
+            let diff = llvm_sys.LlvmRaw.sub(s.b, hi, lo)
+            if plan.acc.valid { llvm_sys.LlvmRaw.add(s.b, acc, diff) } else { diff }
+        }
+        .HalfAdd { unsigned, round } => {
+            let diff = llvm_sys.LlvmRaw.xor_op(s.b, a, b)
+            let common = llvm_sys.LlvmRaw.and_op(s.b, a, b)
+            let half = shift_right_vec(s, diff, 1u8, unsigned, round)
+            llvm_sys.LlvmRaw.add(s.b, common, half)
+        }
+    }
+    pack_integer(s, res, plan.size, plan.count)
+}

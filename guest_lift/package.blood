@@ -6,6 +6,7 @@ Package {
         Dep { name: "cpu", source: .Path { path: "../cpu" } },
         Dep { name: "cpu_fp", source: .Path { path: "../cpu_fp" } },
         Dep { name: "cpu_runtime", source: .Path { path: "../cpu_runtime" } },
-        Dep { name: "guest_image", source: .Path { path: "../guest_image" } }
+        Dep { name: "guest_image", source: .Path { path: "../guest_image" } },
+        Dep { name: "llvm_sys", source: .Path { path: "../llvm_sys" }, allow_ffi: true }
     ]
 }

@@ -1,0 +1,21 @@
+Package {
+    name: "llvm_sys"
+    ffi: Ffi {
+        symbols: [
+            "zllvm_*"
+        ]
+        linux: Link {
+            c_sources: [
+                "csrc/llvm_shim.c"
+            ]
+            c_flags: [
+                "-fPIC",
+                "-O2",
+                "-I/usr/include"
+            ]
+            libs: [
+                "LLVM-23"
+            ]
+        }
+    }
+}

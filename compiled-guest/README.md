@@ -1,150 +1,66 @@
 # Compiled guest execution
 
-Build the game's native execution library from its trusted immutable ExeFS and
-execution manifest. The offline Rust `native-guest` compiler (`lifter/`) lowers
-ARM64 modules to x86-64 relocatable objects, while Blood owns the ELF metadata
-tool (`guest_image/`), execution bridge (`guest_bridge/`), and
-ARM64 runtime helpers (`cpu_runtime/`). Small assembly gateways under
-`guest_bridge/asm/` own stack transfers after Blood returns. Zero Rust
-executes at runtime.
+Build the game's native execution library in one command with the unified Blood
+compiler (`guest_lift/`) backed by system `libLLVM-23` (`llvm_sys/`). It runs
+manifest generation, parallel tiered LLVM + shim emission, in-process ELF
+metadata generation (`guest_image/`), gateway/continuation assembly, and
+`ld.lld` linking. Zero Rust or Python runs during guest compilation or at
+runtime.
 
-## Build the normal library
+## Build the library
 
-Use Rust and Cargo 1.100.1 for the offline `native-guest` compiler, Blood
-0.0.23 for `guest_image` and `guest_bridge`, plus Clang and LLD on x86-64
-Linux. Generate the execution manifest with the
-[bundled frontend](codegen/README.md), passing
-`--patches compiled-guest/patches/oot-native1080.patches` for native 1080p
-rendering and FSR 4.1 camera projection jitter.
+Requires Blood 0.0.23, system `libLLVM-23` (`/usr/include/llvm-c`), Clang, and
+LLD on x86-64 Linux.
 
 ```sh
-cargo build --release -p lifter --features native --bin native-guest
-~/.blood/bin/blood build guest_image.main --release -o build/blood/guest-image
 ~/.blood/bin/blood build guest_bridge --emit staticlib --release --rt-prefix zelda_guest_rt -o build/blood/libguest_bridge.a
-python3 compiled-guest/tools/link_guest.py \
-  --manifest /path/to/private/execution.json \
-  --expected /path/to/private/expected.json \
-  --exefs /path/to/private/exefs \
-  --image-tool build/blood/guest-image \
-  --native-compiler target/release/native-guest \
-  --bridge build/blood/libguest_bridge.a \
+~/.blood/bin/blood build guest_lift --release -o build/blood/guest-lift
+./build/blood/guest-lift build \
+  --exefs private-game/oot-update/exefs \
+  --patches compiled-guest/patches/oot-native1080.patches \
+  --expected build/compiled-guest/inputs/expected.json \
+  --bridge-lib build/blood/libguest_bridge.a \
   --tick-hz 31250000 \
-  --execution-revision "$(git rev-parse HEAD)" \
+  --jobs 16 \
+  --opt O1 \
   --out build/compiled-guest/current/oot-rust-native.so
 ```
 
-Choose a new output path for each candidate. The linker refuses to replace an
-existing library. It checks the module layout and image patches, requires
-every declared guest entry, and rejects unresolved native symbols. The adjacent
-`oot-rust-native-objects` directory retains private source maps, module objects,
-and the compiler, manifest and linked ELF identities. `--native-jobs` bounds
-concurrent module processes and defaults to three. `--native-workers` sets the
-total CPU budget shared by those processes. Its default respects CPU affinity
-and the build scope's cgroup quota, including the aggregate desktop envelope.
-Completed modules return capacity to the remaining module.
+Pass `--no-patches` to skip patch loading, or omit `--expected` to compute
+ExeFS SHA-256 hashes directly from `--exefs`. The builder writes the linked
+shared object and an adjacent `oot-rust-native-objects/` directory holding
+`execution.json`, module objects (`objects/`), `image.o`, `gateway.o`,
+`continuation.o`, `exports.map`, `link.rsp`, and `execution-product.json`.
 
-Within each module, admission retains the exact checked instruction words,
-reachable membership, call effects and procedure ownership. Workers share a
-frozen symbol inventory and use private lowering and Cranelift contexts. The
-object owner publishes code, relocations and source-map rows in original entry
-order. Separate bounded output credits let workers continue while an earlier
-core is still compiling, without retaining an unbounded completed suffix.
-The original per-entry symbol colocation promises survive early declaration.
+### Tiered compilation and layout profiles
 
-The direct `native-guest emit` and qualification commands accept `--jobs COUNT`.
-Use `--jobs 1` for a serial comparison through the same planning and publication
-path. Slice capture and replay retain their single data-definition owner.
-Worker count does not enter the emitted code identity.
+To avoid LLVM's single-core tail on gigantic cold functions, `guest-lift`
+isolates functions `>= 4 KiB` (and hot profiled functions) into their own
+shards, schedules shards largest-first by quadratic instruction weight, and
+compiles cold functions `>= 16 KiB` with `function(mem2reg)` at
+`CodeGenLevelNone`.
 
-Use the host or game runner's `--native-code` option to qualify a new
-product. After qualification, point the default
-`build/compiled-guest/oot-rust-native.so` symlink at the exact new product.
-Keep its execution receipt and any adjacent `.so.hot-rx` companion beside
-the target ELF. The runner resolves the symlink before checking them.
-A host rebuild alone does not update the guest library.
+Pass `--layout-profile /path/to/completed-run` (and optionally
+`--layout-profile-dso /path/to/sampled/oot-rust-native.so`) to:
 
-For a bridge-only change, replace `--native-compiler` with
-`--reuse-native-emission /path/to/original/native-emission.json`. Keep the original
-manifest and execution revision. The linker runs Cargo offline and compares the
-release build of `native-guest` with the original compiler digest. If the binary
-differs, emit fresh objects.
+- Promote hot guest functions covering the top 85% of `cpu-clock:u` samples to
+  `-O2` (even when larger than 16 KiB).
+- Emit `guest-symbol-order.private.txt` and link with
+  `-Wl,-z,max-page-size=0x200000 -Wl,-z,separate-loadable-segments -Xlinker --symbol-ordering-file=...`.
+- Write a bounded `ZELDAHOT01` `.so.hot-rx` companion when the ordered 90%
+  prefix fits within 16 × 2 MiB pages.
 
-## Use a retained layout profile
+## Activating a candidate
 
-When a completed original profile is available, nominate its run directory
-once per checkout:
+Qualify a new library with `tools/zelda.py` (passing `-- --native-code <path>`),
+then point `build/compiled-guest/oot-rust-native.so` at the qualified library.
+Keep the adjacent `oot-rust-native-objects/` directory and any `.so.hot-rx`
+companion beside the target `.so`.
 
-```sh
-mkdir -p build/compiled-guest
-ln -s /absolute/path/to/completed-run build/compiled-guest/layout-profile
-```
+## Individual subcommands
 
-The normal strict link command uses that nomination automatically. It
-takes the exact unstripped ELF path from the run. Keep the original
-execution receipt and profiling data in place. The linker logs a named
-ordinary-RX fallback if the nomination is absent or ineligible. It does
-not search old captures or turn a bad native link into a successful build.
+`guest-lift` also exposes each stage separately:
 
-For strict paired qualification, name both the run and the exact unstripped
-`.so` explicitly. A profile admission failure then stops the build:
-
-```sh
---layout-profile /path/to/completed-run \
---layout-profile-dso /path/to/original/oot-rust-native.so
-```
-
-Use `--reuse-native-emission` from that image's object directory and retain its
-original `--execution-revision`. This reuses complete native objects and source
-maps. The profile must identify the same original image, module objects, native
-compiler, ISA and source maps. Changed guest code needs a profile of that code.
-The reader uses `perf` and Python `pyelftools` and counts sampled instructions on
-identified guest workers. Callchain appearances do not contribute weights.
-
-Choose a new `--out candidate.so`. The linker also writes
-`candidate-unordered.so` from the same complete inputs. Both images have isolated
-2 MiB-aligned RX segments. The ordered image has
-`candidate-objects/execution-product.json`. Its control has
-`candidate-objects/execution-product-unordered.json`. Pass the matching receipt
-with the game runner's `--native-product` option. Both receipts retain the same
-native object and source-map identities, and identify their actual linked ELF.
-Private layout receipts record the profile, preserved function extents and the
-measured change in the sampled 90% text prefix.
-
-An ordered prefix that meets the existing bounded admission receives an adjacent
-`.so.hot-rx` companion. Keep the companion with its exact ordered image. At load,
-the host checks the live file and mapping before requesting 2 MiB backing.
-Unsupported mappings retain ordinary file-backed RX. For a comparison of backing,
-use the same ordered image on both legs and set `ZELDA_GUEST_ORDINARY_RX=1` on the
-ordinary leg. The unordered control never receives a companion. A smaller linked
-prefix does not establish fewer hardware misses or faster gameplay.
-
-## Calls and continuations
-
-The manifest retains every public entry and nominates original procedures from
-unambiguous unwind extents. The native compiler independently proves each
-procedure's reachable fragments. Qualified local continuations share one core,
-while every original public entry remains addressable. Unsupported metadata,
-special control or an unproved edge keeps ordinary fragment routing.
-
-Known calls use their immutable linked entry after live stop, scheduling and
-override admission. Closed call graphs can publish only the proved register
-effects. Other admitted public calls publish the complete dirty state before
-entering the original native shim. Changed thunk targets and declined admission
-keep ordinary dispatch. Procedure seams retain their live guards.
-
-Each native thread has a base guest stack. Blocking callbacks park that stack.
-Native fibres have separate execution stacks and register files and can migrate
-between workers. The Blood bridge (`guest_bridge/`) returns a switch or
-jump action before assembly (`guest_bridge/asm/gateway.s` and
-`guest_bridge/asm/continuation.s`) changes stacks. Nested guest entries
-keep separate continuation chains. The receiving worker supplies the complete
-host floating-point environment to host callbacks.
-
-Native memory accesses use mapped guest addresses directly. The host validates
-the loaded modules, expected hashes and original image patch words before guest
-workers start. Optional patch switches must be configured before execution.
-Stop remains cooperative at dispatch and service boundaries.
-
-Keep the game inputs, generated code, binary products and raw execution captures
-private. A successful build establishes complete linking, not playable Forest,
-movie, audio or input acceptance.
+- `guest-lift manifest --exefs DIR --out DIR [--patches FILE] [--modules LIST]`
+- `guest-lift audit EXECUTION_JSON EXEFS MODULE OUT_DIR`
+- `guest-lift emit EXECUTION_JSON EXEFS MODULE OUT_DIR [--jobs N] [--opt O0|O1|O2] [--verify]`

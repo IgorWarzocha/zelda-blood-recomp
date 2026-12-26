@@ -1,0 +1,438 @@
+namespace guest_lift
+
+// Parallel sharded LLVM x86-64 object & shim emission for a guest module.
+
+pub const SHARD_ENTRIES: u64 = 512u64
+pub const HUGE_FN_BYTES: u64 = 4096u64
+pub const TIER_FAST_BYTES: u64 = 16384u64
+pub const FAST_TIER_PASSES: str = "function(mem2reg)"
+
+pub struct ShardWork {
+    pub id: u64
+    pub is_proc: bool
+    pub proc_idx: u64
+    pub start: u64
+    pub end: u64
+    pub weight: u64
+    pub fast_tier: bool
+    pub hot_tier: bool
+}
+
+fn quad_weight_bytes(bytes: u64) -> u64 {
+    let insns = bytes / 4u64
+    let capped = if insns > 1_000_000u64 { 1_000_000u64 } else { insns }
+    capped * capped
+}
+
+pub struct EmitResult {
+    pub objects: Vec<str>
+    pub admitted: u64
+    pub rejected: u64
+    pub shims: u64
+}
+
+fn pad4_u64(v: u64) -> str {
+    let s = std.text.show(v)
+    if s.len() == 1u64 { "000$s" }
+    else if s.len() == 2u64 { "00$s" }
+    else if s.len() == 3u64 { "0$s" }
+    else { s }
+}
+
+fn emit_one_shard(
+    mod_name: str,
+    space: CodeSpace,
+    mod_: ManifestModule,
+    controls: Map<u64, Continuations>,
+    all_entries: [u64],
+    thunks: Map<u64, IndirectThunk>,
+    closed_leaves: Set<u64>,
+    procs: [ProvedProcedure],
+    work: ShardWork,
+    out_dir: str,
+    passes: str,
+    tm: u64,
+    verify: bool
+) -> (Vec<str>, u64, u64, u64) needs { llvm_sys.LlvmRaw, std.sys.Fs } fails { Error } {
+    let tag = pad4_u64(work.id)
+    let obj_path = std.path.join(out_dir, "${mod_name}.${tag}.o")
+    let shim_path = std.path.join(out_dir, "${mod_name}.shims.${tag}.o")
+    let shard = LlvmShard.new_with_tm("${mod_name}_${tag}", tm)
+    defer shard.dispose_keep_tm()
+    let env = EmitEnv { all_entries, verify }
+    let shims: Vec<ShimEntry> = []
+    let admitted: u64 = 0u64
+    let rejected: u64 = 0u64
+
+    if work.is_proc {
+        let proc = procs[work.proc_idx]
+        emit_procedure_fn(mut shard, env, thunks, closed_leaves, proc)
+        let root_pc = proc.entries[0]
+        for i in 0..proc.entries.len() {
+            let epc = proc.entries[i]
+            shims.push(ShimEntry {
+                pc: epc,
+                core_pc: root_pc,
+                setjmp_sites: 0u32,
+                has_selector: true,
+                selector: (epc - root_pc).to_u32(),
+            })
+        }
+        admitted += proc.entries.len()
+    } else {
+        let empty_ctrl = Continuations.empty()
+        for i in work.start..work.end {
+            let (entry, end) = module_bounds(mod_, i)
+            let ctrl = controls.lookup(entry) ?? empty_ctrl.clone()
+            match try discover_region_continuations(space, entry, end, ctrl) {
+                .Ok(reg) => {
+                    emit_region_fn(mut shard, env, thunks, closed_leaves, reg, ctrl)
+                    shims.push(ShimEntry {
+                        pc: entry,
+                        core_pc: entry,
+                        setjmp_sites: ctrl.setjmp.len().to_u32(),
+                        has_selector: false,
+                        selector: 0u32,
+                    })
+                    admitted += 1u64
+                }
+                .Err(_) => {
+                    rejected += 1u64
+                }
+            }
+        }
+    }
+
+    let emitted_objs: Vec<str> = []
+    if !shims.is_empty() {
+        shard.verify_and_emit(passes, obj_path, verify)?
+        let shim_bytes = emit_shims_elf(shims.view_of())
+        std.sys.Fs.write_atomic(shim_path, shim_bytes.view_of()) catch {
+            std.sys.IoError { .. } => fail err_msg("failed to write $shim_path")
+        }
+        emitted_objs.push(obj_path)
+        emitted_objs.push(shim_path)
+    }
+    (move emitted_objs, admitted, rejected, shims.len())
+}
+
+struct SharedQueue {
+    pub next_idx: u64
+    pub objects: Vec<str>
+    pub admitted: u64
+    pub rejected: u64
+    pub shims: u64
+    pub first_err: Option<str>
+}
+
+pub fn emit_module_llvm(
+    manifest: ExecutionManifest,
+    exefs_dir: str,
+    mod_name: str,
+    out_dir: str,
+    jobs: u64,
+    opt: str,
+    verify: bool
+) -> EmitResult needs { std.sys.Fs, llvm_sys.LlvmRaw, std.tasks.Tasks } fails { Error } {
+    let empty_hot: Set<u64> = Set.new()
+    emit_module_llvm_with_hot(manifest, exefs_dir, mod_name, out_dir, jobs, opt, verify, empty_hot)?
+}
+
+pub fn emit_module_llvm_with_hot(
+    manifest: ExecutionManifest,
+    exefs_dir: str,
+    mod_name: str,
+    out_dir: str,
+    jobs: u64,
+    opt: str,
+    verify: bool,
+    hot_pcs: Set<u64>
+) -> EmitResult needs { std.sys.Fs, llvm_sys.LlvmRaw, std.tasks.Tasks } fails { Error } {
+    let mod_ = find_manifest_module(manifest, mod_name)?
+    let controls = build_module_controls(mod_, manifest)?
+    let space = load_module_code_space(exefs_dir, mod_, manifest.image.view_of())?
+    std.sys.Fs.make_dir_all(out_dir) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to create $out_dir")
+    }
+    if llvm_sys.LlvmRaw.init_x86() != 0 {
+        fail err_msg("LLVM X86 initialization failed")
+    }
+
+    let (passes, opt_level): (str, i32) = if opt == "O2" {
+        ("default<O2>", 2)
+    } else if opt == "O0" {
+        ("default<O0>", 0)
+    } else {
+        ("default<O1>", 1)
+    }
+    let want_hot = !hot_pcs.is_empty() && opt_level != 0
+
+    // Prove procedures first so their fragment entries are emitted as unified procedures.
+    let procs: Vec<ProvedProcedure> = []
+    let proc_members: Set<u64> = Set.new()
+    for i in 0..mod_.procedures.len() {
+        let p = mod_.procedures[i]
+        let first = lower_bound_u64(mod_.entries.view_of(), p.start)
+        let after = lower_bound_u64(mod_.entries.view_of(), p.end)
+        if first < mod_.entries.len() && mod_.entries[first] == p.start && after > first {
+            let (_, frag_end) = module_bounds(mod_, after - 1u64)
+            let p_entries: Vec<u64> = []
+            for j in first..after { p_entries.push(mod_.entries[j]) }
+            let hits_patch = false
+            for j in 0..manifest.image.len() {
+                let pc = manifest.image[j].pc
+                if pc >= p.start && pc < frag_end { hits_patch = true; break }
+            }
+            if !hits_patch {
+                match try prove_procedure(space, p_entries.view_of(), p.end, frag_end, controls) {
+                    .Ok(pr) => {
+                        for j in 0..pr.entries.len() { proc_members.insert(pr.entries[j]) }
+                        procs.push(move pr)
+                    }
+                    .Err(_) => ()
+                }
+            }
+        }
+    }
+
+    // Pre-scan proven indirect import thunks and closed return-only leaves across standalone entries.
+    let thunks: Map<u64, IndirectThunk> = Map.new()
+    let graph = CallGraph.new()
+    let empty_ctrl = Continuations.empty()
+    for i in 0..mod_.entries.len() {
+        let (entry, end) = module_bounds(mod_, i)
+        if !proc_members.contains(entry) && !controls.contains(entry) {
+            match try discover_region_continuations(space, entry, end, empty_ctrl) {
+                .Ok(r) => {
+                    if end - entry == 16u64 {
+                        if prove_indirect_thunk(r.insns.view_of()) is .Some(th) {
+                            thunks.insert(entry, th)
+                        }
+                    }
+                    graph.consider(entry, r.insns.view_of())
+                }
+                .Err(_) => ()
+            }
+        }
+    }
+    let closed_leaves: Set<u64> = Set.new()
+    let closed_order = graph.closed_order()
+    for i in 0..closed_order.len() {
+        let e_pc = closed_order[i].entry
+        if !proc_members.contains(e_pc) {
+            closed_leaves.insert(e_pc)
+        }
+    }
+
+    // Build sorted union of entries across ALL modules in the manifest so cross-module calls bind directly.
+    let all_entries_vec: Vec<u64> = []
+    for mi in 0..manifest.modules.len() {
+        let me = manifest.modules[mi].entries.view_of()
+        for ei in 0..me.len() {
+            all_entries_vec.push(me[ei])
+        }
+    }
+    sort_dedup_u64(mut all_entries_vec)
+
+    // Partition standalone entries (excluding procedure members) into shards.
+    // Isolate huge (>= 4 KiB) and hot entries into single-entry shards, and sort by
+    // quadratic instruction weight (LPT) so monster functions start at t=0.
+    // Cold functions >= 16 KiB use the fast tier (mem2reg + CodeGenLevelNone) to
+    // avoid LLVM's quadratic single-core -O1 tail.
+    let shards: Vec<ShardWork> = []
+    let next_id: u64 = 0u64
+    for pi in 0..procs.len() {
+        let pr = procs[pi]
+        let is_hot = false
+        for j in 0..pr.entries.len() {
+            if hot_pcs.contains(pr.entries[j]) { is_hot = true; break }
+        }
+        let bytes = pr.insns.len() * 4u64
+        let fast_tier = !is_hot && bytes >= TIER_FAST_BYTES
+        let hot_tier = is_hot && want_hot
+        let w = quad_weight_bytes(bytes)
+        shards.push(ShardWork { id: next_id, is_proc: true, proc_idx: pi, start: 0u64, end: 0u64, weight: w, fast_tier, hot_tier })
+        next_id += 1u64
+    }
+    let idx: u64 = 0u64
+    let n_entries = mod_.entries.len()
+    while idx < n_entries {
+        if proc_members.contains(mod_.entries[idx]) {
+            idx += 1u64
+            continue
+        }
+        let (e0, end0) = module_bounds(mod_, idx)
+        let bytes0 = end0 - e0
+        let is_hot = hot_pcs.contains(e0)
+        if is_hot || bytes0 >= HUGE_FN_BYTES {
+            let fast_tier = !is_hot && bytes0 >= TIER_FAST_BYTES
+            let hot_tier = is_hot && want_hot
+            shards.push(ShardWork {
+                id: next_id, is_proc: false, proc_idx: 0u64, start: idx, end: idx + 1u64,
+                weight: quad_weight_bytes(bytes0), fast_tier, hot_tier,
+            })
+            next_id += 1u64
+            idx += 1u64
+            continue
+        }
+        let s_start = idx
+        let count: u64 = 0u64
+        let weight: u64 = 0u64
+        while idx < n_entries && count < SHARD_ENTRIES && !proc_members.contains(mod_.entries[idx]) {
+            let (ec, endc) = module_bounds(mod_, idx)
+            if hot_pcs.contains(ec) || endc - ec >= HUGE_FN_BYTES {
+                break
+            }
+            weight += quad_weight_bytes(endc - ec)
+            idx += 1u64
+            count += 1u64
+        }
+        shards.push(ShardWork {
+            id: next_id, is_proc: false, proc_idx: 0u64, start: s_start, end: idx,
+            weight, fast_tier: false, hot_tier: false,
+        })
+        next_id += 1u64
+    }
+    shards.sort_by { a, b =>
+        if a.weight > b.weight { .Less } else if a.weight < b.weight { .Greater } else { .Equal }
+    }
+
+    let n_workers = if jobs < 1u64 { 1u64 } else if jobs > shards.len() { shards.len() } else { jobs }
+    let q = std.sync.Shared.new_mutex(SharedQueue {
+        next_idx: 0u64,
+        objects: [],
+        admitted: 0u64,
+        rejected: 0u64,
+        shims: 0u64,
+        first_err: .None,
+    })
+    defer q.release_mutex()
+
+    let all_entries = all_entries_vec.view_of()
+    let cl_ref = closed_leaves
+    let sp_ref = space
+    let mod_ref = mod_
+    let ctrl_ref = controls
+    let th_ref = thunks
+    let pr_ref = procs.view_of()
+    let sh_ref = shards.view_of()
+
+    if n_workers <= 1u64 {
+        let tm_opt = llvm_sys.LlvmRaw.tm_create_x86_v3(opt_level)
+        if tm_opt == 0u64 { fail err_msg("failed to create LLVM x86-64-v3 TargetMachine") }
+        defer llvm_sys.LlvmRaw.tm_dispose(tm_opt)
+        let own_fast = opt_level != 0
+        let tm_fast = if own_fast { llvm_sys.LlvmRaw.tm_create_x86_v3(0) } else { tm_opt }
+        if tm_fast == 0u64 { fail err_msg("failed to create LLVM fast TargetMachine") }
+        defer { if own_fast { llvm_sys.LlvmRaw.tm_dispose(tm_fast) } }
+        let own_hot = want_hot && opt_level != 2
+        let tm_hot = if own_hot { llvm_sys.LlvmRaw.tm_create_x86_v3(2) } else { tm_opt }
+        if tm_hot == 0u64 { fail err_msg("failed to create LLVM hot TargetMachine") }
+        defer { if own_hot { llvm_sys.LlvmRaw.tm_dispose(tm_hot) } }
+        for si in 0..sh_ref.len() {
+            let sw = sh_ref[si]
+            let (s_passes, s_tm) = if sw.hot_tier {
+                ("default<O2>", tm_hot)
+            } else if sw.fast_tier && opt_level != 0 {
+                (FAST_TIER_PASSES, tm_fast)
+            } else {
+                (passes.clone(), tm_opt)
+            }
+            let (objs, adm, rej, shm) = emit_one_shard(
+                mod_name, sp_ref, mod_ref, ctrl_ref, all_entries, th_ref, cl_ref, pr_ref,
+                sw, out_dir, s_passes, s_tm, verify
+            )?
+            std.sync.Shared.with_mutex(q, { mut st =>
+                for k in 0..objs.len() { st.objects.push(objs[k].clone()) }
+                st.admitted += adm
+                st.rejected += rej
+                st.shims += shm
+            })
+        }
+    } else {
+        scope {
+            let handles: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+            for _ in 0..n_workers {
+                handles.push_linear(fork {
+                    let mq = q.share()
+                    defer mq.release_mutex()
+                    let tm_opt = llvm_sys.LlvmRaw.tm_create_x86_v3(opt_level)
+                    let own_fast = opt_level != 0
+                    let tm_fast = if tm_opt != 0u64 && own_fast { llvm_sys.LlvmRaw.tm_create_x86_v3(0) } else { tm_opt }
+                    let own_hot = want_hot && opt_level != 2
+                    let tm_hot = if tm_opt != 0u64 && own_hot { llvm_sys.LlvmRaw.tm_create_x86_v3(2) } else { tm_opt }
+                    if tm_opt == 0u64 || tm_fast == 0u64 || tm_hot == 0u64 {
+                        if tm_hot != 0u64 && own_hot { llvm_sys.LlvmRaw.tm_dispose(tm_hot) }
+                        if tm_fast != 0u64 && own_fast { llvm_sys.LlvmRaw.tm_dispose(tm_fast) }
+                        if tm_opt != 0u64 { llvm_sys.LlvmRaw.tm_dispose(tm_opt) }
+                        std.sync.Shared.with_mutex(mq, { mut st =>
+                            if st.first_err.is_none() { st.first_err = .Some("failed to create LLVM TargetMachine") }
+                        })
+                    } else {
+                        defer llvm_sys.LlvmRaw.tm_dispose(tm_opt)
+                        defer { if own_fast { llvm_sys.LlvmRaw.tm_dispose(tm_fast) } }
+                        defer { if own_hot { llvm_sys.LlvmRaw.tm_dispose(tm_hot) } }
+                        while true {
+                            let pick: Option<u64> = std.sync.Shared.with_mutex(mq, { mut st =>
+                                if st.first_err.is_some() || st.next_idx >= sh_ref.len() {
+                                    .None
+                                } else {
+                                    let i = st.next_idx
+                                    st.next_idx += 1u64
+                                    .Some(i)
+                                }
+                            })
+                            let .Some(si) = pick else { break }
+                            let sw = sh_ref[si]
+                            let (s_passes, s_tm) = if sw.hot_tier {
+                                ("default<O2>", tm_hot)
+                            } else if sw.fast_tier && opt_level != 0 {
+                                (FAST_TIER_PASSES, tm_fast)
+                            } else {
+                                (passes.clone(), tm_opt)
+                            }
+                            match try emit_one_shard(
+                                mod_name, sp_ref, mod_ref, ctrl_ref, all_entries, th_ref, cl_ref, pr_ref,
+                                sw, out_dir, s_passes, s_tm, verify
+                            ) {
+                                .Ok((objs, adm, rej, shm)) => {
+                                    std.sync.Shared.with_mutex(mq, { mut st =>
+                                        for k in 0..objs.len() { st.objects.push(objs[k].clone()) }
+                                        st.admitted += adm
+                                        st.rejected += rej
+                                        st.shims += shm
+                                    })
+                                }
+                                .Err(.Message { detail }) => {
+                                    std.sync.Shared.with_mutex(mq, { mut st =>
+                                        if st.first_err.is_none() { st.first_err = .Some(detail) }
+                                    })
+                                    break
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+            handles.drain_with { move h => h.join_ok() }
+        }
+    }
+
+    let final_err: Option<str> = .None
+    let out_objs: Vec<str> = []
+    let adm_tot: u64 = 0u64
+    let rej_tot: u64 = 0u64
+    let shm_tot: u64 = 0u64
+    std.sync.Shared.with_mutex(q, { mut st =>
+        final_err = st.first_err.clone()
+        out_objs = st.objects.clone()
+        adm_tot = st.admitted
+        rej_tot = st.rejected
+        shm_tot = st.shims
+    })
+    if final_err is .Some(msg) {
+        fail err_msg(msg)
+    }
+    out_objs.sort()
+    EmitResult { objects: move out_objs, admitted: adm_tot, rejected: rej_tot, shims: shm_tot }
+}

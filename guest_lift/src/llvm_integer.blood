@@ -1,0 +1,611 @@
+namespace guest_lift
+
+// Integer expression, bitfield, flag, comparison, and atomic lowering to LLVM IR.
+
+pub fn r32(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.trunc(s.b, v, s.ty_i32)
+}
+
+pub fn z64(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    llvm_sys.LlvmRaw.zext(s.b, v, s.ty_i64)
+}
+
+fn shl_masked(s: LlvmShard, a: u64, sh: u64, width: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if width == 32u64 { s.ty_i32 } else { s.ty_i64 }
+    let m = llvm_sys.LlvmRaw.and_op(s.b, sh, s.ci(ty, width - 1u64))
+    llvm_sys.LlvmRaw.shl(s.b, a, m)
+}
+
+fn lshr_masked(s: LlvmShard, a: u64, sh: u64, width: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if width == 32u64 { s.ty_i32 } else { s.ty_i64 }
+    let m = llvm_sys.LlvmRaw.and_op(s.b, sh, s.ci(ty, width - 1u64))
+    llvm_sys.LlvmRaw.lshr(s.b, a, m)
+}
+
+fn ashr_masked(s: LlvmShard, a: u64, sh: u64, width: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if width == 32u64 { s.ty_i32 } else { s.ty_i64 }
+    let m = llvm_sys.LlvmRaw.and_op(s.b, sh, s.ci(ty, width - 1u64))
+    llvm_sys.LlvmRaw.ashr(s.b, a, m)
+}
+
+fn rotr_val(s: LlvmShard, a: u64, sh: u64, width: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if width == 32u64 { s.ty_i32 } else { s.ty_i64 }
+    let m = llvm_sys.LlvmRaw.and_op(s.b, sh, s.ci(ty, width - 1u64))
+    let ov = [ty]
+    let args = [a, a, m]
+    s.call_intrinsic("llvm.fshr", ov, args)
+}
+
+fn clz_val(s: LlvmShard, a: u64, width: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if width == 32u64 { s.ty_i32 } else { s.ty_i64 }
+    let ov = [ty]
+    let args = [a, s.ci(s.ty_i1, 0u64)]
+    s.call_intrinsic("llvm.ctlz", ov, args)
+}
+
+fn bswap_val(s: LlvmShard, a: u64, width: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if width == 32u64 { s.ty_i32 } else { s.ty_i64 }
+    let ov = [ty]
+    let args = [a]
+    s.call_intrinsic("llvm.bswap", ov, args)
+}
+
+fn bitrev_val(s: LlvmShard, a: u64, width: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if width == 32u64 { s.ty_i32 } else { s.ty_i64 }
+    let ov = [ty]
+    let args = [a]
+    s.call_intrinsic("llvm.bitreverse", ov, args)
+}
+
+fn rmw_op_to_llvm(op: AtomicRmwOp) -> i32 {
+    match op {
+        .Add => llvm_sys.RMW_ADD
+        .And => llvm_sys.RMW_AND
+        .Xor => llvm_sys.RMW_XOR
+        .Or => llvm_sys.RMW_OR
+        .Smax => llvm_sys.RMW_MAX
+        .Smin => llvm_sys.RMW_MIN
+        .Umax => llvm_sys.RMW_UMAX
+        .Umin => llvm_sys.RMW_UMIN
+        .Xchg => llvm_sys.RMW_XCHG
+    }
+}
+
+pub fn eval_expr(mut e: FnEmit, s: LlvmShard, exprs: [IrExpr], id: u32, temps: [u64; 256]) -> u64 needs { llvm_sys.LlvmRaw } {
+    match exprs[id.to_u64()] {
+        .Const { val } => s.ci64(val)
+        .Reg { reg } => e.read_reg(s, gpr_offset(reg))
+        .Sp => e.read_reg(s, OFF_SP)
+        .Nzcv => e.read_reg(s, OFF_NZCV)
+        .Tmp { id: tid } => temps[tid.to_u64()]
+        .V { reg, hi } => e.read_reg(s, vector_offset(reg, hi))
+        .SysReg { reg } => e.read_reg(s, sysreg_offset(reg))
+        .Load { size, addr } => {
+            let av = eval_expr(mut e, s, exprs, addr, temps)
+            let p = llvm_sys.LlvmRaw.inttoptr(s.b, av, s.ty_ptr)
+            let ty = s.int_ty(size)
+            let ld = llvm_sys.LlvmRaw.build_load(s.b, ty, p, 1u32, llvm_sys.ORD_NOT_ATOMIC)
+            s.tag_ram(ld)
+            if size == 8u8 { ld } else { z64(s, ld) }
+        }
+        .AtomicLoad { size, addr } => {
+            let av = eval_expr(mut e, s, exprs, addr, temps)
+            let p = llvm_sys.LlvmRaw.inttoptr(s.b, av, s.ty_ptr)
+            let ty = s.int_ty(size)
+            let ld = llvm_sys.LlvmRaw.build_load(s.b, ty, p, size.to_u32(), llvm_sys.ORD_SEQ_CST)
+            s.tag_ram(ld)
+            if size == 8u8 { ld } else { z64(s, ld) }
+        }
+        .AtomicCas { size, addr, expected, value } => {
+            let av = eval_expr(mut e, s, exprs, addr, temps)
+            let exp_v = eval_expr(mut e, s, exprs, expected, temps)
+            let new_v = eval_expr(mut e, s, exprs, value, temps)
+            let p = llvm_sys.LlvmRaw.inttoptr(s.b, av, s.ty_ptr)
+            let ty = s.int_ty(size)
+            let exp_n = if size == 8u8 { exp_v } else { llvm_sys.LlvmRaw.trunc(s.b, exp_v, ty) }
+            let new_n = if size == 8u8 { new_v } else { llvm_sys.LlvmRaw.trunc(s.b, new_v, ty) }
+            let cx = llvm_sys.LlvmRaw.atomic_cmpxchg(s.b, p, exp_n, new_n, llvm_sys.ORD_SEQ_CST, llvm_sys.ORD_SEQ_CST)
+            let old = llvm_sys.LlvmRaw.extract_value(s.b, cx, 0u32)
+            if size == 8u8 { old } else { z64(s, old) }
+        }
+        .AtomicRmw { size, op, addr, value } => {
+            let av = eval_expr(mut e, s, exprs, addr, temps)
+            let val_v = eval_expr(mut e, s, exprs, value, temps)
+            let p = llvm_sys.LlvmRaw.inttoptr(s.b, av, s.ty_ptr)
+            let ty = s.int_ty(size)
+            let val_n = if size == 8u8 { val_v } else { llvm_sys.LlvmRaw.trunc(s.b, val_v, ty) }
+            let old = llvm_sys.LlvmRaw.atomic_rmw(s.b, rmw_op_to_llvm(op), p, val_n, llvm_sys.ORD_SEQ_CST)
+            if size == 8u8 { old } else { z64(s, old) }
+        }
+        .Op { op, args } => eval_op(mut e, s, exprs, op, args, temps)
+    }
+}
+
+fn pack_arith_flags(s: LlvmShard, r: u64, c: u64, ov: u64, narrow: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if narrow { s.ty_i32 } else { s.ty_i64 }
+    let top: u64 = if narrow { 31u64 } else { 63u64 }
+    let v_raw = llvm_sys.LlvmRaw.lshr(s.b, ov, s.ci(ty, top))
+    let n_raw = llvm_sys.LlvmRaw.lshr(s.b, r, s.ci(ty, top))
+    let z_i1 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, r, s.ci(ty, 0u64))
+    let n = if narrow { z64(s, n_raw) } else { n_raw }
+    let v = if narrow { z64(s, v_raw) } else { v_raw }
+    let z = z64(s, z_i1)
+    let cb = z64(s, c)
+    let ns = llvm_sys.LlvmRaw.shl(s.b, n, s.ci64(31u64))
+    let zs = llvm_sys.LlvmRaw.shl(s.b, z, s.ci64(30u64))
+    let cs = llvm_sys.LlvmRaw.shl(s.b, cb, s.ci64(29u64))
+    let vs = llvm_sys.LlvmRaw.shl(s.b, v, s.ci64(28u64))
+    llvm_sys.LlvmRaw.or_op(s.b, llvm_sys.LlvmRaw.or_op(s.b, ns, zs), llvm_sys.LlvmRaw.or_op(s.b, cs, vs))
+}
+
+pub fn flags_add_val(s: LlvmShard, a: u64, b: u64, carry: u64, narrow: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if narrow { s.ty_i32 } else { s.ty_i64 }
+    let av = if narrow { r32(s, a) } else { a }
+    let bv = if narrow { r32(s, b) } else { b }
+    let cv = if narrow { r32(s, carry) } else { carry }
+    let cin = llvm_sys.LlvmRaw.and_op(s.b, cv, s.ci(ty, 1u64))
+    let r1 = llvm_sys.LlvmRaw.add(s.b, av, bv)
+    let c1 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_ULT, r1, av)
+    let r = llvm_sys.LlvmRaw.add(s.b, r1, cin)
+    let c2 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_ULT, r, r1)
+    let c = llvm_sys.LlvmRaw.or_op(s.b, c1, c2)
+    let ar = llvm_sys.LlvmRaw.xor_op(s.b, av, r)
+    let br = llvm_sys.LlvmRaw.xor_op(s.b, bv, r)
+    let ov = llvm_sys.LlvmRaw.and_op(s.b, ar, br)
+    pack_arith_flags(s, r, c, ov, narrow)
+}
+
+pub fn flags_sub_val(s: LlvmShard, a: u64, b: u64, narrow: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let av = if narrow { r32(s, a) } else { a }
+    let bv = if narrow { r32(s, b) } else { b }
+    let r = llvm_sys.LlvmRaw.sub(s.b, av, bv)
+    let c = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_UGE, av, bv)
+    let ab = llvm_sys.LlvmRaw.xor_op(s.b, av, bv)
+    let ar = llvm_sys.LlvmRaw.xor_op(s.b, av, r)
+    let ov = llvm_sys.LlvmRaw.and_op(s.b, ab, ar)
+    pack_arith_flags(s, r, c, ov, narrow)
+}
+
+fn eval_packed_cond(s: LlvmShard, nzcv: u64, cc: u64) -> u64 needs { llvm_sys.LlvmRaw } {
+    let n = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, nzcv, s.ci64(31u64)), s.ci64(1u64))
+    let z = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, nzcv, s.ci64(30u64)), s.ci64(1u64))
+    let c = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, nzcv, s.ci64(29u64)), s.ci64(1u64))
+    let v = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, nzcv, s.ci64(28u64)), s.ci64(1u64))
+    let group = (cc >> 1u64) & 7u64
+    let base = match group {
+        0u64 => z
+        1u64 => c
+        2u64 => n
+        3u64 => v
+        4u64 => llvm_sys.LlvmRaw.and_op(s.b, c, llvm_sys.LlvmRaw.xor_op(s.b, z, s.ci64(1u64)))
+        5u64 => llvm_sys.LlvmRaw.xor_op(s.b, llvm_sys.LlvmRaw.xor_op(s.b, n, v), s.ci64(1u64))
+        6u64 => {
+            let ge = llvm_sys.LlvmRaw.xor_op(s.b, llvm_sys.LlvmRaw.xor_op(s.b, n, v), s.ci64(1u64))
+            let nz = llvm_sys.LlvmRaw.xor_op(s.b, z, s.ci64(1u64))
+            llvm_sys.LlvmRaw.and_op(s.b, ge, nz)
+        }
+        _ => s.ci64(1u64)
+    }
+    if (cc & 1u64) == 1u64 && cc != 15u64 {
+        llvm_sys.LlvmRaw.xor_op(s.b, base, s.ci64(1u64))
+    } else {
+        base
+    }
+}
+
+fn eval_packed_cond_const(packed: u64, cc: u64) -> bool {
+    let n = (packed >> 31u64) & 1u64
+    let z = (packed >> 30u64) & 1u64
+    let c = (packed >> 29u64) & 1u64
+    let v = (packed >> 28u64) & 1u64
+    let base = match (cc >> 1u64) & 7u64 {
+        0u64 => z == 1u64
+        1u64 => c == 1u64
+        2u64 => n == 1u64
+        3u64 => v == 1u64
+        4u64 => c == 1u64 && z == 0u64
+        5u64 => n == v
+        6u64 => n == v && z == 0u64
+        _ => true
+    }
+    if (cc & 1u64) == 1u64 && cc != 15u64 { !base } else { base }
+}
+
+fn int_cond_pred(cc: u64) -> i32 {
+    match cc {
+        0u64 => llvm_sys.ICMP_EQ
+        1u64 => llvm_sys.ICMP_NE
+        2u64 => llvm_sys.ICMP_UGE
+        3u64 => llvm_sys.ICMP_ULT
+        8u64 => llvm_sys.ICMP_UGT
+        9u64 => llvm_sys.ICMP_ULE
+        10u64 => llvm_sys.ICMP_SGE
+        11u64 => llvm_sys.ICMP_SLT
+        12u64 => llvm_sys.ICMP_SGT
+        13u64 => llvm_sys.ICMP_SLE
+        _ => -1
+    }
+}
+
+fn float_cond_pred(cc: u64) -> i32 {
+    match cc {
+        0u64 => llvm_sys.FCMP_OEQ
+        1u64 => llvm_sys.FCMP_UNE
+        2u64 => llvm_sys.FCMP_UGE
+        3u64 => llvm_sys.FCMP_OLT
+        4u64 => llvm_sys.FCMP_OLT
+        5u64 => llvm_sys.FCMP_UGE
+        6u64 => llvm_sys.FCMP_UNO
+        7u64 => llvm_sys.FCMP_ORD
+        8u64 => llvm_sys.FCMP_UGT
+        9u64 => llvm_sys.FCMP_OLE
+        10u64 => llvm_sys.FCMP_OGE
+        11u64 => llvm_sys.FCMP_ULT
+        12u64 => llvm_sys.FCMP_OGT
+        13u64 => llvm_sys.FCMP_ULE
+        _ => -1
+    }
+}
+
+pub fn eval_comparison_cond(e: FnEmit, s: LlvmShard, cc: u64) -> Option<u64> needs { llvm_sys.LlvmRaw } {
+    match e.cmp_kind {
+        .None => .None
+        .Float { wide } => {
+            let pred = float_cond_pred(cc)
+            if pred < 0 { return .None }
+            let a_bits = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, e.cmp_slots[0], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+            let b_bits = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, e.cmp_slots[1], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+            let af = fp_scalar_bits(s, a_bits, wide)
+            let bf = fp_scalar_bits(s, b_bits, wide)
+            .Some(z64(s, llvm_sys.LlvmRaw.fcmp(s.b, pred, af, bf)))
+        }
+        .Integer { narrow, has_fallback, fallback } => {
+            let pred = int_cond_pred(cc)
+            if pred < 0 { return .None }
+            let a = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, e.cmp_slots[0], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+            let b = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, e.cmp_slots[1], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+            let av = if narrow { r32(s, a) } else { a }
+            let bv = if narrow { r32(s, b) } else { b }
+            let p = z64(s, llvm_sys.LlvmRaw.icmp(s.b, pred, av, bv))
+            if has_fallback {
+                let g = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, e.cmp_slots[2], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+                if eval_packed_cond_const(fallback.to_u64() << 28u64, cc) {
+                    let skipped = llvm_sys.LlvmRaw.xor_op(s.b, g, s.ci64(1u64))
+                    .Some(llvm_sys.LlvmRaw.or_op(s.b, skipped, p))
+                } else {
+                    .Some(llvm_sys.LlvmRaw.and_op(s.b, g, p))
+                }
+            } else {
+                .Some(p)
+            }
+        }
+    }
+}
+
+pub fn set_comparison_or_flags(mut e: FnEmit, s: LlvmShard, exprs: [IrExpr], id: u32, temps: [u64; 256]) needs { llvm_sys.LlvmRaw } {
+    let target = id
+    let has_guard = false
+    let guard_id: u32 = NO_IR_EXPR
+    let fb_val: u64 = 0u64
+    if exprs[id.to_u64()] is .Op { op: .Select, args } {
+        if args.len == 3u8 {
+            if exprs[args.a0.to_u64()] is .Op { op: .Cond, args: cargs } {
+                if cargs.len == 2u8 && (exprs[cargs.a0.to_u64()] is .Nzcv) {
+                    if exprs[cargs.a1.to_u64()] is .Const { val: cc } {
+                        if cc <= 15u64 {
+                            if exprs[args.a2.to_u64()] is .Const { val: lit } {
+                                if (lit & (0xf000_0000u64 ^ std.u64.MAX)) == 0u64 {
+                                    target = args.a1
+                                    has_guard = true
+                                    guard_id = args.a0
+                                    fb_val = lit
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let matched = false
+    let packed: u64 = 0u64
+    if exprs[target.to_u64()] is .Op { op, args } {
+        let is_add = match op {
+            .FlagsAdd32 => true
+            .FlagsAdd64 => true
+            _ => false
+        }
+        if is_add && args.len == 3u8 {
+            let narrow = match op { .FlagsAdd32 => true, _ => false }
+            if exprs[args.a1.to_u64()] is .Op { op: .Not, args: nargs } {
+                if nargs.len == 1u8 {
+                    if exprs[args.a2.to_u64()] is .Const { val: 1u64 } {
+                        let pure_a = match exprs[args.a0.to_u64()] {
+                            .Tmp { .. } => true, .Const { .. } => true, .Reg { .. } => true, .Sp => true, _ => false
+                        }
+                        let pure_b = match exprs[nargs.a0.to_u64()] {
+                            .Tmp { .. } => true, .Const { .. } => true, .Reg { .. } => true, .Sp => true, _ => false
+                        }
+                        if pure_a && pure_b {
+                            let guard_v: u64 = if has_guard {
+                                eval_expr(mut e, s, exprs, guard_id, temps)
+                            } else {
+                                0u64
+                            }
+                            let av = eval_expr(mut e, s, exprs, args.a0, temps)
+                            let bv = eval_expr(mut e, s, exprs, nargs.a0, temps)
+                            let _ = llvm_sys.LlvmRaw.build_store(s.b, av, e.cmp_slots[0], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+                            let _ = llvm_sys.LlvmRaw.build_store(s.b, bv, e.cmp_slots[1], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+                            let sub_f = flags_sub_val(s, av, bv, narrow)
+                            if has_guard {
+                                let _ = llvm_sys.LlvmRaw.build_store(s.b, guard_v, e.cmp_slots[2], 8u32, llvm_sys.ORD_NOT_ATOMIC)
+                                let cond_i1 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, guard_v, s.ci64(0u64))
+                                packed = llvm_sys.LlvmRaw.select(s.b, cond_i1, sub_f, s.ci64(fb_val))
+                            } else {
+                                packed = sub_f
+                            }
+                            matched = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !matched {
+        packed = eval_expr(mut e, s, exprs, id, temps)
+    }
+    e.write_reg(s, OFF_NZCV, packed)
+}
+
+fn eval_divide(s: LlvmShard, a: u64, b: u64, narrow: bool, signed: bool) -> u64 needs { llvm_sys.LlvmRaw } {
+    let ty = if narrow { s.ty_i32 } else { s.ty_i64 }
+    let av = if narrow { r32(s, a) } else { a }
+    let bv = if narrow { r32(s, b) } else { b }
+    let zero = s.ci(ty, 0u64)
+    let one = s.ci(ty, 1u64)
+    let is_zero = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, bv, zero)
+    let safe_b = llvm_sys.LlvmRaw.select(s.b, is_zero, one, bv)
+    let q = if signed {
+        let min_v = if narrow { 0x8000_0000u64 } else { 0x8000_0000_0000_0000u64 }
+        let m1 = if narrow { 0xffff_ffffu64 } else { std.u64.MAX }
+        let is_min = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, av, s.ci(ty, min_v))
+        let is_m1 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, bv, s.ci(ty, m1))
+        let ovf = llvm_sys.LlvmRaw.and_op(s.b, is_min, is_m1)
+        let sb2 = llvm_sys.LlvmRaw.select(s.b, ovf, one, safe_b)
+        llvm_sys.LlvmRaw.sdiv(s.b, av, sb2)
+    } else {
+        llvm_sys.LlvmRaw.udiv(s.b, av, safe_b)
+    }
+    let res = llvm_sys.LlvmRaw.select(s.b, is_zero, zero, q)
+    if narrow { z64(s, res) } else { res }
+}
+
+@overflow(wrap)
+fn eval_op(mut e: FnEmit, s: LlvmShard, exprs: [IrExpr], op: IrOp, args: OpArgs, temps: [u64; 256]) -> u64 needs { llvm_sys.LlvmRaw } {
+    let slots = [args.a0, args.a1, args.a2, args.a3, args.a4]
+    // Fast paths for constant bitfield / cond operands.
+    match op {
+        .Cond => {
+            if exprs[slots[1].to_u64()] is .Const { val: cc } {
+                if exprs[slots[0].to_u64()] is .Nzcv {
+                    if eval_comparison_cond(e, s, cc) is .Some(v) {
+                        return v
+                    }
+                }
+                let nzcv = eval_expr(mut e, s, exprs, slots[0], temps)
+                return eval_packed_cond(s, nzcv, cc)
+            }
+        }
+        .Ubfm64 => {
+            if exprs[slots[1].to_u64()] is .Const { val: r } {
+                if exprs[slots[2].to_u64()] is .Const { val: wm } {
+                    if exprs[slots[3].to_u64()] is .Const { val: tm } {
+                        let src = eval_expr(mut e, s, exprs, slots[0], temps)
+                        let rot = rotr_val(s, src, s.ci64(r), 64u64)
+                        return llvm_sys.LlvmRaw.and_op(s.b, rot, s.ci64(wm & tm))
+                    }
+                }
+            }
+        }
+        .Ubfm32 => {
+            if exprs[slots[1].to_u64()] is .Const { val: r } {
+                if exprs[slots[2].to_u64()] is .Const { val: wm } {
+                    if exprs[slots[3].to_u64()] is .Const { val: tm } {
+                        let src = eval_expr(mut e, s, exprs, slots[0], temps)
+                        let rot = z64(s, rotr_val(s, r32(s, src), s.ci32(r), 32u64))
+                        return llvm_sys.LlvmRaw.and_op(s.b, rot, s.ci64(wm & tm))
+                    }
+                }
+            }
+        }
+        .Sbfm64 => {
+            if exprs[slots[1].to_u64()] is .Const { val: r } {
+                if exprs[slots[2].to_u64()] is .Const { val: sv } {
+                    if exprs[slots[3].to_u64()] is .Const { val: wm } {
+                        if exprs[slots[4].to_u64()] is .Const { val: tm } {
+                            let src = eval_expr(mut e, s, exprs, slots[0], temps)
+                            let rot = rotr_val(s, src, s.ci64(r), 64u64)
+                            let bot = llvm_sys.LlvmRaw.and_op(s.b, rot, s.ci64(wm))
+                            let up = shl_masked(s, src, s.ci64(63u64 - sv), 64u64)
+                            let top = ashr_masked(s, up, s.ci64(63u64), 64u64)
+                            let tpart = llvm_sys.LlvmRaw.and_op(s.b, top, s.ci64(tm ^ std.u64.MAX))
+                            let bpart = llvm_sys.LlvmRaw.and_op(s.b, bot, s.ci64(tm))
+                            return llvm_sys.LlvmRaw.or_op(s.b, tpart, bpart)
+                        }
+                    }
+                }
+            }
+        }
+        .Sbfm32 => {
+            if exprs[slots[1].to_u64()] is .Const { val: r } {
+                if exprs[slots[2].to_u64()] is .Const { val: sv } {
+                    if exprs[slots[3].to_u64()] is .Const { val: wm } {
+                        if exprs[slots[4].to_u64()] is .Const { val: tm } {
+                            let src = eval_expr(mut e, s, exprs, slots[0], temps)
+                            let rot = z64(s, rotr_val(s, r32(s, src), s.ci32(r), 32u64))
+                            let bot = llvm_sys.LlvmRaw.and_op(s.b, rot, s.ci64(wm))
+                            let up = shl_masked(s, src, s.ci64(63u64 - sv), 64u64)
+                            let top = ashr_masked(s, up, s.ci64(63u64), 64u64)
+                            let tpart = llvm_sys.LlvmRaw.and_op(s.b, top, s.ci64(tm ^ std.u64.MAX))
+                            let bpart = llvm_sys.LlvmRaw.and_op(s.b, bot, s.ci64(tm))
+                            let res = llvm_sys.LlvmRaw.or_op(s.b, tpart, bpart)
+                            return llvm_sys.LlvmRaw.and_op(s.b, res, s.ci64(0xffff_ffffu64))
+                        }
+                    }
+                }
+            }
+        }
+        .Bfm64 => {
+            if exprs[slots[2].to_u64()] is .Const { val: r } {
+                if exprs[slots[3].to_u64()] is .Const { val: wm } {
+                    if exprs[slots[4].to_u64()] is .Const { val: tm } {
+                        let dst = eval_expr(mut e, s, exprs, slots[0], temps)
+                        let src = eval_expr(mut e, s, exprs, slots[1], temps)
+                        let rot = rotr_val(s, src, s.ci64(r), 64u64)
+                        let k1 = llvm_sys.LlvmRaw.and_op(s.b, dst, s.ci64(wm ^ std.u64.MAX))
+                        let i1 = llvm_sys.LlvmRaw.and_op(s.b, rot, s.ci64(wm))
+                        let bot = llvm_sys.LlvmRaw.or_op(s.b, k1, i1)
+                        let k2 = llvm_sys.LlvmRaw.and_op(s.b, dst, s.ci64(tm ^ std.u64.MAX))
+                        let b2 = llvm_sys.LlvmRaw.and_op(s.b, bot, s.ci64(tm))
+                        return llvm_sys.LlvmRaw.or_op(s.b, k2, b2)
+                    }
+                }
+            }
+        }
+        .Bfm32 => {
+            if exprs[slots[2].to_u64()] is .Const { val: r } {
+                if exprs[slots[3].to_u64()] is .Const { val: wm } {
+                    if exprs[slots[4].to_u64()] is .Const { val: tm } {
+                        let dst = eval_expr(mut e, s, exprs, slots[0], temps)
+                        let src = eval_expr(mut e, s, exprs, slots[1], temps)
+                        let rot = z64(s, rotr_val(s, r32(s, src), s.ci32(r), 32u64))
+                        let k1 = llvm_sys.LlvmRaw.and_op(s.b, dst, s.ci64(wm ^ std.u64.MAX))
+                        let i1 = llvm_sys.LlvmRaw.and_op(s.b, rot, s.ci64(wm))
+                        let bot = llvm_sys.LlvmRaw.or_op(s.b, k1, i1)
+                        let k2 = llvm_sys.LlvmRaw.and_op(s.b, dst, s.ci64(tm ^ std.u64.MAX))
+                        let b2 = llvm_sys.LlvmRaw.and_op(s.b, bot, s.ci64(tm))
+                        let res = llvm_sys.LlvmRaw.or_op(s.b, k2, b2)
+                        return llvm_sys.LlvmRaw.and_op(s.b, res, s.ci64(0xffff_ffffu64))
+                    }
+                }
+            }
+        }
+        .Extr64 => {
+            if exprs[slots[2].to_u64()] is .Const { val: lsb } {
+                let hi = eval_expr(mut e, s, exprs, slots[0], temps)
+                let lo = eval_expr(mut e, s, exprs, slots[1], temps)
+                if lsb == 0u64 { return lo }
+                let l = lshr_masked(s, lo, s.ci64(lsb), 64u64)
+                let h = shl_masked(s, hi, s.ci64(64u64 - lsb), 64u64)
+                return llvm_sys.LlvmRaw.or_op(s.b, l, h)
+            }
+        }
+        .Extr32 => {
+            if exprs[slots[2].to_u64()] is .Const { val: lsb } {
+                let hi = r32(s, eval_expr(mut e, s, exprs, slots[0], temps))
+                let lo = r32(s, eval_expr(mut e, s, exprs, slots[1], temps))
+                if lsb == 0u64 { return z64(s, lo) }
+                let l = lshr_masked(s, lo, s.ci32(lsb), 32u64)
+                let h = shl_masked(s, hi, s.ci32(32u64 - lsb), 32u64)
+                return z64(s, llvm_sys.LlvmRaw.or_op(s.b, l, h))
+            }
+        }
+        _ => ()
+    }
+
+    let v: [u64; 5] = [0u64; 5]
+    for i in 0..args.len {
+        v[i.to_u64()] = eval_expr(mut e, s, exprs, slots[i.to_u64()], temps)
+    }
+    match op {
+        .Add => llvm_sys.LlvmRaw.add(s.b, v[0], v[1])
+        .Sub => llvm_sys.LlvmRaw.sub(s.b, v[0], v[1])
+        .And => llvm_sys.LlvmRaw.and_op(s.b, v[0], v[1])
+        .Or => llvm_sys.LlvmRaw.or_op(s.b, v[0], v[1])
+        .Xor => llvm_sys.LlvmRaw.xor_op(s.b, v[0], v[1])
+        .Not => llvm_sys.LlvmRaw.not_op(s.b, v[0])
+        .Mul => llvm_sys.LlvmRaw.mul(s.b, v[0], v[1])
+        .Zext8 => llvm_sys.LlvmRaw.and_op(s.b, v[0], s.ci64(0xffu64))
+        .Zext16 => llvm_sys.LlvmRaw.and_op(s.b, v[0], s.ci64(0xffffu64))
+        .Zext32 => llvm_sys.LlvmRaw.and_op(s.b, v[0], s.ci64(0xffff_ffffu64))
+        .Sext8 => llvm_sys.LlvmRaw.sext(s.b, llvm_sys.LlvmRaw.trunc(s.b, v[0], s.ty_i8), s.ty_i64)
+        .Sext16 => llvm_sys.LlvmRaw.sext(s.b, llvm_sys.LlvmRaw.trunc(s.b, v[0], s.ty_i16), s.ty_i64)
+        .Sext32 => llvm_sys.LlvmRaw.sext(s.b, r32(s, v[0]), s.ty_i64)
+        .Lsl64 => shl_masked(s, v[0], v[1], 64u64)
+        .Lsr64 => lshr_masked(s, v[0], v[1], 64u64)
+        .Asr64 => ashr_masked(s, v[0], v[1], 64u64)
+        .Ror64 => rotr_val(s, v[0], v[1], 64u64)
+        .Lsl32 => z64(s, shl_masked(s, r32(s, v[0]), r32(s, v[1]), 32u64))
+        .Lsr32 => z64(s, lshr_masked(s, r32(s, v[0]), r32(s, v[1]), 32u64))
+        .Asr32 => z64(s, ashr_masked(s, r32(s, v[0]), r32(s, v[1]), 32u64))
+        .Ror32 => z64(s, rotr_val(s, r32(s, v[0]), r32(s, v[1]), 32u64))
+        .Udiv64 => eval_divide(s, v[0], v[1], false, false)
+        .Sdiv64 => eval_divide(s, v[0], v[1], false, true)
+        .Udiv32 => eval_divide(s, v[0], v[1], true, false)
+        .Sdiv32 => eval_divide(s, v[0], v[1], true, true)
+        .Smulh => {
+            let a = llvm_sys.LlvmRaw.sext(s.b, v[0], s.ty_i128)
+            let b = llvm_sys.LlvmRaw.sext(s.b, v[1], s.ty_i128)
+            let p = llvm_sys.LlvmRaw.mul(s.b, a, b)
+            llvm_sys.LlvmRaw.trunc(s.b, llvm_sys.LlvmRaw.lshr(s.b, p, s.ci(s.ty_i128, 64u64)), s.ty_i64)
+        }
+        .Umulh => {
+            let a = llvm_sys.LlvmRaw.zext(s.b, v[0], s.ty_i128)
+            let b = llvm_sys.LlvmRaw.zext(s.b, v[1], s.ty_i128)
+            let p = llvm_sys.LlvmRaw.mul(s.b, a, b)
+            llvm_sys.LlvmRaw.trunc(s.b, llvm_sys.LlvmRaw.lshr(s.b, p, s.ci(s.ty_i128, 64u64)), s.ty_i64)
+        }
+        .Clz64 => clz_val(s, v[0], 64u64)
+        .Clz32 => z64(s, clz_val(s, r32(s, v[0]), 32u64))
+        .Cls64 => {
+            let sign = llvm_sys.LlvmRaw.ashr(s.b, v[0], s.ci64(63u64))
+            let bits = llvm_sys.LlvmRaw.xor_op(s.b, v[0], sign)
+            llvm_sys.LlvmRaw.sub(s.b, clz_val(s, bits, 64u64), s.ci64(1u64))
+        }
+        .Cls32 => {
+            let a = r32(s, v[0])
+            let sign = llvm_sys.LlvmRaw.ashr(s.b, a, s.ci32(31u64))
+            let bits = llvm_sys.LlvmRaw.xor_op(s.b, a, sign)
+            z64(s, llvm_sys.LlvmRaw.sub(s.b, clz_val(s, bits, 32u64), s.ci32(1u64)))
+        }
+        .Rbit64 => bitrev_val(s, v[0], 64u64)
+        .Rbit32 => z64(s, bitrev_val(s, r32(s, v[0]), 32u64))
+        .Rev64 => bswap_val(s, v[0], 64u64)
+        .Rev32 => z64(s, bswap_val(s, r32(s, v[0]), 32u64))
+        .Rev32x2 => rotr_val(s, bswap_val(s, v[0], 64u64), s.ci64(32u64), 64u64)
+        .Rev16x4 => {
+            let m = s.ci64(0x00ff_00ff_00ff_00ffu64)
+            let lo = llvm_sys.LlvmRaw.shl(s.b, llvm_sys.LlvmRaw.and_op(s.b, v[0], m), s.ci64(8u64))
+            let hi = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, v[0], s.ci64(8u64)), m)
+            llvm_sys.LlvmRaw.or_op(s.b, lo, hi)
+        }
+        .Rev16x2 => {
+            let m = s.ci64(0x00ff_00ffu64)
+            let lo = llvm_sys.LlvmRaw.shl(s.b, llvm_sys.LlvmRaw.and_op(s.b, v[0], m), s.ci64(8u64))
+            let hi = llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, v[0], s.ci64(8u64)), m)
+            llvm_sys.LlvmRaw.or_op(s.b, lo, hi)
+        }
+        .FlagsAdd64 => flags_add_val(s, v[0], v[1], v[2], false)
+        .FlagsAdd32 => flags_add_val(s, v[0], v[1], v[2], true)
+        .FlagsLogic64 => {
+            let n = llvm_sys.LlvmRaw.lshr(s.b, v[0], s.ci64(63u64))
+            let z = z64(s, llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, v[0], s.ci64(0u64)))
+            llvm_sys.LlvmRaw.or_op(s.b, llvm_sys.LlvmRaw.shl(s.b, n, s.ci64(31u64)), llvm_sys.LlvmRaw.shl(s.b, z, s.ci64(30u64)))
+        }
+        .FlagsLogic32 => {
+            let r = r32(s, v[0])
+            let n = z64(s, llvm_sys.LlvmRaw.lshr(s.b, r, s.ci32(31u64)))
+            let z = z64(s, llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, r, s.ci32(0u64)))
+            llvm_sys.LlvmRaw.or_op(s.b, llvm_sys.LlvmRaw.shl(s.b, n, s.ci64(31u64)), llvm_sys.LlvmRaw.shl(s.b, z, s.ci64(30u64)))
+        }
+        .Carry => llvm_sys.LlvmRaw.and_op(s.b, llvm_sys.LlvmRaw.lshr(s.b, v[0], s.ci64(29u64)), s.ci64(1u64))
+        .Select => {
+            let c = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, v[0], s.ci64(0u64))
+            llvm_sys.LlvmRaw.select(s.b, c, v[1], v[2])
+        }
+        .Eq => z64(s, llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_EQ, v[0], v[1]))
+        .Ne => z64(s, llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_NE, v[0], v[1]))
+        .Bit => llvm_sys.LlvmRaw.and_op(s.b, lshr_masked(s, v[0], v[1], 64u64), s.ci64(1u64))
+        _ => s.ci64(0u64)
+    }
+}

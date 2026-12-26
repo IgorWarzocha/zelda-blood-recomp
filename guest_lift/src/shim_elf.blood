@@ -1,0 +1,287 @@
+namespace guest_lift
+
+// Standalone ELF64 relocatable object emitter for frameless SysV GuestFn entry shims (`f_<pc>`).
+// Matches `lifter/src/native/shim.rs` byte-for-byte, with per-function `.text.f_<pc>` sections
+// for `--gc-sections` and hot-RX symbol ordering.
+
+const ELF_HDR_SIZE: u64 = 64u64
+const ELF_SHDR_SIZE: u64 = 64u64
+const ELF_SYM_SIZE: u64 = 24u64
+const ELF_RELA_SIZE: u64 = 24u64
+
+const SHT_NULL: u32 = 0u32
+const SHT_PROGBITS: u32 = 1u32
+const SHT_SYMTAB: u32 = 2u32
+const SHT_STRTAB: u32 = 3u32
+const SHT_RELA: u32 = 4u32
+
+const SHF_ALLOC: u64 = 0x2u64
+const SHF_EXECINSTR: u64 = 0x4u64
+const SHF_INFO_LINK: u64 = 0x40u64
+
+const R_X86_64_PC32: u64 = 2u64
+const R_X86_64_PLT32: u64 = 4u64
+
+@derive(Copy, Eq)
+pub struct ShimEntry {
+    pub pc: u64
+    pub core_pc: u64
+    pub setjmp_sites: u32
+    pub has_selector: bool
+    pub selector: u32
+}
+
+struct ShimSym {
+    name_off: u32
+    info: u8
+    other: u8
+    shndx: u16
+    value: u64
+    size: u64
+}
+
+fn align_up_u64(val: u64, align: u64) -> u64 {
+    if align <= 1u64 { return val }
+    let rem = val % align
+    if rem == 0u64 { val } else { val + (align - rem) }
+}
+
+fn push_strtab(mut tab: std.bytes.Bytes, s: str) -> u32 {
+    let off = tab.len().to_u32()
+    tab.push_str(s)
+    tab.push_byte(0u8)
+    off
+}
+
+fn push_shdr64(
+    mut out: std.bytes.Bytes,
+    name: u32,
+    sh_type: u32,
+    flags: u64,
+    offset: u64,
+    size: u64,
+    link: u32,
+    info: u32,
+    align: u64,
+    entsize: u64
+) {
+    out.push_u32_le(name)
+    out.push_u32_le(sh_type)
+    out.push_u64_le(flags)
+    out.push_u64_le(0u64)
+    out.push_u64_le(offset)
+    out.push_u64_le(size)
+    out.push_u32_le(link)
+    out.push_u32_le(info)
+    out.push_u64_le(align)
+    out.push_u64_le(entsize)
+}
+
+fn pad_to(mut out: std.bytes.Bytes, align: u64) -> u64 {
+    let target = align_up_u64(out.len(), align)
+    while out.len() < target {
+        out.push_byte(0u8)
+    }
+    target
+}
+
+/// Emit an ELF64 relocatable object containing one `.text.f_<pc>` section per shim.
+/// Callers should keep `entries.len() <= 20000` so `e_shnum` fits in 16 bits without `SHN_XINDEX`.
+pub fn emit_shims_elf(entries: [ShimEntry]) -> std.bytes.Bytes {
+    let n = entries.len()
+    let strtab = std.bytes.Bytes.with_capacity(n * 32u64 + 128u64)
+    strtab.push_byte(0u8)
+    let shstrtab = std.bytes.Bytes.with_capacity(n * 32u64 + 128u64)
+    shstrtab.push_byte(0u8)
+
+    let symtab: Vec<ShimSym> = Vec.with_capacity(n * 2u64 + 4u64)
+    // Index 0: null symbol (local)
+    symtab.push(ShimSym { name_off: 0u32, info: 0u8, other: 0u8, shndx: 0u16, value: 0u64, size: 0u64 })
+
+    // Undefined gateway symbols (globals start at index 1)
+    let route_name_off = push_strtab(mut strtab, "cg_native_route_entry")
+    let route_sym_idx = symtab.len()
+    symtab.push(ShimSym { name_off: route_name_off, info: 0x10u8, other: 2u8, shndx: 0u16, value: 0u64, size: 0u64 })
+
+    let cont_name_off = push_strtab(mut strtab, "cg_native_cont_entry")
+    let cont_sym_idx = symtab.len()
+    symtab.push(ShimSym { name_off: cont_name_off, info: 0x10u8, other: 2u8, shndx: 0u16, value: 0u64, size: 0u64 })
+
+    let core_sym_map: Map<u64, u64> = Map.new()
+
+    // Section layout:
+    //   0: SHT_NULL
+    //   1..=n: .text.f_<pc>
+    //   n+1..=2n: .rela.text.f_<pc>
+    //   2n+1: .note.GNU-stack
+    //   2n+2: .symtab
+    //   2n+3: .strtab
+    //   2n+4: .shstrtab
+    let sec_note = 2u64 * n + 1u64
+    let sec_symtab = sec_note + 1u64
+    let sec_strtab = sec_symtab + 1u64
+    let sec_shstrtab = sec_strtab + 1u64
+    let total_secs = sec_shstrtab + 1u64
+
+    let text_name_offs: Vec<u32> = Vec.with_capacity(n)
+    let rela_name_offs: Vec<u32> = Vec.with_capacity(n)
+    let code_blobs: Vec<std.bytes.Bytes> = Vec.with_capacity(n)
+    let core_refs: Vec<u64> = Vec.with_capacity(n)
+    let tramp_refs: Vec<u64> = Vec.with_capacity(n)
+    let prefixes: Vec<u64> = Vec.with_capacity(n)
+
+    for i in 0..n {
+        let e = entries[i]
+        let pc_hex = hex_lower(e.pc)
+        let r_off = push_strtab(mut shstrtab, ".rela.text.f_$pc_hex")
+        rela_name_offs.push(r_off)
+        text_name_offs.push(r_off + 5u32) // ".text.f_<hex>" suffix
+
+        let code = std.bytes.Bytes.with_capacity(24u64)
+        if e.setjmp_sites != 0u32 {
+            code.push_byte(0x41u8) // mov imm32, %r10d
+            code.push_byte(0xbau8)
+            code.push_u32_le(e.setjmp_sites)
+        }
+        if e.has_selector {
+            code.push_byte(0xbau8) // mov imm32, %edx
+            code.push_u32_le(e.selector)
+        }
+        let prefix = code.len()
+        prefixes.push(prefix)
+        // lea core(%rip), %r11 ; jmp trampoline
+        code.push_bytes([0x4cu8, 0x8du8, 0x1du8, 0u8, 0u8, 0u8, 0u8, 0xe9u8, 0u8, 0u8, 0u8, 0u8])
+        let code_len = code.len()
+        code_blobs.push(move code)
+
+        let fn_name_off = push_strtab(mut strtab, "f_$pc_hex")
+        let shndx = (1u64 + i).to_u16()
+        symtab.push(ShimSym {
+            name_off: fn_name_off,
+            info: 0x12u8, // STB_GLOBAL | STT_FUNC
+            other: 2u8,   // STV_HIDDEN
+            shndx,
+            value: 0u64,
+            size: code_len,
+        })
+
+        let core_idx = match core_sym_map.lookup(e.core_pc) {
+            .Some(idx) => idx
+            .None => {
+                let c_hex = hex_lower(e.core_pc)
+                let c_off = push_strtab(mut strtab, "cg_core_$c_hex")
+                let idx = symtab.len()
+                symtab.push(ShimSym {
+                    name_off: c_off,
+                    info: 0x10u8, // STB_GLOBAL | STT_NOTYPE
+                    other: 2u8,   // STV_HIDDEN
+                    shndx: 0u16,
+                    value: 0u64,
+                    size: 0u64,
+                })
+                core_sym_map.insert(e.core_pc, idx)
+                idx
+            }
+        }
+        core_refs.push(core_idx)
+        tramp_refs.push(if e.setjmp_sites != 0u32 { cont_sym_idx } else { route_sym_idx })
+    }
+
+    let sh_note = push_strtab(mut shstrtab, ".note.GNU-stack")
+    let sh_symtab = push_strtab(mut shstrtab, ".symtab")
+    let sh_strtab = push_strtab(mut shstrtab, ".strtab")
+    let sh_shstrtab = push_strtab(mut shstrtab, ".shstrtab")
+
+    // Compute exact section file offsets before writing ELF header.
+    let cursor = ELF_HDR_SIZE
+    let text_offs: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        cursor = align_up_u64(cursor, 16u64)
+        text_offs.push(cursor)
+        cursor += code_blobs[i].len()
+    }
+    let rela_offs: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        cursor = align_up_u64(cursor, 8u64)
+        rela_offs.push(cursor)
+        cursor += 2u64 * ELF_RELA_SIZE
+    }
+    let note_off = cursor
+    let symtab_off = align_up_u64(cursor, 8u64)
+    let symtab_size = symtab.len() * ELF_SYM_SIZE
+    let strtab_off = symtab_off + symtab_size
+    let shstrtab_off = strtab_off + strtab.len()
+    let shoff = align_up_u64(shstrtab_off + shstrtab.len(), 8u64)
+    let total_size = shoff + total_secs * ELF_SHDR_SIZE
+
+    let out = std.bytes.Bytes.with_capacity(total_size)
+
+    // ELF64 header (64 bytes).
+    out.push_byte(0x7fu8)
+    out.push_byte('E')
+    out.push_byte('L')
+    out.push_byte('F')
+    out.push_byte(2u8) // ELFCLASS64
+    out.push_byte(1u8) // ELFDATA2LSB
+    out.push_byte(1u8) // EV_CURRENT
+    out.push_byte(0u8) // ELFOSABI_NONE
+    for _ in 0u64..8 { out.push_byte(0u8) }
+    out.push_u16_le(1u16) // ET_REL
+    out.push_u16_le(62u16) // EM_X86_64
+    out.push_u32_le(1u32) // EV_CURRENT
+    out.push_u64_le(0u64) // e_entry
+    out.push_u64_le(0u64) // e_phoff
+    out.push_u64_le(shoff)
+    out.push_u32_le(0u32) // e_flags
+    out.push_u16_le(ELF_HDR_SIZE.to_u16())
+    out.push_u16_le(0u16) // e_phentsize
+    out.push_u16_le(0u16) // e_phnum
+    out.push_u16_le(ELF_SHDR_SIZE.to_u16())
+    out.push_u16_le(total_secs.to_u16())
+    out.push_u16_le(sec_shstrtab.to_u16())
+
+    for i in 0..n {
+        let _ = pad_to(mut out, 16u64)
+        out.push_bytes(code_blobs[i].view_of())
+    }
+    for i in 0..n {
+        let _ = pad_to(mut out, 8u64)
+        let prefix = prefixes[i]
+        // Reloc 0: lea core(%rip), %r11 (R_X86_64_PC32, addend = -4)
+        out.push_u64_le(prefix + 3u64)
+        out.push_u64_le((core_refs[i] << 32u64) | R_X86_64_PC32)
+        out.push_u64_le(0xffff_ffff_ffff_fffcu64)
+        // Reloc 1: jmp trampoline (R_X86_64_PLT32, addend = -4)
+        out.push_u64_le(prefix + 8u64)
+        out.push_u64_le((tramp_refs[i] << 32u64) | R_X86_64_PLT32)
+        out.push_u64_le(0xffff_ffff_ffff_fffcu64)
+    }
+    let _ = pad_to(mut out, 8u64)
+    for i in 0..symtab.len() {
+        let s = symtab[i]
+        out.push_u32_le(s.name_off)
+        out.push_byte(s.info)
+        out.push_byte(s.other)
+        out.push_u16_le(s.shndx)
+        out.push_u64_le(s.value)
+        out.push_u64_le(s.size)
+    }
+    out.push_bytes(strtab.view_of())
+    out.push_bytes(shstrtab.view_of())
+    let _ = pad_to(mut out, 8u64)
+
+    // Section headers
+    push_shdr64(mut out, 0u32, SHT_NULL, 0u64, 0u64, 0u64, 0u32, 0u32, 0u64, 0u64)
+    for i in 0..n {
+        push_shdr64(mut out, text_name_offs[i], SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, text_offs[i], code_blobs[i].len(), 0u32, 0u32, 16u64, 0u64)
+    }
+    for i in 0..n {
+        push_shdr64(mut out, rela_name_offs[i], SHT_RELA, SHF_INFO_LINK, rela_offs[i], 2u64 * ELF_RELA_SIZE, sec_symtab.to_u32(), (1u64 + i).to_u32(), 8u64, ELF_RELA_SIZE)
+    }
+    push_shdr64(mut out, sh_note, SHT_PROGBITS, 0u64, note_off, 0u64, 0u32, 0u32, 1u64, 0u64)
+    push_shdr64(mut out, sh_symtab, SHT_SYMTAB, 0u64, symtab_off, symtab_size, sec_strtab.to_u32(), 1u32, 8u64, ELF_SYM_SIZE)
+    push_shdr64(mut out, sh_strtab, SHT_STRTAB, 0u64, strtab_off, strtab.len(), 0u32, 0u32, 1u64, 0u64)
+    push_shdr64(mut out, sh_shstrtab, SHT_STRTAB, 0u64, shstrtab_off, shstrtab.len(), 0u32, 0u32, 1u64, 0u64)
+
+    out
+}

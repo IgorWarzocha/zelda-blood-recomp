@@ -53,3 +53,115 @@ test "indirect thunk proof matches ADRP/LDR/ADD/BR veneer" {
     let .Some(th) = prove_indirect_thunk(seq) else { assert(false); return }
     assert(th.cell == base + 8u64)
 }
+
+test "emit_shims_elf produces valid ELF64 relocatable object" {
+    let entries = [
+        ShimEntry { pc: 0x7000_0010_00u64, core_pc: 0x7000_0010_00u64, setjmp_sites: 0u32, has_selector: false, selector: 0u32 },
+        ShimEntry { pc: 0x7000_0020_00u64, core_pc: 0x7000_0010_00u64, setjmp_sites: 0u32, has_selector: true, selector: 0x1000u32 },
+        ShimEntry { pc: 0x7000_0030_00u64, core_pc: 0x7000_0030_00u64, setjmp_sites: 2u32, has_selector: false, selector: 0u32 },
+    ]
+    let elf = emit_shims_elf(entries)
+    let v = elf.view_of()
+    assert(v.len() > 256u64)
+    assert(v[0] == 0x7fu8 && v[1] == 0x45u8 && v[2] == 0x4cu8 && v[3] == 0x46u8)
+    assert(v[4] == 2u8 && v[5] == 1u8)
+    assert(v[16] == 1u8 && v[17] == 0u8) // ET_REL
+    assert(v[18] == 62u8 && v[19] == 0u8) // EM_X86_64
+}
+
+fn push_u32_bytes(mut buf: Vec<u8>, w: u32) {
+    buf.push((w & 0xffu32).to_u8())
+    buf.push(((w >> 8u32) & 0xffu32).to_u8())
+    buf.push(((w >> 16u32) & 0xffu32).to_u8())
+    buf.push(((w >> 24u32) & 0xffu32).to_u8())
+}
+
+test "llvm backend lifts, verifies, optimizes, and emits real ARM64 snippets" {
+    provide { std.sys.Host, llvm_sys.LlvmRaw } {
+        let base: u64 = 0x7000_0100_00u64
+        let code: Vec<u8> = []
+        // Integer + div + flags + branch + FP + SIMD + LD1 + RET
+        let words: [u32; 13] = [
+            0x9100_4020u32, // ADD x0, x1, #0x10
+            0x9ac2_0c00u32, // SDIV x0, x0, x2
+            0x9ac2_0803u32, // UDIV x3, x0, x2
+            0xeb03_001fu32, // CMP x0, x3
+            0x5400_0040u32, // B.EQ +8 (skip next)
+            0xd280_0020u32, // MOV x0, #1
+            0x1e21_2800u32, // FADD s0, s0, s1
+            0x1e21_2000u32, // FCMP s0, s1
+            0x1e38_0004u32, // FCVTZS w4, s0
+            0x4ea1_8400u32, // ADD v0.4s, v0.4s, v1.4s
+            0x4e21_0c02u32, // SQADD v2.16b, v0.16b, v1.16b
+            0x4c40_7023u32, // LD1 {v3.16b}, [x1]
+            0xd65f_03c0u32, // RET
+        ]
+        for i in 0u64..13 {
+            push_u32_bytes(mut code, words[i])
+        }
+        let space = CodeSpace { base, bytes: move code }
+        let ctrl = Continuations.empty()
+        let reg = discover_region_continuations(space, base, base + 52u64, ctrl.clone())?
+        let shard = LlvmShard.new("test_shard", 1)?
+        defer shard.dispose()
+        let entries = [base]
+        let env = EmitEnv { all_entries: entries, verify: true }
+        let thunks: Map<u64, IndirectThunk> = Map.new()
+        let leaves: Set<u64> = Set.new()
+        emit_region_fn(mut shard, env, thunks, leaves, reg, ctrl)
+        let td = std.r#test.TempDir.with_prefix("gl-llvm-")?
+        let obj_path = std.path.join(td.path(), "test.o")
+        let emit_res = try shard.verify_and_emit("default<O1>", obj_path, true)
+        let read_res = try std.sys.Fs.read(obj_path)
+        td.close()?
+        emit_res?
+        let obj_bytes = read_res?
+        assert(obj_bytes.len() > 256u64)
+        assert(obj_bytes[0] == 0x7fu8 && obj_bytes[1] == 0x45u8 && obj_bytes[2] == 0x4cu8 && obj_bytes[3] == 0x46u8)
+    }
+}
+
+test "float NE predicate uses unordered semantics for NaN" {
+    assert(float_cond_pred(1u64) == llvm_sys.FCMP_UNE)
+    assert(float_cond_to_llvm(.NotEqual) == llvm_sys.FCMP_UNE)
+}
+
+test "fast tier function(mem2reg) pipeline emits valid object" {
+    provide { std.sys.Host, llvm_sys.LlvmRaw } {
+        let base: u64 = 0x7000_0200_00u64
+        let code: Vec<u8> = []
+        push_u32_bytes(mut code, 0x9100_4020u32) // ADD x0, x1, #0x10
+        push_u32_bytes(mut code, 0xd65f_03c0u32) // RET
+        let space = CodeSpace { base, bytes: move code }
+        let ctrl = Continuations.empty()
+        let reg = discover_region_continuations(space, base, base + 8u64, ctrl.clone())?
+        let shard = LlvmShard.new("fast_tier_test", 0)?
+        defer shard.dispose()
+        let entries = [base]
+        let env = EmitEnv { all_entries: entries, verify: true }
+        let thunks: Map<u64, IndirectThunk> = Map.new()
+        let leaves: Set<u64> = Set.new()
+        emit_region_fn(mut shard, env, thunks, leaves, reg, ctrl)
+        let td = std.r#test.TempDir.with_prefix("gl-fast-")?
+        let obj_path = std.path.join(td.path(), "fast.o")
+        let emit_res = try shard.verify_and_emit(FAST_TIER_PASSES, obj_path, true)
+        let read_res = try std.sys.Fs.read(obj_path)
+        td.close()?
+        emit_res?
+        let obj_bytes = read_res?
+        assert(obj_bytes.len() > 256u64)
+        assert(obj_bytes[0] == 0x7fu8 && obj_bytes[1] == 0x45u8 && obj_bytes[2] == 0x4cu8 && obj_bytes[3] == 0x46u8)
+    }
+}
+
+test "phase 4 builder and layout helpers match expected outputs" {
+    let empty_hash = sha256_bytes([])
+    assert(empty_hash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert(bytes_to_hex([0x00u8, 0x0au8, 0xffu8]) == "000aff")
+    assert(json_quote("a\"b\\c\n") == "\"a\\\"b\\\\c\\n\"")
+    assert(stem_of_so("oot-rust-native.so") == "oot-rust-native")
+    assert(stem_of_so("plain") == "plain")
+    assert(parse_guest_symbol_pc("f_7000b4c8a0") == .Some(0x7000_b4c8_a0u64))
+    assert(parse_guest_symbol_pc("cg_core_7001b6c000") == .Some(0x7001_b6c0_00u64))
+    assert(parse_guest_symbol_pc("zg_br_dispatch_fast").is_none())
+}
