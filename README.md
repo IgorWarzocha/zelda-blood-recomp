@@ -2,7 +2,7 @@
 
 A native Linux PC recompilation runtime, Vulkan renderer, and ARM64-to-LLVM-23 guest compiler for the Switch 2 Ocarina of Time remake, written in [Blood](https://github.com/anomalyco/blood). Zero Rust, zero Cargo, and zero Python run during guest compilation, host builds, or gameplay.
 
-Built by orchestrating teams of coding agents and published so people curious about [Blood](https://github.com/anomalyco/blood) can inspect a real Vulkan renderer and compare it side by side with the earlier Rust version on the [`rust`](https://github.com/IgorWarzocha/zelda-rust-recomp/tree/rust) branch. The full story is in [I Built a Software Factory Instead of Buying a Switch](https://howaboua.dev/writing/i-built-a-software-factory-instead-of-buying-a-switch/).
+Built by orchestrating teams of coding agents and published so people curious about [Blood](https://github.com/anomalyco/blood) can inspect a real Vulkan renderer and compare it side by side with the earlier Rust version on the [`rust`](https://github.com/IgorWarzocha/zelda-blood-recomp/tree/rust) branch. The full story is in [I Built a Software Factory Instead of Buying a Switch](https://howaboua.dev/writing/i-built-a-software-factory-instead-of-buying-a-switch/).
 
 No Nintendo game files, ROMs, keys, firmware, saves, or AMD SDK binaries are included in this repository. Supply your own legally dumped game files locally to build the guest library and play.
 
