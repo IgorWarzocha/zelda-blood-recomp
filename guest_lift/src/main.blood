@@ -158,6 +158,7 @@ fn run_emit(args: [str]) needs { std.sys.Fs, std.sys.Stdio, llvm_sys.LlvmRaw, st
     let out_dir = args[4]
     let jobs: u64 = 8u64
     let opt = "O1"
+    let cpu = "native"
     let verify = false
     let i: u64 = 5u64
     while i < args.len() {
@@ -170,6 +171,9 @@ fn run_emit(args: [str]) needs { std.sys.Fs, std.sys.Stdio, llvm_sys.LlvmRaw, st
         } else if a == "--opt" && i + 1u64 < args.len() {
             opt = args[i + 1u64].clone()
             i += 2u64
+        } else if a == "--cpu" && i + 1u64 < args.len() {
+            cpu = args[i + 1u64].clone()
+            i += 2u64
         } else if a == "--verify" {
             verify = true
             i += 1u64
@@ -180,7 +184,7 @@ fn run_emit(args: [str]) needs { std.sys.Fs, std.sys.Stdio, llvm_sys.LlvmRaw, st
             fail err_msg("unknown emit argument: $a")
         }
     }
-    let res = emit_module_llvm(manifest, exefs_dir, mod_name, out_dir, jobs, opt, verify)?
+    let res = emit_module_llvm(manifest, exefs_dir, mod_name, out_dir, jobs, opt, verify, cpu)?
     let list_buf = std.bytes.Bytes.new()
     for j in 0..res.objects.len() {
         list_buf.push_str(res.objects[j])
@@ -208,6 +212,7 @@ fn run_build(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, ll
     let tick_hz: u32 = 31250000u32
     let jobs: u64 = 16u64
     let opt = "O1"
+    let cpu = "native"
     let verify = false
     let execution_revision: Option<str> = .None
     let layout_profile: Option<str> = .None
@@ -257,6 +262,9 @@ fn run_build(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, ll
         } else if a == "--opt" && i + 1u64 < args.len() {
             opt = args[i + 1u64].clone()
             i += 2u64
+        } else if a == "--cpu" && i + 1u64 < args.len() {
+            cpu = args[i + 1u64].clone()
+            i += 2u64
         } else if a == "--verify" {
             verify = true
             i += 1u64
@@ -283,7 +291,7 @@ fn run_build(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, ll
     let modules = mods_arg.split(",")
     let opts = BuildOptions {
         exefs_dir, patches_path, expected_path, out_path, bridge_lib,
-        gateway_asm, continuation_asm, clang, tick_hz, jobs, opt, verify,
+        gateway_asm, continuation_asm, clang, tick_hz, jobs, opt, cpu, verify,
         execution_revision, layout_profile, layout_profile_dso, modules,
     }
     run_build_pipeline(opts)?

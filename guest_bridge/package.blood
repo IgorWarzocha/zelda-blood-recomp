@@ -8,7 +8,7 @@ Package {
         symbols: ["zg_br_*", "bridge_*", "cg_*"]
         linux: Link {
             c_sources: ["csrc/bridge_sys.c"]
-            c_flags: ["-fPIC"]
+            c_flags: ["-fPIC", "-O3"]
         }
     }
 }

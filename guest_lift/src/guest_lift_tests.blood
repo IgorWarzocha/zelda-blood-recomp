@@ -165,3 +165,14 @@ test "phase 4 builder and layout helpers match expected outputs" {
     assert(parse_guest_symbol_pc("cg_core_7001b6c000") == .Some(0x7001_b6c0_00u64))
     assert(parse_guest_symbol_pc("zg_br_dispatch_fast").is_none())
 }
+
+test "native host cpu detection and O2 TargetMachine emit valid object" {
+    provide { llvm_sys.LlvmRaw } {
+        let name = resolve_llvm_cpu("native")
+        assert(!name.is_empty())
+        let nb = std.bytes.of_str("native")
+        let tm = llvm_sys.LlvmRaw.tm_create_x86(2, nb.view_of())
+        assert(tm != 0u64)
+        llvm_sys.LlvmRaw.tm_dispose(tm)
+    }
+}

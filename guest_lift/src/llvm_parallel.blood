@@ -5,11 +5,13 @@ namespace guest_lift
 pub const SHARD_ENTRIES: u64 = 512u64
 pub const HUGE_FN_BYTES: u64 = 4096u64
 pub const TIER_FAST_BYTES: u64 = 16384u64
+pub const HOT_CLUSTER_MAX: u64 = 1024u64
 pub const FAST_TIER_PASSES: str = "function(mem2reg)"
 
 pub struct ShardWork {
     pub id: u64
     pub is_proc: bool
+    pub is_hot_cluster: bool
     pub proc_idx: u64
     pub start: u64
     pub end: u64
@@ -29,6 +31,23 @@ pub struct EmitResult {
     pub admitted: u64
     pub rejected: u64
     pub shims: u64
+    pub hot_cluster_count: u64
+}
+
+pub fn resolve_llvm_cpu(cpu: str) -> str needs { llvm_sys.LlvmRaw } {
+    if cpu.is_empty() || cpu == "native" {
+        let buf: Vec<u8> = Vec.filled(128u64, 0u8)
+        let n = llvm_sys.LlvmRaw.host_cpu_name(mut buf)
+        if n > 0u64 {
+            let name = std.text.from_utf8_lossy(buf.slice(0u64, n))
+            if !name.is_empty() {
+                return name
+            }
+        }
+        "x86-64-v3"
+    } else {
+        cpu.clone()
+    }
 }
 
 fn pad4_u64(v: u64) -> str {
@@ -48,6 +67,7 @@ fn emit_one_shard(
     thunks: Map<u64, IndirectThunk>,
     closed_leaves: Set<u64>,
     procs: [ProvedProcedure],
+    hot_cluster_indices: [u64],
     work: ShardWork,
     out_dir: str,
     passes: str,
@@ -79,6 +99,29 @@ fn emit_one_shard(
             })
         }
         admitted += proc.entries.len()
+    } else if work.is_hot_cluster {
+        let empty_ctrl = Continuations.empty()
+        for ci in 0..hot_cluster_indices.len() {
+            let i = hot_cluster_indices[ci]
+            let (entry, end) = module_bounds(mod_, i)
+            let ctrl = controls.lookup(entry) ?? empty_ctrl.clone()
+            match try discover_region_continuations(space, entry, end, ctrl) {
+                .Ok(reg) => {
+                    emit_region_fn(mut shard, env, thunks, closed_leaves, reg, ctrl)
+                    shims.push(ShimEntry {
+                        pc: entry,
+                        core_pc: entry,
+                        setjmp_sites: ctrl.setjmp.len().to_u32(),
+                        has_selector: false,
+                        selector: 0u32,
+                    })
+                    admitted += 1u64
+                }
+                .Err(_) => {
+                    rejected += 1u64
+                }
+            }
+        }
     } else {
         let empty_ctrl = Continuations.empty()
         for i in work.start..work.end {
@@ -132,10 +175,11 @@ pub fn emit_module_llvm(
     out_dir: str,
     jobs: u64,
     opt: str,
-    verify: bool
+    verify: bool,
+    cpu: str
 ) -> EmitResult needs { std.sys.Fs, llvm_sys.LlvmRaw, std.tasks.Tasks } fails { Error } {
     let empty_hot: Set<u64> = Set.new()
-    emit_module_llvm_with_hot(manifest, exefs_dir, mod_name, out_dir, jobs, opt, verify, empty_hot)?
+    emit_module_llvm_with_hot(manifest, exefs_dir, mod_name, out_dir, jobs, opt, verify, cpu, empty_hot)?
 }
 
 pub fn emit_module_llvm_with_hot(
@@ -146,6 +190,7 @@ pub fn emit_module_llvm_with_hot(
     jobs: u64,
     opt: str,
     verify: bool,
+    cpu: str,
     hot_pcs: Set<u64>
 ) -> EmitResult needs { std.sys.Fs, llvm_sys.LlvmRaw, std.tasks.Tasks } fails { Error } {
     let mod_ = find_manifest_module(manifest, mod_name)?
@@ -234,13 +279,69 @@ pub fn emit_module_llvm_with_hot(
     }
     sort_dedup_u64(mut all_entries_vec)
 
-    // Partition standalone entries (excluding procedure members) into shards.
-    // Isolate huge (>= 4 KiB) and hot entries into single-entry shards, and sort by
-    // quadratic instruction weight (LPT) so monster functions start at t=0.
+    // Bundle profiled hot functions with the closed leaf helpers they directly call
+    // into one -O2 LLVM module so LLVM inlines across guest call boundaries.
+    let hot_cluster_indices: Vec<u64> = []
+    let hot_cluster_members: Set<u64> = Set.new()
+    if want_hot {
+        let entry_idx_map: Map<u64, u64> = Map.new()
+        for i in 0..mod_.entries.len() {
+            entry_idx_map.insert(mod_.entries[i], i)
+        }
+        let bfs: Vec<u64> = []
+        for i in 0..mod_.entries.len() {
+            let (e0, end0) = module_bounds(mod_, i)
+            if hot_pcs.contains(e0) && !proc_members.contains(e0) && end0 - e0 < TIER_FAST_BYTES {
+                if hot_cluster_indices.len() >= HOT_CLUSTER_MAX { break }
+                hot_cluster_indices.push(i)
+                hot_cluster_members.insert(e0)
+                bfs.push(i)
+            }
+        }
+        let q_pos: u64 = 0u64
+        while q_pos < bfs.len() && hot_cluster_indices.len() < HOT_CLUSTER_MAX {
+            let cur_i = bfs[q_pos]
+            q_pos += 1u64
+            let (ce, cend) = module_bounds(mod_, cur_i)
+            let ctrl = controls.lookup(ce) ?? empty_ctrl.clone()
+            match try discover_region_continuations(space, ce, cend, ctrl) {
+                .Ok(reg) => {
+                    let callees = direct_call_targets(reg.insns.view_of())
+                    for ci in 0..callees.len() {
+                        if hot_cluster_indices.len() >= HOT_CLUSTER_MAX { break }
+                        let t = callees[ci]
+                        if closed_leaves.contains(t) && !proc_members.contains(t) && !hot_cluster_members.contains(t) {
+                            if entry_idx_map.lookup(t) is .Some(ti) {
+                                let (te, tend) = module_bounds(mod_, ti)
+                                if tend - te < TIER_FAST_BYTES {
+                                    hot_cluster_indices.push(ti)
+                                    hot_cluster_members.insert(t)
+                                    bfs.push(ti)
+                                }
+                            }
+                        }
+                    }
+                }
+                .Err(_) => ()
+            }
+        }
+    }
+    let hot_cluster_count = hot_cluster_indices.len()
+
+    // Partition standalone entries (excluding procedure and hot-cluster members) into shards.
+    // Isolate huge (>= 4 KiB) and remaining hot entries into single-entry shards, and sort by
+    // quadratic instruction weight (LPT) so monster functions and the hot cluster start at t=0.
     // Cold functions >= 16 KiB use the fast tier (mem2reg + CodeGenLevelNone) to
     // avoid LLVM's quadratic single-core -O1 tail.
     let shards: Vec<ShardWork> = []
     let next_id: u64 = 0u64
+    if !hot_cluster_indices.is_empty() {
+        shards.push(ShardWork {
+            id: next_id, is_proc: false, is_hot_cluster: true, proc_idx: 0u64,
+            start: 0u64, end: 0u64, weight: std.u64.MAX, fast_tier: false, hot_tier: true,
+        })
+        next_id += 1u64
+    }
     for pi in 0..procs.len() {
         let pr = procs[pi]
         let is_hot = false
@@ -251,13 +352,13 @@ pub fn emit_module_llvm_with_hot(
         let fast_tier = !is_hot && bytes >= TIER_FAST_BYTES
         let hot_tier = is_hot && want_hot
         let w = quad_weight_bytes(bytes)
-        shards.push(ShardWork { id: next_id, is_proc: true, proc_idx: pi, start: 0u64, end: 0u64, weight: w, fast_tier, hot_tier })
+        shards.push(ShardWork { id: next_id, is_proc: true, is_hot_cluster: false, proc_idx: pi, start: 0u64, end: 0u64, weight: w, fast_tier, hot_tier })
         next_id += 1u64
     }
     let idx: u64 = 0u64
     let n_entries = mod_.entries.len()
     while idx < n_entries {
-        if proc_members.contains(mod_.entries[idx]) {
+        if proc_members.contains(mod_.entries[idx]) || hot_cluster_members.contains(mod_.entries[idx]) {
             idx += 1u64
             continue
         }
@@ -268,7 +369,7 @@ pub fn emit_module_llvm_with_hot(
             let fast_tier = !is_hot && bytes0 >= TIER_FAST_BYTES
             let hot_tier = is_hot && want_hot
             shards.push(ShardWork {
-                id: next_id, is_proc: false, proc_idx: 0u64, start: idx, end: idx + 1u64,
+                id: next_id, is_proc: false, is_hot_cluster: false, proc_idx: 0u64, start: idx, end: idx + 1u64,
                 weight: quad_weight_bytes(bytes0), fast_tier, hot_tier,
             })
             next_id += 1u64
@@ -278,7 +379,7 @@ pub fn emit_module_llvm_with_hot(
         let s_start = idx
         let count: u64 = 0u64
         let weight: u64 = 0u64
-        while idx < n_entries && count < SHARD_ENTRIES && !proc_members.contains(mod_.entries[idx]) {
+        while idx < n_entries && count < SHARD_ENTRIES && !proc_members.contains(mod_.entries[idx]) && !hot_cluster_members.contains(mod_.entries[idx]) {
             let (ec, endc) = module_bounds(mod_, idx)
             if hot_pcs.contains(ec) || endc - ec >= HUGE_FN_BYTES {
                 break
@@ -288,7 +389,7 @@ pub fn emit_module_llvm_with_hot(
             count += 1u64
         }
         shards.push(ShardWork {
-            id: next_id, is_proc: false, proc_idx: 0u64, start: s_start, end: idx,
+            id: next_id, is_proc: false, is_hot_cluster: false, proc_idx: 0u64, start: s_start, end: idx,
             weight, fast_tier: false, hot_tier: false,
         })
         next_id += 1u64
@@ -315,18 +416,21 @@ pub fn emit_module_llvm_with_hot(
     let ctrl_ref = controls
     let th_ref = thunks
     let pr_ref = procs.view_of()
+    let hc_ref = hot_cluster_indices.view_of()
     let sh_ref = shards.view_of()
+    let cpu_bytes = std.bytes.of_str(cpu)
+    let cpu_view = cpu_bytes.view_of()
 
     if n_workers <= 1u64 {
-        let tm_opt = llvm_sys.LlvmRaw.tm_create_x86_v3(opt_level)
-        if tm_opt == 0u64 { fail err_msg("failed to create LLVM x86-64-v3 TargetMachine") }
+        let tm_opt = llvm_sys.LlvmRaw.tm_create_x86(opt_level, cpu_view)
+        if tm_opt == 0u64 { fail err_msg("failed to create LLVM TargetMachine for cpu=$cpu") }
         defer llvm_sys.LlvmRaw.tm_dispose(tm_opt)
         let own_fast = opt_level != 0
-        let tm_fast = if own_fast { llvm_sys.LlvmRaw.tm_create_x86_v3(0) } else { tm_opt }
+        let tm_fast = if own_fast { llvm_sys.LlvmRaw.tm_create_x86(0, cpu_view) } else { tm_opt }
         if tm_fast == 0u64 { fail err_msg("failed to create LLVM fast TargetMachine") }
         defer { if own_fast { llvm_sys.LlvmRaw.tm_dispose(tm_fast) } }
         let own_hot = want_hot && opt_level != 2
-        let tm_hot = if own_hot { llvm_sys.LlvmRaw.tm_create_x86_v3(2) } else { tm_opt }
+        let tm_hot = if own_hot { llvm_sys.LlvmRaw.tm_create_x86(2, cpu_view) } else { tm_opt }
         if tm_hot == 0u64 { fail err_msg("failed to create LLVM hot TargetMachine") }
         defer { if own_hot { llvm_sys.LlvmRaw.tm_dispose(tm_hot) } }
         for si in 0..sh_ref.len() {
@@ -339,7 +443,7 @@ pub fn emit_module_llvm_with_hot(
                 (passes.clone(), tm_opt)
             }
             let (objs, adm, rej, shm) = emit_one_shard(
-                mod_name, sp_ref, mod_ref, ctrl_ref, all_entries, th_ref, cl_ref, pr_ref,
+                mod_name, sp_ref, mod_ref, ctrl_ref, all_entries, th_ref, cl_ref, pr_ref, hc_ref,
                 sw, out_dir, s_passes, s_tm, verify
             )?
             std.sync.Shared.with_mutex(q, { mut st =>
@@ -356,11 +460,11 @@ pub fn emit_module_llvm_with_hot(
                 handles.push_linear(fork {
                     let mq = q.share()
                     defer mq.release_mutex()
-                    let tm_opt = llvm_sys.LlvmRaw.tm_create_x86_v3(opt_level)
+                    let tm_opt = llvm_sys.LlvmRaw.tm_create_x86(opt_level, cpu_view)
                     let own_fast = opt_level != 0
-                    let tm_fast = if tm_opt != 0u64 && own_fast { llvm_sys.LlvmRaw.tm_create_x86_v3(0) } else { tm_opt }
+                    let tm_fast = if tm_opt != 0u64 && own_fast { llvm_sys.LlvmRaw.tm_create_x86(0, cpu_view) } else { tm_opt }
                     let own_hot = want_hot && opt_level != 2
-                    let tm_hot = if tm_opt != 0u64 && own_hot { llvm_sys.LlvmRaw.tm_create_x86_v3(2) } else { tm_opt }
+                    let tm_hot = if tm_opt != 0u64 && own_hot { llvm_sys.LlvmRaw.tm_create_x86(2, cpu_view) } else { tm_opt }
                     if tm_opt == 0u64 || tm_fast == 0u64 || tm_hot == 0u64 {
                         if tm_hot != 0u64 && own_hot { llvm_sys.LlvmRaw.tm_dispose(tm_hot) }
                         if tm_fast != 0u64 && own_fast { llvm_sys.LlvmRaw.tm_dispose(tm_fast) }
@@ -392,7 +496,7 @@ pub fn emit_module_llvm_with_hot(
                                 (passes.clone(), tm_opt)
                             }
                             match try emit_one_shard(
-                                mod_name, sp_ref, mod_ref, ctrl_ref, all_entries, th_ref, cl_ref, pr_ref,
+                                mod_name, sp_ref, mod_ref, ctrl_ref, all_entries, th_ref, cl_ref, pr_ref, hc_ref,
                                 sw, out_dir, s_passes, s_tm, verify
                             ) {
                                 .Ok((objs, adm, rej, shm)) => {
@@ -434,5 +538,5 @@ pub fn emit_module_llvm_with_hot(
         fail err_msg(msg)
     }
     out_objs.sort()
-    EmitResult { objects: move out_objs, admitted: adm_tot, rejected: rej_tot, shims: shm_tot }
+    EmitResult { objects: move out_objs, admitted: adm_tot, rejected: rej_tot, shims: shm_tot, hot_cluster_count }
 }

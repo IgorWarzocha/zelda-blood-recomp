@@ -62,7 +62,9 @@ pub shareable extern service LlvmRaw {
     fn module_dispose(m: u64) = "zllvm_module_dispose";
     fn builder_create(ctx: u64) -> u64 = "zllvm_builder_create";
     fn builder_dispose(b: u64) = "zllvm_builder_dispose";
+    fn tm_create_x86(opt_level: i32, cpu: [u8]) -> u64 = "zllvm_tm_create_x86";
     fn tm_create_x86_v3(opt_level: i32) -> u64 = "zllvm_tm_create_x86_v3";
+    fn host_cpu_name(@ptr mut out: [u8]) -> u64 = "zllvm_host_cpu_name";
     fn tm_dispose(tm: u64) = "zllvm_tm_dispose";
     fn module_setup_tm(m: u64, tm: u64) = "zllvm_module_setup_tm";
 

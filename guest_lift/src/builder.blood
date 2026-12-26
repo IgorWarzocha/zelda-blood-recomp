@@ -17,6 +17,7 @@ pub struct BuildOptions {
     pub tick_hz: u32
     pub jobs: u64
     pub opt: str
+    pub cpu: str
     pub verify: bool
     pub execution_revision: Option<str>
     pub layout_profile: Option<str>
@@ -172,6 +173,7 @@ fn emit_product_json(
     so_sha: str,
     build_id: str,
     opt: str,
+    cpu: str,
     jobs: u64,
     layout_mode: str,
     layout_reason: str
@@ -183,6 +185,7 @@ fn emit_product_json(
     buf.push_str("  \"backend\": \"rust-native\",\n")
     buf.push_str("  \"emitter\": \"blood-llvm\",\n")
     buf.push_str("  \"opt\": ${json_quote(opt)},\n")
+    buf.push_str("  \"cpu\": ${json_quote(cpu)},\n")
     buf.push_str("  \"jobs\": $jobs,\n")
     buf.push_str("  \"execution_revision\": ${json_quote(revision)},\n")
     buf.push_str("  \"manifest\": ${json_quote(manifest_sha)},\n")
@@ -297,12 +300,13 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     run_tool(opts.clang, ct_args, "assemble continuation.s")?
 
     // 6. Parallel tiered LLVM + entry shim emission for every module
+    let resolved_cpu = resolve_llvm_cpu(opts.cpu)
     let emitted_objs: Vec<str> = []
     for mi in 0..manifest.modules.len() {
         let mname = manifest.modules[mi].name.clone()
-        log_build("emitting $mname (opt=${opts.opt}, jobs=${opts.jobs})")
+        log_build("emitting $mname (opt=${opts.opt}, cpu=$resolved_cpu, jobs=${opts.jobs})")
         let res = emit_module_llvm_with_hot(
-            manifest, opts.exefs_dir, mname, obj_dir, opts.jobs, opts.opt, opts.verify, profile.hot_pcs
+            manifest, opts.exefs_dir, mname, obj_dir, opts.jobs, opts.opt, opts.verify, resolved_cpu, profile.hot_pcs
         )?
         let list_buf = std.bytes.Bytes.new()
         for j in 0..res.objects.len() {
@@ -315,7 +319,7 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
         std.sys.Fs.write_atomic(list_path, list_buf.view_of()) catch {
             std.sys.IoError { .. } => fail err_msg("failed to write $list_path")
         }
-        log_build("$mname objects=${res.objects.len()} admitted=${res.admitted} rejected=${res.rejected}")
+        log_build("$mname objects=${res.objects.len()} admitted=${res.admitted} rejected=${res.rejected} hot_cluster=${res.hot_cluster_count}")
     }
 
     // 7. Write exports.map, link.rsp, and optional symbol ordering file
@@ -401,7 +405,7 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     let receipt_path = std.path.join(work_dir, "execution-product.json")
     emit_product_json(
         receipt_path, revision, manifest_sha, expected_sha, obj_hashes.view_of(),
-        compiler_path, compiler_sha, so_sha, info.build_id, opts.opt, opts.jobs,
+        compiler_path, compiler_sha, so_sha, info.build_id, opts.opt, resolved_cpu, opts.jobs,
         layout_mode, layout_reason
     )?
 

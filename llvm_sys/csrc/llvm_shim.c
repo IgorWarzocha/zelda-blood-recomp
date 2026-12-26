@@ -93,22 +93,54 @@ void zllvm_builder_dispose(uint64_t b) {
     LLVMDisposeBuilder((LLVMBuilderRef)(uintptr_t)b);
 }
 
-uint64_t zllvm_tm_create_x86_v3(int32_t opt_level) {
+uint64_t zllvm_tm_create_x86(int32_t opt_level, const uint8_t *cpu, size_t cpu_len) {
     if (zllvm_init_x86() != 0) return 0;
     LLVMCodeGenOptLevel lvl = LLVMCodeGenLevelLess;
     if (opt_level <= 0) lvl = LLVMCodeGenLevelNone;
     else if (opt_level == 2) lvl = LLVMCodeGenLevelDefault;
     else if (opt_level >= 3) lvl = LLVMCodeGenLevelAggressive;
 
+    char stack[256];
+    char *cpu_c = dup_cstr(cpu, cpu_len, stack);
+    char *host_cpu = NULL;
+    char *host_feats = NULL;
+    const char *use_cpu = cpu_c;
+    const char *use_feats = "";
+
+    if (cpu_len == 0 || strcmp(cpu_c, "native") == 0) {
+        host_cpu = LLVMGetHostCPUName();
+        host_feats = LLVMGetHostCPUFeatures();
+        use_cpu = (host_cpu && host_cpu[0]) ? host_cpu : kCpu;
+        use_feats = host_feats ? host_feats : kFeatures;
+    } else if (strcmp(cpu_c, "x86-64-v3") == 0) {
+        use_cpu = kCpu;
+        use_feats = kFeatures;
+    }
+
     LLVMTargetMachineOptionsRef opts = LLVMCreateTargetMachineOptions();
-    LLVMTargetMachineOptionsSetCPU(opts, kCpu);
-    LLVMTargetMachineOptionsSetFeatures(opts, kFeatures);
+    LLVMTargetMachineOptionsSetCPU(opts, use_cpu);
+    LLVMTargetMachineOptionsSetFeatures(opts, use_feats);
     LLVMTargetMachineOptionsSetCodeGenOptLevel(opts, lvl);
     LLVMTargetMachineOptionsSetRelocMode(opts, LLVMRelocPIC);
     LLVMTargetMachineOptionsSetCodeModel(opts, LLVMCodeModelDefault);
     LLVMTargetMachineRef tm = LLVMCreateTargetMachineWithOptions(g_x86_target, kTriple, opts);
     LLVMDisposeTargetMachineOptions(opts);
+    if (host_cpu) LLVMDisposeMessage(host_cpu);
+    if (host_feats) LLVMDisposeMessage(host_feats);
+    free_cstr(cpu_c, stack);
     return (uint64_t)(uintptr_t)tm;
+}
+
+uint64_t zllvm_tm_create_x86_v3(int32_t opt_level) {
+    return zllvm_tm_create_x86(opt_level, (const uint8_t *)kCpu, strlen(kCpu));
+}
+
+size_t zllvm_host_cpu_name(uint8_t *out, size_t cap) {
+    char *host_cpu = LLVMGetHostCPUName();
+    if (!host_cpu) return 0;
+    size_t n = copy_err(host_cpu, out, cap);
+    LLVMDisposeMessage(host_cpu);
+    return n;
 }
 
 void zllvm_tm_dispose(uint64_t tm) {
