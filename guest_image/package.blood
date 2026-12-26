@@ -1,3 +1,4 @@
 Package {
     name: "guest_image"
+    entry: "guest_image.main"
 }

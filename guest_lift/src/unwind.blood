@@ -1,0 +1,487 @@
+namespace guest_lift
+
+// `.eh_frame_hdr`, CIE/FDE procedure extents, and LSDA landing pads
+// (matching `compiled-guest/codegen/recomp/unwind.py`, `module.py`, and `jumptables.py`).
+
+@derive(Copy, Eq)
+pub struct RangeU64 {
+    pub start: u64
+    pub end: u64
+}
+
+@derive(Copy, Eq)
+pub struct EhRecord {
+    pub entry: u64
+    pub record_off: u64
+}
+
+pub struct LandingPad {
+    pub addr: u64
+    pub call_sites: Vec<RangeU64>
+}
+
+@overflow(wrap)
+fn read_uleb(img: [u8], off: u64, end: u64) -> Option<(u64, u64)> {
+    let val: u64 = 0u64
+    let shift: u64 = 0u64
+    let o = off
+    while shift < 70u64 {
+        if o >= end {
+            return .None
+        }
+        let b = img[o]
+        o += 1u64
+        val = val | ((b & 0x7fu8).to_u64() << shift)
+        if (b & 0x80u8) == 0u8 {
+            return .Some((val, o))
+        }
+        shift += 7u64
+    }
+    .None
+}
+
+@overflow(wrap)
+fn read_sleb(img: [u8], off: u64, end: u64) -> Option<(i64, u64)> {
+    let .Some((val, o2)) = read_uleb(img, off, end) else { return .None }
+    let n = (o2 - off) * 7u64
+    if n > 0u64 && n < 64u64 && ((val >> (n - 1u64)) & 1u64) != 0u64 {
+        .Some((val.to_i64() - (1i64 << n.to_i64()), o2))
+    } else {
+        .Some((val.to_i64(), o2))
+    }
+}
+
+@overflow(wrap)
+fn read_hdr_encoded(img: [u8], off: u64, enc: u8, pc_base: u64) -> Option<(i64, u64)> {
+    let fmt = enc & 0x0fu8
+    let app = enc & 0x70u8
+    let v: i64 = 0i64
+    let sz: u64 = 0u64
+    if fmt == 0x0bu8 {
+        let .Some(x) = rt_module.read_i32_le(img, off) else { return .None }
+        v = x.to_i64()
+        sz = 4u64
+    } else if fmt == 0x03u8 {
+        let .Some(x) = rt_module.read_u32_le(img, off) else { return .None }
+        v = x.to_u64().to_i64()
+        sz = 4u64
+    } else if fmt == 0x0cu8 {
+        let .Some(x) = rt_module.read_i64_le(img, off) else { return .None }
+        v = x
+        sz = 8u64
+    } else if fmt == 0x04u8 {
+        let .Some(x) = rt_module.read_u64_le(img, off) else { return .None }
+        v = x.to_i64()
+        sz = 8u64
+    } else {
+        return .None
+    }
+    if app == 0x10u8 {
+        v = v + off.to_i64()
+    } else if app == 0x30u8 {
+        v = v + pc_base.to_i64()
+    }
+    .Some((v, sz))
+}
+
+@overflow(wrap)
+fn read_dwarf_enc(img: [u8], off: u64, enc: u8) -> Option<(i64, u64)> {
+    if enc == 0xffu8 {
+        return .Some((0i64, off))
+    }
+    let fmt = enc & 0x0fu8
+    let v: i64 = 0i64
+    let o2 = off
+    if fmt == 0x01u8 {
+        let .Some((u, next)) = read_uleb(img, off, img.len()) else { return .None }
+        v = u.to_i64()
+        o2 = next
+    } else if fmt == 0x09u8 {
+        let .Some((s, next)) = read_sleb(img, off, img.len()) else { return .None }
+        v = s
+        o2 = next
+    } else if fmt == 0x00u8 || fmt == 0x04u8 {
+        let .Some(x) = rt_module.read_u64_le(img, off) else { return .None }
+        v = x.to_i64()
+        o2 = off + 8u64
+    } else if fmt == 0x0cu8 {
+        let .Some(x) = rt_module.read_i64_le(img, off) else { return .None }
+        v = x
+        o2 = off + 8u64
+    } else if fmt == 0x02u8 {
+        if off + 2u64 > img.len() { return .None }
+        v = (img[off].to_u64() | (img[off + 1u64].to_u64() << 8u64)).to_i64()
+        o2 = off + 2u64
+    } else if fmt == 0x0au8 {
+        if off + 2u64 > img.len() { return .None }
+        let raw = img[off].to_u64() | (img[off + 1u64].to_u64() << 8u64)
+        v = sext64(raw, 16u32)
+        o2 = off + 2u64
+    } else if fmt == 0x03u8 {
+        let .Some(x) = rt_module.read_u32_le(img, off) else { return .None }
+        v = x.to_u64().to_i64()
+        o2 = off + 4u64
+    } else if fmt == 0x0bu8 {
+        let .Some(x) = rt_module.read_i32_le(img, off) else { return .None }
+        v = x.to_i64()
+        o2 = off + 4u64
+    } else {
+        return .None
+    }
+    if (enc & 0x70u8) == 0x10u8 {
+        v = v + off.to_i64()
+    }
+    .Some((v, o2))
+}
+
+@overflow(wrap)
+pub fn eh_frame_records(img: [u8], base: u64, eh_start: u64) -> Vec<EhRecord> {
+    let out: Vec<EhRecord> = []
+    if eh_start == 0u64 || eh_start + 4u64 > img.len() {
+        return out
+    }
+    let ptr_enc = img[eh_start + 1u64]
+    let cnt_enc = img[eh_start + 2u64]
+    let tbl_enc = img[eh_start + 3u64]
+    let off = eh_start + 4u64
+    let .Some((_, sz0)) = read_hdr_encoded(img, off, ptr_enc, eh_start) else { return out }
+    off += sz0
+    let .Some((cnt_i64, sz1)) = read_hdr_encoded(img, off, cnt_enc, eh_start) else { return out }
+    off += sz1
+    if cnt_i64 <= 0i64 {
+        return out
+    }
+    let count = cnt_i64.to_u64()
+    out.reserve(count)
+    for _ in 0..count {
+        let .Some((loc, sza)) = read_hdr_encoded(img, off, tbl_enc, eh_start) else { break }
+        off += sza
+        let .Some((rec, szb)) = read_hdr_encoded(img, off, tbl_enc, eh_start) else { break }
+        off += szb
+        out.push(EhRecord {
+            entry: (base.to_i64() + loc).to_u64(),
+            record_off: rec.to_u64(),
+        })
+    }
+    out
+}
+
+@overflow(wrap)
+fn fde_encoding(img: [u8], cie: u64, record: u64) -> Option<u8> {
+    if record < 9u64 || cie > record - 9u64 {
+        return .None
+    }
+    let .Some(length32) = rt_module.read_u32_le(img, cie) else { return .None }
+    let .Some(ident) = rt_module.read_u32_le(img, cie + 4u64) else { return .None }
+    let length = length32.to_u64()
+    let end = cie + 4u64 + length
+    if ident != 0u32 || length < 9u64 || end > record {
+        return .None
+    }
+    let o = cie + 8u64
+    if img[o] != 1u8 {
+        return .None
+    }
+    o += 1u64
+    let aug_start = o
+    while o < end && img[o] != 0u8 {
+        o += 1u64
+    }
+    if o >= end {
+        return .None
+    }
+    let aug_end = o
+    if aug_end == aug_start || img[aug_start] != 'z' {
+        return .None
+    }
+    // Check uniqueness of augmentation chars.
+    for i in aug_start..aug_end {
+        for j in (i + 1u64)..aug_end {
+            if img[i] == img[j] {
+                return .None
+            }
+        }
+    }
+    o += 1u64
+    let .Some((_, o1)) = read_uleb(img, o, end) else { return .None }
+    let .Some((_, o2)) = read_uleb(img, o1, end) else { return .None }
+    if o2 >= end {
+        return .None
+    }
+    let .Some((size, o3)) = read_uleb(img, o2 + 1u64, end) else { return .None }
+    let aug_data_end = o3 + size
+    if aug_data_end > end {
+        return .None
+    }
+    let p = o3
+    let encoding: Option<u8> = .None
+    for i in (aug_start + 1u64)..aug_end {
+        let kind = img[i]
+        if kind == 'R' {
+            if p >= aug_data_end { return .None }
+            encoding = .Some(img[p])
+            p += 1u64
+        } else if kind == 'L' {
+            if p >= aug_data_end { return .None }
+            p += 1u64
+        } else if kind == 'P' {
+            if p >= aug_data_end { return .None }
+            let pointer = img[p]
+            p += 1u64
+            let fmt = pointer & 0x0fu8
+            let app = pointer & 0x70u8
+            if pointer == 0xffu8 || (app != 0u8 && app != 0x10u8 && app != 0x30u8) {
+                return .None
+            }
+            let width: u64 = if fmt == 0x00u8 || fmt == 0x04u8 || fmt == 0x0cu8 {
+                8u64
+            } else if fmt == 0x03u8 || fmt == 0x0bu8 {
+                4u64
+            } else {
+                return .None
+            }
+            if p + width > aug_data_end {
+                return .None
+            }
+            p += width
+        } else if kind != 'B' && kind != 'G' {
+            return .None
+        }
+    }
+    if p == aug_data_end { encoding } else { .None }
+}
+
+@overflow(wrap)
+fn procedure_extent(img: [u8], base: u64, entry: u64, record: u64, text_lo: u64, text_hi: u64) -> Option<u64> {
+    if img.len() < 17u64 || record > img.len() - 17u64 {
+        return .None
+    }
+    let .Some(len32) = rt_module.read_u32_le(img, record) else { return .None }
+    let .Some(dist32) = rt_module.read_u32_le(img, record + 4u64) else { return .None }
+    let length = len32.to_u64()
+    let dist = dist32.to_u64()
+    if length < 13u64 || record + 4u64 + length > img.len() || dist > record + 4u64 {
+        return .None
+    }
+    let cie = record + 4u64 - dist
+    if fde_encoding(img, cie, record) != .Some(0x1bu8) {
+        return .None
+    }
+    let .Some(rel) = rt_module.read_i32_le(img, record + 8u64) else { return .None }
+    let .Some(sz) = rt_module.read_i32_le(img, record + 12u64) else { return .None }
+    let computed_entry = (base.to_i64() + (record + 8u64).to_i64() + rel.to_i64()).to_u64()
+    let end = (entry.to_i64() + sz.to_i64()).to_u64()
+    if computed_entry == entry
+        && text_lo <= entry
+        && entry < end
+        && end <= text_hi
+        && (entry & 3u64) == 0u64
+        && (end & 3u64) == 0u64
+    {
+        .Some(end)
+    } else {
+        .None
+    }
+}
+
+fn lower_bound_u64(xs: [u64], target: u64) -> u64 {
+    let lo: u64 = 0u64
+    let hi = xs.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        if xs[mid] < target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pub fn original_procedures(
+    img: [u8],
+    base: u64,
+    eh_start: u64,
+    text_lo: u64,
+    text_hi: u64,
+    entries: [u64]
+) -> Vec<RangeU64> {
+    let records = eh_frame_records(img, base, eh_start)
+    let raw: Vec<RangeU64> = []
+    for i in 0..records.len() {
+        let r = records[i]
+        if procedure_extent(img, base, r.entry, r.record_off, text_lo, text_hi) is .Some(end) {
+            raw.push(RangeU64 { start: r.entry, end })
+        }
+    }
+    raw.sort_by { a, b =>
+        if a.start < b.start {
+            .Less
+        } else if a.start > b.start {
+            .Greater
+        } else if a.end < b.end {
+            .Less
+        } else if a.end > b.end {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let uniq: Vec<RangeU64> = []
+    for i in 0..raw.len() {
+        if i == 0u64 || raw[i].start != raw[i - 1u64].start || raw[i].end != raw[i - 1u64].end {
+            uniq.push(raw[i])
+        }
+    }
+    let out: Vec<RangeU64> = []
+    let prev_end = text_lo
+    for i in 0..uniq.len() {
+        let e = uniq[i].start
+        let end = uniq[i].end
+        let overlaps_prev = e < prev_end
+        if end > prev_end {
+            prev_end = end
+        }
+        let overlaps_next = i + 1u64 < uniq.len() && uniq[i + 1u64].start < end
+        if overlaps_prev || overlaps_next {
+            continue
+        }
+        let first = lower_bound_u64(entries, e)
+        if first == entries.len() || entries[first] != e {
+            continue
+        }
+        if lower_bound_u64(entries, end) - first < 2u64 {
+            continue
+        }
+        out.push(RangeU64 { start: e, end })
+    }
+    out
+}
+
+@derive(Copy, Eq)
+struct CieInfo {
+    r_enc: u8
+    l_enc: u8
+    has_l: bool
+}
+
+@overflow(wrap)
+fn parse_lsda(img: [u8], off_in: u64, func_rel: i64, base: u64, mut pad_map: Map<u64, Vec<RangeU64>>) {
+    if off_in >= img.len() {
+        return
+    }
+    let lp_enc = img[off_in]
+    let .Some((lpstart_raw, o0)) = read_dwarf_enc(img, off_in + 1u64, lp_enc) else { return }
+    let lpstart = if lp_enc == 0xffu8 { func_rel } else { lpstart_raw }
+    if o0 >= img.len() {
+        return
+    }
+    let tt_enc = img[o0]
+    let o1 = o0 + 1u64
+    if tt_enc != 0xffu8 {
+        let .Some((_, next)) = read_uleb(img, o1, img.len()) else { return }
+        o1 = next
+    }
+    if o1 >= img.len() {
+        return
+    }
+    let cs_enc = img[o1]
+    let .Some((cs_len, o2)) = read_uleb(img, o1 + 1u64, img.len()) else { return }
+    let stop = o2 + cs_len
+    let o = o2
+    let item_enc = cs_enc & 0x0fu8
+    while o < stop {
+        let .Some((s, a)) = read_dwarf_enc(img, o, item_enc) else { break }
+        let .Some((ln, b)) = read_dwarf_enc(img, a, item_enc) else { break }
+        let .Some((lp, c)) = read_dwarf_enc(img, b, item_enc) else { break }
+        let .Some((_, d)) = read_uleb(img, c, img.len()) else { break }
+        o = d
+        if lp != 0i64 {
+            let pad_addr = (base.to_i64() + lpstart + lp).to_u64()
+            let cs_start = (base.to_i64() + func_rel + s).to_u64()
+            let cs_end = (cs_start.to_i64() + ln).to_u64()
+            let rng = RangeU64 { start: cs_start, end: cs_end }
+            if pad_map.lookup(pad_addr) is .Some(vec) {
+                vec.push(rng)
+                pad_map.insert(pad_addr, move vec)
+            } else {
+                pad_map.insert(pad_addr, [rng])
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn landing_pads(img: [u8], base: u64, eh_start: u64) -> Map<u64, Vec<RangeU64>> {
+    let pads: Map<u64, Vec<RangeU64>> = Map.new()
+    if eh_start == 0u64 || eh_start + 4u64 >= img.len() {
+        return pads
+    }
+    let .Some((o_i64, _)) = read_dwarf_enc(img, eh_start + 4u64, img[eh_start + 1u64]) else { return pads }
+    if o_i64 < 0i64 {
+        return pads
+    }
+    let o = o_i64.to_u64()
+    let cies: Map<u64, CieInfo> = Map.new()
+    while o + 8u64 <= img.len() {
+        let .Some(len32) = rt_module.read_u32_le(img, o) else { break }
+        if len32 == 0u32 || len32 == 0xffff_ffffu32 {
+            break
+        }
+        let nxt = o + 4u64 + len32.to_u64()
+        let .Some(cid) = rt_module.read_u32_le(img, o + 4u64) else { break }
+        if cid == 0u32 {
+            let p = o + 9u64
+            let aug_start = p
+            while p < img.len() && img[p] != 0u8 {
+                p += 1u64
+            }
+            let aug_end = p
+            p += 1u64
+            let .Some((_, p1)) = read_uleb(img, p, img.len()) else { break }
+            let .Some((_, p2)) = read_sleb(img, p1, img.len()) else { break }
+            let p3 = if img[o + 8u64] == 1u8 {
+                p2 + 1u64
+            } else {
+                let .Some((_, nx)) = read_uleb(img, p2, img.len()) else { break }
+                nx
+            }
+            let info = CieInfo { r_enc: 0u8, l_enc: 0u8, has_l: false }
+            if aug_end > aug_start && img[aug_start] == 'z' {
+                let .Some((_, p4)) = read_uleb(img, p3, img.len()) else { break }
+                let q = p4
+                for i in (aug_start + 1u64)..aug_end {
+                    let ch = img[i]
+                    if ch == 'P' {
+                        if q >= img.len() { break }
+                        let .Some((_, qn)) = read_dwarf_enc(img, q + 1u64, img[q]) else { break }
+                        q = qn
+                    } else if ch == 'L' {
+                        if q >= img.len() { break }
+                        info.l_enc = img[q]
+                        info.has_l = true
+                        q += 1u64
+                    } else if ch == 'R' {
+                        if q >= img.len() { break }
+                        info.r_enc = img[q]
+                        q += 1u64
+                    }
+                }
+            }
+            cies.insert(o, info)
+        } else {
+            let cie_off = o + 4u64 - cid.to_u64()
+            if cies.lookup(cie_off) is .Some(cie) && cie.has_l {
+                let .Some((start, p1)) = read_dwarf_enc(img, o + 8u64, cie.r_enc) else { break }
+                let .Some((_, p2)) = read_dwarf_enc(img, p1, cie.r_enc & 0x0fu8) else { break }
+                let .Some((_, p3)) = read_uleb(img, p2, img.len()) else { break }
+                let .Some((lsda, _)) = read_dwarf_enc(img, p3, cie.l_enc) else { break }
+                if lsda > 0i64 {
+                    parse_lsda(img, lsda.to_u64(), start, base, mut pads)
+                }
+            }
+        }
+        o = nxt
+    }
+    pads
+}

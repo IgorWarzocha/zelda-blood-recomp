@@ -1,0 +1,209 @@
+namespace guest_lift
+
+pub enum Error {
+    Message { detail: str },
+}
+
+pub fn err_msg(detail: str) -> Error {
+    .Message { detail: detail.clone() }
+}
+
+pub fn contains_str(xs: [str], needle: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+pub fn fail_msg<T>(detail: str) -> T fails { Error } {
+    fail .Message { detail: detail.clone() }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn bits(w: u32, lo: u32, n: u32) -> u32 {
+    if n >= 32u32 {
+        w >> lo
+    } else {
+        (w >> lo) & ((1u32 << n) - 1u32)
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn sext64(v: u64, n: u32) -> i64 {
+    if n >= 64u32 {
+        return v.to_i64()
+    }
+    let shift = 64u32 - n
+    ((v << shift.to_u64()).to_i64()) >> shift.to_i64()
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn sext_u64(v: u64, n: u32) -> u64 {
+    sext64(v, n).to_u64()
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn ones_u64(n: u32) -> u64 {
+    if n >= 64u32 {
+        std.u64.MAX
+    } else {
+        (1u64 << n.to_u64()) - 1u64
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn ror_bits(v: u64, r_in: u32, size: u32) -> u64 {
+    let r = r_in % size
+    if r == 0u32 {
+        return v
+    }
+    let m = ones_u64(size)
+    ((v >> r.to_u64()) | (v << (size - r).to_u64())) & m
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn replicate_bits(v: u64, esize: u32, size: u32) -> u64 {
+    let out: u64 = 0u64
+    let i: u32 = 0u32
+    while i < size {
+        out = out | (v << i.to_u64())
+        i += esize
+    }
+    out
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn highest_set_bit_u32(x: u32) -> u32 {
+    31u32 - x.leading_zeros()
+}
+
+@derive(Copy, Eq)
+pub struct BitMasks {
+    pub wmask: u64
+    pub tmask: u64
+}
+
+@overflow(wrap)
+pub fn decode_bit_masks(n: u32, imms: u32, immr: u32, size: u32, immediate: bool) -> Option<BitMasks> {
+    let x = (n << 6u32) | ((imms ^ 0xffffffffu32) & 0x3fu32)
+    if x == 0u32 {
+        return .None
+    }
+    let length = highest_set_bit_u32(x)
+    if length < 1u32 {
+        return .None
+    }
+    let levels = (1u32 << length) - 1u32
+    if immediate && (imms & levels) == levels {
+        return .None
+    }
+    let s = imms & levels
+    let r = immr & levels
+    let diff = (s - r) & 0x3fu32
+    let esize = 1u32 << length
+    let d = diff & levels
+    let welem = ones_u64(s + 1u32)
+    let telem = ones_u64(d + 1u32)
+    let wmask = replicate_bits(ror_bits(welem, r, esize), esize, size)
+    let tmask = replicate_bits(telem, esize, size)
+    .Some(BitMasks { wmask, tmask })
+}
+
+@overflow(wrap)
+pub fn adrp_word(pc: u64, target: u64, rd: u32) -> Option<u32> {
+    let imm = ((target >> 12u64).to_i64()) - ((pc >> 12u64).to_i64())
+    if imm < -(1i64 << 20i64) || imm >= (1i64 << 20i64) {
+        return .None
+    }
+    let masked = (imm.to_u64() & 0x1fffffu64).to_u32()
+    .Some(0x9000_0000u32 | ((masked & 3u32) << 29u32) | ((masked >> 2u32) << 5u32) | (rd & 31u32))
+}
+
+@overflow(wrap)
+pub fn direct_branch_target(w: u32, pc: u64) -> Option<u64> {
+    if (w & 0xfc00_0000u32) == 0x1400_0000u32 {
+        return .Some(pc + (sext64((w & 0x03ff_ffffu32).to_u64(), 26u32) << 2i64).to_u64())
+    }
+    if (w & 0xff00_0010u32) == 0x5400_0000u32 || (w & 0x7e00_0000u32) == 0x3400_0000u32 {
+        return .Some(pc + (sext64(bits(w, 5u32, 19u32).to_u64(), 19u32) << 2i64).to_u64())
+    }
+    if (w & 0x7e00_0000u32) == 0x3600_0000u32 {
+        return .Some(pc + (sext64(bits(w, 5u32, 14u32).to_u64(), 14u32) << 2i64).to_u64())
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn hex_lower(value: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(16)
+    if value == 0u64 {
+        b.push_byte('0')
+        return b.to_str() catch { std.Malformed { .. } => "0" }
+    }
+    let digits: [u8; 16] = [0; 16]
+    let len: u64 = 0
+    let v = value
+    while v > 0u64 {
+        let nib = (v & 0xfu64).to_u8()
+        digits[len] = if nib < 10u8 { '0' + nib } else { 'a' + (nib - 10u8) }
+        len += 1
+        v = v >> 4u64
+    }
+    let i = len
+    while i > 0u64 {
+        i -= 1
+        b.push_byte(digits[i])
+    }
+    b.to_str() catch { std.Malformed { .. } => "0" }
+}
+
+@overflow(wrap)
+pub fn hex_bytes_lower(xs: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(xs.len() * 2)
+    for byte in xs {
+        let hi = (byte >> 4u8) & 0xfu8
+        let lo = byte & 0xfu8
+        b.push_byte(if hi < 10u8 { '0' + hi } else { 'a' + (hi - 10u8) })
+        b.push_byte(if lo < 10u8 { '0' + lo } else { 'a' + (lo - 10u8) })
+    }
+    b.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn parse_hex_u64(s: str) -> u64 fails { Error } {
+    let trimmed = if s.starts_with("0x") || s.starts_with("0X") {
+        s[2..s.len()]
+    } else {
+        s
+    }
+    if trimmed.is_empty() {
+        fail err_msg("empty hex literal: $s")
+    }
+    std.num.parse_u64_radix(trimmed.clone(), 16u8) catch {
+        std.Malformed { .. } => fail err_msg("invalid hex literal: $s")
+        std.Overflow { .. } => fail err_msg("hex literal overflow: $s")
+    }
+}
+
+pub fn parse_int_u64(s: str) -> u64 fails { Error } {
+    if s.starts_with("0x") || s.starts_with("0X") {
+        return parse_hex_u64(s)?
+    }
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fail err_msg("invalid integer literal: $s")
+        std.Overflow { .. } => fail err_msg("integer literal overflow: $s")
+    }
+}
+
+@overflow(wrap)
+pub fn align_up(v: u64, a: u64) -> u64 {
+    (v + a - 1u64) & ((a - 1u64) ^ std.u64.MAX)
+}

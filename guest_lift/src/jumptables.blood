@@ -1,0 +1,1497 @@
+namespace guest_lift
+
+// Static jump-table solver, CFG construction, function-wide must-facts, and interface
+// (matching `compiled-guest/codegen/recomp/jumptables.py`).
+
+@derive(Eq)
+struct Cand {
+    expr: u32
+    vals: Vec<u64>
+}
+
+@derive(Copy, Eq)
+struct PathSeg {
+    start: u64
+    last: u64
+    has_taken: bool
+    taken: bool
+}
+
+@derive(Copy, Eq)
+struct PredEdge {
+    src_last: u64
+    has_taken: bool
+    taken: bool
+}
+
+@derive(Eq)
+struct TableState {
+    br_pc: u64
+    resolved: bool
+    targets: Vec<u64>
+}
+
+fn swap_cond(c: u8) -> Option<u8> {
+    match c {
+        2u8 => .Some(9u8)
+        9u8 => .Some(2u8)
+        8u8 => .Some(3u8)
+        3u8 => .Some(8u8)
+        10u8 => .Some(13u8)
+        13u8 => .Some(10u8)
+        11u8 => .Some(12u8)
+        12u8 => .Some(11u8)
+        0u8 => .Some(0u8)
+        1u8 => .Some(1u8)
+        _ => .None
+    }
+}
+
+fn collect_bounds(st: SymState, mut arena: SymArena) -> Vec<Cand> {
+    let out: Vec<Cand> = []
+    for i in 0..st.conds.len() {
+        let rec = st.conds[i]
+        match rec {
+            .Zero { x, holds, .. } => {
+                if holds {
+                    out.push(Cand { expr: x, vals: [0u64] })
+                }
+            }
+            .Flags { flag, cond, holds } => {
+                if flag == NO_FLAG {
+                    continue
+                }
+                let a: u32 = 0u32
+                let b: u32 = 0u32
+                match arena.flags[flag.to_u64()] {
+                    .Ccmp { is_add, a: fa, b: fb, cond: ccond, imm, .. } => {
+                        let fixed = NzcvVal {
+                            known: true,
+                            n: ((imm >> 3u8) & 1u8) != 0u8,
+                            z: ((imm >> 2u8) & 1u8) != 0u8,
+                            c: ((imm >> 1u8) & 1u8) != 0u8,
+                            v: (imm & 1u8) != 0u8,
+                        }
+                        if is_add || holds_cond(cond, fixed) == holds {
+                            continue
+                        }
+                        let _ = ccond
+                        a = fa
+                        b = fb
+                    }
+                    .AddSub { is_add, a: fa, b: fb, .. } => {
+                        if is_add {
+                            continue
+                        }
+                        a = fa
+                        b = fb
+                    }
+                    _ => continue
+                }
+                let c_opt: Option<u8> = .Some(if holds { cond } else { cond ^ 1u8 })
+                let a_is_c = match arena.nodes[a.to_u64()] { .Const { .. } => true, _ => false }
+                let b_is_c = match arena.nodes[b.to_u64()] { .Const { .. } => true, _ => false }
+                if a_is_c && !b_is_c {
+                    let tmp = a
+                    a = b
+                    b = tmp
+                    c_opt = swap_cond(c_opt ?? 0u8)
+                }
+                let .Const { val: n } = arena.nodes[b.to_u64()] else { continue }
+                let a_const = match arena.nodes[a.to_u64()] { .Const { .. } => true, _ => false }
+                if a_const {
+                    continue
+                }
+                let .Some(c) = c_opt else { continue }
+                let count: u64 = 0u64
+                if c == 9u8 {
+                    if n >= JT_MAX_COUNT { continue }
+                    count = n + 1u64
+                } else if c == 3u8 {
+                    if n == 0u64 || n > JT_MAX_COUNT { continue }
+                    count = n
+                } else if c == 0u8 {
+                    let key_e = match arena.nodes[a.to_u64()] {
+                        .Zx { .. } => arena.mk_lo(a)
+                        .Sx { .. } => arena.mk_lo(a)
+                        _ => a
+                    }
+                    out.push(Cand { expr: key_e, vals: [n] })
+                    continue
+                } else {
+                    continue
+                }
+                if count > 0u64 && count <= JT_MAX_COUNT {
+                    let vals: Vec<u64> = Vec.with_capacity(count)
+                    for v in 0..count {
+                        vals.push(v)
+                    }
+                    let key_e = match arena.nodes[a.to_u64()] {
+                        .Zx { .. } => arena.mk_lo(a)
+                        .Sx { .. } => arena.mk_lo(a)
+                        _ => a
+                    }
+                    out.push(Cand { expr: key_e, vals: move vals })
+                }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+fn collect_indices(arena: SymArena, e: u32, mut out: Vec<u32>) {
+    match arena.nodes[e.to_u64()] {
+        .Const { .. } => ()
+        .Reg { .. } => ()
+        .Unknown { .. } => ()
+        .Name64 { .. } => ()
+        .Name32 { .. } => ()
+        .OneOf { .. } => ()
+        .Lo { x } => collect_indices(arena, x, mut out)
+        .Zx { x } => collect_indices(arena, x, mut out)
+        .Sx { x } => collect_indices(arena, x, mut out)
+        .Bin { a, b, .. } => {
+            collect_indices(arena, a, mut out)
+            collect_indices(arena, b, mut out)
+        }
+        .Shift { a, .. } => collect_indices(arena, a, mut out)
+        .Xt { x, .. } => collect_indices(arena, x, mut out)
+        .Bfm { x, .. } => collect_indices(arena, x, mut out)
+        .Bfi { dst, src, .. } => {
+            collect_indices(arena, dst, mut out)
+            collect_indices(arena, src, mut out)
+        }
+        .Load { addr, .. } => {
+            collect_subexprs(arena, addr, mut out)
+            collect_indices(arena, addr, mut out)
+        }
+        .Csel { x, y, .. } => {
+            collect_indices(arena, x, mut out)
+            collect_indices(arena, y, mut out)
+        }
+    }
+}
+
+fn collect_subexprs(arena: SymArena, e: u32, mut out: Vec<u32>) {
+    match arena.nodes[e.to_u64()] {
+        .Const { .. } => return
+        .Reg { .. } => return
+        .Unknown { .. } => return
+        .Name64 { .. } => return
+        .Name32 { .. } => return
+        .OneOf { .. } => {
+            out.push(e)
+            return
+        }
+        _ => ()
+    }
+    out.push(e)
+    match arena.nodes[e.to_u64()] {
+        .Lo { x } => collect_subexprs(arena, x, mut out)
+        .Zx { x } => collect_subexprs(arena, x, mut out)
+        .Sx { x } => collect_subexprs(arena, x, mut out)
+        .Bin { a, b, .. } => {
+            collect_subexprs(arena, a, mut out)
+            collect_subexprs(arena, b, mut out)
+        }
+        .Shift { a, .. } => collect_subexprs(arena, a, mut out)
+        .Xt { x, .. } => collect_subexprs(arena, x, mut out)
+        .Bfm { x, .. } => collect_subexprs(arena, x, mut out)
+        .Bfi { dst, src, .. } => {
+            collect_subexprs(arena, dst, mut out)
+            collect_subexprs(arena, src, mut out)
+        }
+        .Load { addr, .. } => collect_subexprs(arena, addr, mut out)
+        .Csel { x, y, .. } => {
+            collect_subexprs(arena, x, mut out)
+            collect_subexprs(arena, y, mut out)
+        }
+        _ => ()
+    }
+}
+
+@overflow(wrap)
+fn expr_domain(arena: SymArena, e: u32) -> Option<Vec<u64>> {
+    match arena.nodes[e.to_u64()] {
+        .Bin { op, sz, a, b } => {
+            if op == OP_AND {
+                if arena.nodes[b.to_u64()] is .Const { val: mask } {
+                    if mask.popcount() <= 10u64 {
+                        let out: Vec<u64> = []
+                        let x: u64 = 0u64
+                        loop {
+                            out.push(x)
+                            x = (x - mask) & mask
+                            if x == 0u64 {
+                                return .Some(out)
+                            }
+                        }
+                    }
+                }
+            }
+            if op == OP_ORR || op == OP_ADD || op == OP_EOR {
+                let da: Vec<u64> = match arena.nodes[a.to_u64()] {
+                    .Const { val } => [val]
+                    _ => expr_domain(arena, a)?
+                }
+                let db: Vec<u64> = match arena.nodes[b.to_u64()] {
+                    .Const { val } => [val]
+                    _ => expr_domain(arena, b)?
+                }
+                if da.len() * db.len() > 256u64 {
+                    return .None
+                }
+                let out: Vec<u64> = []
+                for i in 0..da.len() {
+                    for j in 0..db.len() {
+                        out.push(eval_bin(op, sz, da[i], db[j]))
+                    }
+                }
+                sort_dedup_u64(mut out)
+                return .Some(out)
+            }
+            .None
+        }
+        .Bfm { sz, signed, immr, imms, .. } => {
+            if !signed && immr <= imms && imms < immr + 10u8 {
+                let cnt = 1u64 << (imms - immr + 1u8).to_u64()
+                let out: Vec<u64> = Vec.with_capacity(cnt)
+                for i in 0..cnt {
+                    out.push(i)
+                }
+                return .Some(out)
+            }
+            if !signed && imms < immr && imms < 8u8 {
+                let cnt = 1u64 << (imms + 1u8).to_u64()
+                let sh = (sz - immr).to_u64()
+                let m = mask_sz(sz)
+                let out: Vec<u64> = Vec.with_capacity(cnt)
+                for i in 0..cnt {
+                    out.push((i << sh) & m)
+                }
+                return .Some(out)
+            }
+            .None
+        }
+        .Shift { op, sz, a, n } => {
+            if op == SH_LSR && n + 10u8 > sz {
+                let cnt = 1u64 << (sz - n).to_u64()
+                let out: Vec<u64> = Vec.with_capacity(cnt)
+                for i in 0..cnt {
+                    out.push(i)
+                }
+                return .Some(out)
+            }
+            if op == SH_LSL {
+                let da = expr_domain(arena, a)?
+                let m = mask_sz(sz)
+                let out: Vec<u64> = Vec.with_capacity(da.len())
+                for i in 0..da.len() {
+                    out.push((da[i] << n.to_u64()) & m)
+                }
+                sort_dedup_u64(mut out)
+                return .Some(out)
+            }
+            .None
+        }
+        .Xt { signed, .. } => {
+            if !signed {
+                let out: Vec<u64> = Vec.with_capacity(256)
+                for i in 0u64..256 {
+                    out.push(i)
+                }
+                return .Some(out)
+            }
+            .None
+        }
+        .Load { size, signed, .. } => {
+            if !signed && size == 1u8 {
+                let out: Vec<u64> = Vec.with_capacity(256)
+                for i in 0u64..256 {
+                    out.push(i)
+                }
+                return .Some(out)
+            }
+            .None
+        }
+        .Csel { x, y, .. } => {
+            let da: Vec<u64> = match arena.nodes[x.to_u64()] {
+                .Const { val } => [val]
+                _ => expr_domain(arena, x)?
+            }
+            let db: Vec<u64> = match arena.nodes[y.to_u64()] {
+                .Const { val } => [val]
+                _ => expr_domain(arena, y)?
+            }
+            if da.len() + db.len() > 256u64 {
+                return .None
+            }
+            let out: Vec<u64> = da
+            for i in 0..db.len() {
+                out.push(db[i])
+            }
+            sort_dedup_u64(mut out)
+            .Some(out)
+        }
+        .Zx { x } => expr_domain(arena, x)
+        .Lo { x } => {
+            let d = expr_domain(arena, x)?
+            let out: Vec<u64> = Vec.with_capacity(d.len())
+            for i in 0..d.len() {
+                out.push(d[i] & M32)
+            }
+            sort_dedup_u64(mut out)
+            .Some(out)
+        }
+        .OneOf { set_id, .. } => {
+            let vs = arena.sets[set_id.to_u64()].vals.clone()
+            sort_dedup_u64(mut vs)
+            .Some(vs)
+        }
+        .Bfi { sz, immr, imms, dst, .. } => {
+            let dom: Vec<u64> = match arena.nodes[dst.to_u64()] {
+                .Const { val } => [val]
+                _ => expr_domain(arena, dst)?
+            }
+            let width = if imms >= immr { imms - immr + 1u8 } else { imms + 1u8 }
+            let at = if imms >= immr { immr } else { 0u8 }
+            if width > 4u8 || (dom.len() << width.to_u64()) > 256u64 {
+                return .None
+            }
+            let cnt = 1u64 << width.to_u64()
+            let out: Vec<u64> = []
+            for d_i in 0..dom.len() {
+                for v in 0..cnt {
+                    out.push(eval_bfi(sz, immr, imms, dom[d_i], v << at.to_u64()))
+                }
+            }
+            sort_dedup_u64(mut out)
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+fn solve_targets(
+    m: GuestMod,
+    mut arena: SymArena,
+    t: u32,
+    st: SymState,
+    masks: bool,
+    mut budget: i64
+) -> (Option<Vec<u64>>, bool) {
+    let empty_env: [Binding; 0] = []
+    if sym_eval(m, arena, t, empty_env) is .Some(v) {
+        return (.Some([v]), false)
+    }
+    let cands = collect_bounds(st, mut arena)
+    if masks {
+        let limit = JT_MAX_COUNT
+        for i in 0..cands.len() {
+            let l = cands[i].vals.len()
+            if l > 1u64 && l < limit {
+                limit = l
+            }
+        }
+        let subs: Vec<u32> = []
+        collect_indices(arena, t, mut subs)
+        for i in 0..subs.len() {
+            if expr_domain(arena, subs[i]) is .Some(d) {
+                if d.len() <= limit {
+                    cands.push(Cand { expr: subs[i], vals: move d })
+                }
+            }
+        }
+    }
+    cands.sort_by { a, b =>
+        if a.vals.len() < b.vals.len() {
+            .Less
+        } else if a.vals.len() > b.vals.len() {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let uniq: Vec<Cand> = []
+    for i in 0..cands.len() {
+        let dup = false
+        for j in 0..uniq.len() {
+            if arena.eq(uniq[j].expr, cands[i].expr) {
+                dup = true
+                break
+            }
+        }
+        if !dup {
+            uniq.push(cands[i].clone())
+        }
+    }
+
+    // k = 1
+    for i in 0..uniq.len() {
+        let d0 = uniq[i].vals.view_of()
+        if d0.len() > JT_MAX_COUNT {
+            continue
+        }
+        let out: Vec<u64> = []
+        let ok = true
+        for a in 0..d0.len() {
+            budget -= 1i64
+            if budget < 0i64 { return (.None, true) }
+            let env = [Binding { expr: uniq[i].expr, val: d0[a] }]
+            let bad = false
+            for ci in 0..st.conds.len() {
+                if cond_violated(m, arena, st.conds[ci], env) {
+                    bad = true
+                    break
+                }
+            }
+            if bad { continue }
+            match sym_eval(m, arena, t, env) {
+                .Some(v) => out.push(v)
+                .None => {
+                    if !out.is_empty() { return (.None, false) }
+                    ok = false
+                    break
+                }
+            }
+        }
+        if ok && !out.is_empty() {
+            sort_dedup_u64(mut out)
+            return (.Some(out), false)
+        }
+    }
+
+    let n_pair = if uniq.len() < JT_MAX_CANDS { uniq.len() } else { JT_MAX_CANDS }
+    // k = 2
+    for i in 0..n_pair {
+        let d0 = uniq[i].vals.view_of()
+        for j in (i + 1u64)..n_pair {
+            let d1 = uniq[j].vals.view_of()
+            if d0.len() == 0u64 || d1.len() > JT_MAX_COUNT / d0.len() {
+                continue
+            }
+            let out: Vec<u64> = []
+            let ok = true
+            for a in 0..d0.len() {
+                if !ok { break }
+                for b in 0..d1.len() {
+                    budget -= 1i64
+                    if budget < 0i64 { return (.None, true) }
+                    let env = [
+                        Binding { expr: uniq[i].expr, val: d0[a] },
+                        Binding { expr: uniq[j].expr, val: d1[b] },
+                    ]
+                    let bad = false
+                    for ci in 0..st.conds.len() {
+                        if cond_violated(m, arena, st.conds[ci], env) {
+                            bad = true
+                            break
+                        }
+                    }
+                    if bad { continue }
+                    match sym_eval(m, arena, t, env) {
+                        .Some(v) => out.push(v)
+                        .None => {
+                            if !out.is_empty() { return (.None, false) }
+                            ok = false
+                            break
+                        }
+                    }
+                }
+            }
+            if ok && !out.is_empty() {
+                sort_dedup_u64(mut out)
+                return (.Some(out), false)
+            }
+        }
+    }
+
+    // k = 3
+    for i in 0..n_pair {
+        let d0 = uniq[i].vals.view_of()
+        for j in (i + 1u64)..n_pair {
+            let d1 = uniq[j].vals.view_of()
+            if d0.len() == 0u64 || d1.len() > JT_MAX_COUNT / d0.len() {
+                continue
+            }
+            let p01 = d0.len() * d1.len()
+            for k in (j + 1u64)..n_pair {
+                let d2 = uniq[k].vals.view_of()
+                if p01 == 0u64 || d2.len() > JT_MAX_COUNT / p01 {
+                    continue
+                }
+                let out: Vec<u64> = []
+                let ok = true
+                for a in 0..d0.len() {
+                    if !ok { break }
+                    for b in 0..d1.len() {
+                        if !ok { break }
+                        for c in 0..d2.len() {
+                            budget -= 1i64
+                            if budget < 0i64 { return (.None, true) }
+                            let env = [
+                                Binding { expr: uniq[i].expr, val: d0[a] },
+                                Binding { expr: uniq[j].expr, val: d1[b] },
+                                Binding { expr: uniq[k].expr, val: d2[c] },
+                            ]
+                            let bad = false
+                            for ci in 0..st.conds.len() {
+                                if cond_violated(m, arena, st.conds[ci], env) {
+                                    bad = true
+                                    break
+                                }
+                            }
+                            if bad { continue }
+                            match sym_eval(m, arena, t, env) {
+                                .Some(v) => out.push(v)
+                                .None => {
+                                    if !out.is_empty() { return (.None, false) }
+                                    ok = false
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                if ok && !out.is_empty() {
+                    sort_dedup_u64(mut out)
+                    return (.Some(out), false)
+                }
+            }
+        }
+    }
+    (.None, false)
+}
+
+@inline(always)
+fn no_fallthrough(w: u32) -> bool {
+    (w & 0xfc00_0000u32) == 0x1400_0000u32
+        || (w & 0xff00_001eu32) == 0x5400_000eu32
+        || ((w & 0xfe00_0000u32) == 0xd600_0000u32 && (w & 0x01e0_0000u32) != 0x0020_0000u32)
+        || (w >> 16u32) == 0u32
+        || (w & 0xffe0_001fu32) == 0xd420_0000u32
+        || (w & 0xffe0_001fu32) == 0xd440_0000u32
+}
+
+@inline(always)
+fn ends_block(w: u32) -> bool {
+    no_fallthrough(w)
+        || (w & 0xff00_0010u32) == 0x5400_0000u32
+        || (w & 0x7c00_0000u32) == 0x3400_0000u32
+}
+
+@inline(always)
+fn is_plain_br(w: u32) -> bool {
+    (w & 0xffff_fc1fu32) == 0xd61f_0000u32
+}
+
+@inline(always)
+fn is_call_insn(w: u32) -> bool {
+    (w & 0xfc00_0000u32) == 0x9400_0000u32 || (w & 0xffff_fc1fu32) == 0xd63f_0000u32
+}
+
+fn refers_addr_and_var(m: GuestMod, arena: SymArena, e: u32) -> bool {
+    let has_addr = false
+    let has_var = false
+    let stack: Vec<u32> = [e]
+    loop {
+        let cur = stack.pop() catch { NotFound { .. } => break }
+        match arena.nodes[cur.to_u64()] {
+            .Const { val } => {
+                if m.in_image(val, 1u64) {
+                    has_addr = true
+                }
+            }
+            .Reg { .. } => has_var = true
+            .Unknown { .. } => has_var = true
+            .Name64 { .. } => has_var = true
+            .Name32 { .. } => has_var = true
+            .OneOf { .. } => has_var = true
+            .Load { addr, .. } => {
+                has_var = true
+                has_addr = true
+                stack.push(addr)
+            }
+            .Lo { x } => stack.push(x)
+            .Zx { x } => stack.push(x)
+            .Sx { x } => stack.push(x)
+            .Bin { a, b, .. } => {
+                stack.push(a)
+                stack.push(b)
+            }
+            .Shift { a, .. } => stack.push(a)
+            .Xt { x, .. } => stack.push(x)
+            .Bfm { x, .. } => stack.push(x)
+            .Bfi { dst, src, .. } => {
+                stack.push(dst)
+                stack.push(src)
+            }
+            .Csel { x, y, .. } => {
+                stack.push(x)
+                stack.push(y)
+            }
+        }
+    }
+    has_addr && has_var
+}
+
+@overflow(wrap)
+pub fn is_computed(m: GuestMod, br_pc: u64, entry: u64) -> bool {
+    let w = m.word(br_pc)
+    if !is_plain_br(w) {
+        return false
+    }
+    let s = br_pc
+    while s > entry && br_pc - s < 4u64 * JT_MAX_BLOCK && !ends_block(m.word(s - 4u64)) {
+        s -= 4u64
+    }
+    let arena = SymArena.new()
+    let st = SymState.new(mut arena)
+    let a = s
+    while a < br_pc {
+        sym_step(mut st, mut arena, m.word(a), a)
+        a += 4u64
+    }
+    let rn = bits(w, 5u32, 5u32).to_u8()
+    let t = st.get(mut arena, rn, 64u8, false)
+    match arena.nodes[t.to_u64()] {
+        .Const { val } => m.in_text(val)
+        .Bin { op: 0u8, .. } => refers_addr_and_var(m, arena, t)
+        .Bin { op: 1u8, .. } => refers_addr_and_var(m, arena, t)
+        _ => false
+    }
+}
+
+// Per-function facts map: 31 slots per block (NO_EXPR = unknown).
+@derive(Eq)
+struct FactMap {
+    present: bool
+    regs: [u32; 31]
+}
+
+fn FactMap.empty() -> FactMap {
+    FactMap { present: true, regs: [NO_EXPR; 31] }
+}
+
+fn FactMap.absent() -> FactMap {
+    FactMap { present: false, regs: [NO_EXPR; 31] }
+}
+
+fn is_clean_fact(arena: SymArena, e: u32, depth: u32) -> bool {
+    match arena.nodes[e.to_u64()] {
+        .Const { .. } => true
+        .Name64 { .. } => true
+        .Name32 { .. } => true
+        .Reg { .. } => false
+        .Unknown { .. } => false
+        .Load { .. } => false
+        .OneOf { .. } => false
+        _ => {
+            if depth == 0u32 {
+                return false
+            }
+            let d = depth - 1u32
+            match arena.nodes[e.to_u64()] {
+                .Lo { x } => is_clean_fact(arena, x, d)
+                .Zx { x } => is_clean_fact(arena, x, d)
+                .Sx { x } => is_clean_fact(arena, x, d)
+                .Bin { a, b, .. } => is_clean_fact(arena, a, d) && is_clean_fact(arena, b, d)
+                .Shift { a, .. } => is_clean_fact(arena, a, d)
+                .Xt { x, .. } => is_clean_fact(arena, x, d)
+                .Bfm { x, .. } => is_clean_fact(arena, x, d)
+                .Bfi { dst, src, .. } => is_clean_fact(arena, dst, d) && is_clean_fact(arena, src, d)
+                .Csel { x, y, .. } => is_clean_fact(arena, x, d) && is_clean_fact(arena, y, d)
+                _ => false
+            }
+        }
+    }
+}
+
+fn mentions_name(arena: SymArena, e: u32, addr: u64) -> bool {
+    match arena.nodes[e.to_u64()] {
+        .Name64 { addr: a, .. } => a == addr
+        .Name32 { addr: a, .. } => a == addr
+        .Const { .. } => false
+        .Reg { .. } => false
+        .Unknown { .. } => false
+        .Lo { x } => mentions_name(arena, x, addr)
+        .Zx { x } => mentions_name(arena, x, addr)
+        .Sx { x } => mentions_name(arena, x, addr)
+        .Bin { a, b, .. } => mentions_name(arena, a, addr) || mentions_name(arena, b, addr)
+        .Shift { a, .. } => mentions_name(arena, a, addr)
+        .Xt { x, .. } => mentions_name(arena, x, addr)
+        .Bfm { x, .. } => mentions_name(arena, x, addr)
+        .Bfi { dst, src, .. } => mentions_name(arena, dst, addr) || mentions_name(arena, src, addr)
+        .Load { addr: x, .. } => mentions_name(arena, x, addr)
+        .Csel { x, y, .. } => mentions_name(arena, x, addr) || mentions_name(arena, y, addr)
+        .OneOf { .. } => false
+    }
+}
+
+// Sentinel in FactMap.regs for 'z' (zero-extended 32-bit value)
+const FACT_Z: u32 = 0xffff_fffeu32
+
+fn fact_is_zext(arena: SymArena, f: u32) -> bool {
+    if f == FACT_Z {
+        return true
+    }
+    match arena.nodes[f.to_u64()] {
+        .Zx { .. } => true
+        .Const { val } => val <= M32
+        .OneOf { set_id, .. } => arena.max_set(set_id) <= M32
+        _ => false
+    }
+}
+
+fn fact_values(arena: SymArena, f: u32) -> Option<Vec<u64>> {
+    if f == FACT_Z || f == NO_EXPR {
+        return .None
+    }
+    match arena.nodes[f.to_u64()] {
+        .Const { val } => .Some([val])
+        .OneOf { set_id, .. } => .Some(arena.sets[set_id.to_u64()].vals.clone())
+        _ => .None
+    }
+}
+
+fn meet_facts(mut arena: SymArena, a: FactMap, b: FactMap) -> FactMap {
+    if !a.present {
+        return b
+    }
+    if !b.present {
+        return a
+    }
+    let out = FactMap.empty()
+    for r in 0u64..31 {
+        let fv = a.regs[r]
+        let fu = b.regs[r]
+        if fv == NO_EXPR || fu == NO_EXPR {
+            continue
+        }
+        if fv == fu {
+            out.regs[r] = fv
+            continue
+        }
+        if fv != FACT_Z && fu != FACT_Z && arena.eq(fv, fu) {
+            out.regs[r] = fv
+            continue
+        }
+        if fv != FACT_Z && fu != FACT_Z {
+            if fact_values(arena, fv) is .Some(va) {
+                if fact_values(arena, fu) is .Some(vb) {
+                    let merged: Vec<u64> = va
+                    for i in 0..vb.len() {
+                        merged.push(vb[i])
+                    }
+                    sort_dedup_u64(mut merged)
+                    if merged.len() <= JT_MAX_SET {
+                        let sid = arena.intern_set(merged)
+                        out.regs[r] = arena.intern(.OneOf { reg: r.to_u8(), set_id: sid })
+                        continue
+                    }
+                }
+            }
+        }
+        if fact_is_zext(arena, fv) && fact_is_zext(arena, fu) {
+            out.regs[r] = FACT_Z
+        }
+    }
+    out
+}
+
+fn facts_eq(arena: SymArena, a: FactMap, b: FactMap) -> bool {
+    if a.present != b.present {
+        return false
+    }
+    if !a.present {
+        return true
+    }
+    for r in 0u64..31 {
+        let fa = a.regs[r]
+        let fb = b.regs[r]
+        if fa == fb {
+            continue
+        }
+        if fa == NO_EXPR || fb == NO_EXPR || fa == FACT_Z || fb == FACT_Z {
+            return false
+        }
+        if !arena.eq(fa, fb) {
+            return false
+        }
+    }
+    true
+}
+
+fn init_from_facts(mut st: SymState, mut arena: SymArena, f: FactMap) {
+    if !f.present {
+        return
+    }
+    for r in 0u64..31 {
+        let fv = f.regs[r]
+        if fv == NO_EXPR {
+            continue
+        }
+        if fv == FACT_Z {
+            let reg_e = arena.intern(.Reg { reg: r.to_u8() })
+            let lo = arena.intern(.Lo { x: reg_e })
+            st.regs[r] = arena.intern(.Zx { x: lo })
+        } else {
+            st.regs[r] = fv
+        }
+    }
+}
+
+fn extract_facts(st: SymState, arena: SymArena) -> FactMap {
+    let out = FactMap.empty()
+    for r in 0u64..31 {
+        let e = st.regs[r]
+        if is_clean_fact(arena, e, 8u32) {
+            out.regs[r] = e
+        } else {
+            match arena.nodes[e.to_u64()] {
+                .OneOf { .. } => out.regs[r] = e
+                .Zx { .. } => out.regs[r] = FACT_Z
+                _ => ()
+            }
+        }
+    }
+    out
+}
+
+struct JtCfg {
+    leaders: Vec<u64>
+    stops: Vec<u64>
+    unknown: Set<u64>
+    pad_set: Set<u64>
+    pad_sites: Vec<Vec<RangeU64>>
+    everywhere: Vec<u64>
+    preds: Vec<Vec<PredEdge>>
+}
+
+fn JtCfg.block_idx(cfg: JtCfg, addr: u64) -> u64 {
+    let lo: u64 = 0u64
+    let hi = cfg.leaders.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        if cfg.leaders[mid] <= addr {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0u64 { 0u64 } else { lo - 1u64 }
+}
+
+@overflow(wrap)
+fn build_cfg(m: GuestMod, entry: u64, end: u64, tables: [TableState]) -> JtCfg {
+    let edges = m.branch_sources_in(entry, end)
+    let leader_list: Vec<u64> = [entry]
+    let unknown: Set<u64> = Set.new()
+    unknown.insert(entry)
+    for i in 0..edges.len() {
+        leader_list.push(edges[i].dst)
+        if edges[i].src < entry || edges[i].src >= end {
+            unknown.insert(edges[i].dst)
+        }
+    }
+    // Landing pads inside [entry, end)
+    let pad_set: Set<u64> = Set.new()
+    let raw_pad_addrs: Vec<u64> = []
+    let raw_pad_sites: Vec<Vec<RangeU64>> = []
+    for i in 0..m.pad_addrs.len() {
+        let pa = m.pad_addrs[i]
+        if pa >= entry && pa < end {
+            leader_list.push(pa)
+            pad_set.insert(pa)
+            raw_pad_addrs.push(pa)
+            raw_pad_sites.push(m.pad_sites[i].clone())
+        }
+    }
+    for i in 0..tables.len() {
+        if tables[i].resolved {
+            for j in 0..tables[i].targets.len() {
+                let t = tables[i].targets[j]
+                if t >= entry && t < end {
+                    leader_list.push(t)
+                }
+            }
+        }
+    }
+    let a = entry
+    while a < end {
+        if ends_block(m.word(a)) && a + 4u64 < end {
+            leader_list.push(a + 4u64)
+        }
+        a += 4u64
+    }
+    sort_dedup_u64(mut leader_list)
+    let n = leader_list.len()
+    let stops: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        stops.push(if i + 1u64 < n { leader_list[i + 1u64] } else { end })
+    }
+    let pad_sites: Vec<Vec<RangeU64>> = []
+    for i in 0..n {
+        let found: Vec<RangeU64> = []
+        for j in 0..raw_pad_addrs.len() {
+            if raw_pad_addrs[j] == leader_list[i] {
+                found = raw_pad_sites[j].clone()
+                break
+            }
+        }
+        pad_sites.push(move found)
+    }
+    let preds: Vec<Vec<PredEdge>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        preds.push([])
+    }
+    let everywhere: Vec<u64> = []
+    for i in 0..tables.len() {
+        if !tables[i].resolved {
+            everywhere.push(tables[i].br_pc)
+        }
+    }
+    let cfg = JtCfg {
+        leaders: move leader_list,
+        stops: move stops,
+        unknown: move unknown,
+        pad_set: move pad_set,
+        pad_sites: move pad_sites,
+        everywhere: move everywhere,
+        preds: move preds,
+    }
+    for i in 0..cfg.leaders.len() {
+        let stop = cfg.stops[i]
+        let last = stop - 4u64
+        let w = m.word(last)
+        let t_opt = direct_branch_target(w, last)
+        let cond = ((w & 0xff00_0010u32) == 0x5400_0000u32 && (w & 0x0eu32) != 0x0eu32)
+            || (w & 0x7c00_0000u32) == 0x3400_0000u32
+        if t_opt is .Some(t) {
+            if t >= entry && t < end {
+                let bi = cfg.block_idx(t)
+                cfg.preds[bi].push(PredEdge {
+                    src_last: last,
+                    has_taken: cond && t != stop,
+                    taken: true,
+                })
+            }
+        }
+        if !no_fallthrough(w) && stop < end && t_opt != .Some(stop) {
+            let bi = cfg.block_idx(stop)
+            cfg.preds[bi].push(PredEdge {
+                src_last: last,
+                has_taken: cond,
+                taken: false,
+            })
+        }
+    }
+    for i in 0..tables.len() {
+        if tables[i].resolved {
+            for j in 0..tables[i].targets.len() {
+                let t = tables[i].targets[j]
+                if t >= entry && t < end {
+                    let bi = cfg.block_idx(t)
+                    cfg.preds[bi].push(PredEdge {
+                        src_last: tables[i].br_pc,
+                        has_taken: false,
+                        taken: false,
+                    })
+                }
+            }
+        }
+    }
+    cfg
+}
+
+@overflow(wrap)
+fn compute_facts(m: GuestMod, mut arena: SymArena, cfg: JtCfg, mut budget: i64) -> Option<Vec<FactMap>> {
+    let n = cfg.leaders.len()
+    let ins: Vec<FactMap> = Vec.with_capacity(n)
+    let outs: Vec<FactMap> = Vec.with_capacity(n)
+    for _ in 0..n {
+        ins.push(FactMap.absent())
+        outs.push(FactMap.absent())
+    }
+    let call_addrs: Vec<u64> = []
+    let call_facts: Vec<FactMap> = []
+    let names: Set<u64> = Set.new()
+
+    for _ in 0u64..64 {
+        budget -= n.to_i64()
+        if budget < 0i64 {
+            return .None
+        }
+        let changed = false
+        let anywhere = FactMap.absent()
+        for i in 0..cfg.everywhere.len() {
+            let bi = cfg.block_idx(cfg.everywhere[i])
+            anywhere = meet_facts(mut arena, anywhere, outs[bi])
+        }
+        for i in 0..n {
+            let b = cfg.leaders[i]
+            let stop = cfg.stops[i]
+            let d = FactMap.absent()
+            if cfg.unknown.contains(b) {
+                d = FactMap.empty()
+            } else {
+                for pi in 0..cfg.preds[i].len() {
+                    let pbi = cfg.block_idx(cfg.preds[i][pi].src_last)
+                    d = meet_facts(mut arena, d, outs[pbi])
+                }
+                let ps = cfg.pad_sites[i].view_of()
+                for psi in 0..ps.len() {
+                    let r = ps[psi]
+                    for ci in 0..call_addrs.len() {
+                        if call_addrs[ci] >= r.start && call_addrs[ci] < r.end {
+                            d = meet_facts(mut arena, d, call_facts[ci])
+                        }
+                    }
+                }
+                d = meet_facts(mut arena, d, anywhere)
+                if !d.present {
+                    continue
+                }
+            }
+            if ins[i].present && facts_eq(arena, ins[i], d) && outs[i].present {
+                continue
+            }
+            ins[i] = d.clone()
+            budget -= ((stop - b) >> 2u64).to_i64()
+            if budget < 0i64 {
+                return .None
+            }
+            let st = SymState.new(mut arena)
+            init_from_facts(mut st, mut arena, d)
+            let a = b
+            while a < stop {
+                let w = m.word(a)
+                if is_call_insn(w) {
+                    let full = extract_facts(st, arena)
+                    let callee = FactMap.empty()
+                    for r in 19u64..30 {
+                        callee.regs[r] = full.regs[r]
+                    }
+                    let found_ci: Option<u64> = .None
+                    for ci in 0..call_addrs.len() {
+                        if call_addrs[ci] == a {
+                            found_ci = .Some(ci)
+                            break
+                        }
+                    }
+                    match found_ci {
+                        .Some(ci) => {
+                            if !facts_eq(arena, call_facts[ci], callee) {
+                                call_facts[ci] = move callee
+                                changed = true
+                            }
+                        }
+                        .None => {
+                            call_addrs.push(a)
+                            call_facts.push(move callee)
+                            changed = true
+                        }
+                    }
+                }
+                if a == stop - 4u64 && (is_plain_br(w) || direct_branch_target(w, a).is_some()) {
+                    break
+                }
+                let before = st.regs
+                sym_step(mut st, mut arena, w, a)
+                for r in 0u64..31 {
+                    if st.regs[r] != before[r] {
+                        let e = st.regs[r]
+                        match arena.nodes[e.to_u64()] {
+                            .OneOf { .. } => ()
+                            _ => {
+                                if !is_clean_fact(arena, e, 8u32) {
+                                    match arena.nodes[e.to_u64()] {
+                                        .Zx { .. } => {
+                                            let nm = arena.intern(.Name32 { addr: a, reg: r.to_u8() })
+                                            st.regs[r] = arena.intern(.Zx { x: nm })
+                                        }
+                                        _ => {
+                                            st.regs[r] = arena.intern(.Name64 { addr: a, reg: r.to_u8() })
+                                        }
+                                    }
+                                    names.insert(a)
+                                }
+                            }
+                        }
+                    }
+                }
+                if names.contains(a) {
+                    for r in 0u64..31 {
+                        if st.regs[r] == before[r] && mentions_name(arena, st.regs[r], a) {
+                            st.regs[r] = st.unknown(mut arena)
+                        }
+                    }
+                }
+                a += 4u64
+            }
+            let out_f = extract_facts(st, arena)
+            if !facts_eq(arena, outs[i], out_f) {
+                outs[i] = move out_f
+                changed = true
+            }
+        }
+        if !changed {
+            return .Some(ins)
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+fn run_path(m: GuestMod, mut arena: SymArena, path: [PathSeg], rn: u8, top_fact: FactMap, mut budget: i64) -> (SymState, u32, bool) {
+    let steps: i64 = 1i64
+    for i in 0..path.len() {
+        steps += ((path[i].last - path[i].start) >> 2u64).to_i64()
+    }
+    budget -= steps
+    let st = SymState.new(mut arena)
+    if budget < 0i64 {
+        return (st, 0u32, true)
+    }
+    init_from_facts(mut st, mut arena, top_fact)
+    let n = path.len()
+    for i in 0..(n - 1u64) {
+        let seg = path[i]
+        let a = seg.start
+        while a < seg.last {
+            sym_step(mut st, mut arena, m.word(a), a)
+            a += 4u64
+        }
+        let w = m.word(seg.last)
+        if seg.has_taken {
+            sym_edge(mut st, mut arena, w, seg.taken)
+        } else if direct_branch_target(w, seg.last).is_none() && !is_plain_br(w) {
+            sym_step(mut st, mut arena, w, seg.last)
+        }
+    }
+    let last_seg = path[n - 1u64]
+    let a = last_seg.start
+    while a < last_seg.last {
+        sym_step(mut st, mut arena, m.word(a), a)
+        a += 4u64
+    }
+    let t = st.get(mut arena, rn, 64u8, false)
+    (st, t, false)
+}
+
+fn explore_rec(
+    m: GuestMod,
+    mut arena: SymArena,
+    cfg: JtCfg,
+    facts: [FactMap],
+    rn: u8,
+    path: [PathSeg],
+    depth: u64,
+    mut path_budget: i64,
+    mut step_budget: i64
+) -> (Option<Vec<u64>>, bool) {
+    path_budget -= 1i64
+    if path_budget < 0i64 {
+        return (.None, false)
+    }
+    let top_bi = cfg.block_idx(path[0].start)
+    let top_fact = if facts.len() > top_bi { facts[top_bi] } else { FactMap.absent() }
+    let (st, t, exh1) = run_path(m, mut arena, path, rn, top_fact, mut step_budget)
+    if exh1 {
+        return (.None, true)
+    }
+    let (r1, exh2) = solve_targets(m, mut arena, t, st, false, mut step_budget)
+    if exh2 {
+        return (.None, true)
+    }
+    if r1 is .Some(vs) {
+        return (.Some(vs), false)
+    }
+    let top_leader = cfg.leaders[top_bi]
+    if depth < JT_MAX_DEPTH
+        && !cfg.unknown.contains(top_leader)
+        && !cfg.pad_set.contains(top_leader)
+        && !cfg.preds[top_bi].is_empty()
+    {
+        let out: Vec<u64> = []
+        let all_ok = true
+        for pi in 0..cfg.preds[top_bi].len() {
+            let pe = cfg.preds[top_bi][pi]
+            let pbi = cfg.block_idx(pe.src_last)
+            let next_path: Vec<PathSeg> = Vec.with_capacity(path.len() + 1u64)
+            next_path.push(PathSeg {
+                start: cfg.leaders[pbi],
+                last: pe.src_last,
+                has_taken: pe.has_taken,
+                taken: pe.taken,
+            })
+            for j in 0..path.len() {
+                next_path.push(path[j])
+            }
+            let (rp, exh_p) = explore_rec(m, mut arena, cfg, facts, rn, next_path.view_of(), depth + 1u64, mut path_budget, mut step_budget)
+            if exh_p {
+                return (.None, true)
+            }
+            match rp {
+                .Some(vs) => {
+                    for k in 0..vs.len() {
+                        out.push(vs[k])
+                    }
+                }
+                .None => {
+                    all_ok = false
+                    break
+                }
+            }
+        }
+        if all_ok {
+            sort_dedup_u64(mut out)
+            return (.Some(out), false)
+        }
+    }
+    solve_targets(m, mut arena, t, st, true, mut step_budget)
+}
+
+fn explore_br(
+    m: GuestMod,
+    mut arena: SymArena,
+    cfg: JtCfg,
+    facts: [FactMap],
+    br_pc: u64,
+    mut step_budget: i64
+) -> (Option<Vec<u64>>, bool) {
+    let rn = bits(m.word(br_pc), 5u32, 5u32).to_u8()
+    let path_budget = JT_MAX_PATHS
+    let bi = cfg.block_idx(br_pc)
+    let init = [PathSeg { start: cfg.leaders[bi], last: br_pc, has_taken: false, taken: false }]
+    let (res, exh) = explore_rec(m, mut arena, cfg, facts, rn, init, 0u64, mut path_budget, mut step_budget)
+    if exh {
+        return (.None, true)
+    }
+    let .Some(out) = res else { return (.None, false) }
+    if out.is_empty() {
+        return (.None, false)
+    }
+    for i in 0..out.len() {
+        if !m.in_text(out[i]) {
+            return (.None, false)
+        }
+    }
+    (.Some(out), false)
+}
+
+fn subset_u64(a: [u64], b: [u64]) -> bool {
+    for i in 0..a.len() {
+        let found = false
+        for j in 0..b.len() {
+            if a[i] == b[j] {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+fn union_u64(a: [u64], b: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(a.len() + b.len())
+    for i in 0..a.len() { out.push(a[i]) }
+    for i in 0..b.len() { out.push(b[i]) }
+    sort_dedup_u64(mut out)
+    out
+}
+
+fn solve_round(
+    m: GuestMod,
+    entry: u64,
+    end: u64,
+    brs: [u64],
+    tables: [TableState],
+    mut step_budget: i64
+) -> (Vec<Option<Vec<u64>>>, bool) {
+    let cfg = build_cfg(m, entry, end, tables)
+    let empty_facts: [FactMap; 0] = []
+    let fact_arena = SymArena.new()
+    let facts_computed = false
+    let facts: Vec<FactMap> = []
+    let out: Vec<Option<Vec<u64>>> = Vec.with_capacity(brs.len())
+    for i in 0..brs.len() {
+        let local_arena = SymArena.new()
+        let (r, exh) = explore_br(m, mut local_arena, cfg, empty_facts, brs[i], mut step_budget)
+        if exh { return (out, true) }
+        if r.is_none() {
+            if !facts_computed {
+                facts_computed = true
+                match compute_facts(m, mut fact_arena, cfg, mut step_budget) {
+                    .Some(fm) => facts = move fm
+                    .None => {
+                        if step_budget < 0i64 {
+                            return (out, true)
+                        }
+                    }
+                }
+            }
+            if !facts.is_empty() {
+                // Keep fact_arena alive; pass a clone of facts using fact_arena so expr IDs match!
+                let (r2, exh2) = explore_br(m, mut fact_arena, cfg, facts.view_of(), brs[i], mut step_budget)
+                if exh2 { return (out, true) }
+                r = move r2
+            }
+        }
+        out.push(move r)
+    }
+    (out, false)
+}
+
+@derive(Eq)
+pub struct FuncJumpCache {
+    pub entry: u64
+    pub end: u64
+    pub brs: Vec<u64>
+    pub results: Vec<Option<Vec<u64>>>
+}
+
+@overflow(wrap)
+pub fn resolve_function_tables(m: GuestMod, entry: u64, end: u64) -> FuncJumpCache {
+    let brs: Vec<u64> = []
+    let a = entry
+    while a < end {
+        let w = m.word(a)
+        if is_plain_br(w) && is_computed(m, a, entry) {
+            brs.push(a)
+        }
+        a += 4u64
+    }
+    let n = brs.len()
+    let none_res: Vec<Option<Vec<u64>>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        none_res.push(.None)
+    }
+    if n == 0u64 {
+        return FuncJumpCache { entry, end, brs: move brs, results: move none_res }
+    }
+    let tables: Vec<TableState> = []
+    let step_budget = JT_MAX_STEPS
+
+    // Growth phase
+    for _ in 0..JT_MAX_ROUNDS {
+        let (rnd, exh) = solve_round(m, entry, end, brs.view_of(), tables.view_of(), mut step_budget)
+        if exh {
+            return FuncJumpCache { entry, end, brs: move brs, results: move none_res }
+        }
+        let grown = false
+        for i in 0..n {
+            if rnd[i] is .Some(vs) {
+                let found_ti: Option<u64> = .None
+                for ti in 0..tables.len() {
+                    if tables[ti].br_pc == brs[i] {
+                        found_ti = .Some(ti)
+                        break
+                    }
+                }
+                match found_ti {
+                    .Some(ti) => {
+                        if !subset_u64(vs.view_of(), tables[ti].targets.view_of()) {
+                            tables[ti].targets = union_u64(tables[ti].targets.view_of(), vs.view_of())
+                            grown = true
+                        }
+                    }
+                    .None => {
+                        tables.push(TableState { br_pc: brs[i], resolved: true, targets: vs.clone() })
+                        grown = true
+                    }
+                }
+            }
+        }
+        if !grown {
+            break
+        }
+    }
+
+    // Check phase
+    let dead: Set<u64> = Set.new()
+    let final_res = none_res.clone()
+    for _ in 0..JT_MAX_ROUNDS {
+        let full: Vec<TableState> = Vec.with_capacity(n)
+        for i in 0..n {
+            let found: Option<Vec<u64>> = .None
+            for ti in 0..tables.len() {
+                if tables[ti].br_pc == brs[i] && tables[ti].resolved {
+                    found = .Some(tables[ti].targets.clone())
+                    break
+                }
+            }
+            match found {
+                .Some(ts) => full.push(TableState { br_pc: brs[i], resolved: true, targets: move ts })
+                .None => full.push(TableState { br_pc: brs[i], resolved: false, targets: [] })
+            }
+        }
+        let (rnd, exh) = solve_round(m, entry, end, brs.view_of(), full.view_of(), mut step_budget)
+        if exh {
+            return FuncJumpCache { entry, end, brs: move brs, results: move none_res }
+        }
+        let bad = false
+        for i in 0..n {
+            let pc = brs[i]
+            let was_res = full[i].resolved
+            if rnd[i].is_none() && was_res {
+                bad = true
+                dead.insert(pc)
+                for ti in 0..tables.len() {
+                    if tables[ti].br_pc == pc {
+                        tables[ti].resolved = false
+                        tables[ti].targets.clear()
+                    }
+                }
+            } else if rnd[i] is .Some(vs) {
+                if !dead.contains(pc) && (!was_res || !subset_u64(vs.view_of(), full[i].targets.view_of())) {
+                    bad = true
+                    let found_ti: Option<u64> = .None
+                    for ti in 0..tables.len() {
+                        if tables[ti].br_pc == pc {
+                            found_ti = .Some(ti)
+                            break
+                        }
+                    }
+                    match found_ti {
+                        .Some(ti) => {
+                            tables[ti].resolved = true
+                            tables[ti].targets = union_u64(tables[ti].targets.view_of(), vs.view_of())
+                        }
+                        .None => tables.push(TableState { br_pc: pc, resolved: true, targets: vs.clone() })
+                    }
+                }
+            }
+        }
+        if !bad {
+            let settled: Vec<Option<Vec<u64>>> = Vec.with_capacity(n)
+            for i in 0..n {
+                if full[i].resolved && rnd[i] is .Some(vs) {
+                    settled.push(.Some(vs.clone()))
+                } else {
+                    settled.push(.None)
+                }
+            }
+            final_res = move settled
+            break
+        }
+    }
+    FuncJumpCache { entry, end, brs: move brs, results: move final_res }
+}
+
+pub fn lookup_jump_table(cache: FuncJumpCache, br_pc: u64, entry: u64, end: u64) -> Option<Vec<u64>> {
+    for i in 0..cache.brs.len() {
+        if cache.brs[i] == br_pc {
+            let .Some(vs) = cache.results[i] else { return .None }
+            if vs.is_empty() || vs[0] < entry || vs[vs.len() - 1u64] >= end {
+                return .None
+            }
+            return .Some(vs.clone())
+        }
+    }
+    .None
+}

@@ -1,0 +1,1152 @@
+namespace guest_lift
+
+// Arena-indexed symbolic expression engine for static jump-table resolution
+// (matching `compiled-guest/codegen/recomp/jumptables.py`).
+
+pub const JT_MAX_BLOCK: u64 = 64u64
+pub const JT_MAX_DEPTH: u64 = 4u64
+pub const JT_MAX_PATHS: i64 = 32i64
+pub const JT_MAX_COUNT: u64 = 4096u64
+pub const JT_MAX_CANDS: u64 = 8u64
+pub const JT_MAX_SET: u64 = 8u64
+pub const JT_MAX_STEPS: i64 = 524288i64 // 1 << 19
+pub const JT_MAX_ROUNDS: u64 = 8u64
+
+pub const M32: u64 = 0xffff_ffffu64
+pub const M64: u64 = 0xffff_ffff_ffff_ffffu64
+pub const NO_EXPR: u32 = 0xffff_ffffu32
+pub const NO_FLAG: u32 = 0xffff_ffffu32
+
+// Binary op tags
+pub const OP_ADD: u8 = 0u8
+pub const OP_SUB: u8 = 1u8
+pub const OP_AND: u8 = 2u8
+pub const OP_ORR: u8 = 3u8
+pub const OP_EOR: u8 = 4u8
+pub const OP_BIC: u8 = 5u8
+pub const OP_ORN: u8 = 6u8
+pub const OP_EON: u8 = 7u8
+
+// Shift op tags
+pub const SH_LSL: u8 = 0u8
+pub const SH_LSR: u8 = 1u8
+pub const SH_ASR: u8 = 2u8
+pub const SH_ROR: u8 = 3u8
+
+@inline(always)
+pub fn mask_sz(sz: u8) -> u64 {
+    if sz == 32u8 { M32 } else { M64 }
+}
+
+@overflow(wrap)
+pub fn eval_bin(op: u8, sz: u8, a: u64, b: u64) -> u64 {
+    let m = mask_sz(sz)
+    match op {
+        0u8 => (a + b) & m
+        1u8 => (a - b) & m
+        2u8 => a & b
+        3u8 => a | b
+        4u8 => a ^ b
+        5u8 => a & (b ^ M64) & m
+        6u8 => (a | (b ^ M64)) & m
+        _ => (a ^ (b ^ M64)) & m
+    }
+}
+
+@overflow(wrap)
+pub fn eval_sh(op: u8, sz: u8, a: u64, n_in: u8) -> u64 {
+    let m = mask_sz(sz)
+    let sz_u = sz.to_u64()
+    let n = n_in.to_u64() % sz_u
+    if n == 0u64 {
+        return a & m
+    }
+    match op {
+        0u8 => (a << n) & m
+        1u8 => (a & m) >> n
+        2u8 => (sext64(a & m, sz.to_u32()) >> n.to_i64()).to_u64() & m
+        _ => (((a & m) >> n) | ((a & m) << (sz_u - n))) & m
+    }
+}
+
+@overflow(wrap)
+pub fn eval_bfm(sz: u8, signed: bool, immr: u8, imms: u8, v: u64) -> u64 {
+    let m = mask_sz(sz)
+    let r = immr.to_u32()
+    let s = imms.to_u32()
+    if s >= r {
+        let w = s - r + 1u32
+        let f = (v >> r.to_u64()) & ones_u64(w)
+        (if signed { sext_u64(f, w) } else { f }) & m
+    } else {
+        let w = s + 1u32
+        let f = v & ones_u64(w)
+        let ext = if signed { sext_u64(f, w) } else { f }
+        (ext << (sz.to_u32() - r).to_u64()) & m
+    }
+}
+
+@overflow(wrap)
+pub fn eval_bfi(sz: u8, immr: u8, imms: u8, d: u64, v: u64) -> u64 {
+    let n = if sz == 64u8 { 1u32 } else { 0u32 }
+    let .Some(bm) = decode_bit_masks(n, imms.to_u32(), immr.to_u32(), sz.to_u32(), false) else {
+        return d
+    }
+    let m = mask_sz(sz)
+    let rot = if immr != 0u8 { eval_sh(SH_ROR, sz, v, immr) } else { v }
+    let bot = (d & (bm.wmask ^ M64) & m) | (rot & bm.wmask)
+    (d & (bm.tmask ^ M64) & m) | (bot & bm.tmask)
+}
+
+@derive(Copy, Eq)
+pub enum SymNode {
+    Const { val: u64 },
+    Reg { reg: u8 },
+    Unknown { id: u32 },
+    Name64 { addr: u64, reg: u8 },
+    Name32 { addr: u64, reg: u8 },
+    Lo { x: u32 },
+    Zx { x: u32 },
+    Sx { x: u32 },
+    Bin { op: u8, sz: u8, a: u32, b: u32 },
+    Shift { op: u8, sz: u8, a: u32, n: u8 },
+    Xt { width: u8, signed: bool, sz: u8, x: u32 },
+    Bfm { sz: u8, signed: bool, immr: u8, imms: u8, x: u32 },
+    Bfi { sz: u8, immr: u8, imms: u8, dst: u32, src: u32 },
+    Load { size: u8, signed: bool, sz: u8, addr: u32, epoch: u32 },
+    Csel { sz: u8, x: u32, y: u32, cond: u8, sel_flag: u32, sel_unk: u32 },
+    OneOf { reg: u8, set_id: u32 },
+}
+
+@derive(Copy, Eq)
+pub enum FlagNode {
+    Logic { sz: u8, x: u32 },
+    AddSub { is_add: bool, sz: u8, a: u32, b: u32 },
+    Ccmp { is_add: bool, sz: u8, a: u32, b: u32, cond: u8, imm: u8, prev: u32 },
+}
+
+@derive(Copy, Eq)
+pub enum CondRec {
+    Flags { flag: u32, cond: u8, holds: bool },
+    Zero { sz: u8, x: u32, holds: bool },
+    Bit { x: u32, bit: u8, holds: bool },
+}
+
+@derive(Copy, Eq)
+pub struct MemEntry {
+    pub base: u32
+    pub off: u64
+    pub size: u8
+    pub value: u32
+}
+
+@derive(Eq)
+pub struct ConstSet {
+    pub vals: Vec<u64>
+}
+
+pub fn ConstSet.from_sorted(vals: Vec<u64>) -> ConstSet {
+    ConstSet { vals: vals.clone() }
+}
+
+pub struct SymArena {
+    pub nodes: Vec<SymNode>
+    pub flags: Vec<FlagNode>
+    pub sets: Vec<ConstSet>
+}
+
+pub fn SymArena.new() -> SymArena {
+    SymArena { nodes: [], flags: [], sets: [] }
+}
+
+pub fn SymArena.clear(mut a: SymArena) {
+    a.nodes.clear()
+    a.flags.clear()
+    a.sets.clear()
+}
+
+pub fn SymArena.intern(mut a: SymArena, node: SymNode) -> u32 {
+    let id = a.nodes.len().to_u32()
+    a.nodes.push(node)
+    id
+}
+
+pub fn SymArena.intern_flag(mut a: SymArena, node: FlagNode) -> u32 {
+    let id = a.flags.len().to_u32()
+    a.flags.push(node)
+    id
+}
+
+pub fn SymArena.intern_set(mut a: SymArena, vals: Vec<u64>) -> u32 {
+    let id = a.sets.len().to_u32()
+    a.sets.push(ConstSet { vals: vals.clone() })
+    id
+}
+
+pub fn SymArena.mk_const(mut a: SymArena, val: u64, sz: u8) -> u32 {
+    a.intern(.Const { val: val & mask_sz(sz) })
+}
+
+pub fn SymArena.mk_flag_eq(a: SymArena, f1: u32, f2: u32) -> bool {
+    if f1 == f2 {
+        return true
+    }
+    if f1 == NO_FLAG || f2 == NO_FLAG {
+        return false
+    }
+    let n1 = a.flags[f1.to_u64()]
+    let n2 = a.flags[f2.to_u64()]
+    match (n1, n2) {
+        (.Logic { sz: s1, x: x1 }, .Logic { sz: s2, x: x2 }) => s1 == s2 && a.eq(x1, x2)
+        (.AddSub { is_add: a1, sz: s1, a: x1, b: y1 }, .AddSub { is_add: a2, sz: s2, a: x2, b: y2 }) => {
+            a1 == a2 && s1 == s2 && a.eq(x1, x2) && a.eq(y1, y2)
+        }
+        (.Ccmp { is_add: a1, sz: s1, a: x1, b: y1, cond: c1, imm: i1, prev: p1 },
+         .Ccmp { is_add: a2, sz: s2, a: x2, b: y2, cond: c2, imm: i2, prev: p2 }) => {
+            a1 == a2 && s1 == s2 && c1 == c2 && i1 == i2 && a.eq(x1, x2) && a.eq(y1, y2) && a.mk_flag_eq(p1, p2)
+        }
+        _ => false
+    }
+}
+
+pub fn SymArena.eq(a: SymArena, id1: u32, id2: u32) -> bool {
+    if id1 == id2 {
+        return true
+    }
+    let n1 = a.nodes[id1.to_u64()]
+    let n2 = a.nodes[id2.to_u64()]
+    match (n1, n2) {
+        (.Const { val: v1 }, .Const { val: v2 }) => v1 == v2
+        (.Reg { reg: r1 }, .Reg { reg: r2 }) => r1 == r2
+        (.Unknown { id: u1 }, .Unknown { id: u2 }) => u1 == u2
+        (.Name64 { addr: a1, reg: r1 }, .Name64 { addr: a2, reg: r2 }) => a1 == a2 && r1 == r2
+        (.Name32 { addr: a1, reg: r1 }, .Name32 { addr: a2, reg: r2 }) => a1 == a2 && r1 == r2
+        (.Lo { x: x1 }, .Lo { x: x2 }) => a.eq(x1, x2)
+        (.Zx { x: x1 }, .Zx { x: x2 }) => a.eq(x1, x2)
+        (.Sx { x: x1 }, .Sx { x: x2 }) => a.eq(x1, x2)
+        (.Bin { op: o1, sz: s1, a: x1, b: y1 }, .Bin { op: o2, sz: s2, a: x2, b: y2 }) => {
+            o1 == o2 && s1 == s2 && a.eq(x1, x2) && a.eq(y1, y2)
+        }
+        (.Shift { op: o1, sz: s1, a: x1, n: k1 }, .Shift { op: o2, sz: s2, a: x2, n: k2 }) => {
+            o1 == o2 && s1 == s2 && k1 == k2 && a.eq(x1, x2)
+        }
+        (.Xt { width: w1, signed: sg1, sz: s1, x: x1 }, .Xt { width: w2, signed: sg2, sz: s2, x: x2 }) => {
+            w1 == w2 && sg1 == sg2 && s1 == s2 && a.eq(x1, x2)
+        }
+        (.Bfm { sz: s1, signed: sg1, immr: r1, imms: m1, x: x1 },
+         .Bfm { sz: s2, signed: sg2, immr: r2, imms: m2, x: x2 }) => {
+            s1 == s2 && sg1 == sg2 && r1 == r2 && m1 == m2 && a.eq(x1, x2)
+        }
+        (.Bfi { sz: s1, immr: r1, imms: m1, dst: d1, src: x1 },
+         .Bfi { sz: s2, immr: r2, imms: m2, dst: d2, src: x2 }) => {
+            s1 == s2 && r1 == r2 && m1 == m2 && a.eq(d1, d2) && a.eq(x1, x2)
+        }
+        (.Load { size: sz1, signed: sg1, sz: w1, addr: a1, epoch: e1 },
+         .Load { size: sz2, signed: sg2, sz: w2, addr: a2, epoch: e2 }) => {
+            sz1 == sz2 && sg1 == sg2 && w1 == w2 && e1 == e2 && a.eq(a1, a2)
+        }
+        (.Csel { sz: s1, x: x1, y: y1, cond: c1, sel_flag: sf1, sel_unk: su1 },
+         .Csel { sz: s2, x: x2, y: y2, cond: c2, sel_flag: sf2, sel_unk: su2 }) => {
+            s1 == s2 && c1 == c2 && su1 == su2 && a.eq(x1, x2) && a.eq(y1, y2) && a.mk_flag_eq(sf1, sf2)
+        }
+        (.OneOf { reg: r1, set_id: s1 }, .OneOf { reg: r2, set_id: s2 }) => {
+            r1 == r2 && a.sets[s1.to_u64()].vals.eq(a.sets[s2.to_u64()].vals)
+        }
+        _ => false
+    }
+}
+
+pub fn SymArena.max_set(a: SymArena, set_id: u32) -> u64 {
+    let vs = a.sets[set_id.to_u64()].vals.view_of()
+    let mx: u64 = 0u64
+    for i in 0..vs.len() {
+        if vs[i] > mx {
+            mx = vs[i]
+        }
+    }
+    mx
+}
+
+pub fn SymArena.mk_lo(mut a: SymArena, e: u32) -> u32 {
+    match a.nodes[e.to_u64()] {
+        .Const { val } => a.intern(.Const { val: val & M32 })
+        .Zx { x } => x
+        .Sx { x } => x
+        .OneOf { set_id, .. } => if a.max_set(set_id) <= M32 { e } else { a.intern(.Lo { x: e }) }
+        _ => a.intern(.Lo { x: e })
+    }
+}
+
+pub fn SymArena.mk_zx(mut a: SymArena, e: u32) -> u32 {
+    match a.nodes[e.to_u64()] {
+        .Const { .. } => e
+        .OneOf { .. } => e
+        _ => a.intern(.Zx { x: e })
+    }
+}
+
+@overflow(wrap)
+pub fn SymArena.mk_sx(mut a: SymArena, e: u32) -> u32 {
+    match a.nodes[e.to_u64()] {
+        .Const { val } => a.mk_const(sext_u64(val, 32u32), 64u8)
+        _ => a.intern(.Sx { x: e })
+    }
+}
+
+@overflow(wrap)
+pub fn SymArena.mk_bin(mut a: SymArena, op: u8, sz: u8, x: u32, y: u32) -> u32 {
+    let nx = a.nodes[x.to_u64()]
+    let ny = a.nodes[y.to_u64()]
+    match (nx, ny) {
+        (.Const { val: vx }, .Const { val: vy }) => return a.mk_const(eval_bin(op, sz, vx, vy), sz)
+        (.Const { val: 0u64 }, _) => {
+            if op == OP_ADD || op == OP_ORR || op == OP_EOR {
+                return y
+            }
+        }
+        (_, .Const { val: vy }) => {
+            if vy == 0u64 && (op == OP_ADD || op == OP_SUB || op == OP_ORR || op == OP_EOR) {
+                return x
+            }
+            if op == OP_AND && sz == 64u8 && vy <= M32 {
+                let lx = a.mk_lo(x)
+                let inner = if vy != M32 { a.mk_bin(OP_AND, 32u8, lx, y) } else { lx }
+                return a.mk_zx(inner)
+            }
+            if op == OP_AND && vy == mask_sz(sz) {
+                return x
+            }
+        }
+        _ => ()
+    }
+    a.intern(.Bin { op, sz, a: x, b: y })
+}
+
+pub fn SymArena.mk_shift(mut a: SymArena, op: u8, sz: u8, x: u32, n_in: u8) -> u32 {
+    let n = n_in % sz
+    if n == 0u8 {
+        return x
+    }
+    match a.nodes[x.to_u64()] {
+        .Const { val } => a.mk_const(eval_sh(op, sz, val, n), sz)
+        _ => a.intern(.Shift { op, sz, a: x, n })
+    }
+}
+
+@overflow(wrap)
+pub fn SymArena.mk_bfm(mut a: SymArena, sz: u8, signed: bool, immr: u8, imms: u8, x: u32) -> u32 {
+    if !signed && immr == 0u8 && imms == 31u8 && sz == 64u8 {
+        let lx = a.mk_lo(x)
+        return a.mk_zx(lx)
+    }
+    if signed && immr == 0u8 && imms == 31u8 && sz == 64u8 {
+        let lx = a.mk_lo(x)
+        return a.mk_sx(lx)
+    }
+    if imms == sz - 1u8 {
+        return a.mk_shift(if signed { SH_ASR } else { SH_LSR }, sz, x, immr)
+    }
+    if !signed && imms + 1u8 == immr {
+        return a.mk_shift(SH_LSL, sz, x, sz - immr)
+    }
+    if !signed && immr == 0u8 {
+        let mask = a.mk_const(ones_u64(imms.to_u32() + 1u32), 64u8)
+        return a.mk_bin(OP_AND, sz, x, mask)
+    }
+    if !signed && sz == 64u8 && immr <= imms && imms < 32u8 {
+        let lx = a.mk_lo(x)
+        let inner = a.mk_bfm(32u8, false, immr, imms, lx)
+        return a.mk_zx(inner)
+    }
+    match a.nodes[x.to_u64()] {
+        .Const { val } => a.mk_const(eval_bfm(sz, signed, immr, imms, val), sz)
+        _ => a.intern(.Bfm { sz, signed, immr, imms, x })
+    }
+}
+
+pub fn SymArena.mk_bfi(mut a: SymArena, sz: u8, immr: u8, imms: u8, dst: u32, src: u32) -> u32 {
+    match (a.nodes[dst.to_u64()], a.nodes[src.to_u64()]) {
+        (.Const { val: vd }, .Const { val: vs }) => a.mk_const(eval_bfi(sz, immr, imms, vd, vs), sz)
+        _ => a.intern(.Bfi { sz, immr, imms, dst, src })
+    }
+}
+
+@overflow(wrap)
+pub fn SymArena.mk_extend(mut a: SymArena, e: u32, option: u8, sz: u8) -> u32 {
+    if option == 3u8 || option == 7u8 {
+        return if sz == 64u8 { e } else { a.mk_lo(e) }
+    }
+    if option == 2u8 {
+        let lx = a.mk_lo(e)
+        return if sz == 64u8 { a.mk_zx(lx) } else { lx }
+    }
+    if option == 6u8 {
+        let lx = a.mk_lo(e)
+        return if sz == 64u8 { a.mk_sx(lx) } else { lx }
+    }
+    let width: u8 = if (option & 3u8) == 0u8 { 8u8 } else { 16u8 }
+    let signed = option >= 4u8
+    let v = a.mk_lo(e)
+    match a.nodes[v.to_u64()] {
+        .Const { val } => {
+            let x = val & ones_u64(width.to_u32())
+            a.mk_const(if signed { sext_u64(x, width.to_u32()) } else { x }, sz)
+        }
+        _ => a.intern(.Xt { width, signed, sz, x: v })
+    }
+}
+
+pub struct SymState {
+    pub regs: [u32; 32]
+    pub flags: u32
+    pub epoch: u32
+    pub mem: Vec<MemEntry>
+    pub conds: Vec<CondRec>
+    pub fresh: u32
+}
+
+pub fn SymState.new(mut arena: SymArena) -> SymState {
+    let regs: [u32; 32] = [0u32; 32]
+    for r in 0u8..32 {
+        regs[r.to_u64()] = arena.intern(.Reg { reg: r })
+    }
+    SymState {
+        regs,
+        flags: NO_FLAG,
+        epoch: 0u32,
+        mem: [],
+        conds: [],
+        fresh: 0u32,
+    }
+}
+
+pub fn SymState.unknown(mut st: SymState, mut arena: SymArena) -> u32 {
+    st.fresh += 1u32
+    arena.intern(.Unknown { id: st.fresh })
+}
+
+pub fn SymState.get(st: SymState, mut arena: SymArena, r: u8, sz: u8, sp: bool) -> u32 {
+    if r == 31u8 && !sp {
+        return arena.mk_const(0u64, 64u8)
+    }
+    let e = st.regs[r.to_u64()]
+    if sz == 64u8 { e } else { arena.mk_lo(e) }
+}
+
+pub fn SymState.set(mut st: SymState, mut arena: SymArena, r: u8, sz: u8, e: u32, sp: bool) {
+    if r == 31u8 && !sp {
+        return
+    }
+    st.regs[r.to_u64()] = if sz == 64u8 { e } else { arena.mk_zx(e) }
+}
+
+pub fn SymState.kill(mut st: SymState, mut arena: SymArena, r: u8, sz: u8, sp: bool) {
+    if r != 31u8 || sp {
+        let u = st.unknown(mut arena)
+        st.regs[r.to_u64()] = if sz == 64u8 { u } else { arena.intern(.Zx { x: u }) }
+    }
+}
+
+pub fn SymState.clobber(mut st: SymState) {
+    st.epoch += 1u32
+    st.mem.clear()
+}
+
+pub fn SymState.kill_all(mut st: SymState, mut arena: SymArena) {
+    for r in 0u64..32 {
+        st.regs[r] = st.unknown(mut arena)
+    }
+    st.flags = NO_FLAG
+    st.clobber()
+}
+
+pub fn SymState.call(mut st: SymState, mut arena: SymArena) {
+    for r in 0u64..19 {
+        st.regs[r] = st.unknown(mut arena)
+    }
+    st.regs[30] = st.unknown(mut arena)
+    st.flags = NO_FLAG
+    st.clobber()
+}
+
+fn split_addr(mut arena: SymArena, addr: u32) -> (u32, u64) {
+    match arena.nodes[addr.to_u64()] {
+        .Bin { op: 0u8, a, b, .. } => {
+            match arena.nodes[b.to_u64()] {
+                .Const { val } => (a, val)
+                _ => (addr, 0u64)
+            }
+        }
+        .Const { val } => (arena.mk_const(0u64, 64u8), val)
+        _ => (addr, 0u64)
+    }
+}
+
+@overflow(wrap)
+pub fn SymState.store(mut st: SymState, mut arena: SymArena, addr: u32, size: u8, value: u32) {
+    let (base, off) = split_addr(mut arena, addr)
+    st.epoch += 1u32
+    let sz_u = size.to_u64()
+    let kept: Vec<MemEntry> = []
+    for i in 0..st.mem.len() {
+        let me = st.mem[i]
+        if arena.eq(me.base, base) && (me.off + me.size.to_u64() <= off || off + sz_u <= me.off) {
+            kept.push(me)
+        }
+    }
+    kept.push(MemEntry { base, off, size, value })
+    st.mem = move kept
+}
+
+@overflow(wrap)
+pub fn SymState.load(st: SymState, mut arena: SymArena, size: u8, signed: bool, sz: u8, addr: u32) -> u32 {
+    let (base, off) = split_addr(mut arena, addr)
+    for i in 0..st.mem.len() {
+        let me = st.mem[i]
+        if arena.eq(me.base, base) && me.off == off && me.size == size {
+            if size == 8u8 {
+                return me.value
+            }
+            if size == 4u8 {
+                return if signed && sz == 64u8 { arena.mk_sx(me.value) } else { me.value }
+            }
+            let width = (size * 8u8).to_u32()
+            if signed {
+                match arena.nodes[me.value.to_u64()] {
+                    .Const { val } => return arena.mk_const(sext_u64(val & ones_u64(width), width), sz)
+                    _ => return arena.intern(.Xt { width: size * 8u8, signed: true, sz, x: me.value })
+                }
+            }
+            let mask = arena.mk_const(ones_u64(width), 64u8)
+            return arena.mk_bin(OP_AND, 32u8, me.value, mask)
+        }
+    }
+    arena.intern(.Load { size, signed, sz, addr, epoch: st.epoch })
+}
+
+@overflow(wrap)
+fn addr_imm(st: SymState, mut arena: SymArena, w: u32, scale: u8) -> Option<(u32, u32)> {
+    let rn = bits(w, 5u32, 5u32).to_u8()
+    let base = st.get(mut arena, rn, 64u8, true)
+    if bits(w, 24u32, 1u32) != 0u32 {
+        let off = arena.mk_const(bits(w, 10u32, 12u32).to_u64() << scale.to_u64(), 64u8)
+        return .Some((arena.mk_bin(OP_ADD, 64u8, base, off), NO_EXPR))
+    }
+    if bits(w, 21u32, 1u32) != 0u32 {
+        if bits(w, 10u32, 2u32) != 2u32 {
+            return .None
+        }
+        let rm = bits(w, 16u32, 5u32).to_u8()
+        let opt = bits(w, 13u32, 3u32).to_u8()
+        let off = arena.mk_extend(st.get(mut arena, rm, 64u8, false), opt, 64u8)
+        if bits(w, 12u32, 1u32) != 0u32 {
+            off = arena.mk_shift(SH_LSL, 64u8, off, scale)
+        }
+        return .Some((arena.mk_bin(OP_ADD, 64u8, base, off), NO_EXPR))
+    }
+    let imm = sext_u64(bits(w, 12u32, 9u32).to_u64(), 9u32)
+    let mode = bits(w, 10u32, 2u32)
+    let off = arena.mk_const(imm, 64u8)
+    let next = arena.mk_bin(OP_ADD, 64u8, base, off)
+    if mode == 1u32 {
+        .Some((base, next))
+    } else if mode == 3u32 {
+        .Some((next, next))
+    } else {
+        .Some((next, NO_EXPR))
+    }
+}
+
+@overflow(wrap)
+fn step_ldst(mut st: SymState, mut arena: SymArena, w: u32, pc: u64) {
+    let rt = bits(w, 0u32, 5u32).to_u8()
+    let rn = bits(w, 5u32, 5u32).to_u8()
+    if (w & 0x3b00_0000u32) == 0x1800_0000u32 {
+        let opc = bits(w, 30u32, 2u32)
+        let v = bits(w, 26u32, 1u32)
+        if v == 0u32 && opc != 3u32 {
+            let addr = (pc.to_i64() + (sext64(bits(w, 5u32, 19u32).to_u64(), 19u32) << 2i64)).to_u64()
+            let a = arena.mk_const(addr, 64u8)
+            let val = if opc != 0u32 {
+                st.load(mut arena, if opc == 1u32 { 8u8 } else { 4u8 }, opc == 2u32, 64u8, a)
+            } else {
+                let l = st.load(mut arena, 4u8, false, 32u8, a)
+                arena.mk_zx(l)
+            }
+            st.set(mut arena, rt, 64u8, val, false)
+        }
+        return
+    }
+    if (w & 0x3a00_0000u32) == 0x2800_0000u32 {
+        let mode = bits(w, 23u32, 2u32)
+        let load = bits(w, 22u32, 1u32) != 0u32
+        let v = bits(w, 26u32, 1u32) != 0u32
+        let opc = bits(w, 30u32, 2u32)
+        let scale = (2u32 + (if !v { bits(w, 31u32, 1u32) } else { opc })).to_u8()
+        let base = st.get(mut arena, rn, 64u8, true)
+        let disp = (sext64(bits(w, 15u32, 7u32).to_u64(), 7u32) << scale.to_i64()).to_u64()
+        let disp_e = arena.mk_const(disp, 64u8)
+        let next = arena.mk_bin(OP_ADD, 64u8, base, disp_e)
+        let addr = if mode == 1u32 { base } else { next }
+        let rt2 = bits(w, 10u32, 5u32).to_u8()
+        if load && !v {
+            let sz: u8 = if opc != 0u32 { 64u8 } else { 32u8 }
+            st.kill(mut arena, rt, sz, false)
+            st.kill(mut arena, rt2, sz, false)
+        } else if !load && !v && opc != 1u32 {
+            let n_bytes = (1u8 << scale)
+            let bsz = n_bytes * 8u8
+            let va = st.get(mut arena, rt, bsz, false)
+            let vb = st.get(mut arena, rt2, bsz, false)
+            st.store(mut arena, addr, n_bytes, va)
+            let n_e = arena.mk_const(n_bytes.to_u64(), 64u8)
+            let addr2 = arena.mk_bin(OP_ADD, 64u8, addr, n_e)
+            st.store(mut arena, addr2, n_bytes, vb)
+        } else if !load {
+            st.clobber()
+        }
+        if mode == 1u32 || mode == 3u32 {
+            st.set(mut arena, rn, 64u8, next, true)
+        }
+        return
+    }
+    let m1 = w & 0x3b20_0c00u32
+    if m1 == 0x3800_0000u32 || m1 == 0x3800_0400u32 || m1 == 0x3800_0c00u32
+        || m1 == 0x3820_0800u32 || (w & 0x3b00_0000u32) == 0x3900_0000u32
+    {
+        let size = bits(w, 30u32, 2u32).to_u8()
+        let v = bits(w, 26u32, 1u32) != 0u32
+        let opc = bits(w, 22u32, 2u32)
+        if v {
+            let scale = size | (bits(w, 23u32, 1u32).to_u8() << 2u8)
+            let .Some((_, next)) = addr_imm(st, mut arena, w, scale) else {
+                st.kill_all(mut arena)
+                return
+            }
+            if (opc & 1u32) == 0u32 {
+                st.clobber()
+            }
+            if next != NO_EXPR {
+                st.set(mut arena, rn, 64u8, next, true)
+            }
+            return
+        }
+        let .Some((addr, next)) = addr_imm(st, mut arena, w, size) else {
+            st.kill_all(mut arena)
+            return
+        }
+        let nbytes = 1u8 << size
+        if opc == 0u32 {
+            let vsz: u8 = if size == 3u8 { 64u8 } else { 32u8 }
+            let val = st.get(mut arena, rt, vsz, false)
+            st.store(mut arena, addr, nbytes, val)
+        } else if opc == 1u32 {
+            let val = if size < 3u8 {
+                let l = st.load(mut arena, nbytes, false, 32u8, addr)
+                arena.mk_zx(l)
+            } else {
+                st.load(mut arena, 8u8, false, 64u8, addr)
+            }
+            st.set(mut arena, rt, 64u8, val, false)
+        } else if size == 3u8 {
+            // prfm
+            ()
+        } else if opc == 2u32 {
+            let val = st.load(mut arena, nbytes, true, 64u8, addr)
+            st.set(mut arena, rt, 64u8, val, false)
+        } else if size < 2u8 {
+            let val = st.load(mut arena, nbytes, true, 32u8, addr)
+            st.set(mut arena, rt, 32u8, val, false)
+        } else {
+            st.kill_all(mut arena)
+            return
+        }
+        if next != NO_EXPR {
+            st.set(mut arena, rn, 64u8, next, true)
+        }
+        return
+    }
+    if (w & 0xbe00_0000u32) == 0x0c00_0000u32 {
+        if bits(w, 22u32, 1u32) == 0u32 {
+            st.clobber()
+        }
+        if bits(w, 23u32, 1u32) != 0u32 {
+            st.kill(mut arena, rn, 64u8, true)
+        }
+        return
+    }
+    let sz: u8 = if bits(w, 30u32, 2u32) == 3u32 { 64u8 } else { 32u8 }
+    if (w & 0x3f00_0000u32) == 0x0800_0000u32 {
+        st.kill(mut arena, rt, sz, false)
+        st.kill(mut arena, bits(w, 16u32, 5u32).to_u8(), 32u8, false)
+        st.kill(mut arena, bits(w, 10u32, 5u32).to_u8(), sz, false)
+        st.clobber()
+        return
+    }
+    if (w & 0x3b20_0c00u32) == 0x3820_0000u32 {
+        st.kill(mut arena, rt, sz, false)
+        st.clobber()
+        return
+    }
+    st.kill_all(mut arena)
+}
+
+@overflow(wrap)
+fn step_dp_imm(mut st: SymState, mut arena: SymArena, w: u32, pc: u64) {
+    let sf = bits(w, 31u32, 1u32) != 0u32
+    let rd = bits(w, 0u32, 5u32).to_u8()
+    let rn = bits(w, 5u32, 5u32).to_u8()
+    let sz: u8 = if sf { 64u8 } else { 32u8 }
+    let op = bits(w, 23u32, 3u32)
+    if op == 0u32 || op == 1u32 {
+        let imm = sext64(((bits(w, 5u32, 19u32) << 2u32) | bits(w, 29u32, 2u32)).to_u64(), 21u32)
+        let page_mask = 0xfffu64 ^ M64
+        let addr = if sf {
+            (pc & page_mask) + (imm << 12i64).to_u64()
+        } else {
+            (pc.to_i64() + imm).to_u64()
+        }
+        let c = arena.mk_const(addr, 64u8)
+        st.set(mut arena, rd, 64u8, c, false)
+    } else if op == 2u32 {
+        let opc = bits(w, 30u32, 1u32) != 0u32
+        let s = bits(w, 29u32, 1u32) != 0u32
+        let shift_amt = if bits(w, 22u32, 1u32) != 0u32 { 12u64 } else { 0u64 }
+        let imm = arena.mk_const(bits(w, 10u32, 12u32).to_u64() << shift_amt, sz)
+        let a = st.get(mut arena, rn, sz, true)
+        let bop = if opc { OP_SUB } else { OP_ADD }
+        let r = arena.mk_bin(bop, sz, a, imm)
+        if s {
+            st.flags = arena.intern_flag(.AddSub { is_add: !opc, sz, a, b: imm })
+        }
+        st.set(mut arena, rd, sz, r, !s)
+    } else if op == 4u32 {
+        let opc = bits(w, 29u32, 2u32)
+        let n = bits(w, 22u32, 1u32)
+        if !sf && n != 0u32 {
+            st.kill_all(mut arena)
+            return
+        }
+        let .Some(bm) = decode_bit_masks(n, bits(w, 10u32, 6u32), bits(w, 16u32, 6u32), sz.to_u32(), true) else {
+            st.kill_all(mut arena)
+            return
+        }
+        let bop = match opc {
+            0u32 => OP_AND
+            1u32 => OP_ORR
+            2u32 => OP_EOR
+            _ => OP_AND
+        }
+        let src = st.get(mut arena, rn, sz, false)
+        let imm = arena.mk_const(bm.wmask, sz)
+        let r = arena.mk_bin(bop, sz, src, imm)
+        if opc == 3u32 {
+            st.flags = arena.intern_flag(.Logic { sz, x: r })
+        }
+        st.set(mut arena, rd, sz, r, opc != 3u32)
+    } else if op == 5u32 {
+        let opc = bits(w, 29u32, 2u32)
+        let hw = bits(w, 21u32, 2u32)
+        let imm = bits(w, 5u32, 16u32).to_u64() << (hw * 16u32).to_u64()
+        if opc == 0u32 {
+            let c = arena.mk_const(imm ^ M64, sz)
+            st.set(mut arena, rd, sz, c, false)
+        } else if opc == 2u32 {
+            let c = arena.mk_const(imm, sz)
+            st.set(mut arena, rd, sz, c, false)
+        } else if opc == 3u32 {
+            let old = st.get(mut arena, rd, sz, false)
+            match arena.nodes[old.to_u64()] {
+                .Const { val } => {
+                    let clear = (0xffffu64 << (hw * 16u32).to_u64()) ^ M64
+                    let c = arena.mk_const((val & clear) | imm, sz)
+                    st.set(mut arena, rd, sz, c, false)
+                }
+                _ => {
+                    let u = st.unknown(mut arena)
+                    st.set(mut arena, rd, sz, u, false)
+                }
+            }
+        } else {
+            st.kill_all(mut arena)
+        }
+    } else if op == 6u32 {
+        let opc = bits(w, 29u32, 2u32)
+        let immr = bits(w, 16u32, 6u32).to_u8()
+        let imms = bits(w, 10u32, 6u32).to_u8()
+        if opc == 1u32 {
+            let d = st.get(mut arena, rd, sz, false)
+            let s = st.get(mut arena, rn, sz, false)
+            let r = arena.mk_bfi(sz, immr, imms, d, s)
+            st.set(mut arena, rd, sz, r, false)
+        } else if opc == 3u32 {
+            st.kill(mut arena, rd, sz, false)
+        } else {
+            let s = st.get(mut arena, rn, sz, false)
+            let r = arena.mk_bfm(sz, opc == 0u32, immr, imms, s)
+            st.set(mut arena, rd, sz, r, false)
+        }
+    } else if bits(w, 16u32, 5u32).to_u8() == rn {
+        let s = st.get(mut arena, rn, sz, false)
+        let r = arena.mk_shift(SH_ROR, sz, s, bits(w, 10u32, 6u32).to_u8())
+        st.set(mut arena, rd, sz, r, false)
+    } else {
+        st.kill(mut arena, rd, sz, false)
+    }
+}
+
+@overflow(wrap)
+fn step_dp_reg(mut st: SymState, mut arena: SymArena, w: u32) {
+    let sf = bits(w, 31u32, 1u32) != 0u32
+    let rd = bits(w, 0u32, 5u32).to_u8()
+    let rn = bits(w, 5u32, 5u32).to_u8()
+    let rm = bits(w, 16u32, 5u32).to_u8()
+    let sz: u8 = if sf { 64u8 } else { 32u8 }
+    if (w & 0x1f00_0000u32) == 0x0a00_0000u32 {
+        let opc = bits(w, 29u32, 2u32)
+        let n = bits(w, 21u32, 1u32)
+        let sh = bits(w, 22u32, 2u32).to_u8()
+        let amt = bits(w, 10u32, 6u32).to_u8()
+        let a = st.get(mut arena, rn, sz, false)
+        let b = arena.mk_shift(sh, sz, st.get(mut arena, rm, sz, false), amt)
+        let bop = if n == 0u32 {
+            match opc {
+                0u32 => OP_AND
+                1u32 => OP_ORR
+                2u32 => OP_EOR
+                _ => OP_AND
+            }
+        } else {
+            match opc {
+                0u32 => OP_BIC
+                1u32 => OP_ORN
+                2u32 => OP_EON
+                _ => OP_BIC
+            }
+        }
+        let r = arena.mk_bin(bop, sz, a, b)
+        if opc == 3u32 {
+            st.flags = arena.intern_flag(.Logic { sz, x: r })
+        }
+        st.set(mut arena, rd, sz, r, false)
+    } else if (w & 0x1f20_0000u32) == 0x0b00_0000u32 {
+        let opc = bits(w, 30u32, 1u32) != 0u32
+        let s = bits(w, 29u32, 1u32) != 0u32
+        let typ = bits(w, 22u32, 2u32).to_u8()
+        if typ == 3u8 {
+            st.kill_all(mut arena)
+            return
+        }
+        let a = st.get(mut arena, rn, sz, false)
+        let b = arena.mk_shift(typ, sz, st.get(mut arena, rm, sz, false), bits(w, 10u32, 6u32).to_u8())
+        if s {
+            st.flags = arena.intern_flag(.AddSub { is_add: !opc, sz, a, b })
+        }
+        let r = arena.mk_bin(if opc { OP_SUB } else { OP_ADD }, sz, a, b)
+        st.set(mut arena, rd, sz, r, false)
+    } else if (w & 0x1f20_0000u32) == 0x0b20_0000u32 {
+        let opc = bits(w, 30u32, 1u32) != 0u32
+        let s = bits(w, 29u32, 1u32) != 0u32
+        let a = st.get(mut arena, rn, sz, true)
+        let ext = arena.mk_extend(st.get(mut arena, rm, 64u8, false), bits(w, 13u32, 3u32).to_u8(), sz)
+        let b = arena.mk_shift(SH_LSL, sz, ext, bits(w, 10u32, 3u32).to_u8())
+        if s {
+            st.flags = arena.intern_flag(.AddSub { is_add: !opc, sz, a, b })
+        }
+        let r = arena.mk_bin(if opc { OP_SUB } else { OP_ADD }, sz, a, b)
+        st.set(mut arena, rd, sz, r, !s)
+    } else if (w & 0x1fe0_0000u32) == 0x1a40_0000u32 && bits(w, 29u32, 1u32) != 0u32 {
+        let a = st.get(mut arena, rn, sz, false)
+        let b = if bits(w, 11u32, 1u32) != 0u32 {
+            arena.mk_const(rm.to_u64(), sz)
+        } else {
+            st.get(mut arena, rm, sz, false)
+        }
+        st.flags = arena.intern_flag(.Ccmp {
+            is_add: bits(w, 30u32, 1u32) == 0u32,
+            sz,
+            a,
+            b,
+            cond: bits(w, 12u32, 4u32).to_u8(),
+            imm: bits(w, 0u32, 4u32).to_u8(),
+            prev: st.flags,
+        })
+    } else if (w & 0x1fe0_0000u32) == 0x1a00_0000u32 && (w & 0xfc00u32) != 0u32 {
+        st.flags = NO_FLAG
+    } else if (w & 0x1fe0_0800u32) == 0x1a80_0000u32 && bits(w, 29u32, 1u32) == 0u32 {
+        let x = st.get(mut arena, rn, sz, false)
+        let y = st.get(mut arena, rm, sz, false)
+        if bits(w, 10u32, 1u32) != 0u32 {
+            if bits(w, 30u32, 1u32) == 0u32 {
+                let one = arena.mk_const(1u64, 64u8)
+                y = arena.mk_bin(OP_ADD, sz, y, one)
+            } else {
+                let zero = arena.mk_const(0u64, 64u8)
+                y = arena.mk_bin(OP_SUB, sz, zero, y)
+            }
+        } else if bits(w, 30u32, 1u32) != 0u32 {
+            let mask = arena.mk_const(mask_sz(sz), 64u8)
+            y = arena.mk_bin(OP_EOR, sz, y, mask)
+        }
+        let sel_flag = st.flags
+        let sel_unk = if sel_flag == NO_FLAG {
+            st.fresh += 1u32
+            st.fresh
+        } else {
+            0u32
+        }
+        let res = if arena.eq(x, y) {
+            x
+        } else {
+            arena.intern(.Csel { sz, x, y, cond: bits(w, 12u32, 4u32).to_u8(), sel_flag, sel_unk })
+        }
+        st.set(mut arena, rd, sz, res, false)
+    } else {
+        st.kill(mut arena, rd, sz, false)
+        if bits(w, 29u32, 1u32) != 0u32 {
+            st.flags = NO_FLAG
+        }
+    }
+}
+
+fn step_fp_simd(mut st: SymState, mut arena: SymArena, w: u32) {
+    if (w & 0x5f20_3c00u32) == 0x1e20_2000u32 || (w & 0x5f20_0c00u32) == 0x1e20_0400u32 {
+        st.flags = NO_FLAG
+    } else if (w & 0x5f20_0000u32) == 0x1e00_0000u32 || (w & 0x5f20_fc00u32) == 0x1e20_0000u32 {
+        let m = bits(w, 16u32, 3u32)
+        if m == 0u32 || m == 1u32 || m == 4u32 || m == 5u32 || m == 6u32 {
+            st.kill(mut arena, bits(w, 0u32, 5u32).to_u8(), if bits(w, 31u32, 1u32) != 0u32 { 64u8 } else { 32u8 }, false)
+        }
+    } else if (w & 0x9fe0_8400u32) == 0x0e00_0400u32 {
+        let m = bits(w, 11u32, 4u32)
+        if m == 5u32 || m == 7u32 {
+            st.kill(mut arena, bits(w, 0u32, 5u32).to_u8(), if bits(w, 30u32, 1u32) != 0u32 { 64u8 } else { 32u8 }, false)
+        }
+    }
+}
+
+pub fn sym_step(mut st: SymState, mut arena: SymArena, w: u32, pc: u64) {
+    let op0 = bits(w, 25u32, 4u32)
+    if (op0 & 0b1110u32) == 0b1000u32 {
+        step_dp_imm(mut st, mut arena, w, pc)
+    } else if (op0 & 0b0101u32) == 0b0100u32 {
+        step_ldst(mut st, mut arena, w, pc)
+    } else if (op0 & 0b0111u32) == 0b0101u32 {
+        step_dp_reg(mut st, mut arena, w)
+    } else if (op0 & 0b0111u32) == 0b0111u32 {
+        step_fp_simd(mut st, mut arena, w)
+    } else if (w & 0xfc00_0000u32) == 0x9400_0000u32 || (w & 0xffff_fc1fu32) == 0xd63f_0000u32 {
+        st.call(mut arena)
+    } else if (w & 0xffff_f01fu32) == 0xd503_201fu32 || (w & 0xffff_f01fu32) == 0xd503_301fu32 {
+        ()
+    } else if (w & 0xfff0_0000u32) == 0xd530_0000u32 {
+        st.kill(mut arena, bits(w, 0u32, 5u32).to_u8(), 64u8, false)
+    } else if (w & 0xfff0_0000u32) == 0xd510_0000u32 {
+        st.flags = NO_FLAG
+    } else if (w & 0xfff8_0000u32) == 0xd508_0000u32 {
+        st.clobber()
+    } else {
+        st.kill_all(mut arena)
+    }
+}
+
+pub fn sym_edge(mut st: SymState, mut arena: SymArena, w: u32, taken: bool) {
+    if (w & 0xff00_0010u32) == 0x5400_0000u32 {
+        let cond = bits(w, 0u32, 4u32).to_u8()
+        if cond < 14u8 && st.flags != NO_FLAG {
+            st.conds.push(.Flags { flag: st.flags, cond, holds: taken })
+        }
+    } else if (w & 0x7e00_0000u32) == 0x3400_0000u32 {
+        let sz: u8 = if bits(w, 31u32, 1u32) != 0u32 { 64u8 } else { 32u8 }
+        let x = st.get(mut arena, bits(w, 0u32, 5u32).to_u8(), sz, false)
+        st.conds.push(.Zero { sz, x, holds: taken != (bits(w, 24u32, 1u32) != 0u32) })
+    } else if (w & 0x7e00_0000u32) == 0x3600_0000u32 {
+        let bit = ((bits(w, 31u32, 1u32) << 5u32) | bits(w, 19u32, 5u32)).to_u8()
+        let x = st.get(mut arena, bits(w, 0u32, 5u32).to_u8(), 64u8, false)
+        st.conds.push(.Bit { x, bit, holds: taken == (bits(w, 24u32, 1u32) != 0u32) })
+    }
+}
+
+@derive(Copy, Eq)
+pub struct NzcvVal {
+    pub known: bool
+    pub n: bool
+    pub z: bool
+    pub c: bool
+    pub v: bool
+}
+
+pub fn holds_cond(cond: u8, f: NzcvVal) -> bool {
+    let r = match cond >> 1u8 {
+        0u8 => f.z
+        1u8 => f.c
+        2u8 => f.n
+        3u8 => f.v
+        4u8 => f.c && !f.z
+        5u8 => f.n == f.v
+        6u8 => f.n == f.v && !f.z
+        _ => true
+    }
+    r != ((cond & 1u8) != 0u8 && cond != 15u8)
+}
+
+@overflow(wrap)
+fn calc_nzcv(is_logic: bool, is_add: bool, sz: u8, x: u64, y: u64) -> NzcvVal {
+    let m = mask_sz(sz)
+    let top = (sz - 1u8).to_u64()
+    if is_logic {
+        return NzcvVal { known: true, n: ((x >> top) & 1u64) != 0u64, z: x == 0u64, c: false, v: false }
+    }
+    if is_add {
+        let xm = x & m
+        let ym = y & m
+        let r = (xm + ym) & m
+        let carry = r < xm
+        let ovf = (((xm ^ ym) ^ M64) & (xm ^ r) & (1u64 << top)) != 0u64
+        return NzcvVal { known: true, n: ((r >> top) & 1u64) != 0u64, z: r == 0u64, c: carry, v: ovf }
+    }
+    let xm = x & m
+    let ym = y & m
+    let r = (xm - ym) & m
+    let carry = xm >= ym
+    let ovf = ((xm ^ ym) & (xm ^ r) & (1u64 << top)) != 0u64
+    NzcvVal { known: true, n: ((r >> top) & 1u64) != 0u64, z: r == 0u64, c: carry, v: ovf }
+}
+
+@derive(Copy, Eq)
+pub struct Binding {
+    pub expr: u32
+    pub val: u64
+}
+
+@overflow(wrap)
+pub fn sym_eval(m: GuestMod, arena: SymArena, e: u32, env: [Binding]) -> Option<u64> {
+    for i in 0..env.len() {
+        if e == env[i].expr {
+            return .Some(env[i].val)
+        }
+    }
+    match arena.nodes[e.to_u64()] {
+        .Const { val } => return .Some(val)
+        _ => ()
+    }
+    for i in 0..env.len() {
+        if arena.eq(e, env[i].expr) {
+            return .Some(env[i].val)
+        }
+    }
+    match arena.nodes[e.to_u64()] {
+        .Lo { x } => .Some((sym_eval(m, arena, x, env)?) & M32)
+        .Zx { x } => sym_eval(m, arena, x, env)
+        .Sx { x } => .Some(sext_u64(sym_eval(m, arena, x, env)?, 32u32))
+        .Bin { op, sz, a, b } => {
+            let va = sym_eval(m, arena, a, env)?
+            let vb = sym_eval(m, arena, b, env)?
+            .Some(eval_bin(op, sz, va, vb))
+        }
+        .Shift { op, sz, a, n } => .Some(eval_sh(op, sz, sym_eval(m, arena, a, env)?, n))
+        .Xt { width, signed, sz, x } => {
+            let v = (sym_eval(m, arena, x, env)?) & ones_u64(width.to_u32())
+            .Some((if signed { sext_u64(v, width.to_u32()) } else { v }) & mask_sz(sz))
+        }
+        .Bfm { sz, signed, immr, imms, x } => .Some(eval_bfm(sz, signed, immr, imms, sym_eval(m, arena, x, env)?))
+        .Bfi { sz, immr, imms, dst, src } => {
+            let vd = sym_eval(m, arena, dst, env)?
+            let vs = sym_eval(m, arena, src, env)?
+            .Some(eval_bfi(sz, immr, imms, vd, vs))
+        }
+        .Load { size, signed, sz, addr, .. } => {
+            let a = sym_eval(m, arena, addr, env)?
+            if !m.in_const_mem(a, size.to_u64()) {
+                return .None
+            }
+            .Some(m.read_int(a, size.to_u64(), signed) & mask_sz(sz))
+        }
+        _ => .None
+    }
+}
+
+fn eval_flags(m: GuestMod, arena: SymArena, f: u32, env: [Binding]) -> Vec<NzcvVal> {
+    if f == NO_FLAG {
+        return [NzcvVal { known: false, n: false, z: false, c: false, v: false }]
+    }
+    match arena.flags[f.to_u64()] {
+        .Logic { sz, x } => {
+            let .Some(vx) = sym_eval(m, arena, x, env) else {
+                return [NzcvVal { known: false, n: false, z: false, c: false, v: false }]
+            }
+            [calc_nzcv(true, false, sz, vx, 0u64)]
+        }
+        .AddSub { is_add, sz, a, b } => {
+            let .Some(va) = sym_eval(m, arena, a, env) else {
+                return [NzcvVal { known: false, n: false, z: false, c: false, v: false }]
+            }
+            let .Some(vb) = sym_eval(m, arena, b, env) else {
+                return [NzcvVal { known: false, n: false, z: false, c: false, v: false }]
+            }
+            [calc_nzcv(false, is_add, sz, va, vb)]
+        }
+        .Ccmp { is_add, sz, a, b, cond, imm, prev } => {
+            let prevs = eval_flags(m, arena, prev, env)
+            let compare = false
+            let fixed = false
+            for i in 0..prevs.len() {
+                let p = prevs[i]
+                if !p.known || holds_cond(cond, p) {
+                    compare = true
+                }
+                if !p.known || !holds_cond(cond, p) {
+                    fixed = true
+                }
+            }
+            let out: Vec<NzcvVal> = []
+            if fixed {
+                out.push(NzcvVal {
+                    known: true,
+                    n: ((imm >> 3u8) & 1u8) != 0u8,
+                    z: ((imm >> 2u8) & 1u8) != 0u8,
+                    c: ((imm >> 1u8) & 1u8) != 0u8,
+                    v: (imm & 1u8) != 0u8,
+                })
+            }
+            if compare {
+                let .Some(va) = sym_eval(m, arena, a, env) else {
+                    out.push(NzcvVal { known: false, n: false, z: false, c: false, v: false })
+                    return out
+                }
+                let .Some(vb) = sym_eval(m, arena, b, env) else {
+                    out.push(NzcvVal { known: false, n: false, z: false, c: false, v: false })
+                    return out
+                }
+                out.push(calc_nzcv(false, is_add, sz, va, vb))
+            }
+            out
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn cond_violated(m: GuestMod, arena: SymArena, rec: CondRec, env: [Binding]) -> bool {
+    match rec {
+        .Flags { flag, cond, holds } => {
+            let opts = eval_flags(m, arena, flag, env)
+            for i in 0..opts.len() {
+                if !opts[i].known {
+                    return false
+                }
+                if holds_cond(cond, opts[i]) == holds {
+                    return false
+                }
+            }
+            true
+        }
+        .Zero { sz, x, holds } => {
+            let .Some(v) = sym_eval(m, arena, x, env) else { return false }
+            ((v & mask_sz(sz)) == 0u64) != holds
+        }
+        .Bit { x, bit, holds } => {
+            let .Some(v) = sym_eval(m, arena, x, env) else { return false }
+            (((v >> bit.to_u64()) & 1u64) != 0u64) != holds
+        }
+    }
+}

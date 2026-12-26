@@ -1,0 +1,10 @@
+Package {
+    name: "guest_lift"
+    entry: "guest_lift.main"
+    deps: [
+        Dep { name: "rt_module", source: .Path { path: "../rt_module" } },
+        Dep { name: "cpu", source: .Path { path: "../cpu" } },
+        Dep { name: "cpu_runtime", source: .Path { path: "../cpu_runtime" } },
+        Dep { name: "guest_image", source: .Path { path: "../guest_image" } }
+    ]
+}

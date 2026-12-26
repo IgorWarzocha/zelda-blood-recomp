@@ -1,0 +1,498 @@
+namespace guest_lift
+
+// Patch table parser, validator, and image overlay (matching `compiled-guest/codegen/recomp/patches.py`).
+
+pub const PATCH_PAGE_SIZE: u64 = 0x1000u64
+
+@derive(Eq)
+pub struct PatchSet {
+    pub name: str
+    pub env: str
+    pub default_on: bool
+}
+
+@derive(Copy, Eq)
+pub enum ReplWord {
+    Raw { word: u32 },
+    Page { reg: u32 },
+}
+
+@derive(Eq)
+pub struct PatchSite {
+    pub mod_name: str
+    pub offset: u64
+    pub set_index: u32
+    pub original: u32
+    pub replacements: Vec<ReplWord>
+}
+
+@derive(Eq)
+pub struct PatchSpin {
+    pub mod_name: str
+    pub back_edge: u64
+    pub head: u64
+}
+
+@derive(Eq)
+pub struct PatchImageWord {
+    pub mod_name: str
+    pub offset: u64
+    pub original: u32
+    pub replacement: u32
+}
+
+@derive(Eq)
+pub struct PatchProjection {
+    pub mod_name: str
+    pub set_index: u32
+    pub entry_offset: u64
+    pub site_offset: u64
+    pub original: u32
+    pub manager_reg: u32
+    pub index_reg: u32
+    pub view_reg: u32
+    pub kind_reg: u32
+    pub vector_reg: u32
+    pub view_count: u32
+    pub count_offset: u32
+    pub views_offset: u32
+    pub view_stride: u32
+    pub flags_offset: u32
+    pub kind_pointer_offset: u32
+    pub kind_offset: u32
+    pub projection_offset: u32
+}
+
+@derive(Copy, Eq)
+pub struct PatchScene {
+    pub set_index: u32
+    pub offset: u32
+}
+
+pub struct PatchTable {
+    pub sets: Vec<PatchSet>
+    pub sites: Vec<PatchSite>
+    pub spins: Vec<PatchSpin>
+    pub builds: Map<str, str>
+    pub images: Vec<PatchImageWord>
+    pub text_ends: Map<str, u64>
+    pub page: u64
+    pub scene: Option<PatchScene>
+    pub projections: Vec<PatchProjection>
+}
+
+pub fn PatchTable.empty() -> PatchTable {
+    PatchTable {
+        sets: [],
+        sites: [],
+        spins: [],
+        builds: Map.new(),
+        images: [],
+        text_ends: Map.new(),
+        page: 0u64,
+        scene: .None,
+        projections: [],
+    }
+}
+
+fn split_ws(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = s
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') {
+            i += 1
+        }
+        let start = i
+        while i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' {
+            i += 1
+        }
+        if i > start {
+            out.push(s[start..i].clone())
+        }
+    }
+    out
+}
+
+fn strip_comment(line: str) -> str {
+    let idx = line.find("#") catch { NotFound { .. } => return line.clone() }
+    line[0..idx].clone()
+}
+
+fn find_set_index(sets: [PatchSet], name: str) -> Option<u32> {
+    for i in 0..sets.len() {
+        if sets[i].name == name {
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
+fn has_site(sites: [PatchSite], mod_name: str, off: u64) -> bool {
+    for i in 0..sites.len() {
+        if sites[i].mod_name == mod_name && sites[i].offset == off {
+            return true
+        }
+    }
+    false
+}
+
+fn has_image(images: [PatchImageWord], mod_name: str, off: u64) -> bool {
+    for i in 0..images.len() {
+        if images[i].mod_name == mod_name && images[i].offset == off {
+            return true
+        }
+    }
+    false
+}
+
+fn has_spin(spins: [PatchSpin], mod_name: str, back: u64) -> bool {
+    for i in 0..spins.len() {
+        if spins[i].mod_name == mod_name && spins[i].back_edge == back {
+            return true
+        }
+    }
+    false
+}
+
+pub fn load_patches(path: str, mods: [PlacedModule]) -> PatchTable needs { std.sys.Fs } fails { Error } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to read patch file: $path")
+        std.Malformed { .. } => fail err_msg("invalid UTF-8 in patch file: $path")
+    }
+    parse_patches(text, path, mods)?
+}
+
+@overflow(wrap)
+pub fn parse_patches(text: str, path: str, mods: [PlacedModule]) -> PatchTable fails { Error } {
+    let table = PatchTable.empty()
+    let lines = text.lines()
+    for line_idx in 0..lines.len() {
+        let no = line_idx + 1
+        let f = split_ws(strip_comment(lines[line_idx]))
+        if f.is_empty() {
+            continue
+        }
+        let op = f[0]
+        if op == "build" && f.len() == 3 {
+            let mname = f[1]
+            if find_placed(mods, mname).is_none() || table.builds.contains(mname) {
+                fail err_msg("$path:$no: unknown or duplicate build module $mname")
+            }
+            let hex = f[2]
+            if hex.is_empty() || hex.len() > 64 || (hex.len() & 1) != 0 {
+                fail err_msg("$path:$no: invalid NSO build id")
+            }
+            let lowered = std.bytes.Bytes.with_capacity(hex.len())
+            let hb: [u8] = hex
+            for c in hb {
+                let lc = if c >= 'A' && c <= 'F' { c + 32u8 } else { c }
+                lowered.push_byte(lc)
+            }
+            let bid = lowered.to_str() catch { std.Malformed { .. } => fail err_msg("$path:$no: invalid build id") }
+            table.builds.insert(mname.clone(), move bid)
+        } else if op == "text" && f.len() == 3 {
+            let mname = f[1]
+            if find_placed(mods, mname).is_none() || table.text_ends.contains(mname) {
+                fail err_msg("$path:$no: unknown or duplicate text module $mname")
+            }
+            table.text_ends.insert(mname.clone(), parse_hex_u64(f[2])?)
+        } else if op == "image" && f.len() == 5 {
+            let mname = f[1]
+            if find_placed(mods, mname).is_none() {
+                fail err_msg("$path:$no: module $mname not in layout")
+            }
+            let off = parse_hex_u64(f[2])?
+            let orig = parse_hex_u64(f[3])?
+            let repl = parse_hex_u64(f[4])?
+            if (off & 3u64) != 0u64 || orig > 0xffff_ffffu64 || repl > 0xffff_ffffu64 {
+                fail err_msg("$path:$no: image patch needs aligned offset and 32-bit words")
+            }
+            if has_image(table.images.view_of(), mname, off) {
+                fail err_msg("$path:$no: $mname+0x${hex_lower(off)} patched twice")
+            }
+            table.images.push(PatchImageWord {
+                mod_name: mname.clone(),
+                offset: off,
+                original: orig.to_u32(),
+                replacement: repl.to_u32(),
+            })
+        } else if op == "set" && f.len() == 4 {
+            let sname = f[1]
+            if find_set_index(table.sets.view_of(), sname).is_some() {
+                fail err_msg("$path:$no: set $sname defined twice")
+            }
+            let def = parse_int_u64(f[3])?
+            table.sets.push(PatchSet {
+                name: sname.clone(),
+                env: f[2].clone(),
+                default_on: def != 0u64,
+            })
+        } else if op == "scene" && f.len() == 3 {
+            let .Some(sidx) = find_set_index(table.sets.view_of(), f[1]) else {
+                fail err_msg("$path:$no: unknown scene set ${f[1]}")
+            }
+            let off = parse_int_u64(f[2])?
+            if table.scene.is_some() || (off & 3u64) != 0u64 || off > PATCH_PAGE_SIZE - 8u64 {
+                fail err_msg("$path:$no: invalid scene contract")
+            }
+            table.scene = .Some(PatchScene { set_index: sidx, offset: off.to_u32() })
+        } else if op == "scene_projection" && f.len() == 19 {
+            let .Some(sidx) = find_set_index(table.sets.view_of(), f[1]) else {
+                fail err_msg("$path:$no: unknown projection set ${f[1]}")
+            }
+            let mname = f[2]
+            if find_placed(mods, mname).is_none() {
+                fail err_msg("$path:$no: unknown projection module $mname")
+            }
+            let entry = parse_hex_u64(f[3])?
+            let site = parse_hex_u64(f[4])?
+            let original = parse_hex_u64(f[5])?
+            let mgr = parse_int_u64(f[6])?
+            let idx = parse_int_u64(f[7])?
+            let view = parse_int_u64(f[8])?
+            let kind_r = parse_int_u64(f[9])?
+            let vreg = parse_int_u64(f[10])?
+            let view_count = parse_int_u64(f[11])?
+            let count_off = parse_int_u64(f[12])?
+            let views_off = parse_int_u64(f[13])?
+            let stride = parse_int_u64(f[14])?
+            let flags_off = parse_int_u64(f[15])?
+            let kind_ptr_off = parse_int_u64(f[16])?
+            let kind_off = parse_int_u64(f[17])?
+            let proj_off = parse_int_u64(f[18])?
+            if site < entry || ((entry | site) & 3u64) != 0u64 || original > 0xffff_ffffu64 {
+                fail err_msg("$path:$no: invalid scene projection addresses")
+            }
+            if mgr > 30u64 || idx > 30u64 || view > 30u64 || kind_r > 30u64 || vreg > 28u64 {
+                fail err_msg("$path:$no: invalid scene projection registers")
+            }
+            if view_count < 2u64 || view_count > 128u64 || stride < 112u64 || stride > 4096u64 {
+                fail err_msg("$path:$no: invalid scene projection view bounds")
+            }
+            if flags_off >= stride || kind_ptr_off + 8u64 > stride || proj_off + 64u64 > stride {
+                fail err_msg("$path:$no: invalid scene projection offsets")
+            }
+            table.projections.push(PatchProjection {
+                mod_name: mname.clone(),
+                set_index: sidx,
+                entry_offset: entry,
+                site_offset: site,
+                original: original.to_u32(),
+                manager_reg: mgr.to_u32(),
+                index_reg: idx.to_u32(),
+                view_reg: view.to_u32(),
+                kind_reg: kind_r.to_u32(),
+                vector_reg: vreg.to_u32(),
+                view_count: view_count.to_u32(),
+                count_offset: count_off.to_u32(),
+                views_offset: views_off.to_u32(),
+                view_stride: stride.to_u32(),
+                flags_offset: flags_off.to_u32(),
+                kind_pointer_offset: kind_ptr_off.to_u32(),
+                kind_offset: kind_off.to_u32(),
+                projection_offset: proj_off.to_u32(),
+            })
+        } else if op == "site" && f.len() >= 6 {
+            let .Some(sidx) = find_set_index(table.sets.view_of(), f[1]) else {
+                fail err_msg("$path:$no: unknown set ${f[1]}")
+            }
+            let mname = f[2]
+            if find_placed(mods, mname).is_none() {
+                fail err_msg("$path:$no: module $mname not in layout")
+            }
+            let off = parse_hex_u64(f[3])?
+            let orig = parse_hex_u64(f[4])?
+            if has_site(table.sites.view_of(), mname, off) {
+                fail err_msg("$path:$no: $mname+0x${hex_lower(off)} patched twice")
+            }
+            let repl: Vec<ReplWord> = []
+            for j in 5..f.len() {
+                let tok = f[j]
+                if tok.starts_with("@page:x") {
+                    let r = parse_int_u64(tok[7..tok.len()].clone())?
+                    repl.push(.Page { reg: r.to_u32() })
+                } else {
+                    let w = parse_hex_u64(tok)?
+                    repl.push(.Raw { word: w.to_u32() })
+                }
+            }
+            table.sites.push(PatchSite {
+                mod_name: mname.clone(),
+                offset: off,
+                set_index: sidx,
+                original: orig.to_u32(),
+                replacements: move repl,
+            })
+        } else if op == "spin" && f.len() >= 4 {
+            let mname = f[1]
+            if find_placed(mods, mname).is_none() {
+                fail err_msg("$path:$no: module $mname not in layout")
+            }
+            let head = parse_hex_u64(f[2])?
+            for j in 3..f.len() {
+                let back = parse_hex_u64(f[j])?
+                if has_spin(table.spins.view_of(), mname, back) {
+                    fail err_msg("$path:$no: $mname+0x${hex_lower(back)} is a back-edge twice")
+                }
+                table.spins.push(PatchSpin {
+                    mod_name: mname.clone(),
+                    back_edge: back,
+                    head,
+                })
+            }
+        } else {
+            fail err_msg("$path:$no: cannot parse patch line")
+        }
+    }
+
+    let .Some(main_mod) = find_placed(mods, "main") else {
+        fail err_msg("patch table requires main module in layout")
+    }
+    let page = align_up(main_mod.base + main_mod.size, PATCH_PAGE_SIZE)
+    for i in 0..mods.len() {
+        if mods[i].base > main_mod.base && page + PATCH_PAGE_SIZE > mods[i].base {
+            fail err_msg("no room for patch page after main")
+        }
+    }
+    table.page = page
+
+    // Validate build guards and conflicts.
+    for i in 0..table.images.len() {
+        let mname = table.images[i].mod_name
+        if !table.builds.contains(mname) {
+            fail err_msg("$path: image patches for $mname require a build guard")
+        }
+        if has_site(table.sites.view_of(), mname, table.images[i].offset)
+            || has_spin(table.spins.view_of(), mname, table.images[i].offset)
+        {
+            fail err_msg("$path: image patch conflicts with site/spin in $mname")
+        }
+    }
+    for i in 0..table.projections.len() {
+        let mname = table.projections[i].mod_name
+        if !table.builds.contains(mname) {
+            fail err_msg("$path: projection in $mname requires a build guard")
+        }
+        let s = table.projections[i].site_offset
+        if has_site(table.sites.view_of(), mname, s)
+            || has_image(table.images.view_of(), mname, s)
+            || has_spin(table.spins.view_of(), mname, s)
+        {
+            fail err_msg("$path: conflicting projection annotation in $mname")
+        }
+    }
+    table
+}
+
+@overflow(wrap)
+pub fn check_and_apply_patches(
+    table: PatchTable,
+    mod_name: str,
+    base: u64,
+    build_id: str,
+    text_off: u64,
+    text_end_in: u64,
+    ro_off: u64,
+    mut image: Vec<u8>
+) -> u64 fails { Error } {
+    if table.builds.get_view(mod_name) is .Some(want) {
+        if build_id != want {
+            fail err_msg("$mod_name: build id $build_id does not match $want")
+        }
+    }
+    let text_lo = base + text_off
+    let text_hi = base + text_end_in
+    for i in 0..table.projections.len() {
+        let p = table.projections[i]
+        if p.mod_name != mod_name {
+            continue
+        }
+        let epc = base + p.entry_offset
+        let spc = base + p.site_offset
+        if epc < text_lo || epc >= text_hi || spc < text_lo || spc >= text_hi {
+            fail err_msg("$mod_name: projection outside .text")
+        }
+        let have = rt_module.read_u32_le(image, p.site_offset) ?? 0u32
+        if have != p.original {
+            fail err_msg("$mod_name+0x${hex_lower(p.site_offset)}: projection instruction mismatch")
+        }
+    }
+    let new_text_end = text_end_in
+    if table.text_ends.lookup(mod_name) is .Some(ext_end) {
+        if (ext_end & 3u64) != 0u64 || ext_end <= text_end_in || ext_end > ro_off {
+            fail err_msg("$mod_name: invalid text extension end")
+        }
+        for o in text_end_in..ext_end {
+            if image[o] != 0u8 {
+                fail err_msg("$mod_name: text extension contains nonzero bytes")
+            }
+        }
+        new_text_end = ext_end
+    }
+    for i in 0..table.images.len() {
+        let im = table.images[i]
+        if im.mod_name != mod_name {
+            continue
+        }
+        if im.offset + 4u64 > image.len() {
+            fail err_msg("$mod_name+0x${hex_lower(im.offset)}: image patch outside module")
+        }
+        let have = rt_module.read_u32_le(image, im.offset) ?? 0u32
+        if have != im.original {
+            fail err_msg("$mod_name+0x${hex_lower(im.offset)}: expected 0x${hex_lower(im.original.to_u64())} got 0x${hex_lower(have.to_u64())}")
+        }
+    }
+    for i in 0..table.sites.len() {
+        let s = table.sites[i]
+        if s.mod_name != mod_name {
+            continue
+        }
+        let a = base + s.offset
+        if a < text_lo || a >= text_hi || (a & 3u64) != 0u64 {
+            fail err_msg("$mod_name+0x${hex_lower(s.offset)}: patch site outside .text")
+        }
+        let have = rt_module.read_u32_le(image, s.offset) ?? 0u32
+        if have != s.original {
+            fail err_msg("$mod_name+0x${hex_lower(s.offset)}: site expected 0x${hex_lower(s.original.to_u64())} got 0x${hex_lower(have.to_u64())}")
+        }
+    }
+    for i in 0..table.spins.len() {
+        let sp = table.spins[i]
+        if sp.mod_name != mod_name {
+            continue
+        }
+        let a = base + sp.back_edge
+        if a < text_lo || a >= text_hi || (a & 3u64) != 0u64 {
+            fail err_msg("$mod_name+0x${hex_lower(sp.back_edge)}: spin back-edge outside .text")
+        }
+        let w = rt_module.read_u32_le(image, sp.back_edge) ?? 0u32
+        if direct_branch_target(w, a) != .Some(base + sp.head) {
+            fail err_msg("$mod_name+0x${hex_lower(sp.back_edge)}: not a direct branch to spin head")
+        }
+    }
+    // Apply unconditional image patches.
+    for i in 0..table.images.len() {
+        let im = table.images[i]
+        if im.mod_name != mod_name {
+            continue
+        }
+        let _ = rt_module.write_u32_le(mut image, im.offset, im.replacement)
+    }
+    new_text_end
+}
+
+pub fn check_patch_modules_present(table: PatchTable, selected: [str]) fails { Error } {
+    for i in 0..table.images.len() {
+        let m = table.images[i].mod_name
+        if !contains_str(selected, m) {
+            fail err_msg("guarded image module must be generated: $m")
+        }
+    }
+    table.builds.for_each { k, _ =>
+        if !contains_str(selected, k) {
+            fail err_msg("guarded build module must be generated: $k")
+        }
+    }
+}

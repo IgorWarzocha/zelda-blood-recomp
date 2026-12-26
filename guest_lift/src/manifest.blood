@@ -1,0 +1,475 @@
+namespace guest_lift
+
+// Canonical in-memory execution manifest and schema-1 `execution.json` writer/reader
+// (matching `compiled-guest/codegen/recomp/execution_manifest.py`).
+
+@derive(Eq)
+pub struct ManifestJumpTable {
+    pub pc: u64
+    pub targets: Vec<u64>
+}
+
+@derive(Copy, Eq)
+pub struct ManifestLocalIndirect {
+    pub pc: u64
+    pub lo: u64
+    pub hi: u64
+}
+
+@derive(Copy, Eq)
+pub struct ManifestSetjmpCall {
+    pub pc: u64
+    pub target: u64
+}
+
+@derive(Eq)
+pub struct ManifestModule {
+    pub name: str
+    pub base: u64
+    pub size: u64
+    pub text_lo: u64
+    pub text_hi: u64
+    pub entries: Vec<u64>
+    pub jump_tables: Vec<ManifestJumpTable>
+    pub local_indirect: Vec<ManifestLocalIndirect>
+    pub setjmp_calls: Vec<ManifestSetjmpCall>
+    pub longjmp_branches: Vec<u64>
+    pub procedures: Vec<RangeU64>
+}
+
+@derive(Copy, Eq)
+pub struct ManifestImageWord {
+    pub pc: u64
+    pub original: u32
+    pub replacement: u32
+}
+
+@derive(Eq)
+pub struct ManifestSite {
+    pub pc: u64
+    pub set_index: u32
+    pub original: u32
+    pub replacements: Vec<u32>
+}
+
+@derive(Copy, Eq)
+pub struct ManifestSpin {
+    pub pc: u64
+    pub head: u64
+}
+
+@derive(Copy, Eq)
+pub struct ManifestProjection {
+    pub set_index: u32
+    pub pc: u64
+    pub manager_register: u32
+    pub index_register: u32
+    pub view_register: u32
+    pub kind_register: u32
+    pub vector_register: u32
+    pub view_count: u32
+    pub count_offset: u32
+    pub views_offset: u32
+    pub view_stride: u32
+    pub flags_offset: u32
+    pub kind_pointer_offset: u32
+    pub kind_offset: u32
+    pub projection_offset: u32
+    pub entry: u64
+    pub original: u32
+}
+
+pub struct ExecutionManifest {
+    pub schema: u32
+    pub modules: Vec<ManifestModule>
+    pub image: Vec<ManifestImageWord>
+    pub sites: Vec<ManifestSite>
+    pub spins: Vec<ManifestSpin>
+    pub projections: Vec<ManifestProjection>
+    pub sets: Vec<PatchSet>
+    pub page: u64
+    pub scene: Option<PatchScene>
+}
+
+@overflow(wrap)
+pub fn build_manifest(
+    exefs_dir: str,
+    selected: [str],
+    table: PatchTable
+) -> ExecutionManifest needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let layout = compute_layout(exefs_dir)?
+    check_patch_modules_present(table, selected)?
+
+    let modules: Vec<ManifestModule> = []
+    let image_words: Vec<ManifestImageWord> = []
+    let sites_out: Vec<ManifestSite> = []
+    let spins_out: Vec<ManifestSpin> = []
+    let proj_out: Vec<ManifestProjection> = []
+
+    for li in 0..layout.len() {
+        let placed = layout[li]
+        if !contains_str(selected, placed.name) {
+            continue
+        }
+        let path = std.path.join(exefs_dir, placed.name)
+        let nso = load_nso(path)?
+        if nso.header.size != placed.size {
+            fail err_msg("${placed.name}: executable image changed after layout")
+        }
+        let gm = make_guest_mod(placed.name, placed.base, move nso, table)?
+        let entries = discover_entries(gm)
+        if entries.is_empty() {
+            fail err_msg("${placed.name}: no declared guest entry points")
+        }
+
+        // Branch classification matching execution_manifest.py:branches
+        let setjmps = gm.setjmp_targets(entries.view_of())
+        let setjmp_calls: Vec<ManifestSetjmpCall> = []
+        let tables: Vec<ManifestJumpTable> = []
+        let local_indirect: Vec<ManifestLocalIndirect> = []
+        let longjmp_branches: Vec<u64> = []
+        let last_cache = FuncJumpCache { entry: 0u64, end: 0u64, brs: [], results: [] }
+        let has_cache = false
+
+        let n_words = (gm.hi - gm.lo) >> 2u64
+        for idx in 0..n_words {
+            let pc = gm.lo + (idx << 2u64)
+            let w = gm.word(pc)
+            if setjmps.len() > 0u64 && (w & 0xfc00_0000u32) == 0x9400_0000u32 && pc >= entries[0] {
+                let off = (sext64((w & 0x03ff_ffffu32).to_u64(), 26u32) << 2i64).to_u64()
+                let target = pc + off
+                if setjmps.contains(target) {
+                    setjmp_calls.push(ManifestSetjmpCall { pc, target })
+                }
+            }
+            if (w & 0xfe00_0000u32) == 0xd600_0000u32 {
+                if !gm.is_br(pc) {
+                    continue
+                }
+                let owner_p = upper_bound_u64(entries.view_of(), pc)
+                if owner_p == 0u64 {
+                    continue
+                }
+                let owner = owner_p - 1u64
+                let lo = entries[owner]
+                let hi = if owner + 1u64 < entries.len() { entries[owner + 1u64] } else { gm.hi }
+                if gm.in_longjmp(pc) {
+                    longjmp_branches.push(pc)
+                } else if is_computed(gm, pc, lo) {
+                    if !has_cache || last_cache.entry != lo || last_cache.end != hi {
+                        last_cache = resolve_function_tables(gm, lo, hi)
+                        has_cache = true
+                    }
+                    match lookup_jump_table(last_cache, pc, lo, hi) {
+                        .Some(tgts) => tables.push(ManifestJumpTable { pc, targets: move tgts })
+                        .None => local_indirect.push(ManifestLocalIndirect { pc, lo, hi })
+                    }
+                }
+            }
+        }
+
+        let procs = original_procedures(gm.image.view_of(), gm.base, gm.eh_start, gm.lo, gm.hi, entries.view_of())
+
+        // Collect patch metadata for this module.
+        for i in 0..table.images.len() {
+            let im = table.images[i]
+            if im.mod_name == placed.name {
+                image_words.push(ManifestImageWord {
+                    pc: placed.base + im.offset,
+                    original: im.original,
+                    replacement: im.replacement,
+                })
+            }
+        }
+        for i in 0..table.sites.len() {
+            let s = table.sites[i]
+            if s.mod_name == placed.name {
+                let pc = placed.base + s.offset
+                let repls: Vec<u32> = Vec.with_capacity(s.replacements.len())
+                for j in 0..s.replacements.len() {
+                    match s.replacements[j] {
+                        .Raw { word } => repls.push(word)
+                        .Page { reg } => {
+                            let .Some(w) = adrp_word(pc, table.page, reg) else {
+                                fail err_msg("0x${hex_lower(pc)}: patch page out of ADRP range")
+                            }
+                            repls.push(w)
+                        }
+                    }
+                }
+                sites_out.push(ManifestSite {
+                    pc,
+                    set_index: s.set_index,
+                    original: s.original,
+                    replacements: move repls,
+                })
+            }
+        }
+        for i in 0..table.spins.len() {
+            let sp = table.spins[i]
+            if sp.mod_name == placed.name {
+                spins_out.push(ManifestSpin {
+                    pc: placed.base + sp.back_edge,
+                    head: placed.base + sp.head,
+                })
+            }
+        }
+        for i in 0..table.projections.len() {
+            let p = table.projections[i]
+            if p.mod_name == placed.name {
+                proj_out.push(ManifestProjection {
+                    set_index: p.set_index,
+                    pc: placed.base + p.site_offset,
+                    manager_register: p.manager_reg,
+                    index_register: p.index_reg,
+                    view_register: p.view_reg,
+                    kind_register: p.kind_reg,
+                    vector_register: p.vector_reg,
+                    view_count: p.view_count,
+                    count_offset: p.count_offset,
+                    views_offset: p.views_offset,
+                    view_stride: p.view_stride,
+                    flags_offset: p.flags_offset,
+                    kind_pointer_offset: p.kind_pointer_offset,
+                    kind_offset: p.kind_offset,
+                    projection_offset: p.projection_offset,
+                    entry: placed.base + p.entry_offset,
+                    original: p.original,
+                })
+            }
+        }
+
+        std.sys.Stdio.eprintln("${placed.name}: ${entries.len()} declared execution entries")
+        modules.push(ManifestModule {
+            name: placed.name.clone(),
+            base: placed.base,
+            size: placed.size,
+            text_lo: gm.lo,
+            text_hi: gm.hi,
+            entries: move entries,
+            jump_tables: move tables,
+            local_indirect: move local_indirect,
+            setjmp_calls: move setjmp_calls,
+            longjmp_branches: move longjmp_branches,
+            procedures: move procs,
+        })
+    }
+
+    // Sort patch lists by pc/entry to match execution_manifest.py's sorted(...) output.
+    image_words.sort_by { a, b => if a.pc < b.pc { .Less } else if a.pc > b.pc { .Greater } else { .Equal } }
+    sites_out.sort_by { a, b => if a.pc < b.pc { .Less } else if a.pc > b.pc { .Greater } else { .Equal } }
+    spins_out.sort_by { a, b => if a.pc < b.pc { .Less } else if a.pc > b.pc { .Greater } else { .Equal } }
+    proj_out.sort_by { a, b => if a.entry < b.entry { .Less } else if a.entry > b.entry { .Greater } else { .Equal } }
+
+    ExecutionManifest {
+        schema: 1u32,
+        modules: move modules,
+        image: move image_words,
+        sites: move sites_out,
+        spins: move spins_out,
+        projections: move proj_out,
+        sets: table.sets.clone(),
+        page: table.page,
+        scene: table.scene,
+    }
+}
+
+fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let b: [u8] = s
+    for c in b {
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+}
+
+pub fn encode_manifest_json(m: ExecutionManifest) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(4 * 1024 * 1024)
+    out.push_str("{\"schema\":1,\"modules\":[")
+    for mi in 0..m.modules.len() {
+        if mi > 0u64 { out.push_byte(',') }
+        let mod_ = m.modules[mi]
+        out.push_str("{\"name\":")
+        push_json_str(mut out, mod_.name)
+        out.push_str(",\"base\":")
+        out.push_u64(mod_.base)
+        out.push_str(",\"size\":")
+        out.push_u64(mod_.size)
+        out.push_str(",\"text\":[")
+        out.push_u64(mod_.text_lo)
+        out.push_byte(',')
+        out.push_u64(mod_.text_hi)
+        out.push_str("],\"entries\":[")
+        for i in 0..mod_.entries.len() {
+            if i > 0u64 { out.push_byte(',') }
+            out.push_u64(mod_.entries[i])
+        }
+        out.push_str("],\"jump_tables\":[")
+        for i in 0..mod_.jump_tables.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let jt = mod_.jump_tables[i]
+            out.push_str("{\"pc\":")
+            out.push_u64(jt.pc)
+            out.push_str(",\"targets\":[")
+            for j in 0..jt.targets.len() {
+                if j > 0u64 { out.push_byte(',') }
+                out.push_u64(jt.targets[j])
+            }
+            out.push_str("]}")
+        }
+        out.push_str("],\"local_indirect\":[")
+        for i in 0..mod_.local_indirect.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let li = mod_.local_indirect[i]
+            out.push_str("{\"pc\":")
+            out.push_u64(li.pc)
+            out.push_str(",\"lo\":")
+            out.push_u64(li.lo)
+            out.push_str(",\"hi\":")
+            out.push_u64(li.hi)
+            out.push_byte('}')
+        }
+        out.push_str("],\"setjmp_calls\":[")
+        for i in 0..mod_.setjmp_calls.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let sj = mod_.setjmp_calls[i]
+            out.push_str("{\"pc\":")
+            out.push_u64(sj.pc)
+            out.push_str(",\"target\":")
+            out.push_u64(sj.target)
+            out.push_byte('}')
+        }
+        out.push_str("],\"longjmp_branches\":[")
+        for i in 0..mod_.longjmp_branches.len() {
+            if i > 0u64 { out.push_byte(',') }
+            out.push_u64(mod_.longjmp_branches[i])
+        }
+        out.push_byte(']')
+        if !mod_.procedures.is_empty() {
+            out.push_str(",\"procedures\":[")
+            for i in 0..mod_.procedures.len() {
+                if i > 0u64 { out.push_byte(',') }
+                let p = mod_.procedures[i]
+                out.push_str("{\"entry\":")
+                out.push_u64(p.start)
+                out.push_str(",\"end\":")
+                out.push_u64(p.end)
+                out.push_byte('}')
+            }
+            out.push_byte(']')
+        }
+        out.push_byte('}')
+    }
+    out.push_str("],\"image\":[")
+    for i in 0..m.image.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let im = m.image[i]
+        out.push_str("{\"pc\":")
+        out.push_u64(im.pc)
+        out.push_str(",\"original\":")
+        out.push_u64(im.original.to_u64())
+        out.push_str(",\"replacement\":")
+        out.push_u64(im.replacement.to_u64())
+        out.push_byte('}')
+    }
+    out.push_str("],\"sites\":[")
+    for i in 0..m.sites.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let s = m.sites[i]
+        out.push_str("{\"pc\":")
+        out.push_u64(s.pc)
+        out.push_str(",\"set\":")
+        out.push_u64(s.set_index.to_u64())
+        out.push_str(",\"original\":")
+        out.push_u64(s.original.to_u64())
+        out.push_str(",\"replacements\":[")
+        for j in 0..s.replacements.len() {
+            if j > 0u64 { out.push_byte(',') }
+            out.push_u64(s.replacements[j].to_u64())
+        }
+        out.push_str("]}")
+    }
+    out.push_str("],\"spins\":[")
+    for i in 0..m.spins.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let sp = m.spins[i]
+        out.push_str("{\"pc\":")
+        out.push_u64(sp.pc)
+        out.push_str(",\"head\":")
+        out.push_u64(sp.head)
+        out.push_byte('}')
+    }
+    out.push_str("],\"projections\":[")
+    for i in 0..m.projections.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let p = m.projections[i]
+        out.push_str("{\"set\":")
+        out.push_u64(p.set_index.to_u64())
+        out.push_str(",\"pc\":")
+        out.push_u64(p.pc)
+        out.push_str(",\"manager_register\":")
+        out.push_u64(p.manager_register.to_u64())
+        out.push_str(",\"index_register\":")
+        out.push_u64(p.index_register.to_u64())
+        out.push_str(",\"view_register\":")
+        out.push_u64(p.view_register.to_u64())
+        out.push_str(",\"kind_register\":")
+        out.push_u64(p.kind_register.to_u64())
+        out.push_str(",\"vector_register\":")
+        out.push_u64(p.vector_register.to_u64())
+        out.push_str(",\"view_count\":")
+        out.push_u64(p.view_count.to_u64())
+        out.push_str(",\"count_offset\":")
+        out.push_u64(p.count_offset.to_u64())
+        out.push_str(",\"views_offset\":")
+        out.push_u64(p.views_offset.to_u64())
+        out.push_str(",\"view_stride\":")
+        out.push_u64(p.view_stride.to_u64())
+        out.push_str(",\"flags_offset\":")
+        out.push_u64(p.flags_offset.to_u64())
+        out.push_str(",\"kind_pointer_offset\":")
+        out.push_u64(p.kind_pointer_offset.to_u64())
+        out.push_str(",\"kind_offset\":")
+        out.push_u64(p.kind_offset.to_u64())
+        out.push_str(",\"projection_offset\":")
+        out.push_u64(p.projection_offset.to_u64())
+        out.push_str(",\"entry\":")
+        out.push_u64(p.entry)
+        out.push_str(",\"original\":")
+        out.push_u64(p.original.to_u64())
+        out.push_byte('}')
+    }
+    out.push_str("],\"sets\":[")
+    for i in 0..m.sets.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let s = m.sets[i]
+        out.push_str("{\"name\":")
+        push_json_str(mut out, s.name)
+        out.push_str(",\"env\":")
+        push_json_str(mut out, s.env)
+        out.push_str(",\"default_on\":")
+        out.push_str(if s.default_on { "true" } else { "false" })
+        out.push_byte('}')
+    }
+    out.push_str("],\"page\":")
+    out.push_u64(m.page)
+    out.push_str(",\"scene\":")
+    match m.scene {
+        .Some(sc) => {
+            out.push_str("{\"set\":")
+            out.push_u64(sc.set_index.to_u64())
+            out.push_str(",\"offset\":")
+            out.push_u64(sc.offset.to_u64())
+            out.push_byte('}')
+        }
+        .None => out.push_str("null")
+    }
+    out.push_str("}\n")
+    out
+}

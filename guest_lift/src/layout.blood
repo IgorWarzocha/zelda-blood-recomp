@@ -1,0 +1,49 @@
+namespace guest_lift
+
+// Horizon load-order module placement (matching `compiled-guest/codegen/recomp/layout.py`).
+
+@derive(Eq)
+pub struct PlacedModule {
+    pub name: str
+    pub base: u64
+    pub size: u64
+}
+
+pub fn compute_layout(exefs_dir: str) -> Vec<PlacedModule> needs { std.sys.Fs } fails { Error } {
+    let order = rt_module.ModuleName.load_order()
+    let out: Vec<PlacedModule> = []
+    let base: u64 = rt_module.FIRST_BASE_ADDR
+    for m in order {
+        let name = m.as_str()
+        let path = std.path.join(exefs_dir, name)
+        let exists = std.sys.Fs.exists(path) catch {
+            std.sys.IoError { .. } => false
+        }
+        if !exists {
+            continue
+        }
+        let raw = std.sys.Fs.read(path) catch {
+            std.sys.IoError { .. } => fail err_msg("failed to read $path")
+        }
+        let hdr = read_nso_header(raw.view_of())?
+        out.push(PlacedModule {
+            name: name.clone(),
+            base,
+            size: hdr.size,
+        })
+        base = align_up(base + hdr.size, rt_module.BASE_ALIGN)
+    }
+    if base > rt_module.ADDRESS_LIMIT {
+        fail err_msg("modules end at 0x${hex_lower(base)}, above 2^39")
+    }
+    out
+}
+
+pub fn find_placed(mods: [PlacedModule], name: str) -> Option<PlacedModule> {
+    for i in 0..mods.len() {
+        if mods[i].name == name {
+            return .Some(mods[i].clone())
+        }
+    }
+    .None
+}

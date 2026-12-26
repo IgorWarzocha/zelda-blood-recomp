@@ -1,0 +1,218 @@
+namespace guest_lift
+
+// NSO0 metadata & module image built directly on `rt_module`'s pure-Blood LZ4/NSO/MOD0 loader.
+
+pub const R_AARCH64_RELATIVE: u32 = 1027u32
+
+@derive(Copy, Eq)
+pub struct NsoReloc {
+    pub offset: u64
+    pub typ: u32
+    pub sym: u32
+    pub addend: i64
+}
+
+pub struct NsoHeader {
+    pub size: u64
+    pub text_off: u64
+    pub text_size: u64
+    pub ro_off: u64
+    pub ro_size: u64
+    pub data_off: u64
+    pub data_size: u64
+    pub bss_size: u64
+    pub build_id: str
+}
+
+pub struct LoadedNso {
+    pub header: NsoHeader
+    pub image: Vec<u8>
+    pub eh_start: u64
+    pub eh_end: u64
+    pub symbols: Vec<rt_module.SymEntry>
+    pub relocs: Vec<NsoReloc>
+}
+
+pub fn nso_build_id_hex(raw: [u8]) -> str fails { Error } {
+    let .Some(bid) = rt_module.nso_build_id(raw) else {
+        fail err_msg("invalid NSO0 header")
+    }
+    let end: u64 = 32
+    while end > 0 && bid[end - 1] == 0u8 {
+        end -= 1
+    }
+    hex_bytes_lower(bid[0..end])
+}
+
+@overflow(wrap)
+pub fn read_nso_header(raw: [u8]) -> NsoHeader fails { Error } {
+    if raw.len() < 0x100 {
+        fail err_msg("truncated NSO0 header")
+    }
+    if !raw[0..4].eq(b"NSO0") {
+        fail err_msg("not an NSO0 file")
+    }
+    let t_mem = (rt_module.read_u32_le(raw, 0x14) ?? 0u32).to_u64()
+    let t_size = (rt_module.read_u32_le(raw, 0x18) ?? 0u32).to_u64()
+    let r_mem = (rt_module.read_u32_le(raw, 0x24) ?? 0u32).to_u64()
+    let r_size = (rt_module.read_u32_le(raw, 0x28) ?? 0u32).to_u64()
+    let d_mem = (rt_module.read_u32_le(raw, 0x34) ?? 0u32).to_u64()
+    let d_size = (rt_module.read_u32_le(raw, 0x38) ?? 0u32).to_u64()
+    let bss_size = (rt_module.read_u32_le(raw, 0x3c) ?? 0u32).to_u64()
+    let size = align_up(d_mem + d_size + bss_size, rt_module.PAGE)
+    let build_id = nso_build_id_hex(raw)?
+    NsoHeader {
+        size,
+        text_off: t_mem,
+        text_size: t_size,
+        ro_off: r_mem,
+        ro_size: r_size,
+        data_off: d_mem,
+        data_size: d_size,
+        bss_size,
+        build_id: move build_id,
+    }
+}
+
+@overflow(wrap)
+pub fn load_nso(path: str) -> LoadedNso needs { std.sys.Fs } fails { Error } {
+    let raw = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to read NSO: $path")
+    }
+    load_nso_bytes(raw.view_of(), path)?
+}
+
+@overflow(wrap)
+pub fn load_nso_bytes(raw: [u8], label: str) -> LoadedNso fails { Error } {
+    let header = read_nso_header(raw)?
+    let info = rt_module.NsoInfo { image_size: 0, text_end: 0, data_off: 0 }
+    let probe = rt_module.nso_probe(raw, header.size, mut info)
+    if probe != rt_module.NSO_OK {
+        fail err_msg("nso_probe failed for $label (code $probe)")
+    }
+    let image: Vec<u8> = Vec.with_capacity(header.size)
+    image.resize_u8(header.size, 0u8)
+    let placed = rt_module.nso_place(raw, mut image)
+    if placed != rt_module.NSO_OK {
+        fail err_msg("nso_place failed for $label (code $placed)")
+    }
+
+    // Parse MOD0 eh_frame pointers (indices 3 and 4 relative to MOD0).
+    let mod0 = (rt_module.read_u32_le(image, 4) ?? 0u32).to_u64()
+    if mod0 + 24 > image.len() || !image[mod0..(mod0 + 4)].eq(b"MOD0") {
+        fail err_msg("missing MOD0 header in $label")
+    }
+    let eh_start_rel = (rt_module.read_i32_le(image, mod0 + 16) ?? 0i32).to_i64()
+    let eh_end_rel = (rt_module.read_i32_le(image, mod0 + 20) ?? 0i32).to_i64()
+    let eh_start = (mod0.to_i64() + eh_start_rel).to_u64()
+    let eh_end = (mod0.to_i64() + eh_end_rel).to_u64()
+
+    let dyn_info = rt_module.DynamicInfo {
+        symtab: 0,
+        strtab: 0,
+        nsyms: 0,
+        rela: 0,
+        rela_count: 0,
+        jmprel: 0,
+        jmprel_count: 0,
+        relr: 0,
+        relr_count: 0,
+        init: 0,
+        init_array: 0,
+        init_array_size: 0,
+        has_init: 0,
+        has_init_array: 0,
+    }
+    let err_idx: u64 = 0
+    let dyn_rc = rt_module.parse_dynamic(image, mut dyn_info, mut err_idx)
+    if dyn_rc != rt_module.ELF_OK {
+        fail err_msg("parse_dynamic failed for $label (code $dyn_rc)")
+    }
+
+    let symbols: Vec<rt_module.SymEntry> = Vec.with_capacity(dyn_info.nsyms)
+    for _ in 0..dyn_info.nsyms {
+        symbols.push(rt_module.SymEntry {
+            name_off: 0,
+            value: 0,
+            name_len: 0,
+            info: 0u8,
+            _pad: 0u8,
+            shndx: 0u16,
+        })
+    }
+    let nsyms_read = rt_module.read_symbols(image, dyn_info, mut symbols)
+    if nsyms_read < 0 {
+        fail err_msg("read_symbols failed for $label")
+    }
+
+    let relocs: Vec<NsoReloc> = Vec.with_capacity(
+        dyn_info.rela_count + dyn_info.jmprel_count + dyn_info.relr_count * 4
+    )
+    for t in 0u64..2 {
+        let base_off = if t == 0u64 { dyn_info.rela } else { dyn_info.jmprel }
+        let count = if t == 0u64 { dyn_info.rela_count } else { dyn_info.jmprel_count }
+        for i in 0..count {
+            let o = base_off + i * 24
+            let r_off = rt_module.read_u64_le(image, o) ?? 0u64
+            let r_info = rt_module.read_u64_le(image, o + 8) ?? 0u64
+            let r_add = rt_module.read_i64_le(image, o + 16) ?? 0i64
+            relocs.push(NsoReloc {
+                offset: r_off,
+                typ: (r_info & 0xffff_ffffu64).to_u32(),
+                sym: (r_info >> 32u64).to_u32(),
+                addend: r_add,
+            })
+        }
+    }
+    if dyn_info.relr_count > 0u64 {
+        let where_addr: u64 = 0u64
+        for i in 0..dyn_info.relr_count {
+            let e = rt_module.read_u64_le(image, dyn_info.relr + i * 8) ?? 0u64
+            if (e & 1u64) == 0u64 {
+                let add = rt_module.read_i64_le(image, e) ?? 0i64
+                relocs.push(NsoReloc {
+                    offset: e,
+                    typ: R_AARCH64_RELATIVE,
+                    sym: 0u32,
+                    addend: add,
+                })
+                where_addr = e + 8u64
+            } else {
+                for k in 0u64..63 {
+                    if ((e >> (k + 1u64)) & 1u64) != 0u64 {
+                        let a = where_addr + k * 8u64
+                        let add = rt_module.read_i64_le(image, a) ?? 0i64
+                        relocs.push(NsoReloc {
+                            offset: a,
+                            typ: R_AARCH64_RELATIVE,
+                            sym: 0u32,
+                            addend: add,
+                        })
+                    }
+                }
+                where_addr += 63u64 * 8u64
+            }
+        }
+    }
+
+    LoadedNso {
+        header: move header,
+        image: move image,
+        eh_start,
+        eh_end,
+        symbols: move symbols,
+        relocs: move relocs,
+    }
+}
+
+pub fn sym_name_eq(image: [u8], sym: rt_module.SymEntry, want: str) -> bool {
+    if sym.name_len.to_u64() != want.len() {
+        return false
+    }
+    let off = sym.name_off
+    let len = sym.name_len.to_u64()
+    if off > image.len() || len > image.len() - off {
+        return false
+    }
+    image[off..(off + len)].eq(want)
+}

@@ -1,0 +1,67 @@
+namespace guest_lift
+
+fn run_manifest(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let exefs: Option<str> = .None
+    let patches_path: Option<str> = .None
+    let out_dir: Option<str> = .None
+    let mods_arg = "main,subsdk0,sdk"
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--exefs" && i + 1 < args.len() {
+            exefs = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--patches" && i + 1 < args.len() {
+            patches_path = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--out" && i + 1 < args.len() {
+            out_dir = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--modules" && i + 1 < args.len() {
+            mods_arg = args[i + 1].clone()
+            i += 2
+        } else {
+            fail err_msg("unknown argument: $a")
+        }
+    }
+    let .Some(exefs_dir) = exefs else { fail err_msg("missing --exefs") }
+    let .Some(out) = out_dir else { fail err_msg("missing --out") }
+    let selected = mods_arg.split(",")
+    let layout = compute_layout(exefs_dir)?
+    let table = match patches_path {
+        .Some(pp) => load_patches(pp, layout.view_of())?
+        .None => PatchTable.empty()
+    }
+    let manifest = build_manifest(exefs_dir, selected.view_of(), table)?
+    let bytes = encode_manifest_json(manifest)
+    std.sys.Fs.make_dir_all(out) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to create output directory: $out")
+    }
+    let out_path = std.path.join(out, "execution.json")
+    std.sys.Fs.write_atomic(out_path, bytes.view_of()) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to write $out_path")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("usage: guest-lift manifest --exefs DIR [--patches FILE] [--modules LIST] --out DIR")
+            return 1
+        }
+        let cmd = args[0]
+        let res: Result<(), Error> = if cmd == "manifest" {
+            try run_manifest(args.view_of())
+        } else {
+            .Err(.Message { detail: "unknown command: $cmd" })
+        }
+        match res {
+            .Ok(_) => 0
+            .Err(.Message { detail }) => {
+                std.sys.Stdio.eprintln("guest-lift: $detail")
+                1
+            }
+        }
+    }
+}

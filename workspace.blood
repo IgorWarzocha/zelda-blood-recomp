@@ -38,6 +38,7 @@ Workspace {
         "ampere_scan",
         "cpu_runtime",
         "guest_bridge",
-        "guest_image"
+        "guest_image",
+        "guest_lift"
     ]
 }

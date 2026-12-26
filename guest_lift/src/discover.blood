@@ -1,0 +1,482 @@
+namespace guest_lift
+
+// Entry discovery, branch index, setjmp/longjmp identification
+// (matching `compiled-guest/codegen/recomp/gen.py` and `module.py`).
+
+@derive(Copy, Eq)
+pub struct BranchEdge {
+    pub dst: u64
+    pub src: u64
+}
+
+pub struct GuestMod {
+    pub name: str
+    pub base: u64
+    pub size: u64
+    pub text_off: u64
+    pub text_size: u64
+    pub ro_off: u64
+    pub ro_size: u64
+    pub lo: u64
+    pub hi: u64
+    pub image: Vec<u8>
+    pub eh_start: u64
+    pub symbols: Vec<rt_module.SymEntry>
+    pub relocs: Vec<NsoReloc>
+    pub longjmp_ranges: Vec<RangeU64>
+    pub branch_edges: Vec<BranchEdge>
+    pub pad_addrs: Vec<u64>
+    pub pad_sites: Vec<Vec<RangeU64>>
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn GuestMod.word(m: GuestMod, addr: u64) -> u32 {
+    let off = addr - m.base
+    rt_module.read_u32_le(m.image, off) ?? 0u32
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn GuestMod.in_text(m: GuestMod, addr: u64) -> bool {
+    addr >= m.lo && addr < m.hi && (addr & 3u64) == 0u64
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn GuestMod.in_image(m: GuestMod, addr: u64, n: u64) -> bool {
+    addr >= m.base && (addr - m.base) <= m.image.len() && n <= m.image.len() - (addr - m.base)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn GuestMod.in_const_mem(m: GuestMod, addr: u64, n: u64) -> bool {
+    let t_lo = m.base + m.text_off
+    let t_hi = t_lo + m.text_size
+    if addr >= t_lo && addr <= t_hi && n <= t_hi - addr {
+        return true
+    }
+    let r_lo = m.base + m.ro_off
+    let r_hi = r_lo + m.ro_size
+    addr >= r_lo && addr <= r_hi && n <= r_hi - addr
+}
+
+@overflow(wrap)
+pub fn GuestMod.read_int(m: GuestMod, addr: u64, n: u64, signed: bool) -> u64 {
+    let off = addr - m.base
+    let v: u64 = 0u64
+    for i in 0..n {
+        if off + i < m.image.len() {
+            v = v | (m.image[off + i].to_u64() << (i * 8u64))
+        }
+    }
+    if signed && n < 8u64 {
+        sext_u64(v, (n * 8u64).to_u32())
+    } else {
+        v
+    }
+}
+
+@overflow(wrap)
+pub fn GuestMod.is_br(m: GuestMod, addr: u64) -> bool {
+    let w = m.word(addr)
+    if bits(w, 25u32, 7u32) != 0b1101011u32 || bits(w, 16u32, 5u32) != 31u32 {
+        return false
+    }
+    let opc = bits(w, 21u32, 4u32)
+    let op3 = bits(w, 10u32, 6u32)
+    if (op3 == 2u32 || op3 == 3u32) && (opc == 0u32 || opc == 8u32) {
+        return true
+    }
+    opc == 0u32 && op3 == 0u32 && bits(w, 0u32, 5u32) == 0u32
+}
+
+@overflow(wrap)
+pub fn GuestMod.in_longjmp(m: GuestMod, addr: u64) -> bool {
+    for i in 0..m.longjmp_ranges.len() {
+        let r = m.longjmp_ranges[i]
+        if addr >= r.start && addr < r.end {
+            return true
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+pub fn GuestMod.build_branch_index(mut m: GuestMod) {
+    let n_words = (m.hi - m.lo) >> 2u64
+    let edges: Vec<BranchEdge> = []
+    for i in 0..n_words {
+        let pc = m.lo + (i << 2u64)
+        let w = m.word(pc)
+        if direct_branch_target(w, pc) is .Some(dst) {
+            edges.push(BranchEdge { dst, src: pc })
+        }
+    }
+    edges.sort_by { a, b =>
+        if a.dst < b.dst {
+            .Less
+        } else if a.dst > b.dst {
+            .Greater
+        } else if a.src < b.src {
+            .Less
+        } else if a.src > b.src {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    m.branch_edges = move edges
+}
+
+pub fn GuestMod.build_landing_pads(mut m: GuestMod) {
+    let pmap = landing_pads(m.image.view_of(), m.base, m.eh_start)
+    let addrs: Vec<u64> = []
+    let sites: Vec<Vec<RangeU64>> = []
+    pmap.for_each { k, _ =>
+        addrs.push(k)
+    }
+    std.slice.sort_u64(mut addrs)
+    for i in 0..addrs.len() {
+        let a = addrs[i]
+        if pmap.lookup(a) is .Some(v) {
+            sites.push(move v)
+        } else {
+            sites.push([])
+        }
+    }
+    m.pad_addrs = move addrs
+    m.pad_sites = move sites
+}
+
+@overflow(wrap)
+pub fn GuestMod.branch_sources_in(m: GuestMod, entry: u64, end: u64) -> Vec<BranchEdge> {
+    let edges = m.branch_edges.view_of()
+    let lo: u64 = 0u64
+    let hi = edges.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        if edges[mid].dst < entry {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    let out: Vec<BranchEdge> = []
+    let i = lo
+    while i < edges.len() && edges[i].dst < end {
+        out.push(edges[i])
+        i += 1u64
+    }
+    out
+}
+
+@overflow(wrap)
+pub fn GuestMod.setjmp_targets(m: GuestMod, entries: [u64]) -> Set<u64> {
+    let targets: Set<u64> = Set.new()
+    for i in 0..m.symbols.len() {
+        let s = m.symbols[i]
+        if s.shndx != 0u16 && sym_name_eq(m.image.view_of(), s, "setjmp") {
+            targets.insert(m.base + s.value)
+        }
+    }
+    let slots: Set<u64> = Set.new()
+    for i in 0..m.relocs.len() {
+        let r = m.relocs[i]
+        if r.sym.to_u64() < m.symbols.len() {
+            let s = m.symbols[r.sym.to_u64()]
+            if sym_name_eq(m.image.view_of(), s, "setjmp") {
+                slots.insert(m.base + r.offset)
+            }
+        }
+    }
+    if slots.len() == 0u64 {
+        return targets
+    }
+    for i in 0..entries.len() {
+        let a = entries[i]
+        if a + 16u64 > m.hi {
+            continue
+        }
+        let w = m.word(a)
+        if (w & 0x9f00_001fu32) != 0x9000_0010u32 {
+            continue
+        }
+        let ldr = m.word(a + 4u64)
+        let add = m.word(a + 8u64)
+        let br = m.word(a + 12u64)
+        if (ldr & 0xffc0_03ffu32) != 0xf940_0211u32 || br != 0xd61f_0220u32 {
+            continue
+        }
+        let imm_raw = (bits(w, 5u32, 19u32) << 2u32) | bits(w, 29u32, 2u32)
+        let imm = sext64(imm_raw.to_u64(), 21u32)
+        let page_mask = 0xfffu64 ^ std.u64.MAX
+        let page = (a & page_mask) + (imm << 12i64).to_u64()
+        let offset = (bits(ldr, 10u32, 12u32).to_u64()) * 8u64
+        if add == (0x9100_0210u32 | (offset.to_u32() << 10u32)) && slots.contains(page + offset) {
+            targets.insert(a)
+        }
+    }
+    targets
+}
+
+pub fn make_guest_mod(name: str, base: u64, move nso: LoadedNso, table: PatchTable) -> GuestMod fails { Error } {
+    let text_off = nso.header.text_off
+    let text_end_in = text_off + nso.header.text_size
+    let ro_off = nso.header.ro_off
+    let image = nso.image
+    let new_text_end = check_and_apply_patches(
+        table,
+        name,
+        base,
+        nso.header.build_id,
+        text_off,
+        text_end_in,
+        ro_off,
+        mut image
+    )?
+    let text_size = new_text_end - text_off
+    let longjmp_ranges: Vec<RangeU64> = []
+    for i in 0..nso.symbols.len() {
+        let s = nso.symbols[i]
+        if s.shndx != 0u16 && sym_name_eq(image.view_of(), s, "longjmp") {
+            let sz_off = 0u64
+            // Read st_size directly? Wait: SymEntry doesn't store st_size. Let's read from symbol table if needed.
+            let _ = sz_off
+            longjmp_ranges.push(RangeU64 { start: base + s.value, end: base + s.value })
+        }
+    }
+    // Re-read exact st_size for longjmp symbols from dynamic symtab.
+    let dyn_info = rt_module.DynamicInfo {
+        symtab: 0, strtab: 0, nsyms: 0, rela: 0, rela_count: 0, jmprel: 0, jmprel_count: 0,
+        relr: 0, relr_count: 0, init: 0, init_array: 0, init_array_size: 0, has_init: 0, has_init_array: 0,
+    }
+    let err_idx: u64 = 0
+    if rt_module.parse_dynamic(image, mut dyn_info, mut err_idx) == rt_module.ELF_OK {
+        longjmp_ranges.clear()
+        for i in 0..nso.symbols.len() {
+            let s = nso.symbols[i]
+            if s.shndx != 0u16 && sym_name_eq(image.view_of(), s, "longjmp") {
+                let off = dyn_info.symtab + i * 24u64 + 16u64
+                let st_size = rt_module.read_u64_le(image, off) ?? 0u64
+                longjmp_ranges.push(RangeU64 { start: base + s.value, end: base + s.value + st_size })
+            }
+        }
+    }
+    let gm = GuestMod {
+        name: name.clone(),
+        base,
+        size: nso.header.size,
+        text_off,
+        text_size,
+        ro_off,
+        ro_size: nso.header.ro_size,
+        lo: base + text_off,
+        hi: base + new_text_end,
+        image: move image,
+        eh_start: nso.eh_start,
+        symbols: move nso.symbols,
+        relocs: move nso.relocs,
+        longjmp_ranges: move longjmp_ranges,
+        branch_edges: [],
+        pad_addrs: [],
+        pad_sites: [],
+    }
+    gm.build_branch_index()
+    gm.build_landing_pads()
+    gm
+}
+
+fn sort_dedup_u64(mut xs: Vec<u64>) {
+    if xs.len() <= 1u64 {
+        return
+    }
+    std.slice.sort_u64(mut xs)
+    let w: u64 = 1u64
+    for r in 1..xs.len() {
+        if xs[r] != xs[w - 1u64] {
+            xs[w] = xs[r]
+            w += 1u64
+        }
+    }
+    xs.truncate(w)
+}
+
+fn upper_bound_u64(xs: [u64], target: u64) -> u64 {
+    let lo: u64 = 0u64
+    let hi = xs.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        if xs[mid] <= target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+@overflow(wrap)
+pub fn discover_entries(m: GuestMod) -> Vec<u64> {
+    let n_words = (m.hi - m.lo) >> 2u64
+    let starts: Vec<u64> = []
+
+    // Seeds: .eh_frame_hdr, exported STT_FUNC symbols, R_AARCH64_RELATIVE targets.
+    let ehrs = eh_frame_records(m.image.view_of(), m.base, m.eh_start)
+    for i in 0..ehrs.len() {
+        let a = ehrs[i].entry
+        if m.in_text(a) {
+            starts.push((a - m.lo) >> 2u64)
+        }
+    }
+    for i in 0..m.symbols.len() {
+        let s = m.symbols[i]
+        if s.shndx != 0u16 && (s.info & 0x0fu8) == 2u8 {
+            let a = m.base + s.value
+            if m.in_text(a) {
+                starts.push((a - m.lo) >> 2u64)
+            }
+        }
+    }
+    for i in 0..m.relocs.len() {
+        let r = m.relocs[i]
+        if r.typ == R_AARCH64_RELATIVE {
+            let a = (m.base.to_i64() + r.addend).to_u64()
+            if m.in_text(a) {
+                starts.push((a - m.lo) >> 2u64)
+            }
+        }
+    }
+
+    let br_src: Vec<u64> = []
+    let br_tgt: Vec<u64> = []
+    let n_i64 = n_words.to_i64()
+
+    for idx in 0..n_words {
+        let w = m.word(m.lo + (idx << 2u64))
+        let op26 = w & 0x7c00_0000u32
+        if op26 == 0x1400_0000u32 {
+            let imm = sext64((w & 0x03ff_ffffu32).to_u64(), 26u32)
+            let tgt = idx.to_i64() + imm
+            if (w >> 31u32) != 0u32 {
+                // BL target
+                if tgt >= 0i64 && tgt < n_i64 {
+                    starts.push(tgt.to_u64())
+                }
+            } else if tgt >= 0i64 && tgt < n_i64 {
+                br_src.push(idx)
+                br_tgt.push(tgt.to_u64())
+            }
+        } else if (w & 0xfe00_0010u32) == 0x5400_0000u32 || (w & 0x7e00_0000u32) == 0x3400_0000u32 {
+            let imm = sext64(bits(w, 5u32, 19u32).to_u64(), 19u32)
+            let tgt = idx.to_i64() + imm
+            if tgt >= 0i64 && tgt < n_i64 {
+                br_src.push(idx)
+                br_tgt.push(tgt.to_u64())
+            }
+        } else if (w & 0x7e00_0000u32) == 0x3600_0000u32 {
+            let imm = sext64(bits(w, 5u32, 14u32).to_u64(), 14u32)
+            let tgt = idx.to_i64() + imm
+            if tgt >= 0i64 && tgt < n_i64 {
+                br_src.push(idx)
+                br_tgt.push(tgt.to_u64())
+            }
+        }
+
+        // ADR materialised target (excluding jump-table anchors).
+        if (w & 0x9f00_0000u32) == 0x1000_0000u32 {
+            let near = false
+            let max_br = idx + 16u64
+            let lim_br = if max_br < n_words { max_br } else { n_words - 1u64 }
+            for k in (idx + 1u64)..=lim_br {
+                if (m.word(m.lo + (k << 2u64)) & 0xffff_fc1fu32) == 0xd61f_0000u32 {
+                    near = true
+                    break
+                }
+            }
+            if !near {
+                let rd = w & 31u32
+                for k in 1u64..=4 {
+                    if idx + k < n_words {
+                        let x = m.word(m.lo + ((idx + k) << 2u64))
+                        let is_add_reg = ((x & 0xff20_0000u32) == 0x8b00_0000u32)
+                            || ((x & 0xffe0_0000u32) == 0x8b20_0000u32)
+                        if is_add_reg && ((x >> 5u32) & 31u32) == rd {
+                            near = true
+                            break
+                        }
+                    }
+                }
+            }
+            if !near {
+                let imm = sext64(((bits(w, 5u32, 19u32) << 2u32) | bits(w, 29u32, 2u32)).to_u64(), 21u32)
+                let addr = ((m.lo + (idx << 2u64)).to_i64() + imm).to_u64()
+                if m.in_text(addr) {
+                    starts.push((addr - m.lo) >> 2u64)
+                }
+            }
+        }
+
+        // ADRP + ADD (imm, 64-bit, unshifted) within 8 instructions.
+        if (w & 0xffc0_0000u32) == 0x9100_0000u32 {
+            let rn = (w >> 5u32) & 31u32
+            for k in 1u64..=8 {
+                if k > idx {
+                    break
+                }
+                let p = idx - k
+                let wp = m.word(m.lo + (p << 2u64))
+                if (wp & 0x9f00_0000u32) == 0x9000_0000u32 && (wp & 31u32) == rn {
+                    let imm = sext64(((bits(wp, 5u32, 19u32) << 2u32) | bits(wp, 29u32, 2u32)).to_u64(), 21u32)
+                    let page_mask = 0xfffu64 ^ std.u64.MAX
+                    let page = ((m.lo + (p << 2u64)) & page_mask) + (imm << 12i64).to_u64()
+                    let addr = page + bits(w, 10u32, 12u32).to_u64()
+                    if m.in_text(addr) {
+                        starts.push((addr - m.lo) >> 2u64)
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    sort_dedup_u64(mut starts)
+
+    // Fixpoint: any direct branch crossing a function boundary creates a new start.
+    loop {
+        let added: Vec<u64> = []
+        let st_view = starts.view_of()
+        let n_starts = st_view.len()
+        for i in 0..br_src.len() {
+            let s = br_src[i]
+            let t = br_tgt[i]
+            let f_plus = upper_bound_u64(st_view, s)
+            if f_plus == 0u64 {
+                continue
+            }
+            let f = f_plus - 1u64
+            let lo = st_view[f]
+            let hi = if f + 1u64 < n_starts { st_view[f + 1u64] } else { n_words }
+            if t < lo || t >= hi {
+                added.push(t)
+            }
+        }
+        if added.is_empty() {
+            break
+        }
+        let prev_len = starts.len()
+        for i in 0..added.len() {
+            starts.push(added[i])
+        }
+        sort_dedup_u64(mut starts)
+        if starts.len() == prev_len {
+            break
+        }
+    }
+
+    let entries: Vec<u64> = Vec.with_capacity(starts.len())
+    for i in 0..starts.len() {
+        entries.push(m.lo + (starts[i] << 2u64))
+    }
+    entries
+}
