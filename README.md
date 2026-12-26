@@ -85,6 +85,17 @@ On the first run after a driver update or host rebuild, the runtime pre-compiles
 - **`playing without FSR`**: `private-game/fsr-sdk/` is missing or incomplete, or the active Vulkan device lacks required FSR features. The game continues at native resolution.
 - **Shader cache rebuilds after updating**: shader preparation keys on the host binary, `romfs.bin`, and Vulkan driver pipeline cache UUID. Clearing `build/profile-blood/prepared/` forces a clean pre-compile without touching your saves.
 
+## Acknowledgements
+
+This runtime and Vulkan renderer were built from the ground up for this project, and they stand on the shoulders of a generous open-source Switch and graphics community. Even where our architecture went its own way, reading these projects saved weeks of guesswork:
+
+- **[Kirikae](https://github.com/Cor3Duo/kirikae)** for ARM64 scalar decoding and Cranelift lowering foundations adapted in `lifter/`.
+- **[Echora](https://github.com/Mars7x/echora)** for reachable-instruction discovery, call-summary ideas in `lifter/`, and Mesa-derived float multiply and FMA patterns in the shader compiler.
+- **[DKB Recomp](https://github.com/Lucas-blip-png/dkb-pc-recomp)**, **LAS Recomp**, **MacNativeGames**, and **TotK Recomp** for early bring-up reference alongside adapted texture layout, ASTC decoding, audio effects, Horizon IPC framing, and guest codegen utilities.
+- **Ryujinx** for audio DSP effects lineage and shader metadata reference.
+- **deko3d**, **[Mesa](https://mesa3d.org)** RADV and NAK, **[QEMU](https://www.qemu.org)** for zero-key QARMA5 pointer authentication, **[SDL](https://libsdl.org)** for Switch HD rumble amplitude encoding, and **[DuIslingr/ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux)** for the Linux FidelityFX Vulkan bridge.
+- **[Blood](https://blood-lang.org)** for the language behind the host runtime, shader compiler, and Vulkan renderer.
+
 ## Licensing
 
 The combined host runtime and renderer are licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE) for the full licence text and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete component attribution map, upstream MIT, LGPL-2.1, zlib and Apache-2.0 notices, and external dependency terms.
