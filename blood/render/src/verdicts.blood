@@ -7,9 +7,9 @@ namespace render
 // those further down its lists.
 
 /// Compared together at most.
-priv const TOGETHER: u64 = 256
+priv const TOGETHER: u64 = 1024
 /// Commands looked through for them.
-priv const FARTHEST: u64 = 16384
+priv const FARTHEST: u64 = 24576
 /// From the first word compared to the end of the second.
 priv const PAIR_BYTES: u64 = 24
 priv const SECOND: u64 = 16

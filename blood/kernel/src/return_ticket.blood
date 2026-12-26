@@ -237,6 +237,7 @@ pub fn Kernel.take_native_wakes(mut k: Kernel) -> Vec<ThreadId> {
     out
 }
 
+@inline
 pub fn Kernel.native_wake(mut k: Kernel, id: ThreadId) {
     if !k.native_wakes.contains(id) {
         k.native_wakes.push(id)
@@ -265,7 +266,7 @@ pub fn Kernel.native_checkpoint(
         k.checkpoint(id)?
         idx = k.thread_index(id)?
     }
-    k.confirm_native_owner(id)
+    k.confirm_native_owner_at(id, idx)
     if k.threads.threads[idx].phase == .Running {
         return true
     }
@@ -400,10 +401,8 @@ pub fn Kernel.dispatch_lease(mut k: Kernel, id: ThreadId) -> Option<DispatchLeas
     })
 }
 
-pub fn Kernel.confirm_native_owner(k: Kernel, id: ThreadId) {
-    let .Some(tidx) = k.threads.index_of(id) else {
-        return
-    }
+@inline
+priv fn Kernel.confirm_native_owner_at(k: Kernel, id: ThreadId, tidx: u64) {
     let .Some(eidx) = find_owner_entry(k.owner_slots, id) else {
         return
     }
@@ -423,6 +422,13 @@ pub fn Kernel.confirm_native_owner(k: Kernel, id: ThreadId) {
             a.store(encoded, .Release)
         }
     }
+}
+
+pub fn Kernel.confirm_native_owner(k: Kernel, id: ThreadId) {
+    let .Some(tidx) = k.threads.index_of(id) else {
+        return
+    }
+    k.confirm_native_owner_at(id, tidx)
 }
 
 pub fn Kernel.revoke_native_owner(k: Kernel, id: ThreadId) {

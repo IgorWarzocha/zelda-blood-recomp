@@ -123,19 +123,62 @@ fn Gen.native_shfl(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
             return
         }
     }
-    let lane = g.native_lane()
     let amount = if word.opcode() == 0x589 {
         g.reg(word.bits(32, 8).to_u8())
     } else {
         g.uconst(word.bits(53, 5))
     }
+    let mask = g.uconst(31)
+    let amount = g.module.result(OP_BITWISE_AND, g.uint_ty, [amount, mask])
+    let mode = word.bits(58, 2)
+    // Constant-fold full-warp (segment == 0) SHFL control immediates.
+    if word.opcode() != 0x989 {
+        let ctrl = word.bits(40, 13)
+        let seg = (ctrl >> 8) & 31
+        if seg == 0 {
+            let clamp = ctrl & 31
+            let (index, valid) = if mode == 0 {
+                if clamp == 31 {
+                    (amount, g.true_id)
+                } else {
+                    let hi = g.uconst(clamp)
+                    let ok = g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [amount, hi])
+                    let lane = g.native_lane()
+                    (g.module.select(g.uint_ty, ok, amount, lane), ok)
+                }
+            } else {
+                let lane = g.native_lane()
+                let raw = match mode {
+                    1 => g.module.result(OP_I_SUB, g.uint_ty, [lane, amount])
+                    2 => g.module.result(OP_I_ADD, g.uint_ty, [lane, amount])
+                    _ => g.module.result(OP_BITWISE_XOR, g.uint_ty, [lane, amount])
+                }
+                if mode == 3 && clamp == 31 {
+                    (raw, g.true_id)
+                } else {
+                    let ok = if mode == 1 {
+                        g.module.result(OP_U_GREATER_THAN_EQUAL, g.bool_ty, [lane, amount])
+                    } else {
+                        let hi = g.uconst(clamp)
+                        g.module.result(OP_U_LESS_THAN_EQUAL, g.bool_ty, [raw, hi])
+                    }
+                    (g.module.select(g.uint_ty, ok, raw, lane), ok)
+                }
+            }
+            let result = g.native_shuffle(input, index)
+            g.write(.Reg { index: word.bits(16, 8).to_u8() }, result, guard)
+            if output != 7 {
+                g.store(g.preds[output], valid)
+            }
+            return
+        }
+    }
+    let lane = g.native_lane()
     let control = if word.opcode() == 0x989 {
         g.reg(word.bits(64, 8).to_u8())
     } else {
         g.uconst(word.bits(40, 13))
     }
-    let mask = g.uconst(31)
-    let amount = g.module.result(OP_BITWISE_AND, g.uint_ty, [amount, mask])
     let eight = g.uconst(8)
     let segment = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [control, eight])
     let segment = g.module.result(OP_BITWISE_AND, g.uint_ty, [segment, mask])
@@ -144,7 +187,6 @@ fn Gen.native_shfl(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
     let clamp = g.module.result(OP_BITWISE_AND, g.uint_ty, [control, inverse])
     let clamp = g.module.result(OP_BITWISE_AND, g.uint_ty, [clamp, mask])
     let high = g.module.result(OP_BITWISE_OR, g.uint_ty, [low, clamp])
-    let mode = word.bits(58, 2)
     let index = match mode {
         0 => {
             let index = g.module.result(OP_BITWISE_AND, g.uint_ty, [amount, inverse])

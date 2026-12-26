@@ -59,7 +59,7 @@ pub fn Conditions.new(
     let pipeline = create_compute(g.device, plan, ShaderStage.kernel(CONDITIONS), false, mut g.arena)?
     errdefer vulkan_sys.VulkanRaw.destroy_pipeline(g.device.raw, pipeline, 0)
     let signal = create_compute(g.device, plan, ShaderStage.kernel(SIGNAL), false, mut g.arena)?
-    Conditions { pipeline, signal, words, used: 0, table: Vec.with_capacity(64 * PAIR_WORDS), arena: vulkan_sys.CallArena.new() }
+    Conditions { pipeline, signal, words, used: 0, table: Vec.with_capacity(256 * PAIR_WORDS), arena: vulkan_sys.CallArena.new() }
 }
 
 pub fn Conditions.retire(

@@ -249,6 +249,49 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
                 }
             }
         }
+        .TexturePoolRegisterTexture | .TexturePoolRegisterImage => {
+            let stored = op == .TexturePoolRegisterImage
+            let t = guest.load<Table>(c.x[0])
+            let slot = word(c.x[1])
+            let tex_addr = c.x[2]
+            if slot.to_u64() < t.slots && t.pool != 0 && tex_addr != 0 {
+                let p = guest.load<Pool>(t.pool)
+                if p.kind == POOL && guest.load<u32>(tex_addr) == TEXTURE {
+                    let tex_id = guest.load<u64>(tex_addr + 120)
+                    if tex_id != 0 {
+                        let address = p.address + t.offset
+                        let texture = Bound { texture: tex_id, view: view_at(c.x[3]) }
+                        match move f.work.send(.TextureSlot { address, slot, texture, stored }) {
+                            .Ok(_) => {
+                                if !stored {
+                                    f.note_managed(c, tex_id, address, slot)
+                                }
+                                return .Return
+                            }
+                            .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+                        }
+                    }
+                }
+            }
+        }
+        .TextureFinalize => {
+            let at = c.x[0]
+            if guest.load<u32>(at) != TEXTURE {
+                return .Return
+            }
+            let id = guest.load<u64>(at + 120)
+            guest.store<u32>(at, 0)
+            if f.take_managed(c, id) is .Some((address, slot)) {
+                match move f.work.send(.SlotFree { address, slot }) {
+                    .Ok(_) => ()
+                    .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+                }
+            }
+            match move f.work.send(.TextureGone { texture: id }) {
+                .Ok(_) => return .Return
+                .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
+            }
+        }
         _ => ()
     }
     object_slow(f, op, mut c, mut out)

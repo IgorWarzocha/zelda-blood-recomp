@@ -1089,8 +1089,9 @@ fn emit_module(prepared: Prepared, spec: Specialization) -> (EmittedSpirv, Contr
         module.capability(capability)
     }
     let glsl = module.import_glsl()
+    let has_workgroup = guest.stage == .Compute || guest.stage == .Task || guest.stage == .Mesh
     let vulkan = spec.cooperative_matrix
-        || (spec.vulkan_memory_model && guest.stage == .Compute
+        || (spec.vulkan_memory_model && has_workgroup
             && (analysis.global_access & ACCESS_WRITE) != 0 && uses_scoped_global(guest))
     module.physical_memory_model(vulkan)
     let main = module.id()

@@ -216,7 +216,27 @@ pub fn Kernel.call_svc(
     let exec = if parked {
         Exec.Parked
     } else {
-        k.exec(caller, imm, mut regs)?
+        let run_idx = if idx < k.threads.threads.len() && k.threads.threads[idx].id == caller {
+            idx
+        } else {
+            k.thread_index(caller)?
+        }
+        if !k.threads.threads[run_idx].in_svc {
+            k.threads.threads[run_idx].prefix.host_depth += 1i32
+            k.threads.threads[run_idx].in_svc = true
+        }
+        let result = k.dispatch(caller, imm, mut regs)?
+        if !(result is .Parked) {
+            if run_idx < k.threads.threads.len() && k.threads.threads[run_idx].id == caller {
+                if k.threads.threads[run_idx].in_svc {
+                    k.threads.threads[run_idx].prefix.host_depth -= 1i32
+                    k.threads.threads[run_idx].in_svc = false
+                }
+            } else {
+                k.leave_body(caller)
+            }
+        }
+        result
     }
     if exec is .Parked {
         if k.threads.index_of(caller) is .Some(idx3) {

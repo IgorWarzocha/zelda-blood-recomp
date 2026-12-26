@@ -10,14 +10,19 @@ pub enum WaitStart {
     Parked
 }
 
+priv const INLINE_WAITERS: u64 = 8
+
 @derive(Eq, Show)
 priv struct AddressBucket {
     address: u64
-    waiters: Vec<ThreadId>
+    len: u8
+    inline_ids: [ThreadId; 8]
+    overflow: Vec<ThreadId>
 }
 
 /// Exact live address membership; wake order stays with priority/seq.
-/// Flat bucket list mutates waiter vectors in place without Map remove/reinsert churn.
+/// Flat bucket list stores up to 8 waiters inline per address to eliminate
+/// heap alloc/free on hot WaitForAddress/SignalToAddress/ArbitrateLock paths.
 @derive(Eq, Show)
 pub struct AddressQueue {
     priv buckets: Vec<AddressBucket>
@@ -27,6 +32,7 @@ pub fn AddressQueue.new() -> AddressQueue {
     AddressQueue { buckets: [] }
 }
 
+@inline
 priv fn AddressQueue.find_bucket(q: AddressQueue, address: u64) -> Option<u64> {
     let n = q.buckets.len()
     for i in 0..n {
@@ -39,30 +45,73 @@ priv fn AddressQueue.find_bucket(q: AddressQueue, address: u64) -> Option<u64> {
 
 pub fn AddressQueue.insert(mut q: AddressQueue, address: u64, id: ThreadId) {
     if q.find_bucket(address) is .Some(i) {
-        if !q.buckets[i].waiters.contains(id) {
-            q.buckets[i].waiters.push(id)
+        if q.buckets[i].overflow.is_empty() {
+            let n = q.buckets[i].len.to_u64()
+            for j in 0..n {
+                if q.buckets[i].inline_ids[j] == id {
+                    return
+                }
+            }
+            if n < INLINE_WAITERS {
+                q.buckets[i].inline_ids[n] = id
+                q.buckets[i].len = (n + 1u64).to_u8()
+                return
+            }
+            // Spill to overflow vector once more than 8 waiters share one address.
+            let zero = ThreadId.from_raw(0u64)
+            q.buckets[i].overflow.reserve(INLINE_WAITERS + 1u64)
+            for j in 0..INLINE_WAITERS {
+                q.buckets[i].overflow.push(q.buckets[i].inline_ids[j])
+                q.buckets[i].inline_ids[j] = zero
+            }
+            q.buckets[i].len = 0u8
+            q.buckets[i].overflow.push(id)
+            return
+        }
+        if !q.buckets[i].overflow.contains(id) {
+            q.buckets[i].overflow.push(id)
         }
         return
     }
-    q.buckets.push(AddressBucket { address, waiters: [id] })
+    let ids = [ThreadId.from_raw(0u64); 8]
+    ids[0] = id
+    q.buckets.push(AddressBucket { address, len: 1u8, inline_ids: ids, overflow: [] })
 }
 
 pub fn AddressQueue.remove(mut q: AddressQueue, address: u64, id: ThreadId) {
     let .Some(i) = q.find_bucket(address) else {
         return
     }
-    let n = q.buckets[i].waiters.len()
-    if n == 1u64 {
-        if q.buckets[i].waiters[0] == id {
-            let _ = try q.buckets.swap_remove(i)
+    if q.buckets[i].overflow.is_empty() {
+        let n = q.buckets[i].len.to_u64()
+        if n == 1u64 {
+            if q.buckets[i].inline_ids[0] == id {
+                let _ = try q.buckets.swap_remove(i)
+            }
+            return
+        }
+        let j: u64 = 0u64
+        while j < n {
+            if q.buckets[i].inline_ids[j] == id {
+                let last = n - 1u64
+                q.buckets[i].inline_ids[j] = q.buckets[i].inline_ids[last]
+                q.buckets[i].inline_ids[last] = ThreadId.from_raw(0u64)
+                q.buckets[i].len = last.to_u8()
+                if last == 0u64 {
+                    let _ = try q.buckets.swap_remove(i)
+                }
+                return
+            }
+            j += 1u64
         }
         return
     }
+    let n = q.buckets[i].overflow.len()
     let j: u64 = 0u64
     while j < n {
-        if q.buckets[i].waiters[j] == id {
-            let _ = try q.buckets[i].waiters.swap_remove(j)
-            if q.buckets[i].waiters.is_empty() {
+        if q.buckets[i].overflow[j] == id {
+            let _ = try q.buckets[i].overflow.swap_remove(j)
+            if q.buckets[i].overflow.is_empty() {
                 let _ = try q.buckets.swap_remove(i)
             }
             return
@@ -74,11 +123,20 @@ pub fn AddressQueue.remove(mut q: AddressQueue, address: u64, id: ThreadId) {
 pub fn AddressQueue.len_and_first(q: AddressQueue, address: u64) -> (u64, Option<ThreadId>) {
     match q.find_bucket(address) {
         .Some(i) => {
-            let n = q.buckets[i].waiters.len()
-            if n == 0u64 {
-                (0u64, .None)
+            if q.buckets[i].overflow.is_empty() {
+                let n = q.buckets[i].len.to_u64()
+                if n == 0u64 {
+                    (0u64, .None)
+                } else {
+                    (n, .Some(q.buckets[i].inline_ids[0]))
+                }
             } else {
-                (n, .Some(q.buckets[i].waiters[0]))
+                let n = q.buckets[i].overflow.len()
+                if n == 0u64 {
+                    (0u64, .None)
+                } else {
+                    (n, .Some(q.buckets[i].overflow[0]))
+                }
             }
         }
         .None => (0u64, .None)
@@ -87,7 +145,13 @@ pub fn AddressQueue.len_and_first(q: AddressQueue, address: u64) -> (u64, Option
 
 pub fn AddressQueue.len(q: AddressQueue, address: u64) -> u64 {
     match q.find_bucket(address) {
-        .Some(i) => q.buckets[i].waiters.len()
+        .Some(i) => {
+            if q.buckets[i].overflow.is_empty() {
+                q.buckets[i].len.to_u64()
+            } else {
+                q.buckets[i].overflow.len()
+            }
+        }
         .None => 0u64
     }
 }
@@ -95,10 +159,14 @@ pub fn AddressQueue.len(q: AddressQueue, address: u64) -> u64 {
 pub fn AddressQueue.first_id(q: AddressQueue, address: u64) -> Option<ThreadId> {
     match q.find_bucket(address) {
         .Some(i) => {
-            if q.buckets[i].waiters.is_empty() {
-                .None
+            if q.buckets[i].overflow.is_empty() {
+                if q.buckets[i].len == 0u8 {
+                    .None
+                } else {
+                    .Some(q.buckets[i].inline_ids[0])
+                }
             } else {
-                .Some(q.buckets[i].waiters[0])
+                .Some(q.buckets[i].overflow[0])
             }
         }
         .None => .None
@@ -107,15 +175,20 @@ pub fn AddressQueue.first_id(q: AddressQueue, address: u64) -> Option<ThreadId> 
 
 pub fn AddressQueue.ids_view(q: AddressQueue, address: u64) -> Option<[ThreadId]> from { q } {
     match q.find_bucket(address) {
-        .Some(i) => .Some(q.buckets[i].waiters.view_of())
+        .Some(i) => {
+            if q.buckets[i].overflow.is_empty() {
+                .Some(q.buckets[i].inline_ids[0..q.buckets[i].len.to_u64()])
+            } else {
+                .Some(q.buckets[i].overflow.view_of())
+            }
+        }
         .None => .None
     }
 }
 
 pub fn AddressQueue.ids(q: AddressQueue, address: u64) -> Vec<ThreadId> {
     let out: Vec<ThreadId> = []
-    if q.find_bucket(address) is .Some(i) {
-        let list = q.buckets[i].waiters.view_of()
+    if q.ids_view(address) is .Some(list) {
         for j in 0..list.len() {
             out.push(list[j])
         }
@@ -275,7 +348,22 @@ pub fn Kernel.begin_wait(
         k.timers.arm(id, .Wait, dl)
     }
     k.progress.remove(id)
-    k.admit_blocked(id, kind)?
+    match kind {
+        .Address => {
+            let addr = k.threads.threads[idx].wait.address
+            k.address_waiters.insert(addr, id)
+        }
+        .Lock => {
+            let addr = k.threads.threads[idx].wait.address
+            k.lock_waiters.insert(addr, id)
+        }
+        .Condvar => {
+            let key = k.threads.threads[idx].wait.key
+            k.condvar_waiters.insert(key, id)
+        }
+        .Sync => k.admit_sync(id)?
+        .None => {}
+    }
     if kind == .Lock {
         // The blocked lock waiter now donates priority; refresh owner preempt requests.
         k.core_kick()?
@@ -318,26 +406,6 @@ priv fn Kernel.timeout_wait(mut k: Kernel, id: ThreadId) -> () fails { KernelErr
     k.refresh_progress(id)
     k.native_wake(id)
     k.park_result(id, code)?
-}
-
-priv fn Kernel.admit_blocked(mut k: Kernel, id: ThreadId, kind: WaitKind) -> () fails { KernelError } {
-    let idx = k.thread_index(id)?
-    match kind {
-        .Address => {
-            let addr = k.threads.threads[idx].wait.address
-            k.address_waiters.insert(addr, id)
-        }
-        .Lock => {
-            let addr = k.threads.threads[idx].wait.address
-            k.lock_waiters.insert(addr, id)
-        }
-        .Condvar => {
-            let key = k.threads.threads[idx].wait.key
-            k.condvar_waiters.insert(key, id)
-        }
-        .Sync => k.admit_sync(id)?
-        .None => {}
-    }
 }
 
 pub fn Kernel.clear_wait_membership(mut k: Kernel, id: ThreadId) -> () fails { KernelError } {

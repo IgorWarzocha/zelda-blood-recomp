@@ -351,8 +351,10 @@ priv fn Lane.draw_active(
 
     let rev = w.card.revision + w.card.textures.revision
     if q.registers.targets_stale || q.revision != rev {
-        w.card.flush_uploads()?
         q.sync_targets(mut w, rev)?
+        if !w.card.pending_uploads.is_empty() && !w.card.recorder.same_pass_targets(q.attached.targets) {
+            w.card.flush_uploads()?
+        }
     }
     if !w.card.pending_uploads.is_empty() {
         if q.registers.condition is .Some(cond) {

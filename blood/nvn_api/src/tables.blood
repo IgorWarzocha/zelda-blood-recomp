@@ -92,7 +92,7 @@ const DROP: u64 = 0x70_0053_74d4
 /// Only the drain at the end of a frame has waited for the card.
 const DROP_CALLER: u64 = 0x70_0053_738c
 
-priv fn Front.note_managed(f: Front, c: cpu.Cpu, texture: u64, address: u64, slot: u32) {
+fn Front.note_managed(f: Front, c: cpu.Cpu, texture: u64, address: u64, slot: u32) {
     if !f.options.knows_manager {
         return
     }
@@ -105,16 +105,29 @@ priv fn Front.note_managed(f: Front, c: cpu.Cpu, texture: u64, address: u64, slo
     f.managed.with { mut all => all.insert(entry, Managed { texture, address, slot }) }
 }
 
-fn Front.release_managed(f: Front, c: cpu.Cpu, texture: u64) needs { std.Unsafe } fails { Stop } {
+fn Front.take_managed(f: Front, c: cpu.Cpu, texture: u64) -> Option<(u64, u32)> needs { std.Unsafe } {
     if !f.options.knows_manager || c.x[30] != DROP || guest.load<u64>(c.x[29] + 8) != DROP_CALLER {
-        return
+        return .None
     }
     let entry = c.x[26]
-    let found: Option<Managed> = f.managed.with { mut all =>
-        let ours = match all.get_view(entry) { .Some(m) => m.texture == texture, .None => false }
-        if ours { all.remove(entry) } else { Option.None }
+    f.managed.with { mut all =>
+        if all.is_empty() { return Option.None }
+        match all.remove(entry) {
+            .Some(m) => {
+                if m.texture == texture {
+                    Option.Some((m.address, m.slot))
+                } else {
+                    all.insert(entry, m)
+                    Option.None
+                }
+            }
+            .None => Option.None
+        }
     }
-    if found is .Some(m) {
-        f.send(.SlotFree { address: m.address, slot: m.slot })?
+}
+
+fn Front.release_managed(f: Front, c: cpu.Cpu, texture: u64) needs { std.Unsafe } fails { Stop } {
+    if f.take_managed(c, texture) is .Some((address, slot)) {
+        f.send(.SlotFree { address, slot })?
     }
 }

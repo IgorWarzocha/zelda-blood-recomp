@@ -551,7 +551,8 @@ fn Gen.native_global(mut g: Gen, word: Word) -> () fails { Error } {
     // coherence is a no-op and loads stay cached/NonWritable. Keep STRONG.GPU
     // (`7`) and STRONG.SYS (`10`) fences unconditionally.
     let strong_cta = order == 5 && g.native.global_writes
-    let cta_scope: Option<u32> = if strong_cta && g.vulkan_memory_model && g.stage == .Compute {
+    let has_workgroup = g.stage == .Compute || g.stage == .Task || g.stage == .Mesh
+    let cta_scope: Option<u32> = if strong_cta && g.vulkan_memory_model && has_workgroup {
         Option.Some(g.uconst(2))
     } else {
         .None

@@ -166,7 +166,8 @@ pub fn plan(s: Source, a: ampere_spirv.Analysis, t: Target) -> ampere_spirv.Spec
     spec.shader_fma = t.shader_fma
     spec.denorm_flush_32 = t.denorm_flush_32
     spec.dynamic_texture_offsets = t.dynamic_texture_offsets
-    spec.vulkan_memory_model = t.vulkan_memory_model && info.stage == .Compute
+    let has_workgroup = info.stage == .Compute || info.stage == .Task || info.stage == .Mesh
+    spec.vulkan_memory_model = t.vulkan_memory_model && has_workgroup
     spec.cooperative_matrix = t.cooperative_matrix && t.subgroup_size == 32 && info.stage == .Compute
         && info.local_size[0] % 32 == 0 && has_matrices(s)
 

@@ -133,6 +133,11 @@ fn Worker.run(
             r.take(f, move item)?
             continue
         }
+        r.world.check_gate()?
+        if r.world.gates.shut.is_none() {
+            r.run_queues(f)?
+            continue
+        }
         let wait_t0: u64 = if r.world.idle_stats.enabled {
             r.world.idle_stats.first_submit_t0 = 0
             std.sys.Clock.now()
@@ -312,7 +317,7 @@ priv fn World.texels_out(
 priv fn World.change(
     mut w: World,
     move work: nvn_api.Work
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { shader.Error, gpu.Error, Fault } {
     match move work {
         .PoolMade { pool, address, bytes, backing } => {
             let behind: graphics.Backing = match backing {
