@@ -18,16 +18,18 @@ pub enum SvcOwner {
     Unimplemented
 }
 
-/// Guest registers the SVC path reads and writes.
+/// Guest registers the SVC path reads and writes (`x0..x5`, `x30`/lr for `Break`, `pc`).
 @derive(Copy, Eq, Show)
 pub struct Registers {
-    pub x: [u64; 31]
+    pub x: [u64; 6]
+    pub lr: u64
     pub pc: u64
 }
 
 pub fn Registers.zero() -> Registers {
     Registers {
-        x: [0u64; 31]
+        x: [0u64; 6]
+        lr: 0u64
         pc: 0u64
     }
 }

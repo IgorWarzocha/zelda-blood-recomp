@@ -102,6 +102,8 @@ struct Game {
     start: u64
     sdk: Sdk
     natives: Vec<Native>
+    nvn_first: u64
+    nvn_calls: Vec<nvn_api.Call>
     functions: Map<str, u64>
 }
 
@@ -128,8 +130,17 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
         natives.push(import.native)
     }
     let found: Map<str, u64> = Map.new()
+    let nvn_first: u64 = 0
+    let nvn_calls: Vec<nvn_api.Call> = []
     for f in functions() {
-        found.insert(f.name.clone(), address_of(CALLBACKS + natives.len()))
+        let slot = CALLBACKS + natives.len()
+        found.insert(f.name.clone(), address_of(slot))
+        if f.native is .Nvn { call } {
+            if nvn_calls.is_empty() {
+                nvn_first = slot
+            }
+            nvn_calls.push(call)
+        }
         natives.push(f.native)
     }
     let bindings = rt_module.RelocationBindings { overrides, observers: [] }
@@ -153,7 +164,7 @@ fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails {
         writable_handle: entry_of(symbols, "_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE")?,
         error_address: entry_of(symbols, "__errno_location")?
     }
-    Game { modules, constructs, start, sdk, natives, functions: found }
+    Game { modules, constructs, start, sdk, natives, nvn_first, nvn_calls, functions: found }
 }
 
 fn entry_of(symbols: rt_module.SymbolTable, name: str) -> u64 fails { Halt } {

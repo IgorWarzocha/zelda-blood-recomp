@@ -168,7 +168,7 @@ fn Host.open_session(h: Host, object: Object, keeps: Option<u64>) -> u32 fails {
 }
 
 fn Host.session_handle(h: Host, id: u64) -> u32 fails { Halt } {
-    let made = h.kernel.with { mut k => try k.handles.insert(.Session { id: kernel.SessionId.from_raw(id) }) }
+    let made = h.kernel.with { mut ks => try ks[0].handles.insert(.Session { id: kernel.SessionId.from_raw(id) }) }
     match made {
         .Ok(handle) => handle.raw()
         .Err(e) => fail Host.bad_kernel(e)
@@ -176,7 +176,7 @@ fn Host.session_handle(h: Host, id: u64) -> u32 fails { Halt } {
 }
 
 fn Host.object_of(h: Host, handle: u32) -> Option<kernel.HandleObject> {
-    h.kernel.with { mut k => k.handles.get(kernel.Handle.from_raw(handle)) }
+    h.kernel.with { mut ks => ks[0].handles.get(kernel.Handle.from_raw(handle)) }
 }
 
 /// Act on the handles the game closed.
@@ -190,7 +190,7 @@ fn Host.loan(h: Host, handle: u32) -> Loan fails { Halt } {
 }
 
 fn Host.drain_closed(h: Host) fails { Halt } {
-    let closed = h.kernel.with { mut k => k.take_ipc_closed() }
+    let closed = h.kernel.with { mut ks => ks[0].take_ipc_closed() }
     for c in closed {
         match c {
             .Session { id } => h.let_go(id.raw())?
@@ -256,8 +256,8 @@ fn Host.lend(h: Host, mut regs: kernel.Registers) fails { Halt } {
         s.loans.insert(id, Loan { address, size })
         id
     }
-    let made = h.kernel.with { mut k =>
-        try k.handles.insert(.TransferMemory { id: kernel.TransferMemoryId.from_raw(id) })
+    let made = h.kernel.with { mut ks =>
+        try ks[0].handles.insert(.TransferMemory { id: kernel.TransferMemoryId.from_raw(id) })
     }
     match made {
         .Ok(handle) => regs.x[1] = handle.raw().to_u64()
@@ -343,7 +343,7 @@ fn Host.into_objects(h: Host, id: u64, mut rs: Reply) -> Vec<u32> fails { Halt }
             }
             let .Some(object) = taken else { fail malformed("domain is full") }
             objects.push(object)
-            let _ = h.kernel.with { mut k => k.close_handle(kernel.Handle.from_raw(handle)) }
+            let _ = h.kernel.with { mut ks => ks[0].close_handle(kernel.Handle.from_raw(handle)) }
         } else {
             kept.push(handle)
         }

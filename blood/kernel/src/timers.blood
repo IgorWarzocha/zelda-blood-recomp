@@ -169,6 +169,17 @@ pub fn Timers.cancel(mut t: Timers, id: ThreadId) {
     }
 }
 
+pub fn Timers.has_due(t: Timers, kind: TimerKind, now: u64) -> bool {
+    let next_opt = match kind {
+        .Wait => t.waits.peek()
+        .Sleep => t.sleeps.peek()
+    }
+    match next_opt {
+        .Some(node) => node.deadline <= now
+        .None => false
+    }
+}
+
 pub fn Timers.take_due(mut t: Timers, kind: TimerKind, now: u64) -> Vec<(ThreadId, u64)> {
     let due: Vec<(ThreadId, u64)> = []
     loop {
@@ -189,6 +200,9 @@ pub fn Timers.take_due(mut t: Timers, kind: TimerKind, now: u64) -> Vec<(ThreadI
         let id = ThreadId.from_raw(node.thread_raw)
         let _ = t.armed.remove(id)
         due.push((id, node.deadline))
+    }
+    if due.len() <= 1u64 {
+        return due
     }
     // Preserve creation-order processing for due entries regardless of deadline order.
     due.sort_unstable_by { a, b =>

@@ -22,9 +22,19 @@ pub fn Kernel.better_waiter(
     id: ThreadId,
     core: CoreId
 ) -> bool needs { memory.GuestIo } fails { KernelError } {
-    let _ = k.thread_index(id)?
-    let waiters = k.cores.eligible(core)
+    let idx = k.thread_index(id)?
+    let waiters = k.cores.eligible_view(core)
     if waiters.is_empty() {
+        return false
+    }
+    if k.lock_waiters.is_empty() {
+        let mine = k.threads.threads[idx].priority.raw()
+        for w in waiters {
+            let widx = k.thread_index(w)?
+            if k.threads.threads[widx].priority.raw() < mine {
+                return true
+            }
+        }
         return false
     }
     let all = Vec.with_capacity<ThreadId>(waiters.len() + 1u64)
@@ -95,17 +105,6 @@ pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { Ke
     if k.cores.wait.is_empty() {
         return
     }
-    let all = Vec.with_capacity<ThreadId>(CORE_COUNT + k.cores.wait.len())
-    for i in 0..CORE_COUNT {
-        if k.cores.owners[i] is .Some(oid) {
-            all.push(oid)
-        }
-    }
-    for wid in k.cores.wait {
-        all.push(wid)
-    }
-    let prios = k.priorities(all.view_of())?
-
     let empty_owner = OwnerSnap {
         present: false
         id: ThreadId.from_raw(0u64)
@@ -113,40 +112,77 @@ pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { Ke
         preempt: false
     }
     let owners = [empty_owner; 6]
-    for i in 0..CORE_COUNT {
-        if k.cores.owners[i] is .Some(oid) {
-            let oidx = k.thread_index(oid)?
-            owners[i] = OwnerSnap {
-                present: true
-                id: oid
-                prio: prios.get(oid)?
-                // Priority preemption only; affinity handoff stays separate.
-                preempt: k.threads.threads[oidx].prefix.preempt != 0i32
+    let waiters = Vec.with_capacity<WaiterSnap>(k.cores.wait.len())
+
+    if k.lock_waiters.is_empty() {
+        for i in 0..CORE_COUNT {
+            if k.cores.owners[i] is .Some(oid) {
+                let oidx = k.thread_index(oid)?
+                owners[i] = OwnerSnap {
+                    present: true
+                    id: oid
+                    prio: k.threads.threads[oidx].priority.raw()
+                    // Priority preemption only; affinity handoff stays separate.
+                    preempt: k.threads.threads[oidx].prefix.preempt != 0i32
+                }
             }
+        }
+        for wid in k.cores.wait {
+            let widx = k.thread_index(wid)?
+            waiters.push(WaiterSnap {
+                id: wid
+                prio: k.threads.threads[widx].priority.raw()
+                core_seq: k.threads.threads[widx].core_seq
+                affinity: k.threads.threads[widx].affinity
+            })
+        }
+    } else {
+        let all = Vec.with_capacity<ThreadId>(CORE_COUNT + k.cores.wait.len())
+        for i in 0..CORE_COUNT {
+            if k.cores.owners[i] is .Some(oid) {
+                all.push(oid)
+            }
+        }
+        for wid in k.cores.wait {
+            all.push(wid)
+        }
+        let prios = k.priorities(all.view_of())?
+        for i in 0..CORE_COUNT {
+            if k.cores.owners[i] is .Some(oid) {
+                let oidx = k.thread_index(oid)?
+                owners[i] = OwnerSnap {
+                    present: true
+                    id: oid
+                    prio: prios.get(oid)?
+                    // Priority preemption only; affinity handoff stays separate.
+                    preempt: k.threads.threads[oidx].prefix.preempt != 0i32
+                }
+            }
+        }
+        for wid in k.cores.wait {
+            let widx = k.thread_index(wid)?
+            waiters.push(WaiterSnap {
+                id: wid
+                prio: prios.get(wid)?
+                core_seq: k.threads.threads[widx].core_seq
+                affinity: k.threads.threads[widx].affinity
+            })
         }
     }
 
-    let waiters = Vec.with_capacity<WaiterSnap>(k.cores.wait.len())
-    for wid in k.cores.wait {
-        let widx = k.thread_index(wid)?
-        waiters.push(WaiterSnap {
-            id: wid
-            prio: prios.get(wid)?
-            core_seq: k.threads.threads[widx].core_seq
-            affinity: k.threads.threads[widx].affinity
-        })
-    }
-    waiters.sort_by { left, right =>
-        if left.prio < right.prio {
-            .Less
-        } else if left.prio > right.prio {
-            .Greater
-        } else if left.core_seq < right.core_seq {
-            .Less
-        } else if left.core_seq > right.core_seq {
-            .Greater
-        } else {
-            .Equal
+    if waiters.len() > 1u64 {
+        waiters.sort_by { left, right =>
+            if left.prio < right.prio {
+                .Less
+            } else if left.prio > right.prio {
+                .Greater
+            } else if left.core_seq < right.core_seq {
+                .Less
+            } else if left.core_seq > right.core_seq {
+                .Greater
+            } else {
+                .Equal
+            }
         }
     }
 
@@ -164,12 +200,10 @@ pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { Ke
         let widx = k.thread_index(waiter.id)?
         if k.threads.threads[widx].target != .Some(snap.id) {
             k.threads.threads[widx].target = .Some(snap.id)
-            k.native_wake(waiter.id)
         }
         if snap.preempt {
             continue
         }
-        k.native_wake(waiter.id)
         k.revoke_native_owner(snap.id)
         k.revoke_native_return(snap.id)
         let oidx = k.thread_index(snap.id)?

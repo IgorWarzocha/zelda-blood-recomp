@@ -36,9 +36,9 @@ fn Host.report(h: Host, t: Thread, detail: str) needs { memory.GuestIo, std.sys.
         frame = next
     }
     out.push("\nthreads\n")
-    let threads = h.kernel.with { mut k =>
+    let threads = h.kernel.with { mut ks =>
         let list = ""
-        for other in k.threads.threads {
+        for other in ks[0].threads.threads {
             list.push("${other.id.raw()} ${other.phase} priority ${other.priority.raw()} entry ${hex(other.entry)}\n")
         }
         list

@@ -55,11 +55,15 @@ priv struct Line {
 priv fn Line.ask(l: Line) -> u64 { l.asked.fetch_add(1, .AcqRel) + 1 }
 priv fn Line.latest(l: Line) -> u64 { l.asked.load(.Acquire) }
 priv fn Line.reached(l: Line) -> u64 { l.done.load(.Acquire) }
+priv fn Line.reached_seqcst(l: Line) -> u64 { l.done.load(.SeqCst) }
 priv fn Line.reach(l: Line, n: u64) { l.done.store(n, .SeqCst) }
 
 pub struct Board {
     priv lines: Vec<Line>
     priv waiters: std.sync.Mutex<Vec<Waiter>>
+    /// Number of threads currently inside `Board.wait`'s slow path.
+    /// Allows `Board.finish` to skip `b.waiters` when no thread is waiting.
+    priv waiting: std.sync.Atomic<u64>
     priv tickets: std.sync.Atomic<u64>
     /// Nothing more will be reported.
     priv stopped: std.sync.Atomic<bool>
@@ -70,7 +74,7 @@ pub fn Board.new() -> Board {
     for _ in 0..LINES {
         lines.push(Line { asked: std.sync.Atomic.new(0), done: std.sync.Atomic.new(0) })
     }
-    Board { lines, waiters: std.sync.Mutex.new(Vec.new_linear<Waiter>()), tickets: std.sync.Atomic.new(0), stopped: std.sync.Atomic.new(false) }
+    Board { lines, waiters: std.sync.Mutex.new(Vec.new_linear<Waiter>()), waiting: std.sync.Atomic.new(0), tickets: std.sync.Atomic.new(0), stopped: std.sync.Atomic.new(false) }
 }
 
 /// The next point on `line`. Points must reach the render thread in order.
@@ -88,12 +92,21 @@ pub fn Board.is_done(b: Board, m: Moment) -> bool {
     b.lines[m.line().to_u64()].reached() >= m.count()
 }
 
+priv fn Board.is_done_seqcst(b: Board, m: Moment) -> bool {
+    b.lines[m.line().to_u64()].reached_seqcst() >= m.count()
+}
+
 /// Everything on the line up to `m` is done. One thread reports each line.
 pub fn Board.finish(b: Board, m: Moment) {
     if b.is_done(m) {
         return
     }
     b.lines[m.line().to_u64()].reach(m.count())
+    // `reach` uses SeqCst and `wait` increments `waiting` with SeqCst before
+    // checking `is_done_seqcst`, so one of the two observes the other.
+    if b.waiting.load(.SeqCst) == 0 {
+        return
+    }
     b.waiters.with { mut all =>
         let i: u64 = 0
         while i < all.len() {
@@ -117,30 +130,37 @@ pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
     if limit == 0 {
         return false
     }
+    let _ = b.waiting.fetch_add(1, .SeqCst)
     let ticket = b.tickets.fetch_add(1, .Relaxed)
     let woken = std.sync.Shared.new(std.sync.WaitFlag.new())
     let late = b.waiters.with { mut all =>
-        // `finish` stores before it takes this lock, so one of the two sees the other.
+        // `finish` stores before checking `waiting` / taking this lock, so one of the two sees the other.
         // So does `stop`.
-        if b.is_done(m) || b.is_stopped() { true } else {
+        if b.is_done_seqcst(m) || b.is_stopped() { true } else {
             all.push_linear(Waiter { ticket, until: m, woken: woken.share() })
             false
         }
     }
     if !late {
         woken.with { flag => flag.wait_timeout(limit) }
-        b.waiters.with { mut all =>
-            for i in 0..all.len() {
-                if all[i].ticket == ticket {
-                    match try all.swap_remove(i) {
-                        .Ok(w) => w.let_go(false)
-                        .Err(_) => ()
+        // `finish` and `stop` always remove the waiter from `all` before setting `woken`.
+        // Only clean up under `b.waiters` if we timed out without being woken.
+        let signalled = woken.with { flag => flag.is_set() }
+        if !signalled {
+            b.waiters.with { mut all =>
+                for i in 0..all.len() {
+                    if all[i].ticket == ticket {
+                        match try all.swap_remove(i) {
+                            .Ok(w) => w.let_go(false)
+                            .Err(_) => ()
+                        }
+                        break
                     }
-                    break
                 }
             }
         }
     }
+    let _ = b.waiting.fetch_sub(1, .SeqCst)
     std.sync.Shared.release(move woken)
     b.is_done(m)
 }
@@ -164,6 +184,6 @@ pub fn Board.is_stopped(b: Board) -> bool {
 
 /// Nothing may be waiting any more.
 pub fn Board.close(move b: Board) {
-    let Board { lines: _, waiters, tickets: _, stopped: _ } = b
+    let Board { lines: _, waiters, waiting: _, tickets: _, stopped: _ } = b
     waiters.into_inner().drain_with { move w => w.let_go(true) }
 }

@@ -167,8 +167,18 @@ priv fn Kernel.should_yield(
     let .Some(core) = k.threads.threads[idx].current_core else {
         return false
     }
-    let waiters = k.cores.eligible(core)
+    let waiters = k.cores.eligible_view(core)
     if waiters.is_empty() {
+        return false
+    }
+    if k.lock_waiters.is_empty() {
+        let mine = k.threads.threads[idx].priority.raw()
+        for w in waiters {
+            let widx = k.thread_index(w)?
+            if k.threads.threads[widx].priority.raw() <= mine {
+                return true
+            }
+        }
         return false
     }
     let all = Vec.with_capacity<ThreadId>(waiters.len() + 1u64)
@@ -187,6 +197,9 @@ priv fn Kernel.should_yield(
 }
 
 pub fn Kernel.wake_sleeps(mut k: Kernel) {
+    if !k.timers.has_due(.Sleep, k.now_ns) {
+        return
+    }
     let due = k.timers.take_due(.Sleep, k.now_ns)
     for pair in due {
         let id = pair.0

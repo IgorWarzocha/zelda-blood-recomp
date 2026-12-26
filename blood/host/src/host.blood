@@ -61,7 +61,9 @@ struct Start {
 }
 
 pub struct Host {
-    pub kernel: std.sync.Mutex<kernel.Kernel>
+    /// Heap-boxed kernel (1-element linear Vec) so `Mutex.with` moves 24 bytes
+    /// instead of copying/zeroing the full `Kernel` struct on every lock.
+    pub kernel: std.sync.Mutex<Vec<kernel.Kernel>>
     pub space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>
     /// When guest time started on the host's clock.
     pub epoch: u64
@@ -85,6 +87,9 @@ pub struct Host {
     background: std.sync.Atomic<bool>
     sdk: Sdk
     natives: Vec<Native>
+    /// Contiguous NVN slice of `natives` for zero-indirection fast dispatch.
+    nvn_first: u64
+    nvn_calls: Vec<nvn_api.Call>
     system: std.sync.Mutex<System>
     network: std.sync.Mutex<Network>
     files: Files
@@ -148,9 +153,12 @@ fn Host.new(
         wakes.push(Wake.new())
     }
     let nothing: Option<str> = .None
+    let space = k.shared_memory()
+    let kernels = Vec.new_linear<kernel.Kernel>()
+    Vec.push_linear(mut kernels, move k)
     Host {
-        space: k.shared_memory(),
-        kernel: std.sync.Mutex.new(k),
+        space,
+        kernel: std.sync.Mutex.new(move kernels),
         epoch,
         wakes,
         starts: std.sync.Channel.unbounded(),
@@ -167,6 +175,8 @@ fn Host.new(
         background: std.sync.Atomic.new(settings.background),
         sdk: game.sdk,
         natives: game.natives,
+        nvn_first: game.nvn_first,
+        nvn_calls: game.nvn_calls,
         system: std.sync.Mutex.new(system),
         network: std.sync.Mutex.new(Network.new()),
         files,
@@ -189,7 +199,7 @@ fn Host.new(
 /// Every guest thread must have ended.
 fn Host.close(move h: Host) needs { media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
     let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, .. } = move h
-    kernel.into_inner().close()
+    Vec.drain_with(kernel.into_inner()) { move k => k.close() }
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()
     openings.release()
@@ -217,9 +227,12 @@ pub fn Host.now(h: Host) -> u64 needs { std.sys.Clock } {
 }
 
 /// What a visit to the guest kernel leaves to do outside its lock.
+/// Keeps up to 4 woken thread ids inline to avoid heap alloc/free on hot SVC returns.
 pub linear struct Left<R> {
     result: Result<R, kernel.KernelError>
-    woken: Vec<kernel.ThreadId>
+    woken_inline: [u64; 4]
+    woken_len: u8
+    woken_extra: Vec<kernel.ThreadId>
     over: bool
 }
 
@@ -227,18 +240,49 @@ pub linear struct Left<R> {
 /// `h.kernel` ends with this, and its answer goes to `Host.after`.
 /// A visit must not run guest code or wait.
 pub fn leave<R: ?Discard>(mut k: kernel.Kernel, move result: Result<R, kernel.KernelError>) -> Left<R> {
+    leave_for(mut k, .None, move result)
+}
+
+/// Like `leave`, additionally suppressing self-wakes for `caller` and futile
+/// wakes for threads parked in `CoreWait` without a core or ready result.
+pub fn leave_for<R: ?Discard>(
+    mut k: kernel.Kernel,
+    caller: Option<kernel.ThreadId>,
+    move result: Result<R, kernel.KernelError>
+) -> Left<R> {
     k.publish_dispatch_horizon(result.is_ok(), lifted.GRANT_NS)
-    let woken = k.take_native_wakes()
-    Left { result: move result, woken, over: k.process_exit_code().is_some() }
+    let over = k.process_exit_code().is_some()
+    let woken_inline = [0u64; 4]
+    let woken_len: u8 = 0u8
+    let woken_extra: Vec<kernel.ThreadId> = []
+    if !over && !k.native_wakes.is_empty() {
+        for id in k.native_wakes {
+            if !k.should_wake(id, caller) {
+                continue
+            }
+            if woken_len < 4u8 {
+                woken_inline[woken_len.to_u64()] = id.raw()
+                woken_len += 1u8
+            } else {
+                woken_extra.push(id)
+            }
+        }
+    }
+    k.native_wakes.clear()
+    Left { result: move result, woken_inline, woken_len, woken_extra, over }
 }
 
 /// Wakes the threads a visit let go and gives its result.
 pub fn Host.after<R: ?Discard>(h: Host, move left: Left<R>) -> R fails { Halt } {
-    let Left { result, woken, over } = move left
+    let Left { result, woken_inline, woken_len, woken_extra, over } = move left
     if over {
         h.wake_all()
     } else {
-        for id in woken {
+        let n = woken_len.to_u64()
+        for i in 0..n {
+            h.wakes[woken_inline[i] - FIRST_THREAD].notify()
+        }
+        for id in woken_extra {
             h.wakes[id.raw() - FIRST_THREAD].notify()
         }
     }
@@ -256,9 +300,9 @@ fn Host.wake_all(h: Host) {
 
 /// Signal a guest event from any host thread.
 pub fn Host.signal(h: Host, event: kernel.EventId) fails { Halt } {
-    h.after(h.kernel.with { mut k =>
-        let done = try k.signal_event(event)
-        leave(mut k, move done)
+    h.after(h.kernel.with { mut ks =>
+        let done = try ks[0].signal_event(event)
+        leave(mut ks[0], move done)
     })?
 }
 

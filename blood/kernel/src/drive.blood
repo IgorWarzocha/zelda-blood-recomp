@@ -67,6 +67,7 @@ pub linear struct Kernel {
     pub native_wakes: Vec<ThreadId>
     pub native_returns: Vec<NativeReturnEntry>
     pub native_owners: Vec<NativeOwnerEntry>
+    pub owner_slots: Vec<u32>
     pub timers: Timers
     pub address_waiters: AddressQueue
     pub lock_waiters: LockQueue
@@ -100,6 +101,7 @@ pub fn Kernel.with_shared_memory(
         native_wakes: []
         native_returns: Vec.new_linear<NativeReturnEntry>()
         native_owners: Vec.new_linear<NativeOwnerEntry>()
+        owner_slots: []
         timers: Timers.new()
         address_waiters: AddressQueue.new()
         lock_waiters: LockQueue.new()
@@ -170,7 +172,6 @@ pub fn Kernel.call_svc(
     }
     let previous = k.acting
     k.acting = .Some(caller)
-    k.threads.threads[idx].inflight = .Some(regs)
     k.checkpoint(caller)?
     let idx2 = k.thread_index(caller)?
     let parked = k.threads.threads[idx2].phase != .Running
@@ -179,6 +180,11 @@ pub fn Kernel.call_svc(
         Exec.Parked
     } else {
         k.exec(caller, imm, mut regs)?
+    }
+    if exec == .Parked {
+        if k.threads.index_of(caller) is .Some(idx3) {
+            k.threads.threads[idx3].inflight = .Some(regs)
+        }
     }
     k.settle()?
     k.acting = previous
@@ -239,19 +245,6 @@ priv fn Kernel.leave_body(mut k: Kernel, id: ThreadId) {
     }
     k.threads.threads[idx].prefix.host_depth -= 1i32
     k.threads.threads[idx].in_svc = false
-    if k.threads.threads[idx].prefix.host_depth == 0i32 && k.threads.threads[idx].prefix.preempt != 0i32 {
-        let waiters: Vec<ThreadId> = []
-        for wid in k.cores.wait {
-            if k.threads.index_of(wid) is .Some(widx) {
-                if k.threads.threads[widx].target == .Some(id) {
-                    waiters.push(wid)
-                }
-            }
-        }
-        for wid in waiters {
-            k.native_wake(wid)
-        }
-    }
 }
 
 // ============================================================================
@@ -280,9 +273,13 @@ pub fn Kernel.advance_to(
     if now > k.now_ns {
         k.now_ns = now
     }
-    k.expire_waits()?
-    k.wake_sleeps()
-    k.settle()?
+    if k.timers.next_deadline() <= k.now_ns {
+        k.expire_waits()?
+        k.wake_sleeps()
+    }
+    if !k.progress.is_empty() {
+        k.settle()?
+    }
 }
 
 pub fn Kernel.refresh_progress(mut k: Kernel, id: ThreadId) {
@@ -303,7 +300,13 @@ pub fn Kernel.refresh_progress(mut k: Kernel, id: ThreadId) {
 }
 
 pub fn Kernel.settle(mut k: Kernel) -> () needs { platform.OsMem, memory.GuestIo } fails { KernelError } {
+    if k.progress.is_empty() {
+        return
+    }
     for _ in 0..64 {
+        if k.progress.is_empty() {
+            break
+        }
         let ids = k.progress.batch()
         let moved = false
         for id in ids {

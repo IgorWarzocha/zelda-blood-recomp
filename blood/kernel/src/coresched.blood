@@ -55,14 +55,17 @@ priv fn vec_remove_tid(mut v: Vec<ThreadId>, target: ThreadId) -> bool {
     v.len() != before
 }
 
+/// Packed per-core minimum waiter priority when no core has any waiter (0xFF per core 0..5).
+pub const NO_WAITERS_PRIO: u64 = 0x0000_FFFF_FFFF_FFFFu64
+
 /// Owners of virtual cores 0..5, plus threads waiting for a core.
-/// Linear because it owns the shared `waiting_mask` atomic.
+/// Linear because it owns the shared `waiting_best_prio` atomic.
 pub linear struct VirtualCores {
     pub owners: [Option<ThreadId>; 6]
     /// Core-wait order (`cseq`).
     pub wait: Vec<ThreadId>
-    priv eligible: Vec<Vec<ThreadId>>
-    priv waiting_mask: std.sync.Shared<std.sync.Atomic<u64>>
+    pub eligible: Vec<Vec<ThreadId>>
+    priv waiting_best_prio: std.sync.Shared<std.sync.Atomic<u64>>
     pub held_max: u32
 }
 
@@ -75,18 +78,26 @@ pub fn VirtualCores.new() -> VirtualCores {
         owners: [.None; 6]
         wait: []
         eligible
-        waiting_mask: std.sync.Shared.new_atomic<u64>(0u64)
+        waiting_best_prio: std.sync.Shared.new_atomic<u64>(NO_WAITERS_PRIO)
         held_max: 0u32
     }
 }
 
 pub fn VirtualCores.close(move vc: VirtualCores) {
-    let VirtualCores { waiting_mask, .. } = move vc
-    std.sync.Shared.release_atomic(move waiting_mask)
+    let VirtualCores { waiting_best_prio, .. } = move vc
+    std.sync.Shared.release_atomic(move waiting_best_prio)
 }
 
-pub fn VirtualCores.waiting_mask_shared(vc: VirtualCores) -> std.sync.Shared<std.sync.Atomic<u64>> {
-    std.sync.Shared.share(vc.waiting_mask)
+pub fn VirtualCores.waiting_best_prio_shared(vc: VirtualCores) -> std.sync.Shared<std.sync.Atomic<u64>> {
+    std.sync.Shared.share(vc.waiting_best_prio)
+}
+
+pub fn VirtualCores.publish_best_prios(vc: VirtualCores, packed: u64) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(vc.waiting_best_prio) { a =>
+        if a.load(.Relaxed) != packed {
+            a.store(packed, .Release)
+        }
+    }
 }
 
 pub fn VirtualCores.assign(mut vc: VirtualCores, core: CoreId, thread: ThreadId) {
@@ -124,6 +135,10 @@ pub fn VirtualCores.find_free(vc: VirtualCores, ideal: i32, affinity: AffinityMa
     .None
 }
 
+pub fn VirtualCores.eligible_view(vc: VirtualCores, core: CoreId) -> [ThreadId] from { vc } {
+    vc.eligible[core.index().to_u64()].view_of()
+}
+
 pub fn VirtualCores.eligible(vc: VirtualCores, core: CoreId) -> Vec<ThreadId> {
     let idx = core.index().to_u64()
     let out = Vec.with_capacity<ThreadId>(vc.eligible[idx].len())
@@ -134,9 +149,6 @@ pub fn VirtualCores.eligible(vc: VirtualCores, core: CoreId) -> Vec<ThreadId> {
 }
 
 pub fn VirtualCores.enqueue(mut vc: VirtualCores, thread: ThreadId, mask: AffinityMask) {
-    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(vc.waiting_mask) { a =>
-        let _ = a.fetch_or(mask.bits(), .Release)
-    }
     vec_insert_tid(mut vc.wait, 0u64, thread)
     for i in 0..CORE_COUNT {
         if (mask.bits() & (1u64 << i)) != 0u64 {
@@ -170,7 +182,6 @@ pub fn VirtualCores.reindex(mut vc: VirtualCores, thread: ThreadId, old_mask: Af
             vec_insert_tid(mut vc.eligible[i], at, thread)
         }
     }
-    vc.publish_waiters()
 }
 
 pub fn VirtualCores.dequeue(mut vc: VirtualCores, thread: ThreadId) {
@@ -178,19 +189,6 @@ pub fn VirtualCores.dequeue(mut vc: VirtualCores, thread: ThreadId) {
         for i in 0..CORE_COUNT {
             let _ = vec_remove_tid(mut vc.eligible[i], thread)
         }
-        vc.publish_waiters()
-    }
-}
-
-priv fn VirtualCores.publish_waiters(vc: VirtualCores) {
-    let mask: u64 = 0u64
-    for i in 0..CORE_COUNT {
-        if !vc.eligible[i].is_empty() {
-            mask = mask | (1u64 << i)
-        }
-    }
-    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(vc.waiting_mask) { a =>
-        a.store(mask, .Release)
     }
 }
 
@@ -234,35 +232,59 @@ pub fn Kernel.core_grant(
     mut k: Kernel,
     core: CoreId
 ) -> () needs { memory.GuestIo } fails { KernelError } {
-    let candidates = k.cores.eligible(core)
-    if candidates.is_empty() {
-        return
-    }
-    let chosen = if candidates.len() == 1u64 {
-        candidates[0]
-    } else {
-        let prios = k.priorities(candidates.view_of())?
-        let has_best = false
-        let best_prio: u8 = 255u8
-        let best_seq: u64 = 0u64
-        let best_id = candidates[0]
-        for cid in candidates {
-            let prio = prios.get(cid)?
-            let cidx = k.thread_index(cid)?
-            let seq = k.threads.threads[cidx].core_seq
-            let win = if !has_best {
-                true
-            } else {
-                prio < best_prio || (prio == best_prio && seq < best_seq)
-            }
-            if win {
-                has_best = true
-                best_prio = prio
-                best_seq = seq
-                best_id = cid
-            }
+    let chosen: ThreadId = {
+        let candidates = k.cores.eligible_view(core)
+        if candidates.is_empty() {
+            return
         }
-        best_id
+        if candidates.len() == 1u64 {
+            candidates[0]
+        } else if k.lock_waiters.is_empty() {
+            let has_best = false
+            let best_prio: u8 = 255u8
+            let best_seq: u64 = 0u64
+            let best_id = candidates[0]
+            for cid in candidates {
+                let cidx = k.thread_index(cid)?
+                let prio = k.threads.threads[cidx].priority.raw()
+                let seq = k.threads.threads[cidx].core_seq
+                let win = if !has_best {
+                    true
+                } else {
+                    prio < best_prio || (prio == best_prio && seq < best_seq)
+                }
+                if win {
+                    has_best = true
+                    best_prio = prio
+                    best_seq = seq
+                    best_id = cid
+                }
+            }
+            best_id
+        } else {
+            let prios = k.priorities(candidates)?
+            let has_best = false
+            let best_prio: u8 = 255u8
+            let best_seq: u64 = 0u64
+            let best_id = candidates[0]
+            for cid in candidates {
+                let prio = prios.get(cid)?
+                let cidx = k.thread_index(cid)?
+                let seq = k.threads.threads[cidx].core_seq
+                let win = if !has_best {
+                    true
+                } else {
+                    prio < best_prio || (prio == best_prio && seq < best_seq)
+                }
+                if win {
+                    has_best = true
+                    best_prio = prio
+                    best_seq = seq
+                    best_id = cid
+                }
+            }
+            best_id
+        }
     }
     k.native_wake(chosen)
     k.cores.dequeue(chosen)

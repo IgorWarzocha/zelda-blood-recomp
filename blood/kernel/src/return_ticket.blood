@@ -51,14 +51,25 @@ pub fn NativeReturnEntry.close(move entry: NativeReturnEntry) {
 }
 
 /// Internal linear registry entry pairing a `ThreadId` with its native-owner atomic.
+/// Encodes `0` when revoked/ineligible, else `(core + 1) | (raw_prio << 8)`.
 pub linear struct NativeOwnerEntry {
     pub id: ThreadId
-    pub owner: std.sync.Shared<std.sync.Atomic<u8>>
+    pub owner: std.sync.Shared<std.sync.Atomic<u16>>
 }
 
 pub fn NativeOwnerEntry.close(move entry: NativeOwnerEntry) {
     let NativeOwnerEntry { owner, .. } = move entry
     std.sync.Shared.release_atomic(move owner)
+}
+
+priv const OWNER_EMPTY: u32 = 0xFFFF_FFFFu32
+
+priv fn owner_slot_offset(id: ThreadId) -> Option<u64> {
+    if id.raw() < FIRST_THREAD_ID {
+        .None
+    } else {
+        .Some(id.raw() - FIRST_THREAD_ID)
+    }
 }
 
 priv fn find_return_entry(entries: Vec<NativeReturnEntry>, id: ThreadId) -> Option<u64> {
@@ -71,14 +82,19 @@ priv fn find_return_entry(entries: Vec<NativeReturnEntry>, id: ThreadId) -> Opti
     .None
 }
 
-priv fn find_owner_entry(entries: Vec<NativeOwnerEntry>, id: ThreadId) -> Option<u64> {
-    let n = Vec.len_linear(entries)
-    for i in 0..n {
-        if entries[i].id == id {
-            return .Some(i)
-        }
+priv fn find_owner_entry(slots: Vec<u32>, id: ThreadId) -> Option<u64> {
+    let .Some(off) = owner_slot_offset(id) else {
+        return .None
     }
-    .None
+    if off >= slots.len() {
+        return .None
+    }
+    let slot = slots[off]
+    if slot == OWNER_EMPTY {
+        .None
+    } else {
+        .Some(slot.to_u64())
+    }
 }
 
 priv fn remove_return_entry(mut entries: Vec<NativeReturnEntry>, id: ThreadId) {
@@ -108,9 +124,12 @@ priv fn remove_return_entry(mut entries: Vec<NativeReturnEntry>, id: ThreadId) {
     }
 }
 
-priv fn remove_owner_entry(mut entries: Vec<NativeOwnerEntry>, id: ThreadId) {
-    let .Some(idx) = find_owner_entry(entries, id) else {
+priv fn remove_owner_entry(mut entries: Vec<NativeOwnerEntry>, mut slots: Vec<u32>, id: ThreadId) {
+    let .Some(idx) = find_owner_entry(slots, id) else {
         return
+    }
+    if owner_slot_offset(id) is .Some(off) {
+        slots[off] = OWNER_EMPTY
     }
     let tail = Vec.new_linear<NativeOwnerEntry>()
     let target_len = idx + 1u64
@@ -132,6 +151,12 @@ priv fn remove_owner_entry(mut entries: Vec<NativeOwnerEntry>, id: ThreadId) {
     }
     Vec.drain_with(move tail) { move e =>
         NativeOwnerEntry.close(move e)
+    }
+    let n = Vec.len_linear(entries)
+    for i in idx..n {
+        if owner_slot_offset(entries[i].id) is .Some(eoff) {
+            slots[eoff] = i.to_u32()
+        }
     }
 }
 
@@ -171,15 +196,36 @@ pub fn Kernel.stop_native_returns(mut k: Kernel, code: u32) {
 
 pub fn Kernel.cleanup_native_slots(mut k: Kernel, id: ThreadId) {
     remove_return_entry(mut k.native_returns, id)
-    remove_owner_entry(mut k.native_owners, id)
+    remove_owner_entry(mut k.native_owners, mut k.owner_slots, id)
 }
 
 // ============================================================================
 // Cooperative checkpoints and linear `DispatchLease` (`native.rs`)
 // ============================================================================
 
-/// Drains pending native wake notifications.
+/// Whether waking `id` after a kernel visit can make forward progress.
+/// Skips self-wakes (caller is already running) and threads parked in `CoreWait`
+/// without a granted core or ready SVC result.
+pub fn Kernel.should_wake(k: Kernel, id: ThreadId, skip: Option<ThreadId>) -> bool {
+    if skip == .Some(id) {
+        return false
+    }
+    if k.threads.index_of(id) is .Some(idx) {
+        if k.threads.threads[idx].phase == .CoreWait
+            && k.threads.threads[idx].current_core.is_none()
+            && k.threads.threads[idx].ready.is_none()
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// Drains pending native wake notifications into a Vec.
 pub fn Kernel.take_native_wakes(mut k: Kernel) -> Vec<ThreadId> {
+    if k.native_wakes.is_empty() {
+        return []
+    }
     let out = Vec.with_capacity<ThreadId>(k.native_wakes.len())
     for id in k.native_wakes {
         out.push(id)
@@ -227,9 +273,9 @@ pub fn Kernel.process_exit_code(k: Kernel) -> Option<u32> {
 }
 
 /// Linear scheduler view lease allowing lock-free answers to simple SVCs
-/// (`GetCurrentProcessorNumber`, uncontended yield `SleepThread`).
+/// (`GetCurrentProcessorNumber`, uncontended/priority-safe yield `SleepThread`).
 pub linear struct DispatchLease {
-    priv owner: std.sync.Shared<std.sync.Atomic<u8>>
+    priv owner: std.sync.Shared<std.sync.Atomic<u16>>
     priv horizon: std.sync.Shared<std.sync.Atomic<u64>>
     priv waiting: std.sync.Shared<std.sync.Atomic<u64>>
 }
@@ -248,10 +294,10 @@ priv const UNCONTENDED_QUANTUM_NS: u64 = 4_000_000
 /// Returns the published horizon if this thread currently owns its core and the
 /// horizon is armed, allowing callers to skip `clock_gettime` when unarmed.
 pub fn DispatchLease.horizon_if_owned(lease: DispatchLease) -> Option<u64> {
-    let owned = std.sync.Shared.with<std.sync.Atomic<u8>, u8>(lease.owner) { a =>
+    let owned = std.sync.Shared.with<std.sync.Atomic<u16>, u16>(lease.owner) { a =>
         a.load(.Acquire)
     }
-    if owned == 0u8 {
+    if owned == 0u16 {
         return .None
     }
     let end = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.horizon) { a =>
@@ -264,43 +310,56 @@ pub fn DispatchLease.remaining(lease: DispatchLease, now: u64) -> u64 {
     let end = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.horizon) { a =>
         a.load(.Acquire)
     }
-    let owned = std.sync.Shared.with<std.sync.Atomic<u8>, u8>(lease.owner) { a =>
+    let owned = std.sync.Shared.with<std.sync.Atomic<u16>, u16>(lease.owner) { a =>
         a.load(.Acquire)
     }
-    if owned != 0u8 {
+    if owned != 0u16 {
         end.saturating_sub(now)
     } else {
         0u64
     }
 }
 
-/// Services only SVCs fully answerable by this scheduler view.
-pub fn DispatchLease.service(lease: DispatchLease, imm: u32, x0: u64, now: u64) -> Option<(u64, u64)> {
+/// Checks whether this lease can answer `imm`/`x0` without taking the kernel lock,
+/// returning `(x0_answer, horizon_end)` before the caller reads the clock.
+/// Caller MUST verify `now < horizon_end` before accepting the answer.
+pub fn DispatchLease.service_if_owned(lease: DispatchLease, imm: u32, x0: u64) -> Option<(u64, u64)> {
+    let owned = std.sync.Shared.with<std.sync.Atomic<u16>, u16>(lease.owner) { a =>
+        a.load(.Acquire)
+    }
+    if owned == 0u16 {
+        return .None
+    }
     let end = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.horizon) { a =>
         a.load(.Acquire)
     }
-    if end <= now {
+    if end == 0u64 {
         return .None
     }
-    let remaining = end - now
-    let owned = std.sync.Shared.with<std.sync.Atomic<u8>, u8>(lease.owner) { a =>
-        a.load(.Acquire)
-    }
-    if owned == 0u8 {
-        return .None
-    }
-    let core = (owned - 1u8).to_u64()
+    let core = ((owned & 0xFFu16) - 1u16).to_u64()
     if imm == Svc.GetCurrentProcessorNumber.imm() {
-        return .Some((core, remaining))
+        return .Some((core, end))
     }
     let signed_x0 = x0.cast_signed()
     if imm == Svc.SleepThread.imm() && signed_x0 >= -2i64 && signed_x0 <= 0i64 {
-        let mask = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.waiting) { a =>
+        let my_prio = (owned >> 8u16).to_u64()
+        let packed = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(lease.waiting) { a =>
             a.load(.Acquire)
         }
-        if (mask & (1u64 << core)) == 0u64 {
+        let best_waiter = (packed >> (core * 8u64)) & 0xFFu64
+        if best_waiter > my_prio {
             std.sync.fence(.SeqCst)
-            return .Some((x0, remaining))
+            return .Some((x0, end))
+        }
+    }
+    .None
+}
+
+/// Services only SVCs fully answerable by this scheduler view.
+pub fn DispatchLease.service(lease: DispatchLease, imm: u32, x0: u64, now: u64) -> Option<(u64, u64)> {
+    if lease.service_if_owned(imm, x0) is .Some((value, end)) {
+        if end > now {
+            return .Some((value, end - now))
         }
     }
     .None
@@ -310,18 +369,28 @@ pub fn Kernel.dispatch_lease(mut k: Kernel, id: ThreadId) -> Option<DispatchLeas
     if !k.threads.contains(id) {
         return .None
     }
-    let owner_handle = if find_owner_entry(k.native_owners, id) is .Some(eidx) {
+    let owner_handle = if find_owner_entry(k.owner_slots, id) is .Some(eidx) {
         std.sync.Shared.share(k.native_owners[eidx].owner)
     } else {
-        let atom = std.sync.Shared.new_atomic<u8>(0u8)
+        let atom = std.sync.Shared.new_atomic<u16>(0u16)
         let copy = std.sync.Shared.share(atom)
+        let new_idx = Vec.len_linear(k.native_owners)
         Vec.push_linear(mut k.native_owners, NativeOwnerEntry { id, owner: move atom })
+        if owner_slot_offset(id) is .Some(off) {
+            if k.owner_slots.len() <= off {
+                k.owner_slots.reserve(off + 1u64 - k.owner_slots.len())
+                for _ in k.owner_slots.len()..=off {
+                    k.owner_slots.push(OWNER_EMPTY)
+                }
+            }
+            k.owner_slots[off] = new_idx.to_u32()
+        }
         move copy
     }
     .Some(DispatchLease {
         owner: move owner_handle
         horizon: std.sync.Shared.share(k.native_horizon)
-        waiting: k.cores.waiting_mask_shared()
+        waiting: k.cores.waiting_best_prio_shared()
     })
 }
 
@@ -329,35 +398,67 @@ pub fn Kernel.confirm_native_owner(k: Kernel, id: ThreadId) {
     let .Some(tidx) = k.threads.index_of(id) else {
         return
     }
-    let .Some(eidx) = find_owner_entry(k.native_owners, id) else {
+    let .Some(eidx) = find_owner_entry(k.owner_slots, id) else {
         return
     }
     let eligible = k.threads.threads[tidx].phase == .Running
         && k.threads.threads[tidx].prefix.preempt == 0i32
         && !k.threads.threads[tidx].affinity_handoff
-    let encoded: u8 = if eligible {
+    let encoded: u16 = if eligible {
         match k.threads.threads[tidx].current_core {
-            .Some(core) => core.index() + 1u8
-            .None => 0u8
+            .Some(core) => (core.index().to_u16() + 1u16) | (k.threads.threads[tidx].priority.raw().to_u16() << 8u16)
+            .None => 0u16
         }
     } else {
-        0u8
+        0u16
     }
-    std.sync.Shared.with<std.sync.Atomic<u8>, ()>(k.native_owners[eidx].owner) { a =>
-        a.store(encoded, .Release)
+    std.sync.Shared.with<std.sync.Atomic<u16>, ()>(k.native_owners[eidx].owner) { a =>
+        if a.load(.Relaxed) != encoded {
+            a.store(encoded, .Release)
+        }
     }
 }
 
 pub fn Kernel.revoke_native_owner(k: Kernel, id: ThreadId) {
-    if find_owner_entry(k.native_owners, id) is .Some(eidx) {
-        std.sync.Shared.with<std.sync.Atomic<u8>, ()>(k.native_owners[eidx].owner) { a =>
-            a.store(0u8, .Release)
+    if find_owner_entry(k.owner_slots, id) is .Some(eidx) {
+        std.sync.Shared.with<std.sync.Atomic<u16>, ()>(k.native_owners[eidx].owner) { a =>
+            if a.load(.Relaxed) != 0u16 {
+                a.store(0u16, .Release)
+            }
         }
     }
 }
 
-/// Publishes the fast-path dispatch horizon based on the last actual scheduler drive.
+priv fn Kernel.publish_waiter_prios(k: Kernel) {
+    if k.cores.wait.is_empty() {
+        k.cores.publish_best_prios(NO_WAITERS_PRIO)
+        return
+    }
+    if !k.lock_waiters.is_empty() {
+        // Priority donation can improve an eligible waiter; fall back to kernel.
+        k.cores.publish_best_prios(0u64)
+        return
+    }
+    let packed: u64 = 0u64
+    for i in 0..CORE_COUNT {
+        let best: u8 = 255u8
+        for wid in k.cores.eligible[i] {
+            if k.threads.index_of(wid) is .Some(widx) {
+                let p = k.threads.threads[widx].priority.raw()
+                if p < best {
+                    best = p
+                }
+            }
+        }
+        packed = packed | (best.to_u64() << (i * 8u64))
+    }
+    k.cores.publish_best_prios(packed)
+}
+
+/// Publishes the fast-path dispatch horizon and per-core waiter priorities
+/// based on the last actual scheduler drive.
 pub fn Kernel.publish_dispatch_horizon(k: Kernel, healthy: bool, quantum: u64) {
+    k.publish_waiter_prios()
     let horizon: u64 = if healthy && k.process_exit.is_none() && k.progress.is_empty() {
         let span = if k.cores.wait.is_empty() && quantum < UNCONTENDED_QUANTUM_NS {
             UNCONTENDED_QUANTUM_NS

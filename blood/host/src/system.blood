@@ -341,9 +341,9 @@ fn Host.host_end(h: Host, mut t: Thread, address: u64) -> kernel.EventId needs {
     std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let handle = kernel.Handle.from_raw(low_word(h.call(mut t, h.sdk.writable_handle, [address])?))
-    h.after(h.kernel.with { mut k =>
-        let done = try writable_event(mut k, handle)
-        leave(mut k, move done)
+    h.after(h.kernel.with { mut ks =>
+        let done = try writable_event(mut ks[0], handle)
+        leave(mut ks[0], move done)
     })?
 }
 

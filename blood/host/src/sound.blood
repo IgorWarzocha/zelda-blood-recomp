@@ -96,20 +96,20 @@ fn sound_fault(e: audio.Error) -> Halt {
 
 /// An event a service keeps: the service's own handle and the event.
 fn Host.new_event(h: Host) -> (u32, kernel.EventId) fails { Halt } {
-    let made = h.kernel.with { mut k => try k.readable_event(false) }
+    let made = h.kernel.with { mut ks => try ks[0].readable_event(false) }
     let .Ok(handle) = made else { fail .Fault { detail: "sound: no room for an event" } }
     let .Some(.Event { id, .. }) = h.object_of(handle) else { fail .Fault { detail: "sound: no event" } }
     (handle, id)
 }
 
 fn Host.share_event(h: Host, event: kernel.EventId) -> u32 fails { Halt } {
-    let made = h.kernel.with { mut k => try k.copy_readable_event(event) }
+    let made = h.kernel.with { mut ks => try ks[0].copy_readable_event(event) }
     let .Ok(handle) = made else { fail .Fault { detail: "sound: no room for an event" } }
     handle
 }
 
 fn Host.drop_event(h: Host, handle: u32) {
-    let _ = h.kernel.with { mut k => k.close_handle(kernel.Handle.from_raw(handle)) }
+    let _ = h.kernel.with { mut ks => ks[0].close_handle(kernel.Handle.from_raw(handle)) }
 }
 
 fn parameter_of(r: Request) -> audio.Parameter fails { Halt } {

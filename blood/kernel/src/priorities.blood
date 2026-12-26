@@ -1,15 +1,44 @@
 namespace kernel
 
 // Direct lock priority donations observed once for one scheduling decision.
-// Uses a 64-level `PriorityBitset` to track the worst remaining candidate level in O(1).
+// Uses a zero-allocation inline table for <= 16 candidates (the common case)
+// and falls back to maps with a 64-level `PriorityBitset` above that.
 // Mirrors `kernel/src/priorities.rs`.
 
+priv const INLINE_CAP: u64 = 16
+
 pub struct Priorities {
+    priv inline: bool
+    priv len: u64
+    priv ids: [u64; 16]
+    priv raws: [u8; 16]
+    priv handles: [u32; 16]
+    priv owner_len: u64
+    priv owner_handles: [u32; 16]
+    priv owner_prios: [u8; 16]
     priv values: Map<ThreadId, (u8, u32)>
     priv owners: Map<u32, u8>
 }
 
 pub fn Priorities.get(p: Priorities, id: ThreadId) -> u8 fails { KernelError } {
+    if p.inline {
+        let target = id.raw()
+        for i in 0..p.len {
+            if p.ids[i] == target {
+                let raw = p.raws[i]
+                let handle = p.handles[i]
+                let donated = raw
+                for j in 0..p.owner_len {
+                    if p.owner_handles[j] == handle {
+                        donated = p.owner_prios[j]
+                        break
+                    }
+                }
+                return if raw < donated { raw } else { donated }
+            }
+        }
+        fail KernelError.fatal(.NoGuestThread)
+    }
     let .Some(pair) = p.values.lookup(id) else {
         fail KernelError.fatal(.NoGuestThread)
     }
@@ -20,6 +49,134 @@ pub fn Priorities.get(p: Priorities, id: ThreadId) -> u8 fails { KernelError } {
 }
 
 pub fn Kernel.priorities(k: Kernel, ids: [ThreadId]) -> Priorities needs { memory.GuestIo } fails { KernelError } {
+    if ids.len() <= INLINE_CAP {
+        return k.priorities_inline(ids)?
+    }
+    k.priorities_map(ids)?
+}
+
+priv fn Kernel.priorities_inline(k: Kernel, ids: [ThreadId]) -> Priorities needs { memory.GuestIo } fails { KernelError } {
+    let tid_arr = [0u64; 16]
+    let raw_arr = [0u8; 16]
+    let handle_arr = [0u32; 16]
+    let len: u64 = 0u64
+    let owner_handles = [0u32; 16]
+    let owner_prios = [0u8; 16]
+    let owner_len: u64 = 0u64
+    let highest: u8 = 0u8
+
+    for id in ids {
+        let raw_id = id.raw()
+        let dup = false
+        for i in 0..len {
+            if tid_arr[i] == raw_id {
+                dup = true
+                break
+            }
+        }
+        if dup {
+            continue
+        }
+        let idx = k.thread_index(id)?
+        let raw = k.threads.threads[idx].priority.raw()
+        let handle = k.threads.threads[idx].handle.raw()
+        tid_arr[len] = raw_id
+        raw_arr[len] = raw
+        handle_arr[len] = handle
+        len += 1u64
+
+        // A closed running thread can retain a numeric handle reused by
+        // another live thread. Preserve donation to both original records.
+        // Each handle tracks the worst candidate, not just one thread id.
+        let found_owner = false
+        for j in 0..owner_len {
+            if owner_handles[j] == handle {
+                if raw > owner_prios[j] {
+                    owner_prios[j] = raw
+                }
+                found_owner = true
+                break
+            }
+        }
+        if !found_owner {
+            owner_handles[owner_len] = handle
+            owner_prios[owner_len] = raw
+            owner_len += 1u64
+        }
+        if raw > highest {
+            highest = raw
+        }
+    }
+
+    if len > 0u64 && highest != PRIORITY_MIN && !k.lock_waiters.is_empty() {
+        let lock_addrs = [0u64; 16]
+        let lock_owners = [0u32; 16]
+        let lock_len: u64 = 0u64
+        let donor_raws = k.lock_waiters.donors_view()
+        for raw_donor in donor_raws {
+            let idx = k.thread_index(ThreadId.from_raw(raw_donor))?
+            let donor_prio = k.threads.threads[idx].priority.raw()
+            let donor_phase = k.threads.threads[idx].phase
+            let donor_kind = k.threads.threads[idx].wait.kind
+            let donor_addr = k.threads.threads[idx].wait.address
+            if donor_phase != .Blocked
+                || donor_kind != .Lock
+                || donor_addr == 0u64
+                || donor_prio >= highest
+            {
+                continue
+            }
+            let handle: u32 = 0u32
+            let cached = false
+            for m in 0..lock_len {
+                if lock_addrs[m] == donor_addr {
+                    handle = lock_owners[m]
+                    cached = true
+                    break
+                }
+            }
+            if !cached {
+                let word = k.words.read_u32(donor_addr)?
+                handle = word & ~WAITERS_BIT
+                if lock_len < INLINE_CAP {
+                    lock_addrs[lock_len] = donor_addr
+                    lock_owners[lock_len] = handle
+                    lock_len += 1u64
+                }
+            }
+            for j in 0..owner_len {
+                if owner_handles[j] == handle {
+                    if donor_prio < owner_prios[j] {
+                        owner_prios[j] = donor_prio
+                        let new_hi: u8 = 0u8
+                        for q in 0..owner_len {
+                            if owner_prios[q] > new_hi {
+                                new_hi = owner_prios[q]
+                            }
+                        }
+                        highest = new_hi
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    Priorities {
+        inline: true
+        len
+        ids: tid_arr
+        raws: raw_arr
+        handles: handle_arr
+        owner_len
+        owner_handles
+        owner_prios
+        values: Map.new()
+        owners: Map.new()
+    }
+}
+
+priv fn Kernel.priorities_map(k: Kernel, ids: [ThreadId]) -> Priorities needs { memory.GuestIo } fails { KernelError } {
     let values: Map<ThreadId, (u8, u32)> = Map.new()
     let owners: Map<u32, u8> = Map.new()
     let counts = [0u64; 64]
@@ -34,9 +191,6 @@ pub fn Kernel.priorities(k: Kernel, ids: [ThreadId]) -> Priorities needs { memor
         let raw = k.threads.threads[idx].priority.raw()
         let handle = k.threads.threads[idx].handle.raw()
         values.insert(id, (raw, handle))
-        // A closed running thread can retain a numeric handle reused by
-        // another live thread. Preserve donation to both original records.
-        // Each handle tracks the worst candidate, not just one thread id.
         match owners.lookup(handle) {
             .Some(old) => {
                 if raw > old {
@@ -64,15 +218,24 @@ pub fn Kernel.priorities(k: Kernel, ids: [ThreadId]) -> Priorities needs { memor
     }
 
     if values.len() == 0u64 || highest == PRIORITY_MIN || k.lock_waiters.is_empty() {
-        return Priorities { values, owners }
+        return Priorities {
+            inline: false
+            len: 0u64
+            ids: [0u64; 16]
+            raws: [0u8; 16]
+            handles: [0u32; 16]
+            owner_len: 0u64
+            owner_handles: [0u32; 16]
+            owner_prios: [0u8; 16]
+            values
+            owners
+        }
     }
 
-    // Once every candidate is at least as good as `highest`, remaining donors
-    // with priority >= `highest` cannot improve any candidate.
     let lock_owners: Map<u64, u32> = Map.new()
-    let donor_ids = k.lock_waiters.donors()
-    for id in donor_ids {
-        let idx = k.thread_index(id)?
+    let donor_raws = k.lock_waiters.donors_view()
+    for raw_donor in donor_raws {
+        let idx = k.thread_index(ThreadId.from_raw(raw_donor))?
         let donor_prio = k.threads.threads[idx].priority.raw()
         let donor_phase = k.threads.threads[idx].phase
         let donor_kind = k.threads.threads[idx].wait.kind
@@ -112,5 +275,16 @@ pub fn Kernel.priorities(k: Kernel, ids: [ThreadId]) -> Priorities needs { memor
 
     // No transitive donation and no persistent cache: native guest lock stores
     // may change ownership before the next scheduling operation.
-    Priorities { values, owners }
+    Priorities {
+        inline: false
+        len: 0u64
+        ids: [0u64; 16]
+        raws: [0u8; 16]
+        handles: [0u32; 16]
+        owner_len: 0u64
+        owner_handles: [0u32; 16]
+        owner_prios: [0u8; 16]
+        values
+        owners
+    }
 }

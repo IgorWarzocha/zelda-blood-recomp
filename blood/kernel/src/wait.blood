@@ -10,53 +10,86 @@ pub enum WaitStart {
     Parked
 }
 
+@derive(Eq, Show)
+priv struct AddressBucket {
+    address: u64
+    waiters: Vec<ThreadId>
+}
+
 /// Exact live address membership; wake order stays with priority/seq.
+/// Flat bucket list mutates waiter vectors in place without Map remove/reinsert churn.
 @derive(Eq, Show)
 pub struct AddressQueue {
-    priv buckets: Map<u64, Vec<ThreadId>>
+    priv buckets: Vec<AddressBucket>
 }
 
 pub fn AddressQueue.new() -> AddressQueue {
-    AddressQueue { buckets: Map.new() }
+    AddressQueue { buckets: [] }
+}
+
+priv fn AddressQueue.find_bucket(q: AddressQueue, address: u64) -> Option<u64> {
+    let n = q.buckets.len()
+    for i in 0..n {
+        if q.buckets[i].address == address {
+            return .Some(i)
+        }
+    }
+    .None
 }
 
 pub fn AddressQueue.insert(mut q: AddressQueue, address: u64, id: ThreadId) {
-    match q.buckets.remove(address) {
-        .Some(list) => {
-            if !list.contains(id) {
-                list.push(id)
-            }
-            q.buckets.insert(address, move list)
+    if q.find_bucket(address) is .Some(i) {
+        if !q.buckets[i].waiters.contains(id) {
+            q.buckets[i].waiters.push(id)
         }
-        .None => {
-            let list: Vec<ThreadId> = [id]
-            q.buckets.insert(address, move list)
-        }
+        return
     }
+    q.buckets.push(AddressBucket { address, waiters: [id] })
 }
 
 pub fn AddressQueue.remove(mut q: AddressQueue, address: u64, id: ThreadId) {
-    let .Some(list) = q.buckets.remove(address) else {
+    let .Some(i) = q.find_bucket(address) else {
         return
     }
-    list.retain { waiter => waiter != id }
-    if !list.is_empty() {
-        q.buckets.insert(address, move list)
+    q.buckets[i].waiters.retain { waiter => waiter != id }
+    if q.buckets[i].waiters.is_empty() {
+        let _ = try q.buckets.swap_remove(i)
     }
 }
 
 pub fn AddressQueue.len(q: AddressQueue, address: u64) -> u64 {
-    match q.buckets.get_view(address) {
-        .Some(list) => list.len()
+    match q.find_bucket(address) {
+        .Some(i) => q.buckets[i].waiters.len()
         .None => 0u64
+    }
+}
+
+pub fn AddressQueue.first_id(q: AddressQueue, address: u64) -> Option<ThreadId> {
+    match q.find_bucket(address) {
+        .Some(i) => {
+            if q.buckets[i].waiters.is_empty() {
+                .None
+            } else {
+                .Some(q.buckets[i].waiters[0])
+            }
+        }
+        .None => .None
+    }
+}
+
+pub fn AddressQueue.ids_view(q: AddressQueue, address: u64) -> Option<[ThreadId]> from { q } {
+    match q.find_bucket(address) {
+        .Some(i) => .Some(q.buckets[i].waiters.view_of())
+        .None => .None
     }
 }
 
 pub fn AddressQueue.ids(q: AddressQueue, address: u64) -> Vec<ThreadId> {
     let out: Vec<ThreadId> = []
-    if q.buckets.get_view(address) is .Some(list) {
-        for i in 0..list.len() {
-            out.push(list[i])
+    if q.find_bucket(address) is .Some(i) {
+        let list = q.buckets[i].waiters.view_of()
+        for j in 0..list.len() {
+            out.push(list[j])
         }
     }
     out
@@ -214,6 +247,9 @@ priv fn Kernel.finish_timeout(mut k: Kernel, id: ThreadId) -> WaitStart needs { 
 }
 
 pub fn Kernel.expire_waits(mut k: Kernel) -> () fails { KernelError } {
+    if !k.timers.has_due(.Wait, k.now_ns) {
+        return
+    }
     let due = k.timers.take_due(.Wait, k.now_ns)
     for pair in due {
         let id = pair.0

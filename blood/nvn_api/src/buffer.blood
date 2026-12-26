@@ -17,8 +17,9 @@ struct Buffer {
     state: u64
     /// Where the next command goes.
     next: u64
-    /// The end of the usable command memory.
-    end: u64
+    /// Reserved for NVN inline fastpath flags: guest `nvnCommandBufferBeginRecording`
+    /// wrappers unconditionally store `1u8` at `+0x10` (`fastpathUsed`).
+    _fastpath: u64
     mode: u32
     /// Set while the game doesn't want its callback for command memory, or control.
     quiet_command: u16
@@ -38,13 +39,16 @@ struct Buffer {
     /// Where the open list still has to jump from, if the memory it was last
     /// given is too small to go on in.
     stranded: u64
-    _rest: [u64; 6]
+    /// The end of the usable command memory (kept out of `+0x10`).
+    end: u64
+    _rest: [u64; 5]
 }
 
 const NEXT: u64 = 8
 const QUIET_COMMAND: u64 = 28
 const CALLBACK: u64 = 48
 const CALLBACK_DATA: u64 = 56
+const END: u64 = 112
 
 /// The buffer at `address`, recording or not.
 fn buffer(address: u64) -> Buffer needs { std.Unsafe } fails { Stop } {
@@ -71,7 +75,7 @@ fn try_room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
         return 0
     }
     let next = guest.load<u64>(address + NEXT)
-    let end = guest.load<u64>(address + NEXT + 8)
+    let end = guest.load<u64>(address + END)
     if next + bytes + JUMP_BYTES > end {
         return 0
     }
@@ -142,7 +146,7 @@ fn initialize(mut c: cpu.Cpu) needs { std.Unsafe } {
     guest.store<Buffer>(c.x[0], Buffer {
         state: IDLE
         next: 0
-        end: 0
+        _fastpath: 0
         mode: 0
         quiet_command: 0
         quiet_control: 0
@@ -156,7 +160,8 @@ fn initialize(mut c: cpu.Cpu) needs { std.Unsafe } {
         control_size: 0
         control_used: 0
         stranded: 0
-        _rest: [0; 6]
+        end: 0
+        _rest: [0; 5]
     })
     c.x[0] = 1
 }
@@ -270,8 +275,7 @@ fn add_command_memory(address: u64, pool: u64, offset: u64, size: u64) needs { s
     let from = if b.stranded != 0 { b.stranded } else if start != 0 { b.next } else { 0 }
     if b.state == OPEN && next + JUMP_BYTES <= end {
         if from != 0 {
-            guest.store<Head>(from, Head { op: .Jump, words: 2, a: 0, b: 0 })
-            guest.store<u64>(from + 8, next)
+            guest.store<Head>(from, Head.jump(next))
             from = 0
         } else {
             start = next

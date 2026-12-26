@@ -28,20 +28,29 @@ fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
     lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if (number == SLEEP_THREAD || number == CURRENT_CORE) && t.lease is .Some(lease) {
-        if lease.service(number, t.lane.state.cpu.x[0], h.now()) is .Some((value, _)) {
-            t.lane.state.cpu.x[0] = value
-            return
+        if lease.service_if_owned(number, t.lane.state.cpu.x[0]) is .Some((value, end)) {
+            if end > h.now() {
+                t.lane.state.cpu.x[0] = value
+                return
+            }
         }
     }
-    let regs = kernel.Registers.zero()
-    regs.pc = pc
-    for i in 0..regs.x.len() {
-        regs.x[i] = t.lane.state.cpu.x[i]
+    let regs = kernel.Registers {
+        x: [
+            t.lane.state.cpu.x[0],
+            t.lane.state.cpu.x[1],
+            t.lane.state.cpu.x[2],
+            t.lane.state.cpu.x[3],
+            t.lane.state.cpu.x[4],
+            t.lane.state.cpu.x[5]
+        ]
+        lr: t.lane.state.cpu.x[30]
+        pc
     }
     // The thread to start is looked up first: its handle may be closed right after.
     let starting: Option<kernel.ThreadId> = if number == START_THREAD {
         let handle = kernel.Handle.from_raw(regs.x[0].to_u32())
-        h.kernel.with { mut k => k.thread_id(handle) }
+        h.kernel.with { mut ks => ks[0].thread_id(handle) }
     } else {
         .None
     }
@@ -59,12 +68,12 @@ fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
         h.drain_closed()?
     }
     if number == DEBUG_STRING {
-        let said = h.kernel.with { mut k => k.take_debug_text() }
+        let said = h.kernel.with { mut ks => ks[0].take_debug_text() }
         for line in said {
             std.sys.Stdio.eprintln("game: ${std.text.from_utf8_lossy(line).trim()}")
         }
     }
-    for i in 0..regs.x.len() {
+    for i in 0..6 {
         t.lane.state.cpu.x[i] = regs.x[i]
     }
     // The new thread must be on its way before this one can wait for it.
@@ -94,9 +103,12 @@ fn Host.ask_kernel(
         let now = h.now()
         let before = regs
         let begun = asked
-        let turn = h.after(h.kernel.with { mut k =>
-            let done = try ask(mut k, id, number, before, begun, now)
-            leave(mut k, move done)
+        let turn = h.after(h.kernel.with { mut ks =>
+            let done = try ask(mut ks[0], id, number, before, begun, now)
+            // Keep self-wake if parking so a core granted back during `settle()` while
+            // `k.acting == Some(id)` is never lost before `h.sleep`.
+            let skip: Option<kernel.ThreadId> = if done is .Ok(t) && t.step is .Parked { .None } else { .Some(id) }
+            leave_for(mut ks[0], skip, move done)
         })?
         regs = turn.regs
         asked = turn.asked
@@ -152,9 +164,9 @@ fn ask(
 
 /// Hand a thread the kernel has started to a host thread.
 fn Host.start(h: Host, id: kernel.ThreadId) fails { Halt } {
-    h.launch(h.after(h.kernel.with { mut k =>
-        let done = try start_of(k, id)
-        leave(mut k, move done)
+    h.launch(h.after(h.kernel.with { mut ks =>
+        let done = try start_of(ks[0], id)
+        leave(mut ks[0], move done)
     })?)
 }
 
@@ -193,9 +205,9 @@ fn Host.memory_service(h: Host, mut t: Thread, number: u32, mut regs: kernel.Reg
     let done = try h.change_memory(number, mut regs)
     if away {
         let id = t.id
-        h.after(h.kernel.with { mut k =>
-            let done = try k.core_back(id)
-            leave(mut k, move done)
+        h.after(h.kernel.with { mut ks =>
+            let done = try ks[0].core_back(id)
+            leave_for(mut ks[0], .Some(id), move done)
         })?
     }
     match done {
@@ -270,8 +282,8 @@ fn Host.query_memory(h: Host, mut regs: kernel.Registers) needs { memory.GuestIo
         .Err(e) => fail .Fault { detail: "guest memory: ${e.message()}" }
     }
     // The main thread's stack is not a mapping of its own.
-    let view = h.kernel.with { mut k =>
-        k.finish_query(address, kernel.QueryView {
+    let view = h.kernel.with { mut ks =>
+        ks[0].finish_query(address, kernel.QueryView {
             base: info.base.get(),
             size: info.size,
             state: info.state.raw(),

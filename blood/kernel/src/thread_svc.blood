@@ -55,6 +55,7 @@ priv fn Kernel.set_priority(
     if Priority.new(raw.to_u8()) is .Some(prio) {
         let idx = k.thread_index(id)?
         k.threads.threads[idx].priority = prio
+        k.confirm_native_owner(id)
         k.core_kick()?
     }
     regs.x[0] = 0u64

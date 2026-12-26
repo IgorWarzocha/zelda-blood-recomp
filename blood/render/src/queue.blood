@@ -143,7 +143,7 @@ priv fn Queue.run_list(
         }
         let head = std.ffi.Ptr.from_raw<nvn_api.Head>(next).read()
         while head.op == .Jump {
-            next = std.ffi.Ptr.from_raw<u64>(next + 8).read()
+            next = head.jump_target()
             head = std.ffi.Ptr.from_raw<nvn_api.Head>(next).read()
         }
         if head.op == .Finish {

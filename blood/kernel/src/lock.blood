@@ -65,8 +65,16 @@ pub fn LockQueue.len(lq: LockQueue, address: u64) -> u64 {
     lq.addresses.len(address)
 }
 
+pub fn LockQueue.ids_view(lq: LockQueue, address: u64) -> Option<[ThreadId]> from { lq } {
+    lq.addresses.ids_view(address)
+}
+
 pub fn LockQueue.ids(lq: LockQueue, address: u64) -> Vec<ThreadId> {
     lq.addresses.ids(address)
+}
+
+pub fn LockQueue.donors_view(lq: LockQueue) -> [u64] from { lq } {
+    lq.donors_sorted.view_of()
 }
 
 pub fn LockQueue.donors(lq: LockQueue) -> Vec<ThreadId> {
@@ -143,13 +151,18 @@ priv fn Kernel.signal_key(
     let key = regs.x[0]
     let count = regs.x[1].to_u32().cast_signed()
     if count == 1i32 {
-        let bucket = k.condvar_waiters.ids(key)
-        if k.best_of(bucket.view_of())? is .Some(wid) {
+        let best: Option<ThreadId> = match k.condvar_waiters.ids_view(key) {
+            .Some(ids) => k.best_of(ids)?
+            .None => .None
+        }
+        if best is .Some(wid) {
             k.signal_condvar_waiter(wid)?
         }
     } else {
-        let bucket = k.condvar_waiters.ids(key)
-        let candidates = k.ordered_waiters(bucket.view_of())?
+        let candidates: Vec<(u8, u64, ThreadId)> = match k.condvar_waiters.ids_view(key) {
+            .Some(ids) => k.ordered_waiters(ids)?
+            .None => []
+        }
         let limit: u64 = if count <= 0i32 {
             candidates.len()
         } else {
@@ -194,8 +207,11 @@ pub fn Kernel.lock_handoff(
     mut k: Kernel,
     addr: u64
 ) -> () needs { memory.GuestIo } fails { KernelError } {
-    let bucket = k.lock_waiters.ids(addr)
-    let .Some(wid) = k.best_of(bucket.view_of())? else {
+    let best: Option<ThreadId> = match k.lock_waiters.ids_view(addr) {
+        .Some(ids) => k.best_of(ids)?
+        .None => .None
+    }
+    let .Some(wid) = best else {
         k.words.write_u32(addr, 0u32)?
         return
     }

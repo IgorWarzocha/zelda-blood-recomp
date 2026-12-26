@@ -9,15 +9,15 @@ namespace nvn_api
 pub const EMPTY_LIST: u64 = 1
 
 /// Room kept free after the last command, so that a list can always go on
-/// elsewhere or finish.
-const JUMP_BYTES: u64 = 16
+/// elsewhere (`Jump`) or end (`Finish`), both single 8-byte heads.
+const JUMP_BYTES: u64 = 8
 
 /// What a command does. The comments say what `a`, `b` and the words hold.
 @repr(u8) @derive(Copy, Eq, Show)
 pub enum Op {
     /// The list ends.
     Finish
-    /// It goes on at the address in word 1.
+    /// It goes on at the 56-bit address packed into `b`/`a`/`words`.
     Jump
     /// Runs the list in word 1, then carries on.
     Call
@@ -153,6 +153,23 @@ pub struct Head {
     pub b: u32
 }
 
+/// Encodes a single-word `Op.Jump` to `target` (56-bit guest address; all guest pools lie below `CARD_BASE`).
+@inline
+pub fn Head.jump(target: u64) -> Head {
+    Head {
+        op: .Jump
+        words: ((target >> 48) & 0xff).to_u8()
+        a: ((target >> 32) & 0xffff).to_u16()
+        b: (target & 0xffff_ffff).to_u32()
+    }
+}
+
+/// Extracts the target address from an `Op.Jump` head.
+@inline
+pub fn Head.jump_target(h: Head) -> u64 {
+    h.b.to_u64() | (h.a.to_u64() << 32) | (h.words.to_u64() << 48)
+}
+
 @derive(Copy, Eq, Show)
 pub enum HandleKind {
     Texture
@@ -205,18 +222,20 @@ pub struct Reader {
 }
 
 /// The list the game holds as `handle`.
+@inline
 pub fn Reader.new(handle: u64) -> Reader {
     Reader { next: handle, at: 0 }
 }
 
 /// The next command, or none at the end. Jumps are followed on the way.
+@inline
 pub fn Reader.read(mut r: Reader) -> Option<Head> needs { std.Unsafe } {
     if r.next == EMPTY_LIST {
         return .None
     }
     let head = guest.load<Head>(r.next)
     while head.op == .Jump {
-        r.next = guest.load<u64>(r.next + 8)
+        r.next = head.jump_target()
         head = guest.load<Head>(r.next)
     }
     if head.op == .Finish {
@@ -228,6 +247,7 @@ pub fn Reader.read(mut r: Reader) -> Option<Head> needs { std.Unsafe } {
 }
 
 /// Bytes the current command takes.
+@inline
 pub fn Reader.length(r: Reader) -> u64 {
     r.next - r.at
 }

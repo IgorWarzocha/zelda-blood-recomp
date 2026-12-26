@@ -21,7 +21,7 @@ fn Host.open_thread(h: Host, id: kernel.ThreadId) -> Thread needs { lifted.Lifte
     let lane = lifted.Lane.open() catch {
         lifted.Error { detail } => fail Halt.Fault { detail }
     }
-    let lease = h.kernel.with { mut k => k.dispatch_lease(id) }
+    let lease = h.kernel.with { mut ks => ks[0].dispatch_lease(id) }
     Thread { lane, id, lease, lease_end: 0, lease_now: 0, clock_stride: 0, nvn_pending: nvn_api.Pending.new() }
 }
 
@@ -152,24 +152,87 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
     }
     let call = t.lane.begin(entry)
     let why: Option<Halt> = .None
-    let event = t.lane.next()
-    while !event.is_last() {
-        match try h.answer(mut t, event) {
-            .Ok(_) => ()
-            .Err(halt) => {
-                if halt is .Fault { detail } { h.report(t, detail) }
-                // The game's own frames unwind before this call reports it.
-                t.lane.stop(1)
-                why = .Some(halt)
+    let final_event = loop {
+        let event = t.lane.next()
+        if event.is_last() {
+            break event
+        }
+        match event {
+            .HostCall { address } => {
+                if address >= FUNCTIONS {
+                    let at = (address - FUNCTIONS) / 16
+                    if at >= h.nvn_first && at - h.nvn_first < h.nvn_calls.len() {
+                        t.lane.state.cpu.pc = address
+                        let nvn = h.nvn_calls[at - h.nvn_first]
+                        let status = nvn_api.call_fast(h.front, nvn, mut t.lane.state.cpu, mut t.nvn_pending)
+                        if status == .Return {
+                            t.lane.answer(t.lane.state.cpu.x[0])
+                            continue
+                        }
+                        if status == .Clock {
+                            let ticks = lifted.ticks() * TICK_NS
+                            t.lane.state.cpu.x[0] = ticks
+                            t.lane.answer(ticks)
+                            continue
+                        }
+                        match try h.nvn_slow(mut t, nvn, status) {
+                            .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
+                            .Err(halt) => {
+                                if halt is .Fault { detail } { h.report(t, detail) }
+                                t.lane.stop(1)
+                                why = .Some(halt)
+                            }
+                        }
+                        continue
+                    }
+                }
+                match try h.host_call(mut t, address) {
+                    .Ok(_) => ()
+                    .Err(halt) => {
+                        if halt is .Fault { detail } { h.report(t, detail) }
+                        t.lane.stop(1)
+                        why = .Some(halt)
+                    }
+                }
+            }
+            .Service { number, pc } => {
+                match try h.service(mut t, number, pc) {
+                    .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
+                    .Err(halt) => {
+                        if halt is .Fault { detail } { h.report(t, detail) }
+                        t.lane.stop(1)
+                        why = .Some(halt)
+                    }
+                }
+            }
+            .Checkpoint => {
+                match try h.grant(mut t) {
+                    .Ok(grant) => t.lane.answer(grant)
+                    .Err(halt) => {
+                        if halt is .Fault { detail } { h.report(t, detail) }
+                        t.lane.stop(1)
+                        why = .Some(halt)
+                    }
+                }
+            }
+            other => {
+                match try h.answer(mut t, other) {
+                    .Ok(_) => ()
+                    .Err(halt) => {
+                        if halt is .Fault { detail } { h.report(t, detail) }
+                        // The game's own frames unwind before this call reports it.
+                        t.lane.stop(1)
+                        why = .Some(halt)
+                    }
+                }
             }
         }
-        event = t.lane.next()
     }
     t.lane.end(move call)
     if why is .Some(halt) {
         fail halt
     }
-    match event {
+    match final_event {
         .Returned { value } => value
         .Fault { pc, detail } => {
             let what = "at ${h.place(pc)}: $detail"
@@ -192,9 +255,10 @@ fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
         .Checkpoint => t.lane.answer(h.grant(mut t)?)
         .Spin { head } => {
             h.checkpoint(mut t)?
-            h.after(h.kernel.with { mut k =>
-                let done = try k.spin_gate(t.id, head)
-                leave(mut k, move done)
+            let id = t.id
+            h.after(h.kernel.with { mut ks =>
+                let done = try ks[0].spin_gate(id, head)
+                leave_for(mut ks[0], .Some(id), move done)
             })?
             h.keep_core(mut t)?
             t.lane.answer(0)
@@ -253,9 +317,11 @@ priv fn Host.checkpoint_at(h: Host, mut t: Thread, first_now: u64) needs {
     let id = t.id
     let now = first_now
     while true {
-        let now_is = h.after(h.kernel.with { mut k =>
-            let done = try { k.advance_to(now)?; standing(mut k, id)? }
-            leave(mut k, move done)
+        let now_is = h.after(h.kernel.with { mut ks =>
+            let done = try { ks[0].advance_to(now)?; standing(mut ks[0], id)? }
+            // Keep self-wake if about to wait so a pending progress/core grant isn't lost before `h.sleep`.
+            let skip: Option<kernel.ThreadId> = if done is .Ok(.Waiting { .. }) { .None } else { .Some(id) }
+            leave_for(mut ks[0], skip, move done)
         })?
         match now_is {
             .Running => return
@@ -275,9 +341,9 @@ fn Host.keep_core(h: Host, mut t: Thread) needs {
 } fails { Halt } {
     h.check_stop()?
     let id = t.id
-    let now_is = h.after(h.kernel.with { mut k =>
-        let done = try standing(mut k, id)
-        leave(mut k, move done)
+    let now_is = h.after(h.kernel.with { mut ks =>
+        let done = try standing(mut ks[0], id)
+        leave_for(mut ks[0], .Some(id), move done)
     })?
     match now_is {
         .Running => ()
@@ -324,9 +390,9 @@ fn Host.sleep(h: Host, id: kernel.ThreadId, until: Option<u64>) needs { std.sys.
 /// Says whether there was a core to lend; if so, take it back with `come_back`.
 pub fn Host.step_away(h: Host, t: Thread) -> bool needs { memory.GuestIo } fails { Halt } {
     let id = t.id
-    h.after(h.kernel.with { mut k =>
-        let done = try k.core_away(id)
-        leave(mut k, move done)
+    h.after(h.kernel.with { mut ks =>
+        let done = try ks[0].core_away(id)
+        leave_for(mut ks[0], .Some(id), move done)
     })?
 }
 
@@ -334,9 +400,9 @@ pub fn Host.come_back(h: Host, mut t: Thread) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
     let id = t.id
-    h.after(h.kernel.with { mut k =>
-        let done = try k.core_back(id)
-        leave(mut k, move done)
+    h.after(h.kernel.with { mut ks =>
+        let done = try ks[0].core_back(id)
+        leave_for(mut ks[0], .Some(id), move done)
     })?
     h.checkpoint(mut t)?
 }

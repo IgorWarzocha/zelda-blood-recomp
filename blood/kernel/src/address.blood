@@ -106,15 +106,23 @@ priv fn Kernel.signal_address(
         failed = !k.words.cas_u32(addr, mut expected, next.cast_unsigned())?
     }
     if !failed && waiting != 0u64 {
-        let bucket = k.address_waiters.ids(addr)
         if waiting == 1u64 {
-            k.wake(bucket[0], 0u32)?
+            if k.address_waiters.first_id(addr) is .Some(wid) {
+                k.wake(wid, 0u32)?
+            }
         } else if count == 1i32 {
-            if k.best_of(bucket.view_of())? is .Some(wid) {
+            let best: Option<ThreadId> = match k.address_waiters.ids_view(addr) {
+                .Some(ids) => k.best_of(ids)?
+                .None => .None
+            }
+            if best is .Some(wid) {
                 k.wake(wid, 0u32)?
             }
         } else {
-            let candidates = k.ordered_waiters(bucket.view_of())?
+            let candidates: Vec<(u8, u64, ThreadId)> = match k.address_waiters.ids_view(addr) {
+                .Some(ids) => k.ordered_waiters(ids)?
+                .None => []
+            }
             let limit: u64 = if count <= 0i32 {
                 waiting
             } else {

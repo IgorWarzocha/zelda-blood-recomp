@@ -193,8 +193,26 @@ fn Host.refresh(h: Host) needs { lifted.LiftedRaw, std.sys.Clock, std.tasks.Task
 fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
     lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
+    let status = nvn_api.call_fast(h.front, call, mut t.lane.state.cpu, mut t.nvn_pending)
+    if status == .Return {
+        return
+    }
+    if status == .Clock {
+        t.lane.state.cpu.x[0] = lifted.ticks() * TICK_NS
+        return
+    }
+    h.nvn_slow(mut t, call, status)?
+}
+
+/// Slow path for NVN calls that need a callback, card wait, refill, or fault.
+/// Kept out of `Host.call` and `Host.nvn_call` so the `.Return` path avoids
+/// the ~1 KiB stack frame needed to save `cpu.x` and `cpu.v` across callbacks.
+fn Host.nvn_slow(h: Host, mut t: Thread, call: nvn_api.Call, first: nvn_api.Status) needs {
+    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+} fails { Halt } {
+    let status = first
+    let retries: u32 = 0
     while true {
-        let status = nvn_api.call_fast(h.front, call, mut t.lane.state.cpu, mut t.nvn_pending)
         match status {
             .Return => return
             .Clock => {
@@ -211,6 +229,10 @@ fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
                 t.lane.state.cpu.x = x
                 t.lane.state.cpu.v = v
                 if !retry { return }
+                retries += 1
+                if retries == 4 {
+                    h.log_stuck_nvn_callback(t, call, address, args)
+                }
             }
             .Wait => {
                 let until = t.nvn_pending.wait_until
@@ -232,7 +254,56 @@ fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
             }
             .Refill => fail .Fault { detail: "a command buffer is ${t.nvn_pending.refill_bytes} bytes short and has nobody to ask" }
         }
+        status = nvn_api.call_fast(h.front, call, mut t.lane.state.cpu, mut t.nvn_pending)
     }
+}
+
+/// Logs once if a retrying NVN memory callback fails to satisfy the call 4 times in a row.
+fn Host.log_stuck_nvn_callback(
+    h: Host,
+    t: Thread,
+    call: nvn_api.Call,
+    callback: u64,
+    args: [u64; 4]
+) needs { memory.GuestIo, std.sys.Clock, std.sys.Stdio } {
+    let cmdbuf = args[0]
+    let entry = h.kernel.with { mut ks =>
+        if ks[0].threads.index_of(t.id) is .Some(idx) {
+            ks[0].threads.threads[idx].entry
+        } else {
+            0
+        }
+    }
+    let buf_info = match try h.read(cmdbuf, 0x78) {
+        .Ok(b) => {
+            let state = rt_module.read_u64_le(b, 0x00) ?? 0
+            let next = rt_module.read_u64_le(b, 0x08) ?? 0
+            let end = rt_module.read_u64_le(b, 0x70) ?? 0
+            let base = rt_module.read_u64_le(b, 0x28) ?? 0
+            let start = rt_module.read_u64_le(b, 0x48) ?? 0
+            let size = rt_module.read_u64_le(b, 0x50) ?? 0
+            let ctrl_size = rt_module.read_u64_le(b, 0x58) ?? 0
+            let ctrl_used = rt_module.read_u64_le(b, 0x60) ?? 0
+            let stranded = rt_module.read_u64_le(b, 0x68) ?? 0
+            "state=${hex(state)} next=${hex(next)} end=${hex(end)} base=${hex(base)} start=${hex(start)} size=$size ctrl=$ctrl_used/$ctrl_size stranded=${hex(stranded)}"
+        }
+        .Err(_) => "unreadable"
+    }
+    let frames = ""
+    let frame = t.lane.state.cpu.x[29]
+    for _ in 0..8 {
+        if frame == 0 || frame % 16 != 0 { break }
+        let words: Option<Vec<u8>> = try h.read(frame, 16)
+        let .Some(b) = words else { break }
+        if !frames.is_empty() { frames.push(" <- ") }
+        frames.push(h.place(rt_module.read_u64_le(b, 8) ?? 0))
+        let next = rt_module.read_u64_le(b, 0) ?? 0
+        if next <= frame { break }
+        frame = next
+    }
+    std.sys.Stdio.eprintln(
+        "nvn: stuck callback retry=4 tid=${t.id.raw()} ms=${h.now() / 1_000_000} entry=${h.place(entry)} call=$call cmdbuf=${hex(cmdbuf)} kind=${args[1]} req=${args[2]} cb=${h.place(callback)} lr=${h.place(t.lane.state.cpu.x[30])} $buf_info frames=[$frames]"
+    )
 }
 
 /// Wait for the card, with other threads on the core. Says whether it came in

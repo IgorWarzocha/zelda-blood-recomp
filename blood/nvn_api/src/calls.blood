@@ -40,6 +40,7 @@ pub fn calls() -> Vec<(str, Call)> {
 
 /// Makes a call for the game thread whose registers are `c`, returning a 1-byte
 /// `Status` and writing `out` only on slow paths.
+@inline
 pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
     match op {
         .Command { op: which } => command_fast(which, mut c, mut out)
