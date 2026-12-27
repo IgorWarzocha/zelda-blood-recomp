@@ -7,9 +7,13 @@ const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 
 /// Run the game to its end. False if its time ran out first. Fails with what
 /// went wrong, if something did.
-pub fn play(settings: Settings, move store: player.Store) -> bool needs {
+pub fn play(
+    settings: Settings,
+    move store: player.Store,
+    log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
+) -> bool needs {
     AllocatorStats,
-    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -20,7 +24,7 @@ pub fn play(settings: Settings, move store: player.Store) -> bool needs {
     let game = load(native, settings.exefs)?
     choose_code(native, game.natives.len() + MOST_UNKNOWN, settings.picture)?
     let screen = Screen.open(settings)?
-    let played = try play_on(mut screen, settings, move store, native, move game, epoch)
+    let played = try play_on(mut screen, settings, move store, native, move game, epoch, log_ring)
     screen.close()
     played?
 }
@@ -31,10 +35,11 @@ fn play_on(
     move store: player.Store,
     native: lifted.Library,
     move game: Game,
-    epoch: u64
+    epoch: u64,
+    log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
 ) -> bool needs {
     AllocatorStats,
-    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -68,7 +73,7 @@ fn play_on(
     let size = screen.size()
     let options = front_options(native)
     let player = input.Player.new(settings.controls, input.Route.from_env())
-    let h = Host.new(move k, epoch, move game, settings, move system, move files, options, move memory, size, move player)
+    let h = Host.new(move k, epoch, move game, settings, move system, move files, options, move memory, size, move player, log_ring.share())
     let interface = Interface.new(move store, settings.profile, options.uncapped, settings.picture.patched)
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen, mut interface)

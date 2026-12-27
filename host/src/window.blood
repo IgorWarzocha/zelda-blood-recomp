@@ -146,7 +146,7 @@ fn Host.hold_mouse(h: Host, s: Screen) needs { sdl_sys.Sdl3 } {
 }
 
 fn Host.heed(h: Host, mut s: Screen, mut i: Interface, event: sdl_sys.ZsdlEvent) needs {
-    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Env, std.sys.Fs
+    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs
 } {
     if !h.settings.no_input {
         h.pad.with { mut p => p.player.heed(event) }

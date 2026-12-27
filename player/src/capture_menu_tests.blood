@@ -1,0 +1,32 @@
+namespace player
+
+test "Capture tab exposes screenshot and video recording actions and closes menu on trigger" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let store = Store.open("/zelda.ini")?
+        let session = Session.new(move store, "/perf-log.txt", true)
+        // Open menu -> move left from tab 0 wraps to last tab (Capture).
+        let opened = session.press(.Menu)
+        assert opened.menu
+        assert session.is_open()
+        let _ = session.press(.PreviousTab)
+        // Cursor 0 on Capture tab is TakeScreenshot.
+        let shot = session.press(.Accept)
+        assert shot.screenshot
+        assert shot.menu
+        assert !session.is_open()
+
+        // Re-open menu (stays on Capture tab) -> Down to ToggleRecording -> Accept.
+        let _ = session.press(.Menu)
+        let _ = session.press(.Down)
+        let rec = session.press(.Accept)
+        assert rec.toggle_recording
+        assert rec.menu
+        assert !session.is_open()
+    }
+}
+
+test "format_mmss formats recording durations cleanly" {
+    assert format_mmss(0) == "00:00"
+    assert format_mmss(9_900_000_000) == "00:09"
+    assert format_mmss(75_000_000_000) == "01:15"
+}

@@ -9,6 +9,7 @@ const INK: Color = Color { red: 240, green: 236, blue: 220, alpha: 255 }
 const FIGURE: Color = Color { red: 190, green: 210, blue: 170, alpha: 255 }
 const FAINT: Color = Color { red: 157, green: 175, blue: 185, alpha: 255 }
 const GOLD: Color = Color { red: 237, green: 194, blue: 84, alpha: 255 }
+const REC_RED: Color = Color { red: 235, green: 76, blue: 66, alpha: 255 }
 const SHADE: Color = Color { red: 0, green: 0, blue: 0, alpha: 170 }
 const PANEL: Color = Color { red: 12, green: 16, blue: 21, alpha: 200 }
 const PLAIN: Color = Color { red: 20, green: 20, blue: 20, alpha: 230 }
@@ -27,8 +28,12 @@ pub struct Session {
     start_fsr: str
     /// True when the game was launched with patched 1080p scene extents.
     can_live_fsr: bool
-    /// How the last thing the player asked for went, when it went wrong.
+    /// How the last thing the player asked for went, or a brief status toast.
     notice: str
+    /// Monotonic deadline when `notice` clears automatically (0 keeps it).
+    notice_until: u64
+    /// Latest active video recording elapsed time, if recording.
+    recording_ns: Option<u64>
     /// The menu looks different from the last time it was drawn.
     stale: bool
     drawn: u64
@@ -43,6 +48,10 @@ pub struct Asked {
     /// The menu opened or closed.
     pub menu: bool = false
     pub quit: bool = false
+    /// Capture a clean game screenshot.
+    pub screenshot: bool = false
+    /// Start or stop video recording.
+    pub toggle_recording: bool = false
 }
 
 fn normalize_fsr_preset(value: str) -> str {
@@ -72,10 +81,19 @@ pub fn Session.new(move store: Store, move log: str, can_live_fsr: bool) -> Sess
         start_fsr,
         can_live_fsr,
         notice: "",
+        notice_until: 0,
+        recording_ns: .None,
         stale: true,
         drawn: 0,
         shows: false
     }
+}
+
+/// Show a status or error message in the HUD / menu; `until_ns == 0` persists.
+pub fn Session.notify(mut s: Session, text: str, until_ns: u64) {
+    s.notice = text.clone()
+    s.notice_until = until_ns
+    s.stale = true
 }
 
 pub fn Session.is_open(s: Session) -> bool {
@@ -149,11 +167,14 @@ fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked)
             }
             asked.settings = true
         }
+        .TakeScreenshot => { s.open(false); asked.menu = true; asked.screenshot = true }
+        .ToggleRecording => { s.open(false); asked.menu = true; asked.toggle_recording = true }
         .StartLog => s.meter.log = .Some([])
         .StopLog => {
             if s.meter.log.take() is .Some(gaps) {
                 let wrote = try std.sys.write_text(s.log, log_text(gaps))
                 s.notice = if wrote is .Err(e) { "The log was not saved: $e" } else { "" }
+                s.notice_until = 0
             }
         }
         .Continue => { s.open(false); asked.menu = true }
@@ -164,6 +185,7 @@ fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked)
 fn Session.choose(mut s: Session, name: str, value: str) needs { std.sys.Fs } {
     let saved = try s.store.set(name, value)
     s.notice = if saved is .Err(e) { "Settings were not saved: $e" } else { "" }
+    s.notice_until = 0
 }
 
 /// Take in the pictures shown since the last time.
@@ -177,21 +199,37 @@ pub fn Session.count(mut s: Session, times: [u64], facts: Facts) needs { std.sys
 pub fn Session.draw(mut s: Session, size: (u32, u32), facts: Facts) -> Option<Option<Canvas>> needs { std.sys.Env, FontRaw } {
     let resized = size != s.size
     s.size = size
+    if s.notice_until != 0 && facts.now >= s.notice_until {
+        s.notice = ""
+        s.notice_until = 0
+        s.stale = true
+    }
+    if s.recording_ns.is_some() != facts.recording_ns.is_some() {
+        s.stale = true
+    }
+    s.recording_ns = facts.recording_ns
     let mode = s.store.value("PERF_OVERLAY")
-    let figures = mode != "off" || !s.notice.is_empty()
+    let recording = facts.recording_ns.is_some()
+    let figures = mode != "off" || !s.notice.is_empty() || recording
     if !s.menu.open && !figures {
         s.stale = false
         if !s.shows { return .None }
         s.shows = false
         return .Some(.None)
     }
-    let due = figures && facts.now.saturating_sub(s.drawn) >= FIGURES_NS
+    let due = (figures || (s.menu.open && recording)) && facts.now.saturating_sub(s.drawn) >= FIGURES_NS
     if size.0 == 0 || size.1 == 0 || !(resized || s.stale || due) { return .None }
     s.stale = false
     s.drawn = facts.now
     s.shows = true
     let font = Font.for_height(size.1)
-    let lines: Vec<(str, str)> = if mode == "off" { [] } else { s.meter.lines(facts, mode == "full") }
+    let lines: Vec<(str, str)> = []
+    if facts.recording_ns is .Some(rec_ns) {
+        lines.push(("REC", format_mmss(rec_ns)))
+    }
+    if mode != "off" {
+        for item in s.meter.lines(facts, mode == "full") { lines.push((item.0.clone(), item.1.clone())) }
+    }
     if !s.notice.is_empty() { lines.push((s.notice.clone(), "")) }
     if !s.menu.open { return .Some(.Some(draw_figures(lines, font, size))) }
     let c = Canvas.new(0, 0, size.0, size.1)
@@ -199,24 +237,42 @@ pub fn Session.draw(mut s: Session, size: (u32, u32), facts: Facts) -> Option<Op
     .Some(.Some(c))
 }
 
+fn format_mmss(ns: u64) -> str {
+    let total = ns / 1_000_000_000
+    let mins = total / 60
+    let secs = total % 60
+    let m = if mins < 10 { "0$mins" } else { "$mins" }
+    let sc = if secs < 10 { "0$secs" } else { "$secs" }
+    "$m:$sc"
+}
+
 /// A panel in the top right corner, no larger than it has to be.
 fn draw_figures(lines: [(str, str)], font: Font, size: (u32, u32)) -> Canvas {
     let names: u32 = 0
-    // As wide as the longest usual figure, so that it stays put.
-    let figures = font.width("00.0 / 00.0 GiB")
+    let figures: u32 = 0
+    let has_figures = false
     for (name, figure) in lines {
         names = std.num.max(names, font.width(name))
-        figures = std.num.max(figures, font.width(figure))
+        if !figure.is_empty() {
+            has_figures = true
+            figures = std.num.max(figures, font.width(figure))
+        }
     }
+    // As wide as the longest usual figure, so that it stays put.
+    if has_figures { figures = std.num.max(figures, font.width("00.0 / 00.0 GiB")) }
     let gap = font.size * 3 / 4
-    let width = std.num.min(names + figures + gap * 3, size.0)
+    let width = std.num.min(names + figures + gap * (if has_figures { 3 } else { 2 }), size.0)
     let height = std.num.min(lines.len().to_u32() * font.line() + gap, size.1)
     let c = Canvas.new(size.0 - std.num.min(width + gap, size.0), std.num.min(gap, size.1 - height), width, height)
     c.box(0, 0, width, height, PANEL)
     let y = gap / 2
     for (name, figure) in lines {
-        c.text(font, gap, y, name, FAINT)
-        c.text(font, width - std.num.min(gap + font.width(figure), width), y, figure, INK)
+        let label_color = if name == "REC" { REC_RED } else if figure.is_empty() { GOLD } else { FAINT }
+        let value_color = if name == "REC" { REC_RED } else { INK }
+        c.text(font, gap, y, name, label_color)
+        if !figure.is_empty() {
+            c.text(font, width - std.num.min(gap + font.width(figure), width), y, figure, value_color)
+        }
         y += font.line()
     }
     c
@@ -272,6 +328,11 @@ fn Session.words_of(s: Session, line: Line) -> (str, str) needs { std.sys.Env } 
             let figure = shown_as(row, s.store.value(row.name))
             if s.later.contains(row.name) { figure.push(" (next start)") }
             (row.label.clone(), figure)
+        }
+        .TakeScreenshot => ("Take screenshot", "PNG + log")
+        .ToggleRecording => match s.recording_ns {
+            .Some(ns) => ("Stop recording", "REC ${format_mmss(ns)}")
+            .None => ("Record video", "Off")
         }
         .StartLog => ("Start performance log", if s.meter.log is .Some(gaps) { "${gaps.len()} pictures" } else { "" })
         .StopLog => ("Save performance log", "")

@@ -46,6 +46,7 @@ fn Host.draw(h: Host, desk: std.sync.Mutex<Vec<Card>>) needs {
     lifted.LiftedRaw, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.Unsafe,
     vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
+    defer h.window.close_capture()
     let taken = desk.with { mut d => try d.pop() }
     let .Ok(card) = move taken else { return }
     let Card { gpu, presenter, .. } = move card

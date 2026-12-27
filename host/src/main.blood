@@ -124,7 +124,12 @@ pub fn main() -> u8 {
         let .Some((library, exefs, romfs, profile)) = parse_play_args(root, arguments.view_of()) else {
             return 2
         }
-        match try start(library, exefs, romfs, profile) {
+        let log_ring = std.sync.Shared.new_mutex(LogRing.new())
+        defer std.sync.Shared.release_mutex_with(move log_ring, { move r => r.close() })
+        let outcome = provide { LogTap(log_ring) } {
+            try start(library, exefs, romfs, profile, log_ring)
+        }
+        match outcome {
             .Ok(true) => 0
             .Ok(false) => { std.sys.Stdio.eprintln("zelda: the time for this run is up"); OUT_OF_TIME }
             .Err(.Fault { detail }) => { std.sys.Stdio.eprintln("zelda: $detail"); 1 }
@@ -137,10 +142,16 @@ pub fn main() -> u8 {
 const OUT_OF_TIME: u8 = 124
 
 /// Play with the player's settings, one game at a time in a profile.
-fn start(library: str, exefs: str, romfs: str, profile: str) -> bool needs {
+fn start(
+    library: str,
+    exefs: str,
+    romfs: str,
+    profile: str,
+    log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
+) -> bool needs {
     AllocatorStats,
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock,
-    std.sys.Fs, std.sys.Stdio, std.Unsafe, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks,
     vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
     try {
@@ -154,7 +165,10 @@ fn start(library: str, exefs: str, romfs: str, profile: str) -> bool needs {
             }
             let store = player.Store.open(std.path.join(profile, "zelda.ini"))?
             let settings = Settings.new(library.clone(), exefs.clone(), romfs.clone(), profile.clone(), store)?
-            play(settings, move store)?
+            std.sync.Shared.with_mutex(log_ring) { mut r =>
+                r.attach_session_log(std.path.join(profile, "latest.log"))
+            }
+            play(settings, move store, log_ring)?
         }?
     } catch {
         std.sys.IoError { path, kind, .. } => fail .Fault { detail: "profile $path: $kind" }

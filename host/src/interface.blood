@@ -62,7 +62,7 @@ fn pad_presses(new: input.NpadButtons) -> Vec<player.Press> {
 
 /// Carry out what the player asked the menu for.
 fn Host.press(h: Host, mut s: Screen, mut i: Interface, press: player.Press) needs {
-    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Env, std.sys.Fs
+    lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs
 } {
     let asked = i.session.press(press)
     if asked.menu {
@@ -71,6 +71,8 @@ fn Host.press(h: Host, mut s: Screen, mut i: Interface, press: player.Press) nee
         h.pad.with { mut p => p.player.open_menu(open) }
     }
     if asked.settings { h.settle(mut s, i.session.store) }
+    if asked.screenshot { h.take_screenshot() }
+    if asked.toggle_recording { h.toggle_recording() }
     if asked.quit { h.shut_down() }
 }
 
@@ -111,13 +113,17 @@ fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
         i.held = held
         for press in pad_presses(new) { h.press(mut s, mut i, press) }
     }
+    if h.capture.take_notice() is .Some((text, duration_ns)) {
+        i.session.notify(text, if duration_ns == 0 { 0 } else { now + duration_ns })
+    }
     let facts = player.Facts {
         now,
         card_memory: match h.window.card_memory() {
             (_, 0) => .None
             room => .Some(room)
         },
-        movie_pictures: h.movies.with { mut m => m.delivered }
+        movie_pictures: h.movies.with { mut m => m.delivered },
+        recording_ns: h.capture.recording_elapsed(now)
     }
     let times = h.window.take_times()
     i.journal.note(h, times, now)

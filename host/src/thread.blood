@@ -37,7 +37,7 @@ fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
 /// thread; everything else has its own.
 fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: Interface) needs {
     AllocatorStats,
-    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe,
     player.FontRaw, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
@@ -48,6 +48,7 @@ fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: In
     let desk = std.sync.Mutex.new(cards)
     scope {
         let drawing = fork { h.draw(desk) }
+        let capturing = fork { h.run_capture() }
         let refreshing = fork { h.refresh() }
         let sounding = fork { h.play_sound() }
         let filming = fork { h.play_movies() }
@@ -59,6 +60,7 @@ fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: In
         sounding.join_ok()
         refreshing.join_ok()
         drawing.join_ok()
+        capturing.join_ok()
         h.settled.store(true, .Release)
         insisting.join_ok()
     }

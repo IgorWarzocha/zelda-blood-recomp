@@ -19,6 +19,8 @@ pub struct Presenter {
     last_submit: u64
     /// The present mode `VK_PRESENT` names.
     mode: Option<str>
+    /// Host-cached readback ring for on-demand screenshots and video recording.
+    capture: CaptureRing
 }
 
 /// A finished image, already encoded for display and in the general layout.
@@ -53,7 +55,42 @@ pub fn Presenter.new(
         picture: .None
         last_submit: 0
         mode: std.sys.Env.var("VK_PRESENT")
+        capture: CaptureRing.new()
     }
+}
+
+/// Whether the presenter currently holds a game picture that can be captured.
+pub fn Presenter.has_picture(p: Presenter) -> bool {
+    p.picture.is_some()
+}
+
+/// Whether any capture readback buffers are still in flight on the GPU.
+pub fn Presenter.has_pending_captures(p: Presenter) -> bool {
+    p.capture.has_pending()
+}
+
+/// Whether all readback slots are currently in flight on the GPU.
+pub fn Presenter.captures_busy(p: Presenter) -> bool {
+    p.capture.all_busy()
+}
+
+/// Drain completed capture readback frames in submission order.
+pub fn Presenter.drain_captures(
+    mut p: Presenter,
+    wait_all: bool,
+    mut pool: Vec<Vec<u8>>
+) -> Vec<CapturedFrame> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    p.capture.drain(mut p.gpu, wait_all, mut pool)?
+}
+
+/// Take and reset the count of video frames skipped due to readback backpressure.
+pub fn Presenter.take_capture_dropped(mut p: Presenter) -> u64 {
+    p.capture.take_dropped()
+}
+
+/// Retire idle capture readback buffers once capture has stopped.
+pub fn Presenter.release_captures(mut p: Presenter) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    p.capture.release_idle(mut p.gpu)?
 }
 
 /// Whether `replace_surface` is needed before anything can be shown again.
@@ -168,8 +205,9 @@ priv fn fit(crop: vulkan_sys.VkExtent2D, width: u32, height: u32) -> (u32, u32, 
 priv fn Presenter.draw(
     mut p: Presenter,
     index: u64,
-    overlay: Option<OverlayPixels>
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    overlay: Option<OverlayPixels>,
+    capture: CaptureRequest
+) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let .Some(chain) = std.mem.replace(mut p.chain, .None) else {
         fail .Surface
     }
@@ -193,6 +231,7 @@ priv fn Presenter.draw(
         target.order(command, COPY_WRITE, COPY_WRITE, copying, copying, mut p.gpu.arena)
     }
     let waits: Vec<Wait> = []
+    let capture_slot: Option<u64> = .None
     if picture is .Some(v) {
         let blit = vulkan_sys.VkImageBlit.empty()
         blit.src_subresource.aspect_mask = v.image.aspect
@@ -208,6 +247,9 @@ priv fn Presenter.draw(
             vulkan_sys.VkOffset3D { x: (x + width).to_i32(), y: (y + height).to_i32(), z: 1 }
         ]
         vulkan_sys.VulkanRaw.cmd_blit_image(command, v.image.raw, general, target.raw, copying, 1, blit.put(mut p.gpu.arena), vulkan_sys.VK_FILTER_LINEAR)
+        if capture.want_video || capture.want_screenshot {
+            capture_slot = p.capture.record(mut p.gpu, command, v, capture)?
+        }
         if v.after.semaphore != 0 {
             waits.push(v.after)
         }
@@ -227,6 +269,9 @@ priv fn Presenter.draw(
     }
     let submitted = p.gpu.submit(waits, .Some(chain.ready[index]))?
     chain.values[index] = submitted
+    if capture_slot is .Some(slot) {
+        p.capture.mark_submitted(slot, submitted)
+    }
     if picture.is_some() {
         p.last_submit = submitted
     }
@@ -235,6 +280,7 @@ priv fn Presenter.draw(
         .None => .None
     }
     p.chain = .Some(chain)
+    capture_slot.is_some()
 }
 
 priv fn Presenter.present(
@@ -268,7 +314,8 @@ pub fn Presenter.close(
     let last = p.gpu.submit([], .None)?
     p.gpu.wait(last)?
     p.collect_fences()
-    let Presenter { gpu, instance, surface, .. } = p
+    let Presenter { gpu, instance, surface, capture, .. } = p
+    capture.close(gpu.device, gpu.allocator)
     gpu.close()
     if surface != 0 {
         vulkan_sys.VulkanRaw.destroy_surface_khr(instance, surface, 0)
@@ -284,6 +331,20 @@ pub fn Presenter.show(
     overlay: Option<OverlayPixels>,
     patience: u64
 ) -> Shown needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    let (shown, _) = p.show_with_capture(width, height, overlay, patience, CaptureRequest {})?
+    shown
+}
+
+/// Show the current picture and optionally record an asynchronous readback copy
+/// of the clean game picture in the same command buffer. Returns `(shown, captured)`.
+pub fn Presenter.show_with_capture(
+    mut p: Presenter,
+    width: u32,
+    height: u32,
+    overlay: Option<OverlayPixels>,
+    patience: u64,
+    capture: CaptureRequest
+) -> (Shown, bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { Error } {
     p.collect_fences()
     p.gpu.collect()?
     let encoded = if p.picture is .Some(picture) { srgb(picture.image.format) } else { false }
@@ -292,7 +353,7 @@ pub fn Presenter.show(
     let fresh = false
     while ready.is_none() {
         if p.surface == 0 {
-            return .Skipped { why: .NoSurface }
+            return (.Skipped { why: .NoSurface }, false)
         }
         let current = if p.chain is .Some(c) { c.asked == (width, height) && srgb(c.format) == encoded } else { false }
         if !current {
@@ -303,37 +364,37 @@ pub fn Presenter.show(
         let got = p.acquire(patience)?
         match got {
             .Ready { image } => { ready = .Some(image) }
-            .Busy => return .Skipped { why: .Busy }
+            .Busy => return (.Skipped { why: .Busy }, false)
             .OutOfDate => {
                 p.drop_chain()?
                 if fresh {
-                    return .Skipped { why: .Changed }
+                    return (.Skipped { why: .Changed }, false)
                 }
             }
             .SurfaceLost => {
                 p.drop_surface()?
-                return .Skipped { why: .NoSurface }
+                return (.Skipped { why: .NoSurface }, false)
             }
         }
     }
     let .Some(image) = ready else {
-        return .Skipped { why: .Busy }
+        return (.Skipped { why: .Busy }, false)
     }
     let acquired = std.sys.Clock.now()
-    p.draw(image.index.to_u64(), overlay)?
+    let captured = p.draw(image.index.to_u64(), overlay, capture)?
     let result = p.present(image.index)?
     if result == vulkan_sys.VK_ERROR_SURFACE_LOST_KHR {
         p.drop_surface()?
-        return .Skipped { why: .NoSurface }
+        return (.Skipped { why: .NoSurface }, captured)
     }
     if image.stale || result != vulkan_sys.VK_SUCCESS {
         p.drop_chain()?
     }
     if result == vulkan_sys.VK_ERROR_OUT_OF_DATE_KHR {
-        return .Skipped { why: .Changed }
+        return (.Skipped { why: .Changed }, captured)
     }
     if result < 0 {
         fail .Present { result }
     }
-    .Displayed { acquire_ns: acquired - started, present_ns: std.sys.Clock.now() - acquired }
+    (.Displayed { acquire_ns: acquired - started, present_ns: std.sys.Clock.now() - acquired }, captured)
 }
