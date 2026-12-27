@@ -154,6 +154,10 @@ layer LogTap(ring: std.sync.Shared<std.sync.Mutex<LogRing>>): std.sys.Stdio need
     fn eprintln(s: str) {
         let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(ring) { mut r => r.push(now, s) }
+        // Per-frame capture telemetry belongs in `*_rec.log` / `latest.log`, not terminal spam.
+        if s.starts_with("cap.frame ") || s.starts_with("cap.sec ") || s.starts_with("cap.mem ") || s.starts_with("cap.present ") {
+            return
+        }
         std.sys.Stdio.eprintln(s)
     }
     fn is_tty(fd: i32) -> bool {
