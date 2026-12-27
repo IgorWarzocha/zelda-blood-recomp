@@ -10,7 +10,7 @@ namespace gpu
 // until the end, so an address once given out never goes stale.
 
 /// Memory is shared in pieces this large, at multiples of it.
-pub const SHARED_BYTES: u64 = 64 << 20
+pub const SHARED_BYTES: u64 = memory.EXPORT_BYTES
 priv const STRIDE: u64 = 2 << 30
 /// The largest range that always lies in one buffer.
 pub const REACH: u64 = STRIDE - PAGE
@@ -26,11 +26,12 @@ struct Window {
 }
 
 pub struct GuestMemory {
-    priv fd: i32
+    priv file: memory.BackingFile
     pub bytes: u64
     priv windows: Vec<Window>
     /// Imported memory for each chunk, or zero.
     priv chunks: Vec<u64>
+    priv imported_bytes: u64
     priv bound: Timeline
 }
 
@@ -46,12 +47,12 @@ pub const GUEST_USAGE: u32 = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
     | vulkan_sys.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
     | vulkan_sys.VK_BUFFER_USAGE_INDEX_BUFFER_BIT
 
-/// `fd` is a memfd of `bytes`, sealed against shrinking, and must outlive this.
+/// The reservation behind the sealed file must outlive the GPU.
 pub fn GuestMemory.new(
     g: Gpu,
-    fd: i32,
-    bytes: u64
+    file: memory.BackingFile
 ) -> GuestMemory needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    let bytes = file.bytes
     let core = g.device.caps.core
     if !g.device.caps.external_memory || core.sparse_binding == 0 || core.sparse_residency_buffer == 0
         || core.sparse_residency_aliased == 0 {
@@ -61,7 +62,8 @@ pub fn GuestMemory.new(
     if bytes == 0 || bytes % PAGE != 0 {
         fail .Memory
     }
-    let m = GuestMemory { fd, bytes, windows: [], chunks: Vec.filled((bytes + SHARED_BYTES - 1) / SHARED_BYTES, 0), bound: Timeline.new(g.device)? }
+    let bound = Timeline.new(g.device)?
+    let m = GuestMemory { file: file.share(), bytes, windows: [], chunks: Vec.filled((bytes + SHARED_BYTES - 1) / SHARED_BYTES, 0), imported_bytes: 0, bound }
     try {
         m.open_windows(g)?
     } catch {
@@ -136,7 +138,8 @@ priv fn GuestMemory.import(
     defer a.clear()
     let start = index * SHARED_BYTES
     let size = std.num.min(SHARED_BYTES, m.bytes - start)
-    let fd = vulkan_sys.Udmabuf.export_memfd(m.fd, start, size)
+    m.file.export_chunk(index)
+    let fd = vulkan_sys.Udmabuf.export_memfd(m.file.descriptor, start, size)
     if fd < 0 {
         std.sys.Stdio.eprintln("vk: /dev/udmabuf refused ${size >> 20} MiB of the game's memory at $start (errno ${0 - fd})")
         fail .Memory
@@ -227,6 +230,13 @@ priv fn GuestMemory.bind(
     info.p_signal_semaphores = a.put_u64(m.bound.semaphore)
     succeed(vulkan_sys.VulkanRaw.queue_bind_sparse(g.device.queue, 1, info.put(mut a), 0), "vkQueueBindSparse")?
     m.bound.signaled = value
+    if g.stats_enabled {
+        // The two overlapping windows share one physical import.
+        for index in chunks {
+            m.imported_bytes += std.num.min(SHARED_BYTES, m.bytes - index * SHARED_BYTES)
+        }
+        std.sys.Stdio.eprintln("guest_memory new_chunks=${chunks.len()} imported_bytes=${m.imported_bytes}")
+    }
     let found = false
     for w in mut g.first {
         if w.semaphore == m.bound.semaphore {
@@ -385,7 +395,7 @@ pub fn GuestMemory.span_if_shared(m: GuestMemory, at: u64, bytes: u64) -> Option
 
 /// The next offset at which the game has touched its memory, if any.
 pub fn GuestMemory.next_touched(m: GuestMemory, at: u64) -> Option<u64> needs { vulkan_sys.Udmabuf } {
-    let found = vulkan_sys.Udmabuf.next_data(m.fd, at)
+    let found = vulkan_sys.Udmabuf.next_data(m.file.descriptor, at)
     if found < m.bytes { .Some(found) } else { .None }
 }
 
@@ -410,6 +420,8 @@ pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanR
         }
     }
     vulkan_sys.VulkanRaw.destroy_semaphore(g.device.raw, m.bound.semaphore, 0)
+    let GuestMemory { file, .. } = move m
+    file.release()
 }
 
 test "overlapping guest windows share their pages with the ASTC queue" {

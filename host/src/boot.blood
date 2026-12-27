@@ -47,12 +47,13 @@ fn play_on(
         fail .Fault { detail: "guest memory: the heap has no file" }
     }
     let files = Files.open(settings, system.user) catch {
-        halt => { space.close(); fail halt }
+        halt => { memory.release(); space.close(); fail halt }
     }
     let ready = open_card(mut screen, settings) catch {
-        halt => { files.close(); space.close(); fail halt }
+        halt => { memory.release(); files.close(); space.close(); fail halt }
     }
     let .Some(card) = move ready else {
+        memory.release()
         files.close()
         space.close()
         return true
@@ -65,7 +66,7 @@ fn play_on(
     let size = screen.size()
     let options = front_options(native)
     let player = input.Player.new(settings.controls, input.Route.from_env())
-    let h = Host.new(move k, epoch, move game, settings, move system, move files, options, memory, size, move player)
+    let h = Host.new(move k, epoch, move game, settings, move system, move files, options, move memory, size, move player)
     let interface = Interface.new(move store, settings.profile, options.uncapped, settings.picture.patched)
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen, mut interface)

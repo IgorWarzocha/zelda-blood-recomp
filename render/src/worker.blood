@@ -22,12 +22,12 @@ fn Worker.open(
 ) -> Worker needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Stdio } fails { gpu.Error, shader.Error } {
     errdefer shaders.abandon()
     errdefer returned.release()
-    let shared = gpu.GuestMemory.new(g, s.memory, s.bytes)?
     let table = gpu.PageTable.new(mut g)?
     let recorder = gpu.Recorder.new(mut g, s.clock_hz)?
     let textures = graphics.Textures.new(mut g)?
+    let pipelines = Pipelines.new(g)?
+    let shared = gpu.GuestMemory.new(g, s.memory)?
     let card = Card.new(move g, move recorder, graphics.Space.new(move shared, move table), move textures)
-    let pipelines = Pipelines.new(card.gpu)?
     let scene: Option<Scene> = .None
     let upscaler_setup = s.upscaler.clone()
     let upscaler_failed = false
@@ -45,7 +45,7 @@ fn Worker.open(
         }
     }
     let fsr_active = scene.is_some()
-    Worker { world: World.new(move card, move shaders, move pipelines, move scene, fsr_want, fsr_sharpness, move upscaler_setup, upscaler_failed, fsr_active, s.base, due.sink(), frames.sink(), move returned), queues: [] }
+    Worker { world: World.new(move card, move shaders, move pipelines, move scene, fsr_want, fsr_sharpness, move upscaler_setup, upscaler_failed, fsr_active, s.memory.base, due.sink(), frames.sink(), move returned), queues: [] }
 }
 
 /// Finish what was handed over and let go of everything.

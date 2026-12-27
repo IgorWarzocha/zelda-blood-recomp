@@ -387,18 +387,35 @@ pub fn HostMap.is_readable(hm: HostMap, addr: u64, len: u64) -> bool {
 }
 
 /// The file behind a reservation, whose first byte is the one at `base`.
-@derive(Copy)
 pub struct BackingFile {
     pub descriptor: i32
     pub base: u64
     pub bytes: u64
+    priv table: std.sync.Shared<std.sync.Mutex<SharedPinTable>>
+}
+
+pub fn BackingFile.share(f: BackingFile) -> BackingFile {
+    BackingFile { descriptor: f.descriptor, base: f.base, bytes: f.bytes, table: f.table.share() }
+}
+
+pub fn BackingFile.release(move f: BackingFile) {
+    let BackingFile { table, .. } = move f
+    table.release_mutex()
+}
+
+/// Reserve the complete chunk before exporting it. A failed import is
+/// conservative too: no replacement of its physical pages until shutdown.
+pub fn BackingFile.export_chunk(f: BackingFile, index: u64) {
+    std.sync.Shared.with_mutex(f.table) { mut table =>
+        table.exports[index] = true
+    }
 }
 
 pub fn HostMap.file_at(hm: HostMap, addr: u64) -> Option<BackingFile> {
     for i in 0..hm.mapping_count() {
         if addr >= hm.maps[i].addr && hm.maps[i].shared is .Some(sb) {
             if addr - hm.maps[i].addr < sb.len() {
-                return .Some(BackingFile { descriptor: sb.fd_raw(), base: hm.maps[i].addr, bytes: sb.len() })
+                return .Some(BackingFile { descriptor: sb.fd_raw(), base: hm.maps[i].addr, bytes: sb.len(), table: sb.table.share() })
             }
         }
     }

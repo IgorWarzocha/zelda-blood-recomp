@@ -2,8 +2,8 @@ namespace memory
 
 // The file behind the game's memory, and reading and writing through it.
 
-/// 64 MiB DMA-BUF export chunk size (matching `memory/src/host/shared.rs`).
-pub const EXPORT_BYTES: u64 = 64u64 << 20
+/// Unit of DMA-BUF residency, shared with the sparse guest buffers.
+pub const EXPORT_BYTES: u64 = 32u64 << 20
 
 /// Host page protection level.
 @derive(Copy, Eq, Show)
@@ -97,7 +97,7 @@ priv struct PinRecord {
 priv struct SharedPinTable {
     next_pin: u64
     pins: Vec<PinRecord>
-    exports: Vec<u64>
+    exports: Vec<bool>
 }
 
 /// Shared `memfd` backing with a permanently RW canonical mapping.
@@ -136,10 +136,7 @@ pub fn SharedBacking.new(len: u64) -> SharedBacking needs { platform.OsMem } fai
         .Err(_) => fail HostFail.new(0, len)
     }
     let chunks = div_ceil_u64(len, EXPORT_BYTES)
-    let exports = Vec.with_capacity<u64>(chunks)
-    for _ in 0..chunks {
-        exports.push(0)
-    }
+    let exports = Vec.filled(chunks, false)
     let table = std.sync.Shared.new_mutex<SharedPinTable>(SharedPinTable {
         next_pin: 1
         pins: []
@@ -177,9 +174,10 @@ pub fn SharedBacking.pinned_overlap(sb: SharedBacking, offset: u64, len: u64) ->
     }
 }
 
-/// Zeroes `[offset, offset + len)` in the shared backing so recommitted pages
-/// always observe fresh zeros on both `OsMem.Sim` and `OsMem.Live`.
-pub fn SharedBacking.discard(sb: SharedBacking, offset: u64, len: u64) -> () needs { GuestIo } fails { HostFail } {
+/// Remove backing pages from both mappings. DONTNEED alone only drops PTEs.
+/// Hold the export lock through removal so an importer cannot pin the old
+/// pages between our test and the punch. Already exported pages stay put.
+pub fn SharedBacking.discard(sb: SharedBacking, offset: u64, len: u64) -> () needs { platform.OsMem, GuestIo } fails { HostFail } {
     if len == 0 {
         return
     }
@@ -188,6 +186,23 @@ pub fn SharedBacking.discard(sb: SharedBacking, offset: u64, len: u64) -> () nee
     if offset >= end {
         return
     }
+    let pos = offset
+    while pos < end {
+        let chunk = pos / EXPORT_BYTES
+        let next = std.num.min(end, (chunk + 1) * EXPORT_BYTES)
+        let removed = std.sync.Shared.with_mutex(sb.table) { table =>
+            // Linux rounds the end up. Never remove bytes outside a partial discard.
+            (pos | next) & PAGE_MASK == 0 && !table.exports[chunk]
+                && (try platform.OsMem.advise(sb.canonical, pos, next - pos, .Remove)).is_ok()
+        }
+        if !removed {
+            sb.zero(pos, next)?
+        }
+        pos = next
+    }
+}
+
+priv fn SharedBacking.zero(sb: SharedBacking, offset: u64, end: u64) needs { GuestIo } fails { HostFail } {
     let zeros = [0u8; 4096]
     let pos: u64 = offset
     while pos < end {

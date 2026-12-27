@@ -50,12 +50,14 @@ fn Host.draw(h: Host, desk: std.sync.Mutex<Vec<Card>>) needs {
     let .Ok(card) = move taken else { return }
     let Card { gpu, presenter, .. } = move card
     let setup = render.Setup {
-        memory: h.memory.descriptor
-        base: h.memory.base
-        bytes: h.memory.bytes
+        memory: h.memory.share()
         clock_hz: lifted.TICK_HZ
         prepared: shaders_of(h.settings.profile)
         upscaler: h.settings.upscaler()
+    }
+    defer {
+        let render.Setup { memory, .. } = move setup
+        memory.release()
     }
     render.run(move gpu, .Some(presenter), setup, h.front, h.work, h.window) catch {
         gpu.Error.DeviceLost => h.give_up("graphics: the card was lost")
