@@ -40,8 +40,6 @@ priv struct Area {
     slots: u64
     /// Whether each slot currently holds a non-null descriptor.
     live: Vec<bool>
-    /// Latest graphics timeline value that may still read a cleared slot.
-    busy_until: Vec<u64>
 }
 
 priv struct Sideband {
@@ -80,6 +78,8 @@ pub struct DescriptorHeap {
     flush_regions: Vec<vulkan_sys.VkBufferCopy>
     /// Latest graphics submission timeline value that recorded a draw or dispatch.
     last_draw: u64
+    /// Latest graphics submission timeline value that flushed descriptor heap copies.
+    last_flush: u64
     /// Diagnostic counters for opt-in `ZELDA_GPU_STATS=1`.
     pub cpu_writes: u64
     pub gpu_writes: u64
@@ -198,7 +198,6 @@ priv fn Area.new(
         blank
         slots: 0
         live: []
-        busy_until: []
     }
 }
 
@@ -258,6 +257,7 @@ pub fn DescriptorHeap.new(
         flush_buffers: []
         flush_regions: []
         last_draw: 0
+        last_flush: 0
         cpu_writes: 0
         gpu_writes: 0
         flushes: 0
@@ -290,7 +290,6 @@ priv fn Area.reserve(mut h: Area, count: u32) -> u32 needs { vulkan_sys.VulkanMe
     h.slots += count.to_u64()
     for _ in 0..count.to_u64() {
         h.live.push(false)
-        h.busy_until.push(0)
     }
     first.to_u32()
 }
@@ -368,9 +367,10 @@ pub fn DescriptorHeap.has_pending(h: DescriptorHeap) -> bool {
     !h.pending_writes.is_empty()
 }
 
-/// Put a descriptor in a reserved slot. Uses a direct host write when the slot
-/// is idle and retired past `completed`; otherwise queues a GPU-ordered copy.
-/// Returns `true` when queued for GPU copy.
+/// Put a descriptor in a reserved slot. Uses a direct host write only when the
+/// GPU is completely idle past both draws and prior heap copies; otherwise
+/// queues a GPU-ordered copy so live draws/copies never race with host writes
+/// or sample uninitialized newly-created images. Returns `true` when queued.
 pub fn DescriptorHeap.place(
     mut h: DescriptorHeap,
     index: u32,
@@ -378,12 +378,11 @@ pub fn DescriptorHeap.place(
     completed: u64
 ) -> bool needs { vulkan_sys.VulkanMemory } fails { Error } {
     let idx = index.to_u64()
+    let active = h.last_draw > completed || h.last_flush > completed
     if d.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER {
         let off = h.samplers.slot_offset(index)?
         let buf = h.samplers.buffer.raw
-        let need_gpu = (h.samplers.live[idx] && h.last_draw > completed)
-            || (!h.samplers.live[idx] && h.samplers.busy_until[idx] > completed)
-            || h.pending_index.contains((buf, off))
+        let need_gpu = active || h.pending_index.contains((buf, off))
         h.samplers.live[idx] = true
         if need_gpu {
             h.queue_write(buf, off, d.bytes)
@@ -397,9 +396,7 @@ pub fn DescriptorHeap.place(
     } else {
         let off = h.images.slot_offset(index)?
         let buf = h.images.buffer.raw
-        let need_gpu = (h.images.live[idx] && h.last_draw > completed)
-            || (!h.images.live[idx] && h.images.busy_until[idx] > completed)
-            || h.pending_index.contains((buf, off))
+        let need_gpu = active || h.pending_index.contains((buf, off))
         h.images.live[idx] = true
         if need_gpu {
             h.queue_write(buf, off, d.bytes)
@@ -413,9 +410,9 @@ pub fn DescriptorHeap.place(
     }
 }
 
-/// Make a slot null again. Uses a direct host write when the slot is already
-/// retired past `completed`; otherwise queues a GPU-ordered copy. Returns
-/// `true` when queued for GPU copy.
+/// Make a slot null again. Uses a direct host write only when the GPU is idle
+/// past both draws and prior heap copies; otherwise queues a GPU-ordered copy.
+/// Returns `true` when queued for GPU copy.
 pub fn DescriptorHeap.clear_slot(
     mut h: DescriptorHeap,
     sampler: bool,
@@ -423,6 +420,7 @@ pub fn DescriptorHeap.clear_slot(
     completed: u64
 ) -> bool needs { vulkan_sys.VulkanMemory } fails { Error } {
     let idx = index.to_u64()
+    let active = h.last_draw > completed || h.last_flush > completed
     if sampler {
         let off = h.samplers.slot_offset(index)?
         let buf = h.samplers.buffer.raw
@@ -431,12 +429,7 @@ pub fn DescriptorHeap.clear_slot(
         if !was_live && !has_queued {
             return false
         }
-        let need_gpu = (was_live && h.last_draw > completed)
-            || (!was_live && h.samplers.busy_until[idx] > completed)
-            || has_queued
-        if was_live && h.last_draw > h.samplers.busy_until[idx] {
-            h.samplers.busy_until[idx] = h.last_draw
-        }
+        let need_gpu = active || has_queued
         h.samplers.live[idx] = false
         if need_gpu {
             let blank = h.samplers.blank.clone()
@@ -456,12 +449,7 @@ pub fn DescriptorHeap.clear_slot(
         if !was_live && !has_queued {
             return false
         }
-        let need_gpu = (was_live && h.last_draw > completed)
-            || (!was_live && h.images.busy_until[idx] > completed)
-            || has_queued
-        if was_live && h.last_draw > h.images.busy_until[idx] {
-            h.images.busy_until[idx] = h.last_draw
-        }
+        let need_gpu = active || has_queued
         h.images.live[idx] = false
         if need_gpu {
             let blank = h.images.blank.clone()
@@ -648,6 +636,10 @@ pub fn Gpu.flush_heap(
     g.heap.flush_buffers = bufs
     g.heap.flush_regions = regions
     g.heap.flushes += 1
+    let upcoming = g.upcoming()
+    if upcoming > g.heap.last_flush {
+        g.heap.last_flush = upcoming
+    }
     o.heap_copy_wrote()
 }
 
