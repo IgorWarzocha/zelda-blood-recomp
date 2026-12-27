@@ -64,7 +64,7 @@ pub fn apply_button_glyphs(
         return
     }
     let full_tag = tag_of(slots, 10)
-    let ext_name = "External_${full_tag}.bfotf.zs"
+    let ext_name = "External_v2_${full_tag}.bfotf.zs"
     let ext_path = std.path.join(cache_dir, ext_name)
     if ensure_external_font(rom, cache_dir, ext_name, ext_path, slots) {
         rom.override_file(EXTERNAL_FONT, ext_path) catch {
@@ -420,22 +420,80 @@ priv fn patch_otf_cmap(otf: [u8], slots: [u8; 10]) -> Vec<u8> fails { GlyphError
     let .Some((seg_idx, seg_start, seg_end, old_delta)) = seg_found else {
         fail .BadFormat { why: "Format 4 missing button glyph segment" }
     }
-    let count = (seg_end - seg_start + 1).to_u64()
-    let new_f4_len = f4_len + count * 2
+    let btn_min: u16 = BUTTON_CODEPOINTS[0]
+    let btn_max: u16 = BUTTON_CODEPOINTS[9]
+    let btn_count = (btn_max - btn_min + 1).to_u64()
+
+    // Rebuild segments, splitting only `btn_min..=btn_max` (13 codepoints) into a
+    // glyphIdArray segment so the resulting cmap stays smaller than the original
+    // and fits in place without growing the BFOTF past ResourceSizeTable limits.
+    let seg_starts = Vec.new<u16>()
+    let seg_ends = Vec.new<u16>()
+    let seg_deltas = Vec.new<u16>()
+    let seg_is_btn = Vec.new<bool>()
+    for s in 0..sc {
+        if s == seg_idx {
+            if seg_start < btn_min {
+                seg_starts.push(seg_start)
+                seg_ends.push(btn_min - 1)
+                seg_deltas.push(old_delta)
+                seg_is_btn.push(false)
+            }
+            seg_starts.push(btn_min)
+            seg_ends.push(btn_max)
+            seg_deltas.push(0u16)
+            seg_is_btn.push(true)
+            if seg_end > btn_max {
+                seg_starts.push(btn_max + 1)
+                seg_ends.push(seg_end)
+                seg_deltas.push(old_delta)
+                seg_is_btn.push(false)
+            }
+        } else {
+            let ro = u16_be(cmap, range_base + 2 * s)?
+            if ro != 0 { fail .BadFormat { why: "unexpected non-zero idRangeOffset in Format 4" } }
+            seg_starts.push(u16_be(cmap, start_base + 2 * s)?)
+            seg_ends.push(u16_be(cmap, end_base + 2 * s)?)
+            seg_deltas.push(u16_be(cmap, delta_base + 2 * s)?)
+            seg_is_btn.push(false)
+        }
+    }
+
+    let new_sc = seg_starts.len()
+    let pow2: u64 = 1
+    let entry_sel: u16 = 0
+    while pow2 * 2 <= new_sc {
+        pow2 *= 2
+        entry_sel += 1
+    }
+    let search_range = (pow2 * 2).to_u16()
+    let range_shift = (new_sc * 2 - pow2 * 2).to_u16()
+    let new_f4_len = 16 + 8 * new_sc + btn_count * 2
     if new_f4_len > 0xFFFF { fail .BadFormat { why: "Format 4 overflow" } }
 
-    // Build updated Format 4 subtable with explicit glyphIdArray for the button segment.
     let new_f4 = Vec.with_capacity<u8>(new_f4_len)
-    for i in 0..f4_len { new_f4.push(cmap[f4_off + i]) }
-    put_u16_be(mut new_f4, 2, new_f4_len.to_u16())
-    let local_delta = 16 + 4 * sc + 2 * seg_idx
-    let local_range = 16 + 6 * sc + 2 * seg_idx
-    put_u16_be(mut new_f4, local_delta, 0u16)
-    put_u16_be(mut new_f4, local_range, (f4_len - local_range).to_u16())
+    push_u16_be(mut new_f4, 4u16)
+    push_u16_be(mut new_f4, new_f4_len.to_u16())
+    push_u16_be(mut new_f4, 0u16)
+    push_u16_be(mut new_f4, (new_sc * 2).to_u16())
+    push_u16_be(mut new_f4, search_range)
+    push_u16_be(mut new_f4, entry_sel)
+    push_u16_be(mut new_f4, range_shift)
+    for s in 0..new_sc { push_u16_be(mut new_f4, seg_ends[s]) }
+    push_u16_be(mut new_f4, 0u16)
+    for s in 0..new_sc { push_u16_be(mut new_f4, seg_starts[s]) }
+    for s in 0..new_sc { push_u16_be(mut new_f4, seg_deltas[s]) }
+    for s in 0..new_sc {
+        if seg_is_btn[s] {
+            push_u16_be(mut new_f4, ((new_sc - s) * 2).to_u16())
+        } else {
+            push_u16_be(mut new_f4, 0u16)
+        }
+    }
 
-    let gids = Vec.with_capacity<u16>(count)
-    for k in 0..count {
-        let cp = seg_start + k.to_u16()
+    let gids = Vec.with_capacity<u16>(btn_count)
+    for k in 0..btn_count {
+        let cp = btn_min + k.to_u16()
         gids.push(cp.wrapping_add(old_delta))
     }
     for idx in 0..10u64 {
@@ -443,36 +501,35 @@ priv fn patch_otf_cmap(otf: [u8], slots: [u8; 10]) -> Vec<u8> fails { GlyphError
         if target >= 10 { continue }
         let dst_cp = BUTTON_CODEPOINTS[idx]
         let src_cp = BUTTON_CODEPOINTS[target]
-        gids[(dst_cp - seg_start).to_u64()] = src_cp.wrapping_add(old_delta)
+        gids[(dst_cp - btn_min).to_u64()] = src_cp.wrapping_add(old_delta)
     }
-    for k in 0..count { push_u16_be(mut new_f4, gids[k]) }
+    for k in 0..btn_count { push_u16_be(mut new_f4, gids[k]) }
 
-    // Rebuild cmap table, replacing Format 4 in place when at end or appending it.
-    let new_cmap = Vec.new<u8>()
-    let new_f4_off: u64 = if f4_off + f4_len == cmap.len() {
-        for i in 0..f4_off { new_cmap.push(cmap[i]) }
-        f4_off
-    } else {
-        for i in 0..cmap.len() { new_cmap.push(cmap[i]) }
-        cmap.len()
-    }
+    // Emit compact Unicode-only cmap (pid=0/eid=3 + pid=3/eid=1 sharing Format 4).
+    let new_cmap = Vec.with_capacity<u8>(20 + new_f4.len())
+    push_u16_be(mut new_cmap, 0u16)
+    push_u16_be(mut new_cmap, 2u16)
+    push_u16_be(mut new_cmap, 0u16); push_u16_be(mut new_cmap, 3u16)
+    new_cmap.push(0); new_cmap.push(0); new_cmap.push(0); new_cmap.push(20)
+    push_u16_be(mut new_cmap, 3u16); push_u16_be(mut new_cmap, 1u16)
+    new_cmap.push(0); new_cmap.push(0); new_cmap.push(0); new_cmap.push(20)
     for i in 0..new_f4.len() { new_cmap.push(new_f4[i]) }
-    if new_f4_off != f4_off {
-        for i in 0..nsub {
-            let rec = 4 + i * 8
-            if u32_be(new_cmap.view_of(), rec + 4)?.to_u64() == f4_off {
-                put_u32_be(mut new_cmap, rec + 4, new_f4_off.to_u32())
-            }
-        }
-    }
 
-    // Append updated cmap table to the end of the OTF (4-byte aligned) and update checksums.
-    let out = Vec.with_capacity<u8>(otf.len() + new_cmap.len() + 8)
+    // Write in place whenever the new cmap fits inside the original table slot so
+    // the total OTF/BFOTF byte size never grows past the game's ResourceSizeTable.
+    let out = Vec.with_capacity<u8>(if new_cmap.len() <= cmap_len { otf.len() } else { otf.len() + new_cmap.len() + 8 })
     for i in 0..otf.len() { out.push(otf[i]) }
-    while out.len() % 4 != 0 { out.push(0) }
-    let new_cmap_off = out.len()
-    for i in 0..new_cmap.len() { out.push(new_cmap[i]) }
-    while out.len() % 4 != 0 { out.push(0) }
+    let new_cmap_off: u64 = if new_cmap.len() <= cmap_len {
+        for i in 0..new_cmap.len() { out[cmap_off + i] = new_cmap[i] }
+        for i in new_cmap.len()..cmap_len { out[cmap_off + i] = 0 }
+        cmap_off
+    } else {
+        while out.len() % 4 != 0 { out.push(0) }
+        let at = out.len()
+        for i in 0..new_cmap.len() { out.push(new_cmap[i]) }
+        while out.len() % 4 != 0 { out.push(0) }
+        at
+    }
 
     put_u32_be(mut out, cmap_dir + 4, sfnt_checksum(new_cmap.view_of()))
     put_u32_be(mut out, cmap_dir + 8, new_cmap_off.to_u32())
@@ -746,10 +803,10 @@ test "patch_otf_cmap remaps button codepoints and preserves valid OTF checksum" 
     let patched = patch_otf_cmap(otf.view_of(), slots)?
     assert sfnt_checksum(patched.view_of()) == 0xB1B0_AFBAu32
 
-    // Read new cmap and verify glyph IDs for 0xE040..0xE046
+    // Read new cmap (2 subtables = 20-byte header) and verify glyph IDs for 0xE040..0xE046
     let new_cmap_off = u32_be(patched.view_of(), 20)?.to_u64()
-    let f4 = new_cmap_off + 12
-    // glyphIdArray starts at f4 + 32 (original f4_len)
+    let f4 = new_cmap_off + 20
+    // Format 4 has 2 segments (0xE040..0xE04C and 0xFFFF): header + arrays = 16 + 8*2 = 32
     let gid_arr = f4 + 32
     // Original gids: 0xE040(A)=6, 0xE041(B)=7, 0xE042(X)=8, 0xE043(Y)=9, 0xE044(L)=10, 0xE045(R)=11, 0xE046(ZL)=12
     assert u16_be(patched.view_of(), gid_arr + 0 * 2)? == 7  // A slot -> B glyph
