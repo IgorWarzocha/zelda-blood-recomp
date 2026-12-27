@@ -3,11 +3,54 @@ namespace rt_module
 // NSO0 header validation, layout sizing, segment placement, BSS clearing,
 // SHA-256 segment hash verification, build-id extraction, and ExeFS intake.
 
+pub const LZ4_ERR_CORRUPT: i64 = -1
 pub const NSO_ERR_HASH_BASE: i64 = -40
 pub const NSO_BUILD_ID_OFF: u64 = 0x40
 pub const NSO_BUILD_ID_LEN: u64 = 32
 pub const NSO_HASH_OFF: u64 = 0xa0
 const EXEFS_SLACK: u64 = 1u64 << 20
+
+/// Decompresses an LZ4 raw block from `src[src_off..src_off+src_len]` into the
+/// independently bounded slice `dst[dst_off..dst_off+dst_len]`.
+/// Returns bytes written or `LZ4_ERR_CORRUPT` (-1).
+pub fn decompress_range(
+    src: [u8],
+    src_off: u64,
+    src_len: u64,
+    mut dst: [u8],
+    dst_off: u64,
+    dst_len: u64
+) -> i64 {
+    if src_off > src.len() || src_len > src.len() - src_off {
+        return LZ4_ERR_CORRUPT
+    }
+    if dst_off > dst.len() || dst_len > dst.len() - dst_off {
+        return LZ4_ERR_CORRUPT
+    }
+    if dst_len > std.i64.MAX.to_u64() {
+        return LZ4_ERR_CORRUPT
+    }
+    let decoded = lz4.decompress_block_slice(
+        src[src_off..(src_off + src_len)],
+        mut dst[dst_off..(dst_off + dst_len)]
+    ) catch {
+        lz4.Error.Truncated
+        | lz4.Error.Corrupt
+        | lz4.Error.OutputTooLarge
+        | lz4.Error.BadMagic
+        | lz4.Error.UnsupportedVersion
+        | lz4.Error.UnsupportedFeature
+        | lz4.Error.HeaderChecksumMismatch
+        | lz4.Error.ChecksumMismatch => return LZ4_ERR_CORRUPT
+    }
+    decoded.to_i64()
+}
+
+/// Decompresses an LZ4 raw block from `src` into `dst`.
+/// Returns the exact number of bytes written, or `LZ4_ERR_CORRUPT` (-1).
+pub fn decompress_block(src: [u8], mut dst: [u8]) -> i64 {
+    decompress_range(src, 0, src.len(), mut dst, 0, dst.len())
+}
 
 @repr(C) @derive(Copy, Eq)
 pub struct NsoInfo {
@@ -116,8 +159,20 @@ pub fn nso_place(raw: [u8], mut image: [u8]) -> i64 {
             return NSO_ERR_SEG_IMG_BASE - index.to_i64()
         }
         if compressed {
-            let decoded = decompress_range(raw, file_off, file_len, mut image, mem_off, size)
-            if decoded != size.to_i64() {
+            let decoded = lz4.decompress_block_slice(
+                raw[file_off..(file_off + file_len)],
+                mut image[mem_off..(mem_off + size)]
+            ) catch {
+                lz4.Error.Truncated
+                | lz4.Error.Corrupt
+                | lz4.Error.OutputTooLarge
+                | lz4.Error.BadMagic
+                | lz4.Error.UnsupportedVersion
+                | lz4.Error.UnsupportedFeature
+                | lz4.Error.HeaderChecksumMismatch
+                | lz4.Error.ChecksumMismatch => return NSO_ERR_LZ4_BASE - index.to_i64()
+            }
+            if decoded != size {
                 return NSO_ERR_LZ4_BASE - index.to_i64()
             }
         } else {

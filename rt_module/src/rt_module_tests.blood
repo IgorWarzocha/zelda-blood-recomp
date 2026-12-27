@@ -265,12 +265,21 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     assert(decompress_block(lit, mut out1) == 5)
     assert(out1[0] == 'H' && out1[4] == 'o')
 
-    // 2) Overlapping RLE: literal 'A' (1 byte) + match offset=1, len=4+6=10 + 0-lit end => 11 'A's
+    // 2) Overlapping RLE: offset=1, literal 'A' + match len=4+6=10 + 0-lit end => 11 'A's
     let rle = [0x16u8, 0x41u8, 0x01u8, 0x00u8, 0x00u8]
     let out2 = [0u8; 11]
     assert(decompress_block(rle, mut out2) == 11)
     for i in 0u64..11 {
         assert(out2[i] == 'A')
+    }
+
+    // 2a) Overlapping RLE with offset=2 ("AB" repeated 6 times = 12 bytes)
+    let rle2 = [0x26u8, 0x41u8, 0x42u8, 0x02u8, 0x00u8, 0x00u8]
+    let out_rle2 = [0u8; 12]
+    assert(decompress_block(rle2, mut out_rle2) == 12)
+    for i in 0u64..12 {
+        let expected: u8 = if (i & 1) == 0 { 'A' } else { 'B' }
+        assert(out_rle2[i] == expected)
     }
 
     // 2b) Extended literal (15 + 1 = 16) + extended match (15 + 4 + 1 = 20) + trailing literal
@@ -285,15 +294,73 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     assert(decompress_block(ext, mut out_ext) == 37)
     assert(out_ext[0] == 'B' && out_ext[35] == 'B' && out_ext[36] == 'C')
 
-    // 3) Empty input
+    // 2c) Multi-hundred-byte round-trip exercising SIMD fast path + non-overlapping/RLE matches
+    let large_plain: Vec<u8> = Vec.with_capacity(512)
+    for i in 0u64..512 {
+        let v: u8 = if i < 200 {
+            (0x30 + (i % 13)).to_u8()
+        } else if i < 350 {
+            0x5au8
+        } else {
+            (i & 0xff).to_u8()
+        }
+        large_plain.push(v)
+    }
+    let large_comp = lz4.compress_block(large_plain)?
+    let large_out: Vec<u8> = Vec.with_capacity(512)
+    for _ in 0u64..512 { large_out.push(0) }
+    assert(decompress_block(large_comp, mut large_out) == 512)
+    assert(large_out[0..512].eq(large_plain[0..512]))
+
+    // 3) Zero-length inputs (both empty slice and canonical 0x00 block)
     let empty: [u8; 0] = []
     let out3: [u8; 0] = []
     assert(decompress_block(empty, mut out3) == 0)
+    let canon_empty = [0x00u8]
+    assert(decompress_block(canon_empty, mut out3) == 0)
+    let non_empty_dst = [0xeeu8; 8]
+    assert(decompress_block(empty, mut non_empty_dst) == 0)
+    assert(non_empty_dst[0] == 0xeeu8)
+    assert(decompress_block(lit, mut out3) == LZ4_ERR_CORRUPT)
 
     // 4) Zero match offset is rejected
-    let bad = [0x10u8, 0x41u8, 0x00u8, 0x00u8]
+    let bad_zero_off = [0x10u8, 0x41u8, 0x00u8, 0x00u8, 0x00u8]
     let out4 = [0u8; 16]
-    assert(decompress_block(bad, mut out4) == LZ4_ERR_CORRUPT)
+    assert(decompress_block(bad_zero_off, mut out4) == LZ4_ERR_CORRUPT)
+
+    // 5) Back-reference past start of block is rejected (and cannot read prior buffer bytes)
+    let bad_past_start = [0x10u8, 0x41u8, 0x02u8, 0x00u8, 0x00u8]
+    assert(decompress_block(bad_past_start, mut out4) == LZ4_ERR_CORRUPT)
+    let guarded_dst = [0x99u8; 32]
+    assert(decompress_range(bad_past_start, 0, bad_past_start.len(), mut guarded_dst, 16, 16) == LZ4_ERR_CORRUPT)
+    assert(guarded_dst[15] == 0x99u8)
+
+    // 6) Truncated inputs: literal payload, extended literal length, 1-byte offset,
+    //    extended match length, and match without trailing literal token
+    let trunc_lit = [0x50u8, 0x48u8, 0x65u8]
+    assert(decompress_block(trunc_lit, mut out4) == LZ4_ERR_CORRUPT)
+    let trunc_lit_ext = [0xf0u8]
+    assert(decompress_block(trunc_lit_ext, mut out4) == LZ4_ERR_CORRUPT)
+    let trunc_lit_ext255 = [0xf0u8, 0xffu8]
+    assert(decompress_block(trunc_lit_ext255, mut out4) == LZ4_ERR_CORRUPT)
+    let trunc_offset = [0x10u8, 0x41u8, 0x01u8]
+    assert(decompress_block(trunc_offset, mut out4) == LZ4_ERR_CORRUPT)
+    let trunc_match_ext = [0x1fu8, 0x41u8, 0x01u8, 0x00u8]
+    assert(decompress_block(trunc_match_ext, mut out4) == LZ4_ERR_CORRUPT)
+    let trunc_after_match = [0x10u8, 0x41u8, 0x01u8, 0x00u8]
+    assert(decompress_block(trunc_after_match, mut out4) == LZ4_ERR_CORRUPT)
+
+    // 7) Insufficient destination capacity (literals and matches)
+    let short_lit_dst = [0u8; 4]
+    assert(decompress_block(lit, mut short_lit_dst) == LZ4_ERR_CORRUPT)
+    let short_rle_dst = [0u8; 10]
+    assert(decompress_block(rle, mut short_rle_dst) == LZ4_ERR_CORRUPT)
+
+    // 8) Out-of-bounds range offsets/lengths rejected cleanly
+    assert(decompress_range(lit, 7, 0, mut out4, 0, 16) == LZ4_ERR_CORRUPT)
+    assert(decompress_range(lit, 0, 7, mut out4, 0, 16) == LZ4_ERR_CORRUPT)
+    assert(decompress_range(lit, 0, lit.len(), mut out4, 17, 0) == LZ4_ERR_CORRUPT)
+    assert(decompress_range(lit, 0, lit.len(), mut out4, 12, 5) == LZ4_ERR_CORRUPT)
 }
 
 test "validate_layout and high-level validate_entries error paths" {
@@ -360,6 +427,119 @@ test "nso0 decoding, lz4 decompression, sha256 hash verification, and build-id" 
     // Wrong layout size fails ImageSize
     let size_res = try decode_nso(raw, .Main, 0x4000)
     assert(size_res.err() == .Some(.ImageSize { name: .Main, image: 0x3000, layout: 0x4000 }))
+}
+
+test "nso0 lz4 segment isolation, exact length, zero-length, and multi-segment compression" {
+    // 1) All 3 segments compressed with pkg/lz4 + SHA-256 hashes verified
+    let plain_nso = build_synthetic_nso(false, false, false, -1, true, true, false, 0x44u8)
+    let text = plain_nso[0x100..0x200]
+    let ro = plain_nso[0x200..0xa00]
+    let data = plain_nso[0xa00..0xc00]
+
+    let c_text = lz4.compress_block(text)?
+    let c_ro = lz4.compress_block(ro)?
+    let c_data = lz4.compress_block(data)?
+
+    let t_off: u64 = 0x100
+    let r_off: u64 = t_off + c_text.len()
+    let d_off: u64 = r_off + c_ro.len()
+    let total: u64 = d_off + c_data.len()
+    let multi: Vec<u8> = Vec.with_capacity(total)
+    for _ in 0..total { multi.push(0) }
+    put_bytes(mut multi, 0x00, b"NSO0")
+    // flags: compress seg 0,1,2 (0x07) | verify hashes seg 0,1,2 (0x38)
+    put_u32(mut multi, 0x0c, 0x3fu32)
+    put_u32(mut multi, 0x10, t_off.to_u32()); put_u32(mut multi, 0x14, 0x0000); put_u32(mut multi, 0x18, 0x0100)
+    put_u32(mut multi, 0x20, r_off.to_u32()); put_u32(mut multi, 0x24, 0x1000); put_u32(mut multi, 0x28, 0x0800)
+    put_u32(mut multi, 0x30, d_off.to_u32()); put_u32(mut multi, 0x34, 0x2000); put_u32(mut multi, 0x38, 0x0200)
+    put_u32(mut multi, 0x3c, 0x0200)
+    put_u32(mut multi, 0x60, c_text.len().to_u32())
+    put_u32(mut multi, 0x64, c_ro.len().to_u32())
+    put_u32(mut multi, 0x68, c_data.len().to_u32())
+    put_bytes(mut multi, 0xa0, std.crypto.sha256(text))
+    put_bytes(mut multi, 0xc0, std.crypto.sha256(ro))
+    put_bytes(mut multi, 0xe0, std.crypto.sha256(data))
+    put_bytes(mut multi, t_off, c_text)
+    put_bytes(mut multi, r_off, c_ro)
+    put_bytes(mut multi, d_off, c_data)
+
+    let decoded_multi = decode_nso(multi, .Main, 0x3000)?
+    assert(decoded_multi.bytes[0x0000..0x0100].eq(text))
+    assert(decoded_multi.bytes[0x1000..0x1800].eq(ro))
+    assert(decoded_multi.bytes[0x2000..0x2200].eq(data))
+
+    // 2) Segment isolation: compressed .rodata (mem_off=0x1000) trying to back-reference
+    //    before its segment base into .text must fail with LoadError.Lz4 { segment: 1 }
+    //    Payload: 1 literal 'X' + match offset=0x1000 (reaches into .text if unbounded!) + 0-lit tail
+    let cross_seg_ro = [0x10u8, 0x58u8, 0x00u8, 0x10u8, 0x00u8]
+    let iso_total: u64 = 0x100 + 0x100 + cross_seg_ro.len() + 0x200
+    let iso_nso: Vec<u8> = Vec.with_capacity(iso_total)
+    for _ in 0..iso_total { iso_nso.push(0) }
+    put_bytes(mut iso_nso, 0x00, b"NSO0")
+    put_u32(mut iso_nso, 0x0c, 0x02u32) // only .rodata compressed
+    put_u32(mut iso_nso, 0x10, 0x100); put_u32(mut iso_nso, 0x14, 0x0000); put_u32(mut iso_nso, 0x18, 0x0100)
+    put_u32(mut iso_nso, 0x20, 0x200); put_u32(mut iso_nso, 0x24, 0x1000); put_u32(mut iso_nso, 0x28, 5)
+    let iso_d_off: u64 = 0x200 + cross_seg_ro.len()
+    put_u32(mut iso_nso, 0x30, iso_d_off.to_u32()); put_u32(mut iso_nso, 0x34, 0x2000); put_u32(mut iso_nso, 0x38, 0x0200)
+    put_u32(mut iso_nso, 0x3c, 0x0200)
+    put_u32(mut iso_nso, 0x64, cross_seg_ro.len().to_u32())
+    put_bytes(mut iso_nso, 0x100, text)
+    put_bytes(mut iso_nso, 0x200, cross_seg_ro)
+    put_bytes(mut iso_nso, iso_d_off, data)
+    let iso_res = try decode_nso(iso_nso, .Main, 0x3000)
+    assert(iso_res.err() == .Some(.Lz4 { name: .Main, segment: 1 }))
+
+    // 3) Exact segment length enforcement: valid LZ4 decoding to 4 bytes when header says 0x100
+    let short_text = [0x40u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8]
+    let short_total: u64 = 0x100 + short_text.len() + 0x800 + 0x200
+    let short_nso: Vec<u8> = Vec.with_capacity(short_total)
+    for _ in 0..short_total { short_nso.push(0) }
+    put_bytes(mut short_nso, 0x00, b"NSO0")
+    put_u32(mut short_nso, 0x0c, 0x01u32) // .text compressed
+    put_u32(mut short_nso, 0x10, 0x100); put_u32(mut short_nso, 0x14, 0x0000); put_u32(mut short_nso, 0x18, 0x0100)
+    let sr_off: u64 = 0x100 + short_text.len()
+    let sd_off: u64 = sr_off + 0x800
+    put_u32(mut short_nso, 0x20, sr_off.to_u32()); put_u32(mut short_nso, 0x24, 0x1000); put_u32(mut short_nso, 0x28, 0x0800)
+    put_u32(mut short_nso, 0x30, sd_off.to_u32()); put_u32(mut short_nso, 0x34, 0x2000); put_u32(mut short_nso, 0x38, 0x0200)
+    put_u32(mut short_nso, 0x3c, 0x0200)
+    put_u32(mut short_nso, 0x60, short_text.len().to_u32())
+    put_bytes(mut short_nso, 0x100, short_text)
+    put_bytes(mut short_nso, sr_off, ro)
+    put_bytes(mut short_nso, sd_off, data)
+    let short_res = try decode_nso(short_nso, .Main, 0x3000)
+    assert(short_res.err() == .Some(.Lz4 { name: .Main, segment: 0 }))
+
+    // 4) Zero-length compressed segment: empty payload with size 0 succeeds; non-empty payload fails
+    let z_nso: Vec<u8> = Vec.with_capacity(0x100 + 0x100 + 0x200)
+    for _ in 0..(0x100u64 + 0x100 + 0x200) { z_nso.push(0) }
+    put_bytes(mut z_nso, 0x00, b"NSO0")
+    put_u32(mut z_nso, 0x0c, 0x02u32) // .rodata compressed with size=0, file_len=0
+    put_u32(mut z_nso, 0x10, 0x100); put_u32(mut z_nso, 0x14, 0x0000); put_u32(mut z_nso, 0x18, 0x0100)
+    put_u32(mut z_nso, 0x20, 0x200); put_u32(mut z_nso, 0x24, 0x1000); put_u32(mut z_nso, 0x28, 0)
+    put_u32(mut z_nso, 0x30, 0x200); put_u32(mut z_nso, 0x34, 0x2000); put_u32(mut z_nso, 0x38, 0x0200)
+    put_u32(mut z_nso, 0x3c, 0x0200)
+    put_u32(mut z_nso, 0x64, 0)
+    put_bytes(mut z_nso, 0x100, text)
+    put_bytes(mut z_nso, 0x200, data)
+    let z_img = decode_nso(z_nso, .Main, 0x3000)?
+    assert(z_img.bytes[0x0000..0x0100].eq(text))
+    assert(z_img.bytes[0x2000..0x2200].eq(data))
+
+    // Non-empty compressed payload (2 bytes -> 1 literal 'A') into size=0 fails .Lz4 { segment: 1 }
+    let z_bad: Vec<u8> = Vec.with_capacity(0x100 + 0x100 + 2 + 0x200)
+    for _ in 0..(0x100u64 + 0x100 + 2 + 0x200) { z_bad.push(0) }
+    put_bytes(mut z_bad, 0x00, b"NSO0")
+    put_u32(mut z_bad, 0x0c, 0x02u32)
+    put_u32(mut z_bad, 0x10, 0x100); put_u32(mut z_bad, 0x14, 0x0000); put_u32(mut z_bad, 0x18, 0x0100)
+    put_u32(mut z_bad, 0x20, 0x200); put_u32(mut z_bad, 0x24, 0x1000); put_u32(mut z_bad, 0x28, 0)
+    put_u32(mut z_bad, 0x30, 0x202); put_u32(mut z_bad, 0x34, 0x2000); put_u32(mut z_bad, 0x38, 0x0200)
+    put_u32(mut z_bad, 0x3c, 0x0200)
+    put_u32(mut z_bad, 0x64, 2)
+    put_bytes(mut z_bad, 0x100, text)
+    put_bytes(mut z_bad, 0x200, [0x10u8, 0x41u8])
+    put_bytes(mut z_bad, 0x202, data)
+    let z_bad_res = try decode_nso(z_bad, .Main, 0x3000)
+    assert(z_bad_res.err() == .Some(.Lz4 { name: .Main, segment: 1 }))
 }
 
 test "full mod0 elf64 load, relocations, overrides/observers, patches, and MemFs exefs" {

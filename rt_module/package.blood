@@ -1,3 +1,4 @@
 Package {
     name: "rt_module"
+    deps: [Dep { name: "lz4", source: .Blood }]
 }
