@@ -233,6 +233,7 @@ priv fn World.note_capture_frame(mut w: World) needs { std.sys.Clock, std.sys.St
     let d_tex_prom = tex.promoted.saturating_sub(w.probe.prev_tex.promoted)
     let d_tex_save = tex.saved.saturating_sub(w.probe.prev_tex.saved)
     let d_tex_inv = tex.invalidated.saturating_sub(w.probe.prev_tex.invalidated)
+    let d_tex_rel = tex.relocated.saturating_sub(w.probe.prev_tex.relocated)
     let d_pool_add = space.pool_add.saturating_sub(w.probe.prev_space.pool_add)
     let d_pool_rem = space.pool_rem.saturating_sub(w.probe.prev_space.pool_rem)
     let d_pool_red = space.pool_redir.saturating_sub(w.probe.prev_space.pool_redir)
@@ -291,8 +292,11 @@ priv fn World.note_capture_frame(mut w: World) needs { std.sys.Clock, std.sys.St
         if d_tcopy_b != 0 {
             text.push(" tcopy_b=$d_tcopy_b tcopy_j=$d_tcopy_j tcopy_kib=$d_tcopy_kib")
         }
-        if d_tex_new != 0 || d_tex_ev != 0 || d_tex_up != 0 || d_tex_pull != 0 || d_tex_prom != 0 || d_tex_save != 0 || d_tex_inv != 0 {
+        if d_tex_new != 0 || d_tex_ev != 0 || d_tex_up != 0 || d_tex_pull != 0 || d_tex_prom != 0 || d_tex_save != 0 || d_tex_inv != 0 || d_tex_rel != 0 {
             text.push(" tex_new=$d_tex_new tex_ev=$d_tex_ev tex_up=$d_tex_up tex_pull=$d_tex_pull tex_prom=$d_tex_prom tex_save=$d_tex_save tex_inv=$d_tex_inv")
+            if d_tex_rel != 0 {
+                text.push(" tex_rel=$d_tex_rel")
+            }
         }
         if d_pool_add != 0 || d_pool_rem != 0 || d_pool_red != 0 || d_chunk_in != 0 || d_chunk_out != 0 {
             text.push(" pool_add=$d_pool_add pool_rem=$d_pool_rem pool_red=$d_pool_red chunk_in=$d_chunk_in chunk_out=$d_chunk_out")
@@ -354,6 +358,7 @@ fn World.is_ahead_of(w: World, f: nvn_api.Front, m: nvn_api.Moment) -> bool {
 /// What follows sees everything that was done before, on any queue.
 fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     w.card.flush_uploads()?
+    w.card.just_dropped.clear()
     w.card.recorder.barrier(mut w.card.gpu, ALL_BARRIERS)?
     w.card.verdicts.clear()
     w.card.mesh_sizes.clear()
@@ -410,6 +415,7 @@ fn World.report(
     let to = w.card.space.span(mut w.card.gpu, address, REPORT_BYTES)?
     if w.card.upload_overlaps_place(to.place, to.bytes) {
         w.card.flush_uploads()?
+    w.card.just_dropped.clear()
     }
     if head.op == .ReportSamples {
         w.card.recorder.report_samples(mut w.card.gpu, to)?
@@ -467,6 +473,7 @@ fn World.show(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } fails { gpu.Error } {
     w.lin_r8_checked = false
     w.card.flush_uploads()?
+    w.card.just_dropped.clear()
     w.passed[shown.line().to_u64()] = shown.count()
     w.card.written.clear()
     if w.scene.take() is .Some(s) {
@@ -569,6 +576,7 @@ fn World.submit(
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     let sub_t0: u64 = if w.probe.active { std.sys.Clock.now() } else { 0 }
     w.card.flush_uploads()?
+    w.card.just_dropped.clear()
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
     w.card.textures.set_bound_wait(w.card.space.memory.bound_wait())

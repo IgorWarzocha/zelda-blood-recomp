@@ -52,6 +52,7 @@ pub struct TextureStats {
     pub promoted: u64 = 0
     pub saved: u64 = 0
     pub invalidated: u64 = 0
+    pub relocated: u64 = 0
 }
 
 pub struct Textures {
@@ -196,6 +197,86 @@ priv fn Textures.settle_in(mut t: Textures, id: u64) {
             t.near.insert(bucket, list)
         }
     }
+}
+
+/// Check whether live texture `old_id` can be relocated in place to
+/// `(new_place, new_bytes)` without recreating its `VkImage` or re-decoding.
+/// Returns `old_place` so the caller can prove exact guest-byte equality before
+/// calling `commit_relocate`.
+pub fn Textures.relocation_source(
+    t: Textures,
+    old_id: u64,
+    desc: guest_layout.TexDesc,
+    new_place: u64,
+    new_bytes: u64
+) -> Option<u64> {
+    if old_id >= t.all.len() || (new_place & gpu.GUEST_PLACE) == 0 || new_bytes == 0 {
+        return .None
+    }
+    let x = t.all[old_id]
+    if !x.live || x.hidden || x.drawn || x.desc != desc {
+        return .None
+    }
+    if !x.stale.is_empty() || !x.pulls.is_empty() || !x.shared.is_empty() {
+        return .None
+    }
+    for w in x.written {
+        if w != 0 { return .None }
+    }
+    for u in x.unsaved {
+        if u { return .None }
+    }
+    if x.spans.len() != 1 {
+        return .None
+    }
+    let old_span = x.spans[0]
+    if (old_span.place & gpu.GUEST_PLACE) == 0 || old_span.bytes != new_bytes || old_span.bytes != x.layout.size {
+        return .None
+    }
+    if old_span.place == new_place {
+        return .None
+    }
+    if t.named.lookup(Name { place: new_place, desc }).is_some() {
+        return .None
+    }
+    .Some(old_span.place)
+}
+
+/// Move `old_id`'s guest-memory indexing from its old span to `new_spans` after
+/// exact byte equality has been proved, reusing its decoded `VkImage` and views.
+pub fn Textures.commit_relocate(mut t: Textures, old_id: u64, move new_spans: Vec<gpu.Span>) {
+    let old_span = t.all[old_id].spans[0]
+    let desc = t.all[old_id].desc
+    let old_name = Name { place: old_span.place, desc }
+    if t.named.lookup(old_name) == .Some(old_id) {
+        let _ = t.named.remove(old_name)
+    }
+    for bucket in old_span.place / NEAR..(old_span.place + old_span.bytes - 1) / NEAR + 1 {
+        if t.near.remove(bucket) is .Some(list) {
+            let rest: Vec<u64> = []
+            for x in list {
+                if x != old_id { rest.push(x) }
+            }
+            if !rest.is_empty() {
+                t.near.insert(bucket, rest)
+            }
+        }
+    }
+    let new_place = new_spans[0].place
+    t.all[old_id].spans = new_spans
+    t.all[old_id].users += 1
+    t.named.insert(Name { place: new_place, desc }, old_id)
+    t.settle_in(old_id)
+    if !t.linear_r8.is_empty() {
+        let new_off = new_place & ~gpu.GUEST_PLACE
+        for i in 0..t.linear_r8.len() {
+            if t.linear_r8[i].id == old_id {
+                t.linear_r8[i].guest_offset = new_off
+                break
+            }
+        }
+    }
+    t.stats.relocated += 1
 }
 
 /// The texture described, made if there is none. Pair with `let_go`.
