@@ -26,6 +26,10 @@ priv fn edge_or_border(mode: u32) -> bool {
     mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE || mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
 }
 
+priv fn repeating(mode: u32) -> bool {
+    mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_REPEAT || mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
+}
+
 /// The sampler as the driver should get it: settings it cannot honour refused,
 /// and values that make no difference made equal.
 pub fn plain_sampler(
@@ -76,7 +80,9 @@ pub fn plain_sampler(
         || s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_OPAQUE_BLACK
         || s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_OPAQUE_WHITE
         || s.border_color == vulkan_sys.VK_BORDER_COLOR_INT_CUSTOM_EXT
-    if average && least > made.max_anisotropy && !texels && !whole && s.compare_enable == 0
+    let trilinear = s.mipmap_mode == vulkan_sys.VK_SAMPLER_MIPMAP_MODE_LINEAR
+    let safe_for_af = s.anisotropy_enable != 0 || (trilinear && repeating(s.address_mode_u) && repeating(s.address_mode_v))
+    if average && least > made.max_anisotropy && safe_for_af && !texels && !whole && s.compare_enable == 0
         && s.min_filter == linear && s.mag_filter == linear && s.max_lod > std.num.max(s.min_lod, 0.0) {
         made.anisotropy_enable = 1
         made.max_anisotropy = least
