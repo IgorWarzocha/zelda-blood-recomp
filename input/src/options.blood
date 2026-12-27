@@ -51,7 +51,7 @@ pub fn Options.of(values: Map<str, str>) -> Options {
         mouse_speed: number(values, "MOUSE_SENS", 1.0, 0.0, 10.0),
         motion: values.lookup("MOTION") != .Some("0"),
         handheld: values.lookup("OPERATION_MODE") == .Some("handheld"),
-        rumble_triggers: values.lookup("RUMBLE_TRIGGERS") == .Some("1"),
+        rumble_triggers: values.lookup("RUMBLE_TRIGGERS") != .Some("0"),
         rumble_hd: values.lookup("RUMBLE_HD") != .Some("off"),
         rumble_curve: number(values, "RUMBLE_CURVE", 0.6, 0.2, 1.5),
         rumble_strength: number(values, "RUMBLE_STRENGTH", 130.0, 0.0, 300.0) / 100.0

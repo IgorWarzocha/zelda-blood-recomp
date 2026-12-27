@@ -196,6 +196,7 @@ fn Pads.take(mut p: Pads, id: u32) needs { sdl_sys.Sdl3, std.sys.Stdio } {
     }
     if p.pad is .Some(open) {
         let _ = sdl_sys.Sdl3.gamepad_rumble(open.handle, 0, 0, 0)
+        if open.info.triggers != 0 { let _ = sdl_sys.Sdl3.gamepad_rumble_triggers(open.handle, 0, 0, 0) }
         sdl_sys.Sdl3.close_gamepad(open.handle)
         if next.is_none() { std.sys.Stdio.eprintln("input: the gamepad is gone") }
     }
@@ -205,7 +206,15 @@ fn Pads.take(mut p: Pads, id: u32) needs { sdl_sys.Sdl3, std.sys.Stdio } {
     if next is .Some(handle) {
         let info = sdl_sys.Sdl3.gamepad_info(handle)
         p.pad = .Some(OpenPad { handle, info })
-        let can = if info.is_switch != 0 { "HD rumble" } else if info.rumbles != 0 { "rumble" } else { "no rumble" }
+        let can = if info.is_switch != 0 {
+            "HD rumble"
+        } else if info.rumbles != 0 && info.triggers != 0 {
+            "rumble + triggers"
+        } else if info.rumbles != 0 {
+            "rumble"
+        } else {
+            "no rumble"
+        }
         let feels = if info.senses != 0 { "motion" } else { "no motion" }
         std.sys.Stdio.eprintln("input: gamepad ${p.name_of(id)} ($can, $feels)")
     }
@@ -291,9 +300,13 @@ pub fn Pads.shake(mut p: Pads, shake: Shake, options: Options, now: u64) needs {
             return
         }
     }
-    if open.info.rumbles == 0 { return }
-    if sdl_sys.Sdl3.gamepad_rumble(open.handle, shake.low, shake.high, shake.ms) { p.still_at = 0 }
-    if options.rumble_triggers { let _ = sdl_sys.Sdl3.gamepad_rumble_triggers(open.handle, shake.high, shake.ms) }
+    if open.info.rumbles == 0 && open.info.triggers == 0 { return }
+    if open.info.rumbles != 0 {
+        if sdl_sys.Sdl3.gamepad_rumble(open.handle, shake.low, shake.high, shake.ms) { p.still_at = 0 }
+    }
+    if options.rumble_triggers && open.info.triggers != 0 {
+        let _ = sdl_sys.Sdl3.gamepad_rumble_triggers(open.handle, shake.trig_left, shake.trig_right, shake.ms)
+    }
 }
 
 /// A Switch controller goes on until told otherwise.

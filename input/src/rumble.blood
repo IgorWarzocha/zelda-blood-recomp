@@ -36,6 +36,8 @@ const REPEAT_NS: u64 = 50_000_000
 pub struct Shake {
     pub low: u16
     pub high: u16
+    pub trig_left: u16
+    pub trig_right: u16
     pub sides: [Vibration; 2]
     pub ms: u32
 }
@@ -57,7 +59,7 @@ fn Rumble.new() -> Rumble {
         sides: still,
         at: [0, 0],
         allowed: true,
-        sent: Shake { low: 0, high: 0, sides: still, ms: 0 },
+        sent: Shake { low: 0, high: 0, trig_left: 0, trig_right: 0, sides: still, ms: 0 },
         sent_at: 0,
         due: .None
     }
@@ -74,8 +76,8 @@ fn Rumble.set(mut r: Rumble, side: u64, wanted: Vibration, now: u64, options: Op
 fn Rumble.update(mut r: Rumble, now: u64, options: Options) {
     let strength = options.rumble_strength
     let curve = options.rumble_curve
-    let low: f32 = 0.0
-    let high: f32 = 0.0
+    let side_low: [f32; 2] = [0.0, 0.0]
+    let side_high: [f32; 2] = [0.0, 0.0]
     let sides = [Vibration.still(), Vibration.still()]
     for i in 0..2u64 {
         if !r.allowed || r.at[i] == 0 || now.saturating_sub(r.at[i]) > VIBRATION_NS { continue }
@@ -85,8 +87,8 @@ fn Rumble.update(mut r: Rumble, now: u64, options: Options) {
         // The heavy motor takes the deep share of both bands, the light one the rest.
         let light_a = lightness(v.low_hz)
         let light_b = lightness(v.high_hz)
-        low = std.f32.max(low, length(a * (1.0 - light_a), b * (1.0 - light_b)))
-        high = std.f32.max(high, length(a * light_a, b * light_b))
+        side_low[i] = length(a * (1.0 - light_a), b * (1.0 - light_b))
+        side_high[i] = length(a * light_a, b * light_b)
         sides[i] = Vibration {
             low: motor(a, curve, strength).to_f32() / 65535.0,
             low_hz: v.low_hz,
@@ -94,10 +96,23 @@ fn Rumble.update(mut r: Rumble, now: u64, options: Options) {
             high_hz: v.high_hz
         }
     }
+    // Preserve left/right stereo weighting across the heavy (left) and light (right) grip motors,
+    // while keeping symmetric two-sided hits at 100% full punch.
+    let low = std.f32.max(side_low[0], side_low[1] * 0.65)
+    let high = std.f32.max(std.f32.max(side_high[1], side_high[0] * 0.65), side_low[1] * 0.25)
+    // Independent stereo impulse triggers: each trigger carries its own side's crisp high-band
+    // detail plus a touch of low-band impact weight.
+    let tl = length(side_high[0] * 0.90, side_low[0] * 0.30)
+    let tr = length(side_high[1] * 0.90, side_low[1] * 0.30)
     let on_low = motor(unit(low), curve, strength)
     let on_high = motor(unit(high), curve, strength)
-    let on = on_low != 0 || on_high != 0
-    let shake = Shake { low: on_low, high: on_high, sides, ms: if on { 250 } else { 0 } }
+    let on_tl = motor(unit(tl), curve, strength)
+    let on_tr = motor(unit(tr), curve, strength)
+    let on = on_low != 0 || on_high != 0 || on_tl != 0 || on_tr != 0
+    let shake = Shake {
+        low: on_low, high: on_high, trig_left: on_tl, trig_right: on_tr,
+        sides, ms: if on { 250 } else { 0 }
+    }
     let since = now.saturating_sub(r.sent_at)
     if shake != r.sent {
         if on && since < CHANGE_NS { return }

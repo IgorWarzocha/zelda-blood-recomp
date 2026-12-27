@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <linux/input.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
 
 // Flat event kind tags matching `sdl_sys.EVENT_*` constants in Blood.
 enum {
@@ -344,6 +351,8 @@ typedef struct ZsdlPadInfo {
     uint32_t is_switch;
     uint32_t senses;
     uint32_t id;
+    uint32_t triggers;
+    uint32_t _pad;
 } ZsdlPadInfo;
 
 typedef struct ZsdlPadState {
@@ -357,7 +366,7 @@ typedef struct ZsdlPadMotion {
     float rotation[3];
 } ZsdlPadMotion;
 
-_Static_assert(sizeof(ZsdlPadInfo) == 32, "ZsdlPadInfo must be 32 bytes");
+_Static_assert(sizeof(ZsdlPadInfo) == 40, "ZsdlPadInfo must be 40 bytes");
 _Static_assert(sizeof(ZsdlPadState) == 32, "ZsdlPadState must be 32 bytes");
 _Static_assert(sizeof(ZsdlPadMotion) == 24, "ZsdlPadMotion must be 24 bytes");
 _Static_assert(SDL_GAMEPAD_BUTTON_COUNT <= 32, "a bit for each button");
@@ -365,6 +374,138 @@ _Static_assert(SDL_GAMEPAD_BUTTON_COUNT <= 32, "a bit for each button");
 static SDL_Gamepad *pad_of(uint64_t gamepad) {
     return (SDL_Gamepad *)(uintptr_t)gamepad;
 }
+
+#ifdef __linux__
+enum { ZSDL_TRIG_SLOTS = 8 };
+
+typedef struct {
+    SDL_Gamepad *pad;
+    int fd;
+    int effect_id;
+    bool checked;
+    bool supported;
+} ZsdlLinuxTriggers;
+
+static ZsdlLinuxTriggers zsdl_linux_triggers[ZSDL_TRIG_SLOTS];
+
+static bool zsdl_linux_driver_mode3(const char *dev_path) {
+    if (dev_path == NULL) {
+        return false;
+    }
+    const char *node = strrchr(dev_path, '/');
+    node = node ? node + 1 : dev_path;
+    char sysfs[256];
+    int n = SDL_snprintf(sysfs, sizeof(sysfs),
+                         "/sys/class/input/%s/device/device/driver/module/parameters/trigger_rumble_mode",
+                         node);
+    if (n <= 0 || (size_t)n >= sizeof(sysfs)) {
+        return false;
+    }
+    int fd = open(sysfs, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    char buf[16];
+    ssize_t got = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (got <= 0) {
+        return false;
+    }
+    buf[got] = '\0';
+    return atoi(buf) == 3;
+}
+
+static ZsdlLinuxTriggers *zsdl_linux_trigger_slot(SDL_Gamepad *pad) {
+    ZsdlLinuxTriggers *empty = NULL;
+    for (int i = 0; i < ZSDL_TRIG_SLOTS; i++) {
+        if (zsdl_linux_triggers[i].pad == pad) {
+            return &zsdl_linux_triggers[i];
+        }
+        if (zsdl_linux_triggers[i].pad == NULL && empty == NULL) {
+            empty = &zsdl_linux_triggers[i];
+        }
+    }
+    if (empty == NULL) {
+        return NULL;
+    }
+    empty->pad = pad;
+    empty->fd = -1;
+    empty->effect_id = -1;
+    empty->checked = false;
+    empty->supported = false;
+    return empty;
+}
+
+static bool zsdl_linux_trigger_init(SDL_Gamepad *pad, ZsdlLinuxTriggers *slot) {
+    if (slot->checked) {
+        return slot->supported;
+    }
+    slot->checked = true;
+    const char *path = SDL_GetGamepadPath(pad);
+    if (!zsdl_linux_driver_mode3(path)) {
+        return false;
+    }
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    slot->fd = fd;
+    slot->effect_id = -1;
+    slot->supported = true;
+    return true;
+}
+
+static bool zsdl_linux_trigger_rumble(SDL_Gamepad *pad, uint16_t left, uint16_t right, uint32_t ms) {
+    ZsdlLinuxTriggers *slot = zsdl_linux_trigger_slot(pad);
+    if (slot == NULL || !zsdl_linux_trigger_init(pad, slot)) {
+        return false;
+    }
+    struct ff_effect eff;
+    memset(&eff, 0, sizeof(eff));
+    eff.type = FF_RUMBLE;
+    eff.id = (int16_t)slot->effect_id;
+    eff.direction = 0x8000;
+    uint32_t dur = (left == 0 && right == 0) ? 10 : (ms > 32767 ? 32767 : ms);
+    eff.replay.length = (uint16_t)dur;
+    eff.replay.delay = 0;
+    // Keep magnitude >= 1 so ff-memless preserves direction=0x8000 when zeroing;
+    // 1 * 100 / 65535 == 0 in xone/xpadneo 0..100 motor scaling.
+    eff.u.rumble.strong_magnitude = left ? left : 1;
+    eff.u.rumble.weak_magnitude = right ? right : 1;
+    if (ioctl(slot->fd, EVIOCSFF, &eff) < 0) {
+        eff.id = -1;
+        if (ioctl(slot->fd, EVIOCSFF, &eff) < 0) {
+            return false;
+        }
+    }
+    slot->effect_id = eff.id;
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EV_FF;
+    ev.code = (uint16_t)eff.id;
+    ev.value = 1;
+    return write(slot->fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev);
+}
+
+static void zsdl_linux_trigger_close(SDL_Gamepad *pad) {
+    for (int i = 0; i < ZSDL_TRIG_SLOTS; i++) {
+        if (zsdl_linux_triggers[i].pad == pad) {
+            if (zsdl_linux_triggers[i].fd >= 0) {
+                if (zsdl_linux_triggers[i].supported) {
+                    (void)zsdl_linux_trigger_rumble(pad, 0, 0, 0);
+                }
+                if (zsdl_linux_triggers[i].effect_id >= 0) {
+                    (void)ioctl(zsdl_linux_triggers[i].fd, EVIOCRMFF, zsdl_linux_triggers[i].effect_id);
+                }
+                close(zsdl_linux_triggers[i].fd);
+            }
+            memset(&zsdl_linux_triggers[i], 0, sizeof(zsdl_linux_triggers[i]));
+            zsdl_linux_triggers[i].fd = -1;
+            zsdl_linux_triggers[i].effect_id = -1;
+        }
+    }
+}
+#endif
 
 // How many gamepads there are, at most `cap`; -1 when SDL cannot tell.
 int32_t zsdl_gamepads(uint32_t *ids, size_t cap) {
@@ -398,7 +539,11 @@ uint64_t zsdl_open_gamepad(uint32_t id) {
 }
 
 void zsdl_close_gamepad(uint64_t gamepad) {
-    SDL_CloseGamepad(pad_of(gamepad));
+    SDL_Gamepad *pad = pad_of(gamepad);
+#ifdef __linux__
+    zsdl_linux_trigger_close(pad);
+#endif
+    SDL_CloseGamepad(pad);
 }
 
 void zsdl_gamepad_info(uint64_t gamepad, ZsdlPadInfo *info) {
@@ -407,19 +552,30 @@ void zsdl_gamepad_info(uint64_t gamepad, ZsdlPadInfo *info) {
     };
     SDL_Gamepad *pad = pad_of(gamepad);
     SDL_GamepadType type = SDL_GetGamepadType(pad);
+    SDL_PropertiesID props = SDL_GetGamepadProperties(pad);
     info->steam = SDL_GetGamepadSteamHandle(pad);
     info->vendor = SDL_GetGamepadVendor(pad);
     info->labels = 0;
     for (int i = 0; i < 4; i++) {
         info->labels |= (uint32_t)SDL_GetGamepadButtonLabel(pad, faces[i]) << (8 * i);
     }
-    info->rumbles = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+    info->rumbles = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+    info->triggers = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
+#ifdef __linux__
+    if (!info->triggers) {
+        ZsdlLinuxTriggers *slot = zsdl_linux_trigger_slot(pad);
+        if (slot != NULL && zsdl_linux_trigger_init(pad, slot)) {
+            info->triggers = 1;
+        }
+    }
+#endif
     info->is_switch = type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
         || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
         || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
         || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
     info->senses = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
     info->id = SDL_GetGamepadID(pad);
+    info->_pad = 0;
 }
 
 void zsdl_gamepad_state(uint64_t gamepad, ZsdlPadState *state) {
@@ -455,8 +611,16 @@ int32_t zsdl_gamepad_rumble(uint64_t gamepad, uint16_t low, uint16_t high, uint3
     return SDL_RumbleGamepad(pad_of(gamepad), low, high, ms);
 }
 
-int32_t zsdl_gamepad_rumble_triggers(uint64_t gamepad, uint16_t both, uint32_t ms) {
-    return SDL_RumbleGamepadTriggers(pad_of(gamepad), both, both, ms);
+int32_t zsdl_gamepad_rumble_triggers(uint64_t gamepad, uint16_t left, uint16_t right, uint32_t ms) {
+    SDL_Gamepad *pad = pad_of(gamepad);
+    if (SDL_RumbleGamepadTriggers(pad, left, right, ms)) {
+        return 1;
+    }
+#ifdef __linux__
+    return zsdl_linux_trigger_rumble(pad, left, right, ms) ? 1 : 0;
+#else
+    return 0;
+#endif
 }
 
 int32_t zsdl_gamepad_effect(uint64_t gamepad, const uint8_t *packet, size_t size) {

@@ -35,7 +35,7 @@ const ROWS: [(u64, str, str, str, str, str, bool); 18] = [
     (2, "VOLUME", "Volume", "100", "0..100/5", "audio", false),
     (2, "RUMBLE_STRENGTH", "Rumble", "130", "0..300/10", "input", false),
     (2, "RUMBLE_CURVE", "Rumble curve", "0.6", "0.2..1.5/0.1", "input", false),
-    (2, "RUMBLE_TRIGGERS", "Trigger rumble", "0", "0|1", "input", false),
+    (2, "RUMBLE_TRIGGERS", "Trigger rumble", "1", "0|1", "input", false),
     (2, "RUMBLE_HD", "HD rumble", "auto", "auto|off", "input", false),
     (3, "PAD_LAYOUT", "Pad layout", "auto", "auto|nintendo|xbox_action|xbox|xbox_prompts", "input", false),
     (3, "PAD_GLYPHS", "Button glyphs", "auto", "auto|xbox|nintendo", "input", true),

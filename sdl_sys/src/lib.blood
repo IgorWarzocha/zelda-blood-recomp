@@ -100,6 +100,9 @@ pub struct PadInfo {
     /// Has a gyroscope and an accelerometer.
     pub senses: u32 = 0
     pub id: u32 = 0
+    /// Has independent left/right impulse trigger motors.
+    pub triggers: u32 = 0
+    pub _pad: u32 = 0
 }
 
 /// What a gamepad's player does right now.
@@ -147,7 +150,7 @@ pub extern service Sdl3Raw {
     fn gamepad_sense(gamepad: u64, on: i32) -> i32 = "zsdl_gamepad_sense";
     fn gamepad_motion(gamepad: u64, mut motion: PadMotion) -> i32 = "zsdl_gamepad_motion";
     fn gamepad_rumble(gamepad: u64, low: u16, high: u16, ms: u32) -> i32 = "zsdl_gamepad_rumble";
-    fn gamepad_rumble_triggers(gamepad: u64, both: u16, ms: u32) -> i32 = "zsdl_gamepad_rumble_triggers";
+    fn gamepad_rumble_triggers(gamepad: u64, left: u16, right: u16, ms: u32) -> i32 = "zsdl_gamepad_rumble_triggers";
     fn gamepad_effect(gamepad: u64, packet: [u8]) -> i32 = "zsdl_gamepad_effect";
     fn hold_mouse(window: u64, on: i32) -> i32 = "zsdl_hold_mouse";
 }
@@ -187,7 +190,7 @@ pub service Sdl3 {
     fn gamepad_motion(gamepad: Gamepad) -> Option<PadMotion>;
     /// These three say whether the gamepad took it.
     fn gamepad_rumble(gamepad: Gamepad, low: u16, high: u16, ms: u32) -> bool;
-    fn gamepad_rumble_triggers(gamepad: Gamepad, both: u16, ms: u32) -> bool;
+    fn gamepad_rumble_triggers(gamepad: Gamepad, left: u16, right: u16, ms: u32) -> bool;
     fn gamepad_effect(gamepad: Gamepad, packet: [u8]) -> bool;
     /// Keep the mouse in the window, hidden, and report only how far it moves.
     fn hold_mouse(window: WindowHandle, on: bool) -> bool;
@@ -365,8 +368,8 @@ pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
         Sdl3Raw.gamepad_rumble(gamepad.raw, low, high, ms) != 0
     }
 
-    fn gamepad_rumble_triggers(gamepad: Gamepad, both: u16, ms: u32) -> bool {
-        Sdl3Raw.gamepad_rumble_triggers(gamepad.raw, both, ms) != 0
+    fn gamepad_rumble_triggers(gamepad: Gamepad, left: u16, right: u16, ms: u32) -> bool {
+        Sdl3Raw.gamepad_rumble_triggers(gamepad.raw, left, right, ms) != 0
     }
 
     fn gamepad_effect(gamepad: Gamepad, packet: [u8]) -> bool {
