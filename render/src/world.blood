@@ -49,6 +49,55 @@ fn IdleStats.new(enabled: bool) -> IdleStats {
     }
 }
 
+/// Zero-idle-overhead per-frame and 1 Hz capture diagnostics enabled only while
+/// video recording is active, mirrored straight into `<stem>.log`.
+struct CaptureProbe {
+    active: bool
+    rframe: u64
+    last_frame_ns: u64
+    sec_start_ns: u64
+    sec_frames: u64
+    sec_idle_ns: u64
+    sec_gate_ns: u64
+    sec_sub_ns: u64
+    sec_draws: u64
+    sec_disps: u64
+    frame_idle_ns: u64
+    frame_gate_ns: u64
+    frame_sub_ns: u64
+    frame_submits: u64
+    frame_draws: u64
+    frame_disps: u64
+    gate_t0: u64
+    prev_tex: graphics.TextureStats
+    prev_astc: gpu.AstcStats
+    prev_tile: gpu.TileStats
+    prev_space: graphics.SpaceStats
+    prev_sh_prep: u64
+    prev_sh_var: u64
+    prev_pipe: u64
+    prev_mbar: u64
+    prev_ibar: u64
+    prev_ifb: u64
+}
+
+fn CaptureProbe.new() -> CaptureProbe {
+    CaptureProbe {
+        active: false, rframe: 0, last_frame_ns: 0, sec_start_ns: 0,
+        sec_frames: 0, sec_idle_ns: 0, sec_gate_ns: 0, sec_sub_ns: 0, sec_draws: 0, sec_disps: 0,
+        frame_idle_ns: 0, frame_gate_ns: 0, frame_sub_ns: 0, frame_submits: 0, frame_draws: 0, frame_disps: 0,
+        gate_t0: 0,
+        prev_tex: graphics.TextureStats {}, prev_astc: gpu.AstcStats {}, prev_tile: gpu.TileStats {},
+        prev_space: graphics.SpaceStats {}, prev_sh_prep: 0, prev_sh_var: 0, prev_pipe: 0,
+        prev_mbar: 0, prev_ibar: 0, prev_ifb: 0
+    }
+}
+
+priv fn fmt_ms1(ns: u64) -> str {
+    let tenths = ns / 100_000
+    "${tenths / 10}.${tenths % 10}"
+}
+
 /// Everything draws of any queue need.
 linear struct World {
     card: Card
@@ -83,6 +132,7 @@ linear struct World {
     /// How often each complaint came up.
     complaints: Map<str, u64>
     idle_stats: IdleStats
+    probe: CaptureProbe
     /// Whether `refresh_linear_r8` already ran in the current frame.
     lin_r8_checked: bool
     /// Frame counter for opt-in `ZELDA_GPU_SHADER_STATS=1` sampling.
@@ -109,7 +159,166 @@ fn World.new(
         card, shaders, base, pipelines, scene, fsr_want, fsr_sharpness, upscaler_setup, upscaler_failed, fsr_active, layouts: Layouts.new(), upper_left: false, near_is_zero: false
         draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
         frame: .None, spare: Vec.with_capacity(3), returned, watch, screen, complaints: Map.new()
-        idle_stats: IdleStats.new(stats_enabled), lin_r8_checked: false, shader_frames: 0
+        idle_stats: IdleStats.new(stats_enabled), probe: CaptureProbe.new(), lin_r8_checked: false, shader_frames: 0
+    }
+}
+
+/// Enable or disable per-frame capture telemetry when video recording starts/stops.
+fn World.set_capture_probe(mut w: World, active: bool) needs { std.sys.Clock } {
+    if w.probe.active == active { return }
+    w.probe.active = active
+    w.card.recorder.set_capture_stats(active)
+    if !active {
+        w.probe.gate_t0 = 0
+        return
+    }
+    let now = std.sys.Clock.now()
+    let (tex, astc, tile) = w.card.textures.capture_stats()
+    let space = w.card.space.capture_stats()
+    let (mbar, ibar, ifb, _) = w.card.recorder.barrier_stats()
+    w.probe.rframe = 0
+    w.probe.last_frame_ns = now
+    w.probe.sec_start_ns = now
+    w.probe.sec_frames = 0
+    w.probe.sec_idle_ns = 0
+    w.probe.sec_gate_ns = 0
+    w.probe.sec_sub_ns = 0
+    w.probe.sec_draws = 0
+    w.probe.sec_disps = 0
+    w.probe.frame_idle_ns = 0
+    w.probe.frame_gate_ns = 0
+    w.probe.frame_sub_ns = 0
+    w.probe.frame_submits = 0
+    w.probe.frame_draws = 0
+    w.probe.frame_disps = 0
+    w.probe.gate_t0 = 0
+    w.probe.prev_tex = tex
+    w.probe.prev_astc = astc
+    w.probe.prev_tile = tile
+    w.probe.prev_space = space
+    w.probe.prev_sh_prep = w.shaders.live_prepared
+    w.probe.prev_sh_var = w.shaders.variants_compiled
+    w.probe.prev_pipe = w.pipelines.live_linked
+    w.probe.prev_mbar = mbar
+    w.probe.prev_ibar = ibar
+    w.probe.prev_ifb = ifb
+}
+
+/// Emit compact per-frame capture diagnostics for any hitch or resource/upload
+/// transition, plus a 1 Hz summary heartbeat, while video recording is active.
+priv fn World.note_capture_frame(mut w: World) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let dt_ns = now.saturating_sub(w.probe.last_frame_ns)
+    w.probe.last_frame_ns = now
+    w.probe.rframe += 1
+
+    let (tex, astc, tile) = w.card.textures.capture_stats()
+    let space = w.card.space.capture_stats()
+    let (mbar, ibar, ifb, _) = w.card.recorder.barrier_stats()
+    let sh_prep = w.shaders.live_prepared
+    let sh_var = w.shaders.variants_compiled
+    let pipe = w.pipelines.live_linked
+
+    let d_astc_a = astc.async_batches.saturating_sub(w.probe.prev_astc.async_batches)
+    let d_astc_s = astc.sync_batches.saturating_sub(w.probe.prev_astc.sync_batches)
+    let d_astc_j = astc.total_jobs.saturating_sub(w.probe.prev_astc.total_jobs)
+    let d_astc_kib = astc.total_bytes.saturating_sub(w.probe.prev_astc.total_bytes) >> 10
+    let d_tcopy_b = tile.batches.saturating_sub(w.probe.prev_tile.batches)
+    let d_tcopy_j = tile.total_jobs.saturating_sub(w.probe.prev_tile.total_jobs)
+    let d_tcopy_kib = tile.total_bytes.saturating_sub(w.probe.prev_tile.total_bytes) >> 10
+    let d_tex_new = tex.opened.saturating_sub(w.probe.prev_tex.opened)
+    let d_tex_ev = tex.evicted.saturating_sub(w.probe.prev_tex.evicted)
+    let d_tex_up = tex.uploaded.saturating_sub(w.probe.prev_tex.uploaded)
+    let d_tex_pull = tex.pulled.saturating_sub(w.probe.prev_tex.pulled)
+    let d_tex_prom = tex.promoted.saturating_sub(w.probe.prev_tex.promoted)
+    let d_tex_save = tex.saved.saturating_sub(w.probe.prev_tex.saved)
+    let d_tex_inv = tex.invalidated.saturating_sub(w.probe.prev_tex.invalidated)
+    let d_pool_add = space.pool_add.saturating_sub(w.probe.prev_space.pool_add)
+    let d_pool_rem = space.pool_rem.saturating_sub(w.probe.prev_space.pool_rem)
+    let d_pool_red = space.pool_redir.saturating_sub(w.probe.prev_space.pool_redir)
+    let d_chunk_in = space.chunks_shared.saturating_sub(w.probe.prev_space.chunks_shared)
+    let d_chunk_out = space.chunks_unbound.saturating_sub(w.probe.prev_space.chunks_unbound)
+    let d_sh_prep = sh_prep.saturating_sub(w.probe.prev_sh_prep)
+    let d_sh_var = sh_var.saturating_sub(w.probe.prev_sh_var)
+    let d_pipe = pipe.saturating_sub(w.probe.prev_pipe)
+    let d_mbar = mbar.saturating_sub(w.probe.prev_mbar)
+    let d_ibar = ibar.saturating_sub(w.probe.prev_ibar)
+    let d_ifb = ifb.saturating_sub(w.probe.prev_ifb)
+
+    w.probe.prev_tex = tex
+    w.probe.prev_astc = astc
+    w.probe.prev_tile = tile
+    w.probe.prev_space = space
+    w.probe.prev_sh_prep = sh_prep
+    w.probe.prev_sh_var = sh_var
+    w.probe.prev_pipe = pipe
+    w.probe.prev_mbar = mbar
+    w.probe.prev_ibar = ibar
+    w.probe.prev_ifb = ifb
+
+    let f_idle = w.probe.frame_idle_ns
+    let f_gate = w.probe.frame_gate_ns
+    let f_sub = w.probe.frame_sub_ns
+    let f_submits = w.probe.frame_submits
+    let f_draws = w.probe.frame_draws
+    let f_disps = w.probe.frame_disps
+    w.probe.frame_idle_ns = 0
+    w.probe.frame_gate_ns = 0
+    w.probe.frame_sub_ns = 0
+    w.probe.frame_submits = 0
+    w.probe.frame_draws = 0
+    w.probe.frame_disps = 0
+
+    w.probe.sec_frames += 1
+    w.probe.sec_idle_ns += f_idle
+    w.probe.sec_gate_ns += f_gate
+    w.probe.sec_sub_ns += f_sub
+    w.probe.sec_draws += f_draws
+    w.probe.sec_disps += f_disps
+
+    let has_resource = d_astc_a != 0 || d_astc_s != 0 || d_tcopy_b != 0
+        || d_tex_new != 0 || d_tex_ev != 0 || d_tex_up != 0 || d_tex_pull != 0
+        || d_tex_prom != 0 || d_tex_save != 0
+        || d_pool_add != 0 || d_pool_rem != 0 || d_pool_red != 0
+        || d_chunk_in != 0 || d_chunk_out != 0
+        || d_sh_prep != 0 || d_sh_var != 0 || d_pipe != 0
+    let is_slow = dt_ns >= 20_000_000 || f_sub >= 4_000_000 || f_gate >= 2_000_000
+    if is_slow || has_resource {
+        let text = "cap.frame rf=${w.probe.rframe} dt_ms=${fmt_ms1(dt_ns)} idle_ms=${fmt_ms1(f_idle)} sub_ms=${fmt_ms1(f_sub)} gate_ms=${fmt_ms1(f_gate)} sub=$f_submits draws=$f_draws disp=$f_disps"
+        if d_astc_a != 0 || d_astc_s != 0 {
+            text.push(" astc_a=$d_astc_a astc_s=$d_astc_s astc_j=$d_astc_j astc_kib=$d_astc_kib")
+        }
+        if d_tcopy_b != 0 {
+            text.push(" tcopy_b=$d_tcopy_b tcopy_j=$d_tcopy_j tcopy_kib=$d_tcopy_kib")
+        }
+        if d_tex_new != 0 || d_tex_ev != 0 || d_tex_up != 0 || d_tex_pull != 0 || d_tex_prom != 0 || d_tex_save != 0 || d_tex_inv != 0 {
+            text.push(" tex_new=$d_tex_new tex_ev=$d_tex_ev tex_up=$d_tex_up tex_pull=$d_tex_pull tex_prom=$d_tex_prom tex_save=$d_tex_save tex_inv=$d_tex_inv")
+        }
+        if d_pool_add != 0 || d_pool_rem != 0 || d_pool_red != 0 || d_chunk_in != 0 || d_chunk_out != 0 {
+            text.push(" pool_add=$d_pool_add pool_rem=$d_pool_rem pool_red=$d_pool_red chunk_in=$d_chunk_in chunk_out=$d_chunk_out")
+        }
+        if d_sh_prep != 0 || d_sh_var != 0 || d_pipe != 0 {
+            text.push(" sh_prep=$d_sh_prep sh_var=$d_sh_var pipe_new=$d_pipe")
+        }
+        if d_mbar != 0 || d_ibar != 0 || d_ifb != 0 {
+            text.push(" mbar=$d_mbar ibar=$d_ibar ifb=$d_ifb")
+        }
+        std.sys.Stdio.eprintln(text)
+    }
+
+    let sec_wall = now.saturating_sub(w.probe.sec_start_ns)
+    if sec_wall >= 1_000_000_000 {
+        let (live_bytes, ret_cnt, ret_bytes) = w.card.textures.memory_totals()
+        std.sys.Stdio.eprintln(
+            "cap.sec frames=${w.probe.sec_frames} wall_ms=${sec_wall / 1_000_000} idle_ms=${fmt_ms1(w.probe.sec_idle_ns)} sub_ms=${fmt_ms1(w.probe.sec_sub_ns)} gate_ms=${fmt_ms1(w.probe.sec_gate_ns)} draws=${w.probe.sec_draws} disp=${w.probe.sec_disps} tex_mib=${live_bytes >> 20} tex_ret=$ret_cnt tex_ret_mib=${ret_bytes >> 20}"
+        )
+        w.probe.sec_start_ns = now
+        w.probe.sec_frames = 0
+        w.probe.sec_idle_ns = 0
+        w.probe.sec_gate_ns = 0
+        w.probe.sec_sub_ns = 0
+        w.probe.sec_draws = 0
+        w.probe.sec_disps = 0
     }
 }
 
@@ -358,6 +567,7 @@ fn World.submit(
     mut w: World,
     f: nvn_api.Front
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
+    let sub_t0: u64 = if w.probe.active { std.sys.Clock.now() } else { 0 }
     w.card.flush_uploads()?
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
@@ -369,6 +579,12 @@ fn World.submit(
     let value = if w.gates.shut.is_some() { w.card.gpu.seal()? } else { w.card.gpu.submit([], .None)? }
     w.card.gpu.collect()?
     w.card.space.collect_imports(mut w.card.gpu)?
+    if w.probe.active {
+        w.probe.frame_sub_ns += std.sys.Clock.now().saturating_sub(sub_t0)
+        w.probe.frame_submits += 1
+        w.probe.frame_draws += w.draws
+        w.probe.frame_disps += w.dispatches
+    }
     if w.card.recorder.shader_stats_enabled {
         if w.card.recorder.shader_take_results(w.card.gpu) is .Some((spans, dropped)) {
             w.report_shader_stats(spans, dropped)
@@ -402,6 +618,9 @@ fn World.submit(
             .Some(gpu.Picture { after: gpu.Wait { semaphore: w.card.gpu.timeline.semaphore, value }, ..p })
         } else { .None }
         let _ = w.screen.send(Frame { picture: ready, interval, shown })
+        if w.probe.active {
+            w.note_capture_frame()
+        }
         if w.idle_stats.enabled {
             let now = std.sys.Clock.now()
             if w.idle_stats.window_start_ns == 0 {

@@ -64,6 +64,8 @@ fn row_of(name: str) -> Option<Row> {
 pub enum Press {
     Menu
     Overlay
+    Screenshot
+    ToggleRecording
     Cancel
     Accept
     Up

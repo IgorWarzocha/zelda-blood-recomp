@@ -60,3 +60,22 @@ test "LogTap mirrors stderr into LogRing and session latest.log" {
         assert text.contains("capture.test: hello")
     }
 }
+
+test "pack_pcm_s16le clamps float samples and writes little-endian signed 16-bit PCM" {
+    let pcm = pack_pcm_s16le([0.0f32, 1.0f32, -1.0f32, 2.5f32, -2.5f32])
+    assert pcm.len() == 10
+    assert pcm[0] == 0 && pcm[1] == 0
+    assert pcm[2] == 0xff && pcm[3] == 0x7f
+    assert pcm[4] == 0x01 && pcm[5] == 0x80
+    assert pcm[6] == 0xff && pcm[7] == 0x7f
+    assert pcm[8] == 0x01 && pcm[9] == 0x80
+}
+
+test "audio_align_first pads late audio and trims early audio cleanly" {
+    // 240 frames at 48 kHz = 5 ms block. Chunk ended 15 ms after origin -> started at +10 ms -> pad 480 frames.
+    assert audio_align_first(1_000_000_000, 1_015_000_000, 240, 48000) == (480, 0)
+    // Chunk ended 2 ms after origin -> started 3 ms before origin -> trim 144 frames.
+    assert audio_align_first(1_000_000_000, 1_002_000_000, 240, 48000) == (0, 144)
+    // Chunk ended before origin -> trim entire block.
+    assert audio_align_first(1_000_000_000, 999_000_000, 240, 48000) == (0, 240)
+}

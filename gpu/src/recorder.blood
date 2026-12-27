@@ -138,6 +138,10 @@ pub struct Recorder {
     cat_copies: u32
     cat_flushes: u32
     /// Opt-in per-shader GPU timestamp profiler (`ZELDA_GPU_SHADER_STATS=1`).
+    /// Enables lightweight barrier/RP counting while video capture is active.
+    capture_stats: bool
+    /// Opt-in `ZELDA_GPU_STATS=1` periodic reporting enabled at startup.
+    stats_report: bool
     pub shader_stats_enabled: bool
     shader_pool: u64
     pub shader_active: bool
@@ -258,6 +262,8 @@ pub fn Recorder.new(mut g: Gpu, hz: u64) -> Recorder needs { vulkan_sys.VulkanRa
         cat_disps: 0
         cat_copies: 0
         cat_flushes: 0
+        capture_stats: false
+        stats_report: g.stats_enabled
         shader_stats_enabled: shader_pool != 0
         shader_pool
         shader_active: false
@@ -552,17 +558,32 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
     r.arena.clear()
     if r.ordering.stats.enabled {
         r.ordering.stats.submits += 1
-        let s = r.ordering.stats
-        if s.submits % 250 == 0 {
-            let sub_ms = if r.time_samples > 0 { r.time_total_ns / (r.time_samples.to_f64() * 1_000_000.0) } else { 0.0 }
-            let int_other = s.end_rp_interrupt - s.end_rp_int_disp - s.end_rp_int_cmp - s.end_rp_int_rep
-                - s.end_rp_int_patch - s.end_rp_int_upload - s.end_rp_int_copy
-            std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} int_disp=${s.end_rp_int_disp} int_cmp=${s.end_rp_int_cmp} int_rep=${s.end_rp_int_rep} int_patch=${s.end_rp_int_patch} int_upload=${s.end_rp_int_upload} int_copy=${s.end_rp_int_copy} int_other=${int_other} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} sub_ms=${sub_ms}")
-            r.ordering.stats = GpuStats { enabled: true }
-            r.time_total_ns = 0.0
-            r.time_samples = 0
+        if r.stats_report {
+            let s = r.ordering.stats
+            if s.submits % 250 == 0 {
+                let sub_ms = if r.time_samples > 0 { r.time_total_ns / (r.time_samples.to_f64() * 1_000_000.0) } else { 0.0 }
+                let int_other = s.end_rp_interrupt - s.end_rp_int_disp - s.end_rp_int_cmp - s.end_rp_int_rep
+                    - s.end_rp_int_patch - s.end_rp_int_upload - s.end_rp_int_copy
+                std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} int_disp=${s.end_rp_int_disp} int_cmp=${s.end_rp_int_cmp} int_rep=${s.end_rp_int_rep} int_patch=${s.end_rp_int_patch} int_upload=${s.end_rp_int_upload} int_copy=${s.end_rp_int_copy} int_other=${int_other} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} sub_ms=${sub_ms}")
+                r.ordering.stats = GpuStats { enabled: true }
+                r.time_total_ns = 0.0
+                r.time_samples = 0
+            }
         }
     }
+}
+
+/// Enable or disable lightweight ordering/barrier stats for active video capture.
+pub fn Recorder.set_capture_stats(mut r: Recorder, active: bool) {
+    if r.capture_stats == active { return }
+    r.capture_stats = active
+    r.ordering.stats.enabled = r.stats_report || active
+}
+
+/// Snapshot `(mem_barriers, img_barriers, img_fallback_mem, rps_opened)` for capture telemetry.
+pub fn Recorder.barrier_stats(r: Recorder) -> (u64, u64, u64, u64) {
+    let s = r.ordering.stats
+    (s.mem_barriers, s.img_barriers, s.img_fallback_mem, s.rps_opened)
 }
 
 /// Begin per-shader GPU timestamp capture for the upcoming frame (`ZELDA_GPU_SHADER_STATS=1`).

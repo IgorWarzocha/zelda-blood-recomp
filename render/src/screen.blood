@@ -227,6 +227,8 @@ priv struct Screen {
     last_video_ns: u64
     /// Video frames skipped because the encoder queue was full.
     backpressure_dropped: u64
+    /// Timestamp of the last displayed game picture while recording (for hitch attribution).
+    last_present_ns: u64
     /// Recycled CPU pixel buffers awaiting reuse.
     pool: Vec<Vec<u8>>
 }
@@ -246,16 +248,16 @@ priv fn Screen.catch_up(mut s: Screen, w: Window) -> bool needs { vulkan_sys.Vul
 }
 
 /// Show what there is, optionally recording a readback copy. Returns
-/// `(displayed, captured)`.
+/// `(displayed, captured, acquire_ns, present_ns)`.
 priv fn Screen.show(
     mut s: Screen,
     w: Window,
     capture: gpu.CaptureRequest
-) -> (bool, bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
+) -> (bool, bool, u64, u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     s.size = w.size.load(.Acquire)
     let (width, height) = ((s.size & 0xffff_ffff).to_u32(), (s.size >> 32).to_u32())
     if width == 0 || height == 0 {
-        return (false, false)
+        return (false, false, 0, 0)
     }
     let (shown, captured) = s.presenter.show_with_capture(width, height, s.overlay, PATIENCE_NS, capture)?
     if s.presenter.lost_surface() {
@@ -265,9 +267,9 @@ priv fn Screen.show(
         .Displayed { acquire_ns, present_ns } => {
             let _ = w.acquire_ns.fetch_add(acquire_ns, .Relaxed)
             let _ = w.present_ns.fetch_add(present_ns, .Relaxed)
-            (true, captured)
+            (true, captured, acquire_ns, present_ns)
         }
-        .Skipped { .. } => (false, captured)
+        .Skipped { .. } => (false, captured, 0, 0)
     }
 }
 
@@ -354,7 +356,7 @@ fn present(
     let s = Screen {
         presenter: p, overlay: .None, size: 0, due: 0,
         screenshot_seen: 0, was_recording: false, last_video_ns: 0,
-        backpressure_dropped: 0, pool: []
+        backpressure_dropped: 0, last_present_ns: 0, pool: []
     }
     let ended = try s.serve(f, w, frames, recycle)
     if ended.is_ok() {
@@ -426,13 +428,29 @@ priv fn Screen.serve(
                     present_ns: now_before,
                     frame_index: next_frame_index
                 }
-                let (displayed, captured) = s.show(w, req)?
+                let (displayed, captured, acq_ns, pres_ns) = s.show(w, req)?
                 if displayed {
                     let now = std.sys.Clock.now()
+                    if rec {
+                        if s.last_present_ns != 0 {
+                            let gap_ns = now.saturating_sub(s.last_present_ns)
+                            if gap_ns >= 25_000_000 {
+                                let gap_t = gap_ns / 100_000
+                                let acq_t = acq_ns / 100_000
+                                let pres_t = pres_ns / 100_000
+                                std.sys.Stdio.eprintln(
+                                    "cap.present gframe=$next_frame_index gap_ms=${gap_t / 10}.${gap_t % 10} acq_ms=${acq_t / 10}.${acq_t % 10} pres_ms=${pres_t / 10}.${pres_t % 10}"
+                                )
+                            }
+                        }
+                        s.last_present_ns = now
+                    } else {
+                        s.last_present_ns = 0
+                    }
                     w.last.store(now, .Relaxed)
                     let _ = w.shown.fetch_add(1, .Relaxed)
                     w.times.with { mut t => if t.len() < MOST_TIMES { t.push(now) } }
-                    if s.overlay is .Some(_) {
+                    if s.overlay is .Some(_) || rec {
                         let (used, there) = s.presenter.memory()
                         w.memory_used.store(used, .Relaxed)
                         w.memory_there.store(there, .Relaxed)
@@ -468,7 +486,7 @@ priv fn Screen.serve(
                         present_ns: std.sys.Clock.now(),
                         frame_index: w.shown.load(.Relaxed)
                     }
-                    let (_, captured) = s.show(w, req)?
+                    let (_, captured, _, _) = s.show(w, req)?
                     if want_screenshot && captured {
                         s.screenshot_seen = shot_seq
                     }

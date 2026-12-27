@@ -108,6 +108,10 @@ linear struct Shaders {
     priv claims: std.sync.Shared<std.sync.Mutex<Claims>>
     priv outcomes: std.sync.Channel<Outcome>
     priv arena: vulkan_sys.CallArena
+    /// Count of live shader prepares that blocked on `.Waiting` during play.
+    live_prepared: u64
+    /// Count of shader variants compiled on-the-fly during draws.
+    variants_compiled: u64
 }
 
 /// `habits` is the file that remembers how shaders were drawn with.
@@ -125,6 +129,7 @@ fn Shaders.new(
         prog_overflow: false
         has_zero_program: false, pairs: Map.new()
         kit, habits: Habits.load(habits), jobs, claims, outcomes, arena: vulkan_sys.CallArena.new()
+        live_prepared: 0, variants_compiled: 0
     }
 }
 
@@ -305,6 +310,7 @@ fn Shaders.prepare(
     if s.all[at].stand is .Waiting {
         s.drain(mut g)?
         if s.all[at].stand is .Waiting {
+            s.live_prepared += 1
             if std.sync.Shared.with_mutex(s.claims, { mut c => c.take(at) }) {
                 let before: Option<(u64, shader.Source)> = if s.all[at].task is .Some(t) {
                     .Some((t, s.all[t].source.clone()))
@@ -354,6 +360,7 @@ fn Shaders.variant(
     }
     let start = std.sys.Clock.now()
     s.facts[facts].add(s.kit, s.all[at].source, at, choice)?
+    s.variants_compiled += 1
     std.sys.Stdio.eprintln("render: translated a shader during a draw, ${(std.sys.Clock.now() - start) / 1000} us")
     if choice != s.facts[facts].guess() {
         s.habits.add(s.all[at].source, choice)

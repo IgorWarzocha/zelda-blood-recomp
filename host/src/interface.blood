@@ -5,7 +5,9 @@ namespace host
 
 const KEY_ESCAPE: u32 = 41
 const KEY_F1: u32 = 58
+const KEY_F8: u32 = 65
 const KEY_F10: u32 = 67
+const KEY_F12: u32 = 69
 
 struct Interface {
     session: player.Session
@@ -35,7 +37,9 @@ fn press_of(event: sdl_sys.ZsdlEvent, open: bool) -> Option<player.Press> {
     let first = event.repeat == 0
     match event.scancode {
         KEY_F1 if first => .Some(.Menu)
+        KEY_F8 if first => .Some(.ToggleRecording)
         KEY_F10 if first => .Some(.Overlay)
+        KEY_F12 if first => .Some(.Screenshot)
         _ if !open => .None
         KEY_ESCAPE if first => .Some(.Cancel)
         40 if first => .Some(.Accept)
@@ -104,9 +108,11 @@ fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
 } {
     let now = std.sys.Clock.now()
     let open = i.session.is_open()
-    let (menu, overlay) = h.pad.with { mut p => p.player.take_wishes() }
-    if menu { h.press(mut s, mut i, .Menu) }
-    if overlay { h.press(mut s, mut i, .Overlay) }
+    let wishes = h.pad.with { mut p => p.player.take_wishes() }
+    if wishes.menu { h.press(mut s, mut i, .Menu) }
+    if wishes.overlay { h.press(mut s, mut i, .Overlay) }
+    if wishes.screenshot { h.press(mut s, mut i, .Screenshot) }
+    if wishes.toggle_recording { h.press(mut s, mut i, .ToggleRecording) }
     if open {
         let held = h.pad.with { mut p => p.player.sample_menu(now).buttons }
         let new = held.difference(i.held)

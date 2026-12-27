@@ -105,12 +105,17 @@ fn World.check_gate(
     }
     if e.is_met(guest.load_shared<u32>(e.address)) {
         w.gates.shut = .None
-        if w.idle_stats.enabled {
-            if w.idle_stats.gate_shut_t0 != 0 {
-                w.idle_stats.gate_shut_ns += std.sys.Clock.now() - w.idle_stats.gate_shut_t0
+        if w.idle_stats.enabled || w.probe.active {
+            let now = std.sys.Clock.now()
+            if w.idle_stats.enabled && w.idle_stats.gate_shut_t0 != 0 {
+                w.idle_stats.gate_shut_ns += now.saturating_sub(w.idle_stats.gate_shut_t0)
                 w.idle_stats.gate_shut_t0 = 0
             }
-            if w.card.gpu.submitted() < w.card.gpu.timeline.signaled {
+            if w.probe.active && w.probe.gate_t0 != 0 {
+                w.probe.frame_gate_ns += now.saturating_sub(w.probe.gate_t0)
+                w.probe.gate_t0 = 0
+            }
+            if w.idle_stats.enabled && w.card.gpu.submitted() < w.card.gpu.timeline.signaled {
                 w.idle_stats.sealed_hands += 1
             }
         }
@@ -125,12 +130,17 @@ fn World.force_gate(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.Vulka
     }
     w.complain("work ahead of an event that did not come", e.address)
     w.gates.shut = .None
-    if w.idle_stats.enabled {
-        if w.idle_stats.gate_shut_t0 != 0 {
-            w.idle_stats.gate_shut_ns += std.sys.Clock.now() - w.idle_stats.gate_shut_t0
+    if w.idle_stats.enabled || w.probe.active {
+        let now = std.sys.Clock.now()
+        if w.idle_stats.enabled && w.idle_stats.gate_shut_t0 != 0 {
+            w.idle_stats.gate_shut_ns += now.saturating_sub(w.idle_stats.gate_shut_t0)
             w.idle_stats.gate_shut_t0 = 0
         }
-        if w.card.gpu.submitted() < w.card.gpu.timeline.signaled {
+        if w.probe.active && w.probe.gate_t0 != 0 {
+            w.probe.frame_gate_ns += now.saturating_sub(w.probe.gate_t0)
+            w.probe.gate_t0 = 0
+        }
+        if w.idle_stats.enabled && w.card.gpu.submitted() < w.card.gpu.timeline.signaled {
             w.idle_stats.sealed_hands += 1
         }
     }

@@ -89,6 +89,16 @@ priv fn cache_slot(address: u64) -> u64 {
     ((address >> 16) ^ (address >> 24)) & CACHE_MASK
 }
 
+/// Cumulative guest-space pool and chunk residency counters for capture telemetry.
+@derive(Copy, Eq)
+pub struct SpaceStats {
+    pub pool_add: u64 = 0
+    pub pool_rem: u64 = 0
+    pub pool_redir: u64 = 0
+    pub chunks_shared: u64 = 0
+    pub chunks_unbound: u64 = 0
+}
+
 pub struct Space {
     pub memory: gpu.GuestMemory
     pub table: gpu.PageTable
@@ -102,14 +112,19 @@ pub struct Space {
     priv cache: Vec<CachedSpan>
     /// Changes whenever an address may mean something else.
     pub revision: u64
+    priv stats: SpaceStats
 }
 
 pub fn Space.new(move memory: gpu.GuestMemory, move table: gpu.PageTable) -> Space {
     let residency = PoolResidency.new(memory.bytes)
     Space {
         memory, table, residency, pools: Map.new(), mappings: [], gaps: []
-        cache: Vec.filled(CACHE_SLOTS, EMPTY_CACHED), revision: 1
+        cache: Vec.filled(CACHE_SLOTS, EMPTY_CACHED), revision: 1, stats: SpaceStats {}
     }
+}
+
+pub fn Space.capture_stats(s: Space) -> SpaceStats {
+    s.stats
 }
 
 /// The first mapping that ends after `address`.
@@ -155,6 +170,7 @@ pub fn Space.add(
     }
     let (id, address, bytes) = (spec.id, spec.address, spec.bytes)
     s.pools.insert(id, Pool { spec, buffer })
+    s.stats.pool_add += 1
     if mapped {
         let home = s.home(id)?
         s.insert(mut g, Mapping { address, bytes, pool: id, offset: 0, home })?
@@ -171,6 +187,7 @@ pub fn Space.remove(
     let .Some(p) = s.pools.remove(id) else {
         fail .Memory
     }
+    s.stats.pool_rem += 1
     let kept: Vec<Mapping> = []
     for m in s.mappings {
         if m.pool == id || (p.spec.address != 0 && m.address >= p.spec.address && m.address < p.spec.address + p.spec.bytes) {
@@ -206,6 +223,7 @@ pub fn Space.redirect(
     to: Option<(u64, u64)>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
     s.cut(address, bytes)
+    s.stats.pool_redir += 1
     if to is .Some((pool, offset)) {
         let home = s.home(pool)?
         s.insert(mut g, Mapping { address, bytes, pool, offset, home })?
@@ -297,6 +315,7 @@ priv fn Space.share_chunks(
         return
     }
     s.memory.share_chunks(mut g, pieces)?
+    s.stats.chunks_shared += pieces.len()
     for piece in pieces {
         let start = piece * gpu.SHARED_BYTES
         let end = std.num.min(start + gpu.SHARED_BYTES, s.memory.bytes)
@@ -425,7 +444,10 @@ pub fn Space.collect_imports(mut s: Space, mut g: gpu.Gpu)
     s.memory.collect(mut g)?
     if s.residency.pending.is_empty() { return }
     let done = s.residency.ready(g.completed)
-    if !done.is_empty() { s.memory.unbind(mut g, done)? }
+    if !done.is_empty() {
+        s.stats.chunks_unbound += done.len()
+        s.memory.unbind(mut g, done)?
+    }
 }
 
 /// The memory at an address, when it is all in one piece.

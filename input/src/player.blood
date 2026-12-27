@@ -7,6 +7,18 @@ const DIRECTION: i32 = 16384
 /// The mouse turns the camera by how far it went over at least this long.
 const MOUSE_SLICE_NS: u64 = 4_000_000
 const MOUSE_STILL_NS: u64 = 100_000_000
+/// Holding the gamepad Share / Capture button this long toggles video recording;
+/// releasing sooner takes a screenshot.
+const CAPTURE_HOLD_NS: u64 = 400_000_000
+
+/// Host-level shortcut actions requested from gamepad chords or the Share button.
+@derive(Copy, Eq)
+pub struct Wishes {
+    pub menu: bool = false
+    pub overlay: bool = false
+    pub screenshot: bool = false
+    pub toggle_recording: bool = false
+}
 
 /// Whether the game gets what the player does.
 @derive(Copy, Eq)
@@ -36,6 +48,10 @@ pub struct Player {
     overlay_chord: ChordLatch
     menu_asked: bool
     overlay_asked: bool
+    capture_down_at: Option<u64>
+    capture_hold_fired: bool
+    screenshot_asked: bool
+    record_asked: bool
 }
 
 pub fn Player.new(options: Options, move route: Route) -> Player {
@@ -54,7 +70,41 @@ pub fn Player.new(options: Options, move route: Route) -> Player {
         menu_chord: ChordLatch.new(),
         overlay_chord: ChordLatch.new(),
         menu_asked: false,
-        overlay_asked: false
+        overlay_asked: false,
+        capture_down_at: .None,
+        capture_hold_fired: false,
+        screenshot_asked: false,
+        record_asked: false
+    }
+}
+
+/// Update the live gamepad snapshot and detect Share/Capture tap (screenshot)
+/// vs hold (toggle video recording) on the window poll cadence.
+pub fn Player.set_pad(mut p: Player, move pad: Option<PadNow>, now: u64) {
+    let held = match pad {
+        .Some(current) => current.capture
+        .None => false
+    }
+    p.pad = move pad
+    if held {
+        match p.capture_down_at {
+            .None => {
+                p.capture_down_at = .Some(now)
+                p.capture_hold_fired = false
+            }
+            .Some(since) => {
+                if !p.capture_hold_fired && now.saturating_sub(since) >= CAPTURE_HOLD_NS {
+                    p.record_asked = true
+                    p.capture_hold_fired = true
+                }
+            }
+        }
+    } else if p.capture_down_at.is_some() {
+        if !p.capture_hold_fired {
+            p.screenshot_asked = true
+        }
+        p.capture_down_at = .None
+        p.capture_hold_fired = false
     }
 }
 
@@ -90,12 +140,18 @@ pub fn Player.open_menu(mut p: Player, open: bool) {
     if !open { p.keys.hold = .Playing }
 }
 
-/// Whether the player asked for the menu, or to change the overlay, since the
-/// last time.
-pub fn Player.take_wishes(mut p: Player) -> (bool, bool) {
-    let wishes = (p.menu_asked, p.overlay_asked)
+/// Host-level actions requested by gamepad chords or the Share button since the last poll.
+pub fn Player.take_wishes(mut p: Player) -> Wishes {
+    let wishes = Wishes {
+        menu: p.menu_asked,
+        overlay: p.overlay_asked,
+        screenshot: p.screenshot_asked,
+        toggle_recording: p.record_asked
+    }
     p.menu_asked = false
     p.overlay_asked = false
+    p.screenshot_asked = false
+    p.record_asked = false
     wishes
 }
 
@@ -193,4 +249,39 @@ pub fn Player.allow_vibration(mut p: Player, allowed: bool, now: u64) {
 
 pub fn Player.take_shake(mut p: Player) -> Option<Shake> {
     p.rumble.due.take()
+}
+
+test "gamepad Share tap triggers screenshot and Share hold toggles recording once" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.SystemStdio } {
+        let p = Player.new(Options.of(Map.new()), Route.from_env())
+        let pad_down = PadNow {
+            down: Vec.filled(PAD_COUNT, false),
+            left: Stick.neutral(),
+            right: Stick.neutral(),
+            east_is_a: false,
+            capture: true
+        }
+        let pad_up = PadNow {
+            down: Vec.filled(PAD_COUNT, false),
+            left: Stick.neutral(),
+            right: Stick.neutral(),
+            east_is_a: false,
+            capture: false
+        }
+        // Short tap (150ms) -> screenshot on release, no recording toggle.
+        p.set_pad(.Some(pad_down.clone()), 1_000_000_000)
+        assert p.take_wishes() == Wishes {}
+        p.set_pad(.Some(pad_up.clone()), 1_150_000_000)
+        assert p.take_wishes() == Wishes { screenshot: true }
+
+        // Long hold (450ms) -> recording toggle fires while held, release does not screenshot.
+        p.set_pad(.Some(pad_down.clone()), 2_000_000_000)
+        assert p.take_wishes() == Wishes {}
+        p.set_pad(.Some(pad_down.clone()), 2_450_000_000)
+        assert p.take_wishes() == Wishes { toggle_recording: true }
+        p.set_pad(.Some(pad_down), 2_800_000_000)
+        assert p.take_wishes() == Wishes {}
+        p.set_pad(.Some(pad_up), 2_900_000_000)
+        assert p.take_wishes() == Wishes {}
+    }
 }

@@ -19,6 +19,9 @@ const SDL_BUTTONS: [(u32, u8); 18] = [
     (19, PAD_LPADDLE2)
 ]
 
+/// SDL_GAMEPAD_BUTTON_MISC1 (Xbox Series Share / Switch Pro Capture).
+const SDL_BUTTON_MISC1: u32 = 15
+
 /// The gamepad as its player holds it now.
 pub struct PadNow {
     /// For each control.
@@ -27,6 +30,8 @@ pub struct PadNow {
     pub right: Stick
     /// The east button says A, as on Nintendo's.
     pub east_is_a: bool
+    /// Dedicated Share / Capture button (SDL MISC1), never forwarded to the game.
+    pub capture: bool = false
 }
 
 struct Known {
@@ -223,7 +228,8 @@ pub fn Pads.read(p: Pads) -> Option<PadNow> needs { sdl_sys.Sdl3 } {
         // Up is negative for SDL.
         left: Stick { x: state.axes[0], y: -state.axes[1] },
         right: Stick { x: state.axes[2], y: -state.axes[3] },
-        east_is_a: open.info.labels >> 8 & 0xff == LABEL_A
+        east_is_a: open.info.labels >> 8 & 0xff == LABEL_A,
+        capture: (state.buttons >> SDL_BUTTON_MISC1) & 1 != 0
     })
 }
 

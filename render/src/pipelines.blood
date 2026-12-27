@@ -93,6 +93,8 @@ struct Pipelines {
     priv computes: Map<u64, u64>
     priv arena: vulkan_sys.CallArena
     priv kit: Kit
+    /// Count of graphics/compute pipelines linked/created on-the-fly during play.
+    live_linked: u64
 }
 
 priv const NO_FORMATS: Formats = Formats { colors: [0; 8], count: 0, depth: 0, stencil: 0 }
@@ -157,6 +159,7 @@ fn Pipelines.new(g: gpu.Gpu) -> Pipelines needs { vulkan_sys.VulkanRaw, vulkan_s
         computes: Map.new()
         arena
         kit: Kit.of(g)
+        live_linked: 0
     }
 }
 
@@ -302,6 +305,7 @@ fn Pipelines.graphics(
             gpu.link_graphics(g.device, [p.vertices[s], before, after, output], false, mut p.arena)?
         }
         p.whole.insert(key, linked)
+        p.live_linked += 1
         linked
     }
     let cached = CachedPipeline { front: front_id, task: task_id, fragment: fragment_id, formats, rated, shape: s, pipeline: made }
@@ -322,6 +326,7 @@ fn Pipelines.compute(
     }
     let made = make_compute(p.kit, v, mut p.arena)?
     p.computes.insert(v.id, made)
+    p.live_linked += 1
     made
 }
 

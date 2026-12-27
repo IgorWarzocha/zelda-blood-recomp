@@ -93,9 +93,10 @@ priv fn let_go(
     g.collect()?
 }
 
-priv fn Worker.sync_window(mut r: Worker, window: Window) {
+priv fn Worker.sync_window(mut r: Worker, window: Window) needs { std.sys.Clock } {
     r.world.fsr_want = window.fsr_enabled()
     r.world.fsr_sharpness = window.sharpness()
+    r.world.set_capture_probe(window.is_recording())
 }
 
 /// Serve the game until it hangs up.
@@ -128,23 +129,31 @@ fn Worker.run(
         let gate = r.world.gates.find()
         if gate.is_some() {
             r.world.gates.shut = gate
-            if r.world.idle_stats.enabled {
-                r.world.idle_stats.gate_shut_t0 = std.sys.Clock.now()
+            if r.world.idle_stats.enabled || r.world.probe.active {
+                let now = std.sys.Clock.now()
+                if r.world.idle_stats.enabled { r.world.idle_stats.gate_shut_t0 = now }
+                if r.world.probe.active { r.world.probe.gate_t0 = now }
             }
             r.run_queues(f)?
             continue
         }
         if r.world.gates.shut.is_none() {
-            let wait_t0: u64 = if r.world.idle_stats.enabled {
-                r.world.idle_stats.first_submit_t0 = 0
+            let wait_t0: u64 = if r.world.idle_stats.enabled || r.world.probe.active {
+                if r.world.idle_stats.enabled { r.world.idle_stats.first_submit_t0 = 0 }
                 std.sys.Clock.now()
             } else { 0 }
             let item = work.recv() catch {
                 std.sync.ChannelClosed { .. } => return
             }
-            if r.world.idle_stats.enabled {
-                r.world.idle_stats.idle_wait_ns += std.sys.Clock.now() - wait_t0
-                r.world.idle_stats.woke_from_idle = true
+            if wait_t0 != 0 {
+                let waited_ns = std.sys.Clock.now().saturating_sub(wait_t0)
+                if r.world.idle_stats.enabled {
+                    r.world.idle_stats.idle_wait_ns += waited_ns
+                    r.world.idle_stats.woke_from_idle = true
+                }
+                if r.world.probe.active {
+                    r.world.probe.frame_idle_ns += waited_ns
+                }
             }
             r.sync_window(window)
             r.take(f, move item)?
@@ -155,14 +164,20 @@ fn Worker.run(
             r.run_queues(f)?
             continue
         }
-        let wait_t0: u64 = if r.world.idle_stats.enabled {
-            r.world.idle_stats.first_submit_t0 = 0
+        let wait_t0: u64 = if r.world.idle_stats.enabled || r.world.probe.active {
+            if r.world.idle_stats.enabled { r.world.idle_stats.first_submit_t0 = 0 }
             std.sys.Clock.now()
         } else { 0 }
         let waited = work.recv_timeout(GATE_PATIENCE_NS)
-        if r.world.idle_stats.enabled {
-            r.world.idle_stats.idle_wait_ns += std.sys.Clock.now() - wait_t0
-            r.world.idle_stats.woke_from_idle = true
+        if wait_t0 != 0 {
+            let waited_ns = std.sys.Clock.now().saturating_sub(wait_t0)
+            if r.world.idle_stats.enabled {
+                r.world.idle_stats.idle_wait_ns += waited_ns
+                r.world.idle_stats.woke_from_idle = true
+            }
+            if r.world.probe.active {
+                r.world.probe.frame_idle_ns += waited_ns
+            }
         }
         match move waited {
             .Ok(item) => {

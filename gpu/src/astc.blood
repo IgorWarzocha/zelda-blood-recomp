@@ -77,6 +77,24 @@ priv const ASTC_SCRATCH: u64 = 64 << 20
 priv const ASTC_PIECE: u64 = 32 << 20
 priv const ASYNC_SLOTS: u64 = 32
 
+/// Snapshot of ASTC decode activity counters for capture telemetry.
+@derive(Copy, Eq)
+pub struct AstcStats {
+    pub async_batches: u64 = 0
+    pub sync_batches: u64 = 0
+    pub total_jobs: u64 = 0
+    pub total_bytes: u64 = 0
+}
+
+pub fn AstcDecoder.stats(d: AstcDecoder) -> AstcStats {
+    AstcStats {
+        async_batches: d.async_batches
+        sync_batches: d.sync_batches
+        total_jobs: d.total_jobs
+        total_bytes: d.total_bytes
+    }
+}
+
 /// Unquantization lookup table for `astc_decode.comp` (298 u32s: byte offsets
 /// for weight rows QUANT_2..QUANT_32, colour rows QUANT_6..QUANT_256, and the
 /// packed unquantization bytes). Kept in a single readonly device buffer so the

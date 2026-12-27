@@ -80,6 +80,22 @@ const COMPUTE_BOTH: Use = Use {
     access: COMPUTE_READ.access | COMPUTE_WRITE.access
 }
 
+/// Snapshot of tiled-copy transfer counters for capture telemetry.
+@derive(Copy, Eq)
+pub struct TileStats {
+    pub batches: u64 = 0
+    pub total_jobs: u64 = 0
+    pub total_bytes: u64 = 0
+}
+
+pub fn TileCopier.stats(t: TileCopier) -> TileStats {
+    TileStats {
+        batches: t.batches
+        total_jobs: t.total_jobs
+        total_bytes: t.total_bytes
+    }
+}
+
 pub fn TileCopier.new(
     mut g: Gpu
 ) -> TileCopier needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {

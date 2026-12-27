@@ -41,15 +41,16 @@ fn Host.keep_playing(h: Host) needs { sdl_sys.SoundRaw, std.sys.Clock, std.sys.S
             h.sound_news.wait(.Some(SOUND_IDLE_NS))
             continue
         }
-        let out = audio.Output.open(p.sample_rate.to_u64(), p.sample_count.to_u64(), h.settings.silent, std.sys.Clock.now())
-        let played = try h.play_renderer(mut out)
+        let rate = p.sample_rate.to_u64()
+        let out = audio.Output.open(rate, p.sample_count.to_u64(), h.settings.silent, std.sys.Clock.now())
+        let played = try h.play_renderer(mut out, rate)
         out.close()
         played?
     }
 }
 
 /// Play what the renderer mixes until it is gone.
-fn Host.play_renderer(h: Host, mut out: audio.Output) needs { sdl_sys.SoundRaw, std.sys.Clock, std.Unsafe } fails { Halt } {
+fn Host.play_renderer(h: Host, mut out: audio.Output, rate: u64) needs { sdl_sys.SoundRaw, std.sys.Clock, std.Unsafe } fails { Halt } {
     let playing = false
     while !h.stopping.load(.Relaxed) {
         let wait = out.wait(std.sys.Clock.now(), playing)
@@ -61,6 +62,9 @@ fn Host.play_renderer(h: Host, mut out: audio.Output) needs { sdl_sys.SoundRaw, 
         let block = heard(move mixed)?
         let .Some((event, samples)) = block else { return }
         if samples is .Some(sound) {
+            if h.window.is_recording() {
+                h.capture.push_audio(std.sys.Clock.now(), rate, pack_pcm_s16le(sound))
+            }
             out.play(sound)
         } else if playing {
             out.hush()

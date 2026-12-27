@@ -113,6 +113,16 @@ pub fn Session.press(mut s: Session, press: Press) -> Asked needs { std.sys.Env,
         asked.settings = true
         return asked
     }
+    if press == .Screenshot {
+        if s.menu.open { s.open(false); asked.menu = true }
+        asked.screenshot = true
+        return asked
+    }
+    if press == .ToggleRecording {
+        if s.menu.open { s.open(false); asked.menu = true }
+        asked.toggle_recording = true
+        return asked
+    }
     if press == .Menu || (s.menu.open && press == .Cancel) {
         s.open(!s.menu.open)
         asked.menu = true
@@ -125,8 +135,17 @@ pub fn Session.press(mut s: Session, press: Press) -> Asked needs { std.sys.Env,
         .PreviousTab => s.menu.turn(false)
         .Up => { if s.menu.cursor > 0 { s.menu.cursor -= 1 } }
         .Down => { if s.menu.cursor + 1 < lines.len() { s.menu.cursor += 1 } }
-        .Left => s.activate(lines[s.menu.cursor], false, mut asked)
-        .Right | .Accept => s.activate(lines[s.menu.cursor], true, mut asked)
+        .Left => {
+            if lines[s.menu.cursor] is .Choose { .. } {
+                s.activate(lines[s.menu.cursor], false, mut asked)
+            }
+        }
+        .Right => {
+            if lines[s.menu.cursor] is .Choose { .. } {
+                s.activate(lines[s.menu.cursor], true, mut asked)
+            }
+        }
+        .Accept => s.activate(lines[s.menu.cursor], true, mut asked)
         .Click { x, y } => {
             let unit = unit_of(s.size.1)
             for i in 0..TABS.len() {
@@ -147,7 +166,13 @@ pub fn Session.press(mut s: Session, press: Press) -> Asked needs { std.sys.Env,
 
 fn Session.open(mut s: Session, open: bool) {
     s.menu.open = open
-    s.menu.cursor = 0
+    // On the Capture tab during an active recording, land on "Stop recording"
+    // rather than "Take screenshot" so reopening to stop won't snap by mistake.
+    if open && s.menu.tab == TABS.len() - 1 && s.recording_ns.is_some() {
+        s.menu.cursor = 1
+    } else {
+        s.menu.cursor = 0
+    }
 }
 
 fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked) needs { std.sys.Env, std.sys.Fs } {
@@ -329,10 +354,10 @@ fn Session.words_of(s: Session, line: Line) -> (str, str) needs { std.sys.Env } 
             if s.later.contains(row.name) { figure.push(" (next start)") }
             (row.label.clone(), figure)
         }
-        .TakeScreenshot => ("Take screenshot", "PNG + log")
+        .TakeScreenshot => ("Take screenshot", "F12 / Share")
         .ToggleRecording => match s.recording_ns {
-            .Some(ns) => ("Stop recording", "REC ${format_mmss(ns)}")
-            .None => ("Record video", "Off")
+            .Some(ns) => ("Stop recording", "REC ${format_mmss(ns)} · F8")
+            .None => ("Record video", "F8 / Hold Share")
         }
         .StartLog => ("Start performance log", if s.meter.log is .Some(gaps) { "${gaps.len()} pictures" } else { "" })
         .StopLog => ("Save performance log", "")

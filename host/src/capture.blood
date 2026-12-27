@@ -12,6 +12,33 @@ const VIDEO_SLOT_NS: u64 = 16_666_667
 const HITCH_GAP_NS: u64 = 25_000_000
 const MAX_GAP_DUP_FRAMES: u64 = 180
 const VAAPI_DEVICE: str = "/dev/dri/renderD128"
+const VIDEO_BITRATE: str = "20M"
+const VIDEO_MAXRATE: str = "30M"
+const VIDEO_BUFSIZE: str = "40M"
+const AUDIO_CHANNELS: u64 = 2
+const AUDIO_FRAME_BYTES: u64 = 4
+const AUDIO_GAP_PAD_NS: u64 = 60_000_000
+const MAX_SILENCE_PAD_SECS: u64 = 5
+
+/// One stereo s16le PCM block tapped from the audio thread during active recording.
+struct AudioChunk {
+    at_ns: u64
+    rate: u64
+    pcm: Vec<u8>
+}
+
+/// Convert interleaved stereo float32 samples (`[-1, 1]`) to packed s16le bytes.
+fn pack_pcm_s16le(samples: [f32]) -> Vec<u8> {
+    let out = Vec.with_capacity(samples.len() * 2)
+    for s in samples {
+        let clamped = if std.f32.is_finite(s) { std.f32.clamp(s, -1.0, 1.0) } else { 0.0 }
+        let scaled = (clamped * 32767.0).to_i32()
+        let v = std.num.clamp(scaled, -32768, 32767)
+        out.push((v & 0xff).to_u8())
+        out.push(((v >> 8) & 0xff).to_u8())
+    }
+    out
+}
 
 struct LogEntry {
     seq: u64
@@ -142,12 +169,14 @@ struct CaptureNotice {
     duration_ns: u64
 }
 
-/// Shared UI-visible state for in-menu capture actions.
+/// Shared UI-visible state and audio tap for capture actions.
 struct CaptureState {
     /// Monotonic start time of the active video recording, or 0 when idle.
     recording_started_ns: std.sync.Atomic<u64>
     /// Latest toast message to display in the HUD / menu.
     notice: std.sync.Mutex<Option<CaptureNotice>>
+    /// Real-time audio blocks tapped while recording is active.
+    audio: std.sync.Channel<AudioChunk>
 }
 
 fn CaptureState.new() -> CaptureState {
@@ -155,12 +184,30 @@ fn CaptureState.new() -> CaptureState {
     CaptureState {
         recording_started_ns: std.sync.Atomic.new(0)
         notice: std.sync.Mutex.new(none)
+        audio: std.sync.Channel.unbounded()
     }
 }
 
 fn CaptureState.close(move c: CaptureState) {
-    let CaptureState { notice, .. } = c
+    let CaptureState { notice, audio, .. } = c
     let _ = notice.into_inner()
+    audio.release()
+}
+
+fn CaptureState.push_audio(c: CaptureState, at_ns: u64, rate: u64, move pcm: Vec<u8>) {
+    if pcm.is_empty() || rate == 0 { return }
+    let _ = c.audio.send(AudioChunk { at_ns, rate, pcm: move pcm })
+}
+
+fn CaptureState.drain_audio(c: CaptureState) -> Vec<AudioChunk> {
+    let out: Vec<AudioChunk> = []
+    loop {
+        match move c.audio.try_recv() {
+            .Ok(chunk) => out.push(move chunk)
+            .Err(_) => break
+        }
+    }
+    out
 }
 
 fn CaptureState.notify(c: CaptureState, text: str, duration_ns: u64) {
@@ -274,13 +321,26 @@ fn fsr_summary(h: Host) -> str {
     if on { "on sharpness=${sharp}%" } else { "off" }
 }
 
-/// Active hardware-encoded (AMD VA-API, software fallback) video recording.
+/// Remove orphaned temporary capture files from any interrupted previous run.
+priv fn cleanup_temp_captures(dir: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if entry.name.ends_with(".tmp.mp4") || entry.name.ends_with(".tmp.pcm") {
+            let _ = try std.sys.Fs.remove(std.path.join(dir, entry.name))
+        }
+    }
+}
+
+/// Active hardware-encoded (AMD VA-API, software fallback) video + audio recording.
 linear struct VideoSession {
     child: std.sys.PipeChild
     log_fd: Option<std.os.Fd>
     log_buf: std.bytes.Bytes
+    audio_fd: Option<std.os.Fd>
     stem: str
     video_path: str
+    video_tmp_path: str
+    audio_tmp_path: str
     log_path: str
     encoder: str
     width: u32
@@ -293,6 +353,9 @@ linear struct VideoSession {
     last_frame_index: u64
     video_frames: u64
     game_frames: u64
+    audio_rate: u64
+    audio_frames: u64
+    audio_last_end_ns: u64
     log_seq: u64
     last_pixels: Vec<u8>
 }
@@ -315,7 +378,8 @@ priv fn spawn_video_encoder(
             "-f", "rawvideo", "-pix_fmt", pix.clone(), "-s", size.clone(), "-r", "$VIDEO_FPS", "-i", "pipe:0",
             "-vaapi_device", VAAPI_DEVICE,
             "-vf", "format=$pix,hwupload,scale_vaapi=format=nv12:out_color_matrix=bt709",
-            "-c:v", "h264_vaapi", "-qp", "22", "-bf", "0",
+            "-c:v", "h264_vaapi", "-rc_mode", "VBR", "-b:v", VIDEO_BITRATE, "-maxrate", VIDEO_MAXRATE,
+            "-bufsize", VIDEO_BUFSIZE, "-g", "$VIDEO_FPS", "-bf", "0",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             "-movflags", "+faststart", out_path.clone()
         ]
@@ -327,11 +391,84 @@ priv fn spawn_video_encoder(
     sw.args = [
         "-y", "-hide_banner", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", pix, "-s", size, "-r", "$VIDEO_FPS", "-i", "pipe:0",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-g", "$VIDEO_FPS", "-pix_fmt", "yuv420p",
         "-movflags", "+faststart", out_path.clone()
     ]
     let child = std.sys.spawn_stdin(sw)?
     (move child, "libx264")
+}
+
+/// Write `frames` stereo s16le silence frames to `fd`.
+priv fn write_silence_frames(fd: std.os.Fd, frames: u64) needs { std.sys.Fs } {
+    if frames == 0 { return }
+    let remaining = frames * AUDIO_FRAME_BYTES
+    let zeros = Vec.filled(std.num.min(remaining, 16384u64), 0u8)
+    while remaining > 0 {
+        let n = std.num.min(remaining, zeros.len())
+        std.sys.Fs.write_all(fd, zeros.view_of()[0..n]) catch { std.sys.IoError { .. } => return }
+        remaining -= n
+    }
+}
+
+/// Compute leading silence frames or leading trim frames when aligning an audio
+/// chunk ending at `chunk_end_ns` (with `chunk_frames` stereo frames at `rate`)
+/// to `origin_ns`. Returns `(pad_frames, trim_frames)`.
+fn audio_align_first(origin_ns: u64, chunk_end_ns: u64, chunk_frames: u64, rate: u64) -> (u64, u64) {
+    if rate == 0 || chunk_frames == 0 { return (0, 0) }
+    let block_ns = chunk_frames * 1_000_000_000 / rate
+    let chunk_start_ns = chunk_end_ns.saturating_sub(block_ns)
+    if chunk_start_ns >= origin_ns {
+        let gap_ns = chunk_start_ns - origin_ns
+        let max_pad = rate * MAX_SILENCE_PAD_SECS
+        let pad = std.num.min(gap_ns * rate / 1_000_000_000, max_pad)
+        (pad, 0)
+    } else {
+        let lead_ns = origin_ns - chunk_start_ns
+        let trim = std.num.min(lead_ns * rate / 1_000_000_000, chunk_frames)
+        (0, trim)
+    }
+}
+
+priv fn VideoSession.drain_audio(mut v: VideoSession, h: Host) needs { std.sys.Fs } {
+    let chunks = h.capture.drain_audio()
+    if chunks.is_empty() { return }
+    let .Some(fd) = v.audio_fd else { return }
+    for chunk in chunks {
+        let frames = chunk.pcm.len() / AUDIO_FRAME_BYTES
+        if frames == 0 || chunk.rate == 0 { continue }
+        if v.audio_rate == 0 {
+            v.audio_rate = chunk.rate
+            let (pad, trim) = audio_align_first(v.start_ns, chunk.at_ns, frames, chunk.rate)
+            if pad > 0 {
+                write_silence_frames(fd, pad)
+                v.audio_frames += pad
+            }
+            if trim < frames {
+                let start_byte = trim * AUDIO_FRAME_BYTES
+                let slice = chunk.pcm.view_of()[start_byte..chunk.pcm.len()]
+                if (try std.sys.Fs.write_all(fd, slice)) is .Ok(_) {
+                    v.audio_frames += frames - trim
+                }
+            }
+            v.audio_last_end_ns = chunk.at_ns
+        } else if chunk.rate == v.audio_rate {
+            let block_ns = frames * 1_000_000_000 / chunk.rate
+            let chunk_start_ns = chunk.at_ns.saturating_sub(block_ns)
+            if chunk_start_ns > v.audio_last_end_ns + AUDIO_GAP_PAD_NS {
+                let gap_ns = chunk_start_ns - v.audio_last_end_ns
+                let max_pad = chunk.rate * MAX_SILENCE_PAD_SECS
+                let pad = std.num.min(gap_ns * chunk.rate / 1_000_000_000, max_pad)
+                if pad > 0 {
+                    write_silence_frames(fd, pad)
+                    v.audio_frames += pad
+                }
+            }
+            if (try std.sys.Fs.write_all(fd, chunk.pcm.view_of())) is .Ok(_) {
+                v.audio_frames += frames
+            }
+            v.audio_last_end_ns = chunk.at_ns
+        }
+    }
 }
 
 priv fn VideoSession.flush_log(mut v: VideoSession, force: bool, now_ns: u64) needs { std.sys.Fs } {
@@ -369,9 +506,15 @@ priv fn VideoSession.start(
     }
     let stem = unique_stem(dir, "${file_timestamp(wall)}_rec", "mp4")
     let video_path = std.path.join(dir, "$stem.mp4")
+    let video_tmp_path = std.path.join(dir, "$stem.tmp.mp4")
+    let audio_tmp_path = std.path.join(dir, "$stem.tmp.pcm")
     let log_path = std.path.join(dir, "$stem.log")
-    let (child, encoder) = spawn_video_encoder(width, height, format, video_path)?
+    let (child, encoder) = spawn_video_encoder(width, height, format, video_tmp_path)?
     let log_fd: Option<std.os.Fd> = match try std.sys.Fs.open(log_path, .Truncate) {
+        .Ok(fd) => .Some(move fd)
+        .Err(_) => .None
+    }
+    let audio_fd: Option<std.os.Fd> = match try std.sys.Fs.open(audio_tmp_path, .Truncate) {
         .Ok(fd) => .Some(move fd)
         .Err(_) => .None
     }
@@ -388,6 +531,7 @@ priv fn VideoSession.start(
     log_buf.push_str("fps=$VIDEO_FPS\n")
     log_buf.push_str("format=${format.ffmpeg_name()}\n")
     log_buf.push_str("encoder=$encoder\n")
+    log_buf.push_str("video_bitrate=$VIDEO_BITRATE (max $VIDEO_MAXRATE)\n")
     log_buf.push_str("fsr=${fsr_summary(h)}\n")
     log_buf.push_str("\n# pre-roll and timeline (+MM:SS.mmm matches video playhead)\n")
     for e in preroll {
@@ -400,8 +544,11 @@ priv fn VideoSession.start(
         child: move child,
         log_fd: move log_fd,
         log_buf: move log_buf,
+        audio_fd: move audio_fd,
         stem,
         video_path,
+        video_tmp_path,
+        audio_tmp_path,
         log_path,
         encoder,
         width,
@@ -414,9 +561,13 @@ priv fn VideoSession.start(
         last_frame_index: frame_index,
         video_frames: 0,
         game_frames: 0,
+        audio_rate: 0,
+        audio_frames: 0,
+        audio_last_end_ns: present_ns,
         log_seq: next_seq,
         last_pixels: []
     }
+    v.drain_audio(h)
     v.flush_log(true, present_ns)
     move v
 }
@@ -476,8 +627,34 @@ priv fn VideoSession.push_frame(
             recycle = std.mem.replace(mut v.last_pixels, move recycle)
         }
     }
+    v.drain_audio(h)
     v.drain_logs(h, present_ns, false)
     (true, move recycle)
+}
+
+priv fn mux_video_audio(
+    video_tmp: str,
+    audio_tmp: str,
+    audio_rate: u64,
+    out_path: str
+) -> Result<(), str> needs { std.sys.Process } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-i", video_tmp.clone(),
+        "-f", "s16le", "-ar", "$audio_rate", "-ac", "$AUDIO_CHANNELS", "-i", audio_tmp.clone(),
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-shortest", "-movflags", "+faststart", out_path.clone()
+    ]
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => {
+            let msg = output.stderr.trim()
+            return .Err(if msg.is_empty() { "audio mux failed" } else { msg })
+        }
+        std.sys.IoError { kind, .. } => return .Err("audio mux io error: $kind")
+    }
+    .Ok(())
 }
 
 priv fn VideoSession.finish(
@@ -487,11 +664,16 @@ priv fn VideoSession.finish(
     reason: str
 ) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let end_ns = std.sys.Clock.now()
+    v.drain_audio(h)
     v.drain_logs(h, end_ns, false)
     let VideoSession {
-        child, log_fd, log_buf, stem, video_path, log_path, encoder,
-        start_ns, last_frame_ns, last_frame_index, video_frames, game_frames, ..
+        child, log_fd, log_buf, audio_fd, stem, video_path, video_tmp_path, audio_tmp_path,
+        log_path, encoder, start_ns, last_frame_ns, last_frame_index, video_frames, game_frames,
+        audio_rate, audio_frames, ..
     } = move v
+    if move audio_fd is .Some(afd) {
+        std.sys.Fs.close_quiet(move afd)
+    }
     let closed = try child.close()
     let (ok, err_detail) = match closed {
         .Ok(out) => {
@@ -504,7 +686,36 @@ priv fn VideoSession.finish(
         }
         .Err(e) => (false, "$e")
     }
+    let audio_status = "none"
+    if ok {
+        if audio_frames > 0 && audio_rate > 0 {
+            match mux_video_audio(video_tmp_path, audio_tmp_path, audio_rate, video_path) {
+                .Ok(_) => {
+                    audio_status = "aac_${audio_rate}hz"
+                    let _ = try std.sys.Fs.remove(video_tmp_path)
+                    let _ = try std.sys.Fs.remove(audio_tmp_path)
+                }
+                .Err(mux_err) => {
+                    audio_status = "mux_fallback($mux_err)"
+                    let _ = try std.sys.Fs.rename(video_tmp_path, video_path)
+                    let _ = try std.sys.Fs.remove(audio_tmp_path)
+                }
+            }
+        } else {
+            let _ = try std.sys.Fs.rename(video_tmp_path, video_path)
+            let _ = try std.sys.Fs.remove(audio_tmp_path)
+        }
+    } else {
+        let _ = try std.sys.Fs.remove(video_tmp_path)
+        let _ = try std.sys.Fs.remove(audio_tmp_path)
+    }
     let dur_ms = last_frame_ns.saturating_sub(start_ns) / 1_000_000
+    let file_bytes: u64 = match try std.sys.Fs.stat(video_path) {
+        .Ok(st) => st.len
+        .Err(_) => 0
+    }
+    let size_mib_tenths = (file_bytes * 10) / (1024 * 1024)
+    let mbps_tenths = if dur_ms > 0 { (file_bytes * 8 * 10) / (dur_ms * 1000) } else { 0 }
     let wall_end = std.sync.Shared.with_mutex(h.log_ring) { r => std.time.format_rfc3339(r.wall_at(end_ns)) }
     log_buf.push_str("\n# summary\n")
     log_buf.push_str("wall_end_utc=$wall_end\n")
@@ -513,7 +724,11 @@ priv fn VideoSession.finish(
     log_buf.push_str("video_frames=$video_frames\n")
     log_buf.push_str("game_frames=$game_frames\n")
     log_buf.push_str("dropped_capture_frames=$dropped\n")
+    log_buf.push_str("audio=$audio_status\n")
+    log_buf.push_str("audio_frames=$audio_frames\n")
     log_buf.push_str("encoder=$encoder\n")
+    log_buf.push_str("size_mib=${size_mib_tenths / 10}.${size_mib_tenths % 10}\n")
+    log_buf.push_str("avg_mbps=${mbps_tenths / 10}.${mbps_tenths % 10}\n")
     log_buf.push_str("reason=$reason\n")
     log_buf.push_str("status=${if ok { "ok" } else { "error" }}\n")
     if !err_detail.is_empty() {
@@ -526,12 +741,12 @@ priv fn VideoSession.finish(
         std.sys.Fs.close_quiet(move fd)
     }
     std.sys.Stdio.eprintln(
-        "capture.video.stop: wall=$wall_end mono_ns=$end_ns frame=$last_frame_index duration_ms=$dur_ms vframes=$video_frames gframes=$game_frames dropped=$dropped encoder=$encoder ok=$ok path=$video_path log=$log_path"
+        "capture.video.stop: wall=$wall_end mono_ns=$end_ns frame=$last_frame_index duration_ms=$dur_ms vframes=$video_frames gframes=$game_frames dropped=$dropped audio=$audio_status size_mib=${size_mib_tenths / 10}.${size_mib_tenths % 10} mbps=${mbps_tenths / 10}.${mbps_tenths % 10} encoder=$encoder ok=$ok path=$video_path log=$log_path"
     )
     if ok {
         let secs = dur_ms / 1_000
         let tenths = (dur_ms % 1_000) / 100
-        h.capture.notify("Saved $stem.mp4 (${secs}.${tenths}s)", CAPTURE_NOTICE_NS)
+        h.capture.notify("Saved $stem.mp4 (${secs}.${tenths}s, ${size_mib_tenths / 10}.${size_mib_tenths % 10} MiB)", CAPTURE_NOTICE_NS)
     } else {
         h.capture.notify("Video failed: $err_detail", CAPTURE_NOTICE_NS * 2)
     }
@@ -608,16 +823,19 @@ priv fn save_screenshot(
     h.capture.notify("Saved $stem.png", CAPTURE_NOTICE_NS)
 }
 
-/// Start or stop in-menu video recording from the UI thread.
+/// Start or stop video recording from the UI thread (hotkey, Share hold, or menu).
 fn Host.toggle_recording(h: Host) needs { std.sys.Clock } {
     if h.window.is_recording() {
         h.window.set_recording(false)
         h.capture.recording_started_ns.store(0, .Release)
-        h.capture.notify("Finishing video...", CAPTURE_NOTICE_NS)
+        h.capture.notify("Stopping video...", CAPTURE_NOTICE_NS)
     } else {
+        // Discard any leftover audio chunks from before recording started.
+        let _ = h.capture.drain_audio()
         let now = std.sys.Clock.now()
         h.capture.recording_started_ns.store(now, .Release)
         h.window.set_recording(true)
+        h.capture.notify("Recording started", CAPTURE_NOTICE_NS / 2)
     }
 }
 
@@ -630,6 +848,7 @@ fn Host.take_screenshot(h: Host) {
 /// `ffmpeg` off the present and render threads.
 fn Host.run_capture(h: Host) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let dir = std.path.join(h.settings.profile, "captures")
+    cleanup_temp_captures(dir)
     let active: Vec<VideoSession> = Vec.new_linear()
     loop {
         let ev = match move h.window.recv_capture() {

@@ -4,11 +4,24 @@ test "Capture tab exposes screenshot and video recording actions and closes menu
     provide { std.sys.Env.Empty, std.sys.MemFs } {
         let store = Store.open("/zelda.ini")?
         let session = Session.new(move store, "/perf-log.txt", true)
+        // Direct shortcuts work while the menu is closed.
+        let direct_shot = session.press(.Screenshot)
+        assert direct_shot.screenshot
+        assert !direct_shot.menu
+        let direct_rec = session.press(.ToggleRecording)
+        assert direct_rec.toggle_recording
+        assert !direct_rec.menu
+
         // Open menu -> move left from tab 0 wraps to last tab (Capture).
         let opened = session.press(.Menu)
         assert opened.menu
         assert session.is_open()
         let _ = session.press(.PreviousTab)
+        // Left/Right arrows must not accidentally trigger Capture action rows.
+        let arrow = session.press(.Right)
+        assert !arrow.screenshot
+        assert !arrow.toggle_recording
+        assert session.is_open()
         // Cursor 0 on Capture tab is TakeScreenshot.
         let shot = session.press(.Accept)
         assert shot.screenshot

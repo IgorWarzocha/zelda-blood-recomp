@@ -129,7 +129,7 @@ fn Host.handle_pads(h: Host, mut pads: input.Pads, hotplug: bool) needs { sdl_sy
     let can_feel = pads.can_feel()
     let shake = h.pad.with { mut p =>
         if other { p.player.motion.restart() }
-        p.player.pad = read
+        p.player.set_pad(move read, now)
         p.player.can_feel = can_feel
         if felt is .Some(motion) { p.player.feel(motion, now) }
         p.player.take_shake()
@@ -149,8 +149,12 @@ fn Host.heed(h: Host, mut s: Screen, mut i: Interface, event: sdl_sys.ZsdlEvent)
     lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs
 } {
     if !h.settings.no_input {
-        h.pad.with { mut p => p.player.heed(event) }
-        if press_of(event, i.session.is_open()) is .Some(press) { h.press(mut s, mut i, press) }
+        let press = press_of(event, i.session.is_open())
+        let reserved_capture = press == .Some(.Screenshot) || press == .Some(.ToggleRecording)
+        if !reserved_capture {
+            h.pad.with { mut p => p.player.heed(event) }
+        }
+        if press is .Some(p) { h.press(mut s, mut i, p) }
     }
     match event.kind {
         sdl_sys.EVENT_QUIT | sdl_sys.EVENT_WINDOW_CLOSE_REQUESTED => h.shut_down()

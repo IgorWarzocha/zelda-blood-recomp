@@ -42,6 +42,18 @@ priv struct LinearR8 {
     has_hash: bool
 }
 
+/// Cumulative texture lifecycle counters for on-demand capture telemetry.
+@derive(Copy, Eq)
+pub struct TextureStats {
+    pub opened: u64 = 0
+    pub evicted: u64 = 0
+    pub uploaded: u64 = 0
+    pub pulled: u64 = 0
+    pub promoted: u64 = 0
+    pub saved: u64 = 0
+    pub invalidated: u64 = 0
+}
+
 pub struct Textures {
     all: Vec<Texture>
     priv vacant: Vec<u64>
@@ -68,6 +80,7 @@ pub struct Textures {
     copier: gpu.TileCopier
     priv decoder: gpu.AstcDecoder
     priv complained: bool
+    priv stats: TextureStats
 }
 
 priv const NEAR: u64 = 1 << 20
@@ -83,8 +96,28 @@ pub fn Textures.new(
     let decoder = gpu.AstcDecoder.new(mut g)?
     Textures {
         all: [], vacant: [], near: Map.new(), named: Map.new(), linear_r8: [], waiting: [], idle: []
-        filled: Ranges.none(), drawn: [], clock: 0, views: [], view_map: Map.new(), arena: vulkan_sys.CallArena.new(), revision: 0, copier, decoder, complained: false
+        filled: Ranges.none(), drawn: [], clock: 0, views: [], view_map: Map.new(), arena: vulkan_sys.CallArena.new(), revision: 0, copier, decoder, complained: false, stats: TextureStats {}
     }
+}
+
+pub fn Textures.capture_stats(t: Textures) -> (TextureStats, gpu.AstcStats, gpu.TileStats) {
+    (t.stats, t.decoder.stats(), t.copier.stats())
+}
+
+/// Returns `(allocated_bytes, retained_count, retained_bytes)` for live textures.
+pub fn Textures.memory_totals(t: Textures) -> (u64, u64, u64) {
+    let live: u64 = 0
+    let retained: u64 = 0
+    let count: u64 = 0
+    for image in t.all {
+        if !image.live { continue }
+        live += image.image.memory.size
+        if image.users == 0 && owns_guest_bytes(image.hidden, image.desc.flags, image.mirror, image.unsaved) {
+            retained += image.image.memory.size
+            count += 1
+        }
+    }
+    (live, count, retained)
 }
 
 pub fn Textures.set_bound_wait(mut t: Textures, wait: Option<gpu.Wait>) {
@@ -180,6 +213,7 @@ pub fn Textures.open(
         }
     }
     let made = Texture.open(move spec, g)?
+    t.stats.opened += 1
     let id = t.vacant.pop() ?? t.all.len()
     t.recall(mut made, id, g.device)
     made.users = 1
@@ -432,6 +466,7 @@ priv fn Textures.bring(
         let pulls = std.mem.replace(mut t.all[id].pulls, [])
         let to = t.all[id].image
         for p in pulls {
+            t.stats.pulled += 1
             let from = t.all[p.from].image
             for aspect in planes(from.aspect, to.aspect) {
                 let (one, two) = aspect
@@ -521,6 +556,7 @@ priv fn Textures.load(
         return
     }
     let stale = std.mem.replace(mut t.all[id].stale, Ranges.none())
+    t.stats.uploaded += 1
     if t.all[id].mirror == .Apart {
         t.complain(id)
         return
@@ -672,6 +708,7 @@ pub fn Textures.memory_wrote(mut t: Textures, place: u64, bytes: u64) {
 }
 
 priv fn Textures.outdate(mut t: Textures, id: u64, place: u64, bytes: u64) {
+    t.stats.invalidated += 1
     let fresh = t.all[id].within(place, bytes)
     for part in 0..t.all[id].parts.len() {
         let e = t.all[id].extent(part)
@@ -751,6 +788,7 @@ priv fn Textures.save_one(
         t.complain(id)
         return
     }
+    t.stats.saved += 1
     if t.all[id].is_current() {
         r.interrupt(mut g)?
     } else {
@@ -892,6 +930,7 @@ pub fn Textures.promote_storage(
     g.retire(.Image { image: old })?
     t.all[id].image = next
     t.revision += 1
+    t.stats.promoted += 1
     true
 }
 
@@ -1164,6 +1203,7 @@ priv fn Textures.detach(
     t.all[id].live = false
     t.all[id].stale = Ranges.none()
     t.all[id].pulls.clear()
+    t.stats.evicted += 1
 }
 
 /// The memory is going away, and every texture in it with it.
