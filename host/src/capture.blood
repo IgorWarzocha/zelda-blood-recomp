@@ -756,19 +756,60 @@ priv fn VideoSession.finish(
     }
 }
 
+/// Normalize captured `Rgb0`/`Bgr0` bytes to opaque RGBA8 in place so
+/// `image.png_encode` emits an opaque RGB8 PNG even when the swapchain leaves
+/// zero alpha in byte 3.
+priv fn normalize_capture_rgba_in_place(format: gpu.PixelFormat, mut pixels: [u8]) {
+    let n = pixels.len() / 4
+    match format {
+        .Rgb0 => {
+            for i in 0..n {
+                pixels[i * 4 + 3] = 255u8
+            }
+        }
+        .Bgr0 => {
+            for i in 0..n {
+                let o = i * 4
+                let b = pixels[o]
+                pixels[o] = pixels[o + 2]
+                pixels[o + 2] = b
+                pixels[o + 3] = 255u8
+            }
+        }
+    }
+}
+
+/// Encode captured `Rgb0`/`Bgr0` pixels as a PNG without copying the frame
+/// buffer, returning `(encoded_png, recycled_pixels)`.
+fn encode_screenshot_png(
+    width: u32,
+    height: u32,
+    format: gpu.PixelFormat,
+    move pixels: Vec<u8>
+) -> (Result<Vec<u8>, image.Error>, Vec<u8>) {
+    {
+        let view = pixels.view_of_mut()
+        normalize_capture_rgba_in_place(format, mut view)
+    }
+    let img = image.Image { w: width, h: height, pixels: move pixels }
+    let encoded = try image.png_encode(img)
+    let image.Image { pixels: recycle, .. } = move img
+    (move encoded, move recycle)
+}
+
 priv fn save_screenshot(
     h: Host,
     dir: str,
     width: u32,
     height: u32,
     format: gpu.PixelFormat,
-    pixels: [u8],
+    move pixels: Vec<u8>,
     present_ns: u64,
     frame_index: u64
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if (try std.sys.Fs.make_dir_all(dir)) is .Err(e) {
         h.capture.notify("Screenshot failed: $e", CAPTURE_NOTICE_NS * 2)
-        return
+        return move pixels
     }
     let (wall, recent) = std.sync.Shared.with_mutex(h.log_ring) { r =>
         let (entries, _) = r.recent(SHOT_CONTEXT_LINES)
@@ -778,28 +819,17 @@ priv fn save_screenshot(
     let png_path = std.path.join(dir, "$stem.png")
     let log_path = std.path.join(dir, "$stem.log")
 
-    let cmd = std.sys.command("ffmpeg")
-    cmd.args = [
-        "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", format.ffmpeg_name(), "-s", "${width}x${height}", "-i", "pipe:0",
-        "-frames:v", "1", png_path.clone()
-    ]
-    let child = match try std.sys.spawn_stdin(cmd) {
-        .Ok(c) => move c
+    let (encoded, recycle) = encode_screenshot_png(width, height, format, move pixels)
+    let png = match move encoded {
+        .Ok(bytes) => move bytes
         .Err(e) => {
-            h.capture.notify("Screenshot failed (ffmpeg): $e", CAPTURE_NOTICE_NS * 2)
-            return
+            h.capture.notify("Screenshot failed while encoding PNG: $e", CAPTURE_NOTICE_NS * 2)
+            return move recycle
         }
     }
-    let wrote = try child.write_all(pixels)
-    let closed = try child.close()
-    let ok = match (wrote, closed) {
-        (.Ok(_), .Ok(out)) => out.status == (std.sys.Exit.Code { code: 0u8 })
-        _ => false
-    }
-    if !ok {
-        h.capture.notify("Screenshot failed while encoding PNG", CAPTURE_NOTICE_NS * 2)
-        return
+    if (try std.sys.Fs.write(png_path, png)) is .Err(e) {
+        h.capture.notify("Screenshot failed: $e", CAPTURE_NOTICE_NS * 2)
+        return move recycle
     }
     let wall_str = std.time.format_rfc3339(wall)
     let session_ms = present_ns.saturating_sub(h.epoch) / 1_000_000
@@ -825,6 +855,7 @@ priv fn save_screenshot(
         "capture.screenshot: wall=$wall_str mono_ns=$present_ns session_ms=$session_ms frame=$frame_index size=${width}x${height} path=$png_path log=$log_path"
     )
     h.capture.notify("Saved $stem.png", CAPTURE_NOTICE_NS)
+    move recycle
 }
 
 /// Start or stop video recording from the UI thread (hotkey, Share hold, or menu).
@@ -848,8 +879,8 @@ fn Host.take_screenshot(h: Host) {
     h.window.request_screenshot()
 }
 
-/// Background worker that encodes screenshots and streams video frames to
-/// `ffmpeg` off the present and render threads.
+/// Background worker that encodes PNG screenshots natively and streams video
+/// frames to `ffmpeg` off the present and render threads.
 fn Host.run_capture(h: Host) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let dir = std.path.join(h.settings.profile, "captures")
     cleanup_temp_captures(dir)
@@ -870,8 +901,8 @@ fn Host.run_capture(h: Host) needs { std.sys.Clock, std.sys.Fs, std.sys.Process,
             }
             .Frame { width, height, format, pixels, present_ns, frame_index, is_screenshot } => {
                 if is_screenshot {
-                    save_screenshot(h, dir, width, height, format, pixels.view_of(), present_ns, frame_index)
-                    h.window.return_capture_buffer(move pixels)
+                    let recycle = save_screenshot(h, dir, width, height, format, move pixels, present_ns, frame_index)
+                    h.window.return_capture_buffer(move recycle)
                     continue
                 }
                 if (try Vec.pop_linear(mut active)) is .Ok(v) {

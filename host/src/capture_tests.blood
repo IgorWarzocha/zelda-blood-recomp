@@ -79,3 +79,72 @@ test "audio_align_first pads late audio and trims early audio cleanly" {
     // Chunk ended before origin -> trim entire block.
     assert audio_align_first(1_000_000_000, 999_000_000, 240, 48000) == (0, 240)
 }
+
+test "encode_screenshot_png swizzles Bgr0, forces opaque RGB8, and round-trips through image.decode" {
+    // 2x2 Bgr0 pixels with varying non-255 fourth bytes (must become opaque RGB8).
+    let raw: Vec<u8> = [
+        0x10u8, 0x20u8, 0x30u8, 0x00u8,  // BGR(0x10,0x20,0x30) -> RGB(0x30,0x20,0x10)
+        0x40u8, 0x50u8, 0x60u8, 0x11u8,  // BGR(0x40,0x50,0x60) -> RGB(0x60,0x50,0x40)
+        0x70u8, 0x80u8, 0x90u8, 0x7fu8,  // BGR(0x70,0x80,0x90) -> RGB(0x90,0x80,0x70)
+        0xa0u8, 0xb0u8, 0xc0u8, 0xffu8,  // BGR(0xa0,0xb0,0xc0) -> RGB(0xc0,0xb0,0xa0)
+    ]
+    let (res, recycle) = encode_screenshot_png(2, 2, .Bgr0, move raw)
+    assert recycle.len() == 16
+    let png = res?
+    // Verify PNG signature, IHDR tag, big-endian 2x2 dimensions, 8-bit depth, RGB8 color type (2).
+    assert png.len() > 33
+    assert png.view_of()[0..8] == b"\x89PNG\r\n\x1a\n"
+    assert png.view_of()[12..16] == b"IHDR"
+    assert std.bytes.load_u32_le(png.view_of(), 16).swap_bytes() == 2u32
+    assert std.bytes.load_u32_le(png.view_of(), 20).swap_bytes() == 2u32
+    assert png[24] == 8u8
+    assert png[25] == 2u8
+
+    let decoded = image.decode(png.view_of(), image.Caps.default())?
+    assert decoded.w == 2u32
+    assert decoded.h == 2u32
+    let expected: Vec<u8> = [
+        0x30u8, 0x20u8, 0x10u8, 0xffu8,
+        0x60u8, 0x50u8, 0x40u8, 0xffu8,
+        0x90u8, 0x80u8, 0x70u8, 0xffu8,
+        0xc0u8, 0xb0u8, 0xa0u8, 0xffu8,
+    ]
+    assert decoded.pixels == expected
+}
+
+test "encode_screenshot_png preserves Rgb0 channel order, forces opacity, and rejects truncated buffers" {
+    // 3x2 Rgb0 pixels with zero alpha bytes.
+    let raw: Vec<u8> = [
+        0x01u8, 0x02u8, 0x03u8, 0x00u8,
+        0x11u8, 0x12u8, 0x13u8, 0x00u8,
+        0x21u8, 0x22u8, 0x23u8, 0x00u8,
+        0x31u8, 0x32u8, 0x33u8, 0x00u8,
+        0x41u8, 0x42u8, 0x43u8, 0x00u8,
+        0x51u8, 0x52u8, 0x53u8, 0x00u8,
+    ]
+    let (res, recycle) = encode_screenshot_png(3, 2, .Rgb0, move raw)
+    assert recycle.len() == 24
+    let png = res?
+    assert png.view_of()[0..8] == b"\x89PNG\r\n\x1a\n"
+    assert std.bytes.load_u32_le(png.view_of(), 16).swap_bytes() == 3u32
+    assert std.bytes.load_u32_le(png.view_of(), 20).swap_bytes() == 2u32
+    assert png[25] == 2u8
+
+    let decoded = image.decode(png.view_of(), image.Caps.default())?
+    assert decoded.w == 3u32
+    assert decoded.h == 2u32
+    let expected: Vec<u8> = [
+        0x01u8, 0x02u8, 0x03u8, 0xffu8,
+        0x11u8, 0x12u8, 0x13u8, 0xffu8,
+        0x21u8, 0x22u8, 0x23u8, 0xffu8,
+        0x31u8, 0x32u8, 0x33u8, 0xffu8,
+        0x41u8, 0x42u8, 0x43u8, 0xffu8,
+        0x51u8, 0x52u8, 0x53u8, 0xffu8,
+    ]
+    assert decoded.pixels == expected
+
+    // Truncated pixel buffer fails with image.Error.Malformed and still returns the buffer.
+    let (bad, bad_recycle) = encode_screenshot_png(2, 2, .Bgr0, [0u8, 1u8, 2u8, 3u8])
+    assert bad_recycle.len() == 4
+    assert bad == .Err(.Malformed)
+}
