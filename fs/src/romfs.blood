@@ -606,6 +606,69 @@ pub fn RomFs.loaded(rom: RomFs) -> bool {
     rom.index.is_some()
 }
 
+priv fn read_fd_range(fd: std.os.Fd, offset: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Vec.with_capacity<u8>(size)
+    let buf = std.bytes.Bytes.with_capacity(if size < DISK_CHUNK_SIZE { if size == 0 { 1 } else { size } } else { DISK_CHUNK_SIZE })
+    let done: u64 = 0
+    while done < size {
+        let rem = size - done
+        let want = if rem < DISK_CHUNK_SIZE { rem } else { DISK_CHUNK_SIZE }
+        buf.clear()
+        let got = std.sys.Fs.read_at(fd, offset + done, want, mut buf)?
+        if got == 0 {
+            fail std.sys.io(.UnexpectedEof, "")
+        }
+        let view = buf.view_of()
+        for i in 0..view.len() { out.push(view[i]) }
+        done += got
+    }
+    out
+}
+
+/// Read the raw bytes of an indexed RomFS file by mount-relative path.
+pub fn RomFs.read_relative(rom: RomFs, relative: str) -> Vec<u8> needs { std.sys.Fs } fails { LoadError } {
+    let .Some(loc) = rom_locate(rom, relative) else { fail .OverlayMissing }
+    if loc.has_overlay {
+        return try { std.sys.Fs.read(loc.overlay_path)? } catch { std.sys.IoError { .. } => fail .OverlayMissing }
+    }
+    if rom.image_fd < 0 { fail .ImageMissing }
+    let fd = std.os.from_raw(rom.image_fd)
+    let res = try read_fd_range(fd, loc.base, loc.size)
+    let _ = std.os.into_raw(move fd)
+    match move res {
+        .Ok(bytes) => move bytes
+        .Err(_) => fail .ImageMissing
+    }
+}
+
+/// Serve `host_path` in place of the existing RomFS file at `relative`.
+pub fn RomFs.override_file(mut rom: RomFs, relative: str, host_path: str) needs { std.sys.Fs } fails { LoadError } {
+    if !relative_ok(relative) { fail .OverlayPath }
+    let .Some(index) = rom.index else { fail .OverlayMissing }
+    let .Some(file_index) = index.find(relative) else { fail .OverlayMissing }
+    let fd = try { std.sys.Fs.open(host_path, .Read)? } catch { std.sys.IoError { .. } => fail .OverlayMissing }
+    defer std.sys.Fs.close_quiet(move fd)
+    let id = try { disk_identity(fd)? } catch { std.sys.IoError { .. } => fail .OverlaySize }
+    let digest = try { disk_hash_fd(fd, 0, id.size)? } catch { std.sys.IoError { .. } => fail .OverlayDigest }
+    let ov = Overlay {
+        index: file_index,
+        size: id.size,
+        romfs_path: relative.clone(),
+        host_path: host_path.clone(),
+        identity: to_file_identity(id),
+        digest,
+        added: false,
+    }
+    if overlay_slot(rom.overlays.view_of(), file_index) is .Some(slot) {
+        let _ = try { rom.overlays.replace(slot, move ov)? } catch { NotFound => fail .IndexLayout }
+        return
+    }
+    rom.overlays.push(move ov)
+    rom.overlays.sort_by { l, r =>
+        if l.index < r.index { .Less } else if l.index > r.index { .Greater } else { .Equal }
+    }
+}
+
 priv fn rom_locate(rom: RomFs, relative: str) -> Option<LocatedRom> {
     let .Some(index) = rom.index else { return .None }
     let file_index: u64 = match index.find(relative) {

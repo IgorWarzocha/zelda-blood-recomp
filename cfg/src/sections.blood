@@ -59,6 +59,7 @@ pub fn section_of(key: str) -> Option<Section> {
         || key == "RUMBLE_TRIGGERS"
         || key == "PAD_DEVICE"
         || key == "PAD_LAYOUT"
+        || key == "PAD_GLYPHS"
         || key == "STICK_DEADZONE"
         || key == "MOUSE_SENS"
         || key == "INPUT_RECORD"

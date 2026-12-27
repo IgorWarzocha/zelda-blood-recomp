@@ -1,0 +1,762 @@
+namespace fs
+
+// Dynamic on-screen button prompt glyph patching for RomFS:
+// - `Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs` (all 10 vector glyphs)
+// - `UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs`
+//   (`KeyTexFont{A,B,X,Y}_00` and `OcarinaButton{A,B,X,Y}_00`)
+//
+// Patched files are cached under `<profile>/cache/glyphs/` keyed by the active
+// 10-slot mapping and overlaid onto `RomFs` at startup.
+
+priv const ZSDIC_PACK: str = "Pack/ZsDic.pack.zs"
+priv const EXTERNAL_FONT: str = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
+priv const COMMON_BNTX: str = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"
+
+priv const BFOTF_MAGIC: [u8; 4] = [0x7Fu8, 0x9A, 0x02, 0x18]
+/// Private-use codepoints in `External.bfotf` for `[A, B, X, Y, L, R, ZL, ZR, +, -]`.
+priv const BUTTON_CODEPOINTS: [u16; 10] = [
+    0xE040, 0xE041, 0xE042, 0xE043, 0xE044, 0xE045, 0xE046, 0xE047, 0xE04B, 0xE04C
+]
+
+priv const ZSTD_RAW_BLOCK_MAX: u64 = 128 * 1024
+priv const SARC_MAX_OUT: u64 = 8 * 1024 * 1024
+priv const FONT_MAX_OUT: u64 = 4 * 1024 * 1024
+priv const BNTX_MAX_OUT: u64 = 512 * 1024 * 1024
+
+priv enum GlyphError {
+    BadFormat { why: str }
+    Io { why: str }
+}
+
+priv fn is_identity(slots: [u8; 10]) -> bool {
+    for i in 0..10u64 {
+        if slots[i] != i.to_u8() { return false }
+    }
+    true
+}
+
+priv fn face_is_identity(slots: [u8; 10]) -> bool {
+    slots[0] == 0 && slots[1] == 1 && slots[2] == 2 && slots[3] == 3
+}
+
+priv fn tag_of(slots: [u8; 10], count: u64) -> str {
+    let out = ""
+    for i in 0..count {
+        let v = if slots[i] < 10 { slots[i] } else { i.to_u8() }
+        out.push("$v")
+    }
+    out
+}
+
+/// Overlay remapped button prompt glyphs onto `rom` when `slots` differs from
+/// the Switch default `[0..9]`. Errors are logged and left non-fatal so startup
+/// falls back to stock prompts.
+pub fn apply_button_glyphs(
+    mut rom: RomFs,
+    profile_dir: str,
+    slots: [u8; 10]
+) needs { std.sys.Fs, std.sys.Stdio } {
+    if is_identity(slots) { return }
+    let cache_dir = std.path.join(std.path.join(profile_dir, "cache"), "glyphs")
+    let made = try std.sys.Fs.make_dir_all(cache_dir)
+    if made is .Err(e) {
+        std.sys.Stdio.eprintln("glyphs: could not create cache dir $cache_dir: $e")
+        return
+    }
+    let full_tag = tag_of(slots, 10)
+    let ext_name = "External_${full_tag}.bfotf.zs"
+    let ext_path = std.path.join(cache_dir, ext_name)
+    if ensure_external_font(rom, cache_dir, ext_name, ext_path, slots) {
+        rom.override_file(EXTERNAL_FONT, ext_path) catch {
+            e => std.sys.Stdio.eprintln("glyphs: could not overlay $EXTERNAL_FONT: ${e.message()}")
+        }
+    }
+    if !face_is_identity(slots) {
+        let face_tag = tag_of(slots, 4)
+        let common_name = "Common_${face_tag}.bntx.zs"
+        let common_path = std.path.join(cache_dir, common_name)
+        if ensure_common_bntx(rom, cache_dir, common_name, common_path, slots) {
+            rom.override_file(COMMON_BNTX, common_path) catch {
+                e => std.sys.Stdio.eprintln("glyphs: could not overlay $COMMON_BNTX: ${e.message()}")
+            }
+        }
+    }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind == .File && st.len > 0
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn clean_stale_cache(cache_dir: str, prefix: str, keep_name: str) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(cache_dir)? } catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if entry.name.starts_with(prefix) && entry.name != keep_name {
+            let _ = try std.sys.Fs.remove(std.path.join(cache_dir, entry.name))
+        }
+    }
+}
+
+priv fn ensure_external_font(
+    rom: RomFs,
+    cache_dir: str,
+    name: str,
+    path: str,
+    slots: [u8; 10]
+) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if file_exists(path) { return true }
+    let res = try build_external_font(rom, slots)
+    match move res {
+        .Ok(bytes) => {
+            clean_stale_cache(cache_dir, "External_", name)
+            let wrote = try std.sys.Fs.write_atomic(path, bytes.view_of())
+            if wrote is .Err(e) {
+                std.sys.Stdio.eprintln("glyphs: could not write $path: $e")
+                return false
+            }
+            true
+        }
+        .Err(err) => {
+            std.sys.Stdio.eprintln("glyphs: font patch skipped: ${glyph_err_text(err)}")
+            false
+        }
+    }
+}
+
+priv fn ensure_common_bntx(
+    rom: RomFs,
+    cache_dir: str,
+    name: str,
+    path: str,
+    slots: [u8; 10]
+) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if file_exists(path) { return true }
+    let res = try build_and_write_common_bntx(rom, cache_dir, name, path, slots)
+    if res is .Err(err) {
+        std.sys.Stdio.eprintln("glyphs: UI texture patch skipped: ${glyph_err_text(err)}")
+        return false
+    }
+    true
+}
+
+priv fn glyph_err_text(err: GlyphError) -> str {
+    match err {
+        .BadFormat { why } => why.clone()
+        .Io { why } => why.clone()
+    }
+}
+
+priv fn build_external_font(rom: RomFs, slots: [u8; 10]) -> Vec<u8> needs { std.sys.Fs } fails { GlyphError } {
+    let pack_zs = rom.read_relative(ZSDIC_PACK) catch {
+        e => fail GlyphError.Io { why: "read $ZSDIC_PACK: ${e.message()}" }
+    }
+    let sarc = std.compress.zstd.decompress(pack_zs.view_of(), SARC_MAX_OUT) catch {
+        _ => fail GlyphError.BadFormat { why: "decompress $ZSDIC_PACK" }
+    }
+    let dict_bytes = sarc_extract(sarc.view_of(), "zs.zsdic")?
+    let dict = std.compress.zstd.Dict.parse(dict_bytes.view_of()) catch {
+        _ => fail GlyphError.BadFormat { why: "parse zs.zsdic" }
+    }
+    let font_zs = rom.read_relative(EXTERNAL_FONT) catch {
+        e => fail GlyphError.Io { why: "read $EXTERNAL_FONT: ${e.message()}" }
+    }
+    let bfotf = std.compress.zstd.decompress_with_dict(font_zs.view_of(), dict, FONT_MAX_OUT) catch {
+        _ => fail GlyphError.BadFormat { why: "decompress $EXTERNAL_FONT" }
+    }
+    let (key, otf) = bfotf_decode(bfotf.view_of())?
+    let patched_otf = patch_otf_cmap(otf.view_of(), slots)?
+    let reencoded = bfotf_encode(key, patched_otf.view_of())
+    std.compress.zstd.compress_with_dict(reencoded.view_of(), dict)
+}
+
+priv fn build_and_write_common_bntx(
+    rom: RomFs,
+    cache_dir: str,
+    name: str,
+    path: str,
+    slots: [u8; 10]
+) needs { std.sys.Fs } fails { GlyphError } {
+    let raw_zs = rom.read_relative(COMMON_BNTX) catch {
+        e => fail GlyphError.Io { why: "read $COMMON_BNTX: ${e.message()}" }
+    }
+    let bntx = std.compress.zstd.decompress(raw_zs.view_of(), BNTX_MAX_OUT) catch {
+        _ => fail GlyphError.BadFormat { why: "decompress $COMMON_BNTX" }
+    }
+    patch_common_bntx(mut bntx, slots)?
+    clean_stale_cache(cache_dir, "Common_", name)
+    write_zstd_raw_frame_file(path, bntx.view_of())?
+}
+
+// ============================================================================
+// Binary helpers (big-endian & little-endian)
+// ============================================================================
+
+priv fn u16_be(b: [u8], at: u64) -> u16 fails { GlyphError } {
+    if at + 2 > b.len() { fail .BadFormat { why: "unexpected EOF reading u16_be" } }
+    (b[at].to_u16() << 8) | b[at + 1].to_u16()
+}
+
+priv fn u32_be(b: [u8], at: u64) -> u32 fails { GlyphError } {
+    if at + 4 > b.len() { fail .BadFormat { why: "unexpected EOF reading u32_be" } }
+    (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32()
+}
+
+priv fn put_u16_be(mut b: Vec<u8>, at: u64, v: u16) {
+    b[at] = ((v >> 8) & 0xff).to_u8()
+    b[at + 1] = (v & 0xff).to_u8()
+}
+
+priv fn put_u32_be(mut b: Vec<u8>, at: u64, v: u32) {
+    b[at] = ((v >> 24) & 0xff).to_u8()
+    b[at + 1] = ((v >> 16) & 0xff).to_u8()
+    b[at + 2] = ((v >> 8) & 0xff).to_u8()
+    b[at + 3] = (v & 0xff).to_u8()
+}
+
+priv fn push_u16_be(mut b: Vec<u8>, v: u16) {
+    b.push(((v >> 8) & 0xff).to_u8())
+    b.push((v & 0xff).to_u8())
+}
+
+priv fn u16_le(b: [u8], at: u64) -> u16 fails { GlyphError } {
+    if at + 2 > b.len() { fail .BadFormat { why: "unexpected EOF reading u16_le" } }
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+priv fn u32_le(b: [u8], at: u64) -> u32 fails { GlyphError } {
+    if at + 4 > b.len() { fail .BadFormat { why: "unexpected EOF reading u32_le" } }
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn u64_le(b: [u8], at: u64) -> u64 fails { GlyphError } {
+    if at + 8 > b.len() { fail .BadFormat { why: "unexpected EOF reading u64_le" } }
+    let lo = u32_le(b, at)?.to_u64()
+    let hi = u32_le(b, at + 4)?.to_u64()
+    lo | (hi << 32)
+}
+
+priv fn tag_eq(b: [u8], at: u64, tag: str) -> bool {
+    let tb = std.bytes.of_str(tag)
+    if at + tb.len() > b.len() { return false }
+    for i in 0..tb.len() {
+        if b[at + i] != tb[i] { return false }
+    }
+    true
+}
+
+// ============================================================================
+// Little-endian SARC reader (for `Pack/ZsDic.pack.zs`)
+// ============================================================================
+
+priv fn sarc_extract(sarc: [u8], target: str) -> Vec<u8> fails { GlyphError } {
+    if !tag_eq(sarc, 0, "SARC") { fail .BadFormat { why: "bad SARC magic" } }
+    let hdr_len = u16_le(sarc, 4)?.to_u64()
+    let bom = u16_le(sarc, 6)?
+    if bom != 0xFEFF { fail .BadFormat { why: "unsupported SARC endianness" } }
+    let data_off = u32_le(sarc, 12)?.to_u64()
+    if !tag_eq(sarc, hdr_len, "SFAT") { fail .BadFormat { why: "missing SFAT" } }
+    let sfat_hlen = u16_le(sarc, hdr_len + 4)?.to_u64()
+    let node_count = u16_le(sarc, hdr_len + 6)?.to_u64()
+    let nodes_off = hdr_len + sfat_hlen
+    let sfnt_off = nodes_off + node_count * 16
+    if !tag_eq(sarc, sfnt_off, "SFNT") { fail .BadFormat { why: "missing SFNT" } }
+    let sfnt_hlen = u16_le(sarc, sfnt_off + 4)?.to_u64()
+    let names_base = sfnt_off + sfnt_hlen
+    let want = std.bytes.of_str(target)
+    for i in 0..node_count {
+        let no = nodes_off + i * 16
+        let flags_name = u32_le(sarc, no + 4)?
+        let bstart = u32_le(sarc, no + 8)?.to_u64()
+        let bend = u32_le(sarc, no + 12)?.to_u64()
+        let name_off = names_base + (flags_name & 0x00FF_FFFF).to_u64() * 4
+        if name_off >= sarc.len() { continue }
+        let name_end = name_off
+        while name_end < sarc.len() && sarc[name_end] != 0 { name_end += 1 }
+        if name_end - name_off != want.len() { continue }
+        let matched = true
+        for k in 0..want.len() {
+            if sarc[name_off + k] != want[k] { matched = false; break }
+        }
+        if !matched { continue }
+        let start = data_off + bstart
+        let end = data_off + bend
+        if end < start || end > sarc.len() { fail .BadFormat { why: "SARC slice out of bounds" } }
+        let out = Vec.with_capacity<u8>(end - start)
+        for p in start..end { out.push(sarc[p]) }
+        return out
+    }
+    fail .BadFormat { why: "SARC entry $target not found" }
+}
+
+// ============================================================================
+// Nintendo BFOTF XOR wrapper & OpenType `cmap` Format 4 remapper
+// ============================================================================
+
+priv fn bfotf_decode(raw: [u8]) -> ([u8; 4], Vec<u8>) fails { GlyphError } {
+    if raw.len() < 8 { fail .BadFormat { why: "bfotf too short" } }
+    let key: [u8; 4] = [
+        raw[0] ^ BFOTF_MAGIC[0],
+        raw[1] ^ BFOTF_MAGIC[1],
+        raw[2] ^ BFOTF_MAGIC[2],
+        raw[3] ^ BFOTF_MAGIC[3]
+    ]
+    let len_bytes: [u8; 4] = [
+        raw[4] ^ key[0],
+        raw[5] ^ key[1],
+        raw[6] ^ key[2],
+        raw[7] ^ key[3]
+    ]
+    let payload_len = (len_bytes[0].to_u64() << 24)
+        | (len_bytes[1].to_u64() << 16)
+        | (len_bytes[2].to_u64() << 8)
+        | len_bytes[3].to_u64()
+    if payload_len < 12 || 8 + payload_len > raw.len() {
+        fail .BadFormat { why: "bfotf payload length invalid" }
+    }
+    let otf = Vec.with_capacity<u8>(payload_len)
+    for i in 0..payload_len {
+        otf.push(raw[8 + i] ^ key[i & 3])
+    }
+    (key, otf)
+}
+
+priv fn bfotf_encode(key: [u8; 4], otf: [u8]) -> Vec<u8> {
+    let n = otf.len().to_u32()
+    let out = Vec.with_capacity<u8>(8 + otf.len())
+    out.push(BFOTF_MAGIC[0] ^ key[0])
+    out.push(BFOTF_MAGIC[1] ^ key[1])
+    out.push(BFOTF_MAGIC[2] ^ key[2])
+    out.push(BFOTF_MAGIC[3] ^ key[3])
+    out.push(((n >> 24) & 0xff).to_u8() ^ key[0])
+    out.push(((n >> 16) & 0xff).to_u8() ^ key[1])
+    out.push(((n >> 8) & 0xff).to_u8() ^ key[2])
+    out.push((n & 0xff).to_u8() ^ key[3])
+    for i in 0..otf.len() {
+        out.push(otf[i] ^ key[i & 3])
+    }
+    out
+}
+
+priv fn sfnt_checksum(data: [u8]) -> u32 {
+    let sum: u32 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        let b0 = data[i].to_u32()
+        let b1 = if i + 1 < data.len() { data[i + 1].to_u32() } else { 0u32 }
+        let b2 = if i + 2 < data.len() { data[i + 2].to_u32() } else { 0u32 }
+        let b3 = if i + 3 < data.len() { data[i + 3].to_u32() } else { 0u32 }
+        let word = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+        sum = sum.wrapping_add(word)
+        i += 4
+    }
+    sum
+}
+
+priv fn patch_otf_cmap(otf: [u8], slots: [u8; 10]) -> Vec<u8> fails { GlyphError } {
+    if otf.len() < 12 { fail .BadFormat { why: "OTF header too short" } }
+    let num_tables = u16_be(otf, 4)?.to_u64()
+    if 12 + num_tables * 16 > otf.len() { fail .BadFormat { why: "OTF directory truncated" } }
+
+    let cmap_rec: Option<(u64, u64, u64)> = .None
+    let head_rec: Option<(u64, u64, u64)> = .None
+    for i in 0..num_tables {
+        let rec = 12 + i * 16
+        let off = u32_be(otf, rec + 8)?.to_u64()
+        let len = u32_be(otf, rec + 12)?.to_u64()
+        if tag_eq(otf, rec, "cmap") { cmap_rec = .Some((rec, off, len)) }
+        if tag_eq(otf, rec, "head") { head_rec = .Some((rec, off, len)) }
+    }
+    let .Some((cmap_dir, cmap_off, cmap_len)) = cmap_rec else { fail .BadFormat { why: "OTF missing cmap" } }
+    let .Some((head_dir, head_off, head_len)) = head_rec else { fail .BadFormat { why: "OTF missing head" } }
+    if cmap_off + cmap_len > otf.len() || head_off + head_len > otf.len() || head_len < 12 {
+        fail .BadFormat { why: "OTF table bounds invalid" }
+    }
+
+    let cmap = otf[cmap_off..cmap_off + cmap_len]
+    let nsub = u16_be(cmap, 2)?.to_u64()
+    if 4 + nsub * 8 > cmap.len() { fail .BadFormat { why: "cmap header truncated" } }
+
+    let f4_off_opt: Option<u64> = .None
+    for i in 0..nsub {
+        let rec = 4 + i * 8
+        let pid = u16_be(cmap, rec)?
+        let eid = u16_be(cmap, rec + 2)?
+        let sub_off = u32_be(cmap, rec + 4)?.to_u64()
+        if ((pid == 0 && eid == 3) || (pid == 3 && eid == 1)) && sub_off + 14 <= cmap.len() {
+            if u16_be(cmap, sub_off)? == 4 {
+                f4_off_opt = .Some(sub_off)
+                break
+            }
+        }
+    }
+    let .Some(f4_off) = f4_off_opt else { fail .BadFormat { why: "cmap missing Unicode Format 4 subtable" } }
+    let f4_len = u16_be(cmap, f4_off + 2)?.to_u64()
+    if f4_off + f4_len > cmap.len() { fail .BadFormat { why: "cmap Format 4 truncated" } }
+
+    let seg_count_x2 = u16_be(cmap, f4_off + 6)?.to_u64()
+    if seg_count_x2 == 0 || seg_count_x2 % 2 != 0 { fail .BadFormat { why: "bad Format 4 segCount" } }
+    let sc = seg_count_x2 / 2
+    let end_base = f4_off + 14
+    let start_base = end_base + 2 * sc + 2
+    let delta_base = start_base + 2 * sc
+    let range_base = delta_base + 2 * sc
+    if range_base + 2 * sc > f4_off + f4_len { fail .BadFormat { why: "Format 4 arrays out of bounds" } }
+
+    let seg_found: Option<(u64, u16, u16, u16)> = .None
+    for s in 0..sc {
+        let ec = u16_be(cmap, end_base + 2 * s)?
+        let st = u16_be(cmap, start_base + 2 * s)?
+        let dl = u16_be(cmap, delta_base + 2 * s)?
+        let ro = u16_be(cmap, range_base + 2 * s)?
+        if st <= BUTTON_CODEPOINTS[0] && ec >= BUTTON_CODEPOINTS[9] && ro == 0 {
+            seg_found = .Some((s, st, ec, dl))
+            break
+        }
+    }
+    let .Some((seg_idx, seg_start, seg_end, old_delta)) = seg_found else {
+        fail .BadFormat { why: "Format 4 missing button glyph segment" }
+    }
+    let count = (seg_end - seg_start + 1).to_u64()
+    let new_f4_len = f4_len + count * 2
+    if new_f4_len > 0xFFFF { fail .BadFormat { why: "Format 4 overflow" } }
+
+    // Build updated Format 4 subtable with explicit glyphIdArray for the button segment.
+    let new_f4 = Vec.with_capacity<u8>(new_f4_len)
+    for i in 0..f4_len { new_f4.push(cmap[f4_off + i]) }
+    put_u16_be(mut new_f4, 2, new_f4_len.to_u16())
+    let local_delta = 16 + 4 * sc + 2 * seg_idx
+    let local_range = 16 + 6 * sc + 2 * seg_idx
+    put_u16_be(mut new_f4, local_delta, 0u16)
+    put_u16_be(mut new_f4, local_range, (f4_len - local_range).to_u16())
+
+    let gids = Vec.with_capacity<u16>(count)
+    for k in 0..count {
+        let cp = seg_start + k.to_u16()
+        gids.push(cp.wrapping_add(old_delta))
+    }
+    for idx in 0..10u64 {
+        let target = slots[idx].to_u64()
+        if target >= 10 { continue }
+        let dst_cp = BUTTON_CODEPOINTS[idx]
+        let src_cp = BUTTON_CODEPOINTS[target]
+        gids[(dst_cp - seg_start).to_u64()] = src_cp.wrapping_add(old_delta)
+    }
+    for k in 0..count { push_u16_be(mut new_f4, gids[k]) }
+
+    // Rebuild cmap table, replacing Format 4 in place when at end or appending it.
+    let new_cmap = Vec.new<u8>()
+    let new_f4_off: u64 = if f4_off + f4_len == cmap.len() {
+        for i in 0..f4_off { new_cmap.push(cmap[i]) }
+        f4_off
+    } else {
+        for i in 0..cmap.len() { new_cmap.push(cmap[i]) }
+        cmap.len()
+    }
+    for i in 0..new_f4.len() { new_cmap.push(new_f4[i]) }
+    if new_f4_off != f4_off {
+        for i in 0..nsub {
+            let rec = 4 + i * 8
+            if u32_be(new_cmap.view_of(), rec + 4)?.to_u64() == f4_off {
+                put_u32_be(mut new_cmap, rec + 4, new_f4_off.to_u32())
+            }
+        }
+    }
+
+    // Append updated cmap table to the end of the OTF (4-byte aligned) and update checksums.
+    let out = Vec.with_capacity<u8>(otf.len() + new_cmap.len() + 8)
+    for i in 0..otf.len() { out.push(otf[i]) }
+    while out.len() % 4 != 0 { out.push(0) }
+    let new_cmap_off = out.len()
+    for i in 0..new_cmap.len() { out.push(new_cmap[i]) }
+    while out.len() % 4 != 0 { out.push(0) }
+
+    put_u32_be(mut out, cmap_dir + 4, sfnt_checksum(new_cmap.view_of()))
+    put_u32_be(mut out, cmap_dir + 8, new_cmap_off.to_u32())
+    put_u32_be(mut out, cmap_dir + 12, new_cmap.len().to_u32())
+
+    put_u32_be(mut out, head_off + 8, 0u32)
+    let head_sum = sfnt_checksum(out.view_of()[head_off..head_off + head_len])
+    put_u32_be(mut out, head_dir + 4, head_sum)
+    let total = sfnt_checksum(out.view_of())
+    put_u32_be(mut out, head_off + 8, 0xB1B0_AFBAu32.wrapping_sub(total))
+    out
+}
+
+// ============================================================================
+// BNTX face-button texture swap (`KeyTexFont{A,B,X,Y}_00` & `OcarinaButton{A,B,X,Y}_00`)
+// ============================================================================
+
+priv fn face_slot_of(name: [u8], prefix: str, suffix: str) -> Option<u64> {
+    let pb = std.bytes.of_str(prefix)
+    let sb = std.bytes.of_str(suffix)
+    if name.len() != pb.len() + 1 + sb.len() { return .None }
+    for i in 0..pb.len() {
+        if name[i] != pb[i] { return .None }
+    }
+    let ch = name[pb.len()]
+    for i in 0..sb.len() {
+        if name[pb.len() + 1 + i] != sb[i] { return .None }
+    }
+    match ch {
+        'A' => .Some(0)
+        'B' => .Some(1)
+        'X' => .Some(2)
+        'Y' => .Some(3)
+        _ => .None
+    }
+}
+
+priv fn swap_bntx_group(
+    mut bntx: Vec<u8>,
+    entries: [Option<(u64, u64)>; 4],
+    slots: [u8; 10]
+) -> bool {
+    let size: u64 = 0
+    for i in 0..4u64 {
+        let .Some((off, sz)) = entries[i] else { return false }
+        if sz == 0 || off + sz > bntx.len() { return false }
+        if i == 0 { size = sz } else if sz != size { return false }
+    }
+    let originals: Vec<Vec<u8>> = Vec.with_capacity(4)
+    for i in 0..4u64 {
+        let .Some((off, sz)) = entries[i] else { return false }
+        let copy = Vec.with_capacity<u8>(sz)
+        for k in 0..sz { copy.push(bntx[off + k]) }
+        originals.push(move copy)
+    }
+    for dst in 0..4u64 {
+        let src = slots[dst].to_u64()
+        if src >= 4 || src == dst { continue }
+        let .Some((dst_off, _)) = entries[dst] else { return false }
+        let src_bytes = originals[src].view_of()
+        for k in 0..size { bntx[dst_off + k] = src_bytes[k] }
+    }
+    true
+}
+
+priv fn patch_common_bntx(mut bntx: Vec<u8>, slots: [u8; 10]) fails { GlyphError } {
+    let view = bntx.view_of()
+    if view.len() < 0x30 || !tag_eq(view, 0, "BNTX") {
+        fail .BadFormat { why: "not a BNTX container" }
+    }
+    let count = u32_le(view, 0x24)?.to_u64()
+    let arr_off = u64_le(view, 0x28)?
+    if arr_off + count * 8 > view.len() {
+        fail .BadFormat { why: "BNTX BRTI table out of bounds" }
+    }
+    let key_tex: [Option<(u64, u64)>; 4] = [.None, .None, .None, .None]
+    let ocarina: [Option<(u64, u64)>; 4] = [.None, .None, .None, .None]
+    for i in 0..count {
+        let brti_off = u64_le(view, arr_off + i * 8)?
+        if brti_off + 0x78 > view.len() || !tag_eq(view, brti_off, "BRTI") { continue }
+        let name_ptr = u64_le(view, brti_off + 0x60)?
+        if name_ptr + 2 > view.len() { continue }
+        let name_len = u16_le(view, name_ptr)?.to_u64()
+        if name_ptr + 2 + name_len > view.len() { continue }
+        let name = view[name_ptr + 2..name_ptr + 2 + name_len]
+        if face_slot_of(name, "KeyTexFont", "_00") is .Some(idx) {
+            let img_size = u32_le(view, brti_off + 0x50)?.to_u64()
+            let mip_arr = u64_le(view, brti_off + 0x70)?
+            let mip0 = u64_le(view, mip_arr)?
+            key_tex[idx] = .Some((mip0, img_size))
+        } else if face_slot_of(name, "OcarinaButton", "_00") is .Some(idx) {
+            let img_size = u32_le(view, brti_off + 0x50)?.to_u64()
+            let mip_arr = u64_le(view, brti_off + 0x70)?
+            let mip0 = u64_le(view, mip_arr)?
+            ocarina[idx] = .Some((mip0, img_size))
+        }
+    }
+    let ok_key = swap_bntx_group(mut bntx, key_tex, slots)
+    let ok_oca = swap_bntx_group(mut bntx, ocarina, slots)
+    if !ok_key && !ok_oca {
+        fail .BadFormat { why: "no button textures found in Common.bntx" }
+    }
+}
+
+// ============================================================================
+// RFC 8878 uncompressed raw-block Zstd frame writer (fast write & decode)
+// ============================================================================
+
+priv fn zstd_raw_frame_header(payload_len: u64) -> [u8; 10] {
+    let len = payload_len.to_u32()
+    // Magic (4) + FHD 0x80 (4-byte FCS, Window_Descriptor present) + Window 0x40 (256 KiB) + FCS (4).
+    [
+        0x28u8, 0xB5, 0x2F, 0xFD,
+        0x80u8,
+        0x40u8,
+        (len & 0xff).to_u8(),
+        ((len >> 8) & 0xff).to_u8(),
+        ((len >> 16) & 0xff).to_u8(),
+        ((len >> 24) & 0xff).to_u8()
+    ]
+}
+
+priv fn zstd_raw_block_header(block_len: u64, is_last: bool) -> [u8; 3] {
+    let hdr: u32 = (if is_last { 1u32 } else { 0u32 }) | (block_len.to_u32() << 3)
+    [(hdr & 0xff).to_u8(), ((hdr >> 8) & 0xff).to_u8(), ((hdr >> 16) & 0xff).to_u8()]
+}
+
+priv fn encode_zstd_raw_frame(payload: [u8]) -> Vec<u8> {
+    let blocks = if payload.is_empty() { 1 } else { (payload.len() + ZSTD_RAW_BLOCK_MAX - 1) / ZSTD_RAW_BLOCK_MAX }
+    let out = Vec.with_capacity<u8>(10 + payload.len() + blocks * 3)
+    let fhdr = zstd_raw_frame_header(payload.len())
+    for i in 0..10u64 { out.push(fhdr[i]) }
+    if payload.is_empty() {
+        let bh = zstd_raw_block_header(0, true)
+        for i in 0..3u64 { out.push(bh[i]) }
+        return out
+    }
+    let pos: u64 = 0
+    while pos < payload.len() {
+        let rem = payload.len() - pos
+        let n = if rem < ZSTD_RAW_BLOCK_MAX { rem } else { ZSTD_RAW_BLOCK_MAX }
+        let last = pos + n == payload.len()
+        let bh = zstd_raw_block_header(n, last)
+        for i in 0..3u64 { out.push(bh[i]) }
+        for k in 0..n { out.push(payload[pos + k]) }
+        pos += n
+    }
+    out
+}
+
+priv fn write_zstd_raw_frame_file(path: str, payload: [u8]) needs { std.sys.Fs } fails { GlyphError } {
+    if payload.len() > std.u32.MAX.to_u64() {
+        fail .BadFormat { why: "payload exceeds 4 GiB Zstd frame header" }
+    }
+    let tmp = "$path.tmp"
+    let _ = try std.sys.Fs.remove(tmp)
+    let fd = std.sys.Fs.open(tmp, .CreateNew) catch {
+        e => fail GlyphError.Io { why: "open $tmp: $e" }
+    }
+    let wrote = try {
+        let fhdr = zstd_raw_frame_header(payload.len())
+        std.sys.Fs.write_all(fd, fhdr)?
+        if payload.is_empty() {
+            let bh = zstd_raw_block_header(0, true)
+            std.sys.Fs.write_all(fd, bh)?
+        } else {
+            let pos: u64 = 0
+            while pos < payload.len() {
+                let rem = payload.len() - pos
+                let n = if rem < ZSTD_RAW_BLOCK_MAX { rem } else { ZSTD_RAW_BLOCK_MAX }
+                let last = pos + n == payload.len()
+                let bh = zstd_raw_block_header(n, last)
+                std.sys.Fs.write_all(fd, bh)?
+                std.sys.Fs.write_all(fd, payload[pos..pos + n])?
+                pos += n
+            }
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if wrote is .Err(e) {
+        let _ = try std.sys.Fs.remove(tmp)
+        fail .Io { why: "write $tmp: $e" }
+    }
+    std.sys.Fs.rename(tmp, path) catch {
+        e => {
+            let _ = try std.sys.Fs.remove(tmp)
+            fail GlyphError.Io { why: "rename $tmp -> $path: $e" }
+        }
+    }
+}
+
+// ============================================================================
+// Unit tests
+// ============================================================================
+
+test "bfotf XOR encode and decode round-trips cleanly" {
+    let key: [u8; 4] = [0xA6, 0x01, 0x85, 0x02]
+    let otf: Vec<u8> = [0x4F, 0x54, 0x54, 0x4F, 0x00, 0x01, 0x00, 0x10, 0x12, 0x34, 0x56, 0x78, 0x9A]
+    let enc = bfotf_encode(key, otf.view_of())
+    let (got_key, got_otf) = bfotf_decode(enc.view_of())?
+    assert got_key == key
+    assert got_otf == otf
+}
+
+test "raw-block Zstd frame round-trips via std.compress.zstd.decompress" {
+    // Empty
+    let empty_frame = encode_zstd_raw_frame([])
+    let dec_empty = std.compress.zstd.decompress(empty_frame.view_of(), 1024)?
+    assert dec_empty.is_empty()
+
+    // Small single-block
+    let small = std.bytes.of_str("Hello Hyrule button glyphs!")
+    let small_frame = encode_zstd_raw_frame(small.view_of())
+    let dec_small = std.compress.zstd.decompress(small_frame.view_of(), 1024)?
+    assert dec_small == small
+
+    // Multi-block (> 256 KiB, 3 blocks)
+    let big = Vec.with_capacity<u8>(300_000)
+    for i in 0..300_000u64 { big.push(((i * 31 + 7) & 0xff).to_u8()) }
+    let big_frame = encode_zstd_raw_frame(big.view_of())
+    let dec_big = std.compress.zstd.decompress(big_frame.view_of(), 400_000)?
+    assert dec_big == big
+}
+
+test "patch_otf_cmap remaps button codepoints and preserves valid OTF checksum" {
+    // Build minimal synthetic OTF with 2 tables: `cmap` and `head`.
+    // Format 4 subtable with 2 segments: 0xE040..0xE04C (delta = 8134) and 0xFFFF..0xFFFF (delta = 1).
+    let cmap = Vec.new<u8>()
+    // cmap header: ver=0, nsub=1, pid=3, eid=1, off=12
+    push_u16_be(mut cmap, 0); push_u16_be(mut cmap, 1)
+    push_u16_be(mut cmap, 3); push_u16_be(mut cmap, 1)
+    cmap.push(0); cmap.push(0); cmap.push(0); cmap.push(12)
+    // Format 4 header (segCount=2, len = 16 + 8*2 = 32)
+    push_u16_be(mut cmap, 4); push_u16_be(mut cmap, 32); push_u16_be(mut cmap, 0)
+    push_u16_be(mut cmap, 4); push_u16_be(mut cmap, 4); push_u16_be(mut cmap, 1); push_u16_be(mut cmap, 0)
+    // endCodes
+    push_u16_be(mut cmap, 0xE04C); push_u16_be(mut cmap, 0xFFFF)
+    // reservedPad
+    push_u16_be(mut cmap, 0)
+    // startCodes
+    push_u16_be(mut cmap, 0xE040); push_u16_be(mut cmap, 0xFFFF)
+    // idDeltas (8134 maps 0xE040 -> 6)
+    push_u16_be(mut cmap, 8134); push_u16_be(mut cmap, 1)
+    // idRangeOffsets
+    push_u16_be(mut cmap, 0); push_u16_be(mut cmap, 0)
+
+    let head = Vec.filled(56, 0u8)
+    let otf = Vec.new<u8>()
+    // sfnt header (12) + 2 table records (32) = 44
+    otf.push(0x4F); otf.push(0x54); otf.push(0x54); otf.push(0x4F)
+    push_u16_be(mut otf, 2); push_u16_be(mut otf, 32); push_u16_be(mut otf, 1); push_u16_be(mut otf, 0)
+    let cmap_off: u32 = 44
+    let head_off: u32 = 44 + cmap.len().to_u32()
+    // cmap record
+    otf.push('c'); otf.push('m'); otf.push('a'); otf.push('p')
+    for _ in 0..12 { otf.push(0) }
+    put_u32_be(mut otf, 16, sfnt_checksum(cmap.view_of()))
+    put_u32_be(mut otf, 20, cmap_off)
+    put_u32_be(mut otf, 24, cmap.len().to_u32())
+    // head record
+    otf.push('h'); otf.push('e'); otf.push('a'); otf.push('d')
+    for _ in 0..12 { otf.push(0) }
+    put_u32_be(mut otf, 32, 0)
+    put_u32_be(mut otf, 36, head_off)
+    put_u32_be(mut otf, 40, head.len().to_u32())
+    for b in cmap { otf.push(b) }
+    for b in head { otf.push(b) }
+
+    // Xbox Action mapping: A->B(1), B->Y(3), X->A(0), Y->X(2), L<->ZL(6,4)
+    let slots: [u8; 10] = [1, 3, 0, 2, 6, 5, 4, 7, 8, 9]
+    let patched = patch_otf_cmap(otf.view_of(), slots)?
+    assert sfnt_checksum(patched.view_of()) == 0xB1B0_AFBAu32
+
+    // Read new cmap and verify glyph IDs for 0xE040..0xE046
+    let new_cmap_off = u32_be(patched.view_of(), 20)?.to_u64()
+    let f4 = new_cmap_off + 12
+    // glyphIdArray starts at f4 + 32 (original f4_len)
+    let gid_arr = f4 + 32
+    // Original gids: 0xE040(A)=6, 0xE041(B)=7, 0xE042(X)=8, 0xE043(Y)=9, 0xE044(L)=10, 0xE045(R)=11, 0xE046(ZL)=12
+    assert u16_be(patched.view_of(), gid_arr + 0 * 2)? == 7  // A slot -> B glyph
+    assert u16_be(patched.view_of(), gid_arr + 1 * 2)? == 9  // B slot -> Y glyph
+    assert u16_be(patched.view_of(), gid_arr + 2 * 2)? == 6  // X slot -> A glyph
+    assert u16_be(patched.view_of(), gid_arr + 3 * 2)? == 8  // Y slot -> X glyph
+    assert u16_be(patched.view_of(), gid_arr + 4 * 2)? == 12 // L slot -> ZL glyph
+    assert u16_be(patched.view_of(), gid_arr + 5 * 2)? == 11 // R slot -> R glyph
+    assert u16_be(patched.view_of(), gid_arr + 6 * 2)? == 10 // ZL slot -> L glyph
+}

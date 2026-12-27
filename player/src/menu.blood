@@ -17,13 +17,13 @@ pub struct Row {
     pub at_start: bool
 }
 
-const TABS: [str; 5] = ["Screen", "Game", "Sound", "Controls", "Capture"]
+const TABS: [str; 6] = ["Screen", "Game", "Sound", "Controls", "Bindings", "Capture"]
 
 const LANGUAGES: str = "auto|en-US|en-GB|fr|fr-CA|de|it|es|es-419|pt|pt-BR|nl|ru|ja|ko|zh-Hans|zh-Hant"
 const WINDOWS: str = "1280x720|1366x768|1600x900|1920x1080|2560x1440"
 
 /// Tab, name, label, usual, options, heading, whether only at start.
-const ROWS: [(u64, str, str, str, str, str, bool); 17] = [
+const ROWS: [(u64, str, str, str, str, str, bool); 18] = [
     (0, "FULLSCREEN", "Fullscreen", "1", "0|1", "display", false),
     (0, "WINDOW_SIZE", "Window", "1920x1080", WINDOWS, "display", false),
     (0, "FSR411_PRESET", "FSR 4.1", "native", "off|native|quality|balanced|performance", "display", true),
@@ -37,11 +37,121 @@ const ROWS: [(u64, str, str, str, str, str, bool); 17] = [
     (2, "RUMBLE_CURVE", "Rumble curve", "0.6", "0.2..1.5/0.1", "input", false),
     (2, "RUMBLE_TRIGGERS", "Trigger rumble", "0", "0|1", "input", false),
     (2, "RUMBLE_HD", "HD rumble", "auto", "auto|off", "input", false),
-    (3, "PAD_LAYOUT", "Pad layout", "auto", "auto|nintendo|xbox|xbox_prompts", "input", false),
+    (3, "PAD_LAYOUT", "Pad layout", "auto", "auto|nintendo|xbox_action|xbox|xbox_prompts", "input", false),
+    (3, "PAD_GLYPHS", "Button glyphs", "auto", "auto|xbox|nintendo", "input", true),
     (3, "STICK_DEADZONE", "Deadzone", "8", "0..50/1", "input", false),
     (3, "MOUSE_SENS", "Mouse", "1", "0..10/0.5", "input", false),
     (3, "MOTION", "Motion", "1", "0|1", "input", false)
 ]
+
+/// Interactive gamepad rebind rows on the Bindings tab: `(ini_key, label)`.
+const BIND_ROWS: [(str, str); 12] = [
+    ("BIND_A", "Action / Roll (A)"),
+    ("BIND_B", "Cancel / Put away (B)"),
+    ("BIND_X", "Jump (X)"),
+    ("BIND_Y", "Attack (Y)"),
+    ("BIND_L", "L Bumper"),
+    ("BIND_R", "R Bumper"),
+    ("BIND_ZL", "ZL Target"),
+    ("BIND_ZR", "ZR Item"),
+    ("BIND_PLUS", "Plus (Pause)"),
+    ("BIND_MINUS", "Minus (Map)"),
+    ("BIND_LCLICK", "Left Stick Click"),
+    ("BIND_RCLICK", "Right Stick Click")
+]
+
+const BINDINGS_TAB: u64 = 4
+const CAPTURE_TAB: u64 = 5
+
+fn pad_token_of(raw: u8) -> Option<str> {
+    match raw {
+        1 => .Some("south")
+        2 => .Some("east")
+        3 => .Some("west")
+        4 => .Some("north")
+        5 => .Some("lstick")
+        6 => .Some("rstick")
+        7 => .Some("l")
+        8 => .Some("r")
+        9 => .Some("start")
+        10 => .Some("back")
+        11 => .Some("dpad_left")
+        12 => .Some("dpad_up")
+        13 => .Some("dpad_right")
+        14 => .Some("dpad_down")
+        15 => .Some("zl")
+        16 => .Some("zr")
+        17 => .Some("lpaddle1")
+        18 => .Some("rpaddle1")
+        19 => .Some("lpaddle2")
+        20 => .Some("rpaddle2")
+        _ => .None
+    }
+}
+
+/// Human-readable label for a physical gamepad button token on the active controller.
+fn pad_label_of(token: str, east_is_a: bool) -> str {
+    match std.text.lower(token) {
+        "south" => if east_is_a { "B (South)" } else { "A (South)" }
+        "east" => if east_is_a { "A (East)" } else { "B (East)" }
+        "west" => if east_is_a { "Y (West)" } else { "X (West)" }
+        "north" => if east_is_a { "X (North)" } else { "Y (North)" }
+        "l" => if east_is_a { "L" } else { "LB" }
+        "r" => if east_is_a { "R" } else { "RB" }
+        "zl" => if east_is_a { "ZL" } else { "LT" }
+        "zr" => if east_is_a { "ZR" } else { "RT" }
+        "start" => if east_is_a { "+" } else { "Menu" }
+        "back" => if east_is_a { "-" } else { "View" }
+        "lstick" => if east_is_a { "L3" } else { "LS" }
+        "rstick" => if east_is_a { "R3" } else { "RS" }
+        "dpad_up" => "D-Pad Up"
+        "dpad_down" => "D-Pad Down"
+        "dpad_left" => "D-Pad Left"
+        "dpad_right" => "D-Pad Right"
+        "lpaddle1" => "Left Paddle 1"
+        "rpaddle1" => "Right Paddle 1"
+        "lpaddle2" => "Left Paddle 2"
+        "rpaddle2" => "Right Paddle 2"
+        other => other
+    }
+}
+
+/// Default physical button token for `bind_key` under the active `PAD_LAYOUT`.
+fn default_pad_token(bind_key: str, layout: str, east_is_a: bool) -> str {
+    let l = std.text.lower(layout)
+    let is_action = l == "xbox_action"
+    let is_nin = l == "nintendo" || l == "xbox_prompts" || (l != "xbox" && !is_action && east_is_a)
+    match bind_key {
+        "BIND_A" => if is_action || is_nin { "east" } else { "south" }
+        "BIND_B" => if is_action { "north" } else if is_nin { "south" } else { "east" }
+        "BIND_X" => if is_action { "south" } else if is_nin { "north" } else { "west" }
+        "BIND_Y" => if is_action || is_nin { "west" } else { "north" }
+        "BIND_L" => "l"
+        "BIND_R" => "r"
+        "BIND_ZL" => "zl"
+        "BIND_ZR" => "zr"
+        "BIND_PLUS" => "start"
+        "BIND_MINUS" => "back"
+        "BIND_LCLICK" => "lstick"
+        "BIND_RCLICK" => "rstick"
+        _ => ""
+    }
+}
+
+/// Extract the first `pad:<token>` from a stored `BIND_*` value, if any.
+fn stored_pad_token(raw: str) -> Option<str> {
+    for part in raw.split(",") {
+        let t = part.trim()
+        let low = std.text.lower(t)
+        if low.starts_with("pad:") {
+            let name = low[4..low.len()].trim()
+            if !name.is_empty() && name != "default" {
+                return .Some(name.clone())
+            }
+        }
+    }
+    .None
+}
 
 fn row_of(name: str) -> Option<Row> {
     for (_, known, label, usual, options, heading, at_start) in ROWS {
@@ -74,6 +184,8 @@ pub enum Press {
     Right
     NextTab
     PreviousTab
+    /// Raw physical gamepad button (`PadId.raw`, 1..=20) pressed while rebinding.
+    BindPad { raw: u8 }
     /// In window pixels.
     Click { x: u32, y: u32 }
 }
@@ -82,6 +194,8 @@ pub enum Press {
 @derive(Eq)
 enum Line {
     Choose { row: Row }
+    Rebind { key: str, label: str }
+    ResetBindings
     TakeScreenshot
     ToggleRecording
     StartLog
@@ -94,6 +208,7 @@ struct Menu {
     open: bool
     tab: u64
     cursor: u64
+    scroll: u64
 }
 
 fn Menu.lines(m: Menu) -> Vec<Line> {
@@ -101,7 +216,13 @@ fn Menu.lines(m: Menu) -> Vec<Line> {
     for (tab, name, _, _, _, _, _) in ROWS {
         if tab == m.tab && row_of(name) is .Some(row) { lines.push(.Choose { row }) }
     }
-    if m.tab == TABS.len() - 1 {
+    if m.tab == BINDINGS_TAB {
+        for (key, label) in BIND_ROWS {
+            lines.push(.Rebind { key: key.clone(), label: label.clone() })
+        }
+        lines.push(.ResetBindings)
+    }
+    if m.tab == CAPTURE_TAB {
         lines.push(.TakeScreenshot)
         lines.push(.ToggleRecording)
         lines.push(.StartLog)
@@ -115,11 +236,13 @@ fn Menu.lines(m: Menu) -> Vec<Line> {
 fn Menu.turn(mut m: Menu, forward: bool) {
     m.tab = (m.tab + (if forward { 1u64 } else { TABS.len() - 1 })) % TABS.len()
     m.cursor = 0
+    m.scroll = 0
 }
 
 /// What an option looks like to the player.
 fn shown_as(row: Row, value: str) -> str {
     if row.options == "0|1" { return if value == "0" { "Off" } else { "On" } }
+    if row.name == "PAD_LAYOUT" && value == "xbox_action" { return "Action (Jump A)" }
     // Words get a capital; sizes and language codes stay as they are.
     if value.len() < 3 || value.byte(0) < 97 || value.contains("-") { return value.clone() }
     let first = value[0..1].clone()

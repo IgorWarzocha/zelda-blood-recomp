@@ -72,6 +72,7 @@ pub fn known_env_keys() -> Vec<str> {
         "OPERATION_MODE",
         "OUTPUT_RES",
         "PAD_DEVICE",
+        "PAD_GLYPHS",
         "PAD_LAYOUT",
         "PERF_OVERLAY",
         "RENDER_SCALE",

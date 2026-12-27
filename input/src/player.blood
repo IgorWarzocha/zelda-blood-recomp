@@ -176,6 +176,13 @@ pub fn Player.sample_menu(mut p: Player, now: u64) -> Sample needs { std.sys.Fs 
     s
 }
 
+/// Raw unremapped gamepad state for host menu navigation and interactive button
+/// rebinding: `(down_by_pad_id, left_stick, east_is_a)`.
+pub fn Player.raw_pad(p: Player) -> Option<(Vec<bool>, Stick, bool)> {
+    let .Some(pad) = p.pad else { return .None }
+    .Some((pad.down.clone(), pad_stick(pad.left.x, pad.left.y, p.options.dead_zone), pad.east_is_a))
+}
+
 /// Left, up, right and down, from the lowest bit.
 fn directions(s: Stick) -> u64 {
     let bits: u64 = 0

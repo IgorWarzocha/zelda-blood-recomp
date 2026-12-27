@@ -9,12 +9,16 @@ const KEY_F8: u32 = 65
 const KEY_F10: u32 = 67
 const KEY_F12: u32 = 69
 
+const MENU_STICK_THRESHOLD: i32 = 16384
+
 struct Interface {
     session: player.Session
     /// Counts the pictures drawn, so that the card knows a new one.
     version: u64
-    /// The gamepad's buttons at the last look, while the menu is open.
-    held: input.NpadButtons
+    /// Physical gamepad buttons held at the last look, while the menu is open.
+    raw_held: Vec<bool>
+    /// Left-stick 4-way direction bits held at the last look (`L=1, U=2, R=4, D=8`).
+    stick_held: u8
     journal: Journal
 }
 
@@ -22,7 +26,8 @@ fn Interface.new(move store: player.Store, profile: str, uncapped: bool, can_liv
     Interface {
         session: player.Session.new(store, std.path.join(profile, "perf-log.txt"), can_live_fsr),
         version: 0,
-        held: input.NpadButtons.empty(),
+        raw_held: Vec.filled(input.PAD_COUNT, false),
+        stick_held: 0,
         journal: Journal.start(uncapped)
     }
 }
@@ -53,14 +58,41 @@ fn press_of(event: sdl_sys.ZsdlEvent, open: bool) -> Option<player.Press> {
     }
 }
 
-/// The gamepad's buttons that mean something to the menu.
-fn pad_presses(new: input.NpadButtons) -> Vec<player.Press> {
-    let known: Vec<(input.Action, player.Press)> = [
-        (.A, .Accept), (.B, .Cancel), (.R, .NextTab), (.L, .PreviousTab), (.Up, .Up), (.Down, .Down), (.Left, .Left),
-        (.Right, .Right), (.StickLUp, .Up), (.StickLDown, .Down), (.StickLLeft, .Left), (.StickLRight, .Right)
+fn stick_dir_bits(s: input.Stick) -> u8 {
+    let bits: u8 = 0
+    if s.x < -MENU_STICK_THRESHOLD { bits |= 1 }
+    if s.y > MENU_STICK_THRESHOLD { bits |= 2 }
+    if s.x > MENU_STICK_THRESHOLD { bits |= 4 }
+    if s.y < -MENU_STICK_THRESHOLD { bits |= 8 }
+    bits
+}
+
+/// Unremapped physical gamepad presses for host menu navigation so gameplay
+/// rebinds can never soft-lock the menu.
+fn raw_menu_presses(down: [bool], prev: [bool], stick_new: u8, east_is_a: bool) -> Vec<player.Press> {
+    let accept_btn = if east_is_a { input.PAD_EAST } else { input.PAD_SOUTH }
+    let cancel_btn = if east_is_a { input.PAD_SOUTH } else { input.PAD_EAST }
+    let known: [(u8, player.Press); 8] = [
+        (accept_btn, .Accept),
+        (cancel_btn, .Cancel),
+        (input.PAD_R, .NextTab),
+        (input.PAD_L, .PreviousTab),
+        (input.PAD_DPAD_UP, .Up),
+        (input.PAD_DPAD_DOWN, .Down),
+        (input.PAD_DPAD_LEFT, .Left),
+        (input.PAD_DPAD_RIGHT, .Right)
     ]
     let out: Vec<player.Press> = []
-    for (action, press) in known { if new.has(action) { out.push(press) } }
+    for (raw, press) in known {
+        let idx = raw.to_u64()
+        if idx < down.len() && down[idx] && (idx >= prev.len() || !prev[idx]) {
+            out.push(press)
+        }
+    }
+    if stick_new & 2 != 0 { out.push(.Up) }
+    if stick_new & 8 != 0 { out.push(.Down) }
+    if stick_new & 1 != 0 { out.push(.Left) }
+    if stick_new & 4 != 0 { out.push(.Right) }
     out
 }
 
@@ -71,8 +103,21 @@ fn Host.press(h: Host, mut s: Screen, mut i: Interface, press: player.Press) nee
     let asked = i.session.press(press)
     if asked.menu {
         let open = i.session.is_open()
-        i.held = input.NpadButtons.empty()
-        h.pad.with { mut p => p.player.open_menu(open) }
+        let raw = h.pad.with { mut p =>
+            p.player.open_menu(open)
+            p.player.raw_pad()
+        }
+        match raw {
+            .Some((down, left, east_is_a)) => {
+                i.session.set_pad_east_is_a(east_is_a)
+                i.raw_held = down
+                i.stick_held = stick_dir_bits(left)
+            }
+            .None => {
+                i.raw_held = Vec.filled(input.PAD_COUNT, false)
+                i.stick_held = 0
+            }
+        }
     }
     if asked.settings { h.settle(mut s, i.session.store) }
     if asked.screenshot { h.take_screenshot() }
@@ -107,17 +152,40 @@ fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
     lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
 } {
     let now = std.sys.Clock.now()
-    let open = i.session.is_open()
     let wishes = h.pad.with { mut p => p.player.take_wishes() }
     if wishes.menu { h.press(mut s, mut i, .Menu) }
     if wishes.overlay { h.press(mut s, mut i, .Overlay) }
     if wishes.screenshot { h.press(mut s, mut i, .Screenshot) }
     if wishes.toggle_recording { h.press(mut s, mut i, .ToggleRecording) }
-    if open {
-        let held = h.pad.with { mut p => p.player.sample_menu(now).buttons }
-        let new = held.difference(i.held)
-        i.held = held
-        for press in pad_presses(new) { h.press(mut s, mut i, press) }
+    let raw = h.pad.with { p => p.player.raw_pad() }
+    match raw {
+        .Some((down, left, east_is_a)) => {
+            i.session.set_pad_east_is_a(east_is_a)
+            if i.session.is_open() {
+                let prev = i.raw_held.clone()
+                let stick_now = stick_dir_bits(left)
+                let stick_new = stick_now & (stick_now ^ i.stick_held)
+                i.raw_held = down.clone()
+                i.stick_held = stick_now
+                if i.session.is_listening() {
+                    for raw_id in 1..input.PAD_COUNT {
+                        if raw_id < down.len() && down[raw_id] && (raw_id >= prev.len() || !prev[raw_id]) {
+                            h.press(mut s, mut i, .BindPad { raw: raw_id.to_u8() })
+                            break
+                        }
+                    }
+                } else {
+                    for press in raw_menu_presses(down.view_of(), prev.view_of(), stick_new, east_is_a) {
+                        h.press(mut s, mut i, press)
+                        if !i.session.is_open() || i.session.is_listening() { break }
+                    }
+                }
+            }
+        }
+        .None => {
+            i.raw_held = Vec.filled(input.PAD_COUNT, false)
+            i.stick_held = 0
+        }
     }
     if h.capture.take_notice() is .Some((text, duration_ns)) {
         i.session.notify(text, if duration_ns == 0 { 0 } else { now + duration_ns })

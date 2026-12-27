@@ -34,6 +34,10 @@ pub struct Session {
     notice_until: u64
     /// Latest active video recording elapsed time, if recording.
     recording_ns: Option<u64>
+    /// Active `BIND_*` key waiting for a raw gamepad press, if any.
+    listening: Option<str>
+    /// Whether the connected gamepad labels its east face button `A` (Switch).
+    pad_east_is_a: bool
     /// The menu looks different from the last time it was drawn.
     stale: bool
     drawn: u64
@@ -74,7 +78,7 @@ pub fn Session.new(move store: Store, move log: str, can_live_fsr: bool) -> Sess
     Session {
         store,
         log,
-        menu: Menu { open: false, tab: 0, cursor: 0 },
+        menu: Menu { open: false, tab: 0, cursor: 0, scroll: 0 },
         meter: Meter.new(),
         size: (0, 0),
         later: Set.new(),
@@ -83,6 +87,8 @@ pub fn Session.new(move store: Store, move log: str, can_live_fsr: bool) -> Sess
         notice: "",
         notice_until: 0,
         recording_ns: .None,
+        listening: .None,
+        pad_east_is_a: false,
         stale: true,
         drawn: 0,
         shows: false
@@ -100,9 +106,37 @@ pub fn Session.is_open(s: Session) -> bool {
     s.menu.open
 }
 
+/// Whether the Bindings tab is currently waiting for a raw gamepad button press.
+pub fn Session.is_listening(s: Session) -> bool {
+    s.listening.is_some()
+}
+
+/// Update the connected gamepad's physical face-button labelling for display.
+pub fn Session.set_pad_east_is_a(mut s: Session, east_is_a: bool) {
+    if s.pad_east_is_a != east_is_a {
+        s.pad_east_is_a = east_is_a
+        if s.menu.open && s.menu.tab == BINDINGS_TAB { s.stale = true }
+    }
+}
+
 pub fn Session.press(mut s: Session, press: Press) -> Asked needs { std.sys.Env, std.sys.Fs } {
     let asked = Asked {}
     s.stale = true
+    if s.listening is .Some(target_key) {
+        match press {
+            .BindPad { raw } => {
+                if pad_token_of(raw) is .Some(token) {
+                    s.apply_rebind(target_key, token, mut asked)
+                }
+                s.listening = .None
+            }
+            .Cancel | .Menu => {
+                s.listening = .None
+            }
+            _ => ()
+        }
+        return asked
+    }
     if press == .Overlay {
         let next = match s.store.value("PERF_OVERLAY") {
             "off" => "fps"
@@ -149,30 +183,74 @@ pub fn Session.press(mut s: Session, press: Press) -> Asked needs { std.sys.Env,
         .Click { x, y } => {
             let unit = unit_of(s.size.1)
             for i in 0..TABS.len() {
-                if tab_place(i, unit).holds(x, y) { s.menu.tab = i; s.menu.cursor = 0; return asked }
+                if tab_place(i, unit).holds(x, y) { s.menu.tab = i; s.menu.cursor = 0; s.menu.scroll = 0; return asked }
             }
-            for i in 0..lines.len() {
-                if line_place(i, unit, s.size.0).holds(x, y) {
-                    s.menu.cursor = i
-                    s.activate(lines[i], true, mut asked)
+            let visible = max_visible_lines(s.size.1, unit)
+            let top = s.scroll_for(visible, lines.len())
+            let shown_count = std.num.min(visible, lines.len().saturating_sub(top))
+            for row_i in 0..shown_count {
+                if line_place(row_i, unit, s.size.0).holds(x, y) {
+                    let at = top + row_i
+                    s.menu.cursor = at
+                    s.activate(lines[at], true, mut asked)
                     return asked
                 }
             }
         }
         _ => ()
     }
+    let visible = max_visible_lines(s.size.1, unit_of(s.size.1))
+    s.menu.scroll = s.scroll_for(visible, lines.len())
     asked
+}
+
+fn Session.scroll_for(s: Session, visible: u64, total: u64) -> u64 {
+    if total <= visible { return 0 }
+    let top = s.menu.scroll
+    if s.menu.cursor < top { top = s.menu.cursor }
+    if s.menu.cursor >= top + visible { top = s.menu.cursor + 1 - visible }
+    let max_top = total - visible
+    if top > max_top { max_top } else { top }
 }
 
 fn Session.open(mut s: Session, open: bool) {
     s.menu.open = open
+    s.listening = .None
+    s.menu.scroll = 0
     // On the Capture tab during an active recording, land on "Stop recording"
     // rather than "Take screenshot" so reopening to stop won't snap by mistake.
-    if open && s.menu.tab == TABS.len() - 1 && s.recording_ns.is_some() {
+    if open && s.menu.tab == CAPTURE_TAB && s.recording_ns.is_some() {
         s.menu.cursor = 1
     } else {
         s.menu.cursor = 0
     }
+}
+
+fn Session.current_pad_token(s: Session, bind_key: str) -> str needs { std.sys.Env } {
+    if s.store.get(bind_key) is .Some(raw) {
+        if stored_pad_token(raw) is .Some(tok) { return tok }
+    }
+    default_pad_token(bind_key, s.store.value("PAD_LAYOUT"), s.pad_east_is_a)
+}
+
+fn Session.apply_rebind(mut s: Session, target_key: str, new_token: str, mut asked: Asked) needs { std.sys.Env, std.sys.Fs } {
+    if s.store.forced(target_key) { return }
+    let old_token = s.current_pad_token(target_key)
+    if old_token == new_token { return }
+    // Auto-swap with any other action currently bound to `new_token`.
+    let swap_key: Option<str> = .None
+    for (k, _) in BIND_ROWS {
+        if k != target_key && s.current_pad_token(k) == new_token {
+            swap_key = .Some(k.clone())
+            break
+        }
+    }
+    s.choose(target_key, "key:default, pad:$new_token")
+    if swap_key is .Some(other) && !s.store.forced(other) && !old_token.is_empty() {
+        s.choose(other, "key:default, pad:$old_token")
+    }
+    let _ = s.later.insert("PAD_GLYPHS")
+    asked.settings = true
 }
 
 fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked) needs { std.sys.Env, std.sys.Fs } {
@@ -187,9 +265,24 @@ fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked)
                 } else {
                     let _ = s.later.remove(row.name)
                 }
+            } else if row.name == "PAD_LAYOUT" {
+                let _ = s.later.insert("PAD_GLYPHS")
             } else if row.at_start {
                 let _ = s.later.insert(row.name.clone())
             }
+            asked.settings = true
+        }
+        .Rebind { key, .. } => {
+            if s.store.forced(key) { return }
+            s.listening = .Some(key.clone())
+        }
+        .ResetBindings => {
+            for (k, _) in BIND_ROWS {
+                let _ = try s.store.unset(k)
+            }
+            let _ = s.later.insert("PAD_GLYPHS")
+            s.notice = "Bindings reset"
+            s.notice_until = 0
             asked.settings = true
         }
         .TakeScreenshot => { s.open(false); asked.menu = true; asked.screenshot = true }
@@ -328,6 +421,14 @@ fn line_place(at: u64, unit: u32, width: u32) -> Place {
     }
 }
 
+fn max_visible_lines(height: u32, unit: u32) -> u64 {
+    if height == 0 { return 16 }
+    let avail = height.saturating_sub(unit * 9 / 2 + unit * 5 / 2)
+    let step = unit * 7 / 4
+    if step == 0 { return 16 }
+    std.num.max((avail / step).to_u64(), 4)
+}
+
 fn Session.draw_menu(s: Session, mut c: Canvas, font: Font) needs { std.sys.Env } {
     let unit = unit_of(c.height)
     c.box(0, 0, c.width, c.height, SHADE)
@@ -337,32 +438,45 @@ fn Session.draw_menu(s: Session, mut c: Canvas, font: Font) needs { std.sys.Env 
         c.text(font, p.x + unit / 2, p.y + unit / 5, TABS[i], if i == s.menu.tab { GOLD } else { INK })
     }
     let lines = s.menu.lines()
-    for i in 0..lines.len() {
-        let p = line_place(i, unit, c.width)
-        c.box(p.x, p.y, p.width, p.height, if i == s.menu.cursor { CHOSEN } else { PLAIN })
-        let (name, figure) = s.words_of(lines[i])
+    let visible = max_visible_lines(c.height, unit)
+    let top = s.scroll_for(visible, lines.len())
+    let count = std.num.min(visible, lines.len().saturating_sub(top))
+    for row_i in 0..count {
+        let idx = top + row_i
+        let p = line_place(row_i, unit, c.width)
+        c.box(p.x, p.y, p.width, p.height, if idx == s.menu.cursor { CHOSEN } else { PLAIN })
+        let (name, figure, is_listen) = s.words_of(lines[idx])
         c.text(font, p.x + unit / 2, p.y + unit / 4, name, INK)
-        c.text(font, p.x + p.width - std.num.min(unit / 2 + font.width(figure), p.width), p.y + unit / 4, figure, FIGURE)
+        c.text(font, p.x + p.width - std.num.min(unit / 2 + font.width(figure), p.width), p.y + unit / 4, figure, if is_listen { GOLD } else { FIGURE })
     }
     if !s.notice.is_empty() { c.text(font, unit * 2, c.height - unit * 2, s.notice, GOLD) }
 }
 
-fn Session.words_of(s: Session, line: Line) -> (str, str) needs { std.sys.Env } {
+fn Session.words_of(s: Session, line: Line) -> (str, str, bool) needs { std.sys.Env } {
     match line {
         .Choose { row } => {
             let figure = shown_as(row, s.store.value(row.name))
             if s.later.contains(row.name) { figure.push(" (next start)") }
-            (row.label.clone(), figure)
+            (row.label.clone(), figure, false)
         }
-        .TakeScreenshot => ("Take screenshot", "F12 / Share")
+        .Rebind { key, label } => {
+            if s.listening is .Some(active) && active == key {
+                (label.clone(), "Press button...", true)
+            } else {
+                let tok = s.current_pad_token(key)
+                (label.clone(), pad_label_of(tok, s.pad_east_is_a), false)
+            }
+        }
+        .ResetBindings => ("Reset defaults", "", false)
+        .TakeScreenshot => ("Take screenshot", "F12 / Share", false)
         .ToggleRecording => match s.recording_ns {
-            .Some(ns) => ("Stop recording", "REC ${format_mmss(ns)} · F8")
-            .None => ("Record video", "F8 / Hold Share")
+            .Some(ns) => ("Stop recording", "REC ${format_mmss(ns)} · F8", false)
+            .None => ("Record video", "F8 / Hold Share", false)
         }
-        .StartLog => ("Start performance log", if s.meter.log is .Some(gaps) { "${gaps.len()} pictures" } else { "" })
-        .StopLog => ("Save performance log", "")
-        .Continue => ("Continue", "")
-        .Quit => ("Quit", "")
+        .StartLog => ("Start performance log", if s.meter.log is .Some(gaps) { "${gaps.len()} pictures" } else { "" }, false)
+        .StopLog => ("Save performance log", "", false)
+        .Continue => ("Continue", "", false)
+        .Quit => ("Quit", "", false)
     }
 }
 

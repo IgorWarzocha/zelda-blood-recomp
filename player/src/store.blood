@@ -79,7 +79,7 @@ pub fn Store.set(mut s: Store, name: str, value: str) needs { std.sys.Fs } fails
     if known is .Some(at) {
         s.lines[at] = line
     } else {
-        let heading = "[${if row_of(name) is .Some(row) { row.heading } else { "other" }}]"
+        let heading = "[${if row_of(name) is .Some(row) { row.heading } else if name.starts_with("BIND_") { "input" } else { "other" }}]"
         let place: Option<u64> = .None
         let inside = false
         for i in 0..s.lines.len() {
@@ -97,5 +97,24 @@ pub fn Store.set(mut s: Store, name: str, value: str) needs { std.sys.Fs } fails
     }
     let text = std.text.join(s.lines, "\n")
     text.push("\n")
+    std.sys.Fs.write_atomic(s.path, std.bytes.of_str(text))?
+}
+
+/// Remove a setting from `zelda.ini` so it reverts to its default.
+pub fn Store.unset(mut s: Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = s.values.remove(name)
+    let kept: Vec<str> = []
+    let removed = false
+    for line in s.lines {
+        if setting(line) is .Some(found) && found.0 == name {
+            removed = true
+        } else {
+            kept.push(line.clone())
+        }
+    }
+    if !removed { return }
+    s.lines = kept
+    let text = std.text.join(s.lines, "\n")
+    if !text.is_empty() { text.push("\n") }
     std.sys.Fs.write_atomic(s.path, std.bytes.of_str(text))?
 }

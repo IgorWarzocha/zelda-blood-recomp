@@ -245,6 +245,8 @@ pub fn PadId.index(p: PadId) -> u64 {
 pub enum PadLayout {
     /// East A, south B, west Y, north X.
     Nintendo
+    /// South X (Jump), east A (Action/Roll), west Y (Attack), north B (Cancel/Put away).
+    XboxAction
     /// South A, east B, west X, north Y.
     Xbox
 }
@@ -288,11 +290,13 @@ pub fn pad_from_name(name: str) -> Option<PadId> {
     .None
 }
 
-/// `"nintendo"` and `"xbox_prompts"` select Nintendo; `"xbox"` selects Xbox;
-/// anything else follows `east_labelled_a`.
-fn pad_layout_pick(setting: str, east_is_a: bool) -> PadLayout {
+/// `"nintendo"` and `"xbox_prompts"` select Nintendo; `"xbox_action"` selects
+/// XboxAction (Jump on South/A, Attack on West/X, Action/Roll on East/B,
+/// Cancel/Put away on North/Y); `"xbox"` selects Xbox; anything else follows `east_is_a`.
+pub fn pad_layout_pick(setting: str, east_is_a: bool) -> PadLayout {
     match to_ascii_lower(setting) {
         "nintendo" | "xbox_prompts" => .Nintendo
+        "xbox_action" => .XboxAction
         "xbox" => .Xbox
         _ => if east_is_a { .Nintendo } else { .Xbox }
     }
@@ -361,11 +365,12 @@ pub struct PadBinding {
     pub action: Action
 }
 
-/// Keyboard/mouse bindings plus per-layout gamepad bindings (Nintendo & Xbox).
+/// Keyboard/mouse bindings plus per-layout gamepad bindings.
 @derive(Eq, Show)
 pub struct InputMap {
     pub keys: Vec<KeyBinding>
     pub pads_nintendo: Vec<PadBinding>
+    pub pads_xbox_action: Vec<PadBinding>
     pub pads_xbox: Vec<PadBinding>
 }
 
@@ -376,6 +381,7 @@ pub fn keys_of(map: InputMap, action: Action) -> Vec<KeyId> {
 pub fn pads_of(map: InputMap, action: Action, layout: PadLayout) -> Vec<PadId> {
     match layout {
         .Nintendo => [b.pad for b in map.pads_nintendo if b.action == action]
+        .XboxAction => [b.pad for b in map.pads_xbox_action if b.action == action]
         .Xbox => [b.pad for b in map.pads_xbox if b.action == action]
     }
 }
@@ -394,6 +400,7 @@ pub fn put_keys(mut map: InputMap, action: Action, list: [KeyId]) {
 pub fn put_pads(mut map: InputMap, layout: PadLayout, action: Action, list: [PadId]) {
     let cur = match layout {
         .Nintendo => map.pads_nintendo.view_of()
+        .XboxAction => map.pads_xbox_action.view_of()
         .Xbox => map.pads_xbox.view_of()
     }
     let kept: Vec<PadBinding> = [b for b in cur if b.action != action]
@@ -405,6 +412,7 @@ pub fn put_pads(mut map: InputMap, layout: PadLayout, action: Action, list: [Pad
     }
     match layout {
         .Nintendo => map.pads_nintendo = kept
+        .XboxAction => map.pads_xbox_action = kept
         .Xbox => map.pads_xbox = kept
     }
 }
@@ -467,6 +475,7 @@ pub fn default_input_map() -> InputMap {
     InputMap {
         keys
         pads_nintendo: make_layout_pads(.B, .A, .Y, .X)
+        pads_xbox_action: make_layout_pads(.X, .A, .Y, .B)
         pads_xbox: make_layout_pads(.A, .B, .X, .Y)
     }
 }
@@ -550,7 +559,7 @@ pub fn bind_action(mut map: InputMap, button: str, list: str) -> bool {
     }
     put_keys(mut map, action, keys.view_of())
 
-    let layouts: Vec<PadLayout> = [.Nintendo, .Xbox]
+    let layouts: Vec<PadLayout> = [.Nintendo, .XboxAction, .Xbox]
     for layout in layouts {
         let pads: Vec<PadId> = if parsed.pad_default {
             pads_of(base, action, layout)
@@ -590,6 +599,7 @@ pub fn eval_pad_buttons(map: InputMap, down: [bool], layout: PadLayout) -> NpadB
     let bits = NpadButtons.empty()
     let rows = match layout {
         .Nintendo => map.pads_nintendo.view_of()
+        .XboxAction => map.pads_xbox_action.view_of()
         .Xbox => map.pads_xbox.view_of()
     }
     for b in rows {

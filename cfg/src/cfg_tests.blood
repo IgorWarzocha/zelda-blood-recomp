@@ -226,12 +226,13 @@ test "device profile detection, deck defaults, and patches errors" {
 
 test "menu, lookup, env precedence, mutation, and MemFs save/load" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
-        assert(menu_len() == 28)
+        assert(menu_len() == 29)
         let first = menu_at(0)
         assert(first is .Some(_))
         if first is .Some(m) {
             assert(m.key == "FULLSCREEN" && m.default_value == "0" && m.apply == .Live)
         }
+        assert(menu_by_key("PAD_GLYPHS").is_some())
         assert(menu_by_key("INPUT_RECORD").is_some())
         assert(section_of("FPS_LIMIT") == .Some(.FrameRate))
         assert(section_heading("BIND_A") == .Some("input"))

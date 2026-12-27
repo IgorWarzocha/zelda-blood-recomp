@@ -60,7 +60,8 @@ pub fn menu_play_rows() -> Vec<SettingMeta> {
         SettingMeta { key: "RUMBLE_TRIGGERS", default_value: "0", values: .Some("0|1"), apply: .Live },
         SettingMeta { key: "RUMBLE_HD", default_value: "auto", values: .Some("auto|off"), apply: .Live },
         SettingMeta { key: "PAD_DEVICE", default_value: "auto", values: .None, apply: .Live },
-        SettingMeta { key: "PAD_LAYOUT", default_value: "auto", values: .Some("auto|nintendo|xbox|xbox_prompts"), apply: .Live },
+        SettingMeta { key: "PAD_LAYOUT", default_value: "auto", values: .Some("auto|nintendo|xbox_action|xbox|xbox_prompts"), apply: .Live },
+        SettingMeta { key: "PAD_GLYPHS", default_value: "auto", values: .Some("auto|xbox|nintendo"), apply: .Restart },
         SettingMeta { key: "STICK_DEADZONE", default_value: "8", values: .Some("0..50"), apply: .Live },
         SettingMeta { key: "MOUSE_SENS", default_value: "1", values: .Some("0..10"), apply: .Live }
     ]

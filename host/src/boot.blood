@@ -53,7 +53,9 @@ fn play_on(
         space.close()
         fail .Fault { detail: "guest memory: the heap has no file" }
     }
-    let files = Files.open(settings, system.user) catch {
+    let east_is_a = input.Pads.peek_east_is_a(settings.controls)
+    let glyphs = input.glyph_remap(settings.controls, east_is_a)
+    let files = Files.open(settings, system.user, glyphs) catch {
         halt => { memory.release(); space.close(); fail halt }
     }
     let ready = open_card(mut screen, settings) catch {
@@ -75,6 +77,7 @@ fn play_on(
     let player = input.Player.new(settings.controls, input.Route.from_env())
     let h = Host.new(move k, epoch, move game, settings, move system, move files, options, move memory, size, move player, log_ring.share())
     let interface = Interface.new(move store, settings.profile, options.uncapped, settings.picture.patched)
+    if east_is_a is .Some(v) { interface.session.set_pad_east_is_a(v) }
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen, mut interface)
         .Err(e) => h.give_up("guest kernel: $e")

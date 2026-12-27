@@ -102,6 +102,25 @@ pub fn Pads.any(p: Pads) -> bool {
     p.pad.is_some()
 }
 
+/// One-shot startup probe of the connected gamepad's face-button labelling
+/// (`Some(true)` for Nintendo east=A, `Some(false)` for Xbox south=A, `None`
+/// when no gamepad is attached).
+pub fn Pads.peek_east_is_a(options: Options) -> Option<bool> needs { sdl_sys.Sdl3 } {
+    let .Some(ids) = sdl_sys.Sdl3.gamepads() else { return .None }
+    let probe = Pads.new()
+    probe.learn(ids)
+    let stands_in = probe.known.any { k => k.info.steam != 0 }
+    let usable = [k.id for k in probe.known if !k.broken && !(stands_in && k.info.vendor == VALVE && k.info.steam == 0)]
+    let wanted = probe.choose(usable, options.pad_device, 0)
+    if wanted == 0 { return .None }
+    for k in probe.known {
+        if k.id == wanted {
+            return .Some(k.info.labels >> 8 & 0xff == LABEL_A)
+        }
+    }
+    .None
+}
+
 /// Look again at which gamepads there are. The latest to come is the one in
 /// the player's hands. Whether that changed.
 pub fn Pads.scan(mut p: Pads, options: Options) -> bool needs { sdl_sys.Sdl3, std.sys.Stdio } {

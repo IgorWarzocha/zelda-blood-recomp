@@ -1,0 +1,48 @@
+namespace player
+
+test "Bindings tab rebinds with auto-swap, cancels cleanly, and resets defaults" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let store = Store.open("/zelda.ini")?
+        let session = Session.new(move store, "/perf-log.txt", true)
+        session.set_pad_east_is_a(false)
+
+        // Open menu -> navigate to Bindings tab (index 4).
+        let _ = session.press(.Menu)
+        for _ in 0..4 { let _ = session.press(.NextTab) }
+        assert !session.is_listening()
+
+        // Cursor 0 is BIND_A (Action / Roll). Enter listening mode.
+        let _ = session.press(.Accept)
+        assert session.is_listening()
+
+        // Cancel exits listening mode without closing the menu.
+        let cancelled = session.press(.Cancel)
+        assert !session.is_listening()
+        assert session.is_open()
+        assert !cancelled.menu
+
+        // Re-enter listening mode on BIND_A and bind physical West (raw = 3, currently BIND_Y in xbox_action/nintendo or BIND_X in xbox).
+        let _ = session.press(.Accept)
+        assert session.is_listening()
+        // Default PAD_LAYOUT=auto with east_is_a=false resolves to xbox (A=south, B=east, X=west, Y=north).
+        let bound = session.press(.BindPad { raw: 3 })
+        assert !session.is_listening()
+        assert bound.settings
+        assert session.store.get("BIND_A") == .Some("key:default, pad:west")
+        // Conflict auto-swapped BIND_X onto BIND_A's old button (south).
+        assert session.store.get("BIND_X") == .Some("key:default, pad:south")
+
+        // Move down to ResetBindings (index 12) and reset defaults.
+        for _ in 0..12 { let _ = session.press(.Down) }
+        let reset = session.press(.Accept)
+        assert reset.settings
+        assert session.store.get("BIND_A").is_none()
+        assert session.store.get("BIND_X").is_none()
+    }
+}
+
+test "Controls tab displays Action (Jump A) preset label" {
+    let .Some(row) = row_of("PAD_LAYOUT") else { assert false; return }
+    assert shown_as(row, "xbox_action") == "Action (Jump A)"
+    assert shown_as(row, "xbox") == "Xbox"
+}

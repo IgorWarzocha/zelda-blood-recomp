@@ -70,11 +70,12 @@ struct Files {
     saves: std.sync.Mutex<fs.HostFs>
 }
 
-fn Files.open(settings: Settings, user: UserId) -> Files needs { std.sys.Fs } fails { Halt } {
+fn Files.open(settings: Settings, user: UserId, glyphs: [u8; 10]) -> Files needs { std.sys.Fs, std.sys.Stdio } fails { Halt } {
     let rom = match try fs.RomFs.open_prepared(settings.romfs) {
         .Ok(rom) => rom
         .Err(e) => fail .Fault { detail: "game files in ${settings.romfs}: ${e.message()}" }
     }
+    fs.apply_button_glyphs(mut rom, settings.profile, glyphs)
     let saves = fs.HostFs.new()
     let ready = try {
         saves.set_profile(settings.profile)?
