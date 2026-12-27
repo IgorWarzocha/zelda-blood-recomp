@@ -41,19 +41,37 @@ pub fn LayoutProfile.empty() -> LayoutProfile {
     }
 }
 
-fn read_u16_le(b: [u8], off: u64) -> u16 {
-    b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16)
+const ELF_MAGIC: u32 = 0x464c_457fu32
+const ELF_CLASS64: u8 = 2u8
+const ELF_DATA2LSB: u8 = 1u8
+const EV_CURRENT: u8 = 1u8
+const ET_DYN: u16 = 3u16
+const EM_X86_64: u16 = 62u16
+const PT_LOAD: u32 = 1u32
+const PT_NOTE: u32 = 4u32
+const PF_X: u32 = 1u32
+const PF_RX: u32 = 5u32
+const SHT_NOBITS: u32 = 8u32
+const SHN_XINDEX: u16 = 0xffffu16
+const NT_GNU_BUILD_ID: u32 = 3u32
+const MAX_NOTE_ENTRIES: u64 = 1024u64
+
+@inline priv fn checked_add(a: u64, b: u64) -> Option<u64> {
+    if a > std.u64.MAX - b { return .None }
+    .Some(a + b)
 }
 
-fn read_u32_le(b: [u8], off: u64) -> u32 {
-    b[off].to_u32()
-        | (b[off + 1u64].to_u32() << 8u32)
-        | (b[off + 2u64].to_u32() << 16u32)
-        | (b[off + 3u64].to_u32() << 24u32)
+@inline priv fn byte_span(b: [u8], at: u64, len: u64) -> Option<[u8]> {
+    if at > b.len() || len > b.len() - at { return .None }
+    .Some(b[at..(at + len)])
 }
 
-fn read_u64_le(b: [u8], off: u64) -> u64 {
-    read_u32_le(b, off).to_u64() | (read_u32_le(b, off + 4u64).to_u64() << 32u64)
+@inline priv fn align4_sat(v: u64) -> u64 {
+    if v > std.u64.MAX - 3u64 { std.u64.MAX } else { (v + 3u64) & 0xffff_ffff_ffff_fffcu64 }
+}
+
+@inline priv fn align8_sat(v: u64) -> u64 {
+    if v > std.u64.MAX - 7u64 { std.u64.MAX } else { (v + 7u64) & 0xffff_ffff_ffff_fff8u64 }
 }
 
 pub fn bytes_to_hex(b: [u8]) -> str {
@@ -67,15 +85,11 @@ pub fn bytes_to_hex(b: [u8]) -> str {
     out.to_str() catch { _ => "" }
 }
 
-fn read_cstr_at(b: [u8], off: u64, end: u64) -> str {
-    if off >= end || end > b.len() {
-        return ""
-    }
-    let p = off
-    while p < end && b[p] != 0u8 {
-        p += 1u64
-    }
-    std.text.from_utf8_lossy(b[off..p])
+priv fn read_cstr_at(strtab: [u8], off: u64) -> Option<str> {
+    if off >= strtab.len() { return .None }
+    let nul = std.bytes.find_byte(strtab, off, strtab.len(), 0u8)
+    if nul >= strtab.len() { return .None }
+    .Some(std.text.from_utf8_lossy(strtab[off..nul]))
 }
 
 fn parse_guest_symbol_pc(name: str) -> Option<u64> {
@@ -92,25 +106,34 @@ fn parse_guest_symbol_pc(name: str) -> Option<u64> {
     try { parse_hex_u64(hex)? }.ok()
 }
 
-fn find_build_id_in_note(b: [u8], off: u64, sz: u64) -> Option<str> {
-    let end = off + sz
-    if end > b.len() {
-        return .None
-    }
-    let p = off
-    while p + 12u64 <= end {
-        let namesz = read_u32_le(b, p).to_u64()
-        let descsz = read_u32_le(b, p + 4u64).to_u64()
-        let ntype = read_u32_le(b, p + 8u64)
-        let name_off = p + 12u64
-        let desc_off = align_up(name_off + namesz, 4u64)
-        let next = align_up(desc_off + descsz, 4u64)
-        if next > end || next <= p {
-            break
+priv fn find_build_id_in_note(notes: [u8], use_align8: bool) -> Option<str> {
+    let p: u64 = 0u64
+    let budget: u64 = MAX_NOTE_ENTRIES
+    while p < notes.len() {
+        if budget == 0u64 || notes.len() - p < 12u64 {
+            return .None
         }
-        if ntype == 3u32 && namesz == 4u64 && b[name_off] == 71u8 && b[name_off + 1u64] == 78u8
-            && b[name_off + 2u64] == 85u8 && b[name_off + 3u64] == 0u8 && descsz > 0u64 {
-            return .Some(bytes_to_hex(b[desc_off..(desc_off + descsz)]))
+        budget -= 1u64
+        let namesz = std.bytes.load_u32_le(notes, p).to_u64()
+        let descsz = std.bytes.load_u32_le(notes, p + 4u64).to_u64()
+        let ntype = std.bytes.load_u32_le(notes, p + 8u64)
+        let name_off = p + 12u64
+        if namesz > notes.len() - name_off {
+            return .None
+        }
+        let desc_off = if use_align8 { align8_sat(name_off + namesz) } else { align4_sat(name_off + namesz) }
+        if desc_off > notes.len() || descsz > notes.len() - desc_off {
+            return .None
+        }
+        if ntype == NT_GNU_BUILD_ID && namesz == 4u64
+            && notes[name_off] == 'G' && notes[name_off + 1u64] == 'N'
+            && notes[name_off + 2u64] == 'U' && notes[name_off + 3u64] == 0u8
+            && descsz > 0u64 {
+            return .Some(bytes_to_hex(notes[desc_off..(desc_off + descsz)]))
+        }
+        let next = if use_align8 { align8_sat(desc_off + descsz) } else { align4_sat(desc_off + descsz) }
+        if next <= p {
+            return .None
         }
         p = next
     }
@@ -121,22 +144,72 @@ pub fn inspect_elf_so(so_path: str, with_symbols: bool) -> ElfSoInfo needs { std
     let raw = std.sys.Fs.read(so_path) catch {
         std.sys.IoError { .. } => fail err_msg("failed to read ELF DSO: $so_path")
     }
-    let b = raw.view_of()
-    if b.len() < 64u64 || b[0] != 0x7fu8 || b[1] != 0x45u8 || b[2] != 0x4cu8 || b[3] != 0x46u8
-        || b[4] != 2u8 || b[5] != 1u8 {
-        fail err_msg("not a little-endian ELF64 object: $so_path")
+    inspect_elf_so_bytes(raw.view_of(), so_path, with_symbols)?
+}
+
+pub fn inspect_elf_so_bytes(b: [u8], label: str, with_symbols: bool) -> ElfSoInfo fails { Error } {
+    if b.len() < 64u64 || std.bytes.load_u32_le(b, 0u64) != ELF_MAGIC
+        || b[4] != ELF_CLASS64 || b[5] != ELF_DATA2LSB || b[6] != EV_CURRENT {
+        fail err_msg("not a little-endian ELF64 object: $label")
     }
-    let e_type = read_u16_le(b, 16u64)
-    let e_machine = read_u16_le(b, 18u64)
-    if e_type != 3u16 || e_machine != 62u16 {
-        fail err_msg("expected ET_DYN EM_X86_64 shared object: $so_path")
+    let e_type = std.bytes.load_u16_le(b, 16u64)
+    let e_machine = std.bytes.load_u16_le(b, 18u64)
+    if e_type != ET_DYN || e_machine != EM_X86_64 {
+        fail err_msg("expected ET_DYN EM_X86_64 shared object: $label")
     }
-    let e_phoff = read_u64_le(b, 32u64)
-    let e_shoff = read_u64_le(b, 40u64)
-    let e_phentsize = read_u16_le(b, 54u64).to_u64()
-    let e_phnum = read_u16_le(b, 56u64).to_u64()
-    let e_shentsize = read_u16_le(b, 58u64).to_u64()
-    let e_shnum = read_u16_le(b, 60u64).to_u64()
+    let e_phoff = std.bytes.load_u64_le(b, 32u64)
+    let e_shoff = std.bytes.load_u64_le(b, 40u64)
+    let e_phentsize = std.bytes.load_u16_le(b, 54u64).to_u64()
+    let e_phnum_raw = std.bytes.load_u16_le(b, 56u64)
+    let e_shentsize = std.bytes.load_u16_le(b, 58u64).to_u64()
+    let e_shnum_raw = std.bytes.load_u16_le(b, 60u64).to_u64()
+
+    if e_shnum_raw > 0u64 && e_shoff == 0u64 {
+        fail err_msg("invalid ELF64 section header table in $label")
+    }
+    if e_phnum_raw > 0u16 && e_phoff == 0u64 {
+        fail err_msg("invalid ELF64 program header table in $label")
+    }
+
+    // Validate section headers first so SHN_XINDEX / e_shnum == 0 escapes can read shdr[0].
+    let e_shnum: u64 = 0u64
+    let sh0_info: u64 = 0u64
+    if e_shoff != 0u64 {
+        if e_shentsize < 64u64 || e_shoff > b.len() || e_shentsize > b.len() - e_shoff {
+            fail err_msg("truncated ELF64 section header table in $label")
+        }
+        let sh_room = (b.len() - e_shoff) / e_shentsize
+        sh0_info = std.bytes.load_u32_le(b, e_shoff + 44u64).to_u64()
+        if e_shnum_raw == 0u64 {
+            let real_shnum = std.bytes.load_u64_le(b, e_shoff + 32u64)
+            if real_shnum == 0u64 || real_shnum > sh_room {
+                fail err_msg("invalid extended ELF64 section header count in $label")
+            }
+            e_shnum = real_shnum
+        } else {
+            if e_shnum_raw > sh_room {
+                fail err_msg("truncated ELF64 section header table in $label")
+            }
+            e_shnum = e_shnum_raw
+        }
+    }
+
+    let e_phnum: u64 = e_phnum_raw.to_u64()
+    if e_phoff != 0u64 {
+        if e_phentsize < 56u64 {
+            fail err_msg("invalid ELF64 program header entry size in $label")
+        }
+        if e_phnum_raw == SHN_XINDEX {
+            if e_shnum == 0u64 {
+                fail err_msg("extended e_phnum without section headers in $label")
+            }
+            e_phnum = sh0_info
+        }
+        if e_phoff > b.len()
+            || (e_phnum > 0u64 && (e_phentsize > b.len() - e_phoff || e_phnum > (b.len() - e_phoff) / e_phentsize)) {
+            fail err_msg("truncated ELF64 program header table in $label")
+        }
+    }
 
     let rx_count: u64 = 0u64
     let rx_offset: u64 = 0u64
@@ -147,70 +220,90 @@ pub fn inspect_elf_so(so_path: str, with_symbols: bool) -> ElfSoInfo needs { std
 
     for i in 0..e_phnum {
         let off = e_phoff + i * e_phentsize
-        if off + 56u64 > b.len() { break }
-        let p_type = read_u32_le(b, off)
-        let p_flags = read_u32_le(b, off + 4u64)
-        let p_offset = read_u64_le(b, off + 8u64)
-        let p_vaddr = read_u64_le(b, off + 16u64)
-        let p_filesz = read_u64_le(b, off + 32u64)
-        let p_align = read_u64_le(b, off + 48u64)
-        if p_type == 1u32 && (p_flags & 1u32) != 0u32 {
-            if p_flags != 5u32 {
-                fail err_msg("executable PT_LOAD has unexpected flags in $so_path")
+        let p_type = std.bytes.load_u32_le(b, off)
+        let p_flags = std.bytes.load_u32_le(b, off + 4u64)
+        let p_offset = std.bytes.load_u64_le(b, off + 8u64)
+        let p_vaddr = std.bytes.load_u64_le(b, off + 16u64)
+        let p_filesz = std.bytes.load_u64_le(b, off + 32u64)
+        let p_memsz = std.bytes.load_u64_le(b, off + 40u64)
+        let p_align = std.bytes.load_u64_le(b, off + 48u64)
+        if p_type == PT_LOAD && (p_flags & PF_X) != 0u32 {
+            if p_flags != PF_RX {
+                fail err_msg("executable PT_LOAD has unexpected flags in $label")
+            }
+            if p_memsz < p_filesz || byte_span(b, p_offset, p_filesz).is_none()
+                || checked_add(p_vaddr, p_filesz).is_none() {
+                fail err_msg("invalid executable PT_LOAD bounds in $label")
             }
             rx_count += 1u64
             rx_offset = p_offset
             rx_vaddr = p_vaddr
             rx_filesz = p_filesz
             rx_align = p_align
-        } else if p_type == 4u32 && build_id.is_none() {
-            build_id = find_build_id_in_note(b, p_offset, p_filesz)
+        } else if p_type == PT_NOTE && build_id.is_none() {
+            let .Some(notes) = byte_span(b, p_offset, p_filesz) else {
+                fail err_msg("truncated PT_NOTE segment in $label")
+            }
+            build_id = find_build_id_in_note(notes, p_align == 8u64)
         }
     }
     if rx_count != 1u64 {
-        fail err_msg("expected exactly 1 executable PT_LOAD in $so_path, found $rx_count")
+        fail err_msg("expected exactly 1 executable PT_LOAD in $label, found $rx_count")
     }
     let .Some(bid) = build_id else {
-        fail err_msg("missing NT_GNU_BUILD_ID in $so_path")
+        fail err_msg("missing NT_GNU_BUILD_ID in $label")
     }
 
     let funcs: Vec<ElfFuncSpan> = []
-    if with_symbols && e_shoff > 0u64 && e_shnum > 0u64 && e_shentsize >= 64u64 {
+    if with_symbols && e_shnum > 0u64 {
         let sym_off: u64 = 0u64
         let sym_sz: u64 = 0u64
         let sym_entsz: u64 = 0u64
         let sym_link: u64 = 0u64
-        for i in 0..e_shnum {
+        let found_symtab = for i in 0..e_shnum {
             let off = e_shoff + i * e_shentsize
-            if off + 64u64 > b.len() { break }
-            let sh_type = read_u32_le(b, off + 4u64)
-            if sh_type == 2u32 { // SHT_SYMTAB
-                sym_off = read_u64_le(b, off + 24u64)
-                sym_sz = read_u64_le(b, off + 32u64)
-                sym_link = read_u32_le(b, off + 40u64).to_u64()
-                sym_entsz = read_u64_le(b, off + 56u64)
-                break
+            let sh_type = std.bytes.load_u32_le(b, off + 4u64)
+            if sh_type == SHT_SYMTAB {
+                sym_off = std.bytes.load_u64_le(b, off + 24u64)
+                sym_sz = std.bytes.load_u64_le(b, off + 32u64)
+                sym_link = std.bytes.load_u32_le(b, off + 40u64).to_u64()
+                sym_entsz = std.bytes.load_u64_le(b, off + 56u64)
+                break true
             }
+        } else {
+            false
         }
-        if sym_off > 0u64 && sym_entsz >= 24u64 && sym_link < e_shnum {
+        if found_symtab {
+            if sym_entsz < 24u64 || sym_link == 0u64 || sym_link >= e_shnum {
+                fail err_msg("invalid SHT_SYMTAB header in $label")
+            }
+            let .Some(syms) = byte_span(b, sym_off, sym_sz) else {
+                fail err_msg("truncated SHT_SYMTAB section in $label")
+            }
             let str_sh = e_shoff + sym_link * e_shentsize
-            let str_off = read_u64_le(b, str_sh + 24u64)
-            let str_sz = read_u64_le(b, str_sh + 32u64)
-            let str_end = str_off + str_sz
+            let str_type = std.bytes.load_u32_le(b, str_sh + 4u64)
+            if str_type == SHT_NOBITS {
+                fail err_msg("SHT_SYMTAB sh_link targets SHT_NOBITS in $label")
+            }
+            let str_off = std.bytes.load_u64_le(b, str_sh + 24u64)
+            let str_sz = std.bytes.load_u64_le(b, str_sh + 32u64)
+            let .Some(strtab) = byte_span(b, str_off, str_sz) else {
+                fail err_msg("truncated SHT_SYMTAB string table in $label")
+            }
             let rx_end = rx_vaddr + rx_filesz
-            let n_syms = sym_sz / sym_entsz
+            let n_syms = syms.len() / sym_entsz
             for si in 0..n_syms {
-                let soff = sym_off + si * sym_entsz
-                if soff + 24u64 > b.len() { break }
-                let st_name = read_u32_le(b, soff).to_u64()
-                let st_info = b[soff + 4u64]
-                let st_value = read_u64_le(b, soff + 8u64)
-                let st_size = read_u64_le(b, soff + 16u64)
+                let soff = si * sym_entsz
+                let st_name = std.bytes.load_u32_le(syms, soff).to_u64()
+                let st_info = syms[soff + 4u64]
+                let st_value = std.bytes.load_u64_le(syms, soff + 8u64)
+                let st_size = std.bytes.load_u64_le(syms, soff + 16u64)
                 if (st_info & 0x0fu8) != 2u8 || st_size == 0u64 { continue } // STT_FUNC
-                if st_value < rx_vaddr || st_value + st_size > rx_end { continue }
-                let nm = read_cstr_at(b, str_off + st_name, str_end)
+                let .Some(sym_end) = checked_add(st_value, st_size) else { continue }
+                if st_value < rx_vaddr || sym_end > rx_end { continue }
+                let .Some(nm) = read_cstr_at(strtab, st_name) else { continue }
                 if parse_guest_symbol_pc(nm).is_some() {
-                    funcs.push(ElfFuncSpan { name: nm, start: st_value, end: st_value + st_size })
+                    funcs.push(ElfFuncSpan { name: nm, start: st_value, end: sym_end })
                 }
             }
             funcs.sort_by { a, c =>

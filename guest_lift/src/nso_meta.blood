@@ -99,7 +99,7 @@ pub fn load_nso_bytes(raw: [u8], label: str) -> LoadedNso fails { Error } {
 
     // Parse MOD0 eh_frame pointers (indices 3 and 4 relative to MOD0).
     let mod0 = (rt_module.read_u32_le(image, 4) ?? 0u32).to_u64()
-    if mod0 + 24 > image.len() || !image[mod0..(mod0 + 4)].eq(b"MOD0") {
+    if mod0 > image.len() || image.len() - mod0 < 24 || !image[mod0..(mod0 + 4)].eq(b"MOD0") {
         fail err_msg("missing MOD0 header in $label")
     }
     let eh_start_rel = (rt_module.read_i32_le(image, mod0 + 16) ?? 0i32).to_i64()

@@ -312,16 +312,13 @@ pub fn parse_dynamic(image: [u8], mut out: DynamicInfo, mut err_idx: u64) -> i64
         return ELF_ERR_DYNAMIC
     }
 
-    if nsyms > img_len / 24 || !has_symtab || !has_strtab {
+    if !has_symtab || !has_strtab || symtab > img_len || nsyms > (img_len - symtab) / 24 {
         return ELF_ERR_DYNAMIC
     }
 
     // Validate every symbol entry and its NUL-terminated name (SIMD scan).
     for i in 0..nsyms {
         let off = symtab + i * 24
-        if off > img_len || img_len - off < 24 {
-            return ELF_ERR_DYNAMIC
-        }
         let .Some(name_off32) = read_u32_le(image, off) else { return ELF_ERR_DYNAMIC }
         let name_off = name_off32.to_u64()
         if strtab > img_len || name_off > img_len - strtab {
