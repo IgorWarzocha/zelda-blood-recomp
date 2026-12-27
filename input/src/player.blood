@@ -254,6 +254,10 @@ pub fn Player.allow_vibration(mut p: Player, allowed: bool, now: u64) {
     p.rumble.update(now, p.options)
 }
 
+pub fn Player.tick_rumble(mut p: Player, now: u64) {
+    p.rumble.update(now, p.options)
+}
+
 pub fn Player.take_shake(mut p: Player) -> Option<Shake> {
     p.rumble.due.take()
 }

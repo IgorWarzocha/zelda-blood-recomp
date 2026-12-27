@@ -59,7 +59,7 @@ priv const CACHE_SLOTS: u64 = 256
 priv const CACHE_MASK: u64 = CACHE_SLOTS - 1
 /// Submissions to keep an unowned imported chunk warm before unbinding and
 /// punching holes, avoiding ping-pong stalls during pool churn and zone transitions.
-priv const CHUNK_PATIENCE: u64 = 3600
+priv const CHUNK_PATIENCE: u64 = 36000
 
 @derive(Copy)
 priv struct CachedSpan {

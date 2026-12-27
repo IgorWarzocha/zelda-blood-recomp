@@ -32,6 +32,27 @@ priv struct Unbinding {
     after: u64
 }
 
+@derive(Copy)
+pub struct ChunkRelease {
+    pub index: u64
+    pub raw: u64
+}
+
+pub struct FreeingState {
+    indices: Vec<u64>
+    waiters: Vec<(u64, std.sync.Sink<()>)>
+}
+
+pub fn release_freeing(move f: std.sync.Shared<std.sync.Mutex<FreeingState>>) {
+    std.sync.Shared.release_mutex_with(move f) { move st =>
+        let FreeingState { waiters, .. } = move st
+        waiters.drain_with { move item =>
+            let (_, w) = move item
+            w.release()
+        }
+    }
+}
+
 pub struct GuestMemory {
     priv file: memory.BackingFile
     pub bytes: u64
@@ -41,6 +62,8 @@ pub struct GuestMemory {
     priv imported_bytes: u64
     priv unbinding: Vec<Unbinding>
     priv bound: Timeline
+    priv free_tx: Option<std.sync.Sink<ChunkRelease>>
+    priv freeing: std.sync.Shared<std.sync.Mutex<FreeingState>>
 }
 
 /// What the game may do with any memory.
@@ -71,10 +94,13 @@ pub fn GuestMemory.new(
         fail .Memory
     }
     let bound = Timeline.new(g.device)?
+    let no_tx: Option<std.sync.Sink<ChunkRelease>> = .None
     let m = GuestMemory {
         file: file.share(), bytes, windows: [], bound
         chunks: Vec.filled((bytes + SHARED_BYTES - 1) / SHARED_BYTES, 0)
         imported_bytes: 0, unbinding: []
+        free_tx: move no_tx
+        freeing: std.sync.Shared.new_mutex(FreeingState { indices: [], waiters: [] })
     }
     try {
         m.open_windows(g)?
@@ -141,6 +167,52 @@ priv fn import_kind(g: Gpu, allowed: u32) -> u32 fails { Error } {
     types.trailing_zeros()
 }
 
+/// Attach a background freer channel so `vkFreeMemory` on retired DMA-BUF
+/// chunks runs off the render thread without stalling submissions.
+pub fn GuestMemory.attach_freer(
+    mut m: GuestMemory,
+    move sink: std.sync.Sink<ChunkRelease>
+) -> std.sync.Shared<std.sync.Mutex<FreeingState>> {
+    let prev = std.mem.replace(mut m.free_tx, .Some(move sink))
+    if move prev is .Some(old) { old.release() }
+    m.freeing.share()
+}
+
+/// Detach the background freer channel before joining the freer worker.
+pub fn GuestMemory.detach_freer(mut m: GuestMemory) {
+    let prev = std.mem.replace(mut m.free_tx, .None)
+    if move prev is .Some(old) { old.release() }
+}
+
+/// Background worker that frees retired DMA-BUF `VkDeviceMemory` handles off
+/// the render thread and marks each chunk unexported only after `vkFreeMemory` returns.
+pub fn run_chunk_freer(
+    device: Device,
+    move file: memory.BackingFile,
+    frees: std.sync.Channel<ChunkRelease>,
+    move freeing: std.sync.Shared<std.sync.Mutex<FreeingState>>
+) needs { vulkan_sys.VulkanRaw } {
+    defer file.release()
+    defer release_freeing(move freeing)
+    loop {
+        let item = frees.recv() catch { std.sync.ChannelClosed { .. } => break }
+        vulkan_sys.VulkanRaw.free_memory(device.raw, item.raw, 0)
+        file.unexport_chunk(item.index)
+        let wake: Vec<std.sync.Sink<()>> = Vec.new_linear()
+        std.sync.Shared.with_mutex(freeing) { mut st =>
+            st.indices.retain { idx => idx != item.index }
+            std.mem.replace(mut st.waiters, Vec.new_linear()).drain_with { move pair =>
+                let (idx, w) = move pair
+                if idx == item.index { Vec.push_linear(mut wake, move w) } else { Vec.push_linear(mut st.waiters, (idx, move w)) }
+            }
+        }
+        wake.drain_with { move w =>
+            let _ = w.send(())
+            w.release()
+        }
+    }
+}
+
 priv fn GuestMemory.import(
     mut m: GuestMemory,
     g: Gpu,
@@ -158,6 +230,21 @@ priv fn GuestMemory.import(
     if prior != 0 {
         m.bound.wait(mut a, g.device, prior)?
         m.release_through(g, prior)
+    }
+    // Wait if the background freer is still releasing this exact chunk index.
+    loop {
+        let wait_ch: Option<std.sync.Channel<()>> = std.sync.Shared.with_mutex(m.freeing) { mut st =>
+            if st.indices.contains(index) {
+                let ch = std.sync.Channel.unbounded<()>()
+                st.waiters.push((index, ch.sink()))
+                .Some(move ch)
+            } else {
+                .None
+            }
+        }
+        let .Some(ch) = move wait_ch else { break }
+        let _ = try ch.recv()
+        ch.release()
     }
     m.file.export_chunk(index)
     let fd = vulkan_sys.Udmabuf.export_memfd(m.file.descriptor, start, size)
@@ -357,8 +444,21 @@ priv fn GuestMemory.release_through(mut m: GuestMemory, g: Gpu, done: u64)
     let released: u64 = 0
     for old in m.unbinding {
         if old.after > done { break }
-        vulkan_sys.VulkanRaw.free_memory(g.device.raw, old.raw, 0)
-        m.file.unexport_chunk(old.index)
+        let offloaded = if m.free_tx is .Some(tx) {
+            std.sync.Shared.with_mutex(m.freeing) { mut st => st.indices.push(old.index) }
+            if tx.send(ChunkRelease { index: old.index, raw: old.raw }) is .Ok(_) {
+                true
+            } else {
+                std.sync.Shared.with_mutex(m.freeing) { mut st => st.indices.retain { idx => idx != old.index } }
+                false
+            }
+        } else {
+            false
+        }
+        if !offloaded {
+            vulkan_sys.VulkanRaw.free_memory(g.device.raw, old.raw, 0)
+            m.file.unexport_chunk(old.index)
+        }
         released += std.num.min(SHARED_BYTES, m.bytes - old.index * SHARED_BYTES)
     }
     m.unbinding.retain { old => old.after > done }
@@ -474,7 +574,9 @@ pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanR
         }
     }
     vulkan_sys.VulkanRaw.destroy_semaphore(g.device.raw, m.bound.semaphore, 0)
-    let GuestMemory { file, .. } = move m
+    let GuestMemory { file, free_tx, freeing, .. } = move m
+    if move free_tx is .Some(tx) { tx.release() }
+    release_freeing(move freeing)
     file.release()
 }
 

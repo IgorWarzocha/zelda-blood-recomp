@@ -50,6 +50,10 @@ pub fn run(
     let kit = Kit.of(g)
     let shaders = Shaders.new(Kit.of(g), std.path.join(setup.prepared, HABITS), jobs.sink(), claims.share(), move outcomes)
     let w = Worker.open(move g, setup, window, due, frames, move returned, move shaders)?
+    let chunk_frees = std.sync.Channel.unbounded<gpu.ChunkRelease>()
+    defer chunk_frees.release()
+    let freeing = w.world.card.space.memory.attach_freer(chunk_frees.sink())
+    defer gpu.release_freeing(move freeing)
     let held: Vec<Option<gpu.Presenter>> = [presenter]
     let desk = std.sync.Mutex.new(held)
     scope {
@@ -65,9 +69,13 @@ pub fn run(
             }
         }
         let building = fork { run_builders(kit, jobs, claims, built) }
+        let freeing_chunks = fork { gpu.run_chunk_freer(device.clone(), setup.memory.share(), chunk_frees, freeing.share()) }
         ended = try w.run(f, work, window)
         if ended is .Err(e) { std.sys.Stdio.eprintln("render: serving the game failed, $e") }
         hang_up(f, work)
+        w.world.card.space.memory.detach_freer()
+        chunk_frees.close()
+        freeing_chunks.join_ok()
         std.sync.Shared.with_mutex(claims, { mut c => c.over = true })
         jobs.close()
         building.join_ok()

@@ -211,7 +211,13 @@ fn EventLog.observe_line(
         return
     }
     if text.starts_with("cap.frame ") {
-        if text.contains(" sh_prep=") && mono_ns.saturating_sub(e.last_compile_ns) >= LIVE_COOLDOWN_NS {
+        let dt_ms = parse_kv_whole_u64(text, "dt_ms=") ?? 0
+        let draws = parse_kv_whole_u64(text, "draws=") ?? 0
+        let sh_prep = parse_kv_whole_u64(text, "sh_prep=") ?? 0
+        let sh_var = parse_kv_whole_u64(text, "sh_var=") ?? 0
+        let pipe_new = parse_kv_whole_u64(text, "pipe_new=") ?? 0
+        let real_compile = sh_prep > 0 || sh_var > 0 || (pipe_new > 0 && dt_ms >= 25)
+        if real_compile && mono_ns.saturating_sub(e.last_compile_ns) >= LIVE_COOLDOWN_NS {
             e.last_compile_ns = mono_ns
             let buf = e.begin_event("live_compile", mono_ns, wall)
             push_json_kv_str(mut buf, "detail", text)
@@ -220,9 +226,9 @@ fn EventLog.observe_line(
             e.write_line(buf.view_of())
         }
         if e.first_picture_ns != 0
+            && draws >= 50
             && mono_ns.saturating_sub(e.first_picture_ns) >= LIVE_BOOT_GRACE_NS
             && mono_ns.saturating_sub(e.last_slowdown_ns) >= LIVE_COOLDOWN_NS
-            && parse_kv_whole_u64(text, "dt_ms=") is .Some(dt_ms)
             && dt_ms >= LIVE_SLOWDOWN_MS
         {
             e.last_slowdown_ns = mono_ns

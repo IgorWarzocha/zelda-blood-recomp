@@ -60,6 +60,8 @@ pub struct Pads {
     preferred: str
     /// When a Switch controller must be told to be still, or 0.
     still_at: u64
+    /// When impulse trigger rumble must be explicitly zeroed (xone/ff-memless), or 0.
+    triggers_still_at: u64
     sensing: Option<u32>
     gyro: [f32; 3]
     frozen_since: u64
@@ -91,6 +93,7 @@ pub fn Pads.new() -> Pads {
         seen: .None,
         preferred: "",
         still_at: 0,
+        triggers_still_at: 0,
         sensing: .None,
         gyro: [0.0, 0.0, 0.0],
         frozen_since: 0,
@@ -301,17 +304,31 @@ pub fn Pads.shake(mut p: Pads, shake: Shake, options: Options, now: u64) needs {
         }
     }
     if open.info.rumbles == 0 && open.info.triggers == 0 { return }
+    if open.info.triggers != 0 {
+        if options.rumble_triggers {
+            let _ = sdl_sys.Sdl3.gamepad_rumble_triggers(open.handle, shake.trig_left, shake.trig_right, shake.ms)
+            p.triggers_still_at = if shake.ms == 0 || (shake.trig_left == 0 && shake.trig_right == 0) {
+                0
+            } else {
+                now + shake.ms.to_u64() * 1_000_000
+            }
+        } else if p.triggers_still_at != 0 {
+            let _ = sdl_sys.Sdl3.gamepad_rumble_triggers(open.handle, 0, 0, 0)
+            p.triggers_still_at = 0
+        }
+    }
     if open.info.rumbles != 0 {
         if sdl_sys.Sdl3.gamepad_rumble(open.handle, shake.low, shake.high, shake.ms) { p.still_at = 0 }
     }
-    if options.rumble_triggers && open.info.triggers != 0 {
-        let _ = sdl_sys.Sdl3.gamepad_rumble_triggers(open.handle, shake.trig_left, shake.trig_right, shake.ms)
-    }
 }
 
-/// A Switch controller goes on until told otherwise.
+/// Stop Switch HD rumble and Linux trigger rumble once their duration elapses.
 pub fn Pads.calm(mut p: Pads, now: u64) needs { sdl_sys.Sdl3 } {
-    if p.still_at == 0 || now < p.still_at { return }
     let .Some(open) = p.pad else { return }
+    if p.triggers_still_at != 0 && now >= p.triggers_still_at {
+        let _ = sdl_sys.Sdl3.gamepad_rumble_triggers(open.handle, 0, 0, 0)
+        p.triggers_still_at = 0
+    }
+    if p.still_at == 0 || now < p.still_at { return }
     if sdl_sys.Sdl3.gamepad_effect(open.handle, switch_packet([Vibration.still(), Vibration.still()])) { p.still_at = 0 }
 }

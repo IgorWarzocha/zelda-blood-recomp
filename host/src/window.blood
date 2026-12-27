@@ -132,6 +132,7 @@ fn Host.handle_pads(h: Host, mut pads: input.Pads, hotplug: bool) needs { sdl_sy
         p.player.set_pad(move read, now)
         p.player.can_feel = can_feel
         if felt is .Some(motion) { p.player.feel(motion, now) }
+        p.player.tick_rumble(now)
         p.player.take_shake()
     }
     if shake is .Some(wanted) { pads.shake(wanted, options, now) }

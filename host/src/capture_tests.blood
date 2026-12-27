@@ -159,11 +159,13 @@ test "EventLog emits JSONL events with cooldown and resumes seq across restarts"
         ev.observe_line(2_000_000_000, wall, "zelda: the game's first picture")
         ev.observe_line(3_000_000_000, wall, "cap.sec frames=60 wall_ms=1000")
         // Within 5s boot grace -> ignored.
-        ev.observe_line(4_000_000_000, wall, "cap.frame rf=10 dt_ms=48.2 idle_ms=0.0")
+        ev.observe_line(4_000_000_000, wall, "cap.frame rf=10 dt_ms=48.2 idle_ms=0.0 draws=1200")
+        // Loading screen (draws < 50) -> ignored.
+        ev.observe_line(7_500_000_000, wall, "cap.frame rf=15 dt_ms=94.1 idle_ms=90.0 draws=4")
         // Past boot grace -> emitted.
-        ev.observe_line(8_000_000_000, wall, "cap.frame rf=20 dt_ms=52.7 idle_ms=0.0")
+        ev.observe_line(8_000_000_000, wall, "cap.frame rf=20 dt_ms=52.7 idle_ms=0.0 draws=1200")
         // Within 5s cooldown -> suppressed.
-        ev.observe_line(9_000_000_000, wall, "cap.frame rf=25 dt_ms=61.0 idle_ms=0.0")
+        ev.observe_line(9_000_000_000, wall, "cap.frame rf=25 dt_ms=61.0 idle_ms=0.0 draws=1200")
         ev.emit_screenshot(10_000_000_000, wall, 123, 1920, 1080, "/prof/shot.png", "/prof/shot.log")
         ev.close()
 
@@ -173,6 +175,7 @@ test "EventLog emits JSONL events with cooldown and resumes seq across restarts"
         assert text.contains("\"ms\":52")
         assert text.contains("\"seq\":3,\"kind\":\"screenshot\"")
         assert !text.contains("dt_ms=48.2")
+        assert !text.contains("dt_ms=94.1")
         assert !text.contains("dt_ms=61.0")
 
         // Re-attaching continues seq monotonically at 4.

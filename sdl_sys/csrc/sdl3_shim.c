@@ -456,17 +456,21 @@ static bool zsdl_linux_trigger_init(SDL_Gamepad *pad, ZsdlLinuxTriggers *slot) {
 }
 
 static bool zsdl_linux_trigger_rumble(SDL_Gamepad *pad, uint16_t left, uint16_t right, uint32_t ms) {
+    (void)ms;
     ZsdlLinuxTriggers *slot = zsdl_linux_trigger_slot(pad);
     if (slot == NULL || !zsdl_linux_trigger_init(pad, slot)) {
         return false;
     }
+    // Pause any active grip FF_RUMBLE in Linux ff-memless before playing the
+    // direction=0x8000 trigger effect so ff-memless does not blend directions
+    // and prevent xone's trigger_rumble_mode=3 handler from latching triggers.
+    (void)SDL_RumbleGamepad(pad, 0, 0, 0);
     struct ff_effect eff;
     memset(&eff, 0, sizeof(eff));
     eff.type = FF_RUMBLE;
     eff.id = (int16_t)slot->effect_id;
     eff.direction = 0x8000;
-    uint32_t dur = (left == 0 && right == 0) ? 10 : (ms > 32767 ? 32767 : ms);
-    eff.replay.length = (uint16_t)dur;
+    eff.replay.length = 50;
     eff.replay.delay = 0;
     // Keep magnitude >= 1 so ff-memless preserves direction=0x8000 when zeroing;
     // 1 * 100 / 65535 == 0 in xone/xpadneo 0..100 motor scaling.
@@ -484,7 +488,13 @@ static bool zsdl_linux_trigger_rumble(SDL_Gamepad *pad, uint16_t left, uint16_t 
     ev.type = EV_FF;
     ev.code = (uint16_t)eff.id;
     ev.value = 1;
-    return write(slot->fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev);
+    bool ok = write(slot->fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev);
+    // Stop the temporary 0x8000 effect right away: xone has already latched
+    // pkt.left_trigger/right_trigger synchronously, and removing it from
+    // ff-memless prevents it from fighting the subsequent grip rumble effect.
+    ev.value = 0;
+    (void)write(slot->fd, &ev, sizeof(ev));
+    return ok;
 }
 
 static void zsdl_linux_trigger_close(SDL_Gamepad *pad) {
