@@ -1,6 +1,7 @@
 Package {
     name: "host"
     ffi: Ffi {
+        symbols: ["mallctl"]
         linux: Link {
             libs: ["jemalloc"]
         }

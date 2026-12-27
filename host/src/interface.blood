@@ -97,6 +97,7 @@ fn Host.settle(h: Host, mut s: Screen, store: player.Store) needs { sdl_sys.Sdl3
 
 /// Look at the gamepad for the menu and draw what changed.
 fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
+    AllocatorStats,
     lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
 } {
     let now = std.sys.Clock.now()
@@ -135,11 +136,16 @@ fn overlay_of(drawn: Option<player.Canvas>, version: u64) -> Option<gpu.OverlayP
 /// Compile the game's shaders before its first start, with something to look
 /// at. False if the player closed the window.
 fn prepare(mut s: Screen, g: gpu.Gpu, mut presenter: gpu.Presenter, instance: u64, settings: Settings) -> bool needs {
+    AllocatorStats,
     player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vma_sys.Vma,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
     let directory = shaders_of(settings.profile)
-    if render.is_warm(g, settings.romfs, directory) { return true }
+    if render.is_warm(g, settings.romfs, directory) {
+        if g.stats_enabled { report_allocator("warm-start") }
+        return true
+    }
+    if g.stats_enabled { report_allocator("before-preparation") }
     let progress = render.Progress.new()
     let over = std.sync.Atomic.new(false)
     let problem = std.sync.Mutex.new("")
@@ -173,7 +179,11 @@ fn prepare(mut s: Screen, g: gpu.Gpu, mut presenter: gpu.Presenter, instance: u6
     let why = problem.into_inner()
     if shown is .Err(e) { fail broken(e) }
     if !why.is_empty() { fail .Fault { detail: why } }
-    !closed
+    if closed { return false }
+    if g.stats_enabled { report_allocator("after-preparation") }
+    release_preparation()
+    if g.stats_enabled { report_allocator("after-release") }
+    true
 }
 
 const PREPARE_LOOK_MS: i32 = 100
