@@ -74,6 +74,8 @@ struct Texture {
     waiting: bool
     /// The submission that last used it.
     used: u64
+    /// Cached render-target views pointing at this texture (for O(1) drop skip).
+    view_count: u32
 }
 
 /// A block of levels and layers.
@@ -201,6 +203,7 @@ fn Texture.open(
         visible: 0
         waiting: false
         used: 0
+        view_count: 0
     }
 }
 

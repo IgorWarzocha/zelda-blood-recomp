@@ -376,6 +376,7 @@ priv fn World.change(
         .Wrote { address, bytes } => {
             for (place, n) in w.card.space.places(address, bytes) {
                 if place & gpu.GUEST_PLACE != 0 {
+                    w.card.evict_orphans(place, n, .None)?
                     w.card.textures.memory_wrote(place, n)
                 }
                 w.card.verdicts.wrote(place, n)
@@ -400,7 +401,7 @@ fn watch(
     f: nvn_api.Front,
     due: std.sync.Channel<Due>,
     work: std.sync.Channel<nvn_api.Work>
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
     loop {

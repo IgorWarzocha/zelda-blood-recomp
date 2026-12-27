@@ -58,8 +58,8 @@ priv struct Gap {
 priv const CACHE_SLOTS: u64 = 256
 priv const CACHE_MASK: u64 = CACHE_SLOTS - 1
 /// Submissions to keep an unowned imported chunk warm before unbinding and
-/// punching holes, avoiding ping-pong stalls during pool churn.
-priv const CHUNK_PATIENCE: u64 = 300
+/// punching holes, avoiding ping-pong stalls during pool churn and zone transitions.
+priv const CHUNK_PATIENCE: u64 = 3600
 
 @derive(Copy)
 priv struct CachedSpan {
@@ -111,6 +111,7 @@ pub struct Space {
     priv mappings: Vec<Mapping>
     /// Pieces of the game's memory in some pool that the card cannot see yet.
     priv gaps: Vec<Gap>
+    priv gaps_dirty: bool
     /// Direct-mapped O(1) span cache keyed by `revision`.
     priv cache: Vec<CachedSpan>
     /// Changes whenever an address may mean something else.
@@ -121,7 +122,7 @@ pub struct Space {
 pub fn Space.new(move memory: gpu.GuestMemory, move table: gpu.PageTable) -> Space {
     let residency = PoolResidency.new(memory.bytes)
     Space {
-        memory, table, residency, pools: Map.new(), mappings: [], gaps: []
+        memory, table, residency, pools: Map.new(), mappings: [], gaps: [], gaps_dirty: false
         cache: Vec.filled(CACHE_SLOTS, EMPTY_CACHED), revision: 1, stats: SpaceStats {}
     }
 }
@@ -332,7 +333,7 @@ priv fn Space.share_chunks(
             }
         }
     }
-    s.find_gaps()
+    s.gaps_dirty = true
 }
 
 /// Make a range of the game's memory usable by the card.
@@ -383,7 +384,7 @@ priv fn Space.guest_offset(s: Space, pool: u64) -> Option<u64> {
 
 priv fn Space.changed(mut s: Space) {
     s.revision += 1
-    s.find_gaps()
+    s.gaps_dirty = true
 }
 
 priv fn Space.find_gaps(mut s: Space) {
@@ -413,6 +414,10 @@ pub fn Space.catch_up(
     mut s: Space,
     mut g: gpu.Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
+    if s.gaps_dirty {
+        s.find_gaps()
+        s.gaps_dirty = false
+    }
     let pieces: Vec<u64> = []
     let last_query: u64 = std.u64.MAX
     let last_found: u64 = 0

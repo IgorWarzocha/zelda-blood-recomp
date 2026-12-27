@@ -279,6 +279,24 @@ fn Known.look(k: Known, view: [u8; 16]) -> graphics.Look {
     graphics.Look.read(view, k.desc, k.swizzle, k.stencil)
 }
 
+/// Evict finalized descriptor-slot orphans whose backing guest memory is being
+/// overwritten or reallocated so dead textures never trigger redundant decodes.
+fn Card.evict_orphans(
+    mut c: Card,
+    place: u64,
+    bytes: u64,
+    keep: Option<u64>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let orphans = c.textures.overwritten_orphans(place, bytes, keep)
+    if orphans.is_empty() {
+        return
+    }
+    for id in orphans {
+        c.tables.evict_texture(mut c.textures, mut c.gpu, mut c.recorder, id)?
+    }
+    c.revision += 1
+}
+
 /// The card is writing a range of the game's memory from outside its images.
 fn Card.wrote(mut c: Card, s: gpu.Span) {
     c.textures.memory_wrote(s.place, s.bytes)
@@ -484,6 +502,13 @@ fn Card.add_texture(
     }
     let made = Known { bytes: layout.size, ..k }
     made.id = c.open(made)?
+    if made.id != UNBACKED {
+        for (place, n) in c.space.places(made.address, made.bytes) {
+            if (place & gpu.GUEST_PLACE) != 0 {
+                c.evict_orphans(place, n, .Some(made.id))?
+            }
+        }
+    }
     c.known.insert(texture, made)
     if texture != 0 {
         c.known_cache[texture & KNOWN_CACHE_MASK] = (texture, made)

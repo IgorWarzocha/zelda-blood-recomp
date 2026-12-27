@@ -49,6 +49,8 @@ pub struct Descriptors {
     priv tables: Vec<Table>
     /// By table and slot.
     priv entries: Map<u64, Entry>
+    /// Reverse index from texture ID to packed `(table << 32) | slot` keys.
+    priv by_texture: Map<u64, Vec<u64>>
     /// The game uses few different samplers, so they are kept.
     priv samplers: Map<SamplerSpec, Pair>
     priv placed: Map<u64, SamplerSpec>
@@ -56,7 +58,7 @@ pub struct Descriptors {
 }
 
 pub fn Descriptors.new() -> Descriptors {
-    Descriptors { tables: [], entries: Map.new(), samplers: Map.new(), placed: Map.new(), arena: vulkan_sys.CallArena.new() }
+    Descriptors { tables: [], entries: Map.new(), by_texture: Map.new(), samplers: Map.new(), placed: Map.new(), arena: vulkan_sys.CallArena.new() }
 }
 
 priv fn key(table: u64, slot: u32) -> u64 {
@@ -131,6 +133,11 @@ pub fn Descriptors.put_texture(
     t.show(texture)
     d.empty(mut t, mut g, mut r, table, slot)?
     d.entries.insert(at, Entry { texture, look, stored, open: false })
+    let list = d.by_texture.remove(texture) ?? []
+    if !list.contains(at) {
+        list.push(at)
+    }
+    d.by_texture.insert(texture, list)
     if stored {
         if (t.image(texture).usage & vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT) == 0 {
             if t.promote_storage(mut g, mut r, texture)? {
@@ -170,9 +177,12 @@ priv fn Descriptors.refresh_texture(
     skip: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     let matching: Vec<u64> = []
-    d.entries.for_each { other_at, e =>
-        if other_at != skip && e.texture == texture {
-            matching.push(other_at)
+    if d.by_texture.get_view(texture) is .Some(slots) {
+        for i in 0..slots.len() {
+            let other_at = slots[i]
+            if other_at != skip {
+                matching.push(other_at)
+            }
         }
     }
     let image = t.image(texture)
@@ -284,8 +294,15 @@ pub fn Descriptors.empty(
     table: u64,
     slot: u32
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
-    let .Some(old) = d.entries.remove(key(table, slot)) else {
+    let at = key(table, slot)
+    let .Some(old) = d.entries.remove(at) else {
         return
+    }
+    if d.by_texture.remove(old.texture) is .Some(list) {
+        list.retain { k => k != at }
+        if !list.is_empty() {
+            d.by_texture.insert(old.texture, list)
+        }
     }
     let from = d.tables[table]
     let ordered = false
@@ -295,6 +312,23 @@ pub fn Descriptors.empty(
     d.tell(mut g, from, slot, [0, 0, 0, 0], ordered)?
     t.hide(old.texture)
     t.let_go(mut g, mut r, old.texture)?
+}
+
+/// Evict every descriptor slot referencing an orphaned finalized texture whose
+/// guest memory has been overwritten or reallocated.
+pub fn Descriptors.evict_texture(
+    mut d: Descriptors,
+    mut t: Textures,
+    mut g: gpu.Gpu,
+    mut r: gpu.Recorder,
+    texture: u64
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
+    let .Some(slots) = d.by_texture.get_cloned(texture) else {
+        return
+    }
+    for at in slots {
+        d.empty(mut t, mut g, mut r, at >> 32, (at & 0xffff_ffff).to_u32())?
+    }
 }
 
 /// Put a sampler in a slot.

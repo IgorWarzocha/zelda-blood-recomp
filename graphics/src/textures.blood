@@ -719,6 +719,31 @@ pub fn Textures.gpu_wrote(mut t: Textures, place: u64, bytes: u64, upcoming: u64
     t.decoder.note_gpu_write(place, bytes, upcoming)
 }
 
+/// Finalized read-only textures kept alive solely by orphaned descriptor slots
+/// whose backing guest memory is now being overwritten or reallocated.
+pub fn Textures.overwritten_orphans(t: Textures, place: u64, bytes: u64, keep: Option<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if bytes == 0 || (place & gpu.GUEST_PLACE) == 0 {
+        return out
+    }
+    let hits = t.around(place, bytes)
+    let multi = hits.len() > 1
+    for id in hits {
+        if keep == .Some(id) {
+            continue
+        }
+        let x = t.all[id]
+        if !x.live || x.drawn || x.visible == 0 || x.users != x.visible {
+            continue
+        }
+        let exact_span = x.spans.len() == 1 && x.spans[0].place == place && x.spans[0].bytes == bytes
+        if x.mirror == .Decoded || multi || !exact_span || keep.is_some() {
+            out.push(id)
+        }
+    }
+    out
+}
+
 /// Memory was written, by the game's processor or by a copy on the card.
 pub fn Textures.memory_wrote(mut t: Textures, place: u64, bytes: u64) {
     if bytes == 0 {
@@ -964,6 +989,10 @@ priv fn Textures.drop_views(
     mut g: gpu.Gpu,
     id: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    if t.all[id].view_count == 0 {
+        return
+    }
+    t.all[id].view_count = 0
     let kept: Vec<TargetView> = []
     let views = std.mem.replace(mut t.views, [])
     for v in views {
@@ -992,6 +1021,7 @@ pub fn Textures.target(
     let raw = image.target_in(g, spec, mut t.arena)?
     t.view_map.insert(key, raw)
     t.views.push(TargetView { texture: id, spec, raw })
+    t.all[id].view_count += 1
     gpu.Target { image: image.raw, view: raw, aspect: image.aspect }
 }
 
