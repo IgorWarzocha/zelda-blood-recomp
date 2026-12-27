@@ -26,9 +26,11 @@ fn run_build_cmd(blood: str, args: [str], extra_env: [(str, str)], low_prio: boo
     if !low_prio {
         return run_inherit(blood, args, extra_env)?
     }
-    let wrapped: Vec<str> = ["-n", "19", "ionice", "-c", "3", blood.clone()]
+    // Pin background builds to 6 logical threads at idle CPU/IO priority so an
+    // active 60 FPS game keeps plenty of undisturbed cores during ThinLTO link.
+    let wrapped: Vec<str> = ["-c", "10-15", "nice", "-n", "19", "ionice", "-c", "3", blood.clone()]
     for i in 0..args.len() { wrapped.push(args[i].clone()) }
-    run_inherit("nice", wrapped.view_of(), extra_env)?
+    run_inherit("taskset", wrapped.view_of(), extra_env)?
 }
 
 fn atomic_install(stage: str, dest: str) needs { std.sys.Fs } fails { Error } {

@@ -343,7 +343,7 @@ pub fn Session.draw(mut s: Session, size: (u32, u32), facts: Facts) -> Option<Op
     s.recording_ns = facts.recording_ns
     let mode = s.store.value("PERF_OVERLAY")
     let recording = facts.recording_ns.is_some()
-    let figures = mode != "off" || !s.notice.is_empty() || recording
+    let figures = mode != "off" || !s.notice.is_empty() || recording || s.update_ready
     if !s.menu.open && !figures {
         s.stale = false
         if !s.shows { return .None }
@@ -359,6 +359,9 @@ pub fn Session.draw(mut s: Session, size: (u32, u32), facts: Facts) -> Option<Op
     let lines: Vec<(str, str)> = []
     if facts.recording_ns is .Some(rec_ns) {
         lines.push(("REC", format_mmss(rec_ns)))
+    }
+    if s.update_ready {
+        lines.push(("UPDATE", "F1 to restart"))
     }
     if mode != "off" {
         for item in s.meter.lines(facts, mode == "full") { lines.push((item.0.clone(), item.1.clone())) }
@@ -400,8 +403,8 @@ fn draw_figures(lines: [(str, str)], font: Font, size: (u32, u32)) -> Canvas {
     c.box(0, 0, width, height, PANEL)
     let y = gap / 2
     for (name, figure) in lines {
-        let label_color = if name == "REC" { REC_RED } else if figure.is_empty() { GOLD } else { FAINT }
-        let value_color = if name == "REC" { REC_RED } else { INK }
+        let label_color = if name == "REC" { REC_RED } else if name == "UPDATE" || figure.is_empty() { GOLD } else { FAINT }
+        let value_color = if name == "REC" { REC_RED } else if name == "UPDATE" { GOLD } else { INK }
         c.text(font, gap, y, name, label_color)
         if !figure.is_empty() {
             c.text(font, width - std.num.min(gap + font.width(figure), width), y, figure, value_color)

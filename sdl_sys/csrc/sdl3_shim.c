@@ -384,9 +384,26 @@ typedef struct {
     int effect_id;
     bool checked;
     bool supported;
+    bool is_sysfs;
 } ZsdlLinuxTriggers;
 
 static ZsdlLinuxTriggers zsdl_linux_triggers[ZSDL_TRIG_SLOTS];
+
+static int zsdl_linux_open_trigger_sysfs(const char *dev_path) {
+    if (dev_path == NULL) {
+        return -1;
+    }
+    const char *node = strrchr(dev_path, '/');
+    node = node ? node + 1 : dev_path;
+    char sysfs[256];
+    int n = SDL_snprintf(sysfs, sizeof(sysfs),
+                         "/sys/class/input/%s/device/device/trigger_rumble",
+                         node);
+    if (n <= 0 || (size_t)n >= sizeof(sysfs)) {
+        return -1;
+    }
+    return open(sysfs, O_WRONLY | O_CLOEXEC);
+}
 
 static bool zsdl_linux_driver_mode3(const char *dev_path) {
     if (dev_path == NULL) {
@@ -433,6 +450,7 @@ static ZsdlLinuxTriggers *zsdl_linux_trigger_slot(SDL_Gamepad *pad) {
     empty->effect_id = -1;
     empty->checked = false;
     empty->supported = false;
+    empty->is_sysfs = false;
     return empty;
 }
 
@@ -442,6 +460,14 @@ static bool zsdl_linux_trigger_init(SDL_Gamepad *pad, ZsdlLinuxTriggers *slot) {
     }
     slot->checked = true;
     const char *path = SDL_GetGamepadPath(pad);
+    int sfd = zsdl_linux_open_trigger_sysfs(path);
+    if (sfd >= 0) {
+        slot->fd = sfd;
+        slot->effect_id = -1;
+        slot->is_sysfs = true;
+        slot->supported = true;
+        return true;
+    }
     if (!zsdl_linux_driver_mode3(path)) {
         return false;
     }
@@ -451,19 +477,28 @@ static bool zsdl_linux_trigger_init(SDL_Gamepad *pad, ZsdlLinuxTriggers *slot) {
     }
     slot->fd = fd;
     slot->effect_id = -1;
+    slot->is_sysfs = false;
     slot->supported = true;
     return true;
 }
 
 static bool zsdl_linux_trigger_rumble(SDL_Gamepad *pad, uint16_t left, uint16_t right, uint32_t ms) {
-    (void)ms;
     ZsdlLinuxTriggers *slot = zsdl_linux_trigger_slot(pad);
     if (slot == NULL || !zsdl_linux_trigger_init(pad, slot)) {
         return false;
     }
-    // Pause any active grip FF_RUMBLE in Linux ff-memless before playing the
-    // direction=0x8000 trigger effect so ff-memless does not blend directions
-    // and prevent xone's trigger_rumble_mode=3 handler from latching triggers.
+    if (slot->is_sysfs) {
+        unsigned int l = ((uint32_t)left * 100u + 32767u) / 65535u;
+        unsigned int r = ((uint32_t)right * 100u + 32767u) / 65535u;
+        unsigned int dur = (l == 0 && r == 0) ? 0u : (ms > 5000u ? 5000u : (ms ? ms : 250u));
+        char buf[32];
+        int n = SDL_snprintf(buf, sizeof(buf), "%u %u %u\n", l, r, dur);
+        if (n <= 0 || (size_t)n >= sizeof(buf)) {
+            return false;
+        }
+        return pwrite(slot->fd, buf, (size_t)n, 0) == (ssize_t)n;
+    }
+    // Fallback for unpatched xone trigger_rumble_mode=3 (direction=0x8000).
     (void)SDL_RumbleGamepad(pad, 0, 0, 0);
     struct ff_effect eff;
     memset(&eff, 0, sizeof(eff));
@@ -472,8 +507,6 @@ static bool zsdl_linux_trigger_rumble(SDL_Gamepad *pad, uint16_t left, uint16_t 
     eff.direction = 0x8000;
     eff.replay.length = 50;
     eff.replay.delay = 0;
-    // Keep magnitude >= 1 so ff-memless preserves direction=0x8000 when zeroing;
-    // 1 * 100 / 65535 == 0 in xone/xpadneo 0..100 motor scaling.
     eff.u.rumble.strong_magnitude = left ? left : 1;
     eff.u.rumble.weak_magnitude = right ? right : 1;
     if (ioctl(slot->fd, EVIOCSFF, &eff) < 0) {
@@ -489,9 +522,6 @@ static bool zsdl_linux_trigger_rumble(SDL_Gamepad *pad, uint16_t left, uint16_t 
     ev.code = (uint16_t)eff.id;
     ev.value = 1;
     bool ok = write(slot->fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev);
-    // Stop the temporary 0x8000 effect right away: xone has already latched
-    // pkt.left_trigger/right_trigger synchronously, and removing it from
-    // ff-memless prevents it from fighting the subsequent grip rumble effect.
     ev.value = 0;
     (void)write(slot->fd, &ev, sizeof(ev));
     return ok;
@@ -504,7 +534,7 @@ static void zsdl_linux_trigger_close(SDL_Gamepad *pad) {
                 if (zsdl_linux_triggers[i].supported) {
                     (void)zsdl_linux_trigger_rumble(pad, 0, 0, 0);
                 }
-                if (zsdl_linux_triggers[i].effect_id >= 0) {
+                if (!zsdl_linux_triggers[i].is_sysfs && zsdl_linux_triggers[i].effect_id >= 0) {
                     (void)ioctl(zsdl_linux_triggers[i].fd, EVIOCRMFF, zsdl_linux_triggers[i].effect_id);
                 }
                 close(zsdl_linux_triggers[i].fd);
