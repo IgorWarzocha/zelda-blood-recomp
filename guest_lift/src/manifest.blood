@@ -274,21 +274,6 @@ pub fn build_manifest(
     }
 }
 
-fn push_json_str(mut out: std.bytes.Bytes, s: str) {
-    out.push_byte('"')
-    let b: [u8] = s
-    for c in b {
-        if c == '"' {
-            out.push_str("\\\"")
-        } else if c == '\\' {
-            out.push_str("\\\\")
-        } else {
-            out.push_byte(c)
-        }
-    }
-    out.push_byte('"')
-}
-
 pub fn encode_manifest_json(m: ExecutionManifest) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(4 * 1024 * 1024)
     out.push_str("{\"schema\":1,\"modules\":[")
@@ -296,7 +281,7 @@ pub fn encode_manifest_json(m: ExecutionManifest) -> std.bytes.Bytes {
         if mi > 0u64 { out.push_byte(',') }
         let mod_ = m.modules[mi]
         out.push_str("{\"name\":")
-        push_json_str(mut out, mod_.name)
+        std.json.push_str(mut out, mod_.name)
         out.push_str(",\"base\":")
         out.push_u64(mod_.base)
         out.push_str(",\"size\":")
@@ -450,9 +435,9 @@ pub fn encode_manifest_json(m: ExecutionManifest) -> std.bytes.Bytes {
         if i > 0u64 { out.push_byte(',') }
         let s = m.sets[i]
         out.push_str("{\"name\":")
-        push_json_str(mut out, s.name)
+        std.json.push_str(mut out, s.name)
         out.push_str(",\"env\":")
-        push_json_str(mut out, s.env)
+        std.json.push_str(mut out, s.env)
         out.push_str(",\"default_on\":")
         out.push_str(if s.default_on { "true" } else { "false" })
         out.push_byte('}')

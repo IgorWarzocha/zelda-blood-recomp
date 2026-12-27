@@ -37,28 +37,6 @@ pub fn sha256_file(path: str) -> str needs { std.sys.Fs } fails { Error } {
     sha256_bytes(bytes.view_of())
 }
 
-fn json_quote(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len() + 4u64)
-    out.push_byte(34u8) // '"'
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if c == 34u8 || c == 92u8 {
-            out.push_byte(92u8)
-            out.push_byte(c)
-        } else if c == 10u8 {
-            out.push_str("\\n")
-        } else if c == 13u8 {
-            out.push_str("\\r")
-        } else if c == 9u8 {
-            out.push_str("\\t")
-        } else {
-            out.push_byte(c)
-        }
-    }
-    out.push_byte(34u8)
-    out.to_str() catch { _ => "\"\"" }
-}
-
 fn run_tool(program: str, args: [str], label: str) needs { std.sys.Process } fails { Error } {
     let cmd = std.sys.command(program)
     let argv: Vec<str> = []
@@ -82,15 +60,15 @@ fn run_tool(program: str, args: [str], label: str) needs { std.sys.Process } fai
     }
 }
 
-fn resolve_abs_path(p: str) -> str needs { std.sys.Process } fails { Error } {
+fn resolve_abs_path(p: str) -> str needs { std.sys.Fs } fails { Error } {
     if p.starts_with("/") {
         return std.path.normalize(p)
     }
-    let cmd = std.sys.command("pwd")
-    let out = std.sys.run_bytes(cmd, 0u64) catch {
+    // `std.sys.cwd()` requires extern service `std.sys.FsSys`; `Fs.resolve(".")`
+    // delegates to `std.sys.cwd()` inside `SystemFs` with no subprocess.
+    let cwd = std.sys.Fs.resolve(".") catch {
         std.sys.IoError { .. } => fail err_msg("failed to resolve working directory")
     }
-    let cwd = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
     std.path.normalize(std.path.join(cwd, p))
 }
 
@@ -112,7 +90,7 @@ fn resolve_revision(explicit: Option<str>) -> str needs { std.sys.Process } {
     "0000000000000000000000000000000000000000"
 }
 
-fn resolve_self_exe() -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+fn resolve_self_exe() -> str needs { std.sys.Fs } fails { Error } {
     let raw = std.sys.Fs.read("/proc/self/cmdline") catch {
         std.sys.IoError { .. } => return "/proc/self/exe"
     }
@@ -136,7 +114,10 @@ fn build_expected_json(exefs_dir: str, modules: [str]) -> std.bytes.Bytes needs 
         let nm = modules[i]
         let path = std.path.join(exefs_dir, nm)
         let sha = sha256_file(path)?
-        buf.push_str("    ${json_quote(nm)}: ${json_quote(sha)}")
+        buf.push_str("    ")
+        std.json.push_str(mut buf, nm)
+        buf.push_str(": ")
+        std.json.push_str(mut buf, sha)
         if i + 1u64 < modules.len() { buf.push_str(",") }
         buf.push_str("\n")
     }
@@ -184,32 +165,47 @@ fn emit_product_json(
     // tools/run_evidence.py requires backend == "rust-native".
     buf.push_str("  \"backend\": \"rust-native\",\n")
     buf.push_str("  \"emitter\": \"blood-llvm\",\n")
-    buf.push_str("  \"opt\": ${json_quote(opt)},\n")
-    buf.push_str("  \"cpu\": ${json_quote(cpu)},\n")
-    buf.push_str("  \"jobs\": $jobs,\n")
-    buf.push_str("  \"execution_revision\": ${json_quote(revision)},\n")
-    buf.push_str("  \"manifest\": ${json_quote(manifest_sha)},\n")
-    buf.push_str("  \"expected\": ${json_quote(expected_sha)},\n")
-    buf.push_str("  \"objects\": {\n")
+    buf.push_str("  \"opt\": ")
+    std.json.push_str(mut buf, opt)
+    buf.push_str(",\n  \"cpu\": ")
+    std.json.push_str(mut buf, cpu)
+    buf.push_str(",\n  \"jobs\": ")
+    buf.push_u64(jobs)
+    buf.push_str(",\n  \"execution_revision\": ")
+    std.json.push_str(mut buf, revision)
+    buf.push_str(",\n  \"manifest\": ")
+    std.json.push_str(mut buf, manifest_sha)
+    buf.push_str(",\n  \"expected\": ")
+    std.json.push_str(mut buf, expected_sha)
+    buf.push_str(",\n  \"objects\": {\n")
     for i in 0..objects.len() {
         let (p, s) = objects[i]
-        buf.push_str("    ${json_quote(p)}: ${json_quote(s)}")
-        if i + 1u64 < objects.len() { buf.push_str(",") }
-        buf.push_str("\n")
+        buf.push_str("    ")
+        std.json.push_str(mut buf, p)
+        buf.push_str(": ")
+        std.json.push_str(mut buf, s)
+        if i + 1u64 < objects.len() { buf.push_byte(',') }
+        buf.push_byte('\n')
     }
     buf.push_str("  },\n")
     buf.push_str("  \"compiler\": {\n")
-    buf.push_str("    \"path\": ${json_quote(compiler_path)},\n")
-    buf.push_str("    \"sha256\": ${json_quote(compiler_sha)}\n")
-    buf.push_str("  },\n")
+    buf.push_str("    \"path\": ")
+    std.json.push_str(mut buf, compiler_path)
+    buf.push_str(",\n    \"sha256\": ")
+    std.json.push_str(mut buf, compiler_sha)
+    buf.push_str("\n  },\n")
     buf.push_str("  \"linked\": {\n")
-    buf.push_str("    \"sha256\": ${json_quote(so_sha)},\n")
-    buf.push_str("    \"build_id\": ${json_quote(build_id)}\n")
-    buf.push_str("  },\n")
+    buf.push_str("    \"sha256\": ")
+    std.json.push_str(mut buf, so_sha)
+    buf.push_str(",\n    \"build_id\": ")
+    std.json.push_str(mut buf, build_id)
+    buf.push_str("\n  },\n")
     buf.push_str("  \"text_layout\": {\n")
-    buf.push_str("    \"mode\": ${json_quote(layout_mode)},\n")
-    buf.push_str("    \"reason\": ${json_quote(layout_reason)}\n")
-    buf.push_str("  }\n")
+    buf.push_str("    \"mode\": ")
+    std.json.push_str(mut buf, layout_mode)
+    buf.push_str(",\n    \"reason\": ")
+    std.json.push_str(mut buf, layout_reason)
+    buf.push_str("\n  }\n")
     buf.push_str("}\n")
     std.sys.Fs.write_atomic(receipt_path, buf.view_of()) catch {
         std.sys.IoError { .. } => fail err_msg("failed to write $receipt_path")
@@ -329,16 +325,16 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     let bridge_abs = resolve_abs_path(opts.bridge_lib)?
     let rsp_buf = std.bytes.Bytes.new()
     for i in 0..emitted_objs.len() {
-        rsp_buf.push_str(json_quote(emitted_objs[i]))
+        std.json.push_str(mut rsp_buf, emitted_objs[i])
         rsp_buf.push_byte(10u8)
     }
-    rsp_buf.push_str(json_quote(image_obj))
+    std.json.push_str(mut rsp_buf, image_obj)
     rsp_buf.push_byte(10u8)
-    rsp_buf.push_str(json_quote(gateway_obj))
+    std.json.push_str(mut rsp_buf, gateway_obj)
     rsp_buf.push_byte(10u8)
-    rsp_buf.push_str(json_quote(continuation_obj))
+    std.json.push_str(mut rsp_buf, continuation_obj)
     rsp_buf.push_byte(10u8)
-    rsp_buf.push_str(json_quote(bridge_abs))
+    std.json.push_str(mut rsp_buf, bridge_abs)
     rsp_buf.push_byte(10u8)
     let rsp_path = std.path.join(work_dir, "link.rsp")
     std.sys.Fs.write_atomic(rsp_path, rsp_buf.view_of()) catch {

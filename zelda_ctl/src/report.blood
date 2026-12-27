@@ -247,19 +247,14 @@ fn find_last_window_webp(run_dir: str) -> str needs { std.sys.Fs } {
 }
 
 pub fn sort_f64(mut xs: Vec<f64>) {
-    xs.sort_by { a, b =>
-        if a < b { .Less } else if a > b { .Greater } else { .Equal }
-    }
+    std.perf.stats.sort_f64(mut xs)
 }
 
 pub fn percentile_sorted(xs: [f64], p: f64) -> f64 {
     if xs.is_empty() { return 0.0 }
-    if xs.len() == 1u64 { return xs[0] }
-    let pos = p * (xs.len() - 1u64).to_f64()
-    let lo = pos.to_u64()
-    let hi = if lo + 1u64 < xs.len() { lo + 1u64 } else { lo }
-    let frac = pos - lo.to_f64()
-    xs[lo] * (1.0 - frac) + xs[hi] * frac
+    if p != p { return p }
+    let q = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    std.perf.stats.quantile_sorted(xs, q)
 }
 
 pub fn mean_and_se(xs: [f64]) -> (f64, f64) {
@@ -478,9 +473,11 @@ pub fn write_summary(s: RunSummary) -> str needs { std.sys.Fs } fails { Error } 
     let txt = format_summary(s)
     write_atomic_str(std.path.join(s.run_dir, "summary.txt"), txt)?
     let j = std.bytes.Bytes.new()
-    j.push_str("{\n")
-    j.push_str("  \"run\": ${json_quote(s.run_dir)},\n")
-    j.push_str("  \"name\": ${json_quote(s.name)},\n")
+    j.push_str("{\n  \"run\": ")
+    std.json.push_str(mut j, s.run_dir)
+    j.push_str(",\n  \"name\": ")
+    std.json.push_str(mut j, s.name)
+    j.push_str(",\n")
     j.push_str("  \"fps\": { \"mean\": ${fmt_fixed(s.fps_mean, 4)}, \"median\": ${fmt_fixed(s.fps_median, 4)}, \"p10\": ${fmt_fixed(s.fps_p10, 4)}, \"min\": ${fmt_fixed(s.fps_min, 4)}, \"se\": ${fmt_fixed(s.fps_se, 4)}, \"seconds\": ${fmt_fixed(s.window_s, 3)} },\n")
     j.push_str("  \"frame_ms\": ${fmt_fixed(s.frame_ms, 4)},\n")
     j.push_str("  \"pacing\": { \"intervals\": ${s.intervals}, \"p50_ms\": ${fmt_fixed(s.p50_ms, 3)}, \"p95_ms\": ${fmt_fixed(s.p95_ms, 3)}, \"p99_ms\": ${fmt_fixed(s.p99_ms, 3)}, \"max_ms\": ${fmt_fixed(s.max_ms, 3)}, \"over_18ms\": ${s.over_18ms}, \"over_25ms\": ${s.over_25ms} },\n")

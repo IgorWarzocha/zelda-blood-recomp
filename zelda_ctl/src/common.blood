@@ -126,31 +126,17 @@ pub fn run_inherit_ok(program: str, args: [str], extra_env: [(str, str)]) needs 
     }
 }
 
-pub fn utc_stamp() -> str needs { std.sys.Process } fails { Error } {
-    let out = run_capture("date", ["-u", "+%Y%m%dT%H%M%S.%6NZ"])?
-    std.text.from_utf8_lossy(out.view_of()).trim()
+pub fn format_utc_stamp(ts: std.time.Timestamp) -> str {
+    let raw = std.time.format_civil(std.time.utc(ts), "%Y%m%dT%H%M%S.%N")
+    "${raw[0..(raw.len() - 3u64)]}Z"
+}
+
+pub fn utc_stamp() -> str needs { std.sys.Clock } fails { Error } {
+    format_utc_stamp(std.sys.Clock.wall())
 }
 
 pub fn json_quote(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len() + 4u64)
-    out.push_byte(34u8)
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if c == 34u8 || c == 92u8 {
-            out.push_byte(92u8)
-            out.push_byte(c)
-        } else if c == 10u8 {
-            out.push_str("\\n")
-        } else if c == 13u8 {
-            out.push_str("\\r")
-        } else if c == 9u8 {
-            out.push_str("\\t")
-        } else {
-            out.push_byte(c)
-        }
-    }
-    out.push_byte(34u8)
-    out.to_str() catch { _ => "\"\"" }
+    std.json.encode<str>(s)
 }
 
 pub fn hex_u32(v: u32) -> str {

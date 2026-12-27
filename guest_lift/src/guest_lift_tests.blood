@@ -158,7 +158,7 @@ test "phase 4 builder and layout helpers match expected outputs" {
     let empty_hash = sha256_bytes([])
     assert(empty_hash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
     assert(bytes_to_hex([0x00u8, 0x0au8, 0xffu8]) == "000aff")
-    assert(json_quote("a\"b\\c\n") == "\"a\\\"b\\\\c\\n\"")
+    assert(std.json.encode<str>("a\"b\\c\n") == "\"a\\\"b\\\\c\\n\"")
     assert(stem_of_so("oot-rust-native.so") == "oot-rust-native")
     assert(stem_of_so("plain") == "plain")
     assert(parse_guest_symbol_pc("f_7000b4c8a0") == .Some(0x7000_b4c8_a0u64))
@@ -385,4 +385,125 @@ test "inspect_elf_so_bytes rejects malformed and truncated ELF64 headers fail-cl
     bad_note[0x142] = 0xffu8
     bad_note[0x143] = 0xffu8
     assert((try inspect_elf_so_bytes(bad_note.view_of(), "bad-note", false)) is .Err(_))
+}
+
+fn expected_ctrl_json(c: u8) -> str fails { std.Malformed } {
+    if c == 8u8 { return "\"\\b\"" }
+    if c == 9u8 { return "\"\\t\"" }
+    if c == 10u8 { return "\"\\n\"" }
+    if c == 12u8 { return "\"\\f\"" }
+    if c == 13u8 { return "\"\\r\"" }
+    let digits = "0123456789abcdef"
+    let b = std.bytes.Bytes.new()
+    b.push_str("\"\\u00")
+    b.push_byte(digits.byte((c >> 4u8).to_u64()))
+    b.push_byte(digits.byte((c & 0xfu8).to_u64()))
+    b.push_byte('"')
+    b.to_str()?
+}
+
+test "json encoding escapes all control chars, quotes, backslashes, UTF-8, and path labels" {
+    for c in 0u8..32u8 {
+        let raw = std.bytes.Bytes.new()
+        raw.push_byte(c)
+        let s = raw.to_str()?
+        let want = expected_ctrl_json(c)?
+        let got = std.json.encode<str>(s)
+        assert(got == want)
+        assert(std.json.decode<str>(got)? == s)
+
+        let pushed = std.bytes.Bytes.new()
+        std.json.push_str(mut pushed, s)
+        assert(pushed.to_str()? == want)
+
+        let pushed_bytes = std.bytes.Bytes.new()
+        std.json.push_str_bytes(mut pushed_bytes, raw.view_of())
+        assert(pushed_bytes.to_str()? == want)
+    }
+
+    let special = "a\"b\\c\"\\"
+    assert(std.json.encode<str>(special) == "\"a\\\"b\\\\c\\\"\\\\\"")
+    assert(std.json.decode<str>(std.json.encode<str>(special))? == special)
+
+    let utf8 = "café 日本語 🗡️"
+    assert(std.json.encode<str>(utf8) == "\"café 日本語 🗡️\"")
+    assert(std.json.decode<str>(std.json.encode<str>(utf8))? == utf8)
+
+    let path_label = "/build/out \"dir\"\\sub\tlabel\x01/café/oot-rust-native.so"
+    let q_path = std.json.encode<str>(path_label)
+    assert(std.json.decode<str>(q_path)? == path_label)
+
+    // Verify encode_manifest_json writes directly into Bytes with RFC 8259 escaping and exact schema/order.
+    let m = ExecutionManifest {
+        schema: 1u32,
+        modules: [ManifestModule {
+            name: "mod\"\\a\n\x00café",
+            base: 0x7000_0000_00u64,
+            size: 0x1000u64,
+            text_lo: 0x7000_0000_00u64,
+            text_hi: 0x7000_0010_00u64,
+            entries: [0x7000_0000_00u64],
+            jump_tables: [],
+            local_indirect: [],
+            setjmp_calls: [],
+            longjmp_branches: [],
+            procedures: [],
+        }],
+        image: [],
+        sites: [],
+        spins: [],
+        projections: [],
+        sets: [PatchSet {
+            name: "set\t\"1\"\\日本語",
+            env: "ZELDA_ENV_\x1f",
+            default_on: true,
+        }],
+        page: 0u64,
+        scene: .None,
+    }
+    let m_bytes = encode_manifest_json(m)
+    let m_txt = m_bytes.to_str()?
+    assert(m_txt.starts_with("{\"schema\":1,\"modules\":[{\"name\":\"mod\\\"\\\\a\\n\\u0000café\","))
+    assert(m_txt.ends_with(",\"page\":0,\"scene\":null}\n"))
+    let cur = std.json.Cursor.new(m_bytes.view_of())
+    assert(cur.field("schema")?.as_u64()? == 1u64)
+    assert(cur.field("modules")?.index(0u64)?.field("name")?.as_str()? == "mod\"\\a\n\x00café")
+    assert(cur.field("sets")?.index(0u64)?.field("name")?.as_str()? == "set\t\"1\"\\日本語")
+    assert(cur.field("sets")?.index(0u64)?.field("env")?.as_str()? == "ZELDA_ENV_\x1f")
+
+    // Verify emit_product_json writes valid receipt with exact schema and escaped path labels.
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("gl-json-")?
+        let receipt = std.path.join(td.path(), "execution-product.json")
+        let objs: Vec<(str, str)> = [(path_label.clone(), "deadbeef")]
+        let emit_res = try emit_product_json(
+            receipt, "0123456789abcdef0123456789abcdef01234567",
+            "msha", "esha", objs.view_of(),
+            "/bin/guest-lift \"v1\"\\café", "csha",
+            "sosha", "bid", "O1", "znver3", 8u64,
+            "ordinary", "reason\nwith\tctrl\x07"
+        )
+        let read_res = try std.sys.Fs.read(receipt)
+        td.close()?
+        emit_res?
+        let raw = read_res?
+        let pcur = std.json.Cursor.new(raw.view_of())
+        assert(pcur.field("schema")?.as_u64()? == 1u64)
+        assert(pcur.field("backend")?.as_str()? == "rust-native")
+        assert(pcur.field("emitter")?.as_str()? == "blood-llvm")
+        assert(pcur.field("jobs")?.as_u64()? == 8u64)
+        assert(pcur.field("objects")?.field(path_label)?.as_str()? == "deadbeef")
+        assert(pcur.field("compiler")?.field("path")?.as_str()? == "/bin/guest-lift \"v1\"\\café")
+        assert(pcur.field("text_layout")?.field("reason")?.as_str()? == "reason\nwith\tctrl\x07")
+    }
+}
+
+test "resolve_abs_path uses std.sys.Fs.resolve without pwd subprocess" {
+    provide { std.sys.Host } {
+        assert(resolve_abs_path("/a/b/../c")? == "/a/c")
+        let cwd = std.sys.Fs.resolve(".")?
+        let rel = resolve_abs_path("rel/sub/../file.o")?
+        assert(rel.starts_with("/"))
+        assert(rel == std.path.normalize(std.path.join(cwd, "rel/sub/../file.o")))
+    }
 }

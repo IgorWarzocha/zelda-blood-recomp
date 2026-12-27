@@ -93,3 +93,107 @@ test "format_perf_report includes headline and delta while stripping private dat
     assert(!md.contains("zg_br_callback_step"))
     assert(!md.contains("deadbeefcafe"))
 }
+
+fn expected_ctrl_json(c: u8) -> str fails { std.Malformed } {
+    if c == 8u8 { return "\"\\b\"" }
+    if c == 9u8 { return "\"\\t\"" }
+    if c == 10u8 { return "\"\\n\"" }
+    if c == 12u8 { return "\"\\f\"" }
+    if c == 13u8 { return "\"\\r\"" }
+    let digits = "0123456789abcdef"
+    let b = std.bytes.Bytes.new()
+    b.push_str("\"\\u00")
+    b.push_byte(digits.byte((c >> 4u8).to_u64()))
+    b.push_byte(digits.byte((c & 0xfu8).to_u64()))
+    b.push_byte('"')
+    b.to_str()?
+}
+
+test "json_quote and summary.json escape control chars, quotes, backslashes, UTF-8, and path labels" {
+    for c in 0u8..32u8 {
+        let raw = std.bytes.Bytes.new()
+        raw.push_byte(c)
+        let s = raw.to_str()?
+        let want = expected_ctrl_json(c)?
+        let got = json_quote(s)
+        assert(got == want)
+        assert(std.json.decode<str>(got)? == s)
+    }
+
+    let special = "a\"b\\c\"\\"
+    assert(json_quote(special) == "\"a\\\"b\\\\c\\\"\\\\\"")
+    assert(std.json.decode<str>(json_quote(special))? == special)
+
+    let utf8 = "café 日本語 🗡️"
+    assert(json_quote(utf8) == "\"café 日本語 🗡️\"")
+    assert(std.json.decode<str>(json_quote(utf8))? == utf8)
+
+    let path_label = "/runs/2026 \"a\"\\b\tlabel\x00/café"
+    assert(std.json.decode<str>(json_quote(path_label))? == path_label)
+
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zctl-json-")?
+        let run_dir = td.path().clone()
+        let label = "run \"quoted\"\\slash\t\x1fcafé"
+        let s = RunSummary {
+            run_dir: run_dir.clone(), name: label.clone(), ok: true, pacing: "uncapped",
+            fps_mean: 60.0, fps_median: 60.0, fps_p10: 59.0, fps_min: 58.0, fps_se: 0.1,
+            window_s: 10.0, frame_ms: 16.6667, intervals: 10u64, p50_ms: 16.6, p95_ms: 17.0, p99_ms: 17.5, max_ms: 18.0,
+            over_18ms: 0u64, over_25ms: 0u64, gpu_util: 0.5, gpu_busy_ms_f: 8.0, mclk_mhz: 1200.0, sclk_mhz: 2500.0,
+            vram_gib: 1.0, gtt_gib: 1.0, rss_peak_gib: 2.0, live_compiles: 0u64, unimplemented: 0u64,
+            last_image: "", gpu_cat_line: "", gpu_stats_line: "", shader_top_lines: [], cpu_top_leaves: [], warnings: [],
+        }
+        let w_res = try write_summary(s)
+        let r_res = try std.sys.Fs.read(std.path.join(run_dir, "summary.json"))
+        td.close()?
+        let _ = w_res?
+        let jraw = r_res?
+        let cur = std.json.Cursor.new(jraw.view_of())
+        assert(cur.field("run")?.as_str()? == run_dir)
+        assert(cur.field("name")?.as_str()? == label)
+    }
+}
+
+test "utc_stamp and format_utc_stamp produce exact YYYYMMDDTHHMMSS.uuuuuuZ format" {
+    let t1 = std.time.parse_rfc3339("2026-12-26T14:57:03.215631999Z")?
+    assert(format_utc_stamp(t1) == "20261226T145703.215631Z")
+    let t2 = std.time.parse_rfc3339("1970-01-01T00:00:00Z")?
+    assert(format_utc_stamp(t2) == "19700101T000000.000000Z")
+    let t3 = std.time.parse_rfc3339("2024-02-29T23:59:59.000005123Z")?
+    assert(format_utc_stamp(t3) == "20240229T235959.000005Z")
+
+    provide { std.sys.Clock.Live } {
+        let s = utc_stamp()?
+        assert(s.len() == 23u64)
+        assert(s.byte(8u64) == 'T')
+        assert(s.byte(15u64) == '.')
+        assert(s.byte(22u64) == 'Z')
+        for i in 0u64..23u64 {
+            if i == 8u64 || i == 15u64 || i == 22u64 { continue }
+            let c = s.byte(i)
+            assert(c >= '0' && c <= '9')
+        }
+        assert(is_run_name("$s-performance", "performance"))
+    }
+}
+
+test "sort_f64 and percentile_sorted match std.perf.stats with empty and NaN handling" {
+    assert(percentile_sorted([], 0.5) == 0.0)
+    assert(percentile_sorted([42.0f64], 0.5) == 42.0)
+
+    let unsorted: Vec<f64> = [40.0, 10.0, 50.0, 20.0, 30.0]
+    sort_f64(mut unsorted)
+    assert(unsorted[0] == 10.0 && unsorted[1] == 20.0 && unsorted[2] == 30.0 && unsorted[3] == 40.0 && unsorted[4] == 50.0)
+    assert(percentile_sorted(unsorted.view_of(), 0.0) == 10.0)
+    assert(percentile_sorted(unsorted.view_of(), 0.1) == 14.0)
+    assert(percentile_sorted(unsorted.view_of(), 0.5) == 30.0)
+    assert(percentile_sorted(unsorted.view_of(), 0.95) == 48.0)
+    assert(percentile_sorted(unsorted.view_of(), 1.0) == 50.0)
+
+    let nan = 0.0 / 0.0
+    let with_nan = [10.0f64, nan, 30.0]
+    let p_elem_nan = percentile_sorted(with_nan, 0.5)
+    assert(p_elem_nan != p_elem_nan)
+    let p_arg_nan = percentile_sorted(unsorted.view_of(), nan)
+    assert(p_arg_nan != p_arg_nan)
+}
