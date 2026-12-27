@@ -53,8 +53,9 @@ pub fn GuestMemory.new(
     bytes: u64
 ) -> GuestMemory needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let core = g.device.caps.core
-    if !g.device.caps.external_memory || core.sparse_binding == 0 || core.sparse_residency_buffer == 0 {
-        std.sys.Stdio.eprintln("vk: the driver cannot share the game's memory")
+    if !g.device.caps.external_memory || core.sparse_binding == 0 || core.sparse_residency_buffer == 0
+        || core.sparse_residency_aliased == 0 {
+        std.sys.Stdio.eprintln("vk: sharing the game's memory requires external memory and aliased sparse buffers")
         fail .Unsupported
     }
     if bytes == 0 || bytes % PAGE != 0 {
@@ -72,21 +73,36 @@ pub fn GuestMemory.new(
     m
 }
 
+/// A transfer across a stride and a shader starting in the next window
+/// can reach the same imported pages through two buffer addresses.
+priv fn window_info(graphics: u32, compute: Option<u32>, mut a: vulkan_sys.CallArena) -> vulkan_sys.VkBufferCreateInfo needs { vulkan_sys.VulkanMemory } {
+    let info = vulkan_sys.VkBufferCreateInfo.empty()
+    info.flags = vulkan_sys.VK_BUFFER_CREATE_SPARSE_BINDING_BIT
+        | vulkan_sys.VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT
+        | vulkan_sys.VK_BUFFER_CREATE_SPARSE_ALIASED_BIT
+    info.usage = GUEST_USAGE
+    // Async ASTC reads the source directly, alongside graphics queue users.
+    if compute is .Some(other) && other != graphics {
+        info.sharing_mode = vulkan_sys.VK_SHARING_MODE_CONCURRENT
+        info.queue_family_index_count = 2
+        info.p_queue_family_indices = a.put_u32s([graphics, other])
+    }
+    let external = vulkan_sys.VkExternalMemoryBufferCreateInfo.empty()
+    external.handle_types = vulkan_sys.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+    info.p_next = external.put(mut a)
+    info
+}
+
 priv fn GuestMemory.open_windows(
     mut m: GuestMemory,
     g: Gpu
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
+    let info = window_info(g.device.family, g.device.compute_family, mut a)
     let start: u64 = 0
     while start == 0 || start + REACH < m.bytes {
-        let info = vulkan_sys.VkBufferCreateInfo.empty()
-        info.flags = vulkan_sys.VK_BUFFER_CREATE_SPARSE_BINDING_BIT | vulkan_sys.VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT
         info.size = std.num.min(WINDOW_BYTES, m.bytes - start)
-        info.usage = GUEST_USAGE
-        let external = vulkan_sys.VkExternalMemoryBufferCreateInfo.empty()
-        external.handle_types = vulkan_sys.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
-        info.p_next = external.put(mut a)
         let out = a.put_u64(0)
         succeed(vulkan_sys.VulkanRaw.create_buffer(g.device.raw, info.put(mut a), 0, out), "vkCreateBuffer for the game's memory")?
         let raw = a.read_u64(out)
@@ -394,4 +410,20 @@ pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanR
         }
     }
     vulkan_sys.VulkanRaw.destroy_semaphore(g.device.raw, m.bound.semaphore, 0)
+}
+
+test "overlapping guest windows share their pages with the ASTC queue" {
+    provide { vulkan_sys.VulkanMemory } {
+        let a = vulkan_sys.CallArena.new()
+        defer a.clear()
+        let info = window_info(3, .Some(5), mut a)
+        assert(info.flags & vulkan_sys.VK_BUFFER_CREATE_SPARSE_ALIASED_BIT != 0)
+        assert(info.sharing_mode == vulkan_sys.VK_SHARING_MODE_CONCURRENT)
+        assert(info.queue_family_index_count == 2)
+        let families = a.read_u32s(info.p_queue_family_indices, 2)
+        assert(families[0] == 3 && families[1] == 5)
+        let single = window_info(3, .None, mut a)
+        assert(single.sharing_mode == vulkan_sys.VK_SHARING_MODE_EXCLUSIVE)
+        assert(single.queue_family_index_count == 0)
+    }
 }

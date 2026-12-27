@@ -189,10 +189,14 @@ pub struct Ordering {
 }
 
 pub fn Ordering.new(device: Device) -> Ordering {
+    Ordering.for_stages(shader_stages(device.caps), device.caps.local_read)
+}
+
+priv fn Ordering.for_stages(shaders: u64, local_read: bool) -> Ordering {
     Ordering {
         stats: GpuStats {}
-        shaders: shader_stages(device.caps)
-        local_read: device.caps.local_read
+        shaders
+        local_read
         writes: []
         writes_lo: std.u64.MAX
         writes_hi: 0
@@ -439,10 +443,15 @@ pub fn Ordering.image_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use, 
     let known = o.images[at].aspect
     let u = o.images[at]
     if u.written.stages != 0 && (writes || by.stages & ~u.seen != 0) {
+        // A stage in seen can use either descriptor without another barrier.
+        // Storage visibility alone does not cover a later sampled read.
+        let after = if !writes && by.access & SHADER_READS != 0 {
+            Use { access: by.access | SHADER_READS, ..by }
+        } else { by }
         if known != 0 {
-            o.add_image_barrier(image, known, u.written, by, mut b)
+            o.add_image_barrier(image, known, u.written, after, mut b)
         } else {
-            b.add(u.written, by)
+            b.add(u.written, after)
             if o.stats.enabled { o.stats.img_fallback_mem += 1 }
         }
     }
@@ -951,9 +960,13 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
             let idx = o.fresh_indices[i]
             let u = o.images[idx]
             if u.written.stages != 0 {
-                let seen = if !u.coming && covers(b.before, u.written) { u.seen | (stages & shaders) } else { u.seen }
-                o.images[idx].seen = seen
-                if shaders & ~seen != 0 {
+                if !u.coming && covers(b.before, u.written) {
+                    // As with a per-image barrier, these stages can now sample
+                    // without revisiting the image before its next overwrite.
+                    o.images[idx].seen |= stages & shaders
+                    o.images[idx].read |= stages & shaders
+                }
+                if shaders & ~o.images[idx].seen != 0 {
                     o.fresh_indices[kept] = idx
                     kept += 1
                     continue
@@ -998,4 +1011,32 @@ pub fn Ordering.show_processor(mut o: Ordering, mut b: Barrier) {
             Use { stages: vulkan_sys.VK_PIPELINE_STAGE_2_HOST_BIT, access: vulkan_sys.VK_ACCESS_2_HOST_READ_BIT }
         )
     }
+}
+
+test "reading a storage image cannot suppress visibility for a later sample" {
+    let stage = vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+    let o = Ordering.for_stages(stage, false)
+    let b = Barrier {}
+    o.drew_aspect(1, vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, DRAW_COLOR)
+    o.image_aspect(1, vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT, Use {
+        stages: stage, access: vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+    }, false, mut b)
+    assert(o.pending_images.len() == 1)
+    let after = o.pending_images[0].after
+    assert(after.stages == stage)
+    assert(after.access & SHADER_READS == SHADER_READS)
+}
+
+test "a global image dependency keeps shader readers ahead of the next overwrite" {
+    let stage = vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+    let o = Ordering.for_stages(stage, false)
+    let color = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
+    o.drew_aspect(1, color, DRAW_COLOR)
+    o.settle(Barrier { before: DRAW_COLOR, after: Use { stages: stage, access: SHADER_READS } })
+    let b = Barrier {}
+    o.sample_images_in(stage, [], [], mut b)
+    assert(o.pending_images.is_empty())
+    o.image_aspect(1, color, COPY_WRITE, true, mut b)
+    assert(o.pending_images.len() == 1)
+    assert(o.pending_images[0].before.stages & stage != 0)
 }
