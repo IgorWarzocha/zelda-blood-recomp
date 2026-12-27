@@ -32,13 +32,17 @@ fn Card.open(s: Screen) -> Card needs {
     }
 }
 
+/// Whether the loaded `main` module matches the known dumped game binary.
+fn is_known_main(native: lifted.Library) -> bool {
+    for s in native.sources {
+        if s.name == "main" && s.sha256 == KNOWN_MAIN { return true }
+    }
+    false
+}
+
 /// Which game this is, as far as graphics care.
 fn front_options(native: lifted.Library) -> nvn_api.Options needs { std.sys.Env } {
-    let known = false
-    for s in native.sources {
-        if s.name == "main" && s.sha256 == KNOWN_MAIN { known = true }
-    }
-    nvn_api.Options { knows_manager: known, uncapped: std.sys.Env.var("ZELDA_UNCAPPED_PRESENT") == .Some("1") }
+    nvn_api.Options { knows_manager: is_known_main(native), uncapped: std.sys.Env.var("ZELDA_UNCAPPED_PRESENT") == .Some("1") }
 }
 
 /// Serve the game's graphics until it ends. `desk` holds the card.

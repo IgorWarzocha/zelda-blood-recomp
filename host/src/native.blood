@@ -5,6 +5,13 @@ namespace host
 /// Where the game sees the host's functions: one every 16 bytes.
 const FUNCTIONS: u64 = 0x70_2000_0000
 
+/// `ZSTD_decompressMultiFrame` and streaming `ZstdDecompressor::decompressChunk`
+/// inside `KNOWN_MAIN`, accelerated via host `libzstd`.
+const GUEST_ZSTD_DECOMPRESS_MULTI_FRAME: u64 = 0x70_000e_b380
+const GUEST_ZSTD_STREAM_CHUNK: u64 = 0x70_000f_5c80
+const ZSTD_ERR_SRC_SIZE_WRONG: u64 = 0xffff_ffff_ffff_ffb8 // (size_t)-72
+const ZSTD_AWAY_THRESHOLD: u64 = 16384
+
 /// What the SDK calls back while it starts, ahead of the functions: modules
 /// are linked, run their constructors, and the game is leaving.
 const LINKED: u64 = 0
@@ -62,6 +69,16 @@ fn address_of(function: u64) -> u64 {
 fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
     lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
+    if address == GUEST_ZSTD_DECOMPRESS_MULTI_FRAME {
+        h.zstd_decompress_call(mut t)?
+        t.lane.answer(t.lane.state.cpu.x[0])
+        return
+    }
+    if address == GUEST_ZSTD_STREAM_CHUNK {
+        h.zstd_stream_call(mut t)?
+        t.lane.answer(t.lane.state.cpu.x[0])
+        return
+    }
     t.lane.state.cpu.pc = address
     let at = (address - FUNCTIONS) / 16
     if at < CALLBACKS {
@@ -140,6 +157,142 @@ fn Host.fiber_call(h: Host, mut t: Thread, call: FiberCall) -> Option<u64> needs
         }
         .Current => .Some(lifted.current_fiber())
     }
+}
+
+/// Carry out `ZSTD_decompressMultiFrame(dctx, dst, dstCap, src, srcSize, dict, dictSize, ddict)`
+/// using host `libzstd`, releasing the virtual core on larger buffers so decompression
+/// scales across host threads without starving guest render/simulation threads.
+fn Host.zstd_decompress_call(h: Host, mut t: Thread) needs {
+    media_codecs.CodecsRaw, memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    let x = t.lane.state.cpu.x
+    let dst = x[1]
+    let dst_cap = x[2]
+    let src = x[3]
+    let src_size = x[4]
+    let dict = x[5]
+    let dict_size = x[6]
+    let ddict = x[7]
+    if ddict != 0 {
+        dict = h.load_u64(ddict + 8)?
+        dict_size = h.load_u64(ddict + 16)?
+    }
+    if src_size == 0 {
+        t.lane.state.cpu.x[0] = 0
+        return
+    }
+    if src_size < 5 {
+        t.lane.state.cpu.x[0] = ZSTD_ERR_SRC_SIZE_WRONG
+        return
+    }
+    if src == 0 || !h.readable(src, src_size) {
+        fail .Fault { detail: "zstd: source ${hex(src)} (${src_size} B) is unreadable" }
+    }
+    if dst_cap > 0 && (dst == 0 || !h.writable(dst, dst_cap)) {
+        fail .Fault { detail: "zstd: destination ${hex(dst)} (${dst_cap} B) is unwritable" }
+    }
+    if dict_size > 0 && (dict == 0 || !h.readable(dict, dict_size)) {
+        fail .Fault { detail: "zstd: dictionary ${hex(dict)} (${dict_size} B) is unreadable" }
+    }
+    let away = if src_size >= ZSTD_AWAY_THRESHOLD { h.step_away(t)? } else { false }
+    let res = media_codecs.zstd_decompress(dst, dst_cap, src, src_size, dict, dict_size)
+    if away {
+        h.come_back(mut t)?
+    }
+    t.lane.state.cpu.x[0] = res
+}
+
+/// Carry out `ZstdDecompressor::decompressChunk(self, in_buf, in_size, ddict)`
+/// at `0x70000f5c80` using host `libzstd` `ZSTD_DStream`.
+fn Host.zstd_stream_call(h: Host, mut t: Thread) needs {
+    media_codecs.CodecsRaw, memory.GuestIo, platform.OsMem, std.sys.Clock
+} fails { Halt } {
+    let x = t.lane.state.cpu.x
+    let self_ptr = x[0]
+    let in_buf = x[1]
+    let in_size_i32 = low_word(x[2]).cast_signed()
+    let ddict = x[3]
+
+    if self_ptr == 0 || !h.writable(self_ptr, 56) {
+        fail .Fault { detail: "zstd stream: state ${hex(self_ptr)} is unwritable" }
+    }
+    let state_b = h.read(self_ptr, 1)?
+    let state = state_b[0]
+    if state == 3u8 {
+        t.lane.state.cpu.x[0] = 0xffff_ffffu64
+        return
+    }
+    if state == 4u8 {
+        t.lane.state.cpu.x[0] = 0xffff_fffdu64
+        return
+    }
+    let is_init = state == 1u8
+    let dict: u64 = 0
+    let dict_size: u64 = 0
+    if is_init {
+        let work_dctx = h.load_u64(self_ptr + 24)?
+        if (work_dctx & 7) != 0 {
+            h.write(self_ptr, [3u8])?
+            t.lane.state.cpu.x[0] = 0xffff_ffffu64
+            return
+        }
+        h.store_u64(self_ptr + 48, work_dctx)?
+        if ddict != 0 {
+            dict = h.load_u64(ddict + 8)?
+            dict_size = h.load_u64(ddict + 16)?
+            if dict_size > 0 && (dict == 0 || !h.readable(dict, dict_size)) {
+                fail .Fault { detail: "zstd stream: dictionary ${hex(dict)} (${dict_size} B) is unreadable" }
+            }
+        }
+    }
+
+    if in_size_i32 <= 0i32 {
+        if is_init {
+            h.write(self_ptr, [3u8])?
+            t.lane.state.cpu.x[0] = 0xffff_ffffu64
+        } else {
+            let rem = h.load_u32(self_ptr + 20)?
+            t.lane.state.cpu.x[0] = rem.to_u64()
+        }
+        return
+    }
+    let in_size = in_size_i32.cast_unsigned().to_u64()
+    if in_buf == 0 || !h.readable(in_buf, in_size) {
+        fail .Fault { detail: "zstd stream: input ${hex(in_buf)} (${in_size} B) is unreadable" }
+    }
+    let dst = h.load_u64(self_ptr + 8)?
+    let dst_cap_i32 = h.load_u32(self_ptr + 16)?.cast_signed()
+    let dst_cap: u64 = if dst_cap_i32 > 0i32 { dst_cap_i32.cast_unsigned().to_u64() } else { 0 }
+    if dst_cap > 0 && (dst == 0 || !h.writable(dst, dst_cap)) {
+        fail .Fault { detail: "zstd stream: output ${hex(dst)} (${dst_cap} B) is unwritable" }
+    }
+
+    let away = if in_size >= ZSTD_AWAY_THRESHOLD { h.step_away(t)? } else { false }
+    let (written, csize, status) = media_codecs.zstd_stream_chunk(
+        self_ptr, is_init, dst, dst_cap, in_buf, in_size, dict, dict_size
+    )
+    if away {
+        h.come_back(mut t)?
+    }
+
+    if status >= 2 {
+        h.write(self_ptr, [3u8])?
+        t.lane.state.cpu.x[0] = if status == 2 { 0xffff_fffeu64 } else { 0xffff_ffffu64 }
+        return
+    }
+    let rem_before: i32 = if is_init {
+        csize.to_u32().cast_signed()
+    } else {
+        h.load_u32(self_ptr + 20)?.cast_signed()
+    }
+    let w_i32 = written.to_u32().cast_signed()
+    let rem_after = rem_before.wrapping_sub(w_i32)
+    let cap_after = dst_cap_i32.wrapping_sub(w_i32)
+    h.store_u64(self_ptr + 8, dst + written)?
+    h.store_u32(self_ptr + 16, cap_after.cast_unsigned())?
+    h.store_u32(self_ptr + 20, rem_after.cast_unsigned())?
+    h.write(self_ptr, [if status == 1 { 4u8 } else { 2u8 }])?
+    t.lane.state.cpu.x[0] = rem_after.cast_unsigned().to_u64()
 }
 
 /// Go on with fiber `address`, or with the thread itself for 0.

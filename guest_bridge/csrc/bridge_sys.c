@@ -616,6 +616,24 @@ static inline int br_overridden_in(const uint8_t *frame, uint64_t pc) {
     if (__builtin_expect(pc < first, 1)) {
         return 0;
     }
+    if (__builtin_expect(pc == first, 0)) {
+        return 1;
+    }
+    const uint8_t *call = *(const uint8_t *const *)(frame + BR_FRAME_CALL);
+    uint64_t count = *(const uint64_t *)(call + BR_CALL_OVERRIDE_COUNT);
+    if (__builtin_expect(count <= 1, 0)) {
+        return 0;
+    }
+    const uint64_t *overrides = *(const uint64_t *const *)(call + BR_CALL_OVERRIDES);
+    if (__builtin_expect(pc < overrides[1], 1)) {
+        return 0;
+    }
+    if (__builtin_expect(pc == overrides[1], 0)) {
+        return 1;
+    }
+    if (__builtin_expect(count <= 2 || pc < overrides[2], 1)) {
+        return 0;
+    }
     return br_search_overrides_cold(frame, pc);
 }
 

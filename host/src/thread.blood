@@ -163,6 +163,22 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
         }
         match event {
             .HostCall { address } => {
+                if address == GUEST_ZSTD_DECOMPRESS_MULTI_FRAME || address == GUEST_ZSTD_STREAM_CHUNK {
+                    let res = if address == GUEST_ZSTD_DECOMPRESS_MULTI_FRAME {
+                        try h.zstd_decompress_call(mut t)
+                    } else {
+                        try h.zstd_stream_call(mut t)
+                    }
+                    match res {
+                        .Ok(_) => t.lane.answer(t.lane.state.cpu.x[0])
+                        .Err(halt) => {
+                            if halt is .Fault { detail } { h.report(t, detail) }
+                            t.lane.stop(1)
+                            why = .Some(halt)
+                        }
+                    }
+                    continue
+                }
                 if address >= FUNCTIONS {
                     let at = (address - FUNCTIONS) / 16
                     if at >= h.nvn_first {

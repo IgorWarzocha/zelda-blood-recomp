@@ -203,15 +203,24 @@ fn entry_of(symbols: rt_module.SymbolTable, name: str) -> u64 fails { Halt } {
 }
 
 /// Settle which variants of the lifted code run and what the host answers.
-fn choose_code(native: lifted.Library, functions: u64, picture: Picture) needs { lifted.LiftedRaw } fails { Halt } {
+fn choose_code(native: lifted.Library, functions: u64, picture: Picture) needs { lifted.LiftedRaw, std.sys.Env } fails { Halt } {
+    let want_jitter = picture.upscaled && std.sys.Env.var("ZELDA_FSR_PROJECTION_JITTER") != .Some("0")
     let flags: Vec<bool> = []
-    for set in native.table.sets { flags.push(set.name == LARGER_PICTURE && picture.patched) }
+    for set in native.table.sets {
+        let on = (set.name == LARGER_PICTURE && picture.patched)
+            || (set.name == "oot_fsr_projection" && want_jitter)
+        flags.push(on)
+    }
     if picture.patched && !flags.contains(true) { fail .Fault { detail: "this game library only has the game's own picture sizes" } }
     match try lifted.configure_patches(flags) {
         .Ok(_) => ()
         .Err(e) => fail .Fault { detail: e.detail }
     }
     let answers: Vec<u64> = []
+    if is_known_main(native) && std.sys.Env.var("ZELDA_GUEST_ZSTD") != .Some("1") {
+        answers.push(GUEST_ZSTD_DECOMPRESS_MULTI_FRAME)
+        answers.push(GUEST_ZSTD_STREAM_CHUNK)
+    }
     for i in 0..CALLBACKS + functions {
         answers.push(address_of(i))
     }

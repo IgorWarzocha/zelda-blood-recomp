@@ -24,6 +24,11 @@ pub shareable extern service CodecsRaw {
     fn picture_share(picture: u64) -> u64 = "zcod_picture_share"
     fn picture_form(picture: u64, mut form: [i64]) = "zcod_picture_form"
     fn picture_copy(picture: u64, part: [u64]) = "zcod_picture_copy"
+
+    fn zstd_decompress(dst: u64, dst_cap: u64, src: u64, src_size: u64, dict: u64, dict_size: u64) -> u64 = "zcod_zstd_decompress"
+    fn zstd_stream_chunk(
+        key: u64, is_init: i32, dst: u64, dst_cap: u64, src: u64, src_size: u64, dict: u64, dict_size: u64, mut out_info: [u64]
+    ) = "zcod_zstd_stream_chunk"
 }
 
 pub struct Error {
@@ -164,4 +169,21 @@ pub fn Picture.place(p: Picture, x: u64, y: u64, width: u64, height: u64, light:
     CodecsRaw.picture_copy(p.raw, [
         x, y, width, height, light.address, light.pitch, light.size, colour.address, colour.pitch, colour.size
     ])
+}
+
+/// Decompress one or more Zstandard frames directly between guest buffers,
+/// using an optional raw dictionary when `dict != 0 && dict_size != 0`.
+pub fn zstd_decompress(dst: u64, dst_cap: u64, src: u64, src_size: u64, dict: u64, dict_size: u64) -> u64 needs { CodecsRaw } {
+    CodecsRaw.zstd_decompress(dst, dst_cap, src, src_size, dict, dict_size)
+}
+
+/// Decompress one input chunk of a streaming Zstandard frame keyed by `key`.
+/// Returns `(written_bytes, content_size_on_init, status)` where status is:
+/// 0 = need more input, 1 = frame done, 2 = dst too small, 3 = error.
+pub fn zstd_stream_chunk(
+    key: u64, is_init: bool, dst: u64, dst_cap: u64, src: u64, src_size: u64, dict: u64, dict_size: u64
+) -> (u64, u64, u64) needs { CodecsRaw } {
+    let info: [u64; 3] = [0, 0, 3]
+    CodecsRaw.zstd_stream_chunk(key, if is_init { 1 } else { 0 }, dst, dst_cap, src, src_size, dict, dict_size, mut info)
+    (info[0], info[1], info[2])
 }

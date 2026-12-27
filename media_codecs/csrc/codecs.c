@@ -6,9 +6,11 @@
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <opus/opus.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zstd.h>
 
 // --- Opus ---
 
@@ -255,4 +257,270 @@ void zcod_picture_copy(uint64_t picture, const uint64_t *part, size_t count) {
             }
         }
     }
+}
+
+// --- Zstd ---
+
+enum { ZSTD_DDICT_SLOTS = 8 };
+
+typedef struct {
+    uint64_t addr;
+    size_t size;
+    uint64_t head;
+    uint64_t tail;
+    ZSTD_DDict *ddict;
+} ZstdDictEntry;
+
+typedef struct {
+    ZSTD_DCtx *dctx;
+    ZstdDictEntry dicts[ZSTD_DDICT_SLOTS];
+    uint32_t next_evict;
+} ZstdTls;
+
+static pthread_key_t zstd_tls_key;
+static pthread_once_t zstd_tls_once = PTHREAD_ONCE_INIT;
+
+static void zstd_tls_destroy(void *ptr) {
+    ZstdTls *tls = (ZstdTls *)ptr;
+    if (tls == NULL) {
+        return;
+    }
+    for (int i = 0; i < ZSTD_DDICT_SLOTS; i++) {
+        if (tls->dicts[i].ddict != NULL) {
+            ZSTD_freeDDict(tls->dicts[i].ddict);
+        }
+    }
+    if (tls->dctx != NULL) {
+        ZSTD_freeDCtx(tls->dctx);
+    }
+    free(tls);
+}
+
+static void zstd_tls_init_key(void) {
+    pthread_key_create(&zstd_tls_key, zstd_tls_destroy);
+}
+
+static ZstdTls *zstd_tls_get(void) {
+    pthread_once(&zstd_tls_once, zstd_tls_init_key);
+    ZstdTls *tls = (ZstdTls *)pthread_getspecific(zstd_tls_key);
+    if (tls != NULL) {
+        return tls;
+    }
+    tls = (ZstdTls *)calloc(1, sizeof(ZstdTls));
+    if (tls == NULL) {
+        return NULL;
+    }
+    tls->dctx = ZSTD_createDCtx();
+    if (tls->dctx == NULL) {
+        free(tls);
+        return NULL;
+    }
+    pthread_setspecific(zstd_tls_key, tls);
+    return tls;
+}
+
+static const ZSTD_DDict *zstd_cached_ddict(ZstdTls *tls, uint64_t dict_addr, size_t dict_size) {
+    const uint8_t *p = (const uint8_t *)(uintptr_t)dict_addr;
+    uint64_t head = 0, tail = 0;
+    if (dict_size >= 8) {
+        memcpy(&head, p, 8);
+        memcpy(&tail, p + dict_size - 8, 8);
+    } else {
+        memcpy(&head, p, dict_size);
+    }
+    for (int i = 0; i < ZSTD_DDICT_SLOTS; i++) {
+        ZstdDictEntry *e = &tls->dicts[i];
+        if (e->ddict != NULL && e->addr == dict_addr && e->size == dict_size &&
+            e->head == head && e->tail == tail) {
+            return e->ddict;
+        }
+    }
+    ZSTD_DDict *created = ZSTD_createDDict(p, dict_size);
+    if (created == NULL) {
+        return NULL;
+    }
+    uint32_t slot = tls->next_evict % ZSTD_DDICT_SLOTS;
+    tls->next_evict++;
+    if (tls->dicts[slot].ddict != NULL) {
+        ZSTD_freeDDict(tls->dicts[slot].ddict);
+    }
+    tls->dicts[slot] = (ZstdDictEntry){
+        .addr = dict_addr,
+        .size = dict_size,
+        .head = head,
+        .tail = tail,
+        .ddict = created,
+    };
+    return created;
+}
+
+uint64_t zcod_zstd_decompress(uint64_t dst, uint64_t dst_cap, uint64_t src, uint64_t src_size,
+                              uint64_t dict, uint64_t dict_size) {
+    ZstdTls *tls = zstd_tls_get();
+    if (tls == NULL) {
+        return (uint64_t)(-(int64_t)64); // ZSTD_error_memory_allocation
+    }
+    void *dst_p = (void *)(uintptr_t)dst;
+    const void *src_p = (const void *)(uintptr_t)src;
+    if (dict != 0 && dict_size != 0) {
+        const ZSTD_DDict *ddict = zstd_cached_ddict(tls, dict, (size_t)dict_size);
+        if (ddict != NULL) {
+            return (uint64_t)ZSTD_decompress_usingDDict(
+                tls->dctx, dst_p, (size_t)dst_cap, src_p, (size_t)src_size, ddict);
+        }
+        return (uint64_t)ZSTD_decompress_usingDict(
+            tls->dctx, dst_p, (size_t)dst_cap, src_p, (size_t)src_size,
+            (const void *)(uintptr_t)dict, (size_t)dict_size);
+    }
+    return (uint64_t)ZSTD_decompressDCtx(
+        tls->dctx, dst_p, (size_t)dst_cap, src_p, (size_t)src_size);
+}
+
+// --- Zstd streaming (for game's chunked ZstdDecompressor at 0x70000f5c80) ---
+
+enum { ZSTD_STREAM_SLOTS = 64 };
+
+typedef struct {
+    uint64_t key;
+    ZSTD_DStream *dstream;
+    int in_use;
+    int done;
+    uint64_t last_use;
+} ZstdStreamSlot;
+
+static pthread_mutex_t zstd_streams_mu = PTHREAD_MUTEX_INITIALIZER;
+static ZstdStreamSlot zstd_streams[ZSTD_STREAM_SLOTS];
+static uint64_t zstd_stream_clock = 0;
+
+static int zstd_stream_checkout(uint64_t key, int is_init, ZSTD_DStream **out_ds) {
+    pthread_mutex_lock(&zstd_streams_mu);
+    zstd_stream_clock++;
+    int found = -1;
+    int free_slot = -1;
+    int evict_slot = -1;
+    uint64_t evict_age = UINT64_MAX;
+    for (int i = 0; i < ZSTD_STREAM_SLOTS; i++) {
+        if (zstd_streams[i].key == key && zstd_streams[i].dstream != NULL) {
+            found = i;
+            break;
+        }
+        if (zstd_streams[i].dstream == NULL && free_slot < 0) {
+            free_slot = i;
+        } else if (!zstd_streams[i].in_use && zstd_streams[i].done && zstd_streams[i].last_use < evict_age) {
+            evict_age = zstd_streams[i].last_use;
+            evict_slot = i;
+        }
+    }
+    if (found < 0) {
+        if (!is_init) {
+            pthread_mutex_unlock(&zstd_streams_mu);
+            return -1;
+        }
+        int slot = free_slot >= 0 ? free_slot : evict_slot;
+        if (slot < 0) {
+            // Fall back to evicting oldest idle slot.
+            for (int i = 0; i < ZSTD_STREAM_SLOTS; i++) {
+                if (!zstd_streams[i].in_use && zstd_streams[i].last_use < evict_age) {
+                    evict_age = zstd_streams[i].last_use;
+                    slot = i;
+                }
+            }
+        }
+        if (slot < 0) {
+            pthread_mutex_unlock(&zstd_streams_mu);
+            return -1;
+        }
+        if (zstd_streams[slot].dstream == NULL) {
+            zstd_streams[slot].dstream = ZSTD_createDStream();
+            if (zstd_streams[slot].dstream == NULL) {
+                pthread_mutex_unlock(&zstd_streams_mu);
+                return -1;
+            }
+        }
+        zstd_streams[slot].key = key;
+        found = slot;
+    }
+    zstd_streams[found].in_use = 1;
+    zstd_streams[found].done = 0;
+    zstd_streams[found].last_use = zstd_stream_clock;
+    *out_ds = zstd_streams[found].dstream;
+    pthread_mutex_unlock(&zstd_streams_mu);
+    return found;
+}
+
+static void zstd_stream_checkin(int slot, int done) {
+    pthread_mutex_lock(&zstd_streams_mu);
+    zstd_streams[slot].in_use = 0;
+    zstd_streams[slot].done = done;
+    pthread_mutex_unlock(&zstd_streams_mu);
+}
+
+// `out_info`: [0] = written_bytes, [1] = content_size (on init), [2] = status (0=more, 1=done, 2=err_dst_small, 3=err_other)
+void zcod_zstd_stream_chunk(uint64_t key, int32_t is_init, uint64_t dst, uint64_t dst_cap,
+                            uint64_t src, uint64_t src_size, uint64_t dict, uint64_t dict_size,
+                            uint64_t *out_info, size_t out_len) {
+    if (out_len < 3) {
+        return;
+    }
+    out_info[0] = 0;
+    out_info[1] = 0;
+    out_info[2] = 3;
+
+    ZSTD_DStream *ds = NULL;
+    int slot = zstd_stream_checkout(key, is_init, &ds);
+    if (slot < 0) {
+        return;
+    }
+
+    const void *src_p = (const void *)(uintptr_t)src;
+    if (is_init) {
+        unsigned long long csize = ZSTD_getFrameContentSize(src_p, (size_t)src_size);
+        if (csize == ZSTD_CONTENTSIZE_UNKNOWN || csize == ZSTD_CONTENTSIZE_ERROR) {
+            zstd_stream_checkin(slot, 1);
+            return;
+        }
+        out_info[1] = (uint64_t)csize;
+        ZSTD_DCtx_reset(ds, ZSTD_reset_session_only);
+        if (dict != 0 && dict_size != 0) {
+            // Load dictionary into this DStream (may migrate across threads, so load into DStream directly).
+            size_t lr = ZSTD_DCtx_loadDictionary(ds, (const void *)(uintptr_t)dict, (size_t)dict_size);
+            if (ZSTD_isError(lr)) {
+                zstd_stream_checkin(slot, 1);
+                return;
+            }
+        } else {
+            ZSTD_DCtx_refDDict(ds, NULL);
+        }
+    }
+
+    ZSTD_inBuffer input = { src_p, (size_t)src_size, 0 };
+    ZSTD_outBuffer output = { (void *)(uintptr_t)dst, (size_t)dst_cap, 0 };
+    int done = 0;
+    uint64_t status = 0;
+
+    while (input.pos < input.size) {
+        size_t before_in = input.pos;
+        size_t before_out = output.pos;
+        size_t ret = ZSTD_decompressStream(ds, &output, &input);
+        if (ZSTD_isError(ret)) {
+            status = (ret == (size_t)(-(int64_t)70)) ? 2 : 3;
+            done = 1;
+            break;
+        }
+        if (ret == 0) {
+            status = 1;
+            done = 1;
+            break;
+        }
+        if (input.pos == before_in && output.pos == before_out) {
+            // Destination buffer full before frame completed.
+            status = 2;
+            done = 1;
+            break;
+        }
+    }
+
+    out_info[0] = (uint64_t)output.pos;
+    out_info[2] = status;
+    zstd_stream_checkin(slot, done);
 }

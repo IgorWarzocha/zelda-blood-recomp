@@ -4,7 +4,7 @@ Package {
         symbols: ["zcod_*"]
         linux: Link {
             c_sources: ["csrc/codecs.c"]
-            libs: ["opus", "avcodec", "avutil"]
+            libs: ["opus", "avcodec", "avutil", "zstd"]
         }
     }
 }
