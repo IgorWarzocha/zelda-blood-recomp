@@ -11,6 +11,7 @@ struct Journal {
     shown: u64
     last: u64
     written: u64
+    gpu_stats: bool = false
 }
 
 fn Journal.start(uncapped: bool) -> Journal needs { std.sys.Clock, std.sys.Stdio } {
@@ -20,7 +21,7 @@ fn Journal.start(uncapped: bool) -> Journal needs { std.sys.Clock, std.sys.Stdio
     Journal { times: [], shown: 0, last: 0, written: now }
 }
 
-fn Journal.note(mut j: Journal, times: [u64], now: u64) needs { std.sys.Stdio } {
+fn Journal.note(mut j: Journal, h: Host, times: [u64], now: u64) needs { AllocatorStats, std.sys.Stdio } {
     if j.shown == 0 && j.times.is_empty() && !times.is_empty() { std.sys.Stdio.eprintln("zelda: the game's first picture") }
     for t in times { j.times.push(t) }
     if now - j.written < WRITE_EVERY_NS { return }
@@ -30,6 +31,13 @@ fn Journal.note(mut j: Journal, times: [u64], now: u64) needs { std.sys.Stdio } 
         j.last = j.times[j.times.len() - 1]
     }
     std.sys.Stdio.eprintln("present.counter: frames=${j.shown} last_present_ns=${j.last}")
+    if j.gpu_stats {
+        report_allocator("play")
+        let (heap, alias, images, c) = std.sync.Shared.with_mutex(h.space) { space => space.allocation_stats() }
+        std.sys.Stdio.eprintln(
+            "guest_coverage ns=$now heap_bytes=$heap alias_bytes=$alias image_bytes=$images committed_bytes=${c.committed} exported_bytes=${c.exported} exported_live_bytes=${c.exported_live} exported_reserved_bytes=${c.exported - c.exported_live} empty_chunk_bytes=${c.exported_empty}"
+        )
+    }
     if j.times.is_empty() { return }
     let list: Vec<str> = []
     for t in j.times { list.push("$t") }

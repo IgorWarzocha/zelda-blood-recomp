@@ -102,6 +102,7 @@ fn parse_play_args(root: str, args: [str]) -> Option<(str, str, str, str)> needs
 
 pub fn main() -> u8 {
     provide {
+        AllocatorStats,
         std.sys.Host, std.os.Libc, std.tasks.PoolTasks, std.Unsafe,
         platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, lifted.LiftedRaw, media_codecs.CodecsRaw, player.FontRaw,
         sdl_sys.Sdl3Raw, sdl_sys.Sdl3.Live, sdl_sys.SoundRaw,
@@ -137,6 +138,7 @@ const OUT_OF_TIME: u8 = 124
 
 /// Play with the player's settings, one game at a time in a profile.
 fn start(library: str, exefs: str, romfs: str, profile: str) -> bool needs {
+    AllocatorStats,
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock,
     std.sys.Fs, std.sys.Stdio, std.Unsafe, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks,
     vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw

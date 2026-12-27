@@ -92,6 +92,7 @@ priv fn cache_slot(address: u64) -> u64 {
 pub struct Space {
     pub memory: gpu.GuestMemory
     pub table: gpu.PageTable
+    priv residency: PoolResidency
     priv pools: Map<u64, Pool>
     /// By address, and apart.
     priv mappings: Vec<Mapping>
@@ -104,8 +105,9 @@ pub struct Space {
 }
 
 pub fn Space.new(move memory: gpu.GuestMemory, move table: gpu.PageTable) -> Space {
+    let residency = PoolResidency.new(memory.bytes)
     Space {
-        memory, table, pools: Map.new(), mappings: [], gaps: []
+        memory, table, residency, pools: Map.new(), mappings: [], gaps: []
         cache: Vec.filled(CACHE_SLOTS, EMPTY_CACHED), revision: 1
     }
 }
@@ -135,8 +137,12 @@ pub fn Space.add(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
     let buffer: Option<gpu.Buffer> = .None
     let mapped = spec.address != 0
+    if s.pools.get_view(spec.id).is_some() { fail .Memory }
     match spec.backing {
-        .Guest { .. } => {}
+        .Guest { at } => {
+            if at >= s.memory.bytes || spec.bytes == 0 || spec.bytes > s.memory.bytes - at { fail .Memory }
+            s.residency.add(at, spec.bytes)
+        }
         .Card => {
             let request = gpu.Request { required: gpu.DEVICE_LOCAL, alignment: gpu.GUEST_PAGE }
             let fresh = gpu.Buffer.new(g.device, g.allocator, spec.bytes, gpu.GUEST_USAGE, request)?
@@ -176,6 +182,17 @@ pub fn Space.remove(
     s.mappings = kept
     if p.buffer is .Some(buffer) {
         g.retire(.Buffer { buffer })?
+    }
+    if p.spec.backing is .Guest { at } {
+        let candidates = s.residency.remove(at, p.spec.bytes)
+        for index in candidates {
+            if s.memory.shared(index * gpu.SHARED_BYTES, 1) {
+                // Even an otherwise empty pass needs a submitted command body:
+                // it joins outstanding async ASTC reads in g.first.
+                let _ = g.command()?
+                s.residency.pending.push(LastUse { index, after: g.upcoming() })
+            }
+        }
     }
     s.changed()
 }
@@ -402,25 +419,13 @@ pub fn Space.catch_up(
     }
 }
 
-/// Part of a pool.
-pub fn Space.within(
-    mut s: Space,
-    mut g: gpu.Gpu,
-    pool: u64,
-    offset: u64,
-    bytes: u64
-) -> gpu.Span needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Stdio } fails { gpu.Error } {
-    if s.guest_offset(pool) is .Some(at) {
-        s.share(mut g, at + offset, bytes)?
-        return s.memory.span(at + offset, bytes)?
-    }
-    let .Some(p) = s.pools.get_view(pool) else {
-        fail .Memory
-    }
-    let .Some(b) = p.buffer else {
-        fail .Memory
-    }
-    b.span().part(offset, bytes)?
+/// Collect after advancing the graphics timeline, not just after sealing.
+pub fn Space.collect_imports(mut s: Space, mut g: gpu.Gpu)
+    needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    s.memory.collect(mut g)?
+    if s.residency.pending.is_empty() { return }
+    let done = s.residency.ready(g.completed)
+    if !done.is_empty() { s.memory.unbind(mut g, done)? }
 }
 
 /// The memory at an address, when it is all in one piece.

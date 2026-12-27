@@ -36,11 +36,13 @@ fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
 /// Run the game from its main thread to its end. The window stays on this host
 /// thread; everything else has its own.
 fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: Interface) needs {
+    AllocatorStats,
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe,
     player.FontRaw, sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
     h.launch(main)
+    i.journal.gpu_stats = card.gpu.stats_enabled
     let instance = card.instance
     let cards: Vec<Card> = [card]
     let desk = std.sync.Mutex.new(cards)

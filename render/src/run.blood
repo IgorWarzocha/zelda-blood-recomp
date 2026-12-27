@@ -4,10 +4,8 @@ namespace render
 // card, one that watches it and one that shows pictures.
 
 pub struct Setup {
-    /// The file behind the game's memory, which starts at `base`.
-    pub memory: i32
-    pub base: u64
-    pub bytes: u64
+    /// The file behind the game's memory and its export tracker.
+    pub memory: memory.BackingFile
     /// Ticks of the game's clock in a second.
     pub clock_hz: u64
     /// A directory for what to remember about shaders between runs.

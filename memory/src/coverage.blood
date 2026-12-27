@@ -1,0 +1,38 @@
+namespace memory
+
+/// Snapshot for diagnostics only. Committed includes protected (ST_NONE)
+/// pages; it describes guest allocation, not residency or recent GPU use.
+@derive(Copy)
+pub struct ExportCoverage {
+    pub committed: u64 = 0
+    pub exported: u64 = 0
+    pub exported_live: u64 = 0
+    pub exported_empty: u64 = 0
+}
+
+/// Count each backing page once, regardless of CPU aliases, NVN views or
+/// overlapping sparse windows. Copy only the export bits under their lock.
+pub fn HostMap.export_coverage(hm: HostMap) -> ExportCoverage {
+    let count = ExportCoverage {}
+    for i in 0..hm.mapping_count() {
+        let .Some(sb) = hm.maps[i].shared else { continue }
+        let exports = std.sync.Shared.with_mutex(sb.table) { table => table.exports.clone() }
+        for index in 0..exports.len() {
+            let start = index * EXPORT_BYTES
+            let bytes = std.num.min(EXPORT_BYTES, sb.len - start)
+            let reserved = hm.maps[i].state.count_equal(start / PAGE_SIZE, bytes / PAGE_SIZE, ST_RESERVED)
+            let live = bytes - reserved * PAGE_SIZE
+            count.committed += live
+            if exports[index] {
+                count.exported += bytes
+                count.exported_live += live
+                if live == 0 { count.exported_empty += bytes }
+            }
+        }
+    }
+    count
+}
+
+pub fn AddressSpace.allocation_stats(sp: AddressSpace) -> (u64, u64, u64, ExportCoverage) {
+    (sp.heap_size, sp.alias_bytes, sp.image_bytes(), sp.host.export_coverage())
+}

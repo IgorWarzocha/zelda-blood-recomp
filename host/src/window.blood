@@ -86,6 +86,7 @@ fn start_pads(settings: Settings) needs { sdl_sys.Sdl3, std.sys.Env, std.sys.Std
 
 /// Look after the window until the game ends. Closing it ends the game.
 fn Host.mind(h: Host, mut s: Screen, mut i: Interface, instance: u64) needs {
+    AllocatorStats,
     lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
 } {
     h.set_focus(s.is_front())

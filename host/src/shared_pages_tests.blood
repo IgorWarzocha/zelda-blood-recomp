@@ -1,0 +1,92 @@
+namespace host
+
+// Exercise both aliases of a real sealed memfd, including the same SEEK_DATA
+// query the renderer uses to discover pages for sparse binding.
+test "export coverage separates partial chunks, protected pages and empty exports" {
+    provide { platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live } {
+        let map = memory.HostMap.new()
+        defer map.close()
+        let base = memory.LOW_SEARCH_FROM
+        let n = memory.EXPORT_BYTES
+        let page = memory.PAGE_SIZE
+        assert((try map.reserve(base, n + page, true)).is_ok())
+        let .Some(file) = move map.file_at(base) else { assert(false); return }
+        defer file.release()
+        assert((try map.commit(base, page)).is_ok())
+        assert((try map.protect(base, page, .None)).is_ok())
+        file.export_chunk(0)
+        file.export_chunk(1)
+        let first = map.export_coverage()
+        assert(first.committed == page && first.exported == n + page)
+        assert(first.exported_live == page && first.exported_empty == page)
+        file.unexport_chunk(0)
+        let second = map.export_coverage()
+        assert(second.committed == page && second.exported_live == 0)
+        assert(second.exported == page && second.exported_empty == page)
+        assert((try map.commit(base + n, page)).is_ok())
+        let final = map.export_coverage()
+        assert(final.committed == 2 * page && final.exported_live == page && final.exported_empty == 0)
+    }
+}
+
+test "decommit punches CPU pages but keeps exported pages across a chunk boundary" {
+    provide { platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, vulkan_sys.Udmabuf } {
+        let map = memory.HostMap.new()
+        defer map.close()
+        let base = memory.LOW_SEARCH_FROM
+        let boundary = memory.EXPORT_BYTES
+        let page = memory.PAGE_SIZE
+        let left = base + boundary - page
+        assert((try map.reserve(base, boundary + page, true)).is_ok())
+        let .Some(file) = move map.file_at(base) else { assert(false); return }
+        defer file.release()
+        let renderer = file.share()
+        defer renderer.release()
+        assert((try map.commit(left, page * 2)).is_ok())
+        assert((try map.write(left, [17u8])).is_ok())
+        assert((try map.write(left + page, [23u8])).is_ok())
+        assert(vulkan_sys.Udmabuf.next_data(file.descriptor, 0) == boundary - page)
+        renderer.export_chunk(1)
+        assert((try map.decommit(left, page * 2)).is_ok())
+        assert(!map.is_readable(left, page * 2))
+        assert(vulkan_sys.Udmabuf.next_data(file.descriptor, 0) == boundary)
+        assert((try map.commit(left, page * 2)).is_ok())
+        let byte = [255u8]
+        assert((try map.read_guest(left, mut byte)).is_ok() && byte[0] == 0)
+        byte[0] = 255
+        assert((try map.read_guest(left + page, mut byte)).is_ok() && byte[0] == 0)
+        // Reuse before GPU retirement must preserve the new owner's bytes.
+        assert((try map.write(left + page, [99u8])).is_ok())
+        renderer.unexport_chunk(1)
+        assert((try map.decommit(left, page)).is_ok())
+        assert((try map.read_guest(left + page, mut byte)).is_ok() && byte[0] == 99)
+        renderer.export_chunk(1)
+        assert((try map.decommit(left + page, page)).is_ok())
+        renderer.unexport_chunk(1)
+        renderer.export_chunk(1)
+        assert((try map.commit(left, page)).is_ok())
+        assert(vulkan_sys.Udmabuf.next_data(file.descriptor, 0) == boundary)
+        renderer.unexport_chunk(1)
+        assert((try map.decommit(left, page)).is_ok())
+        assert(vulkan_sys.Udmabuf.next_data(file.descriptor, 0) == std.u64.MAX)
+    }
+}
+
+test "walking the alias region leaves no historical pages for sparse discovery" {
+    provide { platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, vulkan_sys.Udmabuf } {
+        let map = memory.HostMap.new()
+        defer map.close()
+        let base = memory.LOW_SEARCH_FROM
+        // Reserve virtual addresses only. At most one 4 KiB data page lives at once.
+        assert((try map.reserve(base, memory.ALIAS_SIZE, true)).is_ok())
+        let .Some(file) = move map.file_at(base) else { assert(false); return }
+        defer file.release()
+        for i in 0..memory.ALIAS_SIZE / memory.EXPORT_BYTES {
+            let at = base + i * memory.EXPORT_BYTES
+            assert((try map.commit(at, memory.PAGE_SIZE)).is_ok())
+            assert((try map.write(at, [41u8])).is_ok())
+            assert((try map.decommit(at, memory.PAGE_SIZE)).is_ok())
+        }
+        assert(vulkan_sys.Udmabuf.next_data(file.descriptor, 0) == std.u64.MAX)
+    }
+}

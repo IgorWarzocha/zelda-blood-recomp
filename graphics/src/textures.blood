@@ -943,6 +943,22 @@ priv fn owns_guest_bytes(hidden: bool, flags: u32, mirror: Mirror, unsaved: [boo
     false
 }
 
+/// Report allocation sizes, not guest layout footprints or inferred residency.
+pub fn Textures.report_memory(t: Textures) needs { std.sys.Stdio } {
+    let live: u64 = 0
+    let retained: u64 = 0
+    let count: u64 = 0
+    for image in t.all {
+        if !image.live { continue }
+        live += image.image.memory.size
+        if image.users == 0 && owns_guest_bytes(image.hidden, image.desc.flags, image.mirror, image.unsaved) {
+            retained += image.image.memory.size
+            count += 1
+        }
+    }
+    std.sys.Stdio.eprintln("texture_memory allocated_bytes=$live retained_count=$count retained_bytes=$retained")
+}
+
 /// A write elsewhere or a recorded copy to memory takes over this part.
 /// Reconsider an orphan only when it loses data, not on every submission.
 priv fn Textures.relinquish(mut t: Textures, id: u64, part: u64) {

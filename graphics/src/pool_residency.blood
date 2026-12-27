@@ -1,0 +1,60 @@
+namespace graphics
+
+// A physical guest chunk can belong to multiple pools, including pools with
+// no mapped address. Redirecting a view does not release its source pool.
+@derive(Copy)
+struct LastUse {
+    index: u64
+    after: u64
+}
+
+struct PoolResidency {
+    owners: Vec<u64>
+    pending: Vec<LastUse>
+}
+
+fn PoolResidency.new(bytes: u64) -> PoolResidency {
+    PoolResidency { owners: Vec.filled((bytes + gpu.SHARED_BYTES - 1) / gpu.SHARED_BYTES, 0), pending: [] }
+}
+
+fn PoolResidency.add(mut r: PoolResidency, at: u64, bytes: u64) {
+    let first = at / gpu.SHARED_BYTES
+    let end = (at + bytes - 1) / gpu.SHARED_BYTES + 1
+    r.pending.retain { p => p.index < first || p.index >= end }
+    for index in first..end { r.owners[index] += 1 }
+}
+
+fn PoolResidency.remove(mut r: PoolResidency, at: u64, bytes: u64) -> Vec<u64> {
+    let candidates: Vec<u64> = []
+    for index in at / gpu.SHARED_BYTES..(at + bytes - 1) / gpu.SHARED_BYTES + 1 {
+        r.owners[index] -= 1
+        if r.owners[index] == 0 { candidates.push(index) }
+    }
+    candidates
+}
+
+fn PoolResidency.ready(mut r: PoolResidency, completed: u64) -> Vec<u64> {
+    let done: Vec<u64> = []
+    for p in r.pending {
+        if p.after <= completed && r.owners[p.index] == 0 { done.push(p.index) }
+    }
+    r.pending.retain { p => p.after > completed }
+    done
+}
+
+test "pool overlap and reuse invalidate old retirement stamps" {
+    let n = gpu.SHARED_BYTES
+    let r = PoolResidency.new(3 * n)
+    r.add(n - 1, 2)
+    r.add(n, n)
+    assert(r.remove(n - 1, 2) == [0u64])
+    r.pending.push(LastUse { index: 0, after: 10 })
+    assert(r.ready(9).is_empty())
+    r.add(0, n)
+    assert(r.remove(0, n) == [0u64])
+    r.pending.push(LastUse { index: 0, after: 15 })
+    assert(r.ready(10).is_empty())
+    assert(r.ready(15) == [0u64])
+    assert(r.ready(15).is_empty())
+    assert(r.remove(n, n) == [1u64])
+}

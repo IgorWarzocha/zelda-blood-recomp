@@ -20,6 +20,7 @@ pub const MADV_SEQUENTIAL: i32 = 2
 pub const MADV_WILLNEED: i32 = 3
 pub const MADV_DONTNEED: i32 = 4
 pub const MADV_FREE: i32 = 8
+pub const MADV_REMOVE: i32 = 9
 
 // Linux memfd_create flags.
 pub const MFD_CLOEXEC: u32 = 1
@@ -52,6 +53,7 @@ pub enum Advice {
     WillNeed
     DontNeed
     Free
+    Remove
 }
 
 pub fn Advice.to_raw(a: Advice) -> i32 {
@@ -62,6 +64,7 @@ pub fn Advice.to_raw(a: Advice) -> i32 {
         .WillNeed => MADV_WILLNEED
         .DontNeed => MADV_DONTNEED
         .Free => MADV_FREE
+        .Remove => MADV_REMOVE
     }
 }
 

@@ -317,6 +317,9 @@ pub fn HostMap.decommit(mut hm: HostMap, addr: u64, len: u64) -> () needs { plat
         .Err(_) => fail HostFail.new(addr, len)
     }
     hm.maps[idx].state.set(start, count, ST_RESERVED)
+    if hm.maps[idx].shared is .Some(sb) {
+        sb.reclaim(hm.maps[idx].state)
+    }
 }
 
 /// Changes protection on `[addr, addr + len)`.
@@ -342,6 +345,9 @@ priv fn HostMap.reprotect_internal(
         hm.fast_regions.remove_region(addr, addr + len)
     }
     let offset = addr - hm.maps[idx].addr
+    if state == ST_RW && hm.maps[idx].shared is .Some(sb) {
+        sb.reclaim(hm.maps[idx].state)
+    }
     match try platform.OsMem.protect_range(hm.maps[idx].mapping, offset, len, os_prot) {
         .Ok(_) => {}
         .Err(_) => fail HostFail.new(addr, len)
@@ -387,18 +393,43 @@ pub fn HostMap.is_readable(hm: HostMap, addr: u64, len: u64) -> bool {
 }
 
 /// The file behind a reservation, whose first byte is the one at `base`.
-@derive(Copy)
 pub struct BackingFile {
     pub descriptor: i32
     pub base: u64
     pub bytes: u64
+    priv table: std.sync.Shared<std.sync.Mutex<SharedPinTable>>
+}
+
+pub fn BackingFile.share(f: BackingFile) -> BackingFile {
+    BackingFile { descriptor: f.descriptor, base: f.base, bytes: f.bytes, table: f.table.share() }
+}
+
+pub fn BackingFile.release(move f: BackingFile) {
+    let BackingFile { table, .. } = move f
+    table.release_mutex()
+}
+
+/// Reserve the complete chunk before exporting it. A failed import is
+/// conservative too: no replacement of its physical pages until shutdown.
+pub fn BackingFile.export_chunk(f: BackingFile, index: u64) {
+    std.sync.Shared.with_mutex(f.table) { mut table =>
+        table.exports[index] = true
+    }
+}
+
+/// The last Vulkan import has been freed after all sparse unbinds completed.
+pub fn BackingFile.unexport_chunk(f: BackingFile, index: u64) {
+    std.sync.Shared.with_mutex(f.table) { mut table =>
+        table.exports[index] = false
+        if !table.released.contains(index) { table.released.push(index) }
+    }
 }
 
 pub fn HostMap.file_at(hm: HostMap, addr: u64) -> Option<BackingFile> {
     for i in 0..hm.mapping_count() {
         if addr >= hm.maps[i].addr && hm.maps[i].shared is .Some(sb) {
             if addr - hm.maps[i].addr < sb.len() {
-                return .Some(BackingFile { descriptor: sb.fd_raw(), base: hm.maps[i].addr, bytes: sb.len() })
+                return .Some(BackingFile { descriptor: sb.fd_raw(), base: hm.maps[i].addr, bytes: sb.len(), table: sb.table.share() })
             }
         }
     }

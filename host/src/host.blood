@@ -188,7 +188,7 @@ fn Host.new(
     move system: System,
     move files: Files,
     options: nvn_api.Options,
-    memory: memory.BackingFile,
+    move memory: memory.BackingFile,
     window: (u32, u32),
     move player: input.Player
 ) -> Host {
@@ -250,7 +250,8 @@ fn Host.new(
 
 /// Every guest thread must have ended.
 fn Host.close(move h: Host) needs { media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
-    let Host { kernel, space, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, .. } = move h
+    let Host { kernel, space, memory, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, .. } = move h
+    memory.release()
     Vec.drain_with(kernel.into_inner()) { move k => k.close() }
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
     starts.release()

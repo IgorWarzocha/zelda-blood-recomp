@@ -1,0 +1,69 @@
+namespace host
+
+// Linux x86-64 jemalloc mallctl. Refreshing the statistics epoch does not
+// purge, decay, or reconfigure any arena.
+pub shareable extern service AllocatorStats {
+    fn command(key: std.ffi.CStr, out: u64, len: u64, input: u64, bytes: u64) -> i32 = "mallctl"
+    fn refresh(key: std.ffi.CStr, out: u64, len: u64, mut epoch: u64, bytes: u64) -> i32 = "mallctl"
+    fn read(key: std.ffi.CStr, mut out: u64, mut len: u64, input: u64, bytes: u64) -> i32 = "mallctl"
+}
+
+@derive(Copy)
+priv struct HeapSample {
+    allocated: u64
+    active: u64
+    resident: u64
+    dirty: u64
+    muzzy: u64
+}
+
+priv fn metric(key: std.ffi.CStr) -> Option<u64> needs { AllocatorStats } {
+    let value: u64 = 0
+    let size: u64 = 8
+    if AllocatorStats.read(key, mut value, mut size, 0, 0) != 0 || size != 8 { return .None }
+    .Some(value)
+}
+
+priv fn heap_sample() -> Option<HeapSample> needs { AllocatorStats } {
+    let epoch: u64 = 1
+    if AllocatorStats.refresh(c"epoch", 0, 0, mut epoch, 8) != 0 { return .None }
+    let .Some(allocated) = metric(c"stats.allocated") else { return .None }
+    let .Some(active) = metric(c"stats.active") else { return .None }
+    let .Some(resident) = metric(c"stats.resident") else { return .None }
+    let .Some(page) = metric(c"arenas.page") else { return .None }
+    // MALLCTL_ARENAS_ALL from jemalloc.h. Muzzy pages need not be resident.
+    let .Some(dirty) = metric(c"stats.arenas.4096.pdirty") else { return .None }
+    let .Some(muzzy) = metric(c"stats.arenas.4096.pmuzzy") else { return .None }
+    .Some(HeapSample { allocated, active, resident, dirty: dirty * page, muzzy: muzzy * page })
+}
+
+fn report_allocator(phase: str) needs { AllocatorStats, std.sys.Stdio } {
+    let .Some(s) = heap_sample() else {
+        std.sys.Stdio.eprintln("allocator phase=$phase jemalloc_stats=unavailable")
+        return
+    }
+    std.sys.Stdio.eprintln("allocator phase=$phase allocated_bytes=${s.allocated} active_bytes=${s.active} resident_bytes=${s.resident} dirty_bytes=${s.dirty} muzzy_bytes=${s.muzzy}")
+}
+
+/// Called once after cold preparation joins its workers. The archive batches
+/// are gone, but idle worker arenas may not run decay again during play.
+/// MALLCTL_ARENAS_ALL releases only unused dirty pages, never live objects.
+fn release_preparation() needs { AllocatorStats, std.sys.Stdio } {
+    let status = AllocatorStats.command(c"arena.4096.purge", 0, 0, 0, 0)
+    if status != 0 {
+        std.sys.Stdio.eprintln("host: jemalloc could not release unused shader preparation pages (error $status)")
+    }
+}
+
+test "jemalloc separates live allocations from free arena pages" {
+    provide { AllocatorStats, std.sys.Host } {
+        let .Some(before) = heap_sample() else { assert(false); return }
+        let scratch = Vec.filled(4u64 << 20, 7u8)
+        let .Some(during) = heap_sample() else { assert(false); return }
+        assert(during.allocated >= before.allocated + (3 << 20))
+        assert(during.active >= during.allocated)
+        assert(AllocatorStats.command(c"arena.4096.unknown", 0, 0, 0, 0) != 0)
+        release_preparation()
+        assert(scratch[0] == 7 && scratch[scratch.len() - 1] == 7)
+    }
+}
