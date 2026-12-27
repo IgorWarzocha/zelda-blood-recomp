@@ -118,6 +118,8 @@ pub struct Host {
     settled: std.sync.Atomic<bool>
     /// The run ended because its time was up.
     late: std.sync.Atomic<bool>
+    /// The player asked to restart into a newly built binary (or apply settings).
+    restart: std.sync.Atomic<bool>
     failure: std.sync.Mutex<Option<str>>
     /// A guest thread's failure has been written down.
     reported: std.sync.Atomic<bool>
@@ -209,6 +211,7 @@ fn Host.new(
     Vec.push_linear(mut kernels, move k)
     let win = render.Window.new(window.0, window.1)
     win.set_fsr(settings.picture.upscaled, settings.sharpness)
+    win.set_telemetry(settings.live_events)
     Host {
         space,
         kernel: std.sync.Mutex.new(move kernels),
@@ -220,6 +223,7 @@ fn Host.new(
         stopping: std.sync.Atomic.new(false),
         settled: std.sync.Atomic.new(false),
         late: std.sync.Atomic.new(false),
+        restart: std.sync.Atomic.new(false),
         failure: std.sync.Mutex.new(nothing),
         reported: std.sync.Atomic.new(false),
         modules: game.constructs,

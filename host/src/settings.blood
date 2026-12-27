@@ -36,6 +36,8 @@ pub struct Settings {
     pub movie_threads: i32
     /// How long to run, or 0 for as long as the player likes.
     pub limit_ns: u64
+    /// Emit always-on lightweight telemetry, events.jsonl, and watch for live updates.
+    pub live_events: bool
 }
 
 /// The size the game draws its world at, and the size it shows.
@@ -103,6 +105,13 @@ pub fn Settings.new(
     }
     let sdk = std.path.normalize(std.path.join(romfs, "../../fsr-sdk"))
     let fonts = std.path.normalize(std.path.join(romfs, "../../firmware/shared-fonts"))
+    let no_input = std.sys.Env.var("ZELDA_INPUT") == .Some("none")
+    let limit_ns = (std.num.parse_u64(std.sys.Env.var("ZELDA_RUN_LIMIT_MS") ?? "") ?? 0) * 1_000_000
+    let live_events = match std.sys.Env.var("ZELDA_LIVE_EVENTS") {
+        .Some("0") | .Some("false") => false
+        .Some("1") | .Some("true") => true
+        _ => !no_input && limit_ns == 0
+    }
     Settings {
         library,
         exefs,
@@ -117,12 +126,13 @@ pub fn Settings.new(
         picture: picture_of(store)?,
         sharpness: sharpness_of(store),
         controls: controls_of(store),
-        no_input: std.sys.Env.var("ZELDA_INPUT") == .Some("none"),
+        no_input,
         volume: volume_of(store),
         silent: std.sys.Env.var("ZELDA_AUDIO") == .Some("none") || std.sys.Env.var("ZELDA_AUDIO_OFF").is_some(),
         movies_on_card: std.sys.Env.var("ZELDA_AV1_DECODER") != .Some("dav1d"),
         movie_threads: 8,
-        limit_ns: (std.num.parse_u64(std.sys.Env.var("ZELDA_RUN_LIMIT_MS") ?? "") ?? 0) * 1_000_000
+        limit_ns,
+        live_events
     }
 }
 

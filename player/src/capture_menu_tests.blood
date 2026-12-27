@@ -43,3 +43,20 @@ test "format_mmss formats recording durations cleanly" {
     assert format_mmss(9_900_000_000) == "00:09"
     assert format_mmss(75_000_000_000) == "01:15"
 }
+
+test "update_ready places Restart into new build at cursor 0 and triggers Asked.restart" {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        let store = Store.open("/zelda.ini")?
+        let session = Session.new(move store, "/perf-log.txt", true)
+        session.set_update_ready(true)
+
+        let opened = session.press(.Menu)
+        assert opened.menu
+        assert session.is_open()
+        // Cursor 0 is immediately "Restart into new build".
+        let restarted = session.press(.Accept)
+        assert restarted.restart
+        assert restarted.menu
+        assert !session.is_open()
+    }
+}

@@ -2,7 +2,7 @@ namespace zelda_ctl
 
 fn print_usage() needs { std.sys.Stdio } {
     println("usage: zelda-ctl <command> [args...]")
-    println("  build [host|bridge|lift|ctl|guest|all] [--pgo generate|use=PATH]")
+    println("  build [host|bridge|lift|ctl|guest|all] [--pgo generate|use=PATH] [--bg] [--notify MSG]")
     println("  bench [--static] [--paced] [--no-build] [--ordinary-rx] [--gpu-stats] [--gpu-shaders] [--profile-cpu] [--seconds N]")
     println("  ab LIB_A LIB_B [--rounds N] [--ordinary-rx] [--seconds N]")
     println("  verdict [RUN]")
@@ -11,6 +11,8 @@ fn print_usage() needs { std.sys.Stdio } {
     println("  pin [RUN]")
     println("  runs")
     println("  gen-kernels")
+    println("  watch [--after SEQ] [--kind LIST] [--profile DIR] [--timeout SEC] [--stream] [--from-start]")
+    println("  notify [--seconds N] [--profile DIR] MESSAGE...")
 }
 
 pub fn main() -> u8 {
@@ -42,6 +44,10 @@ pub fn main() -> u8 {
             .Ok(())
         } else if cmd == "gen-kernels" {
             try cmd_gen_kernels(root)
+        } else if cmd == "watch" {
+            try cmd_watch(root, rest)
+        } else if cmd == "notify" {
+            try cmd_notify(root, rest)
         } else {
             .Err(err_msg("unknown command: $cmd"))
         }

@@ -5,13 +5,21 @@ namespace host
 /// The SDK's startup function, which calls the game's `nnMain`.
 const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 
-/// Run the game to its end. False if its time ran out first. Fails with what
-/// went wrong, if something did.
+/// How a play session ended.
+@derive(Copy, Eq)
+pub enum RunEnd {
+    Finished
+    TimedOut
+    Restart
+}
+
+/// Run the game to its end. Fails with what went wrong, if something did.
 pub fn play(
     settings: Settings,
     move store: player.Store,
+    exe_path: str,
     log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
-) -> bool needs {
+) -> RunEnd needs {
     AllocatorStats,
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
@@ -24,7 +32,7 @@ pub fn play(
     let game = load(native, settings.exefs)?
     choose_code(native, game.natives.len() + MOST_UNKNOWN, settings.picture)?
     let screen = Screen.open(settings)?
-    let played = try play_on(mut screen, settings, move store, native, move game, epoch, log_ring)
+    let played = try play_on(mut screen, settings, move store, exe_path, native, move game, epoch, log_ring)
     screen.close()
     played?
 }
@@ -33,11 +41,12 @@ fn play_on(
     mut screen: Screen,
     settings: Settings,
     move store: player.Store,
+    exe_path: str,
     native: lifted.Library,
     move game: Game,
     epoch: u64,
     log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
-) -> bool needs {
+) -> RunEnd needs {
     AllocatorStats,
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, player.FontRaw, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe,
     sdl_sys.Sdl3, sdl_sys.SoundRaw, std.sys.Env, std.sys.Random, std.tasks.Tasks, vma_sys.Vma, fsr_sys.FsrRaw, vulkan_sys.Udmabuf,
@@ -65,7 +74,7 @@ fn play_on(
         memory.release()
         files.close()
         space.close()
-        return true
+        return .Finished
     }
     let k = kernel.Kernel.with_memory(move space)
     let first = try {
@@ -76,19 +85,39 @@ fn play_on(
     let options = front_options(native)
     let player = input.Player.new(settings.controls, input.Route.from_env())
     let h = Host.new(move k, epoch, move game, settings, move system, move files, options, move memory, size, move player, log_ring.share())
-    let interface = Interface.new(move store, settings.profile, options.uncapped, settings.picture.patched)
+    let interface = Interface.new(move store, settings.profile, exe_path.clone(), settings.live_events, options.uncapped, settings.picture.patched)
     if east_is_a is .Some(v) { interface.session.set_pad_east_is_a(v) }
+    if settings.live_events {
+        let now_start = std.sys.Clock.now()
+        let pid = std.sys.Process.pid()
+        std.sync.Shared.with_mutex(log_ring) { mut r =>
+            let wall = r.wall_at(now_start)
+            r.events.emit_session_start(now_start, wall, pid, exe_path, settings.profile)
+        }
+    }
     match first {
         .Ok(s) => h.run(Start { entry: main, ..s }, move card, mut screen, mut interface)
         .Err(e) => h.give_up("guest kernel: $e")
     }
     let failure = h.failure()
     let late = h.late.load(.Relaxed)
+    let restart = h.restart.load(.Acquire)
     h.close()
+    if settings.live_events {
+        let now_end = std.sys.Clock.now()
+        let reason = if failure.is_some() { "fault" } else if restart { "restart" } else if late { "timeout" } else { "quit" }
+        std.sync.Shared.with_mutex(log_ring) { mut r =>
+            let wall = r.wall_at(now_end)
+            if failure is .Some(detail) {
+                r.events.emit_fault(now_end, wall, detail)
+            }
+            r.events.emit_session_stop(now_end, wall, reason)
+        }
+    }
     if failure is .Some(detail) {
         fail .Fault { detail }
     }
-    !late
+    if restart { .Restart } else if late { .TimedOut } else { .Finished }
 }
 
 /// The card with everything on it that the game needs, or nothing if the

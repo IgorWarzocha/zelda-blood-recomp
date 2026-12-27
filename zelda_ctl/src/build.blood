@@ -22,9 +22,25 @@ pub fn build_bridge(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process,
     ], [("BLOOD_CPU", "znver3")])?
 }
 
-pub fn build_host(root: str, pgo_arg: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+fn run_build_cmd(blood: str, args: [str], extra_env: [(str, str)], low_prio: bool) -> u8 needs { std.sys.Env, std.sys.Process } fails { Error } {
+    if !low_prio {
+        return run_inherit(blood, args, extra_env)?
+    }
+    let wrapped: Vec<str> = ["-n", "19", "ionice", "-c", "3", blood.clone()]
+    for i in 0..args.len() { wrapped.push(args[i].clone()) }
+    run_inherit("nice", wrapped.view_of(), extra_env)?
+}
+
+fn atomic_install(stage: str, dest: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.rename(stage, dest) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to install $stage -> $dest")
+    }
+}
+
+pub fn build_host(root: str, pgo_arg: Option<str>, low_prio: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
     let blood = blood_bin()
     let out = std.path.join(root, "build/blood/zelda")
+    let stage = "$out.staging.${std.sys.Process.pid()}"
     let args_lto: Vec<str> = [
         "build", "host.main", "--release", "--opt", "3", "--lto", "thin", "--symbols",
     ]
@@ -38,29 +54,48 @@ pub fn build_host(root: str, pgo_arg: Option<str>) needs { std.sys.Env, std.sys.
         args_nolto.push(pgo.clone())
     }
     args_lto.push("-o")
-    args_lto.push(out.clone())
+    args_lto.push(stage.clone())
     args_nolto.push("-o")
-    args_nolto.push(out)
-    println("building zelda (znver3, release, opt=3, lto=thin, symbols)...")
-    let code = run_inherit(blood, args_lto.view_of(), [("BLOOD_CPU", "znver3")])?
+    args_nolto.push(stage.clone())
+    let prio_tag = if low_prio { ", bg-nice" } else { "" }
+    println("building zelda (znver3, release, opt=3, lto=thin, symbols$prio_tag)...")
+    let code = run_build_cmd(blood, args_lto.view_of(), [("BLOOD_CPU", "znver3")], low_prio)?
     if code != 0u8 {
+        let _ = try std.sys.Fs.remove(stage)
         println("lto=thin with --symbols failed; retrying without --lto thin...")
-        run_inherit_ok(blood, args_nolto.view_of(), [("BLOOD_CPU", "znver3")])?
+        let code2 = run_build_cmd(blood, args_nolto.view_of(), [("BLOOD_CPU", "znver3")], low_prio)?
+        if code2 != 0u8 {
+            let _ = try std.sys.Fs.remove(stage)
+            fail err_msg("blood build host.main failed (exit $code2)")
+        }
     }
+    atomic_install(stage, out)?
 }
 
 pub fn build_lift(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
     let blood = blood_bin()
     let out = std.path.join(root, "build/blood/guest-lift")
+    let stage = "$out.staging.${std.sys.Process.pid()}"
     println("building guest-lift (release)...")
-    run_inherit_ok(blood, ["build", "guest_lift", "--release", "-o", out], [])?
+    let code = run_inherit(blood, ["build", "guest_lift", "--release", "-o", stage.clone()], [])?
+    if code != 0u8 {
+        let _ = try std.sys.Fs.remove(stage)
+        fail err_msg("blood build guest_lift failed (exit $code)")
+    }
+    atomic_install(stage, out)?
 }
 
-pub fn build_ctl(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+pub fn build_ctl(root: str, low_prio: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
     let blood = blood_bin()
     let out = std.path.join(root, "build/blood/zelda-ctl")
+    let stage = "$out.staging.${std.sys.Process.pid()}"
     println("building zelda-ctl (release)...")
-    run_inherit_ok(blood, ["build", "zelda_ctl", "--release", "-o", out], [])?
+    let code = run_build_cmd(blood, ["build", "zelda_ctl", "--release", "-o", stage.clone()], [], low_prio)?
+    if code != 0u8 {
+        let _ = try std.sys.Fs.remove(stage)
+        fail err_msg("blood build zelda_ctl failed (exit $code)")
+    }
+    atomic_install(stage, out)?
 }
 
 pub fn build_guest(root: str, extra: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
@@ -122,16 +157,43 @@ pub fn cmd_build(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
     let target = if args.is_empty() { "host" } else { args[0] }
     let rest = if args.len() > 1u64 { args[1..args.len()] } else { [] }
     if target == "host" {
-        let pgo_arg: Option<str> = if rest.len() >= 2u64 && rest[0] == "--pgo" { .Some(rest[1].clone()) } else { .None }
-        build_host(root, pgo_arg)?
+        let pgo_arg: Option<str> = .None
+        let low_prio = false
+        let notify_msg: Option<str> = .None
+        let i: u64 = 0
+        while i < rest.len() {
+            let a = rest[i]
+            if a == "--pgo" && i + 1u64 < rest.len() {
+                pgo_arg = .Some(rest[i + 1u64].clone())
+                i += 2u64
+            } else if a == "--bg" || a == "--nice" {
+                low_prio = true
+                i += 1u64
+            } else if a == "--notify" && i + 1u64 < rest.len() {
+                notify_msg = .Some(rest[i + 1u64].clone())
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+        }
+        build_host(root, pgo_arg, low_prio)?
+        if notify_msg is .Some(msg) {
+            push_hud_notice(default_profile_dir(root), msg, 10_000)?
+        }
     }
     else if target == "bridge" { build_bridge(root)? }
     else if target == "lift" { build_lift(root)? }
-    else if target == "ctl" { build_ctl(root)? }
+    else if target == "ctl" {
+        let low_prio = false
+        for i in 0..rest.len() {
+            if rest[i] == "--bg" || rest[i] == "--nice" { low_prio = true }
+        }
+        build_ctl(root, low_prio)?
+    }
     else if target == "guest" { build_guest(root, rest)? }
     else if target == "all" {
         build_bridge(root)?
-        build_host(root, .None)?
+        build_host(root, .None, false)?
         build_lift(root)?
         build_guest(root, rest)?
     } else {

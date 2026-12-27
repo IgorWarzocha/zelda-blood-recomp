@@ -1,0 +1,234 @@
+namespace zelda_ctl
+
+// Live companion commands:
+//   zelda watch  — wait for and print new events from `<profile>/events.jsonl`
+//   zelda notify — push a HUD toast into `<profile>/notify.inbox`
+
+const LIVE_EVENTS_FILE: str = "events.jsonl"
+const NOTIFY_INBOX_FILE: str = "notify.inbox"
+const WATCH_POLL_NS: i64 = 150_000_000
+
+fn default_profile_dir(root: str) -> str {
+    std.path.join(root, "build/profile-blood")
+}
+
+/// Sanitize a HUD notification message to a single clean line.
+fn sanitize_notice(msg: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..msg.len() {
+        let b = msg.byte(i)
+        if b == 10u8 || b == 13u8 || b == 9u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim().clone()
+}
+
+/// Append one notification line `<duration_ms>\t<message>\n` to `<profile>/notify.inbox`.
+pub fn push_hud_notice(profile: str, message: str, duration_ms: u64) needs { std.sys.Fs } fails { Error } {
+    let clean = sanitize_notice(message)
+    if clean.is_empty() {
+        fail err_msg("notify message is empty")
+    }
+    std.sys.Fs.make_dir_all(profile) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to create profile dir $profile")
+    }
+    let inbox = std.path.join(profile, NOTIFY_INBOX_FILE)
+    let fd = std.sys.Fs.open(inbox, .Append) catch {
+        std.sys.IoError { .. } => fail err_msg("failed to open $inbox")
+    }
+    let line = "${duration_ms}\t$clean\n"
+    let write_res = try std.sys.Fs.write_all(fd, std.bytes.of_str(line).view_of())
+    std.sys.Fs.close_quiet(move fd)
+    if write_res is .Err(_) {
+        fail err_msg("failed to write $inbox")
+    }
+}
+
+pub fn cmd_notify(root: str, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let profile = default_profile_dir(root)
+    let duration_ms: u64 = 8_000
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--profile" && i + 1u64 < args.len() {
+            profile = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--seconds" && i + 1u64 < args.len() {
+            let secs = std.num.parse_u64(args[i + 1u64]) ?? 8u64
+            duration_ms = std.num.clamp(secs, 1u64, 60u64) * 1_000u64
+            i += 2u64
+        } else if a == "--ms" && i + 1u64 < args.len() {
+            let ms = std.num.parse_u64(args[i + 1u64]) ?? 8_000u64
+            duration_ms = std.num.clamp(ms, 1_000u64, 60_000u64)
+            i += 2u64
+        } else {
+            parts.push(a.clone())
+            i += 1u64
+        }
+    }
+    let msg = std.text.join(parts, " ")
+    push_hud_notice(profile, msg, duration_ms)?
+    println("notified: ${sanitize_notice(msg)}")
+}
+
+/// Extract integer `"seq":N` from a single JSONL event line.
+fn event_line_seq(line: str) -> Option<u64> {
+    let .Ok(pos) = try line.find("\"seq\":") else { return .None }
+    let start = pos + 6
+    let end = start
+    while end < line.len() {
+        let b = line.byte(end)
+        if b < 48u8 || b > 57u8 { break }
+        end += 1
+    }
+    if end == start { return .None }
+    try std.num.parse_u64(line[start..end])
+}
+
+/// Extract `"kind":"..."` from a single JSONL event line.
+fn event_line_kind(line: str) -> Option<str> {
+    let .Ok(pos) = try line.find("\"kind\":\"") else { return .None }
+    let start = pos + 8
+    let end = start
+    while end < line.len() {
+        let b = line.byte(end)
+        if b == 34u8 { break }
+        end += 1
+    }
+    if end <= start || end >= line.len() { return .None }
+    .Some(line[start..end].clone())
+}
+
+fn kind_allowed(kind: str, filters: [str]) -> bool {
+    if filters.is_empty() { return true }
+    for f in filters {
+        if f == kind { return true }
+    }
+    false
+}
+
+/// Collect lines from `content` with `seq > cursor` matching `filters`, returning
+/// `(matched_lines, highest_seq_seen)`.
+fn collect_matching_events(content: str, cursor: u64, filters: [str]) -> (Vec<str>, u64) {
+    let matched: Vec<str> = []
+    let max_seq = cursor
+    for raw in content.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let .Some(seq) = event_line_seq(line) else { continue }
+        if seq > max_seq { max_seq = seq }
+        if seq <= cursor { continue }
+        if !filters.is_empty() {
+            let .Some(kind) = event_line_kind(line) else { continue }
+            if !kind_allowed(kind, filters) { continue }
+        }
+        matched.push(line.clone())
+    }
+    (matched, max_seq)
+}
+
+fn latest_seq_in_file(path: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return 0 }
+    let max_seq: u64 = 0
+    for raw in text.split("\n") {
+        if event_line_seq(raw) is .Some(seq) && seq > max_seq {
+            max_seq = seq
+        }
+    }
+    max_seq
+}
+
+pub fn cmd_watch(root: str, args: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let profile = default_profile_dir(root)
+    let after_opt: Option<u64> = .None
+    let from_start = false
+    let stream = false
+    let timeout_sec: u64 = 0
+    let filters: Vec<str> = []
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--profile" && i + 1u64 < args.len() {
+            profile = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--after" && i + 1u64 < args.len() {
+            let parsed: Option<u64> = try std.num.parse_u64(args[i + 1u64])
+            let .Some(n) = parsed else {
+                fail err_msg("invalid --after value: ${args[i + 1u64]}")
+            }
+            after_opt = .Some(n)
+            i += 2u64
+        } else if a == "--from-start" {
+            from_start = true
+            i += 1u64
+        } else if a == "--stream" {
+            stream = true
+            i += 1u64
+        } else if a == "--next" {
+            stream = false
+            i += 1u64
+        } else if a == "--kind" && i + 1u64 < args.len() {
+            for part in args[i + 1u64].split(",") {
+                let t = part.trim()
+                if !t.is_empty() { filters.push(t.clone()) }
+            }
+            i += 2u64
+        } else if a == "--timeout" && i + 1u64 < args.len() {
+            timeout_sec = std.num.parse_u64(args[i + 1u64]) ?? 0u64
+            i += 2u64
+        } else {
+            fail err_msg("unknown watch flag: $a")
+        }
+    }
+
+    let events_path = std.path.join(profile, LIVE_EVENTS_FILE)
+    let cursor = match after_opt {
+        .Some(n) => n
+        .None => if from_start { 0u64 } else { latest_seq_in_file(events_path) }
+    }
+    let start_ns = std.sys.Clock.now()
+    let timeout_ns = timeout_sec.saturating_mul(1_000_000_000)
+
+    let last_len: u64 = 0
+    let last_mtime: i64 = -1
+    let last_id: Option<std.sys.FileId> = .None
+    let first_scan = true
+
+    loop {
+        let should_read = first_scan
+        if (try std.sys.Fs.stat(events_path)) is .Ok(st) {
+            let cur_id = st.file_id()
+            if st.len != last_len || st.modified.ns != last_mtime || cur_id != last_id {
+                last_len = st.len
+                last_mtime = st.modified.ns
+                last_id = cur_id
+                should_read = true
+            }
+        }
+        first_scan = false
+
+        if should_read {
+            let content_opt: Option<str> = try std.sys.Fs.read_text(events_path)
+            if content_opt is .Some(content) {
+                let (matched, max_seq) = collect_matching_events(content, cursor, filters.view_of())
+                if max_seq > cursor { cursor = max_seq }
+                if !matched.is_empty() {
+                    for line in matched {
+                        println(line)
+                    }
+                    if !stream { return }
+                }
+            }
+        }
+
+        if timeout_ns != 0 && std.sys.Clock.now().saturating_sub(start_ns) >= timeout_ns {
+            fail err_msg("watch timed out after ${timeout_sec}s (cursor=$cursor)")
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: WATCH_POLL_NS })
+    }
+}

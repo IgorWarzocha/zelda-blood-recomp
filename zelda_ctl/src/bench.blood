@@ -516,7 +516,7 @@ pub fn cmd_bench(root: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sy
     }
 
     if !no_build {
-        build_host(root, .None)?
+        build_host(root, .None, false)?
     }
 
     let summary = run_bench_once(root, BenchOpts {

@@ -197,3 +197,27 @@ test "sort_f64 and percentile_sorted match std.perf.stats with empty and NaN han
     let p_arg_nan = percentile_sorted(unsorted.view_of(), nan)
     assert(p_arg_nan != p_arg_nan)
 }
+
+test "push_hud_notice sanitizes newlines and writes inbox format" {
+    provide { std.sys.MemFs } {
+        push_hud_notice("/prof", "Fix ready:\ttexture\nhitch", 9_000)?
+        let text = std.sys.Fs.read_text("/prof/notify.inbox")?
+        assert(text == "9000\tFix ready: texture hitch\n")
+    }
+}
+
+test "collect_matching_events filters by cursor and kind while advancing cursor" {
+    let content = "{\"seq\":1,\"kind\":\"session.start\"}\n{\"seq\":2,\"kind\":\"slowdown\",\"ms\":45}\n{\"seq\":3,\"kind\":\"screenshot\",\"png\":\"/a.png\"}\n"
+    let (m1, c1) = collect_matching_events(content, 1, ["screenshot", "video"])
+    assert(c1 == 3)
+    assert(m1.len() == 1)
+    assert(m1[0].contains("\"seq\":3"))
+
+    let (m2, c2) = collect_matching_events(content, 0, [])
+    assert(c2 == 3)
+    assert(m2.len() == 3)
+
+    let (m3, c3) = collect_matching_events(content, 3, [])
+    assert(c3 == 3)
+    assert(m3.is_empty())
+}

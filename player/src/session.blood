@@ -38,6 +38,8 @@ pub struct Session {
     listening: Option<str>
     /// Whether the connected gamepad labels its east face button `A` (Switch).
     pad_east_is_a: bool
+    /// True once a newly built `zelda` binary has been swapped onto disk.
+    update_ready: bool
     /// The menu looks different from the last time it was drawn.
     stale: bool
     drawn: u64
@@ -52,6 +54,8 @@ pub struct Asked {
     /// The menu opened or closed.
     pub menu: bool = false
     pub quit: bool = false
+    /// Cleanly exit and re-exec the updated `zelda` binary.
+    pub restart: bool = false
     /// Capture a clean game screenshot.
     pub screenshot: bool = false
     /// Start or stop video recording.
@@ -89,9 +93,18 @@ pub fn Session.new(move store: Store, move log: str, can_live_fsr: bool) -> Sess
         recording_ns: .None,
         listening: .None,
         pad_east_is_a: false,
+        update_ready: false,
         stale: true,
         drawn: 0,
         shows: false
+    }
+}
+
+/// Mark that a newer `zelda` binary is available on disk for one-click restart.
+pub fn Session.set_update_ready(mut s: Session, ready: bool) {
+    if s.update_ready != ready {
+        s.update_ready = ready
+        s.stale = true
     }
 }
 
@@ -163,7 +176,7 @@ pub fn Session.press(mut s: Session, press: Press) -> Asked needs { std.sys.Env,
         return asked
     }
     if !s.menu.open { return asked }
-    let lines = s.menu.lines()
+    let lines = s.menu.lines(s.update_ready, !s.later.is_empty())
     match press {
         .NextTab => s.menu.turn(true)
         .PreviousTab => s.menu.turn(false)
@@ -217,9 +230,10 @@ fn Session.open(mut s: Session, open: bool) {
     s.menu.open = open
     s.listening = .None
     s.menu.scroll = 0
-    // On the Capture tab during an active recording, land on "Stop recording"
+    // When a new build is ready, Restart sits at index 0 so F1 -> Accept restarts immediately.
+    // Otherwise, on the Capture tab during an active recording, land on "Stop recording"
     // rather than "Take screenshot" so reopening to stop won't snap by mistake.
-    if open && s.menu.tab == CAPTURE_TAB && s.recording_ns.is_some() {
+    if open && !s.update_ready && s.menu.tab == CAPTURE_TAB && s.recording_ns.is_some() {
         s.menu.cursor = 1
     } else {
         s.menu.cursor = 0
@@ -295,6 +309,7 @@ fn Session.activate(mut s: Session, line: Line, forward: bool, mut asked: Asked)
                 s.notice_until = 0
             }
         }
+        .Restart => { s.open(false); asked.menu = true; asked.restart = true }
         .Continue => { s.open(false); asked.menu = true }
         .Quit => asked.quit = true
     }
@@ -437,7 +452,7 @@ fn Session.draw_menu(s: Session, mut c: Canvas, font: Font) needs { std.sys.Env 
         c.box(p.x, p.y, p.width, p.height, if i == s.menu.tab { CHOSEN } else { PLAIN })
         c.text(font, p.x + unit / 2, p.y + unit / 5, TABS[i], if i == s.menu.tab { GOLD } else { INK })
     }
-    let lines = s.menu.lines()
+    let lines = s.menu.lines(s.update_ready, !s.later.is_empty())
     let visible = max_visible_lines(c.height, unit)
     let top = s.scroll_for(visible, lines.len())
     let count = std.num.min(visible, lines.len().saturating_sub(top))
@@ -445,9 +460,10 @@ fn Session.draw_menu(s: Session, mut c: Canvas, font: Font) needs { std.sys.Env 
         let idx = top + row_i
         let p = line_place(row_i, unit, c.width)
         c.box(p.x, p.y, p.width, p.height, if idx == s.menu.cursor { CHOSEN } else { PLAIN })
-        let (name, figure, is_listen) = s.words_of(lines[idx])
-        c.text(font, p.x + unit / 2, p.y + unit / 4, name, INK)
-        c.text(font, p.x + p.width - std.num.min(unit / 2 + font.width(figure), p.width), p.y + unit / 4, figure, if is_listen { GOLD } else { FIGURE })
+        let (name, figure, is_accent) = s.words_of(lines[idx])
+        let name_color = if lines[idx] == .Restart && s.update_ready { GOLD } else { INK }
+        c.text(font, p.x + unit / 2, p.y + unit / 4, name, name_color)
+        c.text(font, p.x + p.width - std.num.min(unit / 2 + font.width(figure), p.width), p.y + unit / 4, figure, if is_accent { GOLD } else { FIGURE })
     }
     if !s.notice.is_empty() { c.text(font, unit * 2, c.height - unit * 2, s.notice, GOLD) }
 }
@@ -475,6 +491,11 @@ fn Session.words_of(s: Session, line: Line) -> (str, str, bool) needs { std.sys.
         }
         .StartLog => ("Start performance log", if s.meter.log is .Some(gaps) { "${gaps.len()} pictures" } else { "" }, false)
         .StopLog => ("Save performance log", "", false)
+        .Restart => if s.update_ready {
+            ("Restart into new build", "Update ready", true)
+        } else {
+            ("Restart game", "Apply settings", true)
+        }
         .Continue => ("Continue", "", false)
         .Quit => ("Quit", "", false)
     }

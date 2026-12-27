@@ -20,15 +20,24 @@ struct Interface {
     /// Left-stick 4-way direction bits held at the last look (`L=1, U=2, R=4, D=8`).
     stick_held: u8
     journal: Journal
+    live: LiveControl
 }
 
-fn Interface.new(move store: player.Store, profile: str, uncapped: bool, can_live_fsr: bool) -> Interface needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+fn Interface.new(
+    move store: player.Store,
+    profile: str,
+    exe_path: str,
+    live_events: bool,
+    uncapped: bool,
+    can_live_fsr: bool
+) -> Interface needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     Interface {
         session: player.Session.new(store, std.path.join(profile, "perf-log.txt"), can_live_fsr),
         version: 0,
         raw_held: Vec.filled(input.PAD_COUNT, false),
         stick_held: 0,
-        journal: Journal.start(uncapped)
+        journal: Journal.start(uncapped),
+        live: LiveControl.new(profile, exe_path, live_events)
     }
 }
 
@@ -122,6 +131,10 @@ fn Host.press(h: Host, mut s: Screen, mut i: Interface, press: player.Press) nee
     if asked.settings { h.settle(mut s, i.session.store) }
     if asked.screenshot { h.take_screenshot() }
     if asked.toggle_recording { h.toggle_recording() }
+    if asked.restart {
+        h.restart.store(true, .SeqCst)
+        h.shut_down()
+    }
     if asked.quit { h.shut_down() }
 }
 
@@ -189,6 +202,15 @@ fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
     }
     if h.capture.take_notice() is .Some((text, duration_ns)) {
         i.session.notify(text, if duration_ns == 0 { 0 } else { now + duration_ns })
+    }
+    let polled = i.live.poll(now)
+    if polled.became_ready {
+        i.session.set_update_ready(true)
+    }
+    if polled.notice is .Some((text, duration_ns)) {
+        i.session.notify(text, if duration_ns == 0 { 0 } else { now + duration_ns })
+    } else if polled.became_ready {
+        i.session.notify("New build ready — open F1 menu to restart", DEFAULT_NOTIFY_NS)
     }
     let facts = player.Facts {
         now,

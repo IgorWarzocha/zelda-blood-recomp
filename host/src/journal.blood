@@ -37,7 +37,7 @@ fn Journal.note(mut j: Journal, h: Host, times: [u64], now: u64) needs { Allocat
         std.sys.Stdio.eprintln(
             "guest_coverage ns=$now heap_bytes=$heap alias_bytes=$alias image_bytes=$images committed_bytes=${c.committed} exported_bytes=${c.exported} exported_live_bytes=${c.exported_live} exported_reserved_bytes=${c.exported - c.exported_live} empty_chunk_bytes=${c.exported_empty}"
         )
-    } else if h.window.is_recording() {
+    } else if h.window.is_recording() || h.window.telemetry_on() {
         let (vram_used, vram_there) = h.window.card_memory()
         let (heap, _, _, c) = std.sync.Shared.with_mutex(h.space) { space => space.allocation_stats() }
         std.sys.Stdio.eprintln(

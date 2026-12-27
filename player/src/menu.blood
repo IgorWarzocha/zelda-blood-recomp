@@ -200,6 +200,7 @@ enum Line {
     ToggleRecording
     StartLog
     StopLog
+    Restart
     Continue
     Quit
 }
@@ -211,8 +212,11 @@ struct Menu {
     scroll: u64
 }
 
-fn Menu.lines(m: Menu) -> Vec<Line> {
+fn Menu.lines(m: Menu, update_ready: bool, has_pending_restart: bool) -> Vec<Line> {
     let lines: Vec<Line> = []
+    if update_ready {
+        lines.push(.Restart)
+    }
     for (tab, name, _, _, _, _, _) in ROWS {
         if tab == m.tab && row_of(name) is .Some(row) { lines.push(.Choose { row }) }
     }
@@ -229,6 +233,9 @@ fn Menu.lines(m: Menu) -> Vec<Line> {
         lines.push(.StopLog)
     }
     lines.push(.Continue)
+    if !update_ready && has_pending_restart {
+        lines.push(.Restart)
+    }
     lines.push(.Quit)
     lines
 }

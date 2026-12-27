@@ -55,6 +55,7 @@ struct LogRing {
     entries: Vec<LogEntry>
     head: u64
     session_log: Option<std.os.Fd>
+    events: EventLog
 }
 
 fn LogRing.new() -> LogRing needs { std.sys.Clock } {
@@ -66,7 +67,12 @@ fn LogRing.new() -> LogRing needs { std.sys.Clock } {
         entries: []
         head: 0
         session_log: move none_fd
+        events: EventLog.inactive()
     }
+}
+
+fn LogRing.attach_live_events(mut r: LogRing, profile: str) needs { std.sys.Fs } {
+    r.events.attach(profile)
 }
 
 fn LogRing.attach_session_log(mut r: LogRing, path: str) needs { std.sys.Fs } {
@@ -87,7 +93,8 @@ fn LogRing.attach_session_log(mut r: LogRing, path: str) needs { std.sys.Fs } {
 }
 
 fn LogRing.close(move r: LogRing) needs { std.sys.Fs } {
-    let LogRing { session_log, .. } = move r
+    let LogRing { session_log, events, .. } = move r
+    events.close()
     if move session_log is .Some(fd) {
         std.sys.Fs.close_quiet(move fd)
     }
@@ -98,6 +105,10 @@ fn LogRing.push(mut r: LogRing, mono_ns: u64, text: str) needs { std.sys.Fs } {
     if r.session_log is .Some(fd) {
         let line = format_log_line(entry, r.anchor_mono_ns, r.anchor_mono_ns)
         std.sys.Fs.write_all(fd, line) catch { std.sys.IoError { .. } => () }
+    }
+    if r.events.active {
+        let wall = r.wall_at(mono_ns)
+        r.events.observe_line(mono_ns, wall, text)
     }
     r.next_seq += 1
     if r.entries.len() < LOG_RING_CAP {
@@ -747,6 +758,23 @@ priv fn VideoSession.finish(
     std.sys.Stdio.eprintln(
         "capture.video.stop: wall=$wall_end mono_ns=$end_ns frame=$last_frame_index duration_ms=$dur_ms vframes=$video_frames gframes=$game_frames dropped=$dropped audio=$audio_status size_mib=${size_mib_tenths / 10}.${size_mib_tenths % 10} mbps=${mbps_tenths / 10}.${mbps_tenths % 10} encoder=$encoder ok=$ok path=$video_path log=$log_path"
     )
+    std.sync.Shared.with_mutex(h.log_ring) { mut r =>
+        let wall_ts = r.wall_at(end_ns)
+        r.events.emit_video(
+            end_ns,
+            wall_ts,
+            last_frame_index,
+            dur_ms,
+            video_frames,
+            game_frames,
+            dropped,
+            size_mib_tenths,
+            ok,
+            video_path,
+            log_path,
+            err_detail
+        )
+    }
     if ok {
         let secs = dur_ms / 1_000
         let tenths = (dur_ms % 1_000) / 100
@@ -854,6 +882,9 @@ priv fn save_screenshot(
     std.sys.Stdio.eprintln(
         "capture.screenshot: wall=$wall_str mono_ns=$present_ns session_ms=$session_ms frame=$frame_index size=${width}x${height} path=$png_path log=$log_path"
     )
+    std.sync.Shared.with_mutex(h.log_ring) { mut r =>
+        r.events.emit_screenshot(present_ns, wall, frame_index, width, height, png_path, log_path)
+    }
     h.capture.notify("Saved $stem.png", CAPTURE_NOTICE_NS)
     move recycle
 }

@@ -96,7 +96,7 @@ priv fn let_go(
 priv fn Worker.sync_window(mut r: Worker, window: Window) needs { std.sys.Clock } {
     r.world.fsr_want = window.fsr_enabled()
     r.world.fsr_sharpness = window.sharpness()
-    r.world.set_capture_probe(window.is_recording())
+    r.world.set_capture_probe(window.is_recording() || window.telemetry_on())
 }
 
 /// Serve the game until it hangs up.

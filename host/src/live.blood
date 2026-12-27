@@ -1,0 +1,417 @@
+namespace host
+
+// Live companion telemetry stream (`<profile>/events.jsonl`), incoming HUD
+// notification inbox (`<profile>/notify.inbox`), and updated-binary detection.
+
+const LIVE_EVENTS_FILE: str = "events.jsonl"
+const LIVE_EVENTS_PREV: str = "events.prev.jsonl"
+const NOTIFY_INBOX_FILE: str = "notify.inbox"
+const NOTIFY_INBOX_READ: str = "notify.inbox.read"
+
+const LIVE_EVENTS_MAX_BYTES: u64 = 2 * 1024 * 1024
+const LIVE_POLL_NS: u64 = 250_000_000
+const LIVE_SLOWDOWN_MS: u64 = 35
+const LIVE_BOOT_GRACE_NS: u64 = 5_000_000_000
+const LIVE_COOLDOWN_NS: u64 = 5_000_000_000
+const DEFAULT_NOTIFY_NS: u64 = 8_000_000_000
+const MIN_NOTIFY_NS: u64 = 1_000_000_000
+const MAX_NOTIFY_NS: u64 = 60_000_000_000
+
+/// Append-only structured NDJSON event stream for live debugging and capture
+/// subscriptions, carried inside `LogRing` so stderr observation takes no extra lock.
+struct EventLog {
+    active: bool
+    next_seq: u64
+    events_path: str
+    log_path: str
+    fd: Option<std.os.Fd>
+    first_picture_ns: u64
+    last_slowdown_ns: u64
+    last_compile_ns: u64
+    last_sec: str
+    last_mem: str
+}
+
+fn EventLog.inactive() -> EventLog {
+    let none_fd: Option<std.os.Fd> = .None
+    EventLog {
+        active: false,
+        next_seq: 1,
+        events_path: "",
+        log_path: "",
+        fd: move none_fd,
+        first_picture_ns: 0,
+        last_slowdown_ns: 0,
+        last_compile_ns: 0,
+        last_sec: "",
+        last_mem: ""
+    }
+}
+
+fn EventLog.attach(mut e: EventLog, profile: str) needs { std.sys.Fs } {
+    let events_path = std.path.join(profile, LIVE_EVENTS_FILE)
+    let log_path = std.path.join(profile, "latest.log")
+    let last_seq = scan_last_event_seq(events_path)
+    if (try std.sys.Fs.stat(events_path)) is .Ok(st) && st.len >= LIVE_EVENTS_MAX_BYTES {
+        let prev = std.path.join(profile, LIVE_EVENTS_PREV)
+        let _ = try std.sys.Fs.rename(events_path, prev)
+    }
+    let fd = match try std.sys.Fs.open(events_path, .Append) {
+        .Ok(f) => move f
+        .Err(_) => return
+    }
+    e.active = true
+    e.next_seq = last_seq + 1
+    e.events_path = events_path
+    e.log_path = log_path
+    let old = std.mem.replace(mut e.fd, .Some(move fd))
+    if move old is .Some(prev) { std.sys.Fs.close_quiet(move prev) }
+}
+
+fn EventLog.close(move e: EventLog) needs { std.sys.Fs } {
+    let EventLog { fd, .. } = move e
+    if move fd is .Some(f) {
+        std.sys.Fs.close_quiet(move f)
+    }
+}
+
+fn EventLog.write_line(mut e: EventLog, line: [u8]) needs { std.sys.Fs } {
+    if e.fd is .Some(fd) {
+        std.sys.Fs.write_all(fd, line) catch { std.sys.IoError { .. } => () }
+    }
+}
+
+fn EventLog.begin_event(mut e: EventLog, kind: str, mono_ns: u64, wall: std.time.Timestamp) -> std.bytes.Bytes {
+    let seq = e.next_seq
+    e.next_seq += 1
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"seq\":$seq,\"kind\":")
+    std.json.push_str(mut buf, kind)
+    buf.push_str(",\"wall\":")
+    std.json.push_str(mut buf, std.time.format_rfc3339(wall))
+    buf.push_str(",\"mono_ns\":$mono_ns")
+    buf
+}
+
+fn push_json_kv_str(mut buf: std.bytes.Bytes, key: str, val: str) {
+    buf.push_str(",\"$key\":")
+    std.json.push_str(mut buf, val)
+}
+
+fn EventLog.emit_session_start(
+    mut e: EventLog,
+    mono_ns: u64,
+    wall: std.time.Timestamp,
+    pid: u32,
+    binary: str,
+    profile: str
+) needs { std.sys.Fs } {
+    if !e.active { return }
+    let buf = e.begin_event("session.start", mono_ns, wall)
+    buf.push_str(",\"pid\":$pid")
+    push_json_kv_str(mut buf, "binary", binary)
+    push_json_kv_str(mut buf, "profile", profile)
+    push_json_kv_str(mut buf, "log", e.log_path)
+    buf.push_str("}\n")
+    e.write_line(buf.view_of())
+}
+
+fn EventLog.emit_session_stop(
+    mut e: EventLog,
+    mono_ns: u64,
+    wall: std.time.Timestamp,
+    reason: str
+) needs { std.sys.Fs } {
+    if !e.active { return }
+    let buf = e.begin_event("session.stop", mono_ns, wall)
+    push_json_kv_str(mut buf, "reason", reason)
+    push_json_kv_str(mut buf, "log", e.log_path)
+    buf.push_str("}\n")
+    e.write_line(buf.view_of())
+}
+
+fn EventLog.emit_screenshot(
+    mut e: EventLog,
+    mono_ns: u64,
+    wall: std.time.Timestamp,
+    frame: u64,
+    width: u32,
+    height: u32,
+    png_path: str,
+    log_path: str
+) needs { std.sys.Fs } {
+    if !e.active { return }
+    let buf = e.begin_event("screenshot", mono_ns, wall)
+    buf.push_str(",\"frame\":$frame")
+    push_json_kv_str(mut buf, "size", "${width}x${height}")
+    push_json_kv_str(mut buf, "png", png_path)
+    push_json_kv_str(mut buf, "log", log_path)
+    buf.push_str("}\n")
+    e.write_line(buf.view_of())
+}
+
+fn EventLog.emit_video(
+    mut e: EventLog,
+    mono_ns: u64,
+    wall: std.time.Timestamp,
+    frame: u64,
+    dur_ms: u64,
+    vframes: u64,
+    gframes: u64,
+    dropped: u64,
+    size_mib_tenths: u64,
+    ok: bool,
+    mp4_path: str,
+    log_path: str,
+    err_detail: str
+) needs { std.sys.Fs } {
+    if !e.active { return }
+    let buf = e.begin_event("video", mono_ns, wall)
+    buf.push_str(",\"frame\":$frame,\"duration_ms\":$dur_ms,\"vframes\":$vframes,\"gframes\":$gframes,\"dropped\":$dropped,\"size_mib\":${size_mib_tenths / 10}.${size_mib_tenths % 10},\"ok\":$ok")
+    push_json_kv_str(mut buf, "mp4", mp4_path)
+    push_json_kv_str(mut buf, "log", log_path)
+    if !err_detail.is_empty() {
+        push_json_kv_str(mut buf, "error", err_detail)
+    }
+    buf.push_str("}\n")
+    e.write_line(buf.view_of())
+}
+
+fn EventLog.emit_fault(
+    mut e: EventLog,
+    mono_ns: u64,
+    wall: std.time.Timestamp,
+    detail: str
+) needs { std.sys.Fs } {
+    if !e.active { return }
+    let buf = e.begin_event("fault", mono_ns, wall)
+    push_json_kv_str(mut buf, "detail", detail)
+    push_json_kv_str(mut buf, "log", e.log_path)
+    buf.push_str("}\n")
+    e.write_line(buf.view_of())
+}
+
+fn EventLog.observe_line(
+    mut e: EventLog,
+    mono_ns: u64,
+    wall: std.time.Timestamp,
+    text: str
+) needs { std.sys.Fs } {
+    if !e.active { return }
+    if text.starts_with("cap.sec ") {
+        e.last_sec = text.clone()
+        return
+    }
+    if text.starts_with("cap.mem ") {
+        e.last_mem = text.clone()
+        return
+    }
+    if text == "zelda: the game's first picture" {
+        if e.first_picture_ns == 0 { e.first_picture_ns = mono_ns }
+        return
+    }
+    if text.starts_with("cap.frame ") {
+        if text.contains(" sh_prep=") && mono_ns.saturating_sub(e.last_compile_ns) >= LIVE_COOLDOWN_NS {
+            e.last_compile_ns = mono_ns
+            let buf = e.begin_event("live_compile", mono_ns, wall)
+            push_json_kv_str(mut buf, "detail", text)
+            push_json_kv_str(mut buf, "log", e.log_path)
+            buf.push_str("}\n")
+            e.write_line(buf.view_of())
+        }
+        if e.first_picture_ns != 0
+            && mono_ns.saturating_sub(e.first_picture_ns) >= LIVE_BOOT_GRACE_NS
+            && mono_ns.saturating_sub(e.last_slowdown_ns) >= LIVE_COOLDOWN_NS
+            && parse_kv_whole_u64(text, "dt_ms=") is .Some(dt_ms)
+            && dt_ms >= LIVE_SLOWDOWN_MS
+        {
+            e.last_slowdown_ns = mono_ns
+            let buf = e.begin_event("slowdown", mono_ns, wall)
+            buf.push_str(",\"ms\":$dt_ms")
+            push_json_kv_str(mut buf, "source", "frame")
+            push_json_kv_str(mut buf, "detail", text)
+            if !e.last_sec.is_empty() { push_json_kv_str(mut buf, "sec", e.last_sec) }
+            if !e.last_mem.is_empty() { push_json_kv_str(mut buf, "mem", e.last_mem) }
+            push_json_kv_str(mut buf, "log", e.log_path)
+            buf.push_str("}\n")
+            e.write_line(buf.view_of())
+        }
+        return
+    }
+    if text.starts_with("cap.present ") {
+        if e.first_picture_ns != 0
+            && mono_ns.saturating_sub(e.first_picture_ns) >= LIVE_BOOT_GRACE_NS
+            && mono_ns.saturating_sub(e.last_slowdown_ns) >= LIVE_COOLDOWN_NS
+            && parse_kv_whole_u64(text, "gap_ms=") is .Some(gap_ms)
+            && gap_ms >= LIVE_SLOWDOWN_MS
+        {
+            e.last_slowdown_ns = mono_ns
+            let buf = e.begin_event("slowdown", mono_ns, wall)
+            buf.push_str(",\"ms\":$gap_ms")
+            push_json_kv_str(mut buf, "source", "present")
+            push_json_kv_str(mut buf, "detail", text)
+            if !e.last_sec.is_empty() { push_json_kv_str(mut buf, "sec", e.last_sec) }
+            if !e.last_mem.is_empty() { push_json_kv_str(mut buf, "mem", e.last_mem) }
+            push_json_kv_str(mut buf, "log", e.log_path)
+            buf.push_str("}\n")
+            e.write_line(buf.view_of())
+        }
+        return
+    }
+    if text.starts_with("crash: ") {
+        e.emit_fault(mono_ns, wall, text)
+    }
+}
+
+/// Parse the integer portion of `key=NNN[.F]` inside a space-delimited log line.
+fn parse_kv_whole_u64(line: str, prefix: str) -> Option<u64> {
+    let .Ok(pos) = try line.find(prefix) else { return .None }
+    let start = pos + prefix.len()
+    let end = start
+    while end < line.len() {
+        let b = line.byte(end)
+        if b < 48u8 || b > 57u8 { break }
+        end += 1
+    }
+    if end == start { return .None }
+    try std.num.parse_u64(line[start..end])
+}
+
+/// Extract `"seq":N` from a single NDJSON event line.
+fn parse_event_seq(line: str) -> Option<u64> {
+    let .Ok(pos) = try line.find("\"seq\":") else { return .None }
+    let start = pos + 6
+    let end = start
+    while end < line.len() {
+        let b = line.byte(end)
+        if b < 48u8 || b > 57u8 { break }
+        end += 1
+    }
+    if end == start { return .None }
+    try std.num.parse_u64(line[start..end])
+}
+
+/// Scan `<profile>/events.jsonl` to continue sequence numbers monotonically across restarts.
+fn scan_last_event_seq(path: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return 0 }
+    let max_seq: u64 = 0
+    for line in text.split("\n") {
+        if parse_event_seq(line) is .Some(seq) && seq > max_seq {
+            max_seq = seq
+        }
+    }
+    max_seq
+}
+
+/// Strip Linux's ` (deleted)` suffix if `/proc/self/exe` was read after an atomic swap.
+fn clean_exe_path(path: str) -> str {
+    let suffix = " (deleted)"
+    if path.ends_with(suffix) {
+        return path[0..(path.len() - suffix.len())].clone()
+    }
+    path.clone()
+}
+
+/// Parse one line from `notify.inbox`: `<duration_ms>\t<message>` or plain `<message>`.
+fn parse_inbox_line(line: str) -> Option<(str, u64)> {
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return .None }
+    if (try trimmed.find("\t")) is .Ok(tab) {
+        let dur_part = trimmed[0..tab].trim()
+        let msg = trimmed[(tab + 1)..trimmed.len()].trim()
+        if msg.is_empty() { return .None }
+        let ms_opt: Option<u64> = try std.num.parse_u64(dur_part)
+        if ms_opt is .Some(ms) {
+            let ns = std.num.clamp(ms.saturating_mul(1_000_000), MIN_NOTIFY_NS, MAX_NOTIFY_NS)
+            return .Some((msg.clone(), ns))
+        }
+    }
+    .Some((trimmed.clone(), DEFAULT_NOTIFY_NS))
+}
+
+struct LivePoll {
+    notice: Option<(str, u64)>
+    became_ready: bool
+}
+
+/// UI-thread poller for incoming `zelda notify` toasts and newly swapped `zelda` binaries.
+struct LiveControl {
+    active: bool
+    inbox_path: str
+    inbox_read_path: str
+    exe_path: str
+    start_file_id: Option<std.sys.FileId>
+    start_mtime_ns: i64
+    start_len: u64
+    update_ready: bool
+    last_poll_ns: u64
+}
+
+fn LiveControl.new(profile: str, exe_path: str, active: bool) -> LiveControl needs { std.sys.Fs } {
+    let clean = clean_exe_path(exe_path)
+    let start_file_id: Option<std.sys.FileId> = .None
+    let start_mtime_ns: i64 = 0
+    let start_len: u64 = 0
+    if active && !clean.is_empty() {
+        if (try std.sys.Fs.stat(clean)) is .Ok(st) {
+            start_file_id = st.file_id()
+            start_mtime_ns = st.modified.ns
+            start_len = st.len
+        }
+    }
+    LiveControl {
+        active,
+        inbox_path: std.path.join(profile, NOTIFY_INBOX_FILE),
+        inbox_read_path: std.path.join(profile, NOTIFY_INBOX_READ),
+        exe_path: clean,
+        start_file_id,
+        start_mtime_ns,
+        start_len,
+        update_ready: false,
+        last_poll_ns: 0
+    }
+}
+
+fn LiveControl.poll(mut c: LiveControl, now: u64) -> LivePoll needs { std.sys.Fs } {
+    let none_notice: Option<(str, u64)> = .None
+    if !c.active {
+        return LivePoll { notice: none_notice, became_ready: false }
+    }
+    if c.last_poll_ns != 0 && now.saturating_sub(c.last_poll_ns) < LIVE_POLL_NS {
+        return LivePoll { notice: none_notice, became_ready: false }
+    }
+    c.last_poll_ns = now
+
+    let notice: Option<(str, u64)> = .None
+    if (try std.sys.Fs.stat(c.inbox_path)) is .Ok(st) && st.len > 0 {
+        if (try std.sys.Fs.rename(c.inbox_path, c.inbox_read_path)) is .Ok(_) {
+            let content_opt: Option<str> = try std.sys.Fs.read_text(c.inbox_read_path)
+            if content_opt is .Some(content) {
+                for line in content.split("\n") {
+                    if parse_inbox_line(line) is .Some(parsed) {
+                        notice = .Some(parsed)
+                    }
+                }
+            }
+            let _ = try std.sys.Fs.remove(c.inbox_read_path)
+        }
+    }
+
+    let became_ready = false
+    if !c.update_ready && !c.exe_path.is_empty() {
+        if (try std.sys.Fs.stat(c.exe_path)) is .Ok(st) && st.len > 0 {
+            let changed = st.len != c.start_len || match c.start_file_id {
+                .Some(orig) => match st.file_id() {
+                    .Some(cur) => cur != orig || st.modified.ns != c.start_mtime_ns
+                    .None => st.modified.ns != c.start_mtime_ns
+                }
+                .None => c.start_mtime_ns != 0 && st.modified.ns != c.start_mtime_ns
+            }
+            if changed {
+                c.update_ready = true
+                became_ready = true
+            }
+        }
+    }
+    LivePoll { notice, became_ready }
+}
