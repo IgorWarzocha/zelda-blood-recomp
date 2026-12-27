@@ -284,7 +284,7 @@ pub fn Renderer.request_update(
     }
     r.mixer.update_effects(r.revision, r.effects)?
     r.mixer.load_splitters(r.revision, body[sp_s..sp_e])?
-    update_mixes(body[mix_s..mix_e], mut r.mixes, mixes)?
+    r.mixer.load_mixes(body[mix_s..mix_e], mut r.mixes, mixes)?
 
     // Apply sinks
     let sink_count = (sink_e - sink_s) / SINK_IN_BYTES

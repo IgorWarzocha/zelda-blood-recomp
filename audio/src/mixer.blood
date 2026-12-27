@@ -105,7 +105,12 @@ priv fn splitter_biquad_at(rev: u32, record: [u8], filter: u64) -> BiquadFloat f
     bq
 }
 
-priv fn parse_splitter_dest(rev: u32, record: [u8], mut dests: [SplitDest]) fails { Error } {
+priv fn parse_splitter_dest_tracked(
+    rev: u32,
+    record: [u8],
+    mut dests: [SplitDest],
+    mut routing_changed: bool
+) fails { Error } {
     if u32_at(record, 0)? != SPLITTER_DEST_MAGIC {
         fail .Rejected { reason: "audio splitter destination (SNDD)" }
     }
@@ -126,6 +131,9 @@ priv fn parse_splitter_dest(rev: u32, record: [u8], mut dests: [SplitDest]) fail
         0x6c
     }
     let used = record[used_at] != 0
+    if dests[id].used != used || (used && dests[id].destination != destination) {
+        routing_changed = true
+    }
     dests[id].volume = vol
     dests[id].destination = destination
     dests[id].used = used
@@ -139,11 +147,12 @@ priv fn parse_splitter_dest(rev: u32, record: [u8], mut dests: [SplitDest]) fail
 }
 
 @overflow(wrap)
-pub fn update_splitters(
+priv fn update_splitters_tracked(
     revision: u32,
     bytes: [u8],
     mut splits: [SplitInfo],
-    mut dests: [SplitDest]
+    mut dests: [SplitDest],
+    mut routing_changed: bool
 ) fails { Error } {
     if bytes.is_empty() {
         return
@@ -180,6 +189,18 @@ pub fn update_splitters(
             }
             ids.push(dst)
         }
+        if !routing_changed {
+            if splits[id].ids.len() != ids.len() {
+                routing_changed = true
+            } else {
+                for idx in 0..ids.len() {
+                    if splits[id].ids[idx] != ids[idx] {
+                        routing_changed = true
+                        break
+                    }
+                }
+            }
+        }
         splits[id].ids = ids
         at += 4 * count + 12
         if at > bytes.len() {
@@ -200,7 +221,7 @@ pub fn update_splitters(
         }
         let rec = bytes[at..(at + stride)]
         at += stride
-        parse_splitter_dest(rev, rec, mut dests)?
+        parse_splitter_dest_tracked(rev, rec, mut dests, mut routing_changed)?
     }
     if bytes.len() - at < 16 {
         at = bytes.len()
@@ -210,8 +231,39 @@ pub fn update_splitters(
     }
 }
 
-/// Parses either a full mix table or a dirty `0xCAFEBABE` delta mix table.
-pub fn update_mixes(bytes: [u8], mut mixes: [MixIn], mix_count: i32) fails { Error } {
+pub fn update_splitters(
+    revision: u32,
+    bytes: [u8],
+    mut splits: [SplitInfo],
+    mut dests: [SplitDest]
+) fails { Error } {
+    let routing_changed = false
+    update_splitters_tracked(revision, bytes, mut splits, mut dests, mut routing_changed)?
+}
+
+/// Reports whether mutating mix slot `idx` from `old` to `new` can affect
+/// submix topological ordering (final mix 0 never participates in submix order).
+priv fn mix_routing_changed(idx: u64, old: MixIn, new: MixIn) -> bool {
+    if idx == 0 {
+        return false
+    }
+    let old_active = old.in_use != 0
+    let new_active = new.in_use != 0
+    if old_active != new_active {
+        return true
+    }
+    if !new_active {
+        return false
+    }
+    old.dest_mix_id != new.dest_mix_id || old.dest_splitter_id != new.dest_splitter_id
+}
+
+priv fn update_mixes_tracked(
+    bytes: [u8],
+    mut mixes: [MixIn],
+    mix_count: i32,
+    mut routing_changed: bool
+) fails { Error } {
     if mix_count < 0 {
         fail .Rejected { reason: "audio mix section size" }
     }
@@ -220,7 +272,11 @@ pub fn update_mixes(bytes: [u8], mut mixes: [MixIn], mix_count: i32) fails { Err
         for idx in 0..mix_count.to_u64() {
             if idx < mixes.len() {
                 let start = idx * MIX_IN_BYTES
-                mixes[idx] = MixIn.from_wire(bytes[start..(start + MIX_IN_BYTES)])?
+                let mix = MixIn.from_wire(bytes[start..(start + MIX_IN_BYTES)])?
+                if mix_routing_changed(idx, mixes[idx], mix) {
+                    routing_changed = true
+                }
+                mixes[idx] = mix
             }
         }
         return
@@ -239,11 +295,21 @@ pub fn update_mixes(bytes: [u8], mut mixes: [MixIn], mix_count: i32) fails { Err
             if mix.mix_id < 0 || mix.mix_id >= mix_count || mix.mix_id.to_u64() >= mixes.len() {
                 fail .Rejected { reason: "audio mix id" }
             }
-            mixes[mix.mix_id.to_u64()] = mix
+            let target = mix.mix_id.to_u64()
+            if mix_routing_changed(target, mixes[target], mix) {
+                routing_changed = true
+            }
+            mixes[target] = mix
         }
         return
     }
     fail .Rejected { reason: "audio mix section size" }
+}
+
+/// Parses either a full mix table or a dirty `0xCAFEBABE` delta mix table.
+pub fn update_mixes(bytes: [u8], mut mixes: [MixIn], mix_count: i32) fails { Error } {
+    let routing_changed = false
+    update_mixes_tracked(bytes, mut mixes, mix_count, mut routing_changed)?
 }
 
 // ============================================================================
@@ -552,6 +618,45 @@ priv fn mix_voices(
 // Submix topological fold & cycle detection
 // ============================================================================
 
+@derive(Copy, Eq, Hash, Show)
+priv enum SubmixOrderState {
+    Dirty
+    Ready
+    Cycle
+    InvalidCount
+}
+
+priv struct SubmixOrderCache {
+    state: SubmixOrderState
+    submix_count: i32
+    mixes_len: u64
+    order: Vec<i32>
+    recompute_count: u64
+}
+
+priv fn SubmixOrderCache.dirty() -> SubmixOrderCache {
+    SubmixOrderCache {
+        state: .Dirty,
+        submix_count: -1,
+        mixes_len: 0,
+        order: [],
+        recompute_count: 0
+    }
+}
+
+priv fn SubmixOrderCache.invalidate(mut c: SubmixOrderCache) {
+    c.state = .Dirty
+}
+
+priv fn check_submix_order_state(state: SubmixOrderState) fails { Error } {
+    match state {
+        .Ready => ()
+        .Cycle => fail .Rejected { reason: "audio submix routing cycle" }
+        .InvalidCount => fail .Rejected { reason: "audio submix routing count" }
+        .Dirty => fail .Rejected { reason: "audio submix routing state" }
+    }
+}
+
 priv fn add_submix_edge(
     mixes: [MixIn],
     submix_count: i32,
@@ -572,19 +677,24 @@ priv fn add_submix_edge(
     }
 }
 
-pub fn submix_order(
+priv fn compute_submix_order(
     mixes: [MixIn],
     submix_count: i32,
     splits: [SplitInfo],
-    dests: [SplitDest]
-) -> Vec<i32> fails { Error } {
-    let count_i = submix_count + 1
-    if count_i < 1 || count_i > 256 {
-        fail .Rejected { reason: "audio submix routing count" }
+    dests: [SplitDest],
+    mut out: Vec<i32>
+) -> SubmixOrderState {
+    out.clear()
+    if submix_count < 0 || submix_count > 255 {
+        return .InvalidCount
     }
-    let count = count_i.to_u64()
-    let edges = Vec.with_capacity<u32>(256 * 8)
-    for _ in 0u64..2048 {
+    let count = (submix_count + 1).to_u64()
+    if count <= 1 {
+        return .Ready
+    }
+    let edge_words = count * 8
+    let edges = Vec.with_capacity<u32>(edge_words)
+    for _ in 0..edge_words {
         edges.push(0u32)
     }
     let incoming = [0u16; 256]
@@ -598,39 +708,53 @@ pub fn submix_order(
         if m.dest_splitter_id != SPLITTER_UNUSED && m.dest_splitter_id.to_u64() < splits.len() {
             let sp = splits[m.dest_splitter_id.to_u64()]
             for j in 0..sp.ids.len() {
-                let id = sp.ids[j].to_u64()
-                if id < dests.len() && dests[id].used {
-                    add_submix_edge(mixes, submix_count, source, dests[id].destination, mut edges, mut incoming)
+                if sp.ids[j] >= 0 {
+                    let id = sp.ids[j].to_u64()
+                    if id < dests.len() && dests[id].used {
+                        add_submix_edge(mixes, submix_count, source, dests[id].destination, mut edges, mut incoming)
+                    }
                 }
             }
         } else {
             add_submix_edge(mixes, submix_count, source, m.dest_mix_id, mut edges, mut incoming)
         }
     }
-    let order: Vec<i32> = []
     for source in 1..count {
         if source < mixes.len() && mixes[source].in_use != 0 && incoming[source] == 0 {
-            order.push(source.to_i32())
+            out.push(source.to_i32())
         }
     }
     let at: u64 = 0
-    while at < order.len() {
-        let src = order[at].to_u64()
+    while at < out.len() {
+        let src = out[at].to_u64()
         for d in 1..count {
             let word = src * 8 + (d >> 5)
             let bit = 1u32 << (d & 31u64).to_u32()
             if (edges[word] & bit) != 0 {
                 incoming[d] = incoming[d] - 1u16
                 if incoming[d] == 0 {
-                    order.push(d.to_i32())
+                    out.push(d.to_i32())
                 }
             }
         }
         at += 1
     }
-    if order.len() != active {
-        fail .Rejected { reason: "audio submix routing cycle" }
+    if out.len() != active {
+        out.clear()
+        return .Cycle
     }
+    .Ready
+}
+
+pub fn submix_order(
+    mixes: [MixIn],
+    submix_count: i32,
+    splits: [SplitInfo],
+    dests: [SplitDest]
+) -> Vec<i32> fails { Error } {
+    let order: Vec<i32> = []
+    let state = compute_submix_order(mixes, submix_count, splits, dests, mut order)
+    check_submix_order_state(state)?
     order
 }
 
@@ -641,6 +765,7 @@ priv fn mix_fold(
     offset: [i32],
     mixes: [MixIn],
     submix_count: i32,
+    order: [i32],
     splits: [SplitInfo],
     mut dests: [SplitDest],
     effects: [EffectIn],
@@ -649,7 +774,9 @@ priv fn mix_fold(
     revision: u32,
     mut reported: u32
 ) needs { std.Unsafe } fails { Error } {
-    let order = submix_order(mixes, submix_count, splits, dests)?
+    if order.is_empty() {
+        return
+    }
     let input_scratch = Vec.with_capacity<f32>(frame)
     let filtered = Vec.with_capacity<f32>(frame)
     for _ in 0..frame {
@@ -875,6 +1002,7 @@ pub struct Mixer {
     priv dest: Vec<SplitDest>
     priv slots: Vec<EffectSlot>
     priv cursors: Vec<SinkCursor>
+    priv submix_cache: SubmixOrderCache
     pub playing: bool
     pub rate: i32
     pub volume: f32
@@ -893,6 +1021,7 @@ pub fn Mixer.closed() -> Mixer {
         dest: [],
         slots: [],
         cursors: [],
+        submix_cache: SubmixOrderCache.dirty(),
         playing: false,
         rate: 0,
         volume: 1.0f32,
@@ -966,6 +1095,7 @@ pub fn Mixer.open(
         dest,
         slots,
         cursors,
+        submix_cache: SubmixOrderCache.dirty(),
         playing,
         rate: parameter.sample_rate,
         volume: keep_vol,
@@ -981,11 +1111,57 @@ pub fn Mixer.set_running(mut m: Mixer, running: bool) {
     }
 }
 
+pub fn Mixer.invalidate_submix_order(mut m: Mixer) {
+    m.submix_cache.invalidate()
+}
+
 pub fn Mixer.load_splitters(mut m: Mixer, revision: u32, splitters: [u8]) fails { Error } {
     if m.phase != .Open {
         fail .Rejected { reason: "audio mixer is closed" }
     }
-    update_splitters(revision, splitters, mut m.split, mut m.dest)?
+    let routing_changed = false
+    let res = try update_splitters_tracked(revision, splitters, mut m.split, mut m.dest, mut routing_changed)
+    if routing_changed {
+        m.submix_cache.invalidate()
+    }
+    res?
+}
+
+pub fn Mixer.load_mixes(
+    mut m: Mixer,
+    bytes: [u8],
+    mut mixes: [MixIn],
+    mix_count: i32
+) fails { Error } {
+    let routing_changed = false
+    let res = try update_mixes_tracked(bytes, mut mixes, mix_count, mut routing_changed)
+    if routing_changed {
+        m.submix_cache.invalidate()
+    }
+    res?
+}
+
+pub fn Mixer.ensure_submix_order(
+    mut m: Mixer,
+    mixes: [MixIn],
+    submix_count: i32
+) fails { Error } {
+    if m.submix_cache.state == .Dirty
+        || m.submix_cache.submix_count != submix_count
+        || m.submix_cache.mixes_len != mixes.len()
+    {
+        m.submix_cache.state = compute_submix_order(
+            mixes,
+            submix_count,
+            m.split,
+            m.dest,
+            mut m.submix_cache.order
+        )
+        m.submix_cache.submix_count = submix_count
+        m.submix_cache.mixes_len = mixes.len()
+        m.submix_cache.recompute_count += 1
+    }
+    check_submix_order_state(m.submix_cache.state)?
 }
 
 pub fn Mixer.update_effects(mut m: Mixer, revision: u32, effects: [EffectIn]) fails { Error } {
@@ -1073,6 +1249,7 @@ pub fn Mixer.render(
         mut m.reported
     )?
     let effect_order = EffectOrder.build(effects, m.slots.len())
+    m.ensure_submix_order(mixes, submix_count)?
     mix_fold(
         mut m.buf,
         frame,
@@ -1080,6 +1257,7 @@ pub fn Mixer.render(
         m.offset,
         mixes,
         submix_count,
+        m.submix_cache.order,
         m.split,
         mut m.dest,
         effects,
