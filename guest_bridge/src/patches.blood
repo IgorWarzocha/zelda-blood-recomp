@@ -32,9 +32,22 @@ pub fn cg_configure_patches(flags_addr: u64, count: u64) -> i32 needs { BridgeSy
     1
 }
 
-// Halton(2,3), 18 phases at Quality (8*(1920/1280)^2), packed
+// Halton(2,3), 8 phases at Native AA 1920x1080 (8*(1920/1920)^2), packed
+// P02=-2*jx/1920 and P12=+2*jy/1080 without changing guest FP state.
+const SCENE_PHASES_1080: [u64; 8] = [
+    0xb9a1d13a00000000,
+    0x39a1d13a39888889,
+    0xba3cc96eb9888889,
+    0xb8d7c1a239cccccd,
+    0x3a06d905b9088889,
+    0xba06d90539088889,
+    0x38d7c1a2b9cccccd,
+    0x3a3cc96e39eeeeef
+]
+
+// Halton(2,3), 18 phases at Quality 1280x720 (8*(1920/1280)^2), packed
 // P02=-2*jx/1280 and P12=+2*jy/720 without changing guest FP state.
-const SCENE_PHASES: [u64; 18] = [
+const SCENE_PHASES_720: [u64; 18] = [
     0xb9f2b9d600000000,
     0x39f2b9d639cccccd,
     0xba8d9712b9cccccd,
@@ -128,5 +141,10 @@ pub fn scene_projection_phase_core(
         i += 1
     }
     let seq = BridgeSys.scene_seq_next().to_u64()
-    SCENE_PHASES[seq % 18]
+    let patch_on = BridgeSys.patch_on_addr()
+    if patch_on != 0 && BridgeSys.read_u8(patch_on) != 0u8 {
+        SCENE_PHASES_1080[seq % 8]
+    } else {
+        SCENE_PHASES_720[seq % 18]
+    }
 }

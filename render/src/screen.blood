@@ -98,7 +98,7 @@ pub fn Window.new(width: u32, height: u32) -> Window {
         times: std.sync.Mutex.new([])
         memory_used: std.sync.Atomic.new(0)
         memory_there: std.sync.Atomic.new(0)
-        fsr_packed: std.sync.Atomic.new(pack_fsr(false, 0.8))
+        fsr_packed: std.sync.Atomic.new(pack_fsr(false, 0.0))
         recording: std.sync.Atomic.new(false)
         screenshot_want: std.sync.Atomic.new(0)
         capture_queued: std.sync.Atomic.new(0)

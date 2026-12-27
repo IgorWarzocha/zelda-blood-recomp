@@ -76,6 +76,6 @@ fn SamplerSpec.make(
         info.border_color = if whole { vulkan_sys.VK_BORDER_COLOR_INT_CUSTOM_EXT } else { vulkan_sys.VK_BORDER_COLOR_FLOAT_CUSTOM_EXT }
         custom = .Some(border)
     }
-    let options = gpu.SamplerOptions { reduction: reduction.to_u32(), border: custom }
+    let options = gpu.SamplerOptions { reduction: reduction.to_u32(), border: custom, least_anisotropy: 16.0 }
     gpu.Sampler.new(g, gpu.plain_sampler(g.device, info, options)?, options)?
 }
