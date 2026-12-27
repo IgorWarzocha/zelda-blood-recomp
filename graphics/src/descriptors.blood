@@ -151,13 +151,13 @@ pub fn Descriptors.put_texture(
     let arrayed = spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
         || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY
         || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
-    g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + slot, image.sampled_in(g, spec, mut d.arena)?)?
+    let ordered = g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + slot, image.sampled_in(g, spec, mut d.arena)?, g.completed)?
     if spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D && spec.layers == 1 {
         // Shaders may declare it as an array all the same.
         let array = gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }
-        g.heap.place(to.base + to.count + slot, image.sampled_in(g, array, mut d.arena)?)?
+        ordered = g.heap.place(to.base + to.count + slot, image.sampled_in(g, array, mut d.arena)?, g.completed)? || ordered
     }
-    d.tell(mut g, to, slot, t.facts(texture, spec))?
+    d.tell(mut g, to, slot, t.facts(texture, spec), ordered)?
 }
 
 /// Re-encode existing descriptor slots referencing a texture after its backing
@@ -186,16 +186,16 @@ priv fn Descriptors.refresh_texture(
             let arrayed = spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
                 || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY
                 || spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
-            g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + other_slot, image.sampled_in(g, spec, mut d.arena)?)?
+            let _ = g.heap.place(to.base + (if arrayed { to.count } else { 0 }) + other_slot, image.sampled_in(g, spec, mut d.arena)?, g.completed)?
             if spec.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_2D && spec.layers == 1 {
                 let array = gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }
-                g.heap.place(to.base + to.count + other_slot, image.sampled_in(g, array, mut d.arena)?)?
+                let _ = g.heap.place(to.base + to.count + other_slot, image.sampled_in(g, array, mut d.arena)?, g.completed)?
             }
         }
         if e.open {
             let sfound: Option<gpu.ViewSpec> = try t.view(g.device, e.texture, e.look, .Stored)
             if sfound is .Some(sspec) {
-                g.heap.place(to.base + 2 * to.count + other_slot, image.stored_in(g, sspec, mut d.arena)?)?
+                let _ = g.heap.place(to.base + 2 * to.count + other_slot, image.stored_in(g, sspec, mut d.arena)?, g.completed)?
             }
         }
     }
@@ -224,9 +224,9 @@ pub fn Descriptors.lend(
             kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D, format: image.format
             swizzle: [0, 0, 0, vulkan_sys.VK_COMPONENT_SWIZZLE_ONE]
         }
-        g.heap.place(to.base + slot, image.sampled_in(g, spec, mut d.arena)?)?
-        g.heap.place(to.base + to.count + slot, image.sampled_in(g, gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }, mut d.arena)?)?
-        d.tell(mut g, to, slot, facts_of(spec, image.width, image.height, 1))?
+        let ordered = g.heap.place(to.base + slot, image.sampled_in(g, spec, mut d.arena)?, g.completed)?
+        ordered = g.heap.place(to.base + to.count + slot, image.sampled_in(g, gpu.ViewSpec { kind: vulkan_sys.VK_IMAGE_VIEW_TYPE_2D_ARRAY, ..spec }, mut d.arena)?, g.completed)? || ordered
+        d.tell(mut g, to, slot, facts_of(spec, image.width, image.height, 1), ordered)?
         d.tables[table].lent = image.raw
     }
     slot
@@ -247,7 +247,7 @@ priv fn Descriptors.open_slot(
     let found: Option<gpu.ViewSpec> = try t.view(g.device, e.texture, e.look, .Stored)
     let .Some(spec) = found else { return false }
     let to = d.tables[table]
-    g.heap.place(to.base + 2 * to.count + slot, t.image(e.texture).stored_in(g, spec, mut d.arena)?)?
+    let _ = g.heap.place(to.base + 2 * to.count + slot, t.image(e.texture).stored_in(g, spec, mut d.arena)?, g.completed)?
     d.entries.insert(at, Entry { open: true, ..e })
     true
 }
@@ -258,13 +258,14 @@ priv fn Descriptors.tell(
     mut g: gpu.Gpu,
     to: Table,
     slot: u32,
-    facts: [u32; 4]
+    facts: [u32; 4],
+    ordered: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
     let bytes: Vec<u8> = Vec.with_capacity(16)
     for word in facts {
         push_word(mut bytes, word)
     }
-    g.heap.write_sideband(g.device, g.allocator, false, to.base, slot.to_u64() * 16, bytes)?
+    g.heap.write_sideband(g.device, g.allocator, false, to.base, slot.to_u64() * 16, bytes, ordered)?
 }
 
 priv fn push_word(mut bytes: Vec<u8>, word: u32) {
@@ -287,10 +288,11 @@ pub fn Descriptors.empty(
         return
     }
     let from = d.tables[table]
-    if old.open { g.heap.clear_slot(false, from.base + 2 * from.count + slot)? }
-    g.heap.clear_slot(false, from.base + slot)?
-    g.heap.clear_slot(false, from.base + from.count + slot)?
-    d.tell(mut g, from, slot, [0, 0, 0, 0])?
+    let ordered = false
+    if old.open { ordered = g.heap.clear_slot(false, from.base + 2 * from.count + slot, g.completed)? || ordered }
+    ordered = g.heap.clear_slot(false, from.base + slot, g.completed)? || ordered
+    ordered = g.heap.clear_slot(false, from.base + from.count + slot, g.completed)? || ordered
+    d.tell(mut g, from, slot, [0, 0, 0, 0], ordered)?
     t.hide(old.texture)
     t.let_go(mut g, mut r, old.texture)?
 }
@@ -319,11 +321,11 @@ pub fn Descriptors.put_sampler(
     let .Some(pair) = d.samplers.get_view(spec) else {
         fail .Memory
     }
-    g.heap.place(to.base + 2 * slot, pair.fraction.descriptor)?
-    g.heap.place(to.base + 2 * slot + 1, pair.whole.descriptor)?
+    let ordered = g.heap.place(to.base + 2 * slot, pair.fraction.descriptor, g.completed)?
+    ordered = g.heap.place(to.base + 2 * slot + 1, pair.whole.descriptor, g.completed)? || ordered
     let bytes: Vec<u8> = Vec.with_capacity(4)
     push_word(mut bytes, ampere_spirv.SamplerBinding.encode_policy([spec.byte(2), spec.byte(3), spec.byte(4)]))
-    g.heap.write_sideband(g.device, g.allocator, true, to.base, slot.to_u64() * 4, bytes)?
+    g.heap.write_sideband(g.device, g.allocator, true, to.base, slot.to_u64() * 4, bytes, ordered)?
     d.placed.insert(at, spec)
 }
 
@@ -379,8 +381,8 @@ pub fn Descriptors.forget(
     for at in samplers {
         let slot = (at & 0xffff_ffff).to_u32()
         let base = d.tables[at >> 32].base
-        g.heap.clear_slot(true, base + 2 * slot)?
-        g.heap.clear_slot(true, base + 2 * slot + 1)?
+        let _ = g.heap.clear_slot(true, base + 2 * slot, g.completed)?
+        let _ = g.heap.clear_slot(true, base + 2 * slot + 1, g.completed)?
         let _ = d.placed.remove(at)
     }
     for i in 0..gone.len() {

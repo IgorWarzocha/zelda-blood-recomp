@@ -38,6 +38,10 @@ priv struct Area {
     free: Vec<u32>
     blank: Vec<u8>
     slots: u64
+    /// Whether each slot currently holds a non-null descriptor.
+    live: Vec<bool>
+    /// Latest graphics timeline value that may still read a cleared slot.
+    busy_until: Vec<u64>
 }
 
 priv struct Sideband {
@@ -46,6 +50,14 @@ priv struct Sideband {
     buffer: Buffer
     address: u64
     base: u64
+    size: u64
+}
+
+@derive(Copy)
+priv struct PendingHeapWrite {
+    buffer: u64
+    dst_offset: u64
+    src_offset: u64
     size: u64
 }
 
@@ -58,6 +70,20 @@ pub struct DescriptorHeap {
     sidebands: Vec<Sideband>
     /// Replaced side tables that the GPU may still be reading.
     retired: Vec<Buffer>
+    /// Live descriptor and sideband updates queued for GPU-ordered copy before
+    /// the next draw or dispatch, preventing CPU overwrites from racing with
+    /// in-flight shader waves or uninitialized newly created images.
+    pending_writes: Vec<PendingHeapWrite>
+    pending_bytes: Vec<u8>
+    pending_index: Map<(u64, u64), u64>
+    flush_buffers: Vec<u64>
+    flush_regions: Vec<vulkan_sys.VkBufferCopy>
+    /// Latest graphics submission timeline value that recorded a draw or dispatch.
+    last_draw: u64
+    /// Diagnostic counters for opt-in `ZELDA_GPU_STATS=1`.
+    pub cpu_writes: u64
+    pub gpu_writes: u64
+    pub flushes: u64
 }
 
 priv fn align(value: u64, alignment: u64) -> u64 {
@@ -137,7 +163,9 @@ priv fn heap_buffer(
     allocator: Allocator,
     size: u64
 ) -> Buffer needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
-    let usage = vulkan_sys.VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    let usage = vulkan_sys.VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT
+        | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+        | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
     Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, preferred: DEVICE_LOCAL, map: true })?
 }
 
@@ -169,6 +197,8 @@ priv fn Area.new(
         free: []
         blank
         slots: 0
+        live: []
+        busy_until: []
     }
 }
 
@@ -222,6 +252,15 @@ pub fn DescriptorHeap.new(
         samplers
         sidebands: []
         retired: []
+        pending_writes: []
+        pending_bytes: []
+        pending_index: Map.new()
+        flush_buffers: []
+        flush_regions: []
+        last_draw: 0
+        cpu_writes: 0
+        gpu_writes: 0
+        flushes: 0
     }
 }
 
@@ -249,6 +288,10 @@ priv fn Area.reserve(mut h: Area, count: u32) -> u32 needs { vulkan_sys.VulkanMe
         h.floor += n
     }
     h.slots += count.to_u64()
+    for _ in 0..count.to_u64() {
+        h.live.push(false)
+        h.busy_until.push(0)
+    }
     first.to_u32()
 }
 
@@ -268,36 +311,168 @@ pub fn DescriptorHeap.reserve_sampler_pool(
     h.samplers.reserve(count * 2)?
 }
 
-priv fn Area.write(h: Area, index: u32, bytes: [u8]) needs { vulkan_sys.VulkanMemory } fails { Error } {
+priv fn Area.slot_offset(h: Area, index: u32) -> u64 fails { Error } {
     if index == 0 || index.to_u64() >= h.slots {
         fail .Memory
     }
-    h.buffer.write(h.base + h.origin + index.to_u64() * h.stride, bytes)?
+    h.base + h.origin + index.to_u64() * h.stride
 }
 
-/// Put a descriptor in a reserved slot.
-pub fn DescriptorHeap.place(
-    h: DescriptorHeap,
-    index: u32,
-    d: Descriptor
-) needs { vulkan_sys.VulkanMemory } fails { Error } {
-    if d.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER {
-        h.samplers.write(index, d.bytes)?
-    } else {
-        h.images.write(index, d.bytes)?
+priv fn queue_pending_write(
+    mut writes: Vec<PendingHeapWrite>,
+    mut staged: Vec<u8>,
+    mut index: Map<(u64, u64), u64>,
+    buffer: u64,
+    dst_offset: u64,
+    bytes: [u8]
+) {
+    let len = bytes.len()
+    if len == 0 {
+        return
+    }
+    let key = (buffer, dst_offset)
+    if index.lookup(key) is .Some(at) {
+        let existing = writes[at]
+        if existing.size == len {
+            let base = existing.src_offset
+            for i in 0..len {
+                staged[base + i] = bytes[i]
+            }
+            return
+        }
+    }
+    let src_offset = staged.len()
+    for b in bytes {
+        staged.push(b)
+    }
+    let at = writes.len()
+    writes.push(PendingHeapWrite { buffer, dst_offset, src_offset, size: len })
+    index.insert(key, at)
+}
+
+priv fn DescriptorHeap.queue_write(mut h: DescriptorHeap, buffer: u64, dst_offset: u64, bytes: [u8]) {
+    queue_pending_write(mut h.pending_writes, mut h.pending_bytes, mut h.pending_index, buffer, dst_offset, bytes)
+}
+
+/// Record that a draw or dispatch in submission `upcoming` may read live heap slots.
+@inline
+pub fn DescriptorHeap.note_draw(mut h: DescriptorHeap, upcoming: u64) {
+    if upcoming > h.last_draw {
+        h.last_draw = upcoming
     }
 }
 
-/// Make a slot null again.
-pub fn DescriptorHeap.clear_slot(
-    h: DescriptorHeap,
-    sampler: bool,
-    index: u32
-) needs { vulkan_sys.VulkanMemory } fails { Error } {
-    if sampler {
-        h.samplers.write(index, h.samplers.blank)?
+/// Whether live descriptor or sideband updates await GPU-ordered flushing.
+@inline
+pub fn DescriptorHeap.has_pending(h: DescriptorHeap) -> bool {
+    !h.pending_writes.is_empty()
+}
+
+/// Put a descriptor in a reserved slot. Uses a direct host write when the slot
+/// is idle and retired past `completed`; otherwise queues a GPU-ordered copy.
+/// Returns `true` when queued for GPU copy.
+pub fn DescriptorHeap.place(
+    mut h: DescriptorHeap,
+    index: u32,
+    d: Descriptor,
+    completed: u64
+) -> bool needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let idx = index.to_u64()
+    if d.kind == vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER {
+        let off = h.samplers.slot_offset(index)?
+        let buf = h.samplers.buffer.raw
+        let need_gpu = (h.samplers.live[idx] && h.last_draw > completed)
+            || (!h.samplers.live[idx] && h.samplers.busy_until[idx] > completed)
+            || h.pending_index.contains((buf, off))
+        h.samplers.live[idx] = true
+        if need_gpu {
+            h.queue_write(buf, off, d.bytes)
+            h.gpu_writes += 1
+            true
+        } else {
+            h.samplers.buffer.write(off, d.bytes)?
+            h.cpu_writes += 1
+            false
+        }
     } else {
-        h.images.write(index, h.images.blank)?
+        let off = h.images.slot_offset(index)?
+        let buf = h.images.buffer.raw
+        let need_gpu = (h.images.live[idx] && h.last_draw > completed)
+            || (!h.images.live[idx] && h.images.busy_until[idx] > completed)
+            || h.pending_index.contains((buf, off))
+        h.images.live[idx] = true
+        if need_gpu {
+            h.queue_write(buf, off, d.bytes)
+            h.gpu_writes += 1
+            true
+        } else {
+            h.images.buffer.write(off, d.bytes)?
+            h.cpu_writes += 1
+            false
+        }
+    }
+}
+
+/// Make a slot null again. Uses a direct host write when the slot is already
+/// retired past `completed`; otherwise queues a GPU-ordered copy. Returns
+/// `true` when queued for GPU copy.
+pub fn DescriptorHeap.clear_slot(
+    mut h: DescriptorHeap,
+    sampler: bool,
+    index: u32,
+    completed: u64
+) -> bool needs { vulkan_sys.VulkanMemory } fails { Error } {
+    let idx = index.to_u64()
+    if sampler {
+        let off = h.samplers.slot_offset(index)?
+        let buf = h.samplers.buffer.raw
+        let was_live = h.samplers.live[idx]
+        let has_queued = h.pending_index.contains((buf, off))
+        if !was_live && !has_queued {
+            return false
+        }
+        let need_gpu = (was_live && h.last_draw > completed)
+            || (!was_live && h.samplers.busy_until[idx] > completed)
+            || has_queued
+        if was_live && h.last_draw > h.samplers.busy_until[idx] {
+            h.samplers.busy_until[idx] = h.last_draw
+        }
+        h.samplers.live[idx] = false
+        if need_gpu {
+            let blank = h.samplers.blank.clone()
+            h.queue_write(buf, off, blank)
+            h.gpu_writes += 1
+            true
+        } else {
+            h.samplers.buffer.write(off, h.samplers.blank)?
+            h.cpu_writes += 1
+            false
+        }
+    } else {
+        let off = h.images.slot_offset(index)?
+        let buf = h.images.buffer.raw
+        let was_live = h.images.live[idx]
+        let has_queued = h.pending_index.contains((buf, off))
+        if !was_live && !has_queued {
+            return false
+        }
+        let need_gpu = (was_live && h.last_draw > completed)
+            || (!was_live && h.images.busy_until[idx] > completed)
+            || has_queued
+        if was_live && h.last_draw > h.images.busy_until[idx] {
+            h.images.busy_until[idx] = h.last_draw
+        }
+        h.images.live[idx] = false
+        if need_gpu {
+            let blank = h.images.blank.clone()
+            h.queue_write(buf, off, blank)
+            h.gpu_writes += 1
+            true
+        } else {
+            h.images.buffer.write(off, h.images.blank)?
+            h.cpu_writes += 1
+            false
+        }
     }
 }
 
@@ -398,10 +573,96 @@ pub fn DescriptorHeap.write_sideband(
     sampler: bool,
     slot: u32,
     offset: u64,
-    bytes: [u8]
+    bytes: [u8],
+    ordered: bool
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
     let i = h.sideband_index(device, allocator, sampler, slot, offset + bytes.len())?
-    h.sidebands[i].buffer.write(h.sidebands[i].base + offset, bytes)?
+    let buf = h.sidebands[i].buffer.raw
+    let dst_offset = h.sidebands[i].base + offset
+    if ordered || h.pending_index.contains((buf, dst_offset)) {
+        h.queue_write(buf, dst_offset, bytes)
+    } else {
+        h.sidebands[i].buffer.write(dst_offset, bytes)?
+    }
+}
+
+/// Flush all queued descriptor heap and sideband mutations into `command` via
+/// batched `vkCmdCopyBuffer` from `Gpu.operands`. No render pass may be open.
+/// Emits a shader-to-copy WAR barrier beforehand so in-flight waves finish
+/// reading old slots before overwrite, and marks `Ordering` so the next draw
+/// or dispatch emits the copy-to-shader heap visibility barrier.
+pub fn Gpu.flush_heap(
+    mut g: Gpu,
+    mut o: Ordering,
+    command: u64,
+    mut a: vulkan_sys.CallArena
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if g.heap.pending_writes.is_empty() {
+        return
+    }
+    let staged_bytes = std.mem.replace(mut g.heap.pending_bytes, [])
+    let staged = try g.put_operand_bytes(staged_bytes)
+    let writes = std.mem.replace(mut g.heap.pending_writes, [])
+    let bufs = std.mem.replace(mut g.heap.flush_buffers, [])
+    let regions = std.mem.replace(mut g.heap.flush_regions, [])
+    if staged is .Err(e) {
+        g.heap.pending_bytes = staged_bytes
+        g.heap.pending_writes = writes
+        g.heap.flush_buffers = bufs
+        g.heap.flush_regions = regions
+        fail e
+    }
+    let .Ok(src) = staged else { fail .Memory }
+    let war = Barrier {}
+    war.add(Use { stages: o.shaders, access: 0 }, COPY_WRITE)
+    o.emit(command, war, false, mut a)
+    bufs.clear()
+    for w in writes {
+        if !bufs.contains(w.buffer) {
+            bufs.push(w.buffer)
+        }
+    }
+    for dst_buf in bufs {
+        regions.clear()
+        for w in writes {
+            if w.buffer == dst_buf {
+                regions.push(vulkan_sys.VkBufferCopy {
+                    src_offset: src.offset + w.src_offset
+                    dst_offset: w.dst_offset
+                    size: w.size
+                })
+            }
+        }
+        if !regions.is_empty() {
+            let ptr = vulkan_sys.VkBufferCopy.put_all(regions, mut a)
+            vulkan_sys.VulkanRaw.cmd_copy_buffer(command, src.buffer, dst_buf, regions.len().to_u32(), ptr)
+        }
+    }
+    writes.clear()
+    staged_bytes.clear()
+    bufs.clear()
+    regions.clear()
+    g.heap.pending_writes = writes
+    g.heap.pending_bytes = staged_bytes
+    g.heap.pending_index.clear()
+    g.heap.flush_buffers = bufs
+    g.heap.flush_regions = regions
+    g.heap.flushes += 1
+    o.heap_copy_wrote()
+}
+
+test "queued descriptor heap writes coalesce same-slot overwrites in place" {
+    let writes: Vec<PendingHeapWrite> = []
+    let staged: Vec<u8> = []
+    let idx: Map<(u64, u64), u64> = Map.new()
+    queue_pending_write(mut writes, mut staged, mut idx, 10, 64, [0u8, 0, 0, 0])
+    queue_pending_write(mut writes, mut staged, mut idx, 20, 16, [1u8, 2, 3, 4])
+    queue_pending_write(mut writes, mut staged, mut idx, 10, 64, [9u8, 8, 7, 6])
+    assert(writes.len() == 2)
+    assert(staged.len() == 8)
+    assert(writes[0].buffer == 10 && writes[0].dst_offset == 64 && writes[0].src_offset == 0)
+    assert(staged[0] == 9 && staged[1] == 8 && staged[2] == 7 && staged[3] == 6)
+    assert(staged[4] == 1 && staged[5] == 2 && staged[6] == 3 && staged[7] == 4)
 }
 
 /// Point a command buffer at both tables.

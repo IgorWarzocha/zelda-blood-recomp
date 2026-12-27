@@ -564,7 +564,10 @@ pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw
                 let sub_ms = if r.time_samples > 0 { r.time_total_ns / (r.time_samples.to_f64() * 1_000_000.0) } else { 0.0 }
                 let int_other = s.end_rp_interrupt - s.end_rp_int_disp - s.end_rp_int_cmp - s.end_rp_int_rep
                     - s.end_rp_int_patch - s.end_rp_int_upload - s.end_rp_int_copy
-                std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} int_disp=${s.end_rp_int_disp} int_cmp=${s.end_rp_int_cmp} int_rep=${s.end_rp_int_rep} int_patch=${s.end_rp_int_patch} int_upload=${s.end_rp_int_upload} int_copy=${s.end_rp_int_copy} int_other=${int_other} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} sub_ms=${sub_ms}")
+                std.sys.Stdio.eprintln("gpu_stats submits=${s.submits} draws=${s.draws} dispatches=${s.dispatches} rps=${s.rps_opened} end_target=${s.end_rp_target} end_writes=${s.end_rp_writes} end_cclash=${s.end_rp_clear_clash} end_barrier=${s.end_rp_barrier} end_reports=${s.end_rp_reports} end_clear=${s.end_rp_clear} end_int=${s.end_rp_interrupt} int_disp=${s.end_rp_int_disp} int_cmp=${s.end_rp_int_cmp} int_rep=${s.end_rp_int_rep} int_patch=${s.end_rp_int_patch} int_upload=${s.end_rp_int_upload} int_copy=${s.end_rp_int_copy} int_other=${int_other} mem_bar=${s.mem_barriers} mem_any=${s.mem_any_read} mem_csrc=${s.mem_copy_src} img_bar=${s.img_barriers} img_objs=${s.img_barrier_objs} img_fb=${s.img_fallback_mem} honour=${s.mem_honour_barriers} after_sh=${s.mem_after_shaders} copy_w=${s.mem_copy_wrote} cmp_b=${s.compare_batches} cmp_n=${s.compare_items} qflush=${s.query_flushes} cfld=${s.clears_folded} calone=${s.clears_alone} heap_f=${g.heap.flushes} heap_g=${g.heap.gpu_writes} heap_c=${g.heap.cpu_writes} sub_ms=${sub_ms}")
+                g.heap.flushes = 0
+                g.heap.gpu_writes = 0
+                g.heap.cpu_writes = 0
                 r.ordering.stats = GpuStats { enabled: true }
                 r.time_total_ns = 0.0
                 r.time_samples = 0
@@ -692,9 +695,9 @@ priv fn Recorder.reach(mut r: Recorder, reach: Reach, stages: u64, ready: u64, m
     }
 }
 
-priv fn Recorder.reached(mut r: Recorder, reach: Reach, stages: u64) {
+priv fn Recorder.reached(mut r: Recorder, reach: Reach, stages: u64, upcoming: u64) {
     if reach.writes {
-        r.ordering.shaders_wrote(stages)
+        r.ordering.shaders_wrote_at(stages, upcoming)
     }
     let wrote_image = false
     for s in reach.stored {
@@ -740,6 +743,13 @@ priv fn Recorder.continues(r: Recorder, t: Targets, w: Writes) -> bool {
 pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState, d: Draw) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     state.check(g.device.caps)?
     let command = r.start(mut g)?
+    if g.heap.has_pending() {
+        if r.pass_open {
+            if r.ordering.stats.enabled { r.ordering.stats.end_rp_barrier += 1 }
+            r.leave(command)
+        }
+        g.flush_heap(mut r.ordering, command, mut r.arena)?
+    }
     if r.ordering.stats.enabled { r.ordering.stats.draws += 1 }
     if r.cat_active { r.cat_draws += 1 }
     if r.reports.has_places() {
@@ -888,8 +898,12 @@ pub fn Recorder.draw(mut r: Recorder, mut g: Gpu, t: Targets, state: RasterState
     } else {
         d.call.record(command)
     }
+    if d.reach.sampled != 0 || !d.reach.stored.is_empty() {
+        r.ordering.note_sampled(g.upcoming())
+    }
+    g.heap.note_draw(g.upcoming())
     if d.reach.writes || !d.reach.stored.is_empty() {
-        r.reached(d.reach, r.ordering.shaders)
+        r.reached(d.reach, r.ordering.shaders, g.upcoming())
     }
     r.arena.clear()
 }
@@ -1076,6 +1090,9 @@ priv fn Recorder.open(
 pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_disp += 1 }
     let command = r.interrupt(mut g)?
+    if g.heap.has_pending() {
+        g.flush_heap(mut r.ordering, command, mut r.arena)?
+    }
     if r.ordering.stats.enabled { r.ordering.stats.dispatches += 1 }
     if r.cat_active { r.cat_disps += 1 }
     if r.reports.has_places() {
@@ -1132,7 +1149,11 @@ pub fn Recorder.dispatch(mut r: Recorder, mut g: Gpu, d: Dispatch) needs { vulka
         c.end(command)
     }
     r.cat_end(command)
-    r.reached(d.reach, compute)
+    if d.reach.sampled != 0 || !d.reach.stored.is_empty() {
+        r.ordering.note_sampled(g.upcoming())
+    }
+    g.heap.note_draw(g.upcoming())
+    r.reached(d.reach, compute, g.upcoming())
     r.arena.clear()
 }
 

@@ -41,9 +41,9 @@ pub struct AstcDecoder {
     jobs: Vec<Decode>
     /// Fresh images awaiting `UNDEFINED -> GENERAL` before their first copy.
     inits: Vec<ImageInit>
-    /// Images initialized by the most recent async batch (to order split mips).
-    prev_inits: Vec<u64>
-    prev_inits_value: u64
+    /// Images written by the most recent async batch (to order split mips and back-to-back updates).
+    prev_images: Vec<u64>
+    prev_images_value: u64
     /// Dedicated compute queue handle (zero when async offload is unavailable).
     compute_queue: u64
     async_pool: u64
@@ -57,13 +57,13 @@ pub struct AstcDecoder {
     bound_completed: u64
     /// Every job currently in `d.jobs` is eligible for async compute.
     batch_async: bool
+    /// Latest graphics timeline value that non-blank images in `d.jobs` must wait for.
+    batch_dep_gfx: u64
     /// Images that fell back to the graphics queue since the last submission.
     gfx_images: Vec<u64>
     /// In-flight graphics-queue writes to guest memory `(low, high, submit_val)`
     /// so async compute orders behind overlapping GPU writes without global lockstep.
     gpu_writes: Vec<(u64, u64, u64)>
-    /// True once the graphics queue recorded into `d.scratch` since the last submit.
-    scratch_on_gfx: bool
     stats_enabled: bool
     async_batches: u64
     sync_batches: u64
@@ -257,10 +257,10 @@ pub fn AstcDecoder.new(
     AstcDecoder {
         decode, encode, table, scratch: [s0, s1], scratch_values: [0; 2], scratch_gfx: [0; 2], scratch_slot: 0
         used: 0, recorded: 0, sync_recorded: 0, arena: vulkan_sys.CallArena.new(), jobs: [], inits: []
-        prev_inits: [], prev_inits_value: 0
+        prev_images: [], prev_images_value: 0
         compute_queue, async_pool, async_cbs, async_values: [0; 32], async_slot: 0
-        async_timeline, async_completed: 0, bound_wait: .None, bound_completed: 0, batch_async: true, gfx_images: []
-        gpu_writes: [], scratch_on_gfx: false, stats_enabled: g.stats_enabled
+        async_timeline, async_completed: 0, bound_wait: .None, bound_completed: 0, batch_async: true, batch_dep_gfx: 0, gfx_images: []
+        gpu_writes: [], stats_enabled: g.stats_enabled
         async_batches: 0, sync_batches: 0, total_jobs: 0, total_bytes: 0, small_batches: 0
     }
 }
@@ -304,7 +304,6 @@ pub fn AstcDecoder.note_gpu_write(mut d: AstcDecoder, place: u64, bytes: u64, up
 pub fn AstcDecoder.clear_recorded(mut d: AstcDecoder, completed: u64) {
     d.recorded = 0
     d.sync_recorded = 0
-    d.scratch_on_gfx = false
     if !d.gfx_images.is_empty() {
         d.gfx_images.clear()
     }
@@ -351,7 +350,8 @@ priv fn common(block: u32) -> u32 {
 
 /// Queue decoding part of the tiled texture that `memory` holds into `image`, made with `astc_target`.
 /// When `async_ok` is true and a dedicated compute queue exists, the batch may run asynchronously;
-/// `init` marks a whole fresh image whose `UNDEFINED -> GENERAL` transition was deferred to this batch.
+/// `init` marks a whole fresh image whose `UNDEFINED -> GENERAL` transition was deferred to this batch,
+/// and `dep_gfx` is the latest submitted graphics timeline value that a non-blank image must wait for.
 /// Call `run` before recording anything that depends on it.
 pub fn AstcDecoder.add(
     mut d: AstcDecoder,
@@ -361,7 +361,8 @@ pub fn AstcDecoder.add(
     part: TileArea,
     image: Image,
     async_ok: bool,
-    init: bool
+    init: bool,
+    dep_gfx: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let packed = image.format == vulkan_sys.VK_FORMAT_BC7_SRGB_BLOCK || image.format == vulkan_sys.VK_FORMAT_BC7_UNORM_BLOCK
     let plain = image.format == vulkan_sys.VK_FORMAT_R8G8B8A8_SRGB || image.format == vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM
@@ -377,6 +378,9 @@ pub fn AstcDecoder.add(
         d.run(mut g, mut o)?
     }
     d.batch_async = want_async
+    if want_async && dep_gfx > d.batch_dep_gfx {
+        d.batch_dep_gfx = dep_gfx
+    }
     if init {
         let seen = false
         for e in d.inits {
@@ -443,8 +447,10 @@ priv fn AstcDecoder.piece(
     } else { false }
     if clash || d.used + pixel_bytes + block_bytes > ASTC_SCRATCH {
         let prev_async = d.batch_async
+        let prev_dep = d.batch_dep_gfx
         d.run(mut g, mut o)?
         d.batch_async = prev_async && !d.gfx_images.contains(image.raw)
+        d.batch_dep_gfx = if d.batch_async { prev_dep } else { 0 }
     }
     let srgb = image.format == vulkan_sys.VK_FORMAT_BC7_SRGB_BLOCK || image.format == vulkan_sys.VK_FORMAT_R8G8B8A8_SRGB
     let blocks = d.used + pixel_bytes
@@ -546,7 +552,8 @@ priv fn AstcDecoder.run_async(
     mut d: AstcDecoder,
     mut g: Gpu,
     encodes: bool,
-    dep_gfx: u64
+    dep_gfx: u64,
+    buf: u64
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = std.mem.replace(mut d.arena, vulkan_sys.CallArena.new())
     let slot = d.async_slot
@@ -572,7 +579,6 @@ priv fn AstcDecoder.run_async(
         }
     }
     a.clear()
-    let buf = d.scratch_slot
     let scratch = d.scratch[buf]
     let command = d.async_cbs[slot]
     let begin = vulkan_sys.VkCommandBufferBeginInfo.empty()
@@ -592,10 +598,10 @@ priv fn AstcDecoder.run_async(
     }
     let waits: Vec<Wait> = []
     let wait_async = if d.scratch_values[buf] > d.async_completed { d.scratch_values[buf] } else { 0 }
-    if d.prev_inits_value > wait_async && d.prev_inits_value > d.async_completed {
+    if d.prev_images_value > wait_async && d.prev_images_value > d.async_completed {
         for j in d.jobs {
-            if d.prev_inits.contains(j.image) {
-                wait_async = d.prev_inits_value
+            if d.prev_images.contains(j.image) {
+                wait_async = d.prev_images_value
                 break
             }
         }
@@ -631,15 +637,13 @@ priv fn AstcDecoder.run_async(
     if d.scratch[1].raw != 0 {
         d.scratch_slot = 1 - buf
     }
-    d.prev_inits.clear()
-    if !d.inits.is_empty() {
-        for e in d.inits {
-            d.prev_inits.push(e.raw)
+    d.prev_images.clear()
+    for j in d.jobs {
+        if !d.prev_images.contains(j.image) {
+            d.prev_images.push(j.image)
         }
-        d.prev_inits_value = value
-    } else {
-        d.prev_inits_value = 0
     }
+    d.prev_images_value = if d.prev_images.is_empty() { 0 } else { value }
     d.async_values[slot] = value
     d.async_slot = (slot + 1) % ASYNC_SLOTS
     let found = false
@@ -679,7 +683,30 @@ pub fn AstcDecoder.run(
     for j in d.jobs {
         encodes = encodes || j.blocks.is_some()
     }
-    let can_async = d.compute_queue != 0 && d.batch_async && !d.scratch_on_gfx && g.sealed.is_empty() && o.stored == 0
+    let sub = g.submitted()
+    let dep_gfx: u64 = d.batch_dep_gfx
+    let async_buf: Option<u64> = if d.compute_queue != 0 && d.batch_async {
+        if d.scratch_gfx[d.scratch_slot] <= sub {
+            .Some(d.scratch_slot)
+        } else if d.scratch[1].raw != 0 && d.scratch_gfx[1 - d.scratch_slot] <= sub {
+            .Some(1 - d.scratch_slot)
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    let can_async = async_buf.is_some()
+    if can_async && o.stored != 0 {
+        if o.stored_at == 0 || o.stored_at > sub {
+            can_async = false
+        } else if o.stored_at > dep_gfx {
+            dep_gfx = o.stored_at
+        }
+    }
+    if can_async && dep_gfx > sub {
+        can_async = false
+    }
     if can_async {
         let saved_coming = o.coming
         let probe = Barrier {}
@@ -692,9 +719,7 @@ pub fn AstcDecoder.run(
         }
         o.coming = saved_coming
     }
-    let dep_gfx: u64 = 0
     if can_async && !d.gpu_writes.is_empty() {
-        let sub = g.submitted()
         for w in d.gpu_writes {
             if w.2 <= g.completed {
                 continue
@@ -715,12 +740,15 @@ pub fn AstcDecoder.run(
         }
     }
     if can_async {
-        d.run_async(mut g, encodes, dep_gfx)?
-        d.jobs.clear()
-        d.inits.clear()
-        d.used = 0
-        d.batch_async = true
-        return
+        if async_buf is .Some(buf) {
+            d.run_async(mut g, encodes, dep_gfx, buf)?
+            d.jobs.clear()
+            d.inits.clear()
+            d.used = 0
+            d.batch_async = true
+            d.batch_dep_gfx = 0
+            return
+        }
     }
     let command = g.command()?
     let a = std.mem.replace(mut d.arena, vulkan_sys.CallArena.new())
@@ -736,18 +764,20 @@ pub fn AstcDecoder.run(
     o.emit(command, b, false, mut a)
     d.record_work(command, d.scratch[0], encodes, mut a)
     if d.compute_queue != 0 {
-        d.scratch_on_gfx = true
         let upcoming = g.upcoming()
         if upcoming > d.scratch_gfx[0] {
             d.scratch_gfx[0] = upcoming
         }
     }
     d.sync_recorded += d.used
+    d.total_jobs += d.jobs.len()
+    d.total_bytes += d.used
     a.clear()
     d.arena = a
     d.jobs.clear()
     d.inits.clear()
     d.used = 0
     d.batch_async = true
+    d.batch_dep_gfx = 0
     d.sync_batches += 1
 }

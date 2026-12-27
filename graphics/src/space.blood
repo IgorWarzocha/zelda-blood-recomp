@@ -57,6 +57,9 @@ priv struct Gap {
 
 priv const CACHE_SLOTS: u64 = 256
 priv const CACHE_MASK: u64 = CACHE_SLOTS - 1
+/// Submissions to keep an unowned imported chunk warm before unbinding and
+/// punching holes, avoiding ping-pong stalls during pool churn.
+priv const CHUNK_PATIENCE: u64 = 300
 
 @derive(Copy)
 priv struct CachedSpan {
@@ -207,7 +210,7 @@ pub fn Space.remove(
                 // Even an otherwise empty pass needs a submitted command body:
                 // it joins outstanding async ASTC reads in g.first.
                 let _ = g.command()?
-                s.residency.pending.push(LastUse { index, after: g.upcoming() })
+                s.residency.pending.push(LastUse { index, after: g.upcoming() + CHUNK_PATIENCE })
             }
         }
     }

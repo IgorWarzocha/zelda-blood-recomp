@@ -465,6 +465,9 @@ priv fn Textures.bring(
     for id in order {
         let pulls = std.mem.replace(mut t.all[id].pulls, [])
         let to = t.all[id].image
+        if !pulls.is_empty() {
+            t.all[id].used = g.upcoming()
+        }
         for p in pulls {
             t.stats.pulled += 1
             let from = t.all[p.from].image
@@ -479,8 +482,24 @@ priv fn Textures.bring(
         }
         r.wrote_image(to.raw)
     }
-    // What memory has is newer still.
+    // What memory has is newer still. Group async-eligible ASTC loads before
+    // sync loads so alternating textures never shatter ASTC decode batches.
+    let sub = g.submitted()
+    let async_ids: Vec<u64> = []
+    let other_ids: Vec<u64> = []
     for id in order {
+        if t.all[id].mirror == .Decoded && t.all[id].image.concurrent
+            && t.all[id].spans.len() == 1 && t.all[id].spans[0].place >= gpu.GUEST_PLACE
+            && (t.all[id].blank || (r.ordering.sampled_at <= sub && t.all[id].used <= sub)) {
+            async_ids.push(id)
+        } else {
+            other_ids.push(id)
+        }
+    }
+    for id in async_ids {
+        t.load(mut g, mut r, id)?
+    }
+    for id in other_ids {
         t.load(mut g, mut r, id)?
     }
     t.run(mut g, mut r)?
@@ -542,6 +561,7 @@ priv fn Textures.start(
     }
     t.all[id].image.begin(mut g, mut r.ordering, !whole)?
     t.all[id].blank = false
+    t.all[id].used = g.upcoming()
 }
 
 /// Queue copies of everything that is newer in memory, once nothing is left to
@@ -565,7 +585,12 @@ priv fn Textures.load(
     let memory = t.gather(mut g, mut r, id)?
     let decoded = t.all[id].mirror == .Decoded
     let init = decoded && t.all[id].blank
-    let async_ok = init && image.concurrent && t.all[id].spans.len() == 1 && t.all[id].spans[0].place >= gpu.GUEST_PLACE
+    let sub = g.submitted()
+    let redecode_async = decoded && !init && r.ordering.sampled_at <= sub && t.all[id].used <= sub
+    let async_ok = (init || redecode_async) && image.concurrent && t.all[id].spans.len() == 1 && t.all[id].spans[0].place >= gpu.GUEST_PLACE
+    let dep_gfx: u64 = if redecode_async && async_ok {
+        std.num.max(r.ordering.sampled_at, t.all[id].used)
+    } else { 0 }
     if init {
         t.all[id].blank = false
     }
@@ -577,7 +602,7 @@ priv fn Textures.load(
         }
         let area = t.all[id].area(part)
         if decoded {
-            t.decoder.add(mut g, mut r.ordering, memory, area, image, async_ok, first && init)?
+            t.decoder.add(mut g, mut r.ordering, memory, area, image, async_ok, first && init, dep_gfx)?
             first = false
         } else if stale.covers(e.start, e.end) {
             t.copier.add(mut g, mut r.ordering, memory, area, [], image, true)?

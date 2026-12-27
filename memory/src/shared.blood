@@ -3,7 +3,9 @@ namespace memory
 // The file behind the game's memory, and reading and writing through it.
 
 /// Unit of DMA-BUF residency, shared with the sparse guest buffers.
-pub const EXPORT_BYTES: u64 = 32u64 << 20
+/// 8 MiB keeps cold-page udmabuf export + Vulkan import well under a single
+/// 16.6 ms frame while keeping sparse bind chunk counts low.
+pub const EXPORT_BYTES: u64 = 8u64 << 20
 
 /// Host page protection level.
 @derive(Copy, Eq, Show)

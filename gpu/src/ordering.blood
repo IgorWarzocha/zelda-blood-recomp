@@ -25,6 +25,12 @@ const OPERAND_READ_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BI
 const OPERAND_READ_ACCESS: u64 = vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
     | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
     | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+const HEAP_READ_ACCESS: u64 = vulkan_sys.VK_ACCESS_2_RESOURCE_HEAP_READ_BIT_EXT
+    | vulkan_sys.VK_ACCESS_2_SAMPLER_HEAP_READ_BIT_EXT
+    | vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+    | vulkan_sys.VK_ACCESS_2_UNIFORM_READ_BIT
+const HEAP_ONLY_ACCESS: u64 = vulkan_sys.VK_ACCESS_2_RESOURCE_HEAP_READ_BIT_EXT
+    | vulkan_sys.VK_ACCESS_2_SAMPLER_HEAP_READ_BIT_EXT
 const TRANSFER_READS: u64 = vulkan_sys.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT
     | vulkan_sys.VK_ACCESS_2_INDEX_READ_BIT
     | vulkan_sys.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
@@ -176,12 +182,18 @@ pub struct Ordering {
     unordered: [u64; 6]
     /// Shader stages that wrote through addresses since copies last waited.
     stored: u64
+    /// Timeline value of the latest shader storage write (`stored != 0`).
+    stored_at: u64
+    /// Timeline value of the latest draw/dispatch that may have read images through the heap.
+    pub sampled_at: u64
     /// The game's barriers not yet honoured.
     asked: u32
     /// Copies since the last barrier that showed them to drawing.
     copied: bool
     /// Copies into brand-new operand bump memory since the last barrier that showed them.
     operand_copied: bool
+    /// Copies into the descriptor heap or its sidebands since the last shader barrier.
+    heap_copied: bool
     /// Attachments written since fragments were last ordered.
     drawn: bool
     /// The game's memory was written and the processor may read it.
@@ -211,9 +223,12 @@ priv fn Ordering.for_stages(shaders: u64, local_read: bool) -> Ordering {
         vk_images: []
         unordered: [0; 6]
         stored: 0
+        stored_at: 0
+        sampled_at: 0
         asked: 0
         copied: false
         operand_copied: false
+        heap_copied: false
         drawn: false
         guest_written: false
     }
@@ -618,6 +633,22 @@ pub fn Ordering.shaders_wrote(mut o: Ordering, stages: u64) {
     o.guest_written = true
 }
 
+/// Like `shaders_wrote`, also recording the submission timeline value `at` so
+/// async compute knows whether the write belongs to an earlier submitted batch.
+pub fn Ordering.shaders_wrote_at(mut o: Ordering, stages: u64, at: u64) {
+    o.shaders_wrote(stages)
+    if at > o.stored_at {
+        o.stored_at = at
+    }
+}
+
+/// Record that a draw or dispatch at submission `at` may read sampled/storage images.
+pub fn Ordering.note_sampled(mut o: Ordering, at: u64) {
+    if at > o.sampled_at {
+        o.sampled_at = at
+    }
+}
+
 /// A copy or fill of ours wrote memory the game may use next.
 pub fn Ordering.copy_wrote(mut o: Ordering) {
     o.copied = true
@@ -626,6 +657,11 @@ pub fn Ordering.copy_wrote(mut o: Ordering) {
 /// A copy of ours wrote brand-new bump-allocated operand memory.
 pub fn Ordering.operand_copy_wrote(mut o: Ordering) {
     o.operand_copied = true
+}
+
+/// A copy of ours wrote into the descriptor heap or its sidebands.
+pub fn Ordering.heap_copy_wrote(mut o: Ordering) {
+    o.heap_copied = true
 }
 
 /// The game asked for an ordering. Honour it when something needs it.
@@ -652,6 +688,7 @@ pub fn Ordering.after_shaders(mut o: Ordering, mut b: Barrier) {
             }
         )
         o.stored = 0
+        o.stored_at = 0
     }
 }
 
@@ -662,11 +699,27 @@ pub fn Ordering.show_copies(mut o: Ordering, mut b: Barrier) {
         if o.stats.enabled { o.stats.mem_copy_wrote += 1 }
         o.copied = false
         o.operand_copied = false
-        b.add(COPY_WRITE, Use { stages: VERTEX_INPUT | INDIRECT_STAGES | o.shaders, access: TRANSFER_READS })
+        let access = if o.heap_copied {
+            o.heap_copied = false
+            TRANSFER_READS | HEAP_ONLY_ACCESS
+        } else {
+            TRANSFER_READS
+        }
+        b.add(COPY_WRITE, Use { stages: VERTEX_INPUT | INDIRECT_STAGES | o.shaders, access })
     } else if o.operand_copied {
         if o.stats.enabled { o.stats.mem_copy_wrote += 1 }
         o.operand_copied = false
-        b.add(COPY_WRITE, Use { stages: OPERAND_READ_STAGES | o.shaders, access: OPERAND_READ_ACCESS })
+        let access = if o.heap_copied {
+            o.heap_copied = false
+            OPERAND_READ_ACCESS | HEAP_ONLY_ACCESS
+        } else {
+            OPERAND_READ_ACCESS
+        }
+        b.add(COPY_WRITE, Use { stages: OPERAND_READ_STAGES | o.shaders, access })
+    } else if o.heap_copied {
+        if o.stats.enabled { o.stats.mem_copy_wrote += 1 }
+        o.heap_copied = false
+        b.add(COPY_WRITE, Use { stages: o.shaders, access: HEAP_READ_ACCESS })
     }
 }
 
@@ -979,8 +1032,10 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
     if whole && b.before.stages & ANY_STAGE != 0 {
         o.unordered = [0; 6]
         o.stored = 0
+        o.stored_at = 0
         o.copied = false
         o.operand_copied = false
+        o.heap_copied = false
         o.asked = 0
         let kept_images: Vec<ImageUse> = []
         for idx in o.coming_indices {
